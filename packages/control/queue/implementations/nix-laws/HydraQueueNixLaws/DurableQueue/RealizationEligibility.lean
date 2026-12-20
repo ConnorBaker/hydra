@@ -11,7 +11,7 @@ import all HydraWorker.LaunchDescriptor.NamedCapacity
 import all HydraWorker.LaunchDescriptor.Core
 import all HydraCompletionApi.ResourceReservation.Json
 import all Batteries.Data.Except
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueueNix.DurableQueue.RealizationEligibility
 public import HydraAdmissionLaws.AdmissionLoop
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
@@ -46,61 +46,33 @@ public theorem same_selection {descriptor work : String} {actual expected : Laun
         rw [g] at decoded
         exact (LaunchDescriptor.Descriptor.exact.inj (Except.ok.inj decoded)).symm
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem lift_bind {α β : Type} (x : BaseIO α) (f : α → IO β) (s : Token) :
-    ((liftM x : IO α) >>= f) s = f (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    have h : (liftM x : IO α) s = .ok a u := by
-      apply Triple.ok_of
-      vcgen <;> grind
-    rw [EIO.bind_of_ok _ h]
-
-private theorem pure_run {α : Type} (a : α) (s : Token) :
-    (pure a : IO α) s = .ok a s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem lifted {α : Type} (x : BaseIO α) (s : Token) :
-    (liftM x : IO α) s = .ok (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    apply Triple.ok_of
-    vcgen <;> grind
-
-private theorem withheld_false (call : Call UInt64 UInt64 String) (s : Token) :
+private theorem withheld_false (call : Call UInt64 UInt64 String) (s : World) :
     (withheld call s).val = false := by
   cases h : withheld call s with
   | mk a t =>
     dsimp only
     apply Triple.of_BaseIO h
     unfold withheld
-    vcgen <;> grind
-
-end
+    set_option experimental.vcgen true in vcgen <;> grind
 
 /-- For a realization, the check succeeds exactly when this call selects a
 scope and the configured resolver on that scope returns a supported system. -/
 public theorem Policy.allows_iff (policy : Policy) {first : UInt64}
-    {call : Call UInt64 UInt64 String} (realization : ¬call.key.request < first) (s t : Token) :
+    {call : Call UInt64 UInt64 String} (realization : ¬call.key.request < first) (s t : World) :
     policy.allows first call s = .ok true t ↔
     ∃ selected : Selection policy call, policy.select call = .ok selected ∧
       ∃ prepared, policy.resolve selected.launch selected.source s = .ok prepared t := by
   unfold Policy.allows
   simp only [realization, ↓reduceIte]
   cases chosen : policy.select call with
-  | error reason => simp [lifted, withheld_false]
+  | error reason => simp [EIO.lift_BaseIO_eq, withheld_false]
   | ok selected =>
     simp only [Except.ok.injEq, exists_eq_left']
     cases observed : policy.resolve selected.launch selected.source s with
     | ok prepared u =>
-      simp [lift_bind, EIO.toBaseIO_eq_ok.mpr observed, pure_run]
+      simp [EIO.bind_eq, EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr observed, EIO.pure_eq]
     | error reason u =>
-      simp [lift_bind, lifted, EIO.toBaseIO_eq_error.mpr observed, withheld_false]
+      simp [EIO.bind_eq, EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_error.mpr observed, withheld_false]
 
 /-- In the managed service the post-reserve check selects the exact call
 and observes its derivation before invoking the guarded grant. The resolver

@@ -8,7 +8,7 @@ public import HydraWeb.Jobsets.NativeAdmission
 public import HydraWeb.Jobsets.DurableEvaluator
 public import HydraAdmission.EvaluationEnrollment.Selection
 public import HydraQueue.ReportMaterialization
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraWeb.Jobsets.EvaluationAdmission
@@ -31,11 +31,11 @@ namespace Hydra.Web.Jobsets.NativeAttribution
 open Hydra.Controller Hydra.Evaluator
 open RemoteEvaluationWork (Descriptor)
 open ReportMaterialization
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 open EvaluationAdmission
 variable {r : DurableReceipt} {x : Sample} {scope : Scope} {token authority : String}
-  {pool : Pool} {endpoint : Grpc.Endpoint} {reconstructionBytes : Nat} {p : Producer} {s t u v : Token}
+  {pool : Pool} {endpoint : Grpc.Endpoint} {reconstructionBytes : Nat} {p : Producer} {s t u v : World}
 
 /-- An open-journal check requires the exact grant prepared from the
 decoded registration. A historical grant alone confers no launch permission. -/
@@ -53,9 +53,6 @@ public theorem checked_grant (decoded : DurableService.Decodes scope token x.run
       work.profileBinding.toUTF8 = r.binding.producer.journalSource ∧
       some work.operation = r.binding.producer.operation ∧
       work.source = r.binding.producer.reportSource := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   unfold Pool.forRun at issued
   dsimp only at issued
   split at issued
@@ -69,8 +66,8 @@ public theorem checked_grant (decoded : DurableService.Decodes scope token x.run
   dsimp only at issued
   split at issued
   case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok issued; vcgen
-  obtain ⟨work, _, created, next⟩ := step issued
-  obtain ⟨ep, w1, _, done⟩ := step next
+  obtain ⟨work, _, created, next⟩ := EIO.bind_ok issued
+  obtain ⟨ep, w1, _, done⟩ := EIO.bind_ok next
   have hdone : Producer.mk pool.store ep
       ⟨⟨r.attempt.invocation, r.attempt.number⟩, 0, ⟨claimant, none, work.encode⟩⟩ = p ∧ w1 = t := by
     open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen <;> simp_all
@@ -88,7 +85,7 @@ public theorem checked_grant (decoded : DurableService.Decodes scope token x.run
       rw [hw]
   obtain ⟨attempt, journal, profile, bytes, same, src, _⟩ := EvaluationEnrollment.created made
   unfold Producer.checkOpen at checked
-  obtain ⟨reply, w2, looked, ok⟩ := step checked
+  obtain ⟨reply, w2, looked, ok⟩ := EIO.bind_ok checked
   split at ok
   case h_2 => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen
   have hw2 : w2 = v := by
@@ -221,13 +218,13 @@ private theorem notified {receipts : List (Intent × Completion.Key)} {item : In
 /-- The successful materializer step specialized to the ordinary Iets
 gateway. An independent check must supply the reader for this producer. -/
 public def Applied (run : DurableReceipt) (prior : Checkpoint) (reader : Reader) (limit : Nat)
-    (reg : Register) (callback : Note) (progress : Progress) (a b : Token) : Prop :=
+    (reg : Register) (callback : Note) (progress : Progress) (a b : World) : Prop :=
   prior.cursor.attempt = run.attempt ∧ prior.cursor.source = run.binding.producer.reportSource ∧
   prior.cursor.outcome = none ∧
   Core.step reader interpret observeJob reg prior limit (select run) evidence callback a =
     .ok (.ok progress) b
 
-variable {reader : Reader} {prior : Checkpoint} {limit : Nat} {progress : Progress} {a b : Token}
+variable {reader : Reader} {prior : Checkpoint} {limit : Nat} {progress : Progress} {a b : World}
 
 /-- Each returned pair came from an actual page of the supplied reader,
 a selected positive job, a registration reply and a returning callback. -/
@@ -258,7 +255,7 @@ public theorem Applied.positive {item : Intent} {key : Completion.Key}
 /-- An equal report body at the same ordinal cannot justify a returned
 registration from a page carrying a different attributed operation. -/
 public theorem Applied.operation {item : Intent} {key : Completion.Key} {first other profile : ByteArray}
-    {page : Journal.Page ByteArray Event EvaluationOutcome} {stop : Token}
+    {page : Journal.Page ByteArray Event EvaluationOutcome} {stop : World}
     (applied : Applied r prior reader limit registry note progress a b)
     (issued : (item, key) ∈ progress.registrations)
     (original : r.binding.producer.operation = some first)
@@ -274,7 +271,7 @@ public theorem Applied.operation {item : Intent} {key : Completion.Key} {first o
 
 /-- The grant lookup and one returned registration must both be represented
 in the cut. The lookup need not be a current dispatch. -/
-public structure Reflected (cut : Cut) (producer : Producer) (u v : Token) (reg : Register)
+public structure Reflected (cut : Cut) (producer : Producer) (u v : World) (reg : Register)
     (item : Intent) (key : Completion.Key) : Prop where
   /-- Record the exact operation, request and granted assignment. -/
   evaluator : ∀ call n, Producer.call producer = call →

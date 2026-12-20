@@ -48,12 +48,12 @@ def handleBytes (generation : UInt64) (suffix : ByteArray) : ByteArray :=
 
 /-- Reserve before issuing bytes. Never reuse a generation after release,
 expiry, a refused allocation or loss of a reply. -/
-def issue (table : Registration) : IO (Except Status ByteArray) := do
+def issue (table : Registration) : IO (Except Status ByteArray) := ExceptT.run do
   let some generation ← table.reserve
-    | return .error (.resourceExhausted "placement upload generations exhausted")
+    | throw (.resourceExhausted "placement upload generations exhausted")
   let suffix ← IO.getRandomBytes 24
-  unless suffix.size == 24 do return .error (.internal "short placement upload identity")
-  return .ok (handleBytes generation suffix)
+  unless suffix.size == 24 do throw (.internal "short placement upload identity")
+  return handleBytes generation suffix
 
 /-- The client continues to see an opaque lowercase hexadecimal handle. -/
 def draw (table : Registration) : IO (Except Status String) := do

@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraQueueLaws.Registry.ReportMaterialization.History
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueueLaws.Registry.ReportMaterialization.History
@@ -25,10 +27,10 @@ open Hydra.Realization.Registration (Intent State)
 open Hydra.Controller.ReportMaterialization.Runtime
 
 variable {Selection Evidence : Type} [DecidableEq Selection] [DecidableEq Evidence]
+open Hydra.WP
 local notation "Item" => Intent Attempt (List String) Selection Evidence
 local notation "Model" => Hydra.Realization.Registration.State Attempt (List String) Selection Evidence
 local notation "Row" => (Item × Key)
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 private def insertRow (upper : Nat) (state : Model) (row : Row) : Option Model :=
   if (state.bindings row.1.origin).isSome then none
@@ -191,7 +193,7 @@ public def confirm (registry : Provider) (first last : UInt64) (before : Array R
 
 /-- A normal confirmation used this exact provider observation, and the
 two inventories admit a history ending with the indicated receipt. -/
-public theorem confirm_result {registry : Provider} {item : Item} {key : Key} {s t : Token}
+public theorem confirm_result {registry : Provider} {item : Item} {key : Key} {s t : World}
     (ok : confirm registry first last before item key s = .ok (some after) t) :
     registry.observe s = .ok after t ∧ continues first last before after = true ∧
       (item, key) ∈ after ∧
@@ -214,14 +216,14 @@ public theorem confirm_result {registry : Provider} {item : Item} {key : Key} {s
 The relation `samples` associates boundary tokens with inventory rows.
 Its justification belongs to the observer, which must supply complete
 ordered snapshots at the relevant boundaries. -/
-public def Observed (first last : UInt64) (samples : Token → Array Row → Prop)
-    (u : Token) (state : Model) : Prop :=
+public def Observed (first last : UInt64) (samples : World → Array Row → Prop)
+    (u : World) (state : Model) : Prop :=
   ∃ rows, samples u rows ∧ check first last rows = some state
 
 /-- The runtime's positive callback law follows when each observed
 exchange passes the prefix and receipt checks. The observer must supply
 evidence at each exchange, including repeated registrations. -/
-public theorem reflects_of_observations (first last : UInt64) (samples : Token → Array Row → Prop)
+public theorem reflects_of_observations (first last : UInt64) (samples : World → Array Row → Prop)
     (registry : Provider) (callback : Item → Key → IO Unit)
     (observations : ∀ u v w before item key, samples u before →
       registry.ensure item u = .ok (.registered key) v → callback item key v = .ok () w →

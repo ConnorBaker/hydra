@@ -7,7 +7,7 @@ import all HydraWorkerLaws.ExecutionAuthority.Terminal
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorkerSession.Protocol.WorkerControl
 import all HydraAuthority.WorkerExecution
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraFoundationProof.Mutex
 
 namespace Hydra.Agent.ExecutionAuthority.Worker
@@ -15,14 +15,13 @@ open Hydra.Completion
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Agent.Recovery (ManagedJournal ManagedBinding ManagedCursor ExecutionIdentity)
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {Output Decision : Type}
   {worker : Worker UInt64 UInt64 String Output Decision}
   {journal : ManagedJournal UInt64 UInt64 String}
   {boundary : ManagedExecution UInt64 UInt64 String Output}
   {binding : ManagedBinding UInt64 UInt64 String}
-  {h : DispatchHandle} {s t u v : Token} {release : DispatchHandle → IO Bool}
+  {h : DispatchHandle} {s t u v : World} {release : DispatchHandle → IO Bool}
 
 /-- A positive sweep row on the worker without a terminal failure policy.
 The callback starts at the cache read's successor token under the lock.
@@ -30,7 +29,7 @@ The confirmation result itself need not establish whole-attempt closure. -/
 public def Reconciled (worker : Worker UInt64 UInt64 String Output Decision)
     (release : DispatchHandle → IO Bool) (journal : ManagedJournal UInt64 UInt64 String)
     (boundary : ManagedExecution UInt64 UInt64 String Output)
-    (binding : ManagedBinding UInt64 UInt64 String) (h : DispatchHandle) (s t u v : Token) : Prop :=
+    (binding : ManagedBinding UInt64 UInt64 String) (h : DispatchHandle) (s t u v : World) : Prop :=
   h = ⟨binding.key, binding.dispatch⟩ ∧ binding.occurrence = (boundary.identity h).occurrence ∧
   release h u = .ok true v ∧
   ∃ ready attached phase confirm verified rows,
@@ -56,14 +55,14 @@ private theorem finish (policy : worker.terminalFailure = none) (rel : worker.re
       worker.verify (worker.entries.mutex.lock confirm).state = .ok () verified ∧
       ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) verified = ⟨rows, u⟩ := by
   unfold finishRetirement at done
-  obtain ⟨answer, a, boundAt, tail⟩ := eio_bind_ok done
+  obtain ⟨answer, a, boundAt, tail⟩ := EIO.bind_ok done
   split at tail
-  case isFalse => cases (eio_pure_ok tail).1
+  case isFalse => cases (EIO.pure_ok tail).1
   rename_i yes
   subst answer
-  obtain ⟨_, b, check, settled⟩ := eio_bind_ok tail
-  obtain ⟨phase, c, observed, done⟩ := eio_bind_ok check
-  obtain ⟨rfl, hc⟩ := eio_pure_ok done
+  obtain ⟨_, b, check, settled⟩ := EIO.bind_ok tail
+  obtain ⟨phase, c, observed, done⟩ := EIO.bind_ok check
+  obtain ⟨rfl, hc⟩ := EIO.pure_ok done
   subst c
   have effect := settlement_effect settled
   obtain ⟨verified, rows, read, _, _, pin, get, _, cached | write⟩ := effect
@@ -79,16 +78,16 @@ private theorem reconcile_row (policy : worker.terminalFailure = none) (rel : wo
     ∃ u v, worker.Reconciled release journal boundary binding h s t u v := by
   unfold recoverBinding at run
   simp only [policy, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at run
-  obtain ⟨_, _, action, done⟩ := eio_bind_ok run
-  obtain ⟨heq, rfl⟩ := eio_pure_ok done
+  obtain ⟨_, _, action, done⟩ := EIO.bind_ok run
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
   cases heq
   clear run
   have run := EIO.lift_toBaseIO_ok action
   clear action
   split at run
-  case isFalse => cases (eio_pure_ok run).1
+  case isFalse => cases (EIO.pure_ok run).1
   rename_i same
-  obtain ⟨answer, x, retire, rest⟩ := eio_bind_ok run
+  obtain ⟨answer, x, retire, rest⟩ := EIO.bind_ok run
   split at rest
   · rename_i yes
     subst answer
@@ -98,11 +97,11 @@ private theorem reconcile_row (policy : worker.terminalFailure = none) (rel : wo
     have refused : answer = false := by cases answer <;> simp_all
     subst answer
     cases configured : boundary.recoverJoinedFailure <;> rw [configured] at rest
-    case none => cases (eio_pure_ok rest).1
+    case none => cases (EIO.pure_ok rest).1
     rename_i recover
-    obtain ⟨recovered, y, joined, done⟩ := eio_bind_ok rest
+    obtain ⟨recovered, y, joined, done⟩ := EIO.bind_ok rest
     split at done
-    case isFalse => cases (eio_pure_ok done).1
+    case isFalse => cases (EIO.pure_ok done).1
     rename_i yes
     subst recovered
     obtain ⟨u, v, call, a, p, b, c, rows, tail⟩ := finish policy rel done
@@ -116,7 +115,7 @@ public def PagePosition (worker : Worker UInt64 UInt64 String Output Decision)
     (bindings : Array (ManagedBinding UInt64 UInt64 String))
     (results : Array (DispatchHandle × Except IO.Error Settlement))
     (member : ManagedBinding UInt64 UInt64 String) (h : DispatchHandle)
-    (read a b t : Token) : Prop :=
+    (read a b t : World) : Prop :=
   let visit := fun row => worker.recoverBinding journal boundary row true
   visit member a = .ok (h, .ok (.settled true)) b ∧
     ∃ left right prior later,
@@ -127,7 +126,7 @@ public def PagePosition (worker : Worker UInt64 UInt64 String Output Decision)
 /-- Invert the opened worker's sweep through the selected journal, exact
 inventory member, matched occurrence and verified positive release callback. -/
 public theorem reconciled_page {lineage execution launches check}
-    {after next : Option ManagedCursor} {limit : Nat} {results} {initial openedAt : Token}
+    {after next : Option ManagedCursor} {limit : Nat} {results} {initial openedAt : World}
     (opened : openManagedWorkerAt lineage execution release launches boundary initial = .ok worker openedAt)
     (run : (worker.withLaunchCheck check).reconcileManagedPage after limit s = .ok (next, results) t)
     (settled : (h, .ok (.settled true)) ∈ results) :
@@ -139,12 +138,12 @@ public theorem reconciled_page {lineage execution launches check}
   obtain ⟨journal, selected, bindings, read, managed, listed, member, mem, a, b, called⟩ :=
     page_binding run settled
   unfold openManagedWorkerAt at opened
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok opened
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
   cases found : launches.managed <;> rw [found] at rest
-  case none => exact False.elim (eio_throw_absurd rest)
-  obtain ⟨_, _, _, post⟩ := eio_bind_ok rest
-  obtain ⟨_, _, _, done⟩ := eio_bind_ok post
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+  case none => exact False.elim (EIO.throw_ok_absurd rest)
+  obtain ⟨_, _, _, post⟩ := EIO.bind_ok rest
+  obtain ⟨_, _, _, done⟩ := EIO.bind_ok post
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
   cases managed
   obtain ⟨u, v, recovered⟩ := reconcile_row (release := release) rfl rfl called.1
   exact ⟨_, bindings, read, rfl, listed, member, mem, a, b, u, v, called, recovered⟩

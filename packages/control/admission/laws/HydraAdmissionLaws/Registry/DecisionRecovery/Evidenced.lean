@@ -15,7 +15,7 @@ import all HydraCompletionApi.Completion
 import all HydraAdmission.Recoverable
 import all HydraAuthorityLaws.Execution.RequestResolution
 import all HydraAuthorityLaws.Execution.RequestResolution.Refinement
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Reconcile a guarded controller report with decoded SQLite or PostgreSQL
 transactions at one generation. The suffix may settle any assignment of
@@ -27,6 +27,7 @@ namespace Hydra.Controller.DecisionRecovery.Guarded
 open Hydra.Completion Hydra.RequestResolution Hydra.Persistence
 open GrantRecovery (Dispatch project)
 open ConcurrentGrants
+open Hydra.WP
 
 namespace EvidencedHistory
 
@@ -183,7 +184,6 @@ end EvidencedHistory
 
 open EvidencedHistory (Rows Call Reply)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Dispatch64" => Dispatch UInt64 UInt64 String
 
 variable {R E Owner Intent Time Provenance Failure : Type}
@@ -204,7 +204,7 @@ public theorem evidenced_history
     {work : Key → Dispatch64 → IO (Option E)}
     {classify : Key → Dispatch64 → E → IO (Option (Evidenced.Decision R))}
     {w : Dispatch64} {e : E} {result : Except IO.Error Authorized.ResolveResult}
-    {s t : Token} {decision : Evidenced.Decision R}
+    {s t : World} {decision : Evidenced.Decision R}
     {log : Journal UInt64 UInt64 String} {before : Evidenced.State UInt64 UInt64 String R}
     {engine : Sql.Engine} {slots : Finset Authorized.Assignment}
     {calls order : List (Invocation (Call R) (Reply R))} {final : Rows R}
@@ -221,7 +221,7 @@ public theorem evidenced_history
     (check : ∀ b c, classify original.key w e b = .ok (some decision) c →
       provider.propose rules (decode e).attempt (decode e).observed = some decision)
     (cuts : Sql.Cuts calls (first :: order))
-    (invoked : Nat → Token → Token → Prop)
+    (invoked : Nat → World → World → Prop)
     (pair : ∀ c, (store.resolve original.key w.claimant w.assignment decision).toBaseIO c =
       ⟨result, t⟩ →
       invoked first.start c t ∧

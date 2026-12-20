@@ -7,7 +7,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observati
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Group
@@ -32,19 +32,17 @@ open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 -- Early.ledger takes a roster lock for admissions, even for a query.
 -- Use the same identity guard as the ordinary read-only observer.
 
-private theorem preserved {l link : GroupLink} {s t : Token}
+private theorem preserved {l link : GroupLink} {s t : World}
     (ok : verifiedGroup l s = .ok link t) :
     link.rule = l.rule ∧ link.route = l.route ∧ link.destination.config = l.destination.config := by
   apply Triple.of_ok ok
   unfold verifiedGroup ManagedWarm.boundGroup
   vcgen <;> grind
 
-private theorem exactTrigger {e scope token placement trigger} {s t : Token}
+private theorem exactTrigger {e scope token placement trigger} {s t : World}
     (ok : Reconcile.triggerAt e scope token placement s = .ok trigger t) :
     trigger.scope = scope ∧ trigger.token = token := by
   apply Triple.of_ok ok
@@ -56,7 +54,7 @@ refer to the same trigger. The physical producer comes from the successor.
 The destination observation checks every index under the original rule. -/
 public def GroupAssociated (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) (original target : JournalAuthority.Id)
-    (p : Producer) (item : SelectedIntent) (key : Key) (s t : Token) : Prop :=
+    (p : Producer) (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
   ∃ link a trigger b call expected c view u winner v bytes x d y z decision,
     let e := link.evaluator
     let g : Grant := ⟨call, 0, original.val⟩
@@ -113,7 +111,7 @@ grouped selection or an assignment-one delivered successor association whose
 replacement authority is pinned by the winning replacement grant descriptor. -/
 public def AnyGroupAssociated (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id)
-    (p : Producer) (item : SelectedIntent) (key : Key) (s t : Token) : Prop :=
+    (p : Producer) (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
   ∃ link a trigger b call expected c view v winner,
     let e := link.evaluator
     verifiedGroup l s = .ok link a ∧
@@ -184,7 +182,7 @@ public theorem inspectedAnyGroup_observed {l render scope token placement origin
 verifying the grouped link, trigger and enrolled proposal. -/
 public def HigherAssignment (l : GroupLink) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∃ link a trigger b call expected c view winner,
     verifiedGroup l s = .ok link a ∧
     Reconcile.triggerAt link.evaluator scope token placement a = .ok trigger b ∧

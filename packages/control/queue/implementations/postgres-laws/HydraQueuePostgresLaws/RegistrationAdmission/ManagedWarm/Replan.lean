@@ -27,8 +27,6 @@ set_option experimental.vcgen true
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- A replacement grant at `nextAssign` is returned only after observing a
 pending held grant on `targetClaimant`, atomically fencing it as `.unused` in
 the launch journal, releasing its held slot, checking `admissible fallback`,

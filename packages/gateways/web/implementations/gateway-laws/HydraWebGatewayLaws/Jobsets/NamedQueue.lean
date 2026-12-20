@@ -21,7 +21,7 @@ public import HydraWeb.Jobsets.NamedResult
 public import HydraWeb.Jobsets.RouteLoad
 public import HydraQueueSQLite.NamedRealizationConsumer
 public import HydraTransport.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueueSQLiteLaws.NamedRealizationConsumer
 public import HydraWebGatewayLaws.Jobsets.NamedResult.Runtime
 public import HydraWebGatewayLaws.Jobsets.RouteLoad
@@ -93,7 +93,7 @@ public theorem readRouteHolds_disabled (sqlite : System.FilePath) (config : Conf
 
 /-- An affirmative observation uses this exact worker and both original pins. -/
 public theorem checkRoute_answered (history scope : String) (worker : NamedRealizationConsumer.Route)
-    (remaining : Nat) {s t : ST.Internal.Void IO.RealWorld} {row : RouteObservation}
+    (remaining : Nat) {s t : Hydra.WP.World} {row : RouteObservation}
     (read : checkRoute history scope worker remaining s = .ok row t)
     (answer : row.response = .answered) :
     row.claimant = worker.claimant ∧
@@ -101,10 +101,7 @@ public theorem checkRoute_answered (history scope : String) (worker : NamedReali
         ⟨worker.host, worker.port.toUInt16, min remaining (min 500 (worker.timeoutMs.getD 500))⟩
         ⟨history, scope, worker.claimant⟩ s = .ok true t := by
   unfold checkRoute at read
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : ST.Internal.Void IO.RealWorld}
-      (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  obtain ⟨reply, w, call, read⟩ := step read
+  obtain ⟨reply, w, call, read⟩ := Hydra.WP.EIO.bind_ok read
   have hok : RouteObservation.mk worker.claimant (if reply then .answered else .unconfirmed) = row ∧ w = t := by
     open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok read; vcgen <;> simp_all
   obtain ⟨rfl, rfl⟩ := hok
@@ -124,7 +121,7 @@ even if all meters were unavailable. Each successful cut checks that same
 history, worker scope and pool after the samples. -/
 public theorem readRouteLoads_exact {sqlite : System.FilePath} {config : Config}
     {lineage : LedgerLineage} {identity : String} {rows : Array RouteLoad}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : Hydra.WP.World}
     (ok : readRouteLoads sqlite config lineage identity s = .ok (some rows) t) :
     config.realizationRoutes = some (rows.map (·.claimant)) ∧
     ∃ manifest, config.routeLoads = some manifest ∧ manifest.history = lineage.identity ∧
@@ -158,10 +155,7 @@ public theorem readRouteLoads_exact {sqlite : System.FilePath} {config : Config}
       simp only [OptionT.run_lift] at ok
       rw [show (loadGuardM { sqlite := sqlite, config := config, lineage := lineage, identity := identity }) =
         loadGuard sqlite config lineage identity from rfl] at ok
-      have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : ST.Internal.Void IO.RealWorld}
-          (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-      obtain ⟨rows', w, measured, ok⟩ := step ok
+      obtain ⟨rows', w, measured, ok⟩ := Hydra.WP.EIO.bind_ok ok
       have hok : some rows' = some rows ∧ w = t := by
         open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen <;> simp_all
       obtain ⟨hrows, rfl⟩ := hok
@@ -189,7 +183,7 @@ public theorem readRouteLoads_disabled (sqlite : System.FilePath) (config : Conf
 the configured claimants and the complete provider response in order. -/
 public theorem readRouteHolds_exact {sqlite : System.FilePath} {config : Config}
     {lineage : LedgerLineage} {identity : String} {rows : Array RouteHold}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : Hydra.WP.World}
     (read : readRouteHolds sqlite config lineage identity s = .ok (some rows) t) :
     config.readRouteHolds = true ∧ config.realizationRoutes = some (rows.map (·.claimant)) ∧
     ResourceReservedSQLite.scopedHeldCounts sqlite config.ledger lineage identity config.pool
@@ -222,7 +216,7 @@ public theorem readRouteHolds_exact {sqlite : System.FilePath} {config : Config}
       rw [OptionT.run_lift, bind_assoc] at read
       let query := ResourceReservedSQLite.scopedHeldCounts sqlite config.ledger lineage identity
         config.pool DurableQueue.firstRealization DurableQueue.lastRealization routes
-      have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : ST.Internal.Void IO.RealWorld}
+      have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Hydra.WP.World}
           (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
         open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
       obtain ⟨rawRes, w', raw, done⟩ := step read
@@ -267,7 +261,7 @@ public theorem openSQLiteWithIdentity_observations {sqlite database : System.Fil
     {registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}
     {encode : String → Array (String × Option String) → ByteArray}
     {gateway : Gateway} {lineage : LedgerLineage} {identity : String}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : Hydra.WP.World}
     (opened : openSQLiteWithIdentity sqlite database config registry encode s =
       .ok (gateway, lineage, identity) t) :
     config.checkRoster database = .ok () ∧
@@ -275,12 +269,9 @@ public theorem openSQLiteWithIdentity_observations {sqlite database : System.Fil
     config.checkLoads lineage.identity identity = .ok () ∧
     gateway.routeLoads = readRouteLoads sqlite config lineage identity := by
   unfold openSQLiteWithIdentity at opened
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : ST.Internal.Void IO.RealWorld}
-      (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   split at opened
   case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok opened; vcgen
-  obtain ⟨_, _, valid, opened⟩ := step opened
+  obtain ⟨_, _, valid, opened⟩ := Hydra.WP.EIO.bind_ok opened
   constructor
   · cases check : config.checkRoster database with
     | error e =>
@@ -289,20 +280,20 @@ public theorem openSQLiteWithIdentity_observations {sqlite database : System.Fil
     | ok u => cases u; rfl
   · dsimp only at opened
     iterate 6
-      obtain ⟨_, _, _, opened⟩ := step opened
-    obtain ⟨store, _, _, opened⟩ := step opened
-    obtain ⟨_, _, _, opened⟩ := step opened
-    obtain ⟨id', _, _, opened⟩ := step opened
+      obtain ⟨_, _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
+    obtain ⟨store, _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
+    obtain ⟨_, _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
+    obtain ⟨id', _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
     iterate 4
-      obtain ⟨_, _, _, opened⟩ := step opened
+      obtain ⟨_, _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
     cases pin : store.authority.lineage with
     | none =>
       rw [pin] at opened
       exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok opened; vcgen
     | some lin' =>
       rw [pin] at opened
-      obtain ⟨_, _, checked, opened⟩ := step opened
-      obtain ⟨_, _, _, opened⟩ := step opened
+      obtain ⟨_, _, checked, opened⟩ := Hydra.WP.EIO.bind_ok opened
+      obtain ⟨_, _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
       have hok : gateway.routeHolds = readRouteHolds sqlite config lineage identity ∧
           gateway.routeLoads = readRouteLoads sqlite config lineage identity ∧
           lin' = lineage ∧ id' = identity := by
@@ -323,7 +314,7 @@ public theorem openSQLiteWithIdentity_holds {sqlite database : System.FilePath} 
     {registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}
     {encode : String → Array (String × Option String) → ByteArray}
     {gateway : Gateway} {lineage : LedgerLineage} {identity : String}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : Hydra.WP.World}
     (opened : openSQLiteWithIdentity sqlite database config registry encode s =
       .ok (gateway, lineage, identity) t) :
     config.checkRoster database = .ok () ∧

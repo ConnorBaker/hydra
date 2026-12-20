@@ -5,48 +5,11 @@ import all HydraNixExecutionLaws.NixExecutionBoundary.Service
 import all HydraNixExecutionRecovery.Boundary
 import all HydraNixExecution.NixExecutionBoundary.Core
 import all HydraNixExecution.NixExecutionBoundary.Admitted
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Agent.NixExecutionBoundary
 
 open Lean Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary Hydra.WP Std.WP
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
-private theorem eio_throw_absurd {α : Type} {e : IO.Error} {a : α} {s t : Token}
-    (h : (throw e : IO α) s = .ok a t) : False := by
-  have hwp := (Spec.throw_EIO (ε := IO.Error) (α := α) e
-    (fun _ _ => False) (fun _ _ => True)).le_wp s trivial
-  rw [EIO.wp_apply_eq] at hwp
-  dsimp only [throw, MonadExcept.throw, throwThe] at h
-  rw [h] at hwp
-  exact hwp
-
-private theorem eio_bind_throw_absurd {α β : Type} {e : IO.Error} {k : α → IO β} {b : β} {s t : Token}
-    (h : ((throw e : IO α) >>= k) s = .ok b t) : False := by
-  obtain ⟨_, _, herr, _⟩ := eio_bind_ok h
-  exact eio_throw_absurd herr
 
 /-- Connect the detached request to its protected payload, worker instance
 and exact occurrence. -/
@@ -63,7 +26,7 @@ execution. It carries no observation of local quiescence. -/
 public def AdmittedRead (remote : RemoteReader) (endpoint : AdmissionEndpoint)
     (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity) : Prop :=
   ∀ {history scope host : String} {claimant : UInt64} {port timeoutMs : Nat}
-    {grant : Handle UInt64 UInt64 String} {claim : Recovery.ManagedPermission} {s t : Token},
+    {grant : Handle UInt64 UInt64 String} {claim : Recovery.ManagedPermission} {s t : World},
     remote history scope claimant host port timeoutMs grant s = .ok (some claim) t →
       (∃ observed, (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
           worker grant occurrence s = .ok (some observed) t) ∧
@@ -74,11 +37,11 @@ private theorem admitted_readback (worker : WorkerInstance) (occurrence : Recove
       endpoint worker occurrence := by
   intro history scope host claimant port timeoutMs grant claim s t read
   unfold admittedRead at read
-  obtain ⟨observed, _, called, returned⟩ := eio_bind_ok read
+  obtain ⟨observed, _, called, returned⟩ := EIO.bind_ok read
   cases observed with
-  | none => cases (eio_pure_ok returned).1
+  | none => cases (EIO.pure_ok returned).1
   | some value =>
-    obtain ⟨hval, rfl⟩ := eio_pure_ok returned
+    obtain ⟨hval, rfl⟩ := EIO.pure_ok returned
     cases hval
     exact ⟨⟨value, called⟩, value.property, rfl⟩
 
@@ -87,7 +50,7 @@ includes the actual managed admission call and ties it to the local decision. -/
 public theorem AdmittedRead.port
     {remote : RemoteReader} {endpoint : AdmissionEndpoint} {worker : WorkerInstance}
     {occurrence : Recovery.ExecutionIdentity} {payload report : String} {config : Configuration}
-    {dir : Boundary} {binding : Binding} {rooted : Bool} {b t : Token}
+    {dir : Boundary} {binding : Binding} {rooted : Bool} {b t : World}
     {history scope host : String} {claimant : UInt64} {port timeoutMs : Nat}
     (readback : AdmittedRead remote endpoint worker occurrence)
     (joined : ClaimedJoin payload config dir binding report rooted b t remote)
@@ -104,21 +67,21 @@ public theorem AdmittedRead.port
 
 /-- A detached managed invocation returning a completed report followed the
 ordinary exclusive entry and completed join for the instance-bound reader. -/
-public theorem completed_admitted_entry {request report : String} {s t : Token}
+public theorem completed_admitted_entry {request report : String} {s t : World}
     {endpoint : AdmissionEndpoint} (done : executeAdmitted request endpoint s = .ok (.completed report) t) :
     ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
       (remote : RemoteReader) (config : Configuration) (dir : Boundary)
-      (binding : Binding) (rooted : Bool) (b : Token)
+      (binding : Binding) (rooted : Bool) (b : World)
       (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat),
       AdmittedInput request payload worker occurrence (.remoteNamed history scope claimant host port timeoutMs) ∧
       AdmittedRead remote endpoint worker occurrence ∧
       ClaimedJoin payload config dir binding report rooted b t remote := by
   unfold executeAdmitted at done
-  obtain ⟨json, _, parsed, done⟩ := eio_bind_ok done
-  obtain ⟨input, _, decodedInput, done⟩ := eio_bind_ok done
+  obtain ⟨json, _, parsed, done⟩ := EIO.bind_ok done
+  obtain ⟨input, _, decodedInput, done⟩ := EIO.bind_ok done
   split at done
-  case isFalse => exact False.elim (eio_bind_throw_absurd done)
-  obtain ⟨worker, _, parsedWorker, done⟩ := eio_bind_ok done
+  case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans done
+  obtain ⟨worker, _, parsedWorker, done⟩ := EIO.bind_ok done
   cases mode : input.execution.handoff.configuration.launches <;> simp only [mode] at done
   case remoteNamed history scope claimant host port timeoutMs =>
     obtain ⟨config, _, binding, _, _, link, _, _, _, _, b, dir, _, _, trace, _⟩ :=
@@ -126,7 +89,7 @@ public theorem completed_admitted_entry {request report : String} {s t : Token}
     exact ⟨_, worker, _, _, config, dir, binding, link.isSome, b, history, scope, host, claimant, port, timeoutMs,
       ⟨json, input, (IO.ofExcept_ok parsed).1, (IO.ofExcept_ok decodedInput).1, (IO.ofExcept_ok parsedWorker).1, rfl, rfl, mode⟩,
       admitted_readback _ _ _, trace⟩
-  all_goals exact False.elim (eio_throw_absurd done)
+  all_goals exact False.elim (EIO.throw_ok_absurd done)
 
 namespace Admitted
 
@@ -150,15 +113,15 @@ public def PayloadInput (payload : String) (route : Ledger) (binding : Binding) 
 instance-qualified read through publication and root reservation to the
 configured manager call. Specialize to `.scoped` for the Pod provider.
 The public envelope and the redecoded payload remain separate witnesses. -/
-public theorem ordered_entry {manager : ProcessManager} {request report : String} {s t : Token} {endpoint : AdmissionEndpoint}
+public theorem ordered_entry {manager : ProcessManager} {request report : String} {s t : World} {endpoint : AdmissionEndpoint}
     (done : execute request endpoint manager s = .ok (.completed report) t) :
     ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
       (originalRoute : Ledger) (originalBinding : Binding) (dir : Boundary)
       (binding : Binding) (path : System.FilePath)
-      (a b c : Token) (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat)
+      (a b c : World) (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat)
       (observed : { observed : Recovery.ExecutionIdentity // observed = occurrence })
       (config : Configuration) (installable : String) (buildMode : BuildMode)
-      (root : System.FilePath) (result : CommandExit) (u v : Token),
+      (root : System.FilePath) (result : CommandExit) (u v : World),
       Input request payload worker occurrence originalRoute originalBinding ∧ occurrence = dir.identity binding ∧
       PayloadInput payload (.remoteNamed history scope claimant host port timeoutMs) binding ∧
       (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
@@ -170,12 +133,12 @@ public theorem ordered_entry {manager : ProcessManager} {request report : String
       ManagerReply config (buildUnitName occurrence) installable buildMode (some root) result u v manager ∧
       result.exitCode = 0 ∧ result.report = report := by
   unfold execute at done
-  obtain ⟨json, _, parsed, done⟩ := eio_bind_ok done
-  obtain ⟨input, _, decodedInput, done⟩ := eio_bind_ok done
+  obtain ⟨json, _, parsed, done⟩ := EIO.bind_ok done
+  obtain ⟨input, _, decodedInput, done⟩ := EIO.bind_ok done
   split at done
-  case isFalse => exact False.elim (eio_bind_throw_absurd done)
+  case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans done
   rename_i canonical
-  obtain ⟨worker, _, parsedWorker, done⟩ := eio_bind_ok done
+  obtain ⟨worker, _, parsedWorker, done⟩ := EIO.bind_ok done
   obtain ⟨cw⟩ := completed_admission_using done
   rcases cw with ⟨config, scope, binding, installable, buildMode, link, result, u, v, _, _, dir,
     _, sameScope, trace, reply, zero, reportEq⟩
@@ -187,11 +150,11 @@ public theorem ordered_entry {manager : ProcessManager} {request report : String
     simp only [mode, operations, observeNamed] at read
     split at read
     case isFalse =>
-      obtain ⟨_, _, impossible, _⟩ := eio_bind_ok read
-      exact False.elim (eio_throw_absurd impossible)
+      obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok read
+      exact False.elim (EIO.throw_ok_absurd impossible)
     rename_i pinned
-    obtain ⟨_, _, queried, done⟩ := eio_bind_ok read
-    obtain ⟨heq, hw⟩ := eio_pure_ok done
+    obtain ⟨_, _, queried, done⟩ := EIO.bind_ok read
+    obtain ⟨heq, hw⟩ := EIO.pure_ok done
     cases heq
     rw [hw] at queried
     obtain ⟨⟨observed, called⟩, same, _⟩ := admitted_readback _ _ _ queried
@@ -216,12 +179,12 @@ public theorem ordered_entry {manager : ProcessManager} {request report : String
 /-- The slim invocation reads admission for its decoded route and original
 actor. The matched occurrence enters the shared local decision and writes
 a protected join. -/
-public theorem completed_entry {request report : String} {s t : Token} {endpoint : AdmissionEndpoint}
+public theorem completed_entry {request report : String} {s t : World} {endpoint : AdmissionEndpoint}
     (done : execute request endpoint .systemd s = .ok (.completed report) t) :
     ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
       (originalRoute : Ledger) (originalBinding : Binding) (dir : Boundary)
       (binding : Binding) (path : System.FilePath)
-      (a b c : Token) (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat)
+      (a b c : World) (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat)
       (observed : { observed : Recovery.ExecutionIdentity // observed = occurrence }),
       Input request payload worker occurrence originalRoute originalBinding ∧ occurrence = dir.identity binding ∧
       PayloadInput payload (.remoteNamed history scope claimant host port timeoutMs) binding ∧

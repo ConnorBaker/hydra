@@ -1,6 +1,6 @@
 module
 public import HydraWorker.ExecutionAuthority.Observation
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraFoundationProof.Mutex
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraAuthority.WorkerExecution
@@ -16,55 +16,40 @@ open Hydra.WorkerExecution (Phase StartResult)
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {Output Decision : Type}
     {worker : Worker UInt64 UInt64 String Output Decision}
-    {handle : DispatchHandle} {s t : Token}
-
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
-  EIO.bind_ok ok
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  EIO.pure_ok ok
-
-private theorem eio_throw_absurd {α : Type} {e : IO.Error} {a : α} {s t : Token}
-    (h : (throw e : IO α) s = .ok a t) : False :=
-  EIO.throw_ok_absurd h
+    {handle : DispatchHandle} {s t : World}
 
 private theorem atomic_ok {α β} {m : Std.Mutex α} {body : Std.AtomicT α IO β}
     {r : β} (ok : m.atomically body s = .ok r t) :
     ∃ u, body (Mutex.ref m) (m.mutex.lock s).state = .ok r u ∧ (m.mutex.unlock u).state = t :=
   Mutex.atomically_ok ok
 
-private abbrev Atomic {α β} (m : Std.AtomicT α IO β) (ref : IO.Ref α) (s : Token) (r : β) (t : Token) := m ref s = .ok r t
+private abbrev Atomic {α β} (m : Std.AtomicT α IO β) (ref : IO.Ref α) (s : World) (r : β) (t : World) := m ref s = .ok r t
 
 private theorem atomic_bind {α β γ} {ref : IO.Ref α} {m : Std.AtomicT α IO β}
     {f : β → Std.AtomicT α IO γ} {r : γ} (h : (m >>= f) ref s = .ok r t) :
     ∃ b u, m ref s = .ok b u ∧ Atomic (f b) ref u r t :=
   AtomicT.bind_ok.mp h
 
-private theorem atomic_pure_bind {α β γ} (x : β) (f : β → Std.AtomicT α IO γ) (r : IO.Ref α) (s : Token) :
+private theorem atomic_pure_bind {α β γ} (x : β) (f : β → Std.AtomicT α IO γ) (r : IO.Ref α) (s : World) :
     (pure x >>= f) r s = f x r s :=
   AtomicT.pure_bind_eq x f r s
 
-private theorem atomic_pure_ok {α β} {a b : β} {r : IO.Ref α} {s t : Token}
+private theorem atomic_pure_ok {α β} {a b : β} {r : IO.Ref α} {s t : World}
     (h : (pure a : Std.AtomicT α IO β) r s = .ok b t) : a = b ∧ s = t :=
   AtomicT.pure_ok h
 
-private theorem atomic_lift_baseIO_ok {α β} {x : BaseIO β} {r : IO.Ref α} {b : β} {s t : Token}
+private theorem atomic_lift_baseIO_ok {α β} {x : BaseIO β} {r : IO.Ref α} {b : β} {s t : World}
     (h : (liftM x : Std.AtomicT α IO β) r s = .ok b t) : x s = .mk b t :=
   AtomicT.lift_BaseIO_EIO_ok h
 
-private theorem atomic_lift_io_ok {α β} {x : IO β} {r : IO.Ref α} {b : β} {s t : Token}
+private theorem atomic_lift_io_ok {α β} {x : IO β} {r : IO.Ref α} {b : β} {s t : World}
     (h : (liftM x : Std.AtomicT α IO β) r s = .ok b t) : x s = .ok b t :=
   AtomicT.lift_EIO_ok h
 
 private theorem atomic_map_pure_ne {α β γ} {f : β → γ} {x : Std.AtomicT α IO β}
-    {r : IO.Ref α} {s t : Token} {c : γ}
+    {r : IO.Ref α} {s t : World} {c : γ}
     (h : (f <$> x) r s = .ok c t) (hne : ∀ b, f b ≠ c) : False :=
   AtomicT.map_ne_absurd h hne
 
@@ -80,7 +65,7 @@ public def Journaled (worker : Worker UInt64 UInt64 String Output Decision) : Pr
 /-- The actual managed or ordinary claim invocation acquired permission for
 this exact handle. Managed workers submit the configured occurrence. -/
 public def Acquired (worker : Worker UInt64 UInt64 String Output Decision)
-    (handle : DispatchHandle) (s t : Token) : Prop :=
+    (handle : DispatchHandle) (s t : World) : Prop :=
   match worker.managed with
   | some (journal, boundary) =>
     journal.claim handle.key handle.dispatch (boundary.identity handle) s = .ok .acquired t
@@ -90,13 +75,13 @@ public def Acquired (worker : Worker UInt64 UInt64 String Output Decision)
 private abbrev Entries (Output : Type) := Array (Entry UInt64 UInt64 String Output)
 
 private def sample (worker : Worker UInt64 UInt64 String Output Decision)
-    (handle : DispatchHandle) (s : Token) (ready : Bool) (rows : Entries Output) (u : Token) : Prop :=
+    (handle : DispatchHandle) (s : World) (ready : Bool) (rows : Entries Output) (u : World) : Prop :=
   ∃ a b, worker.verify s = .ok () a ∧ worker.checkFreshLaunch handle a = .ok ready b ∧
     ((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock b).state = ⟨rows, u⟩
 
 /-- The phase of the exact matching cache entry read by Start. -/
 public def StartRead (worker : Worker UInt64 UInt64 String Output Decision)
-    (handle : DispatchHandle) (s : Token) (p : Phase) : Prop :=
+    (handle : DispatchHandle) (s : World) (p : Phase) : Prop :=
   ∃ ready rows u i row, sample worker handle s ready rows u ∧
     findExact rows handle = some (i, row) ∧ row.phase = p
 
@@ -132,7 +117,7 @@ private theorem post_exact {Output : Type} {entries : Array (Entry UInt64 UInt64
 the action and active phase and unlocked its cache. The task itself may be
 pending, unsuccessful or unobserved. -/
 public def Handoff (worker : Worker UInt64 UInt64 String Output Decision)
-    (handle : DispatchHandle) (s u v t : Token) : Prop :=
+    (handle : DispatchHandle) (s u v t : World) : Prop :=
   ∃ rows i row action written, sample worker handle s true rows u ∧
     findExact rows handle = some (i, row) ∧ row.phase = .pending ∧
     let launched := IO.asTask (worker.execute handle) (prio := .dedicated) v
@@ -150,8 +135,8 @@ public theorem start_handoff
     (journ : worker.Journaled) :
     ∃ u v, worker.Acquired handle u v ∧ worker.Handoff handle s u v t := by
   unfold start at ok
-  obtain ⟨_, a, check, rest⟩ := eio_bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := eio_bind_ok rest
+  obtain ⟨_, a, check, rest⟩ := EIO.bind_ok ok
+  obtain ⟨ready, b, eligible, body⟩ := EIO.bind_ok rest
   obtain ⟨endLock, locked, released⟩ := atomic_ok body
   obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
   have read : sample worker handle s ready rows u := ⟨a, b, check, eligible, read_ok got⟩
@@ -171,7 +156,7 @@ public theorem start_handoff
   split at branch
   case isFalse => cases (atomic_pure_ok branch).1
   subst ready
-  have finish (v : Token) (claim : worker.Acquired handle u v)
+  have finish (v : World) (claim : worker.Acquired handle u v)
       (action : Atomic (do
         let task ← IO.asTask (worker.execute handle) (prio := .dedicated)
         set (rows.set! i { row with phase := .active, action := some task })
@@ -238,7 +223,7 @@ public theorem start_pending {p : Phase} (ok : worker.start handle s = .ok .star
 A retained claim can restore active or quiescent state directly. Only
 an insertion at pending represents a new held-to-pending transition. -/
 public def Attachment (worker : Worker UInt64 UInt64 String Output Decision)
-    (handle : DispatchHandle) (s t : Token) (inserted : Bool) (p : Phase) : Prop :=
+    (handle : DispatchHandle) (s t : World) (inserted : Bool) (p : Phase) : Prop :=
   ∃ a rows b z, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
     ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ (worker.entries.mutex.unlock z).state = t ∧
     match findEntry rows handle with
@@ -273,7 +258,7 @@ public theorem bind_attachment (ok : worker.bind handle s = .ok .bound t) :
     simp only at branch
     obtain ⟨perm, c, _, consider⟩ := atomic_bind branch
     have pushed (p : Phase) (adm : p = .pending ∨ p = .active ∨ p = .quiescent)
-        (u : Token) (done : Atomic (do
+        (u : World) (done : Atomic (do
           set (rows.push ⟨handle, p, none⟩)
           pure BindResult.bound) (Mutex.ref worker.entries) u .bound z) :
         ∃ inserted p, worker.Attachment handle s t inserted p := by
@@ -340,9 +325,9 @@ public theorem opened {execute attest}
     worker.Journaled ∧ ∀ (h : DispatchHandle) u v, worker.Acquired h u v ↔
       journal.claim h.key h.dispatch u = .ok .acquired v := by
   unfold openWorker at opened
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok opened
-  obtain ⟨_, _, _, done⟩ := eio_bind_ok rest
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
+  obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
   exact ⟨rfl, fun h u v => by simp [Acquired]⟩
 
 /-- The managed claim and the posted action use one journal and one
@@ -357,13 +342,13 @@ private theorem managedAt {lineage execution release boundary}
     (opened : openManagedWorkerAt lineage execution release journal boundary s = .ok worker t) :
     ∃ j, journal.managed = some j ∧ worker.ManagedLaunch journal j boundary := by
   unfold openManagedWorkerAt at opened
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok opened
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
   cases found : journal.managed <;> simp only [found] at rest
-  · exact absurd (eio_throw_absurd rest) False.elim
+  · exact absurd (EIO.throw_ok_absurd rest) False.elim
   · rename_i j
-    obtain ⟨_, _, _, post⟩ := eio_bind_ok rest
-    obtain ⟨_, _, _, done⟩ := eio_bind_ok post
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+    obtain ⟨_, _, _, post⟩ := EIO.bind_ok rest
+    obtain ⟨_, _, _, done⟩ := EIO.bind_ok post
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
     exact ⟨j, rfl, rfl, rfl, fun _ => rfl⟩
 
 /-- Opening the local worker installs the journal capability and the
@@ -415,7 +400,7 @@ public theorem ManagedLaunch.wrong_handle (route : worker.ManagedLaunch journal 
 
 /-- The guarded Start could not locate a cache entry for the full handle. -/
 public def Missing (worker : Worker UInt64 UInt64 String Output Decision)
-    (handle : DispatchHandle) (s : Token) : Prop :=
+    (handle : DispatchHandle) (s : World) : Prop :=
   ∃ ready rows u, sample worker handle s ready rows u ∧ findExact rows handle = none
 
 /-- A returned Start result either arises from a local read, or reports
@@ -423,8 +408,8 @@ unavailability after a cache miss. A miss is outside the attached session. -/
 public theorem start_read {result} (ok : worker.start handle s = .ok result t) :
     (∃ p, worker.StartRead handle s p) ∨ (worker.Missing handle s ∧ result = .unavailable) := by
   unfold start at ok
-  obtain ⟨_, a, check, rest⟩ := eio_bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := eio_bind_ok rest
+  obtain ⟨_, a, check, rest⟩ := EIO.bind_ok ok
+  obtain ⟨ready, b, eligible, body⟩ := EIO.bind_ok rest
   obtain ⟨_, locked, _⟩ := atomic_ok body
   obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
   have read : sample worker handle s ready rows u := ⟨a, b, check, eligible, read_ok got⟩
@@ -441,11 +426,11 @@ public theorem start_read {result} (ok : worker.start handle s = .ok result t) :
 /-- An existing action reply is impossible from a pending cache entry,
 even if a different worker has already consumed the same grant. -/
 public theorem pending_not_existing (seen : worker.StartRead handle s .pending)
-    (t : Token) : worker.start handle s ≠ .ok .existing t := by
+    (t : World) : worker.start handle s ≠ .ok .existing t := by
   intro ok
   unfold start at ok
-  obtain ⟨_, a, verify, rest⟩ := eio_bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := eio_bind_ok rest
+  obtain ⟨_, a, verify, rest⟩ := EIO.bind_ok ok
+  obtain ⟨ready, b, eligible, body⟩ := EIO.bind_ok rest
   obtain ⟨_, locked, _⟩ := atomic_ok body
   obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
   obtain ⟨_, _, _, _, _, ⟨_, _, check, checked, read⟩, found, pending⟩ := seen
@@ -471,7 +456,7 @@ public theorem pending_not_existing (seen : worker.StartRead handle s .pending)
 /-- Action presence at the second, locked Start read. The preflight
 check can already have failed before this read. -/
 public def StartAction (worker : Worker UInt64 UInt64 String Output Decision)
-    (handle : DispatchHandle) (s : Token) (present : Bool) : Prop :=
+    (handle : DispatchHandle) (s : World) (present : Bool) : Prop :=
   ∀ ready rows u i row, sample worker handle s ready rows u →
     findExact rows handle = some (i, row) → row.action.isSome = present
 
@@ -482,8 +467,8 @@ public theorem active_retry {present : Bool} {result : StartResult}
     (seen : worker.StartRead handle s .active) (kept : worker.StartAction handle s present) :
     result = if present then .existing else .unavailable := by
   unfold start at ok
-  obtain ⟨_, a, verify, rest⟩ := eio_bind_ok ok
-  obtain ⟨ready, b, eligible, body⟩ := eio_bind_ok rest
+  obtain ⟨_, a, verify, rest⟩ := EIO.bind_ok ok
+  obtain ⟨ready, b, eligible, body⟩ := EIO.bind_ok rest
   obtain ⟨_, locked, _⟩ := atomic_ok body
   obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
   obtain ⟨_, _, _, _, row, read, found, phase⟩ := seen

@@ -3,7 +3,7 @@ module
 public import HydraQueueLaws.Registry.RealizationInventory
 public import HydraRegistryStorage.RealizationRegistration
 import all HydraRegistryStorage.RealizationRegistration
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import Lean.Data.Json
 
 /-! Reflect a decoded SQL projection into one protected registration history.
@@ -13,21 +13,9 @@ namespace Hydra.Controller.RealizationInventory
 
 open Hydra.Controller.ReportMaterialization
 open Hydra.Controller.RegistrationSql
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-variable {s t : Token} {rows : Array Row}
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-end
+variable {s t : World} {rows : Array Row}
 
 /-- A field of the committed SQL projection decodes without changing the
 world token. The caller relates stored values to serialized fields. -/
@@ -59,7 +47,7 @@ can appear more than once and registrations can be absent. -/
 
 private theorem consume {α β : Type} {x : IO α} {a : α} {k : α → IO β} {b : β}
     (field : Field x a) (done : (x >>= k) s = .ok b t) : k a s = .ok b t := by
-  exact (Hydra.WP.EIO.bind_of_ok k (field s)).symm.trans done
+  exact (EIO.bind_of_ok k (field s)).symm.trans done
 
 /-- A successful decode of such a projection reflects bindings in the
 replayed registry. No equality between raw SQL encodings is inferred. -/
@@ -69,7 +57,7 @@ public theorem reflected {answer : String} {decodeKey : String → IO UInt64}
     (source : Projected decodeKey answer start calls) : Reflects (Runtime.history start calls) rows := by
   unfold decodeInventory at read
   split at read
-  · obtain ⟨hr, _⟩ := eio_pure_ok read
+  · obtain ⟨hr, _⟩ := EIO.pure_ok read
     cases hr
     simp [Reflects]
   rename_i nonempty
@@ -95,7 +83,7 @@ public theorem reflected {answer : String} {decodeKey : String → IO UInt64}
   have done := consume key done
   have eq : rows[i] = expected := by
     rw [List.get_eq_getElem, Array.getElem_toList] at done
-    obtain ⟨eq, _⟩ := eio_pure_ok done
+    obtain ⟨eq, _⟩ := EIO.pure_ok done
     rw [← eq]
     simp [← gen]
   rw [eq]

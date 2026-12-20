@@ -4,7 +4,7 @@ public import HydraWeb.Jobsets.Remote
 public import HydraSystemLaws.Web.Jobsets.PublicationReads.Http
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 public import HydraWebGatewayLaws.Http.StdHttpBridge
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Remote
 import all HydraWeb.Jobsets.Remote.Execution
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
@@ -24,35 +24,15 @@ open Hydra.Web.Http.ReadRecovery
 open Hydra.Web.Http.Observation (browser_start)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : Token}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-variable {service : RemoteService} {run : DurableReceipt} {s t : Token}
+variable {service : RemoteService} {run : DurableReceipt} {s t : World}
 
 private theorem awaited {tasks : Array (Task (Except IO.Error Bool))}
     {evaluation : Except IO.Error Unit} {complete : Bool}
     (done : Hydra.Web.Jobsets.awaitBuilds tasks evaluation s = .ok complete t) :
     evaluation = .ok () := by
   unfold Hydra.Web.Jobsets.awaitBuilds at done
-  obtain ⟨⟨a, b⟩, u, loop, finish⟩ := eio_bind_ok done
-  obtain ⟨_, _, valid, hEnd⟩ := eio_bind_ok finish
+  obtain ⟨⟨a, b⟩, u, loop, finish⟩ := EIO.bind_ok done
+  obtain ⟨_, _, valid, hEnd⟩ := EIO.bind_ok finish
   cases a
   · exfalso
     apply Triple.of_ok valid
@@ -65,29 +45,31 @@ private theorem awaited {tasks : Array (Task (Except IO.Error Bool))}
     induction xs generalizing evaluation active s with
     | nil =>
       rw [List.forIn_nil] at loop
-      obtain ⟨hEq, rfl⟩ := eio_pure_ok loop
+      obtain ⟨hEq, rfl⟩ := EIO.pure_ok loop
       cases hEq
       rfl
     | cons x xs ih =>
       rw [List.forIn_cons] at loop
-      obtain ⟨step, v, read, rest⟩ := eio_bind_ok loop
-      obtain ⟨answer, w, _, result⟩ := eio_bind_ok read
+      obtain ⟨step, v, read, rest⟩ := EIO.bind_ok loop
+      obtain ⟨answer, w, _, result⟩ := EIO.bind_ok read
       cases answer
-      · obtain ⟨rfl, rfl⟩ := eio_pure_ok result
+      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
         dsimp only at rest
         cases ih _ rest
-      · obtain ⟨rfl, rfl⟩ := eio_pure_ok result
+      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
         exact ih _ rest
 
 private theorem lifted {act : IO Unit}
     (ok : (liftM act.toBaseIO : IO (Except IO.Error Unit)) s = .ok (.ok ()) t) :
     act s = .ok () t := by
-  apply Triple.of_ok ok
-  set_option experimental.vcgen true in vcgen <;> simp_all
+  rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq] at ok
+  cases h : act s with
+  | ok a u => rw [h] at ok; dsimp only at ok; cases ok; rfl
+  | error e u => rw [h] at ok; dsimp only at ok; cases ok
 
 /-- The initial IO state of the session call after opening a direct
 resolver and allocating both local arrays and the consumption flag. -/
-public def sessionStart (d : Token) : Token :=
+public def sessionStart (d : World) : World :=
   let tasks := IO.mkRef (#[] : Array (Task (Except IO.Error Bool))) d
   let confirmed := IO.mkRef (#[] : Array (RealizationHandoff.SelectedIntent × Completion.Key)) tasks.state
   (Std.Mutex.new true confirmed.state).state
@@ -101,21 +83,21 @@ public theorem coordinated {complete}
       attached.coordinate (Hydra.Web.Jobsets.Stores.intents (RemoteService.stores service)) 32
         { maxIdlePolls := 1200, wait := IO.sleep 250 } callback (sessionStart d) = .ok (.ok marker) w := by
   unfold Hydra.Web.Jobsets.RemoteService.coordinateSingle at done
-  obtain ⟨attached, d, connected, done⟩ := eio_bind_ok done
-  obtain ⟨tasks, u1, alloc₁, done⟩ := eio_bind_ok done
-  obtain ⟨confirmed, u2, alloc₂, done⟩ := eio_bind_ok done
-  obtain ⟨consuming, u, alloc₃, done⟩ := eio_bind_ok done
-  obtain ⟨result, u3, checked, done⟩ := eio_bind_ok done
-  obtain ⟨_, u4, _, done⟩ := eio_bind_ok done
-  obtain ⟨_, u5, _, done⟩ := eio_bind_ok done
+  obtain ⟨attached, d, connected, done⟩ := EIO.bind_ok done
+  obtain ⟨tasks, u1, alloc₁, done⟩ := EIO.bind_ok done
+  obtain ⟨confirmed, u2, alloc₂, done⟩ := EIO.bind_ok done
+  obtain ⟨consuming, u, alloc₃, done⟩ := EIO.bind_ok done
+  obtain ⟨result, u3, checked, done⟩ := EIO.bind_ok done
+  obtain ⟨_, u4, _, done⟩ := EIO.bind_ok done
+  obtain ⟨_, u5, _, done⟩ := EIO.bind_ok done
   have good := awaited done
   subst result
-  obtain ⟨answer, w, action, rest⟩ := eio_bind_ok (lifted checked)
-  have liftBase {α : Type} {x : BaseIO α} {a : α} {u0 v0 : Token}
+  obtain ⟨answer, w, action, rest⟩ := EIO.bind_ok (lifted checked)
+  have liftBase {α : Type} {x : BaseIO α} {a : α} {u0 v0 : World}
       (hx : (liftM x : IO α) u0 = .ok a v0) : x u0 = .mk a v0 := by
-    apply Triple.of_ok hx
-    set_option experimental.vcgen true in vcgen
-    subst_vars; assumption
+    rw [EIO.lift_BaseIO_eq] at hx
+    cases hx
+    rfl
   have hStart : sessionStart d = u := by
     unfold sessionStart
     rw [liftBase alloc₁]; dsimp only
@@ -132,14 +114,14 @@ public theorem coordinated {complete}
       cases err with
       | conflictingReport _ _ =>
         dsimp only at rest
-        obtain ⟨_, _, _, hthrow⟩ := eio_bind_ok rest
-        exact eio_throw_ok hthrow
+        obtain ⟨_, _, _, hthrow⟩ := EIO.bind_ok rest
+        exact EIO.throw_ok_absurd hthrow
       | _ =>
         dsimp only at rest
-        exact eio_throw_ok rest
+        exact EIO.throw_ok_absurd rest
     | _ =>
       dsimp only at rest
-      exact eio_throw_ok rest
+      exact EIO.throw_ok_absurd rest
 
 open Lean (toJson)
 open Std.Http (URI Header)
@@ -168,7 +150,7 @@ public theorem trigger_capture {front : Jobset.Service} {current : Port}
     {p n token epoch segment : String} {body bytes : ByteArray}
     {post get : Std.Http.Request Std.Http.Body.Stream} {postPath getPath : URI.Path}
     {query₁ query₂ : Option URI.Query} {value : Header.Value} {id : Nat} {replayed complete : Bool}
-    {ctx₁ ctx₂ : Std.CancellationContext} {c e g h i j : Token}
+    {ctx₁ ctx₂ : Std.CancellationContext} {c e g h i j : World}
     {issued : Issued} {before : Log} {late : View}
     {reserved : Hydra.Web.Jobsets.ReservedPublication} {tools : Tools} {cfg : Config}
     (start : @Jobset.Service.trigger front = (RemoteService.durable service).trigger

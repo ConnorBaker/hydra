@@ -10,7 +10,7 @@ import all HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Latest
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Page
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! One committed order per registry owner. Every registration occurrence
 names the listener invocation and the corresponding caller. Each completed
@@ -25,43 +25,8 @@ open Hydra.Protocol.JobsetRegistration.AllocationHistory
 open Hydra.Protocol.JobsetRegistryRead (observe invocation)
 open Hydra.Controller.JobsetRunRegistry.Grpc (ByteRegistry)
 open Hydra.Transport.Grpc (AddressResolver)
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_throw_refl {ε α : Type} (e : ε) (s : Hydra.WP.World) :
-    (throw e : EIO ε α) s = .error e s :=
-  Hydra.WP.Triple.error_of (by vcgen)
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-private theorem eio_toBaseIO_bind {ε α β : Type} (x : EIO ε α) (k : Except ε α → IO β) (u : Token) :
-    (liftM (m := BaseIO) x.toBaseIO >>= k) u =
-      match x u with
-      | .ok a w => k (.ok a) w
-      | .error e w => k (.error e) w := by
-  have hlift : ∀ {γ : Type} (b : BaseIO γ) (s : Hydra.WP.World),
-      (liftM (m := BaseIO) b : IO γ) s = .ok (b s).val (b s).state := by
-    intro γ b s
-    apply Hydra.WP.Triple.ok_of
-    vcgen
-    all_goals (cases hbs : b s; simp_all)
-  rw [Hydra.WP.EIO.bind_of_ok k (hlift x.toBaseIO u)]
-  cases hx : x u with
-  | ok a w => rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr hx]
-  | error e w => rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr hx]
-
-end
 local notation "Input" => Service.Command (ByteArray × ByteArray) ByteArray ByteArray
 local notation "Receipt" => Registration ByteArray ByteArray
 local notation "Event" => Hydra.ConcurrentGrants.Invocation Input Receipt
@@ -77,9 +42,9 @@ public structure Site where
   /-- Address resolution for the selected endpoint. -/
   resolve : AddressResolver
   /-- Start of the client call. -/
-  start : Token
+  start : World
   /-- End of the client call if a response was observed. -/
-  finish : Token
+  finish : World
 
 /-- The complete owner-wide order, including selected unanswered calls.
 The port comparison is at the cut immediately preceding this occurrence.
@@ -153,7 +118,7 @@ public theorem delivered {e : Event} {n : Nat} {answer : Receipt}
   cases action : i.registry.ensure e.call.call.address.1 e.call.call.address.2
       e.call.call.submission e.call.candidate i.start with
   | error err t =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr action] at port
+    rw [EIO.toBaseIO_eq_error.mpr action] at port
     cases port
     rw [response] at sent
     cases sent
@@ -169,7 +134,7 @@ public def Origin (cut : List Event) (scope trigger : ByteArray) (run : Run Byte
       (register a (recover a (prior.map (·.call))) e.call).1 = .accepted run ∧
       let i := (h.site e.start).handler
       Grpc.Admitted authority i.bytes scope trigger run.request run.binding ∧
-      ∃ (answer : Except IO.Error Receipt) (finish : Token),
+      ∃ (answer : Except IO.Error Receipt) (finish : World),
         (i.registry.ensure scope trigger run.request run.binding).toBaseIO i.start = ⟨answer, finish⟩ ∧
         (answer = .ok (.accepted run) ∨ ∃ error, answer = .error error) ∧
         Grpc.registerHandler authority i.registry i.bytes i.start =
@@ -194,11 +159,11 @@ public theorem origin {cut : List Event} {scope trigger : ByteArray} {run : Run 
   refine ⟨request, answer, finish, port, ?_, response⟩
   cases action : i.registry.ensure scope trigger run.request run.binding i.start with
   | error cause t =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr action] at port
+    rw [EIO.toBaseIO_eq_error.mpr action] at port
     cases port
     exact .inr ⟨cause, rfl⟩
   | ok reply t =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr action] at port
+    rw [EIO.toBaseIO_eq_ok.mpr action] at port
     cases port
     exact .inl (congrArg Except.ok ((compare reply _ action).symm.trans fresh))
 
@@ -225,7 +190,7 @@ namespace Cut
 
 variable {h : History authority a} (cut : h.Cut)
   {scope trigger : ByteArray} {port : ByteRegistry} {endpoint : IO Grpc.Endpoint}
-  {resolve : AddressResolver} {s t u v : Token}
+  {resolve : AddressResolver} {s t u v : World}
 
 /-- The order seen through the service's scoped cursor. -/
 public def view := snapshot a (cut.events.map (·.call))
@@ -303,7 +268,7 @@ public theorem retained (later : h.Cut) {before after : Hydra.AuthorityPromotion
     (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)
     (served : after.CanServe epoch later.events)
     {reader : ByteRegistry} {route : IO Grpc.Endpoint} {resolver : AddressResolver}
-    {w x y z : Token} {top : Entry}
+    {w x y z : World} {top : Entry}
     (first : Latest.Exchange authority scope reader route resolver w x y z)
     (last : ∀ answer, reader.latest scope w = .ok answer x →
       answer = (cut.view.rows scope).getLast?)
@@ -338,7 +303,7 @@ public theorem transfer {prior tail : List Event} {e : Event}
     let answer := (register a (recover a (prior.map (·.call))) e.call).1
     let i := (h.site e.start).handler
     (∀ r ∈ e.reply, answer = r.2) ∧
-    (∃ (actual : Except IO.Error Receipt) (finish : Token),
+    (∃ (actual : Except IO.Error Receipt) (finish : World),
       (i.registry.ensure e.call.call.address.1 e.call.call.address.2
         e.call.call.submission e.call.candidate).toBaseIO i.start = ⟨actual, finish⟩ ∧
       (actual = .ok answer ∨ ∃ err, actual = .error err) ∧
@@ -359,11 +324,11 @@ public theorem transfer {prior tail : List Event} {e : Event}
     cases action : i.registry.ensure e.call.call.address.1 e.call.call.address.2
         e.call.call.submission e.call.candidate i.start with
     | error err state =>
-      rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr action] at backend
+      rw [EIO.toBaseIO_eq_error.mpr action] at backend
       cases backend
       exact .inr ⟨err, rfl⟩
     | ok result state =>
-      rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr action] at backend
+      rw [EIO.toBaseIO_eq_ok.mpr action] at backend
       cases backend
       exact .inl (congrArg Except.ok (compare _ _ action).symm)
   · obtain ⟨found, read, visible⟩ := exchange.client
@@ -389,7 +354,7 @@ end History
 namespace Scoped
 
 variable {plan : ScopeOwners} {backend : ByteRegistry} {authority scope trigger bytes body : ByteArray}
-  {u v : Token}
+  {u v : World}
 
 /-- On a local scope the installed guard preserves the entire action,
 including any failure after the provider was invoked. -/
@@ -401,29 +366,29 @@ public theorem delegated (allowed : plan.allows scope) (backend : ByteRegistry) 
   simp [Grpc.restrictScopes, Grpc.guardScope, allowed]
 
 /-- A foreign operation stops at the guard with the incoming IO state. -/
-public def Refused (u : Token) (act : IO α) : Prop :=
+public def Refused (u : World) (act : IO α) : Prop :=
   act u = .error (IO.userError "jobset scope belongs to another trigger registry") u
 
 public theorem refused (denied : plan.allows scope = false) (backend : ByteRegistry)
-    (key submission candidate : ByteArray) (after : UInt64) (limit : Nat) (u : Token) :
+    (key submission candidate : ByteArray) (after : UInt64) (limit : Nat) (u : World) :
     let port := Grpc.restrictScopes plan.allows backend
     Refused u (port.ensure scope key submission candidate) ∧ Refused u (port.lookup scope key) ∧
       Refused u (port.latest scope) ∧ Refused u (port.inventory scope) ∧
       Refused u (port.page scope after limit) := by
   simp only [Grpc.restrictScopes, Grpc.guardScope, denied, Bool.false_eq_true, ite_false]
-  exact ⟨eio_throw_refl _ _, eio_throw_refl _ _, eio_throw_refl _ _, eio_throw_refl _ _, eio_throw_refl _ _⟩
+  exact ⟨EIO.throw_eq _ _, EIO.throw_eq _ _, EIO.throw_eq _ _, EIO.throw_eq _ _, EIO.throw_eq _ _⟩
 
 /-- Even a well-formed Register for this wire authority stops at a foreign
 scope. The same unavailable status can also follow a backend failure. -/
 public theorem register_refused {submission candidate : ByteArray}
     (valid : Grpc.Admitted authority bytes scope trigger submission candidate)
-    (denied : plan.allows scope = false) (backend : ByteRegistry) (u : Token) :
+    (denied : plan.allows scope = false) (backend : ByteRegistry) (u : World) :
     Grpc.registerHandler authority (Grpc.restrictScopes plan.allows backend) bytes u =
       .ok (ByteArray.empty, .unavailable "trigger registry operation could not be confirmed") u := by
   rw [Grpc.registerHandler_eq _ _ _ _ _ _ _ valid]
   simp only [Grpc.restrictScopes, Grpc.guardScope, denied, Bool.false_eq_true, ite_false,
-    eio_toBaseIO_bind, eio_throw_refl]
-  exact eio_pure_refl _ _
+    EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq, EIO.throw_eq]
+  exact EIO.pure_eq _ _
 
 private theorem guarded (act : IO α) {answer : α}
     (returned : Grpc.guardScope plan.allows scope (fun _ => act) u = .ok answer v) :
@@ -431,7 +396,7 @@ private theorem guarded (act : IO α) {answer : α}
   unfold Grpc.guardScope at returned
   split at returned
   · exact ⟨by assumption, returned⟩
-  · exact False.elim (eio_throw_ne_ok returned)
+  · exact False.elim (EIO.throw_ok_absurd returned)
 
 /-- A successful native Register handler must have delegated exactly this
 call. An unanswered history entry alone would not supply such evidence. -/
@@ -447,11 +412,11 @@ public theorem register {submission candidate : ByteArray}
   rw [reply] at sent
   cases action : port.ensure scope trigger submission candidate u with
   | error e t =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr action] at ran
+    rw [EIO.toBaseIO_eq_error.mpr action] at ran
     cases ran
     cases sent
   | ok result t =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr action] at ran
+    rw [EIO.toBaseIO_eq_ok.mpr action] at ran
     cases ran
     simp only [Grpc.registrationResponse] at sent
     split at sent <;> cases sent

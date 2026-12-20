@@ -3,7 +3,7 @@ module
 public import HydraStore.DerivationFootprint
 public import HydraStoreNixLaws.Closure
 import all HydraStore.DerivationFootprint
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import Std.Data.TreeMap.Lemmas
 
 /-! Relate a worker's grouped estimate to the two metadata tables it compared.
@@ -13,8 +13,6 @@ namespace Hydra.Store.DerivationFootprint
 
 open PublicationEvidence
 open Hydra.WP Std.WP
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- The score is precisely the sum over absent rows, provided all
 registrations that are present agree. Each path is counted once when
@@ -90,20 +88,7 @@ private abbrev Trial := EarlyReturnT (Option Nat) IO
 section
 set_option experimental.vcgen true
 
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a u hx _ _ hf
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {ε α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hu ha ht => ⟨ha, hu.symm.trans ht⟩)
-
-private theorem caught {x : Trial (Option Nat)} {s t : Token} {n : Nat}
+private theorem caught {x : Trial (Option Nat)} {s t : World} {n : Nat}
     (ok : ((tryCatchThe IO.Error x fun _ => EarlyReturnT.return none) >>= fun e =>
       EarlyReturn.runK e pure pure : IO (Option Nat)) s = .ok (some n) t) :
     ∃ v, x s = .ok v t ∧ EarlyReturn.runK v id id = some n := by
@@ -113,13 +98,13 @@ private theorem caught {x : Trial (Option Nat)} {s t : Token} {n : Nat}
   vcgen
   all_goals subst_vars
   · rename_i e _ r _ hp
-    cases e <;> (obtain ⟨rfl, rfl⟩ := eioPureEq hp; exact ⟨_, r, rfl⟩)
+    cases e <;> (obtain ⟨rfl, rfl⟩ := EIO.pure_ok hp; exact ⟨_, r, rfl⟩)
   · exfalso
     rename_i hthrow _ h2
     change (pure (Except.error (none : Option Nat)) : IO _) _ = _ at hthrow
-    obtain ⟨heq, _⟩ := eioPureEq hthrow
+    obtain ⟨heq, _⟩ := EIO.pure_ok hthrow
     subst heq
-    obtain ⟨hnone, _⟩ := eioPureEq h2
+    obtain ⟨hnone, _⟩ := EIO.pure_ok h2
     cases hnone
 
 end
@@ -128,7 +113,7 @@ end
 with missing registrations permitted only at the target. -/
 public def Queried (nix : System.FilePath) (source target : Nix.Client)
     (dir : System.FilePath) (drvs : Array String) (deadline : Nat)
-    (expected actual : Table) (a c : Token) : Prop :=
+    (expected actual : Table) (a c : World) : Prop :=
   ∃ b, closure nix source dir drvs deadline a = .ok expected b ∧
     query nix target dir (expected.toList.map Prod.fst).toArray true deadline b = .ok actual c
 
@@ -136,7 +121,7 @@ section
 set_option experimental.vcgen true
 
 private theorem estimateChecked_trace {valid accept} {nix dir : System.FilePath} {source target : Nix.Client}
-    {drvs : Array String} {s t : Token} {bytes : Nat}
+    {drvs : Array String} {s t : World} {bytes : Nat}
     (run : estimateChecked nix source target dir drvs valid accept s = .ok (some bytes) t) :
     ∃ start a expected actual c finish,
       (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
@@ -173,32 +158,32 @@ private theorem estimateChecked_trace {valid accept} {nix dir : System.FilePath}
   vcgen
   · subst_vars
     rename_i start x₁ hNow1 x _ hMeasure _ _ hp
-    obtain ⟨rfl, rfl⟩ := eioPureEq hp
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hp
     rcases x with _ | ⟨rows, actual₀, bytes₀⟩
     · cases out
     have hBytes : bytes₀ = bytes := Option.some.inj out
     subst hBytes
     simp only [Option.elim_some] at hMeasure
-    obtain ⟨expected, u1, hClos, hRest1⟩ := eioBindOk hMeasure
+    obtain ⟨expected, u1, hClos, hRest1⟩ := EIO.bind_ok hMeasure
     by_cases hAcc : accept expected = true
     · simp only [hAcc, ↓reduceIte, Option.elim_some, pure_bind] at hRest1
-      obtain ⟨actual, u2, hQry, hRest2⟩ := eioBindOk hRest1
+      obtain ⟨actual, u2, hQry, hRest2⟩ := EIO.bind_ok hRest1
       by_cases hClosed :
           (actual.toList.all fun row => row.2.references.all fun ref => actual.contains ref) = true
       · simp only [hClosed, ↓reduceIte, Option.elim_some, pure_bind] at hRest2
         cases hMiss : missing actual expected.toList with
         | none =>
           simp only [hMiss, rPure] at hRest2
-          obtain ⟨hNo, _⟩ := eioPureEq hRest2
+          obtain ⟨hNo, _⟩ := EIO.pure_ok hRest2
           cases hNo
         | some b =>
           simp only [hMiss] at hRest2
-          obtain ⟨rawFin, u3, hNow2, hRest3⟩ := eioBindOk hRest2
-          obtain ⟨finish, u2', hNow2', hSome⟩ := eioBindOk hNow2
-          obtain ⟨rfl, rfl⟩ := eioPureEq hSome
+          obtain ⟨rawFin, u3, hNow2, hRest3⟩ := EIO.bind_ok hRest2
+          obtain ⟨finish, u2', hNow2', hSome⟩ := EIO.bind_ok hNow2
+          obtain ⟨rfl, rfl⟩ := EIO.pure_ok hSome
           have hStep : ∀ (x : OptionT (ReaderT EstimateEnv IO) PUnit)
               (f : PUnit → OptionT (ReaderT EstimateEnv IO) (List (String × Metadata) × Table × Nat))
-              (r : EstimateEnv) (u : Token)
+              (r : EstimateEnv) (u : World)
               {res : EST.Out IO.Error IO.RealWorld (Option (List (String × Metadata) × Table × Nat))},
               (x >>= f) r u = res →
               (OptionT.run x r >>= fun o => o.elim (pure none) (fun a => OptionT.run (f a) r)) u = res := by
@@ -209,7 +194,7 @@ private theorem estimateChecked_trace {valid accept} {nix dir : System.FilePath}
           replace hRest3 := hStep _ _ _ _ hRest3
           by_cases hLim : (decide (b < UInt64.size) && decide (finish < start + 2000)) = true
           · simp only [hLim, ↓reduceIte, OptionT.run, rPure, pure_bind, Option.elim_some] at hRest3
-            obtain ⟨hEq, rfl⟩ := eioPureEq hRest3
+            obtain ⟨hEq, rfl⟩ := EIO.pure_ok hRest3
             cases hEq
             simp only [Bool.and_eq_true, decide_eq_true_eq] at hLim
             exact ⟨start, x₁, expected, actual₀, u2, finish, hNow1, ⟨u1, hClos, hQry⟩,
@@ -220,24 +205,24 @@ private theorem estimateChecked_trace {valid accept} {nix dir : System.FilePath}
               hMiss, hLim.1, hNow2', hLim.2, hAcc⟩
           · simp only [hLim, Bool.false_eq_true, ↓reduceIte, OptionT.run, rPure, pure_bind,
               Option.elim_none] at hRest3
-            obtain ⟨hNo, _⟩ := eioPureEq hRest3
+            obtain ⟨hNo, _⟩ := EIO.pure_ok hRest3
             cases hNo
       · simp only [hClosed, Bool.false_eq_true, ↓reduceIte, Option.elim_none,
           pure_bind] at hRest2
-        obtain ⟨hNo, _⟩ := eioPureEq hRest2
+        obtain ⟨hNo, _⟩ := EIO.pure_ok hRest2
         cases hNo
     · simp only [hAcc, Bool.false_eq_true, ↓reduceIte, Option.elim_none,
         pure_bind] at hRest1
-      obtain ⟨hNo, _⟩ := eioPureEq hRest1
+      obtain ⟨hNo, _⟩ := EIO.pure_ok hRest1
       cases hNo
   · subst_vars
     have ⟨_, _, hBad⟩ :
         ∃ s₁ s₂, (pure none : IO (Option (List (String × Metadata) × Table × Nat))) s₁ = .ok x s₂ := by
       simp only [Option.elim_none, rPure] at *
       exact ⟨_, _, by assumption⟩
-    obtain ⟨rfl, _⟩ := eioPureEq hBad
+    obtain ⟨rfl, _⟩ := EIO.pure_ok hBad
     rename_i hp
-    obtain ⟨rfl, _⟩ := eioPureEq hp
+    obtain ⟨rfl, _⟩ := EIO.pure_ok hp
     cases out
 
 end
@@ -245,7 +230,7 @@ end
 /-- Recover the exact closure lookup and target query from a returned count.
 Both observations share the worker's own two-second budget. -/
 public theorem estimateGroup_trace {nix dir : System.FilePath} {source target : Nix.Client}
-    {drvs : Array String} {s t : Token} {bytes : Nat}
+    {drvs : Array String} {s t : World} {bytes : Nat}
     (run : estimateGroup nix source target dir drvs s = .ok (some bytes) t) :
     ∃ start a expected actual c finish,
       (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
@@ -261,7 +246,7 @@ public theorem estimateGroup_trace {nix dir : System.FilePath} {source target : 
 /-- The target table returned by a successful `estimateGroup` is closed under
 `tableClosureOp actual`. -/
 public theorem estimateGroup_actual_isClosed {nix dir : System.FilePath}
-    {source target : Nix.Client} {drvs : Array String} {s t : Token} {bytes : Nat}
+    {source target : Nix.Client} {drvs : Array String} {s t : World} {bytes : Nat}
     (run : estimateGroup nix source target dir drvs s = .ok (some bytes) t) :
     ∃ start a expected actual c finish,
       (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
@@ -284,7 +269,7 @@ public theorem estimateGroup_actual_isClosed {nix dir : System.FilePath}
 /-- A successful input estimate used the expected root identity and
 measured missing registrations against that very source observation. -/
 public theorem estimateArtifact_trace {nix : System.FilePath} {source target : Nix.Client}
-    {root : Artifact} {s t : Token} {bytes : Nat}
+    {root : Artifact} {s t : World} {bytes : Nat}
     (run : estimateArtifact nix source target root s = .ok (some bytes) t) :
     ∃ start a expected actual c finish,
       (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧

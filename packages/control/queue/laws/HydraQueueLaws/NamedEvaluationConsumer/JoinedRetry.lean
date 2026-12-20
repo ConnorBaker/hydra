@@ -6,34 +6,12 @@ import all HydraQueue.NamedEvaluationConsumer.JoinedRetry
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import all HydraAdmission.RemoteEvaluationWork
 import all HydraAuthorityLaws.Execution.RequestResolution
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.NamedEvaluationConsumer.JoinedRetry
 
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork Hydra.Evaluator
 open Hydra.WP Std.WP
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-end
 
 /-- Replacing every reservation writer leaves inspection unchanged.
 Read callbacks still need their provider contracts. -/
@@ -53,9 +31,9 @@ read of the old receipt nor the stamp establishes a current physical hold. -/
 public theorem proposed {id : JournalAuthority.Id} {decode : ExecutionDecoder}
     {store : ResourceReservation.Store} {route : Protected E id} {q : Seal → IO Bool}
     {intent : Intent} {authorize : Intent → Seal → Bool}
-    {evidence : Seal} {call : GrantCall} {s t : Token}
+    {evidence : Seal} {call : GrantCall} {s t : World}
     (ran : inspect decode store route q intent authorize s = .ok (.proposed evidence call) t) :
-    ∃ (prior next : Descriptor) (encoded : String) (a b c d e : Token), ∃ exact : prior.authority = id.val,
+    ∃ (prior next : Descriptor) (encoded : String) (a b c d e : World), ∃ exact : prior.authority = id.val,
       NamedCapacity.confirm store (.bound route) intent.old s = .ok (.ok (prior, intent.assignment)) a ∧
       intent.successor prior = .ok (next, encoded) ∧ call = intent.call encoded ∧
       store.authority.lookupGrantReceipt call.key call.operation call.request a = .ok none b ∧
@@ -66,24 +44,24 @@ public theorem proposed {id : JournalAuthority.Id} {decode : ExecutionDecoder}
       evidence.joined.isSome = true ∧ authorize intent evidence = true ∧ q evidence d = .ok true e ∧
       route.reader.reader.readPage next.attempt 0 1 e = .ok .unknown t := by
   unfold inspect at ran
-  obtain ⟨result, a, confirmed, ran⟩ := bind_ok.mp ran
+  obtain ⟨result, a, confirmed, ran⟩ := EIO.bind_ok ran
   rcases result with error | ⟨prior, n⟩
   · have ran : (pure Inspection.refused : IO Inspection) a = .ok (.proposed evidence call) t := ran
-    rw [pure_apply] at ran; cases ran
+    rw [EIO.pure_eq] at ran; cases ran
   simp only at ran
   split at ran
-  case isFalse => rw [pure_apply] at ran; cases ran
+  case isFalse => rw [EIO.pure_eq] at ran; cases ran
   rename_i same
   subst n
   cases generated : intent.successor prior with
   | error =>
     rw [generated] at ran
     have ran : (pure Inspection.refused : IO Inspection) a = .ok (.proposed evidence call) t := ran
-    rw [pure_apply] at ran; cases ran
+    rw [EIO.pure_eq] at ran; cases ran
   | ok pair =>
     rcases pair with ⟨next, encoded⟩
     rw [generated] at ran
-    obtain ⟨receipt, b, lookup, ran⟩ := bind_ok.mp ran
+    obtain ⟨receipt, b, lookup, ran⟩ := EIO.bind_ok ran
     cases receipt with
     | some result =>
       cases result with
@@ -93,57 +71,57 @@ public theorem proposed {id : JournalAuthority.Id} {decode : ExecutionDecoder}
           by_cases h : n = intent.assignment + 1 <;> simp only [h, ↓reduceIte] at ran
           · have ran : (pure (Inspection.recorded n) : IO Inspection) b = .ok (.proposed evidence call) t := by
               simpa [h] using ran
-            rw [pure_apply] at ran; cases ran
+            rw [EIO.pure_eq] at ran; cases ran
           · have ran : (pure Inspection.refused : IO Inspection) b = .ok (.proposed evidence call) t := ran
-            rw [pure_apply] at ran; cases ran
+            rw [EIO.pure_eq] at ran; cases ran
         | _ =>
           have ran : (pure Inspection.refused : IO Inspection) b = .ok (.proposed evidence call) t := ran
-          rw [pure_apply] at ran; cases ran
+          rw [EIO.pure_eq] at ran; cases ran
       | _ =>
         have ran : (pure Inspection.refused : IO Inspection) b = .ok (.proposed evidence call) t := ran
-        rw [pure_apply] at ran; cases ran
+        rw [EIO.pure_eq] at ran; cases ran
     | none =>
-      obtain ⟨stamp, c, current, ran⟩ := bind_ok.mp ran
+      obtain ⟨stamp, c, current, ran⟩ := EIO.bind_ok ran
       split at ran
-      case isFalse => rw [pure_apply] at ran; cases ran
+      case isFalse => rw [EIO.pure_eq] at ran; cases ran
       rename_i same
       subst stamp
       split at ran
-      case isFalse => rw [pure_apply] at ran; cases ran
+      case isFalse => rw [EIO.pure_eq] at ran; cases ran
       rename_i same
-      obtain ⟨observed, d, observedAt, ran⟩ := bind_ok.mp ran
+      obtain ⟨observed, d, observedAt, ran⟩ := EIO.bind_ok ran
       rcases observed with error | (_ | observed)
       · have ran : (pure Inspection.refused : IO Inspection) d = .ok (.proposed evidence call) t := ran
-        rw [pure_apply] at ran; cases ran
+        rw [EIO.pure_eq] at ran; cases ran
       · have ran : (pure Inspection.refused : IO Inspection) d = .ok (.proposed evidence call) t := ran
-        rw [pure_apply] at ran; cases ran
+        rw [EIO.pure_eq] at ran; cases ran
       · cases failed : observed.terminal.outcome with
         | commandFailed code diagnostic =>
           simp only [failed] at ran
           split at ran
-          case isFalse => rw [pure_apply] at ran; cases ran
+          case isFalse => rw [EIO.pure_eq] at ran; cases ran
           rename_i guarded
           obtain ⟨joined, allowed⟩ := Bool.and_eq_true_iff.mp guarded
-          obtain ⟨quiet, e, physical, ran⟩ := bind_ok.mp ran
+          obtain ⟨quiet, e, physical, ran⟩ := EIO.bind_ok ran
           split at ran
-          case isFalse => rw [pure_apply] at ran; cases ran
+          case isFalse => rw [EIO.pure_eq] at ran; cases ran
           rename_i permitted
           subst quiet
-          obtain ⟨page, f, readAt, ran⟩ := bind_ok.mp ran
+          obtain ⟨page, f, readAt, ran⟩ := EIO.bind_ok ran
           cases page with
           | unknown =>
             have ran : (pure (Inspection.proposed observed (intent.call encoded)) : IO Inspection) f =
                 .ok (.proposed evidence call) t := ran
-            rw [pure_apply] at ran; cases ran
+            rw [EIO.pure_eq] at ran; cases ran
             exact ⟨prior, next, encoded, a, b, c, d, e, same, confirmed, generated, rfl, lookup,
               current, observedAt, ⟨code, diagnostic, failed⟩, joined, allowed, physical, readAt⟩
           | _ =>
             have ran : (pure Inspection.refused : IO Inspection) f = .ok (.proposed evidence call) t := ran
-            rw [pure_apply] at ran; cases ran
+            rw [EIO.pure_eq] at ran; cases ran
         | _ =>
           simp only [failed] at ran
           have ran : (pure Inspection.refused : IO Inspection) d = .ok (.proposed evidence call) t := ran
-          rw [pure_apply] at ran; cases ran
+          rw [EIO.pure_eq] at ran; cases ran
 
 open Hydra Hydra.RequestResolution
 
@@ -161,7 +139,7 @@ abstract successor step, without a claim of atomicity across observations. -/
 public theorem grants_successor {id : JournalAuthority.Id} {decode : ExecutionDecoder}
     {store : ResourceReservation.Store} {route : Protected E id} {q : Seal → IO Bool}
     {i : Intent} {authorize : Intent → Seal → Bool}
-    {evidence : Seal} {call : GrantCall} {s t : Token}
+    {evidence : Seal} {call : GrantCall} {s t : World}
     (ran : inspect decode store route q i authorize s = .ok (.proposed evidence call) t)
     {Principal Demand Time Reference : Type} [Preorder Time] [DecidableEq Reference]
     (request : Request Principal Demand Time)

@@ -7,7 +7,7 @@ import all HydraWorker.NamedAuthority
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorker.ExecutionAuthority.Core
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraFoundationProof.Mutex
 public import HydraWorkerLaws.ExecutionAuthority.Completion
 public import HydraWorkerLaws.NamedAuthority.Completion
@@ -22,29 +22,15 @@ open Hydra.Agent Hydra.Agent.NamedAuthority Hydra.Agent.ExecutionAuthority
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WorkerExecution (Phase)
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {worker : Worker UInt64 UInt64 String Output} {h : DispatchHandle}
-  {route : Route} {call : Call} {source : ClaimSource} {s a b c : Token}
+  {route : Route} {call : Call} {source : ClaimSource} {s a b c : World}
 
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
-  EIO.bind_ok ok
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  EIO.pure_ok ok
-
-private theorem eio_pure {α : Type} (a : α) (s : Token) :
-    (pure a : IO α) s = .ok a s :=
-  EIO.pure_eq a s
-
-private theorem atomic_pure {α β : Type} (a : β) (r : IO.Ref α) (s : Token) :
+private theorem atomic_pure {α β : Type} (a : β) (r : IO.Ref α) (s : World) :
     (pure a : Std.AtomicT α IO β) r s = .ok a s :=
   AtomicT.pure_eq a r s
 
-private theorem atomic_run {α β} (m : Std.Mutex α) (body : Std.AtomicT α IO β) (s : Token) :
+private theorem atomic_run {α β} (m : Std.Mutex α) (body : Std.AtomicT α IO β) (s : World) :
     m.atomically body s =
       match body (Mutex.ref m) (m.mutex.lock s).state with
       | .ok x u => .ok x (m.mutex.unlock u).state
@@ -62,16 +48,16 @@ private theorem locked_read {rows : Array (Entry UInt64 UInt64 String Output)}
     (get : Std.AtomicT _ IO _) (Mutex.ref worker.entries) a = .ok rows b :=
   AtomicT.get_EIO_of_mk read
 
-private theorem set_ok {α} (v : α) (r : IO.Ref α) (s : Token) :
+private theorem set_ok {α} (v : α) (r : IO.Ref α) (s : World) :
     (set v : Std.AtomicT α IO Unit) r s = .ok () ((r.set v : BaseIO Unit) s).state :=
   AtomicT.set_EIO_eq v r s
 
-private theorem atomic_lift_io_of_ok {α β} {x : IO β} {r : IO.Ref α} {b : β} {s t : Token}
+private theorem atomic_lift_io_of_ok {α β} {x : IO β} {r : IO.Ref α} {b : β} {s t : World}
     (h : x s = .ok b t) : (liftM x : Std.AtomicT α IO β) r s = .ok b t := by
   rw [AtomicT.lift_EIO_eq]
   exact h
 
-private theorem atomic_some_lift_io_of_ok {α β} {x : IO β} {r : IO.Ref α} {b : β} {s t : Token}
+private theorem atomic_some_lift_io_of_ok {α β} {x : IO β} {r : IO.Ref α} {b : β} {s t : World}
     (h : x s = .ok b t) :
     (Option.mapM (fun x' => liftM x') (some x) : Std.AtomicT α IO (Option β)) r s = .ok (some b) t :=
   AtomicT.some_mapM_lift_EIO_of_ok h
@@ -85,7 +71,7 @@ private theorem verified
 /-- Verification succeeded under the mutex. The locked read had no
 entry at this request generation and assignment. -/
 public def Uncached (worker : Worker UInt64 UInt64 String Output) (h : DispatchHandle)
-    (s b : Token) : Prop :=
+    (s b : World) : Prop :=
   ∃ a rows, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
     ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ findEntry rows h = none
 
@@ -94,7 +80,7 @@ private theorem permission_read {p : Recovery.Permission}
     (route.journal call source).read h.key h.dispatch b = .ok p c := by
   simp only [Route.journal]
   rw [EIO.bind_of_ok _ (exchange_iff.mp reply).1]
-  exact eio_pure _ _
+  exact EIO.pure_eq _ _
 
 private theorem current_read {current : Bool}
     (reply : Delivered call b c (route, .current h) (.current current)) :
@@ -102,7 +88,7 @@ private theorem current_read {current : Bool}
       .ok (if current then some h.dispatch else none) c := by
   simp only [Route.execution, ↓reduceIte]
   rw [EIO.bind_of_ok _ (exchange_iff.mp reply).1]
-  exact eio_pure _ _
+  exact EIO.pure_eq _ _
 
 /-- On a cache miss, replay the direct worker's Bind from the permission
 reply. Only the unrecorded case requires a separate current-dispatch reply. -/
@@ -152,7 +138,7 @@ public theorem bind_uncached {p : Recovery.Permission}
 /-- In contrast to a fresh worker, this worker already has the exact
 dispatch in its cache at the locked read. -/
 public def Cached (worker : Worker UInt64 UInt64 String Output) (h : DispatchHandle)
-    (s : Token) (phase : Phase) : Prop :=
+    (s : World) (phase : Phase) : Prop :=
   ∃ a rows b i row, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
     ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ findEntry rows h = some (i, row) ∧
     row.handle = h ∧ row.phase = phase
@@ -180,9 +166,9 @@ public theorem openWorker_uses_release {execute trust}
     (opened : Agent.NamedAuthority.openWorker route call execute trust source s = .ok worker a) :
     UsesRelease worker route call := by
   unfold Agent.NamedAuthority.openWorker openDirectWorker at opened
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok opened
-  obtain ⟨_, _, _, ret⟩ := eio_bind_ok rest
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok ret
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
+  obtain ⟨_, _, _, ret⟩ := EIO.bind_ok rest
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok ret
   exact ⟨rfl, rfl⟩
 
 /-- The fresh launch check leaves settlement unchanged. -/
@@ -203,7 +189,7 @@ public theorem settle_cached (cached : Cached worker h s .settled) :
 /-- A normal release on the locked exact entry installs a settled tombstone
 before unlocking. Physical quiescence needs separate evidence. -/
 public def SettlementWrite (worker : Worker UInt64 UInt64 String Output) (h : DispatchHandle)
-    (s b c t : Token) : Prop :=
+    (s b c t : World) : Prop :=
   ∃ a rows i row written, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
     ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧
     findExact rows h = some (i, row) ∧ row.phase = .quiescent ∧
@@ -259,18 +245,16 @@ public theorem settle_cases {t result}
     Worker.post_exact found _ rfl, put, unlocked⟩
   have invokedIO := Worker.atomic_lift_io_ok invoked
   unfold Route.release at invokedIO
-  obtain ⟨reply, _, ran, ret⟩ := eio_bind_ok invokedIO
+  obtain ⟨reply, _, ran, ret⟩ := EIO.bind_ok invokedIO
   cases reply with
   | release released =>
     dsimp only at ret
-    obtain ⟨heq, rfl⟩ := eio_pure_ok ret
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
     cases heq
     exact exchange_iff.mpr ⟨ran, rfl⟩
   | _ =>
     dsimp only at ret
-    exact False.elim (Triple.of_ok ret (Triple.intro fun u _ =>
-      (Spec.throw_EIO (ε := IO.Error) _
-        (fun r u' => r = result → u' = c → False) (fun _ _ => True)).le_wp u trivial))
+    exact False.elim (EIO.throw_ok_absurd ret)
 
 /-- Only a delivered positive release for this exact dispatch can produce a
 positive settlement. The worker writes the settled phase before returning. -/

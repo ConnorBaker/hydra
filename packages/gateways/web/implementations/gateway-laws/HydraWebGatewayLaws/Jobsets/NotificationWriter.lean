@@ -9,7 +9,7 @@ import all HydraNotifications.Notifications.Subscribers
 public import HydraNotificationsLaws.Notifications.Subscribers
 import all HydraNotifications.Notifications.BuildDecisions
 public import HydraNotificationsLaws.Notifications.BuildDecisions
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Notifications
 public import HydraNotificationsLaws.Notifications.Runtime
 
@@ -22,7 +22,7 @@ namespace Hydra.Web.Jobsets.BuildNotifications.Subscription
 open Filter Hydra.Controller.Notifications
 open BuildDecisions
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "History" => State (Event × Subscriber) Subscriber Payload Row
 
 namespace Writer
@@ -30,7 +30,7 @@ namespace Writer
 /-- A positive gateway verification requires evidence equal to the entire
 occurrence, irrespective of the consumer’s own processing receipt. -/
 public theorem exact_receipt {history : String} {sub : Subscriber} {inbox : Ledger}
-    {row evidence : Row} {s t : Token}
+    {row evidence : Row} {s t : World}
     (verified : (BuildDecisions.receiver history sub inbox).verify row evidence s = .ok true t) :
     evidence = row := by
   simp only [BuildDecisions.receiver, Subscribers.receiver] at verified
@@ -109,7 +109,7 @@ public inductive Step : History → History → Prop where
   | publish (state : History) (row : Row) : Step state (state.record row).2
   /-- A gateway may submit after its guarded verification succeeds. -/
   | submit (state : History) (row evidence : Row)
-      {history : String} {sub : Subscriber} {inbox : Ledger} {s t : Token}
+      {history : String} {sub : Subscriber} {inbox : Ledger} {s t : World}
       (verified : (BuildDecisions.receiver history sub inbox).verify row evidence s = .ok true t) :
       Step state (state.acknowledge row evidence).2
 
@@ -230,11 +230,11 @@ public theorem replacement (v : Visit row)
     let test := fun sender inbox => BuildDecisions.retained sender
       (BuildDecisions.receiver row.id.1.history row.id.2 inbox) row
     (v.pass.attempted row ∧ v.state row.id = some ⟨row.binding, none⟩ ∧
-      ∀ (sender inbox : Ledger) (s u : Token),
+      ∀ (sender inbox : Ledger) (s u : World),
         sender.lookup row.id s = .ok (v.state row.id) u → test sender inbox s = .ok false u) ∨
     (row.id ∉ v.results.map Prod.fst ∧ v.state row.id = some ⟨row.binding, some row⟩ ∧
       v.state.acknowledge row row = (.replayed, v.state) ∧
-      ∀ (sender inbox : Ledger) (s u t : Token) (later admitted checked : History),
+      ∀ (sender inbox : Ledger) (s u t : World) (later admitted checked : History),
         row.binding.destination = row.id.2 →
         Relation.ReflTransGen Runtime.Update v.state later →
         sender.lookup row.id s = .ok (later row.id) u →
@@ -271,7 +271,7 @@ section Admission
 local notation "Replies" => List ((Event × Subscriber) × Except IO.Error AttemptResult)
 
 variable {route : Subscription} {journal : JournalAccess} {history : String}
-    {s t u : Token} {results : Replies} {rest : List Row}
+    {s t u : World} {results : Replies} {rest : List Row}
 
 private theorem first_result (pass : Pass route journal history s results t)
     (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start =
@@ -299,7 +299,7 @@ private theorem routed {sender inbox : Ledger}
 /-- A different admission under this key survives even the recipient’s
 own processing. Every correctly routed retry of the first pending row
 against that history gets a conflict and reports no receipt. -/
-public theorem conflicting_admission {a b : Token} {other : Row} {before : History}
+public theorem conflicting_admission {a b : World} {other : Row} {before : History}
     (pass : Pass route journal history s results t)
     (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start =
       .ok (row :: rest) u)
@@ -333,7 +333,7 @@ public theorem crossed (inbox : Ledger) (wrong : row.binding.destination ≠ row
 
 /-- The first pending row reaches the pinned inbox. An error from its
 submission appears in the sweep, without identifying whether it committed. -/
-public theorem interrupted {a b : Token} {cause : IO.Error}
+public theorem interrupted {a b : World} {cause : IO.Error}
     (pass : Pass route journal history s results t)
     (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start =
       .ok (row :: rest) u)
@@ -352,7 +352,7 @@ public theorem interrupted {a b : Token} {cause : IO.Error}
 The next pass retries the original occurrence. Its inbox write replays,
 verification sees that same consumer receipt, and the sender submission
 carries the occurrence itself. The sender can still refuse the write. -/
-public theorem replay_admission {a b c d : Token} {prior : Row}
+public theorem replay_admission {a b c d : World} {prior : Row}
     {before checked : History} {reply : WriteResult}
     (pass : Pass route journal history s results t)
     (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start =
@@ -388,7 +388,7 @@ public theorem replay_admission {a b c d : Token} {prior : Row}
 /-- A recheck can find a receipt written since the inventory was read.
 Even a wrong receipt suppresses this attempt. No other sender operation
 or receiver behavior is needed to determine the result and final IO state. -/
-public theorem recheck {sender : Ledger} {evidence : Row} {v : Token}
+public theorem recheck {sender : Ledger} {evidence : Row} {v : World}
     (found : sender.lookup row.id u = .ok (some ⟨row.binding, some evidence⟩) v)
     (recipient : Receiver (Event × Subscriber) Subscriber Payload Row) :
     attempt sender recipient row u = .ok .alreadyAcknowledged v := by
@@ -416,7 +416,7 @@ private theorem after_prefix {sender : Ledger}
 sender history, the current sweep keeps all earlier results,
 reports that the entry is acknowledged, and continues from the lookup’s IO state. -/
 public theorem settled_before_lookup {front : List Row} {prior : Replies}
-    {checked : History} {a b : Token}
+    {checked : History} {a b : World}
     (current : Visit row)
     (read : (current.pass.sender (outboxScope row.id.1.history row.id.2)).pending current.pass.start =
       .ok (front ++ row :: rest) u)

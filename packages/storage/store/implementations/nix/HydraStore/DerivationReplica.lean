@@ -237,15 +237,14 @@ The same origin witness applies to every candidate. -/
 public def stage {storeDir : System.FilePath} {job : Iets.Job} {name : String}
     {selected : DerivationEvidence.Request storeDir job name} (origin : Origin selected)
     (nix : System.FilePath) (sources : Array Endpoint) (destination : Endpoint) :
-    IO (Except (Array Failure) (Receipt origin × Array Failure)) := do
+    IO (Except (Array Failure) (Receipt origin × Array Failure)) := ExceptT.run do
   unless destination.scope.storeDir == storeDir do
-    throw (IO.userError "the worker and reported derivation use different store namespaces")
+    ExceptT.lift (throw (IO.userError "the worker and reported derivation use different store namespaces"))
   let mut failures := #[]
   for source in sources do
-    try
-      return .ok (← copy origin nix source destination, failures)
-    catch error =>
-      failures := failures.push ⟨source.scope.destination, error⟩
-  return .error failures
+    match ← (copy origin nix source destination).toBaseIO with
+    | .ok receipt => return (receipt, failures)
+    | .error error => failures := failures.push ⟨source.scope.destination, error⟩
+  throw failures
 
 end Hydra.Store.DerivationReplica

@@ -8,7 +8,7 @@ import all HydraEvaluationApi.Capture
 import all HydraEvaluationNixCache.DerivationPublication
 import all HydraEvaluationSQLite.Journal
 import all HydraEvaluationApi.JournalAuthority
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! The detached callback checks an existing begin in the same protected
 journal as the service handle. A matching source does not reveal whether a
@@ -18,26 +18,11 @@ checks the decision again at the protected begin. -/
 namespace Hydra.Evaluator.ManagedIets.Detached
 
 open Journal Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 set_option experimental.vcgen true
 
-private theorem base_bind {α β} (f : BaseIO α) (g : α → BaseIO β) (q : Token) :
-    (f >>= g) q = g (f q).val (f q).state := by
-  cases hf : f q with
-  | mk a u =>
-    cases hg : g a u with
-    | mk b v =>
-      apply Triple.BaseIO_of
-      vcgen
-      all_goals simp_all
-
-private theorem base_pure {α} (a : α) (q : Token) :
-    (pure a : BaseIO α) q = ⟨a, q⟩ :=
-  Triple.BaseIO_of (by vcgen)
-
 variable {authority : Authority} {id : JournalAuthority.Id}
-  {handle : SQLiteJournal.Protected id} {o s t u v : Token}
+  {handle : SQLiteJournal.Protected id} {o s t u v : World}
   {attempt : Attempt} {page : Page ByteArray ByteArray ByteArray}
 
 open DerivationPublication in
@@ -46,7 +31,7 @@ publication of that exact report. The underlying append receives the
 original bytes and position and determines the entire verdict. -/
 public theorem beforeAppend_selected {config : DerivationPublication.Config} {cap : Option Nat}
     {store : Store ByteArray ByteArray ByteArray} {attempt ordinal bytes report raw verdict}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : World}
     (decoded : IetsJournal.decodeReport bytes = .ok (report, raw))
     (positive : report.result.isOk = true)
     (selected : config.selections.any (·.name == report.name) = true)
@@ -136,7 +121,7 @@ variable {c : Authority} {file wire : String} {got : Attempt} {profile : Profile
 /-- Decode the file actually read by the capture owner against the protected
 request. Transmission of these bytes from the service is a separate premise. -/
 public def Authority.Supplied (c : Authority) (id : JournalAuthority.Id) (file wire : String)
-    (attempt : Attempt) (profile : Profiles.Profile) (exe : String) (op : ByteArray) (s : Token) : Prop :=
+    (attempt : Attempt) (profile : Profiles.Profile) (exe : String) (op : ByteArray) (s : World) : Prop :=
   ∃ u nonce publication telemetry staging cap,
     IO.FS.readFile ⟨file⟩ s = .ok wire u ∧
     (Json.parse wire).bind fromJson? = .ok (⟨c, attempt.invocation, attempt.number, profile,
@@ -164,7 +149,7 @@ private def acknowledging (begin : IO BeginResult) (publish : BeginResult → IO
 
 /-- After a noncreating begin the remaining effects are those of the
 best-effort acknowledgement and observer cleanup for this same handoff. -/
-public def Stopped (wire : String) (begin : IO BeginResult) (s t : Token) : Prop :=
+public def Stopped (wire : String) (begin : IO BeginResult) (s t : World) : Prop :=
   ∃ request : Handoff, (Json.parse wire).bind fromJson? = .ok request ∧
     let observer := IO.mkRef (none : Observer) s
     let reply := (acknowledging begin (request.acknowledge wire)).toBaseIO observer.state
@@ -180,26 +165,26 @@ private theorem seal_trace {Event Outcome : Type}
       store.seal attempt ⟨n, bytes⟩ a = .ok receipt b ∧
       (receipt = .sealed ∨ receipt = .replayed) := by
   unfold Capture.runStream at ok
-  simp only [base_bind] at ok
+  simp only [BaseIO.bind_eq] at ok
   generalize (store.begin attempt src).toBaseIO s = answer at ok
-  rcases answer with ⟨(_ | (_ | _ | _)), u⟩ <;> simp only [base_bind, base_pure] at ok <;> try cases ok
+  rcases answer with ⟨(_ | (_ | _ | _)), u⟩ <;> simp only [BaseIO.bind_eq, BaseIO.pure_eq] at ok <;> try cases ok
   generalize (run _).toBaseIO _ = evaluated at ok
   generalize (ST.Ref.get (_ : IO.Ref (Option Capture.Error)) : BaseIO (Option Capture.Error)) _ = failed at ok
-  rcases failed with ⟨(_ | _), v⟩ <;> simp only [base_bind, base_pure] at ok <;> try cases ok
-  rcases evaluated with ⟨(_ | value), _⟩ <;> simp only [base_bind, base_pure] at ok <;> try cases ok
+  rcases failed with ⟨(_ | _), v⟩ <;> simp only [BaseIO.bind_eq, BaseIO.pure_eq] at ok <;> try cases ok
+  rcases evaluated with ⟨(_ | value), _⟩ <;> simp only [BaseIO.bind_eq, BaseIO.pure_eq] at ok <;> try cases ok
   cases marked : marker value with
-  | none => simp only [marked, base_pure] at ok; cases ok
+  | none => simp only [marked, BaseIO.pure_eq] at ok; cases ok
   | some bytes =>
-    simp only [marked, base_bind] at ok
+    simp only [marked, BaseIO.bind_eq] at ok
     generalize (ST.Ref.get (IO.mkRef 0 u).val : BaseIO Nat) v = counted at ok
     cases response : store.seal attempt ⟨counted.val, bytes⟩ counted.state with
     | error =>
       rw [EIO.toBaseIO_eq_error.mpr response] at ok
-      simp only [base_pure] at ok
+      simp only [BaseIO.pure_eq] at ok
       cases ok
     | ok receipt b =>
       rw [EIO.toBaseIO_eq_ok.mpr response] at ok
-      cases receipt <;> simp only [base_pure] at ok <;> cases ok
+      cases receipt <;> simp only [BaseIO.pure_eq] at ok <;> cases ok
       · exact ⟨bytes, _, b, _, marked, response, .inl rfl⟩
       · exact ⟨bytes, _, b, _, marked, response, .inr rfl⟩
 
@@ -218,12 +203,12 @@ private theorem capture_seal {cfg : Configuration} {store : Store ByteArray Byte
       .ok (.sealed n outcome)) :
     Acknowledged store attempt src n outcome := by
   unfold capture Capture.run at ok
-  simp only [base_bind] at ok
+  simp only [BaseIO.bind_eq] at ok
   generalize h : Capture.runStream store attempt src _ _ _ _ = answer at ok
   generalize (ST.Ref.get (_ : IO.Ref Observer) : BaseIO Observer) _ = task at ok
   rcases answer with ⟨(_ | (_ | ⟨_, value, unit⟩ | _)), _⟩ <;>
     rcases task with ⟨(_ | _), _⟩ <;>
-    simp only [base_bind, base_pure] at ok <;>
+    simp only [BaseIO.bind_eq, BaseIO.pure_eq] at ok <;>
     cases ok
   all_goals
     obtain ⟨bytes, a, b, receipt, marked, ack, accepted⟩ := seal_trace (congrArg ST.Out.val h)
@@ -282,23 +267,23 @@ private theorem captured {cfg : Configuration} {store : Store ByteArray ByteArra
   dsimp only
   rw [← a, ← b]
   unfold capture Capture.run Capture.runStream
-  simp only [base_bind]
+  simp only [BaseIO.bind_eq]
   generalize (store.begin attempt src).toBaseIO (IO.mkRef (none : Observer) s).state = answer
   rcases answer with ⟨(_ | (_ | _ | _)), u⟩
   case ok.created => exact ⟨True.intro, fun h => (h rfl).elim⟩
-  all_goals simp only [Permits, base_pure, cleanup, base_bind]
+  all_goals simp only [Permits, BaseIO.pure_eq, cleanup, BaseIO.bind_eq]
   all_goals
     cases ((ST.Ref.get (IO.mkRef (none : Observer) s).val : BaseIO Observer) u).val with
     | none =>
       dsimp only
-      simp only [base_pure]
+      simp only [BaseIO.pure_eq]
       exact ⟨rfl, fun _ => trivial⟩
     | some _ =>
       dsimp only
-      rw [base_bind, base_pure]
+      rw [BaseIO.bind_eq, BaseIO.pure_eq]
       exact ⟨rfl, fun _ => rfl⟩
 
-private theorem acknowledge_val (begin : IO BeginResult) (publish : BeginResult → IO Unit) (q : Token) :
+private theorem acknowledge_val (begin : IO BeginResult) (publish : BeginResult → IO Unit) (q : World) :
     ((acknowledging begin publish).toBaseIO q).val = (begin.toBaseIO q).val := by
   have ht : Triple (acknowledging begin publish) (fun s => s = q)
       (fun r _ => Except.ok r = (begin.toBaseIO q).val)
@@ -433,7 +418,7 @@ their source bytes. The insert changes a row precisely on an empty prefix.
 Neither the read-only probe nor the order of service submissions fixes this
 prefix. -/
 public def Authority.ReplyAt (c : Authority) (id : JournalAuthority.Id)
-    (attempt : Attempt) (src : ByteArray) (y : Token) (prior : List ByteArray) : Prop :=
+    (attempt : Attempt) (src : ByteArray) (y : World) (prior : List ByteArray) : Prop :=
   let receipt := match prior with
     | [] => "created"
     | first :: _ => if first == src then "replayed" else "conflict"
@@ -441,7 +426,7 @@ public def Authority.ReplyAt (c : Authority) (id : JournalAuthority.Id)
     (SQLiteJournal.beginSql attempt src) (write := true) (readOnly := false)
     (IO.mkRef (none : Observer) y).state = .ok receipt z
 
-private theorem protected_begin {x y : Token} {h : SQLiteJournal.Protected id}
+private theorem protected_begin {x y : World} {h : SQLiteJournal.Protected id}
     (opened : SQLiteJournal.openProtected c.sqlite c.database id x = .ok h y) :
     h.store.begin = SQLiteJournal.beginAttempt c.sqlite c.database (some id) := by
   apply Triple.of_ok opened

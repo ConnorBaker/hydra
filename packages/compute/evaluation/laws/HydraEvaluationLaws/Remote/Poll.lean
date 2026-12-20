@@ -9,7 +9,7 @@ import all HydraIngestion.Remote
 import all HydraEvaluationApi.Remote
 import all HydraIngestion.ReportDelivery
 import all HydraIngestion.ReportStream
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Acceptance and delivery at the journal reader. The poller can retain a
 marker from an older read while accepting fresh rows. The projected reply
@@ -22,7 +22,6 @@ namespace Hydra.Evaluator.Remote.Poll
 open Hydra.Evaluator.Journal
 open Hydra.Protocol
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 section Validation
 
@@ -89,7 +88,7 @@ private theorem valid {marker : Option (Terminal O)}
     refine ⟨?_, att, src, start, rows, positions, ?_, ?_, ?_⟩ <;>
       simp [EvaluationPages.Cursor.advance, old, raw] at * <;> first | assumption | omega | grind
 
-variable {reader : Reader S R O} {s t : Token}
+variable {reader : Reader S R O} {s t : World}
 
 section
 set_option experimental.vcgen true
@@ -174,7 +173,7 @@ open Hydra.Protocol.PagedReportDelivery
 
 variable {S R O N J D : Type} [DecidableEq S] [DecidableEq O] [DecidableEq R]
     {reader : Reader S R O} {limit : Nat} {cursor : Cursor S R O}
-    {progress : Progress S R O} {s t : Token}
+    {progress : Progress S R O} {s t : World}
 
 /-- The session stops only when the consumer has the whole declared prefix. -/
 @[expose] public def phase (c : Cursor S R O) : EvaluationPages.Phase S O :=
@@ -241,7 +240,7 @@ set_option experimental.vcgen true
 
 /-- A positive-limit poll of an already drained cursor returns local progress
 without asking the reader. Its delivery list can repeat the end marker. -/
-public theorem cached (reader : Reader S R O) (s : Token)
+public theorem cached (reader : Reader S R O) (s : World)
     (done : cursor.outcome.isSome) (positive : 0 < limit) :
     ∃ progress, poll reader cursor limit s = .ok (.ok progress) s ∧
       progress.cursor = cursor ∧ progress.reports = #[] := by
@@ -324,7 +323,7 @@ Producers, application callbacks and dispatch are outside this statement. -/
 public theorem interrupted [DecidableEq S] [DecidableEq O] [DecidableEq R]
     [DecidableEq N] [DecidableEq J] [DecidableEq D]
     {reader retry : Reader S R O} {attempt : Attempt} {binding : S}
-    {limit next : Nat} {p : Progress S R O} {s t v : Token} {cause : IO.Error}
+    {limit next : Nat} {p : Progress S R O} {s t v : World} {cause : IO.Error}
     {row : ReportAt R} {rest : List (ReportAt R)} {name : N} {job : J}
     (interpret : R → N × Except D J) (source : Hydra.Evaluation.InputObservation I K P)
     (first : poll reader (Cursor.initial attempt binding) limit s = .ok (.ok p) t)
@@ -357,7 +356,7 @@ public theorem interrupted [DecidableEq S] [DecidableEq O] [DecidableEq R]
 The response that supplied the last rows need not itself repeat the marker. -/
 public theorem terminal [DecidableEq S] [DecidableEq O] [DecidableEq R]
     {reader : Reader S R O} {cursor : Cursor S R O} {limit : Nat}
-    {p : Progress S R O} {s t : Token} {outcome : O}
+    {p : Progress S R O} {s t : World} {outcome : O}
     (interpret : R → N × Except D J)
     (active : cursor.outcome = none)
     (run : poll reader cursor limit s = .ok (.ok p) t)
@@ -384,7 +383,7 @@ public theorem terminal [DecidableEq S] [DecidableEq O] [DecidableEq R]
 path explains the polling observations only, independently of call delivery. -/
 public theorem retry [DecidableEq S] [DecidableEq O] [DecidableEq R]
     {first second : Reader S R O} {cursor : Cursor S R O} {limit next : Nat}
-    {p : Progress S R O} {s t u : Token} {cause : IO.Error}
+    {p : Progress S R O} {s t u : World} {cause : IO.Error}
     (cut : poll first cursor limit s = .error cause t)
     (run : poll second cursor next t = .ok (.ok p) u) :
     EvaluationPages.Path R (.ready (position cursor)) (.retry (position cursor)) ∧
@@ -399,7 +398,7 @@ section Verification
 
 variable {authority : JournalAuthority.Id} {handle : JournalAuthority.Reader authority}
   {α : Type} {identify : ByteArray → α} {expected : Page α α α}
-  {attempt : Attempt} {start limit : Nat} {s t : Token}
+  {attempt : Attempt} {start limit : Nat} {s t : World}
 
 /-- The exact byte check needs no fingerprint assumption. -/
 public theorem evidence_id (page : Page ByteArray ByteArray ByteArray) :

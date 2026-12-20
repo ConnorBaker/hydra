@@ -269,12 +269,21 @@ private theorem assigned_begin {e : Type} {id : JournalAuthority.Id}
     Nonempty (BeginWitness cfg raw run grant route writer request cut a b result) := by
   obtain ⟨rec⟩ := chosen.recorded historical
   cases decoded : NamedCapacity.interpret request.descriptor with
-  | error =>
-    unfold NamedCapacity.begin RemoteEvaluationWork.beginUsing RemoteEvaluationWork.checkedUsing at began
-    simp only [decoded] at began
-    apply Triple.of_ok began
-    set_option experimental.vcgen true in vcgen
-    cases result <;> simp_all
+  | error msg =>
+    unfold NamedCapacity.begin RemoteEvaluationWork.beginUsing at began
+    rw [ExceptT.run_bind] at began
+    obtain ⟨_, _, hchk, rest⟩ := EIO.bind_ok began
+    unfold RemoteEvaluationWork.checkedUsing at hchk
+    simp only [decoded] at hchk
+    rw [ExceptT.run_bind] at hchk
+    obtain ⟨_, _, hdesc, hrest⟩ := EIO.bind_ok hchk
+    change (pure (Except.error (Error.invalidDescriptor msg)) : IO _) a = _ at hdesc
+    obtain ⟨hd, rfl⟩ := EIO.pure_ok hdesc
+    cases hd
+    obtain ⟨hchkEq, rfl⟩ := EIO.pure_ok hrest
+    cases hchkEq
+    obtain ⟨hfin, _⟩ := EIO.pure_ok rest
+    cases result <;> cases hfin
   | ok work =>
     obtain ⟨n, answer, sent, response⟩ := NamedCapacity.begin_sent (call := ⟨attemptKey run,
       grant.operation, request⟩) decoded began

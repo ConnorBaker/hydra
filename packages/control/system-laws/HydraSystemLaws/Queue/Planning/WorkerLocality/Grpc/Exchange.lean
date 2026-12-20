@@ -9,7 +9,7 @@ import all HydraWorkerRpc.Grpc.Footprint
 import all HydraSessions.AuthorityCall
 import all HydraSystemLaws.Queue.Planning.WorkerLocality.Alignment
 import all HydraQueueNixLaws.Planning.WorkerLocality
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Match successful worker footprint calls to the two endpoint projections
 of a single authority exchange. The observer is the one used by the
@@ -24,67 +24,36 @@ open Hydra.Protocol.AuthorityCall
 open Hydra.Controller.NamedRealizationConsumer (Route)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : Token) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {handle : ε → EIO ε α}
-    {a : α} {s t : Token} (h : tryCatch x handle s = .ok a t) :
-    x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ handle e u = .ok a t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  · left; assumption
-  · right; exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem liftM_toBaseIO_ok {α : Type} {x : IO α} {s u : Token} {r : Except IO.Error α}
-    (h : (liftM x.toBaseIO : IO (Except IO.Error α)) s = .ok r u) :
-    (∃ a, r = .ok a ∧ x s = .ok a u) ∨ (∃ e, r = .error e ∧ x s = .error e u) := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  · subst_vars; exact .inl ⟨_, rfl, by assumption⟩
-  · subst_vars; exact .inr ⟨_, rfl, by assumption⟩
-
 private abbrev Trial := EarlyReturnT (Option Nat) IO
 
-private theorem caught {x : Trial (Option Nat)} {s t : Token} {n : Nat}
+private theorem caught {x : Trial (Option Nat)} {s t : World} {n : Nat}
     (ok : ((tryCatchThe IO.Error x fun _ => EarlyReturnT.return none) >>= fun e =>
       EarlyReturn.runK e pure pure : IO (Option Nat)) s = .ok (some n) t) :
     ∃ v, x s = .ok v t ∧ EarlyReturn.runK v id id = some n := by
-  obtain ⟨r, u, h, out⟩ := eio_bind_ok ok
-  rcases tryCatch_ok h with hx | ⟨e, w, _, hHandle⟩
+  obtain ⟨r, u, h, out⟩ := EIO.bind_ok ok
+  have htry : x s = .ok r u ∨ ∃ e w, x s = .error e w ∧ (EarlyReturnT.return none : Trial (Option Nat)) w = .ok r u := by
+    apply Triple.of_ok h
+    set_option experimental.vcgen true in vcgen <;> subst_vars
+    · left; assumption
+    · right; exact ⟨_, _, by assumption, by assumption⟩
+  rcases htry with hx | ⟨e, w, _, hHandle⟩
   · cases r with
     | ok a =>
-      obtain ⟨hEq, rfl⟩ := eio_pure_ok out
+      obtain ⟨hEq, rfl⟩ := EIO.pure_ok out
       subst hEq
       exact ⟨_, hx, rfl⟩
     | error a =>
-      obtain ⟨hEq, rfl⟩ := eio_pure_ok out
+      obtain ⟨hEq, rfl⟩ := EIO.pure_ok out
       subst hEq
       exact ⟨_, hx, rfl⟩
-  · have hEq := (eio_pure_ok hHandle).1
+  · have hEq := (EIO.pure_ok hHandle).1
     subst hEq
-    cases (eio_pure_ok out).1
+    cases (EIO.pure_ok out).1
 
 /-- Client returns of a count include an exact request self-check, a successful
 fetch, and two readings strictly before both deadlines. -/
 public theorem client_ok {e : Hydra.Transport.Grpc.Endpoint} {k : UInt64} {sc : String} {c : Call}
-    {d : Nat} {s t : Token} {n : Nat} (ok : client e k sc c d s = .ok (some n) t) :
+    {d : Nat} {s t : World} {n : Nat} (ok : client e k sc c d s = .ok (some n) t) :
     ∃ limit u now z nonce w bytes y after,
       (liftM e.deadline : IO Nat) s = .ok limit u ∧
       (liftM IO.monoMsNow : IO Nat) u = .ok now z ∧ c.request.claimant = k ∧
@@ -95,26 +64,26 @@ public theorem client_ok {e : Hydra.Transport.Grpc.Endpoint} {k : UInt64} {sc : 
       decodeReply (encodeRequest nonce sc c) bytes = some n := by
   unfold client at ok
   obtain ⟨v, h, out⟩ := caught ok
-  obtain ⟨limit, u, pre, h⟩ := eio_bind_ok h
+  obtain ⟨limit, u, pre, h⟩ := EIO.bind_ok h
   dsimp only at h
-  obtain ⟨now, z, first, h⟩ := eio_bind_ok h
+  obtain ⟨now, z, first, h⟩ := EIO.bind_ok h
   split at h
-  case isFalse => have heq := (eio_pure_ok h).1; subst heq; cases out
+  case isFalse => have heq := (EIO.pure_ok h).1; subst heq; cases out
   rename_i early
-  obtain ⟨nonce, w, draw, h⟩ := eio_bind_ok h
+  obtain ⟨nonce, w, draw, h⟩ := EIO.bind_ok h
   cases dec : decodeRequest k sc (encodeRequest nonce sc c) with
-  | error => rw [dec] at h; have heq := (eio_pure_ok h).1; subst heq; cases out
+  | error => rw [dec] at h; have heq := (EIO.pure_ok h).1; subst heq; cases out
   | ok decoded =>
     rw [dec] at h
     dsimp only at h
     split at h
-    case isFalse => have heq := (eio_pure_ok h).1; subst heq; cases out
-    obtain ⟨bytes, y, sent, h⟩ := eio_bind_ok h
-    obtain ⟨after, r, last, h⟩ := eio_bind_ok h
+    case isFalse => have heq := (EIO.pure_ok h).1; subst heq; cases out
+    obtain ⟨bytes, y, sent, h⟩ := EIO.bind_ok h
+    obtain ⟨after, r, last, h⟩ := EIO.bind_ok h
     split at h
-    case isTrue => have heq := (eio_pure_ok h).1; subst heq; cases out
+    case isTrue => have heq := (EIO.pure_ok h).1; subst heq; cases out
     rename_i timely
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok h
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h
     subst hEq
     subst decoded
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at early
@@ -124,7 +93,7 @@ public theorem client_ok {e : Hydra.Transport.Grpc.Endpoint} {k : UInt64} {sc : 
 /-- Invert an OK handler on the very request checked by the caller. Even
 zero requires an explicit count from the worker-side callback. -/
 public theorem handler_ok {k : UInt64} {scope : String} {obs : String → IO (Option Nat)}
-    {request reply : ByteArray} {status : _root_.Grpc.Status} {s t : Token} {c : Call}
+    {request reply : ByteArray} {status : _root_.Grpc.Status} {s t : World} {c : Call}
     (dec : decodeRequest k scope request = .ok c)
     (run : handle k scope obs request s = .ok (reply, status) t)
     (good : status.code = .ok) :
@@ -133,31 +102,34 @@ public theorem handler_ok {k : UInt64} {scope : String} {obs : String → IO (Op
   unfold handle at run
   rw [dec] at run
   dsimp only at run
-  obtain ⟨out, u, raw, rest⟩ := eio_bind_ok run
-  let act := obs c.request.descriptor
-  rcases liftM_toBaseIO_ok raw with ⟨answer, rfl, measured⟩ | ⟨e, rfl, _⟩
-  · cases answer with
+  obtain ⟨out, u, raw, rest⟩ := EIO.bind_ok run
+  have hraw := EIO.lift_BaseIO_ok raw
+  cases out with
+  | error =>
+    obtain ⟨hEq, _⟩ := EIO.pure_ok rest
+    cases (Prod.mk.inj hEq).2
+    cases good
+  | ok answer =>
+    have measured := EIO.toBaseIO_eq_ok.mp hraw
+    cases answer with
     | none =>
-      obtain ⟨hEq, _⟩ := eio_pure_ok rest
+      obtain ⟨hEq, _⟩ := EIO.pure_ok rest
       cases (Prod.mk.inj hEq).2
       cases good
     | some value =>
       dsimp only at rest
       split at rest
-      · obtain ⟨hEq, rfl⟩ := eio_pure_ok rest
+      · obtain ⟨hEq, rfl⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj hEq).1
         exact ⟨value, measured, by assumption, rfl⟩
-      · obtain ⟨hEq, _⟩ := eio_pure_ok rest
+      · obtain ⟨hEq, _⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj hEq).2
         cases good
-  · obtain ⟨hEq, _⟩ := eio_pure_ok rest
-    cases (Prod.mk.inj hEq).2
-    cases good
 
 /-- At the decoded message boundary, an OK response requires exactly
 one request and a count returned by the observer on its descriptor. -/
 public theorem dispatch_ok {k : UInt64} {scope : String} {obs : String → IO (Option Nat)}
-    {s t : Token}
+    {s t : World}
     {messages : Array ByteArray} {reply : ByteArray} {status : _root_.Grpc.Status}
     (run : Hydra.Transport.Grpc.oneRequest (handle k scope obs) messages s = .ok (reply, status) t)
     (good : status.code = .ok) :
@@ -170,7 +142,7 @@ public theorem dispatch_ok {k : UInt64} {scope : String} {obs : String → IO (O
   | error =>
     unfold handle at handled
     rw [decoded] at handled
-    cases (eio_pure_ok handled).1
+    cases (EIO.pure_ok handled).1
     cases good
   | ok call =>
     obtain ⟨measured, observed⟩ := handler_ok decoded handled good
@@ -188,21 +160,21 @@ public structure Query where
 /-- A successful reply must come from the callback on the received
 descriptor and fit the reply limit. This relation fixes both worker
 world tokens independently of any previously stored endpoint value. -/
-public def answers (obs : String → IO (Option Nat)) (s t : Token) (q : Query) (n : Nat) : Prop :=
+public def answers (obs : String → IO (Option Nat)) (s t : World) (q : Query) (n : Nat) : Prop :=
   decodeRequest q.proposal.request.claimant q.scope (encodeRequest q.nonce q.scope q.proposal) =
     .ok q.proposal ∧ obs q.proposal.request.descriptor s = .ok (some n) t ∧
   (toString n).utf8ByteSize ≤ 64
 
 /-- A completed exchange of the two projected endpoints receives the
 correlated reply, irrespective of the worker's previous message cell. -/
-public def Delivered (obs : String → IO (Option Nat)) (s t : Token) (q : Query) (n : Nat) : Prop :=
+public def Delivered (obs : String → IO (Option Nat)) (s t : World) (q : Query) (n : Nat) : Prop :=
   ∀ old : Value Query Nat, ∃ events final,
     serviceLts.MTr (initial (answers obs s t) q old) events final ∧
     (∀ role, final.net role = .nil) ∧ final.store .client () = .response q n
 
 /-- Completion enforces a callback returning a count on this request. Conversely
 the worker can reply to the caller whenever that return is available. -/
-public theorem exchange_iff (obs : String → IO (Option Nat)) (s t : Token) (q : Query) (n : Nat) :
+public theorem exchange_iff (obs : String → IO (Option Nat)) (s t : World) (q : Query) (n : Nat) :
     Delivered obs s t q n ↔ answers obs s t q n := by
   constructor
   · intro delivered
@@ -215,7 +187,7 @@ public theorem exchange_iff (obs : String → IO (Option Nat)) (s t : Token) (q 
     exact ⟨_, final, path, done, heard⟩
 
 /-- The caller session consumes just the correlated response. -/
-public theorem caller_trace {obs : String → IO (Option Nat)} {s t : Token} {q : Query} {n : Nat}
+public theorem caller_trace {obs : String → IO (Option Nat)} {s t : World} {q : Query} {n : Nat}
     (done : Delivered obs s t q n) :
     (caller q (answers obs s t q)).MTr .ready [.call q, .response q n] (.answered n) :=
   .stepL ⟨.request, rfl⟩
@@ -223,7 +195,7 @@ public theorem caller_trace {obs : String → IO (Option Nat)} {s t : Token} {q 
 
 /-- Absence cannot be read as a measured zero in any complete exchange
 for this callback step. -/
-public theorem absent {obs : String → IO (Option Nat)} {s t : Token} {q : Query}
+public theorem absent {obs : String → IO (Option Nat)} {s t : World} {q : Query}
     (missing : obs q.proposal.request.descriptor s = .ok none t) :
     ¬ Delivered obs s t q 0 := by
   intro heard
@@ -248,13 +220,13 @@ public def Roundtrip : Prop :=
 /-- For a captured worker target the caller and the worker can perform
 the two-message exchange for the observed amount, even if zero. -/
 public theorem observed {route : Route} {scope : String} {obs : String → IO (Option Nat)}
-    {c : Call} {d n : Nat} {s t : Token} (codec : Roundtrip)
+    {c : Call} {d n : Nat} {s t : World} (codec : Roundtrip)
     (paired : Paired route scope obs)
     (ok : observe route scope c d s = .ok (some n) t) :
     ∃ nonce u v, Delivered obs u v ⟨nonce, scope, c⟩ n := by
   unfold observe at ok
   split at ok
-  case isFalse => cases (eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   obtain ⟨limit, _, _, _, nonce, _, _, _, _, _, _, same, _, _, dec, sent, _, _, accepted⟩ :=
     client_ok ok
   obtain ⟨u, v, _, run, status⟩ := paired _ _ _ _ _ _ dec sent
@@ -269,7 +241,7 @@ public theorem observed {route : Route} {scope : String} {obs : String → IO (O
 /-- Every successful estimate lookup in a controller batch can be
 projected at the captured claimant and store scope. -/
 public theorem score {offers policy} {clock : IO Nat} {deadline last : Nat}
-    {batch : List (Target offers policy)} {s t : Token} {cut : Nat}
+    {batch : List (Target offers policy)} {s t : World} {cut : Nat}
     {estimate : Hydra.Scheduler.Locality.Estimate} {choice} {bytes : Nat}
     (obs : Route → String → String → IO (Option Nat))
     (codec : Roundtrip)
@@ -304,7 +276,7 @@ public theorem measured {offers policy deadline choice bytes}
 /-- Once the post-fetch reading reaches either deadline, even an otherwise
 acceptable measured zero cannot escape from this client as an estimate. -/
 public theorem stale {e : Hydra.Transport.Grpc.Endpoint} {k : UInt64} {sc : String} {c : Call}
-    {d limit now after : Nat} {s t u z w y : Token} {nonce bytes : ByteArray}
+    {d limit now after : Nat} {s t u z w y : World} {nonce bytes : ByteArray}
     (pre : (liftM e.deadline : IO Nat) s = .ok limit u)
     (first : (liftM IO.monoMsNow : IO Nat) u = .ok now z)
     (draw : IO.getRandomBytes 32 z = .ok nonce w)
@@ -328,7 +300,7 @@ public theorem stale {e : Hydra.Transport.Grpc.Endpoint} {k : UInt64} {sc : Stri
 
 /-- A prior canonical reply alone, however well formed, supplies no
 measurement at a new worker step with an unavailable observer. -/
-public theorem old_zero (codec : Roundtrip) (q : Query) (s : Token)
+public theorem old_zero (codec : Roundtrip) (q : Query) (s : World)
     (checked : decodeRequest q.proposal.request.claimant q.scope
       (encodeRequest q.nonce q.scope q.proposal) = .ok q.proposal) :
     let req := encodeRequest q.nonce q.scope q.proposal
@@ -338,6 +310,6 @@ public theorem old_zero (codec : Roundtrip) (q : Query) (s : Token)
   have fits : (toString (0 : Nat)).utf8ByteSize ≤ 64 := by
     rw [Nat.toString_eq_repr, Nat.repr_of_lt (by decide), String.utf8ByteSize_singleton]
     exact Nat.le_trans (Char.utf8Size_le_four _) (by decide)
-  exact ⟨(exchange_iff ..).mpr ⟨checked, eio_pure_eq (some 0) s, fits⟩, codec _ _ fits, absent (eio_pure_eq none s)⟩
+  exact ⟨(exchange_iff ..).mpr ⟨checked, EIO.pure_eq (some 0) s, fits⟩, codec _ _ fits, absent (EIO.pure_eq none s)⟩
 
 end Hydra.Controller.Planning.WorkerLocality.Grpc.Exchange

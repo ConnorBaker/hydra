@@ -1,7 +1,7 @@
 module
 
 public import HydraSystemLaws.Queue.NamedEvaluationMaterialization.History
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Prior
 import all HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import all HydraEvaluationSession.Protocol.EvaluationPages
@@ -19,46 +19,10 @@ open Hydra.Evaluator
 open Hydra.Protocol.EvaluationPages (Cursor)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : Token) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : Token}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {y : α}
-    {a b : Token} (h : IO.ofExcept x a = .ok y b) : x = .ok y ∧ a = b := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> simp_all
-
-private theorem io_ofExcept_eq {ε α : Type} [ToString ε] (a : α) (s : Token) :
-    (IO.ofExcept (.ok a : Except ε α) : IO α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-  · rename_i _ heq; cases heq; rfl
-  · rename_i _ heq; cases heq
-
 variable {sqlite ledger : System.FilePath} {journal : SQLite.Journal} {grant : RecordedGrant}
-    {s t : Token} {before after : SQLite.Position} {page : Batch} {work : Descriptor}
+    {s t : World} {before after : SQLite.Position} {page : Batch} {work : Descriptor}
 
 /-- The SQLite query of the checkpoint for this request, generation and operation. -/
 public def positionQuery (grant : RecordedGrant) : String :=
@@ -103,16 +67,16 @@ public theorem Opened.position {row : String}
   unfold GrantRead at read
   erw [EIO.bind_of_ok _ read]
   cases cell with
-  | missing empty => simp only [empty, ↓reduceIte]; exact eio_pure_eq _ t
+  | missing empty => simp only [empty, ↓reduceIte]; exact EIO.pure_eq _ t
   | unmarked present split number =>
     simp only [present, Bool.false_eq_true, ↓reduceIte, split, number]
-    exact eio_pure_eq _ t
+    exact EIO.pure_eq _ t
   | marked present split number nonempty total decoded terminal inRange valid =>
     simp only [present, Bool.false_eq_true, ↓reduceIte, split, number, nonempty, Bool.false_and,
       total, decoded, terminal]
-    erw [EIO.bind_of_ok _ (io_ofExcept_eq _ t)]
+    erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
     simp [inRange, valid]
-    exact eio_pure_eq _ t
+    exact EIO.pure_eq _ t
 
 /-- Candidate durable frontier after one atomic append, before any
 competing successor. The Bool describes the physical transaction. -/
@@ -156,7 +120,7 @@ does not attribute any registration or callback to a particular client. -/
 public theorem Opened.readback {ε : Type} {endpoint : Endpoint ε} {limit : Nat}
     {limits : Array Limit} {rules : Array Rule} {prior : SQLite.Rows}
     {registry : RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray}
-    {v x y z : Token} {cause : IO.Error} {row : String} {published : Bool}
+    {v x y z : World} {cause : IO.Error} {row : String} {published : Bool}
     (opened : Opened sqlite ledger journal)
     (polled : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal limit s = .ok (.ok page) t)
@@ -196,7 +160,7 @@ original grant, policy, completion state, and each (ordinal, name, report)
 triple in a single read-only snapshot. Faithful execution of the statement
 and append-only storage outside this call remain provider obligations. -/
 public def Snapshot (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant) (rows : SQLite.Rows)
-    (s t : Token) (after : SQLite.Position) : Prop :=
+    (s t : World) (after : SQLite.Position) : Prop :=
   ∃ condition u line,
     SQLite.exact grant s = .ok condition u ∧
     Hydra.Completion.SQLiteHistory.queryPinned scope.lineage sqlite ledger
@@ -207,7 +171,7 @@ public def Snapshot (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (gr
 advanced it. No callback, client, or winning append is identified. -/
 public structure Recorded (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
     (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
-    (s t : Token) (after : SQLite.Position) : Prop where
+    (s t : World) (after : SQLite.Position) : Prop where
   /-- The one guarded read which returned this frontier. -/
   snapshot : Snapshot sqlite ledger scope grant rows s t after
   /-- At most one configured maximum page of ordinal probes. -/
@@ -236,11 +200,11 @@ public theorem Opened.recorded (opened : Opened sqlite ledger journal)
     .ok (some after) t at read
   unfold SQLite.readback at read
   split at read
-  · cases (eio_pure_ok read).1
+  · cases (EIO.pure_ok read).1
   rename_i size
-  obtain ⟨condition, u, exactGrant, rest⟩ := eio_bind_ok read
-  obtain ⟨line, w, query, checked⟩ := eio_bind_ok rest
-  obtain ⟨matchRange, rfl⟩ := eio_pure_ok checked
+  obtain ⟨condition, u, exactGrant, rest⟩ := EIO.bind_ok read
+  obtain ⟨line, w, query, checked⟩ := EIO.bind_ok rest
+  obtain ⟨matchRange, rfl⟩ := EIO.pure_ok checked
   simp [SQLite.checkRange, Option.bind_eq_some_iff, guard, Array.all_eq_true] at matchRange
   obtain ⟨parsed, decoded, ordinals, covers, previous, retains, active⟩ := matchRange
   refine ⟨⟨condition, u, line, exactGrant, query, parsed⟩, by omega, ?_, ordinals,
@@ -259,7 +223,7 @@ public theorem Opened.recorded (opened : Opened sqlite ledger journal)
 /-- The exact receipt frontier returned by the queue reader. This does not
 authenticate the SQL history or identify commitments on a copied ledger. -/
 public def Saved (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
-    (before : SQLite.Position) (items : Array SQLite.Receipt) (s t : Token) : Prop :=
+    (before : SQLite.Position) (items : Array SQLite.Receipt) (s t : World) : Prop :=
   SQLite.saved sqlite ledger scope grant before s = .ok items t
 
 private theorem contains_receipts {required observed : Array SQLite.Receipt} {u : Unit}
@@ -269,7 +233,7 @@ private theorem contains_receipts {required observed : Array SQLite.Receipt} {u 
   | error reason =>
     rw [h] at ok
     unfold SQLite.checked at ok
-    exact (eio_throw_ok ok).elim
+    exact (EIO.throw_ok_absurd ok).elim
   | ok result =>
     unfold SQLite.covered at h
     split at h
@@ -296,13 +260,13 @@ public theorem Opened.verified {observe : IO (Array SQLite.Receipt)}
   dsimp only [bind, Monad.toBind, ReaderT.instMonad, ReaderT.bind, pure, Applicative.toPure,
     ReaderT.pure, read, MonadReader.read, MonadReaderOf.read, ReaderT.read, readThe, MonadReaderOf.read,
     monadLift, MonadLift.monadLift, MonadLiftT.monadLift] at done
-  obtain ⟨ctx, s', hctx, done⟩ := eio_bind_ok done
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok hctx
-  obtain ⟨pos, u, position, done⟩ := eio_bind_ok done
-  obtain ⟨retained, v, saved, done⟩ := eio_bind_ok done
+  obtain ⟨ctx, s', hctx, done⟩ := EIO.bind_ok done
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok hctx
+  obtain ⟨pos, u, position, done⟩ := EIO.bind_ok done
+  obtain ⟨retained, v, saved, done⟩ := EIO.bind_ok done
   refine ⟨_, _, _, _, position, saved, ?_⟩
   split at done
-  · obtain ⟨observed, w, read, checked⟩ := eio_bind_ok done
+  · obtain ⟨observed, w, read, checked⟩ := EIO.bind_ok done
     exact .inr ⟨_, _, read, contains_receipts checked⟩
   · rename_i empty
     exact .inl (by simpa using empty)
@@ -330,24 +294,24 @@ public theorem Opened.coverage {evidence : SQLite.Coverage}
   | ok val w =>
     cases val
     unfold SQLite.writePage at action
-    obtain ⟨last, u, indices, action⟩ := eio_bind_ok action
+    obtain ⟨last, u, indices, action⟩ := EIO.bind_ok action
     change forIn page.reports [:page.reports.size] (index before.next) s = .ok last u at indices
     rw [← Array.forIn_toList] at indices
     cases (ordinals (by simp) indices).2
-    obtain ⟨_, x, marker, action⟩ := eio_bind_ok action
+    obtain ⟨_, x, marker, action⟩ := EIO.bind_ok action
     have same : s = x := by
       clear * - marker
       apply Triple.of_ok marker
       unfold SQLite.validateMarker
       set_option experimental.vcgen true in vcgen <;> simp_all
     subst x
-    obtain ⟨retained, v, saved, action⟩ := eio_bind_ok action
-    obtain ⟨fresh, _, built, action⟩ := eio_bind_ok action
+    obtain ⟨retained, v, saved, action⟩ := EIO.bind_ok action
+    obtain ⟨fresh, _, built, action⟩ := EIO.bind_ok action
     cases eq : evidence.fresh with
-    | error => rw [eq] at built; cases (io_ofExcept_ok built).1
+    | error => rw [eq] at built; cases (IO.ofExcept_ok built).1
     | ok found =>
       rw [eq] at built
-      obtain ⟨hEq, rfl⟩ := io_ofExcept_ok built
+      obtain ⟨hEq, rfl⟩ := IO.ofExcept_ok built
       cases hEq
       refine ⟨_, _, _, saved, rfl, ?_⟩
       by_cases empty : (retained ++ fresh).isEmpty
@@ -365,7 +329,7 @@ local notation "Registry" => RealizationHandoff.Registry Journal.Attempt (List S
 local notation "Rows" => List (Journal.ReportAt (Iets.Report × String))
 
 variable {registry : Registry} {limits : Array Limit} {rules : Array Rule}
-    {registrations : RegistrationSource} {prior : SQLite.Rows} {u : Token}
+    {registrations : RegistrationSource} {prior : SQLite.Rows} {u : World}
 
 /-- A submitted page which returns successfully carries exactly the
 parent replies for its new demands. All saved and fresh receipts are
@@ -403,7 +367,7 @@ public inductive ReceiptReplay (sqlite ledger : System.FilePath) (scope : SQLite
   continue the previous receipt array through this write. -/
   | append {xs : Rows} {before : SQLite.Position} {retained fresh : Array SQLite.Receipt}
       {journal : SQLite.Journal} {prior : SQLite.Rows}
-      {page : Batch} {a s t u v : Token} {evidence : SQLite.Coverage}
+      {page : Batch} {a s t u v : World} {evidence : SQLite.Coverage}
       (history : ReceiptReplay sqlite ledger scope registrations registry limits rules grant work xs before retained)
       (opened : Opened sqlite ledger journal) (pinned : journal.scope = scope)
       (lookup : Lookup sqlite ledger journal.scope grant xs before.next page.reports a)
@@ -491,7 +455,7 @@ public theorem ReceiptReplay.covered {scope : SQLite.Scope} {xs : Rows} {items :
 the durable page. It may occur before SQLite executes any statement. -/
 public def WriteError (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
     (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
-    (s t : Token) (cause : IO.Error) : Prop :=
+    (s t : World) (cause : IO.Error) : Prop :=
   ∃ evidence, SQLite.writePage sqlite ledger scope grant before rows terminal evidence s =
     .error cause t
 

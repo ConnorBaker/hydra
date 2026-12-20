@@ -8,6 +8,7 @@ public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.Remote
 import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.NativeWorker
+public import HydraFoundationProof.WP
 
 /-! Connect a checked historical build to its native grant and current
 receiving observation. Both the build and the filtered inventory are
@@ -26,9 +27,9 @@ open NativeWorker NativePublication
 open DurableService
 open Hydra.Web.Http.ReadRecovery
 open Hydra.Web.Http (dispatch)
+open Hydra.WP
 
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Raw" => JobsetRunRegistry.Run ByteArray ByteArray
 local notation "Port" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
 local notation "Log" => Hydra.AuthorityPromotion.State (ByteArray × Raw)
@@ -37,7 +38,7 @@ local notation "Issued" => Hydra.Protocol.JobsetRegistration.Service.Command (By
   ByteArray ByteArray → Evaluator.Journal.Attempt → Prop
 
 variable {service : RemoteService} {pool : NativeWorker.Pool} {scope : DynamicScope}
-  {build : Build} {i : Nat} {info : Jobset.Publication} {path : String} {s t : Token}
+  {build : Build} {i : Nat} {info : Jobset.Publication} {path : String} {s t : World}
 
 private theorem position {receipt : DurableReceipt} {observed : Option RunObservation}
     {all : Array (SelectedIntent × Key)} {builds : Array Build}
@@ -77,7 +78,7 @@ a receiving capture for that position's terminal receipt. The
 registration page must reflect a protected history in the same scope. -/
 public theorem trigger_retained {first front : Jobset.Service} {old current : Port}
     {initial : DurableService} {wake} {p n token epoch : String}
-    {force replayed : Bool} {id : Nat} {a b c : Token} {answer logs}
+    {force replayed : Bool} {id : Nat} {a b c : World} {answer logs}
     {issued : Issued} {before : Log} {view : View}
     (start : @Jobset.Service.trigger first = initial.trigger wake)
     (uses : initial.Uses old)
@@ -98,7 +99,7 @@ public theorem trigger_retained {first front : Jobset.Service} {old current : Po
     (atIndex : answer.val.run.builds[i]? = some build)
     (publication : build.publication = some info)
     (advertised : build.outputPath = some path) :
-    ∃ (r : Matched (p, n) token force) (run : Raw) (u : Token) (shown : Displayed r.val),
+    ∃ (r : Matched (p, n) token force) (run : Raw) (u : World) (shown : Displayed r.val),
       initial.Recorded old (p, n) token force replayed run s u ∧
       Decodes (p, n) token run r.val ∧ (wake r.val u).state = t ∧
       r.val.attempt.invocation.toNat = id ∧ r.val.binding.producer.historyEpoch = some epoch ∧

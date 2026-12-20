@@ -6,7 +6,7 @@ import all HydraJobsetApi.Service.Types
 import all HydraRegistryApi.JobsetRunRegistry
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 public import HydraWebGatewayLaws.Jobsets.GatewayObservation
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWebGatewayLaws.Jobsets.GatewayObservation
 import all HydraWeb.Jobsets.ReadDetail
 import all HydraWeb.Jobsets.Durable
@@ -14,14 +14,10 @@ import all HydraWeb.Jobsets.Durable
 namespace Hydra.Web.Jobsets.DurableService
 
 open Hydra.Controller.JobsetRunRegistry (Run)
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 variable {service : DurableService} {scope : Scope} {run : Run ByteArray ByteArray}
-  {s t u : Token} {reader : (r : DurableReceipt) → IO (Displayed r)}
-
-private theorem step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token}
-    (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
+  {s t u : World} {reader : (r : DurableReceipt) → IO (Displayed r)}
 
 /-- A missing detail cannot be a successful read of a configured scope. -/
 public theorem absent {jobs p n} (miss : service.readDetail jobs reader p n s = .ok none t) :
@@ -31,8 +27,8 @@ public theorem absent {jobs p n} (miss : service.readDetail jobs reader p n s = 
   | none => rfl
   | some j =>
     rw [found] at miss
-    obtain ⟨_, _, _, rest⟩ := step miss
-    obtain ⟨_, _, _, done⟩ := step rest
+    obtain ⟨_, _, _, rest⟩ := EIO.bind_ok miss
+    obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
     exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen; simp_all
 
 /-- A present detail uses the exact run returned by the scoped latest read.
@@ -49,21 +45,21 @@ public theorem detail_origin {registry jobs trigger p n detail}
   unfold readDetail at shown
   cases found : jobs.find? (fun j => (j.project,j.name) == (p,n)) <;> rw [found] at shown
   · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok shown; vcgen; simp_all
-  obtain ⟨latestRun, v, observed, rendered⟩ := step shown
+  obtain ⟨latestRun, v, observed, rendered⟩ := EIO.bind_ok shown
   unfold latest at observed
   unfold scopeBytes at raw
-  obtain ⟨_, _, hit, observed⟩ := step observed
+  obtain ⟨_, _, hit, observed⟩ := EIO.bind_ok observed
   rw [raw] at hit
   obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hit
   rw [Option.mapM, map_eq_pure_bind] at observed
-  obtain ⟨receipt, w0, decoded, done⟩ := step observed
+  obtain ⟨receipt, w0, decoded, done⟩ := EIO.bind_ok observed
   have hdone : some receipt = latestRun ∧ w0 = v := by
     open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen <;> simp_all
   obtain ⟨hl, rfl⟩ := hdone
   rw [← hl] at rendered
   dsimp only [Option.mapM] at rendered
   rw [map_eq_pure_bind, bind_assoc, bind_assoc] at rendered
-  obtain ⟨r, w1, read_r, rest_r⟩ := step rendered
+  obtain ⟨r, w1, read_r, rest_r⟩ := EIO.bind_ok rendered
   have hfin : detail.latest = some r.val := by
     open Hydra.WP Std.WP in set_option experimental.vcgen true in
     apply Triple.of_ok rest_r
@@ -110,14 +106,14 @@ public theorem history_iff {jobs p n epoch id detail} :
     split at ok
     case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen; simp_all
     rename_i valid
-    obtain ⟨rows, u, page, rest⟩ := step ok
+    obtain ⟨rows, u, page, rest⟩ := EIO.bind_ok ok
     cases first : rows[0]? <;> simp only [first] at rest
     · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rest; vcgen; simp_all
     rename_i receipt
     split at rest
     case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rest; vcgen; simp_all
     rename_i matched
-    obtain ⟨shown, w', seen, done⟩ := step rest
+    obtain ⟨shown, w', seen, done⟩ := EIO.bind_ok rest
     have hdone : some ⟨p, n, epoch, receipt.binding.selections, shown.val, restartParent receipt⟩ = some detail ∧ w' = t := by
       open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen <;> simp_all
     obtain ⟨hdet, rfl⟩ := hdone
@@ -179,7 +175,7 @@ public theorem job_history {jobs : Array Jobset} {p n job cursor limit page}
     simp [found]
   unfold DurableService.historyPage
   simp only [width, member, ↓reduceIte]
-  obtain ⟨⟨result, receipts⟩, u, read, rest⟩ := step visible
+  obtain ⟨⟨result, receipts⟩, u, read, rest⟩ := EIO.bind_ok visible
   cases result with
   | unknown | expired => exfalso; apply Triple.of_ok rest; vcgen; simp_all
   | page hist =>

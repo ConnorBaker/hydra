@@ -109,29 +109,37 @@ private theorem confirmed_work {w : Descriptor} {assignment}
     w = work := by
   unfold NamedCapacity.confirm confirmUsing at confirmed
   obtain ⟨x, u, checked, done⟩ := bind_ok.mp confirmed
-  unfold checkedUsing at checked
-  rw [read] at checked
-  obtain ⟨_, _, result, body⟩ := bind_ok.mp checked
-  rw [pure_apply] at result
-  cases result
-  cases route : endpoint.check work with
-  | none =>
-    rw [route] at body
-    dsimp only at body
-    rw [pure_apply] at body
-    cases body
-    dsimp only at done
-    rw [pure_apply] at done
-    cases done
-  | some ep =>
-    rw [route] at body
-    simp only at body
-    split at body
-    · obtain ⟨r, _, _, reply⟩ := bind_ok.mp body
-      split at reply
-      · rw [pure_apply] at reply; cases reply; rw [pure_apply] at done; cases done; rfl
-      · rw [pure_apply] at reply; cases reply; rw [pure_apply] at done; cases done
-    · rw [pure_apply] at body; cases body; dsimp only at done; rw [pure_apply] at done; cases done
+  cases x with
+  | error => cases (EIO.pure_ok done).1
+  | ok val =>
+    obtain ⟨hdone, rfl⟩ := EIO.pure_ok done
+    cases hdone
+    unfold checkedUsing at checked
+    rw [read] at checked
+    dsimp only at checked
+    obtain ⟨desc, u1, hdesc, body⟩ := Hydra.WP.ExceptT.bind_ok checked
+    obtain ⟨hd, rfl⟩ := EIO.pure_ok hdesc
+    cases hd
+    cases route : endpoint.check work with
+    | none =>
+      rw [route] at body
+      dsimp only at body
+      change (pure (Except.error _) : IO _) s = _ at body
+      cases (EIO.pure_ok body).1
+    | some ep =>
+      rw [route] at body
+      dsimp only at body
+      split at body
+      · obtain ⟨r, _, _, reply⟩ := Hydra.WP.ExceptT.bind_ok body
+        split at reply
+        · obtain ⟨h, _⟩ := EIO.pure_ok reply
+          cases h
+          rfl
+        · change (pure (Except.error _) : IO _) _ = _ at reply
+          cases (EIO.pure_ok reply).1
+      · obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok body
+        change (pure (Except.error _) : IO _) s = _ at hthrow
+        cases (EIO.pure_ok hthrow).1
 
 /-- The realization registry groups outputs by logical request and generation. -/
 @[expose] public def parent (grant : RecordedGrant) : Attempt :=

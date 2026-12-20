@@ -7,16 +7,15 @@ public import HydraQueueSQLiteLaws.NamedRealizationConsumer.Selected
 public import HydraWorkerServer.Grpc
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraWorkerServerLaws.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.NamedRealizationConsumer.Service
 
 open Cslib Filter Hydra.Agent Hydra.Completion WorkerDispatch Relation
 open ExecutionAuthority (Worker)
 open Hydra.Completion.ResourceReservedSQLite
-open Hydra.CausalAdmission
+open Hydra.CausalAdmission Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Native" => Worker UInt64 UInt64 String Hydra.Store.Realization.Bundle
 local notation "State" => GrantRecovery.State UInt64 UInt64 String
 local notation "Path" => ReflTransGen GrantRecovery.State.Step
@@ -56,29 +55,29 @@ public structure Visit (s : Scan K) (clients : Std.HashMap UInt64 ScopedTranspor
   /-- Guard response, as yet unclassified. -/
   result : Authorized.ResolveResult
   /-- Controller entry after the task is scheduled. -/
-  start : Token
+  start : World
   /-- Receipt lookup input. -/
-  readAt : Token
+  readAt : World
   /-- Input to the charge check. -/
-  heldAt : Token
+  heldAt : World
   /-- Input to the second local verification. -/
-  checkedAt : Token
+  checkedAt : World
   /-- Current dispatch read input. -/
-  dispatchAt : Token
+  dispatchAt : World
   /-- Input to the controller advance. -/
-  bindAt : Token
+  bindAt : World
   /-- After Bind, before Observe. -/
-  observeAt : Token
+  observeAt : World
   /-- Input to the controller completion command. -/
-  sendAt : Token
+  sendAt : World
   /-- Controller return from that command. -/
-  returned : Token
+  returned : World
   /-- Independent worker input for Complete. -/
-  requestAt : Token
+  requestAt : World
   /-- Worker state after observing the bundle. -/
-  guardAt : Token
+  guardAt : World
   /-- Worker state after guard response. -/
-  replied : Token
+  replied : World
   /-- The scan and controller share a reservation lineage. -/
   pin : ledger.store.authority.lineage = some s.pin
   /-- The client uses this path and both pinned handles. -/
@@ -204,7 +203,7 @@ public theorem Visit.confirmed {cut : State} (v : Visit s clients row)
 client reply. The checked client's subsequent retirement can still return
 a known phase without confirming settlement. -/
 public theorem Visit.return_iff {cut : State} (v : Visit s clients row)
-    (confirmed : v.Confirmed cut connect) (release : Control.DispatchHandle → IO Unit) (t : Token) :
+    (confirmed : v.Confirmed cut connect) (release : Control.DispatchHandle → IO Unit) (t : World) :
     poll v.ledger s.exe s.config.ledger clients[row.call.request.claimant]? release row.call
       row.assignment v.start = .ok () t ↔
       ∃ next u, v.ledger.store.authority.dispatch row.call.key v.returned = .ok next u ∧
@@ -221,7 +220,7 @@ public theorem Visit.return_iff {cut : State} (v : Visit s clients row)
 /-- A still-current second read raises even if the ordinary completion
 exchange returned a commit. No correspondence is assumed for this read. -/
 public theorem Visit.still_current {cut : State} (v : Visit s clients row)
-    (confirmed : v.Confirmed cut connect) (release : Control.DispatchHandle → IO Unit) (u : Token)
+    (confirmed : v.Confirmed cut connect) (release : Control.DispatchHandle → IO Unit) (u : World)
     (current : v.ledger.store.authority.dispatch row.call.key v.returned =
       .ok (some (handle row).dispatch) u) :
     ∃ err endAt, poll v.ledger s.exe s.config.ledger clients[row.call.request.claimant]? release
@@ -242,7 +241,7 @@ public theorem Visit.after_commit {cut : State} (v : Visit s clients row)
     (atCut : v.AtCut before cut after)
     (opened : s.config.clients connect = .ok clients)
     (reachable : Path GrantRecovery.State.empty before)
-    (release : Control.DispatchHandle → IO Unit) (u t : Token)
+    (release : Control.DispatchHandle → IO Unit) (u t : World)
     (read : v.ledger.store.authority.dispatch row.call.key v.returned =
       .ok (after.pendingDispatch row.call.key) u) :
     after.pendingDispatch row.call.key = none ∧
@@ -263,16 +262,13 @@ public theorem Visit.after_commit {cut : State} (v : Visit s clients row)
 
 section
 open Hydra.WP Std.WP
-private theorem pure_base_eq {α : Type} (x : α) (t : Token) : (pure x : BaseIO α) t = ⟨x, t⟩ := by
-  apply Triple.BaseIO_of
-  set_option experimental.vcgen true in vcgen
 end
 
 /-- A client can claim a commit without changing the pending assignment.
 No interpretation of that reply as a served visit can leave the same
 dispatch pending in the next sample. -/
 public theorem callback_only {grant : Grant} {work : LaunchDescriptor.Expected} {e : Control.Evidence}
-    (policy : Replay.matchesOutput work e = true) (t : Token)
+    (policy : Replay.matchesOutput work e = true) (t : World)
     (opened : s.config.clients connect = .ok clients)
     (reachable : Path GrantRecovery.State.empty before)
     (pending : before.pendingDispatch row.call.key = some (handle row).dispatch)
@@ -289,8 +285,8 @@ public theorem callback_only {grant : Grant} {work : LaunchDescriptor.Expected} 
     else .observation none⟩
   constructor
   · refine ⟨client, active (u := t) (v := t) ?_ ?_ policy ?_⟩ <;> rw [same] <;>
-      simp only [Sent, client, Hydra.WP.BaseIO.toIO_eq_ok, ite_true] <;>
-      exact pure_base_eq _ t
+      simp only [Sent, client, BaseIO.toIO_eq_ok, ite_true] <;>
+      exact BaseIO.pure_eq _ t
   · rintro ⟨v, cut, _, placed⟩
     have closed := ((v.confirmed placed opened reachable).2 before .refl).1
     have openKey := before.pending_dispatch_authority _ pending

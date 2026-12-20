@@ -12,7 +12,7 @@ public import HydraAuthorityLaws.Execution.RequestResolution
 import all HydraAuthorityLaws.Execution.RequestResolution
 import all HydraQueue.NamedRealizationConsumer
 import all HydraWorker.WorkerDispatch
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueueLaws.BuildIngress
 
 /-! The named worker's output comparison on a recovered result and the
@@ -22,28 +22,6 @@ namespace Hydra.Controller.NamedRealizationConsumer.Replay
 
 open Hydra.Agent Hydra.RequestResolution Hydra.Controller.WorkerDispatch
 open Hydra.WP Std.WP
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : World) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem base_pure {α : Type} (x : α) (s : World) :
-    (pure x : BaseIO α) s = ⟨x, s⟩ := by
-  apply Triple.BaseIO_of
-  vcgen
-
-private theorem lift_base_apply {ε α : Type} (x : BaseIO α) (s : World) :
-    (liftM x : EIO ε α) s = .ok (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    apply Triple.ok_of
-    vcgen <;> grind
-
-end
 
 private theorem step {α β : Type} {x : ExceptT Error IO α} {a : α} {s t : World}
     (f : α → ExceptT Error IO β) (ok : x.run s = .ok (.ok a) t) :
@@ -67,7 +45,7 @@ public def scripted : Client where
 
 /-- The active reply permits proposing the recovered output without a
 fresh start. The scripted worker abstains from committing it. -/
-public theorem active_proposes (grant : Grant) (s : ST.Internal.Void IO.RealWorld) :
+public theorem active_proposes (grant : Grant) (s : World) :
     let work : LaunchDescriptor.Expected :=
       ⟨"profile", "drv", "out", some "output", some "/nix/store", some "daemon", some "daemon"⟩
     let reply : Control.Snapshot := ⟨.active, some (.ok ⟨"drv", "out", "output"⟩)⟩
@@ -83,18 +61,18 @@ public theorem active_proposes (grant : Grant) (s : ST.Internal.Void IO.RealWorl
           | _ => .observation none) s := by
     unfold Client.call ExceptT.mk scripted
     dsimp only [ExceptT.run]
-    rw [EIO.bind_of_ok _ (by rw [lift_base_apply, base_pure])]
+    rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, BaseIO.pure_eq])]
     dsimp only
-    exact pure_apply _ s
+    exact EIO.pure_eq _ s
   have bound' : (scripted.bind grant).run s = .ok (.ok .bound) s := by
     unfold Client.bind
     rw [step _ (call .bind)]
-    exact pure_apply _ s
+    exact EIO.pure_eq _ s
   have seen' : (scripted.observe grant).run s =
       .ok (.ok (some ⟨.active, some (.ok ⟨"drv", "out", "output"⟩)⟩)) s := by
     unfold Client.observe
     rw [step _ (call .observe)]
-    exact pure_apply _ s
+    exact EIO.pure_eq _ s
   have hm : matchesOutput
       ⟨"profile", "drv", "out", some "output", some "/nix/store", some "daemon", some "daemon"⟩
       ⟨"drv", "out", "output"⟩ = true := by
@@ -109,14 +87,14 @@ public theorem active_proposes (grant : Grant) (s : ST.Internal.Void IO.RealWorl
       ExceptT Error IO (Except IO.Error Bool)).run s = .ok (.ok (.ok true)) s := by
     change (Bind.bind (liftM (EIO.toBaseIO (pure (matchesOutput work ⟨"drv", "out", "output"⟩) : IO Bool)) :
         IO (Except IO.Error Bool)) (fun a => pure (Except.ok a))) s = .ok (.ok (.ok true)) s
-    rw [EIO.bind_of_ok _ (by rw [lift_base_apply, EIO.toBaseIO_eq_ok.mpr (pure_apply _ s)])]
+    rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr (EIO.pure_eq _ s)])]
     dsimp only
     rw [hm]
-    exact pure_apply _ s
+    exact EIO.pure_eq _ s
   erw [step _ acceptOk]
   dsimp only
   erw [step _ (call (.complete ⟨"drv", "out", "output"⟩))]
-  exact pure_apply _ s
+  exact EIO.pure_eq _ s
 
 /-- Even with fresh input and a matching output, no classifier of just
 the expected work and output can recover a separate start cutoff. -/
@@ -171,7 +149,6 @@ public def report (snapshot : Control.Snapshot) : WorkerObservation Control.Evid
   | some (.ok e) => .success e
   | _ => .unconfirmed
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 local notation "Accepted" => Request BuildIngress.Identity BuildIngress.Build Nat
 local notation "Issued" => Attempt UInt64 Control.DispatchHandle Nat
 
@@ -228,7 +205,7 @@ private theorem respond_iff {client : Client} {snapshot : Control.Snapshot}
     simp [Option.eq_none_iff_forall_not_mem, Option.mem_def, link.proposes, allowed]
     grind
   have ret (b c : Bool) (u v : World) : (pure b : IO Bool) u = .ok c v ↔ b = c ∧ u = v := by
-    rw [pure_apply]
+    rw [EIO.pure_eq]
     exact ⟨fun h => by cases h; exact ⟨rfl, rfl⟩, by rintro ⟨rfl, rfl⟩; rfl⟩
   cases reply <;> rcases seen : snapshot.localReply with _ | ⟨(_|_)⟩ <;>
     simp [Responds, Proposal, seen, abstain, link.proposes, allowed, link.attribution.2.2.2,
@@ -268,7 +245,7 @@ public theorem completion_iff_approved {client : Client} {grant : Grant}
   · rename_i e observed
     obtain ⟨v, accepted, sent⟩ := emitted
     dsimp only at accepted
-    rw [pure_apply] at accepted
+    rw [EIO.pure_eq] at accepted
     obtain ⟨yes, eq⟩ := EST.Out.ok.inj accepted
     cases eq
     refine ⟨e, _, observed, (matches_iff link.selection e).mp yes, sent, ?_⟩

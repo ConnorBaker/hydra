@@ -4,7 +4,7 @@ public import HydraEvaluationLaws.Remote.PageHistory
 import all HydraIngestion.Remote
 import all HydraEvaluationApi.Remote
 import all HydraEvaluationSession.Protocol.EvaluationPages
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! A producer's acknowledged reports and a consumer's received reports can
 advance independently. Compare them at one common protection watermark.
@@ -16,7 +16,6 @@ namespace Hydra.Evaluator.Remote.PageHistory
 open Journal
 open Hydra.AuthorityPromotion (State)
 open Hydra.Protocol Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "BytesCursor" => Cursor ByteArray ByteArray ByteArray
 local notation "BytesStore" => Store ByteArray ByteArray ByteArray
 
@@ -25,7 +24,7 @@ acknowledgements of the next ordinal count. An uncertain append can be
 retried at that position by a store client. Capture itself stops on
 an append error. Intervening work need not be observed. -/
 public inductive Writes (state : State Entry) (store : BytesStore) (attempt : Attempt)
-    (source : ByteArray) (initial : Token) : List ByteArray → Option ByteArray → Token → Prop where
+    (source : ByteArray) (initial : World) : List ByteArray → Option ByteArray → World → Prop where
   /-- Create the attempt and protect its source binding before counting appends. -/
   | begin {t} (fresh : store.begin attempt source initial = .ok .created t)
       (bound : Covered state attempt ⟨source, [], none⟩) : Writes state store attempt source initial [] none t
@@ -54,7 +53,7 @@ public inductive Writes (state : State Entry) (store : BytesStore) (attempt : At
       (ran : action s = .ok () t) : Writes state store attempt source initial rows none t
 
 variable {state : State Entry} {store : BytesStore} {attempt : Attempt} {source : ByteArray}
-  {start stop : Token} {written : List ByteArray} {later : Snapshot}
+  {start stop : World} {written : List ByteArray} {later : Snapshot}
 
 /-- The next write position counts receipts, including exact replays.
 Its bytes form a prefix even if the final append reply was lost. -/
@@ -97,8 +96,8 @@ requiring the witness to be the physical serving snapshot. -/
 
 /-- Successful active polls with a storage explanation for the actual
 page returned. Readers, limits and visible seals may vary. -/
-public inductive Reads (state : State Entry) (first : BytesCursor) (initial : Token) :
-    List (ReportAt ByteArray) → BytesCursor → Token → Prop where
+public inductive Reads (state : State Entry) (first : BytesCursor) (initial : World) :
+    List (ReportAt ByteArray) → BytesCursor → World → Prop where
   /-- Start at the supplied cursor with no newly received rows. -/
   | start : Reads state first initial [] first initial
   /-- Advance by the actual rows and cursor from one successful active poll. -/
@@ -119,7 +118,7 @@ public inductive Reads (state : State Entry) (first : BytesCursor) (initial : To
       (prior : Reads state first initial rows cursor s) (ran : action s = .ok () t) :
       Reads state first initial rows cursor t
 
-variable {first last : BytesCursor} {initial final : Token} {reports : List (ReportAt ByteArray)}
+variable {first last : BytesCursor} {initial final : World} {reports : List (ReportAt ByteArray)}
 
 /-- An earlier marker can justify completion after a later page without one. -/
 @[expose] public def CoveredMarker (state : State Entry) (attempt : Attempt) (cursor : BytesCursor) : Prop :=
@@ -225,7 +224,7 @@ set_option experimental.vcgen true
 /-- Even from an empty consumer cursor the protected row can be visible
 despite an append error and zero acknowledged rows.
 This example describes the observations alone. -/
-public theorem consumer_ahead (s : Token) :
+public theorem consumer_ahead (s : World) :
     ∃ state, ∃ store : BytesStore, ∃ attempt source later last reports,
       store.append attempt 0 ByteArray.empty s = .error (IO.userError "reply lost") s ∧
       Writes state store attempt source s [] none s ∧

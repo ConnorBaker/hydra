@@ -2,7 +2,7 @@ module
 
 public import Grpc.Client
 public import HydraCompletionApi.Completion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueue.BuildIngress
 public import HydraQueue.DurableQueue.RequestRange
 public import HydraQueueRpcLaws.BuildIngress
@@ -38,7 +38,6 @@ open Hydra.Completion (Key)
 open Session
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 variable {scope : Scope} {service : Service} {config : Lean.Json}
   {a b u v : World} {input : ByteArray} {messages : Array ByteArray}
   {reply : Grpc.CallResult} {key : Key}
@@ -344,7 +343,7 @@ public theorem Delivered.paired {result : i.method.Reply}
         #[i.input] reply.message Grpc.Status.ok i.before i.after ∧
       i.method.decode limit i.input reply.message = some result := by
   unfold Pending.receive at received
-  obtain ⟨reply, mid, unary, finish⟩ := eio_bind_ok received
+  obtain ⟨reply, mid, unary, finish⟩ := EIO.bind_ok received
   have ⟨accepted, rfl⟩ : (i.pending h).accept source limit response reply = some result ∧ mid = q := by
     apply Triple.of_ok finish
     set_option experimental.vcgen true in vcgen <;> assumption

@@ -9,7 +9,7 @@ import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.CompletionRecovery
 import all HydraWorkerServer.Grpc
 import all HydraWorkerServerLaws.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! An outer peer can return an unavailable status even after the mounted
 worker has produced a commit. The caller sees no checked observation. -/
@@ -24,42 +24,12 @@ open Hydra.Agent.ExecutionAuthority.CompletionHistory
 open Hydra.Agent.Grpc (encodeRequest serviceName methodName)
 open Hydra.WP Std.WP
 
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : ST.Internal.Void IO.RealWorld} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : ST.Internal.Void IO.RealWorld}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
-private theorem baseio_pure {α : Type} (a : α) (s : ST.Internal.Void IO.RealWorld) :
-    (pure a : BaseIO α) s = .mk a s :=
-  Triple.BaseIO_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
-
-private theorem eio_pure {α : Type} (a : α) (s : ST.Internal.Void IO.RealWorld) :
-    (pure a : IO α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
 local notation "Authority" => ReservedEvidenceStore UInt64 UInt64 String ByteArray
 
 variable {mode later : NativeResult.DescriptorMode} {l retry : Listener}
   {h : DispatchHandle} {e : Evidence} {scope : String}
-  {s t a b x y : Token} {call : Call} {reply : Reply}
+  {s t a b x y : World} {call : Call} {reply : Reply}
 
 /-- Replace the final response at an HTTP/2 peer. At half-close,
 optionally run and record the whole mounted callback before returning
@@ -88,8 +58,8 @@ public theorem unobserved {response : _root_.Grpc.CallResult}
   obtain ⟨⟨code, _, _⟩, _, _, _⟩ := response
   change code = .unavailable at status
   subst code
-  rw [ite_eq_right (by decide), eio_pure]
-  exact baseio_pure _ _
+  rw [ite_eq_right (by decide), EIO.pure_eq]
+  exact BaseIO.pure_eq _ _
 
 /-- Before dispatch, neither the mounted handler nor recorder runs. -/
 public theorem before (server : _root_.Grpc.Server) (record : H2.StreamResponse → IO Unit)
@@ -98,7 +68,7 @@ public theorem before (server : _root_.Grpc.Server) (record : H2.StreamResponse 
       .ok { headers := _root_.Grpc.Metadata.trailersOnly (.unavailable "completion interrupted") } s := by
   unfold peer
   simp only [↓reduceIte, Bool.false_eq_true]
-  exact eio_pure _ s
+  exact EIO.pure_eq _ s
 
 /-- At the later cut the same wire response follows a recorded original
 emission. Require the actual decoded request and encoded answer at those
@@ -126,9 +96,9 @@ public theorem after {server : _root_.Grpc.Server} {stream : UInt32} {wire : Byt
       Accepts scope (.completion (.decided .committed)) ⟨h, .complete e⟩ body := by
   unfold peer at served
   simp only [↓reduceIte] at served
-  obtain ⟨res, u, ran, rest⟩ := eio_bind_ok served
-  obtain ⟨_, _, recorded, ret⟩ := eio_bind_ok rest
-  obtain ⟨heq, rfl⟩ := eio_pure_ok ret
+  obtain ⟨res, u, ran, rest⟩ := EIO.bind_ok served
+  obtain ⟨_, _, recorded, ret⟩ := EIO.bind_ok rest
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
   cases heq
   obtain ⟨ok, matchCodec⟩ := checked res u ran recorded
   obtain ⟨input, output, status, entered, exited, ra, wa, decoded, original, good, encoded, _⟩ :=
@@ -141,8 +111,8 @@ intercepted successful interpreter call. The identical submission gets
 its only answer at a separately paired retry, under the original lookup,
 guard and protected history assumptions. -/
 public theorem recovered {store : Authority} {g : Grant}
-    {proposal : GrantProposal.Call UInt64 UInt64 String} {i j : Token}
-    {lookup cut : Ledger} {again : Call} {m n : Token}
+    {proposal : GrantProposal.Call UInt64 UInt64 String} {i j : World}
+    {lookup cut : Ledger} {again : Call} {m n : World}
     {response : _root_.Grpc.CallResult}
     (called : call serviceName methodName (encodeRequest ⟨g.handle, .complete e⟩ scope) a =
       .ok response b)

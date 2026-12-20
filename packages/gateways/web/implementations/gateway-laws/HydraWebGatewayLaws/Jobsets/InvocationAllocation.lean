@@ -3,7 +3,7 @@ module
 public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
 public import HydraAdmission.EvaluationEnrollment.Selection
 public import HydraWeb.Jobsets.EvaluationAdmission
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.ShardAllocation
 public import HydraWebGatewayLaws.Jobsets.GatewayObservation
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
@@ -25,14 +25,14 @@ open Hydra.Protocol.JobsetRegistration.AllocationHistory
 open DurableService
 
 local notation "Command" => Service.Command (ByteArray × ByteArray) ByteArray ByteArray
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 /-- The request shared by opening a journal and checking an existing grant. -/
 public def Producer.grant (p : Producer) : GrantCall := Producer.call p
 
 /-- Construction must match the stored authority and use the exact retained
 attempt, profile binding and operation. A replacement transport can change. -/
-public theorem forRun_exact {pool : Pool} {authority endpoint run budget} {p : Producer} {s t : Token}
+public theorem forRun_exact {pool : Pool} {authority endpoint run budget} {p : Producer} {s t : World}
     (prepared : pool.forRun authority endpoint run budget s = .ok p t) :
     run.binding.producer.authority = some authority ∧
     ∃ operation descriptor,
@@ -40,9 +40,6 @@ public theorem forRun_exact {pool : Pool} {authority endpoint run budget} {p : P
       Descriptor.create run.attempt authority run.binding.producer.profile
         run.binding.producer.journalSource operation = .ok descriptor ∧
       p.grant = ⟨⟨run.attempt.invocation, run.attempt.number⟩, 0, ⟨0, none, descriptor.encode⟩⟩ := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token}
-      (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   simp only [Pool.forRun] at prepared
   split at prepared
   · rename_i matched
@@ -55,8 +52,8 @@ public theorem forRun_exact {pool : Pool} {authority endpoint run budget} {p : P
       rw [op] at prepared
       simp only [Pool.producer] at prepared
       split at prepared
-      · obtain ⟨descriptor, _, made, next⟩ := step prepared
-        obtain ⟨_, _, _, done⟩ := step next
+      · obtain ⟨descriptor, _, made, next⟩ := EIO.bind_ok prepared
+        obtain ⟨_, _, _, done⟩ := EIO.bind_ok next
         have hok : p.call = ⟨⟨run.attempt.invocation, run.attempt.number⟩, 0, ⟨0, none, descriptor.encode⟩⟩ := by
           open Hydra.WP Std.WP in set_option experimental.vcgen true in
           apply Triple.of_ok done; vcgen; rename_i h _; rw [← h]; rfl
@@ -76,7 +73,7 @@ public theorem forRun_exact {pool : Pool} {authority endpoint run budget} {p : P
 
 private theorem same_request {left right : DurableReceipt}
     {pool pool' : Pool} {authority authority' endpoint endpoint' budget budget'}
-    {p q : Producer} {s t u v : Token}
+    {p q : Producer} {s t u v : World}
     (prepared : pool.forRun authority endpoint left budget s = .ok p t)
     (prepared' : pool'.forRun authority' endpoint' right budget' u = .ok q v)
     (binding : left.binding = right.binding) (attempt : left.attempt = right.attempt) :
@@ -91,16 +88,13 @@ private theorem same_request {left right : DurableReceipt}
   exact ⟨rfl, by rw [grant, grant', attempt]⟩
 
 private theorem same_binding {run scope token left scope' token' right}
-    (first : Decodes scope token run left) (second : Decodes scope' token' run right) (s : Token) :
+    (first : Decodes scope token run left) (second : Decodes scope' token' run right) (s : World) :
     left.binding = right.binding := by
   have a := first.2 s
   have b := second.2 s
   unfold receipt at a b
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u v : Token}
-      (hx : (x >>= f) u = .ok b' v) : ∃ x0 w, x u = .ok x0 w ∧ f x0 w = .ok b' v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  obtain ⟨request, _, submitted, after⟩ := step a
-  obtain ⟨binding, _, decoded, done⟩ := step after
+  obtain ⟨request, _, submitted, after⟩ := EIO.bind_ok a
+  obtain ⟨binding, _, decoded, done⟩ := EIO.bind_ok after
   erw [Hydra.WP.EIO.bind_of_ok _ submitted, Hydra.WP.EIO.bind_of_ok _ decoded] at b
   have ha : left.binding = binding := by
     open Hydra.WP Std.WP in set_option experimental.vcgen true in
@@ -119,7 +113,7 @@ public theorem same_grant
     {ranges : Array InvocationRange} {scope scope' : Scope} {token token' : String}
     {run run' : Run ByteArray ByteArray} {left right : DurableReceipt}
     {pool pool' : Pool} {authority authority' endpoint endpoint' budget budget'}
-    {p q : Producer} {s t u v : Token}
+    {p q : Producer} {s t u v : World}
     (reserved : Allocation.reserve owner ranges = .ok a)
     (reserved' : Allocation.reserve other ranges = .ok b)
     (lineage : owner = other → history <+: later ∨ later <+: history)
@@ -154,9 +148,9 @@ receipt. Preparing that receipt again yields the same grant request,
 without assuming equal keys or assuming either grant was issued. -/
 public theorem recover_request
     {a : Allocation} {history : List Command} {scope : Scope} {token : String}
-    {receipt : DurableReceipt} {pool : Pool} {authority endpoint budget} {p : Producer} {i j : Token}
+    {receipt : DurableReceipt} {pool : Pool} {authority endpoint budget} {p : Producer} {i j : World}
     {service replacement : DurableService} {registry next : Registry ByteArray ByteArray ByteArray ByteArray}
-    {s t u v : Token} {force replayed : Bool}
+    {s t u v : World} {force replayed : Bool}
     {before after : Hydra.AuthorityPromotion.State Command} {epoch : Nat} {view : List Command}
     (valid : ¬ token.trimAscii.isEmpty = true)
     (uses : service.Uses registry)
@@ -182,17 +176,14 @@ open Hydra.Controller.RemoteEvaluationWork (Protected)
 
 /-- Opening a direct evaluator journal, including terminal replay, passes
 through the exact pool reservation and a recorded successful grant. -/
-public theorem journal_grant {p : Producer} {s t : Token} {result}
+public theorem journal_grant {p : Producer} {s t : World} {result}
     (opened : p.openJournal s = .ok result t) :
     ∃ assignment u v, (Producer.store p).reserve p.grant.key s = .ok () u ∧
       (Producer.store p).grant p.grant.key p.grant.operation p.grant.request u =
         .ok (.grant (.recorded (.granted assignment))) v := by
   unfold Producer.openJournal at opened
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b' v0) : ∃ x0 w, x u0 = .ok x0 w ∧ f x0 w = .ok b' v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  obtain ⟨_, u, reserved, rest⟩ := step opened
-  obtain ⟨granted, v, issued, rest⟩ := step rest
+  obtain ⟨_, u, reserved, rest⟩ := EIO.bind_ok opened
+  obtain ⟨granted, v, issued, rest⟩ := EIO.bind_ok rest
   split at rest
   · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rest; vcgen
   · exact ⟨_, u, v, reserved, issued⟩
@@ -206,12 +197,12 @@ pool reads the advanced ledger, the open-journal check recovers the exact
 grant that passed admission. Its current hold is a separate observation. -/
 public theorem independent_reopen
     {a : Allocation} {history : List Command} {scope : Scope} {token : String}
-    {receipt : DurableReceipt} {pool other : Pool} {authority endpoint budget} {p q : Producer} {i j : Token}
+    {receipt : DurableReceipt} {pool other : Pool} {authority endpoint budget} {p q : Producer} {i j : World}
     {service replacement : DurableService} {registry next : Registry ByteArray ByteArray ByteArray ByteArray}
-    {s t u v : Token} {force replayed : Bool}
+    {s t u v : World} {force replayed : Bool}
     {before after : Hydra.AuthorityPromotion.State Command} {epoch : Nat} {view : List Command}
     {original gateway listener pin : ByteArray} {authority' endpoint' budget' result}
-    {k l x y z w : Token} {first later : State UInt64 UInt64 String}
+    {k l x y z w : World} {first later : State UInt64 UInt64 String}
     (valid : ¬ token.trimAscii.isEmpty = true)
     (uses : service.Uses registry)
     (accepted : service.register scope token force s = .ok (.accepted receipt replayed) t)
@@ -252,10 +243,7 @@ public theorem independent_reopen
   have replay := register_retained valid (retained_of_lookup attached lookup seen.1 decoded)
   obtain ⟨same, grant⟩ := same_request prepared resumed rfl rfl
   unfold Producer.start at started
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b' v0) : ∃ x0 w, x u0 = .ok x0 w ∧ f x0 w = .ok b' v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  obtain ⟨_, _, opened, _⟩ := step started
+  obtain ⟨_, _, opened, _⟩ := EIO.bind_ok started
   obtain ⟨assignment, m, n, reserved, issued⟩ := journal_grant opened
   have retained := State.lookupGrantReceipt_survives_steps advanced _ _ _
     (recorded assignment m n reserved issued)
@@ -269,12 +257,9 @@ public theorem independent_reopen
 
 /-- Preparation with a provisioned identity has no ordinary endpoint branch. -/
 private theorem protected_route {pool : Pool} {id : JournalAuthority.Id} {endpoint run budget}
-    {p : Producer} {s t : Token}
+    {p : Producer} {s t : World}
     (prepared : pool.forRun id.val endpoint run budget s = .ok p t) :
     Producer.endpoint p = .bound (Protected.grpc id 0 endpoint budget) ∧ Producer.store p = Pool.store pool := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b' v0) : ∃ x0 w, x u0 = .ok x0 w ∧ f x0 w = .ok b' v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   simp only [Pool.forRun] at prepared
   split at prepared
   case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok prepared; vcgen
@@ -285,8 +270,8 @@ private theorem protected_route {pool : Pool} {id : JournalAuthority.Id} {endpoi
     simp only [Pool.producer] at prepared
     split at prepared
     case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok prepared; vcgen
-    obtain ⟨_, _, _, next⟩ := step prepared
-    obtain ⟨ep, _, found, done⟩ := step next
+    obtain ⟨_, _, _, next⟩ := EIO.bind_ok prepared
+    obtain ⟨ep, _, found, done⟩ := EIO.bind_ok next
     have valid := id.property
     have marker : id.val.startsWith JournalAuthority.marker = true := by
       simp only [JournalAuthority.valid, Bool.and_eq_true] at valid
@@ -302,22 +287,19 @@ private theorem protected_route {pool : Pool} {id : JournalAuthority.Id} {endpoi
 
 /-- Terminal replay is distinct from the Begin branch. A returned admission
 or a Start error both identify the Begin call and its exact grant. -/
-private theorem opened {p : Producer} {s t : Token} {result : Except Grpc.Start.Error Profiles.Admission}
+private theorem opened {p : Producer} {s t : World} {result : Except Grpc.Start.Error Profiles.Admission}
     (ran : p.openJournal s = .ok (result.map Profiles.Opening.admission) t) :
     ∃ u, Hydra.Controller.RemoteEvaluationWork.begin (Producer.store p) (Producer.endpoint p) p.grant u =
       .ok (result.mapError Hydra.Controller.RemoteEvaluationWork.Error.start) t := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b' v0) : ∃ x0 w, x u0 = .ok x0 w ∧ f x0 w = .ok b' v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   unfold Producer.openJournal at ran
-  obtain ⟨_, _, _, rest⟩ := step ran
-  obtain ⟨granted, _, _, rest⟩ := step rest
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok ran
+  obtain ⟨granted, _, _, rest⟩ := EIO.bind_ok rest
   split at rest
   · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rest; vcgen
-  · obtain ⟨terminal, u, _, rest⟩ := step rest
+  · obtain ⟨terminal, u, _, rest⟩ := EIO.bind_ok rest
     split at rest
     · exfalso; cases result <;> (open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rest; vcgen; simp_all [Except.map])
-    obtain ⟨reply, w1, began, done⟩ := step rest
+    obtain ⟨reply, w1, began, done⟩ := EIO.bind_ok rest
     split at done
     · rename_i started
       have hdone : Except.ok (Profiles.Opening.admission started) = result.map Profiles.Opening.admission ∧
@@ -334,7 +316,7 @@ private theorem opened {p : Producer} {s t : Token} {result : Except Grpc.Start.
       obtain ⟨hm, rfl⟩ := hdone
       cases result <;> cases hm
       exact ⟨u, began⟩
-    · obtain ⟨_, _, _, after⟩ := step done
+    · obtain ⟨_, _, _, after⟩ := EIO.bind_ok done
       exfalso
       split at after
       · cases result <;>
@@ -346,7 +328,7 @@ private theorem opened {p : Producer} {s t : Token} {result : Except Grpc.Start.
 /-- The Start client uses the registered arguments after exact
 grant and dispatch checks, including when the Start answer is lost. -/
 public theorem protected_start {pool : Pool} {id : JournalAuthority.Id} {endpoint run budget}
-    {p : Producer} {s t i j : Token} {result : Except Grpc.Start.Error Profiles.Admission}
+    {p : Producer} {s t i j : World} {result : Except Grpc.Start.Error Profiles.Admission}
     (prepared : pool.forRun id.val endpoint run budget s = .ok p t)
     (codec : ∀ token d, run.binding.producer.operation = some token →
       Descriptor.create run.attempt id.val run.binding.producer.profile

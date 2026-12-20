@@ -4,7 +4,7 @@ public import HydraWebGatewayLaws.Jobsets.NotificationRecovery
 import all HydraWebGatewayLaws.Jobsets.NotificationRecovery
 import all HydraWebGatewayLaws.Jobsets.NotificationService
 import all HydraWeb.Jobsets.Notifications
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraNotificationsPostgres.Refinement
 public import HydraNotificationsSQLite.Recovery
 public import HydraNotificationsJson.Recovery
@@ -34,7 +34,7 @@ open BuildDecisions JournalJson
 open BuildDecisions.V1 (outboxScope inboxScope)
 open scoped Hydra.Controller.Notifications.OccurrenceJson
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "History" => State (Event × Subscriber) Subscriber Payload Row
 
 /-- The format assumption for the persisted build-decision types. -/
@@ -64,14 +64,14 @@ public def Configured (access : JournalAccess) : Prop :=
   ∃ journal sqlite s t, Journal.access journal sqlite s = .ok access t
 
 /-- The concrete resume call at this pin, including its exact IO states. -/
-public def Resumed (pin : String) (s t : Token) : Client → Prop
+public def Resumed (pin : String) (s t : World) : Client → Prop
   | .sqlite h => ∃ exe path, SQLite.resume exe path pin s = .ok h t
   | .postgres h => ∃ service, Postgres.resume service pin s = .ok h t
 
 /-- A configured gateway can only reopen an actual adapter at the
 configured pin. This checks the handle selection independently of any
 assumptions about SQL replies or durable continuity. -/
-public theorem reopened {access : JournalAccess} {s t : Token} {stores : String → Ledger}
+public theorem reopened {access : JournalAccess} {s t : World} {stores : String → Ledger}
     (configured : Configured access)
     (opened : access.resume access.pin.identity s = .ok stores t) :
     ∃ client : Client, stores = client.store ∧ Resumed access.pin.identity s t client := by
@@ -79,9 +79,6 @@ public theorem reopened {access : JournalAccess} {s t : Token} {stores : String 
   unfold Journal.access at setup
   cases journal with
   | sqlite localJournal =>
-    have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u0 v0 : Token}
-        (hx : (x >>= f) u0 = .ok b' v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b' v0 := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
     have found : ∃ exe, access = ⟨localJournal.pin, fun identity => do
         let h ← SQLite.resume exe localJournal.database identity
         return fun scope => h.publisher scope⟩ := by
@@ -96,7 +93,7 @@ public theorem reopened {access : JournalAccess} {s t : Token} {stores : String 
         exact ⟨exe, hok.symm⟩
       | none =>
         dsimp only at setup
-        obtain ⟨path, _, _, ok⟩ := step setup
+        obtain ⟨path, _, _, ok⟩ := EIO.bind_ok setup
         cases path with
         | none => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen
         | some path =>
@@ -110,23 +107,20 @@ public theorem reopened {access : JournalAccess} {s t : Token} {stores : String 
             exact ⟨⟨path⟩, hok.symm⟩
           · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen
     obtain ⟨exe, rfl⟩ := found
-    obtain ⟨h, w, run, ok⟩ := step opened
+    obtain ⟨h, w, run, ok⟩ := EIO.bind_ok opened
     have hok : (fun scope => h.publisher scope) = stores ∧ w = t := by
       open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen <;> simp_all
     obtain ⟨rfl, rfl⟩ := hok
     exact ⟨.sqlite h, rfl, exe, localJournal.database, run⟩
   | postgres target identity =>
-    have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u0 v0 : Token}
-        (hx : (x >>= f) u0 = .ok b' v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b' v0 := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-    obtain ⟨service, _, _, ok⟩ := step setup
+    obtain ⟨service, _, _, ok⟩ := EIO.bind_ok setup
     have ha : ⟨.remote "postgres" identity, fun expected => do
         let opened ← Postgres.resume service expected
         pure fun scope => opened.publisher scope⟩ = access := by
       open Hydra.WP Std.WP in set_option experimental.vcgen true in
       apply Triple.of_ok ok; vcgen; simp_all
     cases ha
-    obtain ⟨h, w, run, ok⟩ := step opened
+    obtain ⟨h, w, run, ok⟩ := EIO.bind_ok opened
     have hok : (fun scope => h.publisher scope) = stores ∧ w = t := by
       open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen <;> simp_all
     obtain ⟨rfl, rfl⟩ := hok
@@ -134,13 +128,13 @@ public theorem reopened {access : JournalAccess} {s t : Token} {stores : String 
 
 /-- Raw SQL evidence for the actual Pending call. -/
 public def Pending (client : Client) (scope : String) (raw : Raw) (state : History)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   match client with
   | .sqlite h => SQLite.Pending h scope raw state s t
   | .postgres h => Postgres.Pending h scope raw state s t
 
 private theorem Pending.answer {client : Client} {scope : String} {raw : Raw} {state : History}
-    {s t : Token}
+    {s t : World}
     (call : Pending client scope raw state s t) :
     ∃ rows, (client.store scope).pending s = .ok rows t ∧
       (∀ r, r ∈ rows ↔ r ∈ state.journal.pending) ∧ (rows.map Occurrence.id).Nodup := by
@@ -150,13 +144,13 @@ private theorem Pending.answer {client : Client} {scope : String} {raw : Raw} {s
 
 /-- Raw SQL evidence for the actual Lookup call. -/
 public def Lookup (client : Client) (scope : String) (raw : Raw) (state : History)
-    (key : Event × Subscriber) (s t : Token) : Prop :=
+    (key : Event × Subscriber) (s t : World) : Prop :=
   match client with
   | .sqlite h => SQLite.Lookup h scope raw state key s t
   | .postgres h => Postgres.Lookup h scope raw state key s t
 
 private theorem Lookup.answer {client : Client} {scope : String} {raw : Raw} {state : History}
-    {key : Event × Subscriber} {s t : Token}
+    {key : Event × Subscriber} {s t : World}
     (call : Lookup client scope raw state key s t) :
     (client.store scope).lookup key s = .ok (state key) t := by
   cases client with
@@ -165,13 +159,13 @@ private theorem Lookup.answer {client : Client} {scope : String} {raw : Raw} {st
 
 /-- Raw SQL evidence for the actual Record call. -/
 public def Record (client : Client) (scope : String) (raw after : Raw) (state : History)
-    (r : Row) (s t : Token) : Prop :=
+    (r : Row) (s t : World) : Prop :=
   match client with
   | .sqlite h => SQLite.Record h scope raw after state r s t
   | .postgres h => Postgres.Record h scope raw after state r s t
 
 private theorem Record.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
-    {r : Row} {s t : Token}
+    {r : Row} {s t : World}
     (call : Record client scope raw after state r s t) :
     (client.store scope).record r s = .ok (state.record r).1 t := by
   cases client with
@@ -179,7 +173,7 @@ private theorem Record.answer {client : Client} {scope : String} {raw after : Ra
   | postgres => exact Postgres.Record.result call
 
 private theorem Record.effect {client : Client} {scope : String} {raw after : Raw} {state : History}
-    {r : Row} {s t : Token}
+    {r : Row} {s t : World}
     (call : Record client scope raw after state r s t) :
     after = (raw.record (encodeRow r)).2 := by
   cases client with
@@ -188,13 +182,13 @@ private theorem Record.effect {client : Client} {scope : String} {raw after : Ra
 
 /-- Raw SQL evidence for the actual Acknowledge call. -/
 public def Acknowledge (client : Client) (scope : String) (raw after : Raw) (state : History)
-    (r : Row) (s t : Token) : Prop :=
+    (r : Row) (s t : World) : Prop :=
   match client with
   | .sqlite h => SQLite.Acknowledge h scope raw after state r r s t
   | .postgres h => Postgres.Acknowledge h scope raw after state r r s t
 
 private theorem Acknowledge.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
-    {r : Row} {s t : Token}
+    {r : Row} {s t : World}
     (call : Acknowledge client scope raw after state r s t) :
     (client.store scope).acknowledge r r s = .ok (state.acknowledge r r).1 t := by
   cases client with
@@ -202,7 +196,7 @@ private theorem Acknowledge.answer {client : Client} {scope : String} {raw after
   | postgres => exact Postgres.Acknowledge.result call
 
 private theorem Acknowledge.effect {client : Client} {scope : String} {raw after : Raw} {state : History}
-    {r : Row} {s t : Token}
+    {r : Row} {s t : World}
     (call : Acknowledge client scope raw after state r s t) :
     after = (raw.acknowledge (encodeRow r) (encode r)).2 := by
   cases client with
@@ -257,7 +251,7 @@ public inductive Commit : Tables → Tables → Prop where
   | recipient (db : Tables) (q : Raw) (step : Incoming db.inbox q) :
       Commit db {db with inbox := q}
   /-- Submit a receipt after checking the continuing recipient history. -/
-  | submit (db : Tables) (r e : Row) {client : Client} {s t : Token}
+  | submit (db : Tables) (r e : Row) {client : Client} {s t : World}
       {prior : Raw} {view : History} (rep : Represents prior view)
       (read : Lookup client inboxScope prior view r.id s t)
       (verified : (BuildDecisions.receiver r.id.1.history r.id.2
@@ -320,9 +314,9 @@ public structure Round (row : Row) (initial : Snapshot) where
   /-- Recipient journal access for this pass. -/
   recipient : JournalAccess
   /-- IO state before either reopen. -/
-  start : Token
+  start : World
   /-- IO state after the last attempt. -/
-  finish : Token
+  finish : World
   /-- Ordered per-key replies, including errors. -/
   results : List ((Event × Subscriber) × Except IO.Error AttemptResult)
   /-- Gateway execution on the journals above. -/
@@ -344,7 +338,7 @@ variable {row : Row} {first last : Snapshot}
 /-- Starting with the returned configured gateway sweep, recover both
 actual adapter opens. To form a round only the raw inventory observation
 at the selected sender and IO state is needed. -/
-public theorem configured {journal recipient : JournalAccess} {s t : Token}
+public theorem configured {journal recipient : JournalAccess} {s t : World}
     {results : List ((Event × Subscriber) × Except IO.Error AttemptResult)}
     (outbox : Configured journal) (inbox : Configured recipient)
     (returned : (Subscription.mk row.id.2 recipient).sweep journal row.id.1.history s =
@@ -405,14 +399,14 @@ a compatible recipient must be available through admission and verification,
 and the sender must answer the submission. No write status is prescribed. -/
 public def Opportunity (run : Round row first) (later : Snapshot) : Prop :=
   ∀ start, Position run.visit start →
-    ∃ (seen : Snapshot) (a : Token),
+    ∃ (seen : Snapshot) (a : World),
       Relation.ReflTransGen Commit first.tables seen.tables ∧
       (seen.cut.sender row.id = some ⟨row.binding, some row⟩ →
         Relation.ReflTransGen Commit seen.tables later.tables) ∧
       Lookup run.publisher (outboxScope row.id.1.history row.id.2)
         seen.tables.outbox seen.cut.sender row.id start a ∧
       (seen.cut.sender row.id = some ⟨row.binding, none⟩ →
-        ∃ (before checked writing : Snapshot) (inboxAfter senderAfter : Raw) (b c d : Token),
+        ∃ (before checked writing : Snapshot) (inboxAfter senderAfter : Raw) (b c d : World),
           Relation.ReflTransGen Commit seen.tables before.tables ∧
           (before.cut.inbox row.id = none ∨ Admitted before.cut.inbox row) ∧
           Record run.subscriber inboxScope before.tables.inbox inboxAfter before.cut.inbox row a b ∧
@@ -487,13 +481,13 @@ public theorem retry (fmt : Format) (run : Round row last)
 /-- A committed submission with no successful reply. The error alone
 does not establish a commit. -/
 public def Lost (client : Client) (scope : String) (raw after : Raw) (state : History)
-    (r : Row) (cause : IO.Error) (s t : Token) : Prop :=
+    (r : Row) (cause : IO.Error) (s t : World) : Prop :=
   match client with
   | .sqlite h => SQLite.LostAcknowledge h scope raw after state r r cause s t
   | .postgres h => Postgres.LostAcknowledge h scope raw after state r r cause s t
 
 private theorem Lost.answer {client : Client} {scope : String} {raw after : Raw} {state : History}
-    {r : Row} {cause : IO.Error} {s t : Token}
+    {r : Row} {cause : IO.Error} {s t : World}
     (call : Lost client scope raw after state r cause s t) :
     (client.store scope).acknowledge r r s = .error cause t ∧
       after = (raw.acknowledge (encodeRow r) (encode r)).2 := by
@@ -507,7 +501,7 @@ combination of the two providers returns a row error. A replacement that
 sees these commits and any further authorized writes must skip the row.
 The recipient can already have processed it. -/
 public theorem lost (fmt : Format) (run : Round row first) (next : Round row last)
-    {s a b c d : Token} {inboxAfter senderAfter : Raw} {cause : IO.Error}
+    {s a b c d : World} {inboxAfter senderAfter : Raw} {cause : IO.Error}
     (target : row.binding.destination = row.id.2)
     (pos : Position run.visit s)
     (owed : first.cut.sender row.id = some ⟨row.binding, none⟩)

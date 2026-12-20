@@ -34,38 +34,6 @@ variable {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
   {messages : Array ByteArray} {status : _root_.Grpc.Status}
   {table : Registration}
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-end
-
 /-- One native Append success names the decoded page, the actual request
 length supplied to the edit and the reply produced by that edit. -/
 public theorem Server.append_receipt
@@ -81,8 +49,8 @@ public theorem Server.append_receipt
   unfold register at registered
   dsimp only at registered
   split at registered
-  · obtain ⟨table, _, created, rest⟩ := io_bind_ok.mp registered
-    obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+  · obtain ⟨table, _, created, rest⟩ := Hydra.WP.EIO.bind_ok registered
+    obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest
     cases hr
     obtain ⟨handle, found, run⟩ := ran
     let state : State := State.mk policy table planner
@@ -92,8 +60,8 @@ public theorem Server.append_receipt
     obtain ⟨input, wire, reply, single, decoded, ok, rfl⟩ := method_ok run good
     obtain ⟨now, next, committed⟩ := applied (op := .append wire input.size) ok
     exact ⟨table, input, wire, reply, now, next, created, single, decoded, committed, rfl⟩
-  · obtain ⟨_, _, thrown, _⟩ := io_bind_ok.mp registered
-    exact (eio_throw_ne_ok thrown).elim
+  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
+    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
 
 namespace Server
 
@@ -173,8 +141,8 @@ public theorem Server.release_receipt
   unfold register at registered
   dsimp only at registered
   split at registered
-  · obtain ⟨table, _, created, rest⟩ := io_bind_ok.mp registered
-    obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+  · obtain ⟨table, _, created, rest⟩ := Hydra.WP.EIO.bind_ok registered
+    obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest
     cases hr
     obtain ⟨handle, found, run⟩ := ran
     let state : State := State.mk policy table planner
@@ -186,7 +154,7 @@ public theorem Server.release_receipt
     have deleted := Server.commit_ok committed.2.1
     have gone := Server.History.after_release deleted .done
     exact ⟨table, input, wire, reply, now, next, created, single, decoded, committed, rfl, gone.1⟩
-  · obtain ⟨_, _, thrown, _⟩ := io_bind_ok.mp registered
-    exact (eio_throw_ne_ok thrown).elim
+  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
+    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
 
 end Hydra.Scheduler.Grpc.Upload

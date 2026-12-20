@@ -24,6 +24,10 @@ path = "../nix-cache-laws"
 name = "hydra-lib-evaluation-sqlite"
 path = "../sqlite"
 
+[[require]]
+name = "hydra-lib-foundation-proof"
+path = "../../../../foundation/proof"
+
 [[lean_lib]]
 globs = [ "HydraEvaluationSQLiteLaws.+" ]
 name = "HydraEvaluationSQLiteLaws"

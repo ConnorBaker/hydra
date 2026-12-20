@@ -4,7 +4,7 @@ public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 public import HydraQueue.DurableQueue.Cursor
 import all HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 import all HydraCompletionSQLite.ResourceReserved
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 
 /-! The first pass of a named realization scan, before any wrap. -/
@@ -13,61 +13,11 @@ namespace Hydra.Completion.ResourceReservedSQLite
 
 open Controller.DurableQueue
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem throw_apply {ε α : Type} (e : ε) (s : Token) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  vcgen
-
-private theorem throw_bind_ne_ok {ε α β : Type} {e : ε} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (throw e >>= f) s = .ok b t → False := by
-  intro h
-  apply Triple.of_ok h
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem discard_ok {α : Type} {x : IO α} {s t : Token} :
-    (discard x) s = .ok () t ↔ ∃ a, x s = .ok a t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, hx⟩
-    apply Triple.ok_of
-    vcgen <;> grind
-
-private theorem lift_base_apply {ε α : Type} (x : BaseIO α) (s : Token) :
-    (liftM x : EIO ε α) s = .ok (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    apply Triple.ok_of
-    vcgen <;> grind
-
-end
 
 /-- A successful held read without a saved marker may have no maximum
 in range. In that case it returns neither rows nor a marker. -/
 public theorem held_initial {exe db : System.FilePath} {pin : Option LedgerLineage}
-    {lo hi : UInt64} {limit : Nat} {s t : Token} {rows : Array HeldGrant}
+    {lo hi : UInt64} {limit : Nat} {s t : World} {rows : Array HeldGrant}
     {next : Option String}
     (ok : heldRound exe db hi none limit lo pin s = .ok (rows, next) t) :
     ∃ v q, heldUpper exe db pin hi s = .ok q v ∧
@@ -75,24 +25,25 @@ public theorem held_initial {exe db : System.FilePath} {pin : Option LedgerLinea
        ∃ r, q = some r ∧ lo ≤ r ∧ heldPage exe db r none limit lo pin v = .ok rows t ∧
          next = rows.back?.map (fun last => markerText last.anchor r)) := by
   unfold heldRound at ok
-  obtain ⟨_, _, valid, ok⟩ := bind_ok.mp ok
+  obtain ⟨_, _, valid, ok⟩ := EIO.bind_ok ok
   unfold checkLimit at valid
   split at valid
-  case isFalse => rw [throw_apply] at valid; contradiction
-  rw [pure_apply] at valid
+  case isFalse => rw [EIO.throw_eq] at valid; contradiction
+  rw [EIO.pure_eq] at valid
   obtain rfl := (EST.Out.ok.inj valid).2
+  dsimp only at ok
   split at ok
-  case isFalse => exact False.elim (throw_bind_ne_ok ok)
+  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
   split at ok
-  case isTrue => exact False.elim (throw_bind_ne_ok ok)
+  case isTrue => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
   unfold grantRound at ok
   dsimp only at ok
-  obtain ⟨q, v, bound, ok⟩ := bind_ok.mp ok
+  obtain ⟨q, v, bound, ok⟩ := EIO.bind_ok ok
   refine ⟨_, q, bound, ?_⟩
   cases q with
   | none =>
     dsimp only at ok
-    rw [pure_apply] at ok
+    rw [EIO.pure_eq] at ok
     obtain ⟨eq, rfl⟩ := EST.Out.ok.inj ok
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
     exact .inl ⟨rfl, rfl, rfl, .inl rfl⟩
@@ -100,13 +51,13 @@ public theorem held_initial {exe db : System.FilePath} {pin : Option LedgerLinea
     dsimp only at ok
     split at ok
     · rename_i low
-      rw [pure_apply] at ok
+      rw [EIO.pure_eq] at ok
       obtain ⟨eq, rfl⟩ := EST.Out.ok.inj ok
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
       exact .inl ⟨rfl, rfl, rfl, .inr ⟨_, rfl, low⟩⟩
     · rename_i high
-      obtain ⟨_, _, got, val⟩ := bind_ok.mp ok
-      rw [pure_apply] at val
+      obtain ⟨_, _, got, val⟩ := EIO.bind_ok ok
+      rw [EIO.pure_eq] at val
       obtain ⟨eq, rfl⟩ := EST.Out.ok.inj val
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
       exact .inr ⟨_, rfl, UInt64.le_iff_toNat_le.mpr (Nat.le_of_not_lt
@@ -121,11 +72,11 @@ public structure Window where
   /-- Returned marker, if any. -/
   next : Option String
   /-- World before observing the cursor. -/
-  before : Token
+  before : World
   /-- World at the held read. -/
-  readAt : Token
+  readAt : World
   /-- World at entry to the visitor. -/
-  visitAt : Token
+  visitAt : World
 
 /-- Fixed parameters of a named scan and its protected ordered inventory. -/
 public structure Cold where
@@ -264,7 +215,7 @@ public theorem finish_empty {β : Type} {w : Window} (empty : w.next = none) (ne
   rw [empty]
 
 /-- The continuation runs after either Boolean result of the revision check. -/
-public theorem finish_compared {β : Type} {w : Window} {s t : Token} {won : Bool}
+public theorem finish_compared {β : Type} {w : Window} {s t : World} {won : Bool}
     {token : String} (marker : w.next = some token)
     (compared : w.cursor.advance token s = .ok won t) (next : IO β) :
     finish w next s = next t := by
@@ -272,7 +223,7 @@ public theorem finish_compared {β : Type} {w : Window} {s t : Token} {won : Boo
   rw [marker]
   dsimp only
   have hd : (discard (w.cursor.advance token)) s = .ok () t :=
-    discard_ok.mpr ⟨won, compared⟩
+    EIO.discard_ok_iff.mpr ⟨won, compared⟩
   rw [EIO.bind_of_ok _ hd]
 
 /-- Each successful prefix reduces to the visitor on exactly that slice
@@ -320,7 +271,7 @@ local notation "Start" => RecordedGrant → IO Unit
 local notation "WaitFor" => Array (RecordedGrant × Handle) → (IO Unit → IO Unit) → IO Unit
 
 private theorem schedule {start : Start} (rows : Array RecordedGrant) (i : Nat)
-    (acc : Array Handle) (s : Token) :
+    (acc : Array Handle) (s : World) :
     ∃ tasks t, Array.mapM.map (m := IO)
       (fun row => IO.asTask (prio := .dedicated) (start row)) rows i acc s = .ok tasks t ∧
       tasks.size = acc.size + (rows.size - i) := by
@@ -330,10 +281,10 @@ private theorem schedule {start : Start} (rows : Array RecordedGrant) (i : Nat)
     let spawned := IO.asTask (prio := .dedicated) (start rows[i]) s
     obtain ⟨tasks, t, got, size⟩ := schedule (start := start) rows (i+1)
       (acc.push spawned.val) spawned.state
-    refine ⟨tasks, t, bind_ok.mpr ⟨spawned.val, spawned.state, lift_base_apply _ s, got⟩, ?_⟩
+    refine ⟨tasks, t, EIO.bind_ok_iff.mpr ⟨spawned.val, spawned.state, EIO.lift_BaseIO_eq _ s, got⟩, ?_⟩
     rw [size, Array.size_push]
     omega
-  · exact ⟨acc, s, pure_apply _ s, by omega⟩
+  · exact ⟨acc, s, EIO.pure_eq _ s, by omega⟩
 termination_by rows.size - i
 
 /-- The named realization visitor up to the wait loop. The continuation

@@ -21,7 +21,7 @@ set_option experimental.vcgen true
 /-- For every input world the actual wait action returns exactly the
 policy flag. On a miss its resulting world is that of the supplied delay. -/
 public theorem pause_exact (delay : BaseIO Unit) (previous : Bool) (before after : Option α)
-    (s : ST.Internal.Void IO.RealWorld) :
+    (s : World) :
     pause delay previous before after s =
       ⟨skip previous before after, if skip previous before after then s else (delay s).state⟩ := by
   apply Triple.BaseIO_of

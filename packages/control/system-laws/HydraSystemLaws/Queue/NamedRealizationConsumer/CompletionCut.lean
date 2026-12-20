@@ -4,7 +4,7 @@ public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraWorkerLaws.ExecutionAuthority.Report
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 public import HydraQueueNixLaws.NamedRealizationConsumer.Replay
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWorker.WorkerDispatch
 import all HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
@@ -23,31 +23,6 @@ open Hydra.Controller.WorkerDispatch.Client (bind observe propose call)
 open Hydra.Controller.WorkerDispatch (Succeeds bound read call_ok policy)
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
 variable {client : Client} {grant : Grant} {accept : Evidence → IO Bool}
   {e : Evidence} {why : IO.Error} {s t : World}
 
@@ -59,10 +34,10 @@ private theorem interrupted_bind {action : ExceptT Error IO α} {next : α → E
     (lost : Interrupted (action >>= next) e why s t) :
     Interrupted action e why s t ∨ ∃ value u, Succeeds action value s u ∧ Interrupted (next value) e why u t := by
   change (action.run >>= ExceptT.bindCont next) s = _ at lost
-  obtain ⟨r, u, front, tail⟩ := eio_bind_ok lost
+  obtain ⟨r, u, front, tail⟩ := EIO.bind_ok lost
   cases r with
   | error cause =>
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok tail
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok tail
     cases hEq
     exact .inl front
   | ok value =>
@@ -72,8 +47,8 @@ private theorem interrupted_call {cmd : Command} (lost : Interrupted (call clien
     cmd = .complete e ∧ (client.send grant.handle cmd).toIO s = .ok (.error (.unobserved why)) t := by
   unfold call at lost
   dsimp only [Interrupted, ExceptT.run] at lost
-  obtain ⟨response, u, sent, result⟩ := eio_bind_ok lost
-  obtain ⟨hEq, rfl⟩ := eio_pure_ok result
+  obtain ⟨response, u, sent, result⟩ := EIO.bind_ok lost
+  obtain ⟨hEq, rfl⟩ := EIO.pure_ok result
   cases response <;> cases hEq
   refine ⟨rfl, ?_⟩
   apply Triple.of_ok sent
@@ -86,7 +61,7 @@ private theorem binding_did_not_fail (lost : Interrupted (bind client grant) e w
     pure binding) e why s t at lost
   rcases interrupted_bind lost with failed | ⟨reply, _, _, rest⟩
   · cases (interrupted_call failed).1
-  · cases reply <;> exact absurd (eio_pure_ok rest).1 (by intro h; cases h)
+  · cases reply <;> exact absurd (EIO.pure_ok rest).1 (by intro h; cases h)
 
 private theorem observation_did_not_fail (lost : Interrupted (observe client grant) e why s t) : False := by
   unfold observe at lost
@@ -95,8 +70,8 @@ private theorem observation_did_not_fail (lost : Interrupted (observe client gra
   · cases reply with
     | observation result =>
       simp only at rest
-      split at rest <;> exact absurd (eio_pure_ok rest).1 (by intro h; cases h)
-    | _ => exact absurd (eio_pure_ok rest).1 (by intro h; cases h)
+      split at rest <;> exact absurd (EIO.pure_ok rest).1 (by intro h; cases h)
+    | _ => exact absurd (EIO.pure_ok rest).1 (by intro h; cases h)
 
 private theorem interrupted_proposal {seen start}
     (lost : Interrupted (propose client grant accept seen start) e why s t) :
@@ -109,19 +84,19 @@ private theorem interrupted_proposal {seen start}
     rcases interrupted_bind lost with failed | ⟨approved, u, checked, rest⟩
     · change ((Functor.map Except.ok (liftM (EIO.toBaseIO (accept seenEvidence)) : IO _)) : IO _) s = _ at failed
       rw [← bind_pure_comp] at failed
-      obtain ⟨_, _, _, hPure⟩ := eio_bind_ok failed
-      cases (eio_pure_ok hPure).1
+      obtain ⟨_, _, _, hPure⟩ := EIO.bind_ok failed
+      cases (EIO.pure_ok hPure).1
     rcases approved with _ | (false | true)
-    · cases (eio_pure_ok rest).1
-    · cases (eio_pure_ok rest).1
+    · cases (EIO.pure_ok rest).1
+    · cases (EIO.pure_ok rest).1
     · rcases interrupted_bind rest with failed | ⟨reply, _, _, rest⟩
       · obtain ⟨same, sent⟩ := interrupted_call failed
         cases same
         cases seen with
         | none => cases found
         | some snapshot => exact ⟨snapshot, u, rfl, found, policy checked, sent⟩
-      · cases reply <;> exact absurd (eio_pure_ok rest).1 (by intro h; cases h)
-  · cases (eio_pure_ok lost).1
+      · cases reply <;> exact absurd (EIO.pure_ok rest).1 (by intro h; cases h)
+  · cases (EIO.pure_ok lost).1
 
 /-- The actual advance reached the final policy check and sent Complete
 for the accepted evidence. This caller cut supplies no worker effect. -/
@@ -144,7 +119,7 @@ public theorem advance_cut (lost : client.advance grant accept s =
   rcases interrupted_bind lost with failed | ⟨binding, b, started, rest⟩
   · exact (binding_did_not_fail failed).elim
   split at rest
-  case isFalse => cases (eio_pure_ok rest).1
+  case isFalse => cases (EIO.pure_ok rest).1
   subst binding
   rcases interrupted_bind rest with failed | ⟨first, u, initial, rest⟩
   · exact (observation_did_not_fail failed).elim
@@ -166,7 +141,7 @@ public theorem advance_cut (lost : client.advance grant accept s =
           (read fresh).1, accepted, sent⟩
     | _ =>
       rcases interrupted_bind rest with f | ⟨_, _, f, _⟩ <;>
-        exact absurd (eio_pure_ok f).1 (by intro h; cases h)
+        exact absurd (EIO.pure_ok f).1 (by intro h; cases h)
   · rename_i notPending
     obtain ⟨snapshot, sendAt, rfl, found, accepted, sent⟩ := interrupted_proposal rest
     simp at notPending
@@ -196,21 +171,21 @@ private theorem ordinary_proposal {worker : Native} {h : DispatchHandle} {result
   change ((do
     let result ← worker.complete h (classify e)
     completionReply result) >>= fun answer => pure (.completion answer : Reply)) s = _ at served
-  obtain ⟨answer, u, receipt, final⟩ := eio_bind_ok served
-  obtain ⟨hEq, rfl⟩ := eio_pure_ok final
+  obtain ⟨answer, u, receipt, final⟩ := EIO.bind_ok served
+  obtain ⟨hEq, rfl⟩ := EIO.pure_ok final
   cases hEq
-  obtain ⟨proposal, v, proposed, checked⟩ := eio_bind_ok receipt
+  obtain ⟨proposal, v, proposed, checked⟩ := EIO.bind_ok receipt
   unfold completionReply at checked
   cases proposal with
-  | unknown => cases (eio_pure_ok checked).1
-  | noReply => cases (eio_pure_ok checked).1
-  | abstained => cases (eio_pure_ok checked).1
+  | unknown => cases (EIO.pure_ok checked).1
+  | noReply => cases (EIO.pure_ok checked).1
+  | abstained => cases (EIO.pure_ok checked).1
   | proposed decision reply =>
     cases reply with
     | error why =>
       dsimp only at checked
       rw [← bind_pure_comp] at checked
-      obtain ⟨val, _, hEx, hPure⟩ := eio_bind_ok checked
+      obtain ⟨val, _, hEx, hPure⟩ := EIO.bind_ok checked
       exfalso
       apply Triple.of_ok hEx
       set_option experimental.vcgen true in vcgen
@@ -218,8 +193,8 @@ private theorem ordinary_proposal {worker : Native} {h : DispatchHandle} {result
     | ok value =>
       dsimp only at checked
       rw [← bind_pure_comp] at checked
-      obtain ⟨val, w', hEx, hPure⟩ := eio_bind_ok checked
-      obtain ⟨hEq, rfl⟩ := eio_pure_ok hPure
+      obtain ⟨val, w', hEx, hPure⟩ := EIO.bind_ok checked
+      obtain ⟨hEq, rfl⟩ := EIO.pure_ok hPure
       cases hEq
       have ⟨hDec, hv⟩ : value = result ∧ v = w' := by
         apply Triple.of_ok hEx
@@ -227,7 +202,7 @@ private theorem ordinary_proposal {worker : Native} {h : DispatchHandle} {result
       cases hDec
       cases hv
       obtain ⟨seen, output, sampleAt, _, observed, _, exactOutput, classified, _⟩ := worker.complete_proposed proposed
-      obtain ⟨hCls, _⟩ := eio_pure_ok classified
+      obtain ⟨hCls, _⟩ := EIO.pure_ok classified
       split at hCls
       · rename_i attributed
         cases hCls
@@ -313,7 +288,7 @@ public theorem approved_commit {listener : Listener} {scope : String} {cut last 
   have observed := attempted
   obtain ⟨_, _, _, _, evidence, _, _, _, _, accept, _⟩ := observed
   have accepted : Replay.matchesOutput work e = true :=
-    (eio_pure_ok accept).1
+    (EIO.pure_ok accept).1
   have policy := (requestLink.proposes (approved := approved) snapshot _).mpr ⟨e, evidence, allowed, accepted, rfl⟩
   obtain ⟨⟨_, server, call, _, _, a, b, _, _, installed, linked, received⟩⟩ := paired snapshot sendAt attempted
   obtain ⟨u, permitted, served, answered⟩ := linked.control installed active received

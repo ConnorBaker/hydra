@@ -8,7 +8,7 @@ import all HydraCompletionPostgres.Store
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionPostgres.ResourceReserved.Decision
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraCompletionPostgresLaws.Store
 
 namespace Hydra.Completion.ResourceReservedPostgres.Decision
@@ -24,7 +24,7 @@ set_option experimental.vcgen true
 /-- Successful point reads check assignment and comparison consistency. -/
 public theorem read_consistent {tx : Postgres.Transaction} {pin : LedgerLineage}
     {pool : String} {limits : Array Limit} {call : Call} {mode : Mode} {result : View}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : World}
     (ok : read tx pin pool limits call mode s = .ok result t) :
     consistent call result := by
   apply Triple.of_ok ok

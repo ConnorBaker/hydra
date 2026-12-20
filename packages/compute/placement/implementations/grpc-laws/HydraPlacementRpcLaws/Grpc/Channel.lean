@@ -1,6 +1,6 @@
 module
 
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraPlacementRpcLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Channel
 import all HydraPlacementRpc.Grpc
@@ -15,39 +15,7 @@ namespace Hydra.Scheduler.Grpc.Channel
 open Hydra.Protocol
 open Hydra.Transport.Grpc (UnaryChannel unaryResult Decoded status_ok_iff)
 open Envelope (Limits)
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-end
+open Hydra.WP
 
 /-- A connection occurrence at a particular installation of the listener. -/
 public structure Connection where
@@ -84,8 +52,8 @@ public theorem checked (ok : planOn channel s before = .ok (.ok p) after) :
     change (channel.call "hydra.scheduler.v1.Scheduler" "Plan" (encodeRequest s) >>=
       fun r => (pure (Except.ok r) : IO (Except String _root_.Grpc.CallResult))) before =
       EST.Out.ok (Except.ok result) after at returned
-    obtain ⟨r, _, called, ret⟩ := io_bind_ok.mp returned
-    obtain ⟨hr, rfl⟩ := eio_pure_ok ret
+    obtain ⟨r, _, called, ret⟩ := EIO.bind_ok returned
+    obtain ⟨hr, rfl⟩ := EIO.pure_ok ret
     cases hr
     exact called
   obtain ⟨fits, state, mid, read, openConnection, exp, s1, s2, s3, response, received, exch,
@@ -211,6 +179,6 @@ public theorem Log.delivered {planner : Snapshot → IO (Except _root_.Grpc.Stat
   change (channel.call "hydra.scheduler.v1.Scheduler" "Plan" (encodeRequest s) >>=
     fun r => (pure (Except.ok r) : IO (Except String _root_.Grpc.CallResult))) before =
     EST.Out.ok (Except.ok result) after
-  exact io_bind_ok.mpr ⟨result, after, called, eio_pure_refl _ _⟩
+  exact EIO.bind_ok_iff.mpr ⟨result, after, called, EIO.pure_eq _ _⟩
 
 end Hydra.Scheduler.Grpc.Channel

@@ -33,41 +33,16 @@ private theorem readM_read_bind {α : Type} (k : ReadEnv → ReadM α) (env : Re
     (read >>= k).run env = (k env).run env :=
   pure_bind (m := IO) (Except.ok env) (ExceptT.bindCont fun x => (k x).run env)
 
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
 private theorem readM_bind_ok {α β : Type} {env : ReadEnv} {x : ReadM α} {k : α → ReadM β}
     {v : Except ReadError β} {s t : World}
     (ok : (x >>= k).run env s = .ok v t) :
     (∃ a m, x.run env s = .ok (.ok a) m ∧ (k a).run env m = .ok v t) ∨
       (∃ e, x.run env s = .ok (.error e) t ∧ v = .error e) := by
-  obtain ⟨a, m, hx, hk⟩ := io_bind_ok.mp ok
+  obtain ⟨a, m, hx, hk⟩ := Hydra.WP.EIO.bind_ok ok
   cases a with
   | ok a' => exact .inl ⟨a', m, hx, hk⟩
   | error e =>
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok hk
+    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok hk
     exact .inr ⟨e, hx, rfl⟩
 
 namespace Hydra.Evaluator.Grpc.Qualified
@@ -131,20 +106,20 @@ public theorem received {endpoint : Endpoint} {deadline : Nat} {kind : ReadMetho
   by_cases hbig : maxRequestBytes < packet.size
   · unfold callRead callReadM at call
     rw [ite_eq_left (by simp [hbig]), readM_throw_bind] at call
-    cases (eio_pure_ok call).1
+    cases (Hydra.WP.EIO.pure_ok call).1
   · rw [callRead_qualified (Nat.le_of_not_lt hbig)] at call
-    obtain ⟨reply, w, unary, done⟩ := io_bind_ok.mp call
+    obtain ⟨reply, w, unary, done⟩ := Hydra.WP.EIO.bind_ok call
     cases reply with
-    | error => cases (eio_pure_ok done).1
+    | error => cases (Hydra.WP.EIO.pure_ok done).1
     | ok bs =>
       dsimp only [ExceptT.bindCont] at done
       cases h : ReadMethod.extract kind id bs with
       | error =>
         simp [h, Except.mapError] at done
-        cases (eio_pure_ok done).1
+        cases (Hydra.WP.EIO.pure_ok done).1
       | ok pair =>
         simp [h, Except.mapError] at done
-        obtain ⟨hp, rfl⟩ := eio_pure_ok done
+        obtain ⟨hp, rfl⟩ := Hydra.WP.EIO.pure_ok done
         cases hp
         rw [(extracted h).1] at unary
         exact unary
@@ -169,21 +144,21 @@ public theorem invoked {base : _root_.Grpc.Server} {kind : ReadMethod} {server i
   cases installed
   change ((if _ then _ else _) : IO _) before = _ at run
   split at run
-  · cases (eio_pure_ok run).1
+  · cases (Hydra.WP.EIO.pure_ok run).1
   erw [envelope] at run
   simp only at run
   split at run
-  case isFalse => cases (eio_pure_ok run).1
+  case isFalse => cases (Hydra.WP.EIO.pure_ok run).1
   rename_i authority
   have same : server = id := Subtype.ext (beq_iff_eq.mp authority)
   subst server
-  obtain ⟨⟨reply, status⟩, t, answer, returned⟩ := io_bind_ok.mp run
+  obtain ⟨⟨reply, status⟩, t, answer, returned⟩ := Hydra.WP.EIO.bind_ok run
   change ((if _ then _ else _) : IO _) t = _ at returned
   split at returned
-  · obtain ⟨hp, rfl⟩ := eio_pure_ok returned
+  · obtain ⟨hp, rfl⟩ := Hydra.WP.EIO.pure_ok returned
     cases hp
     exact ⟨rfl, reply, answer, rfl⟩
-  cases (eio_pure_ok returned).1
+  cases (Hydra.WP.EIO.pure_ok returned).1
   contradiction
 
 /-- Pair one qualified request with its callback. The inner codec must
@@ -228,18 +203,6 @@ private theorem readerResult {α : Type} (op : IO α) {s t : World} {r : Except 
   vcgen
   all_goals grind
 
-private theorem lift_toBaseIO_ok {α : Type} {op : IO α} {a : α} {s t : World}
-    (h : op s = .ok a t) : (liftM op.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok a) t := by
-  apply Hydra.WP.Triple.ok_of
-  vcgen
-  all_goals (rw [h] at *; simp_all)
-
-private theorem lift_toBaseIO_error {α : Type} {op : IO α} {e : IO.Error} {s t : World}
-    (h : op s = .error e t) : (liftM op.toBaseIO : IO (Except IO.Error α)) s = .ok (.error e) t := by
-  apply Hydra.WP.Triple.ok_of
-  vcgen
-  all_goals (rw [h] at *; simp_all)
-
 private theorem checkedReply (check : Except String Unit) (encoded : ByteArray) (tooLarge : String)
     {reply : ByteArray} {s t : World}
     (sent : (do
@@ -252,12 +215,12 @@ private theorem checkedReply (check : Except String Unit) (encoded : ByteArray) 
   cases check with
   | error =>
     simp only at sent
-    cases (eio_pure_ok sent).1
+    cases (Hydra.WP.EIO.pure_ok sent).1
   | ok =>
     simp only at sent
     split at sent
-    · cases (eio_pure_ok sent).1
-    · obtain ⟨hp, rfl⟩ := eio_pure_ok sent
+    · cases (Hydra.WP.EIO.pure_ok sent).1
+    · obtain ⟨hp, rfl⟩ := Hydra.WP.EIO.pure_ok sent
       cases hp
       exact ⟨rfl, rfl, rfl⟩
 
@@ -285,14 +248,14 @@ public theorem associated {Req Header Seal : Type} {endpoint : Endpoint} {deadli
   subst encoded
   obtain ⟨same, requestOk, a, b, reply, answer, unique⟩ := paired.invocation call valid
   split at answer
-  · cases (eio_pure_ok answer).1
+  · cases (Hydra.WP.EIO.pure_ok answer).1
   erw [requestOk] at answer
   simp only at answer
-  obtain ⟨result, u, got, sent⟩ := io_bind_ok.mp answer
+  obtain ⟨result, u, got, sent⟩ := Hydra.WP.EIO.bind_ok answer
   rcases readerResult (readChunk req) got with ⟨_, rfl⟩ | ⟨found, rfl, h⟩
-  · cases (eio_pure_ok sent).1
+  · cases (Hydra.WP.EIO.pure_ok sent).1
   · cases found with
-    | absent | tooLarge => cases (eio_pure_ok sent).1
+    | absent | tooLarge => cases (Hydra.WP.EIO.pure_ok sent).1
     | chunk raw =>
       simp only at sent
       obtain ⟨checked, rfl, sameState⟩ := checkedReply
@@ -314,14 +277,14 @@ public theorem pull_ok {Header ε α : Type}
   induction n generalizing s a with
   | zero =>
     unfold Journal.PullSession.pull.go at run
-    cases (eio_pure_ok run).1
+    cases (Hydra.WP.EIO.pure_ok run).1
   | succ m ih =>
     unfold Journal.PullSession.pull.go at run
-    obtain ⟨stepRes, u, hStep, rest⟩ := io_bind_ok.mp run
+    obtain ⟨stepRes, u, hStep, rest⟩ := Hydra.WP.EIO.bind_ok run
     rcases stepRes with failure | ⟨next | done⟩
-    · cases (eio_pure_ok rest).1
+    · cases (Hydra.WP.EIO.pure_ok rest).1
     · exact onNext m s a u next hStep (ih rest)
-    · obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+    · obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest
       cases hr
       exact onDone m s a hStep
 
@@ -335,7 +298,7 @@ public theorem pull_error {Header ε α : Type}
   | zero => cases positive
   | succ m =>
     unfold Journal.PullSession.pull.go
-    exact io_bind_ok.mpr ⟨_, _, err, eio_pure_refl _ _⟩
+    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, err, Hydra.WP.EIO.pure_eq _ _⟩
 
 public theorem pull_step_ok {Header ε α : Type}
     {exhausted : ε} {step : Journal.PullSession Header → IO (Except ε (Sum (Journal.PullSession Header) α))}
@@ -344,7 +307,7 @@ public theorem pull_step_ok {Header ε α : Type}
     (tail : (Journal.PullSession.pull.go exhausted step n next) u = .ok res b) :
     (Journal.PullSession.pull.go exhausted step (n + 1) s) a = .ok res b := by
   unfold Journal.PullSession.pull.go
-  exact io_bind_ok.mpr ⟨_, _, nextStep, tail⟩
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, nextStep, tail⟩
 
 -- checkedReply/readerResult moved above `associated`
 
@@ -398,19 +361,19 @@ public theorem recorded
   obtain ⟨same, reply, answer, rfl⟩ := Qualified.invoked served codec.1
   subst server
   split at answer
-  · cases (eio_pure_ok answer).1
+  · cases (Hydra.WP.EIO.pure_ok answer).1
   erw [codec.2] at answer
   simp only at answer
-  obtain ⟨result, u, got, sent⟩ := io_bind_ok.mp answer
+  obtain ⟨result, u, got, sent⟩ := Hydra.WP.EIO.bind_ok answer
   rcases Qualified.readerResult (reader attempt ordinal offset maxChunkBytes maxMetadataBytes) got with
     ⟨_, rfl⟩ | ⟨found, rfl, h⟩
-  · cases (eio_pure_ok sent).1
+  · cases (Hydra.WP.EIO.pure_ok sent).1
   · cases found with
-    | absent | metadataTooLarge => cases (eio_pure_ok sent).1
+    | absent | metadataTooLarge => cases (Hydra.WP.EIO.pure_ok sent).1
     | chunk raw =>
       simp only at sent
       split at sent
-      · cases (eio_pure_ok sent).1
+      · cases (Hydra.WP.EIO.pure_ok sent).1
       rename_i size
       obtain ⟨valid, rfl, sameState⟩ := Qualified.checkedReply
         (validateChunk attempt ordinal offset maxChunkBytes raw serverBudget)
@@ -441,36 +404,36 @@ public theorem received
   unfold Returns readChunk readChunkM at ok
   dsimp only at ok
   rw [readM_read_bind] at ok
-  obtain ⟨response, u, call, next⟩ := io_bind_ok.mp ok
+  obtain ⟨response, u, call, next⟩ := Hydra.WP.EIO.bind_ok ok
   cases response with
-  | error => cases (eio_pure_ok next).1
+  | error => cases (Hydra.WP.EIO.pure_ok next).1
   | ok pair =>
     obtain ⟨echo, payload⟩ := pair
     dsimp only [ExceptT.bindCont] at next
     cases h : decodeChunk attempt ordinal offset maxChunkBytes payload clientBudget <;> rw [h] at next
     · unfold liftInvalidReply liftReadIO at next
       rcases readM_bind_ok next with ⟨_, _, h2, _⟩ | ⟨e, h2, hErr⟩
-      · cases (eio_pure_ok h2).1
+      · cases (Hydra.WP.EIO.pure_ok h2).1
       · cases hErr
     · rename_i chunk
       unfold liftInvalidReply liftReadIO at next
       rcases readM_bind_ok next with ⟨chunk', u2, h2, hDone⟩ | ⟨e, h2, _⟩
-      · obtain ⟨h2eq, rfl⟩ := eio_pure_ok h2
+      · obtain ⟨h2eq, rfl⟩ := Hydra.WP.EIO.pure_ok h2
         cases h2eq
         by_cases hCan : ((some id).isSome && encodeChunk chunk != payload) = true
         · simp only [hCan, ↓reduceIte] at hDone
           rcases readM_bind_ok hDone with ⟨_, _, h3, _⟩ | ⟨e, h3, hErr⟩
-          · cases (eio_pure_ok h3).1
+          · cases (Hydra.WP.EIO.pure_ok h3).1
           · cases hErr
         · simp only [hCan, Bool.false_eq_true, ↓reduceIte] at hDone
-          obtain ⟨hd, rfl⟩ := eio_pure_ok hDone
+          obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok hDone
           cases hd
           refine ⟨validated h, ?_⟩
           simp at hCan
           change callRead endpoint deadline .chunk (some id) (body attempt ordinal offset) s = _ at call
           rw [hCan]
           exact Qualified.received call
-      · cases (eio_pure_ok h2).1
+      · cases (Hydra.WP.EIO.pure_ok h2).1
 
 private theorem fits {chunk : BytesChunk}
     (valid : validateChunk attempt ordinal offset maxChunkBytes chunk clientBudget = .ok ()) :
@@ -726,15 +689,15 @@ public theorem recorded {base : _root_.Grpc.Server} {reader : Journal.OpenSource
   obtain ⟨same, reply, answer, rfl⟩ := Qualified.invoked served envelope
   subst server
   split at answer
-  · cases (eio_pure_ok answer).1
+  · cases (Hydra.WP.EIO.pure_ok answer).1
   dsimp only at answer
   rw [decoded] at answer
   simp only at answer
-  obtain ⟨result, u, got, sent⟩ := io_bind_ok.mp answer
+  obtain ⟨result, u, got, sent⟩ := Hydra.WP.EIO.bind_ok answer
   rcases Qualified.readerResult (reader attempt ordinal offset limit budget) got with ⟨_, rfl⟩ | ⟨found, rfl, h⟩
-  · cases (eio_pure_ok sent).1
+  · cases (Hydra.WP.EIO.pure_ok sent).1
   · cases found with
-    | absent | tooLarge => cases (eio_pure_ok sent).1
+    | absent | tooLarge => cases (Hydra.WP.EIO.pure_ok sent).1
     | chunk raw =>
       dsimp only at sent
       obtain ⟨valid, rfl, sameState⟩ := Qualified.checkedReply
@@ -930,9 +893,6 @@ private theorem positive (budget : Nat) : 0 < rangeFuel budget := by
 variable {refused rpc : _root_.Grpc.Status} {u : World}
   {result : Except ReadError (Option String × BytesResult)}
 
-private theorem ioStep {α β : Type} {x : IO α} {k : α → IO β} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := io_bind_ok
-
 /-- At offset zero only NOT_FOUND runs the open-source fallback. A missing
 method restores the earlier refusal. Other statuses survive unchanged. -/
 public theorem first_status
@@ -948,25 +908,25 @@ public theorem first_status
       s (.error (.status rpc)) t := by
     unfold Returns
     rw [Qualified.callRead_qualified small]
-    exact io_bind_ok.mpr ⟨_, _, unary, eio_pure_refl _ _⟩
+    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, unary, Hydra.WP.EIO.pure_eq _ _⟩
   have pos : 0 < rangeFuel clientBudget := positive clientBudget
   unfold Returns readTerminal Journal.PullSession.pull
   cases hfuel : rangeFuel clientBudget with
   | zero => rw [hfuel] at pos; cases pos
   | succ m =>
     unfold Journal.PullSession.pull.go readTerminalStep
-    refine ioStep.mpr ⟨result.map Sum.inr, u, ioStep.mpr ⟨_, _, call, ?_⟩, ?_⟩
+    refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨result.map Sum.inr, u, Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, call, ?_⟩, ?_⟩
     · simp only [Journal.PullSession.start]
       change ((if rpc.code == .notFound then _ else _) : IO _) t = _
       split
       · rename_i fallback
         rw [ite_eq_left fallback] at next
-        exact ioStep.mpr ⟨result, u, next, eio_pure_refl _ _⟩
+        exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨result, u, next, Hydra.WP.EIO.pure_eq _ _⟩
       · rename_i stop
         rw [ite_eq_right stop] at next
-        obtain ⟨rfl, rfl⟩ := eio_pure_ok next
-        exact eio_pure_refl _ _
-    · cases result <;> exact eio_pure_refl _ _
+        obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok next
+        exact Hydra.WP.EIO.pure_eq _ _
+    · cases result <;> exact Hydra.WP.EIO.pure_eq _ _
 
 local notation "AtCount" id:max attempt:max count:max =>
   Session (ReportRanges.Request.mk (some (Subtype.val id)) attempt count maxChunkBytes)
@@ -1022,7 +982,7 @@ private theorem interrupted_go {Header α : Type} {exhausted failure : ReadError
         a (.error failure) t := by
       unfold Returns
       rw [Qualified.callRead_qualified small]
-      exact ioStep.mpr ⟨_, _, unary, eio_pure_refl _ _⟩
+      exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, unary, Hydra.WP.EIO.pure_eq _ _⟩
     exact Qualified.pull_error within (onStop p b a later call)
   | @more p q b a u tag c n read same accepted partialRead _ ih =>
     cases fuel with
@@ -1052,17 +1012,17 @@ public theorem interrupted {failure : ReadError} {n : Nat}
     calls within (by simp [ReportRanges.Session.start]) ?_ ?_
   · intro p b a later call
     unfold readTerminalStep
-    refine ioStep.mpr ⟨_, _, call, ?_⟩
-    cases failure <;> simp only [beq_eq_false_iff_ne.mpr later, Bool.false_and] <;> exact eio_pure_refl _ _
+    refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, call, ?_⟩
+    cases failure <;> simp only [beq_eq_false_iff_ne.mpr later, Bool.false_and] <;> exact Hydra.WP.EIO.pure_eq _ _
   · intro p q b a u tag c pSealed read same accepted partialRead
     obtain ⟨_, call, decoded⟩ := read
     unfold readTerminalStep
-    refine ioStep.mpr ⟨_, _, call, ?_⟩
+    refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, call, ?_⟩
     have pEq : (⟨p.header, p.bytes, none⟩ : AtCount id attempt count) = p := by
       cases p; simp_all
     simp only [decoded, same, pEq, accepted, terminalPage?, beq_eq_false_iff_ne.mpr partialRead,
       Bool.false_eq_true, ↓reduceIte]
-    exact eio_pure_refl _ _
+    exact Hydra.WP.EIO.pure_eq _ _
 
 
 /-- Observable refusals produced by the terminal reader, before transport. -/
@@ -1101,17 +1061,23 @@ public theorem refused_reply (base : _root_.Grpc.Server)
   · exact False.elim (Nat.not_lt_of_le fitsPacket (by assumption))
   erw [envelope]
   simp only [beq_self_eq_true, ↓reduceIte]
-  refine ioStep.mpr ⟨(ByteArray.empty, rpc), t, ?_, ?_⟩
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨(ByteArray.empty, rpc), t, ?_, ?_⟩
   · change ((if _ then _ else _) : IO _) s = _
     split
     · exact False.elim (Nat.not_lt_of_le small (by assumption))
     erw [decoded]
     simp only
     cases observed
-    case' absent h => refine ioStep.mpr ⟨.ok .absent, t, Qualified.lift_toBaseIO_ok h, eio_pure_refl _ _⟩
-    case' tooLarge h => refine ioStep.mpr ⟨.ok .tooLarge, t, Qualified.lift_toBaseIO_ok h, eio_pure_refl _ _⟩
-    case' failed e h => refine ioStep.mpr ⟨.error e, t, Qualified.lift_toBaseIO_error h, eio_pure_refl _ _⟩
-  · cases observed <;> exact eio_pure_refl _ _
+    case' absent h =>
+      refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.ok .absent, t,
+        by rw [Hydra.WP.EIO.lift_BaseIO_eq, Hydra.WP.EIO.toBaseIO_eq_ok.mpr h], Hydra.WP.EIO.pure_eq _ _⟩
+    case' tooLarge h =>
+      refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.ok .tooLarge, t,
+        by rw [Hydra.WP.EIO.lift_BaseIO_eq, Hydra.WP.EIO.toBaseIO_eq_ok.mpr h], Hydra.WP.EIO.pure_eq _ _⟩
+    case' failed e h =>
+      refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.error e, t,
+        by rw [Hydra.WP.EIO.lift_BaseIO_eq, Hydra.WP.EIO.toBaseIO_eq_error.mpr h], Hydra.WP.EIO.pure_eq _ _⟩
+  · cases observed <;> exact Hydra.WP.EIO.pure_eq _ _
 
 end Hydra.Evaluator.Grpc.TerminalRange
 
@@ -1370,19 +1336,19 @@ private theorem componentStep
         (next.bytes.size ≠ size ∧ val = .inl ⟨(next.header, after), next.bytes⟩)) := by
   unfold readComponentStep at step
   dsimp only at step ⊢
-  obtain ⟨stepRes, v, hCall, decided⟩ := io_bind_ok.mp step
+  obtain ⟨stepRes, v, hCall, decided⟩ := Hydra.WP.EIO.bind_ok step
   rcases stepRes with failure | ⟨after, tag, c, size⟩
-  · cases (eio_pure_ok decided).1
+  · cases (Hydra.WP.EIO.pure_ok decided).1
   unfold readComponentCallM at hCall
   rcases readM_bind_ok hCall with ⟨⟨tag', payload⟩, u1, hTry, hRest⟩ | ⟨e, hTry, hErr⟩
-  · obtain ⟨callRes, u2, hCall', hCatch⟩ := io_bind_ok.mp hTry
+  · obtain ⟨callRes, u2, hCall', hCatch⟩ := Hydra.WP.EIO.bind_ok hTry
     cases callRes with
     | error failure =>
       cases failure with
-      | status st => cases (eio_pure_ok hCatch).1
-      | _ => cases (eio_pure_ok hCatch).1
+      | status st => cases (Hydra.WP.EIO.pure_ok hCatch).1
+      | _ => cases (Hydra.WP.EIO.pure_ok hCatch).1
     | ok pair' =>
-      obtain ⟨hp, hu⟩ := eio_pure_ok hCatch
+      obtain ⟨hp, hu⟩ := Hydra.WP.EIO.pure_ok hCatch
       subst u2
       cases hp
       change callRead r.endpoint r.deadline .record r.authority
@@ -1393,37 +1359,37 @@ private theorem componentStep
         rw [decoded] at hRest
         unfold liftInvalidReply liftReadIO at hRest
         rcases readM_bind_ok hRest with ⟨_, _, h1, _⟩ | ⟨e, h1, hErr⟩
-        · cases (eio_pure_ok h1).1
+        · cases (Hydra.WP.EIO.pure_ok h1).1
         · cases hErr
       | ok c' =>
         rw [decoded] at hRest
         unfold liftInvalidReply liftReadIO at hRest
         rcases readM_bind_ok hRest with ⟨c'', u3, h1, hRest⟩ | ⟨e, h1, _⟩
-        · obtain ⟨hc, rfl⟩ := eio_pure_ok h1
+        · obtain ⟨hc, rfl⟩ := Hydra.WP.EIO.pure_ok h1
           cases hc
           cases updated : cur.header.2.advance c' with
           | error =>
             rw [updated] at hRest
             rcases readM_bind_ok hRest with ⟨_, _, h2, _⟩ | ⟨e, h2, hErr⟩
-            · cases (eio_pure_ok h2).1
+            · cases (Hydra.WP.EIO.pure_ok h2).1
             · cases hErr
           | ok after' =>
             rw [updated] at hRest
             rcases readM_bind_ok hRest with ⟨after'', u4, h2, hRest⟩ | ⟨e, h2, _⟩
-            · obtain ⟨ha, rfl⟩ := eio_pure_ok h2
+            · obtain ⟨ha, rfl⟩ := Hydra.WP.EIO.pure_ok h2
               cases ha
               rcases width : c'.size? with _ | size'
               · rw [width] at hRest
-                cases (eio_pure_ok hRest).1
+                cases (Hydra.WP.EIO.pure_ok hRest).1
               rw [width] at hRest
-              obtain ⟨hr, rfl⟩ := eio_pure_ok hRest
+              obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok hRest
               cases hr
               dsimp only at decided
               let prior : Session r.position := ⟨cur.header.1, cur.bytes, none⟩
               rcases accepted : prior.accept (slice tag c prior.bytes.size size) with _ | next
               · unfold slice at accepted
                 erw [accepted] at decided
-                cases (eio_pure_ok decided).1
+                cases (Hydra.WP.EIO.pure_ok decided).1
               have read : Step r kind prior next cur.header.2 after a u1 c size :=
                 ⟨payload, tag, hCall', decoded, updated, width, accepted⟩
               have nextEq : (⟨next.header, next.bytes, none⟩ : Session r.position) = next := by
@@ -1436,15 +1402,15 @@ private theorem componentStep
               dsimp only at decided
               split at decided
               · rename_i full
-                obtain ⟨hd, rfl⟩ := eio_pure_ok decided
+                obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok decided
                 exact ⟨after, next, c, size, read, nextEq,
                   .inl ⟨beq_iff_eq.mp full, (Except.ok.inj hd).symm ▸ rfl⟩⟩
               · rename_i incomplete
-                obtain ⟨hd, rfl⟩ := eio_pure_ok decided
+                obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok decided
                 exact ⟨after, next, c, size, read, nextEq,
                   .inr ⟨by simpa using incomplete, (Except.ok.inj hd).symm ▸ rfl⟩⟩
-            · cases (eio_pure_ok h2).1
-        · cases (eio_pure_ok h1).1
+            · cases (Hydra.WP.EIO.pure_ok h2).1
+        · cases (Hydra.WP.EIO.pure_ok h1).1
   · cases hErr
 
 public theorem component_calls
@@ -1566,20 +1532,17 @@ public theorem Calls.agree {result : BytesResult} (calls : Calls r a cs result b
     exact z.headers
   exact (consistent all).2
 
-private theorem ioStep {α β : Type} {x : IO α} {f : α → IO β} {z : β} :
-    (x >>= f) a = .ok z b ↔ ∃ y u, x a = .ok y u ∧ f y u = .ok z b := io_bind_ok
-
 public theorem calls {tag : Option String} {result : BytesResult}
     (ok : Returns (readRecord r.endpoint r.deadline r.attempt r.ordinal r.authority r.budget refused)
       a (.ok (tag, result)) b) :
     tag = r.position.authority ∧ ∃ cs, Calls r a cs result b ∧ cs.Pairwise Agrees := by
   unfold Returns readRecord readRecordM at ok
   rw [readM_read_bind] at ok
-  obtain ⟨_ | ⟨first, source⟩, u, x, rest⟩ := ioStep.mp ok
-  · cases (eio_pure_ok rest).1
+  obtain ⟨_ | ⟨first, source⟩, u, x, rest⟩ := Hydra.WP.EIO.bind_ok ok
+  · cases (Hydra.WP.EIO.pure_ok rest).1
   dsimp only at rest
-  obtain ⟨_ | ⟨second, report⟩, v, y, finish⟩ := ioStep.mp rest
-  · cases (eio_pure_ok finish).1
+  obtain ⟨_ | ⟨second, report⟩, v, y, finish⟩ := Hydra.WP.EIO.bind_ok rest
+  · cases (Hydra.WP.EIO.pure_ok finish).1
   obtain ⟨xs, readX⟩ := component_calls (r := r) (kind := .source) (refused := refused) (h := {}) x
   obtain ⟨ys, readY⟩ := component_calls (r := r) (kind := .report) (refused := refused) (h := first) y
   suffices tag = r.position.authority ∧ ∃ cs, Calls r a cs result b by
@@ -1591,21 +1554,21 @@ public theorem calls {tag : Option String} {result : BytesResult}
     change ReaderT.run (Pure.pure (f := ReadM) ByteArray.empty >>= _)
       { endpoint := r.endpoint, deadline := r.deadline, authority := r.authority } v = _ at finish
     rw [readM_pure_bind] at finish
-    obtain ⟨hf, rfl⟩ := eio_pure_ok finish
+    obtain ⟨hf, rfl⟩ := Hydra.WP.EIO.pure_ok finish
     cases hf
     exact ⟨rfl, _, xs, ys, first, second, source, report, _, _, readX, readY, [], .empty,
       .inl ⟨by simpa using absent, rfl, rfl, rfl⟩, rfl, rfl⟩
   · rename_i present
-    obtain ⟨outRes, w', z, done⟩ := ioStep.mp finish
+    obtain ⟨outRes, w', z, done⟩ := Hydra.WP.EIO.bind_ok finish
     cases outRes with
-    | error => cases (eio_pure_ok done).1
+    | error => cases (Hydra.WP.EIO.pure_ok done).1
     | ok pair =>
       obtain ⟨last, outcome⟩ := pair
       dsimp only [ExceptT.bindCont] at done
       change ReaderT.run (Pure.pure (f := ReadM) outcome >>= _)
         { endpoint := r.endpoint, deadline := r.deadline, authority := r.authority } w' = _ at done
       rw [readM_pure_bind] at done
-      obtain ⟨hd, rfl⟩ := eio_pure_ok done
+      obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok done
       cases hd
       obtain ⟨zs, readZ⟩ := component_calls (r := r) (kind := .outcome) (refused := refused) (h := second) z
       exact ⟨rfl, _, xs, ys, first, second, source, report, _, _, readX, readY, zs, outcome,

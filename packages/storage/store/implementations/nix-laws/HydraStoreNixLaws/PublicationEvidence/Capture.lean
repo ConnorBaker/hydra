@@ -4,7 +4,7 @@ public import HydraStore.PublicationEvidence
 import all HydraStore.PublicationEvidence
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import Std.Data.TreeSet
 
 /-! Relate a successful joint publication capture to the actual Nix command
@@ -14,14 +14,12 @@ namespace Hydra.Store.PublicationEvidence
 
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {nix : System.FilePath} {client : Nix.Client} {scope : Scope}
-  {roots : Array Artifact} {expected : Option Table} {receipt : Receipt} {s t : Token}
+  {roots : Array Artifact} {expected : Option Table} {receipt : Receipt} {s t : World}
 
 /-- One successful command observation, including its Nix selector and stdin. -/
 @[expose] public def Command (nix : System.FilePath) (client : Nix.Client)
-    (args : Array String) (input : Option String) (stdout : String) (s t : Token) : Prop :=
+    (args : Array String) (input : Option String) (stdout : String) (s t : World) : Prop :=
   ∃ result, IO.Process.output {
     cmd := nix.toString
     args := #["--extra-experimental-features", "nix-command", "--store", client.store] ++ args
@@ -29,7 +27,7 @@ variable {nix : System.FilePath} {client : Nix.Client} {scope : Scope}
 
 /-- A single recursive metadata response for the requested addresses. -/
 @[expose] public def Query (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
-    (roots : Array Artifact) (table : Table) (s t : Token) : Prop :=
+    (roots : Array Artifact) (table : Table) (s t : World) : Prop :=
   ∃ raw, Command nix client
     (#["path-info", "--recursive", "--json", "--json-format", "2", "--"] ++ roots.map Artifact.path)
     none raw s t ∧ readMetadata scope.storeDir raw = .ok table

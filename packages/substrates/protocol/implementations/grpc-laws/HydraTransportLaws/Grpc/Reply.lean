@@ -1,6 +1,6 @@
 module
 
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraSessions.AuthorityCall.Reply
 public import HydraTransport.Grpc
 import all HydraTransport.Grpc
@@ -9,7 +9,7 @@ namespace Hydra.Transport.Grpc
 
 open Hydra.Protocol.AuthorityCall Hydra.WP Std.WP
 
-public abbrev Token := ST.Internal.Void IO.RealWorld
+public abbrev Token := Hydra.WP.World
 
 /-- One call to the configured decoder on the entire data buffer, with
 no remaining bytes and the caller's exact IO boundaries. -/

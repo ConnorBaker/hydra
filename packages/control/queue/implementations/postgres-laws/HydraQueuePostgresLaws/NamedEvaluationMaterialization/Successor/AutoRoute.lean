@@ -5,7 +5,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Schedu
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledReserve
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.AutoRoute
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
@@ -22,13 +22,11 @@ open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- Every newly reserved automatic successor passes through `reserveScheduled`
 and therefore establishes full `Successor.Qualified` provenance for the exact
 original trigger, retained prefix frontier, and assignment-1 grant. -/
 public theorem reserved_qualified {l : Transfer grouped} {scope placement original}
-    {id : JournalAuthority.Id} {route : Protected ε id} {token receipt} {s t : Token}
+    {id : JournalAuthority.Id} {route : Protected ε id} {token receipt} {s t : World}
     (ok : reserveInFlight l scope placement original route token s = .ok (.reserved receipt) t) :
     ∃ req u trigger prior a b,
       req.trigger = token ∧

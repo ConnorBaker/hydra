@@ -5,6 +5,7 @@ public import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Completio
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.CompletionRecovery
 public import HydraWorkerLaws.WorkerDispatch.Grant
 import all HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.WarmPool.Postgres.Managed
 
@@ -12,9 +13,8 @@ open Hydra.Agent Hydra.Agent.ExecutionAuthority
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Agent.NamedAuthority (Route)
 open Hydra.Controller.WorkerDispatch
-open Hydra.Controller.WorkerDispatch.Client.Completion
+open Hydra.Controller.WorkerDispatch.Client.Completion Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Output" => Store.Realization.Bundle
 local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
 
@@ -22,7 +22,7 @@ variable {route : Route} {opened : ScopedPool route} {actor : WorkerInstance}
     {boundary : ManagedExecution UInt64 UInt64 String Output}
     {supervisor : Supervisor route Output} {pool : Pool}
     {check release : DispatchHandle → IO Bool}
-    {l : Listener} {call : Call} {a c s t : Token}
+    {l : Listener} {call : Call} {a c s t : World}
 
 /-- A paired Start accepted by the installed supervisor, despite the
 lost response. The exact handle identifies a current dispatch, a checked
@@ -57,7 +57,7 @@ public theorem Effects.interrupted_start {why captured} {h : DispatchHandle}
 A retained winning receipt preserves the whole grant. The protected
 permission read additionally needs continuity of the admission history. -/
 public theorem Effects.recovered_start {why captured} {grant : Grant}
-    {controller replacement : Pool} {proposal} {r d : Token}
+    {controller replacement : Pool} {proposal} {r d : World}
     (effects : Effects opened actor boundary supervisor pool release)
     (installed : l.worker = supervisor.worker.withLaunchCheck check)
     (live : route.scope.isEmpty = false)

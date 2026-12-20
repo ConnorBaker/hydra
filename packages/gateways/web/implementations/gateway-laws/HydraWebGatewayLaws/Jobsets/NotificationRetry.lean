@@ -9,7 +9,7 @@ import all HydraWebGatewayLaws.Jobsets.NotificationWriter
 import all HydraNotifications.Notifications
 public import HydraNotificationsLaws.Notifications
 import all HydraNotifications.Notifications.Inbox
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraNotifications.Notifications.BuildDecisions
 public import HydraNotificationsLaws.Notifications.BuildDecisions
 import all HydraNotifications.Notifications.Subscribers
@@ -26,12 +26,12 @@ open BuildDecisions.V1 (outboxScope inboxScope)
 open scoped Hydra.Controller.Notifications.OccurrenceJson
 open Backend Recovery Interleaving
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Between" => Relation.ReflTransGen Commit
 
 /-- A failed inbox call with an independently established SQL commit. -/
 public def Hidden (client : Client) (before : Snapshot) (after : Raw)
-    (row : Row) (cause : IO.Error) (s t : Token) : Prop :=
+    (row : Row) (cause : IO.Error) (s t : World) : Prop :=
   match client with
   | .sqlite h => SQLite.LostRecord h inboxScope before.tables.inbox after before.cut.inbox row cause s t
   | .postgres h => Postgres.LostRecord h inboxScope before.tables.inbox after before.cut.inbox row cause s t
@@ -39,15 +39,15 @@ public def Hidden (client : Client) (before : Snapshot) (after : Raw)
 /-- Three candidate explanations for a row error. The Boolean describes the
 proposed effect on an empty slot. The actual protected cut is separate. -/
 public inductive Stop (client : Client) (before : Snapshot) (row : Row)
-    (cause : IO.Error) (s : Token) : Bool → Raw → Prop where
+    (cause : IO.Error) (s : World) : Bool → Raw → Prop where
   /-- The deposit failed and the protected table did not change. -/
-  | absent {t : Token} (failed : (client.store inboxScope).record row s = .error cause t) :
+  | absent {t : World} (failed : (client.store inboxScope).record row s = .error cause t) :
       Stop client before row cause s false before.tables.inbox
   /-- The deposit committed but its reply was lost. -/
-  | hidden {after : Raw} {t : Token} (sql : Hidden client before after row cause s t) :
+  | hidden {after : Raw} {t : World} (sql : Hidden client before after row cause s t) :
       Stop client before row cause s true after
   /-- The deposit returned and the confirming lookup failed. -/
-  | returned {after : Raw} {u t : Token}
+  | returned {after : Raw} {u t : World}
       (sql : Record client inboxScope before.tables.inbox after before.cut.inbox row s u)
       (failed : (client.store inboxScope).lookup row.id u = .error cause t) :
       Stop client before row cause s true after
@@ -57,9 +57,9 @@ public def post (c : Cut) (r : Row) (committed : Bool) : Cut :=
   if committed then {c with inbox := (c.inbox.record r).2} else c
 
 variable {row : Row} {initial before restart current : Snapshot} {cause : IO.Error}
-  {s a : Token} {committed : Bool} {after : Raw}
+  {s a : World} {committed : Bool} {after : Raw}
 
-private theorem hidden_answer {client : Client} {t : Token}
+private theorem hidden_answer {client : Client} {t : World}
     (call : Hidden client before after row cause s t) :
     (client.store inboxScope).record row s = .error cause t ∧
       after = (before.tables.inbox.record (encodeRow row)).2 := by
@@ -84,7 +84,7 @@ private theorem stopped (fmt : Format) (run : Round row initial)
   have out : sender run.visit = run.publisher.store (outboxScope row.id.1.history row.id.2) :=
     congrFun run.opened _
   have inn : Recovery.inbox run.visit = run.subscriber.store inboxScope := congrFun run.connected _
-  have denied {t : Token} (err : (run.subscriber.store inboxScope).record row a = .error cause t) :=
+  have denied {t : World} (err : (run.subscriber.store inboxScope).record row a = .error cause t) :=
     (interrupted run.visit target pos owed fresh (by rw [out]; exact lookup.answer)
       (by rw [inn]; exact err) (a := a) (b := t) (cause := cause)).1
   have pending := (before.cut.sender.mem_pending_iff row).mpr owed
@@ -109,7 +109,7 @@ private theorem stopped (fmt : Format) (run : Round row initial)
 sweep. The two scoped tables are framed during the four calls. Supply
 SQL evidence and cuts, without assuming any particular returned status. -/
 public structure Contact (retry : Round row restart) (current last : Snapshot)
-    (start : Token) : Prop where
+    (start : World) : Prop where
   /-- Exact IO states between the four callbacks. -/
   calls : ∃ u v w t,
     Lookup retry.publisher (outboxScope row.id.1.history row.id.2)
@@ -134,7 +134,7 @@ variable {last : Snapshot}
 
 /-- The exact IO chain for this row, with the consumer receipt (if any)
 kept separate from the occurrence submitted to the sender. -/
-public def Confirmed (retry : Round row restart) (reply : WriteResult) (start finish : Token) : Prop :=
+public def Confirmed (retry : Round row restart) (reply : WriteResult) (start finish : World) : Prop :=
   ∃ i j k downstream,
     (sender retry.visit).lookup row.id start = .ok (some ⟨row.binding, none⟩) i ∧
     (Recovery.inbox retry.visit).record row i = .ok reply j ∧
@@ -198,13 +198,13 @@ public theorem contact (fmt : Format) (retry : Round row restart)
     pending, deposit.answer, ok, checked,
     accepted⟩
 
-variable {observed : Snapshot} {u v : Token}
+variable {observed : Snapshot} {u v : World}
 
 /-- The first sweep and a separate protected observation at its exact
 post-effect cut. The environment supplies the order, with no intervening
 writes before this read. The caller may learn of the error later. -/
 public structure Failure (run : Round row initial) (before observed : Snapshot)
-    (cause : IO.Error) (committed : Bool) (u v : Token) : Prop where
+    (cause : IO.Error) (committed : Bool) (u v : World) : Prop where
   /-- Earlier rows of the sweep can have changed the journals. -/
   prior : Between initial.tables before.tables
   /-- This row still has its original obligation. -/
@@ -246,7 +246,7 @@ public theorem distinguish (fmt : Format) (run : Round row initial)
 if different post-snapshots or end tokens were proposed for it. -/
 public theorem unique (fmt : Format) (run : Round row initial)
     (target : row.binding.destination = row.id.2)
-    {other : Snapshot} {w : Token} {alternative : Bool}
+    {other : Snapshot} {w : World} {alternative : Bool}
     (one : Failure run before observed cause committed u v)
     (two : Failure run before other cause alternative u w) : committed = alternative := by
   have left := (distinguish fmt run target one).2.2.2.2

@@ -3,7 +3,7 @@ module
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
 public import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
@@ -21,8 +21,6 @@ open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {Evidence : DispatchHandle → Type} {rule : Rule} {limits : Array ResourceReservation.Limit}
   {item : SelectedIntent} {key : Key}
 
@@ -32,7 +30,7 @@ public theorem placementResult_read {decode : ∀ h, ByteArray → Option (Evide
     {read c history scope s t}
     {o : Observation rule c.limits item key} {result : Option (PlacementResult Evidence o)}
     (ok : readPlacementResult decode read c history scope rule item key s = .ok ⟨o, result⟩ t) :
-    ∃ u : Token, Observed read c history scope rule item key o s u ∧
+    ∃ u : World, Observed read c history scope rule item key o s u ∧
       match (generalizing := false) result with
       | none => (∀ i g, o.winner = some (i, g) → o.entry ≠ .terminal g.row.assignment .succeeded) ∧ u = t
       | some r =>

@@ -3,7 +3,7 @@ module
 public import HydraCompletionApi.ManagedRetention
 import HydraCompletionSQLite.Evidence.History
 public import HydraCompletionSQLite.History
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraCompletionSql.Codec
 public import HydraCompletionSqlLaws.Codec
 
@@ -216,7 +216,7 @@ set_option experimental.vcgen true
 /-- A recovered authority uses the same executable, resolved path and
 identity as the successful check, including for hold endings and replay. -/
 public theorem reopenStore_commands {sqlite database : System.FilePath} {identity : Identity}
-    {authority : Authority UInt64 UInt64 String ByteArray} {s t : ST.Internal.Void IO.RealWorld}
+    {authority : Authority UInt64 UInt64 String ByteArray} {s t : World}
     (opened : reopenStore sqlite database identity s = .ok authority t) :
     ∃ path mid, absoluteDatabasePath database s = .ok path mid ∧
       executeAt sqlite path identity "SELECT 1;" mid = .ok "1" t ∧
@@ -291,7 +291,6 @@ public theorem capture_exact {members : List Identity} {owner : Owner UInt64}
       cases saved
 
 local notation "Member" => Authority UInt64 UInt64 String ByteArray
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 private def reopenMembers (sqlite : System.FilePath) (locate : Identity → Option System.FilePath) :
     List Identity → IO (List Member)

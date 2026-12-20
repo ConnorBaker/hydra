@@ -6,7 +6,7 @@ public import HydraDirectoryLaws.ExecutorDirectory
 public import HydraSessions.AuthorityCall.Projection
 import all HydraSessions.AuthorityCall
 import all HydraDirectorySession.Protocol.ExecutorRegistration
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Protocol.ExecutorRegistration
 
@@ -23,7 +23,7 @@ variable {allowed} {s t : Snapshot Route} {q : Request Route}
 each observed result of the checked IO call has a synchronous explanation.
 Authorization failure needs no provider observation. -/
 public theorem submit_projected (old : Value (Request Route) Bool)
-    {provider : Provider Route} {start finish : ST.Internal.Void IO.RealWorld} {reply : Bool}
+    {provider : Provider Route} {start finish : World} {reply : Bool}
     (returned : submit allowed provider q start = .ok reply finish)
     (providerOk : allowed q = true →
       provider.update q.identity q.role q.expected q.change start = .ok reply finish →
@@ -46,12 +46,12 @@ public theorem submit_projected (old : Value (Request Route) Bool)
 this operation in its serialization order. Neither is an arbitrary later
 read. Agreement on a reply alone says nothing about the stored routes. -/
 @[expose] public def AtomicAt (provider : Provider Route) (q : Request Route)
-    (start finish : ST.Internal.Void IO.RealWorld) (s t : Snapshot Route) : Prop :=
+    (start finish : World) (s t : Snapshot Route) : Prop :=
   ∀ reply, provider.update q.identity q.role q.expected q.change start = .ok reply finish →
     let result := s.update q.identity q.role q.expected q.change
     result.1 = reply ∧ Agrees result.2 t
 
-variable {provider : Provider Route} {start finish : ST.Internal.Void IO.RealWorld}
+variable {provider : Provider Route} {start finish : World}
 
 /-- A provider can discharge the comparison obligation by checking only
 the requested row and showing that it changed no other role. -/
@@ -141,7 +141,7 @@ public theorem readback_iff (seen : Snapshot Route)
 /-- If a successful read comes from the same serialized history, it sees
 the requested change or a strictly later revision of this role. Intervening
 work on other roles cannot explain a different route at that revision. -/
-public theorem submit_read {reader : Provider Route} {a b : ST.Internal.Void IO.RealWorld}
+public theorem submit_read {reader : Provider Route} {a b : World}
     {seen : Snapshot Route} (returned : submit allowed provider q start = .ok true finish)
     (atomic : AtomicAt provider q start finish s t)
     (read : reader.read a = .ok seen b)
@@ -159,7 +159,7 @@ public theorem submit_read {reader : Provider Route} {a b : ST.Internal.Void IO.
 /-- The first successful server result is lost. The second submission,
 possibly to another provider, reports failure and leaves all roles intact.
 This gives a network trace explaining those caller observations. -/
-public theorem submit_retry {other : Provider Route} {retryStart retryFinish : ST.Internal.Void IO.RealWorld}
+public theorem submit_retry {other : Provider Route} {retryStart retryFinish : World}
     {recovered last : Snapshot Route} {reply : Bool}
     (first : submit allowed provider q start = .ok true finish)
     (committed : AtomicAt provider q start finish s t)

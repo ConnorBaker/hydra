@@ -4,7 +4,7 @@ public import HydraQueueLaws.Registry.PositiveDiscovery
 import all HydraQueueLaws.Registry.PositiveDiscovery
 public import HydraQueueSQLiteLaws.ReportMaterialization.Streaming
 import all HydraQueueSQLiteLaws.ReportMaterialization.Streaming
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueue.ReportMaterialization.Core
 import all HydraQueue.ReportMaterialization
@@ -35,7 +35,6 @@ open Hydra.Evaluator.Remote.PageHistory (Snapshot Applied)
 open Hydra.Evaluator.ReportRanges.History (protected_pull)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Raw" => Journal.Reader ByteArray ByteArray ByteArray
 local notation "Event" => Iets.Report × String
 
@@ -187,7 +186,7 @@ public structure Exact (attempt : Attempt) (source : InputView) (encode : InputV
   receipts : ∀ p ∈ pairs, ∃ u v w, registry.ensure p.1 u = .ok (.registered p.2) v ∧
     note p.1 p.2 v = .ok () w
 
-private theorem rounds_returned {u t : Token}
+private theorem rounds_returned {u t : World}
     (rounds : Rounds registry note u pairs t) :
     ∀ p ∈ pairs, ∃ u v w, registry.ensure p.1 u = .ok (.registered p.2) v ∧
       note p.1 p.2 v = .ok () w := by
@@ -201,7 +200,7 @@ private theorem rounds_returned {u t : Token}
       exact ⟨_, _, _, called, returned⟩
 
 private theorem extend {start : Hydra.AuthorityPromotion.State ByteArray} {raw : Raw}
-    {report : ByteArray} {event : Event} {s u t : Token} {page : Page} {next : Local}
+    {report : ByteArray} {event : Event} {s u t : World} {page : Page} {next : Local}
     (before : Exact attempt source encode registry rules make note bytes events pairs state)
     (covered : encode source :: (bytes ++ [report]) <+: start.protectedLog)
     (decoded : IetsJournal.decodeReport report = .ok event)
@@ -536,7 +535,7 @@ the relay at the old checkpoint and keeps its proposed notification. -/
 public theorem Run.positive
     (prior : Run attempt source encode journal authority registry rules make note gate bytes events pairs state)
     {start : Hydra.AuthorityPromotion.State ByteArray} {raw : Raw} {report : ByteArray}
-    {name : List String} {job : Iets.Job} {line : String} {s u t : Token} {page : Page} {next : Local}
+    {name : List String} {job : Iets.Job} {line : String} {s u t : World} {page : Page} {next : Local}
     (covered : encode source :: (bytes ++ [report]) <+: start.protectedLog)
     (parsed : IetsJournal.decodeReport report = .ok (⟨name, .ok job⟩, line))
     (fresh : state.table.reports[name]? = none)
@@ -591,7 +590,7 @@ public theorem Run.positive
 /-- Even a decodable row at the right ordinal is refused before any
 registration when the attempt or encoded source is crossed. -/
 public theorem crossed {actual : Attempt} {binding report : ByteArray}
-    {raw : Raw} {event : Event} {s u : Token}
+    {raw : Raw} {event : Event} {s u : World}
     (opened : state.cursor.terminal = none)
     (read : raw.readPage state.cursor.attempt state.cursor.next 1 s = .ok (.page
       ⟨actual, binding, state.cursor.next, #[⟨state.cursor.next, report⟩], none⟩) u)

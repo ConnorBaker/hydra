@@ -167,18 +167,18 @@ Release local accounting when the call returns, including on failure. This
 counts calls from this pool, while remote work may outlive a failed call. -/
 public def Pool.run (pool : Pool) (system : String) (work : Worker → IO Value)
     (request : String := "selected-output") :
-    BaseIO (Except Error (Observed Value)) := do
+    BaseIO (Except Error (Observed Value)) := ExceptT.run do
   unless pool.supports system do
-    return .error (.noEligibleWorker system)
-  match ← (pool.acquire system request).toBaseIO with
-  | .error cause => return .error (.placementFailed cause)
-  | .ok .cancelled => return .error .cancelled
-  | .ok .deferred => return .error (.deferred system)
-  | .ok (.assigned index worker) =>
-    let result ← try (work worker).toBaseIO finally pool.release index
-    return match result with
-    | .error cause => .error (.workerFailed worker.name cause)
-    | .ok value => .ok ⟨worker.name, value⟩
+    throw (.noEligibleWorker system)
+  let (index, worker) ← match ← (pool.acquire system request).toBaseIO with
+    | .error cause => throw (.placementFailed cause)
+    | .ok .cancelled => throw .cancelled
+    | .ok .deferred => throw (.deferred system)
+    | .ok (.assigned index worker) => pure (index, worker)
+  let result ← (try (work worker).toBaseIO finally pool.release index : BaseIO _)
+  match result with
+  | .error cause => throw (.workerFailed worker.name cause)
+  | .ok value => return ⟨worker.name, value⟩
 
 /-- Stage the admitted job's derivation closure at the selected worker and
 observe the requested output at that worker's store. Publishing at another
@@ -186,12 +186,12 @@ destination requires a separate transfer and destination observation. -/
 public def Pool.realize (pool : Pool) (nix : System.FilePath) (origin : Nix.Client)
     (storeDir : System.FilePath) (job : Iets.Job) (output : String)
     (observer : Option Realization.Observer := none) :
-    BaseIO (Except Error (Observed Realization.Bundle)) := do
-  match ← (Agent.requiredSystem nix origin storeDir job output).toBaseIO with
-  | .error cause => return .error (.requirementFailed cause)
-  | .ok system =>
-    pool.run system (request := s!"{job.drvPath}^{output}") fun worker =>
-      Agent.realizeFrom nix origin { origin with store := worker.store } storeDir job output observer
+    BaseIO (Except Error (Observed Realization.Bundle)) := ExceptT.run do
+  let system ← match ← (Agent.requiredSystem nix origin storeDir job output).toBaseIO with
+    | .error cause => throw (.requirementFailed cause)
+    | .ok system => pure system
+  ExceptT.mk (pool.run system (request := s!"{job.drvPath}^{output}") fun worker =>
+    Agent.realizeFrom nix origin { origin with store := worker.store } storeDir job output observer)
 
 private def Error.failure : Error → Failure
   | .requirementFailed cause | .placementFailed cause => .unconfirmed cause.toString

@@ -7,7 +7,7 @@ import all HydraPlanning.Planning
 import all HydraQueueNix.Planning.WorkerLocality
 import all HydraPlanning.Locality
 import all HydraPlanning.PhaseAdvice
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueueNixLaws.Planning.WorkerLocality
 
 /-! A changed worker placement requires the two actual planner calls and
@@ -19,27 +19,10 @@ open Hydra.Scheduler Hydra.Completion
 open Hydra.Controller.DurableQueue.RealizationEligibility (Policy)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α} {s t : Token} :
+private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α} {s t : World} :
     (tryCatch x f) s = .ok a t ↔
       x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ f e u = .ok a t := by
   constructor
@@ -55,7 +38,7 @@ end
 variable {clock : IO Nat} {config : Config} {policy : Policy} {observe : Observe}
   {lineage : Option LedgerLineage} {pool : String}
   {planner : Snapshot → IO (Except String Snapshot.Plan)} {offers : Capture}
-  {incumbent result : Snapshot.Plan} {s t : Token}
+  {incumbent result : Snapshot.Plan} {s t : World}
 
 /-- Every estimate hit refers to a successful observation of that exact
 hard offer. The comparison covers even alternatives in neither plan. -/
@@ -116,7 +99,7 @@ last lineage check. The result uses this exact answer and estimate table. -/
 @[expose] public def Compared (clock : IO Nat) (config : Config) (policy : Policy)
     (observe : Observe) (authority : LedgerLineage)
     (planner : Snapshot → IO (Except String Snapshot.Plan)) (offers : Capture)
-    (incumbent result : Snapshot.Plan) (s t : Token) : Prop :=
+    (incumbent result : Snapshot.Plan) (s t : World) : Prop :=
   ∃ start batch last estimate grid comparison projected before plan after a b c d e f,
     let deadline := start + config.timeoutMs
     clock s = .ok start a ∧ authority.verify a = .ok () b ∧
@@ -133,7 +116,7 @@ last lineage check. The result uses this exact answer and estimate table. -/
         start before after deadline).result.1 ∧
       Improvement offers policy observe deadline estimate incumbent result
 
-private abbrev Returns {α : Type} (act : IO α) (s : Token) (x : α) (t : Token) : Prop :=
+private abbrev Returns {α : Type} (act : IO α) (s : World) (x : α) (t : World) : Prop :=
   act s = .ok x t
 
 private theorem compared {authority : LedgerLineage}
@@ -156,34 +139,34 @@ private theorem compared {authority : LedgerLineage}
         Improvement offers policy observe (start + config.timeoutMs) estimate incumbent advice.result.1 ∧
         decide batch estimate after (start + config.timeoutMs) advice u = .ok advice t := by
   unfold comparePlacement at ok
-  obtain ⟨start, a, first, rest⟩ := bind_ok.mp ok
-  obtain ⟨_, b, verify, rest⟩ := bind_ok.mp rest
+  obtain ⟨start, a, first, rest⟩ := EIO.bind_ok ok
+  obtain ⟨_, b, verify, rest⟩ := EIO.bind_ok rest
   cases batched : targets config policy offers incumbent <;> rw [batched] at rest
-  case none => dsimp only at rest; rw [pure_apply] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  obtain ⟨response, c, probed, rest⟩ := bind_ok.mp rest
+  case none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  obtain ⟨response, c, probed, rest⟩ := EIO.bind_ok rest
   cases response with
-  | none => dsimp only at rest; rw [pure_apply] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  | none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
   | some answer =>
     obtain ⟨last, estimate⟩ := answer
     dsimp only at rest
     cases built : Locality.forecast estimate incumbent <;> rw [built] at rest
-    case none => dsimp only at rest; rw [pure_apply] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+    case none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
     dsimp only at rest
     rename_i grid
     change Returns _ c advice t at rest
     split at rest
-    case h_1 => unfold Returns at rest; rw [pure_apply] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+    case h_1 => unfold Returns at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
     rename_i comparison prepared
     unfold Returns at rest
     cases sent : comparison.projection <;> rw [sent] at rest
-    case none => dsimp only at rest; rw [pure_apply] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-    obtain ⟨before, d, timed, rest⟩ := bind_ok.mp rest
+    case none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+    obtain ⟨before, d, timed, rest⟩ := EIO.bind_ok rest
     split at rest
-    case isFalse => rw [pure_apply] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+    case isFalse => rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
     rename_i timely
-    obtain ⟨reply, e, solved, rest⟩ := bind_ok.mp rest
-    obtain ⟨_, f, again, rest⟩ := bind_ok.mp rest
-    obtain ⟨after, u, final, done⟩ := bind_ok.mp rest
+    obtain ⟨reply, e, solved, rest⟩ := EIO.bind_ok rest
+    obtain ⟨_, f, again, rest⟩ := EIO.bind_ok rest
+    obtain ⟨after, u, final, done⟩ := EIO.bind_ok rest
     have unchanged := kept _ _ _ _ _ u done
     subst advice
     obtain ⟨plan, rfl, admissible⟩ := accepted prepared sent changed
@@ -216,24 +199,24 @@ public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot incum
       Compared clock config policy observe authority planner offers incumbent advice.result.1 s t := by
   unfold refine attempt at ok
   split at ok
-  · rw [pure_apply] at ok
+  · rw [EIO.pure_eq] at ok
     cases ok
     exact False.elim (changed (by simp [PhaseAdvice.Advice.result]))
   split at ok
-  case isFalse => rw [pure_apply] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  case isFalse => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
   split at ok
-  case isTrue => rw [pure_apply] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  case isTrue => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
   cases lineage with
-  | none => dsimp only at ok; rw [pure_apply] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  | none => dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
   | some authority =>
     rcases tryCatch_ok.mp ok with h | ⟨e, u, _, h⟩
     · obtain ⟨_, trace, _, _, _, _, _, _, _, _, _, _, _, endAt⟩ :=
         compared (decide := fun _ _ _ _ a => pure a) h
-          (by intros; rename_i hp; rw [pure_apply] at hp; cases hp; rfl) valid changed
-      rw [pure_apply] at endAt
+          (by intros; rename_i hp; rw [EIO.pure_eq] at hp; cases hp; rfl) valid changed
+      rw [EIO.pure_eq] at endAt
       cases endAt
       exact ⟨authority, rfl, trace⟩
-    · rw [pure_apply] at h
+    · rw [EIO.pure_eq] at h
       cases h
       exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
 

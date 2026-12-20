@@ -4,7 +4,7 @@ public import HydraQueuePostgres.RegistrationPage.Cursor
 public import HydraQueuePostgres.RegistrationPage
 public import HydraQueuePostgres.Cursor
 public import HydraQueue.DurableQueue.RegistrationAdmission
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.RegistrationPage.Cursor
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import HydraQueuePostgresLaws.Cursor
@@ -76,14 +76,12 @@ public theorem width {s : Scope} {text position} (ok : decode s text = .ok posit
     · contradiction
   · contradiction
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
 /-- The planner sees only the unwrapped marker, but its callback still
 compares the original scoped predecessor at the captured revision. -/
-public theorem observed {tx : Tx} {s : Scope} {cursor : WindowCursor} {u v : Token}
+public theorem observed {tx : Tx} {s : Scope} {cursor : WindowCursor} {u v : World}
     (ok : observe tx s u = .ok cursor v) :
     ∃ sql reply revision saved,
       PostgresCursor.statement s.cursor = .ok sql ∧ tx sql true u = .ok reply v ∧
@@ -102,7 +100,7 @@ public theorem observed {tx : Tx} {s : Scope} {cursor : WindowCursor} {u v : Tok
 
 /-- Both responses of the comparison require a successful recheck
 and a matching reply for the exact revision and enveloped marker. -/
-public theorem compared {tx : Tx} {s : Scope} {cursor : WindowCursor} {u v a b : Token}
+public theorem compared {tx : Tx} {s : Scope} {cursor : WindowCursor} {u v a b : World}
     {next : String} {won : Bool}
     (ok : observe tx s u = .ok cursor v)
     (result : cursor.advance next a = .ok won b) :

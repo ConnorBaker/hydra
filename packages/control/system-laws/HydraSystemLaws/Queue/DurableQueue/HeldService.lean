@@ -9,7 +9,7 @@ public import HydraQueueLaws.Registry.RealizationInventory
 public import HydraQueueLaws.DurableQueue.HeldDecision
 public import HydraCompletionApi.GrantRecovery
 public import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueueLaws.DurableQueue.HeldRound
 import all HydraQueue.DurableQueue.HeldRound
 
@@ -24,7 +24,6 @@ open scoped Hydra.Controller.RealizationInventory
 open Hydra.WP Std.WP
 variable {role : Role} {pin : Hydra.Completion.LedgerLineage}
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 local notation "Handle" => Task (Except IO.Error Unit)
 
 /-- The traversal submitted this occurrence between the tasks for the
@@ -48,29 +47,19 @@ public theorem consider_submitted
     {row : Grant role pin} (member : row ∈ rows) :
     Submitted visit rows row s := by
   unfold consider at done
-  have eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : World}
-      (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-    apply Triple.of_ok h
-    set_option experimental.vcgen true in vcgen
-    subst_vars
-    apply Exists.intro; apply Exists.intro; constructor <;> assumption
-  have eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-      (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-    apply Triple.of_ok h
-    set_option experimental.vcgen true in vcgen <;> assumption
-  obtain ⟨tasks, c, launched, _⟩ := eio_bind_ok done
+  obtain ⟨tasks, c, launched, _⟩ := EIO.bind_ok done
   obtain ⟨before, after, split⟩ := List.mem_iff_append.mp (Array.mem_toList_iff.mpr member)
   have complete := launched
   rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp, split, List.mapM_append,
     List.mapM_cons] at launched
-  obtain ⟨_, _, traversed, array⟩ := eio_bind_ok launched
-  obtain ⟨left, a, prefixTasks, tail⟩ := eio_bind_ok traversed
-  obtain ⟨_, _, rest, joined⟩ := eio_bind_ok tail
-  obtain ⟨task, b, issued, suffixTasks⟩ := eio_bind_ok rest
-  obtain ⟨right, c', suffixTasks', found⟩ := eio_bind_ok suffixTasks
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok found
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok joined
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok array
+  obtain ⟨_, _, traversed, array⟩ := EIO.bind_ok launched
+  obtain ⟨left, a, prefixTasks, tail⟩ := EIO.bind_ok traversed
+  obtain ⟨_, _, rest, joined⟩ := EIO.bind_ok tail
+  obtain ⟨task, b, issued, suffixTasks⟩ := EIO.bind_ok rest
+  obtain ⟨right, c', suffixTasks', found⟩ := EIO.bind_ok suffixTasks
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok found
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok joined
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok array
   have asTaskEq : IO.asTask (prio := .dedicated) (visit row) a = ⟨task, b⟩ := by
     apply Triple.of_ok issued
     set_option experimental.vcgen true in vcgen
@@ -211,8 +200,7 @@ variable {K : Type} [LinearOrder K]
 section Submission
 
 open DurableQueue DurableQueue.HeldRound JobsetRunRegistry.Recovery
-open Hydra.CausalAdmission.Held
-local notation "World" => ST.Internal.Void IO.RealWorld
+open Hydra.CausalAdmission.Held Hydra.WP
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 local notation "Steps" => Relation.ReflTransGen GrantRecovery.State.Step
 variable {role : Role} {pin : LedgerLineage}

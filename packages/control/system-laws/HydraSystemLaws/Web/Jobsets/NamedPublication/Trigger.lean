@@ -13,6 +13,7 @@ import all HydraWebGatewayLaws.Http.ReadRecovery
 import all HydraSystemLaws.Web.Jobsets.NamedPublication.History
 import all HydraSystemLaws.Web.Jobsets.NamedPublication.Enrollment
 import all Std.Http.Data.Body.Full
+public import HydraFoundationProof.WP
 
 
 namespace Hydra.Web.Jobsets.NamedPublication
@@ -24,8 +25,8 @@ open DurableService NativeAttribution
 open Std.Http (URI)
 open Std.Async (ContextAsync EAsync)
 open Hydra.Web.Http.Observation (registered_reply)
+open Hydra.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 local notation "Raw" => JobsetRunRegistry.Run ByteArray ByteArray
 local notation "Port" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
 local notation "Log" => Hydra.AuthorityPromotion.State (ByteArray × Raw)

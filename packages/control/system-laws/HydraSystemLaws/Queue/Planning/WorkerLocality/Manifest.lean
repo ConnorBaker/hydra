@@ -14,7 +14,7 @@ import all HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import all HydraPlanning.Locality
 import all HydraPlanning.Planning.LocalityFile
 import all HydraPlanning.PhaseAdvice
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all Init.Data.Stream
 
 /-! Interpret the protected locality file read by the scheduler. The live
@@ -25,20 +25,6 @@ namespace Hydra.Controller.Planning.LocalityFile
 open Hydra.Scheduler Hydra.Completion Lean
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
 local notation "Capture" => Offers UInt64 UInt64 String
 
 private theorem success {α β : Type} {x : Except String α} {f : α → Except String β} {b : β}
@@ -278,9 +264,9 @@ private theorem read_spec
 
 variable {incumbent : Snapshot.Plan} {advice : PhaseAdvice.Advice offers.snapshot incumbent}
     {clock : IO Nat} {file : System.FilePath} {lineage : Option LedgerLineage}
-    {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : Token}
+    {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : World}
 
-private abbrev Returns {α : Type} (act : IO α) (s : Token) (x : α) (t : Token) : Prop :=
+private abbrev Returns {α : Type} (act : IO α) (s : World) (x : α) (t : World) : Prop :=
   act s = .ok x t
 
 /-- A changed result requires an accepted reply to the actual projection. -/
@@ -322,7 +308,7 @@ and parsed estimates belong to this local capture. Even the alternatives
 which neither plan selected require a matching row for each chosen request. -/
 @[expose] public def Compared (input : Option InputReader) (clock : IO Nat) (file : System.FilePath)
     (authority : LedgerLineage) (pool : String) (planner : Snapshot → IO (Except String Snapshot.Plan))
-    (offers : Capture) (incumbent result : Snapshot.Plan) (s t : Token) : Prop :=
+    (offers : Capture) (incumbent result : Snapshot.Plan) (s t : World) : Prop :=
   ∃ text raw rows guard origin ready before after stop estimate grid comparison projected plan a b c d e,
     authority.verify s = .ok () a ∧ IO.FS.readFile file a = .ok text b ∧
     Json.parse text = .ok raw ∧ ForecastGuard.parse raw = .ok guard ∧
@@ -361,45 +347,45 @@ public theorem changed_manifest
   unfold refineWithInput at action
   dsimp only at action
   split at action
-  · subst io; obtain ⟨hEq, _⟩ := eio_pure_ok run; cases hEq; exfalso; exact changed (by simp [PhaseAdvice.Advice.result])
+  · subst io; obtain ⟨hEq, _⟩ := EIO.pure_ok run; cases hEq; exfalso; exact changed (by simp [PhaseAdvice.Advice.result])
   split at action
   swap
-  · subst io; obtain ⟨hEq, _⟩ := eio_pure_ok run; cases hEq; contradiction
+  · subst io; obtain ⟨hEq, _⟩ := EIO.pure_ok run; cases hEq; contradiction
   rename_i authority
   subst io
-  obtain ⟨_, _, attempted, finished⟩ := eio_bind_ok run
+  obtain ⟨_, _, attempted, finished⟩ := EIO.bind_ok run
   obtain ⟨result, body, done⟩ := RecordingFile.caught attempted finished unavailable
-  obtain ⟨_, a, verified, body⟩ := eio_bind_ok body
-  obtain ⟨text, b, fileRead, body⟩ := eio_bind_ok body
-  obtain ⟨raw, _, json, body⟩ := eio_bind_ok body
+  obtain ⟨_, a, verified, body⟩ := EIO.bind_ok body
+  obtain ⟨text, b, fileRead, body⟩ := EIO.bind_ok body
+  obtain ⟨raw, _, json, body⟩ := EIO.bind_ok body
   obtain ⟨parse, rfl⟩ := IO.ofExcept_ok json
   cases manifest : read input raw authority pool offers <;> rw [manifest] at body <;> dsimp only at body
-  · cases (eio_pure_ok body).1; exact absurd done.symm unavailable
+  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
   rename_i record
   obtain ⟨validity, estimate⟩ := record
   dsimp only at body
   cases built : Locality.forecast estimate incumbent <;> rw [built] at body <;> dsimp only at body
-  · cases (eio_pure_ok body).1; exact absurd done.symm unavailable
+  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
   rename_i grid
   change Returns _ b result t at body
   split at body
-  · cases (eio_pure_ok body).1; exact absurd done.symm unavailable
+  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
   rename_i comparison prepared
   unfold Returns at body
   cases sent : comparison.projection <;> rw [sent] at body <;> dsimp only at body
-  · cases (eio_pure_ok body).1; exact absurd done.symm unavailable
+  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
   rename_i projected
-  obtain ⟨before, c, initial, body⟩ := eio_bind_ok body
+  obtain ⟨before, c, initial, body⟩ := EIO.bind_ok body
   split at body
-  case isFalse => cases (eio_pure_ok body).1; exact absurd done.symm unavailable
+  case isFalse => cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
   rename_i start
-  obtain ⟨reply, d, solved, body⟩ := eio_bind_ok body
-  obtain ⟨_, e, again, body⟩ := eio_bind_ok body
-  obtain ⟨after, f, final, body⟩ := eio_bind_ok body
+  obtain ⟨reply, d, solved, body⟩ := EIO.bind_ok body
+  obtain ⟨_, e, again, body⟩ := EIO.bind_ok body
+  obtain ⟨after, f, final, body⟩ := EIO.bind_ok body
   split at body
-  case isFalse => cases (eio_pure_ok body).1; exact absurd done.symm unavailable
+  case isFalse => cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
   rename_i finish
-  obtain ⟨hEq, rfl⟩ := eio_pure_ok body
+  obtain ⟨hEq, rfl⟩ := EIO.pure_ok body
   cases hEq
   cases done
   obtain ⟨guard, origin, ready, stop, rows, parsed, snapshot, since, expiry, domain, identity, scope,

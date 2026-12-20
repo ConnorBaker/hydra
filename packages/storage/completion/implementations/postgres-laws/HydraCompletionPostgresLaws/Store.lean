@@ -7,7 +7,7 @@ public import HydraCompletionPostgres.Gate
 public import HydraSqlPostgres.Transaction
 public import HydraCompletionSql.Codec
 import all HydraCompletionPostgres.Store
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraCompletionSqlLaws.Codec
 
 namespace Hydra.Completion.Postgres
@@ -20,7 +20,7 @@ set_option experimental.vcgen true
 /-- Both basic operations use the configured writer client. In particular
 the basic read uses the same transaction mode as the resolution. -/
 public theorem basic_queries {exe : System.FilePath} {store : Store}
-    {s t : ST.Internal.Void IO.RealWorld} (opened : openStore exe s = .ok store t) :
+    {s t : World} (opened : openStore exe s = .ok store t) :
     (∀ k, store.read k = (commandTransaction { cmd := exe.toString }
       (readStatement k) false >>= Sql.parseObservation)) ∧
     ∀ k d, store.resolve k d = (commandTransaction { cmd := exe.toString }
@@ -35,7 +35,7 @@ execute the batch on one connection and report failures. -/
 public theorem pinned_command_success {scope statement result : String}
     {locate : IO (Option (Promotion.Route × Gate.Connection))}
     {expected : Promotion.Route → Option Gate.WriterPin}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : World}
     (ok : pinnedCommand scope locate expected statement s = .ok result t) :
     ∃ route connection pin u, locate s = .ok (some (route, connection)) u ∧
       expected route = some pin ∧
@@ -51,7 +51,7 @@ uses the same route lookup and pinned command, including reads and retries. -/
 public theorem pinned_queries {scope : String}
     {locate : IO (Option (Promotion.Route × Gate.Connection))}
     {expected : Promotion.Route → Option Gate.WriterPin} {store : Store}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : World}
     (opened : openPinnedRoutedStore scope locate expected s = .ok store t) :
     let execute := pinnedCommand scope locate expected
     (∀ k, store.reserve k = (discard <| execute (basicReservation k))) ∧
@@ -65,7 +65,7 @@ public theorem pinned_queries {scope : String}
 /-- A grant on the opened store runs the ordinary read-write
 transaction and passes its output to the same decoder as SQLite. -/
 public theorem grant_query {exe : System.FilePath} {store : RecoverableStore}
-    {s t : ST.Internal.Void IO.RealWorld} (opened : openRecoverableStore exe s = .ok store t)
+    {s t : World} (opened : openRecoverableStore exe s = .ok store t)
     (k : Key) (op : UInt64) (req : GrantRecovery.Request UInt64 String) :
     store.grant k op req = (Sql.encodeDispatchDescriptor req.descriptor >>= fun descriptor =>
       commandTransaction { cmd := exe.toString } (grantQuery k op req descriptor) false >>=

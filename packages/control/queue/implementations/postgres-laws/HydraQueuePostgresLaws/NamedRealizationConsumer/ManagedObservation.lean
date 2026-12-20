@@ -8,7 +8,7 @@ import all HydraCompletionPostgres.ResourceReserved
 import all HydraCompletionPostgres.ResourceReserved.Decision
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionPostgres.Evidence
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
 public import HydraQueuePostgresLaws.RegistrationAdmission
@@ -29,12 +29,10 @@ set_option experimental.vcgen true
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- A successful observation uses the exact retained selection and checked
 placement, then reads the managed decision under that same roster. -/
 public def Confirmed (r : Reader) (item : SelectedIntent) (call : Decision.Call)
-    (s : Token) (view : Decision.View) (t : Token) : Prop :=
+    (s : World) (view : Decision.View) (t : World) : Prop :=
     let orig := originalCall call
     (∃ original u v, r.enrollment orig s = .ok (some original) u ∧
       original.entry = .realization item ∧
@@ -79,7 +77,7 @@ the supplied decoder on the exact receipt read after that decision. -/
 public def Recorded {Evidence : DispatchHandle → Type}
     (decode : ∀ h, ByteArray → Option (Evidence h)) (r : Reader) (item : SelectedIntent)
     (call : Decision.Call) (assignment : Authorized.Assignment)
-    (s : Token) (result : Evidence (dispatch call assignment)) (t : Token) : Prop :=
+    (s : World) (result : Evidence (dispatch call assignment)) (t : World) : Prop :=
     ∃ view u bytes, progress r item call s = .ok view u ∧
       view.entry = .terminal assignment .succeeded ∧
       receipt r call.key u = .ok (.terminal (.succeeded bytes)) t ∧

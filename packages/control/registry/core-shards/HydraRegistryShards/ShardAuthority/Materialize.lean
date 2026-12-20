@@ -177,22 +177,22 @@ as an observation. Parent coverage has its own certificate and authority. -/
 public def accept (authority : Ledger.Registry) (realizations : RegistrationRegistry) (select : Select)
     (parentAttempt : Attempt) (input : ParallelEvaluation.Input) (root : Ledger.Obligation)
     (shard : String) (assignment : Ledger.Assignment) (event : ParallelEvaluation.Event) :
-    IO (Except Failure Observation) := do
+    IO (Except Failure Observation) := ExceptT.run do
   let parent := parentFor parentAttempt input root
   let origin := event.origin
   unless input.invocation == parent.id && origin.invocation == parent.id && origin.snapshot == input.snapshot &&
       origin.context == input.context && workerIdentity origin == assignment.worker do
-    return .error .mismatchedBinding
-  unless Iets.parseLine event.original = .ok event.report do return .error .invalidEvent
+    throw .mismatchedBinding
+  unless Iets.parseLine event.original = .ok event.report do throw .invalidEvent
   match event.report.result with
-  | .error diagnostic => return .ok (.diagnostic diagnostic)
+  | .error diagnostic => return .diagnostic diagnostic
   | .ok job =>
     let report : Ledger.Report := ⟨parent, shard, assignment, event.ordinal, event.report.name, positiveFact job⟩
     match ← authority.acceptReport report with
-    | .unauthorized => return .error .unauthorized
-    | .conflict => return .error .conflict
+    | .unauthorized => throw .unauthorized
+    | .conflict => throw .conflict
     | .recorded canonical | .replayed canonical =>
-      return .ok (.accepted (← register realizations parentAttempt select canonical))
+      return .accepted (← register realizations parentAttempt select canonical)
 
 /-- Rebuild realization registrations from the parent's retained positives.
 Recovery needs neither a live producer nor a parent coverage certificate. -/

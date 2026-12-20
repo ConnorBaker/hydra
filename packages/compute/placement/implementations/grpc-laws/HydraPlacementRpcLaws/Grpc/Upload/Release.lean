@@ -15,35 +15,6 @@ import all HydraPlacementRpcLaws.Grpc.Upload.ReceiptSize
 import all HydraPlacementRpcLaws.Grpc.Upload.Reconnect
 import HydraFoundationProof.WP
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-private theorem eio_toBaseIO_bind {ε α β : Type} (x : EIO ε α) (k : Except ε α → IO β)
-    (u : Hydra.WP.World) :
-    (liftM (m := BaseIO) x.toBaseIO >>= k) u =
-      match x u with
-      | .ok a w => k (.ok a) w
-      | .error e w => k (.error e) w := by
-  have hlift : ∀ {γ : Type} (b : BaseIO γ) (s : Hydra.WP.World),
-      (liftM (m := BaseIO) b : IO γ) s = .ok (b s).val (b s).state := by
-    intro γ b s
-    apply Hydra.WP.Triple.ok_of
-    vcgen
-    all_goals (cases hbs : b s; simp_all)
-  rw [Hydra.WP.EIO.bind_of_ok k (hlift x.toBaseIO u)]
-  cases hx : x u with
-  | ok a w => rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr hx]
-  | error e w => rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr hx]
-
-end
-
 /-! Identify the Release issued after an upload. The caller discards its
 result. Keep the connection selection separate from handler dispatch and
 reply delivery, even when Finish and Release return identical bytes. -/
@@ -218,28 +189,28 @@ public theorem release_transport {name : String} {address : Std.Net.SocketAddres
       (UploadId.mk token).encode before = .error cause after := by
   unfold unaryPayloadBefore at lost
   split at lost
-  · cases (eio_pure_ok lost).1
+  · cases (Hydra.WP.EIO.pure_ok lost).1
   rename_i fits
   refine ⟨Nat.le_of_not_gt fits, ?_⟩
   unfold receive at lost
-  simp only [eio_toBaseIO_bind] at lost
+  rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ _), Hydra.WP.EIO.toBaseIO_eq] at lost
   cases h : callNativeBefore name address deadline limits service "Release" (UploadId.mk token).encode before with
   | error =>
     rw [h] at lost
     dsimp only at lost
-    obtain ⟨hc, rfl⟩ := eio_pure_ok lost
+    obtain ⟨hc, rfl⟩ := Hydra.WP.EIO.pure_ok lost
     cases hc
     rfl
   | ok result =>
     rw [h] at lost
     dsimp only at lost
     cases result with
-    | error => cases (eio_pure_ok lost).1
+    | error => cases (Hydra.WP.EIO.pure_ok lost).1
     | ok =>
       simp only at lost
-      split at lost <;> try cases (eio_pure_ok lost).1
-      split at lost <;> try cases (eio_pure_ok lost).1
-      split at lost <;> cases (eio_pure_ok lost).1
+      split at lost <;> try cases (Hydra.WP.EIO.pure_ok lost).1
+      split at lost <;> try cases (Hydra.WP.EIO.pure_ok lost).1
+      split at lost <;> cases (Hydra.WP.EIO.pure_ok lost).1
 
 /-- Both native upload paths retain the exact cleanup request, time
 budget and result after the final Read or an empty Finish. Pair the

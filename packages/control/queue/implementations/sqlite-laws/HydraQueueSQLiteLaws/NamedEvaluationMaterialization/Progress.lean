@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 public import HydraEvaluationLaws.Remote.Poll
 import all HydraEvaluationSession.Protocol.EvaluationPages
@@ -18,12 +20,12 @@ open Hydra.Evaluator
 open Hydra.Protocol.EvaluationPages (Cursor)
 open Filter
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Writer" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 local notation "Marker" => Journal.Terminal IetsJournal.TerminalOutcome
 
-variable {ε : Type} {s u v t : Token} {endpoint : Endpoint ε} {grant : RecordedGrant}
+variable {ε : Type} {s u v t : World} {endpoint : Endpoint ε} {grant : RecordedGrant}
     {work : Descriptor} {registry : Writer} {journal : SQLite.Journal}
     {limits : Array Limit} {rules : Array Rule} {limit : Nat} {page : Batch}
     {before : SQLite.Position} {marker : Marker}
@@ -78,13 +80,13 @@ public structure Contact (ε : Type) where
   /-- Validated page, including any retained marker. -/
   page : Batch
   /-- IO state before the checkpoint lookup. -/
-  start : Token
+  start : World
   /-- IO state before polling the evaluator. -/
-  read : Token
+  read : World
   /-- IO state after the poll and before first-answer lookup. -/
-  prior : Token
+  prior : World
   /-- IO state after the selected visit returned. -/
-  finish : Token
+  finish : World
 
 /-- The visit observed a page at this exact durable position. Its
 effective terminal may have come from the previously saved position. -/

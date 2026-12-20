@@ -7,7 +7,7 @@ public import HydraDirectorySession.Protocol.ExecutorRegistration
 import all HydraElasticityKubernetes.Directory.ExecutorDirectory
 import all HydraQueue.Directory.ExecutorDirectory
 import all HydraDirectorySession.Protocol.ExecutorRegistration
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraDirectoryLaws.Protocol.ExecutorRegistration
 public import HydraQueueLaws.Directory.ExecutorDirectory
 
@@ -23,10 +23,9 @@ open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 variable {Route : Type} {id : Identity} {role : Role} {worker : WorkerInstance}
   {initial seen : Snapshot Route} {directory : Provider Route} {entry : Entry Route}
-  {s t : Token}
+  {s t : World}
 
 /-- Apply to the confirmation returned by `refresh_ready`. Re-reading an
 unchanged instance keeps the role revision. Replacing it consumes one

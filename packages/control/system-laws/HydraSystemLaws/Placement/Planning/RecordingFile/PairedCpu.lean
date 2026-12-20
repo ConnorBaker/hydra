@@ -1,6 +1,7 @@
 module
 
 public import HydraSystemLaws.Placement.Planning.RecordingFile.RetainedCpu
+public import HydraFoundationProof.WP
 import all HydraSystemLaws.Placement.Planning.RecordingFile.RetainedCpu
 public import HydraSystemLaws.Placement.HeldLoad
 import all HydraPlanning.Planning.Baseline
@@ -81,8 +82,7 @@ namespace Hydra.Controller.Planning.RecordingFile
 
 open Hydra.Scheduler Hydra.Scheduler.RecordingForecast
 open Hydra.Usage.PhaseRecording (Recording)
-open Lean
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Lean Hydra.WP
 
 /-- Check the worker, metric and slot interpretation of a single resource
 name on this grid. No injectivity assumption on the general JSON codec. -/
@@ -105,7 +105,7 @@ private theorem related {ps : List (Baseline.FilePolicy × Baseline.Pair)} {bs :
     exact ⟨pair, List.mem_cons_of_mem _ inside, aligned⟩
 
 private theorem pair_read {policies : List Baseline.FilePolicy} {pairs : List Baseline.Pair}
-    {s t : Token} {policy : Baseline.FilePolicy} {pair : Baseline.Pair}
+    {s t : World} {policy : Baseline.FilePolicy} {pair : Baseline.Pair}
     (files : Reads (policies.map (·.sample)) s pairs t)
     (present : (policy, pair) ∈ policies.zip pairs) :
     pair ∈ pairs ∧ ∃ prior rest before after u text v,
@@ -130,7 +130,7 @@ private theorem pair_read {policies : List Baseline.FilePolicy} {pairs : List Ba
 /-- A competing-load prediction at one CPU cell. The sample comes from
 the file named by its own binding and the delay consumes both budgets. -/
 public def HeldInput (policies : Array Baseline.FilePolicy) (pairs : Array Baseline.Pair)
-    (s t : Token) (worker : String) (cut slot width : Nat) (res : Snapshot.Resource)
+    (s t : World) (worker : String) (cut slot width : Nat) (res : Snapshot.Resource)
     (elapsed delta : Nat) : Prop :=
   (∀ n, res.held ≤ n ↔ delta * 1000 ≤ n * elapsed) ∧
   ∃ policy pair prior rest before after u text v start,
@@ -146,7 +146,7 @@ public def HeldInput (policies : Array Baseline.FilePolicy) (pairs : Array Basel
     elapsed = pair.last.clockUsec - pair.first.clockUsec
 
 variable {raw : Json} {paths : Array System.FilePath} {policies : Array Baseline.FilePolicy}
-  {pairs : Array Baseline.Pair} {cut slot : Nat} {cfg : Config} {s t : Token}
+  {pairs : Array Baseline.Pair} {cut slot : Nat} {cfg : Config} {s t : World}
   {worker : String} {res : Snapshot.Resource} {rows : Array Recording}
 
 private theorem cell {load : HeldLoad.Config} {samples : Array HeldLoad.Sample} {budget : HeldLoad.Budget}

@@ -4,7 +4,7 @@ public import HydraPlanning.Planning.Measured
 import all HydraPlanning.Planning.Measured
 import all HydraPlanning.PhaseAdvice
 import all HydraPlanning.RecordingForecast.Coverage
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraSystemLaws.Placement.RecordingForecast.Selection
 
 /-! A changed placement from the comparison shared by live observations
@@ -16,25 +16,10 @@ open Hydra.Scheduler
 open Hydra.Completion (LedgerLineage)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
 variable {clock : IO Nat} {authority : LedgerLineage}
   {planner : Snapshot → IO (Except String Snapshot.Plan)}
   {snapshot : Snapshot} {incumbent : Snapshot.Plan} {report : PhaseTelemetry.Report}
-  {acquired : Nat} {s t : Token} {advice : PhaseAdvice.Advice snapshot incumbent}
+  {acquired : Nat} {s t : World} {advice : PhaseAdvice.Advice snapshot incumbent}
 
 private theorem changed_compared {comparison : PhaseAdvice.Comparison} {projected : Snapshot}
     {reply : Except String Snapshot.Plan}
@@ -92,31 +77,31 @@ public theorem changed_trace
   dsimp only at action
   split at action
   · subst io
-    obtain ⟨rfl, _⟩ := eio_pure_ok run
+    obtain ⟨rfl, _⟩ := EIO.pure_ok run
     contradiction
   rename_i comparison prepared
   split at action
   swap
   · subst io
-    obtain ⟨rfl, _⟩ := eio_pure_ok run
+    obtain ⟨rfl, _⟩ := EIO.pure_ok run
     contradiction
   rename_i projected projection
   subst io
-  obtain ⟨before, u, first, rest⟩ := eio_bind_ok run
+  obtain ⟨before, u, first, rest⟩ := EIO.bind_ok run
   split at rest
   swap
-  · obtain ⟨rfl, _⟩ := eio_pure_ok rest
+  · obtain ⟨rfl, _⟩ := EIO.pure_ok rest
     contradiction
   rename_i accepted
-  obtain ⟨reply, v, planned, rest⟩ := eio_bind_ok rest
-  obtain ⟨_, w, verified, rest⟩ := eio_bind_ok rest
-  obtain ⟨after, _, last, rest⟩ := eio_bind_ok rest
+  obtain ⟨reply, v, planned, rest⟩ := EIO.bind_ok rest
+  obtain ⟨_, w, verified, rest⟩ := EIO.bind_ok rest
+  obtain ⟨after, _, last, rest⟩ := EIO.bind_ok rest
   split at rest
   swap
-  · obtain ⟨rfl, _⟩ := eio_pure_ok rest
+  · obtain ⟨rfl, _⟩ := EIO.pure_ok rest
     contradiction
   rename_i confirmed
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok rest
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest
   obtain ⟨plan, rfl, validates⟩ := changed_compared prepared projection changed
   simp only [Bool.and_eq_true, decide_eq_true_eq] at accepted confirmed
   have valid : snapshot.validate incumbent = .ok () := by

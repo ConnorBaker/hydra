@@ -5,7 +5,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 public import HydraEvaluationApi.Remote.RecoveryPrefix
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
@@ -21,11 +21,9 @@ open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- The port used for Start can return only the exact charged dispatch
 and only after observing that dispatch on the actual reopened store. -/
-public theorem dispatched {store : ResourceReservation.Store} {call key d} {s t : Token}
+public theorem dispatched {store : ResourceReservation.Store} {call key d} {s t : World}
     (seen : (restricted store call).authority.dispatch key s = .ok (some d) t) :
     key = call.key ∧ d = expected call ∧ store.authority.dispatch key s = .ok (some d) t := by
   apply Triple.of_ok seen
@@ -38,7 +36,7 @@ public theorem dispatched {store : ResourceReservation.Store} {call key d} {s t 
 /-- The same held inventory includes the predecessor. It cannot reach
 a journal or a reservation operation through this visitor. -/
 public theorem skipped_assignment {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {row : Row l i route.claimant} (other : row.assignment ≠ 1) (s : Token) :
+    {route : Protected ε id} {row : Row l i route.claimant} (other : row.assignment ≠ 1) (s : World) :
     visit l i route row s = .ok .skipped s := by
   have hnot : recover l i route row s = .ok none s := by
     unfold recover guard
@@ -57,7 +55,7 @@ public theorem skipped_assignment {l : Transfer grouped} {i : Intent} {id : Jour
 /-- Point reads behind a successor visit. They neither allocate a
 replacement nor use the historical receipt as a dispatch permission. -/
 public def Recovered (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id}
-    (route : Protected ε id) (r : Receipt) (work : Descriptor) (s t : Token) : Prop :=
+    (route : Protected ε id) (r : Receipt) (work : Descriptor) (s t : World) : Prop :=
   ∃ bound b d e,
     verified l s = .ok bound b ∧
     Reconcile.originalGrant l i.trigger i.original route.claimant b = .ok r.original d ∧
@@ -65,27 +63,27 @@ public def Recovered (l : Transfer grouped) (i : Intent) {id : JournalAuthority.
     retainedPage l bound i r.original d = .ok r.retained e ∧
     recorded l i r e = .ok true t ∧ NamedCapacity.interpret r.successor.request.descriptor = .ok work
 
-private theorem optionT_fail_ne_some {α : Type} {s t : Token} {x : α}
+private theorem optionT_fail_ne_some {α : Type} {s t : World} {x : α}
     (h : (failure : OptionT (EIO IO.Error) α).run s = .ok (some x) t) : False := by
   dsimp only [OptionT.run, Alternative.failure, OptionT.fail, OptionT.mk] at h
   apply Triple.of_ok h
   vcgen; grind
 
-private theorem optionT_lift_throw_ne_some {α : Type} {e : IO.Error} {s t : Token} {x : α}
+private theorem optionT_lift_throw_ne_some {α : Type} {e : IO.Error} {s t : World} {x : α}
     (h : (OptionT.lift (throw e : EIO IO.Error α)).run s = .ok (some x) t) : False := by
   dsimp only [OptionT.run, OptionT.lift, OptionT.mk] at h
   apply Triple.of_ok h
   vcgen
 
 private theorem ofExcept_opt_ok {ε α : Type} [ToString ε] {x : Except ε (Option α)}
-    {y : α} {s t : Token} (h : OptionT.run (IO.ofExcept x) s = .ok (some y) t) :
+    {y : α} {s t : World} (h : OptionT.run (IO.ofExcept x) s = .ok (some y) t) :
     x = .ok (some y) ∧ s = t := by
   dsimp only [OptionT.run] at h
   apply Triple.of_ok h
   vcgen <;> grind
 
 private theorem recovered {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {row : Row l i route.claimant} {r work} {s t : Token}
+    {route : Protected ε id} {row : Row l i route.claimant} {r work} {s t : World}
     (ok : recover l i route row s = .ok (some (r, work)) t) :
     row.assignment = 1 ∧ row.call = r.successor ∧ Recovered l i route r work s t := by
   apply Triple.of_OptionT_some ok
@@ -120,7 +118,7 @@ private theorem recovered {l : Transfer grouped} {i : Intent} {id : JournalAutho
 the comparison on that journal and a final exact dispatch observation.
 Even this last read cannot authorize a later registration. -/
 public theorem matched {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {row : Row l i route.claimant} {result} {s t : Token}
+    {route : Protected ε id} {row : Row l i route.claimant} {result} {s t : World}
     (ok : visit l i route row s = .ok (.matched result) t) :
     let e := l.evaluator
     let c := e.config

@@ -4,7 +4,7 @@ public import HydraStore.DurablePublication
 public import HydraStoreNixLaws.PublicationEvidence
 import all HydraStore.DurablePublication
 import all HydraStore.PublicationEvidence
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-!
 Formal laws for durable worker-side binary cache publication and cold recovery.
@@ -14,8 +14,6 @@ namespace Hydra.Store.DurablePublication
 
 open Hydra.Store.PublicationEvidence (Artifact Metadata Table Scope Receipt checkClosure sameObservation closureSha256)
 open Hydra.WP Std.WP
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- The destination cache carries the exact same closure digest as the worker's
 local capture. -/
@@ -51,7 +49,7 @@ observed a destination closure table matching the worker's exact captured
 closure (including its SHA-256 digest), and checked closure completeness for
 every selected root. -/
 public theorem publish_checked {nix : System.FilePath} {originClient : Nix.Client}
-    {origin : Receipt} {target : Target} {receipt : PublishedReceipt origin} {s t : Token}
+    {origin : Receipt} {target : Target} {receipt : PublishedReceipt origin} {s t : World}
     (ok : publish nix originClient origin target s = .ok receipt t) :
     target.policy.readSelector = .ok receipt.destinationSelector ∧
     sameObservation origin.table receipt.destinationTable = true ∧
@@ -84,7 +82,7 @@ and optional closure digest against the remote advertisement, transferred the
 closure into the receiving store, and locally verified the exact closure. -/
 public theorem recover_checked {nix : System.FilePath} {cache destination : Nix.Client}
     {scope : PublicationEvidence.Scope} {root : Artifact}
-    {expectedSha256 trustedKey : Option String} {received : Receipt} {s t : Token}
+    {expectedSha256 trustedKey : Option String} {received : Receipt} {s t : World}
     (ok : recover nix cache destination scope root expectedSha256 trustedKey s = .ok received t) :
     received.roots = #[root] ∧
     expectedSha256.all (· == closureSha256 received.table) = true ∧

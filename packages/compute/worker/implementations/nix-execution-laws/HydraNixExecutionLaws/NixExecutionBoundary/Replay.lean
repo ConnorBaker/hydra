@@ -3,7 +3,7 @@ module
 public import HydraNixExecutionLaws.NixExecutionBoundary.Positive
 public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 public import HydraWorkerServer.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWorkerServerLaws.Grpc
 import all HydraNixExecutionLaws.NixExecutionBoundary.Positive
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
@@ -17,11 +17,10 @@ open Hydra.Agent.Control (DispatchHandle Evidence)
 open Hydra.Agent.Grpc (InterpretedCompletion interpreted_completion)
 open CompletionHistory Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle (Evidenced.Decision ByteArray)
 local notation "Reader" => Key → IO (Evidenced.Observation ByteArray)
 
-variable {worker : Native} {h : DispatchHandle} {echo : Evidence} {s t : Token}
+variable {worker : Native} {h : DispatchHandle} {echo : Evidence} {s t : World}
     {nix : System.FilePath} {read : Reader}
 
 open Hydra.Agent.Grpc (interpret completeEvidenced)
@@ -29,7 +28,7 @@ open Hydra.Agent.Grpc (interpret completeEvidenced)
 /-- A terminal read binds the replay reply to the full original dispatch,
 the named evidence and the actual end of that read. This assumes a
 successful round trip only for the one receipt under consideration. -/
-public theorem replay_iff {receipt : NativeResult.Receipt h} {other : DispatchHandle} {finish : Token}
+public theorem replay_iff {receipt : NativeResult.Receipt h} {other : DispatchHandle} {finish : World}
     (decoded : NativeResult.read h receipt.encode = some receipt)
     (seen : read other.key s = .ok (.terminal (.succeeded receipt.encode)) t) :
     InterpretedCompletion worker read nix other echo .alreadyCommitted s finish ↔
@@ -68,7 +67,7 @@ public theorem taskless_replay {config : Configuration} {resolve : String → IO
     {protect : Bool} {adapter : ManagedExecution UInt64 UInt64 String Store.Realization.Bundle}
     {launches : Recovery.Journal UInt64 UInt64 String} {journal : ManagedJournal UInt64 UInt64 String}
     {store : EvidenceStore UInt64 UInt64 String ByteArray} {cut : Ledger}
-    {a b c d u e f : Token} {answer : Evidenced.Observation ByteArray}
+    {a b c d u e f : World} {answer : Evidenced.Observation ByteArray}
     (opened : openExecution config resolve protect a = .ok adapter b)
     (route : worker.RetirementRoute launches journal adapter)
     (uses : worker.UsesExecutionAt h store.execution)
@@ -120,7 +119,7 @@ Replaying through the reader then succeeds while the old guard is stale. -/
 public theorem replay_after_takeover (descriptor : String)
     (receipt : NativeResult.Receipt ⟨⟨42, 1⟩, ⟨7, 8, 0, descriptor⟩⟩)
     (decoded : NativeResult.read _ receipt.encode = some receipt)
-    (replacement : Native) (bin : System.FilePath) (start : Token) :
+    (replacement : Native) (bin : System.FilePath) (start : World) :
     let h : DispatchHandle := ⟨⟨42, 1⟩, ⟨7, 8, 0, descriptor⟩⟩
     let issued := (((Evidenced.State.empty : Ledger).reserve h.key).grant h.key 7
       ⟨8, none, descriptor⟩).2
@@ -143,7 +142,7 @@ public theorem retired_observation {serving : Worker UInt64 UInt64 String Store.
     {adapter : ManagedExecution UInt64 UInt64 String Store.Realization.Bundle}
     {launches : Recovery.Journal UInt64 UInt64 String} {journal : ManagedJournal UInt64 UInt64 String}
     {winner : String → Key → IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String))}
-    {a b u : Token} {scope : String} {snap : Control.Snapshot}
+    {a b u : World} {scope : String} {snap : Control.Snapshot}
     (opened : openExecution config resolve protect a = .ok adapter b)
     (route : serving.RetirementRoute launches journal adapter)
     (fresh : FreshAttachment serving h)

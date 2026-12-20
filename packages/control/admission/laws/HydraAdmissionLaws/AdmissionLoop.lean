@@ -3,7 +3,7 @@ module
 public import HydraAdmission.AdmissionLoop
 public import HydraAdmission.PreparedGrant
 public import Std.Data.HashSet.Lemmas
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraAdmission.AdmissionLoop
 public import HydraAdmissionLaws.PreparedGrant
 
@@ -18,25 +18,6 @@ open Hydra.GrantProposal (Call)
 open Hydra.WP Std.WP
 
 variable {OperationId Claimant Descriptor Decision Read : Type}
-
-section
-set_option experimental.vcgen true
-
-private theorem bind_apply (x : BaseIO α) (f : α → BaseIO β) (s : ST.Internal.Void IO.RealWorld) :
-    (x >>= f) s = f (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a t =>
-    cases hf : f a t with
-    | mk b u =>
-      apply Triple.BaseIO_of
-      vcgen <;> grind
-
-private theorem pure_apply (x : α) (s : ST.Internal.Void IO.RealWorld) :
-    (pure x : BaseIO α) s = ⟨x, s⟩ := by
-  apply Triple.BaseIO_of
-  vcgen
-
-end
 
 /-- Every entry in a completed inventory sweep has an observation of its
 actual recovery, even if a journal or authority call returned an error. -/
@@ -59,14 +40,14 @@ public theorem recoverPending_covers [DecidableEq OperationId] [DecidableEq Clai
   suffices (∀ event ∈ log, event ∈ observations) ∧ ∀ c ∈ calls, covered c from this.2
   induction calls generalizing s log with
   | nil =>
-    simp only [List.forIn_nil, bind_apply, pure_apply] at run
+    simp only [List.forIn_nil, BaseIO.bind_eq, BaseIO.pure_eq] at run
     cases run
     simp
   | cons call calls ih =>
-    simp only [bind_apply] at ih
+    simp only [BaseIO.bind_eq] at ih
     by_cases stop : (IO.checkCanceled s).val = true
-    · simp [List.forIn_cons, bind_apply, pure_apply, stop] at run
-    simp only [List.forIn_cons, bind_apply, stop, Bool.false_eq_true, ↓reduceIte] at run
+    · simp [List.forIn_cons, BaseIO.bind_eq, BaseIO.pure_eq, stop] at run
+    simp only [List.forIn_cons, BaseIO.bind_eq, stop, Bool.false_eq_true, ↓reduceIte] at run
     generalize read : PreparedGrant.recoverReceipt journal authority call (IO.checkCanceled s).state =
       receipt at run
     rcases receipt with ⟨receipt, v⟩
@@ -80,14 +61,12 @@ public theorem recoverPending_covers [DecidableEq OperationId] [DecidableEq Clai
     -- Only an empty lookup can append another observation before the tail.
     rcases receipt with _ | _ | _ | _ | ⟨(_ | (_ | _)), (_ | _)⟩
     all_goals try
-      simp only [pure_apply] at run
+      simp only [BaseIO.pure_eq] at run
       exact finish _ (fun _ h => h) (ih _ run)
     by_cases cancel : (IO.checkCanceled v).val = true
-    · simp [bind_apply, pure_apply, cancel] at run
-    simp only [bind_apply, pure_apply, cancel, Bool.false_eq_true, ↓reduceIte] at run
+    · simp [BaseIO.bind_eq, BaseIO.pure_eq, cancel] at run
+    simp only [BaseIO.bind_eq, BaseIO.pure_eq, cancel, Bool.false_eq_true, ↓reduceIte] at run
     exact finish _ (fun _ h => Array.mem_push_of_mem _ h) (ih _ run)
-
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 private theorem recorded {α : Type} {x : IO α} {a : α} {s t : World}
     (ok : x s = .ok a t) : x.toBaseIO s = ⟨.ok a, t⟩ :=
@@ -139,8 +118,8 @@ public theorem after_authorization_error
   rw [Nat.add_comm] at size
   have miss : (authorize first (PreparedGrant.run journal authority first)).toBaseIO g =
       ⟨.error cause, h⟩ := EIO.toBaseIO_eq_error.mpr failed
-  simp only [reconcilePass, bind_apply, beginPass, Bool.false_eq_true, ↓reduceIte,
-    recorded empty, pure_apply, Array.foldl_empty, recoverPending, ← Array.forIn_toList,
+  simp only [reconcilePass, BaseIO.bind_eq, beginPass, Bool.false_eq_true, ↓reduceIte,
+    recorded empty, BaseIO.pure_eq, Array.foldl_empty, recoverPending, ← Array.forIn_toList,
     List.forIn_nil, Array.toList_empty, ready, recorded plan,
     Std.Legacy.Range.forIn_eq_forIn_range', count.trans size, List.range'_succ,
     List.forIn_cons, start, Std.HashSet.contains_empty, Bool.or_false, recorded initial,

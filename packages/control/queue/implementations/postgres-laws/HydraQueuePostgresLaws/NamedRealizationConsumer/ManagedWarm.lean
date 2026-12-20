@@ -10,7 +10,7 @@ public import HydraWorker.ExecutionAuthority.Observation
 public import HydraWorkerSession.Protocol.WorkerControl.Exchange
 public import HydraQueuePostgres.HeldRound.Cursor
 import all HydraCompletionPostgres.ResourceReserved
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueue.DurableQueue.RequestRange
 import all HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraWorker.WorkerDispatch
@@ -33,7 +33,7 @@ set_option experimental.vcgen true
 /-- The last local check preserves every comparison coordinate and the
 original named demand. The subsequent worker claim still decides Start. -/
 public theorem Owner.checked_winner {owner : Owner} {pin row handle}
-    {s t : ST.Internal.Void IO.RealWorld} (ok : owner.check pin row handle s = .ok () t) :
+    {s t : World} (ok : owner.check pin row handle s = .ok () t) :
     row.call.request.claimant = owner.claimant ∧
     handle = ⟨row.call.key, row.call.operation, owner.claimant, row.assignment, row.call.request.descriptor⟩ ∧
     ∃ u view, owner.verify row s = .ok () u ∧
@@ -48,11 +48,9 @@ public theorem Owner.checked_winner {owner : Owner} {pin row handle}
   · subst_vars
     exact ⟨_, _, by assumption, by assumption, by grind, by grind, by grind, by grind⟩
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {owner : Owner} {pin : LedgerLineage} {row : HeldPage.Row}
   {handle h : Control.DispatchHandle} {client : WorkerDispatch.Client}
-  {s t a b : Token} {command : Control.Command}
+  {s t a b : World} {command : Control.Command}
 
 private theorem connect_send_eq (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row) :
     ∀ h cmd q,
@@ -139,7 +137,7 @@ open Hydra.Protocol.WorkerControl
 
 open ExecutionAuthority (Worker)
 
-variable {grant : WorkerDispatch.Grant} {c : Token}
+variable {grant : WorkerDispatch.Grant} {c : World}
 
 /-- With a pending reply, a route failure at Start returns the verifier's
 own failure and final world, independently of the evidence policy. -/
@@ -200,7 +198,7 @@ worker calls. Bind must be a rebind at pending. Attribution of these
 calls and protection of their order are deployment premises. -/
 public theorem Owner.pending_rebind {Output Decision : Type}
     {first second : Worker UInt64 UInt64 String Output Decision}
-    {x y : String} {prior priorEnd i j k l : Token}
+    {x y : String} {prior priorEnd i j k l : World}
     (ok : owner.connect pin row grant.handle s = .ok client t)
     (bound : WorkerDispatch.Sent client grant.handle .bind (.binding .bound) t a)
     (seen : WorkerDispatch.Sent client grant.handle .observe

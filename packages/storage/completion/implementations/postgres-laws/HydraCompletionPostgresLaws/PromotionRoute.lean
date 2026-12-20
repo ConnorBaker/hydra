@@ -6,7 +6,7 @@ public import HydraCompletionPromotion.Route
 public import HydraCompletionSql.PromotionJson
 public import HydraCompletionSql.RouteObservation
 import all HydraCompletionPostgres.PromotionRoute
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraCompletionSqlLaws.RouteObservation
 
 namespace Hydra.Completion.PromotionRoute.Postgres
@@ -24,7 +24,7 @@ set_option experimental.vcgen true
 /-- Feed the observed reply from that named reservation transaction to
 the decoder after opening the schema on the same logical database. -/
 public theorem completed_retry {execute : Transaction} {identity : Identity}
-    {r s t : ST.Internal.Void IO.RealWorld} {opened answer encoded : String} {p : VerifiedPromotion}
+    {r s t : World} {opened answer encoded : String} {p : VerifiedPromotion}
     (ready : namedTransaction execute identity schema false r = .ok opened s)
     (observed : namedTransaction execute identity (reservationQuery p.receipt.request) false s =
       .ok answer t)

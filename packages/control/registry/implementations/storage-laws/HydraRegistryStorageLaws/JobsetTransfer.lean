@@ -10,7 +10,7 @@ import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraRegistryLaws.Protocol.JobsetRegistration.Service
 import all HydraRegistryPostgres.JobsetRunRegistry
 import all HydraRegistryStorage.JobsetRunRegistry
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Successful calls through an assigned PostgreSQL listener. The provider
 supplies the serialization position and the transmitted SQL fields at that
@@ -21,8 +21,8 @@ namespace Hydra.Controller.PostgresJobsetRunRegistry.Transfer
 open JobsetRunRegistry JobsetRunRegistrySql
 open Hydra.Protocol.JobsetRegistration
 open Hydra.Protocol.JobsetRegistration.AllocationHistory
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Port" => Registry ByteArray ByteArray ByteArray ByteArray
 local notation "Stored" => Run ByteArray ByteArray
 local notation "Input" => Service.Command (ByteArray × ByteArray) ByteArray ByteArray
@@ -95,40 +95,8 @@ private theorem parse {values : List String} {run : Stored} (ok : Fields values 
   rw [parseRun, number, req, data]
   simp only [pure_bind]
 
-variable {execute : Hydra.Sql.Postgres.Transaction} {port : Port} {pin : Assignment} {s t u v : Token}
+variable {execute : Hydra.Sql.Postgres.Transaction} {port : Port} {pin : Assignment} {s t u v : World}
   {scope trigger : ByteArray} {cmd : Input} {prior : List Input}
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-end
 
 private theorem decode {answer : String} (sql : Decision pin prior cmd answer) :
     parseRegistration answer = pure (register pin.allocation (recover pin.allocation prior) cmd).1 := by
@@ -166,16 +134,16 @@ public theorem compared (opened : recoverAssigned execute pin s = .ok port t)
   intro reply finish returned
   unfold recoverAssigned openConfigured at opened
   dsimp only at opened
-  obtain ⟨_, _, _, opened⟩ := io_bind_ok.mp opened
+  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
   split at opened
-  · obtain ⟨ho, _⟩ := eio_pure_ok opened
+  · obtain ⟨ho, _⟩ := EIO.pure_ok opened
     cases ho
     simp only [ensure] at returned
-    obtain ⟨answer, w, transaction, decoded⟩ := io_bind_ok.mp returned
+    obtain ⟨answer, w, transaction, decoded⟩ := EIO.bind_ok returned
     rw [decode (provider _ _ transaction)] at decoded
-    exact (eio_pure_ok decoded).1
-  · obtain ⟨_, _, ht, _⟩ := io_bind_ok.mp opened
-    exact False.elim (eio_throw_ne_ok ht)
+    exact (EIO.pure_ok decoded).1
+  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
+    exact False.elim (EIO.throw_ok_absurd ht)
 
 /-- The installed point read recovers the row or absence from that prefix. -/
 public theorem applied (opened : recoverAssigned execute pin s = .ok port t)
@@ -186,12 +154,12 @@ public theorem applied (opened : recoverAssigned execute pin s = .ok port t)
   intro result returned
   unfold recoverAssigned openConfigured at opened
   dsimp only at opened
-  obtain ⟨_, _, _, opened⟩ := io_bind_ok.mp opened
+  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
   split at opened
-  · obtain ⟨ho, _⟩ := eio_pure_ok opened
+  · obtain ⟨ho, _⟩ := EIO.pure_ok opened
     cases ho
     simp only [lookup] at returned
-    obtain ⟨answer, w, transaction, decoded⟩ := io_bind_ok.mp returned
+    obtain ⟨answer, w, transaction, decoded⟩ := EIO.bind_ok returned
     have sql := provider _ _ transaction
     unfold Point at sql
     cases h : (recover pin.allocation prior).history (scope, trigger) with
@@ -200,15 +168,15 @@ public theorem applied (opened : recoverAssigned execute pin s = .ok port t)
       change answer = "" at sql
       subst answer
       simp only [parseLookup, show "".isEmpty = true from rfl, ↓reduceIte] at decoded
-      exact (eio_pure_ok decoded).1.symm
+      exact (EIO.pure_ok decoded).1.symm
     | some r =>
       rw [h] at sql
       obtain ⟨positive, fields⟩ := sql
       simp only [parseLookup, positive, Bool.false_eq_true, ↓reduceIte, parse fields (initial h),
         pure_bind] at decoded
-      exact (eio_pure_ok decoded).1.symm
-  · obtain ⟨_, _, ht, _⟩ := io_bind_ok.mp opened
-    exact False.elim (eio_throw_ne_ok ht)
+      exact (EIO.pure_ok decoded).1.symm
+  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
+    exact False.elim (EIO.throw_ok_absurd ht)
 
 /-- An interrupted read, including failure of the assignment check,
 propagates its error. It cannot supply the empty result used for absence. -/
@@ -217,14 +185,14 @@ public theorem interrupted {err : IO.Error} (opened : recoverAssigned execute pi
     port.lookup scope trigger u = .error err v := by
   unfold recoverAssigned openConfigured at opened
   dsimp only at opened
-  obtain ⟨_, _, _, opened⟩ := io_bind_ok.mp opened
+  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
   split at opened
-  · obtain ⟨ho, _⟩ := eio_pure_ok opened
+  · obtain ⟨ho, _⟩ := EIO.pure_ok opened
     cases ho
     simp only [lookup]
-    exact Hydra.WP.EIO.bind_of_error _ failed
-  · obtain ⟨_, _, ht, _⟩ := io_bind_ok.mp opened
-    exact False.elim (eio_throw_ne_ok ht)
+    exact EIO.bind_of_error _ failed
+  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
+    exact False.elim (EIO.throw_ok_absurd ht)
 
 open Hydra.Protocol.JobsetRegistryRead
 
@@ -293,14 +261,14 @@ public theorem page_action (opened : recoverAssigned execute pin s = .ok port t)
       else execute (pageQuery pin scope after limit) true >>= parseInventory := by
   unfold recoverAssigned openConfigured at opened
   dsimp only at opened
-  obtain ⟨_, _, _, opened⟩ := io_bind_ok.mp opened
+  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
   split at opened
-  · obtain ⟨ho, _⟩ := eio_pure_ok opened
+  · obtain ⟨ho, _⟩ := EIO.pure_ok opened
     cases ho
     simp only [page, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
     rfl
-  · obtain ⟨_, _, ht, _⟩ := io_bind_ok.mp opened
-    exact False.elim (eio_throw_ne_ok ht)
+  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
+    exact False.elim (EIO.throw_ok_absurd ht)
 
 /-- Successful reads yield the exact capped page at the applied prefix.
 No provider observation is needed past the largest possible invocation. -/
@@ -314,7 +282,7 @@ public theorem page_applied (opened : recoverAssigned execute pin s = .ok port t
   rw [page_action opened] at returned
   split at returned
   · rename_i skip
-    obtain ⟨hr, _⟩ := eio_pure_ok returned
+    obtain ⟨hr, _⟩ := EIO.pure_ok returned
     rw [← hr]
     rw [observe, Recovery.page]
     rcases skip with rfl | high
@@ -329,11 +297,11 @@ public theorem page_applied (opened : recoverAssigned execute pin s = .ok port t
     rw [none]
     simp
   · rename_i active
-    obtain ⟨answer, w, transaction, decoded⟩ := io_bind_ok.mp returned
+    obtain ⟨answer, w, transaction, decoded⟩ := EIO.bind_ok returned
     have width : 0 < limit := Nat.pos_of_ne_zero (fun h => active (.inl h))
     have room : after < 9223372036854775807 := Nat.lt_of_not_ge (fun h => active (.inr h))
     rw [decodePage (provider width room _ _ transaction)] at decoded
-    exact (eio_pure_ok decoded).1.symm
+    exact (EIO.pure_ok decoded).1.symm
 
 /-- A failed read or failed assignment check cannot report exhaustion. -/
 public theorem page_interrupted {err : IO.Error} (opened : recoverAssigned execute pin s = .ok port t)
@@ -346,6 +314,6 @@ public theorem page_interrupted {err : IO.Error} (opened : recoverAssigned execu
     rcases skip with h | h
     · exact False.elim (Nat.ne_of_gt positive h)
     · exact False.elim (Nat.not_le_of_gt within h)
-  exact Hydra.WP.EIO.bind_of_error _ failed
+  exact EIO.bind_of_error _ failed
 
 end Hydra.Controller.PostgresJobsetRunRegistry.Transfer

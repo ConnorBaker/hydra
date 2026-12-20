@@ -3,6 +3,7 @@ module
 public import HydraSystemLaws.Queue.NamedEvaluationMaterialization.History
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Refinement
 public import HydraEvaluationLaws.Remote.Poll
+public import HydraFoundationProof.WP
 import all HydraEvaluationSession.Protocol.EvaluationPages
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 
@@ -20,8 +21,8 @@ open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open Hydra.Controller.ReportMaterialization
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (ReportAt)
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Writer" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 local notation "Row" => ReportAt (Iets.Report × String)
@@ -89,7 +90,7 @@ private theorem of_projected {rows : List Row} {seen : List (List String)} {inte
 /-- Every confirmed registry answer keeps its position in the original
 registration order and names the first eligible report at that position.
 This conclusion needs no successful checkpoint append. -/
-public theorem Registered.origins {registry : Writer} {prior rows : SQLite.Rows} {s t : Token}
+public theorem Registered.origins {registry : Writer} {prior rows : SQLite.Rows} {s t : World}
     (phase : Registered registry limits rules grant work prior rows s t) :
     let seen := prior.toList.map (·.report.1.name)
     let expected := (due limits rules grant work seen rows.toList).filterMap (submit grant)
@@ -112,7 +113,7 @@ An authenticated prefix must cover this raw response under the original
 grant and producer. Prior answers must account for relevant names in that
 prefix. No checkpoint has to acknowledge this page. -/
 public theorem ReceiptOrigin.at_poll {journal : SQLite.Journal} {ε : Type} {endpoint : Endpoint ε} {pos : SQLite.Position}
-    {page : Batch} {limit : Nat} {s t : Token} {seen : List (List String)} {intent : SelectedIntent}
+    {page : Batch} {limit : Nat} {s t : World} {seen : List (List String)} {intent : SelectedIntent}
     {prefixRows stream : List Row}
     (origin : ReceiptOrigin limits rules grant work seen page.reports.toList intent)
     (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
@@ -178,7 +179,7 @@ variable {sqlite ledger : System.FilePath} {scope : SQLite.Scope} {stream xs : L
 /-- Tie a registration to the prior read immediately following its poll.
 A lost reply needs a separately supplied registry effect. -/
 public def CitedPass (journal : SQLite.Journal) (limits : Array Limit) (rules : Array Rule)
-    (grant : RecordedGrant) (work : Descriptor) (rows : SQLite.Rows) (t : Token)
+    (grant : RecordedGrant) (work : Descriptor) (rows : SQLite.Rows) (t : World)
     (intent : SelectedIntent) (key : Key) : Prop :=
   ∃ (registry : Writer), ∃ prior s u complete pairs lost hidden,
     journal.prior grant rows t = .ok prior s ∧
@@ -192,7 +193,7 @@ public theorem History.polled_origin
     (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
     (positive : (intent, key) ∈ all) :
     ∃ (ε : Type) (endpoint : Endpoint ε) (journal : SQLite.Journal) (before : SQLite.Position) (limit : Nat)
-      (s t : Token) (page raw : Batch) (row : Row) (index : Nat),
+      (s t : World) (page raw : Batch) (row : Row) (index : Nat),
       Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
         before.next before.terminal limit s = .ok (.ok page) t ∧
       (admittedReader journal grant work before endpoint.reader).readPage work.attempt before.next limit s = .ok (.page raw) t ∧

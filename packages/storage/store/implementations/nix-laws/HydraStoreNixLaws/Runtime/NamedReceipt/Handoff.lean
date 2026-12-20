@@ -8,7 +8,7 @@ import all HydraStoreApi.NamedReceipt.Handoff
 import all HydraStore.NamedReceipt
 import all HydraStore.NamedReceipt.Handoff
 import all HydraSessions.ReceiptHandoff
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Store.NamedReceipt.Handoff
 
@@ -41,7 +41,6 @@ public def answer {claim : Claim} (result : Confirmed claim) : Ack Subject ByteA
   ⟨⟨handle.key, handle.destination, handle.directory, live.roots, (fun path => live.table[path]?)⟩,
     handle.reference, live.scope.observation⟩
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 variable {claim : Claim} {registry : Retention.Registry} {expected : Option ByteArray}
   {result : Confirmed claim} {s t : World}
 

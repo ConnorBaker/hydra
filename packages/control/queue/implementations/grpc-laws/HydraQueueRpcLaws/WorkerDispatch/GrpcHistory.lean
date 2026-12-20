@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraQueueRpcLaws.WorkerDispatch.GrpcObservation
 public import HydraWorkerLaws.ExecutionAuthority.Origin
 import all HydraQueueRpcLaws.WorkerDispatch.GrpcObservation
@@ -17,17 +19,17 @@ open Hydra.Agent.Control (DispatchHandle Snapshot Evidence)
 open Hydra.Agent.ExecutionAuthority (Worker)
 open Hydra.Completion
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
   (Evidenced.Decision ByteArray)
 
 variable {h : DispatchHandle} {client : Client} {grant : Grant} {worker : Native}
-    {s t : Token} {accept : Evidence → IO Bool} {snap : Snapshot}
+    {s t : World} {accept : Evidence → IO Bool} {snap : Snapshot}
     {read : Key → IO (Evidenced.Observation ByteArray)} {nix : System.FilePath}
 
 /-- The exact five client calls and policy decision with adjacent IO boundaries. -/
 public def Accepted (client : Client) (h : DispatchHandle) (accept : Evidence → IO Bool)
-    (p snap : Snapshot) (e : Evidence) (s t : Token) : Prop :=
+    (p snap : Snapshot) (e : Evidence) (s t : World) : Prop :=
   ∃ b i l o r, p.phase = .pending ∧ snap.localReply = some (.ok e) ∧
     Sent client h .bind (.binding .bound) s b ∧
     Sent client h .observe (.observation (some p)) b i ∧
@@ -55,15 +57,15 @@ public theorem advance_accepted
 activity at that worker, even while one controller is sequential. -/
 public structure Calls where
   /-- Binding invocation. -/
-  bind : Token × Token
+  bind : World × World
   /-- First observation. -/
-  initial : Token × Token
+  initial : World × World
   /-- Launch request. -/
-  launch : Token × Token
+  launch : World × World
   /-- Observation before the controller's decision. -/
-  result : Token × Token
+  result : World × World
   /-- Completion invocation, which performs a separate read. -/
-  proposal : Token × Token
+  proposal : World × World
 
 /-- The five corresponding replies in the native worker interpreter. -/
 public def Served (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))

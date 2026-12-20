@@ -11,16 +11,15 @@ public import HydraSessions.RequestReply
 import all HydraNotifications.Notifications
 import all HydraNotifications.Notifications.Inbox
 import all HydraNotifications.Notifications.Subscribers
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.Notifications.Subscribers
 
-open Hydra.Protocol
+open Hydra.Protocol Hydra.WP
 
 variable {Event Subscriber Payload Evidence : Type}
 local notation "Row" => Occurrence (Event × Subscriber) Subscriber Payload
 local notation "InboxStore" => Store (Event × Subscriber) Subscriber Payload Evidence
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable [DecidableEq Event] [DecidableEq Subscriber] [DecidableEq Payload]
 
@@ -28,7 +27,7 @@ variable {sender : Store (Event × Subscriber) Subscriber Payload
     (Occurrence (Event × Subscriber) Subscriber Payload)}
     {route : Subscriber → Store (Event × Subscriber) Subscriber Payload Evidence}
     {event : Event} {sub : Subscriber} {payload : Payload}
-    {s t : Token} {hints : List (Event × Subscriber)}
+    {s t : World} {hints : List (Event × Subscriber)}
     {results : List ((Event × Subscriber) × Except IO.Error AttemptResult)}
 
 /-- Every attempt on a subscriber occurrence executes precisely the
@@ -90,7 +89,7 @@ public theorem after_cut
     {first second : Subscriber}
     {before current : State (Event × Subscriber) Subscriber Payload
       (Occurrence (Event × Subscriber) Subscriber Payload)}
-    {inventory : List (Occurrence (Event × Subscriber) Subscriber Payload)} {u : Token}
+    {inventory : List (Occurrence (Event × Subscriber) Subscriber Payload)} {u : World}
     (different : first ≠ second)
     (owed : before (event, first) = some ⟨⟨first, payload⟩, none⟩)
     (other : before (event, second) = some ⟨⟨second, payload⟩, none⟩)

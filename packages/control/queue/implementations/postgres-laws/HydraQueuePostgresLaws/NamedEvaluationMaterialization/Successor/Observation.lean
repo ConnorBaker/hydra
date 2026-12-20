@@ -6,7 +6,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObserva
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
@@ -28,12 +28,10 @@ set_option experimental.vcgen true
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- Evidence for the replacement branch, from the frozen selection through
 the same destination key's checked enrollment. -/
 public def Delivered (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (winner : Call)
-    (p : Producer) (item : SelectedIntent) (call : Call) (s t : Token) : Prop :=
+    (p : Producer) (item : SelectedIntent) (call : Call) (s t : World) : Prop :=
   ∃ a bytes b d c e offer f view,
     r.verifyPolicy s = .ok () a ∧ ticket r g a = .ok (some bytes) b ∧
     Selection.decode r.link r.render trigger g bytes = .ok d ∧
@@ -70,7 +68,7 @@ private theorem fromTicket_checked {r trigger g winner p item call s t}
 /-- The ordinary observer still needs its original comparison. A replacement
 needs the original enrollment, the precise next winner and a delivered ticket. -/
 public def Associated (r : Reader) (trigger : Scheduled.Trigger) (p : Producer)
-    (item : SelectedIntent) (call : Call) (s t : Token) : Prop :=
+    (item : SelectedIntent) (call : Call) (s t : World) : Prop :=
   let e := r.link.evaluator
   let c := e.config
   ∃ pending original u view v winner,

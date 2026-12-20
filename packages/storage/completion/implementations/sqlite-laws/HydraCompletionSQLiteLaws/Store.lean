@@ -8,7 +8,7 @@ public import HydraCompletionSQLite.History
 import all HydraCompletionSql.Codec
 import all HydraCompletionSQLite.History
 import all HydraCompletionSQLite.Store
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraCompletionSqlLaws.Codec
 public import HydraSqlSQLiteLaws.Client
 
@@ -25,7 +25,7 @@ set_option experimental.vcgen true
 /-- The installed callbacks share the path returned by initialization.
 Each decodes only a successful client answer. -/
 public theorem basic_queries {exe db : System.FilePath} {store : Store}
-    {s t : ST.Internal.Void IO.RealWorld} (opened : openStore exe db s = .ok store t) :
+    {s t : World} (opened : openStore exe db s = .ok store t) :
     ∃ path, initializeStoreLines exe db basicSchema s = .ok path t ∧
       (∀ k, store.read k = (query exe path (readStatement k) >>= Sql.parseObservation)) ∧
       ∀ k d, store.resolve k d =
@@ -39,7 +39,7 @@ public theorem basic_queries {exe db : System.FilePath} {store : Store}
 /-- Every resolution on this store executes the ordinary guarded transaction
 on the path obtained at open and passes its text to the shared decoder. -/
 public theorem resolution_query {exe db : System.FilePath} {store : RecoverableStore}
-    {s t : ST.Internal.Void IO.RealWorld} (opened : openRecoverableStore exe db s = .ok store t) :
+    {s t : World} (opened : openRecoverableStore exe db s = .ok store t) :
     ∃ path, Hydra.Sql.SQLite.initializeStoreLines exe db (recoverableSchema "hydra_recoverable") s =
       .ok path t ∧ ∀ (k : Key) (who : UInt64) (a : Authorized.Assignment) (d : Outcome),
       store.resolve k who a d =
@@ -53,7 +53,7 @@ public theorem resolution_query {exe db : System.FilePath} {store : RecoverableS
   change resolveRecoverable exe _ tablePrefix k who a d = _
   simp only [resolveRecoverable, resolveRecoverableUsing, resolveUsing, resolutionBatch, pure_bind]
 
-private theorem parse_iff (text : String) (s t : ST.Internal.Void IO.RealWorld)
+private theorem parse_iff (text : String) (s t : World)
     (answer : Authorized.ResolveResult) :
     Sql.parseAuthorizedResolveResult text s = .ok answer t ↔
       text = resolutionToken answer ∧ s = t := by
@@ -64,11 +64,11 @@ private theorem parse_iff (text : String) (s t : ST.Internal.Void IO.RealWorld)
 /-- Each typed resolution on an opened store requires the exact input
 exchange on the initialized file, including the marker after COMMIT. -/
 public theorem resolve_returned_iff {exe db : System.FilePath} {store : RecoverableStore}
-    {start opened : ST.Internal.Void IO.RealWorld}
+    {start opened : World}
     (init : openRecoverableStore exe db start = .ok store opened) :
     ∃ path, initializeStoreLines exe db (recoverableSchema "hydra_recoverable") start = .ok path opened ∧
       ∀ (k : Key) (who : UInt64) (a : Authorized.Assignment) (d : Outcome)
-        (s t : ST.Internal.Void IO.RealWorld) (answer : Authorized.ResolveResult),
+        (s t : World) (answer : Authorized.ResolveResult),
         store.resolve k who a d s = .ok answer t ↔
           ∃ output, Hydra.Sql.SQLite.linesInput exe path (resolutionBatch k who a d) s = .ok output t ∧
             Hydra.Sql.SQLite.markedReply output (resolutionToken answer) := by
@@ -78,10 +78,7 @@ public theorem resolve_returned_iff {exe db : System.FilePath} {store : Recovera
   rw [eq, ← Hydra.Sql.SQLite.queryLines_returned_iff _ _ _ _ (by cases answer <;> decide)]
   constructor
   · intro h
-    have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : World}
-        (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-      apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-    obtain ⟨output, u, hquery, hparse⟩ := step h
+    obtain ⟨output, u, hquery, hparse⟩ := EIO.bind_ok h
     rw [parse_iff] at hparse
     obtain ⟨rfl, rfl⟩ := hparse
     exact hquery
@@ -92,7 +89,7 @@ public theorem resolve_returned_iff {exe db : System.FilePath} {store : Recovera
 /-- The opened ordinary store validates the descriptor before sending
 the grant batch to the initialized file, then decodes its receipt. -/
 public theorem grant_query {exe db : System.FilePath} {store : RecoverableStore}
-    {s t : ST.Internal.Void IO.RealWorld} (opened : openRecoverableStore exe db s = .ok store t) :
+    {s t : World} (opened : openRecoverableStore exe db s = .ok store t) :
     ∃ path, initializeStoreLines exe db (recoverableSchema "hydra_recoverable") s = .ok path t ∧
       ∀ (k : Key) (op : UInt64) (req : GrantRecovery.Request UInt64 String),
         store.grant k op req = (Sql.encodeDispatchDescriptor req.descriptor >>= fun descriptor =>

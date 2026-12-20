@@ -33,42 +33,6 @@ variable {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
   {table : Registration} {wire : UploadPosition} {header : Header}
   {rows : Array ByteArray}
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-end
-
 private theorem publish_value {token : String} {stored : Outcome} {now : Nat}
     {before next : Entries}
     (ran : (Edit.publish token (.ok rows)).run policy now before = .ok (stored, next)) :
@@ -109,8 +73,8 @@ public theorem finish_receipt
   unfold register at registered
   dsimp only at registered
   split at registered
-  · obtain ⟨table, _, created, rest⟩ := io_bind_ok.mp registered
-    obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+  · obtain ⟨table, _, created, rest⟩ := Hydra.WP.EIO.bind_ok registered
+    obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest
     cases hr
     obtain ⟨handle, found, run⟩ := ran
     let state : State := State.mk policy table planner
@@ -128,8 +92,8 @@ public theorem finish_receipt
     obtain ⟨_, _, written⟩ := applied published
     obtain rfl := publish_value (commit_ok written.2.1)
     exact .computed permit computed written
-  · obtain ⟨_, _, thrown, _⟩ := io_bind_ok.mp registered
-    exact (eio_throw_ne_ok thrown).elim
+  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
+    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
 
 
 /-- Entries actually read by an edit after locking and reading the clock. -/
@@ -188,14 +152,14 @@ private theorem position_routes
   unfold register at registered
   dsimp only at registered
   split at registered
-  · obtain ⟨_, _, created, rest⟩ := io_bind_ok.mp registered
+  · obtain ⟨_, _, created, rest⟩ := Hydra.WP.EIO.bind_ok registered
     rw [allocated] at created
     cases created
-    obtain ⟨hr, _⟩ := eio_pure_ok rest
+    obtain ⟨hr, _⟩ := Hydra.WP.EIO.pure_ok rest
     cases hr
     exact ⟨rfl, rfl⟩
-  · obtain ⟨_, _, thrown, _⟩ := io_bind_ok.mp registered
-    exact (eio_throw_ne_ok thrown).elim
+  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
+    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
 
 /-- A valid Finish at the advertised extent cannot substitute for a
 missing suffix. The handler returns at the first unlock, with only the
@@ -223,12 +187,12 @@ public theorem finish_incomplete {input : ByteArray} {stamp bytes next : Nat} {p
   have rejected : (finish state wire).run a = .ok (.error cause) (afterRefusal table policy a) := by
     unfold finish
     change ((close state wire).run >>= ExceptT.bindCont _) a = _
-    exact io_bind_ok.mpr ⟨_, _, closed, eio_pure_refl _ _⟩
+    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, closed, Hydra.WP.EIO.pure_eq _ _⟩
   refine ⟨_, (position_routes registered allocated).1, ?_⟩
   rw [Hydra.Transport.Grpc.oneRequest_singleton]
   unfold handleMethod
   simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact io_bind_ok.mpr ⟨_, _, rejected, eio_pure_refl _ _⟩
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
 
 /-- Even a complete cursor in the receiving phase supplies no rows.
 A Read needs an outcome published by Finish. -/
@@ -253,12 +217,12 @@ public theorem read_receiving {hint : Option Nat} {input : ByteArray} {stamp byt
     rfl
   have rejected : (read state limits (wire, hint)).run a = .ok (.error cause) (afterRefusal table policy a) := by
     change ((edit state (.read wire)).run >>= ExceptT.bindCont _) a = _
-    exact io_bind_ok.mpr ⟨_, _, lookupFailed, eio_pure_refl _ _⟩
+    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, lookupFailed, Hydra.WP.EIO.pure_eq _ _⟩
   refine ⟨_, (position_routes registered allocated).2, ?_⟩
   rw [Hydra.Transport.Grpc.oneRequest_singleton]
   unfold handleMethod
   simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact io_bind_ok.mpr ⟨_, _, rejected, eio_pure_refl _ _⟩
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
 
 variable {initial : Entries} {original : Outcome} {completed : Nat} {h : Header}
 

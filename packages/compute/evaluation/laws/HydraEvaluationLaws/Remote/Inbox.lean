@@ -5,7 +5,7 @@ public import HydraEvaluationLaws.ReportReordering
 import all HydraIngestion.Remote
 import all HydraEvaluationApi.Remote
 import all HydraEvaluationSession.Protocol.EvaluationPages
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Match an inbox observation to the delivery list of a successful poll.
 A recovered checkpoint need not describe the receiving inbox. -/
@@ -133,7 +133,7 @@ set_option experimental.vcgen true
 /-- A resumed poll completes from an earlier seal and one markerless
 row. Delivering its last report twice to an empty inbox still misses the
 first position. Delivering both positions in reverse order succeeds. -/
-public theorem duplicate_gap (s : ST.Internal.Void IO.RealWorld) :
+public theorem duplicate_gap (s : World) :
     let b := ByteArray.empty
     let interpret : ByteArray → Unit × Except Unit Unit := fun _ => ((), .ok ())
     let row (i : Nat) := Event.report (Terminal := ByteArray) i () (interpret b).2

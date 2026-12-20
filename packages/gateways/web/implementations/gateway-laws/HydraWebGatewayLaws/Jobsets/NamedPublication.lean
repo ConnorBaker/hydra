@@ -80,23 +80,24 @@ public theorem read_confirmed {cap : Capability} {sqlite db : System.FilePath} {
     open Hydra.WP Std.WP in set_option experimental.vcgen true in
     apply Triple.of_ok h; vcgen
   unfold observe at success
-  split at success
-  case isFalse => cases (pure_ok_iff ..).mp success |>.1
-  obtain ⟨raw, a, read, success⟩ := step success
-  obtain ⟨⟨citation, evidence, reg⟩, b, matched, success⟩ := step success
-  dsimp only at success
-  split at success
-  case isFalse => cases (pure_ok_iff ..).mp success |>.1
-  rename_i same
-  obtain ⟨⟨drv, outputs⟩, _, cited, success⟩ := step success
-  split at success
-  case isFalse => cases (pure_ok_iff ..).mp success |>.1
-  rename_i checked
-  obtain ⟨clock, c, tick, success⟩ := step success
-  split at success
-  case isTrue => cases (pure_ok_iff ..).mp success |>.1
-  rename_i timeLeft
-  obtain ⟨answer, _, got, success⟩ := step success
+  obtain ⟨⟨⟩, _, h1, success⟩ := Hydra.WP.OptionT.bind_some success
+  obtain ⟨_, rfl⟩ := Hydra.WP.OptionT.guard_some h1
+  obtain ⟨raw, a, hread, success⟩ := Hydra.WP.OptionT.bind_some success
+  have read := Hydra.WP.OptionT.lift_some hread
+  obtain ⟨⟨citation, evidence, reg⟩, b, hmatched, success⟩ := Hydra.WP.OptionT.bind_some success
+  have matched := Hydra.WP.OptionT.lift_some hmatched
+  obtain ⟨⟨⟩, _, hsame, success⟩ := Hydra.WP.OptionT.bind_some success
+  obtain ⟨same, rfl⟩ := Hydra.WP.OptionT.guard_some hsame
+  obtain ⟨⟨drv, outputs⟩, _, hcited, success⟩ := Hydra.WP.OptionT.bind_some success
+  have cited := Hydra.WP.OptionT.lift_some hcited
+  obtain ⟨⟨⟩, _, hchecked, success⟩ := Hydra.WP.OptionT.bind_some success
+  obtain ⟨checked, rfl⟩ := Hydra.WP.OptionT.guard_some hchecked
+  obtain ⟨clock, c, htick, success⟩ := Hydra.WP.OptionT.bind_some success
+  have tick := Hydra.WP.OptionT.lift_some htick
+  obtain ⟨⟨⟩, _, htime, success⟩ := Hydra.WP.OptionT.bind_some success
+  obtain ⟨timeLeft, rfl⟩ := Hydra.WP.OptionT.guard_some htime
+  obtain ⟨answer, _, hgot, success⟩ := Hydra.WP.OptionT.bind_some success
+  have got := Hydra.WP.OptionT.lift_some hgot
   have lifted {α : Type} {read : BaseIO α} {val : α} {u v : World}
       (ok : (liftM read : IO α) u = .ok val v) : read u = ⟨val, v⟩ := by
     open Hydra.WP Std.WP in
@@ -111,10 +112,8 @@ public theorem read_confirmed {cap : Capability} {sqlite db : System.FilePath} {
     | mk a' v' => rintro h1 h2; simp [h1, h2]
   cases answer with
   | observed root =>
-    dsimp only at success
-    split at success
-    case isFalse => cases (pure_ok_iff ..).mp success |>.1
-    rename_i hpath
+    obtain ⟨⟨⟩, _, hhpath, success⟩ := Hydra.WP.OptionT.bind_some success
+    obtain ⟨hpath, rfl⟩ := Hydra.WP.OptionT.guard_some hhpath
     obtain ⟨hok, rfl⟩ := (pure_ok_iff ..).mp success
     cases hok
     simp only [Bool.and_eq_true, beq_iff_eq] at checked
@@ -133,8 +132,10 @@ public theorem read_confirmed {cap : Capability} {sqlite db : System.FilePath} {
         exact ⟨rfl, rfl⟩
     obtain ⟨citationOk, rfl⟩ := unpack cited
     exact ⟨_, _, _, _, _, _, c, clock, root, read, matched, same, citationOk,
-      request, generation, lifted tick, Nat.pos_of_ne_zero (by simpa using timeLeft),
+      request, generation, lifted tick, Nat.pos_of_ne_zero (by simpa [bne_iff_ne] using timeLeft),
       lifted got, eq_of_beq hpath, rfl⟩
-  | _ => cases (pure_ok_iff ..).mp success |>.1
+  | _ =>
+    change (OptionT.fail : OptionT IO Jobset.Publication).run _ = _ at success
+    cases (pure_ok_iff ..).mp success |>.1
 
 end Hydra.Web.Jobsets.NamedPublication

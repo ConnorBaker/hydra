@@ -4,6 +4,7 @@ public import HydraNixExecution.RealizationTelemetry
 public import HydraPlanningLaws.Forecast.PhaseCollection.Recording
 import HydraSystemLaws.Placement.RecordingForecast.Selection
 public import HydraNixExecutionLaws.RealizationTelemetry
+public import HydraFoundationProof.WP
 
 /-! Follow the managed build's pinned sampler to the measured CPU
 increment for one execution occurrence. -/
@@ -18,7 +19,7 @@ cut divides it into two additive charges. This gives no owner allocation,
 nor permission to add charges from separate recordings. -/
 public theorem Pin.collect_cpu {pin : Pin} {ctl root : System.FilePath} {target : Target}
     {limit : Nat} {wait : IO Unit} {recording : PhaseRecording.Recording}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : Hydra.WP.World}
     (ok : pin.collect ctl root target limit wait s = .ok (some recording) t) :
     pin.complete target limit recording ∧
     ∃ attached u first tail last start used,

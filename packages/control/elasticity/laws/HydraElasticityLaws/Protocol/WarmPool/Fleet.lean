@@ -4,7 +4,7 @@ public import HydraElasticitySession.Protocol.WarmPool
 import all HydraElasticitySession.Protocol.WarmPool
 public import HydraElasticity.WarmPool.Fleet
 import all HydraElasticity.WarmPool.Fleet
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraElasticityLaws.Protocol.WarmPool
 
 /-! Observations from independently scheduled, serial scaler lanes.
@@ -101,33 +101,14 @@ public theorem complete_iff :
 open Hydra.Controller.WarmPool Hydra.WP Std.WP
 open Hydra.Controller.WarmPool.Fleet (State turn)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {u v : Token} (ok : (x >>= f) u = .ok b v) :
-    ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a w hx _ _ hf
-  exact ⟨a, w, hx, hf⟩
-
-private theorem eioPureEq {ε α : Type} {a b : α} {u v : Token}
-    (ok : (pure a : EIO ε α) u = .ok b v) : a = b ∧ u = v :=
-  Triple.of_ok ok (Triple.pure a fun _ hu ha ht => ⟨ha, hu.symm.trans ht⟩)
-
-private theorem pure_run {α : Type} (a : α) (u : Token) :
-    (pure a : IO α) u = .ok a u :=
-  Triple.ok_of (Triple.pure a fun _ hu => ⟨rfl, hu⟩)
 
 /-- A thrown pressure check has exactly the effect of absent advice
 starting after the check's own effects. Reconciliation may itself fail. -/
 public theorem turn_check_error {ledger : Ledger} {grace : Nat}
     {check : Pressure.Rule → Worker → Nat → IO (Nat × Option Nat)}
-    {state : State} {rule : Pressure.Rule} {s u : Token} {error : IO.Error}
+    {state : State} {rule : Pressure.Rule} {s u : World} {error : IO.Error}
     (linked : state.descriptor.link = some rule)
     (failed : check rule state.descriptor.worker state.seen s = .error error u) :
     turn ledger grace check state s =
@@ -152,7 +133,7 @@ including on an uncertain reconciliation. Expose the exact invocation
 to which the activation and contraction traces apply. -/
 public theorem turn_result {ledger : Ledger} {grace : Nat}
     {check : Pressure.Rule → Worker → Nat → IO (Nat × Option Nat)}
-    {state next : State} {hint : Option Nat} {result : Except IO.Error Action} {s t : Token}
+    {state next : State} {hint : Option Nat} {result : Except IO.Error Action} {s t : World}
     (ok : turn ledger grace check state s = .ok (next, hint, result) t) :
     let worker := state.descriptor.worker
     let pressure := match state.descriptor.link with
@@ -171,7 +152,7 @@ public theorem turn_result {ledger : Ledger} {grace : Nat}
   let pressure := match state.descriptor.link with
     | some rule => check rule state.descriptor.worker state.seen
     | none => pure (state.seen, none)
-  obtain ⟨⟨seen, signal⟩, u, read, rest⟩ := eioBindOk ok
+  obtain ⟨⟨seen, signal⟩, u, read, rest⟩ := EIO.bind_ok ok
   have observed : pressure s = .ok (seen, signal) u ∨
       (∃ error, pressure s = .error error u) ∧ seen = state.seen ∧ signal = none := by
     apply Triple.of_ok read
@@ -182,7 +163,7 @@ public theorem turn_result {ledger : Ledger} {grace : Nat}
       subst hTok; cases hEq; exact .inr ⟨⟨_, by simp [pressure, hLink]; exact hErr⟩, rfl, rfl⟩
     · rename_i hLink hEq hTok
       subst hTok; cases hEq
-      exact .inl (by simp [pressure, hLink, pure_run])
+      exact .inl (by simp [pressure, hLink, EIO.pure_eq])
   dsimp only at rest
   change id _
   apply Triple.of_ok rest
@@ -222,7 +203,7 @@ communication in other lanes. The version and serving instance come
 from that turn's own provider observations. -/
 public theorem activation_alone {ledger : Ledger} {grace : Nat}
     {check : Pressure.Rule → Worker → Nat → IO (Nat × Option Nat)}
-    {state next : State} {hint : Option Nat} {s t : Token}
+    {state next : State} {hint : Option Nat} {s t : World}
     (ok : turn ledger grace check state s = .ok (next, hint, .ok .activated) t)
     (i : Lane) :
     let worker := Pressure.effective state.descriptor.worker hint

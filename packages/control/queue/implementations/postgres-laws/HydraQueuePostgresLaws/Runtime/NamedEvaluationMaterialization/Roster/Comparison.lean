@@ -3,7 +3,7 @@ module
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import all HydraQueuePostgres.Cursor
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueuePostgresLaws.Cursor
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Roster
@@ -11,14 +11,12 @@ public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Roster
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster
 
 open DurableQueue
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
 /-- A new traversal with no saved marker starts before all positive keys. -/
-public theorem interval_initial {c source after through} {saved : WindowCursor} {s t : Token}
+public theorem interval_initial {c source after through} {saved : WindowCursor} {s t : World}
     (empty : saved.after = none)
     (ran : interval c saved source s = .ok (after, through) t) :
     after = 0 := by
@@ -29,7 +27,7 @@ public theorem interval_initial {c source after through} {saved : WindowCursor} 
 
 /-- A valid nonempty cursor retains its exclusive lower key and inclusive
 cut until completion. Only a completed marker can reopen from zero. -/
-public theorem interval_saved {c source raw after through} {saved : WindowCursor} {s t : Token}
+public theorem interval_saved {c source raw after through} {saved : WindowCursor} {s t : World}
     (present : saved.after = some raw)
     (ran : interval c saved source s = .ok (after, through) t) :
     ∃ previous cut, raw = marker c (previous, cut) ∧
@@ -94,7 +92,7 @@ public theorem interval_saved {c source raw after through} {saved : WindowCursor
 
 /-- The actual callback on the selected token returned or raised an error.
 Neither outcome establishes that the transfer completed. -/
-public def Visited (visit : ByteArray → IO Bool) (token : ByteArray) (b d : Token)
+public def Visited (visit : ByteArray → IO Bool) (token : ByteArray) (b d : World)
     (outcome : Except IO.Error Bool) : Prop :=
   match outcome with
   | .ok value => visit token b = .ok value d
@@ -105,7 +103,7 @@ the observed revision and the selected invocation and cut. The same callback
 precedes either an acknowledged advance or a transaction error. The latter
 requires independent evidence of commit to count as a winning comparison. -/
 public theorem comparison {c : Config} {visit : ByteArray → IO Bool} {turn : Turn}
-    {s a b e f : Token}
+    {s a b e f : World}
     (seen : next c s = .ok (some turn) a)
     (pre : Scheduled.lookup c.link.evaluator turn.trigger a = .ok turn.trigger.run b)
     (checked : verify c ((visit turn.trigger.token).toBaseIO b).state = .ok () e)

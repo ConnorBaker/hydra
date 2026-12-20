@@ -1,7 +1,7 @@
 module
 
 public import HydraRegistryRpc.JobsetRunRegistry.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraTransport.Grpc
 import Proto
@@ -69,7 +69,7 @@ public theorem distinct_iff (rows : Array (ByteArray × Run ByteArray ByteArray)
   simp [distinct, uniqueBy_iff]
 
 private theorem batch_ok {found rows : Array Entry}
-    {s t : ST.Internal.Void IO.RealWorld} (ok : checkBatch found s = .ok rows t) :
+    {s t : Hydra.WP.World} (ok : checkBatch found s = .ok rows t) :
     found = rows ∧ distinct rows = true := by
   unfold checkBatch at ok
   split at ok
@@ -81,7 +81,7 @@ private theorem batch_ok {found rows : Array Entry}
 
 /-- The body read by this page call, before decoding the scoped reply. -/
 public def PageBody (authority : ByteArray) (endpoint : IO Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver)
-    (scope : ByteArray) (after : UInt64) (limit : Nat) (start : ST.Internal.Void IO.RealWorld)
+    (scope : ByteArray) (after : UInt64) (limit : Nat) (start : Hydra.WP.World)
     (body : ByteArray) : Prop :=
   ∃ finish, receive authority endpoint resolve scope (.page after limit) start = .ok body finish
 
@@ -89,7 +89,7 @@ public def PageBody (authority : ByteArray) (endpoint : IO Endpoint) (resolve : 
 therefore give exactly the same body at the same initial IO state. -/
 public theorem pageBody_cap (authority : ByteArray) (endpoint : IO Endpoint)
     (resolve : Hydra.Transport.Grpc.AddressResolver) (scope : ByteArray) (after : UInt64) (limit : Nat)
-    (start : ST.Internal.Void IO.RealWorld) (body : ByteArray) :
+    (start : Hydra.WP.World) (body : ByteArray) :
     PageBody authority endpoint resolve scope after limit start body ↔
       PageBody authority endpoint resolve scope after (min limit maxPageSize) start body := by
   simp only [PageBody, receive, encodeCommand, Command.method, Nat.min_assoc, Nat.min_self]
@@ -104,7 +104,7 @@ body. The admission checks can reject a page but cannot change its rows. -/
 public theorem client_page {authority : ByteArray} {endpoint : IO Endpoint}
     {resolve : Hydra.Transport.Grpc.AddressResolver} {scope : ByteArray}
     {after : UInt64} {limit : Nat} {rows : Array (ByteArray × Run ByteArray ByteArray)}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : Hydra.WP.World}
     (returned : (client authority endpoint resolve).page scope after limit s = .ok rows t) :
     distinct rows = true ∧ rows.size ≤ min limit maxPageSize ∧
     ∃ body, PageBody authority endpoint resolve scope after limit s body ∧
@@ -147,7 +147,7 @@ The provider must still establish completeness for the requested snapshot. -/
 public theorem client_distinct {authority : ByteArray} {endpoint : IO Endpoint}
     {resolve : Hydra.Transport.Grpc.AddressResolver} {scope : ByteArray}
     {rows : Array (ByteArray × Run ByteArray ByteArray)}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : Hydra.WP.World}
     (returned : (client authority endpoint resolve).inventory scope s = .ok rows t ∨
       ∃ after limit, (client authority endpoint resolve).page scope after limit s = .ok rows t) :
     distinct rows = true := by
@@ -162,7 +162,7 @@ that reply with one server response needs separate transport evidence. -/
 public def DecodedReplay (authority : ByteArray) (endpoint : IO Endpoint)
     (resolve : Hydra.Transport.Grpc.AddressResolver)
     (scope trigger submission candidate : ByteArray) (run : Run ByteArray ByteArray)
-    (s t : ST.Internal.Void IO.RealWorld) : Prop :=
+    (s t : Hydra.WP.World) : Prop :=
   call authority endpoint resolve scope (.register trigger submission candidate) s =
     .ok (.replayed, #[(trigger, run)]) t
 
@@ -171,7 +171,7 @@ from the original binding. -/
 public theorem client_replay {authority : ByteArray} {endpoint : IO Endpoint}
     {resolve : Hydra.Transport.Grpc.AddressResolver}
     {scope trigger submission candidate : ByteArray} {run : Run ByteArray ByteArray}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : Hydra.WP.World}
     (received : DecodedReplay authority endpoint resolve scope trigger submission candidate run s t)
     (same : run.request = submission) :
     (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok (.replayed run) t := by
@@ -187,15 +187,15 @@ public theorem client_replay {authority : ByteArray} {endpoint : IO Endpoint}
 /-- No definitive response was obtained from the native adapter. -/
 public def Unanswered (authority : ByteArray) (endpoint : IO Endpoint)
     (resolve : Hydra.Transport.Grpc.AddressResolver)
-    (scope trigger submission candidate : ByteArray) (s : ST.Internal.Void IO.RealWorld)
-    (e : IO.Error) (t : ST.Internal.Void IO.RealWorld) : Prop :=
+    (scope trigger submission candidate : ByteArray) (s : Hydra.WP.World)
+    (e : IO.Error) (t : Hydra.WP.World) : Prop :=
   call authority endpoint resolve scope (.register trigger submission candidate) s = .error e t
 
 /-- An interrupted call supplies no receipt. It need not have reached a listener. -/
 public theorem client_uncertain {authority : ByteArray} {endpoint : IO Endpoint}
     {resolve : Hydra.Transport.Grpc.AddressResolver}
     {scope trigger submission candidate : ByteArray} {e : IO.Error}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : Hydra.WP.World}
     (failed : Unanswered authority endpoint resolve scope trigger submission candidate s e t) :
     (client authority endpoint resolve).ensure scope trigger submission candidate s = .error e t := by
   unfold client
@@ -206,13 +206,13 @@ public theorem client_uncertain {authority : ByteArray} {endpoint : IO Endpoint}
 reply decoding or the client's submission and binding checks. -/
 public def RegisterBody (authority : ByteArray) (endpoint : IO Endpoint)
     (resolve : Hydra.Transport.Grpc.AddressResolver) (scope trigger submission candidate body : ByteArray)
-    (s t : ST.Internal.Void IO.RealWorld) : Prop :=
+    (s t : Hydra.WP.World) : Prop :=
   receive authority endpoint resolve scope (.register trigger submission candidate) s = .ok body t
 
 private theorem registration_call {authority : ByteArray} {endpoint : IO Endpoint}
     {resolve : Hydra.Transport.Grpc.AddressResolver}
     {scope trigger submission candidate body : ByteArray}
-    {s t : ST.Internal.Void IO.RealWorld} {answer : Registration ByteArray ByteArray}
+    {s t : Hydra.WP.World} {answer : Registration ByteArray ByteArray}
     (heard : RegisterBody authority endpoint resolve scope trigger submission candidate body s t)
     (decoded : DecodesRegistration authority scope trigger body answer) :
     call authority endpoint resolve scope (.register trigger submission candidate) s =
@@ -229,7 +229,7 @@ different registration for the one decoded from the body it consumed. -/
 public theorem registration_of_client {authority : ByteArray} {endpoint : IO Endpoint}
     {resolve : Hydra.Transport.Grpc.AddressResolver}
     {scope trigger submission candidate body : ByteArray}
-    {s t : ST.Internal.Void IO.RealWorld} {answer : Registration ByteArray ByteArray}
+    {s t : Hydra.WP.World} {answer : Registration ByteArray ByteArray}
     (heard : RegisterBody authority endpoint resolve scope trigger submission candidate body s t)
     (decoded : DecodesRegistration authority scope trigger body answer)
     {result : Registration ByteArray ByteArray}
@@ -267,7 +267,7 @@ A replay is allowed to recover a different binding. -/
 public theorem client_registration {authority : ByteArray} {endpoint : IO Endpoint}
     {resolve : Hydra.Transport.Grpc.AddressResolver}
     {scope trigger submission candidate body : ByteArray}
-    {s t : ST.Internal.Void IO.RealWorld} {answer : Registration ByteArray ByteArray}
+    {s t : Hydra.WP.World} {answer : Registration ByteArray ByteArray}
     (heard : RegisterBody authority endpoint resolve scope trigger submission candidate body s t)
     (decoded : DecodesRegistration authority scope trigger body answer)
     (valid : match answer with

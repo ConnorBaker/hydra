@@ -7,7 +7,7 @@ public import HydraEvaluation.ReportRanges.Reader
 public import HydraEvaluation.ReportRanges
 import all HydraEvaluation.ReportRanges
 import all HydraEvaluation.ReportRanges.Reader
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Evaluator.ReportRanges
 
@@ -17,7 +17,7 @@ open Hydra.WP Std.WP
 variable {ε : Type}
 
 /-- The opaque state token threaded by Lean's IO action. -/
-public abbrev World := ST.Internal.Void IO.RealWorld
+public abbrev World := Hydra.WP.World
 
 /-- A successful IO transition with the indicated input and output tokens. -/
 @[expose] public def Returns {α : Type} (action : IO α) (before : World) (value : α) (after : World) : Prop :=

@@ -14,7 +14,7 @@ import all HydraQueueLaws.Registry.ReportMaterialization.History
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 import all HydraEvaluationApi.Remote
 import all HydraIngestion.Remote
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! A protected open report through the named consumer. The handler,
 the range pull and the scheduler reader must be paired by the deployment.
@@ -32,30 +32,6 @@ open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.Evaluator.Remote.PageHistory (Applied)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : Token) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : Token}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
 local notation "Writer" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
@@ -65,7 +41,7 @@ local notation "Event" => Iets.Report × String
 
 variable {ε : Type} {endpoint : Endpoint ε} {sqlite ledger : System.FilePath} {journal : SQLite.Journal}
     {registry : Writer} {limits : Array Limit} {rules : Array Rule} {grant : RecordedGrant}
-    {work : Descriptor} {before : SQLite.Position} {s t u v : Token} {event : Event}
+    {work : Descriptor} {before : SQLite.Position} {s t u v : World} {event : Event}
     {start : Hydra.AuthorityPromotion.State ByteArray} {source : Remote.PageHistory.Snapshot → Prop}
     {raw : List ByteArray} {report : ByteArray} {authority : Option String}
 
@@ -101,11 +77,11 @@ public theorem relay_fresh
     simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, cursor, unsealed]
   simp only [Remote.poll, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
     incomplete, Option.isSome_none] at poll
-  obtain ⟨answer, _, fresh, ret⟩ := eio_bind_ok poll
+  obtain ⟨answer, _, fresh, ret⟩ := EIO.bind_ok poll
   cases answer with
-  | error => cases (eio_pure_ok ret).1
+  | error => cases (EIO.pure_ok ret).1
   | ok page =>
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok ret
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok ret
     cases hEq
     let checkpoint : Hydra.Protocol.EvaluationPages.Cursor ByteArray IetsJournal.TerminalOutcome :=
       ⟨cursor.attempt, cursor.source, cursor.next, cursor.terminal⟩
@@ -118,7 +94,7 @@ public theorem relay_fresh
 
 /-- The consumer checked prior answers and classified the complete page. -/
 public def CheckedPage (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
-    (before : SQLite.Position) (rows : SQLite.Rows) (s t : Token) : Prop :=
+    (before : SQLite.Position) (rows : SQLite.Rows) (s t : World) : Prop :=
   checkRows journal grant work before rows s = .ok () t
 
 /-- The actual admission reader can return a valid active page only by
@@ -138,47 +114,47 @@ public theorem required_admission {page : Batch} {limit : Nat} {terminal : SQLit
       CheckedPage journal grant work before page.reports y z ∧
       journal.accept grant before page.reports terminal z = .ok () t) := by
   unfold admittedReader at read
-  obtain ⟨saved, x, pending, read⟩ := eio_bind_ok read
+  obtain ⟨saved, x, pending, read⟩ := EIO.bind_ok read
   cases saved with
   | some pair =>
     obtain ⟨rows, marker⟩ := pair
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok read
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok read
     cases hEq
     exact .inl ⟨rows, pending, rfl⟩
   | none =>
-    obtain ⟨result, y, live, read⟩ := eio_bind_ok read
+    obtain ⟨result, y, live, read⟩ := EIO.bind_ok read
     cases result with
     | page raw =>
       dsimp only at read
       split at read
-      · cases (eio_pure_ok read).1
+      · cases (EIO.pure_ok read).1
         simp [exactStart] at *
       generalize observed : Remote.validatePage work.attempt work.source before.next
         before.terminal raw limit = answer at read
       cases answer with
       | error =>
-        cases (eio_pure_ok read).1
+        cases (EIO.pure_ok read).1
         cases observed.symm.trans valid
       | ok marker =>
         dsimp only at read
         split at read
-        · cases (eio_pure_ok read).1
+        · cases (EIO.pure_ok read).1
           cases Except.ok.inj (observed.symm.trans valid)
           simp [active] at *
-        obtain ⟨⟨⟩, z, checked, read⟩ := eio_bind_ok read
-        obtain ⟨⟨⟩, _, accepted, read⟩ := eio_bind_ok read
-        obtain ⟨hEq, rfl⟩ := eio_pure_ok read
+        obtain ⟨⟨⟩, z, checked, read⟩ := EIO.bind_ok read
+        obtain ⟨⟨⟩, _, accepted, read⟩ := EIO.bind_ok read
+        obtain ⟨hEq, rfl⟩ := EIO.pure_ok read
         cases hEq
         cases Except.ok.inj (observed.symm.trans valid)
         exact .inr ⟨x, y, z, pending, live, checked, accepted⟩
-    | _ => cases (eio_pure_ok read).1
+    | _ => cases (EIO.pure_ok read).1
 
 /-- The raw reader reply and its normalized marker, with the actual
 admission calls. A pending answer may be wider than this visit. Its
 provenance across transactions requires protected storage history. -/
 public def PollAdmission {ε : Type} (endpoint : Endpoint ε) (journal : SQLite.Journal)
     (grant : RecordedGrant) (work : Descriptor) (before : SQLite.Position)
-    (limit : Nat) (s t : Token) (raw page : Batch) : Prop :=
+    (limit : Nat) (s t : World) (raw page : Batch) : Prop :=
   Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
     before.next before.terminal limit s = .ok (.ok page) t ∧
   (admittedReader journal grant work before endpoint.reader).readPage work.attempt before.next limit s =
@@ -206,16 +182,16 @@ public theorem poll_admission {page input : Batch} {limit : Nat}
   refine ⟨polled, read, ?_⟩
   unfold Remote.pollFresh at polled
   split at polled
-  · cases (eio_pure_ok polled).1
+  · cases (EIO.pure_ok polled).1
   erw [EIO.bind_of_ok _ read] at polled
   dsimp only at polled
   split at polled
-  · cases (eio_pure_ok polled).1
+  · cases (EIO.pure_ok polled).1
   rename_i start
   have exactStart : input.start = before.next := by simpa using start
   generalize valid : Remote.validatePage work.attempt work.source before.next before.terminal
     input limit = answer at polled
-  have polled' := (eio_pure_ok polled).1
+  have polled' := (EIO.pure_ok polled).1
   cases answer with
   | error => cases polled'
   | ok marker =>
@@ -252,7 +228,7 @@ public theorem History.admitted_origin {scope : SQLite.Scope} {stream : List Row
     (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
     (positive : (intent, key) ∈ all) :
     ∃ (ε : Type) (endpoint : Endpoint ε) (journal : SQLite.Journal) (before : SQLite.Position)
-      (limit : Nat) (s t : Token) (page input : Batch) (row : Row) (index : Nat),
+      (limit : Nat) (s t : World) (page input : Batch) (row : Row) (index : Nat),
       Opened sqlite ledger journal ∧ journal.scope = scope ∧
       PollAdmission endpoint journal grant work before limit s t input page ∧
       CitedPass journal limits rules grant work page.reports t intent key ∧
@@ -276,7 +252,7 @@ public theorem History.admitted_origin {scope : SQLite.Scope} {stream : List Row
 /-- The relay can occur during this visit or before an interruption. The
 second case uses the exact saved report without another producer read. -/
 public def Admission (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
-    (before : SQLite.Position) (event : Event) (s x y t : Token) : Prop :=
+    (before : SQLite.Position) (event : Event) (s x y t : World) : Prop :=
   let rows : SQLite.Rows := #[⟨before.next, event⟩]
   (journal.pending grant before s = .ok none x ∧ ∃ z,
     CheckedPage journal grant work before rows y z ∧
@@ -284,7 +260,7 @@ public def Admission (journal : SQLite.Journal) (grant : RecordedGrant) (work : 
   journal.pending grant before s = .ok (some (rows, none)) t
 
 /-- A live or retained open report reaches the actual consumer poll. -/
-public theorem Admission.poll {x y : Token}
+public theorem Admission.poll {x y : World}
     (admitted : Admission journal grant work before event s x y t)
     (unsealed : before.terminal = none)
     (rawPoll : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
@@ -319,18 +295,18 @@ public theorem Admission.poll {x y : Token}
         Bool.false_eq_true, ↓reduceIte]
       unfold CheckedPage at checked
       erw [EIO.bind_of_ok _ checked, EIO.bind_of_ok _ saved]
-      exact eio_pure_eq _ t
+      exact EIO.pure_eq _ t
     · erw [EIO.bind_of_ok _ replay]
-      exact eio_pure_eq _ t
+      exact EIO.pure_eq _ t
   unfold Remote.pollFresh
   simp only [show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
   erw [EIO.bind_of_ok _ read]
   simp only [show (openPage work n event).start = n from rfl, bne_self_eq_false,
     Bool.false_eq_true, ↓reduceIte, valid]
-  exact eio_pure_eq _ t
+  exact EIO.pure_eq _ t
 
 variable {registrations : RegistrationSource} {store : Store} {resolve : String → Option (Endpoint ε)}
-    {config : Config} {a b c : Token}
+    {config : Config} {a b c : World}
 
 /-- On the selected route, a returned scheduler action with this
 one-report poll had to run the registration loop and append that report.
@@ -392,7 +368,7 @@ private theorem at_output {items : List (Item (Except String ByteArray))}
 registration loop for this page, need a matching reference transition. -/
 public def Compared (registry : Writer) (base : Model) (calls : List (Nat × Item ByteArray))
     (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
-    (rows : SQLite.Rows) (s : Token) (items : List (Item (Except String ByteArray))) : Prop :=
+    (rows : SQLite.Rows) (s : World) (items : List (Item (Except String ByteArray))) : Prop :=
   ∀ prior x earlier item rest bytes key i j,
     journal.prior grant rows s = .ok prior x →
     items = earlier ++ item :: rest →
@@ -457,7 +433,7 @@ public def Aligned (raw : List ByteArray) (stream : List Row) : Prop :=
 
 variable {stream ys : List Row} {after : SQLite.Position} {outcome : IetsJournal.TerminalOutcome}
     {state current : Model} {all saved more receipts : Pairs}
-    {handle : SQLite.Journal} {r z : Token}
+    {handle : SQLite.Journal} {r z : World}
 
 private theorem extended
     (old : xs <+: stream) (frontier : xs.length = before.next)
@@ -477,7 +453,7 @@ private theorem extended
 grant and route checks, registered its parent intent, and reached append.
 A later successful readback on the same ledger may include a competing
 suffix. Its contributing history retains the same request and key. -/
-public theorem History.open_receipt {x y : Token}
+public theorem History.open_receipt {x y : World}
     (old : History sqlite ledger journal.scope limits rules grant work stream outcome xs before state all saved)
     (done : Returned sqlite registrations store resolve journal registry limits config grant a t)
     (decoded : NamedCapacity.interpret grant.call.request.descriptor = .ok work)

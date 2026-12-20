@@ -9,7 +9,7 @@ public import HydraEvaluationNixCache.IetsInventoryLive
 public import HydraEvaluationNixCache.NixEvalJobs
 public import Std.Data.HashMap
 public import Std.Sync.Mutex
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraEvaluationNixCache.Profiles
 public import HydraEvaluationNixCacheLaws.InputStaging
 
@@ -23,7 +23,7 @@ set_option experimental.vcgen true
 /-- A successful quote is for the same root and route that profile
 preparation would stage. It provides no authorization to run that action. -/
 public theorem Profile.estimateInput_binding {profile : Profile} {executable : String}
-    {offered : ByteArray} {route : InputStaging.Route} {s t : ST.Internal.Void IO.RealWorld}
+    {offered : ByteArray} {route : InputStaging.Route} {s t : World}
     {bytes : Nat} (ok : profile.estimateInput executable offered route s = .ok (some bytes) t) :
     ∃ alternate artifact,
       profile.launchBinding executable = .ok (alternate, offered) ∧

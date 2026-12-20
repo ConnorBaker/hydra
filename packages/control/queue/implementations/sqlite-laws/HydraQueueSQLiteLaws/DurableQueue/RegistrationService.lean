@@ -18,27 +18,6 @@ open Hydra.WP Std.WP
 
 local notation "Entry" => LiveAdmission.Work UInt64 UInt64 String
 
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : World) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem discard_ok {α : Type} {x : IO α} {s t : World} :
-    (discard x) s = .ok () t ↔ ∃ a, x s = .ok a t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, hx⟩
-    apply Triple.ok_of
-    vcgen <;> grind
-
-end
-
 /-- Call the SQLite scheduler's local page completion callback. -/
 public def submit (cursor : WindowCursor) (opened : PagePosition) (row : Option Entry)
     (snapshot : Snapshot) : IO Unit :=
@@ -251,7 +230,7 @@ public theorem Wins.callback (history : Wins n limit frames) (m : Nat) (hm : m <
   obtain ⟨s, t, won⟩ := history.won m hm
   refine ⟨s, t, won, ?_⟩
   rw [Frame.attempts]
-  exact discard_ok.mpr ⟨true, won⟩
+  exact EIO.discard_ok_iff.mpr ⟨true, won⟩
 
 /-- A complete indexed prefix, described by the ranks returned by the
 source before any offer filtering. Request identifiers can be sparse. -/

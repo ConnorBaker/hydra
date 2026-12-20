@@ -10,6 +10,7 @@ import all HydraCompletionApi.Reserved
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 public import HydraWorkerLaws.WorkerDispatch.Grant
+public import HydraFoundationProof.WP
 
 /-! Recovery can happen after the dispatch is gone. Interpret the exact
 lookup in a history from empty and the later report in an extension of
@@ -84,15 +85,14 @@ end Hydra.Completion.GrantRecovery.State
 
 namespace Hydra.Controller.WorkerDispatch
 
-open Hydra.Completion Hydra.Agent.ExecutionAuthority
+open Hydra.Completion Hydra.Agent.ExecutionAuthority Hydra.WP
 open GrantRecovery (State)
 open Relation
 open Authorized.State (assignmentCount)
 local notation "Ledger" => State UInt64 UInt64 String
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {s t : Ledger} {call : GrantProposal.Call UInt64 UInt64 String}
-  {store : ReservedStore} {g : Grant} {x y : Token}
+  {store : ReservedStore} {g : Grant} {x y : World}
 
 /-- Interpret a successful read-only recovery at a supplied reachable cut.
 The original dispatch can be explained in the past. The exact grant can
@@ -205,8 +205,7 @@ end Hydra.Controller.WorkerDispatch
 
 namespace Hydra.Agent.ExecutionAuthority.CompletionHistory
 
-open Hydra.Completion Hydra.Controller.WorkerDispatch Relation
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.Completion Hydra.Controller.WorkerDispatch Relation Hydra.WP
 
 /-- Recover from the receipt alone, including after a hidden commit.
 The adapter places the lookup, the installed worker guard and the read
@@ -218,7 +217,7 @@ public theorem recovered_session {Output : Type}
     {call : GrantProposal.Call UInt64 UInt64 String} {g : Grant}
     {classify : Except IO.Error Output → IO (Option (Evidenced.Decision ByteArray))}
     {bytes : ByteArray} {result : Authorized.ResolveResult}
-    {answer : Evidenced.Observation ByteArray} {a b c d e f : Token} {lookup cut : Ledger}
+    {answer : Evidenced.Observation ByteArray} {a b c d e f : World} {lookup cut : Ledger}
     (uses : worker.UsesExecutionAt g.handle store.execution)
     (recovered : recover store call a = .ok (.granted g) b)
     (proposal : worker.complete g.handle classify c = .ok (.proposed (.succeeded bytes) (.ok result)) d)

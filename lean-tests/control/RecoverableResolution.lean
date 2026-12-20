@@ -6,8 +6,10 @@ import HydraCompletionLaws.Execution.CompletionContext
 import HydraAdmissionLaws.Registry.DecisionRecovery.Guarded
 import HydraCompletionPostgresLaws.Store
 import HydraCompletionSQLiteLaws.Store
+import HydraFoundationProof.WP
 
 open Hydra.Completion
+open Hydra.WP (World)
 
 private def key : Key := ⟨18446744073709551615, 4294967297⟩
 private def adjacent : Key := ⟨key.request, key.generation + 1⟩
@@ -284,8 +286,6 @@ private def interrupted (store : RecoverableStore) (basic : Store)
   let some ⟨3, 7, 1, "build"⟩ ← store.dispatch k | throw (IO.userError "replay changed winner")
 
 open Hydra.BackendSubstitution.CompletionContext (interrupt retryAfterRestart Restart Reopened PeerRestart)
-
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 -- The transaction evidence is supplied by the provider. No Store answers
 -- are assumed here. Preserve the initialized file on each SQLite open.

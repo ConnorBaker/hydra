@@ -9,7 +9,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationMaterialization
 import all HydraCompletionPostgres.ResourceReserved
 public import HydraEvaluation.IetsJournal.Reader
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Group
@@ -33,11 +33,9 @@ set_option experimental.vcgen true
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 private def AcceptedUsing (l : Transfer grouped) (validate : SelectedIntent → IO α)
     (render : Render) (i : Intent) {id : JournalAuthority.Id}
-    (route : Protected ε id) (row : Row l i route.claimant) (s t : Token) : Prop :=
+    (route : Protected ε id) (row : Row l i route.claimant) (s t : World) : Prop :=
     row.assignment = 1 ∧
       ∃ m page item offer a b c d e,
         visit l i route row s = .ok (.matched m) a ∧ row.call = m.receipt.successor ∧
@@ -53,7 +51,7 @@ private def AcceptedUsing (l : Transfer grouped) (validate : SelectedIntent → 
 
 /-- A successful acceptance witnesses those ordered checks. -/
 private theorem acceptedUsing {l : Transfer grouped} {validate : SelectedIntent → IO α} {render : Render} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {row : Row l i route.claimant} {s t : Token}
+    {route : Protected ε id} {row : Row l i route.claimant} {s t : World}
     (ok : acceptUsing l validate render i route row s = .ok true t) :
     AcceptedUsing l validate render i route row s t := by
   apply Triple.of_ok ok
@@ -70,25 +68,25 @@ private theorem acceptedUsing {l : Transfer grouped} {validate : SelectedIntent 
 fresh successor suffix read. The protected writer receives that same proposal
 with its unchanged citation under the original parent. -/
 public def Accepted (l : Link) (render : Render) (i : Intent) {id : JournalAuthority.Id}
-    (route : Protected ε id) (row : Row l i route.claimant) (s t : Token) : Prop :=
+    (route : Protected ε id) (row : Row l i route.claimant) (s t : World) : Prop :=
   AcceptedUsing l (Early.validateOffer l.destination.config l.rule) render i route row s t
 
 /-- A successful singleton acceptance witnesses those ordered checks. -/
 public theorem accepted {l : Link} {render : Render} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {row : Row l i route.claimant} {s t : Token}
+    {route : Protected ε id} {row : Row l i route.claimant} {s t : World}
     (ok : accept l render i route row s = .ok true t) :
     Accepted l render i route row s t := acceptedUsing ok
 
 /-- The same prefix, suffix, attribution and commit checks run against
 the installed group with all ordered placements validated. -/
 public def AcceptedGroup (l : GroupLink) (render : Render) (i : Intent) {id : JournalAuthority.Id}
-    (route : Protected ε id) (row : Row l i route.claimant) (s t : Token) : Prop :=
+    (route : Protected ε id) (row : Row l i route.claimant) (s t : World) : Prop :=
     ∃ link a, verifiedGroup l s = .ok link a ∧
       AcceptedUsing link (ManagedWarm.validateGroup link) render i route ⟨row.call, row.assignment⟩ a t
 
 /-- The actual successful grouped acceptance has this trace. -/
 public theorem acceptedGroup {l : GroupLink} {render : Render} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {row : Row l i route.claimant} {s t : Token}
+    {route : Protected ε id} {row : Row l i route.claimant} {s t : World}
     (ok : acceptGroup l render i route row s = .ok true t) :
     AcceptedGroup l render i route row s t := by
   apply Triple.of_ok ok
@@ -117,7 +115,7 @@ public theorem decoded {l : Transfer grouped} {render trigger g bytes result}
 has only an inventory read and the retained enrollment check after readback.
 A pending delivery may issue the exact registration and enrollment again. -/
 public def Repaired (l : Link) (render : Render) (i : Intent) (id : JournalAuthority.Id)
-    (claimant : UInt64) (item : SelectedIntent) (child : Call) (s t : Token) : Prop :=
+    (claimant : UInt64) (item : SelectedIntent) (child : Call) (s t : World) : Prop :=
   ∃ a b g c text bytes d offer h j completed k prior m n o,
     l.verify s = .ok () a ∧ ScheduledObservation.verifyTransfer l a = .ok () b ∧
     Reconcile.originalGrant l i.trigger i.original claimant b = .ok g c ∧
@@ -175,7 +173,7 @@ public theorem repaired {l : Link} {render i id claimant item child s t}
 child effect. Pending delivery confirms and enrolls the original logical
 child. Completed delivery rechecks the entire protected enrollment. -/
 public def RepairedGroup (l : GroupLink) (render : Render) (i : Intent) (id : JournalAuthority.Id)
-    (claimant : UInt64) (item : SelectedIntent) (key : Key) (s t : Token) : Prop :=
+    (claimant : UInt64) (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
   ∃ link a g c text bytes d h j completed k prior m n o decision,
     verifiedGroup l s = .ok link a ∧
     Reconcile.originalGrant link i.trigger i.original claimant a = .ok g c ∧

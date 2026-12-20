@@ -16,13 +16,11 @@ open Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.WP Std.WP
 
 open Hydra.Agent.Control (DispatchHandle Evidence)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
   (Evidenced.Decision ByteArray)
 
 variable {worker : Native} {handle : DispatchHandle} {echo : Evidence}
-    {nix : System.FilePath} {s t : Token}
+    {nix : System.FilePath} {s t : World}
 
 /-- Historical success fixes the exact encoded reference, including the
 whole original handle and the NAR identity. -/
@@ -95,27 +93,6 @@ public theorem result_is_not_a_receipt {handle : NativeResult.Dispatch} {bytes :
   | none => rfl
   | some second => exact (different (congrArg (·.key) (read_unique checked read).1)).elim
 
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
 section
 set_option experimental.vcgen true
 
@@ -147,10 +124,10 @@ public theorem capture_with_closure_in {bundle : Store.Realization.Bundle}
   unfold NativeResult.captureWithClosureIn at checked
   by_cases heq : NativeResult.evidenceOf bundle = some echo
   · simp only [heq, ↓reduceIte] at checked
-    obtain ⟨⟨root, cap⟩, u, hobs, hret⟩ := eio_bind_ok checked
+    obtain ⟨⟨root, cap⟩, u, hobs, hret⟩ := EIO.bind_ok checked
     dsimp only at hret
     split at hret
-    · obtain ⟨hpair, rfl⟩ := eio_pure_ok hret
+    · obtain ⟨hpair, rfl⟩ := EIO.pure_ok hret
       have hsome := Option.some.inj hpair
       have hr := Prod.mk.inj hsome
       have hc : cap = captured := hr.2
@@ -168,10 +145,10 @@ public theorem capture_with_closure_in {bundle : Store.Realization.Bundle}
         rfl
       rw [← hart] at hobs
       exact ⟨heq, hpath, ⟨_, hobs⟩, hdig⟩
-    · have hnone := (eio_pure_ok hret).1
+    · have hnone := (EIO.pure_ok hret).1
       cases hnone
   · simp only [heq, ↓reduceIte] at checked
-    have hnone := (eio_pure_ok checked).1
+    have hnone := (EIO.pure_ok checked).1
     cases hnone
 
 private theorem capture_in_pair {bundle : Store.Realization.Bundle}
@@ -236,7 +213,7 @@ without unfolding the implementation of either operation. -/
 @[expose] public def Fresh (worker : Native) (nix : System.FilePath) (handle : DispatchHandle)
     (echo : Evidence) {mode : NativeResult.DescriptorMode} (receipt : NativeResult.Receipt handle mode)
     (result : Authorized.ResolveResult)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∃ phase bundle u v,
     worker.observe handle s = .ok (some ⟨phase, some (.ok bundle)⟩) u ∧
     (∃ rows, worker.CacheRead s rows ∧ (handle, phase) ∈ rows) ∧
@@ -251,7 +228,7 @@ or control reached the fresh branch. Even this latter branch can replay
 a concurrent decision. -/
 @[expose] public def Source (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
     (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
-    (result : Authorized.ResolveResult) (s t : Token) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
+    (result : Authorized.ResolveResult) (s t : World) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
   ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
     ((result = .alreadyCommitted ∧
       read handle.key s = .ok (.terminal (.succeeded receipt.encode)) t ∧
@@ -283,10 +260,10 @@ public theorem fresh_proposal_in {decision : Evidenced.Decision ByteArray}
     have : False := Triple.of_ok classifier (Triple.pure none fun _ _ h _ => by cases h)
     exact this.elim
   | ok bundle =>
-    obtain ⟨_ | receipt, u', hcap, hret⟩ := eio_bind_ok classifier
-    · have hnone := (eio_pure_ok hret).1
+    obtain ⟨_ | receipt, u', hcap, hret⟩ := EIO.bind_ok classifier
+    · have hnone := (EIO.pure_ok hret).1
       cases hnone
-    · obtain ⟨hdec, rfl⟩ := eio_pure_ok hret
+    · obtain ⟨hdec, rfl⟩ := EIO.pure_ok hret
       cases hdec
       obtain ⟨named, same⟩ := capture_in_echo hcap
       refine ⟨receipt, same, rfl, phase, bundle, u, u', obs, cached, named, ?_, guard⟩
@@ -315,7 +292,7 @@ Resolving under a supplied assignment does not authenticate arbitrary bytes
 placed there by other writers. -/
 @[expose] public def Aligned (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
     (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
-    (result : Authorized.ResolveResult) (s t : Token) (cut : Ledger) : Prop :=
+    (result : Authorized.ResolveResult) (s t : World) (cut : Ledger) : Prop :=
   (∀ bytes, read handle.key s = .ok (.terminal (.succeeded bytes)) t →
     ∃ atRead : Ledger, atRead.read handle.key = .terminal (.succeeded bytes) ∧
       Relation.ReflTransGen Step atRead cut) ∧
@@ -367,7 +344,7 @@ the guarded resolve call, in strict sequential order. -/
 @[expose] public def PublishedFresh (worker : Native) (nix : System.FilePath)
     {mode : NativeResult.DescriptorMode} (publish : PublicationGate mode)
     (handle : DispatchHandle) (echo : Evidence) (receipt : NativeResult.Receipt handle mode)
-    (result : Authorized.ResolveResult) (s t : Token) : Prop :=
+    (result : Authorized.ResolveResult) (s t : World) : Prop :=
   ∃ phase bundle captured u v w,
     worker.observe handle s = .ok (some ⟨phase, some (.ok bundle)⟩) u ∧
     (∃ rows, worker.CacheRead s rows ∧ (handle, phase) ∈ rows) ∧
@@ -384,7 +361,7 @@ fresh proposal that completed durable publication before entering the guard. -/
     (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
     {mode : NativeResult.DescriptorMode} (publish : PublicationGate mode)
     (handle : DispatchHandle) (echo : Evidence) (result : Authorized.ResolveResult)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
     ((result = .alreadyCommitted ∧
       read handle.key s = .ok (.terminal (.succeeded receipt.encode)) t ∧
@@ -417,7 +394,7 @@ public theorem fresh_published_proposal_in {decision : Evidenced.Decision ByteAr
     exact this.elim
   | ok bundle =>
     have h : ∃ (receipt : NativeResult.Receipt handle mode)
-        (captured : Store.PublicationEvidence.Receipt) (w : Token),
+        (captured : Store.PublicationEvidence.Receipt) (w : World),
         NativeResult.captureWithClosureIn mode nix handle echo bundle u = .ok (some (receipt, captured)) w ∧
         publish handle bundle receipt captured w = .ok () v ∧
         decision = .succeeded receipt.encode := by

@@ -3,7 +3,7 @@ public import HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorker.ExecutionAuthority.Observation
 import all HydraWorker.ExecutionAuthority.Core
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraFoundationProof.Mutex
 public import HydraWorkerLaws.ExecutionAuthority.Observation
 import all HydraWorkerLaws.ExecutionAuthority.Observation
@@ -18,23 +18,13 @@ open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WorkerExecution (Phase)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 variable {Output Decision : Type} {worker : Worker UInt64 UInt64 String Output Decision}
-    {h : DispatchHandle} {s t a b : Token}
-
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
-  EIO.bind_ok ok
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  EIO.pure_ok ok
+    {h : DispatchHandle} {s t a b : World}
 
 /-- A managed recovery is a second source of positive replies. Record both
 the actual permission read and the successful call for the same identity. -/
 public def Recovered (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (output : Output) (s t : Token) : Prop :=
+    (h : DispatchHandle) (output : Output) (s t : World) : Prop :=
   ∃ j boundary recover permission u,
     worker.managed = some (j, boundary) ∧ boundary.recoverResult = some recover ∧
     j.read h.key h.dispatch s = .ok (some permission) u ∧
@@ -57,12 +47,6 @@ public theorem Recovered.calls {output u v} (saved : worker.Recovered h output a
   rw [route] at claimed
   exact ⟨j, m, recover, permission, x, configured, claimed, read, same, result⟩
 
-private theorem optionT_bind_some {α β : Type} {x : OptionT IO α} {k : α → OptionT IO β}
-    {v : β} {s t : Token}
-    (ok : (x >>= k).run s = .ok (some v) t) :
-    ∃ a m, x.run s = .ok (some a) m ∧ (k a).run m = .ok (some v) t :=
-  OptionT.bind_some ok
-
 private theorem recovery {j : Recovery.ManagedJournal UInt64 UInt64 String}
     {m : ManagedExecution UInt64 UInt64 String Output} {recover output}
     (managed : worker.managed = some (j, m))
@@ -71,25 +55,16 @@ private theorem recovery {j : Recovery.ManagedJournal UInt64 UInt64 String}
       let claim ← OptionT.mk (managedPermission j m h)
       OptionT.mk (recover claim.identity h) : IO (Option Output)) a = .ok (some output) b) :
     worker.Recovered h output a b := by
-  obtain ⟨claim, u, seen, got⟩ := optionT_bind_some ok
+  obtain ⟨claim, u, seen, got⟩ := OptionT.bind_some ok
   unfold managedPermission at seen
-  obtain ⟨value, v, read, done⟩ := eio_bind_ok seen
+  obtain ⟨value, v, read, done⟩ := EIO.bind_ok seen
   cases value with
-  | none => cases (eio_pure_ok done).1
+  | none => cases (EIO.pure_ok done).1
   | some p =>
-    obtain ⟨eq, rfl⟩ := eio_pure_ok done
+    obtain ⟨eq, rfl⟩ := EIO.pure_ok done
     simp only [Option.filter_eq_some_iff, Option.some.injEq, decide_eq_true_eq] at eq
     obtain ⟨rfl, same⟩ := eq
     exact ⟨_, _, _, _, _, managed, configured, read, same, same ▸ got⟩
-
-private theorem lift_ok {α} {f : IO α} {x : α}
-    (eq : (liftM f.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok x) t) :
-    f s = .ok x t :=
-  EIO.lift_toBaseIO_ok eq
-
-private theorem base_lift_ok {α : Type} {x : BaseIO α} {a : α} {s t : Token}
-    (h : (liftM x : IO α) s = .ok a t) : x s = .mk a t :=
-  EIO.lift_BaseIO_ok h
 
 private theorem recover_or_local {phase : Phase} {output : Output}
     (observed : worker.observe h a = .ok (some ⟨phase, some (.ok output)⟩) b) :
@@ -97,12 +72,12 @@ private theorem recover_or_local {phase : Phase} {output : Output}
       row.phase = phase ∧ ((row.reply = some (.ok output) ∧ y = b) ∨
         (row.reply.any (·.isOk) = false ∧ worker.Recovered h output y b)) := by
   unfold observe at observed
-  obtain ⟨_, x, valid, rest⟩ := eio_bind_ok observed
-  obtain ⟨seen, y, localIO, result⟩ := eio_bind_ok rest
+  obtain ⟨_, x, valid, rest⟩ := EIO.bind_ok observed
+  obtain ⟨seen, y, localIO, result⟩ := EIO.bind_ok rest
   cases seen with
-  | none => cases (eio_pure_ok result).1
+  | none => cases (EIO.pure_ok result).1
   | some row =>
-    have localBase := base_lift_ok localIO
+    have localBase := EIO.lift_BaseIO_ok localIO
     cases hobs : worker.observeLocal h x with
     | mk ov os =>
       rw [hobs] at localBase
@@ -110,14 +85,14 @@ private theorem recover_or_local {phase : Phase} {output : Output}
       refine ⟨x, _, row, valid, by rw [hobs, value], ?_⟩
       simp only at result
       split at result
-      · obtain ⟨heq, rfl⟩ := eio_pure_ok result
+      · obtain ⟨heq, rfl⟩ := EIO.pure_ok result
         cases Option.some.inj heq
         exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
       · rename_i need
         cases managed : worker.managed with
         | none =>
           rw [managed] at result
-          obtain ⟨heq, rfl⟩ := eio_pure_ok result
+          obtain ⟨heq, rfl⟩ := EIO.pure_ok result
           cases Option.some.inj heq
           exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
         | some pair =>
@@ -127,18 +102,18 @@ private theorem recover_or_local {phase : Phase} {output : Output}
           cases configured : m.recoverResult with
           | none =>
             rw [configured] at result
-            obtain ⟨heq, rfl⟩ := eio_pure_ok result
+            obtain ⟨heq, rfl⟩ := EIO.pure_ok result
             cases Option.some.inj heq
             exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
           | some recover =>
             rw [configured] at result
-            obtain ⟨attempt, z, action, returned⟩ := eio_bind_ok result
+            obtain ⟨attempt, z, action, returned⟩ := EIO.bind_ok result
             split at returned
-            · obtain ⟨heq, rfl⟩ := eio_pure_ok returned
+            · obtain ⟨heq, rfl⟩ := EIO.pure_ok returned
               cases Option.some.inj heq
               refine ⟨rfl, .inr ⟨by simp at need; exact need.1.1, ?_⟩⟩
-              exact recovery managed configured (lift_ok action)
-            · obtain ⟨heq, rfl⟩ := eio_pure_ok returned
+              exact recovery managed configured (EIO.lift_toBaseIO_ok action)
+            · obtain ⟨heq, rfl⟩ := EIO.pure_ok returned
               cases Option.some.inj heq
               simp at need
               exact Bool.noConfusion (show true = false from need.1.1)
@@ -149,7 +124,7 @@ when no retirement intervenes. Index and unrelated entries can change.
 Task equality in Lean is extensional. Retention of the physical task and
 faithful readiness samples remain runtime obligations. -/
 public def Carries (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (s t a : Token) (keepPhase : Bool) : Prop :=
+    (h : DispatchHandle) (s t a : World) (keepPhase : Bool) : Prop :=
   ∀ rows i row u v written x,
     sample worker h s true rows u →
     findExact rows h = some (i, row) →
@@ -165,23 +140,15 @@ public def Carries (worker : Worker UInt64 UInt64 String Output Decision)
       findExact (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
         some (n, after) → after.action = before.action ∧ (keepPhase → after.phase = before.phase)
 
-private theorem st_pure {α} (a : α) (s : Token) :
-    (pure a : BaseIO α) s = .mk a s :=
-  BaseIO.pure_eq a s
-
-private theorem st_bind {α β} (x : BaseIO α) (f : α → BaseIO β) (s : Token) :
-    (x >>= f) s = f (x s).val (x s).state :=
-  BaseIO.bind_eq x f s
-
-private theorem locked {α β} (m : Std.Mutex α) (body : Std.AtomicT α BaseIO β) (s : Token) :
+private theorem locked {α β} (m : Std.Mutex α) (body : Std.AtomicT α BaseIO β) (s : World) :
     (m.atomically body s).val = (body (Mutex.ref m) (m.mutex.lock s).state).val :=
   Mutex.atomically_BaseIO_val m body s
 
-private theorem read_bind {α β} (f : α → Std.AtomicT α BaseIO β) (r : IO.Ref α) (s : Token) :
+private theorem read_bind {α β} (f : α → Std.AtomicT α BaseIO β) (r : IO.Ref α) (s : World) :
     (get >>= f) r s = f ((r.get : BaseIO α) s).val r ((r.get : BaseIO α) s).state := by
   rw [AtomicT.bind_apply, AtomicT.get_apply, BaseIO.bind_eq]
 
-private theorem atomic_map_lift {α β γ} (f : β → γ) (x : BaseIO β) (r : IO.Ref α) (s : Token) :
+private theorem atomic_map_lift {α β γ} (f : β → γ) (x : BaseIO β) (r : IO.Ref α) (s : World) :
     ((f <$> (liftM x : Std.AtomicT α BaseIO β)) r s).val = f (x s).val :=
   AtomicT.map_lift_BaseIO_val f x r s
 
@@ -198,34 +165,34 @@ private theorem get_row {row : Entry UInt64 UInt64 String Output} {i x value}
   exact (Option.some.inj seen).symm
 
 /-- Sample the task posted by the worker. -/
-@[expose] public def Sampled (task : Task (Except IO.Error Output)) (x : Token) :
+@[expose] public def Sampled (task : Task (Except IO.Error Output)) (x : World) :
     Option (Except IO.Error Output) :=
   let check := IO.hasFinished task x
   if check.val then some (IO.wait task check.state).val else none
 
 private theorem sample_action {row : Entry UInt64 UInt64 String Output}
-    {task : Task (Except IO.Error Output)} (action : row.action = some task) (x : Token) :
+    {task : Task (Except IO.Error Output)} (action : row.action = some task) (x : World) :
     (row.observe x).val.reply = Sampled task x := by
   unfold Entry.observe Sampled
   rw [action]
-  simp only [st_bind]
+  simp only [BaseIO.bind_eq]
   cases IO.hasFinished task x with
   | mk done u =>
     cases done
-    · simp only [Bool.false_eq_true, ↓reduceIte, st_bind, st_pure]
+    · simp only [Bool.false_eq_true, ↓reduceIte, BaseIO.bind_eq, BaseIO.pure_eq]
     · simp only [↓reduceIte]
       rw [map_eq_pure_bind]
-      simp only [st_bind, st_pure]
+      simp only [BaseIO.bind_eq, BaseIO.pure_eq]
 
 /-- Task submitted at this worker and claim boundary. -/
 public def submitted (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (v : Token) : Task (Except IO.Error Output) :=
+    (h : DispatchHandle) (v : World) : Task (Except IO.Error Output) :=
   (IO.asTask (worker.execute h) (prio := .dedicated) v).val
 
 /-- The cache verification, point just after reading under lock, and local
 observation result before any attempt to recover managed output. -/
 public def AtSample (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (a x y : Token) : Prop :=
+    (h : DispatchHandle) (a x y : World) : Prop :=
   ∃ z, worker.verify a = .ok () z ∧
     (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock z).state).state = x ∧
     (worker.observeLocal h z).state = y
@@ -233,7 +200,7 @@ public def AtSample (worker : Worker UInt64 UInt64 String Output Decision)
 /-- Provenance of a successful worker result, including its task and the
 actual sample boundary. Recovery can mask an unfinished or failed action. -/
 @[expose] public def Origin (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (output : Output) (s t a b : Token) : Prop :=
+    (h : DispatchHandle) (output : Output) (s t a b : World) : Prop :=
   ∃ u v x y, worker.Acquired h u v ∧ worker.Handoff h s u v t ∧ worker.AtSample h a x y ∧
     ((Sampled (worker.submitted h v) x = some (.ok output) ∧ y = b) ∨
       ((Sampled (worker.submitted h v) x).any (·.isOk) = false ∧ worker.Recovered h output y b))
@@ -277,7 +244,7 @@ private theorem restore (rows : Entries Output) : entriesOf (image rows) = rows 
 /-- Interpret the actual write of a successful Start in the provider's
 cache history. Existence of that write follows separately from handoff. -/
 public def Posted (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (s t : Token) (snapshot : CacheImage Output) : Prop :=
+    (h : DispatchHandle) (s t : World) (snapshot : CacheImage Output) : Prop :=
   ∀ rows i row u v written,
     sample worker h s true rows u →
     findExact rows h = some (i, row) →
@@ -292,13 +259,13 @@ public def Posted (worker : Worker UInt64 UInt64 String Output Decision)
 
 /-- Bind verifies inside the lock. -/
 public def BindInput (worker : Worker UInt64 UInt64 String Output Decision)
-    (s : Token) (snapshot : CacheImage Output) : Prop :=
+    (s : World) (snapshot : CacheImage Output) : Prop :=
   ∀ x, worker.verify (worker.entries.mutex.lock s).state = .ok () x →
     image (((Mutex.ref worker.entries).get : BaseIO _) x).val = snapshot
 
 /-- Observe takes the lock after verification. -/
 public def ObserveInput (worker : Worker UInt64 UInt64 String Output Decision)
-    (s : Token) (snapshot : CacheImage Output) : Prop :=
+    (s : World) (snapshot : CacheImage Output) : Prop :=
   ∀ x, worker.verify s = .ok () x →
     image (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val = snapshot
 

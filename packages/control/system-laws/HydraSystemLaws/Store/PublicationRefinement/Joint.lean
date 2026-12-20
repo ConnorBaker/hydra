@@ -5,6 +5,7 @@ public import HydraSessions.JointObservation
 public import HydraStoreNixLaws.PublicationEvidence.Capture
 public import HydraSystemLaws.Store.PublicationTransfer
 import all HydraSystemLaws.Store.PublicationRefinement
+public import HydraFoundationProof.WP
 
 /-!
 # Checking the destination for one complete selection
@@ -44,7 +45,7 @@ and root arguments. All receiving rows, including dependencies, must agree
 with the caller's original table. -/
 public theorem capture_iff
     {nix : System.FilePath} {client : Nix.Client} {scope : Scope} {roots : Array Artifact}
-    {expected : Option Table} {s t : ST.Internal.Void IO.RealWorld}
+    {expected : Option Table} {s t : Hydra.WP.World}
     (ok : capture nix client scope roots expected s = .ok receiving t) :
     Delivered check q receiving ↔
       scope.destination = q.scope.destination ∧ scope.observation = q.scope.observation ∧

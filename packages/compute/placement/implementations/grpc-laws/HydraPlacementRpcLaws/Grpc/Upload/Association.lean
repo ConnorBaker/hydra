@@ -25,18 +25,6 @@ open hydra_scheduler_v1 (UploadHeader)
 open Lifetime (Entries)
 open Read (World)
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-end
-
 namespace Server
 
 

@@ -5,7 +5,7 @@ import all Grpc.Compression
 import all Grpc.Metadata
 import all Grpc.Server
 import HydraCompletionApi.Completion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueue.BuildIngress
 public import HydraQueueRpcLaws.BuildIngress.Grpc
 public import HydraQueueRpc.BuildIngress
@@ -28,39 +28,6 @@ open Hydra.Transport.Grpc
 open Grpc.Server (headerAscii findHandler)
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : World) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : World} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem lift_base_apply {ε α : Type} (x : BaseIO α) (s : World) :
-    (liftM x : EIO ε α) s = .ok (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    apply Triple.ok_of
-    vcgen <;> grind
-
-private theorem pure_bind {ε α β : Type} (a : α) (f : α → EIO ε β) :
-    ((pure a : EIO ε α) >>= f) = f a := by
-  funext s
-  rw [EIO.bind_of_ok _ (pure_apply a s)]
-
-end
 variable {scope : Scope} {service : Service} {payload : ByteArray} {a b : World}
   {decode : Array Proto.Wire.Field → Except String α} {operation : Identity → α → IO β}
   {encode : ByteArray → β → IO ByteArray}
@@ -75,20 +42,20 @@ private theorem answered {input : ByteArray} {id : Identity} {command : α} {res
   rw [Hydra.Transport.Grpc.oneRequest_singleton]
   unfold handle
   simp only [ite_eq_right (Nat.not_lt.mpr fits), parsed, called.1, beq_self_eq_true, ite_true]
-  refine bind_ok.mpr ⟨.ok payload, b, ?_, pure_apply _ b⟩
+  refine EIO.bind_ok_iff.mpr ⟨.ok payload, b, ?_, EIO.pure_eq _ b⟩
   have ok : (operation id command >>= encode (echo input)) a = .ok payload b :=
-    bind_ok.mpr ⟨result, b, called.2, encoded⟩
-  erw [lift_base_apply, EIO.toBaseIO_eq_ok.mpr ok]
+    EIO.bind_ok_iff.mpr ⟨result, b, called.2, encoded⟩
+  erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr ok]
 
 private theorem observation_total {result : Observation} (input : ByteArray)
     (supported : Observe.Representable result) (b : World) :
     ∃ bytes, observation (echo input) result b = .ok bytes b := by
   cases result with
-  | absent | keyMismatch => exact ⟨_, pure_apply _ b⟩
+  | absent | keyMismatch => exact ⟨_, EIO.pure_eq _ b⟩
   | registered key build decision grant =>
     obtain ⟨_, digest, dec, _⟩ := supported
     cases grant <;> simp only [observation, buildBytes, dec] <;>
-      rw [EIO.bind_of_ok _ (pure_apply _ b)] <;> exact ⟨_, pure_apply _ b⟩
+      rw [EIO.bind_of_ok _ (EIO.pure_eq _ b)] <;> exact ⟨_, EIO.pure_eq _ b⟩
 
 open Grpc.Metadata in
 /-- A loopback POST without a timeout or an offer of response compression. -/
@@ -118,17 +85,17 @@ private theorem reply_status {input : ByteArray} {status : Grpc.Status}
   rw [oneRequest_singleton] at got
   unfold handle at got
   split at got
-  · rw [pure_apply] at got; cases got; exact .inr ⟨rfl, rfl⟩
+  · rw [EIO.pure_eq] at got; cases got; exact .inr ⟨rfl, rfl⟩
   cases parsed : decodeRequest decode input with
-  | error => rw [parsed] at got; dsimp only at got; rw [pure_apply] at got; cases got; exact .inr ⟨rfl, rfl⟩
+  | error => rw [parsed] at got; dsimp only at got; rw [EIO.pure_eq] at got; cases got; exact .inr ⟨rfl, rfl⟩
   | ok pair =>
     obtain ⟨id, command⟩ := pair
     rw [parsed] at got
     dsimp only at got
     split at got
-    case isFalse => rw [pure_apply] at got; cases got; exact .inr ⟨rfl, rfl⟩
-    obtain ⟨result, _, _, rest⟩ := bind_ok.mp got
-    cases result <;> dsimp only at rest <;> rw [pure_apply] at rest <;> cases rest
+    case isFalse => rw [EIO.pure_eq] at got; cases got; exact .inr ⟨rfl, rfl⟩
+    obtain ⟨result, _, _, rest⟩ := EIO.bind_ok got
+    cases result <;> dsimp only at rest <;> rw [EIO.pure_eq] at rest <;> cases rest
     · exact .inr ⟨rfl, rfl⟩
     · exact .inl rfl
 
@@ -136,9 +103,9 @@ private theorem encodeIO_eq (x : ByteArray) (s : World) :
     (Grpc.Message.encodeIO x) s = .ok (Grpc.Message.encodeId x) s := by
   unfold Grpc.Message.encodeIO Grpc.Compression.compressIO
   dsimp only
-  rw [EIO.bind_of_ok _ (pure_apply x s)]
+  rw [EIO.bind_of_ok _ (EIO.pure_eq x s)]
   change (pure (Grpc.Message.encodeId x) : IO ByteArray) s = _
-  exact pure_apply _ s
+  exact EIO.pure_eq _ s
 
 private theorem payload_of_body {left right : ByteArray}
     (eq : Grpc.Message.encodeId left = Grpc.Message.encodeId right) : left = right := by
@@ -173,35 +140,35 @@ private theorem dispatch {method route : String}
   simp +decide only [requestHeaders, List.forIn_toArray, List.forIn_cons, List.forIn_nil,
     path, ct, auth, post, scheme, te, pure_bind, ↓reduceIte]
   conv => lhs; lhs; change ((pure (route, "application/grpc", "", "identity", "identity") : IO _) >>= _) s
-  rw [EIO.bind_of_ok _ (pure_apply _ s)]
+  rw [EIO.bind_of_ok _ (EIO.pure_eq _ s)]
   dsimp only
   simp +decide only [identity_negotiated, found, ite_eq_right (Nat.not_lt.mpr fits), ↓reduceIte]
   constructor
   · intro sent
-    obtain ⟨_, _, first, rest⟩ := bind_ok.mp sent
+    obtain ⟨_, _, first, rest⟩ := EIO.bind_ok sent
     cases first.symm.trans framed
-    obtain ⟨⟨reply, status⟩, mid, got, last⟩ := bind_ok.mp rest
+    obtain ⟨⟨reply, status⟩, mid, got, last⟩ := EIO.bind_ok rest
     rcases reply_status got with rfl | ⟨fail, rfl⟩
     · simp +decide only [Grpc.Status.ok] at last
-      obtain ⟨_, _, enc, ret⟩ := bind_ok.mp last
+      obtain ⟨_, _, enc, ret⟩ := EIO.bind_ok last
       rw [encodeIO_eq] at enc
       cases enc
-      rw [pure_apply] at ret
+      rw [EIO.pure_eq] at ret
       obtain ⟨same, rfl⟩ := EST.Out.ok.inj ret
       obtain rfl := payload_of_body (congrArg H2.StreamResponse.body same)
       exact got
     · simp +decide only [fail, Bool.true_and, ↓reduceIte] at last
-      rw [pure_apply] at last
+      rw [EIO.pure_eq] at last
       obtain ⟨same, rfl⟩ := EST.Out.ok.inj last
       have emptySize := congrArg (fun r : H2.StreamResponse => r.body.size) same
       change ByteArray.empty.size = ((ByteArray.empty.push 0 ++ Bytes.BE.u32Bytes payload.size.toUInt32) ++ payload).size at emptySize
       simp only [ByteArray.size_append, ByteArray.size_push] at emptySize
       omega
   · intro ran
-    refine bind_ok.mpr ⟨_, _, framed, ?_⟩
-    refine bind_ok.mpr ⟨_, _, ran, ?_⟩
+    refine EIO.bind_ok_iff.mpr ⟨_, _, framed, ?_⟩
+    refine EIO.bind_ok_iff.mpr ⟨_, _, ran, ?_⟩
     simp +decide only [Grpc.Status.ok]
-    exact bind_ok.mpr ⟨Grpc.Message.encodeId payload, b, encodeIO_eq payload b, pure_apply _ b⟩
+    exact EIO.bind_ok_iff.mpr ⟨Grpc.Message.encodeId payload, b, encodeIO_eq payload b, EIO.pure_eq _ b⟩
 
 /-- One uncompressed frame with its exact length prefix and the pinned
 deframer's successful singleton result. This records the state at dispatch. -/
@@ -273,7 +240,7 @@ public theorem submit_served {build : Build} {result : Result} (stream : UInt32)
     streamHandler scope service stream (requestHeaders "Submit") data true false s =
       .ok (successResponse (receipt (echo input) result)) b := by
   apply (submit_served_iff stream frame).mpr
-  exact submit_route.mpr (answered frame.bounded parsed called (pure_apply _ b))
+  exact submit_route.mpr (answered frame.bounded parsed called (EIO.pure_eq _ b))
 
 /-- The service read fixes the observation encoded by this callback.
 A later invocation with identical input can observe a different state. -/

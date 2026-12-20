@@ -2,7 +2,7 @@ module
 
 public import HydraWorker.ExecutionAuthority.Observation
 public import HydraWorker.ExecutionAuthority.Core
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraFoundationProof.Mutex
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Observation
@@ -14,63 +14,40 @@ open Hydra.WorkerExecution (Phase)
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private abbrev Returns {α} (act : IO α) (a : α) (s t : Token) := act s = .ok a t
+private abbrev Returns {α} (act : IO α) (a : α) (s t : World) := act s = .ok a t
 
 variable {Output Decision : Type}
     {worker : Worker UInt64 UInt64 String Output Decision}
-    {handle : DispatchHandle} {s t : Token}
+    {handle : DispatchHandle} {s t : World}
 
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
-  EIO.bind_ok ok
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  EIO.pure_ok ok
-
-private theorem locked {α β} (m : Std.Mutex α) (body : Std.AtomicT α BaseIO β) (s : Token) :
+private theorem locked {α β} (m : Std.Mutex α) (body : Std.AtomicT α BaseIO β) (s : World) :
     (m.atomically body s).val = (body (Mutex.ref m) (m.mutex.lock s).state).val :=
   Mutex.atomically_BaseIO_val m body s
 
-private theorem st_bind {α β} (x : BaseIO α) (f : α → BaseIO β) (s : Token) :
-    (x >>= f) s = f (x s).val (x s).state :=
-  BaseIO.bind_eq x f s
-
-private theorem read_bind {α β} (f : α → Std.AtomicT α BaseIO β) (r : IO.Ref α) (s : Token) :
+private theorem read_bind {α β} (f : α → Std.AtomicT α BaseIO β) (r : IO.Ref α) (s : World) :
     (get >>= f) r s = f ((r.get : BaseIO α) s).val r ((r.get : BaseIO α) s).state := by
   rw [AtomicT.bind_apply, AtomicT.get_apply, BaseIO.bind_eq]
 
-private theorem st_pure {α} (a : α) (s : Token) :
-    (pure a : BaseIO α) s = .mk a s :=
-  BaseIO.pure_eq a s
-
-private theorem atomic_pure_none {α β} (r : IO.Ref α) (s : Token) :
+private theorem atomic_pure_none {α β} (r : IO.Ref α) (s : World) :
     ((pure none : Std.AtomicT α BaseIO (Option β)) r s).val = none := by
   rw [AtomicT.pure_BaseIO_eq]
 
-private theorem atomic_map_lift {α β γ} (f : β → γ) (x : BaseIO β) (r : IO.Ref α) (s : Token) :
+private theorem atomic_map_lift {α β γ} (f : β → γ) (x : BaseIO β) (r : IO.Ref α) (s : World) :
     ((f <$> (liftM x : Std.AtomicT α BaseIO β)) r s).val = f (x s).val :=
   AtomicT.map_lift_BaseIO_val f x r s
 
-private theorem lift_base_toIO {α : Type} {x : BaseIO α} {a : α} {s t : Token}
-    (h : (liftM x : IO α) s = .ok a t) : x s = .mk a t :=
-  EIO.lift_BaseIO_ok h
-
-private theorem phase_eq (row : Entry UInt64 UInt64 String Output) (s : Token) :
+private theorem phase_eq (row : Entry UInt64 UInt64 String Output) (s : World) :
     (row.observe s).val.phase = row.phase := by
   unfold Entry.observe
   cases row.action with
-  | none => simp only [st_bind, st_pure]
+  | none => simp only [BaseIO.bind_eq, BaseIO.pure_eq]
   | some task =>
-    simp only [st_bind]
+    simp only [BaseIO.bind_eq]
     cases IO.hasFinished task s with
     | mk done u =>
       cases done
-      · simp only [Bool.false_eq_true, ↓reduceIte, st_bind, st_pure]
-      · simp only [↓reduceIte, st_bind, st_pure]
+      · simp only [Bool.false_eq_true, ↓reduceIte, BaseIO.bind_eq, BaseIO.pure_eq]
+      · simp only [↓reduceIte, BaseIO.bind_eq, BaseIO.pure_eq]
 
 private theorem local_read {value : Observation Output}
     (h : (worker.observeLocal handle s).val = some value) :
@@ -106,7 +83,7 @@ private theorem member {rows : Array (Entry UInt64 UInt64 String Output)} {i row
 
 private theorem pure_phase {x y : Observation Output}
     (h : Returns (pure (some x)) (some y) s t) : x.phase = y.phase := by
-  obtain ⟨heq, _⟩ := eio_pure_ok h
+  obtain ⟨heq, _⟩ := EIO.pure_ok h
   exact congrArg Observation.phase (Option.some.inj heq)
 
 private theorem local_phase {value : Observation Output}
@@ -114,20 +91,20 @@ private theorem local_phase {value : Observation Output}
     ∃ u row, worker.verify s = .ok () u ∧ (worker.observeLocal handle u).val = some row ∧
       row.phase = value.phase := by
   unfold observe at h
-  obtain ⟨_, u, check, rest⟩ := eio_bind_ok h
-  obtain ⟨seen, v, localIO, ret⟩ := eio_bind_ok rest
+  obtain ⟨_, u, check, rest⟩ := EIO.bind_ok h
+  obtain ⟨seen, v, localIO, ret⟩ := EIO.bind_ok rest
   cases seen with
-  | none => cases (eio_pure_ok ret).1
+  | none => cases (EIO.pure_ok ret).1
   | some row =>
     refine ⟨u, row, check, ?_, ?_⟩
-    · exact congrArg ST.Out.val (lift_base_toIO localIO)
+    · exact congrArg ST.Out.val (EIO.lift_BaseIO_ok localIO)
     · change Returns _ (some value) v t at ret
       simp only at ret
       split at ret
       · exact pure_phase ret
       · split at ret
         · split at ret
-          · obtain ⟨_, _, _, reply⟩ := eio_bind_ok ret
+          · obtain ⟨_, _, _, reply⟩ := EIO.bind_ok ret
             split at reply <;> (have eq := pure_phase reply; exact eq)
           · exact pure_phase ret
         · exact pure_phase ret
@@ -137,7 +114,7 @@ lock. Project the actual entry array read under that lock to handles and
 phases. This proposition describes an internal IO boundary, not a second
 read of the worker at reply time. -/
 public def CacheRead (worker : Worker UInt64 UInt64 String Output Decision)
-    (s : Token) (rows : Array (DispatchHandle × Phase)) : Prop :=
+    (s : World) (rows : Array (DispatchHandle × Phase)) : Prop :=
   ∃ u, worker.verify s = .ok () u ∧
     rows = (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock u).state).val.map
       fun row => (row.handle, row.phase)
@@ -161,7 +138,7 @@ and the two protected reads made before opening a private attachment.
 The authority supplies one retained history for these separate reads. -/
 public def RetiredRead (worker : Worker UInt64 UInt64 String Output Decision)
     (winner : Hydra.Completion.Key → IO (Option (Hydra.Completion.GrantRecovery.Dispatch UInt64 UInt64 String)))
-    (handle : DispatchHandle) (value : Observation Output) (s t : Token) : Prop :=
+    (handle : DispatchHandle) (value : Observation Output) (s t : World) : Prop :=
   ∃ journal boundary launches a b c d claim entries u,
     worker.managed = some (journal, boundary) ∧ worker.launches = some launches ∧
     worker.verify s = .ok () a ∧ winner handle.key a = .ok (some handle.dispatch) b ∧
@@ -173,25 +150,6 @@ public def RetiredRead (worker : Worker UInt64 UInt64 String Output Decision)
     ({ worker with entries } : Worker UInt64 UInt64 String Output Decision).observe handle u =
       .ok (some value) t
 
-private theorem optionT_bind_some {α β : Type} {x : OptionT IO α} {k : α → OptionT IO β}
-    {v : β} {s t : Token}
-    (ok : (x >>= k).run s = .ok (some v) t) :
-    ∃ a m, x.run s = .ok (some a) m ∧ (k a).run m = .ok (some v) t :=
-  OptionT.bind_some ok
-
-private theorem optionT_lift_some {α : Type} {x : IO α} {a : α} {s t : Token}
-    (ok : (OptionT.lift x).run s = .ok (some a) t) : x s = .ok a t :=
-  OptionT.lift_some ok
-
-private theorem optionT_guard_some {p : Prop} [Decidable p] {s t : Token}
-    (ok : (guard p : OptionT IO Unit).run s = .ok (some ()) t) : p ∧ s = t :=
-  OptionT.guard_some ok
-
-private theorem optionT_pure_some {α : Type} {o : Option α} {a : α} {s t : Token}
-    (ok : (OptionT.mk (pure o) : OptionT IO α).run s = .ok (some a) t) :
-    o = some a ∧ s = t :=
-  OptionT.pure_some ok
-
 /-- An unavailable winner, launch record, or quiescence receipt cannot
 supply historical evidence. No release or current path check is implied. -/
 public theorem observeRetired_source
@@ -199,36 +157,36 @@ public theorem observeRetired_source
     {value : Observation Output} (h : worker.observeRetired winner handle s = .ok (some value) t) :
     worker.RetiredRead winner handle value s t ∧ ∃ output, value.reply = some (.ok output) := by
   unfold observeRetired at h
-  obtain ⟨pair, s1, hMan, h⟩ := optionT_bind_some h
-  obtain ⟨managed, rfl⟩ := optionT_pure_some hMan
+  obtain ⟨pair, s1, hMan, h⟩ := OptionT.bind_some h
+  obtain ⟨managed, rfl⟩ := OptionT.pure_some hMan
   obtain ⟨journal, boundary⟩ := pair
-  obtain ⟨launches, s2, hLaunch, h⟩ := optionT_bind_some h
-  obtain ⟨launch, rfl⟩ := optionT_pure_some hLaunch
-  obtain ⟨_, a, hVer, h⟩ := optionT_bind_some h
-  have verify := optionT_lift_some hVer
-  obtain ⟨win, b, hWin, h⟩ := optionT_bind_some h
-  have chosen := optionT_lift_some hWin
-  obtain ⟨_, b', g1, h⟩ := optionT_bind_some h
-  obtain ⟨same, rfl⟩ := optionT_guard_some g1
+  obtain ⟨launches, s2, hLaunch, h⟩ := OptionT.bind_some h
+  obtain ⟨launch, rfl⟩ := OptionT.pure_some hLaunch
+  obtain ⟨_, a, hVer, h⟩ := OptionT.bind_some h
+  have verify := OptionT.lift_some hVer
+  obtain ⟨win, b, hWin, h⟩ := OptionT.bind_some h
+  have chosen := OptionT.lift_some hWin
+  obtain ⟨_, b', g1, h⟩ := OptionT.bind_some h
+  obtain ⟨same, rfl⟩ := OptionT.guard_some g1
   rw [same] at chosen
-  obtain ⟨perm, c, hPerm, h⟩ := optionT_bind_some h
-  have retired := optionT_lift_some hPerm
-  obtain ⟨_, c', g2, h⟩ := optionT_bind_some h
-  obtain ⟨eq, rfl⟩ := optionT_guard_some g2
+  obtain ⟨perm, c, hPerm, h⟩ := OptionT.bind_some h
+  have retired := OptionT.lift_some hPerm
+  obtain ⟨_, c', g2, h⟩ := OptionT.bind_some h
+  obtain ⟨eq, rfl⟩ := OptionT.guard_some g2
   rw [eq] at retired
-  obtain ⟨claim, d, found, h⟩ := optionT_bind_some h
+  obtain ⟨claim, d, found, h⟩ := OptionT.bind_some h
   unfold managedPermission at found
-  obtain ⟨read, u, actual, checked⟩ := eio_bind_ok found
-  obtain ⟨ok, rfl⟩ := eio_pure_ok checked
+  obtain ⟨read, u, actual, checked⟩ := EIO.bind_ok found
+  obtain ⟨ok, rfl⟩ := EIO.pure_ok checked
   obtain ⟨rfl, identity⟩ := Option.filter_eq_some_iff.mp ok
-  obtain ⟨_, d', g3, h⟩ := optionT_bind_some h
-  obtain ⟨quiet, rfl⟩ := optionT_guard_some g3
-  obtain ⟨entries, u', hNew, h⟩ := optionT_bind_some h
-  have created := optionT_lift_some hNew
-  obtain ⟨seen, v, result, h⟩ := optionT_bind_some h
-  obtain ⟨_, v', g4, h⟩ := optionT_bind_some h
-  obtain ⟨success, rfl⟩ := optionT_guard_some g4
-  obtain ⟨heq, rfl⟩ := eio_pure_ok h
+  obtain ⟨_, d', g3, h⟩ := OptionT.bind_some h
+  obtain ⟨quiet, rfl⟩ := OptionT.guard_some g3
+  obtain ⟨entries, u', hNew, h⟩ := OptionT.bind_some h
+  have created := OptionT.lift_some hNew
+  obtain ⟨seen, v, result, h⟩ := OptionT.bind_some h
+  obtain ⟨_, v', g4, h⟩ := OptionT.bind_some h
+  obtain ⟨success, rfl⟩ := OptionT.guard_some g4
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok h
   cases Option.some.inj heq
   refine ⟨⟨journal, boundary, launches, a, b, c, _, claim, entries, u', managed, launch,
     verify, chosen, retired, actual, of_decide_eq_true identity, quiet, created, ?_⟩, ?_⟩

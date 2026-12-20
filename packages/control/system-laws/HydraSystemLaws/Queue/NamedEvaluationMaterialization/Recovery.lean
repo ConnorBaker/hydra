@@ -7,7 +7,7 @@ import all HydraQueueSQLite.NamedEvaluationMaterialization
 import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
 import all HydraQueueLaws.Registry.ReportMaterialization.History
 import all HydraRegistryLaws.Protocol.ReportMaterialization
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Compare the registration effects of a failed visit to the durable
 prefix observed later. A different writer may have committed that prefix
@@ -24,7 +24,6 @@ open Hydra.Evaluator
 open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Writer" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
@@ -36,7 +35,7 @@ variable {scope : SQLite.Scope} {sqlite ledger : System.FilePath} {journal : SQL
     {limits : Array Limit} {rules : Array Rule} {grant : RecordedGrant} {work : Descriptor}
     {stream xs ys : List Row} {outcome : IetsJournal.TerminalOutcome} {before after : SQLite.Position}
     {state final current : Model} {all saved more receipts pairs hidden : Pairs}
-    {page : Batch} {prior : SQLite.Rows} {s t u : Token} {complete : Bool}
+    {page : Batch} {prior : SQLite.Rows} {s t u : World} {complete : Bool}
     {lost : Option (Item ByteArray)} {left right : List (Nat × Item ByteArray)}
 
 private theorem Linear.prepend {ps : Pairs} {gap : List (Nat × Item ByteArray)}
@@ -59,7 +58,7 @@ private theorem Linear.append {ps qs : Pairs} (first : Linear state ps final)
 /-- The deployed named consumer uses the pure callback. For each actual
 positive parent reply the registry supplies its own transition, possibly
 with intervening client operations. The callback adds no state change. -/
-public theorem linear_rounds {rep : Token → Model → Prop}
+public theorem linear_rounds {rep : World → Model → Prop}
     (rounds : Runtime.Rounds registry (fun _ _ => pure ()) s pairs t)
     (initial : rep s state)
     (positive : ∀ a b start item key, rep a start →
@@ -69,7 +68,7 @@ public theorem linear_rounds {rep : Token → Model → Prop}
   induction rounds with
   | nil => exact ⟨state, .gap state [], initial⟩
   | push _ registered callback ih =>
-    have hvw : ∀ {a b : Token}, (pure () : IO Unit) a = .ok () b → a = b := fun h =>
+    have hvw : ∀ {a b : World}, (pure () : IO Unit) a = .ok () b → a = b := fun h =>
       Triple.of_ok h (by set_option experimental.vcgen true in vcgen; assumption)
     obtain rfl := hvw callback
     obtain ⟨_, earlier, represented⟩ := ih
@@ -175,7 +174,7 @@ public theorem Pass.recovery
 
 /-- The named adapter forwards this request to the parent registry at the same IO state. -/
 public def Forwarded (registry : Writer) (grant : RecordedGrant) (work : Descriptor)
-    (item : Item (Except String ByteArray)) (bytes : ByteArray) (t : Token) : Prop :=
+    (item : Item (Except String ByteArray)) (bytes : ByteArray) (t : World) : Prop :=
   (attributedRegistry registry (parent grant) work.attempt).ensure item t =
     registry.ensure (rekey grant item bytes) t
 
@@ -229,7 +228,7 @@ submission. Its guards refer to the exact enrolled grant, confirmed work,
 producer, poll and prior observations used by the deployed sweep. -/
 public theorem failed_visit {ε : Type} {registrations : RegistrationSource}
     {store : Store} {resolve : String → Option (Endpoint ε)} {endpoint : Endpoint ε}
-    {config : Config} {a b c d : Token} {cause : IO.Error}
+    {config : Config} {a b c d : World} {cause : IO.Error}
     (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
     (matched : rules = config.selections.filter (fun rule =>
       rule.authority == work.authority && rule.profile == work.profile))
@@ -276,7 +275,7 @@ public theorem failed_visit {ε : Type} {registrations : RegistrationSource}
 /-- Apply the authority law one call at a time. A hidden receipt is
 allowed only for the parent invocation which actually raised an error.
 For a refusal the represented state stops at the last positive reply. -/
-public theorem Pass.linear {rep : Token → Model → Prop}
+public theorem Pass.linear {rep : World → Model → Prop}
     (pass : Pass registry limits rules grant work prior page.reports s t complete pairs lost)
     (initial : rep s state)
     (positive : ∀ a b start item key, rep a start →
@@ -299,7 +298,7 @@ public theorem Pass.linear {rep : Token → Model → Prop}
 /-- Reading a matching range through the SQLite handle supplies the row
 bound and retained seal. The explanation of that observed checkpoint
 can use a different writer, later suffix or page partition. -/
-public theorem Pass.readback {r z : Token} {reopened : SQLite.Journal}
+public theorem Pass.readback {r z : World} {reopened : SQLite.Journal}
     (pass : Pass registry limits rules grant work prior page.reports s t complete pairs lost)
     (effect : Hidden lost hidden)
     (earlier : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)
@@ -344,8 +343,8 @@ unanswered effect anywhere on the same registry history. -/
 public theorem History.interrupted_call {first : List Row}
     {earlier rest : List (Item (Except String ByteArray))}
     {item : Item (Except String ByteArray)} {bytes : ByteArray}
-    {base : Model} {calls : List (Nat × Item ByteArray)} {rep : Token → Model → Prop}
-    {r z : Token} {reopened : SQLite.Journal}
+    {base : Model} {calls : List (Nat × Item ByteArray)} {rep : World → Model → Prop}
+    {r z : World} {reopened : SQLite.Journal}
     (old : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)
     (opened : Opened sqlite ledger journal) (pinned : journal.scope = scope)
     (lookup : Lookup sqlite ledger scope grant xs before.next page.reports u)
@@ -373,7 +372,7 @@ public theorem History.interrupted_call {first : List Row}
         pairs.length = earlier.length ∧ saved ++ pairs ++ [(request, key)] <+: receipts ∧
         (∀ upper, current.ensure upper request = (.registered key, current)) ∧
         (∀ m k, AtCut base calls m → recorded m request k → k = key) ∧
-        ∃ (writer : Writer) (a b : Token), writer.ensure request a = .ok (.registered key) b := by
+        ∃ (writer : Writer) (a b : World), writer.ensure request a = .ok (.registered key) b := by
   let request := rekey grant item bytes
   obtain ⟨ps, rounds, count, forwarded, order⟩ :=
     at_call through classified confirmed producer built opened pinned lookup read bounds

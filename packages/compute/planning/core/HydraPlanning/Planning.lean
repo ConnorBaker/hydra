@@ -121,13 +121,13 @@ private def invoke {OperationId Claimant Descriptor PlannerError : Type}
     (offers : Offers OperationId Claimant Descriptor)
     (request : Snapshot → IO (Except PlannerError Snapshot.Plan))
     (refine : Option (OfferedRefinement OperationId Claimant Descriptor)) :
-    IO (Except (Error PlannerError) (Snapshot.Plan × Option Effect)) := do
-  match ← request offers.snapshot with
-  | .error cause => return .error (.plannerRejected cause)
-  | .ok incumbent =>
-    let some compare := refine | return .ok (incumbent, none)
-    if let .error reason := offers.snapshot.validate incumbent then return .error (.invalidPlan reason)
-    return .ok (← compare offers incumbent).result
+    IO (Except (Error PlannerError) (Snapshot.Plan × Option Effect)) := ExceptT.run do
+  let incumbent ← match ← ExceptT.lift (request offers.snapshot) with
+    | .error cause => throw (.plannerRejected cause)
+    | .ok incumbent => pure incumbent
+  let some compare := refine | return (incumbent, none)
+  if let .error reason := offers.snapshot.validate incumbent then throw (.invalidPlan reason)
+  return (← compare offers incumbent).result
 
 /-- Send one observed snapshot, validate the whole reply against it, and return
 the corresponding original calls in reply order. Admission still applies the

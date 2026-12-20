@@ -46,26 +46,6 @@ private theorem openResult {prior : State id attempt count} {fuel result}
   | done => exact ⟨_, rfl⟩
   | more _ _ _ _ ih => exact ih
 
-private theorem ioStep {α β : Type} {x : IO α} {k : α → IO β} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
 private theorem terminalStep
     {cur : Journal.PullSession (Option ReportRanges.Header × Option Nat)}
     {a b : World}
@@ -86,47 +66,47 @@ private theorem terminalStep
           val = .inl ⟨(next.header, some c.sourceSize), next.bytes⟩)) := by
   unfold readTerminalStep at step
   dsimp only at step ⊢
-  obtain ⟨answer, u, call, decided⟩ := ioStep.mp step
+  obtain ⟨answer, u, call, decided⟩ := Hydra.WP.EIO.bind_ok step
   rcases answer with failure | ⟨tag, bytes⟩
   · cases failure
-    case invalidRequest | transport | invalidReply => cases (eio_pure_ok decided).1
+    case invalidRequest | transport | invalidReply => cases (Hydra.WP.EIO.pure_ok decided).1
     dsimp only at decided
     split at decided
-    · obtain ⟨result, v, opened, done⟩ := ioStep.mp decided
+    · obtain ⟨result, v, opened, done⟩ := Hydra.WP.EIO.bind_ok decided
       cases result with
-      | error => cases (eio_pure_ok done).1
+      | error => cases (Hydra.WP.EIO.pure_ok done).1
       | ok res =>
-        obtain ⟨hd, rfl⟩ := eio_pure_ok done
+        obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok done
         obtain ⟨w, eq⟩ := openResult (OpenSource.calls opened)
         exact .inl ⟨res.1, ⟨attempt, w, count, #[], none⟩,
           (Except.ok.inj hd).symm.trans (congrArg Sum.inr (Prod.ext rfl eq)), rfl⟩
-    · cases (eio_pure_ok decided).1
+    · cases (Hydra.WP.EIO.pure_ok decided).1
   dsimp only at decided
   cases decoded : decodeTerminalChunk attempt count cur.bytes.size budget bytes with
   | error =>
     rw [decoded] at decided
-    cases (eio_pure_ok decided).1
+    cases (Hydra.WP.EIO.pure_ok decided).1
   | ok c =>
     rw [decoded] at decided
     have success : Decoded endpoint deadline id attempt count cur.bytes.size budget a u tag c :=
       ⟨bytes, call, decoded⟩
     dsimp only at decided
     split at decided
-    · cases (eio_pure_ok decided).1
+    · cases (Hydra.WP.EIO.pure_ok decided).1
     let prior : State id attempt count := ⟨cur.header.1, cur.bytes, none⟩
     rcases accepted : prior.accept ⟨tag, ⟨c.attempt, c.reportCount, c.offset,
         ⟨c.sourceSize + c.outcomeSize, c.snapshot⟩, none, c.bytes⟩⟩ with _ | next
     · rw [accepted] at decided
-      cases (eio_pure_ok decided).1
+      cases (Hydra.WP.EIO.pure_ok decided).1
     rw [accepted] at decided
     dsimp only at decided
     by_cases full : next.bytes.size = c.sourceSize + c.outcomeSize
     · simp only [terminalPage?, full, beq_self_eq_true, ↓reduceIte] at decided
-      obtain ⟨hd, rfl⟩ := eio_pure_ok decided
+      obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok decided
       exact .inr ⟨tag, c, next, success, accepted, .inl ⟨full, _, by simp [terminalPage?, full],
         (Except.ok.inj hd).symm⟩⟩
     · simp only [terminalPage?, beq_eq_false_iff_ne.mpr full, Bool.false_eq_true, ↓reduceIte] at decided
-      obtain ⟨hd, rfl⟩ := eio_pure_ok decided
+      obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok decided
       exact .inr ⟨tag, c, next, success, accepted, .inr ⟨full, (Except.ok.inj hd).symm⟩⟩
 
 /-- An installed qualified terminal read that returns a sealed page recovers

@@ -4,7 +4,7 @@ public import HydraElasticity.WarmPool.Pressure
 public import HydraElasticityLaws.WarmPool.Verified
 import all HydraElasticityLaws.WarmPool.Verified
 import all HydraElasticity.WarmPool
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Positive pressure changes the target for a single controller turn.
 The UTC mapping, population identity and source demand observation are
@@ -103,25 +103,9 @@ public theorem replay {rule : Rule} {worker : Worker} {source : Demand}
 
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {ledger : Ledger} {provider : Provider} {graceMs : Nat}
   {clock : IO Nat} {worker : Worker} {since idle : Option Idle}
-  {action : Action} {s t : Token}
-
-section
-set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {u v : Token} (ok : (x >>= f) u = .ok b v) :
-    ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a w hx _ _ hf
-  exact ⟨a, w, hx, hf⟩
-
-end
+  {action : Action} {s t : World}
 
 /-- A positive hint cannot contract. Every normal return discards old
 idle evidence, even on a warm worker that requires no writes. -/
@@ -130,12 +114,12 @@ public theorem warm {v : Nat}
       .ok (idle, action) t) :
     idle = none ∧ (action = .running ∨ action = .warming ∨ action = .activated) := by
   unfold reconcile at ok
-  obtain ⟨_, _, _, ok⟩ := eioBindOk ok
-  obtain ⟨_, _, _, ok⟩ := eioBindOk ok
-  obtain ⟨_, _, _, ok⟩ := eioBindOk ok
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   split at ok
   · split at ok
-    · rw [pure_run] at ok
+    · rw [EIO.pure_eq] at ok
       split at ok <;> cases ok <;> simp
     · obtain ⟨cold, ready | ⟨activated, _⟩⟩ := activate_result ok
       · exact ⟨cold, .inr (.inl ready)⟩
@@ -144,7 +128,7 @@ public theorem warm {v : Nat}
 
 /-- Keep the exact original controller invariant across changing hints.
 A successful pressure turn starts a new history for the same worker. -/
-public theorem carries {signal : Option Nat} {past : List Token}
+public theorem carries {signal : Option Nat} {past : List World}
     (prior : Carries ledger provider graceMs clock worker past since)
     (ok : reconcile ledger provider graceMs clock (effective worker signal) since s =
       .ok (idle, action) t) :

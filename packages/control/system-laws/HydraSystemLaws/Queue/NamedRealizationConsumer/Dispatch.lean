@@ -6,7 +6,7 @@ public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
 public import HydraCompletionApi.ReservedGrant
 public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Cold
 import all HydraWorkerLaws.WorkerDispatch.Grant
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraCompletionApi.ReservedGrant
 import all HydraCompletionApi.Reservation
 import all HydraSystemLaws.Queue.NamedRealizationConsumer.Poll
@@ -39,24 +39,6 @@ open Hydra.WP Std.WP
   ⟨row.call.key, ⟨row.call.operation, row.call.request.claimant,
     row.assignment, row.call.request.descriptor⟩⟩
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : Token) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem eio_throw_eq {ε α : Type} (e : ε) (s : Token) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem io_ofExcept_eq {ε α : Type} [ToString ε] (a : α) (s : Token) :
-    (IO.ofExcept (.ok a : Except ε α) : IO α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-  · rename_i _ heq; cases heq; rfl
-  · rename_i _ heq; cases heq
 local notation "State" => GrantRecovery.State UInt64 UInt64 String
 local notation "Path" => ReflTransGen GrantRecovery.State.Step
 
@@ -189,23 +171,23 @@ public structure Ready (scan : Scan K) (clients : Std.HashMap UInt64 ScopedTrans
   /-- Inner launch descriptor. -/
   payload : String
   /-- Task entry. -/
-  entryAt : Token
+  entryAt : World
   /-- Input to the receipt lookup. -/
-  readAt : Token
+  readAt : World
   /-- Input to the charge check. -/
-  heldAt : Token
+  heldAt : World
   /-- Local verification after the charge check. -/
-  checkedAt : Token
+  checkedAt : World
   /-- Input to current dispatch lookup. -/
-  dispatchAt : Token
+  dispatchAt : World
   /-- Client entry for Bind. -/
-  bindAt : Token
+  bindAt : World
   /-- Client entry for Observe. -/
-  observeAt : Token
+  observeAt : World
   /-- Client entry for Start. -/
-  startAt : Token
+  startAt : World
   /-- Transport entry after the last successful check. -/
-  sendAt : Token
+  sendAt : World
   /-- The held inventory and store share the reservation lineage. -/
   pin : ledger.store.authority.lineage = some scan.pin
   /-- Both handles and the client use the configured SQLite path. -/
@@ -251,7 +233,7 @@ private theorem Ready.sent (v : Ready scan clients row sample) :
     set_option experimental.vcgen true in vcgen <;> simp_all [v.authorized]
 
 private theorem Ready.failed (v : Ready scan clients row sample)
-    {grant : Grant} (same : grant.handle = handle row) {failure : Control.Failure} {t : Token}
+    {grant : Grant} (same : grant.handle = handle row) {failure : Control.Failure} {t : World}
     (lost : (v.tr.send v.id.scope (handle row) .start).toIO v.sendAt = .ok (.error failure) t) :
     v.client.advance grant (pure <| Replay.matchesOutput v.work ·) v.bindAt =
       .ok (.error (.command .start failure)) t := by
@@ -274,18 +256,18 @@ private theorem Ready.failed (v : Ready scan clients row sample)
       set_option experimental.vcgen true in vcgen <;> simp_all
     dsimp only [ExceptT.mk]
     rw [EIO.bind_of_ok _ lifted]
-    exact eio_pure_eq _ t
+    exact EIO.pure_eq _ t
   have stop {α β : Type} {x : ExceptT Error IO α} {e : Error}
       (f : α → ExceptT Error IO β) (h : x.run v.startAt = .ok (.error e) t) :
       (x >>= f).run v.startAt = .ok (.error e) t := by
     change (x.run >>= ExceptT.bindCont f) v.startAt = _
     rw [EIO.bind_of_ok _ h]
-    exact eio_pure_eq _ t
+    exact EIO.pure_eq _ t
   exact stop _ failed
 
 private theorem Ready.advanced (v : Ready scan clients row sample)
     {grant : Grant} (same : grant.handle = handle row)
-    {result : Hydra.WorkerExecution.StartResult} {u t : Token}
+    {result : Hydra.WorkerExecution.StartResult} {u t : World}
     (reply : (v.tr.send v.id.scope (handle row) .start).toIO v.sendAt = .ok (.ok (.start result)) u)
     (active : Sent v.client (handle row) .observe (.observation (some ⟨.active, none⟩)) u t) :
     v.client.advance grant (pure <| Replay.matchesOutput v.work ·) v.bindAt =
@@ -304,7 +286,7 @@ private theorem Ready.task_result (v : Ready scan clients row sample)
     (receipt : recover v.ledger.store.authority row.call v.readAt = .ok (.granted grant) v.heldAt)
     (current : sample.pendingDispatch row.call.key = some (handle row).dispatch)
     (release : Control.DispatchHandle → IO Unit)
-    {t : Token} {result : Except Error Progress}
+    {t : World} {result : Except Error Progress}
     (progress : v.client.advance grant (pure <| Replay.matchesOutput v.work ·) v.bindAt =
       .ok result t) :
     (∀ e, result = .error e → v.task release v.entryAt =
@@ -324,16 +306,16 @@ private theorem Ready.task_result (v : Ready scan clients row sample)
   erw [EIO.bind_of_ok _ v.verified]
   rw [v.descriptor]
   have parsed : IO.ofExcept (Except.ok (ε := String) (v.payload, v.work)) v.dispatchAt =
-      EST.Out.ok (v.payload, v.work) v.dispatchAt := io_ofExcept_eq _ v.dispatchAt
+      EST.Out.ok (v.payload, v.work) v.dispatchAt := IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
   erw [EIO.bind_of_ok _ parsed, EIO.bind_of_ok _ v.current]
   simp only [current, handle, ↓reduceIte, ← via.2.2]
   have unit : (pure v.client : IO Client) v.bindAt = EST.Out.ok v.client v.bindAt :=
-    eio_pure_eq _ v.bindAt
+    EIO.pure_eq _ v.bindAt
   erw [EIO.bind_of_ok _ unit, EIO.bind_of_ok _ progress]
   constructor
   · rintro e rfl
     dsimp only
-    exact EIO.bind_of_error _ (eio_throw_eq _ t)
+    exact EIO.bind_of_error _ (EIO.throw_eq _ t)
   · rintro r u rfl ok read
     dsimp only
     erw [EIO.bind_of_ok _ read]
@@ -341,7 +323,7 @@ private theorem Ready.task_result (v : Ready scan clients row sample)
     split
     · rename_i bad
       exact absurd (Option.some.inj (beq_iff_eq.mp bad)) ok
-    · exact eio_pure_eq () u
+    · exact EIO.pure_eq () u
 
 /-- Dispatch at the controller boundary. A failed Start reply fails this
 task even if the worker consumed permission. A start or adoption followed

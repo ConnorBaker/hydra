@@ -7,7 +7,7 @@ public import HydraRegistryApi.JobsetRunRegistry
 public import HydraPlanning.Planning
 public import HydraRegistryRealizationApi.RealizationRegistration
 public import Std.Data.HashSet.Basic
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraAdmission.LiveAdmission
 public import HydraAdmissionLaws.AdmissionLoop
 
@@ -33,7 +33,7 @@ a deferral in the state left by the reader. -/
 public theorem Routes.guard_run (routes : IO (Routes OperationId Claimant Descriptor))
     (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor)
     (call : Call OperationId Claimant Descriptor)
-    (submit : BaseIO (PreparedGrant.Result call)) (s : ST.Internal.Void IO.RealWorld) :
+    (submit : BaseIO (PreparedGrant.Result call)) (s : World) :
     Routes.guard routes authorize call submit s =
       match routes s with
       | .error _ u => .ok none u
@@ -70,7 +70,7 @@ public theorem Routes.guard_some_iff (routes : IO (Routes OperationId Claimant D
     (authorize : AdmissionLoop.Authorize OperationId Claimant Descriptor)
     (call : Call OperationId Claimant Descriptor)
     (submit : BaseIO (PreparedGrant.Result call)) (result : PreparedGrant.Result call)
-    (s t : ST.Internal.Void IO.RealWorld) :
+    (s t : World) :
     Routes.guard routes authorize call submit s = .ok (some result) t ↔
       ∃ ready u, routes s = .ok ready u ∧ ready call = true ∧
         authorize call submit u = .ok (some result) t := by

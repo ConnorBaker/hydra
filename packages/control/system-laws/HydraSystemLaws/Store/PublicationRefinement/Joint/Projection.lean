@@ -4,6 +4,7 @@ public import HydraSystemLaws.Store.PublicationRefinement.Joint
 import all HydraStore.PublicationEvidence
 import all HydraSystemLaws.Store.PublicationRefinement
 import Mathlib.Data.Set.Lattice.Indexed
+public import HydraFoundationProof.WP
 
 /-! Group the closed single-output bindings of a joint receiving capture
 by job. A projection is a logical certificate from that capture. It does
@@ -63,7 +64,7 @@ public theorem capture_projections {Job : Type*}
     {transcript : Job → Realization.ChainObservation} {origin : Job → Receipt}
     (query : ∀ n, Query (request n) (transcript n) (origin n))
     {nix : System.FilePath} {client : Nix.Client} {scope : Scope} {roots : Array Artifact}
-    {expected : Table} {s t : ST.Internal.Void IO.RealWorld} {whole : Receipt}
+    {expected : Table} {s t : Hydra.WP.World} {whole : Receipt}
     (captured : capture nix client scope roots (some expected) s = .ok whole t)
     (target : ∀ n, (query n).scope = scope ∧ (query n).selector = client.store ∧
       (origin n).scope.storeDir = scope.storeDir)

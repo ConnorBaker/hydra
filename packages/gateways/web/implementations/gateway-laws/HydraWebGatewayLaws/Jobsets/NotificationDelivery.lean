@@ -10,7 +10,7 @@ import all HydraNotifications.Notifications
 public import HydraNotificationsLaws.Notifications
 import all HydraNotifications.Notifications.Subscribers
 public import HydraNotificationsLaws.Notifications.Subscribers
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Notifications
 public import HydraNotificationsLaws.Notifications.Runtime
 public import HydraNotificationsLaws.Notifications.BuildDecisions
@@ -24,21 +24,21 @@ open Hydra.Controller.Notifications
 open BuildDecisions
 open BuildDecisions.V1 (outboxScope inboxScope)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Replies" => List ((Event × Subscriber) × Except IO.Error AttemptResult)
 local notation "History" => State (Event × Subscriber) Subscriber Payload Row
 
 /-- Observe both opens and the actual sweep, including individual failures. -/
 public structure Pass (route : Subscription) (journal : JournalAccess)
-    (history : String) (s : Token) (results : Replies) (t : Token) where
+    (history : String) (s : World) (results : Replies) (t : World) where
   /-- Scoped ledgers returned by reopening the publisher’s sender journal. -/
   sender : String → Ledger
   /-- Scoped ledgers returned by reopening this subscriber’s inbox. -/
   inbox : String → Ledger
   /-- IO state after the sender opens and before the inbox opens. -/
-  opened : Token
+  opened : World
   /-- IO state passed to the inventory read after both opens. -/
-  start : Token
+  start : World
   /-- The sender opened at its configured history identity. -/
   resumed : journal.resume journal.pin.identity s = .ok sender opened
   /-- The subscriber opened at its independently configured identity. -/
@@ -49,23 +49,20 @@ public structure Pass (route : Subscription) (journal : JournalAccess)
     ⟨.ok results, t⟩
 
 variable {route : Subscription} {journal : JournalAccess} {history : String}
-  {s t : Token} {results : Replies}
+  {s t : World} {results : Replies}
 
 /-- Returning a pass requires both exact pins and a successful inventory.
 The message transport can still fail on any individual occurrence. -/
 public theorem sweep_iff :
     route.sweep journal history s = .ok results t ↔
       Nonempty (Pass route journal history s results t) := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b' v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b' v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   unfold sweep
   constructor
   · intro run
-    obtain ⟨sender, a, opened, run⟩ := step run
-    obtain ⟨handler, b, connected, run⟩ := step run
+    obtain ⟨sender, a, opened, run⟩ := EIO.bind_ok run
+    obtain ⟨handler, b, connected, run⟩ := EIO.bind_ok run
     obtain ⟨inbox, resumed, rfl⟩ := Subscription.opened.mp connected
-    obtain ⟨reply, c, read, done⟩ := step run
+    obtain ⟨reply, c, read, done⟩ := EIO.bind_ok run
     cases reply with
     | error => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen; simp_all
     | ok res =>
@@ -146,28 +143,15 @@ public theorem sweep_error_iff {cause : IO.Error} :
             route.inbox.resume route.inbox.pin.identity opened = .ok inbox start ∧
             (sender (outboxScope history route.subscriber)).pending start = .error original t ∧
             cause = IO.userError (toString original)) := by
-  have io_bind_error {α β : Type} {x : IO α} {f : α → IO β} {e : IO.Error} {u v : Token} :
-      (x >>= f) u = .error e v ↔
-        x u = .error e v ∨ ∃ a w, x u = .ok a w ∧ f a w = .error e v := by
-    open Hydra.WP Std.WP in
-    constructor
-    · intro h
-      set_option experimental.vcgen true in
-      apply Triple.of_error h; vcgen
-      · right; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-      · left; subst_vars; exact ‹x u = _›
-    · rintro (hx | ⟨a, w, hx, hf⟩)
-      · exact Hydra.WP.EIO.bind_of_error _ hx
-      · exact Hydra.WP.EIO.bind_of_ok _ hx ▸ hf
   unfold sweep
-  erw [io_bind_error]
+  erw [EIO.bind_error_iff]
   refine or_congr Iff.rfl (exists_congr fun sender => exists_congr fun opened => and_congr_right fun _ => ?_)
-  erw [io_bind_error]
+  erw [EIO.bind_error_iff]
   have failed :
       route.receiver history opened = .error cause t ↔
         route.inbox.resume route.inbox.pin.identity opened = .error cause t := by
     unfold receiver
-    erw [io_bind_error]
+    erw [EIO.bind_error_iff]
     refine ⟨?_, Or.inl⟩
     rintro (bad | ⟨_, _, _, bad⟩)
     · exact bad
@@ -246,7 +230,7 @@ refines the model and the replacement inventory describes a continuation
 of that history, the second pass skips its key. Both handles may change. -/
 public theorem Pass.after_acknowledgement
     {replacement : JournalAccess} {other : JournalAccess}
-    {x y u : Token} {replies : Replies} {event : Event} {reply : WriteResult}
+    {x y u : World} {replies : Replies} {event : Event} {reply : WriteResult}
     {current : History} {inventory : List Row}
     (first : Pass route journal history s results t)
     (next : Pass ⟨route.subscriber, other⟩ replacement history x replies y)
@@ -292,7 +276,7 @@ determines whether its exact callback is attempted. An error after the
 effect alone cannot distinguish the two cases. A changed lookup can
 still prevent the attempt from contacting the recipient. -/
 public theorem Pass.retry_iff
-    {u : Token} {current : History} {inventory : List Row} {receipt : Option Row}
+    {u : World} {current : History} {inventory : List Row} {receipt : Option Row}
     (pass : Pass route journal history s results t)
     (row : Row) (known : current row.id = some ⟨row.binding, receipt⟩)
     (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start = .ok inventory u)
@@ -322,7 +306,7 @@ changes be the committed submissions of exact receipts. Each originally
 pending row appears in the replacement attempts exactly when absent from
 those commits. Neither pass needs to observe which submissions committed. -/
 public theorem Pass.after_cut
-    {replacement other : JournalAccess} {x y u v : Token} {replies : Replies}
+    {replacement other : JournalAccess} {x y u v : World} {replies : Replies}
     {initial : History} {inventory remaining : List Row}
     (first : Pass route journal history s results t)
     (next : Pass ⟨route.subscriber, other⟩ replacement history x replies y)

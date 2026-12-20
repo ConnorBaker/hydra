@@ -24,14 +24,12 @@ open NamedRealizationConsumer.Postgres
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
-local notation "Token" => World
-
 section
 set_option experimental.vcgen true
 
 /-- The exact registered proposal, winning comparison and independently
 retained enrollment on the evaluator history. -/
-public def Granted (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (s t : Token) : Prop :=
+public def Granted (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (s t : World) : Prop :=
   let e := r.evaluator.bound
   let c := e.config
   g.authority = r.authority.val ∧ g.assignment = 0 ∧
@@ -64,7 +62,7 @@ public theorem granted {r trigger s g t} (ok : evaluation r trigger s = .ok (som
 The last retained report determines the entire intent, including parent metadata,
 and the destination confirms this exact call and selection by key. -/
 public def Associated (r : Reader) (trigger : Scheduled.Trigger) (g : Grant)
-    (item : SelectedIntent) (call : Call) (s t : Token) : Prop :=
+    (item : SelectedIntent) (call : Call) (s t : World) : Prop :=
   ∃ u v rows w snapshot x work page offer y view,
     Granted r trigger g s u ∧ r.link.target.binding.verify u = .ok () v ∧
     r.children trigger v = .ok rows w ∧ rows.toList = [(item, call.key)] ∧

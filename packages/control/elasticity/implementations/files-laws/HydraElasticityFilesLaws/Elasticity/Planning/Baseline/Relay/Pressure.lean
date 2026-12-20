@@ -5,7 +5,7 @@ public import HydraElasticityLaws.WarmPool.PressureTrace
 import all HydraElasticityLaws.WarmPool.PressureTrace
 public import HydraElasticityFiles.WarmPool.Pressure
 import all HydraElasticity.WarmPool.Pressure.Observe
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Connect publication to standby pressure. The two IO executions have
 separate tokens. File agreement alone does not establish their order. -/
@@ -17,20 +17,13 @@ open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {ledger : Ledger} {rule : Pressure.Rule} {worker : Worker}
-  {path : System.FilePath} {started : Option Nat} {seen mark cpu : Nat} {u v : Token}
-
-private theorem pure_run {α : Type} (a : α) (s : Token) :
-    (pure a : IO α) s = .ok a s := by
-  apply Triple.ok_of
-  vcgen
+  {path : System.FilePath} {started : Option Nat} {seen mark cpu : Nat} {u v : World}
 
 /-- File coherence for this poll and this reader cut. The reader can fail.
 Any successful observation must give the same pair, possibly from another write.
 A later replacement between these operations can invalidate this premise. -/
-public def Visible (path : System.FilePath) (pair : Pair) (u : Token) : Prop :=
+public def Visible (path : System.FilePath) (pair : Pair) (u : World) : Prop :=
   ∀ other w, Pressure.readFile path u = .ok (some other) w → other = pair
 
 private theorem successful {α : Type} {action : IO α} {handle : IO.Error → IO α}
@@ -64,13 +57,13 @@ private theorem use_sample {start : Nat} {pair : Pair} {source : Demand} {cut : 
       apply_ite OptionT.run, pure_bind, Option.elim_some]
     rw [EIO.bind_of_ok _ file]
     simp only [gt_iff_lt, later, ↓reduceIte, pure_bind, Option.elim_some]
-    rw [EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ observed]; exact pure_run _ b)]
+    rw [EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ observed]; exact EIO.pure_eq _ b)]
     simp only [Option.elim_some]
     rw [EIO.bind_of_ok _ time]
     simp only [Option.elim_some]
-    exact pure_run _ v
+    exact EIO.pure_eq _ v
   rw [map_eq_pure_bind, EIO.bind_of_ok _ hRun]
-  exact pure_run _ v
+  exact EIO.pure_eq _ v
 
 private theorem marked {source : Demand} {pair : Pair} {cut : Nat}
     (yes : (Pressure.evaluate rule worker source pair cut seen).2 = some cpu) :
@@ -86,7 +79,7 @@ observes the source charge and passes the rule at its own cut. The reader
 uses the relay destination. The relay and command apply their own policies.
 The elapsed endpoint becomes the mark even if a later provider operation fails. -/
 public theorem published_pressure_iff {config : Config} {read : IO (Option Pair)}
-    {pair : Pair} {s t : Token}
+    {pair : Pair} {s t : World}
     (poll : relayOnce config read s = .ok (some pair) t)
     (same : path = config.meter.sample)
     (visible : Visible config.meter.sample pair u) :
@@ -114,7 +107,7 @@ public theorem published_pressure_iff {config : Config} {read : IO (Option Pair)
 /-- Given file agreement, an activated standby with no charge or baseline
 has a positive pressure witness for the same pair as a successful poll. -/
 public theorem published_activation {config : Config} {read : IO (Option Pair)}
-    {pair : Pair} {s t w x : Token} {signal : Option Nat} {demand : Demand}
+    {pair : Pair} {s t w x : World} {signal : Option Nat} {demand : Demand}
     {provider : Provider} {graceMs : Nat} {clock : IO Nat} {since idle : Option Idle}
     (poll : relayOnce config read s = .ok (some pair) t)
     (same : path = config.meter.sample)

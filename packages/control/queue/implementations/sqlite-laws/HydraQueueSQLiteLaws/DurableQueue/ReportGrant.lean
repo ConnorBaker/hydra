@@ -17,7 +17,7 @@ import all HydraAdmission.AdmissionLoop
 import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 import all HydraRegistryLaws.Execution.RealizationRegistration
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraAdmissionLaws.AdmissionLoop
 public import HydraAdmissionLaws.PreparedGrant
 
@@ -34,52 +34,6 @@ open Hydra.Controller.ReportMaterialization
 open Lean (Json)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem base_pure {α : Type} (x : α) (s : Token) :
-    (pure x : BaseIO α) s = ⟨x, s⟩ := by
-  apply Triple.BaseIO_of
-  vcgen
-
-private theorem base_bind {α β : Type} (x : BaseIO α) (f : α → BaseIO β) (s : Token) :
-    (x >>= f) s = f (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a t =>
-    cases hf : f a t with
-    | mk b u =>
-      apply Triple.BaseIO_of
-      vcgen <;> grind
-
-private theorem throw_bind_ne_ok {ε α β : Type} (e : ε) (f : α → EIO ε β) {b : β} {s t : Token}
-    (h : (throw e >>= f) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  vcgen
-
-private theorem base_map_eq_ok {ε α β : Type} {f : α → β} {x : BaseIO α} {b : β} {s t : Token}
-    (h : (f <$> (liftM x : EIO ε α)) s = .ok b t) : ∃ a, x s = .mk a t ∧ f a = b := by
-  apply Triple.of_ok h
-  vcgen
-  grind
-
-end
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 local notation "Limits" => Array ResourceReservation.Limit
 local notation "Store" => ReservedStore UInt64 UInt64 String
@@ -88,7 +42,7 @@ local notation "Log" => GrantProposalJournal.Journal UInt64 UInt64 String
 
 variable {sqlite registrations : System.FilePath} {scopes : Array String}
     {limits : Limits} {binding : RegistrationBinding} {policy : Option RealizationEligibility.Policy}
-    {routes : Routes} {journal : Log} {authority : Store} {call : Call} {s t : Token}
+    {routes : Routes} {journal : Log} {authority : Store} {call : Call} {s t : World}
 
 /-- The scheduler's opened guard reuses the registration path for the
 source observation and the reservation path and lineage for authorization. -/
@@ -99,20 +53,20 @@ public theorem opened {ledger : System.FilePath} {vector : Bool} {lineage : Ledg
   unfold SQLiteIdentity.openBinding at ok
   generalize (if vector then "hydra_resource_reserved" else "hydra_reserved") = domain at ok
   split at ok
-  · obtain ⟨⟨⟩, u, _, rest⟩ := bind_ok.mp ok
-    obtain ⟨⟨_, _⟩, v, _, done⟩ := bind_ok.mp rest
+  · obtain ⟨⟨⟩, u, _, rest⟩ := EIO.bind_ok ok
+    obtain ⟨⟨_, _⟩, v, _, done⟩ := EIO.bind_ok rest
     dsimp only at done
-    rw [pure_apply] at done
+    rw [EIO.pure_eq] at done
     cases done
     exact ⟨rfl, rfl⟩
-  · exact False.elim (throw_bind_ne_ok _ _ ok)
+  · exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
 
 /-- A submission observation in the named, paged queue with no withdrawals.
 The inner planner action uses live admission's reserve-then-grant store. -/
 public def Submitted (sqlite registrations : System.FilePath) (scopes : Array String)
     (limits : Limits) (binding : RegistrationBinding) (policy : Option RealizationEligibility.Policy)
     (routes : Routes) (journal : Log) (authority : Store) (call : Call) (result : PreparedGrant.Result call)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   AdmissionLoop.submit journal (reserving authority)
     (LiveAdmission.Routes.guard routes (authorizeSubmission binding {}
       (boundByKey sqlite registrations scopes (.named limits)) policy)) call s =
@@ -124,7 +78,7 @@ private theorem prepared {result : PreparedGrant.Result call}
       (boundByKey sqlite registrations scopes (.named limits)) policy) call
       (PreparedGrant.run journal (reserving authority) call) s = .ok (some result) t := by
   unfold Submitted AdmissionLoop.submit at sent
-  rw [base_bind] at sent
+  rw [BaseIO.bind_eq] at sent
   generalize LiveAdmission.Routes.guard routes (authorizeSubmission binding {}
       (boundByKey sqlite registrations scopes (.named limits)) policy) call
       (PreparedGrant.run journal (reserving authority) call) = action at sent ⊢
@@ -132,11 +86,11 @@ private theorem prepared {result : PreparedGrant.Result call}
   | error e v =>
     rw [EIO.toBaseIO_eq_error.mpr hact] at sent
     dsimp only at sent
-    rw [base_pure] at sent
+    rw [BaseIO.pure_eq] at sent
     cases sent
   | ok opt v =>
     rw [EIO.toBaseIO_eq_ok.mpr hact] at sent
-    cases opt <;> dsimp only at sent <;> rw [base_pure] at sent <;> cases sent
+    cases opt <;> dsimp only at sent <;> rw [BaseIO.pure_eq] at sent <;> cases sent
     rfl
 
 private theorem checks {result : PreparedGrant.Result call}
@@ -153,33 +107,37 @@ private theorem checks {result : PreparedGrant.Result call}
   have live : withdraws {} call a = .ok false a := by
     unfold withdraws
     dsimp only
-    simp [pure_apply]
+    simp [EIO.pure_eq]
   erw [EIO.bind_of_ok _ live] at ok
   simp only [Bool.false_eq_true, ↓reduceIte] at ok
-  obtain ⟨enrolled, u, read, rest⟩ := bind_ok.mp ok
+  obtain ⟨enrolled, u, read, rest⟩ := EIO.bind_ok ok
   cases enrolled
   · simp only [Bool.false_eq_true, ↓reduceIte] at rest
-    rw [pure_apply] at rest
+    rw [EIO.pure_eq] at rest
     cases rest
   simp only [↓reduceIte] at rest
   cases policy with
   | none =>
-    obtain ⟨⟨⟩, w, pinned, done⟩ := bind_ok.mp rest
+    obtain ⟨⟨⟩, w, pinned, done⟩ := EIO.bind_ok rest
     refine ⟨ready, a, u, u, w, route, yes, read, rfl, pinned, ?_⟩
-    obtain ⟨r, hr, hsome⟩ := base_map_eq_ok done
-    cases hsome
-    exact hr
+    cases hsub : PreparedGrant.run journal (reserving authority) call w with
+    | mk res w' =>
+      rw [EIO.map_of_ok some (a := res) (t := w') (by rw [EIO.lift_BaseIO_eq, hsub])] at done
+      cases done
+      rfl
   | some check =>
-    obtain ⟨allowed, v, permit, next⟩ := bind_ok.mp rest
+    obtain ⟨allowed, v, permit, next⟩ := EIO.bind_ok rest
     cases allowed
     · simp only [Bool.false_eq_true, ↓reduceIte] at next
-      rw [pure_apply] at next
+      rw [EIO.pure_eq] at next
       cases next
-    obtain ⟨⟨⟩, w, pinned, done⟩ := bind_ok.mp next
+    obtain ⟨⟨⟩, w, pinned, done⟩ := EIO.bind_ok next
     refine ⟨ready, a, u, v, w, route, yes, read, permit, pinned, ?_⟩
-    obtain ⟨r, hr, hsome⟩ := base_map_eq_ok done
-    cases hsome
-    exact hr
+    cases hsub : PreparedGrant.run journal (reserving authority) call w with
+    | mk res w' =>
+      rw [EIO.map_of_ok some (a := res) (t := w') (by rw [EIO.lift_BaseIO_eq, hsub])] at done
+      cases done
+      rfl
 
 private theorem filtered {intent : SelectedIntent}
     (found : ∃ offers, realizationPlacements (.named limits) intent s = .ok offers t ∧
@@ -203,7 +161,7 @@ private theorem filtered {intent : SelectedIntent}
         case' true =>
           simp only [pure, Except.pure] at placed
           change (pure #[] : IO _) s = .ok accepted t at placed
-          rw [pure_apply] at placed
+          rw [EIO.pure_eq] at placed
           cases placed
           simp [hasExactOffer] at ok
         case' false =>
@@ -214,17 +172,17 @@ private theorem filtered {intent : SelectedIntent}
               simp only [report, pure, Except.pure] at placed
             case' ok citation =>
               change (pure (RealizationEnrollment.filter intent citation rows) : IO _) s = .ok accepted t at placed
-              rw [pure_apply] at placed
+              rw [EIO.pure_eq] at placed
               cases placed
               exact ⟨text, json, rows, citation, rfl, parsed, offers, report, rfl, ok⟩
   all_goals
-    obtain ⟨_, _, _, empty⟩ := bind_ok.mp placed
+    obtain ⟨_, _, _, empty⟩ := EIO.bind_ok placed
     change (pure #[] : IO _) _ = .ok accepted t at empty
-    rw [pure_apply] at empty
+    rw [EIO.pure_eq] at empty
     cases empty
     simp [hasExactOffer] at ok
 
-private theorem byKey {u : Token}
+private theorem byKey {u : World}
     (realization : isEvaluationRequest call.key.request = false)
     (checked : boundByKey sqlite registrations scopes (.named limits) call s = .ok true u) :
     ∃ intent text json offers citation,
@@ -235,12 +193,12 @@ private theorem byKey {u : Token}
       hasExactOffer (RealizationEnrollment.filter intent citation offers) call = true := by
   unfold boundByKey at checked
   simp only [realization, Bool.false_eq_true, ↓reduceIte] at checked
-  obtain ⟨value, v, read, rest⟩ := bind_ok.mp checked
+  obtain ⟨value, v, read, rest⟩ := EIO.bind_ok checked
   cases value with
-  | none => dsimp only at rest; rw [pure_apply] at rest; cases rest
+  | none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest
   | some intent =>
-    obtain ⟨offers, _, parsed, returned⟩ := bind_ok.mp rest
-    rw [pure_apply] at returned
+    obtain ⟨offers, _, parsed, returned⟩ := EIO.bind_ok rest
+    rw [EIO.pure_eq] at returned
     obtain ⟨ok, rfl⟩ := EST.Out.ok.inj returned
     obtain ⟨text, json, rows, citation, raw, decode, choices, report, rfl, exact⟩ :=
       filtered (intent := intent) (call := call) ⟨offers, parsed, ok⟩
@@ -254,24 +212,24 @@ private theorem granted {trace : ReservationGrantTrace.Run call} {assignment : N
       authority.reserve call.key a = .ok () b ∧
       authority.grant call.key call.operation call.request b =
         .ok (.grant (.recorded (.granted assignment))) c := by
-  simp only [PreparedGrant.run, base_bind] at observed
+  simp only [PreparedGrant.run, BaseIO.bind_eq] at observed
   cases p : journal.prepare call s with
   | error e u =>
     rw [EIO.toBaseIO_eq_error.mpr p] at observed
     dsimp only at observed
-    rw [base_pure] at observed
+    rw [BaseIO.pure_eq] at observed
     cases observed
   | ok value a =>
     rw [EIO.toBaseIO_eq_ok.mpr p] at observed
-    cases value <;> (try (dsimp only at observed; rw [base_pure] at observed; cases observed))
+    cases value <;> (try (dsimp only at observed; rw [BaseIO.pure_eq] at observed; cases observed))
     dsimp only at observed
-    rw [base_bind] at observed
+    rw [BaseIO.bind_eq] at observed
     have grant := (GrantRecoveryTrace.run_at (reserving authority) call a).1
     generalize ReservationGrantTrace.run (reserving authority) call a = run at grant observed
     obtain ⟨run, c⟩ := run
     dsimp only at grant observed
     generalize run.result = result at observed
-    rcases result with _ | (_ | (_ | _ | _)) <;> simp only [base_bind, base_pure] at observed <;> cases observed
+    rcases result with _ | (_ | (_ | _ | _)) <;> simp only [BaseIO.bind_eq, BaseIO.pure_eq] at observed <;> cases observed
     all_goals
       rw [won] at grant
       cases h : (reserving authority).grant call.key call.operation call.request a with
@@ -279,7 +237,7 @@ private theorem granted {trace : ReservationGrantTrace.Run call} {assignment : N
       | ok reply v =>
         rw [EIO.toBaseIO_eq_ok.mpr h] at grant
         cases grant
-        obtain ⟨⟨⟩, b, reserved, issued⟩ := bind_ok.mp h
+        obtain ⟨⟨⟩, b, reserved, issued⟩ := EIO.bind_ok h
         exact ⟨a, b, _, rfl, reserved, issued⟩
 
 local notation "State" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
@@ -301,8 +259,8 @@ private theorem unique {state : State} {left right : SelectedIntent} {key : Key}
 
 /-- The by-key read belongs to a valid registry extending the represented
 history after the report registrations. This is a provider obligation. -/
-public def Continued (sqlite registrations : System.FilePath) (view : Token → State → Prop)
-    (after : Token) (routes : Routes) (call : Call) (s : Token) : Prop :=
+public def Continued (sqlite registrations : System.FilePath) (view : World → State → Prop)
+    (after : World) (routes : Routes) (call : Call) (s : World) : Prop :=
   ∀ final, view after final → ∀ ready a, routes s = .ok ready a → ready call = true →
     ∀ intent b, SQLiteRealizationRegistration.byKey sqlite registrations call.key a = .ok (some intent) b →
       ∃ state, state.Valid ∧ Runtime.Keeps final state ∧ recorded state intent call.key
@@ -311,8 +269,8 @@ public def Continued (sqlite registrations : System.FilePath) (view : Token → 
 call's key. Authorization, preparation, reservation and grant are consecutive
 at the indicated states. A grant can replay an earlier assignment. -/
 public theorem Submitted.receipt {trace : ReservationGrantTrace.Run call} {assignment : Nat}
-    {settled} {registry : Writer} {start finish : Token} {pairs : List (SelectedIntent × Key)}
-    {intent : SelectedIntent} {view : Token → State → Prop} {initial : State}
+    {settled} {registry : Writer} {start finish : World} {pairs : List (SelectedIntent × Key)}
+    {intent : SelectedIntent} {view : World → State → Prop} {initial : State}
     {report : RealizationEnrollment.Citation}
     (sent : Submitted sqlite registrations scopes limits binding policy routes journal authority call
       (.submitted trace settled) s t)

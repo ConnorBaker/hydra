@@ -73,13 +73,14 @@ def openJournal (moved : Bool) (request : Profiles.Request) (expected source : B
     (reader : Journal.Reader ByteArray ByteArray ByteArray) (checkOpen : IO Unit)
     (original : IO (Except Grpc.Start.Error Profiles.Opening))
     (supplied : Profiles.Request) (binding : ByteArray) :
-    IO (Except Grpc.Start.Error Profiles.Opening) := do
+    IO (Except Grpc.Start.Error Profiles.Opening) := ExceptT.run do
   unless supplied == request && binding == expected do
-    return .error (.invalidRequest "the shard opening differs from its retained attempt")
-  if !moved then return ← original
+    throw (.invalidRequest "the shard opening differs from its retained attempt")
+  if !moved then return ← ExceptT.mk original
   checkOpen
-  return (← reattach reader request.attempt source).mapError fun cause =>
-    .invalidReply s!"Relocated evaluator did not serve the original journal ({repr cause})"
+  ExceptT.mk (do
+    return (← reattach reader request.attempt source).mapError fun cause =>
+      .invalidReply s!"Relocated evaluator did not serve the original journal ({repr cause})")
 
 /-- Evidence observed by the one-row probe can only grow. Preserve the
 first physical row when rereading zero and any exact terminal marker on
@@ -139,34 +140,33 @@ private def validateReplacements (run : DurableReceipt) (live : Option ShardConf
 private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Option ShardConfig.Plan)
     (geometry : ShardPlanner.Geometry) (operation : ByteArray) (pool : Option EvaluationAdmission.Pool)
     (reconstructionBytes : Nat) (requests : Array ShardConfig.Reassignment) (identity : JournalBinding.Identity) :
-    IO (Option (ParallelEvaluation.Calls Grpc.Start.Error)) := do
+    IO (Option (ParallelEvaluation.Calls Grpc.Start.Error)) := OptionT.run do
   let input := inputFor run plan
-  let some (index, worker, attempt) := geometry.chunks.findSome? (fun chunk => do
+  let (index, worker, attempt) ← OptionT.mk (pure (geometry.chunks.findSome? (fun chunk => do
     let original ← plan.workers[chunk.val]?
     let request := requests.find? (·.chunk == chunk.val)
     let attempt ← Replacement.attempt run.attempt chunk ((request.map (·.expectedEpoch)).getD 0)
     guard (attempt == identity.producerAttempt)
-    return (chunk, (request.map (·.target)).getD original, attempt))
-    | return none
+    return (chunk, (request.map (·.target)).getD original, attempt))))
   let origin := ParallelEvaluation.attributionFor input index attempt worker.profile worker.authority worker.originStore
-  let some current := resolve live worker identity attempt origin.binding | return none
+  let current ← OptionT.mk (pure (resolve live worker identity attempt origin.binding))
   let moved := current.host != worker.host || current.port != worker.port
   let endpoint : Grpc.Endpoint := ⟨current.host, current.port.toUInt16, 10000⟩
   let route ← EvaluationAdmission.endpointFor worker.authority endpoint reconstructionBytes
-  let some expected := input.profileBindingFrom origin.binding | return none
+  let expected ← OptionT.mk (pure (input.profileBindingFrom origin.binding))
   let request : Profiles.Request := ⟨attempt, worker.profile⟩
   let calls := ParallelEvaluation.Calls.attributed route operation
   let (remember, check) ← watchOpening
   let probe := JournalAuthority.checkPages calls.reader remember
   let stream := if moved then JournalAuthority.checkPages calls.reader check else calls.reader
   let openAt := openJournal moved request expected origin.binding probe
-  let some pool := pool | return some { calls with
+  let some pool := pool | return { calls with
     reader := stream
     openJournal := openAt (pure ()) (calls.openJournal request expected) }
   let reserved ← pool.producer worker.authority endpoint request expected operation reconstructionBytes
   let reserved := if moved then reserved.checkPages check else reserved
   let awaitingTerminal ← IO.mkRef false
-  return some { calls with
+  return { calls with
     openJournal := fun supplied binding => do
       let result ← openAt reserved.checkOpen reserved.openJournal supplied binding
       if result.isOk then awaitingTerminal.set true
@@ -236,15 +236,15 @@ No registration, pool, controller initialization or journal opening is needed.
 The retained operation and placement determine the expected child bindings. -/
 def auditPartition (sqlite database : System.FilePath) (run : DurableReceipt)
     (live : ShardConfig.Plan) (budget : Option Nat) (reconstructionBytes : Nat) :
-    IO (Option IetsRun.Audit) := do
-  let some plan := run.binding.producer.shards | return none
+    IO (Option IetsRun.Audit) := OptionT.run do
+  let some plan := run.binding.producer.shards | failure
   IO.ofExcept live.validate
   unless plan.inventoryRowLimit.isSome && plan.workers.all (JournalAuthority.valid ·.authority) &&
       plan.snapshot == live.snapshot && plan.context == live.context && plan.iets == live.iets &&
       plan.depth == live.depth && plan.inventoryRowLimit == live.inventoryRowLimit &&
-      plan.workers.size == live.workers.size do return none
+      plan.workers.size == live.workers.size do failure
   let config ← configuration run none budget (some live) reconstructionBytes
-  config.auditExisting sqlite database
+  OptionT.mk (config.auditExisting sqlite database)
 
 -- The commissioning address is part of the operation. A replay with a
 -- different address cannot turn a relocation into permission to start there.

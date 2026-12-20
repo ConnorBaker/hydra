@@ -5,7 +5,7 @@ public import HydraWebGatewayLaws.Jobsets.InvocationAllocation
 public import HydraRegistryRpcLaws.JobsetRunRegistry.History
 public import HydraRegistryStorageLaws.JobsetTransfer
 public import HydraAuthorityLaws.Execution.ExecutionSettlement
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraRegistry.JobsetRunRegistry.Allocation
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import all HydraWeb.Jobsets.EvaluationAdmission
@@ -27,44 +27,11 @@ open Hydra.Completion
 open Hydra.ExecutionAuthority
 open DurableService
 
+open Hydra.WP
 local notation "Command" => Service.Command (ByteArray × ByteArray) ByteArray ByteArray
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Raw" => Run ByteArray ByteArray
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 local notation "Port" => Registry ByteArray ByteArray ByteArray ByteArray
-
-private theorem step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token}
-    (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-
-private theorem pure_ok_iff {α : Type} (a b : α) (u v : Token) :
-    (pure a : IO α) u = .ok b v ↔ a = b ∧ u = v := by
-  constructor
-  · intro h
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok h; vcgen <;> (subst_vars; rfl)
-  · rintro ⟨rfl, rfl⟩
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    exact Triple.ok_of (by vcgen)
-
-private theorem throw_ok_false {α : Type} (e : IO.Error) (b : α) (u v : Token) :
-    (throw e : IO α) u = .ok b v → False := by
-  intro h
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in
-  apply Triple.of_ok h; vcgen
-
-private theorem ofExcept_ok {α : Type} {x : Except String α} {a : α} {s t : Token}
-    (ok : IO.ofExcept x s = .ok a t) : x = .ok a ∧ s = t := by
-  cases x with
-  | error e =>
-    exfalso
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok ok; vcgen; contradiction
-  | ok y =>
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok ok; vcgen
-    · subst_vars; assumption
-    · subst_vars; rfl
 
 /-- The binding compared by SQLite and used to scope the reservation store. -/
 public def poolBinding (ranges : Array InvocationRange) (policy : Lean.Json) : String :=
@@ -75,7 +42,7 @@ public def poolBinding (ranges : Array InvocationRange) (policy : Lean.Json) : S
 identity exported by the store that was actually opened. -/
 public def PoolTrace (sqlite database : System.FilePath) (ranges : Array InvocationRange)
     (config : Config) (authorities : Array String) (managed : Bool) (owners : Option ScopeOwners)
-    (pool : Pool) (policy : AdmissionPolicy) (s t : Token) : Prop :=
+    (pool : Pool) (policy : AdmissionPolicy) (s t : World) : Prop :=
   ∃ configured path ledger i j k encoded,
     quota config authorities managed = .ok configured ∧
     policy = ⟨ledger.identity, ScopeOwners.bind owners (Quota.policy configured)⟩ ∧
@@ -89,30 +56,30 @@ public def PoolTrace (sqlite database : System.FilePath) (ranges : Array Invocat
 
 /-- Both SQLite operations receive the same checked scope, and the admitted
 identity comes from the returned store. No decoding of the JSON is needed. -/
-public theorem pool_trace {sqlite database ranges config authorities managed owners pool policy} {s t : Token}
+public theorem pool_trace {sqlite database ranges config authorities managed owners pool policy} {s t : World}
     (opened : openIndependent sqlite database ranges config authorities managed owners s =
       .ok (pool, policy) t) :
     PoolTrace sqlite database ranges config authorities managed owners pool policy s t := by
   unfold openIndependent at opened
-  obtain ⟨path, i, located, rest⟩ := step opened
-  obtain ⟨configured, _, checked, rest⟩ := step rest
-  obtain ⟨verified, rfl⟩ := ofExcept_ok checked
-  obtain ⟨_, _, discarded, rest⟩ := step rest
+  obtain ⟨path, i, located, rest⟩ := EIO.bind_ok opened
+  obtain ⟨configured, _, checked, rest⟩ := EIO.bind_ok rest
+  obtain ⟨verified, rfl⟩ := IO.ofExcept_ok checked
+  obtain ⟨_, _, discarded, rest⟩ := EIO.bind_ok rest
   unfold discard at discarded
-  obtain ⟨bytes, _, encoded, done⟩ := step discarded
-  obtain ⟨rfl, rfl⟩ := (pure_ok_iff ..).mp done
-  obtain ⟨⟨⟩, k, bound, rest⟩ := step rest
-  obtain ⟨store, _, actual, rest⟩ := step rest
+  obtain ⟨bytes, _, encoded, done⟩ := EIO.bind_ok discarded
+  obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp done
+  obtain ⟨⟨⟩, k, bound, rest⟩ := EIO.bind_ok rest
+  obtain ⟨store, _, actual, rest⟩ := EIO.bind_ok rest
   cases lineage : store.lineage with
   | some ledger =>
     rw [lineage] at rest
-    obtain ⟨h, rfl⟩ := (pure_ok_iff ..).mp rest
+    obtain ⟨h, rfl⟩ := (EIO.pure_ok_iff ..).mp rest
     cases h
     exact ⟨configured, path, ledger, _, _, k, bytes, verified, rfl, located, encoded,
       bound, actual, rfl, lineage⟩
-  | none => rw [lineage] at rest; exact (throw_ok_false _ _ _ _ rest).elim
+  | none => rw [lineage] at rest; exact (EIO.throw_ok_absurd rest).elim
 
-private theorem checked_jobs {jobs : Array Scope} {owners : ScopeOwners} {s t : Token} {result}
+private theorem checked_jobs {jobs : Array Scope} {owners : ScopeOwners} {s t : World} {result}
     (ran : (forIn jobs PUnit.unit fun job _ =>
       if owners.allows (Lean.toJson job).compress.toUTF8 = true then pure (.yield PUnit.unit)
       else do
@@ -123,17 +90,17 @@ private theorem checked_jobs {jobs : Array Scope} {owners : ScopeOwners} {s t : 
   simp only [← Array.mem_toList_iff]
   generalize jobs.toList = xs at *
   induction xs generalizing s with
-  | nil => rw [List.forIn_nil] at ran; exact ⟨((pure_ok_iff ..).mp ran).2, by simp⟩
+  | nil => rw [List.forIn_nil] at ran; exact ⟨((EIO.pure_ok_iff ..).mp ran).2, by simp⟩
   | cons x xs ih =>
     rw [List.forIn_cons] at ran
-    obtain ⟨step', _, first, rest⟩ := step ran
+    obtain ⟨step', _, first, rest⟩ := EIO.bind_ok ran
     split at first
     · rename_i accepted
-      obtain ⟨rfl, rfl⟩ := (pure_ok_iff ..).mp first
+      obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp first
       obtain ⟨same, tail⟩ := ih rest
       exact ⟨same, List.forall_mem_cons.mpr ⟨accepted, tail⟩⟩
-    · obtain ⟨_, _, bad, _⟩ := step first
-      exact (throw_ok_false _ _ _ _ bad).elim
+    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok first
+      exact (EIO.throw_ok_absurd bad).elim
 
 private theorem qualified_bytes {a : Allocation} {policy : AdmissionPolicy} {assigned : Assignment}
     (selected : Assignment.qualified a policy = .ok assigned) :
@@ -150,7 +117,7 @@ private theorem qualified_bytes {a : Allocation} {policy : AdmissionPolicy} {ass
 /-- A mapped startup checks every configured jobset, binds one concrete quota
 to the live pool and probes the returned client with this exact assignment. -/
 public theorem startup {route : RegistryRoute} {json sqlite database config authorities managed jobs client pool}
-    {s t : Token} (mapped : route.scopeOwners = some json)
+    {s t : World} (mapped : route.scopeOwners = some json)
     (opened : route.open sqlite database config authorities managed jobs s = .ok (client, pool) t) :
     ∃ a owners policy bytes probe response j,
       Allocation.reserve route.authority route.invocationRanges = .ok a ∧
@@ -168,42 +135,42 @@ public theorem startup {route : RegistryRoute} {json sqlite database config auth
   unfold RegistryRoute.open at opened
   rw [mapped] at opened
   split at opened
-  · obtain ⟨a, _, valid, rest⟩ := step opened
-    obtain ⟨opt, _, checked, rest⟩ := step rest
-    obtain ⟨reserved, rfl⟩ := ofExcept_ok valid
-    obtain ⟨present, rfl⟩ := ofExcept_ok checked
+  · obtain ⟨a, _, valid, rest⟩ := EIO.bind_ok opened
+    obtain ⟨opt, _, checked, rest⟩ := EIO.bind_ok rest
+    obtain ⟨reserved, rfl⟩ := IO.ofExcept_ok valid
+    obtain ⟨present, rfl⟩ := IO.ofExcept_ok checked
     cases h : ScopeOwners.check route.authority route.invocationRanges json with
     | error _ => simp [Option.mapM, h] at present
     | ok owners =>
       simp [Option.mapM, h] at present
       subst opt
-      obtain ⟨_, _, ran, rest⟩ := step rest
+      obtain ⟨_, _, ran, rest⟩ := EIO.bind_ok rest
       obtain ⟨rfl, allowed⟩ := checked_jobs ran
       cases probe : owners.scopes[0]? with
       | none =>
         rw [probe] at rest
         dsimp only at rest
-        obtain ⟨_, _, bad, _⟩ := step rest
-        exact (throw_ok_false _ _ _ _ bad).elim
+        obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest
+        exact (EIO.throw_ok_absurd bad).elim
       | some scope =>
         rw [probe] at rest
         dsimp only at rest
-        obtain ⟨_, _, point, rest⟩ := step rest
-        obtain ⟨rfl, rfl⟩ := (pure_ok_iff ..).mp point
-        obtain ⟨⟨_, policy⟩, j, initial, rest⟩ := step rest
-        obtain ⟨assigned, k, assignedOK, rest⟩ := step rest
-        obtain ⟨qualified, rfl⟩ := ofExcept_ok assignedOK
+        obtain ⟨_, _, point, rest⟩ := EIO.bind_ok rest
+        obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp point
+        obtain ⟨⟨_, policy⟩, j, initial, rest⟩ := EIO.bind_ok rest
+        obtain ⟨assigned, k, assignedOK, rest⟩ := EIO.bind_ok rest
+        obtain ⟨qualified, rfl⟩ := IO.ofExcept_ok assignedOK
         obtain ⟨bytes, encoding, rfl⟩ := qualified_bytes qualified
-        obtain ⟨_, _, lookup, finish⟩ := step rest
-        obtain ⟨hpair, rfl⟩ := (pure_ok_iff ..).mp finish
+        obtain ⟨_, _, lookup, finish⟩ := EIO.bind_ok rest
+        obtain ⟨hpair, rfl⟩ := (EIO.pure_ok_iff ..).mp finish
         cases hpair
-        obtain ⟨response, _, seen, done⟩ := step lookup
-        obtain ⟨rfl, rfl⟩ := (pure_ok_iff ..).mp done
+        obtain ⟨response, _, seen, done⟩ := EIO.bind_ok lookup
+        obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp done
         exact ⟨a, owners, policy, bytes, scope, response, _, reserved, rfl,
           ScopeOwners.selected h, allowed, pool_trace initial, encoding,
           qualified, rfl, probe, seen⟩
-  · obtain ⟨_, _, bad, _⟩ := step opened
-    exact (throw_ok_false _ _ _ _ bad).elim
+  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok opened
+    exact (EIO.throw_ok_absurd bad).elim
 
 /-- Validation with the gateway's quota rules. -/
 public def ValidatedQuota (config : Config) (authorities : Array String) (managed : Bool)
@@ -245,9 +212,9 @@ public structure Site (a : Allocation) where
   /-- Registry returned by the writer adapter. -/
   backend : Port
   /-- Start of the reopen call. -/
-  beginOpen : Token
+  beginOpen : World
   /-- Return of the reopen call. -/
-  endOpen : Token
+  endOpen : World
   /-- The existing assignment was recovered without provisioning. -/
   opened : recoverAssigned execute ⟨a, some policy⟩ beginOpen = .ok backend endOpen
   /-- The listener route used by the gateway. -/
@@ -267,7 +234,7 @@ public def Site.handler (site : Site a) : Port :=
 
 /-- Pair a particular client Ensure with its handler and the protected writer
 position. Physical call pairing and SQL result fidelity are external evidence. -/
-public def Site.Write (site : Site a) (prior : List Command) (cmd : Command) (s t : Token) : Prop :=
+public def Site.Write (site : Site a) (prior : List Command) (cmd : Command) (s t : World) : Prop :=
   ∃ bytes server, RegisterExchange site.pin.binding cmd ⟨site.handler, bytes, server⟩
     site.endpoint site.resolve s t ∧
     ∀ answer w, site.execute (Transfer.write site.pin cmd) false server = .ok answer w →
@@ -275,7 +242,7 @@ public def Site.Write (site : Site a) (prior : List Command) (cmd : Command) (s 
 
 /-- A fresh reply puts the accepted run at this exact position under the selected owner. -/
 public theorem Site.Write.accepted {site : Site a} {prior : List Command} {cmd : Command}
-    {s t : Token} {run : Raw} (paired : site.Write prior cmd s t)
+    {s t : World} {run : Raw} (paired : site.Write prior cmd s t)
     (observed : site.client.ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission
       cmd.candidate s = .ok (.accepted run) t) :
     site.owners.allows cmd.call.address.1 = true ∧
@@ -292,14 +259,14 @@ public theorem Site.Write.accepted {site : Site a} {prior : List Command} {cmd :
   exact ⟨allowed, (exchange.accepted matchesPort observed).1⟩
 
 /-- The replacement's lookup is paired with the actual applied read prefix. -/
-public def Site.Read (site : Site a) (view : List Command) (scope trigger : ByteArray) (s t : Token) : Prop :=
+public def Site.Read (site : Site a) (view : List Command) (scope trigger : ByteArray) (s t : World) : Prop :=
   ∃ u v, Lookup.Exchange site.pin.binding scope trigger site.handler site.endpoint site.resolve u v s t ∧
     ∀ answer w, site.execute (Transfer.read site.pin scope trigger) true u = .ok answer w →
       Transfer.Point site.pin view scope trigger answer
 
 /-- The guarded lookup returns the run at the applied prefix under the selected owner. -/
 public theorem Site.Read.applied {site : Site a} {view : List Command} {scope trigger : ByteArray}
-    {s t : Token} (paired : site.Read view scope trigger s t) :
+    {s t : World} (paired : site.Read view scope trigger s t) :
     site.owners.allows scope = true ∧
     site.client.lookup scope trigger s =
       .ok ((recover a view).history (scope, trigger)) t := by
@@ -341,7 +308,7 @@ is represented in both. The replacement reads at a common later cut, with the
 same operation still current. The observed dispatch and charge must come from
 this cut. Transaction and projection fidelity are provider premises. -/
 public structure ChargeHistory (policy : Policy Context Principal Worker Work Resource)
-    (p q : Producer) (x z w : Token) where
+    (p q : Producer) (x z w : World) where
   /-- Receipt ledger at successful grant. -/
   first : Ledger
   /-- Receipt ledger at the replacement read. -/
@@ -386,7 +353,7 @@ public structure ChargeHistory (policy : Policy Context Principal Worker Work Re
 
 /-- Link the active assignment to the original operation, worker and descriptor.
 No intermediate release can have been hidden by recharging that assignment. -/
-public theorem ChargeHistory.continuous {p q : Producer} {x z w : Token}
+public theorem ChargeHistory.continuous {p q : Producer} {x z w : World}
     (h : ChargeHistory policy p q x z w) (same : p.grant = q.grant)
     {assignment m n} (reserved : (Producer.store p).reserve p.grant.key x = .ok () m)
     (granted : (Producer.store p).grant p.grant.key p.grant.operation p.grant.request m =
@@ -418,7 +385,7 @@ public def command (scope : Scope) (token : String) (force : Bool) (candidate : 
 /-- Pair the Ensure reached by the gateway after its actual miss and resolution
 with the protected command. Physical pairing is an assumption of this trace. -/
 public def Site.Origin (old : Site a) (service : DurableService) (scope : Scope) (token : String)
-    (force : Bool) (s t : Token) (prior : List Command) (candidate : ByteArray) : Prop :=
+    (force : Bool) (s t : World) (prior : List Command) (candidate : ByteArray) : Prop :=
   ∀ m n offered run,
     old.client.lookup (scopeBytes scope) token.toUTF8 s = .ok none m →
     service.Candidate scope offered m n →
@@ -428,7 +395,7 @@ public def Site.Origin (old : Site a) (service : DurableService) (scope : Scope)
 
 /-- Fresh gateway success implies an accepted command after the empty lookup. -/
 public theorem Site.Origin.stored {old : Site a} {service : DurableService} {scope : Scope}
-    {token : String} {force : Bool} {s t : Token} {prior : List Command} {candidate : ByteArray}
+    {token : String} {force : Bool} {s t : World} {prior : List Command} {candidate : ByteArray}
     {run : Raw} (paired : old.Origin service scope token force s t prior candidate)
     (seen : Recorded service old.client scope token force false run s t) :
     old.owners.allows (scopeBytes scope) = true ∧
@@ -449,10 +416,10 @@ public def Site.Pinned (site : Site a) (p : Producer) (pin : Assignment) : Prop 
 a reopened listener recovers its direct producer grant. The independent pool
 observations must belong to a single protected charged history. -/
 public theorem replay {old next : Site a} {service replacement : DurableService}
-    {scope : Scope} {token : String} {force : Bool} {s t u v : Token} {receipt : DurableReceipt}
+    {scope : Scope} {token : String} {force : Bool} {s t u v : World} {receipt : DurableReceipt}
     {prior view : List Command} {candidate : ByteArray} {pool other : Pool}
     {authority endpoint budget authority' endpoint' budget' result} {p q : Producer}
-    {i j k l x y z w : Token}
+    {i j k l x y z w : World}
     (valid : ¬ token.trimAscii.isEmpty = true)
     (uses : service.Uses old.client)
     (accepted : service.register scope token force s = .ok (.accepted receipt false) t)

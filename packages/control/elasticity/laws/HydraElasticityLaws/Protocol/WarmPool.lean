@@ -5,25 +5,24 @@ public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraElasticityLaws.WarmPool.Verified
 public import HydraSessions.EndpointSteps
+public import HydraFoundationProof.WP
 import all HydraElasticitySession.Protocol.WarmPool
 
 namespace Hydra.Protocol.WarmPool
 
 open Cslib Cslib.StatefulProcesses EndpointSteps
 
-open Hydra.Controller.WarmPool
+open Hydra.Controller.WarmPool Hydra.WP
 
 variable {messages : List Message} {m : Message} {store : Store}
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {ledger : Ledger} {provider : Provider} {graceMs : Nat} {clock : IO Nat}
-    {worker : Worker} {since idle : Option Idle} {s t : Token}
+    {worker : Worker} {since idle : Option Idle} {s t : World}
 
 /-- Omitting the guard admits literal communication of a write after a
 refused close. Those same observations exclude a successful contraction
 at every output state of this invocation. -/
-public theorem refused_close {demand : Demand} {view : View} {now : Nat} {u c v w : Token}
+public theorem refused_close {demand : Demand} {view : View} {now : Nat} {u c v w : World}
     (observed : ledger.observe worker.claimant s = .ok demand u) (sampled : clock u = .ok now c)
     (inspected : provider.observe worker.claimant c = .ok view v)
     (refused : ledger.closeIdle worker.claimant demand.generation v = .ok false w) :

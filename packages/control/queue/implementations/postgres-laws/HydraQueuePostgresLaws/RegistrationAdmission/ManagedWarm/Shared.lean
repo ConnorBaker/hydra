@@ -6,7 +6,7 @@ import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
 import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import all HydraCompletionPostgres.ResourceReserved
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import Lean.Data.Json
 import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Shared
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
@@ -33,8 +33,6 @@ local notation "Tx" => Hydra.Sql.Postgres.Transaction
 local notation "Call" => Decision.Call
 
 local notation "Consumer" => NamedRealizationConsumer.Postgres.ManagedWarm.Owner
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 namespace Shared
 
@@ -78,7 +76,7 @@ public theorem granted {s : Shared} {call : Call} {limit a b result}
 
 /-- The exact lane selection, authentication and grouped winner check performed
 before contacting the worker endpoint. -/
-@[expose] public def Winner (s : Shared) (row : HeldPage.Row) (a b : Token) : Prop :=
+@[expose] public def Winner (s : Shared) (row : HeldPage.Row) (a b : World) : Prop :=
   let sc := Identity.scope s.writer s.writer s.config .managedWarm
   ∃ item lane u v,
     ∃ o : ManagedObservation.Observation lane.rule s.config.limits item row.call.key,
@@ -94,7 +92,7 @@ before contacting the worker endpoint. -/
       row.call = ManagedObservation.callAt (o.inputs i).call row.assignment ∧
       ∀ j, (o.inputs j).call.operation = row.call.operation ↔ j = i
 
-private theorem winner {s : Shared} {row : HeldPage.Row} {a b : Token}
+private theorem winner {s : Shared} {row : HeldPage.Row} {a b : World}
     (ok : s.current row a = .ok () b) : Winner s row a b := by
   have hwin : ∃ item lane id' worker' u v,
       ∃ o : ManagedObservation.Observation lane.rule s.config.limits item row.call.key,
@@ -146,7 +144,7 @@ originating lane's enrollment, authentication, winner decision at `row.assignmen
 and live worker verification. -/
 public theorem command_checked {s : Shared} {owner : Consumer} {row : HeldPage.Row}
     {handle h : Control.DispatchHandle} {client : WorkerDispatch.Client}
-    {p q a b : Token} {cmd : Control.Command} {reply : Control.Reply}
+    {p q a b : World} {cmd : Control.Command} {reply : Control.Reply}
     (connected : (s.checkedOwner owner).connect s.config.pin row handle p = .ok client q)
     (sent : WorkerDispatch.Sent client h cmd reply a b) :
     h = handle ∧

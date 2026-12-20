@@ -8,59 +8,12 @@ import all HydraStore.MutablePublication
 import all HydraStore.Retention
 import HydraStoreNixLaws.Retention
 import all HydraSystemLaws.Store.NamedReceipt.Guard
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Store.MutablePublication
 
 open Hydra.Store Hydra.Store.Retention Hydra.Fencing
 open Hydra.WP Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {b : α} {s t : World}
-    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t := by
-  cases hx : x with
-  | error =>
-    exfalso
-    apply Triple.of_ok h
-    rw [hx]
-    set_option experimental.vcgen true in vcgen
-    contradiction
-  | ok a =>
-    refine ⟨congrArg Except.ok (by
-      apply Triple.of_ok h
-      rw [hx]
-      set_option experimental.vcgen true in vcgen
-      simp_all), by
-      apply Triple.of_ok h
-      rw [hx]
-      set_option experimental.vcgen true in vcgen
-      simp_all⟩
-
-private theorem finally_ok {α : Type} {x : IO α} {cleanup : IO Unit} {a : α} {s t : World}
-    (ok : tryFinally x cleanup s = .ok a t) : ∃ u, x s = .ok a u ∧ cleanup u = .ok () t := by
-  apply Triple.of_ok ok
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  exact ⟨_, by assumption, by assumption⟩
 
 variable {registry : Registry} {id : Destination} {q : Update Release} {retained : Retained}
   {s t : World}
@@ -88,34 +41,34 @@ private theorem read_exact {state : State (Option Release)}
   unfold readLocked at ok
   dsimp +zetaHave only at ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
-  obtain ⟨raw, _, read, ok⟩ := eio_bind_ok ok
-  obtain ⟨saved, _, decoded, ok⟩ := eio_bind_ok ok
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
+  obtain ⟨raw, _, read, ok⟩ := EIO.bind_ok ok
+  obtain ⟨saved, _, decoded, ok⟩ := EIO.bind_ok ok
   split at ok
-  · obtain ⟨rfl, rfl⟩ := eio_pure_ok ok
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
     have same : (encode registry id ⟨saved.epoch, saved.visible⟩ == raw) = true := by assumption
     rw [eq_of_beq same]
     cases h : Lean.Json.parse raw >>= Lean.fromJson? (α := Record) <;> rw [h] at decoded
-    · cases (io_ofExcept_ok decoded).1
-    · obtain ⟨_, rfl⟩ := io_ofExcept_ok decoded
+    · cases (IO.ofExcept_ok decoded).1
+    · obtain ⟨_, rfl⟩ := IO.ofExcept_ok decoded
       exact read
-  · obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
 
 private theorem commit_exact (ok : commit registry id q retained s = .ok () t) :
     Commit registry id q retained s t := by
   unfold commit at ok
-  obtain ⟨before, _, read, rest⟩ := eio_bind_ok ok
+  obtain ⟨before, _, read, rest⟩ := EIO.bind_ok ok
   dsimp +zetaHave only at rest
   split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
   have gate : q.accept id Release.rank before := by assumption
   obtain ⟨destination, epoch, incumbent, newer⟩ := (Update.accept_iff ..).mp gate
   rw [(Update.committed gate).1] at rest
-  obtain ⟨_, _, checked, written⟩ := eio_bind_ok rest
-  obtain ⟨live, _, observed, done⟩ := eio_bind_ok checked
-  obtain ⟨_, rfl⟩ := eio_pure_ok done
+  obtain ⟨_, _, checked, written⟩ := EIO.bind_ok rest
+  obtain ⟨live, _, observed, done⟩ := EIO.bind_ok checked
+  obtain ⟨_, rfl⟩ := EIO.pure_ok done
   unfold writeRecord at written
-  obtain ⟨_, _, staged, renamed⟩ := eio_bind_ok written
+  obtain ⟨_, _, staged, renamed⟩ := EIO.bind_ok written
   exact ⟨before, live, _, _, _, read_exact read, destination, epoch, incumbent, newer,
     observed, (PublicationEvidence.capture_result observed).2.2, staged, renamed⟩
 
@@ -129,7 +82,7 @@ public theorem published (ok : publish registry id q retained s = .ok () t) :
   unfold publish at ok
   dsimp +zetaHave only at ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
   obtain ⟨_, lock, start, u, v, w, x, y, z, a, binding, handle, opened, enter, bound,
     identity, active, roots, table, registered, handoff, leave⟩ := Registry.withRetained_guarded ok
   have valid : q.next = releaseOf q.next.rank retained ∧
@@ -192,9 +145,9 @@ public theorem installed {epoch : Nat} (ok : install registry id epoch s = .ok (
       lock.unlock w = .ok () t := by
   unfold install at ok
   obtain ⟨lock, u, v, w, opened, enter, body, leave⟩ := lock_ok ok
-  obtain ⟨before, x, got, write⟩ := eio_bind_ok body
+  obtain ⟨before, x, got, write⟩ := EIO.bind_ok body
   unfold writeRecord at write
-  obtain ⟨_, y, staged, renamed⟩ := eio_bind_ok write
+  obtain ⟨_, y, staged, renamed⟩ := EIO.bind_ok write
   exact ⟨lock, u, v, w, before, opened, enter, ⟨x, y, read_exact got, staged, renamed⟩, leave⟩
 
 /-- One protected name's file at consecutive rename points. Capture
@@ -363,16 +316,16 @@ public theorem Change.replied {change : Change}
   case publish =>
     dsimp +zetaHave only at ok ⊢
     split at ok
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
     rename_i valid
-    obtain ⟨_, start, checked, ok⟩ := eio_bind_ok ok
+    obtain ⟨_, start, checked, ok⟩ := EIO.bind_ok ok
     split at ok
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
     rename_i key
     rw [Hydra.WP.IO.FS.withFile_eq] at ok ⊢
-    obtain ⟨lock, u, opened, ok⟩ := eio_bind_ok ok
-    obtain ⟨_, v, enter, ok⟩ := eio_bind_ok ok
-    obtain ⟨a, body, leave⟩ := finally_ok ok
+    obtain ⟨lock, u, opened, ok⟩ := EIO.bind_ok ok
+    obtain ⟨_, v, enter, ok⟩ := EIO.bind_ok ok
+    obtain ⟨a, body, leave⟩ := EIO.tryFinally_ok ok
     refine ⟨a, ?_, lock, leave⟩
     rw [ite_eq_left valid]
     refine (EIO.bind_of_ok _ checked).trans ?_
@@ -380,9 +333,9 @@ public theorem Change.replied {change : Change}
     exact (EIO.bind_of_ok _ opened).trans ((EIO.bind_of_ok _ enter).trans body)
   case install =>
     rw [Hydra.WP.IO.FS.withFile_eq] at ok ⊢
-    obtain ⟨lock, u, opened, ok⟩ := eio_bind_ok ok
-    obtain ⟨_, v, enter, ok⟩ := eio_bind_ok ok
-    obtain ⟨a, body, leave⟩ := finally_ok ok
+    obtain ⟨lock, u, opened, ok⟩ := EIO.bind_ok ok
+    obtain ⟨_, v, enter, ok⟩ := EIO.bind_ok ok
+    obtain ⟨a, body, leave⟩ := EIO.tryFinally_ok ok
     exact ⟨a, (EIO.bind_of_ok _ opened).trans ((EIO.bind_of_ok _ enter).trans body), lock, leave⟩
 
 open PublicationRefinement JobPublication
@@ -480,12 +433,12 @@ public theorem Change.Occurs.refines {change : Change} (event : change.Occurs re
   | install epoch =>
     unfold Occurs runWith at event
     rw [Hydra.WP.IO.FS.withFile_eq] at event
-    obtain ⟨lock, u, opened, event⟩ := eio_bind_ok event
-    obtain ⟨_, v, enter, body⟩ := eio_bind_ok event
+    obtain ⟨lock, u, opened, event⟩ := EIO.bind_ok event
+    obtain ⟨_, v, enter, body⟩ := EIO.bind_ok event
     unfold lockedBody at body
-    obtain ⟨before, x, got, write⟩ := eio_bind_ok body
+    obtain ⟨before, x, got, write⟩ := EIO.bind_ok body
     unfold writeRecord at write
-    obtain ⟨_, y, staged, renamed⟩ := eio_bind_ok write
+    obtain ⟨_, y, staged, renamed⟩ := EIO.bind_ok write
     have installed : Installed registry id epoch before v t :=
       ⟨x, y, read_exact got, staged, renamed⟩
     refine ⟨before, before.install epoch, ⟨rfl, lock, u, v, opened, enter, installed⟩,
@@ -496,27 +449,27 @@ public theorem Change.Occurs.refines {change : Change} (event : change.Occurs re
     unfold Occurs runWith at event
     dsimp +zetaHave only at event
     split at event
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok event; exact (eio_throw_ok bad).elim
+    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok event; exact (EIO.throw_ok_absurd bad).elim
     rename_i valid
-    obtain ⟨_, start, handle, event⟩ := eio_bind_ok event
+    obtain ⟨_, start, handle, event⟩ := EIO.bind_ok event
     split at event
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok event; exact (eio_throw_ok bad).elim
+    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok event; exact (EIO.throw_ok_absurd bad).elim
     rw [Hydra.WP.IO.FS.withFile_eq] at event
-    obtain ⟨lock, u, opened, event⟩ := eio_bind_ok event
-    obtain ⟨_, v, enter, body⟩ := eio_bind_ok event
+    obtain ⟨lock, u, opened, event⟩ := EIO.bind_ok event
+    obtain ⟨_, v, enter, body⟩ := EIO.bind_ok event
     unfold lockedBody at body
-    obtain ⟨binding, w, read, body⟩ := eio_bind_ok body
+    obtain ⟨binding, w, read, body⟩ := EIO.bind_ok body
     cases binding with
-    | none => simp only at body; exact (eio_throw_ok body).elim
+    | none => simp only at body; exact (EIO.throw_ok_absurd body).elim
     | some binding =>
-      obtain ⟨ended, x, checked, body⟩ := eio_bind_ok body
+      obtain ⟨ended, x, checked, body⟩ := EIO.bind_ok body
       cases ended
-      case true => obtain ⟨_, _, bad, _⟩ := eio_bind_ok body; exact (eio_throw_ok bad).elim
-      obtain ⟨roots, y, found, body⟩ := eio_bind_ok body
-      obtain ⟨active, z, live, body⟩ := eio_bind_ok body
+      case true => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok body; exact (EIO.throw_ok_absurd bad).elim
+      obtain ⟨roots, y, found, body⟩ := EIO.bind_ok body
+      obtain ⟨active, z, live, body⟩ := EIO.bind_ok body
       dsimp +zetaHave only at body
       split at body
-      case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok body; exact (eio_throw_ok bad).elim
+      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok body; exact (EIO.throw_ok_absurd bad).elim
       rename_i matched
       simp only [Bool.and_eq_true] at matched
       obtain ⟨⟨same, table⟩, rfl⟩ := matched

@@ -214,7 +214,9 @@ private theorem session_pull {marker : Journal.Terminal EvaluationOutcome}
     {ev : DurableEvaluator Event Iets.Job Iets.Diagnostic Iets.Job ByteArray}
     (observed : (DurableEvaluator.session run ev).observe s = .ok (.ok (.sealed marker)) t) :
     Pull ev.reader run.attempt ev.source marker s t := by
-  obtain ⟨result, _, read, last⟩ := bind_ok.mp observed
+  unfold DurableEvaluator.session DurableEvaluator.observe at observed
+  obtain ⟨result, _, lifted, last⟩ := Hydra.WP.ExceptT.bind_ok observed
+  have read := Hydra.WP.ExceptT.lift_ok_iff.mp lifted
   obtain ⟨answer, _, pulled, done⟩ := bind_ok.mp read
   cases answer with
   | error err =>

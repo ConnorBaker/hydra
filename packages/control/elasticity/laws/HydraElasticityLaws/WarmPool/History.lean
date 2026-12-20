@@ -1,7 +1,7 @@
 module
 
 public import HydraElasticityLaws.WarmPool.Verified
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraAuthority.Fencing
 public import HydraAuthority.WorkerExecution
 import all HydraAuthority.WorkerExecution
@@ -113,29 +113,13 @@ public theorem safe {gate : Gate} {version : Nat → String} {read close commit 
     rw [closed_until ordered closed cas unique opens i start (by omega)] at step
     exact closed_step step (ih (by omega))
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_run {α : Type} (a : α) (u : Token) :
-    (pure a : IO α) u = .ok a u :=
-  Triple.ok_of (Triple.pure a fun _ hu => ⟨rfl, hu⟩)
-
-private theorem throw_run {α : Type} (e : IO.Error) (u : Token) :
-    (throw e : IO α) u = .error e u := by
-  apply Triple.error_of
-  vcgen
-
-end
-
 /-- After the activation write and subsequent read, only desired, ready
 and a version change lead to the gate call with that exact executor.
 The equation preserves errors from that call because a possibly effective
 reopen still needs fencing. -/
 public theorem reopen_suffix {ledger : Ledger} {provider : Provider} {worker : Worker}
     {graceMs now : Nat} {clock : IO Nat} {since : Option Idle} {d : Demand}
-    {view fresh : View} {s u c v p q : Token}
+    {view fresh : View} {s u c v p q : World}
     (observed : ledger.observe worker.claimant s = .ok d u)
     (tick : clock u = .ok now c)
     (read : provider.observe worker.claimant c = .ok view v)
@@ -159,14 +143,14 @@ public theorem reopen_suffix {ledger : Ledger} {provider : Provider} {worker : W
   unfold activate
   refine (EIO.bind_of_ok _ patch).trans ?_
   refine (EIO.bind_of_ok _ next).trans ?_
-  cases fresh.serving <;> first | exact pure_run .. | split <;> first | rfl | exact pure_run ..
+  cases fresh.serving <;> first | exact EIO.pure_eq .. | split <;> first | rfl | exact EIO.pure_eq ..
 
 /-- A different serving executor cannot take the steady-state shortcut,
 even on an open, desired worker. A further replacement before the second
 read binds only the executor reported by that second read. -/
 public theorem rebind {ledger : Ledger} {provider : Provider} {worker : Worker}
     {graceMs now : Nat} {clock : IO Nat} {since : Option Idle} {d : Demand}
-    {view fresh : View} {s u c v p q : Token} {old current next : Agent.WorkerInstance}
+    {view fresh : View} {s u c v p q : World} {old current next : Agent.WorkerInstance}
     (observed : ledger.observe worker.claimant s = .ok d u)
     (tick : clock u = .ok now c)
     (read : provider.observe worker.claimant c = .ok view v)
@@ -186,7 +170,7 @@ public theorem rebind {ledger : Ledger} {provider : Provider} {worker : Worker}
 /-- The open and ready bits alone would permit a running result here.
 With a replacement executor the conditional write is required, and a
 failure reaches the caller even though one replica was already desired. -/
-public theorem replaced (s : Token) :
+public theorem replaced (s : World) :
     let d : Demand := ⟨true, some ⟨"A", by decide⟩, 1⟩
     let view : View := ⟨"v1", true, some ⟨"B", by decide⟩⟩
     let ledger : Ledger := ⟨fun _ => pure d, fun _ _ => pure false, fun _ _ => pure ()⟩
@@ -197,9 +181,9 @@ public theorem replaced (s : Token) :
         .error (IO.userError "conflict") s := by
   refine ⟨rfl, ?_⟩
   unfold reconcile activate
-  rw [EIO.bind_of_ok _ (pure_run ..), EIO.bind_of_ok _ (pure_run ..),
-    EIO.bind_of_ok _ (pure_run ..)]
-  exact EIO.bind_of_error _ (throw_run ..)
+  rw [EIO.bind_of_ok _ (EIO.pure_eq ..), EIO.bind_of_ok _ (EIO.pure_eq ..),
+    EIO.bind_of_ok _ (EIO.pure_eq ..)]
+  exact EIO.bind_of_error _ (EIO.throw_eq ..)
 
 /-- A missed permission remains exercisable through a closed gate.
 The atomic idle test must account for pending starts as well as live work. -/

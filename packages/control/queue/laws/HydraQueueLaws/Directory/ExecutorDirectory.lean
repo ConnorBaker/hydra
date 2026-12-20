@@ -8,7 +8,7 @@ public import HydraQueue.DurableQueue.RequestRange
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 import all HydraQueue.Directory.ExecutorDirectory
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraAdmissionLaws.LiveAdmission
 
 namespace Hydra.Controller.ExecutorDirectory
@@ -46,7 +46,7 @@ public theorem guard_some_iff (read : IO (Snapshot Route)) (id : Identity)
     (approve : Role → Entry Route → Bool)
     (authorize : AdmissionLoop.Authorize UInt64 UInt64 String)
     (call : Call UInt64 UInt64 String) (submit : BaseIO (PreparedGrant.Result call))
-    (result : PreparedGrant.Result call) (s t : ST.Internal.Void IO.RealWorld) :
+    (result : PreparedGrant.Result call) (s t : World) :
     LiveAdmission.Routes.guard (observe read id approve) authorize call submit s = .ok (some result) t ↔
       ∃ snapshot u, read s = .ok snapshot u ∧ snapshot.identity = id ∧
         (∃ role entry, Role.ofCall call = some role ∧ snapshot.lookup role = some entry ∧

@@ -10,7 +10,7 @@ public import HydraDirectoryScheduler.ExecutorDirectory.Command
 public import HydraElasticityScheduler.WarmPool.Config
 public import HydraDirectoryPostgresLaws.ExecutorDirectory.Registration
 public import HydraDirectorySession.Protocol.ExecutorRegistration
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraDirectoryScheduler.ExecutorDirectory.Kubernetes.Command
 import all HydraElasticityKubernetes.Directory.ExecutorDirectory
 import all HydraDirectoryPostgres.ExecutorDirectory
@@ -33,38 +33,7 @@ open Hydra.Protocol.ExecutorRegistration (submit)
 open Hydra.Controller.ExecutorDirectory.Command (listed)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-variable {s t : Token}
-
-section
-set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a u hx _ _ hf
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {ε α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hu ha ht => ⟨ha, hu.symm.trans ht⟩)
-
-private theorem eioThrowAbsurd {ε α : Type} {e : ε} {a : α} {s t : Token} {P : Prop}
-    (ok : (throw e : EIO ε α) s = .ok a t) : P := by
-  apply Triple.of_ok ok
-  vcgen
-
-private theorem lifted {α} {e : Except String α} {a : α}
-    (result : IO.ofExcept e s = .ok a t) : e = .ok a ∧ s = t := by
-  apply Triple.of_ok result
-  vcgen
-  all_goals grind
-
-end
+variable {s t : World}
 
 section
 set_option experimental.vcgen true
@@ -101,7 +70,7 @@ public structure Invocation where
 
 /-- Queue, identity, roster and pool selection at the command boundary. -/
 @[expose] public def Invocation.Selected (i : Invocation) (queue pool : System.FilePath)
-    (owner : String) (s t : Token) : Prop :=
+    (owner : String) (s t : World) : Prop :=
   ∃ text json psql config a b c,
     ExecutorDirectory.Command.claimant owner = .ok i.target.claimant ∧
     IO.FS.readFile queue s = .ok text a ∧ Json.parse text = .ok json ∧
@@ -119,7 +88,7 @@ public def Invocation.observe (i : Invocation) :=
     (checked i.directory (.realization i.target.claimant) i.expected)
 
 /-- Output call made by the scheduler. A comparison conflict fails the command. -/
-@[expose] public def Printed (result : Result Address) (s t : Token) : Prop :=
+@[expose] public def Printed (result : Result Address) (s t : World) : Prop :=
   match result with
   | .disabled => IO.println (Json.mkObj [("status", "disabled")]).compress s = .ok () t
   | .unavailable => IO.println (Json.mkObj [("status", "unavailable")]).compress s = .ok () t
@@ -134,52 +103,52 @@ public theorem run_observed {queue pool : System.FilePath} {owner : String}
     ∃ i : Invocation, ∃ result a b, i.Selected queue pool owner s a ∧
       i.observe a = .ok result b ∧ Printed result b t := by
   unfold runFile at done
-  obtain ⟨claimant, _, parse, rest⟩ := eioBindOk done
-  obtain ⟨ownerOk, rfl⟩ := lifted parse
-  obtain ⟨text, a, read, rest⟩ := eioBindOk rest
-  obtain ⟨json, _, parsed, rest⟩ := eioBindOk rest
-  obtain ⟨jsonOk, rfl⟩ := lifted parsed
-  obtain ⟨psql, _, pg, rest⟩ := eioBindOk rest
-  obtain ⟨pgOk, rfl⟩ := lifted pg
+  obtain ⟨claimant, _, parse, rest⟩ := EIO.bind_ok done
+  obtain ⟨ownerOk, rfl⟩ := IO.ofExcept_ok parse
+  obtain ⟨text, a, read, rest⟩ := EIO.bind_ok rest
+  obtain ⟨json, _, parsed, rest⟩ := EIO.bind_ok rest
+  obtain ⟨jsonOk, rfl⟩ := IO.ofExcept_ok parsed
+  obtain ⟨psql, _, pg, rest⟩ := EIO.bind_ok rest
+  obtain ⟨pgOk, rfl⟩ := IO.ofExcept_ok pg
   cases psql
-  · exact eioThrowAbsurd rest
+  · exact (EIO.throw_ok_absurd rest).elim
   dsimp only at rest
-  obtain ⟨fixed, _, roster, rest⟩ := eioBindOk rest
-  obtain ⟨fixedOk, rfl⟩ := lifted roster
+  obtain ⟨fixed, _, roster, rest⟩ := EIO.bind_ok rest
+  obtain ⟨fixedOk, rfl⟩ := IO.ofExcept_ok roster
   cases listed : fixed[Role.realization claimant]? with
-  | none => rw [listed] at rest; exact eioThrowAbsurd rest
+  | none => rw [listed] at rest; exact (EIO.throw_ok_absurd rest).elim
   | some expected =>
     rw [listed] at rest
     dsimp only at rest
-    obtain ⟨config, _, queueCfg, rest⟩ := eioBindOk rest
-    obtain ⟨queueOk, rfl⟩ := lifted queueCfg
-    obtain ⟨id, b, pins, rest⟩ := eioBindOk rest
-    obtain ⟨⟨cluster, target⟩, c, picked, rest⟩ := eioBindOk rest
+    obtain ⟨config, _, queueCfg, rest⟩ := EIO.bind_ok rest
+    obtain ⟨queueOk, rfl⟩ := IO.ofExcept_ok queueCfg
+    obtain ⟨id, b, pins, rest⟩ := EIO.bind_ok rest
+    obtain ⟨⟨cluster, target⟩, c, picked, rest⟩ := EIO.bind_ok rest
     have same := selected picked
     subst claimant
     dsimp only at rest
-    obtain ⟨directory, x, opened, rest⟩ := eioBindOk rest
-    obtain ⟨result, y, observed, rest⟩ := eioBindOk rest
+    obtain ⟨directory, x, opened, rest⟩ := EIO.bind_ok rest
+    obtain ⟨result, y, observed, rest⟩ := EIO.bind_ok rest
     refine ⟨⟨id, cluster, target, fixed, expected, directory⟩, result, x, y,
       ⟨text, json, _, config, a, b, c, ownerOk, read, jsonOk, pgOk, fixedOk,
         listed, queueOk, pins, picked, opened⟩, observed, ?_⟩
     cases result
-    · obtain ⟨_, _, printed, tail⟩ := eioBindOk rest
-      obtain ⟨rfl, rfl⟩ := eioPureEq printed
-      obtain ⟨⟨⟩, _, log, ret⟩ := eioBindOk tail
-      obtain ⟨_, rfl⟩ := eioPureEq ret
+    · obtain ⟨_, _, printed, tail⟩ := EIO.bind_ok rest
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok printed
+      obtain ⟨⟨⟩, _, log, ret⟩ := EIO.bind_ok tail
+      obtain ⟨_, rfl⟩ := EIO.pure_ok ret
       exact log
-    · obtain ⟨_, _, printed, tail⟩ := eioBindOk rest
-      obtain ⟨rfl, rfl⟩ := eioPureEq printed
-      obtain ⟨⟨⟩, _, log, ret⟩ := eioBindOk tail
-      obtain ⟨_, rfl⟩ := eioPureEq ret
+    · obtain ⟨_, _, printed, tail⟩ := EIO.bind_ok rest
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok printed
+      obtain ⟨⟨⟩, _, log, ret⟩ := EIO.bind_ok tail
+      obtain ⟨_, rfl⟩ := EIO.pure_ok ret
       exact log
-    · obtain ⟨_, _, printed, _⟩ := eioBindOk rest
-      exact eioThrowAbsurd printed
-    · obtain ⟨_, _, printed, tail⟩ := eioBindOk rest
-      obtain ⟨rfl, rfl⟩ := eioPureEq printed
-      obtain ⟨⟨⟩, _, log, ret⟩ := eioBindOk tail
-      obtain ⟨_, rfl⟩ := eioPureEq ret
+    · obtain ⟨_, _, printed, _⟩ := EIO.bind_ok rest
+      exact (EIO.throw_ok_absurd printed).elim
+    · obtain ⟨_, _, printed, tail⟩ := EIO.bind_ok rest
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok printed
+      obtain ⟨⟨⟩, _, log, ret⟩ := EIO.bind_ok tail
+      obtain ⟨_, rfl⟩ := EIO.pure_ok ret
       exact log
 
 section
@@ -201,7 +170,7 @@ end
 actual provider's revision comparison. Each branch is suitable for the
 directory readback law. No continued availability is implied. -/
 public theorem Invocation.ready {i : Invocation} {worker : WorkerInstance} {route : Address}
-    {queue pool : System.FilePath} {owner : String} {start : Token}
+    {queue pool : System.FilePath} {owner : String} {start : World}
     (setup : i.Selected queue pool owner start s)
     (ok : i.observe s = .ok (.ready worker route) t) :
     let role := Role.realization i.target.claimant

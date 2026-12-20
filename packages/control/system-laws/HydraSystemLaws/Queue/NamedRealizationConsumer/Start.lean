@@ -6,7 +6,7 @@ public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 import all HydraWorker.ReservationScope.Core
 import all HydraFoundation.Hex
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Follow a fresh Start from an ordinary SQLite realization visit.
 An exact configured route still requires paired delivery to its worker. -/
@@ -15,8 +15,8 @@ namespace Hydra.Controller.NamedRealizationConsumer
 
 open Hydra.Agent Hydra.Completion WorkerDispatch
 open WorkerDispatch.Client.NamedControl (Listener Paired)
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 local notation "RPC" => String → String → ByteArray → IO _root_.Grpc.CallResult
 
@@ -24,9 +24,9 @@ variable {id : Identity} {ledger : Ledger id} {sqlite database : System.FilePath
   {tr : ScopedTransport} {client : Client} {grant : Grant} {call : Call}
   {assignment : Authorized.Assignment}
 
-private theorem base_result {α : Type} {action : BaseIO α} {value : α} {s t : Token}
+private theorem base_result {α : Type} {action : BaseIO α} {value : α} {s t : World}
     (observed : action.toIO s = .ok value t) : action s = ⟨value, t⟩ :=
-  Hydra.WP.BaseIO.toIO_eq_ok.mp observed
+  BaseIO.toIO_eq_ok.mp observed
 
 /-- Extract the checked pending observation and the exact Start invocation.
 Delivery must pair that invocation with the installed worker callback. -/
@@ -34,7 +34,7 @@ public theorem recovered_start
     {config : Config} {connect : Route → ScopedTransport} {clients : Std.HashMap UInt64 ScopedTransport}
     {rpc : RPC} {listener : Listener} {server : _root_.Grpc.Server}
     {snapshot : Control.Snapshot} {accept : Control.Evidence → IO Bool}
-    {completion : Option Control.CompletionReply} {a b s t : Token}
+    {completion : Option Control.CompletionReply} {a b s t : World}
     (opened : config.clients connect = .ok clients)
     (picked : clients[call.request.claimant]? = some tr)
     (receipt : recover ledger.store.authority call a = .ok (.granted grant) b)
@@ -47,7 +47,7 @@ public theorem recovered_start
     (sameHistory : ∀ x y h, listener.route.read x = .ok (h, some id.scope) y → h = id.history)
     (paired : ∀ u v, (tr.send id.scope grant.handle .start).toIO u = .ok (.ok (.start .started)) v →
       ∃ x y, Paired server rpc ⟨grant.handle, .start⟩ id.scope u v x y) :
-    ∃ route ∈ config.realizationWorkers, ∃ (first : Control.Snapshot) (bound before sent checked : Token),
+    ∃ route ∈ config.realizationWorkers, ∃ (first : Control.Snapshot) (bound before sent checked : World),
       route.claimant = call.request.claimant ∧ tr = connect route ∧
       ledger.store.authority.lookupGrantReceipt call.key call.operation call.request a =
         .ok (some (.recorded (.granted assignment))) b ∧

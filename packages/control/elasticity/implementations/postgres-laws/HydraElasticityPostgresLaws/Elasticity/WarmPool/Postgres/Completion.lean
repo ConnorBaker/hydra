@@ -10,7 +10,7 @@ import all HydraElasticityPostgres.Managed.Worker
 import all HydraWorkerLaws.ExecutionAuthority.Prelaunch
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorker.ExecutionAuthority.Core
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWorkerLaws.WorkerDispatch.Grant
 
 /-! Locate an unanswered call in the managed worker's actual callback chain.
@@ -26,48 +26,24 @@ open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Decision" => Evidenced.Decision ByteArray
-
-private theorem eioBindOk {α β : Type} {x : IO α} {f : α → IO β} {b : β} {s t : Token}
-    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  vcgen
-  rename_i a u hx _ _ hf hb ht
-  subst hb ht
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioBindError {α β : Type} {x : IO α} {f : α → IO β} {e : IO.Error} {s t : Token}
-    (h : (x >>= f) s = .error e t) :
-    x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t := by
-  apply Triple.of_error h
-  vcgen
-  · rename_i a u hx _ _ hf he ht; subst he ht; exact .inr ⟨a, u, hx, hf⟩
-  · rename_i e' u hx he ht; subst he ht; exact .inl hx
-
-private theorem eioPureEq {α : Type} {a b : α} {s t : Token}
-    (h : (pure a : IO α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  vcgen
-  · assumption
-  · assumption
 
 variable {Output : Type} {route : Route} {actor : WorkerInstance} {opened : ScopedPool route}
     {boundary : ManagedExecution UInt64 UInt64 String Output}
     {supervisor : Supervisor route Output} {pool : Pool} {release check : DispatchHandle → IO Bool}
-    {h : DispatchHandle} {s t : Token} {cause : IO.Error} {bytes : ByteArray}
+    {h : DispatchHandle} {s t : World} {cause : IO.Error} {bytes : ByteArray}
 
 /-- The error came from the store itself, immediately after the protected
 permission read. This allows a failure before the writer sees any SQL. -/
 public def Interrupted (pool : Pool) (h : DispatchHandle) (bytes : ByteArray)
-    (cause : IO.Error) (s u t : Token) : Prop :=
+    (cause : IO.Error) (s u t : World) : Prop :=
   ∃ journal p, pool.journal.managed = some journal ∧
     journal.read h.key h.dispatch s = .ok (some p) u ∧
     pool.store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) u =
       .error cause t
 
 /-- An unanswered guard need not reach the resolution callback at all. -/
-public def BeforeResolve (pool : Pool) (h : DispatchHandle) (cause : IO.Error) (s t : Token) : Prop :=
+public def BeforeResolve (pool : Pool) (h : DispatchHandle) (cause : IO.Error) (s t : World) : Prop :=
   ∃ journal, pool.journal.managed = some journal ∧
     (journal.read h.key h.dispatch s = .error cause t ∨
      journal.read h.key h.dispatch s = .ok none t ∧
@@ -81,7 +57,7 @@ private theorem interrupted {authority} (installed : InstalledGuard route pool h
   obtain ⟨original, managed, journal, routed, rfl⟩ := installed
   simp only [executionFor, requireClaimant, assigned, ↓reduceIte, decide_true, BEq.rfl,
     Bool.and_self, routed, pure_bind] at call
-  obtain failed | ⟨seen, u, read, result⟩ := eioBindError call
+  obtain failed | ⟨seen, u, read, result⟩ := EIO.bind_error call
   · exact .inl ⟨original, journal, .inl failed⟩
   cases seen with
   | none =>
@@ -112,12 +88,12 @@ public theorem Effects.freshDispatch
   rw [uses] at observed
   unfold executionFor at observed
   dsimp only at observed
-  obtain ⟨_, _, verified, rest⟩ := eioBindOk observed
+  obtain ⟨_, _, verified, rest⟩ := EIO.bind_ok observed
   obtain ⟨_, rfl⟩ := validated verified
   split at rest
   case isFalse => apply Triple.of_ok rest; vcgen
-  obtain ⟨seen, u, read, kept⟩ := eioBindOk rest
-  obtain ⟨found, rfl⟩ := eioPureEq kept
+  obtain ⟨seen, u, read, kept⟩ := EIO.bind_ok rest
+  obtain ⟨found, rfl⟩ := EIO.pure_ok kept
   exact ⟨assigned, a, u, c, (Option.filter_eq_some_iff.mp found).1 ▸ read, checked⟩
 
 variable {classify : Except IO.Error Output → IO (Option Decision)}
@@ -144,7 +120,7 @@ protected history. The writer independently establishes that this very
 resolve committed, even though its callback returned an error. -/
 public def CommittedCut (pool replacement : Pool) (h : DispatchHandle) (bytes : ByteArray)
     (cause : IO.Error) (answer : Evidenced.Observation ByteArray)
-    (t e f : Token) (after : Cut) : Prop :=
+    (t e f : World) (after : Cut) : Prop :=
   ∀ a b u, pool.store.dispatch h.key a = .ok (some h.dispatch) b →
     pool.store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) u =
       .error cause t →
@@ -174,7 +150,7 @@ private theorem disagreement {after : Cut}
 
 variable {next : Supervisor route Output} {replacement : Pool} {successor : WorkerInstance}
     {reopened : ScopedPool route} {nextBoundary : ManagedExecution UInt64 UInt64 String Output}
-    {nextRelease : DispatchHandle → IO Bool} {after : Cut} {e f l m : Token}
+    {nextRelease : DispatchHandle → IO Bool} {after : Cut} {e f l m : World}
     {answer : Evidenced.Observation ByteArray}
 
 /-- Even a witnessed commit at the store cannot explain a prior journal

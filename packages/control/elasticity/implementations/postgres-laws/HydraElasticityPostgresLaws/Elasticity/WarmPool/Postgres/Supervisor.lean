@@ -11,7 +11,7 @@ import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorkerLaws.ExecutionAuthority.Settlement
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWorkerLaws.ExecutionAuthority.Completion
 
 namespace Hydra.Controller.WarmPool.Postgres.Managed
@@ -23,27 +23,11 @@ open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Decision" => Evidenced.Decision ByteArray
-
-private theorem eioBindOk {α β : Type} {x : IO α} {f : α → IO β} {b : β} {s t : Token}
-    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  vcgen
-  rename_i a u hx _ _ hf hb ht
-  subst hb ht
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {α : Type} {a b : α} {s t : Token}
-    (h : (pure a : IO α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  vcgen
-  · assumption
-  · assumption
 
 variable {Output : Type} {route : Route} {actor : WorkerInstance} {opened : ScopedPool route}
     {boundary : ManagedExecution UInt64 UInt64 String Output}
-    {supervisor : Supervisor route Output} {s t : Token}
+    {supervisor : Supervisor route Output} {s t : World}
 
 /-- The actor-specific maintenance port of this opening. Admission has a
 different port, even when both are routed to the same writer. -/
@@ -52,14 +36,14 @@ public def ScopedPool.Backs (opened : ScopedPool route) (actor : WorkerInstance)
 
 /-- Exact protected permission read immediately followed by the ledger call. -/
 public def Resolved (pool : Pool) (h : DispatchHandle) (decision : Decision)
-    (receipt : Authorized.ResolveResult) (p : Recovery.ManagedPermission) (s t : Token) : Prop :=
+    (receipt : Authorized.ResolveResult) (p : Recovery.ManagedPermission) (s t : World) : Prop :=
   ∃ original u, pool.journal.managed = some original ∧
     original.read h.key h.dispatch s = .ok (some p) u ∧
     pool.store.resolve h.key h.dispatch.claimant h.dispatch.assignment decision u = .ok receipt t
 
 /-- Both retirement cases permit invoking release. Neither establishes a
 fresh physical attestation. -/
-public def RetiredRelease (pool : Pool) (h : DispatchHandle) (s t : Token) : Prop :=
+public def RetiredRelease (pool : Pool) (h : DispatchHandle) (s t : World) : Prop :=
   ∃ u, (pool.journal.read h.key h.dispatch s = .ok .retiredClaimed u ∨
         pool.journal.read h.key h.dispatch s = .ok .retiredUnused u) ∧
        pool.store.release h.key h.dispatch.assignment u = .ok true t
@@ -69,7 +53,7 @@ private theorem validated {dispatch : GrantRecovery.Dispatch UInt64 UInt64 Strin
     dispatch.claimant = route.claimant ∧ s = t := by
   unfold requireClaimant at ok
   split at ok
-  · obtain ⟨_, rfl⟩ := eioPureEq ok
+  · obtain ⟨_, rfl⟩ := EIO.pure_ok ok
     exact ⟨by assumption, rfl⟩
   · apply Triple.of_ok ok; vcgen
 
@@ -84,16 +68,16 @@ private theorem guarded_call {pool : Pool} {h : DispatchHandle} {d : Decision}
     h.dispatch.claimant = route.claimant ∧ ∃ p, Resolved pool h d r p s t := by
   unfold executionFor at ok
   dsimp only at ok
-  obtain ⟨_, _, checked, ok⟩ := eioBindOk ok
+  obtain ⟨_, _, checked, ok⟩ := EIO.bind_ok ok
   obtain ⟨assigned, rfl⟩ := validated checked
   split at ok
   case isFalse => apply Triple.of_ok ok; vcgen
-  obtain ⟨_ | permission, u, read, saved⟩ := eioBindOk ok
+  obtain ⟨_ | permission, u, read, saved⟩ := EIO.bind_ok ok
   · simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at saved
     apply Triple.of_ok saved
     vcgen
   rw [routed] at read
-  obtain ⟨_, _, checked, read⟩ := eioBindOk read
+  obtain ⟨_, _, checked, read⟩ := EIO.bind_ok read
   obtain ⟨_, rfl⟩ := validated checked
   exact ⟨assigned, permission, original, u, journal, read, saved⟩
 
@@ -105,11 +89,11 @@ private theorem installed {lineage execution release launches}
     worker.managed = some (managed, boundary) ∧ worker.release = release ∧
     worker.execute = fun h => boundary.execute (boundary.identity h) h := by
   unfold openManagedWorkerAt at ok
-  obtain ⟨_, _, _, rest⟩ := eioBindOk ok
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok ok
   rw [someJournal] at rest
-  obtain ⟨_, _, _, next⟩ := eioBindOk rest
-  obtain ⟨_, _, _, ret⟩ := eioBindOk next
-  obtain ⟨eqW, rfl⟩ := eioPureEq ret
+  obtain ⟨_, _, _, next⟩ := EIO.bind_ok rest
+  obtain ⟨_, _, _, ret⟩ := EIO.bind_ok next
+  obtain ⟨eqW, rfl⟩ := EIO.pure_ok ret
   cases eqW
   exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
@@ -181,8 +165,8 @@ public theorem ScopedPool.worker_opened
     | some original =>
       rw [journal] at ok
       dsimp only at ok
-      obtain ⟨worker, _, started, done⟩ := eioBindOk ok
-      obtain ⟨eqS, rfl⟩ := eioPureEq done
+      obtain ⟨worker, _, started, done⟩ := EIO.bind_ok ok
+      obtain ⟨eqS, rfl⟩ := EIO.pure_ok done
       cases eqS
       refine ⟨opened.supervisorPool actor, _, _, _, _, started, rfl, rfl,
         ⟨native, trace, rfl⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
@@ -196,13 +180,13 @@ public theorem ScopedPool.worker_opened
         dsimp only at claim
         split at claim
         · exact ⟨u, v, by assumption, claim, posted⟩
-        · cases (eioPureEq claim).1
+        · cases (EIO.pure_ok claim).1
       · intro check h a b confirm
         obtain ⟨_, log, owner, _, _⟩ := installed started rfl
         have retirement : (worker.withLaunchCheck check).RetirementRoute _ _ boundary := ⟨log, owner⟩
         obtain ⟨v, phase, seen, cached | ⟨p, u, read, same, _⟩⟩ := retirement.confirmed confirm
         · exact ⟨v, phase, seen, .inl cached⟩
-        obtain ⟨_, _, checked, read⟩ := eioBindOk read
+        obtain ⟨_, _, checked, read⟩ := EIO.bind_ok read
         obtain ⟨assigned, rfl⟩ := validated checked
         exact ⟨v, phase, seen, .inr ⟨assigned, original, p, u, journal, read, same⟩⟩
       · intro check h
@@ -216,8 +200,8 @@ public theorem ScopedPool.worker_opened
         simp only [Worker.Released, Worker.withLaunchCheck, rel] at call
         exact call
       · intro h u v call
-        obtain ⟨state, _, row, result⟩ := eioBindOk call
-        obtain ⟨_, _, checked, read⟩ := eioBindOk row
+        obtain ⟨state, _, row, result⟩ := EIO.bind_ok call
+        obtain ⟨_, _, checked, read⟩ := EIO.bind_ok row
         obtain ⟨assigned, rfl⟩ := validated checked
         cases state <;> first
           | exact ⟨assigned, _, .inl read, result⟩
@@ -225,7 +209,7 @@ public theorem ScopedPool.worker_opened
           | (dsimp only at result; apply Triple.of_ok result; vcgen)
 
 variable {pool : Pool} {release check : DispatchHandle → IO Bool} {h : DispatchHandle}
-    {a b : Token}
+    {a b : World}
 
 /-- Settlement with a positive release cannot bypass the retirement reread. -/
 public theorem Effects.settled (effects : Effects opened actor boundary supervisor pool release)

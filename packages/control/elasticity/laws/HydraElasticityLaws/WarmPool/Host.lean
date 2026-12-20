@@ -5,7 +5,7 @@ public import HydraElasticity.WarmPool
 import all HydraElasticity.WarmPool
 public import HydraDirectoryApi.ExecutorDirectory
 import all HydraElasticity.WarmPool.Host
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.WarmPool.Host
 
@@ -14,25 +14,10 @@ open Hydra.WP Std.WP
 
 open ExecutorDirectory (Address Entry Identity)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-variable {o : Owner} {s t : Token} {result : Decision}
+variable {o : Owner} {s t : World} {result : Decision}
 
 section
 set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {u v : Token} (ok : (x >>= f) u = .ok b v) :
-    ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a w hx _ _ hf
-  exact ⟨a, w, hx, hf⟩
-
-private theorem eioPureEq {ε α : Type} {a b : α} {u v : Token}
-    (ok : (pure a : EIO ε α) u = .ok b v) : a = b ∧ u = v :=
-  Triple.of_ok ok (Triple.pure a fun _ hu ha ht => ⟨ha, hu.symm.trans ht⟩)
 
 private theorem checked {b : Bool} {msg : String}
     (h : check b msg s = .ok () t) : b = true ∧ s = t := by
@@ -48,14 +33,14 @@ private theorem updated {rev change}
     (h : update o rev change s = .ok () t) :
     o.directory.update o.id (.realization o.who) rev change s = .ok true t := by
   unfold update at h
-  obtain ⟨b, u, wrote, h⟩ := eioBindOk h
+  obtain ⟨b, u, wrote, h⟩ := EIO.bind_ok h
   obtain ⟨rfl, rfl⟩ := checked h
   exact wrote
 
 /-- A missing registration needs no edit. An already draining registration
 needs only withdrawal at its original revision. -/
 public def Withdrawal (o : Owner) (rev : Nat) (entry : Option (Entry Address))
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   let write := o.directory.update o.id (.realization o.who)
   match entry with
   | none => s = t
@@ -66,17 +51,17 @@ private theorem withdrawn {rev entry}
     (h : withdraw o rev entry s = .ok () t) : Withdrawal o rev entry s t := by
   unfold withdraw at h
   cases entry with
-  | none => exact (eioPureEq h).2
+  | none => exact (EIO.pure_ok h).2
   | some e =>
     cases d : e.draining <;> simp only [Withdrawal, d, Bool.false_eq_true, ↓reduceIte] at h ⊢
-    · obtain ⟨_, u, drain, h⟩ := eioBindOk h
+    · obtain ⟨_, u, drain, h⟩ := EIO.bind_ok h
       exact ⟨u, updated drain, updated h⟩
     · exact updated h
 
 /-- From the successful idle comparison through the second readiness check.
 The observed generation is never taken from a later read. -/
 public def Closed (o : Owner) (live : WorkerInstance) (rev : Nat)
-    (entry : Option (Entry Address)) (generation : Nat) (s t : Token) : Prop :=
+    (entry : Option (Entry Address)) (generation : Nat) (s t : World) : Prop :=
   ∃ a b c p d routes e,
     o.ledger.closeIdle o.who generation s = .ok true a ∧ Withdrawal o rev entry a b ∧
     o.ledger.observe o.who b = .ok ⟨false, none, generation⟩ c ∧
@@ -89,16 +74,16 @@ private theorem closed {live rev entry generation}
     result = .pending ∨
       result = .stop ∧ Closed o live rev entry generation s t := by
   unfold close at h
-  obtain ⟨b, a, idle, h⟩ := eioBindOk h
+  obtain ⟨b, a, idle, h⟩ := EIO.bind_ok h
   cases b
-  · obtain ⟨rfl, rfl⟩ := eioPureEq h
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok h
     exact .inl rfl
-  obtain ⟨_, b, gone, h⟩ := eioBindOk h
-  obtain ⟨final, c, demand, h⟩ := eioBindOk h
-  obtain ⟨p, d, intake, h⟩ := eioBindOk h
-  obtain ⟨routes, e, read, h⟩ := eioBindOk h
-  obtain ⟨yes, _, ready, h⟩ := eioBindOk h
-  obtain ⟨_, _, checkFinal, endState⟩ := eioBindOk h
+  obtain ⟨_, b, gone, h⟩ := EIO.bind_ok h
+  obtain ⟨final, c, demand, h⟩ := EIO.bind_ok h
+  obtain ⟨p, d, intake, h⟩ := EIO.bind_ok h
+  obtain ⟨routes, e, read, h⟩ := EIO.bind_ok h
+  obtain ⟨yes, _, ready, h⟩ := EIO.bind_ok h
+  obtain ⟨_, _, checkFinal, endState⟩ := EIO.bind_ok h
   obtain ⟨all, rfl⟩ := checked checkFinal
   simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at all
   obtain ⟨⟨⟨eq, off⟩, absent⟩, rfl⟩ := all
@@ -107,13 +92,13 @@ private theorem closed {live rev entry generation}
     cases admitted <;> simp [BEq.beq, instBEqDemand.beq, instBEqOption.beq] at eq ⊢
     exact eq
   subst final
-  obtain ⟨rfl, rfl⟩ := eioPureEq endState
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok endState
   exact .inr ⟨rfl, a, b, c, p, d, routes, e, idle, withdrawn gone, demand,
     intake, off, read, absent, ready⟩
 
 /-- A requested stop can reuse a suspended policy. Otherwise it compares
 exactly the read revision and confirms the suspension before rereading demand. -/
-public def Suspended (o : Owner) (policy : Policy) (s t : Token) : Prop :=
+public def Suspended (o : Owner) (policy : Policy) (s t : World) : Prop :=
   if policy.actor.isSome then o.publish policy.revision none s = .ok true t else s = t
 
 private theorem suspended {policy : Policy}
@@ -121,8 +106,8 @@ private theorem suspended {policy : Policy}
   unfold suspend at h
   cases a : policy.actor.isSome <;> simp only [Suspended, a, Bool.not_false,
     Bool.true_and, Bool.false_eq_true, ↓reduceIte] at h ⊢
-  · exact (eioPureEq h).2
-  obtain ⟨_, _, wrote, done⟩ := eioBindOk h
+  · exact (EIO.pure_ok h).2
+  obtain ⟨_, _, wrote, done⟩ := EIO.bind_ok h
   obtain ⟨rfl, rfl⟩ := checked done
   exact wrote
 
@@ -133,8 +118,8 @@ private theorem validated {actor entry intake demand}
     (demand.openForLaunch = true →
       demand.admitted = actor ∧ entry.any (!·.draining) = true) := by
   unfold validate at h
-  obtain ⟨_, u, reg, rest⟩ := eioBindOk h
-  obtain ⟨_, v, gate, last⟩ := eioBindOk rest
+  obtain ⟨_, u, reg, rest⟩ := EIO.bind_ok h
+  obtain ⟨_, v, gate, last⟩ := EIO.bind_ok rest
   obtain ⟨off, rfl⟩ := checked last
   obtain ⟨registration, rfl⟩ := checked reg
   obtain ⟨admitted, rfl⟩ := checked gate
@@ -147,7 +132,7 @@ private theorem validated {actor entry intake demand}
 /-- Only the live case authorizes a Stop. Both cases observed empty intake
 and uncharged demand after any required suspension. -/
 public def Stopped (o : Owner) (actor : Option WorkerInstance)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   let role := ExecutorDirectory.Role.realization o.who
   ∃ routes a policy b c intake d demand e,
     o.directory.read s = .ok routes a ∧ o.read a = .ok policy b ∧
@@ -174,18 +159,18 @@ private theorem stop_result {desired actor rev entry demand}
   unfold respond at h
   cases actor with
   | none =>
-    obtain ⟨_, _, guard, reply⟩ := eioBindOk h
+    obtain ⟨_, _, guard, reply⟩ := EIO.bind_ok h
     obtain ⟨idle, rfl⟩ := checked guard
     simp at idle
     cases desired
-    · obtain ⟨rfl, rfl⟩ := eioPureEq reply
+    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok reply
       exact ⟨rfl, idle.1.1, rfl, idle.1.2, idle.2, rfl⟩
-    · cases (eioPureEq reply).1
+    · cases (EIO.pure_ok reply).1
       simp at done
   | some live =>
-    obtain ⟨b, u, ready, step⟩ := eioBindOk h
+    obtain ⟨b, u, ready, step⟩ := EIO.bind_ok h
     cases b
-    · cases (eioPureEq step).1
+    · cases (EIO.pure_ok step).1
       simp at done
     cases charged : demand.charged <;> simp only [charged, Bool.false_eq_true, ↓reduceIte] at step
     · cases desired
@@ -193,11 +178,11 @@ private theorem stop_result {desired actor rev entry demand}
         · rw [pending] at done; simp at done
         cases same
         exact ⟨rfl, rfl, rfl, u, ready, proof⟩
-      · obtain ⟨b, _, _, endState⟩ := eioBindOk step
-        cases b <;> cases (eioPureEq endState).1 <;> simp at done
-    · obtain ⟨_, _, _, visit⟩ := eioBindOk step
-      obtain ⟨_, _, _, endState⟩ := eioBindOk visit
-      cases (eioPureEq endState).1
+      · obtain ⟨b, _, _, endState⟩ := EIO.bind_ok step
+        cases b <;> cases (EIO.pure_ok endState).1 <;> simp at done
+    · obtain ⟨_, _, _, visit⟩ := EIO.bind_ok step
+      obtain ⟨_, _, _, endState⟩ := EIO.bind_ok visit
+      cases (EIO.pure_ok endState).1
       simp at done
 
 /-- Invert the decision at its actual IO tokens. An initially charged
@@ -208,12 +193,12 @@ private theorem stopped {desired actor}
     desired = false ∧ result = (if actor.isSome then .stop else .absent) ∧
     Stopped o actor s t := by
   unfold decide at h
-  obtain ⟨routes, a, read, first⟩ := eioBindOk h
-  obtain ⟨policy, b, initial, second⟩ := eioBindOk first
-  obtain ⟨_, c, pause, third⟩ := eioBindOk second
-  obtain ⟨intake, d, current, fourth⟩ := eioBindOk third
-  obtain ⟨demand, e, seen, fifth⟩ := eioBindOk fourth
-  obtain ⟨_, _, valid, response⟩ := eioBindOk fifth
+  obtain ⟨routes, a, read, first⟩ := EIO.bind_ok h
+  obtain ⟨policy, b, initial, second⟩ := EIO.bind_ok first
+  obtain ⟨_, c, pause, third⟩ := EIO.bind_ok second
+  obtain ⟨intake, d, current, fourth⟩ := EIO.bind_ok third
+  obtain ⟨demand, e, seen, fifth⟩ := EIO.bind_ok fourth
+  obtain ⟨_, _, valid, response⟩ := EIO.bind_ok fifth
   obtain ⟨rfl, idle, kind, branch⟩ := stop_result response done
   obtain ⟨rfl, off, route, gate⟩ := validated valid
   exact ⟨rfl, kind, routes, a, policy, b, c, intake, d, demand, e, read, initial, suspended pause,

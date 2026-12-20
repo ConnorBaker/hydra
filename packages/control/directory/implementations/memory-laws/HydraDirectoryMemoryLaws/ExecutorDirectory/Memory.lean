@@ -13,15 +13,13 @@ open Hydra.Protocol.ExecutorRegistration
 open Hydra.Protocol.AuthorityCall (Projected Value)
 open Hydra.WP Std.WP
 
-local notation "Token" => World
-
 variable {Route : Type} {initial : Snapshot Route} {provider : Provider Route}
-  {init ready start finish : Token} {q : Request Route} {reply : Bool}
+  {init ready start finish : World} {q : Request Route} {reply : Bool}
   {allowed : Request Route → Bool}
 
 /-- The comparison reads and sets the same reference under the mutex allocated
 by this provider. The initial snapshot need not be the one read here. -/
-public def Provider.LocalComparison (initial : Snapshot Route) (init start finish : Token)
+public def Provider.LocalComparison (initial : Snapshot Route) (init start finish : World)
     (before after : Snapshot Route) : Prop :=
   let m := (Std.Mutex.new initial init).val
   ∃ u v, ((Mutex.ref m).get : BaseIO _) (m.mutex.lock start).state = ⟨before, u⟩ ∧
@@ -32,7 +30,7 @@ set_option experimental.vcgen true
 
 private theorem update_run
     (opened : Provider.localMemory initial init = .ok provider ready)
-    (q : Request Route) (start : Token) :
+    (q : Request Route) (start : World) :
     let m := (Std.Mutex.new initial init).val
     let read := ((Mutex.ref m).get : BaseIO _) (m.mutex.lock start).state
     let result := read.val.update q.identity q.role q.expected q.change

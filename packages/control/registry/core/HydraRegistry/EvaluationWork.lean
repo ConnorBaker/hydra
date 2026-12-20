@@ -74,17 +74,20 @@ public def runStream [DecidableEq Input] [DecidableEq RecordedOutcome]
     (store : Store Input Report RecordedOutcome) (descriptor : Descriptor Input)
     (start : Input → (Event → IO Unit) → IO Outcome) (encode : Event → Report)
     (observeTerminal : Outcome → Option RecordedOutcome) :
-    BaseIO (Except Error (Observation Input RecordedOutcome)) := do
-  match ← Capture.runStream store descriptor.attempt descriptor.input (start descriptor.input) encode observeTerminal with
-  | .error cause => return .error (.capture cause)
-  | .ok .existing =>
-    match ← (observe store.reader descriptor).toBaseIO with
-    | .error cause => return .error (.readIO cause)
-    | .ok result => return result.mapError Error.read
-  | .ok (.unsealed _ _) => return .ok .pending
-  | .ok (.sealed count outcome) =>
-    let some recorded := observeTerminal outcome | return .error .missingOutcome
-    return .ok (.sealed ⟨descriptor, ⟨count, recorded⟩⟩)
+    BaseIO (Except Error (Observation Input RecordedOutcome)) := ExceptT.run do
+  let outcome ← match ← Capture.runStream store descriptor.attempt descriptor.input (start descriptor.input) encode observeTerminal with
+    | .error cause => throw (.capture cause)
+    | .ok outcome => pure outcome
+  match outcome with
+  | .existing =>
+    let result ← match ← (observe store.reader descriptor).toBaseIO with
+      | .error cause => throw (.readIO cause)
+      | .ok result => pure result
+    ExceptT.mk (pure (result.mapError Error.read))
+  | .unsealed _ _ => return .pending
+  | .sealed count outcome =>
+    let some recorded := observeTerminal outcome | throw .missingOutcome
+    return .sealed ⟨descriptor, ⟨count, recorded⟩⟩
 
 /-- Capture a named-job backend using only its producer stream. -/
 public def run [DecidableEq Input] [DecidableEq RecordedOutcome]

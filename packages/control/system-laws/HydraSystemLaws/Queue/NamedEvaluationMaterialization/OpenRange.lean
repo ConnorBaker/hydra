@@ -14,7 +14,7 @@ import all HydraQueueLaws.Registry.ReportMaterialization.History
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 import all HydraEvaluationApi.Remote
 import all HydraIngestion.Remote
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Replaying consecutive open pages through a durable named scheduler cursor. -/
 
@@ -30,24 +30,6 @@ open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.Evaluator.Remote.PageHistory (Applied)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : Token) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem eio_throw_eq {ε α : Type} (e : ε) (s : Token) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem io_ofExcept_eq {ε α : Type} [ToString ε] (a : α) (s : Token) :
-    (IO.ofExcept (.ok a : Except ε α) : IO α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-  · rename_i _ heq; cases heq; rfl
-  · rename_i _ heq; cases heq
 local notation "Writer" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
@@ -68,7 +50,7 @@ policy is checked against the grant at each visit, including retries. -/
 public def Ready {ε : Type} (sqlite : System.FilePath) (registrations : RegistrationSource)
     (store : Store) (resolve : String → Option (Endpoint ε)) (endpoint : Endpoint ε)
     (config : Config) (rules : Array Rule) (grant : RecordedGrant) (work : Descriptor)
-    (entry position : Token) : Prop :=
+    (entry position : World) : Prop :=
   NamedCapacity.interpret grant.call.request.descriptor = .ok work ∧
   rules = config.selections.filter (fun rule =>
     rule.authority == work.authority && rule.profile == work.profile) ∧
@@ -90,7 +72,7 @@ public inductive OpenVisit (sqlite ledger : System.FilePath) (scope : SQLite.Sco
   comparison is ordered after all effects of the previous visit. -/
   | issued {ε : Type} {endpoint : Endpoint ε} {journal : SQLite.Journal} {registry : Writer}
       {start : Hydra.AuthorityPromotion.State ByteArray} {report : ByteArray}
-      {prior : SQLite.Rows} {a b c s t x y : Token}
+      {prior : SQLite.Rows} {a b c s t x y : World}
       (opened : Opened sqlite ledger journal) (pinned : journal.scope = scope)
       (ready : ∃ registrations store resolve config entry,
         Ready sqlite registrations store resolve endpoint config rules grant work entry a)
@@ -252,7 +234,7 @@ open Hydra.Protocol.EvaluationPages
 successful fresh polls. This also covers an old page sent again after
 the durable cursor advanced, even if every byte still matches. -/
 public theorem refused_page {ε : Type} {endpoint : Endpoint ε}
-    {before : SQLite.Position} {limit : Nat} {page : Batch} {s t : Token}
+    {before : SQLite.Position} {limit : Nat} {page : Batch} {s t : World}
     (read : (IetsJournal.reader endpoint.reader).readPage work.attempt before.next limit s =
       .ok (.page page) t)
     (invalid : ¬ Accepts ⟨work.attempt, work.source, before.next, before.terminal⟩ limit page) :
@@ -267,7 +249,7 @@ public theorem refused_page {ε : Type} {endpoint : Endpoint ε}
 
 variable {ε : Type} {registrations : RegistrationSource} {store : Store}
     {resolve : String → Option (Endpoint ε)} {endpoint : Endpoint ε} {config : Config}
-    {journal : SQLite.Journal} {registry : Writer} {entry a b c : Token}
+    {journal : SQLite.Journal} {registry : Writer} {entry a b c : World}
     {before : SQLite.Position} {page : Batch}
 
 /-- When an old or future page arrives after reopening, or an answer
@@ -296,19 +278,19 @@ public theorem Ready.rejected
           (not_not.mpr att)
         refine ⟨.wrongSource, by decide, ?_⟩
         simp only [Remote.validatePage, att, ↓reduceIte, bad, bind, Except.bind]
-        exact eio_pure_eq _ c
+        exact EIO.pure_eq _ c
       · refine ⟨.wrongAttempt, by decide, ?_⟩
         simp only [Remote.validatePage, att, ↓reduceIte, bind, Except.bind]
-        exact eio_pure_eq _ c
+        exact EIO.pure_eq _ c
     · refine ⟨.wrongStart before.next page.start, by simp, ?_⟩
       simp only [bne_iff_ne, ne_eq, same, not_false_eq_true, ↓reduceIte]
-      exact eio_pure_eq _ c
+      exact EIO.pure_eq _ c
   obtain ⟨reason, known, polled⟩ := err
   refine ⟨reason, polled, ?_⟩
   obtain ⟨parsed, matched, active, width, route, mode, check, checked, confirmed⟩ := ready
   unfold Failed advance advanceUsing
   have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) entry =
-      .ok work entry := by rw [parsed]; exact io_ofExcept_eq _ entry
+      .ok work entry := by rw [parsed]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
   unfold Checked at checked
   erw [EIO.bind_of_ok _ ok]
   simp only [rulesFor, ← matched]
@@ -317,16 +299,16 @@ public theorem Ready.rejected
   erw [EIO.bind_of_ok _ confirmed]
   simp only [beq_self_eq_true, ↓reduceIte]
   have ordinary : IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding) a = .ok none a := by
-    rw [mode]; exact io_ofExcept_eq _ a
+    rw [mode]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
   erw [EIO.bind_of_ok _ ordinary]
   simp only [Option.isNone_none, ↓reduceIte, width]
   erw [EIO.bind_of_ok _ position, EIO.bind_of_ok _ polled]
-  cases reason <;> first | contradiction | (dsimp only; exact EIO.bind_of_error _ (eio_throw_eq _ _))
+  cases reason <;> first | contradiction | (dsimp only; exact EIO.bind_of_error _ (EIO.throw_eq _ _))
 
 /-- A successful append on this path also witnesses the actual
 scheduler return. For a lost acknowledgment use Registered.aborts.
 An abandoned write does not imply either return. -/
-public theorem Ready.acknowledged {s t u : Token} {prior : SQLite.Rows}
+public theorem Ready.acknowledged {s t u : World} {prior : SQLite.Rows}
     (ready : Ready sqlite registrations store resolve endpoint config rules grant work entry a)
     (position : journal.position grant a = .ok before b)
     (polled : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
@@ -341,7 +323,7 @@ public theorem Ready.acknowledged {s t u : Token} {prior : SQLite.Rows}
   refine ⟨!page.reports.isEmpty && page.terminal.all (before.next + page.reports.size < ·.reportCount), ?_⟩
   unfold advance advanceUsing
   have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) entry =
-      .ok work entry := by rw [parsed]; exact io_ofExcept_eq _ entry
+      .ok work entry := by rw [parsed]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
   unfold Checked at checked
   erw [EIO.bind_of_ok _ ok]
   simp only [rulesFor, ← matched]
@@ -350,12 +332,12 @@ public theorem Ready.acknowledged {s t u : Token} {prior : SQLite.Rows}
   erw [EIO.bind_of_ok _ confirmed]
   simp only [beq_self_eq_true, ↓reduceIte]
   have ordinary : IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding) a = .ok none a := by
-    rw [mode]; exact io_ofExcept_eq _ a
+    rw [mode]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
   erw [EIO.bind_of_ok _ ordinary]
   simp only [Option.isNone_none, ↓reduceIte, width]
   erw [EIO.bind_of_ok _ position, EIO.bind_of_ok _ polled]
   dsimp only
-  erw [EIO.bind_of_ok _ (eio_pure_eq page c)]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq page c)]
   simp only [proceed, Bool.false_eq_true, ↓reduceIte]
   erw [EIO.bind_of_ok _ read,
     EIO.bind_of_ok _ (restored_at (grant := grant) (work := work) (s := s)
@@ -364,10 +346,10 @@ public theorem Ready.acknowledged {s t u : Token} {prior : SQLite.Rows}
         else do
           throw (IO.userError "another consumer advanced the report cursor")
           pure (ForInStep.yield (__s.offer row.report.1.name row.report.1.result).2))
-      (fun row table lt => by simp only [lt, ↓reduceIte]; exact eio_pure_eq _ _) bounds),
+      (fun row table lt => by simp only [lt, ↓reduceIte]; exact EIO.pure_eq _ _) bounds),
     EIO.bind_of_ok _ registered]
   dsimp only
   erw [EIO.bind_of_ok _ wrote]
-  exact eio_pure_eq _ u
+  exact EIO.pure_eq _ u
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

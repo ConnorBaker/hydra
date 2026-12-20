@@ -28,39 +28,6 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 local notation "Journal" => GrantProposalJournal.Journal UInt64 UInt64 String
 variable {D R : Type}
 local notation "Offers" => Planning.Offers UInt64 UInt64 String
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem bind_apply (x : BaseIO α) (f : α → BaseIO β) (s : ST.Internal.Void IO.RealWorld) :
-    (x >>= f) s = f (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a t =>
-    cases hf : f a t with
-    | mk b u =>
-      apply Triple.BaseIO_of
-      vcgen <;> grind
-
-private theorem pure_apply (x : α) (s : ST.Internal.Void IO.RealWorld) :
-    (pure x : BaseIO α) s = ⟨x, s⟩ := by
-  apply Triple.BaseIO_of
-  vcgen
-
-private theorem eio_pure_apply {ε α : Type} (x : α) (s : World) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem eio_bind_apply {ε α β : Type} (x : EIO ε α) (f : α → EIO ε β) (s : World) :
-    (x >>= f) s = match x s with
-      | .ok a u => f a u
-      | .error e u => .error e u := by
-  cases hx : x s with
-  | ok a u => exact EIO.bind_of_ok _ hx
-  | error e u => exact EIO.bind_of_error _ hx
-
-end
 
 private theorem recorded {α : Type} {x : IO α} {a : α} {s t : World}
     (ok : x s = .ok a t) : x.toBaseIO s = ⟨.ok a, t⟩ :=
@@ -123,7 +90,7 @@ local notation "localPlan" => (fun s : Snapshot => pure s.plan : Snapshot → IO
 
 private theorem io_pure {α β : Type} (x : α) (k : α → IO β) : (pure x >>= k) = k x := by
   funext s
-  exact EIO.bind_of_ok _ (eio_pure_apply x s)
+  exact EIO.bind_of_ok _ (EIO.pure_eq x s)
 
 private theorem planned (h : Ready o c) (finish : Refine) {s t : World}
     (done : ∀ p, finish o p s = .ok .disabled t) :
@@ -131,11 +98,21 @@ private theorem planned (h : Ready o c) (finish : Refine) {s t : World}
   obtain ⟨p, first, selected⟩ := advice h
   have ok := o.snapshot.plan_valid p first
   have reply : Planning.invoke o localPlan (some finish) s = .ok (.ok (p, none)) t := by
-    simp only [Planning.invoke, first, io_pure, ok]
-    erw [EIO.bind_of_ok _ (done p)]
-    dsimp only [PhaseAdvice.Advice.result]
-    split <;> exact eio_pure_apply _ t
-  simp only [Planning.candidates, bind_apply, pure_apply, Option.isSome_none,
+    unfold Planning.invoke
+    rw [ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _
+      (Hydra.WP.ExceptT.lift_ok_iff.mpr (EIO.pure_eq o.snapshot.plan s))]
+    dsimp only [ExceptT.bindCont]
+    rw [first, ExceptT.run_bind]
+    erw [Hydra.WP.EIO.bind_of_ok _ (EIO.pure_eq (Except.ok p) s)]
+    dsimp only [ExceptT.bindCont]
+    rw [ok]
+    dsimp only
+    rw [ExceptT.run_bind]
+    erw [Hydra.WP.EIO.bind_of_ok _
+      (Hydra.WP.ExceptT.lift_ok_iff.mpr (done p))]
+    dsimp only [ExceptT.bindCont, PhaseAdvice.Advice.result]
+    split <;> exact EIO.pure_eq _ t
+  simp only [Planning.candidates, BaseIO.bind_eq, BaseIO.pure_eq, Option.isSome_none,
     Bool.false_eq_true, ↓reduceIte, EIO.toBaseIO_eq_ok.mpr reply]
   simp only [Except.mapError, Except.bind, Bind.bind, id,
     ok, selected]
@@ -163,8 +140,8 @@ private theorem failed (start : Turn j planning pass s f) {err : IO.Error}
   obtain ⟨b, c, d, e, enter, empty, ready, plan, step⟩ := start.entered
   have miss : (pass.candidates 0 (fun _ => false) #[]).toBaseIO f =
       ⟨.error err, t⟩ := EIO.toBaseIO_eq_error.mpr broken
-  simp only [reconcilePass, bind_apply, enter, Bool.false_eq_true, ↓reduceIte,
-    recorded empty, pure_apply, Array.foldl_empty, recoverPending, ← Array.forIn_toList,
+  simp only [reconcilePass, BaseIO.bind_eq, enter, Bool.false_eq_true, ↓reduceIte,
+    recorded empty, BaseIO.pure_eq, Array.foldl_empty, recoverPending, ← Array.forIn_toList,
     List.forIn_nil, Array.toList_empty, ready, recorded plan, start.batches,
     Std.Legacy.Range.forIn_eq_forIn_range', show ([:2] : Std.Legacy.Range).size = 2 from rfl,
     List.range'_succ, List.forIn_cons, step, Std.HashSet.contains_empty,
@@ -179,8 +156,8 @@ private theorem sent (start : Turn j planning pass s f) {g u : World}
     reconcilePass j a planning auth s = ⟨#[.submission c attempt.val], attempt.state⟩ := by
   obtain ⟨b, _, d, e, enter, empty, ready, plan, step⟩ := start.entered
   have send := allow (PreparedGrant.run j a c)
-  simp only [reconcilePass, bind_apply, enter, Bool.false_eq_true, ↓reduceIte,
-    recorded empty, pure_apply, Array.foldl_empty, recoverPending, ← Array.forIn_toList,
+  simp only [reconcilePass, BaseIO.bind_eq, enter, Bool.false_eq_true, ↓reduceIte,
+    recorded empty, BaseIO.pure_eq, Array.foldl_empty, recoverPending, ← Array.forIn_toList,
     List.forIn_nil, Array.toList_empty, ready, recorded plan, start.batches,
     Std.Legacy.Range.forIn_eq_forIn_range', show ([:2] : Std.Legacy.Range).size = 2 from rfl,
     List.range'_succ, List.forIn_cons, step, Std.HashSet.contains_empty, Bool.or_false,
@@ -194,15 +171,15 @@ private theorem receipt {u v w : World} (prepared : j.prepare c u = .ok .pending
       PreparedGrant.run j a c u = ⟨.submitted trace (some (.ok .settled)), t⟩ := by
   let attempt := ReservationGrantTrace.run a c v
   have result : attempt.val.result = .ok (.grant (.recorded (.granted 0))) := by
-    simp [attempt, ReservationGrantTrace.run, ReservationGrantTrace.submit, bind_apply,
-      ReservationGrantTrace.Run.result, ReservationGrantTrace.data, recorded reply, pure_apply]
+    simp [attempt, ReservationGrantTrace.run, ReservationGrantTrace.submit, BaseIO.bind_eq,
+      ReservationGrantTrace.Run.result, ReservationGrantTrace.data, recorded reply, BaseIO.pure_eq]
   have next : attempt.state = w := by
-    simp [attempt, ReservationGrantTrace.run, ReservationGrantTrace.submit, bind_apply,
-      recorded reply, pure_apply]
+    simp [attempt, ReservationGrantTrace.run, ReservationGrantTrace.submit, BaseIO.bind_eq,
+      recorded reply, BaseIO.pure_eq]
   refine ⟨_, result, ?_⟩
   unfold attempt at result next
-  simp only [PreparedGrant.run, bind_apply, recorded prepared, result, next,
-    recorded settled, pure_apply]
+  simp only [PreparedGrant.run, BaseIO.bind_eq, recorded prepared, result, next,
+    recorded settled, BaseIO.pure_eq]
   rfl
 
 private theorem rejected (h : Ready o c) (finish : Refine) {s t : World} {err : IO.Error}
@@ -211,9 +188,21 @@ private theorem rejected (h : Ready o c) (finish : Refine) {s t : World} {err : 
   obtain ⟨p, first, _⟩ := advice h
   have ok := o.snapshot.plan_valid p first
   have reply : Planning.invoke o localPlan (some finish) s = .error err t := by
-    simp only [Planning.invoke, first, io_pure, ok]
-    exact EIO.bind_of_error _ (down p)
-  simp only [Planning.candidates, bind_apply, pure_apply, Option.isSome_none,
+    unfold Planning.invoke
+    rw [ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _
+      (Hydra.WP.ExceptT.lift_ok_iff.mpr (EIO.pure_eq o.snapshot.plan s))]
+    dsimp only [ExceptT.bindCont]
+    rw [first, ExceptT.run_bind]
+    erw [Hydra.WP.EIO.bind_of_ok _ (EIO.pure_eq (Except.ok p) s)]
+    dsimp only [ExceptT.bindCont]
+    rw [ok]
+    dsimp only
+    rw [ExceptT.run_bind]
+    exact EIO.bind_of_error _ (by
+      change (Except.ok <$> finish o p) s = .error err t
+      rw [map_eq_pure_bind]
+      exact EIO.bind_of_error _ (down p))
+  simp only [Planning.candidates, BaseIO.bind_eq, BaseIO.pure_eq, Option.isSome_none,
     Bool.false_eq_true, ↓reduceIte, EIO.toBaseIO_eq_error.mpr reply]
   rfl
 
@@ -294,7 +283,7 @@ private theorem interrupted {err : IO.Error} (down : v.compare v.marker = .error
   apply rejected v.ready
   intro p
   rw [v.callback_eq]
-  erw [eio_bind_apply]
+  erw [EIO.bind_eq]
   have hd : (discard v.compare) v.marker = .error err t := by
     apply Triple.error_of
     set_option experimental.vcgen true in
@@ -317,7 +306,7 @@ private theorem dispatch {m g u : World} (won : v.compare v.marker = .ok true m)
     set_option experimental.vcgen true in
     vcgen <;> simp_all
   rw [EIO.bind_of_ok _ hd, EIO.bind_of_ok _ reset]
-  exact eio_pure_apply _ t
+  exact EIO.pure_eq _ t
 
 end Visit
 
@@ -418,6 +407,6 @@ public theorem after_failure
   have bad : (#[AdmissionLoop.Observation.candidateReadFailed (OperationId := UInt64)
       (Claimant := UInt64) (Descriptor := String) err]).findSome? AdmissionLoop.Observation.unavailable =
       some err := by simp [AdmissionLoop.Observation.unavailable]
-  simp only [retry, bind_apply, failedPass, bad, recorded wake, again, recordedNow, pure_apply]
+  simp only [retry, BaseIO.bind_eq, failedPass, bad, recorded wake, again, recordedNow, BaseIO.pure_eq]
 
 end Hydra.Controller.DurableQueue.RegistrationService.Retry

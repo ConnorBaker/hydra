@@ -76,34 +76,35 @@ Recheck the grant, ordinal and complete output inventory before using it. -/
 private def observe (capability : Capability) (sqlite database : System.FilePath)
     (config : NamedQueue.Config) (history scope : String)
     (run : DurableReceipt) (grant : NamedQueue.EvaluationGrant) (intent : SelectedIntent)
-    (q : NamedResult.Query) (r : NamedResult.Result q) (deadline : Nat) : IO (Option Jobset.Publication) := do
-  unless run.attempt.number == 0 && run.binding.producer.historyEpoch.isSome &&
+    (q : NamedResult.Query) (r : NamedResult.Result q) (deadline : Nat) : IO (Option Jobset.Publication) :=
+  OptionT.run do
+  guard (run.attempt.number == 0 && run.binding.producer.historyEpoch.isSome &&
       intent.origin.attempt == run.attempt && intent.origin.name == q.selection.name &&
-      intent.origin.selection == q.selection.output do return none
+      intent.origin.selection == q.selection.output)
   let raw ← registration sqlite database run
   let (citation, evidence, registered) ← NamedDelivery.SQLite.Registration.read sqlite database config.ledger
     history scope config.resourceLimits run.scope.1 run.scope.2 run.triggerId run.attempt.invocation
     q.selection.name q.selection.output
-  unless registered == raw do return none
+  guard (registered == raw)
   let prior := { intent with evidence := (Json.mkObj [("headlessReport", evidence)]).compress.toUTF8 }
-  let (drv, outputs) ← IO.ofExcept
-    (NamedQueue.citedReport run grant.authority grant.operation grant.assignment prior)
+  let (drv, outputs) ← OptionT.lift (IO.ofExcept
+    (NamedQueue.citedReport run grant.authority grant.operation grant.assignment prior))
   let dispatch := r.handle.dispatch
-  unless drv == q.derivationPath && outputs == q.outputs &&
+  guard (drv == q.derivationPath && outputs == q.outputs &&
       citation.request == q.key.request && citation.generation == q.key.generation &&
       citation.derivation == q.derivationPath && citation.path.all (· == r.evidence.outputPath) &&
-      citation.offers.contains ⟨dispatch.operation, dispatch.claimant, dispatch.descriptor⟩ do return none
+      citation.offers.contains ⟨dispatch.operation, dispatch.claimant, dispatch.descriptor⟩)
   let remaining := deadline - (← IO.monoMsNow)
-  if remaining == 0 then return none
+  guard (remaining != 0)
   let answer ← capability.reader remaining {
     selection := ⟨database.toString, run.scope.1, run.scope.2, run.triggerId,
       toString run.attempt.invocation, q.selection.name, q.selection.output⟩
     attempt := run.attempt.number
     citation, evidence, winner := r.handle, receiver := capability.receiver
     workerPath := some r.evidence.outputPath, registration := some raw }
-  let .observed root := answer | return none
-  unless root.path == r.evidence.outputPath do return none
-  return some ⟨capability.receiver, true, none⟩
+  let .observed root := answer | failure
+  guard (root.path == r.evidence.outputPath)
+  return ⟨capability.receiver, true, none⟩
 
 /-- Use the registration path, ledger and launch scope opened by the
 scheduled service. Optional observation failures do not fail the GET. -/

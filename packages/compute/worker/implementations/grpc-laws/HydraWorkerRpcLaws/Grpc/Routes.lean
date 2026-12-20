@@ -8,6 +8,7 @@ public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
 public import Grpc.Health
+public import HydraFoundationProof.WP
 public import HydraWorkerServerLaws.Grpc
 import all HydraWorkerRpc.Grpc
 import all HydraWorkerRpc.Grpc.RouteCheck
@@ -151,8 +152,7 @@ public theorem direct_checked (worker : Worker UInt64 UInt64 String Store.Realiz
   · exact fun _ => ⟨rfl, rfl⟩
 
 open Hydra.Protocol
-
-local notation "World" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 /-- An OK handler equation at the rendered worker route. Matching the first
 message to the caller’s challenge is a separate premise. -/

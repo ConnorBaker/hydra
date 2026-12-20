@@ -16,16 +16,6 @@ open Hydra.Protocol
 open Hydra.Protocol.Placement.Upload (Header)
 open hydra_scheduler_v1 (UploadPosition)
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_pure_refl {α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : IO α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-end
-
 private theorem gather_prefix (rows : Array ByteArray) (overhead limit offset : Nat)
     (acc : ByteArray) (fuel : Nat) :
     ∃ n ≤ fuel, gather rows overhead limit offset acc fuel =
@@ -191,6 +181,6 @@ public theorem false_zero (call : Read.Call) (token : String) (world : Read.Worl
   have valid := (Placement.accepted_trace observed).2
   change (Pure.pure ((Response.complete snapshot 0 #[]).mapError PlanError.invalidReply) : IO _) world = _
   simp only [Response.complete, valid, Except.mapError]
-  exact io_pure_refl _ _
+  exact Hydra.WP.EIO.pure_eq _ _
 
 end Hydra.Scheduler.Grpc.Upload.Delivery

@@ -16,36 +16,34 @@ local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
 local notation "Config" => PostgresAdmission.Identity.Config
 
-local notation "Token" => World
-
 section
 set_option experimental.vcgen true
 
-private theorem map_eq_ok {ε α β : Type} {f : α → β} {x : EIO ε α} {b : β} {s t : Token}
+private theorem map_eq_ok {ε α β : Type} {f : α → β} {x : EIO ε α} {b : β} {s t : World}
     (h : (f <$> x) s = .ok b t) : ∃ a, x s = .ok a t ∧ f a = b := by
   apply Triple.of_ok h
   vcgen
   subst_vars
   exact ⟨_, by assumption, rfl⟩
 
-private theorem lift_run_ok {ε α : Type} {x : EIO ε α} {a : α} {s t : Token}
+private theorem lift_run_ok {ε α : Type} {x : EIO ε α} {a : α} {s t : World}
     (h : (OptionT.lift x).run s = .ok (some a) t) : x s = .ok a t := by
   obtain ⟨_, h', heq⟩ := map_eq_ok h
   cases heq
   exact h'
 
-private theorem mk_map_run_ok {ε α β : Type} {f : α → Option β} {x : EIO ε α} {b : β} {s t : Token}
+private theorem mk_map_run_ok {ε α β : Type} {f : α → Option β} {x : EIO ε α} {b : β} {s t : World}
     (h : (OptionT.mk (f <$> x)).run s = .ok (some b) t) : ∃ a, x s = .ok a t ∧ f a = some b :=
   map_eq_ok h
 
-private theorem ofExcept_eq_ok {ε α : Type} [ToString ε] {e : Except ε α} {a : α} {s t : Token}
+private theorem ofExcept_eq_ok {ε α : Type} [ToString ε] {e : Except ε α} {a : α} {s t : World}
     (h : (IO.ofExcept e) s = .ok a t) : e = .ok a ∧ s = t := by
   apply Triple.of_ok h
   vcgen <;> grind
 
 private theorem prelaunch_seal_ok {ε α β γ δ : Type} [ToString ε]
     {v : Except ε PUnit} {p : EIO IO.Error (Except α β)} {q : EIO IO.Error (Except γ (Option δ))}
-    {a : PUnit} {s u1 u2 u3 : Token} {reply : β} {report : δ}
+    {a : PUnit} {s u1 u2 u3 : World} {reply : β} {report : δ}
     (h1 : (OptionT.lift (IO.ofExcept v)).run s = .ok (some a) u1)
     (h2 : (OptionT.mk (m := EIO IO.Error) (Except.toOption <$> p)).run u1 = .ok (some reply) u2)
     (h3 : (OptionT.mk (m := EIO IO.Error) ((fun r => (Except.toOption r).join) <$> q)).run u2 =
@@ -68,7 +66,7 @@ private theorem prelaunch_seal_ok {ε α β γ δ : Type} [ToString ε]
         cases h3eq
         exact ⟨hval, h2', h3'⟩
 
-private theorem guard_run_ok {p : Prop} [Decidable p] {u : PUnit} {s t : Token}
+private theorem guard_run_ok {p : Prop} [Decidable p] {u : PUnit} {s t : World}
     (h : (guard p : OptionT (EIO IO.Error) PUnit).run s = .ok (some u) t) : p ∧ s = t := by
   by_cases hp : p
   · simp only [guard, hp, ↓reduceIte] at h
@@ -81,7 +79,7 @@ private theorem guard_run_ok {p : Prop} [Decidable p] {u : PUnit} {s t : Token}
     apply Triple.of_ok h
     vcgen <;> grind
 
-private theorem failure_run_ok {α : Type} {a : α} {s t : Token}
+private theorem failure_run_ok {α : Type} {a : α} {s t : World}
     (h : (failure : OptionT (EIO IO.Error) α).run s = .ok (some a) t) : False := by
   have hrun : (failure : OptionT (EIO IO.Error) α).run s = (pure none : EIO IO.Error _) s := rfl
   rw [hrun] at h
@@ -93,7 +91,7 @@ private theorem failure_run_ok {α : Type} {a : α} {s t : Token}
 response and attributed terminal. An occupied attempt additionally needs
 the independent whole-attempt check. -/
 public theorem confirmed {id : JournalAuthority.Id} {route : Protected ε id}
-    {work authority decode quiescent call assignment evidence} {s t : Token}
+    {work authority decode quiescent call assignment evidence} {s t : World}
     (ok : confirm route work authority decode quiescent call assignment s = .ok (some evidence) t) :
     ∃ reply report u v,
       (request work).validate = .ok () ∧
@@ -134,7 +132,7 @@ public theorem confirmed {id : JournalAuthority.Id} {route : Protected ε id}
 /-- If Begin won, the same response cannot witness an unused fence.
 A positive retirement has to observe whole-attempt quiescence. -/
 public theorem occupied_requires_join {id : JournalAuthority.Id} {route : Protected ε id}
-    {work authority decode quiescent call assignment evidence} {s u t : Token} {reply}
+    {work authority decode quiescent call assignment evidence} {s u t : World} {reply}
     (observed : route.prelaunch (request work) s = .ok (.ok reply) u)
     (occupied : reply.value = .occupied)
     (ok : confirm route work authority decode quiescent call assignment s = .ok (some evidence) t) :
@@ -152,7 +150,7 @@ authorized cancellation, confirmed retirement, and the exact cancellation
 decision. The physical and ledger callbacks must serve their protected histories. -/
 public theorem retired {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
     {decode quiescent authorized intent} {row : HeldRound.Grant (role routes) c.pin}
-    {s t : Token} {evidence decision released}
+    {s t : World} {evidence decision released}
     (ok : cancel source writer c routes decode quiescent authorized intent row s =
       .ok (.retired evidence decision released) t) :
     let roster := PostgresAdmission.Identity.scope source writer c

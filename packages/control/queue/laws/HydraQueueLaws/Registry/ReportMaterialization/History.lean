@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraQueueLaws.Registry.ReportMaterialization.Resumed
 import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
 import all HydraRegistryLaws.Protocol.ReportMaterialization
@@ -18,7 +20,7 @@ open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.Realization.Registration (Intent Origin)
 
 variable {Selection Evidence : Type}
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Item" => Intent Attempt (List String) Selection Evidence
 local notation "Model" => Hydra.Realization.Registration.State Attempt (List String) Selection Evidence
 local notation "Provider" => Registry Attempt (List String) Selection Evidence
@@ -55,7 +57,7 @@ public theorem hidden_receipt {initial next : Model} {item : Item} {key : Key} {
 /-- A successful exchange satisfies `Reflects` when its positive reply has
 a reference linearization point and all intervening operations through
 callback return are reference transitions. -/
-public theorem reflects_of_history (rep : Token → Model → Prop)
+public theorem reflects_of_history (rep : World → Model → Prop)
     (provider : Provider) (callback : Item → Key → IO Unit)
     (linear : ∀ u v w state item key, rep u state →
       provider.ensure item u = .ok (.registered key) v → callback item key v = .ok () w →
@@ -70,7 +72,7 @@ public theorem reflects_of_history (rep : Token → Model → Prop)
 variable {Source Id Input Provenance Event Job Diagnostic Terminal Observation : Type}
 local notation "Checkpoint" => Core.State Source Id Input Provenance Event Job Diagnostic Terminal
 
-variable [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation] {s t : Token}
+variable [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation] {s t : World}
 
 variable {interpret : Event → List String × Except Diagnostic Job} {observe : Job → Observation}
     {registry : Registry Attempt (List String) Selection Evidence}
@@ -81,7 +83,7 @@ variable {interpret : Event → List String × Except Diagnostic Job} {observe :
     {pairs : List (Intent Attempt (List String) Selection Evidence × Key)}
     {item : Intent Attempt (List String) Selection Evidence}
     {rest : List (Intent Attempt (List String) Selection Evidence)}
-    {rep : Token → Hydra.Realization.Registration.State Attempt (List String) Selection Evidence → Prop}
+    {rep : World → Hydra.Realization.Registration.State Attempt (List String) Selection Evidence → Prop}
     {start : Hydra.Realization.Registration.State Attempt (List String) Selection Evidence}
 
 /-- Across a lost positive reference transition, preserve the hidden
@@ -93,9 +95,9 @@ public theorem replay_hidden [DecidableEq Source] [DecidableEq Event] [Decidable
     (initial : rep s start) (sound : Reflects rep registry onReceipt)
     (reader : Journal.Reader Source Event Terminal)
     (other : Provider)
-    (callback : Item → Key → IO Unit) (limit : Nat) (x y : Token)
+    (callback : Item → Key → IO Unit) (limit : Nat) (x y : World)
     (page : Core.Progress Source Id Input Provenance Event Job Diagnostic Terminal Selection Evidence)
-    (view : Token → Model → Prop) (correct : Reflects view other callback)
+    (view : World → Model → Prop) (correct : Reflects view other callback)
     (ok : Core.step reader interpret observe other checkpoint limit select evidence callback x =
       .ok (.ok page) y)
     (through : ∀ progress v, Remote.poll reader checkpoint.cursor limit x = .ok (.ok progress) v →
@@ -108,7 +110,7 @@ public theorem replay_hidden [DecidableEq Source] [DecidableEq Event] [Decidable
       ∃ prior upper next later, (history before prior).ensure upper item = (.registered known, next) ∧
         view v (history next later)) :
     pairs ++ [(item, known)] <+: page.registrations.toList := by
-  let linked := fun (token : Token) (state : Model) => view token state ∧ recorded state item known
+  let linked := fun (token : World) (state : Model) => view token state ∧ recorded state item known
   have valid : Reflects linked other callback := by
     intro u v w state request key start success done
     obtain ⟨next, represented, kept, seen⟩ := correct u v w state request key start.1 success done

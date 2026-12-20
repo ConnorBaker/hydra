@@ -4,7 +4,7 @@ public import HydraDeliveryFiles.NamedDelivery.Command
 public import HydraDeliveryFiles.NamedDelivery.Acknowledgement
 public import HydraDeliveryFiles.NamedDelivery.Files
 import all HydraDeliveryFiles.NamedDelivery.Acknowledgement
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraDeliveryFiles.NamedDelivery.Command
 
 namespace Hydra.Controller.NamedDelivery.Command
@@ -19,15 +19,13 @@ public theorem retry_saved (order : Order) (call : Call) (stage : Publish)
     retry order (some report) call stage commit = pure .skipped := by
   simp only [retry, valid]
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
 /-- A pending entry can count as confirmed only after the delivery
 session returned and the commit callback succeeded on its exact report. -/
 public theorem retry_pending {order : Order} {call : Call} {stage : Publish}
-    {commit : Json → IO Unit} {s t : Token} {result : Resolution}
+    {commit : Json → IO Unit} {s t : World} {result : Resolution}
     (ok : retry order none call stage commit s = .ok result t) :
     result = .confirmed ∧ ∃ report u,
       deliver order none call stage s = .ok report u ∧ commit report u = .ok () t := by

@@ -5,7 +5,7 @@ public import HydraQueue.NamedEvaluationMaterialization.PlacementSet
 public import HydraQueuePostgres.RegistrationAdmission.Identity
 import all HydraQueuePostgres.RegistrationAdmission.Enrollment
 import all HydraCompletionPostgres.ResourceReserved
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.RegistrationAdmission.PlacementSet
 public import HydraQueuePostgresLaws.RegistrationAdmission
 public import HydraQueuePostgresLaws.RegistrationAdmission.Enrollment
@@ -29,7 +29,7 @@ local notation "Input" => PlacementSet.Discovery.Input
 
 /-- The operation group and the exact transaction accepted by its writer. -/
 public def RetainedGroup (tx : Tx) (c : Identity.Config) (r : Rule) (item : SelectedIntent)
-    (key : Key) (rows : Fin r.placements.size → Input) (u v : ST.Internal.Void IO.RealWorld) : Prop :=
+    (key : Key) (rows : Fin r.placements.size → Input) (u v : World) : Prop :=
     let s := Identity.scope tx tx c .managedWarm
     ∃ d : PlacementSet.Discovery r c.limits item item, ∃ a sql,
       PostgresEnrollment.lookup (Identity.read tx c) key none u = .ok (some (.realization item)) a ∧

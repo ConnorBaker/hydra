@@ -7,7 +7,7 @@ public import HydraNixLaws.Realization
 import all HydraStoreNixLaws.RealizationRefinement
 import all HydraNix.Direct
 import all HydraNixLaws.Direct
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Which commands supplied a direct realization? Keep the selected
 target, evaluation source, optional activity collector and IO worlds
@@ -17,7 +17,6 @@ namespace Hydra.Agent.NixInvocation
 
 open Hydra.Store Hydra.Evaluator
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Trace" => Option NixActivities.Observer
 
 /-- The worker invokes its configured Nix executable. The separate
@@ -45,7 +44,7 @@ stream when requested. The derivation query uses the plain branch. -/
   | some (dir, observe) => NixActivities.output cmd dir observe
 
 variable {nix dir : System.FilePath} {origin target : Nix.Client} {job : Iets.Job}
-    {output : String} {trace : Trace} {s t : Token} {result : Realization.Bundle}
+    {output : String} {trace : Trace} {s t : World} {result : Realization.Bundle}
     {args : Array String} {capture : Option (System.FilePath × NixActivities.Observer)}
 
 section
@@ -65,7 +64,7 @@ private theorem returned {text : String}
 nonzero status. Valid-looking stdout does not override the latter. -/
 @[expose] public def Failed (cmd : IO.Process.SpawnArgs) (operation : String)
     (capture : Option (System.FilePath × NixActivities.Observer))
-    (s t : Token) (err : IO.Error) : Prop :=
+    (s t : World) (err : IO.Error) : Prop :=
   invoke cmd capture s = .error err t ∨
     ∃ reply, invoke cmd capture s = .ok reply t ∧ reply.exitCode ≠ 0 ∧
       let details := if reply.stderr.isEmpty then "" else "\n" ++ reply.stderr
@@ -84,7 +83,7 @@ private theorem failed {err : IO.Error}
 /-- For different selectors, stage the derivation before querying the
 target. Equal selectors skip copying even with different query tools. -/
 @[expose] public def Staged (nix : System.FilePath) (origin target : Nix.Client)
-    (job : Iets.Job) (s t : Token) : Prop :=
+    (job : Iets.Job) (s t : World) : Prop :=
   if origin.store == target.store then s = t
   else origin.copyDerivationTo nix target job.drvPath s = .ok () t
 
@@ -124,7 +123,7 @@ private theorem checked {selected : DerivationEvidence.Request dir job output}
 /-- Successful selection and staging precede this checked target read.
 The build begins at the world where the query finished. -/
 public def Prepared (nix : System.FilePath) (origin target : Nix.Client)
-    (dir : System.FilePath) (job : Iets.Job) (output : String) (s t : Token)
+    (dir : System.FilePath) (job : Iets.Job) (output : String) (s t : World)
     (read : IO.Process.Output) : Prop :=
   ∃ selected obs a,
     DerivationEvidence.request dir job output = .ok selected ∧ Staged nix origin target job s a ∧
@@ -136,13 +135,13 @@ public def Prepared (nix : System.FilePath) (origin target : Nix.Client)
 including the full target report before projecting the requested name. -/
 @[expose] public def Built (nix : System.FilePath) (origin target : Nix.Client)
     (dir : System.FilePath) (job : Iets.Job) (output : String) (trace : Trace)
-    (s t : Token) (result : Realization.Bundle) : Prop :=
+    (s t : World) (result : Realization.Bundle) : Prop :=
   ∃ read build u, Prepared nix origin target dir job output s u read ∧
     invoke (command nix target (arguments origin target job output trace))
       (trace.map (dir, ·)) u = .ok build t ∧ build.exitCode = 0 ∧
     interpretRealization target dir job output read.stdout build.stdout = .ok result
 
-private theorem built {selected : DerivationEvidence.Request dir job output} {a : Token}
+private theorem built {selected : DerivationEvidence.Request dir job output} {a : World}
     (request : DerivationEvidence.request dir job output = .ok selected)
     (staged : Staged nix origin target job s a)
     (ok : buildSelected nix origin target selected trace none none a = .ok result t) :
@@ -187,7 +186,7 @@ public theorem Built.selection (ok : Built nix origin target dir job output trac
 the document returned by a zero-status command for this selection. -/
 public def QueryFailed (nix : System.FilePath) (target : Nix.Client)
     {dir : System.FilePath} {job : Iets.Job} {output : String}
-    (selected : DerivationEvidence.Request dir job output) (s t : Token) (err : IO.Error) : Prop :=
+    (selected : DerivationEvidence.Request dir job output) (s t : World) (err : IO.Error) : Prop :=
   let cmd := command nix target #["derivation", "show", "--", job.drvPath]
   Failed cmd "derivation" none s t err ∨
     ∃ reply why, IO.Process.output cmd none s = .ok reply t ∧ reply.exitCode = 0 ∧
@@ -214,7 +213,7 @@ private theorem queryFailed {selected : DerivationEvidence.Request dir job outpu
 follow a zero status whose output failed the selection checks. -/
 @[expose] public def Rejected (nix : System.FilePath) (origin target : Nix.Client)
     (dir : System.FilePath) (job : Iets.Job) (output : String) (trace : Trace)
-    (s t : Token) (err : IO.Error) : Prop :=
+    (s t : World) (err : IO.Error) : Prop :=
   (∃ why, DerivationEvidence.request dir job output = .error why ∧ s = t ∧ err = IO.userError (toString (IO.userError why))) ∨
   ∃ selected, DerivationEvidence.request dir job output = .ok selected ∧
     ((origin.store ≠ target.store ∧ origin.copyDerivationTo nix target job.drvPath s = .error err t) ∨
@@ -229,7 +228,7 @@ follow a zero status whose output failed the selection checks. -/
 
 variable {err : IO.Error}
 
-private theorem rejectedBuild {selected : DerivationEvidence.Request dir job output} {a : Token}
+private theorem rejectedBuild {selected : DerivationEvidence.Request dir job output} {a : World}
     (request : DerivationEvidence.request dir job output = .ok selected)
     (staged : Staged nix origin target job s a)
     (bad : buildSelected nix origin target selected trace none none a = .error err t) :
@@ -342,7 +341,7 @@ public theorem Built.report (ok : Built nix origin target dir job output trace s
 /-- The ordinary table always accepts two successful direct selections
 of distinct names from this job. It only sees their projections, even
 when neither underlying report would support the combined answer. -/
-public theorem Built.distinct {other : String} {observer : Trace} {a b : Token}
+public theorem Built.distinct {other : String} {observer : Trace} {a b : World}
     {second : Realization.Bundle}
     (firstCall : Built nix origin target dir job output trace s t result)
     (secondCall : Built nix origin target dir job other observer a b second)

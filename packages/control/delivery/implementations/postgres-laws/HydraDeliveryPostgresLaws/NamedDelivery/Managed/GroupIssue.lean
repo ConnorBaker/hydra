@@ -21,29 +21,6 @@ open Lean Hydra.Agent Hydra.Completion Hydra.Store NamedEvaluationMaterializatio
 open NamedEvaluationMaterialization.Postgres RealizationHandoff
 open Hydra.WP Std.WP
 
-section
-set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a u hx _ _ hf
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {ε α : Type} {a b : α} {s t : World}
-    (ok : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hu ha ht => ⟨ha, hu.symm.trans ht⟩)
-
-private theorem eioThrowAbsurd {ε α : Type} {e : ε} {a : α} {s t : World} {P : Prop}
-    (ok : (throw e : EIO ε α) s = .ok a t) : P := by
-  apply Triple.of_ok ok
-  vcgen
-
-end
-
 /-- Only the child returned by the authenticated grouped observation is
 used for the retired placement lookup. -/
 public theorem readGroup_checked {link render scope token placement id selected s t}
@@ -57,18 +34,18 @@ public theorem readGroup_checked {link render scope token placement id selected 
         link.route.history link.route.scope link.rule selected.item selected.key c =
           .ok (some selected.retired) t := by
   unfold readGroup at ok
-  obtain ⟨trigger, a, first, ok⟩ := eioBindOk ok
+  obtain ⟨trigger, a, first, ok⟩ := EIO.bind_ok ok
   cases text : String.fromUTF8? trigger.run.binding <;> rw [text] at ok
-  · exact eioThrowAbsurd ok
+  · exact (EIO.throw_ok_absurd ok).elim
   dsimp only at ok
-  obtain ⟨registration, b, parsed, ok⟩ := eioBindOk ok
-  obtain ⟨_ | ⟨grant, _ | ⟨item, key⟩⟩, c, inspected, ok⟩ := eioBindOk ok
-  · exact eioThrowAbsurd ok
-  · exact eioThrowAbsurd ok
+  obtain ⟨registration, b, parsed, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_ | ⟨grant, _ | ⟨item, key⟩⟩, c, inspected, ok⟩ := EIO.bind_ok ok
+  · exact (EIO.throw_ok_absurd ok).elim
+  · exact (EIO.throw_ok_absurd ok).elim
   dsimp only at ok
-  obtain ⟨_ | result, _, observed, ok⟩ := eioBindOk ok
-  · exact eioThrowAbsurd ok
-  obtain ⟨heq, rfl⟩ := eioPureEq ok
+  obtain ⟨_ | result, _, observed, ok⟩ := EIO.bind_ok ok
+  · exact (EIO.throw_ok_absurd ok).elim
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
   cases heq
   obtain ⟨json, rfl⟩ := DurableQueue.PostgresCursor.ofExcept_ok.mp parsed
   exact ⟨_, _, _, _, _, first, text, json, inspected, observed⟩
@@ -100,23 +77,23 @@ public theorem issueGroup_checked
             (resolve link.rule.placements[i].profile))
           pin.verify worker directory r.result.evidence.result.artifact v = .ok retained w := by
   unfold issueGroup at ok
-  obtain ⟨selected, u, read, ok⟩ := eioBindOk ok
+  obtain ⟨selected, u, read, ok⟩ := EIO.bind_ok ok
   dsimp only at ok
   split at ok
   case isFalse =>
-    obtain ⟨_, _, bad, _⟩ := eioBindOk ok
-    exact eioThrowAbsurd bad
+    obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
+    exact (EIO.throw_ok_absurd bad).elim
   rename_i same
   simp only [Bool.and_eq_true, beq_iff_eq] at same
-  obtain ⟨q, _, queried, ok⟩ := eioBindOk ok
+  obtain ⟨q, _, queried, ok⟩ := EIO.bind_ok ok
   obtain ⟨query, rfl⟩ := DurableQueue.PostgresCursor.ofExcept_ok.mp queried
-  obtain ⟨_, v, resolved, issued⟩ := eioBindOk ok
+  obtain ⟨_, v, resolved, issued⟩ := EIO.bind_ok ok
   refine ⟨selected, u, q, read, same.1.1, same.1.2, same.2, query, ?_⟩
-  obtain ⟨work, w, ran, done⟩ := eioBindOk resolved
-  obtain ⟨heq, rfl⟩ := eioPureEq done
+  obtain ⟨work, w, ran, done⟩ := EIO.bind_ok resolved
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
   cases heq
   unfold exportOriginal at issued
-  obtain ⟨retained, y, kept, _⟩ := eioBindOk issued
+  obtain ⟨retained, y, kept, _⟩ := EIO.bind_ok issued
   exact ⟨work, w, ran, retained, y, kept⟩
 
 end Hydra.Controller.NamedDelivery.Postgres.Managed

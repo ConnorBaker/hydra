@@ -1,6 +1,6 @@
 module
 public import HydraElasticityKubernetes.WarmPool
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraElasticityKubernetes.WarmPool
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
@@ -15,22 +15,6 @@ open Hydra.Protocol.WarmPool
 open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
-
-private theorem eioBindOk {α β : Type} {x : IO α} {f : α → IO β} {b : β}
-    {s t : ST.Internal.Void IO.RealWorld}
-    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  vcgen
-  rename_i a u hx _ _ hf hb ht
-  subst hb ht
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {α : Type} {a b : α} {s t : ST.Internal.Void IO.RealWorld}
-    (h : (pure a : IO α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  vcgen
-  · assumption
-  · assumption
 
 /-- The selected Pod supplies the UID and both status checks. -/
 public def Eligible (config : Config) (target : Target) (list : Json) (i : WorkerInstance) : Prop :=
@@ -165,20 +149,11 @@ public theorem decode_serving {history scope : String} {deployment : Json} {revi
       exact ⟨list, rfl, checked found⟩
     · contradiction
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-variable {history scope : String} {p : Provider} {a b s t : Token}
-
-private theorem ofExcept_ok {α : Type} {x : Except String α} {y : α}
-    (ok : IO.ofExcept x s = .ok y t) : x = .ok y ∧ s = t := by
-  apply Triple.of_ok ok
-  vcgen
-  · rename_i a h ha ht; subst ha ht; exact h
-  · assumption
+variable {history scope : String} {p : Provider} {a b s t : World}
 
 /-- Adjacent successful Deployment and inventory calls through the configured client. -/
 public def Reads (config : Config) (target : Target) (deployment list : Json)
-    (revision : Option String) (s t : Token) : Prop :=
+    (revision : Option String) (s t : World) : Prop :=
   ∃ exe args, ∃ (last : IO.Ref (Option Observation))
       (pending : IO.Ref (Option (String × Observation))), ∃ previous now r u v w,
     config.client = .ok (exe, args) ∧
@@ -193,8 +168,8 @@ private theorem mapped {x : IO Json} {result : Option Json}
     (ok : (some <$> x : IO (Option Json)) s = .ok result t) :
     ∃ list, result = some list ∧ x s = .ok list t := by
   change (x >>= fun j => pure (some j)) s = .ok result t at ok
-  obtain ⟨list, _, got, rest⟩ := eioBindOk ok
-  obtain ⟨eqOpt, rfl⟩ := eioPureEq rest
+  obtain ⟨list, _, got, rest⟩ := EIO.bind_ok ok
+  obtain ⟨eqOpt, rfl⟩ := EIO.pure_ok rest
   cases eqOpt
   exact ⟨list, rfl, got⟩
 
@@ -209,13 +184,13 @@ public theorem observed {claimant : UInt64} {view : View}
       decode config history scope target deployment revision (some list) = .ok view ∧
       Eligible config target list i := by
   unfold provider providerFor at created
-  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := eioBindOk created
+  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EIO.bind_ok created
   dsimp only at rest
   by_cases valid : (validName target.name && !target.uid.trimAscii.isEmpty) = true
   · rw [ite_eq_left valid] at rest
-    obtain ⟨last, _, _, r1⟩ := eioBindOk rest
-    obtain ⟨pending, _, _, r2⟩ := eioBindOk r1
-    obtain ⟨eqP, rfl⟩ := eioPureEq r2
+    obtain ⟨last, _, _, r1⟩ := EIO.bind_ok rest
+    obtain ⟨pending, _, _, r2⟩ := EIO.bind_ok r1
+    obtain ⟨eqP, rfl⟩ := EIO.pure_ok r2
     cases eqP
     change observe _ _ _ _ _ _ _ _ claimant none s = .ok view t at read
     unfold observe at read
@@ -223,11 +198,11 @@ public theorem observed {claimant : UInt64} {view : View}
     by_cases key : (target.claimant == claimant) = true
     · rw [ite_eq_left key] at read
       refine ⟨beq_iff_eq.mp key, ?_⟩
-      obtain ⟨⟨⟩, _, reset, r3⟩ := eioBindOk read
-      obtain ⟨previous, _, pop, r4⟩ := eioBindOk r3
-      obtain ⟨json, _, got, r5⟩ := eioBindOk r4
-      obtain ⟨now, _, inspected, r6⟩ := eioBindOk r5
-      obtain ⟨x, same⟩ := ofExcept_ok inspected
+      obtain ⟨⟨⟩, _, reset, r3⟩ := EIO.bind_ok read
+      obtain ⟨previous, _, pop, r4⟩ := EIO.bind_ok r3
+      obtain ⟨json, _, got, r5⟩ := EIO.bind_ok r4
+      obtain ⟨now, _, inspected, r6⟩ := EIO.bind_ok r5
+      obtain ⟨x, same⟩ := IO.ofExcept_ok inspected
       cases same
       generalize revEq : previous.map Prod.fst = revision at x
       split at r6
@@ -237,12 +212,12 @@ public theorem observed {claimant : UInt64} {view : View}
         apply Triple.of_ok r6; vcgen
       all_goals
         split at r6
-        · obtain ⟨resources, _, fetched, r7⟩ := eioBindOk r6
+        · obtain ⟨resources, _, fetched, r7⟩ := EIO.bind_ok r6
           obtain ⟨list, rfl, selectedList⟩ := mapped fetched
-          obtain ⟨observed, _, resolved, r8⟩ := eioBindOk r7
-          obtain ⟨⟨⟩, _, save, r9⟩ := eioBindOk r8
-          obtain ⟨eqView, rfl⟩ := eioPureEq r9
-          obtain ⟨resolution, same⟩ := ofExcept_ok resolved
+          obtain ⟨observed, _, resolved, r8⟩ := EIO.bind_ok r7
+          obtain ⟨⟨⟩, _, save, r9⟩ := EIO.bind_ok r8
+          obtain ⟨eqView, rfl⟩ := EIO.pure_ok r9
+          obtain ⟨resolution, same⟩ := IO.ofExcept_ok resolved
           cases same
           have decoded : decode config history scope target json revision (some list) = .ok view := by
             unfold decode
@@ -252,16 +227,16 @@ public theorem observed {claimant : UInt64} {view : View}
             exact resolution
           obtain ⟨_, eq, eligible⟩ := decode_serving decoded live
           cases eq
-          exact ⟨_, _, _, ⟨_, _, last, pending, _, _, _, _, _, _, (ofExcept_ok client).1,
+          exact ⟨_, _, _, ⟨_, _, last, pending, _, _, _, _, _, _, (IO.ofExcept_ok client).1,
             reset, pop, revEq.symm, got, selectedList, save⟩, decoded, eligible⟩
-        · obtain ⟨_, _, absent, r7⟩ := eioBindOk r6
-          obtain ⟨eqAbs, rfl⟩ := eioPureEq absent
+        · obtain ⟨_, _, absent, r7⟩ := EIO.bind_ok r6
+          obtain ⟨eqAbs, rfl⟩ := EIO.pure_ok absent
           cases eqAbs
-          obtain ⟨observed, _, resolved, r8⟩ := eioBindOk r7
-          obtain ⟨⟨⟩, _, save, r9⟩ := eioBindOk r8
-          obtain ⟨eqView, rfl⟩ := eioPureEq r9
+          obtain ⟨observed, _, resolved, r8⟩ := EIO.bind_ok r7
+          obtain ⟨⟨⟩, _, save, r9⟩ := EIO.bind_ok r8
+          obtain ⟨eqView, rfl⟩ := EIO.pure_ok r9
           subst eqView
-          have empty := (ofExcept_ok resolved).1
+          have empty := (IO.ofExcept_ok resolved).1
           cases empty
           cases live
     · rw [ite_eq_right key] at read; apply Triple.of_ok read; vcgen

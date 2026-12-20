@@ -3,6 +3,7 @@ module
 public import HydraSystemLaws.Placement.Planning.RecordingFile.Trace
 public import HydraSystemLaws.Placement.RecordingForecast.RetainedCpu
 import all HydraSystemLaws.Placement.Planning.RecordingFile.Trace
+public import HydraFoundationProof.WP
 
 /-! Replay a changed file comparison on its original recordings,
 held inputs and clocks. No second file read. -/
@@ -10,9 +11,7 @@ held inputs and clocks. No second file read. -/
 namespace Hydra.Controller.Planning.RecordingFile
 
 open Hydra.Scheduler Hydra.Scheduler.RecordingForecast Hydra.Completion Lean
-open Hydra.Usage.PhaseRecording
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.Usage.PhaseRecording Hydra.WP
 
 /-- Each successful replay on these exact inputs locates the measured
 rates in the snapshot passed to the planner. This concerns one alternative
@@ -62,7 +61,7 @@ grid origin and projection time. No success of the diagnostic is assumed or impl
 public theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snapshot.Plan}
     {advice : PhaseAdvice.Advice offers.snapshot inc} {clock : IO Nat}
     {file : System.FilePath} {lineage : Option LedgerLineage} {pool : String}
-    {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : Token}
+    {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : World}
     (run : refine clock file lineage pool planner offers inc s = .ok advice t)
     (changed : advice.result.1 ≠ inc) :
     ∃ authority text raw obj mode u v feed acquired w comparison input before plan after x y z,
@@ -83,14 +82,14 @@ public theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snaps
       if obj.contains "baseline" then
         acquired = feed.cutMs ∧
         ∃ (paths : Array System.FilePath) (policies : Array Baseline.FilePolicy)
-            (cfg : Config) (rows : Array Recording) (pairs : Array Baseline.Pair) (a b : Token),
+            (cfg : Config) (rows : Array Recording) (pairs : Array Baseline.Pair) (a b : World),
           MeteredGrid raw paths policies pairs acquired cfg ∧
           Reads paths.toList v rows.toList a ∧
           Reads (policies.toList.map (·.sample)) a pairs.toList b ∧
           clock b = .ok acquired w ∧ project cfg rows acquired = .ok feed ∧
           RetainedRates cfg rows acquired (mode.getD .common) offers.snapshot inc acquired input
       else
-        ∃ (cfg : Config) (rows : Array Recording) (a : Token) (now : Std.Time.Timestamp) (b : Token),
+        ∃ (cfg : Config) (rows : Array Recording) (a : World) (now : Std.Time.Timestamp) (b : World),
           fromJson? raw = .ok cfg ∧ Reads cfg.recordings.toList v rows.toList a ∧
           Std.Time.Timestamp.now a = .ok now b ∧
           project cfg rows now.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
@@ -128,7 +127,7 @@ public theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snaps
       retained projected prepared sent _⟩
 
 private theorem Reads.split {paths : List System.FilePath} {rows : List Recording}
-    {s t : Token} {r : Recording} (read : Reads paths s rows t) (mem : r ∈ rows) :
+    {s t : World} {r : Recording} (read : Reads paths s rows t) (mem : r ∈ rows) :
     ∃ prior path rest before after u text v,
       paths = prior ++ path :: rest ∧ rows = before ++ r :: after ∧
       Reads prior s before u ∧ IO.FS.readFile path u = .ok text v ∧
@@ -149,7 +148,7 @@ open Hydra.Usage.PhaseAccounting Hydra.Usage.PhaseSampler Hydra.Usage.PhaseProfi
 file alone cannot recover the readings or authenticate the incarnation. -/
 public theorem RetainedRates.reading_bound {cfg : Config} {rows : Array Recording}
     {now acquired : Nat} {mode : Coverage} {hard input : Snapshot} {inc : Snapshot.Plan}
-    {paths : List System.FilePath} {s t : Token} {request alternative : String} {r : RetainedCpu}
+    {paths : List System.FilePath} {s t : World} {request alternative : String} {r : RetainedCpu}
     (rates : RetainedRates cfg rows now mode hard inc acquired input)
     (read : Reads paths s rows.toList t)
     (ok : retainedCpu? cfg rows now mode hard inc acquired request alternative = some r) :

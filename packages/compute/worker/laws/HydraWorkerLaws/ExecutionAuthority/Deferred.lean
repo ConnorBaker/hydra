@@ -2,6 +2,7 @@ module
 
 public import HydraWorkerLaws.ExecutionAuthority.Caches
 public import HydraWorkerLaws.ExecutionAuthority.Retirement
+public import HydraFoundationProof.WP
 
 /-! A managed Revoke can report pending even though another worker has
 already consumed this permission. Track the retirement at the journal,
@@ -10,21 +11,20 @@ independently of which replies reached the controller. -/
 namespace Hydra.Agent.ExecutionAuthority.Caches
 
 open Hydra.Protocol.WorkerControl.Scoped (Origin)
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 variable {Output Decision ι : Type}
     {workers : ι → Worker UInt64 UInt64 String Output Decision}
     {events : ι → Event} {o : Origin}
     {worker : Worker UInt64 UInt64 String Output Decision}
-    {s t : Token} {cut : Nat}
+    {s t : World} {cut : Nat}
 
 /-- The journal effect of this particular deferred Revoke is reflected at
 the cut immediately before retirement in the Start permission history.
 Matching ledger names and equal IO tokens cannot establish this premise. -/
 public def Shared.ReflectsRetirement (history : Shared workers o events)
     (worker : Worker UInt64 UInt64 String Output Decision)
-    (launches : Recovery.Journal UInt64 UInt64 String) (s t : Token) (cut : Nat) : Prop :=
+    (launches : Recovery.Journal UInt64 UInt64 String) (s t : World) (cut : Nat) : Prop :=
   worker.ledgerIdentity = some o.1 → worker.DeferredRevoke o.2 s t →
   ∀ u v, launches.retire o.2.key o.2.dispatch u = .ok .claimed v →
     consumed (history.permission cut)

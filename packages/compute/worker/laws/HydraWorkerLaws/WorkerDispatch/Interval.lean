@@ -4,6 +4,7 @@ public import HydraWorker.WorkerDispatch
 public import HydraWorkerLaws.WorkerDispatch.Grant
 public import HydraCompletionApi.ResourceReservation
 public import HydraAuthorityLaws.Execution.ExecutionSettlement
+public import HydraFoundationProof.WP
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraAuthorityLaws.Execution.ExecutionAuthority
@@ -111,9 +112,9 @@ namespace Hydra.Controller.WorkerDispatch
 open Completion ExecutionAuthority
 open Completion.GrantRecovery (Dispatch)
 open Relation (ReflTransGen)
+open Hydra.WP
 
 local notation "Ledger" => Completion.GrantRecovery.State UInt64 UInt64 String
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {Context Principal Worker Work Resource : Type*}
   {p : Policy Context Principal Worker Work Resource}
@@ -127,7 +128,7 @@ No conclusion about permission at launch follows. -/
 public theorem recovered_interval (store : ResourceReservation.Store)
     (call : Hydra.GrantProposal.Call UInt64 UInt64 String) (g : Grant)
     (winner : Dispatch UInt64 UInt64 String)
-    {s t a b u v : Token}
+    {s t a b u v : World}
     (recovered : recover store.authority call s = .ok (.granted g) t)
     (read : store.winnerWhileHeld g.handle.key g.handle.dispatch a = .ok (some winner) b)
     (dispatch : store.authority.dispatch g.handle.key u = .ok (some g.handle.dispatch) v)

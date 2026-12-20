@@ -7,7 +7,7 @@ import all HydraAuthority.WorkerExecution
 import all HydraAuthority.Fencing
 import all HydraElasticity.WarmPool
 import all HydraElasticityLaws.WarmPool.Verified
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraElasticityLaws.Protocol.WarmPool
 
 /-! One claimant, one ordered history. Gate publications, enrollment and
@@ -18,18 +18,12 @@ namespace Hydra.Controller.WarmPool.Contraction
 
 open Hydra.WorkerExecution Hydra.Agent History Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem pure_run {α : Type} (a : α) (u : Token) :
-    (pure a : IO α) u = .ok a u :=
-  Triple.ok_of (Triple.pure a fun _ hu => ⟨rfl, hu⟩)
-
 /-- Even expired idle advice cannot select a close after the demand read
 finds a charge and a different serving instance. Keep the set call's
 error branch, including a provider write whose reply is lost. -/
 public theorem charged_retry {ledger : Ledger} {worker : Worker} {clock : IO Nat}
     {since : Option Idle} {grace now : Nat} {d : Demand} {first : View}
-    {i : WorkerInstance} {s u v w : Token} {p : Provider}
+    {i : WorkerInstance} {s u v w : World} {p : Provider}
     (demand : ledger.observe worker.claimant s = .ok d u)
     (tick : clock u = .ok now v) (read : p.observe worker.claimant v = .ok first w)
     (charged : d.charged = true) (serving : first.serving = some i)
@@ -61,7 +55,7 @@ public theorem charged_retry {ledger : Ledger} {worker : Worker} {clock : IO Nat
 checks. The response does not decide what was sent. -/
 public theorem activation {ledger : Ledger} {provider : Provider} {worker : Worker}
     {graceMs now : Nat} {clock : IO Nat} {since : Option Idle} {d : Demand}
-    {view fresh : View} {s u c v p q : Token}
+    {view fresh : View} {s u c v p q : World}
     (observed : ledger.observe worker.claimant s = .ok d u)
     (tick : clock u = .ok now c)
     (read : provider.observe worker.claimant c = .ok view v)
@@ -223,12 +217,12 @@ public theorem before_ack (worker : Worker) (d : Demand) (view : View) (store : 
     (.stepL head (.stepL head (.stepL head .refl)))))), rfl⟩
 
 variable {ledger : Ledger} {provider : Provider} {worker : Worker} {grace : Nat}
-    {clock : IO Nat} {since idle : Option Idle} {s t w : Token} {d : Demand} {view : View}
+    {clock : IO Nat} {since idle : Option Idle} {s t w : World} {d : Demand} {view : View}
 
 /-- A concrete turn through the successful close, including both idle
 tests. Retain the world at which the conditional write starts. -/
 public def Closing (ledger : Ledger) (provider : Provider) (grace : Nat) (clock : IO Nat)
-    (worker : Worker) (since : Option Idle) (s w : Token) (d : Demand) (view : View) : Prop :=
+    (worker : Worker) (since : Option Idle) (s w : World) (d : Demand) (view : View) : Prop :=
   ∃ u now c v, ledger.observe worker.claimant s = .ok d u ∧ clock u = .ok now c ∧
     provider.observe worker.claimant c = .ok view v ∧
     ¬ (worker.baseline || d.charged) ∧ ¬ (!view.desired && !d.openForLaunch) ∧
@@ -247,19 +241,19 @@ public theorem submitted (ok : reconcile ledger provider grace clock worker sinc
   erw [EIO.bind_of_ok _ observe, EIO.bind_of_ok _ tick, EIO.bind_of_ok _ inspect] at ok
   split at ok
   · split at ok
-    · rw [pure_run] at ok
+    · rw [EIO.pure_eq] at ok
       split at ok <;> cases ok
     · have := activate_result ok
       simp at this
   · rename_i free
     split at ok
-    · rw [pure_run] at ok
+    · rw [EIO.pure_eq] at ok
       cases ok
     · rename_i warm
       dsimp only at ok
       split at ok
       · exact ⟨free, warm, by assumption, closed⟩
-      · rw [pure_run] at ok
+      · rw [EIO.pure_eq] at ok
         cases ok
 
 /-- Stop exactly at the provider effect. A lost response uses the same

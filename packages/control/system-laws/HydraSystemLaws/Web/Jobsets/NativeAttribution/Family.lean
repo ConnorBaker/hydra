@@ -13,7 +13,7 @@ import all HydraWeb.Jobsets.NativeWorker
 import all HydraWeb.Jobsets.NativeFamily
 import all HydraCompletionApi.Completion
 import all HydraSystemLaws.Store.PublicationTransfer
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 
 /-! Invert the native family check on historical reads. -/
@@ -26,29 +26,7 @@ open Hydra.Store.PublicationRefinement Hydra.Store.PublicationRefinement.Joint
 open Hydra.JobPublication Hydra.Availability
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Names" => Std.HashSet (List String)
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_toBaseIO_eq {ε α : Type} {x : EIO ε α} {r : Except ε α} {s t : Token}
-    (h : (liftM x.toBaseIO : IO (Except ε α)) s = .ok r t) :
-    (match r with | .ok a => x s = .ok a t | .error e => x s = .error e t) := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  · subst_vars; assumption
-  · subst_vars; assumption
 
 private theorem grouped (name : α → List String) (xs : Array α) (job : List String) :
     (groups name xs).getD job #[] = xs.filter (fun x => name x == job) := by
@@ -72,7 +50,7 @@ private theorem grouped (name : α → List String) (xs : Array α) (job : List 
   simpa using inv _ _ rfl rfl
 
 private theorem checked {target : Destination} {inventory : Std.HashMap (List String) (Array Row)}
-    {job : List String} {selections : Array Selection} {s t : Token} {initial withheld : Names}
+    {job : List String} {selections : Array Selection} {s t : World} {initial withheld : Names}
     {requests : List (List String × Array Selection)}
     (many : 1 < selections.size)
     (h : (requests.foldlM (fun blocked (name, chosen) => do
@@ -83,37 +61,37 @@ private theorem checked {target : Destination} {inventory : Std.HashMap (List St
     job ∉ initial ∧ ((job, selections) ∈ requests →
       ∃ a b, observe target selections (inventory.getD job #[]) a = .ok true b) := by
   induction requests generalizing initial s with
-  | nil => obtain ⟨rfl, rfl⟩ := eio_pure_ok h; exact ⟨shown, by simp⟩
+  | nil => obtain ⟨rfl, rfl⟩ := EIO.pure_ok h; exact ⟨shown, by simp⟩
   | cons pair tail ih =>
     rcases pair with ⟨name, chosen⟩
     rw [List.foldlM_cons] at h
-    obtain ⟨next, _, step, rest⟩ := eio_bind_ok h
+    obtain ⟨next, _, step, rest⟩ := EIO.bind_ok h
     obtain ⟨clear, later⟩ := ih rest
     dsimp only at step
     split at step
-    · obtain ⟨rfl, rfl⟩ := eio_pure_ok step
+    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok step
       refine ⟨clear, ?_⟩
       intro mem
       rcases List.mem_cons.mp mem with eq | inTail
       · cases eq; omega
       · exact later inTail
-    obtain ⟨answer, _, call, result⟩ := eio_bind_ok step
+    obtain ⟨answer, _, call, result⟩ := EIO.bind_ok step
     cases answer
-    · obtain ⟨rfl, rfl⟩ := eio_pure_ok result
+    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
       simp only [Std.HashSet.mem_insert, beq_iff_eq, not_or] at clear
       refine ⟨clear.2, ?_⟩
       intro mem
       rcases List.mem_cons.mp mem with eq | inTail
       · cases eq; exact (clear.1 rfl).elim
       · exact later inTail
-    · obtain ⟨rfl, rfl⟩ := eio_pure_ok result
+    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
       refine ⟨clear, ?_⟩
       intro mem
       rcases List.mem_cons.mp mem with eq | inTail
       · cases eq; exact ⟨_, _, call⟩
       · exact later inTail
 
-variable {target : Destination} {s t : Token} {rows : Array Row} {requested : Array Selection}
+variable {target : Destination} {s t : World} {rows : Array Row} {requested : Array Selection}
 
 /-- A retained path for a job with several requested outputs requires
 one successful check of exactly that job's rows, in inventory order. -/
@@ -158,11 +136,11 @@ public theorem observe_exact (h : observe target requested rows s = .ok true t) 
     ∃ receipt, target.observeFamily (rows.filterMap (·.member)) s = .ok (some receipt) t := by
   unfold observe at h
   cases first : rows[0]?
-  · rw [first] at h; exact (Bool.false_ne_true (eio_pure_ok h).1).elim
+  · rw [first] at h; exact (Bool.false_ne_true (EIO.pure_ok h).1).elim
   rw [first] at h
   dsimp only at h
   split at h
-  case isFalse => exact (Bool.false_ne_true (eio_pure_ok h).1).elim
+  case isFalse => exact (Bool.false_ne_true (EIO.pure_ok h).1).elim
   rename_i valid
   simp only [Bool.and_eq_true, Array.all_eq_true_iff_forall_mem] at valid
   refine ⟨?_, ?_, ?_⟩
@@ -175,16 +153,19 @@ public theorem observe_exact (h : observe target requested rows s = .ok true t) 
     | some member =>
       simp [eq] at ok
       exact ⟨member, rfl, ok.1.1.1.1.1.1.2, ok.1.1.1.2, ok.1.2⟩
-  · obtain ⟨answer, _, read, done⟩ := eio_bind_ok h
-    have obs := eio_toBaseIO_eq read
+  · obtain ⟨answer, _, read, done⟩ := EIO.bind_ok h
     cases answer with
-    | error => cases (eio_pure_ok done).1
+    | error => cases (EIO.pure_ok done).1
     | ok receipt =>
       cases receipt with
-      | none => cases (eio_pure_ok done).1
+      | none => cases (EIO.pure_ok done).1
       | some result =>
-        obtain ⟨_, rfl⟩ := eio_pure_ok done
-        exact ⟨result, obs⟩
+        obtain ⟨_, rfl⟩ := EIO.pure_ok done
+        refine ⟨result, ?_⟩
+        rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq] at read
+        split at read
+        · dsimp only at read; cases read; assumption
+        · dsimp only at read; cases read
 
 /-- If any selected sibling lacks a checked handle, even an individually
 retained result loses its path. Its worker, outcome and selection survive. -/
@@ -228,9 +209,9 @@ public theorem member_read {pool : NativeWorker.Pool} {observed : Option RunObse
         (Hydra.Web.Jobsets.NativeWorker.Publication.destination publication) result v = .ok (some current) t ∧
       member = ⟨Hydra.Web.Jobsets.NativeWorker.Publication.destination publication, result, current⟩ := by
   unfold Hydra.Web.Jobsets.readNative at call
-  obtain ⟨evidence, _, decoded, call⟩ := eio_bind_ok call
-  obtain ⟨⟨⟨_, _, _⟩, kept⟩, _, checked, done⟩ := eio_bind_ok call
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+  obtain ⟨evidence, _, decoded, call⟩ := EIO.bind_ok call
+  obtain ⟨⟨⟨_, _, _⟩, kept⟩, _, checked, done⟩ := EIO.bind_ok call
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
   change kept = some member at live
   subst kept
   obtain ⟨store, pub, result, v, current, installed, policy, completed, read, same, _⟩ :=

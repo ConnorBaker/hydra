@@ -12,34 +12,12 @@ public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
 public import HydraDeliverySession.Protocol.NamedDelivery
 import all HydraDelivery.NamedDelivery.Publication
 import all HydraDelivery.NamedDelivery
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.NamedDelivery.Publication
 open Lean Store Protocol.NamedDelivery
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
-  EIO.bind_ok h
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  EIO.pure_ok h
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s :=
-  EIO.pure_eq a s
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False :=
-  EIO.throw_ok_absurd h
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {b : α} {s t : World}
-    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t :=
-  IO.ofExcept_ok h
 variable {q : Query} {e : Entry} {order : Order} {reference : String}
 
 /-- Identify the exact occurrence and dispatch checks, including both JSON comparisons. -/
@@ -95,7 +73,7 @@ public theorem missing (absent : lookup q s = .ok none t) :
   unfold read
   rw [step absent]
   dsimp only
-  rw [eio_pure_eq]
+  rw [EIO.pure_eq]
 
 /-- A mismatched association cannot start a receiver request. -/
 public theorem conflict (found : lookup q s = .ok (some e) t) (invalid : bindEntry q e = none) :
@@ -104,7 +82,7 @@ public theorem conflict (found : lookup q s = .ok (some e) t) (invalid : bindEnt
   unfold read
   rw [step found]
   simp only [invalid]
-  rw [eio_pure_eq]
+  rw [EIO.pure_eq]
 
 private theorem observation {u : World}
     (found : lookup q s = .ok (some e) u)
@@ -125,11 +103,11 @@ public theorem observed_iff :
   · intro h
     cases ok : read lookup call q s <;> rw [ok] at h <;> cases h
     unfold read at ok
-    obtain ⟨_ | e, u, found, rest⟩ := eio_bind_ok ok
-    · cases (eio_pure_ok rest).1
+    obtain ⟨_ | e, u, found, rest⟩ := EIO.bind_ok ok
+    · cases (EIO.pure_ok rest).1
     dsimp only at rest
     cases foundPin : bindEntry q e with
-    | none => rw [foundPin] at rest; cases (eio_pure_ok rest).1
+    | none => rw [foundPin] at rest; cases (EIO.pure_ok rest).1
     | some pair =>
       obtain ⟨order, reference⟩ := pair
       rw [foundPin] at rest
@@ -161,16 +139,16 @@ private theorem active {registry : Retention.Registry} {transfer : Transfer} {a 
       ∃ u v result, NamedReceipt.observe claim registry reference u = .ok result v ∧
         ∃ y, PublicationRefinement.Joint.VerifiedRead registry (Handoff.answer result).tag result.retained y := by
   unfold observe at run
-  obtain ⟨session, _, init, rest⟩ := eio_bind_ok run
+  obtain ⟨session, _, init, rest⟩ := EIO.bind_ok run
   have prep : prepare order (some reference) = .ok session := by
-    obtain ⟨hInit, rfl⟩ := io_ofExcept_ok init
+    obtain ⟨hInit, rfl⟩ := IO.ofExcept_ok init
     cases h : prepare order (some reference) <;> rw [h] at hInit <;> cases hInit
     rfl
-  obtain ⟨response, _, sent, ret⟩ := eio_bind_ok rest
+  obtain ⟨response, _, sent, ret⟩ := EIO.bind_ok rest
   cases response with
-  | refused => cases (eio_pure_ok ret).1
+  | refused => cases (EIO.pure_ok ret).1
   | confirmed ack =>
-    obtain ⟨heq, rfl⟩ := eio_pure_ok ret
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
     cases heq
     obtain ⟨same, expected, checked, _⟩ := confirmed prep ack
     obtain ⟨action, nonce, ⟨echo, outcome⟩, _, routed, request, reply, _⟩ :=
@@ -256,66 +234,66 @@ public def ReadAck (path : System.FilePath) (entry : Entry) (s t : World) : Prop
 
 private theorem sameToken {α : Type} {x : Except String α} {v : α}
     (ok : IO.ofExcept x s = .ok v t) : s = t :=
-  (io_ofExcept_ok ok).2
+  (IO.ofExcept_ok ok).2
 
 /-- A successful load joins the original occurrence and first report on
 their checked order. Protection against replacement remains external. -/
 public theorem loadAck_read {path : System.FilePath}
     (ok : loadAck path s = .ok (some e) t) : ReadAck path e s t := by
   unfold loadAck at ok
-  obtain ⟨_, _, pathOk, ok⟩ := eio_bind_ok ok
-  obtain ⟨existsLock, _, lockOk, ok⟩ := eio_bind_ok ok
+  obtain ⟨_, _, pathOk, ok⟩ := EIO.bind_ok ok
+  obtain ⟨existsLock, _, lockOk, ok⟩ := EIO.bind_ok ok
   cases existsLock
-  · cases (eio_pure_ok ok).1
+  · cases (EIO.pure_ok ok).1
   rw [IO.FS.withFile_eq] at ok
-  obtain ⟨lock, _, opened, ok⟩ := eio_bind_ok ok
-  obtain ⟨acquired, _, enter, ok⟩ := eio_bind_ok ok
+  obtain ⟨lock, _, opened, ok⟩ := EIO.bind_ok ok
+  obtain ⟨acquired, _, enter, ok⟩ := EIO.bind_ok ok
   dsimp +zetaHave only at ok
   cases acquired
-  · obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
   simp only [↓reduceIte] at ok
   obtain ⟨_, ok, leave⟩ := EIO.tryFinally_ok ok
   unfold readPair at ok
-  obtain ⟨present, _, hasEvent, ok⟩ := eio_bind_ok ok
+  obtain ⟨present, _, hasEvent, ok⟩ := EIO.bind_ok ok
   cases present
-  · cases (eio_pure_ok ok).1
-  obtain ⟨present, _, hasAck, ok⟩ := eio_bind_ok ok
+  · cases (EIO.pure_ok ok).1
+  obtain ⟨present, _, hasAck, ok⟩ := EIO.bind_ok ok
   cases present
-  · cases (eio_pure_ok ok).1
-  obtain ⟨event, _, eventRead, ok⟩ := eio_bind_ok ok
-  obtain ⟨ack, _, ackRead, ok⟩ := eio_bind_ok ok
-  obtain ⟨winner, _, valid, ok⟩ := eio_bind_ok ok
+  · cases (EIO.pure_ok ok).1
+  obtain ⟨event, _, eventRead, ok⟩ := EIO.bind_ok ok
+  obtain ⟨ack, _, ackRead, ok⟩ := EIO.bind_ok ok
+  obtain ⟨winner, _, valid, ok⟩ := EIO.bind_ok ok
   cases report : ack.report with
-  | none => rw [report] at ok; dsimp only at ok; cases (eio_pure_ok ok).1
+  | none => rw [report] at ok; dsimp only at ok; cases (EIO.pure_ok ok).1
   | some first =>
     rw [report] at ok
-    obtain ⟨ref, _, pin, ok⟩ := eio_bind_ok ok
-    obtain ⟨heq, rfl⟩ := eio_pure_ok ok
+    obtain ⟨ref, _, pin, ok⟩ := EIO.bind_ok ok
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
     cases heq
-    obtain ⟨hPin, rfl⟩ := io_ofExcept_ok pin
+    obtain ⟨hPin, rfl⟩ := IO.ofExcept_ok pin
     cases checked : event.order.checkReport first <;> rw [checked] at hPin <;> cases hPin
     unfold Command.validateEvent at valid
     dsimp +zetaHave only at valid
     split at valid
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok valid; exact (eio_throw_ok bad).elim
+    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok valid; exact (EIO.throw_ok_absurd bad).elim
     rename_i registered
     cases won : event.winner? with
-    | none => rw [won] at valid; exact (eio_throw_ok valid).elim
+    | none => rw [won] at valid; exact (EIO.throw_ok_absurd valid).elim
     | some w =>
       rw [won] at valid
       simp only at valid
       split at valid
-      case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok valid; exact (eio_throw_ok bad).elim
+      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok valid; exact (EIO.throw_ok_absurd bad).elim
       rename_i same
-      obtain ⟨_, _, assembled, valid⟩ := eio_bind_ok valid
-      cases sameToken assembled
+      obtain ⟨_, _, assembled, valid⟩ := EIO.bind_ok valid
+      cases (IO.ofExcept_ok assembled).2
       split at valid
-      · obtain ⟨rfl, rfl⟩ := eio_pure_ok valid
+      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok valid
         simp only [Bool.and_eq_true] at same
         exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, pathOk, lockOk, opened,
           enter, hasEvent, hasAck, eventRead, ackRead, rfl, won, rfl, registered,
           same.1.1, report, checked, leave⟩
-      · obtain ⟨_, _, bad, _⟩ := eio_bind_ok valid
-        exact (eio_throw_ok bad).elim
+      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok valid
+        exact (EIO.throw_ok_absurd bad).elim
 
 end Hydra.Controller.NamedDelivery.Publication

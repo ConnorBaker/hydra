@@ -2,7 +2,7 @@ module
 
 public import HydraSystemLaws.Web.Jobsets.NativeAttribution.Caller
 public import HydraWorkerServer.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWorkerServerLaws.Grpc
 import all HydraSystemLaws.Web.Jobsets.NativeAttribution.Completion
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
@@ -33,7 +33,6 @@ open Hydra.Agent.Grpc (InterpretedCompletion interpreted_completion)
 open Hydra.WP Std.WP
 
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Raw" => JobsetRunRegistry.Run ByteArray ByteArray
 local notation "Port" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
 local notation "Log" => Hydra.AuthorityPromotion.State (ByteArray × Raw)
@@ -42,14 +41,14 @@ local notation "Issued" => Hydra.Protocol.JobsetRegistration.Service.Command (By
   ByteArray ByteArray → Evaluator.Journal.Attempt → Prop
 
 variable {service : RemoteService} {pool : NativeWorker.Pool} {scope : DynamicScope}
-  {build : Build} {i : Nat} {info : Jobset.Publication} {path : String} {s : Token}
+  {build : Build} {i : Nat} {info : Jobset.Publication} {path : String} {s : World}
 
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle (Evidenced.Decision ByteArray)
 local notation "Reader" => Key → IO (Evidenced.Observation ByteArray)
 
 /-- Project just the handler's initial read. A concurrent positive guard
 with an earlier pending read need not satisfy this premise. -/
-public def RetryProjection (cut : Ledger) (reader : Reader) (key : Key) (a : Token) : Prop :=
+public def RetryProjection (cut : Ledger) (reader : Reader) (key : Key) (a : World) : Prop :=
   ∀ answer u, reader key a = .ok answer u →
     ∃ after : Ledger, Relation.ReflTransGen Step cut after ∧ after.read key = answer
 
@@ -73,7 +72,7 @@ only replay the stored receipt. Its final world is the read's final world.
 The handler itself supplies the successful decoding. -/
 public theorem recovered_completion
     {writer : Native} {reader : Reader} {cut : Ledger} {bytes : ByteArray}
-    {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b : Token}
+    {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b : World}
     {status : Authorized.ResolveResult}
     (session : completed cut h.key = some (.completed h (.succeeded bytes)))
     (called : InterpretedCompletion writer reader nix h echo status a b)
@@ -100,7 +99,7 @@ public theorem recovered_completion
 capture and retained root remain explicit. -/
 public def ReplayDisplay (pool : Pool) (intent : SelectedIntent) (build : Build) (path : String)
     (h : NativeResult.Dispatch) (echo : Control.Evidence) (bytes : ByteArray)
-    (reader : Reader) (a b s t : Token) : Prop :=
+    (reader : Reader) (a b s t : World) : Prop :=
   ∃ (receipt : NativeResult.Receipt h), ∃ store pub result current evidence q v w z,
     bytes = receipt.encode ∧ receipt.result.evidence = echo ∧
     reader h.key a = .ok (.terminal (.succeeded bytes)) b ∧
@@ -126,7 +125,7 @@ decision. Neither view supplies the other's receipt as a premise. -/
 public theorem advertised_replay
     {observed : Option RunObservation} {intent : SelectedIntent}
     {writer : Native} {reader : Reader} {cut : Ledger} {bytes : ByteArray}
-    {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b t : Token}
+    {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b t : World}
     {status : Authorized.ResolveResult}
     (session : completed cut h.key = some (.completed h (.succeeded bytes)))
     (called : InterpretedCompletion writer reader nix h echo status a b)
@@ -160,7 +159,7 @@ historical response. The worker may have been replaced since the commit.
 The trigger's replay flag and the worker's completion status are independent. -/
 public theorem caller_replay {first front : Jobset.Service} {old current : Port}
     {initial : DurableService} {wake} {p n token epoch : String}
-    {force replayed : Bool} {id : Nat} {a b : Token} {answer logs}
+    {force replayed : Bool} {id : Nat} {a b : World} {answer logs}
     {issued : Issued} {before : Log} {view : View}
     {firstReport nextReport : IO.Error → IO Unit}
     (start : @Jobset.Service.trigger first = initial.trigger wake)
@@ -183,7 +182,7 @@ public theorem caller_replay {first front : Jobset.Service} {old current : Port}
     (atIndex : answer.val.run.builds[i]? = some build)
     (publication : build.publication = some info)
     (advertised : build.outputPath = some path) :
-    ∃ (r : Matched (p, n) token force) (run : Raw) (u c : Token) (shown : Displayed r.val),
+    ∃ (r : Matched (p, n) token force) (run : Raw) (u c : World) (shown : Displayed r.val),
       initial.Recorded old (p, n) token force replayed run s u ∧
       Decodes (p, n) token run r.val ∧
       r.val.attempt.invocation.toNat = id ∧ r.val.binding.producer.historyEpoch = some epoch ∧
@@ -200,7 +199,7 @@ public theorem caller_replay {first front : Jobset.Service} {old current : Port}
           prior.origin = ⟨r.val.attempt, build.selection.name, build.selection.output⟩ →
           row = (prior, h.key) ∧
           ∀ (writer : Native) (reader : Reader) (cut : Ledger) (nix : System.FilePath)
-            (echo : Control.Evidence) (j k : Token) (status : Authorized.ResolveResult) (bytes : ByteArray),
+            (echo : Control.Evidence) (j k : World) (status : Authorized.ResolveResult) (bytes : ByteArray),
             completed cut h.key = some (.completed h (.succeeded bytes)) →
             InterpretedCompletion writer reader nix h echo status j k →
             (status = .committed ∨ status = .alreadyCommitted) →
@@ -225,7 +224,7 @@ open Hydra.Agent.Grpc (interpret completeEvidenced)
 
 private theorem terminal_replay {ledger : Ledger} {h : NativeResult.Dispatch}
     {receipt : NativeResult.Receipt h}
-    (writer : Native) (nix : System.FilePath) (a : Token)
+    (writer : Native) (nix : System.FilePath) (a : World)
     (stored : ledger.read h.key = .terminal (.succeeded receipt.encode))
     (decoded : NativeResult.read h receipt.encode = some receipt) :
     InterpretedCompletion writer (fun k => pure (ledger.read k)) nix h receipt.result.evidence
@@ -242,7 +241,7 @@ private theorem terminal_replay {ledger : Ledger} {h : NativeResult.Dispatch}
 original handle's very receipt. The terminal reader replays it even
 though the original guard is now stale. The two authority assignments
 differ, so this does not give a successful gateway check. -/
-public theorem stale_replay (writer : Native) (nix : System.FilePath) (a : Token) (descriptor : String) :
+public theorem stale_replay (writer : Native) (nix : System.FilePath) (a : World) (descriptor : String) :
     let key : Key := ⟨5, 1⟩
     let h : NativeResult.Dispatch := ⟨key, ⟨13, 2, 0, descriptor⟩⟩
     ∀ receipt : NativeResult.Receipt h, NativeResult.read h receipt.encode = some receipt →

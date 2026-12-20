@@ -7,7 +7,7 @@ import all HydraCompletionPostgres.Store
 import all HydraSqlPostgres.Transaction
 import all HydraSql.Batch
 import all HydraCompletionSql.Codec
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraCompletionPostgresLaws.Store
 public import HydraCompletionSqlLaws.Codec
 
@@ -24,8 +24,6 @@ namespace Hydra.Completion.Postgres
 
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- Exact ordinary reply text after trimming surrounding ASCII whitespace. -/
 public def resolutionToken : Authorized.ResolveResult → String
   | .committed => "committed"
@@ -37,15 +35,7 @@ public def resolutionToken : Authorized.ResolveResult → String
 section
 set_option experimental.vcgen true
 
-private theorem pure_ok {α : Type} (x : α) (s : Token) :
-    (pure x : IO α) s = .ok x s := by
-  apply Triple.ok_of; vcgen
-
-private theorem throw_error {α : Type} (e : IO.Error) (s : Token) :
-    (throw e : IO α) s = .error e s := by
-  apply Triple.error_of; vcgen
-
-private theorem parse_iff (text : String) (s t : Token) (answer : Authorized.ResolveResult) :
+private theorem parse_iff (text : String) (s t : World) (answer : Authorized.ResolveResult) :
     Sql.parseAuthorizedResolveResult text s = .ok answer t ↔
       text = resolutionToken answer ∧ s = t := by
   unfold Sql.parseAuthorizedResolveResult
@@ -81,7 +71,7 @@ private theorem command_eq (exe : System.FilePath) (k : Key) (who : UInt64)
   rw [outcome]
   rfl
 
-private theorem run_iff (args : IO.Process.SpawnArgs) (s t : Token) (answer : Authorized.ResolveResult) :
+private theorem run_iff (args : IO.Process.SpawnArgs) (s t : World) (answer : Authorized.ResolveResult) :
     (Hydra.Sql.runConfigured args true >>= Sql.parseAuthorizedResolveResult) s = .ok answer t ↔
       ∃ out, IO.Process.output args none s = .ok out t ∧ out.exitCode = 0 ∧
       out.stderr.trimAscii.isEmpty = true ∧ out.stdout.trimAscii.toString = resolutionToken answer := by
@@ -99,10 +89,10 @@ private theorem run_iff (args : IO.Process.SpawnArgs) (s t : Token) (answer : Au
     rw [EIO.bind_of_ok _ (by
       rw [EIO.bind_of_ok _ hcall]
       simp only [he, hs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-      exact pure_ok _ _)]
+      exact EIO.pure_eq _ _)]
     exact (parse_iff _ _ _ _).mpr ⟨ht, rfl⟩
 
-variable {exe : System.FilePath} {store : RecoverableStore} {start opened : Token}
+variable {exe : System.FilePath} {store : RecoverableStore} {start opened : World}
 
 /-- Once opening succeeds, every returned answer, including a refusal,
 requires precisely a successful process call with the expected arguments,
@@ -110,7 +100,7 @@ zero exit, no diagnostic beyond ASCII whitespace and the exact trimmed
 reply token. The resolve can occur later than the opening call. -/
 public theorem resolve_returned_iff (init : openRecoverableStore exe start = .ok store opened)
     (k : Key) (who : UInt64) (a : Authorized.Assignment) (d : Outcome)
-    (s t : Token) (answer : Authorized.ResolveResult) :
+    (s t : World) (answer : Authorized.ResolveResult) :
     store.resolve k who a d s = .ok answer t ↔
       ∃ out, IO.Process.output (resolutionClient exe k who a d) none s = .ok out t ∧
       out.exitCode = 0 ∧ out.stderr.trimAscii.isEmpty = true ∧
@@ -133,7 +123,7 @@ public theorem resolve_of_decoded_transaction (init : openRecoverableStore exe s
     {state : GrantRecovery.State UInt64 UInt64 String}
     (steps : Relation.ReflTransGen GrantRecovery.State.Step .empty state)
     (k : Key) (who : UInt64) (a : Authorized.Assignment) (d : Outcome)
-    (s t : Token) (out : IO.Process.Output) (after : GrantRecovery.Projection UInt64 UInt64 String)
+    (s t : World) (out : IO.Process.Output) (after : GrantRecovery.Projection UInt64 UInt64 String)
     (call : IO.Process.output (resolutionClient exe k who a d) none s = .ok out t)
     (exit : out.exitCode = 0) (silent : out.stderr.trimAscii.isEmpty = true)
     (token : out.stdout.trimAscii.toString =
@@ -175,7 +165,7 @@ public theorem resolve_after_write (init : openRecoverableStore exe start = .ok 
     (write : (project before).GuardedWrite after k who a d)
     (history : Relation.ReflTransGen GrantRecovery.State.Step (before.resolve k who a d).2 later)
     (caller : UInt64) (stamp : Authorized.Assignment) (decision : Outcome)
-    (s t : Token) (out : IO.Process.Output)
+    (s t : World) (out : IO.Process.Output)
     (call : IO.Process.output (resolutionClient exe k caller stamp decision) none s = .ok out t)
     (exit : out.exitCode = 0) (silent : out.stderr.trimAscii.isEmpty = true)
     (read : out.stdout.trimAscii.toString =
@@ -197,7 +187,7 @@ public theorem decode_after_write {before later : GrantRecovery.State UInt64 UIn
     (write : (project before).GuardedWrite after k who a d)
     (history : Relation.ReflTransGen GrantRecovery.State.Step (before.resolve k who a d).2 later)
     (caller : UInt64) (stamp : Authorized.Assignment) (decision : Outcome)
-    (s t : Token) (execute : IO String)
+    (s t : World) (execute : IO String)
     (read : execute s = .ok
       (lockedReply ((project later).status k) ((project later).winner k) caller stamp decision) t) :
     (execute >>= Sql.parseAuthorizedResolveResult) s =

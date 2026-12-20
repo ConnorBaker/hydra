@@ -8,7 +8,7 @@ public import HydraSqlSQLite.Client
 public import HydraSqlApi.Batch
 public import Lean.Data.Json
 import all HydraCompletionSQLite.PromotionRoute
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraCompletionSqlLaws.RouteObservation
 public import HydraSqlSQLiteLaws.Client
 
@@ -27,7 +27,7 @@ set_option experimental.vcgen true
 /-- Reopening and retrying the historical reservation recovers the first
 checked receipt at the state returned by the actual SQLite batch. -/
 public theorem completed_retry {executable path database : System.FilePath}
-    {r s t : ST.Internal.Void IO.RealWorld} {answer encoded : String} {p : VerifiedPromotion}
+    {r s t : World} {answer encoded : String} {p : VerifiedPromotion}
     (opened : initializeStoreLines executable path schema r = .ok database s)
     (observed : queryLines executable database (reservationBatch p.receipt.request) false s =
       .ok answer t)

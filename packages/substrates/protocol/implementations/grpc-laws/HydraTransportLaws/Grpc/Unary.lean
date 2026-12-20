@@ -40,7 +40,7 @@ public theorem oneRequest_session (handle : _root_.Grpc.UnaryHandler) (messages 
 
 /-- Success preserves the sole input, application reply and both IO boundaries. -/
 public theorem oneRequest_ok {messages : Array ByteArray} {handle : _root_.Grpc.UnaryHandler}
-    {status : _root_.Grpc.Status} {reply : ByteArray} {s t : ST.Internal.Void IO.RealWorld}
+    {status : _root_.Grpc.Status} {reply : ByteArray} {s t : Token}
     (run : oneRequest handle messages s = .ok (reply, status) t)
     (good : status.code = .ok) :
     ∃ bytes, messages = #[bytes] ∧ handle bytes s = .ok (reply, status) t := by

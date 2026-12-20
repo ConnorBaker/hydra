@@ -20,7 +20,7 @@ import all HydraWorkerServerLaws.Grpc
 import all HydraNixExecution.NativeResult
 import all HydraTransport.Grpc.Routes
 import all HydraTransport.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Pair successful Complete exchanges with the evidenced worker's
 registered Control route. The first handler may have lost its reply.
@@ -36,32 +36,6 @@ open Hydra.Agent.ExecutionAuthority.CompletionHistory
 open Hydra.Agent.Grpc (encodeRequest encodeReply checkedReply decodeReply serviceName methodName interpret completeEvidenced)
 open Hydra.WP Std.WP
 
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : ST.Internal.Void IO.RealWorld} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : ST.Internal.Void IO.RealWorld}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
-private theorem eio_pure {α : Type} (a : α) (s : ST.Internal.Void IO.RealWorld) :
-    (pure a : IO α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Native" => ExecutionAuthority.Worker UInt64 UInt64 String
   Store.Realization.Bundle (Evidenced.Decision ByteArray)
 local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
@@ -110,11 +84,11 @@ private theorem installed (l : Listener) (bytes : ByteArray) :
   unfold Listener.runIn Agent.Grpc.Routes.base
   cases l.probes <;> rfl
 
-variable {l : Listener} {scope : String} {q : Request} {s t : Token}
+variable {l : Listener} {scope : String} {q : Request} {s t : World}
   {body : ByteArray} {status : _root_.Grpc.Status}
 
 /-- Successful route check at this worker and approval of the exact launch descriptor. -/
-public def Permitted (l : Listener) (scope : String) (h : DispatchHandle) (s u : Token) : Prop :=
+public def Permitted (l : Listener) (scope : String) (h : DispatchHandle) (s u : World) : Prop :=
   ∃ id, l.route.read s = .ok (id, some scope) u ∧ l.worker.ledgerIdentity = some id ∧
     l.route.claimant = h.dispatch.claimant ∧ l.allowed h.dispatch.descriptor = true
 
@@ -133,7 +107,7 @@ public theorem invoked (nonempty : scope.isEmpty = false)
   cases read : l.route.read s with
   | error =>
     simp only [Refusal.caught_bind, read] at ran
-    obtain ⟨hpair, _⟩ := eio_pure_ok ran
+    obtain ⟨hpair, _⟩ := EIO.pure_ok ran
     cases hpair
     cases ok
   | ok pair u =>
@@ -147,10 +121,10 @@ public theorem invoked (nonempty : scope.isEmpty = false)
         split at ran
         · rename_i reply v handled
           cases encoded : checkedReply q reply scope <;> rw [encoded] at ran
-          · obtain ⟨hpair, _⟩ := eio_pure_ok ran
+          · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
             cases hpair
             cases ok
-          · obtain ⟨hpair, rfl⟩ := eio_pure_ok ran
+          · obtain ⟨hpair, rfl⟩ := EIO.pure_ok ran
             cases hpair
             obtain ⟨pin, granted⟩ := ReservationScope.permitsWorker_iff.mp permitted
             cases retained with
@@ -158,13 +132,13 @@ public theorem invoked (nonempty : scope.isEmpty = false)
             | some activation =>
               obtain ⟨rfl, same⟩ := ReservationScope.permits_scoped_iff.mp granted
               exact ⟨u, reply, ⟨id, read, pin, same, allowed⟩, handled, encoded⟩
-        · obtain ⟨hpair, _⟩ := eio_pure_ok ran
+        · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
           cases hpair
           cases ok
-      · obtain ⟨hpair, _⟩ := eio_pure_ok ran
+      · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
         cases hpair
         cases ok
-    · obtain ⟨hpair, _⟩ := eio_pure_ok ran
+    · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
       cases hpair
       cases ok
 
@@ -173,7 +147,7 @@ variable {h : DispatchHandle} {e : Evidence} {result : Authorized.ResolveResult}
 /-- The listener returned a successful message classified by the client's
 checker. This does not require the message to reach a caller. -/
 public def Emitted (l : Listener) (h : DispatchHandle) (e : Evidence) (scope : String)
-    (result : Authorized.ResolveResult) (s t : Token) : Prop :=
+    (result : Authorized.ResolveResult) (s t : World) : Prop :=
   let request : Request := ⟨h, .complete e⟩
   ∃ body status, l.run (encodeRequest request scope) s = .ok (body, status) t ∧
     status.code = .ok ∧ Accepts scope (.completion (.decided result)) request body
@@ -204,12 +178,12 @@ public theorem Emitted.source (served : Emitted l h e scope result s t)
 invocation. The handler receives the exact request and returns the same
 payload and status code. Matching bytes alone cannot establish delivery. -/
 public def Paired (l : Listener) (call : Call) (q : Request) (scope : String)
-    (a b s t : Token) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
+    (a b s t : World) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
   ∀ response, call serviceName methodName (encodeRequest q scope) a = .ok response b →
     ∃ status, l.runIn mode (encodeRequest q scope) s = .ok (response.message, status) t ∧
       status.code = response.status.code
 
-variable {call : Call} {a b : Token}
+variable {call : Call} {a b : World}
 
 /-- The callback checked the exact command and returned the result of
 the authorized interpreter invocation. The pair selects the invocation.
@@ -254,14 +228,14 @@ public theorem Paired.scheduler {endpoint : Transport.Grpc.Endpoint} {reply : Re
     viaGrpc_answered (call := ScopedTransport.endpointCall endpoint) (scope := scope)
       (handle := q.handle) (command := q.command) received
   obtain ⟨status, ran, same⟩ := paired response called
-  obtain ⟨deadline, mid, clock, used⟩ := eio_bind_ok called
+  obtain ⟨deadline, mid, clock, used⟩ := EIO.bind_ok called
   exact ⟨deadline, mid, response, status, u, clock, used, ran, same.trans good, good,
     checked, fun _ => answered_iff.mpr ⟨rfl, checked⟩, allowed, interpreted⟩
 
 /-- A journaled Start emitted a positive reply which the controller
 might never receive. The later attempt can run on a different cache.
 With an active read, that cache reports only its own retained action. -/
-public theorem start_retry {retry : Listener} {x y : Token} {answer : WorkerExecution.StartResult}
+public theorem start_retry {retry : Listener} {x y : World} {answer : WorkerExecution.StartResult}
     (first : ∃ body status, l.run (encodeRequest ⟨h, .start⟩ scope) s = .ok (body, status) t ∧
       status.code = .ok ∧ Accepts scope (.start .started) ⟨h, .start⟩ body)
     (journal : l.worker.Journaled)
@@ -315,7 +289,7 @@ public def Committed (h : DispatchHandle) (receipt : NativeResult.Receipt h) (cu
 /-- Interpret only the guard reached by this original invocation.
 There is no premise about unrelated calls that share its output state. -/
 public def BeforeRetry (l : Listener) (h : DispatchHandle) (e : Evidence) (scope : String)
-    (s t : Token) (cut : Ledger) : Prop :=
+    (s t : World) (cut : Ledger) : Prop :=
   ∀ u history v receipt,
     Permitted l scope h s u →
     Agent.Grpc.InterpretedCompletion l.worker l.read l.nix h e .committed u t →
@@ -326,7 +300,7 @@ public def BeforeRetry (l : Listener) (h : DispatchHandle) (e : Evidence) (scope
 /-- The first callback captured an exact native receipt and committed
 it. The first response need never have reached the controller. -/
 public def Published (l : Listener) (h : DispatchHandle) (e : Evidence) (scope : String)
-    (s t : Token) (cut : Ledger) (receipt : NativeResult.Receipt h) : Prop :=
+    (s t : World) (cut : Ledger) (receipt : NativeResult.Receipt h) : Prop :=
   receipt.result.evidence = e ∧
   (∃ u history v, Permitted l scope h s u ∧
     Agent.Grpc.InterpretedCompletion l.worker l.read l.nix h e .committed u t ∧
@@ -355,7 +329,7 @@ public theorem Emitted.published (served : Emitted l h e scope .committed s t)
 /-- A successful retry after a committed cut is a historical read of
 the same canonical bytes. The worker cache and listener may have changed.
 The retry needs no live result on the new worker. Physical settlement remains separate. -/
-public theorem historical {retry : Listener} {x y : Token}
+public theorem historical {retry : Listener} {x y : World}
     (original : Emitted l h e scope .committed s t)
     (paired : Paired retry call ⟨h, .complete e⟩ scope a b x y)
     (received : (viaGrpc call scope).send h (.complete e) a =
@@ -414,7 +388,7 @@ public def terminalReply (h : DispatchHandle) (e : Evidence) (bytes : ByteArray)
 /-- At a successful terminal read, the interpreter finishes at the read's
 state. None of the fresh observation, capture or proposal runs, even when
 the final reply is a conflict or the receipt is unrecognised. -/
-public theorem interpreted_terminal {u v : Token} {bytes : ByteArray} {reply : Reply}
+public theorem interpreted_terminal {u v : World} {bytes : ByteArray} {reply : Reply}
     (read : l.read h.key u = .ok (.terminal (.succeeded bytes)) v) :
     Agent.Grpc.InterpretedCommand l.worker l.read l.nix h (.complete e) reply u t mode ↔
       reply = .completion (terminalReply h e bytes mode) ∧ t = v := by
@@ -425,10 +399,10 @@ public theorem interpreted_terminal {u v : Token} {bytes : ByteArray} {reply : R
       rw [EIO.bind_of_ok _ read]
       dsimp only
       rw [decoded]
-      exact eio_pure _ v)]
+      exact EIO.pure_eq _ v)]
      dsimp only
-     exact ⟨fun eq => let ⟨heq, ht⟩ := eio_pure_ok eq; ⟨by cases heq; rfl, ht.symm⟩,
-       fun pair => by rw [pair.1, pair.2]; exact eio_pure _ v⟩)
+     exact ⟨fun eq => let ⟨heq, ht⟩ := EIO.pure_ok eq; ⟨by cases heq; rfl, ht.symm⟩,
+       fun pair => by rw [pair.1, pair.2]; exact EIO.pure_eq _ v⟩)
 
 /-- Historical replay identifies a valid receipt for this exact handle
 and the same submitted evidence, in both directions. -/
@@ -476,12 +450,12 @@ local notation "EvidenceLedger" => EvidenceStore UInt64 UInt64 String ByteArray
 /-- A reply to this command reports the exact return of the installed
 resolve call, including its IO endpoints. -/
 public def GuardAnswer (store : EvidenceLedger) (h : DispatchHandle) (e : Evidence)
-    (bytes : ByteArray) (v t : Token) (request : Request) (reply : Reply) : Prop :=
+    (bytes : ByteArray) (v t : World) (request : Request) (reply : Reply) : Prop :=
   request = ⟨h, .complete e⟩ ∧ ∃ result, reply = .completion (.decided result) ∧
     store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) v =
       .ok result t
 
-variable {store : EvidenceLedger} {v : Token} {bytes : ByteArray}
+variable {store : EvidenceLedger} {v : World} {bytes : ByteArray}
 
 /-- Even an unchanged echo cannot justify reporting a different return
 code or attributing the same report to a replacement dispatch. -/
@@ -499,7 +473,7 @@ public theorem GuardAnswer.unique {other : DispatchHandle} {changed : Authorized
 /-- The installed listener read pending before proposing. A concurrent
 winner may still make this guard a replay. Place the returned dispatch,
 this guard and the later read in one protected history. -/
-public theorem Paired.guarded_session {i j x y : Token} {answer : Evidenced.Observation ByteArray}
+public theorem Paired.guarded_session {i j x y : World} {answer : Evidenced.Observation ByteArray}
     (paired : Paired l call ⟨h, .complete e⟩ scope a b s t mode)
     (received : (viaGrpc call scope).send h (.complete e) a =
       ⟨.ok (.completion (.decided result)), b⟩)

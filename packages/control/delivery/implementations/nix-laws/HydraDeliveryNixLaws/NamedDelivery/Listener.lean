@@ -7,14 +7,13 @@ import all HydraDeliveryFiles.NamedDelivery.Command
 import all HydraDeliveryNix.Store.NamedReceipt.Receiver
 import all HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
 import HydraStoreNixLaws.NamedReceipt
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraDeliveryFilesLaws.NamedDelivery.Command
 
 namespace Hydra.Controller.NamedDelivery.Command
 
 open Lean Store NamedReceipt
 open Hydra.WP Std.WP
-local notation "World" => ST.Internal.Void IO.RealWorld
 variable {order : Order} {registry : Retention.Registry} {a b s t : World}
 
 section
@@ -78,7 +77,6 @@ namespace Hydra.Store.NamedReceipt.Receiver
 
 open Lean Retention Controller.NamedDelivery
 open Hydra.WP Std.WP
-local notation "World" => ST.Internal.Void IO.RealWorld
 variable {order : Order} {claim : Claim} {registry : Registry} {a b s t : World}
 
 section

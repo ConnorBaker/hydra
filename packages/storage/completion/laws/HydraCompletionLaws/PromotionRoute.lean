@@ -3,7 +3,7 @@ module
 public import HydraCompletionLaws.PromotionRefinement
 public import HydraCompletionPromotion.Route
 public import HydraSemantics.WithReceipts
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import Mathlib.Logic.Function.Basic
 import Mathlib.Logic.Relation
 import Mathlib.Tactic.ClearExcept
@@ -23,7 +23,7 @@ properties.
 
 namespace Hydra.Completion.PromotionRoute
 
-open Hydra.Completion.Promotion
+open Hydra.Completion.Promotion Hydra.WP
 
 /-- The committed state of one provisioned routing scope. History is indexed
 by operation within this scope. -/
@@ -469,8 +469,6 @@ public theorem route_service_recovery
   exact ⟨excluded_after_close authorized drain fenced history, State.history_preserves steps,
     fun _ held => State.reservation_survives held steps⟩
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 private theorem replay_scope (initial : State) (log : List Command) :
     (replay initial log).scope = initial.scope := by
   induction log generalizing initial with
@@ -484,7 +482,7 @@ private theorem replay_scope (initial : State) (log : List Command) :
       refine (ih (initial.install promotion).2).trans ?_
       grind [State.install, State.publish]
 
-private theorem run_completed {routes : Routes} {s t : Token} {promotion : VerifiedPromotion}
+private theorem run_completed {routes : Routes} {s t : World} {promotion : VerifiedPromotion}
     (observed : routes.begin promotion.ready.request s = .ok (.completed promotion.receipt) t)
     (backend : Backend) :
     Promotion.run routes backend promotion.ready.request s = .ok (.published promotion.receipt) t := by
@@ -518,7 +516,7 @@ public theorem coordinator_retry_after_handoff
     (fenced : closed.admission = .fenced)
     (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
     (later : after.CanAuthorize laterEpoch laterLog)
-    {routes : Routes} {s t : Token}
+    {routes : Routes} {s t : World}
     (observed : routes.begin promotion.ready.request s =
       .ok ((replay initial laterLog).begin promotion.ready.request).1 t)
     (backend : Backend) :
@@ -583,7 +581,7 @@ public theorem release_after_install {state later : State} {promotion : Verified
     (unpublished : state.receipt promotion.ready.request.operation = none)
     (exact : Matches promotion.ready.request state.scope state.current state.watermark)
     (steps : Relation.ReflTransGen State.Step (state.install promotion).2 later)
-    {store : Store} {s t : Token}
+    {store : Store} {s t : World}
     (read : store.observe promotion.ready.request.scope s = .ok later.view t)
     (release : Receipt → IO Bool) :
     let issued := store.releaseIfCurrent promotion.receipt release s
@@ -622,7 +620,7 @@ public theorem same_route_different_retry :
       (installed first).receipt request.operation = some first.receipt ∧
       (installed other).receipt request.operation = some other.receipt ∧
       first.receipt ≠ other.receipt ∧
-      ∀ (backend : Backend) (s : Token),
+      ∀ (backend : Backend) (s : World),
         Promotion.run (retry first) backend request s = .ok (.published first.receipt) s ∧
         Promotion.run (retry other) backend request s = .ok (.published other.receipt) s := by
   let request : Request := ⟨"retry", "scope", ⟨"old", 0⟩, ⟨"new", 1⟩, ⟨"L", 1⟩⟩
@@ -655,7 +653,7 @@ end Hydra.Completion.PromotionRoute
 
 namespace Hydra.Completion.PromotionRoute.Decoded
 
-open Hydra.Completion.Promotion
+open Hydra.Completion.Promotion Hydra.WP
 
 /-! Per provisioned scope, interpret the guarded writes to the operations
 and routes tables under unique keys, stable comparisons, exact decoding and
@@ -943,7 +941,7 @@ public theorem retry_after_handoff
     (fenced : closed.admission = .fenced)
     (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
     (later : after.CanAuthorize laterEpoch laterLog)
-    {routes : Routes} {s t : ST.Internal.Void IO.RealWorld} {reply : Begin}
+    {routes : Routes} {s t : World} {reply : Begin}
     (decoded : (((project initial).replay laterLog).begin p.ready.request).1 = some reply)
     (observed : routes.begin p.ready.request s = .ok reply t)
     (backend : Backend) :
@@ -996,7 +994,7 @@ end Hydra.Completion.PromotionRoute.Decoded
 
 namespace Hydra.Completion.PromotionRoute.Decoded
 
-open Hydra.Completion.Promotion
+open Hydra.Completion.Promotion Hydra.WP
 
 /-! A route database binds each scope independently. Opening an empty schema
 starts from no bindings. Reopening a retained schema changes no rows. Work

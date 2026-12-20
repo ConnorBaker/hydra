@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraNixApi.Report
 public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueue.DurableQueue.Capacity.Placements
@@ -21,7 +23,7 @@ open Hydra.Protocol.ReportMaterialization (recorded)
 open RealizationEnrollment (Citation)
 
 local notation "Row" => Journal.ReportAt (Iets.Report × String)
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 local notation "Writer" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
 local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
@@ -47,7 +49,7 @@ variable {E R : Type}
 /-- The provider must preserve the child registry and faithfully project
 the protected producer association into the same by-key answer. -/
 public def Faithful (read : Lookup E R) (links : R → Key → Option (Producer E))
-    (view : Token → Model → Prop) (finish : Token) (owner : R) : Prop :=
+    (view : World → Model → Prop) (finish : World) (owner : R) : Prop :=
   ∀ prior, view finish prior → ∀ key parent item,
     read owner key = some (parent, item) →
       links owner key = some parent ∧
@@ -74,8 +76,8 @@ public def First (rows : List Row) (item : SelectedIntent) (job : Iets.Job) : Pr
 /-- Transfer the original report witness through an ordered registration
 receipt and a later checked alternative. The producer proof can be the
 first occurrence on an open page. No journal append or worker Start is needed. -/
-public theorem eligible {registry : Writer} {start finish : Token}
-    {pairs : List (SelectedIntent × Key)} {initial : Model} {view : Token → Model → Prop}
+public theorem eligible {registry : Writer} {start finish : World}
+    {pairs : List (SelectedIntent × Key)} {initial : Model} {view : World → Model → Prop}
     {read : Lookup E R} {links : R → Key → Option (Producer E)} {owner : R}
     {issued observed : Producer E} {original item : SelectedIntent} {child : Call}
     {report : Citation} {offers : Array Offer} {limits : Array ResourceReservation.Limit}

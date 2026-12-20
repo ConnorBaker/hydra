@@ -2,6 +2,7 @@ module
 
 public import HydraDelivery.NamedDelivery
 public import HydraWorker.LaunchDescriptor.NamedCapacity
+import all HydraDelivery.NamedDelivery
 
 public section
 
@@ -75,8 +76,9 @@ structure Target where
 
 /-- Preserve the original report. A fresh observation can carry a different
 tag, but must agree on the source, root and full table. -/
-def assemble (job : List String) (output : String) (citation : Citation)
-    (winner : Winner) (target : Target) (source : String) (receipt : Json) : Except String Order :=
+def assembleChecked (job : List String) (output : String) (citation : Citation)
+    (winner : Winner) (target : Target) (source : String) (receipt : Json) :
+    Except String (Order × CheckedOrder) :=
   let order : Order := ⟨target.receiver, target.directory, winner.history, winner.scope,
     toString winner.request, toString winner.generation, toString winner.offer.operation,
     toString winner.assignment, toString winner.offer.claimant, winner.offer.descriptor,
@@ -85,19 +87,43 @@ def assemble (job : List String) (output : String) (citation : Citation)
       winner.history = citation.history ∧ winner.scope = citation.scope ∧
       winner.request = citation.request ∧ winner.generation = citation.generation ∧
       winner.offer ∈ citation.offers then
-    match NamedCapacity.interpret winner.offer.descriptor, order.check, NamedReceipt.decode winner.retained source with
-    | .ok (_, work), .ok original, .ok live =>
+    match order.validate, NamedReceipt.decode winner.retained source with
+    | .ok checked, .ok live =>
+      let work := checked.work
+      let original := checked.claim
       if work.derivationPath = citation.derivation ∧ work.outputName = output ∧
           work.outputPath = citation.path ∧ winner.derivation = citation.derivation ∧
           winner.output = output ∧ (citation.path = none ∨ citation.path = some winner.path) then
         if original.reference = source ∧ live.reference = source ∧
             original.root.path = winner.path ∧ live.root = original.root ∧
             PublicationEvidence.sameMetadata original.table live.table = true then
-          .ok order
+          .ok (order, checked)
         else .error "delivery retention differs from original selection"
       else .error "delivery selection differs from launch or joined result"
-    | _, _, _ => .error "invalid delivery launch or retention report"
+    | _, _ => .error "invalid delivery launch or retention report"
   else .error "delivery selection and winning grant disagree"
+
+/-- Preserve the original report. A fresh observation can carry a different
+tag, but must agree on the source, root and full table. -/
+def assemble (job : List String) (output : String) (citation : Citation)
+    (winner : Winner) (target : Target) (source : String) (receipt : Json) : Except String Order :=
+  (assembleChecked job output citation winner target source receipt).map Prod.fst
+
+private theorem validate_interpret {order : Order} {checked : CheckedOrder}
+    (h : order.validate = .ok checked) :
+    NamedCapacity.interpret order.descriptor = .ok (checked.descriptor, checked.work) := by
+  unfold Order.validate at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  cases hc : NamedReceipt.decode order.receipt order.source <;> rw [hc] at h <;> try contradiction
+  dsimp only at h
+  split at h <;> try contradiction
+  cases hi : NamedCapacity.interpret order.descriptor <;> rw [hi] at h <;> try contradiction
+  dsimp only at h
+  split at h <;> try contradiction
+  cases h
+  rfl
 
 /-- A successful join preserves the exact registered offer and key,
 agrees with the parsed launch and joined result, and retains the original
@@ -119,18 +145,38 @@ theorem attributed {job : List String} {output source : String} {c : Citation}
       original.root.path = w.path ∧ live.root = original.root ∧
       ∀ p : String, original.table[p]? = live.table[p]? := by
   unfold assemble at issued
-  dsimp only at issued
-  split at issued <;> try contradiction
-  split at issued <;> try contradiction
-  split at issued <;> try contradiction
-  split at issued <;> try contradiction
-  cases issued
-  rename_i registration _ _ _ inner work original live launch checked decoded selection evidence
-  obtain ⟨name, out, history, scope, key, generation, member⟩ := registration
-  obtain ⟨drv, label, path, built, selected, known⟩ := selection
-  obtain ⟨prior, current, resolved, root, rows⟩ := evidence
-  exact ⟨name, out, history, scope, key, generation, member, rfl, inner, work, original, live,
-    launch, drv, label, path, built, selected, known, checked, decoded, prior, current, resolved,
-    root, fun _ => PublicationEvidence.sameMetadata_lookup rows⟩
+  cases hres : assembleChecked job output c w target source receipt with
+  | error e => rw [hres] at issued; cases issued
+  | ok pair =>
+    rw [hres, Except.map] at issued
+    cases issued
+    unfold assembleChecked at hres
+    dsimp only at hres
+    split at hres <;> try contradiction
+    rename_i registration
+    let order : Order := ⟨target.receiver, target.directory, w.history, w.scope,
+      toString w.request, toString w.generation, toString w.offer.operation,
+      toString w.assignment, toString w.offer.claimant, w.offer.descriptor,
+      source, receipt⟩
+    change (match order.validate, NamedReceipt.decode w.retained source with
+      | .ok checked, .ok live => _
+      | _, _ => _) = _ at hres
+    split at hres <;> try contradiction
+    rename_i checked live hval hdec
+    split at hres <;> try contradiction
+    split at hres <;> try contradiction
+    cases hres
+    rename_i selection evidence
+    obtain ⟨name, out, history, scope, key, generation, member⟩ := registration
+    obtain ⟨drv, label, path, built, selected, known⟩ := selection
+    obtain ⟨prior, current, resolved, root, rows⟩ := evidence
+    have hcheck : order.check = .ok checked.claim := by
+      unfold Order.check
+      rw [hval]
+      rfl
+    exact ⟨name, out, history, scope, key, generation, member, rfl, checked.descriptor,
+      checked.work, checked.claim, live, validate_interpret hval, drv, label, path, built,
+      selected, known, hcheck, hdec, prior, current, resolved, root,
+      fun _ => PublicationEvidence.sameMetadata_lookup rows⟩
 
 end Hydra.Controller.NamedDelivery.Issue

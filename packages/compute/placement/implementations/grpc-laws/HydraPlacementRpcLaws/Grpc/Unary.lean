@@ -4,7 +4,7 @@ public import HydraPlacementRpc.Grpc
 public import HydraPlacementSession.Protocol.Placement.Service
 public import HydraPlacementRpcLaws.Grpc
 public import HydraTransportLaws.Grpc.Unary
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpc.RemotePlanner
 import all HydraPlacementRpcLaws.Grpc
@@ -19,40 +19,7 @@ namespace Hydra.Scheduler.Grpc.Unary
 
 open Hydra.Protocol
 open Hydra.Scheduler.Envelope (Limits)
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-end
+open Hydra.WP
 
 variable {s : Snapshot} {p : Snapshot.Plan} {limits : Limits} {before after : World}
   {call : ByteArray → IO (Except String _root_.Grpc.CallResult)}
@@ -89,15 +56,15 @@ public theorem window_success {window : Snapshot} {id : String} {ids : Std.HashS
           p = { q with snapshotId := s.id })) := by
   unfold planWindowWith at ok
   split at ok
-  · obtain ⟨ho, rfl⟩ := eio_pure_ok ok
+  · obtain ⟨ho, rfl⟩ := EIO.pure_ok ok
     cases ho
     exact ⟨Placement.response_trace original, Or.inl ⟨by assumption, rfl, rfl⟩⟩
   rename_i nonempty
-  obtain ⟨result, _, called, mapped⟩ := io_bind_ok.mp ok
+  obtain ⟨result, _, called, mapped⟩ := EIO.bind_ok ok
   cases result with
-  | error => cases (eio_pure_ok mapped).1
+  | error => cases (EIO.pure_ok mapped).1
   | ok q =>
-    obtain ⟨hm, rfl⟩ := eio_pure_ok mapped
+    obtain ⟨hm, rfl⟩ := EIO.pure_ok mapped
     cases hm
     have accepted := success_iff.mp called
     refine ⟨Placement.response_trace ?_, Or.inr ⟨Bool.eq_false_iff.mpr nonempty, q, accepted, rfl⟩⟩
@@ -182,14 +149,14 @@ public theorem window_failure {parentId message : String} {window : Snapshot}
         (Placement.caller window).MTr .ready [.request window, .failed .invalidReply] (.failed .invalidReply) := by
   unfold planWindowWith at bad
   split at bad
-  · obtain ⟨hb, rfl⟩ := eio_pure_ok bad
+  · obtain ⟨hb, rfl⟩ := EIO.pure_ok bad
     cases hb
   rename_i nonempty
-  obtain ⟨result, _, called, mapped⟩ := io_bind_ok.mp bad
+  obtain ⟨result, _, called, mapped⟩ := EIO.bind_ok bad
   cases result with
-  | ok => cases (eio_pure_ok mapped).1
+  | ok => cases (EIO.pure_ok mapped).1
   | error err =>
-    obtain ⟨hm, rfl⟩ := eio_pure_ok mapped
+    obtain ⟨hm, rfl⟩ := EIO.pure_ok mapped
     cases hm
     refine ⟨Bool.eq_false_iff.mpr nonempty, err, called, rfl, ?_⟩
     cases err <;> exact failure_trace called
@@ -212,36 +179,36 @@ public theorem handler_produced {messages : Array ByteArray} {bytes : ByteArray}
   obtain ⟨input, rfl, ok⟩ := oneRequest_ok run good
   unfold handlePlan at ok
   split at ok
-  · obtain ⟨ho, _⟩ := eio_pure_ok ok; cases ho; cases good
+  · obtain ⟨ho, _⟩ := EIO.pure_ok ok; cases ho; cases good
   cases parsed : decodeRequest input with
-  | error => rw [parsed] at ok; obtain ⟨ho, _⟩ := eio_pure_ok ok; cases ho; cases good
+  | error => rw [parsed] at ok; obtain ⟨ho, _⟩ := EIO.pure_ok ok; cases ho; cases good
   | ok snapshot =>
     rw [parsed] at ok
     dsimp only at ok
     cases pre : snapshot.validate ⟨snapshot.id, #[]⟩ <;> rw [pre] at ok
-    · obtain ⟨ho, _⟩ := eio_pure_ok ok; cases ho; cases good
-    obtain ⟨result, middle, planned, rest⟩ := io_bind_ok.mp ok
+    · obtain ⟨ho, _⟩ := EIO.pure_ok ok; cases ho; cases good
+    obtain ⟨result, middle, planned, rest⟩ := EIO.bind_ok ok
     cases result with
     | error denied =>
       dsimp only at rest
       split at rest
-      · obtain ⟨hr, _⟩ := eio_pure_ok rest; cases hr; cases good
+      · obtain ⟨hr, _⟩ := EIO.pure_ok rest; cases hr; cases good
       · rename_i nonOk
-        obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+        obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
         cases hr
         rw [good] at nonOk
         exact (nonOk rfl).elim
     | ok plan =>
       dsimp only at rest
       cases valid : snapshot.validate plan with
-      | error => rw [valid] at rest; obtain ⟨hr, _⟩ := eio_pure_ok rest; cases hr; cases good
+      | error => rw [valid] at rest; obtain ⟨hr, _⟩ := EIO.pure_ok rest; cases hr; cases good
       | ok checked =>
         cases checked
         rw [valid] at rest
         dsimp only at rest
         split at rest
-        · obtain ⟨hr, _⟩ := eio_pure_ok rest; cases hr; cases good
-        · obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+        · obtain ⟨hr, _⟩ := EIO.pure_ok rest; cases hr; cases good
+        · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
           cases hr
           exact ⟨input, snapshot, plan, rfl, parsed, planned, valid, rfl⟩
 
@@ -295,8 +262,8 @@ public theorem Accepted.first_fit {related : Correlation}
   obtain ⟨_, _, _, _, _, _, produced, _⟩ := h.delivered paired codec
   unfold firstFitPlanner at produced
   cases planned : s.plan <;> rw [planned] at produced
-  · cases (eio_pure_ok produced).1
-  · obtain ⟨hp, _⟩ := eio_pure_ok produced
+  · cases (EIO.pure_ok produced).1
+  · obtain ⟨hp, _⟩ := EIO.pure_ok produced
     cases hp
     rfl
 

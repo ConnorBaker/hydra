@@ -6,7 +6,7 @@ public import HydraElasticitySession.Protocol.WarmPool
 import all HydraElasticity.WarmPool.Inspection
 import all HydraElasticityLaws.WarmPool.Pressure.Verified
 import all HydraElasticity.WarmPool
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraElasticityLaws.Protocol.WarmPool
 
 /-! Interpret an inspection row against the actual reads. Its ledger
@@ -20,10 +20,8 @@ open Hydra.Controller.WarmPool.Inspection
 open Hydra.Controller.Planning
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {read : UInt64 → IO View} {worker : Worker} {d : Demand} {v : View}
-  {s t : Token} {yes : Bool}
+  {s t : World} {yes : Bool}
 
 /-- A closed gate cannot match absent readiness. Both observations
 must name the same executor, with one desired replica. -/
@@ -38,10 +36,6 @@ public theorem matched_iff :
 
 section
 set_option experimental.vcgen true
-
-private theorem pure_run {α : Type} (a : α) (u : Token) :
-    (pure a : IO α) u = .ok a u :=
-  Triple.ok_of (Triple.pure a fun _ hu => ⟨rfl, hu⟩)
 
 private theorem observed :
     observe read worker d s = match read worker.claimant s with
@@ -101,7 +95,7 @@ public theorem provider_trace (ok : observe read worker d s = .ok (some (v, yes)
 warm floor or charge characterizes the running branch. The controller
 finishes at the provider read, without a new write. -/
 public theorem running_iff {ledger : Ledger} {provider : Provider}
-    {clock : IO Nat} {grace now : Nat} {since : Option Idle} {a b c z : Token}
+    {clock : IO Nat} {grace now : Nat} {since : Option Idle} {a b c z : World}
     (inspected : observe read worker d s = .ok (some (v, yes)) t)
     (demand : ledger.observe worker.claimant a = .ok d b)
     (tick : clock b = .ok now c)
@@ -124,7 +118,7 @@ public theorem running_iff {ledger : Ledger} {provider : Provider}
     refine (EIO.bind_of_ok _ view).trans ?_
     simp only [Bool.or_eq_true_iff.mpr needed, ↓reduceIte, Demand.openForLaunch, View.ready,
       desired, admitted, serving, beq_self_eq_true]
-    exact pure_run ..
+    exact EIO.pure_eq ..
 
 /-- Mixing observations can report agreement even when neither of the
 two simultaneous samples agrees. -/

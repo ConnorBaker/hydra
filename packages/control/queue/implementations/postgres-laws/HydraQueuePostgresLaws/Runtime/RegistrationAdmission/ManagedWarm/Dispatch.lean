@@ -8,7 +8,7 @@ import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import all HydraCompletionPostgres.ResourceReserved
 import all HydraWorkerLaws.WorkerDispatch.Observation
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
 public import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
 public import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation.PlacementSet
@@ -22,19 +22,18 @@ open Hydra.Agent Hydra.Completion ResourceReservedPostgres NamedEvaluationMateri
 open NamedRealizationConsumer.Postgres
 open RealizationHandoff (SelectedIntent)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Consumer" => NamedRealizationConsumer.Postgres.ManagedWarm.Owner
 
 open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
-variable {g : Group} {row : HeldPage.Row} {s t : Token}
+variable {g : Group} {row : HeldPage.Row} {s t : World}
 
 /-- The exact registration, evaluator authentication and grouped comparison
 that a held visit performed before checking its worker endpoint, for any
 winning assignment (including replacement assignments after unused retirement). -/
-@[expose] public def Winner (g : Group) (row : HeldPage.Row) (s t : Token) : Prop :=
+@[expose] public def Winner (g : Group) (row : HeldPage.Row) (s t : World) : Prop :=
   let scope := Identity.scope g.writer g.writer g.config .managedWarm
   ∃ item u v,
     ∃ o : ManagedObservation.Observation g.rule g.config.limits item row.call.key,
@@ -121,12 +120,12 @@ public theorem transfer {link : Postgres.ManagedWarm.GroupLink} {render : Render
     exact ⟨token, run, u, id, u, fst, hpage, hrun, hio u, hinspect⟩
 
 variable {owner : Consumer} {client : WorkerDispatch.Client} {h handle : Control.DispatchHandle}
-    {a b : Token} {cmd : Control.Command} {reply : Control.Reply}
+    {a b : World} {cmd : Control.Command} {reply : Control.Reply}
 
 /-- An answered worker command begins with the selected enrollment
 and ends with the transport of its exact winning handle. -/
 @[expose] public def Delivered (g : Group) (owner : Consumer) (row : HeldPage.Row)
-    (h : Control.DispatchHandle) (cmd : Control.Command) (reply : Control.Reply) (a b : Token) : Prop :=
+    (h : Control.DispatchHandle) (cmd : Control.Command) (reply : Control.Reply) (a b : World) : Prop :=
   h = ⟨row.call.key, row.call.operation, row.call.request.claimant, row.assignment, row.call.request.descriptor⟩ ∧
   row.call.request.claimant = owner.claimant ∧
   ∃ x y z view, g.Winner row a x ∧ owner.verify row x = .ok () y ∧
@@ -190,7 +189,7 @@ public theorem Delivered.scheduled {link : Postgres.ManagedWarm.GroupLink} {rend
 
 /-- A visit that reported active progress. Terminal fast paths and
 superseded holds make no such observation. -/
-public def Active (g : Group) (owner : Consumer) (row : HeldPage.Row) (s t : Token) : Prop :=
+public def Active (g : Group) (owner : Consumer) (row : HeldPage.Row) (s t : World) : Prop :=
   NamedRealizationConsumer.Postgres.ManagedWarm.visit (g.checkedOwner owner) g.config.pin row s = .ok .active t
 
 open NamedRealizationConsumer.Postgres.ManagedWarm in
@@ -228,7 +227,7 @@ configured owner supports the work, and requires `check owner.claimant` to
 return `true`. Live dispatch (`active_dispatch`) still requires `checkedOwner`
 and `owner.challenge`. -/
 public theorem eligible_cold {g : Group} {check : UInt64 → IO Bool} {call : Decision.Call}
-    {s t : Token} (cold : g.admissible = some check) (ok : g.eligible call s = .ok true t) :
+    {s t : World} (cold : g.admissible = some check) (ok : g.eligible call s = .ok true t) :
     call.request.expected.isNone ∧ ¬isEvaluationRequest call.key.request ∧
     ∃ item u v w,
     ∃ o : ManagedObservation.Observation g.rule g.config.limits item call.key,

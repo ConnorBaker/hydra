@@ -12,7 +12,7 @@ import all HydraNotifications.Notifications
 import all HydraNotifications.Notifications.Runtime
 import all HydraNotifications.Notifications.Inbox
 import all HydraSessions.RequestReply
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraNotificationsLaws.Notifications.Runtime
 
 namespace Hydra.Controller.Notifications.Inbox
@@ -23,13 +23,12 @@ open Hydra.WP Std.WP
 variable {Id Destination Payload Evidence : Type}
 local notation "Row" => Occurrence Id Destination Payload
 local notation "DestinationStore" => Store Id Destination Payload Evidence
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable [DecidableEq Id] [DecidableEq Destination] [DecidableEq Payload]
 
 variable {sender : Store Id Destination Payload (Occurrence Id Destination Payload)}
     {inbox : Store Id Destination Payload Evidence} {row receipt : Occurrence Id Destination Payload}
-    {s t : Token} {reply : WriteResult}
+    {s t : World} {reply : WriteResult}
 
 omit [DecidableEq Id] [DecidableEq Destination] [DecidableEq Payload] in
 /-- A receipt matches the original request and the recipient's retained
@@ -55,10 +54,7 @@ public theorem verified_iff :
   have same' := of_not_not same
   constructor
   · intro run
-    have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : World}
-        (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-      apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-    obtain ⟨entry, u, hread, hrest⟩ := step run
+    obtain ⟨entry, u, hread, hrest⟩ := EIO.bind_ok run
     cases entry with
     | none => exfalso; apply Triple.of_ok hrest; vcgen
     | some entry =>
@@ -87,11 +83,8 @@ public theorem attempt_iff :
   · rintro ⟨a, b, c, evidence, found, sent, checked, ack⟩
     obtain ⟨_, read, rfl, downstream, rfl⟩ := verified_iff.mp checked
     have hst : ∃ status, inbox.record row a = .ok status b ∧ (status = .recorded ∨ status = .replayed) := by
-      have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u v : World}
-          (hx : (x >>= f) u = .ok b' v) : ∃ x0 w, x u = .ok x0 w ∧ f x0 w = .ok b' v := by
-        apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
       unfold receiver at sent
-      obtain ⟨status, w, hrec, hres⟩ := step sent
+      obtain ⟨status, w, hrec, hres⟩ := EIO.bind_ok sent
       cases status with
       | recorded =>
         have hw : w = b := by apply Triple.of_ok hres; vcgen; simp_all
@@ -111,7 +104,7 @@ public theorem attempt_iff :
 
 /-- Losing a recipient write reply propagates the error, without this invocation reaching
 the sender acknowledgement. This observation alone cannot decide admission. -/
-public theorem interrupted {a : Token} {error : IO.Error}
+public theorem interrupted {a : World} {error : IO.Error}
     (pending : sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a)
     (lost : inbox.record row a = .error error t) :
     attempt sender (receiver inbox) row s = .error error t := by
@@ -124,7 +117,7 @@ public theorem interrupted {a : Token} {error : IO.Error}
 /-- Even after an answered deposit, the confirming read can fail. The row
 returns that exact error at the read boundary without calling the sender
 acknowledgement. This includes a deposit that replied with replay. -/
-public theorem confirmation_error {a b : Token} {error : IO.Error} {status : WriteResult}
+public theorem confirmation_error {a b : World} {error : IO.Error} {status : WriteResult}
     (pending : sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a)
     (deposit : inbox.record row a = .ok status b)
     (accepted : status = .recorded ∨ status = .replayed)
@@ -148,7 +141,7 @@ public theorem confirmation_error {a b : Token} {error : IO.Error} {status : Wri
 /-- After a matching sender lookup, a deposit answered according to the
 recipient model can decline evidence exactly for a conflicting binding.
 The attempt then ends at that write, before verification. -/
-public theorem no_receipt_iff {before : State Id Destination Payload Evidence} {a b : Token}
+public theorem no_receipt_iff {before : State Id Destination Payload Evidence} {a b : World}
     (pending : sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a)
     (record : inbox.record row a = .ok (before.record row).1 b) :
     attempt sender (receiver inbox) row s = .ok .noReceipt t ↔
@@ -158,16 +151,13 @@ public theorem no_receipt_iff {before : State Id Destination Payload Evidence} {
   simp only [ne_eq, not_true_eq_false, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
   constructor
   · intro h
-    have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u v : World}
-        (hx : (x >>= f) u = .ok b' v) : ∃ x0 w, x u = .ok x0 w ∧ f x0 w = .ok b' v := by
-      apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-    obtain ⟨evidence, u, hdel, hrest⟩ := step h
+    obtain ⟨evidence, u, hdel, hrest⟩ := EIO.bind_ok h
     cases evidence with
     | none =>
       have hu : u = t := by apply Triple.of_ok hrest; vcgen; simp_all
       subst hu
       unfold receiver at hdel; dsimp only at hdel
-      obtain ⟨st, w, hrec, hret⟩ := step hdel
+      obtain ⟨st, w, hrec, hret⟩ := EIO.bind_ok hdel
       rw [record] at hrec
       obtain ⟨hst, rfl⟩ := EST.Out.ok.inj hrec
       have hconf : (before.record row).1 = .conflict ∧ b = u := by
@@ -192,12 +182,12 @@ public theorem no_receipt_iff {before : State Id Destination Payload Evidence} {
         · exact ⟨rfl, entry, rfl, eq⟩
     | some ev =>
       exfalso
-      obtain ⟨ver, w, _, hlast⟩ := step hrest
+      obtain ⟨ver, w, _, hlast⟩ := EIO.bind_ok hrest
       cases ver with
       | false => exfalso; apply Triple.of_ok hlast; vcgen; simp_all
       | true =>
         simp only [↓reduceIte] at hlast
-        obtain ⟨_, _, _, hfin⟩ := step hlast
+        obtain ⟨_, _, _, hfin⟩ := EIO.bind_ok hlast
         exfalso; apply Triple.of_ok hfin; vcgen; simp_all
   · rintro ⟨rfl, entry, hit, wrong⟩
     rw [before.record_known row entry hit, ite_eq_right wrong] at record
@@ -249,7 +239,7 @@ public theorem recover
     {original : Store Id Destination Payload Evidence}
     {initial before checked : State Id Destination Payload Evidence}
     {writing later : State Id Destination Payload (Occurrence Id Destination Payload)}
-    {start looked failed a b c : Token} {cause : IO.Error}
+    {start looked failed a b c : World} {cause : IO.Error}
     (first : previous.lookup row.id start = .ok (some ⟨row.binding, none⟩) looked)
     (lost : original.record row looked = .error cause failed)
     (fresh : initial row.id = none)
@@ -303,7 +293,7 @@ public theorem processing_independent :
       ∀ cut ∈ [admitted, processed],
         (RequestReply.caller item (Accepts (cut item.id))).MTr .ready
           [.request item, .response item] (.accepted item) ∧
-        ∃ destination : Store Unit Unit Unit Bool, ∀ u : Token,
+        ∃ destination : Store Unit Unit Unit Bool, ∀ u : World,
           destination.record item u = .ok .replayed u ∧
           destination.lookup item.id u = .ok (cut item.id) u ∧
           attempt outbox (receiver destination) item u = .ok (.acknowledgement .recorded) u := by

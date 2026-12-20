@@ -4,12 +4,11 @@ public import HydraDeliveryNix.NamedDelivery.Publication.Managed
 public import HydraDeliveryNixLaws.NamedDelivery.Publication.Managed
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 import all HydraDeliveryNix.NamedDelivery.Publication.Managed
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.NamedDelivery.Publication.Managed
 
-open Lean Store Agent
-
-local notation "World" => ST.Internal.Void IO.RealWorld
+open Lean Store Agent Hydra.WP
 
 /-- Supply the authenticated registration, enrolled selection and successful
 terminal receipt. The reader premises identify the protected issuance

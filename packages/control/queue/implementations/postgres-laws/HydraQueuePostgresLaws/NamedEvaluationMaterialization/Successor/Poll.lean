@@ -5,7 +5,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
@@ -22,12 +22,10 @@ open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- A positive grouped selection uses exactly the supplied call, with
 a fresh comparison and the installed group checks at the original intent. -/
 public theorem selectedGroup {l render} {id : JournalAuthority.Id} {route : Protected ε id}
-    {d : Discovery} {s t : Token} (ok : selectGroup l render route d s = .ok true t) :
+    {d : Discovery} {s t : World} (ok : selectGroup l render route d s = .ok true t) :
     d.active ∧ Selection.AcceptedGroup l render d.intent route ⟨d.receipt.successor, 1⟩ s t := by
   apply Triple.of_ok ok
   unfold selectGroup
@@ -39,7 +37,7 @@ public theorem selectedGroup {l render} {id : JournalAuthority.Id} {route : Prot
 a failed repair cannot select an ordinary or fresh dispatch fallback. -/
 public def Routed (c : Roster.Config) (render : Render) (original : JournalAuthority.Id)
     {id : JournalAuthority.Id} (route : Protected ε id) (token : ByteArray)
-    (result : Poll) (s t : Token) : Prop :=
+    (result : Poll) (s t : World) : Prop :=
   ∃ repair, c.successor = some (id, repair) ∧ route.claimant = c.placement.claimant ∧
     match result with
     | .ordinary => discover c.link c.scope c.placement original id token s = .ok none t

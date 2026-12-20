@@ -7,7 +7,7 @@ import all HydraRegistryLaws.Protocol.ReportMaterialization
 import all HydraQueueLaws.Registry.ReportMaterialization.History
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Sound realization inventory entries from one protected registration
 history. These are membership claims, independent of completeness,
@@ -56,28 +56,7 @@ public theorem Reflects.later {cut : Model} {rows : Array Row}
   intro row member
   exact Runtime.history_keeps cut calls row.1 row.2 (sound row member)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-variable {s t : Token}
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-end
+variable {s t : World}
 
 public scoped instance : LawfulMonad IO := LawfulMonad.mk' _
   (by
@@ -95,7 +74,7 @@ public scoped instance : LawfulMonad IO := LawfulMonad.mk' _
   (by
     intro α β x f
     funext w
-    exact EIO.bind_of_ok _ (pure_apply x w))
+    exact EIO.bind_of_ok _ (EIO.pure_eq x w))
   (by
     intro α β γ x f g
     funext w
@@ -116,19 +95,19 @@ public theorem mapped {α β : Type} {f : α → IO β} {xs : Array α} {ys : Ar
     (h : xs.mapM f s = .ok ys t) :
     List.Forall₂ (fun x y => ∃ a b, f x a = .ok y b) xs.toList ys.toList := by
   rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp] at h
-  obtain ⟨items, _, done, h⟩ := bind_ok.mp h
-  rw [pure_apply] at h
+  obtain ⟨items, _, done, h⟩ := EIO.bind_ok h
+  rw [EIO.pure_eq] at h
   cases h
   rw [List.toList_toArray]
   clear h
   generalize xs.toList = inputs at *
   induction inputs generalizing s items with
-  | nil => rw [List.mapM_nil] at done; rw [pure_apply] at done; cases done; exact .nil
+  | nil => rw [List.mapM_nil] at done; rw [EIO.pure_eq] at done; cases done; exact .nil
   | cons x xs ih =>
     rw [List.mapM_cons] at done
-    obtain ⟨y, u, first, tail⟩ := bind_ok.mp done
-    obtain ⟨_, _, rest, tail⟩ := bind_ok.mp tail
-    rw [pure_apply] at tail
+    obtain ⟨y, u, first, tail⟩ := EIO.bind_ok done
+    obtain ⟨_, _, rest, tail⟩ := EIO.bind_ok tail
+    rw [EIO.pure_eq] at tail
     cases tail
     exact .cons ⟨s, u, first⟩ (ih _ rest)
 

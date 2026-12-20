@@ -9,7 +9,7 @@ import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 import all HydraTransport.Grpc
 import all HydraTransport.Grpc.Routes
 import all Grpc.Server
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! One Inventory call on the native registry listener. A complete snapshot
 is a provider premise. Distinct rows alone cannot establish completeness. -/
@@ -20,51 +20,10 @@ open Hydra.Protocol.JobsetRegistryRead
 open Hydra.Transport.Grpc.Routes (lookup Unique)
 open Hydra.Transport.Grpc (AddressResolver oneRequest)
 open Hydra.Controller.JobsetRunRegistry.Grpc
+open Hydra.WP
 
 local notation "Rows" => Array (ByteArray × Run ByteArray ByteArray)
 local notation "View" => Snapshot ByteArray ByteArray ByteArray ByteArray
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_toBaseIO_bind {ε α β : Type} (x : EIO ε α) (k : Except ε α → IO β) (u : Token) :
-    (liftM (m := BaseIO) x.toBaseIO >>= k) u =
-      match x u with
-      | .ok a w => k (.ok a) w
-      | .error e w => k (.error e) w := by
-  have hlift : ∀ {γ : Type} (b : BaseIO γ) (s : Hydra.WP.World),
-      (liftM (m := BaseIO) b : IO γ) s = .ok (b s).val (b s).state := by
-    intro γ b s
-    apply Hydra.WP.Triple.ok_of
-    vcgen
-    all_goals (cases hbs : b s; simp_all)
-  rw [Hydra.WP.EIO.bind_of_ok k (hlift x.toBaseIO u)]
-  cases hx : x u with
-  | ok a w => rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr hx]
-  | error e w => rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr hx]
-
-end
 
 /-- The registry executable registers the five application methods after health. -/
 public def listener (authority : ByteArray) (registry : ByteRegistry) :=
@@ -87,7 +46,7 @@ public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
 public def request (authority scope : ByteArray) := encodeCommand authority scope Grpc.Command.inventory
 
 variable {authority scope body : ByteArray} {registry : ByteRegistry}
-  {s t : Token} {rows : Rows}
+  {s t : World} {rows : Rows}
 
 /-- Only the method path distinguishes Latest from Inventory at the request body. -/
 public theorem latest_same_body (authority scope : ByteArray) :
@@ -100,24 +59,24 @@ public def Admitted (authority scope : ByteArray) : Prop :=
   Grpc.Method.decode Grpc.Method.inventory (request authority scope) =
     .ok (authority, scope, Grpc.Command.inventory)
 
-public theorem invoked {u v : Token}
+public theorem invoked {u v : World}
     (admitted : Admitted authority scope)
     (sent : callback authority registry #[request authority scope] u = .ok (body, .ok) v) :
     ∃ found, registry.inventory scope u = .ok found v ∧
       encodeReply authority scope Grpc.Result.observed found = .ok body := by
   obtain ⟨size, named, decoded⟩ := admitted
   simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
-    ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true] at sent
-  simp only [execute, eio_toBaseIO_bind] at sent
+    ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true,
+    execute, EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq] at sent
   cases port : registry.inventory scope u with
-  | error e w => rw [Hydra.WP.EIO.bind_of_error _ port] at sent; dsimp only at sent; cases (Hydra.WP.EIO.pure_ok sent).1
+  | error e w => rw [EIO.bind_of_error _ port] at sent; dsimp only at sent; cases (EIO.pure_ok sent).1
   | ok answer w =>
-    rw [Hydra.WP.EIO.bind_of_ok _ port, eio_pure_refl] at sent
+    rw [EIO.bind_of_ok _ port, EIO.pure_eq] at sent
     dsimp only at sent
     cases encoded : encodeReply authority scope Grpc.Result.observed answer <;>
       rw [encoded] at sent
-    · simp only [eio_pure_refl] at sent; cases sent
-    · simp only [eio_pure_refl] at sent; cases sent
+    · simp only [EIO.pure_eq] at sent; cases sent
+    · simp only [EIO.pure_eq] at sent; cases sent
       exact ⟨_, rfl, encoded⟩
 
 variable {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver}
@@ -149,21 +108,21 @@ private theorem returned
   unfold ObservedRows at decoded
   change (Grpc.observed (call authority endpoint resolve scope Grpc.Command.inventory) >>=
     checkBatch) s = _
-  refine io_bind_ok.mpr ⟨rows, t, ?_, ?_⟩
+  refine EIO.bind_ok_iff.mpr ⟨rows, t, ?_, ?_⟩
   · unfold Grpc.observed
-    refine io_bind_ok.mpr ⟨(Grpc.Result.observed, rows), t, ?_, eio_pure_refl _ _⟩
+    refine EIO.bind_ok_iff.mpr ⟨(Grpc.Result.observed, rows), t, ?_, EIO.pure_eq _ _⟩
     unfold call
-    refine io_bind_ok.mpr ⟨body, t, received, ?_⟩
-    rw [decoded, Hydra.WP.IO.ofExcept_ok_eq]
-    exact Hydra.WP.EIO.pure_eq _ _
+    refine EIO.bind_ok_iff.mpr ⟨body, t, received, ?_⟩
+    rw [decoded, IO.ofExcept_ok_eq]
+    exact EIO.pure_eq _ _
   · simp only [checkBatch, distinct, ite_true]
-    exact eio_pure_refl _ _
+    exact EIO.pure_eq _ _
 
 /-- Pair the designated invocation with this client's receive action.
 Only the successful encoding used by this invocation must decode faithfully.
 Delivery, including selection of this listener and method, remains external. -/
 public structure Exchange (authority scope : ByteArray) (registry : ByteRegistry)
-    (endpoint : IO Grpc.Endpoint) (resolve : AddressResolver) (u v s t : Token) : Prop where
+    (endpoint : IO Grpc.Endpoint) (resolve : AddressResolver) (u v s t : World) : Prop where
   admitted : Admitted authority scope
   transferred : ∃ body,
     callback authority registry #[request authority scope] u = .ok (body, .ok) v ∧
@@ -174,10 +133,10 @@ public structure Exchange (authority scope : ByteArray) (registry : ByteRegistry
 
 /-- One provider cut fixes membership and multiplicity, leaving presentation
 order to the registry. No other read has to share this cut. -/
-public def Complete (registry : ByteRegistry) (scope : ByteArray) (u v : Token) (view : View) : Prop :=
+public def Complete (registry : ByteRegistry) (scope : ByteArray) (u v : World) (view : View) : Prop :=
   ∀ found, registry.inventory scope u = .ok found v → found.toList.Perm (view.rows scope)
 
-variable {u v : Token} {view : View}
+variable {u v : World} {view : View}
 
 /-- Choose the provider's presentation for the queried scope alone. -/
 private def presented (view : View) (scope : ByteArray) (rows : Rows)

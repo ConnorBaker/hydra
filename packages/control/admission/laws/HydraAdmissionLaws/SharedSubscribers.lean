@@ -5,7 +5,7 @@ public import HydraEvaluationLaws.Prelaunch
 public import HydraSessions.AuthorityCall.Projection
 import all HydraAdmission.SharedSubscribers
 import all HydraSessions.AuthorityCall
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.SharedSubscribers
 
@@ -30,7 +30,7 @@ set_option experimental.vcgen true
 /-- A positive reply witnesses the exact authenticated provider call,
 including its input and output state. -/
 public theorem submit_success_iff (apply : String → Change Receipt → IO Unit)
-    (q : Request Credential Receipt) (start finish : ST.Internal.Void IO.RealWorld) :
+    (q : Request Credential Receipt) (start finish : World) :
     submit policy scope apply q start = .ok true finish ↔
       ∃ principal, authorize policy scope q = some principal ∧
         apply principal q.change start = .ok () finish := by
@@ -42,7 +42,7 @@ public theorem submit_success_iff (apply : String → Change Receipt → IO Unit
 error has no such reply. Durability of a successful update is a provider law. -/
 public theorem submit_projected (old : Value (Request Credential Receipt) Bool)
     {apply : String → Change Receipt → IO Unit} {q : Request Credential Receipt}
-    {start finish : ST.Internal.Void IO.RealWorld} {reply : Bool}
+    {start finish : World} {reply : Bool}
     (returned : submit policy scope apply q start = .ok reply finish) :
     Projected (fun req r => (authorize policy scope req).isSome = r) q old
       [.request q, .response reply] := by

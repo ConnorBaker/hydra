@@ -7,7 +7,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraCompletionApi.AuthorizedCompletion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
@@ -26,13 +26,11 @@ open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- Point discovery certifies the original registered parent, immutable
 transfer and comparison. The retained page carries its own producer and
 the observed replacement is the one from the stored grant descriptor. -/
 public def Identified (l : Transfer grouped) (scope : String) (placement : EvaluationEnrollment.Placement)
-    (original target : JournalAuthority.Id) (token : ByteArray) (d : Discovery) (s t : Token) : Prop :=
+    (original target : JournalAuthority.Id) (token : ByteArray) (d : Discovery) (s t : World) : Prop :=
   let i := d.intent
   let r := d.receipt
   let c := l.evaluator.config
@@ -121,7 +119,7 @@ public theorem active_winner {l : Transfer grouped} {scope placement original ta
 /-- Only a discovered active assignment and a fresh scheduled visit can
 confirm a replacement prefix for the exact group. -/
 public theorem resumed_group {l : ManagedWarm.GroupLink} {scope placement original}
-    {id : JournalAuthority.Id} {route : Protected ε id} {token result} {s t : Token}
+    {id : JournalAuthority.Id} {route : Protected ε id} {token result} {s t : World}
     (ok : resumeGroup l scope placement original route token s = .ok (some (.matched result)) t) :
     ∃ d a, Identified l scope placement original id token d s a ∧ d.active ∧
       visitScheduled l scope placement original route d.request a = .ok (.matched result) t := by

@@ -13,7 +13,7 @@ public import HydraNotificationsLaws.Notifications.Subscribers
 import all HydraNotifications.Notifications.BuildDecisions
 import all HydraWeb.Jobsets.Notifications
 import all HydraNotifications.Notifications.Inbox
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraNotificationsLaws.Notifications.Runtime
 public import HydraWebGatewayLaws.Jobsets.Notifications
 
@@ -27,7 +27,7 @@ open Filter Hydra.Controller.Notifications
 open BuildDecisions
 open BuildDecisions.V1 (outboxScope inboxScope)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "History" => State (Event × Subscriber) Subscriber Payload Row
 
 /-- One completed gateway pass with a faithful, duplicate-free sender
@@ -38,9 +38,9 @@ public structure Visit (row : Row) where
   /-- Subscriber access for this pass. -/
   recipient : JournalAccess
   /-- IO state before reopening the journals. -/
-  start : Token
+  start : World
   /-- IO state after the sweep. -/
-  finish : Token
+  finish : World
   /-- Per-occurrence observations, including errors. -/
   results : List ((Event × Subscriber) × Except IO.Error AttemptResult)
   /-- Exact operations of the returned gateway sweep. -/
@@ -69,7 +69,7 @@ private abbrev inbox (v : Visit row) := v.pass.inbox inboxScope
 
 /-- The sender still reports this pending binding. Admission or replay
 is followed by a confirming read of the same binding in the inbox. -/
-public def Verified (v : Visit row) (start ready : Token) : Prop :=
+public def Verified (v : Visit row) (start ready : World) : Prop :=
   ∃ a b status downstream,
     v.sender.lookup row.id start = .ok (some ⟨row.binding, none⟩) a ∧
     v.inbox.record row a = .ok status b ∧ (status = .recorded ∨ status = .replayed) ∧
@@ -217,23 +217,17 @@ private def client (cause : IO.Error) (online : Bool) : Ledger :=
 private def access (identity : String) (ledger : Ledger) : JournalAccess :=
   ⟨.remote "test" identity, fun _ => pure (fun _ => ledger)⟩
 
-private theorem pure_ok {α : Type} (a : α) (s : Token) : (pure a : IO α) s = .ok a s := by
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
-
-private theorem throw_err {α : Type} (e : IO.Error) (s : Token) : (throw e : IO α) s = .error e s := by
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.error_of (by vcgen)
-
-private def sample (s : Token) (cause : IO.Error) (write admit : Bool) : Visit item where
+private def sample (s : World) (cause : IO.Error) (write admit : Bool) : Visit item where
   journal := access "sender" (client cause write)
   recipient := access "recipient" (client cause admit)
   start := s
   finish := s
   results := [(item.id, if write && admit then .ok (.acknowledgement .recorded) else .error cause)]
-  pass := ⟨fun _ => client cause write, fun _ => client cause admit, s, s, pure_ok .., pure_ok ..,
+  pass := ⟨fun _ => client cause write, fun _ => client cause admit, s, s, EIO.pure_eq .., EIO.pure_eq ..,
     by
       have trace := Runtime.reconcile_trace (client cause write)
         (BuildDecisions.receiver item.id.1.history item.id.2 (client cause admit)) [] s
-      have hpend : (client cause write).pending s = .ok [item] s := pure_ok _ _
+      have hpend : (client cause write).pending s = .ok [item] s := EIO.pure_eq _ _
       rw [hpend] at trace
       obtain ⟨results, t, hrec, walk⟩ := trace
       simp only [prioritize, List.filter] at walk
@@ -255,7 +249,7 @@ private def sample (s : Token) (cause : IO.Error) (write admit : Bool) : Visit i
         rfl⟩
   state := waiting
   inventory := by
-    refine ⟨[item], s, pure_ok .., ?_, by simp⟩
+    refine ⟨[item], s, EIO.pure_eq .., ?_, by simp⟩
     rintro ⟨id, binding⟩
     rw [State.mem_pending_iff]
     by_cases eq : id = item.id
@@ -264,10 +258,10 @@ private def sample (s : Token) (cause : IO.Error) (write admit : Bool) : Visit i
     · simp [waiting, Function.update, eq]
       exact fun h => eq (congrArg Occurrence.id h)
 
-private def stalled (s : Token) (cause : IO.Error) (write : Bool) :=
+private def stalled (s : World) (cause : IO.Error) (write : Bool) :=
   sample s cause write (!write)
 
-private def done (s : Token) (cause : IO.Error) : Visit item :=
+private def done (s : World) (cause : IO.Error) : Visit item :=
   let sender : Ledger := { client cause false with
     pending := pure []
     lookup := fun _ => pure (some ⟨item.binding, some item⟩) }
@@ -276,10 +270,10 @@ private def done (s : Token) (cause : IO.Error) : Visit item :=
     start := s
     finish := s
     results := []
-    pass := ⟨fun _ => sender, fun _ => client cause false, s, s, pure_ok .., pure_ok .., by
+    pass := ⟨fun _ => sender, fun _ => client cause false, s, s, EIO.pure_eq .., EIO.pure_eq .., by
       have trace := Runtime.reconcile_trace sender
         (BuildDecisions.receiver item.id.1.history item.id.2 (client cause false)) [] s
-      have hpend : sender.pending s = .ok [] s := pure_ok _ _
+      have hpend : sender.pending s = .ok [] s := EIO.pure_eq _ _
       rw [hpend] at trace
       obtain ⟨results, t, hrec, walk⟩ := trace
       simp only [prioritize, List.filter] at walk
@@ -287,7 +281,7 @@ private def done (s : Token) (cause : IO.Error) : Visit item :=
       exact hrec⟩
     state := (waiting.acknowledge item item).2
     inventory := by
-      refine ⟨[], s, pure_ok .., ?_, by simp⟩
+      refine ⟨[], s, EIO.pure_eq .., ?_, by simp⟩
       intro r
       rw [State.mem_pending_iff]
       by_cases eq : r.id = item.id <;>
@@ -295,7 +289,7 @@ private def done (s : Token) (cause : IO.Error) : Visit item :=
 
 /-- A joint opportunity and subsequent replacement satisfying every
 progress premise, with a recorded sender reply and an empty next sweep. -/
-public theorem joint (s : Token) (cause : IO.Error) :
+public theorem joint (s : World) (cause : IO.Error) :
     ∃ (r : Row) (v next : Visit r),
       r.binding.destination = r.id.2 ∧ v.state r.id = some ⟨r.binding, none⟩ ∧
       v.Contact ∧ v.Responsive ∧ v.Corresponds next.state ∧
@@ -305,8 +299,8 @@ public theorem joint (s : Token) (cause : IO.Error) :
   refine ⟨item, sample s cause true true, done s cause, rfl, ?_, ?_, ?_, ?_, ?_, rfl, ?_, rfl⟩
   · change waiting item.id = _
     simp [waiting]
-  · exact fun a _ _ _ _ => ⟨a, a, a, .replayed, none, pure_ok .., pure_ok .., .inr rfl, pure_ok ..⟩
-  · exact fun _ a _ => ⟨.recorded, a, pure_ok ..⟩
+  · exact fun a _ _ _ _ => ⟨a, a, a, .replayed, none, EIO.pure_eq .., EIO.pure_eq .., .inr rfl, EIO.pure_eq ..⟩
+  · exact fun _ a _ => ⟨.recorded, a, EIO.pure_eq ..⟩
   · intro reply member
     simp [sample] at member
     subst reply
@@ -317,7 +311,7 @@ public theorem joint (s : Token) (cause : IO.Error) :
 /-- Separate recurring availability does not guarantee service. Both
 journals reopen on every sweep. On contact rounds the sender fails,
 and on rounds when it would record the receipt the inbox fails. -/
-public theorem alternating (s : Token) (cause : IO.Error) :
+public theorem alternating (s : World) (cause : IO.Error) :
     ∃ (r : Row) (runs : Nat → Visit r),
       r.binding.destination = r.id.2 ∧
       (∀ i, (runs i).state r.id = some ⟨r.binding, none⟩ ∧
@@ -337,19 +331,19 @@ public theorem alternating (s : Token) (cause : IO.Error) :
     simp [stalled, sample] at member
   · exact fun _ _ _ => .refl
   · have verified : ∀ a, (stalled s cause false).Verified a a :=
-      fun a => ⟨a, a, .replayed, none, pure_ok .., pure_ok .., .inr rfl, pure_ok ..⟩
+      fun a => ⟨a, a, .replayed, none, EIO.pure_eq .., EIO.pure_eq .., .inr rfl, EIO.pure_eq ..⟩
     apply frequently_atTop.mpr
     intro n
     refine ⟨2*n+1, by omega, ?_⟩
     dsimp only
     rw [show ((2*n+1) % 2 == 0) = false by simp]
-    exact ⟨fun a _ _ _ _ => ⟨a, verified a⟩, fun a => ⟨verified a, throw_err _ _⟩⟩
+    exact ⟨fun a _ _ _ _ => ⟨a, verified a⟩, fun a => ⟨verified a, EIO.throw_eq _ _⟩⟩
   · apply frequently_atTop.mpr
     intro n
     refine ⟨2*n, by omega, ?_⟩
     dsimp only
     rw [show ((2*n) % 2 == 0) = true by simp]
-    exact ⟨fun _ a _ => ⟨.recorded, a, pure_ok ..⟩, fun _ => ⟨throw_err _ _, pure_ok ..⟩⟩
+    exact ⟨fun _ a _ => ⟨.recorded, a, EIO.pure_eq ..⟩, fun _ => ⟨EIO.throw_eq _ _, EIO.pure_eq ..⟩⟩
 
 end Visit
 end Hydra.Web.Jobsets.BuildNotifications.Subscription

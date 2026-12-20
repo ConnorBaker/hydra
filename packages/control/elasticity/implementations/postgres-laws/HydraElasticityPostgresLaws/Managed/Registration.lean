@@ -19,22 +19,6 @@ open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
 
-private theorem eioBindOk {α β : Type} {x : IO α} {f : α → IO β} {b : β}
-    {s t : ST.Internal.Void IO.RealWorld}
-    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  vcgen
-  rename_i a u hx _ _ hf hb ht
-  subst hb ht
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {α : Type} {a b : α} {s t : ST.Internal.Void IO.RealWorld}
-    (h : (pure a : IO α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  vcgen
-  · assumption
-  · assumption
-
 private theorem refreshedWith {mode tx c claimant expected worker address s t}
     (ok : refreshWith mode tx c claimant expected worker address s = .ok true t) :
     ∃ guard sql u v,
@@ -43,7 +27,7 @@ private theorem refreshedWith {mode tx c claimant expected worker address s t}
         claimant expected worker address u = .ok sql v ∧
       tx (guard ++ mode ++ sql) false v = .ok "t" t := by
   unfold refreshWith at ok
-  obtain ⟨guard, u, guarded, ok⟩ := eioBindOk ok
+  obtain ⟨guard, u, guarded, ok⟩ := EIO.bind_ok ok
   obtain ⟨sql, v, formed, sent⟩ := ExecutorDirectory.Postgres.refreshed ok
   exact ⟨guard, sql, u, v, guarded, formed, sent⟩
 
@@ -83,18 +67,18 @@ public theorem advertised {tx c claimant address check actor s t}
       check actor u = .ok true v ∧
       refreshPlain tx c claimant (snapshot.revision (.realization claimant)) actor address v = .ok true t := by
   unfold advertise at ok
-  obtain ⟨directory, _, opened, ok⟩ := eioBindOk ok
-  obtain ⟨snapshot, _, observed, ok⟩ := eioBindOk ok
-  obtain ⟨_ | worker, _, gate, ok⟩ := eioBindOk ok
-  · cases (eioPureEq ok).1
+  obtain ⟨directory, _, opened, ok⟩ := EIO.bind_ok ok
+  obtain ⟨snapshot, _, observed, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_ | worker, _, gate, ok⟩ := EIO.bind_ok ok
+  · cases (EIO.pure_ok ok).1
   dsimp only at ok
   split at ok
-  case isFalse => cases (eioPureEq ok).1
-  · obtain ⟨_ | _, _, checked, ok⟩ := eioBindOk ok
+  case isFalse => cases (EIO.pure_ok ok).1
+  · obtain ⟨_ | _, _, checked, ok⟩ := EIO.bind_ok ok
     · apply Triple.of_ok ok; vcgen
-    obtain ⟨_ | _, _, saved, ok⟩ := eioBindOk ok
+    obtain ⟨_ | _, _, saved, ok⟩ := EIO.bind_ok ok
     · apply Triple.of_ok ok; vcgen
-    obtain ⟨eqActor, rfl⟩ := eioPureEq ok
+    obtain ⟨eqActor, rfl⟩ := EIO.pure_ok ok
     cases eqActor
     exact ⟨directory, snapshot, _, _, _, _, opened, observed, gate, checked, saved⟩
 

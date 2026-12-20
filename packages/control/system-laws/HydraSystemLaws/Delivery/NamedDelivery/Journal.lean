@@ -7,7 +7,7 @@ import all HydraDeliveryPostgres.NamedDelivery.Journal.Handoff
 import all HydraDelivery.NamedDelivery
 import all HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
 import all HydraStoreApi.NamedReceipt.Report
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraDeliveryPostgresLaws.NamedDelivery.Journal
 import HydraDeliveryPostgresLaws.NamedDelivery.Journal.Read
 
@@ -15,7 +15,6 @@ namespace Hydra.Controller.NamedDelivery.Postgres.Journal
 
 open Lean Store Store.NamedReceipt Store.Retention Store.PublicationRefinement.Joint
 open Hydra.WP Std.WP
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 /-- A successful handoff loads the exact protected issue and first report,
 verifies its receiving closure afresh, and requests release of just the

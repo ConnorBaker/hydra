@@ -2,6 +2,7 @@ module
 
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Interrupted
 public import HydraSystemLaws.Queue.NamedEvaluationMaterialization.Delivery
+public import HydraFoundationProof.WP
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Interrupted
 import all HydraCompletionApi.Completion
 import all HydraRegistryLaws.Execution.RealizationRegistration
@@ -24,8 +25,8 @@ open Hydra.Controller.ReportMaterialization
 open Hydra.Evaluator
 open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.Protocol.EvaluationPages (Cursor)
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Writer" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
 local notation "Pending" => Item (Except String ByteArray)
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
@@ -33,7 +34,7 @@ local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (
 local notation "Row" => Journal.ReportAt (Iets.Report × String)
 local notation "Pairs" => List (Item ByteArray × Key)
 
-variable {s t : Token} {registry : Writer} {limits : Array Limit} {rules : Array Rule}
+variable {s t : World} {registry : Writer} {limits : Array Limit} {rules : Array Rule}
     {work : Descriptor} {grant : RecordedGrant} {prior rows : SQLite.Rows} {n : Nat} {cause : IO.Error}
     {pairs : Pairs} {items : List Pending} {lost : Option (Item ByteArray)}
 
@@ -44,7 +45,7 @@ variable {s t : Token} {registry : Writer} {limits : Array Limit} {rules : Array
 /-- Operational projection of a registration loop. The optional last call
 has no reply. Local evidence rejection issues no such call. -/
 public inductive Pass (registry : Writer) (limits : Array Limit) (rules : Array Rule)
-    (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows) (s t : Token) :
+    (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows) (s t : World) :
     Bool → Pairs → Option (Item ByteArray) → Prop where
   /-- Every classified occurrence received a positive parent response. -/
   | returned {items : List Pending} {pairs : Pairs}
@@ -56,7 +57,7 @@ public inductive Pass (registry : Writer) (limits : Array Limit) (rules : Array 
       Pass registry limits rules grant work prior rows s t true pairs none
   /-- Classification reached the failing item after a confirmed prefix. -/
   | interrupted {first : List Row} {earlier : List Pending} {pairs : Pairs}
-      {item : Pending} {rest : List Pending} {u : Token} {cause : IO.Error}
+      {item : Pending} {rest : List Pending} {u : World} {cause : IO.Error}
       (failed : ∃ ordinal, Interrupted registry limits rules grant work prior rows s t ordinal cause)
       (through : first <+: rows.toList)
       (classified : Classified limits rules grant work prior first.toArray (earlier ++ item :: rest))
@@ -68,7 +69,7 @@ public inductive Pass (registry : Writer) (limits : Array Limit) (rules : Array 
       Pass registry limits rules grant work prior rows s t false pairs (submit grant item)
 
   /-- Refused calls and classification failures leave no unanswered parent request. -/
-  | rejected {first : List Row} {earlier rest : List Pending} {pairs : Pairs} {u : Token} {reason : Error}
+  | rejected {first : List Row} {earlier rest : List Pending} {pairs : Pairs} {u : World} {reason : Error}
       (failed : Rejected registry limits rules grant work prior rows s t reason)
       (through : first <+: rows.toList)
       (classified : Classified limits rules grant work prior first.toArray (earlier ++ rest))
@@ -198,7 +199,7 @@ public theorem Pass.requests (pass : Pass registry limits rules grant work prior
 An interrupted registration authorizes no append. A crash before submission
 can abandon even a completed loop. -/
 public inductive CheckpointWrite (journal : SQLite.Journal) (grant : RecordedGrant)
-    (pos : SQLite.Position) (page : Batch) (t : Token) : Bool → Bool → Prop where
+    (pos : SQLite.Position) (page : Batch) (t : World) : Bool → Bool → Prop where
   /-- No checkpoint transaction was submitted. -/
   | abandoned (finished : Bool) : CheckpointWrite journal grant pos page t finished false
   /-- The transaction returned successfully. -/
@@ -244,7 +245,7 @@ public inductive History (sqlite ledger : System.FilePath) (scope : SQLite.Scope
   | visit {xs : List Row} {pos : SQLite.Position} {state final : Model} {all saved pairs hidden : Pairs}
       {journal : SQLite.Journal} {registry : Writer} {prior : SQLite.Rows} {page : Batch}
       {complete commit : Bool} {lost : Option (Item ByteArray)} {ε : Type} {endpoint : Endpoint ε}
-      {a b c s t : Token} {limit : Nat}
+      {a b c s t : World} {limit : Nat}
       (earlier : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
       (opened : Opened sqlite ledger journal)
       (pinned : journal.scope = scope)

@@ -12,7 +12,7 @@ public import HydraRegistryPostgres.JobsetRunRegistry
 public import HydraRegistryPostgres.RealizationRegistration
 import all HydraQueue.DurableQueue.RealizationEnrollment
 import all HydraQueue.DurableQueue.EnrollmentPlacements
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.Enrollment
 public import HydraQueueLaws.DurableQueue.RegistrationBinding
 
@@ -46,7 +46,7 @@ and both ordered rechecks. A different worker cannot supply the charges. -/
 public theorem checked {read : String → IO String} {binding : RegistrationBinding}
     {limits : Array ResourceReservation.Limit} {expected : Entry}
     {id worker : String} {call : Call} {allocation : Option JobsetRunRegistry.Assignment}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : World}
     (ok : check read binding limits expected id worker call allocation s = .ok true t) :
     ∃ u offers v source w, lookup read call.key allocation s = .ok (some expected) u ∧
       expected.offers limits u = .ok offers v ∧ call.request.expected = none ∧

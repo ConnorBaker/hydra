@@ -7,11 +7,11 @@ import all HydraSystemLaws.Delivery.ManagedPublication.Reclaim
 import all HydraStore.Retention
 import all HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
 import all HydraStore.PublicationEvidence
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.NamedDelivery.Postgres.Journal
 
-open Hydra.Store Retention PublicationEvidence PublicationRefinement.Joint
-local notation "World" => ST.Internal.Void IO.RealWorld
+open Hydra.Store Retention PublicationEvidence PublicationRefinement.Joint Hydra.WP
 
 /-- The receiver checked its own link immediately before acquiring shared
 use under the registry lock. The source retirement finished before unlock. -/

@@ -3,7 +3,7 @@ module
 public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.ReadObservation
 public import HydraQueueLaws.Registry.RealizationInventory
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Remote
 import all HydraWeb.Jobsets.Verdict
 
@@ -19,8 +19,7 @@ open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open Hydra.Completion (Key)
 open Hydra.Controller.RealizationInventory (mapped)
 open scoped Hydra.Controller.RealizationInventory
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 /-- The key, ordinal, segmented name, output, reported path and store
 descriptor come from this particular intent and its decoded evidence. -/
@@ -42,7 +41,7 @@ public def requestFor (store : String) (observed : Option RunObservation) (row :
            active := localWork.any Hydra.Web.Jobsets.BuildObservation.active,
            cached := localWork.bind Hydra.Web.Jobsets.BuildObservation.result }
 
-private theorem finished {deadline : Nat} {xs ys : Array Build} {s t : Token}
+private theorem finished {deadline : Nat} {xs ys : Array Build} {s t : World}
     (done : (xs.map fun build => ({ finish := fun _ => pure build } : NamedPublication.Pending)).mapM
       (fun finish => (liftM (finish.finish deadline) : IO Build)) s = .ok ys t) : xs = ys := by
   have pairs := mapped done
@@ -55,7 +54,7 @@ private theorem finished {deadline : Nat} {xs ys : Array Build} {s t : Token}
   open Hydra.WP Std.WP in set_option experimental.vcgen true in
   apply Triple.of_ok same; vcgen; rename_i h _; exact h
 
-variable {service : RemoteService} {reserved : Hydra.Web.Jobsets.ReservedPublication} {s t : Token}
+variable {service : RemoteService} {reserved : Hydra.Web.Jobsets.ReservedPublication} {s t : World}
 
 /-- Recover the actual receiving read and every ordered request behind
 the historical response. The original registry and destination still
@@ -84,21 +83,18 @@ public theorem selected_history {project jobset epoch : String} {id : Nat} {deta
   have observedRun := seen
   unfold Hydra.Web.Jobsets.RemoteService.readRun at seen
   simp only [direct, installed, pure_bind] at seen
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u₀ v₀ : Token}
-      (hx : (x >>= f) u₀ = .ok b v₀) : ∃ a w₀, x u₀ = .ok a w₀ ∧ f a w₀ = .ok b v₀ := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  obtain ⟨observed, _, _, h⟩ := step seen
-  obtain ⟨⟨evaluation, marker⟩, u, _, h⟩ := step h
-  obtain ⟨all, v, read, h⟩ := step h
-  obtain ⟨started, a, clock, h⟩ := step h
-  obtain ⟨⟨runtime, store⟩, b, opened, h⟩ := step h
-  obtain ⟨requests, c, mappedRequests, h⟩ := step h
-  obtain ⟨builds, d, selected, h⟩ := step h
+  obtain ⟨observed, _, _, h⟩ := EIO.bind_ok seen
+  obtain ⟨⟨evaluation, marker⟩, u, _, h⟩ := EIO.bind_ok h
+  obtain ⟨all, v, read, h⟩ := EIO.bind_ok h
+  obtain ⟨started, a, clock, h⟩ := EIO.bind_ok h
+  obtain ⟨⟨runtime, store⟩, b, opened, h⟩ := EIO.bind_ok h
+  obtain ⟨requests, c, mappedRequests, h⟩ := EIO.bind_ok h
+  obtain ⟨builds, d, selected, h⟩ := EIO.bind_ok h
   refine ⟨rows, r, receipt, shown, all, u, v, started, runtime, store, a, b, observed, requests, c, d,
     page, firstPage, inv, epoch, observedRun, rfl, read, clock, opened, mappedRequests, ?_, ?_⟩
   · apply (mapped mappedRequests).imp
     rintro ⟨intent, key⟩ request ⟨x, y, call⟩
-    obtain ⟨evidence, z, parsed, ok⟩ := step call
+    obtain ⟨evidence, z, parsed, ok⟩ := EIO.bind_ok call
     open Hydra.WP Std.WP in set_option experimental.vcgen true in
     apply Triple.of_ok ok; vcgen; rename_i hreq _; rw [← hreq]
     exact ⟨_, _, _, parsed, rfl, rfl, rfl⟩
@@ -108,10 +104,10 @@ public theorem selected_history {project jobset epoch : String} {id : Nat} {deta
     case' some =>
       cases e : observed.bind RunObservation.reportConflict
       all_goals rw [e] at h
-      case' none => obtain ⟨_, _, _, h⟩ := step h
+      case' none => obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   all_goals
-    obtain ⟨_, _, _, h⟩ := step h
-    obtain ⟨_, _, second, h⟩ := step h
+    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+    obtain ⟨_, _, second, h⟩ := EIO.bind_ok h
     open Hydra.WP Std.WP in set_option experimental.vcgen true in
     apply Triple.of_ok h; vcgen; rename_i hshown _; rw [← hshown]
     rw [finished second] at selected

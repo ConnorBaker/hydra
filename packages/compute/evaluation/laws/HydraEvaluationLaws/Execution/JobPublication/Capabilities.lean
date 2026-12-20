@@ -7,7 +7,7 @@ import HydraStoreLaws.Execution.PublicationCompletion
 import all HydraEvaluationLaws.Execution.JobPublication
 import all HydraStoreApi.Capabilities
 import all HydraStoreApi.Realization
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! A checked selection at one cited job and a single destination read.
 The provider's certificate can include unrelated artifacts. Only the
@@ -16,8 +16,6 @@ declarations and resolutions reachable from the selected family matter. -/
 namespace Hydra.JobPublication
 
 open Store.Capabilities Availability Evaluation Hydra.WP Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 variable {BuildContext StoreContext Derivation Name Artifact Destination Revision Address
     BuildDiagnostic StoreDiagnostic : Type} [DecidableEq Artifact]

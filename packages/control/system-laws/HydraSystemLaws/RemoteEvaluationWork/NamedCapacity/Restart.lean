@@ -5,6 +5,7 @@ public import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restar
 public import HydraSystemLaws.EvaluationRpc.Start.Observation
 public import HydraEvaluationRpcLaws.Page.Observation
 public import HydraEvaluationRpcLaws.ReportRanges.Fallback
+public import HydraFoundationProof.WP
 import all HydraEvaluationNixCache.Profiles
 import all HydraAdmission.RemoteEvaluationWork.Descriptor
 import all HydraEvaluationApi.Profiles.Binding
@@ -22,8 +23,7 @@ namespace Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc
 open Hydra.Evaluator
 open Hydra.Evaluator.Grpc.Start
 open Hydra.Completion.ResourceReservation (Store)
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 /-- The Start input retained by the named evaluation descriptor. -/
 public def submission (w : Descriptor) : Legacy.Submission :=
@@ -36,7 +36,7 @@ public def invoked (i : Invocation) : Legacy.Invocation := ⟨i.service, i.initi
 receipt and dispatch can be separate reads. No service result is assumed. -/
 public def Delivered (store : Store) (call : GrantCall) (work : Descriptor)
     (endpoint : Hydra.Evaluator.Grpc.Endpoint) (server id : JournalAuthority.Id)
-    (i : Invocation) (s t : Token) : Prop :=
+    (i : Invocation) (s t : World) : Prop :=
   ∀ n u v, store.authority.lookupGrantReceipt call.key call.operation call.request s =
       .ok (some (.recorded (.granted n))) u →
     store.authority.dispatch call.key u =
@@ -47,7 +47,7 @@ public def Delivered (store : Store) (call : GrantCall) (work : Descriptor)
 qualified client. Attribution to a candidate invocation still requires
 delivery evidence for this call. -/
 public theorem configured_response {store call endpoint} {id : JournalAuthority.Id}
-    {work : Descriptor} {s t : Token} {claimant : UInt64} {budget : Nat}
+    {work : Descriptor} {s t : World} {claimant : UInt64} {budget : Nat}
     {result : Except Hydra.Evaluator.Grpc.Start.Error Profiles.Admission}
     (candidate : Legacy.Invocation) (server : JournalAuthority.Id)
     (decoded : interpret call.request.descriptor = .ok work)
@@ -97,7 +97,7 @@ response. The client alone cannot distinguish it from a cut before delivery.
 The handler may run on a different IO thread, after the caller has returned. -/
 public def LostReply (store : Store) (call : GrantCall) (work : Descriptor)
     (endpoint : Hydra.Evaluator.Grpc.Endpoint) (server id : JournalAuthority.Id)
-    (i : Invocation) (cause : IO.Error) (s t : Token) : Prop :=
+    (i : Invocation) (cause : IO.Error) (s t : World) : Prop :=
   let request := Authority.encode id (Authority.identity (submission work))
   ∀ n u v deadline w, store.authority.lookupGrantReceipt call.key call.operation call.request s =
       .ok (some (.recorded (.granted n))) u →
@@ -179,7 +179,7 @@ public def Owner (i : Invocation) (work : Descriptor) : Prop :=
 callback compares the stored source with the full attributed request.
 Both a producer and a prelaunch refusal can supply the same source. -/
 public theorem Owner.retained {i : Invocation} {work : Descriptor} {start : Profiles.ManagedStart}
-    {stored : ByteArray} {t : Token}
+    {stored : ByteArray} {t : World}
     (configured : i.service.Managed work.profile start)
     (prior : source i.prior = some stored)
     (checked : ∀ (profile : Profiles.Profile) (exe : String),
@@ -209,9 +209,9 @@ delivery, and the common protection cut. -/
 public theorem resumed_producer {old current : Store} {call : GrantCall} {work : Descriptor}
     {id original server : JournalAuthority.Id} {claimant : UInt64}
     {before after : Hydra.Evaluator.Grpc.Endpoint} {first last : Invocation}
-    {s t u v : Token} {cause : IO.Error} {answer : Profiles.Admission}
+    {s t u v : World} {cause : IO.Error} {answer : Profiles.Admission}
     {state : Hydra.AuthorityPromotion.State Remote.PageHistory.Entry}
-    {journal : Journal.Store ByteArray ByteArray ByteArray} {origin : Token}
+    {journal : Journal.Store ByteArray ByteArray ByteArray} {origin : World}
     {written : List ByteArray}
     (decoded : interpret call.request.descriptor = .ok work)
     (cut : begin old (.bound (Protected.grpc id claimant before)) call s =
@@ -290,9 +290,9 @@ three exchanges and the common protected cut. -/
 public theorem resumed_report {old current : Store} {call : GrantCall} {work : Descriptor}
     {id original server : JournalAuthority.Id} {claimant : UInt64}
     {before after : Hydra.Evaluator.Grpc.Endpoint} {first last : Invocation}
-    {s t u v x y : Token} {cause : IO.Error} {answer : Profiles.Admission}
+    {s t u v x y : World} {cause : IO.Error} {answer : Profiles.Admission}
     {state : Hydra.AuthorityPromotion.State Remote.PageHistory.Entry}
-    {journal : Journal.Store ByteArray ByteArray ByteArray} {origin : Token}
+    {journal : Journal.Store ByteArray ByteArray ByteArray} {origin : World}
     {written : List ByteArray} {ordinal : Nat} {value : ByteArray}
     {page : Journal.Page ByteArray ByteArray ByteArray}
     (decoded : interpret call.request.descriptor = .ok work)

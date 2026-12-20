@@ -3,7 +3,7 @@ module
 public import HydraNotificationsPostgres.Refinement
 public import HydraNotificationsPostgres.Postgres
 public import HydraNotificationsJson.Recovery
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraNotificationsPostgres.Postgres
 import all HydraNotifications.Notifications
 import HydraNotificationsLaws.Notifications
@@ -19,14 +19,12 @@ open JournalJson
 open Lean (ToJson FromJson)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
 /-- The guard applies even to a handle that has already passed its startup probe. -/
 public theorem resume_pinned {service : Hydra.Sql.Postgres.Service} {pin : String}
-    {history : History} {s t : Token} (opened : resume service pin s = .ok history t) :
+    {history : History} {s t : World} (opened : resume service pin s = .ok history t) :
     Pinned history service pin := by
   unfold resume at opened
   by_cases valid : (pin.length == 64 && (Sql.decodeBlob pin).isSome) = true
@@ -115,7 +113,7 @@ private theorem literal_ok {α : Type} [DecidableEq α] [ToJson α] [FromJson α
     (valid : Canonical α) (value : α) : literal value = pure (blob (encode value)) := by
   simp [literal, valid value invalid, blob]
 
-private theorem write_ok {history : History} {statement : String} {s t : Token}
+private theorem write_ok {history : History} {statement : String} {s t : World}
     {reply : WriteResult} (run : history.run statement s = .ok (tag reply) t) :
     write history statement s = .ok reply t := by
   unfold write
@@ -123,7 +121,7 @@ private theorem write_ok {history : History} {statement : String} {s t : Token}
   apply Triple.ok_of
   cases reply <;> vcgen <;> simp_all [tag]
 
-private theorem write_error {history : History} {statement : String} {s t : Token}
+private theorem write_error {history : History} {statement : String} {s t : World}
     {error : IO.Error} (run : history.run statement s = .error error t) :
     write history statement s = .error error t := by
   unfold write
@@ -137,52 +135,52 @@ variable {I D P R : Type}
 
 /-- A committed mutation and the corresponding guarded client success. -/
 public def Returned (history : History) (scope : String) (raw after : Raw) (op : Mutation)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∃ answer, Committed op raw after answer ∧
     history.run (op.sql scope) s = .ok answer t
 
 /-- A committed mutation with a failed client observation. -/
 public def Lost (history : History) (scope : String) (raw after : Raw) (op : Mutation)
-    (error : IO.Error) (s t : Token) : Prop :=
+    (error : IO.Error) (s t : World) : Prop :=
   ∃ answer, Committed op raw after answer ∧
     history.run (op.sql scope) s = .error error t
 
 /-- Successful INSERT transaction, including an occupied slot. -/
 public structure Record (history : History) (scope : String) (raw after : Raw) (state : State I D P R)
-    (row : Occurrence I D P) (s t : Token) : Prop extends Journal raw state where
+    (row : Occurrence I D P) (s t : World) : Prop extends Journal raw state where
   run : Returned history scope raw after ⟨encodeRow row, none⟩ s t
 
 /-- Successful conditional receipt transaction, including refusal. -/
 public structure Acknowledge (history : History) (scope : String) (raw after : Raw)
-    (state : State I D P R) (row : Occurrence I D P) (receipt : R) (s t : Token)
+    (state : State I D P R) (row : Occurrence I D P) (receipt : R) (s t : World)
     : Prop extends Journal raw state where
   run : Returned history scope raw after ⟨encodeRow row, some (encode receipt)⟩ s t
 
 /-- The INSERT transaction committed but the client failed. -/
 public structure LostRecord (history : History) (scope : String) (raw after : Raw)
-    (state : State I D P R) (row : Occurrence I D P) (error : IO.Error) (s t : Token)
+    (state : State I D P R) (row : Occurrence I D P) (error : IO.Error) (s t : World)
     : Prop extends Journal raw state where
   run : Lost history scope raw after ⟨encodeRow row, none⟩ error s t
 
 /-- The UPDATE transaction committed but the client failed. -/
 public structure LostAcknowledge (history : History) (scope : String) (raw after : Raw)
-    (state : State I D P R) (row : Occurrence I D P) (receipt : R) (error : IO.Error) (s t : Token)
+    (state : State I D P R) (row : Occurrence I D P) (receipt : R) (error : IO.Error) (s t : World)
     : Prop extends Journal raw state where
   run : Lost history scope raw after ⟨encodeRow row, some (encode receipt)⟩ error s t
 
 /-- The matching guarded call returned this raw text. -/
-public def Read (history : History) (statement answer : String) (s t : Token) : Prop :=
+public def Read (history : History) (statement answer : String) (s t : World) : Prop :=
   history.run statement s = .ok answer t
 
 /-- Raw scalar SELECT on the current statement snapshot. -/
 public structure Lookup (history : History) (scope : String) (raw : Raw) (state : State I D P R)
-    (id : I) (s t : Token) : Prop extends Journal raw state where
+    (id : I) (s t : World) : Prop extends Journal raw state where
   run : ∃ answer, LookupAnswer (raw (encode id)) answer ∧
     Read history (readKey scope (encode id)) answer s t
 
 /-- Raw count and rows from one statement snapshot. -/
 public structure Pending (history : History) (scope : String) (raw : Raw) (state : State I D P R)
-    (s t : Token) : Prop extends Journal raw state where
+    (s t : World) : Prop extends Journal raw state where
   run : ∃ (table : String → Raw) (rows : TableRows) (lines : List String) (answer : String),
     raw = table (encodeScope scope) ∧
     (∀ scope key entry, ((scope, key), entry) ∈ rows ↔ table scope key = some entry) ∧
@@ -194,7 +192,7 @@ public structure Pending (history : History) (scope : String) (raw : Raw) (state
 
 variable [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
   {history : History} {scope : String} {raw after : Raw} {state : State I D P R}
-  {row : Occurrence I D P} {receipt : R} {id : I} {s t : Token} {error : IO.Error}
+  {row : Occurrence I D P} {receipt : R} {id : I} {s t : World} {error : IO.Error}
 
 private theorem record_sql (journal : Journal raw state) (history : History) (scope : String)
     (row : Occurrence I D P) :
@@ -334,7 +332,7 @@ public theorem LostAcknowledge.committed
 immediately bracketing its own effect. Peer commits have separate cuts.
 An error alone establishes neither abortion nor commitment. -/
 public def Aborted (history : History) (scope : String) (raw after : Raw) (op : Mutation)
-    (error : IO.Error) (s t : Token) : Prop :=
+    (error : IO.Error) (s t : World) : Prop :=
   after = raw ∧ history.run (op.sql scope) s = .error error t
 
 /-- An aborted INSERT leaves the occurrence state unchanged. -/
@@ -359,7 +357,7 @@ different one. The first receipt is still present in either case. -/
 public theorem LostAcknowledge.retry
     (lost : LostAcknowledge history scope raw after state row receipt error s t)
     (pending : state row.id = some ⟨row.binding, none⟩)
-    {replacement : History} {next : State I D P R} {final : Raw} {offer : R} {u v : Token}
+    {replacement : History} {next : State I D P R} {final : Raw} {offer : R} {u v : World}
     (retry : Acknowledge replacement scope after final next row offer u v) :
     (replacement.store scope : Store I D P R).acknowledge row offer u =
       .ok (if receipt = offer then .replayed else .conflict) v ∧

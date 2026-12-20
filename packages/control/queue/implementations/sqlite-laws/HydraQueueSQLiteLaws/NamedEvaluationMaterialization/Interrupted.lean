@@ -6,7 +6,7 @@ public import HydraQueueLaws.Registry.ReportMaterialization.History
 public import HydraEvaluation.IetsInventoryProfile.Binding
 import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
 import all HydraRegistryLaws.Protocol.ReportMaterialization
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueue.ReportMaterialization.Core
 import all HydraQueueSQLite.NamedEvaluationMaterialization
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
@@ -26,60 +26,18 @@ open Hydra.Controller.RemoteEvaluationWork
 open Hydra.Controller.ReportMaterialization
 open Hydra.Evaluator
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Writer" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
 local notation "Pending" => Item (Except String ByteArray)
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem throw_apply {ε α : Type} (e : ε) (s : Token) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  vcgen
-
-private theorem throw_bind_ne_ok {ε α β : Type} {e : ε} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (throw e >>= f) s = .ok b t → False := by
-  intro h
-  apply Triple.of_ok h
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] (a : α) (s : Token) :
-    IO.ofExcept (Except.ok (ε := ε) a) s = .ok a s := by
-  apply Triple.ok_of
-  vcgen <;> grind
-
-private theorem io_ofExcept_error {ε α : Type} [ToString ε] (e : ε) (s : Token) :
-    IO.ofExcept (Except.error e : Except ε α) s = .error (IO.userError (toString e)) s := by
-  apply Triple.error_of
-  vcgen <;> grind
-
-end
-
-variable {s t : Token} {registry : Writer} {limits : Array Limit} {rules : Array Rule}
+variable {s t : World} {registry : Writer} {limits : Array Limit} {rules : Array Rule}
     {work : Descriptor} {grant : RecordedGrant} {prior rows : SQLite.Rows} {n : Nat} {cause : IO.Error}
 
 /-- The registration phase of a selected visit, after confirmation,
 polling and the ordinal guard on restored rows. -/
 public def Interrupted (registry : Writer) (limits : Array Limit) (rules : Array Rule)
     (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows)
-    (s t : Token) (n : Nat) (cause : IO.Error) : Prop :=
+    (s t : World) (n : Nat) (cause : IO.Error) : Prop :=
   Core.registerRows (fun row : Iets.Report × String => (row.1.name, row.1.result)) observeJob
     (attributedRegistry registry (parent grant) work.attempt) work.attempt
     (prior.toList.foldl restore (initial grant work)) rows
@@ -113,12 +71,12 @@ private theorem Interrupted.classified (failed : Interrupted registry limits rul
   cases h : item.evidence with
   | error reason =>
     rw [h] at lost
-    erw [EIO.bind_of_error _ (io_ofExcept_error reason u)] at lost
+    erw [EIO.bind_of_error _ (IO.ofExcept_error_iff.mpr ⟨_, rfl, rfl, rfl⟩)] at lost
     cases lost
     exact Or.inl ⟨reason, rfl, rfl, rfl⟩
   | ok bytes =>
     rw [h] at lost
-    erw [EIO.bind_of_ok _ (io_ofExcept_ok bytes u)] at lost
+    erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)] at lost
     exact Or.inr ⟨bytes, rfl, lost⟩
 
 /-- The confirmed parent calls form the ordered prefix before the interrupted
@@ -162,7 +120,7 @@ rejection. Both passes confirmed the same selection prefix. The underlying
 call which threw and the one which returned use identical parent evidence.
 No seal or agreement beyond this row is needed. The error does not tell
 whether the first call committed or what key it might have allocated. -/
-public theorem Interrupted.retry {journal : SQLite.Journal} {other : Writer} {x y : Token}
+public theorem Interrupted.retry {journal : SQLite.Journal} {other : Writer} {x y : World}
     {pos : SQLite.Position} {page : Batch}
     (failed : Interrupted registry limits rules grant work prior rows s t n cause)
     (done : Appended journal other limits rules grant work pos page x y)
@@ -201,7 +159,7 @@ public theorem Interrupted.retry {journal : SQLite.Journal} {other : Writer} {x 
 local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
 local notation "Row" => Journal.ReportAt (Iets.Report × String)
 
-private theorem represented {view : Token → Model → Prop} {initial : Model} {items : List Pending}
+private theorem represented {view : World → Model → Prop} {initial : Model} {items : List Pending}
     (calls : Confirmed registry grant work.attempt s items t)
     (start : view s initial) (sound : Runtime.Reflects view registry (fun _ _ => pure ())) :
     ∃ final, view t final ∧ Runtime.Keeps initial final := by
@@ -209,7 +167,7 @@ private theorem represented {view : Token → Model → Prop} {initial : Model} 
   | nil => exact ⟨initial, start, fun _ _ known => known⟩
   | push _ _ _ receipt ih =>
     obtain ⟨before, here, prior⟩ := ih
-    obtain ⟨after, done, kept, _⟩ := sound _ _ _ before _ _ here receipt (pure_apply _ _)
+    obtain ⟨after, done, kept, _⟩ := sound _ _ _ before _ _ here receipt (EIO.pure_eq _ _)
     exact ⟨after, done, fun i k h => kept i k (prior i k h)⟩
 
 /-- Replay a registration interrupted after a hidden positive transition.
@@ -218,9 +176,9 @@ history links the lost call to the return of the retry's prior query.
 That premise is additional evidence, never inferred from an IO exception.
 The retry may read a different suffix after the interrupted row. -/
 public theorem Interrupted.recovered {sqlite ledger : System.FilePath}
-    {old journal : SQLite.Journal} {other : Writer} {a x y : Token}
+    {old journal : SQLite.Journal} {other : Writer} {a x y : World}
     {pos : SQLite.Position} {page : Batch} {prefixRows : List Row}
-    {view nextView : Token → Model → Prop} {initial : Model} {known : Hydra.Completion.Key}
+    {view nextView : World → Model → Prop} {initial : Model} {known : Hydra.Completion.Key}
     (history : Replay sqlite ledger other limits rules grant work prefixRows pos)
     (opened : Opened sqlite ledger old)
     (lookup : Lookup sqlite ledger old.scope grant prefixRows pos.next rows a)
@@ -273,7 +231,7 @@ public theorem Interrupted.recovered {sqlite ledger : System.FilePath}
     commit earlier item bytes u seen v before dueNow number built previous valid lost priorRead
   have saved := (Runtime.hidden_receipt calls hidden later).2
   obtain ⟨state, present, kept⟩ := represented repeated linked resumed
-  obtain ⟨final, _, more, found⟩ := resumed w z z state _ _ present success (pure_apply _ _)
+  obtain ⟨final, _, more, found⟩ := resumed w z z state _ _ present success (EIO.pure_eq _ _)
   have same := more _ _ (kept _ _ saved)
   unfold Hydra.Protocol.ReportMaterialization.recorded at same found
   cases same.symm.trans found
@@ -292,7 +250,7 @@ private theorem restored_at {pos : SQLite.Position}
   generalize prior.toList = xs at *
   generalize initial grant work = table
   induction xs generalizing table with
-  | nil => rw [List.forIn_nil]; exact pure_apply _ _
+  | nil => rw [List.forIn_nil]; exact EIO.pure_eq _ _
   | cons row xs ih =>
     obtain ⟨lt, rest⟩ := List.forall_mem_cons.mp bounds
     rw [List.forIn_cons, EIO.bind_of_ok _ (hstep row table lt)]
@@ -301,7 +259,7 @@ private theorem restored_at {pos : SQLite.Position}
 /-- The registration loop returned normally, including evidence construction,
 before the consumer submitted this page to the checkpoint journal. -/
 public def Registered (registry : Writer) (limits : Array Limit) (rules : Array Rule)
-    (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows) (s t : Token) : Prop :=
+    (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows) (s t : World) : Prop :=
   ∃ after pairs,
     Core.registerRows (fun row : Iets.Report × String => (row.1.name, row.1.result)) observeJob
       (attributedRegistry registry (parent grant) work.attempt) work.attempt
@@ -332,15 +290,15 @@ private theorem attributed_rounds {pairs : List (Pending × Hydra.Completion.Key
   induction rounds with
   | nil => exact ⟨[], .nil, by simp, rfl⟩
   | @push ps u v w item key _ registered returned ih =>
-    rw [pure_apply] at returned
+    rw [EIO.pure_eq] at returned
     cases returned
     simp only [attributedRegistry] at registered
     split at registered
     · rename_i belongs
-      obtain ⟨bytes, start, output, receipt⟩ := bind_ok.mp registered
-      obtain ⟨built, rfl⟩ := ofExcept_ok output
+      obtain ⟨bytes, start, output, receipt⟩ := EIO.bind_ok registered
+      obtain ⟨built, rfl⟩ := IO.ofExcept_ok output
       obtain ⟨parents, prior, attributed, same⟩ := ih
-      refine ⟨_, .push prior receipt (pure_apply _ _), ?_, ?_⟩
+      refine ⟨_, .push prior receipt (EIO.pure_eq _ _), ?_, ?_⟩
       · intro p h
         rcases List.mem_append.mp h with old | fresh
         · exact attributed p old
@@ -352,7 +310,7 @@ private theorem attributed_rounds {pairs : List (Pending × Hydra.Completion.Key
         | mk origin ordinal evidence =>
           cases origin
           simp_all only [producerPair]
-    · exact False.elim (throw_bind_ne_ok registered)
+    · exact False.elim (by rw [EIO.bind_throw_eq] at registered; cases registered)
 
 private theorem mapped_receipts {sqlite : System.FilePath} {registrations : RegistrationSource}
     {pairs : Array (Pending × Hydra.Completion.Key)} {parents : List (ParentPair)}
@@ -374,7 +332,7 @@ private theorem mapped_receipts {sqlite : System.FilePath} {registrations : Regi
 
 /-- The actual observation used for a grant's parent inventory. -/
 public def Inventory (sqlite : System.FilePath) (registrations : RegistrationSource)
-    (grant : RecordedGrant) (observed : Array SQLite.Receipt) (s t : Token) : Prop :=
+    (grant : RecordedGrant) (observed : Array SQLite.Receipt) (s t : World) : Prop :=
   registrations.inventory sqlite grant s = .ok observed t
 
 /-- Preserve the keys from the registration loop through submission even
@@ -413,7 +371,7 @@ private theorem Confirmed.parentRounds {items : List Pending}
   | nil => exact ⟨[], .nil, rfl, rfl⟩
   | @push earlier u v item bytes key _ _ built receipt ih =>
     obtain ⟨pairs, calls, count, same⟩ := ih
-    exact ⟨_, .push calls receipt (pure_apply _ _), by simp [count], by simp [same, built, Except.toOption]⟩
+    exact ⟨_, .push calls receipt (EIO.pure_eq _ _), by simp [count], by simp [same, built, Except.toOption]⟩
 
 /-- Registration receipts are available before any checkpoint response.
 Each selected occurrence contributes one parent intent and key. This uses
@@ -439,9 +397,9 @@ original receipts in order, including repeats. Both prior reads must answer
 against the same prefix. The caller establishes that the registry retained
 its bindings through the append error and the next prior read. -/
 public theorem Registered.retry {sqlite ledger : System.FilePath}
-    {old journal : SQLite.Journal} {other : Writer} {a b x y : Token}
+    {old journal : SQLite.Journal} {other : Writer} {a b x y : World}
     {pos : SQLite.Position} {page retry : Batch} {prefixRows : List Row}
-    {view nextView : Token → Model → Prop} {initial : Model}
+    {view nextView : World → Model → Prop} {initial : Model}
     (history : Replay sqlite ledger other limits rules grant work prefixRows pos)
     (opened : Opened sqlite ledger old)
     (lookup : Lookup sqlite ledger old.scope grant prefixRows pos.next page.reports a)
@@ -492,13 +450,13 @@ public theorem Registered.retry {sqlite ledger : System.FilePath}
 public def Failed {ε : Type} (sqlite : System.FilePath) (registrations : RegistrationSource)
     (store : Hydra.Completion.ResourceReservation.Store) (resolve : String → Option (Endpoint ε))
     (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (config : Config)
-    (grant : RecordedGrant) (s t : Token) (cause : IO.Error) : Prop :=
+    (grant : RecordedGrant) (s t : World) (cause : IO.Error) : Prop :=
   advance sqlite registrations store resolve journal registry limits config grant s = .error cause t
 
 /-- A returned page error other than a registration IO failure. -/
 public def Rejected (registry : Writer) (limits : Array Limit) (rules : Array Rule)
     (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows)
-    (s t : Token) (reason : Error) : Prop :=
+    (s t : World) (reason : Error) : Prop :=
   Core.registerRows (fun row : Iets.Report × String => (row.1.name, row.1.result)) observeJob
     (attributedRegistry registry (parent grant) work.attempt) work.attempt
     (prior.toList.foldl restore (initial grant work)) rows
@@ -510,7 +468,7 @@ public def Rejected (registry : Writer) (limits : Array Limit) (rules : Array Ru
 instead identifies a parent request with successfully constructed evidence.
 The tail counts only the selections left in the current row. -/
 public def Rejection (registry : Writer) (grant : RecordedGrant) (rows : SQLite.Rows)
-    (first : List Row) (rest : List Pending) (u t : Token) (reason : Error) : Prop :=
+    (first : List Row) (rest : List Pending) (u t : World) (reason : Error) : Prop :=
   (∃ row later, rows.toList = first ++ row :: later ∧ rest = [] ∧ u = t ∧
     (reason = .conflictingReport row.ordinal row.report.1.name ∨ reason = .closed row.ordinal)) ∨
   ∃ item tail bytes, rest = item :: tail ∧ item.evidence = .ok bytes ∧
@@ -559,11 +517,11 @@ public theorem Rejected.requests (failed : Rejected registry limits rules grant 
       cases h : item.evidence with
       | error =>
         rw [h] at answer
-        erw [EIO.bind_of_error _ (io_ofExcept_error _ _)] at answer
+        erw [EIO.bind_of_error _ (IO.ofExcept_error_iff.mpr ⟨_, rfl, rfl, rfl⟩)] at answer
         cases answer
       | ok bytes =>
         rw [h] at answer
-        erw [EIO.bind_of_ok _ (io_ofExcept_ok _ _)] at answer
+        erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)] at answer
         refine ⟨item, rest, bytes, rfl, h, ?_⟩
         first | exact .inl ⟨rfl, answer⟩ | exact .inr ⟨rfl, answer⟩
 
@@ -578,7 +536,7 @@ when it converts a registration refusal to a caller-visible diagnostic. -/
 private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {registrations : RegistrationSource}
     {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
     {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
-    {pos : SQLite.Position} {page : Batch} {a b c d e : Token}
+    {pos : SQLite.Position} {page : Batch} {a b c d e : World}
     (proceed : (page.reports.isEmpty && page.terminal.isNone) = false)
     (stop : (∃ reason, Rejected registry limits rules grant work prior page.reports s t reason ∧
         cause = diagnostic reason) ∨
@@ -600,7 +558,7 @@ private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {reg
     Failed sqlite registrations store resolve journal registry limits config grant a t cause := by
   unfold Failed advance advanceUsing
   have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) a = .ok work a := by
-    rw [parsed, io_ofExcept_ok]
+    rw [parsed, IO.ofExcept_ok_eq, EIO.pure_eq]
   unfold Checked at checked
   rw [EIO.bind_of_ok _ ok]
   simp only [rulesFor, ← matched]
@@ -609,12 +567,12 @@ private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {reg
   rw [EIO.bind_of_ok _ confirmed]
   simp only [beq_self_eq_true, ↓reduceIte]
   have ordinary : IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding) c = .ok none c := by
-    rw [mode, io_ofExcept_ok]
+    rw [mode, IO.ofExcept_ok_eq, EIO.pure_eq]
   rw [EIO.bind_of_ok _ ordinary]
   simp only [Option.isNone_none, ↓reduceIte]
   rw [EIO.bind_of_ok _ frontier, EIO.bind_of_ok _ polled]
   dsimp only
-  rw [EIO.bind_of_ok _ (pure_apply page e)]
+  rw [EIO.bind_of_ok _ (EIO.pure_eq page e)]
   simp only [proceed, Bool.false_eq_true, ↓reduceIte]
   rw [EIO.bind_of_ok _ read]
   erw [EIO.bind_of_ok _ (restored_at (grant := grant) (work := work) (s := s)
@@ -623,13 +581,13 @@ private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {reg
       else do
         throw (IO.userError "another consumer advanced the report cursor")
         pure (ForInStep.yield (__s.offer row.report.1.name row.report.1.result).2))
-    (fun row table lt => by simp only [lt, ↓reduceIte]; exact pure_apply _ _) bounds)]
+    (fun row table lt => by simp only [lt, ↓reduceIte]; exact EIO.pure_eq _ _) bounds)]
   rcases stop with ⟨reason, ⟨failed, _⟩, rfl⟩ | ⟨_, failed⟩ | ⟨v, _, after, pairs, completed, rfl, lost⟩
   · erw [EIO.bind_of_ok _ failed]
-    cases reason <;> (dsimp only; exact throw_apply _ _)
+    cases reason <;> (dsimp only; exact EIO.throw_eq _ _)
   · unfold Interrupted at failed
     erw [EIO.bind_of_ok _ failed]
-    exact throw_apply _ _
+    exact EIO.throw_eq _ _
   · erw [EIO.bind_of_ok _ completed]
     dsimp only
     exact EIO.bind_of_error _ lost
@@ -640,7 +598,7 @@ an append. Another consumer may independently have advanced the frontier. -/
 public theorem Interrupted.aborts {ε : Type} {sqlite : System.FilePath} {registrations : RegistrationSource}
     {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
     {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
-    {pos : SQLite.Position} {page : Batch} {a b c d e : Token}
+    {pos : SQLite.Position} {page : Batch} {a b c d e : World}
     (failed : Interrupted registry limits rules grant work prior page.reports s t n cause)
     (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
     (matched : rules = config.selections.filter (fun rule =>
@@ -667,7 +625,7 @@ public theorem Interrupted.aborts {ε : Type} {sqlite : System.FilePath} {regist
 public theorem Rejected.aborts {ε : Type} {sqlite : System.FilePath} {registrations : RegistrationSource}
     {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
     {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
-    {pos : SQLite.Position} {page : Batch} {a b c d e : Token}
+    {pos : SQLite.Position} {page : Batch} {a b c d e : World}
     (failed : Rejected registry limits rules grant work prior page.reports s t reason)
     (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
     (matched : rules = config.selections.filter (fun rule =>
@@ -690,9 +648,9 @@ public theorem Rejected.aborts {ε : Type} {sqlite : System.FilePath} {registrat
     rw [eq] at stop
     unfold Core.registerRows at stop
     simp only [← Array.forIn_toList, List.forIn_nil] at stop
-    erw [EIO.bind_of_ok _ (pure_apply _ _)] at stop
+    erw [EIO.bind_of_ok _ (EIO.pure_eq _ _)] at stop
     dsimp only at stop
-    rw [pure_apply] at stop
+    rw [EIO.pure_eq] at stop
     cases stop
   exact failedAtRegistration (by simp [fresh]) (.inl ⟨reason, failed, rfl⟩) parsed matched checked active
     route confirmed mode frontier polled read bounds
@@ -703,7 +661,7 @@ transaction may nevertheless have committed. -/
 public theorem Registered.aborts {ε : Type} {sqlite : System.FilePath} {registrations : RegistrationSource}
     {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
     {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
-    {pos : SQLite.Position} {page : Batch} {a b c d e v : Token}
+    {pos : SQLite.Position} {page : Batch} {a b c d e v : World}
     (lost : Submitted sqlite registrations journal registry limits rules grant work prior pos page s v (.error cause t))
     (proceed : (page.reports.isEmpty && page.terminal.isNone) = false)
     (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)

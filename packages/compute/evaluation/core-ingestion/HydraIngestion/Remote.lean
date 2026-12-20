@@ -115,24 +115,22 @@ public def backend [DecidableEq Source] [DecidableEq Event] [DecidableEq Outcome
     (polling : Polling) (interpret : Event → List String × Except Diagnostic Job) :
     Backend Event Job Diagnostic (Except Error Outcome) where
   interpret := interpret
-  run emit := do
+  run emit := ExceptT.run do
     let mut cursor := Cursor.initial attempt source
     let mut idle := 0
     repeat
-      if ← polling.cancelled then return .error .cancelled
-      match ← poll reader cursor limit with
-      | .error failure => return .error failure
-      | .ok progress =>
-        for row in progress.reports do emit row.report
-        if let some outcome := progress.cursor.outcome then return .ok outcome
-        cursor := progress.cursor
-        if progress.reports.isEmpty then
-          if ← polling.cancelled then return .error .cancelled
-          if idle == polling.maxIdlePolls then return .error .idleBudgetExhausted
-          idle := idle + 1
-          polling.wait
-        else
-          idle := 0
-    return .error .cancelled
+      if ← polling.cancelled then throw .cancelled
+      let progress ← ExceptT.mk (poll reader cursor limit)
+      for row in progress.reports do emit row.report
+      if let some outcome := progress.cursor.outcome then return outcome
+      cursor := progress.cursor
+      if progress.reports.isEmpty then
+        if ← polling.cancelled then throw .cancelled
+        if idle == polling.maxIdlePolls then throw .idleBudgetExhausted
+        idle := idle + 1
+        polling.wait
+      else
+        idle := 0
+    throw .cancelled
 
 end Hydra.Evaluator.Remote

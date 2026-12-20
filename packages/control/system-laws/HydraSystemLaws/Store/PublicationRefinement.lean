@@ -8,7 +8,7 @@ public import HydraStoreNixLaws.RealizationObservations
 public import HydraStoreNixLaws.RealizationRefinement.GeneratedInvocation
 import HydraNixLaws.Realization
 import all HydraStoreNixLaws.RealizationRefinement.GeneratedInvocation
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraEvaluationLaws.Execution.JobPublication
 import all HydraStore.PublicationSelection
 import all HydraStoreApi.AdmissibleRealization
@@ -159,42 +159,6 @@ open Hydra.Agent.NixInvocation
 open Hydra.Realization Hydra.Realization.Acceptance
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {b : α} {s t : World}
-    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t := by
-  cases x with
-  | error e =>
-    exfalso
-    apply Triple.of_ok h
-    set_option experimental.vcgen true in vcgen
-    contradiction
-  | ok a =>
-    have ⟨h1, h2⟩ : a = b ∧ s = t := by
-      apply Triple.of_ok h
-      set_option experimental.vcgen true in vcgen
-      · rename_i _ heq _ _; cases heq; assumption
-      · assumption
-    exact ⟨congrArg Except.ok h1, h2⟩
-
 variable {nix dir : System.FilePath} {source target : Nix.Client} {job : Hydra.Evaluator.Iets.Job}
   {name terminal : String} {additional : List String} {s t a b : World}
   {result : Realization.GeneratedResult} {rows : List TraceRow}
@@ -214,20 +178,20 @@ public theorem auditGenerated_calls
   obtain ⟨root, client, store, _⟩ := producer.selection
   unfold auditGenerated at audit
   simp only [root, client, store, output, requested] at audit
-  obtain ⟨reply, u, queried, rest⟩ := eio_bind_ok audit
+  obtain ⟨reply, u, queried, rest⟩ := EIO.bind_ok audit
   split at rest
   case isFalse =>
-    obtain ⟨_, _, thrown, _⟩ := eio_bind_ok rest
-    exact (eio_throw_ok thrown).elim
+    obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok rest
+    exact (EIO.throw_ok_absurd thrown).elim
   rename_i zero
-  obtain ⟨parsed, v, decoded, rest⟩ := eio_bind_ok rest
-  obtain ⟨read, rfl⟩ := io_ofExcept_ok decoded
+  obtain ⟨parsed, v, decoded, rest⟩ := EIO.bind_ok rest
+  obtain ⟨read, rfl⟩ := IO.ofExcept_ok decoded
   split at rest
   case isFalse =>
-    obtain ⟨_, _, thrown, _⟩ := eio_bind_ok rest
-    exact (eio_throw_ok thrown).elim
+    obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok rest
+    exact (EIO.throw_ok_absurd thrown).elim
   rename_i accepted
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok rest
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest
   unfold Selected.checkTrace at accepted
   split at accepted
   case isFalse => cases accepted

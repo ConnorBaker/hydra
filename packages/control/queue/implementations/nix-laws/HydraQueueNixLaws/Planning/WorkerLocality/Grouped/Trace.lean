@@ -5,7 +5,7 @@ public import HydraQueueNixLaws.Planning.WorkerLocality.Trace
 import all HydraQueueNix.Planning.WorkerLocality
 import all HydraQueueNix.Planning.WorkerLocality.Grouped
 import all HydraQueueNixLaws.Planning.WorkerLocality.Trace
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Acceptance requires a strict grouped improvement inside the same
 budget as the additive solve. -/
@@ -17,27 +17,10 @@ open Hydra.Controller.DurableQueue.RealizationEligibility (Policy)
 open Hydra.Scheduler.Locality.Grouped (improves)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α} {s t : Token} :
+private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α} {s t : World} :
     (tryCatch x f) s = .ok a t ↔
       x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ f e u = .ok a t := by
   constructor
@@ -51,7 +34,7 @@ private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α
 end
 
 variable {offers : Capture} {policy : Policy} {incumbent : Snapshot.Plan}
-  {clock : IO Nat} {group : ObserveGroup} {s t : Token}
+  {clock : IO Nat} {group : ObserveGroup} {s t : World}
   {advice : PhaseAdvice.Advice offers.snapshot incumbent}
 
 private theorem checked {authority : LedgerLineage} {batch : Array (Target offers policy)}
@@ -70,24 +53,24 @@ private theorem checked {authority : LedgerLineage} {batch : Array (Target offer
   split at ok
   case isFalse =>
     rename_i same
-    rw [pure_apply] at ok
+    rw [EIO.pure_eq] at ok
     cases ok
     rw [advice.changed_iff.mpr changed] at same
     exact False.elim (same rfl)
-  obtain ⟨response, a, priced, rest⟩ := bind_ok.mp ok
+  obtain ⟨response, a, priced, rest⟩ := EIO.bind_ok ok
   cases response with
-  | none => dsimp only at rest; rw [pure_apply] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  | none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
   | some result =>
     obtain ⟨last, changes⟩ := result
     dsimp only at rest
     split at rest
-    case isFalse => rw [pure_apply] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-    obtain ⟨_, b, verify, rest⟩ := bind_ok.mp rest
-    obtain ⟨final, _, timed, done⟩ := bind_ok.mp rest
+    case isFalse => rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+    obtain ⟨_, b, verify, rest⟩ := EIO.bind_ok rest
+    obtain ⟨final, _, timed, done⟩ := EIO.bind_ok rest
     split at done
-    case isFalse => rw [pure_apply] at done; cases done; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+    case isFalse => rw [EIO.pure_eq] at done; cases done; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
     rename_i bounds
-    rw [pure_apply] at done
+    rw [EIO.pure_eq] at done
     cases done
     simp only [Bool.and_eq_true, decide_eq_true_eq] at bounds
     exact ⟨rfl, last, changes, a, b, final, priced, by assumption, verify, timed,
@@ -117,21 +100,21 @@ public theorem refine_changed {config : Config} {observe : Observe}
       start ≤ after ∧ after ≤ last ∧ last ≤ final ∧ final < deadline := by
   unfold refine attempt at ok
   split at ok
-  · rw [pure_apply] at ok
+  · rw [EIO.pure_eq] at ok
     cases ok
     exact False.elim (changed (by simp [PhaseAdvice.Advice.result]))
   split at ok
-  case isFalse => rw [pure_apply] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  case isFalse => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
   split at ok
-  case isTrue => rw [pure_apply] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  case isTrue => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
   cases lineage with
-  | none => dsimp only at ok; rw [pure_apply] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  | none => dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
   | some authority =>
     dsimp only at ok
     split at ok
     case isFalse =>
       rcases tryCatch_ok.mp ok with h | ⟨_, _, _, h⟩ <;>
-        rw [pure_apply] at h <;> cases h <;>
+        rw [EIO.pure_eq] at h <;> cases h <;>
         exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
     rcases tryCatch_ok.mp ok with h | ⟨e, u, _, h⟩
     · obtain ⟨u, trace, start, batch, estimate, after, a, first, early, _, _,
@@ -142,7 +125,7 @@ public theorem refine_changed {config : Config} {observe : Observe}
       exact ⟨authority, u, start, a, b, batch.toList, estimate, cut, c, after, last,
         changes, x, y, final, rfl, trace, first, verify, probed, improvement,
         by simpa using priced, strict, again, timed, early, bounds⟩
-    · rw [pure_apply] at h
+    · rw [EIO.pure_eq] at h
       cases h
       exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
 

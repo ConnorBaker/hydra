@@ -17,6 +17,8 @@ public import HydraQueuePostgresLaws.RegistrationAdmission.Identity
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Early
 
+open Hydra.WP
+
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoint
   Hydra.WP Std.WP
 
@@ -30,12 +32,10 @@ local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
-local notation "Token" => World
-
 /-- The actual guarded registration returned this key. The checkpoint
 operation immediately following it appends only for an empty predecessor. -/
 public def Recorded (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
-    (page : Page) (item : SelectedIntent) (key : Key) (needed : Bool) (s t : Token) : Prop :=
+    (page : Page) (item : SelectedIntent) (key : Key) (needed : Bool) (s t : World) : Prop :=
   ∃ v u, accept (ledger source writer c) (policy c rule) g (predecessor needed) page item.evidence s = .ok () v ∧
     ensure source c item v = .ok (.registered key) u ∧
     finish (ledger source writer c) (policy c rule) g (predecessor needed) page item.evidence u = .ok () t
@@ -108,7 +108,7 @@ end
 /-- The checkpoint query on the source-bound ledger returned this
 snapshot of the first ordinals. -/
 public def Observed (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
-    (count : Nat) (p : Position) (rows : Rows) (a b : Token) : Prop :=
+    (count : Nat) (p : Position) (rows : Rows) (a b : World) : Prop :=
   ∃ sql reply, statement (policy c rule) g 0 count = .ok sql ∧
     ledger source writer c sql true a = .ok reply b ∧ parse reply = .ok ⟨p, rows⟩
 

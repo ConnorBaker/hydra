@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraQueueLaws.Registry.ReportMaterialization.Interrupted
 import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
@@ -21,12 +23,12 @@ open Hydra.Protocol.ReportMaterialization.Ordered (Prefix session round prefix_t
 open Hydra.Realization.Registration (Intent Origin)
 
 variable {Source Id Input Provenance Event Job Diagnostic Terminal Observation Selection Evidence : Type}
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Item" => Intent Attempt (List String) Selection Evidence
 local notation "Citation" => Core.AcceptedReport Id Input Provenance Job
 local notation "Checkpoint" => Core.State Source Id Input Provenance Event Job Diagnostic Terminal
 
-variable [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation] {s t : Token}
+variable [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation] {s t : World}
 
 /-- A registration IO error at the actual step boundary follows a successful
 poll. Just the rows through the interrupted row are classified. The successful
@@ -74,7 +76,7 @@ variable {interpret : Event → List String × Except Diagnostic Job} {observe :
     {pairs : List (Intent Attempt (List String) Selection Evidence × Key)}
     {item : Intent Attempt (List String) Selection Evidence}
     {rest : List (Intent Attempt (List String) Selection Evidence)}
-    {rep : Token → Hydra.Realization.Registration.State Attempt (List String) Selection Evidence → Prop}
+    {rep : World → Hydra.Realization.Registration.State Attempt (List String) Selection Evidence → Prop}
     {start : Hydra.Realization.Registration.State Attempt (List String) Selection Evidence}
 
 /-- Stop after the last request, with no checkpoint in any extension of

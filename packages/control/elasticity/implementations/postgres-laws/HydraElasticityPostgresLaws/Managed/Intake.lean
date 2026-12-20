@@ -25,24 +25,6 @@ open Hydra.Sql.Postgres (Transaction)
 
 open Hydra.WP Std.WP
 
-set_option experimental.vcgen true
-
-private theorem eioBindOk {α β : Type} {x : IO α} {f : α → IO β} {b : β}
-    {s t : ST.Internal.Void IO.RealWorld}
-    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  vcgen
-  rename_i a u hx _ _ hf hb ht
-  subst hb ht
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {α : Type} {a b : α} {s t : ST.Internal.Void IO.RealWorld}
-    (h : (pure a : IO α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  vcgen
-  · assumption
-  · assumption
-
 -- All variable-width fields are hex, UUIDs or decimal integers.
 
 /-- Every successful scheduler attachment keeps the exact original receipt
@@ -56,10 +38,10 @@ public theorem preserves {tx c who a b result}
       result.1 = {original.store with grant := bound.store.grant} ∧
       result.2 = original.capacity := by
   unfold attach at ok
-  obtain ⟨original, u, first, rest⟩ := eioBindOk ok
-  obtain ⟨stamped, v, _, rest⟩ := eioBindOk rest
-  obtain ⟨bound, w, second, done⟩ := eioBindOk rest
-  obtain ⟨eqRes, rfl⟩ := eioPureEq done
+  obtain ⟨original, u, first, rest⟩ := EIO.bind_ok ok
+  obtain ⟨stamped, v, _, rest⟩ := EIO.bind_ok rest
+  obtain ⟨bound, w, second, done⟩ := EIO.bind_ok rest
+  obtain ⟨eqRes, rfl⟩ := EIO.pure_ok done
   cases eqRes
   exact ⟨original, u, stamped, v, bound, first, second, rfl, rfl⟩
 

@@ -16,7 +16,7 @@ import all HydraRegistryLaws.JobsetRunRegistry.Recovery
 import all Grpc.Health
 import all Grpc.Server
 import all HydraTransport.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-!
 # Register invocations at a native listener
@@ -31,36 +31,10 @@ namespace Hydra.Controller.JobsetRunRegistry.GrpcObservation
 
 open Hydra.Protocol.JobsetRegistration
 open Hydra.Controller.JobsetRunRegistry.Grpc (ByteRegistry Admitted registerHandler registrationResponse)
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Input" => Service.Command (ByteArray × ByteArray) ByteArray ByteArray
 local notation "Receipt" => Registration ByteArray ByteArray
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_toBaseIO_bind {ε α β : Type} (x : EIO ε α) (k : Except ε α → IO β) (u : Token) :
-    (liftM (m := BaseIO) x.toBaseIO >>= k) u =
-      match x u with
-      | .ok a w => k (.ok a) w
-      | .error e w => k (.error e) w := by
-  have hlift : ∀ {γ : Type} (b : BaseIO γ) (s : Hydra.WP.World),
-      (liftM (m := BaseIO) b : IO γ) s = .ok (b s).val (b s).state := by
-    intro γ b s
-    apply Hydra.WP.Triple.ok_of
-    vcgen
-    all_goals (cases hbs : b s; simp_all)
-  rw [Hydra.WP.EIO.bind_of_ok k (hlift x.toBaseIO u)]
-  cases hx : x u with
-  | ok a w => rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr hx]
-  | error e w => rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr hx]
-
-end
 
 /-- The service table constructed by the native registry executable. -/
 public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
@@ -73,7 +47,7 @@ input history is supplied independently of both the rows and any reply. -/
 public structure Invocation where
   registry : ByteRegistry
   bytes : ByteArray
-  start : Token
+  start : World
 
 /-- An append must cite an admitted Register occurrence for this command.
 A definitive port answer must accept the very same allocation. An IO error
@@ -112,24 +86,20 @@ public theorem incompatible {i : Invocation} {cmd : Input} {attempt answer finis
 /-- The same port action accounts for the result before encoding and for
 the server response, with the same IO boundaries. -/
 public theorem invoked {i : Invocation} (request : Admitted authority i.bytes scope trigger submission candidate) :
-    ∃ (answer : Except IO.Error Receipt) (finish : Token),
+    ∃ (answer : Except IO.Error Receipt) (finish : World),
       (i.registry.ensure scope trigger submission candidate).toBaseIO i.start = ⟨answer, finish⟩ ∧
       registerHandler authority i.registry i.bytes i.start =
         .ok (registrationResponse authority scope trigger answer) finish := by
   rw [Grpc.registerHandler_eq _ _ _ _ _ _ _ request]
   refine ⟨_, _, rfl, ?_⟩
-  rw [eio_toBaseIO_bind]
+  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
   cases action : i.registry.ensure scope trigger submission candidate i.start with
-  | error e finish =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr action]
-    exact eio_pure_refl _ _
-  | ok r finish =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr action]
-    exact eio_pure_refl _ _
+  | error e finish => exact EIO.pure_eq _ _
+  | ok r finish => exact EIO.pure_eq _ _
 
 /-- An unavailable response from this admitted handler witnesses a failure
 of the exact port action. The error does not decide whether it committed. -/
-public theorem unavailable {i : Invocation} {finish : Token} {bytes : ByteArray} {status : _root_.Grpc.Status}
+public theorem unavailable {i : Invocation} {finish : World} {bytes : ByteArray} {status : _root_.Grpc.Status}
     (request : Admitted authority i.bytes scope trigger submission candidate)
     (reply : registerHandler authority i.registry i.bytes i.start = .ok (bytes, status) finish)
     (failure : status.code = .unavailable) :
@@ -157,7 +127,7 @@ public theorem origin {calls : List Invocation}
     (cut : Promotion.Cut (Issued authority calls) scope) {run : Run ByteArray ByteArray}
     (member : (trigger, run) ∈ cut.rows) :
     ∃ i ∈ calls, Admitted authority i.bytes scope trigger run.request run.binding ∧
-      ∃ (answer : Except IO.Error Receipt) (finish : Token),
+      ∃ (answer : Except IO.Error Receipt) (finish : World),
         (i.registry.ensure scope trigger run.request run.binding).toBaseIO i.start = ⟨answer, finish⟩ ∧
         (answer = .ok (.accepted run) ∨ ∃ e, answer = .error e) ∧
         registerHandler authority i.registry i.bytes i.start =
@@ -178,7 +148,7 @@ public theorem origin {calls : List Invocation}
 /-- A definitive result from this port action agrees with the backend's
 linearization at the supplied registry. The IO error case makes no claim
 about the commit. -/
-public def Corresponds (registry : ByteRegistry) (start : Token)
+public def Corresponds (registry : ByteRegistry) (start : World)
     (state : Service.State (ByteArray × ByteArray) ByteArray ByteArray Hydra.Evaluator.Journal.Attempt)
     (cmd : Input) : Prop :=
   ∀ answer finish,
@@ -272,7 +242,7 @@ received by this native page call decodes to its prescribed rows.
 The original query supplies the cursor and the uncapped limit. -/
 public theorem page_projection {endpoint : IO Grpc.Endpoint} {resolve : Hydra.Transport.Grpc.AddressResolver}
     {after : UInt64} {limit : Nat} {rows : Array (ByteArray × Run ByteArray ByteArray)}
-    {s t : Token} (returned : (Grpc.client authority endpoint resolve).page scope after limit s = .ok rows t) :
+    {s t : World} (returned : (Grpc.client authority endpoint resolve).page scope after limit s = .ok rows t) :
     ∃ body, Grpc.PageBody authority endpoint resolve scope after limit s body ∧
       ∀ (view : Snapshot ByteArray ByteArray ByteArray ByteArray) old,
         let q := Hydra.Protocol.JobsetRegistryRead.Command.page scope after limit
@@ -288,7 +258,7 @@ public theorem page_projection {endpoint : IO Grpc.Endpoint} {resolve : Hydra.Tr
 body sent for this admitted request. Only the actual successful encoding
 at this port must decode faithfully. The client result is not assumed. -/
 public structure RegisterExchange (authority : ByteArray) (cmd : Input) (i : Invocation)
-    (endpoint : IO Grpc.Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver) (s t : Token) : Prop where
+    (endpoint : IO Grpc.Endpoint) (resolve : Hydra.Transport.Grpc.AddressResolver) (s t : World) : Prop where
   /-- The handler accepts the invocation bytes as this exact registration command. -/
   admitted : Admitted authority i.bytes cmd.call.address.1 cmd.call.address.2
     cmd.call.submission cmd.candidate
@@ -304,7 +274,7 @@ public structure RegisterExchange (authority : ByteArray) (cmd : Input) (i : Inv
       Grpc.DecodesRegistration authority cmd.call.address.1 cmd.call.address.2 body answer
 
 variable {i : Invocation} {endpoint : IO Grpc.Endpoint}
-  {resolve : Hydra.Transport.Grpc.AddressResolver} {s t : Token}
+  {resolve : Hydra.Transport.Grpc.AddressResolver} {s t : World}
 
 private theorem RegisterExchange.receipt {cmd : Input}
     (exchange : RegisterExchange authority cmd i endpoint resolve s t) :

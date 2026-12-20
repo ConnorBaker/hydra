@@ -6,7 +6,7 @@ public import HydraWorker.ExecutionAuthority.Completion
 import all HydraWorker.NamedAuthority.Worker
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWorker.NamedAuthority.Completion
 public import HydraWorkerLaws.ExecutionAuthority.Completion
 
@@ -17,38 +17,8 @@ open Hydra.Agent.ExecutionAuthority Hydra.Completion
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
-private theorem eio_throw_absurd {α : Type} {e : IO.Error} {a : α} {s t : Token}
-    (h : (throw e : IO α) s = .ok a t) : False :=
-  Triple.of_ok (show (MonadExceptOf.throw e : EIO IO.Error α) s = .ok a t from h)
-    (Triple.intro fun u _ =>
-      (Spec.throw_EIO (ε := IO.Error) (α := α) e
-        (fun r v => r = a → v = t → False) (fun _ _ => True)).le_wp u trivial)
-
 variable {route : Route} {call : Call} {worker : Worker UInt64 UInt64 String Output}
-  {h : DispatchHandle} {s t : Token}
+  {h : DispatchHandle} {s t : World}
 
 /-- Installing a local admission check preserves the configured claim source. -/
 public theorem UsesJournal.withLaunchCheck {source : ClaimSource}
@@ -62,9 +32,9 @@ private theorem installed
     UsesJournal worker route call source ∧
     ∀ h, worker.UsesExecutionAt h (route.execution call h) := by
   unfold openWorker openDirectWorker at opened
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok opened
-  obtain ⟨_, _, _, ret⟩ := eio_bind_ok rest
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok ret
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
+  obtain ⟨_, _, _, ret⟩ := EIO.bind_ok rest
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok ret
   exact ⟨⟨rfl, rfl⟩, fun _ => rfl⟩
 
 /-- Opening the worker fixes the claim source in its launch journal. -/
@@ -90,9 +60,9 @@ public theorem complete_resolve {classify : Except IO.Error Output → IO (Optio
   obtain ⟨_, _, _, u, _, _, _, _, guard⟩ := Worker.complete_proposed completed
   have called := guard.call_at uses
   simp only [Route.execution, and_self, ↓reduceIte] at called
-  obtain ⟨reply, _, ran, ret⟩ := eio_bind_ok called
-  cases reply <;> try exact absurd (eio_throw_absurd ret) False.elim
-  obtain ⟨heq, rfl⟩ := eio_pure_ok ret
+  obtain ⟨reply, _, ran, ret⟩ := EIO.bind_ok called
+  cases reply <;> try exact absurd (EIO.throw_ok_absurd ret) False.elim
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
   cases heq
   exact ⟨_, ran⟩
 

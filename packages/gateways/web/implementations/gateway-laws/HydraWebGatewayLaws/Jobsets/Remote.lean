@@ -45,7 +45,7 @@ public import HydraWebGatewayLaws.Jobsets.Notifications
 public import HydraWebLocalLaws.Jobsets
 public import HydraCompletionPostgresLaws.Store
 public import HydraCompletionSQLiteLaws.Store
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWeb.Jobsets.Remote.Stores
 import all HydraWeb.Jobsets.Remote.Gateway
 import all HydraWeb.Jobsets.SelectedPublication
@@ -89,16 +89,13 @@ public theorem RemoteConfig.headless_gateway {remote : RemoteConfig}
 grant to confirm a terminal decision and no remaining hold for that grant. -/
 public theorem RemoteConfig.planned_step {remote : RemoteConfig} (planned : remote.plannedRealization = true)
     (worker : NativeWorker.Pool) (key : Key) (job : Iets.Job) (output : String)
-    (s t : ST.Internal.Void IO.RealWorld) :
+    (s t : Hydra.WP.World) :
     remote.advanceWorker worker key job output s = .ok () t ↔
       worker.advanceGranted key job output s = .ok true t := by
   simp only [advanceWorker, planned, ite_true]
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : ST.Internal.Void IO.RealWorld}
-      (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   constructor
   · intro done
-    obtain ⟨b, w, called, finish⟩ := step done
+    obtain ⟨b, w, called, finish⟩ := Hydra.WP.EIO.bind_ok done
     cases b with
     | false => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok finish; vcgen
     | true =>
@@ -162,7 +159,7 @@ public theorem directBuild_result_iff (selection job history active cached winne
 the authoritative read to the display function, even if no result survived. -/
 private theorem RemoteService.readUnreserved_shared
     {service : RemoteService} {intent : SelectedIntent} {key : Key}
-    {s u v t : ST.Internal.Void IO.RealWorld} {pool runtime store evidence history winner}
+    {s u v t : Hydra.WP.World} {pool runtime store evidence history winner}
     (direct : Hydra.Web.Jobsets.Stores.worker service.stores = none) (shared : Hydra.Web.Jobsets.Stores.shared service.stores = some pool)
     (decoded : WorkEvidence.decode intent s = .ok evidence u)
     (origin : service.dispatcher u = .ok (runtime, store) v)
@@ -183,7 +180,7 @@ private theorem RemoteService.readUnreserved_shared
 only status. The local observation is selected by the same work key. -/
 private theorem RemoteService.readUnreserved_ordinary
     {service : RemoteService} {intent : SelectedIntent} {key : Key}
-    {s u t : ST.Internal.Void IO.RealWorld} {evidence history}
+    {s u t : Hydra.WP.World} {evidence history}
     (direct : Hydra.Web.Jobsets.Stores.worker service.stores = none) (ordinary : Hydra.Web.Jobsets.Stores.shared service.stores = none)
     (noPublication : Hydra.Web.Jobsets.Stores.publication service.stores = none)
     (decoded : WorkEvidence.decode intent s = .ok evidence u)
@@ -203,7 +200,7 @@ private theorem RemoteService.readUnreserved_ordinary
 /-- The roster is a configuration projection. The optional pool reading
 comes from the installed queue callback after the jobset listing. -/
 public theorem RemoteService.operations_queue {service : RemoteService} {evaluators : Array Machine}
-    {s t : ST.Internal.Void IO.RealWorld} {status : Operations}
+    {s t : Hydra.WP.World} {status : Operations}
     (read : service.operations evaluators s = .ok status t) :
     status.realizationRoutes = service.remote.namedQueue.bind (·.realizationRoutes) ∧
       ∃ a b c d e, service.list a = .ok status.jobsets b ∧
@@ -211,24 +208,21 @@ public theorem RemoteService.operations_queue {service : RemoteService} {evaluat
         (service.scheduled.elim (pure none) (·.routeHolds)) c = .ok status.realizationHolds d ∧
         (service.scheduled.elim (pure none) (·.resources)) d = .ok status.resources e ∧
         (service.scheduled.elim (pure none) (·.routeLoads)) e = .ok status.realizationLoads t := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : ST.Internal.Void IO.RealWorld}
-      (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   unfold operations at read
   cases hw : service.remote.realizationWorker
   case' none =>
     cases hd : service.direct
     case' some pair => obtain ⟨_, _⟩ := pair
     all_goals simp only [hw, hd] at read
-    case' some => obtain ⟨_, _, _, read⟩ := step read
+    case' some => obtain ⟨_, _, _, read⟩ := Hydra.WP.EIO.bind_ok read
   case' some => simp only [hw] at read
   all_goals
-    obtain ⟨⟨_, _⟩, a, _, read⟩ := step read
-    obtain ⟨js, b, listed, read⟩ := step read
-    obtain ⟨rc, c, checked, read⟩ := step read
-    obtain ⟨rh, d, holds, read⟩ := step read
-    obtain ⟨res, e, resources, read⟩ := step read
-    obtain ⟨rl, f, loads, read⟩ := step read
+    obtain ⟨⟨_, _⟩, a, _, read⟩ := Hydra.WP.EIO.bind_ok read
+    obtain ⟨js, b, listed, read⟩ := Hydra.WP.EIO.bind_ok read
+    obtain ⟨rc, c, checked, read⟩ := Hydra.WP.EIO.bind_ok read
+    obtain ⟨rh, d, holds, read⟩ := Hydra.WP.EIO.bind_ok read
+    obtain ⟨res, e, resources, read⟩ := Hydra.WP.EIO.bind_ok read
+    obtain ⟨rl, f, loads, read⟩ := Hydra.WP.EIO.bind_ok read
     have hok : status.realizationRoutes = service.remote.namedQueue.bind (·.realizationRoutes) ∧
         js = status.jobsets ∧ rc = status.realizationChecks ∧
         rh = status.realizationHolds ∧ res = status.resources ∧
@@ -242,7 +236,7 @@ public theorem RemoteService.operations_queue {service : RemoteService} {evaluat
 /-- For a consumer using the disclosed configuration, the displayed IDs
 are in route order, without duplicates, and exactly index its client map. -/
 public theorem RemoteService.operations_roster {service : RemoteService} {evaluators : Array Machine}
-    {s t : ST.Internal.Void IO.RealWorld} {status : Operations}
+    {s t : Hydra.WP.World} {status : Operations}
     {queue : NamedQueue.Config} {roster : NamedQueue.SchedulerRoster}
     {connect : NamedRealizationConsumer.Route → α} {clients : Std.HashMap UInt64 α}
     (read : service.operations evaluators s = .ok status t)
@@ -264,7 +258,7 @@ public theorem RemoteService.operations_routeHolds {service : RemoteService} {ev
     {registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}
     {encode : String → Array (String × Option String) → ByteArray}
     {lineage : Hydra.Completion.LedgerLineage} {identity : String}
-    {u v s t : ST.Internal.Void IO.RealWorld} {status : Operations} {rows : Array RouteHold}
+    {u v s t : Hydra.WP.World} {status : Operations} {rows : Array RouteHold}
     (opened : NamedQueue.openSQLiteWithIdentity sqlite database queue registry encode u =
       .ok (gateway, lineage, identity) v)
     (configured : service.remote.namedQueue = some queue)
@@ -297,7 +291,7 @@ public theorem RemoteService.operations_routeLoads {service : RemoteService} {ev
     {registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}
     {encode : String → Array (String × Option String) → ByteArray}
     {lineage : Hydra.Completion.LedgerLineage} {identity : String}
-    {u v s t : ST.Internal.Void IO.RealWorld} {status : Operations} {rows : Array RouteLoad}
+    {u v s t : Hydra.WP.World} {status : Operations} {rows : Array RouteLoad}
     (opened : NamedQueue.openSQLiteWithIdentity sqlite database queue registry encode u =
       .ok (gateway, lineage, identity) v)
     (configured : service.remote.namedQueue = some queue)

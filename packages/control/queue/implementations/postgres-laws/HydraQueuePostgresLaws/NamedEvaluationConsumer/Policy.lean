@@ -12,12 +12,10 @@ namespace Hydra.Controller.NamedEvaluationConsumer.Postgres
 
 open Hydra.Completion RemoteEvaluationWork Hydra.WP Std.WP
 
-local notation "Token" => World
-
 /-- Successful policy selection inspected the exact raw binding returned by
 the guarded enrollment read. The mode cannot substitute a current default. -/
 public theorem policy_selected {source writer : Hydra.Sql.Postgres.Transaction}
-    {c : DurableQueue.PostgresAdmission.Identity.Config} {call assignment mode selected} {s t : Token}
+    {c : DurableQueue.PostgresAdmission.Identity.Config} {call assignment mode selected} {s t : World}
     (ok : policyAt source writer c call assignment mode s = .ok selected t) :
     ∃ item scope request binding attempt u,
       DurableQueue.PostgresAdmission.Identity.checkedEnrollment source writer c call s = .ok (some item) u ∧

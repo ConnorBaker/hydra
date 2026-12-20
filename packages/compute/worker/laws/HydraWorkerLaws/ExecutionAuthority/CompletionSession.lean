@@ -4,6 +4,7 @@ public import HydraWorker.ExecutionAuthority.Completion
 public import HydraWorker.ExecutionAuthority.CompletionHistory
 public import HydraAuthoritySession.Execution.Protocol.CompletionSession
 public import HydraCompletionApi.Execution
+public import HydraFoundationProof.WP
 import all HydraWorkerLaws.ExecutionAuthority.Report
 import all HydraCompletionApi.Execution
 import all HydraCompletionApi.EvidencedCompletion
@@ -17,6 +18,7 @@ operation and descriptor from the dispatch observed in the same history. -/
 namespace Hydra.Agent.ExecutionAuthority.CompletionHistory
 
 open Hydra.Completion
+open Hydra.WP
 open Control (DispatchHandle)
 
 variable {s t : Ledger} {h : DispatchHandle} {k : Key} {a : Authorized.Assignment}
@@ -151,7 +153,6 @@ public theorem confirmed {first : Ledger}
         (.alreadyCommitted, t) :=
   confirmed_from_grant pending (grants prefixSteps) positive suffix
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Store" => EvidenceStore UInt64 UInt64 String ByteArray
 
 /-- Adapter premise for three ordered calls in one protected history.
@@ -159,7 +160,7 @@ Intervening transitions may include comparison attempts and lost replies.
 The store must explain the actual guard invoked by the worker. -/
 public def Explains (store : Store) (handle : DispatchHandle) (bytes : ByteArray)
     (result : Authorized.ResolveResult) (answer : Evidenced.Observation ByteArray)
-    (a b c d e f : Token) (after : Ledger) : Prop :=
+    (a b c d e f : World) (after : Ledger) : Prop :=
   store.dispatch handle.key a = .ok (some handle.dispatch) b →
   store.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment
     (.succeeded bytes) c = .ok result d →
@@ -180,7 +181,7 @@ public theorem worker_session {Output : Type}
     {worker : Worker UInt64 UInt64 String Output (Evidenced.Decision ByteArray)}
     {store : Store} {classify : Except IO.Error Output → IO (Option (Evidenced.Decision ByteArray))}
     {result : Authorized.ResolveResult} {answer : Evidenced.Observation ByteArray}
-    {a b c d e f : Token} {cut : Ledger}
+    {a b c d e f : World} {cut : Ledger}
     (uses : worker.UsesExecutionAt h store.execution)
     (dispatch : store.dispatch h.key a = .ok (some h.dispatch) b)
     (proposal : worker.complete h classify c = .ok (.proposed (.succeeded bytes) (.ok result)) d)

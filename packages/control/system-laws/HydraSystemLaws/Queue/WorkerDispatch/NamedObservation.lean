@@ -5,7 +5,7 @@ public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 public import HydraWorkerSession.Protocol.WorkerControl.Scoped
 public import HydraWorker.ReservationScope.Core
 import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Recover the single observation projection of a named client from an
 ordinary Control invocation. Work placement and cache continuity are
@@ -18,8 +18,8 @@ open Hydra.Agent.Control (DispatchHandle Snapshot)
 open Hydra.Controller.NamedRealizationConsumer (Identity Ledger)
 open Hydra.Protocol.WorkerControl
 open Client.NamedControl (Listener Paired Permitted)
+open Hydra.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
 
 variable {listener : Listener} {server : _root_.Grpc.Server} {call : Call}

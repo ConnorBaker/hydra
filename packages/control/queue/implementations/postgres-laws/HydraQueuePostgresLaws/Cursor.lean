@@ -15,9 +15,7 @@ open Hydra.WP Std.WP
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
-local notation "Token" => World
-
-variable {tx : Tx} {s : Scope} {u v : Token}
+variable {tx : Tx} {s : Scope} {u v : World}
 
 /-- Successful validated decoding leaves the IO state unchanged. -/
 public theorem ofExcept_ok {α : Type} {x : Except String α} {a : α} :

@@ -9,7 +9,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.Early
 import all HydraCompletionPostgres.ResourceReserved
 import all HydraQueuePostgres.RegistrationAdmission.Enrollment
 public import HydraWorker.ReservationScope.Core
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Early
@@ -35,12 +35,10 @@ set_option experimental.vcgen true
 
 namespace Reconcile
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- Exact registration and queue checks following a checkpoint repair. -/
 public def RepairedGroup (l : GroupLink) (render : Render) (scope : String)
     (token : ByteArray) (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∃ link a trigger b g x item key y rows z decision,
     verifiedGroup l s = .ok link a ∧
     triggerAt link.evaluator scope token placement a = .ok trigger b ∧

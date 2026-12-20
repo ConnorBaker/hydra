@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraWorkerServer.Grpc
 public import HydraWorkerRpc.WorkerDispatch.Grpc
 public import HydraQueueLaws.WorkerDispatch.Projected
@@ -15,10 +17,10 @@ open Hydra.Agent.Control (DispatchHandle Snapshot)
 open Hydra.Agent.ExecutionAuthority (Worker)
 open Hydra.Controller.NamedRealizationConsumer (Identity)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 variable {call : String → String → ByteArray → IO _root_.Grpc.CallResult}
-    {h : DispatchHandle} {snap : Snapshot} {s t : Token}
+    {h : DispatchHandle} {snap : Snapshot} {s t : World}
     {id : Identity} {activation : String} {allowed : UInt64}
     {worker : Worker UInt64 UInt64 String Hydra.Store.Realization.Bundle Decision}
 
@@ -36,7 +38,7 @@ public theorem matched_interpreter
 the native client and interpreter results. The relation may record which
 server invocation accounts for each client observation. No such relation is
 inferred from repeated identical replies. -/
-public theorem paired (linked : Token → Token → Token → Token → Prop)
+public theorem paired (linked : World → World → World → World → Prop)
     (native : ∀ u v, Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ id.scope u =
         .ok (.ok (.observation (some snap))) v →
       ∃ a b, linked u v a b ∧

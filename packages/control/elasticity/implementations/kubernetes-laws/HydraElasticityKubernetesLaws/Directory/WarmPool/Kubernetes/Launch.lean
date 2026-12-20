@@ -2,6 +2,7 @@ module
 
 public import HydraElasticityKubernetesLaws.WarmPool.Readiness
 public import HydraWorkerLaws.Protocol.NamedAuthority
+public import HydraFoundationProof.WP
 
 /-! Pair a successful activation with one subsequent direct Start.
 The named authority identifies the claim cut. The caller must establish
@@ -11,14 +12,12 @@ namespace Hydra.Controller.WarmPool.Kubernetes
 
 open Hydra.Agent (WorkerInstance)
 open Hydra.Agent.Control (DispatchHandle)
-open Hydra.Agent.NamedAuthority Hydra.Protocol.NamedAuthority
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.Agent.NamedAuthority Hydra.Protocol.NamedAuthority Hydra.WP
 
 /-- At this claim invocation, plain acquisition is ruled out and
 any fresh acquisition requires the retained worker instance. -/
 public def Enforces (direct : Agent.Recovery.DirectJournal) (h : DispatchHandle)
-    (retained : WorkerInstance) (s t : Token) : Prop :=
+    (retained : WorkerInstance) (s t : World) : Prop :=
   direct.journal.claim h.key h.dispatch s ≠ .ok .acquired t ∧
   ∀ presented, direct.claimAt presented h.key h.dispatch s = .ok .acquired t →
     presented = retained
@@ -29,7 +28,7 @@ the activation at that claim, the worker used exactly that Pod UID.
 The gate may have changed before the handoff. -/
 public theorem activated_start {config : Config} {target : Target}
     {ledger : Ledger} {p : Provider} {grace : Nat} {clock : IO Nat}
-    {worker : Worker} {since idle : Option Idle} {a b c d s t : Token}
+    {worker : Worker} {since idle : Option Idle} {a b c d s t : World}
     {route : Route} {observe : IO (String × Option String)}
     {store : Completion.ReservedStore} {direct : Agent.Recovery.DirectJournal}
     {executor : Agent.ExecutionAuthority.Worker UInt64 UInt64 String Output}

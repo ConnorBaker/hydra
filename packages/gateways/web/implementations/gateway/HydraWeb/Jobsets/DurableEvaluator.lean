@@ -122,12 +122,12 @@ private def initial (run : DurableReceipt) (evaluator : DurableEvaluator Event J
 in for an absent attempt or terminal observation. -/
 private def observe [DecidableEq Event] (run : DurableReceipt)
     (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence) :
-    IO (Except Remote.Error DurableEvaluation) := do
-  match ← EvaluationWork.observe evaluator.reader ⟨run.attempt, evaluator.source⟩ with
-  | .error .unknownAttempt => return .ok .registered
-  | .error cause => return .error cause
-  | .ok .pending => return .ok .boundOpen
-  | .ok (.sealed evidence) => return .ok (.sealed evidence.terminal)
+    IO (Except Remote.Error DurableEvaluation) := ExceptT.run do
+  match ← ExceptT.lift (EvaluationWork.observe evaluator.reader ⟨run.attempt, evaluator.source⟩) with
+  | .error .unknownAttempt => return .registered
+  | .error cause => throw cause
+  | .ok .pending => return .boundOpen
+  | .ok (.sealed evidence) => return .sealed evidence.terminal
 
 /-- Apply the exact report and output-selection policy for the retained receipt. -/
 private def applyPage [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
@@ -146,10 +146,10 @@ selection as soon as it registers, including while the evaluator stays open. -/
 private def coordinate [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)
     (registry : Register Evidence) (limit : Nat) (polling : Remote.Polling) (onReceipt : OnReceipt Evidence) :
-    IO (Except ReadError (Terminal EvaluationOutcome)) := do
-  let closedAtStart ← match ← observe run evaluator with
+    IO (Except ReadError (Terminal EvaluationOutcome)) := ExceptT.run do
+  let closedAtStart ← match ← ExceptT.lift (observe run evaluator) with
     | .ok .registered =>
-      if ← polling.cancelled then return .error (.polling .cancelled)
+      if ← polling.cancelled then throw (.polling .cancelled)
       evaluator.start
       pure false
     | .ok .boundOpen =>
@@ -158,15 +158,15 @@ private def coordinate [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagno
     | .ok (.sealed _) =>
       evaluator.confirmTerminal
       pure true
-    | .error cause => return .error (.polling cause)
+    | .error cause => throw (.polling cause)
   let (checkpoint, consumed) ← consume (initial run evaluator)
     (fun state => applyPage run evaluator state registry limit onReceipt) polling
   let settlement ← (unless closedAtStart do evaluator.confirmTerminal).toBaseIO
-  if let .error cause := consumed then return .error cause
-  IO.ofExcept settlement
+  let _ ← ExceptT.mk (pure consumed)
+  ExceptT.lift (IO.ofExcept settlement)
   let some marker := checkpoint.cursor.terminal
-    | throw (IO.userError "No producer marker after accounting for the complete report prefix")
-  return .ok marker
+    | ExceptT.lift (throw (IO.userError "No producer marker after accounting for the complete report prefix"))
+  return marker
 
 private def account [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation]
     (run : DurableReceipt) (evaluator : DurableEvaluator Event Job Diagnostic Observation Evidence)

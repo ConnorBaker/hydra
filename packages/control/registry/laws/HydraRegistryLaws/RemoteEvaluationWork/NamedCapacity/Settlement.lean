@@ -82,11 +82,13 @@ private theorem recheck (sent : Sent store route call work assignment answer s t
     checkedUsing interpret store.authority (.bound route) call u =
       .ok (.ok ⟨work, .bound route sent.1, assignment⟩) v := by
   unfold checkedUsing
-  simp only [decoded, Endpoint.check, Endpoint.claimant]
-  erw [EIO.bind_of_ok _ (pure_apply work u)]
-  simp [sent.1, sent.2.1]
-  erw [EIO.bind_of_ok _ again]
-  exact pure_apply _ v
+  simp only [decoded]
+  refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, u, pure_apply _ u, ?_⟩
+  simp only [Endpoint.check, Endpoint.claimant, sent.1, ↓reduceDIte, sent.2.1,
+    beq_self_eq_true, ↓reduceIte]
+  refine Hydra.WP.ExceptT.bind_ok_iff.mpr
+    ⟨some (Hydra.Completion.GrantRecovery.Result.recorded (Hydra.Completion.GrantRecovery.Receipt.granted assignment)), v,
+      Hydra.WP.ExceptT.lift_ok_iff.mpr again, pure_apply _ v⟩
 
 private theorem observed (same : work.authority = id.val)
     (ordinary : IetsInventoryProfile.ofBinding work.profileBinding = .ok none)
@@ -105,7 +107,8 @@ private theorem observed (same : work.authority = id.val)
     exact pure_apply _ w
   simp only [observeSeal, observeWith, executionAdapter, IetsInventoryProfile.executionDecoder, ordinary, Checked.reader]
   unfold IetsJournal.executionReader IetsJournal.readWith at sealedPage
-  erw [EIO.bind_of_ok _ sealedPage]
+  refine Hydra.WP.ExceptT.bind_ok_iff.mpr
+    ⟨.ok (.sealed ⟨d, n, outcome, join⟩), w, Hydra.WP.ExceptT.lift_ok_iff.mpr sealedPage, ?_⟩
   exact pure_apply _ w
 
 private theorem managed (profileRead : Lean.Json.parse work.profileBinding = .ok profile)
@@ -182,24 +185,28 @@ public theorem Sent.command (sent : Sent store route call work assignment answer
       else .ok (.ok (.awaitingQuiescence evidence)) w := by
   intro evidence proposal
   unfold settleSuperseded settleSupersededWithPolicy
+  rw [ExceptT.run_bind]
   erw [EIO.bind_of_ok _ (recheck sent decoded again)]
   dsimp only
-  erw [EIO.bind_of_ok _ (pure_apply _ v)]
   simp only [beq_self_eq_true, ↓reduceIte]
+  rw [ExceptT.run_bind]
+  erw [ExceptT.run_lift]
+  rw [map_eq_pure_bind, bind_assoc]
   erw [EIO.bind_of_ok _ (observed (call := call) (assignment := assignment) sent.1 ordinary read marker)]
-  dsimp only
+  simp only [pure_bind]
   have ne : ¬(outcome == Prelaunch.outcome) = true := by
     cases outcome with
     | prelaunchRejected reason => exact (command reason rfl).elim
     | completed => decide
     | commandFailed _ _ => intro h; cases h
   rw [ite_eq_right ne]
+  erw [ExceptT.run_lift]
+  rw [map_eq_pure_bind]
   unfold settleSeal
-  erw [bind_apply]
-  erw [EIO.bind_of_ok _ (managed (call := call) (assignment := assignment)
+  erw [bind_assoc, EIO.bind_of_ok _ (managed (call := call) (assignment := assignment)
     (join := join) (n := n) profileRead policy command direct)]
   by_cases joined : join.isSome = true
-  · simp only [joined, ↓reduceIte]
+  · simp only [joined, ↓reduceIte, bind_assoc]
     erw [bind_apply, bind_apply]
     cases h : store.authority.resolve call.key call.request.claimant assignment proposal w with
     | error => erw [h]
@@ -208,10 +215,12 @@ public theorem Sent.command (sent : Sent store route call work assignment answer
       dsimp only
       erw [bind_apply, bind_apply]
       cases hrel : store.authority.release call.key assignment z with
-      | ok released u' => simp only [evidence, pure_apply]
+      | ok released u' =>
+        simp only [evidence]
+        rw [EIO.bind_of_ok _ (pure_apply _ u')]
       | error e u' => rfl
   · have bf : (false = true) = False := by decide
-    simp only [joined, bf, ↓reduceIte, evidence, pure_apply]
+    simp only [joined, bf, ↓reduceIte, pure_bind, evidence, pure_apply]
 
 open Hydra.Protocol.EvaluationPrelaunch
 
@@ -232,14 +241,17 @@ private theorem observed_origin {evidence : Seal} {proof : work.authority = id.v
     evidence.call = call ∧ evidence.assignment = assignment ∧ evidence.descriptor = work := by
   unfold observeSeal observeWith at observed
   cases decoder : (executionAdapter IetsInventoryProfile.executionDecoder).decoder work <;> rw [decoder] at observed
-  case error => dsimp only at observed; rw [pure_apply] at observed; cases observed
+  case error =>
+    change (pure (Except.error _) : IO _) v = _ at observed
+    cases (EIO.pure_ok observed).1
   rename_i result
   obtain ⟨event, decoder⟩ := result
   dsimp only at observed
-  obtain ⟨_ | (_ | sealed), _, _, got⟩ := bind_ok.mp observed
-  · dsimp only at got; rw [pure_apply] at got; cases got
-  · dsimp only at got; rw [pure_apply] at got; cases got
-  dsimp only at got; rw [pure_apply] at got; cases got
+  obtain ⟨_ | (_ | sealed), _, _, got⟩ := Hydra.WP.ExceptT.bind_ok observed
+  · change (pure (Except.error _) : IO _) _ = _ at got
+    cases (EIO.pure_ok got).1
+  · cases (EIO.pure_ok got).1
+  cases (EIO.pure_ok got).1
   exact ⟨rfl, rfl, rfl⟩
 
 /-- Prelaunch is indexed by the same profile, attempt and operation as
@@ -294,66 +306,93 @@ public theorem retired {decision evidence direct released}
         ∀ recovered, Preserves final recovered →
         ∀ source, (Hydra.Evaluation.Prelaunch.begin (recovered work.attempt) source).1 ≠ .created := by
   unfold settleSuperseded settleSupersededWithPolicy at done
-  erw [EIO.bind_of_ok _ (recheck sent decoded again)] at done
+  obtain ⟨⟨desc, checked, rec⟩, v', hchk, done⟩ := Hydra.WP.ExceptT.bind_ok done
+  dsimp only [ExceptT.run_mk] at hchk
+  cases (recheck sent decoded again).symm.trans hchk
   dsimp only at done
-  erw [EIO.bind_of_ok _ (pure_apply _ v)] at done
   simp only [beq_self_eq_true, ↓reduceIte] at done
+  obtain ⟨obsRes, w', hobs, done⟩ := Hydra.WP.ExceptT.bind_ok done
+  have hobs' := Hydra.WP.ExceptT.lift_ok_iff.mp hobs
   rcases probe with absent | ⟨prior, read, cancelled⟩
   case' inl =>
-    erw [EIO.bind_of_ok _ absent] at done
+    cases absent.symm.trans hobs'
     dsimp only at done
   case' inr =>
-    erw [EIO.bind_of_ok _ read] at done
+    cases read.symm.trans hobs'
     dsimp only at done
     rw [cancelled] at done
     have eq : (Prelaunch.outcome == Prelaunch.outcome) = true := by decide
     simp only [eq, ↓reduceIte] at done
   all_goals
-    obtain ⟨_ | winner, a, selected, done⟩ := bind_ok.mp done
-    · dsimp only at done; rw [pure_apply] at done; cases done
+    obtain ⟨_ | winner, a, hsel, done⟩ := Hydra.WP.ExceptT.bind_ok done
+    · cases (EIO.pure_ok done).1
+    have selected := Hydra.WP.ExceptT.lift_ok_iff.mp hsel
     dsimp only at done
     split at done
-    case isFalse => rw [pure_apply] at done; cases done
+    case isFalse => cases (EIO.pure_ok done).1
     rename_i superseded
     cases successorAt : interpret winner.descriptor <;> rw [successorAt] at done
-    case error => dsimp only at done; rw [pure_apply] at done; cases done
+    case error =>
+      obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok done
+      change (pure (Except.error _) : IO _) a = _ at hthrow
+      cases (EIO.pure_ok hthrow).1
     dsimp only at done
-    obtain ⟨successor, _, lifted, done⟩ := bind_ok.mp done
-    rw [pure_apply] at lifted
-    cases lifted
+    obtain ⟨successor, a1, hpure, done⟩ := Hydra.WP.ExceptT.bind_ok done
+    obtain ⟨hsuc, rfl⟩ := EIO.pure_ok hpure
+    cases hsuc
     split at done
-    case isTrue => rw [pure_apply] at done; cases done
+    case isTrue =>
+      obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok done
+      change (pure (Except.error _) : IO _) a = _ at hthrow
+      cases (EIO.pure_ok hthrow).1
     rename_i distinct
     cases checked : (retirement work).validate <;> erw [checked] at done
-    case error => dsimp only at done; rw [pure_apply] at done; cases done
+    case error =>
+      obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok done
+      change (pure (Except.error _) : IO _) a = _ at hthrow
+      cases (EIO.pure_ok hthrow).1
     dsimp only at done
-    obtain ⟨_ | receipt, b, confirmed, done⟩ := bind_ok.mp done
-    · dsimp only at done; rw [pure_apply] at done; cases done
-    obtain ⟨_, _, lifted, done⟩ := bind_ok.mp done
-    rw [pure_apply] at lifted
-    cases lifted
+    obtain ⟨_ | receipt, b, hconf, done⟩ := Hydra.WP.ExceptT.bind_ok done
+    · obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok done
+      change (pure (Except.error _) : IO _) _ = _ at hthrow
+      cases (EIO.pure_ok hthrow).1
+    have confirmed := Hydra.WP.ExceptT.lift_ok_iff.mp hconf
+    obtain ⟨rec2, b', hpure2, done⟩ := Hydra.WP.ExceptT.bind_ok done
+    obtain ⟨hrec2, rfl⟩ := EIO.pure_ok hpure2
+    cases hrec2
     have win : receipt.value = .created ∨ receipt.value = .replayed := by
-      cases h : receipt.value <;> rw [h] at done <;> first | exact .inl rfl | exact .inr rfl | (dsimp only at done; rw [pure_apply] at done; cases done)
+      cases h : receipt.value <;> rw [h] at done <;>
+        first | exact .inl rfl | exact .inr rfl |
+          (first | cases (EIO.pure_ok done).1 |
+            (obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok done
+             change (pure (Except.error _) : IO _) b = _ at hthrow
+             cases (EIO.pure_ok hthrow).1))
     obtain ⟨initial, final, events, link, trace⟩ := paired a b receipt confirmed
     have excludes : phase (.answered receipt.value) = .excluded := by
       rcases win with won | won <;> rw [won] <;> rfl
     simp only [Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne] at superseded
     rcases win with won | won <;> rw [won] at done <;> dsimp only at done
     all_goals
-      obtain ⟨_ | (_ | checked), c, seen, done⟩ := bind_ok.mp done
-      · dsimp only at done; rw [pure_apply] at done; cases done
-      · dsimp only at done; rw [pure_apply] at done; cases done
-      obtain ⟨_, _, lifted, done⟩ := bind_ok.mp done
-      rw [pure_apply] at lifted
-      cases lifted
+      obtain ⟨_ | checked, c, seen, done⟩ := Hydra.WP.ExceptT.bind_ok done
+      · change (pure (Except.error _) : IO _) _ = _ at done
+        cases (EIO.pure_ok done).1
+      dsimp only [ExceptT.run_mk] at seen
+      dsimp only at done
       split at done
-      case isFalse => rw [pure_apply] at done; cases done
+      case isFalse =>
+        obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok done
+        change (pure (Except.error _) : IO _) c = _ at hthrow
+        cases (EIO.pure_ok hthrow).1
       rename_i valid
-      obtain ⟨resolution, d, resolved, done⟩ := bind_ok.mp done
-      cases resolution <;> try (dsimp only at done; rw [pure_apply] at done; cases done)
-      obtain ⟨_, _, release, done⟩ := bind_ok.mp done
-      rw [pure_apply] at done
-      cases done
+      obtain ⟨resolution, d, hres, done⟩ := Hydra.WP.ExceptT.bind_ok done
+      have resolved := Hydra.WP.ExceptT.lift_ok_iff.mp hres
+      cases resolution <;> try (
+        change (pure (Except.error _) : IO _) _ = _ at done
+        cases (EIO.pure_ok done).1)
+      obtain ⟨rel, z', hrel, done⟩ := Hydra.WP.ExceptT.bind_ok done
+      have release := Hydra.WP.ExceptT.lift_ok_iff.mp hrel
+      obtain ⟨hfin, rfl⟩ := EIO.pure_ok done
+      cases hfin
       simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at valid
       exact ⟨rfl, winner, _, a, b, c, d, receipt, selected, superseded.1, superseded.2, successorAt, distinct,
         confirmed, (by simp [won]),
@@ -374,11 +413,12 @@ public theorem Sent.pending (sent : Sent store route call work assignment answer
     settleSuperseded IetsInventoryProfile.executionDecoder store (.bound route)
       call assignment quiescent fence u = .ok (.ok .open) w := by
   unfold settleSuperseded settleSupersededWithPolicy
-  erw [EIO.bind_of_ok _ (recheck sent decoded again)]
+  refine (Hydra.WP.ExceptT.bind_ok_iff
+    (x := ExceptT.mk (checkedUsing interpret store.authority (.bound route) call))).mpr
+    ⟨⟨work, .bound route sent.1, assignment⟩, v, recheck sent decoded again, ?_⟩
   dsimp only
-  erw [EIO.bind_of_ok _ (pure_apply _ v)]
   simp only [beq_self_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ pending]
-  exact pure_apply _ w
+  exact Hydra.WP.ExceptT.bind_ok_iff.mpr
+    ⟨.ok none, w, Hydra.WP.ExceptT.lift_ok_iff.mpr pending, pure_apply _ w⟩
 
 end Hydra.Controller.RemoteEvaluationWork.NamedCapacity

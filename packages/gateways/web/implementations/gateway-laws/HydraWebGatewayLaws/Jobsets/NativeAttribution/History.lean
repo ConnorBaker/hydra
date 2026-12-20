@@ -1,7 +1,7 @@
 module
 
 public import HydraWebGatewayLaws.Http.ReadRecovery
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWebGatewayLaws.Http.ReadRecovery
 import all HydraWebGatewayLaws.Jobsets.GatewayObservation
 import all HydraWeb.Jobsets.Gateway
@@ -23,7 +23,7 @@ open Hydra.Web.Http.ReadRecovery
 open Hydra.Web.Http.Observation (registration_iff run_iff)
 open Hydra.Web.Http (dispatch)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Raw" => Run ByteArray ByteArray
 local notation "View" => Snapshot ByteArray ByteArray ByteArray ByteArray
 local notation "Port" => Registry ByteArray ByteArray ByteArray ByteArray
@@ -56,7 +56,7 @@ public theorem protected_page (served : Serves issued before scope view)
   simp [observe, Controller.JobsetRunRegistry.Recovery.page,
     Controller.JobsetRunRegistry.Recovery.pending, split, List.filter_append, cursor, skipped, keep]
 
-variable {service : DurableService} {registry : Port} {s t : Token}
+variable {service : DurableService} {registry : Port} {s t : World}
   {p n token : String} {r : DurableReceipt}
 
 private theorem singleton (uses : service.Uses registry)
@@ -85,7 +85,7 @@ invocation and replay flag. The registry page and the trigger may be
 served by different adapters. -/
 public theorem trigger_history {first front : Jobset.Service} {old current : Port}
     {initial replacement : DurableService} {wake jobs reader}
-    {force replayed : Bool} {id : Nat} {a b c : Token} {epoch : String} {answer logs}
+    {force replayed : Bool} {id : Nat} {a b c : World} {epoch : String} {answer logs}
     (start : @Jobset.Service.trigger first = initial.trigger wake)
     (uses : initial.Uses old)
     (triggered : dispatch first (.trigger p n force (some token)) s =
@@ -97,7 +97,7 @@ public theorem trigger_history {first front : Jobset.Service} {old current : Por
       .ok (observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
     (route : front.run = replacement.readHistory jobs reader)
     (returned : dispatch front (.run p n epoch id) a = .ok (.observed (some (answer, logs))) c) :
-    ∃ (r : Matched (p, n) token force) (run : Raw) (u : Token) (shown : Displayed r.val),
+    ∃ (r : Matched (p, n) token force) (run : Raw) (u : World) (shown : Displayed r.val),
       initial.register (p, n) token force s = .ok (.accepted r.val replayed) u ∧
       initial.Recorded old (p, n) token force replayed run s u ∧
       Decodes (p, n) token run r.val ∧ (wake r.val u).state = t ∧

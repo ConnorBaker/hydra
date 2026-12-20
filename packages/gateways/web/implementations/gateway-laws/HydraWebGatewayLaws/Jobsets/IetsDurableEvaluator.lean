@@ -1,7 +1,7 @@
 module
 
 public import HydraWeb.Jobsets.IetsDurableEvaluator
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueue.ReportMaterialization
 public import HydraEvaluationRpc.Grpc.Endpoint
 public import HydraEvaluation.Profiles.LaunchBinding
@@ -40,38 +40,31 @@ public theorem observer_available (authority endpoint winner encode) (run : Dura
 /-- An opened observer exposes the retained receipt and a journal reader
 for the requested endpoint. The result says nothing about remote delivery. -/
 public theorem observer_connected {authority endpoint winner encode reconstructionBytes}
-    {run : DurableReceipt} {s t : ST.Internal.Void IO.RealWorld}
+    {run : DurableReceipt} {s t : Hydra.WP.World}
     {attached : DurableEvaluator.Session ByteArray}
     (ok : (observer authority endpoint winner encode reconstructionBytes).connect run s = .ok attached t) :
     ∃ provider route v, ∃ ev : DurableEvaluator (Iets.Report × String) Iets.Job Iets.Diagnostic Iets.Job ByteArray,
       EvaluationAdmission.endpointFor authority endpoint reconstructionBytes v = .ok route t ∧
       attached = DurableEvaluator.session run ev ∧ ev.source = run.binding.producer.reportSource ∧
       ev.reader = journal provider route.reader := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : ST.Internal.Void IO.RealWorld}
-      (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  have throw_ok_false {α : Type} (e : IO.Error) (b : α) (u v : ST.Internal.Void IO.RealWorld) :
-      (throw e : IO α) u = .ok b v → False := by
-    intro h
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok h; vcgen
   simp only [observer, journalResolver] at ok
   split at ok
   case isFalse =>
-    obtain ⟨_, _, hthrow, _⟩ := step ok
-    exact (throw_ok_false _ _ _ _ hthrow).elim
+    obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.EIO.bind_ok ok
+    exact (Hydra.WP.EIO.throw_ok_absurd hthrow).elim
   cases hop : run.binding.producer.operation with
   | none =>
     rw [hop] at ok
-    exact (throw_ok_false _ _ _ _ ok).elim
+    exact (Hydra.WP.EIO.throw_ok_absurd ok).elim
   | some operation =>
     rw [hop] at ok
-    obtain ⟨_, _, _, rest⟩ := step ok
-    obtain ⟨_, _, _, last⟩ := step rest
+    obtain ⟨_, _, _, rest⟩ := Hydra.WP.EIO.bind_ok ok
+    obtain ⟨_, _, _, last⟩ := Hydra.WP.EIO.bind_ok rest
     split at last
     case isFalse =>
-      obtain ⟨_, _, hthrow, _⟩ := step last
-      exact (throw_ok_false _ _ _ _ hthrow).elim
-    obtain ⟨route, w, connected, done⟩ := step last
+      obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.EIO.bind_ok last
+      exact (Hydra.WP.EIO.throw_ok_absurd hthrow).elim
+    obtain ⟨route, w, connected, done⟩ := Hydra.WP.EIO.bind_ok last
     simp only [Option.mapM] at done
     have hok : ∃ (provider : String)
         (ev : DurableEvaluator (Iets.Report × String) Iets.Job Iets.Diagnostic Iets.Job ByteArray),

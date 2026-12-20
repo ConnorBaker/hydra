@@ -4,43 +4,14 @@ public import HydraPlanningLaws.Forecast.PhaseCollection
 import all HydraPlanningLaws.Forecast.PhaseCollection
 import all HydraMetering.PhaseRecording
 import all HydraMetering.PhaseAccounting
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraMeteringLaws.PhaseAccounting
 
 /-! Recover the measured interval of a launch-relative recording. -/
 
 namespace Hydra.Usage.PhaseAccounting
 
-open PhaseSampler PhaseProfile PhaseRecording
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-end
+open PhaseSampler PhaseProfile PhaseRecording Hydra.WP
 
 /-- The recording wrapper tracks the first offset after reading the meter.
 Its bookkeeping may change the world token but cannot invent a reading. -/
@@ -54,34 +25,34 @@ public def Recorded (source : Source) (event limit : Nat) (wait : IO Unit)
 /-- A successful recording contains exactly the accepted sampler intervals.
 Every accepted reading came from the original source at or after the event. -/
 public theorem recorded {source : Source} {ref : Reference} {event limit : Nat}
-    {wait : IO Unit} {recording : Recording} {s t : Token}
+    {wait : IO Unit} {recording : Recording} {s t : World}
     (ok : collectFrom source ref event limit wait s = .ok (some recording) t) :
     ∃ first tail last, Recorded source event limit wait recording first tail last := by
   unfold collectFrom at ok
   split at ok
-  case isFalse => cases (eio_pure_ok ok).1
-  obtain ⟨_, _, _, ok⟩ := io_bind_ok.mp ok
-  obtain ⟨⟨_ | p, stop⟩, _, sampled, ok⟩ := io_bind_ok.mp ok
-  · cases (eio_pure_ok ok).1
-  obtain ⟨_ | delay, _, _, ok⟩ := io_bind_ok.mp ok
-  · cases (eio_pure_ok ok).1
-  obtain ⟨ho, rfl⟩ := eio_pure_ok ok
+  case isFalse => cases (EIO.pure_ok ok).1
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨⟨_ | p, stop⟩, _, sampled, ok⟩ := EIO.bind_ok ok
+  · cases (EIO.pure_ok ok).1
+  obtain ⟨_ | delay, _, _, ok⟩ := EIO.bind_ok ok
+  · cases (EIO.pure_ok ok).1
+  obtain ⟨ho, rfl⟩ := EIO.pure_ok ok
   cases ho
   obtain ⟨first, tail, last, run⟩ := collected sampled
   refine ⟨first, tail, last, _, _, _, run, ?_⟩
   intro u r v got
-  obtain ⟨_ | x, w, actual, rest⟩ := io_bind_ok.mp got
-  · cases (eio_pure_ok rest).1
+  obtain ⟨_ | x, w, actual, rest⟩ := EIO.bind_ok got
+  · cases (EIO.pure_ok rest).1
   dsimp only at rest
   split at rest
-  · cases (eio_pure_ok rest).1
+  · cases (EIO.pure_ok rest).1
   rename_i later
   have same : x = r := by
-    obtain ⟨_, _, _, done⟩ := io_bind_ok.mp rest
+    obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
     split at done
-    · obtain ⟨_, _, _, final⟩ := io_bind_ok.mp done
-      exact Option.some.inj (eio_pure_ok final).1
-    · exact Option.some.inj (eio_pure_ok done).1
+    · obtain ⟨_, _, _, final⟩ := EIO.bind_ok done
+      exact Option.some.inj (EIO.pure_ok final).1
+    · exact Option.some.inj (EIO.pure_ok done).1
   exact ⟨same ▸ Nat.le_of_not_gt later, w, same ▸ actual⟩
 
 /-- Splitting the points anywhere between two observed intervals gives

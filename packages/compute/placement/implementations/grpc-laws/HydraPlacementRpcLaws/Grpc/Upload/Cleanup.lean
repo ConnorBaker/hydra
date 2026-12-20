@@ -27,42 +27,6 @@ open Relation (ReflTransGen)
 set_option experimental.vcgen true
 open scoped Hydra.WP
 
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-private theorem liftM_BaseIO_eq {α : Type} (b : BaseIO α) (s : Hydra.WP.World) :
-    (liftM (m := BaseIO) b : IO α) s = .ok (b s).val (b s).state := by
-  apply Hydra.WP.Triple.ok_of
-  vcgen
-  all_goals (cases hbs : b s; simp_all)
-
 namespace Server
 
 variable {host : Listener} {token : String} {snapshot : Snapshot}
@@ -176,12 +140,12 @@ public theorem Removed.finish_missing {extent : String}
       .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
     unfold finish
     change ((close state wire).run >>= ExceptT.bindCont _) attempt = _
-    exact io_bind_ok.mpr ⟨_, _, closed, eio_pure_refl _ _⟩
+    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, closed, Hydra.WP.EIO.pure_eq _ _⟩
   refine ⟨_, (position_routes registered allocated).1, ?_⟩
   rw [Hydra.Transport.Grpc.oneRequest_singleton]
   unfold handleMethod
   simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact io_bind_ok.mpr ⟨_, _, rejected, eio_pure_refl _ _⟩
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
 
 /-- A later Read cannot copy a page. A response copied before Release
 may still be delivered independently of this refusal. -/
@@ -207,12 +171,12 @@ public theorem Removed.read_missing {hint : Option Nat} {offset : String}
   have rejected : (read state host.limits (wire, hint)).run attempt =
       .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
     change ((edit state (.read wire)).run >>= ExceptT.bindCont _) attempt = _
-    exact io_bind_ok.mpr ⟨_, _, failed, eio_pure_refl _ _⟩
+    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, failed, Hydra.WP.EIO.pure_eq _ _⟩
   refine ⟨_, (position_routes registered allocated).2, ?_⟩
   rw [Hydra.Transport.Grpc.oneRequest_singleton]
   unfold handleMethod
   simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact io_bind_ok.mpr ⟨_, _, rejected, eio_pure_refl _ _⟩
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
 
 open _root_.Grpc.Server (findHandler)
 
@@ -226,14 +190,14 @@ private theorem release_route (host : Listener) :
   unfold register at registered
   dsimp only at registered
   split at registered
-  · obtain ⟨_, _, created, rest⟩ := io_bind_ok.mp registered
+  · obtain ⟨_, _, created, rest⟩ := Hydra.WP.EIO.bind_ok registered
     rw [allocated] at created
     cases created
-    obtain ⟨hr, _⟩ := eio_pure_ok rest
+    obtain ⟨hr, _⟩ := Hydra.WP.EIO.pure_ok rest
     cases hr
     rfl
-  · obtain ⟨_, _, thrown, _⟩ := io_bind_ok.mp registered
-    exact (eio_throw_ne_ok thrown).elim
+  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
+    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
 
 private theorem release_absent
     (gone : (afterSweep host.table host.policy attempt)[token]? = none)
@@ -254,7 +218,7 @@ private theorem release_absent
   rw [Hydra.Transport.Grpc.oneRequest_singleton]
   unfold handleMethod
   simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact io_bind_ok.mpr ⟨_, _, rejected, eio_pure_refl _ _⟩
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
 
 /-- Release cannot replay the earlier acknowledgement. Its only table
 effect is the idle sweep, which may remove other handles. -/
@@ -345,9 +309,9 @@ public theorem release_current {row : Lifetime.Entry}
   rw [Hydra.Transport.Grpc.oneRequest_singleton]
   unfold handleMethod
   simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  refine io_bind_ok.mpr ⟨_, _, answer, ?_⟩
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, answer, ?_⟩
   simp only [reply, ite_eq_right (Nat.not_lt.mpr room)]
-  exact eio_pure_refl _ _
+  exact Hydra.WP.EIO.pure_eq _ _
 
 
 /-- A committed Begin reusing the handle and snapshot after removal can
@@ -385,13 +349,13 @@ error unchanged. This includes a reported transport cut. A thrown IO
 exception does not witness an ordinary cleanup result. -/
 private theorem liftM_of_ok {α : Type} {x : IO α} {a : α} {s t : World}
     (h : x s = .ok a t) : (liftM x : ExceptT PlanError IO α).run s = .ok (.ok a) t :=
-  (Hydra.WP.EIO.bind_of_ok _ h).trans (eio_pure_refl _ _)
+  (Hydra.WP.EIO.bind_of_ok _ h).trans (Hydra.WP.EIO.pure_eq _ _)
 
 private theorem base_liftM_of_ok {α : Type} {x : BaseIO α} {a : α} {s t : World}
     (h : (liftM x : IO α) s = .ok a t) :
     (liftM x : ExceptT PlanError IO α).run s = .ok (.ok a) t := by
   change ((liftM x : IO α) >>= fun a => pure (Except.ok a)) s = .ok (.ok a) t
-  exact (Hydra.WP.EIO.bind_of_ok _ h).trans (eio_pure_refl _ _)
+  exact (Hydra.WP.EIO.bind_of_ok _ h).trans (Hydra.WP.EIO.pure_eq _ _)
 
 private theorem exceptT_bind_of_ok {α β : Type} (x : ExceptT PlanError IO α)
     (k : α → ExceptT PlanError IO β) {a : α} {s m : World}
@@ -403,9 +367,9 @@ private theorem exceptT_liftM_bind {α β : Type} {x : IO α} {k : α → Except
     {res : Except PlanError β} {s t : World}
     (ok : ((liftM x : ExceptT PlanError IO α) >>= k).run s = .ok res t) :
     ∃ a m, x s = .ok a m ∧ (k a).run m = .ok res t := by
-  obtain ⟨val, _, h1, h2⟩ := io_bind_ok.mp ok
-  obtain ⟨a, m, hx, hp⟩ := io_bind_ok.mp h1
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok hp
+  obtain ⟨val, _, h1, h2⟩ := Hydra.WP.EIO.bind_ok ok
+  obtain ⟨a, m, hx, hp⟩ := Hydra.WP.EIO.bind_ok h1
+  obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok hp
   exact ⟨a, m, hx, h2⟩
 
 private theorem exceptT_base_liftM_bind {α β : Type} {x : BaseIO α} {k : α → ExceptT PlanError IO β}
@@ -413,10 +377,10 @@ private theorem exceptT_base_liftM_bind {α β : Type} {x : BaseIO α} {k : α �
     (ok : ((liftM x : ExceptT PlanError IO α) >>= k).run s = .ok res t) :
     ∃ a m, (liftM x : IO α) s = .ok a m ∧ (k a).run m = .ok res t := by
   dsimp only [Bind.bind, ExceptT.bind, ExceptT.run] at ok
-  obtain ⟨val, _, h1, h2⟩ := io_bind_ok.mp ok
+  obtain ⟨val, _, h1, h2⟩ := Hydra.WP.EIO.bind_ok ok
   change ((liftM x : IO α) >>= fun a => pure (Except.ok a)) s = .ok val _ at h1
-  obtain ⟨a, m, hx, hp⟩ := io_bind_ok.mp h1
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok hp
+  obtain ⟨a, m, hx, hp⟩ := Hydra.WP.EIO.bind_ok h1
+  obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok hp
   exact ⟨a, m, hx, h2⟩
 
 public theorem run_after_exchange {endpoint : Endpoint} {deadline : Nat} {snapshot : Snapshot}
@@ -430,21 +394,21 @@ public theorem run_after_exchange {endpoint : Endpoint} {deadline : Nat} {snapsh
     run endpoint deadline snapshot limits before = .ok observed after ↔
       observed = outcome ∧ Cleanup endpoint deadline opened.wire.upload_id last after := by
   unfold run
-  rw [exceptT_bind_of_ok _ _ (by simp [valid, Except.mapError, MonadExcept.ofExcept]; exact eio_pure_refl _ _)]
+  rw [exceptT_bind_of_ok _ _ (by simp [valid, Except.mapError, MonadExcept.ofExcept]; exact Hydra.WP.EIO.pure_eq _ _)]
   rw [exceptT_bind_of_ok _ _ began]
-  rw [exceptT_bind_of_ok _ _ (by simp [MonadExcept.ofExcept, selected]; exact eio_pure_refl _ _)]
+  rw [exceptT_bind_of_ok _ _ (by simp [MonadExcept.ofExcept, selected]; exact Hydra.WP.EIO.pure_eq _ _)]
   rw [exceptT_bind_of_ok _ _ (liftM_of_ok exchanged)]
   constructor
   · intro returned
     obtain ⟨now, start, clock, rest⟩ := exceptT_base_liftM_bind returned
     obtain ⟨reply, stop, attempted, done⟩ := exceptT_liftM_bind rest
-    obtain ⟨hd, rfl⟩ := eio_pure_ok done
+    obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok done
     cases hd
     exact ⟨rfl, now, start, reply, clock, attempted⟩
   · rintro ⟨rfl, now, start, reply, clock, attempted⟩
     rw [exceptT_bind_of_ok _ _ (base_liftM_of_ok clock)]
     rw [exceptT_bind_of_ok _ _ (liftM_of_ok (x := release (endpoint (min deadline (now + 250))) opened) attempted)]
-    exact eio_pure_refl _ _
+    exact Hydra.WP.EIO.pure_eq _ _
 
 open Read (Call loop)
 open Envelope (Limits)
@@ -454,17 +418,17 @@ private def Returns {α : Type} (action : IO α) : Prop :=
   ∀ start, ∃ value stop, action start = .ok value stop
 
 private theorem pure_returns {α : Type} {x : α} : Returns (pure x) :=
-  fun start => ⟨x, start, eio_pure_refl _ _⟩
+  fun start => ⟨x, start, Hydra.WP.EIO.pure_eq _ _⟩
 
 private theorem base_returns {α : Type} (x : BaseIO α) : Returns (liftM x) :=
-  fun start => ⟨(x start).val, (x start).state, liftM_BaseIO_eq x start⟩
+  fun start => ⟨(x start).val, (x start).state, Hydra.WP.EIO.lift_BaseIO_eq x start⟩
 
 private theorem bind_returns {α β : Type} {x : IO α} {f : α → IO β}
     (first : Returns x) (rest : ∀ value, Returns (f value)) : Returns (x >>= f) := by
   intro start
   obtain ⟨value, mid, ran⟩ := first start
   obtain ⟨result, stop, returned⟩ := rest value mid
-  exact ⟨result, stop, io_bind_ok.mpr ⟨value, mid, ran, returned⟩⟩
+  exact ⟨result, stop, Hydra.WP.EIO.bind_ok_iff.mpr ⟨value, mid, ran, returned⟩⟩
 
 private theorem exceptT_bind_returns {α β : Type} {x : ExceptT PlanError IO α}
     {f : α → ExceptT PlanError IO β}
@@ -640,9 +604,9 @@ public theorem run_release_exception {endpoint : Endpoint} {deadline now : Nat}
       (UploadId.encode ⟨opened.wire.upload_id⟩) start = .error cause after) :
     run endpoint deadline snapshot limits before = .error cause after := by
   unfold run
-  rw [exceptT_bind_of_ok _ _ (by simp [valid, Except.mapError, MonadExcept.ofExcept]; exact eio_pure_refl _ _)]
+  rw [exceptT_bind_of_ok _ _ (by simp [valid, Except.mapError, MonadExcept.ofExcept]; exact Hydra.WP.EIO.pure_eq _ _)]
   rw [exceptT_bind_of_ok _ _ began]
-  rw [exceptT_bind_of_ok _ _ (by simp [MonadExcept.ofExcept, selected]; exact eio_pure_refl _ _)]
+  rw [exceptT_bind_of_ok _ _ (by simp [MonadExcept.ofExcept, selected]; exact Hydra.WP.EIO.pure_eq _ _)]
   rw [exceptT_bind_of_ok _ _ (liftM_of_ok exchanged)]
   rw [exceptT_bind_of_ok _ _ (base_liftM_of_ok clock)]
   exact Hydra.WP.EIO.bind_of_error _ (Hydra.WP.EIO.bind_of_error _ thrown)

@@ -61,10 +61,13 @@ public theorem direct_waits {id : JournalAuthority.Id} {route : Protected ε id}
   have checked : checkedUsing NamedCapacity.interpret store.authority (.bound route) call s =
       .ok (.ok ⟨work, .bound route same, assignment⟩) u := by
     unfold checkedUsing
-    simp only [decoded, Endpoint.check, Endpoint.claimant]
-    erw [EIO.bind_of_ok _ (pure_apply work s)]
-    simp [same, claimant]
-    erw [EIO.bind_of_ok _ receipt]
+    simp only [decoded]
+    refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, s, pure_apply _ s, ?_⟩
+    simp only [Endpoint.check, Endpoint.claimant, same, ↓reduceDIte, claimant,
+      beq_self_eq_true, ↓reduceIte]
+    refine Hydra.WP.ExceptT.bind_ok_iff.mpr
+      ⟨some (GrantRecovery.Result.recorded (GrantRecovery.Receipt.granted assignment)), u,
+        Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, ?_⟩
     exact pure_apply _ u
   have waiting : evidence.quiescent false t = .ok false t := by
     unfold Seal.quiescent
@@ -79,17 +82,20 @@ public theorem direct_waits {id : JournalAuthority.Id} {route : Protected ε id}
   have stalled : NamedCapacity.settleSuperseded decode store (.bound route) call assignment
       (·.quiescent false) false s = .ok (.ok (.awaitingQuiescence evidence)) t := by
     unfold NamedCapacity.settleSuperseded NamedCapacity.settleSupersededWithPolicy
-    erw [EIO.bind_of_ok _ checked]
+    refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨⟨work, .bound route same, assignment⟩, u, checked, ?_⟩
     dsimp only
-    erw [EIO.bind_of_ok _ (pure_apply _ u)]
     simp only [beq_self_eq_true, ↓reduceIte]
-    erw [EIO.bind_of_ok _ read]
+    refine Hydra.WP.ExceptT.bind_ok_iff.mpr
+      ⟨.ok (some evidence), t, Hydra.WP.ExceptT.lift_ok_iff.mpr read, ?_⟩
     dsimp only
     rw [ite_eq_right (show ¬(IetsJournal.TerminalOutcome.completed == Prelaunch.outcome) = true by decide)]
+    refine Hydra.WP.ExceptT.lift_ok_iff.mpr ?_
+    change settleSeal _ _ _ _ t = _
     unfold settleSeal
-    erw [bind_apply, EIO.bind_of_ok _ waiting]
+    erw [bind_apply]
+    dsimp only
+    rw [waiting]
     simp only [Bool.false_eq_true, ↓reduceIte]
-    rw [pure_apply]
     exact pure_apply _ t
   unfold advance advanceWithPolicy
   erw [EIO.bind_of_ok _ stalled]

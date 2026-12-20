@@ -5,7 +5,7 @@ public import HydraQueuePostgres.NamedRealizationConsumer.Execution
 public import HydraQueuePostgres.HeldRound.Cursor
 import all HydraQueuePostgres.NamedRealizationConsumer
 import all HydraQueuePostgres.NamedRealizationConsumer.Execution
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedRealizationConsumer.Round
 public import HydraQueuePostgresLaws.HeldRound
 public import HydraQueuePostgresLaws.HeldRound.Cursor
@@ -26,13 +26,11 @@ namespace Round
 
 variable (r : Round)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
 /-- The first slot was recovered from retained evidence, or an absent
 comparison was followed by a successful exact reservation. -/
-public def Prepared (j : Execution.Job) (dst : Call) (a b : Token) : Prop :=
+public def Prepared (j : Execution.Job) (dst : Call) (a b : World) : Prop :=
   let s := PostgresAdmission.Identity.scope j.source j.writer j.config
   ∃ i u, (j.target.activation s).retain j.pool dst (input s j.call j.item) a = .ok i u ∧
     (i.receipt u = .ok (some (.recorded (.granted 0))) b ∨
@@ -50,7 +48,7 @@ private theorem ensured {j dst a b} (ok : ensure j dst a = .ok () b) : Prepared 
 
 /-- The source and reverse binding were checked before reading the exact
 activation on the configured slot history. These are separate observations. -/
-public theorem verified {a b : Token} (ok : r.verify a = .ok () b) :
+public theorem verified {a b : World} (ok : r.verify a = .ok () b) :
     ∃ u pin, (PostgresAdmission.Identity.scope r.source r.writer r.config).binding.verify a = .ok () u ∧
       r.pool.pool.store.lineage = some pin ∧ pin.identity = r.target.history ∧
       r.pool.readActivation u = .ok r.target.token b := by
@@ -75,7 +73,7 @@ private theorem original_decision {j view a b} (ok : Execution.original j a = .o
 
 /-- An individual successful visit uses the retained owner, original
 charge and exact projected work, even when the worker has released its slot. -/
-public theorem visited {row : r.Wake} {a b : Token} (ok : r.visit row a = .ok () b) :
+public theorem visited {row : r.Wake} {a b : World} (ok : r.visit row a = .ok () b) :
     row.assignment = 0 ∧ row.call.request.claimant = r.target.claimant ∧
     ∃ dst item u view v,
       project r.target row.call = .ok dst ∧

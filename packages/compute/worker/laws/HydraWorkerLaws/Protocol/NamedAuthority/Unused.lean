@@ -2,6 +2,7 @@ module
 
 public import HydraWorkerLaws.Protocol.NamedAuthority
 public import HydraWorkerLaws.ExecutionAuthority.Caches
+public import HydraFoundationProof.WP
 import all HydraWorkerLaws.ExecutionAuthority.Caches
 
 /-! The launch evidence needed to settle without contacting a worker.
@@ -17,6 +18,7 @@ open Hydra.Agent.Recovery (Permission)
 open Hydra.Agent.NamedAuthority
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WorkerExecution (Phase StartResult)
+open Hydra.WP
 
 variable {Output Decision ι : Type}
   {workers : ι → Worker UInt64 UInt64 String Output Decision}
@@ -95,8 +97,6 @@ public theorem pending_unavailable (history : Shared workers o events)
     rw [pending] at result
     exact (Worker.pending_not_existing result.2 _ result.1).elim
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- Classify the launch record read by the named worker service for a release, including
 a replay. Controller-local SQLite settlement needs its own correspondence.
 The adapter must place this read on the protected history for
@@ -104,7 +104,7 @@ the configured origin. A consumed record still requires separate physical
 evidence. The release Boolean cannot select the unused branch. -/
 public theorem release_cases {route submitted : Route} {handle : DispatchHandle}
     {observe : IO (String × Option String)} {ledger : Completion.ReservedStore}
-    {direct : Agent.Recovery.DirectJournal} {s t : Token} {released : Bool}
+    {direct : Agent.Recovery.DirectJournal} {s t : World} {released : Bool}
     (history : Shared workers (route.history, handle) events)
     (kept : RetainsUnused history.permission)
     (delivered : Delivered (serve route observe ledger direct) s t

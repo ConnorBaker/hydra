@@ -3,7 +3,7 @@ module
 public import HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraWorker.WorkerDispatch
 import all HydraWorkerLaws.WorkerDispatch.Observation
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Retirement observations for any worker client. A failure on the
 last send identifies the attempted settlement, leaving its effect open. -/
@@ -14,13 +14,11 @@ open Hydra.Agent.Control (DispatchHandle Reply Command Failure)
 open Hydra.Agent.ExecutionAuthority (Settlement)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-variable {client : Client} {grant : Grant} {s t : Token}
+variable {client : Client} {grant : Grant} {s t : World}
 
 /-- The three calls required to reach settlement. The confirmation can
 report a tombstone or a quiescent entry. -/
-@[expose] public def BeforeSettlement (client : Client) (h : DispatchHandle) (s u : Token) : Prop :=
+@[expose] public def BeforeSettlement (client : Client) (h : DispatchHandle) (s u : World) : Prop :=
   ∃ b r revoked confirmed,
     Sent client h .bind (.binding .bound) s b ∧
     Sent client h .revoke (.phase (some revoked)) b r ∧
@@ -71,12 +69,8 @@ public theorem retire_sent {result : Settlement}
   all_goals
     exact ⟨u, ⟨b, r, _, _, bound initiated, call_ok revoke, call_ok confirm, by simp⟩, last_call rest⟩
 
-private theorem eio_pure {α : Type} (a : α) (s : Token) :
-    (pure a : IO α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
-
 private theorem followed {α β : Type} {x : ExceptT Error IO α}
-    {f : α → ExceptT Error IO β} {a b} {u : Token}
+    {f : α → ExceptT Error IO β} {a b} {u : World}
     (first : Succeeds x a s u) (second : Succeeds (f a) b u t) :
     Succeeds (x >>= f) b s t := by
   unfold Succeeds at *
@@ -101,7 +95,7 @@ public theorem retire_iff {result : Settlement} :
     exact followed (from_sent initiated) (by
       unfold Succeeds
       dsimp only [pure, ExceptT.pure, ExceptT.mk, ExceptT.run]
-      exact eio_pure _ _)
+      exact EIO.pure_eq _ _)
   unfold Client.retire
   refine followed bound ?_
   refine followed (from_sent revoke) ?_
@@ -109,9 +103,9 @@ public theorem retire_iff {result : Settlement} :
   rcases good with rfl | rfl <;> exact followed (from_sent settle) (by
     unfold Succeeds
     dsimp only [pure, ExceptT.pure, ExceptT.mk, ExceptT.run]
-    exact eio_pure _ _)
+    exact EIO.pure_eq _ _)
 
-private def Cut {α : Type} (act : ExceptT Error IO α) (cause : Failure) (s t : Token) : Prop :=
+private def Cut {α : Type} (act : ExceptT Error IO α) (cause : Failure) (s t : World) : Prop :=
   act.run s = .ok (.error (.command .settle cause)) t
 
 variable {cause : Failure}
@@ -130,18 +124,6 @@ private theorem cut_bind {α β : Type} {act : ExceptT Error IO α}
     exact .inl run
   | ok x => exact .inr ⟨x, u, run, hf⟩
 
-private theorem lift_base_toIO {α : Type} {x : BaseIO α} {a : α} {s t : Token}
-    (h : (liftM x : IO α) s = .ok a t) : x.toIO s = .ok a t := by
-  rw [BaseIO.toIO_eq_ok]
-  apply Triple.of_ok h
-  refine Triple.intro fun u hu => ?_
-  rw [hu]
-  exact (Spec.lift_BaseIO_EIO (ε := IO.Error) x (fun r v => r = a → v = t → x s = .mk a t)
-    (fun _ _ => True)).le_wp s (by
-      rw [BaseIO.wp_apply_eq]
-      cases hx : x s with
-      | mk r v => intro hr hv; subst hr hv; rfl)
-
 private theorem cut_call {cmd : Command} (cut : Cut (Client.call client grant cmd) cause s t) :
     cmd = .settle ∧ (client.send grant.handle cmd).toIO s = .ok (.error cause) t := by
   unfold Cut Client.call at cut
@@ -152,7 +134,7 @@ private theorem cut_call {cmd : Command} (cut : Cut (Client.call client grant cm
   | ok => cases heq
   | error =>
     cases Except.error.inj heq
-    exact ⟨rfl, lift_base_toIO sent⟩
+    exact ⟨rfl, BaseIO.toIO_eq_ok.mpr (EIO.lift_BaseIO_ok sent)⟩
 
 private theorem last_cut
     (cut : Cut (do

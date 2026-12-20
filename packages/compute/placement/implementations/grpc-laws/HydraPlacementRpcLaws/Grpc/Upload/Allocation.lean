@@ -19,33 +19,6 @@ open Lifetime (Entries)
 open Read (World)
 open hydra_scheduler_v1 (UploadAck)
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-end
-
 variable {token : String} {before after : World}
 
 /-- Handle bytes belong to a successful issue at some registration.
@@ -57,10 +30,10 @@ public def Drawn (token : String) (raw : ByteArray) : Prop :=
 /-- The handle encoder uses exactly the issued bytes. -/
 public theorem draw_ok {owner : Registration} (ok : draw owner before = .ok (.ok token) after) :
     ∃ bytes, issue owner before = .ok (.ok bytes) after ∧ Drawn token bytes := by
-  obtain ⟨result, mid, heard, step⟩ := io_bind_ok.mp ok
+  obtain ⟨result, mid, heard, step⟩ := Hydra.WP.EIO.bind_ok ok
   rcases result with _ | bytes
-  · cases (eio_pure_ok step).1
-  obtain ⟨hs, rfl⟩ := eio_pure_ok step
+  · cases (Hydra.WP.EIO.pure_ok step).1
+  obtain ⟨hs, rfl⟩ := Hydra.WP.EIO.pure_ok step
   cases hs
   exact ⟨bytes, heard, rfl, _, _, _, heard⟩
 
@@ -98,17 +71,23 @@ public theorem issue_ok {owner : Registration} {bytes : ByteArray}
       (liftM (m := BaseIO) owner.reserve : IO (Option UInt64)) before = .ok (some n) middle ∧
       IO.getRandomBytes 24 middle = .ok suffix after ∧ suffix.size = 24 ∧
       bytes = handleBytes n suffix := by
-  obtain ⟨cursor, middle, reserved, rest⟩ := io_bind_ok.mp ok
+  unfold issue at ok
+  obtain ⟨cursor, middle, reserved, rest⟩ := Hydra.WP.ExceptT.bind_ok ok
+  have hres : (liftM (m := BaseIO) owner.reserve : IO (Option UInt64)) before = .ok cursor middle :=
+    Hydra.WP.ExceptT.lift_ok_iff.mp reserved
   obtain _ | n := cursor
-  · cases (eio_pure_ok rest).1
-  obtain ⟨suffix, final, heard, complete⟩ := io_bind_ok.mp rest
+  · change (pure (Except.error _) : IO _) middle = _ at rest
+    cases (Hydra.WP.EIO.pure_ok rest).1
+  obtain ⟨suffix, final, heard, complete⟩ := Hydra.WP.ExceptT.bind_ok rest
+  have hsuf : IO.getRandomBytes 24 middle = .ok suffix final :=
+    Hydra.WP.ExceptT.lift_ok_iff.mp heard
   by_cases size : suffix.size = 24
   · simp [size] at complete
-    obtain ⟨hc, rfl⟩ := eio_pure_ok complete
+    obtain ⟨hc, rfl⟩ := Hydra.WP.EIO.pure_ok complete
     cases hc
-    exact ⟨n, middle, suffix, reserved, heard, size, rfl⟩
+    exact ⟨n, middle, suffix, hres, hsuf, size, rfl⟩
   · simp [size] at complete
-    cases (eio_pure_ok complete).1
+    cases (Hydra.WP.EIO.pure_ok complete).1
 
 /-- A live successor is strictly greater, including at the last usable
 transition. At the maximum the counter becomes permanently empty. -/

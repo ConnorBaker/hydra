@@ -8,7 +8,7 @@ public import HydraWorkerRpcLaws.NamedAuthority.Grpc
 public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraNixExecutionLaws.NamedAuthority
 import all HydraWorkerRpc.NamedAuthority.Grpc
 import all HydraNixExecution.LaunchScope.Preparation
@@ -22,59 +22,7 @@ namespace Hydra.Agent.NamedAuthority.Grpc
 
 open Hydra.Completion Hydra.Protocol.NamedAuthority
 open Hydra.Agent.Control (DispatchHandle)
-open Hydra.WP hiding World
-open Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : World} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : World}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
-private theorem eio_throw_absurd {α : Type} {e : IO.Error} {a : α} {s t : World}
-    (h : (throw e : IO α) s = .ok a t) : False := by
-  have hwp := (Spec.throw_EIO (ε := IO.Error) (α := α) e
-    (fun _ _ => False) (fun _ _ => True)).le_wp s trivial
-  rw [EIO.wp_apply_eq] at hwp
-  dsimp only [throw, MonadExcept.throw, throwThe] at h
-  rw [h] at hwp
-  exact hwp
-
-private theorem lift_toBaseIO_inv {α : Type} {x : IO α} {r : Except IO.Error α} {s t : World}
-    (h : (liftM x.toBaseIO : IO (Except IO.Error α)) s = .ok r t) :
-    match r with
-    | .ok a => x s = .ok a t
-    | .error e => x s = .error e t := by
-  have hwp := (Spec.monadLift_BaseIO_EIO (ε := IO.Error) x.toBaseIO
-    (fun r' u => r' = r → u = t → match r with | .ok a => x s = .ok a t | .error e => x s = .error e t)
-    (fun _ _ => True)).le_wp s
-    ((Spec.toBaseIO_EIO x (fun r' u => r' = r → u = t → match r with | .ok a => x s = .ok a t | .error e => x s = .error e t) estack⟨⟩).le_wp s
-      (by
-        rw [EIO.wp_apply_eq]
-        cases hx : x s with
-        | ok a u => intro h1 h2; subst h1 h2; exact rfl
-        | error e u => intro h1 h2; subst h1 h2; exact rfl))
-  rw [EIO.wp_apply_eq] at hwp
-  change (MonadLift.monadLift x.toBaseIO : IO (Except IO.Error α)) s = .ok r t at h
-  rw [h] at hwp
-  exact hwp rfl rfl
+open Hydra.WP Std.WP
 
 private def resolveTag : Authorized.ResolveResult → UInt8
   | .committed => 15
@@ -141,32 +89,24 @@ public def Received (endpoint : Transport.Grpc.Endpoint) (route : Route) (cmd : 
           service method endpoint.authority q
         Transport.Grpc.unaryBody "named authority" maxReply response) v = .ok bytes t
 
-private theorem ofExcept {α : Type} {a : α} {r : Except String α}
-    (ok : IO.ofExcept r s = .ok a t) : r = .ok a ∧ s = t := by
-  have hwp := (Spec.ofExcept_IO r
-    (fun r' u => r' = a → u = t → r = .ok a ∧ s = t)
-    (fun _ _ => True)).le_wp s ⟨fun _ he hr hu => by subst hr hu; exact ⟨he, rfl⟩, fun _ _ => trivial⟩
-  rw [EIO.wp_apply_eq, ok] at hwp
-  exact hwp rfl rfl
-
 /-- The configured client checks the precise command before sending it,
 then decodes the body against the request made with this challenge. -/
 public theorem client_received {cmd : Command} {reply : Reply}
     (ok : client endpoint route cmd s = .ok reply t) :
     ∃ q bytes, Received endpoint route cmd s t q bytes ∧ decodeReply q bytes = .ok reply := by
   unfold client at ok
-  obtain ⟨nonce, u, drawn, ok⟩ := eio_bind_ok ok
-  obtain ⟨decoded, _, read, ok⟩ := eio_bind_ok ok
-  obtain ⟨checked, rfl⟩ := ofExcept read
+  obtain ⟨nonce, u, drawn, ok⟩ := EIO.bind_ok ok
+  obtain ⟨decoded, _, read, ok⟩ := EIO.bind_ok ok
+  obtain ⟨checked, rfl⟩ := IO.ofExcept_ok read
   split at ok
   case isFalse =>
-    obtain ⟨_, _, herr, _⟩ := eio_bind_ok ok
-    exact False.elim (eio_throw_absurd herr)
+    obtain ⟨_, _, herr, _⟩ := EIO.bind_ok ok
+    exact False.elim (EIO.throw_ok_absurd herr)
   subst decoded
-  obtain ⟨deadline, v, clock, ok⟩ := eio_bind_ok ok
-  obtain ⟨body, _, sent, ok⟩ := eio_bind_ok ok
+  obtain ⟨deadline, v, clock, ok⟩ := EIO.bind_ok ok
+  obtain ⟨body, _, sent, ok⟩ := EIO.bind_ok ok
   rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at sent
-  obtain ⟨accepted, rfl⟩ := ofExcept ok
+  obtain ⟨accepted, rfl⟩ := IO.ofExcept_ok ok
   exact ⟨_, _, ⟨nonce, u, deadline, v, drawn, rfl, checked, clock, sent⟩, accepted⟩
 
 /-- A transport binds the body to this invocation of the installed handler.
@@ -200,20 +140,20 @@ public theorem Paired.resolve (paired : Paired endpoint route (.resolve h decisi
   unfold handle at called
   rw [decoded] at called
   dsimp only at called
-  obtain ⟨reply, _, ran, done⟩ := eio_bind_ok called
+  obtain ⟨reply, _, ran, done⟩ := EIO.bind_ok called
   cases reply with
-  | error => cases (eio_pure_ok done).1; cases ok
+  | error => cases (EIO.pure_ok done).1; cases ok
   | ok reply =>
     dsimp only at done
     split at done
-    case isFalse => cases (eio_pure_ok done).1; cases ok
+    case isFalse => cases (EIO.pure_ok done).1; cases ok
     rename_i acceptedKind
     cases reply <;> try contradiction
-    obtain ⟨heq, rfl⟩ := eio_pure_ok done
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok done
     cases heq
     cases resolve_injective canonical
     refine exchange_iff.mpr ⟨?_, rfl⟩
-    exact lift_toBaseIO_inv ran
+    exact EIO.lift_toBaseIO_ok ran
 
 variable {worker : ExecutionAuthority.Worker UInt64 UInt64 String Output}
     {classify : Except IO.Error Output → IO (Option Outcome)}
@@ -234,8 +174,8 @@ public theorem configured {created installed : ExecutionAuthority.Worker UInt64 
   have guard := openNix_uses_execution opened h
   unfold LaunchScope.Preparation.checkLaunches at checked
   split at checked
-  · obtain ⟨rfl, rfl⟩ := eio_pure_ok checked; exact guard
-  · obtain ⟨rfl, rfl⟩ := eio_pure_ok checked; exact guard.withLaunchCheck _
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked; exact guard
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked; exact guard.withLaunchCheck _
 
 /-- Pair the return of this proposal's guard with the corresponding server
 invocation. The journal and ledger actions follow from the installed callback,

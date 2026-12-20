@@ -22,35 +22,6 @@ open Lifetime (Entries Entry Step)
 open hydra_scheduler_v1 (UploadPosition UploadAck)
 open _root_.Grpc (Status)
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-private theorem eio_toBaseIO_bind {ε α β : Type} (x : EIO ε α) (k : Except ε α → IO β)
-    (u : Hydra.WP.World) :
-    (liftM (m := BaseIO) x.toBaseIO >>= k) u =
-      match x u with
-      | .ok a w => k (.ok a) w
-      | .error e w => k (.error e) w := by
-  have hlift : ∀ {γ : Type} (b : BaseIO γ) (s : Hydra.WP.World),
-      (liftM (m := BaseIO) b : IO γ) s = .ok (b s).val (b s).state := by
-    intro γ b s
-    apply Hydra.WP.Triple.ok_of
-    vcgen
-    all_goals (cases hbs : b s; simp_all)
-  rw [Hydra.WP.EIO.bind_of_ok k (hlift x.toBaseIO u)]
-  cases hx : x u with
-  | ok a w => rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr hx]
-  | error e w => rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr hx]
-
-end
-
 variable {planner : Planner} {header : Header} {pages : Array Page}
   {snapshot : Snapshot} {plan : Snapshot.Plan} {rows : Array ByteArray}
   {before after : World} {budget : Nat}
@@ -65,36 +36,36 @@ public theorem solve_ok
       rows.foldl (fun size row => size + row.size) 0 ≤ budget := by
   unfold solve at ok
   cases h : assemble header pages.toList with
-  | none => simp only [h] at ok; cases (eio_pure_ok ok).1
+  | none => simp only [h] at ok; cases (Hydra.WP.EIO.pure_ok ok).1
   | some s =>
     cases valid : s.validate ⟨s.id, #[]⟩ with
-    | error => simp only [h, valid] at ok; cases (eio_pure_ok ok).1
+    | error => simp only [h, valid] at ok; cases (Hydra.WP.EIO.pure_ok ok).1
     | ok =>
       simp only [h, valid] at ok
-      rw [eio_toBaseIO_bind] at ok
+      rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ _), Hydra.WP.EIO.toBaseIO_eq] at ok
       cases heard : planner s before with
       | error =>
         rw [heard] at ok
         dsimp only at ok
-        cases (eio_pure_ok ok).1
+        cases (Hydra.WP.EIO.pure_ok ok).1
       | ok answer =>
         rw [heard] at ok
         dsimp only at ok
         cases answer with
-        | error => cases (eio_pure_ok ok).1
+        | error => cases (Hydra.WP.EIO.pure_ok ok).1
         | ok candidate =>
           cases checked : s.validate candidate with
           | error =>
             simp [checked, bind, Except.bind, Except.mapError] at ok
-            cases (eio_pure_ok ok).1
+            cases (Hydra.WP.EIO.pure_ok ok).1
           | ok u =>
             cases u
             by_cases bound : (Delivery.encodeRows candidate).foldl
                 (fun size row => size + row.size) 0 > budget
             · simp [checked, bind, Except.bind, Except.mapError, bound] at ok
-              cases (eio_pure_ok ok).1
+              cases (Hydra.WP.EIO.pure_ok ok).1
             · simp [checked, bind, Except.bind, Except.mapError, bound] at ok
-              obtain ⟨hs, rfl⟩ := eio_pure_ok ok
+              obtain ⟨hs, rfl⟩ := Hydra.WP.EIO.pure_ok ok
               cases hs
               exact ⟨s, candidate, rfl, heard, checked, rfl, Nat.le_of_not_gt bound⟩
 

@@ -5,6 +5,7 @@ public import HydraTransport.Grpc.Replay
 public import HydraTransportLaws.Grpc.Replay
 import all HydraSystemLaws.Queue.BuildIngress.Correlation
 import all HydraTransport.Grpc.Replay
+public import HydraFoundationProof.WP
 
 /-! Attribute one recorded BuildIngress response to an owned call.
 The trusted recorder pairs the client incarnation and handle with an
@@ -12,9 +13,8 @@ accepted socket, independently of stream numbers and message bytes. -/
 
 namespace Hydra.Controller.BuildIngress.Native
 
-open Hydra.Transport.Grpc
+open Hydra.Transport.Grpc Hydra.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 variable {scope : Scope} {service : Service} {client : Client} {input : ByteArray}
   {method : Method} {limit : Nat} {s t : World}
 

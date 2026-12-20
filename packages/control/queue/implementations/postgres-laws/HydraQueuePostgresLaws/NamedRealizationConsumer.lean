@@ -31,7 +31,7 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
 variable {source writer : Tx} {c : Config} {t : Target} {pool : ManagedPool}
   {call dst : Call} {item : PostgresAdmission.Expected}
-  {a b : ST.Internal.Void IO.RealWorld}
+  {a b : World}
 
 /-- Translation changes the claimant and removes the charge wrapper.
 It preserves the complete inner launch, key and comparison operation. -/

@@ -19,27 +19,6 @@ open scoped Hydra.WP
 
 set_option experimental.vcgen true
 
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
 /-- The range reducer treats the snapshot as its header and the source as payload. -/
 public def fragment (echo : Option String) (c : Journal.OpenSourceChunk) : ReportRanges.Fragment :=
   ⟨echo, ⟨c.attempt, c.nextOrdinal, c.offset, ⟨c.sourceSize, c.snapshot⟩, none, c.bytes⟩⟩
@@ -76,11 +55,11 @@ private theorem readM_bind_ok {α β : Type} {env : ReadEnv} {x : ReadM α} {k :
     (ok : (x >>= k).run env s = .ok v t) :
     (∃ a m, x.run env s = .ok (.ok a) m ∧ (k a).run env m = .ok v t) ∨
       (∃ e, x.run env s = .ok (.error e) t ∧ v = .error e) := by
-  obtain ⟨a, m, hx, hk⟩ := io_bind_ok.mp ok
+  obtain ⟨a, m, hx, hk⟩ := Hydra.WP.EIO.bind_ok ok
   cases a with
   | ok a' => exact .inl ⟨a', m, hx, hk⟩
   | error e =>
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok hk
+    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok hk
     exact .inr ⟨e, hx, rfl⟩
 
 private theorem openSourceStep
@@ -99,19 +78,19 @@ private theorem openSourceStep
           val = .inl ⟨next.header, next.bytes⟩)) := by
   unfold readOpenSourceStep at step
   dsimp only at step ⊢
-  obtain ⟨answer, u, hStep, decided⟩ := io_bind_ok.mp step
+  obtain ⟨answer, u, hStep, decided⟩ := Hydra.WP.EIO.bind_ok step
   rcases answer with failure | ⟨tag, c⟩
-  · cases (eio_pure_ok decided).1
+  · cases (Hydra.WP.EIO.pure_ok decided).1
   unfold openSourceCallM at hStep
   rcases readM_bind_ok hStep with ⟨⟨tag', bytes⟩, u1, hTry, hRest⟩ | ⟨e, hTry, hErr⟩
-  · obtain ⟨callRes, u2, hCall, hCatch⟩ := io_bind_ok.mp hTry
+  · obtain ⟨callRes, u2, hCall, hCatch⟩ := Hydra.WP.EIO.bind_ok hTry
     cases callRes with
     | error failure =>
       cases failure with
-      | status st => cases (eio_pure_ok hCatch).1
-      | _ => cases (eio_pure_ok hCatch).1
+      | status st => cases (Hydra.WP.EIO.pure_ok hCatch).1
+      | _ => cases (Hydra.WP.EIO.pure_ok hCatch).1
     | ok pair' =>
-      obtain ⟨hp, hu⟩ := eio_pure_ok hCatch
+      obtain ⟨hp, hu⟩ := Hydra.WP.EIO.pure_ok hCatch
       subst u2
       cases hp
       change callRead endpoint deadline .openSource (some id)
@@ -124,15 +103,15 @@ private theorem openSourceStep
         rw [decoded] at hRest
         unfold liftInvalidReply liftReadIO at hRest
         rcases readM_bind_ok hRest with ⟨_, _, h1, _⟩ | ⟨e, h1, hErr⟩
-        · cases (eio_pure_ok h1).1
+        · cases (Hydra.WP.EIO.pure_ok h1).1
         · cases hErr
       | ok c' =>
         rw [decoded] at hRest
         unfold liftInvalidReply liftReadIO at hRest
         rcases readM_bind_ok hRest with ⟨c'', u3, h1, hRest⟩ | ⟨e, h1, _⟩
-        · obtain ⟨hc, rfl⟩ := eio_pure_ok h1
+        · obtain ⟨hc, rfl⟩ := Hydra.WP.EIO.pure_ok h1
           cases hc
-          obtain ⟨hr, rfl⟩ := eio_pure_ok hRest
+          obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok hRest
           cases hr
           have success : Decoded endpoint deadline id attempt ordinal cur.bytes.size budget a u1 tag c :=
             ⟨bytes, hCall, decoded⟩
@@ -141,7 +120,7 @@ private theorem openSourceStep
           rcases accepted : prior.accept (fragment tag c) with _ | next
           · unfold fragment at accepted
             rw [accepted] at decided
-            cases (eio_pure_ok decided).1
+            cases (Hydra.WP.EIO.pure_ok decided).1
           have nextEq : (⟨next.header, next.bytes, none⟩ : Session (Position id attempt ordinal)) = next := by
             unfold ReportRanges.Session.accept at accepted
             split at accepted
@@ -152,14 +131,14 @@ private theorem openSourceStep
           dsimp only at decided
           split at decided
           · rename_i complete
-            obtain ⟨hd, rfl⟩ := eio_pure_ok decided
+            obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok decided
             exact ⟨tag, c, next, success, accepted, nextEq,
               .inl ⟨beq_iff_eq.mp complete, (Except.ok.inj hd).symm⟩⟩
           · rename_i partialRead
-            obtain ⟨hd, rfl⟩ := eio_pure_ok decided
+            obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok decided
             exact ⟨tag, c, next, success, accepted, nextEq,
               .inr ⟨by simpa using partialRead, (Except.ok.inj hd).symm⟩⟩
-        · cases (eio_pure_ok h1).1
+        · cases (Hydra.WP.EIO.pure_ok h1).1
   · cases hErr
 
 /-- Every successful native reply follows the bounded loop and stops

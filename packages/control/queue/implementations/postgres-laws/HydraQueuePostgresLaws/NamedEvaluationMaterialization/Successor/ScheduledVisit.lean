@@ -4,7 +4,7 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Schedu
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledVisit
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Group
@@ -22,12 +22,10 @@ open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- Observe the installed policy, original registration and placement at
 the operator's exact jobset and token. -/
 public def Registered (l : Transfer grouped) (scope : String) (placement : EvaluationEnrollment.Placement)
-    (r : Request) (trigger : Scheduled.Trigger) (s t : Token) : Prop :=
+    (r : Request) (trigger : Scheduled.Trigger) (s t : World) : Prop :=
   checkedTrigger l scope r.trigger placement s = .ok trigger t
 
 /-- The lookup uses the request token and scope, never a neighboring
@@ -44,7 +42,7 @@ public theorem Registered.exact {l : Transfer grouped} {scope placement r trigge
 /-- A matched visit came from the exact original grant and its observed
 pending, held winner. The visitor's last dispatch check is a later read. -/
 public theorem scheduled_matched {l : Transfer grouped} {scope placement original} {id : JournalAuthority.Id}
-    {route : Protected ε id} {r result} {s t : Token}
+    {route : Protected ε id} {r result} {s t : World}
     (ok : visitScheduled l scope placement original route r s = .ok (.matched result) t) :
     let e := l.evaluator
     let c := e.config

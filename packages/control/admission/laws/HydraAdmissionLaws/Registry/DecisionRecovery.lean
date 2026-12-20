@@ -11,7 +11,7 @@ import all HydraCompletionApi.GrantRecovery
 import all HydraAuthority.CompletionJournal
 import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-!
 # Guarded decision recovery across promotion
@@ -225,31 +225,10 @@ public theorem replay (win : Winner s k op req n d) (attempt : Outcome) :
   simp [State.resolve, terminal, GrantRecovery.State.currentRecord, latest, record,
     Authorized.State.resolve_recorded _ _ _ _ _ terminal]
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-variable {a : RecoverableStore Op Worker Work} {t u : Token}
+variable {a : RecoverableStore Op Worker Work} {t u : World}
 
-section
-set_option experimental.vcgen true
-
-omit [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work] in
-private theorem base_bind {α β : Type} (x : BaseIO α) (f : α → BaseIO β) (s : Token) :
-    (x >>= f) s = f (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a t =>
-    cases hf : f a t with
-    | mk b u =>
-      apply Triple.BaseIO_of
-      vcgen <;> grind
-
-omit [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work] in
-private theorem base_pure {α : Type} (x : α) (s : Token) :
-    (pure x : BaseIO α) s = ⟨x, s⟩ := by
-  apply Triple.BaseIO_of
-  vcgen
-
-omit [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work] in
 private theorem step_bind {α β γ : Type} (action : IO (Option α))
-    (onError : IO.Error → β) (onNone : β) (k : α → ExceptT β BaseIO γ) (s : Token) :
+    (onError : IO.Error → β) (onNone : β) (k : α → ExceptT β BaseIO γ) (s : World) :
     (Recoverable.step action onError onNone >>= k).run s =
       match action s with
       | .error cause t => ⟨.error (onError cause), t⟩
@@ -257,35 +236,33 @@ private theorem step_bind {α β γ : Type} (action : IO (Option α))
       | .ok (some value) t => (k value).run t := by
   rw [ExceptT.run_bind]
   unfold Recoverable.step
-  rw [ExceptT.run_mk, base_bind, base_bind]
+  rw [ExceptT.run_mk, BaseIO.bind_eq, BaseIO.bind_eq]
   cases ha : action s with
   | error cause t =>
     rw [EIO.toBaseIO_eq_error.mpr ha]
     dsimp only
-    rw [base_pure]
+    rw [BaseIO.pure_eq]
     dsimp only
-    rw [base_pure]
+    rw [BaseIO.pure_eq]
   | ok opt t =>
     rw [EIO.toBaseIO_eq_ok.mpr ha]
     cases opt with
     | none =>
       dsimp only
-      rw [base_pure]
+      rw [BaseIO.pure_eq]
       dsimp only
-      rw [base_pure]
+      rw [BaseIO.pure_eq]
     | some value =>
       dsimp only
-      rw [base_pure]
+      rw [BaseIO.pure_eq]
 
 omit [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work] in
-private theorem lift_pure {α β γ : Type} (x : BaseIO α) (f : α → γ) (s : Token) :
+private theorem lift_pure {α β γ : Type} (x : BaseIO α) (f : α → γ) (s : World) :
     (ExceptT.run (m := BaseIO) (ε := β) (do let a ← liftM (m := BaseIO) x; return f a)) s =
       ⟨.ok (f (x s).val), (x s).state⟩ := by
   change (ExceptT.run (m := BaseIO) (ε := β) (ExceptT.lift x >>= fun a => pure (f a))) s = _
   rw [ExceptT.run_bind, ExceptT.run_lift]
-  simp only [ExceptT.run_pure, map_eq_pure_bind, base_bind, base_pure]
-
-end
+  simp only [ExceptT.run_pure, map_eq_pure_bind, BaseIO.bind_eq, BaseIO.pure_eq]
 
 /-- A confirmed poll in a protected serving view ends the actual controller
 attempt at the poll boundary, independently of the worker and policy. -/
@@ -298,16 +275,16 @@ public theorem quiet {Evidence : Type}
   have no : served.recover.pendingDispatch k = none := by simp [State.pendingDispatch, win.1]
   rw [no] at poll
   simp only [Recoverable.runClassified, Recoverable.runDecision, RecoverableStore.execution]
-  rw [base_bind]
+  rw [BaseIO.bind_eq]
   rw [step_bind, poll]
   dsimp only
-  rw [base_pure]
+  rw [BaseIO.pure_eq]
 
 /-- The provider interprets this successful call at one authorized cut.
 Each port call can have a different cut, epoch and IO boundaries. -/
 @[expose] public def Returned {α : Type}
     (before : AuthorityPromotion.State (Journal.Command Op Worker Work))
-    (invoke : IO α) (observe : State Op Worker Work → α) (t u : Token) : Prop :=
+    (invoke : IO α) (observe : State Op Worker Work → α) (t u : World) : Prop :=
   ∃ after epoch served, Relation.ReflTransGen AuthorityPromotion.State.Step before after ∧
     after.CanServe epoch served ∧ invoke t = .ok (observe (Journal.recover served)) u
 

@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraWebGatewayLaws.Jobsets.NotificationBackend
 public import HydraCompletionLaws.Execution.BackendSubstitution.Refinement
 import all HydraWebGatewayLaws.Jobsets.NotificationBackend
@@ -22,7 +24,7 @@ open BuildDecisions.V1 (outboxScope inboxScope)
 open scoped Hydra.Controller.Notifications.OccurrenceJson
 open Backend Recovery Hydra.BackendSubstitution.Refinement
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "History" => State (Event × Subscriber) Subscriber Payload Row
 
 /-- The two writes made during delivery. Each targets a different journal. -/
@@ -72,13 +74,13 @@ must have been verified against the continuing inbox. The environment
 supplies the order, the protected histories and the untouched frame. -/
 public inductive Returned (route : Route) (a b : Snapshot) (call : Call) (reply : WriteResult) : Prop where
   /-- The inbox answered and the outbox did not change. -/
-  | deposit {s t : Token} (op : call.operation = .deposit)
+  | deposit {s t : World} (op : call.operation = .deposit)
       (sql : Record (route.recipient call.caller) inboxScope a.tables.inbox b.tables.inbox
         a.cut.inbox call.row s t)
       (answer : ((route.recipient call.caller).store inboxScope).record call.row s = .ok reply t)
       (frame : b.tables.outbox = a.tables.outbox)
   /-- The outbox answered a verified submission and the inbox stayed fixed during the write. -/
-  | submit {s t u : Token} {prior : Raw} {view : History}
+  | submit {s t u : World} {prior : Raw} {view : History}
       (op : call.operation = .submit)
       (rep : Represents prior view)
       (read : Lookup (route.recipient call.caller) inboxScope prior view call.row.id s t)

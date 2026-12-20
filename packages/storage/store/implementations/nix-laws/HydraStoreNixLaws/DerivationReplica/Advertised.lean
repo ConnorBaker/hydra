@@ -6,7 +6,7 @@ public import HydraStoreNixLaws.DerivationFootprint
 public import HydraStoreNixLaws.DerivationReplica
 import all HydraStore.DerivationReplica
 import all HydraStore.PublicationEvidence
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import Std.Data.TreeMap.Lemmas
 
 /-! A worker can use a checked local closure independently of continued
@@ -17,11 +17,9 @@ namespace Hydra.Store.DerivationReplica
 open Hydra.Evaluator PublicationEvidence
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {storeDir : System.FilePath} {job : Iets.Job} {name : String}
     {selected : DerivationEvidence.Request storeDir job name} {source target : Endpoint}
-    {nix : System.FilePath} {s t : Token}
+    {nix : System.FilePath} {s t : World}
     {receipt : AdvertisedReceipt selected source target}
 
 section
@@ -46,7 +44,7 @@ public theorem stage_trace
 /-- The two metadata reads enclosing the verification command agree.
 The command takes all addresses in the agreed table on standard input. -/
 public def Observed (nix : System.FilePath) (endpoint : Endpoint) (path : String)
-    (table : Table) (flags : Array String) (s t : Token) : Prop :=
+    (table : Table) (flags : Array String) (s t : World) : Prop :=
   ∃ a b stdout before after,
     readCapture nix endpoint.client endpoint.scope #[path] s = .ok before a ∧
     sameObservation before table = true ∧

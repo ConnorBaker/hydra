@@ -55,32 +55,6 @@ section
 open scoped Hydra.WP
 set_option experimental.vcgen true
 
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
 /-- Invert the guarded query, parsing and length check. An accepted
 offset is in bounds, so the PostgreSQL cap does not change the interval. -/
 public theorem observed {offset a c b}
@@ -89,30 +63,30 @@ public theorem observed {offset a c b}
     ∃ binding reports, Remote.PageHistory.Served state attempt ⟨binding, reports, none⟩ ∧ reports.length = ordinal ∧
       c.sourceSize = binding.size ∧ c.bytes = binding.extract offset (offset + maxChunkBytes) := by
   unfold Returns Protected.openSourceChunks at ran
-  obtain ⟨_, u0, req, rest⟩ := io_bind_ok.mp ran
-  obtain ⟨answer, u1, query, rest⟩ := io_bind_ok.mp rest
+  obtain ⟨_, u0, req, rest⟩ := Hydra.WP.EIO.bind_ok ran
+  obtain ⟨answer, u1, query, rest⟩ := Hydra.WP.EIO.bind_ok rest
   rcases fields : answer.splitOn ":" with _ | ⟨s, _ | ⟨token, _ | ⟨payload, _ | ⟨_, _⟩⟩⟩⟩ <;>
     rw [fields] at rest
-  · simp only at rest; exact False.elim (eio_throw_ne_ok rest)
+  · simp only at rest; exact False.elim (Hydra.WP.EIO.throw_ok_absurd rest)
   · by_cases ha : s = "absent"
-    · subst ha; cases (eio_pure_ok rest).1
+    · subst ha; cases (Hydra.WP.EIO.pure_ok rest).1
     · by_cases hl : s = "large"
-      · subst hl; cases (eio_pure_ok rest).1
-      · simp [ha, hl] at rest; exact False.elim (eio_throw_ne_ok rest)
-  · simp only at rest; exact False.elim (eio_throw_ne_ok rest)
+      · subst hl; cases (Hydra.WP.EIO.pure_ok rest).1
+      · simp [ha, hl] at rest; exact False.elim (Hydra.WP.EIO.throw_ok_absurd rest)
+  · simp only at rest; exact False.elim (Hydra.WP.EIO.throw_ok_absurd rest)
   · simp only at rest
-    obtain ⟨size, u2, hsz, rest⟩ := io_bind_ok.mp rest
-    obtain ⟨snapshot, u3, _, rest⟩ := io_bind_ok.mp rest
-    obtain ⟨bytes, u4, hbytes, rest⟩ := io_bind_ok.mp rest
+    obtain ⟨size, u2, hsz, rest⟩ := Hydra.WP.EIO.bind_ok rest
+    obtain ⟨snapshot, u3, _, rest⟩ := Hydra.WP.EIO.bind_ok rest
+    obtain ⟨bytes, u4, hbytes, rest⟩ := Hydra.WP.EIO.bind_ok rest
     split at rest
     · rename_i hguard
-      obtain ⟨hc, rfl⟩ := eio_pure_ok rest
+      obtain ⟨hc, rfl⟩ := Hydra.WP.EIO.pure_ok rest
       cases hc
       obtain ⟨binding, reports, served, count, cap, sizeEq, content⟩ :=
         row u0 answer u1 s token payload req query fields
       unfold parseOrdinal at hsz
       rw [sizeEq] at hsz
-      obtain ⟨hs, _⟩ := eio_pure_ok hsz
+      obtain ⟨hs, _⟩ := Hydra.WP.EIO.pure_ok hsz
       subst size
       have eq := content u3 bytes u4 hbytes
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hguard
@@ -123,9 +97,9 @@ public theorem observed {offset a c b}
       have wire : maxChunkBytes ≤ 1073741823 := by decide
       refine ⟨binding, reports, served, count, rfl, ?_⟩
       rw [eq, Nat.min_eq_left hle, Nat.min_eq_left wire]
-    · obtain ⟨_, _, hthrow, _⟩ := io_bind_ok.mp rest
-      exact False.elim (eio_throw_ne_ok hthrow)
-  · simp only at rest; exact False.elim (eio_throw_ne_ok rest)
+    · obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.EIO.bind_ok rest
+      exact False.elim (Hydra.WP.EIO.throw_ok_absurd hthrow)
+  · simp only at rest; exact False.elim (Hydra.WP.EIO.throw_ok_absurd rest)
 
 end
 

@@ -8,6 +8,7 @@ import HydraEvaluationSQLite.JournalAuthority
 import all HydraEvaluation.ReportRanges.Reader
 import all HydraEvaluationLaws.ReportRanges.History
 public import HydraEvaluationLaws.ReportRanges.Reader
+import HydraFoundationProof.WP
 
 /-!
 Relate the SQLite journal's actual joined SELECT and response decoder to
@@ -59,9 +60,6 @@ carry no report or terminal evidence. -/
 variable {executable database : System.FilePath} {authority : Option JournalAuthority.Id}
   {r : Request} {metadata : Nat} {start : State ByteArray} {journal : Snapshot → Prop}
 
-private theorem io_bind {α β : Type} (a : α) (f : α → IO β) : (pure a >>= f) = f a :=
-  io_pure_bind a f
-
 private theorem decode {snap : Snapshot} {report : ByteArray} {offset : Nat}
     {source size bytes : String} {ending : List String}
     (inside : offset ≤ report.size) (src : Blob source snap.source)
@@ -78,11 +76,11 @@ private theorem decode {snap : Snapshot} {report : ByteArray} {offset : Nat}
   split at sealFields
   · rename_i openRow
     subst ending
-    simp [io_bind, rangeReply, parseOrdinal, Snapshot.terminal, openRow, src, len, data, width, inside]
+    simp [pure_bind, rangeReply, parseOrdinal, Snapshot.terminal, openRow, src, len, data, width, inside]
   · rename_i outcome closed
     obtain ⟨count, encoded, rfl, n, payload⟩ := sealFields
     unfold Blob at payload
-    simp [io_bind, rangeReply, parseOrdinal, Snapshot.terminal, closed, src, len, data, width, inside, n, payload]
+    simp [pure_bind, rangeReply, parseOrdinal, Snapshot.terminal, closed, src, len, data, width, inside, n, payload]
 
 private theorem reads_at (rows : RangeRows executable database authority r metadata start journal) :
     Reads r (reportChunksAt executable database authority) metadata start journal := by
@@ -195,9 +193,9 @@ public theorem protected_open_slice {source : ByteArray} {offset : Nat}
       refine ⟨⟨tail, authentic, count⟩, ?_⟩
       unfold Blob at data
       rw [fields] at received
-      simp only [parseOrdinal, len, io_bind] at received
+      simp only [parseOrdinal, len, pure_bind] at received
       obtain ⟨_, _, _, received⟩ := returns_bind received
-      simp only [io_bind, data] at received
+      simp only [pure_bind, data] at received
       split at received
       · cases (returns_pure received).1
         exact ⟨rfl, rfl⟩
@@ -283,12 +281,12 @@ public theorem record_slice {field : Journal.RecordField} {offset : Nat}
         rw [sealed] at tail
         change ending = ["open"] at tail
         subst ending
-        simp only [parseOrdinal, src, len, label, data, io_bind] at received
+        simp only [parseOrdinal, src, len, label, data, pure_bind] at received
       case' some y =>
         rw [sealed] at tail
         obtain ⟨count, size, digest, rfl, n, total, hash⟩ := tail
         unfold Blob at hash
-        simp only [parseOrdinal, src, len, label, data, n, total, hash, io_bind] at received
+        simp only [parseOrdinal, src, len, label, data, n, total, hash, pure_bind] at received
       all_goals
         repeat' split at received
         all_goals

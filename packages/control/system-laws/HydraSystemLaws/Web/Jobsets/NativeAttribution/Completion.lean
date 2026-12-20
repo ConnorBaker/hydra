@@ -8,6 +8,7 @@ public import HydraWorkerServerLaws.Grpc
 import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.NativeWorker
 import all HydraNixExecution.NativeResult
+public import HydraFoundationProof.WP
 
 /-! Compare the native completion handler and a dynamic gateway read.
 Each adapter projects its own call into a decision history. A shared cut
@@ -21,8 +22,8 @@ open Hydra.Agent.ExecutionAuthority (Worker)
 open Hydra.Agent.ExecutionAuthority.CompletionHistory
 open Hydra.Agent.Grpc (InterpretedCompletion interpreted_completion)
 open NativePublication
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle (Evidenced.Decision ByteArray)
 local notation "Reader" => Key → IO (Evidenced.Observation ByteArray)
 
@@ -32,7 +33,7 @@ including its operation and descriptor. The common cut may follow more
 ledger transitions. No gateway read enters this premise. -/
 public def WriterProjection (cut : Ledger) (writer : Native) (reader : Reader)
     (nix : System.FilePath) (h : NativeResult.Dispatch) (echo : Control.Evidence)
-    (a b : Token) : Prop :=
+    (a b : World) : Prop :=
   ∀ receipt history u phase bundle v w,
     reader h.key a = .ok history u →
     (history = .unknown ∨ history = .pending ∨ history = .terminal .cancelled) →
@@ -48,7 +49,7 @@ public def WriterProjection (cut : Ledger) (writer : Native) (reader : Reader)
 /-- Locate the terminal read on the gateway's own store at or after the
 cut. This premise receives only the key, without a worker receipt. -/
 public def GatewayProjection (cut : Ledger) (pool : Pool) (intent : RealizationHandoff.SelectedIntent)
-    (key : Key) (s : Token) : Prop :=
+    (key : Key) (s : World) : Prop :=
   ∀ store bytes evidence q assignment v w,
     WorkEvidence.decode intent s = .ok evidence q →
     Hydra.Web.Jobsets.NativeWorker.Pool.store pool = .inr store →
@@ -66,7 +67,7 @@ public theorem advertised_commit
     {observed : Option RunObservation} {intent : RealizationHandoff.SelectedIntent}
     {build : Hydra.Jobset.Build} {info : Hydra.Jobset.Publication} {path : String}
     {writer : Native} {reader : Reader} {cut : Ledger}
-    {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b s t : Token}
+    {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b s t : World}
     (called : InterpretedCompletion writer reader nix h echo .committed a b)
     (worker : Hydra.Web.Jobsets.Stores.worker (RemoteService.stores service) = some pool.observer)
     (dynamic : (Hydra.Web.Jobsets.NativeWorker.Pool.config pool).dynamicScope = some scope)

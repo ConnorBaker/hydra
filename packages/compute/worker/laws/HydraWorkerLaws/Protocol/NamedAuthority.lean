@@ -6,7 +6,7 @@ public import HydraSessions.AuthorityCall
 import all HydraWorker.NamedAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorker.ExecutionAuthority.Core
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraSessions.AuthorityCall
 import all HydraWorker.NamedAuthority
 public import HydraWorkerLaws.NamedAuthority.Completion
@@ -24,45 +24,6 @@ open Hydra.Agent.Control (DispatchHandle)
 open Cslib Cslib.StatefulProcesses
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
-private theorem eio_pure {α : Type} (a : α) (s : Token) :
-    (pure a : IO α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
-
-private theorem eio_throw_absurd {α : Type} {e : IO.Error} {a : α} {s t : Token}
-    (h : (throw e : IO α) s = .ok a t) : False :=
-  Triple.of_ok (show (MonadExceptOf.throw e : EIO IO.Error α) s = .ok a t from h)
-    (Triple.intro fun u _ =>
-      (Spec.throw_EIO (ε := IO.Error) (α := α) e
-        (fun r v => r = a → v = t → False) (fun _ _ => True)).le_wp u trivial)
-
-private theorem eio_bind_throw_absurd {α β : Type} {e : IO.Error} {k : α → IO β} {b : β} {s t : Token}
-    (h : ((throw e : IO α) >>= k) s = .ok b t) : False := by
-  obtain ⟨_, _, herr, _⟩ := eio_bind_ok h
-  exact eio_throw_absurd herr
-
 /-- Both the audience and the complete command are retained across the exchange. -/
 public abbrev Request := Route × Command
 
@@ -72,14 +33,14 @@ public abbrev Value := AuthorityCall.Value Request Reply
 /-- Synchronous communications of the two projected roles. -/
 public abbrev Label := Cfg.TrLabel.{0} AuthorityCall.Role Empty
 
-@[expose] public def answers (call : Call) (s t : Token) (q : Request) (r : Reply) : Prop :=
+@[expose] public def answers (call : Call) (s t : World) (q : Request) (r : Reply) : Prop :=
   call q.1 q.2 s = .ok r t ∧ q.2.accepts r
 
 /-- Project the shared request and reply choreography at one IO boundary. -/
 public abbrev network : LTS (AuthorityCall.Configuration Request Reply) Label :=
   AuthorityCall.serviceLts
 
-variable {call : Call} {s t : Token} {q : Request} {r : Reply}
+variable {call : Call} {s t : World} {q : Request} {r : Reply}
 
 /-- Invert every terminated run. The worker received a matching answer and
 the service cell holds the complete request, even on refusal. -/
@@ -93,7 +54,7 @@ public theorem completed_trace {events : List Label} {old : Value} {final}
 
 /-- Both roles terminate and the worker sees this reply, independently of
 the previous service cell. -/
-public def Delivered (call : Call) (s t : Token) (q : Request) (r : Reply) : Prop :=
+public def Delivered (call : Call) (s t : World) (q : Request) (r : Reply) : Prop :=
   ∀ old : Value, ∃ events final, network.MTr (AuthorityCall.initial (answers call s t) q old) events final ∧
     (∀ role, final.net role = .nil) ∧ final.store .client () = .response q r
 
@@ -140,12 +101,12 @@ public theorem claim_iff (route : Route) (handle : DispatchHandle) (result : Age
     | claim v =>
       constructor
       · intro h
-        obtain ⟨rfl, rfl⟩ := eio_pure_ok h
+        obtain ⟨rfl, rfl⟩ := EIO.pure_ok h
         cases source <;> exact ⟨rfl, rfl⟩
       · rintro ⟨heq, _⟩
         cases heq
-        exact eio_pure _ _
-    | _ => exact iff_of_false (fun h => eio_throw_absurd h) (by simp)
+        exact EIO.pure_eq _ _
+    | _ => exact iff_of_false (fun h => EIO.throw_ok_absurd h) (by simp)
 
 open Hydra.Agent.ExecutionAuthority Hydra.Completion
 
@@ -164,15 +125,15 @@ public theorem start_claim {route : Route} {source : ClaimSource} {handle : Disp
 
 /-- The typed reply alone cannot attest the instance. A call ignoring the
 request reports acquisition even to two distinct worker instances. -/
-public theorem blind_claim (route : Route) (h : DispatchHandle) (s : Token)
+public theorem blind_claim (route : Route) (h : DispatchHandle) (s : World)
     {i j : Agent.WorkerInstance} (different : i ≠ j) :
     let blind : Call := fun _ _ => pure (.claim .acquired)
     Command.claimAt h i ≠ Command.claimAt h j ∧
     (route.journal blind (.bound i)).claim h.key h.dispatch s = .ok .acquired s ∧
     (route.journal blind (.bound j)).claim h.key h.dispatch s = .ok .acquired s := by
   exact ⟨by simp [different],
-    (claim_iff route h _ (.bound i)).mpr (exchange_iff.mpr ⟨eio_pure _ _, rfl⟩),
-    (claim_iff route h _ (.bound j)).mpr (exchange_iff.mpr ⟨eio_pure _ _, rfl⟩)⟩
+    (claim_iff route h _ (.bound i)).mpr (exchange_iff.mpr ⟨EIO.pure_eq _ _, rfl⟩),
+    (claim_iff route h _ (.bound j)).mpr (exchange_iff.mpr ⟨EIO.pure_eq _ _, rfl⟩)⟩
 
 /-- A single held permission, with no competing changes. Only the claim
 request for this example is submitted to the authority. -/
@@ -182,7 +143,7 @@ public def claimOnce (used : Bool) (_ : Request) : Reply × Bool :=
 /-- The first claim commits and its reply is lost. Retrying the exact
 request returns no permission. A transport replaying the earlier reply
 instead would make the worker's journal report acquisition. -/
-public theorem lost_claim (route : Route) (handle : DispatchHandle) (s : Token)
+public theorem lost_claim (route : Route) (handle : DispatchHandle) (s : World)
     (source : ClaimSource := .direct) :
     let q : Request := (route, source.command handle)
     let replay : Call := fun _ _ => pure (claimOnce false q).1
@@ -194,8 +155,8 @@ public theorem lost_claim (route : Route) (handle : DispatchHandle) (s : Token)
     (route.journal retry source).claim handle.key handle.dispatch s = .ok .alreadyClaimed s ∧
     (route.journal replay source).claim handle.key handle.dispatch s = .ok .acquired s := by
   intro q replay retry
-  refine ⟨?_, (claim_iff route handle _ source).mpr (exchange_iff.mpr ⟨eio_pure _ _, by cases source <;> rfl⟩),
-    (claim_iff route handle _ source).mpr (exchange_iff.mpr ⟨eio_pure _ _, by cases source <;> rfl⟩)⟩
+  refine ⟨?_, (claim_iff route handle _ source).mpr (exchange_iff.mpr ⟨EIO.pure_eq _ _, by cases source <;> rfl⟩),
+    (claim_iff route handle _ source).mpr (exchange_iff.mpr ⟨EIO.pure_eq _ _, by cases source <;> rfl⟩)⟩
   exact AuthorityCall.recovered_reply_trace (perform := claimOnce) (request := q) (advance := Eq)
     false true true (.claim .acquired) (.claim .alreadyClaimed) rfl rfl rfl
 
@@ -215,19 +176,19 @@ public theorem served_claim {route submitted : Route} {observe : IO (String × O
   have ok := (exchange_iff.mp delivered).1
   cases source <;> simp only [ClaimSource.command, serve, Command.handle?] at ok
   all_goals
-    obtain ⟨observed, u, read, rest⟩ := eio_bind_ok ok
+    obtain ⟨observed, u, read, rest⟩ := EIO.bind_ok ok
     split at rest
     · rename_i guard
       simp only [Bool.and_eq_true, beq_iff_eq] at guard
       split at rest
       · rename_i claimant
-        obtain ⟨value, v, claim, finished⟩ := eio_bind_ok rest
-        obtain ⟨heq, rfl⟩ := eio_pure_ok finished
+        obtain ⟨value, v, claim, finished⟩ := EIO.bind_ok rest
+        obtain ⟨heq, rfl⟩ := EIO.pure_ok finished
         cases heq
         obtain ⟨⟨⟨⟨⟨⟨matched, scope⟩, _⟩, _⟩, _⟩, _⟩, observed⟩ := guard
         exact ⟨matched, scope, eq_of_beq claimant, u, observed ▸ read, claim⟩
-      · exact False.elim (eio_bind_throw_absurd rest)
-    · exact False.elim (eio_bind_throw_absurd rest)
+      · exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest
+    · exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest
 
 variable {route submitted : Route} {observe : IO (String × Option String)}
   {ledger : ReservedStore} {direct : Agent.Recovery.DirectJournal} {handle : DispatchHandle}
@@ -238,10 +199,10 @@ private theorem checked_attempt {journal : Agent.Recovery.Journal UInt64 UInt64 
     ∃ p, journal.read handle.key handle.dispatch s = .ok p t ∧
       (p = .claimed ∨ p = .retiredClaimed ∨ allowUnused = true ∧ p = .retiredUnused) := by
   unfold checkAttempt at checked
-  obtain ⟨p, u, read, rest⟩ := eio_bind_ok checked
+  obtain ⟨p, u, read, rest⟩ := EIO.bind_ok checked
   cases p <;> cases allowUnused <;> first
-    | (obtain ⟨_, rfl⟩ := eio_pure_ok rest; exact ⟨_, read, by simp⟩)
-    | exact False.elim (eio_throw_absurd rest)
+    | (obtain ⟨_, rfl⟩ := EIO.pure_ok rest; exact ⟨_, read, by simp⟩)
+    | exact False.elim (EIO.throw_ok_absurd rest)
 
 /-- Even a stale decision receipt requires a claim for this full dispatch.
 The ledger sees the original decision and assignment immediately after the read. -/
@@ -256,17 +217,17 @@ public theorem served_resolve {decision : Outcome} {result : Authorized.ResolveR
         .ok result t := by
   have ok := (exchange_iff.mp delivered).1
   simp only [serve, Command.handle?] at ok
-  obtain ⟨observed, u, read, rest⟩ := eio_bind_ok ok
-  split at rest <;> [skip; exact False.elim (eio_bind_throw_absurd rest)]
+  obtain ⟨observed, u, read, rest⟩ := EIO.bind_ok ok
+  split at rest <;> [skip; exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest]
   rename_i guard
   simp only [Bool.and_eq_true, beq_iff_eq] at guard
   obtain ⟨⟨⟨⟨⟨⟨matched, scope⟩, _⟩, _⟩, _⟩, _⟩, observed⟩ := guard
-  split at rest <;> [skip; exact False.elim (eio_bind_throw_absurd rest)]
+  split at rest <;> [skip; exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest]
   rename_i claimant
-  obtain ⟨⟨⟩, v, checked, rest⟩ := eio_bind_ok rest
+  obtain ⟨⟨⟩, v, checked, rest⟩ := EIO.bind_ok rest
   obtain ⟨p, permission, allowed⟩ := checked_attempt checked
-  obtain ⟨_, _, resolved, finished⟩ := eio_bind_ok rest
-  obtain ⟨heq, rfl⟩ := eio_pure_ok finished
+  obtain ⟨_, _, resolved, finished⟩ := EIO.bind_ok rest
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok finished
   cases heq
   exact ⟨matched, scope, eq_of_beq claimant, u, v, p, observed ▸ read, permission,
     by simpa using allowed, resolved⟩
@@ -283,17 +244,17 @@ public theorem served_release {result : Bool}
       ledger.release handle.key handle.dispatch.assignment v = .ok result t := by
   have ok := (exchange_iff.mp delivered).1
   simp only [serve, Command.handle?] at ok
-  obtain ⟨observed, u, read, rest⟩ := eio_bind_ok ok
-  split at rest <;> [skip; exact False.elim (eio_bind_throw_absurd rest)]
+  obtain ⟨observed, u, read, rest⟩ := EIO.bind_ok ok
+  split at rest <;> [skip; exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest]
   rename_i guard
   simp only [Bool.and_eq_true, beq_iff_eq] at guard
   obtain ⟨⟨⟨⟨⟨⟨matched, scope⟩, _⟩, _⟩, _⟩, _⟩, observed⟩ := guard
-  split at rest <;> [skip; exact False.elim (eio_bind_throw_absurd rest)]
+  split at rest <;> [skip; exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest]
   rename_i claimant
-  obtain ⟨⟨⟩, v, checked, rest⟩ := eio_bind_ok rest
+  obtain ⟨⟨⟩, v, checked, rest⟩ := EIO.bind_ok rest
   obtain ⟨p, permission, allowed⟩ := checked_attempt checked
-  obtain ⟨_, _, released, finished⟩ := eio_bind_ok rest
-  obtain ⟨heq, rfl⟩ := eio_pure_ok finished
+  obtain ⟨_, _, released, finished⟩ := EIO.bind_ok rest
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok finished
   cases heq
   exact ⟨matched, scope, eq_of_beq claimant, u, v, p, observed ▸ read, permission,
     by simpa using allowed, released⟩

@@ -18,8 +18,6 @@ namespace Hydra.Agent.NixInvocation
 open Hydra.Store Hydra.Evaluator Hydra.Store.Realization
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
 variable {nix dir : System.FilePath} {origin target : Nix.Client} {job : Iets.Job}
   {name terminal : String} {additional : List String} {s t : World} {result : GeneratedResult}
 

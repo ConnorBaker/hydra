@@ -64,26 +64,26 @@ private def compareFrom [DecidableEq Source] [DecidableEq Outcome] (identify : R
     (expected : Array (ReportAt Report)) (limit : Nat) (observed : Array (ReportAt Report))
     (prior : Option (Terminal Outcome))
     (covered : prior.all (fun marker => decide (expected.size ≤ marker.reportCount))) :
-    IO (Except Error (Option (Confirmed (Outcome := Outcome) attempt source identify expected))) := do
+    IO (Except Error (Option (Confirmed (Outcome := Outcome) attempt source identify expected))) :=
+  ExceptT.run do
   if _more : observed.size < expected.size then
-    match ← pollFresh reader attempt source observed.size prior (min limit (expected.size - observed.size)) with
-    | .error cause => return .error (.read cause)
-    | .ok page =>
-      if nextCovered : page.terminal.all (fun marker => decide (expected.size ≤ marker.reportCount)) then
-        if let some wrong := page.reports.find? (fun entry =>
-            (expected[entry.ordinal]?).map (fun old => (old.ordinal, identify old.report)) !=
-              some (entry.ordinal, identify entry.report)) then
-          return .error (.crossed wrong.ordinal)
-        if _progress : 0 < page.reports.size then
-          compareFrom identify reader attempt source expected limit
-            (observed ++ page.reports) page.terminal nextCovered
-        else return .ok none
-      else return .error (.sealedBefore expected.size ((page.terminal.map (·.reportCount)).getD 0))
+    let page ← ExceptT.mk ((pollFresh reader attempt source observed.size prior
+      (min limit (expected.size - observed.size))).map (·.mapError Error.read))
+    if nextCovered : page.terminal.all (fun marker => decide (expected.size ≤ marker.reportCount)) then
+      if let some wrong := page.reports.find? (fun entry =>
+          (expected[entry.ordinal]?).map (fun old => (old.ordinal, identify old.report)) !=
+            some (entry.ordinal, identify entry.report)) then
+        throw (.crossed wrong.ordinal)
+      if _progress : 0 < page.reports.size then
+        ExceptT.mk (compareFrom identify reader attempt source expected limit
+          (observed ++ page.reports) page.terminal nextCovered)
+      else return none
+    else throw (.sealedBefore expected.size ((page.terminal.map (·.reportCount)).getD 0))
   else
     let page : Page Source Report Outcome := ⟨attempt, source, 0, observed, prior⟩
     if matched : rows identify observed = rows identify expected then
-      return .ok (some ⟨page, rfl, rfl, rfl, matched, covered⟩)
-    else return .error (.crossed observed.size)
+      return some ⟨page, rfl, rfl, rfl, matched, covered⟩
+    else throw (.crossed observed.size)
 termination_by expected.size - observed.size
 decreasing_by simp only [Array.size_append]; omega
 
@@ -95,7 +95,8 @@ public def compare [DecidableEq Source] [DecidableEq Outcome] (identify : Report
     (reader : Reader Source Report Outcome) (attempt : Attempt) (source : Source)
     (expected : Array (ReportAt Report)) (limit : Nat) :
     IO (Except Error (Option (Confirmed (Outcome := Outcome) attempt source identify expected))) :=
-  if expected.isEmpty then pure (.error .emptyPrefix)
-  else compareFrom identify reader attempt source expected limit #[] none rfl
+  ExceptT.run do
+  if expected.isEmpty then throw .emptyPrefix
+  ExceptT.mk (compareFrom identify reader attempt source expected limit #[] none rfl)
 
 end Hydra.Evaluator.Remote.RecoveryPrefix

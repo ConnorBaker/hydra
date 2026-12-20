@@ -5,7 +5,7 @@ public import HydraWorker.ReservationScope.Core
 import all HydraElasticityKubernetes.Directory.ExecutorDirectory
 import all HydraQueue.Directory.ExecutorDirectory
 import all HydraDirectorySession.Protocol.ExecutorRegistration
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraDirectoryLaws.Protocol.ExecutorRegistration
 public import HydraQueueLaws.Directory.ExecutorDirectory
 
@@ -22,10 +22,8 @@ open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {Route : Type} {role : Role} {worker : WorkerInstance} {route : Route}
-  {initial seen : Snapshot Route} {id : Identity} {s t : Token}
+  {initial seen : Snapshot Route} {id : Identity} {s t : World}
 
 /-- An advertised, non-draining entry, before caller policy checks. -/
 public def Snapshot.Enabled (snapshot : Snapshot Route) (role : Role) : Prop :=

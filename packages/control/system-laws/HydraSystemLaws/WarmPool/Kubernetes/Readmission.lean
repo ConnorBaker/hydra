@@ -7,7 +7,7 @@ import all HydraElasticitySQLite.WarmPool
 import all HydraWorkerRecoverySQLite.Recovery.WarmSQLite
 import HydraCompletionSQLite.History
 import all HydraAuthority.Fencing
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraElasticityLaws.Protocol.WarmPool
 
 /-! A delayed scale-to-zero command and a charged activation can come from
@@ -18,32 +18,13 @@ namespace Hydra.Controller.WarmPool.Kubernetes
 
 open Hydra.Agent Hydra.Agent.Recovery.WarmSQLite Hydra.Completion Hydra.Completion.SQLiteHistory
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : Token}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
 
 /-- The two SQLite commands share a pinned ledger and absolute database.
 The worker update uses the epoch requested by this enrollment and the
 exact instance passed to the reopening call. -/
 public def GuardedReopen (sqlite database : System.FilePath) (lineage : LedgerLineage)
     (scope : String) (roster : Array UInt64) (who : UInt64) (uid : WorkerInstance)
-    (start opened call done : Token) (prior : Nat) : Prop :=
+    (start opened call done : World) (prior : Nat) : Prop :=
   roster.contains who = true ∧
   ∃ path a b raw c,
     absoluteDatabasePath database start = .ok path a ∧
@@ -54,7 +35,7 @@ public def GuardedReopen (sqlite database : System.FilePath) (lineage : LedgerLi
     query (reopen scope who (prior + 1) uid) call = .ok "1" done
 
 variable {sqlite database : System.FilePath} {lineage : LedgerLineage} {scope : String}
-  {roster : Array UInt64} {ledger : Ledger} {start opened call done : Token}
+  {roster : Array UInt64} {ledger : Ledger} {start opened call done : World}
 
 /-- Read back the issuing epoch from the installed adapter, without
 assuming that an arbitrary successful ledger callback checked ownership. -/
@@ -65,45 +46,45 @@ public theorem guarded_reopen {who : UInt64} {uid : WorkerInstance}
   unfold SQLite.openLedger at installed
   change (SQLite.openScaler sqlite database lineage scope roster >>= fun scaler =>
     pure scaler.ledger : IO Ledger) start = .ok ledger opened at installed
-  obtain ⟨scaler, _, inst, projected⟩ := eio_bind_ok installed
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok projected
+  obtain ⟨scaler, _, inst, projected⟩ := EIO.bind_ok installed
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok projected
   unfold SQLite.openScaler at inst
   dsimp +zetaHave only at inst
   split at inst
-  · obtain ⟨path, a, absolute, h1⟩ := eio_bind_ok inst
-    obtain ⟨⟨⟩, b, gates, h2⟩ := eio_bind_ok h1
-    obtain ⟨raw, c, prev, h3⟩ := eio_bind_ok h2
+  · obtain ⟨path, a, absolute, h1⟩ := EIO.bind_ok inst
+    obtain ⟨⟨⟩, b, gates, h2⟩ := EIO.bind_ok h1
+    obtain ⟨raw, c, prev, h3⟩ := EIO.bind_ok h2
     cases parsed : raw.toNat? with
-    | none => rw [parsed] at h3; exact (eio_throw_ok h3).elim
+    | none => rw [parsed] at h3; exact (EIO.throw_ok_absurd h3).elim
     | some prior =>
       rw [parsed] at h3
-      obtain ⟨ok, t, enrolled, h4⟩ := eio_bind_ok h3
+      obtain ⟨ok, t, enrolled, h4⟩ := EIO.bind_ok h3
       split at h4
       · rename_i success
         have := beq_iff_eq.mp success
         subst ok
-        obtain ⟨rfl, rfl⟩ := eio_pure_ok h4
-        obtain ⟨reply, u, query, h5⟩ := eio_bind_ok openedGate
+        obtain ⟨rfl, rfl⟩ := EIO.pure_ok h4
+        obtain ⟨reply, u, query, h5⟩ := EIO.bind_ok openedGate
         split at h5
         · rename_i updated
           have := beq_iff_eq.mp updated
           subst reply
-          obtain ⟨_, rfl⟩ := eio_pure_ok h5
+          obtain ⟨_, rfl⟩ := EIO.pure_ok h5
           split at query
           · exact ⟨prior, by assumption, path, a, b, raw, c, absolute, gates, prev, parsed, enrolled, query⟩
-          · obtain ⟨_, _, bad, _⟩ := eio_bind_ok query
-            exact (eio_throw_ok bad).elim
-        · exact (eio_throw_ok h5).elim
-      · obtain ⟨_, _, bad, _⟩ := eio_bind_ok h4
-        exact (eio_throw_ok bad).elim
-  · obtain ⟨_, _, thrown, _⟩ := eio_bind_ok inst
-    exact (eio_throw_ok thrown).elim
+          · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok query
+            exact (EIO.throw_ok_absurd bad).elim
+        · exact (EIO.throw_ok_absurd h5).elim
+      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h4
+        exact (EIO.throw_ok_absurd bad).elim
+  · obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok inst
+    exact (EIO.throw_ok_absurd thrown).elim
 
 open Hydra.Protocol.WarmPool (endpoint Message network)
 open Contraction (GateMove)
 
 variable {config : Config} {target : Target} {history : String} {worker : Worker}
-    {p : Provider} {a b s t u v w : Token} {d : Demand} {first fresh : View}
+    {p : Provider} {a b s t u v w : World} {d : Demand} {first fresh : View}
     {clock : IO Nat} {grace now : Nat} {since idle : Option Idle}
 
 /-- Process and database evidence for one charged activation. The serving
@@ -111,7 +92,7 @@ UID is the one from the second inventory. The first may differ. -/
 @[expose] public def Readmission (config : Config) (history scope : String) (target : Target)
     (sqlite database : System.FilePath) (lineage : LedgerLineage) (roster : Array UInt64)
     (worker : Worker) (d : Demand) (first fresh : View) (uid : WorkerInstance)
-    (start opened a b v w call done : Token) (prior : Nat) : Prop :=
+    (start opened a b v w call done : World) (prior : Nat) : Prop :=
   target.claimant = worker.claimant ∧
   d.charged = true ∧
   (∃ doc pods revision i, Reads config target doc pods revision v w ∧
@@ -173,7 +154,7 @@ second read cannot accept the old zero, even before the new gate commits. -/
 public theorem Readmission.refines
     {other : Config} {old : Provider} {oldLedger : Ledger} {oldDemand : Demand} {oldView : View}
     {oldClock : IO Nat} {oldSince : Option Idle} {oldGrace : Nat}
-    {a₀ b₀ s₀ w₀ x₀ : Token} {revision : String} {activation : Option String} {generation : Nat}
+    {a₀ b₀ s₀ w₀ x₀ : World} {revision : String} {activation : Option String} {generation : Nat}
     (new : Readmission config history scope target sqlite database lineage roster worker d first fresh
       uid start opened a b v w call t prior)
     (created : provider other history scope target a₀ = .ok old b₀)

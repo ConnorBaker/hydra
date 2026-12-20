@@ -35,17 +35,23 @@ private theorem started {run : DurableReceipt}
     (first : (session run ev).observe s = .ok (.ok .registered) t)
     (done : (session run ev).coordinate reg limit polling callback s = .ok (.ok marker) u) :
     ∃ r v, polling.cancelled t = .ok false r ∧ ev.start r = .ok () v := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   simp only [session] at first done
   unfold DurableEvaluator.coordinate at done
-  erw [Hydra.WP.EIO.bind_of_ok _ first] at done
-  obtain ⟨cancel, r, check, next⟩ := step done
+  obtain ⟨obs, w, hobs, next⟩ := Hydra.WP.ExceptT.bind_ok done
+  have hobs' := Hydra.WP.ExceptT.lift_ok_iff.mp hobs
+  rw [first] at hobs'
+  obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hobs'
+  dsimp only at next
+  obtain ⟨cancel, r, hcancel, rest⟩ := Hydra.WP.ExceptT.bind_ok next
+  have check := Hydra.WP.ExceptT.lift_ok_iff.mp hcancel
   cases cancel
-  · obtain ⟨_, v, call, _⟩ := step next
-    exact ⟨r, v, check, call⟩
-  · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok next; vcgen; simp_all
+  · obtain ⟨_, v, hcall, _⟩ := Hydra.WP.ExceptT.bind_ok rest
+    exact ⟨r, v, check, Hydra.WP.ExceptT.lift_ok_iff.mp hcall⟩
+  · exfalso
+    simp only [↓reduceIte] at rest
+    obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok rest
+    change (pure (Except.error _) : IO _) r = _ at hthrow
+    cases (Hydra.WP.EIO.pure_ok hthrow).1
 
 variable {run : DurableReceipt} {attached : Session ByteArray} {s t : Token}
 

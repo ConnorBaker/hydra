@@ -13,7 +13,7 @@ import all HydraCompletionApi.EvidencedCompletion
 import all HydraCompletionApi.GrantRecovery
 import all HydraWeb.Jobsets.SharedResult
 import all Init.Control.Except
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraFoundationProof.Distinct
 import Std.Data.HashSet.Lemmas
 
@@ -24,64 +24,36 @@ accounts for durable capacity and the caller supplies evidence of quiescence. -/
 namespace Hydra.Controller.SharedRealization
 
 open Hydra.Completion
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token}
-    (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-
-private theorem pure_ok_iff {α : Type} (a b : α) (u v : Token) :
-    (pure a : IO α) u = .ok b v ↔ a = b ∧ u = v := by
-  constructor
-  · intro h
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok h; vcgen <;> (subst_vars; rfl)
-  · rintro ⟨rfl, rfl⟩
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    exact Triple.ok_of (by vcgen)
-
-private theorem pure_error_false {α : Type} (a : α) (err : IO.Error) (u v : Token) :
-    (pure a : IO α) u = .error err v → False := by
-  intro h
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in
-  apply Triple.of_error h; vcgen
-
-private theorem release_return {call : IO Bool} {s t : Token} :
+private theorem release_return {call : IO Bool} {s t : World} :
     ((do discard call; pure true) : IO Bool) s = .ok true t ↔
       ∃ changed, call s = .ok changed t := by
   constructor
   · intro h
     unfold discard at h
-    obtain ⟨_, u, h1, h2⟩ := step h
-    obtain ⟨changed, w, hcall, hp⟩ := step h1
-    obtain ⟨rfl, rfl⟩ := (pure_ok_iff ..).mp hp
-    obtain ⟨_, rfl⟩ := (pure_ok_iff ..).mp h2
+    obtain ⟨_, u, h1, h2⟩ := EIO.bind_ok h
+    obtain ⟨changed, w, hcall, hp⟩ := EIO.bind_ok h1
+    obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp hp
+    obtain ⟨_, rfl⟩ := (EIO.pure_ok_iff ..).mp h2
     exact ⟨changed, hcall⟩
   · rintro ⟨changed, hcall⟩
     unfold discard
     have hd : (Functor.mapConst PUnit.unit call : IO Unit) s = .ok () t :=
-      (Hydra.WP.EIO.bind_of_ok _ hcall).trans ((pure_ok_iff () () t t).mpr ⟨rfl, rfl⟩)
-    exact (Hydra.WP.EIO.bind_of_ok _ hd).trans ((pure_ok_iff true true t t).mpr ⟨rfl, rfl⟩)
+      (Hydra.WP.EIO.bind_of_ok _ hcall).trans (EIO.pure_eq () t)
+    exact (Hydra.WP.EIO.bind_of_ok _ hd).trans (EIO.pure_eq true t)
 
-private theorem release_error {call : IO Bool} {s t : Token} {err : IO.Error} :
+private theorem release_error {call : IO Bool} {s t : World} {err : IO.Error} :
     ((do discard call; pure true) : IO Bool) s = .error err t ↔
       call s = .error err t := by
-  have step_err {α β : Type} {x : IO α} {f : α → IO β} {err' : IO.Error} {u v : Token}
-      (hx : (x >>= f) u = .error err' v) :
-      x u = .error err' v ∨ ∃ a w, x u = .ok a w ∧ f a w = .error err' v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_error hx; vcgen
-    · right; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-    · left; subst_vars; exact ‹x u = _›
   constructor
   · intro h
     unfold discard at h
-    rcases step_err h with h1 | ⟨_, _, _, h2⟩
-    · rcases step_err h1 with hcall | ⟨_, _, _, hp⟩
+    rcases EIO.bind_error h with h1 | ⟨_, _, _, h2⟩
+    · rcases EIO.bind_error h1 with hcall | ⟨_, _, _, hp⟩
       · exact hcall
-      · exact (pure_error_false _ _ _ _ hp).elim
-    · exact (pure_error_false _ _ _ _ h2).elim
+      · exact (EIO.pure_error_absurd hp).elim
+    · exact (EIO.pure_error_absurd h2).elim
   · intro hcall
     unfold discard
     exact Hydra.WP.EIO.bind_of_error _ (Hydra.WP.EIO.bind_of_error _ hcall)
@@ -91,7 +63,7 @@ private theorem replyAccepts (reply : Authorized.ResolveResult) :
       reply = .committed ∨ reply = .alreadyCommitted := by cases reply <;> decide
 
 private theorem completed {Decision Read : Type} (lease : Lease Decision Read)
-    (decision : Decision) (s t : Token) :
+    (decision : Decision) (s t : World) :
     lease.complete decision s = .ok true t ↔
       ∃ observation u changed,
         lease.pool.store.resolve lease.key lease.dispatch.claimant lease.dispatch.assignment decision s =
@@ -101,19 +73,19 @@ private theorem completed {Decision Read : Type} (lease : Lease Decision Read)
   unfold Lease.complete Pool.complete
   constructor
   · intro good
-    obtain ⟨reply, u, resolved, done⟩ := step good
+    obtain ⟨reply, u, resolved, done⟩ := EIO.bind_ok good
     by_cases admitted : (reply == .committed || reply == .alreadyCommitted) = true
     · rw [ite_eq_left admitted] at done
       obtain ⟨changed, call⟩ := release_return.mp done
       exact ⟨reply, u, changed, resolved, (replyAccepts reply).mp admitted, call⟩
     · rw [ite_eq_right admitted] at done
-      cases ((pure_ok_iff ..).mp done).1
+      cases ((EIO.pure_ok_iff ..).mp done).1
   · rintro ⟨reply, u, changed, resolved, admitted, release⟩
     rw [Hydra.WP.EIO.bind_of_ok _ resolved, ite_eq_left ((replyAccepts reply).mpr admitted)]
     exact release_return.mpr ⟨changed, release⟩
 
 private theorem completion_error {Decision Read : Type} (lease : Lease Decision Read)
-    (decision : Decision) (s t : Token) (err : IO.Error) :
+    (decision : Decision) (s t : World) (err : IO.Error) :
     lease.complete decision s = .error err t ↔
       lease.pool.store.resolve lease.key lease.dispatch.claimant lease.dispatch.assignment decision s =
         .error err t ∨
@@ -123,22 +95,15 @@ private theorem completion_error {Decision Read : Type} (lease : Lease Decision 
         (observation = .committed ∨ observation = .alreadyCommitted) ∧
         lease.pool.store.release lease.key lease.dispatch.assignment u = .error err t := by
   unfold Lease.complete Pool.complete
-  have step_err {α β : Type} {x : IO α} {f : α → IO β} {err' : IO.Error} {u v : Token}
-      (hx : (x >>= f) u = .error err' v) :
-      x u = .error err' v ∨ ∃ a w, x u = .ok a w ∧ f a w = .error err' v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_error hx; vcgen
-    · right; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-    · left; subst_vars; exact ‹x u = _›
   constructor
   · intro failed
-    rcases step_err failed with denied | ⟨reply, u, resolved, failure⟩
+    rcases EIO.bind_error failed with denied | ⟨reply, u, resolved, failure⟩
     · exact .inl denied
     · by_cases admitted : (reply == .committed || reply == .alreadyCommitted) = true
       · rw [ite_eq_left admitted] at failure
         exact .inr ⟨reply, u, resolved, (replyAccepts reply).mp admitted, release_error.mp failure⟩
       · rw [ite_eq_right admitted] at failure
-        exact (pure_error_false _ _ _ _ failure).elim
+        exact (EIO.pure_error_absurd failure).elim
   · rintro (denied | ⟨reply, u, resolved, admitted, release⟩)
     · exact Hydra.WP.EIO.bind_of_error _ denied
     · rw [Hydra.WP.EIO.bind_of_ok _ resolved, ite_eq_left ((replyAccepts reply).mpr admitted)]
@@ -149,7 +114,7 @@ section Interrupt
 open Hydra.SharedAdmission Hydra.WorkerExecution Hydra.StandingObligation
 
 variable {Principal Occurrence Decision Read : Type} {pool : Pool Decision Read}
-    {lease : Lease Decision Read} {key : Key} {descriptor : String} {s t : Token}
+    {lease : Lease Decision Read} {key : Key} {descriptor : String} {s t : World}
     (acquired : pool.acquire key descriptor s = .ok (.acquired lease) t)
     (group : Ledger Principal Occurrence UInt64 UInt64 String)
 
@@ -161,24 +126,24 @@ public theorem Lease.binding_iff :
     (lease.key, lease.dispatch) = group.binding ↔
       group.execution = ⟨key, 0, ⟨0, none, descriptor⟩⟩ ∧ lease.dispatch.assignment = 0 := by
   unfold Pool.acquire at acquired
-  obtain ⟨_, _, _, next⟩ := step acquired
-  obtain ⟨_, _, _, grant⟩ := step next
+  obtain ⟨_, _, _, next⟩ := EIO.bind_ok acquired
+  obtain ⟨_, _, _, grant⟩ := EIO.bind_ok next
   split at grant
-  · exfalso; exact ((pure_ok_iff ..).mp grant).1 |> fun h => by cases h
-  · exfalso; exact ((pure_ok_iff ..).mp grant).1 |> fun h => by cases h
+  · exfalso; exact ((EIO.pure_ok_iff ..).mp grant).1 |> fun h => by cases h
+  · exfalso; exact ((EIO.pure_ok_iff ..).mp grant).1 |> fun h => by cases h
   · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok grant; vcgen
   · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok grant; vcgen
-  · obtain ⟨_, _, _, launch⟩ := step grant
+  · obtain ⟨_, _, _, launch⟩ := EIO.bind_ok grant
     split at launch
-    · obtain ⟨h, _⟩ := (pure_ok_iff ..).mp launch
+    · obtain ⟨h, _⟩ := (EIO.pure_ok_iff ..).mp launch
       cases h
       obtain ⟨⟨k, op, ⟨claimant, expected, work⟩⟩, _, _, _, _, initial⟩ := group
       change expected = none at initial
       subst expected
       simp [Ledger.binding, firstDispatch, eq_comm, and_comm, and_assoc, and_left_comm]
-    · obtain ⟨h, _⟩ := (pure_ok_iff ..).mp launch
+    · obtain ⟨h, _⟩ := (EIO.pure_ok_iff ..).mp launch
       cases h
-    · obtain ⟨h, _⟩ := (pure_ok_iff ..).mp launch
+    · obtain ⟨h, _⟩ := (EIO.pure_ok_iff ..).mp launch
       cases h
 
 include acquired in
@@ -229,8 +194,7 @@ end Hydra.Controller.SharedRealization
 namespace Hydra.Web.Jobsets.SharedResult
 
 open Hydra.Controller.SharedRealization
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 private theorem policy_read {config : Config} {bytes : ByteArray}
     (ok : binding config = .ok bytes) :
@@ -269,7 +233,7 @@ private def resolveReceipt (lease : Lease) {admission : Admission}
 /-- The authority reported a commit or replay for the checked receipt.
 Release of that exact assignment then returned either Boolean. -/
 public def CompletionCalls (lease : Lease) {admission : Admission}
-    (observed : ObservedRealization admission) (s t : Token) : Prop :=
+    (observed : ObservedRealization admission) (s t : World) : Prop :=
   ∃ observation u changed,
     resolveReceipt lease observed s = .ok observation u ∧
     (observation = .committed ∨ observation = .alreadyCommitted) ∧
@@ -277,7 +241,7 @@ public def CompletionCalls (lease : Lease) {admission : Admission}
 
 /-- A positive reply requires the matching descriptor and both calls in order. -/
 public theorem complete_iff {lease : Lease} {origin : String} {ordinal : Nat}
-    {admission : Admission} (observed : ObservedRealization admission) {s t : Token} :
+    {admission : Admission} (observed : ObservedRealization admission) {s t : World} :
     complete lease origin ordinal admission observed s = .ok true t ↔
       (Publication.describe origin ordinal admission).encode = lease.dispatch.descriptor ∧
         CompletionCalls lease observed s t := by
@@ -295,7 +259,7 @@ public theorem complete_iff {lease : Lease} {origin : String} {ordinal : Nat}
 
 /-- Resolve raised an error, or reported a commit and the exact release raised it. -/
 public def CompletionCallError (lease : Lease) {admission : Admission}
-    (observed : ObservedRealization admission) (s t : Token) (err : IO.Error) : Prop :=
+    (observed : ObservedRealization admission) (s t : World) (err : IO.Error) : Prop :=
   resolveReceipt lease observed s = .error err t ∨
     ∃ observation u, resolveReceipt lease observed s = .ok observation u ∧
       (observation = .committed ∨ observation = .alreadyCommitted) ∧
@@ -303,7 +267,7 @@ public def CompletionCallError (lease : Lease) {admission : Admission}
 
 /-- After the descriptor check the gateway propagates the exact call error. -/
 public theorem complete_error_iff {lease : Lease} {origin : String} {ordinal : Nat}
-    {admission : Admission} (observed : ObservedRealization admission) {s t : Token} {err : IO.Error}
+    {admission : Admission} (observed : ObservedRealization admission) {s t : World} {err : IO.Error}
     (matched : (Publication.describe origin ordinal admission).encode = lease.dispatch.descriptor) :
     complete lease origin ordinal admission observed s = .error err t ↔
       CompletionCallError lease observed s t err := by
@@ -315,7 +279,7 @@ public theorem complete_error_iff {lease : Lease} {origin : String} {ordinal : N
 
 /-- A different work description fails at the guard with the input IO state. -/
 public theorem complete_mismatch {lease : Lease} {origin : String} {ordinal : Nat}
-    {admission : Admission} (observed : ObservedRealization admission) (s : Token)
+    {admission : Admission} (observed : ObservedRealization admission) (s : World)
     (mismatch : (Publication.describe origin ordinal admission).encode ≠ lease.dispatch.descriptor) :
     ∃ err, complete lease origin ordinal admission observed s = .error err s := by
   unfold complete
@@ -331,7 +295,7 @@ open Hydra.Completion Hydra.Controller
 local notation "Dispatch" => GrantRecovery.Dispatch UInt64 UInt64 String
 
 variable {pool : Pool} {key : Key} {expected : PublicationDispatch.Description}
-  {s t : Token} {dispatch : Dispatch} {bytes : ByteArray} {result : Realized}
+  {s t : World} {dispatch : Dispatch} {bytes : ByteArray} {result : Realized}
 
 /-- Historical evidence accepted for this dispatch. The stored worker store
 is descriptive. It does not authenticate a gateway or a reservation history. -/
@@ -357,7 +321,7 @@ private theorem receipt_iff : Receipt.read key dispatch bytes = some result ↔
 /-- A terminal read and a grant receipt for operation zero of the same
 generation report the same assignment, even after a successful release. -/
 public def Winning (pool : Pool) (key : Key) (expected : PublicationDispatch.Description)
-    (dispatch : Dispatch) (s t : Token) : Prop :=
+    (dispatch : Dispatch) (s t : World) : Prop :=
   ∃ assignment outcome u, dispatch = ⟨0, 0, assignment, expected.encode⟩ ∧
     pool.store.authority key s = .ok (.terminal assignment outcome) u ∧
     pool.store.lookupGrantReceipt key 0 ⟨0, none, expected.encode⟩ u =
@@ -368,32 +332,32 @@ private theorem winning_iff : pool.terminalDispatch key expected.encode s = .ok 
   unfold SharedRealization.Pool.terminalDispatch Winning
   constructor
   · intro ok
-    obtain ⟨entry, u, authority, more⟩ := step ok
+    obtain ⟨entry, u, authority, more⟩ := EIO.bind_ok ok
     cases entry with
-    | unknown => cases ((pure_ok_iff ..).mp more).1
-    | pending _ => cases ((pure_ok_iff ..).mp more).1
+    | unknown => cases ((EIO.pure_ok_iff ..).mp more).1
+    | pending _ => cases ((EIO.pure_ok_iff ..).mp more).1
     | terminal _ _ =>
-      obtain ⟨grant, _, lookup, done⟩ := step more
+      obtain ⟨grant, _, lookup, done⟩ := EIO.bind_ok more
       rcases grant with _ | ⟨⟨(_|_)⟩|_|_⟩
-      · cases ((pure_ok_iff ..).mp done).1
+      · cases ((EIO.pure_ok_iff ..).mp done).1
       · dsimp only at done
         split at done
-        case isFalse => cases ((pure_ok_iff ..).mp done).1
+        case isFalse => cases ((EIO.pure_ok_iff ..).mp done).1
         rename_i eq
         cases eq_of_beq eq
-        obtain ⟨h, rfl⟩ := (pure_ok_iff ..).mp done
+        obtain ⟨h, rfl⟩ := (EIO.pure_ok_iff ..).mp done
         cases h
         exact ⟨_, _, u, rfl, authority, lookup⟩
-      · cases ((pure_ok_iff ..).mp done).1
-      · cases ((pure_ok_iff ..).mp done).1
-      · cases ((pure_ok_iff ..).mp done).1
+      · cases ((EIO.pure_ok_iff ..).mp done).1
+      · cases ((EIO.pure_ok_iff ..).mp done).1
+      · cases ((EIO.pure_ok_iff ..).mp done).1
   · rintro ⟨assignment, outcome, u, rfl, authority, lookup⟩
     rw [Hydra.WP.EIO.bind_of_ok _ authority]
     dsimp only
     erw [Hydra.WP.EIO.bind_of_ok _ lookup]
     dsimp only
     rw [ite_eq_left (by simp)]
-    exact (pure_ok_iff ..).mpr ⟨rfl, rfl⟩
+    exact (EIO.pure_ok_iff ..).mpr ⟨rfl, rfl⟩
 
 /-- A displayed result needs the original evidence and the later matching
 winning assignment. No other status can carry the displayed worker and path. -/
@@ -405,31 +369,31 @@ public theorem observe_iff {status : Observation} :
   unfold observe
   constructor
   · intro ok
-    obtain ⟨history, u, read, rest⟩ := step ok
+    obtain ⟨history, u, read, rest⟩ := EIO.bind_ok ok
     rcases history with _ | _ | ⟨(_|_|_)⟩
-    · cases ((pure_ok_iff ..).mp rest).1
-    · cases ((pure_ok_iff ..).mp rest).1
-    · obtain ⟨winner, _, won, done⟩ := step rest
+    · cases ((EIO.pure_ok_iff ..).mp rest).1
+    · cases ((EIO.pure_ok_iff ..).mp rest).1
+    · obtain ⟨winner, _, won, done⟩ := EIO.bind_ok rest
       cases winner with
-      | none => cases ((pure_ok_iff ..).mp done).1
+      | none => cases ((EIO.pure_ok_iff ..).mp done).1
       | some dispatch =>
-        obtain ⟨eq, rfl⟩ := (pure_ok_iff ..).mp done
+        obtain ⟨eq, rfl⟩ := (EIO.pure_ok_iff ..).mp done
         obtain ⟨rfl, decoded⟩ := Prod.mk.inj eq
         exact ⟨rfl, _, u, dispatch, read, winning_iff.mp won, receipt_iff.mp decoded⟩
-    · cases ((pure_ok_iff ..).mp rest).1
-    · cases ((pure_ok_iff ..).mp rest).1
+    · cases ((EIO.pure_ok_iff ..).mp rest).1
+    · cases ((EIO.pure_ok_iff ..).mp rest).1
   · rintro ⟨rfl, bytes, u, dispatch, read, won, valid⟩
     rw [Hydra.WP.EIO.bind_of_ok _ read]
     dsimp only
     rw [Hydra.WP.EIO.bind_of_ok _ (winning_iff.mpr won)]
     dsimp only
     rw [receipt_iff.mpr valid]
-    exact (pure_ok_iff ..).mpr ⟨rfl, rfl⟩
+    exact (EIO.pure_ok_iff ..).mpr ⟨rfl, rfl⟩
 
 /-- The dispatch had a durable claim. Retiring it after a launch does
 not erase that fact. An unused retirement cannot stand in for it. -/
 public def Claimed (pool : Pool) (key : Key) (expected : PublicationDispatch.Description)
-    (dispatch : Dispatch) (s t : Token) : Prop :=
+    (dispatch : Dispatch) (s t : World) : Prop :=
   ∃ assignment u permission, dispatch = ⟨0, 0, assignment, expected.encode⟩ ∧
     pool.store.lookupGrantReceipt key 0 ⟨0, none, expected.encode⟩ s =
       .ok (some (.recorded (.granted assignment))) u ∧
@@ -439,7 +403,7 @@ public def Claimed (pool : Pool) (key : Key) (expected : PublicationDispatch.Des
 /-- A replay can return true after the exact slot was already released.
 The final Boolean distinguishes a fresh release from this repeated call. -/
 public def Settled (pool : Pool) (key : Key) (dispatch : Dispatch)
-    (decision : Evidenced.Decision ByteArray) (changed : Bool) (s t : Token) : Prop :=
+    (decision : Evidenced.Decision ByteArray) (changed : Bool) (s t : World) : Prop :=
   ∃ u answer, pool.store.resolve key dispatch.claimant dispatch.assignment decision s =
       .ok answer u ∧
     (answer = .committed ∨ answer = .alreadyCommitted) ∧
@@ -466,17 +430,17 @@ private theorem recovery_iff {inspect : Dispatch → IO (Option (Evidenced.Decis
   unfold SharedRealization.Pool.recoverCompleted
   constructor
   · intro ok
-    obtain ⟨grant, a, lookup, more⟩ := step ok
+    obtain ⟨grant, a, lookup, more⟩ := EIO.bind_ok ok
     rcases grant with _ | ⟨⟨(_|_)⟩|_|_⟩
-    · cases ((pure_ok_iff ..).mp more).1
-    · obtain ⟨permission, u, seen, more⟩ := step more
-      cases permission <;> try cases ((pure_ok_iff ..).mp more).1
+    · cases ((EIO.pure_ok_iff ..).mp more).1
+    · obtain ⟨permission, u, seen, more⟩ := EIO.bind_ok more
+      cases permission <;> try cases ((EIO.pure_ok_iff ..).mp more).1
       all_goals
-        obtain ⟨decision, v, inspected, done⟩ := step more
-        cases decision <;> try cases ((pure_ok_iff ..).mp done).1
+        obtain ⟨decision, v, inspected, done⟩ := EIO.bind_ok more
+        cases decision <;> try cases ((EIO.pure_ok_iff ..).mp done).1
         obtain ⟨changed, settled⟩ := settled_iff.mp done
         exact ⟨_, u, v, _, changed, ⟨_, a, _, rfl, lookup, seen, by simp⟩, inspected, settled⟩
-    · cases ((pure_ok_iff ..).mp more).1
+    · cases ((EIO.pure_ok_iff ..).mp more).1
     · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok more; vcgen
     · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok more; vcgen
   · rintro ⟨dispatch, u, v, decision, changed, ⟨_, a, _, rfl, lookup, seen, status⟩,
@@ -513,34 +477,34 @@ public theorem recover_iff :
   rw [recovery_iff]
   constructor
   · rintro ⟨d, u, v, decision, changed, claim, inspect, settled⟩
-    obtain ⟨winner, w, won, more⟩ := step inspect
+    obtain ⟨winner, w, won, more⟩ := EIO.bind_ok inspect
     cases winner with
-    | none => cases ((pure_ok_iff ..).mp more).1
+    | none => cases ((EIO.pure_ok_iff ..).mp more).1
     | some win =>
       dsimp only at more
       split at more
-      case isFalse => cases ((pure_ok_iff ..).mp more).1
+      case isFalse => cases ((EIO.pure_ok_iff ..).mp more).1
       rename_i eq
       cases eq_of_beq eq
-      obtain ⟨status, _, read, done⟩ := step more
+      obtain ⟨status, _, read, done⟩ := EIO.bind_ok more
       rcases status with _ | _ | ⟨(_|_|_)⟩
-      · cases ((pure_ok_iff ..).mp done).1
-      · cases ((pure_ok_iff ..).mp done).1
+      · cases ((EIO.pure_ok_iff ..).mp done).1
+      · cases ((EIO.pure_ok_iff ..).mp done).1
       · dsimp only at done
         split at done
-        case isFalse => cases ((pure_ok_iff ..).mp done).1
+        case isFalse => cases ((EIO.pure_ok_iff ..).mp done).1
         rename_i present
-        obtain ⟨h, hv⟩ := (pure_ok_iff ..).mp done
+        obtain ⟨h, hv⟩ := (EIO.pure_ok_iff ..).mp done
         cases h
         rw [hv] at read
         obtain ⟨result, seen⟩ := Option.isSome_iff_exists.mp present
         exact ⟨_, u, w, v, _, changed, claim, winning_iff.mp won, read,
           ⟨result, receipt_iff.mp seen⟩, settled⟩
-      · obtain ⟨h, hv⟩ := (pure_ok_iff ..).mp done
+      · obtain ⟨h, hv⟩ := (EIO.pure_ok_iff ..).mp done
         cases h
         rw [hv] at read
         exact ⟨_, u, w, v, _, changed, claim, winning_iff.mp won, read, True.intro, settled⟩
-      · cases ((pure_ok_iff ..).mp done).1
+      · cases ((EIO.pure_ok_iff ..).mp done).1
   · rintro ⟨d, u, w, v, decision, changed, claim, won, read, valid, settled⟩
     refine ⟨d, u, v, decision, changed, claim, ?_, settled⟩
     rw [Hydra.WP.EIO.bind_of_ok _ (winning_iff.mpr won)]
@@ -551,8 +515,8 @@ public theorem recover_iff :
       obtain ⟨result, matchesResult⟩ := valid
       dsimp only
       rw [receipt_iff.mpr matchesResult]
-      exact (pure_ok_iff ..).mpr ⟨rfl, rfl⟩
-    | failed => exact (pure_ok_iff ..).mpr ⟨rfl, rfl⟩
+      exact (EIO.pure_ok_iff ..).mpr ⟨rfl, rfl⟩
+    | failed => exact (EIO.pure_ok_iff ..).mpr ⟨rfl, rfl⟩
     | cancelled => cases valid
 
 end Hydra.Web.Jobsets.SharedResult

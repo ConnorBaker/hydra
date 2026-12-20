@@ -1,7 +1,7 @@
 module
 
 public import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraFoundationProof.Mutex
 import all HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 
@@ -10,7 +10,7 @@ import all HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 namespace Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
 
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Result" => EST.Out IO.Error IO.RealWorld
 
 /-- The route attempts listener slots in cyclic order, starting at a single
@@ -18,7 +18,7 @@ read of the shared preference. IO errors allow a retry of the same operation.
 Every definitive response ends the search, including a typed refusal. -/
 public inductive Attempts {α : Type} (clients : Array Grpc.ByteRegistry) (preferred : IO.Ref Nat)
     (invoke : Grpc.ByteRegistry → IO α) (start : Nat) :
-    List Nat → IO.Error → Token → Result α → Prop where
+    List Nat → IO.Error → World → Result α → Prop where
   | exhausted {err s} : Attempts clients preferred invoke start [] err s (.error err s)
   | retry {offset rest err s t cause client result}
       (slot : clients[(start + offset) % clients.size]? = some client)
@@ -34,14 +34,14 @@ public inductive Attempts {α : Type} (clients : Array Grpc.ByteRegistry) (prefe
 /-- Each operation reads its own preferred slot. Distinct slots may name
 the same listener. An error leaves delivery and commit uncertain. -/
 public def Routed {α : Type} (clients : Array Grpc.ByteRegistry) (preferred : IO.Ref Nat)
-    (invoke : Grpc.ByteRegistry → IO α) (s : Token) (out : Result α) : Prop :=
+    (invoke : Grpc.ByteRegistry → IO α) (s : World) (out : Result α) : Prop :=
   let p := (preferred.get : BaseIO Nat) s
   Attempts clients preferred invoke p.val (List.range clients.size)
     (IO.userError "no attached trigger registry listener is configured") p.state out
 
 private theorem across_routed {α : Type} (clients : Array Grpc.ByteRegistry)
     (preferred : IO.Ref Nat) (invoke : Grpc.ByteRegistry → IO α)
-    (s : Token) :
+    (s : World) :
     Routed clients preferred invoke s (across clients preferred invoke s) := by
   let p := (preferred.get : BaseIO Nat) s
   have read (f : Nat → IO α) : ((preferred.get : IO Nat) >>= f) s = f p.val p.state := by
@@ -66,16 +66,12 @@ private theorem across_routed {α : Type} (clients : Array Grpc.ByteRegistry)
   dsimp only
   rw [Std.Legacy.Range.forIn_eq_forIn_range']
   simp only [Std.Legacy.Range.size, Nat.sub_zero, Nat.add_sub_cancel, Nat.div_one, List.range_eq_range']
-  have h_throw (init : IO.Error) (v : Token) :
-      (throw init : IO α) v = .error init v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    exact Triple.error_of (by vcgen)
   by_cases nonempty : 0 < clients.size
   case neg =>
     rw [Nat.eq_zero_of_not_pos nonempty]
     rw [List.range'_zero, List.forIn_nil]
     simp only [pure_bind]
-    rw [h_throw]
+    rw [EIO.throw_eq]
     exact .exhausted
   generalize List.range' 0 clients.size = offsets
   generalize IO.userError "no attached trigger registry listener is configured" = initial
@@ -84,7 +80,7 @@ private theorem across_routed {α : Type} (clients : Array Grpc.ByteRegistry)
   | nil =>
     rw [List.forIn_nil]
     simp only [pure_bind]
-    rw [h_throw]
+    rw [EIO.throw_eq]
     exact .exhausted
   | cons i tail ih =>
     rw [List.forIn_cons]
@@ -139,7 +135,7 @@ private theorem across_routed {α : Type} (clients : Array Grpc.ByteRegistry)
       exact .answered slot attempt
 
 variable {α : Type} {cs : Array Grpc.ByteRegistry} {p : IO.Ref Nat} {op : Grpc.ByteRegistry → IO α}
-  {i : Nat} {xs : List Nat} {e : IO.Error} {s : Token} {z w : Result α}
+  {i : Nat} {xs : List Nat} {e : IO.Error} {s : World} {z w : Result α}
 
 /-- The same attempts from the same IO input explain only one result. -/
 public theorem Attempts.deterministic (left : Attempts cs p op i xs e s z)
@@ -166,7 +162,7 @@ public theorem Attempts.deterministic (left : Attempts cs p op i xs e s z)
       rfl
 
 private theorem across_iff {α : Type} {clients : Array Grpc.ByteRegistry} {preferred : IO.Ref Nat}
-    {invoke : Grpc.ByteRegistry → IO α} {s : Token} {out : Result α} :
+    {invoke : Grpc.ByteRegistry → IO α} {s : World} {out : Result α} :
     across clients preferred invoke s = out ↔ Routed clients preferred invoke s out :=
   ⟨fun eq => eq ▸ across_routed clients preferred invoke s,
     fun h => Attempts.deterministic (across_routed clients preferred invoke s) h⟩
@@ -178,7 +174,7 @@ public def native (history : History) (endpoints : Array Grpc.Endpoint) : Array 
 /-- What a successful open establishes for future registration, lookup and page
 operations. The startup probe may already have changed the preference. -/
 public structure Attached (route : Route) (history : History) (registry : Grpc.ByteRegistry)
-    (s t : Token) (endpoints : Array Grpc.Endpoint) (preferred : IO.Ref Nat) : Prop where
+    (s t : World) (endpoints : Array Grpc.Endpoint) (preferred : IO.Ref Nat) : Prop where
   configured : route.listeners.isEmpty = false
   named : route.authority.toUTF8 = history.attachment.authority
   prepared : ∃ u v reply, route.listeners.mapM Listener.endpoint s = .ok endpoints u ∧
@@ -199,7 +195,7 @@ public structure Attached (route : Route) (history : History) (registry : Grpc.B
         (fun client => client.page scope after limit) start out
 
 /-- Opening the route successfully requires a routed startup lookup. -/
-public theorem Route.opened {route : Route} {history : History} {registry : Grpc.ByteRegistry} {s t : Token}
+public theorem Route.opened {route : Route} {history : History} {registry : Grpc.ByteRegistry} {s t : World}
     (opened : route.open history s = .ok registry t) :
     ∃ endpoints preferred, Attached route history registry s t endpoints preferred := by
   unfold Route.open at opened
@@ -209,15 +205,12 @@ public theorem Route.opened {route : Route} {history : History} {registry : Grpc
   split at opened
   case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok opened; vcgen
   rename_i named
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token}
-      (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  obtain ⟨endpoints, u, prepared, more⟩ := step opened
-  obtain ⟨preferred, v, created, next⟩ := step more
-  obtain ⟨_, w, probe, finish⟩ := step next
+  obtain ⟨endpoints, u, prepared, more⟩ := EIO.bind_ok opened
+  obtain ⟨preferred, v, created, next⟩ := EIO.bind_ok more
+  obtain ⟨_, w, probe, finish⟩ := EIO.bind_ok next
   open Hydra.WP Std.WP in set_option experimental.vcgen true in
   apply Triple.of_ok finish; vcgen; rename_i hreg hw; rw [← hreg, ← hw]
-  obtain ⟨reply, u2, called, done⟩ := step probe
+  obtain ⟨reply, u2, called, done⟩ := EIO.bind_ok probe
   have hu2 : u2 = w := by
     change (pure PUnit.unit : IO PUnit) u2 = .ok _ w at done
     open Hydra.WP Std.WP in set_option experimental.vcgen true in
@@ -231,7 +224,7 @@ public theorem Route.opened {route : Route} {history : History} {registry : Grpc
 client call boundaries and the subsequent write of the preference. -/
 public theorem Attempts.selected {α : Type} {clients : Array Grpc.ByteRegistry} {preferred : IO.Ref Nat}
     {invoke : Grpc.ByteRegistry → IO α} {i : Nat} {offsets : List Nat} {cause : IO.Error}
-    {s t : Token} {value : α} (attempts : Attempts clients preferred invoke i offsets cause s (.ok value t)) :
+    {s t : World} {value : α} (attempts : Attempts clients preferred invoke i offsets cause s (.ok value t)) :
     ∃ index client a b, clients[index]? = some client ∧ invoke client a = .ok value b ∧
       ((preferred.set index : BaseIO Unit) b).state = t := by
   generalize eq : EST.Out.ok value t = result at attempts
@@ -246,7 +239,7 @@ public theorem Attempts.selected {α : Type} {clients : Array Grpc.ByteRegistry}
 slot using the original attachment and the caller's exact cursor.
 The slot need not be the one that answered the startup probe. -/
 public theorem Attached.selected_page {route : Route} {history : History} {registry : Grpc.ByteRegistry}
-    {s t a b : Token} {endpoints : Array Grpc.Endpoint} {preferred : IO.Ref Nat}
+    {s t a b : World} {endpoints : Array Grpc.Endpoint} {preferred : IO.Ref Nat}
     {scope : ByteArray} {after : UInt64} {limit : Nat} {rows : Array (ByteArray × Run ByteArray ByteArray)}
     (attached : Attached route history registry s t endpoints preferred)
     (returned : registry.page scope after limit a = .ok rows b) :

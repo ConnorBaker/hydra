@@ -7,7 +7,7 @@ import all HydraEvaluationLinux.ManagedIets
 import all HydraEvaluation.ManagedIets.Descriptor
 import all HydraEvaluation.PhaseTelemetry
 public import HydraEvaluationLaws.PhaseTelemetry
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Evaluator.ManagedIets
 
@@ -48,14 +48,12 @@ public def Recorded (c : ExitClaim) (reports : Nat) (code : UInt32) (wire : Stri
   let record : CommandExit := ⟨c.command, code.toNat, reports⟩
   (Json.parse wire).bind fromJson? = .ok record ∧ (toJson record).compress = wire
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
 /-- Acceptance identifies an actual file read, its canonical encoding, the
 full command, local report count and untruncated command exit code. -/
-public theorem recorded {c : ExitClaim} {reports code} {s t : Token}
+public theorem recorded {c : ExitClaim} {reports code} {s t : World}
     (ok : c.observe reports s = .ok code t) :
     ∃ wire, IO.FS.readFile (c.directory / s!"{c.nonce}.exit.json") s = .ok wire t ∧
       c.Recorded reports code wire := by
@@ -65,7 +63,7 @@ public theorem recorded {c : ExitClaim} {reports code} {s t : Token}
   unfold observe Command.observe
   vcgen
   · obtain ⟨wire, u, rfl, hread, record, hparse, hvalid, hcode⟩ :
-        ∃ (wire : String) (u : Token), u = t ∧
+        ∃ (wire : String) (u : World), u = t ∧
           IO.FS.readFile c.command.receipt s = .ok wire u ∧
           ∃ record : CommandExit, (Json.parse wire).bind fromJson? = .ok record ∧
             (record.command == c.command && record.reports == reports &&
@@ -103,7 +101,7 @@ public theorem Recorded.unique {c d : ExitClaim} {n m code alt wire}
 
 /-- Relate the handoff read at helper entry to the command named by this claim.
 The helper accepts decoded fields without checking canonical input text. -/
-public def Supplied (c : ExitClaim) (s : Token) : Prop :=
+public def Supplied (c : ExitClaim) (s : World) : Prop :=
   ∃ wire u, IO.FS.readFile c.command.handoff s = .ok wire u ∧
     (Json.parse wire).bind fromJson? = .ok c.command
 
@@ -130,7 +128,7 @@ public def forwarded (input : IO.FS.Handle) (output : IO.FS.Stream) : IO Nat :=
 executable with its ordered arguments and waits for that same child. It
 writes the child's status and forwarded count to a new receipt. This trace
 does not assert that the manager joined the whole process group. -/
-public def Issued (c : ExitClaim) (reports : Nat) (code : UInt32) (s t : Token) : Prop :=
+public def Issued (c : ExitClaim) (reports : Nat) (code : UInt32) (s t : World) : Prop :=
   ∃ wire u env child x y z out v a b file d e,
     IO.FS.readFile c.command.handoff s = .ok wire u ∧
     (Json.parse wire).bind fromJson? = .ok c.command ∧
@@ -149,7 +147,7 @@ public def handoff (c : ExitClaim) : String := c.command.handoff.toString
 
 @[local spec high]
 private theorem spec_forwarded_loop (input : IO.FS.Handle) (output : IO.FS.Stream)
-    (post : Nat → Token → Prop) (eposts : IO.Error → Token → Prop) :
+    (post : Nat → World → Prop) (eposts : IO.Error → World → Prop) :
     Triple (forIn Lean.Loop.mk 0 fun _ __s => do
         let line ← input.getLine
         if line.isEmpty = true then pure (.done __s)
@@ -160,7 +158,7 @@ private theorem spec_forwarded_loop (input : IO.FS.Handle) (output : IO.FS.Strea
   Hydra.WP.Spec.call_EIO (forwarded input output) post eposts
 
 /-- Successful helper execution yields its spawn, wait and receipt-write trace. -/
-public theorem issued {c : ExitClaim} {s t : Token} (input : c.Supplied s)
+public theorem issued {c : ExitClaim} {s t : World} (input : c.Supplied s)
     (done : execute c.handoff s = .ok () t) :
     ∃ reports code, c.Issued reports code s t := by
   obtain ⟨wire, u, raw, parsed⟩ := input
@@ -175,7 +173,7 @@ public theorem issued {c : ExitClaim} {s t : Token} (input : c.Supplied s)
   · cases (by assumption : Except.ok c.command = Except.ok _)
     subst_vars
     unfold Issued payload
-    have toIO : ∀ {α : Type} {x : BaseIO α} {a : α} {s' t' : Token},
+    have toIO : ∀ {α : Type} {x : BaseIO α} {a : α} {s' t' : World},
         x s' = .mk a t' → (liftM x : IO α) s' = .ok a t' := fun _ =>
       Triple.ok_of (by vcgen; all_goals simp_all)
     exact ⟨_, _, wire, u, _, _, _, _, _, _, _, _, _, _, _, _,
@@ -185,7 +183,7 @@ public theorem issued {c : ExitClaim} {s t : Token} (input : c.Supplied s)
 /-- Relate the successful helper and supervisor observations. The protected
 read must deliver this helper's receipt, and JSON decoding must preserve
 that particular record. Neither fact follows from equal path names. -/
-public theorem attributed {c d : ExitClaim} {s t u v : Token} {reports code}
+public theorem attributed {c d : ExitClaim} {s t u v : World} {reports code}
     (input : c.Supplied s)
     (done : execute c.handoff s = .ok () t)
     (delivery : ∀ n z, c.Issued n z s t →
@@ -207,7 +205,7 @@ public def completion (c : ExitClaim) (reports : Nat) (manager : UInt32) : IO (U
 /-- Only the manager's successful return can add the unit to a checked
 command outcome. Even a positive reply needs a trusted execution boundary
 to establish what physical activity the manager waited for. -/
-public theorem completed {c d : ExitClaim} {s t u v : Token} {reports code manager unit}
+public theorem completed {c d : ExitClaim} {s t u v : World} {reports code manager unit}
     (input : c.Supplied s) (done : execute c.handoff s = .ok () t)
     (delivery : ∀ n z, c.Issued n z s t →
       IO.FS.readFile (d.directory / s!"{d.nonce}.exit.json") u = .ok (c.payload n z) v)
@@ -241,12 +239,12 @@ public theorem completed {c d : ExitClaim} {s t u v : Token} {reports code manag
 /-- The actual capture callback returned a command result after attempting
 to archive its manager observation. A return alone gives no archive receipt. -/
 public def ArchiveObserved (c : ExitClaim) (reports : Nat) (manager : UInt32)
-    (authority : Option JournalAuthority.Id) (code : UInt32) (unit : Option String) (s t : Token) : Prop :=
+    (authority : Option JournalAuthority.Id) (code : UInt32) (unit : Option String) (s t : World) : Prop :=
   c.command.completeAndRetain reports manager authority s = .ok (code, unit) t
 
 /-- Archiving can advance IO state. The callback still delivers exactly
 the checked command exit and the unit chosen by the manager's status. -/
-public theorem archived {c : ExitClaim} {reports manager authority code unit} {s t : Token}
+public theorem archived {c : ExitClaim} {reports manager authority code unit} {s t : World}
     (seen : c.ArchiveObserved reports manager authority code unit s t) :
     (∃ u, c.observe reports s = .ok code u) ∧
       unit = if manager == 0 then some (commandUnit c.nonce) else none := by

@@ -6,7 +6,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import all HydraQueue.ReportMaterialization.Core
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Early
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Early
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Group
@@ -19,8 +19,6 @@ open Hydra.Completion Hydra.Evaluator DurableQueue Checkpoint
 open RealizationHandoff (SelectedIntent)
 open NamedRealizationConsumer.Postgres
 open ManagedWarm (GroupLink)
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
@@ -72,7 +70,7 @@ private theorem occurrence {l : GroupLink} {g : Grant} {work item page render}
   cases picked
   exact origin
 
-private theorem pinned {l link : GroupLink} {s t : Token}
+private theorem pinned {l link : GroupLink} {s t : World}
     (ok : verifiedGroup l s = .ok link t) :
     link.evaluator = l.evaluator ∧ link.destination.config = l.destination.config ∧
     link.route = l.route ∧ link.rule = l.rule := by
@@ -80,7 +78,7 @@ private theorem pinned {l link : GroupLink} {s t : Token}
   unfold verifiedGroup ManagedWarm.boundGroup
   vcgen <;> grind
 
-private theorem requested {e scope token placement trigger} {s t : Token}
+private theorem requested {e scope token placement trigger} {s t : World}
     (ok : Reconcile.triggerAt e scope token placement s = .ok trigger t) :
     trigger.scope = scope ∧ trigger.token = token := by
   apply Triple.of_ok ok
@@ -92,7 +90,7 @@ original winner at its decision read, independently of the hold. A later
 read verifies the enrolled placement group for the very same selection. -/
 public def GroupSelection (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id)
-    (g : Grant) (item : SelectedIntent) (key : Key) (s t : Token) : Prop :=
+    (g : Grant) (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
   let e := l.evaluator
   let c := e.config
   let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)

@@ -16,7 +16,7 @@ public import HydraPlacementRpc.RemotePlanner
 public import HydraNix.Nix.Log
 public import HydraWebLocal.Jobsets.Timing
 public import Std.Sync.Mutex
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWebLocal.Jobsets
 
 namespace Hydra.Web.Jobsets
@@ -70,7 +70,7 @@ admission. Its selected path has one matching evaluator entry and belongs
 to that call's partial interpretation. The origin selects the dispatcher. -/
 public theorem Runtime.observeBundleFrom_sound {runtime : Runtime} {store : Option String}
     {observer : Option Store.Realization.Observer} {admission : Admission} {r : ObservedRealization admission}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : World}
     (seen : runtime.observeBundleFrom store admission observer s = ⟨.ok r, t⟩) :
     (match store with
     | none => runtime.dispatch observer admission s = .ok (.ok r.bundle) t

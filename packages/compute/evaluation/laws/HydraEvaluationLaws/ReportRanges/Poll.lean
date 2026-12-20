@@ -142,7 +142,6 @@ end Hydra.Evaluator.ReportRanges.History
 
 namespace Hydra.Evaluator.IetsJournal
 open Journal
-open ReportRanges (World)
 open Hydra.WP Std.WP
 
 section

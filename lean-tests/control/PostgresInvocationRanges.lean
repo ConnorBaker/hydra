@@ -3,8 +3,10 @@ import HydraRegistryRpcLaws.JobsetRunRegistry.History
 import HydraRegistryStorageLaws.JobsetTransfer
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistrySQLite.JobsetRunRegistry
+import HydraFoundationProof.WP
 
 open Hydra.Controller Hydra.Controller.JobsetRunRegistry
+open Hydra.WP (World)
 
 private abbrev ByteRegistry := Registry ByteArray ByteArray ByteArray ByteArray
 private abbrev OpenRange := Allocation → IO ByteRegistry
@@ -129,15 +131,14 @@ open Hydra.Controller.JobsetRunRegistry.GrpcObservation
 open Hydra.Controller.PostgresJobsetRunRegistry.Transfer
 open Hydra.Protocol.JobsetRegistration Hydra.Protocol.JobsetRegistration.AllocationHistory
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : Assignment} {s t u : Token}
+example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : Assignment} {s t u : World}
     {cmd : Command} {prior : List Command} (opened : PostgresJobsetRunRegistry.recoverAssigned execute pin s = .ok port t)
     (provider : ∀ answer w, execute (write pin cmd) false u = .ok answer w →
       Decision pin prior cmd answer) :
     Corresponds port u (registry pin.allocation (recover pin.allocation prior)) cmd :=
   compared opened provider
 
-example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : Assignment} {s t u v x y : Token}
+example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : Assignment} {s t u v x y : World}
     {h : History pin.binding pin.allocation} {cut : h.Cut} {scope trigger : ByteArray}
     {endpoint resolve}
     (opened : PostgresJobsetRunRegistry.recoverAssigned execute pin s = .ok port t)
@@ -151,7 +152,7 @@ example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : 
 -- A successful exchange on the checked scope has the cut's exact slice.
 -- The provider assumption concerns raw SQL fields, not a decoded page.
 example {execute : Hydra.Sql.Postgres.Transaction} {port : ByteRegistry} {pin : Assignment}
-    {s t u v x y : Token} {h : History pin.binding pin.allocation} {cut : h.Cut}
+    {s t u v x y : World} {h : History pin.binding pin.allocation} {cut : h.Cut}
     {scope : ByteArray} {plan : ScopeOwners} {after : UInt64} {limit : Nat}
     {endpoint resolve found}
     (localScope : plan.allows scope)

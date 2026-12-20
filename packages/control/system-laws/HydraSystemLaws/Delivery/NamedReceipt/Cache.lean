@@ -5,15 +5,14 @@ public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
 import all HydraSystemLaws.Delivery.NamedReceipt.Receiver
 import all HydraDeliveryNix.Store.NamedReceipt.Receiver
 import all HydraStore.PublicationEvidence
+public import HydraFoundationProof.WP
 
 /-! The cache supplies metadata and a route for missing bytes. The staged
 capture and the confirmation are separate receiving observations. -/
 
 namespace Hydra.Store.NamedReceipt.Receiver
 
-open Lean Controller.NamedDelivery PublicationEvidence PublicationRefinement
-
-local notation "World" => ST.Internal.Void IO.RealWorld
+open Lean Controller.NamedDelivery PublicationEvidence PublicationRefinement Hydra.WP
 
 variable {order : Order} {registry : Retention.Registry} {origin : Nix.Client}
   {a b s t : World} {call : Call} {q echoed : Request} {report : Json}

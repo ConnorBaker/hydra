@@ -12,23 +12,6 @@ namespace Hydra.Completion.ResourceReservedSQLite
 open Controller.JobsetRunRegistry.Recovery
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem ofExcept_ok {ε α : Type} [ToString ε] (a : α) (s : Token) :
-    IO.ofExcept (Except.ok (ε := ε) a) s = .ok a s := by
-  apply Triple.ok_of
-  vcgen <;> grind
-
-end
-
 variable {K : Type} [LinearOrder K] {s : Scan K} {target : RecordedGrant}
   {possible : Finset K} {i start : Nat}
 
@@ -42,7 +25,7 @@ public def Scan.ValidMarker (s : Scan K) (i : Nat) : Prop :=
 omit [LinearOrder K] in
 private theorem saved_round (valid : s.ValidMarker i)
     (pin : s.pin.domain = "hydra_resource_reserved")
-    {u v : Token} {tail : Array RecordedGrant}
+    {u v : World} {tail : Array RecordedGrant}
     (read : heldPage s.exe s.config.ledger (s.cut i) (some (s.anchor i))
       (s.config.realizationBatch.getD 8) s.lo (some s.pin) u = .ok tail v)
     (result : if tail.isEmpty then
@@ -60,7 +43,7 @@ private theorem saved_round (valid : s.ValidMarker i)
   have limit : checkLimit (s.config.realizationBatch.getD 8) u = EST.Out.ok () u := by
     unfold checkLimit
     split
-    · exact pure_apply () u
+    · exact EIO.pure_eq () u
     · rename_i h; simp at h; omega
   have parsed : IO.ofExcept (Lean.Json.parse (s.marker i) >>= Lean.fromJson? : Except String Round) u =
       EST.Out.ok ⟨s.anchor i, s.cut i⟩ u := by
@@ -72,7 +55,7 @@ private theorem saved_round (valid : s.ValidMarker i)
       change some (r.after, r.through) = _ at fields
       obtain ⟨a, b⟩ := Prod.mk.inj (Option.some.inj fields)
       rw [← a, ← b]
-      exact ofExcept_ok _ u
+      exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
   unfold heldRound
   erw [EIO.bind_of_ok _ limit]
   simp only [lo, pin, tablePrefix, bne_self_eq_false, Option.any_some,
@@ -88,7 +71,7 @@ private theorem saved_round (valid : s.ValidMarker i)
       return (rs, rs.back?.map fun (g : RecordedGrant) => markerText g.anchor (s.cut i))) u =
       EST.Out.ok (tail, tail.back?.map fun g => markerText g.anchor (s.cut i)) v := by
     erw [EIO.bind_of_ok _ read]
-    exact pure_apply _ v
+    exact EIO.pure_eq _ v
   erw [EIO.bind_of_ok _ suffix]
   split at result
   · rename_i empty
@@ -99,10 +82,10 @@ private theorem saved_round (valid : s.ValidMarker i)
       (UInt64.le_iff_toNat_le.mp le) (UInt64.lt_iff_toNat_lt.mp h)
     simp only [enough, ↓reduceIte]
     erw [EIO.bind_of_ok _ fresh]
-    exact ⟨t, by rw [next]; exact pure_apply _ t⟩
+    exact ⟨t, by rw [next]; exact EIO.pure_eq _ t⟩
   · rename_i full
     simp only [full, Bool.false_eq_true, ↓reduceIte]
-    exact ⟨v, by rw [result.1, result.2]; exact pure_apply _ v⟩
+    exact ⟨v, by rw [result.1, result.2]; exact EIO.pure_eq _ v⟩
 
 /-- One supplied roster, interpreted as the charged grants in the request
 range. The query applies the inclusive request cut before taking the

@@ -38,21 +38,21 @@ variable {OperationId Claimant Descriptor : Type}
 
 private def targets (policy : Policy OperationId Claimant Descriptor)
     (offers : Offers OperationId Claimant Descriptor) (incumbent : Snapshot.Plan) :
-    IO (Option (Array RecordingForecast.Offer)) := do
+    IO (Option (Array RecordingForecast.Offer)) := OptionT.run do
   let mut selected := #[]
   for choice in incumbent.selected do
-    let some request := offers.snapshot.requests.find? (·.id == choice.requestId) | return none
+    let some request := offers.snapshot.requests.find? (·.id == choice.requestId) | failure
     let kind : Hydra.Usage.PhaseProfile.Kind := match request.kind with
       | .evaluation => .evaluation
       | .realization => .realization
     for alternative in request.alternatives do
-      let some call := offers.callFor request.id alternative.id | return none
-      let some target ← policy.select request alternative call.val | return none
+      let some call := offers.callFor request.id alternative.id | failure
+      let target ← OptionT.mk (policy.select request alternative call.val)
       unless target.request == request.id && target.alternative == alternative.id &&
           target.selection.worker == alternative.machine && target.selection.kind == kind do
-        return none
+        failure
       selected := selected.push target
-  return some selected
+  return selected
 
 /-- Compare a projected report under the same lineage, deadline and
 monotone clock checks for both fresh samples and local recording files.

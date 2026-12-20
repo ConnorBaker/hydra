@@ -15,7 +15,7 @@ import all HydraCompletionSql.Codec
 import all HydraCompletionPostgres.Launch
 import all HydraCompletionPostgres.Reserved
 import all HydraCompletionPostgres.Store
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraCompletionPostgresLaws.Store
 public import HydraCompletionSqlLaws.Codec
 
@@ -24,13 +24,12 @@ namespace Hydra.Agent.RecoveryPostgres
 open Hydra.Completion
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Locator" => IO (Option (Promotion.Route × IO.Process.SpawnArgs))
 local notation "Dispatch" => GrantRecovery.Dispatch UInt64 UInt64 String
 
 variable {scope pool : String} {locate : Locator} {slots : UInt64}
   {store : ReservedStore} {journal : Recovery.Journal UInt64 UInt64 String}
-  {start opened : Token}
+  {start opened : World}
 
 /-- The transaction selected for one current dispatch read, including
 admission of its exact route, the winning operation and that operation's hold. -/
@@ -68,10 +67,6 @@ public def resolutionTransaction (scope : String) (route : Promotion.Route)
 
 section
 set_option experimental.vcgen true
-
-private theorem pure_ok {α : Type} (x : α) (s : Token) :
-    (pure x : IO α) s = .ok x s := by
-  apply Triple.ok_of; vcgen
 
 private theorem operations_eq
     (init : openWith (.routed scope locate) pool slots start = .ok (store, journal) opened)
@@ -118,7 +113,7 @@ and the scoped read-write transaction on that selected client. In particular
 neither a pending locator nor a rejected transaction supplies even absence. -/
 public theorem dispatch_returned_iff
     (init : openWith (.routed scope locate) pool slots start = .ok (store, journal) opened)
-    (k : Key) (s t : Token) (answer : Option Dispatch) :
+    (k : Key) (s t : World) (answer : Option Dispatch) :
     store.dispatch k s = .ok answer t ↔
       ∃ route client u text v, locate s = .ok (some (route, client)) u ∧
         dispatchTransaction scope route client k u = .ok text v ∧
@@ -145,7 +140,7 @@ winning assignment is recovered from the journal, independently of that
 prior receipt. Its operation's slot determines dispatch availability. -/
 public theorem dispatch_after_close
     (init : openWith (.routed scope locate) pool slots start = .ok (store, journal) opened)
-    {k : Key} {s t : Token} {answer : Option Dispatch}
+    {k : Key} {s t : World} {answer : Option Dispatch}
     (read : store.dispatch k s = .ok answer t)
     {before after : Writer} {snapshot : Log}
     (closed : before.admission = .fenced)
@@ -251,7 +246,7 @@ client decoder. A recorded refusal differs from a quota refusal. -/
       text ∉ ["unrecorded", "reservation-refused", "rejected", "claimant-mismatch", "conflict"]
 
 private theorem decoded {receipt : GrantRecovery.Receipt} {text : String}
-    (field : receiptField receipt text) (v : Token) :
+    (field : receiptField receipt text) (v : World) :
     Sql.parseGrantReceiptLookup text v = .ok (some (.recorded receipt)) v ∧
     ((do
       if text == "reservation-refused" then return .reservationRefused
@@ -290,7 +285,7 @@ public theorem replay_after_close
     (saved : (Journal.recover before.authority.protectedLog).records (k, operation) =
       some ⟨request, receipt⟩)
     (history : Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step before reader)
-    {s a b c t : Token} {r w : Promotion.Route} {first second : IO.Process.SpawnArgs}
+    {s a b c t : World} {r w : Promotion.Route} {first second : IO.Process.SpawnArgs}
     {observed repeated : String}
     (selected : locate s = .ok (some (r, first)) a)
     (lookup : receiptTransaction false scope r first k operation request a = .ok observed b)
@@ -332,11 +327,11 @@ public theorem replay_after_close
       (Hydra.AuthorityHandoff.State.refines later)).1
   · rw [readEq]
     unfold ReservedPostgres.lookupGrantReceipt Postgres.routedTransaction
-    rw [encode, EIO.bind_of_ok _ (pure_ok _ _), EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ selected]; exact lookup)]
+    rw [encode, EIO.bind_of_ok _ (EIO.pure_eq _ _), EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ selected]; exact lookup)]
     exact (decoded (row _ record) b).1
   · rw [grantEq]
     unfold ReservedPostgres.grant Postgres.routedTransaction
-    rw [encode, EIO.bind_of_ok _ (pure_ok _ _), EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ reselected]; exact retry)]
+    rw [encode, EIO.bind_of_ok _ (EIO.pure_eq _ _), EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ reselected]; exact retry)]
     exact (decoded (retained _ kept) t).2
 
 
@@ -378,7 +373,7 @@ The provider must interpret each SQL field at its own admitted cut. -/
 public theorem dispatch_retry_after_close
     (init : openWith (.routed scope locate) pool slots start = .ok (store, journal) opened)
     {locateRetry : Locator} {retry : ReservedStore} {book : Recovery.Journal UInt64 UInt64 String}
-    {beginRetry openedRetry : Token}
+    {beginRetry openedRetry : World}
     (other : openWith (.routed scope locateRetry) pool slots beginRetry = .ok (retry, book) openedRetry)
     {prior seen current : Log} {before reader writer : Writer}
     {k : Key} {who : UInt64} {stamp : Authorized.Assignment} {d : Outcome}
@@ -394,7 +389,7 @@ public theorem dispatch_retry_after_close
        Relation.ReflTransGen AuthorityHandoff.State.Step (reader.authorize r.epoch seen readCut) writer) ∨
       (Relation.ReflTransGen AuthorityHandoff.State.Step before writer ∧
        Relation.ReflTransGen AuthorityHandoff.State.Step (writer.authorize w.epoch current retryCut) reader))
-    {s a b x y z : Token} {first second : IO.Process.SpawnArgs} {text : String}
+    {s a b x y z : World} {first second : IO.Process.SpawnArgs} {text : String}
     (selected : locate s = .ok (some (r, first)) a)
     (query : dispatchTransaction scope r first k a = .ok text b)
     (filter : (project seen.recover).status k ≠ .pending → text = "none")
@@ -451,7 +446,7 @@ public theorem dispatch_retry_after_close
 /-- Keep the committed winner and retry fixed, but let dispatch use the
 previous pending cut. The old winner is still visible there, but the
 dispatch could not have come from any post-commit cut. -/
-public theorem crossed_dispatch_retry (t : Token) :
+public theorem crossed_dispatch_retry (t : World) :
     let k : Key := ⟨30, 1⟩
     let pending : Log := [.reserve k, .grant k 3 ⟨9, none, "x"⟩]
     let decided : Log := pending ++ [.resolve k 9 0 .succeeded]

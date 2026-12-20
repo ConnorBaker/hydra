@@ -7,7 +7,7 @@ import all HydraElasticity.WarmPool.Lifecycle
 public import HydraWorkerRecovery.WorkerInstance
 public import Lean.Data.Json
 import all HydraElasticitySystemd.WarmPool
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.WarmPool.Systemd
 
@@ -21,25 +21,10 @@ open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-variable {c : Config} {s t : Token} {α : Type} {result : α}
-
-private theorem eioBindOk {α β : Type} {x : IO α} {f : α → IO β} {b : β} {s t : Token}
-    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
-  EIO.bind_ok h
-
-private theorem eioPureEq {α : Type} {a b : α} {s t : Token}
-    (h : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  EIO.pure_ok h
-
-private theorem finally_ok {x : IO α} {cleanup : IO Unit}
-    (ok : tryFinally x cleanup s = .ok result t) :
-    ∃ u, x s = .ok result u ∧ cleanup u = .ok () t :=
-  EIO.tryFinally_ok ok
+variable {c : Config} {s t : World} {α : Type} {result : α}
 
 /-- The initial file check precedes opening the permanent lock. -/
-public def LockChecked (c : Config) (s t : Token) : Prop :=
+public def LockChecked (c : Config) (s t : World) : Prop :=
   regular (System.FilePath.mk (c.journal.toString ++ ".lock")) s = .ok true t
 
 private theorem locked {x : IO α} (ok : withLock c x s = .ok result t) :
@@ -49,30 +34,30 @@ private theorem locked {x : IO α} (ok : withLock c x s = .ok result t) :
       h.tryLock true b = .ok true d ∧ x d = .ok result e ∧ h.unlock e = .ok () t := by
   unfold withLock at ok
   rw [IO.FS.withFile_eq] at ok
-  obtain ⟨valid, _, regularFile, checked⟩ := eioBindOk ok
+  obtain ⟨valid, _, regularFile, checked⟩ := EIO.bind_ok ok
   split at checked
   · rename_i configured
     have validFile := (Bool.and_eq_true_iff.mp configured).2
     subst valid
-    obtain ⟨h, b, opened, body⟩ := eioBindOk checked
-    obtain ⟨yes, d, locked, rest⟩ := eioBindOk body
+    obtain ⟨h, b, opened, body⟩ := EIO.bind_ok checked
+    obtain ⟨yes, d, locked, rest⟩ := EIO.bind_ok body
     cases yes
     · apply Triple.of_ok rest; vcgen
-    obtain ⟨e, run, unlock⟩ := finally_ok rest
+    obtain ⟨e, run, unlock⟩ := EIO.tryFinally_ok rest
     exact ⟨h, _, b, d, e, regularFile, opened, locked, run, unlock⟩
   · apply Triple.of_ok checked; vcgen
 
 /-- The observed version is compared and confirmed before any caller IO.
 The owner changes while the worker lifetime and revision stay fixed. -/
 public def Comparison (c : Config) (expected : String) (v : Version)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∃ prior a b d, readStable c s = .ok (v, prior) a ∧
     decode expected a = .ok v b ∧ confirm c v b = .ok () d ∧
     save c (.stable {v with owner := v.owner + 1} none) d = .ok () t
 
 /-- The decision token is consumed exactly once within this turn.
 A no-effect callback still has to confirm the observed lifetime. -/
-public def Applied (c : Config) (v : Version) (effect : Option Bool) (s t : Token) : Prop :=
+public def Applied (c : Config) (v : Version) (effect : Option Bool) (s t : World) : Prop :=
   match effect with
   | none => confirm c v s = .ok () t
   | some desired => applyLocked c v none ⟨v, desired⟩ (fun _ => pure ()) s = .ok () t
@@ -89,23 +74,23 @@ public theorem turn_ok {expected : String} {choose : Version → IO (Option Bool
       Applied c {v with owner := v.owner + 1} effect w e ∧ h.unlock e = .ok () t := by
   unfold turn at ok
   obtain ⟨h, a, b, d, e, checkedFile, opened, enter, body, unlock⟩ := locked ok
-  obtain ⟨⟨v, prior⟩, p, observed, step⟩ := eioBindOk body
-  obtain ⟨request, q, decoded, cmp⟩ := eioBindOk step
+  obtain ⟨⟨v, prior⟩, p, observed, step⟩ := EIO.bind_ok body
+  obtain ⟨request, q, decoded, cmp⟩ := EIO.bind_ok step
   by_cases same : v = request
   · subst request
     simp only [replace, ↓reduceIte] at cmp
-    obtain ⟨_, r, current, checked⟩ := eioBindOk cmp
-    obtain ⟨_, u, saved, ready⟩ := eioBindOk checked
-    obtain ⟨⟨effect, answer⟩, w, callback, act⟩ := eioBindOk ready
+    obtain ⟨_, r, current, checked⟩ := EIO.bind_ok cmp
+    obtain ⟨_, u, saved, ready⟩ := EIO.bind_ok checked
+    obtain ⟨⟨effect, answer⟩, w, callback, act⟩ := EIO.bind_ok ready
     refine ⟨h, a, b, d, v, u, effect, w, e, checkedFile, opened, enter,
       ⟨prior, p, q, r, observed, decoded, current, saved⟩, ?_⟩
-    cases effect <;> obtain ⟨_, _, applied, endState⟩ := eioBindOk act <;>
-      obtain ⟨eqA, rfl⟩ := eioPureEq endState <;> cases eqA <;> exact ⟨callback, applied, unlock⟩
+    cases effect <;> obtain ⟨_, _, applied, endState⟩ := EIO.bind_ok act <;>
+      obtain ⟨eqA, rfl⟩ := EIO.pure_ok endState <;> cases eqA <;> exact ⟨callback, applied, unlock⟩
   · simp only [replace, same, ↓reduceIte] at cmp; apply Triple.of_ok cmp; vcgen
 
 /-- The synchronous manager command lies between a recorded pending
 request and the observation of absence. Only then is the receipt saved. -/
-public def Stopped (c : Config) (v : Version) (s t : Token) : Prop :=
+public def Stopped (c : Config) (v : Version) (s t : World) : Prop :=
   let r : Request := ⟨v, false⟩
   let after := {v with revision := v.revision + 1, actor := none}
   ∃ a b output d e, confirm c v s = .ok () a ∧
@@ -121,14 +106,14 @@ public theorem Applied.stopped {v : Version} {live : WorkerInstance}
     Stopped c v s t := by
   simp only [Applied, applyLocked, beginWrite, ↓reduceIte, present, Option.isSome_some,
     Bool.false_eq_true, ne_eq, not_false_eq_true, bne_iff_ne] at applied
-  obtain ⟨_, _, pureOk, step⟩ := eioBindOk applied
-  obtain ⟨_, rfl⟩ := eioPureEq pureOk
-  obtain ⟨_, a, same, next⟩ := eioBindOk step
-  obtain ⟨_, b, saved, manager⟩ := eioBindOk next
-  obtain ⟨_, d', call, observe⟩ := eioBindOk manager
-  obtain ⟨output, d, ran, done⟩ := eioBindOk call
-  obtain ⟨_, rfl⟩ := eioPureEq done
-  obtain ⟨actor, e, current, ack⟩ := eioBindOk observe
+  obtain ⟨_, _, pureOk, step⟩ := EIO.bind_ok applied
+  obtain ⟨_, rfl⟩ := EIO.pure_ok pureOk
+  obtain ⟨_, a, same, next⟩ := EIO.bind_ok step
+  obtain ⟨_, b, saved, manager⟩ := EIO.bind_ok next
+  obtain ⟨_, d', call, observe⟩ := EIO.bind_ok manager
+  obtain ⟨output, d, ran, done⟩ := EIO.bind_ok call
+  obtain ⟨_, rfl⟩ := EIO.pure_ok done
+  obtain ⟨actor, e, current, ack⟩ := EIO.bind_ok observe
   cases actor with
   | none => exact ⟨a, b, output, d, e, same, saved, ran, current, rfl, ack⟩
   | some actor =>
@@ -143,8 +128,8 @@ public theorem Comparison.version {expected v}
   obtain ⟨prior, a, _, _, read, parsed, _⟩ := h
   constructor
   · unfold decode at parsed
-    obtain ⟨_, _, _, parsing⟩ := eioBindOk parsed
-    obtain ⟨_, _, _, canonical⟩ := eioBindOk parsing
+    obtain ⟨_, _, _, parsing⟩ := EIO.bind_ok parsed
+    obtain ⟨_, _, _, canonical⟩ := EIO.bind_ok parsing
     have okEq : (encode v == expected) = true := by
       apply Triple.of_ok canonical
       vcgen
@@ -153,11 +138,11 @@ public theorem Comparison.version {expected v}
       assumption
     exact eq_of_beq okEq
   unfold readStable at read
-  obtain ⟨b, _, _, file⟩ := eioBindOk read
+  obtain ⟨b, _, _, file⟩ := EIO.bind_ok read
   cases b
   · apply Triple.of_ok file; vcgen
-  obtain ⟨_, _, _, raw⟩ := eioBindOk file
-  obtain ⟨_, _, _, row⟩ := eioBindOk raw
+  obtain ⟨_, _, _, raw⟩ := EIO.bind_ok file
+  obtain ⟨_, _, _, row⟩ := EIO.bind_ok raw
   have okCheck : (v.installation == c.identity && v.claimant == c.claimant) = true := by
     apply Triple.of_ok row
     vcgen

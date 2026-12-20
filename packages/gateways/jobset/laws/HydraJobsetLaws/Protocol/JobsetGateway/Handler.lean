@@ -3,7 +3,7 @@ module
 public import HydraJobsetSession.Protocol.JobsetGateway.Service
 public import Mathlib.Data.Set.Basic
 import all HydraJobsetApi.Protocol.JobsetGateway.Core
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! One decoded service invocation. A transport can lose the result.
 The current session sees the answer but not the final IO state. Subsequent
@@ -14,14 +14,12 @@ namespace Hydra.Protocol.JobsetGateway
 open Hydra.Jobset (Command Service)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
 /-- The post-state on exception includes the attempt to report it. -/
 public theorem handle_outcome (service : Service) (report : IO.Error → IO Unit)
-    (c : Command) (s : Token) :
+    (c : Command) (s : World) :
     handle service report c s = match invoke service c s with
       | .ok raw t => .ok (checkReply (detailCapabilities service) c raw) t
       | .error cause t => .ok .unavailable ((report cause).toBaseIO t).state := by
@@ -65,12 +63,12 @@ public theorem callerTraces_subset_iff (replacement original : Observes) (c : Co
     exact observed
 
 /-- The service answers visible for this invocation, hiding its final IO state. -/
-public def replies (service : Service) (report : IO.Error → IO Unit) (s : Token) : Observes :=
+public def replies (service : Service) (report : IO.Error → IO Unit) (s : World) : Observes :=
   fun c answer => ∃ t, handle service report c s = .ok answer t
 
 /-- On a fixed input state, the reporting policy cannot change this
 invocation's visible reply. Its IO effects may affect subsequent calls. -/
-public theorem replies_eq (service : Service) (first second : IO.Error → IO Unit) (s : Token) :
+public theorem replies_eq (service : Service) (first second : IO.Error → IO Unit) (s : World) :
     replies service first s = replies service second s := by
   funext c answer
   apply propext

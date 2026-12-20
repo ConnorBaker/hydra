@@ -2,7 +2,7 @@ module
 
 public import HydraWeb.Jobsets.NotificationBinding
 public import HydraAuthorityLaws.AuthorityHandoff
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWeb.Jobsets.NotificationSource
 import all HydraWeb.Jobsets.NotificationBinding
 import all HydraAuthorityLaws.AuthorityHandoff
@@ -29,10 +29,10 @@ public theorem Decision.toV1_eq (d : Decision) :
 
 namespace Source
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 private theorem repeat_selections {α : Type} {result : Except String α} {a : α}
-    {s t : Token} (success : IO.ofExcept result s = .ok a t) (u : Token) :
+    {s t : World} (success : IO.ofExcept result s = .ok a t) (u : World) :
     IO.ofExcept result u = .ok a u := by
   cases result with
   | error => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok success; vcgen; simp_all
@@ -53,7 +53,7 @@ public theorem project_after_handoff
     {before after : AuthorityHandoff.State Entry} {e f : Nat} {xs ys : List Entry}
     {left right : Source} {scopes : Array Scope} {intent : RealizationHandoff.SelectedIntent}
     {key : Key} {row : Decision}
-    {a b c d u v w : Token} {run : Registration}
+    {a b c d u v w : World} {run : Registration}
     (allowed : before.CanAuthorize e xs)
     (steps : Relation.ReflTransGen AuthorityHandoff.State.Step (before.authorize e xs allowed) after)
     (served : after.CanAuthorize f ys)
@@ -68,9 +68,6 @@ public theorem project_after_handoff
     right.project scopes intent key u = .ok (some row) w := by
   have earlier := AuthorityHandoff.State.authorized_reply_survives allowed steps served
   have history := AuthorityHandoff.State.steps_of_prefix valid earlier List.prefix_rfl
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b' v0) : ∃ x0 w0, x u0 = .ok x0 w0 ∧ f x0 w0 = .ok b' v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   unfold project at issued ⊢
   rw [Hydra.WP.EIO.bind_of_ok _ first] at issued
   rw [Hydra.WP.EIO.bind_of_ok _ second]
@@ -90,7 +87,7 @@ public theorem project_after_handoff
     · exfalso; simp only [recognized, Bool.false_eq_true, ↓reduceIte] at issued
       open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok issued; vcgen; contradiction
     simp only [recognized, ↓reduceIte] at issued ⊢
-    obtain ⟨selections, s, decoded, out⟩ := step issued
+    obtain ⟨selections, s, decoded, out⟩ := EIO.bind_ok issued
     rw [Hydra.WP.EIO.bind_of_ok _ (repeat_selections decoded w)]
     cases accepted : (run.attempt == intent.origin.attempt &&
         selections.any fun s => s.name == intent.origin.name && s.output == intent.origin.selection)

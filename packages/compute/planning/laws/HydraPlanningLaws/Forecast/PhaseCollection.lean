@@ -11,10 +11,9 @@ public import HydraFoundationProof.WP
 namespace Hydra.Usage.PhaseAccounting
 
 open PhaseProfile PhaseSampler Hydra.WP Std.WP
-local notation "Token" => World
 
 /-- A missing read, provider failure or different incarnation ends the prefix. -/
-@[expose] public def Lost (src : Source) (s t : Token) : Prop :=
+@[expose] public def Lost (src : Source) (s t : World) : Prop :=
   src.read s = .ok none t ∨ (∃ e, src.read s = .error e t) ∨
     ∃ r, src.read s = .ok (some r) t ∧ r.incarnation ≠ src.incarnation
 
@@ -22,7 +21,7 @@ local notation "Token" => World
 The remaining sample budget counts intervals, excluding the initial reading.
 Only successful intervals consume the retained list. -/
 public inductive Polls (src : Source) (wait : IO Unit) :
-    Nat → Reading → Token → List Reading → Stop → Token → Prop where
+    Nat → Reading → World → List Reading → Stop → World → Prop where
   /-- An exhausted budget performs no further reads. -/
   | limit {r s} : Polls src wait 0 r s [] .sampleLimit s
   /-- A failed, missing or replaced source contributes no endpoint. -/
@@ -43,52 +42,25 @@ public inductive Polls (src : Source) (wait : IO Unit) :
 section
 set_option experimental.vcgen true
 
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Token} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u => rw [EIO.bind_of_ok _ hx] at h; exact ⟨a, u, rfl, h⟩
-    | error e u => rw [EIO.bind_of_error _ hx] at h; cases h
-  · rintro ⟨a, u, hx, hk⟩; exact (EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-private theorem liftM_BaseIO_ok {α : Type} {x : BaseIO α} {s t : Token} {a : α}
-    (h : (liftM (m := BaseIO) x : IO α) s = .ok a t) : x s = .mk a t := by
-  have hx : x s = .mk (x s).val (x s).state := by cases hxs : x s; rfl
-  have hlift : (liftM (m := BaseIO) x : IO α) s = .ok (x s).val (x s).state := by
-    apply Triple.ok_of
-    vcgen
-    all_goals simp_all
-  rw [h] at hlift
-  cases hlift
-  exact hx
-
-private theorem reading {src : Source} {s t : Token} {out}
+private theorem reading {src : Source} {s t : World} {out}
     (run : src.readBound s = .ok out t) :
     match out with
     | none => Lost src s t
     | some r => src.read s = .ok (some r) t ∧ r.incarnation = src.incarnation := by
   unfold Source.readBound at run
-  obtain ⟨res, u, h1, h2⟩ := io_bind_ok.mp run
-  have h1' : src.read.toBaseIO s = .mk res u := liftM_BaseIO_ok h1
+  obtain ⟨res, u, h1, h2⟩ := EIO.bind_ok run
+  have h1' : src.read.toBaseIO s = .mk res u := EIO.lift_BaseIO_ok h1
   cases hres : res with
   | error e =>
     rw [hres] at h1' h2
     dsimp only at h2
-    obtain ⟨hc, rfl⟩ := eio_pure_ok h2
+    obtain ⟨hc, rfl⟩ := EIO.pure_ok h2
     cases hc
     exact .inr (.inl ⟨e, EIO.toBaseIO_eq_error.mp h1'⟩)
   | ok raw =>
     rw [hres] at h1' h2
     dsimp only at h2
-    obtain ⟨hc, rfl⟩ := eio_pure_ok h2
+    obtain ⟨hc, rfl⟩ := EIO.pure_ok h2
     have hread := EIO.toBaseIO_eq_ok.mp h1'
     cases raw with
     | none =>
@@ -120,7 +92,7 @@ private def scan (src : Source) (wait : IO Unit) (ticks : List Nat) (r : Reading
   | some result => return result
   | none => finish src acc.2.2 .sampleLimit
 
-private theorem finished {src : Source} {ps : Array Point} {reason out} {s t : Token}
+private theorem finished {src : Source} {ps : Array Point} {reason out} {s t : World}
     (run : finish src ps reason s = .ok out t) : out.stopped = reason := by
   apply Triple.of_ok run
   unfold finish
@@ -128,7 +100,7 @@ private theorem finished {src : Source} {ps : Array Point} {reason out} {s t : T
   all_goals grind
 
 private theorem scanned {src : Source} {wait : IO Unit} {ticks : List Nat} {r : Reading}
-    {ps : Array Point} {s t : Token} {out : Capture} (bound : r.incarnation = src.incarnation)
+    {ps : Array Point} {s t : World} {out : Capture} (bound : r.incarnation = src.incarnation)
     (run : scan src wait ticks r ps s = .ok out t) :
     ∃ tail last more v,
       Polls src wait ticks.length r s tail out.stopped v ∧ Chain r tail more last ∧
@@ -151,20 +123,20 @@ private theorem scanned {src : Source} {wait : IO Unit} {ticks : List Nat} {r : 
           scan src wait ticks next (ps.push point) v = .ok out t) := by
       unfold scan at run
       rw [List.forIn_cons, bind_assoc] at run
-      obtain ⟨step, _, hpoll, hrest⟩ := io_bind_ok.mp run
+      obtain ⟨step, _, hpoll, hrest⟩ := EIO.bind_ok run
       unfold poll at hpoll
       dsimp only at hpoll
-      obtain ⟨_, u0, hdelay, hpoll⟩ := io_bind_ok.mp hpoll
-      obtain ⟨current, v0, hread, hpoll⟩ := io_bind_ok.mp hpoll
+      obtain ⟨_, u0, hdelay, hpoll⟩ := EIO.bind_ok hpoll
+      obtain ⟨current, v0, hread, hpoll⟩ := EIO.bind_ok hpoll
       cases current with
       | none =>
         dsimp only at hpoll
-        obtain ⟨cap, v1, hfin, hpoll⟩ := io_bind_ok.mp hpoll
-        obtain ⟨hdone, rfl⟩ := eio_pure_ok hpoll
+        obtain ⟨cap, v1, hfin, hpoll⟩ := EIO.bind_ok hpoll
+        obtain ⟨hdone, rfl⟩ := EIO.pure_ok hpoll
         subst hdone
         rw [pure_bind] at hrest
         dsimp only at hrest
-        obtain ⟨hcap, rfl⟩ := eio_pure_ok hrest
+        obtain ⟨hcap, rfl⟩ := EIO.pure_ok hrest
         subst hcap
         exact .inl ⟨u0, v0, hdelay, reading hread, hfin⟩
       | some next =>
@@ -174,12 +146,12 @@ private theorem scanned {src : Source} {wait : IO Unit} {ticks : List Nat} {r : 
         | none =>
           rw [hobs] at hpoll
           dsimp only at hpoll
-          obtain ⟨cap, v1, hfin, hpoll⟩ := io_bind_ok.mp hpoll
-          obtain ⟨hdone, rfl⟩ := eio_pure_ok hpoll
+          obtain ⟨cap, v1, hfin, hpoll⟩ := EIO.bind_ok hpoll
+          obtain ⟨hdone, rfl⟩ := EIO.pure_ok hpoll
           subst hdone
           rw [pure_bind] at hrest
           dsimp only at hrest
-          obtain ⟨hcap, rfl⟩ := eio_pure_ok hrest
+          obtain ⟨hcap, rfl⟩ := EIO.pure_ok hrest
           subst hcap
           have stale : next.clockUsec ≤ r.clockUsec := by
             simpa [interval, guard, bound, same] using hobs
@@ -187,7 +159,7 @@ private theorem scanned {src : Source} {wait : IO Unit} {ticks : List Nat} {r : 
         | some point =>
           rw [hobs] at hpoll
           dsimp only at hpoll
-          obtain ⟨hyield, rfl⟩ := eio_pure_ok hpoll
+          obtain ⟨hyield, rfl⟩ := EIO.pure_ok hpoll
           subst hyield
           exact .inr (.inr ⟨u0, v0, next, point, hdelay, got, same, hobs, hrest⟩)
     rcases hstep with ⟨u, v, delay, absent, result⟩ |
@@ -206,7 +178,7 @@ private theorem scanned {src : Source} {wait : IO Unit} {ticks : List Nat} {r : 
 labels are unchanged and its points cover the consecutive reads only.
 The final wall-clock query stamps the citation after the last poll. -/
 @[expose] public def Collected (src : Source) (limit : Nat) (wait : IO Unit)
-    (s t : Token) (p : RetainedProfile) (stop : Stop)
+    (s t : World) (p : RetainedProfile) (stop : Stop)
     (first : Reading) (tail : List Reading) (last : Reading) : Prop :=
   p.validate = .ok () ∧ p.points.toList ≠ [] ∧
   Chain first tail p.points.toList last ∧ first.incarnation = src.incarnation ∧
@@ -218,7 +190,7 @@ The final wall-clock query stamps the citation after the last poll. -/
 
 /-- Invert a successful nonempty collection from the native sampler.
 Neither the ordered chain nor an assumption of gap-free CPU is required. -/
-public theorem collected {src : Source} {limit : Nat} {wait : IO Unit} {s t : Token}
+public theorem collected {src : Source} {limit : Nat} {wait : IO Unit} {s t : World}
     {p : RetainedProfile} {stop : Stop}
     (run : collect src limit wait s = .ok ⟨some p, stop⟩ t) :
     ∃ first tail last, Collected src limit wait s t p stop first tail last := by
@@ -229,21 +201,21 @@ public theorem collected {src : Source} {limit : Nat} {wait : IO Unit} {s t : To
         .ok ⟨some p, stop⟩ t := by
     unfold collect at run
     split at run
-    · cases (eio_pure_ok run).1
+    · cases (EIO.pure_ok run).1
     cases hval : validateAttribution src.execution src.incarnation src.worker src.workKey (some src.scope) with
     | error =>
       rw [hval] at run
       dsimp only at run
-      cases (eio_pure_ok run).1
+      cases (EIO.pure_ok run).1
     | ok u0 =>
       cases u0
       rw [hval] at run
       dsimp only at run
-      obtain ⟨initial, u, hread, hloop⟩ := io_bind_ok.mp run
+      obtain ⟨initial, u, hread, hloop⟩ := EIO.bind_ok run
       cases initial with
       | none =>
         dsimp only at hloop
-        cases (eio_pure_ok hloop).1
+        cases (EIO.pure_ok hloop).1
       | some first =>
         dsimp only at hloop
         obtain ⟨got, same⟩ := reading hread
@@ -268,10 +240,10 @@ public theorem collected {src : Source} {limit : Nat} {wait : IO Unit} {s t : To
           src.execution, more.toArray, some src.clock, some src.scope, src.kind⟩, stop⟩ := by
     unfold finish at result
     split at result
-    · cases (eio_pure_ok result).1
+    · cases (EIO.pure_ok result).1
     rename_i hne
-    obtain ⟨stamp, _, hclock, hret⟩ := io_bind_ok.mp result
-    obtain ⟨hcap, rfl⟩ := eio_pure_ok hret
+    obtain ⟨stamp, _, hclock, hret⟩ := EIO.bind_ok result
+    obtain ⟨hcap, rfl⟩ := EIO.pure_ok hret
     exact ⟨by simpa using hne, stamp, hclock, hcap.symm⟩
   obtain ⟨nonempty, stamp, clock, hcap⟩ := hfin
   cases hcap
@@ -281,7 +253,7 @@ public theorem collected {src : Source} {limit : Nat} {wait : IO Unit} {s t : To
 
 end
 
-variable {src : Source} {limit : Nat} {wait : IO Unit} {s t : Token}
+variable {src : Source} {limit : Nat} {wait : IO Unit} {s t : World}
   {p : RetainedProfile} {stop : Stop} {first last : Reading} {tail : List Reading}
 
 private theorem length_eq {r tail points endPoint} (h : Chain r tail points endPoint) :
@@ -361,7 +333,7 @@ public theorem Collected.charge (run : Collected src limit wait s t p stop first
 reading. CPU increases then add across the two consecutive chains.
 Matching only a meter name or a time does not supply that reading. -/
 public theorem Collected.append_charge
-    {v u : Token} {m a b : Nat} {nextWait : IO Unit} {q : RetainedProfile} {why : Stop}
+    {v u : World} {m a b : Nat} {nextWait : IO Unit} {q : RetainedProfile} {why : Stop}
     {more : List Reading} {final : Reading}
     (left : Collected src limit wait s t p stop first tail last)
     (right : Collected src m nextWait v u q why last more final)
@@ -389,7 +361,7 @@ and ties both offsets to the same elapsed event. -/
 public theorem Collected.resumed_cpu
     {Owner : Type} {owners : Finset Owner} {ref : Reference}
     {prior next r : Allocation Owner} {delivery : UsageWindow.Batch Nat Nat}
-    {v u : Token} {m : Nat} {nextWait : IO Unit}
+    {v u : World} {m : Nat} {nextWait : IO Unit}
     {more : List Reading} {final : Reading} {event : Nat}
     (left : Collected src limit wait s t prior.recording.profile prior.recording.stopped
       first tail last)

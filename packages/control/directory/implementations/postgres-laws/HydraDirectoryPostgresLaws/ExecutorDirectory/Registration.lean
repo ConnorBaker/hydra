@@ -1,6 +1,6 @@
 module
 
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraFoundation.Config
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
@@ -26,7 +26,7 @@ open Hydra.Agent (WorkerInstance)
 open Hydra.GrantProposal (Call)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+/-- The information consumed by the operator before updating the role. -/
 
 private theorem parsed {queue : Json} {role : Role} {instanceName host port : String}
     {command : Change Address}
@@ -46,35 +46,6 @@ private theorem parsed {queue : Json} {role : Role} {instanceName host port : St
     exact ⟨_, _, _, rfl, rfl, rfl, eq_of_beq matchesAddress, rfl⟩
   · cases ok
 
-section
-set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a u hx _ _ hf
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {ε α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hu ha ht => ⟨ha, hu.symm.trans ht⟩)
-
-private theorem eioThrowAbsurd {ε α : Type} {e : ε} {a : α} {s t : Token} {P : Prop}
-    (ok : (throw e : EIO ε α) s = .ok a t) : P := by
-  apply Triple.of_ok ok
-  vcgen
-
-private theorem lifted {α : Type} {e : Except String α} {a : α} {s t : Token}
-    (result : IO.ofExcept e s = .ok a t) : e = .ok a ∧ s = t := by
-  apply Triple.of_ok result
-  vcgen
-  all_goals grind
-
-end
-
 /-- The information consumed by the operator before updating the role. -/
 public structure Registration where
   current : Snapshot Address
@@ -89,7 +60,7 @@ public def Registration.request (r : Registration) : Request Address :=
 /-- Parse the saved observation, compare it with the live role and
 submit exactly that revision. The comparison does not lock the read. -/
 public def Registration.Checked (r : Registration) (queue : Json) (provider : Provider Address)
-    (path : System.FilePath) (instanceName host port : String) (s t : Token) : Prop :=
+    (path : System.FilePath) (instanceName host port : String) (s t : World) : Prop :=
   ∃ saved u, readJson path s = .ok saved u ∧
     (saved.getObjValAs? (List String) "role" >>= parseRole) = .ok r.role ∧
     WorkerInstance.parse instanceName = .ok r.worker ∧ number port = .ok r.address.port ∧
@@ -97,7 +68,7 @@ public def Registration.Checked (r : Registration) (queue : Json) (provider : Pr
     r.fixed[r.role]? = some r.address ∧ provider.read u = .ok r.current t ∧
     (saved == observation r.current r.role) = true
 
-variable {s t : Token} {provider : Provider Address} {queue : Json}
+variable {s t : World} {provider : Provider Address} {queue : Json}
   {path : System.FilePath} {instanceName host port : String}
 
 private theorem role_field_ok {doc : Json} {raw : List String}
@@ -126,16 +97,16 @@ private theorem role_field_ok {doc : Json} {raw : List String}
 
 private theorem submitted
     (done : change queue provider path ["register", instanceName, host, port] s = .ok () t) :
-    ∃ (r : Registration) (x y : Token), r.Checked queue provider path instanceName host port s x ∧
+    ∃ (r : Registration) (x y : World), r.Checked queue provider path instanceName host port s x ∧
       submit (fun _ => true) provider r.request x = .ok true y ∧
       IO.println (Json.mkObj [("revision", Lean.toJson (toString (r.request.expected + 1)))]).compress y =
         .ok () t := by
   unfold change at done
-  obtain ⟨saved, a, read, fromSaved⟩ := eioBindOk done
-  obtain ⟨role, b, parsedRole, fromRole⟩ := eioBindOk fromSaved
-  obtain ⟨command, c, parsedChange, fromCommand⟩ := eioBindOk fromRole
-  obtain ⟨current, x, fresh, rest⟩ := eioBindOk fromCommand
-  obtain ⟨roleOk, rfl⟩ := lifted parsedRole
+  obtain ⟨saved, a, read, fromSaved⟩ := EIO.bind_ok done
+  obtain ⟨role, b, parsedRole, fromRole⟩ := EIO.bind_ok fromSaved
+  obtain ⟨command, c, parsedChange, fromCommand⟩ := EIO.bind_ok fromRole
+  obtain ⟨current, x, fresh, rest⟩ := EIO.bind_ok fromCommand
+  obtain ⟨roleOk, rfl⟩ := IO.ofExcept_ok parsedRole
   have roleOk : (saved.getObjValAs? (List String) "role" >>= parseRole) = .ok role := by
     cases hRaw : Hydra.Config.decodeObj saved (Hydra.Config.field (α := List String) · "role") with
     | error => simp [hRaw, Bind.bind, Except.bind] at roleOk
@@ -143,67 +114,67 @@ private theorem submitted
       simp only [hRaw, Bind.bind, Except.bind] at roleOk ⊢
       rw [role_field_ok hRaw]
       exact roleOk
-  obtain ⟨commandOk, rfl⟩ := lifted parsedChange
+  obtain ⟨commandOk, rfl⟩ := IO.ofExcept_ok parsedChange
   obtain ⟨worker, n, fixed, workerOk, nOk, roster, allowed, rfl⟩ := parsed commandOk
   dsimp only at rest
   split at rest
   · next matched =>
-    obtain ⟨accepted, y, updated, reported⟩ := eioBindOk rest
+    obtain ⟨accepted, y, updated, reported⟩ := EIO.bind_ok rest
     cases accepted
-    · obtain ⟨_, _, no, _⟩ := eioBindOk reported
-      exact eioThrowAbsurd no
+    · obtain ⟨_, _, no, _⟩ := EIO.bind_ok reported
+      exact (EIO.throw_ok_absurd no).elim
     · exact ⟨⟨current, role, worker, ⟨host, n⟩, fixed⟩, x, y,
         ⟨saved, a, read, roleOk, workerOk, nOk, rfl, roster, allowed, fresh, matched⟩, updated, reported⟩
-  · obtain ⟨_, _, no, _⟩ := eioBindOk rest
-    exact eioThrowAbsurd no
+  · obtain ⟨_, _, no, _⟩ := EIO.bind_ok rest
+    exact (EIO.throw_ok_absurd no).elim
 
-private theorem pin_matches {psql : System.FilePath} {id : Identity} {r : Registration} {x y : Token}
+private theorem pin_matches {psql : System.FilePath} {id : Identity} {r : Registration} {x y : World}
     (opened : Postgres.openProvider psql id s = .ok provider t)
     (ack : submit (fun _ => true) provider r.request x = .ok true y) :
     r.current.identity = id := by
   unfold Postgres.openProvider Postgres.openWith at opened
-  obtain ⟨_, _, _, next⟩ := eioBindOk opened
-  obtain ⟨_, _, _, rest⟩ := eioBindOk next
+  obtain ⟨_, _, _, next⟩ := EIO.bind_ok opened
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok next
   split at rest
-  · obtain ⟨rfl, _⟩ := eioPureEq rest
+  · obtain ⟨rfl, _⟩ := EIO.pure_ok rest
     simp only [submit, ite_true] at ack
     by_cases eq : r.request.identity = id
     · exact eq
     · rw [ite_eq_right eq] at ack
-      have ⟨hfalse, _⟩ := eioPureEq ack
+      have ⟨hfalse, _⟩ := EIO.pure_ok ack
       cases hfalse
-  · obtain ⟨_, _, no, _⟩ := eioBindOk rest
-    exact eioThrowAbsurd no
+  · obtain ⟨_, _, no, _⟩ := EIO.bind_ok rest
+    exact (EIO.throw_ok_absurd no).elim
 
 /-- Link the queue configuration and pin read to this exact provider. -/
 public def Opened (file : System.FilePath) (queue : Json) (provider : Provider Address)
-    (id : Identity) (s t : Token) : Prop :=
+    (id : Identity) (s t : World) : Prop :=
   ∃ psql config a b, readJson file s = .ok queue a ∧
     Admission.psql queue = .ok (some psql) ∧ fromJson? queue = .ok config ∧
     DurableQueue.Pins.read config a = .ok id b ∧ Postgres.openProvider psql id b = .ok provider t
 
 public theorem register_submitted {file : System.FilePath}
     (done : runFile file ["register", path.toString, instanceName, host, port] s = .ok 0 t) :
-    ∃ (r : Registration) (queue : Json) (provider : Provider Address) (a b c : Token),
+    ∃ (r : Registration) (queue : Json) (provider : Provider Address) (a b c : World),
       Opened file queue provider r.current.identity s a ∧
       r.Checked queue provider path instanceName host port a b ∧
       submit (fun _ => true) provider r.request b = .ok true c ∧
       IO.println (Json.mkObj [("revision", Lean.toJson (toString (r.request.expected + 1)))]).compress c =
         .ok () t := by
   simp only [runFile] at done
-  obtain ⟨json, x, read, rest⟩ := eioBindOk done
-  obtain ⟨parsed, y, checked, rest⟩ := eioBindOk rest
-  obtain ⟨known, rfl⟩ := lifted checked
+  obtain ⟨json, x, read, rest⟩ := EIO.bind_ok done
+  obtain ⟨parsed, y, checked, rest⟩ := EIO.bind_ok rest
+  obtain ⟨known, rfl⟩ := IO.ofExcept_ok checked
   cases parsed
-  · exact eioThrowAbsurd rest
+  · exact (EIO.throw_ok_absurd rest).elim
   rename_i psql
   dsimp only at rest
-  obtain ⟨cfg, z, parseConfig, fromConfig⟩ := eioBindOk rest
-  obtain ⟨cfgOk, rfl⟩ := lifted parseConfig
-  obtain ⟨id, u, pins, fromPin⟩ := eioBindOk fromConfig
-  obtain ⟨p, a, opened, fromOpen⟩ := eioBindOk fromPin
-  obtain ⟨⟨⟩, _, changed, ret⟩ := eioBindOk fromOpen
-  obtain ⟨_, rfl⟩ := eioPureEq ret
+  obtain ⟨cfg, z, parseConfig, fromConfig⟩ := EIO.bind_ok rest
+  obtain ⟨cfgOk, rfl⟩ := IO.ofExcept_ok parseConfig
+  obtain ⟨id, u, pins, fromPin⟩ := EIO.bind_ok fromConfig
+  obtain ⟨p, a, opened, fromOpen⟩ := EIO.bind_ok fromPin
+  obtain ⟨⟨⟩, _, changed, ret⟩ := EIO.bind_ok fromOpen
+  obtain ⟨_, rfl⟩ := EIO.pure_ok ret
   obtain ⟨r, b, c, checkedRoute, updated, written⟩ := submitted (path := path) changed
   have same := pin_matches opened updated
   subst id
@@ -217,7 +188,7 @@ public def listed (fixed : Std.HashMap Role Address) (q : Request Address) : Boo
   | .register _ route => decide (fixed[q.role]? = some route)
   | .drain | .withdraw => true
 
-variable {r : Registration} {a b c : Token} {before after : Snapshot Address}
+variable {r : Registration} {a b c : World} {before after : Snapshot Address}
 
 /-- Under a serialized comparison, the command has a projected registration
 exchange. Its post-state admits each call resolving to this role through

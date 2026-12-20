@@ -11,6 +11,8 @@ public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Early
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.ManagedWarm
 
+open Hydra.WP
+
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoint
   Hydra.WP Std.WP
 
@@ -24,12 +26,10 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
 local notation "Offer" => LiveAdmission.Placement UInt64 UInt64 String
 
-local notation "Token" => World
-
 /-- An exact observation of the grant-bound row and its attribution,
 followed by the immutable enrollment and the independent by-key answer. -/
 public def Confirmed (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
-    (route : Protected ε id) (item : SelectedIntent) (child : Call) (s t : Token) : Prop :=
+    (route : Protected ε id) (item : SelectedIntent) (child : Call) (s t : World) : Prop :=
   let read := PostgresAdmission.Identity.read l.destination.source l.destination.config
   ∃ work a sql reply snapshot page offer u v w x,
     prepare l g route s = .ok work a ∧

@@ -6,7 +6,7 @@ public import HydraElasticityLaws.WarmPool.Pressure.Verified
 public import HydraElasticityRpc.Planning.Baseline.Grpc
 public import HydraElasticityRpcLaws.Planning.Baseline.Grpc
 public import HydraSessions.AuthorityCall
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraElasticity.Planning.Baseline.Relay.Core
 import all HydraElasticityLaws.WarmPool.Pressure.Verified
 import all HydraElasticityRpc.Planning.Baseline.Grpc
@@ -49,43 +49,7 @@ public theorem eligible {rule : Pressure.Rule} {worker : Worker} {source : Deman
 
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {handle : ε → EIO ε α}
-    {a : α} {s t : Token} (h : tryCatch x handle s = .ok a t) :
-    x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ handle e u = .ok a t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  · left; assumption
-  · right; exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem liftM_toBaseIO_eq {α : Type} (x : IO α) (s : Token) :
-    (liftM x.toBaseIO : IO (Except IO.Error α)) s =
-      match x s with
-      | .ok answer v => .ok (Except.ok answer) v
-      | .error e v => .ok (Except.error e) v := by
-  cases hx : x s with
-  | ok answer v =>
-    apply Triple.ok_of
-    set_option experimental.vcgen true in vcgen <;> simp_all
-  | error e v =>
-    apply Triple.ok_of
-    set_option experimental.vcgen true in vcgen <;> simp_all
-
-variable {latest : IO (Option Pair)} {s t : Token} {request response : ByteArray}
+variable {latest : IO (Option Pair)} {s t : World} {request response : ByteArray}
 
 /-- A successful handler invocation read an actual pair. Its response
 decodes under this request's nonce to that very pair. -/
@@ -95,32 +59,32 @@ public theorem handle_ok (ok : handle latest request s = .ok (response, .ok) t) 
       decodeReply nonce response = some pair := by
   unfold handle at ok
   cases h : decodeRequest request with
-  | none => rw [h] at ok; cases (eio_pure_ok ok).1
+  | none => rw [h] at ok; cases (EIO.pure_ok ok).1
   | some nonce =>
     rw [h] at ok
-    obtain ⟨value, u, read, rest⟩ := eio_bind_ok ok
-    rw [liftM_toBaseIO_eq latest s] at read
+    obtain ⟨value, u, read, rest⟩ := EIO.bind_ok ok
+    rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq] at read
     cases result : latest s with
     | error =>
       rw [result] at read
       cases read
-      obtain ⟨hEq, _⟩ := eio_pure_ok rest
+      obtain ⟨hEq, _⟩ := EIO.pure_ok rest
       cases (Prod.mk.inj hEq).2
     | ok option =>
       rw [result] at read
       cases read
       cases option with
       | none =>
-        obtain ⟨hEq, _⟩ := eio_pure_ok rest
+        obtain ⟨hEq, _⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj hEq).2
       | some pair =>
         dsimp only at rest
         split at rest
         · rename_i checked
-          obtain ⟨hEq, rfl⟩ := eio_pure_ok rest
+          obtain ⟨hEq, rfl⟩ := EIO.pure_ok rest
           cases (Prod.mk.inj hEq).1
           exact ⟨nonce, pair, rfl, decodeRequest_exact h, rfl, rfl, checked⟩
-        · obtain ⟨hEq, _⟩ := eio_pure_ok rest
+        · obtain ⟨hEq, _⟩ := EIO.pure_ok rest
           cases (Prod.mk.inj hEq).2
 
 /-- Logical messages contain the request and response bodies. The
@@ -129,7 +93,7 @@ public abbrev Value := AuthorityCall.Value ByteArray ByteArray
 
 /-- A successful body exchange uses the read-only gRPC handler at fixed
 input and output IO tokens. Failure has no successful endpoint trace. -/
-public def answers (latest : IO (Option Pair)) (s t : Token) (request response : ByteArray) : Prop :=
+public def answers (latest : IO (Option Pair)) (s t : World) (request response : ByteArray) : Prop :=
   handle latest request s = .ok (response, .ok) t
 
 /-- The synchronous endpoint network for the gRPC request/reply exchange. -/
@@ -193,9 +157,10 @@ variable {endpoint : Hydra.Transport.Grpc.Endpoint} {pair : Pair}
 private theorem successful {action : IO (Option Pair)}
     (ok : (tryCatch action fun _ => pure none) s = .ok (some pair) t) :
     action s = .ok (some pair) t := by
-  rcases tryCatch_ok ok with hx | ⟨_, _, _, hCatch⟩
-  · exact hx
-  · cases (eio_pure_ok hCatch).1
+  apply Triple.of_ok ok
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · assumption
+  · rename_i hCatch; cases hCatch
 
 /-- Invert the polling client at its actual deadline, challenge draw,
 bounded fetch and final clock observation. -/
@@ -203,9 +168,9 @@ private theorem optionLift_bind {α β : Type} {x : IO α} {f : α → OptionT I
     (ok : (OptionT.lift x >>= f).run s = .ok v t) :
     ∃ a u, x s = .ok a u ∧ (f a).run u = .ok v t := by
   change ((do let a ← x; pure (some a)) >>= fun | some a => (f a).run | none => pure none) s = .ok v t at ok
-  obtain ⟨a?, u, hx, hf⟩ := eio_bind_ok ok
-  obtain ⟨a, w, hx', hpure⟩ := eio_bind_ok hx
-  obtain ⟨hEq, rfl⟩ := eio_pure_ok hpure
+  obtain ⟨a?, u, hx, hf⟩ := EIO.bind_ok ok
+  obtain ⟨a, w, hx', hpure⟩ := EIO.bind_ok hx
+  obtain ⟨hEq, rfl⟩ := EIO.pure_ok hpure
   cases hEq
   exact ⟨a, w, hx', hf⟩
 
@@ -216,16 +181,16 @@ private theorem optionGuard_bind {p : Prop} [Decidable p] {α : Type}
   by_cases hp : p
   · refine ⟨hp, ?_⟩
     simp only [guard, hp, ↓reduceIte, bind, OptionT.bind, pure, OptionT.pure, OptionT.run, OptionT.mk] at ok
-    obtain ⟨o, u, h1, h2⟩ := eio_bind_ok ok
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok h1
+    obtain ⟨o, u, h1, h2⟩ := EIO.bind_ok ok
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h1
     cases hEq
     exact h2
   · simp only [guard, hp, ↓reduceIte, bind, OptionT.bind, failure, Alternative.failure,
       OptionT.fail, pure, OptionT.run, OptionT.mk] at ok
-    obtain ⟨o, u, h1, h2⟩ := eio_bind_ok ok
-    obtain ⟨hEq, rfl⟩ := eio_pure_ok h1
+    obtain ⟨o, u, h1, h2⟩ := EIO.bind_ok ok
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h1
     cases hEq
-    cases (eio_pure_ok h2).1
+    cases (EIO.pure_ok h2).1
 
 /-- Invert the polling client at its actual deadline, challenge draw,
 bounded fetch and final clock observation. -/
@@ -246,14 +211,14 @@ public theorem read_ok (ok : read endpoint s = .ok (some pair) t) :
     guard (after < limit)
     OptionT.mk (pure (decodeReply nonce bytes)) : OptionT IO Pair)) rest
   obtain ⟨early, rest⟩ := optionGuard_bind (f := fun _ => OptionT.mk (pure (decodeReply nonce bytes))) rest
-  obtain ⟨decoded, rfl⟩ := eio_pure_ok rest
+  obtain ⟨decoded, rfl⟩ := EIO.pure_ok rest
   exact ⟨limit, u, nonce, a, bytes, b, after, start, draw, sent, clock, early, decoded⟩
 
 /-- A deployment identifies matching client and service calls by endpoint,
 deadline, exact request and response bodies, then the IO boundaries of
 the fetch and handler respectively. -/
 public abbrev Correlation := Hydra.Transport.Grpc.Endpoint → Nat → ByteArray → ByteArray →
-  Token → Token → Token → Token → Prop
+  World → World → World → World → Prop
 
 /-- The transport supplies a corresponding successful invocation of the
 configured handler for every body returned by a successful fetch. -/
@@ -266,7 +231,7 @@ public def Paired (endpoint : Hydra.Transport.Grpc.Endpoint) (latest : IO (Optio
 /-- A client poll with the corresponding handler and terminating
 session execution. The outer boundaries belong to the client. -/
 public def Delivered (endpoint : Hydra.Transport.Grpc.Endpoint) (latest : IO (Option Pair))
-    (related : Correlation) (pair : Pair) (s t : Token) : Prop :=
+    (related : Correlation) (pair : Pair) (s t : World) : Prop :=
     ∃ limit w nonce a bytes b after u v,
       (liftM endpoint.deadline : IO Nat) s = .ok limit w ∧
       IO.getRandomBytes 32 w = .ok nonce a ∧ nonce.size = 32 ∧
@@ -296,7 +261,7 @@ public theorem read_trace {related : Correlation} (paired : Paired endpoint late
 
 /-- Even an otherwise acceptable body cannot rescue a poll whose final
 clock sample reaches its deadline. -/
-public theorem expired {limit after : Nat} {nonce bytes : ByteArray} {w a b : Token}
+public theorem expired {limit after : Nat} {nonce bytes : ByteArray} {w a b : World}
     (start : (liftM endpoint.deadline : IO Nat) s = .ok limit w)
     (draw : IO.getRandomBytes 32 w = .ok nonce a)
     (sent : fetch endpoint limit (encodeRequest nonce) a = .ok bytes b)

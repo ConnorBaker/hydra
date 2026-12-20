@@ -8,7 +8,7 @@ public import HydraDeliveryRpcLaws.NamedDelivery.Archive
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.NamedReceipt.Receiver
 public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraTransportLaws.Grpc.Unary
 import all HydraDelivery.NamedDelivery
 import all HydraDeliveryNix.Store.NamedReceipt.Receiver
@@ -18,44 +18,19 @@ import all HydraDeliveryRpc.NamedDelivery.Archive
 /-! A pinned observation at the unary payload handler. Transport and
 provisioning supply the correspondence between these calls and a peer. -/
 
-section
-
 open Hydra.WP Std.WP
 
-local notation "WorldToken" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : WorldToken} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : WorldToken}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : WorldToken}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-private theorem liftM_toBaseIO_ok {α : Type} {x : IO α} {s u : WorldToken} {r : Except IO.Error α}
+private theorem liftM_toBaseIO_ok {α : Type} {x : IO α} {s u : World} {r : Except IO.Error α}
     (h : (liftM x.toBaseIO : IO (Except IO.Error α)) s = .ok r u) :
     (∃ a, r = .ok a ∧ x s = .ok a u) ∨ (∃ e, r = .error e ∧ x s = .error e u) := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  · subst_vars; exact .inl ⟨_, rfl, by assumption⟩
-  · subst_vars; exact .inr ⟨_, rfl, by assumption⟩
-
-end
+  rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq] at h
+  cases hx : x s with
+  | ok a s' => rw [hx] at h; dsimp only at h; cases h; exact .inl ⟨a, rfl, rfl⟩
+  | error e s' => rw [hx] at h; dsimp only at h; cases h; exact .inr ⟨e, rfl, rfl⟩
 
 namespace Hydra.Controller.NamedDelivery.Grpc
 
 open Store.NamedReceipt
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 variable {limit : Nat} {call : Call} {input output : ByteArray} {q : Request}
   {s t : World} {report : Lean.Json}
@@ -80,15 +55,15 @@ public theorem handled {requested : Request}
       output = encodeReply ⟨echoed, .confirmed actual⟩ ∧ (report == actual) = true := by
   unfold handle at ok
   rw [decoded] at ok
-  obtain ⟨value, u, read, rest⟩ := eio_bind_ok ok
+  obtain ⟨value, u, read, rest⟩ := EIO.bind_ok ok
   rcases liftM_toBaseIO_ok read with ⟨reply, rfl, called⟩ | ⟨e, rfl, _⟩
   · dsimp only at rest
     split at rest
-    case isTrue => cases (eio_pure_ok rest).1
+    case isTrue => cases (EIO.pure_ok rest).1
     split at rest
-    case isFalse => cases (eio_pure_ok rest).1
+    case isFalse => cases (EIO.pure_ok rest).1
     rename_i same
-    obtain ⟨heq, rfl⟩ := eio_pure_ok rest
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok rest
     cases heq
     cases readback : decodeReply limit q (encodeReply reply) with
     | none => rw [readback] at same; contradiction
@@ -105,7 +80,7 @@ public theorem handled {requested : Request}
       · contradiction
       · exact ⟨_, _, called, rfl, compared⟩
       · contradiction
-  · cases (eio_pure_ok rest).1
+  · cases (EIO.pure_ok rest).1
 
 open Store.PublicationRefinement.Joint in
 /-- A pinned request decoded at the provisioned handler and a confirmation
@@ -158,21 +133,21 @@ public theorem client_received {endpoint : Transport.Grpc.Endpoint} {reply : Rep
     reply.request = q ∧ Received endpoint limit q (encodeReply reply) ∧
       decodeReply limit q (encodeReply reply) = some reply := by
   unfold client at returned
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok returned
-  obtain ⟨deadline, u, _, rest⟩ := eio_bind_ok rest
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok returned
+  obtain ⟨deadline, u, _, rest⟩ := EIO.bind_ok rest
   dsimp only at rest
   split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
-  obtain ⟨bytes, v, received, rest⟩ := eio_bind_ok rest
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
+  obtain ⟨bytes, v, received, rest⟩ := EIO.bind_ok rest
   rw [Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at received
   cases decoded : decodeReply limit q bytes with
-  | none => rw [decoded] at rest; exact (eio_throw_ok rest).elim
+  | none => rw [decoded] at rest; exact (EIO.throw_ok_absurd rest).elim
   | some answer =>
     rw [decoded] at rest
-    obtain ⟨_, _, _, rest⟩ := eio_bind_ok rest
+    obtain ⟨_, _, _, rest⟩ := EIO.bind_ok rest
     split at rest
-    case isTrue => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok rest
+    case isTrue => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest
     obtain ⟨echo, rfl, _⟩ := decodeReply_exact decoded
     exact ⟨echo, ⟨deadline, u, v, received⟩, decoded⟩
 
@@ -189,11 +164,11 @@ public theorem client_decoded {endpoint : Transport.Grpc.Endpoint} {reply : Repl
     (returned : client endpoint limit q s = .ok reply t) :
     ∃ actual, Decoded limit q actual := by
   unfold client at returned
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok returned
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok rest
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok returned
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok rest
   dsimp only at rest
   split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
   rename_i checked
   cases decoded : decodeRequest limit (encodeRequest q) with
   | none => rw [decoded] at checked; contradiction
@@ -360,7 +335,7 @@ open Hydra.Controller.NamedDelivery.Publication
 issuance and first confirmation. The caller separately authenticates this
 peer and supplies fidelity of the codec at this payload. Current receiver
 retention still requires a fresh Observe. -/
-public theorem handled {limit resolve input output q e} {s t : ST.Internal.Void IO.RealWorld}
+public theorem handled {limit resolve input output q e} {s t : World}
     (decoded : decodeRequest limit input = some q)
     (ok : handle limit resolve input s = .ok (output, .ok) t)
     (accepted : decodeReply limit q output = some (some e))
@@ -373,20 +348,20 @@ public theorem handled {limit resolve input output q e} {s t : ST.Internal.Void 
   rw [decoded] at ok
   dsimp only at ok
   cases selected : resolve q.selection q.receiver with
-  | none => rw [selected] at ok; cases (eio_pure_ok ok).1
+  | none => rw [selected] at ok; cases (EIO.pure_ok ok).1
   | some path =>
     rw [selected] at ok
-    obtain ⟨value, u, read, rest⟩ := eio_bind_ok ok
+    obtain ⟨value, u, read, rest⟩ := EIO.bind_ok ok
     rcases liftM_toBaseIO_ok read with ⟨saved, rfl, loaded⟩ | ⟨e, rfl, _⟩
     · dsimp only at rest
       split at rest
-      case isFalse => cases (eio_pure_ok rest).1
+      case isFalse => cases (EIO.pure_ok rest).1
       split at rest
-      case isTrue => cases (eio_pure_ok rest).1
-      obtain ⟨heq, rfl⟩ := eio_pure_ok rest
+      case isTrue => cases (EIO.pure_ok rest).1
+      obtain ⟨heq, rfl⟩ := EIO.pure_ok rest
       cases heq
       rw [faithful saved rfl] at loaded
       exact ⟨selection, receiver, path, rfl, loaded, loadAck_read loaded⟩
-    · cases (eio_pure_ok rest).1
+    · cases (EIO.pure_ok rest).1
 
 end Hydra.Controller.NamedDelivery.Archive

@@ -5,7 +5,7 @@ public import HydraPlacementRpcLaws.Grpc.Unary
 public import HydraPlacementRpc.Grpc.Upload
 public import HydraPlacementRpcLaws.Grpc.Upload.Provenance
 public import HydraTransportLaws.Grpc.Callback
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpc.Grpc.Upload
 import all HydraPlacementRpc.Grpc.Upload.Client
@@ -27,40 +27,7 @@ open Envelope (Limits)
 open Upload.Server (Planner)
 open Hydra.Transport.Grpc (oneRequest oneRequest_ok)
 open _root_.Grpc.Server (findHandler)
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-end
+open Hydra.WP
 
 variable {planner : Planner} {limits : Limits} {server : _root_.Grpc.Server} {a b : World}
   {messages : Array ByteArray} {payload : ByteArray} {status : _root_.Grpc.Status}
@@ -81,12 +48,12 @@ private theorem planHandler
   unfold Upload.register at ok
   dsimp only at ok
   split at ok
-  · obtain ⟨_, _, _, rest⟩ := io_bind_ok.mp ok
-    obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+  · obtain ⟨_, _, _, rest⟩ := EIO.bind_ok ok
+    obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
     cases hr
     rfl
-  · obtain ⟨_, _, thrown, _⟩ := io_bind_ok.mp ok
-    exact (eio_throw_ne_ok thrown).elim
+  · obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok ok
+    exact (EIO.throw_ok_absurd thrown).elim
 
 /-- Enabling uploads on the listener leaves the native Plan handler in place. -/
 public theorem plan_route
@@ -131,10 +98,10 @@ public theorem plan_callback {stream : UInt32} {headers : Array Hpack.HeaderFiel
     rcases callback with plain | upload
     · unfold Hydra.Transport.Grpc.limitUnaryRequest at plain
       split at plain
-      · obtain ⟨hp, _⟩ := eio_pure_ok plain; cases hp; contradiction
+      · obtain ⟨hp, _⟩ := EIO.pure_ok plain; cases hp; contradiction
       exact plain
     · simp only [Upload.handler, Hydra.Transport.Grpc.limitUnaryRequest] at upload
-      split_ifs at upload <;> first | exact upload | (obtain ⟨hu, _⟩ := eio_pure_ok upload; cases hu; contradiction)
+      split_ifs at upload <;> first | exact upload | (obtain ⟨hu, _⟩ := EIO.pure_ok upload; cases hu; contradiction)
   obtain ⟨messages, payload, status, entered, exited, reqAlg, respAlg, read, handled, good, encoded, done⟩ :=
     Hydra.Transport.Grpc.Routes.callback path (planHandler registered) run ok
   obtain ⟨input, snapshot, plan, rfl, parsedInput, produced, valid, rfl⟩ :=
@@ -183,25 +150,25 @@ private theorem method_ok {α β : Type} {fields : Array (Proto.Wire.WireType ×
   obtain ⟨input, rfl, ok⟩ := oneRequest_ok ran good
   unfold handleMethod at ok
   split at ok
-  · obtain ⟨ho, rfl⟩ := eio_pure_ok ok; cases ho; cases good
+  · obtain ⟨ho, rfl⟩ := EIO.pure_ok ok; cases ho; cases good
   cases parsed : checkFields input fields *> decode input <;> rw [parsed] at ok
-  · obtain ⟨ho, rfl⟩ := eio_pure_ok ok; cases ho; cases good
-  obtain ⟨result, _, done, rest⟩ := io_bind_ok.mp ok
+  · obtain ⟨ho, rfl⟩ := EIO.pure_ok ok; cases ho; cases good
+  obtain ⟨result, _, done, rest⟩ := EIO.bind_ok ok
   cases result with
   | error =>
     dsimp only at rest
     split at rest
-    · obtain ⟨hr, rfl⟩ := eio_pure_ok rest; cases hr; cases good
+    · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest; cases hr; cases good
     · rename_i denied
-      obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+      obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
       cases hr
       rw [good] at denied
       contradiction
   | ok reply =>
     dsimp only at rest
     split at rest
-    · obtain ⟨hr, rfl⟩ := eio_pure_ok rest; cases hr; cases good
-    · obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+    · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest; cases hr; cases good
+    · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
       cases hr
       exact ⟨input, _, reply, rfl, parsed, done, rfl⟩
 
@@ -212,9 +179,9 @@ private theorem bind_ok {α β : Type} {x : ExceptT _root_.Grpc.Status IO α}
     (ok : (x >>= next).run a = .ok (.ok y) b) :
     ∃ value mid, x.run a = .ok (.ok value) mid ∧ (next value).run mid = .ok (.ok y) b := by
   change (x.run >>= ExceptT.bindCont next) a = _ at ok
-  obtain ⟨result, mid, ran, done⟩ := io_bind_ok.mp ok
+  obtain ⟨result, mid, ran, done⟩ := EIO.bind_ok ok
   cases result with
-  | error => cases (eio_pure_ok done).1
+  | error => cases (EIO.pure_ok done).1
   | ok => exact ⟨_, mid, ran, done⟩
 
 private theorem finish_ok {state : State} {wire : UploadPosition} {reply : UploadAck}
@@ -231,28 +198,28 @@ private theorem finish_ok {state : State} {wire : UploadPosition} {reply : Uploa
   cases action with
   | retained result =>
     dsimp only at rest
-    obtain ⟨_, _, hres, rest⟩ := io_bind_ok.mp rest
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok hres
+    obtain ⟨_, _, hres, rest⟩ := EIO.bind_ok rest
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hres
     cases result with
-    | error => cases (eio_pure_ok rest).1
+    | error => cases (EIO.pure_ok rest).1
     | ok rows =>
-      obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+      obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
       cases hr
       exact ⟨header, rows, rfl, .inl closed⟩
   | compute pages =>
     dsimp only at rest
     obtain ⟨result, solved, ran, next⟩ := bind_ok rest
     obtain ⟨output, _, published, final⟩ := bind_ok next
-    obtain ⟨_, _, hres, final⟩ := io_bind_ok.mp final
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok hres
+    obtain ⟨_, _, hres, final⟩ := EIO.bind_ok final
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hres
     cases result with
-    | error => cases (eio_pure_ok final).1
+    | error => cases (EIO.pure_ok final).1
     | ok rows =>
-      obtain ⟨hf, rfl⟩ := eio_pure_ok final
+      obtain ⟨hf, rfl⟩ := EIO.pure_ok final
       cases hf
       refine ⟨header, rows, rfl, .inr ⟨pages, mid, solved, output, closed, ?_, published⟩⟩
-      obtain ⟨_, _, action, ret⟩ := io_bind_ok.mp ran
-      obtain ⟨hr, rfl⟩ := eio_pure_ok ret
+      obtain ⟨_, _, action, ret⟩ := EIO.bind_ok ran
+      obtain ⟨hr, rfl⟩ := EIO.pure_ok ret
       cases hr
       exact action
 
@@ -286,8 +253,8 @@ public theorem finish_route {policy : Upload.Policy} {u v : World}
   unfold Upload.register at registered
   dsimp only at registered
   split at registered
-  · obtain ⟨table, _, created, rest⟩ := io_bind_ok.mp registered
-    obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+  · obtain ⟨table, _, created, rest⟩ := EIO.bind_ok registered
+    obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
     cases hr
     obtain ⟨handle, found, run⟩ := ran
     let state : State := State.mk policy table planner
@@ -305,7 +272,7 @@ public theorem finish_route {policy : Upload.Policy} {u v : World}
     exact .inr ⟨pages, mid, solved, stored, snapshot, plan, closed, assembled,
       (Placement.Service.exchange_iff ..).mpr ⟨produced, (snapshot.validate_iff _).mp valid⟩,
       rowsEq, published⟩
-  · obtain ⟨_, _, thrown, _⟩ := io_bind_ok.mp registered
-    exact (eio_throw_ne_ok thrown).elim
+  · obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok registered
+    exact (EIO.throw_ok_absurd thrown).elim
 
 end Hydra.Scheduler.Grpc.Routes

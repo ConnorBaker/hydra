@@ -5,7 +5,7 @@ public import HydraWorkerLaws.ExecutionAuthority.Terminal
 public import HydraWorker.ExecutionAuthority.Completion
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Terminal
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWorkerFilesystem.ExecutionBoundary
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraNixExecutionRecovery.Boundary
@@ -17,29 +17,7 @@ namespace Hydra.Agent.NixExecutionBoundary
 open Lean Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary
 open Hydra.Agent.Recovery Hydra.Agent.Control Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Adapter" => ManagedExecution UInt64 UInt64 String Store.Realization.Bundle
-
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
 
 /-- Canonical encoding for a resolved selection and supplied code. The binding
 comes from the protected lookup outside these bytes. -/
@@ -71,7 +49,7 @@ and matches the work fields of the freshly resolved local selection. This
 identifies the read
 and its nonzero exit code without asserting truth of the stored record. -/
 public theorem joined_failure_of_open {config : Configuration} {resolve : String → IO NixSelection}
-    {protect : Bool} {adapter : Adapter} {a b s t : Token} {id : ExecutionIdentity}
+    {protect : Bool} {adapter : Adapter} {a b s t : World} {id : ExecutionIdentity}
     {h : DispatchHandle} {recover}
     (opened : openExecution config resolve protect a = .ok adapter b)
     (installed : adapter.recoverJoinedFailure = some recover)
@@ -84,17 +62,17 @@ public theorem joined_failure_of_open {config : Configuration} {resolve : String
       resolve h.dispatch.descriptor x = .ok selected t ∧
       supports selected = true ∧ code ≠ 0 ∧ code < UInt32.size := by
   unfold openExecution at opened
-  obtain ⟨_, u, _, rest⟩ := eio_bind_ok opened
-  obtain ⟨dir, v, reopened, done⟩ := eio_bind_ok rest
-  obtain ⟨hd, rfl⟩ := eio_pure_ok done
+  obtain ⟨_, u, _, rest⟩ := EIO.bind_ok opened
+  obtain ⟨dir, v, reopened, done⟩ := EIO.bind_ok rest
+  obtain ⟨hd, rfl⟩ := EIO.pure_ok done
   cases hd
   cases installed
   dsimp only at ok
   split at ok
   case isFalse => exact False.elim (Triple.of_ok ok (Triple.pure false fun _ _ h _ => by cases h))
   rename_i same
-  obtain ⟨_, w, checked, next⟩ := eio_bind_ok ok
-  obtain ⟨encoded, x, found, rest⟩ := eio_bind_ok next
+  obtain ⟨_, w, checked, next⟩ := EIO.bind_ok ok
+  obtain ⟨encoded, x, found, rest⟩ := EIO.bind_ok next
   cases encoded
   case none => exact False.elim (Triple.of_ok rest (Triple.pure false fun _ _ h _ => by cases h))
   rename_i bytes
@@ -105,12 +83,12 @@ public theorem joined_failure_of_open {config : Configuration} {resolve : String
   cases command
   case succeeded => exact False.elim (Triple.of_ok rest (Triple.pure false fun _ _ h _ => by cases h))
   rename_i failure
-  obtain ⟨selected, y, resolved, returned⟩ := eio_bind_ok rest
-  obtain ⟨accepted, rfl⟩ := eio_pure_ok returned
+  obtain ⟨selected, y, resolved, returned⟩ := EIO.bind_ok rest
+  obtain ⟨accepted, rfl⟩ := EIO.pure_ok returned
   obtain ⟨localStore, matching⟩ := Bool.and_eq_true_iff.mp accepted
   obtain ⟨format, version, nonzero, size⟩ := decoded_failure decoded
-  obtain ⟨origin, z, ledger, ignored⟩ := eio_bind_ok checked
-  obtain ⟨_, rfl⟩ := eio_pure_ok ignored
+  obtain ⟨origin, z, ledger, ignored⟩ := EIO.bind_ok checked
+  obtain ⟨_, rfl⟩ := EIO.pure_ok ignored
   refine ⟨dir, u, origin, _, x, selected, failure.exitCode, reopened, same, ledger, ?_,
     resolved, localStore, nonzero, size⟩
   have work := of_decide_eq_true matching
@@ -125,16 +103,15 @@ end Hydra.Agent.NixExecutionBoundary
 namespace Hydra.Agent.ExecutionAuthority.Worker
 
 open Hydra.Agent.NixExecutionBoundary Hydra.Agent.ExecutionBoundary
-open Hydra.Agent.Recovery Hydra.Agent.Control
+open Hydra.Agent.Recovery Hydra.Agent.Control Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Adapter" => ManagedExecution UInt64 UInt64 String Store.Realization.Bundle
 
 /-- Specializing the current-dispatch decision to the configured Nix
 callback yields its ordered lookup between the permission read and the
 guarded failure proposal. Replays may produce the same protected record. -/
 public theorem FailureReceipt.nix {config : Configuration} {resolve : String → IO NixSelection}
-    {protect : Bool} {adapter : Adapter} {a b s t : Token} {h : DispatchHandle}
+    {protect : Bool} {adapter : Adapter} {a b s t : World} {h : DispatchHandle}
     {worker : Worker UInt64 UInt64 String Store.Realization.Bundle}
     {journal : ManagedJournal UInt64 UInt64 String}
     (opened : openExecution config resolve protect a = .ok adapter b)

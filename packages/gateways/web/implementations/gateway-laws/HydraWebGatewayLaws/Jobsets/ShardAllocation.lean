@@ -4,6 +4,7 @@ public import HydraWeb.Jobsets.Sharded
 public import HydraWebGatewayLaws.Jobsets.GatewayObservation
 public import HydraEvaluationLaws.ShardAuthority.Replacement
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
+public import HydraFoundationProof.WP
 import all HydraEvaluation.ShardAuthority.Replacement
 import all HydraWeb.Jobsets.Sharded
 
@@ -14,10 +15,9 @@ open Hydra.Controller.ShardAuthority
 open Hydra.Controller.JobsetRunRegistry
 open Hydra.Protocol.JobsetRegistration
 open Hydra.Protocol.JobsetRegistration.AllocationHistory
-open DurableService
+open DurableService Hydra.WP
 
 local notation "Command" => Service.Command (ByteArray × ByteArray) ByteArray ByteArray
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- The checked web child uses the initial replacement slot, leaving zero
 for the parent. Its wire number agrees with the previous natural conversion. -/
@@ -77,7 +77,7 @@ receipt, including the plan, operation and logical attempt. No current resolver
 or launch observation enters the successful lookup branch. -/
 public theorem recover_registration
     {service replacement : DurableService} {registry next : Registry ByteArray ByteArray ByteArray ByteArray}
-    {s t u v : Token} {force replayed : Bool}
+    {s t u v : World} {force replayed : Bool}
     {before after : Hydra.AuthorityPromotion.State Command} {epoch : Nat} {view : List Command}
     (valid : ¬ token.trimAscii.isEmpty = true)
     (uses : service.Uses registry)

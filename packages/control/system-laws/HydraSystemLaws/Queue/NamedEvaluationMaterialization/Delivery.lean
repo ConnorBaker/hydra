@@ -3,6 +3,7 @@ module
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
+public import HydraFoundationProof.WP
 import all HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
 import all HydraAdmission.RemoteEvaluationWork.Descriptor
 import all HydraEvaluationSession.Protocol.EvaluationPages
@@ -16,12 +17,12 @@ open Hydra.Completion.ResourceReservedSQLite (RecordedGrant)
 open Hydra.Controller.RemoteEvaluationWork
 open Hydra.Evaluator
 open Hydra.Protocol.EvaluationPages (Accepts Cursor Message)
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Writer" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 
-variable {ε : Type} {s u v t : Token} {endpoint : Endpoint ε} {grant : RecordedGrant}
+variable {ε : Type} {s u v t : World} {endpoint : Endpoint ε} {grant : RecordedGrant}
     {work : Descriptor} {registry : Writer} {journal : SQLite.Journal}
     {limits : Array Limit} {rules : Array Rule} {limit : Nat} {page : Batch}
 
@@ -127,7 +128,7 @@ The two controller calls have independent IO states. -/
 public theorem replayed_visit
     {sqlite : System.FilePath} {registrations : RegistrationSource} {store : Hydra.Completion.ResourceReservation.Store}
     {resolve : String → Option (Endpoint ε)} {config : Config}
-    {id : JournalAuthority.Id} {route : Protected ε id} {a b : Token}
+    {id : JournalAuthority.Id} {route : Protected ε id} {a b : World}
     {first current : Invocation} {hidden answer : Profiles.Admission} {rule : Rule}
     (decoded : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
     (earlier : first.Handled work hidden)

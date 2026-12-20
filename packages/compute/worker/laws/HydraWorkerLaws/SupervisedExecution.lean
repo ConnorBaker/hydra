@@ -3,7 +3,7 @@ module
 public import HydraWorker.ExecutionAuthority.Core
 public import HydraAuthorityLaws.Execution.RoutedQuiescence
 public import HydraWorkerLaws.ExecutionAuthority.Retirement
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWorker.ExecutionAuthority.Core
 
 /-! Adapt an independently supervised executor to managed worker recovery.
@@ -127,62 +127,39 @@ public def Executor.managed (executor : Executor Operation Claimant Descriptor O
     let some observed ← executor.observeJoin binding closed.reference | return none
     return check binding closed observed
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- The supervisor returned both receipts on this exact binding. The
 second call used the first call's reference and returned at the end of
 quiesce. These IO equations do not authenticate the supervisor. -/
 @[expose] public def Executor.Observed (executor : Executor Operation Claimant Descriptor Output)
-    (binding : Binding Operation Claimant Descriptor) (receipt : Quiescence) (a b : Token) : Prop :=
+    (binding : Binding Operation Claimant Descriptor) (receipt : Quiescence) (a b : World) : Prop :=
   ∃ closed u joined,
     executor.close binding a = .ok (some closed) u ∧
     executor.observeJoin binding closed.reference u = .ok (some joined) b ∧
     check binding closed joined = some receipt
 
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
 /-- A fresh positive result of the managed callback requires a matched
 close and join. A fence by itself cannot produce this result. -/
 public theorem Executor.observed {executor : Executor Operation Claimant Descriptor Output}
-    {identity handle receipt} {a b : Token}
+    {identity handle receipt} {a b : World}
     (ok : executor.managed.quiesce identity handle a = .ok (some receipt) b) :
     identity = executor.managed.identity handle ∧
       executor.Observed ⟨identity, handle⟩ receipt a b := by
   simp only [managed] at ok
   split at ok
-  case isFalse => cases (eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   rename_i same
-  obtain ⟨seen, u, closed, rest⟩ := eio_bind_ok ok
+  obtain ⟨seen, u, closed, rest⟩ := EIO.bind_ok ok
   cases seen with
-  | none => cases (eio_pure_ok rest).1
+  | none => cases (EIO.pure_ok rest).1
   | some fence =>
     dsimp only at rest
     split at rest
-    case isFalse => cases (eio_pure_ok rest).1
-    obtain ⟨reply, v, joined, last⟩ := eio_bind_ok rest
+    case isFalse => cases (EIO.pure_ok rest).1
+    obtain ⟨reply, v, joined, last⟩ := EIO.bind_ok rest
     cases reply with
-    | none => cases (eio_pure_ok last).1
+    | none => cases (EIO.pure_ok last).1
     | some drain =>
-      obtain ⟨accepted, rfl⟩ := eio_pure_ok last
+      obtain ⟨accepted, rfl⟩ := EIO.pure_ok last
       exact ⟨same, fence, u, drain, closed, joined, accepted⟩
 
 open Hydra.Agent.Control (DispatchHandle)
@@ -193,7 +170,7 @@ the launch journal acknowledged retirement of a claim and the managed
 journal accepted the exact newly observed evidence. -/
 @[expose] public def Executor.Evidence (executor : Executor UInt64 UInt64 String Output)
     (handle : DispatchHandle) (launches : Journal UInt64 UInt64 String)
-    (journal : ManagedJournal UInt64 UInt64 String) (v : Token) : Prop :=
+    (journal : ManagedJournal UInt64 UInt64 String) (v : World) : Prop :=
   ∃ permission u,
     journal.read handle.key handle.dispatch v = .ok (some permission) u ∧
     permission.identity = executor.managed.identity handle ∧
@@ -212,7 +189,7 @@ public theorem Executor.confirmed {Decision : Type}
     {executor : Executor UInt64 UInt64 String Output}
     {worker : Worker UInt64 UInt64 String Output Decision}
     {boundary : ManagedExecution UInt64 UInt64 String Output}
-    {handle : DispatchHandle} {launches journal} {s t : Token}
+    {handle : DispatchHandle} {launches journal} {s t : World}
     (route : worker.RetirementRoute launches journal boundary)
     (identity : boundary.identity handle = executor.managed.identity handle)
     (supervised : boundary.quiesce = executor.managed.quiesce)

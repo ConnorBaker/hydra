@@ -4,7 +4,7 @@ public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope
 import all HydraQueueNix.DurableQueue.RealizationEligibility
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 
 /-! A successful planning observation and authorization of the same named
@@ -16,28 +16,6 @@ open Hydra.Agent
 open RealizationEnrollment (Citation)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-end
-
 /-- Successful observations at the two policy boundaries. The offered work and
 the grant recheck use the same route, selection and metadata source. The two
 observations need not return the same graph, or describe a later store view. -/
@@ -45,7 +23,7 @@ public theorem Policy.rechecked (policy : Policy) {first : UInt64}
     {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
     (realization : ¬call.key.request < first)
     {batch : Hydra.GrantProposal.Call UInt64 UInt64 String → IO Bool}
-    {s t u v w z : Token} (opened : policy.forOffers first s = .ok batch t)
+    {s t u v w z : World} (opened : policy.forOffers first s = .ok batch t)
     (offered : batch call u = .ok true v) (authorized : policy.allows first call w = .ok true z) :
     ∃ (reader : Resolver) (initial : Selection (policy.withResolver reader) call)
       (final : Selection policy call),
@@ -55,8 +33,8 @@ public theorem Policy.rechecked (policy : Policy) {first : UInt64}
       (∃ prepared, reader initial.launch initial.source u = .ok prepared v) ∧
       ∃ prepared, policy.resolve final.launch final.source w = .ok prepared z := by
   unfold Policy.forOffers at opened
-  obtain ⟨reader, _, _, h⟩ := bind_ok.mp opened
-  rw [pure_apply] at h
+  obtain ⟨reader, _, _, h⟩ := EIO.bind_ok opened
+  rw [EIO.pure_eq] at h
   cases h
   obtain ⟨a, selected, seen⟩ := ((policy.withResolver reader).allows_iff realization u v).mp offered
   obtain ⟨b, confirmed, observed⟩ := (policy.allows_iff realization w z).mp authorized
@@ -72,7 +50,7 @@ public theorem Policy.rechecked (policy : Policy) {first : UInt64}
 system check selects the same work named by that citation. The caller must
 supply the registration of the actual key and authenticate its evidence. -/
 public theorem Policy.cited {first : UInt64} (policy : Policy)
-    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {s t : Token}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {s t : World}
     {intent : RealizationHandoff.SelectedIntent} {report : Citation}
     {offers : Array (LiveAdmission.Placement UInt64 UInt64 String)}
     (realization : ¬call.key.request < first)

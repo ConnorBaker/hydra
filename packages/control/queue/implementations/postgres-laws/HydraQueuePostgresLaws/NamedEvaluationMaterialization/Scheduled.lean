@@ -12,6 +12,8 @@ public import HydraCompletionPostgresLaws.ResourceReserved.Decision
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Scheduled
 
+open Hydra.WP
+
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoint
   Hydra.WP Std.WP
 
@@ -24,8 +26,6 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 local notation "Registry" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
 
 local notation "Run" => JobsetRunRegistry.Run ByteArray ByteArray
-
-local notation "Token" => World
 
 section
 set_option experimental.vcgen true

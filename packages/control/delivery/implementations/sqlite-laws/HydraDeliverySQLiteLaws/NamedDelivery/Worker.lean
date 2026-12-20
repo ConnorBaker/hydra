@@ -13,29 +13,6 @@ namespace Hydra.Controller.NamedDelivery.SQLite.Worker
 open Hydra.Completion Hydra.Agent Hydra.Store NamedRealizationConsumer
 open Hydra.WP Std.WP
 
-section
-set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a u hx _ _ hf
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {ε α : Type} {a b : α} {s t : World}
-    (ok : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hu ha ht => ⟨ha, hu.symm.trans ht⟩)
-
-private theorem eioThrowAbsurd {ε α : Type} {e : ε} {a : α} {s t : World} {P : Prop}
-    (ok : (throw e : EIO ε α) s = .ok a t) : P := by
-  apply Triple.of_ok ok
-  vcgen
-
-end
-
 /-- A successful read visits the pinned terminal dispatch, checks the original
 proposal at the same assignment and observes that output under the supplied
 reference. These successive local calls assume faithful stores and journal.
@@ -66,49 +43,49 @@ public theorem read_winner {id : Identity} {sqlite database : System.FilePath}
       current.handle.key = NamedRetention.retentionKey id key ∧
       current.observation.roots.map (·.path) = #[output.outputPath] := by
   unfold read at h
-  obtain ⟨_, s₁, opened, h⟩ := eioBindOk h
+  obtain ⟨_, s₁, opened, h⟩ := EIO.bind_ok h
   cases pinned : ledger.store.authority.lineage with
-  | none => rw [pinned] at h; exact eioThrowAbsurd h
+  | none => rw [pinned] at h; exact (EIO.throw_ok_absurd h).elim
   | some lineage =>
     rw [pinned] at h
-    obtain ⟨dispatch, s₂, selected, h⟩ := eioBindOk h
+    obtain ⟨dispatch, s₂, selected, h⟩ := EIO.bind_ok h
     cases dispatch with
-    | none => exact eioThrowAbsurd h
+    | none => exact (EIO.throw_ok_absurd h).elim
     | some dispatch =>
       dsimp only at h
       split at h
       case isFalse =>
-        obtain ⟨_, _, impossible, _⟩ := eioBindOk h
-        exact eioThrowAbsurd impossible
+        obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok h
+        exact (EIO.throw_ok_absurd impossible).elim
       rename_i owner
-      obtain ⟨⟨identity, assignment, output⟩, s₃, joined, h⟩ := eioBindOk h
+      obtain ⟨⟨identity, assignment, output⟩, s₃, joined, h⟩ := EIO.bind_ok h
       dsimp only at h
       split at h
       case isFalse =>
-        obtain ⟨_, _, impossible, _⟩ := eioBindOk h
-        exact eioThrowAbsurd impossible
+        obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok h
+        exact (EIO.throw_ok_absurd impossible).elim
       rename_i exactAssignment
-      obtain ⟨bytes, s₄, random, h⟩ := eioBindOk h
-      obtain ⟨seen, s₅, observed, h⟩ := eioBindOk h
+      obtain ⟨bytes, s₄, random, h⟩ := EIO.bind_ok h
+      obtain ⟨seen, s₅, observed, h⟩ := EIO.bind_ok h
       split at h
       · rename_i current
         split at h
         case isFalse =>
-          obtain ⟨_, _, impossible, _⟩ := eioBindOk h
-          exact eioThrowAbsurd impossible
+          obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok h
+          exact (EIO.throw_ok_absurd impossible).elim
         rename_i matchesRoot
         cases encoded : NamedReceipt.encode current with
-        | error e => rw [encoded] at h; exact eioThrowAbsurd h
+        | error e => rw [encoded] at h; exact (EIO.throw_ok_absurd h).elim
         | ok receipt =>
           rw [encoded] at h
-          obtain ⟨_, _, closed, h⟩ := eioBindOk h
-          obtain ⟨rfl, rfl⟩ := eioPureEq h
+          obtain ⟨_, _, closed, h⟩ := EIO.bind_ok h
+          obtain ⟨rfl, rfl⟩ := EIO.pure_ok h
           have same := eq_of_beq exactAssignment
           subst assignment
           simp only [Bool.and_eq_true, beq_iff_eq, and_assoc] at matchesRoot
           exact ⟨lineage, dispatch, identity, output, bytes, current, s₁, s₂, s₃, s₄, s₅,
             rfl, opened, selected, joined, random, observed, closed, eq_of_beq owner,
             rfl, encoded, matchesRoot⟩
-      · exact eioThrowAbsurd h
+      · exact (EIO.throw_ok_absurd h).elim
 
 end Hydra.Controller.NamedDelivery.SQLite.Worker

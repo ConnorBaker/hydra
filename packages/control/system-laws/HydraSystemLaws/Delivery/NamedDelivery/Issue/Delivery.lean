@@ -24,54 +24,17 @@ import all HydraStore.NamedReceipt
 import Std.Data.TreeMap.Lemmas
 public import HydraDeliveryFilesLaws.NamedDelivery.Command
 public import HydraDeliverySQLiteLaws.NamedDelivery.Worker
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Follow one issued selection through a successful delivery. The reported
 closure can be checked against the worker observation at issue time even
 when that observation carries a different tag from the original receipt. -/
 
-section
-
 open Hydra.WP Std.WP
-
-local notation "WorldToken" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : WorldToken} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
-  EIO.bind_ok h
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : WorldToken}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  EIO.pure_ok h
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : WorldToken}
-    (h : (throw e : EIO ε α) s = .ok b t) : False :=
-  EIO.throw_ok_absurd h
-
-private theorem eio_throw_eq {ε α : Type} (e : ε) (s : WorldToken) :
-    (throw e : EIO ε α) s = .error e s :=
-  EIO.throw_eq e s
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {b : α} {s t : WorldToken}
-    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t :=
-  IO.ofExcept_ok h
-
-private theorem io_ofExcept_eq {ε α : Type} [ToString ε] (a : α) (s : WorldToken) :
-    (IO.ofExcept (.ok a : Except ε α) : IO α) s = .ok a s := by
-  rw [IO.ofExcept_ok_eq, EIO.pure_eq]
-
-private theorem finally_ok {α : Type} {x : IO α} {cleanup : IO Unit} {a : α} {s t : WorldToken}
-    (ok : tryFinally x cleanup s = .ok a t) : ∃ u, x s = .ok a u ∧ cleanup u = .ok () t :=
-  EIO.tryFinally_ok ok
-
-end
 
 namespace Hydra.Controller.NamedDelivery.Issue
 
-open Lean Store.NamedReceipt Hydra.WP Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
+open Lean Store.NamedReceipt
 
 private theorem fields {claim : Claim} {directory ref : String} {json : Json}
     (ok : Receiver.checkReport claim directory json = .ok ref) :
@@ -90,7 +53,7 @@ complete held closure. Its decoded reference is the one accepted for
 the issued order, including any prior pin. This statement concerns
 checked evidence. The receiver must establish its own live observation. -/
 public theorem delivered_report {expected : Option String} {call : Call} {publish : Publish}
-    {s t : ST.Internal.Void IO.RealWorld} {json : Json}
+    {s t : World} {json : Json}
     (issued : assemble job output c w target source receipt = .ok o)
     (done : deliver o expected call publish s = .ok json t) :
     ∃ held ref tag, decode w.retained source = .ok held ∧ held.root.path = w.path ∧
@@ -116,7 +79,7 @@ public theorem delivered_report {expected : Option String} {call : Call} {publis
 retained closure. The same report permits a later local skip. Persistence
 of the callback's input is an independent filesystem obligation. -/
 public theorem reconciled_report {call : Call} {publish : Publish} {commit : Json → IO Unit}
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : World}
     (issued : assemble job output c w target source receipt = .ok o)
     (done : Command.retry o none call publish commit s = .ok .confirmed t) :
     ∃ held json ref tag u, decode w.retained source = .ok held ∧ held.root.path = w.path ∧
@@ -131,7 +94,7 @@ public theorem reconciled_report {call : Call} {publish : Publish} {commit : Jso
 Even with different callbacks, both successful reports describe the
 same held closure under one reference. The tags can differ. -/
 public theorem pinned_retry {call call' : Call} {publish publish' : Publish}
-    {s t u v : ST.Internal.Void IO.RealWorld} {first later : Json}
+    {s t u v : World} {first later : Json}
     (issued : assemble job output c w target source receipt = .ok o)
     (start : deliver o none call publish s = .ok first t)
     (retry : deliver o (o.checkReport first).toOption call' publish' u = .ok later v) :
@@ -155,7 +118,9 @@ public theorem substitute_job (replacement : List String)
     (issued : assemble job output c w target source receipt = .ok o) :
     assemble replacement output {c with job := replacement} w target source receipt = .ok o := by
   have h := (attributed issued).1
-  simpa only [assemble, h, true_and, eq_self] using issued
+  unfold assemble at issued ⊢
+  unfold assembleChecked at issued ⊢
+  simpa only [h, true_and, eq_self] using issued
 
 open Protocol.NamedDelivery in
 /-- The terminal confirmation came from the phase permitted by the
@@ -265,34 +230,34 @@ public theorem restart_pinned {route : Option Command.DirectRoute} {state : Syst
   unfold Command.run at ok
   simp only [↓reduceIte] at ok
   split at ok
-  · obtain ⟨present, _, _, ok⟩ := eio_bind_ok ok
+  · obtain ⟨present, _, _, ok⟩ := EIO.bind_ok ok
     cases present
     · simp only [Bool.false_eq_true, ↓reduceIte] at ok
-      obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok
-      exact (eio_throw_ok bad).elim
-    obtain ⟨known, v, recovered, done⟩ := eio_bind_ok ok
+      obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
+      exact (EIO.throw_ok_absurd bad).elim
+    obtain ⟨known, v, recovered, done⟩ := EIO.bind_ok ok
     cases known with
     | none =>
       dsimp only at done
-      obtain ⟨_, _, bad, _⟩ := eio_bind_ok done
-      exact (eio_throw_ok bad).elim
+      obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done
+      exact (EIO.throw_ok_absurd bad).elim
     | some reference =>
       unfold Command.recover at recovered
-      obtain ⟨prior, b, read, check⟩ := eio_bind_ok recovered
+      obtain ⟨prior, b, read, check⟩ := EIO.bind_ok recovered
       dsimp +zetaHave only at check
       split at check
       · rename_i equal
         split at check
-        case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok check; exact (eio_throw_ok bad).elim
+        case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok check; exact (EIO.throw_ok_absurd bad).elim
         rename_i sameRoute
         cases report : prior.report with
-        | none => rw [report] at check; cases (eio_pure_ok check).1
+        | none => rw [report] at check; cases (EIO.pure_ok check).1
         | some json =>
           rw [report] at check
-          obtain ⟨ref, _, decoded, returned⟩ := eio_bind_ok check
-          obtain ⟨heq, rfl⟩ := eio_pure_ok returned
+          obtain ⟨ref, _, decoded, returned⟩ := EIO.bind_ok check
+          obtain ⟨heq, rfl⟩ := EIO.pure_ok returned
           cases heq
-          obtain ⟨hDec, rfl⟩ := io_ofExcept_ok decoded
+          obtain ⟨hDec, rfl⟩ := IO.ofExcept_ok decoded
           cases valid : o.checkReport json with
           | error => rw [valid] at hDec; cases hDec
           | ok token =>
@@ -300,25 +265,25 @@ public theorem restart_pinned {route : Option Command.DirectRoute} {state : Syst
             cases hDec
             dsimp only at done
             exact ⟨json, _, _, _, ⟨prior, read, equal, sameRoute, report⟩, valid, done⟩
-      · obtain ⟨_, _, bad, _⟩ := eio_bind_ok check
-        exact (eio_throw_ok bad).elim
-  · obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok
-    exact (eio_throw_ok bad).elim
+      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok check
+        exact (EIO.throw_ok_absurd bad).elim
+  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
+    exact (EIO.throw_ok_absurd bad).elim
 
 open Command in
 private theorem withLock_ok {path : System.FilePath} {α : Type} {x : IO α} {a : α} {s t : World}
     (ok : withLock path x s = .ok a t) : ∃ u v, x u = .ok a v := by
   unfold withLock at ok
   rw [IO.FS.withFile_eq] at ok
-  obtain ⟨_, _, _, ok⟩ := eio_bind_ok ok
-  obtain ⟨handle, _, _, ok⟩ := eio_bind_ok ok
-  obtain ⟨locked, u, _, ok⟩ := eio_bind_ok ok
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨handle, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨locked, u, _, ok⟩ := EIO.bind_ok ok
   dsimp +zetaHave only at ok
   cases locked
   · simp only [Bool.false_eq_true, ↓reduceIte] at ok
-    obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok
-    exact (eio_throw_ok bad).elim
-  obtain ⟨v, hx, _⟩ := finally_ok ok
+    obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
+    exact (EIO.throw_ok_absurd bad).elim
+  obtain ⟨v, hx, _⟩ := EIO.tryFinally_ok ok
   exact ⟨u, v, hx⟩
 
 open Command in
@@ -347,8 +312,8 @@ private theorem started {state : System.FilePath} {route : Option DirectRoute}
       Confirmation o state route expected first report u v w := by
   unfold start at done
   obtain ⟨_, w, body⟩ := withLock_ok done
-  obtain ⟨existsAck, _, _, rest⟩ := eio_bind_ok body
-  obtain ⟨existsEvent, _, _, rest⟩ := eio_bind_ok rest
+  obtain ⟨existsAck, _, _, rest⟩ := EIO.bind_ok body
+  obtain ⟨existsEvent, _, _, rest⟩ := EIO.bind_ok rest
   have proceed (companion : ∀ saved, event = some saved → Companion state saved)
       (expected : Option String) (u : World)
       (prior : ∀ reference, expected = some reference → ∃ first a,
@@ -360,15 +325,15 @@ private theorem started {state : System.FilePath} {route : Option DirectRoute}
       (∀ saved, event = some saved → Companion state saved) ∧
       ∃ first expected u v w, deliver o expected call stage u = .ok report v ∧
         Confirmation o state route expected first report u v w := by
-    obtain ⟨answer, v, sent, finish⟩ := eio_bind_ok ok
+    obtain ⟨answer, v, sent, finish⟩ := EIO.bind_ok ok
     refine ⟨companion, ?_⟩
     cases expected with
     | none =>
-      obtain ⟨_, _, written, ret⟩ := eio_bind_ok finish
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok ret
+      obtain ⟨_, _, written, ret⟩ := EIO.bind_ok finish
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok ret
       exact ⟨_, _, _, _, _, sent, .inl ⟨rfl, rfl, written⟩⟩
     | some ref =>
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok finish
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok finish
       obtain ⟨first, a, read, checked⟩ := prior ref rfl
       exact ⟨_, _, _, _, _, sent, .inr ⟨_, _, rfl, read, checked, rfl⟩⟩
   have next (companion : ∀ saved, event = some saved → Companion state saved)
@@ -385,56 +350,56 @@ private theorem started {state : System.FilePath} {route : Option DirectRoute}
         Confirmation o state route expected first report u v w := by
     cases existsAck
     · simp only [Bool.false_eq_true, ↓reduceIte] at ok
-      obtain ⟨_, u, _, rest⟩ := eio_bind_ok ok
-      obtain ⟨_, v, hnone, rest⟩ := eio_bind_ok rest
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok hnone
+      obtain ⟨_, u, _, rest⟩ := EIO.bind_ok ok
+      obtain ⟨_, v, hnone, rest⟩ := EIO.bind_ok rest
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok hnone
       exact proceed companion none u (by simp) rest
-    obtain ⟨expected, u, read, done⟩ := eio_bind_ok ok
+    obtain ⟨expected, u, read, done⟩ := EIO.bind_ok ok
     refine proceed companion expected u ?_ done
     rintro reference rfl
     unfold recover at read
-    obtain ⟨prior, b, found, check⟩ := eio_bind_ok read
+    obtain ⟨prior, b, found, check⟩ := EIO.bind_ok read
     dsimp +zetaHave only at check
     split at check
     · rename_i equal
       split at check
-      case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok check; exact (eio_throw_ok bad).elim
+      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok check; exact (EIO.throw_ok_absurd bad).elim
       rename_i same
       cases report : prior.report with
       | none =>
         rw [report] at check
-        obtain ⟨heq, _⟩ := eio_pure_ok check
+        obtain ⟨heq, _⟩ := EIO.pure_ok check
         cases heq
       | some json =>
         rw [report] at check
-        obtain ⟨ref, _, decoded, ret⟩ := eio_bind_ok check
-        obtain ⟨heq, rfl⟩ := eio_pure_ok ret
+        obtain ⟨ref, _, decoded, ret⟩ := EIO.bind_ok check
+        obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
         cases heq
-        obtain ⟨hDec, rfl⟩ := io_ofExcept_ok decoded
+        obtain ⟨hDec, rfl⟩ := IO.ofExcept_ok decoded
         cases valid : o.checkReport json with
         | error => rw [valid] at hDec; cases hDec
         | ok token =>
           rw [valid] at hDec
           cases hDec
           exact ⟨_, _, ⟨prior, found, equal, same, report⟩, valid⟩
-    · obtain ⟨_, _, bad, _⟩ := eio_bind_ok check
-      exact (eio_throw_ok bad).elim
+    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok check
+      exact (EIO.throw_ok_absurd bad).elim
   cases existsEvent
   · cases event with
     | none => exact next (by simp) _ rest
     | some event =>
       cases existsAck
-      · obtain ⟨_, _, saved, more⟩ := eio_bind_ok rest
+      · obtain ⟨_, _, saved, more⟩ := EIO.bind_ok rest
         exact next (by intros _ h; cases h; exact .inr ⟨_, _, saved⟩) _ more
-      · obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
+      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
   cases event with
-  | none => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
+  | none => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
   | some event =>
-    obtain ⟨prior, _, read, more⟩ := eio_bind_ok rest
+    obtain ⟨prior, _, read, more⟩ := EIO.bind_ok rest
     split at more
     · rename_i eq
       exact next (by intros _ h; cases h; exact .inl ⟨_, _, _, read, eq⟩) _ more
-    · obtain ⟨_, _, bad, _⟩ := eio_bind_ok more; exact (eio_throw_ok bad).elim
+    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok more; exact (EIO.throw_ok_absurd bad).elim
 
 /-- A pinned replay uses the reference checked in the first report. -/
 public theorem Confirmation.reference {state route expected first report u v w ref}
@@ -482,42 +447,42 @@ public theorem sent {file orderFile state : System.FilePath}
       deliver o expected (call cfg) (stage cfg) u = .ok report v ∧
       Confirmation o state route expected first report u v w := by
   unfold runSender at done
-  obtain ⟨a, _, _, rest⟩ := eio_bind_ok done
-  obtain ⟨b, _, _, rest⟩ := eio_bind_ok rest
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok rest
+  obtain ⟨a, _, _, rest⟩ := EIO.bind_ok done
+  obtain ⟨b, _, _, rest⟩ := EIO.bind_ok rest
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok rest
   dsimp +zetaHave only at rest
   split at rest
-  case isFalse => obtain ⟨_, _, error, _⟩ := eio_bind_ok rest; exact (eio_throw_ok error).elim
-  obtain ⟨⟨cfg, o⟩, _, picked, rest⟩ := eio_bind_ok rest
-  obtain ⟨route, _, _, rest⟩ := eio_bind_ok rest
+  case isFalse => obtain ⟨_, _, error, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd error).elim
+  obtain ⟨⟨cfg, o⟩, _, picked, rest⟩ := EIO.bind_ok rest
+  obtain ⟨route, _, _, rest⟩ := EIO.bind_ok rest
   simp only [Bool.false_eq_true, ↓reduceIte] at rest
-  obtain ⟨regular, _, existsFile, rest⟩ := eio_bind_ok rest
+  obtain ⟨regular, _, existsFile, rest⟩ := EIO.bind_ok rest
   have selected : ∃ event i, start o state event route (call cfg) (stage cfg) i = .ok report t ∧
       LoadedIssuance b event := by
     cases regular
     · simp only [Bool.false_eq_true, ↓reduceIte] at rest
-      obtain ⟨_, _, hnone, rest⟩ := eio_bind_ok rest
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok hnone
+      obtain ⟨_, _, hnone, rest⟩ := EIO.bind_ok rest
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok hnone
       exact ⟨none, _, rest, .inl ⟨_, _, existsFile⟩⟩
-    obtain ⟨saved, _, read, more⟩ := eio_bind_ok rest
+    obtain ⟨saved, _, read, more⟩ := EIO.bind_ok rest
     split at more
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok more; exact (eio_throw_ok bad).elim
+    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok more; exact (EIO.throw_ok_absurd bad).elim
     split at more
-    · obtain ⟨_, _, validated, run⟩ := eio_bind_ok more
-      obtain ⟨_, _, hev, run⟩ := eio_bind_ok run
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok hev
+    · obtain ⟨_, _, validated, run⟩ := EIO.bind_ok more
+      obtain ⟨_, _, hev, run⟩ := EIO.bind_ok run
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok hev
       refine ⟨some saved, _, run, ⟨_, _, read⟩, ?_⟩
       unfold discard at validated
-      obtain ⟨_, _, valid, _⟩ := eio_bind_ok validated
+      obtain ⟨_, _, valid, _⟩ := EIO.bind_ok validated
       unfold validateEvent at valid
       split at valid
-      case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok valid; exact (eio_throw_ok bad).elim
+      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok valid; exact (EIO.throw_ok_absurd bad).elim
       split at valid
       · exact ⟨by assumption, _, by assumption⟩
-      exact (eio_throw_ok valid).elim
+      exact (EIO.throw_ok_absurd valid).elim
     rename_i legacy
-    obtain ⟨_, _, hev, more⟩ := eio_bind_ok more
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok hev
+    obtain ⟨_, _, hev, more⟩ := EIO.bind_ok more
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hev
     exact ⟨none, _, more, .inr ⟨_, _, _, read, Bool.eq_false_iff.mpr legacy⟩⟩
   obtain ⟨event, _, run, input⟩ := selected
   obtain ⟨index, first, expected, u, v, w, delivered, ack⟩ := started run
@@ -568,11 +533,11 @@ public theorem restart_release {route : Option Command.DirectRoute} {state : Sys
       (∀ path : String, held.table[path]? = result.retained.observation.table[path]?) ∧
       VerifiedRead registry (Handoff.answer result).tag result.retained y ∧
       GuardedBy registry claim.key result.retained (RecordedRelease authority claim.source) x v := by
-  obtain ⟨report, t, restarted, done⟩ := eio_bind_ok done
-  obtain ⟨⟨worker, authority⟩, u, opened, done⟩ := eio_bind_ok done
-  obtain ⟨live, x, fresh, done⟩ := eio_bind_ok done
-  obtain ⟨_, _, guarded, final⟩ := eio_bind_ok done
-  obtain ⟨hJson, hV⟩ := eio_pure_ok final
+  obtain ⟨report, t, restarted, done⟩ := EIO.bind_ok done
+  obtain ⟨⟨worker, authority⟩, u, opened, done⟩ := EIO.bind_ok done
+  obtain ⟨live, x, fresh, done⟩ := EIO.bind_ok done
+  obtain ⟨_, _, guarded, final⟩ := EIO.bind_ok done
+  obtain ⟨hJson, hV⟩ := EIO.pure_ok final
   subst report
   rw [hV] at guarded
   obtain ⟨prior, reference, a, b, read, before, returned⟩ := restart_pinned restarted
@@ -606,8 +571,7 @@ end Hydra.Controller.NamedDelivery.Issue
 
 namespace Hydra.Controller.NamedDelivery.Direct
 
-open Lean Hydra.WP Std.WP
-local notation "World" => ST.Internal.Void IO.RealWorld
+open Lean
 
 /-- Save the complete private direct binding, including the original
 registration evidence and worker read, at this order’s companion path. -/
@@ -642,36 +606,36 @@ public theorem first_export {destination request receipt readers} {s t : World}
         Export destination request receipt readers q offers registration winner order b) := by
   unfold run at issued
   split at issued
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok issued; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok issued; exact (EIO.throw_ok_absurd bad).elim
   obtain ⟨_, _, locked⟩ := Issue.withLock_ok issued
-  obtain ⟨scheduled, _, _, rest⟩ := eio_bind_ok locked
+  obtain ⟨scheduled, _, _, rest⟩ := EIO.bind_ok locked
   dsimp +zetaHave only at rest
   cases scheduled
-  case true => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
-  obtain ⟨exported, _, _, rest⟩ := eio_bind_ok rest
-  obtain ⟨present, _, checked, rest⟩ := eio_bind_ok rest
+  case true => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
+  obtain ⟨exported, _, _, rest⟩ := EIO.bind_ok rest
+  obtain ⟨present, _, checked, rest⟩ := EIO.bind_ok rest
   refine ⟨_, _, present, checked, ?_⟩
   rintro rfl
   cases exported
-  case true => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
+  case true => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
   simp only [Bool.false_eq_true, ↓reduceIte] at rest
-  obtain ⟨prior?, _, empty, rest⟩ := eio_bind_ok rest
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok empty
-  obtain ⟨⟨q, offers, registration⟩, _, approved, rest⟩ := eio_bind_ok rest
+  obtain ⟨prior?, _, empty, rest⟩ := EIO.bind_ok rest
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok empty
+  obtain ⟨⟨q, offers, registration⟩, _, approved, rest⟩ := EIO.bind_ok rest
   dsimp only at rest
   split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
   rename_i allowed
-  obtain ⟨winner, _, worker, rest⟩ := eio_bind_ok rest
-  obtain ⟨order, _, checked, rest⟩ := eio_bind_ok rest
-  obtain ⟨⟨⟩, _, bound, saved⟩ := eio_bind_ok rest
+  obtain ⟨winner, _, worker, rest⟩ := EIO.bind_ok rest
+  obtain ⟨order, _, checked, rest⟩ := EIO.bind_ok rest
+  obtain ⟨⟨⟩, _, bound, saved⟩ := EIO.bind_ok rest
   let id : BuildIngress.Identity :=
     ⟨⟨request.authority, request.history, request.scope⟩, request.token⟩
   let key : Completion.Key := ⟨request.request, request.generation⟩
   let target : Issue.Target := ⟨request.receiver, request.directory⟩
   let selection : Selection := ⟨id, key, q.build, offers, winner, target, request.source, receipt⟩
   change IO.ofExcept (issue q target selection) _ = _ at checked
-  obtain ⟨hValid, rfl⟩ := io_ofExcept_ok checked
+  obtain ⟨hValid, rfl⟩ := IO.ofExcept_ok checked
   cases valid : issue q target selection <;> rw [valid] at hValid <;> cases hValid
   obtain ⟨identity, requestKey, _⟩ := issue_matches valid
   simp only [Bool.and_eq_true] at allowed
@@ -695,29 +659,47 @@ public theorem Export.assembled {destination request receipt readers q offers re
   unfold issue at built
   dsimp only at built
   split at built <;> try contradiction
-  split at built <;> try contradiction
-  split at built <;> try contradiction
-  obtain ⟨_, _, _, _, _, _, offer, exported, _, _, _, _, _, _, _, _, _, _, path, _⟩ :=
-    Issue.attributed built
-  refine ⟨op, assignment, expected, offer, ?_, by rw [exported], by rw [exported],
-    by rw [exported], by rw [exported], _, rfl, rfl, built⟩
-  change q.build.expectedPath = none ∨ q.build.expectedPath = some winner.path at path
-  rw [expected] at path
-  exact (Option.some.inj (path.resolve_left (by simp))).symm
+  cases hchk : Issue.assembleChecked
+      ["hydra.adhoc.v1", request.authority, request.history, request.scope, request.token]
+      q.build.outputName
+      ⟨request.history, request.scope, request.request, request.generation,
+        ["hydra.adhoc.v1", request.authority, request.history, request.scope, request.token],
+        q.build.outputName, q.build.derivationPath, q.build.expectedPath, offers⟩
+      winner ⟨request.receiver, request.directory⟩ request.source receipt with
+  | error e => rw [hchk] at built; cases built
+  | ok pair =>
+    rw [hchk] at built
+    dsimp only at built
+    split at built <;> try contradiction
+    cases built
+    have hasm : Issue.assemble
+        ["hydra.adhoc.v1", request.authority, request.history, request.scope, request.token]
+        q.build.outputName
+        ⟨request.history, request.scope, request.request, request.generation,
+          ["hydra.adhoc.v1", request.authority, request.history, request.scope, request.token],
+          q.build.outputName, q.build.derivationPath, q.build.expectedPath, offers⟩
+        winner ⟨request.receiver, request.directory⟩ request.source receipt = .ok pair.1 := by
+      unfold Issue.assemble; rw [hchk]; rfl
+    obtain ⟨_, _, _, _, _, _, offer, exported, _, _, _, _, _, _, _, _, _, _, path, _⟩ :=
+      Issue.attributed hasm
+    refine ⟨op, assignment, expected, offer, ?_, by rw [exported], by rw [exported],
+      by rw [exported], by rw [exported], _, rfl, rfl, hasm⟩
+    change q.build.expectedPath = none ∨ q.build.expectedPath = some winner.path at path
+    rw [expected] at path
+    exact (Option.some.inj (path.resolve_left (by simp))).symm
 
 end Hydra.Controller.NamedDelivery.Direct
 
 namespace Hydra.Controller.NamedDelivery.Command
 
-open Store Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Store
 
 /-- The local source check and process result for one selected order.
 A direct copy runs under the registry lock. A cache publisher holds
 only the exact source key after a lock-protected handoff. -/
 public def Attempted (config : Sender) (nix : System.FilePath) (client : Nix.Client)
     (order : Order) (exit : PublicationExit)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∃ claim name work registry authority current u v,
     order.check = .ok claim ∧
     Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor = .ok (name, work) ∧
@@ -746,80 +728,74 @@ public def Attempted (config : Sender) (nix : System.FilePath) (client : Nix.Cli
       env := #[("NIX_REMOTE", some client.store), ("PATH", some bin.toString)] } : IO IO.Process.Output)
         a = .ok pushed b ∧ exit = .cache pushed.exitCode) v t))
 
-variable {config : Sender} {nix nixStore : System.FilePath} {order : Order} {s t : Token}
+variable {config : Sender} {nix nixStore : System.FilePath} {order : Order} {s t : World}
 
 public theorem publishAttempt_checked {client : Nix.Client} {exit : PublicationExit}
     (ok : publishAttempt config nix client order s = .ok exit t) :
     Attempted config nix client order exit s t := by
   unfold publishAttempt at ok
-  obtain ⟨claim, start, localOk, rest⟩ := eio_bind_ok ok
+  obtain ⟨claim, start, localOk, rest⟩ := EIO.bind_ok ok
   unfold localClaim at localOk
-  obtain ⟨selected, _, decoded, localOk⟩ := eio_bind_ok localOk
-  obtain ⟨hDec, rfl⟩ := io_ofExcept_ok decoded
-  cases checked : order.check with
-  | error => rw [checked] at hDec; cases hDec
-  | ok =>
-    rw [checked] at hDec
-    cases hDec
-    obtain ⟨_, _, descriptor, localOk⟩ := eio_bind_ok localOk
-    obtain ⟨hDesc, rfl⟩ := io_ofExcept_ok descriptor
-    cases interpreted : Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor <;>
-      rw [interpreted] at hDesc <;> cases hDesc
-    dsimp only at localOk
-    split at localOk
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok localOk; exact (eio_throw_ok bad).elim
-    rename_i localStore
-    simp only [Bool.and_eq_true, beq_iff_eq] at localStore
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok localOk
+  obtain ⟨checkedVal, _, decoded, localOk⟩ := EIO.bind_ok localOk
+  obtain ⟨hVal, rfl⟩ := IO.ofExcept_ok decoded
+  have checked : order.check = .ok checkedVal.claim := by
+    unfold Order.check; rw [hVal]; rfl
+  have interpreted := Issue.validate_interpret hVal
+  dsimp only at localOk
+  split at localOk
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok localOk; exact (EIO.throw_ok_absurd bad).elim
+  rename_i localStore
+  simp only [Bool.and_eq_true, beq_iff_eq] at localStore
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok localOk
+  dsimp only at rest
+  split at rest
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
+  rename_i valid
+  obtain ⟨⟨registry, authority⟩, u, opened, rest⟩ := EIO.bind_ok rest
+  obtain ⟨observation, v, observed, rest⟩ := EIO.bind_ok rest
+  cases observation <;> try exact (EIO.throw_ok_absurd rest).elim
+  rename_i current
+  dsimp only at rest
+  split at rest
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
+  rename_i matched
+  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at valid matched
+  obtain ⟨_, _, y, capture⟩ := NamedReceipt.Handoff.active_capture observed
+  refine ⟨_, _, _, _, _, _, u, v, checked, interpreted, localStore.1,
+    localStore.2, valid.1.2, valid.2, valid.1.1.1, valid.1.1.2, opened, observed,
+    matched.1.1, matched.1.2, fun _ => PublicationEvidence.sameMetadata_lookup matched.2,
+    ⟨y, PublicationRefinement.Joint.retained_read capture⟩, ?_⟩
+  cases socket : config.directSocket? with
+  | some path =>
+    rw [socket] at rest
     dsimp only at rest
     split at rest
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
-    rename_i valid
-    obtain ⟨⟨registry, authority⟩, u, opened, rest⟩ := eio_bind_ok rest
-    obtain ⟨observation, v, observed, rest⟩ := eio_bind_ok rest
-    cases observation <;> try exact (eio_throw_ok rest).elim
-    rename_i current
-    dsimp only at rest
-    split at rest
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
-    rename_i matched
-    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at valid matched
-    obtain ⟨_, _, y, capture⟩ := NamedReceipt.Handoff.active_capture observed
-    refine ⟨_, _, _, _, _, _, u, v, checked, interpreted, localStore.1,
-      localStore.2, valid.1.2, valid.2, valid.1.1.1, valid.1.1.2, opened, observed,
-      matched.1.1, matched.1.2, fun _ => PublicationEvidence.sameMetadata_lookup matched.2,
-      ⟨y, PublicationRefinement.Joint.retained_read capture⟩, ?_⟩
-    cases socket : config.directSocket? with
-    | some path =>
-      rw [socket] at rest
+    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
+    rename_i direct
+    simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at direct
+    obtain ⟨_, _, guarded, done⟩ := EIO.bind_ok rest
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+    exact .inl ⟨path, rfl, rfl, direct.1, direct.2, Retention.Registry.withRetained_guarded guarded⟩
+  | none =>
+    rw [socket] at rest
+    cases tool : config.publisher? with
+    | none => rw [tool] at rest; exact (EIO.throw_ok_absurd rest).elim
+    | some publisher =>
+      rw [tool] at rest
       dsimp only at rest
       split at rest
-      case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
-      rename_i direct
-      simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at direct
-      obtain ⟨_, _, guarded, done⟩ := eio_bind_ok rest
-      obtain ⟨rfl, rfl⟩ := eio_pure_ok done
-      exact .inl ⟨path, rfl, rfl, direct.1, direct.2, Retention.Registry.withRetained_guarded guarded⟩
-    | none =>
-      rw [socket] at rest
-      cases tool : config.publisher? with
-      | none => rw [tool] at rest; exact (eio_throw_ok rest).elim
-      | some publisher =>
-        rw [tool] at rest
-        dsimp only at rest
-        split at rest
-        case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok rest; exact (eio_throw_ok bad).elim
-        rename_i executable
-        cases parent : nix.parent with
-        | none => rw [parent] at rest; exact (eio_throw_ok rest).elim
-        | some bin =>
-          rw [parent] at rest
-          obtain ⟨pushed, _, guarded, done⟩ := eio_bind_ok rest
-          obtain ⟨rfl, rfl⟩ := eio_pure_ok done
-          obtain ⟨key, used⟩ := Retention.Registry.withUse_checked guarded
-          simp only [Bool.and_eq_true, Bool.not_eq_true'] at executable
-          refine .inr ⟨publisher, bin, rfl, rfl, executable.1, executable.2, rfl, key, used.map ?_⟩
-          exact fun _ _ act => ⟨pushed, act, rfl⟩
+      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
+      rename_i executable
+      cases parent : nix.parent with
+      | none => rw [parent] at rest; exact (EIO.throw_ok_absurd rest).elim
+      | some bin =>
+        rw [parent] at rest
+        obtain ⟨pushed, _, guarded, done⟩ := EIO.bind_ok rest
+        obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+        obtain ⟨key, used⟩ := Retention.Registry.withUse_checked guarded
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at executable
+        refine .inr ⟨publisher, bin, rfl, rfl, executable.1, executable.2, rfl, key, used.map ?_⟩
+        exact fun _ _ act => ⟨pushed, act, rfl⟩
 
 /-- A nonzero child status still records the protected use. It fails
 the sender stage even if the child happened to copy every path. -/
@@ -833,34 +809,34 @@ public theorem cache_failure {client : Nix.Client} {code : UInt32}
   unfold publishFrom
   rw [EIO.bind_of_ok _ ran]
   simp only [beq_iff_eq, failed, ↓reduceIte]
-  exact eio_throw_eq _ t
+  exact EIO.throw_eq _ t
 
 /-- Successful publication in the production worker's local store. -/
 public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Order)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∃ exit, Attempted config nix ⟨nixStore, "local"⟩ order exit s t ∧
     (exit = .direct ∨ exit = .cache 0)
 
 public theorem publish_checked (ok : publish config nix nixStore order s = .ok () t) :
     Pushed config nix nixStore order s t := by
   unfold publish publishFrom at ok
-  obtain ⟨exit, _, ran, done⟩ := eio_bind_ok ok
+  obtain ⟨exit, _, ran, done⟩ := EIO.bind_ok ok
   cases exit with
   | direct =>
-    obtain ⟨_, rfl⟩ := eio_pure_ok done
+    obtain ⟨_, rfl⟩ := EIO.pure_ok done
     exact ⟨_, publishAttempt_checked ran, .inl rfl⟩
   | cache code =>
     dsimp only at done
     split at done
-    case isFalse => exact (eio_throw_ok done).elim
+    case isFalse => exact (EIO.throw_ok_absurd done).elim
     rename_i zero
-    obtain ⟨_, rfl⟩ := eio_pure_ok done
+    obtain ⟨_, rfl⟩ := EIO.pure_ok done
     exact ⟨_, publishAttempt_checked ran, .inr (congrArg _ (beq_iff_eq.mp zero))⟩
 
 /-- A cold probe followed by a nonzero cache exit ends the delivery at
 the publisher's return state, before the installation branch. -/
 public theorem delivery_cache_failure {call : Call} {session : Session}
-    {getNix getStore : IO System.FilePath} {u a b : Token} {code : UInt32}
+    {getNix getStore : IO System.FilePath} {u a b : World} {code : UInt32}
     (ready : prepare order none = .ok session)
     (need : session.send call .probe s = .ok .need u)
     (first : getNix u = .ok nix a) (second : getStore a = .ok nixStore b)
@@ -877,7 +853,7 @@ public theorem delivery_cache_failure {call : Call} {session : Session}
     exact ⟨rfl, rfl⟩
   unfold deliver
   rw [ready]
-  refine (EIO.bind_of_ok _ (io_ofExcept_eq session s)).trans ?_
+  refine (EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)).trans ?_
   unfold Session.run
   rw [shape.1, shape.2]
   simp only [perform, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, bind_assoc]
@@ -910,8 +886,8 @@ public theorem delivered_with_push {call : Call} {json : Lean.Json}
   refine ⟨session, ack, prepared, report, ?_⟩
   rcases conversation with hit | ⟨u, v, need, staged, installed⟩
   · exact .inl hit
-  · obtain ⟨nix, a, first, rest⟩ := eio_bind_ok staged
-    obtain ⟨nixStore, b, second, pushed⟩ := eio_bind_ok rest
+  · obtain ⟨nix, a, first, rest⟩ := EIO.bind_ok staged
+    obtain ⟨nixStore, b, second, pushed⟩ := EIO.bind_ok rest
     exact .inr ⟨u, v, a, b, nix, nixStore, need, first, second, publish_checked pushed, installed⟩
 
 end Hydra.Controller.NamedDelivery.Command

@@ -37,42 +37,6 @@ variable {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
   {planner : Server.Planner} {u v a b : World} {input payload : ByteArray}
   {messages : Array ByteArray} {status : _root_.Grpc.Status}
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-end
-
 private theorem route
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v) :
     ∃ table : Registration,
@@ -83,12 +47,12 @@ private theorem route
   unfold register at registered
   dsimp only at registered
   split at registered
-  · obtain ⟨table, _, created, rest⟩ := io_bind_ok.mp registered
-    obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+  · obtain ⟨table, _, created, rest⟩ := Hydra.WP.EIO.bind_ok registered
+    obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest
     cases hr
     exact ⟨table, created, rfl⟩
-  · obtain ⟨_, _, thrown, _⟩ := io_bind_ok.mp registered
-    exact (eio_throw_ne_ok thrown).elim
+  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
+    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
 
 /-- Once the draw completes, a final cursor receipt too
 large for the reply budget returns at the draw's output world. -/
@@ -110,16 +74,16 @@ public theorem Server.begin_refused {wire : UploadHeader} {header : Header} {tok
   rw [oneRequest_singleton]
   unfold handleMethod
   simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  refine io_bind_ok.mpr ⟨.error (.resourceExhausted "scheduler upload reply is too large"), b, ?_, eio_pure_refl _ _⟩
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.error (.resourceExhausted "scheduler upload reply is too large"), b, ?_, Hydra.WP.EIO.pure_eq _ _⟩
   unfold begin
   rw [checked]
   dsimp only [ExceptT.run, Bind.bind, ExceptT.bind, ExceptT.mk]
-  refine io_bind_ok.mpr ⟨.ok header, a, eio_pure_refl _ _, ?_⟩
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.ok header, a, Hydra.WP.EIO.pure_eq _ _, ?_⟩
   dsimp only [ExceptT.bindCont]
-  exact io_bind_ok.mpr ⟨_, _, drawn, by
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, drawn, by
     dsimp only [ExceptT.bindCont]
     simp only [ite_eq_left large, throw, throwThe, MonadExceptOf.throw, ExceptT.mk]
-    exact eio_pure_refl _ _⟩
+    exact Hydra.WP.EIO.pure_eq _ _⟩
 
 /-- Even when the reply fits, a Finish outside the request envelope
 ends Begin at the draw, before taking the table lock. -/
@@ -142,17 +106,17 @@ public theorem Server.begin_finish_refused {wire : UploadHeader} {header : Heade
   rw [oneRequest_singleton]
   unfold handleMethod
   simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  refine io_bind_ok.mpr ⟨.error (.resourceExhausted "scheduler upload Finish is too large"), b, ?_, eio_pure_refl _ _⟩
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.error (.resourceExhausted "scheduler upload Finish is too large"), b, ?_, Hydra.WP.EIO.pure_eq _ _⟩
   unfold begin
   rw [checked]
   dsimp only [ExceptT.run, Bind.bind, ExceptT.bind, ExceptT.mk]
-  refine io_bind_ok.mpr ⟨.ok header, a, eio_pure_refl _ _, ?_⟩
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.ok header, a, Hydra.WP.EIO.pure_eq _ _, ?_⟩
   dsimp only [ExceptT.bindCont]
-  exact io_bind_ok.mpr ⟨_, _, drawn, by
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, drawn, by
     dsimp only [ExceptT.bindCont]
     simp only [ite_eq_right (Nat.not_lt.mpr reply), ite_eq_left large,
       throw, throwThe, MonadExceptOf.throw, ExceptT.mk]
-    exact eio_pure_refl _ _⟩
+    exact Hydra.WP.EIO.pure_eq _ _⟩
 
 open Hydra.Scheduler.Grpc.Upload.Server (varint_grows)
 
@@ -247,27 +211,27 @@ public theorem Server.begin_receipt
   | error =>
     rw [parsed] at ok
     dsimp only [ExceptT.run, Bind.bind, ExceptT.bind, ExceptT.mk] at ok
-    obtain ⟨_, _, h1, h2⟩ := io_bind_ok.mp ok
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok h1
+    obtain ⟨_, _, h1, h2⟩ := Hydra.WP.EIO.bind_ok ok
+    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok h1
     dsimp only [ExceptT.bindCont] at h2
-    cases (eio_pure_ok h2).1
+    cases (Hydra.WP.EIO.pure_ok h2).1
   | ok header =>
     rw [parsed] at ok
     dsimp only [ExceptT.run, Bind.bind, ExceptT.bind, ExceptT.mk] at ok
-    obtain ⟨_, _, h1, ok⟩ := io_bind_ok.mp ok
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok h1
+    obtain ⟨_, _, h1, ok⟩ := Hydra.WP.EIO.bind_ok ok
+    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok h1
     dsimp only [ExceptT.bindCont] at ok
-    obtain ⟨result, middle, drawn, action⟩ := io_bind_ok.mp ok
+    obtain ⟨result, middle, drawn, action⟩ := Hydra.WP.EIO.bind_ok ok
     rcases result with _ | token
-    · cases (eio_pure_ok action).1
+    · cases (Hydra.WP.EIO.pure_ok action).1
     dsimp only [ExceptT.bindCont] at action
     split at action
     · simp only [throw, throwThe, MonadExceptOf.throw, ExceptT.mk] at action
-      cases (eio_pure_ok action).1
+      cases (Hydra.WP.EIO.pure_ok action).1
     rename_i fits
     split at action
     · simp only [throw, throwThe, MonadExceptOf.throw, ExceptT.mk] at action
-      cases (eio_pure_ok action).1
+      cases (Hydra.WP.EIO.pure_ok action).1
     rename_i request
     have accepted := Nat.le_of_not_gt request
     obtain ⟨now, next, appliedOp⟩ := applied action
@@ -299,10 +263,10 @@ public theorem Client.begin_failed {snapshot : Snapshot} {err : PlanError}
   dsimp only [Bind.bind, ExceptT.bind]
   have unavailable : (ack "Begin" (header snapshot).encode
       { call := endpoint deadline, limits, snapshot }).run a = .ok (.error err) b :=
-    io_bind_ok.mpr ⟨_, _, failed, eio_pure_refl _ _⟩
-  refine io_bind_ok.mpr ⟨_, _, eio_pure_refl _ _, ?_⟩
+    Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, failed, Hydra.WP.EIO.pure_eq _ _⟩
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, Hydra.WP.EIO.pure_eq _ _, ?_⟩
   dsimp only [ExceptT.bindCont]
-  exact io_bind_ok.mpr ⟨_, _, unavailable, eio_pure_refl _ _⟩
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, unavailable, Hydra.WP.EIO.pure_eq _ _⟩
 
 open hydra_scheduler_v1 (UploadOutputPage)
 open Hydra.Scheduler.Grpc.Routes (bind_ok)
@@ -345,8 +309,8 @@ public theorem Server.read_receipt
   unfold register at registered
   dsimp only at registered
   split at registered
-  · obtain ⟨table, _, created, rest⟩ := io_bind_ok.mp registered
-    obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+  · obtain ⟨table, _, created, rest⟩ := Hydra.WP.EIO.bind_ok registered
+    obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest
     cases hr
     obtain ⟨handle, found, run⟩ := ran
     let state : State := State.mk policy table planner
@@ -357,9 +321,9 @@ public theorem Server.read_receipt
     obtain ⟨input, ⟨wire, hint⟩, reply, single, decoded, ok, rfl⟩ := method_ok run good
     obtain ⟨view, mid, copied, step⟩ := bind_ok ok
     obtain ⟨⟨range, page⟩, _, rendered, final⟩ := bind_ok step
-    obtain ⟨hf, rfl⟩ := eio_pure_ok final
+    obtain ⟨hf, rfl⟩ := Hydra.WP.EIO.pure_ok final
     cases hf
-    obtain ⟨packed, rfl⟩ := eio_pure_ok rendered
+    obtain ⟨packed, rfl⟩ := Hydra.WP.EIO.pure_ok rendered
     obtain ⟨now, next, committed⟩ := applied copied
     obtain ⟨raw, fits⟩ := renderRead_ok packed
     obtain ⟨listener, caller⟩ := le_min_iff.mp fits
@@ -367,8 +331,8 @@ public theorem Server.read_receipt
       created, single, decoded, committed, raw, listener, ?_, rfl⟩
     rintro n rfl
     exact caller
-  · obtain ⟨_, _, thrown, _⟩ := io_bind_ok.mp registered
-    exact (eio_throw_ne_ok thrown).elim
+  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
+    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
 
 open hydra_scheduler_v1 (UploadRead)
 
@@ -628,7 +592,7 @@ public theorem Client.read_limits {host : String} {address : Std.Net.SocketAddre
   obtain ⟨sameRange, encoded, progress, fits⟩ := Server.render_fits (le_refl _) inside rendered
   dsimp only [unaryPayloadBefore] at got
   split at got
-  · cases (eio_pure_ok got).1
+  · cases (Hydra.WP.EIO.pure_ok got).1
   obtain ⟨reply, _, _, _, small, same⟩ := received got
   rw [same] at small
   exact ⟨sameRange, encoded, progress, le_min fits small⟩

@@ -8,6 +8,7 @@ import all HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope
 public import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 public import HydraNixExecutionLaws.LaunchScope
+public import HydraFoundationProof.WP
 
 /-! Follow a cited registration through submission and a direct worker's
 fresh Start. The worker need not trust a planner's store observation. -/
@@ -21,8 +22,8 @@ open Hydra.Completion Hydra.Evaluator
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open Hydra.Controller.ReportMaterialization
 open Lean (Json)
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 local notation "Limits" => Array ResourceReservation.Limit
 local notation "Ledger" => ReservedStore UInt64 UInt64 String
@@ -31,7 +32,7 @@ local notation "Log" => GrantProposalJournal.Journal UInt64 UInt64 String
 
 variable {sqlite registrations : System.FilePath} {scopes : Array String}
     {limits : Limits} {binding : RegistrationBinding} {policy : RealizationEligibility.Policy}
-    {routes : Routes} {journal : Log} {authority : Ledger} {call : Call} {s t : Token}
+    {routes : Routes} {journal : Log} {authority : Ledger} {call : Call} {s t : World}
 
 local notation "State" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
 local notation "Writer" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
@@ -76,8 +77,8 @@ public theorem measured_route {offers : Capture} {earlier : RealizationEligibili
 /-- Pair the assigned handle with the observed Start. Neither a prior
 footprint probe nor stable store contents are required. -/
 public theorem Submitted.staged {trace : ReservationGrantTrace.Run call} {assignment : Nat}
-    {settled} {registry : Writer} {start finish : Token} {pairs : List (SelectedIntent × Key)}
-    {intent : SelectedIntent} {view : Token → State → Prop} {initial : State}
+    {settled} {registry : Writer} {start finish : World} {pairs : List (SelectedIntent × Key)}
+    {intent : SelectedIntent} {view : World → State → Prop} {initial : State}
     {report : RealizationEnrollment.Citation}
     (sent : Submitted sqlite registrations scopes limits binding (some policy) routes journal authority call
       (.submitted trace settled) s t)
@@ -92,9 +93,9 @@ public theorem Submitted.staged {trace : ReservationGrantTrace.Run call} {assign
       RealizationEnrollment.citation json = .ok (some report))
     {h : Control.DispatchHandle} {nix : System.FilePath} {route : NamedAuthority.Route}
     {exchange : NamedAuthority.Call} {table : Std.HashMap String ProvisionedScope}
-    {scope : Scope} {cache : Store.Nix.Client} {last : Token}
+    {scope : Scope} {cache : Store.Nix.Client} {last : World}
     (assigned : h = ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩)
-    {opened installed x y z : Token} {i : WorkerInstance}
+    {opened installed x y z : World} {i : WorkerInstance}
     {trust : Bool} {observer : Option (NixObserver UInt64 UInt64 String)}
     {profiles : Std.HashMap String NixSelection} {failure : IO.Error}
     {worker configured : Worker UInt64 UInt64 String Store.Realization.Bundle}

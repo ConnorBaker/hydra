@@ -4,6 +4,7 @@ public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservat
 public import HydraSystemLaws.Profiles.ManagedObservation
 public import HydraRegistryLaws.Protocol.EvaluationRecovery
 public import HydraEvaluationLaws.Prelaunch
+public import HydraFoundationProof.WP
 import all HydraEvaluationSession.Protocol.EvaluationStart
 import all HydraAdmission.RemoteEvaluationWork.Descriptor
 
@@ -18,7 +19,7 @@ open Hydra.Evaluator Hydra.Protocol
 open Hydra.Protocol.EvaluationRecovery (Profile request)
 open Hydra.Completion.ResourceReservation (Store)
 open Hydra.Evaluation.Prelaunch (Winner Extends)
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 /-- The producer and a prelaunch stop both retain the attributed binding. -/
 public abbrev Entry := Option (Winner ByteArray ByteArray)
@@ -48,9 +49,9 @@ public structure Invocation where
   /-- The serving evaluator. -/
   service : Profiles.Service
   /-- Input world of the actual service call. -/
-  initial : Token
+  initial : World
   /-- Returned world of that call. -/
-  final : Token
+  final : World
   /-- Prior journal entry for the submitted attempt. -/
   prior : Entry
 
@@ -142,9 +143,9 @@ public structure Call (e : Type) (id : JournalAuthority.Id) where
   /-- Protected Start adapter. -/
   route : Protected e id
   /-- Input world of the controller call. -/
-  initial : Token
+  initial : World
   /-- Returned world. -/
-  final : Token
+  final : World
 
 variable {e : Type}
 

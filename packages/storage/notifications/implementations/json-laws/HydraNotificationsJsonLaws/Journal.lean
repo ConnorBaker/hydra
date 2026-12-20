@@ -24,9 +24,7 @@ set_option experimental.vcgen true
 private theorem throw_bind_io {α β : Type} (e : IO.Error) (f : α → IO β) :
     (throw e >>= f) = (throw e : IO β) := by
   funext s
-  have herr : (throw e : IO α) s = .error e s := by apply Triple.error_of; vcgen
-  rw [EIO.bind_of_error _ herr]
-  exact (by apply Triple.error_of; vcgen : (throw e : IO β) s = .error e s).symm
+  exact (EIO.bind_throw_eq e f s).trans (EIO.throw_eq e s).symm
 
 private theorem Uniform.bind {α β : Type} {f : IO.Error → IO α} {g : IO.Error → α → IO β}
     (first : Uniform f) (next : ∀ a, Uniform fun e => g e a) :

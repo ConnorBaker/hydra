@@ -2,6 +2,7 @@ module
 
 public import HydraWorkerLaws.ExecutionAuthority.Report
 public import HydraWorkerLaws.Protocol.NamedAuthority
+public import HydraFoundationProof.WP
 import all HydraWorkerLaws.ExecutionAuthority.Report
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraCompletionApi.GrantRecovery
@@ -122,8 +123,7 @@ public theorem after_hidden_commit {u : Ledger} {e : Outcome}
     cases entry
     exact answer
 
-open Hydra.Agent.NamedAuthority Hydra.Protocol.NamedAuthority
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.Agent.NamedAuthority Hydra.Protocol.NamedAuthority Hydra.WP
 
 /-- Pair this worker call with an exact named server invocation. The adapter
 must justify transport correlation and interpret the guard at the chosen
@@ -131,7 +131,7 @@ state, including the pinned observation and claim read. IO tokens alone
 cannot order calls or establish that two servers share a history. -/
 public theorem of_served {route : Route} {call : Call} {observe : IO (String × Option String)}
     {ledger : ReservedStore} {direct : Hydra.Agent.Recovery.DirectJournal}
-    {policy : Except IO.Error Output → IO (Option Outcome)} {a b x y : Token}
+    {policy : Except IO.Error Output → IO (Option Outcome)} {a b x y : World}
     (uses : worker.UsesExecutionAt h (route.execution call h))
     (completed : worker.complete h policy a = .ok (.proposed d (.ok r)) b)
     (transport : ∀ u, call route (.resolve h d) u = .ok (.resolve r) b →

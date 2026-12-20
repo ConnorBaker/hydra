@@ -14,16 +14,6 @@ import all HydraPlacementRpcLaws.Grpc.Upload.Response
 import all HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraFoundationProof.WP
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_pure_refl {α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : IO α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-end
-
 /-! Count evidence for the actual Finish method, whether the response
 follows publication immediately or a later replay. -/
 
@@ -223,7 +213,7 @@ public theorem release_alias {table : Entries} {stamp : Nat}
   · intro request world
     change (Pure.pure ((Response.complete snapshot 0 #[]).mapError PlanError.invalidReply) : IO _) world = _
     simp only [Response.complete, valid, Except.mapError]
-    exact io_pure_refl _ _
+    exact Hydra.WP.EIO.pure_eq _ _
 
 end Server
 

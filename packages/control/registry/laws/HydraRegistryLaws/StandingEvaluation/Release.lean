@@ -2,7 +2,7 @@ module
 
 public import HydraRegistryLaws.StandingEvaluation
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraRegistryLaws.Execution.ReleaseValidator.Joint
 import all HydraRegistryLaws.StandingEvaluation
 import all HydraAuthorityLaws.Execution.Release
@@ -447,29 +447,8 @@ variable {Scope Trigger Submission Binding Provenance Specification : Type}
   {encode : ResolvedInput String String Provenance Specification → Binding}
   {run : Run Submission Binding}
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Command" => Service.Command (Scope × Trigger) Submission Binding
 local notation "Reply" => JobsetRunRegistry.Registration Submission Binding
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-end
 
 private theorem checked (reply : Reply) (replayed : Bool) (binding : Binding) :
     checkPin request binding reply = (if replayed then .replayed run else .accepted run) ↔
@@ -480,7 +459,7 @@ private theorem checked (reply : Reply) (replayed : Bool) (binding : Binding) :
 /-- A standing registration supplies precisely the original registry
 answer for this outstanding occurrence and the proposed complete pin.
 A separately accepted trigger and request cannot be combined. -/
-public theorem registered_iff {s t : Token}
+public theorem registered_iff {s t : World}
     (accepted : List (Trigger × Submission))
     (permits : (Trigger × Submission) → String × String → Bool) (replayed : Bool) :
     registerPinned registry scope (snapshot m o (confirmed o check cut read) accepted) permits
@@ -501,25 +480,24 @@ public theorem registered_iff {s t : Token}
     obtain ⟨⟨accepted, unmet⟩, allowed⟩ := eligible
     constructor
     · intro h
-      obtain ⟨reply, _, call, final⟩ := bind_ok.mp h
-      rw [pure_apply] at final
+      obtain ⟨reply, _, call, final⟩ := EIO.bind_ok h
+      rw [EIO.pure_eq] at final
       obtain ⟨eq, rfl⟩ := EST.Out.ok.inj final
       obtain ⟨rfl, same⟩ := (checked reply replayed _).mp (Option.some.inj eq)
       exact ⟨accepted, unmet, allowed, call, same⟩
     · rintro ⟨_, _, _, call, req, pin⟩
-      refine bind_ok.mpr ⟨_, _, call, ?_⟩
-      rw [pure_apply]
-      rw [(checked _ replayed _).mpr ⟨rfl, req, pin⟩]
+      refine (EIO.bind_of_ok _ call).trans ?_
+      rw [EIO.pure_eq, (checked _ replayed _).mpr ⟨rfl, req, pin⟩]
   · rename_i skipped
     rw [mem_plan, outstanding_iff] at skipped
     constructor
-    · intro h; rw [pure_apply] at h; cases h
+    · intro h; rw [EIO.pure_eq] at h; cases h
     · rintro ⟨accepted, unmet, allowed, _⟩
       exact (skipped ⟨⟨accepted, unmet⟩, allowed⟩).elim
 
 /-- Discharging this occurrence suppresses even an exact registry retry.
 No IO step is needed to reject a plan at the supplied observation. -/
-public theorem discharged (s : Token) (accepted : List (Trigger × Submission))
+public theorem discharged (s : World) (accepted : List (Trigger × Submission))
     (permits : (Trigger × Submission) → String × String → Bool)
     {a r chosen}
     (qualified : (Joint.constrained m o check).qualifies a r chosen)
@@ -534,7 +512,7 @@ public theorem discharged (s : Token) (accepted : List (Trigger × Submission))
       ((mem_plan ..).mp planned).1).2 ⟨a, r, chosen, qualified, cited, allowed⟩
   unfold registerPinned
   rw [ite_eq_right excluded]
-  exact pure_apply none s
+  exact EIO.pure_eq none s
 
 /-- Replaying a protected trigger through the allocation authority recovers
 its original attempt even when resolution changes. The standing caller
@@ -542,7 +520,7 @@ accepts that reply only for the complete original input. The provider
 must deliver the result from the indicated owner and history. -/
 public theorem protected_pin [DecidableEq Scope]
     {allocation : Allocation} {log view : List Command} {epoch : Nat}
-    {before after : AuthorityPromotion.State Command} {s t : Token}
+    {before after : AuthorityPromotion.State Command} {s t : World}
     {original : ResolvedInput String String Provenance Specification}
     {sample : Snapshot (Trigger × Submission) String String}
     {permits : (Trigger × Submission) → String × String → Bool}
@@ -566,16 +544,16 @@ public theorem protected_pin [DecidableEq Scope]
   · intro same
     unfold registerPinned
     rw [ite_eq_left planned]
-    refine bind_ok.mpr ⟨_, _, delivered, ?_⟩
+    refine (EIO.bind_of_ok _ delivered).trans ?_
     simp [checkPin, bound, same]
-    exact pure_apply _ t
+    exact EIO.pure_eq _ t
   · intro changed
     have mismatch : run.binding ≠ encode input := fun h => changed (faithful (h.symm.trans bound))
     unfold registerPinned
     rw [ite_eq_left planned]
-    refine bind_ok.mpr ⟨_, _, delivered, ?_⟩
+    refine (EIO.bind_of_ok _ delivered).trans ?_
     simp [checkPin, mismatch]
-    exact pure_apply _ t
+    exact EIO.pure_eq _ t
 
 end Trigger
 

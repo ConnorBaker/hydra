@@ -23,7 +23,7 @@ import all HydraWorkerServerLaws.Grpc
 import all HydraTransport.Grpc.Callback
 import all HydraTransport.Grpc.Routes
 import all HydraTransport.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Recover the original proposal across a missing response and a listener
 replacement. A common reservation pin cannot substitute for the order
@@ -39,48 +39,14 @@ open Hydra.Agent.ExecutionAuthority.CompletionHistory
 open Hydra.Agent.Grpc (encodeRequest)
 open Hydra.WP Std.WP
 
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : ST.Internal.Void IO.RealWorld}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
-private theorem eio_pure {α : Type} (a : α) (s : ST.Internal.Void IO.RealWorld) :
-    (pure a : IO α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
-
-private theorem baseio_pure {α : Type} (a : α) (s : ST.Internal.Void IO.RealWorld) :
-    (pure a : BaseIO α) s = .mk a s :=
-  Triple.BaseIO_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
-
-private theorem st_bind {α β : Type} (x : BaseIO α) (f : α → BaseIO β)
-    (s : ST.Internal.Void IO.RealWorld) :
-    (x >>= f) s = f (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    cases hf : f a u with
-    | mk b v =>
-      apply Triple.BaseIO_of
-      refine Triple.bind x f (fun a' u' => a' = a ∧ u' = u) ?_ ?_
-      · refine Triple.intro fun s' hs' => ?_
-        subst hs'; rw [BaseIO.wp_apply_eq, hx]; exact ⟨rfl, rfl⟩
-      · intro a'
-        refine Triple.intro fun u' ⟨ha, hu⟩ => ?_
-        subst ha hu; rw [BaseIO.wp_apply_eq, hf]; exact ⟨rfl, rfl⟩
-
-private theorem eio_throw_eq {α : Type} (e : IO.Error) (s : ST.Internal.Void IO.RealWorld) :
-    (throw e : IO α) s = .error e s := by
-  apply Triple.error_of (Triple.intro fun w hw => ?_)
-  rw [hw]
-  exact (Spec.throw_EIO (ε := IO.Error) (α := α) e (fun _ _ => False)
-    (fun err u => err = e ∧ u = s)).le_wp s ⟨rfl, rfl⟩
 open Hydra.Agent.ExecutionAuthority.CompletionHistory (grants confirmed_from_grant)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
 local notation "Authority" => ReservedEvidenceStore UInt64 UInt64 String ByteArray
 
 variable {mode later : NativeResult.DescriptorMode} {l retry : Listener}
   {h other : DispatchHandle} {e submitted : Evidence} {scope : String}
-  {s t a b x y : Token} {call : Call} {reply : Reply}
+  {s t a b x y : World} {call : Call} {reply : Reply}
 
 /-- If the original encoding reads back, even another descriptor policy
 can only recognize the original handle and evidence. Failure to recognize
@@ -106,7 +72,7 @@ actual guard and the replacement listener's read in one reachable
 history. Every paired, delivered retry for the generation then finishes
 at that read and reports the classification of the original guard bytes. -/
 public theorem Paired.recovered_retry {store : Authority} {g : Grant}
-    {proposal : GrantProposal.Call UInt64 UInt64 String} {i j : Token}
+    {proposal : GrantProposal.Call UInt64 UInt64 String} {i j : World}
     {lookup cut : Ledger}
     (recovered : recover store proposal i = .ok (.granted g) j)
     (reachable : Relation.ReflTransGen Step Evidenced.State.empty lookup)
@@ -198,11 +164,11 @@ private theorem viaGrpc_cut {cmd : Agent.Control.Command} {why : IO.Error}
     (viaGrpc call scope).send h cmd a = ⟨.error (.unobserved why), b⟩ := by
   unfold Refusal.RoundTrip at codec
   simp only [viaGrpc, Refusal.base_bind, Agent.Grpc.callVia, codec, ↓reduceIte, Refusal.caught_bind, failed]
-  rw [eio_pure]
-  exact baseio_pure _ _
+  rw [EIO.pure_eq]
+  exact BaseIO.pure_eq _ _
 
 private theorem Paired.masked_answer {cmd : Agent.Control.Command} {response : _root_.Grpc.CallResult} {why : IO.Error}
-    {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : Token}
+    {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : World}
     (paired : Paired l call ⟨h, cmd⟩ scope a b s t mode)
     (returned : call serviceName methodName (encodeRequest ⟨h, cmd⟩ scope) a = .ok response b)
     (recorded : (captured.set (some response) : IO Unit) b = .ok () c)
@@ -219,11 +185,11 @@ private theorem Paired.masked_answer {cmd : Agent.Control.Command} {response : _
     ∃ body status, l.runIn mode (encodeRequest ⟨h, cmd⟩ scope) s =
       .ok (body, status) t ∧ status.code = .ok ∧
       Accepts scope reply ⟨h, cmd⟩ body := by
-  simp only [st_bind, retained] at monitor
+  simp only [BaseIO.bind_eq, retained] at monitor
   have codec := viaGrpc_request monitor
   obtain ⟨result, read, ok, accepted, _⟩ := viaGrpc_answered monitor
   change (pure response : IO _) d = .ok result f at read
-  obtain ⟨hres, rfl⟩ := eio_pure_ok read
+  obtain ⟨hres, rfl⟩ := EIO.pure_ok read
   cases hres
   obtain ⟨status, ran, same⟩ := paired _ returned
   refine ⟨viaGrpc_cut codec ?_, codec, _, _, ran, same.trans ok, accepted⟩
@@ -246,7 +212,7 @@ failure. Attribute the successful underlying invocation, never the error,
 to this listener. This supplies the two initial emission premises for
 `Paired.recovered_retry`. -/
 public theorem Paired.masked_commit {response : _root_.Grpc.CallResult} {why : IO.Error}
-    {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : Token}
+    {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : World}
     (paired : Paired l call ⟨h, .complete e⟩ scope a b s t mode)
     (returned : call serviceName methodName (encodeRequest ⟨h, .complete e⟩ scope) a = .ok response b)
     (recorded : (captured.set (some response) : IO Unit) b = .ok () c)
@@ -269,7 +235,7 @@ public theorem Paired.masked_commit {response : _root_.Grpc.CallResult} {why : I
 the captured bytes before we attribute the hidden Start to a listener.
 The monitor is evidence for the proof, unavailable to the caller. -/
 public def MonitoredStart (l : Listener) (call : Call) (h : DispatchHandle) (scope : String)
-    (why : IO.Error) (captured : IO.Ref (Option _root_.Grpc.CallResult)) (a c s t : Token) : Prop :=
+    (why : IO.Error) (captured : IO.Ref (Option _root_.Grpc.CallResult)) (a c s t : World) : Prop :=
   ∃ b response d f,
     Paired l call ⟨h, .start⟩ scope a b s t .named ∧
     call serviceName methodName (encodeRequest ⟨h, .start⟩ scope) a = .ok response b ∧
@@ -282,7 +248,7 @@ public def MonitoredStart (l : Listener) (call : Call) (h : DispatchHandle) (sco
 /-- Both clients return the same failure. Only the second call has a
 paired, independently checked emission from the named worker. -/
 public def StartCuts (call : Call) (h : DispatchHandle) (scope : String) (why : IO.Error)
-    (captured : IO.Ref (Option _root_.Grpc.CallResult)) (a c : Token) : Prop :=
+    (captured : IO.Ref (Option _root_.Grpc.CallResult)) (a c : World) : Prop :=
   let interrupted := viaGrpc (fun service method bytes => do
     captured.set (some (← call service method bytes))
     throw why) scope
@@ -303,12 +269,12 @@ public theorem MonitoredStart.started {why captured c}
   have decoded := (checked_reply encoded).2
   unfold Accepts at decoded checked
   cases Except.ok.inj (checked.symm.trans decoded)
-  exact ⟨⟨viaGrpc_cut codec (eio_throw_eq why _), lost⟩, u, allowed, command.start (nix := l.nix) (read := l.read)⟩
+  exact ⟨⟨viaGrpc_cut codec (EIO.throw_eq why _), lost⟩, u, allowed, command.start (nix := l.nix) (read := l.read)⟩
 
 /-- An exact retry after the masked response has its own route check.
 An active cache answers from its own action, independently of whether
 the first listener still holds its original task. -/
-public theorem MonitoredStart.retried {why captured c} {again : Call} {z : Token}
+public theorem MonitoredStart.retried {why captured c} {again : Call} {z : World}
     {result : WorkerExecution.StartResult}
     (seen : MonitoredStart l call h scope why captured a c s t)
     (nonempty : scope.isEmpty = false)
@@ -335,10 +301,10 @@ public theorem MonitoredStart.retried {why captured c} {again : Call} {z : Token
 commit. In the latter run, retry exactly this request after the protected
 guard. Only the response from the retry appears in the caller trace. -/
 public theorem Paired.interrupted_retry {store : Authority} {g : Grant}
-    {proposal : GrantProposal.Call UInt64 UInt64 String} {i j : Token}
-    {lookup cut : Ledger} {again : Call} {m n : Token}
+    {proposal : GrantProposal.Call UInt64 UInt64 String} {i j : World}
+    {lookup cut : Ledger} {again : Call} {m n : World}
     {response : _root_.Grpc.CallResult} {why : IO.Error}
-    {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : Token}
+    {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : World}
     (recovered : recover store proposal i = .ok (.granted g) j)
     (reachable : Relation.ReflTransGen Step Evidenced.State.empty lookup)
     (reflects : ∀ answer, store.lookupGrantReceipt proposal.key proposal.operation proposal.request i =
@@ -389,7 +355,7 @@ public theorem Paired.interrupted_retry {store : Authority} {g : Grant}
     recovered_retry recovered reachable reflects uses codec first nonempty pinnedStore samePin
       rfl paired received aligned
   have checked := (answered_iff.mp (projected (.request ⟨g.handle, .complete e⟩))).2
-  refine ⟨viaGrpc_cut codec (eio_throw_eq why _), lost, receipt, v, u, guard, done, read, ?_⟩
+  refine ⟨viaGrpc_cut codec (EIO.throw_eq why _), lost, receipt, v, u, guard, done, read, ?_⟩
   exact .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
     (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response reply ⟨received, checked.2⟩, rfl⟩ .refl)))
 

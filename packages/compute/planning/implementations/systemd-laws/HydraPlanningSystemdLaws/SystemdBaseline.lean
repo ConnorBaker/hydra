@@ -4,14 +4,14 @@ public import HydraPlanningSystemd.SystemdBaseline
 public import HydraPlanning.Planning.Baseline.Json
 public import HydraMeteringLinux.SystemdTelemetry
 import all HydraMetering.PhaseSampler
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import Std.Time
 import all HydraPlanningSystemd.SystemdBaseline
 public import HydraMeteringLinuxLaws.SystemdTelemetry
 
 namespace Hydra.Controller.Planning.SystemdBaseline
 
-open Hydra.Usage Lean
+open Hydra.Usage Lean Hydra.WP
 
 /-- Calibration delay consumes freshness even when management calls
 between the last meter read and export are slow. The endpoint is rounded
@@ -35,41 +35,7 @@ public theorem accepts_iff (allowMemoryOnly : Bool) (first last : PhaseSampler.R
     simp [accepts, PhaseSampler.interval, h, k, guard, failure]
   all_goals split <;> simp_all <;> grind
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Hydra.WP.World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
-end
-
-private theorem endpoints {s t : Token} {source : SystemdTelemetry.Attachment}
+private theorem endpoints {s t : World} {source : SystemdTelemetry.Attachment}
     {worker : String} {bootId : IO String} {wait : IO Unit} {allow : Bool} {pair : Baseline.Pair}
     (ok : collect source worker bootId wait allow s = .ok pair t) :
     pair.meter.scope = source.scope ∧ pair.meter.incarnation = source.invocation ∧
@@ -77,41 +43,42 @@ private theorem endpoints {s t : Token} {source : SystemdTelemetry.Attachment}
     ∃ a b c d, source.read a = .ok (some pair.first) b ∧ wait b = .ok () c ∧
       source.read c = .ok (some pair.last) d := by
   unfold collect at ok
-  obtain ⟨_, _, _, body⟩ := io_bind_ok.mp ok
+  obtain ⟨_, _, _, body⟩ := EIO.bind_ok ok
+  dsimp only at body
   split at body
   case isFalse =>
-    obtain ⟨_, _, failed, _⟩ := io_bind_ok.mp body
-    exact False.elim (eio_throw_ne_ok failed)
-  obtain ⟨_, _, first, body⟩ := io_bind_ok.mp body
-  split at body <;> try exact False.elim (eio_throw_ne_ok body)
-  obtain ⟨_, _, slept, body⟩ := io_bind_ok.mp body
-  obtain ⟨_, _, last, body⟩ := io_bind_ok.mp body
-  split at body <;> try exact False.elim (eio_throw_ne_ok body)
+    obtain ⟨_, _, failed, _⟩ := EIO.bind_ok body
+    exact False.elim (EIO.throw_ok_absurd failed)
+  obtain ⟨_, _, first, body⟩ := EIO.bind_ok body
+  split at body <;> try exact False.elim (EIO.throw_ok_absurd body)
+  obtain ⟨_, _, slept, body⟩ := EIO.bind_ok body
+  obtain ⟨_, _, last, body⟩ := EIO.bind_ok body
+  split at body <;> try exact False.elim (EIO.throw_ok_absurd body)
   rename_i reading
-  obtain ⟨utcNow, _, _, body⟩ := io_bind_ok.mp body
+  obtain ⟨utcNow, _, _, body⟩ := EIO.bind_ok body
   generalize utcNow.toNanosecondsSinceUnixEpoch.val = ns at body
-  cases ns <;> dsimp only at body <;> try exact False.elim (eio_throw_ne_ok body)
+  cases ns <;> dsimp only at body <;> try exact False.elim (EIO.throw_ok_absurd body)
   rename_i nanos
-  obtain ⟨mono, _, _, body⟩ := io_bind_ok.mp body
+  obtain ⟨mono, _, _, body⟩ := EIO.bind_ok body
   generalize endpointMs (nanos / 1000) (mono / 1000) reading.clockUsec = stamp at body
-  cases stamp <;> dsimp only at body <;> try exact False.elim (eio_throw_ne_ok body)
-  obtain ⟨_, _, _, body⟩ := io_bind_ok.mp body
+  cases stamp <;> dsimp only at body <;> try exact False.elim (EIO.throw_ok_absurd body)
+  obtain ⟨_, _, _, body⟩ := EIO.bind_ok body
   split at body
   case isFalse =>
-    obtain ⟨_, _, failed, _⟩ := io_bind_ok.mp body
-    exact False.elim (eio_throw_ne_ok failed)
+    obtain ⟨_, _, failed, _⟩ := EIO.bind_ok body
+    exact False.elim (EIO.throw_ok_absurd failed)
   split at body
   case isFalse =>
-    split at body <;> obtain ⟨_, _, failed, _⟩ := io_bind_ok.mp body <;>
-      exact False.elim (eio_throw_ne_ok failed)
-  obtain ⟨hb, rfl⟩ := eio_pure_ok body
+    split at body <;> obtain ⟨_, _, failed, _⟩ := EIO.bind_ok body <;>
+      exact False.elim (EIO.throw_ok_absurd failed)
+  obtain ⟨hb, rfl⟩ := EIO.pure_ok body
   cases hb
   exact ⟨rfl, rfl, rfl, by assumption, _, _, _, _, first, slept, last⟩
 
 /-- A successful pinned pair comes from both reads of this exact attachment,
 with the supplied wait in between. Its scope includes the observed epoch and
 its worker, boot and meter agree with the independently supplied policy. -/
-public theorem Pin.collected {s t : Token} {pin : Pin} {systemctl mount : System.FilePath}
+public theorem Pin.collected {s t : World} {pin : Pin} {systemctl mount : System.FilePath}
     {unit worker : String} {wait : IO Unit} {allow : Bool} {pair : Baseline.Pair}
     (ok : pin.collect systemctl mount unit worker wait allow s = .ok pair t) :
     pair.meter = pin.expected ∧ pair.meter.worker = worker ∧
@@ -128,20 +95,20 @@ public theorem Pin.collected {s t : Token} {pin : Pin} {systemctl mount : System
       ∃ a b c d, source.read a = .ok (some pair.first) b ∧ wait b = .ok () c ∧
         source.read c = .ok (some pair.last) d := by
   unfold Pin.collect at ok
-  obtain ⟨_, _, opened, body⟩ := io_bind_ok.mp ok
-  split at body <;> try exact False.elim (eio_throw_ne_ok body)
+  obtain ⟨_, _, opened, body⟩ := EIO.bind_ok ok
+  split at body <;> try exact False.elim (EIO.throw_ok_absurd body)
   split at body
   case isFalse =>
-    obtain ⟨_, _, failed, _⟩ := io_bind_ok.mp body
-    exact False.elim (eio_throw_ne_ok failed)
+    obtain ⟨_, _, failed, _⟩ := EIO.bind_ok body
+    exact False.elim (EIO.throw_ok_absurd failed)
   rename_i matched
-  obtain ⟨_, _, sampled, body⟩ := io_bind_ok.mp body
+  obtain ⟨_, _, sampled, body⟩ := EIO.bind_ok body
   split at body
   case isFalse =>
-    obtain ⟨_, _, failed, _⟩ := io_bind_ok.mp body
-    exact False.elim (eio_throw_ne_ok failed)
+    obtain ⟨_, _, failed, _⟩ := EIO.bind_ok body
+    exact False.elim (EIO.throw_ok_absurd failed)
   rename_i same
-  obtain ⟨hb, rfl⟩ := eio_pure_ok body
+  obtain ⟨hb, rfl⟩ := EIO.pure_ok body
   cases hb
   obtain ⟨scope, invocation, owner, valid, reads⟩ := endpoints sampled
   have continuous := ((accepts_iff ..).mp valid).1

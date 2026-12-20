@@ -7,7 +7,7 @@ import all HydraNixExecutionLaws.NixExecutionBoundary.Retirement
 import all HydraWorkerFilesystem.ExecutionBoundary
 import all HydraNixExecutionRecovery.Boundary
 import all HydraNixExecution.NixExecutionBoundary.Core
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Separate a route retry from an interrupted admission and a committed
 join. A process exit report alone says nothing about surviving descendants. -/
@@ -15,51 +15,11 @@ join. A process exit report alone says nothing about surviving descendants. -/
 namespace Hydra.Agent.NixExecutionBoundary
 
 open Lean ExecutionBoundary RemoteExecution Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
-private theorem eio_pure {α : Type} (a : α) (s : Token) :
-    (pure a : IO α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
-
-private theorem eio_throw_absurd {α : Type} {e : IO.Error} {a : α} {s t : Token}
-    (h : (throw e : IO α) s = .ok a t) : False := by
-  have hwp := (Spec.throw_EIO (ε := IO.Error) (α := α) e
-    (fun _ _ => False) (fun _ _ => True)).le_wp s trivial
-  rw [EIO.wp_apply_eq] at hwp
-  dsimp only [throw, MonadExcept.throw, throwThe] at h
-  rw [h] at hwp
-  exact hwp
-
-private theorem eio_bind_throw_absurd {α β : Type} {e : IO.Error} {k : α → IO β} {b : β} {s t : Token}
-    (h : ((throw e : IO α) >>= k) s = .ok b t) : False := by
-  obtain ⟨_, _, herr, _⟩ := eio_bind_ok h
-  exact eio_throw_absurd herr
 
 /-- The detached executor returned directly from a pending claim read.
 The handoff was decoded and its origin checked at the reopened boundary. -/
 public def PendingRoute (request : String) (config : Configuration) (dir : Boundary)
-    (grant : Binding) (remote : RemoteReader) (t : Token) : Prop :=
+    (grant : Binding) (remote : RemoteReader) (t : World) : Prop :=
   ∃ json handoff rooted a b c e,
     Json.parse request = .ok json ∧ handed json handoff ∧
     handoff.configuration = config ∧ handoff.scope = dir.name ∧
@@ -71,64 +31,64 @@ public def PendingRoute (request : String) (config : Configuration) (dir : Bound
 
 /-- The retry result is upstream of the local gate. A manager error
 after entry cannot produce this disposition. -/
-public theorem retry_before_entry {request : String} {s t : Token}
+public theorem retry_before_entry {request : String} {s t : World}
     {remote : RemoteReader} (ok : executeWithReader request remote s = .ok .retryPendingRoute t) :
     ∃ config dir grant, PendingRoute request config dir grant remote t := by
   unfold executeWithReader executeWith at ok
-  obtain ⟨json, _, parsed, ok⟩ := eio_bind_ok ok
+  obtain ⟨json, _, parsed, ok⟩ := EIO.bind_ok ok
   split at ok
   case' isTrue =>
-    obtain ⟨h, _, read, ok⟩ := eio_bind_ok ok
+    obtain ⟨h, _, read, ok⟩ := EIO.bind_ok ok
     split at ok
-    case isFalse => exact False.elim (eio_bind_throw_absurd ok)
-    obtain ⟨value, _, forwarded, ok⟩ := eio_bind_ok ok
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok forwarded
+    case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
+    obtain ⟨value, _, forwarded, ok⟩ := EIO.bind_ok ok
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok forwarded
     let selected := h.handoff
     have raw : handed json h.handoff := .inr ⟨h, (IO.ofExcept_ok read).1, rfl⟩
   case' isFalse =>
-    obtain ⟨h, _, read, ok⟩ := eio_bind_ok ok
-    obtain ⟨value, _, forwarded, ok⟩ := eio_bind_ok ok
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok forwarded
+    obtain ⟨h, _, read, ok⟩ := EIO.bind_ok ok
+    obtain ⟨value, _, forwarded, ok⟩ := EIO.bind_ok ok
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok forwarded
     let selected := h
     have raw : handed json h := .inl (IO.ofExcept_ok read).1
   all_goals
-    obtain ⟨_, _, _, ok⟩ := eio_bind_ok ok
-    obtain ⟨boundary, _, reopened, ok⟩ := eio_bind_ok ok
+    obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
+    obtain ⟨boundary, _, reopened, ok⟩ := EIO.bind_ok ok
     split at ok
-    case isFalse => exact False.elim (eio_bind_throw_absurd ok)
+    case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
     rename_i sameScope
-    obtain ⟨⟨⟩, _, pinned, ok⟩ := eio_bind_ok ok
+    obtain ⟨⟨⟩, _, pinned, ok⟩ := EIO.bind_ok ok
     dsimp +zetaDelta only at ok
     split at ok
-    case isFalse => exact False.elim (eio_bind_throw_absurd ok)
-    obtain ⟨work, _, _, ok⟩ := eio_bind_ok ok
+    case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
+    obtain ⟨work, _, _, ok⟩ := EIO.bind_ok ok
     split at ok
-    case isFalse => exact False.elim (eio_bind_throw_absurd ok)
-    obtain ⟨installable, _, _, ok⟩ := eio_bind_ok ok
-    obtain ⟨derivation, _, _, ok⟩ := eio_bind_ok ok
-    obtain ⟨claim, _, observedClaim, ok⟩ := eio_bind_ok ok
+    case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
+    obtain ⟨installable, _, _, ok⟩ := EIO.bind_ok ok
+    obtain ⟨derivation, _, _, ok⟩ := EIO.bind_ok ok
+    obtain ⟨claim, _, observedClaim, ok⟩ := EIO.bind_ok ok
     split at ok
     case h_2 =>
       rename_i noClaim
       cases claim
       · exact False.elim (noClaim _ rfl)
-      obtain ⟨hrep, rfl⟩ := eio_pure_ok ok
+      obtain ⟨hrep, rfl⟩ := EIO.pure_ok ok
       cases hrep
       exact ⟨_, boundary, ⟨selected.handle.key, selected.handle.dispatch⟩,
         _, selected, _, _, _, _, _, (IO.ofExcept_ok parsed).1, raw, rfl, (eq_of_beq sameScope).symm, rfl,
         reopened, pinned, observedClaim⟩
     split at ok
-    case h_2 => exact False.elim (eio_throw_absurd ok)
+    case h_2 => exact False.elim (EIO.throw_ok_absurd ok)
     split at ok
-    case isFalse => exact False.elim (eio_bind_throw_absurd ok)
-    obtain ⟨result, _, _, ok⟩ := eio_bind_ok ok
+    case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
+    obtain ⟨result, _, _, ok⟩ := EIO.bind_ok ok
     cases result with
     | none =>
       dsimp only at ok
-      exact False.elim (eio_throw_absurd ok)
+      exact False.elim (EIO.throw_ok_absurd ok)
     | some result =>
-      obtain ⟨_, _, _, ok⟩ := eio_bind_ok ok
-      cases (eio_pure_ok ok).1
+      obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
+      cases (EIO.pure_ok ok).1
 
 /-- A pending reply requires a routed ledger. The injected remote reader,
 ordinary SQLite and fixed PostgreSQL readers cannot request a retry. -/
@@ -146,20 +106,20 @@ public theorem PendingRoute.routed {request config dir grant remote t}
     try unfold observeNamed at read
     first
     | unfold LaunchLedger.observeClaim at read
-      obtain ⟨_, _, _, read⟩ := eio_bind_ok read
-      obtain ⟨_, _, _, read⟩ := eio_bind_ok read
-      try obtain ⟨_, _, _, read⟩ := eio_bind_ok read
-      cases (eio_pure_ok read).1
+      obtain ⟨_, _, _, read⟩ := EIO.bind_ok read
+      obtain ⟨_, _, _, read⟩ := EIO.bind_ok read
+      try obtain ⟨_, _, _, read⟩ := EIO.bind_ok read
+      cases (EIO.pure_ok read).1
     | split at read
-      · obtain ⟨_, _, _, done⟩ := eio_bind_ok read
-        cases (eio_pure_ok done).1
-      · obtain ⟨_, _, failed, _⟩ := eio_bind_ok read
-        exact False.elim (eio_throw_absurd failed)
+      · obtain ⟨_, _, _, done⟩ := EIO.bind_ok read
+        cases (EIO.pure_ok done).1
+      · obtain ⟨_, _, failed, _⟩ := EIO.bind_ok read
+        exact False.elim (EIO.throw_ok_absurd failed)
 
-variable {dir : Boundary} {grant : Binding} {s u t : Token} {path : System.FilePath}
+variable {dir : Boundary} {grant : Binding} {s u t : World} {path : System.FilePath}
 
 /-- Admission ends at the real input world of the action. -/
-public def Entered (dir : Boundary) (grant : Binding) (path : System.FilePath) (s u : Token) : Prop :=
+public def Entered (dir : Boundary) (grant : Binding) (path : System.FilePath) (s u : World) : Prop :=
   ∃ k, DecisionTarget dir grant s path k ∧ dir.decide path grant.admission.toUTF8 k = .ok true u
 
 /-- An IO exception from the action propagates at that same world. The
@@ -173,16 +133,16 @@ public theorem Entered.interrupted {Output : Type} {action : IO (Output × Optio
   refine ⟨⟨k, found, linked_of_decide won⟩, ?_⟩
   unfold DecisionTarget at found
   unfold Boundary.runRetaining
-  rw [io_bind, found]
+  rw [EIO.bind_eq, found]
   dsimp only
-  rw [io_bind, won]
+  rw [EIO.bind_eq, won]
   dsimp only
-  rw [ite_eq_left rfl, io_bind, failed]
+  rw [ite_eq_left rfl, EIO.bind_eq, failed]
 
 /-- Validate the decision namespace again and publish the version-two
 record with exactly the bytes supplied by the joined action. -/
 public def JoinRecorded (dir : Boundary) (grant : Binding) (path : System.FilePath)
-    (retained : Option String) (v t : Token) : Prop :=
+    (retained : Option String) (v t : World) : Prop :=
   ∃ w, (discard (dir.decisionFile grant) : IO Unit) v = .ok () w ∧
     let record : JoinedRecord := ⟨2, dir.name, grant.admission, retained⟩
     writeRecord (path.withExtension "quiescence") (toJson record).compress w = .ok () t
@@ -190,7 +150,7 @@ public def JoinRecorded (dir : Boundary) (grant : Binding) (path : System.FilePa
 /-- A returned failure value takes the same join path as success. This
 is an exact criterion at the same final world and retained bytes. -/
 public theorem Entered.returned {action : IO (Except IO.Error String × Option String)}
-    {result : Except IO.Error String} {retained : Option String} {v : Token}
+    {result : Except IO.Error String} {retained : Option String} {v : World}
     (entry : Entered dir grant path s u)
     (finished : action u = .ok (result, retained) v) :
     dir.runRetaining grant action s = .ok (some result) t ↔
@@ -198,22 +158,22 @@ public theorem Entered.returned {action : IO (Except IO.Error String × Option S
   obtain ⟨k, found, won⟩ := entry
   unfold DecisionTarget at found
   unfold Boundary.runRetaining
-  rw [io_bind, found]
+  rw [EIO.bind_eq, found]
   dsimp only
-  rw [io_bind, won]
+  rw [EIO.bind_eq, won]
   dsimp only
-  rw [ite_eq_left rfl, io_bind, finished]
+  rw [ite_eq_left rfl, EIO.bind_eq, finished]
   dsimp only
   constructor
   · intro ok
-    obtain ⟨⟨⟩, w, checked, ok⟩ := eio_bind_ok ok
-    obtain ⟨⟨⟩, _, written, ok⟩ := eio_bind_ok ok
-    obtain ⟨heq, rfl⟩ := eio_pure_ok ok
+    obtain ⟨⟨⟩, w, checked, ok⟩ := EIO.bind_ok ok
+    obtain ⟨⟨⟩, _, written, ok⟩ := EIO.bind_ok ok
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
     cases heq
     exact ⟨w, checked, written⟩
   · rintro ⟨w, checked, written⟩
     rw [EIO.bind_of_ok _ checked, EIO.bind_of_ok _ written]
-    exact eio_pure (some result) t
+    exact EIO.pure_eq (some result) t
 
 open Hydra.ExecutionAuthority (Attempt Guard Policy Safe)
 local notation "Run" => SupervisedExecution.Binding UInt64 UInt64 String
@@ -231,7 +191,7 @@ public theorem ManagerReply.authorized {config : Configuration} {installable : S
     {mode : BuildMode} {link : Option System.FilePath} {observed : CommandExit}
     {run : Run} (manager : ManagerReply config (buildUnitName run.identity)
       installable mode link observed s t)
-    (linked : Run → Physical → IO.Process.SpawnArgs → CommandExit → Token → Token → Token → Token → Prop)
+    (linked : Run → Physical → IO.Process.SpawnArgs → CommandExit → World → World → World → World → Prop)
     (supplies : let unit := buildUnitName run.identity
       let args := buildArguments config.nix unit installable mode link
       ∀ output, IO.Process.output (buildService config.systemdRun (buildProgram config) unit args)
@@ -299,7 +259,7 @@ public theorem settle_with_peer {Output Decision Read : Type} {Route Item : Type
     (both : r ∈ before.actual.outstanding ∧ peer ∈ before.actual.outstanding)
     (route : worker.ReleasesTo ledger)
     (done : worker.settle (bind r).handle s = .ok (.settled true) t)
-    (linked : Token → Token → Token → Token → Recovery.Quiescence → Nat → Prop)
+    (linked : World → World → World → World → Recovery.Quiescence → Nat → Prop)
     (prior : ∀ u v, ledger.release (bind r).handle.key (bind r).handle.dispatch.assignment u =
         .ok true v →
       ∃ a b receipt cut, linked u v a b receipt cut ∧

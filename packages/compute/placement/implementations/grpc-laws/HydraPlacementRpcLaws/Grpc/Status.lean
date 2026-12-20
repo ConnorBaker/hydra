@@ -1,7 +1,7 @@
 module
 
 public import HydraPlacementRpcLaws.Grpc.Routes
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpc.RemotePlanner
 import all HydraPlacementRpcLaws.Grpc
@@ -16,47 +16,7 @@ open Envelope (Limits)
 open Upload.Server (Planner)
 open _root_.Grpc (Server Status)
 open Hydra.Transport.Grpc (AddressResolver)
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-private theorem io_ofExcept_error_ne_ok {α : Type} {e : String} {a : α} {s t : Hydra.WP.World}
-    (h : IO.ofExcept (.error e : Except String α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  grind
-
-private theorem io_ofExcept_ok {α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : IO.ofExcept (.ok a : Except String α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-end
+open Hydra.WP
 
 /-- Exact causes of non-OK status after faithful request decoding and
 successful client validation. An oversized request precedes dispatch.
@@ -94,22 +54,22 @@ public theorem handler_refused
   unfold handlePlan at ran
   split at ran
   · next large =>
-    obtain ⟨hr, rfl⟩ := eio_pure_ok ran
+    obtain ⟨hr, rfl⟩ := EIO.pure_ok ran
     cases hr
     exact ⟨rfl, .requestTooLarge large rfl⟩
   rename_i size
   have fits := Nat.le_of_not_gt size
   simp only [codec, valid] at ran
-  obtain ⟨result, w, planned, rest⟩ := io_bind_ok.mp ran
+  obtain ⟨result, w, planned, rest⟩ := EIO.bind_ok ran
   cases result with
   | error denied =>
     dsimp only at rest
     split at rest
     · next ok =>
-      obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+      obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
       cases hr
       exact ⟨rfl, .invalidStatus fits denied planned ok⟩
-    · obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+    · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
       cases hr
       exact ⟨rfl, .rejected fits _ planned bad⟩
   | ok plan =>
@@ -117,7 +77,7 @@ public theorem handler_refused
     cases checked : s.validate plan with
     | error cause =>
       rw [checked] at rest
-      obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+      obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
       cases hr
       exact ⟨rfl, .invalidPlan fits plan cause planned checked⟩
     | ok checkedUnit =>
@@ -125,10 +85,10 @@ public theorem handler_refused
       simp only [checked] at rest
       split at rest
       · next large =>
-        obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+        obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
         cases hr
         exact ⟨rfl, .replyTooLarge fits plan planned checked large⟩
-      · obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+      · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
         cases hr
         cases bad
 
@@ -172,16 +132,16 @@ private theorem configured_call {remote : RemotePlanner} {resolve : AddressResol
       planEndpointBefore endpoint deadline s remote.limits resolve mid = .ok outcome after ∧
       result = outcome.mapError (fun cause => s!"remote planner: {cause.message}") := by
   unfold configuredPlanner at opened
-  obtain ⟨endpoint, _, checked, ret⟩ := io_bind_ok.mp opened
+  obtain ⟨endpoint, _, checked, ret⟩ := EIO.bind_ok opened
   cases validation : plannerEndpoint remote <;> rw [validation] at checked
-  · exact (io_ofExcept_error_ne_ok checked).elim
-  · obtain ⟨hc, rfl⟩ := io_ofExcept_ok checked
+  · cases (IO.ofExcept_ok checked).1
+  · obtain ⟨hc, rfl⟩ := IO.ofExcept_ok checked
     cases hc
-    obtain ⟨hr, rfl⟩ := eio_pure_ok ret
+    obtain ⟨hr, rfl⟩ := EIO.pure_ok ret
     cases hr
-    obtain ⟨deadline, mid, clock, attempt⟩ := io_bind_ok.mp returned
-    obtain ⟨outcome, _, called, rendered⟩ := io_bind_ok.mp attempt
-    obtain ⟨hre, rfl⟩ := eio_pure_ok rendered
+    obtain ⟨deadline, mid, clock, attempt⟩ := EIO.bind_ok returned
+    obtain ⟨outcome, _, called, rendered⟩ := EIO.bind_ok attempt
+    obtain ⟨hre, rfl⟩ := EIO.pure_ok rendered
     cases hre
     exact ⟨_, deadline, mid, outcome, rfl, rfl, clock, called, rfl⟩
 

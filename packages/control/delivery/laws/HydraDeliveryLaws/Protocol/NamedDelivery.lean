@@ -4,7 +4,7 @@ public import Cslib.Foundations.Control.Monad.IsMonadHom
 public import HydraDeliverySession.Protocol.NamedDelivery
 public import HydraDeliveryLaws.NamedDelivery.Confirmation
 public import HydraSessions.ReceiptHandoff.Retention
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraDeliveryApi.NamedDelivery.Core
 import all HydraDelivery.NamedDelivery
 import all HydraSessions.ReceiptHandoff
@@ -18,8 +18,6 @@ namespace Hydra.Protocol.NamedDelivery
 
 open Hydra.Controller.NamedDelivery
 open Hydra.WP Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 variable {A Q : Type}
 
@@ -67,76 +65,30 @@ Only calls made directly by the controller are visible here. -/
 
 variable {s t : World} {answer : Option A}
 
-section
-set_option experimental.vcgen true
-
-private theorem bind_ok {B : Type} {x : IO A} {f : A → IO B} {b : B} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro ok
-    apply Triple.of_ok ok
-    vcgen
-    subst_vars
-    rename_i a u hx _ _ hf
-    exact ⟨a, u, hx, hf⟩
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok f hx, hf]
-
-private theorem bind_error {B : Type} {x : IO A} {f : A → IO B} {e : IO.Error} :
-    (x >>= f) s = .error e t ↔ x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t := by
-  constructor
-  · intro err
-    apply Triple.of_error err
-    vcgen
-    · subst_vars
-      rename_i a u hx _ _ hf
-      exact .inr ⟨a, u, hx, hf⟩
-    · subst_vars
-      exact .inl (by assumption)
-  · rintro (hx | ⟨a, u, hx, hf⟩)
-    · rw [EIO.bind_of_error f hx]
-    · rw [EIO.bind_of_ok f hx, hf]
-
-private theorem pure_ok {a b : A} :
-    (pure a : IO A) s = .ok b t ↔ a = b ∧ s = t := by
-  refine Triple.iff_ok ?_
-  vcgen
-
-private theorem pure_error_absurd {B : Type} {a : B} {e : IO.Error} {u v : World} {P : Prop}
-    (err : (pure a : IO B) u = .error e v) : P :=
-  Triple.of_error err (Triple.pure a fun _ _ => True.intro)
-
-private theorem throw_ok_absurd {B : Type} {e : IO.Error} {a : B} {u v : World} {P : Prop}
-    (ok : (throw e : IO B) u = .ok a v) : P := by
-  apply Triple.of_ok ok
-  vcgen
-
-end
-
 /-- Exact correspondence at the effect boundary, in both directions. -/
 public theorem perform_iff (only : Bool) :
     perform send publish only s = .ok answer t ↔ Conversation send publish only answer s t := by
   cases only <;> cases answer <;>
     simp only [Conversation, exchange_iff, terminal, perform, Bool.false_eq_true, ↓reduceIte]
   case true.none | true.some =>
-    rw [bind_ok]
+    rw [EIO.bind_ok_iff]
     constructor
     · rintro ⟨r, u, hr, h⟩
-      cases r <;> simp_all [pure_ok]
+      cases r <;> simp_all [EIO.pure_ok_iff]
     · intro h
-      exact ⟨_, _, h, pure_ok.mpr ⟨rfl, rfl⟩⟩
+      exact ⟨_, _, h, EIO.pure_ok_iff.mpr ⟨rfl, rfl⟩⟩
   all_goals
-    simp only [bind_ok]
+    simp only [EIO.bind_ok_iff]
     constructor
     · rintro ⟨r, u, hr, h⟩
-      cases r <;> simp_all [pure_ok, bind_ok]
+      cases r <;> simp_all [EIO.pure_ok_iff, EIO.bind_ok_iff]
       obtain ⟨⟨⟩, v, pushed, a, w, got, last⟩ := h
-      cases a <;> simp [pure_ok] at last
+      cases a <;> simp [EIO.pure_ok_iff] at last
       grind
     · intro h
       rcases h with direct | ⟨u, v, need, push, received⟩
-      · exact ⟨_, _, direct, pure_ok.mpr ⟨rfl, rfl⟩⟩
-      · exact ⟨_, _, need, bind_ok.mpr ⟨(), v, push, bind_ok.mpr ⟨_, _, received, pure_ok.mpr ⟨rfl, rfl⟩⟩⟩⟩
+      · exact ⟨_, _, direct, EIO.pure_ok_iff.mpr ⟨rfl, rfl⟩⟩
+      · exact ⟨_, _, need, EIO.bind_ok_iff.mpr ⟨(), v, push, EIO.bind_ok_iff.mpr ⟨_, _, received, EIO.pure_ok_iff.mpr ⟨rfl, rfl⟩⟩⟩⟩
 
 /-- An exceptional attempt preserves the failing callback's error and
 final state. A refusal is a completed conversation returning none.
@@ -148,26 +100,26 @@ public theorem perform_error_iff (only : Bool) {e : IO.Error} :
         ∃ u, send .probe s = .ok .need u ∧
           (publish u = .error e t ∨
             ∃ v, publish u = .ok () v ∧ send .install v = .error e t) := by
-  cases only <;> simp only [perform, Bool.false_eq_true, ↓reduceIte] <;> rw [bind_error]
+  cases only <;> simp only [perform, Bool.false_eq_true, ↓reduceIte] <;> rw [EIO.bind_error_iff]
   · apply or_congr_right
     constructor
     · rintro ⟨r, u, probed, rest⟩
       cases r with
-      | confirmed | refused => exact pure_error_absurd rest
+      | confirmed | refused => exact (EIO.pure_error_absurd rest).elim
       | need =>
         refine ⟨u, probed, ?_⟩
-        rcases bind_error.mp rest with failed | ⟨_, v, pushed, installed⟩
+        rcases EIO.bind_error_iff.mp rest with failed | ⟨_, v, pushed, installed⟩
         · exact .inl failed
-        rcases bind_error.mp installed with failed | ⟨r, _, _, done⟩
+        rcases EIO.bind_error_iff.mp installed with failed | ⟨r, _, _, done⟩
         · exact .inr ⟨v, pushed, failed⟩
-        cases r <;> exact pure_error_absurd done
+        cases r <;> exact (EIO.pure_error_absurd done).elim
     · rintro ⟨u, probed, failed | ⟨v, pushed, failed⟩⟩
-      · exact ⟨_, u, probed, bind_error.mpr (.inl failed)⟩
-      · exact ⟨_, u, probed, bind_error.mpr
-          (.inr ⟨(), v, pushed, bind_error.mpr (.inl failed)⟩)⟩
+      · exact ⟨_, u, probed, EIO.bind_error_iff.mpr (.inl failed)⟩
+      · exact ⟨_, u, probed, EIO.bind_error_iff.mpr
+          (.inr ⟨(), v, pushed, EIO.bind_error_iff.mpr (.inl failed)⟩)⟩
   · apply or_iff_left_of_imp
     rintro ⟨r, _, _, done⟩
-    cases r <;> exact pure_error_absurd done
+    cases r <;> exact (EIO.pure_error_absurd done).elim
 
 /-- Translating a complete attempt agrees with translating its callbacks.
 The same phase-indexed answers determine whether publication is needed. -/
@@ -196,17 +148,6 @@ public theorem map_perform_iff {m : Type → Type} [Monad m]
     f (perform send publish only) s = .ok answer t ↔
       Conversation (fun p => f (send p)) (f publish) only answer s t := by
   rw [map_perform f h, perform_iff]
-
-section
-set_option experimental.vcgen true
-
-private theorem ofExcept_ok {x : Except String A} {a : A} :
-    (IO.ofExcept x) s = .ok a t ↔ x = .ok a ∧ s = t := by
-  refine Triple.iff_ok ?_
-  vcgen
-  all_goals grind
-
-end
 
 variable {session : Session} {call : Call} {p : Phase} {result : Response (Ack session) p}
 
@@ -259,17 +200,17 @@ public theorem send_origin
       (reply.request == Request.mk session.order nonce action) = true := by
   rw [exchange_iff] at h
   unfold Session.send at h
-  simp only [bind_ok, ofExcept_ok] at h
+  simp only [EIO.bind_ok_iff, IO.ofExcept_ok_iff] at h
   obtain ⟨a, _, ⟨ha, rfl⟩, bytes, u, _, h⟩ := h
   split at h
-  · simp only [bind_ok, ofExcept_ok] at h
+  · simp only [EIO.bind_ok_iff, IO.ofExcept_ok_iff] at h
     obtain ⟨reply, _, callOk, decoded, rfl⟩ := h
     refine ⟨a, _, reply, u, ?_, exchange_iff.mpr callOk, decode_origin ha decoded⟩
     unfold Session.action at ha
     split at ha <;> cases ha <;> simp_all [Routed]
-  · simp only [bind_ok] at h
+  · simp only [EIO.bind_ok_iff] at h
     obtain ⟨_, _, h, _⟩ := h
-    exact throw_ok_absurd h
+    exact (EIO.throw_ok_absurd h).elim
 
 variable {order : Order} {expected : Option String} {publisher : Publish} {json : Lean.Json}
 
@@ -280,12 +221,12 @@ public theorem delivered
       c.order = order ∧ c.expected = expected ∧
       Conversation (c.send call) (publisher c.order) c.expected.isSome (some a) s t := by
   unfold deliver at h
-  simp only [bind_ok, ofExcept_ok] at h
+  simp only [EIO.bind_ok_iff, IO.ofExcept_ok_iff] at h
   obtain ⟨c, _, ⟨prep, rfl⟩, a, _, run, h⟩ := h
   cases a with
-  | none => exact throw_ok_absurd h
+  | none => exact (EIO.throw_ok_absurd h).elim
   | some a =>
-    obtain ⟨rfl, rfl⟩ := pure_ok.mp h
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok_iff.mp h
     obtain ⟨ho, he, _⟩ := confirmed prep a
     exact ⟨c, a, prep, rfl, ho, he, (perform_iff ..).mp run⟩
 

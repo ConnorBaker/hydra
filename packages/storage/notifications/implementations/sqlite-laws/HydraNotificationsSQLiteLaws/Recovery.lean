@@ -9,7 +9,7 @@ import all HydraNotificationsJson.Recovery
 import all HydraNotifications.Notifications
 import HydraNotificationsLaws.Notifications
 import all HydraSqlApi.Batch
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraNotificationsSQLite.Recovery
 public import HydraNotificationsJsonLaws.Recovery
 
@@ -20,15 +20,13 @@ open Lean (ToJson FromJson)
 open JournalJson
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
 /-- A successful resume records the path and checks the lineage guard
 again on every transaction, including reads. The caller must exclude forks. -/
 public theorem resume_pinned {executable database : System.FilePath} {pin : String}
-    {history : History} {s t : Token} (opened : resume executable database pin s = .ok history t) :
+    {history : History} {s t : World} (opened : resume executable database pin s = .ok history t) :
     ∃ resolved u, Hydra.Sql.SQLite.absoluteDatabasePath database s = .ok resolved u ∧
       Pinned history executable resolved pin := by
   apply Triple.of_ok opened
@@ -88,7 +86,7 @@ private theorem literal_ok {α : Type} [ToJson α] [FromJson α] [DecidableEq α
     (h : Canonical α) (a : α) : literal a = pure (blob (encode a)) := by
   simp [literal, h a invalid, blob]
 
-private theorem write_ok {history : History} {command key exact : String} {s t : Token}
+private theorem write_ok {history : History} {command key exact : String} {s t : World}
     {result : WriteResult} (run : history.run (transaction command key exact) s = .ok (tag result) t) :
     write history command key exact s = .ok result t := by
   unfold write
@@ -109,7 +107,7 @@ local notation "Row" => Occurrence I D P
 /-- The exact protected INSERT returned the status read in its transaction.
 Supply one durable commit at this cut, including on a replay or refusal. -/
 public def Record (history : History) (scope : String) (raw after : Raw) (state : Ledger)
-    (row : Row) (s t : Token) : Prop :=
+    (row : Row) (s t : World) : Prop :=
   Snapshot raw state ∧ after = (effect raw (encodeRow row) none).2 ∧
   history.run (mutation (encodeScope scope) (encodeRow row) none) s =
     .ok (effect raw (encodeRow row) none).1 t
@@ -117,33 +115,33 @@ public def Record (history : History) (scope : String) (raw after : Raw) (state 
 /-- A transport error at the INSERT. The caller must independently identify
 a committed cut to apply the post-state law after reply loss. -/
 public def LostRecord (history : History) (scope : String) (raw after : Raw) (state : Ledger)
-    (row : Row) (cause : IO.Error) (s t : Token) : Prop :=
+    (row : Row) (cause : IO.Error) (s t : World) : Prop :=
   Snapshot raw state ∧ after = (effect raw (encodeRow row) none).2 ∧
   history.run (mutation (encodeScope scope) (encodeRow row) none) s = .error cause t
 
 /-- A committed guarded UPDATE and the line emitted under its write lock. -/
 public def Acknowledge (history : History) (scope : String) (raw after : Raw) (state : Ledger)
-    (row : Row) (receipt : R) (s t : Token) : Prop :=
+    (row : Row) (receipt : R) (s t : World) : Prop :=
   Snapshot raw state ∧ after = (effect raw (encodeRow row) (some (encode receipt))).2 ∧
   history.run (mutation (encodeScope scope) (encodeRow row) (some (encode receipt))) s =
     .ok (effect raw (encodeRow row) (some (encode receipt))).1 t
 
 /-- Lost observation of an UPDATE with a separately witnessed commit. -/
 public def LostAcknowledge (history : History) (scope : String) (raw after : Raw) (state : Ledger)
-    (row : Row) (receipt : R) (cause : IO.Error) (s t : Token) : Prop :=
+    (row : Row) (receipt : R) (cause : IO.Error) (s t : World) : Prop :=
   Snapshot raw state ∧ after = (effect raw (encodeRow row) (some (encode receipt))).2 ∧
   history.run (mutation (encodeScope scope) (encodeRow row) (some (encode receipt))) s = .error cause t
 
 /-- One successful scoped key query and the raw BLOB columns it returned. -/
 public def Lookup (history : History) (scope : String) (raw : Raw) (state : Ledger)
-    (key : I) (s t : Token) : Prop :=
+    (key : I) (s t : World) : Prop :=
   Snapshot raw state ∧ ∃ answer,
     history.run (selectEntry (encodeScope scope) (encode key)) s = .ok answer t ∧
       LookupAnswer (raw (encode key)) answer
 
 variable [DecidableEq I] [DecidableEq D] [DecidableEq P] [DecidableEq R]
   {history : History} {scope : String} {raw after : Raw} {state : State I D P R}
-  {row : Occurrence I D P} {receipt : R} {s t : Token}
+  {row : Occurrence I D P} {receipt : R} {s t : World}
 
 /-- Convert the status from the insert or its fallback SELECT. -/
 public theorem Record.result (h : Record history scope raw after state row s t) :
@@ -269,7 +267,7 @@ public theorem LostAcknowledge.committed {cause : IO.Error}
 /-- Count and output lines must come from one primary-key scan. A correct
 count alone admits duplicate lines or substitutions from another read. -/
 public def Pending (history : History) (scope : String) (raw : Raw) (state : Ledger)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   Snapshot raw state ∧ ∃ (table : String → Raw) (entries : TableRows) (lines : List String) (answer : String),
     table (encodeScope scope) = raw ∧
     (∀ j k e, ((j, k), e) ∈ entries ↔ table j k = some e) ∧

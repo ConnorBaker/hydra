@@ -3,6 +3,7 @@ module
 public import HydraSystemLaws.Web.Jobsets.PublicationReads
 import all HydraStore.PublicationEvidence
 import all HydraSystemLaws.Store.PublicationRefinement
+public import HydraFoundationProof.WP
 
 /-! Interpret the paths shown for one registered job at one receiving
 observation. The origin capture here covers precisely the selected roots.
@@ -11,7 +12,7 @@ The caller still supplies report attribution and destination coherence. -/
 namespace Hydra.Web.Jobsets.PublicationReads
 
 open Hydra.Jobset Hydra.Evaluator Hydra.Store
-open PublicationEvidence PublicationRefinement
+open PublicationEvidence PublicationRefinement Hydra.WP
 
 local notation "Input" => Evaluation.InputObservation Nat String (Array String)
 local notation "History" => Evaluation.MembershipHistory Journal.Attempt Nat String (Array String)
@@ -44,7 +45,7 @@ public theorem capture_reads_iff {Fact : Type*}
     {transcript : Store.Realization.ChainObservation} {origin receiving : Receipt}
     (query : Joint.Query (request run name job) transcript origin)
     (checked : matchesBundle name job transcript.terminal.output? builds = true)
-    {nix : System.FilePath} {client : Nix.Client} {s t : ST.Internal.Void IO.RealWorld}
+    {nix : System.FilePath} {client : Nix.Client} {s t : World}
     (namespaceEq : query.scope.storeDir = origin.scope.storeDir)
     (selector : client.store = query.selector)
     (roots : origin.roots.toList.toFinset = query.selected.result.roots)

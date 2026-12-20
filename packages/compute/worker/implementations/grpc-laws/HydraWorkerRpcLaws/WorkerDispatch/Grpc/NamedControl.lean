@@ -18,7 +18,7 @@ import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
 import all HydraWorkerRpcLaws.Grpc.Routes
 import all HydraWorkerServer.Grpc
 import all HydraWorkerServerLaws.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Pair Control replies at an ordinary or managed named realization worker.
 Continuity across replacements still requires a shared authority history. -/
@@ -32,40 +32,9 @@ open Hydra.Agent.Grpc (Request RouteAuthority)
 open Hydra.Protocol.AuthorityCall (Answered Value answered_iff)
 open Hydra.WorkerExecution (StartResult)
 open Hydra.Agent.Grpc (encodeRequest checkedReply serviceName methodName)
-open Hydra.WP hiding World
-open Std.WP
-
-private theorem eio_bind_ok {α β : Type} {x : IO α} {f : α → IO β}
-    {b : β} {s t : ST.Internal.Void IO.RealWorld} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error => trivial
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok r v => intro hr hv; subst hr hv; exact ⟨a, u, ha, hfa⟩
-    | error => trivial
-
-private theorem eio_pure_ok {α : Type} {a b : α} {s t : ST.Internal.Void IO.RealWorld}
-    (ok : (pure a : IO α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hs hr ht => ⟨hr, hs.symm.trans ht⟩)
-
-private theorem eio_map_ok {α β : Type} {f : α → β} {x : IO α} {b : β}
-    {s t : ST.Internal.Void IO.RealWorld} (ok : (f <$> x) s = .ok b t) :
-    ∃ a, x s = .ok a t ∧ f a = b := by
-  rw [map_eq_pure_bind] at ok
-  obtain ⟨a, u, hx, hp⟩ := eio_bind_ok ok
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok hp
-  exact ⟨a, hx, rfl⟩
+open Hydra.WP Std.WP
 open Hydra.Agent.Grpc (interpret)
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
 local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
 
@@ -155,7 +124,7 @@ private theorem invoked {body : ByteArray} {status : _root_.Grpc.Status}
   cases seen : l.route.read s with
   | error =>
     simp only [Refusal.caught_bind, seen] at ran
-    obtain ⟨hpair, _⟩ := eio_pure_ok ran
+    obtain ⟨hpair, _⟩ := EIO.pure_ok ran
     cases hpair
     cases good
   | ok pair u =>
@@ -169,10 +138,10 @@ private theorem invoked {body : ByteArray} {status : _root_.Grpc.Status}
         split at ran
         · rename_i reply v applied
           cases encoded : checkedReply q reply scope <;> rw [encoded] at ran
-          · obtain ⟨hpair, _⟩ := eio_pure_ok ran
+          · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
             cases hpair
             cases good
-          · obtain ⟨hpair, rfl⟩ := eio_pure_ok ran
+          · obtain ⟨hpair, rfl⟩ := EIO.pure_ok ran
             cases hpair
             obtain ⟨pin, checked⟩ := ReservationScope.permitsWorker_iff.mp permit
             cases activation with
@@ -180,13 +149,13 @@ private theorem invoked {body : ByteArray} {status : _root_.Grpc.Status}
             | some enabled =>
               obtain ⟨rfl, claimant⟩ := ReservationScope.permits_scoped_iff.mp checked
               exact ⟨u, reply, ⟨history, seen, pin, claimant, allowed⟩, applied, encoded⟩
-        · obtain ⟨hpair, _⟩ := eio_pure_ok ran
+        · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
           cases hpair
           cases good
-      · obtain ⟨hpair, _⟩ := eio_pure_ok ran
+      · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
         cases hpair
         cases good
-    · obtain ⟨hpair, _⟩ := eio_pure_ok ran
+    · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
       cases hpair
       cases good
 
@@ -226,9 +195,6 @@ public theorem Paired.control (pair : Paired server call q scope a b s t)
   cases Except.ok.inj (checked.symm.trans accepted)
   exact ⟨u, permitted, action, fun _ => answered_iff.mpr ⟨rfl, rfl, action⟩⟩
 
-private theorem io_pure {X : Type} (f : IO X) : (f >>= pure) = f := by
-  exact bind_pure f
-
 private theorem nonobserve {q : Request} (other : q.command ≠ .observe) :
     l.control scope q = Agent.Grpc.ordinaryControl l.worker q := by
   unfold Listener.control
@@ -251,7 +217,9 @@ public theorem Paired.bind (pair : Paired server call ⟨h, .bind⟩ scope a b s
   rw [nonobserve (q := ⟨h, .bind⟩) (by simp)] at action
   unfold Agent.Grpc.ordinaryControl Agent.Grpc.interpret at action
   dsimp only at action
-  obtain ⟨boundRes, bound, hrep⟩ := eio_map_ok action
+  rw [map_eq_pure_bind] at action
+  obtain ⟨boundRes, _, bound, hp⟩ := EIO.bind_ok action
+  obtain ⟨hrep, rfl⟩ := EIO.pure_ok hp
   cases hrep
   exact ⟨u, permit, bound, fun eq => Worker.bind_attachment (eq ▸ bound)⟩
 
@@ -267,7 +235,9 @@ public theorem Paired.start (pair : Paired server call ⟨h, .start⟩ scope a b
   rw [nonobserve (q := ⟨h, .start⟩) (by simp)] at action
   unfold Agent.Grpc.ordinaryControl Agent.Grpc.interpret at action
   dsimp only at action
-  obtain ⟨startedRes, started, hrep⟩ := eio_map_ok action
+  rw [map_eq_pure_bind] at action
+  obtain ⟨startedRes, _, started, hp⟩ := EIO.bind_ok action
+  obtain ⟨hrep, rfl⟩ := EIO.pure_ok hp
   cases hrep
   exact ⟨u, permit, started, fun eq journal => Worker.start_handoff (eq ▸ started) journal⟩
 
@@ -302,12 +272,12 @@ public theorem Paired.observe (pair : Paired server call ⟨h, .observe⟩ scope
       simpa [Listener.control, mode] using action
     have unfolded := served
     unfold Agent.Grpc.managedControl at unfolded
-    obtain ⟨initial, v, first, done⟩ := eio_bind_ok unfolded
-    cases initial <;> try exact False.elim (by cases (eio_pure_ok done).1)
+    obtain ⟨initial, v, first, done⟩ := EIO.bind_ok unfolded
+    cases initial <;> try exact False.elim (by cases (EIO.pure_ok done).1)
     case observation seen =>
       cases seen with
       | some sample =>
-        obtain ⟨heq, rfl⟩ := eio_pure_ok done
+        obtain ⟨heq, rfl⟩ := EIO.pure_ok done
         cases heq
         exact .inl (cached first)
       | none =>
@@ -327,7 +297,9 @@ public theorem Paired.settle (pair : Paired server call ⟨h, .settle⟩ scope a
   rw [nonobserve (q := ⟨h, .settle⟩) (by simp)] at action
   unfold Agent.Grpc.ordinaryControl Agent.Grpc.interpret at action
   dsimp only at action
-  obtain ⟨settledRes, settled, hrep⟩ := eio_map_ok action
+  rw [map_eq_pure_bind] at action
+  obtain ⟨settledRes, _, settled, hp⟩ := EIO.bind_ok action
+  obtain ⟨hrep, rfl⟩ := EIO.pure_ok hp
   cases hrep
   exact ⟨u, permit, settled⟩
 
@@ -344,25 +316,20 @@ public theorem settlement_without_pairing (grant : Grant) (scope : String) (s : 
     | .confirmQuiescence => .phase (some .quiescent)
     | .settle => .settlement (.settled true)
     | _ => .observation none, ?_⟩
-  have eio_pure : ∀ {α : Type} (a : α) (u : World), (pure a : IO α) u = .ok a u := fun a u =>
-    Triple.ok_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
   have lift_pure : ∀ {α : Type} (a : α) (u : World),
       (liftM (pure a : BaseIO α) : IO α) u = .ok a u := fun a u =>
-    Triple.ok_of (Triple.intro fun w hw => hw ▸
-      (Spec.monadLift_BaseIO_EIO (ε := IO.Error) (pure a)
-        (fun r' v' => r' = a ∧ v' = u) (fun _ _ => False)).le_wp u
-        ((Triple.pure (m := BaseIO) a (fun _ hs => hs ▸ ⟨rfl, rfl⟩)).le_wp u rfl))
+    (EIO.lift_BaseIO_eq (pure a) u).trans (by rw [BaseIO.pure_eq])
   have call_ok : ∀ (c : Command) (r : Reply) (u : World),
       (liftM (pure (.ok r) : BaseIO (Except Hydra.Agent.Control.Failure Reply)) >>= fun __do_lift =>
         (pure (Except.mapError (Error.command c) __do_lift) : IO (Except Error Reply))) u =
       .ok (.ok r) u := fun c r u => by
     rw [EIO.bind_of_ok _ (lift_pure _ _)]
-    exact eio_pure _ _
+    exact EIO.pure_eq _ _
   dsimp only [Client.retire, Client.bind, Client.call]
   rw [ExceptT.run_bind, EIO.bind_of_ok _ (by
     rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]
     dsimp only
-    exact eio_pure _ _)]
+    exact EIO.pure_eq _ _)]
   dsimp only
   simp only [↓reduceIte]
   rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]
@@ -373,6 +340,6 @@ public theorem settlement_without_pairing (grant : Grant) (scope : String) (s : 
   rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]
   dsimp only
   rw [ExceptT.run_pure]
-  exact eio_pure _ _
+  exact EIO.pure_eq _ _
 
 end Hydra.Controller.WorkerDispatch.Client.NamedControl

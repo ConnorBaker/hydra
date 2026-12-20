@@ -4,7 +4,7 @@ public import HydraCompletionPostgres.Promotion
 public import HydraCompletionPostgres.Gate
 public import Lean.Data.Json
 import all HydraCompletionPostgres.Promotion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Completion.Postgres.Promotion
 
@@ -20,7 +20,7 @@ set_option experimental.vcgen true
 
 /-- One direct replica sample at the release call. Its pinned database,
 optional installation directory, open route and source timeline all refer to the captured read. -/
-public def ReadCut.Replayed (cut : ReadCut) (s t : ST.Internal.Void IO.RealWorld)
+public def ReadCut.Replayed (cut : ReadCut) (s t : World)
     (applied : Position) (value : String) : Prop :=
   ∃ row, observeReplica cut s = .ok row t ∧
     row.directory = cut.standbyDirectory ∧ row.database = cut.database ∧
@@ -33,7 +33,7 @@ public def ReadCut.Replayed (cut : ReadCut) (s t : ST.Internal.Void IO.RealWorld
 
 /-- Every released answer comes from the original scalar read and carries
 coverage by the applied position of that same qualifying standby sample. -/
-public theorem ReadCut.released {cut : ReadCut} {s t : ST.Internal.Void IO.RealWorld}
+public theorem ReadCut.released {cut : ReadCut} {s t : World}
     {applied : Position} {value : String}
     (ok : cut.release s = .ok (some (applied, value)) t) :
     applied.Covers cut.required ∧ cut.Replayed s t applied value := by
@@ -54,7 +54,7 @@ public theorem ReadCut.released {cut : ReadCut} {s t : ST.Internal.Void IO.RealW
 insertion bound at the expected gate. The caller supplies the physical
 session and the interpretation of the trusted SQL. -/
 public def ReadCut.Admitted (cut : ReadCut) (plan : Plan) (statement : String)
-    (s t : ST.Internal.Void IO.RealWorld) (value : String)
+    (s t : World) (value : String)
     (pin : Option Gate.WriterPin := none) (standbyDirectory : Option String := none) : Prop :=
   cut.plan = plan ∧ cut.standbyDirectory = standbyDirectory ∧
   cut.statement = statement ∧ cut.required.Covers plan.request.watermark ∧
@@ -68,7 +68,7 @@ public def ReadCut.Admitted (cut : ReadCut) (plan : Plan) (statement : String)
 standby sample covering its insertion bound. Earlier failed probes do not
 supply this evidence or change the answer. -/
 public theorem ReadCut.protected_read {cut : ReadCut} {plan : Plan} {statement : String}
-    {s t u v : ST.Internal.Void IO.RealWorld} {applied : Position} {value : String}
+    {s t u v : World} {applied : Position} {value : String}
     {pin : Option Gate.WriterPin} {standbyDirectory : Option String}
     (captured : plan.captureRead statement pin standbyDirectory s = .ok cut t)
     (released : cut.release u = .ok (some (applied, value)) v) :
@@ -79,12 +79,9 @@ public theorem ReadCut.protected_read {cut : ReadCut} {plan : Plan} {statement :
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, same⟩ := checked
   unfold Plan.captureRead at captured
   split at captured
-  · have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : World}
-        (h : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-      apply Triple.of_ok h; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-    have hbatch : ∃ result, plan.readTransaction pin (readBatch plan statement) s = .ok result t ∧
+  · have hbatch : ∃ result, plan.readTransaction pin (readBatch plan statement) s = .ok result t ∧
         decodeRead plan statement result standbyDirectory = some cut := by
-      obtain ⟨result, w, hbatch, hmatch⟩ := step captured
+      obtain ⟨result, w, hbatch, hmatch⟩ := EIO.bind_ok captured
       cases hdec : decodeRead plan statement result standbyDirectory with
       | none => rw [hdec] at hmatch; exfalso; apply Triple.of_ok hmatch; vcgen
       | some got =>
@@ -106,7 +103,7 @@ public theorem ReadCut.protected_read {cut : ReadCut} {plan : Plan} {statement :
 
 /-- Fields of the same successful candidate read, with the writer gate
 checked and the physical timeline and flush position parsed. -/
-public def ReadWriter (plan : Plan) (s t : ST.Internal.Void IO.RealWorld)
+public def ReadWriter (plan : Plan) (s t : World)
     (timeline flushed : Nat) (history : String) : Prop :=
   ∃ candidate, observe plan s = .ok candidate t ∧
     candidate.systemId = toString plan.systemId ∧ candidate.inRecovery = false ∧
@@ -116,7 +113,7 @@ public def ReadWriter (plan : Plan) (s t : ST.Internal.Void IO.RealWorld)
 
 /-- A recovered writer report credits source history only through both the
 direct parent fork and the descendant's flush position. -/
-public theorem replay_writer_cut {plan : Plan} {s t : ST.Internal.Void IO.RealWorld}
+public theorem replay_writer_cut {plan : Plan} {s t : World}
     {request : Request} {position : Position}
     (success : (backend plan).replay plan.request s =
       .ok (some ⟨request, .writer, position⟩) t) :
@@ -124,14 +121,6 @@ public theorem replay_writer_cut {plan : Plan} {s t : ST.Internal.Void IO.RealWo
     ∃ timeline flushed history fork, ReadWriter plan s t timeline flushed history ∧
       directFork? history plan.sourceTimeline timeline = some fork ∧
       position = ⟨plan.request.watermark.lineage, min flushed fork⟩ := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : World}
-      (h : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    apply Triple.of_ok h; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  have pure_ok_iff {α : Type} (a b : α) (u v : World) :
-      (pure a : IO α) u = .ok b v ↔ a = b ∧ u = v := by
-    constructor
-    · intro h; apply Triple.of_ok h; vcgen <;> subst_vars <;> rfl
-    · rintro ⟨rfl, rfl⟩; exact Triple.ok_of (by vcgen)
   dsimp only [backend, replayM, liftOption] at success
   have hopt_bind : ∀ {m : Type → Type} [Monad m] {α β : Type} (x : OptionT m α) (f : α → OptionT m β),
       (x >>= f).run = (x.run >>= fun | some a => (f a).run | none => pure none) := fun _ _ => rfl
@@ -157,8 +146,8 @@ public theorem replay_writer_cut {plan : Plan} {s t : ST.Internal.Void IO.RealWo
   · rw [pure_bind] at success
     dsimp only at success
     rw [hopt_bind, hrdr_bind, hopt_lift] at success
-    obtain ⟨candidateOpt, u, read, success⟩ := step success
-    obtain ⟨candidate, u', read, hCand⟩ := step read
+    obtain ⟨candidateOpt, u, read, success⟩ := EIO.bind_ok success
+    obtain ⟨candidate, u', read, hCand⟩ := EIO.bind_ok read
     have hcand : candidateOpt = some candidate ∧ u' = u := by
       apply Triple.of_ok hCand; vcgen <;> subst_vars <;> rfl
     obtain ⟨rfl, hu'⟩ := hcand
@@ -170,12 +159,12 @@ public theorem replay_writer_cut {plan : Plan} {s t : ST.Internal.Void IO.RealWo
     | none =>
       rw [check] at success
       dsimp only at success
-      cases (pure_ok_iff ..).mp success |>.1
+      cases (EIO.pure_ok_iff ..).mp success |>.1
     | some checked =>
       rw [check] at success
       dsimp only at success
       rw [hopt_pure] at success
-      obtain ⟨hObs, rfl⟩ := (pure_ok_iff ..).mp success
+      obtain ⟨hObs, rfl⟩ := (EIO.pure_ok_iff ..).mp success
       have hObs' := Option.some.inj hObs
       simp only [report, Hydra.Completion.Promotion.Observation.mk.injEq] at hObs'
       obtain ⟨hReq, hRole, hApp⟩ := hObs'
@@ -200,7 +189,7 @@ public theorem replay_writer_cut {plan : Plan} {s t : ST.Internal.Void IO.RealWo
           Option.bind_eq_some_iff.mpr applied, parsed, file, cursor⟩
   · rw [pure_bind] at success
     dsimp only at success
-    cases (pure_ok_iff ..).mp success |>.1
+    cases (EIO.pure_ok_iff ..).mp success |>.1
 
 end
 

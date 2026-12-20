@@ -7,7 +7,7 @@ import all HydraWorkerRpc.Grpc.Footprint.Group
 import all HydraQueueRpc.Planning.WorkerLocality
 import all HydraSystemLaws.Queue.Planning.WorkerLocality.Grpc.Exchange
 import all HydraNixExecution.LaunchScope.Footprint
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! One grouped footprint exchange. The wire carries the ordered proposals.
 Only the worker projects these to descriptors and then to derivation roots.
@@ -22,40 +22,10 @@ open Hydra.Controller.NamedRealizationConsumer (Route)
 open Hydra.Protocol.AuthorityCall
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Observer" => Array String → IO (Option Nat)
 
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {handle : ε → EIO ε α}
-    {a : α} {s t : Token} (h : tryCatch x handle s = .ok a t) :
-    x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ handle e u = .ok a t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  · left; assumption
-  · right; exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem liftM_toBaseIO_ok {α : Type} {x : IO α} {s u : Token} {r : Except IO.Error α}
-    (h : (liftM x.toBaseIO : IO (Except IO.Error α)) s = .ok r u) :
-    (∃ a, r = .ok a ∧ x s = .ok a u) ∨ (∃ e, r = .error e ∧ x s = .error e u) := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  · subst_vars; exact .inl ⟨_, rfl, by assumption⟩
-  · subst_vars; exact .inr ⟨_, rfl, by assumption⟩
-
 variable {route : Route} {scope : String} {calls : Array Call}
-  {obs : Observer} {s t : Token} {n deadline : Nat}
+  {obs : Observer} {s t : World} {n deadline : Nat}
 
 /-- Recover the ordered batch, actual fetch, and surrounding clock reads.
 The route and comparison deadlines both apply. -/
@@ -72,35 +42,40 @@ public theorem client_ok (ok : observeGroup route scope calls deadline s = .ok (
       decodeReply (encodeRequest nonce scope calls) bytes = some n := by
   unfold observeGroup at ok
   split at ok
-  case isFalse => cases (eio_pure_ok ok).1
+  case isFalse => cases (EIO.pure_ok ok).1
   rename_i port
   unfold client at ok
   change (tryCatch _ _ : IO (Option Nat)) s = _ at ok
-  rcases tryCatch_ok ok with raw | ⟨_, _, _, hCatch⟩
-  swap
-  · cases (eio_pure_ok hCatch).1
-  obtain ⟨limit, u, pre, h⟩ := eio_bind_ok raw
+  have successful : ∀ {action : IO (Option Nat)},
+      (tryCatch action fun _ => pure none) s = .ok (some n) t → action s = .ok (some n) t := by
+    intro action hok
+    apply Triple.of_ok hok
+    set_option experimental.vcgen true in vcgen <;> subst_vars
+    · assumption
+    · rename_i hCatch; cases hCatch
+  have raw := successful ok
+  obtain ⟨limit, u, pre, h⟩ := EIO.bind_ok raw
   dsimp only at h
-  obtain ⟨now, z, first, h⟩ := eio_bind_ok h
+  obtain ⟨now, z, first, h⟩ := EIO.bind_ok h
   split at h
-  case isFalse => cases (eio_pure_ok h).1
+  case isFalse => cases (EIO.pure_ok h).1
   rename_i early
-  obtain ⟨nonce, w, draw, h⟩ := eio_bind_ok h
+  obtain ⟨nonce, w, draw, h⟩ := EIO.bind_ok h
   cases dec : decodeRequest route.claimant scope (encodeRequest nonce scope calls) with
-  | error => rw [dec] at h; cases (eio_pure_ok h).1
+  | error => rw [dec] at h; cases (EIO.pure_ok h).1
   | ok decoded =>
     rw [dec] at h
     dsimp only at h
     split at h
-    case isFalse => cases (eio_pure_ok h).1
+    case isFalse => cases (EIO.pure_ok h).1
     subst decoded
-    obtain ⟨bytes, y, sent, h⟩ := eio_bind_ok h
-    obtain ⟨after, r, last, h⟩ := eio_bind_ok h
+    obtain ⟨bytes, y, sent, h⟩ := EIO.bind_ok h
+    obtain ⟨after, r, last, h⟩ := EIO.bind_ok h
     split at h
-    case isFalse => cases (eio_pure_ok h).1
+    case isFalse => cases (EIO.pure_ok h).1
     rename_i timely
     simp only [Array.all_eq_true_iff_forall_mem, beq_iff_eq] at early
-    obtain ⟨accepted, rfl⟩ := eio_pure_ok h
+    obtain ⟨accepted, rfl⟩ := EIO.pure_ok h
     exact ⟨port.1, port.2, early.1, early.2.1, early.2.2.2, limit, u, now, z, nonce,
       w, bytes, y, after, pre, first, early.2.2.1, draw, dec, sent, last, timely, accepted⟩
 
@@ -133,7 +108,7 @@ public theorem unsupported
 /-- Invert an OK handler on the very request checked by the caller. Even
 zero requires an explicit count from the worker-side callback. -/
 public theorem handler_ok {k : UInt64} {scope : String} {obs : Observer}
-    {request reply : ByteArray} {status : _root_.Grpc.Status} {s t : Token} {c : Array Call}
+    {request reply : ByteArray} {status : _root_.Grpc.Status} {s t : World} {c : Array Call}
     (dec : decodeRequest k scope request = .ok c)
     (run : handle k scope obs request s = .ok (reply, status) t)
     (good : status.code = .ok) :
@@ -142,26 +117,29 @@ public theorem handler_ok {k : UInt64} {scope : String} {obs : Observer}
   unfold handle at run
   rw [dec] at run
   dsimp only at run
-  obtain ⟨out, u, raw, rest⟩ := eio_bind_ok run
-  let act := obs (c.map (·.request.descriptor))
-  rcases liftM_toBaseIO_ok raw with ⟨answer, rfl, measured⟩ | ⟨e, rfl, _⟩
-  · cases answer with
+  obtain ⟨out, u, raw, rest⟩ := EIO.bind_ok run
+  have hraw := EIO.lift_BaseIO_ok raw
+  cases out with
+  | error =>
+    obtain ⟨hEq, _⟩ := EIO.pure_ok rest
+    cases (Prod.mk.inj hEq).2
+    cases good
+  | ok answer =>
+    have measured := EIO.toBaseIO_eq_ok.mp hraw
+    cases answer with
     | none =>
-      obtain ⟨hEq, _⟩ := eio_pure_ok rest
+      obtain ⟨hEq, _⟩ := EIO.pure_ok rest
       cases (Prod.mk.inj hEq).2
       cases good
     | some value =>
       dsimp only at rest
       split at rest
-      · obtain ⟨hEq, rfl⟩ := eio_pure_ok rest
+      · obtain ⟨hEq, rfl⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj hEq).1
         exact ⟨value, measured, by assumption, rfl⟩
-      · obtain ⟨hEq, _⟩ := eio_pure_ok rest
+      · obtain ⟨hEq, _⟩ := EIO.pure_ok rest
         cases (Prod.mk.inj hEq).2
         cases good
-  · obtain ⟨hEq, _⟩ := eio_pure_ok rest
-    cases (Prod.mk.inj hEq).2
-    cases good
 
 /-- At the decoded message boundary, an OK response requires exactly
 one request and a count returned by the observer on its descriptors. -/
@@ -178,7 +156,7 @@ public theorem dispatch_ok {k : UInt64} {scope : String}
   | error =>
     unfold handle at handled
     rw [decoded] at handled
-    cases (eio_pure_ok handled).1
+    cases (EIO.pure_ok handled).1
     cases good
   | ok calls =>
     obtain ⟨measured, observed⟩ := handler_ok decoded handled good
@@ -196,13 +174,13 @@ public structure Query where
   calls : Array Call
 
 /-- The observer is invoked on the exact descriptor projection. -/
-public def answers (obs : Observer) (s t : Token) (q : Query) (n : Nat) : Prop :=
+public def answers (obs : Observer) (s t : World) (q : Query) (n : Nat) : Prop :=
   decodeRequest q.claimant q.scope (encodeRequest q.nonce q.scope q.calls) = .ok q.calls ∧
   obs (q.calls.map (·.request.descriptor)) s = .ok (some n) t ∧ (toString n).utf8ByteSize ≤ 64
 
 /-- Complete the projected endpoints, leaving a response attributed to
 the supplied query, independently of the previous service cell. -/
-public def Delivered (obs : Observer) (s t : Token) (sent heard : Query) (n : Nat) : Prop :=
+public def Delivered (obs : Observer) (s t : World) (sent heard : Query) (n : Nat) : Prop :=
   ∀ old : Value Query Nat, ∃ events final,
     serviceLts.MTr (initial (answers obs s t) sent old) events final ∧
     (∀ role, final.net role = .nil) ∧ final.store .client () = .response heard n
@@ -258,20 +236,20 @@ public theorem measured {nix : System.FilePath} {profiles : Std.HashMap String P
   have invoked := read
   unfold footprintGroup at read
   split at read
-  case isFalse => cases (eio_pure_ok read).1
+  case isFalse => cases (EIO.pure_ok read).1
   cases found : (calls.map (·.request.descriptor)).mapM (footprintSelection profiles) with
-  | none => rw [found] at read; cases (eio_pure_ok read).1
+  | none => rw [found] at read; cases (EIO.pure_ok read).1
   | some selected =>
     rw [found] at read
     dsimp only at read
     cases head : selected[0]? with
-    | none => rw [head] at read; cases (eio_pure_ok read).1
+    | none => rw [head] at read; cases (EIO.pure_ok read).1
     | some row =>
       obtain ⟨worker, first⟩ := row
       rw [head] at read
       dsimp only at read
       split at read
-      case isFalse => cases (eio_pure_ok read).1
+      case isFalse => cases (EIO.pure_ok read).1
       rename_i same
       simp only [Array.all_eq_true_iff_forall_mem, beq_iff_eq] at same
       exact ⟨nonce, u, v, selected, worker, first, exchange_iff.mpr ⟨rfl, dec, invoked, size⟩,

@@ -3,7 +3,7 @@ module
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 public import HydraSqlSQLite.Client
 public import HydraSqlApi.Batch
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 public import HydraSqlSQLiteLaws.Client
 
@@ -23,63 +23,21 @@ open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt ReportAt)
 open Hydra.Controller.ReportMaterialization
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
-section
-set_option experimental.vcgen true
+private theorem pure_apply {ε α : Type} (x : α) (s : World) :
+    (pure x : EIO ε α) s = .ok x s :=
+  EIO.pure_eq x s
 
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
+private theorem throw_apply {ε α : Type} (e : ε) (s : World) :
+    (throw e : EIO ε α) s = .error e s :=
+  EIO.throw_eq e s
 
-private theorem throw_apply {ε α : Type} (e : ε) (s : Token) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  vcgen
-
-private theorem throw_bind_ne_ok {ε α β : Type} {e : ε} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (throw e >>= f) s = .ok b t → False := by
-  intro h
-  apply Triple.of_ok h
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem lift_base_apply {ε α : Type} (x : BaseIO α) (s : Token) :
-    (liftM x : EIO ε α) s = .ok (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    apply Triple.ok_of
-    vcgen <;> grind
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] (a : α) (s : Token) :
-    IO.ofExcept (Except.ok (ε := ε) a) s = .ok a s := by
-  apply Triple.ok_of
-  vcgen <;> grind
-
-private theorem io_ofExcept_error_ne_ok {ε α : Type} [ToString ε] {e : ε} {b : α} {s t : Token} :
-    IO.ofExcept (Except.error e : Except ε α) s = .ok b t → False := by
-  intro h
-  apply Triple.of_ok h
-  vcgen
-  grind
-
-end
 local notation "Writer" => RealizationHandoff.Registry Attempt (List String) String ByteArray
 local notation "Row" => ReportAt (Iets.Report × String)
 local notation "Batch" => Journal.Page ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 local notation "Pending" => Item (Except String ByteArray)
 
-variable {s t : Token} {journal : SQLite.Journal} {registry : Writer} {limits : Array Limit}
+variable {s t : World} {journal : SQLite.Journal} {registry : Writer} {limits : Array Limit}
     {rules : Array Rule} {work : Descriptor} {grant : RecordedGrant}
     {sqlite ledger : System.FilePath} {page : Batch} {before : SQLite.Position}
 
@@ -94,15 +52,15 @@ private theorem Opened.handle (opened : Opened sqlite ledger journal) :
   obtain ⟨maximum, scope, a, b, handle⟩ := opened
   unfold SQLite.openJournal at handle
   split at handle
-  case isFalse => exact False.elim (throw_bind_ne_ok handle)
-  rw [bind_ok] at handle
+  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at handle; cases handle)
+  rw [EIO.bind_ok_iff] at handle
   obtain ⟨status, u, _, loaded⟩ := handle
   split at loaded
   · dsimp only at loaded
     rw [pure_apply] at loaded
     cases loaded
     exact ⟨_, _, rfl⟩
-  · exact False.elim (throw_bind_ne_ok loaded)
+  · exact False.elim (by rw [EIO.bind_throw_eq] at loaded; cases loaded)
 
 /-- The exact query sent to the SQLite adapter for a nonempty page. -/
 public def priorQuery (grant : RecordedGrant) (rows : SQLite.Rows) : String :=
@@ -134,7 +92,7 @@ private theorem lines_exact {step : String → SQLite.Rows → IO (ForInStep SQL
   | nil => rw [List.forIn_nil] at parsed; rw [pure_apply] at parsed; cases parsed; simp
   | cons line lines ih =>
     rw [List.forIn_cons] at parsed
-    obtain ⟨step', u, one, tail⟩ := bind_ok.mp parsed
+    obtain ⟨step', u, one, tail⟩ := EIO.bind_ok parsed
     rcases hstep line start s step' u one with
       ⟨blank, rfl, rfl⟩ |
       ⟨nonblank, ordinal, report, ord, bytes, value, splitLine, number, blob, dec, rfl, rfl⟩
@@ -150,7 +108,7 @@ private theorem lines_exact {step : String → SQLite.Rows → IO (ForInStep SQL
 
 /-- The exact original grant and pinned policy are checked together with this query. -/
 public def GrantRead (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
-    (sql : String) (s : Token) (result : String) (t : Token) : Prop :=
+    (sql : String) (s : World) (result : String) (t : World) : Prop :=
   SQLite.readGrant sqlite ledger scope grant sql s = .ok result t
 
 /-- Relate the actual journal read to its batch and the cells parsed from
@@ -165,13 +123,13 @@ public theorem Opened.prior {rows prior : SQLite.Rows}
   change SQLite.prior sqlite ledger scope grant rows s = .ok prior t at read
   unfold SQLite.prior at read
   simp only [nonempty, Bool.false_eq_true, ↓reduceIte] at read
-  obtain ⟨result, v, query, parse⟩ := bind_ok.mp read
-  obtain ⟨answers, w, lines, returned⟩ := bind_ok.mp parse
+  obtain ⟨result, v, query, parse⟩ := EIO.bind_ok read
+  obtain ⟨answers, w, lines, returned⟩ := EIO.bind_ok parse
   rw [pure_apply] at returned
   cases returned
   exact ⟨result, v, query, fun row => by
-    have hstep : ∀ (line : String) (answers : SQLite.Rows) (s : Token)
-        (res : ForInStep SQLite.Rows) (u : Token),
+    have hstep : ∀ (line : String) (answers : SQLite.Rows) (s : World)
+        (res : ForInStep SQLite.Rows) (u : World),
         (if line.isEmpty = true then pure (ForInStep.yield answers)
           else
             match line.splitOn ":" with
@@ -201,26 +159,26 @@ public theorem Opened.prior {rows prior : SQLite.Rows}
         have nonempty := Bool.eq_false_iff.mpr nonblank
         rcases hsplit : line.splitOn ":" with _ | ⟨ordinal, _ | ⟨report, _ | ⟨_, _⟩⟩⟩ <;>
           rw [hsplit] at h <;> dsimp only at h
-        · exact False.elim (throw_bind_ne_ok h)
-        · exact False.elim (throw_bind_ne_ok h)
+        · exact False.elim (by rw [EIO.bind_throw_eq] at h; cases h)
+        · exact False.elim (by rw [EIO.bind_throw_eq] at h; cases h)
         · cases hord : ordinal.toNat? with
-          | none => rw [hord] at h; dsimp only at h; exact False.elim (throw_bind_ne_ok h)
+          | none => rw [hord] at h; dsimp only at h; exact False.elim (by rw [EIO.bind_throw_eq] at h; cases h)
           | some ord =>
             rw [hord] at h; dsimp only at h
             cases hblob : Hydra.Sql.decodeBlob report with
-            | none => rw [hblob] at h; dsimp only at h; exact False.elim (throw_bind_ne_ok h)
+            | none => rw [hblob] at h; dsimp only at h; exact False.elim (by rw [EIO.bind_throw_eq] at h; cases h)
             | some bytes =>
               rw [hblob] at h; dsimp only at h
-              obtain ⟨value, v', decoded, push⟩ := bind_ok.mp h
+              obtain ⟨value, v', decoded, push⟩ := EIO.bind_ok h
               cases hd : IetsJournal.decodeReport bytes with
-              | error => rw [hd] at decoded; exact False.elim (io_ofExcept_error_ne_ok decoded)
+              | error => rw [hd] at decoded; exact False.elim (by simp only [IO.ofExcept_eq, EIO.throw_eq] at decoded; cases decoded)
               | ok event =>
-                rw [hd, io_ofExcept_ok] at decoded
+                rw [hd, IO.ofExcept_ok_eq, EIO.pure_eq] at decoded
                 cases decoded
                 rw [pure_apply] at push
                 cases push
                 exact .inr ⟨nonempty, ordinal, report, ord, bytes, value, rfl, hord, hblob, hd, rfl, rfl⟩
-        · exact False.elim (throw_bind_ne_ok h)
+        · exact False.elim (by rw [EIO.bind_throw_eq] at h; cases h)
     simpa using lines_exact hstep lines row⟩
 
 /-- External prior-query contract at this visit. The SQL answer is taken
@@ -229,7 +187,7 @@ runs. The decoded nonblank cells must cover exactly the first
 matching rows of the requested names. Repetition, missing blank cells and order of rows
 are immaterial. -/
 @[expose] public def Lookup (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
-    (prefixRows : List Row) (next : Nat) (rows : SQLite.Rows) (s : Token) : Prop :=
+    (prefixRows : List Row) (next : Nat) (rows : SQLite.Rows) (s : World) : Prop :=
   rows.isEmpty = false → ∀ result t, GrantRead sqlite ledger scope grant (priorQuery grant rows) s result t →
     ∃ suffix : List Row, (∀ row ∈ suffix, next ≤ row.ordinal) ∧
       ∀ row, (∃ line ∈ result.splitOn "\n", Cell line row) ↔
@@ -298,7 +256,7 @@ public inductive Replay (sqlite ledger : System.FilePath) (registry : Writer)
   | empty : Replay sqlite ledger registry limits rules grant work [] ⟨0, none⟩
   /-- One returned append, including the actual query at the prior-read state. -/
   | append {prefixRows : List Row} {before : SQLite.Position} {journal : SQLite.Journal}
-      {page : Batch} {s t : Token}
+      {page : Batch} {s t : World}
       (history : Replay sqlite ledger registry limits rules grant work prefixRows before)
       (opened : Opened sqlite ledger journal)
       (lookup : Lookup sqlite ledger journal.scope grant prefixRows before.next page.reports s)
@@ -338,7 +296,7 @@ private theorem ordinals {xs : List Row} {i stop next : Nat} {last : Std.Legacy.
   | nil => rw [List.forIn_nil] at checked; rw [pure_apply] at checked; cases checked; simp
   | cons row xs ih =>
     rw [List.forIn_cons] at checked
-    obtain ⟨step, u, first, more⟩ := bind_ok.mp checked
+    obtain ⟨step, u, first, more⟩ := EIO.bind_ok checked
     have lt : i < stop := by simp at size; omega
     have pull : Std.Stream.next? [i:stop] = some (i, [i+1:stop]) := by
       simp [Std.Stream.next?, lt]
@@ -351,17 +309,17 @@ private theorem ordinals {xs : List Row} {i stop next : Nat} {last : Std.Legacy.
       cases first
       have rest := ih (i := i+1) (by simp at size; omega) more
       exact ⟨by simp [List.range'_succ, eq_of_beq valid, rest.1, Nat.add_assoc], rest.2⟩
-    · exact False.elim (throw_bind_ne_ok first)
+    · exact False.elim (by rw [EIO.bind_throw_eq] at first; cases first)
 
 private theorem toBase_ok {α β : Type} {action : IO α} (f : Except IO.Error α → IO β)
-    {s u : Token} {value : α} (h : action s = .ok value u) :
+    {s u : World} {value : α} (h : action s = .ok value u) :
     ((liftM action.toBaseIO : IO (Except IO.Error α)) >>= f) s = f (.ok value) u := by
-  erw [EIO.bind_of_ok _ (lift_base_apply action.toBaseIO s), EIO.toBaseIO_eq_ok.mpr h]
+  erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq action.toBaseIO s), EIO.toBaseIO_eq_ok.mpr h]
 
 private theorem toBase_error {α β : Type} {action : IO α} (f : Except IO.Error α → IO β)
-    {s u : Token} {cause : IO.Error} (h : action s = .error cause u) :
+    {s u : World} {cause : IO.Error} (h : action s = .error cause u) :
     ((liftM action.toBaseIO : IO (Except IO.Error α)) >>= f) s = f (.error cause) u := by
-  erw [EIO.bind_of_ok _ (lift_base_apply action.toBaseIO s), EIO.toBaseIO_eq_error.mpr h]
+  erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq action.toBaseIO s), EIO.toBaseIO_eq_error.mpr h]
 
 private theorem interruption {observe : IO (Option SQLite.Position)} {cause : IO.Error} :
     SQLite.interrupted observe cause s ≠ .ok () t := by
@@ -392,7 +350,7 @@ public theorem Opened.consecutive (opened : Opened sqlite ledger journal)
     exact absurd done interruption
   | ok val u =>
     unfold SQLite.writePage at action
-    obtain ⟨last, v, test, _⟩ := bind_ok.mp action
+    obtain ⟨last, v, test, _⟩ := EIO.bind_ok action
     change forIn page.reports [:page.reports.size] (index before.next) s = .ok last v at test
     rw [← Array.forIn_toList] at test
     simpa using (ordinals (by simp) test).1

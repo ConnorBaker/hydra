@@ -4,7 +4,7 @@ public import HydraAdmissionRpc.Shard.Calls
 public import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 public import HydraSystemLaws.EvaluationRpc.Start.Observation
 public import HydraEvaluationLaws.Remote.Poll
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraIngestion.Remote
 import all HydraEvaluationLaws.Remote.Poll
 import all HydraSystemLaws.EvaluationRpc.Start.Observation
@@ -16,7 +16,6 @@ namespace Hydra.Controller.ParallelEvaluation
 
 open Hydra.Evaluator Hydra.Evaluator.Grpc.Start.Legacy Hydra.Protocol
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 section
 set_option experimental.vcgen true
@@ -27,7 +26,7 @@ private theorem first_page (input : Input) {geometry : ShardPlanner.Geometry}
     (attempt : origin.attempt = q.request.attempt)
     (profile : input.profileBindingFrom origin.binding = some q.binding)
     (reader : Journal.Reader ByteArray ByteArray ByteArray)
-    {u v : Token} {limit : Nat} {progress : Remote.Progress ByteArray Row IetsJournal.TerminalOutcome} :
+    {u v : World} {limit : Nat} {progress : Remote.Progress ByteArray Row IetsJournal.TerminalOutcome} :
     let initial : Cursor := Remote.Cursor.initial origin.attempt origin.binding
     Remote.poll (readerFor input chunk origin reader) initial limit u = .ok (.ok progress) v →
     ∃ page, (readerFor input chunk origin reader).readPage q.request.attempt 0 limit u =
@@ -58,7 +57,7 @@ public theorem Calls.attributed_first_page (input : Input) {geometry : ShardPlan
     (profile : input.profileBindingFrom origin.binding = some q.binding)
     (endpoint : Grpc.Endpoint) (claimant : UInt64)
     (ordinary : origin.authority.startsWith JournalAuthority.marker = false)
-    {i : Invocation} {prior : Entry} {a : Profiles.Admission} {s t u v : Token}
+    {i : Invocation} {prior : Entry} {a : Profiles.Admission} {s t u v : World}
     {limit : Nat} {progress : Remote.Progress ByteArray Row IetsJournal.TerminalOutcome}
     (paired : Delivered i q endpoint s t) (faithful : i.Faithful q prior) :
     let calls := Calls.attributed (.grpc origin.authority claimant endpoint) q.operation
@@ -94,7 +93,7 @@ open Hydra.Evaluation.Prelaunch (begin)
 This includes the actual qualified call before the shard adapter forgets
 the receipt index. The provider supplies the begin rule for that invocation. -/
 public structure ProtectedAdmission (id : JournalAuthority.Id) (endpoint : Grpc.Endpoint)
-    (q : Submission) (i : Invocation) (prior : Entry) (a : Profiles.Admission) (s t : Token) : Prop where
+    (q : Submission) (i : Invocation) (prior : Entry) (a : Profiles.Admission) (s t : World) : Prop where
   received : ∃ receipt : JournalAuthority.Receipt id Profiles.Admission,
     Grpc.Start.startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t ∧
     receipt.value = a
@@ -104,7 +103,7 @@ public structure ProtectedAdmission (id : JournalAuthority.Id) (endpoint : Grpc.
   exchange : Exchange i q prior (begin prior q.source).2 (.accepted (admission a))
 
 variable {id server : JournalAuthority.Id} {endpoint : Grpc.Endpoint}
-    {q : Submission} {i : Invocation} {prior : Entry} {a : Profiles.Admission} {s t : Token}
+    {q : Submission} {i : Invocation} {prior : Entry} {a : Profiles.Admission} {s t : World}
 
 /-- Invert the actual protected shard opening. A successful reply went
 through StartAtAuthority, with no legacy or read-only success branch. -/
@@ -146,7 +145,7 @@ public theorem ProtectedAdmission.classify (accepted : ProtectedAdmission id end
 for the same attempt must be an exact replay, even on another listener.
 Both submissions agree on every field. -/
 public theorem ProtectedAdmission.replay {other : Grpc.Endpoint} {later : Submission}
-    {j : Invocation} {u v : Token}
+    {j : Invocation} {u v : World}
     (first : ProtectedAdmission id endpoint q i prior .admitted s t)
     (next : ProtectedAdmission id other later j (begin prior q.source).2 a u v)
     (attempt : q.request.attempt = later.request.attempt) :
@@ -172,7 +171,7 @@ public theorem Calls.protected_first_page (input : Input) {geometry : ShardPlann
     (attempt : origin.attempt = q.request.attempt)
     (profile : input.profileBindingFrom origin.binding = some q.binding)
     (authority : origin.authority = id.val) (claimant : UInt64)
-    {u v : Token} {limit : Nat} {progress : Remote.Progress ByteArray Row IetsJournal.TerminalOutcome}
+    {u v : World} {limit : Nat} {progress : Remote.Progress ByteArray Row IetsJournal.TerminalOutcome}
     (paired : Authority.Delivered i server id q endpoint s t)
     (faithful : i.Faithful q prior) :
     let calls := Calls.attributed (.grpcProtected id claimant endpoint) q.operation

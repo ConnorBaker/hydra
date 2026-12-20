@@ -60,59 +60,56 @@ def settleSupersededWithPolicy (decode : ExecutionDecoder) (store : Store)
     (endpoint : Endpoint StartFailure)
     (call : GrantCall) (assignment : Hydra.Completion.Authorized.Assignment)
     (quiescent : Seal → IO Bool) (enablePrelaunch : Bool)
-    (policy : Option (FailurePolicy call assignment)) : IO (Except (Error StartFailure) Settlement) := do
-  let ⟨descriptor, checked, recorded⟩ ← match ← checkedUsing interpret store.authority endpoint call with
-    | .ok checked => pure checked
-    | .error error => return .error error
-  unless recorded == assignment do return .error .unconfirmedGrant
-  match ← observeSeal decode checked call assignment with
+    (policy : Option (FailurePolicy call assignment)) : IO (Except (Error StartFailure) Settlement) :=
+  ExceptT.run do
+  let ⟨descriptor, checked, recorded⟩ ← ExceptT.mk (checkedUsing interpret store.authority endpoint call)
+  unless recorded == assignment do throw .unconfirmedGrant
+  match ← ExceptT.lift (observeSeal decode checked call assignment) with
   | .error (.journal .unknownAttempt) => pure ()
-  | .error cause => return .error cause
-  | .ok none => return .ok .open
+  | .error cause => throw cause
+  | .ok none => return .open
   | .ok (some evidence) =>
     unless evidence.terminal.outcome == Prelaunch.outcome do
       if let some classify := policy then
         match outcome : evidence.terminal.outcome with
         | .commandFailed code diagnostic =>
           if exact : evidence.call = call ∧ evidence.assignment = assignment then
-            unless ← quiescent evidence do return .ok (.awaitingQuiescence evidence)
+            unless ← quiescent evidence do return .awaitingQuiescence evidence
             let .definitive ← classify ⟨⟨evidence, code, diagnostic, outcome⟩, exact.1, exact.2⟩
-              | return .ok (.withheldDecision evidence)
-            return .ok (← settleSeal (executionAdapter decode).proposal store.authority evidence (fun _ => pure true))
-          return .error .unconfirmedSeal
+              | return .withheldDecision evidence
+            return ← settleSeal (executionAdapter decode).proposal store.authority evidence (fun _ => pure true)
+          throw .unconfirmedSeal
         | _ => pure ()
-      return .ok (← settleSeal (executionAdapter decode).proposal store.authority evidence quiescent)
-    if !enablePrelaunch then return .ok (.awaitingQuiescence evidence)
-  unless enablePrelaunch do return .ok .open
-  let .bound route _ := checked | return .ok .open
+      return ← settleSeal (executionAdapter decode).proposal store.authority evidence quiescent
+    if !enablePrelaunch then return .awaitingQuiescence evidence
+  unless enablePrelaunch do return .open
+  let .bound route _ := checked | return .open
   let some winner ← store.winnerWhileHeld call.key
       ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩
-    | return .ok .open
-  unless assignment < winner.assignment && winner.operation != call.operation do return .ok .open
+    | return .open
+  unless assignment < winner.assignment && winner.operation != call.operation do return .open
   let successor ← match interpret winner.descriptor with
     | .ok decoded => pure decoded
-    | .error message => return .error (.invalidDescriptor message)
+    | .error message => throw (.invalidDescriptor message)
   if successor.authority = descriptor.authority ∧ successor.attempt = descriptor.attempt then
-    return .error .sharedAttempt
+    throw .sharedAttempt
   let request : Prelaunch.Request :=
     ⟨descriptor.attempt, descriptor.profile, descriptor.profileBinding.toUTF8, descriptor.operation⟩
-  if let .error message := request.validate then return .error (.invalidDescriptor message)
-  let receipt ← match ← route.prelaunch request with
-    | .error cause => return .error (.prelaunch cause)
+  if let .error message := request.validate then throw (.invalidDescriptor message)
+  let receipt ← match ← ExceptT.lift (route.prelaunch request) with
+    | .error cause => throw (.prelaunch cause)
     | .ok receipt => pure receipt
   match receipt.value with
-  | .occupied => return .ok .open
-  | .conflict => return .error .sharedAttempt
+  | .occupied => return .open
+  | .conflict => throw .sharedAttempt
   | .created | .replayed => pure ()
-  let evidence ← match ← observeSeal decode checked call assignment with
-    | .error error => return .error error
-    | .ok none => return .error .unconfirmedSeal
-    | .ok (some checked) => pure checked
+  let some evidence ← ExceptT.mk (observeSeal decode checked call assignment)
+    | throw .unconfirmedSeal
   unless evidence.terminal.reportCount == 0 && evidence.terminal.outcome == Prelaunch.outcome &&
-      evidence.joined.isNone do return .error .unconfirmedSeal
+      evidence.joined.isNone do throw .unconfirmedSeal
   let .stale ← store.authority.resolve call.key call.request.claimant assignment .failed
-    | return .error .unconfirmedGrant
-  return .ok (.settled evidence .stale (← store.authority.release call.key assignment))
+    | throw .unconfirmedGrant
+  return .settled evidence .stale (← store.authority.release call.key assignment)
 
 /-- Settle using the original one-shot evaluator interpretation. -/
 def settleSuperseded (decode : ExecutionDecoder) (store : Store) (endpoint : Endpoint StartFailure)

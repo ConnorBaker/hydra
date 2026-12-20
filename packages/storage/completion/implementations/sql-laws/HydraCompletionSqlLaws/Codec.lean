@@ -6,15 +6,13 @@ public import HydraCompletionApi.GrantRecovery
 public import HydraSqlApi.Batch
 public import HydraSqlApi.Identifier
 import all HydraCompletionSql.Codec
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Completion
 
 namespace Sql
 
 open Hydra.WP Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 section
 set_option experimental.vcgen true

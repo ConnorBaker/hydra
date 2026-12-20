@@ -4,7 +4,7 @@ public import HydraWorker.ExecutionAuthority.Observation
 public import HydraQueue.NamedRealizationConsumer
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraWorkerSession.Protocol.WorkerControl.Exchange
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueue.NamedRealizationConsumer
 import all HydraWorkerSession.Protocol.WorkerControl.Exchange
 public import HydraWorkerLaws.ExecutionAuthority.Observation
@@ -22,51 +22,6 @@ open Hydra.Agent.Control (DispatchHandle Reply Snapshot)
 open Hydra.Protocol.WorkerControl
 open Hydra.WorkerExecution (Phase)
 open Hydra.WP Std.WP
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem base_bind {α β : Type} (x : BaseIO α) (f : α → BaseIO β) (s : Token) :
-    (x >>= f) s = f (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a t =>
-    cases hf : f a t with
-    | mk b u =>
-      apply Triple.BaseIO_of
-      vcgen <;> grind
-
-private theorem io_bind_assoc {α β γ : Type} (x : IO α) (f : α → IO β) (g : β → IO γ) (s : Token) :
-    ((x >>= f) >>= g) s = (x >>= fun a => f a >>= g) s := by
-  cases hx : x s with
-  | error e u =>
-    rw [EIO.bind_of_error _ (EIO.bind_of_error _ hx), EIO.bind_of_error _ hx]
-  | ok a u =>
-    have hxf : (x >>= f) s = f a u := EIO.bind_of_ok _ hx
-    rw [EIO.bind_of_ok _ hx]
-    cases hf : f a u with
-    | error e v =>
-      rw [EIO.bind_of_error _ (by rw [hxf, hf]), EIO.bind_of_error _ hf]
-    | ok b v =>
-      rw [EIO.bind_of_ok _ (by rw [hxf, hf]), EIO.bind_of_ok _ hf]
-
-end
 
 /-- The concrete generic client independently verifies both ledger handles
 before observing their shared authority and activation. -/
@@ -92,15 +47,15 @@ private theorem NamedClient.checked {id : Identity} {ledger : Ledger id} {tr : S
   unfold Hydra.Controller.NamedRealizationConsumer.Ledger.client Ledger.verify
   congr 1
   funext s
-  exact (io_bind_assoc _ _ _ s).symm
+  exact congrFun (bind_assoc _ _ _).symm s
 
 private theorem named (id : Identity) (check : IO Unit) (tr : ScopedTransport) (h : DispatchHandle)
-    (c : Command) (r : Reply) (s t : Token)
+    (c : Command) (r : Reply) (s t : World)
     (call : Sent (checkedClient id check tr) h c r s t) :
     ∃ u, check s = .ok () u ∧ (tr.send id.scope h c).toIO u = .ok (.ok r) t := by
   unfold Sent checkedClient at call
   dsimp only at call
-  rw [BaseIO.toIO_eq_ok, base_bind] at call
+  rw [BaseIO.toIO_eq_ok, BaseIO.bind_eq] at call
   cases checked : check s with
   | error cause u =>
     rw [EIO.toBaseIO_eq_error.mpr checked] at call
@@ -118,15 +73,15 @@ private theorem named (id : Identity) (check : IO Unit) (tr : ScopedTransport) (
     rw [← BaseIO.toIO_eq_ok] at call
     exact ⟨u, by cases x; rfl, call⟩
 
-private theorem route_ok {id : Identity} {read : IO (String × Option String)} {s u : Token}
+private theorem route_ok {id : Identity} {read : IO (String × Option String)} {s u : World}
     (verified : verifyObserved id read s = .ok () u) :
     ReservationScope.valid id.scope ∧ read s = .ok (id.history, some id.scope) u := by
   unfold verifyObserved at verified
-  obtain ⟨seen, v, read, done⟩ := bind_ok.mp verified
+  obtain ⟨seen, v, read, done⟩ := EIO.bind_ok verified
   split at done
   · rename_i good
     obtain ⟨rfl, valid⟩ := (show seen = (id.history, some id.scope) ∧ _ from by simpa using good)
-    rw [pure_apply] at done
+    rw [EIO.pure_eq] at done
     cases done
     exact ⟨valid, read⟩
   · have hthrow : ∀ e, (throw e : IO Unit) v = .error e v := by
@@ -138,21 +93,21 @@ private theorem route_ok {id : Identity} {read : IO (String × Option String)} {
     cases done
 
 private theorem checked_scope {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
-    (c : Command) (r : Reply) (s t : Token)
+    (c : Command) (r : Reply) (s t : World)
     {client : Client} (via : Checked ledger tr client) (call : Sent client h c r s t) :
     Hydra.Agent.ReservationScope.valid id.scope ∧
     ∃ v u, ledger.observe v = .ok (id.history, some id.scope) u ∧
       (tr.send id.scope h c).toIO u = .ok (.ok r) t := by
   obtain ⟨setup, rfl⟩ := via
   obtain ⟨u, checked, called⟩ := named id _ tr h c r s t call
-  obtain ⟨_, _, _, post'⟩ := bind_ok.mp checked
+  obtain ⟨_, _, _, post'⟩ := EIO.bind_ok checked
   obtain ⟨valid, read⟩ := route_ok post'
   exact ⟨valid, _, _, read, called⟩
 
 /-- Verification succeeds and the observed route supplies the scope passed
 to the transport. This does not identify the remote peer. -/
 public theorem observed_scope {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
-    (c : Command) (r : Reply) (s t : Token)
+    (c : Command) (r : Reply) (s t : World)
     {client : Client} (via : NamedClient ledger tr client) (call : Sent client h c r s t) :
     Hydra.Agent.ReservationScope.valid id.scope ∧
     ∃ v u, ledger.observe v = .ok (id.history, some id.scope) u ∧
@@ -165,7 +120,7 @@ alone says nothing about the local reply or which invocation produced it. -/
 @[expose] public def Matched {Output Decision : Type}
     (worker : Worker UInt64 UInt64 String Output Decision) (id : Identity)
     (handle : DispatchHandle) (snapshot : Snapshot) (activation : String) (allowed : UInt64)
-    (serverStart serverEnd : Token) : Prop :=
+    (serverStart serverEnd : World) : Prop :=
   ReservationScope.permitsWorker worker.ledgerIdentity (some id.history) (some activation)
     allowed handle.dispatch.claimant id.scope = true ∧
   ∃ seen, worker.observe handle serverStart = .ok (some seen) serverEnd ∧
@@ -214,7 +169,7 @@ public abbrev Projection {Output Decision : Type} (id : Identity)
     (observe : IO (String × Option String)) (tr : ScopedTransport) (grant : Grant)
     (snapshot : Snapshot) (worker : Worker UInt64 UInt64 String Output Decision)
     (activation : String) (allowed : UInt64) (verified : Scoped.Origin → Prop)
-    (linked : Token → Token → Token → Token → Prop) : Prop :=
+    (linked : World → World → World → World → Prop) : Prop :=
     ReservationScope.valid id.scope ∧ worker.ledgerIdentity = some id.history ∧
     activation = id.scope ∧ allowed = grant.handle.dispatch.claimant ∧
     (∃ x u v a b rows, observe x = .ok (id.history, some id.scope) u ∧
@@ -227,11 +182,11 @@ public abbrev Projection {Output Decision : Type} (id : Identity)
         Exchange.completed o snapshot.phase finish
 
 private theorem advance_checked {id : Identity} {ledger : Ledger id} {tr : ScopedTransport}
-    {client : Client} {grant : Grant} {accept snapshot started completion} {s t : Token}
+    {client : Client} {grant : Grant} {accept snapshot started completion} {s t : World}
     {Output Decision : Type} {worker : Worker UInt64 UInt64 String Output Decision}
     {activation : String} {allowed : UInt64}
     (verified : Scoped.Origin → Prop)
-    (linked : Token → Token → Token → Token → Prop)
+    (linked : World → World → World → World → Prop)
     (via : Checked ledger tr client)
     (advance : client.advance grant accept s =
       .ok (.ok (.observed (some snapshot) started completion)) t)
@@ -257,11 +212,11 @@ the handle and phase. Both projected endpoints admit that singleton exchange.
 A relation ignoring its arguments allows reuse of a past observation. Neither
 causal delivery nor continuity with the other commands is established. -/
 public theorem advance_projection {id : Identity} {ledger : Ledger id} {tr : ScopedTransport}
-    {client : Client} {grant : Grant} {accept snapshot started completion} {s t : Token}
+    {client : Client} {grant : Grant} {accept snapshot started completion} {s t : World}
     {Output Decision : Type} {worker : Worker UInt64 UInt64 String Output Decision}
     {activation : String} {allowed : UInt64}
     (verified : Scoped.Origin → Prop)
-    (linked : Token → Token → Token → Token → Prop)
+    (linked : World → World → World → World → Prop)
     (via : NamedClient ledger tr client)
     (advance : client.advance grant accept s =
       .ok (.ok (.observed (some snapshot) started completion)) t)

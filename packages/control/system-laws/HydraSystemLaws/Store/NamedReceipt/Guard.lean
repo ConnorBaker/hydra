@@ -5,7 +5,7 @@ public import HydraSystemLaws.Store.NamedReceipt.Recovery
 import all HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
 import all HydraStore.Retention
 import all HydraStore.PublicationEvidence
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
 
@@ -13,53 +13,9 @@ namespace Hydra.Store.Retention
 
 open PublicationEvidence
 open Hydra.WP Std.WP
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 variable {s t : World} {registry : Registry} {key : String} {retained : Retained}
   {handoff : IO Unit}
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
-  EIO.bind_ok h
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  EIO.pure_ok h
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s :=
-  EIO.pure_eq a s
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False :=
-  EIO.throw_ok_absurd h
-
-private theorem eio_throw_eq {ε α : Type} (e : ε) (s : World) :
-    (throw e : EIO ε α) s = .error e s :=
-  EIO.throw_eq e s
-
-private theorem io_ofExcept_eq {ε α : Type} [ToString ε] (a : α) (s : World) :
-    (IO.ofExcept (.ok a : Except ε α) : IO α) s = .ok a s := by
-  rw [IO.ofExcept_ok_eq, EIO.pure_eq]
-
-private theorem io_ofExcept_eq_of {ε α : Type} [ToString ε] {x : Except ε α} {a : α}
-    (h : x = .ok a) (s : World) : IO.ofExcept x s = .ok a s := by
-  rw [h, IO.ofExcept_ok_eq, EIO.pure_eq]
-
-private theorem finally_ok {α : Type} {x : IO α} {cleanup : IO Unit} {a : α}
-    (ok : tryFinally x cleanup s = .ok a t) : ∃ u, x s = .ok a u ∧ cleanup u = .ok () t :=
-  EIO.tryFinally_ok ok
-
-private theorem finally_ok_of {α : Type} {x : IO α} {cleanup : IO Unit}
-    {a : α} {s u t : World} (hx : x s = .ok a u) (hc : cleanup u = .ok () t) :
-    tryFinally x cleanup s = .ok a t :=
-  EIO.tryFinally_ok_of hx hc
-
-private theorem finally_error_of {α : Type} {x : IO α} {cleanup : IO Unit}
-    {e : IO.Error} {s u t : World} (hx : x s = .error e u) (hc : cleanup u = .ok () t) :
-    tryFinally x cleanup s = .error e t :=
-  EIO.tryFinally_error_of hx hc
 
 private theorem lock_ok {α : Type} {x : IO α} {a : α}
     (ok : registry.withLock x s = .ok a t) :
@@ -67,17 +23,17 @@ private theorem lock_ok {α : Type} {x : IO α} {a : α}
       lock.lock true u = .ok () v ∧ x v = .ok a w ∧ lock.unlock w = .ok () t := by
   unfold Registry.withLock at ok
   rw [IO.FS.withFile_eq] at ok
-  obtain ⟨lock, u, opened, ok⟩ := eio_bind_ok ok
-  obtain ⟨_, v, enter, ok⟩ := eio_bind_ok ok
-  obtain ⟨w, body, leave⟩ := finally_ok ok
+  obtain ⟨lock, u, opened, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_, v, enter, ok⟩ := EIO.bind_ok ok
+  obtain ⟨w, body, leave⟩ := EIO.tryFinally_ok ok
   exact ⟨lock, u, v, w, opened, enter, body, leave⟩
 
 private theorem exact_binding {handle : Handle} {binding : Binding}
     (ok : readForHandle registry handle s = .ok (some binding) t) :
     readBinding registry handle.key s = .ok (some binding) t ∧ binding.handle = handle := by
   unfold readForHandle at ok
-  obtain ⟨_, _, original, done⟩ := eio_bind_ok ok
-  obtain ⟨selected, rfl⟩ := eio_pure_ok done
+  obtain ⟨_, _, original, done⟩ := EIO.bind_ok ok
+  obtain ⟨selected, rfl⟩ := EIO.pure_ok done
   obtain ⟨rfl, identity⟩ := Option.filter_eq_some_iff.mp selected
   exact ⟨original, beq_iff_eq.mp identity⟩
 
@@ -108,25 +64,25 @@ public theorem Registry.withRetained_guarded
     (ok : registry.withRetained key retained handoff s = .ok () t) :
     retained.handle.key = key ∧ Guarded registry key retained handoff s t := by
   unfold Registry.withRetained at ok
-  obtain ⟨_, start, validHandle, ok⟩ := eio_bind_ok ok
+  obtain ⟨_, start, validHandle, ok⟩ := EIO.bind_ok ok
   dsimp +zetaHave only at ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
   rename_i exactKey
   obtain ⟨lock, u, v, a, opened, enter, body, leave⟩ := lock_ok ok
-  obtain ⟨binding, w, read, body⟩ := eio_bind_ok body
+  obtain ⟨binding, w, read, body⟩ := EIO.bind_ok body
   cases binding with
   | none =>
     simp only at body
-    exact (eio_throw_ok body).elim
+    exact (EIO.throw_ok_absurd body).elim
   | some binding =>
-    obtain ⟨ended, x, checked, body⟩ := eio_bind_ok body
+    obtain ⟨ended, x, checked, body⟩ := EIO.bind_ok body
     cases ended
-    case true => obtain ⟨_, _, bad, _⟩ := eio_bind_ok body; exact (eio_throw_ok bad).elim
-    obtain ⟨roots, y, found, body⟩ := eio_bind_ok body
-    obtain ⟨active, z, live, body⟩ := eio_bind_ok body
+    case true => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok body; exact (EIO.throw_ok_absurd bad).elim
+    obtain ⟨roots, y, found, body⟩ := EIO.bind_ok body
+    obtain ⟨active, z, live, body⟩ := EIO.bind_ok body
     split at body
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok body; exact (eio_throw_ok bad).elim
+    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok body; exact (EIO.throw_ok_absurd bad).elim
     rename_i valid
     simp only [Bool.and_eq_true] at valid
     obtain ⟨⟨same, table⟩, rfl⟩ := valid
@@ -153,18 +109,18 @@ public theorem Registry.withUse_checked {α : Type} {action : IO α} {result : �
     UsedBy registry key retained (fun a b => action a = .ok result b) s t := by
   unfold withUse at ok
   rw [IO.FS.withFile_eq] at ok
-  obtain ⟨_, u, valid, ok⟩ := eio_bind_ok ok
-  obtain ⟨lock, v, opened, ok⟩ := eio_bind_ok ok
-  obtain ⟨x, body, leave⟩ := finally_ok ok
-  obtain ⟨_, w, guarded, act⟩ := eio_bind_ok body
+  obtain ⟨_, u, valid, ok⟩ := EIO.bind_ok ok
+  obtain ⟨lock, v, opened, ok⟩ := EIO.bind_ok ok
+  obtain ⟨x, body, leave⟩ := EIO.tryFinally_ok ok
+  obtain ⟨_, w, guarded, act⟩ := EIO.bind_ok body
   obtain ⟨same, guard⟩ := withRetained_guarded guarded
   refine ⟨same, lock, u, v, w, x, valid, opened, ?_, act, leave⟩
   obtain ⟨l, start, a, b, c, d, e, f, g, binding, checked, file, enter, read, eq, alive, roots,
     table, registered, shared, unlock⟩ := guard
-  obtain ⟨acquired, _, attempt, done⟩ := eio_bind_ok shared
+  obtain ⟨acquired, _, attempt, done⟩ := EIO.bind_ok shared
   cases acquired
-  · exact (eio_throw_ok done).elim
-  · obtain ⟨_, rfl⟩ := eio_pure_ok done
+  · exact (EIO.throw_ok_absurd done).elim
+  · obtain ⟨_, rfl⟩ := EIO.pure_ok done
     exact ⟨l, start, a, b, c, d, e, f, _, binding, checked, file, enter, read, eq, alive, roots,
       table, registered, attempt, unlock⟩
 
@@ -191,15 +147,15 @@ public theorem Registry.withAttached_guarded {expected attachment}
   unfold Registry.withAttached at ok
   dsimp +zetaHave only at ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
   rename_i exactRoots
   obtain ⟨same, lock, start, u, v, w, x, y, z, a, binding, valid, opened, enter, read,
     identity, checked, roots, table, live, body, leave⟩ := Registry.withRetained_guarded ok
-  obtain ⟨_ | current, b, found, body⟩ := eio_bind_ok body
-  · exact (eio_throw_ok body).elim
+  obtain ⟨_ | current, b, found, body⟩ := EIO.bind_ok body
+  · exact (EIO.throw_ok_absurd body).elim
   dsimp only at body
   split at body
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok body; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok body; exact (EIO.throw_ok_absurd bad).elim
   rename_i matchesAttachment
   obtain ⟨original, sameHandle⟩ := exact_binding found
   exact ⟨same, exactRoots, lock, start, u, v, w, x, y, z, a, binding, valid, opened, enter,
@@ -222,30 +178,30 @@ public theorem openLocal_release {nix directory storeDir : System.FilePath} {des
   unfold openLocal at opened
   dsimp +zetaHave only at opened
   split at opened
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok opened; exact (eio_throw_ok bad).elim
-  obtain ⟨_, _, _, opened⟩ := eio_bind_ok opened
-  obtain ⟨_, _, _, opened⟩ := eio_bind_ok opened
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok opened; exact (EIO.throw_ok_absurd bad).elim
+  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
+  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
   split at opened
-  · obtain ⟨hEq, rfl⟩ := eio_pure_ok opened
+  · obtain ⟨hEq, rfl⟩ := EIO.pure_ok opened
     cases hEq
     exact ⟨rfl, rfl, rfl, rfl⟩
-  · obtain ⟨_, _, bad, _⟩ := eio_bind_ok opened
-    exact (eio_throw_ok bad).elim
+  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok opened
+    exact (EIO.throw_ok_absurd bad).elim
 
 private theorem checked_store {binding : Binding}
     (ok : readBinding registry key s = .ok (some binding) t) :
     binding.key = key ∧ binding.selector = registry.client.store ∧ binding.storeDir = registry.storeDir.toString := by
   unfold readBinding at ok
-  obtain ⟨raw, _, _, ok⟩ := eio_bind_ok ok
+  obtain ⟨raw, _, _, ok⟩ := EIO.bind_ok ok
   cases raw
-  · cases (eio_pure_ok ok).1
-  obtain ⟨json, _, _, ok⟩ := eio_bind_ok ok
-  obtain ⟨⟨fields, decoded⟩, _, _, ok⟩ := eio_bind_ok ok
+  · cases (EIO.pure_ok ok).1
+  obtain ⟨json, _, _, ok⟩ := EIO.bind_ok ok
+  obtain ⟨⟨fields, decoded⟩, _, _, ok⟩ := EIO.bind_ok ok
   dsimp +zetaHave only at ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok ok; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
   rename_i valid
-  obtain ⟨heq, _⟩ := eio_pure_ok ok
+  obtain ⟨heq, _⟩ := EIO.pure_ok ok
   cases heq
   simp only [Bool.and_eq_true, beq_iff_eq] at valid
   grind
@@ -262,17 +218,17 @@ private theorem idle_iff : idle registry key s = .ok true t ↔ Idle registry ke
   rw [IO.FS.withFile_eq]
   constructor
   · intro ok
-    obtain ⟨lock, u, opened, ok⟩ := eio_bind_ok ok
-    obtain ⟨acquired, v, attempt, ok⟩ := eio_bind_ok ok
+    obtain ⟨lock, u, opened, ok⟩ := EIO.bind_ok ok
+    obtain ⟨acquired, v, attempt, ok⟩ := EIO.bind_ok ok
     cases acquired
-    · cases (eio_pure_ok ok).1
-    obtain ⟨_, _, leave, done⟩ := eio_bind_ok ok
-    obtain ⟨_, rfl⟩ := eio_pure_ok done
+    · cases (EIO.pure_ok ok).1
+    obtain ⟨_, _, leave, done⟩ := EIO.bind_ok ok
+    obtain ⟨_, rfl⟩ := EIO.pure_ok done
     exact ⟨lock, u, v, opened, attempt, leave⟩
   · rintro ⟨lock, u, v, opened, attempt, leave⟩
     exact (EIO.bind_of_ok _ opened).trans <|
       (EIO.bind_of_ok _ attempt).trans <|
-      (EIO.bind_of_ok _ leave).trans (eio_pure_eq _ t)
+      (EIO.bind_of_ok _ leave).trans (EIO.pure_eq _ t)
 
 /-- Under the registry lock, the exact binding matched the store selector and
 namespace before the release observed or recorded a marker and retired the
@@ -301,36 +257,36 @@ public theorem ReleaseAuthority.release_recorded {authority : ReleaseAuthority} 
     (ok : authority.release handle s = .ok true t) :
     RecordedRelease authority handle s t := by
   unfold release at ok
-  obtain ⟨_, start, validHandle, ok1⟩ := eio_bind_ok ok
+  obtain ⟨_, start, validHandle, ok1⟩ := EIO.bind_ok ok
   obtain ⟨lock, u, v, y, opened, enter, body0, leave⟩ := lock_ok ok1
-  obtain ⟨binding, w, read, body1⟩ := eio_bind_ok body0
+  obtain ⟨binding, w, read, body1⟩ := EIO.bind_ok body0
   cases binding with
-  | none => cases (eio_pure_ok body1).1
+  | none => cases (EIO.pure_ok body1).1
   | some binding =>
     obtain ⟨original, identity⟩ := exact_binding read
     obtain ⟨_, selector, namespaceEq⟩ := checked_store original
-    obtain ⟨retired, _, body2, done⟩ := eio_bind_ok body1
+    obtain ⟨retired, _, body2, done⟩ := EIO.bind_ok body1
     unfold retireRoots at body2
     dsimp +zetaHave only at done
     cases retired
-    · obtain ⟨_, _, bad, _⟩ := eio_bind_ok done; exact (eio_throw_ok bad).elim
-    obtain ⟨_, rfl⟩ := eio_pure_ok done
-    obtain ⟨free, z, useCheck, body3⟩ := eio_bind_ok body2
+    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done; exact (EIO.throw_ok_absurd bad).elim
+    obtain ⟨_, rfl⟩ := EIO.pure_ok done
+    obtain ⟨free, z, useCheck, body3⟩ := EIO.bind_ok body2
     cases free
-    · cases (eio_pure_ok body3).1
-    obtain ⟨existsAlready, q, checked, body4⟩ := eio_bind_ok body3
+    · cases (EIO.pure_ok body3).1
+    obtain ⟨existsAlready, q, checked, body4⟩ := EIO.bind_ok body3
     cases existsAlready
-    · obtain ⟨_, _, wrote, rest⟩ := eio_bind_ok body4
-      obtain ⟨_, _, retired, done2⟩ := eio_bind_ok rest
-      obtain ⟨_, rfl⟩ := eio_pure_ok done2
+    · obtain ⟨_, _, wrote, rest⟩ := EIO.bind_ok body4
+      obtain ⟨_, _, retired, done2⟩ := EIO.bind_ok rest
+      obtain ⟨_, rfl⟩ := EIO.pure_ok done2
       exact ⟨lock, start, u, v, w, z, _, _, binding, validHandle, opened, enter, original,
         identity, selector, namespaceEq, idle_iff.mp useCheck, .inr ⟨q, checked, wrote⟩,
-        (EIO.bind_of_ok _ retired).trans (eio_pure_eq _ _), leave⟩
-    · obtain ⟨_, _, retired, done2⟩ := eio_bind_ok body4
-      obtain ⟨_, rfl⟩ := eio_pure_ok done2
+        (EIO.bind_of_ok _ retired).trans (EIO.pure_eq _ _), leave⟩
+    · obtain ⟨_, _, retired, done2⟩ := EIO.bind_ok body4
+      obtain ⟨_, rfl⟩ := EIO.pure_ok done2
       exact ⟨lock, start, u, v, w, z, _, _, binding, validHandle, opened, enter, original,
         identity, selector, namespaceEq, idle_iff.mp useCheck, .inl checked,
-        (EIO.bind_of_ok _ retired).trans (eio_pure_eq _ _), leave⟩
+        (EIO.bind_of_ok _ retired).trans (EIO.pure_eq _ _), leave⟩
 
 private theorem lock_run {α : Type} {x : IO α} {a : α}
     {lock : IO.FS.Handle} {u v w : World}
@@ -341,7 +297,7 @@ private theorem lock_run {α : Type} {x : IO α} {a : α}
   unfold Registry.withLock
   rw [IO.FS.withFile_eq]
   exact (EIO.bind_of_ok _ opened).trans <|
-    (EIO.bind_of_ok _ enter).trans (finally_ok_of body leave)
+    (EIO.bind_of_ok _ enter).trans (EIO.tryFinally_ok_of body leave)
 
 /-- A derivation root command passes the bare validated path to the
 configured Nix store. There is no output selection or build capacity. -/
@@ -372,15 +328,15 @@ public theorem ReleaseAuthority.releaseAttached_recorded {authority : ReleaseAut
     {attachment : String} (ok : authority.releaseAttached handle attachment s = .ok true t) :
     RecordedRelease authority handle s t ∧ AttachedAtRelease authority handle attachment s := by
   unfold releaseAttached at ok
-  obtain ⟨_, start, valid, ok⟩ := eio_bind_ok ok
+  obtain ⟨_, start, valid, ok⟩ := EIO.bind_ok ok
   obtain ⟨lock, u, v, y, opened, enter, body, leave⟩ := lock_ok ok
-  obtain ⟨binding, w, read, body⟩ := eio_bind_ok body
+  obtain ⟨binding, w, read, body⟩ := EIO.bind_ok body
   cases binding with
-  | none => cases (eio_pure_ok body).1
+  | none => cases (EIO.pure_ok body).1
   | some binding =>
     dsimp only at body
     split at body
-    case isFalse => cases (eio_pure_ok body).1
+    case isFalse => cases (EIO.pure_ok body).1
     rename_i same
     refine ⟨release_recorded ?_, lock, start, u, v, w, binding, valid, opened, enter, read, beq_iff_eq.mp same⟩
     unfold release
@@ -403,7 +359,7 @@ public theorem ReleaseAuthority.tryReleaseAttached_busy {authority : ReleaseAuth
   rw [IO.FS.withFile_eq]
   exact (EIO.bind_of_ok _ valid).trans <|
     (EIO.bind_of_ok _ opened).trans <|
-    (EIO.bind_of_ok _ busy).trans (eio_pure_eq _ t)
+    (EIO.bind_of_ok _ busy).trans (EIO.pure_eq _ t)
 
 /-- The nonblocking release acquired the lock, checked the attached
 binding and retired its roots before unlocking. -/
@@ -424,30 +380,30 @@ public theorem ReleaseAuthority.tryReleaseAttached_recorded {authority : Release
     AttachedCleanup authority key attachment s t := by
   unfold tryReleaseAttached at ok
   rw [IO.FS.withFile_eq] at ok
-  obtain ⟨_, start, valid, ok⟩ := eio_bind_ok ok
-  obtain ⟨lock, u, opened, ok⟩ := eio_bind_ok ok
-  obtain ⟨acquired, v, enter, ok⟩ := eio_bind_ok ok
+  obtain ⟨_, start, valid, ok⟩ := EIO.bind_ok ok
+  obtain ⟨lock, u, opened, ok⟩ := EIO.bind_ok ok
+  obtain ⟨acquired, v, enter, ok⟩ := EIO.bind_ok ok
   cases acquired
-  · cases (eio_pure_ok ok).1
+  · cases (EIO.pure_ok ok).1
   simp only [↓reduceIte] at ok
-  obtain ⟨x, body, leave⟩ := finally_ok ok
-  obtain ⟨binding, w, read, body⟩ := eio_bind_ok body
+  obtain ⟨x, body, leave⟩ := EIO.tryFinally_ok ok
+  obtain ⟨binding, w, read, body⟩ := EIO.bind_ok body
   cases binding
-  · cases (eio_pure_ok body).1
+  · cases (EIO.pure_ok body).1
   dsimp only at body
   split at body
-  case isFalse => cases (eio_pure_ok body).1
+  case isFalse => cases (EIO.pure_ok body).1
   rename_i same
-  obtain ⟨answer, _, retired, done⟩ := eio_bind_ok body
+  obtain ⟨answer, _, retired, done⟩ := EIO.bind_ok body
   cases answer
-  · cases (eio_pure_ok done).1
-  obtain ⟨_, rfl⟩ := eio_pure_ok done
+  · cases (EIO.pure_ok done).1
+  obtain ⟨_, rfl⟩ := EIO.pure_ok done
   obtain ⟨keyEq, selector, dir⟩ := checked_store read
   refine ⟨lock, start, u, v, w, _, _, valid, opened, enter, read,
     beq_iff_eq.mp same, selector, dir, retired, ?_, leave⟩
-  obtain ⟨free, z, useCheck, rest⟩ := eio_bind_ok retired
+  obtain ⟨free, z, useCheck, rest⟩ := EIO.bind_ok retired
   cases free
-  · cases (eio_pure_ok rest).1
+  · cases (EIO.pure_ok rest).1
   rw [← keyEq]
   exact ⟨z, idle_iff.mp useCheck⟩
 
@@ -462,9 +418,9 @@ public theorem ReleaseAuthority.release_true_iff {authority : ReleaseAuthority} 
     unfold readForHandle
     refine (EIO.bind_of_ok _ read).trans ?_
     simp only [Option.filter_some, beq_iff_eq, identity, ↓reduceIte]
-    exact eio_pure_eq _ w
-  obtain ⟨_, y', retire, done⟩ := eio_bind_ok roots
-  obtain ⟨_, rfl⟩ := eio_pure_ok done
+    exact EIO.pure_eq _ w
+  obtain ⟨_, y', retire, done⟩ := EIO.bind_ok roots
+  obtain ⟨_, rfl⟩ := EIO.pure_ok done
   unfold release Hydra.Store.Retention.retire retireRoots
   refine (EIO.bind_of_ok _ valid).trans ?_
   apply lock_run opened enter _ leave
@@ -478,14 +434,14 @@ public theorem ReleaseAuthority.release_true_iff {authority : ReleaseAuthority} 
     refine (EIO.bind_of_ok _ (idle_iff.mpr useCheck)).trans ?_
     rcases marker with previous | ⟨q, absent, wrote⟩
     · exact (EIO.bind_of_ok _ previous).trans <|
-        (EIO.bind_of_ok _ retire).trans (eio_pure_eq _ y')
+        (EIO.bind_of_ok _ retire).trans (EIO.pure_eq _ y')
     · exact (EIO.bind_of_ok _ absent).trans <|
         (EIO.bind_of_ok _ wrote).trans <|
-        (EIO.bind_of_ok _ retire).trans (eio_pure_eq _ y')
+        (EIO.bind_of_ok _ retire).trans (EIO.pure_eq _ y')
   refine (EIO.bind_of_ok _ hRetireRoots).trans ?_
   dsimp +zetaHave only
   simp only [↓reduceIte]
-  exact eio_pure_eq true y'
+  exact EIO.pure_eq true y'
 
 /-- The registry read a matching binding and the marker under its lock.
 The unlock immediately followed the marker read. -/
@@ -508,7 +464,7 @@ public theorem Registry.observeReference_released {reference : ByteArray}
   unfold observeReference observe
   refine (EIO.bind_of_ok _ decoded).trans <| (EIO.bind_of_ok _ valid).trans ?_
   apply lock_run opened enter _ leave
-  exact (EIO.bind_of_ok _ matched).trans <| (EIO.bind_of_ok _ marker).trans (eio_pure_eq _ _)
+  exact (EIO.bind_of_ok _ matched).trans <| (EIO.bind_of_ok _ marker).trans (EIO.pure_eq _ _)
 
 /-- A marked reference cannot be resumed by requesting a different
 observation or different expected roots. This is a fresh read premise. -/
@@ -519,7 +475,7 @@ public theorem Registry.resumeReference_released {reference : ByteArray}
   unfold resumeReference
   refine (EIO.bind_of_ok _ decoded).trans <| (EIO.bind_of_ok _ valid).trans ?_
   apply lock_run opened enter _ leave
-  exact (EIO.bind_of_ok _ matched).trans <| (EIO.bind_of_ok _ marker).trans (eio_pure_eq _ _)
+  exact (EIO.bind_of_ok _ matched).trans <| (EIO.bind_of_ok _ marker).trans (EIO.pure_eq _ _)
 
 /-- A decoded binding under the worker lock has a different store selector.
 The trace requires the read to succeed and the lock to be released
@@ -546,7 +502,7 @@ private theorem lock_failure {α : Type} {x : IO α} {error : IO.Error}
   unfold Registry.withLock
   rw [IO.FS.withFile_eq]
   exact (EIO.bind_of_ok _ opened).trans <|
-    (EIO.bind_of_ok _ enter).trans (finally_error_of body leave)
+    (EIO.bind_of_ok _ enter).trans (EIO.tryFinally_error_of body leave)
 
 /-- A selector mismatch is a hard error before either the marker check
 or retirement. It is distinct from a missing handle. -/
@@ -565,7 +521,7 @@ public theorem ReleaseAuthority.release_conflict {authority : ReleaseAuthority} 
   unfold readBinding
   refine (EIO.bind_of_ok _ read).trans ?_
   simp only [parsed]
-  refine (EIO.bind_of_ok _ (io_ofExcept_eq json w)).trans ?_
+  refine (EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)).trans ?_
   have hDec : ∃ obj, json = .obj obj := by
     cases json with
     | obj obj => exact ⟨obj, rfl⟩
@@ -576,7 +532,7 @@ public theorem ReleaseAuthority.release_conflict {authority : ReleaseAuthority} 
         Lean.Json.getObjVal?, Lean.fromJson?, Lean.Json.getStr?, Bind.bind, Except.bind,
         Except.mapError, throw] at decoded
   obtain ⟨obj, rfl⟩ := hDec
-  refine (EIO.bind_of_ok _ (io_ofExcept_eq_of (a := (obj, binding)) (by
+  refine (EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨(by
     unfold Hydra.Config.decodeObj
     simp only [Lean.Json.getObj?, Bind.bind, Except.bind, Pure.pure, Except.pure,
       Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept]
@@ -587,10 +543,10 @@ public theorem ReleaseAuthority.release_conflict {authority : ReleaseAuthority} 
     | some value =>
       obtain ⟨text, hStr⟩ := attachment value (by simp [Lean.Json.getObjVal?, hGet, pure, Except.pure])
       simp [hStr, Hydra.Config.Validate.ofExcept, decoded]
-      rfl) w)).trans ?_
+      rfl), rfl⟩)).trans ?_
   dsimp +zetaHave only
   simp [different]
-  exact EIO.bind_of_error _ (eio_throw_eq _ w)
+  exact EIO.bind_of_error _ (EIO.throw_eq _ w)
 
 /-- The binding read inside this lock interval found no exact match.
 Unlock follows that read directly, without a tombstone or root operation. -/
@@ -612,43 +568,42 @@ public theorem ReleaseAuthority.release_false_iff {authority : ReleaseAuthority}
   unfold release
   constructor
   · intro ok
-    obtain ⟨_, start, validHandle, ok⟩ := eio_bind_ok ok
+    obtain ⟨_, start, validHandle, ok⟩ := EIO.bind_ok ok
     obtain ⟨lock, u, v, y, opened, enter, body, leave⟩ := lock_ok ok
-    obtain ⟨binding, w, read, body⟩ := eio_bind_ok body
+    obtain ⟨binding, w, read, body⟩ := EIO.bind_ok body
     cases binding with
     | none =>
-      obtain ⟨_, equal⟩ := eio_pure_ok body
+      obtain ⟨_, equal⟩ := EIO.pure_ok body
       subst equal
       unfold readForHandle at read
-      obtain ⟨current, _, original, done⟩ := eio_bind_ok read
-      obtain ⟨selected, equal⟩ := eio_pure_ok done
+      obtain ⟨current, _, original, done⟩ := EIO.bind_ok read
+      obtain ⟨selected, equal⟩ := EIO.pure_ok done
       subst equal
       exact ⟨_, _, _, _, _, _, validHandle, opened, enter, original,
         by simpa using Option.filter_eq_none_iff.mp selected, leave⟩
     | some binding =>
-      obtain ⟨marked, _, _, body⟩ := eio_bind_ok body
+      obtain ⟨marked, _, _, body⟩ := EIO.bind_ok body
       dsimp +zetaHave only at body
       cases marked
       · simp only [Bool.false_eq_true, ↓reduceIte] at body
-        obtain ⟨_, _, bad, _⟩ := eio_bind_ok body
-        exact (eio_throw_ok bad).elim
-      · cases (eio_pure_ok body).1
+        obtain ⟨_, _, bad, _⟩ := EIO.bind_ok body
+        exact (EIO.throw_ok_absurd bad).elim
+      · cases (EIO.pure_ok body).1
   · rintro ⟨lock, start, u, v, w, current, validHandle, opened, enter, read, miss, leave⟩
     have absent : readForHandle authority.registry handle v = .ok none w := by
       unfold readForHandle
       refine (EIO.bind_of_ok _ read).trans ?_
       rw [Option.filter_eq_none_iff.mpr (by simpa using miss)]
-      exact eio_pure_eq none w
+      exact EIO.pure_eq none w
     refine (EIO.bind_of_ok _ validHandle).trans ?_
     apply lock_run opened enter _ leave
-    exact (EIO.bind_of_ok _ absent).trans (eio_pure_eq false w)
+    exact (EIO.bind_of_ok _ absent).trans (EIO.pure_eq false w)
 
 end Hydra.Store.Retention
 
 namespace Hydra.Store.NamedReceipt.Handoff
 
-open Retention
-local notation "World" => ST.Internal.Void IO.RealWorld
+open Retention Hydra.WP
 
 /-- A replacement with the authenticated claim and saved report can recheck
 the exact receiving reference and hold that binding through source release.
@@ -670,7 +625,7 @@ public theorem recheck_release {claim : Claim} {registry : Registry}
         ⟨registry.destination, (answer result).tag, registry.storeDir⟩ #[claim.root]
         (some result.retained.original) a = .ok result.retained.observation b) ∧
       GuardedBy registry claim.key result.retained (RecordedRelease authority claim.source) u t := by
-  obtain ⟨result, u, current, held⟩ := eio_bind_ok ok
+  obtain ⟨result, u, current, held⟩ := EIO.bind_ok ok
   obtain ⟨saved, checked, _, _, pinned⟩ := recheck_returns current
   refine ⟨saved, result, u, checked, current, pinned, ?_, ?_⟩
   · unfold recheck at current
@@ -683,10 +638,10 @@ public theorem recheck_release {claim : Claim} {registry : Registry}
         Registry.withRetained_guarded held
     refine ⟨lock, start, a, b, c, d, e, f, g, binding,
       valid, opened, enter, read, identity, active, roots, table, live, ?_, leave⟩
-    obtain ⟨released, _, call, done⟩ := eio_bind_ok ran
+    obtain ⟨released, _, call, done⟩ := EIO.bind_ok ran
     cases released
-    · exact (eio_throw_ok done).elim
-    · obtain ⟨_, rfl⟩ := eio_pure_ok done
+    · exact (EIO.throw_ok_absurd done).elim
+    · obtain ⟨_, rfl⟩ := EIO.pure_ok done
       exact ReleaseAuthority.release_recorded call
 
 end Hydra.Store.NamedReceipt.Handoff

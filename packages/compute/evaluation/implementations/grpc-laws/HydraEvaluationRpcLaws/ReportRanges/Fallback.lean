@@ -65,10 +65,6 @@ private theorem loop {β : Type} {l : Lean.Loop} {body : Unit → β → IO (For
 
 variable {reconstructionBytes : Nat} {result : BytesResult} {echo : Option String}
 
-private theorem ioBind {α β : Type} {op : IO α} {k : α → IO β} {a : α} {b : β}
-    (ok : Returns op s a t) (next : Returns (k a) t b u) : (op >>= k) s = .ok b u :=
-  (Hydra.WP.EIO.bind_of_ok _ ok).trans next
-
 private theorem readerT_exceptT_bind_read {ρ ε α : Type} (env : ρ)
     (k : ρ → ReaderT ρ (ExceptT ε IO) α) :
     ReaderT.run (do let e ← read; k e) env = ReaderT.run (k env) env :=
@@ -115,7 +111,8 @@ private theorem recovered {reply : Except ReadError (Option String × BytesResul
   rw [validLimit]
   dsimp only
   rw [Hydra.WP.EIO.bind_of_ok _ budget]
-  refine ioBind (loop (fun n => (none, n)) (some reply, 1) trace ?_ ?_) (Hydra.WP.Triple.ok_of (by vcgen))
+  refine (Hydra.WP.EIO.bind_of_ok _ (loop (fun n => (none, n)) (some reply, 1) trace ?_ ?_)).trans
+    (Hydra.WP.Triple.ok_of (by vcgen))
   · rintro n a b many ⟨status, eq, read⟩
     rw [Hydra.WP.EIO.bind_of_ok _ read]
     simp only [eq, many, ↓reduceIte]
@@ -124,13 +121,13 @@ private theorem recovered {reply : Except ReadError (Option String × BytesResul
     rw [Hydra.WP.EIO.bind_of_ok _ read]
     simp only [eq, ↓reduceIte, lt_self_iff_false]
     rcases pull with ⟨val, rfl, reports⟩ | ⟨w, status, refused, route⟩
-    · refine ioBind ?_ (Hydra.WP.Triple.ok_of (by vcgen))
+    · refine (Hydra.WP.EIO.bind_of_ok _ ?_).trans (Hydra.WP.Triple.ok_of (by vcgen))
       unfold readPageFallbackM
       rw [readerT_exceptT_bind_read, readM_lift_bind]
       refine (Hydra.WP.EIO.bind_of_ok _ reports).trans ?_
       change Pure.pure (f := IO) (Except.ok val) v = .ok (Except.ok val) v
       exact Hydra.WP.Triple.ok_of (by vcgen)
-    refine ioBind ?_ (Hydra.WP.Triple.ok_of (by vcgen))
+    refine (Hydra.WP.EIO.bind_of_ok _ ?_).trans (Hydra.WP.Triple.ok_of (by vcgen))
     unfold readPageFallbackM
     rw [readerT_exceptT_bind_read, readM_lift_bind]
     refine (Hydra.WP.EIO.bind_of_ok _ refused).trans ?_
@@ -185,7 +182,7 @@ private theorem selected_ok
     have accepted : Returns (readPageAtAuthority endpoint id attempt start limit reconstructionBytes)
         s (.ok receipt) v := by
       unfold readPageAtAuthority
-      refine ioBind ok ?_
+      refine (Hydra.WP.EIO.bind_of_ok _ ok).trans ?_
       dsimp only [Option.map, ExceptT.bindCont, ExceptT.mk]
       rw [eq]
       exact Hydra.WP.Triple.ok_of (by vcgen; rfl)
@@ -274,7 +271,7 @@ private theorem selected_error {id : JournalAuthority.Id} {failure : ReadError}
   have rejected : Returns (readPageAtAuthority endpoint id attempt start limit reconstructionBytes)
       s (.error failure) v := by
     unfold readPageAtAuthority
-    refine ioBind failed ?_
+    refine (Hydra.WP.EIO.bind_of_ok _ failed).trans ?_
     dsimp only [ExceptT.bindCont]
     exact Hydra.WP.Triple.ok_of (by vcgen)
   dsimp only [readerAtAuthority, JournalAuthority.Wire.ofChecked, JournalAuthority.Reader.reader,
@@ -328,8 +325,8 @@ public theorem outcome_interrupted {id : JournalAuthority.Id} {w x y : World}
     unfold readRecord readRecordM
     rw [readerT_exceptT_bind_read]
     dsimp only [ReaderT.run, ExceptT.run]
-    refine ioBind binding ?_
-    refine ioBind row ?_
+    refine (Hydra.WP.EIO.bind_of_ok _ binding).trans ?_
+    refine (Hydra.WP.EIO.bind_of_ok _ row).trans ?_
     have absent : first.initial.isNone = false := by simpa using sealed
     simp only [absent, Bool.false_eq_true, ↓reduceIte]
     refine (Hydra.WP.EIO.bind_of_ok _ cut).trans ?_

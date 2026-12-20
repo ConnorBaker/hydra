@@ -20,9 +20,7 @@ open Hydra.WP Std.WP
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-variable {tx : Tx} {s : Scope} {u v : Token}
+variable {tx : Tx} {s : Scope} {u v : World}
 
 /-- The returned action compares exactly the read revision and marker. -/
 public theorem observed {cursor : WindowCursor} (ok : observe tx s u = .ok cursor v) :

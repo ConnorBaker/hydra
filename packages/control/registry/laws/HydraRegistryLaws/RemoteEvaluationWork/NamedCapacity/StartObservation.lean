@@ -59,63 +59,124 @@ private theorem beginUsing_sent {interpret : DescriptorInterpreter} {result : Ex
     (ran : beginUsing interpret store (.bound route) call s = .ok (result.mapError Error.start) t) :
     ∃ n answer, Sent store route call work n answer s t ∧
       answer.map JournalAuthority.Receipt.value = result := by
-  unfold beginUsing checkedUsing at ran
-  simp only [decoded, Endpoint.check, Endpoint.claimant] at ran
-  obtain ⟨checked, u, check, body⟩ := bind_ok.mp ran
-  obtain ⟨_, _, first, rest⟩ := bind_ok.mp check
-  rw [pure_apply] at first
-  cases first
-  by_cases authority : work.authority = id.val
-  case neg =>
-    simp only [authority, ↓reduceDIte] at rest
-    rw [pure_apply] at rest
-    cases rest
-    dsimp only at body
-    rw [pure_apply] at body
-    cases result <;> cases body
-  simp only [authority, ↓reduceDIte, Option.pure_def] at rest
-  by_cases claimant : call.request.claimant = route.claimant
-  case neg =>
-    simp [claimant] at rest
-    rw [pure_apply] at rest
-    cases rest
-    dsimp only at body
-    rw [pure_apply] at body
-    cases result <;> cases body
-  simp [claimant] at rest
-  obtain ⟨receipt, v, lookup, post⟩ := bind_ok.mp rest
-  rcases receipt with _ | ⟨⟨⟨assignment⟩ | _⟩ | _ | _⟩ <;>
-    try (dsimp only at post; rw [pure_apply] at post; cases post; dsimp only at body; rw [pure_apply] at body; cases result <;> cases body)
-  dsimp only at post
-  rw [pure_apply] at post
-  cases post
-  obtain ⟨_, _, known, run⟩ := bind_ok.mp body
-  rw [pure_apply] at known
-  cases known
-  obtain ⟨selected, w, dispatch, finish⟩ := bind_ok.mp run
-  obtain _ | dispatchValue := selected
-  · dsimp only at finish; rw [pure_apply] at finish; cases result <;> cases finish
-  obtain ⟨op, who, n, descriptor⟩ := dispatchValue
-  change (if op == call.operation && who == route.claimant && n == assignment && descriptor == call.request.descriptor then
-      (do return (← (Checked.bound route authority).start).mapError Error.start)
-    else (pure (.error .notDispatched) : IO (Except (Error e) Profiles.Admission))) w = _ at finish
-  split at finish
-  case isFalse => rw [pure_apply] at finish; cases result <;> cases finish
-  rename_i matched
-  simp only [Bool.and_eq_true, beq_iff_eq] at matched
-  obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := matched
-  obtain ⟨answer, z, routeCall, ret⟩ := bind_ok.mp finish
-  unfold Checked.start at routeCall
-  obtain ⟨raw, x, protectedCall, done⟩ := bind_ok.mp routeCall
-  rw [pure_apply] at done
-  cases done
-  rw [pure_apply] at ret
-  have doneAt : z = t := (EST.Out.ok.inj ret).2
-  subst z
-  have mapped : raw.map JournalAuthority.Receipt.value = result := by
-    cases raw <;> cases result <;> cases ret <;> rfl
-  refine ⟨_, raw, ⟨authority, claimant, _, w, lookup, ?_, protectedCall⟩, mapped⟩
-  rwa [claimant]
+  have lift_err_absurd {α : Type} {x : IO α} {err : Error e} {u v : Token}
+      (h : (ExceptT.lift x : ExceptT (Error e) IO α).run u = .ok (.error err) v) : False := by
+    rw [ExceptT.run_lift, map_eq_pure_bind] at h
+    obtain ⟨_, _, _, hp⟩ := bind_ok.mp h
+    cases (EIO.pure_ok hp).1
+  have throw_not_start {α : Type} (err : Error e) (ne : ∀ a : e, err ≠ .start a)
+      {a : e} {u v : Token}
+      (h : (throw err : ExceptT (Error e) IO α).run u = .ok (.error (.start a)) v) : False := by
+    change (pure (Except.error err) : IO _) u = _ at h
+    exact ne a (Except.error.inj (EIO.pure_ok h).1)
+  unfold beginUsing at ran
+  rw [ExceptT.run_bind] at ran
+  obtain ⟨chkRes, u, hchk, body⟩ := bind_ok.mp ran
+  cases chkRes with
+  | error cerr =>
+    obtain ⟨herr, rfl⟩ := EIO.pure_ok body
+    cases result with
+    | ok => cases herr
+    | error a =>
+      have herr' : cerr = Error.start a := Except.error.inj herr
+      subst herr'
+      unfold checkedUsing at hchk
+      simp only [decoded, Endpoint.check, Endpoint.claimant] at hchk
+      rw [ExceptT.run_bind] at hchk
+      obtain ⟨_, _, first, rest⟩ := bind_ok.mp hchk
+      obtain ⟨hw, rfl⟩ := EIO.pure_ok first
+      cases hw
+      by_cases authority : work.authority = id.val
+      case neg =>
+        simp only [authority, ↓reduceDIte] at rest
+        cases (EIO.pure_ok rest).1
+      simp only [authority, ↓reduceDIte, Option.pure_def] at rest
+      by_cases claimant : call.request.claimant = route.claimant
+      case neg =>
+        simp [claimant] at rest
+        cases (EIO.pure_ok rest).1
+      simp only [claimant, beq_self_eq_true, ↓reduceIte] at rest
+      rw [ExceptT.run_bind] at rest
+      obtain ⟨recRes, v, hlookup, post⟩ := bind_ok.mp rest
+      cases recRes with
+      | error rerr =>
+        obtain ⟨hre, _⟩ := EIO.pure_ok post
+        have hre' : rerr = Error.start a := Except.error.inj hre
+        subst hre'
+        exact False.elim (lift_err_absurd hlookup)
+      | ok receipt =>
+        dsimp only at post
+        rcases receipt with _ | ⟨⟨⟨assignment⟩ | _⟩ | _ | _⟩
+        · exact False.elim (throw_not_start .unconfirmedGrant (fun _ h => by cases h) post)
+        · cases (EIO.pure_ok post).1
+        · exact False.elim (throw_not_start .unconfirmedGrant (fun _ h => by cases h) post)
+        · exact False.elim (throw_not_start .unconfirmedGrant (fun _ h => by cases h) post)
+        · exact False.elim (throw_not_start .unconfirmedGrant (fun _ h => by cases h) post)
+  | ok checkedTuple =>
+    unfold checkedUsing at hchk
+    simp only [decoded, Endpoint.check, Endpoint.claimant] at hchk
+    obtain ⟨_, _, first, rest⟩ := Hydra.WP.ExceptT.bind_ok hchk
+    obtain ⟨hwork, rfl⟩ := EIO.pure_ok first
+    cases hwork
+    by_cases authority : work.authority = id.val
+    case neg =>
+      simp only [authority, ↓reduceDIte] at rest
+      change (pure (Except.error _) : IO _) s = _ at rest
+      cases (EIO.pure_ok rest).1
+    simp only [authority, ↓reduceDIte, Option.pure_def] at rest
+    by_cases claimant : call.request.claimant = route.claimant
+    case neg =>
+      simp [claimant] at rest
+      cases (EIO.pure_ok rest).1
+    simp only [claimant, beq_self_eq_true, ↓reduceIte] at rest
+    obtain ⟨receipt, v, hlookup, post⟩ := Hydra.WP.ExceptT.bind_ok rest
+    have lookup := Hydra.WP.ExceptT.lift_ok_iff.mp hlookup
+    rcases receipt with _ | ⟨⟨⟨assignment⟩ | _⟩ | _ | _⟩ <;>
+      try (dsimp only at post; change (pure (Except.error _) : IO _) v = _ at post; cases (EIO.pure_ok post).1)
+    dsimp only at post
+    obtain ⟨htup, rfl⟩ := EIO.pure_ok post
+    cases htup
+    dsimp only [ExceptT.bindCont] at body
+    rw [ExceptT.run_bind] at body
+    obtain ⟨selRes, w, hdisp, run⟩ := bind_ok.mp body
+    cases selRes with
+    | error => exact False.elim (lift_err_absurd hdisp)
+    | ok selected =>
+      have dispatch := Hydra.WP.ExceptT.lift_ok_iff.mp hdisp
+      obtain _ | dispatchValue := selected
+      · cases result with
+        | ok => cases (EIO.pure_ok run).1
+        | error _ => exact False.elim (throw_not_start .notDispatched (fun _ h => by cases h) run)
+      obtain ⟨op, who, n, descriptor⟩ := dispatchValue
+      dsimp only at run
+      split at run
+      case isFalse =>
+        rw [ExceptT.run_bind] at run
+        obtain ⟨res, w', hthrow, right⟩ := bind_ok.mp run
+        cases res with
+        | ok =>
+          change (pure (Except.error Error.notDispatched) : IO _) w = _ at hthrow
+          cases (EIO.pure_ok hthrow).1
+        | error e' =>
+          change (pure (Except.error Error.notDispatched) : IO _) w = _ at hthrow
+          obtain ⟨he', _⟩ := EIO.pure_ok hthrow
+          cases he'
+          obtain ⟨hfin, _⟩ := EIO.pure_ok right
+          cases result <;> cases hfin
+      rename_i matched
+      dsimp only [ExceptT.run_mk] at run
+      simp only [Bool.and_eq_true, beq_iff_eq] at matched
+      obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := matched
+      unfold Checked.start at run
+      obtain ⟨answer, z, routeCall, ret⟩ := bind_ok.mp run
+      obtain ⟨raw, z', protectedCall, done⟩ := bind_ok.mp routeCall
+      obtain ⟨hdone, rfl⟩ := EIO.pure_ok done
+      cases hdone
+      obtain ⟨hres, rfl⟩ := EIO.pure_ok ret
+      have mapped : raw.map JournalAuthority.Receipt.value = result := by
+        cases raw <;> cases result <;> cases hres <;> rfl
+      refine ⟨_, raw, ⟨authority, claimant, _, w, lookup, ?_, protectedCall⟩, mapped⟩
+      rwa [claimant]
 
 /-- A direct protected Start follows an exact grant lookup and dispatch. -/
 public theorem begin_sent {result : Except e Profiles.Admission}

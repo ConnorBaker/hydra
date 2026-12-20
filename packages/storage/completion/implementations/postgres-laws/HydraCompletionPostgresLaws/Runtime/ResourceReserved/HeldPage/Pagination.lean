@@ -3,12 +3,11 @@ module
 public import HydraCompletionPostgres.ResourceReserved.HeldPage
 import all HydraCompletionPostgres.ResourceReserved.HeldPage
 import all HydraCompletionPostgres.ResourceReserved
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Completion.ResourceReservedPostgres.HeldPage
 
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- A returned page retains the exact ordered calls and assignments and
 the same window. Even an empty page requires a matching ledger and pool. -/
@@ -30,7 +29,7 @@ public theorem checked_ok {w : Window} {after : Option Position} {limit : Nat}
 /-- Every successful query uses a bounded page and the original range,
 pool and history retained in any supplied cursor. -/
 public theorem query_scope {tx : Postgres.Transaction} {w : Window} {cursor : Option Cursor}
-    {limit : Nat} {s t : Token} {reply : Observation}
+    {limit : Nat} {s t : World} {reply : Observation}
     (ok : query tx w cursor limit s = .ok reply t) :
     0 < limit ∧ limit ≤ 1024 ∧ w.minimum ≤ w.maximum ∧
       ∀ c ∈ cursor, c.window = w ∧ w.minimum ≤ c.position.key.request ∧
@@ -50,7 +49,7 @@ public theorem query_scope {tx : Postgres.Transaction} {w : Window} {cursor : Op
 /-- Connect a live read to the single checked reader invocation. -/
 public theorem read_ok {tx : Postgres.Transaction} {pin : LedgerLineage}
     {pool : String} {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {mode : Mode}
-    {after : Option Cursor} {n : Nat} {s t : Token} {rows : List Row} {next : Option Cursor}
+    {after : Option Cursor} {n : Nat} {s t : World} {rows : List Row} {next : Option Cursor}
     (ok : read tx pin pool limits lo hi after n mode s = .ok (rows, next) t) :
     let w := window pin pool limits lo hi mode
     query tx w after n s = .ok ⟨w.history, w.binding, rows⟩ t ∧
@@ -59,13 +58,9 @@ public theorem read_ok {tx : Postgres.Transaction} {pin : LedgerLineage}
   let w := window pin pool limits lo hi mode
   unfold read at ok
   split at ok
-  · have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token}
-        (h : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-      set_option experimental.vcgen true in
-      apply Triple.of_ok h; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-    have hobs : ∃ obs, query tx w after n s = .ok obs t ∧
+  · have hobs : ∃ obs, query tx w after n s = .ok obs t ∧
         checked w (after.map Cursor.position) n obs.history obs.binding obs.rows = .ok (rows, next) := by
-      obtain ⟨obs, u, hq, hchk⟩ := step ok
+      obtain ⟨obs, u, hq, hchk⟩ := EIO.bind_ok ok
       cases hc : checked w (after.map Cursor.position) n obs.history obs.binding obs.rows with
       | error e =>
         rw [hc] at hchk
@@ -134,7 +129,7 @@ public theorem continuation {w : Window} {held : Row → Bool} {grants : List Ro
 the original successful comparisons and the physical holds in this history.
 The SQL projection must preserve their association and ordered prefix. -/
 public def Reflects (tx : Postgres.Transaction) (w : Window) (after : Option Cursor) (n : Nat)
-    (s t : Token) (held : Row → Bool) (grants : List Row) : Prop :=
+    (s t : World) (held : Row → Bool) (grants : List Row) : Prop :=
   ∀ observed, query tx w after n s = .ok observed t →
     observed.rows = ((inventory w held grants).filter fun r =>
       after.all (fun c => c.position.before r.position)).take n
@@ -143,7 +138,7 @@ public def Reflects (tx : Postgres.Transaction) (w : Window) (after : Option Cur
 combined prefix. Changing holds can invalidate a common snapshot.
 Independent statement snapshots alone do not imply both prefix equations. -/
 public theorem pages {tx : Postgres.Transaction} {pin : LedgerLineage} {pool : String}
-    {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {mode : Mode} {n m : Nat} {s t u v : Token}
+    {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {mode : Mode} {n m : Nat} {s t u v : World}
     {rows rest : List Row} {cursor : Cursor} {next : Option Cursor}
     {held : Row → Bool} {grants : List Row}
     (ordered : Ordered grants)

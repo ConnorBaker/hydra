@@ -4,7 +4,7 @@ public import HydraEvaluationLaws.Remote.Poll
 import all HydraIngestion.Remote
 import all HydraEvaluationApi.Journal
 import all HydraEvaluationApi.Remote
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Which journal can explain the rows retained by a resumed poller? -/
 
@@ -12,14 +12,13 @@ namespace Hydra.Evaluator.Remote.Poll
 
 open Journal
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {S R O : Type} [DecidableEq S] [DecidableEq R] [DecidableEq O]
 
 /-- Fresh rows observed across polls, starting at a possibly resumed cursor.
 Readers and limits can change. A retry after an IO failure keeps the cursor. -/
-public inductive Calls (first : Cursor S R O) (initial : Token) :
-    List (ReportAt R) → Cursor S R O → Token → Prop where
+public inductive Calls (first : Cursor S R O) (initial : World) :
+    List (ReportAt R) → Cursor S R O → World → Prop where
   /-- Start from the supplied cursor without consuming any new rows. -/
   | start : Calls first initial [] first initial
   /-- Append exactly the reports returned by a successful poll of the active cursor. -/
@@ -63,7 +62,7 @@ private theorem page_prefix (prior journal : List R) (rows : List (ReportAt R))
       rw [List.getElem_append_right (by omega), List.getElem_map]
       exact same
 
-variable {first last : Cursor S R O} {initial final : Token} {rows : List (ReportAt R)}
+variable {first last : Cursor S R O} {initial final : World} {rows : List (ReportAt R)}
 
 /-- Starting at any retained cursor, successful polls append precisely the
 fresh reports in ordinal order. Empty pages and I/O failures consume no positions.
@@ -127,7 +126,7 @@ set_option experimental.vcgen true
 /-- Two readers offer the same attempt, source, count and outcome.
 Each supplies a row from its own constant two-row journal. Polling
 the first and resuming with the second completes a different list. -/
-public theorem mixed_readers (s : Token) :
+public theorem mixed_readers (s : World) :
     let attempt : Attempt := ⟨1, 1⟩
     let start : Cursor Unit Bool Unit := Cursor.initial attempt ()
     let reader (value : Bool) : Reader Unit Bool Unit :=

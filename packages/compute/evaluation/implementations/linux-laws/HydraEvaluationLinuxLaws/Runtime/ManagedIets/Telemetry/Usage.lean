@@ -8,7 +8,7 @@ import all HydraEvaluationLinux.ManagedIets.Telemetry
 import all HydraMeteringLaws.UsageEndpoints
 import all HydraMeteringLaws.UsageCommit
 import all HydraMetering.PhaseAccounting
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraMeteringLaws.PhaseAccounting
 
 /-! A managed observation consists of two separately published files.
@@ -65,11 +65,9 @@ public def Segment.reopen (seg : Segment) (commands recordings : System.FilePath
   if wire = snap.marker ∧ text = snap.recording then return seg.verify snap
   return none
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- After reading a crossed or unattributed marker, the observer returns at
 that same state, before querying the manager or binding a first meter. -/
-public theorem observe_refused {attachment directory attempt nonce source wire} {s t : Token}
+public theorem observe_refused {attachment directory attempt nonce source wire} {s t : World}
     (read : readStart attachment directory attempt nonce s = .ok (some wire) t)
     (crossed : matchesSource wire source = false) :
     observe attachment directory attempt nonce source s = .ok () t := by
@@ -81,7 +79,7 @@ public theorem observe_refused {attachment directory attempt nonce source wire} 
 /-- With the original source and start marker, a refused attachment
 ends the observer at that IO state, before any meter binding or recording. -/
 public theorem observe_unattached {attachment directory attempt nonce source wire invocation stamp}
-    {s t u : Token}
+    {s t u : World}
     (read : readStart attachment directory attempt nonce s = .ok (some wire) t)
     (attributed : matchesSource wire source)
     (marked : readMarker ⟨attachment.authority.val, attempt, nonce⟩ wire = some (invocation, stamp))
@@ -96,7 +94,7 @@ public theorem observe_unattached {attachment directory attempt nonce source wir
   exact Triple.ok_of (by vcgen)
 
 variable {seg : Segment} {snap : Snapshot} {commands recordings : System.FilePath}
-  {s t : Token} {record : PhaseRecording.Recording} {rows : List PhaseSampler.Reading}
+  {s t : World} {record : PhaseRecording.Recording} {rows : List PhaseSampler.Reading}
 
 /-- Successful replay used both retained texts for the exact execution.
 The two reads need not constitute an atomic snapshot. -/

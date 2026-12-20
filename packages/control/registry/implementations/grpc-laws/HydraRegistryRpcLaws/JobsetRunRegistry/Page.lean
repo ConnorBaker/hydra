@@ -7,7 +7,7 @@ import all HydraRegistryRpcLaws.JobsetRunRegistry.Grpc
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import all HydraTransport.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! A bounded Page call on the trigger registry. A successful exchange can
 identify the page this provider returned. Agreement with an applied prefix
@@ -19,84 +19,11 @@ open Hydra.Protocol.JobsetRegistryRead
 open Hydra.Protocol.JobsetRegistration
 open Hydra.Transport.Grpc (AddressResolver oneRequest)
 open Hydra.Controller.JobsetRunRegistry.Grpc
+open Hydra.WP
 
 local notation "Entry" => ByteArray × Run ByteArray ByteArray
 local notation "Rows" => Array (ByteArray × Run ByteArray ByteArray)
 local notation "View" => Snapshot ByteArray ByteArray ByteArray ByteArray
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_bind_error_of_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {a : α} {e : ε} {s u t : Hydra.WP.World}
-    (hx : x s = .ok a u) (hk : k a u = .error e t) : (x >>= k) s = .error e t :=
-  (Hydra.WP.EIO.bind_of_ok k hx).trans hk
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_throw_refl {ε α : Type} (e : ε) (s : Hydra.WP.World) :
-    (throw e : EIO ε α) s = .error e s :=
-  Hydra.WP.Triple.error_of (by vcgen)
-
-private theorem eio_throw_bind {ε α β : Type} (e : ε) (k : α → EIO ε β) (s : Hydra.WP.World) :
-    (throw e >>= k) s = .error e s :=
-  Hydra.WP.EIO.bind_of_error k (eio_throw_refl e s)
-
-private theorem empty_forIn_io {β σ : Type} (init : σ)
-    (f : β → σ → IO (ForInStep σ)) (s : Hydra.WP.World) :
-    (forIn (#[] : Array β) init f) s = .ok init s := by
-  have h : (forIn (#[] : Array β) init f) = Pure.pure init := rfl
-  rw [h]
-  exact eio_pure_refl _ _
-
-private theorem io_ofExcept_ok_refl {α : Type} (a : α) (s : Hydra.WP.World) :
-    IO.ofExcept (.ok a : Except String α) s = .ok a s := by
-  apply Hydra.WP.Triple.ok_of
-  vcgen
-  all_goals grind
-
-private theorem eio_triple_pure_ok_eq {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-private theorem eio_toBaseIO_bind {ε α β : Type} (x : EIO ε α) (k : Except ε α → IO β) (u : Token) :
-    (liftM (m := BaseIO) x.toBaseIO >>= k) u =
-      match x u with
-      | .ok a w => k (.ok a) w
-      | .error e w => k (.error e) w := by
-  have hlift : ∀ {γ : Type} (b : BaseIO γ) (s : Hydra.WP.World),
-      (liftM (m := BaseIO) b : IO γ) s = .ok (b s).val (b s).state := by
-    intro γ b s
-    apply Hydra.WP.Triple.ok_of
-    vcgen
-    all_goals (cases hbs : b s; simp_all)
-  rw [Hydra.WP.EIO.bind_of_ok k (hlift x.toBaseIO u)]
-  cases hx : x u with
-  | ok a w => rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr hx]
-  | error e w => rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr hx]
-
-end
 
 public def callback (authority : ByteArray) (registry : ByteRegistry) :=
   oneRequest (handle authority registry Grpc.Method.page)
@@ -116,7 +43,7 @@ public def Admitted (authority scope : ByteArray) (after : UInt64) (limit : Nat)
     .ok (authority, scope, Grpc.Command.page after (min limit Grpc.maxPageSize))
 
 variable {authority scope body : ByteArray} {registry : ByteRegistry}
-  {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver} {u v s t : Token}
+  {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver} {u v s t : World}
   {after : UInt64} {limit : Nat} {rows : Rows}
 
 /-- The installed Page callback can return a successful body exactly when
@@ -131,48 +58,48 @@ public theorem callback_ok_iff
   obtain ⟨size, named, decoded⟩ := admitted
   simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
     ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true,
-    execute, eio_toBaseIO_bind]
+    execute, EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
   cases exceeds : registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) with
   | true =>
-    simp only [ite_true, eio_throw_bind, Bool.true_eq_false, false_and, iff_false]
+    simp only [ite_true, EIO.bind_throw_eq, Bool.true_eq_false, false_and, iff_false]
     intro impossible
-    obtain ⟨heq, _⟩ := eio_triple_pure_ok_eq impossible
+    obtain ⟨heq, _⟩ := EIO.pure_ok impossible
     cases Prod.mk.inj heq |>.2
   | false =>
     simp only [Bool.false_eq_true, ite_false, true_and]
     cases port : registry.page scope after (min limit Grpc.maxPageSize) u with
     | error e w =>
-      rw [Hydra.WP.EIO.bind_of_error _ port]
+      rw [EIO.bind_of_error _ port]
       dsimp only
       constructor
       · intro impossible
-        obtain ⟨heq, _⟩ := eio_triple_pure_ok_eq impossible
+        obtain ⟨heq, _⟩ := EIO.pure_ok impossible
         cases Prod.mk.inj heq |>.2
       · rintro ⟨_, impossible, _⟩; cases impossible
     | ok answer w =>
-      rw [Hydra.WP.EIO.bind_of_ok _ port, eio_pure_refl]
+      rw [EIO.bind_of_ok _ port, EIO.pure_eq]
       dsimp only
       constructor
       · intro sent
         cases encoded : encodeReply authority scope Grpc.Result.observed answer <;>
           rw [encoded] at sent <;> dsimp only at sent
-        · obtain ⟨heq, _⟩ := eio_triple_pure_ok_eq sent
+        · obtain ⟨heq, _⟩ := EIO.pure_ok sent
           cases Prod.mk.inj heq |>.2
-        · obtain ⟨heq, rfl⟩ := eio_triple_pure_ok_eq sent
+        · obtain ⟨heq, rfl⟩ := EIO.pure_ok sent
           cases heq
           exact ⟨_, rfl, encoded⟩
       · rintro ⟨found, same, encoded⟩
         cases same
         rw [encoded]
         dsimp only
-        exact eio_pure_refl _ _
+        exact EIO.pure_eq _ _
 
 
 /-- The listener checks width before invoking storage. A suitable width
 can still meet a provider outage or an unencodable complete answer. -/
 public inductive Refusal (scope : ByteArray) (after : UInt64) (limit : Nat)
-    (authority : ByteArray) (registry : ByteRegistry) (u : Token) :
-    _root_.Grpc.Status → Token → Prop where
+    (authority : ByteArray) (registry : ByteRegistry) (u : World) :
+    _root_.Grpc.Status → World → Prop where
   /-- The configured provider cannot serve the effective width. -/
   | width (tooWide : registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) = true) :
       Refusal scope after limit authority registry u
@@ -201,20 +128,20 @@ public theorem Refusal.sent (admitted : Admitted authority scope after limit)
   obtain ⟨size, named, decoded⟩ := admitted
   simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
     ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true,
-    execute, eio_toBaseIO_bind]
+    execute, EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
   cases failure with
   | width tooWide =>
-    simp only [tooWide, ite_true, eio_throw_bind]
-    exact ⟨eio_pure_refl _ _, by intro impossible; cases impossible⟩
+    simp only [tooWide, ite_true, EIO.bind_throw_eq]
+    exact ⟨EIO.pure_eq _ _, by intro impossible; cases impossible⟩
   | outage fits failed =>
-    simp only [fits, Bool.false_eq_true, ite_false, Hydra.WP.EIO.bind_of_error _ failed]
-    exact ⟨eio_pure_refl _ _, by intro impossible; cases impossible⟩
+    simp only [fits, Bool.false_eq_true, ite_false, EIO.bind_of_error _ failed]
+    exact ⟨EIO.pure_eq _ _, by intro impossible; cases impossible⟩
   | oversized fits answered large =>
-    simp only [fits, Bool.false_eq_true, ite_false, Hydra.WP.EIO.bind_of_ok _ answered,
-      eio_pure_refl]
+    simp only [fits, Bool.false_eq_true, ite_false, EIO.bind_of_ok _ answered,
+      EIO.pure_eq]
     rw [large]
     dsimp only
-    exact ⟨eio_pure_refl _ _, by intro impossible; cases impossible⟩
+    exact ⟨EIO.pure_eq _ _, by intro impossible; cases impossible⟩
 
 /-- The bounded request on the selected connection, including the Page
 method and the exact exclusive cursor. -/
@@ -238,7 +165,7 @@ blocked computation specifies the response of the chosen asynchronous
 request. Association with this physical invocation is a transport premise. -/
 public def Delivered (authority scope : ByteArray) (after : UInt64) (limit : Nat)
     (endpoint : IO Grpc.Endpoint) (resolve : AddressResolver)
-    (status : _root_.Grpc.Status) (response : H2.Response) (s t : Token) : Prop :=
+    (status : _root_.Grpc.Status) (response : H2.Response) (s t : World) : Prop :=
   ∃ ep w bound start connection a b,
     endpoint s = .ok ep w ∧
     (liftM ep.deadline : IO Nat) w = .ok bound start ∧
@@ -265,7 +192,7 @@ public theorem rejected {response : H2.Response}
     apply bad
     generalize (_root_.Grpc.Client.statusFromHeaders response.headers response.trailers).code = c at *
     cases c <;> first | rfl | cases good
-  · exact eio_throw_bind _ _ _
+  · exact EIO.bind_throw_eq _ _ _
 
 /-- Any receive failure, including an unrelated transport error, is
 passed through unchanged. This alone does not identify its source. -/
@@ -293,7 +220,7 @@ private theorem Delivered.failed {response : H2.Response}
   unfold receive
   simp only [named, size, Bool.not_false, decide_true, Bool.and_self, ite_true, Command.method,
     Method.name, service, Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]
-  exact eio_bind_error_of_ok selected (eio_bind_error_of_ok time forwarded)
+  exact (EIO.bind_of_ok _ selected).trans ((EIO.bind_of_ok _ time).trans forwarded)
 
 /-- Delivery of the refusal code gives the exact error, using the
 message seen in the response. No message fidelity is presumed. -/
@@ -319,7 +246,7 @@ public theorem mismatched {listener : ByteArray}
   obtain ⟨size, _, decoded⟩ := admitted
   simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
     ite_false, decoded, beq_eq_false_iff_ne.mpr different, Bool.and_false, Bool.false_eq_true]
-  exact eio_pure_refl _ _
+  exact EIO.pure_eq _ _
 
 /-- The exact error of this native client call when the mismatched
 status is delivered. A route can still try another slot. -/
@@ -340,18 +267,18 @@ public theorem empty_of_body
     (Grpc.client authority endpoint resolve).page scope after limit s = .ok #[] t := by
   unfold Grpc.client
   dsimp only
-  refine io_bind_ok.mpr ⟨#[], t, ?_, ?_⟩
+  refine EIO.bind_ok_iff.mpr ⟨#[], t, ?_, ?_⟩
   · unfold Grpc.observed
-    refine io_bind_ok.mpr ⟨(Grpc.Result.observed, #[]), t, ?_, eio_pure_refl _ _⟩
+    refine EIO.bind_ok_iff.mpr ⟨(Grpc.Result.observed, #[]), t, ?_, EIO.pure_eq _ _⟩
     unfold call
-    refine io_bind_ok.mpr ⟨_, _, received, ?_⟩
+    refine EIO.bind_ok_iff.mpr ⟨_, _, received, ?_⟩
     unfold ObservedRows at empty
-    rw [empty]
-    exact io_ofExcept_ok_refl _ _
-  · refine io_bind_ok.mpr ⟨after, t, empty_forIn_io _ _ _, ?_⟩
+    rw [empty, IO.ofExcept_ok_eq]
+    exact EIO.pure_eq _ _
+  · refine EIO.bind_ok_iff.mpr ⟨after, t, EIO.pure_eq _ _, ?_⟩
     unfold checkBatch
     split
-    · exact eio_pure_refl _ _
+    · exact EIO.pure_eq _ _
     · have : Grpc.distinct #[] = true := by decide
       simp_all
 
@@ -366,7 +293,7 @@ public theorem invoked
 faithful decoding of its successful reply. The body alone omits the cursor. -/
 public structure Exchange (authority scope : ByteArray) (after : UInt64) (limit : Nat)
     (registry : ByteRegistry) (endpoint : IO Grpc.Endpoint) (resolve : AddressResolver)
-    (u v s : Token) : Prop where
+    (u v s : World) : Prop where
   /-- Admission recovers the requested authority, scope, cursor and capped limit. -/
   valid : Admitted authority scope after limit
   /-- The caller consumes the reply to this callback. Its codec must
@@ -394,7 +321,7 @@ public theorem Exchange.provider
 /-- The same method, authority, scope and width do not suffice. An
 empty answer from a different cursor can pass every local check while
 contradicting the actual nonempty provider read. -/
-public theorem crossed_empty {other : UInt64} {a b : Token}
+public theorem crossed_empty {other : UInt64} {a b : World}
     (old : Admitted authority scope other limit)
     (fits : registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) = false)
     (tail : registry.page scope other (min limit Grpc.maxPageSize) a = .ok #[] b)
@@ -471,7 +398,7 @@ cut, even without delivery. The installed callback can still refuse to
 encode the result. Protection of that append is a separate step. -/
 public theorem commit_of_accepted {calls : List Invocation} {i : Invocation} {trigger submission binding : ByteArray}
     {before : AuthorityPromotion.State (ByteArray × Run ByteArray ByteArray)} {epoch : Nat}
-    {run : Run ByteArray ByteArray} {writer} {finish : Token}
+    {run : Run ByteArray ByteArray} {writer} {finish : World}
     (member : i ∈ calls)
     (request : Grpc.Admitted authority i.bytes scope trigger submission binding)
     (port : i.registry.ensure scope trigger submission binding i.start =
@@ -521,7 +448,7 @@ public theorem Exchange.protected_retry {calls : List Invocation} {before epoch}
     (served : registry.page scope (cursor before.writer.observation) 1 u =
       .ok (observe (Promotion.snapshot cuts) (.page scope (cursor before.writer.observation) 1)) v)
     {replacement} (active : Promotion.Represents replacement scope (cuts scope).active.writer.observation)
-    {j : Invocation} {route : IO Grpc.Endpoint} {resolver : AddressResolver} {x y : Token}
+    {j : Invocation} {route : IO Grpc.Endpoint} {resolver : AddressResolver} {x y : World}
     (retry : RegisterExchange authority ⟨⟨(scope, trigger), run.request⟩, candidate⟩ j route resolver x y)
     (adapter : Corresponds j.registry j.start replacement ⟨⟨(scope, trigger), run.request⟩, candidate⟩) :
     rows = #[(trigger, run)] ∧

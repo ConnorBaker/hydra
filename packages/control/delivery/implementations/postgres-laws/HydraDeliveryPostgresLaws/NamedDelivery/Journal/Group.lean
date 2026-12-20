@@ -22,25 +22,6 @@ open NamedEvaluationMaterialization.Postgres NamedRealizationConsumer.Postgres.M
 open RealizationHandoff (SelectedIntent)
 open Hydra.WP Std.WP
 
-section
-set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a u hx _ _ hf
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioThrowAbsurd {ε α : Type} {e : ε} {a : α} {s t : World} {P : Prop}
-    (ok : (throw e : EIO ε α) s = .ok a t) : P := by
-  apply Triple.of_ok ok
-  vcgen
-
-end
-
 variable {r : Rule} {limits : Array ResourceReservation.Limit} {item : SelectedIntent} {key : Key}
   {o : Observation r limits item key}
 
@@ -79,17 +60,17 @@ public theorem scheduledGroup_read {link render project jobset token placement i
       ofPlacement link.evaluator.config.origin.evaluation project jobset token link.route.history
         link.route.scope target registration result = .ok selected := by
   unfold scheduledGroup at ok
-  obtain ⟨trigger, a, first, ok⟩ := eioBindOk ok
+  obtain ⟨trigger, a, first, ok⟩ := EIO.bind_ok ok
   cases text : String.fromUTF8? trigger.run.binding <;> rw [text] at ok
-  · exact eioThrowAbsurd ok
+  · exact (EIO.throw_ok_absurd ok).elim
   dsimp only at ok
-  obtain ⟨registration, b, parsed, ok⟩ := eioBindOk ok
-  obtain ⟨_ | ⟨grant, _ | ⟨item, key⟩⟩, c, inspected, ok⟩ := eioBindOk ok
-  · exact eioThrowAbsurd ok
-  · exact eioThrowAbsurd ok
+  obtain ⟨registration, b, parsed, ok⟩ := EIO.bind_ok ok
+  obtain ⟨_ | ⟨grant, _ | ⟨item, key⟩⟩, c, inspected, ok⟩ := EIO.bind_ok ok
+  · exact (EIO.throw_ok_absurd ok).elim
+  · exact (EIO.throw_ok_absurd ok).elim
   dsimp only at ok
-  obtain ⟨⟨o, _ | result⟩, _, observed, ok⟩ := eioBindOk ok
-  · exact eioThrowAbsurd ok
+  obtain ⟨⟨o, _ | result⟩, _, observed, ok⟩ := EIO.bind_ok ok
+  · exact (EIO.throw_ok_absurd ok).elim
   obtain ⟨accepted, rfl⟩ := DurableQueue.PostgresCursor.ofExcept_ok.mp ok
   obtain ⟨json, rfl⟩ := DurableQueue.PostgresCursor.ofExcept_ok.mp parsed
   exact ⟨_, _, _, _, _, _, _, _, _, _, first, text, json, inspected, observed, accepted⟩

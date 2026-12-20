@@ -7,7 +7,7 @@ import all HydraWorkerLaws.ExecutionAuthority.Retirement
 import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraAuthority.WorkerExecution
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraFoundationProof.Mutex
 
 /-! Distinguish a settled cache hit from a release callback and the
@@ -21,13 +21,11 @@ open Hydra.WorkerExecution (Phase)
 open Hydra.Protocol.WorkerControl (Step)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {Output Decision : Type}
     {worker : Worker UInt64 UInt64 String Output Decision}
-    {h : DispatchHandle} {s t : Token} {released : Bool}
+    {h : DispatchHandle} {s t : World} {released : Bool}
 
-private theorem atomic_some_lift_io_ok {α β} {x : IO β} {r : IO.Ref α} {p : Option β} {s t : Token}
+private theorem atomic_some_lift_io_ok {α β} {x : IO β} {r : IO.Ref α} {p : Option β} {s t : World}
     (h : (Option.mapM (fun x' => liftM x') (some x) : Std.AtomicT α IO (Option β)) r s = .ok p t) :
     ∃ b, p = some b ∧ x s = .ok b t := by
   change (some <$> (liftM x : Std.AtomicT α IO β)) r s = .ok p t at h
@@ -50,7 +48,7 @@ private theorem atomic_some_lift_io_ok {α β} {x : IO β} {r : IO.Ref α} {p : 
 /-- The optional policy for reporting joined failures can defer settlement
 of the current dispatch. On that path only a retired unused grant passes. -/
 public def SettlementGate (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (s t : Token) : Prop :=
+    (h : DispatchHandle) (s t : World) : Prop :=
   (worker.terminalFailure = none ∧ s = t) ∨
   ∃ owner decision current u,
     worker.terminalFailure = some (owner, decision) ∧ h.dispatch.claimant = owner ∧
@@ -62,7 +60,7 @@ public def SettlementGate (worker : Worker UInt64 UInt64 String Output Decision)
 /-- The verified critical section on this exact cache entry. The release
 callback may return false even when this invocation writes a new tombstone. -/
 public def SettlementEffect (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (released : Bool) (s t : Token) : Prop :=
+    (h : DispatchHandle) (released : Bool) (s t : World) : Prop :=
   ∃ a rows b i row,
     worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
     ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧
@@ -141,7 +139,7 @@ public theorem settlement_effect (ok : worker.settle h s = .ok (.settled release
 
 /-- A positive return from the installed callback on the full handle. -/
 public def Released (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (s t : Token) : Prop :=
+    (h : DispatchHandle) (s t : World) : Prop :=
   worker.release h s = .ok true t
 
 /-- A true result came from the release callback for this handle. The
@@ -170,9 +168,9 @@ public theorem ReleasesTo.opened {execute trust launches}
     (opened : openWorker ledger execute trust launches s = .ok worker t) :
     worker.ReleasesTo ledger := by
   unfold openWorker openDirectWorker at opened
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok opened
-  obtain ⟨_, _, _, done⟩ := eio_bind_ok rest
-  obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
+  obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
   rfl
 
 /-- The managed constructor delegates to the same ledger operation. -/
@@ -180,14 +178,14 @@ public theorem ReleasesTo.managed {launches boundary}
     (opened : openManagedWorker ledger launches boundary s = .ok worker t) :
     worker.ReleasesTo ledger := by
   unfold openManagedWorker openManagedWorkerAt at opened
-  obtain ⟨_, _, _, rest⟩ := eio_bind_ok opened
+  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok opened
   cases journal : launches.managed with
-  | none => rw [journal] at rest; exact False.elim (eio_throw_absurd rest)
+  | none => rw [journal] at rest; exact False.elim (EIO.throw_ok_absurd rest)
   | some log =>
     rw [journal] at rest
-    obtain ⟨_, _, _, opened⟩ := eio_bind_ok rest
-    obtain ⟨_, _, _, done⟩ := eio_bind_ok opened
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+    obtain ⟨_, _, _, opened⟩ := EIO.bind_ok rest
+    obtain ⟨_, _, _, done⟩ := EIO.bind_ok opened
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
     rfl
 
 /-- Adding launch preflight leaves release unchanged. -/
@@ -206,7 +204,7 @@ open Hydra.Agent.Recovery (Journal ManagedJournal)
 /-- The verified Bind read had no entry for this key and assignment.
 The launch journal is consulted at the resulting token. -/
 public def BindMiss (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (s b : Token) : Prop :=
+    (h : DispatchHandle) (s b : World) : Prop :=
   ∃ a rows, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
     ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ findEntry rows h = none
 
@@ -214,7 +212,7 @@ public def BindMiss (worker : Worker UInt64 UInt64 String Output Decision)
 A claimed permission needs the same execution identity, even on replay. -/
 @[expose] public def Restore (h : DispatchHandle)
     (launches : Journal UInt64 UInt64 String) (journal : ManagedJournal UInt64 UInt64 String)
-    (boundary : ManagedExecution UInt64 UInt64 String Output) (b : Token) (phase : Phase) : Prop :=
+    (boundary : ManagedExecution UInt64 UInt64 String Output) (b : World) (phase : Phase) : Prop :=
   ∃ kind u, launches.read h.key h.dispatch b = .ok kind u ∧
     match kind with
     | .unknown => False
@@ -226,7 +224,7 @@ A claimed permission needs the same execution identity, even on replay. -/
       phase = if permission.quiescence.isSome then .quiescent else .active
 
 variable {launches : Journal UInt64 UInt64 String} {journal : ManagedJournal UInt64 UInt64 String}
-  {boundary : ManagedExecution UInt64 UInt64 String Output} {b x y : Token}
+  {boundary : ManagedExecution UInt64 UInt64 String Output} {b x y : World}
 
 /-- A cold managed Bind installs the phase selected by its own reads. -/
 public theorem RetirementRoute.restored
@@ -249,7 +247,7 @@ public theorem RetirementRoute.restored
   obtain ⟨perm, c, status, consider⟩ := atomic_bind branch
   obtain ⟨kind, rfl, looked⟩ := atomic_some_lift_io_ok status
   have inserted (p : Phase) (adm : p = .pending ∨ p = .active ∨ p = .quiescent)
-      (v : Token) (done : Atomic (do
+      (v : World) (done : Atomic (do
         set (rows.push ⟨h, p, none⟩)
         pure BindResult.bound) (Hydra.WP.Mutex.ref worker.entries) v .bound z) :
       worker.Attachment h s t true p := by
@@ -300,7 +298,7 @@ public theorem Attachment.miss {phase}
 
 /-- Phase of the entry actually read under the settlement lock. -/
 public def SettleRead (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (x u : Token) (phase : Phase) : Prop :=
+    (h : DispatchHandle) (x u : World) (phase : Phase) : Prop :=
   ∃ a rows i row, worker.verify (worker.entries.mutex.lock x).state = .ok () a ∧
     ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, u⟩ ∧
     findExact rows h = some (i, row) ∧ row.phase = phase

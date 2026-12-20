@@ -6,7 +6,7 @@ public import HydraCompletionSql.PromotionJson
 public import HydraSqlApi.Batch
 public import Lean.Data.Json
 import all HydraCompletionSql.RouteObservation
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Completion.PromotionRoute.SqlObservation
 
@@ -36,7 +36,7 @@ set_option experimental.vcgen true
 /-- A successful transaction can change the IO state. The completed decoder
 returns the retained receipt at precisely that transaction's output state. -/
 public theorem completed_transaction {transaction : IO String}
-    {s t : ST.Internal.Void IO.RealWorld} {answer encoded : String} {p : VerifiedPromotion}
+    {s t : World} {answer encoded : String} {p : VerifiedPromotion}
     (observed : transaction s = .ok answer t)
     (tag : answer.splitOn ":" = ["completed", encoded])
     (value : DecodesReceipt encoded p.receipt) :
@@ -49,7 +49,7 @@ public theorem completed_transaction {transaction : IO String}
 public theorem begin_wrong_request {answer encoded : String} {p : VerifiedPromotion}
     {request : Request} (different : p.receipt.request ≠ request)
     (tag : answer.splitOn ":" = ["completed", encoded])
-    (value : DecodesReceipt encoded p.receipt) (s : ST.Internal.Void IO.RealWorld) :
+    (value : DecodesReceipt encoded p.receipt) (s : World) :
     ∃ error, begin request answer s = .error error s := by
   have refused : receiptView? request p.receipt = none := by
     cases h : receiptView? request p.receipt with

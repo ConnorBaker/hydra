@@ -3,7 +3,7 @@ module
 public import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Replay
 public import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Observation
 public import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Telemetry.Usage
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Read an optional phase observation for the command of a previously
 accepted positive report. A report selects an execution, not a separate
@@ -16,7 +16,6 @@ open Hydra.Usage.PhaseRecording (Recording)
 open Hydra.Usage.PhaseSampler (Reading)
 open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "RawPage" => Page ByteArray ByteArray ByteArray
 
 -- A logical outcome alone has no command nonce. Require the checked
@@ -54,7 +53,7 @@ public def reportSample {id : JournalAuthority.Id} (c : ExitClaim)
 variable {id : JournalAuthority.Id} {c : ExitClaim} {ordinal : Nat} {report : ByteArray}
     {handle : SQLiteJournal.Protected id} {page : RawPage}
     {seg : Segment} {files : System.FilePath} {snap : Snapshot}
-    {record : Recording} {rows : List Reading} {s t : Token}
+    {record : Recording} {rows : List Reading} {s t : World}
 
 /-- The requested positive row, its command status and its join in
 a single retained journal page. -/
@@ -148,7 +147,7 @@ public theorem sampled_origin {binding token other operation : ByteArray}
 /-- For the same ordinal-zero lookup, a detached retry can only accept
 the original profile binding and operation token. This compares two
 callers at one read state, not reads separated by a possible restore. -/
-public theorem sampled_replay {authority : Detached.Authority} {a b d : Token}
+public theorem sampled_replay {authority : Detached.Authority} {a b d : World}
     {nonce : String} {binding token operation : ByteArray}
     (opened : SQLiteJournal.openProtected authority.sqlite authority.database id a = .ok handle b)
     (generated : freshNonce d = .ok nonce s)

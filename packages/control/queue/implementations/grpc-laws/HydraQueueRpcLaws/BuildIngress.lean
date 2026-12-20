@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraQueue.BuildIngress
 public import HydraSessions.AuthorityCall.Projection
 public import HydraSessions.AuthorityCall.Reply
@@ -177,8 +179,7 @@ public theorem missing_path {request : Submission} {path : String}
   rw [present] at eq
   cases eq
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
+open Hydra.WP
 variable {scope : Scope} {service : Service} {a b : World}
 
 /-- A decoded Submit answer backed by this scoped application invocation. -/

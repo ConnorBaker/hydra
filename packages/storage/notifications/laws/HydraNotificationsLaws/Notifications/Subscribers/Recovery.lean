@@ -7,7 +7,7 @@ public import Mathlib.Data.Nat.Pairing
 import all HydraNotifications.Notifications.Subscribers
 import all HydraNotifications.Notifications.Inbox
 import all HydraNotifications.Notifications
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! The subscriber can confirm admission before the sender knows whether
 its own acknowledgement committed. These are separate observations. -/
@@ -17,17 +17,11 @@ namespace Hydra.Controller.Notifications.Subscribers
 open Hydra.Protocol
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section Acknowledgement
 
 variable {Event Subscriber Payload Evidence : Type}
 variable [DecidableEq Event] [DecidableEq Subscriber] [DecidableEq Payload]
 local notation "Row" => Occurrence (Event × Subscriber) Subscriber Payload
-
-private theorem bind_ok {α β : Type} {x : IO α} {a : α} {s t : Token}
-    (h : x s = .ok a t) (f : α → IO β) : (x >>= f) s = f a t :=
-  EIO.bind_of_ok _ h
 
 section
 set_option experimental.vcgen true
@@ -39,7 +33,7 @@ public theorem acknowledgement_error_iff
     {sender : Store (Event × Subscriber) Subscriber Payload Row}
     {route : Subscriber → Store (Event × Subscriber) Subscriber Payload Evidence}
     {event : Event} {sub : Subscriber} {payload : Payload}
-    {s a b c t : Token} {status : WriteResult} {downstream : Option Evidence} {cause : IO.Error}
+    {s a b c t : World} {status : WriteResult} {downstream : Option Evidence} {cause : IO.Error}
     (pending : sender.lookup (event, sub) s = .ok (some ⟨⟨sub, payload⟩, none⟩) a)
     (deposit : (route sub).record (occurrence event sub payload) a = .ok status b)
     (admitted : status = .recorded ∨ status = .replayed)
@@ -64,8 +58,8 @@ public theorem acknowledgement_error_iff
   change (attempt sender (Inbox.receiver (route sub)) row s = _ ↔ _)
   change sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a at pending
   unfold attempt
-  simp only [bind_ok pending, ne_eq, not_true_eq_false, ite_false, Option.isSome_none,
-    Bool.false_eq_true, bind_ok sent, bind_ok checked, ite_true]
+  simp only [EIO.bind_of_ok _ pending, ne_eq, not_true_eq_false, ite_false, Option.isSome_none,
+    Bool.false_eq_true, EIO.bind_of_ok _ sent, EIO.bind_of_ok _ checked, ite_true]
   constructor
   · intro failed
     apply Triple.of_error failed
@@ -85,7 +79,7 @@ public theorem repeated_sweeps_without_acknowledgement (cause : IO.Error) :
     let row := occurrence () () ()
     ∃ (sender : Store (Unit × Unit) Unit Unit (Occurrence (Unit × Unit) Unit Unit))
       (route : Unit → Store (Unit × Unit) Unit Unit Unit),
-      ∀ (s : Token) (hints : List (Unit × Unit)),
+      ∀ (s : World) (hints : List (Unit × Unit)),
         sender.pending s = .ok [row] s ∧
         sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) s ∧
         (route ()).record row s = .ok .replayed s ∧
@@ -205,7 +199,7 @@ public theorem projection_cut
     {route : Subscriber → Store (Event × Subscriber) Subscriber Payload Evidence}
     {before : Sender} {event : Event} {sub : Subscriber} {payload : Payload}
     {source : Event → Option Payload} {committed : Option Payload}
-    {s u t : Token} {hints : List (Event × Subscriber)} {inventory : List Row}
+    {s u t : World} {hints : List (Event × Subscriber)} {inventory : List Row}
     {results : List ((Event × Subscriber) × Except IO.Error AttemptResult)}
     (terminal : source event = some payload)
     (sound : ∀ body, committed = some body → source event = some body)

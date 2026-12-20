@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletionApi.Completion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraFoundation.Hex
 public import HydraQueue.BuildIngress
 public import HydraQueueRpc.BuildIngress
@@ -34,46 +34,6 @@ namespace Hydra.Controller.BuildIngress.Native
 
 open Hydra.Transport.Grpc
 open Grpc.Server (findHandler)
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : ST.Internal.Void IO.RealWorld) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β}
-    {s t : ST.Internal.Void IO.RealWorld} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem bind_error {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {e : ε}
-    {s t : ST.Internal.Void IO.RealWorld} :
-    (x >>= f) s = .error e t ↔
-      x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t := by
-  constructor
-  · intro h
-    apply Triple.of_error h
-    vcgen <;> grind
-  · rintro (hx | ⟨a, u, hx, hf⟩)
-    · rw [EIO.bind_of_error _ hx]
-    · rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem lift_base_apply {ε α : Type} (x : BaseIO α) (s : ST.Internal.Void IO.RealWorld) :
-    (liftM x : EIO ε α) s = .ok (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    apply Triple.ok_of
-    vcgen <;> grind
-
-end
 
 private theorem digit (n : Nat) (h : n < 128) : Varint.digits n.toUInt64 = [n.toUInt8] := by
   have low : n.toUInt64 < 128 := UInt64.lt_iff_toNat_lt.mpr (by
@@ -148,7 +108,6 @@ public theorem decodeReceipt_iff {input payload : ByteArray} {result : Result} :
     obtain ⟨bound, read⟩ := parsed (echo input) result
     simp [decodeReceipt, fits, bound, read, guard, List.extract, List.take_of_length_le]
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 /-- One invocation selected by the pinned server lookup, after framing.
 Pairing this invocation with a caller remains a transport assumption. -/
@@ -172,34 +131,34 @@ private theorem successful
   obtain ⟨input, rfl, ok⟩ := oneRequest_ok ran good
   unfold handle at ok
   split at ok
-  · rw [pure_apply] at ok; cases ok; cases good
+  · rw [EIO.pure_eq] at ok; cases ok; cases good
   rename_i fits
   cases decoded : decodeRequest decode input with
-  | error => rw [decoded] at ok; dsimp only at ok; rw [pure_apply] at ok; cases ok; cases good
+  | error => rw [decoded] at ok; dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok; cases good
   | ok pair =>
     obtain ⟨id, command⟩ := pair
     rw [decoded] at ok
     dsimp only at ok
     split at ok
-    case isFalse => rw [pure_apply] at ok; cases ok; cases good
+    case isFalse => rw [EIO.pure_eq] at ok; cases ok; cases good
     rename_i same
-    obtain ⟨out, _, raw, rest⟩ := bind_ok.mp ok
+    obtain ⟨out, _, raw, rest⟩ := EIO.bind_ok ok
     let action := operation id command >>= encode (echo input)
-    erw [lift_base_apply] at raw
+    erw [EIO.lift_BaseIO_eq] at raw
     cases raw
     cases seen : action a with
     | error =>
       rw [EIO.toBaseIO_eq_error.mpr seen] at rest
       dsimp only at rest
-      rw [pure_apply] at rest
+      rw [EIO.pure_eq] at rest
       cases rest
       cases good
     | ok =>
       rw [EIO.toBaseIO_eq_ok.mpr seen] at rest
       dsimp only at rest
-      rw [pure_apply] at rest
+      rw [EIO.pure_eq] at rest
       cases rest
-      obtain ⟨result, mid, invoked, encoded⟩ := bind_ok.mp seen
+      obtain ⟨result, mid, invoked, encoded⟩ := EIO.bind_ok seen
       exact ⟨input, id, command, result, mid, rfl, Nat.le_of_not_gt fits, decoded,
         ⟨eq_of_beq same, invoked⟩, encoded⟩
 
@@ -230,7 +189,7 @@ public theorem submit_ok
   obtain ⟨input, id, build, result, _, single, fits, parsed, called, encoded⟩ :=
     successful (submit_route.mp ran) good
   unfold encodeReceipt at encoded
-  rw [pure_apply] at encoded
+  rw [EIO.pure_eq] at encoded
   cases encoded
   exact ⟨input, id, build, result, single, fits, parsed, called, rfl⟩
 
@@ -254,8 +213,8 @@ private theorem unavailable {input : ByteArray} {id : Identity} {command : α} {
   rw [Hydra.Transport.Grpc.oneRequest_singleton]
   unfold handle
   simp only [ite_eq_right (Nat.not_lt.mpr fits), parsed, same, beq_self_eq_true, ite_true]
-  refine bind_ok.mpr ⟨.error e, b, ?_, pure_apply _ b⟩
-  erw [lift_base_apply, EIO.toBaseIO_eq_error.mpr failed]
+  refine EIO.bind_ok_iff.mpr ⟨.error e, b, ?_, EIO.pure_eq _ b⟩
+  erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_error.mpr failed]
 
 /-- A failed authoritative read cannot return an absence marker. -/
 public theorem observe_failed {input : ByteArray} {id : Identity} {expected : Option Key} {e : IO.Error}
@@ -264,7 +223,7 @@ public theorem observe_failed {input : ByteArray} {id : Identity} {expected : Op
     (failed : service.observe id expected a = .error e b) :
     Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input] ByteArray.empty
       (.unavailable "build ingress operation unconfirmed") a b :=
-  observe_route.mpr (unavailable fits parsed same (bind_error.mpr (.inl failed)))
+  observe_route.mpr (unavailable fits parsed same (EIO.bind_error_iff.mpr (.inl failed)))
 
 /-- An exception leaves registration unconfirmed, even after possible effects. -/
 public theorem submit_failed {input : ByteArray} {id : Identity} {build : Build} {e : IO.Error}
@@ -273,7 +232,7 @@ public theorem submit_failed {input : ByteArray} {id : Identity} {build : Build}
     (failed : service.submit id build a = .error e b) :
     Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" #[input] ByteArray.empty
       (.unavailable "build ingress operation unconfirmed") a b :=
-  submit_route.mpr (unavailable fits parsed same (bind_error.mpr (.inl failed)))
+  submit_route.mpr (unavailable fits parsed same (EIO.bind_error_iff.mpr (.inl failed)))
 
 /-- The retained input and response bytes name one scoped Submit result.
 No claim is made here about persistence or who may use the scope. -/
@@ -407,7 +366,7 @@ private theorem build_read {build : Build} {bytes : ByteArray}
   unfold buildBytes at encoded
   rw [parsed] at encoded
   dsimp only at encoded
-  rw [pure_apply] at encoded
+  rw [EIO.pure_eq] at encoded
   cases encoded
   have size := fits
   rw [← ByteArray.size_data, ← Array.length_toList] at size
@@ -522,7 +481,7 @@ public theorem roundtrip {limit : Nat} {input : ByteArray} {result : Observation
   | absent =>
     unfold observation at encoded
     dsimp only at encoded
-    rw [pure_apply] at encoded
+    rw [EIO.pure_eq] at encoded
     cases encoded
     rw [echoed fits bounded]
     unfold outcome
@@ -533,7 +492,7 @@ public theorem roundtrip {limit : Nat} {input : ByteArray} {result : Observation
   | keyMismatch =>
     unfold observation at encoded
     dsimp only at encoded
-    rw [pure_apply] at encoded
+    rw [EIO.pure_eq] at encoded
     cases encoded
     rw [echoed fits bounded]
     unfold outcome
@@ -543,9 +502,9 @@ public theorem roundtrip {limit : Nat} {input : ByteArray} {result : Observation
     rfl
   | registered key build decision grant =>
     unfold observation at encoded
-    obtain ⟨bytes, _, built, sent⟩ := bind_ok.mp encoded
+    obtain ⟨bytes, _, built, sent⟩ := EIO.bind_ok encoded
     have eq : payload = encodeBytes (echo input) 5 (registration key bytes decision grant) := by
-      cases grant <;> dsimp only at sent <;> rw [pure_apply] at sent <;> cases sent <;> rfl
+      cases grant <;> dsimp only at sent <;> rw [EIO.pure_eq] at sent <;> cases sent <;> rfl
     subst payload
     rw [echoed fits bounded]
     have fitsReg : (registration key bytes decision grant).size < 2^64 := by

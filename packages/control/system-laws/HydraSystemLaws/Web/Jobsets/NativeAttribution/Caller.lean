@@ -12,7 +12,7 @@ import all HydraWeb.Jobsets.Remote.Gateway
 import all HydraWeb.Jobsets.NativeWorker
 import all HydraWebGatewayLaws.Http.Endpoint
 import all HydraSystemLaws.Web.Jobsets.NativeAttribution.Retained
-import all Std.Async.Basic
+import HydraWebGatewayLaws.Http.AsyncBridge
 import all Std.Http.Data.Body.Full
 public import HydraFoundationProof.WP
 
@@ -697,17 +697,9 @@ open Std.Async (ContextAsync EAsync MaybeTask)
 private theorem easync_lift_eq {α : Type} (x : IO α) (ctx : Std.CancellationContext) (s : World) :
     ((liftM (EAsync.lift x) : ContextAsync α) ctx s).val.get = (x.toBaseIO s).val ∧
     ((liftM (EAsync.lift x) : ContextAsync α) ctx s).state = (x.toBaseIO s).state := by
-  have hdef : (liftM (EAsync.lift x) : ContextAsync α) ctx s =
-      ((x.toBaseIO >>= fun a => pure (MaybeTask.pure a)) : BaseIO (MaybeTask (Except IO.Error α))) s := rfl
-  rw [hdef]
-  cases h : ((x.toBaseIO >>= fun a => pure (MaybeTask.pure a)) : BaseIO (MaybeTask (Except IO.Error α))) s with
-  | mk mt u =>
-    apply Triple.of_BaseIO h
-    set_option experimental.vcgen true in vcgen
-    · subst_vars; rename_i hx; rw [EIO.toBaseIO_eq_ok.mpr hx]; rfl
-    · subst_vars; rename_i hx; rw [EIO.toBaseIO_eq_ok.mpr hx]
-    · subst_vars; rename_i hx; rw [EIO.toBaseIO_eq_error.mpr hx]; rfl
-    · subst_vars; rename_i hx; rw [EIO.toBaseIO_eq_error.mpr hx]
+  have hdef : (liftM (EAsync.lift x) : ContextAsync α) ctx s = EAsync.lift x s := rfl
+  rw [hdef, Hydra.Web.Http.AsyncBridge.lift_easync_eq, Hydra.Web.Http.AsyncBridge.maybeTask_pure_get]
+  exact ⟨rfl, rfl⟩
 
 /-- Follow the ordinary POST continuation across intervening work to a
 historical GET, possibly served by a replacement. A protected page fixes

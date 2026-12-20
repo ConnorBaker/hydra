@@ -3,7 +3,7 @@ module
 public import HydraMeteringDarwin.ProcessTelemetry
 public import HydraMetering.PhaseSampler
 import all HydraMeteringDarwin.ProcessTelemetry
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Usage.Darwin
 
@@ -80,8 +80,6 @@ public theorem source_metadata {cfg : IO.Process.StdioConfig} (helper : System.F
       meter.scope = ⟨"darwin-libproc-v0", tag, .process, some .physicalFootprint⟩ :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
@@ -89,7 +87,7 @@ set_option experimental.vcgen true
 polls of the same handle. Both polls must report no exit. -/
 public theorem source_read_iff {cfg : IO.Process.StdioConfig} {helper : System.FilePath}
     {child : IO.Process.Child cfg} {expectedStart : Nat} {base : Timebase}
-    {execution : Execution} {worker workKey : String} {s t : Token} {r : Reading} :
+    {execution : Execution} {worker workKey : String} {s t : World} {r : Reading} :
     let meter := source helper child expectedStart base execution worker workKey
     meter.read s = .ok (some r) t ↔
       helper.isAbsolute = true ∧ ∃ u v result,
@@ -137,7 +135,7 @@ public theorem source_read_iff {cfg : IO.Process.StdioConfig} {helper : System.F
 /-- An exit reported on the first poll ends the read at that poll's state. -/
 public theorem source_read_exited {cfg : IO.Process.StdioConfig} (helper : System.FilePath)
     (child : IO.Process.Child cfg) (expectedStart : Nat) (base : Timebase)
-    (execution : Execution) (worker workKey : String) {s t : Token} {code : UInt32}
+    (execution : Execution) (worker workKey : String) {s t : World} {code : UInt32}
     (exited : child.tryWait s = .ok (some code) t) :
     (source helper child expectedStart base execution worker workKey).read s = .ok none t := by
   apply Triple.ok_of

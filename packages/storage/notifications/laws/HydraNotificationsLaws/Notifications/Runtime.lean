@@ -9,14 +9,12 @@ public import HydraNotifications.Notifications
 public import HydraNotificationsLaws.Notifications
 public import Mathlib.Logic.Relation
 import all HydraNotifications.Notifications
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraNotifications.Notifications.Runtime
 
 namespace Hydra.Controller.Notifications.Runtime
 
 open Hydra.WP Std.WP
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {Id Destination Payload Receipt : Type}
 
@@ -34,7 +32,7 @@ variable [DecidableEq Destination] [DecidableEq Payload]
 
 /-- The attempts and results in execution order. Even an error on a row
 threads the resulting IO state through the rest of the sweep. -/
-public inductive Walk : Token → List Row → Results → Token → Prop where
+public inductive Walk : World → List Row → Results → World → Prop where
   /-- Nothing remains to attempt. -/
   | nil {s} : Walk s [] [] s
   /-- Process the next occurrence, continuing after any returned error. -/
@@ -46,7 +44,7 @@ public inductive Walk : Token → List Row → Results → Token → Prop where
 section
 set_option experimental.vcgen true
 
-private theorem loop (s : Token) (rows : List Row) (acc : Results) :
+private theorem loop (s : World) (rows : List Row) (acc : Results) :
     ∃ results t, List.mapM.loop (one store receiver) rows acc s = ⟨acc.reverse ++ results, t⟩ ∧
       Walk store receiver s rows results t := by
   induction rows generalizing acc s with
@@ -87,7 +85,7 @@ private theorem loop (s : Token) (rows : List Row) (acc : Results) :
 
 end
 
-variable {store receiver} {s t : Token} {rows : List (Occurrence Id Destination Payload)}
+variable {store receiver} {s t : World} {rows : List (Occurrence Id Destination Payload)}
   {results : List (Id × Except IO.Error AttemptResult)}
 
 /-- The sweep's returned keys preserve exact order and multiplicity. -/
@@ -117,39 +115,23 @@ set_option experimental.vcgen true
 
 /-- A failed inventory read returns the same error without running the loop.
 On success every inventory row contributes one attempt in priority order. -/
-public theorem reconcile_trace (s : Token) :
+public theorem reconcile_trace (s : World) :
     match store.pending s with
     | .error e u => reconcile store receiver hints s = ⟨.error e, u⟩
     | .ok inventory u => ∃ results t, reconcile store receiver hints s = ⟨.ok results, t⟩ ∧
         Walk store receiver u (prioritize hints inventory) results t := by
-  have base_bind {α β : Type} {x : BaseIO α} {f : α → BaseIO β} {a : α} {b : β} {s₀ u₀ t₀ : Token}
-      (hx : x s₀ = .mk a u₀) (hf : f a u₀ = .mk b t₀) : (x >>= f) s₀ = .mk b t₀ := by
-    generalize hk : f = k
-    apply Triple.BaseIO_of
-    vcgen
-    · rename_i a' u' h1 b' t' h2
-      rw [hx] at h1
-      obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h1
-      rw [← hk, hf] at h2
-      obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h2
-      rfl
-    · rename_i a' u' h1 b' t' h2
-      rw [hx] at h1
-      obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h1
-      rw [← hk, hf] at h2
-      obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h2
-      rfl
   unfold reconcile
   cases read : store.pending s with
   | error e u =>
-    exact base_bind (EIO.toBaseIO_eq_error.mpr read) (Triple.BaseIO_of (by vcgen))
+    exact (BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_error.mpr read)).trans
+      (Triple.BaseIO_of (by vcgen))
   | ok inventory u =>
     obtain ⟨out, v, run, walk⟩ := loop store receiver u (prioritize hints inventory) []
     refine ⟨out, v, ?_, walk⟩
     have hrun : (List.mapM (one store receiver) (prioritize hints inventory)) u = ⟨out, v⟩ := by
       simpa [List.mapM] using run
-    exact base_bind (EIO.toBaseIO_eq_ok.mpr read)
-      (base_bind hrun (Triple.BaseIO_of (by vcgen)))
+    exact (BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr read)).trans
+      ((BaseIO.bind_of_mk _ hrun).trans (Triple.BaseIO_of (by vcgen)))
 
 omit [BEq Id] in
 
@@ -165,10 +147,7 @@ public theorem acknowledgement_iff (row : Row) (reply : WriteResult) :
   unfold attempt
   constructor
   · intro h
-    have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : World}
-        (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-      apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-    obtain ⟨entry, a, hlook, h⟩ := step h
+    obtain ⟨entry, a, hlook, h⟩ := EIO.bind_ok h
     cases entry with
     | none => exfalso; apply Triple.of_ok h; vcgen; simp_all
     | some e =>
@@ -184,18 +163,18 @@ public theorem acknowledgement_iff (row : Row) (reply : WriteResult) :
           simp only [Option.isSome_some, ↓reduceIte] at h
           exfalso; apply Triple.of_ok h; vcgen; simp_all
         | none =>
-          obtain ⟨receipt, b, hdel, h⟩ := step h
+          obtain ⟨receipt, b, hdel, h⟩ := EIO.bind_ok h
           cases receipt with
           | none => exfalso; apply Triple.of_ok h; vcgen; simp_all
           | some rc =>
-            obtain ⟨ver, c, hchk, h⟩ := step h
+            obtain ⟨ver, c, hchk, h⟩ := EIO.bind_ok h
             cases ver with
             | false =>
               simp only [Bool.false_eq_true, ↓reduceIte] at h
               exfalso; apply Triple.of_ok h; vcgen; simp_all
             | true =>
               simp only [↓reduceIte] at h
-              obtain ⟨reply', t', hack, heq⟩ := step h
+              obtain ⟨reply', t', hack, heq⟩ := EIO.bind_ok h
               have hrep : reply' = reply ∧ t' = t := by
                 apply Triple.of_ok heq; vcgen <;> simp_all
               obtain ⟨rfl, rfl⟩ := hrep
@@ -240,7 +219,7 @@ public theorem Walk.acknowledged (walk : Walk store receiver s rows results t)
 /-- From a complete inventory with one occurrence per key, the returned
 keys are exactly the pending keys, once each. Every pending occurrence
 has a corresponding attempt on its immutable destination and payload. -/
-public theorem complete_sweep {inventory : List Row} {u : Token}
+public theorem complete_sweep {inventory : List Row} {u : World}
     (state : Ledger)
     (read : store.pending s = .ok inventory u)
     (complete : ∀ row, row ∈ inventory ↔ row ∈ state.journal.pending)
@@ -303,7 +282,7 @@ public theorem retained (steps : Relation.ReflTransGen Update initial later)
 /-- A committed receipt survives every modeled update even if the writer's
 reply was lost. A replacement with a complete current inventory omits its
 key regardless of hints. An exact acknowledgement would replay unchanged. -/
-public theorem retained_receipt {inventory : List Row} {u : Token} (row : Row)
+public theorem retained_receipt {inventory : List Row} {u : World} (row : Row)
     (known : initial row.id = some ⟨row.binding, some receipt⟩)
     (steps : Relation.ReflTransGen Update initial later)
     (read : store.pending s = .ok inventory u)
@@ -501,19 +480,6 @@ public theorem reconcileFree_unique {m : Type → Type _} [Monad m] [LawfulMonad
 section
 set_option experimental.vcgen true
 
-private theorem base_bind {α β : Type} {x : BaseIO α} {f : α → BaseIO β} {a : α} {b : β}
-    {s₀ u₀ t₀ : Token} (hx : x s₀ = .mk a u₀) (hf : f a u₀ = .mk b t₀) :
-    (x >>= f) s₀ = .mk b t₀ := by
-  generalize hk : f = k
-  apply Triple.BaseIO_of
-  vcgen
-  · rename_i a' u' h1 b' t' h2
-    rw [hx] at h1; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h1
-    rw [← hk, hf] at h2; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h2; rfl
-  · rename_i a' u' h1 b' t' h2
-    rw [hx] at h1; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h1
-    rw [← hk, hf] at h2; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h2; rfl
-
 section
 omit [BEq Id] [DecidableEq Destination] [DecidableEq Payload]
 
@@ -534,15 +500,17 @@ public theorem isMonadHom_toBaseIO (ε : Type) :
     cases hx : x s with
     | error e s' =>
       rw [EIO.toBaseIO_eq, EIO.bind_of_error _ hx]
-      exact (base_bind (EIO.toBaseIO_eq_error.mpr hx)
+      exact ((BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_error.mpr hx)).trans
         (Triple.BaseIO_of (by dsimp only [ExceptT.bindCont]; vcgen))).symm
     | ok a s' =>
       rw [EIO.toBaseIO_eq, EIO.bind_of_ok _ hx]
       cases hy : (y a) s' with
       | error e t =>
-        exact (base_bind (EIO.toBaseIO_eq_ok.mpr hx) (EIO.toBaseIO_eq_error.mpr hy)).symm
+        exact ((BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr hx)).trans
+          (EIO.toBaseIO_eq_error.mpr hy)).symm
       | ok b t =>
-        exact (base_bind (EIO.toBaseIO_eq_ok.mpr hx) (EIO.toBaseIO_eq_ok.mpr hy)).symm
+        exact ((BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr hx)).trans
+          (EIO.toBaseIO_eq_ok.mpr hy)).symm
 
 end
 
@@ -550,7 +518,7 @@ end
 prefix followed by the unhinted suffix via `List.mapM_append`. -/
 public theorem reconcile_partition {store : Store Id Destination Payload Receipt}
     {receiver : Receiver Id Destination Payload Receipt}
-    {hints : List Id} {s u : Token} {inventory : List Row}
+    {hints : List Id} {s u : World} {inventory : List Row}
     (read : store.pending s = .ok inventory u) :
     reconcile store receiver hints s =
       (do
@@ -564,8 +532,8 @@ public theorem reconcile_partition {store : Store Id Destination Payload Receipt
   | mk out v =>
     have hrun : reconcile store receiver hints s = ⟨.ok out, v⟩ := by
       unfold reconcile
-      exact base_bind (EIO.toBaseIO_eq_ok.mpr read)
-        (base_bind hres (Triple.BaseIO_of (by vcgen)))
+      exact (BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr read)).trans
+        ((BaseIO.bind_of_mk _ hres).trans (Triple.BaseIO_of (by vcgen)))
     have hpart :
         ((prioritize hints inventory).mapM (oneWithM EIO.toBaseIO store.toM receiver.toM) >>=
           fun xs => pure (Except.ok (ε := IO.Error) xs) : BaseIO _) =
@@ -585,7 +553,7 @@ public theorem reconcile_partition {store : Store Id Destination Payload Receipt
           (oneWithM EIO.toBaseIO store.toM receiver.toM)
         pure (Except.ok (ε := IO.Error) (hinted ++ rest)) : BaseIO _) u = ⟨.ok out, v⟩ := by
       rw [← hpart]
-      exact base_bind hres (Triple.BaseIO_of (by vcgen))
+      exact (BaseIO.bind_of_mk _ hres).trans (Triple.BaseIO_of (by vcgen))
     exact hrun.trans hrhs.symm
 
 end

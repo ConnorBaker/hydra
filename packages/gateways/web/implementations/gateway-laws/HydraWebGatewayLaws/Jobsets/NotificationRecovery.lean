@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraWebGatewayLaws.Jobsets.NotificationWriter
 import all HydraWebGatewayLaws.Jobsets.NotificationWriter
 import all HydraWebGatewayLaws.Jobsets.NotificationService
@@ -20,7 +22,7 @@ open Filter Hydra.Controller.Notifications
 open BuildDecisions
 open BuildDecisions.V1 (outboxScope inboxScope)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "History" => State (Event × Subscriber) Subscriber Payload Row
 local notation "Updates" => Relation.ReflTransGen Runtime.Update
 
@@ -42,7 +44,7 @@ public inductive Step : Cut → Cut → Prop where
   | recipient (c : Cut) (next : History) (change : Runtime.Update c.inbox next) :
       Step c {c with inbox := next}
   /-- Submit evidence verified against a read from the continuing inbox. -/
-  | submit (c : Cut) (r evidence : Row) {ledger : Ledger} {s t : Token} {read : History}
+  | submit (c : Cut) (r evidence : Row) {ledger : Ledger} {s t : World} {read : History}
       (observed : ledger.lookup r.id s = .ok (read r.id) t)
       (verified : (BuildDecisions.receiver r.id.1.history r.id.2 ledger).verify r evidence s =
         .ok true t)
@@ -69,7 +71,7 @@ public theorem projections (steps : Path first last) :
 public def Admitted (state : History) (r : Row) : Prop :=
   ∃ downstream, state r.id = some ⟨r.binding, downstream⟩
 
-private theorem admission {ledger : Ledger} {s t : Token} {read : History} {e : Row}
+private theorem admission {ledger : Ledger} {s t : World} {read : History} {e : Row}
     (observed : ledger.lookup row.id s = .ok (read row.id) t)
     (verified : (BuildDecisions.receiver row.id.1.history row.id.2 ledger).verify row e s =
       .ok true t) : Admitted read row := by
@@ -123,7 +125,7 @@ public theorem recover (owed : first.sender row.id = some ⟨row.binding, none�
 times. For a previously pending row, its positive result is equivalent
 to an exact sender receipt at the first read and the original route. -/
 public theorem retained_iff {later : Cut} {publisher recipient : Ledger}
-    {history : String} {sub : Subscriber} {s u t : Token}
+    {history : String} {sub : Subscriber} {s u t : World}
     (owed : first.sender row.id = some ⟨row.binding, none⟩)
     (steps : Path first last) (between : Path last later)
     (lookup : publisher.lookup row.id s = .ok (last.sender row.id) u)
@@ -192,12 +194,12 @@ public abbrev handler (v : Visit row) :=
 
 /-- The IO state at this row, following the exact preceding attempts,
 including their errors, in the actual returned sweep. -/
-public def Position (v : Visit row) (s : Token) : Prop :=
+public def Position (v : Visit row) (s : World) : Prop :=
   ∃ front rest start prior,
     (sender v).pending v.pass.start = .ok (front ++ row :: rest) start ∧
     Runtime.Walk (sender v) (handler v) start front prior s
 
-private theorem splitWalk {v : Visit row} {s t : Token} {rows : List Row}
+private theorem splitWalk {v : Visit row} {s t : World} {rows : List Row}
     {results : List ((Event × Subscriber) × Except IO.Error AttemptResult)}
     (walk : Runtime.Walk (sender v) (handler v) s rows results t) (member : row ∈ rows) :
     ∃ front rest prior a b result,
@@ -249,7 +251,7 @@ public def Available (v : Visit row) (initial later : Cut) : Prop :=
           (sender v).acknowledge row row c = .ok (writing.sender.acknowledge row row).1 d ∧
           Path {writing with sender := (writing.sender.acknowledge row row).2} later)
 
-private theorem verifiedStep {ledger : Ledger} {s t : Token} {checked writing : Cut}
+private theorem verifiedStep {ledger : Ledger} {s t : World} {checked writing : Cut}
     (target : row.binding.destination = row.id.2)
     (lookup : ledger.lookup row.id s = .ok (checked.inbox row.id) t)
     (admitted : Admitted checked.inbox row) (concurrent : Path checked writing) :
@@ -260,7 +262,7 @@ private theorem verifiedStep {ledger : Ledger} {s t : Token} {checked writing : 
   exact Inbox.verified_iff.mpr ⟨_, lookup, rfl, admitted⟩
 
 
-private theorem error_at (v : Visit row) {s t : Token} {cause : IO.Error}
+private theorem error_at (v : Visit row) {s t : World} {cause : IO.Error}
     (pos : Position v s) (failed : attempt (sender v) (handler v) row s = .error cause t) :
     (row.id, .error cause) ∈ v.results := by
   obtain ⟨_, _, _, _, read, head⟩ := pos
@@ -280,7 +282,7 @@ private theorem error_at (v : Visit row) {s t : Token} {cause : IO.Error}
 /-- A deposit error cannot distinguish no change from a hidden commit.
 A new receiver missing the admission would record again, even though
 both sender inventories still show the same pending obligation. -/
-public theorem interrupted (v : Visit row) {s a b : Token} {cause : IO.Error}
+public theorem interrupted (v : Visit row) {s a b : World} {cause : IO.Error}
     (target : row.binding.destination = row.id.2)
     (pos : Position v s)
     (owed : first.sender row.id = some ⟨row.binding, none⟩)
@@ -311,7 +313,7 @@ public theorem interrupted (v : Visit row) {s a b : Token} {cause : IO.Error}
 Both cuts admit the same returned row error. Only one owes a retry.
 Changing either history back to the earlier cut can lose evidence.
 Every other sender slot agrees before and after this submission. -/
-public theorem lost (v : Visit row) {s a b c d : Token} {cause : IO.Error}
+public theorem lost (v : Visit row) {s a b c d : World} {cause : IO.Error}
     (target : row.binding.destination = row.id.2)
     (pos : Position v s)
     (owed : first.sender row.id = some ⟨row.binding, none⟩)
@@ -427,7 +429,7 @@ inventory still owes this row can meet a peer receipt or confirm the existing
 deposit. Neither case requires a processing receipt. If already recorded at
 restart, that separate receipt survives this visit. -/
 public theorem confirmation_retry (v retry : Visit row)
-    {s a b c : Token} {cause : IO.Error} {next : Cut}
+    {s a b c : World} {cause : IO.Error} {next : Cut}
     (target : row.binding.destination = row.id.2)
     (pos : Position v s)
     (owed : first.sender row.id = some ⟨row.binding, none⟩)
@@ -469,7 +471,7 @@ public theorem confirmation_retry (v retry : Visit row)
 /-- The primitive contract is inhabited on the existing gateway example.
 A replaying inbox and responsive sender allow settlement. Keeping the
 sender at the old snapshot contradicts the very same observations. -/
-public theorem replay (s : Token) (cause : IO.Error) :
+public theorem replay (s : World) (cause : IO.Error) :
     ∃ (r : Row) (v : Visit r) (initial later : Cut),
       r.binding.destination = r.id.2 ∧ v.state = initial.sender ∧
       initial.sender r.id = some ⟨r.binding, none⟩ ∧ Admitted initial.inbox r ∧
@@ -479,23 +481,21 @@ public theorem replay (s : Token) (cause : IO.Error) :
   let later := {initial with sender := (initial.sender.acknowledge Visit.item Visit.item).2}
   have owed : initial.sender Visit.item.id = some ⟨Visit.item.binding, none⟩ := by
     simp [initial, Visit.waiting]
-  have pure_ok {α : Type} (a : α) (u : Token) : (pure a : IO α) u = .ok a u := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
   refine ⟨Visit.item, v, initial, later, rfl, rfl, owed, ⟨_, owed⟩, ?_, ?_⟩
   · intro start _
     refine ⟨initial, start, .refl, fun ack => by simp [owed] at ack, ?_, fun _ => ?_⟩
     · rw [owed]
-      exact pure_ok _ _
+      exact EIO.pure_eq _ _
     · have replayed : initial.inbox.record Visit.item = (.replayed, initial.inbox) := by
         simp [initial, Visit.waiting, State.record]
       refine ⟨initial, initial, initial, start, start, start, .refl, .inr ⟨_, owed⟩,
-        by rw [replayed]; exact pure_ok _ _,
+        by rw [replayed]; exact EIO.pure_eq _ _,
         by rw [replayed], ?_, .refl, ?_, .refl⟩
       · change (inbox v).lookup Visit.item.id start = .ok (initial.sender Visit.item.id) start
         rw [owed]
-        exact pure_ok _ _
+        exact EIO.pure_eq _ _
       · simp only [State.acknowledge, owed, ne_eq, not_true_eq_false, ite_false]
-        exact pure_ok _ _
+        exact EIO.pure_eq _ _
   · intro available
     have written := (service v rfl rfl owed available).2.1
     simp [owed] at written

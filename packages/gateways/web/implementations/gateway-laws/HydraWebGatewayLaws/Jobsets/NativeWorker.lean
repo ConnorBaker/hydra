@@ -17,7 +17,7 @@ public import HydraWebLocal.Jobsets
 public import HydraWeb.Jobsets.EvaluationAdmission
 public import HydraWeb.Jobsets.PostgresMode
 public import HydraWeb.Jobsets.SQLiteMode
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 public import HydraWorkerLaws.WorkerDispatch.Grant
 public import HydraAdmissionLaws.LiveAdmission
@@ -79,7 +79,7 @@ result. This includes the same final I/O state. -/
 public theorem authorize_some_iff (work : Array (LiveAdmission.Work UInt64 UInt64 String))
     (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
     (submit : BaseIO (PreparedGrant.Result call)) (result : PreparedGrant.Result call)
-    (s t : ST.Internal.Void IO.RealWorld) :
+    (s t : Hydra.WP.World) :
     authorize work call submit s = .ok (some result) t ↔
       (∃ row ∈ work, row.kind = .realization ∧
         ∃ offer ∈ row.placements, offer.firstCall row.key = call) ∧
@@ -119,7 +119,7 @@ open Hydra.Controller Hydra.Completion Hydra.Evaluator Hydra.Controller.WorkerDi
 first call, from the pool that supplies the placement. This does not assert
 that this grant won the subsequent terminal decision. -/
 public theorem Pool.advanceGranted_receipt (pool : Pool) (key : Key) (job : Iets.Job) (output : String)
-    {s t : ST.Internal.Void IO.RealWorld}
+    {s t : Hydra.WP.World}
     (advanced : pool.advanceGranted key job output s = .ok true t) :
     ∃ offer assignment u, pool.offer job output = .ok offer ∧
       pool.lookupGrantReceipt (offer.firstCall key) s = .ok (some (.recorded (.granted assignment))) u := by
@@ -155,7 +155,7 @@ public theorem Pool.advanceGranted_receipt (pool : Pool) (key : Key) (job : Iets
 /-- A missing receipt causes no worker command, publication or reservation.
 Another controller may still commit the grant later. -/
 public theorem Pool.advanceGranted_missing (pool : Pool) (key : Key) (job : Iets.Job) (output : String)
-    {s t : ST.Internal.Void IO.RealWorld} {offer}
+    {s t : Hydra.WP.World} {offer}
     (offered : pool.offer job output = .ok offer)
     (missing : pool.lookupGrantReceipt (offer.firstCall key) s = .ok none t) :
     pool.advanceGranted key job output s = .ok false t := by

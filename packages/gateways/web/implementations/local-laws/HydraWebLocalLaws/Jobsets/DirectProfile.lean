@@ -4,7 +4,7 @@ public import HydraPlacement.Snapshot
 public import HydraWebLocal.Jobsets
 public import HydraWeb.Jobsets.Gateway
 import all HydraWeb.Jobsets.Gateway
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWebLocal.Jobsets
 import all HydraDirect.JobsetDispatch
 public import HydraWebLocalLaws.Jobsets
@@ -17,8 +17,6 @@ namespace Hydra.Web.Jobsets
 open Hydra.Controller.JobsetDispatch (Pool Planner Worker)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- A service wrapper dropping durable trigger IDs at the service boundary.
 It preserves the jobset, force bit, listings, history and exact run reads. -/
 public def forgetTriggerId (service : Service) : Service :=
@@ -28,7 +26,7 @@ section
 set_option experimental.vcgen true
 
 private theorem openWith_view {jobsets : Array Jobset} {runtime : Runtime}
-    {reader : Option LogReader} {progress : Option ProgressDispatch} {service : Service} {s t : Token}
+    {reader : Option LogReader} {progress : Option ProgressDispatch} {service : Service} {s t : World}
     (opened : openWith jobsets runtime reader progress s = .ok service t) :
     forgetTriggerId service = service ∧
     service.operations = (do return {
@@ -41,7 +39,7 @@ private theorem openWith_view {jobsets : Array Jobset} {runtime : Runtime}
 /-- For arbitrary evaluation and realization effects, opening the local
 interpreter already makes trigger IDs unobservable by the service. -/
 public theorem openWith_forgets {jobsets : Array Jobset} {runtime : Runtime}
-    {reader : Option LogReader} {progress : Option ProgressDispatch} {service : Service} {s t : Token}
+    {reader : Option LogReader} {progress : Option ProgressDispatch} {service : Service} {s t : World}
     (opened : openWith jobsets runtime reader progress s = .ok service t) :
     forgetTriggerId service = service :=
   (openWith_view opened).1
@@ -49,7 +47,7 @@ public theorem openWith_forgets {jobsets : Array Jobset} {runtime : Runtime}
 /-- A local operations read preserves the supplied topology, including its
 absence. Machine counters precede the listing, with no shared cut assumed. -/
 public theorem openWith_operations {jobsets : Array Jobset} {runtime : Runtime}
-    {reader : Option LogReader} {progress : Option ProgressDispatch} {service : Service} {s t a b : Token} {status : Jobset.Operations}
+    {reader : Option LogReader} {progress : Option ProgressDispatch} {service : Service} {s t a b : World} {status : Jobset.Operations}
     (opened : openWith jobsets runtime reader progress s = .ok service t)
     (read : service.operations a = .ok status b) :
     status.mode = .local ∧ status.topology = runtime.topology ∧
@@ -92,7 +90,7 @@ planner endpoint. Without a roster the runtime reports tool evaluation
 and direct store access without machine rows. Dispatch uses those tools or the
 configured workers with the finite reference planner. -/
 public theorem Config.runtime_direct {config : Config} {processes : Option Hydra.Evaluator.Iets.Processes}
-    {runtime : Runtime} {s t : Token} (opened : config.runtime processes none s = .ok runtime t) :
+    {runtime : Runtime} {s t : World} (opened : config.runtime processes none s = .ok runtime t) :
     config.realizationPlanner = none ∧
     runtime.evaluate = (config.tools.runtime processes).evaluate ∧
       match config.workers with
@@ -133,9 +131,9 @@ public theorem Config.runtime_direct {config : Config} {processes : Option Hydra
 /-- With either planner each worker contributes exactly one realization row,
 in order, preserving its name, systems and slot count. -/
 public theorem Config.runtime_roster {config : Config} {processes : Option Hydra.Evaluator.Iets.Processes}
-    {planner : Option Planner} {runtime : Runtime} {s t : Token} {workers : Array Worker}
+    {planner : Option Planner} {runtime : Runtime} {s t : World} {workers : Array Worker}
     (opened : config.runtime processes planner s = .ok runtime t)
-    (roster : config.workers = some workers) (a : Token) :
+    (roster : config.workers = some workers) (a : World) :
     ((runtime.machines a).val.map fun m => (m.role, m.name, m.systems, m.slots)) =
       workers.map fun w => (.realization, w.name, w.systems, some w.slots) := by
   apply Triple.of_ok opened
@@ -156,7 +154,7 @@ public theorem Config.runtime_roster {config : Config} {processes : Option Hydra
 At any configuration admitted by direct runtime setup, that preparation
 has no effect. The caller can still provide arbitrary service actions. -/
 public theorem direct_eq {config : Config} {processes : Option Hydra.Evaluator.Iets.Processes}
-    {runtime : Runtime} {s t : Token} (opened : config.runtime processes none s = .ok runtime t)
+    {runtime : Runtime} {s t : World} (opened : config.runtime processes none s = .ok runtime t)
     (prepare : Hydra.Scheduler.RemotePlanner → IO Planner) (use : Service → IO α) :
     (do
       let planner ← config.realizationPlanner.mapM prepare
@@ -165,23 +163,20 @@ public theorem direct_eq {config : Config} {processes : Option Hydra.Evaluator.I
   exact withLocalService_forgets config use none
 
 private theorem replan {workers : Array Worker} {planner : Planner} {pool : Pool}
-    {s t : Token} (opened : Pool.openWith workers planner s = .ok pool t)
+    {s t : World} (opened : Pool.openWith workers planner s = .ok pool t)
     (other : Planner) :
     Pool.openWith workers other s = .ok {pool with planner := other} t := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token}
-      (h : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    apply Triple.of_ok h; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   unfold Pool.openWith at opened ⊢
   dsimp only at opened ⊢
   split at opened
   · exfalso; apply Triple.of_ok opened; vcgen
   · rename_i nonempty
     rw [ite_eq_right nonempty]
-    obtain ⟨x, u, valid, opened⟩ := step opened
+    obtain ⟨x, u, valid, opened⟩ := EIO.bind_ok opened
     rw [EIO.bind_of_ok _ valid]
-    obtain ⟨state, v, fresh, opened⟩ := step opened
+    obtain ⟨state, v, fresh, opened⟩ := EIO.bind_ok opened
     rw [EIO.bind_of_ok _ fresh]
-    obtain ⟨changed, w, ready, opened⟩ := step opened
+    obtain ⟨changed, w, ready, opened⟩ := EIO.bind_ok opened
     rw [EIO.bind_of_ok _ ready]
     have hp : pool = { workers := workers, planner := planner, state := state, changed := changed } ∧ w = t := by
       apply Triple.of_ok opened; vcgen <;> subst_vars <;> rfl
@@ -192,7 +187,7 @@ private theorem replan {workers : Array Worker} {planner : Planner} {pool : Pool
 arbitrary advice. For a configured roster, injecting a planner preserves
 startup and evaluation and reports supplied advice, regardless of its algorithm. -/
 public theorem Config.runtime_injected {config : Config} {processes : Option Hydra.Evaluator.Iets.Processes}
-    {runtime : Runtime} {s t : Token} (opened : config.runtime processes none s = .ok runtime t)
+    {runtime : Runtime} {s t : World} (opened : config.runtime processes none s = .ok runtime t)
     (other : Planner) :
     match config.workers with
     | none => ∃ err, config.runtime processes (some other) s = .error err t
@@ -248,7 +243,7 @@ Only an absent or blank ID behaves like an omitted one. A usable ID can
 return a refusal or an error, but never the missing-ID result. -/
 public theorem DurableService.omission_iff (service : DurableService)
     (wake : DurableReceipt → BaseIO Bool) (project name : String) (force : Bool)
-    (token : Option String) (s : Token) :
+    (token : Option String) (s : World) :
     service.trigger wake project name force token s = service.trigger wake project name force none s ↔
       token.filter (fun id => !id.trimAscii.isEmpty) = none := by
   unfold trigger

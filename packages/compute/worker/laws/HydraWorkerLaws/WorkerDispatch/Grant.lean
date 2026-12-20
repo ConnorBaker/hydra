@@ -5,7 +5,7 @@ public import HydraWorker.Control
 public import HydraCompletionApi.Reserved
 public import HydraAuthority.GrantProposal
 import all HydraWorker.WorkerDispatch.Grant
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.WorkerDispatch
 
@@ -28,19 +28,7 @@ private theorem observed_eq (handle : DispatchHandle) (grant : Grant) :
 public theorem exists_grant (handle : DispatchHandle) : ∃ grant : Grant, grant.handle = handle :=
   ⟨observed handle, (observed_eq handle (observed handle)).mp rfl⟩
 
-private theorem read_bind {α β : Type} (act : IO α) (next : α → IO β) (s : ST.Internal.Void IO.RealWorld) :
-    (act >>= next) s = match act s with
-      | .ok value u => next value u
-      | .error cause u => .error cause u := by
-  cases h : act s with
-  | ok value u => exact EIO.bind_of_ok next h
-  | error cause u => exact EIO.bind_of_error next h
-
-private theorem read_pure {α : Type} (a : α) (s : ST.Internal.Void IO.RealWorld) :
-    (pure a : IO α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hs => by subst hs; exact ⟨rfl, rfl⟩)
-
-variable {s t : ST.Internal.Void IO.RealWorld}
+variable {s t : World}
 
 /-- A positive current observation recovers exactly the dispatch and key
 from the supplied store, with no additional IO effects. -/
@@ -49,10 +37,10 @@ public theorem current_iff (authority : ReservedStore UInt64 UInt64 String Decis
     current authority key s = .ok (some grant) t ↔
       ∃ dispatch, authority.dispatch key s = .ok (some dispatch) t ∧ grant.handle = ⟨key, dispatch⟩ := by
   unfold current
-  rw [read_bind]
+  rw [EIO.bind_eq]
   cases authority.dispatch key s with
   | error => simp
-  | ok result => cases result <;> simp [read_pure, observed_eq, and_comm]
+  | ok result => cases result <;> simp [EIO.pure_eq, observed_eq, and_comm]
 
 /-- A positive recovery is exactly a winning receipt for the full proposal.
 The recovered handle carries its original claimant, assignment and work.
@@ -64,10 +52,10 @@ public theorem recover_iff (authority : ReservedStore UInt64 UInt64 String Decis
           .ok (some (.recorded (.granted assignment))) t ∧
         grant.handle = ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩ := by
   unfold recover
-  rw [read_bind]
+  rw [EIO.bind_eq]
   cases authority.lookupGrantReceipt call.key call.operation call.request s with
   | error => simp
   | ok result =>
-    rcases result with _ | ⟨(_ | _)⟩ | _ | _ <;> simp [read_pure, observed_eq, and_comm]
+    rcases result with _ | ⟨(_ | _)⟩ | _ | _ <;> simp [EIO.pure_eq, observed_eq, and_comm]
 
 end Hydra.Controller.WorkerDispatch

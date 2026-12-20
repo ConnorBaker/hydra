@@ -5,7 +5,7 @@ public import HydraQueueNix.Planning.WorkerLocality
 public import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 public import HydraStoreNixLaws.DerivationFootprint
 import HydraSystemLaws.Store.NamedReceipt.Recovery
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraStoreNixLaws.DerivationFootprint
 import all HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope.Footprint
@@ -25,22 +25,16 @@ open Hydra.Agent Hydra.Agent.LaunchScope Hydra.Agent.LaunchScope.Preparation
 open Hydra.Controller.DurableQueue.RealizationEligibility (same_selection)
 open Hydra.Protocol.NamedAuthority (Staged)
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Profiles" => Std.HashMap String ProvisionedScope
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
 
 variable {offers : Capture} {policy : DurableQueue.RealizationEligibility.Policy}
     {x : Target offers policy} {nix : System.FilePath} {scopes : Profiles}
-    {s t : Token} {bytes : Nat}
+    {s t : World} {bytes : Nat}
 
 /-- A successful worker observation selects a provisioned profile using
 the captured offer's work and estimates exactly its derivation. -/
 @[expose] public def Target.Measured (x : Target offers policy) (nix : System.FilePath)
-    (scopes : Profiles) (worker : ProvisionedScope) (bytes : Nat) (s t : Token) : Prop :=
+    (scopes : Profiles) (worker : ProvisionedScope) (bytes : Nat) (s t : World) : Prop :=
   scopeFor scopes x.selection.work = some worker ∧ worker.supportsFootprint = true ∧
   (∃ launch : Launch worker.launch x.selection.expected,
     LaunchScope.resolve worker.launch x.selection.work = .ok ⟨x.selection.expected, launch⟩) ∧
@@ -56,17 +50,17 @@ public theorem Target.measured
   unfold footprint footprintSelection at ok
   rw [x.selection.decoded] at ok
   cases dynamic : scopeFor scopes x.selection.work with
-  | none => simp [Except.toOption, dynamic] at ok; cases (eio_pure_ok ok).1
+  | none => simp [Except.toOption, dynamic] at ok; cases (EIO.pure_ok ok).1
   | some worker =>
     by_cases good : worker.supportsFootprint = true
     · cases found : LaunchScope.resolve worker.launch x.selection.work with
-      | error e => simp [Except.toOption, dynamic, good, found, guard] at ok; cases (eio_pure_ok ok).1
+      | error e => simp [Except.toOption, dynamic, good, found, guard] at ok; cases (EIO.pure_ok ok).1
       | ok result =>
         obtain ⟨expected, launch⟩ := result
         obtain rfl := same_selection x.selection.decoded found
         simp [Except.toOption, dynamic, good, found, guard] at ok
         exact ⟨worker, dynamic, good, ⟨launch, found⟩, ok⟩
-    · simp [Except.toOption, dynamic, good, guard] at ok; cases (eio_pure_ok ok).1
+    · simp [Except.toOption, dynamic, good, guard] at ok; cases (EIO.pure_ok ok).1
 
 variable {scope : Scope} {cache : Store.Nix.Client}
 
@@ -105,7 +99,7 @@ worker configuration gives a fresh Start, the copy request used the measured cac
 and derivation. Its destination and the measured target share a selector.
 The instance claim and handoff still concern the exact assigned dispatch. -/
 public theorem Target.Measured.staged_start
-    {opened installed p q start finish : Token} {i : WorkerInstance}
+    {opened installed p q start finish : World} {i : WorkerInstance}
     {route : NamedAuthority.Route} {call : NamedAuthority.Call}
     {resolveWork : String → IO ExecutionAuthority.NixSelection} {trust : Bool}
     {observer : Option (ExecutionAuthority.NixObserver UInt64 UInt64 String)}
@@ -224,7 +218,7 @@ public theorem movements_balance {closure current : Table} {cuts : List Table}
 The scope identifies the selector, not a persistent store incarnation. -/
 public def Target.Inventory (x : Target offers policy) (nix : System.FilePath)
     (scope : Scope) (cache : Store.Nix.Client) (cost : Nat)
-    (s t : Token) (source localRows : Table) : Prop :=
+    (s t : World) (source localRows : Table) : Prop :=
   ∃ start a c finish,
     (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
     DerivationFootprint.Queried nix cache scope.target scope.storeDir
@@ -244,7 +238,7 @@ of that same selection. Compare only if both measured closures agree with
 the verified receiver. Ordering the reads and keeping the target stable
 through the copy require independent evidence. -/
 public theorem Target.Measured.staged_inventory
-    {opened installed p q start finish pre post : Token} {fresh : Nat} {i : WorkerInstance}
+    {opened installed p q start finish pre post : World} {fresh : Nat} {i : WorkerInstance}
     {route : NamedAuthority.Route} {call : NamedAuthority.Call}
     {resolveWork : String → IO ExecutionAuthority.NixSelection} {trust : Bool}
     {observer : Option (ExecutionAuthority.NixObserver UInt64 UInt64 String)}
@@ -305,7 +299,7 @@ derivation and offers the verified receiver receipt to the registry under
 this very dispatch before claiming it. Comparing registration cuts still
 requires matching metadata and independently ordered physical observations. -/
 public theorem Target.retained_inventory
-    {start finish : Token} {Decision : Type} {owner : InputRetention}
+    {start finish : World} {Decision : Type} {owner : InputRetention}
     {initial : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
     {journal claims} {h : Control.DispatchHandle} {assignment : Nat}
     (quote : footprint nix scopes x.grant.val.request.descriptor s = .ok (some bytes) t)

@@ -6,7 +6,7 @@ public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 public import HydraWorkerLaws.ExecutionAuthority.Caches
 public import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
 public import HydraWorkerLaws.ExecutionAuthority.Origin
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraAuthority.WorkerExecution
 import all HydraWorkerRpc.Grpc
 import all HydraWorkerRpc.WorkerDispatch.Grpc
@@ -25,17 +25,17 @@ open Hydra.Agent Hydra.Completion
 open Hydra.Agent.Control (DispatchHandle Evidence Reply Command Snapshot)
 open Hydra.Controller.WorkerDispatch.Client.Completion (Listener Paired Permitted)
 open Hydra.Agent.Grpc (encodeRequest)
+open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
 
 variable {l : Listener} {h : DispatchHandle} {scope : String} {call : Call}
-  {s t a b : Token} {snap : Snapshot} {accept : Evidence → IO Bool}
+  {s t a b : World} {snap : Snapshot} {accept : Evidence → IO Bool}
   {e : Evidence} {result : Authorized.ResolveResult}
 
 /-- A checked response at the first listener. No delivery of this Start
 reply to either controller is required. -/
-public def Started (l : Listener) (h : DispatchHandle) (scope : String) (s t : Token) : Prop :=
+public def Started (l : Listener) (h : DispatchHandle) (scope : String) (s t : World) : Prop :=
   Refusal.RoundTrip ⟨h, .start⟩ scope ∧
   ∃ body status, l.run (encodeRequest ⟨h, .start⟩ scope) s = .ok (body, status) t ∧
     status.code = .ok ∧ Accepts scope (.start .started) ⟨h, .start⟩ body
@@ -52,7 +52,7 @@ private theorem started (first : Started l h scope s t) (live : scope.isEmpty = 
 /-- Recovery controller's adjacent calls and acceptance of the exact output. -/
 public def Calls (client : Client) (h : DispatchHandle) (accept : Evidence → IO Bool)
     (snap : Snapshot) (e : Evidence) (result : Authorized.ResolveResult)
-    (s b o r t : Token) : Prop :=
+    (s b o r t : World) : Prop :=
   snap.localReply = some (.ok e) ∧
   Sent client h .bind (.binding .bound) s b ∧
   Sent client h .observe (.observation (some snap)) b o ∧
@@ -82,7 +82,7 @@ private theorem received {cmd : Command} {reply : Reply}
 The adapter supplies this order and cache continuity at the cuts, including
 any unmodeled activity. The terminal read concerns the last invocation only. -/
 public def Linked (l : Listener) (call : Call) (h : DispatchHandle) (scope : String)
-    (e : Evidence) (bytes : ByteArray) (x y s b o r t : Token) : Prop :=
+    (e : Evidence) (bytes : ByteArray) (x y s b o r t : World) : Prop :=
   ∃ i j k m n z,
     Paired l call ⟨h, .bind⟩ scope s b i j ∧
     Paired l call ⟨h, .observe⟩ scope b o k m ∧
@@ -155,7 +155,7 @@ check the same route. The active sample has launch or recovery provenance.
 The session ends at the modeled phase, without a post-completion read. -/
 public theorem after_recovery {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
     {proposal : GrantProposal.Call UInt64 UInt64 String} {grant : Grant}
-    {lineage : LedgerLineage} {x y : Token}
+    {lineage : LedgerLineage} {x y : World}
     (pinned : store.lineage = some lineage)
     (same : l.worker.ledgerIdentity = some lineage.identity)
     (live : scope.isEmpty = false) (journal : l.worker.Journaled)
@@ -258,9 +258,9 @@ public structure Invocation where
   /-- Checked response emitted by the listener. -/
   reply : Reply
   /-- Listener state at entry to the handler. -/
-  input : Token
+  input : World
   /-- Listener state when the handler returns. -/
-  output : Token
+  output : World
   /-- Whether the controller received this response. -/
   delivered : Bool
 
@@ -291,7 +291,7 @@ A covered commit may have been made by a different caller. -/
 public def Ordered (l : Listener) (call : Call) (h : DispatchHandle) (scope : String)
     (snap : Snapshot) (e : Evidence) (result : Authorized.ResolveResult)
     (receipt : NativeResult.Receipt h) (cut : Ledger) (log : List Invocation)
-    (x y s b o r t : Token) : Prop :=
+    (x y s b o r t : World) : Prop :=
   Completion.Committed h receipt cut ∧
   ∃ image retries heard i j k m n z,
     log = ⟨.start, .start .started, x, y, heard⟩ :: retries ++
@@ -306,7 +306,7 @@ public def Ordered (l : Listener) (call : Call) (h : DispatchHandle) (scope : St
     (∀ w, Permitted l scope h k w → l.worker.ObserveInput w image) ∧
     (∀ q, Permitted l scope h n q → ∃ endRead, l.read h.key q = .ok (cut.read h.key) endRead)
 
-variable {x y o r : Token} {receipt : NativeResult.Receipt h} {cut : Ledger}
+variable {x y o r : World} {receipt : NativeResult.Receipt h} {cut : Ledger}
     {log : List Invocation}
 
 /-- The raw read and write images discharge both continuity premises of
@@ -332,7 +332,7 @@ public theorem Ordered.linked
     (write.rebound start journal (bindAt v bindRoute) attached).2.trans
       (write.observed start journal sample seen).symm, endRead, answer⟩
 
-private theorem Probe.step {visit : Invocation} {image : Image} {u : Token}
+private theorem Probe.step {visit : Invocation} {image : Image} {u : World}
     (probe : Probe l scope h image visit) (live : scope.isEmpty = false)
     (journal : l.worker.Journaled) (pin : l.worker.ledgerIdentity = some history)
     (write : l.worker.Posted h u y image) (start : l.worker.start h u = .ok .started y)
@@ -360,7 +360,7 @@ private theorem Probe.step {visit : Invocation} {image : Image} {u : Token}
       ⟨pin, journal, localRow, read, active⟩
     exact ⟨Caches.Event.step ran _, by simpa using eq.symm.trans active⟩
 
-private theorem checked {cmd : Command} {reply : Reply} {i j : Token}
+private theorem checked {cmd : Command} {reply : Reply} {i j : World}
     (pair : Paired l call ⟨h, cmd⟩ scope a b i j)
     (sent : Sent (viaGrpc call scope) h cmd reply a b) :
     Refusal.RoundTrip ⟨h, cmd⟩ scope ∧

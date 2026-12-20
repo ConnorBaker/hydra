@@ -2,7 +2,7 @@ module
 
 public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.ReadObservation
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraRegistryRealizationApi.RealizationRegistration
 public import HydraQueueLaws.Registry.RealizationInventory
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution
@@ -25,8 +25,8 @@ open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open Hydra.Completion (Key)
 open Hydra.Evaluator.Journal (Attempt)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-variable {service : RemoteService} {s t : Token}
+open Hydra.WP
+variable {service : RemoteService} {s t : World}
 
 open scoped Hydra.Controller.RealizationInventory
 open Hydra.Controller.RealizationInventory (mapped Reflects)
@@ -39,12 +39,9 @@ public theorem inspected {observed : Option RunObservation} {worker : NativeWork
     (call : Hydra.Web.Jobsets.readNative worker observed row s = .ok result t) :
     result.intent = row.1 ∧ result.key = row.2 ∧
     RemoteService.readUnreserved service observed row.1 row.2 s = .ok result.build t := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   unfold Hydra.Web.Jobsets.readNative at call
-  obtain ⟨evidence, _, decoded, h⟩ := step call
-  obtain ⟨⟨⟨_, _, _⟩, _⟩, w, inspected, done⟩ := step h
+  obtain ⟨evidence, _, decoded, h⟩ := EIO.bind_ok call
+  obtain ⟨⟨⟨_, _, _⟩, _⟩, w, inspected, done⟩ := EIO.bind_ok h
   open Hydra.WP Std.WP in set_option experimental.vcgen true in
   apply Triple.of_ok done; vcgen
   · rename_i hres _; rw [← hres]
@@ -73,27 +70,24 @@ public theorem family_read {receipt : DurableReceipt} {shown : DurableService.Di
       NativeFamily.unavailable pool.observer.destination receipt.binding.selections rows b =
         .ok withheld c ∧
       shown.val.builds = rows.map (fun row => NativeFamily.display withheld row.build) := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b' v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b' v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   unfold Hydra.Web.Jobsets.RemoteService.readRun at h
   simp only [direct, unreserved, worker, pure_bind] at h
-  obtain ⟨observed, _, _, h⟩ := step h
-  obtain ⟨⟨evaluation, marker⟩, u, _, h⟩ := step h
-  obtain ⟨all, v, read, h⟩ := step h
-  obtain ⟨_, _, _, h⟩ := step h
-  obtain ⟨rows, b, first, h⟩ := step h
-  obtain ⟨withheld, c, family, h⟩ := step h
+  obtain ⟨observed, _, _, h⟩ := EIO.bind_ok h
+  obtain ⟨⟨evaluation, marker⟩, u, _, h⟩ := EIO.bind_ok h
+  obtain ⟨all, v, read, h⟩ := EIO.bind_ok h
+  obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+  obtain ⟨rows, b, first, h⟩ := EIO.bind_ok h
+  obtain ⟨withheld, c, family, h⟩ := EIO.bind_ok h
   split at h
   case' isFalse =>
     rcases marker with _ | ⟨marker, session⟩
     case' some =>
       cases e : observed.bind RunObservation.reportConflict
       all_goals rw [e] at h
-      case' none => obtain ⟨_, _, _, h⟩ := step h
+      case' none => obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   all_goals
-    obtain ⟨_, _, _, h⟩ := step h
-    obtain ⟨_, w2, second, h⟩ := step h
+    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+    obtain ⟨_, w2, second, h⟩ := EIO.bind_ok h
     open Hydra.WP Std.WP in set_option experimental.vcgen true in
     apply Triple.of_ok h; vcgen; rename_i hs _; rw [← hs]
     refine ⟨all, observed, u, v, rows, withheld, _, b, c, read, first, family, ?_⟩
@@ -122,13 +116,10 @@ private theorem worker_selection {observed : Option RunObservation} {row : Selec
     (worker : Hydra.Web.Jobsets.Stores.worker (RemoteService.stores service) = some pool.observer)
     (read : RemoteService.readUnreserved service observed row.1 row.2 s = .ok build t) :
     build.selection = ⟨row.1.origin.name, row.1.origin.selection⟩ := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b' : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b' v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b' v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   unfold RemoteService.readUnreserved at read
-  obtain ⟨_, _, _, h⟩ := step read
+  obtain ⟨_, _, _, h⟩ := EIO.bind_ok read
   simp only [worker] at h
-  obtain ⟨⟨_, _, _⟩, w, _, done⟩ := step h
+  obtain ⟨⟨_, _, _⟩, w, _, done⟩ := EIO.bind_ok h
   open Hydra.WP Std.WP in set_option experimental.vcgen true in
   apply Triple.of_ok done; vcgen; rename_i hb _; rw [← hb]
   rfl

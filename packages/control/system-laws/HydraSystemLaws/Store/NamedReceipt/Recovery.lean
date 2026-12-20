@@ -3,7 +3,7 @@ module
 public import HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
 public import HydraStoreNixLaws.PublicationEvidence.Capture
 public import HydraSystemLaws.Store.PublicationRecovery
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraSystemLaws.Store.PublicationRecovery
 import all HydraSessions.ReceiptHandoff
 import all HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
@@ -18,34 +18,8 @@ namespace Hydra.Store.NamedReceipt.Handoff
 
 open Retention
 open Hydra.WP Std.WP
-local notation "World" => ST.Internal.Void IO.RealWorld
 variable {claim : Claim} {registry : Registry} {origin : Nix.Client}
   {s u v t : World} {tag : String} {reference : ByteArray}
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
-  EIO.bind_ok h
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  EIO.pure_ok h
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s :=
-  EIO.pure_eq a s
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False :=
-  EIO.throw_ok_absurd h
-
-private theorem eio_throw_eq {ε α : Type} (e : ε) (s : World) :
-    (throw e : EIO ε α) s = .error e s :=
-  EIO.throw_eq e s
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] {x : Except ε α} {b : α} {s t : World}
-    (h : IO.ofExcept x s = .ok b t) : x = .ok b ∧ s = t :=
-  IO.ofExcept_ok h
 
 /-- The invocation generated its own observation tag. This does not
 require tags to be unique, nor does tag equality identify a call. -/
@@ -57,10 +31,10 @@ private theorem tag_iff : Tagged s tag u ↔ freshTag s = .ok tag u := by
   unfold freshTag
   constructor
   · rintro ⟨bytes, read, rfl⟩
-    exact (EIO.bind_of_ok _ read).trans (eio_pure_eq _ u)
+    exact (EIO.bind_of_ok _ read).trans (EIO.pure_eq _ u)
   · intro h
-    obtain ⟨bytes, _, read, done⟩ := eio_bind_ok h
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok done
+    obtain ⟨bytes, _, read, done⟩ := EIO.bind_ok h
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
     exact ⟨bytes, read, rfl⟩
 
 private theorem run_bind {α β : Type} {a : α} {x : IO α} {s t : World}
@@ -122,7 +96,7 @@ private theorem receive_active {result : Confirmed claim}
   change ((if result.retained.handle.directory = registry.directory.toString ∧ true = true
       then pure result else throw (IO.userError "destination retention reference mismatch")) : IO _) t = _
   rw [ite_eq_left ⟨directory, rfl⟩]
-  exact eio_pure_eq result t
+  exact EIO.pure_eq result t
 
 private theorem final_inv {α} {a : IO α} {cleanup : IO Unit} {s t : World} {x : α}
     (h : tryFinally a cleanup s = .ok x t) : ∃ u, a s = .ok x u :=
@@ -133,8 +107,8 @@ private theorem locked_inv {α} {a : IO α} {registry : Registry} {s t : World} 
     (h : registry.withLock a s = .ok x t) : ∃ u v, a u = .ok x v := by
   unfold Registry.withLock at h
   rw [IO.FS.withFile_eq] at h
-  obtain ⟨handle, u, _, h⟩ := eio_bind_ok h
-  obtain ⟨_, v, _, h⟩ := eio_bind_ok h
+  obtain ⟨handle, u, _, h⟩ := EIO.bind_ok h
+  obtain ⟨_, v, _, h⟩ := EIO.bind_ok h
   exact ⟨v, final_inv h⟩
 
 private theorem capture_scope {binding : Binding} {receipt : PublicationEvidence.Receipt}
@@ -144,7 +118,7 @@ private theorem capture_scope {binding : Binding} {receipt : PublicationEvidence
       ⟨registry.destination, tag, registry.storeDir⟩ receipt.roots
       (some binding.table) a = .ok receipt t := by
   unfold Retention.capture at h
-  obtain ⟨_, _, _, captured⟩ := eio_bind_ok h
+  obtain ⟨_, _, _, captured⟩ := EIO.bind_ok h
   obtain ⟨scope, _, roots⟩ := PublicationEvidence.capture_result captured
   exact ⟨scope, _, by rw [roots]; exact captured⟩
 
@@ -157,31 +131,31 @@ public theorem active_capture {current : Retained}
         ⟨registry.destination, tag, registry.storeDir⟩ current.observation.roots
         (some current.original) a = .ok current.observation b := by
   unfold Registry.observeReference at h
-  obtain ⟨handle, u, decode, h⟩ := eio_bind_ok h
-  obtain ⟨he, rfl⟩ := io_ofExcept_ok decode
+  obtain ⟨handle, u, decode, h⟩ := EIO.bind_ok h
+  obtain ⟨he, rfl⟩ := IO.ofExcept_ok decode
   unfold Registry.observe at h
-  obtain ⟨_, _, _, h⟩ := eio_bind_ok h
+  obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   obtain ⟨_, _, h⟩ := locked_inv h
-  obtain ⟨binding, _, _, h⟩ := eio_bind_ok h
+  obtain ⟨binding, _, _, h⟩ := EIO.bind_ok h
   cases binding
-  · cases (eio_pure_ok h).1
-  · obtain ⟨released, _, _, h⟩ := eio_bind_ok h
+  · cases (EIO.pure_ok h).1
+  · obtain ⟨released, _, _, h⟩ := EIO.bind_ok h
     cases released
-    · obtain ⟨registered, _, _, h⟩ := eio_bind_ok h
+    · obtain ⟨registered, _, _, h⟩ := EIO.bind_ok h
       cases registered
-      · cases (eio_pure_ok h).1
-      · obtain ⟨_, b, captured, h⟩ := eio_bind_ok h
-        obtain ⟨_, _, h, p⟩ := eio_bind_ok h
+      · cases (EIO.pure_ok h).1
+      · obtain ⟨_, b, captured, h⟩ := EIO.bind_ok h
+        obtain ⟨_, _, h, p⟩ := EIO.bind_ok h
         obtain ⟨_, a, run⟩ := capture_scope captured
         unfold Retention.receipt at h
         split at h
-        · obtain ⟨heq1, _⟩ := eio_pure_ok h
+        · obtain ⟨heq1, _⟩ := EIO.pure_ok h
           subst heq1
-          obtain ⟨heq2, _⟩ := eio_pure_ok p
+          obtain ⟨heq2, _⟩ := EIO.pure_ok p
           cases heq2
           exact ⟨he, a, _, run⟩
-        · exact (eio_throw_ok h).elim
-    · cases (eio_pure_ok h).1
+        · exact (EIO.throw_ok_absurd h).elim
+    · cases (EIO.pure_ok h).1
 
 /-- A returned but undelivered first result is enough. If the retry finds
 the same reference and verifies the selected closure again, it needs no
@@ -222,29 +196,29 @@ public theorem observe_active {expected : String} {result : Confirmed claim}
       Tagged u tag v ∧ registry.observeReference expected.toUTF8 tag v =
         .ok (.retained result.retained) t ∧ (answer result).tag = tag := by
   unfold NamedReceipt.observe checked at h
-  obtain ⟨res, mid, h1, last⟩ := eio_bind_ok h
+  obtain ⟨res, mid, h1, last⟩ := EIO.bind_ok h
   have eqs : res = result ∧ mid = t := by
     apply Triple.of_ok last
     set_option experimental.vcgen true in vcgen <;> assumption
   rcases eqs with ⟨rfl, rfl⟩
-  obtain ⟨_, _, matched, h2⟩ := eio_bind_ok h1
+  obtain ⟨_, _, matched, h2⟩ := EIO.bind_ok h1
   split at h2
   · rename_i yes
-    obtain ⟨tag, _, fresh, h2⟩ := eio_bind_ok h2
-    obtain ⟨state, _, observed, h2⟩ := eio_bind_ok h2
+    obtain ⟨tag, _, fresh, h2⟩ := EIO.bind_ok h2
+    obtain ⟨state, _, observed, h2⟩ := EIO.bind_ok h2
     cases state <;> simp only at h2
-    all_goals try exact (eio_throw_ok h2).elim
+    all_goals try exact (EIO.throw_ok_absurd h2).elim
     simp only [Bool.and_eq_true] at yes
     obtain ⟨_, rfl⟩ := yes
     unfold confirm at h2
     split at h2
-    · obtain ⟨rfl, rfl⟩ := eio_pure_ok h2
+    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok h2
       obtain ⟨_, _, _, run⟩ := active_capture observed
       exact ⟨_, _, tag, matched, tag_iff.mpr fresh, observed, congrArg PublicationEvidence.Scope.observation
         (PublicationEvidence.capture_result run).1⟩
-    · exact (eio_throw_ok h2).elim
-  · obtain ⟨_, _, thrown, _⟩ := eio_bind_ok h2
-    exact (eio_throw_ok thrown).elim
+    · exact (EIO.throw_ok_absurd h2).elim
+  · obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok h2
+    exact (EIO.throw_ok_absurd thrown).elim
 
 /-- Compare a successful local recheck with an earlier confirmation for
 the same worker claim. Recovery of the earlier selection needs exactly
@@ -296,23 +270,23 @@ private theorem finished_capture {binding : Binding} {prior : PublicationEvidenc
       (some retained.original) x = .ok retained.observation y := by
   obtain ⟨x, y, previous⟩ := earlier
   unfold finish at h
-  obtain ⟨_, _, _, h⟩ := eio_bind_ok h
-  obtain ⟨installed, _, _, h⟩ := eio_bind_ok h
+  obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+  obtain ⟨installed, _, _, h⟩ := EIO.bind_ok h
   dsimp +zetaHave only at h
   split at h
   all_goals
-    obtain ⟨observed, _, verification, h⟩ := eio_bind_ok h
-    obtain ⟨_, _, _, h⟩ := eio_bind_ok h
+    obtain ⟨observed, _, verification, h⟩ := EIO.bind_ok h
+    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
     split at h
-    case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok h; exact (eio_throw_ok bad).elim
+    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h; exact (EIO.throw_ok_absurd bad).elim
     unfold receipt at h
     split at h
-    case isFalse => exact (eio_throw_ok h).elim
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok h
+    case isFalse => exact (EIO.throw_ok_absurd h).elim
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok h
   · rw [(PublicationEvidence.capture_result previous).1] at verification
     obtain ⟨_, _, actual⟩ := capture_scope verification
     exact ⟨_, _, actual⟩
-  · obtain ⟨rfl, _⟩ := eio_pure_ok verification
+  · obtain ⟨rfl, _⟩ := EIO.pure_ok verification
     exact ⟨x, y, previous⟩
 
 
@@ -324,29 +298,29 @@ private theorem prepared_capture {key : String} {binding : Binding}
       ⟨registry.destination, tag, registry.storeDir⟩
       retained.observation.roots (some retained.original) x = .ok retained.observation y := by
   unfold prepareLocked at h
-  obtain ⟨existing, _, _, h⟩ := eio_bind_ok h
+  obtain ⟨existing, _, _, h⟩ := EIO.bind_ok h
   dsimp +zetaHave only at h
   split at h
   case isFalse =>
-    obtain ⟨_, _, thrown, _⟩ := eio_bind_ok h
-    exact (eio_throw_ok thrown).elim
-  obtain ⟨ended, _, _, h⟩ := eio_bind_ok h
+    obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok h
+    exact (EIO.throw_ok_absurd thrown).elim
+  obtain ⟨ended, _, _, h⟩ := EIO.bind_ok h
   cases ended
   case true =>
-    obtain ⟨_, _, thrown, _⟩ := eio_bind_ok h
-    exact (eio_throw_ok thrown).elim
-  obtain ⟨prior, y, prepared, h⟩ := eio_bind_ok h
+    obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok h
+    exact (EIO.throw_ok_absurd thrown).elim
+  obtain ⟨prior, y, prepared, h⟩ := EIO.bind_ok h
   obtain ⟨_, x, actual⟩ := capture_scope prepared
   cases existing with
   | some =>
-    obtain ⟨_, _, selected, done⟩ := eio_bind_ok h
-    obtain ⟨rfl, _⟩ := eio_pure_ok selected
+    obtain ⟨_, _, selected, done⟩ := EIO.bind_ok h
+    obtain ⟨rfl, _⟩ := EIO.pure_ok selected
     exact finished_capture done ⟨x, y, actual⟩
   | none =>
-    obtain ⟨_, _, _, h⟩ := eio_bind_ok h
-    obtain ⟨_, _, _, h⟩ := eio_bind_ok h
-    obtain ⟨_, _, selected, done⟩ := eio_bind_ok h
-    obtain ⟨rfl, _⟩ := eio_pure_ok selected
+    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
+    obtain ⟨_, _, selected, done⟩ := EIO.bind_ok h
+    obtain ⟨rfl, _⟩ := EIO.pure_ok selected
     exact finished_capture done ⟨x, y, actual⟩
 
 /-- A successful installation or retry observed the original binding at
@@ -359,10 +333,10 @@ public theorem ensure_capture {key : String} {attachment : Option String}
       ⟨registry.destination, evidence.scope.observation, registry.storeDir⟩
       retained.observation.roots (some retained.original) x = .ok retained.observation y := by
   unfold Registry.ensure prepareBinding at h
-  obtain ⟨_, _, _, h⟩ := eio_bind_ok h
+  obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   dsimp +zetaHave only at h
   split at h
-  case isFalse => obtain ⟨_, _, bad, _⟩ := eio_bind_ok h; exact (eio_throw_ok bad).elim
+  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h; exact (EIO.throw_ok_absurd bad).elim
   obtain ⟨_, _, h⟩ := locked_inv h
   exact prepared_capture h
 

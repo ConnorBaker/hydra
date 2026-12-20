@@ -42,65 +42,39 @@ section
 open scoped Hydra.WP
 set_option experimental.vcgen true
 
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-
 /-- Invert the callback through its actual query and parsers. The two
 SQL slice lengths give exactly one wire interval, including a split. -/
 public theorem slices (rows : Rows h attempt count serverBudget source outcome) :
     Slices h.terminalChunks attempt count serverBudget source outcome := by
   intro offset a c b ran
   unfold Returns Protected.terminalChunks at ran
-  obtain ⟨_, u0, _, rest⟩ := io_bind_ok.mp ran
-  obtain ⟨answer, u1, query, rest⟩ := io_bind_ok.mp rest
+  obtain ⟨_, u0, _, rest⟩ := Hydra.WP.EIO.bind_ok ran
+  obtain ⟨answer, u1, query, rest⟩ := Hydra.WP.EIO.bind_ok rest
   rcases fields : answer.splitOn ":" with _ | ⟨s, _ | ⟨o, _ | ⟨token, _ | ⟨payload, _ | ⟨_, _⟩⟩⟩⟩⟩ <;>
     rw [fields] at rest
-  · simp only at rest; exact False.elim (eio_throw_ne_ok rest)
+  · simp only at rest; exact False.elim (Hydra.WP.EIO.throw_ok_absurd rest)
   · by_cases ha : s = "absent"
-    · subst ha; cases (eio_pure_ok rest).1
+    · subst ha; cases (Hydra.WP.EIO.pure_ok rest).1
     · by_cases hl : s = "large"
-      · subst hl; cases (eio_pure_ok rest).1
-      · simp [ha, hl] at rest; exact False.elim (eio_throw_ne_ok rest)
-  · simp only at rest; exact False.elim (eio_throw_ne_ok rest)
-  · simp only at rest; exact False.elim (eio_throw_ne_ok rest)
+      · subst hl; cases (Hydra.WP.EIO.pure_ok rest).1
+      · simp [ha, hl] at rest; exact False.elim (Hydra.WP.EIO.throw_ok_absurd rest)
+  · simp only at rest; exact False.elim (Hydra.WP.EIO.throw_ok_absurd rest)
+  · simp only at rest; exact False.elim (Hydra.WP.EIO.throw_ok_absurd rest)
   · simp only at rest
-    obtain ⟨srcSz, u2, hsrc, rest⟩ := io_bind_ok.mp rest
-    obtain ⟨outSz, u3, hout, rest⟩ := io_bind_ok.mp rest
-    obtain ⟨snapshot, u4, _, rest⟩ := io_bind_ok.mp rest
-    obtain ⟨bytes, u5, hbytes, rest⟩ := io_bind_ok.mp rest
+    obtain ⟨srcSz, u2, hsrc, rest⟩ := Hydra.WP.EIO.bind_ok rest
+    obtain ⟨outSz, u3, hout, rest⟩ := Hydra.WP.EIO.bind_ok rest
+    obtain ⟨snapshot, u4, _, rest⟩ := Hydra.WP.EIO.bind_ok rest
+    obtain ⟨bytes, u5, hbytes, rest⟩ := Hydra.WP.EIO.bind_ok rest
     split at rest
     · rename_i hguard
-      obtain ⟨hc, rfl⟩ := eio_pure_ok rest
+      obtain ⟨hc, rfl⟩ := Hydra.WP.EIO.pure_ok rest
       cases hc
       obtain ⟨srcEq, dstEq, content⟩ := rows offset u0 answer u1 s o token payload query fields
       unfold parseOrdinal at hsrc hout
       rw [srcEq] at hsrc
       rw [dstEq] at hout
-      obtain ⟨hs, _⟩ := eio_pure_ok hsrc
-      obtain ⟨ho, _⟩ := eio_pure_ok hout
+      obtain ⟨hs, _⟩ := Hydra.WP.EIO.pure_ok hsrc
+      obtain ⟨ho, _⟩ := Hydra.WP.EIO.pure_ok hout
       subst srcSz outSz
       have eq := content u4 bytes u5 hbytes
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hguard
@@ -113,9 +87,9 @@ public theorem slices (rows : Rows h attempt count serverBudget source outcome) 
       rw [eq, Nat.min_eq_left wire, endEq]
       ext1
       simp only [ByteArray.data_append, ByteArray.data_extract, Array.extract_append, ByteArray.size_data]
-    · obtain ⟨_, _, hthrow, _⟩ := io_bind_ok.mp rest
-      exact False.elim (eio_throw_ne_ok hthrow)
-  · simp only at rest; exact False.elim (eio_throw_ne_ok rest)
+    · obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.EIO.bind_ok rest
+      exact False.elim (Hydra.WP.EIO.throw_ok_absurd hthrow)
+  · simp only at rest; exact False.elim (Hydra.WP.EIO.throw_ok_absurd rest)
 
 end
 

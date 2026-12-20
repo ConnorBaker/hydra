@@ -20,32 +20,7 @@ open Lean Hydra.Agent Hydra.Completion Hydra.Store
 open NamedEvaluationMaterialization.Postgres NamedRealizationConsumer.Postgres
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
 local notation "Proposal" => ResourceReservedPostgres.Decision.Call
-
-section
-set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a u hx _ _ hf
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {ε α : Type} {a b : α} {s t : World}
-    (ok : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hu ha ht => ⟨ha, hu.symm.trans ht⟩)
-
-private theorem eioThrowAbsurd {ε α : Type} {e : ε} {a : α} {s t : World} {P : Prop}
-    (ok : (throw e : EIO ε α) s = .ok a t) : P := by
-  apply Triple.of_ok ok
-  vcgen
-
-end
 
 /-- Each successful lookup saw retirement, the exact original claim and
 its drain evidence and read the worker instance for this same identity. -/
@@ -57,29 +32,29 @@ public theorem retired_read {pool h actor quiet s t}
       quiet.identity = claim.identity ∧ claim.quiescence = some quiet.evidence ∧
       pool.readInstance h.key h.dispatch claim.identity v = .ok (some actor) t := by
   unfold retired at ok
-  obtain ⟨state, u, read, ok⟩ := eioBindOk ok
+  obtain ⟨state, u, read, ok⟩ := EIO.bind_ok ok
   split at ok
   case h_2 =>
     split at ok
-    · exact eioThrowAbsurd ok
-    · obtain ⟨_, _, err, _⟩ := eioBindOk ok
-      exact eioThrowAbsurd err
+    · exact (EIO.throw_ok_absurd ok).elim
+    · obtain ⟨_, _, err, _⟩ := EIO.bind_ok ok
+      exact (EIO.throw_ok_absurd err).elim
   rename_i journal managed
   split at ok
   case isFalse =>
-    obtain ⟨_, _, err, _⟩ := eioBindOk ok
-    exact eioThrowAbsurd err
+    obtain ⟨_, _, err, _⟩ := EIO.bind_ok ok
+    exact (EIO.throw_ok_absurd err).elim
   rename_i same
-  obtain ⟨_ | claim, v, seen, ok⟩ := eioBindOk ok
-  · exact eioThrowAbsurd ok
+  obtain ⟨_ | claim, v, seen, ok⟩ := EIO.bind_ok ok
+  · exact (EIO.throw_ok_absurd ok).elim
   dsimp only at ok
   cases observed : claim.quiescence with
-  | none => rw [observed] at ok; exact eioThrowAbsurd ok
+  | none => rw [observed] at ok; exact (EIO.throw_ok_absurd ok).elim
   | some evidence =>
     rw [observed] at ok
-    obtain ⟨_ | instanceId, _, original, ok⟩ := eioBindOk ok
-    · exact eioThrowAbsurd ok
-    obtain ⟨heq, rfl⟩ := eioPureEq ok
+    obtain ⟨_ | instanceId, _, original, ok⟩ := EIO.bind_ok ok
+    · exact (EIO.throw_ok_absurd ok).elim
+    obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
     cases heq
     exact ⟨u, journal, claim, v, by simpa [eq_of_beq same] using read,
       managed, seen, rfl, observed, original⟩
@@ -94,15 +69,15 @@ public theorem original_read {reader trigger pool s o t}
         reader.results o.item o.proposal o.assignment u o.receipt v ∧
       retired pool (ManagedObservation.dispatch o.proposal o.assignment) v = .ok (o.actor, o.quiet) t := by
   unfold original at ok
-  obtain ⟨_ | ⟨g, _ | ⟨i, c⟩⟩, _, seen, ok⟩ := eioBindOk ok
-  · exact eioThrowAbsurd ok
-  · exact eioThrowAbsurd ok
+  obtain ⟨_ | ⟨g, _ | ⟨i, c⟩⟩, _, seen, ok⟩ := EIO.bind_ok ok
+  · exact (EIO.throw_ok_absurd ok).elim
+  · exact (EIO.throw_ok_absurd ok).elim
   dsimp only at ok
-  obtain ⟨_ | r, _, read, ok⟩ := eioBindOk ok
-  · exact eioThrowAbsurd ok
+  obtain ⟨_ | r, _, read, ok⟩ := EIO.bind_ok ok
+  · exact (EIO.throw_ok_absurd ok).elim
   dsimp only at ok
-  obtain ⟨⟨actor, quiet⟩, _, got, ok⟩ := eioBindOk ok
-  obtain ⟨heq, rfl⟩ := eioPureEq ok
+  obtain ⟨⟨actor, quiet⟩, _, got, ok⟩ := EIO.bind_ok ok
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
   cases heq
   exact ⟨rfl, _, _, _, Successor.Observation.inspected seen, ManagedObservation.recorded read, got⟩
 

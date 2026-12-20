@@ -3,7 +3,7 @@ module
 public import HydraStore.NamedReceipt.Probe
 public import HydraStoreApi.NamedReceipt.Report
 import all HydraStore.Retention
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraStore.NamedReceipt.Probe
 
 namespace Hydra.Store.NamedReceipt.Receiver
@@ -18,7 +18,7 @@ set_option experimental.vcgen true
 supplied. Every positive report encodes the actual result of observe,
 using precisely the caller's reference when known. -/
 public theorem probe_returns {claim : Claim} {registry : Registry} {known : Option String}
-    {s t : ST.Internal.Void IO.RealWorld} {reply}
+    {s t : World} {reply}
     (ok : probe claim registry known s = .ok reply t) :
     (reply = none ∧ known = none) ∨
       ∃ ref u result report, known.all (· == ref) = true ∧

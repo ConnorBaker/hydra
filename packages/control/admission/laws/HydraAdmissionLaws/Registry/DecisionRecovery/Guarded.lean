@@ -45,7 +45,7 @@ private theorem runner {execution : Execution Op Worker Work D}
       work k w a = .ok (some e) b ∧ classify k w e b = .ok (some d) c ∧
       (execution.resolve k w.claimant w.assignment d).toBaseIO c = ⟨result, t⟩ := by
   unfold Recoverable.runDecision at run
-  rw [base_bind] at run
+  rw [BaseIO.bind_eq] at run
   rw [step_bind] at run
   cases poll : execution.dispatch k s with
   | error => rw [poll] at run; dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
@@ -501,7 +501,7 @@ public theorem interrupted_replacement
     have dispatched : (interruptAfterCommit store peer op request cause).dispatch k s =
         .ok (some w) a := poll
     unfold Recoverable.runClassified Recoverable.runDecision
-    rw [base_bind, step_bind, dispatched]
+    rw [BaseIO.bind_eq, step_bind, dispatched]
     dsimp only
     rw [step_bind, report]
     dsimp only

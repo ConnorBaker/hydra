@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 
@@ -18,7 +20,7 @@ open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.Realization.Registration (Intent Origin)
 
 variable {Selection Evidence : Type}
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Item" => Intent Attempt (List String) Selection Evidence
 local notation "Model" => Hydra.Realization.Registration.State Attempt (List String) Selection Evidence
 local notation "Provider" => Registry Attempt (List String) Selection Evidence
@@ -31,17 +33,17 @@ public def Keeps (before after : Model) : Prop :=
 /-- Local provider obligation. From a represented registry, a positive reply
 followed by a normally returning receipt callback leaves a represented
 extension containing that exact binding. No requirement on other replies. -/
-public def Reflects (rep : Token → Model → Prop) (registry : Provider)
+public def Reflects (rep : World → Model → Prop) (registry : Provider)
     (callback : Item → Key → IO Unit) : Prop :=
   ∀ u v w state item key, rep u state →
     registry.ensure item u = .ok (.registered key) v →
     callback item key v = .ok () w →
     ∃ next, rep w next ∧ Keeps state next ∧ recorded next item key
 
-variable {rep : Token → Hydra.Realization.Registration.State Attempt (List String) Selection Evidence → Prop}
+variable {rep : World → Hydra.Realization.Registration.State Attempt (List String) Selection Evidence → Prop}
   {registry : Registry Attempt (List String) Selection Evidence}
   {callback : Intent Attempt (List String) Selection Evidence → Key → IO Unit}
-  {s t : Token}
+  {s t : World}
 
 /-- Accumulate the local obligations in actual invocation order. -/
 public theorem Rounds.retained {pairs : List (Item × Key)} {start : Model}
@@ -137,7 +139,7 @@ public theorem interrupted [DecidableEq Source] [DecidableEq Event] [DecidableEq
       ∃ state, rep u state)
     (failure : ∃ cause, (Core.notify prior page notify t).val.2 = .error cause)
     (other : Provider) (onReceipt : Item → Key → IO Unit)
-    (read : Reader) (bound : Nat) (again : Page) (x y : Token) (view : Token → Model → Prop)
+    (read : Reader) (bound : Nat) (again : Page) (x y : World) (view : World → Model → Prop)
     (next : Core.step read interpret observe other prior bound select evidence onReceipt x =
       .ok (.ok again) y)
     (correct : Reflects view other onReceipt)

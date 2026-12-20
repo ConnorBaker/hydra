@@ -1,7 +1,7 @@
 module
 
 public import HydraWorkerSession.Protocol.WorkerControl.Joint
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueue.JointRealizationConsumer
 public import HydraWorkerServer.Grpc.Joint
 public import HydraSessions.JointObservation
@@ -33,7 +33,6 @@ open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 local notation "Scheduler" => Client ByteArray ByteArray
 local notation "Proposal" => Hydra.GrantProposal.Call UInt64 UInt64 String
 local notation "Question" => Request ByteArray

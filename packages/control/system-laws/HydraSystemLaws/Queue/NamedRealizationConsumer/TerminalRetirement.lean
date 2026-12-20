@@ -4,7 +4,7 @@ public import HydraSystemLaws.Queue.NamedRealizationConsumer.CompletionCut
 public import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
 public import HydraWorkerLaws.WorkerDispatch.Retirement
 public import HydraWorkerLaws.WorkerDispatch.Grant
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueue.NamedRealizationConsumer
 import all HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraWorker.WorkerDispatch
@@ -20,20 +20,6 @@ open Hydra.Completion.ResourceReservedSQLite (RecordedGrant)
 open Hydra.Controller.NamedRealizationConsumer (advanceWith checkedClient)
 open Hydra.Controller.WorkerDispatch (exists_grant)
 open Hydra.WP Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem io_ofExcept_eq {ε α : Type} [ToString ε] (a : α) (s : World) :
-    (IO.ofExcept (.ok a : Except ε α) : IO α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-  · rename_i _ heq; cases heq; rfl
-  · rename_i _ heq; cases heq
 local notation "LedgerState" => GrantRecovery.State UInt64 UInt64 String
 local notation "Path" => Relation.ReflTransGen GrantRecovery.State.Step
 
@@ -104,15 +90,15 @@ public theorem after_commit (won : Issued row before issued) (earlier : Path iss
   erw [EIO.bind_of_ok _ rechecked]
   rw [parsed]
   have parse : IO.ofExcept (Except.ok (ε := String) (launch, work)) dispatchAt =
-      EST.Out.ok (launch, work) dispatchAt := io_ofExcept_eq _ dispatchAt
+      EST.Out.ok (launch, work) dispatchAt := IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
   erw [EIO.bind_of_ok _ parse, EIO.bind_of_ok _ current]
   simp only [reduceCtorEq, ↓reduceIte]
   erw [EIO.bind_of_ok _ journal]
   rcases classified with rfl | rfl <;>
   · dsimp only
-    erw [EIO.bind_of_ok _ (eio_pure_eq none _)]
+    erw [EIO.bind_of_ok _ (EIO.pure_eq none _)]
     dsimp only
-    erw [EIO.bind_of_ok _ (eio_pure_eq (checkedClient id ledger.verify transport) _)]
+    erw [EIO.bind_of_ok _ (EIO.pure_eq (checkedClient id ledger.verify transport) _)]
     rfl
 
 open Hydra.Controller.WorkerDispatch (Succeeds call_ok bound pure_ok throw_not)

@@ -1,6 +1,7 @@
 module
 
 public import HydraRegistryLaws.StandingEvaluation.Release.Journal
+public import HydraFoundationProof.WP
 import all HydraRegistryLaws.StandingEvaluation.Release.Journal
 import all HydraRegistryLaws.Execution.ReleaseValidator
 import all HydraRegistryLaws.Execution.ReleaseValidator.Joint
@@ -124,7 +125,7 @@ public theorem delivered {J M Submission : Type} [DecidableEq J] [DecidableEq M]
     {success : ByteArray} {encode : Source → ByteArray} {producer : String} {epoch : Nat}
     {id : JournalAuthority.Id} {handle : JournalAuthority.Reader id}
     {run : JobsetRunRegistry.Run Submission ByteArray} {state : AuthorityPromotion.State Entry}
-    {limit fuel : Nat} {s t : ST.Internal.Void IO.RealWorld}
+    {limit fuel : Nat} {s t : Hydra.WP.World}
     {snap : Remote.PageHistory.Snapshot} {o : Observations} {check : Joint.Check}
     {cut revision : String × Nat} {input : Assembly} {lookup : Read}
     {entries : List (Attempt × List (Path × Receipt))} {a : Attempt} {rows : List (Path × Receipt)}

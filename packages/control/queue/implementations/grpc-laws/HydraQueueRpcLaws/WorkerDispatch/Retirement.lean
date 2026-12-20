@@ -4,7 +4,7 @@ public import HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraWorkerLaws.SupervisedExecution
 public import HydraWorkerLaws.WorkerDispatch.Retirement
 public import HydraWorkerServer.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWorkerServerLaws.Grpc
 import all HydraWorkerLaws.ExecutionAuthority.Settlement
 import all HydraWorkerServer.Grpc
@@ -23,33 +23,13 @@ open Hydra.WorkerExecution (Phase)
 open Hydra.Protocol.WorkerControl (Step)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
   (Evidenced.Decision ByteArray)
 
 variable {h : DispatchHandle} {client : Client} {grant : Grant} {worker : Native}
-    {s t : Token} {released : Bool}
+    {s t : World} {released : Bool}
     {read : Key → IO (Evidenced.Observation ByteArray)} {nix : System.FilePath}
 
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-end
 
 /-- The native interpreter uses the same settlement call for this grant,
 preserving both worker IO boundaries. -/
@@ -58,14 +38,14 @@ public theorem interpreted_settlement
     worker.settle h s = .ok (.settled released) t := by
   change (worker.settle h >>= fun x => pure (.settlement x : Reply)) s =
     .ok (.settlement (.settled released)) t at ok
-  obtain ⟨_, _, called, ret⟩ := bind_ok.mp ok
-  rw [pure_apply] at ret
+  obtain ⟨_, _, called, ret⟩ := EIO.bind_ok ok
+  rw [EIO.pure_eq] at ret
   cases ret
   exact called
 
 /-- Correlate precisely the last client send with a native settlement
 invocation. Other cache entries and earlier calls remain independent. -/
-public theorem retire_paired (linked : DispatchHandle → Bool → Token → Token → Token → Token → Prop)
+public theorem retire_paired (linked : DispatchHandle → Bool → World → World → World → World → Prop)
     (ok : client.retire grant s = .ok (.ok (.settlement (.settled released))) t)
     (paired : ∀ u, Sent client grant.handle .settle (.settlement (.settled released)) u t →
       ∃ a b, linked grant.handle released u t a b ∧
@@ -88,8 +68,8 @@ public theorem interpreted_confirmation {phase}
     worker.confirmQuiescence h s = .ok phase t := by
   change (worker.confirmQuiescence h >>= fun x => pure (.phase x : Reply)) s =
     .ok (.phase phase) t at ok
-  obtain ⟨_, _, called, ret⟩ := bind_ok.mp ok
-  rw [pure_apply] at ret
+  obtain ⟨_, _, called, ret⟩ := EIO.bind_ok ok
+  rw [EIO.pure_eq] at ret
   cases ret
   exact called
 
@@ -103,7 +83,7 @@ public theorem retire_supervised
     (route : worker.RetirementRoute launches journal boundary)
     (identity : boundary.identity grant.handle = executor.managed.identity grant.handle)
     (supervised : boundary.quiesce = executor.managed.quiesce)
-    (linked : DispatchHandle → Phase → Token → Token → Token → Token → Prop)
+    (linked : DispatchHandle → Phase → World → World → World → World → Prop)
     (ok : client.retire grant s = .ok (.ok (.settlement (.settled released))) t)
     (paired : ∀ r u phase, Sent client grant.handle .confirmQuiescence (.phase (some phase)) r u →
       ∃ a b, linked grant.handle phase r u a b ∧
@@ -137,14 +117,14 @@ private theorem confirm_managed {phase}
       .ok (.phase phase) t) :
     named.confirmQuiescence h s = .ok phase t := by
   unfold Hydra.Agent.Grpc.managedControl at ok
-  obtain ⟨_, _, served, ret⟩ := bind_ok.mp ok
+  obtain ⟨_, _, served, ret⟩ := EIO.bind_ok ok
   dsimp only at ret
-  rw [pure_apply] at ret
+  rw [EIO.pure_eq] at ret
   cases ret
   unfold Hydra.Agent.Grpc.ordinaryControl Hydra.Agent.Grpc.interpret at served
   change (named.confirmQuiescence h >>= fun p => pure (.phase p : Reply)) s = _ at served
-  obtain ⟨_, _, called, reply⟩ := bind_ok.mp served
-  rw [pure_apply] at reply
+  obtain ⟨_, _, called, reply⟩ := EIO.bind_ok served
+  rw [EIO.pure_eq] at reply
   cases reply
   exact called
 
@@ -153,14 +133,14 @@ private theorem settle_managed
       .ok (.settlement (.settled true)) t) :
     named.settle h s = .ok (.settled true) t := by
   unfold Hydra.Agent.Grpc.managedControl at ok
-  obtain ⟨_, _, served, ret⟩ := bind_ok.mp ok
+  obtain ⟨_, _, served, ret⟩ := EIO.bind_ok ok
   dsimp only at ret
-  rw [pure_apply] at ret
+  rw [EIO.pure_eq] at ret
   cases ret
   unfold Hydra.Agent.Grpc.ordinaryControl Hydra.Agent.Grpc.interpret at served
   change (named.settle h >>= fun p => pure (.settlement p : Reply)) s = _ at served
-  obtain ⟨_, _, called, reply⟩ := bind_ok.mp served
-  rw [pure_apply] at reply
+  obtain ⟨_, _, called, reply⟩ := EIO.bind_ok served
+  rw [EIO.pure_eq] at reply
   cases reply
   exact called
 
@@ -183,7 +163,7 @@ attribution, even when the ledger releases the charge now. -/
 public theorem retire_managed {ledger : ReservedStore} {launches journal boundary}
     (route : named.RetirementRoute launches journal boundary)
     (releases : named.ReleasesTo ledger)
-    (linked : Command → Reply → Token → Token → Token → Token → Prop)
+    (linked : Command → Reply → World → World → World → World → Prop)
     (ok : client.retire grant s = .ok (.ok (.settlement (.settled true))) t)
     (paired : ∀ r u phase,
       Sent client grant.handle .confirmQuiescence (.phase (some phase)) r u →
@@ -230,7 +210,7 @@ configured ledger reported a release under the narrower key and assignment.
 A later negative receipt cannot supply the pairing premise. -/
 public theorem retire_cut_released {Read : Type} (Confirmed : Prop) {failure : IO.Error}
     {ledger : ReservedStore UInt64 UInt64 String (Evidenced.Decision ByteArray) Read}
-    (linked : DispatchHandle → IO.Error → Token → Token → Token → Token → Prop)
+    (linked : DispatchHandle → IO.Error → World → World → World → World → Prop)
     (route : worker.ReleasesTo ledger)
     (cut : client.retire grant s = .ok (.error (.command .settle (.unobserved failure))) t)
     (paired : ∀ u, (client.send grant.handle .settle).toIO u = .ok (.error (.unobserved failure)) t →

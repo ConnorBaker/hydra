@@ -17,43 +17,6 @@ open Hydra.WP Std.WP
 
 local notation "Work" => LiveAdmission.Work UInt64 UInt64 String
 
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : World) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem throw_apply {ε α : Type} (e : ε) (s : World) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : World} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem throw_bind_ne_ok {ε α β : Type} {e : ε} {f : α → EIO ε β} {b : β} {s t : World} :
-    (throw e >>= f) s = .ok b t → False := by
-  intro h
-  apply Triple.of_ok h
-  vcgen
-
-private theorem throw_map_ne_ok {ε α β : Type} {e : ε} {f : α → β} {b : β} {s t : World} :
-    (f <$> throw e : EIO ε β) s = .ok b t → False := by
-  intro h
-  apply Triple.of_ok h
-  vcgen
-
-end
-
 /-- An unfinished turn reads the exact saved suffix, with no fresh
 high-water observation. An absent suffix cannot silently wrap. -/
 public theorem RegistrationSource.retained {source : RegistrationSource} {previous retained cut work u v}
@@ -64,16 +27,16 @@ public theorem RegistrationSource.retained {source : RegistrationSource} {previo
   simp [freshCut] at h
   unfold turn at ok
   simp only [keep, Bool.false_eq_true, ↓reduceIte] at ok
-  obtain ⟨_, _, init, ok⟩ := bind_ok.mp ok
-  rw [pure_apply] at init
+  obtain ⟨_, _, init, ok⟩ := EIO.bind_ok ok
+  rw [EIO.pure_eq] at init
   cases init
   simp [registrationBounds, keep, h.1, h.2] at ok
   split at ok
-  · exact False.elim (throw_bind_ne_ok ok)
-  obtain ⟨_, _, read, ok⟩ := bind_ok.mp ok
+  · exact False.elim ((by rw [EIO.bind_throw_eq] at ok; cases ok))
+  obtain ⟨_, _, read, ok⟩ := EIO.bind_ok ok
   split at ok
-  · exact False.elim (throw_map_ne_ok ok)
-  rw [pure_apply] at ok
+  · exact False.elim ((by rw [EIO.map_of_error _ (EIO.throw_eq _ _)] at ok; cases ok))
+  rw [EIO.pure_eq] at ok
   cases ok
   exact ⟨rfl, read, by grind⟩
 
@@ -87,23 +50,23 @@ public theorem RegistrationSource.fresh {source : RegistrationSource} {previous 
         source.readPage (registrationBounds previous retained cut).1 cut) a = .ok work v := by
   unfold turn at ok
   simp only [refresh, ↓reduceIte] at ok
-  obtain ⟨high, a, latest, ok⟩ := bind_ok.mp ok
+  obtain ⟨high, a, latest, ok⟩ := EIO.bind_ok ok
   split at ok
-  · exact False.elim (throw_bind_ne_ok ok)
+  · exact False.elim ((by rw [EIO.bind_throw_eq] at ok; cases ok))
   rename_i positive
-  obtain ⟨_, _, returned, ok⟩ := bind_ok.mp ok
-  rw [pure_apply] at returned
+  obtain ⟨_, _, returned, ok⟩ := EIO.bind_ok ok
+  rw [EIO.pure_eq] at returned
   cases returned
   simp only [registrationBounds, refresh, ↓reduceIte] at ok
   split at ok
-  · exact False.elim (throw_bind_ne_ok ok)
+  · exact False.elim ((by rw [EIO.bind_throw_eq] at ok; cases ok))
   generalize anchor : (if (previous == retained || previous == high.getD 0) = true then 0 else previous) = low at ok
   split at ok <;> rename_i branch
   all_goals
-    obtain ⟨_, _, read, ok⟩ := bind_ok.mp ok
+    obtain ⟨_, _, read, ok⟩ := EIO.bind_ok ok
     split at ok
-    · exact False.elim (throw_bind_ne_ok ok)
-    rw [pure_apply] at ok
+    · exact False.elim ((by rw [EIO.bind_throw_eq] at ok; cases ok))
+    rw [EIO.pure_eq] at ok
     cases ok
     refine ⟨high, a, latest, by simpa using positive, rfl, ?_⟩
     simp_all only [registrationBounds, Bool.false_eq_true, ↓reduceIte]

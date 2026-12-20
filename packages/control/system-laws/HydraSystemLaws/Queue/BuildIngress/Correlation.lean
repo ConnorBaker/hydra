@@ -1,6 +1,6 @@
 module
 
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueueRpcLaws.BuildIngress.Default
 public import HydraSystemLaws.Queue.BuildIngress.SQLite
 public import HydraQueueRpc.BuildIngress.Correlation
@@ -25,7 +25,6 @@ open Hydra.Transport.Grpc
 open Hydra.Protocol.AuthorityCall
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
 variable {token source : ByteArray} {scope : Scope} {service : Service}
   {client : Client} {input data : ByteArray} {limit : Nat} {method : Method} {s a c : World}
 

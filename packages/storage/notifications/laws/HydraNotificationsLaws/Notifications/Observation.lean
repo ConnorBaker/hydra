@@ -3,7 +3,7 @@ module
 public import HydraNotifications.Notifications.Runtime
 public import HydraNotificationsLaws.Notifications
 import all HydraNotifications.Notifications
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import Mathlib.Data.List.Nodup
 public import HydraNotificationsLaws.Notifications.Runtime
 
@@ -20,6 +20,8 @@ receiver effects and progress each need independent evidence.
 -/
 
 namespace Hydra.Controller.Notifications.Runtime
+
+open Hydra.WP
 
 variable {Id Destination Payload View : Type} [BEq Id]
 local notation "Row" => Occurrence Id Destination Payload
@@ -85,11 +87,10 @@ public theorem hint_invariant_iff (view : List Row → View) (inventory : List R
 
 end Order
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Result" => Except IO.Error AttemptResult
 variable {Receipt Report : Type} [DecidableEq Destination] [DecidableEq Payload]
   {store : Store Id Destination Payload Receipt} {receiver : Receiver Id Destination Payload Receipt}
-  {s t u : Token} {rows : List (Occurrence Id Destination Payload)} {results : List (Id × Result)}
+  {s t u : World} {rows : List (Occurrence Id Destination Payload)} {results : List (Id × Result)}
 
 omit [BEq Id] in
 private theorem Walk.reports (walk : Walk store receiver s rows results t)
@@ -132,7 +133,7 @@ public theorem returned_observation [LawfulBEq Id] (inventory : List Row) (hints
 report at each key, a client reading the first key can distinguish a lost
 wake-up from a repeated wake-up for the second key. -/
 public theorem ordered_results_distinguish :
-    ∃ (sender : Store Bool Unit Unit Unit) (receiver : Receiver Bool Unit Unit Unit), ∀ s : Token,
+    ∃ (sender : Store Bool Unit Unit Unit) (receiver : Receiver Bool Unit Unit Unit), ∀ s : World,
       sender.pending s = .ok [⟨false, (), ()⟩, ⟨true, (), ()⟩] s ∧
       (∀ i, sender.lookup i s = .ok (some ⟨⟨(), ()⟩, none⟩) s) ∧
       reconcile sender receiver [] s = ⟨.ok [(false, .ok .noReceipt), (true, .ok .noReceipt)], s⟩ ∧

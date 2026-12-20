@@ -75,7 +75,11 @@ public theorem moved (request : Profiles.Request) (binding source : ByteArray)
       guard
       return (← reattach reader request.attempt source).mapError fun cause =>
         .invalidReply s!"Relocated evaluator did not serve the original journal ({repr cause})") := by
-  simp [openJournal]
+  simp only [openJournal, beq_self_eq_true, Bool.and_self, ↓reduceIte, Bool.not_true,
+    Bool.false_eq_true, ExceptT.run_bind, ExceptT.run_mk]
+  change (ExceptT.lift guard).run >>= _ = _
+  rw [ExceptT.run_lift, map_eq_pure_bind, bind_assoc]
+  simp only [pure_bind]
 
 /-- A different request or expected binding aborts before any action. -/
 public theorem crossed {request supplied : Profiles.Request} {expected binding : ByteArray}
@@ -85,7 +89,9 @@ public theorem crossed {request supplied : Profiles.Request} {expected binding :
       .ok (.error (.invalidRequest message)) s := by
   have reject : (supplied == request && binding == expected) = false := by
     rcases different with h | h <;> simp [h]
-  simp [openJournal, reject]
+  simp only [openJournal, reject, Bool.false_eq_true, ↓reduceIte, ExceptT.run_bind]
+  rw [show (throw (Grpc.Start.Error.invalidRequest "the shard opening differs from its retained attempt") :
+    ExceptT Grpc.Start.Error IO Unit).run = pure (.error _) from rfl, pure_bind]
   exact ⟨_, ((pure_ok_iff ..).mpr ⟨rfl, rfl⟩)⟩
 
 /-- A successful moved opening first passes the supplied guard. It has

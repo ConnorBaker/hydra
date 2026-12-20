@@ -6,7 +6,7 @@ import all HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
 import all HydraRegistryLaws.JobsetRunRegistry.Recovery
 import all HydraCompletionSQLite.ResourceReserved
 import HydraSqlApi.Identifier
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import Mathlib.Data.Fintype.Prod
 import Mathlib.Data.Fintype.OfMap
 import Mathlib.Data.Finset.Image
@@ -20,52 +20,6 @@ namespace Hydra.Completion.ResourceReservedSQLite
 
 open Hydra.Controller.JobsetRunRegistry.Recovery
 open Hydra.WP Std.WP
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : World) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem throw_apply {ε α : Type} (e : ε) (s : World) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : World} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem throw_bind_ne_ok {ε α β : Type} (e : ε) (f : α → EIO ε β) {b : β} {s t : World}
-    (h : (throw e >>= f) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  vcgen
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] (a : α) :
-    (IO.ofExcept (.ok a : Except ε α) : IO α) = pure a := by
-  funext s
-  rw [pure_apply]
-  apply Triple.ok_of
-  vcgen <;> grind
-
-private theorem io_ofExcept_error {ε α : Type} [ToString ε] (e : ε) :
-    (IO.ofExcept (.error e : Except ε α) : IO α) = throw (IO.userError (toString e)) := by
-  funext s
-  rw [throw_apply]
-  apply Triple.error_of
-  vcgen <;> grind
-
-end
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- The held scan's separate observation of the highest charged request. -/
 public def heldUpper (exe db : System.FilePath) (pin : Option LedgerLineage) (hi : UInt64) :=
@@ -82,41 +36,30 @@ public def markerText (anchor : String) (through : UInt64) :=
 
 variable {exe db : System.FilePath} {pin : Option LedgerLineage} {lo hi : UInt64}
 
-private theorem pure_ok {α : Type} {x y : α} {s t : Token}
-    (h : (pure x : IO α) s = .ok y t) : x = y ∧ s = t := by
-  rw [pure_apply] at h
-  exact EST.Out.ok.inj h
-
-private theorem parsed_ok {α : Type} {e : Except String α} {r : α} {s t : Token}
-    (h : IO.ofExcept e s = .ok r t) : e = .ok r ∧ s = t := by
-  cases e with
-  | error => rw [io_ofExcept_error, throw_apply] at h; cases h
-  | ok => rw [io_ofExcept_ok] at h; exact ⟨congrArg Except.ok (pure_ok h).1, (pure_ok h).2⟩
-
-private theorem anchor_token {s t : Token} {a : String} {key : Key × UInt64}
+private theorem anchor_token {s t : World} {a : String} {key : Key × UInt64}
     (ok : decodeAnchor a s = .ok key t) : s = t := by
-  have same {x : String} {v : UInt64} {b c : Token}
+  have same {x : String} {v : UInt64} {b c : World}
       (h : Hydra.Sql.decodeUInt64 x b = .ok v c) : b = c := by
     obtain ⟨_, eq⟩ := Hydra.Sql.decodeUInt64_eq_ofExcept x
     rw [eq] at h
-    exact (parsed_ok h).2
+    exact (IO.ofExcept_ok h).2
   unfold decodeAnchor at ok
   generalize a.splitOn ":" = xs at ok
   match xs with
   | [_, _, _] =>
     dsimp only at ok
-    obtain ⟨_, _, a, ok⟩ := bind_ok.mp ok
-    obtain ⟨_, _, b, ok⟩ := bind_ok.mp ok
-    obtain ⟨_, _, c, ok⟩ := bind_ok.mp ok
-    exact (same a).trans ((same b).trans ((same c).trans (pure_ok ok).2))
-  | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ => dsimp only at ok; rw [throw_apply] at ok; cases ok
+    obtain ⟨_, _, a, ok⟩ := EIO.bind_ok ok
+    obtain ⟨_, _, b, ok⟩ := EIO.bind_ok ok
+    obtain ⟨_, _, c, ok⟩ := EIO.bind_ok ok
+    exact (same a).trans ((same b).trans ((same c).trans (EIO.pure_ok ok).2))
+  | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ => dsimp only at ok; rw [EIO.throw_eq] at ok; cases ok
 
 /-- With a request still held in range at each upper-bound observation,
 a successful call first tries the retained suffix. An empty suffix causes a
 separate upper-bound read and a fresh page. Both paths return the last
 anchor paired with the bound actually used, or no marker on an empty page. -/
 public theorem held_step {after anchor : String} {cut : UInt64} {limit : Nat}
-    {s t : Token} {rows : Array HeldGrant} {next : Option String}
+    {s t : World} {rows : Array HeldGrant} {next : Option String}
     (upper : ∀ v q w, heldPage exe db cut (some anchor) limit lo pin s = .ok #[] v →
       heldUpper exe db pin hi v = .ok q w →
       ∃ r, q = some r ∧ lo ≤ r)
@@ -129,46 +72,47 @@ public theorem held_step {after anchor : String} {cut : UInt64} {limit : Nat}
        (suffix = #[] ∧ ∃ w, heldUpper exe db pin hi v = .ok (some through) w ∧
          lo ≤ through ∧ heldPage exe db through none limit lo pin w = .ok rows t)) := by
   unfold heldRound at ok
-  obtain ⟨_, _, valid, ok⟩ := bind_ok.mp ok
+  obtain ⟨_, _, valid, ok⟩ := EIO.bind_ok ok
   unfold checkLimit at valid
   split at valid
-  case isFalse => rw [throw_apply] at valid; cases valid
-  obtain rfl := (pure_ok valid).2
+  case isFalse => rw [EIO.throw_eq] at valid; cases valid
+  obtain rfl := (EIO.pure_ok valid).2
+  dsimp only at ok
   split at ok
-  case isFalse => exact False.elim (throw_bind_ne_ok _ _ ok)
+  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
   split at ok
-  case isTrue => exact False.elim (throw_bind_ne_ok _ _ ok)
+  case isTrue => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
   unfold grantRound at ok
   dsimp only at ok
-  obtain ⟨r, _, parsed, ok⟩ := bind_ok.mp ok
+  obtain ⟨r, _, parsed, ok⟩ := EIO.bind_ok ok
   unfold markerFields at fields
-  obtain ⟨content, rfl⟩ := parsed_ok parsed
+  obtain ⟨content, rfl⟩ := IO.ofExcept_ok parsed
   rw [content] at fields
   change some (r.after, r.through) = _ at fields
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj fields)
-  obtain ⟨⟨_, _⟩, u, decoded, ok⟩ := bind_ok.mp ok
+  obtain ⟨⟨_, _⟩, u, decoded, ok⟩ := EIO.bind_ok ok
   obtain rfl := anchor_token decoded
   dsimp only at ok
   split at ok
-  case isFalse => exact False.elim (throw_bind_ne_ok _ _ ok)
-  obtain ⟨page, v, read, ok⟩ := bind_ok.mp ok
-  obtain ⟨suffix, v', served, val⟩ := bind_ok.mp read
-  obtain ⟨rfl, rfl⟩ := pure_ok val
+  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
+  obtain ⟨page, v, read, ok⟩ := EIO.bind_ok ok
+  obtain ⟨suffix, v', served, val⟩ := EIO.bind_ok read
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok val
   split at ok
   · rename_i empty
-    obtain ⟨cut, w, bound, ok⟩ := bind_ok.mp ok
+    obtain ⟨cut, w, bound, ok⟩ := EIO.bind_ok ok
     obtain ⟨through, rfl, ge⟩ := upper _ _ _ ((Array.isEmpty_iff.mp empty) ▸ served) bound
     dsimp only at ok
     have within : ¬through < lo := fun h =>
       Nat.not_lt_of_ge (UInt64.le_iff_toNat_le.mp ge) (UInt64.lt_iff_toNat_lt.mp h)
     rw [ite_eq_right within] at ok
-    obtain ⟨fresh, endAt, got, val⟩ := bind_ok.mp ok
-    obtain ⟨eq, rfl⟩ := pure_ok val
+    obtain ⟨fresh, endAt, got, val⟩ := EIO.bind_ok ok
+    obtain ⟨eq, rfl⟩ := EIO.pure_ok val
     obtain ⟨rfl, saved⟩ := Prod.mk.inj eq
     exact ⟨_, suffix, through, served, saved.symm,
       .inr ⟨Array.isEmpty_iff.mp empty, w, bound, ge, got⟩⟩
   · rename_i nonempty
-    obtain ⟨eq, rfl⟩ := pure_ok ok
+    obtain ⟨eq, rfl⟩ := EIO.pure_ok ok
     obtain ⟨rfl, saved⟩ := Prod.mk.inj eq
     exact ⟨_, suffix, _, served, saved.symm,
       .inl ⟨mt Array.isEmpty_iff.mpr nonempty, rfl, rfl, rfl⟩⟩

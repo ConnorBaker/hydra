@@ -4,7 +4,7 @@ public import HydraNixExecution.NativeResult
 public import HydraQueueNixLaws.NamedRealizationConsumer.Replay
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraWorkerLaws.WorkerDispatch.RecoveredReport
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Report
@@ -20,37 +20,11 @@ open Hydra.Agent.ExecutionAuthority.Worker.Report
 open Relation
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Native" => Worker UInt64 UInt64 String Hydra.Store.Realization.Bundle
 local notation "State" => GrantRecovery.State UInt64 UInt64 String
 
 variable {worker : Native} {h : Control.DispatchHandle} {e : Control.Evidence}
-    {r : Authorized.ResolveResult} {s t u v : Token}
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_apply {ε α β : Type} (x : EIO ε α) (f : α → EIO ε β) (s : Token) :
-    (x >>= f) s = match x s with
-      | .ok a u => f a u
-      | .error e u => .error e u := by
-  cases hx : x s with
-  | ok a u => exact EIO.bind_of_ok _ hx
-  | error e u => exact EIO.bind_of_error _ hx
-
-private theorem lift_base_apply {ε α : Type} (x : BaseIO α) (s : Token) :
-    (liftM x : EIO ε α) s = .ok (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    apply Triple.ok_of
-    vcgen <;> grind
-
-end
+    {r : Authorized.ResolveResult} {s t u v : World}
 
 /-- A matching result at the worker and a returned guard answer suffice
 for the ordinary handler to propose success. -/
@@ -65,15 +39,15 @@ public theorem propose {observed : ExecutionAuthority.Observation Hydra.Store.Re
         .ok (.proposed .succeeded (.ok r)) t := by
   obtain ⟨authority, installed, resolved⟩ := guard
   unfold Worker.complete
-  erw [bind_apply, observedAt]
+  erw [EIO.bind_eq, observedAt]
   simp only [localResult]
   unfold Worker.UsesExecutionAt at installed
   simp only [installed, Except.toOption, Option.bind, matched, ↓reduceIte]
   let action := authority.resolve h.key h.dispatch.claimant h.dispatch.assignment .succeeded
-  rw [EIO.bind_of_ok _ (pure_apply _ u)]
+  rw [EIO.bind_of_ok _ (EIO.pure_eq _ u)]
   dsimp only
-  rw [EIO.bind_of_ok _ (lift_base_apply action.toBaseIO u)]
-  rw [pure_apply, EIO.toBaseIO_eq_ok.mpr resolved]
+  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq action.toBaseIO u)]
+  rw [EIO.pure_eq, EIO.toBaseIO_eq_ok.mpr resolved]
 
 private theorem step {α β : Type} {x : ExceptT Error IO α} {a : α}
     (f : α → ExceptT Error IO β) (ok : x.run s = .ok (.ok a) t) :
@@ -88,9 +62,9 @@ private theorem success {client : Client} {grant : Grant} {cmd : Control.Command
   unfold Client.call ExceptT.mk
   dsimp only [ExceptT.run]
   unfold Sent at ok
-  rw [EIO.bind_of_ok _ (by rw [lift_base_apply, BaseIO.toIO_eq_ok.mp ok])]
+  rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, BaseIO.toIO_eq_ok.mp ok])]
   dsimp only
-  exact pure_apply _ t
+  exact EIO.pure_eq _ t
 
 /-- The controller advances directly from the active observation to the
 matching completion request without attempting another start. -/
@@ -105,12 +79,12 @@ public theorem active {client : Client} {grant : Grant} {work : LaunchDescriptor
   have bound' : (client.bind grant).run s = .ok (.ok .bound) u := by
     unfold Client.bind
     rw [step _ (success bound)]
-    exact pure_apply _ u
+    exact EIO.pure_eq _ u
   have seen' : (client.observe grant).run u =
       .ok (.ok (some ⟨.active, some (.ok e)⟩)) v := by
     unfold Client.observe
     rw [step _ (success seen)]
-    exact pure_apply _ v
+    exact EIO.pure_eq _ v
   unfold Client.advance
   rw [step _ bound']
   simp only [↓reduceIte]
@@ -123,14 +97,14 @@ public theorem active {client : Client} {grant : Grant} {work : LaunchDescriptor
       ExceptT Error IO (Except IO.Error Bool)).run v = .ok (.ok (.ok true)) v := by
     change (Bind.bind (liftM (EIO.toBaseIO (pure (Replay.matchesOutput work e) : IO Bool)) :
         IO (Except IO.Error Bool)) (fun a => pure (Except.ok a))) v = .ok (.ok (.ok true)) v
-    rw [EIO.bind_of_ok _ (by rw [lift_base_apply, EIO.toBaseIO_eq_ok.mpr (pure_apply _ v)])]
+    rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr (EIO.pure_eq _ v)])]
     dsimp only
     rw [policy]
-    exact pure_apply _ v
+    exact EIO.pure_eq _ v
   rw [step _ acceptOk]
   dsimp only
   rw [step _ (success completed)]
-  exact pure_apply _ t
+  exact EIO.pure_eq _ t
 
 /-- A committed report pins the terminal generation in every extension. -/
 public theorem terminal {first last : State}

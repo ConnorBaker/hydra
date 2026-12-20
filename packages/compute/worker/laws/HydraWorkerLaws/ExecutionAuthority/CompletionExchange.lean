@@ -18,7 +18,7 @@ import HydraCompletionLaws.AuthorizedCompletion
 import all HydraCompletionApi.Completion
 import all HydraCompletionApi.Reserved
 import all HydraCompletionLaws.Execution.Protocol.CompletionRecovery.Persistence
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWorkerLaws.NamedAuthority.Completion
 public import HydraWorkerLaws.WorkerDispatch.Grant
 import all HydraWorkerLaws.WorkerDispatch.Grant
@@ -35,46 +35,15 @@ open Hydra.Protocol.NamedAuthority Relation
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 local notation "Steps" => ReflTransGen GrantRecovery.State.Step
 local notation "GrantCall" => GrantProposal.Call UInt64 UInt64 String
-
-private theorem eio_bind_error {α β : Type} {x : IO α} {f : α → IO β}
-    {e : IO.Error} {s t : Token} (err : (x >>= f) s = .error e t) :
-    x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t := by
-  apply Triple.of_error err
-  refine Triple.bind x f (fun a u => x s = .ok a u) ?_ ?_
-  · refine Triple.intro fun u hu => ?_
-    rw [EIO.wp_apply_eq]
-    cases hxs : x u with
-    | ok a u' => subst hu; exact hxs
-    | error err' v => subst hu; intro h1 h2; subst h1 h2; exact .inl hxs
-  · intro a
-    refine Triple.intro fun u ha => ?_
-    rw [EIO.wp_apply_eq]
-    cases hfa : f a u with
-    | ok _ _ => trivial
-    | error err' v => intro h1 h2; subst h1 h2; exact .inr ⟨a, u, ha, hfa⟩
-
-private theorem eio_pure_error_absurd {α : Type} {a : α} {e : IO.Error} {s t : Token}
-    (h : (pure a : IO α) s = .error e t) : False :=
-  Triple.of_error h (Triple.pure (m := EIO IO.Error) a
-    (pre := fun u => u = s) (post := fun _ _ => True)
-    (eposts := fun err u => err = e → u = t → False) fun _ _ => trivial)
-
-private theorem eio_throw_error_eq {α : Type} {e e' : IO.Error} {s t : Token}
-    (h : (throw e' : IO α) s = .error e t) : e' = e ∧ s = t :=
-  Triple.of_error (show (MonadExceptOf.throw e' : EIO IO.Error α) s = .error e t from h)
-    (Triple.intro fun u hu => (Spec.throw_EIO (ε := IO.Error) (α := α) e'
-      (fun _ _ => True) (fun err v => err = e → v = t → e' = e ∧ s = t)).le_wp u
-      (fun herr hv => ⟨herr, hu.symm.trans hv⟩))
 
 variable {Output : Type} {worker : Worker UInt64 UInt64 String Output}
   {route : Route} {call : Call} {observe : IO (String × Option String)}
   {direct : Hydra.Agent.Recovery.DirectJournal} {store server : ReservedStore}
   {proposal : GrantCall} {g : Grant} {decision : Outcome} {receipt : Authorized.ResolveResult}
-  {lookup before after : Ledger} {a b c d x y : Token}
+  {lookup before after : Ledger} {a b c d x y : World}
 
 /-- Both the direct and managed named workers install a guard indexed by
 the full dispatch. A failed proposal either propagates the exact call error
@@ -93,14 +62,14 @@ public theorem failed_proposal {h : DispatchHandle} {err : IO.Error}
   refine ⟨seen, reply, u, v, obs, found, classified, ?_⟩
   have called := guard _ uses
   simp only [Route.execution, and_self, ↓reduceIte] at called
-  rcases eio_bind_error called with error | ⟨answer, _, sent, rejected⟩
+  rcases EIO.bind_error called with error | ⟨answer, _, sent, rejected⟩
   · exact ⟨(error_cut (q := (route, .resolve h decision)) error).1, .inl error⟩
   · have mismatch : Command.accepts (.resolve h decision) answer = false ∧
         call route (.resolve h decision) v = .ok answer d := by
       cases answer with
-      | resolve _ => exact False.elim (eio_pure_error_absurd rejected)
+      | resolve _ => exact False.elim (EIO.pure_error_absurd rejected)
       | _ =>
-        obtain ⟨_, hw⟩ := eio_throw_error_eq rejected
+        obtain ⟨_, hw⟩ := EIO.throw_error_iff.mp rejected
         subst hw
         exact ⟨rfl, sent⟩
     refine ⟨?_, .inr ⟨answer, mismatch.2, mismatch.1⟩⟩
@@ -308,7 +277,7 @@ variable {timeline : Timeline}
 during its own time interval. The server may change between polls. -/
 public def ReadsFrom (w : Waiter) (time : Nat) (timeline : Timeline) (key : Key) : Prop :=
   ∀ start finish answer, time < start → w.issued start → w.reply start = some (finish, answer) →
-    ∃ (reader : ReservedStore) (s t : Token) (i : Nat) (observation : Hydra.Completion.Observation),
+    ∃ (reader : ReservedStore) (s t : World) (i : Nat) (observation : Hydra.Completion.Observation),
       start ≤ i ∧ i ≤ finish ∧ reader.read key s = .ok observation t ∧
       (timeline.state i).authority.read key = observation ∧ answer = .observed observation
 
@@ -351,7 +320,7 @@ public theorem eventual_response {w : Waiter} {time : Nat} {key : Key}
 through the supplied client. The adapter must authenticate its route.
 The service may refuse attachment or report an already active worker. -/
 public def ResponsiveVisit (store : ReservedStore) (client : Client) (key : Key)
-    (accept : Control.Evidence → IO Bool) (start : Token) : Prop :=
+    (accept : Control.Evidence → IO Bool) (start : World) : Prop :=
   ∃ answer mid, store.dispatch key start = .ok answer mid ∧
     ∀ grant, current store key start = .ok (some grant) mid →
       ∃ progress finish, client.advance grant accept mid = .ok (.ok progress) finish
@@ -361,7 +330,7 @@ command on a live retrying controller. Authority at launch and eventual
 execution are separate questions. Each visit may use a new connection. -/
 public theorem eventual_dispatch
     {stores : Nat → ReservedStore} {clients : Nat → Client}
-    {accept : Control.Evidence → IO Bool} {start : Nat → Token}
+    {accept : Control.Evidence → IO Bool} {start : Nat → World}
     {issued online : Nat → Prop}
     {held : Nat → Key → Authorized.Assignment → Bool}
     (retry : ∀ bound, ∃ n ≥ bound, issued n)
@@ -399,7 +368,7 @@ public theorem eventual_dispatch
 
 /-- A live lookup retry recovers the original handle after takeover
 or settlement without requiring current dispatch permission. -/
-public theorem eventual_grant {stores : Nat → ReservedStore} {start : Nat → Token}
+public theorem eventual_grant {stores : Nat → ReservedStore} {start : Nat → World}
     {issued online : Nat → Prop} {time : Nat}
     (identity : h = ⟨proposal.key, ⟨proposal.operation, proposal.request.claimant,
         h.dispatch.assignment, proposal.request.descriptor⟩⟩)
@@ -408,7 +377,7 @@ public theorem eventual_grant {stores : Nat → ReservedStore} {start : Nat → 
     (retry : ∀ bound, ∃ n ≥ bound, issued n)
     (live : ∃ bound, ∀ n ≥ bound, online n)
     (service : ∀ n, issued n → online n →
-      ∃ (i : Nat) (answer : Option GrantRecovery.Result) (finish : Token), n ≤ i ∧
+      ∃ (i : Nat) (answer : Option GrantRecovery.Result) (finish : World), n ≤ i ∧
         (stores n).lookupGrantReceipt proposal.key proposal.operation proposal.request (start n) =
           .ok answer finish ∧
         (timeline.state i).lookupGrantReceipt proposal.key proposal.operation proposal.request = answer) :

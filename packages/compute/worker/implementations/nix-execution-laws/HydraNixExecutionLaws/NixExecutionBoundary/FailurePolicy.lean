@@ -6,7 +6,7 @@ import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Terminal
 import all HydraAuthorityLaws.Execution.RequestResolution
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWorkerLaws.ExecutionAuthority.Completion
 
 /-! The managed worker's terminal option counts a retained joined exit as
@@ -17,32 +17,19 @@ namespace Hydra.Agent.ExecutionAuthority.Worker
 open Hydra.Agent.NixExecutionBoundary Hydra.Agent.ExecutionBoundary
 open Hydra.Agent.Recovery Hydra.Agent.Control Hydra.RequestResolution Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Adapter" => ManagedExecution UInt64 UInt64 String Store.Realization.Bundle
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
 local notation "Journal" => ManagedJournal UInt64 UInt64 String
 
 variable {worker : Native} {journal : Journal} {adapter : Adapter}
-  {h : DispatchHandle} {s t : Token}
-
-private theorem lifted {x : IO Settlement} {r : Settlement}
-    (ok : x s = .ok r t) :
-    (liftM x.toBaseIO : IO _) s = .ok (.ok r) t :=
-  Triple.ok_of (Triple.intro fun w hw => hw ▸
-    (Spec.monadLift_BaseIO_EIO (ε := IO.Error) x.toBaseIO
-      (fun a' u' => a' = .ok r ∧ u' = t) (fun _ _ => False)).le_wp s
-      (by rw [BaseIO.wp_apply_eq, EIO.toBaseIO_eq_ok.mpr ok]; exact ⟨rfl, rfl⟩))
-
-private theorem eio_pure {α : Type} (a : α) (s : Token) :
-    (pure a : IO α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ h => by subst h; exact ⟨rfl, rfl⟩)
+  {h : DispatchHandle} {s t : World}
 
 /-- A negative callback for a current, authorized occurrence ends a
 one-row page at the callback's own return. Neither guarded resolution
 nor retirement follows this read. -/
 public theorem negative_page {permission : ManagedPermission} {recover}
     {authority : Hydra.Completion.Execution UInt64 UInt64 String Hydra.Completion.Outcome}
-    {after : Option ManagedCursor} {a b c : Token}
+    {after : Option ManagedCursor} {a b c : World}
     (installed : worker.ManagedSource journal adapter)
     (uses : worker.UsesExecutionAt h authority)
     (page : journal.unsettled adapter.scope { after, limit := some 1 } s =
@@ -61,19 +48,20 @@ public theorem negative_page {permission : ManagedPermission} {recover}
       ⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩ true a =
       .ok (h, .ok .busy) t := by
     unfold recoverBinding
-    rw [EIO.bind_of_ok _ (lifted ?_)]
-    · exact eio_pure _ _
-    simp only [withTerminalJoinedFailure, uses, ↓reduceIte, callback]
-    rw [EIO.bind_of_ok _ current]
-    simp only [↓reduceIte]
-    rw [EIO.bind_of_ok _ (show managedPermission journal adapter h b = .ok (some permission) c from ?_)]
-    · simp only [Option.isSome_some, ↓reduceIte]
-      rw [EIO.bind_of_ok _ negative]
-      exact eio_pure _ _
-    · unfold managedPermission
-      rw [EIO.bind_of_ok _ claim]
-      simp only [Option.filter, same, decide_true, ↓reduceIte]
-      exact eio_pure _ _
+    rw [EIO.bind_eq, EIO.lift_BaseIO_eq]
+    rw [(EIO.toBaseIO_eq_ok (a := Settlement.busy) (t := t)).mpr ?_]
+    · exact EIO.pure_eq _ _
+    · simp only [withTerminalJoinedFailure, uses, ↓reduceIte, callback]
+      rw [EIO.bind_of_ok _ current]
+      simp only [↓reduceIte]
+      rw [EIO.bind_of_ok _ (show managedPermission journal adapter h b = .ok (some permission) c from ?_)]
+      · simp only [Option.isSome_some, ↓reduceIte]
+        rw [EIO.bind_of_ok _ negative]
+        exact EIO.pure_eq _ _
+      · unfold managedPermission
+        rw [EIO.bind_of_ok _ claim]
+        simp only [Option.filter, same, decide_true, ↓reduceIte]
+        exact EIO.pure_eq _ _
   unfold reconcileManagedPage
   rw [show (worker.withTerminalJoinedFailure h.dispatch.claimant).managed = some (journal, adapter)
     from installed]
@@ -82,14 +70,14 @@ public theorem negative_page {permission : ManagedPermission} {recover}
   rw [EIO.bind_of_ok _ (show Array.mapM
       (fun binding => (worker.withTerminalJoinedFailure h.dispatch.claimant).recoverBinding journal adapter binding true)
       #[⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩] a = .ok #[(h, .ok .busy)] t from ?_)]
-  · exact eio_pure _ _
+  · exact EIO.pure_eq _ _
   rw [Array.mapM, Array.mapM.map, dite_eq_left (by simp)]
   rw [show (#[⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩] :
       Array (ManagedBinding UInt64 UInt64 String))[0] =
       ⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩ from rfl]
   rw [EIO.bind_of_ok _ entry]
   rw [Array.mapM.map, dite_eq_right (by simp)]
-  exact eio_pure _ _
+  exact EIO.pure_eq _ _
 
 /-- The fields needed to attribute a negative result. The directory and
 journal supply the binding, the retained record supplies work and status. -/
@@ -150,7 +138,7 @@ public theorem joined_transition_iff (request : Accepted) (attempt : Issued) (ex
 request. A matching code alone cannot establish the protected origin,
 the approved grant or the request's terminal classification. -/
 public theorem FailureReceipt.policy_iff {config : Configuration} {resolve : String → IO NixSelection}
-    {protect : Bool} {a b : Token}
+    {protect : Bool} {a b : World}
     (opened : openExecution config resolve protect a = .ok adapter b)
     (accepted : worker.FailureReceipt journal adapter h s t)
     (request : Accepted) (attempt : Issued)

@@ -8,18 +8,6 @@ import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpc.Grpc.Upload.Client
 import HydraFoundationProof.WP
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-end
-
 /-! What a successful placement upload establishes about the Finish reply.
 The native caller names the method. The response has no method field. -/
 
@@ -91,7 +79,7 @@ public theorem planBefore_count {host : String} {address : Std.Net.SocketAddress
   obtain ⟨_, _, _, sealed, _, _, _, _, payload, call, decoded⟩ := submitted
   dsimp only [unaryPayloadBefore] at call
   split at call
-  · cases (eio_pure_ok call).1
+  · cases (Hydra.WP.EIO.pure_ok call).1
   obtain ⟨reply, ran, status, trailers, limit, rfl⟩ := received call
   obtain ⟨_, fields, parsed⟩ := count_fields decoded
   exact ⟨token, sealed, startRead, reply, fields, pages, last, sent, reads, assembled, cleanup,

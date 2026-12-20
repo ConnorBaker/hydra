@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraQueueLaws.Registry.ReportMaterialization.LostReply
 import all HydraQueueLaws.Registry.ReportMaterialization.Interrupted
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
@@ -19,12 +21,12 @@ open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.Realization.Registration (Intent Origin)
 
 variable {Source Id Input Provenance Event Job Diagnostic Terminal Observation Selection Evidence : Type}
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 local notation "Item" => Intent Attempt (List String) Selection Evidence
 local notation "Citation" => Core.AcceptedReport Id Input Provenance Job
 local notation "Checkpoint" => Core.State Source Id Input Provenance Event Job Diagnostic Terminal
 
-variable [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation] {s t : Token}
+variable [DecidableEq Job] [DecidableEq Diagnostic] [DecidableEq Observation] {s t : World}
 
 variable {interpret : Event → List String × Except Diagnostic Job} {observe : Job → Observation}
     {registry : Registry Attempt (List String) Selection Evidence} {attempt : Attempt}
@@ -36,7 +38,7 @@ variable {interpret : Event → List String × Except Diagnostic Job} {observe :
     {pairs : List (Intent Attempt (List String) Selection Evidence × Key)}
     {item : Intent Attempt (List String) Selection Evidence}
     {rest : List (Intent Attempt (List String) Selection Evidence)}
-    {rep : Token → Hydra.Realization.Registration.State Attempt (List String) Selection Evidence → Prop}
+    {rep : World → Hydra.Realization.Registration.State Attempt (List String) Selection Evidence → Prop}
     {start : Hydra.Realization.Registration.State Attempt (List String) Selection Evidence}
 
 local notation "Table" => Ingestion.ReportTable Id Input Provenance Job Diagnostic Terminal
@@ -132,9 +134,9 @@ public theorem Unanswered.resumed [DecidableEq Source] [DecidableEq Event] [Deci
     (initial : rep s start) (sound : Reflects rep registry onReceipt)
     (reader : Journal.Reader Source Event Terminal)
     (other : Registry Attempt (List String) Selection Evidence)
-    (callback : Item → Key → IO Unit) (limit : Nat) (x y : Token)
+    (callback : Item → Key → IO Unit) (limit : Nat) (x y : World)
     (page : Core.Progress Source Id Input Provenance Event Job Diagnostic Terminal Selection Evidence)
-    (view : Token → Model → Prop) (correct : Reflects view other callback)
+    (view : World → Model → Prop) (correct : Reflects view other callback)
     (ok : Core.step reader interpret observe other checkpoint limit select evidence callback x =
       .ok (.ok page) y)
     (through : ∀ progress v, Remote.poll reader checkpoint.cursor limit x = .ok (.ok progress) v →

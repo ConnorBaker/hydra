@@ -21,16 +21,6 @@ open Hydra.Protocol.Placement.Upload (Header Page assemble)
 open Read (World)
 open Server (Planner Served solve)
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_pure_refl {α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : IO α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-end
-
 variable {planner : Planner} {header : Header} {pages : Array Page} {budget : Nat}
   {snapshot : Snapshot} {plan : Snapshot.Plan} {rows : Array ByteArray}
   {first last before after : World} {token : String} {call : Read.Call}
@@ -90,7 +80,7 @@ public theorem Server.false_zero
     change (Pure.pure ((Response.complete snapshot 0 #[]).mapError PlanError.invalidReply) : IO _) world = _
     simp only [Response.complete, ← show empty = ⟨snapshot.id, #[]⟩ from rfl, accepted,
       Except.mapError]
-    exact io_pure_refl _ _
+    exact Hydra.WP.EIO.pure_eq _ _
   · intro delivered
     have actual : planner snapshot first = .ok (.ok empty) last :=
       ((Placement.Service.exchange_iff ..).mp delivered).1

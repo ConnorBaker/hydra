@@ -8,7 +8,7 @@ import Std.Data.HashSet.Lemmas
 import all HydraRegistryShardSQLite.Registry
 import all HydraRegistryShardSQLite.Delegation
 import all HydraEvaluationShards.ShardAuthority.Registry
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Relate the installed dynamic SQLite root and a successful joint
 checkpoint read to the typed interpretation. The actual database and
@@ -17,43 +17,13 @@ storage history remain provider obligations. -/
 namespace Hydra.Controller.ShardAuthority.SQLite
 
 open Delegation.Joint
-open scoped Hydra.WP
-
-set_option experimental.vcgen true
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Token} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
-
-private theorem eio_throw_ne_ok {ε α : Type} {e : ε} {a : α} {s t : Token}
-    (h : (throw e : EIO ε α) s = .ok a t) : False := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
+open Hydra.WP
 
 private theorem registryM_read_bind {α : Type} (ctx : Context) (k : Context → RegistryM α) :
     ReaderT.run (do let c ← read; k c) ctx = ReaderT.run (k ctx) ctx :=
   pure_bind ctx (fun c => ReaderT.run (k c) ctx)
 
-variable {exe db : System.FilePath} {pin : Ledger.Roster} {s t u v : Token}
+variable {exe db : System.FilePath} {pin : Ledger.Roster} {s t u v : World}
 
 /-- A successful static registration or retry through the installed SQLite
 port observed the exact initial peers under the requested parent. This is
@@ -68,8 +38,8 @@ public theorem static_registration {verify : CheckSettlement} {report : Option C
       view.parent = parent ∧ view.peers.toList.Perm scopes.toList ∧
       (scopes.toList.map Ledger.Obligation.id).Nodup ∧ scopes.toList ≠ [] := by
   unfold openRegistry at opened
-  obtain ⟨path, _, _, built⟩ := io_bind_ok.mp opened
-  obtain ⟨hb, rfl⟩ := eio_pure_ok built
+  obtain ⟨path, _, _, built⟩ := EIO.bind_ok opened
+  obtain ⟨hb, rfl⟩ := EIO.pure_ok built
   cases hb
   change ensurePartition exe path parent scopes u = .ok answer v at called
   unfold ensurePartition at called
@@ -77,34 +47,34 @@ public theorem static_registration {verify : CheckSettlement} {report : Option C
   | none =>
     rw [normalized] at called
     dsimp only at called
-    obtain ⟨hc, _⟩ := eio_pure_ok called
+    obtain ⟨hc, _⟩ := EIO.pure_ok called
     cases hc
     contradiction
   | some canonical =>
     rw [normalized] at called
     dsimp only at called
-    obtain ⟨result, mid, _, continued⟩ := io_bind_ok.mp called
+    obtain ⟨result, mid, _, continued⟩ := EIO.bind_ok called
     split at continued
-    · obtain ⟨hc, _⟩ := eio_pure_ok continued
+    · obtain ⟨hc, _⟩ := EIO.pure_ok continued
       cases hc
       contradiction
-    obtain ⟨observed, last, read, checked⟩ := io_bind_ok.mp continued
+    obtain ⟨observed, last, read, checked⟩ := EIO.bind_ok continued
     cases observed with
     | none =>
-      obtain ⟨hc, _⟩ := eio_pure_ok checked
+      obtain ⟨hc, _⟩ := EIO.pure_ok checked
       cases hc
       contradiction
     | some view =>
       dsimp only at checked
       split at checked
       · rename_i checkedPeers
-        obtain ⟨hc, rfl⟩ := eio_pure_ok checked
+        obtain ⟨hc, rfl⟩ := EIO.pure_ok checked
         cases hc
         obtain ⟨same, peers⟩ := (Ledger.Snapshot.matchesInitial_iff normalized).mp checkedPeers
         obtain ⟨perm, unique, nonempty⟩ := initialPartition_exact normalized
         exact ⟨mid, view, read, same, peers, (perm.map _).nodup_iff.mp unique,
           fun empty => nonempty ((perm.trans (by rw [empty])).eq_nil)⟩
-      · obtain ⟨hc, _⟩ := eio_pure_ok checked
+      · obtain ⟨hc, _⟩ := EIO.pure_ok checked
         cases hc
         contradiction
 
@@ -117,8 +87,8 @@ public theorem roster_claim {verify : CheckSettlement} {report : Option CheckRep
     (called : port.submit parent operation (.claim id epoch worker) u = .ok answer v) :
     pin.parent.id = parent ∧ (id, worker) ∈ pin.members := by
   unfold openRegistry at opened
-  obtain ⟨path, _, _, built⟩ := io_bind_ok.mp opened
-  obtain ⟨hb, rfl⟩ := eio_pure_ok built
+  obtain ⟨path, _, _, built⟩ := EIO.bind_ok opened
+  obtain ⟨hb, rfl⟩ := EIO.pure_ok built
   cases hb
   change apply exe path verify eligible parent operation (.claim id epoch worker) (some pin) u =
     .ok answer v at called
@@ -129,8 +99,8 @@ public theorem roster_claim {verify : CheckSettlement} {report : Option CheckRep
   have denied : ¬ (pin.parent.id == parent && pin.admits (.claim id epoch worker)) = true := by
     simpa [Ledger.Roster.admits] using invalid
   simp only [denied, Bool.false_eq_true, ↓reduceIte] at called
-  obtain ⟨_, _, hthrow, _⟩ := io_bind_ok.mp called
-  exact eio_throw_ne_ok hthrow
+  obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok called
+  exact EIO.throw_ok_absurd hthrow
 
 /-- The successful decoder checks even the worker identities hidden by
 later reassignment. This much requires no premise about storage order. -/
@@ -138,13 +108,13 @@ public theorem read_permitted {view : Checkpoint}
     (heard : readCheckpoint exe db pin s = .ok view t) :
     view.permitted pin = true := by
   unfold readCheckpoint at heard
-  obtain ⟨decoded, _, _, ok⟩ := io_bind_ok.mp heard
+  obtain ⟨decoded, _, _, ok⟩ := EIO.bind_ok heard
   split at ok
-  · obtain ⟨ho, rfl⟩ := eio_pure_ok ok
+  · obtain ⟨ho, rfl⟩ := EIO.pure_ok ok
     cases ho
     assumption
-  · obtain ⟨_, _, hthrow, _⟩ := io_bind_ok.mp ok
-    exact False.elim (eio_throw_ne_ok hthrow)
+  · obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok ok
+    exact False.elim (EIO.throw_ok_absurd hthrow)
 
 /-- Carry a concrete decoded checkpoint across promotion. The order and
 per-entry comparisons are explicit provider premises. In particular the
@@ -216,14 +186,14 @@ public theorem static_history {parent : Parent} {scopes : Array Obligation} {vie
   | none =>
     rw [normalized] at heard
     dsimp only at heard
-    exact False.elim (eio_throw_ne_ok heard)
+    exact False.elim (EIO.throw_ok_absurd heard)
   | some canonical =>
     rw [normalized] at heard
     dsimp only at heard
-    obtain ⟨decoded, _, _, ok⟩ := io_bind_ok.mp heard
+    obtain ⟨decoded, _, _, ok⟩ := EIO.bind_ok heard
     split at ok
     · rename_i accepted
-      obtain ⟨ho, rfl⟩ := eio_pure_ok ok
+      obtain ⟨ho, rfl⟩ := EIO.pure_ok ok
       cases ho
       simp only [Bool.and_eq_true_iff] at accepted
       obtain ⟨⟨⟨⟨binding, keys⟩, guard⟩, _⟩, rows⟩ := accepted
@@ -242,8 +212,8 @@ public theorem static_history {parent : Parent} {scopes : Array Obligation} {vie
         intro other answer mem eq
         apply (distinct_before keys).2 _ mem
         simpa [receiptKey, ReportRefinement.cite, Hydra.Evaluation.ShardReportIdentity.Report.address, and_assoc] using eq
-    · obtain ⟨_, _, hthrow, _⟩ := io_bind_ok.mp ok
-      exact False.elim (eio_throw_ne_ok hthrow)
+    · obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok ok
+      exact False.elim (EIO.throw_ok_absurd hthrow)
 
 private theorem authorized_before {c : Delegation.Config} {log before after : List Ledger.Committed}
     {base : ReportRefinement.Frontier} (empty : ∀ id, base.records id = none)
@@ -287,7 +257,7 @@ public theorem static_frontier {view : Checkpoint} {parent : Parent} {scopes : A
     unfold readStaticCheckpoint at heard
     rw [normalized] at heard
     dsimp only at heard
-    exact False.elim (eio_throw_ne_ok heard)
+    exact False.elim (EIO.throw_ok_absurd heard)
   | some canonical =>
     obtain ⟨perm, unique, _⟩ := initialPartition_exact normalized
     have distinct := (perm.map _).nodup_iff.mp unique

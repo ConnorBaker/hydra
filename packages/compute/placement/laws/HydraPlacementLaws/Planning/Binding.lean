@@ -51,22 +51,38 @@ private theorem inv_spec {PlannerError : Type}
       | some compare => offers.snapshot.validate incumbent = .ok () ∧
           ∃ advice t', compare offers incumbent u = .ok advice t' ∧
           advice.result.1 = plan := by
-  apply Triple.of_ok invoked
-  unfold invoke
-  cases refiner with
-  | none =>
-    simp only
-    vcgen
-    all_goals grind
-  | some compare =>
-    simp only
-    vcgen
-    case vc3 =>
-      subst_vars
-      refine ⟨_, _, by assumption, ?_, _, _, by assumption, ?_⟩
-      · cases hval : offers.snapshot.validate _ <;> simp_all
-      · simp_all
-    all_goals grind
+  unfold invoke at invoked
+  obtain ⟨ans, u, hreq, hrest⟩ := Hydra.WP.ExceptT.bind_ok invoked
+  have hplan := Hydra.WP.ExceptT.lift_ok_iff.mp hreq
+  cases ans with
+  | error cause =>
+    obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok hrest
+    change (pure (Except.error _) : IO _) u = _ at hthrow
+    cases (EIO.pure_ok hthrow).1
+  | ok val =>
+    obtain ⟨incumbent, u1, hval, hrest⟩ := Hydra.WP.ExceptT.bind_ok hrest
+    obtain ⟨hinc, rfl⟩ := EIO.pure_ok hval
+    cases hinc
+    cases refiner with
+    | none =>
+      obtain ⟨hpair, rfl⟩ := EIO.pure_ok hrest
+      cases hpair
+      exact ⟨_, u, hplan, rfl⟩
+    | some compare =>
+      dsimp only at hrest
+      cases hcheck : offers.snapshot.validate _ with
+      | error reason =>
+        rw [hcheck] at hrest
+        obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok hrest
+        change (pure (Except.error _) : IO _) u = _ at hthrow
+        cases (EIO.pure_ok hthrow).1
+      | ok _ =>
+        rw [hcheck] at hrest
+        dsimp only at hrest
+        obtain ⟨advice, t', hcmp, hret⟩ := Hydra.WP.ExceptT.bind_ok hrest
+        obtain ⟨hres, rfl⟩ := EIO.pure_ok hret
+        have hcmp' := Hydra.WP.ExceptT.lift_ok_iff.mp hcmp
+        exact ⟨_, u, hplan, hcheck, advice, t', hcmp', congrArg Prod.fst (Except.ok.inj hres)⟩
 
 /-- Each hard offer in reply order retained its original local call. -/
 @[expose] public def Bound (offers : Offers OperationId Claimant Descriptor) (result : Snapshot.Plan)

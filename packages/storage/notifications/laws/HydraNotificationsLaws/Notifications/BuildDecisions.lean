@@ -11,16 +11,14 @@ import all HydraNotifications.Notifications
 import all HydraNotifications.Notifications.Inbox
 import all HydraNotifications.Notifications.Subscribers
 import all HydraNotifications.Notifications.BuildDecisions
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.Notifications.BuildDecisions
 
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {sender inbox : Ledger} {history : String} {subscriber : Subscriber}
-    {s t : Token} {reply : WriteResult}
+    {s t : World} {reply : WriteResult}
 
 section
 set_option experimental.vcgen true

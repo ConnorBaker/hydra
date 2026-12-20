@@ -18,7 +18,7 @@ import all HydraAuthority.CompletionFailover
 import all HydraAuthority.CompletionJournal
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWorkerLaws.WorkerDispatch.Grant
 import all HydraWorkerLaws.WorkerDispatch.Grant
 
@@ -31,7 +31,6 @@ open Relation (ReflTransGen)
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Log" => Journal UInt64 UInt64 String
 local notation "Authority" => State (Journal.Command UInt64 UInt64 String)
 
@@ -77,7 +76,7 @@ explain these same occurrences, including the unanswered comparison. -/
 public theorem retry_then_recover
     {j : GrantProposalJournal.Journal UInt64 UInt64 String} {a b : ReservedStore}
     {first : ReservationGrantTrace.Run c} {e : IO.Error}
-    {s t x y z i k : Token} {answer : ReservedGrant.Result}
+    {s t x y z i k : World} {answer : ReservedGrant.Result}
     {retryAt : Authority} {replay : Log} {replayEpoch : Nat}
     (sent : PreparedGrant.run j (reserving a) c s = ⟨.submitted first none, t⟩)
     (cut : first.result = .error e)
@@ -154,19 +153,19 @@ public theorem start_interval
     {Context Principal Machine Work Resource : Type*}
     {p : ExecutionAuthority.Policy Context Principal Machine Work Resource}
     {issuedState : ExecutionAuthority.State Context}
-    {g : Grant} {issue : Log} {s t : Token}
+    {g : Grant} {issue : Log} {s t : World}
     (initial : issue.recover.pendingDispatch g.handle.key = some g.handle.dispatch)
     (protectedIssue : issue <+: snapshot)
     (served : after.CanAuthorize epoch snapshot)
     (aligned : issuedState.authority g.handle.key = issue.recover.authority g.handle.key)
     (uses : UsesJournal worker submitted call source)
     (started : worker.start g.handle s = .ok .started t)
-    (linked : Token → Token → Token → Token → Prop)
+    (linked : World → World → World → World → Prop)
     (paired : ∀ u v, worker.Handoff g.handle s u v t →
       Delivered call u v (submitted, source.command g.handle) (.claim .acquired) →
       ∃ a b, linked u v a b ∧ Delivered (serve route observe ledger direct) a b
         (submitted, source.command g.handle) (.claim .acquired))
-    (atClaim : Token → Token → ExecutionAuthority.State Context)
+    (atClaim : World → World → ExecutionAuthority.State Context)
     (guarded : ∀ u v a b i, worker.Handoff g.handle s u v t → linked u v a b →
       observe a = .ok (route.history, some route.scope) i →
       (match source with
@@ -181,7 +180,7 @@ public theorem start_interval
         (atClaim i b).authority g.handle.key = .pending (some g.handle.dispatch.assignment) ∧
         (g.handle.key, g.handle.dispatch.assignment) ∈ (atClaim i b).reservation.held) :
     submitted = route ∧ direct.scope = route.scope ∧ g.handle.dispatch.claimant = route.claimant ∧
-    ∃ (u v a b i : Token) (writer : Authority) (f : Nat),
+    ∃ (u v a b i : World) (writer : Authority) (f : Nat),
       worker.Handoff g.handle s u v t ∧ linked u v a b ∧
       observe a = .ok (route.history, some route.scope) i ∧
       (match source with

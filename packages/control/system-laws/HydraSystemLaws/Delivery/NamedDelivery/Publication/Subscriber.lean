@@ -363,7 +363,7 @@ private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMe
   subst saved
   obtain ⟨issuer, original, picked, dir, dest, key, exactRef⟩ := valid
   exact ⟨s, u, order, reference, claim, Publication.loadAck_read loaded,
-    bound, issuer, original, except_ok checked, prior, dir, dest, rfl, rfl, key, exactRef, picked,
+    bound, issuer, original, (IO.ofExcept_ok checked).1, prior, dir, dest, rfl, rfl, key, exactRef, picked,
     fun issued => issued.dispatch bound picked⟩
 
 private theorem scheduled_rows {rows : List FamilyRow}
@@ -535,7 +535,7 @@ public theorem runFamily_read {nix file : System.FilePath} {client : Nix.Client}
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, read⟩ := retainScheduled_read retained
     obtain ⟨_, rfl, related⟩ := provisioned (acc := []) built
     exact ⟨policy, _, _, registry, release, _, _, _, _, _, _, pin, source,
-      locked, keyEq, opened, related, retained, except_ok out, read⟩
+      locked, keyEq, opened, related, retained, (IO.ofExcept_ok out).1, read⟩
 
 open PublicationEvidence JobPublication
 open Hydra.Realization (Interpretation)

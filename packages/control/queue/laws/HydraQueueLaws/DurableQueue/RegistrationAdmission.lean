@@ -18,59 +18,6 @@ open Hydra.WP Std.WP
 
 namespace RegistrationAdmission
 
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : World) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : World} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem lift_base_ok {ε α : Type} {x : BaseIO α} {a : α} {s t : World} :
-    (x : EIO ε α) s = .ok a t ↔ x s = ⟨a, t⟩ := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | mk b u =>
-      have : (x : EIO ε α) s = .ok b u := by
-        apply Triple.ok_of
-        vcgen <;> grind
-      rw [this] at h
-      cases h
-      rfl
-  · intro h
-    apply Triple.ok_of
-    vcgen <;> grind
-
-private theorem map_lift_base_ok {ε α β : Type} {f : α → β} {x : BaseIO α} {y : β} {s t : World} :
-    (f <$> (x : EIO ε α)) s = .ok y t ↔ ∃ a, x s = ⟨a, t⟩ ∧ f a = y := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, hx, rfl⟩
-    apply Triple.ok_of
-    vcgen <;> grind
-
-private theorem throw_bind_ne_ok {ε α β : Type} {e : ε} {f : α → EIO ε β} {b : β} {s t : World} :
-    (throw e >>= f) s = .ok b t → False := by
-  intro h
-  apply Triple.of_ok h
-  vcgen
-
-end
-
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
 local notation "Journal" => GrantProposalJournal.Journal UInt64 UInt64 String
@@ -85,10 +32,10 @@ public theorem guardGrant_checked {check : Call → IO Bool} {store : ReservedSt
     ∃ u, check call s = .ok true u ∧
       store.grant call.key call.operation call.request u = .ok result t := by
   unfold guardGrant at ok
-  obtain ⟨checked, u, h, rest⟩ := bind_ok.mp ok
+  obtain ⟨checked, u, h, rest⟩ := EIO.bind_ok ok
   cases checked
   · simp only [Bool.false_eq_true, ↓reduceIte] at rest
-    exact False.elim (throw_bind_ne_ok rest)
+    exact False.elim ((by rw [EIO.bind_throw_eq] at rest; cases rest))
   exact ⟨u, h, rest⟩
 
 public theorem Port.grantedUsing {port : Port} {store : ReservedStore UInt64 UInt64 String Decision Read} {call : Call}
@@ -108,10 +55,10 @@ public theorem Port.grantedEligible {port : Port} {eligibility : Eligibility}
       store.grant call.key call.operation call.request v = .ok result t := by
   obtain ⟨v, checked, sent⟩ := Port.grantedUsing (call := call) ok
   simp only [admission] at checked
-  obtain ⟨valid, u, point, allowed⟩ := bind_ok.mp checked
+  obtain ⟨valid, u, point, allowed⟩ := EIO.bind_ok checked
   cases valid
   · simp only [Bool.false_eq_true, ↓reduceIte] at allowed
-    rw [pure_apply] at allowed; cases allowed
+    rw [EIO.pure_eq] at allowed; cases allowed
   exact ⟨u, v, point, allowed, sent⟩
 
 /-- Specialize the grant recheck to ordinary completion. -/
@@ -130,17 +77,19 @@ public theorem Port.authorized {port : Port} {call : Call} {submit result a b}
     ∃ u, port.check call a = .ok true u ∧ submit u = ⟨result, b⟩ := by
   unfold authorize authorizeUsing at ok
   split at ok
-  · rw [pure_apply] at ok; cases ok
+  · rw [EIO.pure_eq] at ok; cases ok
   rename_i first
-  obtain ⟨approved, u, valid, done⟩ := bind_ok.mp ok
+  obtain ⟨approved, u, valid, done⟩ := EIO.bind_ok ok
   cases approved
   · simp only [Bool.false_eq_true, ↓reduceIte] at done
-    rw [pure_apply] at done; cases done
+    rw [EIO.pure_eq] at done; cases done
   simp only [↓reduceIte] at done
   refine ⟨by simpa using first, u, valid, ?_⟩
-  obtain ⟨res, hsub, hsome⟩ := map_lift_base_ok.mp done
-  cases hsome
-  exact hsub
+  cases hsub : submit u with
+  | mk res w =>
+    rw [EIO.map_of_ok some (a := res) (t := w) (by rw [EIO.lift_BaseIO_eq, hsub])] at done
+    cases done
+    rfl
 
 end RegistrationAdmission
 

@@ -8,6 +8,7 @@ public import HydraWebGatewayLaws.Http.StdHttpBridge
 public import HydraWebGatewayLaws.Jobsets.NamedResult.Runtime
 import all HydraWeb.Jobsets.Remote
 import all Std.Http.Data.Body.Full
+public import HydraFoundationProof.WP
 
 /-! Relate an installed historical GET to the reserved receiving read.
 The named scheduler's worker observation has a different display contract. -/
@@ -17,15 +18,14 @@ namespace Hydra.Web.Jobsets.Publication
 
 open Lean Hydra.Store.PublicationEvidence
 open Std.Http (URI)
-open Hydra.Web.Http.Observation
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.Web.Http.Observation Hydra.WP
 
 /-- One visible path in a successful response identifies a joint capture
 for all its rows. The selected endpoint and destination must be the ones
 installed for this read. Delivery and continuity of authority are separate. -/
 public theorem reserved_get {front : Jobset.Service} {service : RemoteService} {reserved : Hydra.Web.Jobsets.ReservedPublication}
     {req : Std.Http.Request Std.Http.Body.Stream} {p n epoch segment : String} {id : Nat}
-    {path : URI.Path} {query : Option URI.Query} {ctx : Std.CancellationContext} {s a b : Token}
+    {path : URI.Path} {query : Option URI.Query} {ctx : Std.CancellationContext} {s a b : World}
     {tools : Tools} {cfg : Config} {bytes : ByteArray}
     (direct : RemoteService.scheduled service = none)
     (installed : Hydra.Web.Jobsets.Stores.reservedPublication (RemoteService.stores service) = some reserved)

@@ -7,7 +7,7 @@ import all HydraWeb.Jobsets.Publication
 import all HydraWeb.Jobsets.SharedResult
 import all HydraWebGatewayLaws.Jobsets.SharedResult
 import all HydraAdmission.SharedRealization
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! What the direct reserved publication gateway reports to recovery.
 A confirmed replay accounts for the retained decision. Availability of
@@ -21,11 +21,9 @@ open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open SharedRefusal (selection noted)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {service : RemoteService} {pub : Hydra.Web.Jobsets.ReservedPublication} {run : DurableReceipt}
   {intent : SelectedIntent} {key : Key} {r : Runtime} {e : WorkEvidence} {store : String}
-  {lease : SharedResult.Lease} {s u v w x y z t : Token} {m : String}
+  {lease : SharedResult.Lease} {s u v w x y z t : World} {m : String}
 
 variable (localRoute : Hydra.Web.Jobsets.Stores.worker (RemoteService.stores service) = none)
   (reserved : Hydra.Web.Jobsets.Stores.reservedPublication (RemoteService.stores service) = some pub)
@@ -83,7 +81,7 @@ public theorem pending (seen : r.observeBundleFrom e.originStore (selection run 
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [EIO.bind_of_ok _ held]
   dsimp only
-  erw [EIO.bind_of_ok _ (SharedRefusal.eio_pure_eq lease x)]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)]
   unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity
   erw [EIO.bind_of_ok _ (SharedRefusal.lift active), SharedRefusal.through _ _ (SharedRefusal.lift seen)]
   obtain ⟨t, ht⟩ := SharedRefusal.noted_ok service run key m false z
@@ -114,7 +112,7 @@ public theorem refused (seen : r.observeBundleFrom e.originStore (selection run 
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [EIO.bind_of_ok _ held]
   dsimp only
-  erw [EIO.bind_of_ok _ (SharedRefusal.eio_pure_eq lease x)]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)]
   unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity
   erw [EIO.bind_of_ok _ (SharedRefusal.lift active), SharedRefusal.through _ _ (SharedRefusal.lift seen)]
   dsimp only
@@ -122,7 +120,7 @@ public theorem refused (seen : r.observeBundleFrom e.originStore (selection run 
   | error err a =>
     erw [SharedRefusal.throughError _ _ h]
     constructor
-    · intro hOk; exact (SharedRefusal.tryFinally_throw hOk).elim
+    · intro hOk; exact (EIO.throw_ok_absurd (EIO.tryFinally_ok hOk).choose_spec.1).elim
     · rintro ⟨_, hComp, _⟩; cases hComp
   | ok b a =>
     erw [SharedRefusal.through _ _ h]
@@ -158,7 +156,7 @@ include localRoute reserved direct decoded picked live held active in
 /-- A prepared reference alone does not settle the caller. After a successful
 proposal the exact lease must acknowledge its decision. -/
 public theorem prepared {result : ObservedRealization (selection run intent e)}
-    {decision : Evidenced.Decision ByteArray} {a : Token}
+    {decision : Evidenced.Decision ByteArray} {a : World}
     (seen : r.observeBundleFrom e.originStore (selection run intent e) none y = ⟨.ok result, z⟩)
     (proposal : ((Hydra.Web.Jobsets.ReservedPublication.destination pub).propose lease (e.originStore.getD store)
       intent.ordinal (selection run intent e) result).toBaseIO z = ⟨.ok (some decision), a⟩) :
@@ -174,7 +172,7 @@ public theorem prepared {result : ObservedRealization (selection run intent e)}
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [EIO.bind_of_ok _ held]
   dsimp only
-  erw [EIO.bind_of_ok _ (SharedRefusal.eio_pure_eq lease x)]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)]
   unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity
   erw [EIO.bind_of_ok _ (SharedRefusal.lift active), SharedRefusal.through _ _ (SharedRefusal.lift seen)]
   dsimp only
@@ -184,7 +182,7 @@ public theorem prepared {result : ObservedRealization (selection run intent e)}
   | error err b =>
     erw [SharedRefusal.throughError _ _ h]
     constructor
-    · rintro ⟨_, done⟩; exact (SharedRefusal.tryFinally_throw done).elim
+    · rintro ⟨_, done⟩; exact (EIO.throw_ok_absurd (EIO.tryFinally_ok done).choose_spec.1).elim
     · rintro ⟨_, done⟩; cases done
   | ok reply b =>
     erw [SharedRefusal.through _ _ h]
@@ -232,30 +230,30 @@ public theorem confirmed
   rw [SharedResult.recovery_iff]
   constructor
   · rintro ⟨d, a, c, decision, changed, claimed, inspect, settled⟩
-    obtain ⟨status, b, read, done⟩ := SharedRefusal.eio_bind_ok inspect
+    obtain ⟨status, b, read, done⟩ := EIO.bind_ok inspect
     refine ⟨d, a, b, c, decision, changed, claimed, ?_, settled⟩
     cases status with
-    | unknown => cases (SharedRefusal.eio_pure_ok done).1
+    | unknown => cases (EIO.pure_ok done).1
     | pending => exact .inl ⟨read, done⟩
     | terminal dec =>
       cases dec with
       | succeeded _ =>
-        obtain ⟨hEq, rfl⟩ := SharedRefusal.eio_pure_ok done
+        obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
         cases hEq
         exact .inr ⟨read, rfl, by simp⟩
       | failed =>
-        obtain ⟨hEq, rfl⟩ := SharedRefusal.eio_pure_ok done
+        obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
         cases hEq
         exact .inr ⟨read, rfl, by simp⟩
-      | cancelled => cases (SharedRefusal.eio_pure_ok done).1
+      | cancelled => cases (EIO.pure_ok done).1
   · rintro ⟨d, a, b, c, decision, changed, claimed, h, settled⟩
     refine ⟨d, a, c, decision, changed, claimed, ?_, settled⟩
     rcases h with ⟨read, proposed⟩ | ⟨read, rfl, valid⟩
     · rw [EIO.bind_of_ok _ read]; exact proposed
     · rw [EIO.bind_of_ok _ read]
       cases decision with
-      | succeeded reference => exact SharedRefusal.eio_pure_eq (some (Evidenced.Decision.succeeded reference)) b
-      | failed => exact SharedRefusal.eio_pure_eq (some Evidenced.Decision.failed) b
+      | succeeded reference => exact EIO.pure_eq (some (Evidenced.Decision.succeeded reference)) b
+      | failed => exact EIO.pure_eq (some Evidenced.Decision.failed) b
       | cancelled => contradiction
 
 include localRoute reserved direct decoded in
@@ -268,7 +266,7 @@ public theorem not_selected (rejected : selectedForShared run intent e = false) 
   dsimp only
   erw [EIO.bind_of_ok _ decoded]
   simp only [rejected, Bool.false_eq_true, ↓reduceIte]
-  exact SharedRefusal.eio_pure_eq false v
+  exact EIO.pure_eq false v
 
 
 variable {old c : Config} {bytes target destination : ByteArray}
@@ -311,7 +309,7 @@ open Hydra.RequestResolution SharedRefusal
 include original reopened before after in
 /-- Replacements preserving this binding admit no extra refusal for the
 same requirement observation. Names, placement and slots may change. -/
-public theorem noExtra (request : Request Unit SharedRefusal.Demand Nat) (s t : Token) :
+public theorem noExtra (request : Request Unit SharedRefusal.Demand Nat) (s t : World) :
     request.NoExtra (policy next c.tools s t) request (policy first c.tools s t) := by
   obtain ⟨_, _, initial, now⟩ := same_binding original reopened
   exact SharedRefusal.noExtra initial now before after request s t
@@ -324,7 +322,7 @@ origin and absent from the original declared support. Admissibility still
 requires the retained generation and demand. The acknowledgement uses the
 same lease and authority as acquisition. -/
 public theorem retained_refusal {processes : Option Iets.Processes}
-    {planner : Option JobsetDispatch.Planner} {p q : Token}
+    {planner : Option JobsetDispatch.Planner} {p q : World}
     (reopened : SharedResult.reservedBinding c (Hydra.Web.Jobsets.ReservedPublication.destination pub).binding = .ok bytes)
     (started : c.runtime processes planner p = .ok r q) (origin : store = c.tools.store)
     (seen : r.observeBundleFrom e.originStore (selection run intent e) none y =

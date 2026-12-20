@@ -24,7 +24,7 @@ public inductive RunError where
 
 private def readLines (stdout : IO.FS.Handle) (decode : String → Except String Event)
     (emit : Event → String → IO Unit) :
-    IO (Except RunError Unit) := do
+    IO (Except RunError Unit) := ExceptT.run do
   let mut lineNumber := 0
   repeat
     let line ← stdout.getLine
@@ -32,9 +32,10 @@ private def readLines (stdout : IO.FS.Handle) (decode : String → Except String
     lineNumber := lineNumber + 1
     let event ← match decode line with
       | .ok event => pure event
-      | .error message => return .error (.invalidReport lineNumber message)
-    try emit event line catch cause => return .error (.callbackFailed cause)
-  return .ok ()
+      | .error message => throw (.invalidReport lineNumber message)
+    match ← (emit event line).toBaseIO with
+    | .ok () => pure ()
+    | .error cause => throw (.callbackFailed cause)
 
 private def readStderrTail (stderr : IO.FS.Handle) : IO (ByteArray × Bool) := do
   let limit := 64 * 1024
@@ -118,55 +119,54 @@ private def withProcess (processes : Option Processes) (executable : String) (ar
 private def collect (child : EvaluatorProcess) (stop : IO Unit)
     (observeExit : UInt32 → IO UInt32) (decode : String → Except String Event)
     (emit : Event → String → IO Unit) :
-    IO (Except RunError Unit) := do
+    IO (Except RunError Unit) := ExceptT.run do
   let drain ← IO.asTask (prio := .dedicated) (readStderrTail child.stderr)
-  let outcome : Except RunError UInt32 ← try
-    match ← readLines child.stdout decode emit with
-    | .ok () => pure (.ok (← child.wait))
-    | .error failure => pure (.error failure)
-  catch cause => pure (.error (.processFailed cause))
-  match outcome with
-  | .ok code =>
-    let (stderr, truncated) ← MonadExcept.ofExcept (← IO.wait drain)
-    let code ← observeExit code
-    if code == 0 then return .ok ()
-    let diagnostic := String.fromUTF8Lossy stderr
-    let diagnostic := if truncated then "[earlier stderr truncated]\n" ++ diagnostic else diagnostic
-    return .error (.commandFailed code diagnostic)
-  | .error failure =>
+  let code ← try
+    ExceptT.mk (try
+      match ← readLines child.stdout decode emit with
+      | .ok () => pure (.ok (← child.wait))
+      | .error failure => pure (.error failure)
+    catch cause => pure (.error (.processFailed cause)))
+  catch failure =>
     stop
     discard child.wait
     discard (IO.wait drain)
-    return .error failure
+    throw failure
+  let (stderr, truncated) ← (IO.ofExcept (← IO.wait drain) : IO _)
+  let code ← observeExit code
+  if code == 0 then return ()
+  let diagnostic := String.fromUTF8Lossy stderr
+  let diagnostic := if truncated then "[earlier stderr truncated]\n" ++ diagnostic else diagnostic
+  throw (.commandFailed code diagnostic)
 
 /-- Consume reports through a trusted launcher while retaining the command
 status supplied by its own execution observer. The launcher keeps report
 stdout and diagnostic stderr compatible with the direct Iets path. -/
 public def runCommand (command : IO.Process.SpawnArgs) (observeExit : UInt32 → IO UInt32)
-    (onReport : Report → String → IO Unit) : IO (Except RunError Unit) := do
-  try
+    (onReport : Report → String → IO Unit) : IO (Except RunError Unit) :=
+  ExceptT.run <| ExceptT.mk <| try
     let child ← IO.Process.spawn { command with toStdioConfig := evaluatorStdio }
     collect child child.kill observeExit parseLine onReport
   catch cause =>
-    return .error (.processFailed cause)
+    pure (.error (.processFailed cause))
 
 private def runWith (processes : Option Processes) (executable : String) (args : Array String)
     (controlled : Option IetsContext.Launch) (decode : String → Except String Event)
     (emit : Event → String → IO Unit) :
-    IO (Except RunError Unit) := do
+    IO (Except RunError Unit) := ExceptT.run do
   let prepared : IO (Array String) := match controlled with
     | none => pure args
     | some launch => do
       unless launch.matches executable args do throw (IO.userError "Iets command differs from the verified launch")
       launch.prepare
   let args ← match ← prepared.toBaseIO with
-    | .error cause => return .error (.prelaunchRejected cause)
+    | .error cause => throw (.prelaunchRejected cause)
     | .ok args => pure args
-  try
+  ExceptT.mk <| try
     withProcess processes executable args controlled fun child stop => do
       collect child stop pure decode emit
   catch cause =>
-    return .error (.processFailed cause)
+    pure (.error (.processFailed cause))
 
 /-- Deliver each Iets report and its original JSONL line as the evaluator emits
 them. Reports already delivered remain observations if the evaluator later fails.

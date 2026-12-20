@@ -2,7 +2,7 @@ module
 
 import Batteries.Lean.LawfulMonad
 import Init.Internal.Order.While
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraEvaluationRpc.Grpc
 public import HydraEvaluationLaws.Remote.JournalPrefix
 import all HydraEvaluationRpc.Grpc
@@ -19,33 +19,9 @@ does not echo the requested limit or authenticate a serving history. -/
 
 namespace Hydra.Evaluator.Grpc.Page
 
-open PageWire
-open scoped Hydra.WP
+open PageWire Hydra.WP
 
 set_option experimental.vcgen true
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Token} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals grind
 
 private theorem readM_throw_bind {α β : Type} (e : ReadError) (k : α → ReadM β) (env : ReadEnv) :
     (throw e >>= k).run env = Pure.pure (f := IO) (Except.error e) :=
@@ -55,7 +31,7 @@ private theorem readM_read_bind {α : Type} (k : ReadEnv → ReadM α) (env : Re
     (read >>= k).run env = (k env).run env :=
   pure_bind (m := IO) (Except.ok env) (ExceptT.bindCont fun x => (k x).run env)
 
-private theorem readerResult {α : Type} (op : IO α) {s t : Token} {r : Except IO.Error α}
+private theorem readerResult {α : Type} (op : IO α) {s t : World} {r : Except IO.Error α}
     (got : (liftM op.toBaseIO : IO (Except IO.Error α)) s = .ok r t) :
     (∃ e, r = .error e) ∨ ∃ v, r = .ok v ∧ op s = .ok v t := by
   apply Hydra.WP.Triple.of_ok got
@@ -63,7 +39,7 @@ private theorem readerResult {α : Type} (op : IO α) {s t : Token} {r : Except 
   all_goals grind
 
 variable {endpoint : Endpoint} {id : JournalAuthority.Id} {attempt : Journal.Attempt}
-  {start limit deadline budget : Nat} {s t u v : Token} {bytes : ByteArray}
+  {start limit deadline budget : Nat} {s t u v : World} {bytes : ByteArray}
   {receipt : JournalAuthority.Receipt id BytesResult}
 
 /-- Exact request for this attempt, cursor and requested row limit. -/
@@ -72,7 +48,7 @@ public def request (id : JournalAuthority.Id) (attempt : Journal.Attempt) (start
 
 /-- A first ordinary response, before any resource refusal or range fallback. -/
 public def First (endpoint : Endpoint) (id : JournalAuthority.Id) (attempt : Journal.Attempt)
-    (start limit : Nat) (s u : Token) (bytes : ByteArray) : Prop :=
+    (start limit : Nat) (s u : World) (bytes : ByteArray) : Prop :=
   ∃ deadline t, (liftM endpoint.deadline : IO Nat) s = .ok deadline t ∧
     readUnary endpoint deadline ReadMethod.page.qualified (request id attempt start limit)
       (maxPageBytes + ReadMethod.page.allowance) t = .ok (.ok bytes) u
@@ -97,21 +73,21 @@ private theorem selected {result echo}
     (accepted : readPageAtAuthority endpoint id attempt start limit budget s = .ok (.ok receipt) v) :
     u = v ∧ result = receipt.value := by
   unfold readPageAtAuthority at accepted
-  obtain ⟨res, u', hCall, rest⟩ := io_bind_ok.mp accepted
+  obtain ⟨res, u', hCall, rest⟩ := EIO.bind_ok accepted
   change readPageWith endpoint attempt start limit (some id) budget s = .ok res u' at hCall
   rw [call] at hCall
   cases hCall
   cases echo with
-  | none => cases (eio_pure_ok rest).1
+  | none => cases (EIO.pure_ok rest).1
   | some label =>
     simp only [ExceptT.bindCont, ExceptT.mk] at rest
     cases checked : JournalAuthority.Wire.checked id label result with
     | error =>
       rw [checked] at rest
-      cases (eio_pure_ok rest).1
+      cases (EIO.pure_ok rest).1
     | ok r =>
       rw [checked] at rest
-      obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+      obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
       cases hr
       exact ⟨rfl, (JournalAuthority.Wire.checked_value checked).2.symm⟩
 
@@ -122,15 +98,15 @@ public def parse (id : JournalAuthority.Id) (attempt : Journal.Attempt) (start l
   PageWire.decodeReply attempt start limit body
 
 private theorem readM_bind_ok {α β : Type} {env : ReadEnv} {x : ReadM α} {k : α → ReadM β}
-    {v : Except ReadError β} {s t : Token}
+    {v : Except ReadError β} {s t : World}
     (ok : (x >>= k).run env s = .ok v t) :
     (∃ a m, x.run env s = .ok (.ok a) m ∧ (k a).run env m = .ok v t) ∨
       (∃ e, x.run env s = .ok (.error e) t ∧ v = .error e) := by
-  obtain ⟨a, m, hx, hk⟩ := io_bind_ok.mp ok
+  obtain ⟨a, m, hx, hk⟩ := EIO.bind_ok ok
   cases a with
   | ok a' => exact .inl ⟨a', m, hx, hk⟩
   | error e =>
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok hk
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hk
     exact .inr ⟨e, hx, rfl⟩
 
 private theorem ordinary {echo result}
@@ -143,27 +119,27 @@ private theorem ordinary {echo result}
   unfold request at first
   unfold readPageWith at call
   cases valid : PageWire.validateLimit limit <;> rw [valid] at call
-  · cases (eio_pure_ok call).1
+  · cases (EIO.pure_ok call).1
   simp only at call
   rw [Hydra.WP.EIO.bind_of_ok _ clock] at call
-  obtain ⟨r, b, loop, done⟩ := io_bind_ok.mp call
+  obtain ⟨r, b, loop, done⟩ := EIO.bind_ok call
   change Lean.Loop.forIn (m := IO) _ _ _ _ = _ at loop
   erw [Lean.Loop.forIn_eq_of_monadTail] at loop
-  obtain ⟨step, c, body, tail⟩ := io_bind_ok.mp loop
-  obtain ⟨reply, w', read, next⟩ := io_bind_ok.mp body
+  obtain ⟨step, c, body, tail⟩ := EIO.bind_ok loop
+  obtain ⟨reply, w', read, next⟩ := EIO.bind_ok body
   by_cases hbig : maxRequestBytes < (encodeRequest attempt start limit).size
   · unfold callRead callReadM at read
     rw [ite_eq_left (by simp [hbig]), readM_throw_bind] at read
-    obtain ⟨hr, rfl⟩ := eio_pure_ok read
+    obtain ⟨hr, rfl⟩ := EIO.pure_ok read
     cases hr
     dsimp only at next
-    obtain ⟨hn, rfl⟩ := eio_pure_ok next
+    obtain ⟨hn, rfl⟩ := EIO.pure_ok next
     cases hn
     dsimp only at tail
-    obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+    obtain ⟨ht, rfl⟩ := EIO.pure_ok tail
     cases ht
     dsimp only at done
-    cases (eio_pure_ok done).1
+    cases (EIO.pure_ok done).1
   · unfold callRead callReadM at read
     rw [ite_eq_right (by simp [hbig])] at read
     dsimp only at read
@@ -183,74 +159,74 @@ private theorem ordinary {echo result}
       unfold readUnary readUnaryM
       rw [readM_read_bind, readM_read_bind]
       rfl] at read
-    obtain ⟨uReply, w'', hUnary, hExt⟩ := io_bind_ok.mp read
+    obtain ⟨uReply, w'', hUnary, hExt⟩ := EIO.bind_ok read
     rw [first] at hUnary
     cases hUnary
     dsimp only [ExceptT.bindCont] at hExt
     cases h : ReadMethod.extract .page id bytes with
     | error =>
       simp [h, Except.mapError] at hExt
-      obtain ⟨hx, rfl⟩ := eio_pure_ok hExt
+      obtain ⟨hx, rfl⟩ := EIO.pure_ok hExt
       cases hx
       dsimp only at next
-      obtain ⟨hn, rfl⟩ := eio_pure_ok next
+      obtain ⟨hn, rfl⟩ := EIO.pure_ok next
       cases hn
       dsimp only at tail
-      obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+      obtain ⟨ht, rfl⟩ := EIO.pure_ok tail
       cases ht
       dsimp only at done
-      cases (eio_pure_ok done).1
+      cases (EIO.pure_ok done).1
     | ok pair =>
       obtain ⟨label, payload⟩ := pair
       simp [h, Except.mapError] at hExt
-      obtain ⟨hext, rfl⟩ := eio_pure_ok hExt
+      obtain ⟨hext, rfl⟩ := EIO.pure_ok hExt
       cases hext
-      obtain ⟨decodedRes, c', hDecRun, hStep⟩ := io_bind_ok.mp next
+      obtain ⟨decodedRes, c', hDecRun, hStep⟩ := EIO.bind_ok next
       unfold decodePageReplyM at hDecRun
       rw [readM_read_bind] at hDecRun
       dsimp only [ReaderT.run] at hDecRun
       unfold liftInvalidReply liftReadIO at hDecRun
       cases dec : PageWire.decodeReply attempt start limit payload <;> rw [dec] at hDecRun
       · rcases readM_bind_ok hDecRun with ⟨_, _, h2, _⟩ | ⟨e, h2, rfl⟩
-        · cases (eio_pure_ok h2).1
-        · obtain ⟨h2eq, rfl⟩ := eio_pure_ok h2
+        · cases (EIO.pure_ok h2).1
+        · obtain ⟨h2eq, rfl⟩ := EIO.pure_ok h2
           cases h2eq
           dsimp only at hStep
-          obtain ⟨hs, rfl⟩ := eio_pure_ok hStep
+          obtain ⟨hs, rfl⟩ := EIO.pure_ok hStep
           cases hs
           dsimp only at tail
-          obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+          obtain ⟨ht, rfl⟩ := EIO.pure_ok tail
           cases ht
           dsimp only at done
-          cases (eio_pure_ok done).1
+          cases (EIO.pure_ok done).1
       · rename_i decRes
         rcases readM_bind_ok hDecRun with ⟨decRes', u2, h2, hDone⟩ | ⟨e, h2, _⟩
-        · obtain ⟨h2eq, rfl⟩ := eio_pure_ok h2
+        · obtain ⟨h2eq, rfl⟩ := EIO.pure_ok h2
           cases h2eq
           by_cases hCan : ((some id).isSome && encodeReply attempt start decRes != payload) = true
           · simp only [hCan, ↓reduceIte] at hDone
             rcases readM_bind_ok hDone with ⟨_, _, h3, _⟩ | ⟨e, h3, rfl⟩
-            · cases (eio_pure_ok h3).1
-            · obtain ⟨h3eq, rfl⟩ := eio_pure_ok h3
+            · cases (EIO.pure_ok h3).1
+            · obtain ⟨h3eq, rfl⟩ := EIO.pure_ok h3
               cases h3eq
               dsimp only at hStep
-              obtain ⟨hs, rfl⟩ := eio_pure_ok hStep
+              obtain ⟨hs, rfl⟩ := EIO.pure_ok hStep
               cases hs
               dsimp only at tail
-              obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+              obtain ⟨ht, rfl⟩ := EIO.pure_ok tail
               cases ht
               dsimp only at done
-              cases (eio_pure_ok done).1
+              cases (EIO.pure_ok done).1
           · simp only [hCan, Bool.false_eq_true, ↓reduceIte] at hDone
-            obtain ⟨hd, rfl⟩ := eio_pure_ok hDone
+            obtain ⟨hd, rfl⟩ := EIO.pure_ok hDone
             cases hd
             dsimp only at hStep
-            obtain ⟨hs, rfl⟩ := eio_pure_ok hStep
+            obtain ⟨hs, rfl⟩ := EIO.pure_ok hStep
             cases hs
             dsimp only at tail
-            obtain ⟨ht, rfl⟩ := eio_pure_ok tail
+            obtain ⟨ht, rfl⟩ := EIO.pure_ok tail
             cases ht
-            obtain ⟨hd2, rfl⟩ := eio_pure_ok done
+            obtain ⟨hd2, rfl⟩ := EIO.pure_ok done
             cases hd2
             simp at hCan
             obtain ⟨same, bound⟩ := extracted h
@@ -259,7 +235,7 @@ private theorem ordinary {echo result}
             unfold parse
             rw [h]
             exact dec
-        · cases (eio_pure_ok h2).1
+        · cases (EIO.pure_ok h2).1
 
 /-- For a fixed attempt and start ordinal, when the first unary request
 succeeds, the accepted receipt fixes the
@@ -272,9 +248,9 @@ public theorem canonical
     parse id attempt start limit bytes = .ok receipt.value := by
   have client := accepted
   unfold readPageAtAuthority at client
-  obtain ⟨answer, a, call, rest⟩ := io_bind_ok.mp client
+  obtain ⟨answer, a, call, rest⟩ := EIO.bind_ok client
   cases answer with
-  | error => cases (eio_pure_ok rest).1
+  | error => cases (EIO.pure_ok rest).1
   | ok pair =>
     obtain ⟨echo, result⟩ := pair
     obtain ⟨rfl, rfl⟩ := selected call accepted
@@ -286,7 +262,7 @@ public abbrev Read := Nat → Journal.Attempt → Nat → Nat → IO (Option Byt
 /-- Observe the exact qualified callback installed last by registerBounded.
 Routing this physical request and returning its response are external facts. -/
 public def Served (base : _root_.Grpc.Server) (read : Read) (server : JournalAuthority.Id)
-    (packet bytes : ByteArray) (a b : Token) : Prop :=
+    (packet bytes : ByteArray) (a b : World) : Prop :=
   ∃ handler, (registerBounded base read (some server)).methods.back? =
     some ⟨service, ReadMethod.page.qualified, .clientStream handler⟩ ∧
     handler #[packet] a = .ok (bytes, .ok) b
@@ -297,7 +273,7 @@ public def RequestCodec (id : JournalAuthority.Id) (attempt : Journal.Attempt) (
     .ok (id.val, PageWire.encodeRequest attempt start limit) ∧
   decodeRequest (PageWire.encodeRequest attempt start limit) = .ok (attempt, start, limit)
 
-variable {base : _root_.Grpc.Server} {read : Read} {server : JournalAuthority.Id} {a b : Token}
+variable {base : _root_.Grpc.Server} {read : Read} {server : JournalAuthority.Id} {a b : World}
 
 /-- The native callback validates the original observation before fitting
 the response. Neither its report count nor its byte size is assumed. -/
@@ -316,65 +292,65 @@ public theorem recorded
   cases installed
   change ((if _ then _ else _) : IO _) a = _ at run
   split at run
-  · cases (eio_pure_ok run).1
+  · cases (EIO.pure_ok run).1
   erw [codec.1] at run
   simp only at run
   split at run
-  case isFalse => cases (eio_pure_ok run).1
+  case isFalse => cases (EIO.pure_ok run).1
   rename_i authority
   have same : server = id := Subtype.ext (beq_iff_eq.mp authority)
   subst server
-  obtain ⟨⟨reply, status⟩, t, answer, returned⟩ := io_bind_ok.mp run
+  obtain ⟨⟨reply, status⟩, t, answer, returned⟩ := EIO.bind_ok run
   split at answer
-  · obtain ⟨ha, _⟩ := eio_pure_ok answer
+  · obtain ⟨ha, _⟩ := EIO.pure_ok answer
     cases ha
     simp at returned
-    cases (eio_pure_ok returned).1
+    cases (EIO.pure_ok returned).1
   erw [codec.2] at answer
   simp only at answer
-  obtain ⟨result, u, got, sent⟩ := io_bind_ok.mp answer
+  obtain ⟨result, u, got, sent⟩ := EIO.bind_ok answer
   rcases readerResult (read maxPageBytes attempt start limit) got with ⟨_, rfl⟩ | ⟨found, rfl, h⟩
   · dsimp only at sent
-    obtain ⟨hs, _⟩ := eio_pure_ok sent
+    obtain ⟨hs, _⟩ := EIO.pure_ok sent
     cases hs
     simp at returned
-    cases (eio_pure_ok returned).1
+    cases (EIO.pure_ok returned).1
   · cases found with
     | none =>
       dsimp only at sent
-      obtain ⟨hs, _⟩ := eio_pure_ok sent
+      obtain ⟨hs, _⟩ := EIO.pure_ok sent
       cases hs
       simp at returned
-      cases (eio_pure_ok returned).1
+      cases (EIO.pure_ok returned).1
     | some raw =>
       simp only at sent
       cases valid : validateResult attempt start limit raw <;> rw [valid] at sent
       · dsimp only at sent
-        obtain ⟨hs, _⟩ := eio_pure_ok sent
+        obtain ⟨hs, _⟩ := EIO.pure_ok sent
         cases hs
         simp at returned
-        cases (eio_pure_ok returned).1
+        cases (EIO.pure_ok returned).1
       cases fit : fitReply attempt start raw <;> rw [fit] at sent
       · dsimp only at sent
-        obtain ⟨hs, _⟩ := eio_pure_ok sent
+        obtain ⟨hs, _⟩ := EIO.pure_ok sent
         cases hs
         simp at returned
-        cases (eio_pure_ok returned).1
+        cases (EIO.pure_ok returned).1
       simp only at sent
       split at sent
-      · obtain ⟨hs, _⟩ := eio_pure_ok sent
+      · obtain ⟨hs, _⟩ := EIO.pure_ok sent
         cases hs
         simp at returned
-        cases (eio_pure_ok returned).1
-      obtain ⟨hs, hu⟩ := eio_pure_ok sent
+        cases (EIO.pure_ok returned).1
+      obtain ⟨hs, hu⟩ := EIO.pure_ok sent
       subst u
       cases hs
       change ((if _ then _ else _) : IO _) t = _ at returned
       split at returned
-      · obtain ⟨hr, rfl⟩ := eio_pure_ok returned
+      · obtain ⟨hr, rfl⟩ := EIO.pure_ok returned
         cases hr
         exact ⟨rfl, _, _, h, valid, fit, rfl⟩
-      · cases (eio_pure_ok returned).1
+      · cases (EIO.pure_ok returned).1
         contradiction
 
 private theorem then_ok {α β ε : Type} {op : Except ε α} {f : α → Except ε β} {r}
@@ -406,7 +382,7 @@ private theorem fitted {raw page} (h : fitReply attempt start raw = .ok (.page p
 /-- A per-response codec obligation. Restrict the round trip to the validated
 observation actually returned by this read and its fitted response. -/
 public def ReplyCodec (id : JournalAuthority.Id) (attempt : Journal.Attempt) (start limit : Nat)
-    (read : Read) (a b : Token) : Prop :=
+    (read : Read) (a b : World) : Prop :=
   ∀ raw bounded, read maxPageBytes attempt start limit a = .ok (some raw) b →
     validateResult attempt start limit raw = .ok () →
     fitReply attempt start raw = .ok bounded →
@@ -462,14 +438,14 @@ private theorem received {page : Journal.Page ByteArray ByteArray ByteArray}
     JournalAuthority.Box.get_wrap (JournalAuthority.readerBox id) _
   unfold readerAtAuthority at got
   rw [unwrap] at got
-  obtain ⟨r, t, called, done⟩ := io_bind_ok.mp got
-  obtain ⟨same, final⟩ := eio_pure_ok done
+  obtain ⟨r, t, called, done⟩ := EIO.bind_ok got
+  obtain ⟨same, final⟩ := EIO.pure_ok done
   subst t
   unfold readOrThrow at called
-  obtain ⟨reply, w, run, out⟩ := io_bind_ok.mp called
+  obtain ⟨reply, w, run, out⟩ := EIO.bind_ok called
   cases reply with
   | ok receipt =>
-    obtain ⟨ho, rfl⟩ := eio_pure_ok out
+    obtain ⟨ho, rfl⟩ := EIO.pure_ok out
     cases ho
     exact ⟨_, run, same⟩
   | error err => cases err <;> (apply Hydra.WP.Triple.of_ok out; vcgen)
@@ -501,7 +477,7 @@ The callback must expose the selected snapshot's payload at this cursor
 when present. Its attempt, cursor and returned ordinal are checked by the
 protocol. No other read is required to use this snapshot. -/
 public def Selected (state : Cut) (endpoint : Endpoint) (id : JournalAuthority.Id)
-    (attempt : Journal.Attempt) (start : Nat) (s t : Token) : Prop :=
+    (attempt : Journal.Attempt) (start : Nat) (s t : World) : Prop :=
   ∃ base read server bytes a b,
     First endpoint id attempt start 1 s t bytes ∧
     Served base read server (request id attempt start 1) bytes a b ∧

@@ -151,15 +151,16 @@ inductive Error (StartFailure : Type) where
 the supplied authority. Its assignment may have become historical. -/
 private def checkedUsing (interpret : DescriptorInterpreter) (store : ReservedStore UInt64 UInt64 String)
     (endpoint : Endpoint StartFailure) (call : GrantCall) :
-    IO (Except (Error StartFailure) ((work : Descriptor) × Checked StartFailure work × Authorized.Assignment)) := do
+    IO (Except (Error StartFailure) ((work : Descriptor) × Checked StartFailure work × Authorized.Assignment)) :=
+  ExceptT.run do
   let descriptor ← match interpret call.request.descriptor with
     | .ok decoded => pure decoded
-    | .error message => return .error (.invalidDescriptor message)
-  let some checked := endpoint.check descriptor | return .error .wrongEndpoint
-  unless call.request.claimant == endpoint.claimant do return .error .wrongEndpoint
+    | .error message => throw (.invalidDescriptor message)
+  let some checked := endpoint.check descriptor | throw .wrongEndpoint
+  unless call.request.claimant == endpoint.claimant do throw .wrongEndpoint
   match ← store.lookupGrantReceipt call.key call.operation call.request with
-  | some (.recorded (.granted assignment)) => return .ok ⟨descriptor, checked, assignment⟩
-  | _ => return .error .unconfirmedGrant
+  | some (.recorded (.granted assignment)) => return ⟨descriptor, checked, assignment⟩
+  | _ => throw .unconfirmedGrant
 
 /-- Confirm the original assignment while keeping the indexed route internal. -/
 private def confirmUsing (interpret : DescriptorInterpreter) (store : ReservedStore UInt64 UInt64 String)
@@ -174,15 +175,13 @@ prevents a delayed Start from launching after that attempt has sealed. A
 lost reply supplies no outcome and releases no capacity. -/
 private def beginUsing (interpret : DescriptorInterpreter)
     (store : ReservedStore UInt64 UInt64 String) (endpoint : Endpoint StartFailure)
-    (call : GrantCall) : IO (Except (Error StartFailure) Profiles.Admission) := do
-  let ⟨_, checked, assignment⟩ ← match ← checkedUsing interpret store endpoint call with
-    | .ok checked => pure checked
-    | .error error => return .error error
-  let some dispatch ← store.dispatch call.key | return .error .notDispatched
+    (call : GrantCall) : IO (Except (Error StartFailure) Profiles.Admission) := ExceptT.run do
+  let ⟨_, checked, assignment⟩ ← ExceptT.mk (checkedUsing interpret store endpoint call)
+  let some dispatch ← store.dispatch call.key | throw .notDispatched
   unless dispatch.operation == call.operation && dispatch.claimant == endpoint.claimant &&
       dispatch.assignment == assignment && dispatch.descriptor == call.request.descriptor do
-    return .error .notDispatched
-  return (← checked.start).mapError Error.start
+    throw .notDispatched
+  ExceptT.mk (do return (← checked.start).mapError Error.start)
 
 /-- Start work whose grant carries the ordinary evaluator descriptor. -/
 def begin (store : ReservedStore UInt64 UInt64 String) (endpoint : Endpoint StartFailure)
@@ -247,18 +246,18 @@ observation establishes quiescence. -/
 private def observeWith [DecidableEq Recorded] (adapter : TerminalAdapter Recorded Result Join)
     {descriptor : Descriptor} (checked : Checked StartFailure descriptor) (call : GrantCall)
     (assignment : Authorized.Assignment) :
-    IO (Except (Error StartFailure) (Option (SealOf Result Join))) := do
+    IO (Except (Error StartFailure) (Option (SealOf Result Join))) := ExceptT.run do
   match adapter.decoder descriptor with
-  | .error cause => return .error (.invalidDescriptor cause)
+  | .error cause => throw (.invalidDescriptor cause)
   | .ok ⟨_, decoder⟩ =>
     let original := (⟨descriptor.attempt, descriptor.source⟩ : EvaluationWork.Descriptor ByteArray)
-    match ← EvaluationWork.observe (decoder.reader checked.reader) original with
-    | .error error => return .error (.journal error)
-    | .ok .pending => return .ok none
+    match ← ExceptT.lift (EvaluationWork.observe (decoder.reader checked.reader) original) with
+    | .error error => throw (.journal error)
+    | .ok .pending => return none
     | .ok (.sealed observed) =>
       let terminal := observed.terminal
       let (result, joined) := adapter.split terminal.outcome
-      return .ok (some ⟨call, assignment, descriptor, ⟨terminal.reportCount, result⟩, joined⟩)
+      return some ⟨call, assignment, descriptor, ⟨terminal.reportCount, result⟩, joined⟩
 
 /-- Probe the attributed journal of an already checked route. Only an
 existing open attempt returns `ok none`. An unknown attempt is a journal error.

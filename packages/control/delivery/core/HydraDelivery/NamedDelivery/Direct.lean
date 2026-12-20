@@ -51,10 +51,10 @@ def issue (q : CheckedExpectation) (target : Issue.Target) (s : Selection) :
   let citation : Issue.Citation := ⟨id.history, id.scope, s.key.request, s.key.generation,
     job, s.build.outputName, s.build.derivationPath, s.build.expectedPath, s.offers⟩
   if Matches q target s then
-    match Agent.LaunchDescriptor.NamedCapacity.interpret s.winner.offer.descriptor with
-    | .ok (_, work) =>
-      if work.storeDir = some s.build.storeDir then
-        Issue.assemble job s.build.outputName citation s.winner target s.source s.receipt
+    match Issue.assembleChecked job s.build.outputName citation s.winner target s.source s.receipt with
+    | .ok (order, checked) =>
+      if checked.work.storeDir = some s.build.storeDir then
+        .ok order
       else .error "direct delivery store directory changed"
     | .error e => .error e
   else .error "direct delivery differs from the saved submission, grant or destination"

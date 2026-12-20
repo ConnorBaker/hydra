@@ -3,7 +3,7 @@ module
 public import Mathlib.Data.Finset.Card
 public import HydraElasticity.WarmPool
 import all HydraElasticity.WarmPool
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Successful controller observations at the actual IO world tokens.
 The authority supplies the history corresponding to those observations.
@@ -13,38 +13,9 @@ namespace Hydra.Controller.WarmPool
 
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {ledger : Ledger} {provider : Provider} {graceMs : Nat}
   {clock : IO Nat} {worker : Worker} {since idle : Option Idle}
-  {s t : Token}
-
-section
-set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {u v : Token} (ok : (x >>= f) u = .ok b v) :
-    ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a w hx _ _ hf
-  exact ⟨a, w, hx, hf⟩
-
-private theorem pure_run {α : Type} (a : α) (u : Token) :
-    (pure a : IO α) u = .ok a u :=
-  Triple.ok_of (Triple.pure a fun _ hu => ⟨rfl, hu⟩)
-
-end
-
-private theorem eioBindErrorMpr {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {e : ε} {u v : Token}
-    (h : x u = .error e v ∨ ∃ a w, x u = .ok a w ∧ f a w = .error e v) :
-    (x >>= f) u = .error e v := by
-  rcases h with err | ⟨a, w, hx, hf⟩
-  · exact Hydra.WP.EIO.bind_of_error f err
-  · rw [Hydra.WP.EIO.bind_of_ok f hx]
-    exact hf
+  {s t : World}
 
 private theorem activate_result {key : UInt64} {view : View} {action : Action}
     (ok : activate ledger provider key view s = .ok (idle, action) t) :
@@ -55,25 +26,25 @@ private theorem activate_result {key : UInt64} {view : View} {action : Action}
         fresh.ready = true ∧ fresh.version ≠ view.version ∧
         ∃ i, fresh.serving = some i ∧ ledger.reopen key i v = .ok () t) := by
   unfold activate at ok
-  obtain ⟨_, u, patch, ok⟩ := eioBindOk ok
-  obtain ⟨fresh, v, read, ok⟩ := eioBindOk ok
+  obtain ⟨_, u, patch, ok⟩ := EIO.bind_ok ok
+  obtain ⟨fresh, v, read, ok⟩ := EIO.bind_ok ok
   cases serving : fresh.serving with
   | none =>
     simp only [serving] at ok
-    rw [pure_run] at ok
+    rw [EIO.pure_eq] at ok
     cases ok
     exact ⟨rfl, .inl rfl⟩
   | some i =>
     simp only [serving] at ok
     split at ok
     · rename_i positive
-      obtain ⟨_, y, reopened, result⟩ := eioBindOk ok
-      rw [pure_run] at result
+      obtain ⟨_, y, reopened, result⟩ := EIO.bind_ok ok
+      rw [EIO.pure_eq] at result
       cases result
       simp only [Bool.and_eq_true, bne_iff_ne] at positive
       exact ⟨rfl, .inr ⟨rfl, u, v, fresh, patch, read, positive.1,
         by simp [View.ready, serving], positive.2, i, serving, reopened⟩⟩
-    · rw [pure_run] at ok
+    · rw [EIO.pure_eq] at ok
       cases ok
       exact ⟨rfl, .inl rfl⟩
 
@@ -83,14 +54,14 @@ private theorem contract_result {key : UInt64} {generation : Nat} {view : View} 
       ledger.closeIdle key generation s = .ok true u ∧
       provider.set key view.version false u = .ok () t) := by
   unfold contract at ok
-  obtain ⟨closed, u, guard, ok⟩ := eioBindOk ok
+  obtain ⟨closed, u, guard, ok⟩ := EIO.bind_ok ok
   cases closed
   · change (pure _ : IO Result) _ = _ at ok
-    rw [pure_run] at ok
+    rw [EIO.pure_eq] at ok
     cases ok
     exact ⟨rfl, .inl rfl⟩
-  · obtain ⟨_, y, patch, result⟩ := eioBindOk ok
-    rw [pure_run] at result
+  · obtain ⟨_, y, patch, result⟩ := EIO.bind_ok ok
+    rw [EIO.pure_eq] at result
     cases result
     exact ⟨rfl, .inr ⟨rfl, u, guard, patch⟩⟩
 
@@ -104,18 +75,18 @@ private theorem contracted
       worker.baseline = false ∧ demand.charged = false ∧
       (sample worker demand now since).start + graceMs ≤ now := by
   unfold reconcile at ok
-  obtain ⟨demand, u, observed, ok⟩ := eioBindOk ok
-  obtain ⟨now, c, tick, ok⟩ := eioBindOk ok
-  obtain ⟨view, v, read, ok⟩ := eioBindOk ok
+  obtain ⟨demand, u, observed, ok⟩ := EIO.bind_ok ok
+  obtain ⟨now, c, tick, ok⟩ := EIO.bind_ok ok
+  obtain ⟨view, v, read, ok⟩ := EIO.bind_ok ok
   split at ok
   · split at ok
-    · rw [pure_run] at ok
+    · rw [EIO.pure_eq] at ok
       split at ok <;> cases ok
     · have := activate_result ok
       simp at this
   · rename_i free
     split at ok
-    · rw [pure_run] at ok
+    · rw [EIO.pure_eq] at ok
       cases ok
     · dsimp only at ok
       split at ok
@@ -124,7 +95,7 @@ private theorem contracted
         · contradiction
         simp at free
         exact ⟨demand, now, view, u, c, v, w, observed, tick, read, close, patch, free.1, free.2, expired⟩
-      · rw [pure_run] at ok
+      · rw [EIO.pure_eq] at ok
         cases ok
 
 /-- Successful contraction observes the demand and replica, atomically
@@ -152,26 +123,26 @@ public theorem activated
       fresh.desired = true ∧ fresh.ready = true ∧ fresh.version ≠ view.version ∧
       ∃ i, fresh.serving = some i ∧ ledger.reopen worker.claimant i q = .ok () t := by
   unfold reconcile at ok
-  obtain ⟨demand, u, observed, ok⟩ := eioBindOk ok
-  obtain ⟨now, c, tick, ok⟩ := eioBindOk ok
-  obtain ⟨view, v, read, ok⟩ := eioBindOk ok
+  obtain ⟨demand, u, observed, ok⟩ := EIO.bind_ok ok
+  obtain ⟨now, c, tick, ok⟩ := EIO.bind_ok ok
+  obtain ⟨view, v, read, ok⟩ := EIO.bind_ok ok
   split at ok
   · rename_i needed
     split at ok
-    · rw [pure_run] at ok
+    · rw [EIO.pure_eq] at ok
       split at ok <;> cases ok
     · rcases (activate_result ok).2 with wrong | ⟨_, p, q, fresh, patch, next, yes⟩
       · contradiction
       exact ⟨demand, now, view, fresh, u, c, v, p, q, observed, tick, read,
         Bool.or_eq_true_iff.mp needed, patch, next, yes⟩
   · split at ok
-    · rw [pure_run] at ok
+    · rw [EIO.pure_eq] at ok
       cases ok
     · dsimp only at ok
       split at ok
       · have := contract_result ok
         simp at this
-      · rw [pure_run] at ok
+      · rw [EIO.pure_eq] at ok
         cases ok
 
 /-- Running without a new activation requires the very executor already
@@ -184,14 +155,14 @@ public theorem running
       (worker.baseline = true ∨ demand.charged = true) ∧
       view.desired = true ∧ demand.admitted = some i ∧ view.serving = some i := by
   unfold reconcile at ok
-  obtain ⟨demand, u, observed, ok⟩ := eioBindOk ok
-  obtain ⟨now, c, tick, ok⟩ := eioBindOk ok
-  obtain ⟨view, v, read, ok⟩ := eioBindOk ok
+  obtain ⟨demand, u, observed, ok⟩ := EIO.bind_ok ok
+  obtain ⟨now, c, tick, ok⟩ := EIO.bind_ok ok
+  obtain ⟨view, v, read, ok⟩ := EIO.bind_ok ok
   split at ok
   · rename_i needed
     split at ok
     · rename_i keep
-      rw [pure_run] at ok
+      rw [EIO.pure_eq] at ok
       split at ok
       · rename_i ready
         cases ok
@@ -203,25 +174,25 @@ public theorem running
     · have := activate_result ok
       simp at this
   · split at ok
-    · rw [pure_run] at ok
+    · rw [EIO.pure_eq] at ok
       cases ok
     · dsimp only at ok
       split at ok
       · have := contract_result ok
         simp at this
-      · rw [pure_run] at ok
+      · rw [EIO.pure_eq] at ok
         cases ok
 
 /-- The sample has an initial uncharged observation on this ledger followed
 by the clock sample used for its start. The surrounding run supplies the
 order of that observation before subsequent turns. -/
-@[expose] public def Origin (ledger : Ledger) (clock : IO Nat) (idle : Idle) (s : Token) : Prop :=
+@[expose] public def Origin (ledger : Ledger) (clock : IO Nat) (idle : Idle) (s : World) : Prop :=
   ∃ u c d, ledger.observe idle.claimant s = .ok d u ∧
     d.charged = false ∧ d.generation = idle.generation ∧ clock u = .ok idle.start c
 
-variable {past : List Token}
+variable {past : List World}
 
-private theorem sample_origin {demand : Demand} {now : Nat} {u c : Token}
+private theorem sample_origin {demand : Demand} {now : Nat} {u c : World}
     (prior : ∀ old, since = some old → ∃ z ∈ past, Origin ledger clock old z)
     (observed : ledger.observe worker.claimant s = .ok demand u)
     (free : demand.charged = false) (tick : clock u = .ok now c) :
@@ -240,7 +211,7 @@ private theorem sample_origin {demand : Demand} {now : Nat} {u c : Token}
 /-- Actual successful calls since the last reset, newest first. Each turn
 uses the previous output. Work for other claimants may intervene. -/
 public inductive Carries (ledger : Ledger) (provider : Provider) (graceMs : Nat)
-    (clock : IO Nat) (worker : Worker) : List Token → Option Idle → Prop where
+    (clock : IO Nat) (worker : Worker) : List World → Option Idle → Prop where
   /-- Start or recover with no retained interval. -/
   | reset : Carries ledger provider graceMs clock worker [] none
   /-- Record the input world at the next successful call. -/
@@ -259,22 +230,22 @@ public theorem Carries.origin (run : Carries ledger provider graceMs clock worke
     intro old saved
     subst next
     unfold reconcile at ok
-    obtain ⟨d, u, observed, ok⟩ := eioBindOk ok
-    obtain ⟨now, c, tick, ok⟩ := eioBindOk ok
-    obtain ⟨view, v, _, ok⟩ := eioBindOk ok
+    obtain ⟨d, u, observed, ok⟩ := EIO.bind_ok ok
+    obtain ⟨now, c, tick, ok⟩ := EIO.bind_ok ok
+    obtain ⟨view, v, _, ok⟩ := EIO.bind_ok ok
     split at ok
     · split at ok
-      · rw [pure_run] at ok
+      · rw [EIO.pure_eq] at ok
         cases ok
       · cases (activate_result ok).1
     · rename_i free
       split at ok
-      · rw [pure_run] at ok
+      · rw [EIO.pure_eq] at ok
         cases ok
       · dsimp only at ok
         split at ok
         · cases (contract_result ok).1
-        · rw [pure_run] at ok
+        · rw [EIO.pure_eq] at ok
           cases ok
           simp at free
           exact (sample_origin ih observed free.2 tick).2.2
@@ -346,7 +317,7 @@ public theorem missedBurst :
 actual controller returns that error at the resulting IO state. It does
 not compensate by opening the gate. The provider may have acted. -/
 public theorem lostDown {d : Demand} {view : View} {now : Nat}
-    {u v r x : Token} {old : Idle} {e : IO.Error}
+    {u v r x : World} {old : Idle} {e : IO.Error}
     (observe : ledger.observe worker.claimant s = .ok d u)
     (tick : clock u = .ok now v)
     (read : provider.observe worker.claimant v = .ok view r)
@@ -358,13 +329,13 @@ public theorem lostDown {d : Demand} {view : View} {now : Nat}
     (lost : provider.set worker.claimant view.version false x = .error e t) :
     reconcile ledger provider graceMs clock worker (some old) s = .error e t := by
   unfold reconcile
-  refine eioBindErrorMpr (.inr ⟨d, u, observe, ?_⟩)
-  refine eioBindErrorMpr (.inr ⟨now, v, tick, ?_⟩)
-  refine eioBindErrorMpr (.inr ⟨view, r, read, ?_⟩)
+  refine EIO.bind_error_iff.mpr (.inr ⟨d, u, observe, ?_⟩)
+  refine EIO.bind_error_iff.mpr (.inr ⟨now, v, tick, ?_⟩)
+  refine EIO.bind_error_iff.mpr (.inr ⟨view, r, read, ?_⟩)
   simp only [optional, free, up, Bool.false_or, Bool.not_true, Bool.false_and,
     Bool.false_eq_true, ↓reduceIte, sample, key, count, first, monotone, true_and, expired]
   unfold contract
-  refine eioBindErrorMpr (.inr ⟨true, x, closed, ?_⟩)
-  exact eioBindErrorMpr (.inl lost)
+  refine EIO.bind_error_iff.mpr (.inr ⟨true, x, closed, ?_⟩)
+  exact EIO.bind_error_iff.mpr (.inl lost)
 
 end Hydra.Controller.WarmPool

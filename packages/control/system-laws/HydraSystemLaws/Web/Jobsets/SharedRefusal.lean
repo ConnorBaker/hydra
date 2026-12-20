@@ -12,7 +12,7 @@ import all HydraAdmission.SharedRealization
 import all HydraDelivery.PublicationDispatch
 import all HydraDirect.JobsetDispatch
 import all HydraAuthorityLaws.Execution.RequestResolution
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Refusal policy at the acquired direct gateway, before the caller's
 activity closes. Provider fidelity and the original request remain explicit. -/
@@ -26,8 +26,6 @@ open Hydra.RequestResolution
 
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- Reconstruct the admission used by the acquired shared branch. -/
 public def selection (run : DurableReceipt) (intent : SelectedIntent) (e : WorkEvidence) : Admission :=
   ⟨⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩,
@@ -35,7 +33,7 @@ public def selection (run : DurableReceipt) (intent : SelectedIntent) (e : WorkE
 
 variable {service : RemoteService} {pool : SharedResult.Pool} {run : DurableReceipt}
   {intent : SelectedIntent} {key : Key} {r : Runtime} {e : WorkEvidence} {store : String}
-  {lease : SharedResult.Lease} {s u v w x y z t : Token} {m : String}
+  {lease : SharedResult.Lease} {s u v w x y z t : World} {m : String}
 
 variable (direct : RemoteService.dispatcher service s = .ok (r, store) u)
   (decoded : WorkEvidence.decode intent u = .ok e v)
@@ -46,37 +44,7 @@ variable (direct : RemoteService.dispatcher service s = .ok (r, store) u)
 
 private theorem lift {α} {f : BaseIO α} {a : α} (h : f s = ⟨a,t⟩) :
     (liftM f : IO α) s = .ok a t := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen <;>
-    (rename_i h'; rw [h] at h'; cases h'; rfl)
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : Token) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : Token}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-private theorem tryFinally_throw {α β : Type} {e : IO.Error} {cleanup : IO β}
-    {r : α} {s t : Token} (h : tryFinally (throw e : IO α) cleanup s = .ok r t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
+  rw [EIO.lift_BaseIO_eq, h]
 
 include direct decoded in
 /-- A crossed parent or absent selection stops before pool acquisition. -/
@@ -87,7 +55,7 @@ public theorem not_selected (rejected : selectedForShared run intent e = false) 
   dsimp only
   erw [EIO.bind_of_ok _ decoded]
   simp only [rejected, Bool.false_eq_true, ↓reduceIte]
-  exact eio_pure_eq false v
+  exact EIO.pure_eq false v
 
 private theorem through {α} {f : IO α} {a : α} (k : α → IO Bool) (cleanup : IO Unit)
     (h : f s = .ok a t) : tryFinally (f >>= k) cleanup s = tryFinally (k a) cleanup t := by
@@ -132,7 +100,7 @@ public def noted (service : RemoteService) (run : DurableReceipt) (key : Key)
       Hydra.Web.Jobsets.BuildObservation.mk false (Hydra.Web.Jobsets.BuildObservation.result b))) : IO Unit)
 
 private theorem noted_ok (service : RemoteService) (run : DurableReceipt) (key : Key)
-    (m : String) (result : Bool) (z : Token) :
+    (m : String) (result : Bool) (z : World) :
     ∃ t, noted service run key m result z = .ok result t := by
   let f1 := Hydra.Web.Jobsets.RemoteService.noteBuild service run key (fun b =>
     Hydra.Web.Jobsets.BuildObservation.mk (Hydra.Web.Jobsets.BuildObservation.active b) (some (.error m)))
@@ -165,7 +133,7 @@ public theorem pending (seen : r.observeBundleFrom e.originStore (selection run 
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [EIO.bind_of_ok _ held]
   dsimp only
-  erw [EIO.bind_of_ok _ (eio_pure_eq lease x)]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)]
   unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity
   erw [EIO.bind_of_ok _ (lift active), through _ _ (lift seen)]
   obtain ⟨t, ht⟩ := noted_ok service run key m false z
@@ -194,7 +162,7 @@ private theorem terminal (seen : r.observeBundleFrom e.originStore (selection ru
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [EIO.bind_of_ok _ held]
   dsimp only
-  erw [EIO.bind_of_ok _ (eio_pure_eq lease x)]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)]
   unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity
   erw [EIO.bind_of_ok _ (lift active), through _ _ (lift seen)]
   dsimp only
@@ -202,7 +170,7 @@ private theorem terminal (seen : r.observeBundleFrom e.originStore (selection ru
   | error err a =>
     erw [throughError _ _ h]
     constructor
-    · intro hOk; exact (tryFinally_throw hOk).elim
+    · intro hOk; exact (EIO.throw_ok_absurd (EIO.tryFinally_ok hOk).choose_spec.1).elim
     · rintro ⟨_, hComp, _⟩; cases hComp
   | ok b a =>
     erw [through _ _ h]
@@ -258,7 +226,7 @@ public theorem succeeded {result : ObservedRealization (selection run intent e)}
   simp only [Bool.false_eq_true, ↓reduceIte] at done
   erw [EIO.bind_of_ok _ held] at done
   dsimp only at done
-  erw [EIO.bind_of_ok _ (eio_pure_eq lease x)] at done
+  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)] at done
   unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity at done
   erw [EIO.bind_of_ok _ (lift active), through _ _ (lift seen)] at done
   dsimp only at done
@@ -266,7 +234,7 @@ public theorem succeeded {result : ObservedRealization (selection run intent e)}
       (selection run intent e) result z with
   | error err a =>
     erw [throughError _ _ h] at done
-    exact (tryFinally_throw done).elim
+    exact (EIO.throw_ok_absurd (EIO.tryFinally_ok done).choose_spec.1).elim
   | ok b a =>
     erw [through _ _ h] at done
     cases b
@@ -282,20 +250,20 @@ private theorem acquired (held : pool.acquire key (sharedWork store intent e).en
     lease.key = key ∧ lease.dispatch.descriptor = (sharedWork store intent e).encode ∧
       Hydra.Controller.SharedRealization.Lease.pool lease = pool := by
   unfold SharedRealization.Pool.acquire at held
-  obtain ⟨_, _, _, next⟩ := eio_bind_ok held
-  obtain ⟨_, _, _, grant⟩ := eio_bind_ok next
+  obtain ⟨_, _, _, next⟩ := EIO.bind_ok held
+  obtain ⟨_, _, _, grant⟩ := EIO.bind_ok next
   split at grant
-  · cases (eio_pure_ok grant).1
-  · cases (eio_pure_ok grant).1
-  · exact (eio_throw_ok grant).elim
-  · exact (eio_throw_ok grant).elim
-  · obtain ⟨_, _, _, launch⟩ := eio_bind_ok grant
+  · cases (EIO.pure_ok grant).1
+  · cases (EIO.pure_ok grant).1
+  · exact (EIO.throw_ok_absurd grant).elim
+  · exact (EIO.throw_ok_absurd grant).elim
+  · obtain ⟨_, _, _, launch⟩ := EIO.bind_ok grant
     split at launch
-    · obtain ⟨hEq, _⟩ := eio_pure_ok launch
+    · obtain ⟨hEq, _⟩ := EIO.pure_ok launch
       cases hEq
       exact ⟨rfl, rfl, rfl⟩
-    · cases (eio_pure_ok launch).1
-    · cases (eio_pure_ok launch).1
+    · cases (EIO.pure_ok launch).1
+    · cases (EIO.pure_ok launch).1
 
 /-- The particular request facts needed for a pre-launch refusal. -/
 public structure Demand where
@@ -310,7 +278,7 @@ public structure Demand where
 
 /-- A refusal-only policy. The cited system must come from this origin read.
 The original inventory determines whether the answer is definitive. -/
-public def policy (workers : Array JobsetDispatch.Worker) (tools : Tools) (s t : Token) :
+public def policy (workers : Array JobsetDispatch.Worker) (tools : Tools) (s t : World) :
     Policy Unit Demand UInt64 (Demand × Journal.Attempt × String) Nat ByteArray String where
   acceptsOutput _ _ _ := False
   establishesFailure request attempt system :=
@@ -336,7 +304,7 @@ public def selected (run : DurableReceipt) (intent : SelectedIntent) (e : WorkEv
 /-- A failure resolution and subsequent release for the same grant.
 The release reply can report an unchanged slot. -/
 public def Acknowledged (pool : SharedResult.Pool) (key : Key) (lease : SharedResult.Lease)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   let authority := Hydra.Controller.SharedRealization.Pool.store pool
   ∃ reply u changed,
     authority.resolve key lease.dispatch.claimant lease.dispatch.assignment .failed s = .ok reply u ∧
@@ -349,7 +317,7 @@ true then requires exactly the resolve, release and local bookkeeping calls.
 The original demand and inventory independently determine admissibility. -/
 public theorem classified {c : Config} {processes : Option Iets.Processes}
     {planner : Option JobsetDispatch.Planner} {workers : Array JobsetDispatch.Worker}
-    {p q : Token} (configured : c.workers = some workers)
+    {p q : World} (configured : c.workers = some workers)
     (started : c.runtime processes planner p = .ok r q) (origin : store = c.tools.store)
     (seen : r.observeBundleFrom e.originStore (selection run intent e) none y =
       ⟨.error (.failed m), z⟩) (request : Request Unit Demand Nat)
@@ -402,7 +370,7 @@ public theorem lost_support (tools : Tools) (atTime : Nat)
 
 /-- With the same requirement observation, an inventory replacement admits no
 additional refusal precisely when it preserves support for this demand. -/
-public theorem noExtra_iff (request : Request Unit Demand Nat) (tools : Tools) (s t : Token)
+public theorem noExtra_iff (request : Request Unit Demand Nat) (tools : Tools) (s t : World)
     (original replacement : Array JobsetDispatch.Worker) :
     request.NoExtra (policy replacement tools s t) request (policy original tools s t) ↔
       ∀ system, Agent.requiredSystem tools.nix ⟨tools.nixStore, request.intent.origin⟩
@@ -439,13 +407,13 @@ variable {old c : Config} {bytes : ByteArray}
   (original : SharedResult.binding old = .ok bytes)
   (reopened : SharedResult.binding c = .ok bytes)
   (before : old.workers = some first) (after : c.workers = some next)
-  {processes : Option Iets.Processes} {planner : Option JobsetDispatch.Planner} {p q : Token}
+  {processes : Option Iets.Processes} {planner : Option JobsetDispatch.Planner} {p q : World}
   (started : c.runtime processes planner p = .ok r q) (origin : store = c.tools.store)
 
 include original reopened before after in
 /-- Every replacement that opens the same policy admits no additional
 refusal for the same provider observation. -/
-public theorem noExtra (request : Request Unit Demand Nat) (s t : Token) :
+public theorem noExtra (request : Request Unit Demand Nat) (s t : World) :
     request.NoExtra (policy next c.tools s t) request (policy first c.tools s t) := by
   apply (noExtra_iff ..).mpr
   intro system _ supported

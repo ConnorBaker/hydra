@@ -16,8 +16,6 @@ local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
 local notation "Config" => PostgresAdmission.Identity.Config
 
-local notation "Token" => World
-
 /-- The selected endpoint is bound to the original authority and sends the
 exact successor and assignment on the original claimant's route. -/
 public theorem selected {routes : Array (Endpoint ε)} {pin : LedgerLineage}
@@ -59,7 +57,7 @@ set_option experimental.vcgen true
 /-- Without a historical pair the visitor cannot select a route, read
 the dispatch or call a producer. -/
 public theorem no_transfer {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
-    {decode quiescent intent} {row : HeldRound.Grant (role routes) c.pin} {s t : Token}
+    {decode quiescent intent} {row : HeldRound.Grant (role routes) c.pin} {s t : World}
     (history : recover source writer c intent s = .ok none t) :
     visit source writer c routes decode quiescent intent row s = .ok false t := by
   apply Triple.ok_of
@@ -70,7 +68,7 @@ public theorem no_transfer {source writer : Tx} {c : Config} {routes : Array (En
 ends a visit at the live read, before it can enter the producer path. -/
 public theorem not_current {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
     {decode quiescent intent} {row : HeldRound.Grant (role routes) c.pin}
-    {s u v t : Token} {history endpoint store current}
+    {s u v t : World} {history endpoint store current}
     (retained : recover source writer c intent s = .ok (some history) u)
     (chosen : select routes history row = some endpoint)
     (opened : let roster := PostgresAdmission.Identity.scope source writer c
@@ -86,7 +84,7 @@ public theorem not_current {source writer : Tx} {c : Config} {routes : Array (En
 /-- A completed visit passed the exact retained successor and current
 dispatch to the common consumer under the inherited abstention rule. -/
 public theorem visited {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
-    {decode quiescent intent} {row : HeldRound.Grant (role routes) c.pin} {s t : Token}
+    {decode quiescent intent} {row : HeldRound.Grant (role routes) c.pin} {s t : World}
     (ok : visit source writer c routes decode quiescent intent row s = .ok true t) :
     let roster := PostgresAdmission.Identity.scope source writer c
     let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster

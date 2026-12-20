@@ -10,7 +10,7 @@ import all HydraCompletionPostgres.ResourceReserved.Decision
 import all HydraCompletionPostgres.ResourceReserved
 import all HydraCompletionApi.AuthorizedCompletion
 public import HydraWorker.ReservationScope.Core
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
 public import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
@@ -76,13 +76,11 @@ public theorem Observation.waiting (o : Observation r limits item key) (noneYet 
   cases e : o.entry <;> simp [e, Authorized.Entry.assignment] at unassigned ⊢
   exact unassigned
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- The initial authenticated lookup and the final grouped decision reply.
 The SQL semantics of the protected reader remain an adapter obligation. -/
 public def Observed (read : String → IO String) (c : Identity.Config) (history scope : String)
     (rule : Rule) (expected : SelectedIntent) (k : Key)
-    (o : Observation rule c.limits expected k) (u v : Token) : Prop :=
+    (o : Observation rule c.limits expected k) (u v : World) : Prop :=
   let tx : Sql.Postgres.Transaction := fun sql _ => read sql
   let s := Identity.scope tx tx c .managedWarm
   let w := HeldPage.window c.pin c.pool c.limits k.request k.request .managedWarm

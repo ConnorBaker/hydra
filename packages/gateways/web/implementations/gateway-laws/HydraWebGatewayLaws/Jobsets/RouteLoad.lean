@@ -6,7 +6,7 @@ public import HydraPlanning.Planning.Baseline.Json
 public import HydraElasticity.WarmPool.Pressure
 public import HydraElasticityFiles.WarmPool.Pressure
 public import HydraQueue.NamedRealizationConsumer.Route
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import Std.Time
 import all HydraWeb.Jobsets.RouteLoad
 import all HydraQueue.NamedRealizationConsumer.Route
@@ -68,18 +68,15 @@ public theorem project_claimants (sources : Array Source) (samples : Array (Opti
 /-- The table retains every route. A reported cut follows both the
 source reads and a successful check of the protected assignment. -/
 public theorem observe_exact {sources : Array Source} {read : Reader} {verify : IO Unit}
-    {clock : IO (Option Nat)} {s t : ST.Internal.Void IO.RealWorld} {rows : Array RouteLoad}
+    {clock : IO (Option Nat)} {s t : Hydra.WP.World} {rows : Array RouteLoad}
     (ok : observe sources read verify clock s = .ok rows t) :
     rows.map (·.claimant) = sources.map (·.route.claimant) ∧
     ∃ samples a cut, sources.mapM (sample read) s = .ok samples a ∧
       rows = project sources samples cut ∧
       (∀ ms, cut = some ms → ∃ b, verify a = .ok () b ∧ clock b = .ok (some ms) t) := by
   unfold observe at ok
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : ST.Internal.Void IO.RealWorld}
-      (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  obtain ⟨samples, a, readings, ok⟩ := step ok
-  obtain ⟨cut, u, stamp, ok⟩ := step ok
+  obtain ⟨samples, a, readings, ok⟩ := Hydra.WP.EIO.bind_ok ok
+  obtain ⟨cut, u, stamp, ok⟩ := Hydra.WP.EIO.bind_ok ok
   have hok : project sources samples cut = rows ∧ u = t := by
     open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen <;> subst_vars <;> rfl
   obtain ⟨rfl, hu⟩ := hok
@@ -90,11 +87,6 @@ public theorem observe_exact {sources : Array Source} {read : Reader} {verify : 
   change (tryCatch action (fun _ => pure none)) a = .ok (some ms) t at stamp
   have hact : action a = .ok (some ms) t := by
     open Hydra.WP Std.WP in
-    have pure_ok_iff {α : Type} (a b : α) (u v : ST.Internal.Void IO.RealWorld) :
-        (pure a : IO α) u = .ok b v ↔ a = b ∧ u = v := by
-      constructor
-      · intro h; set_option experimental.vcgen true in apply Triple.of_ok h; vcgen <;> subst_vars <;> rfl
-      · rintro ⟨rfl, rfl⟩; set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
     apply Triple.of_ok stamp
     refine Triple.intro fun s' hs => ?_
     have hwp := (Spec.tryCatch_EIO action (fun _ => pure none)
@@ -105,9 +97,9 @@ public theorem observe_exact {sources : Array Source} {read : Reader} {verify : 
     | ok r u => rintro rfl rfl; rw [← hs]; exact h
     | error e u =>
       dsimp only
-      rw [EIO.wp_apply_eq, (pure_ok_iff (none : Option Nat) none u u).mpr ⟨rfl, rfl⟩]
+      rw [EIO.wp_apply_eq, EIO.pure_eq (none : Option Nat) u]
       intro hbad; cases hbad
-  obtain ⟨⟨⟩, b, valid, time⟩ := step hact
+  obtain ⟨⟨⟩, b, valid, time⟩ := Hydra.WP.EIO.bind_ok hact
   exact ⟨b, valid, time⟩
 
 end Hydra.Web.Jobsets.RouteLoad

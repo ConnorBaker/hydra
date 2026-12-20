@@ -9,7 +9,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationConsumer.Retry
 import all HydraCompletionPostgres.ResourceReserved
 public import HydraEvaluation.IetsJournal.Reader
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 public import HydraQueuePostgresLaws.NamedEvaluationConsumer
 public import HydraQueuePostgresLaws.NamedEvaluationConsumer.Retry
@@ -29,12 +29,10 @@ set_option experimental.vcgen true
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- Registration, original-grant and reservation checks in order, ending
 with the comparison read on the protected named ledger. -/
 public def Qualified (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id}
-    (route : Protected ε id) (r : Receipt) (s t : Token) : Prop :=
+    (route : Protected ε id) (r : Receipt) (s t : World) : Prop :=
     let c := l.evaluator.config
     ∃ bound b d e f h work view winner,
       verified l s = .ok bound b ∧
@@ -52,7 +50,7 @@ replacement proposal and the retained range. After inspecting the transfer
 record, the named comparison is either still the winner or strictly older.
 The SQL writer must enforce the guards and preserve both histories. -/
 public theorem reserved {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {r : Receipt} {s t : Token}
+    {route : Protected ε id} {r : Receipt} {s t : World}
     (ok : reserve l i route s = .ok r t) :
     Qualified l i route r s t := by
   apply Triple.of_ok ok
@@ -69,7 +67,7 @@ public theorem reserved {l : Transfer grouped} {i : Intent} {id : JournalAuthori
 changing the generation, registered claimant, inputs or resource demand.
 This check is local. Global freshness still requires exclusive allocation. -/
 public theorem replacement {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {r : Receipt} {s t : Token}
+    {route : Protected ε id} {r : Receipt} {s t : World}
     (ok : reserve l i route s = .ok r t) :
     ∃ old next binding, r.original.work = .ok old ∧
       ResourceReservation.Binding.decode r.original.call.request.descriptor = .ok binding ∧
@@ -111,7 +109,7 @@ public theorem replacement {l : Transfer grouped} {i : Intent} {id : JournalAuth
 /-- Every retained ordinal is from the original open range. The range
 contains neither the selected name nor a gap, and preserves raw lines. -/
 public theorem retained {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {r : Receipt} {s t : Token}
+    {route : Protected ε id} {r : Receipt} {s t : World}
     (ok : reserve l i route s = .ok r t) :
     let e := l.evaluator
     ∃ old sql answer saved a b, r.original.work = .ok old ∧

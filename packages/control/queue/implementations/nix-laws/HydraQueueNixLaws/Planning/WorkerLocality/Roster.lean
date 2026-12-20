@@ -8,7 +8,7 @@ import all HydraQueueNix.Planning.WorkerLocality.Roster
 import all HydraQueueNix.Planning.WorkerLocality
 import all HydraPlanningLaws.Forecast.Locality.Grouped.Minimum
 import HydraPlanning.PhaseAdvice
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.Planning.WorkerLocality.Roster
 
@@ -160,27 +160,10 @@ private theorem cost (h : Agrees r i) {p : Plan}
     obtain ⟨a, ha, rfl⟩ := Finset.mem_image.mp hx
     exact (root t ht).2 a ha
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α} {s t : Token} :
+private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α} {s t : World} :
     (tryCatch x f) s = .ok a t ↔
       x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ f e u = .ok a t := by
   constructor
@@ -193,40 +176,40 @@ private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α
 
 end
 
-private theorem uncaught {α : Type} {x : IO (Option α)} {v : α} {s t : Token}
+private theorem uncaught {α : Type} {x : IO (Option α)} {v : α} {s t : World}
     (ok : tryCatch x (fun _ => pure none) s = .ok (some v) t) :
     x s = .ok (some v) t := by
   rcases tryCatch_ok.mp ok with hx | ⟨_, _, _, hf⟩
   · exact hx
-  · rw [pure_apply] at hf; cases hf
+  · rw [EIO.pure_eq] at hf; cases hf
 
 /-- A successful read came from this exact provider invocation in the
 given monotonic comparison window. A missing reply cannot supply rows. -/
 public theorem readTimed_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
-    {s t : Token} {after : Nat} (ok : readTimed clock provider q start deadline s = .ok (some (r, after)) t) :
+    {s t : World} {after : Nat} (ok : readTimed clock provider q start deadline s = .ok (some (r, after)) t) :
     ∃ before a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
       clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline := by
   unfold readTimed at ok
   have run := uncaught ok
   split at run
-  case isFalse => rw [pure_apply] at run; cases run
-  obtain ⟨before, a, first, rest⟩ := bind_ok.mp run
+  case isFalse => rw [EIO.pure_eq] at run; cases run
+  obtain ⟨before, a, first, rest⟩ := EIO.bind_ok run
   split at rest
-  case isFalse => rw [pure_apply] at rest; cases rest
+  case isFalse => rw [EIO.pure_eq] at rest; cases rest
   rename_i timely
-  obtain ⟨reply, b, provided, rest⟩ := bind_ok.mp rest
+  obtain ⟨reply, b, provided, rest⟩ := EIO.bind_ok rest
   cases reply with
-  | none => simp [check] at rest; rw [pure_apply] at rest; cases rest
+  | none => simp [check] at rest; rw [EIO.pure_eq] at rest; cases rest
   | some rows =>
     cases verified : check q (some rows) with
-    | none => rw [verified] at rest; dsimp only at rest; rw [pure_apply] at rest; cases rest
+    | none => rw [verified] at rest; dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest
     | some result =>
       rw [verified] at rest
-      obtain ⟨finishTime, u, last, done⟩ := bind_ok.mp rest
+      obtain ⟨finishTime, u, last, done⟩ := EIO.bind_ok rest
       split at done
-      case isFalse => rw [pure_apply] at done; cases done
+      case isFalse => rw [EIO.pure_eq] at done; cases done
       rename_i finish
-      rw [pure_apply] at done
+      rw [EIO.pure_eq] at done
       cases done
       simp only [Bool.and_eq_true, decide_eq_true_eq] at timely finish
       have same : r.val = rows := by
@@ -240,7 +223,7 @@ public theorem readTimed_some {clock : IO Nat} {provider : Provider} {start dead
 The finite witnesses also give a pricing inventory for any interpretation
 of the reported NAR lengths. -/
 public theorem readTimed_commonSource {clock : IO Nat} {provider : Provider}
-    {start deadline : Nat} {s t : Token} {after : Nat}
+    {start deadline : Nat} {s t : World} {after : Nat}
     (ok : readTimed clock (commonSource provider) q start deadline s = .ok (some (r, after)) t) :
     (∃ before a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
       clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline) ∧
@@ -251,15 +234,15 @@ public theorem readTimed_commonSource {clock : IO Nat} {provider : Provider}
         Agrees r ⟨fun k root => required root \ registered k, size⟩ := by
   obtain ⟨before, a, b, first, response, last, bounds⟩ := readTimed_some ok
   unfold commonSource at response
-  obtain ⟨result, _, supplied, rest⟩ := bind_ok.mp response
+  obtain ⟨result, _, supplied, rest⟩ := EIO.bind_ok response
   cases result with
-  | none => dsimp only at rest; rw [pure_apply] at rest; cases rest
+  | none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest
   | some rows =>
     dsimp only at rest
     split at rest
-    case isFalse => rw [pure_apply] at rest; cases rest
+    case isFalse => rw [EIO.pure_eq] at rest; cases rest
     rename_i tested
-    rw [pure_apply] at rest
+    rw [EIO.pure_eq] at rest
     cases rest
     simp only [Bool.and_eq_true] at tested
     obtain ⟨required, registered, gaps⟩ := (compatible_iff r.val).mp tested.2
@@ -268,16 +251,16 @@ public theorem readTimed_commonSource {clock : IO Nat} {provider : Provider}
 
 /-- The row-only reader has the same ordered observation and provider call. -/
 public theorem read_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
-    {s t : Token} (ok : read clock provider q start deadline s = .ok (some r) t) :
+    {s t : World} (ok : read clock provider q start deadline s = .ok (some r) t) :
     ∃ before after a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
       clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline := by
   unfold read at ok
-  obtain ⟨result, u, timed, returned⟩ := bind_ok.mp ok
+  obtain ⟨result, u, timed, returned⟩ := EIO.bind_ok ok
   cases result with
-  | none => rw [pure_apply] at returned; cases returned
+  | none => rw [EIO.pure_eq] at returned; cases returned
   | some p =>
     obtain ⟨rows, finish⟩ := p
-    rw [pure_apply] at returned
+    rw [EIO.pure_eq] at returned
     cases returned
     obtain ⟨before, seen⟩ := readTimed_some timed
     exact ⟨before, finish, seen⟩

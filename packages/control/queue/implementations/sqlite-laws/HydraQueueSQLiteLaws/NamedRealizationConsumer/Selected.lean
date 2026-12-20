@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraQueueSQLiteLaws.NamedRealizationConsumer.SQLiteProjection
 public import HydraQueueSQLite.NamedRealizationConsumer
 public import HydraWorkerLaws.WorkerDispatch.Grant
@@ -64,7 +66,7 @@ open Hydra.Controller.NamedRealizationConsumer (Config Route Identity Ledger)
 open Hydra.Agent.Control (Reply)
 open Hydra.Protocol.WorkerControl (Command)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 /-- Match the successful receipt lookup and a separately observed command
 on the recovered handle to the route selected by the original claimant.
@@ -75,7 +77,7 @@ public theorem sqlite_recovered_send {id : Identity} {ledger : Ledger id}
     {connect : Route → ScopedTransport} {clients : Std.HashMap UInt64 ScopedTransport}
     {proposal : Hydra.GrantProposal.Call UInt64 UInt64 String} {grant : Grant}
     {tr : ScopedTransport} {client : Client} {cmd : Command} {reply : Reply}
-    {a b s t : Token}
+    {a b s t : World}
     (opened : config.clients connect = .ok clients)
     (picked : clients[proposal.request.claimant]? = some tr)
     (receipt : recover ledger.store.authority proposal a = .ok (.granted grant) b)

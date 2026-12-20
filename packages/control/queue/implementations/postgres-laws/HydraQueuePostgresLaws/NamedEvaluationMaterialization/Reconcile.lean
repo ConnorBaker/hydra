@@ -7,7 +7,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.Early
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import all HydraQueuePostgres.Enrollment
 import all HydraQueue.DurableQueue.EnrollmentPlacements
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 public import HydraQueuePostgresLaws.Enrollment
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
@@ -20,15 +20,13 @@ namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile
 
 open Hydra.Evaluator DurableQueue RemoteEvaluationWork Checkpoint
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
 open RealizationHandoff (SelectedIntent)
 
 variable {l : ManagedWarm.Link} {render : Render} {scope : String} {token : ByteArray}
   {placement : EvaluationEnrollment.Placement} {id : JournalAuthority.Id} {route : Protected ε id}
-  {decode : ExecutionDecoder} {quiescent : Seal → IO Bool} {s t : Token}
+  {decode : ExecutionDecoder} {quiescent : Seal → IO Bool} {s t : World}
 
 open Hydra.Completion
 
@@ -96,7 +94,7 @@ public theorem visit_interrupted {u cause}
 frontier, an empty destination and a compatible prior answer. The
 append is then acknowledged and the original range read back. -/
 public def Advanced (l : ManagedWarm.Link) (grant : Grant) (work : Descriptor) (before : Position)
-    (page : Page) (s t : Token) : Prop :=
+    (page : Page) (s t : World) : Prop :=
     ∃ row u first v x w p, page.reports.toList = [row] ∧ row.report.1.name ≠ l.rule.name ∧
       page.start = before.next ∧ ManagedWarm.inventory l work s = .ok #[] u ∧
       ManagedWarm.prior l grant work before row.report.1.name u = .ok first v ∧
@@ -125,7 +123,7 @@ private theorem advanced {grant work before page}
 Only an unrelated row can advance the cursor without selecting a child. -/
 public def Visited (l : ManagedWarm.Link) (work : Descriptor) (grant : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) (selected : Option Page)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∃ sql reply snapshot u start page v,
     latestStatement l.policy grant = .ok sql ∧ l.tx sql true s = .ok reply u ∧
     parse reply = .ok snapshot ∧ ManagedWarm.resume l work snapshot = .ok start ∧
@@ -159,7 +157,7 @@ managed offer, confirms its key, reads back the evaluator checkpoint and
 retains that proposal on the destination. A retry can skip the append. -/
 public def Transferred (l : ManagedWarm.Link) (render : Render) (grant : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) (item : SelectedIntent) (child : Call)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   let d := l.destination
   ∃ work u observedPage v offer w page q predecessor x b y z p a,
     ManagedWarm.prepare l grant route s = .ok work u ∧
@@ -178,7 +176,7 @@ public def Transferred (l : ManagedWarm.Link) (render : Render) (grant : Grant)
 
 /-- An idle open page or a retained unrelated row can leave the selected child pending. -/
 public def Awaiting (l : ManagedWarm.Link) (grant : Grant) {id : JournalAuthority.Id}
-    (route : Protected ε id) (s t : Token) : Prop :=
+    (route : Protected ε id) (s t : World) : Prop :=
   ∃ work u, ManagedWarm.prepare l grant route s = .ok work u ∧
     Visited l work grant route none u t
 
@@ -211,7 +209,7 @@ public theorem transfer {grant result}
 admission and held visits that follow have the whole evaluator roster. -/
 public def Rounds (l : ManagedWarm.Link) (trigger : Scheduled.Trigger)
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
-    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (s t : Token) : Prop :=
+    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (s t : World) : Prop :=
   let e := l.evaluator
   ∃ u registry v w text enrolled call x y,
     ScheduledObservation.verifyTransfer l s = .ok () u ∧
@@ -275,7 +273,7 @@ public theorem same_call {trigger call grant u v}
 /-- Without a grant this visit defers. A grant fixes the original
 invocation and generation, even on a retry after release. -/
 public def Result (l : ManagedWarm.Link) (render : Render) (trigger : Scheduled.Trigger)
-    {id : JournalAuthority.Id} (route : Protected ε id) (sent : Bool) (s t : Token) : Prop :=
+    {id : JournalAuthority.Id} (route : Protected ε id) (sent : Bool) (s t : World) : Prop :=
   (sent = false ∧ Scheduled.observe l trigger route s = .ok none t) ∨
   ∃ grant u,
     Scheduled.observe l trigger route s = .ok (some grant) u ∧
@@ -330,7 +328,7 @@ for this name at the protected frontier. The selected ordinal may precede
 the last report. -/
 public def SealedAdmission (l : ManagedWarm.Link) (grant : Grant) (item : SelectedIntent)
     (page : Page) (marker : Journal.Terminal IetsJournal.TerminalOutcome)
-    (before : Option Position) (s t : Token) : Prop :=
+    (before : Option Position) (s t : World) : Prop :=
     page.terminal = some marker ∧ page.start < marker.reportCount ∧
     ∃ work p u rows v w, grant.work = .ok work ∧
       position l.tx l.policy grant s = .ok p u ∧

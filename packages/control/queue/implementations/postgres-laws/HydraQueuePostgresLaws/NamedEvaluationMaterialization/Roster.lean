@@ -30,15 +30,13 @@ public theorem selected {after through rows row} (ok : select after through rows
       (boundedRegistrations_exact h).2.2.2.2.2.2 x |>.mp (by simp)
     exact ⟨mem, low, high⟩
 
-local notation "Token" => World
-
 section
 set_option experimental.vcgen true
 
 /-- The callback's turn uses this jobset's registry and a width-one read.
 The selected invocation equals the minimum reported by that statement.
 Trust the scoped snapshot and the independent minimum observation. -/
-public theorem next_selected {c turn} {s t : Token}
+public theorem next_selected {c turn} {s t : World}
     (ok : next c s = .ok (some turn) t) :
     ∃ source u a b d after rows,
       verify c s = .ok () u ∧
@@ -67,7 +65,7 @@ public theorem next_selected {c turn} {s t : Token}
 the selected token with the reported outcome between two checks of that
 full registration. It compares the observed cursor using that invocation
 and retained cut. Trust the source to preserve its history between reads. -/
-public theorem attempted {c visit result} {s t : Token}
+public theorem attempted {c visit result} {s t : World}
     (ok : runOnce c visit s = .ok (some result) t) :
     ∃ turn a b d e f, next c s = .ok (some turn) a ∧
       Scheduled.lookup c.link.evaluator turn.trigger a = .ok turn.trigger.run b ∧

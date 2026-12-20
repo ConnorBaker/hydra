@@ -6,7 +6,7 @@ public import HydraWorkerRpc.Grpc.Activities
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraWorkerRpc.WorkerDispatch.Grpc
 public import HydraNixApi.DerivationEvidence
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import all HydraJobsetApi.Service.Types
 import all HydraWeb.Jobsets.NamedResult
@@ -15,7 +15,7 @@ namespace Hydra.Web.Jobsets.NamedResult
 
 open Hydra.Jobset Hydra.Agent Hydra.Agent.Control Hydra.Completion
 
-open Hydra.Controller.WorkerDispatch
+open Hydra.Controller.WorkerDispatch Hydra.WP
 
 /-- A successful build exposes a realized path exactly from the optional
 worker result. The evaluator's literal remains separate. -/
@@ -51,8 +51,6 @@ public theorem Result.supported {q : Query} (r : Result q) :
       exact ⟨key.symm, assignment.symm, drv'.trans drv.symm, name'.trans name.symm,
         work, expected, rfl, by rw [name]; exact unique, path⟩
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 /-- A retained result keeps its original claimant, output and trace. In particular
 an absent trace cannot be filled by a later worker on the same route. -/
 public theorem recorded_display {q : Query} {h : DispatchHandle} {ev : Evidence}
@@ -81,28 +79,14 @@ public theorem recorded_output_iff (q : Query) (h : DispatchHandle) (ev : Eviden
 
 /-- Optional worker diagnostics cannot alter any other displayed field. -/
 public theorem Result.withActivities_preserves {q : Query} {r displayed : Result q}
-    {scope route deadline} {s t : Token}
+    {scope route deadline} {s t : World}
     (read : r.withActivities scope route deadline s = ⟨displayed, t⟩) :
     q.build (some displayed) = { q.build (some r) with activities := displayed.activities } ∧
       (displayed = r ∨ Agent.Grpc.Activities.client route deadline
         ⟨scope, r.handle, r.evidence⟩ s = .ok displayed.activities t) := by
-  open Hydra.WP Std.WP in
-  have base_pure {α : Type} (a : α) (u : Token) : (pure a : BaseIO α) u = ⟨a, u⟩ :=
-    Triple.BaseIO_of (by set_option experimental.vcgen true in vcgen)
-  have base_bind {α β : Type} {x : BaseIO α} {f : α → BaseIO β} {a : α} {b : β} {s₀ u₀ t₀ : Token}
-      (hx : x s₀ = .mk a u₀) (hf : f a u₀ = .mk b t₀) : (x >>= f) s₀ = .mk b t₀ := by
-    generalize hk : f = k
-    apply Triple.BaseIO_of
-    set_option experimental.vcgen true in vcgen
-    · rename_i a' u' h1 b' t' h2
-      rw [hx] at h1; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h1
-      rw [← hk, hf] at h2; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h2; rfl
-    · rename_i a' u' h1 b' t' h2
-      rw [hx] at h1; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h1
-      rw [← hk, hf] at h2; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h2; rfl
   unfold Result.withActivities at read
   split at read
-  · rw [base_pure] at read
+  · rw [BaseIO.pure_eq] at read
     cases read
     exact ⟨rfl, .inl rfl⟩
   let call := Agent.Grpc.Activities.client route deadline ⟨scope, r.handle, r.evidence⟩
@@ -112,21 +96,22 @@ public theorem Result.withActivities_preserves {q : Query} {r displayed : Result
   change _ ∧ (displayed = r ∨ call s = .ok displayed.activities t)
   cases run : call s with
   | error e u =>
-    rw [base_bind (EIO.toBaseIO_eq_error.mpr run) (base_pure r u)] at read
+    rw [(BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_error.mpr run)).trans (BaseIO.pure_eq r u)] at read
     cases read; exact ⟨rfl, .inl rfl⟩
   | ok rows u =>
     cases rows with
     | none =>
-      rw [base_bind (EIO.toBaseIO_eq_ok.mpr run) (base_pure r u)] at read
+      rw [(BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr run)).trans (BaseIO.pure_eq r u)] at read
       cases read; exact ⟨rfl, .inl rfl⟩
     | some rows =>
-      rw [base_bind (EIO.toBaseIO_eq_ok.mpr run) (base_pure { r with activities := some rows } u)] at read
+      rw [(BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr run)).trans
+        (BaseIO.pure_eq { r with activities := some rows } u)] at read
       cases read; exact ⟨rfl, .inr rfl⟩
 
 /-- Even with a caller-supplied transport, a live result requires a
 snapshot past the held and pending phases. It can be historical. -/
 public theorem probe_observed {q : Query} {scope : String} {h : DispatchHandle} {r : Result q}
-    {transport : ScopedTransport} {s t : Token}
+    {transport : ScopedTransport} {s t : World}
     (got : probe q scope h transport s = .ok (some r) t) :
     r.handle = h ∧ ∃ snap,
       (transport.send scope h .observe).toIO s = .ok (.ok (.observation (some snap))) t ∧
@@ -141,7 +126,7 @@ public theorem probe_observed {q : Query} {scope : String} {h : DispatchHandle} 
 /-- A positive result from the live probe came from a successful unary
 observation of exactly the supplied dispatch, under its original scope. -/
 public theorem observed {q : Query} {scope : String} {h : DispatchHandle} {r : Result q}
-    {call : String → String → ByteArray → IO _root_.Grpc.CallResult} {s t : Token}
+    {call : String → String → ByteArray → IO _root_.Grpc.CallResult} {s t : World}
     (got : probe q scope h (ScopedTransport.viaGrpc call) s = .ok (some r) t) :
     r.handle = h ∧ ∃ snap,
       Agent.Grpc.callVia call ⟨h, .observe⟩ scope s = .ok (.ok (.observation (some snap))) t ∧

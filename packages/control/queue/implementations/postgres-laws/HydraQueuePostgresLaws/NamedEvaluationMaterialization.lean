@@ -6,7 +6,7 @@ public import HydraEvaluation.IetsJournal.Reader
 public import HydraCompletionPostgres.ResourceReserved.HeldPage
 import all HydraCompletionPostgres.ResourceReserved
 public import HydraSqlApi.Batch
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres
@@ -23,14 +23,7 @@ set_option experimental.vcgen true
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-variable {tx : Tx} {scope : Scope} {g : Grant} {r : Range} {s t : Token}
-
-private theorem ofExcept_ok {α : Type} {x : Except String α} {a : α} :
-    IO.ofExcept x s = .ok a t ↔ x = .ok a ∧ s = t := by
-  apply Triple.iff_ok
-  vcgen <;> grind
+variable {tx : Tx} {scope : Scope} {g : Grant} {r : Range} {s t : World}
 
 private theorem checked :
     validate g r = .ok () ↔ ∃ w, g.work = .ok w ∧ r.page.reports.size ≤ 256 ∧ canonical r ∧ r.valid w := by
@@ -100,10 +93,10 @@ public theorem readback_iff {p : Position} :
     exact ⟨w, sql, _, found, work, bound, codec, page, by assumption, by assumption, by assumption,
       by grind⟩
   · rintro ⟨w, sql, reply, found, work, bound, codec, page, formed, sent, parsed, matched⟩
-    rw [EIO.bind_of_ok _ (ofExcept_ok.mpr ⟨checked.mpr ⟨w, work, bound, codec, page⟩, rfl⟩)]
-    rw [EIO.bind_of_ok _ (ofExcept_ok.mpr ⟨formed, rfl⟩)]
+    rw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨checked.mpr ⟨w, work, bound, codec, page⟩, rfl⟩)]
+    rw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨formed, rfl⟩)]
     rw [EIO.bind_of_ok _ sent]
-    rw [EIO.bind_of_ok _ (ofExcept_ok.mpr ⟨parsed, rfl⟩)]
+    rw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨parsed, rfl⟩)]
     simp only [matched, ↓reduceIte]
     apply Triple.ok_of
     vcgen
@@ -112,7 +105,7 @@ public theorem readback_iff {p : Position} :
 A matching served range recovers evidence even after a write error. It
 does not convert the error into a receipt from this writer. -/
 public theorem interrupted {observer : Tx} {sql : String} {err : IO.Error}
-    {p : Position} {u v : Token}
+    {p : Position} {u v : World}
     (formed : update scope g r = .ok sql)
     (failed : tx sql false s = .error err t)
     (matched : readback observer scope g r u = .ok (some p) v) :
@@ -126,8 +119,8 @@ public theorem interrupted {observer : Tx} {sql : String} {err : IO.Error}
   obtain ⟨attempt, source, _, rfl, ordinals, later, _, marker⟩ := Range.retained valid retained
   refine ⟨?_, w, query, reply, work, attempt, source, exactRead, read, decoded, ordinals, later, marker⟩
   unfold append
-  rw [EIO.bind_of_ok _ (ofExcept_ok.mpr ⟨checked.mpr ⟨w, work, bound, codec, valid⟩, rfl⟩)]
-  rw [EIO.bind_of_ok _ (ofExcept_ok.mpr ⟨formed, rfl⟩)]
+  rw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨checked.mpr ⟨w, work, bound, codec, valid⟩, rfl⟩)]
+  rw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨formed, rfl⟩)]
   exact EIO.bind_of_error _ failed
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres

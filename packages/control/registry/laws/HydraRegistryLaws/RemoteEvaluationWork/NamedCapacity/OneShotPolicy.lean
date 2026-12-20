@@ -45,11 +45,13 @@ private theorem checkedReceipt {id : JournalAuthority.Id} {route : Protected ε 
     checkedUsing interpret store.authority (.bound route) call s =
       .ok (.ok ⟨work, .bound route same, assignment⟩) u := by
   unfold checkedUsing
-  simp only [decoded, Endpoint.check, Endpoint.claimant]
-  erw [EIO.bind_of_ok _ (pure_apply work s)]
-  simp [same, claimant]
-  erw [EIO.bind_of_ok _ receipt]
-  exact pure_apply _ u
+  simp only [decoded]
+  refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, s, pure_apply _ s, ?_⟩
+  simp only [Endpoint.check, Endpoint.claimant, same, ↓reduceDIte, claimant,
+    beq_self_eq_true, ↓reduceIte]
+  refine Hydra.WP.ExceptT.bind_ok_iff.mpr
+    ⟨some (Completion.GrantRecovery.Result.recorded (Completion.GrantRecovery.Receipt.granted assignment)), u,
+      Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, pure_apply _ u⟩
 
 /-- Reobserve one original command failure under its attributable grant.
 The callback's negative observation returns at that cut. A positive
@@ -77,21 +79,22 @@ public theorem one_shot_command_failure {id : JournalAuthority.Id} {route : Prot
       else .ok (.ok (.awaitingQuiescence evidence)) w := by
   intro evidence
   unfold settleSuperseded settleSupersededWithPolicy
+  rw [ExceptT.run_bind]
   erw [EIO.bind_of_ok _ (checkedReceipt same decoded claimant receipt)]
   dsimp only
-  erw [EIO.bind_of_ok _ (pure_apply _ u)]
   simp only [beq_self_eq_true, ↓reduceIte]
+  rw [ExceptT.run_bind, ExceptT.run_lift, map_eq_pure_bind, bind_assoc]
   erw [EIO.bind_of_ok _ observed]
-  dsimp only
+  simp only [pure_bind]
   rw [ite_eq_right (show ¬(.commandFailed code diagnostic : IetsJournal.TerminalOutcome) == Prelaunch.outcome by intro h; cases h)]
+  erw [ExceptT.run_lift]
+  rw [map_eq_pure_bind]
   unfold settleSeal
-  erw [bind_apply, EIO.bind_of_ok _ quiescent]
+  erw [bind_assoc, EIO.bind_of_ok _ quiescent]
   cases quiet
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    rw [pure_apply]
-    dsimp only
+  · simp only [Bool.false_eq_true, ↓reduceIte, pure_bind]
     exact pure_apply _ w
-  · simp only [↓reduceIte]
+  · simp only [↓reduceIte, bind_assoc]
     erw [bind_apply, bind_apply]
     cases h : store.authority.resolve call.key call.request.claimant assignment .failed w with
     | error => erw [h]
@@ -101,7 +104,7 @@ public theorem one_shot_command_failure {id : JournalAuthority.Id} {route : Prot
       erw [bind_apply, bind_apply]
       cases store.authority.release call.key assignment z with
       | error => rfl
-      | ok released v => dsimp only; rw [pure_apply]
+      | ok released v => dsimp only; rw [EIO.bind_of_ok _ (pure_apply _ v)]
 
 /-- Classify the exact confirmed failure after the quiescence observation.
 Abstention ends the call without completion or release. A definitive result
@@ -129,24 +132,34 @@ public theorem retained_command_failure {id : JournalAuthority.Id} {route : Prot
           return .ok (.settled evidence decision released) : IO (Except (Error ε) Settlement)) t := by
   intro evidence
   unfold settleSupersededWithPolicy
+  rw [ExceptT.run_bind]
   erw [EIO.bind_of_ok _ (checkedReceipt same decoded claimant receipt)]
   dsimp only
-  erw [EIO.bind_of_ok _ (pure_apply _ u)]
   simp only [beq_self_eq_true, ↓reduceIte]
+  rw [ExceptT.run_bind, ExceptT.run_lift, map_eq_pure_bind, bind_assoc]
   erw [EIO.bind_of_ok _ observed]
-  dsimp only
+  simp only [pure_bind]
   rw [ite_eq_right (show ¬(.commandFailed code diagnostic : IetsJournal.TerminalOutcome) == Prelaunch.outcome by intro h; cases h)]
   simp only [and_self, ↓reduceDIte]
+  rw [ExceptT.run_bind]
+  erw [ExceptT.run_lift]
+  rw [map_eq_pure_bind, bind_assoc]
   erw [EIO.bind_of_ok _ quiescent]
-  simp only [↓reduceIte]
+  simp only [pure_bind, ↓reduceIte]
+  rw [ExceptT.run_bind]
+  erw [ExceptT.run_lift]
+  rw [map_eq_pure_bind, bind_assoc]
   erw [EIO.bind_of_ok _ classified]
+  simp only [pure_bind]
   cases ruling with
   | abstain => exact pure_apply _ t
   | definitive =>
+    erw [ExceptT.run_lift]
+    rw [map_eq_pure_bind]
     unfold settleSeal
     dsimp only
-    erw [bind_apply, EIO.bind_of_ok _ (pure_apply true t)]
-    simp only [↓reduceIte]
+    erw [bind_assoc, EIO.bind_of_ok _ (pure_apply true t)]
+    simp only [↓reduceIte, bind_assoc]
     erw [bind_apply, bind_apply]
     cases h : store.authority.resolve call.key call.request.claimant assignment .failed t with
     | error => erw [h]
@@ -156,7 +169,7 @@ public theorem retained_command_failure {id : JournalAuthority.Id} {route : Prot
       erw [bind_apply, bind_apply]
       cases store.authority.release call.key assignment z with
       | error => rfl
-      | ok released v => dsimp only; rw [pure_apply]
+      | ok released v => dsimp only; rw [EIO.bind_of_ok _ (pure_apply _ v)]
 
 /-- The terminal kind addressed by the ordinary one-shot failure rule. -/
 public abbrev CommandFailure := RemoteEvaluationWork.CommandFailure

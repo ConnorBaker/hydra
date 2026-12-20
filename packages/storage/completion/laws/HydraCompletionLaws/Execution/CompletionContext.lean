@@ -8,7 +8,7 @@ import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
 import all HydraCompletionLaws.Execution.Persistence
 import all HydraCompletionApi.Completion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Substituting evolving completion histories, including interrupted calls.
 
@@ -20,7 +20,7 @@ explanation. The witness need not extend the witness for an earlier prefix.
 
 namespace Hydra.BackendSubstitution.CompletionContext
 
-open Completion ConcurrentGrants Persistence Cslib
+open Completion ConcurrentGrants Persistence Cslib Hydra.WP
 
 /-- The request generation named by this operation. -/
 @[expose] public def key : Call → Key
@@ -532,12 +532,10 @@ public def retryAfterRestart (store : Store) (k : Key) (d other : Outcome) :
   let changed ← store.resolve k other
   return (before, exactReply, changed, ← store.read k)
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
-open Hydra.WP Std.WP
+open Std.WP
 
 private theorem runProbe {store : Store} {k : Key} {d other : Outcome}
     {u a b c v : World} {seen last : Observation} {r next : ResolveResult}

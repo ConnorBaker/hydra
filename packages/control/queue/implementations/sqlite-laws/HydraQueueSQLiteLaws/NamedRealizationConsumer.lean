@@ -27,38 +27,11 @@ open Hydra.Agent
 
 open Lean (FromJson Json fromJson?)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem throw_apply {ε α : Type} (e : ε) (s : Token) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : Token} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-end
-
 /-- The successful answers of an IO operation at every initial world
 token under a fixed snapshot.
 Error details and the identity of the final token are outside this comparison. -/
 public def Answers {α : Type} (action : IO α) (p : α → Prop) : Prop :=
-  ∀ (s : Token) a, (∃ t, action s = .ok a t) ↔ p a
+  ∀ (s : World) a, (∃ t, action s = .ok a t) ↔ p a
 
 private theorem Answers.bind {α β : Type} {a : IO α} {k : α → IO β}
     {p : α → Prop} {q : α → β → Prop} (first : Answers a p)
@@ -67,12 +40,12 @@ private theorem Answers.bind {α β : Type} {a : IO α} {k : α → IO β}
   intro s y
   constructor
   · rintro ⟨t, run⟩
-    obtain ⟨x, u, ax, ky⟩ := bind_ok.mp run
+    obtain ⟨x, u, ax, ky⟩ := EIO.bind_ok run
     exact ⟨x, (first _ _).mp ⟨_, ax⟩, (next x _ _).mp ⟨_, ky⟩⟩
   · rintro ⟨x, px, qy⟩
     obtain ⟨u, ax⟩ := (first s x).mpr px
     obtain ⟨t, ky⟩ := (next x u y).mpr qy
-    exact ⟨t, bind_ok.mpr ⟨x, u, ax, ky⟩⟩
+    exact ⟨t, EIO.bind_ok_iff.mpr ⟨x, u, ax, ky⟩⟩
 
 private theorem decoded (row : String) : Answers (ReservationScope.decodeObservation .named row)
     (fun pair => ReservationScope.parseObservation .named row = .ok pair) := by
@@ -81,11 +54,11 @@ private theorem decoded (row : String) : Answers (ReservationScope.decodeObserva
   cases ReservationScope.parseObservation .named row with
   | ok a =>
     dsimp only
-    rw [pure_apply]
+    rw [EIO.pure_eq]
     simp
   | error e =>
     dsimp only
-    rw [throw_apply]
+    rw [EIO.throw_eq]
     simp
 
 private theorem checked (id : Identity) {read : IO (String × Option String)}
@@ -96,19 +69,19 @@ private theorem checked (id : Identity) {read : IO (String × Option String)}
   intro s u
   constructor
   · rintro ⟨t, run⟩
-    obtain ⟨x, v, ax, test⟩ := bind_ok.mp run
+    obtain ⟨x, v, ax, test⟩ := EIO.bind_ok run
     split at test
     · rename_i h
       obtain ⟨rfl, valid⟩ := (show x = (id.history, some id.scope) ∧ _ from by simpa using h)
       exact ⟨(obs s _).mp ⟨v, ax⟩, valid⟩
-    · rw [throw_apply] at test
+    · rw [EIO.throw_eq] at test
       cases test
   · rintro ⟨px, valid⟩
     obtain ⟨v, ax⟩ := (obs s _).mpr px
-    refine ⟨v, bind_ok.mpr ⟨_, v, ax, ?_⟩⟩
+    refine ⟨v, EIO.bind_ok_iff.mpr ⟨_, v, ax, ?_⟩⟩
     simp only [beq_self_eq_true, valid, Bool.and_self, ↓reduceIte]
     cases u
-    exact pure_apply () v
+    exact EIO.pure_eq () v
 
 /-- On one SQLite snapshot, suppose each handle checks the same BLOB
 guard, and the guarded scope query returns exactly the original raw row
@@ -125,7 +98,7 @@ public theorem same_snapshot {id : Identity} (ledger : Ledger id)
     (joint : Answers (SQLiteHistory.queryPinned
         (SQLiteHistory.atIdentity id.domain id.history sqlite database) sqlite database
         ReservationScope.Family.named.observationSQL) (fun row => guard ∧ rows row))
-    (s : Token) :
+    (s : World) :
     (∃ t, ledger.verify s = .ok () t) ↔ (∃ t, verifySQLite id sqlite database s = .ok () t) := by
   have a := store.bind (fun _ => journal.bind (fun _ => checked id (scope.bind decoded)))
   have b := checked id (joint.bind decoded)

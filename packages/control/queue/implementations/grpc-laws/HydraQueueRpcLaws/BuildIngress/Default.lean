@@ -6,7 +6,7 @@ import all Grpc.Compression
 import all Grpc.Metadata
 import all Grpc.Server
 import HydraCompletionApi.Completion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueue.BuildIngress
 public import HydraQueueRpcLaws.BuildIngress.Grpc
 public import HydraQueueRpcLaws.BuildIngress.Served
@@ -38,56 +38,6 @@ open Hydra.Transport.Grpc
 open Grpc.Server (headerAscii findHandler)
 open Hydra.WP Std.WP
 
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : World) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β} {b : β} {s t : World} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    grind
-  · rintro ⟨a, u, hx, hf⟩
-    rw [EIO.bind_of_ok _ hx, hf]
-
-private theorem throw_apply {ε α : Type} (e : ε) (s : World) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  vcgen
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] (a : α) :
-    (IO.ofExcept (.ok a : Except ε α) : IO α) = pure a := by
-  funext s
-  rw [pure_apply]
-  apply Triple.ok_of
-  vcgen <;> grind
-
-private theorem io_ofExcept_error {ε α : Type} [ToString ε] (e : ε) :
-    (IO.ofExcept (.error e : Except ε α) : IO α) = throw (IO.userError (toString e)) := by
-  funext s
-  rw [throw_apply]
-  apply Triple.error_of
-  vcgen <;> grind
-
-private theorem throw_bind_ne_ok {ε α β : Type} (e : ε) (f : α → EIO ε β) {b : β} {s t : World}
-    (h : (throw e >>= f) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  vcgen
-
-private theorem pure_bind {ε α β : Type} (a : α) (f : α → EIO ε β) :
-    ((pure a : EIO ε α) >>= f) = f a := by
-  funext s
-  rw [EIO.bind_of_ok _ (pure_apply a s)]
-
-end
 variable {scope : Scope} {service : Service} {payload body : ByteArray} {a b c : World}
 
 open Grpc.Metadata in
@@ -192,7 +142,7 @@ private theorem gzip_dispatch {method route : String} {h : Grpc.Stream.ClientStr
   simp +decide only [defaultHeaders, List.forIn_toArray, List.forIn_cons, List.forIn_nil,
     path, ct, auth, post, scheme, te, ua, accept, pure_bind, ↓reduceIte]
   conv => lhs; change ((pure (route, "application/grpc+proto", "", "identity,gzip", "identity") : IO _) >>= _) s
-  rw [EIO.bind_of_ok _ (pure_apply _ s)]
+  rw [EIO.bind_of_ok _ (EIO.pure_eq _ s)]
   dsimp only
   simp only [eq_false (of_decide_eq_false proto), negotiated, found, noTimeout,
     ite_eq_right (Nat.not_lt.mpr fits), ↓reduceIte]
@@ -218,8 +168,8 @@ private theorem gzip_served {method route : String} (authority : String) (stream
   have cap : data.size ≤ (register scope service).maxMsgSize + 5 :=
     fits.trans (show maxRequestBytes + 5 ≤ Grpc.Message.defaultMaxMsgSize + 5 by decide)
   rw [gzip_dispatch authority stream cap frame.decoded path found]
-  refine bind_ok.mpr ⟨_, _, ok, ?_⟩
-  exact bind_ok.mpr ⟨_, _, Gzip.encoded encoded, pure_apply _ c⟩
+  refine EIO.bind_ok_iff.mpr ⟨_, _, ok, ?_⟩
+  exact EIO.bind_ok_iff.mpr ⟨_, _, Gzip.encoded encoded, EIO.pure_eq _ c⟩
 
 /-- The default client offer selects gzip. If this receipt survives the two codec calls,
 reading the exact server response through unaryResult recovers the invoked Submit result. -/
@@ -238,7 +188,7 @@ public theorem submit_default {build : Build} {result : Result} (authority : Str
   refine ⟨?_, _, Gzip.received fits read, ?_⟩
   · refine gzip_served (route := "/hydra.adhoc.v1.BuildIngress/Submit")
       authority stream frame (by decide +kernel) ?_ encoded
-    exact submit_route.mpr (answered frame.bounded parsed called (pure_apply _ b))
+    exact submit_route.mpr (answered frame.bounded parsed called (EIO.pure_eq _ b))
   · rw [acceptReceipt, ite_eq_left (by rfl)]
     exact decodeReceipt_iff.mpr ⟨frame.bounded, rfl⟩
 
@@ -293,17 +243,17 @@ public theorem finish_checked {client : Client} {handle : Handle} {method : Meth
         method.outcome limit input reply = some got.outcome := by
   simp only [finish] at ok
   split at ok
-  case isFalse => rw [pure_apply] at ok; cases ok
+  case isFalse => rw [EIO.pure_eq] at ok; cases ok
   rename_i hEcho
   let response := (Correlation.accept challenge wire).get hEcho
-  obtain ⟨checked, _, decoder, rest⟩ := bind_ok.mp ok
+  obtain ⟨checked, _, decoder, rest⟩ := EIO.bind_ok ok
   change @MonadAttach.attach (EST IO.Error IO.RealWorld) _ _ (unaryResult limit response) u = _ at decoder
   simp only [MonadAttach.attach] at decoder
   split at decoder
   · rename_i reply t ran
     cases decoder
     dsimp only at rest
-    split at rest <;> rw [pure_apply] at rest <;> cases rest
+    split at rest <;> rw [EIO.pure_eq] at rest <;> cases rest
     exact ⟨rfl, rfl, rfl, _, ran, (Option.some_get _).symm⟩
   · cases decoder
 
@@ -409,25 +359,25 @@ private theorem classify {method route : String} {sent : H2.StreamResponse} {rec
     fits.trans (show maxRequestBytes + 5 ≤ Grpc.Message.defaultMaxMsgSize + 5 by decide)
   rw [Framed.dispatch scope service stream _ framed,
     gzip_dispatch authority stream cap framed.decoded path found] at callback
-  obtain ⟨⟨payload, status⟩, b, invoked, sentReply⟩ := bind_ok.mp callback
+  obtain ⟨⟨payload, status⟩, b, invoked, sentReply⟩ := EIO.bind_ok callback
   rcases reply_status invoked with rfl | ⟨bad, rfl⟩
   · change sendDefault payload .ok b = _ at sentReply
     unfold sendDefault at sentReply
-    obtain ⟨bytes, _, encoded, sentBytes⟩ := bind_ok.mp sentReply
+    obtain ⟨bytes, _, encoded, sentBytes⟩ := EIO.bind_ok sentReply
     dsimp only at sentBytes
-    rw [pure_apply] at sentBytes
+    rw [EIO.pure_eq] at sentBytes
     cases sentBytes
     unfold Grpc.Message.encodeIO at encoded
-    obtain ⟨body, _, compressed, wrapped⟩ := bind_ok.mp encoded
-    rw [pure_apply] at wrapped
+    obtain ⟨body, _, compressed, wrapped⟩ := EIO.bind_ok encoded
+    rw [EIO.pure_eq] at wrapped
     cases wrapped
     exact .inl ⟨payload, b, body, ⟨_, found, invoked⟩, compressed, rfl⟩
   · change sendDefault ByteArray.empty status b = _ at sentReply
     simp +decide only [sendDefault, bad, Bool.true_and, ↓reduceIte] at sentReply
-    obtain ⟨body, _, hbody, hresp⟩ := bind_ok.mp sentReply
-    rw [pure_apply] at hbody
+    obtain ⟨body, _, hbody, hresp⟩ := EIO.bind_ok sentReply
+    rw [EIO.pure_eq] at hbody
     cases hbody
-    rw [pure_apply] at hresp
+    rw [EIO.pure_eq] at hresp
     cases hresp
     exact .inr ⟨status, ⟨_, found, invoked⟩, (by intro eq; rw [eq] at bad; cases bad), rfl, rfl⟩
 
@@ -448,39 +398,39 @@ private theorem accepted_gzip {reply : Grpc.CallResult}
   have ne : (Bytes.Slice.ofByteArray (Gzip.frame body)).isEmpty = false := by
     simp [Bytes.Slice.isEmpty, Gzip.size]
   simp +decide only [unaryResult, unaryBody, status, valid, encoding, Grpc.Status.ok, ↓reduceIte] at checked
-  obtain ⟨message, _, read, final⟩ := bind_ok.mp checked
-  rw [pure_apply] at final
+  obtain ⟨message, _, read, final⟩ := EIO.bind_ok checked
+  rw [EIO.pure_eq] at final
   cases final
   refine ⟨rfl, ?_⟩
-  obtain ⟨_, _, enc, read⟩ := bind_ok.mp read
-  rw [io_ofExcept_ok, pure_apply] at enc
+  obtain ⟨_, _, enc, read⟩ := EIO.bind_ok read
+  rw [IO.ofExcept_ok_eq, EIO.pure_eq] at enc
   cases enc
   simp +decide only [Gzip.asResponse, Gzip.response, ne, Gzip.flag, ↓reduceIte] at read
-  obtain ⟨_, _, decoded, read⟩ := bind_ok.mp read
+  obtain ⟨_, _, decoded, read⟩ := EIO.bind_ok read
   have le : body.size.toUInt32.toNat ≤ body.size := Nat.mod_le _ _
   unfold Grpc.Message.decodeOneIO at decoded
   simp only [Gzip.size, Gzip.flag, readLength, ite_eq_right (show ¬5 + body.size < 5 by omega),
     ite_eq_right (show ¬5 + body.size < 5 + body.size.toUInt32.toNat by omega)] at decoded
-  obtain ⟨out, _, decompressed, wrapped⟩ := bind_ok.mp decoded
+  obtain ⟨out, _, decompressed, wrapped⟩ := EIO.bind_ok decoded
   cases out with
   | error e =>
     dsimp only at wrapped
-    rw [pure_apply] at wrapped
+    rw [EIO.pure_eq] at wrapped
     cases wrapped
-    obtain ⟨_, _, parsed, _⟩ := bind_ok.mp read
-    rw [io_ofExcept_error, throw_apply] at parsed
+    obtain ⟨_, _, parsed, _⟩ := EIO.bind_ok read
+    simp only [IO.ofExcept_eq, EIO.throw_eq] at parsed
     cases parsed
   | ok p =>
     dsimp only at wrapped
-    rw [pure_apply] at wrapped
+    rw [EIO.pure_eq] at wrapped
     cases wrapped
-    obtain ⟨_, _, parsed, last⟩ := bind_ok.mp read
-    rw [io_ofExcept_ok, pure_apply] at parsed
+    obtain ⟨_, _, parsed, last⟩ := EIO.bind_ok read
+    rw [IO.ofExcept_ok_eq, EIO.pure_eq] at parsed
     cases parsed
     split at last
-    case isFalse => exact False.elim (throw_bind_ne_ok _ _ last)
+    case isFalse => exact False.elim ((by rw [EIO.bind_throw_eq] at last; cases last))
     rename_i empty
-    rw [pure_apply] at last
+    rw [EIO.pure_eq] at last
     cases last
     have size : (Gzip.frame body).size = 5 + body.size := Gzip.size body
     have count : body.size.toUInt32.toNat = body.size := by
@@ -538,14 +488,14 @@ private theorem refusal_code {response : H2.Response} {emitted : Grpc.Status} {r
   simp only [unaryResult] at checked
   split at checked
   · rename_i good
-    obtain ⟨_, _, _, final⟩ := bind_ok.mp checked
-    rw [pure_apply] at final
+    obtain ⟨_, _, _, final⟩ := EIO.bind_ok checked
+    rw [EIO.pure_eq] at final
     cases final
     exact (bad ((status_ok_iff _).mp good)).elim
-  obtain ⟨_, _, _, done⟩ := bind_ok.mp checked
-  split at done <;> [skip; exact False.elim (throw_bind_ne_ok _ _ done)]
+  obtain ⟨_, _, _, done⟩ := EIO.bind_ok checked
+  split at done <;> [skip; exact False.elim ((by rw [EIO.bind_throw_eq] at done; cases done))]
   rename_i valid
-  rw [pure_apply] at done
+  rw [EIO.pure_eq] at done
   cases done
   rw [trailers, emittedCode] at valid
   have nonempty : (Grpc.Metadata.statusHeaders emitted).isEmpty = false := by
@@ -608,7 +558,7 @@ public theorem Received.exchange (got : Received client method input limit)
     rw [empty] at decoded
     unfold Grpc.Message.decodeOneIO at decoded
     rw [ite_eq_left (by decide)] at decoded
-    rw [pure_apply] at decoded
+    rw [EIO.pure_eq] at decoded
     cases decoded
 
 /-- Safety of successful gzip reads at the two IO boundaries. No assumption

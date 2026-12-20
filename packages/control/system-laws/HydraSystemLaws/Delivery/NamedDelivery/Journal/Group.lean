@@ -4,7 +4,7 @@ public import HydraDeliveryPostgres.NamedDelivery.Journal.Group
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
 public import HydraSystemLaws.Delivery.NamedDelivery.Grpc
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraDeliveryPostgresLaws.NamedDelivery.Journal
 public import HydraDeliveryPostgresLaws.NamedDelivery.Journal.Read
 public import HydraDeliveryPostgresLaws.NamedDelivery.Journal.Group
@@ -20,7 +20,6 @@ open Lean Store Protocol.NamedDelivery NamedDelivery.Publication
 open NamedReceipt hiding observe
 open PublicationRefinement.Joint (VerifiedRead)
 open Hydra.WP Std.WP
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 variable {j : Journal} {scope : Scope} {s t : World} {call : Call}
   {root : PublicationEvidence.Artifact}

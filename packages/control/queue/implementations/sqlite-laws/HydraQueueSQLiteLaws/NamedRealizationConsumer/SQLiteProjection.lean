@@ -6,7 +6,7 @@ import all HydraQueueLaws.WorkerDispatch.Projected
 import all HydraQueue.NamedRealizationConsumer
 import all HydraQueueSQLite.NamedRealizationConsumer
 public import HydraQueueSQLiteLaws.NamedRealizationConsumer
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! The same-path SQLite instance of the worker projection. Pinned reads
 combine both handles' lineage checks with the activation observation. -/
@@ -20,7 +20,7 @@ open Hydra.Agent.Control (DispatchHandle Reply)
 open Hydra.Protocol.WorkerControl
 open Hydra.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 /-- The combined transaction whose final token goes to the transport. -/
 public abbrev pinnedRead (id : Identity) (sqlite database : System.FilePath) :=
@@ -56,7 +56,7 @@ private theorem SQLiteClient.checked {id : Identity} {ledger : Ledger id} {tr : 
 /-- The joint SQLite check observes the exact route immediately before passing its token
 to the transport. This does not identify the remote peer. -/
 public theorem sqlite_observed_scope {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
-    (c : Command) (r : Reply) (s t : Token)
+    (c : Command) (r : Reply) (s t : World)
     {client : Client} {sqlite database : System.FilePath}
     (via : SQLiteClient ledger sqlite database tr client) (call : Sent client h c r s t) :
     Hydra.Agent.ReservationScope.valid id.scope ∧
@@ -71,11 +71,11 @@ public theorem sqlite_observed_scope {id : Identity} (ledger : Ledger id) (tr : 
 /-- The joint check supplies the pre-send observation for the same single
 projected exchange. Pairing with the worker is an external hypothesis. -/
 public theorem sqlite_advance_projection {id : Identity} {ledger : Ledger id} {tr : ScopedTransport}
-    {client : Client} {grant : Grant} {accept snapshot started completion} {s t : Token}
+    {client : Client} {grant : Grant} {accept snapshot started completion} {s t : World}
     {Output Decision : Type} {worker : Worker UInt64 UInt64 String Output Decision}
     {activation : String} {allowed : UInt64}
     (verified : Scoped.Origin → Prop)
-    (linked : Token → Token → Token → Token → Prop)
+    (linked : World → World → World → World → Prop)
     {sqlite database : System.FilePath}
     (via : SQLiteClient ledger sqlite database tr client)
     (advance : client.advance grant accept s =

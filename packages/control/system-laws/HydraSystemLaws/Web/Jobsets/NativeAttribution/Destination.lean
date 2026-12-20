@@ -11,7 +11,7 @@ import all HydraWebGatewayLaws.Jobsets.NativeAttribution
 import all HydraSystemLaws.Web.Jobsets.NativeAttribution.Display
 import all HydraSystemLaws.Delivery.NativePublication
 import all HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
 
@@ -29,38 +29,10 @@ open Hydra.Store.PublicationRefinement Hydra.Store.PublicationRefinement.Joint
 open Hydra.JobPublication Hydra.Availability
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  exact ⟨_, _, by assumption, by assumption⟩
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Token}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : Token}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-
-private theorem io_ofExcept_eq {ε α : Type} [ToString ε] {x : Except ε α} {a : α}
-    (h : x = .ok a) (s : Token) : IO.ofExcept x s = .ok a s := by
-  subst h
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-  · rename_i _ heq; cases heq; rfl
-  · rename_i _ heq; cases heq
-
 /-- The configured destination indexes the observation by the dispatch
 and retention handle. All semantic conclusions use the same final query. -/
 public def Receiving (target : Destination) (result : Completed) (root : Artifact)
-    (pin : Retention.Retained) (registry : Retention.Registry) (tag : String) (t : Token) : Prop :=
+    (pin : Retention.Retained) (registry : Retention.Registry) (tag : String) (t : World) : Prop :=
   target.targets result registry pin.handle.key ∧
     pin.observation.roots = #[root] ∧
     VerifiedRead registry tag pin t ∧
@@ -72,7 +44,7 @@ public def Receiving (target : Destination) (result : Completed) (root : Artifac
       referenceClosure view.resolved.refersTo {root} ⊆ view.accepted
 
 private theorem receiving_capture {target : Destination} {result : Completed}
-    {current : Current target result} {registry : Retention.Registry} {tag : String} {a b : Token}
+    {current : Current target result} {registry : Retention.Registry} {tag : String} {a b : World}
     (configured : target.targets result registry current.retained.handle.key)
     (captured : PublicationEvidence.capture registry.nix registry.client
       ⟨registry.destination, tag, registry.storeDir⟩ current.retained.observation.roots
@@ -103,7 +75,7 @@ private theorem receiving_capture {target : Destination} {result : Completed}
 and size. The final recursive query must be interpreted together with
 verification, including all addresses and direct references. -/
 public theorem receiving {target : Destination} {result : Completed} {current : Current target result}
-    {journal : NativePublication.Journal} {s t : Token}
+    {journal : NativePublication.Journal} {s t : World}
     (observed : NativePublication.observe journal target result s = .ok (some current) t) :
     ∃ registry tag b, Receiving target result result.receipt.result.artifact current.retained registry tag b := by
   obtain ⟨registry, tag, _, _, configured, _, _, _, a, b, captured⟩ := observe_exact observed
@@ -112,13 +84,13 @@ public theorem receiving {target : Destination} {result : Completed} {current : 
 
 /-- Evidence for this journal, result and exact reference at the commit
 callback's input and output states. The default requires a positive reply. -/
-public abbrev LinkEvidence := NativePublication.Journal → Completed → ByteArray → Token → Token → Prop
+public abbrev LinkEvidence := NativePublication.Journal → Completed → ByteArray → World → World → Prop
 
 /-- The final recursive query ends at `b`. Its selector is the configured
 receiver's. No exclusion is assumed between that read and journal commit. -/
 public def AcceptedCapture (journal : NativePublication.Journal) (target : Destination)
     (result : Completed) (current : Current target result) (registry : Retention.Registry)
-    (tag : String) (s b t : Token) (evidence : LinkEvidence := Journal.accepted) : Prop :=
+    (tag : String) (s b t : World) (evidence : LinkEvidence := Journal.accepted) : Prop :=
   Receiving target result result.receipt.result.artifact current.retained registry tag b ∧
   current.retained.observation.selector = registry.client.store ∧
   result.receipt.result.storeDir = registry.storeDir.toString ∧
@@ -132,7 +104,7 @@ public def AcceptedCapture (journal : NativePublication.Journal) (target : Desti
 /-- Only the capture branch supplies verification. A historical replay
 compares the root and reference without requiring current retention. -/
 public theorem publish_at_capture {target : Destination} {result : Completed}
-    {journal : NativePublication.Journal} {s t : Token}
+    {journal : NativePublication.Journal} {s t : World}
     (ok : NativePublication.publish journal target result s = .ok true t) :
     (∃ registry key ref v, target.targets result registry key ∧
       result.receipt.result.storeDir = registry.storeDir.toString ∧
@@ -153,7 +125,7 @@ of the two reachable sets also needs the registry to preserve the bound
 metadata. Each capture has its own final query and interpretation. -/
 public theorem AcceptedCapture.recheck {target : Destination} {result : Completed}
     {journal later : NativePublication.Journal} {before now : Current target result}
-    {registry : Retention.Registry} {tag : String} {s b t x y : Token}
+    {registry : Retention.Registry} {tag : String} {s b t x y : World}
     {evidence : LinkEvidence}
     (first : AcceptedCapture journal target result before registry tag s b t evidence)
     (again : NativePublication.observe later target result x = .ok (some now) y)
@@ -199,7 +171,7 @@ capture may precede this invocation. A replay reads the exact original
 reference and checks its binding to this dispatch and artifact. -/
 public def Acknowledged (journal : NativePublication.Journal) (target : Destination)
     (result : Completed) (current : Current target result) (registry : Retention.Registry)
-    (tag : String) (s b t : Token) (evidence : LinkEvidence := Journal.accepted) : Prop :=
+    (tag : String) (s b t : World) (evidence : LinkEvidence := Journal.accepted) : Prop :=
   NativePublication.publish journal target result s = .ok true t ∧
   ∃ original start stop, AcceptedCapture original target result current registry tag start b stop evidence ∧
     ((original = journal ∧ start = s ∧ stop = t) ∨
@@ -211,7 +183,7 @@ public def Acknowledged (journal : NativePublication.Journal) (target : Destinat
 missing link. The protected history relates its commit to this read.
 No assumption about availability at the later command is used. -/
 public theorem acknowledged {journal : NativePublication.Journal} {target : Destination}
-    {result : Completed} {s t : Token}
+    {result : Completed} {s t : World}
     (ok : NativePublication.publish journal target result s = .ok true t)
     (history : ∀ ref v, journal.read result s = .ok (some ref) v →
       ∃ original start u stop,
@@ -246,7 +218,7 @@ public def linked (inserted : LinkEvidence) : LinkEvidence := fun original resul
 /-- Relate a replay read to the exact command that inserted this link.
 Only a replay needs history. The provider identifies the original write. -/
 public def InsertionHistory (inserted : LinkEvidence) (journal : NativePublication.Journal)
-    (target : Destination) (result : Completed) (s : Token) : Prop :=
+    (target : Destination) (result : Completed) (s : World) : Prop :=
   ∀ ref v, journal.read result s = .ok (some ref) v →
   ∃ original start y stop, Issued original target result ref start y ∧
     inserted original result ref y stop ∧
@@ -257,7 +229,7 @@ public def InsertionHistory (inserted : LinkEvidence) (journal : NativePublicati
 separately from its return value. Neither a byte-identical copied row
 nor an operation returning an error establishes that storage premise. -/
 public theorem acknowledged_inserted {journal : NativePublication.Journal} {target : Destination}
-    {result : Completed} {s t : Token} (inserted : LinkEvidence)
+    {result : Completed} {s t : World} (inserted : LinkEvidence)
     (ok : NativePublication.publish journal target result s = .ok true t)
     (history : InsertionHistory inserted journal target result s) :
     ∃ current registry tag b, Acknowledged journal target result current registry tag s b t
@@ -398,35 +370,35 @@ public theorem acknowledged_publication_iff {Fact : Type*} {evidence : LinkEvide
 
 
 private theorem checked_publication {remote : RemoteConfig} {pool : Pool} {store key job output}
-    {s t : Token} (mode : Hydra.Web.Jobsets.NativeWorker.Pool.store pool = .inr store)
+    {s t : World} (mode : Hydra.Web.Jobsets.NativeWorker.Pool.store pool = .inr store)
     (ok : remote.advanceWorker pool key job output s = .ok () t) :
     ∃ result u, Hydra.Web.Jobsets.NativeWorker.publishCompleted pool store key job output result u = .ok true t := by
   unfold RemoteConfig.advanceWorker at ok
-  obtain ⟨result, _, advanced, done⟩ := eio_bind_ok ok
+  obtain ⟨result, _, advanced, done⟩ := EIO.bind_ok ok
   cases result
-  · exact (eio_throw_ok done).elim
-  · obtain ⟨_, rfl⟩ := eio_pure_ok done
+  · exact (EIO.throw_ok_absurd done).elim
+  · obtain ⟨_, rfl⟩ := EIO.pure_ok done
     split at advanced
     · unfold Pool.advanceGranted at advanced
-      obtain ⟨⟨_, _⟩, _, _, advanced⟩ := eio_bind_ok advanced
-      obtain ⟨grant, _, _, advanced⟩ := eio_bind_ok advanced
+      obtain ⟨⟨_, _⟩, _, _, advanced⟩ := EIO.bind_ok advanced
+      obtain ⟨grant, _, _, advanced⟩ := EIO.bind_ok advanced
       cases grant with
       | granted _ =>
         rw [mode] at advanced
-        obtain ⟨_, _, _, accepted⟩ := eio_bind_ok advanced
+        obtain ⟨_, _, _, accepted⟩ := EIO.bind_ok advanced
         exact ⟨_, _, accepted⟩
       | _ =>
-        exact (Bool.false_ne_true (eio_pure_ok advanced).1).elim
+        exact (Bool.false_ne_true (EIO.pure_ok advanced).1).elim
     · unfold Pool.advance at advanced
       rw [mode] at advanced
-      obtain ⟨_, _, _, accepted⟩ := eio_bind_ok advanced
+      obtain ⟨_, _, _, accepted⟩ := EIO.bind_ok advanced
       exact ⟨_, _, accepted⟩
 
 /-- A completed native step with publication installed need not be a
 publication. Split at the actual terminal observation. On success the
 selected call and publication are for the same recovered worker result. -/
 public theorem advanceWorker_publication {remote : RemoteConfig} {pool : Pool} {store pub scope}
-    {key job output} {s t : Token} (mode : Hydra.Web.Jobsets.NativeWorker.Pool.store pool = .inr store)
+    {key job output} {s t : World} (mode : Hydra.Web.Jobsets.NativeWorker.Pool.store pool = .inr store)
     (installed : Hydra.Web.Jobsets.NativeWorker.Pool.publication pool = some pub)
     (dynamic : (Hydra.Web.Jobsets.NativeWorker.Pool.config pool).dynamicScope = some scope)
     (ok : remote.advanceWorker pool key job output s = .ok () t) :
@@ -446,16 +418,16 @@ public theorem advanceWorker_publication {remote : RemoteConfig} {pool : Pool} {
   obtain ⟨prior, u, done⟩ := checked_publication mode ok
   unfold Hydra.Web.Jobsets.NativeWorker.publishCompleted at done
   rw [installed] at done
-  obtain ⟨⟨status, answer⟩, v, seen, done⟩ := eio_bind_ok done
+  obtain ⟨⟨status, answer⟩, v, seen, done⟩ := EIO.bind_ok done
   dsimp only at done
   split at done
   · cases answer with
-    | none => exact (eio_throw_ok done).elim
+    | none => exact (EIO.throw_ok_absurd done).elim
     | some result =>
-      obtain ⟨success, _, published, done⟩ := eio_bind_ok done
+      obtain ⟨success, _, published, done⟩ := EIO.bind_ok done
       cases success
-      · obtain ⟨hEq, rfl⟩ := eio_pure_ok done; cases hEq
-      · obtain ⟨hEq, rfl⟩ := eio_pure_ok done
+      · obtain ⟨hEq, rfl⟩ := EIO.pure_ok done; cases hEq
+      · obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
         cases hEq
         obtain ⟨expected, offer, chosen, offered, read⟩ := completed seen
         obtain ⟨sw⟩ := selected dynamic chosen offered
@@ -467,7 +439,7 @@ public theorem advanceWorker_publication {remote : RemoteConfig} {pool : Pool} {
         intro decoded
         obtain ⟨derivation, selectedOutput, _⟩ := result.receipt.known_output decoded
         exact ⟨derivation.trans sw.drvEq, selectedOutput.trans sw.nameEq⟩
-  · obtain ⟨hEq, rfl⟩ := eio_pure_ok done
+  · obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
     cases hEq
     have other : status ≠ .terminal .succeeded := by assumption
     cases answer with
@@ -481,7 +453,7 @@ exactly when one allowed realization supplies that artifact. The command
 can be a replay of an earlier insertion whose reply was lost. -/
 public theorem publish_singleton_iff {Fact : Type*}
     {journal : NativePublication.Journal} {target : Destination} {result : Completed}
-    {s t : Token} {drv output : String} (inserted : LinkEvidence)
+    {s t : World} {drv output : String} (inserted : LinkEvidence)
     (ok : NativePublication.publish journal target result s = .ok true t)
     (history : InsertionHistory inserted journal target result s)
     (selection : result.receipt.result.derivationPath = drv ∧ result.receipt.result.outputName = output) :
@@ -512,13 +484,13 @@ public def OrdinaryCodec (job : Iets.Job) : Prop :=
     Lean.Json.parse text = .ok json ∧ (json.getObjVal? "parent").isOk = false ∧
     Lean.fromJson? json = .ok (⟨job.drvPath, job.outputs, none⟩ : WorkEvidence)
 
-private theorem decode_job {item : Intent} {job : Iets.Job} {s t : Token} {decoded : WorkEvidence}
+private theorem decode_job {item : Intent} {job : Iets.Job} {s t : World} {decoded : WorkEvidence}
     (codec : OrdinaryCodec job) (encoded : item.evidence = WorkEvidence.encode job.drvPath job.outputs)
     (read : WorkEvidence.decode item s = .ok decoded t) :
     decoded = ⟨job.drvPath, job.outputs, none⟩ := by
   obtain ⟨text, json, valid, parsed, ordinary, accepted⟩ := codec
   simp only [WorkEvidence.decode, encoded, valid] at read
-  erw [EIO.bind_of_ok _ (io_ofExcept_eq parsed s)] at read
+  erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨parsed, rfl⟩)] at read
   cases json with
   | obj fields =>
     have noParent : fields.contains "parent" = false := by
@@ -540,10 +512,10 @@ private theorem decode_job {item : Intent} {job : Iets.Job} {s t : Token} {decod
         dsimp only at ordinary
         rw [hVal] at ordinary
         cases ordinary
-    erw [EIO.bind_of_ok _ (io_ofExcept_eq (by simp [Lean.Json.getObj?]; rfl : (Lean.Json.obj fields).getObj? = .ok fields) s)] at read
+    erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨(by simp [Lean.Json.getObj?]; rfl : (Lean.Json.obj fields).getObj? = .ok fields), rfl⟩)] at read
     simp only [noParent, Bool.false_eq_true, ↓reduceIte] at read
-    erw [EIO.bind_of_ok _ (io_ofExcept_eq accepted s)] at read
-    obtain ⟨rfl, rfl⟩ := eio_pure_ok read
+    erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨accepted, rfl⟩)] at read
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok read
     rfl
   | _ =>
     dsimp only [Lean.fromJson?] at accepted
@@ -595,8 +567,8 @@ local notation "Reader" => Journal.Reader ByteArray Event EvaluationOutcome
 
 variable {r : DurableReceipt} {x : Sample} {scope : Hydra.Web.Jobsets.Scope} {token authority : String}
   {pool : EvaluationAdmission.Pool} {endpoint : Hydra.Evaluator.Grpc.Endpoint} {reconstructionBytes : Nat}
-  {p : EvaluationAdmission.Producer} {s t u v : Token} {registry : Register} {note : Note}
-  {reader : Reader} {prior : Checkpoint} {limit : Nat} {progress : Page} {a b : Token}
+  {p : EvaluationAdmission.Producer} {s t u v : World} {registry : Register} {note : Note}
+  {reader : Reader} {prior : Checkpoint} {limit : Nat} {progress : Page} {a b : World}
 
 /-- Follow a single registration returned by the materializer into the
 gateway read of that same intent and key. The original input, registry
@@ -605,7 +577,7 @@ path. The launch descriptor and ordinary job use local codec premises. -/
 public theorem Seen.at_destination {allocation : JobsetRunRegistry.Allocation} {cut : Cut} {item : Intent}
     {service : RemoteService} {observed : Option RunObservation}
     {native : Pool} {route : DynamicScope} {build : Jobset.Build}
-    {info : Jobset.Publication} {path : String} {start stop : Token}
+    {info : Jobset.Publication} {path : String} {start stop : World}
     (seen : Seen allocation cut x) (valid : cut.intents.Valid)
     (address : x.address = (DurableService.scopeBytes scope, token.toUTF8))
     (decoded : DurableService.Decodes scope token x.run r)

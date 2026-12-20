@@ -116,14 +116,23 @@ private theorem current_begin {v w : Token}
     | ok answer t => exact ⟨answer, t, rfl⟩
     | error cause t => exact False.elim (responds cause t result)
   refine ⟨answer.map JournalAuthority.Receipt.value, t, ?_⟩
-  unfold NamedCapacity.begin beginUsing checkedUsing
-  simp only [decoded, Endpoint.check, Endpoint.claimant, Option.pure_def]
-  simp [claimant] at current ⊢
+  unfold NamedCapacity.begin beginUsing
+  rw [ExceptT.run_bind]
   refine bind_ok.mpr ⟨.ok ⟨work, .bound remote authority, row.assignment⟩, v, ?_, ?_⟩
-  · simp only [authority, ↓reduceDIte]
-    exact bind_ok.mpr ⟨_, _, receipt, pure_apply _ v⟩
-  · refine bind_ok.mpr ⟨_, _, current, ?_⟩
-    simp only [and_self, ↓reduceIte, Checked.start]
+  · unfold checkedUsing
+    simp only [decoded]
+    refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨work, u, pure_apply _ u, ?_⟩
+    simp only [Endpoint.check, Endpoint.claimant, authority, ↓reduceDIte, claimant,
+      beq_self_eq_true, ↓reduceIte]
+    refine Hydra.WP.ExceptT.bind_ok_iff.mpr
+      ⟨some (GrantRecovery.Result.recorded (GrantRecovery.Receipt.granted row.assignment)), v,
+        Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, pure_apply _ v⟩
+  · dsimp only [ExceptT.bindCont]
+    rw [ExceptT.run_bind]
+    refine bind_ok.mpr ⟨.ok (some ⟨row.call.operation, row.call.request.claimant, row.assignment,
+      row.call.request.descriptor⟩), w, Hydra.WP.ExceptT.lift_ok_iff.mpr (by simpa [claimant] using current), ?_⟩
+    dsimp only [ExceptT.bindCont]
+    simp only [Endpoint.claimant, claimant, beq_self_eq_true, Checked.start]
     exact bind_ok.mpr ⟨_, t, bind_ok.mpr ⟨_, _, sent, pure_apply _ t⟩, pure_apply _ t⟩
 
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String

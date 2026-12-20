@@ -2,6 +2,7 @@ module
 
 public import HydraWebGatewayLaws.Jobsets.SQLiteLoopback
 public import HydraWebGatewayLaws.Jobsets.GatewayObservation
+public import HydraFoundationProof.WP
 
 /-! Native registry client calls behind one successful gateway trigger.
 The gateway must use the opened route. Delivery to a physical listener,
@@ -9,21 +10,21 @@ serialization and retention of the winner remain backend obligations. -/
 
 namespace Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
 
-open Hydra.Web.Jobsets Hydra.Web.Jobsets.DurableService
+open Hydra.Web.Jobsets Hydra.Web.Jobsets.DurableService Hydra.WP
 
 /-- A registered trigger traces back to the configured native listeners.
 After a miss, each Ensure submits the same final candidate bytes, including
 any registration metadata added by the gateway. Fresh acceptance returns
 those bytes exactly. A raced replay can return a different binding. -/
 public theorem gateway_registration {route : Route} {history : History} {registry : Grpc.ByteRegistry}
-    {s₀ t₀ s t : ST.Internal.Void IO.RealWorld} {service : DurableService}
+    {s₀ t₀ s t : World} {service : DurableService}
     {wake : DurableReceipt → BaseIO Bool} {project name token : String} {force replayed : Bool} {id : Nat}
     (opened : route.open history s₀ = .ok registry t₀) (uses : service.Uses registry)
     (valid : ¬token.trimAscii.isEmpty = true)
     (registered : service.trigger wake project name force (some token) s = .ok (.registered id replayed) t) :
     ∃ endpoints pref, Attached route history registry s₀ t₀ endpoints pref ∧
       ∃ (r : Matched (project, name) token force) (run : Run ByteArray ByteArray)
-          (u : ST.Internal.Void IO.RealWorld),
+          (u : World),
         Decodes (project, name) token run r.val ∧ run.attempt.invocation.toNat = id ∧
         (wake r.val u).state = t ∧ run.request.data = (forceBytes force).data ∧
         let clients := native history endpoints

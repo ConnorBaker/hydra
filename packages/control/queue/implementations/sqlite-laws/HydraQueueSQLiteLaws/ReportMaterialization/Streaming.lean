@@ -4,7 +4,7 @@ public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Runtime
 public import HydraQueueLaws.Registry.ReportMaterialization.History
 public import HydraEvaluationLaws.ReportRanges.JournalPull
 public import HydraEvaluation.IetsJournal.Reader
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueue.ReportMaterialization
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
@@ -30,29 +30,13 @@ open Hydra.Realization.Registration (Intent Origin)
 open Hydra.Controller.ReportMaterialization.Runtime
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Raw" => Journal.Reader ByteArray ByteArray ByteArray
 local notation "Event" => Iets.Report × String
 local notation "Cursor" => Remote.Cursor ByteArray Event IetsJournal.TerminalOutcome
 local notation "Polled" => Remote.Progress ByteArray Event IetsJournal.TerminalOutcome
 
 variable {raw : Raw} {cursor : Cursor} {report : ByteArray} {event : Event}
-  {s t : Token}
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem io_ofExcept_ok {ε α : Type} [ToString ε] (a : α) (s : Token) :
-    IO.ofExcept (Except.ok (ε := ε) a) s = .ok a s := by
-  apply Triple.ok_of
-  vcgen <;> grind
-
-end
+  {s t : Hydra.WP.World}
 
 private theorem singleton {α β : Type} (f : α → IO β) (a : α) :
     Array.mapM f #[a] = (do let b ← f a; pure #[b]) := by
@@ -69,11 +53,11 @@ private theorem decoded {actual : Attempt} {source : ByteArray}
   erw [EIO.bind_of_ok _ read]
   dsimp only
   simp only [singleton, parsed, Except.mapError, bind_assoc, Option.mapM]
-  erw [EIO.bind_of_ok _ (io_ofExcept_ok event t)]
-  erw [EIO.bind_of_ok _ (pure_apply _ t)]
-  erw [EIO.bind_of_ok _ (pure_apply _ t)]
-  erw [EIO.bind_of_ok _ (pure_apply _ t)]
-  exact pure_apply _ t
+  erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq _ t)]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq _ t)]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq _ t)]
+  exact EIO.pure_eq _ t
 
 private theorem accepted
     (opened : cursor.terminal = none) :
@@ -97,14 +81,14 @@ private theorem open_poll
     simp only [Remote.pollFresh, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
     erw [EIO.bind_of_ok _ (decoded read parsed)]
     simp [accepted (event := event) opened]
-    exact pure_apply _ t
+    exact EIO.pure_eq _ t
   have incomplete : cursor.outcome = none := by
     simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, opened]
   simp only [Remote.poll, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
     incomplete, Option.isSome_none]
   erw [EIO.bind_of_ok _ fresh]
   simp
-  exact pure_apply _ t
+  exact EIO.pure_eq _ t
 
 open Hydra.Evaluator.ReportRanges
 open Hydra.Evaluator.Remote.PageHistory (Snapshot Applied)
@@ -118,7 +102,7 @@ range pull at the requested attempt and ordinal. The relay, delivery and
 storage links are provider premises. This agreement does not establish
 that the reader invoked the pull, or authenticate an authority label. -/
 @[expose] public def OpenPull (start : Hydra.AuthorityPromotion.State ByteArray)
-    (journal : Snapshot → Prop) (authority : Option String) (raw : Raw) (cursor : Cursor) (s t : Token) : Prop :=
+    (journal : Snapshot → Prop) (authority : Option String) (raw : Raw) (cursor : Cursor) (s t : Hydra.WP.World) : Prop :=
   History.OpenRelay start journal authority raw cursor.attempt cursor.next s t
 
 /-- Derive the exact decoded row, its original ordinal and the one-step
@@ -227,8 +211,8 @@ It can be a replay. Neither the IO error nor agreement of the page bytes
 establishes which client allocated the key. The result is a proposed
 checkpoint and returned callbacks, without assuming a final notification,
 a durable cursor write or a dispatch. -/
-public theorem recover {u x v y : Token} {retry : Raw} {other : Writer} {callback : Note}
-    {page : Page} {rep view : Token → Model → Prop} {initial : Model}
+public theorem recover {u x v y : Hydra.WP.World} {retry : Raw} {other : Writer} {callback : Note}
+    {page : Page} {rep view : Hydra.WP.World → Model → Prop} {initial : Model}
     (encode : Hydra.Evaluation.InputObservation Id Input Provenance → ByteArray)
     (aligned : prior.cursor.source = encode prior.table.source)
     (covered : prior.cursor.source :: rows <+: start.protectedLog)

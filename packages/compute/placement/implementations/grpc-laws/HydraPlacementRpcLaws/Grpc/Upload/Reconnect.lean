@@ -11,37 +11,6 @@ import all HydraPlacementRpcLaws.Grpc.Upload.History
 import all HydraPlacementRpcLaws.Grpc.Upload.Input
 import HydraFoundationProof.WP
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem io_bind_ok {ε α β : Type} {x : EIO ε α} {k : α → EIO ε β}
-    {s t : Hydra.WP.World} {b : β} :
-    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := by
-  constructor
-  · intro h
-    cases hx : x s with
-    | ok a u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ hx] at h
-      exact ⟨a, u, rfl, h⟩
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ hx] at h
-      cases h
-  · rintro ⟨a, u, hx, hk⟩
-    exact (Hydra.WP.EIO.bind_of_ok _ hx).trans hk
-
-private theorem eio_pure_refl {ε α : Type} (a : α) (s : Hydra.WP.World) :
-    (Pure.pure a : EIO ε α) s = .ok a s :=
-  Hydra.WP.Triple.ok_of (by vcgen)
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-end
-
 /-! Relate the caller's Finish and Read observations to one registered
 upload table. Delivery, mutex order and continuity of the generation
 are premises. The table is local to the lifetime of this registration. -/
@@ -382,9 +351,9 @@ public theorem retryFinish_step (peer : Endpoint) (d : Nat) (method : String) (b
     | ok result =>
       rw [Hydra.WP.EIO.bind_of_ok _ hcall]
       cases result with
-      | ok => exact eio_pure_refl _ _
+      | ok => exact Hydra.WP.EIO.pure_eq _ _
       | error cause =>
-        cases cause <;> first | exact eio_pure_refl _ _ | rfl
+        cases cause <;> first | exact Hydra.WP.EIO.pure_eq _ _ | rfl
   · rename_i other
     cases peer d method bytes a with
     | error => rfl
@@ -405,14 +374,14 @@ public theorem retryFinish_ok {peer : Endpoint} {d : Nat} {bytes payload : ByteA
     (ok : retryFinish peer d "Finish" bytes a = .ok (.ok payload) b) :
     ∃ sent, FinishGap (peer d) bytes a sent ∧ peer d "Finish" bytes sent = .ok (.ok payload) b := by
   simp only [retryFinish, ↓reduceIte] at ok
-  obtain ⟨result, mid, first, rest⟩ := io_bind_ok.mp ok
+  obtain ⟨result, mid, first, rest⟩ := Hydra.WP.EIO.bind_ok ok
   cases result with
   | ok value =>
-    obtain ⟨hr, rfl⟩ := eio_pure_ok rest
+    obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest
     cases hr
     exact ⟨a, .inl rfl, first⟩
   | error cause =>
-    cases cause <;> try cases (eio_pure_ok rest).1
+    cases cause <;> try cases (Hydra.WP.EIO.pure_ok rest).1
     exact ⟨mid, .inr ⟨_, first⟩, rest⟩
 
 private theorem appends_retry {peer : Endpoint} {d : Nat} {token : String} {snapshot : Snapshot}
@@ -535,7 +504,7 @@ private theorem registered {name : String} {address : Std.Net.SocketAddressV4}
   subst extent
   dsimp only [unaryPayloadBefore] at finishCall
   split at finishCall
-  · cases (eio_pure_ok finishCall).1
+  · cases (Hydra.WP.EIO.pure_ok finishCall).1
   obtain ⟨reply, ran, status, trailers, limit, rfl⟩ := received finishCall
   obtain ⟨_, fields, parsed, low, high⟩ := count_fields decoded
   have client := Session.history_trace (token := token) assembled appends.positive bound
@@ -569,7 +538,7 @@ public theorem planBefore_registered {name : String} {address : Std.Net.SocketAd
     Registered name address deadline limits snapshot plan before after (fun _ a b => a = b) := by
   unfold planBefore at ok
   split at ok
-  · cases (eio_pure_ok ok).1
+  · cases (Hydra.WP.EIO.pure_ok ok).1
   obtain ⟨_, token, extent, startRead, lastRead, submitted, read, cleanup⟩ := run_success ok
   obtain ⟨_, bound, opened, sealed, inputs, beginCall, appends, assembled,
     payload, finishCall, decoded⟩ := submitted
@@ -587,7 +556,7 @@ public theorem planWithFinishRetryBefore_registered {name : String} {address : S
       (FinishGap (unaryPayloadBefore name address deadline limits service)) := by
   unfold planWithFinishRetryBefore at ok
   split at ok
-  · cases (eio_pure_ok ok).1
+  · cases (Hydra.WP.EIO.pure_ok ok).1
   obtain ⟨_, token, extent, startRead, lastRead, submitted, read, cleanup⟩ := run_success ok
   obtain ⟨_, bound, opened, sealed, inputs, beginCall, appends, assembled,
     payload, finishCall, decoded⟩ := submitted

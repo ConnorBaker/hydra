@@ -1,5 +1,7 @@
 module
 
+public import HydraFoundationProof.WP
+
 public import HydraPlanningLaws.Forecast.Locality.Grouped.Cost
 public import HydraQueueNixLaws.Planning.WorkerLocality.Grouped.Trace
 import HydraQueueNixLaws.Planning.WorkerLocality.Grouped.Groups
@@ -14,7 +16,7 @@ open Hydra.Scheduler Hydra.Completion
 open Hydra.Controller.DurableQueue.RealizationEligibility (Policy)
 open Hydra.Scheduler.Locality.Grouped (Inventory coverage improves improves_cost)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 variable {offers : Capture} {policy : Policy}
 
@@ -34,7 +36,7 @@ public theorem destination_target (target : Target offers policy) :
       (target.route.claimant, target.selection.expected.derivationPath) := by
   simp [destination, target.captured, target.selection.decoded, target.claimant]
 
-variable {incumbent : Snapshot.Plan} {clock : IO Nat} {group : ObserveGroup} {s t : Token}
+variable {incumbent : Snapshot.Plan} {clock : IO Nat} {group : ObserveGroup} {s t : World}
   {advice : PhaseAdvice.Advice offers.snapshot incumbent}
 
 /-- A changed placement admits these actual observations. Under one stable

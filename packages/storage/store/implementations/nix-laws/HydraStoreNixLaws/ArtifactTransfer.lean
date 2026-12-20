@@ -7,7 +7,7 @@ public import HydraStoreNixLaws.Closure
 public import HydraStoreNixLaws.PublicationEvidence.Capture
 import all HydraStore.ArtifactTransfer
 import all HydraNix.Nix
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 /-! Relate the receipt for an independently identified artifact to the
 two Nix observations and the copy request between them. -/
@@ -17,43 +17,9 @@ namespace Hydra.Store.VerifiedTransfer
 open PublicationEvidence
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {nix : System.FilePath} {origin destination : Nix.Client}
     {originScope destinationScope : Scope} {root : Artifact}
-    {expected : Option String} {receipt : ArtifactReceipt root} {s t : Token}
-
-section
-set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : Token} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a u hx _ _ hf
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {ε α : Type} {a b : α} {s t : Token}
-    (ok : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hu ha ht => ⟨ha, hu.symm.trans ht⟩)
-
-private theorem eioPureSelf {ε α : Type} (a : α) (s : Token) :
-    (pure a : EIO ε α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hu => ⟨rfl, hu⟩)
-
-private theorem eioThrowAbsurd {ε α : Type} {e : ε} {a : α} {s t : Token} {P : Prop}
-    (ok : (throw e : EIO ε α) s = .ok a t) : P := by
-  apply Triple.of_ok ok
-  vcgen
-
-private theorem eioThrowSelf {ε α : Type} (e : ε) (s : Token) :
-    (throw e : EIO ε α) s = .error e s := by
-  apply Triple.error_of
-  vcgen
-
-end
+    {expected : Option String} {receipt : ArtifactReceipt root} {s t : World}
 
 /-- Every address has the same metadata in both observations. -/
 public theorem ArtifactReceipt.metadata_eq {root : Artifact} (receipt : ArtifactReceipt root)
@@ -131,11 +97,11 @@ public theorem copyArtifact_changed_closure {captured : PublicationEvidence.Rece
   dsimp only
   rw [EIO.bind_of_ok _ first]
   simp only [Option.all_some, beq_iff_eq, changed, ↓reduceIte]
-  exact EIO.bind_of_error _ (eioThrowSelf _ t)
+  exact EIO.bind_of_error _ (EIO.throw_eq _ t)
 
 /-- Even if the recipient already has the closure, a failed copy ends the
 operation with the same error and state. This gives no rollback guarantee. -/
-public theorem copyArtifact_copy_error {captured : PublicationEvidence.Receipt} {a : Token}
+public theorem copyArtifact_copy_error {captured : PublicationEvidence.Receipt} {a : World}
     {error : IO.Error} (same : originScope.storeDir = destinationScope.storeDir)
     (first : capture nix origin originScope #[root] none s = .ok captured a)
     (matched : expected.all (· == closureSha256 captured.table) = true)
@@ -154,35 +120,6 @@ end Hydra.Store.VerifiedTransfer
 namespace Hydra.Store.Nix
 
 open Availability Hydra.WP Std.WP
-
-local notation "World" => ST.Internal.Void IO.RealWorld
-
-section
-set_option experimental.vcgen true
-
-private theorem eioBindOk {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (ok : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  rename_i a u hx _ _ hf
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {ε α : Type} {a b : α} {s t : World}
-    (ok : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t :=
-  Triple.of_ok ok (Triple.pure a fun _ hu ha ht => ⟨ha, hu.symm.trans ht⟩)
-
-private theorem eioPureSelf {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s :=
-  Triple.ok_of (Triple.pure a fun _ hu => ⟨rfl, hu⟩)
-
-private theorem eioThrowAbsurd {ε α : Type} {e : ε} {a : α} {s t : World} {P : Prop}
-    (ok : (throw e : EIO ε α) s = .ok a t) : P := by
-  apply Triple.of_ok ok
-  vcgen
-
-end
 
 /-- The exact successful stock Nix invocation and the nonempty lines that
 the adapter returns. A query failure cannot supply even an empty answer. -/
@@ -211,7 +148,7 @@ private theorem query_iff (operation : String) :
     exact ⟨_, hrun, by simpa using hzero, rfl⟩
   · rintro ⟨result, run, exitCode, rfl⟩
     rw [EIO.bind_of_ok _ run, exitCode]
-    simpa using eioPureSelf _ t
+    simpa using EIO.pure_eq _ t
 
 end
 
@@ -403,7 +340,7 @@ private theorem checked_direct {xs : List String}
   induction xs generalizing s with
   | nil =>
     rw [checkReferences] at ok
-    obtain ⟨_, rfl⟩ := eioPureEq ok
+    obtain ⟨_, rfl⟩ := EIO.pure_ok ok
     exact ⟨fun _ _ => False, rfl, fun _ _ => id⟩
   | cons x xs ih =>
     apply Triple.of_ok ok
@@ -518,7 +455,7 @@ private theorem requisitesFor_calls {roots : List Artifact} {xs : List String}
   induction roots generalizing s xs with
   | nil =>
     rw [requisitesFor] at ok
-    obtain ⟨rfl, rfl⟩ := eioPureEq ok
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
     refine ⟨rfl, ?_⟩
     ext x
     simp [mem_referenceClosure]

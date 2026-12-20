@@ -2,7 +2,7 @@ module
 
 public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.Remote
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraWebLocalLaws.Jobsets.Inventory
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraJobsetApi.Service.Types
@@ -18,8 +18,7 @@ namespace Hydra.Web.Jobsets.DecisionStatus
 
 open Hydra.Completion Hydra.Jobset
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 /-- Classify terminal observations without consulting a cache or inferring
 a failure from absent work. -/
@@ -30,7 +29,7 @@ public theorem direct (history : Observation) (active : Bool) :
   rcases history with _ | _ | (_ | _ | _) <;> cases active <;> simp [directStatus]
 
 variable {service : RemoteService} {intent : SelectedIntent} {key : Key}
-  {s u t : Token} {observed : Option RunObservation}
+  {s u t : World} {observed : Option RunObservation}
 
 /-- An ordinary completion read supplies the status even when the process
 still remembers a successful worker call for this key. -/

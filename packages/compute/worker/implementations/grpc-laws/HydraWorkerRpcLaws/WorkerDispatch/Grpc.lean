@@ -5,7 +5,7 @@ public import HydraWorkerRpc.Grpc
 public import HydraWorker.WorkerDispatch
 import all HydraWorkerRpc.WorkerDispatch.Grpc
 import all HydraWorkerRpc.Grpc
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.WorkerDispatch
 
@@ -14,10 +14,8 @@ namespace GrpcObservation
 open Hydra.Agent.Control (DispatchHandle Snapshot)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 variable {call : String → String → ByteArray → IO _root_.Grpc.CallResult}
-    {h : DispatchHandle} {snap : Snapshot} {s t : Token}
+    {h : DispatchHandle} {snap : Snapshot} {s t : World}
 
 /-- A successful observation by the scoped client has the same handle,
 scope, snapshot and IO boundaries at the native unary adapter. -/

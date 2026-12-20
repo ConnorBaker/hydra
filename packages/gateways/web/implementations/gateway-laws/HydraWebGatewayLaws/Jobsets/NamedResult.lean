@@ -4,21 +4,20 @@ public import HydraWeb.Jobsets.NamedResult
 public import HydraWorkerServer.Grpc
 public import HydraWorkerServerLaws.Grpc
 public import HydraWebGatewayLaws.Jobsets.NamedResult.Runtime
+public import HydraFoundationProof.WP
 import HydraNixExecutionLaws.NativeResult
 import all HydraWeb.Jobsets.NamedResult
 
 namespace Hydra.Web.Jobsets.NamedResult
 
-open Hydra.Agent Hydra.Agent.Control
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.Agent Hydra.Agent.Control Hydra.WP
 
 /-- If the corresponding worker interpreter served the positive reply,
 the result really names its checked bundle's single output. This does
 not prove physical delivery, current availability or retention. -/
 public theorem interpreted {q : Query} {r : Result q} {snap : Snapshot}
     {worker : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
-    {s t : Token} (served : Agent.Grpc.Interpreted worker r.handle snap s t)
+    {s t : World} (served : Agent.Grpc.Interpreted worker r.handle snap s t)
     (positive : snap.localReply = some (.ok r.evidence)) :
     ∃ observed bundle, worker.observe r.handle s = .ok (some observed) t ∧
       observed.reply = some (.ok bundle) ∧ bundle.derivationPath = q.derivationPath ∧

@@ -5,6 +5,7 @@ public import HydraEvaluationLaws.Remote.Snapshot
 public import HydraAuthority.AuthorityPromotion
 import all HydraAuthority.AuthorityPromotion
 import all HydraIngestion.Remote
+public import HydraFoundationProof.WP
 
 /-! The byte journal at a protected cut. The logical entry for a seal binds
 both the count and outcome. This projection of an applied snapshot is not a
@@ -15,6 +16,7 @@ namespace Hydra.Evaluator.Remote.PageHistory
 
 open Journal (Attempt Terminal ReportAt)
 open Hydra.AuthorityPromotion (State)
+open Hydra.WP
 
 /-- The protected observations of one provisioned attempt, in commit order. -/
 public inductive Entry where
@@ -105,7 +107,7 @@ has a witness at the requested authority and attempt, including the first
 retained row if present and the marker visible at that snapshot. No guarantee
 of delivery, producer progress or future service is required. -/
 @[expose] public def Probe (state : State Entry) (reader : Journal.Reader ByteArray ByteArray ByteArray)
-    (attempt : Attempt) (initial : ST.Internal.Void IO.RealWorld) : Prop :=
+    (attempt : Attempt) (initial : World) : Prop :=
   ∀ page final, reader.readPage attempt 0 1 initial = .ok (.page page) final →
     ∃ snap, Served state attempt snap ∧ page.source = snap.source ∧
       page.reports.toList.map (·.report) = snap.rows.take 1 ∧ page.terminal = snap.terminal
@@ -119,7 +121,7 @@ public structure ProtectedReplay (state : State Entry) (first : Cursor ByteArray
   recorded : ∀ entry ∈ rows, ∃ snap, Covered state first.attempt snap ∧
     snap.rows[entry.ordinal]? = some entry.report
 
-variable {first last : Cursor ByteArray ByteArray ByteArray} {initial final : ST.Internal.Void IO.RealWorld}
+variable {first last : Cursor ByteArray ByteArray ByteArray} {initial final : World}
   {rows : List (ReportAt ByteArray)}
 
 /-- A finite replay, including a retry after an interrupted poll, retains an

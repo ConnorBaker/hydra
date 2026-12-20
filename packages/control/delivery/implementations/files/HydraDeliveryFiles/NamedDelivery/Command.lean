@@ -59,11 +59,10 @@ private def Sender.route (config : Sender) : IO (Option DirectRoute) := do
   | _, _ => throw (IO.userError "expected exactly one named delivery publisher or socket")
 
 private def localClaim (order : Order) : IO NamedReceipt.Claim := do
-  let claim ← IO.ofExcept order.check
-  let (_, work) ← IO.ofExcept (Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor)
-  unless work.targetStore == some "local" && work.storeDir == some "/nix/store" do
+  let checked ← IO.ofExcept order.validate
+  unless checked.work.targetStore == some "local" && checked.work.storeDir == some "/nix/store" do
     throw (IO.userError "expected a local named delivery source")
-  return claim
+  return checked.claim
 
 private def checkRoute (order : Order) (host receiver : String)
     (port maxBytes : Nat) : IO NamedReceipt.Claim := do

@@ -6,7 +6,7 @@ public import HydraMetering.EvaluationCost
 public import Mathlib.Data.List.Chain
 import all HydraMetering.PhaseSampler
 import all HydraMetering.PhaseAccounting
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import HydraMeteringLaws.EvaluationCost
 
 namespace Hydra.Usage.PhaseAccounting
@@ -15,8 +15,6 @@ open PhaseSampler PhaseProfile
 
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
 section
 set_option experimental.vcgen true
 
@@ -24,7 +22,7 @@ set_option experimental.vcgen true
 If it fails, returns nothing or reports another incarnation, collection returns
 no profile at that read's final state, for any choice of wait action. -/
 public theorem collect_first_unavailable (source : Source) (limit : Nat) (wait : IO Unit)
-    {s t : Token} (positive : 0 < limit)
+    {s t : World} (positive : 0 < limit)
     (valid : validateAttribution source.execution source.incarnation source.worker
       source.workKey (some source.scope) = .ok ())
     (lost : source.read s = .ok none t ∨ (∃ e, source.read s = .error e t) ∨

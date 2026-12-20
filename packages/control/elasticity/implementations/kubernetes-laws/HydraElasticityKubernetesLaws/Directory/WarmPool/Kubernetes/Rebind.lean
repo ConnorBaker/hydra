@@ -4,7 +4,7 @@ public import HydraElasticityKubernetesLaws.WarmPool.Readiness
 public import HydraElasticityLaws.WarmPool.Contraction
 import all HydraElasticityKubernetes.WarmPool
 import all HydraElasticityKubernetesLaws.WarmPool.Readiness
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.WarmPool.Kubernetes
 
@@ -14,27 +14,10 @@ open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem eioBindOk {α β : Type} {x : IO α} {f : α → IO β} {b : β} {s t : Token}
-    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  vcgen
-  rename_i a u hx _ _ hf hb ht
-  subst hb ht
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {α : Type} {a b : α} {s t : Token}
-    (h : (pure a : IO α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  vcgen
-  · assumption
-  · assumption
-
 /-- In a serialized hot turn the Deployment observation consumed by the
 write still denotes the desired replica. The caller supplies the reference
 history from provider creation through this particular swap. -/
-public def HotCache (allocated consumed : Token) (version : String) : Prop :=
+public def HotCache (allocated consumed : World) (version : String) : Prop :=
   ∀ (last : IO.Ref (Option Observation)) (before : Observation) u v,
     (do IO.mkRef none : IO (IO.Ref (Option Observation))) allocated = .ok last u →
     (do last.swap none : IO (Option Observation)) consumed = .ok (some before) v →
@@ -43,7 +26,7 @@ public def HotCache (allocated consumed : Token) (version : String) : Prop :=
 /-- The merge patch requests exactly one replica and carries the Deployment
 UID and read version. No template is supplied. -/
 public def Refresh (config : Config) (target : Target) (version revision : String)
-    (reply : Json) (s t : Token) : Prop :=
+    (reply : Json) (s t : World) : Prop :=
   ∃ exe args, config.client = .ok (exe, args) ∧
     let body := Json.mkObj [
       ("metadata", Json.mkObj [("uid", toJson target.uid), ("resourceVersion", toJson version),
@@ -56,7 +39,7 @@ public def Refresh (config : Config) (target : Target) (version revision : Strin
 /-- From the cached read to the saved acknowledgment for this turn.
 The activation marker stays fixed and the Deployment version changes. -/
 public def ReissuedAt (config : Config) (history scope : String) (target : Target)
-    (version : String) (a b s t : Token) (toVersion : String) : Prop :=
+    (version : String) (a b s t : World) (toVersion : String) : Prop :=
   toVersion ≠ version ∧
   ∃ (last : IO.Ref (Option Observation)) (pending : IO.Ref (Option (String × Observation)))
       (before ack : Observation), ∃ bytes revision reply r u x y,
@@ -75,11 +58,11 @@ public def ReissuedAt (config : Config) (history scope : String) (target : Targe
 
 /-- A hot reissue together with its returned Deployment version. -/
 public def Reissued (config : Config) (history scope : String) (target : Target)
-    (version : String) (a b s t : Token) : Prop :=
+    (version : String) (a b s t : World) : Prop :=
   ∃ next, ReissuedAt config history scope target version a b s t next
 
 variable {config : Config} {target : Target} {history scope : String}
-  {p : Provider} {a b s t : Token}
+  {p : Provider} {a b s t : World}
 
 /-- The acknowledgment itself suffices to exclude older conditional
 writes on this same Deployment. Pair both observed versions with their
@@ -101,17 +84,17 @@ public theorem refresh {claimant : UInt64} {version : String}
     (write : p.set claimant version true s = .ok () t) :
     target.claimant = claimant ∧ Reissued config history scope target version a b s t := by
   unfold provider providerFor at created
-  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := eioBindOk created
-  obtain ⟨configured, rfl⟩ := ofExcept_ok client
+  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EIO.bind_ok created
+  obtain ⟨configured, rfl⟩ := IO.ofExcept_ok client
   dsimp only [Prod.fst, Prod.snd] at rest
   by_cases valid : (validName target.name && !target.uid.trimAscii.isEmpty) = true
   · rw [ite_eq_left valid] at rest
-    obtain ⟨last, _, allocated, r1⟩ := eioBindOk rest
-    obtain ⟨pending, _, saved, r2⟩ := eioBindOk r1
-    obtain ⟨eqP, rfl⟩ := eioPureEq r2
+    obtain ⟨last, _, allocated, r1⟩ := EIO.bind_ok rest
+    obtain ⟨pending, _, saved, r2⟩ := EIO.bind_ok r1
+    obtain ⟨eqP, rfl⟩ := EIO.pure_ok r2
     cases eqP
     dsimp only at write
-    obtain ⟨seen, _, pop, r3⟩ := eioBindOk write
+    obtain ⟨seen, _, pop, r3⟩ := EIO.bind_ok write
     cases seen with
     | none => apply Triple.of_ok r3; vcgen
     | some before =>
@@ -121,20 +104,20 @@ public theorem refresh {claimant : UInt64} {version : String}
         simp only [Bool.and_eq_true, beq_iff_eq] at same
         have desired := hot last before _ _ allocated pop same.2
         simp only [desired, Bool.not_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte] at r3
-        obtain ⟨bytes, x, nonce, r4⟩ := eioBindOk r3
-        obtain ⟨revision, z, rev, r4⟩ := eioBindOk r4
-        obtain ⟨reply, y, patchCall, r5⟩ := eioBindOk r4
-        obtain ⟨revEq, rfl⟩ := eioPureEq rev
+        obtain ⟨bytes, x, nonce, r4⟩ := EIO.bind_ok r3
+        obtain ⟨revision, z, rev, r4⟩ := EIO.bind_ok r4
+        obtain ⟨reply, y, patchCall, r5⟩ := EIO.bind_ok r4
+        obtain ⟨revEq, rfl⟩ := EIO.pure_ok rev
         unfold invoke at patchCall
-        obtain ⟨output, _, ran, returned⟩ := eioBindOk patchCall
+        obtain ⟨output, _, ran, returned⟩ := EIO.bind_ok patchCall
         have zero : output.exitCode = 0 := by
           split at returned
           · exact beq_iff_eq.mp (by assumption)
           · apply Triple.of_ok returned; vcgen
         rw [ite_eq_left (beq_iff_eq.mpr zero)] at returned
-        obtain ⟨parsed, rfl⟩ := ofExcept_ok returned
-        obtain ⟨ack, _, checked, r6⟩ := eioBindOk r5
-        obtain ⟨decoded, rfl⟩ := ofExcept_ok checked
+        obtain ⟨parsed, rfl⟩ := IO.ofExcept_ok returned
+        obtain ⟨ack, _, checked, r6⟩ := EIO.bind_ok r5
+        obtain ⟨decoded, rfl⟩ := IO.ofExcept_ok checked
         split at r6
         · rename_i valid
           simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at valid
@@ -146,7 +129,7 @@ public theorem refresh {claimant : UInt64} {version : String}
   · rw [ite_eq_right valid] at rest; apply Triple.of_ok rest; vcgen
 
 variable {ledger : Ledger} {worker : Worker} {clock : IO Nat} {since : Option Idle}
-  {grace now : Nat} {d : Demand} {first : View} {i : WorkerInstance} {u v w : Token}
+  {grace now : Nat} {d : Demand} {first : View} {i : WorkerInstance} {u v w : World}
 
 /-- A charged activation after a change of Pod. Read the first and last
 inventories separately, with the versioned reissue in between. Only the
@@ -174,27 +157,27 @@ public theorem charged_rebind {idle : Option Idle}
       ledger.reopen worker.claimant j y = .ok () t := by
   obtain ⟨key, doc, rev, list, previous, decoded, eligible⟩ := observed created read serving
   rw [Contraction.charged_retry demand tick read charged serving different] at ok
-  obtain ⟨⟨⟩, x, write, rest⟩ := eioBindOk ok
-  obtain ⟨fresh, y, got, rest⟩ := eioBindOk rest
+  obtain ⟨⟨⟩, x, write, rest⟩ := EIO.bind_ok ok
+  obtain ⟨fresh, y, got, rest⟩ := EIO.bind_ok rest
   cases active : fresh.serving with
-  | none => simp only [active] at rest; cases (eioPureEq rest).1
+  | none => simp only [active] at rest; cases (EIO.pure_ok rest).1
   | some j =>
     simp only [active] at rest
     split at rest
     · rename_i changed
-      obtain ⟨⟨⟩, _, reopen, done⟩ := eioBindOk rest
-      obtain ⟨_, rfl⟩ := eioPureEq done
+      obtain ⟨⟨⟩, _, reopen, done⟩ := EIO.bind_ok rest
+      obtain ⟨_, rfl⟩ := EIO.pure_ok done
       obtain ⟨_, next, revision, pods, docs, parsed, ready⟩ := observed created got active
       simp only [Bool.and_eq_true, bne_iff_ne] at changed
       exact ⟨key, doc, rev, list, x, fresh, y, next, revision, pods, j,
         previous, decoded, eligible, write, (refresh created hot write).2,
         got, docs, parsed, changed.1, changed.2, ready, active, reopen⟩
-    · cases (eioPureEq rest).1
+    · cases (EIO.pure_ok rest).1
 
 /-- The read cache survives to the idle close, and nonce allocation succeeds.
 This premise identifies the cache by the provider's allocation, independently
 of the outcome of the subsequent command. -/
-public def ZeroCache (allocated consumed issued : Token) (version revision : String)
+public def ZeroCache (allocated consumed issued : World) (version revision : String)
     (activation : Option String) (generation : Nat) : Prop :=
   ∀ (last : IO.Ref (Option Observation)) r,
     (do IO.mkRef none : IO (IO.Ref (Option Observation))) allocated = .ok last r →
@@ -234,7 +217,7 @@ public def sendZero (exe : System.FilePath) (args : Array String) (config : Conf
 public def ConfiguredClient (config : Config) (exe : System.FilePath) (args : Array String) : Prop :=
   config.client = .ok (exe, args)
 
-variable {revision : String} {activation : Option String} {generation : Nat} {x : Token}
+variable {revision : String} {activation : Option String} {generation : Nat} {x : World}
 
 /-- The installed idle turn has this continuation even when the PATCH
 commits and the client subsequently reports an error. -/
@@ -249,14 +232,14 @@ public theorem closing_zero
           >>= fun _ => pure (none, Action.scaledDown) : IO _) x := by
   rw [turn.result]
   unfold provider providerFor at created
-  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := eioBindOk created
-  obtain ⟨configured, rfl⟩ := ofExcept_ok client
+  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EIO.bind_ok created
+  obtain ⟨configured, rfl⟩ := IO.ofExcept_ok client
   dsimp only [Prod.fst, Prod.snd] at rest
   by_cases valid : (validName target.name && !target.uid.trimAscii.isEmpty) = true
   · rw [ite_eq_left valid] at rest
-    obtain ⟨last, _, allocated, r1⟩ := eioBindOk rest
-    obtain ⟨pending, _, _, r2⟩ := eioBindOk r1
-    obtain ⟨eqP, rfl⟩ := eioPureEq r2
+    obtain ⟨last, _, allocated, r1⟩ := EIO.bind_ok rest
+    obtain ⟨pending, _, _, r2⟩ := EIO.bind_ok r1
+    obtain ⟨eqP, rfl⟩ := EIO.pure_ok r2
     cases eqP
     dsimp only
     refine ⟨exe, args, configured, ?_⟩
@@ -272,7 +255,7 @@ public theorem closing_zero
 A later checked write for the same target separates that precondition from
 every subsequent comparison in the same non-reusing provider history. -/
 public theorem fenced_zero {fromVersion toVersion : String} {version : Nat → String}
-    {read start later : Nat} {a' b' s' t' : Token}
+    {read start later : Nat} {a' b' s' t' : World}
     (created : provider config history scope target a = .ok p b)
     (key : target.claimant = worker.claimant)
     (turn : Contraction.Closing ledger p grace clock worker since s w d first)

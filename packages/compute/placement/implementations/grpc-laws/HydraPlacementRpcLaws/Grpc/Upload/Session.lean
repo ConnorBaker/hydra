@@ -8,18 +8,6 @@ import all HydraPlacementRpcLaws.Grpc.Upload.Response
 import all HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraFoundationProof.WP
 
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : Hydra.WP.World}
-    (h : (Pure.pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Hydra.WP.Triple.of_ok h
-  vcgen
-  all_goals assumption
-
-end
-
 /-! Link the native client's request and result partitions to the successful
 caller session. The premises say nothing about delivery to the planner
 or the outcome of best-effort cleanup. -/
@@ -181,7 +169,7 @@ public theorem planBefore_invalidRequest {host : String} {address : Std.Net.Sock
   unfold planBefore at failed
   split at failed
   · simp only [finishRefusal, valid] at failed
-    obtain ⟨hf, rfl⟩ := eio_pure_ok failed
+    obtain ⟨hf, rfl⟩ := Hydra.WP.EIO.pure_ok failed
     cases hf
     exact .inl ⟨rfl, rfl, by assumption⟩
   right

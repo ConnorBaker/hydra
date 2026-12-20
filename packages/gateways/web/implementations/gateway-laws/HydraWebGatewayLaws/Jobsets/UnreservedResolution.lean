@@ -1,6 +1,6 @@
 module
 
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.Remote
 import all HydraDirect.JobsetDispatch
@@ -17,7 +17,7 @@ namespace Hydra.Web.Jobsets.UnreservedResolution
 open Hydra.Controller Hydra.Completion
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 /-- Build the admission key passed to the runtime observer for this attempt and selection. -/
 @[expose] public def admission (run : DurableReceipt) (intent : SelectedIntent)
@@ -25,12 +25,7 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
   ⟨⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩,
     ⟨intent.origin.name, intent.origin.selection⟩, ⟨evidence.derivationPath, evidence.outputs⟩⟩
 
-private theorem lift {α} {f : BaseIO α} {a : α} {s t : Token} (h : f s = ⟨a,t⟩) :
-    (liftM f : IO α) s = .ok a t := by
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in
-  apply Triple.ok_of; vcgen <;> (rename_i h'; rw [h] at h'; cases h'; rfl)
-
-private theorem through {α β} {f : IO α} {a : α} {s t : Token}
+private theorem through {α β} {f : IO α} {a : α} {s t : World}
     (k : α → IO β) (cleanup : IO Unit) (h : f s = .ok a t) :
     tryFinally (f >>= k) cleanup s = tryFinally (k a) cleanup t := by
   open Hydra.WP Std.WP in
@@ -70,7 +65,7 @@ private theorem associate {α β γ : Type} (call : IO α) (next : α → IO β)
 
 variable {service : RemoteService} {run : DurableReceipt} {intent : SelectedIntent}
   {key : Key} {runtime : Runtime} {evidence : WorkEvidence} {origin : String}
-  {assignment : Authorized.Assignment} {s u v w x y z : Token}
+  {assignment : Authorized.Assignment} {s u v w x y z : World}
 
 variable (direct : RemoteService.dispatcher service s = .ok (runtime, origin) u)
   (decoded : WorkEvidence.decode intent u = .ok evidence v)
@@ -140,9 +135,9 @@ public theorem unconfirmed {message : String}
   rw [Hydra.WP.EIO.bind_of_ok _ reserved, Hydra.WP.EIO.bind_of_ok _ assigned]
   dsimp only
   unfold Hydra.Web.Jobsets.RemoteService.observeBuild Hydra.Web.Jobsets.RemoteService.withBuildActivity
-  rw [Hydra.WP.EIO.bind_of_ok _ (lift active)]
+  rw [Hydra.WP.EIO.bind_of_ok _ (a := ()) (t := y) (by rw [EIO.lift_BaseIO_eq, active])]
   rw [associate]
-  erw [through _ _ (lift seen)]
+  erw [through _ _ (a := .error (.unconfirmed message)) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
   unfold noteUnconfirmed note
   simp only [Except.map, Except.mapError]
   apply congrArg (fun (action : IO Unit) => tryFinally action (clear service run key) z)
@@ -177,9 +172,9 @@ public theorem refused {message : String}
   rw [Hydra.WP.EIO.bind_of_ok _ reserved, Hydra.WP.EIO.bind_of_ok _ assigned]
   dsimp only
   unfold Hydra.Web.Jobsets.RemoteService.observeBuild Hydra.Web.Jobsets.RemoteService.withBuildActivity
-  rw [Hydra.WP.EIO.bind_of_ok _ (lift active)]
+  rw [Hydra.WP.EIO.bind_of_ok _ (a := ()) (t := y) (by rw [EIO.lift_BaseIO_eq, active])]
   rw [associate]
-  erw [through _ _ (lift seen)]
+  erw [through _ _ (a := .error (.failed message)) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
   unfold recordRefusal clear note
   simp only [Except.map, Except.mapError, JobsetDispatch.Failure.message]
   rw [associate]

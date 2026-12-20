@@ -21,22 +21,6 @@ open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
 
-private theorem eioBindOk {α β : Type} {x : IO α} {f : α → IO β} {b : β}
-    {s t : ST.Internal.Void IO.RealWorld}
-    (h : (x >>= f) s = .ok b t) : ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  vcgen
-  rename_i a u hx _ _ hf hb ht
-  subst hb ht
-  exact ⟨a, u, hx, hf⟩
-
-private theorem eioPureEq {α : Type} {a b : α} {s t : ST.Internal.Void IO.RealWorld}
-    (h : (pure a : IO α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  vcgen
-  · assumption
-  · assumption
-
 private theorem withdrawn_disabled {id r gate snapshot}
     (gone : snapshot.lookup (.realization r.claimant) = none)
     (changed : snapshot.revision (.realization r.claimant) ≠ 0) :
@@ -90,15 +74,6 @@ private theorem hostReply_stopped {o desired actor s t decision effect}
     exact ⟨rfl, stopped, reply.symm⟩
   · obtain ⟨rfl, _, rfl, stopped⟩ := WarmPool.Host.stop run
     exact ⟨rfl, stopped, reply.symm⟩
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private theorem parsed {x : Except String α} {s t : Token} {value : α}
-    (ok : IO.ofExcept x s = .ok value t) : x = .ok value ∧ s = t := by
-  apply Triple.of_ok ok
-  vcgen
-  · rename_i a h ha ht; subst ha ht; exact h
-  · assumption
 
 open WarmPool.Postgres.Managed.Intake.Lease in
 private theorem sameTerm {a b : Term} (ok : (a == b) = true) : a = b := by
@@ -174,11 +149,11 @@ private theorem handoff_ok {c : HostConfig} {psql expected holder confirm s t re
   | none => rw [mounted] at callback; apply Triple.of_ok callback; vcgen
   | some prior =>
     rw [mounted] at callback
-    obtain ⟨text, p, read, rest⟩ := eioBindOk callback
-    obtain ⟨intent, i, json, rest⟩ := eioBindOk rest
-    obtain ⟨⟨fromTerm, target⟩, j, fieldsOk, rest⟩ := eioBindOk rest
-    obtain ⟨decoded, rfl⟩ := parsed json
-    obtain ⟨decodedFields, rfl⟩ := parsed fieldsOk
+    obtain ⟨text, p, read, rest⟩ := EIO.bind_ok callback
+    obtain ⟨intent, i, json, rest⟩ := EIO.bind_ok rest
+    obtain ⟨⟨fromTerm, target⟩, j, fieldsOk, rest⟩ := EIO.bind_ok rest
+    obtain ⟨decoded, rfl⟩ := IO.ofExcept_ok json
+    obtain ⟨decodedFields, rfl⟩ := IO.ofExcept_ok fieldsOk
     obtain ⟨predecessor, successor⟩ := decoded_pair decodedFields
     by_cases valid : (fromTerm == prior && target == holder) = true
     · simp only [valid, ↓reduceIte] at rest
@@ -193,17 +168,17 @@ private theorem handoff_ok {c : HostConfig} {psql expected holder confirm s t re
       have ordered : ∃ q, (if confirm then p = q else Lease.Handoff tx c.fleet fromTerm target false p q) ∧
           check q = .ok (effect, result) w := by
         cases confirm
-        · obtain ⟨_, q', issued, confirmed⟩ := eioBindOk rest
-          obtain ⟨_, q, sent, unit⟩ := eioBindOk issued
-          obtain ⟨_, rfl⟩ := eioPureEq unit
+        · obtain ⟨_, q', issued, confirmed⟩ := EIO.bind_ok rest
+          obtain ⟨_, q, sent, unit⟩ := EIO.bind_ok issued
+          obtain ⟨_, rfl⟩ := EIO.pure_ok unit
           exact ⟨q, (Lease.transferred.mp sent).1, confirmed⟩
         · exact ⟨p, rfl, rest⟩
       obtain ⟨q, issued, confirmed⟩ := ordered
       unfold check at confirmed
-      obtain ⟨yes, w, positive, reply⟩ := eioBindOk confirmed
+      obtain ⟨yes, w, positive, reply⟩ := EIO.bind_ok confirmed
       cases yes
       · apply Triple.of_ok reply; vcgen
-      obtain ⟨eqPair, rfl⟩ := eioPureEq reply
+      obtain ⟨eqPair, rfl⟩ := EIO.pure_ok reply
       cases eqPair
       exact ⟨h, a, b, d, v, u, fromTerm, text, p, intent, q, w, e, checkedFile, file, lock,
         comparison, comparison.version.1, comparison.version.2.2.trans installed,
@@ -241,11 +216,11 @@ private theorem hostTurn_stopped {c : HostConfig} {psql nixStore expected s t}
   unfold hostTurn at ok
   obtain ⟨h, a, b, d, v, u, effect, w, e, checkedFile, file, lock, comparison, callback, applied, unlock⟩ :=
     Systemd.turn_ok ok
-  obtain ⟨desired, p, intent, acquired⟩ := eioBindOk callback
-  obtain ⟨owner, q, epoch, registered⟩ := eioBindOk acquired
-  obtain ⟨directory, r, opened, decision⟩ := eioBindOk registered
-  obtain ⟨outcome, token, run, reply⟩ := eioBindOk decision
-  obtain ⟨eqReply, same⟩ := eioPureEq reply
+  obtain ⟨desired, p, intent, acquired⟩ := EIO.bind_ok callback
+  obtain ⟨owner, q, epoch, registered⟩ := EIO.bind_ok acquired
+  obtain ⟨directory, r, opened, decision⟩ := EIO.bind_ok registered
+  obtain ⟨outcome, token, run, reply⟩ := EIO.bind_ok decision
+  obtain ⟨eqReply, same⟩ := EIO.pure_ok reply
   subst token
   obtain ⟨rfl, stopped, branch⟩ := hostReply_stopped run eqReply
   refine ⟨h, a, b, d, v, u, p, owner, q, directory, r, effect, w, e, checkedFile, file, lock, comparison,

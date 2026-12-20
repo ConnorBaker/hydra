@@ -14,7 +14,7 @@ import all HydraQueueSQLite.BuildIngress.Read
 import all HydraQueue.BuildIngress
 import all HydraSystemLaws.Queue.BuildIngress.SQLite
 import all HydraCompletionApi.Completion
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 public import HydraQueueLaws.BuildIngress
 
 /-! Submit and Observe identify configured lookups or registration calls. Matching observations to one protected database history
@@ -26,30 +26,7 @@ open Hydra.Completion (Key)
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open Lean (Json)
 open Hydra.WP Std.WP
-local notation "World" => ST.Internal.Void IO.RealWorld
 
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro; apply Exists.intro; constructor <;> assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
-
-private theorem eio_pure_eq {ε α : Type} (a : α) (s : World) :
-    (pure a : EIO ε α) s = .ok a s := by
-  apply Triple.ok_of
-  set_option experimental.vcgen true in vcgen
-
-private theorem eio_throw_ok {ε α : Type} {e : ε} {b : α} {s t : World}
-    (h : (throw e : EIO ε α) s = .ok b t) : False := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
 variable {scope : Scope} {service : Service} {a b u v : World} {config : Json}
   {id : Identity} {build : Build} {key : Key} {db : SQLite.Backend}
   {targets : Array (Build × ByteArray)}
@@ -121,35 +98,35 @@ public theorem refusal_iff {result : Result}
     rw [opened.2.1] at called
     change SQLite.submit db targets id build a = _ at called
     unfold SQLite.submit at called
-    obtain ⟨saved, mid, looked, rest⟩ := eio_bind_ok called
+    obtain ⟨saved, mid, looked, rest⟩ := EIO.bind_ok called
     cases saved with
     | some binding =>
       obtain ⟨stored, found, json⟩ := binding
-      obtain ⟨returned, rfl⟩ := eio_pure_ok rest
+      obtain ⟨returned, rfl⟩ := EIO.pure_ok rest
       obtain ⟨tag, different⟩ := replay_refused negative returned
       exact .inl ⟨tag, stored, found, json, looked, different⟩
     | none =>
       refine .inr ⟨mid, looked, ?_⟩
       generalize picked : targets.find? (·.1 == build) = chosen at rest
       cases chosen with
-      | none => obtain ⟨rfl, rfl⟩ := eio_pure_ok rest; exact .inl ⟨rfl, rfl, rfl⟩
+      | none => obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest; exact .inl ⟨rfl, rfl, rfl⟩
       | some candidate =>
         obtain ⟨work, bytes⟩ := candidate
         have matchesBuild := Array.find?_some picked
         have same : work = build := eq_of_beq matchesBuild
         subst work
         refine .inr ⟨bytes, rfl, ?_⟩
-        obtain ⟨answer, cut, issued, finish⟩ := eio_bind_ok rest
+        obtain ⟨answer, cut, issued, finish⟩ := EIO.bind_ok rest
         cases answer with
-        | exhausted => obtain ⟨rfl, rfl⟩ := eio_pure_ok finish; exact .inl ⟨rfl, issued⟩
-        | registered k => obtain ⟨heq, _⟩ := eio_pure_ok finish; exact (negative k heq.symm).elim
+        | exhausted => obtain ⟨rfl, rfl⟩ := EIO.pure_ok finish; exact .inl ⟨rfl, issued⟩
+        | registered k => obtain ⟨heq, _⟩ := EIO.pure_ok finish; exact (negative k heq.symm).elim
         | conflict =>
-          obtain ⟨saved, last, read, endCall⟩ := eio_bind_ok finish
+          obtain ⟨saved, last, read, endCall⟩ := EIO.bind_ok finish
           cases saved with
-          | none => exact (eio_throw_ok endCall).elim
+          | none => exact (EIO.throw_ok_absurd endCall).elim
           | some binding =>
             obtain ⟨stored, found, json⟩ := binding
-            obtain ⟨returned, rfl⟩ := eio_pure_ok endCall
+            obtain ⟨returned, rfl⟩ := EIO.pure_ok endCall
             obtain ⟨tag, different⟩ := replay_refused negative returned
             exact .inr ⟨tag, cut, issued, stored, found, json, read, different⟩
   · rintro ⟨db, targets, opened, trace⟩
@@ -160,17 +137,17 @@ public theorem refusal_iff {result : Result}
     · refine (EIO.bind_of_ok _ read).trans ?_
       unfold replay
       simp only [different, ↓reduceIte]
-      exact eio_pure_eq _ b
+      exact EIO.pure_eq _ b
     refine (EIO.bind_of_ok _ miss).trans ?_
     rcases choices with ⟨rfl, missing, rfl⟩ | ⟨bytes, picked, attempts⟩
-    · rw [missing]; exact eio_pure_eq _ mid
+    · rw [missing]; exact EIO.pure_eq _ mid
     rw [picked]
     rcases attempts with ⟨rfl, issued⟩ | ⟨rfl, cut, issued, saved, k, json, read, different⟩
-    · exact (EIO.bind_of_ok _ issued).trans (eio_pure_eq _ b)
+    · exact (EIO.bind_of_ok _ issued).trans (EIO.pure_eq _ b)
     refine (EIO.bind_of_ok _ issued).trans ((EIO.bind_of_ok _ read).trans ?_)
     unfold replay
     simp only [different, ↓reduceIte]
-    exact eio_pure_eq _ b
+    exact EIO.pure_eq _ b
 
 /-- A registered Observe starts with the checked lookup of this build
 and key. Its later decision and grant come from a separate read. -/
@@ -254,38 +231,38 @@ public theorem submit_origin
   rw [opened.2.1] at called
   change SQLite.submit db targets id build a = _ at called
   unfold SQLite.submit at called
-  obtain ⟨saved, mid, looked, rest⟩ := eio_bind_ok called
+  obtain ⟨saved, mid, looked, rest⟩ := EIO.bind_ok called
   cases saved with
   | some binding =>
     obtain ⟨stored, found, json⟩ := binding
-    obtain ⟨matchesResult, rfl⟩ := eio_pure_ok rest
+    obtain ⟨matchesResult, rfl⟩ := EIO.pure_ok rest
     obtain ⟨rfl, rfl⟩ := (replay_registered_iff ..).mp matchesResult
     obtain ⟨bytes, stored⟩ := stored_lookup looked
     exact ⟨bytes, db, targets, opened, .inl ⟨json, looked, stored⟩⟩
   | none =>
     generalize picked : targets.find? (·.1 == build) = chosen at rest
     cases chosen with
-    | none => cases (eio_pure_ok rest).1
+    | none => cases (EIO.pure_ok rest).1
     | some candidate =>
       obtain ⟨work, bytes⟩ := candidate
       have matchResult := Array.find?_some picked
       have same : work = build := eq_of_beq matchResult
       subst work
-      obtain ⟨answer, cut, issued, finish⟩ := eio_bind_ok rest
+      obtain ⟨answer, cut, issued, finish⟩ := EIO.bind_ok rest
       cases answer with
-      | exhausted => cases (eio_pure_ok finish).1
+      | exhausted => cases (EIO.pure_ok finish).1
       | registered =>
-        obtain ⟨heq, rfl⟩ := eio_pure_ok finish
+        obtain ⟨heq, rfl⟩ := EIO.pure_ok finish
         cases heq
         exact ⟨bytes, db, targets, opened, .inr ⟨mid, bytes, looked,
           picked, .inl ⟨rfl, issued⟩⟩⟩
       | conflict =>
-        obtain ⟨saved, last, read, endCall⟩ := eio_bind_ok finish
+        obtain ⟨saved, last, read, endCall⟩ := EIO.bind_ok finish
         cases saved with
-        | none => exact (eio_throw_ok endCall).elim
+        | none => exact (EIO.throw_ok_absurd endCall).elim
         | some binding =>
           obtain ⟨stored, found, json⟩ := binding
-          obtain ⟨matchesResult, rfl⟩ := eio_pure_ok endCall
+          obtain ⟨matchesResult, rfl⟩ := EIO.pure_ok endCall
           obtain ⟨rfl, rfl⟩ := (replay_registered_iff ..).mp matchesResult
           obtain ⟨frozen, stored⟩ := stored_lookup read
           exact ⟨frozen, db, targets, opened, .inr ⟨mid, bytes, looked,

@@ -31,15 +31,13 @@ local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
 local notation "Config" => PostgresAdmission.Identity.Config
 
-local notation "Token" => World
-
 section
 set_option experimental.vcgen true
 
 /-- Every retry answer follows a checked observation of the original
 abstaining registration, including a historical successor receipt answer. -/
 public theorem accepted {id : JournalAuthority.Id} {source writer : Tx} {c : Config} {route : Protected ε id}
-    {decode quiescent intent authorize result} {s t : Token}
+    {decode quiescent intent authorize result} {s t : World}
     (ran : run source writer c route decode quiescent intent authorize s = .ok result t) :
     ∃ item u, predecessor source writer c intent s = .ok item u := by
   apply Triple.of_ok ran
@@ -50,7 +48,7 @@ public theorem accepted {id : JournalAuthority.Id} {source writer : Tx} {c : Con
 /-- A missing or changed original policy ends even a historical retry at
 the failed predecessor check. No inspection or turnover follows. -/
 public theorem refused_at_predecessor {id : JournalAuthority.Id} {source writer : Tx} {c : Config}
-    {route : Protected ε id} {decode quiescent intent authorize cause} {s t : Token}
+    {route : Protected ε id} {decode quiescent intent authorize cause} {s t : World}
     (denied : predecessor source writer c intent s = .error cause t) :
     run source writer c route decode quiescent intent authorize s = .error cause t := by
   apply Triple.error_of
@@ -60,7 +58,7 @@ public theorem refused_at_predecessor {id : JournalAuthority.Id} {source writer 
 /-- A confirmed predecessor obtains abstention and retry permission from
 the exact enrollment compared with the protected source. -/
 public theorem retained_policy {source writer : Tx} {c : Config}
-    {intent item} {s t : Token}
+    {intent item} {s t : World}
     (ok : predecessor source writer c intent s = .ok item t) :
     ∃ scope request binding attempt u,
       PostgresAdmission.Identity.checkedEnrollment source writer c intent.old s = .ok (some item) u ∧
@@ -77,7 +75,7 @@ rechecked, and obtained a positive compare result from the guarded adapter.
 SQL atomicity and fidelity of the provider's locked inventory are external
 premises. The callback cannot stand in for a successor launch. -/
 public theorem transferred {id : JournalAuthority.Id} {source writer : Tx} {c : Config} {route : Protected ε id}
-    {decode quiescent intent authorize assignment} {s t : Token}
+    {decode quiescent intent authorize assignment} {s t : World}
     (ran : run source writer c route decode quiescent intent authorize s = .ok (.transferred assignment) t) :
     let roster := PostgresAdmission.Identity.scope source writer c
     let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster
@@ -104,7 +102,7 @@ from the paired receipts returns the exact proposed successor and inspected
 seal. Protected receipt continuity and attribution of the observation to
 the real command remain external. -/
 public theorem cited_recovers {originalSource originalWriter source writer : Tx}
-    {c : Config} {intent item observed next raw} {s u t : Token}
+    {c : Config} {intent item observed next raw} {s u t : World}
     (cited : cite originalSource originalWriter c intent item observed next = .ok raw)
     (accepted : predecessor source writer c intent s = .ok item u)
     (read :
@@ -149,7 +147,7 @@ public theorem cited_recovers {originalSource originalWriter source writer : Tx}
 Replacement connections recovering the same enrollment and protected receipt
 obtain this proposal's failure and successor without re-inspecting the journal. -/
 public theorem transferred_recovers {id : JournalAuthority.Id} {source writer : Tx} {c : Config}
-    {route : Protected ε id} {decode quiescent intent authorize assignment} {s t : Token}
+    {route : Protected ε id} {decode quiescent intent authorize assignment} {s t : World}
     (ran : run source writer c route decode quiescent intent authorize s = .ok (.transferred assignment) t) :
     let roster := PostgresAdmission.Identity.scope source writer c
     let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster
@@ -178,7 +176,7 @@ public theorem transferred_recovers {id : JournalAuthority.Id} {source writer : 
 
 /-- Every successful recovery reads the paired receipts and presents the
 protected citation as the same retry intent's typed evidence. -/
-public theorem recovered {source writer : Tx} {c : Config} {intent evidence} {s t : Token}
+public theorem recovered {source writer : Tx} {c : Config} {intent evidence} {s t : World}
     (ran : recover source writer c intent s = .ok (some evidence) t) :
     let roster := PostgresAdmission.Identity.scope source writer c
     let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster
@@ -200,7 +198,7 @@ public theorem recovered {source writer : Tx} {c : Config} {intent evidence} {s 
 /-- A replay first observed an exact successful conditional grant and then
 recovered its typed historical evidence from the same retained intent. -/
 public theorem recorded {id : JournalAuthority.Id} {source writer : Tx} {c : Config} {route : Protected ε id}
-    {decode quiescent intent authorize assignment} {s t : Token}
+    {decode quiescent intent authorize assignment} {s t : World}
     (ran : run source writer c route decode quiescent intent authorize s = .ok (.recorded assignment) t) :
     let roster := PostgresAdmission.Identity.scope source writer c
     let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster

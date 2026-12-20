@@ -6,7 +6,7 @@ public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
 import all HydraStore.DestinationReader
 import all HydraStore.PublicationEvidence
 import all HydraSystemLaws.Store.PublicationTransfer
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import Std.Data.TreeMap.Lemmas
 
 /-!
@@ -21,28 +21,10 @@ namespace Hydra.Store.Retention
 
 open PublicationEvidence PublicationRefinement Capabilities JobPublication
 open Hydra.WP Std.WP
-local notation "World" => ST.Internal.Void IO.RealWorld
 local notation "View" => DestinationObservation Artifact String
 
 variable {context : ReadContext} {destination : String} {roots : Finset Artifact}
   {answer : CertifiedView destination Receipt Artifact String roots} {s t : World}
-
-private theorem eio_bind_ok {ε α β : Type} {x : EIO ε α} {f : α → EIO ε β}
-    {b : β} {s t : World} (h : (x >>= f) s = .ok b t) :
-    ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen
-  subst_vars
-  apply Exists.intro
-  apply Exists.intro
-  constructor
-  · assumption
-  · assumption
-
-private theorem eio_pure_ok {ε α : Type} {a b : α} {s t : World}
-    (h : (pure a : EIO ε α) s = .ok b t) : a = b ∧ s = t := by
-  apply Triple.of_ok h
-  set_option experimental.vcgen true in vcgen <;> assumption
 
 /-- Invert a successful joint read through its capture and audit under
 the same directory lock. -/
@@ -75,7 +57,7 @@ public theorem destinationReader_result
     set_option experimental.vcgen true in vcgen
     contradiction
   case isTrue addressed =>
-    obtain ⟨result, w, selected, returned⟩ := eio_bind_ok ok
+    obtain ⟨result, w, selected, returned⟩ := EIO.bind_ok ok
     rcases result with _ | answer'
     · exfalso
       apply Triple.of_ok returned
@@ -102,8 +84,8 @@ public theorem destinationReader_result
           set_option experimental.vcgen true in vcgen
           contradiction
         case isTrue canonical =>
-          obtain ⟨_, w2, audit, out⟩ := eio_bind_ok acted
-          obtain ⟨h_ans, h_out⟩ := eio_pure_ok out
+          obtain ⟨_, w2, audit, out⟩ := EIO.bind_ok acted
+          obtain ⟨h_ans, h_out⟩ := EIO.pure_ok out
           cases h_ans
           subst h_out
           exact ⟨addressed, by change {a | a ∈ receipt.roots} = _; ext; simp [← same],

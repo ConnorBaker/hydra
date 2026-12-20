@@ -5,7 +5,7 @@ public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 public import HydraCompletionApi.Capacity
 public import HydraCompletionLaws.Capacity
 import all HydraSystemLaws.RemoteEvaluationWork.NamedCapacity.Restart
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 
 namespace Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc
 
@@ -13,7 +13,6 @@ open Hydra.Evaluator
 open Hydra.Completion.ResourceReservation (Store Binding)
 open Hydra.Capacity
 open Hydra.WP Std.WP
-local notation "Token" => ST.Internal.Void IO.RealWorld
 
 open Hydra.Protocol.EvaluationRecovery (Plan validReplacement_at)
 open Hydra.Protocol.EvaluationPrelaunch (History Preserves)
@@ -37,7 +36,7 @@ public def units (call : GrantCall) (resource : String) : Nat :=
 /-- The provider's interpretation of a fresh grant between two held-set
 observations. Replay of a historical receipt alone does not imply freshness. -/
 public def Fresh (store : Store) (before both : Finset Slot) (limit : String → Nat)
-    (charge : Slot → String → Nat) (call : GrantCall) (n : Nat) (s t : Token) : Prop :=
+    (charge : Slot → String → Nat) (call : GrantCall) (n : Nat) (s t : World) : Prop :=
   store.authority.grant call.key call.operation call.request s =
     .ok (.grant (.recorded (.granted n))) t →
   let slot := (call.key, n)
@@ -85,7 +84,7 @@ public theorem Overlap.charged (h : Overlap p store pin before both limit charge
 /-- The provider's projection of one successful release onto the next
 held-set read. Stability of the held set up to this release is external. -/
 public def ReflectsRelease (store : Store) (both remaining : Finset Slot)
-    (s t : Token) : Prop :=
+    (s t : World) : Prop :=
   ∀ key n, store.authority.release key n s = .ok true t →
     ∃ xs u, store.authority.held t = .ok xs u ∧ xs.toList.toFinset = remaining ∧
       remaining = both.erase (key, n)
@@ -93,7 +92,7 @@ public def ReflectsRelease (store : Store) (both remaining : Finset Slot)
 /-- The new hold and all unrelated holds survive. Since the two demands
 coincide, each resource returns to its pre-replacement load. -/
 public theorem Overlap.released (h : Overlap p store pin before both limit charge)
-    {s t : Token} (reopened : scope current = some pin)
+    {s t : World} (reopened : scope current = some pin)
     (step : ReflectsRelease current both remaining s t)
     (release : current.authority.release p.previous.key p.predecessor s = .ok true t) :
     scope current = scope store ∧
@@ -115,16 +114,16 @@ public theorem Overlap.released (h : Overlap p store pin before both limit charg
   exact Nat.add_left_cancel added
 
 variable {e : Type} {route : Protected e p.authority}
-  {s t u v w z : Token} {evidence : Seal}
+  {s t u v w z : World} {evidence : Seal}
   {answer : Except e (JournalAuthority.Receipt p.authority Profiles.Admission)}
-  {history : Token → Token → History → History → Prop}
+  {history : World → World → History → History → Prop}
   {drained : Descriptor → Nat → IetsJournal.TerminalOutcome → String → Prop}
 
 /-- Physical and journal alternatives for the predecessor. The manager
 attributes the exact unit, outcome and count to the descriptor. A cancellation
 requires a paired fence that excludes every later creation. -/
 public def Disposition (p : Plan) (route : Protected e p.authority)
-    (history : Token → Token → History → History → Prop)
+    (history : World → World → History → History → Prop)
     (drained : Descriptor → Nat → IetsJournal.TerminalOutcome → String → Prop)
     (evidence : Seal) : Prop :=
   evidence.call = p.previous ∧ evidence.assignment = p.predecessor ∧ evidence.descriptor = p.old ∧
@@ -141,9 +140,9 @@ public def Disposition (p : Plan) (route : Protected e p.authority)
 /-- The predecessor settlement, its reason for discharge and the
 specific successful release at the end of the call. -/
 public def Settled (p : Plan) (store : Store) (route : Protected e p.authority)
-    (history : Token → Token → History → History → Prop)
+    (history : World → World → History → History → Prop)
     (drained : Descriptor → Nat → IetsJournal.TerminalOutcome → String → Prop)
-    (evidence : Seal) (u z : Token) : Prop :=
+    (evidence : Seal) (u z : World) : Prop :=
   settleSuperseded IetsInventoryProfile.executionDecoder store (.bound route)
     p.previous p.predecessor (·.quiescent true) true u =
       .ok (.ok (.settled evidence .stale true)) z ∧
@@ -222,7 +221,7 @@ public theorem completed {profile : Lean.Json} {n : Nat} {outcome : IetsJournal.
 trace requires a protected history through listener replacement, paired
 delivery and owner observations, and stable holds until settlement. -/
 public theorem installed {front back : Hydra.Evaluator.Grpc.Endpoint} {first last : Invocation}
-    {cause : IO.Error} {reply : Profiles.Admission} {x y : Token}
+    {cause : IO.Error} {reply : Profiles.Admission} {x y : World}
     (overlap : Overlap p store pin before both limit charge)
     (reopened : scope current = some pin)
     (cut : begin store (.bound (Protected.grpc p.authority p.proposal.request.claimant front))

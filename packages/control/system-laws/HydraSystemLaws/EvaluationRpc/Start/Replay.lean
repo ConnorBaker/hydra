@@ -6,6 +6,7 @@ public import HydraSystemLaws.Profiles.ManagedObservation
 public import HydraSystemLaws.EvaluationRpc.Start.Observation
 import all HydraEvaluationLaws.Prelaunch
 import all HydraSystemLaws.EvaluationRpc.Start.Observation
+public import HydraFoundationProof.WP
 
 /-! Attribute a qualified replay to its own managed invocation. A receipt
 alone does not identify which listener served it or any journal history. -/
@@ -14,7 +15,7 @@ namespace Hydra.Evaluator.Grpc.Start.Authority
 
 open Hydra.Evaluator.JournalAuthority
 open Legacy (Invocation Submission Entry)
-local notation "Token" => ST.Internal.Void IO.RealWorld
+open Hydra.WP
 
 /-- Both winner kinds permit replay. The source is scoped to the
 attempt, including the invocation number, in the chosen prior history. -/
@@ -39,7 +40,7 @@ public theorem Retained.unique {entries : Journal.Attempt → Entry} {first next
   · exact (Hydra.Evaluation.Prelaunch.Winner.stopped.inj eq).1
 
 variable {id server : Id} {q : Submission} {i : Invocation}
-  {receipt : Receipt id Profiles.Admission} {s t : Token} {endpoint : Endpoint}
+  {receipt : Receipt id Profiles.Admission} {s t : World} {endpoint : Endpoint}
   {start : Profiles.ManagedStart} {entries : Journal.Attempt → Entry}
 
 /-- Apply the managed admission inversion to the same invocation as the

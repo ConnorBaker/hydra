@@ -2,7 +2,7 @@ module
 
 public import HydraQueue.ReportMaterialization.Core
 public import HydraQueueLaws.Registry.ReportMaterialization.Ordered
-import HydraFoundationProof.WP
+public import HydraFoundationProof.WP
 import all HydraQueue.ReportMaterialization.Core
 
 /-! Successful and interrupted registration loops in the ordered consumer session. -/
@@ -16,51 +16,10 @@ open Hydra.Evaluator.Journal (Attempt ReportAt)
 open Hydra.Realization.Registration (Intent)
 open Hydra.WP Std.WP
 
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-private abbrev Returns {α : Type} (action : IO α) (value : α) (s t : Token) : Prop :=
+private abbrev Returns {α : Type} (action : IO α) (value : α) (s t : World) : Prop :=
   action s = .ok value t
 
-variable {α β γ δ : Type} {s t : Token}
-
-section
-set_option experimental.vcgen true
-
-private theorem pure_apply {ε α : Type} (x : α) (s : Token) :
-    (pure x : EIO ε α) s = .ok x s := by
-  apply Triple.ok_of
-  vcgen
-
-private theorem bind_apply {ε α β : Type} (x : EIO ε α) (f : α → EIO ε β) (s : Token) :
-    (x >>= f) s = match x s with
-      | .ok a u => f a u
-      | .error e u => .error e u := by
-  cases hx : x s with
-  | ok a u => exact EIO.bind_of_ok _ hx
-  | error e u => exact EIO.bind_of_error _ hx
-
-private theorem base_pure {α : Type} (x : α) (s : Token) :
-    (pure x : BaseIO α) s = ⟨x, s⟩ := by
-  apply Triple.BaseIO_of
-  vcgen
-
-private theorem base_bind {α β : Type} (x : BaseIO α) (f : α → BaseIO β) (s : Token) :
-    (x >>= f) s = f (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a t =>
-    cases hf : f a t with
-    | mk b u =>
-      apply Triple.BaseIO_of
-      vcgen <;> grind
-
-private theorem lift_base_apply {ε α : Type} (x : BaseIO α) (s : Token) :
-    (liftM x : EIO ε α) s = .ok (x s).val (x s).state := by
-  cases hx : x s with
-  | mk a u =>
-    apply Triple.ok_of
-    vcgen <;> grind
-
-end
+variable {α β γ δ : Type} {s t : World}
 
 private theorem bind_returns {x : IO α} {f : α → IO β} {v : β}
     (h : Returns (x >>= f) v s t) : ∃ a u, Returns x a s u ∧ Returns (f a) v u t := by
@@ -75,13 +34,13 @@ private theorem bind_returns {x : IO α} {f : α → IO β} {v : β}
 
 private theorem pure_returns {x v : α} (h : Returns (pure x) v s t) : x = v ∧ s = t := by
   unfold Returns at h
-  rw [pure_apply] at h
+  rw [EIO.pure_eq] at h
   cases h
   exact ⟨rfl, rfl⟩
 
 private abbrev Out (α : Type) := EST.Out IO.Error IO.RealWorld α
 
-private def ending (out : Out α) (e : Except IO.Error Error) (finish : Error → α) (v : Token) : Prop :=
+private def ending (out : Out α) (e : Except IO.Error Error) (finish : Error → α) (v : World) : Prop :=
   match e with
   | .ok reason => out = .ok (finish reason) v
   | .error cause => out = .error cause v
@@ -91,8 +50,8 @@ private theorem loop {f : α → Option (Except Error δ) × β →
     (project : β → γ) (update : γ → α → Option γ)
     {xs : List α} {b : β} {out}
     (h : forIn xs (none, b) f s = out)
-    (inv : β → Token → Prop) (start : inv b s)
-    (stop : γ → α → Except IO.Error Error → Token → Prop)
+    (inv : β → World → Prop) (start : inv b s)
+    (stop : γ → α → Except IO.Error Error → World → Prop)
     (body : ∀ a b u, inv b u →
       (∃ c v, f a (none, b) u = .ok (.yield (none, c)) v ∧
         update (project b) a = some (project c) ∧ inv c v) ∨
@@ -104,7 +63,7 @@ private theorem loop {f : α → Option (Except Error δ) × β →
   induction xs generalizing b s with
   | nil =>
     rw [List.forIn_nil] at h
-    rw [pure_apply] at h
+    rw [EIO.pure_eq] at h
     exact .inl ⟨b, s, h.symm, rfl, start⟩
   | cons a xs ih =>
     rw [List.forIn_cons] at h
@@ -117,8 +76,8 @@ private theorem loop {f : α → Option (Except Error δ) × β →
           by rw [List.foldlM_cons, step]; exact before, lost⟩
     · refine .inr ⟨e, c, v, ?_, [], a, xs, project b, rfl, rfl, failed⟩
       subst out
-      cases e <;> simp only [ending] at fail ⊢ <;> erw [bind_apply, fail]
-      exact pure_apply _ v
+      cases e <;> simp only [ending] at fail ⊢ <;> erw [EIO.bind_eq, fail]
+      exact EIO.pure_eq _ v
 
 variable {Id Input Provenance Event Job Diagnostic Terminal Observation Selection Evidence : Type}
 local notation "Table" => Ingestion.ReportTable Id Input Provenance Job Diagnostic Terminal
@@ -158,7 +117,7 @@ private theorem appends (l : List α) (f : α → β) (acc : List β) :
 
 /-- The sequence of positive replies and normally returning callbacks in
 the Lean IO semantics. This does not establish durable registry effects. -/
-public inductive Rounds (s : Token) : List (Item × Key) → Token → Prop where
+public inductive Rounds (s : World) : List (Item × Key) → World → Prop where
   /-- No calls before the first selected intent. -/
   | nil : Rounds s [] s
   /-- A positive reply followed by the corresponding receipt callback. -/
@@ -174,13 +133,13 @@ private theorem positive {act : IO α} {a : α}
   cases hx : act s with
   | ok b u =>
     have h : (liftM act.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok b) u := by
-      erw [lift_base_apply, EIO.toBaseIO_eq_ok.mpr hx]
+      erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr hx]
     rw [h] at ok
     cases ok
     rfl
   | error e u =>
     have h : (liftM act.toBaseIO : IO (Except IO.Error α)) s = .ok (.error e) u := by
-      erw [lift_base_apply, EIO.toBaseIO_eq_error.mpr hx]
+      erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_error.mpr hx]
     rw [h] at ok
     cases ok
 
@@ -190,12 +149,12 @@ private theorem negative {act : IO α} {cause : IO.Error}
   cases hx : act s with
   | ok b u =>
     have h : (liftM act.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok b) u := by
-      erw [lift_base_apply, EIO.toBaseIO_eq_ok.mpr hx]
+      erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr hx]
     rw [h] at ok
     cases ok
   | error e u =>
     have h : (liftM act.toBaseIO : IO (Except IO.Error α)) s = .ok (.error e) u := by
-      erw [lift_base_apply, EIO.toBaseIO_eq_error.mpr hx]
+      erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_error.mpr hx]
     rw [h] at ok
     cases ok
     rfl
@@ -215,7 +174,7 @@ private theorem selected_citation (prior next : Table) (row : ReportAt Event) (c
 /-- The classifier through the interrupted row, the exact earlier exchanges
 and the unanswered call. No information is needed about later rows or
 about whether the last call committed. -/
-public def Unanswered (prior : Table) (rows : Array (ReportAt Event)) (s t : Token)
+public def Unanswered (prior : Table) (rows : Array (ReportAt Event)) (s t : World)
     (ordinal : Nat) (cause : IO.Error) (pairs : List (Item × Key)) (item : Item)
     (remaining : List Item) : Prop :=
   ∃ earlier row later z next u, rows.toList = earlier ++ row :: later ∧
@@ -228,7 +187,7 @@ public def Unanswered (prior : Table) (rows : Array (ReportAt Event)) (s t : Tok
 
 /-- A returned rejection or IO error ends registration at this request.
 Only a throwing callback has a positive key for this last occurrence. -/
-public inductive FinalCall (item : Item) (u t : Token) : Except IO.Error Error → Prop where
+public inductive FinalCall (item : Item) (u t : World) : Except IO.Error Error → Prop where
   /-- The registry reported a conflicting binding for this origin. -/
   | conflict (reply : registry.ensure item u = .ok .conflict t) :
       FinalCall item u t (.ok (.registrationConflict item.ordinal))
@@ -239,7 +198,7 @@ public inductive FinalCall (item : Item) (u t : Token) : Except IO.Error Error �
   | unanswered (cause : IO.Error) (reply : registry.ensure item u = .error cause t) :
       FinalCall item u t (.ok (.registrationIO item.ordinal cause))
   /-- The registry returned this key before the receipt callback raised an IO error. -/
-  | callback (key : Key) (v : Token) (cause : IO.Error)
+  | callback (key : Key) (v : World) (cause : IO.Error)
       (reply : registry.ensure item u = .ok (.registered key) v)
       (failed : onReceipt item key v = .error cause t) :
       FinalCall item u t (.error cause)
@@ -247,7 +206,7 @@ public inductive FinalCall (item : Item) (u t : Token) : Except IO.Error Error �
 /-- The row either fails classification before any request or supplies the
 next request after the normally returned callbacks. Remaining selections
 belong to this row only. Later rows need not even classify. -/
-public def Stopped (prior : Table) (rows : Array (ReportAt Event)) (s t : Token)
+public def Stopped (prior : Table) (rows : Array (ReportAt Event)) (s t : World)
     (reason : Except IO.Error Error) (pairs : List (Item × Key)) : Prop :=
   ∃ first row later z, rows.toList = first ++ row :: later ∧
     first.foldlM (appendRow interpret observe attempt select evidence) (prior, []) = some z ∧
@@ -268,7 +227,7 @@ private theorem registerRows_result (prior : Table) (rows : Array (ReportAt Even
     (∃ e t pairs, ending out e Except.error t ∧
       Stopped interpret observe registry attempt select evidence onReceipt prior rows s t e pairs) := by
   unfold Core.registerRows at ok
-  erw [bind_apply] at ok
+  erw [EIO.bind_eq] at ok
   generalize h : (forIn rows _ _ : IO _) s = outer at ok
   rw [← Array.forIn_toList] at h
   have result := loop (fun (x : Table × Pairs) => (x.1, x.2.toList.map Prod.fst))
@@ -289,15 +248,15 @@ private theorem registerRows_result (prior : Table) (rows : Array (ReportAt Even
       | ok result =>
         obtain ⟨after, _ | c⟩ := result
         · dsimp only
-          erw [EIO.bind_of_ok _ (pure_apply _ v)]
-          exact .inl ⟨(after, earlier), v, by dsimp only; exact pure_apply _ v,
+          erw [EIO.bind_of_ok _ (EIO.pure_eq _ v)]
+          exact .inl ⟨(after, earlier), v, by dsimp only; exact EIO.pure_eq _ v,
             by simp [appendRow, classified, Except.toOption, requests], previous⟩
         · obtain ⟨atRow, atAttempt⟩ := selected_citation interpret observe attempt before after row c classified
           dsimp only
-          erw [bind_apply]
-          erw [pure_apply]
+          erw [EIO.bind_eq]
+          erw [EIO.pure_eq]
           dsimp only
-          erw [bind_apply]
+          erw [EIO.bind_eq]
           generalize inner : (forIn (select c) _ _ : IO _) v = innerOut
           rw [← Array.forIn_toList] at inner
           have rowResult := loop (fun (ps : Pairs) => ps.toList.map Prod.fst)
@@ -307,42 +266,42 @@ private theorem registerRows_result (prior : Table) (rows : Array (ReportAt Even
               Rounds registry onReceipt s ps u ∧ FinalCall registry onReceipt (c.intent evidence a) u w e) (by
               intro a ps u earlier'
               dsimp only
-              erw [bind_apply]
+              erw [EIO.bind_eq]
               generalize call : (liftM (registry.ensure (c.intent evidence a)).toBaseIO : IO _) u = reply
               cases reply with
               | error =>
-                erw [lift_base_apply] at call
+                erw [EIO.lift_BaseIO_eq] at call
                 cases call
               | ok reply w =>
                 cases reply with
                 | error cause =>
                   exact .inr ⟨.ok (.registrationIO row.ordinal cause), ps, w,
-                    by dsimp only [ending]; exact pure_apply _ w, _, u, rfl,
+                    by dsimp only [ending]; exact EIO.pure_eq _ w, _, u, rfl,
                     earlier', by rw [← atRow]; exact .unanswered cause (negative call)⟩
                 | ok answer =>
                   cases answer with
                   | conflict =>
                     exact .inr ⟨.ok (.registrationConflict row.ordinal), ps, w,
-                      by dsimp only [ending]; exact pure_apply _ w, _, u, rfl,
+                      by dsimp only [ending]; exact EIO.pure_eq _ w, _, u, rfl,
                       earlier', by rw [← atRow]; exact .conflict (positive call)⟩
                   | exhausted =>
                     exact .inr ⟨.ok (.registrationExhausted row.ordinal), ps, w,
-                      by dsimp only [ending]; exact pure_apply _ w, _, u, rfl,
+                      by dsimp only [ending]; exact EIO.pure_eq _ w, _, u, rfl,
                       earlier', by rw [← atRow]; exact .exhausted (positive call)⟩
                   | registered key =>
                     dsimp only
-                    erw [bind_apply]
+                    erw [EIO.bind_eq]
                     cases callback : onReceipt (c.intent evidence a) key w with
                     | ok x y =>
                       cases x
-                      exact .inl ⟨ps.push (_, key), y, by dsimp only; exact pure_apply _ y, by simp, by
+                      exact .inl ⟨ps.push (_, key), y, by dsimp only; exact EIO.pure_eq _ y, by simp, by
                         rw [Array.toList_push]; exact .push earlier' (positive call) callback⟩
                     | error cause y =>
                       exact .inr ⟨.error cause, ps, y, by dsimp only [ending], _, u, rfl, earlier',
                         .callback key w cause (positive call) callback⟩)
           rcases rowResult with ⟨ps, w, rfl, order, valid⟩ | ⟨e, ps, w, finish, pre, a, pending, z, parts, fold, stop⟩
           · rw [appends] at order
-            exact .inl ⟨(after, ps), w, by dsimp only; exact pure_apply _ w, by
+            exact .inl ⟨(after, ps), w, by dsimp only; exact EIO.pure_eq _ w, by
               simp [appendRow, classified, Except.toOption, requests, Option.some.inj order], valid⟩
           · obtain ⟨pairs, u, order, history, missed⟩ := stop
             rw [appends] at fold
@@ -353,21 +312,21 @@ private theorem registerRows_result (prior : Table) (rows : Array (ReportAt Even
               | ok r =>
                 simp only [ending] at finish ⊢
                 rw [finish]
-                exact pure_apply _ w
+                exact EIO.pure_eq _ w
               | error cause =>
                 simp only [ending] at finish ⊢
                 rw [finish]
             · simp [appendRow, classified, Except.toOption, requests, parts, ← order, ← Option.some.inj fold]
       | error failure =>
         exact .inr ⟨.ok failure, (before, earlier), v,
-          by dsimp only [ending]; exact pure_apply _ v, _, .inl ⟨_, rfl, rfl, rfl, previous⟩⟩)
+          by dsimp only [ending]; exact EIO.pure_eq _ v, _, .inl ⟨_, rfl, rfl, rfl, previous⟩⟩)
   rcases result with ⟨⟨table, pairs⟩, t, rfl, fold, valid⟩ | ⟨e, c, t, finish, pre, row, tail, z, parts, fold, pairs, stop⟩
   · dsimp only at ok
-    rw [pure_apply] at ok
+    rw [EIO.pure_eq] at ok
     exact .inl ⟨table, pairs, t, ok.symm, fold, valid⟩
   · refine .inr ⟨e, t, pairs, ?_, pre, row, tail, z, parts, fold, stop⟩
     cases e <;> simp only [ending] at finish ⊢ <;> rw [finish] at ok <;>
-      dsimp only at ok <;> (try rw [pure_apply] at ok) <;> exact ok.symm
+      dsimp only at ok <;> (try rw [EIO.pure_eq] at ok) <;> exact ok.symm
 
 /-- The successful IO loop returns exactly the classifier's table and the
 ordered requests, including every repeated selection. -/
@@ -501,11 +460,11 @@ public theorem registerRows_callback (prior : Table) (rows : Array (ReportAt Eve
       exact (Cslib.LTS.MTr.append_iff _).mpr ⟨_, prefix_trace p priorKeys,
         .stepL (.request p) (.stepL (.receipt p lastKey) (.stepL (.callbackFailed p key) .refl))⟩
 
-private theorem run_base {act : IO α} {f : Except IO.Error α → BaseIO β} (u : Token) :
+private theorem run_base {act : IO α} {f : Except IO.Error α → BaseIO β} (u : World) :
     (act.toBaseIO >>= f) u = match act u with
       | .ok x v => f (.ok x) v
       | .error e v => f (.error e) v := by
-  rw [base_bind]
+  rw [BaseIO.bind_eq]
   cases hx : act u with
   | ok x v => rw [EIO.toBaseIO_eq_ok.mpr hx]
   | error e v => rw [EIO.toBaseIO_eq_error.mpr hx]
@@ -513,7 +472,7 @@ private theorem run_base {act : IO α} {f : Except IO.Error α → BaseIO β} (u
 omit [DecidableEq Job] [DecidableEq Diagnostic] in
 /-- The page gate used by `consume` skips only empty batches. If notification
 throws, the observed exception and old checkpoint survive together. -/
-public theorem notify_result (prior : Checkpoint) (page : Page) (notify : Page → IO Unit) (u : Token) :
+public theorem notify_result (prior : Checkpoint) (page : Page) (notify : Page → IO Unit) (u : World) :
     let result := Core.notify prior page notify u
     (result.val = (page.state, .ok ()) ∧
       ((page.registrations.toList = [] ∧ result.state = u) ∨
@@ -524,14 +483,14 @@ public theorem notify_result (prior : Checkpoint) (page : Page) (notify : Page �
   dsimp only
   split
   · rename_i h
-    rw [base_pure]
+    rw [BaseIO.pure_eq]
     exact .inl ⟨rfl, .inl ⟨by simpa using h, rfl⟩⟩
   · rename_i h
     have nonempty : page.registrations.toList ≠ [] := by simpa using h
     simp only [run_base]
     cases call : notify page u with
-    | ok a w => cases a; dsimp only; rw [base_pure]; exact .inl ⟨rfl, .inr ⟨nonempty, rfl⟩⟩
-    | error e w => dsimp only; rw [base_pure]; exact .inr ⟨e, nonempty, rfl, rfl⟩
+    | ok a w => cases a; dsimp only; rw [BaseIO.pure_eq]; exact .inl ⟨rfl, .inr ⟨nonempty, rfl⟩⟩
+    | error e w => dsimp only; rw [BaseIO.pure_eq]; exact .inr ⟨e, nonempty, rfl, rfl⟩
 
 /-- A successful materialization step followed by the consumer's actual
 notification gate has an ordered session trace over the classifier's

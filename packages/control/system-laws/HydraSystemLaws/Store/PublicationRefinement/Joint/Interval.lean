@@ -1,6 +1,7 @@
 module
 
 public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
+public import HydraFoundationProof.WP
 public import HydraStoreLaws.Execution.PublicationRetention
 import HydraEvaluationLaws.Execution.JobPublication.Reads
 import HydraStoreLaws.Execution.PublicationCompletion
@@ -14,7 +15,7 @@ selected closure at each transition. Trust is a separate observation. -/
 
 namespace Hydra.Store.PublicationRefinement.Joint
 
-open Availability PublicationEvidence JobPublication RetentionRelease
+open Availability PublicationEvidence JobPublication RetentionRelease Hydra.WP
 local notation "View" => DestinationObservation Artifact String
 
 /-- Artifacts reachable from the requested roots, excluding any unrelated
@@ -213,8 +214,6 @@ public theorem protected_direct_iff {Fact : Type*}
       rw [Availability.usable_iff, closure] at resolved
       exact resolved
     · exact fun accepted => (present.transfer_iff.mpr accepted).exact.1
-
-local notation "World" => ST.Internal.Void IO.RealWorld
 
 /-- Recover the selected registry capture and its actual verification
 and final query. Pair their interpretation with the initial cut. The
