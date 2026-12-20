@@ -31,17 +31,21 @@ variable {h : DispatchHandle} {client : Client} {grant : Grant} {worker : Native
     {read : Key → IO (Evidenced.Observation ByteArray)} {nix : System.FilePath}
 
 
+private theorem interpreted_reply_ok {α : Type} {x : IO α} {f : α → Reply} {a : α} {s t : World}
+    (inj : Function.Injective f) (ok : (x >>= fun y => pure (f y)) s = .ok (f a) t) :
+    x s = .ok a t := by
+  obtain ⟨_, _, called, ret⟩ := EIO.bind_ok ok
+  rw [EIO.pure_eq] at ret
+  obtain ⟨hf, rfl⟩ := EST.Out.ok.inj ret
+  cases inj hf
+  exact called
+
 /-- The native interpreter uses the same settlement call for this grant,
 preserving both worker IO boundaries. -/
 public theorem interpreted_settlement
     (ok : Hydra.Agent.Grpc.InterpretedCommand worker read nix h .settle (.settlement (.settled released)) s t) :
-    worker.settle h s = .ok (.settled released) t := by
-  change (worker.settle h >>= fun x => pure (.settlement x : Reply)) s =
-    .ok (.settlement (.settled released)) t at ok
-  obtain ⟨_, _, called, ret⟩ := EIO.bind_ok ok
-  rw [EIO.pure_eq] at ret
-  cases ret
-  exact called
+    worker.settle h s = .ok (.settled released) t :=
+  interpreted_reply_ok (fun _ _ h => by cases h; rfl) ok
 
 /-- Correlate precisely the last client send with a native settlement
 invocation. Other cache entries and earlier calls remain independent. -/
@@ -65,13 +69,8 @@ worker's previous phase or a fresh supervisor observation. -/
 public theorem interpreted_confirmation {phase}
     (ok : Hydra.Agent.Grpc.InterpretedCommand worker read nix h .confirmQuiescence
       (.phase phase) s t) :
-    worker.confirmQuiescence h s = .ok phase t := by
-  change (worker.confirmQuiescence h >>= fun x => pure (.phase x : Reply)) s =
-    .ok (.phase phase) t at ok
-  obtain ⟨_, _, called, ret⟩ := EIO.bind_ok ok
-  rw [EIO.pure_eq] at ret
-  cases ret
-  exact called
+    worker.confirmQuiescence h s = .ok phase t :=
+  interpreted_reply_ok (fun _ _ h => by cases h; rfl) ok
 
 /-- Attribute the confirmation leading to a controller settlement reply.
 Pair this send with its actual handler independently of the settlement
@@ -112,37 +111,29 @@ local notation "Winner" => String → Key → IO (Option (GrantRecovery.Dispatch
 
 variable {named : Named} {winner : Winner} {scope : String}
 
+private theorem ordinary_managed_ok {cmd : Command} {reply : Reply} (notObs : cmd ≠ .observe)
+    (ok : Hydra.Agent.Grpc.managedControl named winner scope ⟨h, cmd⟩ s = .ok reply t) :
+    Hydra.Agent.Grpc.ordinaryControl named ⟨h, cmd⟩ s = .ok reply t := by
+  unfold Hydra.Agent.Grpc.managedControl at ok
+  obtain ⟨_, _, served, ret⟩ := EIO.bind_ok ok
+  cases cmd <;> try (exfalso; exact notObs rfl)
+  all_goals
+    dsimp only at ret
+    rw [EIO.pure_eq] at ret
+    cases ret
+    exact served
+
 private theorem confirm_managed {phase}
     (ok : Hydra.Agent.Grpc.managedControl named winner scope ⟨h, .confirmQuiescence⟩ s =
       .ok (.phase phase) t) :
-    named.confirmQuiescence h s = .ok phase t := by
-  unfold Hydra.Agent.Grpc.managedControl at ok
-  obtain ⟨_, _, served, ret⟩ := EIO.bind_ok ok
-  dsimp only at ret
-  rw [EIO.pure_eq] at ret
-  cases ret
-  unfold Hydra.Agent.Grpc.ordinaryControl Hydra.Agent.Grpc.interpret at served
-  change (named.confirmQuiescence h >>= fun p => pure (.phase p : Reply)) s = _ at served
-  obtain ⟨_, _, called, reply⟩ := EIO.bind_ok served
-  rw [EIO.pure_eq] at reply
-  cases reply
-  exact called
+    named.confirmQuiescence h s = .ok phase t :=
+  interpreted_reply_ok (fun _ _ h => by cases h; rfl) (ordinary_managed_ok (fun h => by cases h) ok)
 
 private theorem settle_managed
     (ok : Hydra.Agent.Grpc.managedControl named winner scope ⟨h, .settle⟩ s =
       .ok (.settlement (.settled true)) t) :
-    named.settle h s = .ok (.settled true) t := by
-  unfold Hydra.Agent.Grpc.managedControl at ok
-  obtain ⟨_, _, served, ret⟩ := EIO.bind_ok ok
-  dsimp only at ret
-  rw [EIO.pure_eq] at ret
-  cases ret
-  unfold Hydra.Agent.Grpc.ordinaryControl Hydra.Agent.Grpc.interpret at served
-  change (named.settle h >>= fun p => pure (.settlement p : Reply)) s = _ at served
-  obtain ⟨_, _, called, reply⟩ := EIO.bind_ok served
-  rw [EIO.pure_eq] at reply
-  cases reply
-  exact called
+    named.settle h s = .ok (.settled true) t :=
+  interpreted_reply_ok (fun _ _ h => by cases h; rfl) (ordinary_managed_ok (fun h => by cases h) ok)
 
 private theorem released_at {ledger : ReservedStore}
     (route : named.ReleasesTo ledger)

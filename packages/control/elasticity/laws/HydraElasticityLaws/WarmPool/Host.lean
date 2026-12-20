@@ -16,7 +16,6 @@ open ExecutorDirectory (Address Entry Identity)
 
 variable {o : Owner} {s t : World} {result : Decision}
 
-section
 set_option experimental.vcgen true
 
 private theorem checked {b : Bool} {msg : String}
@@ -27,15 +26,12 @@ private theorem checked {b : Bool} {msg : String}
   all_goals subst_vars
   all_goals try grind
 
-end
-
 private theorem updated {rev change}
     (h : update o rev change s = .ok () t) :
     o.directory.update o.id (.realization o.who) rev change s = .ok true t := by
-  unfold update at h
-  obtain ⟨b, u, wrote, h⟩ := EIO.bind_ok h
-  obtain ⟨rfl, rfl⟩ := checked h
-  exact wrote
+  apply Triple.of_ok h
+  unfold update check
+  vcgen <;> grind
 
 /-- A missing registration needs no edit. An already draining registration
 needs only withdrawal at its original revision. -/
@@ -73,28 +69,19 @@ private theorem closed {live rev entry generation}
     (h : close o live rev entry generation s = .ok result t) :
     result = .pending ∨
       result = .stop ∧ Closed o live rev entry generation s t := by
-  unfold close at h
-  obtain ⟨b, a, idle, h⟩ := EIO.bind_ok h
-  cases b
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok h
-    exact .inl rfl
-  obtain ⟨_, b, gone, h⟩ := EIO.bind_ok h
-  obtain ⟨final, c, demand, h⟩ := EIO.bind_ok h
-  obtain ⟨p, d, intake, h⟩ := EIO.bind_ok h
-  obtain ⟨routes, e, read, h⟩ := EIO.bind_ok h
-  obtain ⟨yes, _, ready, h⟩ := EIO.bind_ok h
-  obtain ⟨_, _, checkFinal, endState⟩ := EIO.bind_ok h
-  obtain ⟨all, rfl⟩ := checked checkFinal
-  simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at all
-  obtain ⟨⟨⟨eq, off⟩, absent⟩, rfl⟩ := all
+  apply Triple.of_ok h
+  unfold close check
+  vcgen
+  all_goals try grind
+  subst_vars
   have same : final = ⟨false, none, generation⟩ := by
-    rcases final with ⟨charged, admitted, generation⟩
-    cases admitted <;> simp [BEq.beq, instBEqDemand.beq, instBEqOption.beq] at eq ⊢
-    exact eq
-  subst final
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok endState
-  exact .inr ⟨rfl, a, b, c, p, d, routes, e, idle, withdrawn gone, demand,
-    intake, off, read, absent, ready⟩
+    cases final with | mk c a g => cases a <;> simp_all [BEq.beq, instBEqDemand.beq, instBEqOption.beq]
+  have checkH := ‹(_ && _) = true›
+  simp only [Bool.and_eq_true, Option.isNone_iff_eq_none, beq_iff_eq] at checkH
+  obtain ⟨⟨⟨_, off⟩, absent⟩, rdy⟩ := checkH
+  rw [same] at ‹o.ledger.observe _ _ = _›
+  rw [rdy] at ‹o.ready _ _ = _›
+  exact .inr ⟨rfl, _, _, _, _, _, _, _, ‹_›, withdrawn ‹_›, ‹_›, ‹_›, off, ‹_›, absent, ‹_›⟩
 
 /-- A requested stop can reuse a suspended policy. Otherwise it compares
 exactly the read revision and confirms the suspension before rereading demand. -/
@@ -103,13 +90,9 @@ public def Suspended (o : Owner) (policy : Policy) (s t : World) : Prop :=
 
 private theorem suspended {policy : Policy}
     (h : suspend o false policy s = .ok () t) : Suspended o policy s t := by
-  unfold suspend at h
-  cases a : policy.actor.isSome <;> simp only [Suspended, a, Bool.not_false,
-    Bool.true_and, Bool.false_eq_true, ↓reduceIte] at h ⊢
-  · exact (EIO.pure_ok h).2
-  obtain ⟨_, _, wrote, done⟩ := EIO.bind_ok h
-  obtain ⟨rfl, rfl⟩ := checked done
-  exact wrote
+  apply Triple.of_ok h
+  unfold suspend check
+  vcgen <;> cases a : policy.actor.isSome <;> simp_all [Suspended]
 
 private theorem validated {actor entry intake demand}
     (h : validate o actor false entry intake demand s = .ok () t) :
@@ -117,17 +100,9 @@ private theorem validated {actor entry intake demand}
     (∀ e, entry = some e → actor = some e.worker ∧ e.route = o.address) ∧
     (demand.openForLaunch = true →
       demand.admitted = actor ∧ entry.any (!·.draining) = true) := by
-  unfold validate at h
-  obtain ⟨_, u, reg, rest⟩ := EIO.bind_ok h
-  obtain ⟨_, v, gate, last⟩ := EIO.bind_ok rest
-  obtain ⟨off, rfl⟩ := checked last
-  obtain ⟨registration, rfl⟩ := checked reg
-  obtain ⟨admitted, rfl⟩ := checked gate
-  refine ⟨rfl, by simpa using off, ?_, fun openGate => ?_⟩
-  · cases entry
-    · simp
-    · simpa using registration
-  · simpa [openGate] using admitted
+  apply Triple.of_ok h
+  unfold validate check
+  vcgen <;> simp_all [Option.isNone_iff_eq_none, beq_iff_eq]
 
 /-- Only the live case authorizes a Stop. Both cases observed empty intake
 and uncharged demand after any required suspension. -/
@@ -156,34 +131,19 @@ private theorem stop_result {desired actor rev entry demand}
     | none => demand.openForLaunch = false ∧ entry = none ∧ s = t
     | some live => ∃ u, o.ready live s = .ok true u ∧
         Closed o live rev entry demand.generation u t := by
-  unfold respond at h
   cases actor with
   | none =>
-    obtain ⟨_, _, guard, reply⟩ := EIO.bind_ok h
-    obtain ⟨idle, rfl⟩ := checked guard
-    simp at idle
-    cases desired
-    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok reply
-      exact ⟨rfl, idle.1.1, rfl, idle.1.2, idle.2, rfl⟩
-    · cases (EIO.pure_ok reply).1
-      simp at done
+    apply Triple.of_ok h; unfold respond check; vcgen <;> cases desired <;> simp_all <;> cases ‹_ = result› <;> simp at done
   | some live =>
-    obtain ⟨b, u, ready, step⟩ := EIO.bind_ok h
-    cases b
-    · cases (EIO.pure_ok step).1
-      simp at done
-    cases charged : demand.charged <;> simp only [charged, Bool.false_eq_true, ↓reduceIte] at step
-    · cases desired
-      · rcases closed step with pending | ⟨same, proof⟩
-        · rw [pending] at done; simp at done
-        cases same
-        exact ⟨rfl, rfl, rfl, u, ready, proof⟩
-      · obtain ⟨b, _, _, endState⟩ := EIO.bind_ok step
-        cases b <;> cases (EIO.pure_ok endState).1 <;> simp at done
-    · obtain ⟨_, _, _, visit⟩ := EIO.bind_ok step
-      obtain ⟨_, _, _, endState⟩ := EIO.bind_ok visit
-      cases (EIO.pure_ok endState).1
-      simp at done
+    have ⟨rfl, hch, u, ready, cl⟩ :
+        desired = false ∧ demand.charged = false ∧
+        ∃ u, o.ready live s = .ok true u ∧ close o live rev entry demand.generation u = .ok result t := by
+      apply Triple.of_ok h; unfold respond check; vcgen
+      all_goals try grind
+      all_goals try (cases desired <;> simp_all <;> cases ‹_ = result› <;> simp at done; done)
+    rcases closed cl with rfl | ⟨rfl, proof⟩
+    · simp at done
+    · exact ⟨rfl, hch, rfl, u, ready, proof⟩
 
 /-- Invert the decision at its actual IO tokens. An initially charged
 observation cannot produce this result, even if the visitor settled it. -/
@@ -192,16 +152,23 @@ private theorem stopped {desired actor}
     (done : result = .absent ∨ result = .stop) :
     desired = false ∧ result = (if actor.isSome then .stop else .absent) ∧
     Stopped o actor s t := by
-  unfold decide at h
-  obtain ⟨routes, a, read, first⟩ := EIO.bind_ok h
-  obtain ⟨policy, b, initial, second⟩ := EIO.bind_ok first
-  obtain ⟨_, c, pause, third⟩ := EIO.bind_ok second
-  obtain ⟨intake, d, current, fourth⟩ := EIO.bind_ok third
-  obtain ⟨demand, e, seen, fifth⟩ := EIO.bind_ok fourth
-  obtain ⟨_, _, valid, response⟩ := EIO.bind_ok fifth
+  have ⟨routes, a, policy, b, c, intake, d, demand, e, f, read, initial, pause, current, seen, valid, response⟩ :
+      ∃ routes a policy b c intake d demand e f,
+        o.directory.read s = .ok routes a ∧ o.read a = .ok policy b ∧
+        suspend o desired policy b = .ok () c ∧ o.read c = .ok intake d ∧
+        o.ledger.observe o.who d = .ok demand e ∧
+        validate o actor desired (routes.lookup (.realization o.who)) intake demand e = .ok () f ∧
+        respond o desired actor (routes.revision (.realization o.who)) (routes.lookup (.realization o.who)) demand f = .ok result t := by
+    apply Triple.of_ok h
+    unfold decide
+    vcgen
+    subst_vars
+    refine ⟨_, _, _, _, _, _, _, _, _, _, ‹o.directory.read _ = _›, ?_, ‹suspend _ _ _ _ = _›,
+      ?_, ‹o.ledger.observe _ _ = _›, ‹validate _ _ _ _ _ _ _ = _›, ‹respond _ _ _ _ _ _ _ = _›⟩
+    all_goals assumption
   obtain ⟨rfl, idle, kind, branch⟩ := stop_result response done
   obtain ⟨rfl, off, route, gate⟩ := validated valid
-  exact ⟨rfl, kind, routes, a, policy, b, c, intake, d, demand, e, read, initial, suspended pause,
+  exact ⟨rfl, kind, _, _, _, _, _, _, _, _, _, read, initial, suspended pause,
     current, off, seen, idle, route, gate, by cases actor <;> exact branch⟩
 
 /-- An already absent worker needs neither a gate close nor a Stop. -/

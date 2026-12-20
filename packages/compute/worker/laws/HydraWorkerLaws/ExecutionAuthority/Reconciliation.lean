@@ -45,6 +45,9 @@ public def Reconciled (worker : Worker UInt64 UInt64 String Output Decision)
     worker.verify (worker.entries.mutex.lock confirm).state = .ok () verified ∧
     ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) verified = ⟨rows, u⟩
 
+section
+set_option experimental.vcgen true
+
 private theorem finish (policy : worker.terminalFailure = none) (rel : worker.release = release)
     (done : worker.finishRetirement h s = .ok (.settled true) t) :
     ∃ u v, release h u = .ok true v ∧ ∃ attached phase confirm verified rows,
@@ -54,58 +57,37 @@ private theorem finish (policy : worker.terminalFailure = none) (rel : worker.re
       worker.SettlementEffect h true confirm t ∧
       worker.verify (worker.entries.mutex.lock confirm).state = .ok () verified ∧
       ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) verified = ⟨rows, u⟩ := by
-  unfold finishRetirement at done
-  obtain ⟨answer, a, boundAt, tail⟩ := EIO.bind_ok done
-  split at tail
-  case isFalse => cases (EIO.pure_ok tail).1
-  rename_i yes
-  subst answer
-  obtain ⟨_, b, check, settled⟩ := EIO.bind_ok tail
-  obtain ⟨phase, c, observed, done⟩ := EIO.bind_ok check
-  obtain ⟨rfl, hc⟩ := EIO.pure_ok done
-  subst c
+  apply Triple.of_ok done
+  unfold finishRetirement
+  vcgen
+  all_goals try contradiction
+  subst_vars
+  have settled : worker.settle h _ = .ok (.settled true) _ := ‹_›
   have effect := settlement_effect settled
-  obtain ⟨verified, rows, read, _, _, pin, get, _, cached | write⟩ := effect
+  obtain ⟨verified, rows, _, _, _, pin, get, _, cached | ⟨_, u, v, _, gate, call, _⟩⟩ := effect
   · cases cached.2.1
-  obtain ⟨_, u, v, _, gate, call, _⟩ := write
-  rcases gate with ⟨_, rfl⟩ | ⟨_, _, _, _, configured, _⟩
-  · exact ⟨_, v, rel ▸ call, a, phase, b, verified, rows, boundAt, observed, settled,
-      settlement_effect settled, pin, get⟩
-  · simp [policy] at configured
+  · rcases gate with ⟨_, rfl⟩ | ⟨_, _, _, _, configured, _⟩
+    · exact ⟨_, v, call, _, _, _, verified, rows, ‹_›, ‹_›, settled,
+        settlement_effect settled, pin, get⟩
+    · simp [policy] at configured
 
 private theorem reconcile_row (policy : worker.terminalFailure = none) (rel : worker.release = release)
     (run : worker.recoverBinding journal boundary binding true s = .ok (h, .ok (.settled true)) t) :
     ∃ u v, worker.Reconciled release journal boundary binding h s t u v := by
-  unfold recoverBinding at run
-  simp only [policy, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at run
-  obtain ⟨_, _, action, done⟩ := EIO.bind_ok run
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
-  cases heq
-  clear run
-  have run := EIO.lift_toBaseIO_ok action
-  clear action
-  split at run
-  case isFalse => cases (EIO.pure_ok run).1
-  rename_i same
-  obtain ⟨answer, x, retire, rest⟩ := EIO.bind_ok run
-  split at rest
-  · rename_i yes
-    subst answer
-    obtain ⟨u, v, call, a, p, b, c, rows, tail⟩ := finish policy rel rest
-    exact ⟨u, v, rfl, same, call, x, a, p, b, c, rows, .inl retire, tail⟩
-  · rename_i no
-    have refused : answer = false := by cases answer <;> simp_all
-    subst answer
-    cases configured : boundary.recoverJoinedFailure <;> rw [configured] at rest
-    case none => cases (EIO.pure_ok rest).1
-    rename_i recover
-    obtain ⟨recovered, y, joined, done⟩ := EIO.bind_ok rest
-    split at done
-    case isFalse => cases (EIO.pure_ok done).1
-    rename_i yes
-    subst recovered
-    obtain ⟨u, v, call, a, p, b, c, rows, tail⟩ := finish policy rel done
-    exact ⟨u, v, rfl, same, call, y, a, p, b, c, rows, .inr ⟨x, recover, retire, configured, joined⟩, tail⟩
+  apply Triple.of_ok run
+  unfold recoverBinding
+  simp only [policy]
+  vcgen
+  all_goals simp only [Prod.mk.injEq, Except.ok.injEq, Option.isSome_none,
+    reduceCtorEq, Bool.false_eq_true, Bool.not_eq_true, and_false] at *
+  all_goals obtain ⟨rfl, hset⟩ := ‹_ = h ∧ _›
+  all_goals cases hset
+  all_goals subst_vars
+  all_goals obtain ⟨u, v, call, a, p, b, c, rows, tail⟩ := finish policy rfl ‹_›
+  · exact ⟨u, v, rfl, ‹_›, call, _, a, p, b, c, rows, .inl ‹_›, tail⟩
+  · exact ⟨u, v, rfl, ‹_›, call, _, a, p, b, c, rows, .inr ⟨_, _, ‹_›, ‹_›, ‹_›⟩, tail⟩
+
+end
 
 /-- A row's position in this successful page. The scan consumes the inventory
 in order, including the calls before and after the reported release. -/

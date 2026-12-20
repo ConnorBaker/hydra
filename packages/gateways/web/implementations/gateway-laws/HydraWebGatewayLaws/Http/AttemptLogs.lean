@@ -111,18 +111,13 @@ public theorem submit_iff {rendered : Std.Http.Status × Json} (decoded : decode
     submit reader bytes s = .ok rendered t ↔
       ∃ a, observe reader binding s = .ok a t ∧ rendered = reply a := by
   simp only [submit, decoded]
-  have hbind : (observe reader binding >>= fun a => pure (reply a)) s = .ok rendered t ↔
-      ∃ a u, observe reader binding s = .ok a u ∧ (pure (reply a) : IO _) u = .ok rendered t :=
-    Hydra.WP.EIO.bind_ok_iff
-  erw [hbind]
+  erw [Hydra.WP.EIO.bind_ok_iff]
   constructor
   · rintro ⟨a, u, call, done⟩
-    rw [Hydra.WP.EIO.pure_eq] at done
-    obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj done
+    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok done
     exact ⟨a, call, rfl⟩
   · rintro ⟨a, call, rfl⟩
-    refine ⟨a, t, call, ?_⟩
-    rw [Hydra.WP.EIO.pure_eq]
+    exact ⟨a, t, call, Hydra.WP.EIO.pure_eq _ _⟩
 
 /-- A 200 response requires the exact retained pair from this reader call.
 A missing or inconsistent pair cannot select any other stream. -/
@@ -135,37 +130,24 @@ public theorem success {body : Json} (decoded : decode bytes = some binding)
   cases a <;> cases response
   rename_i log
   cases reader with
-  | none => unfold observe at observed; dsimp only at observed; rw [Hydra.WP.EIO.pure_eq] at observed; cases observed
+  | none => cases (Hydra.WP.EIO.pure_ok observed).1
   | some port =>
-    have run : observe (some port) binding s = match port.lookup binding s with
-      | .error _ u => .ok .unavailable u
-      | .ok row u => .ok (classify binding row) u := by
-      open Hydra.WP Std.WP in
-      unfold observe
-      dsimp only
-      cases call : port.lookup binding s with
-      | error e u =>
-        set_option experimental.vcgen true in apply Triple.ok_of; vcgen <;>
-          (first | (rename_i h; rw [call] at h; cases h; rfl) | (rename_i h; rw [call] at h; cases h))
-      | ok row u =>
-        set_option experimental.vcgen true in apply Triple.ok_of; vcgen <;>
-          (first | (rename_i h; rw [call] at h; cases h; rfl) | (rename_i h; rw [call] at h; cases h))
-    rw [run] at observed
-    cases call : port.lookup binding s with
-    | error =>
-      rw [call] at observed
-      cases observed
-    | ok row u =>
-      rw [call] at observed
+    unfold observe at observed
+    obtain ⟨res, u, raw, done⟩ := Hydra.WP.EIO.bind_ok observed
+    cases res with
+    | error => cases (Hydra.WP.EIO.pure_ok done).1
+    | ok row =>
+      obtain ⟨classified, rfl⟩ := Hydra.WP.EIO.pure_ok done
       rcases row with _ | ⟨retained, candidate⟩
-      · simp only [classify] at observed; cases observed
-      simp only [classify] at observed
-      split at observed
-      · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok observed; vcgen
+      · cases classified
+      simp only [classify] at classified
+      split at classified
+      · cases classified
       · rename_i checked
-        cases observed
+        cases classified
         obtain ⟨rfl, rfl, scope, key, path⟩ := checked_exact checked
-        exact ⟨port, _, rfl, call, rfl, scope, key, path⟩
+        exact ⟨port, _, rfl, Hydra.WP.EIO.toBaseIO_eq_ok.mp (Hydra.WP.EIO.lift_BaseIO_ok raw),
+          rfl, scope, key, path⟩
 
 /-- The checked read returns the provider's own assessment and exit code
 under the exact requested binding, even if the log has been pruned. -/
@@ -175,21 +157,17 @@ public theorem result_exact {lookup : LogBinding → IO (Option CommandResult)} 
       result.binding = binding ∧ result.status ≠ .pending ∧ result.status ≠ .running := by
   unfold readResult at ok
   cases valid : validBinding binding <;> simp only [valid, Bool.false_eq_true, ↓reduceIte] at ok
-  · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u v : Token}
-      (hx : (x >>= f) u = .ok b v) : ∃ a w, x u = .ok a w ∧ f a w = .ok b v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
-  obtain ⟨row, u, found, done⟩ := step ok
+  · exact (Hydra.WP.EIO.throw_bind_ok_absurd ok).elim
+  obtain ⟨row, u, found, done⟩ := Hydra.WP.EIO.bind_ok ok
   cases row with
-  | none => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen; simp_all
+  | none => cases (Hydra.WP.EIO.pure_ok done).1
   | some value =>
     dsimp only at done
     cases accepted : value.matches binding <;>
       simp only [accepted, Bool.false_eq_true, ↓reduceIte] at done
-    · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen
-    · have hok : value = result ∧ u = t := by
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen <;> simp_all
-      obtain ⟨rfl, rfl⟩ := hok
+    · exact (Hydra.WP.EIO.throw_bind_ok_absurd done).elim
+    · obtain ⟨hval, rfl⟩ := Hydra.WP.EIO.pure_ok done
+      cases hval
       exact ⟨rfl, found, CommandResult.matches_iff.mp accepted⟩
 
 open Hydra.Protocol.AuthorityCall
@@ -252,46 +230,19 @@ public theorem found {rows : { rows : Array LogBinding // Discovery.valid key ro
     (seen : Discovery.observe reader key s = .ok (.found rows) t) :
     ∃ port, reader = some port ∧ port.bindings key.val s = .ok rows.val t := by
   cases reader with
-  | none => unfold Discovery.observe at seen; dsimp only at seen; rw [Hydra.WP.EIO.pure_eq] at seen; cases seen
+  | none => cases (Hydra.WP.EIO.pure_ok seen).1
   | some port =>
-    have run : Discovery.observe (some port) key s = match port.bindings key.val s with
-      | .error _ u => .ok .unavailable u
-      | .ok bindings u =>
-        if h : Discovery.valid key bindings then .ok (.found ⟨bindings, h⟩) u else .ok .unavailable u := by
-      open Hydra.WP Std.WP in
-      unfold Discovery.observe
-      dsimp only
-      cases call : port.bindings key.val s with
-      | error e u =>
-        set_option experimental.vcgen true in apply Triple.ok_of; vcgen <;>
-          (first
-            | rename_i h _; rw [call] at h; cases h
-            | rename_i h; rw [call] at h; cases h; rfl)
-      | ok bindings u =>
-        dsimp only
-        by_cases valid : Discovery.valid key bindings <;> simp only [valid, ↓reduceDIte]
-        · set_option experimental.vcgen true in apply Triple.ok_of; vcgen <;>
-            (first
-              | rename_i h _; rw [call] at h; cases h; first | rfl | contradiction
-              | rename_i h; rw [call] at h; cases h)
-        · set_option experimental.vcgen true in apply Triple.ok_of; vcgen <;>
-            (first
-              | rename_i h _; rw [call] at h; cases h; first | rfl | exact absurd ‹_› valid
-              | rename_i h; rw [call] at h; cases h)
-    rw [run] at seen
-    cases call : port.bindings key.val s with
-    | error => rw [call] at seen; cases seen
-    | ok bindings u =>
-      rw [call] at seen
-      change (if h : Discovery.valid key bindings then .ok (.found ⟨bindings, h⟩) u
-        else .ok .unavailable u : EST.Out IO.Error IO.RealWorld (Discovery.Result key)) =
-          .ok (.found rows) t at seen
-      by_cases valid : Discovery.valid key bindings
-      · rw [dite_eq_left valid] at seen
-        cases seen
-        exact ⟨port, rfl, call⟩
-      · rw [dite_eq_right valid] at seen
-        cases seen
+    unfold Discovery.observe at seen
+    obtain ⟨res, u, raw, done⟩ := Hydra.WP.EIO.bind_ok seen
+    cases res with
+    | error => cases (Hydra.WP.EIO.pure_ok done).1
+    | ok bindings =>
+      dsimp only at done
+      by_cases valid : Discovery.valid key bindings <;> simp only [valid, ↓reduceDIte] at done
+      · obtain ⟨hrows, rfl⟩ := Hydra.WP.EIO.pure_ok done
+        cases hrows
+        exact ⟨port, rfl, Hydra.WP.EIO.toBaseIO_eq_ok.mp (Hydra.WP.EIO.lift_BaseIO_ok raw)⟩
+      · cases (Hydra.WP.EIO.pure_ok done).1
 
 /-- Bind a reply, including an empty list, to one exact step on this listener. -/
 public def answers (reader : Option Reader) (other : Discovery.StepKey) (a : Discovery.Result key) : Prop :=

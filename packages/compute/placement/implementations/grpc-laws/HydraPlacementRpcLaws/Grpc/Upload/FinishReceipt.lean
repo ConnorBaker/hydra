@@ -37,13 +37,12 @@ private theorem publish_value {token : String} {stored : Outcome} {now : Nat}
     {before next : Entries}
     (ran : (Edit.publish token (.ok rows)).run policy now before = .ok (stored, next)) :
     stored = .ok rows := by
+  unfold Edit.run at ran
   cases found : entry before token with
-  | error => simp [Edit.run, found, bind, Except.bind] at ran
+  | error => simp_all [bind, Except.bind]
   | ok e =>
     cases done : Lifetime.complete now e (.ok rows) <;>
-      simp [Edit.run, found, done, bind, Except.bind] at ran
-    cases ran
-    rfl
+      simp_all [bind, Except.bind, pure, Except.pure]
 
 /-- The two possible sources of a successful native Finish response.
 Only the computing branch invokes the solver and publishes its result. -/
@@ -85,15 +84,14 @@ public theorem finish_receipt
     obtain ⟨input, wire, reply, single, decoded, ok, rfl⟩ := method_ok run good
     obtain ⟨header, rows, rfl, branch⟩ := finish_ok ok
     refine ⟨table, input, wire, header, rows, created, single, decoded, ?_, rfl⟩
-    rcases branch with replay | ⟨pages, mid, solved, stored, closed, computed, published⟩
+    rcases branch with replay | ⟨pages, mid, solved, _, closed, computed, published⟩
     · obtain ⟨_, _, applied⟩ := applied (op := .close wire) replay
       exact .retained applied
     obtain ⟨_, _, permit⟩ := applied (op := .close wire) closed
     obtain ⟨_, _, written⟩ := applied published
     obtain rfl := publish_value (commit_ok written.2.1)
     exact .computed permit computed written
-  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
-    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
+  · exact (Hydra.WP.EIO.throw_bind_ok_absurd registered).elim
 
 
 /-- Entries actually read by an edit after locking and reading the clock. -/
@@ -126,11 +124,7 @@ private theorem refused {op : Edit α} {cause : _root_.Grpc.Status}
   vcgen
   all_goals
     simp only [Edit.commit, beforeEdit, afterSweep, afterRefusal] at *
-    have hfail : op.run policy (IO.monoMsNow (table.mutex.lock a).state).val
-        (Lifetime.sweep (((Hydra.WP.Mutex.ref table.toMutex).get : BaseIO _)
-          (IO.monoMsNow (table.mutex.lock a).state).state).val
-          (IO.monoMsNow (table.mutex.lock a).state).val policy.idleMs) = .error cause :=
-      denied _
+    have hfail := denied (IO.monoMsNow (table.mutex.lock a).state).val
     simp_all
 
 end
@@ -153,13 +147,31 @@ private theorem position_routes
   dsimp only at registered
   split at registered
   · obtain ⟨_, _, created, rest⟩ := Hydra.WP.EIO.bind_ok registered
-    rw [allocated] at created
-    cases created
+    cases allocated.symm.trans created
     obtain ⟨hr, _⟩ := Hydra.WP.EIO.pure_ok rest
     cases hr
     exact ⟨rfl, rfl⟩
-  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
-    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
+  · exact (Hydra.WP.EIO.throw_bind_ok_absurd registered).elim
+
+private theorem refused_route {α β : Type} {path : String}
+    {fields : Array (Proto.Wire.WireType × Bool)} {decode : ByteArray → Except String α}
+    {handle : α → Nat → Transfer β} {encode : β → ByteArray} {req : α}
+    {msg : String} {input : ByteArray}
+    (found : findHandler server path =
+      some (.clientStream (oneRequest (handleMethod limits fields decode handle encode))))
+    (fits : input.size ≤ limits.requestBytes)
+    (decoded : (checkFields input fields *> decode input) = .ok req)
+    (rejected : (handle req input.size).run a =
+      .ok (.error (failedPrecondition msg)) (afterRefusal table policy a)) :
+    Routes.Ran server path #[input] ByteArray.empty
+      (failedPrecondition msg) a (afterRefusal table policy a) := by
+  refine ⟨_, found, ?_⟩
+  rw [Hydra.Transport.Grpc.oneRequest_singleton]
+  unfold handleMethod
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, ?_⟩
+  simp only [failedPrecondition]
+  exact Hydra.WP.EIO.pure_eq _ _
 
 /-- A valid Finish at the advertised extent cannot substitute for a
 missing suffix. The handler returns at the first unlock, with only the
@@ -177,22 +189,13 @@ public theorem finish_incomplete {input : ByteArray} {stamp bytes next : Nat} {p
     Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Finish" #[input] ByteArray.empty
       (failedPrecondition "placement upload closed before its exact extent") a
       (afterRefusal table policy a) := by
-  let cause := failedPrecondition "placement upload closed before its exact extent"
-  let state := State.mk policy table planner
-  have closed : (close state wire).run a = .ok (.error cause) (afterRefusal table policy a) := by
-    apply refused (op := .close wire)
-    intro now
+  refine refused_route (position_routes registered allocated).1 fits decoded ?_
+  unfold finish
+  change ((close ⟨policy, table, planner⟩ wire).run >>= ExceptT.bindCont _) a = _
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, refused (op := .close wire) fun _ => by
     simp [Edit.run, entry, live, extent, Lifetime.finish, missing.ne, bind, Except.bind, pure, Except.pure]
-    rfl
-  have rejected : (finish state wire).run a = .ok (.error cause) (afterRefusal table policy a) := by
-    unfold finish
-    change ((close state wire).run >>= ExceptT.bindCont _) a = _
-    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, closed, Hydra.WP.EIO.pure_eq _ _⟩
-  refine ⟨_, (position_routes registered allocated).1, ?_⟩
-  rw [Hydra.Transport.Grpc.oneRequest_singleton]
-  unfold handleMethod
-  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
+    rfl,
+    Hydra.WP.EIO.pure_eq _ _⟩
 
 /-- Even a complete cursor in the receiving phase supplies no rows.
 A Read needs an outcome published by Finish. -/
@@ -207,22 +210,11 @@ public theorem read_receiving {hint : Option Nat} {input : ByteArray} {stamp byt
       some ⟨header, stamp, .receiving bytes next pages⟩) :
     Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" #[input] ByteArray.empty
       (failedPrecondition "placement upload has no sealed plan") a (afterRefusal table policy a) := by
-  let cause := failedPrecondition "placement upload has no sealed plan"
-  let state := State.mk policy table planner
-  have lookupFailed : (edit state (.read wire)).run a =
-      .ok (.error cause) (afterRefusal table policy a) := by
-    apply refused (op := .read wire)
-    intro now
-    simp [Edit.run, lookup, entry, live, parsed, bind, Except.bind, pure, Except.pure]
-    rfl
-  have rejected : (read state limits (wire, hint)).run a = .ok (.error cause) (afterRefusal table policy a) := by
-    change ((edit state (.read wire)).run >>= ExceptT.bindCont _) a = _
-    exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, lookupFailed, Hydra.WP.EIO.pure_eq _ _⟩
-  refine ⟨_, (position_routes registered allocated).2, ?_⟩
-  rw [Hydra.Transport.Grpc.oneRequest_singleton]
-  unfold handleMethod
-  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, rejected, Hydra.WP.EIO.pure_eq _ _⟩
+  refine refused_route (position_routes registered allocated).2 fits decoded ?_
+  change ((edit ⟨policy, table, planner⟩ (.read wire)).run >>= ExceptT.bindCont _) a = _
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, refused (op := .read wire) fun _ => by
+    simp [Edit.run, lookup, entry, live, parsed, bind, Except.bind]; rfl,
+    Hydra.WP.EIO.pure_eq _ _⟩
 
 variable {initial : Entries} {original : Outcome} {completed : Nat} {h : Header}
 
@@ -241,13 +233,12 @@ private theorem cannot_compute {pages : Array Page} {now : Nat} {held : Entries}
   | some e =>
     rw [found] at steps
     obtain ⟨_, phase⟩ := Lifetime.finished_stable steps
-    have get : entry next wire.upload_id = .ok e := by simp [entry, found]; rfl
     cases pos : position wire.position with
-    | error => simp [Edit.run, get, pos, bind, Except.bind] at permit
+    | error => simp [Edit.run, entry, found, pos, bind, Except.bind, pure, Except.pure] at permit
     | ok n =>
       by_cases valid : n = e.header.requestCount <;>
-        simp [Edit.run, get, pos, Lifetime.finish, valid, phase, bind, Except.bind] at permit
-      cases permit
+        simp [Edit.run, entry, found, pos, Lifetime.finish, valid, phase, bind, Except.bind,
+          pure, Except.pure] at permit
 
 /-- In a serialized generation, a prior finished entry forces the retained
 branch. In particular, a failed outcome cannot turn into a successful retry. -/
@@ -281,12 +272,9 @@ public theorem replay_count {input : ByteArray} {extent : Nat}
     extent = rows.size ∧ (extent = 0 ↔ rows = #[]) := by
   obtain ⟨_, message, _, _, _, created, sent, decoded, receipt, emitted⟩ :=
     finish_receipt registered ran good
-  rw [allocated] at created
-  cases created
-  have same : input = message := by simpa using sent
-  subst message
-  rw [request] at decoded
-  cases decoded
+  cases allocated.symm.trans created
+  cases (by simpa using sent : input = message)
+  cases request.symm.trans decoded
   obtain ⟨rfl, same, _⟩ := receipt.replay prior edits
   cases same
   dsimp only at roundtrip

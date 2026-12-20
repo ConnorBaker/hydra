@@ -29,7 +29,7 @@ public theorem absent {jobs p n} (miss : service.readDetail jobs reader p n s = 
     rw [found] at miss
     obtain ⟨_, _, _, rest⟩ := EIO.bind_ok miss
     obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
-    exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen; simp_all
+    cases (EIO.pure_ok done).1
 
 /-- A present detail uses the exact run returned by the scoped latest read.
 Re-reading the same encoded row preserves its source across reconfiguration. -/
@@ -44,7 +44,7 @@ public theorem detail_origin {registry jobs trigger p n detail}
   cases uses
   unfold readDetail at shown
   cases found : jobs.find? (fun j => (j.project,j.name) == (p,n)) <;> rw [found] at shown
-  · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok shown; vcgen; simp_all
+  · cases (EIO.pure_ok shown).1
   obtain ⟨latestRun, v, observed, rendered⟩ := EIO.bind_ok shown
   unfold latest at observed
   unfold scopeBytes at raw
@@ -53,29 +53,22 @@ public theorem detail_origin {registry jobs trigger p n detail}
   obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hit
   rw [Option.mapM, map_eq_pure_bind] at observed
   obtain ⟨receipt, w0, decoded, done⟩ := EIO.bind_ok observed
-  have hdone : some receipt = latestRun ∧ w0 = v := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen <;> simp_all
-  obtain ⟨hl, rfl⟩ := hdone
+  obtain ⟨hl, rfl⟩ := EIO.pure_ok done
   rw [← hl] at rendered
   dsimp only [Option.mapM] at rendered
   rw [map_eq_pure_bind, bind_assoc, bind_assoc] at rendered
   obtain ⟨r, w1, read_r, rest_r⟩ := EIO.bind_ok rendered
-  have hfin : detail.latest = some r.val := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok rest_r
-    vcgen
-    rename_i h _
-    cases h
-    rfl
+  simp only [pure_bind] at rest_r
+  obtain ⟨hdet, _⟩ := EIO.pure_ok rest_r
   simp only [readReceipt] at decoded
   cases same : String.fromUTF8? trigger with
   | none =>
     rw [same] at decoded
-    exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok decoded; vcgen
+    exact (EIO.throw_ok_absurd decoded).elim
   | some tok =>
     rw [same] at decoded
     have dec := (receipt_ok decoded).2
-    refine ⟨r.val, hfin, r.property.1.trans (congrArg (fun a => a.invocation.toNat) dec.attempt), ?_⟩
+    refine ⟨r.val, (Option.some.inj hdet) ▸ rfl, r.property.1.trans (congrArg (fun a => a.invocation.toNat) dec.attempt), ?_⟩
     intro token original eq old
     subst trigger
     simp [String.fromUTF8?] at same
@@ -101,31 +94,29 @@ public theorem history_iff {jobs p n epoch id detail} :
   constructor
   · intro ok
     split at ok
-    case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen; simp_all
+    case isFalse => cases (EIO.pure_ok ok).1
     rename_i found
     split at ok
-    case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen; simp_all
+    case isFalse => cases (EIO.pure_ok ok).1
     rename_i valid
     obtain ⟨rows, u, page, rest⟩ := EIO.bind_ok ok
     cases first : rows[0]? <;> simp only [first] at rest
-    · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rest; vcgen; simp_all
+    · cases (EIO.pure_ok rest).1
     rename_i receipt
     split at rest
-    case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok rest; vcgen; simp_all
+    case isFalse => cases (EIO.pure_ok rest).1
     rename_i matched
     obtain ⟨shown, w', seen, done⟩ := EIO.bind_ok rest
-    have hdone : some ⟨p, n, epoch, receipt.binding.selections, shown.val, restartParent receipt⟩ = some detail ∧ w' = t := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok done; vcgen <;> simp_all
-    obtain ⟨hdet, rfl⟩ := hdone
+    obtain ⟨hdet, rfl⟩ := EIO.pure_ok done
     cases hdet
     simp at valid matched
     exact ⟨found, valid.1, valid.2, rows, u, receipt, shown, page, first, matched.1, matched.2, seen, rfl⟩
   · rintro ⟨found, pos, bounded, rows, u, receipt, shown, page, first, number, handle, seen, rfl⟩
     simp only [found, pos, bounded, decide_true, Bool.and_self, ↓reduceIte]
-    rw [Hydra.WP.EIO.bind_of_ok _ page]
+    rw [EIO.bind_of_ok _ page]
     simp only [first, number, handle, beq_self_eq_true, Bool.and_self, ↓reduceIte]
-    rw [Hydra.WP.EIO.bind_of_ok _ seen]
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+    rw [EIO.bind_of_ok _ seen]
+    exact EIO.pure_eq _ _
 
 open Hydra.Jobset Hydra.Protocol.JobsetRegistryRead
 
@@ -137,7 +128,7 @@ public theorem history_width {jobsets registry resolve}
     registry.pageCeiling.elim limit (fun cap => min limit cap.val) = limit := by
   unfold openDurable at opened
   split at opened
-  case isTrue => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok opened; vcgen
+  case isTrue => exact (EIO.throw_bind_ok_absurd opened).elim
   rename_i fits
   cases declared : registry.pageCeiling with
   | none => rfl
@@ -153,8 +144,6 @@ public theorem history_page_rows (view : Snapshot Scope String Bool LaunchBindin
   rw [observe, List.toList_toArray]
   rfl
 
-open Hydra.WP Std.WP in
-set_option experimental.vcgen true in
 /-- The durable projection preserves the ordinary history page and its
 final state. No run or build status follows from these registrations. -/
 public theorem job_history {jobs : Array Jobset} {p n job cursor limit page}
@@ -163,13 +152,13 @@ public theorem job_history {jobs : Array Jobset} {p n job cursor limit page}
       ∀ row ∈ page.rows, row.observation = none := by
   unfold DurableService.jobPage at visible
   split at visible
-  case isFalse => exfalso; apply Triple.of_ok visible; vcgen
+  case isFalse => exact (EIO.throw_bind_ok_absurd visible).elim
   dsimp only at visible
   split at visible
-  case isFalse => exfalso; apply Triple.of_ok visible; vcgen
+  case isFalse => exact (EIO.throw_bind_ok_absurd visible).elim
   rename_i valid width
   cases found : jobs.find? (fun j => (j.project, j.name) == (p, n)) <;> rw [found] at visible
-  · exfalso; apply Triple.of_ok visible; vcgen; simp_all
+  · cases (EIO.pure_ok visible).1
   have member : jobs.any (fun j => (j.project, j.name) == (p, n)) = true := by
     rw [← Array.isSome_find?]
     simp [found]
@@ -177,23 +166,15 @@ public theorem job_history {jobs : Array Jobset} {p n job cursor limit page}
   simp only [width, member, ↓reduceIte]
   obtain ⟨⟨result, receipts⟩, u, read, rest⟩ := EIO.bind_ok visible
   cases result with
-  | unknown | expired => exfalso; apply Triple.of_ok rest; vcgen; simp_all
+  | unknown | expired => cases (EIO.pure_ok rest).1
   | page hist =>
-    have hrest : page.history = hist ∧ (∀ row ∈ page.rows, row.observation = none) ∧ u = t := by
-      apply Triple.of_ok rest
-      vcgen
-      · simp_all only [Eq.comm, JobResult.page.injEq]
-      · rename_i hpage _ _ hmem
-        have hp := JobResult.page.inj hpage
-        rw [← hp] at hmem
-        rcases Array.mem_map.mp hmem with ⟨_, _, rfl⟩
-        rfl
-      · simp_all
-    obtain ⟨hp, hobs, rfl⟩ := hrest
-    rw [hp]
-    refine ⟨?_, hobs⟩
-    rw [Hydra.WP.EIO.bind_of_ok _ read]
-    exact Triple.ok_of (by vcgen)
+    obtain ⟨hpage, rfl⟩ := EIO.pure_ok rest
+    cases hpage
+    refine ⟨?_, fun row hmem => ?_⟩
+    · rw [EIO.bind_of_ok _ read]
+      exact EIO.pure_eq _ _
+    · rcases Array.mem_map.mp hmem with ⟨_, _, rfl⟩
+      rfl
 
 /-- Given an exact page observation, resuming at a still observable upper
 handle checks the same page as reading at the original cut. Later
@@ -242,10 +223,7 @@ public theorem resume_at_cut {jobs : Array Jobset} {p n limit} (cursor : History
   cases hs : historySlice p n (some cursor) limit
     ⟨cut.2.binding.producer.historyEpoch, invocation cut⟩
     ((rows.toList.takeWhile fun r => r.attempt.invocation.toNat ≤ invocation cut).map handle).toArray t with
-  | error e w => rw [Hydra.WP.EIO.bind_of_error _ hs]
-  | ok r w =>
-    rw [Hydra.WP.EIO.bind_of_ok _ hs, pure_bind]
-    open Hydra.WP Std.WP in
-    exact Triple.ok_of (by set_option experimental.vcgen true in vcgen)
+  | error e w => rw [EIO.bind_of_error _ hs]
+  | ok r w => rw [EIO.bind_of_ok _ hs, pure_bind, EIO.pure_eq]
 
 end Hydra.Web.Jobsets.DurableService

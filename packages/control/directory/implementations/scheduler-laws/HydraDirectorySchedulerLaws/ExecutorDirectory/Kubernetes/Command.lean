@@ -96,60 +96,35 @@ public def Invocation.observe (i : Invocation) :=
   | .ready worker route => IO.println (Json.mkObj [("status", "ready"), ("instance", toJson worker.text),
       ("host", toJson route.host), ("port", toJson route.port)]).compress s = .ok () t
 
+section
+set_option experimental.vcgen true
+
 /-- Success supplies a typed refresh result. Exit status alone also
 allows an unavailable or disabled worker. -/
 public theorem run_observed {queue pool : System.FilePath} {owner : String}
     (done : runFile queue pool owner s = .ok 0 t) :
     ∃ i : Invocation, ∃ result a b, i.Selected queue pool owner s a ∧
       i.observe a = .ok result b ∧ Printed result b t := by
-  unfold runFile at done
-  obtain ⟨claimant, _, parse, rest⟩ := EIO.bind_ok done
-  obtain ⟨ownerOk, rfl⟩ := IO.ofExcept_ok parse
-  obtain ⟨text, a, read, rest⟩ := EIO.bind_ok rest
-  obtain ⟨json, _, parsed, rest⟩ := EIO.bind_ok rest
-  obtain ⟨jsonOk, rfl⟩ := IO.ofExcept_ok parsed
-  obtain ⟨psql, _, pg, rest⟩ := EIO.bind_ok rest
-  obtain ⟨pgOk, rfl⟩ := IO.ofExcept_ok pg
-  cases psql
-  · exact (EIO.throw_ok_absurd rest).elim
-  dsimp only at rest
-  obtain ⟨fixed, _, roster, rest⟩ := EIO.bind_ok rest
-  obtain ⟨fixedOk, rfl⟩ := IO.ofExcept_ok roster
-  cases listed : fixed[Role.realization claimant]? with
-  | none => rw [listed] at rest; exact (EIO.throw_ok_absurd rest).elim
-  | some expected =>
-    rw [listed] at rest
-    dsimp only at rest
-    obtain ⟨config, _, queueCfg, rest⟩ := EIO.bind_ok rest
-    obtain ⟨queueOk, rfl⟩ := IO.ofExcept_ok queueCfg
-    obtain ⟨id, b, pins, rest⟩ := EIO.bind_ok rest
-    obtain ⟨⟨cluster, target⟩, c, picked, rest⟩ := EIO.bind_ok rest
-    have same := selected picked
-    subst claimant
-    dsimp only at rest
-    obtain ⟨directory, x, opened, rest⟩ := EIO.bind_ok rest
-    obtain ⟨result, y, observed, rest⟩ := EIO.bind_ok rest
-    refine ⟨⟨id, cluster, target, fixed, expected, directory⟩, result, x, y,
-      ⟨text, json, _, config, a, b, c, ownerOk, read, jsonOk, pgOk, fixedOk,
-        listed, queueOk, pins, picked, opened⟩, observed, ?_⟩
-    cases result
-    · obtain ⟨_, _, printed, tail⟩ := EIO.bind_ok rest
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok printed
-      obtain ⟨⟨⟩, _, log, ret⟩ := EIO.bind_ok tail
-      obtain ⟨_, rfl⟩ := EIO.pure_ok ret
-      exact log
-    · obtain ⟨_, _, printed, tail⟩ := EIO.bind_ok rest
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok printed
-      obtain ⟨⟨⟩, _, log, ret⟩ := EIO.bind_ok tail
-      obtain ⟨_, rfl⟩ := EIO.pure_ok ret
-      exact log
-    · obtain ⟨_, _, printed, _⟩ := EIO.bind_ok rest
-      exact (EIO.throw_ok_absurd printed).elim
-    · obtain ⟨_, _, printed, tail⟩ := EIO.bind_ok rest
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok printed
-      obtain ⟨⟨⟩, _, log, ret⟩ := EIO.bind_ok tail
-      obtain ⟨_, rfl⟩ := EIO.pure_ok ret
-      exact log
+  apply Triple.of_ok done
+  unfold runFile
+  vcgen
+  all_goals
+    subst_vars
+    have h_rt := ‹WarmPool.readTarget pool config.ledger id.history id.scope claimant _ = _›
+    have same := selected h_rt
+    have h_cl := ‹ExecutorDirectory.Command.claimant owner = .ok claimant›
+    have h_lst := ‹fixed[role]? = some _›
+    have h_obs := ‹refresh cluster id target (checked directory role _) _ = _›
+    have h_fj : fromJson? json = .ok config := by assumption
+    dsimp only [role] at h_lst h_obs
+    rw [← same] at h_rt h_cl h_lst h_obs
+    exact ⟨⟨id, cluster, target, fixed, _, directory⟩, _, _, _,
+      ⟨_, json, _, config, _, _, _, h_cl, ‹IO.FS.readFile _ _ = _›, ‹Json.parse _ = _›,
+        ‹Admission.psql _ = _›, ‹Admission.roster _ = _›, h_lst, h_fj,
+        ‹DurableQueue.Pins.read _ _ = _›, h_rt, ‹Postgres.openProvider _ _ _ = _›⟩,
+      h_obs, ‹IO.println _ _ = _›⟩
+
+end
 
 section
 set_option experimental.vcgen true

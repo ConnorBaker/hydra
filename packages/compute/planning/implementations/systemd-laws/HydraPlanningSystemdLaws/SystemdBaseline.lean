@@ -11,7 +11,10 @@ public import HydraMeteringLinuxLaws.SystemdTelemetry
 
 namespace Hydra.Controller.Planning.SystemdBaseline
 
-open Hydra.Usage Lean Hydra.WP
+open Hydra.Usage Lean Hydra.WP Std.WP
+
+section
+set_option experimental.vcgen true
 
 /-- Calibration delay consumes freshness even when management calls
 between the last meter read and export are slow. The endpoint is rounded
@@ -42,38 +45,9 @@ private theorem endpoints {s t : World} {source : SystemdTelemetry.Attachment}
     pair.meter.worker = worker ∧ accepts allow pair.first pair.last = true ∧
     ∃ a b c d, source.read a = .ok (some pair.first) b ∧ wait b = .ok () c ∧
       source.read c = .ok (some pair.last) d := by
-  unfold collect at ok
-  obtain ⟨_, _, _, body⟩ := EIO.bind_ok ok
-  dsimp only at body
-  split at body
-  case isFalse =>
-    obtain ⟨_, _, failed, _⟩ := EIO.bind_ok body
-    exact False.elim (EIO.throw_ok_absurd failed)
-  obtain ⟨_, _, first, body⟩ := EIO.bind_ok body
-  split at body <;> try exact False.elim (EIO.throw_ok_absurd body)
-  obtain ⟨_, _, slept, body⟩ := EIO.bind_ok body
-  obtain ⟨_, _, last, body⟩ := EIO.bind_ok body
-  split at body <;> try exact False.elim (EIO.throw_ok_absurd body)
-  rename_i reading
-  obtain ⟨utcNow, _, _, body⟩ := EIO.bind_ok body
-  generalize utcNow.toNanosecondsSinceUnixEpoch.val = ns at body
-  cases ns <;> dsimp only at body <;> try exact False.elim (EIO.throw_ok_absurd body)
-  rename_i nanos
-  obtain ⟨mono, _, _, body⟩ := EIO.bind_ok body
-  generalize endpointMs (nanos / 1000) (mono / 1000) reading.clockUsec = stamp at body
-  cases stamp <;> dsimp only at body <;> try exact False.elim (EIO.throw_ok_absurd body)
-  obtain ⟨_, _, _, body⟩ := EIO.bind_ok body
-  split at body
-  case isFalse =>
-    obtain ⟨_, _, failed, _⟩ := EIO.bind_ok body
-    exact False.elim (EIO.throw_ok_absurd failed)
-  split at body
-  case isFalse =>
-    split at body <;> obtain ⟨_, _, failed, _⟩ := EIO.bind_ok body <;>
-      exact False.elim (EIO.throw_ok_absurd failed)
-  obtain ⟨hb, rfl⟩ := EIO.pure_ok body
-  cases hb
-  exact ⟨rfl, rfl, rfl, by assumption, _, _, _, _, first, slept, last⟩
+  apply Triple.of_ok ok
+  unfold collect
+  vcgen <;> subst_vars <;> grind
 
 /-- A successful pinned pair comes from both reads of this exact attachment,
 with the supplied wait in between. Its scope includes the observed epoch and
@@ -94,27 +68,22 @@ public theorem Pin.collected {s t : World} {pin : Pin} {systemctl mount : System
         wait allow u = .ok pair t ∧
       ∃ a b c d, source.read a = .ok (some pair.first) b ∧ wait b = .ok () c ∧
         source.read c = .ok (some pair.last) d := by
-  unfold Pin.collect at ok
-  obtain ⟨_, _, opened, body⟩ := EIO.bind_ok ok
-  split at body <;> try exact False.elim (EIO.throw_ok_absurd body)
-  split at body
-  case isFalse =>
-    obtain ⟨_, _, failed, _⟩ := EIO.bind_ok body
-    exact False.elim (EIO.throw_ok_absurd failed)
-  rename_i matched
-  obtain ⟨_, _, sampled, body⟩ := EIO.bind_ok body
-  split at body
-  case isFalse =>
-    obtain ⟨_, _, failed, _⟩ := EIO.bind_ok body
-    exact False.elim (EIO.throw_ok_absurd failed)
-  rename_i same
-  obtain ⟨hb, rfl⟩ := EIO.pure_ok body
-  cases hb
+  have ⟨source, u, opened, matched, sampled, same⟩ : ∃ source u,
+      SystemdTelemetry.attachPinned systemctl mount unit pin.expected.incarnation
+        (some pin.stat) s = .ok (some source) u ∧
+      source.epoch.isSome = true ∧
+      SystemdBaseline.collect source worker (IO.FS.readFile "/proc/sys/kernel/random/boot_id")
+        wait allow u = .ok pair t ∧
+      pair.meter = pin.expected ∧ pair.first.incarnation = pin.expected.incarnation := by
+    apply Triple.of_ok ok; unfold Pin.collect; vcgen <;> grind
   obtain ⟨scope, invocation, owner, valid, reads⟩ := endpoints sampled
   have continuous := ((accepts_iff ..).mp valid).1
   exact ⟨same.1, owner, same.2, continuous.symm.trans same.2, valid,
-    _, _, opened, (by simp at matched; exact matched.1),
-    scope, invocation, fun _ path other => SystemdTelemetry.Attachment.epoch_eq path
-      (scope.symm.trans ((congrArg (·.scope) same.1).trans other.symm)), sampled, reads⟩
+    _, _, opened, matched, scope, invocation,
+    fun _ path other => SystemdTelemetry.Attachment.epoch_eq path
+      (scope.symm.trans ((congrArg (·.scope) same.1).trans other.symm)),
+    sampled, reads⟩
+
+end
 
 end Hydra.Controller.Planning.SystemdBaseline

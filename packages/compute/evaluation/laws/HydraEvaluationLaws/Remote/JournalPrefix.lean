@@ -176,11 +176,11 @@ public theorem Reads.positions (reads : Reads state first initial reports last f
     last.received.toList = first.received.toList ++ reports.map (·.report) ∧
     last.next = first.next + reports.length := by
   have calls : Poll.Calls first initial reports last final := by
-    induction reads with
-    | start => exact .start
-    | between _ ran ih => exact .between ih ran
-    | retry _ cut ih => exact .retry ih cut
-    | step _ active ok _ ih => exact .step ih active ok
+    induction reads
+    · exact .start
+    · exact .step ‹_› ‹_› ‹_›
+    · exact .retry ‹_› ‹_›
+    · exact .between ‹_› ‹_›
   exact ⟨calls.positions.1, calls.positions.2.1⟩
 
 /-- A fresh begin protects the initial cursor even when neither process
@@ -241,36 +241,23 @@ public theorem consumer_ahead (s : World) :
     ⟨fun _ _ _ => pure (.page raw)⟩⟩
   let p : Progress ByteArray ByteArray ByteArray :=
     ⟨⟨attempt, source, #[source], none⟩, raw.reports⟩
-  have hr : store.reader.readPage attempt 0 1 s = .ok (.page raw) s := by
-    apply Triple.ok_of
-    vcgen
-  have hf : pollFresh store.reader attempt source 0 none 1 s = .ok (.ok raw) s := by
-    unfold pollFresh
-    simp only [show ((1 == 0) = true) = False by decide, ↓reduceIte]
-    rw [EIO.bind_of_ok _ hr]
-    apply Triple.ok_of
-    vcgen
-    cbv
   have ok : poll store.reader (Cursor.initial attempt source) 1 s = .ok (.ok p) s := by
-    unfold poll
-    simp only [show ((1 == 0) = true) = False by decide, ↓reduceIte,
-      show (Cursor.initial (Report := ByteArray) (Outcome := ByteArray) attempt source).outcome.isSome = false by rfl,
-      Bool.false_eq_true]
-    change (pollFresh store.reader attempt source 0 none 1 >>= _) s = _
-    rw [EIO.bind_of_ok _ hf]
     apply Triple.ok_of
+    unfold poll pollFresh
     vcgen
-    cbv
+    all_goals cbv at *
+    all_goals simp_all
+    subst_vars
+    simp [received, p, Cursor.initial, raw, source]
   have bound : Covered state attempt ⟨source, [], none⟩ := ⟨[.report source], rfl⟩
   refine ⟨state, store, attempt, source, snap, p.cursor, p.reports.toList,
     Triple.error_of (by vcgen),
     .lost (bytes := source) (cause := IO.userError "reply lost") (.begin (Triple.ok_of (by vcgen)) bound)
       (Triple.error_of (by vcgen)),
-    .step .start rfl ok ?_, (served_iff (state := state) (attempt := attempt)
-      (prior := snap) rfl).mpr ⟨rfl, List.prefix_rfl, fun _ => rfl⟩, rfl, rfl⟩
-  intro page read
-  have eq : ReadResult.page raw = .page page :=
-    Triple.of_ok read (by vcgen; assumption)
+    .step .start rfl ok (fun page read => ?_),
+    (served_iff (state := state) (attempt := attempt) (prior := snap) rfl).mpr
+      ⟨rfl, List.prefix_rfl, fun _ => rfl⟩, rfl, rfl⟩
+  have eq : ReadResult.page raw = .page page := Triple.of_ok read (by vcgen; assumption)
   cases eq
   exact ⟨snap, List.prefix_rfl, rfl, List.prefix_rfl, fun _ => rfl⟩
 

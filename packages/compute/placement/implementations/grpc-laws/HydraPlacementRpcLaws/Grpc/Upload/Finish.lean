@@ -49,21 +49,11 @@ public theorem retained_exact {h : Header} {original result : Outcome}
   | some e =>
     rw [found] at steps
     obtain ⟨same, known⟩ := Lifetime.finished_stable steps
-    rcases e with ⟨actual, touched, phase⟩
-    change actual = header at same
-    change phase = .finished original at known
-    subst actual phase
-    have get : entry table token = .ok ⟨header, touched, .finished original⟩ := by
-      simp [entry, found]; rfl
     cases pos : position text with
-    | error => simp only [Edit.run, get, pos, bind, Except.bind] at closed; contradiction
+    | error => simp [Edit.run, entry, found, pos, bind, Except.bind, pure, Except.pure] at closed
     | ok n =>
-      by_cases valid : n = header.requestCount
-      · simp only [Edit.run, get, pos, Lifetime.finish, valid, ite_true, bind, Except.bind] at closed
-        cases closed
-        exact ⟨rfl, rfl⟩
-      · simp only [Edit.run, get, pos, Lifetime.finish, valid, ite_false, bind, Except.bind] at closed
-        contradiction
+      by_cases valid : n = e.header.requestCount <;>
+        simp_all [Edit.run, entry, Lifetime.finish, bind, Except.bind, pure, Except.pure]
 
 private theorem prepend {a b : Entries}
     (edits : ReflTransGen (Edit.Change policy token) a b)
@@ -122,12 +112,7 @@ public abbrev Confirmed (policy : Policy) (planner : Planner)
 
 private theorem empty_plan {p : Snapshot.Plan} (id : p.snapshotId = snapshot.id)
     (size : p.selected.size = 0) : p = ⟨snapshot.id, #[]⟩ := by
-  rcases p with ⟨name, selected⟩
-  change name = snapshot.id at id
-  change selected.size = 0 at size
-  have eq := Array.eq_empty_of_size_eq_zero size
-  subst name selected
-  rfl
+  rcases p; simp_all [Array.eq_empty_of_size_eq_zero]
 
 /-- The exact reply and a roundtrip of its generated acknowledgment
 determine the count even if the client did not read any pages. -/
@@ -258,14 +243,9 @@ public theorem run_confirmed {endpoint : Endpoint} {deadline : Nat}
     payload, received, decoded⟩ := submitted
   obtain ⟨outputs, trace, accepted⟩ := Read.readPlan_trace read
   obtain ⟨aligned, ordered, count, id, valid⟩ := Response.reconstruct_exact accepted
-  have empty : extent = 0 ↔ outputs = [] := by
-    constructor
-    · intro zero
-      have budget := aligned.within_budget
-      exact List.length_eq_zero_iff.mp (by omega)
-    · intro nil
-      subst outputs
-      exact Eq.symm (show 0 = extent from aligned)
+  have empty : extent = 0 ↔ outputs = [] :=
+    ⟨fun zero => List.length_eq_zero_iff.mp (by have := aligned.within_budget; omega),
+      fun nil => by subst outputs; exact Eq.symm (show 0 = extent from aligned)⟩
   have client := Session.history_trace (token := token) assembled appends.positive bound
     (reads_positive aligned) (by simpa only [List.flatMap_def] using ordered) count id valid
   refine ⟨token, extent, inputs, outputs, opened, sealed, startRead, lastRead, payload,

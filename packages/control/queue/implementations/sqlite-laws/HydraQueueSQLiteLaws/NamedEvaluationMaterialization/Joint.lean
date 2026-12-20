@@ -64,73 +64,29 @@ public theorem readJob_checked {sqlite registrations ledger history scope limits
     (ok : readJob sqlite registrations ledger history scope limits policy attempt rule s =
       .ok (item, key, job) t) :
     Checked sqlite registrations ledger history scope limits policy attempt rule item key job s t := by
-  unfold readJob at ok
-  obtain ⟨_, _, valid, ok⟩ := EIO.bind_ok ok
-  obtain ⟨_, rfl⟩ := IO.ofExcept_ok valid
-  split at ok
-  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
-  rename_i allowed
-  obtain ⟨⟨lineage, source⟩, _, pins, ok⟩ := EIO.bind_ok ok
-  obtain ⟨_ | ⟨_, run⟩, _, lookup, ok⟩ := EIO.bind_ok ok
-  · dsimp only at ok
-    rw [EIO.throw_eq] at ok
-    cases ok
-  dsimp only at ok
-  split at ok
-  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
-  rename_i attemptOK
-  obtain ⟨grant, _, assigned, ok⟩ := EIO.bind_ok ok
-  obtain ⟨work, _, decoded, ok⟩ := EIO.bind_ok ok
-  obtain ⟨_ | _, _, mode, ok⟩ := EIO.bind_ok ok
-  case some =>
-    dsimp only at ok
-    rw [EIO.throw_eq] at ok
-    cases ok
-  obtain ⟨workParsed, rfl⟩ := IO.ofExcept_ok decoded
-  obtain ⟨_, rfl⟩ := IO.ofExcept_ok mode
-  obtain ⟨_, _, confirmed, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
-  rename_i member
-  obtain ⟨items, _, observed, ok⟩ := EIO.bind_ok ok
-  obtain ⟨⟨child, address⟩, _, registered, ok⟩ := EIO.bind_ok ok
-  obtain ⟨hreg, rfl⟩ := IO.ofExcept_ok registered
-  unfold selectedItem at hreg
-  split at hreg
-  case h_2 => cases hreg
-  rename_i exact
-  cases hreg
-  dsimp only at ok
-  split at ok
-  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
-  obtain ⟨job, _, positive, ok⟩ := EIO.bind_ok ok
-  obtain ⟨expected, _, built, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
-  rename_i same
-  obtain ⟨checkpoint, _, position, ok⟩ := EIO.bind_ok ok
-  obtain ⟨required, _, saved, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
-  rename_i present
-  obtain ⟨_, _, covered, ok⟩ := EIO.bind_ok ok
-  rw [EIO.pure_eq] at ok
-  cases ok
-  obtain ⟨hr, rfl⟩ := IO.ofExcept_ok built
-  obtain ⟨p, ep, _⟩ := rendered hr
-  exact ⟨allowed.1, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-    _, pins, lookup, attemptOK, assigned, workParsed, confirmed, member, observed, exact, positive,
-    ⟨p, (eq_of_beq same).symm.trans ep⟩, position, saved, present, covered⟩
+  apply Triple.of_ok ok
+  unfold readJob
+  set_option experimental.vcgen true in vcgen
+  subst_vars
+  have hsel := ‹selectedItem _ _ _ = Except.ok (_, _)›
+  unfold selectedItem at hsel
+  split at hsel <;> simp_all
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hsel)
+  obtain ⟨rfl, rfl, rfl⟩ := ‹_ = _ ∧ _ = _ ∧ _ = _›
+  obtain ⟨p, ep, _⟩ := rendered ‹render _ _ _ = .ok _›
+  exact ⟨‹rule ∈ policy.joint ∧ _›.1, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+    by assumption, by assumption, rfl, by assumption, by assumption,
+    by assumption, by assumption, by assumption, by assumption, by assumption,
+    ⟨p, ep⟩, by assumption, by assumption, by assumption, by assumption⟩
 
 public theorem read_checked {sqlite registrations ledger history scope limits policy attempt rule item key s t}
     (ok : read sqlite registrations ledger history scope limits policy attempt rule s =
       .ok (item, key) t) :
     ∃ job, Checked sqlite registrations ledger history scope limits policy attempt rule item key job s t := by
   unfold read at ok
-  obtain ⟨⟨i,k,j⟩, _, found, ok⟩ := EIO.bind_ok ok
-  dsimp only at ok
-  rw [EIO.pure_eq] at ok
-  cases ok
+  obtain ⟨⟨i, k, j⟩, _, found, ok⟩ := EIO.bind_ok ok
+  cases (EIO.pure_ok ok).2
+  cases (EIO.pure_ok ok).1
   exact ⟨j, readJob_checked found⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Joint

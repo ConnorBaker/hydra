@@ -26,6 +26,9 @@ open Hydra.Agent (WorkerInstance)
 open Hydra.GrantProposal (Call)
 open Hydra.WP Std.WP
 
+section
+set_option experimental.vcgen true
+
 /-- The information consumed by the operator before updating the role. -/
 
 private theorem parsed {queue : Json} {role : Role} {instanceName host port : String}
@@ -101,50 +104,35 @@ private theorem submitted
       submit (fun _ => true) provider r.request x = .ok true y ∧
       IO.println (Json.mkObj [("revision", Lean.toJson (toString (r.request.expected + 1)))]).compress y =
         .ok () t := by
-  unfold change at done
-  obtain ⟨saved, a, read, fromSaved⟩ := EIO.bind_ok done
-  obtain ⟨role, b, parsedRole, fromRole⟩ := EIO.bind_ok fromSaved
-  obtain ⟨command, c, parsedChange, fromCommand⟩ := EIO.bind_ok fromRole
-  obtain ⟨current, x, fresh, rest⟩ := EIO.bind_ok fromCommand
-  obtain ⟨roleOk, rfl⟩ := IO.ofExcept_ok parsedRole
-  have roleOk : (saved.getObjValAs? (List String) "role" >>= parseRole) = .ok role := by
-    cases hRaw : Hydra.Config.decodeObj saved (Hydra.Config.field (α := List String) · "role") with
-    | error => simp [hRaw, Bind.bind, Except.bind] at roleOk
-    | ok raw =>
-      simp only [hRaw, Bind.bind, Except.bind] at roleOk ⊢
+  apply Triple.of_ok done
+  unfold change
+  vcgen
+  subst_vars
+  cases hRaw : Hydra.Config.decodeObj ‹Json› (Hydra.Config.field (α := List String) · "role") with
+  | error => simp [hRaw, Bind.bind, Except.bind] at *
+  | ok raw =>
+    have roleOk : (‹Json›.getObjValAs? (List String) "role" >>= parseRole) = .ok ‹Role› := by
+      have hRole := ‹(Hydra.Config.decodeObj _ _ >>= parseRole) = .ok _›
       rw [role_field_ok hRaw]
-      exact roleOk
-  obtain ⟨commandOk, rfl⟩ := IO.ofExcept_ok parsedChange
-  obtain ⟨worker, n, fixed, workerOk, nOk, roster, allowed, rfl⟩ := parsed commandOk
-  dsimp only at rest
-  split at rest
-  · next matched =>
-    obtain ⟨accepted, y, updated, reported⟩ := EIO.bind_ok rest
-    cases accepted
-    · obtain ⟨_, _, no, _⟩ := EIO.bind_ok reported
-      exact (EIO.throw_ok_absurd no).elim
-    · exact ⟨⟨current, role, worker, ⟨host, n⟩, fixed⟩, x, y,
-        ⟨saved, a, read, roleOk, workerOk, nOk, rfl, roster, allowed, fresh, matched⟩, updated, reported⟩
-  · obtain ⟨_, _, no, _⟩ := EIO.bind_ok rest
-    exact (EIO.throw_ok_absurd no).elim
+      simpa [Bind.bind, Except.bind, hRaw] using hRole
+    obtain ⟨worker, n, fixed, workerOk, nOk, roster, allowed, rfl⟩ := parsed ‹parseChange _ _ _ = _›
+    exact ⟨⟨_, _, worker, ⟨host, n⟩, fixed⟩, _, _,
+      ⟨_, _, ‹readJson _ _ = _›, roleOk, workerOk, nOk, rfl, roster, allowed,
+        ‹Provider.read _ _ = _›, ‹(_ == _) = true›⟩,
+      ‹Provider.update _ _ _ _ _ _ = _›, ‹IO.println _ _ = _›⟩
 
 private theorem pin_matches {psql : System.FilePath} {id : Identity} {r : Registration} {x y : World}
     (opened : Postgres.openProvider psql id s = .ok provider t)
     (ack : submit (fun _ => true) provider r.request x = .ok true y) :
     r.current.identity = id := by
-  unfold Postgres.openProvider Postgres.openWith at opened
-  obtain ⟨_, _, _, next⟩ := EIO.bind_ok opened
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok next
-  split at rest
-  · obtain ⟨rfl, _⟩ := EIO.pure_ok rest
-    simp only [submit, ite_true] at ack
-    by_cases eq : r.request.identity = id
-    · exact eq
-    · rw [ite_eq_right eq] at ack
-      have ⟨hfalse, _⟩ := EIO.pure_ok ack
-      cases hfalse
-  · obtain ⟨_, _, no, _⟩ := EIO.bind_ok rest
-    exact (EIO.throw_ok_absurd no).elim
+  apply Triple.of_ok opened
+  unfold Postgres.openProvider Postgres.openWith
+  vcgen
+  subst_vars
+  apply Triple.of_ok ack
+  simp only [submit, ite_true]
+  vcgen
+  simp_all [Registration.request]
 
 /-- Link the queue configuration and pin read to this exact provider. -/
 public def Opened (file : System.FilePath) (queue : Json) (provider : Provider Address)
@@ -161,24 +149,23 @@ public theorem register_submitted {file : System.FilePath}
       submit (fun _ => true) provider r.request b = .ok true c ∧
       IO.println (Json.mkObj [("revision", Lean.toJson (toString (r.request.expected + 1)))]).compress c =
         .ok () t := by
-  simp only [runFile] at done
-  obtain ⟨json, x, read, rest⟩ := EIO.bind_ok done
-  obtain ⟨parsed, y, checked, rest⟩ := EIO.bind_ok rest
-  obtain ⟨known, rfl⟩ := IO.ofExcept_ok checked
-  cases parsed
-  · exact (EIO.throw_ok_absurd rest).elim
-  rename_i psql
-  dsimp only at rest
-  obtain ⟨cfg, z, parseConfig, fromConfig⟩ := EIO.bind_ok rest
-  obtain ⟨cfgOk, rfl⟩ := IO.ofExcept_ok parseConfig
-  obtain ⟨id, u, pins, fromPin⟩ := EIO.bind_ok fromConfig
-  obtain ⟨p, a, opened, fromOpen⟩ := EIO.bind_ok fromPin
-  obtain ⟨⟨⟩, _, changed, ret⟩ := EIO.bind_ok fromOpen
-  obtain ⟨_, rfl⟩ := EIO.pure_ok ret
-  obtain ⟨r, b, c, checkedRoute, updated, written⟩ := submitted (path := path) changed
-  have same := pin_matches opened updated
-  subst id
-  exact ⟨r, json, p, a, b, c, ⟨psql, cfg, x, u, read, known, cfgOk, pins, opened⟩,
+  apply Triple.of_ok done
+  unfold runFile
+  vcgen
+  all_goals try grind
+  simp only [List.cons.injEq, true_and, and_true] at *
+  rcases ‹path.toString = _ ∧ _› with ⟨hpath, rfl, rfl, rfl⟩
+  subst_vars
+  have hpath' : System.FilePath.mk path.toString = path := by cases path; rfl
+  have ch := ‹change _ _ _ _ _ = _›
+  rw [hpath'] at ch
+  obtain ⟨r, b, c, checkedRoute, updated, written⟩ := submitted (path := path) ch
+  have same := pin_matches ‹Postgres.openProvider _ _ _ = _› updated
+  have hpin := ‹DurableQueue.Pins.read _ _ = _›
+  have hopen := ‹Postgres.openProvider _ _ _ = _›
+  rw [← same] at hpin hopen
+  exact ⟨r, _, _, _, b, c,
+    ⟨_, _, _, _, ‹readJson _ _ = _›, ‹Admission.psql _ = _›, ‹fromJson? _ = _›, hpin, hopen⟩,
     checkedRoute, updated, written⟩
 
 /-- The operator's address policy. Access to the command itself requires
@@ -231,5 +218,7 @@ public theorem Registration.prior
     before.lookup r.role = r.current.lookup r.role := by
   have rev := (submit_effect ack atomic).2.2.2.1
   exact (continuous.2.resolve_right (Nat.not_lt_of_ge (Nat.le_of_eq rev))).2
+
+end
 
 end Hydra.Controller.ExecutorDirectory.Command

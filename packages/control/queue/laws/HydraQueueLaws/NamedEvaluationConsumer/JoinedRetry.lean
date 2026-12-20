@@ -43,85 +43,16 @@ public theorem proposed {id : JournalAuthority.Id} {decode : ExecutionDecoder}
       (∃ code diagnostic, evidence.terminal.outcome = .commandFailed code diagnostic) ∧
       evidence.joined.isSome = true ∧ authorize intent evidence = true ∧ q evidence d = .ok true e ∧
       route.reader.reader.readPage next.attempt 0 1 e = .ok .unknown t := by
-  unfold inspect at ran
-  obtain ⟨result, a, confirmed, ran⟩ := EIO.bind_ok ran
-  rcases result with error | ⟨prior, n⟩
-  · have ran : (pure Inspection.refused : IO Inspection) a = .ok (.proposed evidence call) t := ran
-    rw [EIO.pure_eq] at ran; cases ran
-  simp only at ran
-  split at ran
-  case isFalse => rw [EIO.pure_eq] at ran; cases ran
-  rename_i same
-  subst n
-  cases generated : intent.successor prior with
-  | error =>
-    rw [generated] at ran
-    have ran : (pure Inspection.refused : IO Inspection) a = .ok (.proposed evidence call) t := ran
-    rw [EIO.pure_eq] at ran; cases ran
-  | ok pair =>
-    rcases pair with ⟨next, encoded⟩
-    rw [generated] at ran
-    obtain ⟨receipt, b, lookup, ran⟩ := EIO.bind_ok ran
-    cases receipt with
-    | some result =>
-      cases result with
-      | recorded outcome =>
-        cases outcome with
-        | granted n =>
-          by_cases h : n = intent.assignment + 1 <;> simp only [h, ↓reduceIte] at ran
-          · have ran : (pure (Inspection.recorded n) : IO Inspection) b = .ok (.proposed evidence call) t := by
-              simpa [h] using ran
-            rw [EIO.pure_eq] at ran; cases ran
-          · have ran : (pure Inspection.refused : IO Inspection) b = .ok (.proposed evidence call) t := ran
-            rw [EIO.pure_eq] at ran; cases ran
-        | _ =>
-          have ran : (pure Inspection.refused : IO Inspection) b = .ok (.proposed evidence call) t := ran
-          rw [EIO.pure_eq] at ran; cases ran
-      | _ =>
-        have ran : (pure Inspection.refused : IO Inspection) b = .ok (.proposed evidence call) t := ran
-        rw [EIO.pure_eq] at ran; cases ran
-    | none =>
-      obtain ⟨stamp, c, current, ran⟩ := EIO.bind_ok ran
-      split at ran
-      case isFalse => rw [EIO.pure_eq] at ran; cases ran
-      rename_i same
-      subst stamp
-      split at ran
-      case isFalse => rw [EIO.pure_eq] at ran; cases ran
-      rename_i same
-      obtain ⟨observed, d, observedAt, ran⟩ := EIO.bind_ok ran
-      rcases observed with error | (_ | observed)
-      · have ran : (pure Inspection.refused : IO Inspection) d = .ok (.proposed evidence call) t := ran
-        rw [EIO.pure_eq] at ran; cases ran
-      · have ran : (pure Inspection.refused : IO Inspection) d = .ok (.proposed evidence call) t := ran
-        rw [EIO.pure_eq] at ran; cases ran
-      · cases failed : observed.terminal.outcome with
-        | commandFailed code diagnostic =>
-          simp only [failed] at ran
-          split at ran
-          case isFalse => rw [EIO.pure_eq] at ran; cases ran
-          rename_i guarded
-          obtain ⟨joined, allowed⟩ := Bool.and_eq_true_iff.mp guarded
-          obtain ⟨quiet, e, physical, ran⟩ := EIO.bind_ok ran
-          split at ran
-          case isFalse => rw [EIO.pure_eq] at ran; cases ran
-          rename_i permitted
-          subst quiet
-          obtain ⟨page, f, readAt, ran⟩ := EIO.bind_ok ran
-          cases page with
-          | unknown =>
-            have ran : (pure (Inspection.proposed observed (intent.call encoded)) : IO Inspection) f =
-                .ok (.proposed evidence call) t := ran
-            rw [EIO.pure_eq] at ran; cases ran
-            exact ⟨prior, next, encoded, a, b, c, d, e, same, confirmed, generated, rfl, lookup,
-              current, observedAt, ⟨code, diagnostic, failed⟩, joined, allowed, physical, readAt⟩
-          | _ =>
-            have ran : (pure Inspection.refused : IO Inspection) f = .ok (.proposed evidence call) t := ran
-            rw [EIO.pure_eq] at ran; cases ran
-        | _ =>
-          simp only [failed] at ran
-          have ran : (pure Inspection.refused : IO Inspection) d = .ok (.proposed evidence call) t := ran
-          rw [EIO.pure_eq] at ran; cases ran
+  apply Triple.of_ok ran
+  unfold inspect
+  set_option experimental.vcgen true in vcgen
+  all_goals try (exfalso; grind)
+  subst_vars
+  obtain ⟨rfl, hcall⟩ := Inspection.proposed.inj ‹_›
+  rw [← hcall]
+  simp only [Bool.and_eq_true] at *
+  exact ⟨_, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, rfl, ‹_›, ‹_›, ‹_›, ⟨_, _, ‹_›⟩,
+    ‹_ ∧ _›.1, ‹_ ∧ _›.2, ‹_›, ‹_›⟩
 
 open Hydra Hydra.RequestResolution
 

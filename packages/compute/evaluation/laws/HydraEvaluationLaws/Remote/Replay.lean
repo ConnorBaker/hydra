@@ -146,52 +146,20 @@ public theorem mixed_readers (s : World) :
     ⟨⟨attempt, (), #[false], some ⟨2, ()⟩⟩, #[⟨0, false⟩]⟩
   let q : Progress Unit Bool Unit :=
     ⟨⟨attempt, (), #[false, true], some ⟨2, ()⟩⟩, #[⟨1, true⟩]⟩
-  have hr1 : (reader false).readPage attempt 0 1 s =
-      .ok (.page ⟨attempt, (), 0, #[⟨0, false⟩], some ⟨2, ()⟩⟩) s := by
-    apply Triple.ok_of
-    vcgen
-    · simp at *
-    · simp [batch]
-  have hf1 : pollFresh (reader false) attempt () 0 none 1 s =
-      .ok (.ok ⟨attempt, (), 0, #[⟨0, false⟩], some ⟨2, ()⟩⟩) s := by
-    unfold pollFresh
-    simp only [show ((1 == 0) = true) = False by decide, ↓reduceIte]
-    rw [EIO.bind_of_ok _ hr1]
-    apply Triple.ok_of
-    vcgen
-    cbv
   have first : poll (reader false) start 1 s = .ok (.ok p) s := by
-    unfold poll
-    simp only [show ((1 == 0) = true) = False by decide, ↓reduceIte,
-      show start.outcome.isSome = false by rfl, Bool.false_eq_true]
-    change (pollFresh (reader false) attempt () 0 none 1 >>= _) s = _
-    rw [EIO.bind_of_ok _ hf1]
     apply Triple.ok_of
+    unfold poll pollFresh
     vcgen
-    cbv
-  have hr2 : (reader true).readPage attempt 1 1 s =
-      .ok (.page ⟨attempt, (), 1, #[⟨1, true⟩], some ⟨2, ()⟩⟩) s := by
-    apply Triple.ok_of
-    vcgen
-    · simp at *
-    · simp [batch]
-  have hf2 : pollFresh (reader true) attempt () 1 (some ⟨2, ()⟩) 1 s =
-      .ok (.ok ⟨attempt, (), 1, #[⟨1, true⟩], some ⟨2, ()⟩⟩) s := by
-    unfold pollFresh
-    simp only [show ((1 == 0) = true) = False by decide, ↓reduceIte]
-    rw [EIO.bind_of_ok _ hr2]
-    apply Triple.ok_of
-    vcgen
-    cbv
+    all_goals cbv at *
+    all_goals simp_all (config := { zetaDelta := true }) [Cursor.initial, Cursor.next]
+    subst_vars; simp
   have next : poll (reader true) p.cursor 1 s = .ok (.ok q) s := by
-    unfold poll
-    simp only [show ((1 == 0) = true) = False by decide, ↓reduceIte,
-      show p.cursor.outcome.isSome = false by rfl, Bool.false_eq_true]
-    change (pollFresh (reader true) attempt () 1 (some ⟨2, ()⟩) 1 >>= _) s = _
-    rw [EIO.bind_of_ok _ hf2]
     apply Triple.ok_of
+    unfold poll pollFresh
     vcgen
-    cbv
+    all_goals cbv at *
+    all_goals simp_all (config := { zetaDelta := true }) [Cursor.next]
+    subst_vars; simp
   refine ⟨p, q, first, rfl, next, ?_, rfl, rfl, ?_⟩
   · exact Calls.step (Calls.step .start rfl first) rfl next
   · intro value

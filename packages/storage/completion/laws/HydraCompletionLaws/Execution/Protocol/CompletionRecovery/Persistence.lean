@@ -217,12 +217,12 @@ public theorem eventual (durable : Durable covered runs)
   obtain ⟨connected, later⟩ := max_le_iff.mp large
   by_cases prior : ∃ finish < n, ∃ decision, w.Received time finish decision
   · obtain ⟨finish, _, decision, start, after, sent, ordered, got⟩ := prior
-    have correct := delivered durable linked after sent got
-    exact ⟨finish, start, after, sent, ordered, got.trans (congrArg (fun r => some (finish, r)) correct)⟩
+    exact ⟨finish, start, after, sent, ordered,
+      got.trans (congrArg (fun r => some (finish, r)) (delivered durable linked after sent got))⟩
   · have sent := poll n later (.inl ready) prior
     obtain ⟨finish, ordered, reply, got⟩ := service n sent (live n connected)
-    have correct := delivered durable linked later sent got
-    exact ⟨finish, n, later, sent, ordered, got.trans (congrArg (fun r => some (finish, r)) correct)⟩
+    exact ⟨finish, n, later, sent, ordered,
+      got.trans (congrArg (fun r => some (finish, r)) (delivered durable linked later sent got))⟩
 
 end Waiter
 
@@ -239,13 +239,10 @@ public theorem overlapping_poll :
       Exposed calls k .succeeded 4 ∧ Retains calls ∧
       (⟨2, .read k, some (5, .observed .pending)⟩ : Visit) ∈ calls := by
   intro k reserve poll commit calls
-  have explained : InvocationHistory.Explains step History.empty calls (calls.map Invocation.call) := by
-    refine ⟨calls, ⟨?_, ?_, ⟨fun _ => true, by simp⟩, ?_⟩, ?_, rfl⟩
-    · simp [calls, reserve, poll, commit]
-    · simp [calls, reserve, poll, commit]
-    · simp [calls, reserve, poll, commit]
-    · simp [calls, Agrees, reserve, poll, commit]
-      exact ⟨rfl, rfl, rfl⟩
+  have explained : InvocationHistory.Explains step History.empty calls (calls.map Invocation.call) :=
+    ⟨calls, ⟨by simp [calls, reserve, poll, commit], by simp [calls, reserve, poll, commit],
+      ⟨fun _ => true, by simp⟩, by simp [calls, reserve, poll, commit]⟩,
+      by simp [calls, Agrees, reserve, poll, commit]; exact ⟨rfl, rfl, rfl⟩, rfl⟩
   exact ⟨explained, ⟨commit, by simp [calls], _, rfl, .commit ..⟩,
     retains_of_explains explained, by simp [calls, poll]⟩
 

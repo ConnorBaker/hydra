@@ -58,16 +58,14 @@ variable {run : DurableReceipt} {attached : Session ByteArray} {s t : Token}
 private theorem retained_key {profile executable}
     (read : retainedProfile run s = .ok (profile, executable) t) :
     profile.key = run.binding.producer.profile ∧ profile.source = run.binding.source := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   unfold retainedProfile at read
   cases raw : String.fromUTF8? run.binding.producer.journalSource <;> rw [raw] at read
-  · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok read; vcgen
-  obtain ⟨_, _, _, read⟩ := step read
-  obtain ⟨⟨_, _⟩, w1, _, read⟩ := step read
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in
-  apply Triple.of_ok read; vcgen <;> (rename_i h _; cases h; rfl)
+  · exact (Hydra.WP.EIO.throw_ok_absurd read).elim
+  obtain ⟨_, _, _, read⟩ := Hydra.WP.EIO.bind_ok read
+  obtain ⟨⟨_, _⟩, _, _, read⟩ := Hydra.WP.EIO.bind_ok read
+  obtain ⟨hprof, _⟩ := Hydra.WP.EIO.pure_ok read
+  cases hprof
+  exact ⟨rfl, rfl⟩
 
 private theorem connected_start {route : RemoteEvaluator} {budget encode}
     {u v w : Token} {reg polling callback marker limit}
@@ -87,53 +85,40 @@ private theorem connected_start {route : RemoteEvaluator} {budget encode}
       polling.cancelled v = .ok false y ∧
       endpoint.start ⟨run.attempt, run.binding.producer.profile⟩ run.binding.producer.journalSource
         operation y = .ok (.ok result) z := by
-  have step {α β : Type} {x : IO α} {f : α → IO β} {b : β} {u0 v0 : Token}
-      (hx : (x >>= f) u0 = .ok b v0) : ∃ a w, x u0 = .ok a w ∧ f a w = .ok b v0 := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok hx; vcgen; subst_vars; exact ⟨_, _, ‹_›, ‹_›⟩
   simp only [resolver, journalResolver, accepts, Bool.and_eq_true, beq_iff_eq] at available
   simp only [resolver, journalResolver] at connected
   split at connected
-  case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok connected; vcgen
+  case isFalse => exact (Hydra.WP.EIO.throw_bind_ok_absurd connected).elim
   cases op : run.binding.producer.operation <;> rw [op] at connected
-  · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok connected; vcgen
-  obtain ⟨⟨profile, executable⟩, _, prof, rest⟩ := step connected
-  obtain ⟨⟨alternate, source⟩, _, binding, last⟩ := step rest
+  · exact (Hydra.WP.EIO.throw_ok_absurd connected).elim
+  obtain ⟨⟨profile, executable⟩, _, prof, rest⟩ := Hydra.WP.EIO.bind_ok connected
+  obtain ⟨⟨alternate, source⟩, _, binding, last⟩ := Hydra.WP.EIO.bind_ok rest
   split at last
-  case isFalse => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok last; vcgen
+  case isFalse => exact (Hydra.WP.EIO.throw_bind_ok_absurd last).elim
   rename_i valid
   simp only [Bool.and_eq_true, beq_iff_eq] at valid
   have launch : profile.launchBinding executable = .ok (alternate, run.binding.producer.journalSource) := by
-    change IO.ofExcept (profile.launchBinding executable) _ = .ok (alternate, source) _ at binding
     rw [← valid.1]
-    cases h : profile.launchBinding executable <;> rw [h] at binding
-    · exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok binding; vcgen; contradiction
-    · open Hydra.WP Std.WP in set_option experimental.vcgen true in
-      apply Triple.of_ok binding; vcgen; rename_i h1 h2 _; cases h1; cases h2; rfl
-  obtain ⟨endpoint, w1, resolved, tail⟩ := step last
+    exact (Hydra.WP.IO.ofExcept_ok binding).1
+  obtain ⟨endpoint, w1, resolved, tail⟩ := Hydra.WP.EIO.bind_ok last
   dsimp only [Option.mapM] at tail
   simp only [pure_bind] at tail
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in
-  apply Triple.of_ok tail; vcgen
-  · rename_i hatt _; rw [← hatt]; rfl
-  · rename_i hatt _; rw [← hatt]; rfl
-  · exact available.1.2
-  · exact ⟨profile, executable, alternate, (retained_key prof).1, (retained_key prof).2, valid.2, launch⟩
-  · rename_i hatt hw1
-    rw [← hw1]
-    rw [← hatt] at first done
-    obtain ⟨y, z, checked, launched⟩ := started first done
-    simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at launched
-    obtain ⟨result, w2, invoked, ok⟩ := step launched
-    cases result with
-    | error => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok ok; vcgen; rename_i h _; cases h
-    | ok admission =>
-      have hw2 : w2 = z := by
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in
-        apply Triple.of_ok ok; vcgen; rename_i _ h; exact h
-      rw [hw2] at invoked
-      refine ⟨_, endpoint, _, y, z, admission, rfl, resolved, checked, ?_⟩
-      rw [← (retained_key prof).1]
-      exact invoked
+  obtain ⟨hatt, rfl⟩ := Hydra.WP.EIO.pure_ok tail
+  subst attached
+  obtain ⟨y, z, checked, launched⟩ := started first done
+  simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at launched
+  obtain ⟨result, w2, invoked, ok⟩ := Hydra.WP.EIO.bind_ok launched
+  cases result with
+  | error => exact (Hydra.WP.EIO.throw_ok_absurd ok).elim
+  | ok admission =>
+    obtain ⟨hadm, hw2⟩ := Hydra.WP.EIO.pure_ok ok
+    cases hadm
+    rw [hw2] at invoked
+    refine ⟨rfl, rfl, available.1.2,
+      ⟨profile, executable, alternate, (retained_key prof).1, (retained_key prof).2, valid.2, launch⟩,
+      _, endpoint, _, y, z, admission, rfl, resolved, checked, ?_⟩
+    rw [← (retained_key prof).1]
+    exact invoked
 
 local notation "Raw" => JobsetRunRegistry.Run ByteArray ByteArray
 local notation "Port" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray

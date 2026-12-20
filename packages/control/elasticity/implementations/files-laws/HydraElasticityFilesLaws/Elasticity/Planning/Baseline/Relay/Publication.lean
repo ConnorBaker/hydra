@@ -18,19 +18,6 @@ set_option experimental.vcgen true
 
 variable {s t : World} {config : Config} {read : IO (Option Pair)} {pair : Pair}
 
-private theorem reader {result : Except IO.Error (Option Pair)}
-    (ok : (liftM read.toBaseIO : IO (Except IO.Error (Option Pair))) s = .ok result t)
-    (h : result = .ok (some pair)) : read s = .ok (some pair) t := by
-  subst h
-  apply Triple.of_ok ok
-  vcgen
-  · rename_i r u hread heq ht
-    cases heq
-    subst ht
-    exact hread
-  · rename_i e u _ heq _
-    cases heq
-
 /-- The relay took a UTC cut and passed the monotonic deadline test
 and the publication policy at that cut. -/
 public def Checked (policy : Policy) (previous : Option Pair) (pair : Pair)
@@ -42,16 +29,14 @@ public def Checked (policy : Policy) (previous : Option Pair) (pair : Pair)
 private theorem checked {policy : Policy} {previous : Option Pair} {deadline : Nat}
     (ok : timely policy previous pair deadline s = .ok true t) :
     Checked policy previous pair deadline s t := by
-  unfold timely at ok
-  obtain ⟨stamp, u, time, rest⟩ := EIO.bind_ok ok
-  cases pos : stamp.toMillisecondsSinceUnixEpoch.val with
-  | ofNat cut =>
-    rw [pos] at rest
-    obtain ⟨tick, v, mono, done⟩ := EIO.bind_ok rest
-    obtain ⟨accepted, rfl⟩ := EIO.pure_ok done
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at accepted
-    exact ⟨stamp, cut, tick, u, time, pos, mono, accepted⟩
-  | negSucc => rw [pos] at rest; cases (EIO.pure_ok rest).1
+  apply Triple.of_ok ok
+  unfold timely
+  vcgen
+  all_goals try cases ‹_›
+  subst_vars
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at *
+  refine ⟨_, _, _, _, ‹_›, ‹_›, ?_, ‹_›⟩
+  rw [EIO.lift_BaseIO_eq, ‹IO.monoMsNow _ = _›]
 
 /-- A successful staging of this pair's bytes followed by a second check
 and rename. Both checks use the original predecessor and deadline. -/
@@ -75,41 +60,21 @@ public def Published (config : Config) (pair : Pair) (s c d t : World) : Prop :=
 and reached the configured publication point. -/
 public theorem publication (ok : relayOnce config read s = .ok (some pair) t) :
     ∃ a b, read a = .ok (some pair) b ∧ Published config pair s a b t := by
-  unfold relayOnce at ok
-  obtain ⟨_, a, validate, rest⟩ := EIO.bind_ok ok
-  obtain ⟨previous, b, prior, rest⟩ := EIO.bind_ok rest
-  obtain ⟨start, c, mono, rest⟩ := EIO.bind_ok rest
-  obtain ⟨result, d, poll, rest⟩ := EIO.bind_ok rest
-  dsimp only at rest
-  split at rest
-  · have got := reader poll rfl
-    obtain ⟨pass, e, first, rest⟩ := EIO.bind_ok rest
-    split at rest
-    · rename_i good
-      subst pass
-      split at rest
-      · cases (EIO.pure_ok rest).1
-      rename_i size
-      cases parent : config.meter.sample.parent with
-      | some dir =>
-        rw [parent] at rest
-        obtain ⟨nonce, f, bytes, rest⟩ := EIO.bind_ok rest
-        obtain ⟨_, g, staged, rest⟩ := EIO.bind_ok rest
-        obtain ⟨_, committed, cleanup⟩ := EIO.tryFinally_ok rest
-        unfold replace at committed
-        obtain ⟨pass, h, second, rest⟩ := EIO.bind_ok committed
-        split at rest
-        · subst pass
-          obtain ⟨_, i, renamed, done⟩ := EIO.bind_ok rest
-          obtain ⟨eqPair, rfl⟩ := EIO.pure_ok done
-          cases eqPair
-          exact ⟨c, d, got, Nat.le_of_not_gt size,
-            previous, start, dir, nonce, _, a, b, e, f, g, h, _, validate, prior, mono,
-            checked first, parent, bytes, rfl, staged, checked second, renamed, cleanup⟩
-        · cases (EIO.pure_ok rest).1
-      | none => rw [parent] at rest; apply Triple.of_ok rest; vcgen
-    · cases (EIO.pure_ok rest).1
-  · cases (EIO.pure_ok rest).1
+  apply Triple.of_ok ok
+  unfold relayOnce replace
+  vcgen
+  all_goals try grind
+  all_goals
+    simp only [Option.some.injEq, Except.ok.injEq] at *
+    subst_vars
+    refine ⟨_, _, ‹_›, Nat.le_of_not_gt ‹_›, _, _, _, _, _, _, _, _, _, _, _, _,
+      ?_, ‹_›, ?_, checked ‹_›, ‹_›, ‹_›, rfl, ‹_›, checked ‹_›, ‹_›, ?_⟩
+    · rw [IO.ofExcept_eq, ‹config.validate = _›]; exact EIO.pure_eq () s
+    · rw [EIO.lift_BaseIO_eq, ‹IO.monoMsNow _ = _›]
+    · rw [EIO.discard_ok_iff, EIO.lift_BaseIO_eq, EIO.toBaseIO_eq]
+      first
+      | exact ⟨.ok (), by rw [‹IO.FS.removeFile _ _ = .ok _ _›]⟩
+      | exact ⟨.error ‹IO.Error›, by rw [‹IO.FS.removeFile _ _ = .error _ _›]⟩
 
 /-- Concrete publication implies two applications of the replay and age
 checks to one retained predecessor. No ordering of the two UTC stamps is

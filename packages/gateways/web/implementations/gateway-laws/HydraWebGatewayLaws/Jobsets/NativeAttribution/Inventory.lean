@@ -42,18 +42,17 @@ public theorem inspected {observed : Option RunObservation} {worker : NativeWork
   unfold Hydra.Web.Jobsets.readNative at call
   obtain ⟨evidence, _, decoded, h⟩ := EIO.bind_ok call
   obtain ⟨⟨⟨_, _, _⟩, _⟩, w, inspected, done⟩ := EIO.bind_ok h
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in
-  apply Triple.of_ok done; vcgen
-  · rename_i hres _; rw [← hres]
-  · rename_i hres _; rw [← hres]
-  · rename_i hres hw
-    rw [← hres, ← hw]
-    unfold RemoteService.readUnreserved NativeWorker.Observer.observePublication
-    dsimp only
-    erw [Hydra.WP.EIO.bind_of_ok _ decoded]
-    simp only [installed, bind_assoc]
-    erw [Hydra.WP.EIO.bind_of_ok _ inspected]
-    exact Triple.ok_of (by vcgen)
+  obtain ⟨hres, hw⟩ := EIO.pure_ok done
+  cases hres
+  subst hw
+  refine ⟨rfl, rfl, ?_⟩
+  unfold RemoteService.readUnreserved NativeWorker.Observer.observePublication
+  dsimp only
+  erw [EIO.bind_of_ok _ decoded]
+  simp only [installed, bind_assoc]
+  erw [EIO.bind_of_ok _ inspected]
+  simp only [pure_bind]
+  exact EIO.pure_eq _ _
 
 /-- Invert the installed native run read, retaining the exact requests,
 inspections and family decision that supplied the displayed builds. -/
@@ -88,24 +87,14 @@ public theorem family_read {receipt : DurableReceipt} {shown : DurableService.Di
   all_goals
     obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
     obtain ⟨_, w2, second, h⟩ := EIO.bind_ok h
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok h; vcgen; rename_i hs _; rw [← hs]
-    refine ⟨all, observed, u, v, rows, withheld, _, b, c, read, first, family, ?_⟩
+    obtain ⟨hs, _⟩ := EIO.pure_ok h
+    rw [← hs]
     have pairs := mapped second
     rw [Array.toList_map, List.forall₂_map_left_iff] at pairs
-    apply Array.toList_inj.mp
-    rw [Array.toList_map]
-    symm
-    apply List.ext_get (by rw [List.length_map]; exact pairs.length_eq)
-    intro i left right
-    have inBounds : i < rows.toList.length := by simpa only [List.length_map] using left
-    obtain ⟨_, _, same⟩ := pairs.get inBounds right
-    dsimp only at same
-    rw [List.get_eq_getElem, List.getElem_map]
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok same; vcgen; rename_i h _
-    rw [List.get_eq_getElem] at h
-    exact h
+    refine ⟨all, observed, u, v, rows, withheld, _, b, c, read, first, family,
+      Array.ext (by simpa [displayRun, ← Array.length_toList] using pairs.length_eq.symm) fun i hi1 hi2 => ?_⟩
+    obtain ⟨_, _, same⟩ := pairs.get (by simpa using hi2) (by simpa [displayRun] using hi1)
+    simpa [displayRun, List.get_eq_getElem] using (BaseIO.pure_mk_iff.mp (EIO.lift_BaseIO_ok same)).1.symm
 
 private theorem same (x y : Attempt) : (x == y) = true ↔ x = y := by
   change (x.invocation == y.invocation && x.number == y.number) = true ↔ _
@@ -120,8 +109,9 @@ private theorem worker_selection {observed : Option RunObservation} {row : Selec
   obtain ⟨_, _, _, h⟩ := EIO.bind_ok read
   simp only [worker] at h
   obtain ⟨⟨_, _, _⟩, w, _, done⟩ := EIO.bind_ok h
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in
-  apply Triple.of_ok done; vcgen; rename_i hb _; rw [← hb]
+  simp only [pure_bind] at done
+  obtain ⟨hb, _⟩ := EIO.pure_ok done
+  cases hb
   rfl
 
 /-- One row of the original inventory and the build returned by its direct

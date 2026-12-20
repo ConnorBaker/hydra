@@ -57,28 +57,16 @@ public theorem recorded {c : ExitClaim} {reports code} {s t : World}
     (ok : c.observe reports s = .ok code t) :
     ∃ wire, IO.FS.readFile (c.directory / s!"{c.nonce}.exit.json") s = .ok wire t ∧
       c.Recorded reports code wire := by
-  generalize hcodeEq : code = codeOut
-  subst code
   apply Triple.of_ok ok
   unfold observe Command.observe
   vcgen
-  · obtain ⟨wire, u, rfl, hread, record, hparse, hvalid, hcode⟩ :
-        ∃ (wire : String) (u : World), u = t ∧
-          IO.FS.readFile c.command.receipt s = .ok wire u ∧
-          ∃ record : CommandExit, (Json.parse wire).bind fromJson? = .ok record ∧
-            (record.command == c.command && record.reports == reports &&
-              decide (record.exitCode < 4294967296) && (toJson record).compress == wire) = true ∧
-            UInt32.ofNat record.exitCode = codeOut :=
-      ⟨_, _, by assumption, by assumption, _, by assumption, by assumption, by assumption⟩
-    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hvalid
-    obtain ⟨⟨⟨cmd, count⟩, bound⟩, canonical⟩ := hvalid
-    refine ⟨wire, by simpa [Command.receipt, command] using hread, ?_⟩
-    unfold Recorded
-    change (_ ∧ _)
-    have hnat : codeOut.toNat = record.exitCode := by
-      rw [← hcode, UInt32.toNat_ofNat', Nat.mod_eq_of_lt bound]
-    rw [hnat, ← count, ← cmd]
-    exact ⟨hparse, canonical⟩
+  simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at *
+  obtain ⟨⟨⟨cmd, count⟩, bound⟩, canonical⟩ := ‹((_ ∧ _) ∧ _) ∧ _›
+  subst_vars
+  refine ⟨_, by simpa [Command.receipt, command] using (by assumption : IO.FS.readFile _ _ = .ok _ _), ?_⟩
+  unfold Recorded
+  cases ‹CommandExit›
+  simp_all [UInt32.toNat_ofNat', Nat.mod_eq_of_lt]
 
 private theorem command_injective {c d : ExitClaim} (same : c.command = d.command) : c = d := by
   rcases c with ⟨⟨i, j⟩, src, p, exe, opts, input, dir, nonce⟩
@@ -173,11 +161,9 @@ public theorem issued {c : ExitClaim} {s t : World} (input : c.Supplied s)
   · cases (by assumption : Except.ok c.command = Except.ok _)
     subst_vars
     unfold Issued payload
-    have toIO : ∀ {α : Type} {x : BaseIO α} {a : α} {s' t' : World},
-        x s' = .mk a t' → (liftM x : IO α) s' = .ok a t' := fun _ =>
-      Triple.ok_of (by vcgen; all_goals simp_all)
     exact ⟨_, _, wire, u, _, _, _, _, _, _, _, _, _, _, _, _,
-      raw, parsed, by assumption, by assumption, toIO (by assumption), toIO (by assumption),
+      raw, parsed, by assumption, by assumption,
+      BaseIO.toEIO_eq_ok.mpr (by assumption), BaseIO.toEIO_eq_ok.mpr (by assumption),
       by assumption, by assumption, by assumption, by assumption, by assumption⟩
 
 /-- Relate the successful helper and supervisor observations. The protected
@@ -213,26 +199,12 @@ public theorem completed {c d : ExitClaim} {s t u v : World} {reports code manag
     (seen : d.completion reports manager u = .ok (code, unit) v) :
     c = d ∧ c.Issued reports code s t ∧
       unit = if manager == 0 then some (commandUnit c.nonce) else none := by
-  generalize hcodeEq : code = codeOut
-  subst code
   have ⟨hobs, hunit⟩ :
-      d.observe reports u = .ok codeOut v ∧
+      d.observe reports u = .ok code v ∧
         unit = if manager == 0 then some (commandUnit d.nonce) else none := by
     apply Triple.of_ok seen
     unfold completion Command.completion
-    vcgen
-    · obtain ⟨code', u', hobs', hpair, rfl⟩ :
-          ∃ code' u', d.command.observe reports u = .ok code' u' ∧
-            (code', if manager == 0 then some d.command.unit else none) = (codeOut, unit) ∧
-            u' = v :=
-        ⟨_, _, by assumption, by assumption, by assumption⟩
-      cases hpair
-      exact hobs'
-    · obtain ⟨code', hpair⟩ :
-          ∃ code', (code', if manager == 0 then some d.command.unit else none) = (codeOut, unit) :=
-        ⟨_, by assumption⟩
-      cases hpair
-      rfl
+    vcgen <;> (subst_vars; simp_all [observe, Command.unit, command])
   obtain ⟨rfl, issuedCommand⟩ := attributed input done delivery codec hobs
   exact ⟨rfl, issuedCommand, hunit⟩
 
@@ -248,33 +220,12 @@ public theorem archived {c : ExitClaim} {reports manager authority code unit} {s
     (seen : c.ArchiveObserved reports manager authority code unit s t) :
     (∃ u, c.observe reports s = .ok code u) ∧
       unit = if manager == 0 then some (commandUnit c.nonce) else none := by
-  generalize hcodeEq : code = codeOut
-  subst code
   unfold ArchiveObserved Command.completeAndRetain Command.completion at seen
-  have hstep :
-      (∃ u, c.observe reports s = .ok codeOut u) ∧
-        unit = if manager == 0 then some (commandUnit c.nonce) else none := by
-    have h1 : ∃ u, c.observe reports s = .ok codeOut u := by
-      apply Triple.of_ok seen
-      vcgen
-      all_goals
-        obtain ⟨code', hobs', hpair⟩ :
-            ∃ code', c.command.observe reports s = .ok code' _ ∧
-              (code', if manager == 0 then some c.command.unit else none) = (codeOut, unit) :=
-          ⟨_, by assumption, by assumption⟩
-        cases hpair
-        exact ⟨_, hobs'⟩
-    have h2 : unit = if manager == 0 then some (commandUnit c.nonce) else none := by
-      apply Triple.of_ok seen
-      vcgen
-      all_goals
-        obtain ⟨code', hunit⟩ :
-            ∃ code', (code', if manager == 0 then some c.command.unit else none) = (codeOut, unit) :=
-          ⟨_, by assumption⟩
-        cases hunit
-        rfl
-    exact ⟨h1, h2⟩
-  exact hstep
+  apply Triple.of_ok seen
+  vcgen
+  all_goals
+    subst_vars
+    simp_all [observe, Command.unit, command]
 
 /-- An independently checked recording of this command identifies the
 same unit as the successful completion callback. Sampling is optional and

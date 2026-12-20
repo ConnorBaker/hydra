@@ -67,11 +67,9 @@ private theorem inserted {upper : Nat} {state next : Model} {row : Row}
     · have allocate := state.ensure_fresh upper chosen h room
       simp [insertRow, h, allocate] at ok
       obtain ⟨rfl, rfl⟩ := ok
-      refine ⟨allocate, rfl, room.1, rfl, ?_⟩
-      intro item key
-      obtain ⟨origin, ordinal, evidence⟩ := item
-      obtain ⟨selected, cited, proof⟩ := chosen
-      dsimp only at h
+      refine ⟨allocate, rfl, room.1, rfl, fun item key => ?_⟩
+      obtain ⟨origin, _, _⟩ := item
+      obtain ⟨selected, _, _⟩ := chosen
       by_cases e : origin = selected
       · subst origin
         simp [recorded, h, and_assoc, eq_comm]
@@ -86,29 +84,23 @@ private theorem reconstruction (upper first : Nat) (rows : List Row) (final : Mo
   induction rows using List.reverseRecOn generalizing final with
   | nil =>
     cases ok
-    exact ⟨Hydra.Realization.Registration.State.valid_empty _, rfl, range, .nil, by simp [recorded, Hydra.Realization.Registration.State.empty]⟩
+    exact ⟨Hydra.Realization.Registration.State.valid_empty _, rfl, range, .nil,
+      by simp [recorded, Hydra.Realization.Registration.State.empty]⟩
   | append_singleton prior last ih =>
     rw [List.foldlM_append] at ok
-    cases h : prior.foldlM (insertRow upper) (.empty first) with
-    | none => rw [h] at ok; contradiction
-    | some state =>
-      rw [h] at ok
-      have step : insertRow upper state last = some final := by simpa using ok
-      obtain ⟨commit, count, bound, fresh, exactRow⟩ := inserted step
-      obtain ⟨valid, size, _, unique, earlier⟩ := ih state h
-      have valid' := state.ensure_preserves_valid upper last.1 valid
-      rw [commit] at valid'
-      refine ⟨valid', by simp [count, size, Nat.add_assoc], bound, ?_, ?_⟩
-      · refine List.pairwise_append.mpr ⟨unique, by simp, ?_⟩
-        rintro ⟨i, k⟩ h b hb eq
-        obtain rfl := List.mem_singleton.mp hb
-        have known := (earlier i k).mpr h
-        unfold recorded at known
-        change i.origin = b.1.origin at eq
-        rw [eq, fresh] at known
-        contradiction
-      intro item key
-      simp [exactRow, earlier]
+    obtain ⟨state, h, step⟩ := Option.bind_eq_some_iff.mp ok
+    obtain ⟨commit, count, bound, fresh, exactRow⟩ := inserted (by simpa using step)
+    obtain ⟨valid, size, _, unique, earlier⟩ := ih state h
+    have valid' := state.ensure_preserves_valid upper last.1 valid
+    rw [commit] at valid'
+    refine ⟨valid', by simp [count, size, Nat.add_assoc], bound, ?_, fun item key => by simp [exactRow, earlier]⟩
+    refine List.pairwise_append.mpr ⟨unique, by simp, ?_⟩
+    rintro ⟨i, k⟩ hi b hb eq
+    obtain rfl := List.mem_singleton.mp hb
+    have known := (earlier i k).mpr hi
+    unfold recorded at known
+    rw [show i.origin = b.1.origin from eq, fresh] at known
+    contradiction
 
 variable {first last : UInt64}
     {rows before after : Array (Intent Attempt (List String) Selection Evidence × Key)}
@@ -144,13 +136,10 @@ private theorem extension {upper : Nat} (tail : List Row)
   | nil => cases ok; rfl
   | cons row tail ih =>
     rw [List.foldlM_cons] at ok
-    cases h : insertRow upper state row with
-    | none => rw [h] at ok; contradiction
-    | some next =>
-      rw [h] at ok
-      change history (state.ensure upper row.1).2 (tail.map fun r => (upper, r.1)) = _
-      rw [(inserted h).1]
-      exact ih ok
+    obtain ⟨next, h, rest⟩ := Option.bind_eq_some_iff.mp ok
+    change history (state.ensure upper row.1).2 (tail.map fun r => (upper, r.1)) = _
+    rw [(inserted h).1]
+    exact ih rest
 
 /-- A successful comparison explains the later observation by replaying
 just its new rows from the earlier model at the configured bound. -/
@@ -200,17 +189,14 @@ public theorem confirm_result {registry : Provider} {item : Item} {key : Key} {s
       ∃ initial next prior, check first last before = some initial ∧
         check first last after = some next ∧
         (history initial prior).ensure (last.toNat + 1) item = (.registered key, next) := by
-  unfold confirm at ok
-  obtain ⟨observed, u, read, done⟩ := bind_returns ok
-  split at done
-  · rename_i h
-    obtain ⟨eq, rfl⟩ := pure_returns done
-    cases eq
-    obtain ⟨extended, present⟩ := Bool.and_eq_true_iff.mp h
-    obtain ⟨i, hi, eq⟩ := Array.any_eq_true.mp present
-    have member : (item, key) ∈ after := of_decide_eq_true eq ▸ Array.getElem_mem hi
-    exact ⟨read, extended, member, explains_receipt extended _ _ member⟩
-  · cases (pure_returns done).1
+  apply Triple.of_ok ok
+  unfold confirm
+  set_option experimental.vcgen true in vcgen <;> simp_all [Bool.and_eq_true, Array.any_eq_true]
+  · obtain ⟨_, _, _, heq⟩ := ‹continues _ _ _ _ = true ∧ _›
+    exact heq ▸ Array.getElem_mem ‹_›
+  · obtain ⟨ext, _, _, heq⟩ := ‹continues _ _ _ _ = true ∧ _›
+    obtain ⟨i, n, p, h1, h2, h3⟩ := explains_receipt ext _ _ (heq ▸ Array.getElem_mem ‹_›)
+    exact ⟨i, h1, n, h2, p, h3⟩
 
 /-- A view reconstructed from a supplied observation at an IO boundary.
 The relation `samples` associates boundary tokens with inventory rows.

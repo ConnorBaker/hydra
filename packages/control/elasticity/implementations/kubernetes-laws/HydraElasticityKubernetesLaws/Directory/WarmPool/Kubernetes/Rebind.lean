@@ -77,56 +77,75 @@ public theorem ReissuedAt.separated {fromVersion toVersion : String} {version : 
   exact (Contraction.separated_iff version).mpr unique first later ordered
     fun same => changed (ack.symm.trans (same.symm.trans before))
 
+private theorem provider_ok {config : Config} {history scope : String} {target : Target} {a b : World}
+    {p : Provider} (created : provider config history scope target a = .ok p b) :
+    ∃ exe args, ∃ (last : IO.Ref (Option Observation)),
+      ∃ (pending : IO.Ref (Option (String × Observation))), ∃ r,
+      config.client = .ok (exe, args) ∧
+      (do IO.mkRef none : IO (IO.Ref (Option Observation))) a = .ok last r ∧
+      (do IO.mkRef none : IO (IO.Ref (Option (String × Observation)))) r = .ok pending b ∧
+      p.set = (fun claimant version desired => do
+        let some before ← last.swap none | throw (IO.userError "missing worker observation")
+        unless target.claimant == claimant && before.view.version == version do
+          throw (IO.userError "wrong claimant or worker resourceVersion")
+        let rotate := desired && !before.view.desired
+        let revision ← if rotate then do
+          unless before.current do throw (IO.userError "worker drain not yet observed")
+          let pods ← IO.ofExcept (inventory (← selected exe args target "pods") false)
+          unless pods.isEmpty do throw (IO.userError "worker Pods still present")
+          pure (activationRevision before.generation)
+        else do
+          let nonce := Hydra.Hex.encode (← IO.getRandomBytes 16)
+          pure (if before.activation.isSome then activePrefix ++ nonce else nonce)
+        let body := patch target version revision desired rotate
+        let json ← invoke exe args #["patch", "deployment/" ++ target.name, "--type=merge", "-p", body.compress]
+        let ack ← IO.ofExcept (inspect config history scope target json (some revision) none)
+        let expected := nextActivation before.activation before.view.desired desired revision
+        unless ack.view.version != version && ack.view.desired == desired && ack.activation == expected &&
+            ack.generation ≥ before.generation do
+          throw (IO.userError "unconfirmed worker Deployment change")
+        if desired then pending.set (some (revision, ack))) := by
+  apply Triple.of_ok created
+  unfold provider providerFor
+  vcgen
+  subst_vars
+  exact ⟨exe, args, last, pending, _, ‹_›,
+    BaseIO.toEIO_eq_ok.mpr ‹IO.mkRef none a = _›,
+    BaseIO.toEIO_eq_ok.mpr ‹IO.mkRef none _ = _›, rfl⟩
+
 /-- A hot write must consume the cached version. -/
 public theorem refresh {claimant : UInt64} {version : String}
     (created : provider config history scope target a = .ok p b)
     (hot : HotCache a s version)
     (write : p.set claimant version true s = .ok () t) :
     target.claimant = claimant ∧ Reissued config history scope target version a b s t := by
-  unfold provider providerFor at created
-  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EIO.bind_ok created
-  obtain ⟨configured, rfl⟩ := IO.ofExcept_ok client
-  dsimp only [Prod.fst, Prod.snd] at rest
-  by_cases valid : (validName target.name && !target.uid.trimAscii.isEmpty) = true
-  · rw [ite_eq_left valid] at rest
-    obtain ⟨last, _, allocated, r1⟩ := EIO.bind_ok rest
-    obtain ⟨pending, _, saved, r2⟩ := EIO.bind_ok r1
-    obtain ⟨eqP, rfl⟩ := EIO.pure_ok r2
-    cases eqP
-    dsimp only at write
-    obtain ⟨seen, _, pop, r3⟩ := EIO.bind_ok write
-    cases seen with
-    | none => apply Triple.of_ok r3; vcgen
-    | some before =>
-      dsimp only at r3
-      split at r3
-      · rename_i same
-        simp only [Bool.and_eq_true, beq_iff_eq] at same
-        have desired := hot last before _ _ allocated pop same.2
-        simp only [desired, Bool.not_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte] at r3
-        obtain ⟨bytes, x, nonce, r4⟩ := EIO.bind_ok r3
-        obtain ⟨revision, z, rev, r4⟩ := EIO.bind_ok r4
-        obtain ⟨reply, y, patchCall, r5⟩ := EIO.bind_ok r4
-        obtain ⟨revEq, rfl⟩ := EIO.pure_ok rev
-        unfold invoke at patchCall
-        obtain ⟨output, _, ran, returned⟩ := EIO.bind_ok patchCall
-        have zero : output.exitCode = 0 := by
-          split at returned
-          · exact beq_iff_eq.mp (by assumption)
-          · apply Triple.of_ok returned; vcgen
-        rw [ite_eq_left (beq_iff_eq.mpr zero)] at returned
-        obtain ⟨parsed, rfl⟩ := IO.ofExcept_ok returned
-        obtain ⟨ack, _, checked, r6⟩ := EIO.bind_ok r5
-        obtain ⟨decoded, rfl⟩ := IO.ofExcept_ok checked
-        split at r6
-        · rename_i valid
-          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at valid
-          exact ⟨same.1, _, valid.1.1.1, last, pending, before, ack, bytes, revision, reply, _, _, _, _, allocated,
-            saved, pop, same.2, desired, nonce, revEq.symm, ⟨exe, args, configured, output, ran, zero, parsed⟩,
-            decoded, rfl, valid.1.1.2, valid.1.2, valid.2, r6⟩
-        · apply Triple.of_ok r6; vcgen
-      · apply Triple.of_ok r3; vcgen
-  · rw [ite_eq_right valid] at rest; apply Triple.of_ok rest; vcgen
+  obtain ⟨exe, args, last, pending, r, configured, allocated, saved, hset⟩ := provider_ok created
+  rw [hset] at write
+  clear hset
+  obtain ⟨seen, _, pop, rest⟩ := EIO.bind_ok write
+  cases seen with
+  | none => apply Triple.of_ok rest; vcgen
+  | some before =>
+    dsimp only at rest
+    split at rest
+    case isFalse => apply Triple.of_ok rest; vcgen
+    rename_i hsame
+    simp only [Bool.and_eq_true, beq_iff_eq] at hsame
+    have desired := hot last before _ _ allocated pop hsame.2
+    simp only [desired, Bool.not_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte] at rest
+    apply Triple.of_ok rest
+    unfold invoke
+    vcgen
+    all_goals try grind
+    subst_vars
+    have valid := ‹(_ && _) = true›
+    simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at valid
+    rename_i bytes _ hnonce _ hran hzero hparsed hchecked _ _ hsetP
+    exact ⟨_, valid.1.1.1, last, pending, before, ack, bytes, _, json, r, _, _, _,
+      allocated, saved, pop, hsame.2, desired, hnonce, rfl,
+      ⟨exe, args, configured, result, hran, beq_iff_eq.mp hzero, hparsed⟩,
+      hchecked, rfl, valid.1.1.2, valid.1.2, valid.2,
+      by rw [ST.Ref.set_IO_eq]; exact BaseIO.toIO_eq_ok.mpr hsetP⟩
 
 variable {ledger : Ledger} {worker : Worker} {clock : IO Nat} {since : Option Idle}
   {grace now : Nat} {d : Demand} {first : View} {i : WorkerInstance} {u v w : World}
@@ -157,22 +176,16 @@ public theorem charged_rebind {idle : Option Idle}
       ledger.reopen worker.claimant j y = .ok () t := by
   obtain ⟨key, doc, rev, list, previous, decoded, eligible⟩ := observed created read serving
   rw [Contraction.charged_retry demand tick read charged serving different] at ok
-  obtain ⟨⟨⟩, x, write, rest⟩ := EIO.bind_ok ok
-  obtain ⟨fresh, y, got, rest⟩ := EIO.bind_ok rest
-  cases active : fresh.serving with
-  | none => simp only [active] at rest; cases (EIO.pure_ok rest).1
-  | some j =>
-    simp only [active] at rest
-    split at rest
-    · rename_i changed
-      obtain ⟨⟨⟩, _, reopen, done⟩ := EIO.bind_ok rest
-      obtain ⟨_, rfl⟩ := EIO.pure_ok done
-      obtain ⟨_, next, revision, pods, docs, parsed, ready⟩ := observed created got active
-      simp only [Bool.and_eq_true, bne_iff_ne] at changed
-      exact ⟨key, doc, rev, list, x, fresh, y, next, revision, pods, j,
-        previous, decoded, eligible, write, (refresh created hot write).2,
-        got, docs, parsed, changed.1, changed.2, ready, active, reopen⟩
-    · cases (EIO.pure_ok rest).1
+  apply Triple.of_ok ok
+  vcgen
+  all_goals try grind
+  subst_vars
+  rename_i hwrite _ got _ active changed _ _ hreopen _
+  obtain ⟨_, next, revision, pods, docs, parsed, ready⟩ := observed created got active
+  simp only [Bool.and_eq_true, bne_iff_ne] at changed
+  exact ⟨doc, rev, list, _, _, _, next, revision, pods, _,
+    previous, decoded, eligible, hwrite, (refresh created hot hwrite).2,
+    got, docs, parsed, changed.1, changed.2, ready, active, hreopen⟩
 
 /-- The read cache survives to the idle close, and nonce allocation succeeds.
 This premise identifies the cache by the provider's allocation, independently
@@ -231,25 +244,14 @@ public theorem closing_zero
         (sendZero exe args config history scope target first.version revision activation generation
           >>= fun _ => pure (none, Action.scaledDown) : IO _) x := by
   rw [turn.result]
-  unfold provider providerFor at created
-  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EIO.bind_ok created
-  obtain ⟨configured, rfl⟩ := IO.ofExcept_ok client
-  dsimp only [Prod.fst, Prod.snd] at rest
-  by_cases valid : (validName target.name && !target.uid.trimAscii.isEmpty) = true
-  · rw [ite_eq_left valid] at rest
-    obtain ⟨last, _, allocated, r1⟩ := EIO.bind_ok rest
-    obtain ⟨pending, _, _, r2⟩ := EIO.bind_ok r1
-    obtain ⟨eqP, rfl⟩ := EIO.pure_ok r2
-    cases eqP
-    dsimp only
-    refine ⟨exe, args, configured, ?_⟩
-    obtain ⟨before, u, bytes, pop, same, rfl, rfl, nonce, rfl⟩ := cached last _ allocated
-    rw [bind_assoc, EIO.bind_of_ok _ pop]
-    simp only [key, same, beq_self_eq_true, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-    rw [bind_assoc, EIO.bind_of_ok _ nonce]
-    simp only [pure_bind, invoke, sendZero, zeroReply, patch, activePrefix, nextActivation, bind_assoc]
-    rfl
-  · rw [ite_eq_right valid] at rest; apply Triple.of_ok rest; vcgen
+  obtain ⟨exe, args, last, _, _, configured, allocated, _, hset⟩ := provider_ok created
+  obtain ⟨before, u, bytes, pop, same, rfl, rfl, nonce, rfl⟩ := cached last _ allocated
+  refine ⟨exe, args, configured, ?_⟩
+  rw [hset, bind_assoc, EIO.bind_of_ok _ pop]
+  simp only [key, same, beq_self_eq_true, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  rw [bind_assoc, EIO.bind_of_ok _ nonce]
+  simp only [pure_bind, invoke, sendZero, zeroReply, patch, activePrefix, nextActivation, bind_assoc]
+  rfl
 
 /-- The original command retains its read version across scaler replacement.
 A later checked write for the same target separates that precondition from

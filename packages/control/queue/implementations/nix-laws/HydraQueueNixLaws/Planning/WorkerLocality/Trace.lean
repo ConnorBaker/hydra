@@ -19,22 +19,6 @@ open Hydra.Scheduler Hydra.Completion
 open Hydra.Controller.DurableQueue.RealizationEligibility (Policy)
 open Hydra.WP Std.WP
 
-section
-set_option experimental.vcgen true
-
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α} {s t : World} :
-    (tryCatch x f) s = .ok a t ↔
-      x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ f e u = .ok a t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen <;> grind
-  · rintro (hx | ⟨e, u, hx, hf⟩)
-    · apply Triple.ok_of; vcgen <;> grind
-    · apply Triple.ok_of; vcgen <;> grind
-
-end
-
 variable {clock : IO Nat} {config : Config} {policy : Policy} {observe : Observe}
   {lineage : Option LedgerLineage} {pool : String}
   {planner : Snapshot → IO (Except String Snapshot.Plan)} {offers : Capture}
@@ -116,9 +100,6 @@ last lineage check. The result uses this exact answer and estimate table. -/
         start before after deadline).result.1 ∧
       Improvement offers policy observe deadline estimate incumbent result
 
-private abbrev Returns {α : Type} (act : IO α) (s : World) (x : α) (t : World) : Prop :=
-  act s = .ok x t
-
 private theorem compared {authority : LedgerLineage}
     {advice : PhaseAdvice.Advice offers.snapshot incumbent}
     {decide : Array (Target offers policy) → Locality.Estimate → Nat → Nat →
@@ -138,55 +119,29 @@ private theorem compared {authority : LedgerLineage}
             .ok (some (last, estimate)) c) ∧
         Improvement offers policy observe (start + config.timeoutMs) estimate incumbent advice.result.1 ∧
         decide batch estimate after (start + config.timeoutMs) advice u = .ok advice t := by
-  unfold comparePlacement at ok
-  obtain ⟨start, a, first, rest⟩ := EIO.bind_ok ok
-  obtain ⟨_, b, verify, rest⟩ := EIO.bind_ok rest
-  cases batched : targets config policy offers incumbent <;> rw [batched] at rest
-  case none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  obtain ⟨response, c, probed, rest⟩ := EIO.bind_ok rest
-  cases response with
-  | none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  | some answer =>
-    obtain ⟨last, estimate⟩ := answer
-    dsimp only at rest
-    cases built : Locality.forecast estimate incumbent <;> rw [built] at rest
-    case none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-    dsimp only at rest
-    rename_i grid
-    change Returns _ c advice t at rest
-    split at rest
-    case h_1 => unfold Returns at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-    rename_i comparison prepared
-    unfold Returns at rest
-    cases sent : comparison.projection <;> rw [sent] at rest
-    case none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-    obtain ⟨before, d, timed, rest⟩ := EIO.bind_ok rest
-    split at rest
-    case isFalse => rw [EIO.pure_eq] at rest; cases rest; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-    rename_i timely
-    obtain ⟨reply, e, solved, rest⟩ := EIO.bind_ok rest
-    obtain ⟨_, f, again, rest⟩ := EIO.bind_ok rest
-    obtain ⟨after, u, final, done⟩ := EIO.bind_ok rest
-    have unchanged := kept _ _ _ _ _ u done
-    subst advice
-    obtain ⟨plan, rfl, admissible⟩ := accepted prepared sent changed
-    obtain ⟨same, hard, costs⟩ := finish_spec estimate
-      (.compared comparison ⟨grid, prepared⟩ (some plan)) start before after
-      (start + config.timeoutMs) valid
-    obtain ⟨early, ordered, late, old, new, was, now, less⟩ := costs changed
-    obtain ⟨xs, prior, rfl⟩ := Locality.total_sum was
-    obtain ⟨ys, next, rfl⟩ := Locality.total_sum now
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at timely
-    have improvement : Improvement offers policy observe (start + config.timeoutMs)
-        estimate incumbent (finish estimate (.compared comparison ⟨grid, prepared⟩ (some plan))
-          start before after (start + config.timeoutMs)).result.1 :=
-      ⟨fun _ _ => probe_observed _ _ _ _ _ _ _ probed,
-       fun _ => Locality.coverage built prepared sent, same, hard, xs, ys, prior, next, less⟩
-    refine ⟨u, ?_, start, _, estimate, after, a, first, Nat.le_trans early ordered, late,
-      rfl, ⟨b, c, last, verify, probed⟩, improvement, done⟩
-    exact ⟨start, _, last, estimate, grid, comparison, _, before, plan, after,
-      a, b, c, d, e, f, first, verify, probed, built, prepared, sent, timed,
-      solved, again, final, early, timely.1, ordered, late, admissible, rfl, improvement⟩
+  apply Triple.of_ok ok
+  unfold comparePlacement
+  set_option experimental.vcgen true in vcgen
+  all_goals try (exfalso; grind [PhaseAdvice.Advice.unavailable_plan])
+  subst_vars
+  have unchanged := kept _ _ _ _ _ _ ‹decide _ _ _ _ _ _ = EST.Out.ok _ _›
+  cases unchanged
+  obtain ⟨plan, rfl, admissible⟩ := accepted ‹_› ‹_› changed
+  obtain ⟨same, hard, costs⟩ := finish_spec _ (.compared _ ⟨_, ‹_›⟩ (some plan)) _ _ _ _ valid
+  obtain ⟨early, ordered, late, old, new, was, now, less⟩ := costs changed
+  obtain ⟨xs, prior, rfl⟩ := Locality.total_sum was
+  obtain ⟨ys, next, rfl⟩ := Locality.total_sum now
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at *
+  have improvement : Improvement offers policy observe (_ + config.timeoutMs) _ incumbent _ :=
+    ⟨fun _ _ => probe_observed _ _ _ _ _ _ _ ‹probe _ _ _ _ _ _ = EST.Out.ok (some _) _›,
+     fun _ => Locality.coverage ‹_› ‹_› ‹_›, same, hard, xs, ys, prior, next, less⟩
+  refine ⟨_, ?_, start, _, _, after, _, ‹clock s = EST.Out.ok start _›, Nat.le_trans early ordered, late,
+    by assumption, ⟨_, _, _, by assumption, ‹probe _ _ _ _ _ _ = EST.Out.ok (some _) _›⟩,
+    improvement, by assumption⟩
+  exact ⟨start, _, _, _, _, _, _, before, plan, after, _, _, _, _, _, _,
+    ‹clock s = EST.Out.ok start _›, by assumption, by assumption, by assumption, by assumption,
+    by assumption, ‹clock _ = EST.Out.ok before _›, by assumption, by assumption,
+    ‹clock _ = EST.Out.ok after _›, early, ‹_ ≤ _ ∧ _ < _›.1, ordered, late, admissible, rfl, improvement⟩
 
 /-- A changed refinement always has an authority and an actual completed
 second solve. An exception cannot supply this evidence. -/
@@ -197,28 +152,17 @@ public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot incum
     (changed : advice.result.1 ≠ incumbent) :
     ∃ authority, lineage = some authority ∧
       Compared clock config policy observe authority planner offers incumbent advice.result.1 s t := by
-  unfold refine attempt at ok
-  split at ok
-  · rw [EIO.pure_eq] at ok
-    cases ok
-    exact False.elim (changed (by simp [PhaseAdvice.Advice.result]))
-  split at ok
-  case isFalse => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  split at ok
-  case isTrue => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  cases lineage with
-  | none => dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  | some authority =>
-    rcases tryCatch_ok.mp ok with h | ⟨e, u, _, h⟩
-    · obtain ⟨_, trace, _, _, _, _, _, _, _, _, _, _, _, endAt⟩ :=
-        compared (decide := fun _ _ _ _ a => pure a) h
-          (by intros; rename_i hp; rw [EIO.pure_eq] at hp; cases hp; rfl) valid changed
-      rw [EIO.pure_eq] at endAt
-      cases endAt
-      exact ⟨authority, rfl, trace⟩
-    · rw [EIO.pure_eq] at h
-      cases h
-      exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  apply Triple.of_ok ok
+  unfold refine attempt
+  set_option experimental.vcgen true in vcgen
+  all_goals try (exfalso; grind [PhaseAdvice.Advice.result, PhaseAdvice.Advice.unavailable_plan])
+  subst_vars
+  obtain ⟨_, trace, _, _, _, _, _, _, _, _, _, _, _, endAt⟩ :=
+    compared (decide := fun _ _ _ _ a => pure a) ‹comparePlacement _ _ _ _ _ _ _ _ _ _ = .ok _ _›
+      (by intros; rename_i hp; rw [EIO.pure_eq] at hp; cases hp; rfl) valid changed
+  rw [EIO.pure_eq] at endAt
+  cases endAt
+  exact ⟨_, rfl, trace⟩
 
 /-- Each hard offer in reply order retained its original local call. -/
 @[expose] public def Bound (offers : Capture) (result : Snapshot.Plan)

@@ -57,40 +57,17 @@ private theorem named (id : Identity) (check : IO Unit) (tr : ScopedTransport) (
   dsimp only at call
   rw [BaseIO.toIO_eq_ok, BaseIO.bind_eq] at call
   cases checked : check s with
-  | error cause u =>
-    rw [EIO.toBaseIO_eq_error.mpr checked] at call
-    dsimp only at call
-    have hp : (pure (Except.error (.unobserved cause)) : BaseIO (Except Hydra.Agent.Control.Failure Reply)) u =
-        ⟨.error (.unobserved cause), u⟩ := by
-      apply Triple.BaseIO_of
-      set_option experimental.vcgen true in
-      vcgen
-    rw [hp] at call
-    cases call
+  | error cause u => simp [EIO.toBaseIO_eq_error.mpr checked, BaseIO.pure_eq] at call
   | ok x u =>
     rw [EIO.toBaseIO_eq_ok.mpr checked] at call
-    dsimp only at call
-    rw [← BaseIO.toIO_eq_ok] at call
-    exact ⟨u, by cases x; rfl, call⟩
+    exact ⟨u, by cases x; rfl, BaseIO.toIO_eq_ok.mpr call⟩
 
 private theorem route_ok {id : Identity} {read : IO (String × Option String)} {s u : World}
     (verified : verifyObserved id read s = .ok () u) :
     ReservationScope.valid id.scope ∧ read s = .ok (id.history, some id.scope) u := by
-  unfold verifyObserved at verified
-  obtain ⟨seen, v, read, done⟩ := EIO.bind_ok verified
-  split at done
-  · rename_i good
-    obtain ⟨rfl, valid⟩ := (show seen = (id.history, some id.scope) ∧ _ from by simpa using good)
-    rw [EIO.pure_eq] at done
-    cases done
-    exact ⟨valid, read⟩
-  · have hthrow : ∀ e, (throw e : IO Unit) v = .error e v := by
-      intro e
-      apply Triple.error_of
-      set_option experimental.vcgen true in
-      vcgen
-    rw [hthrow] at done
-    cases done
+  apply Triple.of_ok verified
+  unfold verifyObserved
+  set_option experimental.vcgen true in vcgen <;> simp_all
 
 private theorem checked_scope {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
     (c : Command) (r : Reply) (s t : World)

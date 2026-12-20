@@ -19,7 +19,8 @@ namespace Hydra.Scheduler.Grpc.Unary
 
 open Hydra.Protocol
 open Hydra.Scheduler.Envelope (Limits)
-open Hydra.WP
+open Hydra.WP Std.WP
+open scoped Hydra.WP
 
 variable {s : Snapshot} {p : Snapshot.Plan} {limits : Limits} {before after : World}
   {call : ByteArray → IO (Except String _root_.Grpc.CallResult)}
@@ -42,6 +43,20 @@ public theorem selected_filter {id : String} {cursor : Option String} {budget : 
   · split at selected <;> cases selected
     exact ⟨_, rfl⟩
 
+private theorem planWindowWith_ok {plan : Snapshot → IO (Except PlanError Snapshot.Plan)}
+    {parentId : String} {window : Snapshot} {res : Except String Snapshot.Plan}
+    (ok : planWindowWith plan parentId window before = .ok res after) :
+    (window.requests.isEmpty = true ∧ res = .ok ⟨parentId, #[]⟩ ∧ before = after) ∨
+    (window.requests.isEmpty = false ∧ ∃ result, plan window before = .ok result after ∧
+      res = (result.map fun advice => { advice with snapshotId := parentId }).mapError
+        fun cause => s!"remote planner: {cause.message}") := by
+  unfold planWindowWith at ok
+  split at ok
+  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok; exact .inl ⟨‹_›, rfl, rfl⟩
+  · obtain ⟨result, _, called, mapped⟩ := EIO.bind_ok ok
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok mapped
+    exact .inr ⟨Bool.eq_false_iff.mpr ‹_›, result, called, rfl⟩
+
 /-- Both an initial selection and a retry filtered by retained IDs use the
 current parent snapshot. A successful answer is feasible for that parent.
 Only a nonempty window witnesses a remote attempt. -/
@@ -54,25 +69,17 @@ public theorem window_success {window : Snapshot} {id : String} {ids : Std.HashS
         (window.requests.isEmpty = false ∧ ∃ q,
           Accepted limits call window q before after ∧
           p = { q with snapshotId := s.id })) := by
-  unfold planWindowWith at ok
-  split at ok
-  · obtain ⟨ho, rfl⟩ := EIO.pure_ok ok
-    cases ho
-    exact ⟨Placement.response_trace original, Or.inl ⟨by assumption, rfl, rfl⟩⟩
-  rename_i nonempty
-  obtain ⟨result, _, called, mapped⟩ := EIO.bind_ok ok
-  cases result with
-  | error => cases (EIO.pure_ok mapped).1
-  | ok q =>
-    obtain ⟨hm, rfl⟩ := EIO.pure_ok mapped
-    cases hm
-    have accepted := success_iff.mp called
-    refine ⟨Placement.response_trace ?_, Or.inr ⟨Bool.eq_false_iff.mpr nonempty, q, accepted, rfl⟩⟩
-    subst window
-    apply s.validate_of_restriction _ _ q original _ accepted.valid
-    intro request member
-    simp at member ⊢
-    exact member.1
+  rcases planWindowWith_ok ok with ⟨empty, h, rfl⟩ | ⟨nonempty, result, called, h⟩
+  · cases h
+    exact ⟨Placement.response_trace original, .inl ⟨empty, rfl, rfl⟩⟩
+  · cases result with
+    | error => cases h
+    | ok q =>
+      cases h
+      have accepted := success_iff.mp called
+      refine ⟨Placement.response_trace ?_, .inr ⟨nonempty, q, accepted, rfl⟩⟩
+      subst window
+      exact s.validate_of_restriction _ _ q original (fun _ m => by simp at m; exact Array.mem_toList_iff.mpr m.1) accepted.valid
 
 /-- The client checked admissibility. Correlation with the producer of
 the actual proposal remains necessary for a projected service exchange. -/
@@ -147,25 +154,23 @@ public theorem window_failure {parentId message : String} {window : Snapshot}
         (Placement.caller window).MTr .ready [.request window, .failed .rejected] (.failed .rejected)
       | .invalidReply _ =>
         (Placement.caller window).MTr .ready [.request window, .failed .invalidReply] (.failed .invalidReply) := by
-  unfold planWindowWith at bad
-  split at bad
-  · obtain ⟨hb, rfl⟩ := EIO.pure_ok bad
-    cases hb
-  rename_i nonempty
-  obtain ⟨result, _, called, mapped⟩ := EIO.bind_ok bad
-  cases result with
-  | ok => cases (EIO.pure_ok mapped).1
-  | error err =>
-    obtain ⟨hm, rfl⟩ := EIO.pure_ok mapped
-    cases hm
-    refine ⟨Bool.eq_false_iff.mpr nonempty, err, called, rfl, ?_⟩
-    cases err <;> exact failure_trace called
+  rcases planWindowWith_ok bad with ⟨_, h, _⟩ | ⟨nonempty, result, called, h⟩
+  · cases h
+  · cases result with
+    | ok => cases h
+    | error err =>
+      cases h
+      refine ⟨nonempty, err, called, rfl, ?_⟩
+      cases err <;> exact failure_trace called
 
 open Hydra.Scheduler.Grpc (encodeReply decodeReply)
 open Hydra.Transport.Grpc (oneRequest oneRequest_ok)
 
 variable {planner : Snapshot → IO (Except _root_.Grpc.Status Snapshot.Plan)}
   {serverLimits : Limits} {u v : World}
+
+section
+set_option experimental.vcgen true
 
 /-- A success from the registered request handler is a single application
 request and the checked answer of the injected planner at those IO boundaries. -/
@@ -177,40 +182,21 @@ public theorem handler_produced {messages : Array ByteArray} {bytes : ByteArray}
       planner snapshot u = .ok (.ok plan) v ∧ snapshot.validate plan = .ok () ∧
       bytes = encodeReply plan := by
   obtain ⟨input, rfl, ok⟩ := oneRequest_ok run good
-  unfold handlePlan at ok
-  split at ok
-  · obtain ⟨ho, _⟩ := EIO.pure_ok ok; cases ho; cases good
-  cases parsed : decodeRequest input with
-  | error => rw [parsed] at ok; obtain ⟨ho, _⟩ := EIO.pure_ok ok; cases ho; cases good
-  | ok snapshot =>
-    rw [parsed] at ok
-    dsimp only at ok
-    cases pre : snapshot.validate ⟨snapshot.id, #[]⟩ <;> rw [pre] at ok
-    · obtain ⟨ho, _⟩ := EIO.pure_ok ok; cases ho; cases good
-    obtain ⟨result, middle, planned, rest⟩ := EIO.bind_ok ok
-    cases result with
-    | error denied =>
-      dsimp only at rest
-      split at rest
-      · obtain ⟨hr, _⟩ := EIO.pure_ok rest; cases hr; cases good
-      · rename_i nonOk
-        obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-        cases hr
-        rw [good] at nonOk
-        exact (nonOk rfl).elim
-    | ok plan =>
-      dsimp only at rest
-      cases valid : snapshot.validate plan with
-      | error => rw [valid] at rest; obtain ⟨hr, _⟩ := EIO.pure_ok rest; cases hr; cases good
-      | ok checked =>
-        cases checked
-        rw [valid] at rest
-        dsimp only at rest
-        split at rest
-        · obtain ⟨hr, _⟩ := EIO.pure_ok rest; cases hr; cases good
-        · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-          cases hr
-          exact ⟨input, snapshot, plan, rfl, parsed, planned, valid, rfl⟩
+  rcases status with ⟨code, msg, det⟩
+  dsimp only at good
+  subst code
+  apply Triple.of_ok ok
+  unfold handlePlan
+  vcgen
+  all_goals try cases ‹Except String PUnit›
+  all_goals simp_all [_root_.Grpc.Status.ok, _root_.Grpc.Status.resourceExhausted,
+    _root_.Grpc.Status.invalidArgument, _root_.Grpc.Status.internal]
+  · exfalso
+    revert ‹(_root_.Grpc.StatusCode.ok == _root_.Grpc.StatusCode.ok) = false›
+    decide
+  · grind
+
+end
 
 /-- The transport's invocation identifier can relate the caller's two IO
 boundaries to the serving handler's boundaries. -/
@@ -261,10 +247,6 @@ public theorem Accepted.first_fit {related : Correlation}
     (codec : Faithful firstFitPlanner s) : s.plan = .ok p := by
   obtain ⟨_, _, _, _, _, _, produced, _⟩ := h.delivered paired codec
   unfold firstFitPlanner at produced
-  cases planned : s.plan <;> rw [planned] at produced
-  · cases (EIO.pure_ok produced).1
-  · obtain ⟨hp, _⟩ := EIO.pure_ok produced
-    cases hp
-    rfl
+  cases h : s.plan <;> simp_all [EIO.pure_ok_iff]
 
 end Hydra.Scheduler.Grpc.Unary

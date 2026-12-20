@@ -29,39 +29,21 @@ private theorem through {α β} {f : IO α} {a : α} {s t : World}
     (k : α → IO β) (cleanup : IO Unit) (h : f s = .ok a t) :
     tryFinally (f >>= k) cleanup s = tryFinally (k a) cleanup t := by
   open Hydra.WP Std.WP in
+  have hb := EIO.bind_of_ok k h
+  set_option experimental.vcgen true in
   cases hk : k a t with
-  | ok b u =>
-    cases hc : cleanup u with
-    | ok _ v =>
-      have h1 : tryFinally (f >>= k) cleanup s = .ok b v := by
-        set_option experimental.vcgen true in apply Triple.ok_of; vcgen <;> simp_all
-      have h2 : tryFinally (k a) cleanup t = .ok b v := by
-        set_option experimental.vcgen true in apply Triple.ok_of; vcgen <;> simp_all
-      exact h1.trans h2.symm
+  | ok b u => cases hc : cleanup u with
+    | ok _ v => exact (EIO.tryFinally_ok_of (hb.trans hk) hc).trans (EIO.tryFinally_ok_of hk hc).symm
     | error e v =>
-      have h1 : tryFinally (f >>= k) cleanup s = .error e v := by
-        set_option experimental.vcgen true in apply Triple.error_of; vcgen <;> simp_all
-      have h2 : tryFinally (k a) cleanup t = .error e v := by
-        set_option experimental.vcgen true in apply Triple.error_of; vcgen <;> simp_all
+      have h1 : tryFinally (f >>= k) cleanup s = .error e v := Triple.error_of (by vcgen <;> simp_all)
+      have h2 : tryFinally (k a) cleanup t = .error e v := Triple.error_of (by vcgen <;> simp_all)
       exact h1.trans h2.symm
-  | error e u =>
-    cases hc : cleanup u with
-    | ok _ v =>
-      have h1 : tryFinally (f >>= k) cleanup s = .error e v := by
-        set_option experimental.vcgen true in apply Triple.error_of; vcgen <;> simp_all
-      have h2 : tryFinally (k a) cleanup t = .error e v := by
-        set_option experimental.vcgen true in apply Triple.error_of; vcgen <;> simp_all
-      exact h1.trans h2.symm
+  | error e u => cases hc : cleanup u with
+    | ok _ v => exact (EIO.tryFinally_error_of (hb.trans hk) hc).trans (EIO.tryFinally_error_of hk hc).symm
     | error e' v =>
-      have h1 : tryFinally (f >>= k) cleanup s = .error e' v := by
-        set_option experimental.vcgen true in apply Triple.error_of; vcgen <;> simp_all
-      have h2 : tryFinally (k a) cleanup t = .error e' v := by
-        set_option experimental.vcgen true in apply Triple.error_of; vcgen <;> simp_all
+      have h1 : tryFinally (f >>= k) cleanup s = .error e' v := Triple.error_of (by vcgen <;> simp_all)
+      have h2 : tryFinally (k a) cleanup t = .error e' v := Triple.error_of (by vcgen <;> simp_all)
       exact h1.trans h2.symm
-
-private theorem associate {α β γ : Type} (call : IO α) (next : α → IO β)
-    (last : β → IO γ) : ((call >>= next) >>= last) = (call >>= fun a => next a >>= last) :=
-  bind_assoc call next last
 
 variable {service : RemoteService} {run : DurableReceipt} {intent : SelectedIntent}
   {key : Key} {runtime : Runtime} {evidence : WorkEvidence} {origin : String}
@@ -83,8 +65,8 @@ public theorem no_assignment
   dsimp only
   rw [Hydra.WP.EIO.bind_of_ok _ decoded]
   simp only [plain]
-  erw [Hydra.WP.EIO.bind_of_ok _ reserved, Hydra.WP.EIO.bind_of_ok _ existing]
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+  erw [EIO.bind_of_ok _ reserved, EIO.bind_of_ok _ existing]
+  exact EIO.pure_eq _ _
 
 include direct decoded plain reserved in
 /-- The branch acknowledgment only says that dispatch handling returned.
@@ -97,8 +79,8 @@ public theorem retry_acknowledged
     RemoteService.build service run intent key s = .ok true x := by
   unfold RemoteService.build
   simp only [localOnly, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, unreserved, unshared]
-  rw [Hydra.WP.EIO.bind_of_ok _ (no_assignment direct decoded plain reserved existing)]
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+  rw [EIO.bind_of_ok _ (no_assignment direct decoded plain reserved existing)]
+  exact EIO.pure_eq _ _
 
 variable (assigned : (Hydra.Web.Jobsets.Stores.completion (RemoteService.stores service)).assign key none w =
     .ok (some assignment) x)
@@ -128,23 +110,20 @@ public theorem unconfirmed {message : String}
     Hydra.Web.Jobsets.RemoteService.buildUnreserved service run intent key s =
       noteUnconfirmed service run key message z := by
   unfold Hydra.Web.Jobsets.RemoteService.buildUnreserved
-  rw [Hydra.WP.EIO.bind_of_ok _ direct]
+  rw [EIO.bind_of_ok _ direct]
   dsimp only
-  rw [Hydra.WP.EIO.bind_of_ok _ decoded]
+  rw [EIO.bind_of_ok _ decoded]
   simp only [plain]
-  rw [Hydra.WP.EIO.bind_of_ok _ reserved, Hydra.WP.EIO.bind_of_ok _ assigned]
+  rw [EIO.bind_of_ok _ reserved, EIO.bind_of_ok _ assigned]
   dsimp only
   unfold Hydra.Web.Jobsets.RemoteService.observeBuild Hydra.Web.Jobsets.RemoteService.withBuildActivity
-  rw [Hydra.WP.EIO.bind_of_ok _ (a := ()) (t := y) (by rw [EIO.lift_BaseIO_eq, active])]
-  rw [associate]
+  rw [EIO.bind_of_ok _ (a := ()) (t := y) (by rw [EIO.lift_BaseIO_eq, active]), bind_assoc]
   erw [through _ _ (a := .error (.unconfirmed message)) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
   unfold noteUnconfirmed note
   simp only [Except.map, Except.mapError]
   apply congrArg (fun (action : IO Unit) => tryFinally action (clear service run key) z)
   funext state
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in
-  exact Hydra.WP.EIO.bind_of_ok _ (Triple.ok_of (by vcgen) :
-    (pure (some (Except.error message)) : IO _) state = .ok (some (.error message)) state)
+  exact EIO.bind_of_ok _ (EIO.pure_eq (some (Except.error message)) state)
 
 /-- Offer an explicit refusal for the acquired assignment. Acknowledgment
 and the currentness of the assignment are the authority's responsibility. -/
@@ -165,26 +144,24 @@ public theorem refused {message : String}
     Hydra.Web.Jobsets.RemoteService.buildUnreserved service run intent key s =
       recordRefusal service run key assignment message z := by
   unfold Hydra.Web.Jobsets.RemoteService.buildUnreserved
-  rw [Hydra.WP.EIO.bind_of_ok _ direct]
+  rw [EIO.bind_of_ok _ direct]
   dsimp only
-  rw [Hydra.WP.EIO.bind_of_ok _ decoded]
+  rw [EIO.bind_of_ok _ decoded]
   simp only [plain]
-  rw [Hydra.WP.EIO.bind_of_ok _ reserved, Hydra.WP.EIO.bind_of_ok _ assigned]
+  rw [EIO.bind_of_ok _ reserved, EIO.bind_of_ok _ assigned]
   dsimp only
   unfold Hydra.Web.Jobsets.RemoteService.observeBuild Hydra.Web.Jobsets.RemoteService.withBuildActivity
-  rw [Hydra.WP.EIO.bind_of_ok _ (a := ()) (t := y) (by rw [EIO.lift_BaseIO_eq, active])]
-  rw [associate]
+  rw [EIO.bind_of_ok _ (a := ()) (t := y) (by rw [EIO.lift_BaseIO_eq, active]), bind_assoc]
   erw [through _ _ (a := .error (.failed message)) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
   unfold recordRefusal clear note
   simp only [Except.map, Except.mapError, JobsetDispatch.Failure.message]
-  rw [associate]
+  rw [bind_assoc]
   apply congrArg (fun (action : IO Unit) => tryFinally action (clear service run key) z)
   funext state
-  cases hres : ((Hydra.Web.Jobsets.Stores.completion (RemoteService.stores service)).resolve key assignment .failed state) with
-  | error e u =>
-    rw [Hydra.WP.EIO.bind_of_error _ hres, Hydra.WP.EIO.bind_of_error _ hres]
-  | ok r u =>
-    rw [Hydra.WP.EIO.bind_of_ok _ hres, Hydra.WP.EIO.bind_of_ok _ hres]
+  cases hres : (Hydra.Web.Jobsets.Stores.completion (RemoteService.stores service)).resolve key assignment .failed state with
+  | error => rw [EIO.bind_of_error _ hres, EIO.bind_of_error _ hres]
+  | ok r =>
+    rw [EIO.bind_of_ok _ hres, EIO.bind_of_ok _ hres]
     split <;> simp only [pure_bind]
 
 /-- The scalar provider's retained pending assignment cannot be reopened as

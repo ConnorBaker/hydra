@@ -19,27 +19,14 @@ local notation "Config" => PostgresAdmission.Identity.Config
 section
 set_option experimental.vcgen true
 
-private theorem map_eq_ok {ε α β : Type} {f : α → β} {x : EIO ε α} {b : β} {s t : World}
-    (h : (f <$> x) s = .ok b t) : ∃ a, x s = .ok a t ∧ f a = b := by
-  apply Triple.of_ok h
-  vcgen
-  subst_vars
-  exact ⟨_, by assumption, rfl⟩
-
-private theorem lift_run_ok {ε α : Type} {x : EIO ε α} {a : α} {s t : World}
-    (h : (OptionT.lift x).run s = .ok (some a) t) : x s = .ok a t := by
-  obtain ⟨_, h', heq⟩ := map_eq_ok h
-  cases heq
-  exact h'
-
-private theorem mk_map_run_ok {ε α β : Type} {f : α → Option β} {x : EIO ε α} {b : β} {s t : World}
-    (h : (OptionT.mk (f <$> x)).run s = .ok (some b) t) : ∃ a, x s = .ok a t ∧ f a = some b :=
-  map_eq_ok h
-
-private theorem ofExcept_eq_ok {ε α : Type} [ToString ε] {e : Except ε α} {a : α} {s t : World}
-    (h : (IO.ofExcept e) s = .ok a t) : e = .ok a ∧ s = t := by
-  apply Triple.of_ok h
-  vcgen <;> grind
+private theorem map_some_ok {ε α β : Type} {f : α → Option β} {x : EIO ε α} {b : β} {s t : World}
+    (h : (OptionT.mk (f <$> x)).run s = .ok (some b) t) :
+    ∃ a, x s = .ok a t ∧ f a = some b := by
+  change (f <$> x) s = .ok (some b) t at h
+  rw [map_eq_pure_bind] at h
+  obtain ⟨a, _, hx, hp⟩ := EIO.bind_ok h
+  obtain ⟨hf, rfl⟩ := EIO.pure_ok hp
+  exact ⟨a, hx, hf⟩
 
 private theorem prelaunch_seal_ok {ε α β γ δ : Type} [ToString ε]
     {v : Except ε PUnit} {p : EIO IO.Error (Except α β)} {q : EIO IO.Error (Except γ (Option δ))}
@@ -49,43 +36,14 @@ private theorem prelaunch_seal_ok {ε α β γ δ : Type} [ToString ε]
     (h3 : (OptionT.mk (m := EIO IO.Error) ((fun r => (Except.toOption r).join) <$> q)).run u2 =
       .ok (some report) u3) :
     v = .ok () ∧ p s = .ok (.ok reply) u2 ∧ q u2 = .ok (.ok (some report)) u3 := by
-  have h1' := lift_run_ok h1
-  obtain ⟨hval, rfl⟩ := ofExcept_eq_ok h1'
-  obtain ⟨r1, h2', h2eq⟩ := mk_map_run_ok h2
-  cases r1 with
-  | error _ => cases h2eq
-  | ok _ =>
-    cases h2eq
-    obtain ⟨r2, h3', h3eq⟩ := mk_map_run_ok h3
-    cases r2 with
-    | error _ => cases h3eq
-    | ok r2' =>
-      cases r2' with
-      | none => cases h3eq
-      | some _ =>
-        cases h3eq
-        exact ⟨hval, h2', h3'⟩
-
-private theorem guard_run_ok {p : Prop} [Decidable p] {u : PUnit} {s t : World}
-    (h : (guard p : OptionT (EIO IO.Error) PUnit).run s = .ok (some u) t) : p ∧ s = t := by
-  by_cases hp : p
-  · simp only [guard, hp, ↓reduceIte] at h
-    apply Triple.of_OptionT_some h
-    vcgen
-    · exact hp
-    · assumption
-  · simp only [guard, hp, ↓reduceIte] at h
-    rw [show (failure : OptionT (EIO IO.Error) PUnit).run s = (pure none : EIO IO.Error _) s from rfl] at h
-    apply Triple.of_ok h
-    vcgen <;> grind
-
-private theorem failure_run_ok {α : Type} {a : α} {s t : World}
-    (h : (failure : OptionT (EIO IO.Error) α).run s = .ok (some a) t) : False := by
-  have hrun : (failure : OptionT (EIO IO.Error) α).run s = (pure none : EIO IO.Error _) s := rfl
-  rw [hrun] at h
-  apply Triple.of_ok h
-  vcgen
-  grind
+  obtain ⟨hval, rfl⟩ := IO.ofExcept_ok (OptionT.lift_some h1)
+  obtain ⟨r1, h2', h2eq⟩ := map_some_ok h2
+  rcases r1 with _ | _ <;> simp [Except.toOption] at h2eq
+  cases h2eq
+  obtain ⟨r2, h3', h3eq⟩ := map_some_ok h3
+  rcases r2 with _ | (_ | _) <;> simp [Except.toOption] at h3eq
+  cases h3eq
+  exact ⟨hval, h2', h3'⟩
 
 /-- Trace a positive retirement observation to the exact prelaunch
 response and attributed terminal. An occupied attempt additionally needs
@@ -105,29 +63,20 @@ public theorem confirmed {id : JournalAuthority.Id} {route : Protected ε id}
   vcgen
   all_goals try (exfalso; grind)
   · subst_vars
-    obtain ⟨hval, h2', h3'⟩ := prelaunch_seal_ok
-      (by assumption : (OptionT.lift (IO.ofExcept _)).run _ = _)
-      (by assumption : (OptionT.mk (m := EIO IO.Error) (Except.toOption <$> _)).run _ = _)
-      (by assumption : (OptionT.mk (m := EIO IO.Error) ((fun r => (Except.toOption r).join) <$> _)).run _ = _)
-    obtain ⟨hguard, rfl⟩ := guard_run_ok (by assumption : (guard (sealedUnused _ = true) : OptionT (EIO IO.Error) PUnit).run _ = _)
-    exact ⟨reply, report, _, _, hval, h2', h3', Or.inl (by assumption), hguard, rfl⟩
+    obtain ⟨hval, h2', h3'⟩ := prelaunch_seal_ok ‹_› ‹_› ‹_›
+    obtain ⟨hguard, rfl⟩ := OptionT.guard_some (ε := IO.Error) ‹_›
+    exact ⟨_, _, _, _, hval, h2', h3', .inl ‹_›, hguard, rfl⟩
   · subst_vars
-    obtain ⟨hval, h2', h3'⟩ := prelaunch_seal_ok
-      (by assumption : (OptionT.lift (IO.ofExcept _)).run _ = _)
-      (by assumption : (OptionT.mk (m := EIO IO.Error) (Except.toOption <$> _)).run _ = _)
-      (by assumption : (OptionT.mk (m := EIO IO.Error) ((fun r => (Except.toOption r).join) <$> _)).run _ = _)
-    obtain ⟨hguard, rfl⟩ := guard_run_ok (by assumption : (guard (sealedUnused _ = true) : OptionT (EIO IO.Error) PUnit).run _ = _)
-    exact ⟨reply, report, _, _, hval, h2', h3', Or.inr (by assumption), hguard, rfl⟩
+    obtain ⟨hval, h2', h3'⟩ := prelaunch_seal_ok ‹_› ‹_› ‹_›
+    obtain ⟨hguard, rfl⟩ := OptionT.guard_some (ε := IO.Error) ‹_›
+    exact ⟨_, _, _, _, hval, h2', h3', .inr ‹_›, hguard, rfl⟩
   · subst_vars
-    obtain ⟨hval, h2', h3'⟩ := prelaunch_seal_ok
-      (by assumption : (OptionT.lift (IO.ofExcept _)).run _ = _)
-      (by assumption : (OptionT.mk (m := EIO IO.Error) (Except.toOption <$> _)).run _ = _)
-      (by assumption : (OptionT.mk (m := EIO IO.Error) ((fun r => (Except.toOption r).join) <$> _)).run _ = _)
-    obtain ⟨hb, htok2⟩ := guard_run_ok (by assumption : (guard (_ = true) : OptionT (EIO IO.Error) PUnit).run _ = _)
-    obtain ⟨hguard1, htok1⟩ := guard_run_ok (by assumption : (guard (sealedJoined _ = true) : OptionT (EIO IO.Error) PUnit).run _ = _)
+    obtain ⟨hval, h2', h3'⟩ := prelaunch_seal_ok ‹_› ‹_› ‹_›
+    obtain ⟨hguard1, htok1⟩ := OptionT.guard_some (ε := IO.Error) (p := sealedJoined _ = true) ‹_›
+    obtain ⟨hb, htok2⟩ := OptionT.guard_some (ε := IO.Error) (p := _ = true) ‹_›
     subst htok1 htok2 hb
-    exact ⟨reply, report, _, _, hval, h2', h3', (by assumption), hguard1, (by assumption)⟩
-  · exact False.elim (failure_run_ok (by assumption : (failure : OptionT (EIO IO.Error) Evidence).run _ = _))
+    exact ⟨_, _, _, _, hval, h2', h3', ‹_›, hguard1, ‹_›⟩
+  · exact False.elim (OptionT.fail_EIO_some_absurd ‹_›)
 
 /-- If Begin won, the same response cannot witness an unused fence.
 A positive retirement has to observe whole-attempt quiescence. -/

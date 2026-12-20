@@ -358,23 +358,13 @@ public theorem Segment.reopenedCpu
       IO.FS.readFile (commands / s!"{seg.target.execution.id}.meter.json") v =
         .ok trace.pin t ∧
       seg.auditCpu snap attachment meter source trace = some n := by
-  have hstep :
-      ∃ u v,
-        IO.FS.readFile (commands / s!"{seg.target.execution.id}.started.json") s =
-          .ok snap.marker u ∧
-        IO.FS.readFile (attachment.config.directory / s!"{seg.target.execution.id}.json") u =
-          .ok snap.recording v ∧
-        IO.FS.readFile (commands / s!"{seg.target.execution.id}.meter.json") v =
-          .ok trace.pin t ∧
-        seg.auditCpu snap attachment meter source trace = some n := by
-    apply Triple.of_ok opened
-    unfold reopenCpu
-    vcgen
-    · subst_vars
-      obtain ⟨u, first, second, _⟩ := Segment.reopened (by assumption)
-      exact ⟨u, _, first, second, by assumption, by grind⟩
-    all_goals contradiction
-  exact hstep
+  apply Triple.of_ok opened
+  unfold reopenCpu
+  vcgen
+  · subst_vars
+    obtain ⟨u, first, second, _⟩ := Segment.reopened (by assumption)
+    exact ⟨u, _, first, second, by assumption, by grind⟩
+  all_goals contradiction
 
 /-- Both bounds refer to observations by the indicated provider. Use the
 original full reading so CPU and clock cannot come from different samples. -/

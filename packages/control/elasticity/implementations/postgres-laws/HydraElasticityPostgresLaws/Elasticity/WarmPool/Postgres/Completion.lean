@@ -55,23 +55,17 @@ private theorem interrupted {authority} (installed : InstalledGuard route pool h
       .error cause t) :
     BeforeResolve pool h cause s t ∨ ∃ u, Interrupted pool h bytes cause s u t := by
   obtain ⟨original, managed, journal, routed, rfl⟩ := installed
+  apply Triple.of_error call
   simp only [executionFor, requireClaimant, assigned, ↓reduceIte, decide_true, BEq.rfl,
-    Bool.and_self, routed, pure_bind] at call
-  obtain failed | ⟨seen, u, read, result⟩ := EIO.bind_error call
-  · exact .inl ⟨original, journal, .inl failed⟩
-  cases seen with
-  | none =>
-    simp only [Option.isSome, Bool.false_eq_true, ↓reduceIte] at result
-    have hErr : u = t ∧ cause = IO.userError "missing managed claim for completion" := by
-      apply Triple.of_error result
-      vcgen
-      · assumption
-      · exact Eq.symm (by assumption)
-    obtain ⟨rfl, hErr⟩ := hErr
-    exact .inl ⟨original, journal, .inr ⟨read, hErr⟩⟩
-  | some p =>
-    simp only [Option.isSome, ↓reduceIte] at result
-    exact .inr ⟨u, original, p, journal, read, by rw [assigned]; exact result⟩
+    Bool.and_self, routed, pure_bind]
+  vcgen
+  all_goals
+    subst_vars
+    try (cases ‹Option Recovery.ManagedPermission› <;> simp at *)
+    first
+    | exact .inl ⟨original, journal, .inl ‹_›⟩
+    | exact .inl ⟨original, journal, .inr ⟨‹_›, rfl⟩⟩
+    | exact .inr ⟨_, original, _, journal, ‹original.read _ _ _ = _›, by rwa [assigned]⟩
 
 /-- A fresh Start actually read this dispatch from the maintenance store
 before checking the launch policy and claiming the occurrence. -/
@@ -86,15 +80,21 @@ public theorem Effects.freshDispatch
   unfold Worker.UsesExecutionAt at uses
   simp only [Worker.withLaunchCheck] at uses
   rw [uses] at observed
-  unfold executionFor at observed
-  dsimp only at observed
-  obtain ⟨_, _, verified, rest⟩ := EIO.bind_ok observed
-  obtain ⟨_, rfl⟩ := validated verified
-  split at rest
-  case isFalse => apply Triple.of_ok rest; vcgen
-  obtain ⟨seen, u, read, kept⟩ := EIO.bind_ok rest
-  obtain ⟨found, rfl⟩ := EIO.pure_ok kept
-  exact ⟨assigned, a, u, c, (Option.filter_eq_some_iff.mp found).1 ▸ read, checked⟩
+  have ⟨seen, read, found⟩ : ∃ seen, pool.store.dispatch h.key a = .ok seen b ∧
+      seen.filter (· == h.dispatch) = some h.dispatch := by
+    apply Triple.of_ok observed
+    unfold executionFor
+    dsimp only
+    vcgen
+    obtain ⟨u, w, seen, hreq, read, found, hw⟩ : ∃ (u w : World), ∃ seen,
+        requireClaimant route h.dispatch a = .ok () u ∧
+        pool.store.dispatch h.key u = .ok seen w ∧
+        seen.filter (· == h.dispatch) = some h.dispatch ∧ w = b :=
+      ⟨_, _, _, by assumption, by assumption, by assumption, by assumption⟩
+    obtain ⟨_, rfl⟩ := validated hreq
+    subst hw
+    exact ⟨seen, read, found⟩
+  exact ⟨assigned, a, b, c, (Option.filter_eq_some_iff.mp found).1 ▸ read, checked⟩
 
 variable {classify : Except IO.Error Output → IO (Option Decision)}
 

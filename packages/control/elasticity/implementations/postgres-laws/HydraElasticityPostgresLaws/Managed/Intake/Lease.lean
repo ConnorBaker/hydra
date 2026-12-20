@@ -44,19 +44,14 @@ public theorem transferred {result} :
     simp only [beq_self_eq_true, ↓reduceIte]
     exact EIO.pure_eq _ _
   intro ok
-  unfold transfer at ok
-  obtain ⟨_, a, first, rest⟩ := EIO.bind_ok ok
-  obtain ⟨_, d, second, rest⟩ := EIO.bind_ok rest
-  obtain ⟨b, v, bound, rest⟩ := EIO.bind_ok rest
-  obtain ⟨answer, w, reply, done⟩ := EIO.bind_ok rest
-  split at done
-  · rename_i hit
-    have same := LawfulBEq.eq_of_beq hit
-    subst answer
-    obtain ⟨eqRes, rfl⟩ := EIO.pure_ok done
-    cases eqRes
-    exact ⟨⟨a, d, b, v, first, second, bound, reply⟩, rfl, Nat.lt_succ_self _⟩
-  · apply Triple.of_ok done; vcgen
+  apply Triple.of_ok ok
+  unfold transfer
+  vcgen
+  all_goals simp only [beq_iff_eq] at *
+  all_goals subst_vars
+  · exact ⟨_, _, _, _, ‹_›, ‹_›, ‹_›, by simp only [Bool.false_eq_true, ↓reduceIte]; exact ‹_›⟩
+  · rfl
+  · exact Nat.lt_succ_self _
 
 /-- Only the positive comparison for this precise transfer counts. -/
 public theorem positive :
@@ -69,16 +64,11 @@ public theorem positive :
       EIO.bind_of_ok _ reply]
     exact EIO.pure_eq _ _
   intro ok
-  unfold confirmed at ok
-  obtain ⟨_, a, first, rest⟩ := EIO.bind_ok ok
-  obtain ⟨_, d, second, rest⟩ := EIO.bind_ok rest
-  obtain ⟨b, v, bound, rest⟩ := EIO.bind_ok rest
-  obtain ⟨answer, w, reply, done⟩ := EIO.bind_ok rest
-  split at done
-  · obtain ⟨_, rfl⟩ := EIO.pure_ok done
-    exact ⟨a, d, b, v, first, second, bound, reply⟩
-  · cases (EIO.pure_ok done).1
-  · apply Triple.of_ok done; vcgen
+  apply Triple.of_ok ok
+  unfold confirmed
+  vcgen
+  subst_vars
+  exact ⟨_, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›⟩
 
 /-- Authorization for the exact original term at the input state. -/
 public def Authorized (tx : Transaction) (c : Config) (t : Term) (s u : World) : Prop :=
@@ -87,18 +77,13 @@ public def Authorized (tx : Transaction) (c : Config) (t : Term) (s u : World) :
 
 private theorem originalTerm {writer} (ok : authorized tx c t s = .ok writer u) :
     Authorized tx c t s u ∧ writer = stamped tx t := by
-  unfold authorized at ok
-  obtain ⟨_, a, first, rest⟩ := EIO.bind_ok ok
-  obtain ⟨b, v, bound, rest⟩ := EIO.bind_ok rest
-  obtain ⟨answer, w, reply, done⟩ := EIO.bind_ok rest
-  split at done
-  · rename_i hit
-    have same := LawfulBEq.eq_of_beq hit
-    subst answer
-    obtain ⟨eqW, rfl⟩ := EIO.pure_ok done
-    cases eqW
-    exact ⟨⟨a, b, v, first, bound, reply⟩, rfl⟩
-  · apply Triple.of_ok done; vcgen
+  apply Triple.of_ok ok
+  unfold authorized
+  vcgen
+  all_goals simp only [beq_iff_eq] at *
+  all_goals subst_vars
+  · exact ⟨_, _, _, ‹_›, ‹_›, ‹_›⟩
+  · rfl
 
 /-- Acquisition passes the independently supplied term to the epoch writer. -/
 public def Enrollment (tx : Transaction) (c : Config) (t : Term)
@@ -124,14 +109,11 @@ private theorem captured {writer}
     (ok : Intake.capture (stamped tx t) c t.claimant s = .ok writer u) :
     Captured tx c t writer s u := by
   have proof := ok
-  unfold Intake.capture at proof
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok proof
-  obtain ⟨token, _, _, done⟩ := EIO.bind_ok rest
-  split at done
-  · obtain ⟨eqW, rfl⟩ := EIO.pure_ok done
-    cases eqW
-    exact ⟨token, ok, fun _ _ => rfl⟩
-  · apply Triple.of_ok done; vcgen
+  apply Triple.of_ok proof
+  unfold Intake.capture
+  vcgen
+  subst_vars
+  exact ⟨_, ok, fun _ _ => rfl⟩
 
 /-- Open the original controller pool with only the supplied term. -/
 public def Original (tx : Transaction) (c : Config) (t : Term)
@@ -147,15 +129,11 @@ public theorem attached {result} (ok : attach tx c t s = .ok result u) :
       Captured tx c t writer b v ∧
       Managed.reopen writer c t.claimant v = .ok bound u ∧
       result.1 = {original.store with grant := bound.store.grant} ∧ result.2 = original.capacity := by
-  unfold attach at ok
-  obtain ⟨_, a, auth, rest⟩ := EIO.bind_ok ok
-  obtain ⟨issued, rfl⟩ := originalTerm auth
-  unfold Intake.attach at rest
-  obtain ⟨original, b, once, rest⟩ := EIO.bind_ok rest
-  obtain ⟨writer, v, read, rest⟩ := EIO.bind_ok rest
-  obtain ⟨bound, _, twice, done⟩ := EIO.bind_ok rest
-  obtain ⟨eqRes, rfl⟩ := EIO.pure_ok done
-  cases eqRes
-  exact ⟨a, original, b, writer, v, bound, issued, once, captured read, twice, rfl, rfl⟩
+  apply Triple.of_ok ok
+  unfold attach Intake.attach
+  vcgen
+  subst_vars
+  obtain ⟨issued, rfl⟩ := originalTerm ‹authorized _ _ _ _ = _›
+  exact ⟨_, _, _, _, _, _, issued, ‹_›, captured ‹_›, ‹_›, rfl, rfl⟩
 
 end Hydra.Controller.WarmPool.Postgres.Managed.Intake.Lease

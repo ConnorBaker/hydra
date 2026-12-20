@@ -12,6 +12,7 @@ namespace Hydra.Controller.Planning
 open Hydra.Scheduler
 open Hydra.GrantProposal (Call)
 open Hydra.WP Std.WP
+open scoped Hydra.WP
 
 local notation "Token" => World
 
@@ -55,34 +56,25 @@ private theorem inv_spec {PlannerError : Type}
   obtain ⟨ans, u, hreq, hrest⟩ := Hydra.WP.ExceptT.bind_ok invoked
   have hplan := Hydra.WP.ExceptT.lift_ok_iff.mp hreq
   cases ans with
-  | error cause =>
+  | error =>
     obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok hrest
-    change (pure (Except.error _) : IO _) u = _ at hthrow
-    cases (EIO.pure_ok hthrow).1
+    cases (EIO.pure_ok (show (pure (Except.error _) : IO _) u = _ from hthrow)).1
   | ok val =>
-    obtain ⟨incumbent, u1, hval, hrest⟩ := Hydra.WP.ExceptT.bind_ok hrest
+    obtain ⟨incumbent, _, hval, hrest⟩ := Hydra.WP.ExceptT.bind_ok hrest
     obtain ⟨hinc, rfl⟩ := EIO.pure_ok hval
     cases hinc
     cases refiner with
-    | none =>
-      obtain ⟨hpair, rfl⟩ := EIO.pure_ok hrest
-      cases hpair
-      exact ⟨_, u, hplan, rfl⟩
+    | none => obtain ⟨hpair, _⟩ := EIO.pure_ok hrest; cases hpair; exact ⟨_, u, hplan, rfl⟩
     | some compare =>
       dsimp only at hrest
-      cases hcheck : offers.snapshot.validate _ with
-      | error reason =>
-        rw [hcheck] at hrest
-        obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok hrest
-        change (pure (Except.error _) : IO _) u = _ at hthrow
-        cases (EIO.pure_ok hthrow).1
-      | ok _ =>
-        rw [hcheck] at hrest
-        dsimp only at hrest
+      cases hcheck : offers.snapshot.validate _ <;> rw [hcheck] at hrest
+      · obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok hrest
+        cases (EIO.pure_ok (show (pure (Except.error _) : IO _) u = _ from hthrow)).1
+      · dsimp only at hrest
         obtain ⟨advice, t', hcmp, hret⟩ := Hydra.WP.ExceptT.bind_ok hrest
-        obtain ⟨hres, rfl⟩ := EIO.pure_ok hret
-        have hcmp' := Hydra.WP.ExceptT.lift_ok_iff.mp hcmp
-        exact ⟨_, u, hplan, hcheck, advice, t', hcmp', congrArg Prod.fst (Except.ok.inj hres)⟩
+        obtain ⟨hres, _⟩ := EIO.pure_ok hret
+        exact ⟨_, u, hplan, hcheck, advice, t', Hydra.WP.ExceptT.lift_ok_iff.mp hcmp,
+          congrArg Prod.fst (Except.ok.inj hres)⟩
 
 /-- Each hard offer in reply order retained its original local call. -/
 @[expose] public def Bound (offers : Offers OperationId Claimant Descriptor) (result : Snapshot.Plan)
@@ -110,28 +102,20 @@ private theorem recovered {PlannerError : Type} {effect : Option PhaseAdvice.Eff
     (ok : recover (PlannerError := PlannerError) offers (.ok (.ok (result, effect))) = .ok calls) :
     offers.snapshot.validate result = .ok () ∧ Bound offers result calls := by
   unfold recover at ok
-  cases valid : offers.snapshot.validate result with
-  | error => simp [valid, Except.mapError, Except.bind, Except.map, Bind.bind] at ok
-  | ok =>
-    refine ⟨rfl, ?_⟩
-    cases bound : result.selected.mapM (bindSelection (PlannerError := PlannerError) offers) with
-    | error => simp [valid, bound, Except.mapError, Except.bind, Except.map, Bind.bind] at ok
-    | ok rows =>
-      simp [valid, bound, Except.mapError, Except.bind, Except.map, Bind.bind] at ok
-      subst calls
-      rw [Array.mapM_eq_mapM_toList] at bound
-      cases mapped : result.selected.toList.mapM (bindSelection (PlannerError := PlannerError) offers) <;>
-        rw [mapped] at bound <;> cases bound
-      unfold Bound
-      rw [Array.toList_map, List.toList_toArray, List.forall₂_map_right_iff]
-      refine List.Forall₂.imp ?_ (List.mapM_eq_ok_iff_forall₂.mp mapped)
-      intro sel item found
-      unfold bindSelection at found
-      split at found
-      · cases found
-      · rename_i target got
-        cases found
-        simp [got]
+  cases valid : offers.snapshot.validate result <;>
+    simp_all [Except.mapError, Except.bind, Except.map, Bind.bind]
+  cases mapped : result.selected.toList.mapM (bindSelection (PlannerError := PlannerError) offers) with
+  | error => simp_all [Array.mapM_eq_mapM_toList]
+  | ok rows =>
+    simp only [Array.mapM_eq_mapM_toList, mapped] at ok
+    cases ok
+    unfold Bound
+    rw [Array.toList_map, List.toList_toArray, List.forall₂_map_right_iff]
+    refine List.Forall₂.imp (fun sel item found => ?_) (List.mapM_eq_ok_iff_forall₂.mp mapped)
+    unfold bindSelection at found
+    split at found
+    · cases found
+    · cases found; simp_all
 
 /-- Successful interpretation preserves the planner's ordered work. The
 incumbent and final selection both fit the captured offers. A refinement

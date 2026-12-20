@@ -37,58 +37,35 @@ public theorem interval_saved {c source raw after through} {saved : WindowCursor
       marker c (previous, cut) = raw ∧ 0 < previous ∧ previous ≤ cut := by
     intro previous cut decoded
     unfold Traversal.decode at decoded
-    simp only [bind, Except.bind] at decoded
-    split at decoded
-    · cases decoded
-    split at decoded
-    · cases decoded
-    rename_i parsedValue _
-    obtain ⟨_, _, _⟩ := parsedValue
-    split at decoded
-    · cases decoded
-      rename_i ok
-      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok
-      exact ⟨ok.1.1.1, ok.1.1.2, ok.1.2⟩
-    · cases decoded
-  have hdec : ∃ previous cut, (traversal c).decode raw = .ok (previous, cut) ∧
-      ((freshCut previous cut = false ∧ after = previous ∧ through = cut ∧ s = t) ∨
-        (freshCut previous cut = true ∧ after = 0 ∧ cut ≤ through)) := by
-    apply Triple.of_ok ran
-    unfold interval Traversal.interval
-    rw [present]
-    vcgen
-    all_goals try (exfalso; grind)
-    · rename_i a b hdec' hfc _ _ _ hlt _ _
-      have ⟨_, hpos, _⟩ := decode_valid a b hdec'
-      simp only [registrationBounds, hfc, ↓reduceIte] at hlt
-      exact absurd hpos (by grind)
-    · rename_i a b hdec' hfc _ _ _ _ _ _ hlt hres _
-      have ⟨_, hpos, hle⟩ := decode_valid a b hdec'
-      have hne0 : b ≠ 0 := fun h => by subst h; exact UInt64.not_lt.mpr hle hpos
-      simp only [freshCut, Bool.or_eq_true, beq_iff_eq, hne0, false_or] at hfc
-      simp only [registrationBounds, freshCut, hfc, beq_self_eq_true, Bool.true_or, ↓reduceIte] at hres hlt
-      refine ⟨a, b, hdec', .inr ⟨by simp [freshCut, hfc], by grind, ?_⟩⟩
-      exact UInt64.not_lt.mp (by grind)
-    · rename_i a b hdec' hfc _ hres hst
-      have hne : a ≠ b := fun h => by simp [freshCut, h] at hfc
-      dsimp only [registrationBounds] at hres
-      simp only [Bool.eq_false_iff.mpr hfc] at hres
-      exact ⟨a, b, hdec', .inl ⟨Bool.eq_false_iff.mpr hfc, by grind, by grind, hst⟩⟩
-  rcases hdec with ⟨previous, cut, decoded, hbranch⟩
-  obtain ⟨same, positive, bound⟩ := decode_valid previous cut decoded
-  refine ⟨previous, cut, same.symm, ?_⟩
-  rcases hbranch with ⟨hfc, h1, h2, h3⟩ | ⟨hfc, rfl, hle⟩
-  · have hne : previous ≠ cut := by
-      intro eq
-      subst eq
-      simp [freshCut] at hfc
-    exact .inl ⟨UInt64.lt_of_le_of_ne bound hne, h1, h2, h3⟩
-  · have hne0 : cut ≠ 0 := by
-      intro eq
-      subst eq
-      exact UInt64.not_lt.mpr bound positive
+    simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at decoded
+    cases h1 : Lean.Json.parse raw with
+    | error => rw [h1] at decoded; cases decoded
+    | ok j =>
+      rw [h1] at decoded; dsimp only at decoded
+      cases h2 : Lean.fromJson? (α := String × UInt64 × UInt64) j with
+      | error => rw [h2] at decoded; cases decoded
+      | ok p => rw [h2] at decoded; dsimp only at decoded; split at decoded <;> simp_all [marker]
+  apply Triple.of_ok ran
+  unfold interval Traversal.interval
+  rw [present]
+  vcgen
+  all_goals try (exfalso; grind)
+  · rename_i a b hdec' hfc _ _ _ hlt _ _
+    have ⟨_, hpos, _⟩ := decode_valid a b hdec'
+    simp only [registrationBounds, hfc, ↓reduceIte] at hlt
+    exact absurd hpos (by grind)
+  · rename_i a b hdec' hfc _ _ _ _ _ _ hlt hres _
+    obtain ⟨same, hpos, hle⟩ := decode_valid a b hdec'
+    have hne0 : b ≠ 0 := fun h => by subst h; exact UInt64.not_lt.mpr hle hpos
     simp only [freshCut, Bool.or_eq_true, beq_iff_eq, hne0, false_or] at hfc
-    exact .inr ⟨hfc, rfl, hle⟩
+    simp only [registrationBounds, freshCut, hfc, beq_self_eq_true, Bool.true_or, ↓reduceIte] at hres hlt
+    exact ⟨a, b, same.symm, .inr ⟨hfc, by grind, UInt64.not_lt.mp (by grind)⟩⟩
+  · rename_i a b hdec' hfc _ hres hst
+    obtain ⟨same, _, hle⟩ := decode_valid a b hdec'
+    have hne : a ≠ b := fun h => by simp [freshCut, h] at hfc
+    dsimp only [registrationBounds] at hres
+    simp only [Bool.eq_false_iff.mpr hfc] at hres
+    exact ⟨a, b, same.symm, .inl ⟨UInt64.lt_of_le_of_ne hle hne, by grind, by grind, hst⟩⟩
 
 /-- The actual callback on the selected token returned or raised an error.
 Neither outcome establishes that the transfer completed. -/
@@ -134,22 +111,10 @@ public theorem comparison {c : Config} {visit : ByteArray → IO Bool} {turn : T
   let result := (visit turn.trigger.token).toBaseIO b
   refine ⟨source, u, v, x, y, after, rows, query, reply, revision, result.val, result.state,
     verified, observed, statement, requested, snapshot, opened, intervalOk, page, scope, member, low, high, ?_, checked, ?_⟩
-  · unfold Visited
-    cases hvis : visit turn.trigger.token b with
-    | ok val d =>
-      have hb : result = .mk (.ok val) d := EIO.toBaseIO_eq_ok.mpr hvis
-      simp only [hb]
-    | error err d =>
-      have hb : result = .mk (.error err) d := EIO.toBaseIO_eq_error.mpr hvis
-      simp only [hb]
+  · cases hvis : visit turn.trigger.token b <;> simp [Visited, result, EIO.toBaseIO_eq, hvis]
   intro sql formed t
-  have called : (liftM (visit turn.trigger.token).toBaseIO : IO _) b = .ok result.val result.state := by
-    apply Triple.ok_of
-    vcgen <;> dsimp only [result]
-    · rename_i _ _ h; simp [EIO.toBaseIO_eq_ok.mpr h]
-    · rename_i _ _ h; simp [EIO.toBaseIO_eq_ok.mpr h]
-    · rename_i _ _ h; simp [EIO.toBaseIO_eq_error.mpr h]
-    · rename_i _ _ h; simp [EIO.toBaseIO_eq_error.mpr h]
+  have called : (liftM (visit turn.trigger.token).toBaseIO : IO _) b = .ok result.val result.state :=
+    EIO.lift_BaseIO_eq _ _
   unfold runOnce Traversal.runOnce Traversal.attempt
   dsimp only [traversal]
   unfold next at seen
@@ -158,35 +123,23 @@ public theorem comparison {c : Config} {visit : ByteArray → IO Bool} {turn : T
   dsimp only [traversal] at formed
   constructor
   · intro won
+    have hadv : turn.saved.advance
+        ((traversal c).marker (turn.trigger.run.attempt.invocation, turn.through)) f = .ok true t := by
+      dsimp only [traversal]; rw [advance]; unfold PostgresCursor.advance
+      rw [EIO.bind_of_ok _ (PostgresCursor.ofExcept_ok.mpr ⟨formed, rfl⟩), EIO.bind_of_ok _ won]
+      apply Triple.ok_of; vcgen <;> simp_all [PostgresCursor.answer]
+    dsimp only [traversal] at hadv
     rw [EIO.bind_of_ok _ seen]
     dsimp only
     simp only [bind_assoc]
-    rw [EIO.bind_of_ok _ pre]
-    rw [EIO.bind_of_ok _ called]
-    rw [EIO.bind_of_ok _ checked]
-    rw [EIO.bind_of_ok _ post]
-    have hadv : turn.saved.advance
-        ((traversal c).marker (turn.trigger.run.attempt.invocation, turn.through)) f = .ok true t := by
-      dsimp only [traversal]
-      rw [advance]
-      unfold PostgresCursor.advance
-      rw [EIO.bind_of_ok _ (PostgresCursor.ofExcept_ok.mpr ⟨formed, rfl⟩)]
-      rw [EIO.bind_of_ok _ won]
-      apply Triple.ok_of
-      vcgen <;> simp_all [PostgresCursor.answer]
-    dsimp only [traversal] at hadv
-    rw [EIO.bind_of_ok _ hadv]
-    apply Triple.ok_of
-    vcgen
+    rw [EIO.bind_of_ok _ pre, EIO.bind_of_ok _ called, EIO.bind_of_ok _ checked,
+      EIO.bind_of_ok _ post, EIO.bind_of_ok _ hadv, pure_bind, EIO.pure_eq]
   · intro cause lost
     rw [EIO.bind_of_ok _ seen]
     dsimp only
     refine EIO.bind_of_error _ ?_
-    rw [EIO.bind_of_ok _ pre]
-    rw [EIO.bind_of_ok _ called]
-    rw [EIO.bind_of_ok _ checked]
-    rw [EIO.bind_of_ok _ post]
-    rw [advance]
+    rw [EIO.bind_of_ok _ pre, EIO.bind_of_ok _ called, EIO.bind_of_ok _ checked,
+      EIO.bind_of_ok _ post, advance]
     exact EIO.bind_of_error _ (PostgresCursor.interrupted formed lost)
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster

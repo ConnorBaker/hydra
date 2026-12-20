@@ -53,10 +53,8 @@ private theorem decoded {actual : Attempt} {source : ByteArray}
   erw [EIO.bind_of_ok _ read]
   dsimp only
   simp only [singleton, parsed, Except.mapError, bind_assoc, Option.mapM]
-  erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
-  erw [EIO.bind_of_ok _ (EIO.pure_eq _ t)]
-  erw [EIO.bind_of_ok _ (EIO.pure_eq _ t)]
-  erw [EIO.bind_of_ok _ (EIO.pure_eq _ t)]
+  erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩), EIO.bind_of_ok _ (EIO.pure_eq _ t),
+    EIO.bind_of_ok _ (EIO.pure_eq _ t), EIO.bind_of_ok _ (EIO.pure_eq _ t)]
   exact EIO.pure_eq _ t
 
 private theorem accepted
@@ -64,8 +62,7 @@ private theorem accepted
     Remote.validatePage cursor.attempt cursor.source cursor.next cursor.terminal
       (⟨cursor.attempt, cursor.source, cursor.next, #[⟨cursor.next, event⟩], none⟩ :
         Journal.Page ByteArray Event IetsJournal.TerminalOutcome) 1 = .ok none := by
-  simp [Remote.validatePage, opened]
-  rfl
+  simp [Remote.validatePage, opened]; rfl
 
 private theorem open_poll
     (read : raw.readPage cursor.attempt cursor.next 1 s = .ok (.page

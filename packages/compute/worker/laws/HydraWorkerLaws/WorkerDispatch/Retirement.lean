@@ -25,17 +25,8 @@ report a tombstone or a quiescent entry. -/
     Sent client h .confirmQuiescence (.phase (some confirmed)) r u ∧
     (confirmed = .quiescent ∨ confirmed = .settled)
 
-private theorem last_call {result : Settlement}
-    (ok : Succeeds (do
-      let reply ← Client.call client grant .settle
-      let .settlement answer := reply | throw (.unexpectedReply .settle reply)
-      return Retirement.settlement answer) (Retirement.settlement result) s t) :
-    Sent client grant.handle .settle (.settlement result) s t := by
-  obtain ⟨reply, u, called, returned⟩ := ExceptT.bind_ok ok
-  cases reply <;> try exact (throw_not returned).elim
-  obtain ⟨eq, rfl⟩ := pure_ok returned
-  cases eq
-  exact call_ok called
+section
+set_option experimental.vcgen true
 
 /-- The controller's settlement response follows four calls on the
 same grant. The last call ends at the return boundary of retirement. -/
@@ -44,30 +35,15 @@ public theorem retire_sent {result : Settlement}
     ∃ u, BeforeSettlement client grant.handle s u ∧
       Sent client grant.handle .settle (.settlement result) u t := by
   unfold Client.retire at ok
-  obtain ⟨binding, b, initiated, afterBind⟩ := ExceptT.bind_ok ok
-  split at afterBind
-  case isFalse =>
-    obtain ⟨eq, _⟩ := pure_ok afterBind
-    cases eq
-  subst binding
-  obtain ⟨revoked, r, revoke, afterRevoke⟩ := ExceptT.bind_ok afterBind
-  cases revoked <;> try exact (throw_not afterRevoke).elim
-  rename_i phase
-  cases phase
-  case none =>
-    obtain ⟨eq, _⟩ := pure_ok afterRevoke
-    cases eq
-  obtain ⟨confirmed, u, confirm, rest⟩ := ExceptT.bind_ok afterRevoke
-  cases confirmed <;> try exact (throw_not rest).elim
-  rename_i phase
-  cases phase
-  case none => obtain ⟨eq, _⟩ := pure_ok rest; cases eq
-  rename_i seen
-  cases seen <;> try
-    obtain ⟨eq, _⟩ := pure_ok rest
-    cases eq
+  apply Triple.of_ExceptT_ok ok
+  unfold Client.bind
+  vcgen
+  all_goals try contradiction
+  all_goals simp only [Retirement.settlement.injEq] at *
+  all_goals subst_vars
   all_goals
-    exact ⟨u, ⟨b, r, _, _, bound initiated, call_ok revoke, call_ok confirm, by simp⟩, last_call rest⟩
+    obtain ⟨_, rfl⟩ := Option.isSome_iff_exists.mp ‹_›
+    refine ⟨_, ⟨_, _, _, _, call_ok ‹_›, call_ok ‹_›, call_ok ‹_›, by first | exact .inl rfl | exact .inr rfl⟩, call_ok ‹_›⟩
 
 private theorem followed {α β : Type} {x : ExceptT Error IO α}
     {f : α → ExceptT Error IO β} {a b} {u : World}
@@ -76,11 +52,6 @@ private theorem followed {α β : Type} {x : ExceptT Error IO α}
   unfold Succeeds at *
   rw [ExceptT.run_bind, EIO.bind_of_ok _ first]
   exact second
-
-private theorem from_sent {command : Command} {reply : Reply}
-    (sent : Sent client grant.handle command reply s t) :
-    Succeeds (Client.call client grant command) reply s t :=
-  call_of_sent sent
 
 /-- These four observed calls also suffice for the controller response.
 No claim about the worker or physical release follows without pairing. -/
@@ -92,59 +63,22 @@ public theorem retire_iff {result : Settlement} :
   rintro ⟨u, ⟨b,r,revoked,confirmed,initiated,revoke,confirm,good⟩,settle⟩
   have bound : Succeeds (Client.bind client grant) .bound s b := by
     unfold Client.bind
-    exact followed (from_sent initiated) (by
-      unfold Succeeds
-      dsimp only [pure, ExceptT.pure, ExceptT.mk, ExceptT.run]
-      exact EIO.pure_eq _ _)
+    exact followed (call_of_sent initiated) (by exact EIO.pure_eq _ _)
   unfold Client.retire
-  refine followed bound ?_
-  refine followed (from_sent revoke) ?_
-  refine followed (from_sent confirm) ?_
-  rcases good with rfl | rfl <;> exact followed (from_sent settle) (by
-    unfold Succeeds
-    dsimp only [pure, ExceptT.pure, ExceptT.mk, ExceptT.run]
-    exact EIO.pure_eq _ _)
-
-private def Cut {α : Type} (act : ExceptT Error IO α) (cause : Failure) (s t : World) : Prop :=
-  act.run s = .ok (.error (.command .settle cause)) t
+  refine followed bound (followed (call_of_sent revoke) (followed (call_of_sent confirm) ?_))
+  rcases good with rfl | rfl <;> exact followed (call_of_sent settle) (by exact EIO.pure_eq _ _)
 
 variable {cause : Failure}
 
-private theorem cut_bind {α β : Type} {act : ExceptT Error IO α}
-    {next : α → ExceptT Error IO β} (cut : Cut (act >>= next) cause s t) :
-    Cut act cause s t ∨ ∃ x u, Succeeds act x s u ∧ Cut (next x) cause u t := by
-  unfold Cut at *
-  rw [ExceptT.run_bind] at cut
-  obtain ⟨result, u, run, hf⟩ := EIO.bind_ok cut
-  cases result with
-  | error e =>
-    dsimp only [ExceptT.bindCont] at hf
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok hf
-    cases heq
-    exact .inl run
-  | ok x => exact .inr ⟨x, u, run, hf⟩
-
-private theorem cut_call {cmd : Command} (cut : Cut (Client.call client grant cmd) cause s t) :
+private theorem call_error {cmd : Command} {cause : Failure} {s t : World}
+    (h : (Client.call client grant cmd).run s = .ok (.error (.command .settle cause)) t) :
     cmd = .settle ∧ (client.send grant.handle cmd).toIO s = .ok (.error cause) t := by
-  unfold Cut Client.call at cut
-  dsimp only [ExceptT.run, ExceptT.mk] at cut
-  obtain ⟨result, u, sent, lost⟩ := EIO.bind_ok cut
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok lost
-  cases result with
-  | ok => cases heq
-  | error =>
+  unfold Client.call at h
+  obtain ⟨_ | _, _, sent, lost⟩ := EIO.bind_ok h
+  · obtain ⟨heq, rfl⟩ := EIO.pure_ok lost
     cases Except.error.inj heq
     exact ⟨rfl, BaseIO.toIO_eq_ok.mpr (EIO.lift_BaseIO_ok sent)⟩
-
-private theorem last_cut
-    (cut : Cut (do
-      let reply ← Client.call client grant .settle
-      let .settlement answer := reply | throw (.unexpectedReply .settle reply)
-      return Retirement.settlement answer) cause s t) :
-    (client.send grant.handle .settle).toIO s = .ok (.error cause) t := by
-  rcases cut_bind cut with failed | ⟨reply, _, _, returned⟩
-  · exact (cut_call failed).2
-  · cases reply <;> exact absurd (EIO.pure_ok returned).1 (by simp)
+  · cases (EIO.pure_ok lost).1
 
 /-- A command failure attributed to settlement was returned by this
 last send after the preceding calls. It does not identify any
@@ -154,29 +88,17 @@ public theorem retire_cut
     ∃ u, BeforeSettlement client grant.handle s u ∧
       (client.send grant.handle .settle).toIO u = .ok (.error cause) t := by
   unfold Client.retire at cut
-  rcases cut_bind cut with failed | ⟨binding, b, initiated, afterBind⟩
-  · unfold Client.bind at failed
-    rcases cut_bind failed with failed | ⟨reply, _, _, returned⟩
-    · cases (cut_call failed).1
-    · cases reply <;> exact absurd (EIO.pure_ok returned).1 (by simp)
-  split at afterBind
-  case isFalse => exact absurd (EIO.pure_ok afterBind).1 (by simp)
-  subst binding
-  rcases cut_bind afterBind with failed | ⟨revoked, r, revoke, afterRevoke⟩
-  · cases (cut_call failed).1
-  cases revoked <;> try exact absurd (EIO.pure_ok afterRevoke).1 (by simp)
-  rename_i phase
-  cases phase
-  case none => exact absurd (EIO.pure_ok afterRevoke).1 (by simp)
-  rcases cut_bind afterRevoke with failed | ⟨confirmed, u, confirm, rest⟩
-  · cases (cut_call failed).1
-  cases confirmed <;> try exact absurd (EIO.pure_ok rest).1 (by simp)
-  rename_i phase
-  cases phase
-  case none => exact absurd (EIO.pure_ok rest).1 (by simp)
-  rename_i seen
-  cases seen <;> try exact absurd (EIO.pure_ok rest).1 (by simp)
-  all_goals
-    exact ⟨u, ⟨b, r, _, _, bound initiated, call_ok revoke, call_ok confirm, by simp⟩, last_cut rest⟩
+  apply Triple.of_ExceptT_error cut
+  unfold Client.bind
+  vcgen
+  all_goals subst_vars
+  all_goals try contradiction
+  all_goals first
+    | (obtain ⟨_, rfl⟩ := Option.isSome_iff_exists.mp ‹_›
+       exact ⟨_, ⟨_, _, _, _, call_ok ‹_›, call_ok ‹_›, call_ok ‹_›, by first | exact .inl rfl | exact .inr rfl⟩,
+         (call_error ‹_›).2⟩)
+    | exact False.elim (by have h := (call_error ‹_›).1; cases h)
+
+end
 
 end Hydra.Controller.WorkerDispatch.GrpcHistory

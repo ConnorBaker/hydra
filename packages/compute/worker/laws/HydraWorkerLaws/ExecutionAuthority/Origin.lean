@@ -57,14 +57,13 @@ private theorem recovery {j : Recovery.ManagedJournal UInt64 UInt64 String}
     worker.Recovered h output a b := by
   obtain ⟨claim, u, seen, got⟩ := OptionT.bind_some ok
   unfold managedPermission at seen
-  obtain ⟨value, v, read, done⟩ := EIO.bind_ok seen
-  cases value with
-  | none => cases (EIO.pure_ok done).1
-  | some p =>
-    obtain ⟨eq, rfl⟩ := EIO.pure_ok done
-    simp only [Option.filter_eq_some_iff, Option.some.injEq, decide_eq_true_eq] at eq
-    obtain ⟨rfl, same⟩ := eq
-    exact ⟨_, _, _, _, _, managed, configured, read, same, same ▸ got⟩
+  obtain ⟨_ | p, v, read, done⟩ := EIO.bind_ok seen
+  · cases (EIO.pure_ok done).1
+  obtain ⟨eq, rfl⟩ := EIO.pure_ok done
+  obtain ⟨hp, same⟩ := Option.filter_eq_some_iff.mp eq
+  cases hp
+  have same := of_decide_eq_true same
+  exact ⟨_, _, _, _, _, managed, configured, read, same, same ▸ got⟩
 
 private theorem recover_or_local {phase : Phase} {output : Output}
     (observed : worker.observe h a = .ok (some ⟨phase, some (.ok output)⟩) b) :
@@ -73,50 +72,22 @@ private theorem recover_or_local {phase : Phase} {output : Output}
         (row.reply.any (·.isOk) = false ∧ worker.Recovered h output y b)) := by
   unfold observe at observed
   obtain ⟨_, x, valid, rest⟩ := EIO.bind_ok observed
-  obtain ⟨seen, y, localIO, result⟩ := EIO.bind_ok rest
-  cases seen with
-  | none => cases (EIO.pure_ok result).1
-  | some row =>
-    have localBase := EIO.lift_BaseIO_ok localIO
-    cases hobs : worker.observeLocal h x with
-    | mk ov os =>
-      rw [hobs] at localBase
-      obtain ⟨value, rfl⟩ := ST.Out.mk.inj localBase
-      refine ⟨x, _, row, valid, by rw [hobs, value], ?_⟩
-      simp only at result
-      split at result
-      · obtain ⟨heq, rfl⟩ := EIO.pure_ok result
-        cases Option.some.inj heq
-        exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
-      · rename_i need
-        cases managed : worker.managed with
-        | none =>
-          rw [managed] at result
-          obtain ⟨heq, rfl⟩ := EIO.pure_ok result
-          cases Option.some.inj heq
-          exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
-        | some pair =>
-          obtain ⟨j,m⟩ := pair
-          rw [managed] at result
-          simp only at result
-          cases configured : m.recoverResult with
-          | none =>
-            rw [configured] at result
-            obtain ⟨heq, rfl⟩ := EIO.pure_ok result
-            cases Option.some.inj heq
-            exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
-          | some recover =>
-            rw [configured] at result
-            obtain ⟨attempt, z, action, returned⟩ := EIO.bind_ok result
-            split at returned
-            · obtain ⟨heq, rfl⟩ := EIO.pure_ok returned
-              cases Option.some.inj heq
-              refine ⟨rfl, .inr ⟨by simp at need; exact need.1.1, ?_⟩⟩
-              exact recovery managed configured (EIO.lift_toBaseIO_ok action)
-            · obtain ⟨heq, rfl⟩ := EIO.pure_ok returned
-              cases Option.some.inj heq
-              simp at need
-              exact Bool.noConfusion (show true = false from need.1.1)
+  obtain ⟨_ | row, y, localIO, result⟩ := EIO.bind_ok rest
+  · cases (EIO.pure_ok result).1
+  refine ⟨x, y, row, valid, EIO.lift_BaseIO_ok localIO, ?_⟩
+  simp only at result
+  split at result
+  · obtain ⟨heq, rfl⟩ := EIO.pure_ok result; cases Option.some.inj heq; exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
+  · rename_i need
+    cases hm : worker.managed <;> simp only [hm] at result
+    · obtain ⟨heq, rfl⟩ := EIO.pure_ok result; cases Option.some.inj heq; exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
+    · rename_i jm
+      cases hr : jm.2.recoverResult <;> simp only [hr] at result
+      · obtain ⟨heq, rfl⟩ := EIO.pure_ok result; cases Option.some.inj heq; exact ⟨rfl, .inl ⟨rfl, rfl⟩⟩
+      · obtain ⟨attempt, z, action, returned⟩ := EIO.bind_ok result
+        split at returned <;> (obtain ⟨heq, rfl⟩ := EIO.pure_ok returned; cases Option.some.inj heq)
+        · exact ⟨rfl, .inr ⟨by simp at need; exact need.1.1, recovery hm hr (EIO.lift_toBaseIO_ok action)⟩⟩
+        · simp at need; exact Bool.noConfusion (show true = false from need.1.1)
 
 /-- The first exact hit retains its action between the Start write
 and the observation's locked read. Require phase continuity separately
@@ -140,18 +111,6 @@ public def Carries (worker : Worker UInt64 UInt64 String Output Decision)
       findExact (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
         some (n, after) → after.action = before.action ∧ (keepPhase → after.phase = before.phase)
 
-private theorem locked {α β} (m : Std.Mutex α) (body : Std.AtomicT α BaseIO β) (s : World) :
-    (m.atomically body s).val = (body (Mutex.ref m) (m.mutex.lock s).state).val :=
-  Mutex.atomically_BaseIO_val m body s
-
-private theorem read_bind {α β} (f : α → Std.AtomicT α BaseIO β) (r : IO.Ref α) (s : World) :
-    (get >>= f) r s = f ((r.get : BaseIO α) s).val r ((r.get : BaseIO α) s).state := by
-  rw [AtomicT.bind_apply, AtomicT.get_apply, BaseIO.bind_eq]
-
-private theorem atomic_map_lift {α β γ} (f : β → γ) (x : BaseIO β) (r : IO.Ref α) (s : World) :
-    ((f <$> (liftM x : Std.AtomicT α BaseIO β)) r s).val = f (x s).val :=
-  AtomicT.map_lift_BaseIO_val f x r s
-
 private theorem get_row {row : Entry UInt64 UInt64 String Output} {i x value}
     (hit : findExact (((Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
       some (i,row))
@@ -159,9 +118,9 @@ private theorem get_row {row : Entry UInt64 UInt64 String Output} {i x value}
     value = (row.observe (((Mutex.ref worker.entries).get : BaseIO _)
       (worker.entries.mutex.lock x).state).state).val := by
   unfold observeLocal at seen
-  rw [locked, read_bind, hit] at seen
+  rw [Mutex.atomically_BaseIO_val, AtomicT.bind_apply, AtomicT.get_apply, BaseIO.bind_eq, hit] at seen
   dsimp only at seen
-  rw [atomic_map_lift] at seen
+  rw [AtomicT.map_lift_BaseIO_val] at seen
   exact (Option.some.inj seen).symm
 
 /-- Sample the task posted by the worker. -/
@@ -174,15 +133,9 @@ private theorem sample_action {row : Entry UInt64 UInt64 String Output}
     {task : Task (Except IO.Error Output)} (action : row.action = some task) (x : World) :
     (row.observe x).val.reply = Sampled task x := by
   unfold Entry.observe Sampled
-  rw [action]
-  simp only [BaseIO.bind_eq]
+  simp only [action, BaseIO.bind_eq]
   cases IO.hasFinished task x with
-  | mk done u =>
-    cases done
-    · simp only [Bool.false_eq_true, ↓reduceIte, BaseIO.bind_eq, BaseIO.pure_eq]
-    · simp only [↓reduceIte]
-      rw [map_eq_pure_bind]
-      simp only [BaseIO.bind_eq, BaseIO.pure_eq]
+  | mk done u => cases done <;> simp [BaseIO.bind_eq, BaseIO.pure_eq, BaseIO.map_eq]
 
 /-- Task submitted at this worker and claim boundary. -/
 public def submitted (worker : Worker UInt64 UInt64 String Output Decision)

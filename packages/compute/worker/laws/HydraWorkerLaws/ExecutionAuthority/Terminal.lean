@@ -81,65 +81,37 @@ public def TerminalRow (worker : Worker UInt64 UInt64 String Output)
     journal.retireUnsettled h.key h.dispatch (boundary.identity h) b = .ok true c ∧
     worker.finishRetirement h c = .ok (.settled released) t
 
+section
+set_option experimental.vcgen true
+
 private theorem row (policy : worker.terminalFailure = some (claimant, .failed))
     (run : worker.recoverBinding journal boundary binding true s =
       .ok (h, .ok (.settled released)) t) :
     worker.TerminalRow journal boundary binding h claimant released s t := by
-  unfold recoverBinding at run
-  simp only [policy, Option.isSome_some, ↓reduceIte] at run
-  obtain ⟨r, u, action, done⟩ := EIO.bind_ok run
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
-  cases heq
-  clear run
-  have run := EIO.lift_toBaseIO_ok action
-  clear action
-  split at run
-  case isFalse => cases (EIO.pure_ok run).1
-  rename_i same
-  split at run
-  case isFalse => cases (EIO.pure_ok run).1
-  rename_i owner
-  obtain ⟨seen, a, observed, tail⟩ := EIO.bind_ok run
-  refine ⟨rfl, same, owner, seen, a, ?_⟩
-  split at tail
-  case isFalse =>
-    rename_i miss
-    obtain ⟨retired, c, read, done⟩ := EIO.bind_ok tail
-    split at done
-    · rename_i yes
-      subst retired
-      exact ⟨a, c, observed, by rw [ite_eq_right miss], read, done⟩
-    · cases (EIO.pure_ok done).1
-  rename_i matchDispatch
-  cases configured : boundary.recoverJoinedFailure <;> rw [configured] at tail
-  case none => cases (EIO.pure_ok tail).1
-  rename_i recover
-  obtain ⟨permission, b, got, rest⟩ := EIO.bind_ok tail
-  cases permission
-  case none => cases (EIO.pure_ok rest).1
-  rename_i p
-  have read := permission_read got
-  simp only [Option.isSome_some, ↓reduceIte] at rest
-  obtain ⟨failed, c, positive, result⟩ := EIO.bind_ok rest
-  split at result
-  case isFalse => cases (EIO.pure_ok result).1
-  rename_i yes
-  subst failed
-  obtain ⟨receipt, d, resolve, finish⟩ := EIO.bind_ok result
-  cases receipt <;> try cases (EIO.pure_ok finish).1
+  apply Triple.of_ok run
+  unfold recoverBinding
+  simp only [policy]
+  vcgen
+  all_goals simp only [Prod.mk.injEq, Except.ok.injEq, Option.isSome_some,
+    reduceCtorEq, not_true_eq_false, and_false] at *
+  all_goals obtain ⟨rfl, hset⟩ := ‹_ = h ∧ _›
+  all_goals cases hset
+  all_goals subst_vars
   all_goals
-    obtain ⟨retired, e, retiredOk, done⟩ := EIO.bind_ok finish
-    split at done
-    case isFalse => cases (EIO.pure_ok done).1
-    rename_i yes
-    subst retired
-    refine ⟨d, e, observed, ?_, retiredOk, done⟩
-    rw [ite_eq_left matchDispatch]
+    refine ⟨rfl, ‹_›, rfl, _, _, _, _, ‹_›, ?_, ‹_›, ‹_›⟩
     first
-    | exact ⟨p, b, recover, c, .committed, read.1, read.2, configured, positive,
-        by simp only [owner]; exact resolve, .inl rfl⟩
-    | exact ⟨p, b, recover, c, .alreadyCommitted, read.1, read.2, configured, positive,
-        by simp only [owner]; exact resolve, .inr rfl⟩
+    | rw [ite_eq_right ‹_›]
+    | (rw [ite_eq_left rfl]
+       obtain ⟨p, got⟩ := Option.isSome_iff_exists.mp ‹_›
+       have hmp : managedPermission journal boundary ⟨binding.key, binding.dispatch⟩ _ =
+           EST.Out.ok _ _ := ‹_›
+       rw [got] at hmp
+       have read := permission_read hmp
+       first
+       | exact ⟨p, _, _, _, .committed, read.1, read.2, ‹_›, ‹_›, ‹_›, .inl rfl⟩
+       | exact ⟨p, _, _, _, .alreadyCommitted, read.1, read.2, ‹_›, ‹_›, ‹_›, .inr rfl⟩)
+
+end
 
 /-- The managed journal and execution boundary selected by this worker. -/
 public def ManagedSource (worker : Worker UInt64 UInt64 String Output)

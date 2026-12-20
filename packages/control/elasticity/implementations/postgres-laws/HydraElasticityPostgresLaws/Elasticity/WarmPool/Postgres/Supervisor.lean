@@ -51,11 +51,9 @@ public def RetiredRelease (pool : Pool) (h : DispatchHandle) (s t : World) : Pro
 private theorem validated {dispatch : GrantRecovery.Dispatch UInt64 UInt64 String} {answer : Unit}
     (ok : requireClaimant route dispatch s = .ok answer t) :
     dispatch.claimant = route.claimant ∧ s = t := by
-  unfold requireClaimant at ok
-  split at ok
-  · obtain ⟨_, rfl⟩ := EIO.pure_ok ok
-    exact ⟨by assumption, rfl⟩
-  · apply Triple.of_ok ok; vcgen
+  apply Triple.of_ok ok
+  unfold requireClaimant
+  vcgen <;> simp_all
 
 private theorem guarded_call {pool : Pool} {h : DispatchHandle} {d : Decision}
     {r : Authorized.ResolveResult} {managed original : Recovery.ManagedJournal UInt64 UInt64 String}
@@ -66,20 +64,20 @@ private theorem guarded_call {pool : Pool} {h : DispatchHandle} {d : Decision}
     (ok : (executionFor route pool managed h).resolve h.key h.dispatch.claimant
       h.dispatch.assignment d s = .ok r t) :
     h.dispatch.claimant = route.claimant ∧ ∃ p, Resolved pool h d r p s t := by
-  unfold executionFor at ok
-  dsimp only at ok
-  obtain ⟨_, _, checked, ok⟩ := EIO.bind_ok ok
-  obtain ⟨assigned, rfl⟩ := validated checked
-  split at ok
-  case isFalse => apply Triple.of_ok ok; vcgen
-  obtain ⟨_ | permission, u, read, saved⟩ := EIO.bind_ok ok
-  · simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at saved
-    apply Triple.of_ok saved
-    vcgen
+  apply Triple.of_ok ok
+  unfold executionFor
+  dsimp only
+  vcgen
+  all_goals try grind
+  subst_vars
+  obtain ⟨assigned, rfl⟩ := validated ‹requireClaimant _ _ _ = _›
+  have read := ‹managed.read _ _ _ = _›
   rw [routed] at read
-  obtain ⟨_, _, checked, read⟩ := EIO.bind_ok read
-  obtain ⟨_, rfl⟩ := validated checked
-  exact ⟨assigned, permission, original, u, journal, read, saved⟩
+  obtain ⟨_, _, c2, read⟩ := EIO.bind_ok read
+  obtain ⟨_, rfl⟩ := validated c2
+  cases ‹Option Recovery.ManagedPermission›
+  · simp at *
+  · exact ⟨_, original, _, journal, read, ‹_›⟩
 
 private theorem installed {lineage execution release launches}
     {worker : Agent.ExecutionAuthority.Worker UInt64 UInt64 String Output Decision}
@@ -88,14 +86,10 @@ private theorem installed {lineage execution release launches}
     worker.lineage = lineage ∧ worker.launches = some launches ∧
     worker.managed = some (managed, boundary) ∧ worker.release = release ∧
     worker.execute = fun h => boundary.execute (boundary.identity h) h := by
-  unfold openManagedWorkerAt at ok
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok ok
-  rw [someJournal] at rest
-  obtain ⟨_, _, _, next⟩ := EIO.bind_ok rest
-  obtain ⟨_, _, _, ret⟩ := EIO.bind_ok next
-  obtain ⟨eqW, rfl⟩ := EIO.pure_ok ret
-  cases eqW
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+  apply Triple.of_ok ok
+  unfold openManagedWorkerAt
+  rw [someJournal]
+  vcgen <;> subst_vars <;> rfl
 
 /-- The full-handle execution guard with its underlying journal read,
 including the path that returns an exception instead of a receipt. -/
@@ -200,13 +194,16 @@ public theorem ScopedPool.worker_opened
         simp only [Worker.Released, Worker.withLaunchCheck, rel] at call
         exact call
       · intro h u v call
-        obtain ⟨state, _, row, result⟩ := EIO.bind_ok call
-        obtain ⟨_, _, checked, read⟩ := EIO.bind_ok row
-        obtain ⟨assigned, rfl⟩ := validated checked
-        cases state <;> first
-          | exact ⟨assigned, _, .inl read, result⟩
-          | exact ⟨assigned, _, .inr read, result⟩
-          | (dsimp only at result; apply Triple.of_ok result; vcgen)
+        apply Triple.of_ok call
+        vcgen
+        all_goals try grind
+        all_goals
+          subst_vars
+          obtain ⟨assigned, rfl⟩ := validated ‹requireClaimant route h.dispatch u = _›
+          first
+          | exact assigned
+          | exact ⟨_, .inl ‹_›, ‹_›⟩
+          | exact ⟨_, .inr ‹_›, ‹_›⟩
 
 variable {pool : Pool} {release check : DispatchHandle → IO Bool} {h : DispatchHandle}
     {a b : World}

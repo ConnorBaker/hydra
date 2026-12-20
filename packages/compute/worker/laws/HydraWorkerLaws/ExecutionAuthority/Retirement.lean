@@ -34,43 +34,25 @@ public def DeferredRevoke (worker : Worker UInt64 UInt64 String Output Decision)
     launches.retire handle.key handle.dispatch u = .ok .claimed v ∧
     (worker.entries.mutex.unlock v).state = t
 
-private theorem revoked_ne_pending {α : Type} {ref : IO.Ref α} {update : Std.AtomicT α IO Unit}
-    {phase : Phase} {s t : World}
-    (h : Atomic (update >>= fun _ => pure (some (phase.advance (.revoke : Event Unit))))
-      ref s (some .pending) t) : False := by
-  obtain ⟨_, w, _, last⟩ := atomic_bind h
-  obtain ⟨heq, _⟩ := atomic_pure_ok last
-  cases phase <;> cases heq
+section
+set_option experimental.vcgen true
 
 /-- A pending reply requires a managed worker and a reported claim. Retirement
 of an unused permission would have returned a different phase. -/
 public theorem revoke_pending (ok : worker.revoke handle s = .ok (some .pending) t) :
     worker.DeferredRevoke handle s t := by
-  unfold revoke at ok
-  obtain ⟨v, locked, released⟩ := atomic_ok ok
-  obtain ⟨_, a, verified, read⟩ := atomic_bind locked
-  obtain ⟨rows, u, got, branch⟩ := atomic_bind read
-  split at branch
-  case h_2 => cases (atomic_pure_ok branch).1
-  rename_i _ i row found
-  dsimp only at branch
-  split at branch
-  case h_1 journal present =>
-    obtain ⟨retired, w, retiredAt, outcome⟩ := atomic_bind branch
-    cases retired with
-    | unavailable => cases (atomic_pure_ok outcome).1
-    | claimed =>
-      simp only at outcome
-      split at outcome
-      · rename_i managed
-        obtain ⟨same, rfl⟩ := atomic_pure_ok outcome
-        exact ⟨a, rows, u, i, row, journal, w, atomic_lift_io_ok verified, read_ok got, found,
-          Option.some.inj same, present, managed, atomic_lift_io_ok retiredAt, released⟩
-      · split at outcome
-        · cases (atomic_pure_ok outcome).1
-        · exact (revoked_ne_pending (phase := row.phase) outcome).elim
-    | unused => exact (revoked_ne_pending (phase := row.phase) outcome).elim
-  case h_2 => exact (revoked_ne_pending (phase := row.phase) branch).elim
+  apply Triple.of_ok ok
+  unfold revoke
+  vcgen
+  all_goals try contradiction
+  all_goals simp only [Option.some.injEq] at *
+  all_goals subst_vars
+  · exact ⟨_, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, rfl⟩
+  all_goals
+    have hadv : (‹Entry UInt64 UInt64 String Output›).phase.advance (.revoke : Event Unit) = .pending :=
+      ‹_ = Phase.pending›
+    cases hphase : (‹Entry UInt64 UInt64 String Output›).phase <;>
+      simp [Phase.advance, hphase] at hadv
 
 /-- The initial phase read by the confirmation for this handle.
 The final cache update is a separate critical section. -/
@@ -88,13 +70,12 @@ public abbrev PendingConfirmation (worker : Worker UInt64 UInt64 String Output D
 public theorem confirmation_read {phase}
     (ok : worker.confirmQuiescence handle s = .ok (some phase) t) :
     ∃ v p, worker.ConfirmationRead handle s v p := by
-  unfold confirmQuiescence at ok
-  obtain ⟨_, u, verified, rest⟩ := EIO.bind_ok ok
-  obtain ⟨seen, v, read, branch⟩ := EIO.bind_ok rest
-  cases seen with
-  | none => cases (EIO.pure_ok branch).1
-  | some row =>
-    refine ⟨v, row.phase, u, row, verified, EIO.lift_BaseIO_ok read, rfl⟩
+  apply Triple.of_ok ok
+  unfold confirmQuiescence
+  vcgen
+  all_goals try contradiction
+  all_goals subst_vars
+  all_goals exact ⟨_, _, _, _, ‹_›, ‹_›, rfl⟩
 
 /-- The journal supplied a matching execution identity and either an
 existing quiescence string or an exact fresh boundary observation accepted
@@ -119,7 +100,7 @@ private theorem permission_read {journal : ManagedJournal UInt64 UInt64 String}
     journal.read handle.key handle.dispatch s = .ok (some p) t ∧
       p.identity = boundary.identity handle := by
   unfold managedPermission at ok
-  obtain ⟨seen, u, read, result⟩ := EIO.bind_ok ok
+  obtain ⟨_, _, read, result⟩ := EIO.bind_ok ok
   obtain ⟨found, rfl⟩ := EIO.pure_ok result
   obtain ⟨rfl, exact⟩ := Option.filter_eq_some_iff.mp found
   exact ⟨read, of_decide_eq_true exact⟩
@@ -180,20 +161,18 @@ private theorem confirmation_evidence {v : World} {previous : Phase}
   obtain ⟨u, row, checked, observed, phase⟩ := observedPhase
   unfold confirmQuiescence at ok
   obtain ⟨_, a, check, rest⟩ := EIO.bind_ok ok
-  rw [checked] at check
-  cases check
+  cases checked.symm.trans check
   obtain ⟨seen, b, read, result⟩ := EIO.bind_ok rest
-  have readBase := EIO.lift_BaseIO_ok read
-  rw [observed] at readBase
-  cases readBase
+  cases observed.symm.trans (EIO.lift_BaseIO_ok read)
   simp only [phase] at result
   cases route : worker.managed with
   | none => rw [route, ordinary route] at result; cases (EIO.pure_ok result).1
   | some pair =>
-    obtain ⟨journal, boundary⟩ := pair
     rw [route] at result
     obtain ⟨launches, configured, quiet⟩ := quiet_read uncached result
-    exact ⟨launches, journal, boundary, ⟨configured, route⟩, quiet⟩
+    exact ⟨launches, pair.1, pair.2, ⟨configured, route⟩, quiet⟩
+
+end
 
 /-- A confirmation that observed pending and returned quiescent used a
 managed execution and its matching evidence. This conclusion does not

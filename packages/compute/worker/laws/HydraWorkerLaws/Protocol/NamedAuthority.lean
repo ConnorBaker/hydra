@@ -90,23 +90,14 @@ public theorem claim_iff (route : Route) (handle : DispatchHandle) (result : Age
     (route.journal call source).claim handle.key handle.dispatch s = .ok result t ↔
       Delivered call s t (route, source.command handle) (.claim result) := by
   rw [exchange_iff]
-  simp only [Route.journal]
-  cases hcall : call route (source.command handle) s with
-  | error =>
-    rw [EIO.bind_of_error _ hcall]
-    simp
-  | ok reply u =>
-    rw [EIO.bind_of_ok _ hcall]
+  simp only [Route.journal, EIO.bind_ok_iff]
+  constructor
+  · rintro ⟨reply, _, hcall, hres⟩
     cases reply with
-    | claim v =>
-      constructor
-      · intro h
-        obtain ⟨rfl, rfl⟩ := EIO.pure_ok h
-        cases source <;> exact ⟨rfl, rfl⟩
-      · rintro ⟨heq, _⟩
-        cases heq
-        exact EIO.pure_eq _ _
-    | _ => exact iff_of_false (fun h => EIO.throw_ok_absurd h) (by simp)
+    | claim _ => obtain ⟨rfl, rfl⟩ := EIO.pure_ok hres; exact ⟨hcall, by cases source <;> rfl⟩
+    | _ => exact (EIO.throw_ok_absurd hres).elim
+  · rintro ⟨hcall, _⟩
+    exact ⟨.claim result, t, hcall, EIO.pure_eq _ _⟩
 
 open Hydra.Agent.ExecutionAuthority Hydra.Completion
 
@@ -160,6 +151,9 @@ public theorem lost_claim (route : Route) (handle : DispatchHandle) (s : World)
   exact AuthorityCall.recovered_reply_trace (perform := claimOnce) (request := q) (advance := Eq)
     false true true (.claim .acquired) (.claim .alreadyClaimed) rfl rfl rfl
 
+section
+set_option experimental.vcgen true
+
 /-- A claim answered by the configured service passed the route and claimant
 checks, then used the exact dispatch and any supplied instance. -/
 public theorem served_claim {route submitted : Route} {observe : IO (String × Option String)}
@@ -174,35 +168,15 @@ public theorem served_claim {route submitted : Route} {observe : IO (String × O
        | .direct => direct.journal.claim handle.key handle.dispatch
        | .bound i => direct.claimAt i handle.key handle.dispatch) u = .ok result t := by
   have ok := (exchange_iff.mp delivered).1
-  cases source <;> simp only [ClaimSource.command, serve, Command.handle?] at ok
-  all_goals
-    obtain ⟨observed, u, read, rest⟩ := EIO.bind_ok ok
-    split at rest
-    · rename_i guard
-      simp only [Bool.and_eq_true, beq_iff_eq] at guard
-      split at rest
-      · rename_i claimant
-        obtain ⟨value, v, claim, finished⟩ := EIO.bind_ok rest
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok finished
-        cases heq
-        obtain ⟨⟨⟨⟨⟨⟨matched, scope⟩, _⟩, _⟩, _⟩, _⟩, observed⟩ := guard
-        exact ⟨matched, scope, eq_of_beq claimant, u, observed ▸ read, claim⟩
-      · exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest
-    · exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest
+  cases source <;> (
+    apply Triple.of_ok ok
+    unfold serve ClaimSource.command Command.handle?
+    vcgen
+    all_goals simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.claim.injEq] at *
+    all_goals grind)
 
 variable {route submitted : Route} {observe : IO (String × Option String)}
   {ledger : ReservedStore} {direct : Agent.Recovery.DirectJournal} {handle : DispatchHandle}
-
-private theorem checked_attempt {journal : Agent.Recovery.Journal UInt64 UInt64 String}
-    {allowUnused : Bool}
-    (checked : checkAttempt journal handle allowUnused s = .ok () t) :
-    ∃ p, journal.read handle.key handle.dispatch s = .ok p t ∧
-      (p = .claimed ∨ p = .retiredClaimed ∨ allowUnused = true ∧ p = .retiredUnused) := by
-  unfold checkAttempt at checked
-  obtain ⟨p, u, read, rest⟩ := EIO.bind_ok checked
-  cases p <;> cases allowUnused <;> first
-    | (obtain ⟨_, rfl⟩ := EIO.pure_ok rest; exact ⟨_, read, by simp⟩)
-    | exact False.elim (EIO.throw_ok_absurd rest)
 
 /-- Even a stale decision receipt requires a claim for this full dispatch.
 The ledger sees the original decision and assignment immediately after the read. -/
@@ -215,22 +189,11 @@ public theorem served_resolve {decision : Outcome} {result : Authorized.ResolveR
       (p = .claimed ∨ p = .retiredClaimed) ∧
       ledger.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision v =
         .ok result t := by
-  have ok := (exchange_iff.mp delivered).1
-  simp only [serve, Command.handle?] at ok
-  obtain ⟨observed, u, read, rest⟩ := EIO.bind_ok ok
-  split at rest <;> [skip; exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest]
-  rename_i guard
-  simp only [Bool.and_eq_true, beq_iff_eq] at guard
-  obtain ⟨⟨⟨⟨⟨⟨matched, scope⟩, _⟩, _⟩, _⟩, _⟩, observed⟩ := guard
-  split at rest <;> [skip; exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest]
-  rename_i claimant
-  obtain ⟨⟨⟩, v, checked, rest⟩ := EIO.bind_ok rest
-  obtain ⟨p, permission, allowed⟩ := checked_attempt checked
-  obtain ⟨_, _, resolved, finished⟩ := EIO.bind_ok rest
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok finished
-  cases heq
-  exact ⟨matched, scope, eq_of_beq claimant, u, v, p, observed ▸ read, permission,
-    by simpa using allowed, resolved⟩
+  apply Triple.of_ok (exchange_iff.mp delivered).1
+  unfold serve Command.handle? checkAttempt
+  vcgen
+  all_goals simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.resolve.injEq] at *
+  all_goals grind
 
 /-- A release can also follow unused retirement. For a used permission,
 whole-attempt quiescence remains the caller's responsibility. -/
@@ -242,21 +205,12 @@ public theorem served_release {result : Bool}
       direct.journal.read handle.key handle.dispatch u = .ok p v ∧
       (p = .claimed ∨ p = .retiredClaimed ∨ p = .retiredUnused) ∧
       ledger.release handle.key handle.dispatch.assignment v = .ok result t := by
-  have ok := (exchange_iff.mp delivered).1
-  simp only [serve, Command.handle?] at ok
-  obtain ⟨observed, u, read, rest⟩ := EIO.bind_ok ok
-  split at rest <;> [skip; exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest]
-  rename_i guard
-  simp only [Bool.and_eq_true, beq_iff_eq] at guard
-  obtain ⟨⟨⟨⟨⟨⟨matched, scope⟩, _⟩, _⟩, _⟩, _⟩, observed⟩ := guard
-  split at rest <;> [skip; exact by cases (EIO.bind_throw_eq _ _ _).symm.trans rest]
-  rename_i claimant
-  obtain ⟨⟨⟩, v, checked, rest⟩ := EIO.bind_ok rest
-  obtain ⟨p, permission, allowed⟩ := checked_attempt checked
-  obtain ⟨_, _, released, finished⟩ := EIO.bind_ok rest
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok finished
-  cases heq
-  exact ⟨matched, scope, eq_of_beq claimant, u, v, p, observed ▸ read, permission,
-    by simpa using allowed, released⟩
+  apply Triple.of_ok (exchange_iff.mp delivered).1
+  unfold serve Command.handle? checkAttempt
+  vcgen
+  all_goals simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.release.injEq] at *
+  all_goals grind
+
+end
 
 end Hydra.Protocol.NamedAuthority

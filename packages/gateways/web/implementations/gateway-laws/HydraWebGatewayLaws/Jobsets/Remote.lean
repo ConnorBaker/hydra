@@ -97,16 +97,11 @@ public theorem RemoteConfig.planned_step {remote : RemoteConfig} (planned : remo
   · intro done
     obtain ⟨b, w, called, finish⟩ := Hydra.WP.EIO.bind_ok done
     cases b with
-    | false => exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok finish; vcgen
-    | true =>
-      have hfin : w = t := by
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in
-        apply Triple.of_ok finish; vcgen; simp_all
-      subst hfin
-      exact called
+    | false => exact (Hydra.WP.EIO.throw_ok_absurd finish).elim
+    | true => obtain ⟨_, rfl⟩ := Hydra.WP.EIO.pure_ok finish; exact called
   · intro called
     rw [Hydra.WP.EIO.bind_of_ok _ called]
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+    exact Hydra.WP.EIO.pure_eq _ _
 
 /-- A detached native reader cannot fall through to local execution,
 even if a caller attempts to dispatch registered work through it. -/
@@ -117,10 +112,7 @@ public theorem RemoteService.detached_build (service : RemoteService) (run : Dur
       throw (IO.userError "native realization requires the reconciliation controller") := by
   simp [build, native, detached]
   funext s
-  have hthrow {α : Type} : (throw (IO.userError "native realization requires the reconciliation controller") : IO α) s =
-      .error (IO.userError "native realization requires the reconciliation controller") s := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.error_of (by vcgen)
-  exact (Hydra.WP.EIO.bind_of_error _ hthrow).trans hthrow.symm
+  exact (Hydra.WP.EIO.bind_throw_eq _ _ s).trans (Hydra.WP.EIO.throw_eq _ s).symm
 
 /-- Exact conditions under which a direct result remains visible in history. -/
 public theorem Realized.confirm_iff (outputs name status candidate) (r : Realized) :
@@ -173,8 +165,8 @@ private theorem RemoteService.readUnreserved_shared
   dsimp only [readUnreserved]
   rw [Hydra.WP.EIO.bind_of_ok _ decoded]
   simp only [direct, shared]
-  rw [Hydra.WP.EIO.bind_of_ok _ origin, Hydra.WP.EIO.bind_of_ok _ read]
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+  rw [Hydra.WP.EIO.bind_of_ok _ origin, Hydra.WP.EIO.bind_of_ok _ read, pure_bind]
+  exact Hydra.WP.EIO.pure_eq _ _
 
 /-- Without an external result source the completion read contributes
 only status. The local observation is selected by the same work key. -/
@@ -194,8 +186,8 @@ private theorem RemoteService.readUnreserved_ordinary
   dsimp only [readUnreserved]
   rw [Hydra.WP.EIO.bind_of_ok _ decoded]
   simp only [direct, ordinary, noPublication]
-  rw [Hydra.WP.EIO.bind_of_ok _ read]
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+  rw [Hydra.WP.EIO.bind_of_ok _ read, pure_bind]
+  exact Hydra.WP.EIO.pure_eq _ _
 
 /-- The roster is a configuration projection. The optional pool reading
 comes from the installed queue callback after the jobset listing. -/
@@ -223,15 +215,8 @@ public theorem RemoteService.operations_queue {service : RemoteService} {evaluat
     obtain ⟨rh, d, holds, read⟩ := Hydra.WP.EIO.bind_ok read
     obtain ⟨res, e, resources, read⟩ := Hydra.WP.EIO.bind_ok read
     obtain ⟨rl, f, loads, read⟩ := Hydra.WP.EIO.bind_ok read
-    have hok : status.realizationRoutes = service.remote.namedQueue.bind (·.realizationRoutes) ∧
-        js = status.jobsets ∧ rc = status.realizationChecks ∧
-        rh = status.realizationHolds ∧ res = status.resources ∧
-        rl = status.realizationLoads ∧ f = t := by
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in
-      apply Triple.of_ok read
-      vcgen <;> (rename_i h1 h2; first | exact h1 ▸ rfl | exact h2)
-    obtain ⟨hroutes, rfl, rfl, rfl, rfl, rfl, rfl⟩ := hok
-    exact ⟨hroutes, a, b, c, d, e, listed, checked, holds, resources, loads⟩
+    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok read
+    exact ⟨rfl, a, b, c, d, e, listed, checked, holds, resources, loads⟩
 
 /-- For a consumer using the disclosed configuration, the displayed IDs
 are in route order, without duplicates, and exactly index its client map. -/

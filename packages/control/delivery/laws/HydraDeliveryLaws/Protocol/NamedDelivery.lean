@@ -163,30 +163,27 @@ private theorem decode_origin {a : Action} {nonce : String} {reply : Reply}
     reply.outcome = raw result ∧ (reply.request == Request.mk session.order nonce a) = true := by
   unfold Session.decodeReply at ok
   rw [routed] at ok
-  simp [bind, Except.bind] at ok
+  simp only [bind, Except.bind] at ok
   split at ok
-  · rename_i valid
-    refine ⟨?_, valid.2⟩
-    cases h : reply.outcome with
-    | refused => rw [h] at ok; cases ok; rfl
-    | need =>
-      simp only [h] at ok
-      split at ok
-      · subst p; cases ok; rfl
-      · cases ok
-    | confirmed json =>
-      simp only [h] at ok
-      cases chosen : session.confirm json with
-      | error e => rw [chosen] at ok; cases ok
-      | ok ack =>
-        rw [chosen] at ok
-        cases ok
-        unfold Session.confirm at chosen
-        split at chosen
-        · cases chosen
-        · split at chosen <;> cases chosen
-          rfl
-  · cases ok
+  case isFalse => cases ok
+  rename_i valid
+  refine ⟨?_, ((Bool.and_eq_true _ _).mp valid).2⟩
+  cases h : reply.outcome with
+  | refused => rw [h] at ok; cases ok; rfl
+  | need =>
+    simp only [h] at ok
+    split at ok
+    · subst p; cases ok; rfl
+    · cases ok
+  | confirmed json =>
+    simp only [h] at ok
+    cases chosen : session.confirm json <;> rw [chosen] at ok
+    · cases ok
+    cases ok
+    unfold Session.confirm at chosen
+    split at chosen
+    · cases chosen
+    · split at chosen <;> cases chosen; rfl
 
 /-- A phase response came from a call on the fixed order, including
 the indicated action and the exact challenge checked by the sender. -/
@@ -208,9 +205,7 @@ public theorem send_origin
     refine ⟨a, _, reply, u, ?_, exchange_iff.mpr callOk, decode_origin ha decoded⟩
     unfold Session.action at ha
     split at ha <;> cases ha <;> simp_all [Routed]
-  · simp only [EIO.bind_ok_iff] at h
-    obtain ⟨_, _, h, _⟩ := h
-    exact (EIO.throw_ok_absurd h).elim
+  · exact (EIO.throw_bind_ok_absurd h).elim
 
 variable {order : Order} {expected : Option String} {publisher : Publish} {json : Lean.Json}
 
@@ -257,8 +252,7 @@ public theorem retry_hit {a : Ack session} {e : IO.Error} {u v w : World}
   unfold Session.run
   rw [new]
   constructor
-  · unfold perform
-    simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+  · simp only [perform, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
     rw [EIO.bind_of_ok _ need]
     dsimp only
     rw [EIO.bind_of_ok _ staged, EIO.bind_of_error _ cut]

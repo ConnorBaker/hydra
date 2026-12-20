@@ -50,57 +50,9 @@ public theorem acquired {j : ManagedJournal UInt64 UInt64 String} {id : Executio
   simp only [Pool.journal, launchJournal, Option.some.injEq] at exposed
   subst j
   dsimp only at ok
-  unfold claimM at ok
-  have hbind : ∀ {ρ : Type} {m : Type → Type} [Monad m] {α β : Type}
-      (x : ReaderT ρ m α) (f : α → ReaderT ρ m β) (r : ρ),
-      (x >>= f).run r = (x.run r >>= fun a => (f a).run r) := fun _ _ _ => rfl
-  have hread : ∀ {ρ : Type} {m : Type → Type} [Monad m] (r : ρ),
-      (read : ReaderT ρ m ρ).run r = pure r := fun _ => rfl
-  have hlift : ∀ {ρ : Type} {m : Type → Type} [Monad m] {α : Type} (x : m α) (r : ρ),
-      (liftM x : ReaderT ρ m α).run r = x := fun _ _ => rfl
-  have hpure_rdr : ∀ {ρ : Type} {m : Type → Type} [Monad m] {α : Type} (a : α) (r : ρ),
-      (pure a : ReaderT ρ m α).run r = pure a := fun _ _ => rfl
-  have hthrow_rdr : ∀ {ρ : Type} {α : Type} (e : IO.Error) (r : ρ),
-      (throw e : ReaderT ρ IO α).run r = throw e := fun _ _ => rfl
-  simp only [hbind, hread, hlift, pure_bind] at ok
-  obtain ⟨descriptor, w1, hdesc, ok⟩ := EIO.bind_ok ok
-  have hd : descriptor = Sql.encodeBlob d.descriptor.toUTF8 ∧ w1 = s := by
-    unfold Sql.encodeDispatchDescriptor at hdesc
-    split at hdesc
-    · obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok hdesc
-      exact (EIO.throw_ok_absurd hthrow).elim
-    · obtain ⟨h1, h2⟩ := (EIO.pure_ok_iff ..).mp hdesc
-      exact ⟨h1.symm, h2.symm⟩
-  obtain ⟨rfl, hw1⟩ := hd
-  subst w1
-  obtain ⟨boundary, w2, hbd, ok⟩ := EIO.bind_ok ok
-  have hb : boundary = bytea (Sql.encodeBlob id.boundary.toUTF8) ∧ w2 = s := by
-    unfold encodePart at hbd
-    split at hbd
-    · obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok hbd
-      exact (EIO.throw_ok_absurd hthrow).elim
-    · obtain ⟨h1, h2⟩ := (EIO.pure_ok_iff ..).mp hbd
-      exact ⟨h1.symm, h2.symm⟩
-  obtain ⟨rfl, hw2⟩ := hb
-  subst w2
-  obtain ⟨occurrence, w3, hocc, ok⟩ := EIO.bind_ok ok
-  have ho : occurrence = bytea (Sql.encodeBlob id.occurrence.toUTF8) ∧ w3 = s := by
-    unfold encodePart at hocc
-    split at hocc
-    · obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok hocc
-      exact (EIO.throw_ok_absurd hthrow).elim
-    · obtain ⟨h1, h2⟩ := (EIO.pure_ok_iff ..).mp hocc
-      exact ⟨h1.symm, h2.symm⟩
-  obtain ⟨rfl, hw3⟩ := ho
-  subst w3
-  obtain ⟨answer, w4, hans, ok⟩ := EIO.bind_ok ok
-  have ha : answer = "acquired" ∧ w4 = t := by
-    split at ok <;> first
-      | (rw [hpure_rdr] at ok; obtain ⟨h1, h2⟩ := (EIO.pure_ok_iff ..).mp ok; first | exact ⟨rfl, h2⟩ | cases h1)
-      | (rw [hthrow_rdr] at ok; exact (EIO.throw_ok_absurd ok).elim)
-  obtain ⟨rfl, hw4⟩ := ha
-  subst w4
-  exact hans
+  apply Triple.of_ReaderT_ok ok
+  unfold claimM Sql.encodeDispatchDescriptor encodePart
+  (vcgen <;> simp_all [ClaimReply, Returned]); assumption
 
 /-- The exact replay call received the retained success reply
 for the supplied claimant, assignment and unmodified reference bytes. -/
