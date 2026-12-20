@@ -6,7 +6,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Grpc
 public import Proto
 
 @[expose] public section
@@ -205,35 +204,5 @@ def PlanReply.decode (b : ByteArray) : Except String PlanReply := do
     snapshot_id := (Proto.Wire.fieldString? fields 1).getD ""
     selected := (Proto.Wire.fieldBytes? fields 2).getD ByteArray.empty
   }
-
-/-- Service `Scheduler` client stub (typed). -/
-structure SchedulerStub where
-  channel : Grpc.Channel
-
-namespace SchedulerStub
-
-/-- Unary `Plan`: `PlanRequest` → `PlanReply`. -/
-def Plan (self : SchedulerStub) (req : PlanRequest) : IO (Except String PlanReply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.scheduler.v1.Scheduler" "Plan" (PlanRequest.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return PlanReply.decode res.message
-
-end SchedulerStub
-
-/-- Register a typed unary handler for `Scheduler/Plan`. -/
-def registerSchedulerPlan (s : Grpc.Server)
-    (h : PlanRequest → IO (PlanReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.scheduler.v1.Scheduler" "Plan" fun reqBytes => do
-    match PlanRequest.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (PlanReply.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `Scheduler/Plan`. -/
-def registerSchedulerPlanWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → PlanRequest → IO (PlanReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.scheduler.v1.Scheduler" "Plan"
-    PlanRequest.decode PlanReply.encode h
 
 end hydra_scheduler_v1

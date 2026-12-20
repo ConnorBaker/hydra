@@ -2,7 +2,6 @@ module
 
 public import HydraEvaluationSession.Protocol.EvaluationPages
 public import HydraRegistryLaws.Execution.RealizationRegistration
-public import HydraSessions.EndpointSteps
 public import HydraSessions.Transcript
 
 /-!
@@ -208,15 +207,11 @@ public inductive Payload (PageData Item Position : Type) where
 variable {PageData Position : Type}
 
 /-- The routing of a materialization payload. -/
-public def Payload.roles : Payload PageData Item Position → Role × Role
+@[expose] public def Payload.roles : Payload PageData Item Position → Role × Role
   | .page _ => (.journal, .consumer)
   | .request _ => (.consumer, .registry)
   | .receipt .. => (.registry, .consumer)
   | .checkpoint _ => (.consumer, .checkpoints)
-
-private theorem Payload.distinct_roles (payload : Payload PageData Item Position) :
-    payload.roles.1 ≠ payload.roles.2 := by
-  cases payload <;> simp [roles]
 
 /-- Interpret a typed step as communication. A lost reply or an already retained
 reconstruction witness contributes no new communication. -/
@@ -251,45 +246,35 @@ private theorem Batch.path_of_trace (batch : Batch Source Report Outcome Name Se
 
 open _root_.Hydra.Sessions
 
-/-- Local signature for each participant in one page's materialization exchange. -/
-public abbrev localSig (PageData Item Position : Type) : Mech.LocalSig :=
-  Transcript.localSig (Payload PageData Item Position)
-
-/-- Network signature for one page's materialization exchange. -/
-public abbrev sig (PageData Item Position : Type) : Mech.Sig Role :=
-  Transcript.sig Role (Payload PageData Item Position)
-
-/-- The single local state variable of each participant. -/
-public abbrev cell {PageData Item Position : Type} :
-    (localSig PageData Item Position).Var (Payload PageData Item Position) :=
-  Transcript.cell
+/-- Transcript specification for consumer-mediated report materialization. -/
+@[expose] public def spec (PageData Item Position : Type) :
+    Transcript.Spec Role (Payload PageData Item Position) where
+  roles := Payload.roles
+  distinct p := by cases p <;> simp [Payload.roles]
+  hub := .consumer
+  viaHub p := by cases p <;> simp [Payload.roles]
 
 /-- The finite communication language used for one page's exchange. -/
 public abbrev Choreography (PageData Item Position : Type) :=
-  Languages.Mech.Choreography Role (sig PageData Item Position) Empty Empty
+  Languages.Mech.Choreography Role (Transcript.sig Role (Payload PageData Item Position)) Empty Empty
 
 /-- Assemble the global exchange from the communications of a finite typed trace. -/
 @[expose] public def exchange (events : List (Option (Payload PageData Item Position))) :
     Choreography PageData Item Position :=
-  Transcript.exchange Payload.roles (fun p => by cases p <;> simp [Payload.roles]) (events.filterMap id)
+  (spec PageData Item Position).exchange (events.filterMap id)
 
 /-- A role process in the straight-line communication fragment. -/
 public abbrev Endpoint (PageData Item Position : Type) :=
-  Process Role (localSig PageData Item Position) Empty Empty
-
-private def endpoints (events : List (Option (Payload PageData Item Position)))
-    (role : Role) : Endpoint PageData Item Position :=
-  Transcript.endpoint Payload.roles (fun p => by cases p <;> simp [Payload.roles])
-    (events.filterMap id) role
+  Process Role (Transcript.localSig (Payload PageData Item Position)) Empty Empty
 
 /-- Project straight-line literal communications between distinct roles. -/
-@[expose] public def project (role : Role) :
+public abbrev project (role : Role) :
     Choreography PageData Item Position → Option (Endpoint PageData Item Position) :=
   StraightLine.project role
 
 /-- Network configurations of the materialization endpoints. -/
 public abbrev Configuration (PageData Item Position : Type) :=
-  Cfg Role (sig PageData Item Position) Empty Empty
+  Cfg Role (Transcript.sig Role (Payload PageData Item Position)) Empty Empty
 
 /-- Concrete labels of the synchronous endpoint network. -/
 public abbrev Label (_PageData _Item _Position : Type) :=
@@ -316,11 +301,9 @@ public theorem Batch.exchange_trace (batch : Batch Source Report Outcome Name Se
         (endpointLts _ _ _).MTr ⟨programs, fun _ _ => .page batch.page⟩
           ((events.filterMap id).map Payload.label) final ∧ ∀ role, final.net role = .nil := by
   obtain ⟨final, delivered, _, halted⟩ :=
-    Transcript.trace Payload.roles Payload.distinct_roles (events.filterMap id)
-      (fun _ _ => .page batch.page)
-  exact ⟨(batch.path_of_trace trace).checkpoint_recoverable, endpoints events, final,
-    Transcript.endpoint_projection Payload.roles (fun p => by cases p <;> simp [Payload.roles])
-      (events.filterMap id),
-    delivered, halted⟩
+    (spec _ _ _).trace (events.filterMap id) (fun _ _ => .page batch.page)
+  exact ⟨(batch.path_of_trace trace).checkpoint_recoverable,
+    (spec _ _ _).endpoint (events.filterMap id), final,
+    (spec _ _ _).endpoint_projection (events.filterMap id), delivered, halted⟩
 
 end Hydra.Protocol.ReportMaterialization

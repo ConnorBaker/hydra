@@ -5,6 +5,7 @@ public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
+import all HydraWorker.ReservationScope.Core
 import all HydraWorkerRpc.Grpc
 import all HydraWorkerRpc.WorkerDispatch.Grpc
 public import HydraFoundationProof.WP
@@ -26,7 +27,9 @@ public abbrev Handler := Request → IO Reply
 
 /-- The two refusal branches of the registered worker. -/
 public inductive Guard where
+  /-- Reservation scope or claimant verification failed. -/
   | scope
+  /-- Launch descriptor or profile was rejected by worker policy. -/
   | launch
 
 public def Guard.code : Guard → StatusCode
@@ -223,11 +226,17 @@ public theorem refused
 /-- A designated server invocation, with IO states independent of the
 client. The listener must select this worker and its Control registration. -/
 public structure Invocation where
+  /-- Pinned ledger identity of the worker listener. -/
   pinned : Option String
+  /-- Launch descriptor approval predicate configured on the listener. -/
   allowed : String → Bool
+  /-- Optional reservation route authority checked before invoking `handle`. -/
   route : Option RouteAuthority
+  /-- Command handler executed after passing the route and launch guards. -/
   handle : Handler
+  /-- Initial world token of the server invocation. -/
   initial : World
+  /-- Final world token of the server invocation. -/
   final : World
 
 /-- Assume delivery of this exact command as a singleton to the designated
@@ -249,8 +258,67 @@ public theorem paired_refusal {i : Invocation}
       result.status.code = guard.code ∧ status.code = guard.code ∧
       Declined guard i.pinned i.allowed i.route q scope body status i.initial i.final := by
   obtain ⟨codec, result, called, code⟩ := refused (q := q) (guard := guard) run
-  obtain ⟨body, status, ran, same⟩ := paired result called
+  have pairedStatus :
+      Transport.Grpc.PairedUnaryStatus (call serviceName methodName)
+        (serve i.pinned i.allowed i.route i.handle) (encodeRequest q scope) s t i.initial i.final := by
+    intro res hres _
+    obtain ⟨body, status, ran, same⟩ := paired res hres
+    rw [Transport.Grpc.oneRequest_singleton]
+    exact ⟨body, status, ran, same⟩
+  obtain ⟨body, status, ran, same⟩ := pairedStatus.refusal called (by
+    rw [code]; cases guard <;> simp [Guard.code])
   exact ⟨result, body, status, called, code, same.trans code,
     served codec ran (same.trans code)⟩
+
+/-- Shared inversion for any OK `registerScopedControl` invocation over an
+explicit `RouteAuthority` and non-empty scope. -/
+public theorem scoped_ok {pinned : Option String} {handle : String → Request → IO Reply}
+    {allowed : String → Bool} {authority : RouteAuthority} {q : Request} {scope : String}
+    {body : ByteArray} {status : Status} {s t : World}
+    (codec : RoundTrip q scope) (active : scope.isEmpty = false)
+    (ran : Transport.Grpc.Routes.Ran
+      (Agent.Grpc.registerScopedControl _root_.Grpc.Server.empty pinned handle allowed (some authority))
+      "/hydra.worker.v1.RealizationWorker/Control" #[encodeRequest q scope] body status s t)
+    (good : status.code = .ok) :
+    ∃ u reply history, authority.read s = .ok (history, some scope) u ∧
+      pinned = some history ∧ authority.claimant = q.handle.dispatch.claimant ∧
+      allowed q.handle.dispatch.descriptor = true ∧
+      handle scope q u = .ok reply t ∧ checkedReply q reply scope = .ok body := by
+  unfold RoundTrip at codec
+  obtain ⟨f, found, ran⟩ := ran
+  have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
+  simp only [Agent.Grpc.registerScopedControl] at found
+  rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at found
+  cases Option.some.inj found
+  rw [Transport.Grpc.oneRequest_singleton, codec] at ran
+  cases seen : authority.read s with
+  | error =>
+    simp only [caught_bind, seen] at ran
+    obtain ⟨hpair, _⟩ := EIO.pure_ok ran
+    cases hpair
+    cases good
+  | ok pair u =>
+    obtain ⟨history, activation⟩ := pair
+    simp only [caught_bind, pure_step, seen] at ran
+    split at ran
+    · next permit =>
+      split at ran
+      · next okAllowed =>
+        simp only [caught_bind] at ran
+        split at ran
+        · rename_i reply v applied
+          cases encoded : checkedReply q reply scope <;> rw [encoded] at ran
+          · obtain ⟨hpair, _⟩ := EIO.pure_ok ran; cases hpair; cases good
+          · obtain ⟨hpair, rfl⟩ := EIO.pure_ok ran
+            cases hpair
+            obtain ⟨pin, checked⟩ := Agent.ReservationScope.permitsWorker_iff.mp permit
+            cases activation with
+            | none => simp [Agent.ReservationScope.permits, active] at checked
+            | some enabled =>
+              obtain ⟨rfl, claimant⟩ := Agent.ReservationScope.permits_scoped_iff.mp checked
+              exact ⟨u, reply, history, rfl, pin, claimant, okAllowed, applied, encoded⟩
+        · obtain ⟨hpair, _⟩ := EIO.pure_ok ran; cases hpair; cases good
+      · obtain ⟨hpair, _⟩ := EIO.pure_ok ran; cases hpair; cases good
+    · obtain ⟨hpair, _⟩ := EIO.pure_ok ran; cases hpair; cases good
 
 end Hydra.Controller.WorkerDispatch.Client.Refusal

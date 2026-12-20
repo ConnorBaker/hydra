@@ -3,10 +3,10 @@ module
 public import HydraTransport.Grpc
 public import HydraWorker.Control
 public import HydraWorker.LaunchDescriptor.Core
+public import HydraWorkerRpc.Grpc.DispatchCodec
 public import HydraWorkerRpc.Grpc.Wire
 public import HydraWorker.ReservationScope.Core
 public import HydraWorkerApi.Protocol.WorkerControl
-import HydraTransport.Proto.Strict
 
 /-! The unary worker protocol checks scope and launch selection before
 calling the configured command handler. Clients verify replies against
@@ -26,8 +26,11 @@ abbrev DispatchHandle := Control.DispatchHandle
 abbrev Evidence := Control.Evidence
 abbrev Command := Control.Command
 
+/-- Worker control request pairing a held dispatch handle with a command. -/
 structure Request where
+  /-- Exact held dispatch handle for this command. -/
   handle : DispatchHandle
+  /-- Control operation to perform on the held dispatch. -/
   command : Command
   deriving DecidableEq
 
@@ -37,15 +40,18 @@ abbrev Reply := Control.Reply
 
 /-- Failed observations, including ambiguous transport or server errors. -/
 inductive Error where
+  /-- Request encoding or round-trip validation failed before sending. -/
   | invalidRequest (message : String)
+  /-- Transport or socket failure before receiving a gRPC response. -/
   | transport (cause : IO.Error)
+  /-- Peer returned a non-OK gRPC status. -/
   | status (status : _root_.Grpc.Status)
+  /-- Reply trailers or protobuf body validation failed. -/
   | invalidReply (message : String)
 
 def serviceName := "hydra.worker.v1.RealizationWorker"
 def methodName := "Control"
-private def maxDescriptorBytes := 16384
-private def maxMessageBytes := 32768
+private def maxMessageBytes := maxDispatchBytes
 
 /-- Profile keys are opaque, bounded text selected by the grant. -/
 def validProfile (value : String) : Bool :=
@@ -56,27 +62,6 @@ open Hydra.Transport.Proto
 private def checkShape (bytes : ByteArray) (required : Nat) (types : Array Strict.FieldKind)
     (limit := maxMessageBytes) : Except String Unit :=
   Strict.checkPrefixRequired bytes required types (some limit) "worker control"
-
-private def canonicalNat (text : String) : Except String Nat :=
-  Strict.canonicalNat text "worker identifier"
-
-private def uint64 (text : String) : Except String UInt64 :=
-  Strict.canonicalUInt64 text "worker identifier"
-
-/-- Encode a dispatch shared by control and optional observations. -/
-def encodeHandle (handle : DispatchHandle) : ByteArray :=
-  HeldDispatch.encode ⟨toString handle.key.request, toString handle.key.generation,
-    toString handle.dispatch.operation, toString handle.dispatch.claimant,
-    toString handle.dispatch.assignment, handle.dispatch.descriptor⟩
-
-/-- Check the exact typed dispatch fields and bounded descriptor. -/
-def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
-  checkShape bytes 6 (Array.replicate 6 .text)
-  let wire ← HeldDispatch.decode bytes
-  unless !wire.profile.trimAscii.isEmpty && wire.profile.utf8ByteSize ≤ maxDescriptorBytes do
-    throw "invalid worker dispatch descriptor size"
-  return ⟨⟨← uint64 wire.request, ← uint64 wire.generation⟩,
-    ⟨← uint64 wire.operation, ← uint64 wire.claimant, ← canonicalNat wire.assignment, wire.profile⟩⟩
 
 /-- Encode the same named output in both worker observations. -/
 def encodeEvidence (observed : Evidence) : ByteArray :=

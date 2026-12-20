@@ -3,7 +3,6 @@ module
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraEvaluationApi.Journal
-public import HydraSessions.EndpointSteps
 public import HydraSessions.Transcript
 
 /-!
@@ -233,51 +232,40 @@ public def Message.response {cursor : Cursor Source Outcome} {limit : Nat} {afte
 
 open _root_.Hydra.Sessions
 
-/-- Local signature for each participant in `EvaluationPages`. -/
-public abbrev localSig (Source Report Outcome : Type) : Mech.LocalSig :=
-  Transcript.localSig (Payload Source Report Outcome)
-
-/-- Network signature for `EvaluationPages`. -/
-public abbrev sig (Source Report Outcome : Type) : Mech.Sig Role :=
-  Transcript.sig Role (Payload Source Report Outcome)
-
-/-- The single local state variable of each participant. -/
-public abbrev cell {Source Report Outcome : Type} :
-    (localSig Source Report Outcome).Var (Payload Source Report Outcome) :=
-  Transcript.cell
+/-- Transcript specification for consumer-mediated evaluation page exchanges. -/
+@[expose] public def spec (Source Report Outcome : Type) :
+    Transcript.Spec Role (Payload Source Report Outcome) where
+  roles | .pull .. => (.consumer, .journal) | .reply _ => (.journal, .consumer)
+  distinct p := by cases p <;> simp
+  hub := .consumer
+  viaHub p := by cases p <;> simp
 
 /-- The CSLib global syntax for one request and its reply. -/
 public abbrev Choreography (Source Report Outcome : Type) :=
-  Languages.Mech.Choreography Role (sig Source Report Outcome) Empty Empty
+  Languages.Mech.Choreography Role (Transcript.sig Role (Payload Source Report Outcome)) Empty Empty
 
 /-- The successful communication branch of a page call, including an unavailable reply. -/
 @[expose] public def exchange (cursor : Cursor Source Outcome) (limit : Nat)
     (answer : ReadResult Source Report Outcome) : Choreography Source Report Outcome :=
-  Transcript.exchange
-    (fun | .pull .. => (.consumer, .journal) | .reply _ => (.journal, .consumer))
-    (fun p => by cases p <;> simp)
-    [.pull cursor.attempt cursor.ordinal limit, .reply answer]
+  (spec Source Report Outcome).exchange [.pull cursor.attempt cursor.ordinal limit, .reply answer]
 
 /-- A role-local synchronous process. -/
 public abbrev Endpoint (Source Report Outcome : Type) :=
-  Process Role (localSig Source Report Outcome) Empty Empty
+  Process Role (Transcript.localSig (Payload Source Report Outcome)) Empty Empty
 
 /-- Project the straight-line literal communications of the exchange. -/
-@[expose] public def project (role : Role) :
+public abbrev project (role : Role) :
     Choreography Source Report Outcome → Option (Endpoint Source Report Outcome) :=
   StraightLine.project role
 
 /-- The role programs of the pull obtained by endpoint projection. -/
 @[expose] public def endpoints (cursor : Cursor Source Outcome) (limit : Nat)
     (answer : ReadResult Source Report Outcome) (role : Role) : Endpoint Source Report Outcome :=
-  Transcript.endpoint
-    (fun | .pull .. => (.consumer, .journal) | .reply _ => (.journal, .consumer))
-    (fun p => by cases p <;> simp)
-    [.pull cursor.attempt cursor.ordinal limit, .reply answer] role
+  (spec Source Report Outcome).endpoint [.pull cursor.attempt cursor.ordinal limit, .reply answer] role
 
 /-- The synchronous network configurations for the page exchange. -/
 public abbrev Configuration (Source Report Outcome : Type) :=
-  Cfg Role (sig Source Report Outcome) Empty Empty
+  Cfg Role (Transcript.sig Role (Payload Source Report Outcome)) Empty Empty
 
 /-- Concrete communication labels for the page exchange. -/
 public abbrev Label (_Source _Report _Outcome : Type) :=
@@ -300,13 +288,7 @@ public theorem exchange_trace (cursor : Cursor Source Outcome) (limit : Nat)
       final.store .consumer () = .reply answer ∧ ∀ role, final.net role = .nil := by
   let request : Payload Source Report Outcome := .pull cursor.attempt cursor.ordinal limit
   obtain ⟨final, run, storeEq, done⟩ :=
-    Transcript.trace
-      (fun | Payload.pull .. => (Role.consumer, Role.journal)
-           | .reply _ => (Role.journal, Role.consumer))
-      (fun p => by cases p <;> simp)
-      [request, .reply answer] (fun _ _ => request)
-  refine ⟨final, run, ?_, done⟩
-  rw [storeEq]
-  rfl
+    (spec Source Report Outcome).trace [request, .reply answer] (fun _ _ => request)
+  exact ⟨final, run, by rw [storeEq]; rfl, done⟩
 
 end Hydra.Protocol.EvaluationPages

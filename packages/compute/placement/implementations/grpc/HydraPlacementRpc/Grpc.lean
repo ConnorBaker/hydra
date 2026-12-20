@@ -6,6 +6,7 @@ public import HydraPlacementRpc.Grpc.Generated
 public import HydraPlacement.Snapshot
 public import HydraPlacementRpc.RemotePlanner
 public import HydraTransport.Grpc
+public import HydraTransport.Proto.Strict
 public import Std.Data.HashSet.Basic
 
 /-! A standalone planning service over caller-supplied snapshots. Granting a
@@ -55,8 +56,8 @@ def checkFields (bytes : ByteArray) (expected : Array (WireType × Bool)) : Exce
       if isText && (String.fromUTF8? field.payload).isNone then
         throw s!"invalid UTF-8 for field {field.number}"
       if wireType == .varint then
-        let (value, _) ← Proto.Wire.decodeVarint (Bytes.Slice.ofByteArray field.payload) 0
-        unless value.toNat < UInt32.size do throw s!"field {field.number} exceeds uint32"
+        discard <| Hydra.Transport.Proto.Strict.readUInt32
+          (Bytes.Slice.ofByteArray field.payload) 0 s!"field {field.number}"
 
 /- The generator uses byte fields for nested messages. Collections use the
    library's repeated length-delimited representation. -/
@@ -74,12 +75,6 @@ private def decodeEntries (bytes : ByteArray) : Except String (Array ByteArray) 
 private def encodeEntries (entries : Array α) (encode : α → ByteArray) : ByteArray :=
   entries.foldl (fun bytes entry => Proto.Wire.encodeBytes bytes 1 (encode entry)) ByteArray.empty
 
-private def quantity (value : String) : Except String Nat := do
-  if value != "0" && value.startsWith "0" then
-    throw "resource quantity requires canonical decimal notation"
-  let some units := value.toNat? | throw "resource quantity requires an unsigned decimal integer"
-  return units
-
 private def decodeVector (bytes : ByteArray) (label : String) : Except String (Array (String × Nat)) := do
   let rows ← decodeEntries bytes
   let mut seen : Std.HashSet String := {}
@@ -88,7 +83,7 @@ private def decodeVector (bytes : ByteArray) (label : String) : Except String (A
     checkFields row #[textField, textField]
     let wire ← hydra_scheduler_v1.Resource.decode row
     if seen.contains wire.name then throw s!"duplicate resource name in {label}"
-    let units ← quantity wire.units
+    let units ← Hydra.Transport.Proto.Strict.canonicalNat wire.units "resource quantity"
     values := values.push (wire.name, units)
     seen := seen.insert wire.name
   return values
@@ -232,14 +227,17 @@ def encodeRequest (snapshot : Snapshot) : ByteArray :=
 
 /-- Number of serialized bytes for a length-delimited protobuf field. -/
 def fieldBytes (field length : Nat) : Nat :=
-  let key := Proto.Wire.encodeKey ByteArray.empty field .lengthDelimited
-  (Proto.Wire.encodeVarint key length.toUInt64).size + length
+  (Proto.Wire.encodeVarint (Proto.Wire.encodeKey ByteArray.empty field .lengthDelimited)
+    length.toUInt64).size + length
 
 /-- A byte-bounded planning observation and the portion of the generation
 order considered while forming it. -/
 structure Window where
+  /-- Filtered snapshot fitting within the requested byte window. -/
   snapshot : Snapshot
+  /-- Identifier of the last candidate request inspected before stopping. -/
   lastConsidered : Option String
+  /-- Identifiers of individual requests that exceed the window budget alone. -/
   oversized : Array String
 
 /-- Visit stable generation identities in cyclic order after the cursor.

@@ -3,6 +3,7 @@ module
 public import HydraPlacementRpcLaws.Grpc.Routes
 public import HydraPlacementRpcLaws.Grpc.Upload.Input
 public import HydraPlacementRpcLaws.Grpc.Upload.ReceiptSize
+import HydraTransportLaws.Proto.Size
 import all HydraPlacementLaws.Protocol.PlacementUpload.Session
 import all HydraPlacementRpc.Envelope
 import all HydraPlacementRpc.Grpc
@@ -30,8 +31,9 @@ open Envelope (Limits)
 open Read (World)
 open Lifetime (Entries)
 open Hydra.Transport.Grpc (oneRequest oneRequest_singleton)
-open _root_.Grpc.Server (findHandler)
-open Hydra.Scheduler.Grpc.Routes (method_ok)
+open Hydra.Transport.Grpc.Routes (Ran.of_unique registerUnaryList)
+open Hydra.Scheduler.Grpc.Routes (method_ok uploadEntries upload_register_ok upload_unique)
+open _root_.Grpc (ServiceMethod)
 
 variable {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
   {planner : Server.Planner} {u v a b : World} {input payload : ByteArray}
@@ -41,18 +43,56 @@ private theorem route
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v) :
     ∃ table : Registration,
       (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
-      findHandler server "/hydra.scheduler.v1.SnapshotUpload/Begin" =
+      Hydra.Transport.Grpc.Routes.lookup server "/hydra.scheduler.v1.SnapshotUpload/Begin" =
         some (.clientStream (oneRequest (handleMethod limits #[nested, text] UploadHeader.decode
           (begin (State.mk policy table planner) limits) UploadAck.encode))) := by
-  unfold register at registered
-  dsimp only at registered
-  split at registered
-  · obtain ⟨table, _, created, rest⟩ := Hydra.WP.EIO.bind_ok registered
-    obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest
-    cases hr
-    exact ⟨table, created, rfl⟩
-  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
-    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
+  have uniq := upload_unique registered
+  obtain ⟨table, created, rfl⟩ := upload_register_ok registered
+  let state : State := ⟨policy, table, planner⟩
+  let entry : ServiceMethod := ⟨Upload.service, "Begin", .clientStream (oneRequest
+    (handleMethod limits #[nested, text] UploadHeader.decode (begin state limits) UploadAck.encode))⟩
+  have installed : entry ∈ (registerUnaryList (nativeServer planner limits)
+      (uploadEntries limits state)).methods := by
+    rw [← Array.mem_toList_iff]
+    simp [entry, state, uploadEntries, registerUnaryList, Hydra.Transport.Grpc.registerUnary,
+      _root_.Grpc.Server.registerClientStream]
+  have pathEq : Hydra.Transport.Grpc.Routes.path entry = "/hydra.scheduler.v1.SnapshotUpload/Begin" := rfl
+  exact ⟨table, created, pathEq ▸ Hydra.Transport.Grpc.Routes.Unique.resolves uniq installed⟩
+
+private theorem Server.begin_refused_aux {wire : UploadHeader} {header : Header} {token : String}
+    {errStatus : _root_.Grpc.Status}
+    (notOk : (errStatus.code == .ok) = false)
+    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
+    (fits : input.size ≤ limits.requestBytes)
+    (decoded : (checkFields input #[nested, text] *> UploadHeader.decode input) = .ok wire)
+    (checked : openHeader wire = .ok header)
+    {table : Registration}
+    (allocated : (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v)
+    (drawn : draw table a = .ok (.ok token) b)
+    (body : (if (Server.ack token header header.requestCount header.requestCount).encode.size > limits.replyBytes then
+        (ExceptT.mk (pure (.error (.resourceExhausted "scheduler upload reply is too large"))) : Transfer UploadAck)
+      else if (⟨token, toString header.requestCount⟩ : UploadPosition).encode.size > limits.requestBytes then
+        ExceptT.mk (pure (.error (.resourceExhausted "scheduler upload Finish is too large")))
+      else
+        edit (State.mk policy table planner) (.begin token header input.size)).run b =
+      .ok (.error errStatus) b) :
+    Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" #[input] ByteArray.empty
+      errStatus a b := by
+  obtain ⟨_, created, path⟩ := route registered
+  rw [allocated] at created
+  cases created
+  refine ⟨_, path, ?_⟩
+  rw [oneRequest_singleton]
+  unfold handleMethod
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.error errStatus, b, ?_, by
+    simp only [notOk, Bool.false_eq_true, ↓reduceIte]
+    exact Hydra.WP.EIO.pure_eq _ _⟩
+  unfold begin
+  rw [checked]
+  dsimp only [ExceptT.run, Bind.bind, ExceptT.bind, ExceptT.mk]
+  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.ok header, a, Hydra.WP.EIO.pure_eq _ _, ?_⟩
+  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, drawn, body⟩
 
 /-- Once the draw completes, a final cursor receipt too
 large for the reply budget returns at the draw's output world. -/
@@ -66,24 +106,10 @@ public theorem Server.begin_refused {wire : UploadHeader} {header : Header} {tok
     (drawn : draw table a = .ok (.ok token) b)
     (large : limits.replyBytes < (ack token header header.requestCount header.requestCount).encode.size) :
     Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" #[input] ByteArray.empty
-      (.resourceExhausted "scheduler upload reply is too large") a b := by
-  obtain ⟨_, created, path⟩ := route registered
-  rw [allocated] at created
-  cases created
-  refine ⟨_, path, ?_⟩
-  rw [oneRequest_singleton]
-  unfold handleMethod
-  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.error (.resourceExhausted "scheduler upload reply is too large"), b, ?_, Hydra.WP.EIO.pure_eq _ _⟩
-  unfold begin
-  rw [checked]
-  dsimp only [ExceptT.run, Bind.bind, ExceptT.bind, ExceptT.mk]
-  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.ok header, a, Hydra.WP.EIO.pure_eq _ _, ?_⟩
-  dsimp only [ExceptT.bindCont]
-  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, drawn, by
-    dsimp only [ExceptT.bindCont]
-    simp only [ite_eq_left large, throw, throwThe, MonadExceptOf.throw, ExceptT.mk]
-    exact Hydra.WP.EIO.pure_eq _ _⟩
+      (.resourceExhausted "scheduler upload reply is too large") a b :=
+  Server.begin_refused_aux rfl registered fits decoded checked allocated drawn (by
+    simp only [ite_eq_left large]
+    exact Hydra.WP.EIO.pure_eq _ _)
 
 /-- Even when the reply fits, a Finish outside the request envelope
 ends Begin at the draw, before taking the table lock. -/
@@ -98,27 +124,12 @@ public theorem Server.begin_finish_refused {wire : UploadHeader} {header : Heade
     (reply : (ack token header header.requestCount header.requestCount).encode.size ≤ limits.replyBytes)
     (large : limits.requestBytes < (UploadPosition.encode ⟨token, toString header.requestCount⟩).size) :
     Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" #[input] ByteArray.empty
-      (.resourceExhausted "scheduler upload Finish is too large") a b := by
-  obtain ⟨_, created, path⟩ := route registered
-  rw [allocated] at created
-  cases created
-  refine ⟨_, path, ?_⟩
-  rw [oneRequest_singleton]
-  unfold handleMethod
-  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.error (.resourceExhausted "scheduler upload Finish is too large"), b, ?_, Hydra.WP.EIO.pure_eq _ _⟩
-  unfold begin
-  rw [checked]
-  dsimp only [ExceptT.run, Bind.bind, ExceptT.bind, ExceptT.mk]
-  refine Hydra.WP.EIO.bind_ok_iff.mpr ⟨.ok header, a, Hydra.WP.EIO.pure_eq _ _, ?_⟩
-  dsimp only [ExceptT.bindCont]
-  exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, drawn, by
-    dsimp only [ExceptT.bindCont]
-    simp only [ite_eq_right (Nat.not_lt.mpr reply), ite_eq_left large,
-      throw, throwThe, MonadExceptOf.throw, ExceptT.mk]
-    exact Hydra.WP.EIO.pure_eq _ _⟩
+      (.resourceExhausted "scheduler upload Finish is too large") a b :=
+  Server.begin_refused_aux rfl registered fits decoded checked allocated drawn (by
+    simp only [ite_eq_right (Nat.not_lt.mpr reply), ite_eq_left large]
+    exact Hydra.WP.EIO.pure_eq _ _)
 
-open Hydra.Scheduler.Grpc.Upload.Server (varint_grows)
+open Hydra.Transport.Proto.Size (varint_grows)
 
 namespace Client
 
@@ -269,7 +280,7 @@ public theorem Client.begin_failed {snapshot : Snapshot} {err : PlanError}
   exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, _, unavailable, Hydra.WP.EIO.pure_eq _ _⟩
 
 open hydra_scheduler_v1 (UploadOutputPage)
-open Hydra.Scheduler.Grpc.Routes (bind_ok)
+open Hydra.WP.ExceptT (bind_ok)
 
 /-- The optional hint cannot change the lookup position. -/
 public theorem Server.decodeRead_position {wire : UploadPosition} {hint : Option Nat}
@@ -306,33 +317,32 @@ public theorem Server.read_receipt
       render wire.upload_id (readLimit limits.replyBytes hint) view = .ok (range, ⟨encoded, bytes⟩) ∧
       payload.size ≤ limits.replyBytes ∧ (∀ n, hint = some n → payload.size ≤ n) ∧
       payload = UploadOutputPage.encode ⟨encoded, bytes⟩ := by
-  unfold register at registered
-  dsimp only at registered
-  split at registered
-  · obtain ⟨table, _, created, rest⟩ := Hydra.WP.EIO.bind_ok registered
-    obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest
-    cases hr
-    obtain ⟨handle, found, run⟩ := ran
-    let state : State := State.mk policy table planner
-    change some (_root_.Grpc.MethodHandler.clientStream (oneRequest (handleMethod limits
-      #[text, text, text] Server.decodeRead (fun request _ => read state limits request)
-      UploadOutputPage.encode))) = _ at found
-    cases found
-    obtain ⟨input, ⟨wire, hint⟩, reply, single, decoded, ok, rfl⟩ := method_ok run good
-    obtain ⟨view, mid, copied, step⟩ := bind_ok ok
-    obtain ⟨⟨range, page⟩, _, rendered, final⟩ := bind_ok step
-    obtain ⟨hf, rfl⟩ := Hydra.WP.EIO.pure_ok final
-    cases hf
-    obtain ⟨packed, rfl⟩ := Hydra.WP.EIO.pure_ok rendered
-    obtain ⟨now, next, committed⟩ := applied copied
-    obtain ⟨raw, fits⟩ := renderRead_ok packed
-    obtain ⟨listener, caller⟩ := le_min_iff.mp fits
-    refine ⟨table, input, wire, hint, view, now, next, range, reply.range, reply.selected,
-      created, single, decoded, committed, raw, listener, ?_, rfl⟩
-    rintro n rfl
-    exact caller
-  · obtain ⟨_, _, thrown, _⟩ := Hydra.WP.EIO.bind_ok registered
-    exact (Hydra.WP.EIO.throw_ok_absurd thrown).elim
+  have uniq := upload_unique registered
+  obtain ⟨table, created, rfl⟩ := upload_register_ok registered
+  let state : State := State.mk policy table planner
+  let readHandle := handleMethod limits #[text, text, text] Server.decodeRead
+    (fun request _ => read state limits request) UploadOutputPage.encode
+  have installed : (⟨Upload.service, "Read", .clientStream (oneRequest readHandle)⟩ :
+      ServiceMethod) ∈ (registerUnaryList (nativeServer planner limits)
+        (uploadEntries limits state)).methods := by
+    rw [← Array.mem_toList_iff]
+    simp [readHandle, uploadEntries, registerUnaryList, Hydra.Transport.Grpc.registerUnary,
+      _root_.Grpc.Server.registerClientStream]
+  have run := (Ran.of_unique uniq installed (messages := messages) (payload := payload)
+    (status := status) (s := a) (t := b)).mp ran
+  obtain ⟨input, ⟨wire, hint⟩, reply, single, decoded, ok, rfl⟩ := method_ok run good
+  obtain ⟨view, mid, copied, step⟩ := bind_ok ok
+  obtain ⟨⟨range, page⟩, _, rendered, final⟩ := bind_ok step
+  obtain ⟨hf, rfl⟩ := Hydra.WP.EIO.pure_ok final
+  cases hf
+  obtain ⟨packed, rfl⟩ := Hydra.WP.EIO.pure_ok rendered
+  obtain ⟨now, next, committed⟩ := applied copied
+  obtain ⟨raw, fits⟩ := renderRead_ok packed
+  obtain ⟨listener, caller⟩ := le_min_iff.mp fits
+  refine ⟨table, input, wire, hint, view, now, next, range, reply.range, reply.selected,
+    created, single, decoded, committed, raw, listener, ?_, rfl⟩
+  rintro n rfl
+  exact caller
 
 open hydra_scheduler_v1 (UploadRead)
 

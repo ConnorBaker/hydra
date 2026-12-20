@@ -111,10 +111,8 @@ def serve (host : String) (port : UInt16) (latest : IO (Option Pair)) : IO Unit 
 /-- Fetch one bounded unary response for this endpoint and deadline. -/
 def fetch (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat)
     (request : ByteArray) : IO ByteArray :=
-  endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some maxReceived) fun connection => do
-    let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceived
-      service method endpoint.authority request
-    Hydra.Transport.Grpc.unaryBody "baseline" maxReply response
+  Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore
+    ⟨service, method, "baseline", maxReply, maxReceived⟩ endpoint deadline request
 
 /-- A transport failure or a malformed reply leaves the sample unavailable.
 A fresh challenge can receive the same old measurement. -/

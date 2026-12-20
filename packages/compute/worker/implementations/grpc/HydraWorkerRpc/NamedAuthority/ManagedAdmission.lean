@@ -45,11 +45,9 @@ private def invoke (endpoint : Endpoint) (route : Route) (command : Command) : I
   let request := encodeRequest nonce route command
   unless (← IO.ofExcept (decodeRequest route request)) = (nonce, command) do
     throw (IO.userError "managed admission command did not round-trip")
-  let budget := 2 * maxReply
-  let payload ← endpoint.withConnectionBefore (← endpoint.deadline) (maxReceivedWireBytes := some budget)
-      fun connection => do
-    let response ← boundedUnaryResponse connection budget service method endpoint.authority request
-    unaryBody "managed admission" maxReply response
+  let payload ← UnaryEndpoint.callBodyBefore
+    ⟨service, method, "managed admission", maxReply, 2 * maxReply⟩
+    endpoint (← endpoint.deadline) request
   IO.ofExcept (decodeReply nonce route command payload)
 
 /-- Connect to a single configured listener for this route. -/

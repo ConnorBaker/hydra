@@ -45,8 +45,11 @@ public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
 /-- One invocation at a physical listener serving the given authority. The
 input history is supplied independently of both the rows and any reply. -/
 public structure Invocation where
+  /-- Registry port backing this listener invocation. -/
   registry : ByteRegistry
+  /-- Raw request bytes supplied to the handler. -/
   bytes : ByteArray
+  /-- IO state at entry to the invocation. -/
   start : World
 
 /-- An append must cite an admitted Register occurrence for this command.
@@ -97,6 +100,21 @@ public theorem invoked {i : Invocation} (request : Admitted authority i.bytes sc
   | error e finish => exact EIO.pure_eq _ _
   | ok r finish => exact EIO.pure_eq _ _
 
+/-- Extract the underlying `ensure` outcome and handler reply from an admitted invocation. -/
+public theorem ensure_outcome {i : Invocation}
+    (request : Admitted authority i.bytes scope trigger submission candidate) :
+    ∃ (answer : Except IO.Error Receipt) (finish : World),
+      (match answer with
+       | .ok r => i.registry.ensure scope trigger submission candidate i.start = .ok r finish
+       | .error e => i.registry.ensure scope trigger submission candidate i.start = .error e finish) ∧
+      registerHandler authority i.registry i.bytes i.start =
+        .ok (registrationResponse authority scope trigger answer) finish := by
+  obtain ⟨answer, finish, port, response⟩ := invoked (i := i) request
+  refine ⟨answer, finish, ?_, response⟩
+  cases action : i.registry.ensure scope trigger submission candidate i.start with
+  | error e t => rw [EIO.toBaseIO_eq_error.mpr action] at port; cases port; rfl
+  | ok r t => rw [EIO.toBaseIO_eq_ok.mpr action] at port; cases port; rfl
+
 /-- An unavailable response from this admitted handler witnesses a failure
 of the exact port action. The error does not decide whether it committed. -/
 public theorem unavailable {i : Invocation} {finish : World} {bytes : ByteArray} {status : _root_.Grpc.Status}
@@ -104,18 +122,11 @@ public theorem unavailable {i : Invocation} {finish : World} {bytes : ByteArray}
     (reply : registerHandler authority i.registry i.bytes i.start = .ok (bytes, status) finish)
     (failure : status.code = .unavailable) :
     ∃ e, i.registry.ensure scope trigger submission candidate i.start = .error e finish := by
-  obtain ⟨answer, last, port, response⟩ := invoked (i := i) request
-  cases action : i.registry.ensure scope trigger submission candidate i.start with
-  | error e t =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr action] at port
-    cases port
-    rw [response] at reply
-    cases reply
-    exact ⟨e, rfl⟩
-  | ok r t =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr action] at port
-    cases port
-    rw [response] at reply
+  obtain ⟨answer, last, port, response⟩ := ensure_outcome (i := i) request
+  rw [response] at reply
+  cases answer with
+  | error e => cases reply; exact ⟨e, port⟩
+  | ok r =>
     simp only [registrationResponse] at reply
     split at reply <;> cases reply <;> cases failure
 
@@ -136,14 +147,8 @@ public theorem origin {calls : List Invocation}
   obtain ⟨answer, finish, port, response⟩ := invoked (i := i) admitted
   refine ⟨i, hi, admitted, answer, finish, port, ?_, response⟩
   cases action : i.registry.ensure scope trigger run.request run.binding i.start with
-  | error e t =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr action] at port
-    cases port
-    exact .inr ⟨e, rfl⟩
-  | ok r t =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr action] at port
-    cases port
-    exact .inl (congrArg Except.ok (valid r finish action))
+  | error e t => rw [EIO.toBaseIO_eq_error.mpr action] at port; cases port; exact .inr ⟨e, rfl⟩
+  | ok r t => rw [EIO.toBaseIO_eq_ok.mpr action] at port; cases port; exact .inl (congrArg Except.ok (valid r finish action))
 
 /-- A definitive result from this port action agrees with the backend's
 linearization at the supplied registry. The IO error case makes no claim
@@ -175,10 +180,10 @@ public theorem replayed {calls : List Invocation} {before epoch} {run : Run Byte
   have eq : answer = .replayed run :=
     (adapter answer finish confirmed).symm.trans (congrArg Prod.fst performed)
   subst answer
-  obtain ⟨result, last, port, response⟩ := invoked (i := i) request
-  rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr confirmed] at port
-  cases port
-  exact ⟨rfl, response⟩
+  obtain ⟨result, last, port, response⟩ := ensure_outcome (i := i) request
+  cases result with
+  | error e => rw [port] at confirmed; cases confirmed
+  | ok r => rw [port] at confirmed; cases confirmed; exact ⟨rfl, response⟩
 
 open Hydra.Protocol.JobsetRegistryRead
 open Hydra.Semantics
@@ -286,22 +291,15 @@ private theorem RegisterExchange.receipt {cmd : Input}
         cmd.call.submission cmd.candidate body s t ∧
       Grpc.DecodesRegistration authority cmd.call.address.1 cmd.call.address.2 body reply := by
   obtain ⟨body, finish, sent, received, codec⟩ := exchange.transferred
-  obtain ⟨answer, last, port, response⟩ := invoked (i := i) exchange.admitted
-  cases result : i.registry.ensure cmd.call.address.1 cmd.call.address.2
-      cmd.call.submission cmd.candidate i.start with
-  | error e u =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr result] at port
-    cases port
-    rw [response] at sent
-    cases sent
-  | ok reply u =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr result] at port
-    cases port
-    rw [response] at sent
+  obtain ⟨answer, last, port, response⟩ := ensure_outcome (i := i) exchange.admitted
+  rw [response] at sent
+  cases answer with
+  | error e => cases sent
+  | ok reply =>
     simp only [registrationResponse] at sent
     split at sent <;> cases sent
     rename_i encoded
-    exact ⟨reply, _, _, rfl, received, codec reply result encoded⟩
+    exact ⟨reply, _, _, port, received, codec reply port encoded⟩
 
 /-- With a paired transfer and codec agreement, a confirmed client receipt
 is the exact answer of the listener's port, even before identifying a

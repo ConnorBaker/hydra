@@ -199,48 +199,6 @@ def StartAtAuthorityReply.decode (b : ByteArray) : Except String StartAtAuthorit
     admission := (Proto.Wire.fieldUInt32? fields 9).getD 0
   }
 
-/-- Service `JobsetEvaluation` client stub (typed). -/
-structure JobsetEvaluationStub where
-  channel : Grpc.Channel
-
-namespace JobsetEvaluationStub
-
-/-- Unary `Start`: `StartRequest` → `StartReply`. -/
-def Start (self : JobsetEvaluationStub) (req : StartRequest) : IO (Except String StartReply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.JobsetEvaluation" "Start" (StartRequest.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return StartReply.decode res.message
-
-/-- Unary `StartAtAuthority`: `StartAtAuthorityRequest` → `StartAtAuthorityReply`. -/
-def StartAtAuthority (self : JobsetEvaluationStub) (req : StartAtAuthorityRequest) : IO (Except String StartAtAuthorityReply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.JobsetEvaluation" "StartAtAuthority" (StartAtAuthorityRequest.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return StartAtAuthorityReply.decode res.message
-
-/-- Unary `Prelaunch`: `PrelaunchRequest` → `PrelaunchReply`. -/
-def Prelaunch (self : JobsetEvaluationStub) (req : PrelaunchRequest) : IO (Except String PrelaunchReply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.JobsetEvaluation" "Prelaunch" (PrelaunchRequest.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return PrelaunchReply.decode res.message
-
-end JobsetEvaluationStub
-
-/-- Register a typed unary handler for `JobsetEvaluation/Start`. -/
-def registerJobsetEvaluationStart (s : Grpc.Server)
-    (h : StartRequest → IO (StartReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.evaluator.v1.JobsetEvaluation" "Start" fun reqBytes => do
-    match StartRequest.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (StartReply.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `JobsetEvaluation/Start`. -/
-def registerJobsetEvaluationStartWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → StartRequest → IO (StartReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.JobsetEvaluation" "Start"
-    StartRequest.decode StartReply.encode h
-
 /-- Register a typed unary handler for `JobsetEvaluation/StartAtAuthority`. -/
 def registerJobsetEvaluationStartAtAuthority (s : Grpc.Server)
     (h : StartAtAuthorityRequest → IO (StartAtAuthorityReply × Grpc.Status)) : Grpc.Server :=
@@ -251,12 +209,6 @@ def registerJobsetEvaluationStartAtAuthority (s : Grpc.Server)
       let (resp, st) ← h req
       return (StartAtAuthorityReply.encode resp, st)
 
-/-- Register a typed unary handler with `ServerCallContext` for `JobsetEvaluation/StartAtAuthority`. -/
-def registerJobsetEvaluationStartAtAuthorityWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → StartAtAuthorityRequest → IO (StartAtAuthorityReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.JobsetEvaluation" "StartAtAuthority"
-    StartAtAuthorityRequest.decode StartAtAuthorityReply.encode h
-
 /-- Register a typed unary handler for `JobsetEvaluation/Prelaunch`. -/
 def registerJobsetEvaluationPrelaunch (s : Grpc.Server)
     (h : PrelaunchRequest → IO (PrelaunchReply × Grpc.Status)) : Grpc.Server :=
@@ -266,11 +218,5 @@ def registerJobsetEvaluationPrelaunch (s : Grpc.Server)
     | .ok req =>
       let (resp, st) ← h req
       return (PrelaunchReply.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `JobsetEvaluation/Prelaunch`. -/
-def registerJobsetEvaluationPrelaunchWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → PrelaunchRequest → IO (PrelaunchReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.JobsetEvaluation" "Prelaunch"
-    PrelaunchRequest.decode PrelaunchReply.encode h
 
 end hydra_evaluator_v1

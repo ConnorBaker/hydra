@@ -1,3 +1,4 @@
+import Grpc
 import HydraWorkerRpc.Grpc
 import HydraNixExecutionRecovery.Boundary
 

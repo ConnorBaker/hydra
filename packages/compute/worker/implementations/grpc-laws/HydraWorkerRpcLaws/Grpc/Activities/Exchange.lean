@@ -5,6 +5,7 @@ public import HydraFoundationProof.WP
 public import HydraNixExecution.ActivityCache
 public import HydraWorkerRpc.Grpc.Activities
 public import HydraSessions.JointObservation
+public import HydraTransportLaws.Grpc.Unary
 import all HydraNixExecution.ActivityCache
 import all HydraWorker.ReservationScope.Core
 import all HydraWorkerRpc.Grpc.Activities
@@ -78,7 +79,6 @@ private theorem client_ok {endpoint : Transport.Grpc.Endpoint} {deadline : Nat}
       (liftM IO.monoMsNow : IO Nat) v = .ok after t ∧ after < deadline := by
   unfold client at ok
   obtain ⟨before, u, hFirst, ok⟩ := OptionT.bind_some ok
-  have first := OptionT.lift_some hFirst
   obtain ⟨_, u', g1, ok⟩ := OptionT.bind_some ok
   obtain ⟨early, rfl⟩ := OptionT.guard_some g1
   obtain ⟨answer, v, delivered, ok⟩ := OptionT.bind_some ok
@@ -95,7 +95,8 @@ private theorem client_ok {endpoint : Transport.Grpc.Endpoint} {deadline : Nat}
   | error => cases (OptionT.pure_some heard).1
   | ok reply =>
     obtain ⟨accepted, rfl⟩ := OptionT.pure_some heard
-    exact ⟨_, _, _, _, _, first, early, EIO.toBaseIO_eq_ok.mp raw, decode_iff.mp accepted, last, timely⟩
+    exact ⟨_, _, _, _, _, OptionT.lift_some hFirst, early,
+      EIO.toBaseIO_eq_ok.mp raw, decode_iff.mp accepted, last, timely⟩
 
 variable {identity : Option String} {authority : RouteAuthority} {allowed : String → Bool}
 
@@ -115,18 +116,11 @@ private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
         row.elapsedMs.isNone && row.observedElapsedMs.isNone && !row.subject.isEmpty) = true := by
   unfold handle at handled
   cases decoded : decodeRequest request <;> rw [decoded] at handled
-  case none =>
-    obtain ⟨heq, _⟩ := EIO.pure_ok handled
-    cases heq
-    cases ok
+  case none => cases (EIO.pure_ok handled).1; cases ok
   rename_i q
-  dsimp only at handled
-  obtain ⟨res, t', hAuth, rest⟩ := EIO.bind_ok handled
+  obtain ⟨res, _, hAuth, rest⟩ := EIO.bind_ok handled
   cases res with
-  | none =>
-    obtain ⟨heq, _⟩ := EIO.pure_ok rest
-    cases heq
-    cases ok
+  | none => cases (EIO.pure_ok rest).1; cases ok
   | some body =>
     obtain ⟨heq, rfl⟩ := EIO.pure_ok rest
     cases heq
@@ -136,10 +130,8 @@ private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
     cases out with
     | error => cases (OptionT.pure_some rest0).1
     | ok state =>
-      have observed := EIO.toBaseIO_eq_ok.mp observed
       obtain ⟨history, activation⟩ := state
-      dsimp only at rest0
-      obtain ⟨_, u', g1, rest1⟩ := OptionT.bind_some rest0
+      obtain ⟨_, _, g1, rest1⟩ := OptionT.bind_some rest0
       obtain ⟨valid, rfl⟩ := OptionT.guard_some g1
       obtain ⟨permit, profile⟩ := Bool.and_eq_true_iff.mp valid
       obtain ⟨pin, access⟩ := ReservationScope.permitsWorker_iff.mp permit
@@ -147,22 +139,21 @@ private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
       | none => exact absurd (by simpa [ReservationScope.permits] using access) (nonempty_scope decoded)
       | some scope =>
         obtain ⟨rfl, claimant⟩ := ReservationScope.permits_scoped_iff.mp access
-        obtain ⟨answer, v, hCall, tail⟩ := OptionT.bind_some rest1
+        obtain ⟨answer, _, hCall, tail⟩ := OptionT.bind_some rest1
         have lookup := EIO.lift_BaseIO_ok (OptionT.lift_some hCall)
         cases answer with
         | error => cases (OptionT.pure_some tail).1
         | ok found =>
-          have lookup := EIO.toBaseIO_eq_ok.mp lookup
           cases found with
           | none => cases (EIO.pure_ok tail).1
           | some items =>
-            obtain ⟨_, v', g2, tail⟩ := OptionT.bind_some tail
+            obtain ⟨_, _, g2, tail⟩ := OptionT.bind_some tail
             obtain ⟨encodable, rfl⟩ := OptionT.guard_some g2
-            obtain ⟨_, v'', g3, tail⟩ := OptionT.bind_some tail
+            obtain ⟨_, _, g3, tail⟩ := OptionT.bind_some tail
             obtain ⟨_, rfl⟩ := OptionT.guard_some g3
             obtain ⟨heq1, rfl⟩ := EIO.pure_ok tail
-            have hbody := Option.some.inj heq1
-            exact ⟨q, items, ⟨_, _, pin, observed, claimant, profile, lookup⟩, hbody.symm,
+            exact ⟨q, items, ⟨_, _, pin, EIO.toBaseIO_eq_ok.mp observed, claimant, profile,
+              EIO.toBaseIO_eq_ok.mp lookup⟩, (Option.some.inj heq1).symm,
               (Bool.and_eq_true_iff.mp encodable).2⟩
 
 /-- The reply codec preserves the fields carried by the protocol on a

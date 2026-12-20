@@ -283,18 +283,6 @@ public inductive Value (Profile Binding : Type) where
   /-- The evaluator's observation of that request. -/
   | reply (reply : Reply)
 
-/-- Local signature for each participant in `EvaluationStart`. -/
-public abbrev localSig (Profile Binding : Type) : Mech.LocalSig :=
-  EndpointSteps.uniformLocalSig Unit (Value Profile Binding)
-
-/-- Network signature for `EvaluationStart`. -/
-public abbrev sig (Profile Binding : Type) : Mech.Sig Role :=
-  EndpointSteps.uniformSig Role Unit (Value Profile Binding)
-
-/-- The single local state variable of each participant. -/
-public abbrev cell {Profile Binding : Type} : (localSig Profile Binding).Var (Value Profile Binding) :=
-  EndpointSteps.uniformVar ()
-
 /-- Evaluator reply relation lifted to `Value Profile Binding`. -/
 @[expose] public def replyRel (observed : Request Profile Binding → Reply → Prop) :
     Value Profile Binding → Value Profile Binding → Prop
@@ -305,11 +293,12 @@ open _root_.Hydra.Sessions
 
 /-- One synchronous call. The evaluator computes the reply from the received request. -/
 @[expose] public def exchange (observed : Request Profile Binding → Reply → Prop) :
-    Languages.Mech.Choreography Role (sig Profile Binding) Empty Empty :=
+    Languages.Mech.Choreography Role (RequestReplyChoreo.sig Role (Value Profile Binding)) Empty Empty :=
   RequestReplyChoreo.exchange .caller .evaluator (by decide) (replyRel observed)
 
 /-- A role's synchronous program for the call. -/
-public abbrev Endpoint (Profile Binding : Type) := Process Role (localSig Profile Binding) Empty Empty
+public abbrev Endpoint (Profile Binding : Type) :=
+  Process Role (RequestReplyChoreo.localSig (Value Profile Binding)) Empty Empty
 
 /-- Project the two communication prefixes to the caller and evaluator roles. -/
 @[expose] public def endpoints (observed : Request Profile Binding → Reply → Prop) (role : Role) :
@@ -317,13 +306,15 @@ public abbrev Endpoint (Profile Binding : Type) := Process Role (localSig Profil
   RequestReplyChoreo.endpoints .caller .evaluator (by decide) (replyRel observed) role
 
 /-- The synchronous network configuration for one start exchange. -/
-public abbrev Configuration (Profile Binding : Type) := Cfg Role (sig Profile Binding) Empty Empty
+public abbrev Configuration (Profile Binding : Type) :=
+  Cfg Role (RequestReplyChoreo.sig Role (Value Profile Binding)) Empty Empty
 
 /-- Labels recording communication of the exact request and its result. -/
 public abbrev Label (_Profile _Binding : Type) := Cfg.TrLabel.{0} Role Empty
 
 /-- Execute the projected network with the embedded observation relation. -/
-public def endpointLts {Profile Binding : Type} : LTS (Configuration Profile Binding) (Label Profile Binding) :=
+public abbrev endpointLts {Profile Binding : Type} :
+    LTS (Configuration Profile Binding) (Label Profile Binding) :=
   Cfg.lts
 
 /-- Load the caller's proposed profile and attempt. -/
@@ -339,11 +330,11 @@ public theorem exchange_trace (observed : Request Profile Binding → Reply → 
       (endpointLts (Profile := Profile) (Binding := Binding)).MTr (initial observed request evaluatorValue)
         [.com .caller .evaluator (.request request : Value Profile Binding),
          .com .evaluator .caller (.reply answer : Value Profile Binding)] final ∧
-      final.store .caller () = .reply answer ∧ ∀ role, final.net role = .nil := by
-  obtain ⟨final, run, hcaller, _, done⟩ :=
+      final.store .caller () = .reply answer ∧ ∀ role, final.net role = .nil :=
+  let ⟨final, run, hcaller, _, done⟩ :=
     RequestReplyChoreo.trace Role.caller Role.evaluator (by decide) (replyRel observed)
       (req := .request request) (resp := .reply answer) heard
       (fun | .caller, _ => .request request | .evaluator, _ => evaluatorValue) rfl
-  exact ⟨final, run, hcaller, done⟩
+  ⟨final, run, hcaller, done⟩
 
 end Hydra.Protocol.EvaluationStart

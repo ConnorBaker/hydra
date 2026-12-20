@@ -1,3 +1,4 @@
+import Grpc
 import Grpc.Health
 import HydraCompletionSQLite.Reserved
 import HydraNixExecution.ExecutionAuthority

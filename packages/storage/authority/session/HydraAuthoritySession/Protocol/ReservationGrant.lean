@@ -4,7 +4,6 @@ public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraAuthority.GrantProposal
 public import HydraAuthority.Protocol.ReservationGrant
-public import HydraSessions.EndpointSteps
 public import HydraSessions.RequestReplyChoreo
 
 /-!
@@ -158,23 +157,6 @@ public inductive Value (Input : Type) where
   /-- The authority's response. -/
   | response (result : Result)
 
-/-- Local signature for each participant in `ReservationGrant`. -/
-public abbrev localSig (Input : Type) : Mech.LocalSig :=
-  Hydra.Sessions.RequestReplyChoreo.localSig (Value Input)
-
-/-- Network signature for `ReservationGrant`. -/
-public abbrev sig (Input : Type) : Mech.Sig Role :=
-  Hydra.Sessions.RequestReplyChoreo.sig Role (Value Input)
-
-/-- The single local state variable of each participant. -/
-public abbrev cell {Input : Type} : (localSig Input).Var (Value Input) :=
-  Hydra.Sessions.RequestReplyChoreo.cell
-
-/-- The authority operation in the choreography. -/
-public inductive Operation where
-  /-- Evaluate reservation and grant against the received proposal. -/
-  | reserveGrant
-
 /-- Authority reply relation lifted to `Value Input`. -/
 @[expose] public def replyRel (Observed : Input → Result → Prop) :
     Value Input → Value Input → Prop
@@ -184,26 +166,26 @@ public inductive Operation where
 /-- The global syntax of one reliable call. The authority computes its answer
 from the proposal it receives. -/
 public def exchange (Observed : Input → Result → Prop) :
-    Languages.Mech.Choreography Role (sig Input) Empty Empty :=
-  Hydra.Sessions.RequestReplyChoreo.exchange .planner .authority (by intro h; cases h)
-    (replyRel Observed)
+    Languages.Mech.Choreography Role (Hydra.Sessions.RequestReplyChoreo.sig Role (Value Input)) Empty Empty :=
+  Hydra.Sessions.RequestReplyChoreo.exchange .planner .authority (by decide) (replyRel Observed)
 
 /-- A role-local program for the synchronous call. -/
-public abbrev Endpoint (Input : Type) := Process Role (localSig Input) Empty Empty
+public abbrev Endpoint (Input : Type) :=
+  Process Role (Hydra.Sessions.RequestReplyChoreo.localSig (Value Input)) Empty Empty
 
 /-- Project the exchange to its planner and authority roles. -/
 public def endpoints (Observed : Input → Result → Prop) (role : Role) : Endpoint Input :=
-  Hydra.Sessions.RequestReplyChoreo.endpoints .planner .authority (by intro h; cases h)
-    (replyRel Observed) role
+  Hydra.Sessions.RequestReplyChoreo.endpoints .planner .authority (by decide) (replyRel Observed) role
 
 /-- The synchronous network configurations for the call. -/
-public abbrev Configuration (Input : Type) := Cfg Role (sig Input) Empty Empty
+public abbrev Configuration (Input : Type) :=
+  Cfg Role (Hydra.Sessions.RequestReplyChoreo.sig Role (Value Input)) Empty Empty
 
 /-- Concrete network observations of exchanged proposals and replies. -/
 public abbrev Label (_Input : Type) := Cfg.TrLabel.{0} Role Empty
 
 /-- Native CSLib transitions, with the authority reply constrained by `Observed`. -/
-public def endpointLts {Input : Type} : LTS (Configuration Input) (Label Input) :=
+public abbrev endpointLts {Input : Type} : LTS (Configuration Input) (Label Input) :=
   Cfg.lts
 
 /-- Start the projected call with an arbitrary authority store and the planner's proposal. -/
@@ -220,11 +202,11 @@ public theorem exchange_trace (Observed : Input → Result → Prop) (proposal :
       (endpointLts (Input := Input)).MTr (initial Observed proposal authorityValue)
         [.com .planner .authority (.proposal proposal : Value Input),
          .com .authority .planner (.response answer : Value Input)] final ∧
-      final.store .planner () = .response answer ∧ ∀ role, final.net role = .nil := by
-  obtain ⟨final, htrace, hplanner, _, hdone⟩ := Hydra.Sessions.RequestReplyChoreo.trace
-    Role.planner Role.authority (by intro h; cases h) (replyRel Observed)
+      final.store .planner () = .response answer ∧ ∀ role, final.net role = .nil :=
+  let ⟨final, htrace, hplanner, _, hdone⟩ := Hydra.Sessions.RequestReplyChoreo.trace
+    Role.planner Role.authority (by decide) (replyRel Observed)
     (req := .proposal proposal) (resp := .response answer) heard
     (fun | Role.planner, _ => .proposal proposal | Role.authority, _ => authorityValue) rfl
-  exact ⟨final, htrace, hplanner, hdone⟩
+  ⟨final, htrace, hplanner, hdone⟩
 
 end Hydra.Protocol.ReservationGrant

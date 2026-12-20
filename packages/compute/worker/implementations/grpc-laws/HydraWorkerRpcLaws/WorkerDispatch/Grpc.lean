@@ -26,31 +26,13 @@ public theorem via_observation {scope : String}
       .ok (.ok (.observation (some snap))) t := by
   simp only [ScopedTransport.viaGrpc, Client.viaGrpc] at sent
   have hbase := BaseIO.toIO_eq_ok.mp sent
-  apply Triple.of_BaseIO hbase
-  refine Triple.bind (Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope).toBaseIO _
-    (fun r u => match r with
-      | .ok reply => Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s = .ok reply u
-      | .error _ => True) ?_ ?_
-  · refine Triple.intro fun w hw => ?_
-    rw [hw]
-    exact (Spec.toBaseIO_EIO (Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope) _ estack⟨⟩).le_wp s (by
-      rw [EIO.wp_apply_eq]
-      cases hcall : Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s with
-      | ok r u => exact rfl
-      | error e u => trivial)
-  · intro x
-    cases x with
-    | error cause =>
-      exact Triple.pure (Except.error (Hydra.Agent.Control.Failure.unobserved cause) :
-          Except Hydra.Agent.Control.Failure Hydra.Agent.Control.Reply)
-        fun _ _ hres _ => by cases hres
-    | ok reply =>
-      exact Triple.pure (reply.mapError failure)
-        fun _ hcall hres ht => by
-          subst ht
-          cases reply with
-          | error => cases hres
-          | ok r => cases hres; exact hcall
+  rw [BaseIO.bind_eq, EIO.toBaseIO_eq] at hbase
+  cases hcall : Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s <;> rw [hcall] at hbase
+  · obtain ⟨heq, rfl⟩ := BaseIO.pure_mk_iff.mp hbase
+    rename_i reply _
+    cases reply <;> cases heq
+    rfl
+  · cases (BaseIO.pure_mk_iff.mp hbase).1
 
 end GrpcObservation
 

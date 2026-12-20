@@ -28,26 +28,14 @@ public abbrev Message (check : Q → R → Bool) (q : Q) :=
 
 /-- A completed positive exchange of the projected endpoints, independent
 of the initial contents of the receiving service's message cell. -/
-public def Delivered (check : Q → R → Bool) (q : Q) (r : R) : Prop :=
-  ∀ old : Value Q R, ∃ events final,
-    (serviceLts (Request := Q) (Reply := R)).MTr
-      (initial (fun request receipt => check request receipt = true) q old) events final ∧
-    (∀ role, final.net role = .nil) ∧ final.store .client () = .response q r
+public abbrev Delivered (check : Q → R → Bool) (q : Q) (r : R) : Prop :=
+  AuthorityCall.Delivered (fun request receipt => check request receipt = true) q r
 
 variable {check : Q → R → Bool} {q sent : Q} {r : R}
 
 /-- Successful projection gives exactly the checked certificates. -/
-public theorem delivered_iff : Delivered check q r ↔ check q r = true := by
-  constructor
-  · intro delivery
-    obtain ⟨_, _, trace, done, heard⟩ := delivery (.request q)
-    obtain ⟨reply, _, stored, _, ok⟩ := service_completed_trace trace done
-    obtain rfl := (Value.response.inj (stored.symm.trans heard)).2
-    exact ok
-  · intro ok old
-    obtain ⟨final, trace, stored, done⟩ :=
-      service_trace (answers := fun x y => check x y = true) (request := q) (reply := r) ok old
-    exact ⟨_, final, trace, done, stored⟩
+public theorem delivered_iff : Delivered check q r ↔ check q r = true :=
+  AuthorityCall.delivered_iff
 
 /-- Any accepting local trace is precisely one call and its matching
 projected reply. Even a valid certificate for another call cannot

@@ -2,9 +2,10 @@ module
 
 public import HydraWorker.NamedAuthority
 public import HydraWorkerRpc.NamedAuthority.Generated
-public import HydraWorkerRpc.Grpc.Wire
+public import HydraWorkerRpc.Grpc.DispatchCodec
 public import HydraWorker.ReservationScope.Core
 public import HydraTransport.Grpc
+import HydraTransport.Proto.Strict
 
 /-! Every invocation gets a fresh challenge, including a retry for the
 same dispatch after an ambiguous claim. -/
@@ -14,7 +15,8 @@ public section
 namespace Hydra.Agent.NamedAuthority.Grpc
 
 open Hydra.Agent.Control (DispatchHandle)
-open hydra_worker_v1 (HeldDispatch)
+open Hydra.Agent.Grpc (decodeHandle encodeHandle serveUncompressedUnary)
+open Hydra.Transport.Proto.Strict (canonicalUInt64)
 open hydra_authority_v1 (AuthorityRequest AuthorityReply)
 
 private def service := "hydra.authority.v1.NamedAuthority"
@@ -23,43 +25,29 @@ private def maxRequest := 32768
 private def maxReply := maxRequest + 16
 private def maxReceived := 2 * maxReply
 
-private def encodeDispatch (h : DispatchHandle) : ByteArray :=
-  HeldDispatch.encode ⟨toString h.key.request, toString h.key.generation,
-    toString h.dispatch.operation, toString h.dispatch.claimant,
-    toString h.dispatch.assignment, h.dispatch.descriptor⟩
-
 /-- Canonical request, including the exact launch descriptor and assignment. -/
 def encodeRequest (token : ByteArray) (route : Route) (command : Command) : ByteArray :=
   let base : AuthorityRequest := {
     invocation := token, history := route.history, scope := route.scope, claimant := toString route.claimant }
   AuthorityRequest.encode <| match command with
     | .verify => { base with operation := 1 }
-    | .permission h => { base with operation := 2, dispatch := encodeDispatch h }
-    | .current h => { base with operation := 3, dispatch := encodeDispatch h }
-    | .claim h => { base with operation := 4, dispatch := encodeDispatch h }
-    | .claimAt h i => { base with operation := 8, dispatch := encodeDispatch h, «instance» := i.text }
-    | .retire h => { base with operation := 5, dispatch := encodeDispatch h }
+    | .permission h => { base with operation := 2, dispatch := encodeHandle h }
+    | .current h => { base with operation := 3, dispatch := encodeHandle h }
+    | .claim h => { base with operation := 4, dispatch := encodeHandle h }
+    | .claimAt h i => { base with operation := 8, dispatch := encodeHandle h, «instance» := i.text }
+    | .retire h => { base with operation := 5, dispatch := encodeHandle h }
     | .resolve h decision =>
       let tag : UInt32 := match decision with
         | .succeeded => 1
         | .failed => 2
         | .cancelled => 3
-      { base with operation := 6, dispatch := encodeDispatch h, decision := tag }
-    | .release h => { base with operation := 7, dispatch := encodeDispatch h }
-
-private def number (text : String) : Except String UInt64 := do
-  let some n := text.toNat? | throw "invalid named authority identifier"
-  unless n < UInt64.size do throw "named authority identifier exceeds uint64"
-  return n.toUInt64
+      { base with operation := 6, dispatch := encodeHandle h, decision := tag }
+    | .release h => { base with operation := 7, dispatch := encodeHandle h }
 
 private def decodeDispatch (bytes : ByteArray) (claimant : UInt64) : Except String DispatchHandle := do
-  let wire ← HeldDispatch.decode bytes
-  let some assignment := wire.assignment.toNat? | throw "invalid named assignment"
-  unless !wire.profile.trimAscii.isEmpty && wire.profile.utf8ByteSize ≤ 16384 do
-    throw "invalid named descriptor size"
-  -- Re-encoding also checks that the dispatch names the route claimant.
-  return ⟨⟨← number wire.request, ← number wire.generation⟩,
-    ⟨← number wire.operation, claimant, assignment, wire.profile⟩⟩
+  let h ← decodeHandle bytes
+  unless h.dispatch.claimant == claimant do throw "unexpected named authority claimant"
+  return h
 
 /-- Reject extra fields and noncanonical numbers by comparing the
 reconstructed typed request byte for byte. -/
@@ -68,7 +56,7 @@ def decodeRequest (bytes : ByteArray) : Except String (Route × Command) := do
   let wire ← AuthorityRequest.decode bytes
   unless wire.invocation.size == 32 && ReservationScope.valid wire.history &&
       ReservationScope.valid wire.scope do throw "invalid named authority invocation or route"
-  let route : Route := ⟨wire.history, wire.scope, ← number wire.claimant⟩
+  let route : Route := ⟨wire.history, wire.scope, ← canonicalUInt64 wire.claimant "named authority identifier"⟩
   let command : Command ← if wire.operation == 1 then pure .verify else do
     let h ← decodeDispatch wire.dispatch route.claimant
     match wire.operation with
@@ -131,17 +119,8 @@ def register (server : _root_.Grpc.Server) (call : Call) : _root_.Grpc.Server :=
 
 /-- Serve a protected network. Authentication is a deployment obligation. -/
 def serve (host : String) (port : UInt16) (call : Call) : IO Unit :=
-  let server := register { _root_.Grpc.Server.empty with maxMsgSize := maxRequest } call
-  let handler : H2.StreamHandler := server.handlerFor
-  Hydra.Transport.Grpc.listenH2c { host, port } <|
-    Hydra.Transport.Grpc.limitUnaryRequest maxRequest fun stream headers data ended sent => do
-      if ended then
-        let frame := Bytes.Slice.ofByteArray data
-        unless (Bytes.BE.readU32 frame 1).any (fun size => size.toNat + 5 == data.size) &&
-            frame.get! 0 == 0 do
-          let status := _root_.Grpc.Status.invalidArgument "expected one uncompressed authority request"
-          return { headers := _root_.Grpc.Metadata.trailersOnly status }
-      handler stream headers data ended sent
+  serveUncompressedUnary host port maxRequest "expected one uncompressed authority request" <|
+    register { _root_.Grpc.Server.empty with maxMsgSize := maxRequest } call
 
 private def unaryEndpoint : Hydra.Transport.Grpc.UnaryEndpoint :=
   ⟨service, method, "named authority", maxReply, maxReceived⟩

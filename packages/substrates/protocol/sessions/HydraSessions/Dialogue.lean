@@ -2,7 +2,6 @@ module
 
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
-public import HydraSessions.EndpointSteps
 public import HydraSessions.Transcript
 
 /-! Literal two-party communications. Projection determines all synchronous
@@ -13,11 +12,13 @@ open Hydra.Sessions
 
 namespace Hydra.Protocol.Dialogue
 
-open Cslib Cslib.StatefulProcesses EndpointSteps
+open Cslib Cslib.StatefulProcesses
 
 /-- The two participants of a dialogue. -/
 public inductive Role where
+  /-- The initiating caller role. -/
   | client
+  /-- The responding service role. -/
   | service
   deriving DecidableEq
 
@@ -26,50 +27,42 @@ public inductive Role where
   | .client => .service
   | .service => .client
 
-/-- Local signature for each participant in a dialogue. -/
-public abbrev localSig (Val : Type) : Mech.LocalSig :=
-  Transcript.localSig Val
-
-/-- Network signature for a dialogue. -/
-public abbrev sig (Val : Type) : Mech.Sig Role :=
-  Transcript.sig Role Val
-
-/-- The single local state variable of each participant. -/
-public abbrev cell {Val : Type} : (localSig Val).Var Val :=
-  Transcript.cell
-
-public abbrev Store (Val : Type) := (sig Val).Store
-public abbrev Global (Val : Type) := Languages.Mech.Choreography Role (sig Val) Empty Empty
-public abbrev Endpoint (Val : Type) := Process Role (localSig Val) Empty Empty
-public abbrev Configuration (Val : Type) := Cfg Role (sig Val) Empty Empty
+/-- Private stores for both participants in a dialogue. -/
+public abbrev Store (Val : Type) := (Transcript.sig Role Val).Store
+/-- Global choreography type for a dialogue. -/
+public abbrev Global (Val : Type) := Languages.Mech.Choreography Role (Transcript.sig Role Val) Empty Empty
+/-- Projected local process type for a dialogue participant. -/
+public abbrev Endpoint (Val : Type) := Process Role (Transcript.localSig Val) Empty Empty
+/-- Synchronous configuration of a dialogue network. -/
+public abbrev Configuration (Val : Type) := Cfg Role (Transcript.sig Role Val) Empty Empty
+/-- Synchronous transition label for a dialogue. -/
 public abbrev Label (_Val : Type) := Cfg.TrLabel.{0} Role Empty
+
+/-- Transcript specification for literal two-party dialogues mediated by `.client`. -/
+@[expose] public def spec {Val : Type} (sender : Val → Role) : Transcript.Spec Role Val where
+  roles v := (sender v, (sender v).other)
+  distinct v := by cases sender v <;> decide
+  hub := .client
+  viaHub v := by cases h : sender v <;> simp [Role.other]
 
 variable {Val : Type}
 
-public theorem roles_distinct (sender : Val → Role) (v : Val) :
-    (sender v, (sender v).other).1 ≠ (sender v, (sender v).other).2 := by
-  cases sender v <;> decide
-
-private theorem via_client (sender : Val → Role) (v : Val) :
-    (sender v, (sender v).other).1 = .client ∨ (sender v, (sender v).other).2 = .client := by
-  cases h : sender v <;> simp [Role.other]
-
 /-- Each value has a fixed sender. -/
 @[expose] public def exchange (sender : Val → Role) (messages : List Val) : Global Val :=
-  Transcript.exchange (fun v => (sender v, (sender v).other)) (roles_distinct sender) messages
+  (spec sender).exchange messages
 
 /-- Project one endpoint in the fragment of literal two-party exchanges. -/
-@[expose] public def project (role : Role) : Global Val → Option (Endpoint Val) :=
+public abbrev project (role : Role) : Global Val → Option (Endpoint Val) :=
   StraightLine.project role
 
 /-- The local program for this role. -/
 @[expose] public def endpoint (sender : Val → Role) (messages : List Val) (role : Role) : Endpoint Val :=
-  Transcript.endpoint (fun v => (sender v, (sender v).other)) (roles_distinct sender) messages role
+  (spec sender).endpoint messages role
 
 /-- Local sends and receives are obtained by projecting the same choreography. -/
 public theorem endpoint_projection (sender : Val → Role) (messages : List Val) (role : Role) :
     project role (exchange sender messages) = some (endpoint sender messages role) :=
-  Transcript.endpoint_projection (fun v => (sender v, (sender v).other)) (roles_distinct sender) messages role
+  (spec sender).endpoint_projection messages role
 
 /-- Synchronous CSLib semantics on the projected processes. -/
 @[expose] public def network (Val : Type) : LTS (Configuration Val) (Label Val) :=
@@ -86,8 +79,7 @@ variable {sender : Val → Role} {messages : List Val} {store : Store Val}
 public theorem trace (sender : Val → Role) (messages : List Val) (store : Store Val) :
     ∃ final, (network Val).MTr ⟨endpoint sender messages, store⟩
       (messages.map (label sender)) final ∧ ∀ role, final.net role = .nil :=
-  let ⟨final, run, _, done⟩ :=
-    Transcript.trace (fun v => (sender v, (sender v).other)) (roles_distinct sender) messages store
+  let ⟨final, run, _, done⟩ := (spec sender).trace messages store
   ⟨final, run, done⟩
 
 /-- Every finite run consumes a prefix and leaves exactly the projected
@@ -95,14 +87,12 @@ suffix, even if execution stops between a request and its reply. -/
 public theorem residual (run : (network Val).MTr ⟨endpoint sender messages, store⟩ events final) :
     ∃ prior rest, messages = prior ++ rest ∧ events = prior.map (label sender) ∧
       final.net = endpoint sender rest :=
-  Transcript.residual (fun v => (sender v, (sender v).other)) (roles_distinct sender)
-    .client (via_client sender) run
+  (spec sender).residual run
 
 /-- No completed network can omit, reorder or invent a communication. -/
 public theorem completed_trace
     (run : (network Val).MTr ⟨endpoint sender messages, store⟩ events final)
     (done : ∀ role, final.net role = .nil) : events = messages.map (label sender) :=
-  Transcript.completed_trace (fun v => (sender v, (sender v).other)) (roles_distinct sender)
-    .client (via_client sender) run done
+  (spec sender).completed_trace run done
 
 end Hydra.Protocol.Dialogue

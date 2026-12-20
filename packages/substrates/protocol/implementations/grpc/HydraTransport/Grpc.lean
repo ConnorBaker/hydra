@@ -385,6 +385,72 @@ def UnaryEndpoint.callCheckedAddressBefore (spec : UnaryEndpoint) (host : String
     (checkedUnary spec host request)
   return checked.map Subtype.val
 
+/-- Classified error returned by a checked unary gRPC client call. -/
+inductive UnaryError where
+  /-- Transport, socket, or deadline failure before a checked reply was obtained. -/
+  | transport (message : String)
+  /-- Peer returned a non-OK gRPC status. -/
+  | rpc (status : _root_.Grpc.Status)
+  /-- Reply framing, header/trailer validation, or protobuf decoding failed. -/
+  | invalidReply (message : String)
+
+/-- Render a `UnaryError` for debugging diagnostics. -/
+instance : Repr UnaryError where
+  reprPrec err _ := match err with
+    | .transport message => f!"Hydra.Transport.Grpc.UnaryError.transport {repr message}"
+    | .rpc status => f!"Hydra.Transport.Grpc.UnaryError.rpc ⟨{status.code.toUInt32}, {repr status.message}⟩"
+    | .invalidReply message => f!"Hydra.Transport.Grpc.UnaryError.invalidReply {repr message}"
+
+/-- Render a human-readable diagnostic for a unary gRPC error. -/
+def UnaryError.toString : UnaryError → String
+  | .transport message => message
+  | .rpc status => s!"gRPC status {status.code.toUInt32}: {status.message}"
+  | .invalidReply message => message
+
+/-- Project a checked `CallResult` or framing error through `decode`.
+Non-OK gRPC statuses become `.rpc`, and framing or decoding failures become `.invalidReply`. -/
+@[expose] def projectChecked {α : Type} (decode : ByteArray → Except String α) :
+    Except String _root_.Grpc.CallResult → Except UnaryError α
+  | .error cause => .error (.invalidReply cause)
+  | .ok result =>
+    if result.status.code == .ok then
+      (decode result.message).mapError .invalidReply
+    else
+      .error (.rpc result.status)
+
+/-- Execute a checked unary call action and classify transport errors,
+non-OK gRPC statuses, and framing or payload decoding failures. -/
+def UnaryEndpoint.receiveChecked {α : Type}
+    (call : IO (Except String _root_.Grpc.CallResult))
+    (decode : ByteArray → Except String α) : IO (Except UnaryError α) := do
+  match ← call.toBaseIO with
+  | .error cause => return .error (.transport cause.toString)
+  | .ok checked => return projectChecked decode checked
+
+/-- Send one unary request on an owned connection to `endpoint` before `deadline`,
+verify response framing, and decode the reply payload. -/
+def UnaryEndpoint.receiveCheckedBefore {α : Type} (spec : UnaryEndpoint)
+    (endpoint : Endpoint) (deadline : Nat) (request : ByteArray)
+    (decode : ByteArray → Except String α)
+    (authority : String := endpoint.authority)
+    (resolve : AddressResolver := systemResolve) : IO (Except UnaryError α) :=
+  UnaryEndpoint.receiveChecked
+    (spec.callCheckedBefore endpoint deadline request authority resolve) decode
+
+/-- Send one unary request on an owned connection to an already-resolved IPv4 address
+before `deadline`, verify response framing, and decode the reply payload. -/
+def UnaryEndpoint.receiveCheckedAddressBefore {α : Type} (spec : UnaryEndpoint)
+    (host : String) (address : SocketAddressV4) (deadline : Nat) (request : ByteArray)
+    (decode : ByteArray → Except String α) : IO (Except UnaryError α) :=
+  UnaryEndpoint.receiveChecked
+    (spec.callCheckedAddressBefore host address deadline request) decode
+
+/-- Serve a unary gRPC server over cleartext HTTP/2 with an encoded request
+size limit enforced before peer half-close. -/
+def serveUnaryH2c (host : String) (port : UInt16) (maxRequestBytes : Nat)
+    (server : _root_.Grpc.Server) : IO Unit :=
+  listenH2c { host, port } (limitUnaryRequest maxRequestBytes server.handlerFor)
+
 open Hydra.Protocol.AuthorityCall (receiveOne?)
 
 /-- Invoke the handler only with the request that reached the reply phase

@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Grpc
 public import Proto
 
 @[expose] public section
@@ -123,35 +122,5 @@ def ControlReply.decode (b : ByteArray) : Except String ControlReply := do
     evidence := (Proto.Wire.fieldBytes? fields 6).getD ByteArray.empty
     reservation_scope := (Proto.Wire.fieldString? fields 7).getD ""
   }
-
-/-- Service `RealizationWorker` client stub (typed). -/
-structure RealizationWorkerStub where
-  channel : Grpc.Channel
-
-namespace RealizationWorkerStub
-
-/-- Unary `Control`: `ControlRequest` → `ControlReply`. -/
-def Control (self : RealizationWorkerStub) (req : ControlRequest) : IO (Except String ControlReply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.worker.v1.RealizationWorker" "Control" (ControlRequest.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return ControlReply.decode res.message
-
-end RealizationWorkerStub
-
-/-- Register a typed unary handler for `RealizationWorker/Control`. -/
-def registerRealizationWorkerControl (s : Grpc.Server)
-    (h : ControlRequest → IO (ControlReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.worker.v1.RealizationWorker" "Control" fun reqBytes => do
-    match ControlRequest.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (ControlReply.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `RealizationWorker/Control`. -/
-def registerRealizationWorkerControlWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → ControlRequest → IO (ControlReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.worker.v1.RealizationWorker" "Control"
-    ControlRequest.decode ControlReply.encode h
 
 end hydra_worker_v1

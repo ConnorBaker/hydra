@@ -3,7 +3,6 @@ module
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraElasticity.WarmPool
-public import HydraSessions.EndpointSteps
 public import HydraSessions.Transcript
 
 /-!
@@ -15,7 +14,7 @@ observations and the order between gate changes and provider writes.
 
 namespace Hydra.Protocol.WarmPool
 
-open Cslib Cslib.StatefulProcesses EndpointSteps
+open Cslib Cslib.StatefulProcesses
 
 open Hydra.Controller.WarmPool
 
@@ -61,44 +60,40 @@ public inductive Message where
 
 open _root_.Hydra.Sessions
 
-/-- Local signature for each participant in the warm pool choreography. -/
-public abbrev localSig : Mech.LocalSig :=
-  Transcript.localSig Message
+/-- Transcript specification for scaler-mediated warm-pool exchanges. -/
+@[expose] public def spec : Transcript.Spec Role Message where
+  roles := Message.roles
+  distinct m := by cases m <;> simp [Message.roles]
+  hub := .scaler
+  viaHub m := by cases m <;> simp [Message.roles]
 
-/-- Network signature for the warm pool choreography. -/
-public abbrev sig : Mech.Sig Role :=
-  Transcript.sig Role Message
-
-/-- The single local state variable of each participant. -/
-public abbrev cell : localSig.Var Message :=
-  Transcript.cell
-
-public abbrev Global := Languages.Mech.Choreography Role sig Empty Empty
-
-public abbrev Endpoint := Process Role localSig Empty Empty
-
-public abbrev Configuration := Cfg Role sig Empty Empty
-
+/-- Global choreography type for warm-pool turns. -/
+public abbrev Global := Languages.Mech.Choreography Role (Transcript.sig Role Message) Empty Empty
+/-- Projected local process type for a warm-pool participant. -/
+public abbrev Endpoint := Process Role (Transcript.localSig Message) Empty Empty
+/-- Synchronous configuration of a warm-pool network. -/
+public abbrev Configuration := Cfg Role (Transcript.sig Role Message) Empty Empty
+/-- Synchronous transition label for a warm-pool network. -/
 public abbrev Label := Cfg.TrLabel.{0} Role Empty
-
-public abbrev Store := sig.Store
+/-- Private stores of all warm-pool participants. -/
+public abbrev Store := (Transcript.sig Role Message).Store
 
 /-- The literal choreography selected by a transcript. -/
 @[expose] public def exchange (messages : List Message) : Global :=
-  Transcript.exchange Message.roles (fun m => by cases m <;> simp [Message.roles]) messages
+  spec.exchange messages
 
 /-- A participant skips exchanges between the other two roles. -/
-@[expose] public def project (role : Role) : Global → Option Endpoint :=
+public abbrev project (role : Role) : Global → Option Endpoint :=
   StraightLine.project role
 
 /-- Local programs for the scaler and its two independent services. -/
 @[expose] public def endpoint (messages : List Message) (role : Role) : Endpoint :=
-  Transcript.endpoint Message.roles (fun m => by cases m <;> simp [Message.roles]) messages role
+  spec.endpoint messages role
 
 /-- Each local program is a projection of the same global choreography. -/
 public theorem endpoint_projection (messages : List Message) (role : Role) :
     project role (exchange messages) = some (endpoint messages role) :=
-  Transcript.endpoint_projection Message.roles (fun m => by cases m <;> simp [Message.roles]) messages role
+  spec.endpoint_projection messages role
 
 /-- Synchronous communication by the projected roles. -/
 @[expose] public def network : LTS Configuration Label :=
@@ -110,17 +105,12 @@ public theorem endpoint_projection (messages : List Message) (role : Role) :
 
 variable {messages : List Message} {store : Store}
 
-private theorem via_scaler (m : Message) :
-    m.roles.1 = .scaler ∨ m.roles.2 = .scaler := by
-  cases m <;> simp [Message.roles]
-
 /-- Any supplied transcript can be delivered, even one unsupported by the
 reconciler. The terminating programs leave no further actions. -/
 public theorem trace (messages : List Message) (store : Store) :
     ∃ final, network.MTr ⟨endpoint messages, store⟩ (messages.map Message.label) final ∧
       ∀ role, final.net role = .nil :=
-  let ⟨final, run, _, done⟩ :=
-    Transcript.trace Message.roles (fun m => by cases m <;> simp [Message.roles]) messages store
+  let ⟨final, run, _, done⟩ := spec.trace messages store
   ⟨final, run, done⟩
 
 /-- Every prefix follows the global order. In particular, neither service
@@ -130,15 +120,13 @@ public theorem residual {events final}
     (run : network.MTr ⟨endpoint messages, store⟩ events final) :
     ∃ prior rest, messages = prior ++ rest ∧ events = prior.map Message.label ∧
       final.net = endpoint rest :=
-  Transcript.residual Message.roles (fun m => by cases m <;> simp [Message.roles])
-    .scaler via_scaler run
+  spec.residual run
 
 /-- A terminating projection cannot skip a communication. -/
 public theorem completed_trace {events final}
     (run : network.MTr ⟨endpoint messages, store⟩ events final)
     (done : ∀ role, final.net role = .nil) : events = messages.map Message.label :=
-  Transcript.completed_trace Message.roles (fun m => by cases m <;> simp [Message.roles])
-    .scaler via_scaler run done
+  spec.completed_trace run done
 
 /-- The call arguments of one contraction, including both write guards.
 A negative close is represented so the omitted-check example can be run. -/

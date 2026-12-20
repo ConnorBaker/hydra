@@ -123,8 +123,11 @@ public theorem read_failure_stops (after : Phase OperationId Claimant Descriptor
 /-- A successful follow-up may stop after enumeration or look up one listed generation.
 The lookup can lose eligibility or expose a replacement. The decision can see a later state. -/
 public inductive FollowUp (keys : List Key) (lookup : State OperationId Claimant Descriptor) where
+  /-- Stop after the scoped key enumeration. -/
   | observeOnly
+  /-- Look up a listed key that no longer has a pending dispatch. -/
   | missing (key : Key) (listed : key ∈ keys) (absent : lookup.pendingDispatch key = none)
+  /-- Look up a listed key, dispatch its work, and resolve the reported outcome. -/
   | work (key : Key) (listed : key ∈ keys) (dispatch : Dispatch OperationId Claimant Descriptor)
       (found : lookup.pendingDispatch key = some dispatch) (outcome : Outcome)
       (decisionState : State OperationId Claimant Descriptor)
@@ -184,25 +187,36 @@ public theorem Cycle.sessionPath [DecidableEq Claimant] (cycle : Cycle Operation
 
 /-- Roles in one reconciliation exchange. -/
 public inductive Role where
+  /-- The reconciler orchestrating discovery, dispatch, and resolution. -/
   | scheduler
+  /-- The authority answering scoped reads and guarded resolutions. -/
   | authority
+  /-- The worker executing an assigned dispatch and reporting an outcome. -/
   | worker
   deriving DecidableEq
 
 /-- The messages of the finite choreography. The authority's read and resolution
 replies carry values from their stated observations. -/
 public inductive Payload (OperationId Claimant Descriptor : Type) where
+  /-- Request eligible generation keys in scope. -/
   | requestKeys
+  /-- Return the enumerated generation keys. -/
   | keys (keys : List Key)
+  /-- Request the current dispatch for one generation key. -/
   | requestDispatch (key : Key)
+  /-- Return the optional dispatch found for `key`. -/
   | dispatch (key : Key) (answer : Option (Dispatch OperationId Claimant Descriptor))
+  /-- Send a dispatch assignment to the worker. -/
   | assignment (key : Key) (dispatch : Dispatch OperationId Claimant Descriptor)
+  /-- Receive a worker outcome report for `identity`. -/
   | workerReport (identity : Identity) (outcome : Outcome)
+  /-- Submit a reported outcome for guarded resolution. -/
   | resolve (key : Key) (claimant : Claimant) (assignment : Authorized.Assignment) (outcome : Outcome)
+  /-- Return the authoritative resolution receipt. -/
   | receipt (key : Key) (value : Authorized.ResolveResult)
 
 /-- The sender and receiver of each global message. -/
-public def Payload.roles : Payload OperationId Claimant Descriptor → Role × Role
+@[expose] public def Payload.roles : Payload OperationId Claimant Descriptor → Role × Role
   | .requestKeys | .requestDispatch _ | .resolve .. => (.scheduler, .authority)
   | .keys _ | .dispatch .. | .receipt .. => (.authority, .scheduler)
   | .assignment .. => (.scheduler, .worker)
@@ -224,10 +238,6 @@ public def Message.payload {before after : Phase OperationId Claimant Descriptor
     some (.resolve key work.claimant work.assignment outcome)
   | .resolutionReply key _ _ receipt => some (.receipt key receipt)
 
-private theorem Payload.roles_distinct (payload : Payload OperationId Claimant Descriptor) :
-    payload.roles.1 ≠ payload.roles.2 := by
-  cases payload <;> simp [roles]
-
 /-- The finite exchange sends the scoped keys, optionally retrieves one dispatch,
 and records the matching worker report and guarded decision when there is work. -/
 public def Cycle.messages [DecidableEq Claimant] (cycle : Cycle OperationId Claimant Descriptor) :
@@ -241,36 +251,32 @@ public def Cycle.messages [DecidableEq Claimant] (cycle : Cycle OperationId Clai
      .workerReport (key, dispatch.assignment) outcome,
      .resolve key dispatch.claimant dispatch.assignment outcome, .receipt key receipt]
 
-/-- Local signature for each participant in `Reconciliation`. -/
-public abbrev localSig (OperationId Claimant Descriptor : Type) : Mech.LocalSig :=
-  Hydra.Sessions.Transcript.localSig (Payload OperationId Claimant Descriptor)
-
-/-- Network signature for `Reconciliation`. -/
-public abbrev sig (OperationId Claimant Descriptor : Type) : Mech.Sig Role :=
-  Hydra.Sessions.Transcript.sig Role (Payload OperationId Claimant Descriptor)
-
-/-- The single local cell of each participant. -/
-public abbrev cell {OperationId Claimant Descriptor : Type} :
-    (localSig OperationId Claimant Descriptor).Var (Payload OperationId Claimant Descriptor) :=
-  Hydra.Sessions.Transcript.cell
+/-- Transcript specification for scheduler-mediated reconciliation. -/
+@[expose] public def spec (OperationId Claimant Descriptor : Type) :
+    Hydra.Sessions.Transcript.Spec Role (Payload OperationId Claimant Descriptor) where
+  roles := Payload.roles
+  distinct p := by cases p <;> simp [Payload.roles]
+  hub := .scheduler
+  viaHub p := by cases p <;> simp [Payload.roles]
 
 /-- The global language of the CSLib reconciliation example. -/
 public abbrev Choreography (OperationId Claimant Descriptor : Type) :=
-  Languages.Mech.Choreography Role (sig OperationId Claimant Descriptor) Empty Empty
+  Languages.Mech.Choreography Role
+    (Hydra.Sessions.Transcript.sig Role (Payload OperationId Claimant Descriptor)) Empty Empty
 
 /-- Interpret a finite message list as literal global communications in CSLib. -/
-public def payloadChoreography (messages : List (Payload OperationId Claimant Descriptor)) :
+@[expose] public def payloadChoreography (messages : List (Payload OperationId Claimant Descriptor)) :
     Choreography OperationId Claimant Descriptor :=
-  Hydra.Sessions.Transcript.exchange Payload.roles Payload.roles_distinct messages
+  (spec OperationId Claimant Descriptor).exchange messages
 
 /-- A concrete global exchange in CSLib. A `Cycle` selects one permitted finite
 branch and supplies its observations, including an empty dispatch if eligibility changed. -/
-public def Cycle.exchange [DecidableEq Claimant] (cycle : Cycle OperationId Claimant Descriptor) :
+@[expose] public def Cycle.exchange [DecidableEq Claimant] (cycle : Cycle OperationId Claimant Descriptor) :
     Choreography OperationId Claimant Descriptor := payloadChoreography cycle.messages
 
 /-- The role process for this message fragment. -/
 public abbrev Endpoint (OperationId Claimant Descriptor : Type) :=
-  Process Role (localSig OperationId Claimant Descriptor) Empty Empty
+  Process Role (Hydra.Sessions.Transcript.localSig (Payload OperationId Claimant Descriptor)) Empty Empty
 
 /-- Project literal communications between distinct roles in this finite fragment. -/
 public abbrev project (role : Role) :
@@ -278,20 +284,20 @@ public abbrev project (role : Role) :
   Hydra.Sessions.StraightLine.project role
 
 /-- The local program induced by the communication prefixes of `exchange`. -/
-public def Cycle.endpoint [DecidableEq Claimant]
+@[expose] public def Cycle.endpoint [DecidableEq Claimant]
     (cycle : Cycle OperationId Claimant Descriptor) (role : Role) :
     Endpoint OperationId Claimant Descriptor :=
-  Hydra.Sessions.Transcript.endpoint Payload.roles Payload.roles_distinct cycle.messages role
+  (spec OperationId Claimant Descriptor).endpoint cycle.messages role
 
 /-- Projecting the global syntax gives each role its corresponding local program. -/
 public theorem Cycle.endpoint_projection [DecidableEq Claimant]
     (cycle : Cycle OperationId Claimant Descriptor) (role : Role) :
     project role cycle.exchange = some (cycle.endpoint role) :=
-  Hydra.Sessions.Transcript.endpoint_projection Payload.roles Payload.roles_distinct cycle.messages role
+  (spec OperationId Claimant Descriptor).endpoint_projection cycle.messages role
 
 /-- A configuration of the synchronous role programs. -/
 public abbrev Configuration (OperationId Claimant Descriptor : Type) :=
-  Cfg Role (sig OperationId Claimant Descriptor) Empty Empty
+  Cfg Role (Hydra.Sessions.Transcript.sig Role (Payload OperationId Claimant Descriptor)) Empty Empty
 
 /-- A concrete observed synchronous transition. -/
 public abbrev Label (_OperationId _Claimant _Descriptor : Type) :=
@@ -303,9 +309,9 @@ public def endpointLts (OperationId Claimant Descriptor : Type) :
   Cfg.lts
 
 /-- Interpret a payload as its synchronous observation. -/
-public def Payload.label (message : Payload OperationId Claimant Descriptor) :
+@[expose] public def Payload.label (message : Payload OperationId Claimant Descriptor) :
     Label OperationId Claimant Descriptor :=
-  Hydra.Sessions.Transcript.label Payload.roles message
+  .com message.roles.1 message.roles.2 message
 
 /-- Project and deliver a supplied list of messages in the synchronous network.
 This lemma is about delivery of the given messages. A typed path or authority
@@ -317,11 +323,10 @@ public theorem payloadsExchangeTrace (messages : List (Payload OperationId Claim
       (endpointLts OperationId Claimant Descriptor).MTr
         ⟨programs, fun _ _ => .requestKeys⟩ (messages.map Payload.label) final ∧
       ∀ role, final.net role = .nil := by
-  obtain ⟨final, trace, _, halted⟩ := Hydra.Sessions.Transcript.trace Payload.roles
-    Payload.roles_distinct messages (fun _ _ => .requestKeys)
-  exact ⟨Hydra.Sessions.Transcript.endpoint Payload.roles Payload.roles_distinct messages, final,
-    Hydra.Sessions.Transcript.endpoint_projection Payload.roles Payload.roles_distinct messages,
-    trace, halted⟩
+  obtain ⟨final, trace, _, halted⟩ := (spec OperationId Claimant Descriptor).trace
+    messages (fun _ _ => .requestKeys)
+  exact ⟨(spec OperationId Claimant Descriptor).endpoint messages, final,
+    (spec OperationId Claimant Descriptor).endpoint_projection messages, trace, halted⟩
 
 /-- The endpoint network can deliver the observations of any finite successful cycle in order.
 All its local programs terminate after the last rendezvous. -/
@@ -330,8 +335,8 @@ public theorem Cycle.exchangeTrace [DecidableEq Claimant]
     ∃ final, (endpointLts OperationId Claimant Descriptor).MTr
       ⟨cycle.endpoint, fun _ _ => .requestKeys⟩ (cycle.messages.map Payload.label) final ∧
       ∀ role, final.net role = .nil := by
-  obtain ⟨final, trace, _, halted⟩ := Hydra.Sessions.Transcript.trace Payload.roles
-    Payload.roles_distinct cycle.messages (fun _ _ => .requestKeys)
+  obtain ⟨final, trace, _, halted⟩ := (spec OperationId Claimant Descriptor).trace
+    cycle.messages (fun _ _ => .requestKeys)
   exact ⟨final, trace, halted⟩
 
 end Hydra.Protocol.Reconciliation

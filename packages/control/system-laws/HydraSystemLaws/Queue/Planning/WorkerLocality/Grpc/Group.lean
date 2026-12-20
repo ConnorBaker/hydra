@@ -4,7 +4,6 @@ public import HydraSystemLaws.Queue.Planning.WorkerLocality.Grpc.Exchange
 public import HydraWorkerRpc.Grpc.Footprint.Group
 public import HydraNixExecution.LaunchScope.Footprint
 import all HydraWorkerRpc.Grpc.Footprint.Group
-import all HydraQueueRpc.Planning.WorkerLocality
 import all HydraSystemLaws.Queue.Planning.WorkerLocality.Grpc.Exchange
 import all HydraNixExecution.LaunchScope.Footprint
 public import HydraFoundationProof.WP
@@ -181,23 +180,13 @@ public def answers (obs : Observer) (s t : World) (q : Query) (n : Nat) : Prop :
 /-- Complete the projected endpoints, leaving a response attributed to
 the supplied query, independently of the previous service cell. -/
 public def Delivered (obs : Observer) (s t : World) (sent heard : Query) (n : Nat) : Prop :=
-  ∀ old : Value Query Nat, ∃ events final,
-    serviceLts.MTr (initial (answers obs s t) sent old) events final ∧
-    (∀ role, final.net role = .nil) ∧ final.store .client () = .response heard n
+  sent = heard ∧ Hydra.Protocol.AuthorityCall.Delivered (answers obs s t) sent n
 
 /-- No change to proposal order is possible, even if every descriptor
 and the reported number would be unchanged. -/
 public theorem exchange_iff {sent heard : Query} :
-    Delivered obs s t sent heard n ↔ sent = heard ∧ answers obs s t sent n := by
-  constructor
-  · intro delivered
-    obtain ⟨_, _, path, done, read⟩ := delivered (.request sent)
-    obtain ⟨_, _, stored, _, measured⟩ := service_completed_trace path done
-    cases stored.symm.trans read
-    exact ⟨rfl, measured⟩
-  · rintro ⟨rfl, measured⟩ old
-    obtain ⟨final, path, heard, done⟩ := service_trace measured old
-    exact ⟨_, final, path, done, heard⟩
+    Delivered obs s t sent heard n ↔ sent = heard ∧ answers obs s t sent n :=
+  and_congr_right fun _ => Hydra.Protocol.AuthorityCall.delivered_iff
 
 /-- A failed or absent callback cannot support even a zero answer. -/
 public theorem unavailable {sent heard : Query}

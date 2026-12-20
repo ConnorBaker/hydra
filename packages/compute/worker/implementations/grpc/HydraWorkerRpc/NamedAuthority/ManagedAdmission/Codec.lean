@@ -17,21 +17,31 @@ open Hydra.Agent.Recovery (Claim ExecutionIdentity)
 
 open hydra_authority_v1 (ManagedAdmissionRequest ManagedAdmissionReply)
 
+/-- Operation kind for managed admission calls. -/
 inductive Operation where
+  /-- Claim execution permission for an instance-bound dispatch. -/
   | claim
+  /-- Read whether a launchable claim already exists for the dispatch. -/
   | readLaunchable
   deriving DecidableEq
 
+/-- Typed request command for managed admission. -/
 structure Command where
+  /-- Admission operation to perform. -/
   operation : Operation
+  /-- Worker instance identity bound to the claim. -/
   worker : WorkerInstance
+  /-- Exact held dispatch handle. -/
   handle : DispatchHandle
+  /-- Execution boundary and occurrence identity. -/
   occurrence : ExecutionIdentity
   deriving DecidableEq
 
 /-- The decoder checks the route and exposes the command's claimant match. -/
 structure RoutedCommand (route : Route) where
+  /-- Decoded admission command. -/
   val : Command
+  /-- Proof that the dispatch claimant matches the configured route claimant. -/
   assigned : val.handle.dispatch.claimant = route.claimant
 
 /-- A claim carries a comparison receipt. A positive read carries the
@@ -45,10 +55,8 @@ def maxRequest := 131072
 
 def maxReply := 262144
 
-private def identityPart (value : String) : Except String String := do
-  unless !value.isEmpty && value.utf8ByteSize ≤ 4096 do
-    throw "invalid managed admission identity"
-  return value
+private def identityPart (value : String) : Except String String :=
+  Hydra.Agent.Grpc.nonEmptyBounded Hydra.Agent.Grpc.maxIdentityBytes "managed admission identity" value
 
 def encodeRequest (nonce : ByteArray) (route : Route) (command : Command) : ByteArray :=
   ManagedAdmissionRequest.encode {

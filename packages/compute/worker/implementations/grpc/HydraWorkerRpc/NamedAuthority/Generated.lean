@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Grpc
 public import Proto
 
 @[expose] public section
@@ -83,65 +82,5 @@ def WorkerRouteReceipt.decode (b : ByteArray) : Except String WorkerRouteReceipt
   return {
     echo := (Proto.Wire.fieldBytes? fields 1).getD ByteArray.empty
   }
-
-/-- Service `NamedAuthority` client stub (typed). -/
-structure NamedAuthorityStub where
-  channel : Grpc.Channel
-
-namespace NamedAuthorityStub
-
-/-- Unary `Invoke`: `AuthorityRequest` → `AuthorityReply`. -/
-def Invoke (self : NamedAuthorityStub) (req : AuthorityRequest) : IO (Except String AuthorityReply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.authority.v1.NamedAuthority" "Invoke" (AuthorityRequest.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return AuthorityReply.decode res.message
-
-end NamedAuthorityStub
-
-/-- Register a typed unary handler for `NamedAuthority/Invoke`. -/
-def registerNamedAuthorityInvoke (s : Grpc.Server)
-    (h : AuthorityRequest → IO (AuthorityReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.authority.v1.NamedAuthority" "Invoke" fun reqBytes => do
-    match AuthorityRequest.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (AuthorityReply.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `NamedAuthority/Invoke`. -/
-def registerNamedAuthorityInvokeWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → AuthorityRequest → IO (AuthorityReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.authority.v1.NamedAuthority" "Invoke"
-    AuthorityRequest.decode AuthorityReply.encode h
-
-/-- Service `WorkerRoute` client stub (typed). -/
-structure WorkerRouteStub where
-  channel : Grpc.Channel
-
-namespace WorkerRouteStub
-
-/-- Unary `Check`: `AuthorityRequest` → `WorkerRouteReceipt`. -/
-def Check (self : WorkerRouteStub) (req : AuthorityRequest) : IO (Except String WorkerRouteReceipt) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.authority.v1.WorkerRoute" "Check" (AuthorityRequest.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return WorkerRouteReceipt.decode res.message
-
-end WorkerRouteStub
-
-/-- Register a typed unary handler for `WorkerRoute/Check`. -/
-def registerWorkerRouteCheck (s : Grpc.Server)
-    (h : AuthorityRequest → IO (WorkerRouteReceipt × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.authority.v1.WorkerRoute" "Check" fun reqBytes => do
-    match AuthorityRequest.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (WorkerRouteReceipt.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `WorkerRoute/Check`. -/
-def registerWorkerRouteCheckWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → AuthorityRequest → IO (WorkerRouteReceipt × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.authority.v1.WorkerRoute" "Check"
-    AuthorityRequest.decode WorkerRouteReceipt.encode h
 
 end hydra_authority_v1

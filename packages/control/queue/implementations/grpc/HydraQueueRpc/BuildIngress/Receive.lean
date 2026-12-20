@@ -6,6 +6,7 @@ public import HydraQueueRpc.BuildIngress.Correlation
 public import HydraQueueRpc.BuildIngress.Wire
 public import HydraTransport.Grpc
 public import HydraTransport.Grpc.Varint
+public import HydraTransport.Proto.Canonical
 
 /-! Exact Submit and Observe replies for the retained request bytes. -/
 
@@ -88,8 +89,8 @@ private def grant? (bytes : ByteArray) : Option Grant := do
   let (operation, bs) ← takeScalar 8 bytes.data.toList
   let (assignment, bs) ← takeText 2 bs
   let (held, []) ← takeScalar 24 bs | none
-  let n ← assignment.toNat?
-  guard (toString n = assignment ∧ held ≤ 1)
+  let .ok n := Hydra.Transport.Proto.Strict.canonicalNat assignment "assignment" | none
+  guard (held ≤ 1)
   return ⟨operation, n, held == 1⟩
 
 private def decision? : UInt64 → Option Hydra.Completion.Observation
@@ -131,7 +132,7 @@ The reply reader checks the echo, including the scoped token and both key fields
 def expectationQuery (id : Identity) (key : Key) : ByteArray :=
   let scope := encodeString (encodeString ByteArray.empty 1 id.authority) 2 id.history
   let identity := encodeString (encodeString scope 3 id.scope) 4 id.token
-  encodeBytes (encodeBytes ByteArray.empty 1 identity) 2 (keyBytes key)
+  encodeBytes (Hydra.Transport.Proto.fieldBytes 1 identity) 2 (keyBytes key)
 
 /-- The transport-independent expectation returned by this reader. -/
 abbrev CheckedExpectation := Hydra.Controller.BuildIngress.CheckedExpectation

@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Grpc
 public import Proto
 
 @[expose] public section
@@ -174,35 +173,5 @@ def ManagedReply.decode (b : ByteArray) : Except String ManagedReply := do
     offers := (Proto.Wire.fieldBytes? fields 12).getD ByteArray.empty
     registration := (Proto.Wire.fieldString? fields 13).getD ""
   }
-
-/-- Service `ManagedAuthority` client stub (typed). -/
-structure ManagedAuthorityStub where
-  channel : Grpc.Channel
-
-namespace ManagedAuthorityStub
-
-/-- Unary `Invoke`: `ManagedRequest` → `ManagedReply`. -/
-def Invoke (self : ManagedAuthorityStub) (req : ManagedRequest) : IO (Except String ManagedReply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.authority.v1.ManagedAuthority" "Invoke" (ManagedRequest.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return ManagedReply.decode res.message
-
-end ManagedAuthorityStub
-
-/-- Register a typed unary handler for `ManagedAuthority/Invoke`. -/
-def registerManagedAuthorityInvoke (s : Grpc.Server)
-    (h : ManagedRequest → IO (ManagedReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.authority.v1.ManagedAuthority" "Invoke" fun reqBytes => do
-    match ManagedRequest.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (ManagedReply.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `ManagedAuthority/Invoke`. -/
-def registerManagedAuthorityInvokeWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → ManagedRequest → IO (ManagedReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.authority.v1.ManagedAuthority" "Invoke"
-    ManagedRequest.decode ManagedReply.encode h
 
 end hydra_authority_v1

@@ -20,8 +20,11 @@ open Hydra.Protocol.EvaluationPages (Cursor)
 
 /-- The portion of a parent evaluation assigned to one child attempt. -/
 public structure Binding (Name Source : Type) where
+  /-- The parent evaluation attempt owning this shard. -/
   parent : Attempt
+  /-- The subset of names delegated to this shard. -/
   scope : Set Name
+  /-- The immutable evaluation source for this shard. -/
   source : Source
 
 /-- The exact child attempt and profile selected for a scoped binding. -/
@@ -57,17 +60,24 @@ public theorem Assignment.confirmed_binding (assignment : Assignment Profile Nam
 /-- Scope submitted to the parent together with the cited child terminal and
 domain evidence. The terminal count alone only describes the report stream. -/
 public structure Claim (Name Outcome Evidence : Type) where
+  /-- The names covered by this shard claim. -/
   covered : Set Name
+  /-- The terminal marker observed on the child journal. -/
   terminal : Terminal Outcome
+  /-- Domain evidence backing the coverage claim. -/
   evidence : Evidence
 
 /-- Application policies used by the shard consumer. A coverage check must
 interpret evidence at the exact assignment and its sealed journal. -/
 public structure Policy (assignment : Assignment Profile Name Source)
     (Report Outcome Evidence : Type) where
+  /-- Validated begin responses permitted for this shard assignment. -/
   observedBegin : EvaluationStart.Request Profile (Binding Name Source) → EvaluationStart.Reply → Prop
+  /-- Names attributed to each reported item. -/
   reportNames : Report → Set Name
+  /-- Predicate selecting successful child outcomes. -/
   successful : Outcome → Prop
+  /-- Domain authorization predicate on shard claims. -/
   certifies : Claim Name Outcome Evidence → Prop
 
 /-- The supplied claim matches the retained terminal and passes the scoped
@@ -75,9 +85,13 @@ coverage policy. The page session separately establishes that it was drained. -/
 public structure Claim.Authorized {assignment : Assignment Profile Name Source}
     (policy : Policy assignment Report Outcome Evidence) (cursor : Cursor (Binding Name Source) Outcome)
     (claim : Claim Name Outcome Evidence) : Prop where
+  /-- The retained cursor terminal matches the claimed terminal. -/
   sameTerminal : cursor.terminal = some claim.terminal
+  /-- The terminal outcome is successful under the policy. -/
   success : policy.successful claim.terminal.outcome
+  /-- The claimed names stay within the assigned shard scope. -/
   subset : claim.covered ⊆ assignment.binding.scope
+  /-- The policy certifies the claim and its evidence. -/
   certificate : policy.certifies claim
 
 /-- The local consumer first confirms the begin, then pulls the bound stream,
@@ -180,7 +194,9 @@ public theorem Path.no_publication_on_failure {cursor : Cursor (Binding Name Sou
 /-- The consumer and the authority assembling the parent discovery. The begin
 and page exchanges use the consumer and the child journal instead. -/
 public inductive Role where
+  /-- The consumer publishing a verified shard claim. -/
   | consumer
+  /-- The parent authority receiving the claim. -/
   | parent
   deriving DecidableEq
 
@@ -190,39 +206,26 @@ public abbrev Publication (Profile Name Source Outcome Evidence : Type) :=
 
 open _root_.Hydra.Sessions
 
-/-- Local signature for each participant in `EvaluationShard`. -/
-public abbrev localSig (Profile Name Source Outcome Evidence : Type) : Mech.LocalSig :=
-  Transcript.localSig (Publication Profile Name Source Outcome Evidence)
-
-/-- Network signature for `EvaluationShard`. -/
-public abbrev sig (Profile Name Source Outcome Evidence : Type) : Mech.Sig Role :=
-  Transcript.sig Role (Publication Profile Name Source Outcome Evidence)
-
-/-- The single local state variable of each participant. -/
-public abbrev cell {Profile Name Source Outcome Evidence : Type} :
-    (localSig Profile Name Source Outcome Evidence).Var (Publication Profile Name Source Outcome Evidence) :=
-  Transcript.cell
-
-public abbrev Choreography (Profile Name Source Outcome Evidence : Type) :=
-  Languages.Mech.Choreography Role (sig Profile Name Source Outcome Evidence) Empty Empty
-
-public abbrev Endpoint (Profile Name Source Outcome Evidence : Type) :=
-  Process Role (localSig Profile Name Source Outcome Evidence) Empty Empty
+/-- Transcript specification for consumer-to-parent shard claim publication. -/
+@[expose] public def spec (Profile Name Source Outcome Evidence : Type) :
+    Transcript.Spec Role (Publication Profile Name Source Outcome Evidence) where
+  roles _ := (.consumer, .parent)
+  distinct _ := by decide
+  hub := .consumer
+  viaHub _ := .inl rfl
 
 /-- After checking the child journal, hand the claim to the parent. This
 communication conveys evidence and does not specify the parent's durable
 merge or the response to a conflict among shards. -/
 @[expose] public def exchange (publication : Publication Profile Name Source Outcome Evidence) :
-    Choreography Profile Name Source Outcome Evidence :=
-  Transcript.exchange (fun _ => (.consumer, .parent)) (fun _ => by decide) [publication]
+    Languages.Mech.Choreography Role
+      (Transcript.sig Role (Publication Profile Name Source Outcome Evidence)) Empty Empty :=
+  (spec Profile Name Source Outcome Evidence).exchange [publication]
 
 /-- The projected endpoint programs for handing off one checked claim. -/
 @[expose] public def endpoints (publication : Publication Profile Name Source Outcome Evidence) (role : Role) :
-    Endpoint Profile Name Source Outcome Evidence :=
-  Transcript.endpoint (fun _ => (.consumer, .parent)) (fun _ => by decide) [publication] role
-
-public abbrev Configuration (Profile Name Source Outcome Evidence : Type) :=
-  Cfg Role (sig Profile Name Source Outcome Evidence) Empty Empty
+    Process Role (Transcript.localSig (Publication Profile Name Source Outcome Evidence)) Empty Empty :=
+  (spec Profile Name Source Outcome Evidence).endpoint [publication] role
 
 /-- A finite communication of the verified claim to the parent, with both
 projected roles then finished. This is a synchronous network claim. -/
@@ -231,17 +234,15 @@ public theorem publication_trace {cursor : Cursor (Binding Name Source) Outcome}
     (path : Path policy (.starting .ready) (.published cursor claim)) :
     let publication := (assignment, claim)
     let lts := (Cfg.lts :
-      LTS (Configuration Profile Name Source Outcome Evidence) (Cfg.TrLabel.{0} Role Empty))
+      LTS (Cfg Role (Transcript.sig Role (Publication Profile Name Source Outcome Evidence)) Empty Empty)
+        (Cfg.TrLabel.{0} Role Empty))
     ∃ final, lts.MTr ⟨endpoints publication, fun _ _ => publication⟩
         [.com .consumer .parent publication] final ∧
       final.store .parent () = publication ∧ (∀ role, final.net role = .nil) ∧
       cursor.ordinal = claim.terminal.reportCount ∧ claim.Authorized policy cursor := by
   let publication := (assignment, claim)
   obtain ⟨final, run, storeEq, done⟩ :=
-    Transcript.trace (fun _ => (Role.consumer, Role.parent)) (fun _ => by decide)
-      [publication] (fun _ _ => publication)
-  refine ⟨final, run, ?_, done, path.publication.2.2⟩
-  rw [storeEq]
-  rfl
+    (spec Profile Name Source Outcome Evidence).trace [publication] (fun _ _ => publication)
+  exact ⟨final, run, by rw [storeEq]; rfl, done, path.publication.2.2⟩
 
 end Hydra.Protocol.EvaluationShard

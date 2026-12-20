@@ -20,14 +20,6 @@ provisioning supply the correspondence between these calls and a peer. -/
 
 open Hydra.WP Std.WP
 
-private theorem liftM_toBaseIO_ok {α : Type} {x : IO α} {s u : World} {r : Except IO.Error α}
-    (h : (liftM x.toBaseIO : IO (Except IO.Error α)) s = .ok r u) :
-    (∃ a, r = .ok a ∧ x s = .ok a u) ∨ (∃ e, r = .error e ∧ x s = .error e u) := by
-  rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq] at h
-  cases hx : x s with
-  | ok a s' => rw [hx] at h; dsimp only at h; cases h; exact .inl ⟨a, rfl, rfl⟩
-  | error e s' => rw [hx] at h; dsimp only at h; cases h; exact .inr ⟨e, rfl, rfl⟩
-
 namespace Hydra.Controller.NamedDelivery.Grpc
 
 open Store.NamedReceipt
@@ -56,8 +48,11 @@ public theorem handled {requested : Request}
   unfold handle at ok
   rw [decoded] at ok
   obtain ⟨value, u, read, rest⟩ := EIO.bind_ok ok
-  rcases liftM_toBaseIO_ok read with ⟨reply, rfl, called⟩ | ⟨e, rfl, _⟩
-  · dsimp only at rest
+  cases value with
+  | error => cases (EIO.pure_ok rest).1
+  | ok reply =>
+    have called := EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok read)
+    dsimp only at rest
     split at rest
     case isTrue => cases (EIO.pure_ok rest).1
     split at rest
@@ -80,7 +75,6 @@ public theorem handled {requested : Request}
       · contradiction
       · exact ⟨_, _, called, rfl, compared⟩
       · contradiction
-  · cases (EIO.pure_ok rest).1
 
 open Store.PublicationRefinement.Joint in
 /-- A pinned request decoded at the provisioned handler and a confirmation
@@ -352,8 +346,11 @@ public theorem handled {limit resolve input output q e} {s t : World}
   | some path =>
     rw [selected] at ok
     obtain ⟨value, u, read, rest⟩ := EIO.bind_ok ok
-    rcases liftM_toBaseIO_ok read with ⟨saved, rfl, loaded⟩ | ⟨e, rfl, _⟩
-    · dsimp only at rest
+    cases value with
+    | error => cases (EIO.pure_ok rest).1
+    | ok saved =>
+      have loaded := EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok read)
+      dsimp only at rest
       split at rest
       case isFalse => cases (EIO.pure_ok rest).1
       split at rest
@@ -362,6 +359,5 @@ public theorem handled {limit resolve input output q e} {s t : World}
       cases heq
       rw [faithful saved rfl] at loaded
       exact ⟨selection, receiver, path, rfl, loaded, loadAck_read loaded⟩
-    · cases (EIO.pure_ok rest).1
 
 end Hydra.Controller.NamedDelivery.Archive

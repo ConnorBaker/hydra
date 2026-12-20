@@ -5,6 +5,7 @@ public import Cslib.Languages.StatefulProcesses.Network
 public import HydraWorkerSession.Protocol.WorkerControl.Scoped
 import Mathlib.Data.List.Chain
 public import HydraSessions.EndpointSteps
+public import HydraSessions.StraightLine
 import all HydraWorkerSession.Protocol.WorkerControl
 import all HydraAuthority.WorkerExecution
 
@@ -16,7 +17,8 @@ not a claim about an RPC status, successful completion or transport. -/
 
 namespace Hydra.Protocol.WorkerControl.Exchange
 
-open Cslib Cslib.StatefulProcesses
+open Cslib Cslib.StatefulProcesses Hydra.Sessions
+open Hydra.Protocol.EndpointSteps
 open Hydra.WorkerExecution (Phase)
 open Scoped (Origin)
 
@@ -45,18 +47,13 @@ public inductive Value where
   | state (origin : Origin) (previous : Option (Phase × Command)) (phase : Phase)
 
 /-- Local signature for each participant in `WorkerControl.Exchange`. -/
-public abbrev localSig : Mech.LocalSig :=
-  EndpointSteps.uniformLocalSig Cell Value
-
+public abbrev localSig : Mech.LocalSig := uniformLocalSig Cell Value
 /-- Network signature for `WorkerControl.Exchange`. -/
-public abbrev sig : Mech.Sig Role :=
-  EndpointSteps.uniformSig Role Cell Value
-
+public abbrev sig : Mech.Sig Role := uniformSig Role Cell Value
 /-- The request cell in the local signature. -/
-public abbrev requestVar : localSig.Var Value := EndpointSteps.uniformVar .request
-
+public abbrev requestVar : localSig.Var Value := uniformVar .request
 /-- The state cell in the local signature. -/
-public abbrev stateVar : localSig.Var Value := EndpointSteps.uniformVar .state
+public abbrev stateVar : localSig.Var Value := uniformVar .state
 
 /-- Worker transition relation lifted to `Value × Value → Value → Prop`. -/
 @[expose] public def stepRel (verified : Origin → Prop) : Value × Value → Value → Prop
@@ -75,163 +72,57 @@ public abbrev Label := Cfg.TrLabel.{0} Role Empty
 /-- Private values of both participants. -/
 public abbrev Store := sig.Store
 
-/-- Commands determine the global program, with the verification predicate embedded in each step. -/
-public def exchange (verified : Origin → Prop) (o : Origin) : List Command → Global
-  | [] => .nil
+/-- Straight-line control script for a list of commands. -/
+@[expose] public def steps (verified : Origin → Prop) (o : Origin) :
+    List Command → List (StraightLine.Step Role sig Empty)
+  | [] => []
   | c :: cs =>
-    .pre (.com .controller (.val (.request o c)) .worker requestVar)
-    (.pre (.assign .worker stateVar (.call (stepRel verified) (.pair (.var requestVar) (.var stateVar))))
-    (.pre (.com .worker (.var stateVar) .controller stateVar) (exchange verified o cs)))
+    .com .controller (.val (.request o c)) .worker requestVar (by decide) ::
+    .assign .worker stateVar (.call (stepRel verified) (.pair (.var requestVar) (.var stateVar))) ::
+    .com .worker (.var stateVar) .controller stateVar (by decide) ::
+    steps verified o cs
+
+/-- Commands determine the global program, with the verification predicate embedded in each step. -/
+@[expose] public def exchange (verified : Origin → Prop) (o : Origin) (cs : List Command) : Global :=
+  StraightLine.toChoreo (steps verified o cs)
 
 /-- Project communications between distinct roles and local assignments. -/
-public def project (r : Role) : Global → Option Endpoint
-  | .nil => some .nil
-  | .pre (.com p e q x) rest => do
-    if p = q then none else
-      let k ← project r rest
-      if r = p then pure (.pre (.sendValue q e) k)
-      else if r = q then pure (.pre (.recvValue p x) k)
-      else pure k
-  | .pre (.assign p x e) rest => do
-    let k ← project r rest
-    if r = p then pure (.pre (.assign x e) k) else pure k
-  | _ => none
-
-private def sendBack (k : Role → Endpoint) : Role → Endpoint
-  | .controller => .pre (.recvValue .worker stateVar) (k .controller)
-  | .worker => .pre (.sendValue .controller (.var stateVar)) (k .worker)
-
-private def execute (verified : Origin → Prop) (k : Role → Endpoint) : Role → Endpoint
-  | .controller => sendBack k .controller
-  | .worker =>
-    .pre (.assign stateVar (.call (stepRel verified) (.pair (.var requestVar) (.var stateVar))))
-      (sendBack k .worker)
+public abbrev project (r : Role) : Global → Option Endpoint := StraightLine.project r
 
 /-- Each projected round uses the worker's previous observation as input. -/
-public def endpoints (verified : Origin → Prop) (o : Origin) : List Command → Role → Endpoint
-  | [], _ => .nil
-  | c :: cs, .controller =>
-    .pre (.sendValue .worker (.val (Value.request o c))) (execute verified (endpoints verified o cs) .controller)
-  | _ :: cs, .worker =>
-    .pre (.recvValue .controller requestVar) (execute verified (endpoints verified o cs) .worker)
+@[expose] public def endpoints (verified : Origin → Prop) (o : Origin) (cs : List Command) :
+    Role → Endpoint :=
+  StraightLine.endpoint (steps verified o cs)
 
 /-- Projection succeeds for every command list. -/
 public theorem endpoint_projection (verified : Origin → Prop) (o : Origin) (cs : List Command) (r : Role) :
-    project r (exchange verified o cs) = some (endpoints verified o cs r) := by
-  induction cs with
-  | nil => rfl
-  | cons c cs ih =>
-    cases r <;> simp [exchange, project, ih, endpoints, execute, sendBack]
+    project r (exchange verified o cs) = some (endpoints verified o cs r) :=
+  StraightLine.project_toChoreo (steps verified o cs) r
 
 /-- The only local computation interprets the existing command session. -/
-public def network : LTS Configuration Label :=
-  Cfg.lts
+@[expose] public def network : LTS Configuration Label := Cfg.lts
+
+private theorem touches_worker (verified : Origin → Prop) (o : Origin) (cs : List Command) :
+    ∀ st ∈ steps verified o cs, st.Touches .worker := by
+  induction cs with
+  | nil => intro _ h; cases h
+  | cons c cs ih =>
+    intro st h
+    simp only [steps, List.mem_cons] at h
+    rcases h with rfl | rfl | rfl | h
+    · exact .inr rfl
+    · exact rfl
+    · exact .inl rfl
+    · exact ih st h
 
 variable {verified : Origin → Prop} {o : Origin} {p q : Phase}
   {cs : List Command} {c : Command} {s : Store} {old : Option (Phase × Command)}
 
-private def received (o : Origin) (c : Command) (s : Store) : Store :=
-  s[⟨Role.worker, requestVar⟩ := Value.request o c]
-
-private def computed (o : Origin) (p : Phase) (c : Command) (q : Phase) (s : Store) : Store :=
-  (received o c s)[⟨Role.worker, stateVar⟩ := Value.state o (some (p,c)) q]
-
 private def returned (o : Origin) (p : Phase) (c : Command) (q : Phase) (s : Store) : Store :=
-  (computed o p c q s)[⟨Role.controller, stateVar⟩ := Value.state o (some (p,c)) q]
+  ((s[⟨Role.worker, requestVar⟩ := Value.request o c])[⟨Role.worker, stateVar⟩ :=
+    Value.state o (some (p, c)) q])[⟨Role.controller, stateVar⟩ := Value.state o (some (p, c)) q]
 
-private theorem request_step :
-    network.Tr ⟨endpoints verified o (c :: cs), s⟩ (.com .controller .worker (.request o c : Value))
-      ⟨execute verified (endpoints verified o cs), received o c s⟩ := by
-  exact .com (.com .pre .pre (by funext r; cases r <;> rfl)) (.val (Value.request o c)) rfl
-
-private theorem compute_step (stored : s .worker .state = .state o old p)
-    (step : Step (verified o) p c q) :
-    network.Tr ⟨execute verified (endpoints verified o cs), received o c s⟩ (.local .worker)
-      ⟨sendBack (endpoints verified o cs), computed o p c q s⟩ := by
-  refine .assign (.local rfl .pre (by funext r; cases r <;> rfl))
-    (.call (.pair (.var requestVar) (.var stateVar)) ?_) rfl
-  change stepRel verified (.request o c, s .worker .state) _
-  rw [stored]
-  exact ⟨rfl, rfl, rfl, rfl, step⟩
-
-private theorem response_step :
-    network.Tr ⟨sendBack (endpoints verified o cs), computed o p c q s⟩
-      (.com .worker .controller (.state o (some (p,c)) q : Value))
-      ⟨endpoints verified o cs, returned o p c q s⟩ := by
-  exact .com (.com .pre .pre (by funext r; cases r <;> rfl)) (.var stateVar) rfl
-
-open Hydra.Protocol.EndpointSteps
-
-variable {l : Label} {next : Configuration}
-
-private def isValEval {L : Mech.LocalSig.{0, 0}} : {γ : Type} → L.Expr γ → γ → Prop
-  | _, .val x => fun v => v = x
-  | _, _ => fun _ => True
-
-private theorem eval_val_of {L : Mech.LocalSig.{0, 0}} {σ : L.Store} {α} {x v : α}
-    (h : Mech.LocalSig.Expr.Eval σ (.val x) v) : v = x :=
-  @Mech.LocalSig.Expr.Eval.rec L σ (fun {γ} e v _ => @isValEval L γ e v)
-    (fun _ => rfl) (fun _ => trivial) (fun _ _ _ _ => trivial) (fun _ _ _ => trivial)
-    α (.val x) v h
-
-private theorem only_request
-    (h : network.Tr ⟨endpoints verified o (c :: cs), s⟩ l next) :
-    l = .com .controller .worker (.request o c : Value) ∧
-    next = ⟨execute verified (endpoints verified o cs), received o c s⟩ := by
-  change Cfg.Tr _ _ _ at h
-  cases l with
-  | «local» => exact (no_local (by intro r _ _ a; cases r <;> cases a <;> rfl) h).elim
-  | com r _ _ =>
-    cases h with
-    | com net ev update =>
-      cases net with
-      | com send recv hn =>
-        cases r <;> cases send
-        cases recv
-        have hv := eval_val_of ev
-        subst hv
-        exact ⟨rfl, cfg_eq (hn.trans (by funext r; cases r <;> rfl)) update⟩
-  | sel r _ _ =>
-    cases h with
-    | sel net _ => cases net with
-      | sel send _ _ => cases r <;> cases send
-
-private theorem only_response
-    (h : network.Tr ⟨sendBack (endpoints verified o cs), computed o p c q s⟩ l next) :
-    l = .com .worker .controller (.state o (some (p,c)) q : Value) ∧
-    next = ⟨endpoints verified o cs, returned o p c q s⟩ := by
-  change Cfg.Tr _ _ _ at h
-  cases l with
-  | «local» => exact (no_local (by intro r _ _ a; cases r <;> cases a <;> rfl) h).elim
-  | com r _ _ =>
-    cases h with
-    | com net ev update =>
-      cases net with
-      | com send recv hn =>
-        cases r <;> cases send
-        cases recv
-        rw [Mech.LocalSig.Expr.Eval.var_iff] at ev
-        subst ev
-        exact ⟨rfl, cfg_eq (hn.trans (by funext r; cases r <;> rfl)) update⟩
-  | sel r _ _ =>
-    cases h with
-    | sel net _ => cases net with
-      | sel send _ _ => cases r <;> cases send
-
-private def isPairEval {L : Mech.LocalSig.{0, 0}} (σ : L.Store) : {γ : Type} → L.Expr γ → γ → Prop
-  | _, .pair l r => fun p => l.Eval σ p.1 ∧ r.Eval σ p.2
-  | _, _ => fun _ => True
-
-private theorem eval_pair_of {L : Mech.LocalSig.{0, 0}} {σ : L.Store} {α β}
-    {left : L.Expr α} {right : L.Expr β} {p : α × β}
-    (h : Mech.LocalSig.Expr.Eval σ (.pair left right) p) :
-    left.Eval σ p.1 ∧ right.Eval σ p.2 :=
-  @Mech.LocalSig.Expr.Eval.rec L σ (fun {γ} e v _ => @isPairEval L σ γ e v)
-    (fun _ => trivial) (fun _ => trivial) (fun hl hr _ _ => ⟨hl, hr⟩) (fun _ _ _ => trivial)
-    (α × β) (.pair left right) p h
-
-private theorem stepRel_inv {verified : Origin → Prop} {o owner : Origin}
-    {old : Option (Phase × Command)} {p : Phase} {c : Command} {v : Value}
+private theorem stepRel_inv {owner : Origin} {v : Value}
     (h : stepRel verified (.request o c, .state owner old p) v) :
     owner = o ∧ ∃ q, Step (verified o) p c q ∧ v = .state o (some (p, c)) q := by
   cases v with
@@ -239,52 +130,15 @@ private theorem stepRel_inv {verified : Origin → Prop} {o owner : Origin}
   | state target prev q =>
     cases prev with
     | none => contradiction
-    | some pair =>
-      obtain ⟨before, command⟩ := pair
-      obtain ⟨rfl, rfl, rfl, rfl, step⟩ := h
-      exact ⟨rfl, q, step, rfl⟩
-
-private theorem only_compute {owner : Origin} (stored : s .worker .state = .state owner old p)
-    (h : network.Tr ⟨execute verified (endpoints verified o cs), received o c s⟩ l next) :
-    owner = o ∧ ∃ q, Step (verified o) p c q ∧ l = .local .worker ∧
-      next = ⟨sendBack (endpoints verified o cs), computed o p c q s⟩ := by
-  change Cfg.Tr _ _ _ at h
-  cases l with
-  | «local» r =>
-    cases h with
-    | condThen net | condElse net =>
-      cases net with
-      | «local» _ act _ => cases r <;> cases act
-    | assign net ev update =>
-      cases net with
-      | «local» _ act hn =>
-        cases r <;> cases act
-        rw [Mech.LocalSig.Expr.Eval.call_iff] at ev
-        obtain ⟨⟨fst, snd⟩, hpair, result⟩ := ev
-        obtain ⟨hfst, hsnd⟩ := eval_pair_of hpair
-        rw [Mech.LocalSig.Expr.Eval.var_iff] at hfst hsnd
-        subst hfst hsnd
-        change stepRel verified (.request o c, s .worker .state) _ at result
-        rw [stored] at result
-        obtain ⟨rfl, q, step, hv⟩ := stepRel_inv result
-        rw [hv] at update
-        exact ⟨rfl, q, step, rfl, cfg_eq (hn.trans (by funext r; cases r <;> rfl)) update⟩
-  | com r _ _ =>
-    cases h with
-    | com net _ _ => cases net with
-      | com send _ _ => cases r <;> cases send
-  | sel r _ _ =>
-    cases h with
-    | sel net _ => cases net with
-      | sel send _ _ => cases r <;> cases send
+    | some pair => obtain ⟨rfl, rfl, rfl, rfl, step⟩ := h; exact ⟨rfl, q, step, rfl⟩
 
 /-- Render both messages and one local computation for each
 (command, resulting phase), retaining the actual prior phase. -/
 public def labels (o : Origin) (p : Phase) : List (Command × Phase) → List Label
   | [] => []
-  | (c,q) :: tail =>
+  | (c, q) :: tail =>
     .com .controller .worker (.request o c : Value) :: .local .worker ::
-    .com .worker .controller (.state o (some (p,c)) q : Value) :: labels o q tail
+    .com .worker .controller (.state o (some (p, c)) q : Value) :: labels o q tail
 
 /-- The initial pair seeds the first phase. Its command field is ignored.
 Each edge is exactly a transition of the existing worker session. -/
@@ -298,13 +152,10 @@ private theorem reports_cons {events : List Label} {last : Phase}
     (h : Step (verified o) p c q) (tail : reports verified o q cs events last) :
     reports verified o p (c :: cs)
       (.com .controller .worker (.request o c : Value) :: .local .worker ::
-       .com .worker .controller (.state o (some (p,c)) q : Value) :: events) last := by
+       .com .worker .controller (.state o (some (p, c)) q : Value) :: events) last := by
   obtain ⟨log, rfl, rfl, rfl, ok⟩ := tail
-  refine ⟨(c,q) :: log, rfl, rfl, List.getLastD_cons, List.isChain_cons_cons.mpr ⟨h, ?_⟩⟩
+  refine ⟨(c, q) :: log, rfl, rfl, List.getLastD_cons, List.isChain_cons_cons.mpr ⟨h, ?_⟩⟩
   exact List.isChain_cons.mpr (List.isChain_cons.mp ok)
-
-private theorem reports_nil : reports verified o p [] [] p :=
-  ⟨[], rfl, rfl, rfl, by simp⟩
 
 /-- Both participants agree on the last observation, when there is one. -/
 @[expose] public def completed (o : Origin) (q : Phase) (finish : Configuration) : Prop :=
@@ -323,12 +174,24 @@ private theorem forward_log {log : List (Command × Phase)}
   | cons entry tail ih =>
     obtain ⟨c, mid⟩ := entry
     obtain ⟨step, rest⟩ := List.isChain_cons_cons.mp chain
-    have tailChain : ((Command.observe, mid) :: tail).IsChain fun a b =>
-        Step (verified o) a.2 b.1 b.2 :=
-      List.isChain_cons.mpr (List.isChain_cons.mp rest)
-    obtain ⟨finish, run, done⟩ :=
-      ih tailChain (s := returned o p c mid s) (old := some (p, c)) rfl (fun _ => rfl)
-    refine ⟨finish, .stepL request_step (.stepL (compute_step stored step) (.stepL response_step run)), ?_⟩
+    obtain ⟨finish, run, done⟩ := ih (List.isChain_cons.mpr (List.isChain_cons.mp rest))
+      (s := returned o p c mid s) (old := some (p, c)) rfl (fun _ => rfl)
+    have s1 : StraightLine.Step.Enabled (S := sig) (SelLabel := Empty)
+        (.com .controller (.val (.request o c)) .worker requestVar (by decide)) s
+        (.com .controller .worker (.request o c : Value)) _ := .com (by decide) (.val _) rfl rfl
+    have s2 : StraightLine.Step.Enabled (S := sig) (SelLabel := Empty)
+        (.assign .worker stateVar (.call (stepRel verified) (.pair (.var requestVar) (.var stateVar))))
+        _ (.local .worker) (s[⟨.worker, requestVar⟩ := .request o c][⟨.worker, stateVar⟩ :=
+          .state o (some (p, c)) mid]) :=
+      .assign (.call (.pair (.var _) (.var _)) (by
+        change stepRel verified (.request o c, s .worker .state) _
+        rw [stored]; exact ⟨rfl, rfl, rfl, rfl, step⟩)) rfl rfl
+    have s3 : StraightLine.Step.Enabled (S := sig) (SelLabel := Empty)
+        (.com .worker (.var stateVar) .controller stateVar (by decide)) _
+        (.com .worker .controller (.state o (some (p, c)) mid : Value)) (returned o p c mid s) :=
+      .com (by decide) (.var _) rfl rfl
+    refine ⟨finish, .stepL (StraightLine.head_step s1)
+      (.stepL (StraightLine.head_step s2) (.stepL (StraightLine.head_step s3) run)), ?_⟩
     simpa only [labels, List.map_cons, List.getLastD_cons] using done
 
 private theorem trace_log (h : Trace (verified o) p cs q) :
@@ -342,64 +205,57 @@ private theorem trace_log (h : Trace (verified o) p cs q) :
     refine ⟨(c, mid) :: log, rfl, List.getLastD_cons, List.isChain_cons_cons.mpr ⟨step, ?_⟩⟩
     exact List.isChain_cons.mpr (List.isChain_cons.mp ok)
 
-private theorem forward (h : Trace (verified o) p cs q)
-    (stored : s .worker .state = .state o old p)
-    (agreed : old ≠ none → s .controller .state = .state o old p) :
-    ∃ events finish, network.MTr ⟨endpoints verified o cs, s⟩ events finish ∧
-      completed o q finish ∧ reports verified o p cs events q := by
-  obtain ⟨log, rfl, rfl, chain⟩ := trace_log h
-  obtain ⟨finish, run, done⟩ := forward_log chain stored agreed
-  exact ⟨labels o p log, finish, run, done, log, rfl, rfl, rfl, chain⟩
-
-private theorem round_trip {owner : Origin} {events : List Label} {finish : Configuration}
+private theorem round_gt_inv {owner : Origin} {events : List Label} {finalStore : Store}
     (stored : s .worker .state = .state owner old p)
-    (run : network.MTr ⟨endpoints verified o (c :: cs), s⟩ events finish)
-    (halt : ∀ r, finish.net r = .nil) :
+    (gt : StraightLine.GlobalTrace (steps verified o (c :: cs)) s events finalStore) :
     owner = o ∧ ∃ mid tail, Step (verified o) p c mid ∧
       events = .com .controller .worker (.request o c : Value) :: .local .worker ::
-        .com .worker .controller (.state o (some (p,c)) mid : Value) :: tail ∧
-      network.MTr ⟨endpoints verified o cs, returned o p c mid s⟩ tail finish := by
-  cases run with
-  | refl => cases halt .controller
-  | stepL first more =>
-    obtain ⟨rfl, rfl⟩ := only_request first
-    cases more with
-    | refl => cases halt .controller
-    | stepL second remaining =>
-      obtain ⟨same, mid, step, rfl, rfl⟩ := only_compute stored second
-      cases remaining with
-      | refl => cases halt .controller
-      | stepL third tail =>
-        obtain ⟨rfl, rfl⟩ := only_response third
-        exact ⟨same, mid, _, step, rfl, tail⟩
+        .com .worker .controller (.state o (some (p, c)) mid : Value) :: tail ∧
+      StraightLine.GlobalTrace (steps verified o cs) (returned o p c mid s) tail finalStore := by
+  cases gt with | cons en1 gt1 => cases gt1 with | cons en2 gt2 => cases gt2 with | cons en3 gt3 =>
+    cases en1 with | com _ eval1 hl1 hs1 =>
+      obtain rfl := (eval_val_iff ..).mp eval1; subst hl1 hs1
+      cases en2 with | assign eval2 hl2 hs2 =>
+        subst hl2 hs2
+        rw [Mech.LocalSig.Expr.Eval.call_iff] at eval2
+        obtain ⟨⟨_, _⟩, hpair, result⟩ := eval2
+        obtain ⟨hfst, hsnd⟩ := (eval_pair_iff ..).mp hpair
+        rw [eval_var_iff] at hfst hsnd; subst hfst hsnd
+        change stepRel verified (.request o c, s .worker .state) _ at result
+        rw [stored] at result
+        obtain ⟨rfl, mid, step, hv⟩ := stepRel_inv result; subst hv
+        cases en3 with | com _ eval3 hl3 hs3 =>
+          rw [eval_var_iff] at eval3; subst eval3 hl3 hs3
+          exact ⟨rfl, mid, _, step, rfl, gt3⟩
 
-private theorem inverse {events : List Label} {finish : Configuration}
+private theorem inverse_gt {events : List Label} {finalStore : Store}
     (stored : s .worker .state = .state o old p)
     (agreed : old ≠ none → s .controller .state = .state o old p)
-    (run : network.MTr ⟨endpoints verified o cs, s⟩ events finish)
-    (halt : ∀ r, finish.net r = .nil) :
-    ∃ q, Trace (verified o) p cs q ∧ completed o q finish ∧ reports verified o p cs events q := by
+    (gt : StraightLine.GlobalTrace (steps verified o cs) s events finalStore) :
+    ∃ q, Trace (verified o) p cs q ∧
+      (∃ prior, finalStore .worker .state = .state o prior q ∧
+        (prior ≠ none → finalStore .controller .state = .state o prior q)) ∧
+      reports verified o p cs events q := by
   induction cs generalizing p s old events with
-  | nil =>
-    cases run with
-    | refl => exact ⟨_, .nil _, ⟨halt, _, stored, agreed⟩, reports_nil⟩
-    | stepL h _ => exact (no_step (fun _ => rfl) h).elim
+  | nil => cases gt; exact ⟨p, .nil _, ⟨old, stored, agreed⟩, ⟨[], rfl, rfl, rfl, by simp⟩⟩
   | cons c cs ih =>
-    obtain ⟨_, mid, _, step, rfl, tail⟩ := round_trip stored run halt
-    obtain ⟨q, trace, done, obs⟩ :=
-      ih (p := mid) (old := some (p,c)) rfl (fun _ => rfl) tail
+    obtain ⟨_, mid, _, step, rfl, gtTail⟩ := round_gt_inv stored gt
+    obtain ⟨q, trace, done, obs⟩ := ih (p := mid) (old := some (p, c)) rfl (fun _ => rfl) gtTail
     exact ⟨q, .cons step trace, done, reports_cons step obs⟩
 
 /-- The controller addresses one origin. The worker starts with its own origin. -/
-public def initial (verified : Origin → Prop) (o owner : Origin) (p : Phase) (cs : List Command) :
+@[expose] public def initial (verified : Origin → Prop) (o owner : Origin) (p : Phase) (cs : List Command) :
     Configuration :=
   ⟨endpoints verified o cs, fun _ _ => .state owner none p⟩
 
 /-- Every legal local trace can run to completion with exactly the corresponding messages. -/
 public theorem realizes (trace : Trace (verified o) p cs q) :
     ∃ events finish, network.MTr (initial verified o o p cs) events finish ∧
-      completed o q finish ∧ reports verified o p cs events q :=
-  forward (s := fun _ _ => .state o none p) (old := none) trace rfl (fun h => (h rfl).elim)
+      completed o q finish ∧ reports verified o p cs events q := by
+  obtain ⟨log, rfl, rfl, chain⟩ := trace_log trace
+  obtain ⟨finish, run, done⟩ :=
+    forward_log (s := fun _ _ => .state o none p) (old := none) chain rfl (fun h => (h rfl).elim)
+  exact ⟨labels o p log, finish, run, done, log, rfl, rfl, rfl, chain⟩
 
 /-- Every valid command-phase log can run to completion with its exact labels. -/
 public theorem realizes_log {log : List (Command × Phase)}
@@ -414,28 +270,28 @@ including both message payloads and the phase at each step. -/
 public theorem sound {events : List Label} {finish : Configuration}
     (run : network.MTr (initial verified o o p cs) events finish)
     (halt : ∀ r, finish.net r = .nil) :
-    ∃ q, Trace (verified o) p cs q ∧ completed o q finish ∧ reports verified o p cs events q :=
-  inverse (old := none) (s := fun _ _ => .state o none p) rfl (fun h => (h rfl).elim) run halt
+    ∃ q, Trace (verified o) p cs q ∧ completed o q finish ∧ reports verified o p cs events q := by
+  obtain ⟨q, trace, done, obs⟩ := inverse_gt (old := none) (s := fun _ _ => .state o none p)
+    rfl (fun h => (h rfl).elim) (StraightLine.trace_complete (touches_worker verified o cs) run halt)
+  exact ⟨q, trace, ⟨halt, done⟩, obs⟩
 
-private theorem last_round {events : List Label} {finish : Configuration}
+private theorem last_round_gt {events : List Label} {finalStore : Store}
     (stored : s .worker .state = .state o old p)
-    (run : network.MTr ⟨endpoints verified o (c :: cs), s⟩ events finish)
-    (halt : ∀ r, finish.net r = .nil) :
+    (gt : StraightLine.GlobalTrace (steps verified o (c :: cs)) s events finalStore) :
     ∃ front before command after,
-      events = front ++ [.com .worker .controller (.state o (some (before,command)) after : Value)] ∧
-      ∀ r, finish.store r .state = .state o (some (before,command)) after := by
+      events = front ++ [.com .worker .controller (.state o (some (before, command)) after : Value)] ∧
+      ∀ r, finalStore r .state = .state o (some (before, command)) after := by
   induction cs generalizing p s old events c with
   | nil =>
-    obtain ⟨_, mid, _, _, rfl, tail⟩ := round_trip stored run halt
-    cases tail with
-    | refl => exact ⟨[.com .controller .worker (.request o c : Value), .local .worker],
-        p, c, mid, rfl, by intro r; cases r <;> rfl⟩
-    | stepL extra _ => exact (no_step (fun _ => rfl) extra).elim
+    obtain ⟨_, mid, _, _, rfl, gtTail⟩ := round_gt_inv stored gt
+    cases gtTail
+    exact ⟨[.com .controller .worker (.request o c : Value), .local .worker],
+      p, c, mid, rfl, by intro r; cases r <;> rfl⟩
   | cons d ds ih =>
-    obtain ⟨_, mid, _, _, rfl, tail⟩ := round_trip stored run halt
-    obtain ⟨front, b, cmd, a, eq, h⟩ := ih (p := mid) (old := some (p,c)) rfl tail
+    obtain ⟨_, mid, _, _, rfl, gtTail⟩ := round_gt_inv stored gt
+    obtain ⟨front, b, cmd, a, eq, h⟩ := ih (p := mid) (old := some (p, c)) rfl gtTail
     exact ⟨.com .controller .worker (.request o c : Value) :: .local .worker ::
-      .com .worker .controller (.state o (some (p,c)) mid : Value) :: front,
+      .com .worker .controller (.state o (some (p, c)) mid : Value) :: front,
       b, cmd, a, by rw [eq]; rfl, h⟩
 
 /-- After a nonempty terminating exchange, both roles retain the exact last reply. -/
@@ -443,44 +299,48 @@ public theorem last_observation {events : List Label} {finish : Configuration}
     (run : network.MTr (initial verified o o p (c :: cs)) events finish)
     (halt : ∀ r, finish.net r = .nil) :
     ∃ front before command after,
-      events = front ++ [.com .worker .controller (.state o (some (before,command)) after : Value)] ∧
-      ∀ r, finish.store r .state = .state o (some (before,command)) after :=
-  last_round (old := none) (s := fun _ _ => .state o none p) rfl run halt
+      events = front ++ [.com .worker .controller (.state o (some (before, command)) after : Value)] ∧
+      ∀ r, finish.store r .state = .state o (some (before, command)) after :=
+  last_round_gt (old := none) (s := fun _ _ => .state o none p) rfl
+    (StraightLine.trace_complete (touches_worker verified o (c :: cs)) run halt)
 
 /-- A different initial worker origin prevents termination of any nonempty program. -/
 public theorem wrong_origin {owner : Origin} {events : List Label} {finish : Configuration}
     (different : owner ≠ o)
     (run : network.MTr (initial verified o owner p (c :: cs)) events finish) :
     ¬ ∀ r, finish.net r = .nil := fun halt =>
-  different (round_trip (old := none) (s := fun _ _ => .state owner none p) rfl run halt).1
+  different (round_gt_inv (old := none) (s := fun _ _ => .state owner none p) rfl
+    (StraightLine.trace_complete (touches_worker verified o (c :: cs)) run halt)).1
 
 /-- Individually legal worker steps cannot be joined across a missing quiescence transition. -/
 public theorem discontinuity (o : Origin) :
     Step False .pending .start .active ∧ Step False .quiescent .settle .settled ∧
     ¬ ∃ events finish, network.MTr
-      (initial (fun _ => False) o o .pending [.start,.settle]) events finish ∧ completed o .settled finish := by
+      (initial (fun _ => False) o o .pending [.start, .settle]) events finish ∧ completed o .settled finish := by
   refine ⟨.started .pending, .released .quiescent rfl, ?_⟩
   rintro ⟨events, finish, run, halt, prior, endAt, _⟩
   obtain ⟨q, trace, ⟨_, old, eq, _⟩, _⟩ := sound run halt
-  rw [endAt] at eq
-  cases eq
-  cases trace with
-  | cons first rest =>
-    cases rest with
-    | cons last done =>
-      cases done
-      cases first <;> cases last
+  rw [endAt] at eq; cases eq
+  cases trace with | cons first rest => cases rest with | cons last done => cases done; cases first <;> cases last
 
 /-- Before a response, identical public labels allow distinct worker phases. -/
 public theorem incomplete (o : Origin) (v : Origin → Prop) (admitted : Bool) :
     ∃ finish, network.MTr (initial v o o .pending [.start])
       [.com .controller .worker (.request o .start : Value), .local .worker] finish ∧
-      finish.store .worker .state = .state o (some (.pending,.start)) (pendingStart admitted).2 ∧
+      finish.store .worker .state = .state o (some (.pending, .start)) (pendingStart admitted).2 ∧
       finish.store .controller .state = .state o none .pending ∧
       ¬ ∀ r, finish.net r = .nil := by
-  refine ⟨_, .stepL request_step (.stepL (compute_step (p := .pending) (old := none)
-    (q := (pendingStart admitted).2) rfl (pending_start_iff.mpr ⟨admitted, rfl⟩)) .refl), rfl, rfl, ?_⟩
-  intro done
-  cases done .worker
+  let s0 : Store := fun _ _ => .state o none .pending
+  let s1 := s0[⟨.worker, requestVar⟩ := .request o .start]
+  have step1 : StraightLine.Step.Enabled (S := sig) (SelLabel := Empty)
+      (.com .controller (.val (.request o .start)) .worker requestVar (by decide))
+      s0 (.com .controller .worker (.request o .start : Value)) s1 := .com (by decide) (.val _) rfl rfl
+  have step2 : StraightLine.Step.Enabled (S := sig) (SelLabel := Empty)
+      (.assign .worker stateVar (.call (stepRel v) (.pair (.var requestVar) (.var stateVar)))) s1
+      (.local .worker) (s1[⟨.worker, stateVar⟩ := .state o (some (.pending, .start)) (pendingStart admitted).2]) :=
+    .assign (.call (.pair (.var _) (.var _))
+      (by exact ⟨rfl, rfl, rfl, rfl, pending_start_iff.mpr ⟨admitted, rfl⟩⟩)) rfl rfl
+  refine ⟨_, .stepL (StraightLine.head_step step1) (.stepL (StraightLine.head_step step2) .refl),
+    rfl, rfl, fun done => by cases done .worker⟩
 
 end Hydra.Protocol.WorkerControl.Exchange

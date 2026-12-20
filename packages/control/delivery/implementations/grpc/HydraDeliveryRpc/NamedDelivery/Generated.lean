@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Grpc
 public import Proto
 
 @[expose] public section
@@ -148,65 +147,5 @@ def ArchiveReply.decode (b : ByteArray) : Except String ArchiveReply := do
     request := (Proto.Wire.fieldBytes? fields 1).getD ByteArray.empty
     event := (Proto.Wire.fieldBytes? fields 2).getD ByteArray.empty
   }
-
-/-- Service `Receiver` client stub (typed). -/
-structure ReceiverStub where
-  channel : Grpc.Channel
-
-namespace ReceiverStub
-
-/-- Unary `Reconcile`: `Request` → `Reply`. -/
-def Reconcile (self : ReceiverStub) (req : Request) : IO (Except String Reply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.delivery.v1.Receiver" "Reconcile" (Request.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return Reply.decode res.message
-
-end ReceiverStub
-
-/-- Register a typed unary handler for `Receiver/Reconcile`. -/
-def registerReceiverReconcile (s : Grpc.Server)
-    (h : Request → IO (Reply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.delivery.v1.Receiver" "Reconcile" fun reqBytes => do
-    match Request.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (Reply.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `Receiver/Reconcile`. -/
-def registerReceiverReconcileWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → Request → IO (Reply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.delivery.v1.Receiver" "Reconcile"
-    Request.decode Reply.encode h
-
-/-- Service `PublicationArchive` client stub (typed). -/
-structure PublicationArchiveStub where
-  channel : Grpc.Channel
-
-namespace PublicationArchiveStub
-
-/-- Unary `Lookup`: `ArchiveRequest` → `ArchiveReply`. -/
-def Lookup (self : PublicationArchiveStub) (req : ArchiveRequest) : IO (Except String ArchiveReply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.delivery.v1.PublicationArchive" "Lookup" (ArchiveRequest.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return ArchiveReply.decode res.message
-
-end PublicationArchiveStub
-
-/-- Register a typed unary handler for `PublicationArchive/Lookup`. -/
-def registerPublicationArchiveLookup (s : Grpc.Server)
-    (h : ArchiveRequest → IO (ArchiveReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.delivery.v1.PublicationArchive" "Lookup" fun reqBytes => do
-    match ArchiveRequest.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (ArchiveReply.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `PublicationArchive/Lookup`. -/
-def registerPublicationArchiveLookupWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → ArchiveRequest → IO (ArchiveReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.delivery.v1.PublicationArchive" "Lookup"
-    ArchiveRequest.decode ArchiveReply.encode h
 
 end hydra_delivery_v1

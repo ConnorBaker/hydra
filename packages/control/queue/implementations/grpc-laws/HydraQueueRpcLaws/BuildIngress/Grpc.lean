@@ -9,10 +9,14 @@ public import HydraQueueRpc.BuildIngress.Receive
 public import HydraQueueRpc.BuildIngress.Wire
 public import HydraSessions.AuthorityCall.Reply
 public import HydraTransport.Grpc
+public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Reply
-import HydraTransportLaws.Grpc.Unary
+public import HydraTransportLaws.Grpc.Routes
+public import HydraTransportLaws.Grpc.Unary
 import HydraTransport.Grpc.Varint
 import HydraTransportLaws.Grpc.Varint
+import HydraTransportLaws.Proto.Size
+import HydraTransportLaws.Proto.Strict
 import Proto
 public import HydraQueueLaws.BuildIngress
 import all Grpc.Server
@@ -20,7 +24,10 @@ import all HydraQueueRpc.BuildIngress
 import all HydraQueueRpc.BuildIngress.Receive
 import all HydraQueueRpc.BuildIngress.Wire
 import all HydraTransport.Grpc
+import all HydraTransport.Grpc.Routes
 import all HydraTransport.Grpc.Varint
+import all HydraTransport.Proto.Strict
+import all HydraTransport.Proto.Canonical
 import all Proto.Wire
 
 /-! Registered paths, application invocations and exact native reply projections. -/
@@ -33,15 +40,12 @@ open Hydra.WP Std.WP
 namespace Hydra.Controller.BuildIngress.Native
 
 open Hydra.Transport.Grpc
-open Grpc.Server (findHandler)
+open Hydra.Transport.Grpc.Routes (Unique lookup registerUnaryList unique_registerUnary_list)
+open Hydra.Transport.Proto
 
 private theorem digit (n : Nat) (h : n < 128) : Varint.digits n.toUInt64 = [n.toUInt8] := by
-  have low : n.toUInt64 < 128 := UInt64.lt_iff_toNat_lt.mpr (by
-    change n % 2^64 < 128
-    omega)
-  unfold Varint.digits
-  rw [encodeVarint, dite_eq_left low]
-  simp
+  have low : n.toUInt64 < 128 := UInt64.lt_iff_toNat_lt.mpr (by change n % 2^64 < 128; omega)
+  simp [Varint.digits, encodeVarint, low]
 
 private theorem key_digits (key : Key) :
     (keyBytes key).data.toList =
@@ -62,9 +66,7 @@ private theorem suffix (acc : ByteArray) (tag : Nat) (small : tag < 16)
     (bytes : ByteArray) (fits : bytes.size ≤ 22) :
     (encodeBytes acc tag bytes).data.toList =
       acc.data.toList ++ (((tag <<< 3) + 2).toUInt8 :: bytes.size.toUInt8 :: bytes.data.toList) := by
-  have low : (tag <<< 3) + 2 < 128 := by
-    rw [Nat.shiftLeft_eq]
-    omega
+  have low : (tag <<< 3) + 2 < 128 := by rw [Nat.shiftLeft_eq]; omega
   simp only [encodeBytes, encodeKey, Bytes.Pool.pushBytes, ByteArray.data_append,
     Array.toList_append, Varint.encoded, show WireType.lengthDelimited.toNat = 2 from rfl,
     digit _ low, digit _ (by omega : bytes.size < 128)]
@@ -77,23 +79,18 @@ private theorem parsed (acc : ByteArray) (result : Result) :
   have bounded (tag : Nat) (small : tag < 16) (bytes : ByteArray) (fits : bytes.size ≤ 22) :
       (encodeBytes acc tag bytes).size ≤ acc.size + 24 := by
     have eq := congrArg List.length (suffix acc tag small bytes fits)
-    simp at eq
-    omega
+    simp at eq; omega
   cases result with
   | registered key =>
     refine ⟨bounded 2 (by decide) _ (key_size key), ?_⟩
-    rw [receipt, suffix _ 2 (by decide) _ (key_size key)]
-    rw [cancel, key_digits]
-    change parseReceipt (18 :: _ :: 8 :: (Varint.digits key.request ++
-      (16 :: Varint.digits key.generation))) = _
+    rw [receipt, suffix _ 2 (by decide) _ (key_size key), cancel, key_digits]
     have last := Varint.read_digits key.generation []
     rw [List.append_nil] at last
     simp [parseReceipt, Varint.read_digits, last]
   | conflict | exhausted | rejected =>
     unfold receipt
     refine ⟨bounded _ (by decide) _ (by decide), ?_⟩
-    rw [suffix _ _ (by decide) _ (by decide)]
-    rw [cancel]
+    rw [suffix _ _ (by decide) _ (by decide), cancel]
     rfl
 
 /-- All four native outcomes, with no bound on either key field beyond UInt64. -/
@@ -108,20 +105,49 @@ public theorem decodeReceipt_iff {input payload : ByteArray} {result : Result} :
     obtain ⟨bound, read⟩ := parsed (echo input) result
     simp [decodeReceipt, fits, bound, read, guard, List.extract, List.take_of_length_le]
 
-
 /-- One invocation selected by the pinned server lookup, after framing.
 Pairing this invocation with a caller remains a transport assumption. -/
-public def Ran (scope : Scope) (service : Service) (path : String) (messages : Array ByteArray)
-    (payload : ByteArray) (status : Grpc.Status) (a b : World) : Prop :=
-  ∃ handler, findHandler (register scope service) path = some (.clientStream handler) ∧
-    handler messages a = .ok (payload, status) b
+@[expose] public def Ran (scope : Scope) (service : Service) (path : String)
+    (messages : Array ByteArray) (payload : ByteArray) (status : Grpc.Status) (a b : World) : Prop :=
+  Hydra.Transport.Grpc.Routes.Ran (register scope service) path messages payload status a b
+
+/-- Every route registered by `BuildIngress.register` (health, `Submit`, `Observe`) is distinct. -/
+public theorem register_unique (scope : Scope) (service : Service) :
+    Unique (register scope service) := by
+  change ["/grpc.health.v1.Health/Check",
+    "/hydra.adhoc.v1.BuildIngress/Submit",
+    "/hydra.adhoc.v1.BuildIngress/Observe"].Nodup
+  decide
+
+/-- Registering `methodEntries` on `Server.empty` produces unique unary routes via `Routes.unique_registerUnary_list`. -/
+public theorem register_empty_unique (scope : Scope) (service : Service) :
+    Unique (registerUnaryList _root_.Grpc.Server.empty (methodEntries scope service)) := by
+  have hnodup : ((methodEntries scope service).map fun e => s!"/{e.1}/{e.2.1}").Nodup := by
+    change ["/hydra.adhoc.v1.BuildIngress/Submit", "/hydra.adhoc.v1.BuildIngress/Observe"].Nodup
+    decide
+  exact (unique_registerUnary_list (methodEntries scope service) hnodup).1
+
+/-- Typed `UnaryHandlerSpec` capturing the decoded, scope-checked execution of `handle`. -/
+public def ingressSpec (scope : Scope) (decode : Array Field → Except String α)
+    (operation : Identity → α → IO β) (encode : ByteArray → β → IO ByteArray)
+    (input : ByteArray) :
+    UnaryHandlerSpec (Identity × α) ByteArray where
+  decode := decodeRequest decode
+  action := fun (id, command) => do
+    if id.toScope == scope then
+      Except.ok <$> (operation id command >>= encode (echo input))
+    else
+      return .error { code := .failedPrecondition, message := "different build ingress scope" }
+  encode := id
 
 variable {scope : Scope} {service : Service} {messages : Array ByteArray}
   {payload : ByteArray} {status : Grpc.Status} {a b : World}
   {decode : Array Field → Except String α} {operation : Identity → α → IO β}
   {encode : ByteArray → β → IO ByteArray}
 
-private theorem successful
+/-- An OK invocation of `oneRequest (handle ...)` witnesses a bounded singleton input,
+successful request decoding, scoped `Invoked`, and reply encoding via `UnaryHandlerSpec.handler_ok`. -/
+public theorem handle_ok
     (ran : oneRequest (handle scope decode operation encode) messages a = .ok (payload, status) b)
     (good : status.code = .ok) :
     ∃ input id command result mid, messages = #[input] ∧ input.size ≤ maxRequestBytes ∧
@@ -137,46 +163,99 @@ private theorem successful
   | error => rw [decoded] at ok; dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok; cases good
   | ok pair =>
     obtain ⟨id, command⟩ := pair
-    rw [decoded] at ok
-    dsimp only at ok
+    rw [decoded] at ok; dsimp only at ok
     split at ok
     case isFalse => rw [EIO.pure_eq] at ok; cases ok; cases good
     rename_i same
-    obtain ⟨out, _, raw, rest⟩ := EIO.bind_ok ok
-    let action := operation id command >>= encode (echo input)
-    erw [EIO.lift_BaseIO_eq] at raw
-    cases raw
-    cases seen : action a with
-    | error =>
-      rw [EIO.toBaseIO_eq_error.mpr seen] at rest
-      dsimp only at rest
-      rw [EIO.pure_eq] at rest
-      cases rest
-      cases good
-    | ok =>
-      rw [EIO.toBaseIO_eq_ok.mpr seen] at rest
-      dsimp only at rest
-      rw [EIO.pure_eq] at rest
-      cases rest
-      obtain ⟨result, mid, invoked, encoded⟩ := EIO.bind_ok seen
-      exact ⟨input, id, command, result, mid, rfl, Nat.le_of_not_gt fits, decoded,
-        ⟨eq_of_beq same, invoked⟩, encoded⟩
+    have hspec : oneRequest (ingressSpec scope decode operation encode input).handler #[input] a =
+        .ok (payload, status) b := by
+      rw [oneRequest_singleton]
+      simp only [UnaryHandlerSpec.handler, ingressSpec, decoded, same, ↓reduceIte,
+        EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq] at ok ⊢
+      cases hact : (operation id command >>= encode (echo input)) a with
+      | error e m => rw [hact] at ok; simp only at ok; rw [EIO.pure_eq] at ok; cases ok; cases good
+      | ok r m =>
+        rw [hact] at ok; simp only at ok; rw [EIO.pure_eq] at ok; cases ok
+        have hok : (Except.ok (ε := Grpc.Status) <$> (operation id command >>= encode (echo input))) a =
+            .ok (.ok payload) b := by
+          rw [map_eq_pure_bind, EIO.bind_of_ok _ hact]; exact EIO.pure_eq _ _
+        rw [hok]; exact EIO.pure_eq _ _
+    obtain ⟨input', ⟨id', command'⟩, reply', hsingle, hdec', hact', rfl, _⟩ :=
+      UnaryHandlerSpec.handler_ok hspec good
+    obtain rfl : input = input' := (List.cons.inj (Array.mk.inj hsingle)).1
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj (decoded.symm.trans hdec'))
+    simp only [ingressSpec, same, ↓reduceIte, map_eq_pure_bind] at hact'
+    obtain ⟨r', mid', hact'', hpure⟩ := EIO.bind_ok hact'
+    obtain ⟨hok, rfl⟩ := EIO.pure_ok hpure
+    cases hok
+    obtain ⟨result, mid, invoked, encoded⟩ := EIO.bind_ok hact''
+    exact ⟨input, id, command, result, mid, rfl, Nat.le_of_not_gt fits, decoded,
+      ⟨eq_of_beq same, invoked⟩, encoded⟩
 
-private theorem submit_route :
+/-- Any invocation of `oneRequest (handle ...)` either returns `.ok` or an empty body with non-OK status. -/
+public theorem handle_status {input : ByteArray}
+    (got : oneRequest (handle scope decode operation encode) #[input] a = .ok (payload, status) b) :
+    status = Grpc.Status.ok ∨ ((status.code != .ok) = true ∧ payload = ByteArray.empty) := by
+  rw [oneRequest_singleton] at got
+  unfold handle at got
+  split at got
+  · rw [EIO.pure_eq] at got; cases got; exact .inr ⟨rfl, rfl⟩
+  cases parsed : decodeRequest decode input with
+  | error => rw [parsed] at got; dsimp only at got; rw [EIO.pure_eq] at got; cases got; exact .inr ⟨rfl, rfl⟩
+  | ok pair =>
+    rw [parsed] at got; dsimp only at got
+    split at got
+    case isFalse => rw [EIO.pure_eq] at got; cases got; exact .inr ⟨rfl, rfl⟩
+    obtain ⟨result, _, _, rest⟩ := EIO.bind_ok got
+    cases result <;> dsimp only at rest <;> rw [EIO.pure_eq] at rest <;> cases rest
+    · exact .inr ⟨rfl, rfl⟩
+    · exact .inl rfl
+
+/-- An admitted, scoped `operation` followed by `encode` reduces `oneRequest (handle ...)` to `.ok`. -/
+public theorem handle_answered {input : ByteArray} {id : Identity} {command : α} {result : β}
+    (fits : input.size ≤ maxRequestBytes)
+    (parsed : decodeRequest decode input = .ok (id, command))
+    (called : Invoked scope operation id command result a b)
+    (encoded : encode (echo input) result b = .ok payload b) :
+    oneRequest (handle scope decode operation encode) #[input] a = .ok (payload, Grpc.Status.ok) b := by
+  rw [oneRequest_singleton]
+  unfold handle
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), parsed, called.1, beq_self_eq_true, ite_true]
+  refine EIO.bind_ok_iff.mpr ⟨.ok payload, b, ?_, EIO.pure_eq _ b⟩
+  have ok : (operation id command >>= encode (echo input)) a = .ok payload b :=
+    EIO.bind_ok_iff.mpr ⟨result, b, called.2, encoded⟩
+  erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr ok]
+
+/-- Failure of `operation >>= encode` produces `.unavailable` from `oneRequest (handle ...)`. -/
+public theorem handle_unavailable {input : ByteArray} {id : Identity} {command : α} {e : IO.Error}
+    (fits : input.size ≤ maxRequestBytes)
+    (parsed : decodeRequest decode input = .ok (id, command)) (same : id.toScope = scope)
+    (failed : (operation id command >>= encode (echo input)) a = .error e b) :
+    oneRequest (handle scope decode operation encode) #[input] a =
+      .ok (ByteArray.empty, .unavailable "build ingress operation unconfirmed") b := by
+  rw [oneRequest_singleton]
+  unfold handle
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), parsed, same, beq_self_eq_true, ite_true]
+  refine EIO.bind_ok_iff.mpr ⟨.error e, b, ?_, EIO.pure_eq _ b⟩
+  erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_error.mpr failed]
+
+public theorem submit_route :
     Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" messages payload status a b ↔
       oneRequest (handle scope submission service.submit encodeReceipt) messages a =
-        .ok (payload, status) b := by
-  have found : findHandler (register scope service) "/hydra.adhoc.v1.BuildIngress/Submit" =
-      some (.clientStream (oneRequest (handle scope submission service.submit encodeReceipt))) := rfl
-  simp only [Ran, found, Option.some.injEq, Grpc.MethodHandler.clientStream.injEq, exists_eq_left']
+        .ok (payload, status) b :=
+  Hydra.Transport.Grpc.Routes.Ran.of_unique (register_unique scope service)
+    (service := "hydra.adhoc.v1.BuildIngress") (method := "Submit") (by
+      simp [register, methodEntries, Hydra.Transport.Grpc.registerUnary,
+        _root_.Grpc.Server.registerClientStream])
 
-private theorem observe_route :
+public theorem observe_route :
     Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" messages payload status a b ↔
       oneRequest (handle scope query service.observe observation) messages a =
-        .ok (payload, status) b := by
-  have found : findHandler (register scope service) "/hydra.adhoc.v1.BuildIngress/Observe" =
-      some (.clientStream (oneRequest (handle scope query service.observe observation))) := rfl
-  simp only [Ran, found, Option.some.injEq, Grpc.MethodHandler.clientStream.injEq, exists_eq_left']
+        .ok (payload, status) b :=
+  Hydra.Transport.Grpc.Routes.Ran.of_unique (register_unique scope service)
+    (service := "hydra.adhoc.v1.BuildIngress") (method := "Observe") (by
+      simp [register, methodEntries, Hydra.Transport.Grpc.registerUnary,
+        _root_.Grpc.Server.registerClientStream])
 
 /-- The echo is the original request including optional field presence,
 even for a refusal. A receipt does not report execution or delivery. -/
@@ -187,7 +266,7 @@ public theorem submit_ok
       decodeRequest submission input = .ok (id, build) ∧
       Invoked scope service.submit id build result a b ∧ payload = receipt (echo input) result := by
   obtain ⟨input, id, build, result, _, single, fits, parsed, called, encoded⟩ :=
-    successful (submit_route.mp ran) good
+    handle_ok (submit_route.mp ran) good
   unfold encodeReceipt at encoded
   rw [EIO.pure_eq] at encoded
   cases encoded
@@ -202,19 +281,7 @@ public theorem observe_ok
       decodeRequest query input = .ok (id, expected) ∧
       Invoked scope service.observe id expected result a mid ∧
       observation (echo input) result mid = .ok payload b :=
-  successful (observe_route.mp ran) good
-
-private theorem unavailable {input : ByteArray} {id : Identity} {command : α} {e : IO.Error}
-    (fits : input.size ≤ maxRequestBytes)
-    (parsed : decodeRequest decode input = .ok (id, command)) (same : id.toScope = scope)
-    (failed : (operation id command >>= encode (echo input)) a = .error e b) :
-    oneRequest (handle scope decode operation encode) #[input] a =
-      .ok (ByteArray.empty, .unavailable "build ingress operation unconfirmed") b := by
-  rw [Hydra.Transport.Grpc.oneRequest_singleton]
-  unfold handle
-  simp only [ite_eq_right (Nat.not_lt.mpr fits), parsed, same, beq_self_eq_true, ite_true]
-  refine EIO.bind_ok_iff.mpr ⟨.error e, b, ?_, EIO.pure_eq _ b⟩
-  erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_error.mpr failed]
+  handle_ok (observe_route.mp ran) good
 
 /-- A failed authoritative read cannot return an absence marker. -/
 public theorem observe_failed {input : ByteArray} {id : Identity} {expected : Option Key} {e : IO.Error}
@@ -223,7 +290,7 @@ public theorem observe_failed {input : ByteArray} {id : Identity} {expected : Op
     (failed : service.observe id expected a = .error e b) :
     Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input] ByteArray.empty
       (.unavailable "build ingress operation unconfirmed") a b :=
-  observe_route.mpr (unavailable fits parsed same (EIO.bind_error_iff.mpr (.inl failed)))
+  observe_route.mpr (handle_unavailable fits parsed same (EIO.bind_error_iff.mpr (.inl failed)))
 
 /-- An exception leaves registration unconfirmed, even after possible effects. -/
 public theorem submit_failed {input : ByteArray} {id : Identity} {build : Build} {e : IO.Error}
@@ -232,7 +299,7 @@ public theorem submit_failed {input : ByteArray} {id : Identity} {build : Build}
     (failed : service.submit id build a = .error e b) :
     Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" #[input] ByteArray.empty
       (.unavailable "build ingress operation unconfirmed") a b :=
-  submit_route.mpr (unavailable fits parsed same (EIO.bind_error_iff.mpr (.inl failed)))
+  submit_route.mpr (handle_unavailable fits parsed same (EIO.bind_error_iff.mpr (.inl failed)))
 
 /-- The retained input and response bytes name one scoped Submit result.
 No claim is made here about persistence or who may use the scope. -/
@@ -305,8 +372,18 @@ private theorem uint_field (acc : ByteArray) (n : Nat) (v : UInt64) :
     (number acc n v).data.toList = acc.data.toList ++ scalar (n <<< 3).toUInt64 v := by
   simp only [number, encodeKey, Varint.encoded, WireType.toNat, Nat.add_zero, scalar, List.append_assoc]
 
-private theorem blob_read {tag : Nat} {b : ByteArray} {rest : Bytes}
-    (fits : b.size < 2^64) :
+private theorem bytes_bound (acc : ByteArray) (n : Nat) (b : ByteArray) :
+    acc.size + b.size < (encodeBytes acc n b).size := by
+  rw [Size.encodeBytes_size]
+  have := Size.varint_grows (encodeKey ByteArray.empty n .lengthDelimited) b.size.toUInt64
+  have := Size.varint_grows ByteArray.empty (((n <<< 3) + 2).toUInt64)
+  omega
+
+private theorem string_bound (acc : ByteArray) (n : Nat) (s : String) :
+    acc.size + s.toUTF8.size < (encodeString acc n s).size :=
+  bytes_bound acc n s.toUTF8
+
+private theorem blob_read {tag : Nat} {b : ByteArray} {rest : Bytes} (fits : b.size < 2^64) :
     takeBlob tag (blob tag b ++ rest) = some (b, rest) := by
   have same : b.size.toUInt64.toNat = b.size := Nat.mod_eq_of_lt fits
   simp [takeBlob, blob, Varint.read_digits, guard, same]
@@ -337,8 +414,7 @@ private theorem string_field (acc : ByteArray) (n : Nat) (s : String) :
     (encodeString acc n s).data.toList = acc.data.toList ++ blob n s.toUTF8 :=
   bytes_field _ _ _
 
-private theorem text_read {tag : Nat} {s : String} {rest : Bytes}
-    (fits : s.toUTF8.size < 2^64) :
+private theorem text_read {tag : Nat} {s : String} {rest : Bytes} (fits : s.toUTF8.size < 2^64) :
     takeText tag (blob tag s.toUTF8 ++ rest) = some (s, rest) := by
   unfold takeText
   rw [blob_read fits]
@@ -364,20 +440,29 @@ private theorem build_read {build : Build} {bytes : ByteArray}
     (fits : bytes.size < 2^64) : build? bytes = some build := by
   obtain ⟨dest, digest, parsed, canonical⟩ := localBuild
   unfold buildBytes at encoded
-  rw [parsed] at encoded
-  dsimp only at encoded
-  rw [EIO.pure_eq] at encoded
-  cases encoded
-  have size := fits
-  rw [← ByteArray.size_data, ← Array.length_toList] at size
-  cases present : build.expectedPath <;>
-    simp only [present, Option.elim_none, Option.elim_some, string_field, bytes_field,
-      ByteArray.data_empty, Array.toList_empty, List.nil_append, List.append_assoc] at size <;>
-    simp only [blob, List.length_append, Array.length_toList, ByteArray.size_data] at size <;>
-    simp (disch := omega) only [build?, Option.elim_none, Option.elim_some,
-      string_field, bytes_field, ByteArray.data_empty, Array.toList_empty, List.nil_append,
-      List.append_assoc, text_read, blob_read, text_end, no_path, Option.bind_eq_bind,
-      Option.bind, pure, canonical] <;>
+  rw [parsed] at encoded; dsimp only at encoded
+  rw [EIO.pure_eq] at encoded; cases encoded
+  have b1 := string_bound ByteArray.empty 1 build.source
+  have b2 := bytes_bound (encodeString ByteArray.empty 1 build.source) 2 digest
+  have b3 := string_bound (encodeBytes (encodeString ByteArray.empty 1 build.source) 2 digest) 3 build.storeDir
+  have b4 := string_bound (encodeString (encodeBytes (encodeString ByteArray.empty 1 build.source) 2 digest) 3 build.storeDir) 4 build.derivationPath
+  have b5 := string_bound (encodeString (encodeString (encodeBytes (encodeString ByteArray.empty 1 build.source) 2 digest) 3 build.storeDir) 4 build.derivationPath) 5 build.outputName
+  cases present : build.expectedPath with
+  | none =>
+    simp only [present, Option.elim_none] at fits
+    have b7 := string_bound (encodeString (encodeString (encodeString (encodeBytes (encodeString ByteArray.empty 1 build.source) 2 digest) 3 build.storeDir) 4 build.derivationPath) 5 build.outputName) 7 build.policy
+    simp (disch := omega) only [Option.elim_none, build?, string_field, bytes_field,
+      ByteArray.data_empty, Array.toList_empty, List.nil_append, List.append_assoc,
+      text_read, blob_read, text_end, no_path, Option.bind_eq_bind, Option.bind, pure, canonical]
+    exact congrArg₂ (fun path dst => some { build with expectedPath := path, destination := dst })
+      present.symm dest.symm
+  | some p =>
+    simp only [present, Option.elim_some] at fits
+    have b6 := string_bound (encodeString (encodeString (encodeString (encodeBytes (encodeString ByteArray.empty 1 build.source) 2 digest) 3 build.storeDir) 4 build.derivationPath) 5 build.outputName) 6 p
+    have b7 := string_bound (encodeString (encodeString (encodeString (encodeString (encodeBytes (encodeString ByteArray.empty 1 build.source) 2 digest) 3 build.storeDir) 4 build.derivationPath) 5 build.outputName) 6 p) 7 build.policy
+    simp (disch := omega) only [Option.elim_some, build?, string_field, bytes_field,
+      ByteArray.data_empty, Array.toList_empty, List.nil_append, List.append_assoc,
+      text_read, blob_read, text_end, Option.bind_eq_bind, Option.bind, pure, canonical]
     exact congrArg₂ (fun path dst => some { build with expectedPath := path, destination := dst })
       present.symm dest.symm
 
@@ -385,8 +470,22 @@ private def grantBytes (g : Grant) : ByteArray :=
   encodeBool (encodeString (number ByteArray.empty 1 g.operation) 2 (toString g.assignment))
     3 g.chargeHeld
 
+private theorem uint32_bound (acc : ByteArray) (n : Nat) (v : UInt32) :
+    acc.size < (encodeUInt32 acc n v).size := by
+  unfold encodeUInt32
+  have := Size.varint_grows (encodeKey acc n .varint) v.toUInt64
+  have := Size.varint_grows acc ((n <<< 3 + WireType.varint.toNat).toUInt64)
+  unfold encodeKey at *
+  omega
+
 private theorem grant_read (g : Grant) (fits : (grantBytes g).size < 2^64) :
     grant? (grantBytes g) = some g := by
+  have b2 := string_bound (number ByteArray.empty 1 g.operation) 2 (toString g.assignment)
+  have b3 := uint32_bound (encodeString (number ByteArray.empty 1 g.operation) 2 (toString g.assignment))
+    3 (if g.chargeHeld then 1 else 0)
+  change _ < (encodeBool _ _ _).size at b3
+  have short : (toString g.assignment).toUTF8.size < 2^64 := by
+    unfold grantBytes at fits; omega
   have fields : (grantBytes g).data.toList =
       scalar 8 g.operation ++ (blob 2 (toString g.assignment).toUTF8 ++
         scalar 24 (if g.chargeHeld then 1 else 0)) := by
@@ -395,13 +494,12 @@ private theorem grant_read (g : Grant) (fits : (grantBytes g).size < 2^64) :
     rw [uint_field, string_field, uint_field]
     simp only [ByteArray.data_empty, Array.toList_empty, List.nil_append, List.append_assoc]
     cases g.chargeHeld <;> rfl
-  rw [← ByteArray.size_data, ← Array.length_toList, fields] at fits
-  simp only [blob, List.length_append, Array.length_toList, ByteArray.size_data] at fits
   have short : (toString g.assignment).toUTF8.size < 2^64 := by omega
   unfold grant?
   rw [fields]
   simp only [scalar_read, text_read short, scalar_end, Option.bind_eq_bind, Option.bind]
-  simp only [Nat.toString_eq_repr, Nat.toNat?_repr, guard, pure]
+  simp only [Strict.canonicalNat, Nat.toString_eq_repr, Nat.toNat?_repr, beq_self_eq_true,
+    ite_true, pure, Except.pure, throw, throwThe, MonadExceptOf.throw, guard]
   cases g with
   | mk op n held => cases held <;> rfl
 
@@ -422,6 +520,9 @@ private theorem registration_read {build : Build} {bytes : ByteArray}
     (key : Key) (d : Hydra.Completion.Observation) (grant : Option Grant)
     (fits : (registration key bytes d grant).size < 2^64) :
     registration? (registration key bytes d grant) = some (.registered key build d grant) := by
+  have b1 := bytes_bound ByteArray.empty 1 (keyBytes key)
+  have b2 := bytes_bound (encodeBytes ByteArray.empty 1 (keyBytes key)) 2 bytes
+  have b3 := uint32_bound (encodeBytes (encodeBytes ByteArray.empty 1 (keyBytes key)) 2 bytes) 3 (decisionTag d)
   have fields : (registration key bytes d grant).data.toList =
       blob 1 (keyBytes key) ++ (blob 2 bytes ++
         (scalar 24 (decisionTag d).toUInt64 ++ grant.elim [] (fun g => blob 4 (grantBytes g)))) := by
@@ -430,21 +531,25 @@ private theorem registration_read {build : Build} {bytes : ByteArray}
         show ∀ acc tag, encodeUInt32 acc 3 tag = number acc 3 tag.toUInt64 from fun _ _ => rfl,
         uint_field, ByteArray.data_empty, Array.toList_empty, List.nil_append, List.append_assoc,
         List.append_nil] <;> rfl
-  rw [← ByteArray.size_data, ← Array.length_toList, fields] at fits
   unfold registration?
   rw [fields]
-  cases grant <;>
-    simp only [Option.elim_none, Option.elim_some, blob, List.length_append, Array.length_toList,
-      ByteArray.size_data] at fits <;>
-    simp (disch := omega) only [Option.elim_none, Option.elim_some, blob_read, scalar_read,
-      key_read, build_read localBuild encoded, decision_read, Option.bind_eq_bind, Option.bind]
-  · rfl
-  · rename_i g
-    have nonempty : (blob 4 (grantBytes g)).isEmpty = false := by
-      unfold blob
-      rw [digit _ (by decide)]
-      rfl
-    simp (disch := omega) [nonempty, blob_end, grant_read]
+  cases grant with
+  | none =>
+    simp only [registration, Option.elim_none] at fits
+    have hk : (keyBytes key).size < 2^64 := by omega
+    have hb : bytes.size < 2^64 := by omega
+    simp [Option.elim_none, blob_read hk, blob_read hb, scalar_end, key_read,
+      build_read localBuild encoded hb, decision_read]
+  | some g =>
+    have b4 := bytes_bound (encodeUInt32 (encodeBytes (encodeBytes ByteArray.empty 1 (keyBytes key)) 2 bytes) 3 (decisionTag d)) 4 (grantBytes g)
+    simp only [registration, Option.elim_some] at fits
+    have hk : (keyBytes key).size < 2^64 := by omega
+    have hb : bytes.size < 2^64 := by omega
+    have hg : (grantBytes g).size < 2^64 := by omega
+    have nonempty : ¬ blob 4 (grantBytes g) = [] := by
+      unfold blob; rw [digit _ (by decide)]; simp
+    simp [Option.elim_some, blob_read hk, blob_read hb, scalar_read, key_read,
+      build_read localBuild encoded hb, decision_read, nonempty, blob_end hg, grant_read g hg]
 
 /-- The native wire omits a delivery destination and sends the manifest
 digest as bytes. This is a representation condition, not an approval check. -/
@@ -461,8 +566,7 @@ private theorem echoed {input bytes : ByteArray} {tag limit : Nat}
   simp only [fits, small, and_self, guard, ite_true, pure, Option.bind_eq_bind, Option.bind]
   unfold echo
   rw [bytes_field, bytes_field]
-  simp only [ByteArray.data_empty, Array.toList_empty, List.nil_append, blob_read short,
-    ite_true]
+  simp only [ByteArray.data_empty, Array.toList_empty, List.nil_append, blob_read short, ite_true]
 
 private theorem marker (tag : Nat) (other : tag = 2 ∨ tag = 6) :
     takeBlob 5 (blob tag ByteArray.empty) = none := by
@@ -479,23 +583,17 @@ public theorem roundtrip {limit : Nat} {input : ByteArray} {result : Observation
     decodeAnswer limit input payload = some result := by
   cases result with
   | absent =>
-    unfold observation at encoded
-    dsimp only at encoded
-    rw [EIO.pure_eq] at encoded
-    cases encoded
-    rw [echoed fits bounded]
-    unfold outcome
+    unfold observation at encoded; dsimp only at encoded
+    rw [EIO.pure_eq] at encoded; cases encoded
+    rw [echoed fits bounded]; unfold outcome
     rw [marker 2 (.inl rfl)]
     simp only [blob, digit _ (by decide : ((2 : Nat) <<< 3) + 2 < 128),
       digit _ (by decide : ByteArray.empty.size < 128)]
     rfl
   | keyMismatch =>
-    unfold observation at encoded
-    dsimp only at encoded
-    rw [EIO.pure_eq] at encoded
-    cases encoded
-    rw [echoed fits bounded]
-    unfold outcome
+    unfold observation at encoded; dsimp only at encoded
+    rw [EIO.pure_eq] at encoded; cases encoded
+    rw [echoed fits bounded]; unfold outcome
     rw [marker 6 (.inr rfl)]
     simp only [blob, digit _ (by decide : ((6 : Nat) <<< 3) + 2 < 128),
       digit _ (by decide : ByteArray.empty.size < 128)]
@@ -504,13 +602,12 @@ public theorem roundtrip {limit : Nat} {input : ByteArray} {result : Observation
     unfold observation at encoded
     obtain ⟨bytes, _, built, sent⟩ := EIO.bind_ok encoded
     have eq : payload = encodeBytes (echo input) 5 (registration key bytes decision grant) := by
-      cases grant <;> dsimp only at sent <;> rw [EIO.pure_eq] at sent <;> cases sent <;> rfl
+      cases grant <;> dsimp only at sent <;> rw [EIO.pure_eq] at sent <;> cases sent <;>
+        simp [registration, Hydra.Transport.Proto.fieldBytes, keyBytes, number, grantBytes]
     subst payload
     rw [echoed fits bounded]
-    have fitsReg : (registration key bytes decision grant).size < 2^64 := by
-      rw [← ByteArray.size_data, ← Array.length_toList, bytes_field] at bounded
-      simp only [blob, List.length_append, Array.length_toList, ByteArray.size_data] at bounded
-      omega
+    have b5 := bytes_bound (echo input) 5 (registration key bytes decision grant)
+    have fitsReg : (registration key bytes decision grant).size < 2^64 := by omega
     unfold outcome
     rw [blob_end fitsReg]
     exact registration_read localResult built key decision grant fitsReg

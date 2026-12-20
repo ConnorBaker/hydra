@@ -11,27 +11,25 @@ Pair the invocation and response separately from the provider's history. -/
 
 namespace Hydra.Controller.JobsetRunRegistry.GrpcObservation.Latest
 
-open Hydra.Transport.Grpc (AddressResolver oneRequest)
+open Hydra.Transport.Grpc (AddressResolver)
 open Hydra.Controller.JobsetRunRegistry.Grpc
 open Hydra.WP
 
 local notation "Answer" => Option (ByteArray × Run ByteArray ByteArray)
 
 public def callback (authority : ByteArray) (registry : ByteRegistry) :=
-  oneRequest (handle authority registry Grpc.Method.latest)
+  Grpc.methodCallback authority registry .latest
 
 public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
     Hydra.Transport.Grpc.Routes.lookup (Inventory.listener authority registry)
-      "/hydra.registry.v1.JobsetRunRegistry/Latest" = some (.clientStream (callback authority registry)) := by
-  exact rfl
+      "/hydra.registry.v1.JobsetRunRegistry/Latest" = some (.clientStream (callback authority registry)) :=
+  Grpc.listener_lookup authority registry .latest
 
 public def request (authority scope : ByteArray) :=
   encodeCommand authority scope Grpc.Command.latest
 
 public def Admitted (authority scope : ByteArray) : Prop :=
-  (request authority scope).size ≤ maxRequestBytes ∧ authority.isEmpty = false ∧
-  Grpc.Method.decode Grpc.Method.latest (request authority scope) =
-    .ok (authority, scope, Grpc.Command.latest)
+  AdmittedCommand authority (request authority scope) scope .latest .latest
 
 public def entries (answer : Answer) := answer.toArray
 
@@ -45,26 +43,8 @@ public theorem invoked
     (valid : Admitted authority scope)
     (sent : callback authority registry #[request authority scope] u = .ok (body, .ok) v) :
     ∃ result, registry.latest scope u = .ok result v ∧
-      response authority scope result = .ok body := by
-  obtain ⟨size, named, decoded⟩ := valid
-  simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
-    ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true,
-    execute, EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq] at sent
-  cases port : registry.latest scope u with
-  | error e w =>
-    rw [EIO.bind_of_error _ port] at sent
-    dsimp only at sent
-    cases (EIO.pure_ok sent).1
-  | ok result w =>
-    rw [EIO.bind_of_ok _ port, EIO.pure_eq] at sent
-    dsimp only at sent
-    cases encoded : encodeReply authority scope Grpc.Result.observed result.toArray <;>
-      rw [encoded] at sent
-    · dsimp only at sent; cases (EIO.pure_ok sent).1
-    · dsimp only at sent
-      obtain ⟨heq, rfl⟩ := EIO.pure_ok sent
-      cases heq
-      exact ⟨_, rfl, encoded⟩
+      response authority scope result = .ok body :=
+  Grpc.callback_read_ok valid (act := registry.latest scope) (f := entries) rfl sent
 
 /-- Supply the actual invocation and receive at their own IO boundaries.
 These equalities cannot establish physical delivery, authentication,
@@ -90,23 +70,6 @@ public theorem Exchange.client
       (Grpc.client authority endpoint resolve).latest scope s = .ok result t := by
   obtain ⟨body, sent, received, codec⟩ := exchange.transferred
   obtain ⟨result, port, encoded⟩ := invoked exchange.valid sent
-  have decoded := codec result port encoded
-  unfold ObservedRows at decoded
-  have read : Grpc.observed (call authority endpoint resolve scope Grpc.Command.latest) s =
-      .ok (entries result) t := by
-    unfold Grpc.observed
-    refine EIO.bind_ok_iff.mpr ⟨(Grpc.Result.observed, entries result), t, ?_, EIO.pure_eq _ _⟩
-    unfold call
-    refine EIO.bind_ok_iff.mpr ⟨body, t, received, ?_⟩
-    rw [decoded, IO.ofExcept_ok_eq]
-    exact EIO.pure_eq _ _
-  refine ⟨result, port, ?_⟩
-  change single (call authority endpoint resolve scope Grpc.Command.latest) s = _
-  delta single
-  refine EIO.bind_ok_iff.mpr ⟨_, _, read, ?_⟩
-  cases result
-  · rw [show entries none = #[] by simp [entries]]; exact EIO.pure_eq _ _
-  · rename_i row
-    rw [show entries (some row) = #[row] by simp [entries]]; exact EIO.pure_eq _ _
+  exact ⟨result, port, Grpc.single_of_receive received (codec result port encoded)⟩
 
 end Hydra.Controller.JobsetRunRegistry.GrpcObservation.Latest

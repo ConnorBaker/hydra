@@ -18,7 +18,7 @@ namespace Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page
 
 open Hydra.Protocol.JobsetRegistryRead
 open Hydra.Protocol.JobsetRegistration
-open Hydra.Transport.Grpc (AddressResolver oneRequest)
+open Hydra.Transport.Grpc (AddressResolver)
 open Hydra.Controller.JobsetRunRegistry.Grpc
 open Hydra.WP
 
@@ -27,21 +27,20 @@ local notation "Rows" => Array (ByteArray × Run ByteArray ByteArray)
 local notation "View" => Snapshot ByteArray ByteArray ByteArray ByteArray
 
 public def callback (authority : ByteArray) (registry : ByteRegistry) :=
-  oneRequest (handle authority registry Grpc.Method.page)
+  Grpc.methodCallback authority registry .page
 
 public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
     Hydra.Transport.Grpc.Routes.lookup (Inventory.listener authority registry)
-      "/hydra.registry.v1.JobsetRunRegistry/Page" = some (.clientStream (callback authority registry)) := by
-  rfl
+      "/hydra.registry.v1.JobsetRunRegistry/Page" = some (.clientStream (callback authority registry)) :=
+  Grpc.listener_lookup authority registry .page
 
 public def request (authority scope : ByteArray) (after : UInt64) (limit : Nat) :=
   encodeCommand authority scope (Grpc.Command.page after limit)
 
 /-- The caller supplies the original limit. The listener decodes the capped limit. -/
 public def Admitted (authority scope : ByteArray) (after : UInt64) (limit : Nat) : Prop :=
-  (request authority scope after limit).size ≤ maxRequestBytes ∧ authority.isEmpty = false ∧
-  Grpc.Method.decode Grpc.Method.page (request authority scope after limit) =
-    .ok (authority, scope, Grpc.Command.page after (min limit Grpc.maxPageSize))
+  AdmittedCommand authority (request authority scope after limit) scope .page
+    (.page after (min limit Grpc.maxPageSize))
 
 variable {authority scope body : ByteArray} {registry : ByteRegistry}
   {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver} {u v s t : World}
@@ -56,45 +55,27 @@ public theorem callback_ok_iff
       registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) = false ∧
       ∃ found, registry.page scope after (min limit Grpc.maxPageSize) u = .ok found v ∧
         encodeReply authority scope Grpc.Result.observed found = .ok body := by
-  obtain ⟨size, named, decoded⟩ := admitted
-  simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
-    ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true,
-    execute, EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
+  unfold callback
+  rw [Grpc.callback_ok_iff admitted]
+  unfold execute
+  dsimp only
   cases exceeds : registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) with
   | true =>
     simp only [ite_true, EIO.bind_throw_eq, Bool.true_eq_false, false_and, iff_false]
-    intro impossible
-    obtain ⟨heq, _⟩ := EIO.pure_ok impossible
-    cases Prod.mk.inj heq |>.2
+    rintro ⟨_, _, impossible, _⟩; cases impossible
   | false =>
     simp only [Bool.false_eq_true, ite_false, true_and]
     cases port : registry.page scope after (min limit Grpc.maxPageSize) u with
     | error e w =>
       rw [EIO.bind_of_error _ port]
-      dsimp only
       constructor
-      · intro impossible
-        obtain ⟨heq, _⟩ := EIO.pure_ok impossible
-        cases Prod.mk.inj heq |>.2
+      · rintro ⟨_, _, impossible, _⟩; cases impossible
       · rintro ⟨_, impossible, _⟩; cases impossible
     | ok answer w =>
       rw [EIO.bind_of_ok _ port, EIO.pure_eq]
-      dsimp only
       constructor
-      · intro sent
-        cases encoded : encodeReply authority scope Grpc.Result.observed answer <;>
-          rw [encoded] at sent <;> dsimp only at sent
-        · obtain ⟨heq, _⟩ := EIO.pure_ok sent
-          cases Prod.mk.inj heq |>.2
-        · obtain ⟨heq, rfl⟩ := EIO.pure_ok sent
-          cases heq
-          exact ⟨_, rfl, encoded⟩
-      · rintro ⟨found, same, encoded⟩
-        cases same
-        rw [encoded]
-        dsimp only
-        exact EIO.pure_eq _ _
-
+      · rintro ⟨_, _, heq, henc⟩; cases heq; exact ⟨answer, rfl, henc⟩
+      · rintro ⟨found, heq, henc⟩; cases heq; exact ⟨_, _, rfl, henc⟩
 
 /-- The listener checks width before invoking storage. A suitable width
 can still meet a provider outage or an unencodable complete answer. -/
@@ -126,10 +107,10 @@ public theorem Refusal.sent (admitted : Admitted authority scope after limit)
     (failure : Refusal scope after limit authority registry u status v) :
     callback authority registry #[request authority scope after limit] u =
       .ok (ByteArray.empty, status) v ∧ status.code ≠ .ok := by
-  obtain ⟨size, named, decoded⟩ := admitted
-  simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
-    ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true,
-    execute, EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
+  rw [callback, Grpc.methodCallback, Hydra.Transport.Grpc.oneRequest_singleton, Grpc.handle_admitted admitted]
+  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
+  unfold execute
+  dsimp only
   cases failure with
   | width tooWide =>
     simp only [tooWide, ite_true, EIO.bind_throw_eq]
@@ -138,10 +119,8 @@ public theorem Refusal.sent (admitted : Admitted authority scope after limit)
     simp only [fits, Bool.false_eq_true, ite_false, EIO.bind_of_error _ failed]
     exact ⟨EIO.pure_eq _ _, by intro impossible; cases impossible⟩
   | oversized fits answered large =>
-    simp only [fits, Bool.false_eq_true, ite_false, EIO.bind_of_ok _ answered,
-      EIO.pure_eq]
+    simp only [fits, Bool.false_eq_true, ite_false, EIO.bind_of_ok _ answered, EIO.pure_eq]
     rw [large]
-    dsimp only
     exact ⟨EIO.pure_eq _ _, by intro impossible; cases impossible⟩
 
 /-- The bounded request on the selected connection, including the Page
@@ -202,11 +181,11 @@ public theorem client_error {cause : IO.Error}
     (Grpc.client authority endpoint resolve).page scope after limit s = .error cause t := by
   unfold Grpc.client
   dsimp only
-  apply Hydra.WP.EIO.bind_of_error _
+  apply EIO.bind_of_error _
   unfold Grpc.observed
-  apply Hydra.WP.EIO.bind_of_error _
+  apply EIO.bind_of_error _
   unfold call
-  exact Hydra.WP.EIO.bind_of_error _ received
+  exact EIO.bind_of_error _ received
 
 private theorem Delivered.failed {response : H2.Response}
     (paired : Delivered authority scope after limit endpoint resolve status response s t)
@@ -245,7 +224,7 @@ public theorem mismatched {listener : ByteArray}
     callback listener registry #[request authority scope after limit] u =
       .ok (ByteArray.empty, wrongAuthority) u := by
   obtain ⟨size, _, decoded⟩ := admitted
-  simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
+  simp only [callback, Grpc.methodCallback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
     ite_false, decoded, beq_eq_false_iff_ne.mpr different, Bool.and_false, Bool.false_eq_true]
   exact EIO.pure_eq _ _
 
@@ -268,27 +247,17 @@ public theorem empty_of_body
     (Grpc.client authority endpoint resolve).page scope after limit s = .ok #[] t := by
   unfold Grpc.client
   dsimp only
-  refine EIO.bind_ok_iff.mpr ⟨#[], t, ?_, ?_⟩
-  · unfold Grpc.observed
-    refine EIO.bind_ok_iff.mpr ⟨(Grpc.Result.observed, #[]), t, ?_, EIO.pure_eq _ _⟩
-    unfold call
-    refine EIO.bind_ok_iff.mpr ⟨_, _, received, ?_⟩
-    unfold ObservedRows at empty
-    rw [empty, IO.ofExcept_ok_eq]
-    exact EIO.pure_eq _ _
-  · refine EIO.bind_ok_iff.mpr ⟨after, t, EIO.pure_eq _ _, ?_⟩
-    unfold checkBatch
-    split
-    · exact EIO.pure_eq _ _
-    · have : Grpc.distinct #[] = true := by decide
-      simp_all
+  refine EIO.bind_ok_iff.mpr ⟨#[], t, Grpc.observed_of_receive received empty, ?_⟩
+  refine EIO.bind_ok_iff.mpr ⟨after, t, EIO.pure_eq _ _, ?_⟩
+  have hdist : Grpc.distinct #[] = true := by decide
+  simp [checkBatch, hdist, EIO.pure_eq]
 
 public theorem invoked
     (admitted : Admitted authority scope after limit)
     (sent : callback authority registry #[request authority scope after limit] u = .ok (body, .ok) v) :
     ∃ found, registry.page scope after (min limit Grpc.maxPageSize) u = .ok found v ∧
-      encodeReply authority scope Grpc.Result.observed found = .ok body := by
-  exact ((callback_ok_iff admitted).mp sent).2
+      encodeReply authority scope Grpc.Result.observed found = .ok body :=
+  ((callback_ok_iff admitted).mp sent).2
 
 /-- Pair this invocation with the body consumed by this call and require
 faithful decoding of its successful reply. The body alone omits the cursor. -/
@@ -428,11 +397,11 @@ public theorem commit_of_accepted {calls : List Invocation} {i : Invocation} {tr
     exact eq.trans (congrArg _ stored.symm)
   refine ⟨congrArg Run.request stored.symm, congrArg Run.binding stored.symm,
     ⟨fence, ⟨_, writer, issued, rfl, represented, accepted⟩, positive, later⟩,
-    oneRequest (Grpc.registerHandler authority i.registry), rfl, ?_⟩
-  obtain ⟨_, _, effect, response⟩ := GrpcObservation.invoked (i := i) request
-  rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr port] at effect
-  cases effect
-  exact response
+    Grpc.methodCallback authority i.registry .register, Grpc.listener_lookup _ _ .register, ?_⟩
+  obtain ⟨answer, _, effect, response⟩ := ensure_outcome (i := i) request
+  cases answer with
+  | error _ => rw [effect] at port; cases port
+  | ok r => rw [effect] at port; cases port; exact response
 
 /-- A paired Page and Register retry can use different listeners. Their
 providers must serve the protected prefix and represent the active writer

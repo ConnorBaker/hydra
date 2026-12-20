@@ -61,23 +61,13 @@ public theorem completed_trace {events : List Label} {final : Configuration}
 
 /-- The client can receive this answer in a completed exchange for every
 initial planner cell. -/
-public def Delivered (produces : Producer) (s : Snapshot) (p : Snapshot.Plan) : Prop :=
-  ∀ previous : Value, ∃ events final, network.MTr (initial produces s previous) events final ∧
-    (∀ role, final.net role = .nil) ∧ final.store .client () = .response s p
+public abbrev Delivered (produces : Producer) (s : Snapshot) (p : Snapshot.Plan) : Prop :=
+  AuthorityCall.Delivered (answers produces) s p
 
 /-- Delivery requires both service production and placement admissibility. -/
 public theorem exchange_iff (produces : Producer) (s : Snapshot) (p : Snapshot.Plan) :
-    Delivered produces s p ↔ produces s p ∧ s.Valid p := by
-  constructor
-  · intro delivered
-    obtain ⟨_, _, run, done, heard⟩ := delivered (.request s)
-    obtain ⟨answer, _, stored, _, produced, valid⟩ := completed_trace run done
-    cases stored.symm.trans heard
-    exact ⟨produced, valid⟩
-  · rintro ⟨produced, valid⟩ previous
-    obtain ⟨final, path, heard, done⟩ := AuthorityCall.service_trace
-      (request := s) (reply := p) (answers := answers produces) ⟨produced, (s.validate_iff p).mpr valid⟩ previous
-    exact ⟨_, final, path, done, heard⟩
+    Delivered produces s p ↔ produces s p ∧ s.Valid p :=
+  AuthorityCall.delivered_iff.trans (and_congr_right fun _ => s.validate_iff p)
 
 /-- The checked service exchange yields a legal caller observation. -/
 public theorem caller_trace (delivered : Delivered produces s p) :

@@ -91,12 +91,6 @@ private theorem negotiated :
   rw [parts]
   rfl
 
--- The pinned handler reduces the content-type branch to a dependent Boolean match.
-private theorem reflect_false {α : Type} {p : Prop} {x : Bool} (eq : x = false)
-    (h : x.Reflects p) (l : ¬p → α) (r : p → α) :
-    Bool.rec (motive := fun y => y.Reflects p → α) l r x h = l (show false.Reflects p from eq ▸ h) := by
-  subst x; rfl
-
 private def sendDefault (payload : ByteArray) (status : Grpc.Status) : IO H2.StreamResponse := do
   let body ← if status.code != .ok && payload.isEmpty then pure ByteArray.empty
     else Grpc.Message.encodeIO payload .gzip
@@ -188,7 +182,7 @@ public theorem submit_default {build : Build} {result : Result} (authority : Str
   refine ⟨?_, _, Gzip.received fits read, ?_⟩
   · refine gzip_served (route := "/hydra.adhoc.v1.BuildIngress/Submit")
       authority stream frame (by decide +kernel) ?_ encoded
-    exact submit_route.mpr (answered frame.bounded parsed called (EIO.pure_eq _ b))
+    exact submit_route.mpr (handle_answered frame.bounded parsed called (EIO.pure_eq _ b))
   · rw [acceptReceipt, ite_eq_left (by rfl)]
     exact decodeReceipt_iff.mpr ⟨frame.bounded, rfl⟩
 
@@ -212,7 +206,7 @@ public theorem observe_default {expected : Option Hydra.Completion.Key} {result 
     Observe.roundtrip supported frame.bounded bounded native raw⟩
   refine gzip_served (route := "/hydra.adhoc.v1.BuildIngress/Observe")
     authority stream frame (by decide +kernel) ?_ encoded
-  exact observe_route.mpr (answered frame.bounded parsed called raw)
+  exact observe_route.mpr (handle_answered frame.bounded parsed called raw)
 
 public theorem Client.owned (client : Client) (deadline : Nat) (method : Method) (input : ByteArray)
     (limit : Nat) :
@@ -360,7 +354,7 @@ private theorem classify {method route : String} {sent : H2.StreamResponse} {rec
   rw [Framed.dispatch scope service stream _ framed,
     gzip_dispatch authority stream cap framed.decoded path found] at callback
   obtain ⟨⟨payload, status⟩, b, invoked, sentReply⟩ := EIO.bind_ok callback
-  rcases reply_status invoked with rfl | ⟨bad, rfl⟩
+  rcases handle_status invoked with rfl | ⟨bad, rfl⟩
   · change sendDefault payload .ok b = _ at sentReply
     unfold sendDefault at sentReply
     obtain ⟨bytes, _, encoded, sentBytes⟩ := EIO.bind_ok sentReply

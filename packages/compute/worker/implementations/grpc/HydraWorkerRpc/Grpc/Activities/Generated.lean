@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Grpc
 public import Proto
 
 @[expose] public section
@@ -77,35 +76,5 @@ def ActivityReply.decode (b : ByteArray) : Except String ActivityReply := do
     rows := (Proto.Wire.fieldBytes? fields 2).getD ByteArray.empty
     observed := ((Proto.Wire.fieldUInt32? fields 3).getD 0) != 0
   }
-
-/-- Service `WorkerActivities` client stub (typed). -/
-structure WorkerActivitiesStub where
-  channel : Grpc.Channel
-
-namespace WorkerActivitiesStub
-
-/-- Unary `Read`: `ActivityQuery` → `ActivityReply`. -/
-def Read (self : WorkerActivitiesStub) (req : ActivityQuery) : IO (Except String ActivityReply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.activities.v1.WorkerActivities" "Read" (ActivityQuery.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return ActivityReply.decode res.message
-
-end WorkerActivitiesStub
-
-/-- Register a typed unary handler for `WorkerActivities/Read`. -/
-def registerWorkerActivitiesRead (s : Grpc.Server)
-    (h : ActivityQuery → IO (ActivityReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.activities.v1.WorkerActivities" "Read" fun reqBytes => do
-    match ActivityQuery.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (ActivityReply.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `WorkerActivities/Read`. -/
-def registerWorkerActivitiesReadWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → ActivityQuery → IO (ActivityReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.activities.v1.WorkerActivities" "Read"
-    ActivityQuery.decode ActivityReply.encode h
 
 end hydra_activities_v1

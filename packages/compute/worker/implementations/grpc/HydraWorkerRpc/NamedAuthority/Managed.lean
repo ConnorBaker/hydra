@@ -30,10 +30,9 @@ private def call (endpoint : Endpoint) (route : Route) (command : Command) : IO 
   let request := encodeRequest (← IO.getRandomBytes 32) route command
   let decoded ← IO.ofExcept (decodeRequest route request)
   unless decoded = command do throw mismatch
-  let bytes ← endpoint.withConnectionBefore (← endpoint.deadline)
-      (maxReceivedWireBytes := some (2 * maxReply)) fun connection => do
-    let response ← boundedUnaryResponse connection (2 * maxReply) service "Invoke" endpoint.authority request
-    unaryBody "managed authority" maxReply response
+  let bytes ← UnaryEndpoint.callBodyBefore
+    ⟨service, "Invoke", "managed authority", maxReply, 2 * maxReply⟩
+    endpoint (← endpoint.deadline) request
   IO.ofExcept (decodeReply route request bytes)
 
 /-- Load the protected grant, retirement and any requested registration. -/
@@ -159,15 +158,7 @@ def serve (host : String) (port : UInt16) (route : Route) (verify : IO Unit)
     let response := encodeReply bytes result
     unless response.size ≤ maxReply do return (ByteArray.empty, .unavailable "oversized managed result")
     return (response, .ok)
-  let handler : H2.StreamHandler := server.handlerFor
-  Hydra.Transport.Grpc.listenH2c { host, port } <|
-    Hydra.Transport.Grpc.limitUnaryRequest maxRequest fun stream headers data ended sent => do
-      if ended then
-        let frame := Bytes.Slice.ofByteArray data
-        unless (Bytes.BE.readU32 frame 1).any (fun size => size.toNat + 5 == data.size) &&
-            frame.get! 0 == 0 do
-          let status := _root_.Grpc.Status.invalidArgument "expected one uncompressed authority request"
-          return { headers := _root_.Grpc.Metadata.trailersOnly status }
-      handler stream headers data ended sent
+  Hydra.Agent.Grpc.serveUncompressedUnary host port maxRequest
+    "expected one uncompressed authority request" server
 
 end Hydra.Agent.NamedAuthority.Managed

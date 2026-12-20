@@ -2,49 +2,15 @@ module
 
 public import HydraPlacementRpcLaws.Grpc.Upload.Session
 public import HydraPlacementRpcLaws.Grpc.Upload.Provenance
+import HydraTransportLaws.Proto.Size
 import all HydraPlacementRpcLaws.Grpc.Upload.Trace
 
 namespace Hydra.Scheduler.Grpc.Upload.Server
 
-open Proto.Wire (encodeVarint encodeString)
+open Proto.Wire (encodeString)
 open Hydra.Protocol.Placement.Upload (Header)
+open Hydra.Transport.Proto.Size (varint_mono decimal_bytes_mono)
 open hydra_scheduler_v1 (UploadAck)
-
-private theorem varint_grows (acc : ByteArray) (n : UInt64) :
-    acc.size < (encodeVarint acc n).size := by
-  fun_induction encodeVarint <;> simp_all only [ByteArray.size_push] <;> omega
-
-private theorem varint_mono {a b : ByteArray} {x y : UInt64}
-    (h : a.size ≤ b.size) (le : x.toNat ≤ y.toNat) :
-    (encodeVarint a x).size ≤ (encodeVarint b y).size := by
-  fun_induction encodeVarint a x generalizing b y
-  · exact Nat.le_trans (by simpa using h : _ ≤ b.size + 1)
-      (varint_grows b y)
-  · rename_i _ _ _ hx ih
-    conv_rhs => rw [encodeVarint]
-    split
-    · rename_i less
-      exact (hx (UInt64.lt_iff_toNat_lt.mpr (le.trans_lt (UInt64.lt_iff_toNat_lt.mp less)))).elim
-    · apply ih
-      · simpa using h
-      · simp only [UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
-        exact Nat.div_le_div_right le
-
-private theorem decimal_bytes (n : Nat) : n.repr.utf8ByteSize = n.repr.length := by
-  have digit : ∀ i : Fin 10, i.val.digitChar.utf8Size = 1 := by decide +kernel
-  by_cases small : n < 10
-  · rw [Nat.repr_of_lt small]
-    simpa using digit ⟨n, small⟩
-  · rw [Nat.repr_of_ge (Nat.le_of_not_gt small)]
-    have one : (n % 10).digitChar.utf8Size = 1 := digit ⟨_, Nat.mod_lt n (by decide)⟩
-    simp [one, decimal_bytes (n / 10)]
-termination_by n
-decreasing_by omega
-
-private theorem repr_mono {x y : Nat} (le : x ≤ y) : x.repr.toUTF8.size ≤ y.repr.toUTF8.size := by
-  change x.repr.utf8ByteSize ≤ y.repr.utf8ByteSize
-  rw [decimal_bytes, decimal_bytes, Nat.length_repr_le_iff Nat.length_repr_pos]
-  exact le.trans_lt ((Nat.length_repr_le_iff Nat.length_repr_pos).mp (Nat.le_refl _))
 
 private theorem cast_mono {a b : Nat} (le : a ≤ b) (small : b < UInt64.size) :
     a.toUInt64.toNat ≤ b.toUInt64.toNat := by
@@ -56,7 +22,7 @@ private theorem decimal_field {a b : ByteArray} {x y : Nat} (pos : Nat)
     (encodeString a pos x.repr).size ≤ (encodeString b pos y.repr).size := by
   simp only [encodeString, Bytes.Pool.pushBytes, ByteArray.size_append]
   exact Nat.add_le_add (varint_mono (varint_mono h (le_refl _))
-    (cast_mono (repr_mono le) small)) (repr_mono le)
+    (cast_mono (decimal_bytes_mono le) small)) (decimal_bytes_mono le)
 
 private theorem ack_size_mono {token : String} {header : Header} {x y : Nat}
     (p : x ≤ header.requestCount) (q : y ≤ header.requestCount)

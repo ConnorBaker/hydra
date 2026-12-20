@@ -169,4 +169,76 @@ public theorem completed_trace {Role Val : Type} [DecidableEq Role]
     exact (viaHub m).imp Eq.symm Eq.symm
   exact globalTrace_labels (StraightLine.trace_complete touches run done)
 
+/-- Specification of a hub-mediated literal message transcript: each message has
+distinct sender and receiver roles, at least one of which is the mediating hub. -/
+public structure Spec (Role Val : Type) [DecidableEq Role] where
+  /-- Sender and receiver pair for each message. -/
+  roles : Val → Role × Role
+  /-- Every message connects two distinct roles. -/
+  distinct : ∀ m, (roles m).1 ≠ (roles m).2
+  /-- Mediating hub role participating in every message. -/
+  hub : Role
+  /-- Every message has the hub as either its sender or its receiver. -/
+  viaHub : ∀ m, (roles m).1 = hub ∨ (roles m).2 = hub
+
+namespace Spec
+
+variable {Role Val : Type} [DecidableEq Role]
+
+/-- The literal choreography selected by a transcript. -/
+@[expose] public def exchange (spec : Spec Role Val) (messages : List Val) :
+    Languages.Mech.Choreography Role (sig Role Val) Empty Empty :=
+  Transcript.exchange spec.roles spec.distinct messages
+
+/-- The projected local program for `role` in a literal transcript. -/
+@[expose] public def endpoint (spec : Spec Role Val) (messages : List Val) (role : Role) :
+    Process Role (localSig Val) Empty Empty :=
+  Transcript.endpoint spec.roles spec.distinct messages role
+
+/-- The concrete communication label for one literal transcript message. -/
+@[expose] public def label (spec : Spec Role Val) (m : Val) :
+    Cfg.TrLabel.{0} Role Empty :=
+  Transcript.label spec.roles m
+
+/-- Each local program is obtained by projecting the same transcript choreography. -/
+public theorem endpoint_projection (spec : Spec Role Val) (messages : List Val) (role : Role) :
+    StraightLine.project role (spec.exchange messages) =
+      some (spec.endpoint messages role) :=
+  Transcript.endpoint_projection spec.roles spec.distinct messages role
+
+/-- Every supplied transcript can be exchanged from any initial local stores. -/
+public theorem trace (spec : Spec Role Val) (messages : List Val) (store : (sig Role Val).Store) :
+    ∃ final : Cfg Role (sig Role Val) Empty Empty,
+      (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).MTr
+        ⟨spec.endpoint messages, store⟩
+        (messages.map spec.label) final ∧
+      final.store = messages.foldl (fun s m => s[⟨(spec.roles m).2, cell⟩ := m]) store ∧
+      ∀ role, final.net role = .nil :=
+  Transcript.trace spec.roles spec.distinct messages store
+
+/-- Under hub mediation, every finite run consumes a prefix of the transcript
+and leaves the projected suffix. -/
+public theorem residual (spec : Spec Role Val)
+    {messages : List Val} {store : (sig Role Val).Store}
+    {events : List (Cfg.TrLabel.{0} Role Empty)}
+    {final : Cfg Role (sig Role Val) Empty Empty}
+    (run : (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).MTr
+      ⟨spec.endpoint messages, store⟩ events final) :
+    ∃ prior rest, messages = prior ++ rest ∧ events = prior.map spec.label ∧
+      final.net = spec.endpoint rest :=
+  Transcript.residual spec.roles spec.distinct spec.hub spec.viaHub run
+
+/-- Under hub mediation, a terminating run cannot omit, reorder, or invent a communication. -/
+public theorem completed_trace (spec : Spec Role Val)
+    {messages : List Val} {store : (sig Role Val).Store}
+    {events : List (Cfg.TrLabel.{0} Role Empty)}
+    {final : Cfg Role (sig Role Val) Empty Empty}
+    (run : (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).MTr
+      ⟨spec.endpoint messages, store⟩ events final)
+    (done : ∀ role, final.net role = .nil) :
+    events = messages.map spec.label :=
+  Transcript.completed_trace spec.roles spec.distinct spec.hub spec.viaHub run done
+
+end Spec
+
 end Hydra.Sessions.Transcript

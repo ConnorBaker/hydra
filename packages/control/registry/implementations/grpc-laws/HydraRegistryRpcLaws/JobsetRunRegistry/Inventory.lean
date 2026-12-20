@@ -18,7 +18,7 @@ namespace Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory
 
 open Hydra.Protocol.JobsetRegistryRead
 open Hydra.Transport.Grpc.Routes (lookup Unique)
-open Hydra.Transport.Grpc (AddressResolver oneRequest)
+open Hydra.Transport.Grpc (AddressResolver)
 open Hydra.Controller.JobsetRunRegistry.Grpc
 open Hydra.WP
 
@@ -27,21 +27,17 @@ local notation "View" => Snapshot ByteArray ByteArray ByteArray ByteArray
 
 /-- The registry executable registers the five application methods after health. -/
 public def listener (authority : ByteArray) (registry : ByteRegistry) :=
-  Grpc.register (_root_.Grpc.Health.register _root_.Grpc.Server.empty) authority registry
+  Grpc.listener authority registry
 
 /-- The buffered callback installed for Inventory. -/
 public def callback (authority : ByteArray) (registry : ByteRegistry) :=
-  oneRequest (handle authority registry Grpc.Method.inventory)
+  Grpc.methodCallback authority registry .inventory
 
 public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
     Unique (listener authority registry) ∧
       lookup (listener authority registry) "/hydra.registry.v1.JobsetRunRegistry/Inventory" =
-        some (.clientStream (callback authority registry)) := by
-  refine ⟨?_, rfl⟩
-  change ["/grpc.health.v1.Health/Check", "/hydra.registry.v1.JobsetRunRegistry/Register",
-    "/hydra.registry.v1.JobsetRunRegistry/Lookup", "/hydra.registry.v1.JobsetRunRegistry/Latest",
-    "/hydra.registry.v1.JobsetRunRegistry/Page", "/hydra.registry.v1.JobsetRunRegistry/Inventory"].Nodup
-  decide
+        some (.clientStream (callback authority registry)) :=
+  ⟨Grpc.listener_unique authority registry, Grpc.listener_lookup authority registry .inventory⟩
 
 public def request (authority scope : ByteArray) := encodeCommand authority scope Grpc.Command.inventory
 
@@ -55,29 +51,14 @@ public theorem latest_same_body (authority scope : ByteArray) :
 
 /-- The listener admits the exact encoded query for this identity. -/
 public def Admitted (authority scope : ByteArray) : Prop :=
-  (request authority scope).size ≤ maxRequestBytes ∧ authority.isEmpty = false ∧
-  Grpc.Method.decode Grpc.Method.inventory (request authority scope) =
-    .ok (authority, scope, Grpc.Command.inventory)
+  AdmittedCommand authority (request authority scope) scope .inventory .inventory
 
 public theorem invoked {u v : World}
     (admitted : Admitted authority scope)
     (sent : callback authority registry #[request authority scope] u = .ok (body, .ok) v) :
     ∃ found, registry.inventory scope u = .ok found v ∧
-      encodeReply authority scope Grpc.Result.observed found = .ok body := by
-  obtain ⟨size, named, decoded⟩ := admitted
-  simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
-    ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true,
-    execute, EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq] at sent
-  cases port : registry.inventory scope u with
-  | error e w => rw [EIO.bind_of_error _ port] at sent; dsimp only at sent; cases (EIO.pure_ok sent).1
-  | ok answer w =>
-    rw [EIO.bind_of_ok _ port, EIO.pure_eq] at sent
-    dsimp only at sent
-    cases encoded : encodeReply authority scope Grpc.Result.observed answer <;>
-      rw [encoded] at sent
-    · simp only [EIO.pure_eq] at sent; cases sent
-    · simp only [EIO.pure_eq] at sent; cases sent
-      exact ⟨_, rfl, encoded⟩
+      encodeReply authority scope Grpc.Result.observed found = .ok body :=
+  Grpc.callback_read_ok admitted (act := registry.inventory scope) (f := id) rfl sent
 
 variable {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver}
 
@@ -100,30 +81,14 @@ public theorem receive_eq (authority scope : ByteArray) (endpoint : IO Grpc.Endp
     Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]
   rfl
 
-private theorem returned
-    (received : receive authority endpoint resolve scope Grpc.Command.inventory s = .ok body t)
-    (decoded : ObservedRows authority scope body rows)
-    (distinct : Grpc.distinct rows = true) :
-    (Grpc.client authority endpoint resolve).inventory scope s = .ok rows t := by
-  unfold ObservedRows at decoded
-  change (Grpc.observed (call authority endpoint resolve scope Grpc.Command.inventory) >>=
-    checkBatch) s = _
-  refine EIO.bind_ok_iff.mpr ⟨rows, t, ?_, ?_⟩
-  · unfold Grpc.observed
-    refine EIO.bind_ok_iff.mpr ⟨(Grpc.Result.observed, rows), t, ?_, EIO.pure_eq _ _⟩
-    unfold call
-    refine EIO.bind_ok_iff.mpr ⟨body, t, received, ?_⟩
-    rw [decoded, IO.ofExcept_ok_eq]
-    exact EIO.pure_eq _ _
-  · simp only [checkBatch, distinct, ite_true]
-    exact EIO.pure_eq _ _
-
 /-- Pair the designated invocation with this client's receive action.
 Only the successful encoding used by this invocation must decode faithfully.
 Delivery, including selection of this listener and method, remains external. -/
 public structure Exchange (authority scope : ByteArray) (registry : ByteRegistry)
     (endpoint : IO Grpc.Endpoint) (resolve : AddressResolver) (u v s t : World) : Prop where
+  /-- The encoded request is admitted as an Inventory query for `authority` and `scope`. -/
   admitted : Admitted authority scope
+  /-- The callback and client receive share one body with faithful reply decoding. -/
   transferred : ∃ body,
     callback authority registry #[request authority scope] u = .ok (body, .ok) v ∧
     receive authority endpoint resolve scope Grpc.Command.inventory s = .ok body t ∧
@@ -162,9 +127,15 @@ public theorem Exchange.client
   obtain ⟨bytes, sent, received, codec⟩ := exchange.transferred
   obtain ⟨found, port, encoded⟩ := invoked exchange.admitted sent
   have perm := complete found port
-  refine ⟨found, port, returned received (codec found port encoded) ?_, perm⟩
   have unique := (snapshot_distinct (presented view scope found perm) scope 0 0).1
-  simpa only [observe, presented, ite_true] using unique
+  have dist : Grpc.distinct found = true := by
+    simpa only [observe, presented, ite_true] using unique
+  have obs := Grpc.observed_of_receive received (codec found port encoded)
+  refine ⟨found, port, ?_, perm⟩
+  change (Grpc.observed (call authority endpoint resolve scope Grpc.Command.inventory) >>= checkBatch) s = _
+  refine EIO.bind_ok_iff.mpr ⟨found, t, obs, ?_⟩
+  simp only [checkBatch, dist, ite_true]
+  exact EIO.pure_eq _ _
 
 /-- A successful transfer admits an exchange for the same retained history,
 using the order actually returned. Every trigger lookup at that cut agrees. -/

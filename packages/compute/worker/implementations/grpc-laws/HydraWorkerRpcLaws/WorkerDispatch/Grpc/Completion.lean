@@ -101,46 +101,19 @@ public theorem invoked (nonempty : scope.isEmpty = false)
       Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t mode ∧
       checkedReply q reply scope = .ok body := by
   rw [installed] at ran
-  unfold Refusal.RoundTrip at codec
-  simp only [Refusal.serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl,
-    Refusal.serve_register, codec] at ran
-  cases read : l.route.read s with
-  | error =>
-    simp only [Refusal.caught_bind, read] at ran
-    obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-    cases hpair
-    cases ok
-  | ok pair u =>
-    obtain ⟨id, retained⟩ := pair
-    simp only [Refusal.caught_bind, Refusal.pure_step, read] at ran
-    split at ran
-    · next permitted =>
-      split at ran
-      · next allowed =>
-        simp only [Refusal.caught_bind] at ran
-        split at ran
-        · rename_i reply v handled
-          cases encoded : checkedReply q reply scope <;> rw [encoded] at ran
-          · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-            cases hpair
-            cases ok
-          · obtain ⟨hpair, rfl⟩ := EIO.pure_ok ran
-            cases hpair
-            obtain ⟨pin, granted⟩ := ReservationScope.permitsWorker_iff.mp permitted
-            cases retained with
-            | none => simp [ReservationScope.permits, nonempty] at granted
-            | some activation =>
-              obtain ⟨rfl, same⟩ := ReservationScope.permits_scoped_iff.mp granted
-              exact ⟨u, reply, ⟨id, read, pin, same, allowed⟩, handled, encoded⟩
-        · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-          cases hpair
-          cases ok
-      · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-        cases hpair
-        cases ok
-    · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-      cases hpair
-      cases ok
+  unfold Refusal.serve Agent.Grpc.registerControl at ran
+  have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
+  have ran' : Transport.Grpc.Routes.Ran
+      (Agent.Grpc.registerScopedControl _root_.Grpc.Server.empty l.worker.ledgerIdentity
+        (fun _ => interpret l.worker fun h e => completeEvidenced l.worker l.read l.nix h e mode)
+        l.allowed (some l.route))
+      "/hydra.worker.v1.RealizationWorker/Control" #[encodeRequest q scope] body status s t := by
+    simp only [Agent.Grpc.registerScopedControl] at ran ⊢
+    rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at ran
+    exact ⟨_, hpath ▸ Transport.Grpc.Routes.lookup_registerUnary_empty .., ran⟩
+  obtain ⟨u, reply, id, read, pin, same, allowed, handled, encoded⟩ :=
+    Refusal.scoped_ok codec nonempty ran' ok
+  exact ⟨u, reply, ⟨id, read, pin, same, allowed⟩, handled, encoded⟩
 
 variable {h : DispatchHandle} {e : Evidence} {result : Authorized.ResolveResult}
 

@@ -4,7 +4,6 @@ public import HydraQueueRpc.Planning.WorkerLocality
 public import HydraSystemLaws.Queue.Planning.WorkerLocality.Alignment
 public import HydraSessions.AuthorityCall
 public import HydraTransportLaws.Grpc.Unary
-import all HydraQueueRpc.Planning.WorkerLocality
 import all HydraWorkerRpc.Grpc.Footprint
 import all HydraSessions.AuthorityCall
 import all HydraSystemLaws.Queue.Planning.WorkerLocality.Alignment
@@ -167,31 +166,20 @@ public def answers (obs : String → IO (Option Nat)) (s t : World) (q : Query) 
 
 /-- A completed exchange of the two projected endpoints receives the
 correlated reply, irrespective of the worker's previous message cell. -/
-public def Delivered (obs : String → IO (Option Nat)) (s t : World) (q : Query) (n : Nat) : Prop :=
-  ∀ old : Value Query Nat, ∃ events final,
-    serviceLts.MTr (initial (answers obs s t) q old) events final ∧
-    (∀ role, final.net role = .nil) ∧ final.store .client () = .response q n
+public abbrev Delivered (obs : String → IO (Option Nat)) (s t : World) : Query → Nat → Prop :=
+  Hydra.Protocol.AuthorityCall.Delivered (answers obs s t)
 
 /-- Completion enforces a callback returning a count on this request. Conversely
 the worker can reply to the caller whenever that return is available. -/
 public theorem exchange_iff (obs : String → IO (Option Nat)) (s t : World) (q : Query) (n : Nat) :
-    Delivered obs s t q n ↔ answers obs s t q n := by
-  constructor
-  · intro delivered
-    obtain ⟨_, _, path, done, read⟩ := delivered (.request q)
-    obtain ⟨_, _, stored, _, measured⟩ := service_completed_trace path done
-    cases stored.symm.trans read
-    exact measured
-  · intro measured old
-    obtain ⟨final, path, heard, done⟩ := service_trace measured old
-    exact ⟨_, final, path, done, heard⟩
+    Delivered obs s t q n ↔ answers obs s t q n :=
+  Hydra.Protocol.AuthorityCall.delivered_iff
 
 /-- The caller session consumes just the correlated response. -/
 public theorem caller_trace {obs : String → IO (Option Nat)} {s t : World} {q : Query} {n : Nat}
     (done : Delivered obs s t q n) :
     (caller q (answers obs s t q)).MTr .ready [.call q, .response q n] (.answered n) :=
-  .stepL ⟨.request, rfl⟩
-    (.stepL ⟨.response n ((exchange_iff ..).mp done), rfl⟩ .refl)
+  Hydra.Protocol.AuthorityCall.delivered_caller_trace done
 
 /-- Absence cannot be read as a measured zero in any complete exchange
 for this callback step. -/

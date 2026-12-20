@@ -9,6 +9,7 @@ public import HydraWorkerRpcLaws.NamedAuthority.Grpc
 public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
+public import HydraTransportLaws.Proto.Size
 public import HydraFoundationProof.WP
 public import HydraNixExecutionLaws.NamedAuthority
 import all HydraWorkerRpc.NamedAuthority.Grpc
@@ -34,16 +35,13 @@ private def resolveTag : Authorized.ResolveResult → UInt8
 
 private theorem last_tag (q : ByteArray) (r : Authorized.ResolveResult) :
     (encodeReply q (.resolve r)).data.back? = some (resolveTag r) := by
-  have one (acc : ByteArray) (n : UInt32) (small : n.toUInt64 < 128) :
-      (Proto.Wire.encodeUInt32 acc 2 n).data.back? = some n.toUInt64.toUInt8 := by
-    simp [Proto.Wire.encodeUInt32, Proto.Wire.encodeVarint, small]
   have tag : (results.findIdx (· == Reply.resolve r) + 1).toUInt32 = (resolveTag r).toUInt32 := by
     cases r <;> decide +kernel
   have small : (resolveTag r).toUInt32.toUInt64 < 128 := by cases r <;> decide
   have nz : ((resolveTag r).toUInt32 != 0) = true := by cases r <;> decide
   have same : (resolveTag r).toUInt32.toUInt64.toUInt8 = resolveTag r := by cases r <;> rfl
   simp only [encodeReply, tag, hydra_authority_v1.AuthorityReply.encode, Id.run, nz, ↓reduceIte]
-  split <;> simp only [pure, one _ _ small, same]
+  split <;> simp only [pure, Hydra.Transport.Proto.Size.encodeUInt32_back? _ 2 _ small, same]
 
 /-- Last-byte discrimination is enough even for conflict, stale and unknown.
 The authority may have emitted any of the five resolution receipts. -/
@@ -148,13 +146,13 @@ public theorem Paired.resolve (paired : Paired endpoint route (.resolve h decisi
     dsimp only at done
     split at done
     case isFalse => cases (EIO.pure_ok done).1; cases ok
-    rename_i acceptedKind
-    cases reply <;> try contradiction
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok done
-    cases heq
-    cases resolve_injective canonical
-    refine exchange_iff.mpr ⟨?_, rfl⟩
-    exact EIO.lift_toBaseIO_ok ran
+    cases reply with
+    | resolve got =>
+      obtain ⟨heq, rfl⟩ := EIO.pure_ok done
+      cases heq
+      cases resolve_injective canonical
+      exact exchange_iff.mpr ⟨EIO.lift_toBaseIO_ok ran, rfl⟩
+    | _ => contradiction
 
 variable {worker : ExecutionAuthority.Worker UInt64 UInt64 String Output}
     {classify : Except IO.Error Output → IO (Option Outcome)}

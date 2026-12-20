@@ -7,6 +7,7 @@ public import HydraElasticityRpc.Planning.Baseline.Grpc
 public import HydraElasticityRpcLaws.Planning.Baseline.Grpc
 public import HydraSessions.AuthorityCall
 public import HydraFoundationProof.WP
+import HydraTransportLaws.Grpc.Unary
 import all HydraElasticity.Planning.Baseline.Relay.Core
 import all HydraElasticityLaws.WarmPool.Pressure.Verified
 import all HydraElasticityRpc.Planning.Baseline.Grpc
@@ -154,43 +155,13 @@ public theorem repeated_read {rule : Pressure.Rule} {worker : Worker} {source : 
 
 variable {endpoint : Hydra.Transport.Grpc.Endpoint} {pair : Pair}
 
-private theorem successful {action : IO (Option Pair)}
-    (ok : (tryCatch action fun _ => pure none) s = .ok (some pair) t) :
-    action s = .ok (some pair) t := by
-  apply Triple.of_ok ok
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  · assumption
-  · rename_i hCatch; cases hCatch
-
-/-- Invert the polling client at its actual deadline, challenge draw,
-bounded fetch and final clock observation. -/
-private theorem optionLift_bind {α β : Type} {x : IO α} {f : α → OptionT IO β} {v : Option β}
-    (ok : (OptionT.lift x >>= f).run s = .ok v t) :
-    ∃ a u, x s = .ok a u ∧ (f a).run u = .ok v t := by
-  change ((do let a ← x; pure (some a)) >>= fun | some a => (f a).run | none => pure none) s = .ok v t at ok
-  obtain ⟨a?, u, hx, hf⟩ := EIO.bind_ok ok
-  obtain ⟨a, w, hx', hpure⟩ := EIO.bind_ok hx
-  obtain ⟨hEq, rfl⟩ := EIO.pure_ok hpure
-  cases hEq
-  exact ⟨a, w, hx', hf⟩
-
-private theorem optionGuard_bind {p : Prop} [Decidable p] {α : Type}
-    {f : Unit → OptionT IO α} {v : α}
-    (ok : (guard p >>= f).run s = .ok (some v) t) :
-    p ∧ (f ()).run s = .ok (some v) t := by
-  by_cases hp : p
-  · refine ⟨hp, ?_⟩
-    simp only [guard, hp, ↓reduceIte, bind, OptionT.bind, pure, OptionT.pure, OptionT.run, OptionT.mk] at ok
-    obtain ⟨o, u, h1, h2⟩ := EIO.bind_ok ok
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h1
-    cases hEq
-    exact h2
-  · simp only [guard, hp, ↓reduceIte, bind, OptionT.bind, failure, Alternative.failure,
-      OptionT.fail, pure, OptionT.run, OptionT.mk] at ok
-    obtain ⟨o, u, h1, h2⟩ := EIO.bind_ok ok
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h1
-    cases hEq
-    cases (EIO.pure_ok h2).1
+private def clientSpec (endpoint : Hydra.Transport.Grpc.Endpoint) :
+    Hydra.Transport.Grpc.NonceClientSpec Unit Pair where
+  endpoint := endpoint
+  nonceBytes := 32
+  encodeRequest := fun nonce _ => encodeRequest nonce
+  fetch := fetch
+  decodeReply := decodeReply
 
 /-- Invert the polling client at its actual deadline, challenge draw,
 bounded fetch and final clock observation. -/
@@ -200,19 +171,8 @@ public theorem read_ok (ok : read endpoint s = .ok (some pair) t) :
       IO.getRandomBytes 32 u = .ok nonce a ∧
       fetch endpoint limit (encodeRequest nonce) a = .ok bytes b ∧
       (liftM IO.monoMsNow : IO Nat) b = .ok after t ∧
-      after < limit ∧ decodeReply nonce bytes = some pair := by
-  unfold read at ok
-  have body := successful ok
-  obtain ⟨limit, u, start, rest⟩ := optionLift_bind body
-  obtain ⟨nonce, a, draw, rest⟩ := optionLift_bind rest
-  obtain ⟨bytes, b, sent, rest⟩ := optionLift_bind rest
-  dsimp only at rest
-  obtain ⟨after, v, clock, rest⟩ := optionLift_bind (f := fun after => (do
-    guard (after < limit)
-    OptionT.mk (pure (decodeReply nonce bytes)) : OptionT IO Pair)) rest
-  obtain ⟨early, rest⟩ := optionGuard_bind (f := fun _ => OptionT.mk (pure (decodeReply nonce bytes))) rest
-  obtain ⟨decoded, rfl⟩ := EIO.pure_ok rest
-  exact ⟨limit, u, nonce, a, bytes, b, after, start, draw, sent, clock, early, decoded⟩
+      after < limit ∧ decodeReply nonce bytes = some pair :=
+  Hydra.Transport.Grpc.NonceClientSpec.client_ok (spec := clientSpec endpoint) (req := ()) ok
 
 /-- A deployment identifies matching client and service calls by endpoint,
 deadline, exact request and response bodies, then the IO boundaries of
@@ -240,10 +200,7 @@ public def Delivered (endpoint : Hydra.Transport.Grpc.Endpoint) (latest : IO (Op
       related endpoint limit (encodeRequest nonce) bytes a b u v ∧
       handle latest (encodeRequest nonce) u = .ok (bytes, .ok) v ∧
       latest u = .ok (some pair) v ∧ bytes = encodeReply nonce pair ∧
-      ∀ old : Value, ∃ final, network.MTr (AuthorityCall.initial (answers latest u v) (encodeRequest nonce) old)
-        [.com .client .service (.request (encodeRequest nonce) : Value),
-         .com .service .client (.response (encodeRequest nonce) bytes : Value)] final ∧
-        final.store .client () = .response (encodeRequest nonce) bytes ∧ ∀ role, final.net role = .nil
+      AuthorityCall.Delivered (answers latest u v) (encodeRequest nonce) bytes
 
 /-- A successful paired poll delivers the very pair read by the service.
 The challenge belongs to this client draw, and the projected service and
@@ -257,7 +214,7 @@ public theorem read_trace {related : Correlation} (paired : Paired endpoint late
   obtain ⟨rfl, width⟩ := same_nonce request decoded
   cases decoded.symm.trans checked
   exact ⟨limit, w, nonce, a, bytes, b, after, u, v, start, draw, width, sent, clock, early,
-    link, served, sample, encoded, exchange_trace served⟩
+    link, served, sample, encoded, AuthorityCall.delivered_iff.mpr served⟩
 
 /-- Even an otherwise acceptable body cannot rescue a poll whose final
 clock sample reaches its deadline. -/
@@ -267,18 +224,9 @@ public theorem expired {limit after : Nat} {nonce bytes : ByteArray} {w a b : Wo
     (sent : fetch endpoint limit (encodeRequest nonce) a = .ok bytes b)
     (last : (liftM IO.monoMsNow : IO Nat) b = .ok after t)
     (late : limit ≤ after) :
-    ∀ p v, read endpoint s ≠ .ok (some p) v := by
-  intro p v ok
-  obtain ⟨_, _, _, _, _, _, _, pre, rand, actual, clock, early, _⟩ := read_ok ok
-  rw [start] at pre
-  cases pre
-  rw [draw] at rand
-  cases rand
-  rw [sent] at actual
-  cases actual
-  rw [last] at clock
-  cases clock
-  exact (Nat.not_lt_of_le late) early
+    ∀ p v, read endpoint s ≠ .ok (some p) v :=
+  Hydra.Transport.Grpc.NonceClientSpec.expired (spec := clientSpec endpoint) (req := ())
+    start draw sent last late
 
 /-- A previous answer still decodes with its original challenge, even
 when a different sample prevents the handler from producing it now. -/

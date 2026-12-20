@@ -115,17 +115,13 @@ public theorem delivered {e : Event} {n : Nat} {answer : Receipt}
   refine ⟨prior, tail, place, same, ?_⟩
   let i := (h.site e.start).handler
   obtain ⟨body, finish, sent, _⟩ := paired.transferred
-  obtain ⟨result, last, port, response⟩ := invoked (i := i) paired.admitted
-  cases action : i.registry.ensure e.call.call.address.1 e.call.call.address.2
-      e.call.call.submission e.call.candidate i.start with
-  | error err t =>
-    rw [EIO.toBaseIO_eq_error.mpr action] at port
-    cases port
-    rw [response] at sent
-    cases sent
-  | ok r t =>
-    have eq : answer = r := same.symm.trans (adapter r t action)
-    exact ⟨t, eq.symm ▸ action⟩
+  obtain ⟨result, last, port, response⟩ := ensure_outcome (i := i) paired.admitted
+  rw [response] at sent
+  cases result with
+  | error err => cases sent
+  | ok r =>
+    have eq : answer = r := same.symm.trans (adapter r last port)
+    exact ⟨last, eq.symm ▸ port⟩
 
 /-- The accepting occurrence at its actual position in the chosen order,
 with its decoded arguments, backend effect and installed handler output. -/
@@ -156,17 +152,14 @@ public theorem origin {cut : List Event} {scope trigger : ByteArray} {run : Run 
   refine ⟨prior, e, tail, split, h.schedule.occurrences.1 selected, cmd, fresh, ?_⟩
   rw [cmd] at request compare fresh
   let i := (h.site e.start).handler
-  obtain ⟨answer, finish, port, response⟩ := invoked (i := i) request
-  refine ⟨request, answer, finish, port, ?_, response⟩
-  cases action : i.registry.ensure scope trigger run.request run.binding i.start with
-  | error cause t =>
-    rw [EIO.toBaseIO_eq_error.mpr action] at port
-    cases port
-    exact .inr ⟨cause, rfl⟩
-  | ok reply t =>
-    rw [EIO.toBaseIO_eq_ok.mpr action] at port
-    cases port
-    exact .inl (congrArg Except.ok ((compare reply _ action).symm.trans fresh))
+  obtain ⟨answer, finish, port, response⟩ := ensure_outcome (i := i) request
+  refine ⟨request, answer, finish, ?_, ?_, response⟩
+  · cases answer with
+    | error e => rw [EIO.toBaseIO_eq_error.mpr port]
+    | ok r => rw [EIO.toBaseIO_eq_ok.mpr port]
+  · cases answer with
+    | error cause => exact .inr ⟨cause, rfl⟩
+    | ok reply => exact .inl (congrArg Except.ok ((compare reply _ port).symm.trans fresh))
 
 /-- A delivered acceptance or replay identifies the retained run and its
 original accepting occurrence. Only a fresh acceptance fixes this call's candidate. -/
@@ -320,18 +313,14 @@ public theorem transfer {prior tail : List Event} {e : Event}
   · intro r heard
     obtain ⟨paired, visible⟩ := h.received e (h.schedule.occurrences.1 selected) r heard
     exact (EST.Out.ok.inj ((paired.client compare).symm.trans visible)).1
-  · obtain ⟨actual, finish, backend, handler⟩ := invoked (i := i) (h.admitted e selected)
-    refine ⟨actual, finish, backend, ?_, handler⟩
-    cases action : i.registry.ensure e.call.call.address.1 e.call.call.address.2
-        e.call.call.submission e.call.candidate i.start with
-    | error err state =>
-      rw [EIO.toBaseIO_eq_error.mpr action] at backend
-      cases backend
-      exact .inr ⟨err, rfl⟩
-    | ok result state =>
-      rw [EIO.toBaseIO_eq_ok.mpr action] at backend
-      cases backend
-      exact .inl (congrArg Except.ok (compare _ _ action).symm)
+  · obtain ⟨actual, finish, backend, handler⟩ := ensure_outcome (i := i) (h.admitted e selected)
+    refine ⟨actual, finish, ?_, ?_, handler⟩
+    · cases actual with
+      | error err => rw [EIO.toBaseIO_eq_error.mpr backend]
+      | ok result => rw [EIO.toBaseIO_eq_ok.mpr backend]
+    · cases actual with
+      | error err => exact .inr ⟨err, rfl⟩
+      | ok result => exact .inl (congrArg Except.ok (compare _ _ backend).symm)
   · obtain ⟨found, read, visible⟩ := exchange.client
     refine ⟨found, visible, ?_, fun run hit => (cut.lookup exchange applied).2 run (hit ▸ visible)⟩
     rw [applied _ read]
@@ -408,55 +397,48 @@ public theorem register {submission candidate : ByteArray}
     plan.allows scope ∧ ∃ answer, backend.ensure scope trigger submission candidate u = .ok answer v ∧
       Grpc.encodeRegistration authority scope trigger answer = .ok body := by
   let port := Grpc.restrictScopes plan.allows backend
-  obtain ⟨answer, finish, ran, reply⟩ := invoked (i := ⟨port, bytes, u⟩) valid
+  obtain ⟨answer, finish, portCall, reply⟩ := ensure_outcome (i := ⟨port, bytes, u⟩) valid
   change Grpc.registerHandler authority port bytes u = _ at sent
   rw [reply] at sent
-  cases action : port.ensure scope trigger submission candidate u with
-  | error e t =>
-    rw [EIO.toBaseIO_eq_error.mpr action] at ran
-    cases ran
-    cases sent
-  | ok result t =>
-    rw [EIO.toBaseIO_eq_ok.mpr action] at ran
-    cases ran
+  cases answer with
+  | error e => cases sent
+  | ok result =>
     simp only [Grpc.registrationResponse] at sent
     split at sent <;> cases sent
     obtain ⟨allowed, call⟩ := guarded (plan := plan) (scope := scope)
-      (backend.ensure scope trigger submission candidate) action
+      (backend.ensure scope trigger submission candidate) portCall
     exact ⟨allowed, result, call, by assumption⟩
+
+private theorem guarded_read {act : IO α} {P : Prop}
+    (invoked : P → ∃ result, Grpc.guardScope plan.allows scope (fun _ => act) u = .ok result v)
+    (h : P) : plan.allows scope ∧ ∃ result, act u = .ok result v := by
+  obtain ⟨result, returned⟩ := invoked h
+  have step := guarded (plan := plan) (scope := scope) act returned
+  exact ⟨step.1, result, step.2⟩
 
 public theorem lookup (valid : Lookup.Admitted authority scope trigger)
     (sent : Lookup.callback authority (Grpc.restrictScopes plan.allows backend)
       #[Lookup.request authority scope trigger] u = .ok (body, .ok) v) :
-    plan.allows scope ∧ ∃ result, backend.lookup scope trigger u = .ok result v := by
-  obtain ⟨result, returned, _⟩ := Lookup.invoked valid sent
-  have step := guarded (plan := plan) (scope := scope) (backend.lookup scope trigger) returned
-  exact ⟨step.1, result, step.2⟩
+    plan.allows scope ∧ ∃ result, backend.lookup scope trigger u = .ok result v :=
+  guarded_read (fun h => let ⟨r, hr, _⟩ := Lookup.invoked valid h; ⟨r, hr⟩) sent
 
 public theorem latest (valid : Latest.Admitted authority scope)
     (sent : Latest.callback authority (Grpc.restrictScopes plan.allows backend)
       #[Latest.request authority scope] u = .ok (body, .ok) v) :
-    plan.allows scope ∧ ∃ result, backend.latest scope u = .ok result v := by
-  obtain ⟨result, returned, _⟩ := Latest.invoked valid sent
-  have step := guarded (plan := plan) (scope := scope) (backend.latest scope) returned
-  exact ⟨step.1, result, step.2⟩
+    plan.allows scope ∧ ∃ result, backend.latest scope u = .ok result v :=
+  guarded_read (fun h => let ⟨r, hr, _⟩ := Latest.invoked valid h; ⟨r, hr⟩) sent
 
 public theorem inventory (valid : Inventory.Admitted authority scope)
     (sent : Inventory.callback authority (Grpc.restrictScopes plan.allows backend)
       #[Inventory.request authority scope] u = .ok (body, .ok) v) :
-    plan.allows scope ∧ ∃ result, backend.inventory scope u = .ok result v := by
-  obtain ⟨result, returned, _⟩ := Inventory.invoked valid sent
-  have step := guarded (plan := plan) (scope := scope) (backend.inventory scope) returned
-  exact ⟨step.1, result, step.2⟩
+    plan.allows scope ∧ ∃ result, backend.inventory scope u = .ok result v :=
+  guarded_read (fun h => let ⟨r, hr, _⟩ := Inventory.invoked valid h; ⟨r, hr⟩) sent
 
 public theorem page {after : UInt64} {limit : Nat} (valid : Page.Admitted authority scope after limit)
     (sent : Page.callback authority (Grpc.restrictScopes plan.allows backend)
       #[Page.request authority scope after limit] u = .ok (body, .ok) v) :
-    plan.allows scope ∧ ∃ result, backend.page scope after (min limit Grpc.maxPageSize) u = .ok result v := by
-  obtain ⟨result, returned, _⟩ := Page.invoked valid sent
-  have step := guarded (plan := plan) (scope := scope)
-    (backend.page scope after (min limit Grpc.maxPageSize)) returned
-  exact ⟨step.1, result, step.2⟩
+    plan.allows scope ∧ ∃ result, backend.page scope after (min limit Grpc.maxPageSize) u = .ok result v :=
+  guarded_read (fun h => let ⟨r, hr, _⟩ := Page.invoked valid h; ⟨r, hr⟩) sent
 
 end Scoped
 

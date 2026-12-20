@@ -79,6 +79,19 @@ private theorem nilNetwork_terminal (state : Configuration Job) (nil : ∀ role,
   intro label next step
   exact EndpointSteps.no_step nil step
 
+private theorem fullTrace (store : Store Job) :
+    StraightLine.GlobalTrace (admitSteps Job) store
+      [.com .evaluator .scheduler (store .evaluator .job),
+       .com .scheduler .worker (store .evaluator .job),
+       .sel .evaluator .scheduler .finished]
+      ((store[⟨Role.scheduler, jobVar⟩ := store .evaluator .job])[⟨Role.worker, jobVar⟩ :=
+        store .evaluator .job]) := by
+  let s₁ := store[⟨Role.scheduler, jobVar⟩ := store .evaluator .job]
+  let s₂ := s₁[⟨Role.worker, jobVar⟩ := store .evaluator .job]
+  exact .cons (.com (by decide) (.var jobVar) rfl rfl)
+    (.cons (s₀ := s₁) (.com (by decide) (by simp [s₁]) rfl rfl)
+      (.cons (s₀ := s₂) (.sel (by decide) rfl rfl) (.nil s₂)))
+
 /-- The projected network can deliver the evaluator's job to the worker before delivering
 the terminal selection. This finite trace ends with all role programs terminated. -/
 public theorem admitBeforeFinish_completeTrace (store : Store Job) :
@@ -89,27 +102,22 @@ public theorem admitBeforeFinish_completeTrace (store : Store Job) :
          .sel .evaluator .scheduler .finished] final ∧
       final.store .worker .job = store .evaluator .job ∧
       (endpointLts Job).IsTerminal final := by
-  let s₁ := store[⟨Role.scheduler, jobVar⟩ := store .evaluator .job]
-  let s₂ := s₁[⟨Role.worker, jobVar⟩ := store .evaluator .job]
-  have step1 : StraightLine.Step.Enabled (SelLabel := Signal)
-      (.com .evaluator (.var jobVar) .scheduler jobVar (by decide)) store
-      (.com .evaluator .scheduler (store .evaluator .job)) s₁ :=
-    .com (by decide) (.var jobVar) rfl rfl
-  have step2 : StraightLine.Step.Enabled (SelLabel := Signal)
-      (.com .scheduler (.var jobVar) .worker jobVar (by decide)) s₁
-      (.com .scheduler .worker (store .evaluator .job)) s₂ :=
-    .com (by decide) (by simp [s₁]) rfl rfl
-  have step3 : StraightLine.Step.Enabled (SelLabel := Signal)
-      (.sel .evaluator .scheduler .finished (by decide)) s₂
-      (.sel .evaluator .scheduler .finished) s₂ :=
-    .sel (by decide) rfl rfl
-  have run := StraightLine.trace_sound (ProcName := Empty) (.cons step1 (.cons step2 (.cons step3 (.nil s₂))))
+  have run := StraightLine.trace_sound (ProcName := Empty) (fullTrace store)
   rw [← endpoints_eq Job] at run
-  exact ⟨⟨StraightLine.endpoint [], s₂⟩, run, rfl, nilNetwork_terminal _ (fun _ => rfl)⟩
+  exact ⟨⟨StraightLine.endpoint [], _⟩, run, rfl, nilNetwork_terminal _ (fun _ => rfl)⟩
 
-private theorem eval_job {Job : Type} {σ : (localSig Job).Store} {v : Job}
-    (h : Mech.LocalSig.Expr.Eval σ (.var jobVar) v) : v = σ .job := by
-  cases h; rfl
+private theorem admitSteps_det (Job : Type) :
+    ∀ s ∈ admitSteps Job, ∀ {st : Store Job} {l₁ l₂ st₁ st₂},
+      s.Enabled st l₁ st₁ → s.Enabled st l₂ st₂ → l₁ = l₂ ∧ st₁ = st₂ := by
+  intro s hs st l₁ l₂ st₁ st₂ h₁ h₂
+  simp only [admitSteps, List.mem_cons, List.not_mem_nil, or_false] at hs
+  rcases hs with rfl | rfl | rfl
+  · cases h₁ with | com _ e1 hl1 hs1 => cases h₂ with | com _ e2 hl2 hs2 =>
+      rw [EndpointSteps.eval_var_iff] at e1 e2; subst e1 e2 hl1 hl2 hs1 hs2; exact ⟨rfl, rfl⟩
+  · cases h₁ with | com _ e1 hl1 hs1 => cases h₂ with | com _ e2 hl2 hs2 =>
+      rw [EndpointSteps.eval_var_iff] at e1 e2; subst e1 e2 hl1 hl2 hs1 hs2; exact ⟨rfl, rfl⟩
+  · cases h₁ with | sel _ hl1 hs1 => cases h₂ with | sel _ hl2 hs2 =>
+      subst hl1 hl2 hs1 hs2; exact ⟨rfl, rfl⟩
 
 /-- Every execution of the projected example observes a prefix of the report, job dispatch,
 and terminal receipt in that order. -/
@@ -121,54 +129,7 @@ public theorem admitBeforeFinish_tracePrefix (store : Store Job)
        .com .scheduler .worker (store .evaluator .job),
        .sel .evaluator .scheduler .finished] := by
   rw [endpoints_eq Job] at run
-  obtain ⟨prior, _, eq, gt, _⟩ := StraightLine.trace_residual (via_scheduler Job) run
-  rcases prior with _ | ⟨step1, _ | ⟨step2, _ | ⟨step3, _ | _⟩⟩⟩
-  · cases gt
-    exact List.nil_prefix
-  · cases gt with
-    | cons e1 rest =>
-      cases rest
-      simp only [admitSteps, List.cons_append, List.nil_append, List.cons.injEq] at eq
-      obtain ⟨rfl, _⟩ := eq
-      cases e1 with
-      | com _ eval1 hl1 _ =>
-        obtain rfl := eval_job eval1
-        rw [hl1]
-        exact ⟨_, rfl⟩
-  · cases gt with
-    | cons e1 rest =>
-      cases rest with
-      | cons e2 tail =>
-        cases tail
-        simp only [admitSteps, List.cons_append, List.nil_append, List.cons.injEq] at eq
-        obtain ⟨rfl, rfl, _⟩ := eq
-        cases e1 with
-        | com _ eval1 hl1 hs1 =>
-          obtain rfl := eval_job eval1
-          cases e2 with
-          | com _ eval2 hl2 _ =>
-            obtain rfl := eval_job eval2
-            rw [hl1, hl2, hs1]
-            exact ⟨_, rfl⟩
-  · cases gt with
-    | cons e1 rest =>
-      cases rest with
-      | cons e2 tail =>
-        cases tail with
-        | cons e3 done =>
-          cases done
-          simp only [admitSteps, List.cons_append, List.nil_append, List.cons.injEq] at eq
-          obtain ⟨rfl, rfl, rfl, _⟩ := eq
-          cases e1 with
-          | com _ eval1 hl1 hs1 =>
-            obtain rfl := eval_job eval1
-            cases e2 with
-            | com _ eval2 hl2 _ =>
-              obtain rfl := eval_job eval2
-              cases e3 with
-              | sel _ hl3 _ =>
-                rw [hl1, hl2, hl3, hs1]
-                exact ⟨[], rfl⟩
-  · simp [admitSteps] at eq
+  exact StraightLine.trace_prefix_of_det (via_scheduler Job) (admitSteps_det Job)
+    (fullTrace store) run
 
 end Hydra.Protocol.Discovery

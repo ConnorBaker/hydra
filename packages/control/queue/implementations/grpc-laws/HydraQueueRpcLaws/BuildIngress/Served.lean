@@ -32,21 +32,6 @@ variable {scope : Scope} {service : Service} {payload : ByteArray} {a b : World}
   {decode : Array Proto.Wire.Field → Except String α} {operation : Identity → α → IO β}
   {encode : ByteArray → β → IO ByteArray}
 
-private theorem answered {input : ByteArray} {id : Identity} {command : α} {result : β}
-    (fits : input.size ≤ maxRequestBytes)
-    (parsed : decodeRequest decode input = .ok (id, command))
-    (called : Invoked scope operation id command result a b)
-    (encoded : encode (echo input) result b = .ok payload b) :
-    oneRequest (handle scope decode operation encode) #[input] a =
-      .ok (payload, Grpc.Status.ok) b := by
-  rw [Hydra.Transport.Grpc.oneRequest_singleton]
-  unfold handle
-  simp only [ite_eq_right (Nat.not_lt.mpr fits), parsed, called.1, beq_self_eq_true, ite_true]
-  refine EIO.bind_ok_iff.mpr ⟨.ok payload, b, ?_, EIO.pure_eq _ b⟩
-  have ok : (operation id command >>= encode (echo input)) a = .ok payload b :=
-    EIO.bind_ok_iff.mpr ⟨result, b, called.2, encoded⟩
-  erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr ok]
-
 private theorem observation_total {result : Observation} (input : ByteArray)
     (supported : Observe.Representable result) (b : World) :
     ∃ bytes, observation (echo input) result b = .ok bytes b := by
@@ -78,26 +63,6 @@ private theorem identity_negotiated : Grpc.Compression.negotiate "identity" = .i
   unfold Grpc.Compression.negotiate
   rw [one]
   rfl
-
-private theorem reply_status {input : ByteArray} {status : Grpc.Status}
-    (got : oneRequest (handle scope decode operation encode) #[input] a = .ok (payload, status) b) :
-    status = Grpc.Status.ok ∨ ((status.code != .ok) = true ∧ payload = ByteArray.empty) := by
-  rw [oneRequest_singleton] at got
-  unfold handle at got
-  split at got
-  · rw [EIO.pure_eq] at got; cases got; exact .inr ⟨rfl, rfl⟩
-  cases parsed : decodeRequest decode input with
-  | error => rw [parsed] at got; dsimp only at got; rw [EIO.pure_eq] at got; cases got; exact .inr ⟨rfl, rfl⟩
-  | ok pair =>
-    obtain ⟨id, command⟩ := pair
-    rw [parsed] at got
-    dsimp only at got
-    split at got
-    case isFalse => rw [EIO.pure_eq] at got; cases got; exact .inr ⟨rfl, rfl⟩
-    obtain ⟨result, _, _, rest⟩ := EIO.bind_ok got
-    cases result <;> dsimp only at rest <;> rw [EIO.pure_eq] at rest <;> cases rest
-    · exact .inr ⟨rfl, rfl⟩
-    · exact .inl rfl
 
 private theorem encodeIO_eq (x : ByteArray) (s : World) :
     (Grpc.Message.encodeIO x) s = .ok (Grpc.Message.encodeId x) s := by
@@ -148,7 +113,7 @@ private theorem dispatch {method route : String}
     obtain ⟨_, _, first, rest⟩ := EIO.bind_ok sent
     cases first.symm.trans framed
     obtain ⟨⟨reply, status⟩, mid, got, last⟩ := EIO.bind_ok rest
-    rcases reply_status got with rfl | ⟨fail, rfl⟩
+    rcases handle_status got with rfl | ⟨fail, rfl⟩
     · simp +decide only [Grpc.Status.ok] at last
       obtain ⟨_, _, enc, ret⟩ := EIO.bind_ok last
       rw [encodeIO_eq] at enc
@@ -211,7 +176,8 @@ private theorem served {method route : String} (stream : UInt32)
   have cap : data.size ≤ (register scope service).maxMsgSize + 5 :=
     fits.trans (show maxRequestBytes + 5 ≤ Grpc.Message.defaultMaxMsgSize + 5 by decide)
   rw [dispatch stream cap frame.decoded path found]
-  simp only [Ran, found, Option.some.injEq, Grpc.MethodHandler.clientStream.injEq, exists_eq_left']
+  simp only [Ran, Hydra.Transport.Grpc.Routes.Ran, Hydra.Transport.Grpc.Routes.lookup, found,
+    Option.some.injEq, Grpc.MethodHandler.clientStream.injEq, exists_eq_left']
 
 /-- The exact identity response identifies the installed Submit handler's
 result, including application refusals. -/
@@ -240,7 +206,7 @@ public theorem submit_served {build : Build} {result : Result} (stream : UInt32)
     streamHandler scope service stream (requestHeaders "Submit") data true false s =
       .ok (successResponse (receipt (echo input) result)) b := by
   apply (submit_served_iff stream frame).mpr
-  exact submit_route.mpr (answered frame.bounded parsed called (EIO.pure_eq _ b))
+  exact submit_route.mpr (handle_answered frame.bounded parsed called (EIO.pure_eq _ b))
 
 /-- The service read fixes the observation encoded by this callback.
 A later invocation with identical input can observe a different state. -/
@@ -255,6 +221,6 @@ public theorem observe_served {expected : Option Hydra.Completion.Key} {result :
   obtain ⟨bytes, encoded⟩ := observation_total input supported b
   refine ⟨bytes, encoded, ?_⟩
   apply (observe_served_iff stream frame).mpr
-  exact observe_route.mpr (answered frame.bounded parsed called encoded)
+  exact observe_route.mpr (handle_answered frame.bounded parsed called encoded)
 
 end Hydra.Controller.BuildIngress.Native

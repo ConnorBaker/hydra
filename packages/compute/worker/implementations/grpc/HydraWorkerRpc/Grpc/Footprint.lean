@@ -5,6 +5,7 @@ public import HydraWorkerRpc.Grpc.Footprint.Generated
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraAuthority.GrantProposal
 public import HydraTransport.Grpc
+import HydraTransport.Proto.Strict
 
 /-! Read one named realization's missing uncompressed NAR bytes from its
 provisioned worker. The listener exposes no path inventory or staging action.
@@ -34,11 +35,6 @@ def encodeRequest (token : ByteArray) (scope : String) (call : Call) : ByteArray
     toString call.key.request, toString call.key.generation, toString call.operation,
     call.request.expected.elim "" toString⟩
 
-private def identifier (text : String) : Except String UInt64 := do
-  let some n := text.toNat? | throw "invalid footprint identifier"
-  unless n < UInt64.size do throw "footprint identifier exceeds uint64"
-  return n.toUInt64
-
 /-- Reconstruct with the configured claimant and store pin before comparing
 bytes. The local observer still has to resolve the exact launch scope. -/
 def decodeRequest (claimant : UInt64) (scope : String) (bytes : ByteArray) : Except String Call := do
@@ -46,8 +42,10 @@ def decodeRequest (claimant : UInt64) (scope : String) (bytes : ByteArray) : Exc
   let wire ← FootprintRequest.decode bytes
   unless wire.invocation.size == 32 && wire.descriptor.utf8ByteSize ≤ 16384 do
     throw "invalid footprint invocation or descriptor size"
-  let call : Call := ⟨⟨← identifier wire.request, ← identifier wire.generation⟩,
-    ← identifier wire.operation, ⟨claimant, wire.expected.toNat?, wire.descriptor⟩⟩
+  let call : Call := ⟨⟨← Hydra.Transport.Proto.Strict.canonicalUInt64 wire.request "footprint identifier",
+      ← Hydra.Transport.Proto.Strict.canonicalUInt64 wire.generation "footprint identifier"⟩,
+    ← Hydra.Transport.Proto.Strict.canonicalUInt64 wire.operation "footprint identifier",
+    ⟨claimant, wire.expected.toNat?, wire.descriptor⟩⟩
   unless encodeRequest wire.invocation scope call == bytes do throw "noncanonical or misrouted footprint request"
   discard <| LaunchDescriptor.NamedCapacity.interpret wire.descriptor
   return call

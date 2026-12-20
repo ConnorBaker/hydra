@@ -29,6 +29,34 @@ variable {Pid : Type _} {S : Mech.Sig Pid} {SelLabel ProcName : Type _}
 public theorem cfg_eq (net : s.net = t.net) (store : s.store = t.store) : s = t := by
   cases s; cases t; cases net; cases store; rfl
 
+/-- A literal value expression evaluates only to itself. -/
+@[simp] public theorem eval_val_iff {L : Mech.LocalSig} (σ : L.Store) {α} (x v : α) :
+    Mech.LocalSig.Expr.Eval σ (.val x) v ↔ v = x := by
+  constructor
+  · intro h; cases h; rfl
+  · rintro rfl; exact .val _
+
+/-- A variable expression evaluates to the value stored at its name. -/
+@[simp] public theorem eval_var_iff {L : Mech.LocalSig} (σ : L.Store) {α} (x : L.Var α) (v : α) :
+    Mech.LocalSig.Expr.Eval σ (.var x) v ↔ v = σ[x] :=
+  Mech.LocalSig.Expr.Eval.var_iff σ x v
+
+private def isPairEval {L : Mech.LocalSig} (σ : L.Store) : {γ : _} → L.Expr γ → γ → Prop
+  | _, .pair l r => fun p => l.Eval σ p.1 ∧ r.Eval σ p.2
+  | _, _ => fun _ => True
+
+/-- A pair expression evaluates componentwise. -/
+@[simp] public theorem eval_pair_iff {L : Mech.LocalSig} (σ : L.Store) {α β}
+    (left : L.Expr α) (right : L.Expr β) (p : α × β) :
+    Mech.LocalSig.Expr.Eval σ (.pair left right) p ↔ left.Eval σ p.1 ∧ right.Eval σ p.2 := by
+  constructor
+  · intro h
+    exact @Mech.LocalSig.Expr.Eval.rec L σ (fun {γ} e v _ => @isPairEval L σ γ e v)
+      (fun _ => trivial) (fun _ => trivial) (fun hl hr _ _ => ⟨hl, hr⟩) (fun _ _ _ => trivial)
+      (α × β) (.pair left right) p h
+  · rintro ⟨hl, hr⟩
+    exact .pair hl hr
+
 variable [DecidableEq Pid]
 
 /-- A local step requires an internal action at one endpoint. -/

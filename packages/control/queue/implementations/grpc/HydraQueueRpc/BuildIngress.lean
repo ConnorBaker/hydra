@@ -5,6 +5,7 @@ public import HydraFoundation.Hex
 public import HydraQueueRpc.BuildIngress.Correlation
 public import HydraQueueRpc.BuildIngress.Wire
 public import HydraTransport.Grpc
+public import HydraTransport.Proto.Canonical
 
 /-! Loopback h2c endpoint for one trusted scope. Remote access requires
 an authenticating proxy that authorizes both operations in this scope. -/
@@ -13,6 +14,8 @@ public section
 
 open Hydra.Controller.BuildIngress
 open Hydra.Completion (Key)
+open Hydra.Transport.Proto (CanonicalCodec fieldBytes)
+open Hydra.Transport.Proto.Strict (decodeCanonical)
 open Proto.Wire
 
 namespace Hydra.Controller.BuildIngress.Native
@@ -20,18 +23,20 @@ namespace Hydra.Controller.BuildIngress.Native
 -- The wire library normalizes varints. Compare the original bytes as well
 -- so an overflowing length, tag or key cannot alias an admissible request.
 private def fields (bytes : ByteArray) (count : Nat) (wire := WireType.lengthDelimited) :
-    Except String (Array Field) := do
-  let decoded ← decodeFields (Bytes.Slice.ofByteArray bytes)
-  let mut seen := #[]
-  let mut encoded := ByteArray.empty
-  for f in decoded do
-    unless 0 < f.number && f.number ≤ count && f.wireType == wire && !seen.contains f.number do
-      throw "unexpected or repeated field"
-    seen := seen.push f.number
-    encoded := if wire == .varint then encodeKey encoded f.number wire ++ f.payload
-      else encodeBytes encoded f.number f.payload
-  unless encoded == bytes do throw "noncanonical field"
-  return decoded
+    Except String (Array Field) :=
+  decodeCanonical
+    (fun raw => do
+      let decoded ← decodeFields (Bytes.Slice.ofByteArray raw)
+      let mut seen := #[]
+      for f in decoded do
+        unless 0 < f.number && f.number ≤ count && f.wireType == wire && !seen.contains f.number do
+          throw "unexpected or repeated field"
+        seen := seen.push f.number
+      return decoded)
+    (fun decoded => decoded.foldl (init := ByteArray.empty) fun acc f =>
+      if wire == .varint then encodeKey acc f.number wire ++ f.payload
+      else encodeBytes acc f.number f.payload)
+    bytes "noncanonical field"
 
 private def required (fs : Array Field) (n : Nat) : Except String ByteArray :=
   (fieldBytes? fs n).elim (.error "missing required field") .ok
@@ -80,7 +85,7 @@ def observation (echo : ByteArray) : Observation → IO ByteArray
   | .absent => pure (encodeBytes echo 2 ByteArray.empty)
   | .keyMismatch => pure (encodeBytes echo 6 ByteArray.empty)
   | .registered key build decision grant => do
-    let bs := encodeBytes (encodeBytes ByteArray.empty 1 (keyBytes key)) 2 (← buildBytes build)
+    let bs := encodeBytes (fieldBytes 1 (keyBytes key)) 2 (← buildBytes build)
     let bs := encodeUInt32 bs 3 (decisionTag decision)
     let some g := grant | return encodeBytes echo 5 bs
     let assignment := encodeString (number ByteArray.empty 1 g.operation) 2 (toString g.assignment)
@@ -91,7 +96,7 @@ def decodeRequest (decode : Array Field → Except String α) (bytes : ByteArray
   let fs ← fields bytes 2
   return (← decodeIdentity (← required fs 1), ← decode fs)
 
-private def handle (scope : Scope) (decode : Array Field → Except String α)
+def handle (scope : Scope) (decode : Array Field → Except String α)
     (operation : Identity → α → IO β) (encode : ByteArray → β → IO ByteArray) :
     Grpc.UnaryHandler := fun bytes => do
   if bytes.size > maxRequestBytes then
@@ -106,16 +111,19 @@ private def handle (scope : Scope) (decode : Array Field → Except String α)
 
 def submission (fs : Array Field) := required fs 2 >>= decodeBuild
 def query (fs : Array Field) := (fieldBytes? fs 2).mapM decodeKey
-private def encodeReceipt (bytes : ByteArray) (result : Result) : IO ByteArray :=
+def encodeReceipt (bytes : ByteArray) (result : Result) : IO ByteArray :=
   pure (receipt bytes result)
 
-private def register (scope : Scope) (service : Service) : Grpc.Server :=
-  let name := "hydra.adhoc.v1.BuildIngress"
-  let server := Grpc.Health.register Grpc.Server.empty
-  let server := Hydra.Transport.Grpc.registerUnary server name "Submit"
-    (handle scope submission service.submit encodeReceipt)
-  Hydra.Transport.Grpc.registerUnary server name "Observe"
-    (handle scope query service.observe observation)
+/-- Unary route entries for `BuildIngress` (`Submit` and `Observe`). -/
+def methodEntries (scope : Scope) (service : Service) :
+    List (String × String × Grpc.UnaryHandler) :=
+  [("hydra.adhoc.v1.BuildIngress", "Submit", handle scope submission service.submit encodeReceipt),
+   ("hydra.adhoc.v1.BuildIngress", "Observe", handle scope query service.observe observation)]
+
+def register (scope : Scope) (service : Service) : Grpc.Server :=
+  (methodEntries scope service).foldl
+    (fun server (svc, method, h) => Hydra.Transport.Grpc.registerUnary server svc method h)
+    (Grpc.Health.register Grpc.Server.empty)
 
 /-- The loopback callback requires a bounded, uncompressed unary request. -/
 def streamHandler (scope : Scope) (service : Service) : H2.StreamHandler :=

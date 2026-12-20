@@ -448,4 +448,31 @@ public theorem completed_trace {events : List (Cfg.TrLabel.{0} Role Empty)}
   cases eq
   exact ⟨labels, heard, received⟩
 
+/-- A completed positive exchange of the projected endpoints, independent
+of the initial contents of the service's message cell. -/
+public def Delivered (answers : Request → Reply → Prop) (request : Request) (reply : Reply) : Prop :=
+  ∀ old : Value Request Reply, ∃ events final,
+    (serviceLts (Request := Request) (Reply := Reply)).MTr
+      (initial answers request old) events final ∧
+    (∀ role, final.net role = .nil) ∧ final.store .client () = .response request reply
+
+/-- Delivery by the projected endpoints coincides with the service relation. -/
+public theorem delivered_iff {reply : Reply} :
+    Delivered answers request reply ↔ answers request reply := by
+  constructor
+  · intro delivery
+    obtain ⟨_, _, trace, done, heard⟩ := delivery (.request request)
+    obtain ⟨answer, _, stored, _, ok⟩ := service_completed_trace trace done
+    cases stored.symm.trans heard
+    exact ok
+  · intro ok old
+    obtain ⟨final, trace, stored, done⟩ := service_trace ok old
+    exact ⟨_, final, trace, done, stored⟩
+
+/-- A delivered service exchange yields a legal caller session trace. -/
+public theorem delivered_caller_trace {reply : Reply}
+    (delivered : Delivered answers request reply) :
+    (caller request (answers request)).MTr .ready [.call request, .response request reply] (.answered reply) :=
+  .stepL ⟨.request, rfl⟩ (.stepL ⟨.response reply (delivered_iff.mp delivered), rfl⟩ .refl)
+
 end Hydra.Protocol.AuthorityCall

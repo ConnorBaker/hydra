@@ -1,3 +1,4 @@
+import Grpc
 import Batteries.Tactic.OpenPrivate
 import Grpc.Health
 import HydraWorkerRecoverySQLite.Recovery

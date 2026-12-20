@@ -54,22 +54,34 @@ public def Probes (server : Server) : Prop :=
   lookup server "/hydra.footprint.v1.WorkerFootprint/ObserveGroup" =
     some (.clientStream (Transport.Grpc.oneRequest (Footprint.Group.handle claimant scope batch)))
 
-private theorem plain :
-    ["/grpc.health.v1.Health/Check", "/hydra.worker.v1.RealizationWorker/Control"].Nodup := by decide
+local macro "unique_routes" : tactic =>
+  `(tactic| (
+    simp only [Hydra.Transport.Grpc.Routes.Unique, path, register, registerEvidenced,
+      registerControl, registerScopedControl, Activities.register, RouteCheck.register,
+      Footprint.register, Footprint.Group.register, base, _root_.Grpc.Health.register,
+      Transport.Grpc.registerUnary, _root_.Grpc.Server.registerClientStream,
+      _root_.Grpc.Server.register, _root_.Grpc.Server.registerWithContext,
+      _root_.Grpc.Server.empty, Array.toList_push, Array.toList_empty, List.map_append,
+      List.map_cons, List.map_nil, List.nil_append, List.cons_append,
+      Bool.false_eq_true, ↓reduceIte, Footprint.service, Footprint.method,
+      Footprint.Group.method, serviceName, methodName, RouteCheck.service, RouteCheck.method,
+      Activities.service, Activities.method]
+    decide))
 
-private theorem extended :
-    ["/grpc.health.v1.Health/Check", "/hydra.footprint.v1.WorkerFootprint/Observe",
-      "/hydra.footprint.v1.WorkerFootprint/ObserveGroup",
-      "/hydra.worker.v1.RealizationWorker/Control"].Nodup := by decide
+private theorem control_routes (pinned : Option String)
+    (handle : Request → IO Reply) (allowed : String → Bool) (authority : Option RouteAuthority) :
+    let server := registerControl (base enabled claimant scope scalar batch) pinned handle allowed authority
+    Unique server ∧ (enabled → Probes claimant scope scalar batch server) := by
+  cases enabled
+  · exact ⟨by unique_routes, by intro h; cases h⟩
+  · exact ⟨by unique_routes, fun _ => ⟨rfl, rfl⟩⟩
 
 /-- Ordinary control cannot shadow health or either optional probe. -/
 public theorem ordinary (worker : Worker UInt64 UInt64 String Store.Realization.Bundle)
     (allowed : String → Bool) (authority : Option RouteAuthority) :
     let server := register (base enabled claimant scope scalar batch) worker allowed authority
-    Unique server ∧ (enabled → Probes claimant scope scalar batch server) := by
-  cases enabled
-  · exact ⟨plain, by intro impossible; contradiction⟩
-  · exact ⟨extended, fun _ => ⟨rfl, rfl⟩⟩
+    Unique server ∧ (enabled → Probes claimant scope scalar batch server) :=
+  control_routes enabled claimant scope scalar batch worker.ledgerIdentity _ allowed authority
 
 /-- The direct named worker can install one optional activity reader
 after Control. The extra method leaves each configured footprint probe
@@ -85,15 +97,8 @@ public theorem activities (worker : Worker UInt64 UInt64 String Store.Realizatio
         some (.clientStream (Transport.Grpc.oneRequest
           (Activities.handle worker.ledgerIdentity authority allowed read))) := by
   cases enabled
-  · refine ⟨?_, by intro impossible; contradiction, rfl, rfl⟩
-    change ["/grpc.health.v1.Health/Check", "/hydra.worker.v1.RealizationWorker/Control",
-      "/hydra.activities.v1.WorkerActivities/Read"].Nodup
-    decide
-  · refine ⟨?_, fun _ => ⟨rfl, rfl⟩, rfl, rfl⟩
-    change ["/grpc.health.v1.Health/Check", "/hydra.footprint.v1.WorkerFootprint/Observe",
-      "/hydra.footprint.v1.WorkerFootprint/ObserveGroup",
-      "/hydra.worker.v1.RealizationWorker/Control", "/hydra.activities.v1.WorkerActivities/Read"].Nodup
-    decide
+  · exact ⟨by unique_routes, fun h => absurd h (by decide), rfl, rfl⟩
+  · exact ⟨by unique_routes, fun _ => ⟨rfl, rfl⟩, rfl, rfl⟩
 
 /-- Evidenced control installs the same paths but a different callback. -/
 public theorem evidenced
@@ -102,10 +107,8 @@ public theorem evidenced
     (allowed : String → Bool) (authority : Option RouteAuthority) :
     let server := registerEvidenced (base enabled claimant scope scalar batch)
       worker read nix allowed authority
-    Unique server ∧ (enabled → Probes claimant scope scalar batch server) := by
-  cases enabled
-  · exact ⟨plain, by intro impossible; contradiction⟩
-  · exact ⟨extended, fun _ => ⟨rfl, rfl⟩⟩
+    Unique server ∧ (enabled → Probes claimant scope scalar batch server) :=
+  control_routes enabled claimant scope scalar batch worker.ledgerIdentity _ allowed authority
 
 /-- Check resolves to this authority and this worker's history pin. -/
 public def Checks (server : Server) (pinned : Option String) (authority : RouteAuthority) : Prop :=
@@ -129,26 +132,10 @@ public theorem direct_checked (worker : Worker UInt64 UInt64 String Store.Realiz
       lookup server "/hydra.activities.v1.WorkerActivities/Read" =
         read.map (fun fetch => .clientStream (Transport.Grpc.oneRequest
           (Activities.handle worker.ledgerIdentity authority allowed fetch))) := by
-  cases enabled <;> cases read <;>
-    refine ⟨?_, ?_, rfl, rfl, rfl⟩
-  · change ["/grpc.health.v1.Health/Check", "/hydra.worker.v1.RealizationWorker/Control",
-      "/hydra.authority.v1.WorkerRoute/Check"].Nodup
-    decide
-  · intro impossible; contradiction
-  · change ["/grpc.health.v1.Health/Check", "/hydra.worker.v1.RealizationWorker/Control",
-      "/hydra.authority.v1.WorkerRoute/Check", "/hydra.activities.v1.WorkerActivities/Read"].Nodup
-    decide
-  · intro impossible; contradiction
-  · change ["/grpc.health.v1.Health/Check", "/hydra.footprint.v1.WorkerFootprint/Observe",
-      "/hydra.footprint.v1.WorkerFootprint/ObserveGroup",
-      "/hydra.worker.v1.RealizationWorker/Control", "/hydra.authority.v1.WorkerRoute/Check"].Nodup
-    decide
+  cases enabled <;> cases read <;> refine ⟨by unique_routes, ?_, rfl, rfl, rfl⟩
+  · intro h; cases h
+  · intro h; cases h
   · exact fun _ => ⟨rfl, rfl⟩
-  · change ["/grpc.health.v1.Health/Check", "/hydra.footprint.v1.WorkerFootprint/Observe",
-      "/hydra.footprint.v1.WorkerFootprint/ObserveGroup",
-      "/hydra.worker.v1.RealizationWorker/Control", "/hydra.authority.v1.WorkerRoute/Check",
-      "/hydra.activities.v1.WorkerActivities/Read"].Nodup
-    decide
   · exact fun _ => ⟨rfl, rfl⟩
 
 open Hydra.Protocol
@@ -158,9 +145,9 @@ open Hydra.WP
 message to the caller’s challenge is a separate premise. -/
 public def CheckRan (server : Server) (messages : Array ByteArray) (reply : ByteArray)
     (a b : World) : Prop :=
-  ∃ handle status, lookup server "/hydra.authority.v1.WorkerRoute/Check" =
-      some (.clientStream handle) ∧
-    handle messages a = .ok (reply, status) b ∧ (status : _root_.Grpc.Status).code = .ok
+  ∃ status : _root_.Grpc.Status,
+    Ran server "/hydra.authority.v1.WorkerRoute/Check" messages reply status a b ∧
+    status.code = .ok
 
 /-- A positive native call supplies a checked challenge and a local
 trace. Pairing this call to the registered invocation additionally
@@ -192,7 +179,7 @@ public theorem checked_exchange {endpoint : Transport.Grpc.Endpoint} {route : Na
     RouteCheck.client_trace ok
   refine ⟨_, _, _, _, _, _, _, start, draw, decoded, sent, clock, timely, caller, ?_⟩
   intro server pinned authority messages a b installed first ran
-  obtain ⟨handle, status, found, invoked, good⟩ := ran
+  obtain ⟨status, ⟨handle, found, invoked⟩, good⟩ := ran
   unfold Checks at installed
   cases installed.symm.trans found
   obtain ⟨input, rfl, handled⟩ := Transport.Grpc.oneRequest_ok invoked good

@@ -19,28 +19,32 @@ open Cslib Cslib.StatefulProcesses Hydra.Completion
 
 /-- Participants in an authoritative query with an optional advisory wake-up. -/
 public inductive Role where
+  /-- The caller reading a completion generation. -/
   | caller
+  /-- The completion authority answering from its recorded history. -/
   | authority
+  /-- An advisory notifier that can wake the caller before a read. -/
   | notifier
   deriving DecidableEq
 
 /-- Local variables used to carry the request and reply. -/
 public inductive Variable where
+  /-- Cell holding the requested generation key. -/
   | key
+  /-- Cell holding the returned history observation. -/
   | answer
   deriving DecidableEq
 
 /-- The network exchanges a generation key and the history observation for it. -/
 public inductive Value where
+  /-- A generation key submitted by the caller. -/
   | generation (key : Key)
+  /-- A history observation returned by the authority. -/
   | observation (answer : Observation)
-
-/-- The authority can read the specified generation. -/
-public inductive Operation where
-  | read
 
 /-- A wake-up gives the caller an opportunity to query. -/
 public inductive Signal where
+  /-- Advisory wake-up signal from the notifier to the caller. -/
   | wake
 
 /-- Local signature for each participant in `CompletionRecovery`. -/
@@ -115,22 +119,14 @@ public theorem readTrace (history : History) (key : Key) (wake : Bool) :
   let s₀ := (initial history wake key).store
   let s₁ := s₀[⟨Role.authority, keyVar⟩ := Value.generation key]
   let s₂ := s₁[⟨Role.caller, answerVar⟩ := Value.observation (history.read key)]
-  have step1 : Hydra.Sessions.StraightLine.Step.Enabled (SelLabel := Signal)
-      (.com .caller (.var keyVar) .authority keyVar (by intro h; cases h))
-      s₀ (.com .caller .authority (.generation key : Value)) s₁ :=
-    .com (by intro h; cases h) (.var keyVar) rfl rfl
-  have step2 : Hydra.Sessions.StraightLine.Step.Enabled (SelLabel := Signal)
-      (.com .authority (.call (readRel history) (.var keyVar)) .caller answerVar (by intro h; cases h))
-      s₁ (.com .authority .caller (.observation (history.read key) : Value)) s₂ :=
-    .com (by intro h; cases h) (.call (.var keyVar) rfl) rfl rfl
   have direct : Hydra.Sessions.StraightLine.GlobalTrace (steps history false) s₀
       (readLabels false key (history.read key)) s₂ :=
-    .cons step1 (.cons step2 (.nil s₂))
+    .cons (.com (by decide) (.var keyVar) rfl rfl)
+      (.cons (s₀ := s₁) (.com (by decide) (.call (.var keyVar) rfl) rfl rfl) (.nil s₂))
   refine ⟨⟨Hydra.Sessions.StraightLine.endpoint [], s₂⟩, ?_, rfl, fun _ => rfl⟩
   cases wake
   · exact Hydra.Sessions.StraightLine.trace_sound direct
-  · exact Hydra.Sessions.StraightLine.trace_sound
-      (.cons (.sel (by intro h; cases h) rfl rfl) direct)
+  · exact Hydra.Sessions.StraightLine.trace_sound (.cons (.sel (by decide) rfl rfl) direct)
 
 /-- A read after an advisory wake-up and one after recovery admit traces that
 return the same committed result if the authoritative history preserves the decision. -/

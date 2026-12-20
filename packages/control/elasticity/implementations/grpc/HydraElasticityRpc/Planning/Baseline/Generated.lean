@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Grpc
 public import Proto
 
 @[expose] public section
@@ -101,35 +100,5 @@ def Observation.decode (b : ByteArray) : Except String Observation := do
     last := (Proto.Wire.fieldBytes? fields 10).getD ByteArray.empty
     last_at_ms := (Proto.Wire.fieldString? fields 11).getD ""
   }
-
-/-- Service `Baseline` client stub (typed). -/
-structure BaselineStub where
-  channel : Grpc.Channel
-
-namespace BaselineStub
-
-/-- Unary `Latest`: `Challenge` → `Observation`. -/
-def Latest (self : BaselineStub) (req : Challenge) : IO (Except String Observation) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.baseline.v1.Baseline" "Latest" (Challenge.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return Observation.decode res.message
-
-end BaselineStub
-
-/-- Register a typed unary handler for `Baseline/Latest`. -/
-def registerBaselineLatest (s : Grpc.Server)
-    (h : Challenge → IO (Observation × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.baseline.v1.Baseline" "Latest" fun reqBytes => do
-    match Challenge.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (Observation.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `Baseline/Latest`. -/
-def registerBaselineLatestWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → Challenge → IO (Observation × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.baseline.v1.Baseline" "Latest"
-    Challenge.decode Observation.encode h
 
 end hydra_baseline_v1

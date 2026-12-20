@@ -104,14 +104,6 @@ public def Permitted (l : Listener) (q : Request) (scope : String) (s u : World)
     l.worker.ledgerIdentity = some history ∧
     l.route.claimant = q.handle.dispatch.claimant ∧ l.allowed q.handle.dispatch.descriptor = true
 
-private theorem at_register (f : _root_.Grpc.UnaryHandler) (bytes : ByteArray) :
-    atControl (Transport.Grpc.registerUnary _root_.Grpc.Server.empty serviceName methodName f) bytes =
-      f bytes := by
-  unfold atControl
-  have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
-  rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty]
-  exact Transport.Grpc.oneRequest_singleton f bytes
-
 private theorem invoked {body : ByteArray} {status : _root_.Grpc.Status}
     (codec : Refusal.RoundTrip q scope) (active : scope.isEmpty = false)
     (ran : atControl (l.register _root_.Grpc.Server.empty) (encodeRequest q scope) s =
@@ -119,45 +111,19 @@ private theorem invoked {body : ByteArray} {status : _root_.Grpc.Status}
     (good : status.code = .ok) :
     ∃ u reply, Permitted l q scope s u ∧ l.control scope q u = .ok reply t ∧
       checkedReply q reply scope = .ok body := by
-  unfold Refusal.RoundTrip at codec
-  simp only [register_scoped, Agent.Grpc.registerScopedControl, at_register, codec] at ran
-  cases seen : l.route.read s with
-  | error =>
-    simp only [Refusal.caught_bind, seen] at ran
-    obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-    cases hpair
-    cases good
-  | ok pair u =>
-    obtain ⟨history, activation⟩ := pair
-    simp only [Refusal.caught_bind, Refusal.pure_step, seen] at ran
-    split at ran
-    · next permit =>
-      split at ran
-      · next allowed =>
-        simp only [Refusal.caught_bind] at ran
-        split at ran
-        · rename_i reply v applied
-          cases encoded : checkedReply q reply scope <;> rw [encoded] at ran
-          · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-            cases hpair
-            cases good
-          · obtain ⟨hpair, rfl⟩ := EIO.pure_ok ran
-            cases hpair
-            obtain ⟨pin, checked⟩ := ReservationScope.permitsWorker_iff.mp permit
-            cases activation with
-            | none => simp [ReservationScope.permits, active] at checked
-            | some enabled =>
-              obtain ⟨rfl, claimant⟩ := ReservationScope.permits_scoped_iff.mp checked
-              exact ⟨u, reply, ⟨history, seen, pin, claimant, allowed⟩, applied, encoded⟩
-        · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-          cases hpair
-          cases good
-      · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-        cases hpair
-        cases good
-    · obtain ⟨hpair, _⟩ := EIO.pure_ok ran
-      cases hpair
-      cases good
+  rw [register_scoped] at ran
+  unfold atControl at ran
+  have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
+  have ran' : Transport.Grpc.Routes.Ran
+      (Agent.Grpc.registerScopedControl _root_.Grpc.Server.empty l.worker.ledgerIdentity
+        l.control l.allowed (some l.route))
+      "/hydra.worker.v1.RealizationWorker/Control" #[encodeRequest q scope] body status s t := by
+    simp only [Agent.Grpc.registerScopedControl] at ran ⊢
+    rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at ran
+    exact ⟨_, hpath ▸ Transport.Grpc.Routes.lookup_registerUnary_empty .., ran⟩
+  obtain ⟨u, reply, history, seen, pin, claimant, allowed, applied, encoded⟩ :=
+    Refusal.scoped_ok codec active ran' good
+  exact ⟨u, reply, ⟨history, seen, pin, claimant, allowed⟩, applied, encoded⟩
 
 /-- This callback response was emitted by this specific Control invocation.
 Satisfying the echoed fields alone is insufficient. -/
@@ -205,6 +171,20 @@ private theorem nonobserve {q : Request} (other : q.command ≠ .observe) :
     cases q with
     | mk h c => cases c <;> first | (exact (other rfl).elim) | simp
 
+private theorem ordinary_step {cmd : Agent.Control.Command} {α : Type}
+    {step : IO α} {wrap : α → Reply} {reply : Reply}
+    (pair : Paired server call ⟨h, cmd⟩ scope a b s t)
+    (installed : l.Installed server) (active : scope.isEmpty = false)
+    (other : cmd ≠ .observe)
+    (eq : Agent.Grpc.ordinaryControl l.worker ⟨h, cmd⟩ = wrap <$> step)
+    (received : (ScopedTransport.viaGrpc call).send scope h cmd a = ⟨.ok reply, b⟩) :
+    ∃ u res, Permitted l ⟨h, cmd⟩ scope s u ∧ step u = .ok res t ∧ wrap res = reply := by
+  obtain ⟨u, permit, action, _⟩ := pair.control installed active received
+  rw [nonobserve other, eq, map_eq_pure_bind] at action
+  obtain ⟨res, _, ran, hp⟩ := EIO.bind_ok action
+  obtain ⟨hrep, rfl⟩ := EIO.pure_ok hp
+  exact ⟨u, res, permit, ran, hrep⟩
+
 variable {h : DispatchHandle}
 
 /-- A served Bind belongs to the named worker and the original dispatch. -/
@@ -213,13 +193,8 @@ public theorem Paired.bind (pair : Paired server call ⟨h, .bind⟩ scope a b s
     (received : (ScopedTransport.viaGrpc call).send scope h .bind a = ⟨.ok (.binding result), b⟩) :
     ∃ u, Permitted l ⟨h, .bind⟩ scope s u ∧ l.worker.bind h u = .ok result t ∧
       (result = .bound → ∃ inserted phase, l.worker.Attachment h u t inserted phase) := by
-  obtain ⟨u, permit, action, _⟩ := pair.control installed active received
-  rw [nonobserve (q := ⟨h, .bind⟩) (by simp)] at action
-  unfold Agent.Grpc.ordinaryControl Agent.Grpc.interpret at action
-  dsimp only at action
-  rw [map_eq_pure_bind] at action
-  obtain ⟨boundRes, _, bound, hp⟩ := EIO.bind_ok action
-  obtain ⟨hrep, rfl⟩ := EIO.pure_ok hp
+  obtain ⟨u, res, permit, bound, hrep⟩ :=
+    ordinary_step pair installed active (by simp) rfl received
   cases hrep
   exact ⟨u, permit, bound, fun eq => Worker.bind_attachment (eq ▸ bound)⟩
 
@@ -231,13 +206,8 @@ public theorem Paired.start (pair : Paired server call ⟨h, .start⟩ scope a b
     ∃ u, Permitted l ⟨h, .start⟩ scope s u ∧ l.worker.start h u = .ok result t ∧
       (result = .started → l.worker.Journaled → ∃ acquired submitted,
         l.worker.Acquired h acquired submitted ∧ l.worker.Handoff h u acquired submitted t) := by
-  obtain ⟨u, permit, action, _⟩ := pair.control installed active received
-  rw [nonobserve (q := ⟨h, .start⟩) (by simp)] at action
-  unfold Agent.Grpc.ordinaryControl Agent.Grpc.interpret at action
-  dsimp only at action
-  rw [map_eq_pure_bind] at action
-  obtain ⟨startedRes, _, started, hp⟩ := EIO.bind_ok action
-  obtain ⟨hrep, rfl⟩ := EIO.pure_ok hp
+  obtain ⟨u, res, permit, started, hrep⟩ :=
+    ordinary_step pair installed active (by simp) rfl received
   cases hrep
   exact ⟨u, permit, started, fun eq journal => Worker.start_handoff (eq ▸ started) journal⟩
 
@@ -293,13 +263,8 @@ public theorem Paired.settle (pair : Paired server call ⟨h, .settle⟩ scope a
     (received : (ScopedTransport.viaGrpc call).send scope h .settle a =
       ⟨.ok (.settlement result), b⟩) :
     ∃ u, Permitted l ⟨h, .settle⟩ scope s u ∧ l.worker.settle h u = .ok result t := by
-  obtain ⟨u, permit, action, _⟩ := pair.control installed active received
-  rw [nonobserve (q := ⟨h, .settle⟩) (by simp)] at action
-  unfold Agent.Grpc.ordinaryControl Agent.Grpc.interpret at action
-  dsimp only at action
-  rw [map_eq_pure_bind] at action
-  obtain ⟨settledRes, _, settled, hp⟩ := EIO.bind_ok action
-  obtain ⟨hrep, rfl⟩ := EIO.pure_ok hp
+  obtain ⟨u, res, permit, settled, hrep⟩ :=
+    ordinary_step pair installed active (by simp) rfl received
   cases hrep
   exact ⟨u, permit, settled⟩
 

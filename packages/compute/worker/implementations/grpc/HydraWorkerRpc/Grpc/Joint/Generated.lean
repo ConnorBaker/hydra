@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Grpc
 public import Proto
 
 @[expose] public section
@@ -70,35 +69,5 @@ def JointReply.decode (b : ByteArray) : Except String JointReply := do
     selection := (Proto.Wire.fieldBytes? fields 3).getD ByteArray.empty
     successor := (Proto.Wire.fieldBytes? fields 4).getD ByteArray.empty
   }
-
-/-- Service `JointWorker` client stub (typed). -/
-structure JointWorkerStub where
-  channel : Grpc.Channel
-
-namespace JointWorkerStub
-
-/-- Unary `Control`: `JointRequest` → `JointReply`. -/
-def Control (self : JointWorkerStub) (req : JointRequest) : IO (Except String JointReply) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.joint.v2.JointWorker" "Control" (JointRequest.encode req)
-  if res.status.code != .ok then return .error res.status.message
-  return JointReply.decode res.message
-
-end JointWorkerStub
-
-/-- Register a typed unary handler for `JointWorker/Control`. -/
-def registerJointWorkerControl (s : Grpc.Server)
-    (h : JointRequest → IO (JointReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.register s "hydra.joint.v2.JointWorker" "Control" fun reqBytes => do
-    match JointRequest.decode reqBytes with
-    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
-    | .ok req =>
-      let (resp, st) ← h req
-      return (JointReply.encode resp, st)
-
-/-- Register a typed unary handler with `ServerCallContext` for `JointWorker/Control`. -/
-def registerJointWorkerControlWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → JointRequest → IO (JointReply × Grpc.Status)) : Grpc.Server :=
-  Grpc.Server.registerTypedWithContext s "hydra.joint.v2.JointWorker" "Control"
-    JointRequest.decode JointReply.encode h
 
 end hydra_joint_v2

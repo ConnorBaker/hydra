@@ -169,6 +169,23 @@ private theorem runBoolCheck_ok {action : OptionT IO Unit}
   rw [EIO.wp_apply_eq, ok] at hwp
   exact hwp rfl rfl
 
+private theorem verify_step_ok {q : ByteArray} {route : NamedAuthority.Route}
+    {next : IO (Option Unit)} {v t : World}
+    (run : (do
+      let .ok (decoded, .verify) := NamedAuthority.Grpc.decodeRequest q | failure
+      guard (decoded = route)
+      OptionT.mk next : OptionT IO Unit).run v = .ok (some ()) t) :
+    NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify) ∧ next v = .ok (some ()) t := by
+  cases checked : NamedAuthority.Grpc.decodeRequest q with
+  | error => rw [checked] at run; cases (EIO.pure_ok run).1
+  | ok pair =>
+    obtain ⟨decoded, command⟩ := pair
+    rw [checked] at run
+    cases command <;> try exact False.elim (by cases (EIO.pure_ok run).1)
+    obtain ⟨_, _, g, rest⟩ := OptionT.bind_some run
+    obtain ⟨rfl, rfl⟩ := OptionT.guard_some g
+    exact ⟨rfl, rest⟩
+
 /-- A positive check retained this challenge throughout the call and
 accepted its exact response before the deadline. The draw need not be
 unique, and the caller alone cannot establish who answered. -/
@@ -188,37 +205,21 @@ public theorem client_trace {endpoint : Transport.Grpc.Endpoint}
       (RequestReply.caller request (fun q b => accepts q b = true)).MTr
         .ready [.request request, .response bytes] (.accepted bytes) := by
   unfold client at ok
-  have run := runBoolCheck_ok ok
-  obtain ⟨deadline, u, hStart, run⟩ := OptionT.bind_some run
-  have start := OptionT.lift_some hStart
+  obtain ⟨deadline, u, hStart, run⟩ := OptionT.bind_some (runBoolCheck_ok ok)
   obtain ⟨nonce, v, hDraw, run⟩ := OptionT.bind_some run
-  have draw := OptionT.lift_some hDraw
   unfold checkChallenge at run
-  let q := NamedAuthority.Grpc.encodeRequest nonce route .verify
-  cases checked : NamedAuthority.Grpc.decodeRequest q with
-  | error =>
-    rw [checked] at run
-    change (pure none : IO (Option Unit)) v = .ok (some ()) t at run
-    cases (EIO.pure_ok run).1
-  | ok pair =>
-    obtain ⟨decoded, command⟩ := pair
-    rw [checked] at run
-    cases command <;> try (change (pure none : IO (Option Unit)) v = .ok (some ()) t at run; cases (EIO.pure_ok run).1)
-    dsimp only at run
-    obtain ⟨_, v', g1, run1⟩ := OptionT.bind_some run
-    obtain ⟨eqRoute, rfl⟩ := OptionT.guard_some g1
-    subst decoded
-    obtain ⟨bytes, w, hSent, run2⟩ := OptionT.bind_some run1
-    have sent := OptionT.lift_some hSent
-    unfold callUnary at sent
-    rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at sent
-    obtain ⟨_, w', g2, run3⟩ := OptionT.bind_some run2
-    obtain ⟨accepted, rfl⟩ := OptionT.guard_some g2
-    obtain ⟨now, t', hClock, run4⟩ := OptionT.bind_some run3
-    have clock := OptionT.lift_some hClock
-    obtain ⟨timely, rfl⟩ := OptionT.guard_some run4
-    exact ⟨_, _, _, _, _, _, _, start, draw, checked, sent, clock, timely,
-      RequestReply.response_trace accepted⟩
+  obtain ⟨checked, run⟩ := verify_step_ok run
+  obtain ⟨bytes, w, hSent, run⟩ := OptionT.bind_some run
+  have sent := OptionT.lift_some hSent
+  unfold callUnary at sent
+  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at sent
+  obtain ⟨_, _, g2, run⟩ := OptionT.bind_some run
+  obtain ⟨accepted, rfl⟩ := OptionT.guard_some g2
+  obtain ⟨now, _, hClock, run⟩ := OptionT.bind_some run
+  have clock := OptionT.lift_some hClock
+  obtain ⟨timely, rfl⟩ := OptionT.guard_some run
+  exact ⟨_, _, _, _, _, _, _, OptionT.lift_some hStart, OptionT.lift_some hDraw,
+    checked, sent, clock, timely, RequestReply.response_trace accepted⟩
 
 /-- Given the caller's trace, the precise additional conditions for a
 synchronous explanation by this worker. The read concerns the worker's
@@ -307,37 +308,22 @@ public theorem instance_trace {endpoint : Transport.Grpc.Endpoint} {expected : W
       (RequestReply.caller request (fun q b => b = receipt q)).MTr
         .ready [.request request, .response bytes] (.accepted bytes) := by
   unfold clientInstance at ok
-  have run := runBoolCheck_ok ok
-  obtain ⟨deadline, u, hStart, run⟩ := OptionT.bind_some run
-  have start := OptionT.lift_some hStart
+  obtain ⟨deadline, u, hStart, run⟩ := OptionT.bind_some (runBoolCheck_ok ok)
   obtain ⟨nonce, v, hDraw, run⟩ := OptionT.bind_some run
-  have draw := OptionT.lift_some hDraw
-  obtain ⟨_, v', g1, run⟩ := OptionT.bind_some run
+  obtain ⟨_, _, g1, run⟩ := OptionT.bind_some run
   obtain ⟨checked, rfl⟩ := OptionT.guard_some g1
-  let plain := NamedAuthority.Grpc.encodeRequest nonce route .verify
-  cases checkedPlain : NamedAuthority.Grpc.decodeRequest plain with
-  | error =>
-    rw [checkedPlain] at run
-    change (pure none : IO (Option Unit)) v = .ok (some ()) t at run
-    cases (EIO.pure_ok run).1
-  | ok pair =>
-    obtain ⟨decoded, command⟩ := pair
-    rw [checkedPlain] at run
-    cases command <;> try (change (pure none : IO (Option Unit)) v = .ok (some ()) t at run; cases (EIO.pure_ok run).1)
-    dsimp only at run
-    obtain ⟨_, v'', g1', run1⟩ := OptionT.bind_some run
-    obtain ⟨eqRoute, rfl⟩ := OptionT.guard_some g1'
-    subst decoded
-    obtain ⟨bytes, w, hSent, run2⟩ := OptionT.bind_some run1
-    have sent := OptionT.lift_some hSent
-    unfold callUnary at sent
-    rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at sent
-    obtain ⟨_, w', g2, run3⟩ := OptionT.bind_some run2
-    obtain ⟨echo, rfl⟩ := OptionT.guard_some g2
-    obtain ⟨now, t', hClock, run4⟩ := OptionT.bind_some run3
-    have clock := OptionT.lift_some hClock
-    obtain ⟨timely, rfl⟩ := OptionT.guard_some run4
-    exact ⟨_, _, _, _, _, _, _, start, draw, checked.1, checked.2, checkedPlain,
-      sent, clock, timely, RequestReply.response_trace (eq_of_beq echo)⟩
+  obtain ⟨checkedPlain, run⟩ := verify_step_ok run
+  obtain ⟨bytes, w, hSent, run⟩ := OptionT.bind_some run
+  have sent := OptionT.lift_some hSent
+  unfold callUnary at sent
+  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at sent
+  obtain ⟨_, _, g2, run⟩ := OptionT.bind_some run
+  obtain ⟨echo, rfl⟩ := OptionT.guard_some g2
+  obtain ⟨now, _, hClock, run⟩ := OptionT.bind_some run
+  have clock := OptionT.lift_some hClock
+  obtain ⟨timely, rfl⟩ := OptionT.guard_some run
+  exact ⟨_, _, _, _, _, _, _, OptionT.lift_some hStart, OptionT.lift_some hDraw,
+    checked.1, checked.2, checkedPlain, sent, clock, timely,
+    RequestReply.response_trace (eq_of_beq echo)⟩
 
 end Hydra.Agent.Grpc.RouteCheck

@@ -2,6 +2,7 @@ module
 
 public import HydraWorkerRpc.NamedAuthority.Grpc
 public import HydraWorkerRpc.NamedAuthority.Managed.Generated
+import HydraTransport.Proto.Strict
 
 /-! Canonical managed authority invocations. The configured route is an
 input to both decoders. Authentication and nonce freshness remain external. -/
@@ -10,57 +11,94 @@ public section
 
 namespace Hydra.Agent.NamedAuthority.Managed
 
-open hydra_worker_v1 (HeldDispatch)
-
+open Hydra.Agent.Grpc (decodeHandle encodeHandle maxDescriptorBytes maxIdentityBytes nonEmptyBounded)
+open Hydra.Transport.Proto.Strict (canonicalNat canonicalUInt64)
 open hydra_authority_v1 (ManagedRequest ManagedReply ManagedRow ManagedOffer)
 
+/-- Managed dispatch record carried across managed authority requests and scan pages. -/
 structure Dispatch where
+  /-- Request identifier within the reservation ledger. -/
   request : UInt64
+  /-- Generation number for the request key. -/
   generation : UInt64
+  /-- Operation identifier for this grant attempt. -/
   operation : UInt64
+  /-- Authorized claimant identifier. -/
   claimant : UInt64
+  /-- Ledger-assigned slot number. -/
   assignment : Nat
+  /-- Launch descriptor or profile string. -/
   descriptor : String
   deriving DecidableEq
 
+/-- Grant coordinates queried against the managed authority winner index. -/
 structure Grant where
+  /-- Request identifier within the reservation ledger. -/
   request : UInt64
+  /-- Generation number for the request key. -/
   generation : UInt64
+  /-- Operation identifier for this grant attempt. -/
   operation : UInt64
+  /-- Canonical decimal representation of the granted assignment. -/
   assignment : String
   deriving DecidableEq
 
+/-- Read-only winner query variants against the managed authority. -/
 inductive Query where
+  /-- Look up the current winning dispatch for `(request, generation)`. -/
   | dispatch (request generation : UInt64)
+  /-- Look up a retired grant record. -/
   | retired (grant : Grant)
+  /-- Look up an approved registration matching the grant and publication coordinates. -/
   | approved (grant : Grant) (authority token build receiver directory : String)
   deriving DecidableEq
 
+/-- Answers returned by a managed winner query. -/
 inductive Answer where
+  /-- No matching winner or registration record was found. -/
   | absent
+  /-- Active winning dispatch coordinates. -/
   | dispatch (operation : UInt64) (assignment : Nat) (descriptor : String)
+  /-- Retired grant coordinates with boundary, occurrence, and quiescence evidence. -/
   | retired (descriptor : String) (assignment : Nat) (boundary occurrence evidence : String)
+  /-- Approved grant registration with held status and candidate offers. -/
   | approved (assignment : Nat) (held : Bool) (offers : Array (UInt64 × UInt64 × String))
       (registration : String)
   deriving DecidableEq
 
+/-- Operations accepted by the managed authority service. -/
 inductive Command where
+  /-- Read the managed permission and quiescence state for `dispatch`. -/
   | read (dispatch : Dispatch)
+  /-- Claim execution permission for `dispatch` under `boundary` and `occurrence`. -/
   | claim (dispatch : Dispatch) (boundary occurrence : String)
+  /-- Record quiescence `evidence` for a claimed `dispatch`. -/
   | quiet (dispatch : Dispatch) (boundary occurrence evidence : String)
+  /-- Retire an unsettled claim for `dispatch`. -/
   | retire (dispatch : Dispatch) (boundary occurrence : String)
+  /-- Scan held dispatches for `boundary` after optional `cursor`, up to `limit`. -/
   | scan (boundary : String) (after : Option (UInt64 × UInt64 × Nat)) (limit : Nat)
+  /-- Query the winning or retired grant state. -/
   | winner (request : Query)
   deriving DecidableEq
 
+/-- Typed responses emitted by the managed authority service. -/
 inductive Result where
+  /-- Result of reading an optional `(boundary, occurrence, quiescence)` claim. -/
   | read (claim : Option (String × String × Option String))
+  /-- Claim acquired exclusively. -/
   | acquired
+  /-- Dispatch was already claimed under this route. -/
   | alreadyClaimed
+  /-- Claim refused because of a conflict or invalid grant state. -/
   | refused
+  /-- Whether the quiescence record was accepted. -/
   | quiet (recorded : Bool)
+  /-- Whether the unsettled claim was retired. -/
   | retire (retired : Bool)
+  /-- Page of `(dispatch, occurrence)` pairs returned by `scan`. -/
   | scan (held : Array (Dispatch × String))
+  /-- Typed answer to a `winner` query. -/
   | winner (result : Answer)
   deriving DecidableEq
 
@@ -68,32 +106,28 @@ def maxRequest := 131072
 
 def maxReply := 2097152
 
-private def assignment (s : String) : Except String Nat := do
-  let some n := s.toNat? | throw "invalid managed assignment"
-  return n
+private def assignment (s : String) : Except String Nat :=
+  canonicalNat s "managed assignment"
 
-private def number (s : String) : Except String UInt64 := do
-  let some n := s.toNat? | throw "invalid managed identifier"
-  unless n < UInt64.size do throw "managed identifier exceeds uint64"
-  return n.toUInt64
+private def number (s : String) : Except String UInt64 :=
+  canonicalUInt64 s "managed identifier"
 
-private def identityPart (s : String) : Except String String := do
-  unless !s.isEmpty && s.utf8ByteSize ≤ 4096 do throw "invalid managed identity or evidence"
-  return s
+private def identityPart (s : String) : Except String String :=
+  nonEmptyBounded maxIdentityBytes "managed identity or evidence" s
 
 private def descriptor (s : String) : Except String String := do
-  unless !s.trimAscii.isEmpty && s.utf8ByteSize ≤ 16384 do throw "invalid managed descriptor"
+  unless !s.trimAscii.isEmpty && s.utf8ByteSize ≤ maxDescriptorBytes do
+    throw "invalid managed descriptor"
   return s
 
 private def Dispatch.encode (d : Dispatch) : ByteArray :=
-  HeldDispatch.encode ⟨toString d.request, toString d.generation, toString d.operation,
-    toString d.claimant, toString d.assignment, d.descriptor⟩
+  encodeHandle ⟨⟨d.request, d.generation⟩, d.operation, d.claimant, d.assignment, d.descriptor⟩
 
 private def decodeDispatch (bytes : ByteArray) (route : Route) : Except String Dispatch := do
-  let w ← HeldDispatch.decode bytes
-  -- Re-encoding checks the supplied claimant against the configured route.
-  return ⟨← number w.request, ← number w.generation, ← number w.operation, route.claimant,
-    ← assignment w.assignment, ← descriptor w.profile⟩
+  let h ← decodeHandle bytes
+  unless h.dispatch.claimant == route.claimant do throw "unexpected managed claimant"
+  return ⟨h.key.request, h.key.generation, h.dispatch.operation, h.dispatch.claimant,
+    h.dispatch.assignment, h.dispatch.descriptor⟩
 
 private def grantFields (w : ManagedRequest) (g : Grant) : ManagedRequest :=
   { w with
