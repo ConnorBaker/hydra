@@ -60,17 +60,11 @@ public theorem recovered {dst : Call} {i : Input dst} {grant}
       grant.handle = ⟨dst.key, ⟨dst.operation, dst.request.claimant, 0, dst.request.descriptor⟩⟩ := by
   apply Triple.of_ok ok
   unfold recover
-  vcgen
-  · subst_vars
-    obtain ⟨n, receipt, handle⟩ := (WorkerDispatch.recover_iff i.store dst _).mp (by assumption)
-    have hn : n = 0 := by grind
-    subst hn
-    exact receipt
-  · subst_vars
-    obtain ⟨n, receipt, handle⟩ := (WorkerDispatch.recover_iff i.store dst _).mp (by assumption)
-    have hn : n = 0 := by grind
-    subst hn
-    exact handle
+  vcgen <;>
+    (subst_vars
+     obtain ⟨n, receipt, handle⟩ := (WorkerDispatch.recover_iff i.store dst _).mp (by assumption)
+     cases (by grind : n = 0)
+     first | exact receipt | exact handle)
 
 /-- The managed authority identifies the occurrence and the positive
 drain observation for this retired claim. -/
@@ -81,21 +75,8 @@ public theorem quiet {h evidence}
       j.pool.journal.managed = some managed ∧
       managed.read h.key h.dispatch u = .ok (some claim) b ∧
       claim.identity = evidence.identity ∧ claim.quiescence = some evidence.evidence := by
-  apply Triple.of_ok ok
-  unfold drained
-  vcgen
-  subst_vars
-  refine ⟨_, _, _, by assumption, by assumption, by assumption, rfl, by assumption⟩
-
-private theorem accepted {dst : Call} {i : Input dst} {h bytes}
-    (ok : completed policy i h a = .ok bytes b) :
-    ∃ u, i.authority a = .ok (.terminal 0 .succeeded) u ∧
-      i.read u = .ok (.terminal (.succeeded bytes)) b ∧ policy.accepts h bytes := by
-  apply Triple.of_ok ok
-  unfold completed
-  vcgen
-  subst_vars
-  exact ⟨_, by assumption, by assumption, by assumption⟩
+  apply Triple.of_ok ok; unfold drained; vcgen; subst_vars
+  exact ⟨_, _, _, by assumption, by assumption, by assumption, rfl, by assumption⟩
 
 /-- One chain of destination observations suffices even after a crash
 has destroyed all local worker state. The actual receipt validator and
@@ -108,13 +89,9 @@ public theorem closure (ok : closed j policy a = .ok result b) :
       i.read w = .ok (.terminal (.succeeded result.receipt)) x ∧
       policy.accepts result.handle result.receipt ∧
       drained j result.handle x = .ok result.quiet y ∧ i.held 0 y = .ok false b := by
-  apply Triple.of_ok ok
-  unfold closed
-  vcgen
-  · obtain ⟨_, decided, seen, accepted⟩ := accepted (by assumption)
-    subst_vars
-    exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, rfl,
-      decided, seen, accepted, by assumption, by grind⟩
+  apply Triple.of_ok ok; unfold closed completed; vcgen; subst_vars
+  exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, rfl,
+    by assumption, by assumption, by assumption, by assumption, by grind⟩
 
 /-- Successful guarded reopening of the original named store. -/
 public def Opened (j : Job) (store : ResourceReservation.Store) (a b : World) : Prop :=
@@ -131,10 +108,7 @@ public theorem settled (ok : settle j policy a = .ok result b) :
       original j x = .ok terminal y ∧ terminal.entry = .terminal 0 .succeeded ∧
       store.authority.release j.call.key 0 y = .ok released z ∧ original j z = .ok after b ∧
       after.entry = .terminal 0 .succeeded ∧ after.charged = some false := by
-  apply Triple.of_ok ok
-  unfold settle
-  vcgen
-  subst_vars
+  apply Triple.of_ok ok; unfold settle; vcgen; subst_vars
   exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
     by assumption, by grind, by assumption, by grind, by assumption, by assumption, by grind,
     by grind⟩
@@ -149,9 +123,7 @@ the command path, after Bind and Observe, before the scoped transport. -/
 public theorem started {grant tr reply} (ok : Started j grant tr reply a b) :
     ∃ u, recheck j.source j.writer j.config j.target j.pool j.call j.item grant a = .ok () u ∧
       (tr.send j.target.token grant.handle .start).toIO u = .ok (.ok reply) b := by
-  apply Triple.of_ok ok
-  unfold worker active
-  vcgen
+  apply Triple.of_ok ok; unfold worker active; vcgen
   · subst_vars; exact ⟨_, by assumption, BaseIO.toIO_eq_ok.mpr (by assumption)⟩
   · exfalso; grind
 
@@ -159,26 +131,48 @@ private theorem failedStep {x : ExceptT WorkerDispatch.Error IO α}
     {f : α → ExceptT WorkerDispatch.Error IO β} {why} {s t : World}
     (failed : x.run s = .ok (.error why) t) :
     (x >>= f).run s = .ok (.error why) t := by
-  rw [ExceptT.run_bind, EIO.bind_of_ok _ failed]
-  apply Triple.ok_of
-  vcgen
+  rw [ExceptT.run_bind, EIO.bind_of_ok _ failed]; apply Triple.ok_of; vcgen
 
--- The transport can change its world before losing the reply. Follow its
--- returned token, including when permission may already have been consumed.
-
-private theorem failedBind {client : WorkerDispatch.Client} {grant : WorkerDispatch.Grant}
-    {accept : Control.Evidence → IO Bool} {why : Control.Failure} {s t : World}
-    (lost : (client.send grant.handle .bind).toIO s = .ok (.error why) t) :
-    client.advance grant accept s = .ok (.error (.command .bind why)) t := by
-  unfold WorkerDispatch.Client.advance
-  apply failedStep
-  unfold WorkerDispatch.Client.bind
-  apply failedStep
-  apply Triple.ok_of
-  unfold WorkerDispatch.Client.call
+private theorem call_error {client : WorkerDispatch.Client} {grant : WorkerDispatch.Grant}
+    {cmd : Control.Command} {why : Control.Failure} {s t : World}
+    (lost : (client.send grant.handle cmd).toIO s = .ok (.error why) t) :
+    (WorkerDispatch.Client.call client grant cmd).run s = .ok (.error (.command cmd why)) t := by
+  apply Triple.ok_of; unfold WorkerDispatch.Client.call
   dsimp only [ExceptT.run, ExceptT.mk]
   rw [BaseIO.toIO_eq_ok] at lost
   vcgen <;> simp_all [Except.mapError]
+
+private theorem visit_of_advance {dst : Call} {i : Input dst} {grant : WorkerDispatch.Grant}
+    {tr : WorkerDispatch.ScopedTransport} {u v w x y z : World} {inner work}
+    (choice : project j.target j.call = .ok dst) (opened : j.openInput dst a = .ok i u)
+    (saved : recover j dst i u = .ok grant v) (pending : i.authority v = .ok (.pending (some 0)) w)
+    (parsed : LaunchDescriptor.NamedCapacity.interpret j.call.request.descriptor = .ok (inner, work))
+    (before : recheck j.source j.writer j.config j.target j.pool j.call j.item grant w = .ok () x)
+    (prepared : policy.prepare grant.handle x = .ok () y)
+    (after : recheck j.source j.writer j.config j.target j.pool j.call j.item grant y = .ok () z) :
+    (∀ why r, (∀ accept, (worker j grant tr).advance grant accept z = .ok (.error why) r) →
+      visit j policy tr a = .error (IO.userError (unavailable why)) r) ∧
+    (∀ st r t, st = none ∨ st = some .started →
+      (∀ accept, (worker j grant tr).advance grant accept z =
+        .ok (.ok (.observed (some ⟨.active, none⟩) st none)) r) →
+      IO.eprintln s!"managed request {j.call.key.request} awaiting result ({repr Hydra.WorkerExecution.Phase.active})" r = .ok () t →
+      visit j policy tr a = .ok none t) := by
+  have ofEx : IO.ofExcept (Except.ok (inner, work) : Except String _) w = .ok (inner, work) w := by
+    rw [IO.ofExcept_ok_eq (ε := String), EIO.pure_eq]
+  have go : ∀ {res : EST.Out IO.Error IO.RealWorld Unit},
+      advance j policy (worker j grant tr) grant w = res →
+      visit j policy tr a = match res with | .ok () endW => .ok none endW | .error e endW => .error e endW := by
+    intro res hadv; cases res with
+    | ok _ endW => apply Triple.ok_of; unfold visit drive; rw [choice]; vcgen <;> grind
+    | error e endW => apply Triple.error_of; unfold visit drive; rw [choice]; vcgen <;> grind
+  refine ⟨fun why r h => go (res := .error (IO.userError (unavailable why)) r) ?_,
+      fun st r t hst h logged => go (res := .ok () t) ?_⟩
+  all_goals
+    unfold advance active; rw [parsed]; erw [EIO.bind_of_ok _ ofEx]; dsimp only
+    erw [EIO.bind_of_ok _ before, EIO.bind_of_ok _ prepared, EIO.bind_of_ok _ after,
+      EIO.bind_of_ok _ (h _)]
+  · apply Triple.error_of; vcgen
+  · rcases hst with rfl | rfl <;> exact logged
 
 /-- Reconstruct the exact first Bind from a pending destination after a
 controller restart. Preparation separates two authorization checks. If
@@ -200,28 +194,10 @@ public theorem pending_bind {dst : Call} {i : Input dst} {grant : WorkerDispatch
         ∃ cause, visit j policy tr a = .error cause t := by
   obtain ⟨receipt, handle⟩ := recovered saved
   obtain ⟨_, _, _, _, inner, work, parsed, same, _⟩ := projected choice
-  refine ⟨receipt, inner, work, parsed, ?_, ?_⟩
-  · rw [handle, same]
-  intro why t lost
-  have sent : ((worker j grant tr).send grant.handle .bind).toIO z = .ok (.error why) t := lost
-  have ofExceptOk : IO.ofExcept (Except.ok (inner, work) : Except String _) w = .ok (inner, work) w := by
-    apply Triple.ok_of
-    vcgen <;> grind
-  have stopped : advance j policy (worker j grant tr) grant w =
-      .error (IO.userError (unavailable (.command .bind why))) t := by
-    unfold advance
-    rw [parsed]
-    erw [EIO.bind_of_ok _ ofExceptOk]
-    dsimp only
-    erw [EIO.bind_of_ok _ before, EIO.bind_of_ok _ prepared, EIO.bind_of_ok _ after,
-      EIO.bind_of_ok _ (failedBind sent)]
-    apply Triple.error_of
-    vcgen
-  refine ⟨IO.userError (unavailable (.command .bind why)), ?_⟩
-  apply Triple.error_of
-  unfold visit drive
-  rw [choice]
-  vcgen <;> grind
+  refine ⟨receipt, inner, work, parsed, by rw [handle, same], fun why t lost => ?_⟩
+  exact ⟨_, (visit_of_advance choice opened saved pending parsed before prepared after).1 _ t (fun _ =>
+    by unfold WorkerDispatch.Client.advance; apply failedStep; unfold WorkerDispatch.Client.bind
+       apply failedStep; exact call_error lost)⟩
 
 private theorem guardedStart {answer} {grant : WorkerDispatch.Grant} {tr : WorkerDispatch.ScopedTransport}
     {s t u : World}
@@ -229,9 +205,7 @@ private theorem guardedStart {answer} {grant : WorkerDispatch.Grant} {tr : Worke
     (sent : (tr.send j.target.token grant.handle .start).toIO t = .ok answer u) :
     ((worker j grant tr).send grant.handle .start).toIO s = .ok answer u := by
   rw [BaseIO.toIO_eq_ok] at sent
-  apply Triple.ok_of
-  unfold worker active
-  vcgen <;> grind
+  apply Triple.ok_of; unfold worker active; vcgen <;> grind
 
 /-- One successful bounded pending visit. The transport answers on this
 activation and handle, including the final check just before Start. An
@@ -261,29 +235,11 @@ public theorem pending_started {dst : Call} {i : Input dst} {grant : WorkerDispa
     visit j policy tr a = .ok none b := by
   have start : Started j grant tr (.start .started) seen issued := guardedStart guard sent
   obtain ⟨_, _, _, _, inner, work, parsed, same, _⟩ := projected choice
-  refine ⟨(recovered saved).1, ⟨inner, work, parsed, ?_⟩, start, ?_⟩
-  · rw [(recovered saved).2, same]
-  have step (accept : Control.Evidence → IO Bool) :
-      (worker j grant tr).advance grant accept z =
-        .ok (.ok (.observed (some ⟨.active, none⟩) (some .started) none)) reported := by
-    apply WorkerDispatch.advance_observed_iff.mpr
-    exact ⟨rfl, bound, issued, reported, binding, ⟨⟨.pending, none⟩, seen, rfl, rfl, read, start⟩,
-      running, rfl, rfl⟩
-  have ofExceptOk : IO.ofExcept (Except.ok (inner, work) : Except String _) w = .ok (inner, work) w := by
-    apply Triple.ok_of
-    vcgen <;> grind
-  have positive : advance j policy (worker j grant tr) grant w = .ok () b := by
-    unfold advance
-    rw [parsed]
-    erw [EIO.bind_of_ok _ ofExceptOk]
-    dsimp only
-    erw [EIO.bind_of_ok _ before, EIO.bind_of_ok _ prepared, EIO.bind_of_ok _ after,
-      EIO.bind_of_ok _ (step _)]
-    exact logged
-  apply Triple.ok_of
-  unfold visit drive
-  rw [choice]
-  vcgen <;> grind
+  refine ⟨(recovered saved).1, ⟨inner, work, parsed, by rw [(recovered saved).2, same]⟩, start, ?_⟩
+  refine (visit_of_advance choice opened saved pending parsed before prepared after).2
+    (some .started) _ _ (.inr rfl) (fun _ => ?_) logged
+  exact WorkerDispatch.advance_observed_iff.mpr
+    ⟨rfl, bound, issued, reported, binding, ⟨⟨.pending, none⟩, seen, rfl, rfl, read, start⟩, running, rfl, rfl⟩
 
 /-- A later successful visit for the same job must settle the recovered
 handle. Its own reads witness an accepted receipt, drain of that handle,
@@ -300,30 +256,18 @@ public theorem recovered_settlement {dst : Call} {i : Input dst} {grant : Worker
       drained j grant.handle retired = .ok result.quiet observed ∧
       original j finished = .ok view b ∧ view.entry = .terminal 0 .succeeded ∧
       view.charged = some false := by
-  apply Triple.of_ok done
-  unfold visit
-  vcgen
+  apply Triple.of_ok done; unfold visit; vcgen
   all_goals try (exfalso; grind)
   all_goals
     subst_vars
-    obtain ⟨r, issued, u_end, h_settle, h_done, rfl⟩ :
-        ∃ r issued u_end, settle j policy issued = .ok r u_end ∧
-          visit j policy tr a = .ok (some result) u_end ∧ r = result :=
-      ⟨_, _, _, by assumption, done, by grind⟩
-    rw [done] at h_done
-    cases h_done
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, closed, _, _, _, _, _, _, _, final, success, free⟩ :=
-      settled h_settle
-    obtain ⟨dst', _, _, _, _, _, _, _, same, _, again, handle, _, _, accepted, drain, _⟩ :=
-      closure closed
-    rw [choice] at same
-    cases same
+    rename_i issued r _ hsettle hr _
+    cases hr
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, closed, _, _, _, _, _, _, _, final, success, free⟩ := settled hsettle
+    obtain ⟨dst', _, _, _, _, _, _, _, same, _, again, handle, _, _, accepted, drain, _⟩ := closure closed
+    rw [choice] at same; cases same
     have exactHandle := handle.trans ((recovered again).2.trans (recovered saved).2.symm)
     rw [exactHandle] at accepted drain
-    first
-    | exact exactHandle
-    | exact accepted
-    | exact ⟨_, _, _, _, _, h_settle, drain, final, success, free⟩
+    first | exact exactHandle | exact accepted | exact ⟨_, _, _, _, _, hsettle, drain, final, success, free⟩
 
 /-- A visit's own retained input, successful preparation and authorization
 checks through a positive Bind. Different visits can use different clients
@@ -355,12 +299,7 @@ private theorem failedStart {client : WorkerDispatch.Client}
   simp only [↓reduceIte]
   rw [WorkerDispatch.continue_ok (WorkerDispatch.observe_of_sent read rfl)]
   simp only [Option.any_some, beq_self_eq_true, ↓reduceIte]
-  apply failedStep
-  apply Triple.ok_of
-  unfold WorkerDispatch.Client.call
-  dsimp only [ExceptT.run, ExceptT.mk]
-  rw [BaseIO.toIO_eq_ok] at lost
-  vcgen <;> simp_all [Except.mapError]
+  exact failedStep (call_error lost)
 
 /-- A successful last recheck followed by a lost response from the
 actual scoped transport. The visit ends at the state of that send. -/
@@ -374,28 +313,8 @@ public theorem Bound.lost_start {seen checked : World} {cause : IO.Error}
     ∃ failure, visit j policy tr a = .error failure b := by
   obtain ⟨dst, i, u, v, w, x, y, choice, opened, saved, pending, before, prepared, after, binding⟩ := prior
   obtain ⟨_, _, _, _, inner, work, parsed, _⟩ := projected choice
-  have step (accept : Control.Evidence → IO Bool) :
-      (worker j grant tr).advance grant accept z =
-        .ok (.error (.command .start (.unobserved cause))) b :=
-    failedStart binding read (guardedStart guard lost)
-  have ofExceptOk : IO.ofExcept (Except.ok (inner, work) : Except String _) w = .ok (inner, work) w := by
-    apply Triple.ok_of
-    vcgen <;> grind
-  have stopped : advance j policy (worker j grant tr) grant w =
-      .error (IO.userError (unavailable (.command .start (.unobserved cause)))) b := by
-    unfold advance
-    rw [parsed]
-    erw [EIO.bind_of_ok _ ofExceptOk]
-    dsimp only
-    erw [EIO.bind_of_ok _ before, EIO.bind_of_ok _ prepared, EIO.bind_of_ok _ after,
-      EIO.bind_of_ok _ (step _)]
-    apply Triple.error_of
-    vcgen
-  refine ⟨IO.userError (unavailable (.command .start (.unobserved cause))), ?_⟩
-  apply Triple.error_of
-  unfold visit drive
-  rw [choice]
-  vcgen <;> grind
+  exact ⟨_, (visit_of_advance choice opened saved pending parsed before prepared after).1 _ b
+    fun _ => failedStart binding read (guardedStart guard lost)⟩
 
 /-- The peer has its own observations through Bind. It sees an active
 worker with no output on its first Observe, and logs the resulting wait. -/
@@ -428,32 +347,18 @@ public theorem Bound.watching {t : World} (prior : Bound j policy tr grant a z b
     visit j peerPolicy peerTransport s = .ok none t := by
   obtain ⟨dst, _, _, _, _, _, _, choice, _, saved, _⟩ := prior
   obtain ⟨start, bound', seen, ready, observed, logged⟩ := peer
-  have active := ready
   obtain ⟨dst', i, u, v, w, x, y, chosen, opened, retained, pending, before, prepared, after, binding⟩ := ready
-  rw [choice] at chosen
-  cases chosen
+  have ready' : Bound j peerPolicy peerTransport peerGrant s start bound' :=
+    ⟨dst', i, u, v, w, x, y, chosen, opened, retained, pending, before, prepared, after, binding⟩
+  rw [choice] at chosen; cases chosen
   have step (accept : Control.Evidence → IO Bool) :
       (worker j peerGrant peerTransport).advance peerGrant accept start =
-        .ok (.ok (.observed (some ⟨.active, none⟩) none none)) seen := by
-    apply WorkerDispatch.advance_observed_iff.mpr
-    exact ⟨rfl, bound', bound', seen, binding, ⟨by decide, rfl⟩, observed, rfl, rfl⟩
-  refine ⟨(recovered retained).2.trans (recovered saved).2.symm, ⟨_, _, _, active, observed, step⟩, ?_⟩
+        .ok (.ok (.observed (some ⟨.active, none⟩) none none)) seen :=
+    WorkerDispatch.advance_observed_iff.mpr ⟨rfl, bound', bound', seen, binding, ⟨by decide, rfl⟩, observed, rfl, rfl⟩
   obtain ⟨_, _, _, _, inner, work, parsed, _⟩ := projected choice
-  have ofExceptOk : IO.ofExcept (Except.ok (inner, work) : Except String _) w = .ok (inner, work) w := by
-    apply Triple.ok_of
-    vcgen <;> grind
-  have positive : advance j peerPolicy (worker j peerGrant peerTransport) peerGrant w = .ok () t := by
-    unfold advance
-    rw [parsed]
-    erw [EIO.bind_of_ok _ ofExceptOk]
-    dsimp only
-    erw [EIO.bind_of_ok _ before, EIO.bind_of_ok _ prepared, EIO.bind_of_ok _ after,
-      EIO.bind_of_ok _ (step _)]
-    exact logged
-  apply Triple.ok_of
-  unfold visit drive
-  rw [choice]
-  vcgen <;> grind
+  refine ⟨(recovered retained).2.trans (recovered saved).2.symm, ⟨_, _, _, ready', observed, step⟩, ?_⟩
+  exact (visit_of_advance choice opened retained pending parsed before prepared after).2
+    none _ _ (.inl rfl) step logged
 
 /-- A delayed Start may overlap any number of independently scheduled
 peers. All peers that see an active attempt wait on the original handle.
@@ -477,8 +382,8 @@ public theorem Bound.interrupted {seen checked : World} {cause : IO.Error}
         drained j grant.handle retired = .ok closed.quiet observed ∧
         original j finished = .ok view t ∧ view.entry = .terminal 0 .succeeded ∧
         view.charged = some false := by
-  refine ⟨prior.lost_start read guard lost, fun _ _ _ _ _ peer => prior.watching peer, ?_⟩
-  intro p transport s t closed done
+  refine ⟨prior.lost_start read guard lost, fun _ _ _ _ _ peer => prior.watching peer,
+    fun p transport s t closed done => ?_⟩
   obtain ⟨_, _, _, _, _, _, _, choice, _, saved, _⟩ := prior
   obtain ⟨handle, accepted, _, _, _, _, _, _, quiet, final⟩ := recovered_settlement choice saved done
   exact ⟨handle, accepted, _, _, _, _, quiet, final⟩

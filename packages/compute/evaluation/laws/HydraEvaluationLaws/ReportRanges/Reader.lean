@@ -49,34 +49,24 @@ set_option experimental.vcgen true
 
 public theorem returns_bind {α β : Type} {action : IO α} {rest : α → IO β} {w w' : World} {value : β}
     (ok : Returns (action >>= rest) w value w') :
-    ∃ a v, Returns action w a v ∧ Returns (rest a) v value w' := by
-  apply Triple.of_ok ok
-  vcgen
-  subst_vars
-  exact ⟨_, _, by assumption, by assumption⟩
+    ∃ a v, Returns action w a v ∧ Returns (rest a) v value w' :=
+  EIO.bind_ok ok
 
 public theorem returns_pure {α : Type} {w w' : World} {value x : α}
-    (ok : Returns (pure x) w value w') : x = value ∧ w = w' := by
-  apply Triple.of_ok ok
-  vcgen
-  all_goals assumption
+    (ok : Returns (pure x) w value w') : x = value ∧ w = w' :=
+  EIO.pure_ok ok
 
 private theorem returns_pure_self {α : Type} {w : World} {x : α} :
-    Returns (pure x) w x w := by
-  unfold Returns
-  apply Triple.ok_of
-  vcgen
+    Returns (pure x) w x w :=
+  EIO.pure_eq _ _
 
 public theorem returns_throw {α : Type} {e : IO.Error} {w w' : World} {value : α}
-    (err : Returns (throw e) w value w') : False := by
-  apply Triple.of_ok err
-  vcgen
+    (err : Returns (throw e) w value w') : False :=
+  EIO.throw_ok_absurd err
 
 public theorem returns_ofExcept {ε α : Type} [ToString ε] {x : Except ε α} {w w' : World}
-    {value : α} (ok : Returns (IO.ofExcept x) w value w') : x = .ok value ∧ w = w' := by
-  apply Triple.of_ok ok
-  vcgen
-  all_goals grind
+    {value : α} (ok : Returns (IO.ofExcept x) w value w') : x = .ok value ∧ w = w' :=
+  IO.ofExcept_ok ok
 
 public theorem io_pure_bind {α β : Type} (a : α) (f : α → IO β) : (pure a >>= f) = f a :=
   pure_bind a f
@@ -185,28 +175,19 @@ public theorem returns_liftM_iff {α : Type} (read : Nat → IO (Except ε Fragm
         ReturnsFold read prog before value after := by
   induction prog generalizing before with
   | pure a =>
-    simp only [Cslib.FreeM.liftM_pure, ReturnsFold, Cslib.FreeM.foldFreeM_pure]
-    constructor
-    · intro h
-      obtain ⟨rfl, rfl⟩ := returns_pure h
-      exact ⟨rfl, rfl⟩
-    · rintro ⟨rfl, rfl⟩
-      exact returns_pure_self
+    simp only [Cslib.FreeM.liftM_pure, ReturnsFold, Cslib.FreeM.foldFreeM_pure,
+      Returns, EIO.pure_ok_iff]
   | lift_bind op cont ih =>
     cases op with
     | read off =>
       rw [Cslib.FreeM.bind_eq_bind, Cslib.FreeM.liftM_lift_bind]
-      simp only [ReadOp.interp, ReturnsFold]
-      rw [Cslib.FreeM.foldFreeM_lift_bind']
+      simp only [ReadOp.interp, ReturnsFold, Cslib.FreeM.foldFreeM_lift_bind']
       constructor
       · intro h
-        obtain ⟨reply, u, hread, hrest⟩ := returns_bind h
+        obtain ⟨reply, u, hread, hrest⟩ := EIO.bind_ok h
         exact ⟨reply, u, hread, (ih reply u).mp hrest⟩
       · rintro ⟨reply, u, hread, hrest⟩
-        have hrest' := (ih reply u).mpr hrest
-        unfold Returns at hread hrest' ⊢
-        rw [EIO.bind_of_ok _ hread]
-        exact hrest'
+        exact (EIO.bind_of_ok _ hread).trans ((ih reply u).mpr hrest)
 
 private theorem loop_mapError_fold {δ : Type} (tag : Nat → ε → δ) (failure : String → δ)
     {s : Session r} {before : World}
@@ -214,8 +195,7 @@ private theorem loop_mapError_fold {δ : Type} (tag : Nat → ε → δ) (failur
     ReturnsFold (fun off => do return (← read off).mapError (tag off))
       (loopFree r failure fuel s) before (.ok (echo, result)) after := by
   induction fuel generalizing before s with
-  | zero =>
-    simp [loopFree, loopM, ReturnsFold] at ok
+  | zero => simp [loopFree, loopM, ReturnsFold] at ok
   | succ n ih =>
     simp only [loopFree, loopM, ReturnsFold, Cslib.FreeM.foldFreeM_lift_bind'] at ok ⊢
     obtain ⟨reply, w, returned, rest⟩ := ok
@@ -224,9 +204,7 @@ private theorem loop_mapError_fold {δ : Type} (tag : Nat → ε → δ) (failur
     | ok f =>
       have tagged : Returns (do return (← read s.bytes.size).mapError (tag s.bytes.size))
           before (.ok f) w := by
-        unfold Returns
-        rw [EIO.bind_of_ok _ returned]
-        exact returns_pure_self
+        unfold Returns; rw [EIO.bind_of_ok _ returned]; exact EIO.pure_eq _ _
       refine ⟨.ok f, w, tagged, ?_⟩
       dsimp only at rest ⊢
       split at rest
@@ -460,13 +438,10 @@ public theorem pullBlobM_error_step {Ext α : Type}
     Returns (pullBlobM r fuel initialExt exhausted invalid read finish) before (.error err) after := by
   have tail : Returns (pullBlobM.go r exhausted invalid read finish (fuel - fs.length) (s, ext))
       mid (.error err) after := by
-    have splitFuel : fuel - fs.length = (fuel - fs.length - 1) + 1 := by omega
-    unfold Returns
-    rw [splitFuel, pullBlobM.go.eq_2, EIO.bind_of_ok _ failed]
-    exact returns_pure_self
+    rw [show fuel - fs.length = (fuel - fs.length - 1) + 1 by omega, pullBlobM.go.eq_2]
+    exact (EIO.bind_of_ok _ failed).trans (EIO.pure_eq _ _)
   have full := BlobCalls.prefix_go cont tail
-  have totalFuel : fs.length + (fuel - fs.length) = fuel := by omega
-  rwa [totalFuel] at full
+  rwa [show fs.length + (fuel - fs.length) = fuel by omega] at full
 
 namespace BlobRange
 

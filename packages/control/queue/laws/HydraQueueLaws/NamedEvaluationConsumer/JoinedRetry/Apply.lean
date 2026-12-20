@@ -28,35 +28,22 @@ public theorem transferred
       next.request.expected = some i.assignment ∧
       transfer i.old i.assignment next u = .ok true t := by
   unfold run at ran
-  obtain ⟨result, u, seen, ran⟩ := EIO.bind_ok ran
-  cases result with
-  | proposed evidence next =>
-    obtain ⟨_, _, encoded, _, _, _, _, _, _, _, _, rfl, _, _, _, _, _, allowed, _⟩ := proposed seen
-    obtain ⟨success, v, applied, ran⟩ := EIO.bind_ok ran
-    cases success with
-    | false =>
-      have ran : (pure Result.refused : IO Result) v = .ok (.transferred n) t := by
-        simp only [Bool.false_eq_true, ↓reduceIte] at ran
-        exact ran
-      rw [EIO.pure_eq] at ran; cases ran
-    | true =>
-      simp only [↓reduceIte] at ran
-      rw [EIO.pure_eq] at ran; cases ran
-      exact ⟨rfl, evidence, i.call encoded, u, seen, allowed, rfl, rfl, rfl, applied⟩
-  | refused =>
-    have ran : (pure Result.refused : IO Result) u = .ok (.transferred n) t := ran
-    rw [EIO.pure_eq] at ran; cases ran
-  | recorded assignment =>
-    have ran : (pure (Result.recorded assignment) : IO Result) u = .ok (.transferred n) t := ran
-    rw [EIO.pure_eq] at ran; cases ran
+  obtain ⟨res, u, seen, ran⟩ := EIO.bind_ok ran
+  rcases res with _ | _ | ⟨evidence, next⟩
+  · cases (EIO.pure_ok ran).1
+  · cases (EIO.pure_ok ran).1
+  · obtain ⟨_, _, encoded, _, _, _, _, _, _, _, _, rfl, _, _, _, _, _, allowed, _⟩ := proposed seen
+    obtain ⟨ok, v, applied, ran⟩ := EIO.bind_ok ran
+    cases ok <;> simp only [Bool.false_eq_true, ↓reduceIte] at ran <;>
+      obtain ⟨h, rfl⟩ := EIO.pure_ok ran <;> cases h
+    exact ⟨rfl, evidence, i.call encoded, u, seen, allowed, rfl, rfl, rfl, applied⟩
 
 /-- Replaying an observed grant never invokes the turnover callback and
 preserves the final observation state. -/
 public theorem recorded
     (seen : inspect decode store route q i authorize s = .ok (.recorded n) t) :
-    run decode store route q i authorize transfer s = .ok (.recorded n) t := by
-  unfold run
-  exact EIO.bind_ok_iff.mpr ⟨_, _, seen, EIO.pure_eq _ t⟩
+    run decode store route q i authorize transfer s = .ok (.recorded n) t :=
+  EIO.bind_ok_iff.mpr ⟨_, _, seen, EIO.pure_eq _ t⟩
 
 /-- Returning to the same grant operations and assignment after a lost
 reply needs only the two exact receipt observations. It does not require
@@ -136,55 +123,32 @@ public theorem inspect_eq_inspectM {id : JournalAuthority.Id} (decode : Executio
           (fun | .unknown => true | _ => false) <$> route.reader.reader.readPage attempt 0 1
       } intent authorize := by
   unfold inspect inspectM
-  simp only [map_eq_pure_bind, bind_assoc, pure_bind]
+  simp only [map_eq_pure_bind, bind_assoc, pure_bind, Except.toOption]
   congr 1; funext res
-  cases res with
-  | error e => rfl
-  | ok pair =>
-    rcases pair with ⟨prior, recorded⟩
-    by_cases hrec : recorded = intent.assignment
-    · simp only [Except.toOption, hrec, ↓reduceIte]
-      cases intent.successor prior with
-      | error e => rfl
-      | ok nextPair =>
+  rcases res with _ | ⟨prior, recorded⟩
+  · rfl
+  by_cases hrec : recorded = intent.assignment <;> simp only [hrec, ↓reduceIte]
+  cases intent.successor prior with
+  | error => rfl
+  | ok nextPair =>
+    dsimp only; congr 1; funext receipt
+    rcases receipt with _ | r
+    · dsimp only; congr 1; funext auth
+      split <;> first | rfl | (by_cases exact : prior.authority = ↑id)
+      · simp only [dite_eq_left exact]
+        congr 1; funext obs
+        rcases obs with _ | _ | ev <;> try rfl
+        simp only [Option.join, Option.bind_some, id_eq]
+        cases ev.terminal.outcome <;> try rfl
         dsimp only
-        congr 1; funext receipt
-        cases receipt with
-        | some r =>
-          cases r with
-          | recorded rec => cases rec <;> rfl
-          | _ => rfl
-        | none =>
-          dsimp only
-          congr 1; funext auth
-          split
-          · by_cases exact : prior.authority = ↑id
-            · simp only [dite_eq_left exact]
-              congr 1; funext obs
-              cases obs with
-              | error e => rfl
-              | ok optEv =>
-                cases optEv with
-                | none => rfl
-                | some ev =>
-                  simp only [Option.join, Option.bind_some, id_eq]
-                  cases ev.terminal.outcome with
-                  | completed | prelaunchRejected => rfl
-                  | commandFailed code diag =>
-                    dsimp only
-                    by_cases hallow : (ev.joined.isSome && authorize intent ev) = true
-                    · simp only [hallow, ↓reduceIte]
-                      apply congrArg (Bind.bind (quiescent ev)); funext qres
-                      cases qres with
-                      | false => rfl
-                      | true =>
-                        apply congrArg (Bind.bind (route.reader.reader.readPage nextPair.1.attempt 0 1))
-                        funext pageRes
-                        cases pageRes <;> rfl
-                    · simp only [hallow, Bool.false_eq_true, ↓reduceIte]
-            · simp only [dite_eq_right exact]
-          · rfl
-    · simp only [Except.toOption, hrec, ↓reduceIte]
+        by_cases hallow : (ev.joined.isSome && authorize intent ev) = true <;>
+          simp only [hallow, Bool.false_eq_true, ↓reduceIte]
+        apply congrArg (Bind.bind (quiescent ev)); funext qres
+        cases qres <;> first | rfl |
+          (apply congrArg (Bind.bind (route.reader.reader.readPage nextPair.1.attempt 0 1))
+           funext pageRes; cases pageRes <;> rfl)
+      · simp only [dite_eq_right exact]
+    · cases r <;> first | rfl | (rename_i rec; cases rec <;> rfl)
 
 /-- The `IO` runner `run` agrees with `runM`. -/
 public theorem run_eq_runM {id : JournalAuthority.Id} (decode : ExecutionDecoder)
@@ -218,57 +182,29 @@ public theorem map_inspectM {m n : Type → Type} [Monad m] [Monad n]
     f (inspectM ops intent authorize) = inspectM (ops.map f) intent authorize := by
   simp only [inspectM, Ops.map, h.map_bind]
   congr 1; funext optConf
-  cases optConf with
-  | none => exact h.map_pure Inspection.refused
-  | some pair =>
-    rcases pair with ⟨prior, recorded⟩
-    by_cases hrec : recorded = intent.assignment
-    · simp only [hrec, ↓reduceIte]
-      cases hsucc : intent.successor prior with
-      | error e => exact h.map_pure Inspection.refused
-      | ok nextPair =>
-        rcases nextPair with ⟨next, encoded⟩
-        simp only [h.map_bind]
-        congr 1; funext receipt
-        cases receipt with
-        | some r =>
-          cases r with
-          | recorded outcome =>
-            cases outcome with
-            | granted k =>
-              by_cases hk : k = intent.assignment + 1 <;>
-                simp only [hk, ↓reduceIte, h.map_pure]
-            | _ => exact h.map_pure Inspection.refused
-          | _ => exact h.map_pure Inspection.refused
-        | none =>
-          simp only [h.map_bind]
-          congr 1; funext auth
-          by_cases hauth : auth = .pending (some intent.assignment)
-          · simp only [hauth, ↓reduceIte]
-            by_cases exact : prior.authority = authorityId
-            · simp only [dite_eq_left exact, h.map_bind]
-              congr 1; funext optEv
-              cases optEv with
-              | none => exact h.map_pure Inspection.refused
-              | some ev =>
-                cases hterm : ev.terminal.outcome with
-                | completed | prelaunchRejected =>
-                  simp only [hterm, h.map_pure]
-                | commandFailed code diag =>
-                  simp only [hterm]
-                  by_cases hallow : (ev.joined.isSome && authorize intent ev) = true
-                  · simp only [hallow, ↓reduceIte, h.map_bind]
-                    congr 1; funext quiet
-                    by_cases hq : quiet = true
-                    · simp only [hq, ↓reduceIte, h.map_bind]
-                      congr 1; funext free
-                      by_cases hfree : free = true <;>
-                        simp only [hfree, Bool.false_eq_true, ↓reduceIte, h.map_pure]
-                    · simp only [hq, Bool.false_eq_true, ↓reduceIte, h.map_pure]
-                  · simp only [hallow, Bool.false_eq_true, ↓reduceIte, h.map_pure]
-            · simp only [dite_eq_right exact, h.map_pure]
-          · simp only [hauth, ↓reduceIte, h.map_pure]
-    · simp only [hrec, ↓reduceIte, h.map_pure]
+  rcases optConf with _ | ⟨prior, recorded⟩; · exact h.map_pure _
+  by_cases hrec : recorded = intent.assignment <;> simp only [hrec, ↓reduceIte]
+  swap; · exact h.map_pure _
+  cases intent.successor prior with
+  | error => exact h.map_pure _
+  | ok _ =>
+    simp only [h.map_bind]; congr 1; funext receipt
+    rcases receipt with _ | r
+    · simp only [h.map_bind]; congr 1; funext auth
+      split <;> first | exact h.map_pure _ | (by_cases exact : prior.authority = authorityId)
+      · simp only [dite_eq_left exact, h.map_bind]; congr 1; funext optEv
+        rcases optEv with _ | ev; · exact h.map_pure _
+        cases hterm : ev.terminal.outcome <;> simp only [hterm] <;>
+          first | exact h.map_pure _ |
+            (by_cases hallow : (ev.joined.isSome && authorize intent ev) = true <;>
+              simp only [hallow, Bool.false_eq_true, ↓reduceIte, h.map_bind])
+        · congr 1; funext quiet
+          cases quiet <;> simp only [Bool.false_eq_true, ↓reduceIte, h.map_bind, h.map_pure]
+          congr 1; funext free
+          cases free <;> simp only [Bool.false_eq_true, ↓reduceIte, h.map_pure]
+        · exact h.map_pure _
+      · simp only [dite_eq_right exact, h.map_pure]
+    · cases r <;> first | exact h.map_pure _ | (rename_i rec; cases rec <;> exact h.map_pure _)
 
 /-- Translating `JoinedRetry.Apply.Ops` through a monad homomorphism commutes with `runM`. -/
 public theorem map_runM {m n : Type → Type} [Monad m] [Monad n]
@@ -277,13 +213,9 @@ public theorem map_runM {m n : Type → Type} [Monad m] [Monad n]
     f (runM ops intent authorize) = runM (ops.map f) intent authorize := by
   simp only [runM, Apply.Ops.map, h.map_bind, map_inspectM f h]
   congr 1; funext res
-  cases res with
-  | refused => exact h.map_pure Result.refused
-  | recorded k => exact h.map_pure (Result.recorded k)
-  | proposed ev next =>
-    simp only [h.map_bind]
-    congr 1; funext ok
-    cases ok <;> simp only [Bool.false_eq_true, ↓reduceIte, h.map_pure]
+  cases res <;> simp only [h.map_bind, h.map_pure]
+  congr 1; funext ok
+  cases ok <;> simp only [Bool.false_eq_true, ↓reduceIte, h.map_pure]
 
 /-- Running `ReaderT` on `runM` applies the environment uniformly to inspection
 and transfer callbacks. -/
@@ -338,9 +270,6 @@ public abbrev Trace := List TraceEvent
 private theorem stateT_id_bind {σ α β : Type} (x : StateT σ Id α) (f : α → StateT σ Id β)
     (s : σ) : (x >>= f) s = f (x s).1 (x s).2 := rfl
 
-private theorem stateT_id_pure {σ α : Type} (a : α) (s : σ) :
-    (pure a : StateT σ Id α) s = (a, s) := rfl
-
 private theorem exceptT_stateT_bind {ε σ α β : Type}
     (x : ExceptT ε (StateT σ Id) α) (f : α → ExceptT ε (StateT σ Id) β) (s : σ) :
     (x >>= f).run s = match x.run s with
@@ -368,7 +297,7 @@ public theorem trace_recorded {authorityId : String}
       authority ev quiescent unused transfer) intent authorize).run tr =
       (.recorded (intent.assignment + 1), tr ++ [.confirm, .lookupReceipt]) := by
   have _ := next
-  simp [runM, inspectM, traceApplyOps, hsucc, StateT.run, stateT_id_bind, stateT_id_pure,
+  simp [runM, inspectM, traceApplyOps, hsucc, StateT.run, bind, pure, StateT.bind, StateT.pure,
     List.append_assoc]
 
 /-- Failing to observe a seal stops before `quiescent`, `unused`, and `transfer`. -/
@@ -383,8 +312,8 @@ public theorem trace_missing_seal {authorityId : String}
       none quiescent unused transfer) intent authorize).run tr =
       (.refused, tr ++ [.confirm, .lookupReceipt, .authority, .observeSeal]) := by
   have _ := next
-  simp [runM, inspectM, traceApplyOps, hsucc, hexact, StateT.run, stateT_id_bind, stateT_id_pure,
-    List.append_assoc]
+  simp [runM, inspectM, traceApplyOps, hsucc, hexact, StateT.run, bind, pure, StateT.bind,
+    StateT.pure, List.append_assoc]
 
 /-- A failing `observeSeal` in `ExceptT` propagates immediately without invoking
 `quiescent`, `unused`, or `transfer`. -/

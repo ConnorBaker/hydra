@@ -121,20 +121,12 @@ private theorem Scan.Authentic.identify {i : Nat} {row : RecordedGrant}
     (key : row.call.key = target.call.key) (operation : row.call.operation = target.call.operation) :
     row = target := by
   obtain ⟨history, stored, later, snapshots⟩ := auth
-  have steps (i : Nat) : Relation.ReflTransGen GrantRecovery.State.Step (history 0) (history i) := by
-    induction i with
-    | zero => exact .refl
-    | succ i ih => exact ih.trans (later i)
   have record := snapshots _ row mem
-  rw [key, operation, GrantRecovery.State.records_survive_steps (steps i) stored] at record
-  have same : row = target := by
-    cases row with | mk call assignment =>
-      cases call
-      cases target with | mk goal value =>
-        cases goal
-        simp at key operation record
-        simp [key, operation, record.1, record.2]
-  exact same
+  rw [key, operation, GrantRecovery.State.records_survive_steps
+    (Nat.rec (motive := fun n => Relation.ReflTransGen GrantRecovery.State.Step (history 0) (history n))
+      .refl (fun n ih => ih.trans (later n)) i) stored] at record
+  rcases row with ⟨⟨⟩, _⟩; rcases target with ⟨⟨⟩, _⟩
+  simp at key operation record; simp [key, operation, record.1, record.2]
 
 private theorem Scan.Wins.first_row (seen : s.Wins target start possible)
     (auth : s.Authentic target) :
@@ -145,34 +137,31 @@ private theorem Scan.Wins.first_row (seen : s.Wins target start possible)
   obtain ⟨first, bound, g, listed, sameKey, sameOp⟩ :=
     held_progress (exe := s.exe) (db := s.config.ledger) (hi := s.hi) (pin := some s.pin)
       s.key s.bottom target possible (fun _ => s.config.realizationBatch.getD 8)
-      (fun i => s.marker (start+i))
-      (fun i => s.anchor (start+i))
+      (fun i => s.marker (start+i)) (fun i => s.anchor (start+i))
       (fun i => s.cut (start+i)) (fun i => s.suffix (start+i))
       (fun i => s.fresh (start+i)) (fun i => s.requests (start+i)) (fun i => s.rows (start+i))
       (fun i => s.next (start+i)) low fromLo inRange distinguish
       (fun i h prior => ⟨s.batch.1, calls i h prior⟩)
-  let positions := fun i => (s.rows (start+i)).toList.map fun r => s.key r.anchor
-  have found : s.key target.anchor ∈ positions first :=
+  have found : s.key target.anchor ∈ (s.rows (start+first)).toList.map (fun r => s.key r.anchor) :=
     List.mem_map.mpr ⟨g, Array.mem_toList_iff.mpr listed, by
       simp [RecordedGrant.anchor, sameKey, sameOp]⟩
-  have hit : ∃ i, s.key target.anchor ∈ positions i := ⟨first, found⟩
+  have hit : ∃ i, s.key target.anchor ∈ (s.rows (start+i)).toList.map (fun r => s.key r.anchor) :=
+    ⟨first, found⟩
   let d := Nat.find hit
   have within : d ≤ s.delay target start possible := (Nat.find_min' hit found).trans bound
-  obtain ⟨_, _, _, _, _, u, t, reading, _⟩ :=
-    calls d within (fun _ before => Nat.find_min hit before)
+  obtain ⟨_, _, _, _, _, u, t, reading, _⟩ := calls d within (fun _ before => Nat.find_min hit before)
   obtain ⟨row, listed, eq⟩ := List.mem_map.mp (Nat.find_spec hit)
   have mem := Array.mem_toList_iff.mp listed
   obtain ⟨key, operation⟩ := distinguish row eq
-  have same := auth.identify mem key operation
-  exact ⟨d, within, ⟨u, t, reading⟩, same ▸ mem, fun _ before => Nat.find_min hit before⟩
+  exact ⟨d, within, ⟨u, t, reading⟩, auth.identify mem key operation ▸ mem,
+    fun _ before => Nat.find_min hit before⟩
 
 /-- The exact comparison and assignment reappear, including the original
 expectation and descriptor that the ordering tuple alone omits. -/
 public theorem Scan.Wins.exact_row (seen : s.Wins target start possible)
     (auth : s.Authentic target) :
-    ∃ d ≤ s.delay target start possible, s.Read (start+d) ∧ target ∈ s.rows (start+d) := by
-  obtain ⟨d, within, read, mem, _⟩ := seen.first_row auth
-  exact ⟨d, within, read, mem⟩
+    ∃ d ≤ s.delay target start possible, s.Read (start+d) ∧ target ∈ s.rows (start+d) :=
+  let ⟨d, within, read, mem, _⟩ := seen.first_row auth; ⟨d, within, read, mem⟩
 
 /-- Interpret the first allocation from its registered descriptor. The
 provider must justify the interpretation of the work, including its origin. -/
@@ -201,12 +190,10 @@ private theorem Scan.contact_of_mem {i : Nat} (mem : target ∈ s.rows i)
     (selected : target.selection interpret = some c)
     (ready : available i = true) :
     Held.contact (s.pages clients interpret) (s.key target.anchor) c available i = true := by
-  have known := ((Config.client_keys opened).2 _).mpr routed
-  obtain ⟨client, lookup⟩ :=
-    Option.isSome_iff_exists.mp (Std.HashMap.mem_iff_isSome_getElem?.mp known)
-  have hit : (s.key target.anchor, c) ∈ s.pages clients interpret i := by
-    apply List.mem_filterMap.mpr
-    exact ⟨target, Array.mem_toList_iff.mpr mem, by simp [lookup, selected]⟩
+  obtain ⟨client, lookup⟩ := Option.isSome_iff_exists.mp
+    (Std.HashMap.mem_iff_isSome_getElem?.mp (((Config.client_keys opened).2 _).mpr routed))
+  have hit : (s.key target.anchor, c) ∈ s.pages clients interpret i :=
+    List.mem_filterMap.mpr ⟨target, Array.mem_toList_iff.mpr mem, by simp [lookup, selected]⟩
   simp [Held.contact, hit, ready]
 
 /-- An exact held read within the service interval has a configured route
@@ -220,9 +207,9 @@ public theorem Scan.Wins.contact (seen : s.Wins target start possible)
     (selected : target.selection interpret = some c)
     (ready : ∀ d ≤ s.delay target start possible, available (start+d) = true) :
     ∃ d ≤ s.delay target start possible, s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧
-      Held.contact (s.pages clients interpret) (s.key target.anchor) c available (start+d) = true := by
-  obtain ⟨d, bound, read, mem⟩ := seen.exact_row auth
-  exact ⟨d, bound, read, mem, s.contact_of_mem mem opened routed selected (ready _ bound)⟩
+      Held.contact (s.pages clients interpret) (s.key target.anchor) c available (start+d) = true :=
+  let ⟨d, bound, read, mem⟩ := seen.exact_row auth
+  ⟨d, bound, read, mem, s.contact_of_mem mem opened routed selected (ready _ bound)⟩
 
 /-- Compare ordered page keys at corresponding offsets, through the
 first target page of either window. Later arrivals can change the suffix.
@@ -263,30 +250,21 @@ public theorem Scan.Wins.paired {gap : Nat} {other : Finset K}
   have eq : i = j := by
     rcases lt_trichotomy i j with lt | eq | gt
     · rw [min_eq_left lt.le] at keys
-      apply False.elim
-      apply before' i lt
-      rw [← keys]
-      exact List.mem_map.mpr ⟨target, Array.mem_toList_iff.mpr mem, rfl⟩
+      exact (before' i lt (keys ▸ List.mem_map.mpr ⟨target, Array.mem_toList_iff.mpr mem, rfl⟩)).elim
     · exact eq
     · rw [min_eq_right gt.le] at keys
-      apply False.elim
-      apply before j gt
-      rw [keys]
-      exact List.mem_map.mpr ⟨target, Array.mem_toList_iff.mpr mem', rfl⟩
+      exact (before j gt (keys.symm ▸ List.mem_map.mpr ⟨target, Array.mem_toList_iff.mpr mem', rfl⟩)).elim
   subst j
-  refine ⟨i, le_min hi hj, read, mem, read', mem', ?_⟩
-  exact (service i (le_min hi hj)).imp (s.contact_of_mem mem opened routed selected)
-    (s.contact_of_mem mem' opened routed selected)
+  exact ⟨i, le_min hi hj, read, mem, read', mem', (service i (le_min hi hj)).imp
+    (s.contact_of_mem mem opened routed selected) (s.contact_of_mem mem' opened routed selected)⟩
 
 /-- One way to obtain complementary service. Count winning reads, starting
 with either phase. An odd offset changes the phase at every position. -/
 public theorem alternating_pair {gap : Nat} (odd : gap % 2 = 1)
     (alternates : ∀ t, available (t+1) = !available t) (start d : Nat) :
     available (start+d) = true ∨ available (start+gap+d) = true := by
-  have flip (n : Nat) : available (start+d+(2*n+1)) = !available (start+d) := by
-    induction n with
-    | zero => simpa using alternates (start+d)
-    | succ n ih =>
+  have flip : ∀ n, available (start+d+(2*n+1)) = !available (start+d) :=
+    Nat.rec (by simpa using alternates (start+d)) fun n ih => by
       rw [show start+d+(2*(n+1)+1) = start+d+(2*n+1)+1+1 by omega, alternates, alternates,
         Bool.not_not, ih]
   rw [show start+gap+d = start+d+(2*(gap/2)+1) by omega, flip]
@@ -305,8 +283,7 @@ public theorem Scan.recurring_pairs
       s.Wins target (i+gap) right ∧ s.Matching target i gap left right) :
     ∃ᶠ t in atTop, s.Read t ∧ target ∈ s.rows t ∧
       Held.contact (s.pages clients interpret) (s.key target.anchor) c available t = true := by
-  apply frequently_atTop.mpr
-  intro n
+  refine frequently_atTop.mpr fun n => ?_
   obtain ⟨i, later, gap, left, right, odd, seen, again, same⟩ := frequently_atTop.mp windows n
   obtain ⟨d, _, read, mem, read', mem', hit | hit⟩ := seen.paired again same auth opened
     routed selected (fun d _ => alternating_pair odd alternates i d)
@@ -332,16 +309,11 @@ public theorem Scan.continuing {run : ωSequence (Scope R)}
       report := by
   intro pending
   obtain ⟨auth, often, ⟨t, o, result, ok⟩, keep⟩ := fair pending
-  constructor
-  · apply frequently_atTop.mpr
-    intro n
-    obtain ⟨i, after, cut, win, ready⟩ := frequently_atTop.mp often n
-    obtain ⟨d, _, _, _, hit⟩ := win.contact auth opened routed selected ready
-    exact ⟨i+d, by omega, hit⟩
-  · refine eventually_atTop.mpr ⟨t, fun i later => ⟨o, ?_, ok⟩⟩
-    induction i, later using Nat.le_induction with
-    | base => exact result
-    | succ i _ ih => exact keep i o ih ok
+  refine ⟨frequently_atTop.mpr fun n => ?_, eventually_atTop.mpr ⟨t, fun i later =>
+    ⟨o, Nat.le_induction result (fun j _ ih => keep j o ih ok) i later, ok⟩⟩⟩
+  obtain ⟨i, after, cut, win, ready⟩ := frequently_atTop.mp often n
+  obtain ⟨d, _, _, _, hit⟩ := win.contact auth opened routed selected ready
+  exact ⟨i+d, by omega, hit⟩
 
 /-- At any contact, the full original comparison can be recovered from
 its immutable receipt, even if interpretation forgets descriptor details. -/
@@ -357,16 +329,10 @@ public theorem Scan.Authentic.row {i : Nat}
     exact congrArg some found.2
   have pos (g : RecordedGrant) (h : g.selection interpret = some c) :
       g.call.key = c.key ∧ g.call.operation.toNat = c.operation := by
-    cases desc : interpret g.call.request.descriptor <;>
-      simp [RecordedGrant.selection, guard, desc] at h
-    split at h <;> simp at h
-    subst c
-    exact ⟨rfl, rfl⟩
-  obtain ⟨k, op⟩ := pos row selectionEq
-  obtain ⟨k', op'⟩ := pos target selected
-  have same := auth.identify mem (k.trans k'.symm)
-    (UInt64.toNat_inj.mp (op.trans op'.symm))
-  exact ⟨same ▸ mem, hit.2⟩
+    cases desc : interpret g.call.request.descriptor <;> simp [RecordedGrant.selection, guard, desc] at h
+    split at h <;> simp at h; subst c; exact ⟨rfl, rfl⟩
+  obtain ⟨k, op⟩ := pos row selectionEq; obtain ⟨k', op'⟩ := pos target selected
+  exact ⟨(auth.identify mem (k.trans k'.symm) (UInt64.toNat_inj.mp (op.trans op'.symm))) ▸ mem, hit.2⟩
 
 open GrantAuthorization (Live)
 

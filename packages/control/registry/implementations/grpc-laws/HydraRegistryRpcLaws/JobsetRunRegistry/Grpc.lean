@@ -41,13 +41,12 @@ public theorem register_empty_unique (authority : ByteArray) (registry : ByteReg
       lookup (register _root_.Grpc.Server.empty authority registry)
         s!"/{service}/{m.name}" = some (.clientStream (methodCallback authority registry m)) := by
   have hnodup : ((methodEntries authority registry).map fun e => s!"/{e.1}/{e.2.1}").Nodup := by
-    change ["/hydra.registry.v1.JobsetRunRegistry/Register",
-      "/hydra.registry.v1.JobsetRunRegistry/Lookup", "/hydra.registry.v1.JobsetRunRegistry/Latest",
-      "/hydra.registry.v1.JobsetRunRegistry/Page", "/hydra.registry.v1.JobsetRunRegistry/Inventory"].Nodup
+    change ["/hydra.registry.v1.JobsetRunRegistry/Register", "/hydra.registry.v1.JobsetRunRegistry/Lookup",
+      "/hydra.registry.v1.JobsetRunRegistry/Latest", "/hydra.registry.v1.JobsetRunRegistry/Page",
+      "/hydra.registry.v1.JobsetRunRegistry/Inventory"].Nodup
     decide
   have ⟨uniq, resolves⟩ := unique_registerUnary_list (methodEntries authority registry) hnodup
-  refine ⟨uniq, fun m hm => ?_⟩
-  exact resolves service m.name (handle authority registry m) (List.mem_map.mpr ⟨m, hm, rfl⟩)
+  exact ⟨uniq, fun m hm => resolves service m.name (handle authority registry m) (List.mem_map.mpr ⟨m, hm, rfl⟩)⟩
 
 /-- Every registered route on `listener` (health plus the five registry methods) is unique. -/
 public theorem listener_unique (authority : ByteArray) (registry : ByteRegistry) :
@@ -103,40 +102,28 @@ public theorem callback_ok_iff {authority bytes scope : ByteArray} {registry : B
     methodCallback authority registry method #[bytes] u = .ok (body, .ok) v ↔
       ∃ result entries, execute registry scope command u = .ok (result, entries) v ∧
         encodeReply authority scope result entries = .ok body := by
-  rw [methodCallback, Hydra.Transport.Grpc.oneRequest_singleton, handle_admitted admitted]
-  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
+  rw [methodCallback, Hydra.Transport.Grpc.oneRequest_singleton, handle_admitted admitted,
+    EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
   cases port : execute registry scope command u with
-  | error e w =>
-    simp only
-    constructor
-    · intro h; cases (EIO.pure_ok h).1
-    · rintro ⟨_, _, h, _⟩; cases h
+  | error e w => simp [EIO.pure_ok_iff, _root_.Grpc.Status.unavailable, _root_.Grpc.Status.ok]
   | ok pair w =>
-    simp only
+    dsimp only
     cases encoded : encodeReply authority scope pair.1 pair.2 with
     | error msg =>
-      simp only
-      constructor
-      · intro h; cases (EIO.pure_ok h).1
-      · rintro ⟨_, _, h, henc⟩; cases h; rw [encoded] at henc; cases henc
+      simp only [EIO.pure_ok_iff]
+      exact ⟨(fun h => by cases h.1), (fun ⟨_, _, h, henc⟩ => by cases h; rw [encoded] at henc; cases henc)⟩
     | ok out =>
-      simp only
       constructor
       · intro h
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok h
-        cases heq
+        obtain ⟨heq, rfl⟩ := EIO.pure_ok h; cases heq
         have hspec : oneRequest (executeSpec authority scope registry command).handler
             #[ByteArray.empty] u = .ok (body, .ok) w := by
           rw [Hydra.Transport.Grpc.oneRequest_singleton]
-          simp only [UnaryHandlerSpec.handler, executeSpec,
-            EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
-          rw [EIO.bind_of_ok _ port]
-          simp [encoded, EIO.pure_eq]
+          simp [UnaryHandlerSpec.handler, executeSpec, EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _),
+            EIO.toBaseIO_eq, EIO.bind_of_ok _ port, encoded, EIO.pure_eq]
         obtain ⟨_, _, _, _, _, _, henc, _⟩ := UnaryHandlerSpec.handler_ok hspec rfl
-        cases henc
-        exact ⟨pair.1, pair.2, rfl, encoded⟩
-      · rintro ⟨_, _, h, henc⟩
-        cases h; rw [encoded] at henc; cases henc; exact EIO.pure_eq _ _
+        cases henc; exact ⟨pair.1, pair.2, rfl, encoded⟩
+      · rintro ⟨_, _, h, henc⟩; cases h; rw [encoded] at henc; cases henc; exact EIO.pure_eq _ _
 
 /-- Helper for read-only methods whose `execute` wraps an `IO α` as `(.observed, f answer)`. -/
 public theorem callback_read_ok {authority bytes scope : ByteArray} {registry : ByteRegistry}
@@ -150,8 +137,7 @@ public theorem callback_read_ok {authority bytes scope : ByteArray} {registry : 
   rw [heq] at port
   obtain ⟨x, _, hact, hpure⟩ := EIO.bind_ok port
   obtain ⟨hpair, rfl⟩ := EIO.pure_ok hpure
-  cases hpair
-  exact ⟨_, hact, encoded⟩
+  cases hpair; exact ⟨_, hact, encoded⟩
 
 /-- The actual size, decoding and authority checks for a Register request.
 Identities here are bytes at the port, after wire decoding. -/
@@ -166,22 +152,16 @@ public theorem registerHandler_eq (authority bytes scope trigger submission cand
       let answer ← (registry.ensure scope trigger submission candidate).toBaseIO
       return registrationResponse authority scope trigger answer) := by
   rw [registerHandler, handle_admitted h]
-  funext s
-  unfold execute
-  dsimp only
-  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _),
-      EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _),
-      EIO.toBaseIO_eq, EIO.toBaseIO_eq]
+  funext s; unfold execute; dsimp only
+  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _),
+    EIO.toBaseIO_eq, EIO.toBaseIO_eq]
   cases result : registry.ensure scope trigger submission candidate s with
-  | error e t =>
-    rw [EIO.bind_of_error _ result]
-    dsimp only
-    simp only [registrationResponse, EIO.pure_eq]
-  | ok answer t =>
+  | error _ _ => rw [EIO.bind_of_error _ result]; simp [registrationResponse, EIO.pure_eq]
+  | ok answer _ =>
     rw [EIO.bind_of_ok _ result]
     cases answer <;> dsimp only <;>
-      simp only [EIO.pure_eq, registrationResponse, encodeRegistration]
-    all_goals split <;> simp_all only [EIO.pure_eq]
+      simp only [EIO.pure_eq, registrationResponse, encodeRegistration] <;>
+      split <;> simp_all only [EIO.pure_eq]
 
 /-- One admitted body chooses just one operation. -/
 public theorem Admitted.unique {authority bytes scope trigger submission candidate s t r c : ByteArray}
@@ -211,11 +191,8 @@ public theorem batch_ok {found rows : Array Entry}
     found = rows ∧ distinct rows = true := by
   unfold checkBatch at ok
   split at ok
-  · obtain ⟨ho, _⟩ := EIO.pure_ok ok
-    cases ho
-    exact ⟨rfl, by assumption⟩
-  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok ok
-    exact False.elim (EIO.throw_ok_absurd ht)
+  · obtain ⟨ho, _⟩ := EIO.pure_ok ok; cases ho; exact ⟨rfl, by assumption⟩
+  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd ht).elim
 
 /-- The body read by this page call, before decoding the scoped reply. -/
 public def PageBody (authority : ByteArray) (endpoint : IO Endpoint) (resolve : AddressResolver)
@@ -244,13 +221,9 @@ public theorem observed_of_receive {authority : ByteArray} {endpoint : IO Endpoi
     (received : receive authority endpoint resolve scope command s = .ok body t)
     (decoded : ObservedRows authority scope body rows) :
     observed (call authority endpoint resolve scope command) s = .ok rows t := by
-  unfold ObservedRows at decoded
-  unfold observed
-  refine EIO.bind_ok_iff.mpr ⟨(Result.observed, rows), t, ?_, EIO.pure_eq _ _⟩
-  unfold call
-  refine EIO.bind_ok_iff.mpr ⟨body, t, received, ?_⟩
-  rw [decoded, IO.ofExcept_ok_eq]
-  exact EIO.pure_eq _ _
+  unfold ObservedRows at decoded; unfold observed call
+  exact EIO.bind_ok_iff.mpr ⟨(.observed, rows), t, EIO.bind_ok_iff.mpr ⟨body, t, received,
+    by rw [decoded, IO.ofExcept_ok_eq, EIO.pure_eq]⟩, EIO.pure_eq _ _⟩
 
 /-- Any received body that decodes as `entry.toArray` yields `single (call ...) = .ok entry`. -/
 public theorem single_of_receive {authority : ByteArray} {endpoint : IO Endpoint}
@@ -273,38 +246,25 @@ public theorem client_page {authority : ByteArray} {endpoint : IO Endpoint}
     distinct rows = true ∧ rows.size ≤ min limit maxPageSize ∧
     ∃ body, PageBody authority endpoint resolve scope after limit s body ∧
       ∀ found, ObservedRows authority scope body found ↔ rows = found := by
-  unfold client at returned
-  dsimp only at returned
+  unfold client at returned; dsimp only at returned
   obtain ⟨entries, _, read, rest⟩ := EIO.bind_ok returned
   have checked : entries = rows ∧ distinct rows = true ∧ entries.size ≤ min limit maxPageSize := by
     split at rest
     · obtain ⟨_, _, _, checked⟩ := EIO.bind_ok rest
       exact ⟨(batch_ok checked).1, (batch_ok checked).2, by assumption⟩
-    · obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok rest
-      exact False.elim (EIO.throw_ok_absurd impossible)
+    · obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd impossible).elim
   obtain ⟨rfl, unique, size⟩ := checked
-  unfold observed at read
-  obtain ⟨⟨result, found⟩, _, called, observed⟩ := EIO.bind_ok read
+  unfold observed call at read
+  obtain ⟨⟨result, found⟩, _, called, obs⟩ := EIO.bind_ok read
   cases result with
   | observed =>
-    dsimp only at observed
-    obtain ⟨ho, rfl⟩ := EIO.pure_ok observed
-    cases ho
-    unfold call at called
+    dsimp only at obs
+    obtain ⟨ho, rfl⟩ := EIO.pure_ok obs; cases ho
     obtain ⟨body, finish, received, decoded⟩ := EIO.bind_ok called
-    refine ⟨unique, size, body, ⟨finish, received⟩, ?_⟩
-    cases h : decodeReply authority scope body with
-    | error =>
-      rw [h] at decoded
-      cases (IO.ofExcept_ok decoded).1
-    | ok pair =>
-      rw [h] at decoded
-      obtain ⟨hd, _⟩ := IO.ofExcept_ok decoded
-      cases hd.symm
-      simp [ObservedRows, h]
-  | _ =>
-    dsimp only at observed
-    exact False.elim (EIO.throw_ok_absurd observed)
+    refine ⟨unique, size, body, ⟨finish, received⟩, fun f => ?_⟩
+    obtain ⟨hd, _⟩ := IO.ofExcept_ok decoded
+    simp [ObservedRows, hd]
+  | _ => exact (EIO.throw_ok_absurd obs).elim
 
 /-- The two multi-row reads reject repetition before returning any rows.
 The provider must still establish completeness for the requested snapshot. -/
@@ -330,6 +290,42 @@ public def DecodedReplay (authority : ByteArray) (endpoint : IO Endpoint)
   call authority endpoint resolve scope (.register trigger submission candidate) s =
     .ok (.replayed, #[(trigger, run)]) t
 
+private theorem validRegistration_ok_iff {trigger submission : ByteArray} {entry : Entry}
+    {u : Unit} {s t : World} :
+    validRegistration trigger submission entry s = .ok u t ↔
+      entry.1 = trigger ∧ entry.2.request = submission ∧ s = t := by
+  unfold validRegistration
+  split <;> [simp_all [EIO.pure_ok_iff]; exact ⟨fun h => (EIO.throw_ok_absurd h).elim, fun h => by simp_all⟩]
+
+private theorem ensure_iff_of_call {authority : ByteArray} {endpoint : IO Endpoint}
+    {resolve : AddressResolver} {scope trigger submission candidate : ByteArray}
+    {s t : World} {answer result : Registration ByteArray ByteArray}
+    (called : call authority endpoint resolve scope (.register trigger submission candidate) s =
+      .ok (entriesFor trigger answer) t) :
+    (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok result t ↔
+      result = answer ∧ match answer with
+        | .accepted run => run.request = submission ∧ run.binding = candidate
+        | .replayed run => run.request = submission
+        | _ => True := by
+  unfold client; dsimp only; rw [EIO.bind_of_ok _ called]
+  cases answer with
+  | accepted run =>
+    change (validRegistration trigger submission (trigger, run) >>= fun _ => if (run.binding == candidate) = true
+      then pure (Registration.accepted run) else throw (IO.userError "fresh trigger registry reply changed the candidate binding") >>= fun _ =>
+      pure (Registration.accepted run)) t = .ok result t ↔ _
+    simp only [EIO.bind_ok_iff, validRegistration_ok_iff]
+    constructor
+    · rintro ⟨_, _, ⟨_, hreq, rfl⟩, h⟩; split at h
+      · obtain ⟨rfl, _⟩ := EIO.pure_ok h; exact ⟨rfl, hreq, beq_iff_eq.mp ‹_›⟩
+      · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok h; exact (EIO.throw_ok_absurd ht).elim
+    · rintro ⟨rfl, hreq, hbind⟩; exact ⟨(), t, ⟨trivial, hreq, rfl⟩, by simp [hbind, EIO.pure_eq]⟩
+  | replayed run =>
+    change (validRegistration trigger submission (trigger, run) >>= fun _ => pure (Registration.replayed run)) t = .ok result t ↔ _
+    simp only [EIO.bind_ok_iff, validRegistration_ok_iff, EIO.pure_ok_iff]
+    exact ⟨(fun ⟨_, _, ⟨_, hreq, rfl⟩, hr, _⟩ => ⟨hr.symm, hreq⟩), (fun ⟨hr, hreq⟩ => ⟨(), t, ⟨trivial, hreq, rfl⟩, hr.symm, rfl⟩)⟩
+  | conflict => change (pure Registration.conflict : IO _) t = .ok result t ↔ _; simp only [EIO.pure_ok_iff, and_true]; exact eq_comm
+  | exhausted => change (pure Registration.exhausted : IO _) t = .ok result t ↔ _; simp only [EIO.pure_ok_iff, and_true]; exact eq_comm
+
 /-- The client returns the recovered run intact. Its candidate can differ
 from the original binding. -/
 public theorem client_replay {authority : ByteArray} {endpoint : IO Endpoint}
@@ -338,15 +334,8 @@ public theorem client_replay {authority : ByteArray} {endpoint : IO Endpoint}
     {s t : World}
     (received : DecodedReplay authority endpoint resolve scope trigger submission candidate run s t)
     (same : run.request = submission) :
-    (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok (.replayed run) t := by
-  unfold DecodedReplay at received
-  unfold client
-  dsimp only
-  rw [EIO.bind_of_ok _ received]
-  change (validRegistration trigger submission (trigger, run) >>= fun _ =>
-    pure (Registration.replayed run)) t = _
-  simp [validRegistration, same]
-  exact EIO.pure_eq _ _
+    (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok (.replayed run) t :=
+  (ensure_iff_of_call (answer := .replayed run) received).mpr ⟨rfl, same⟩
 
 /-- No definitive response was obtained from the native adapter. -/
 public def Unanswered (authority : ByteArray) (endpoint : IO Endpoint)
@@ -381,12 +370,8 @@ private theorem registration_call {authority : ByteArray} {endpoint : IO Endpoin
     (decoded : DecodesRegistration authority scope trigger body answer) :
     call authority endpoint resolve scope (.register trigger submission candidate) s =
       .ok (entriesFor trigger answer) t := by
-  unfold RegisterBody at heard
-  unfold DecodesRegistration at decoded
-  unfold call
-  rw [EIO.bind_of_ok _ heard]
-  rw [decoded]
-  rw [IO.ofExcept_ok_eq, EIO.pure_eq]
+  unfold RegisterBody at heard; unfold DecodesRegistration at decoded; unfold call
+  rw [EIO.bind_of_ok _ heard, decoded, IO.ofExcept_ok_eq, EIO.pure_eq]
 
 /-- A successful client can reject malformed runs, but cannot substitute a
 different registration for the one decoded from the body it consumed. -/
@@ -398,32 +383,8 @@ public theorem registration_of_client {authority : ByteArray} {endpoint : IO End
     (decoded : DecodesRegistration authority scope trigger body answer)
     {result : Registration ByteArray ByteArray}
     (got : (client authority endpoint resolve).ensure scope trigger submission candidate s =
-      .ok result t) : result = answer := by
-  unfold client at got
-  dsimp only at got
-  rw [EIO.bind_of_ok _ (registration_call heard decoded)] at got
-  cases answer with
-  | accepted run =>
-    change (do
-      validRegistration trigger submission (trigger, run)
-      unless run.binding == candidate do
-        throw (IO.userError "fresh trigger registry reply changed the candidate binding")
-      pure (Registration.accepted run)) t = _ at got
-    obtain ⟨_, _, _, checked⟩ := EIO.bind_ok got
-    split at checked
-    · obtain ⟨hc, _⟩ := EIO.pure_ok checked
-      exact hc.symm
-    · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok checked
-      exact False.elim (EIO.throw_ok_absurd ht)
-  | replayed run =>
-    change (validRegistration trigger submission (trigger, run) >>= fun _ =>
-      pure (Registration.replayed run)) t = _ at got
-    obtain ⟨_, _, _, returned⟩ := EIO.bind_ok got
-    obtain ⟨hr, _⟩ := EIO.pure_ok returned
-    exact hr.symm
-  | conflict | exhausted =>
-    obtain ⟨hg, _⟩ := EIO.pure_ok got
-    exact hg.symm
+      .ok result t) : result = answer :=
+  ((ensure_iff_of_call (registration_call heard decoded)).mp got).1
 
 /-- A decoded result survives the remaining checks if successful runs
 match the submission and fresh acceptances bind the offered candidate.
@@ -438,28 +399,8 @@ public theorem client_registration {authority : ByteArray} {endpoint : IO Endpoi
       | .accepted run => run.request = submission ∧ run.binding = candidate
       | .replayed run => run.request = submission
       | _ => True) :
-    (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok answer t := by
-  have called := registration_call heard decoded
-  unfold client
-  dsimp only
-  rw [EIO.bind_of_ok _ called]
-  cases answer with
-  | accepted run =>
-    obtain ⟨request, binding⟩ := valid
-    change (do
-      validRegistration trigger submission (trigger, run)
-      unless run.binding == candidate do
-        throw (IO.userError "fresh trigger registry reply changed the candidate binding")
-      pure (Registration.accepted run)) t = _
-    simp [validRegistration, request, binding]
-    exact EIO.pure_eq _ _
-  | replayed run =>
-    change run.request = submission at valid
-    change (validRegistration trigger submission (trigger, run) >>= fun _ =>
-      pure (Registration.replayed run)) t = _
-    simp [validRegistration, valid]
-    exact EIO.pure_eq _ _
-  | conflict | exhausted => exact EIO.pure_eq _ _
+    (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok answer t :=
+  (ensure_iff_of_call (registration_call heard decoded)).mpr ⟨rfl, by cases answer <;> exact valid⟩
 
 /-- Correlating the authority, scope and decoded result cannot distinguish
 two triggers whose requests were refused in the same way. -/

@@ -50,45 +50,31 @@ private theorem evolve (step : State.Step s s') (win : Winner s k op req n d) :
   · cases step with
     | reserve key =>
       by_cases eq : k = key
-      · subst key
-        simp [State.reserve, Authorized.State.reserve, terminal]
-      · unfold State.reserve Authorized.State.reserve
-        split <;> simp [eq, terminal]
+      · subst key; simp [State.reserve, Authorized.State.reserve, terminal]
+      · unfold State.reserve Authorized.State.reserve; split <;> simp [eq, terminal]
     | grant key id r =>
-      unfold State.grant
-      split
+      unfold State.grant; split
       · change (s.authority.assign key r.expected).2 k = _
         rw [GrantRecovery.State.authority_assign_entry]
         by_cases eq : k = key
-        · subst key
-          simp [Authorized.State.assign, terminal]
+        · subst key; simp [Authorized.State.assign, terminal]
         · simp [eq, terminal]
       · exact terminal
     | resolve key worker a o =>
-      unfold State.resolve
+      unfold State.resolve; split; · exact terminal
       split
+      · change (s.authority.resolve key a o).2 k = _
+        by_cases eq : k = key
+        · subst key; simp [Authorized.State.resolve, terminal, apply_ite Prod.snd]
+        · unfold Authorized.State.resolve; split <;> first | exact terminal | (split <;> simp [eq, terminal])
       · exact terminal
-      · split
-        · change (s.authority.resolve key a o).2 k = _
-          by_cases eq : k = key
-          · subst key
-            simp [Authorized.State.resolve, terminal, apply_ite Prod.snd]
-          · unfold Authorized.State.resolve
-            split <;> first | exact terminal | split <;> simp [eq, terminal]
-        · exact terminal
   · cases step with
     | reserve => exact latest
-    | resolve =>
-      unfold State.resolve
-      split
-      · exact latest
-      · split <;> exact latest
+    | resolve => unfold State.resolve; split <;> [exact latest; (split <;> exact latest)]
     | grant key id r =>
-      unfold State.grant
-      split
+      unfold State.grant; split
       · by_cases eq : k = key
-        · subst key
-          simp [GrantRecovery.State.remember, Authorized.State.assign, terminal, latest]
+        · subst key; simp [GrantRecovery.State.remember, Authorized.State.assign, terminal, latest]
         · simp [GrantRecovery.State.remember, ite_apply, eq, latest]
       · exact latest
 
@@ -98,19 +84,15 @@ private theorem origin_step (cmd : Journal.Command Op Worker Work)
       cmd = .resolve k req.claimant n d ∧ (cmd.run s).1 = .resolve .committed := by
   cases cmd with
   | reserve key =>
-    left
-    unfold Winner at win
+    left; unfold Winner at win
     change (s.authority.reserve key) k = _ ∧ s.latest k = _ ∧ s.records (k, op) = _ at win
     unfold Authorized.State.reserve at win
     by_cases eq : k = key
-    · subst key
-      cases h : s.authority k <;> simp [h] at win
-      obtain ⟨⟨rfl, rfl⟩, tail⟩ := win
-      exact ⟨h, tail⟩
+    · subst key; cases h : s.authority k <;> simp [h] at win
+      obtain ⟨⟨rfl, rfl⟩, tail⟩ := win; exact ⟨h, tail⟩
     · cases h : s.authority key <;> simpa [Winner, h, eq] using win
   | grant key id r =>
-    left
-    simp only [Winner, Journal.Command.run, State.grant] at win
+    left; simp only [Winner, Journal.Command.run, State.grant] at win
     split at win
     · simp only [Prod.map, id_eq, GrantRecovery.State.remember] at win
       rw [GrantRecovery.State.authority_assign_entry] at win
@@ -120,8 +102,7 @@ private theorem origin_step (cmd : Journal.Command Op Worker Work)
         | some a => simp [ha] at win
         | none =>
           by_cases same : op = id
-          · subst id
-            simp [ha, Semantics.WithReceipts.updateKey] at win
+          · subst id; simp [ha, Semantics.WithReceipts.updateKey] at win
           · simpa [Winner, ha, Semantics.WithReceipts.updateKey, same] using win
       · simpa [Winner, ite_apply, Semantics.WithReceipts.updateKey, eq] using win
     · exact win
@@ -131,20 +112,14 @@ private theorem origin_step (cmd : Journal.Command Op Worker Work)
     · exact .inl win
     · rename_i known
       split at win
-      · rename_i allowed
-        unfold Authorized.State.resolve at win
+      · rename_i allowed; unfold Authorized.State.resolve at win
         split at win
         · exact .inl win
-        · rename_i current pending
-          split at win
+        · rename_i current pending; split at win
           · by_cases eq : k = key
-            · subst key
-              simp at win
-              obtain ⟨⟨rfl, rfl⟩, latest, record⟩ := win
-              have copy := allowed
-              simp [GrantRecovery.State.currentRecord, latest, record] at copy
-              right
-              simp [Authorized.State.resolve, *]
+            · subst key; simp at win; obtain ⟨⟨rfl, rfl⟩, latest, record⟩ := win
+              have copy := allowed; simp [GrantRecovery.State.currentRecord, latest, record] at copy
+              right; simp [Authorized.State.resolve, *]
             · exact .inl (by simpa [eq] using win)
           · exact .inl win
         · split at win <;> exact .inl win
@@ -179,8 +154,7 @@ public theorem origin (h : Explains completion .empty calls log)
     (win : Winner log.recover k op req n d) :
     (∃ g ∈ calls, g.call = .grant k op req) ∧
       ∃ i ∈ calls, Submitted i k req.claimant n d := by
-  refine ⟨InvocationHistory.receipt_invoked h
-    (State.lookupGrantReceipt_recorded _ _ _ _ _ win.2.2), ?_⟩
+  refine ⟨InvocationHistory.receipt_invoked h (State.lookupGrantReceipt_recorded _ _ _ _ _ win.2.2), ?_⟩
   obtain ⟨order, sch, ok, rfl⟩ := h
   rcases origin_order ok win with bad | ⟨i, hi, actual⟩
   · cases bad.1
@@ -194,8 +168,7 @@ public theorem attributed (observed : log.recover.authority.read k = .terminal d
   cases h : log.recover.authority k with
   | unknown | pending => simp [h, Authorized.Entry.observe] at observed
   | terminal a o =>
-    simp [h, Authorized.Entry.observe] at observed
-    subst o
+    simp [h, Authorized.Entry.observe] at observed; subst o
     obtain ⟨op, req, latest, record⟩ := GrantRecovery.State.recoverable_of_steps
       (Journal.steps_of_replay .empty log) k a
       (by change (log.recover.authority k).assignment = _; rw [h]; rfl)
@@ -210,8 +183,7 @@ public theorem survives (win : Winner (Journal.recover before.protectedLog) k op
     (steps : Relation.ReflTransGen AuthorityPromotion.State.Step before after)
     (available : after.CanServe epoch served) : Winner served.recover k op req n d := by
   obtain ⟨tail, rfl⟩ := AuthorityPromotion.State.served_prefix_of_steps steps available
-  have ext := Journal.steps_of_append before.protectedLog tail
-  clear available
+  have ext := Journal.steps_of_append before.protectedLog tail; clear available
   generalize Journal.recover (before.protectedLog ++ tail) = t at ext ⊢
   induction ext with
   | refl => exact win
@@ -236,27 +208,15 @@ private theorem step_bind {α β γ : Type} (action : IO (Option α))
       | .error cause t => ⟨.error (onError cause), t⟩
       | .ok none t => ⟨.error onNone, t⟩
       | .ok (some value) t => (k value).run t := by
-  rw [ExceptT.run_bind]
-  unfold Recoverable.step
+  rw [ExceptT.run_bind]; unfold Recoverable.step
   rw [ExceptT.run_mk, BaseIO.bind_eq, BaseIO.bind_eq]
   cases ha : action s with
-  | error cause t =>
-    rw [EIO.toBaseIO_eq_error.mpr ha]
-    dsimp only
-    rw [BaseIO.pure_eq]
-    dsimp only
-    rw [BaseIO.pure_eq]
+  | error cause t => rw [EIO.toBaseIO_eq_error.mpr ha]; dsimp only; rw [BaseIO.pure_eq]; dsimp only; rw [BaseIO.pure_eq]
   | ok opt t =>
     rw [EIO.toBaseIO_eq_ok.mpr ha]
     cases opt with
-    | none =>
-      dsimp only
-      rw [BaseIO.pure_eq]
-      dsimp only
-      rw [BaseIO.pure_eq]
-    | some value =>
-      dsimp only
-      rw [BaseIO.pure_eq]
+    | none => dsimp only; rw [BaseIO.pure_eq]; dsimp only; rw [BaseIO.pure_eq]
+    | some value => dsimp only; rw [BaseIO.pure_eq]
 
 omit [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work] in
 private theorem lift_pure {α β γ : Type} (x : BaseIO α) (f : α → γ) (s : World) :
@@ -277,10 +237,7 @@ public theorem quiet {Evidence : Type}
   have no : served.recover.pendingDispatch k = none := by simp [State.pendingDispatch, win.1]
   rw [no] at poll
   simp only [Recoverable.runClassified, Recoverable.runDecision, RecoverableStore.execution]
-  rw [BaseIO.bind_eq]
-  rw [step_bind, poll]
-  dsimp only
-  rw [BaseIO.pure_eq]
+  rw [BaseIO.bind_eq, step_bind, poll]; dsimp only; rw [BaseIO.pure_eq]
 
 /-- The provider interprets this successful call at one authorized cut.
 Each port call can have a different cut, epoch and IO boundaries. -/
@@ -322,12 +279,9 @@ public theorem recovery
   · rintro t u ⟨_, _, srv, path, available, ok⟩
     have terminal := (survives win path available).1
     change store.read k t = .ok ((Journal.recover srv).authority k).observe u at ok
-    rw [terminal] at ok
-    exact ok
+    rw [terminal] at ok; exact ok
   · rintro attempt t u ⟨_, _, _, path, available, ok⟩
-    dsimp only at ok
-    rw [replay (survives win path available) attempt] at ok
-    exact ok
+    dsimp only at ok; rw [replay (survives win path available) attempt] at ok; exact ok
   · rintro Evidence work policy t u ⟨_, _, _, path, available, ok⟩
     exact quiet (survives win path available) ok work policy
 
@@ -356,17 +310,10 @@ public theorem invented_suffix :
      ⟨4, .resolve key () 0 .succeeded, none⟩]
   refine ⟨events, ⟨events, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩,
     .promote first ⟨2, next⟩ ⟨by decide, second.covers⟩,
-    ⟨rfl, second.covers, List.prefix_rfl⟩, rfl, rfl, rfl, ?_, ?_⟩
-  · simp [events]
-  · simp [events]
-  · simp [events]
-  · simp [events]
-  · simp [events, Agrees]
-    exact ⟨rfl, rfl⟩
-  · simp [events, key, other]
-  · intro fabricated
-    have count := fabricated.bounds.2.length_le
-    simp [next, old, finish, events] at count
+    ⟨rfl, second.covers, List.prefix_rfl⟩, rfl, rfl, rfl, ?_, fun fabricated => ?_⟩
+  all_goals try solve | simp [events, key, other] | (simp [events, Agrees]; exact ⟨rfl, rfl⟩)
+  have count := fabricated.bounds.2.length_le
+  simp [next, old, finish, events] at count
 
 /-- With only the reservation protected, even a successor with a complete
 explanation from the same calls and the same terminal assignment cannot
@@ -402,22 +349,19 @@ public theorem unprotected_winner_ambiguous :
     refine ⟨order op, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩
     · simp [calls, order, reserve, grant, finish]
     · simp [calls, order, reserve, grant, finish]
-    · simp only [calls, order, Bool.not_false, Bool.or_true, List.filter_cons, ↓reduceIte,
-        List.filter_nil]
+    · simp only [calls, order, Bool.not_false, Bool.or_true, List.filter_cons, ↓reduceIte, List.filter_nil]
       cases op
       · exact List.Perm.refl _
       · exact .cons reserve (.swap _ _ _)
     · simp [order, reserve, grant, finish]
-    · simp [order, reserve, grant, finish, Agrees]
-      rfl
+    · simp [order, reserve, grant, finish, Agrees]; rfl
   have wins (op : Bool) : Winner (journal op).recover key op request 0 .succeeded := by
     cases op <;> exact ⟨rfl, rfl, rfl⟩
   let second : AuthorityPromotion.State _ :=
     ⟨⟨2, journal false⟩, [.reserve key], ⟨[.grant key false request, .grant key true request,
       .resolve key () 0 .succeeded], rfl⟩⟩
   refine ⟨calls, journal false, second, rfl, ⟨rfl, second.covers, List.prefix_rfl⟩,
-    explains false, wins false, ?_⟩
-  intro op
+    explains false, wins false, fun op => ?_⟩
   let first : AuthorityPromotion.State _ :=
     ⟨⟨1, journal op⟩, [.reserve key], ⟨[.grant key op request, .grant key (!op) request,
       .resolve key () 0 .succeeded], rfl⟩⟩

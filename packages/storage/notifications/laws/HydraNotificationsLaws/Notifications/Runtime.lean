@@ -51,37 +51,20 @@ private theorem loop (s : World) (rows : List Row) (acc : Results) :
   | nil =>
     refine ⟨[], s, ?_, .nil⟩
     rw [List.append_nil, List.mapM.loop]
-    apply Triple.BaseIO_of; vcgen
+    exact BaseIO.pure_eq _ _
   | cons row rows ih =>
     cases first : (attempt store receiver row).toBaseIO s with
     | mk result u =>
       obtain ⟨results, t, run, rest⟩ := ih u ((row.id, result) :: acc)
       refine ⟨_, _, ?_, .cons first rest⟩
       have hone : one store receiver row s = ⟨(row.id, result), u⟩ := by
-        apply Triple.BaseIO_of
-        unfold one
-        vcgen
-        · rw [EIO.toBaseIO_eq_ok.mpr ‹_›] at first; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj first; rfl
-        · rw [EIO.toBaseIO_eq_ok.mpr ‹_›] at first; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj first; rfl
-        · rw [EIO.toBaseIO_eq_error.mpr ‹_›] at first; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj first; rfl
-        · rw [EIO.toBaseIO_eq_error.mpr ‹_›] at first; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj first; rfl
-      rw [List.mapM.loop]
-      apply Triple.BaseIO_of
-      vcgen
-      · rename_i r1 u1 h1 r2 u2 h2
-        rw [hone] at h1
-        obtain ⟨hpair, rfl⟩ := ST.Out.mk.inj h1
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj hpair
-        rw [run] at h2
-        obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h2
-        simp
-      · rename_i r1 u1 h1 r2 u2 h2
-        rw [hone] at h1
-        obtain ⟨hpair, rfl⟩ := ST.Out.mk.inj h1
-        obtain ⟨rfl, rfl⟩ := Prod.mk.inj hpair
-        rw [run] at h2
-        obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h2
-        rfl
+        apply Triple.BaseIO_of; unfold one; vcgen <;>
+          (first | rw [EIO.toBaseIO_eq_ok.mpr ‹_›] at first | rw [EIO.toBaseIO_eq_error.mpr ‹_›] at first
+           obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj first; rfl)
+      rw [List.mapM.loop]; apply Triple.BaseIO_of; vcgen <;>
+        (rename_i r1 u1 h1 r2 u2 h2
+         rw [hone] at h1; obtain ⟨hpair, rfl⟩ := ST.Out.mk.inj h1; obtain ⟨rfl, rfl⟩ := Prod.mk.inj hpair
+         rw [run] at h2; obtain ⟨rfl, rfl⟩ := ST.Out.mk.inj h2; simp)
 
 end
 
@@ -110,9 +93,6 @@ public theorem Walk.attempted (walk : Walk store receiver s rows results t)
 
 variable [BEq Id] (store receiver) (hints : List Id)
 
-section
-set_option experimental.vcgen true
-
 /-- A failed inventory read returns the same error without running the loop.
 On success every inventory row contributes one attempt in priority order. -/
 public theorem reconcile_trace (s : World) :
@@ -123,15 +103,13 @@ public theorem reconcile_trace (s : World) :
   unfold reconcile
   cases read : store.pending s with
   | error e u =>
-    exact (BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_error.mpr read)).trans
-      (Triple.BaseIO_of (by vcgen))
+    exact (BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_error.mpr read)).trans (BaseIO.pure_eq _ _)
   | ok inventory u =>
     obtain ⟨out, v, run, walk⟩ := loop store receiver u (prioritize hints inventory) []
-    refine ⟨out, v, ?_, walk⟩
     have hrun : (List.mapM (one store receiver) (prioritize hints inventory)) u = ⟨out, v⟩ := by
       simpa [List.mapM] using run
-    exact (BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr read)).trans
-      ((BaseIO.bind_of_mk _ hrun).trans (Triple.BaseIO_of (by vcgen)))
+    exact ⟨out, v, (BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr read)).trans
+      ((BaseIO.bind_of_mk _ hrun).trans (BaseIO.pure_eq _ _)), walk⟩
 
 omit [BEq Id] in
 
@@ -149,47 +127,33 @@ public theorem acknowledgement_iff (row : Row) (reply : WriteResult) :
   · intro h
     obtain ⟨entry, a, hlook, h⟩ := EIO.bind_ok h
     cases entry with
-    | none => exfalso; apply Triple.of_ok h; vcgen; simp_all
+    | none => cases (EIO.pure_ok h).1
     | some e =>
       dsimp only at h
-      split at h
-      · exfalso; apply Triple.of_ok h; vcgen; simp_all
-      · rename_i same
-        obtain ⟨binding, prior⟩ := e
-        have eq : binding = row.binding := of_not_not same
-        subst binding
-        cases prior with
-        | some val =>
-          simp only [Option.isSome_some, ↓reduceIte] at h
-          exfalso; apply Triple.of_ok h; vcgen; simp_all
-        | none =>
-          obtain ⟨receipt, b, hdel, h⟩ := EIO.bind_ok h
-          cases receipt with
-          | none => exfalso; apply Triple.of_ok h; vcgen; simp_all
-          | some rc =>
-            obtain ⟨ver, c, hchk, h⟩ := EIO.bind_ok h
-            cases ver with
-            | false =>
-              simp only [Bool.false_eq_true, ↓reduceIte] at h
-              exfalso; apply Triple.of_ok h; vcgen; simp_all
-            | true =>
-              simp only [↓reduceIte] at h
-              obtain ⟨reply', t', hack, heq⟩ := EIO.bind_ok h
-              have hrep : reply' = reply ∧ t' = t := by
-                apply Triple.of_ok heq; vcgen <;> simp_all
-              obtain ⟨rfl, rfl⟩ := hrep
-              exact ⟨a, b, c, rc, hlook, hdel, hchk, hack⟩
+      split at h; · cases (EIO.pure_ok h).1
+      rename_i same; obtain ⟨binding, prior⟩ := e
+      have eq : binding = row.binding := of_not_not same; subst binding
+      cases prior with
+      | some _ => simp only [Option.isSome_some, ↓reduceIte] at h; cases (EIO.pure_ok h).1
+      | none =>
+        obtain ⟨receipt, b, hdel, h⟩ := EIO.bind_ok h
+        cases receipt with
+        | none => cases (EIO.pure_ok h).1
+        | some rc =>
+          obtain ⟨ver, c, hchk, h⟩ := EIO.bind_ok h
+          cases ver with
+          | false => simp only [Bool.false_eq_true, ↓reduceIte] at h; cases (EIO.pure_ok h).1
+          | true =>
+            simp only [↓reduceIte] at h
+            obtain ⟨reply', t', hack, heq⟩ := EIO.bind_ok h
+            obtain ⟨hrep, rfl⟩ := EIO.pure_ok heq; cases hrep
+            exact ⟨a, b, c, rc, hlook, hdel, hchk, hack⟩
   · rintro ⟨a, b, c, receipt, found, sent, checked, ack⟩
     rw [EIO.bind_of_ok _ found]
     simp only [ne_eq, not_true_eq_false, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-    rw [EIO.bind_of_ok _ sent]
-    dsimp only
-    rw [EIO.bind_of_ok _ checked]
-    simp only [↓reduceIte]
-    rw [EIO.bind_of_ok _ ack]
-    apply Triple.ok_of; vcgen
-
-end
+    rw [EIO.bind_of_ok _ sent]; dsimp only
+    rw [EIO.bind_of_ok _ checked]; simp only [↓reduceIte]
+    rw [EIO.bind_of_ok _ ack]; exact EIO.pure_eq _ _
 
 variable {store receiver hints}
 
@@ -209,9 +173,7 @@ public theorem Walk.acknowledged (walk : Walk store receiver s rows results t)
   | @cons x y _ row _ result _ first _ ih =>
     rcases List.mem_cons.mp member with current | rest
     · obtain ⟨rfl, rfl⟩ := Prod.mk.inj current
-      have returned : attempt store receiver row x = .ok (.acknowledgement reply) y :=
-        EIO.toBaseIO_eq_ok.mp first
-      obtain ⟨a, b, c, receipt, calls⟩ := (acknowledgement_iff ..).mp returned
+      obtain ⟨a, b, c, receipt, calls⟩ := (acknowledgement_iff ..).mp (EIO.toBaseIO_eq_ok.mp first)
       exact ⟨row, .head _, rfl, x, a, b, c, y, receipt, calls⟩
     obtain ⟨r, found, calls⟩ := ih rest
     exact ⟨r, .tail _ found, calls⟩
@@ -234,18 +196,12 @@ public theorem complete_sweep {inventory : List Row} {u : World}
   obtain ⟨out, v, eq, walk⟩ := trace
   cases eq.symm.trans run
   have perm : (results.map Prod.fst).Perm (inventory.map Occurrence.id) := by
-    rw [walk.ids]
-    exact (prioritize_perm ..).map _
-  refine ⟨perm.symm.nodup_iff.mp unique, ?_, ?_⟩
-  · intro id
-    rw [perm.mem_iff, List.mem_map]
-    constructor
-    · rintro ⟨⟨_, binding⟩, mem, rfl⟩
-      exact ⟨binding, (TwoStageLedger.Keyed.State.mem_pending_iff ..).mp ((complete _).mp mem)⟩
-    · rintro ⟨binding, found⟩
-      exact ⟨⟨id, binding⟩, (complete _).mpr ((TwoStageLedger.Keyed.State.mem_pending_iff ..).mpr found), rfl⟩
-  · intro row pending
-    exact walk.attempted row ((prioritize_perm ..).mem_iff.mpr ((complete row).mpr pending))
+    rw [walk.ids]; exact (prioritize_perm ..).map _
+  refine ⟨perm.symm.nodup_iff.mp unique, fun id => ?_, fun row pending => ?_⟩
+  · rw [perm.mem_iff, List.mem_map]
+    exact ⟨fun ⟨⟨_, b⟩, m, e⟩ => ⟨b, e ▸ (TwoStageLedger.Keyed.State.mem_pending_iff ..).mp ((complete _).mp m)⟩,
+      fun ⟨b, f⟩ => ⟨⟨id, b⟩, (complete _).mpr ((TwoStageLedger.Keyed.State.mem_pending_iff ..).mpr f), rfl⟩⟩
+  · exact walk.attempted row ((prioritize_perm ..).mem_iff.mpr ((complete row).mpr pending))
 
 section Preservation
 
@@ -270,14 +226,10 @@ public theorem retained (steps : Relation.ReflTransGen Update initial later)
         split <;> simp [TwoStageLedger.Keyed.updateEntry, Ne.symm same, ih]
     | acknowledge row r =>
       by_cases same : row.id = id
-      · simp [TwoStageLedger.Keyed.State.acknowledge, same, ih]
-        split <;> exact ih
+      · simp only [TwoStageLedger.Keyed.State.acknowledge, same, ih]; split <;> exact ih
       · unfold TwoStageLedger.Keyed.State.acknowledge
-        split
-        · exact ih
-        · split
-          · exact ih
-          · split <;> simp [TwoStageLedger.Keyed.updateEntry, Ne.symm same, ih]
+        repeat split <;> try exact ih
+        simp [TwoStageLedger.Keyed.updateEntry, Ne.symm same, ih]
 
 /-- A committed receipt survives every modeled update even if the writer's
 reply was lost. A replacement with a complete current inventory omits its
@@ -366,22 +318,16 @@ public theorem map_attemptM {m : Type → Type _} {n : Type → Type _} [Monad m
   | none => exact hf.map_pure _
   | some e =>
     dsimp only
-    split
-    · exact hf.map_pure _
-    · split
+    split; · exact hf.map_pure _
+    split; · exact hf.map_pure _
+    simp only [hf.map_bind]; congr 1; funext receipt
+    cases receipt with
+    | none => exact hf.map_pure _
+    | some r =>
+      simp only [hf.map_bind]; congr 1; funext ok
+      cases ok
       · exact hf.map_pure _
-      · simp only [hf.map_bind]
-        congr 1; funext receipt
-        cases receipt with
-        | none => exact hf.map_pure _
-        | some r =>
-          simp only [hf.map_bind]
-          congr 1; funext ok
-          cases ok
-          · exact hf.map_pure _
-          · simp only [ite_true, hf.map_bind]
-            congr 1; funext ack
-            exact hf.map_pure _
+      · simp only [ite_true, hf.map_bind]; congr 1; funext ack; exact hf.map_pure _
 
 /-- Any monad homomorphism commutes with `reconcileM`. -/
 public theorem map_reconcileM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
@@ -392,12 +338,8 @@ public theorem map_reconcileM {m : Type → Type _} {n : Type → Type _} [Monad
     f (reconcileM store receiver hints) =
       reconcileM (store.map f) (receiver.map f) hints := by
   simp only [reconcileM, StoreM.map, hf.map_bind]
-  congr 1; funext inventory
-  rw [hf.map_listMapM]
-  congr 1; funext row
-  simp only [Function.comp_apply, hf.map_map]
-  rw [map_attemptM f hf]
-  rfl
+  congr 1; funext inventory; rw [hf.map_listMapM]
+  congr 1; funext row; simp only [Function.comp_apply, hf.map_map]; rw [map_attemptM f hf]; rfl
 
 /-- Monad homomorphisms commuting with the error catcher commute with `sweepWithM`. -/
 public theorem map_sweepWithM {m : Type → Type _} {m' : Type → Type _}
@@ -418,13 +360,9 @@ public theorem map_sweepWithM {m : Type → Type _} {m' : Type → Type _}
   cases inventory with
   | error cause => exact hg.map_pure _
   | ok rows =>
-    simp only [hg.map_bind, hg.map_pure]
-    congr 1
-    rw [hg.map_listMapM]
-    congr 1; funext row
-    simp only [Function.comp_apply, hg.map_map, hcatch]
-    rw [map_attemptM f hf]
-    rfl
+    simp only [hg.map_bind, hg.map_pure]; congr 1; rw [hg.map_listMapM]
+    congr 1; funext row; simp only [Function.comp_apply, hg.map_map, hcatch]
+    rw [map_attemptM f hf]; rfl
 
 omit [BEq Id] in
 /-- Interpreting `attemptFree` into any lawful monad `m` equals `attemptM`. -/
@@ -437,9 +375,7 @@ public theorem liftM_attemptFree {m : Type → Type _} [Monad m] [LawfulMonad m]
   refine (map_attemptM (fun {α} x => x.liftM (NotifyOp.interp store receiver))
     (Cslib.FreeM.isMonadHom_liftM (NotifyOp.interp store receiver))
     (freeStore Id Destination Payload Receipt) (freeReceiver Id Destination Payload Receipt) row).trans ?_
-  congr 1
-  · simp [freeStore, StoreM.map, NotifyOp.interp]
-  · simp [freeReceiver, ReceiverM.map, NotifyOp.interp]
+  congr 1 <;> simp [freeStore, freeReceiver, StoreM.map, ReceiverM.map, NotifyOp.interp]
 
 /-- Interpreting `reconcileFree` into any lawful monad `m` equals `reconcileM`. -/
 public theorem liftM_reconcileFree {m : Type → Type _} [Monad m] [LawfulMonad m]
@@ -451,9 +387,7 @@ public theorem liftM_reconcileFree {m : Type → Type _} [Monad m] [LawfulMonad 
   refine (map_reconcileM (fun {α} x => x.liftM (NotifyOp.interp store receiver))
     (Cslib.FreeM.isMonadHom_liftM (NotifyOp.interp store receiver))
     (freeStore Id Destination Payload Receipt) (freeReceiver Id Destination Payload Receipt) hints).trans ?_
-  congr 1
-  · simp [freeStore, StoreM.map, NotifyOp.interp]
-  · simp [freeReceiver, ReceiverM.map, NotifyOp.interp]
+  congr 1 <;> simp [freeStore, freeReceiver, StoreM.map, ReceiverM.map, NotifyOp.interp]
 
 omit [BEq Id] in
 /-- Universal property of `attemptFree`: any interpreter extending `NotifyOp.interp` agrees with `attemptM`. -/
@@ -464,8 +398,7 @@ public theorem attemptFree_unique {m : Type → Type _} [Monad m] [LawfulMonad m
     {interp : Cslib.FreeM (NotifyOp Id Destination Payload Receipt) AttemptResult → m AttemptResult}
     (h : Cslib.FreeM.Interprets (NotifyOp.interp store receiver) interp) :
     interp (attemptFree row) = attemptM store receiver row := by
-  rw [h.eq]
-  exact liftM_attemptFree store receiver row
+  rw [h.eq]; exact liftM_attemptFree store receiver row
 
 /-- Universal property of `reconcileFree`: any interpreter extending `NotifyOp.interp` agrees with `reconcileM`. -/
 public theorem reconcileFree_unique {m : Type → Type _} [Monad m] [LawfulMonad m]
@@ -476,11 +409,7 @@ public theorem reconcileFree_unique {m : Type → Type _} [Monad m] [LawfulMonad
       m (List (Id × AttemptResult))}
     (h : Cslib.FreeM.Interprets (NotifyOp.interp store receiver) interp) :
     interp (reconcileFree hints) = reconcileM store receiver hints := by
-  rw [h.eq]
-  exact liftM_reconcileFree store receiver hints
-
-section
-set_option experimental.vcgen true
+  rw [h.eq]; exact liftM_reconcileFree store receiver hints
 
 section
 omit [BEq Id] [DecidableEq Destination] [DecidableEq Payload]
@@ -490,29 +419,24 @@ public theorem isMonadHom_toBaseIO (ε : Type) :
     Cslib.IsMonadHom (EIO ε) (ExceptT ε BaseIO)
       (fun {α} (x : EIO ε α) => (x.toBaseIO : ExceptT ε BaseIO α)) := by
   refine Cslib.IsMonadHom.mk' (fun a => ?_) (fun x y => ?_)
-  · change (EIO.toBaseIO (pure a) : BaseIO _) = pure (f := BaseIO) (Except.ok a)
-    funext s
-    rw [EIO.toBaseIO_eq, Triple.ok_of (x := (pure a : EIO ε _)) (a := a) (s := s) (t := s) (by vcgen)]
-    exact (Triple.BaseIO_of (by vcgen)).symm
-  · have hbind : (x.toBaseIO >>= fun a => (y a).toBaseIO : ExceptT ε BaseIO _) =
-        ((x.toBaseIO : BaseIO _) >>= ExceptT.bindCont (fun a => (y a).toBaseIO)) := rfl
-    change (EIO.toBaseIO (x >>= y) : BaseIO _) = _
-    rw [hbind]
+  · funext s
+    change (EIO.toBaseIO (pure a) : BaseIO _) s = (pure (f := BaseIO) (Except.ok a)) s
+    rw [EIO.toBaseIO_eq, EIO.pure_eq, BaseIO.pure_eq]
+  · change (EIO.toBaseIO (x >>= y) : BaseIO _) =
+        ((x.toBaseIO : BaseIO _) >>= ExceptT.bindCont (fun a => (y a).toBaseIO))
     funext s
     cases hx : x s with
     | error e s' =>
       rw [EIO.toBaseIO_eq, EIO.bind_of_error _ hx]
-      exact ((BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_error.mpr hx)).trans
-        (Triple.BaseIO_of (by dsimp only [ExceptT.bindCont]; vcgen))).symm
+      exact ((BaseIO.bind_of_mk (ExceptT.bindCont _) (EIO.toBaseIO_eq_error.mpr hx)).trans
+        (BaseIO.pure_eq _ _)).symm
     | ok a s' =>
       rw [EIO.toBaseIO_eq, EIO.bind_of_ok _ hx]
       cases hy : (y a) s' with
       | error e t =>
-        exact ((BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr hx)).trans
-          (EIO.toBaseIO_eq_error.mpr hy)).symm
+        exact ((BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr hx)).trans (EIO.toBaseIO_eq_error.mpr hy)).symm
       | ok b t =>
-        exact ((BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr hx)).trans
-          (EIO.toBaseIO_eq_ok.mpr hy)).symm
+        exact ((BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr hx)).trans (EIO.toBaseIO_eq_ok.mpr hy)).symm
 
 end
 
@@ -529,36 +453,14 @@ public theorem reconcile_partition {store : Store Id Destination Payload Receipt
         let rest ← (inventory.filter fun occ : Row => !hints.contains occ.id).mapM
           (oneWithM EIO.toBaseIO store receiver)
         pure (Except.ok (hinted ++ rest)) : BaseIO _) u := by
-  cases hres : ((prioritize hints inventory).mapM
-      (oneWithM EIO.toBaseIO store receiver) : BaseIO _) u with
-  | mk out v =>
-    have hrun : reconcile store receiver hints s = ⟨.ok out, v⟩ := by
-      unfold reconcile
-      exact (BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr read)).trans
-        ((BaseIO.bind_of_mk _ hres).trans (Triple.BaseIO_of (by vcgen)))
-    have hpart :
-        ((prioritize hints inventory).mapM (oneWithM EIO.toBaseIO store receiver) >>=
-          fun xs => pure (Except.ok (ε := IO.Error) xs) : BaseIO _) =
-        (do
-          let hinted ← (inventory.filter fun occ : Row => hints.contains occ.id).mapM
-            (oneWithM EIO.toBaseIO store receiver)
-          let rest ← (inventory.filter fun occ : Row => !hints.contains occ.id).mapM
-            (oneWithM EIO.toBaseIO store receiver)
-          pure (Except.ok (ε := IO.Error) (hinted ++ rest)) : BaseIO _) := by
-      unfold prioritize
-      rw [List.mapM_append]
-      simp only [bind_assoc, pure_bind]
-    have hrhs : (do
-        let hinted ← (inventory.filter fun occ : Row => hints.contains occ.id).mapM
-          (oneWithM EIO.toBaseIO store receiver)
-        let rest ← (inventory.filter fun occ : Row => !hints.contains occ.id).mapM
-          (oneWithM EIO.toBaseIO store receiver)
-        pure (Except.ok (ε := IO.Error) (hinted ++ rest)) : BaseIO _) u = ⟨.ok out, v⟩ := by
-      rw [← hpart]
-      exact (BaseIO.bind_of_mk _ hres).trans (Triple.BaseIO_of (by vcgen))
-    exact hrun.trans hrhs.symm
-
-end
+  unfold reconcile
+  rw [BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr read)]
+  unfold prioritize
+  change ((List.filter (fun occ : Row => hints.contains occ.id) inventory ++
+      List.filter (fun occ : Row => !hints.contains occ.id) inventory).mapM
+    (oneWithM EIO.toBaseIO store receiver) >>= fun xs => pure (Except.ok xs) : BaseIO _) u = _
+  rw [List.mapM_append]
+  simp only [bind_assoc, pure_bind]
 
 omit [BEq Id] in
 /-- Folding `attemptFree` into any target algebra yields the exact six-branch decision tree. -/
@@ -583,19 +485,14 @@ public theorem foldFreeM_attemptFree {β : Type}
   cases entry with
   | none => rfl
   | some e =>
-    dsimp only
-    split
-    · rfl
-    · split
-      · rfl
-      · simp only [Cslib.FreeM.foldFreeM_lift_bind']
-        congr 1; funext receipt
-        cases receipt with
-        | none => rfl
-        | some rc =>
-          simp only [Cslib.FreeM.foldFreeM_lift_bind']
-          congr 1; funext ok
-          cases ok <;> rfl
+    dsimp only; split; · rfl
+    split; · rfl
+    simp only [Cslib.FreeM.foldFreeM_lift_bind']; congr 1; funext receipt
+    cases receipt with
+    | none => rfl
+    | some rc =>
+      simp only [Cslib.FreeM.foldFreeM_lift_bind']; congr 1; funext ok
+      cases ok <;> rfl
 
 end MonadLaws
 

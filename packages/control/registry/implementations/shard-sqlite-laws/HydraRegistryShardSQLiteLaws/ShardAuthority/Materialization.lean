@@ -24,19 +24,15 @@ private theorem visited {α β : Type} {f : α → IO β} {xs : Array α} {ys : 
     {x : α} {s t : World} (mem : x ∈ xs) (done : xs.mapM f s = .ok ys t) :
     ∃ y ∈ ys, ∃ u v, f x u = .ok y v := by
   obtain ⟨before, after, split⟩ := List.mem_iff_append.mp (Array.mem_toList_iff.mpr mem)
-  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp, split, List.mapM_append,
-    List.mapM_cons] at done
+  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp, split, List.mapM_append, List.mapM_cons] at done
   obtain ⟨_, _, traversed, array⟩ := EIO.bind_ok done
-  obtain ⟨left, _, _, tail⟩ := EIO.bind_ok traversed
+  obtain ⟨_, _, _, tail⟩ := EIO.bind_ok traversed
   obtain ⟨_, _, rest, joined⟩ := EIO.bind_ok tail
   obtain ⟨y, _, issued, suffix⟩ := EIO.bind_ok rest
-  obtain ⟨right, _, _, found⟩ := EIO.bind_ok suffix
-  obtain ⟨hf, _⟩ := EIO.pure_ok found
-  cases hf
-  obtain ⟨hj, _⟩ := EIO.pure_ok joined
-  cases hj
-  obtain ⟨ha, _⟩ := EIO.pure_ok array
-  cases ha
+  obtain ⟨_, _, _, found⟩ := EIO.bind_ok suffix
+  obtain ⟨hf, _⟩ := EIO.pure_ok found; cases hf
+  obtain ⟨hj, _⟩ := EIO.pure_ok joined; cases hj
+  obtain ⟨ha, _⟩ := EIO.pure_ok array; cases ha
   exact ⟨y, by simp, _, _, issued⟩
 
 variable {attempt : Journal.Attempt} {canonical : Ledger.Report}
@@ -59,29 +55,20 @@ private theorem selected {s t : World} {item : Materialized}
       (registry.ensure (citation attempt canonical selection)).toBaseIO u = ⟨reply, v⟩ := by
   have make : intentFor attempt canonical =
       fun value => (pure (citation attempt canonical value) : Except String SelectedIntent) := by
-    funext value
-    simp [intentFor, parent, citation]
-  unfold register at done
-  simp only [decoded, make, Array.mapM_pure] at done
+    funext value; simp [intentFor, parent, citation]
+  unfold register at done; simp only [decoded, make, Array.mapM_pure] at done
   obtain ⟨xs, _, mapped, last⟩ := EIO.bind_ok done
-  obtain ⟨hl, rfl⟩ := EIO.pure_ok last
-  cases hl
-  obtain ⟨⟨_, reply⟩, found, u, v, called⟩ := visited
-    (Array.mem_map.mpr ⟨selection, required, rfl⟩) mapped
-  obtain ⟨result, w, ensured, ret⟩ := EIO.bind_ok called
-  obtain ⟨hr, rfl⟩ := EIO.pure_ok ret
-  cases hr
+  obtain ⟨hl, _⟩ := EIO.pure_ok last; cases hl
+  obtain ⟨⟨_, reply⟩, found, u, w, called⟩ := visited (Array.mem_map.mpr ⟨selection, required, rfl⟩) mapped
+  obtain ⟨result, v, ensured, ret⟩ := EIO.bind_ok called
+  obtain ⟨hr, rfl⟩ := EIO.pure_ok ret; cases hr
   cases reply with
   | ok ans =>
-    refine ⟨rfl, _, .ok ans, u, w, rfl, found, EIO.toBaseIO_eq_ok.mpr ?_⟩
-    apply Triple.of_ok ensured
-    set_option experimental.vcgen true in vcgen
-    all_goals grind
+    refine ⟨rfl, _, .ok ans, u, v, rfl, found, EIO.toBaseIO_eq_ok.mpr ?_⟩
+    apply Triple.of_ok ensured; set_option experimental.vcgen true in vcgen; all_goals grind
   | error err =>
-    refine ⟨rfl, _, .error err, u, w, rfl, found, EIO.toBaseIO_eq_error.mpr ?_⟩
-    apply Triple.of_ok ensured
-    set_option experimental.vcgen true in vcgen
-    all_goals grind
+    refine ⟨rfl, _, .error err, u, v, rfl, found, EIO.toBaseIO_eq_error.mpr ?_⟩
+    apply Triple.of_ok ensured; set_option experimental.vcgen true in vcgen; all_goals grind
 
 /-- Reconciliation includes the result of the actual registration call
 for this report and selection. Even a successful outer IO action can
@@ -109,8 +96,7 @@ public theorem reconcile_selected {rows : Array Ledger.Report}
   obtain ⟨_, _, observed, rest⟩ := EIO.bind_ok done
   cases read.symm.trans observed
   obtain ⟨_, _, mapped, last⟩ := EIO.bind_ok rest
-  obtain ⟨hl, _⟩ := EIO.pure_ok last
-  cases hl
+  obtain ⟨hl, _⟩ := EIO.pure_ok last; cases hl
   obtain ⟨item, found, _, _, call⟩ := visited included mapped
   exact ⟨item, found, selected parent decoded required call⟩
 
@@ -142,7 +128,7 @@ public theorem protected_reconcile
     Hydra.Evaluation.ShardReportAuthority.Authorized (restoreFrom c (peerFrontier after) prior).1
       c.policy.denote c.parent c.boundInput (ReportRefinement.cite canonical) ∧
     Attempted registry attempt canonical selection items := by
-  obtain ⟨⟨suffix, kept⟩, _⟩ := SQLite.static_recovery original covered steps returned same served checked
+  obtain ⟨⟨_, kept⟩, _⟩ := SQLite.static_recovery original covered steps returned same served checked
   rw [first, List.append_assoc, List.cons_append] at kept
   obtain ⟨member, authorized, known, _⟩ := checked.report kept.symm
   have bound : canonical.parent = c.parent := authorized.1

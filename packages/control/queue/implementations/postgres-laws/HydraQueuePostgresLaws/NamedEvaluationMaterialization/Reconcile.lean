@@ -49,9 +49,7 @@ public theorem original_granted {l : ManagedWarm.Transfer grouped} {trigger clai
       view.receipt = some (.recorded (.granted 0)) ∧ view.winner = some winner ∧
       ((winner.row.call = grant.call ∧ winner.row.assignment = 0) ∨
         (winner.row.call.operation ≠ grant.call.operation ∧ 0 < winner.row.assignment)) := by
-  apply Triple.of_ok ok
-  unfold originalGrant
-  vcgen
+  apply Triple.of_ok ok; unfold originalGrant; vcgen
   all_goals try (exfalso; grind)
   all_goals subst_vars
   all_goals try rfl
@@ -70,14 +68,9 @@ public theorem visit_success {sent}
         recoverSelection l render scope token placement id u = .ok () t ∧ sent = true) ∨
       (needsRecovery l render scope token placement id s = .ok false u ∧
         runOnce l render scope token placement route decode quiescent u = .ok sent t) := by
-  apply Triple.of_ok ok
-  unfold visit
-  vcgen
-  · subst_vars
-    exact ⟨_, .inl ⟨by assumption, by assumption, rfl⟩⟩
-  · subst_vars
-    refine ⟨_, .inr ⟨?_, by assumption⟩⟩
-    grind
+  apply Triple.of_ok ok; unfold visit; vcgen <;> subst_vars
+  · exact ⟨_, .inl ⟨by assumption, by assumption, rfl⟩⟩
+  · refine ⟨_, .inr ⟨?_, by assumption⟩⟩; grind
 
 /-- A failed recovery, including a competing completion that invalidated
 the ticket, returns the same error and state without polling the route. -/
@@ -85,10 +78,8 @@ public theorem visit_interrupted {u cause}
     (needed : needsRecovery l render scope token placement id s = .ok true u)
     (failed : recoverSelection l render scope token placement id u = .error cause t) :
     visit l render scope token placement route decode quiescent s = .error cause t := by
-  unfold visit
-  rw [EIO.bind_of_ok _ needed]
-  simp only [↓reduceIte]
-  exact EIO.bind_of_error _ failed
+  unfold visit; rw [EIO.bind_of_ok _ needed]
+  simp only [↓reduceIte]; exact EIO.bind_of_error _ failed
 
 /-- Advancing without a child requires an unrelated row at the exact
 frontier, an empty destination and a compatible prior answer. The
@@ -106,18 +97,16 @@ public def Advanced (l : ManagedWarm.Link) (grant : Grant) (work : Descriptor) (
 private theorem advanced {grant work before page}
     (ok : ManagedWarm.advance l grant work before page s = .ok () t) :
     Advanced l grant work before page s t := by
-  unfold ManagedWarm.advance at ok
-  apply Triple.of_ReaderT_ok ok
-  unfold ManagedWarm.advanceM
+  unfold ManagedWarm.advance at ok; apply Triple.of_ReaderT_ok ok; unfold ManagedWarm.advanceM
   rcases one : page.reports.toList with _ | ⟨row, _ | _⟩ <;> vcgen
-  · subst_vars
-    obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (by assumption : Option.isSome _ = true)
-    have hrb := (by assumption : readback l.tx l.policy grant { before := before, page := page } _ = EST.Out.ok _ _)
-    rw [hp] at hrb
-    simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Array.isEmpty_iff] at *
-    refine ⟨row, _, _, _, _, _, p, one, by grind, by grind, ?_, by assumption, by assumption,
-      by assumption, by assumption, hrb⟩
-    grind
+  subst_vars
+  obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (by assumption : Option.isSome _ = true)
+  have hrb := (by assumption : readback l.tx l.policy grant { before := before, page := page } _ = EST.Out.ok _ _)
+  rw [hp] at hrb
+  simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Array.isEmpty_iff] at *
+  refine ⟨row, _, _, _, _, _, p, one, by grind, by grind, ?_, by assumption, by assumption,
+    by assumption, by assumption, hrb⟩
+  grind
 
 /-- One visit reads a protected frontier and polls just one report.
 Only an unrelated row can advance the cursor without selecting a child. -/
@@ -137,20 +126,14 @@ public def Visited (l : ManagedWarm.Link) (work : Descriptor) (grant : Grant)
 private theorem visited {work grant selected}
     (ok : ManagedWarm.nextPage l work grant route s = .ok selected t) :
     Visited l work grant route selected s t := by
-  unfold ManagedWarm.nextPage at ok
-  apply Triple.of_ReaderT_ok ok
-  unfold ManagedWarm.nextPageM
+  unfold ManagedWarm.nextPage at ok; apply Triple.of_ReaderT_ok ok; unfold ManagedWarm.nextPageM
   vcgen
   all_goals try (exfalso; grind)
   all_goals subst_vars
-  · refine ⟨_, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption,
-      by assumption, ?_⟩
-    simp only [Bool.and_eq_true, beq_iff_eq] at *
-    exact .inl ⟨by grind, by grind, by grind, by grind⟩
-  · refine ⟨_, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption,
-      by assumption, .inr (advanced (by assumption))⟩
-  · refine ⟨_, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption,
-      by assumption, rfl, rfl⟩
+  all_goals refine ⟨_, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, by assumption, ?_⟩
+  · simp only [Bool.and_eq_true, beq_iff_eq] at *; exact .inl ⟨by grind, by grind, by grind, by grind⟩
+  · exact .inr (advanced (by assumption))
+  · exact ⟨rfl, rfl⟩
 
 /-- A transfer observes one selected page on the original route, checks the
 managed offer, confirms its key, reads back the evaluator checkpoint and
@@ -187,9 +170,7 @@ public theorem transfer {grant result}
     match result with
     | none => Awaiting l grant route s t
     | some (item, child) => Transferred l render grant route item child s t := by
-  apply Triple.of_ok ok
-  unfold ManagedWarm.deliverIfReady Delivery.deliverM
-  vcgen
+  apply Triple.of_ok ok; unfold ManagedWarm.deliverIfReady Delivery.deliverM; vcgen
   all_goals try (exfalso; grind)
   all_goals subst_vars
   · obtain ⟨p, hp⟩ := Option.isSome_iff_exists.mp (by assumption : Option.isSome _ = true)
@@ -229,29 +210,9 @@ public def Rounds (l : ManagedWarm.Link) (trigger : Scheduled.Trigger)
 private theorem uniqueOffer {limits binding attempt a b v w}
     (one : placements (.named limits) binding (some attempt) none s = .ok #[a] v)
     (two : placements (.named limits) binding (some attempt) none t = .ok #[b] w) : a = b := by
-  let raw : Except String (Array (LiveAdmission.Placement UInt64 UInt64 String)) := do
-    let some text := String.fromUTF8? binding | throw "expected UTF-8 enrollment"
-    let json ← Lean.Json.parse text
-    if (← json.getObj?).contains "jointReport" ||
-        (none : Option RealizationHandoff.SelectedIntent).any (isJointSelection ·.origin.selection) then
-      return #[]
-    let json ← (some attempt).elim (.ok json) (EvaluationEnrollment.expand json)
-    let rows ← (Capacity.Mode.named limits).decodePlacements json
-    match Capacity.Mode.named limits, (none : Option RealizationHandoff.SelectedIntent) with
-    | .named _, some selection =>
-      return RealizationEnrollment.filter selection (← RealizationEnrollment.citation json) rows
-    | _, _ => return rows
-  have decode {u u' x}
-      (h : placements (.named limits) binding (some attempt) none u = .ok #[x] u') :
-      raw = .ok #[x] := by
-    apply Triple.of_ok h
-    unfold placements
-    vcgen
-    · subst_vars; assumption
-    grind
-  have h1 := decode one
-  have h2 := decode two
-  grind
+  apply Triple.of_ok one; unfold placements; vcgen
+  · apply Triple.of_ok two; unfold placements; vcgen <;> grind
+  · grind
 
 /-- A later observation on this trigger cannot substitute a different
 operation, claimant or descriptor. The same bytes decode to a single offer. -/
@@ -259,15 +220,11 @@ public theorem same_call {trigger call grant u v}
     (registered : Scheduled.enroll l trigger route s = .ok call t)
     (seen : Scheduled.observe l trigger route u = .ok (some grant) v) :
     grant.call = call := by
-  apply Triple.of_ok registered
-  unfold Scheduled.enroll
-  vcgen
-  subst_vars
+  apply Triple.of_ok registered; unfold Scheduled.enroll; vcgen; subst_vars
   obtain ⟨_, a, _, _, first, c, rfl⟩ := Scheduled.proposed (by assumption)
   obtain ⟨_, _, _, _, _, _, after, _⟩ := Scheduled.observed seen
   obtain ⟨_, b, _, _, second, d, heq⟩ := Scheduled.proposed after
-  rw [heq] at second
-  dsimp only [PostgresEnrollment.Entry.offers] at first second
+  rw [heq] at second; dsimp only [PostgresEnrollment.Entry.offers] at first second
   rw [c, d, uniqueOffer first second]
 
 /-- Without a grant this visit defers. A grant fixes the original
@@ -289,36 +246,25 @@ public theorem reconciled {sent}
     (ok : runOnce l render scope token placement route decode quiescent s = .ok sent t) :
     ∃ run u, Rounds l ⟨scope, token, run⟩ placement route decode quiescent s u ∧
       Result l render ⟨scope, token, run⟩ route sent u t := by
-  apply Triple.of_ok ok
-  unfold runOnce
-  vcgen
+  apply Triple.of_ok ok; unfold runOnce; vcgen
   all_goals try (exfalso; grind)
-  all_goals subst_vars
+  all_goals
+    subst_vars
+    refine ⟨_, _, ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
+      by assumption, by assumption, by assumption, by assumption, by assumption, by assumption⟩, ?_⟩
   · obtain ⟨authority, assigned, _, _, _, _, proposed, _⟩ := Scheduled.observed (by assumption)
     obtain ⟨_, _, _, _, _, original, _⟩ := Scheduled.proposed proposed
-    refine ⟨_, _, ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
-      by assumption, by assumption, by assumption, by assumption, by assumption, by assumption⟩,
-      .inr ⟨_, _, by assumption, authority, assigned, fun _ _ _ h => same_call h (by assumption),
-        congrArg (·.key) original, ?_⟩⟩
+    refine .inr ⟨_, _, by assumption, authority, assigned, fun _ _ _ h => same_call h (by assumption),
+      congrArg (·.key) original, ?_⟩
+    have hdel := (by assumption : ManagedWarm.deliverIfReady l render _ route _ = EST.Out.ok _ _)
     cases hres : (by assumption : Option (SelectedIntent × Call)) with
-    | none =>
-      simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-      have hdel := (by assumption : ManagedWarm.deliverIfReady l render _ route _ = EST.Out.ok _ _)
-      rw [hres] at hdel
-      exact transfer hdel
-    | some pair =>
-      simp only [Option.isSome_some, ↓reduceIte]
-      have hdel := (by assumption : ManagedWarm.deliverIfReady l render _ route _ = EST.Out.ok _ _)
-      rw [hres] at hdel
-      exact ⟨pair.1, pair.2, transfer hdel⟩
+    | none => simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; rw [hres] at hdel; exact transfer hdel
+    | some pair => simp only [Option.isSome_some, ↓reduceIte]; rw [hres] at hdel; exact ⟨pair.1, pair.2, transfer hdel⟩
   · obtain ⟨opt, hobs, hnone⟩ : ∃ opt : Option Grant,
         Scheduled.observe l _ route _ = .ok opt _ ∧ (∀ g, opt = some g → False) :=
       ⟨_, by assumption, by assumption⟩
     cases opt with
-    | none =>
-      refine ⟨_, _, ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
-        by assumption, by assumption, by assumption, by assumption, by assumption, by assumption⟩,
-        .inl ⟨rfl, hobs⟩⟩
+    | none => exact .inl ⟨rfl, hobs⟩
     | some g => exact absurd rfl (hnone g)
 
 /-- When a seal is visible the managed gate checks the count and
@@ -348,27 +294,18 @@ public theorem sealed_admission {grant item before marker} {page : Page}
     SealedAdmission l grant item page marker before s t := by
   unfold ManagedWarm.appendFrom at ok
   obtain ⟨work, u, hwork0, ok⟩ := EIO.bind_ok ok
-  have hwork1 : grant.work = .ok work ∧ s = u := by
-    apply Triple.of_ok hwork0
-    vcgen <;> grind
-  obtain ⟨hgw, rfl⟩ := hwork1
-  apply Triple.of_ReaderT_ok ok
-  unfold ManagedWarm.appendFromM
-  vcgen
+  have ⟨hgw, rfl⟩ : grant.work = .ok work ∧ s = u := by apply Triple.of_ok hwork0; vcgen <;> grind
+  apply Triple.of_ReaderT_ok ok; unfold ManagedWarm.appendFromM; vcgen
   all_goals try (exfalso; grind)
-  all_goals subst_vars
-  · refine ⟨sealed, ?_⟩
-    simp only [sealed, Bool.and_eq_true, Bool.or_eq_true, Option.isNone_iff_eq_none,
-      decide_eq_true_eq, Option.all_some, Array.isEmpty_iff] at *
-    subst_vars
-    exact ⟨by grind, _, _, _, _, _, _, hgw, by assumption, by grind,
-      by assumption, .inr ⟨by grind, by assumption, by grind, by grind, by grind⟩⟩
   all_goals
+    subst_vars
     refine ⟨sealed, ?_⟩
     simp only [sealed, Bool.and_eq_true, Bool.or_eq_true, Option.isNone_iff_eq_none,
-      decide_eq_true_eq, Option.all_some, beq_iff_eq] at *
-    exact ⟨by grind, _, _, _, _, _, _, hgw, by assumption, by grind,
-      by assumption, .inl ⟨by grind, by grind, by grind⟩⟩
+      decide_eq_true_eq, Option.all_some, Array.isEmpty_iff, beq_iff_eq] at *
+    subst_vars
+    refine ⟨by grind, _, _, _, _, _, _, hgw, by assumption, by grind, by assumption, ?_⟩
+  · exact .inr ⟨by grind, by assumption, by grind, by grind, by grind⟩
+  all_goals exact .inl ⟨by grind, by grind, by grind⟩
 
 /-- For ordinary delivery, if the page already carries a seal, the registration check must find
 the same intent before the command can confirm its key. An earlier open
@@ -380,12 +317,8 @@ public theorem sealed_prior {tx state source c grant item needed} {page : Page}
       PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read source c)
         item.origin.attempt u = .ok rows t ∧
       rows.any (fun pair => decide (pair.1 = item)) = true := by
-  apply Triple.of_ok ok
-  unfold Early.needsAppendUsing
-  vcgen
+  apply Triple.of_ok ok; unfold Early.needsAppendUsing; vcgen
   all_goals try (exfalso; grind)
-  all_goals
-    subst_vars
-    exact ⟨_, _, by assumption, by assumption⟩
+  all_goals subst_vars; exact ⟨_, _, by assumption, by assumption⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile

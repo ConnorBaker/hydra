@@ -38,16 +38,12 @@ set_option experimental.vcgen true
 private theorem preserved {l link : GroupLink} {s t : World}
     (ok : verifiedGroup l s = .ok link t) :
     link.rule = l.rule ∧ link.route = l.route ∧ link.destination.config = l.destination.config := by
-  apply Triple.of_ok ok
-  unfold verifiedGroup ManagedWarm.boundGroup
-  vcgen <;> grind
+  apply Triple.of_ok ok; unfold verifiedGroup ManagedWarm.boundGroup; vcgen <;> grind
 
 private theorem exactTrigger {e scope token placement trigger} {s t : World}
     (ok : Reconcile.triggerAt e scope token placement s = .ok trigger t) :
     trigger.scope = scope ∧ trigger.token = token := by
-  apply Triple.of_ok ok
-  unfold Reconcile.triggerAt
-  vcgen <;> grind
+  apply Triple.of_ok ok; unfold Reconcile.triggerAt; vcgen <;> grind
 
 /-- The original enrollment, replacement winner and immutable delivery
 refer to the same trigger. The physical producer comes from the successor.
@@ -84,14 +80,11 @@ a singleton enrollment as evidence of the complete group. -/
 public theorem inspectedGroup {l render scope token placement original target p item key s t}
     (ok : inspectGroup l render scope token placement original target s = .ok (some (p, some (item, key))) t) :
     GroupAssociated l render scope token placement original target p item key s t := by
-  unfold inspectGroup at ok
-  apply Triple.of_OptionT_some ok
-  vcgen
+  unfold inspectGroup at ok; apply Triple.of_OptionT_some ok; vcgen
   all_goals simp only [OptionT.lift_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq] at *
   all_goals try (exfalso; grind)
   obtain ⟨hdec, rfl⟩ := (by assumption : Selection.decode _ _ _ _ _ = .ok _ ∧ _)
-  subst_vars
-  dsimp only [OptionT.mk, OptionT.run] at *
+  subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
   obtain ⟨hp, hchild⟩ := Prod.mk.inj (by assumption : (p, some _) = (_, some _))
   obtain ⟨hitem, hkey⟩ := Prod.mk.inj (Option.some.inj hchild)
   rw [← hp, ← hitem, ← hkey]
@@ -100,7 +93,7 @@ public theorem inspectedGroup {l render scope token placement original target p 
   obtain ⟨rule, fleet, config⟩ := preserved (by assumption)
   obtain ⟨jobset, request⟩ := exactTrigger (by assumption)
   obtain ⟨old, _, _, logical, _⟩ := Selection.decoded hdec
-  refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
     by assumption, rule, fleet, config, by assumption, jobset, request, by assumption,
     by assumption, by assumption, hw1, hrcp, by assumption, by assumption, hdec,
     old, htarget, hsucc, rfl, by assumption, by assumption, rfl, logical,
@@ -134,29 +127,21 @@ group or a delivered assignment-one replacement under its granted authority. -/
 public theorem inspectedAnyGroup {l render scope token placement original p item key s t}
     (ok : inspectAnyGroup l render scope token placement original s = .ok (some (p, some (item, key))) t) :
     AnyGroupAssociated l render scope token placement original p item key s t := by
-  unfold inspectAnyGroup at ok
-  apply Triple.of_OptionT_some ok
-  vcgen
+  unfold inspectAnyGroup at ok; apply Triple.of_OptionT_some ok; vcgen
   all_goals simp only [OptionT.lift_some_iff, OptionT.pure_some_iff, IO.ofExcept_ok_iff, EIO.throw_eq] at *
   all_goals try (exfalso; grind)
-  · obtain ⟨hwin, rfl⟩ := (by assumption : _ = some _ ∧ _)
+  all_goals
+    obtain ⟨hwin, rfl⟩ := (by assumption : _ = some _ ∧ _)
     obtain ⟨hwork, rfl⟩ := (by assumption : _ = Except.ok _ ∧ _)
-    subst_vars
-    dsimp only [OptionT.mk, OptionT.run] at *
+  · subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
-    refine ⟨_, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
-      by assumption, hwin,
-      .inl ⟨by assumption, _, _, ScheduledObservation.inspectedGroup (by assumption),
-        hwork, rfl⟩⟩
-  · obtain ⟨hwin, rfl⟩ := (by assumption : _ = some _ ∧ _)
-    obtain ⟨hwork, rfl⟩ := (by assumption : NamedCapacity.interpret _ = Except.ok _ ∧ _)
-    obtain ⟨htarg, rfl⟩ := (by assumption : JournalAuthority.parse _ = Except.ok _ ∧ _)
-    subst_vars
-    dsimp only [OptionT.mk, OptionT.run] at *
+    exact ⟨_, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
+      by assumption, hwin, .inl ⟨by assumption, _, _, ScheduledObservation.inspectedGroup (by assumption), hwork, rfl⟩⟩
+  · obtain ⟨htarg, rfl⟩ := (by assumption : JournalAuthority.parse _ = Except.ok _ ∧ _)
+    subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
     obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (p, some _))
-    refine ⟨_, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
-      by assumption, hwin,
-      .inr ⟨by assumption, _, _, hwork, htarg, inspectedGroup (by assumption)⟩⟩
+    exact ⟨_, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
+      by assumption, hwin, .inr ⟨by assumption, _, _, hwork, htarg, inspectedGroup (by assumption)⟩⟩
 
 /-- Either authenticated grouped producer establishes the same complete
 destination observation over the installed placement alternatives. -/
@@ -169,13 +154,9 @@ public theorem inspectedAnyGroup_observed {l render scope token placement origin
         link.route.history link.route.scope link.rule item key decision z t := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, branch⟩ := inspectedAnyGroup ok
   rcases branch with ⟨_, g, work, gs, _, _⟩ | ⟨_, work, target, _, _, ga⟩
-  · unfold ScheduledObservation.GroupSelection at gs
-    rcases gs with ⟨_, _, link, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      config, route, rule, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, observed⟩
+  · rcases gs with ⟨_, _, link, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, config, route, rule, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, observed⟩
     exact ⟨link, _, _, config, route, rule, observed⟩
-  · unfold GroupAssociated at ga
-    rcases ga with ⟨link, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      rule, route, config, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, observed⟩
+  · rcases ga with ⟨link, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rule, route, config, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, observed⟩
     exact ⟨link, _, _, config, route, rule, observed⟩
 
 /-- A winning grant with assignment strictly beyond zero or one after
@@ -204,10 +185,7 @@ public theorem inspectAnyGroup_rejects_higher_assignment
   unfold inspectAnyGroup
   simp only [OptionT.run_bind, OptionT.run_lift, OptionT.run_mk, Option.elimM,
     Option.elim, bind_assoc, pure_bind]
-  rw [EIO.bind_of_ok _ verified, EIO.bind_of_ok _ found,
-    EIO.bind_of_ok _ proposed, EIO.bind_of_ok _ seen, win]
-  dsimp only
-  simp only [ne0, ne1, ↓reduceIte]
-  rw [OptionT.run_lift, EIO.bind_throw_eq]
+  rw [EIO.bind_of_ok _ verified, EIO.bind_of_ok _ found, EIO.bind_of_ok _ proposed, EIO.bind_of_ok _ seen, win]
+  dsimp only; simp only [ne0, ne1, ↓reduceIte]; rw [OptionT.run_lift, EIO.bind_throw_eq]
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation

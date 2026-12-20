@@ -88,27 +88,14 @@ private theorem operations_eq
           | throw (IO.userError "PostgreSQL authority has no active route")
         resolutionTransaction scope route client k who stamp decision) >>=
           Sql.parseAuthorizedResolveResult) := by
-  apply Triple.of_ok init
-  unfold openWith ReservedPostgres.openAt
-  vcgen
-  · rw [← (Prod.mk.inj ‹(_, _) = (store, journal)›).1]
+  apply Triple.of_ok init; unfold openWith ReservedPostgres.openAt; vcgen
+  all_goals
+    rw [← (Prod.mk.inj ‹(_, _) = (store, journal)›).1]
     dsimp +zetaDelta [LaunchAuthority.transaction, LaunchAuthority.routed, RecoveryPostgres.scope,
       Postgres.RecoverableNamespace.sqlName]
     simp only [Equiv.symm_apply_apply]
-  · rw [← (Prod.mk.inj ‹(_, _) = (store, journal)›).1]
-    dsimp +zetaDelta [LaunchAuthority.transaction, LaunchAuthority.routed, RecoveryPostgres.scope,
-      Postgres.RecoverableNamespace.sqlName]
-    simp only [Equiv.symm_apply_apply]
-  · rw [← (Prod.mk.inj ‹(_, _) = (store, journal)›).1]
-    dsimp +zetaDelta [LaunchAuthority.transaction, LaunchAuthority.routed, RecoveryPostgres.scope]
-    simp only [Equiv.symm_apply_apply]
-    unfold ReservedPostgres.dispatch Postgres.routedTransaction
-    rfl
-  · rw [← (Prod.mk.inj ‹(_, _) = (store, journal)›).1]
-    dsimp +zetaDelta [LaunchAuthority.transaction, LaunchAuthority.routed, RecoveryPostgres.scope]
-    simp only [Equiv.symm_apply_apply]
-    unfold Postgres.resolveRecoverable Postgres.routedTransaction
-    rfl
+  · unfold ReservedPostgres.dispatch Postgres.routedTransaction; rfl
+  · unfold Postgres.resolveRecoverable Postgres.routedTransaction; rfl
 
 /-- Every successful read, including absence, uses a fresh route selection
 and the scoped read-write transaction on that selected client. In particular
@@ -121,14 +108,10 @@ public theorem dispatch_returned_iff
         dispatchTransaction scope route client k u = .ok text v ∧
         Sql.parseDispatch text v = .ok answer t := by
   rw [(operations_eq init k).2.2.1]
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen
-    · subst_vars; exact ⟨_, _, _, _, _, ‹_›, ‹_›, ‹_›⟩
-  · rintro ⟨route, client, u, text, v, choice, call, parsed⟩
-    rw [EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ choice]; exact call)]
-    exact parsed
+  refine ⟨fun h => Triple.of_ok h (by vcgen; subst_vars; exact ⟨_, _, _, _, _, ‹_›, ‹_›, ‹_›⟩), ?_⟩
+  rintro ⟨_, _, _, _, _, choice, call, parsed⟩
+  rw [EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ choice]; exact call)]
+  exact parsed
 
 end
 
@@ -171,8 +154,7 @@ public theorem dispatch_after_close
       snapshot.recover.pendingDispatch k = some ⟨op, req.claimant, assignment, req.descriptor⟩ ∧
       (answer = some ⟨op, req.claimant, assignment, req.descriptor⟩ ↔ held k op) ∧
       (answer = none ↔ ¬ held k op) := by
-  obtain ⟨route, client, u, text, v, choice, call, parsed⟩ :=
-    (dispatch_returned_iff init _ _ _ _).mp read
+  obtain ⟨route, client, u, text, v, choice, call, parsed⟩ := (dispatch_returned_iff init _ _ _ _).mp read
   obtain ⟨admitted, rows⟩ := reflects route client u text v choice call
   have fresh : route.epoch ≠ before.authority.writer.epoch := fun old =>
     Hydra.AuthorityHandoff.State.cached_route_fenced closed history (old ▸ admitted.1)
@@ -185,31 +167,19 @@ public theorem dispatch_after_close
     snapshot.recover.lookupGrantReceipt_recorded _ _ _ _ found,
     snapshot.recover.replay _ _ _ _ found, ?_⟩
   have steps : Relation.ReflTransGen GrantRecovery.State.Step .empty snapshot.recover :=
-    Journal.steps_of_append [] snapshot
-  obtain ⟨op, req, latest, record⟩ := (GrantRecovery.State.assigned_iff steps k assignment).mp
-    (by rw [pending]; rfl)
-  have exactReply : answer = some ⟨op, req.claimant, assignment, req.descriptor⟩ ↔ held k op := by
-    constructor
-    · intro h
-      rw [h] at parsed
-      exact ((rows _).mp parsed).2.1
-    · intro h
-      have granted := (rows ⟨op, req.claimant, assignment, req.descriptor⟩).mpr
-        ⟨latest, h, req.expected, record⟩
-      rw [parsed] at granted
-      exact (EST.Out.ok.inj granted).1
-  refine ⟨op, req, latest, record, ?_, exactReply, ?_⟩
-  · simp [GrantRecovery.State.pendingDispatch, GrantRecovery.State.currentRecord, pending, latest, record]
-  constructor
-  · intro no yes
-    rw [no] at exactReply
-    cases exactReply.mpr yes
-  · intro absent
-    cases answer with
-    | none => rfl
-    | some value =>
-      obtain ⟨win, charged, _⟩ := (rows value).mp parsed
-      exact (absent ((Option.some.inj (win.symm.trans latest)) ▸ charged)).elim
+    Journal.steps_of_append ([] : Log) snapshot
+  obtain ⟨op, req, latest, record⟩ := (GrantRecovery.State.assigned_iff steps k assignment).mp (by rw [pending]; rfl)
+  have exactReply : answer = some ⟨op, req.claimant, assignment, req.descriptor⟩ ↔ held k op :=
+    ⟨fun h => by rw [h] at parsed; exact ((rows _).mp parsed).2.1,
+     fun h => (EST.Out.ok.inj (parsed.symm.trans ((rows _).mpr ⟨latest, h, req.expected, record⟩))).1⟩
+  refine ⟨op, req, latest, record,
+    by simp [GrantRecovery.State.pendingDispatch, GrantRecovery.State.currentRecord, pending, latest, record],
+    exactReply, ⟨(fun no yes => by rw [no] at exactReply; cases exactReply.mpr yes), fun absent => ?_⟩⟩
+  cases answer with
+  | none => rfl
+  | some value =>
+    obtain ⟨win, charged, _⟩ := (rows value).mp parsed
+    exact (absent ((Option.some.inj (win.symm.trans latest)) ▸ charged)).elim
 
 local notation "Proposal" => GrantRecovery.Request UInt64 String
 
@@ -254,25 +224,19 @@ private theorem decoded {receipt : GrantRecovery.Receipt} {text : String}
       if text == "reservation-refused" then return .reservationRefused
       return .grant (← Sql.parseGrantResult text)) : IO Hydra.ReservedGrant.Result) v =
         .ok (.grant (.recorded receipt)) v := by
-  cases receipt with
-  | rejected =>
-    change text = "rejected" at field
-    subst text
-    open Hydra.WP Std.WP in
-    set_option experimental.vcgen true in
-    exact ⟨Triple.ok_of (by unfold Sql.parseGrantReceiptLookup Sql.parseGrantResult; vcgen <;> simp_all),
-      Triple.ok_of (by unfold Sql.parseGrantResult; vcgen <;> (subst_vars; simp_all))⟩
-  | granted n =>
-    simp only [receiptField, List.mem_cons, List.not_mem_nil, or_false, not_or] at field
-    obtain ⟨digits, unrecorded, quota, rejected, mismatch, conflict⟩ := field
-    have parsed : Sql.parseGrantResult text = pure (.recorded (.granted n)) := by
-      unfold Sql.parseGrantResult
-      split <;> first | contradiction | rw [digits]
-    simp only [Sql.parseGrantReceiptLookup, beq_iff_eq, unrecorded, quota, ↓reduceIte,
-      parsed, pure_bind]
-    open Hydra.WP Std.WP in
-    set_option experimental.vcgen true in
-    refine ⟨Triple.ok_of (by vcgen), Triple.ok_of (by vcgen)⟩
+  have ⟨unrec, quota, parsed⟩ : text ≠ "unrecorded" ∧ text ≠ "reservation-refused" ∧
+      Sql.parseGrantResult text = pure (.recorded receipt) := by
+    cases receipt with
+    | rejected =>
+      change text = "rejected" at field; subst text
+      exact ⟨by decide, by decide, by simp [Sql.parseGrantResult]⟩
+    | granted n =>
+      simp only [receiptField, List.mem_cons, List.not_mem_nil, or_false, not_or] at field
+      obtain ⟨digits, u, q, r, m, c⟩ := field
+      refine ⟨u, q, ?_⟩
+      unfold Sql.parseGrantResult; split <;> first | contradiction | rw [digits]
+  simp only [Sql.parseGrantReceiptLookup, beq_iff_eq, unrec, quota, ↓reduceIte, parsed,
+    EIO.bind_of_ok _ (EIO.pure_eq _ v), EIO.pure_eq, and_self]
 
 /-- A protected grant comparison is read and retried on a routed pool
 after closure. Each transaction supplies its own admitted writer snapshot and
@@ -309,30 +273,24 @@ public theorem replay_after_close
   have steps := Hydra.AuthorityHandoff.State.refines history
   have earlier := Hydra.AuthorityPromotion.State.served_prefix_of_steps steps admit.2
   have covered := Hydra.AuthorityHandoff.State.authorized_reply_survives admit later serve
-  have record : seen.recover.records (k, operation) = some ⟨request, receipt⟩ := by
-    obtain ⟨suffix, rfl⟩ := earlier
-    exact GrantRecovery.State.records_survive_steps (Journal.steps_of_append _ suffix) saved
-  have kept : current.recover.records (k, operation) = some ⟨request, receipt⟩ := by
-    obtain ⟨suffix, rfl⟩ := covered
-    exact GrantRecovery.State.records_survive_steps (Journal.steps_of_append _ suffix) record
+  have record : seen.recover.records (k, operation) = some ⟨request, receipt⟩ :=
+    let ⟨_, eq⟩ := earlier; eq ▸ GrantRecovery.State.records_survive_steps (Journal.steps_of_append _ _) saved
+  have kept : current.recover.records (k, operation) = some ⟨request, receipt⟩ :=
+    let ⟨_, eq⟩ := covered; eq ▸ GrantRecovery.State.records_survive_steps (Journal.steps_of_append _ _) record
   have encode : Sql.encodeDispatchDescriptor request.descriptor =
       pure (Hydra.Sql.encodeBlob request.descriptor.toUTF8) := by
     simp only [Sql.encodeDispatchDescriptor, gt_iff_lt, Nat.not_lt.mpr bounded, ↓reduceIte]
   obtain ⟨readEq, grantEq, _⟩ := operations_eq init k
-  refine ⟨?_, ?_, earlier, covered, ?_, ?_, current.recover.replay _ _ _ _ kept⟩
-  · refine lt_of_le_of_ne ?_ fun same =>
-      Hydra.AuthorityHandoff.State.cached_route_fenced closed history (same.symm ▸ admit.1)
-    rw [admit.1.2]
-    exact (Hydra.AuthorityPromotion.State.preserves_of_steps steps).1
-  · rw [admit.1.2, serve.1.2]
-    exact (Hydra.AuthorityPromotion.State.preserves_of_steps
+  refine ⟨lt_of_le_of_ne ?_ fun same =>
+      Hydra.AuthorityHandoff.State.cached_route_fenced closed history (same.symm ▸ admit.1),
+    ?_, earlier, covered, ?_, ?_, current.recover.replay _ _ _ _ kept⟩
+  · rw [admit.1.2]; exact (Hydra.AuthorityPromotion.State.preserves_of_steps steps).1
+  · rw [admit.1.2, serve.1.2]; exact (Hydra.AuthorityPromotion.State.preserves_of_steps
       (Hydra.AuthorityHandoff.State.refines later)).1
-  · rw [readEq]
-    unfold ReservedPostgres.lookupGrantReceipt Postgres.routedTransaction
+  · rw [readEq]; unfold ReservedPostgres.lookupGrantReceipt Postgres.routedTransaction
     rw [encode, EIO.bind_of_ok _ (EIO.pure_eq _ _), EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ selected]; exact lookup)]
     exact (decoded (row _ record) b).1
-  · rw [grantEq]
-    unfold ReservedPostgres.grant Postgres.routedTransaction
+  · rw [grantEq]; unfold ReservedPostgres.grant Postgres.routedTransaction
     rw [encode, EIO.bind_of_ok _ (EIO.pure_eq _ _), EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ reselected]; exact retry)]
     exact (decoded (retained _ kept) t).2
 
@@ -361,12 +319,10 @@ private theorem after_resolution {prior later : Log} {k : Key} {who : UInt64}
     {stamp : Authorized.Assignment} {d : Outcome}
     (covered : prior ++ [.resolve k who stamp d] <+: later) :
     Relation.ReflTransGen State.Step (prior.recover.resolve k who stamp d).2 later.recover := by
-  obtain ⟨tail, rfl⟩ := covered
-  have bridge : Journal.recover (prior ++ [.resolve k who stamp d]) =
-      (prior.recover.resolve k who stamp d).2 :=
+  obtain ⟨_, rfl⟩ := covered
+  have bridge : Journal.recover (prior ++ [.resolve k who stamp d]) = (prior.recover.resolve k who stamp d).2 :=
     congrArg Prod.snd (Journal.commit_refines prior (.resolve k who stamp d))
-  rw [← bridge]
-  exact Journal.steps_of_append _ _
+  rw [← bridge]; exact Journal.steps_of_append _ _
 
 /-- Two independent clients may cross in flight. Order their admitted
 transactions, leaving response delivery unordered. The protected prefix
@@ -410,17 +366,14 @@ public theorem dispatch_retry_after_close
       prior.recover.pendingDispatch k = some ⟨op, who, stamp, req.descriptor⟩ ∧
       current.recover.grant k op req = (.recorded (.granted stamp), current.recover) ∧
       current.recover.pendingDispatch k = none := by
-  have cuts : Relation.ReflTransGen AuthorityHandoff.State.Step before reader ∧
-      Relation.ReflTransGen AuthorityHandoff.State.Step before writer ∧
-      (seen <+: current ∨ current <+: seen) := by
+  obtain ⟨reads, retries, comparable⟩ : Relation.ReflTransGen AuthorityHandoff.State.Step before reader ∧
+      Relation.ReflTransGen AuthorityHandoff.State.Step before writer ∧ (seen <+: current ∨ current <+: seen) := by
     rcases order with ⟨early, late⟩ | ⟨early, late⟩
     · exact ⟨early, early.trans (.head (.authorize _ _ _ readCut) late),
         .inl (AuthorityHandoff.State.authorized_reply_survives readCut late retryCut)⟩
     · exact ⟨early.trans (.head (.authorize _ _ _ retryCut) late), early,
         .inr (AuthorityHandoff.State.authorized_reply_survives retryCut late readCut)⟩
-  obtain ⟨reads, retries, comparable⟩ := cuts
-  have reached : Relation.ReflTransGen State.Step .empty prior.recover :=
-    Journal.steps_of_append ([] : Log) prior
+  have reached : Relation.ReflTransGen State.Step .empty prior.recover := Journal.steps_of_append ([] : Log) prior
   have left := after_resolution (protectedWrite.trans
     (AuthorityPromotion.State.served_prefix_of_steps (AuthorityHandoff.State.refines reads) readCut.2))
   have right := after_resolution (protectedWrite.trans
@@ -428,22 +381,17 @@ public theorem dispatch_retry_after_close
   have terminal := (retry_after_write reached write left caller assignment decision).2.1
   have firstCommit := ((guarded_write_iff ..).mp write).1
   rw [postgres_resolve_refines reached] at firstCommit
-  have accepted : ((project prior.recover).resolve k who stamp d).1 = .committed := by
-    rw [resolve_project reached, firstCommit]
+  have accepted : ((project prior.recover).resolve k who stamp d).1 = .committed := by rw [resolve_project reached, firstCommit]
   obtain ⟨op, req, bound, dispatch, _, _, _, replay, done', _⟩ := committed_grant reached accepted right
   refine ⟨comparable, fun eq => AuthorityHandoff.State.cached_route_fenced closed reads (eq ▸ readCut.1),
     fun eq => AuthorityHandoff.State.cached_route_fenced closed retries (eq ▸ retryCut.1), ?_, ?_,
-    (retry_after_write reached write right caller assignment decision).2.2.2.1,
-    op, req, bound, dispatch, replay, done'⟩
+    (retry_after_write reached write right caller assignment decision).2.2.2.1, op, req, bound, dispatch, replay, done'⟩
   · rw [filter (by rw [terminal]; simp)] at query
     exact (dispatch_returned_iff init _ _ _ _).mpr ⟨r, first, a, "none", b, selected, query,
-      by
-        set_option experimental.vcgen true in
-        exact Triple.ok_of (by simp only [Sql.parseDispatch, beq_self_eq_true, ↓reduceIte]; vcgen)⟩
+      by simp [Sql.parseDispatch, EIO.pure_eq]⟩
   · rw [(operations_eq other k).2.2.2]
-    refine Postgres.decode_after_write reached write right caller assignment decision x z _ ?_
-    rw [EIO.bind_of_ok _ selectedRetry]
-    exact compare
+    exact Postgres.decode_after_write reached write right caller assignment decision x z _
+      (by rw [EIO.bind_of_ok _ selectedRetry]; exact compare)
 
 /-- Keep the committed winner and retry fixed, but let dispatch use the
 previous pending cut. The old winner is still visible there, but the
@@ -460,20 +408,13 @@ public theorem crossed_dispatch_retry (t : World) :
         .ok .alreadyCommitted t ∧
     ∀ later : Log, decided <+: later → later.recover.pendingDispatch k = none := by
   intro k pending decided rows
-  have first : ((project pending.recover).resolve k 9 0 .succeeded).1 = .committed := rfl
-  have reached : Relation.ReflTransGen State.Step .empty pending.recover :=
-    Journal.steps_of_append ([] : Log) pending
-  refine ⟨?_, rfl, ?_, ?_⟩
-  · rw [guarded_write_iff, ← resolve_orders_agree, and_self, sqlite_resolve_refines reached]
-    rw [resolve_project reached] at first
-    exact Prod.ext first rfl
-  · have hparse : Sql.parseAuthorizedResolveResult "already-committed" t = .ok .alreadyCommitted t := by
-      set_option experimental.vcgen true in
-      apply Triple.ok_of; unfold Sql.parseAuthorizedResolveResult; vcgen; simp_all
-    exact hparse
-  · intro later covered
-    obtain ⟨_, _, _, _, _, _, _, _, noDispatch, _⟩ :=
-      committed_grant reached first (after_resolution covered)
+  have reached : Relation.ReflTransGen State.Step .empty pending.recover := Journal.steps_of_append ([] : Log) pending
+  refine ⟨?_, rfl, ?_, fun later covered => ?_⟩
+  · rw [guarded_write_iff, ← resolve_orders_agree, and_self, sqlite_resolve_refines reached]; rfl
+  · change Sql.parseAuthorizedResolveResult "already-committed" t = .ok .alreadyCommitted t
+    simp [Sql.parseAuthorizedResolveResult, EIO.pure_eq]
+  · obtain ⟨_, _, _, _, _, _, _, _, noDispatch, _⟩ :=
+      committed_grant reached (rfl : ((project pending.recover).resolve k 9 0 .succeeded).1 = .committed) (after_resolution covered)
     exact noDispatch
 
 end Hydra.Agent.RecoveryPostgres

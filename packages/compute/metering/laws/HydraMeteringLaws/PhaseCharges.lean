@@ -102,15 +102,10 @@ public theorem resume_iff :
   unfold resume
   split
   · rename_i valid
-    obtain ⟨left, right⟩ := valid
-    simp only [left, right, true_and]
+    simp only [valid.1, valid.2, true_and]
     split
-    · rename_i same
-      have lt := left.2.2.2.2.1
-      rw [same.1]
-      grind
-    · rename_i different
-      split <;> grind
+    · rw [‹next.recording = _ ∧ _›.1]; have := valid.1.2.2.2.2.1; grind
+    · split <;> grind
   · grind
 
 /-- Bind charges at the two successive keys. Only these keys occur in
@@ -133,16 +128,8 @@ the two-segment window below. -/
 public theorem finShare_eq_iff [DecidableEq Owner] {owners : Finset Owner}
     {a b : Allocation Owner} :
     a.finShare owners = b.finShare owners ↔ ∀ o ∈ owners, a.share o = b.share o := by
-  constructor
-  · intro h o ho
-    have hcongr := FinFun.congrFinFun h o
-    simpa [finShare, FinFun.coe_eq_fn, FinFun.fromFun_fn, ho] using hcongr
-  · intro h
-    apply FinFun.ext
-    intro o
-    by_cases ho : o ∈ owners
-    · simp [finShare, FinFun.coe_eq_fn, FinFun.fromFun_fn, ho, h o ho]
-    · simp [finShare, FinFun.coe_eq_fn, FinFun.fromFun_fn, ho]
+  refine ⟨fun h o ho => ?_, fun h => FinFun.ext fun o => by by_cases ho : o ∈ owners <;> simp [finShare, FinFun.coe_eq_fn, FinFun.fromFun_fn, ho, h]⟩
+  simpa [finShare, FinFun.coe_eq_fn, FinFun.fromFun_fn, ho] using FinFun.congrFinFun h o
 
 /-- `resume_iff` phrased using the finite-support `finShare` equality. -/
 public theorem resume_iff_finShare [DecidableEq Owner] :
@@ -171,15 +158,13 @@ public theorem resume_totals
   obtain ⟨_, right, batch, same | ⟨_, eq⟩⟩ := resume_iff.mp accepted
   · exact (fresh (congrArg Recording.offsetUsec same.1.symm)).elim
   subst r delivery
-  have before : prior.initial = UsageWindow.rebuild id (charges prior next) prior.batch := by
-    simp [initial, UsageWindow.rebuild, batch, charges]
-  rw [before]
-  refine ⟨rfl, resume_iff.mpr ⟨right, right, rfl, .inl ⟨rfl, by simp, rfl⟩⟩, ?_, ?_⟩
-  · exact UsageWindow.ingest_replay id (charges prior next) prior.batch next.batch [] []
-  · intro o _
-    rw [UsageWindow.ingest_rebuild]
-    simp [UsageWindow.rebuild, UsageWindow.Batch.merge, Allocation.batch, fresh, fresh.symm,
-      charges, Finset.sum_insert]
+  rw [show prior.initial = UsageWindow.rebuild id (charges prior next) prior.batch by
+    simp [initial, UsageWindow.rebuild, batch, charges]]
+  refine ⟨rfl, resume_iff.mpr ⟨right, right, rfl, .inl ⟨rfl, by simp, rfl⟩⟩,
+    UsageWindow.ingest_replay id (charges prior next) prior.batch next.batch [] [], fun o _ => ?_⟩
+  rw [UsageWindow.ingest_rebuild]
+  simp [UsageWindow.rebuild, UsageWindow.Batch.merge, Allocation.batch, fresh, fresh.symm,
+    charges, Finset.sum_insert]
 
 open UsageWindow
 
@@ -466,11 +451,9 @@ public theorem resume_gap {prior next : Allocation Owner}
   cases applied : resume src ref owners prior next with
   | none => rfl
   | some p =>
-    obtain ⟨r, d⟩ := p
     obtain ⟨valid, _, _, same | ⟨continuous, _⟩⟩ := resume_iff.mp applied
-    · rw [same.1] at gap
-      exact absurd gap (not_lt.mpr valid.positive.le)
-    exact absurd gap continuous.not_lt
+    · exact absurd gap (same.1 ▸ not_lt.mpr valid.positive.le)
+    · exact absurd gap continuous.not_lt
 
 /-- A changed split at the same recording can still follow a stale cursor.
 Advancing the cursor prevents both answers from entering one history. -/
@@ -488,12 +471,9 @@ public theorem stale_split {prior left right : Allocation Owner}
   cases applied : resume src ref owners left right with
   | none => rfl
   | some p =>
-    obtain ⟨r, d⟩ := p
     obtain ⟨_, _, _, replay | ⟨continuous, _⟩⟩ := resume_iff.mp applied
-    · obtain ⟨o, member, different⟩ := changed
-      exact (different (replay.2.1 o member)).elim
-    rw [same] at continuous
-    exact (leftOk.positive.ne continuous.symm).elim
+    · obtain ⟨o, member, different⟩ := changed; exact (different (replay.2.1 o member)).elim
+    · exact (leftOk.positive.ne (same ▸ continuous).symm).elim
 
 /-- A legacy profile without scope or a missing CPU measurement cannot
 supply an allocation, even when the requested shares all vanish. -/
@@ -505,13 +485,8 @@ public theorem resume_unmeasured {prior next : Allocation Owner}
   cases applied : resume src ref owners prior next with
   | none => rfl
   | some p =>
-    obtain ⟨r, d⟩ := p
     have valid := (resume_iff.mp applied).2.1
-    rcases missing with absent | unknown
-    · rw [valid.identity.1] at absent
-      contradiction
-    · rw [valid.2.2.2.2.2] at unknown
-      contradiction
+    rcases missing with absent | unknown <;> [rw [valid.identity.1] at absent; rw [valid.2.2.2.2.2] at unknown] <;> contradiction
 
 end Allocation
 
@@ -594,25 +569,14 @@ public theorem total_iff :
       ∃ used : String → Nat, (∀ id ∈ members,
         w.charge id (scope id) (recording id) = some (used id)) ∧
         (∑ id ∈ members, used id) = n := by
-  unfold total
-  dsimp only
-  split
+  unfold total; dsimp only; split
   · rename_i valid
-    constructor
-    · intro h
-      refine ⟨valid.1, fun id => (w.charge id (scope id) (recording id)).getD 0,
-        ?_, Option.some.inj h⟩
-      intro id member
-      obtain ⟨value, measured⟩ := Option.isSome_iff_exists.mp (valid.2 id member)
-      simp [measured]
-    · rintro ⟨_, used, measured, rfl⟩
-      congr 1
-      exact Finset.sum_congr rfl fun id member => by simp [measured id member]
+    refine ⟨fun h => ⟨valid.1, fun id => (w.charge id (scope id) (recording id)).getD 0,
+        fun id m => by obtain ⟨v, mv⟩ := Option.isSome_iff_exists.mp (valid.2 id m); simp [mv], Option.some.inj h⟩, ?_⟩
+    rintro ⟨_, used, measured, rfl⟩
+    exact congrArg some (Finset.sum_congr rfl fun id m => by simp [measured id m])
   · rename_i invalid
-    refine ⟨by simp, ?_⟩
-    rintro ⟨nonempty, used, measured, _⟩
-    exact (invalid ⟨nonempty, fun id member =>
-      Option.isSome_iff_exists.mpr ⟨_, measured id member⟩⟩).elim
+    exact ⟨by simp, fun ⟨ne, _, m, _⟩ => (invalid ⟨ne, fun id mem => Option.isSome_iff_exists.mpr ⟨_, m id mem⟩⟩).elim⟩
 
 /-- Given a disjoint cover of the same physical increments and faithful
 CPU values whenever present, the only possible total is their sum. Even
@@ -688,39 +652,25 @@ private theorem chargeTop_eq_top_iff {id : String} {s : Scope} {rec : Option Rec
 public theorem total_eq_some_iff_totalTop :
     w.total members scope recording = some n ↔
       w.totalTop members scope recording = (n : WithTop Nat) := by
-  rw [total_iff]
-  unfold totalTop
-  split
+  rw [total_iff]; unfold totalTop; split
   · rename_i nonempty
     simp only [nonempty, true_and]
     constructor
     · rintro ⟨used, measured, rfl⟩
-      have hcoe : (∑ id ∈ members, w.chargeTop id (scope id) (recording id)) =
-          ∑ id ∈ members, (used id : WithTop Nat) :=
-        Finset.sum_congr rfl fun id hi => (chargeTop_eq_coe_iff (w := w)).mpr (measured id hi)
-      exact hcoe.trans (WithTop.coe_sum members used).symm
+      exact (Finset.sum_congr rfl fun id hi => (chargeTop_eq_coe_iff (w := w)).mpr (measured id hi)).trans
+        (WithTop.coe_sum members used).symm
     · intro hsum
-      have hne : ∑ id ∈ members, w.chargeTop id (scope id) (recording id) ≠ ⊤ := by
-        rw [hsum]; exact WithTop.coe_ne_top
-      have hmem : ∀ id ∈ members, w.chargeTop id (scope id) (recording id) ≠ ⊤ :=
-        WithTop.sum_ne_top.mp hne
-      have hex : ∀ id ∈ members, ∃ u, w.charge id (scope id) (recording id) = some u := by
-        intro id hi
-        have hnot := mt (chargeTop_eq_top_iff (w := w)).mpr (hmem id hi)
-        exact Option.ne_none_iff_exists'.mp hnot
-      refine ⟨fun id => (w.charge id (scope id) (recording id)).getD 0, ?_, ?_⟩
-      · intro id hi
-        obtain ⟨u, hu⟩ := hex id hi
-        simp [hu]
-      · have hcoe : ∑ id ∈ members, w.chargeTop id (scope id) (recording id) =
-            ((∑ id ∈ members, (w.charge id (scope id) (recording id)).getD 0 : Nat) : WithTop Nat) := by
-          refine (Finset.sum_congr rfl fun id hi => ?_).trans (WithTop.coe_sum members _).symm
-          obtain ⟨u, hu⟩ := hex id hi
-          simp [chargeTop, hu]
-        rw [hcoe] at hsum
-        exact WithTop.coe_inj.mp hsum
-  · rename_i empty
-    simp [empty]
+      have hex : ∀ id ∈ members, ∃ u, w.charge id (scope id) (recording id) = some u := fun id hi =>
+        Option.ne_none_iff_exists'.mp (mt (chargeTop_eq_top_iff (w := w)).mpr
+          (WithTop.sum_ne_top.mp (by rw [hsum]; exact WithTop.coe_ne_top) id hi))
+      refine ⟨fun id => (w.charge id (scope id) (recording id)).getD 0,
+        fun id hi => by obtain ⟨u, hu⟩ := hex id hi; simp [hu], ?_⟩
+      have hcoe : ∑ id ∈ members, w.chargeTop id (scope id) (recording id) =
+          ((∑ id ∈ members, (w.charge id (scope id) (recording id)).getD 0 : Nat) : WithTop Nat) :=
+        (Finset.sum_congr rfl fun id hi => by obtain ⟨u, hu⟩ := hex id hi; simp [chargeTop, hu]).trans
+          (WithTop.coe_sum members _).symm
+      exact WithTop.coe_inj.mp (hcoe.symm.trans hsum)
+  · rename_i empty; simp [empty]
 
 /-- `totalTop` equals `⊤` iff the roster is empty or some member is unmeasured. -/
 public theorem totalTop_eq_top_iff :

@@ -54,6 +54,11 @@ private def schema : String := SQLiteEvidence.History.schemaAt tablePrefix ++ s!
   BEGIN SELECT RAISE(IGNORE); END;
   COMMIT;"
 
+private def replyOr {α : Type} (kind : String) (table : List (String × α)) (raw : String) : IO α :=
+  match table.lookup raw with
+  | some a => pure a
+  | none => throw (IO.userError s!"invalid SQLite retention {kind} reply")
+
 private def referenceLiteral (reference : ByteArray) : IO String := do
   if reference.size > 16384 then throw (IO.userError "SQLite retention reference exceeds 16384 bytes")
   return s!"X'{Sql.encodeBlob reference}'"
@@ -79,11 +84,7 @@ private def stage (execute : String → IO String) (key : Key)
       WHERE p.reference = {literal} AND {matchingGrant}
     ), 'conflict');
     COMMIT;"
-  match answer with
-  | "staged" => return .staged
-  | "closed" => return .closed
-  | "conflict" => return .conflict
-  | _ => throw (IO.userError "invalid SQLite retention staging reply")
+  replyOr "staging" [("staged", .staged), ("closed", .closed), ("conflict", .conflict)] answer
 
 private def confirm (execute : String → IO String) (reference : ByteArray) : IO Bool := do
   let literal ← referenceLiteral reference
@@ -92,10 +93,7 @@ private def confirm (execute : String → IO String) (reference : ByteArray) : I
     UPDATE {tablePrefix}_references SET confirmed = 1 WHERE reference = {literal} AND closed = 0;
     SELECT changes();
     COMMIT;"
-  match answer with
-  | "1" => return true
-  | "0" => return false
-  | _ => throw (IO.userError "invalid SQLite retention confirmation reply")
+  replyOr "confirmation" [("1", true), ("0", false)] answer
 
 private def acquire (execute : String → IO String) (reference : ByteArray) (id : HoldId) :
     IO Holding := do
@@ -115,11 +113,7 @@ private def acquire (execute : String → IO String) (reference : ByteArray) (id
       WHERE reference = {literal} AND consumer = '{id.consumer}' AND operation = '{id.operation}'
     ), 'unavailable');
     COMMIT;"
-  match answer with
-  | "held" => return .held
-  | "ended" => return .ended
-  | "unavailable" => return .unavailable
-  | _ => throw (IO.userError "invalid SQLite retention hold reply")
+  replyOr "hold" [("held", .held), ("ended", .ended), ("unavailable", .unavailable)] answer
 
 private def endUse (execute : String → IO String) (reference : ByteArray) (id : HoldId) :
     IO Bool := do
@@ -132,10 +126,7 @@ private def endUse (execute : String → IO String) (reference : ByteArray) (id 
       ON CONFLICT (reference, consumer, operation) DO UPDATE SET active = 0;
     SELECT EXISTS (SELECT 1 FROM {tablePrefix}_references WHERE reference = {literal});
     COMMIT;"
-  match answer with
-  | "1" => return true
-  | "0" => return false
-  | _ => throw (IO.userError "invalid SQLite retention end-use reply")
+  replyOr "end-use" [("1", true), ("0", false)] answer
 
 private def decodeId (raw : String) : IO UInt64 := do
   let some value := raw.toNat? | throw (IO.userError "invalid SQLite retention owner")
@@ -221,9 +212,7 @@ public theorem reopenStore_commands {sqlite database : System.FilePath} {identit
     ∃ path mid, absoluteDatabasePath database s = .ok path mid ∧
       executeAt sqlite path identity "SELECT 1;" mid = .ok "1" t ∧
       authority = commands (executeAt sqlite path identity) := by
-  apply Triple.of_ok opened
-  unfold reopenStore
-  vcgen
+  apply Triple.of_ok opened; unfold reopenStore; vcgen
   · subst_vars; exact ⟨_, _, ‹_›, ‹_›, rfl⟩
 
 end
@@ -279,16 +268,13 @@ public theorem capture_exact {members : List Identity} {owner : Owner UInt64}
     (saved : capture members owner reference = some plan) :
     members = plan.first :: plan.others ∧ members.Nodup ∧
       (∀ id ∈ members, canonical id = true) ∧ plan.owner = owner ∧ plan.reference = reference := by
-  cases members with
-  | nil => cases saved
-  | cons first rest =>
-    by_cases checks : (first :: rest).all canonical && decide (first :: rest).Nodup
-    · simp only [capture, checks, guard, pure, Option.bind_eq_bind, Option.bind] at saved
-      cases saved
-      obtain ⟨valid, unique⟩ := Bool.and_eq_true_iff.mp checks
-      exact ⟨rfl, of_decide_eq_true unique, List.all_eq_true.mp valid, rfl, rfl⟩
-    · simp only [capture, guard, checks, pure, Option.bind_eq_bind, Option.bind] at saved
-      cases saved
+  rcases members with _ | ⟨first, rest⟩
+  · cases saved
+  · simp only [capture, guard, pure, Option.bind_eq_bind, Option.bind] at saved
+    split_ifs at saved with h
+    cases saved
+    obtain ⟨valid, unique⟩ := Bool.and_eq_true_iff.mp h
+    exact ⟨rfl, of_decide_eq_true unique, List.all_eq_true.mp valid, rfl, rfl⟩
 
 local notation "Member" => Authority UInt64 UInt64 String ByteArray
 
@@ -329,21 +315,12 @@ private theorem reopened {ids : List Identity} {members : List Member}
     (done : reopenMembers sqlite locate ids s = .ok members t) :
     Reopened sqlite locate ids members s t := by
   induction ids generalizing members s with
-  | nil =>
-    rw [reopenMembers] at done
-    apply Triple.of_ok done; vcgen; subst_vars; rfl
+  | nil => rw [reopenMembers] at done; obtain ⟨rfl, rfl⟩ := EIO.pure_ok done; rfl
   | cons id ids ih =>
     rw [reopenMembers] at done
-    cases found : locate id with
-    | none =>
-      rw [found] at done
-      exfalso; apply Triple.of_ok done; vcgen
-    | some path =>
-      rw [found] at done
-      apply Triple.of_ok done
-      vcgen
-      subst_vars
-      exact ⟨path, _, found, ‹_›, ih ‹_›⟩
+    cases found : locate id <;> rw [found] at done
+    · exact (EIO.throw_ok_absurd done).elim
+    · apply Triple.of_ok done; vcgen; subst_vars; exact ⟨_, _, found, ‹_›, ih ‹_›⟩
 
 /-- Every returned outcome comes from coordinated reclamation on the
 complete sequence recovered for this plan, with its exact owner and bytes. -/
@@ -351,33 +328,22 @@ public theorem reclaim_calls {plan : ReleasePlan} {backend : Releaser UInt64 Byt
     {result : Retirement UInt64} (done : plan.reclaim sqlite locate backend s = .ok result t) :
     ∃ first others mid, Reopened sqlite locate (plan.first :: plan.others) (first :: others) s mid ∧
       reclaimTogether first others backend plan.owner plan.reference mid = .ok result t := by
-  apply Triple.of_ok done
-  unfold reclaim
-  vcgen
-  subst_vars
-  exact ⟨_, _, _, reopened ‹_›, ‹_›⟩
+  apply Triple.of_ok done; unfold reclaim; vcgen
+  subst_vars; exact ⟨_, _, _, reopened ‹_›, ‹_›⟩
 
 private theorem Reopened.execute {ids : List Identity} {members : List Member}
     (checked : Reopened sqlite locate ids members s t) :
     reopenMembers sqlite locate ids s = .ok members t := by
   induction ids generalizing members s with
   | nil =>
-    cases members with
-    | nil =>
-      change s = t at checked
-      cases checked
-      rw [reopenMembers]
-      apply Triple.ok_of; vcgen
-    | cons => contradiction
+    rcases members with _ | _
+    · cases checked; exact EIO.pure_eq [] _
+    · contradiction
   | cons id ids ih =>
-    cases members with
-    | nil => contradiction
-    | cons member rest =>
-      obtain ⟨path, mid, found, opened, next⟩ := checked
-      rw [reopenMembers, found]
-      dsimp only
-      rw [EIO.bind_of_ok _ opened, EIO.bind_of_ok _ (ih next)]
-      apply Triple.ok_of; vcgen
+    rcases members with _ | ⟨member, rest⟩
+    · contradiction
+    · obtain ⟨path, mid, found, opened, next⟩ := checked
+      simp only [reopenMembers, found, EIO.bind_of_ok _ opened, EIO.bind_of_ok _ (ih next), EIO.pure_eq]
 
 /-- Once every member has reopened, even an error from coordinated
 reclamation is returned with its exact final state. -/

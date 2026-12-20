@@ -97,10 +97,7 @@ reads may return in the opposite order from their observations. -/
 
 private theorem preserves (s : History) (c : Call) :
     s.decisions ⊆ (step s c).2.decisions := by
-  cases c with
-  | reserve k => exact s.decisions_subset_reserve k
-  | resolve k d => exact s.decisions_subset_resolve k d
-  | read => exact Set.Subset.rfl
+  cases c <;> first | exact s.decisions_subset_reserve _ | exact s.decisions_subset_resolve _ _ | exact Set.Subset.rfl
 
 private theorem established (s : History) {c : Call} {r : Reply} {k d}
     (exposure : Exposes c r k d) (ok : (step s c).1 = r) :
@@ -109,8 +106,7 @@ private theorem established (s : History) {c : Call} {r : Reply} {k d}
   cases exposure with
   | read => exact Reply.observed.inj ok
   | commit | replay =>
-    change (s.resolve k d).2.read k = _
-    rw [History.read_resolve]
+    change (s.resolve k d).2.read k = _; rw [History.read_resolve]
     cases h : s.read k <;> simp [h, step, History.resolve] at ok ⊢
     first | exact ok.symm | split at ok <;> contradiction
 
@@ -123,50 +119,40 @@ private theorem read_after {k d start finish result}
   induction order generalizing s with
   | nil => contradiction
   | cons i rest ih =>
-    obtain ⟨first, tail⟩ := ok
     rcases List.mem_cons.mp read with rfl | later
-    · exact (first (finish, result) rfl).symm.trans (congrArg Reply.observed recorded)
-    · exact ih tail (preserves _ _ recorded) later
+    · exact (ok.1 (finish, result) rfl).symm.trans (congrArg Reply.observed recorded)
+    · exact ih ok.2 (preserves _ _ recorded) later
 
 private theorem ordered_reads (ok : Agrees step s order)
     (precedence : order.Pairwise fun i j => ∀ r ∈ j.reply, i.start ≤ r.1)
     (valid : ∀ i ∈ order, ∀ r ∈ i.reply, i.start ≤ r.1) : Retains order := by
   induction order generalizing s with
-  | nil => intro i h; contradiction
+  | nil => intro _ h; contradiction
   | cons i rest ih =>
-    obtain ⟨first, tail⟩ := ok
     obtain ⟨before, later⟩ := List.pairwise_cons.mp precedence
     intro j member time reply answered k d seen start finish result lt read
-    rcases List.mem_cons.mp read with rfl | after
-    · apply False.elim
-      apply Nat.not_le_of_lt lt
-      rcases List.mem_cons.mp member with rfl | remains
-      · exact valid _ member (time, reply) answered
-      · exact before j remains (time, reply) answered
-    · rcases List.mem_cons.mp member with rfl | remains
-      · exact read_after tail (established s seen (first (time, reply) answered)) after
-      · exact ih tail later (fun x hx => valid x (List.mem_cons_of_mem _ hx))
-          j remains time reply answered k d seen start finish result lt after
+    rcases List.mem_cons.mp read with rfl | after <;> rcases List.mem_cons.mp member with rfl | remains
+    · exact absurd (valid _ member _ answered) (Nat.not_le_of_lt lt)
+    · exact absurd (before j remains _ answered) (Nat.not_le_of_lt lt)
+    · exact read_after ok.2 (established s seen (ok.1 _ answered)) after
+    · exact ih ok.2 later (fun x hx => valid x (List.mem_cons_of_mem _ hx))
+        j remains time reply answered k d seen start finish result lt after
 
 /-- One legal order suffices, including when the only evidence of a
 successful resolution is a read by a different caller. -/
 public theorem retains_of_explains {log : List Call}
     (explained : InvocationHistory.Explains step s calls log) : Retains calls := by
-  obtain ⟨serial, schedule, agrees, _⟩ := explained
-  obtain ⟨subset, _, kept⟩ := schedule.occurrences
+  obtain ⟨_, schedule, agrees, _⟩ := explained; obtain ⟨subset, _, kept⟩ := schedule.occurrences
   have ok := ordered_reads agrees schedule.2.2.2 (fun i hi => schedule.2.1 i (subset hi))
-  intro i member t reply answered k d seen start finish result lt read
-  exact ok i (kept i member (by simp [answered])) t reply answered k d seen start finish result lt
-    (kept _ read rfl)
+  exact fun i m t r a k d seen st fn res lt rd =>
+    ok i (kept i m (by simp [a])) t r a k d seen st fn res lt (kept _ rd rfl)
 
 /-- A provider that linearizes the full completion interface across its
 covered failures preserves exposed decisions throughout that coverage. -/
 public theorem Linearizable.durable {covered : Set (List (Nat × Fault))}
     {runs : Set (Trace Call Reply Fault)}
-    (h : Linearizable step s covered runs) : Durable covered runs := by
-  intro run possible applies
-  obtain ⟨_, explained⟩ := h run possible applies
-  exact retains_of_explains explained
+    (h : Linearizable step s covered runs) : Durable covered runs :=
+  fun run possible applies => let ⟨_, explained⟩ := h run possible applies; retains_of_explains explained
 
 /-- Preserving only acknowledged mutations can lose a decision already
 observed by another caller. The writer serves the result of an unanswered
@@ -190,21 +176,14 @@ public theorem unprotected_read :
       new.CanServe 2 short ∧ (replay short).read key = .pending ∧
       ¬ Retains calls ∧ ¬ ∃ log, InvocationHistory.Explains step History.empty calls log := by
   intro key reserve lost seen stale short full old new replay calls
-  have failed : ¬ Retains calls := by
-    intro holds
-    have bad := holds seen (by simp [calls]) 4 _ rfl key .succeeded (.read key .succeeded)
-      6 7 (.observed .pending) (by decide) (by simp [calls, stale])
-    cases bad
-  refine ⟨?_, ⟨rfl, old.covers, List.prefix_rfl⟩, rfl, ?_,
-    ⟨rfl, new.covers, List.prefix_rfl⟩, rfl, failed,
-    fun ⟨_, h⟩ => failed (retains_of_explains h)⟩
-  · refine ⟨[reserve, lost, seen], ⟨?_, ?_, ⟨fun _ => true, by simp⟩, ?_⟩, ?_, rfl⟩
-    · simp [reserve, lost, seen]
-    · simp [reserve, lost, seen]
-    · simp [reserve, lost, seen]
-    · simp [Agrees, reserve, lost, seen]
-      exact ⟨rfl, rfl⟩
-  · exact .promote old ⟨2, short⟩ ⟨Nat.lt_succ_self 1, List.prefix_rfl⟩
+  have failed : ¬ Retains calls := fun holds =>
+    nomatch holds seen (by simp [calls]) 4 _ rfl key .succeeded (.read key .succeeded) 6 7
+      (.observed .pending) (by decide) (by simp [calls, stale])
+  refine ⟨⟨[reserve, lost, seen], ⟨?_, ?_, ⟨fun _ => true, by simp⟩, ?_⟩, ?_, rfl⟩,
+    ⟨rfl, old.covers, List.prefix_rfl⟩, rfl, .promote old ⟨2, short⟩ ⟨Nat.lt_succ_self 1, List.prefix_rfl⟩,
+    ⟨rfl, new.covers, List.prefix_rfl⟩, rfl, failed, fun ⟨_, h⟩ => failed (retains_of_explains h)⟩ <;>
+    simp [reserve, lost, seen, Agrees]
+  exact ⟨rfl, rfl⟩
 
 end Hydra.Persistence
 
@@ -226,13 +205,10 @@ public structure Cuts {C R : Type} (calls order : List (Invocation C R)) where
 
 public theorem Cuts.schedule {C R : Type} {calls order : List (Invocation C R)}
     (cuts : Cuts calls order) : Schedule calls order := by
-  refine ⟨cuts.unique, ?_, ⟨cuts.committed, cuts.included⟩, ?_⟩
-  · intro i hi r hr
-    have kept := cuts.included.mem_iff.mpr
-      (List.mem_filter.mpr ⟨hi, by simp [show i.reply = some r from hr]⟩)
-    exact (cuts.invoked i kept).trans (cuts.observed i kept r hr)
-  · exact cuts.sorted.imp_of_mem fun hi hj le r hr =>
-      (cuts.invoked _ hi).trans (le.trans (cuts.observed _ hj r hr))
+  refine ⟨cuts.unique, fun i hi r hr => ?_, ⟨cuts.committed, cuts.included⟩,
+    cuts.sorted.imp_of_mem fun hi hj le r hr => (cuts.invoked _ hi).trans (le.trans (cuts.observed _ hj r hr))⟩
+  have kept := cuts.included.mem_iff.mpr (List.mem_filter.mpr ⟨hi, by simp [show i.reply = some r from hr]⟩)
+  exact (cuts.invoked i kept).trans (cuts.observed i kept r hr)
 
 public inductive Engine where
   | sqlite
@@ -288,9 +264,7 @@ private theorem batches_agree {C R Rows : Type} {execute : Rows → C → R × R
       final = order.foldl (fun rows i => (execute rows i.call).2) initial := by
   induction batches with
   | empty => exact ⟨trivial, rfl⟩
-  | next applied returned _ ih =>
-    simp only [Agrees, List.foldl_cons, applied]
-    exact ⟨⟨returned, ih.1⟩, ih.2⟩
+  | next applied returned _ ih => simp only [Agrees, List.foldl_cons, applied]; exact ⟨⟨returned, ih.1⟩, ih.2⟩
 
 /-- The basic decoded effects explain the same calls, even after failures.
 A terminal read alone suffices to bind later authoritative reads. -/
@@ -299,11 +273,8 @@ public theorem basic_history {calls order : List (Invocation Call Reply)}
     (rows : Batches (basic engine) History.empty order final) :
     InvocationHistory.Explains step History.empty calls (order.map Invocation.call) ∧ Retains calls ∧
     final = order.foldl (fun rows i => (step rows i.call).2) History.empty := by
-  rw [basic_step] at rows
-  obtain ⟨agrees, eq⟩ := batches_agree rows
-  have evidence : InvocationHistory.Explains step History.empty calls (order.map Invocation.call) :=
-    ⟨order, cuts.schedule, agrees, rfl⟩
-  exact ⟨evidence, retains_of_explains evidence, eq⟩
+  rw [basic_step] at rows; obtain ⟨agrees, eq⟩ := batches_agree rows
+  exact ⟨⟨order, cuts.schedule, agrees, rfl⟩, retains_of_explains ⟨order, cuts.schedule, agrees, rfl⟩, eq⟩
 
 /-- Reads and dispatch queries participate in the same order as writes,
 without adding entries to the recoverable command journal. -/
@@ -348,18 +319,13 @@ public theorem execute_project (engine : Engine) {s : Ledger}
     Relation.ReflTransGen State.Step .empty (perform s call).2 := by
   cases call with
   | read => exact ⟨rfl, ok⟩
-  | dispatch key =>
-    simp only [execute, dispatch_project ok]
-    exact ⟨rfl, ok⟩
+  | dispatch => exact ⟨by simp only [execute, dispatch_project ok]; rfl, ok⟩
   | write c =>
     refine ⟨?_, ok.tail (c.step s)⟩
     cases c with
-    | reserve k => simp only [execute, reserve_project]; rfl
-    | grant k op req => simp only [execute, grant_project ok]; rfl
-    | resolve k who a d =>
-      cases engine with
-      | sqlite => simp only [execute, sqlite_resolve_refines ok]; rfl
-      | postgres => simp only [execute, postgres_resolve_refines ok]; rfl
+    | reserve => simp only [execute, reserve_project]; rfl
+    | grant => simp only [execute, grant_project ok]; rfl
+    | resolve => cases engine <;> simp only [execute, sqlite_resolve_refines ok, postgres_resolve_refines ok] <;> rfl
 
 private theorem replay {engine : Engine} {s : Ledger} {final : Rows}
     {order : List (Invocation Operation Answer)} (ok : Relation.ReflTransGen State.Step .empty s)
@@ -368,12 +334,11 @@ private theorem replay {engine : Engine} {s : Ledger} {final : Rows}
     final = project (Journal.replayFrom s ((order.map Invocation.call).filterMap Operation.command)) := by
   induction order generalizing s with
   | nil => cases rows; exact ⟨trivial, rfl⟩
-  | cons i tail ih =>
+  | cons i _ ih =>
     cases rows with
     | next applied returned rest =>
       obtain ⟨eq, reached⟩ := execute_project engine ok i.call
-      rw [eq] at applied
-      simp only [Prod.map, id_eq, Prod.mk.injEq] at applied
+      rw [eq, Prod.map, id_eq, Prod.mk.injEq] at applied
       obtain ⟨rfl, rfl⟩ := applied
       obtain ⟨answers, result⟩ := ih reached rest
       refine ⟨⟨returned, answers⟩, ?_⟩
@@ -401,19 +366,12 @@ public theorem recovered_reads {calls order : List (Invocation Operation Answer)
     let later := project (Journal.recover (journal ++ suffix))
     (∀ d, final.status k = .terminal d → later.status k = .terminal d ∧ later.dispatch k = none) ∧
     (∀ op record, final.grants (k, op) = some record → later.grants (k, op) = some record) := by
-  rw [(recoverable_history engine cuts rows).2]
-  intro journal later
+  rw [(recoverable_history engine cuts rows).2]; intro journal later
   have steps := Journal.steps_of_append journal suffix
-  constructor
-  · intro d observed
-    change (journal.recover.authority k).observe = .terminal d at observed
-    cases e : journal.recover.authority k with
-    | unknown | pending => simp [e, Authorized.Entry.observe] at observed
-    | terminal a outcome =>
-      have fixed := terminal_kept (State.authority_steps steps) e
-      simp [e, Authorized.Entry.observe] at observed
-      simp [later, Projection.dispatch, project, fixed, Authorized.Entry.observe, observed]
-  · intro op record stored
-    exact State.records_survive_steps steps stored
+  refine ⟨fun d observed => ?_, fun _ _ stored => State.records_survive_steps steps stored⟩
+  change (journal.recover.authority k).observe = .terminal d at observed
+  cases e : journal.recover.authority k <;> simp [e, Authorized.Entry.observe] at observed
+  have fixed := terminal_kept (State.authority_steps steps) e
+  simp [later, Projection.dispatch, project, fixed, Authorized.Entry.observe, observed]
 
 end Hydra.Persistence.Sql

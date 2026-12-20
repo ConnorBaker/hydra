@@ -22,21 +22,11 @@ private abbrev Returns {α : Type} (action : IO α) (value : α) (s t : World) :
 variable {α β γ δ : Type} {s t : World}
 
 private theorem bind_returns {x : IO α} {f : α → IO β} {v : β}
-    (h : Returns (x >>= f) v s t) : ∃ a u, Returns x a s u ∧ Returns (f a) v u t := by
-  unfold Returns at h ⊢
-  cases hx : x s with
-  | ok a u =>
-    rw [EIO.bind_of_ok _ hx] at h
-    exact ⟨a, u, rfl, h⟩
-  | error e u =>
-    rw [EIO.bind_of_error _ hx] at h
-    cases h
+    (h : Returns (x >>= f) v s t) : ∃ a u, Returns x a s u ∧ Returns (f a) v u t :=
+  EIO.bind_ok h
 
-private theorem pure_returns {x v : α} (h : Returns (pure x) v s t) : x = v ∧ s = t := by
-  unfold Returns at h
-  rw [EIO.pure_eq] at h
-  cases h
-  exact ⟨rfl, rfl⟩
+private theorem pure_returns {x v : α} (h : Returns (pure x) v s t) : x = v ∧ s = t :=
+  EIO.pure_ok h
 
 private abbrev Out (α : Type) := EST.Out IO.Error IO.RealWorld α
 
@@ -62,16 +52,14 @@ private theorem loop {f : α → Option (Except Error δ) × β →
       ∃ prior a tail z, xs = prior ++ a :: tail ∧ prior.foldlM update (project b) = some z ∧ stop z a e v) := by
   induction xs generalizing b s with
   | nil =>
-    rw [List.forIn_nil] at h
-    rw [EIO.pure_eq] at h
+    rw [List.forIn_nil, EIO.pure_eq] at h
     exact .inl ⟨b, s, h.symm, rfl, start⟩
   | cons a xs ih =>
     rw [List.forIn_cons] at h
     rcases body a b s start with ⟨c, u, ok, step, valid⟩ | ⟨e, c, v, fail, failed⟩
     · erw [EIO.bind_of_ok _ ok] at h
       rcases ih h valid with success | ⟨e, d, w, result, prior, x, tail, z, split, before, lost⟩
-      · rw [List.foldlM_cons, step]
-        exact .inl success
+      · rw [List.foldlM_cons, step]; exact .inl success
       · exact .inr ⟨e, d, w, result, a :: prior, x, tail, z, by rw [split]; rfl,
           by rw [List.foldlM_cons, step]; exact before, lost⟩
     · refine .inr ⟨e, c, v, ?_, [], a, xs, project b, rfl, rfl, failed⟩
@@ -109,11 +97,7 @@ public def appendRow (prior : Table × List Item) (row : ReportAt Event) :
 
 private theorem appends (l : List α) (f : α → β) (acc : List β) :
     l.foldlM (m := Option) (fun xs a => some (xs ++ [f a])) acc = some (acc ++ l.map f) := by
-  induction l generalizing acc with
-  | nil => simp
-  | cons a l ih =>
-    rw [List.foldlM_cons]
-    simpa using ih (acc ++ [f a])
+  induction l generalizing acc <;> simp_all [List.foldlM_cons]
 
 /-- The sequence of positive replies and normally returning callbacks in
 the Lean IO semantics. This does not establish durable registry effects. -/
@@ -128,36 +112,12 @@ public inductive Rounds (s : World) : List (Item × Key) → World → Prop wher
       Rounds s (ps ++ [(item, key)]) w
 
 private theorem positive {act : IO α} {a : α}
-    (ok : Returns (liftM act.toBaseIO) (.ok a) s t) : act s = .ok a t := by
-  unfold Returns at ok
-  cases hx : act s with
-  | ok b u =>
-    have h : (liftM act.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok b) u := by
-      erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr hx]
-    rw [h] at ok
-    cases ok
-    rfl
-  | error e u =>
-    have h : (liftM act.toBaseIO : IO (Except IO.Error α)) s = .ok (.error e) u := by
-      erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_error.mpr hx]
-    rw [h] at ok
-    cases ok
+    (ok : Returns (liftM act.toBaseIO) (.ok a) s t) : act s = .ok a t :=
+  EIO.lift_toBaseIO_ok ok
 
 private theorem negative {act : IO α} {cause : IO.Error}
-    (ok : Returns (liftM act.toBaseIO) (.error cause) s t) : act s = .error cause t := by
-  unfold Returns at ok
-  cases hx : act s with
-  | ok b u =>
-    have h : (liftM act.toBaseIO : IO (Except IO.Error α)) s = .ok (.ok b) u := by
-      erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr hx]
-    rw [h] at ok
-    cases ok
-  | error e u =>
-    have h : (liftM act.toBaseIO : IO (Except IO.Error α)) s = .ok (.error e) u := by
-      erw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_error.mpr hx]
-    rw [h] at ok
-    cases ok
-    rfl
+    (ok : Returns (liftM act.toBaseIO) (.error cause) s t) : act s = .error cause t :=
+  EIO.toBaseIO_eq_error.mp (EIO.lift_BaseIO_ok ok)
 
 private theorem selected_citation (prior next : Table) (row : ReportAt Event) (c : Citation)
     (ok : Core.selectRow observe attempt prior ⟨row.ordinal, interpret row.report⟩ =
@@ -165,10 +125,8 @@ private theorem selected_citation (prior next : Table) (row : ReportAt Event) (c
     c.ordinal = row.ordinal ∧ c.attempt = attempt := by
   unfold Core.selectRow at ok
   repeat' split at ok
-  all_goals try contradiction
-  all_goals
-    simp only [Except.ok.injEq, Prod.mk.injEq, Option.map_eq_some_iff] at ok
-    obtain ⟨_, _, _, rfl⟩ := ok
+  all_goals simp at ok
+  obtain ⟨_, _, _, rfl⟩ := ok
   exact ⟨rfl, rfl⟩
 
 /-- The classifier through the interrupted row, the exact earlier exchanges
@@ -241,22 +199,18 @@ private theorem registerRows_result (prior : Table) (rows : Array (ReportAt Even
         appendRow interpret observe attempt select evidence z row =
           some (next, List.map Prod.fst ps ++ item :: rest) ∧
         Rounds registry onReceipt s ps u ∧ FinalCall registry onReceipt item u w e) (by
-      intro row b v previous
-      obtain ⟨before, earlier⟩ := b
-      dsimp only
+      intro row ⟨before, earlier⟩ v previous; dsimp only
       cases classified : Core.selectRow observe attempt before ⟨row.ordinal, interpret row.report⟩ with
+      | error failure =>
+        exact .inr ⟨.ok failure, (before, earlier), v, EIO.pure_eq _ v, _,
+          .inl ⟨_, rfl, rfl, rfl, previous⟩⟩
       | ok result =>
         obtain ⟨after, _ | c⟩ := result
-        · dsimp only
-          erw [EIO.bind_of_ok _ (EIO.pure_eq _ v)]
-          exact .inl ⟨(after, earlier), v, by dsimp only; exact EIO.pure_eq _ v,
+        · dsimp only; erw [EIO.bind_of_ok _ (EIO.pure_eq _ v)]
+          exact .inl ⟨(after, earlier), v, EIO.pure_eq _ v,
             by simp [appendRow, classified, Except.toOption, requests], previous⟩
         · obtain ⟨atRow, atAttempt⟩ := selected_citation interpret observe attempt before after row c classified
-          dsimp only
-          erw [EIO.bind_eq]
-          erw [EIO.pure_eq]
-          dsimp only
-          erw [EIO.bind_eq]
+          dsimp only; erw [EIO.bind_eq, EIO.pure_eq]; dsimp only; erw [EIO.bind_eq]
           generalize inner : (forIn (select c) _ _ : IO _) v = innerOut
           rw [← Array.forIn_toList] at inner
           have rowResult := loop (fun (ps : Pairs) => ps.toList.map Prod.fst)
@@ -264,69 +218,51 @@ private theorem registerRows_result (prior : Table) (rows : Array (ReportAt Even
             (fun ps v => Rounds registry onReceipt s ps.toList v) previous
             (fun xs a e w => ∃ ps u, xs = List.map Prod.fst ps ∧
               Rounds registry onReceipt s ps u ∧ FinalCall registry onReceipt (c.intent evidence a) u w e) (by
-              intro a ps u earlier'
-              dsimp only
-              erw [EIO.bind_eq]
+              intro a ps u earlier'; dsimp only; erw [EIO.bind_eq]
               generalize call : (liftM (registry.ensure (c.intent evidence a)).toBaseIO : IO _) u = reply
               cases reply with
-              | error =>
-                erw [EIO.lift_BaseIO_eq] at call
-                cases call
+              | error => exact (EIO.lift_BaseIO_error_absurd call).elim
               | ok reply w =>
                 cases reply with
                 | error cause =>
-                  exact .inr ⟨.ok (.registrationIO row.ordinal cause), ps, w,
-                    by dsimp only [ending]; exact EIO.pure_eq _ w, _, u, rfl,
-                    earlier', by rw [← atRow]; exact .unanswered cause (negative call)⟩
+                  exact .inr ⟨.ok (.registrationIO row.ordinal cause), ps, w, EIO.pure_eq _ w,
+                    _, u, rfl, earlier', atRow ▸ .unanswered cause (negative call)⟩
                 | ok answer =>
                   cases answer with
-                  | conflict =>
-                    exact .inr ⟨.ok (.registrationConflict row.ordinal), ps, w,
-                      by dsimp only [ending]; exact EIO.pure_eq _ w, _, u, rfl,
-                      earlier', by rw [← atRow]; exact .conflict (positive call)⟩
-                  | exhausted =>
-                    exact .inr ⟨.ok (.registrationExhausted row.ordinal), ps, w,
-                      by dsimp only [ending]; exact EIO.pure_eq _ w, _, u, rfl,
-                      earlier', by rw [← atRow]; exact .exhausted (positive call)⟩
                   | registered key =>
-                    dsimp only
-                    erw [EIO.bind_eq]
+                    dsimp only; erw [EIO.bind_eq]
                     cases callback : onReceipt (c.intent evidence a) key w with
                     | ok x y =>
                       cases x
-                      exact .inl ⟨ps.push (_, key), y, by dsimp only; exact EIO.pure_eq _ y, by simp, by
-                        rw [Array.toList_push]; exact .push earlier' (positive call) callback⟩
+                      exact .inl ⟨ps.push (_, key), y, EIO.pure_eq _ y, by simp,
+                        by rw [Array.toList_push]; exact .push earlier' (positive call) callback⟩
                     | error cause y =>
-                      exact .inr ⟨.error cause, ps, y, by dsimp only [ending], _, u, rfl, earlier',
-                        .callback key w cause (positive call) callback⟩)
+                      exact .inr ⟨.error cause, ps, y, rfl, _, u, rfl, earlier',
+                        .callback key w cause (positive call) callback⟩
+                  | conflict =>
+                    exact .inr ⟨.ok (.registrationConflict row.ordinal), ps, w, EIO.pure_eq _ w,
+                      _, u, rfl, earlier', atRow ▸ .conflict (positive call)⟩
+                  | exhausted =>
+                    exact .inr ⟨.ok (.registrationExhausted row.ordinal), ps, w, EIO.pure_eq _ w,
+                      _, u, rfl, earlier', atRow ▸ .exhausted (positive call)⟩)
           rcases rowResult with ⟨ps, w, rfl, order, valid⟩ | ⟨e, ps, w, finish, pre, a, pending, z, parts, fold, stop⟩
           · rw [appends] at order
-            exact .inl ⟨(after, ps), w, by dsimp only; exact EIO.pure_eq _ w, by
-              simp [appendRow, classified, Except.toOption, requests, Option.some.inj order], valid⟩
+            exact .inl ⟨(after, ps), w, EIO.pure_eq _ w,
+              by simp [appendRow, classified, Except.toOption, requests, Option.some.inj order], valid⟩
           · obtain ⟨pairs, u, order, history, missed⟩ := stop
             rw [appends] at fold
             refine .inr ⟨e, (after, ps), w, ?_, pairs, .inr ⟨c.intent evidence a,
               pending.map (c.intent evidence), after, u, atRow, atAttempt,
               ⟨_, (Option.some.inj fold).trans order⟩, ?_, history, missed⟩⟩
-            · cases e with
-              | ok r =>
-                simp only [ending] at finish ⊢
-                rw [finish]
-                exact EIO.pure_eq _ w
-              | error cause =>
-                simp only [ending] at finish ⊢
-                rw [finish]
-            · simp [appendRow, classified, Except.toOption, requests, parts, ← order, ← Option.some.inj fold]
-      | error failure =>
-        exact .inr ⟨.ok failure, (before, earlier), v,
-          by dsimp only [ending]; exact EIO.pure_eq _ v, _, .inl ⟨_, rfl, rfl, rfl, previous⟩⟩)
+            · cases e <;> simp only [ending] at finish ⊢ <;> rw [finish]
+              exact EIO.pure_eq _ w
+            · simp [appendRow, classified, Except.toOption, requests, parts, ← order, ← Option.some.inj fold])
   rcases result with ⟨⟨table, pairs⟩, t, rfl, fold, valid⟩ | ⟨e, c, t, finish, pre, row, tail, z, parts, fold, pairs, stop⟩
-  · dsimp only at ok
-    rw [EIO.pure_eq] at ok
-    exact .inl ⟨table, pairs, t, ok.symm, fold, valid⟩
+  · dsimp only at ok; rw [EIO.pure_eq] at ok; exact .inl ⟨table, pairs, t, ok.symm, fold, valid⟩
   · refine .inr ⟨e, t, pairs, ?_, pre, row, tail, z, parts, fold, stop⟩
-    cases e <;> simp only [ending] at finish ⊢ <;> rw [finish] at ok <;>
-      dsimp only at ok <;> (try rw [EIO.pure_eq] at ok) <;> exact ok.symm
+    cases e <;> simp only [ending] at finish ⊢ <;> rw [finish] at ok
+    · exact ok.symm
+    · dsimp only at ok; rw [EIO.pure_eq] at ok; exact ok.symm
 
 /-- The successful IO loop returns exactly the classifier's table and the
 ordered requests, including every repeated selection. -/
@@ -338,8 +274,7 @@ public theorem registerRows_returns (prior : Table) (rows : Array (ReportAt Even
       some (next, pairs.toList.map Prod.fst) ∧ Rounds registry onReceipt s pairs.toList t := by
   rcases registerRows_result interpret observe registry attempt select evidence onReceipt
       prior rows ok with ⟨_, _, _, eq, fold, valid⟩ | ⟨e, _, _, eq, _⟩
-  · cases eq
-    exact ⟨fold, valid⟩
+  · cases eq; exact ⟨fold, valid⟩
   · cases e <;> cases eq
 
 /-- This loop has no uncaught IO failure except a receipt callback after
@@ -371,8 +306,7 @@ public theorem registerRows_lost (prior : Table) (rows : Array (ReportAt Event))
     unfold Core.selectRow at classified
     repeat' split at classified
     all_goals cases classified
-  · cases last with
-    | unanswered _ lost =>
+  · cases last with | unanswered _ lost =>
       exact ⟨pairs, item, rest, first, row, later, z, next, u, split, ord.symm,
         rfl, producer, fold, starts, step, history, lost⟩
 variable {Source : Type}
@@ -395,27 +329,20 @@ public theorem step_returns [DecidableEq Source] [DecidableEq Event] [DecidableE
       page.state.table = (match progress.cursor.outcome with
         | none => table
         | some outcome => table.finish outcome) := by
-  unfold Core.step at ok
-  obtain ⟨reply, u, poll, rest⟩ := bind_returns ok
-  cases reply with
-  | error => cases (pure_returns rest).1
-  | ok progress =>
-    obtain ⟨_, _, h, rest'⟩ := bind_returns rest
-    obtain ⟨rfl, rfl⟩ := pure_returns h
-    obtain ⟨result, _, reg, last⟩ := bind_returns rest'
-    cases result with
-    | error => cases (pure_returns last).1
-    | ok pair =>
-      obtain ⟨table, pairs⟩ := pair
-      obtain ⟨_, _, h, finish⟩ := bind_returns last
-      obtain ⟨rfl, rfl⟩ := pure_returns h
-      obtain ⟨order, rounds⟩ := registerRows_returns interpret observe registry prior.cursor.attempt
-        select evidence onReceipt prior.table progress.reports table pairs reg
-      refine ⟨progress, _, table, poll, ?_⟩
-      dsimp only at finish
-      cases e : progress.cursor.outcome <;> rw [e] at finish <;>
-        obtain ⟨eq, rfl⟩ := pure_returns finish <;>
-        cases eq <;> exact ⟨order, rounds, rfl, rfl⟩
+  apply Triple.of_ok ok
+  unfold Core.step
+  set_option experimental.vcgen true in
+  vcgen <;> subst_vars <;>
+    first
+    | cases ‹Except.error _ = Except.ok page›
+    | (cases ‹Except.ok _ = Except.ok page›
+       obtain ⟨order, rounds⟩ := registerRows_returns interpret observe registry _
+         select evidence onReceipt prior.table _ _ _ ‹_›
+       refine ⟨_, _, _, ‹_›, order, rounds, rfl, ?_⟩
+       dsimp only; split
+       · first | rfl | (rename_i hOut _ _ _ heq; cases hOut.symm.trans heq)
+       · first | exact (‹∀ o : Terminal, _ = some o → False› _ ‹_›).elim |
+           (rename_i hOut _ _ _ _ heq; cases hOut.symm.trans heq; rfl))
 
 open Hydra.Protocol.ReportMaterialization.Ordered (Prefix session round success prefix_trace checkpoint_iff)
 
@@ -445,29 +372,13 @@ public theorem registerRows_callback (prior : Table) (rows : Array (ReportAt Eve
     interpret observe registry attempt select evidence onReceipt prior rows (.error cause) failed
   rcases stop with ⟨_, eq, _⟩ | ⟨item, rest, next, u, ord, producer, _, step, history, last⟩
   · contradiction
-  cases last with
-  | callback key v _ reply thrown =>
+  cases last with | callback key v _ reply thrown =>
     let p : Prefix (pairs.map Prod.fst ++ item :: rest) (item :: rest) := ⟨pairs, rfl⟩
-    refine ⟨first, row, later, next, _, item, rest, key, u, v, split, ?_, ord, producer,
-      p, history, reply, thrown, by simp [p], ?_⟩
-    · simp only [List.foldlM_append, fold, List.foldlM_cons, List.foldlM_nil,
-        Option.bind_eq_bind, Option.bind_some, step]
-      rfl
-    · intro recorded guard kept
-      have priorKeys : ∀ pair ∈ p.returned, recorded pair.1 pair.2 :=
-        fun pair h => kept pair (List.mem_append_left _ h)
-      have lastKey : recorded item key := kept (item, key) (by simp)
-      exact (Cslib.LTS.MTr.append_iff _).mpr ⟨_, prefix_trace p priorKeys,
-        .stepL (.request p) (.stepL (.receipt p lastKey) (.stepL (.callbackFailed p key) .refl))⟩
-
-private theorem run_base {act : IO α} {f : Except IO.Error α → BaseIO β} (u : World) :
-    (act.toBaseIO >>= f) u = match act u with
-      | .ok x v => f (.ok x) v
-      | .error e v => f (.error e) v := by
-  rw [BaseIO.bind_eq]
-  cases hx : act u with
-  | ok x v => rw [EIO.toBaseIO_eq_ok.mpr hx]
-  | error e v => rw [EIO.toBaseIO_eq_error.mpr hx]
+    refine ⟨first, row, later, next, _, item, rest, key, u, v, split, by simp [List.foldlM_append, fold, step],
+      ord, producer, p, history, reply, thrown, by simp [p], fun recorded guard kept =>
+      (Cslib.LTS.MTr.append_iff _).mpr ⟨_, prefix_trace p fun pair h => kept pair (List.mem_append_left _ h),
+        .stepL (.request p) (.stepL (.receipt p (kept (item, key) (by simp)))
+          (.stepL (.callbackFailed p key) .refl))⟩⟩
 
 omit [DecidableEq Job] [DecidableEq Diagnostic] in
 /-- The page gate used by `consume` skips only empty batches. If notification
@@ -479,18 +390,15 @@ public theorem notify_result (prior : Checkpoint) (page : Page) (notify : Page �
         (page.registrations.toList ≠ [] ∧ notify page u = .ok () result.state))) ∨
     (∃ e, page.registrations.toList ≠ [] ∧ notify page u = .error e result.state ∧
       result.val = (prior, .error (.io e))) := by
-  unfold Core.notify
-  dsimp only
+  unfold Core.notify; dsimp only
   split
-  · rename_i h
-    rw [BaseIO.pure_eq]
-    exact .inl ⟨rfl, .inl ⟨by simpa using h, rfl⟩⟩
+  · rename_i h; rw [BaseIO.pure_eq]; exact .inl ⟨rfl, .inl ⟨by simpa using h, rfl⟩⟩
   · rename_i h
     have nonempty : page.registrations.toList ≠ [] := by simpa using h
-    simp only [run_base]
+    rw [BaseIO.bind_eq]
     cases call : notify page u with
-    | ok a w => cases a; dsimp only; rw [BaseIO.pure_eq]; exact .inl ⟨rfl, .inr ⟨nonempty, rfl⟩⟩
-    | error e w => dsimp only; rw [BaseIO.pure_eq]; exact .inr ⟨e, nonempty, rfl, rfl⟩
+    | ok a w => cases a; rw [EIO.toBaseIO_eq_ok.mpr call]; dsimp only; rw [BaseIO.pure_eq]; exact .inl ⟨rfl, .inr ⟨nonempty, rfl⟩⟩
+    | error e w => rw [EIO.toBaseIO_eq_error.mpr call]; dsimp only; rw [BaseIO.pure_eq]; exact .inr ⟨e, nonempty, rfl, rfl⟩
 
 /-- A successful materialization step followed by the consumer's actual
 notification gate has an ordered session trace over the classifier's

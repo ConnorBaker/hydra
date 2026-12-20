@@ -40,13 +40,10 @@ public theorem Owner.checked_winner {owner : Owner} {pin row handle}
       Decision.read owner.writer pin owner.pool owner.limits row.call .managedWarm u = .ok view t ∧
       view.entry = .pending (some row.assignment) ∧ view.winner = some ⟨row, true⟩ ∧
       view.receipt = some (.recorded (.granted row.assignment)) ∧ view.charged = some true := by
-  apply Triple.of_ok ok
-  unfold check Owner.current Owner.decision
-  vcgen
+  apply Triple.of_ok ok; unfold check Owner.current Owner.decision; vcgen
   · subst_vars; grind
   · subst_vars; grind
-  · subst_vars
-    exact ⟨_, _, by assumption, by assumption, by grind, by grind, by grind, by grind⟩
+  · subst_vars; exact ⟨_, _, by assumption, by assumption, by grind, by grind, by grind, by grind⟩
 
 variable {owner : Owner} {pin : LedgerLineage} {row : HeldPage.Row}
   {handle h : Control.DispatchHandle} {client : WorkerDispatch.Client}
@@ -64,14 +61,8 @@ private theorem connect_send_eq (owner : Owner) (pin : LedgerLineage) (row : Hel
       | .ok _ u => owner.transport.send owner.scope h cmd u := by
   intro h cmd q
   cases hchk : owner.check pin row h q with
-  | error cause u =>
-    apply Triple.BaseIO_of
-    vcgen <;> grind
-  | ok _ u =>
-    cases hsend : owner.transport.send owner.scope h cmd u with
-    | mk val state =>
-      apply Triple.BaseIO_of
-      vcgen <;> grind
+  | error => apply Triple.BaseIO_of; vcgen <;> grind
+  | ok _ u => cases owner.transport.send owner.scope h cmd u; apply Triple.BaseIO_of; vcgen <;> grind
 
 /-- Each call uses the state returned by its own check, including
 transport failures and refused commands. -/
@@ -81,13 +72,9 @@ public theorem Owner.connected (ok : owner.connect pin row handle s = .ok client
       match owner.check pin row h q with
       | .error cause u => ⟨.error (.unobserved cause), u⟩
       | .ok _ u => owner.transport.send owner.scope h cmd u := by
-  apply Triple.of_ok ok
-  unfold Owner.connect
-  vcgen
-  · subst_vars
-    exact ⟨_, by assumption, by assumption⟩
-  · subst_vars
-    exact connect_send_eq owner pin row _ _ _
+  apply Triple.of_ok ok; unfold Owner.connect; vcgen <;> subst_vars
+  · exact ⟨_, by assumption, by assumption⟩
+  · exact connect_send_eq owner pin row _ _ _
 
 /-- A client yielding a reply passed the challenge and used a separate
 verification and charged winner read at this command. The two checks
@@ -104,20 +91,16 @@ public theorem Owner.command_checked {reply : Control.Reply}
       view.receipt = some (.recorded (.granted row.assignment)) ∧ view.charged = some true ∧
       (owner.transport.send owner.scope handle command).toIO v = .ok (.ok reply) b := by
   obtain ⟨⟨x, checked, challenge⟩, run⟩ := connected ok
-  rw [BaseIO.toIO_eq_ok] at sent
-  rw [run] at sent
+  rw [BaseIO.toIO_eq_ok, run] at sent
   cases again : owner.check pin row h a with
   | error => rw [again] at sent; cases sent
   | ok result v =>
     cases result
-    obtain ⟨same, exactHandle, u, view, verified, read, pending, winner, receipt, charged⟩ :=
-      Owner.checked_winner again
+    obtain ⟨same, exactHandle, u, view, verified, read, pending, winner, receipt, charged⟩ := Owner.checked_winner again
     have equal := exactHandle.trans (Owner.checked_winner checked).2.1.symm
-    refine ⟨⟨x, checked, challenge⟩, equal, same, exactHandle, u, v, view,
-      verified, read, pending, winner, receipt, charged, ?_⟩
-    rw [again] at sent
-    rw [BaseIO.toIO_eq_ok, ← equal]
-    exact sent
+    rw [again] at sent; dsimp only at sent; rw [equal, ← BaseIO.toIO_eq_ok] at sent
+    exact ⟨⟨x, checked, challenge⟩, equal, same, exactHandle, u, v, view,
+      verified, read, pending, winner, receipt, charged, sent⟩
 
 /-- If route verification now fails for the challenged dispatch, the
 command ends at that verification, before the winner read or transport. -/
@@ -127,11 +110,7 @@ public theorem Owner.command_refused {cause : IO.Error}
     client.send handle command a = ⟨.error (.unobserved cause), b⟩ := by
   obtain ⟨⟨_, checked, _⟩, run⟩ := connected ok
   obtain ⟨same, exactHandle, _⟩ := Owner.checked_winner checked
-  have stop : owner.check pin row handle a = .error cause b := by
-    unfold Owner.check
-    simp only [same, exactHandle, and_self, ↓reduceIte]
-    rw [EIO.bind_of_error _ failed]
-  rw [run, stop]
+  rw [run]; unfold Owner.check; simp only [same, exactHandle, and_self, ↓reduceIte, EIO.bind_of_error _ failed]
 
 open Hydra.Protocol.WorkerControl
 
@@ -156,13 +135,9 @@ public theorem Owner.start_refused {cause : IO.Error}
   simp only [Option.any_some, beq_self_eq_true, ↓reduceIte]
   have refused : (WorkerDispatch.Client.call client grant .start).run b =
       .ok (.error (.command .start (.unobserved cause))) c := by
-    apply Triple.ok_of
-    unfold WorkerDispatch.Client.call
-    dsimp only [ExceptT.run, ExceptT.mk]
+    apply Triple.ok_of; unfold WorkerDispatch.Client.call; dsimp only [ExceptT.run, ExceptT.mk]
     vcgen <;> simp_all [Except.mapError]
-  rw [ExceptT.run_bind, EIO.bind_of_ok _ refused]
-  apply Triple.ok_of
-  vcgen
+  rw [ExceptT.run_bind, EIO.bind_of_ok _ refused]; apply Triple.ok_of; vcgen
 
 /-- Label each round by its own origin. -/
 public def PendingExchange (verified : Scoped.Origin → Prop) (first second : Scoped.Origin) : Prop :=
@@ -178,9 +153,7 @@ public theorem pending_exchange_iff (verified : Scoped.Origin → Prop) (first s
   constructor
   · rintro ⟨finish, run, done⟩
     obtain ⟨front, before, cmd, after, eq, _⟩ := Exchange.last_observation run done.1
-    have last := congrArg List.getLast? eq
-    simp [Exchange.labels] at last
-    exact last.1.symm
+    have last := congrArg List.getLast? eq; simp [Exchange.labels] at last; exact last.1.symm
   · rintro rfl
     obtain ⟨events, finish, run, done, log, cmds, rfl, _, chain⟩ :=
       Exchange.realizes (verified := verified) (o := first)
@@ -189,9 +162,7 @@ public theorem pending_exchange_iff (verified : Scoped.Origin → Prop) (first s
     obtain ⟨rfl, rfl⟩ := cmds
     obtain ⟨step, tail⟩ := List.isChain_cons_cons.mp chain
     obtain ⟨next, _⟩ := List.isChain_cons_cons.mp tail
-    cases step
-    cases next
-    exact ⟨finish, run, done⟩
+    cases step; cases next; exact ⟨finish, run, done⟩
 
 /-- Pair the two actual checked transports with independently witnessed
 worker calls. Bind must be a rebind at pending. Attribution of these
@@ -221,10 +192,8 @@ public theorem Owner.pending_rebind {Output Decision : Type}
   obtain ⟨_, _, _, _, _, w, _, _, _, _, _, _, _, replied⟩ := Owner.command_checked ok seen
   obtain ⟨left, rebound, _, earlier, pending⟩ := binding v sent
   obtain ⟨right, value, read, phase⟩ := observing w replied
-  obtain ⟨old, cached, held⟩ := Worker.observe_cache earlier
-  rw [pending] at held
-  obtain ⟨rows, cache, entry⟩ := Worker.observe_cache read
-  rw [phase] at entry
+  obtain ⟨old, cached, held⟩ := Worker.observe_cache earlier; rw [pending] at held
+  obtain ⟨rows, cache, entry⟩ := Worker.observe_cache read; rw [phase] at entry
   refine ⟨rebound, ⟨old, cached, held⟩, ⟨rows, cache, entry⟩, ?_⟩
   simp [pending_exchange_iff, left, right]
 

@@ -5,7 +5,6 @@ public import HydraQueue.DurableQueue.Cursor
 import all HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 import all HydraCompletionSQLite.ResourceReserved
 public import HydraFoundationProof.WP
-import all HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 
 /-! The first pass of a named realization scan, before any wrap. -/
 
@@ -24,44 +23,18 @@ public theorem held_initial {exe db : System.FilePath} {pin : Option LedgerLinea
       ((rows = #[] ∧ next = none ∧ v = t ∧ (q = none ∨ ∃ r, q = some r ∧ r < lo)) ∨
        ∃ r, q = some r ∧ lo ≤ r ∧ heldPage exe db r none limit lo pin v = .ok rows t ∧
          next = rows.back?.map (fun last => markerText last.anchor r)) := by
-  unfold heldRound at ok
-  obtain ⟨_, _, valid, ok⟩ := EIO.bind_ok ok
-  unfold checkLimit at valid
-  split at valid
-  case isFalse => rw [EIO.throw_eq] at valid; contradiction
-  rw [EIO.pure_eq] at valid
-  obtain rfl := (EST.Out.ok.inj valid).2
-  dsimp only at ok
-  split at ok
-  case isFalse => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
-  split at ok
-  case isTrue => exact False.elim (by rw [EIO.bind_throw_eq] at ok; cases ok)
-  unfold grantRound at ok
-  dsimp only at ok
-  obtain ⟨q, v, bound, ok⟩ := EIO.bind_ok ok
-  refine ⟨_, q, bound, ?_⟩
-  cases q with
-  | none =>
-    dsimp only at ok
-    rw [EIO.pure_eq] at ok
-    obtain ⟨eq, rfl⟩ := EST.Out.ok.inj ok
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
-    exact .inl ⟨rfl, rfl, rfl, .inl rfl⟩
-  | some r =>
-    dsimp only at ok
-    split at ok
-    · rename_i low
-      rw [EIO.pure_eq] at ok
-      obtain ⟨eq, rfl⟩ := EST.Out.ok.inj ok
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
-      exact .inl ⟨rfl, rfl, rfl, .inr ⟨_, rfl, low⟩⟩
-    · rename_i high
-      obtain ⟨_, _, got, val⟩ := EIO.bind_ok ok
-      rw [EIO.pure_eq] at val
-      obtain ⟨eq, rfl⟩ := EST.Out.ok.inj val
-      obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
-      exact .inr ⟨_, rfl, UInt64.le_iff_toNat_le.mpr (Nat.le_of_not_lt
-        (fun h => high (UInt64.lt_iff_toNat_lt.mpr h))), got, rfl⟩
+  apply Triple.of_ok ok
+  unfold heldRound checkLimit grantRound heldUpper markerText
+  set_option experimental.vcgen true in
+  vcgen <;> subst_vars
+  · cases ‹(_, _) = (_, next)›; exact ⟨_, _, ‹_›, .inl ⟨rfl, rfl, rfl, .inr ⟨_, rfl, ‹_›⟩⟩⟩
+  · cases ‹(_, _) = (_, next)›
+    exact ⟨_, _, ‹_›, .inr ⟨_, rfl, UInt64.le_iff_toNat_le.mpr (Nat.le_of_not_lt
+      fun h => ‹¬_ < lo› (UInt64.lt_iff_toNat_lt.mpr h)), ‹_›, rfl⟩⟩
+  · cases ‹(_, _) = (_, next)›
+    cases ‹Option UInt64› with
+    | none => exact ⟨_, _, ‹_›, .inl ⟨rfl, rfl, rfl, .inl rfl⟩⟩
+    | some r => exact (‹∀ through, some r = some through → False› r rfl).elim
 
 /-- The actual observation and read of one window, before visiting it. -/
 public structure Window where
@@ -152,24 +125,16 @@ private theorem Stable.pages (s : c.Stable n) (enough : n * c.size < c.roster.le
     (c.window i).next = (c.page (i*c.size)).back?.map (fun g => markerText g.anchor c.upper) := by
   induction i with
   | zero =>
-    have ok := s.success 0 h
-    dsimp only at ok
-    rw [s.initial] at ok
+    have ok := s.success 0 h; dsimp only at ok; rw [s.initial] at ok
     obtain ⟨v, q, readMax, cases⟩ := held_initial ok
     obtain ⟨rfl, ge, first⟩ := s.maximum _ _ readMax
-    rcases cases with ⟨_, _, _, impossible⟩ | ⟨r, eq, _, start, marker⟩
-    · rcases impossible with no | ⟨r, rr, lt⟩
-      · contradiction
-      · cases rr
-        exact False.elim ((Nat.not_lt_of_ge (UInt64.le_iff_toNat_le.mp ge))
-          (UInt64.lt_iff_toNat_lt.mp lt))
-    cases eq
-    rw [Nat.zero_mul, marker, first _ _ start]
-    exact ⟨rfl, rfl⟩
+    rcases cases with ⟨_, _, _, no | ⟨r, rr, lt⟩⟩ | ⟨r, eq, _, start, marker⟩
+    · contradiction
+    · cases rr; exact (Nat.not_lt_of_ge (UInt64.le_iff_toNat_le.mp ge) (UInt64.lt_iff_toNat_lt.mp lt)).elim
+    · cases eq; rw [Nat.zero_mul, marker, first _ _ start]; exact ⟨rfl, rfl⟩
   | succ i ih =>
     have within := lt_of_le_of_lt (Nat.mul_le_mul_right c.size h) enough
-    have pos := s.positive
-    rw [Nat.succ_mul] at within
+    have pos := s.positive; rw [Nat.succ_mul] at within
     let j := i*c.size + c.size - 1
     have hj : j < c.roster.length := by unfold j; omega
     have back : (c.page (i*c.size)).back? = some c.roster[j] := by
@@ -177,30 +142,25 @@ private theorem Stable.pages (s : c.Stable n) (enough : n * c.size < c.roster.le
       simp only [page, List.size_toArray, List.length_take, List.length_drop,
         List.getElem?_toArray, List.getElem?_take, List.getElem?_drop]
       rw [ite_eq_left (by omega), show i*c.size + (min c.size (c.roster.length - i*c.size) - 1) = j
-        by unfold j; omega, List.getElem?_eq_some_iff.mpr ⟨hj,rfl⟩]
-    have ok := s.success (i+1) h
-    dsimp only at ok
+        by unfold j; omega, List.getElem?_eq_some_iff.mpr ⟨hj, rfl⟩]
+    have ok := s.success (i+1) h; dsimp only at ok
     have saved : (c.window (i+1)).cursor.after = some (markerText c.roster[j].anchor c.upper) := by
       rw [s.handoff i h, (ih (by omega)).2, back, Option.map_some]
     rw [saved] at ok
-    have full : c.page (j+1) ≠ #[] := by
-      intro empty
+    have full : c.page (j+1) ≠ #[] := fun empty => by
       have eq := congrArg Array.size empty
       simp only [page, List.size_toArray, List.length_take, List.length_drop] at eq
-      change min _ _ = 0 at eq
-      unfold j at eq
-      omega
+      change min _ _ = 0 at eq; unfold j at eq; omega
     have nonempty (v) (e : heldPage c.exe c.db c.upper (some c.roster[j].anchor) c.size c.lo
         (some c.pin) (c.window (i+1)).readAt = .ok #[] v) :=
       full (s.suffix i h j hj _ _ saved e).symm
     obtain ⟨_, _, _, got, marker, cases⟩ := held_step
       (fun v _ _ e _ => (nonempty v e).elim) (s.codec _ (List.getElem_mem hj)) ok
     rcases cases with ⟨_, eq, rfl, _⟩ | ⟨empty, _⟩
-    · rw [marker, eq, s.suffix i h j hj _ _ saved got, show j+1 = (i+1)*c.size by
-        rw [Nat.succ_mul]; unfold j; omega]
+    · rw [marker, eq, s.suffix i h j hj _ _ saved got,
+        show j+1 = (i+1)*c.size by rw [Nat.succ_mul]; unfold j; omega]
       exact ⟨rfl, rfl⟩
-    · subst_vars
-      exact (nonempty _ got).elim
+    · subst_vars; exact (nonempty _ got).elim
 
 /-- The finish continuation passed to the page visitor, with no obligation
 on the visitor to use it. -/
@@ -211,20 +171,15 @@ on the visitor to use it. -/
 /-- An absent marker skips the cursor write. -/
 public theorem finish_empty {β : Type} {w : Window} (empty : w.next = none) (next : IO β) :
     finish w next = next := by
-  unfold finish
-  rw [empty]
+  unfold finish; rw [empty]
 
 /-- The continuation runs after either Boolean result of the revision check. -/
 public theorem finish_compared {β : Type} {w : Window} {s t : World} {won : Bool}
     {token : String} (marker : w.next = some token)
     (compared : w.cursor.advance token s = .ok won t) (next : IO β) :
     finish w next s = next t := by
-  unfold finish
-  rw [marker]
-  dsimp only
-  have hd : (discard (w.cursor.advance token)) s = .ok () t :=
-    EIO.discard_ok_iff.mpr ⟨won, compared⟩
-  rw [EIO.bind_of_ok _ hd]
+  unfold finish; rw [marker]
+  exact EIO.bind_of_ok _ (EIO.discard_ok_iff.mpr ⟨won, compared⟩)
 
 /-- Each successful prefix reduces to the visitor on exactly that slice
 of the roster. No completion or worker response is required. -/
@@ -233,10 +188,8 @@ public theorem Stable.offered (s : c.Stable n) (enough : n * c.size < c.roster.l
     let w := c.window i
     WindowCursor.withPage c.observe c.read visit w.before =
       visit (c.page (i*c.size)) (finish w) w.visitAt := by
-  dsimp only
-  unfold WindowCursor.withPage
-  erw [EIO.bind_of_ok _ (s.observe i h), EIO.bind_of_ok _ (s.success i h)]
-  rw [(s.pages enough i h).1]
+  dsimp only; unfold WindowCursor.withPage
+  erw [EIO.bind_of_ok _ (s.observe i h), EIO.bind_of_ok _ (s.success i h), (s.pages enough i h).1]
   rfl
 
 /-- With an initially absent cursor, position k in the stable roster
@@ -247,11 +200,10 @@ public theorem Stable.first (k : Nat) (s : c.Stable (k / c.size)) (hk : k < c.ro
   have enough := lt_of_le_of_lt (Nat.div_mul_le_self k c.size) hk
   constructor
   · rw [(s.pages enough _ le_rfl).1]
-    have member : (c.page (k / c.size * c.size))[k % c.size]? = some c.roster[k] := by
-      rw [page, List.getElem?_toArray, List.getElem?_take, ite_eq_left (Nat.mod_lt _ s.positive),
-        List.getElem?_drop, Nat.div_add_mod' k c.size]
-      exact List.getElem?_eq_some_iff.mpr ⟨hk, rfl⟩
-    exact Array.mem_of_getElem? member
+    refine Array.mem_of_getElem? (i := k % c.size) ?_
+    rw [page, List.getElem?_toArray, List.getElem?_take, ite_eq_left (Nat.mod_lt _ s.positive),
+      List.getElem?_drop, Nat.div_add_mod' k c.size]
+    exact List.getElem?_eq_some_iff.mpr ⟨hk, rfl⟩
   · intro i hi mem
     rw [(s.pages enough _ hi.le).1] at mem
     obtain ⟨j, hj, eq⟩ := Array.mem_iff_getElem.mp mem
@@ -261,10 +213,9 @@ public theorem Stable.first (k : Nat) (s : c.Stable (k / c.size)) (hk : k < c.ro
     rw [page, List.getElem?_toArray, List.getElem?_take, ite_eq_left (by omega),
       List.getElem?_drop] at atJ
     obtain ⟨valid, same⟩ := List.getElem?_eq_some_iff.mp atJ
-    have sameIndex := (s.distinct.getElem_inj_iff).mp same
+    have sameIndex := s.distinct.getElem_inj_iff.mp same
     have bound := le_trans (Nat.mul_le_mul_right c.size hi) (Nat.div_mul_le_self k c.size)
-    rw [Nat.succ_mul] at bound
-    omega
+    rw [Nat.succ_mul] at bound; omega
 
 local notation "Handle" => Task (Except IO.Error Unit)
 local notation "Start" => RecordedGrant → IO Unit
@@ -277,13 +228,11 @@ private theorem schedule {start : Start} (rows : Array RecordedGrant) (i : Nat)
       tasks.size = acc.size + (rows.size - i) := by
   rw [Array.mapM.map]
   split
-  · rename_i lt
-    let spawned := IO.asTask (prio := .dedicated) (start rows[i]) s
+  · let spawned := IO.asTask (prio := .dedicated) (start rows[i]) s
     obtain ⟨tasks, t, got, size⟩ := schedule (start := start) rows (i+1)
       (acc.push spawned.val) spawned.state
-    refine ⟨tasks, t, EIO.bind_ok_iff.mpr ⟨spawned.val, spawned.state, EIO.lift_BaseIO_eq _ s, got⟩, ?_⟩
-    rw [size, Array.size_push]
-    omega
+    exact ⟨tasks, t, EIO.bind_ok_iff.mpr ⟨spawned.val, spawned.state, EIO.lift_BaseIO_eq _ s, got⟩,
+      by rw [size, Array.size_push]; omega⟩
   · exact ⟨acc, s, EIO.pure_eq _ s, by omega⟩
 termination_by rows.size - i
 
@@ -307,16 +256,10 @@ public theorem Stable.scheduled (s : c.Stable n) (last : n * c.size < c.roster.l
             w.before = waitFor (w.rows.zip (tasks i)) (finish w) t) ∧
       (List.range (n+1)).flatMap (fun i =>
         ((c.window i).rows.zip (tasks i)).toList.map Prod.fst) = c.roster := by
-  have scheduled (i : Nat) := schedule (start := start i) (c.window i).rows 0
+  choose tasks times got size using fun i => schedule (start := start i) (c.window i).rows 0
     (Array.emptyWithCapacity (c.window i).rows.size) (c.window i).visitAt
-  choose tasks times got size using scheduled
-  refine ⟨tasks, ?_, ?_⟩
-  · intro i hi
-    refine ⟨times i, got i, fun waitFor => ?_⟩
-    rw [s.offered last i hi, ← (s.pages last i hi).1]
-    unfold submit
-    apply EIO.bind_of_ok
-    exact got i
+  refine ⟨tasks, fun i hi => ⟨times i, got i, fun waitFor => ?_⟩, ?_⟩
+  · rw [s.offered last i hi, ← (s.pages last i hi).1]; exact EIO.bind_of_ok _ (got i)
   · suffices ∀ k ≤ n+1, (List.range k).flatMap (fun i =>
         ((c.window i).rows.zip (tasks i)).toList.map Prod.fst) = c.roster.take (k*c.size) by
       rw [this _ le_rfl, List.take_of_length_le complete]
@@ -325,10 +268,8 @@ public theorem Stable.scheduled (s : c.Stable n) (last : n * c.size < c.roster.l
     | zero => simp
     | succ k ih =>
       intro hk
-      have bound : (c.window k).rows.toList.length ≤ (tasks k).toList.length := by
-        simp [size k]
       rw [List.range_succ, List.flatMap_append, ih (by omega), List.flatMap_singleton,
-        Array.toList_zip, List.map_fst_zip bound, (s.pages last k (by omega)).1,
+        Array.toList_zip, List.map_fst_zip (by simp [size k]), (s.pages last k (by omega)).1,
         Nat.succ_mul, List.take_add, page, List.toList_toArray]
 
 end Cold

@@ -39,24 +39,16 @@ private theorem ordinals {rows : Array (ReportAt R)} {start stop : Nat}
     ∀ i : Fin rows.size, rows[i].ordinal = start + i.val := by
   rw [← Array.forIn_toList] at run
   suffices ∀ (xs : List (ReportAt R)) n, forIn xs n f = .ok stop →
-      ∀ i : Nat, ∀ h : i < xs.length, xs[i].ordinal = n + i by
-    intro i
-    have eq := this _ _ run i.val (by simp)
-    rw [Array.getElem_toList] at eq
-    exact eq
-  intro xs
-  induction xs with
+      ∀ i : Nat, ∀ h : i < xs.length, xs[i].ordinal = n + i from
+    fun i => Array.getElem_toList _ ▸ this _ _ run i.val (by simp)
+  intro xs; induction xs with
   | nil => simp
   | cons x xs ih =>
-    intro n ok i h
-    rw [List.forIn_cons] at ok
-    obtain ⟨result, one, rest⟩ := bind_ok ok
-    obtain ⟨ord, rfl⟩ := step x n result one
+    intro n ok i h; rw [List.forIn_cons] at ok
+    obtain ⟨result, one, rest⟩ := bind_ok ok; obtain ⟨ord, rfl⟩ := step x n result one
     cases i with
     | zero => simpa using ord
-    | succ i =>
-      have eq := ih (n + 1) rest i (by simpa using h)
-      simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using eq
+    | succ j => simpa [Nat.add_assoc, Nat.add_comm, Nat.add_left_comm] using ih (n + 1) rest j (by simpa using h)
 
 private theorem thrown {α β : Type} (e : Error) (f : α → Except Error β) :
     (throw e >>= f) = .error e := rfl
@@ -198,14 +190,10 @@ public theorem response
   refine ⟨pos, raw, read, ?_⟩
   unfold phase
   by_cases done : progress.cursor.outcome.isSome
-  · rw [ite_eq_left done]
-    have closed := (drained _).mp done
-    rw [next] at closed ⊢
-    exact ⟨.finish _ _ _ good closed, rfl⟩
-  · rw [ite_eq_right done]
-    have pending := mt (drained _).mpr done
-    rw [next] at pending ⊢
-    exact ⟨.more _ _ _ good pending, rfl⟩
+  · have closed := next ▸ (drained _).mp done
+    rw [ite_eq_left done, next]; exact ⟨.finish _ _ _ good closed, rfl⟩
+  · have pending := next ▸ mt (drained _).mpr done
+    rw [ite_eq_right done, next]; exact ⟨.more _ _ _ good pending, rfl⟩
 
 /-- The accepted pull and page have exactly the implementation's delivery
 list. This models the inbox only. Application callbacks are separate. -/
@@ -365,19 +353,13 @@ public theorem terminal [DecidableEq S] [DecidableEq O] [DecidableEq R]
       cursor.terminal.or raw.terminal = some ⟨p.cursor.next, outcome⟩ ∧
       (p.delivery interpret).getLast? = some (.ended ⟨p.cursor.next, outcome, none⟩) := by
   obtain ⟨_, raw, read, _, _, _, next⟩ := observed active run
-  have complete : p.cursor.completedMarker = some ⟨p.cursor.next, outcome⟩ := by
-    have someMarker : ∃ m, p.cursor.completedMarker = some m ∧ m.outcome = outcome := by
-      simpa [Cursor.outcome] using finished
-    obtain ⟨⟨count, value⟩, found, rfl⟩ := someMarker
-    have equal : count = p.cursor.next := by
-      simp [Cursor.completedMarker] at found
-      exact found.2
-    exact equal ▸ found
-  refine ⟨raw, read, ?_, ?_⟩
-  · have atEnd := complete
-    simp [Cursor.completedMarker] at atEnd
-    exact (congrArg EvaluationPages.Cursor.terminal next).symm.trans atEnd
-  · simp [Progress.delivery, complete]
+  obtain ⟨⟨count, value⟩, found, rfl⟩ : ∃ m, p.cursor.completedMarker = some m ∧ m.outcome = outcome := by
+    simpa [Cursor.outcome] using finished
+  have complete : p.cursor.completedMarker = some ⟨p.cursor.next, value⟩ :=
+    (by simp [Cursor.completedMarker] at found; exact found.2 : count = p.cursor.next) ▸ found
+  refine ⟨raw, read, ?_, by simp [Progress.delivery, complete]⟩
+  have atEnd := complete; simp [Cursor.completedMarker] at atEnd
+  exact (congrArg EvaluationPages.Cursor.terminal next).symm.trans atEnd
 
 /-- A retry at the same cursor can use a different reader or limit. This
 path explains the polling observations only, independently of call delivery. -/
@@ -439,6 +421,25 @@ public theorem evidence_exact {seen trusted : Page ByteArray ByteArray ByteArray
 
 variable [DecidableEq α]
 
+private theorem verifyPage_readPage_eq :
+    (handle.verifyPage identify expected).reader.readPage attempt start limit s =
+      (do
+        let answer ← handle.reader.readPage attempt start limit
+        match answer with
+        | .page page =>
+          if page.evidence identify = expected then pure ()
+          else throw (IO.userError "journal page differs from independent evidence")
+        | _ => pure ()
+        pure answer) s := by
+  unfold JournalAuthority.Reader.verifyPage
+  rw [JournalAuthority.Reader.reader_checkPages]
+  unfold JournalAuthority.checkPages
+  dsimp only
+  refine congrArg (fun k => (handle.reader.readPage attempt start limit >>= k) s) (funext fun answer => ?_)
+  cases answer with
+  | page page => dsimp only; split <;> simp
+  | _ => rfl
+
 section
 set_option experimental.vcgen true
 
@@ -448,20 +449,11 @@ public theorem verified_page {page : Page ByteArray ByteArray ByteArray} :
     (handle.verifyPage identify expected).reader.readPage attempt start limit s = .ok (.page page) t ↔
       handle.reader.readPage attempt start limit s = .ok (.page page) t ∧
       page.evidence identify = expected := by
-  unfold JournalAuthority.Reader.verifyPage
-  rw [JournalAuthority.Reader.reader_checkPages]
-  unfold JournalAuthority.checkPages
-  dsimp only
+  rw [verifyPage_readPage_eq]
   constructor
-  · intro run
-    apply Triple.of_ok run
-    vcgen
-    all_goals grind
+  · intro run; apply Triple.of_ok run; vcgen; all_goals grind
   · rintro ⟨read, same⟩
-    rw [EIO.bind_of_ok _ read]
-    simp only [same, ↓reduceIte]
-    apply Triple.ok_of
-    vcgen
+    rw [EIO.bind_of_ok _ read]; dsimp only; rw [ite_eq_left same, EIO.pure_eq]
 
 /-- A mismatch fails after the original read, before polling can consume
 the page. There is no extra read or replacement observation. -/
@@ -470,40 +462,24 @@ public theorem verified_rejection {page : Page ByteArray ByteArray ByteArray}
     (different : page.evidence identify ≠ expected) :
     (handle.verifyPage identify expected).reader.readPage attempt start limit s =
       .error (IO.userError "journal page differs from independent evidence") t := by
-  unfold JournalAuthority.Reader.verifyPage
-  rw [JournalAuthority.Reader.reader_checkPages]
-  unfold JournalAuthority.checkPages
-  dsimp only
-  rw [EIO.bind_of_ok _ read]
-  simp only [different, ↓reduceIte]
-  apply Triple.error_of
-  vcgen
+  rw [verifyPage_readPage_eq, EIO.bind_of_ok _ read]; dsimp only
+  rw [ite_eq_right different, EIO.bind_throw_eq]
 
 /-- Observations without a page keep the original status. -/
 public theorem verified_status {result : ReadResult ByteArray ByteArray ByteArray}
     (read : handle.reader.readPage attempt start limit s = .ok result t)
     (status : ∀ page, result ≠ .page page) :
     (handle.verifyPage identify expected).reader.readPage attempt start limit s = .ok result t := by
-  unfold JournalAuthority.Reader.verifyPage
-  rw [JournalAuthority.Reader.reader_checkPages]
-  unfold JournalAuthority.checkPages
-  dsimp only
-  rw [EIO.bind_of_ok _ read]
-  cases result
-  · apply Triple.ok_of; vcgen
-  · apply Triple.ok_of; vcgen
-  · apply Triple.ok_of; vcgen
-  · exact (status _ rfl).elim
+  rw [verifyPage_readPage_eq, EIO.bind_of_ok _ read]
+  cases result with
+  | page p => exact (status p rfl).elim
+  | _ => exact EIO.pure_eq _ _
 
 /-- Transport exceptions are returned unchanged, with no check or retry. -/
 public theorem verified_failure {cause : IO.Error}
     (failed : handle.reader.readPage attempt start limit s = .error cause t) :
     (handle.verifyPage identify expected).reader.readPage attempt start limit s = .error cause t := by
-  unfold JournalAuthority.Reader.verifyPage
-  rw [JournalAuthority.Reader.reader_checkPages]
-  unfold JournalAuthority.checkPages
-  dsimp only
-  exact EIO.bind_of_error _ failed
+  rw [verifyPage_readPage_eq]; exact EIO.bind_of_error _ failed
 
 end
 

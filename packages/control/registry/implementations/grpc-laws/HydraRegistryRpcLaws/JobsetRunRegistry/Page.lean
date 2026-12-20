@@ -55,10 +55,7 @@ public theorem callback_ok_iff
       registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) = false ∧
       ∃ found, registry.page scope after (min limit Grpc.maxPageSize) u = .ok found v ∧
         encodeReply authority scope Grpc.Result.observed found = .ok body := by
-  unfold callback
-  rw [Grpc.callback_ok_iff admitted]
-  unfold execute
-  dsimp only
+  unfold callback; rw [Grpc.callback_ok_iff admitted]; unfold execute; dsimp only
   cases exceeds : registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) with
   | true =>
     simp only [ite_true, EIO.bind_throw_eq, Bool.true_eq_false, false_and, iff_false]
@@ -66,16 +63,13 @@ public theorem callback_ok_iff
   | false =>
     simp only [Bool.false_eq_true, ite_false, true_and]
     cases port : registry.page scope after (min limit Grpc.maxPageSize) u with
-    | error e w =>
+    | error _ _ =>
       rw [EIO.bind_of_error _ port]
-      constructor
-      · rintro ⟨_, _, impossible, _⟩; cases impossible
-      · rintro ⟨_, impossible, _⟩; cases impossible
-    | ok answer w =>
+      exact ⟨(fun ⟨_, _, h, _⟩ => by cases h), (fun ⟨_, h, _⟩ => by cases h)⟩
+    | ok answer _ =>
       rw [EIO.bind_of_ok _ port, EIO.pure_eq]
-      constructor
-      · rintro ⟨_, _, heq, henc⟩; cases heq; exact ⟨answer, rfl, henc⟩
-      · rintro ⟨found, heq, henc⟩; cases heq; exact ⟨_, _, rfl, henc⟩
+      exact ⟨(fun ⟨_, _, h, henc⟩ => by cases h; exact ⟨answer, rfl, henc⟩),
+        (fun ⟨_, h, henc⟩ => by cases h; exact ⟨_, _, rfl, henc⟩)⟩
 
 /-- The listener checks width before invoking storage. A suitable width
 can still meet a provider outage or an unencodable complete answer. -/
@@ -107,21 +101,19 @@ public theorem Refusal.sent (admitted : Admitted authority scope after limit)
     (failure : Refusal scope after limit authority registry u status v) :
     callback authority registry #[request authority scope after limit] u =
       .ok (ByteArray.empty, status) v ∧ status.code ≠ .ok := by
-  rw [callback, Grpc.methodCallback, Hydra.Transport.Grpc.oneRequest_singleton, Grpc.handle_admitted admitted]
-  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
-  unfold execute
-  dsimp only
+  rw [callback, Grpc.methodCallback, Hydra.Transport.Grpc.oneRequest_singleton, Grpc.handle_admitted admitted,
+    EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq]
+  unfold execute; dsimp only
   cases failure with
   | width tooWide =>
     simp only [tooWide, ite_true, EIO.bind_throw_eq]
-    exact ⟨EIO.pure_eq _ _, by intro impossible; cases impossible⟩
+    exact ⟨EIO.pure_eq _ _, by intro h; cases h⟩
   | outage fits failed =>
     simp only [fits, Bool.false_eq_true, ite_false, EIO.bind_of_error _ failed]
-    exact ⟨EIO.pure_eq _ _, by intro impossible; cases impossible⟩
+    exact ⟨EIO.pure_eq _ _, by intro h; cases h⟩
   | oversized fits answered large =>
-    simp only [fits, Bool.false_eq_true, ite_false, EIO.bind_of_ok _ answered, EIO.pure_eq]
-    rw [large]
-    exact ⟨EIO.pure_eq _ _, by intro impossible; cases impossible⟩
+    simp only [fits, Bool.false_eq_true, ite_false, EIO.bind_of_ok _ answered, EIO.pure_eq, large]
+    exact ⟨trivial, by intro h; cases h⟩
 
 /-- The bounded request on the selected connection, including the Page
 method and the exact exclusive cursor. -/
@@ -167,9 +159,7 @@ public theorem rejected {response : H2.Response}
     decode response s = .error (reason response) s := by
   unfold decode Hydra.Transport.Grpc.unaryBody
   split
-  · rename_i good
-    exfalso
-    apply bad
+  · rename_i good; exfalso; apply bad
     generalize (_root_.Grpc.Client.statusFromHeaders response.headers response.trailers).code = c at *
     cases c <;> first | rfl | cases good
   · exact EIO.bind_throw_eq _ _ _
@@ -179,13 +169,8 @@ passed through unchanged. This alone does not identify its source. -/
 public theorem client_error {cause : IO.Error}
     (received : receive authority endpoint resolve scope (Grpc.Command.page after limit) s = .error cause t) :
     (Grpc.client authority endpoint resolve).page scope after limit s = .error cause t := by
-  unfold Grpc.client
-  dsimp only
-  apply EIO.bind_of_error _
-  unfold Grpc.observed
-  apply EIO.bind_of_error _
-  unfold call
-  exact EIO.bind_of_error _ received
+  unfold Grpc.client Grpc.observed call; dsimp only
+  exact EIO.bind_of_error _ (EIO.bind_of_error _ (EIO.bind_of_error _ received))
 
 private theorem Delivered.failed {response : H2.Response}
     (paired : Delivered authority scope after limit endpoint resolve status response s t)
@@ -195,9 +180,7 @@ private theorem Delivered.failed {response : H2.Response}
   have forwarded := forward response b arrived
   rw [rejected (code ▸ bad)] at forwarded
   apply client_error
-  obtain ⟨size, named, _⟩ := admitted
-  unfold request at size
-  unfold receive
+  obtain ⟨size, named, _⟩ := admitted; unfold request at size; unfold receive
   simp only [named, size, Bool.not_false, decide_true, Bool.and_self, ite_true, Command.method,
     Method.name, service, Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]
   exact (EIO.bind_of_ok _ selected).trans ((EIO.bind_of_ok _ time).trans forwarded)
@@ -245,10 +228,9 @@ public theorem empty_of_body
     (received : receive authority endpoint resolve scope (Grpc.Command.page after limit) s = .ok body t)
     (empty : ObservedRows authority scope body #[]) :
     (Grpc.client authority endpoint resolve).page scope after limit s = .ok #[] t := by
-  unfold Grpc.client
-  dsimp only
-  refine EIO.bind_ok_iff.mpr ⟨#[], t, Grpc.observed_of_receive received empty, ?_⟩
-  refine EIO.bind_ok_iff.mpr ⟨after, t, EIO.pure_eq _ _, ?_⟩
+  unfold Grpc.client; dsimp only
+  refine EIO.bind_ok_iff.mpr ⟨#[], t, Grpc.observed_of_receive received empty,
+    EIO.bind_ok_iff.mpr ⟨after, t, EIO.pure_eq _ _, ?_⟩⟩
   have hdist : Grpc.distinct #[] = true := by decide
   simp [checkBatch, hdist, EIO.pure_eq]
 
@@ -332,15 +314,11 @@ public theorem Exchange.at_cut {calls : List Invocation}
       Issued authority calls ⟨⟨(scope, row.1), row.2.request⟩, row.2.binding⟩ row.2.attempt := by
   have same := (EST.Out.ok.inj ((exchange.provider got).symm.trans served)).1
   rw [same, observe, _root_.Hydra.Semantics.KeysetScan.page]
-  have width : min limit Grpc.maxPageSize = 0 ↔ limit = 0 := by
-    unfold Grpc.maxPageSize
-    omega
-  constructor
-  · simp [← Array.toList_inj, List.take_eq_nil_iff, width,
-      _root_.Hydra.Semantics.KeysetScan.pending, List.filter_eq_nil_iff, Promotion.snapshot]
-  · intro row mem
-    have selected := List.mem_of_mem_take (by simpa only [List.mem_toArray] using mem)
-    exact (cuts scope).origin (List.mem_filter.mp selected).1
+  have width : min limit Grpc.maxPageSize = 0 ↔ limit = 0 := by unfold Grpc.maxPageSize; omega
+  refine ⟨?_, fun row mem => (cuts scope).origin (List.mem_filter.mp (List.mem_of_mem_take
+    (by simpa [List.mem_toArray, _root_.Hydra.Semantics.KeysetScan.pending, Promotion.snapshot] using mem))).1⟩
+  simp [← Array.toList_inj, List.take_eq_nil_iff, width,
+    _root_.Hydra.Semantics.KeysetScan.pending, List.filter_eq_nil_iff, Promotion.snapshot]
 
 /-- Protect the whole prefix through the next row. If the provider serves
 the page of an applied cut, a successful one-row continuation must return
@@ -386,22 +364,16 @@ public theorem commit_of_accepted {calls : List Invocation} {i : Invocation} {tr
         .ok (Grpc.registrationResponse authority scope trigger (.ok (.accepted run))) finish := by
   have accepted := adapter _ _ port
   have stored : (⟨submission, binding, run.attempt⟩ : Run ByteArray ByteArray) = run := by
-    simp [Service.perform, Authority.perform] at accepted
-    split at accepted <;> split at accepted <;> simp_all
-    subst run
-    rfl
+    simp only [Service.perform, Authority.perform] at accepted
+    split at accepted <;> split at accepted <;> simp_all; subst run; rfl
   have issued : Issued authority calls ⟨⟨(scope, trigger), submission⟩, binding⟩ run.attempt := by
-    refine ⟨i, member, request, ?_⟩
-    intro answer last result
-    have eq := (EST.Out.ok.inj (result.symm.trans port)).1
-    exact eq.trans (congrArg _ stored.symm)
+    refine ⟨i, member, request, fun _ _ result =>
+      (EST.Out.ok.inj (result.symm.trans port)).1.trans (congrArg _ stored.symm)⟩
   refine ⟨congrArg Run.request stored.symm, congrArg Run.binding stored.symm,
     ⟨fence, ⟨_, writer, issued, rfl, represented, accepted⟩, positive, later⟩,
     Grpc.methodCallback authority i.registry .register, Grpc.listener_lookup _ _ .register, ?_⟩
   obtain ⟨answer, _, effect, response⟩ := ensure_outcome (i := i) request
-  cases answer with
-  | error _ => rw [effect] at port; cases port
-  | ok r => rw [effect] at port; cases port; exact response
+  cases answer <;> rw [effect] at port <;> cases port; exact response
 
 /-- A paired Page and Register retry can use different listeners. Their
 providers must serve the protected prefix and represent the active writer
@@ -434,16 +406,9 @@ private def history (scope a b binding : ByteArray) (apart : a ≠ b) : View :=
   let last : Entry := (b, ⟨b, b, ⟨2, 0⟩⟩)
   let rows := fun sc => if sc = scope then [first, last] else []
   { rows
-    positive := by
-      intro sc row mem
-      by_cases eq : sc = scope <;> simp [rows, eq] at mem
-      rcases mem with rfl | rfl <;> simp [first, last, invocation]
-    ordered := by
-      intro sc
-      by_cases eq : sc = scope <;> simp [rows, eq, first, last, invocation]
-    unique := by
-      intro sc
-      by_cases eq : sc = scope <;> simp [rows, eq, first, last, apart]
+    positive := by intro sc row mem; by_cases eq : sc = scope <;> simp [rows, eq] at mem; rcases mem with rfl | rfl <;> simp [first, last, invocation]
+    ordered := by intro sc; by_cases eq : sc = scope <;> simp [rows, eq, first, last, invocation]
+    unique := by intro sc; by_cases eq : sc = scope <;> simp [rows, eq, first, last, apart]
     listing := fun sc => (rows sc).toArray
     complete := by simp }
 

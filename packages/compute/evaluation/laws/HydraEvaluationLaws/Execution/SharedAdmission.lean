@@ -134,18 +134,14 @@ public theorem survivor [DecidableEq P]
       remaining.compareGrant receipts granted c = some (.grant (.recorded (.granted 0)), granted) := by
   intro remaining granted
   have kept := (group.withdraw_iff receipts a member b).mpr ⟨live, other⟩
-  have same : remaining.execution = c.call := by
-    unfold remaining withdraw
-    split <;> exact bound
+  have same : remaining.execution = c.call := by unfold remaining withdraw; split <;> exact bound
   have retry (flag : Bool) : remaining.check receipts flag = (some c.call, .pending) := by
     rw [check, ite_eq_right (List.ne_nil_of_mem kept), same]
   obtain ⟨ok, installed, held, _⟩ := admit ready
-  refine ⟨kept, retry true, ?_, held, ?_⟩
-  · simp only [compareGrant, retry, ↓reduceIte, Option.some.injEq]
-    exact Prod.ext ok rfl
-  · simp only [compareGrant, retry, ↓reduceIte, Option.some.injEq]
-    exact granted.replay Context.limit Context.charge authorize eligible c.key c.operation
-      c.call.request (.granted 0) installed.1
+  refine ⟨kept, retry true, by simp [compareGrant, retry]; exact Prod.ext ok rfl, held, ?_⟩
+  simp only [compareGrant, retry, ↓reduceIte, Option.some.injEq]
+  exact granted.replay Context.limit Context.charge authorize eligible c.key c.operation
+    c.call.request (.granted 0) installed.1
 
 /-- Two subscribers. The first owner's withdrawal and delayed receipt
 spare the second, even with equal occurrence tokens. Lose the grant reply
@@ -169,27 +165,17 @@ public theorem two_generations [DecidableEq P] {s : Scope R} {c : Candidate}
   intro ack granted remaining final
   obtain ⟨bound, members, active, _⟩ := group.registered opened
   have ma : a ∈ group.members := by simp [members]
-  have mb : b ∈ remaining.members := by
-    unfold remaining withdraw
-    split <;> simp [members]
-  have hb : (b.key, b.occurrence) ∈ group.reasons ack := by
-    simp [reasons, members, active, ack, other]
-  obtain ⟨kept, pending, ok, held, replay⟩ :=
-    survivor ack group bound a ma _ other hb ready
-  have empty : final.reasons ack = [] := by
-    apply List.eq_nil_iff_forall_not_mem.mpr
-    intro r h
+  have mb : b ∈ remaining.members := by unfold remaining withdraw; split <;> simp [members]
+  have hb : (b.key, b.occurrence) ∈ group.reasons ack := by simp [reasons, members, active, ack, other]
+  obtain ⟨kept, pending, ok, held, replay⟩ := survivor ack group bound a ma _ other hb ready
+  have empty : final.reasons ack = [] := List.eq_nil_iff_forall_not_mem.mpr fun r h => by
     obtain ⟨prev, neB⟩ := (remaining.withdraw_iff ack b mb r).mp h
     obtain ⟨old, neA⟩ := (group.withdraw_iff ack a ma r).mp prev
     simp [reasons, members] at old
-    rcases old.1 with rfl | rfl
-    · exact neA rfl
-    · exact neB rfl
-  refine ⟨kept, pending, ok, held, replay, ?_, ?_, (admit ready).1, final.suppressed ack s c (.inl empty)⟩
-  · rw [check, ite_eq_left empty]
-    rfl
-  · rw [check, ite_eq_left empty]
-    rfl
+    rcases old.1 with rfl | rfl <;> contradiction
+  exact ⟨kept, pending, ok, held, replay,
+    by rw [check, ite_eq_left empty]; rfl, by rw [check, ite_eq_left empty]; rfl,
+    (admit ready).1, final.suppressed ack s c (.inl empty)⟩
 
 section Interruption
 
@@ -245,21 +231,13 @@ public theorem interrupt_iff {Work : Type} (policy : Policy O Work)
   have absent : work ∉ (owing policy journal now).image active ↔
       liveReasons policy journal now active work = ∅ := by
     rw [Set.eq_empty_iff_forall_notMem]
-    constructor
-    · rintro h ⟨k, o⟩ ⟨live, due⟩
-      exact h ⟨k, live, o, due⟩
-    · rintro h ⟨k, live, o, due⟩
-      exact h (k, o) ⟨live, due⟩
+    exact ⟨fun h ⟨k, o⟩ ⟨l, d⟩ => h ⟨k, l, o, d⟩, fun h ⟨k, l, o, d⟩ => h (k, o) ⟨l, d⟩⟩
   simp only [interrupt, reconcile, absent, true_and]
   cases allowed
   · simp
   · simp only [true_and, forall_const]
-    constructor
-    · intro same
-      specialize same .pending
-      split at same <;> split at same <;> simp_all [Phase.advance]
-    · intro eq phase
-      simp only [eq]
+    exact ⟨fun same => by specialize same .pending; split at same <;> split at same <;> simp_all [Phase.advance],
+      fun eq phase => by simp only [eq]⟩
 
 /-- Both rosters register the same prepared call and the same subscriber
 keys and occurrences. Replay the same withdrawals by the first owner and
@@ -283,20 +261,14 @@ public theorem owner_matters :
   intro call a b initial effect ack next
   have still : (effect true).reasons ack = [((b true).key, ())] := rfl
   have gone : (effect false).reasons ack = [] := rfl
-  have kept (phase : Phase) : next true phase = phase := by
-    simp [next, interrupt, still]
-  have stopped (phase : Phase) :
-      next false phase = phase.advance (.revoke : Event Unit) := by
+  have kept (phase : Phase) : next true phase = phase := by simp [next, interrupt, still]
+  have stopped (phase : Phase) : next false phase = phase.advance (.revoke : Event Unit) := by
     simp [next, interrupt, gone]
-  refine ⟨rfl, still, kept _, kept _, stopped _, stopped _, ?_, ?_, ?_⟩
-  · rw [stopped]
-    exact fun h => nomatch h
-  · rw [stopped]
-    exact fun h => nomatch h
-  · intro factors
-    have eq := congrFun (factors (a := true) (b := false) rfl) .pending
-    rw [kept, stopped] at eq
-    nomatch eq
+  refine ⟨rfl, still, kept _, kept _, stopped _, stopped _, ?_, ?_, fun factors => ?_⟩
+  · rw [stopped]; exact fun h => nomatch h
+  · rw [stopped]; exact fun h => nomatch h
+  have eq := congrFun (factors (a := true) (b := false) rfl) .pending
+  rw [kept, stopped] at eq; nomatch eq
 
 end Interruption
 
@@ -332,32 +304,24 @@ public theorem withdrawal_trace {Work : Type}
       (f := fun l c => l.withdraw c.1 c.2)
       (g := fun a c => (requests c.1).withdraw c.1 c.2 a)
       (a := ledger) (b := active) ⟨rfl, rfl, cut⟩
-    rintro ⟨k,p⟩ _ l a ⟨bound,members,live⟩
-    refine ⟨?_, ?_, ?_⟩
-    · unfold withdraw
-      split <;> exact bound
-    · unfold withdraw
-      split <;> exact members
-    · intro r
-      by_cases known : ∃ s ∈ l.members, s.key = k ∧ s.owner = p
-      · obtain ⟨s, hs, rfl, rfl⟩ := known
-        have auth := owners s (members ▸ hs)
-        rw [l.withdraw_iff receipts s hs, live]
-        simp [RequestResolution.Request.withdraw, auth, liveReasons, and_assoc, and_left_comm, and_comm]
-      · push Not at known
-        rw [l.refused k p (fun s hs pair => known s hs pair.1 pair.2), live]
-        by_cases auth : (requests k).authorizesWithdrawal k p
-        · have different : r ∈ liveReasons policy journal now a work → r.1 ≠ k := by
-            intro keep eq
-            obtain ⟨s, hs, key⟩ := List.mem_map.mp (List.mem_filter.mp ((live r).mpr keep)).1
-            have sk : s.key = k := (congrArg Prod.fst key).trans eq
-            have own := (owners s (members ▸ hs)).2
-            rw [sk] at own
-            exact known s hs sk (own.trans auth.2.symm)
-          simp only [RequestResolution.Request.withdraw, auth, ↓reduceIte, liveReasons,
-            Set.mem_ofPred_eq, Set.mem_sdiff, Set.mem_singleton_iff]
-          exact ⟨fun h => ⟨⟨h.1, different h⟩, h.2⟩, fun h => ⟨h.1.1,h.2⟩⟩
-        · rw [RequestResolution.Request.withdrawal_without_authority _ _ _ _ auth]
+    rintro ⟨k, p⟩ _ l a ⟨bound, members, live⟩
+    refine ⟨by unfold withdraw; split <;> exact bound, by unfold withdraw; split <;> exact members, fun r => ?_⟩
+    by_cases known : ∃ s ∈ l.members, s.key = k ∧ s.owner = p
+    · obtain ⟨s, hs, rfl, rfl⟩ := known
+      have auth := owners s (members ▸ hs)
+      rw [l.withdraw_iff receipts s hs, live]
+      simp [RequestResolution.Request.withdraw, auth, liveReasons, and_assoc, and_left_comm, and_comm]
+    · push Not at known
+      rw [l.refused k p (fun s hs pair => known s hs pair.1 pair.2), live]
+      by_cases auth : (requests k).authorizesWithdrawal k p
+      · have different : r ∈ liveReasons policy journal now a work → r.1 ≠ k := fun keep eq => by
+          obtain ⟨s, hs, key⟩ := List.mem_map.mp (List.mem_filter.mp ((live r).mpr keep)).1
+          have sk : s.key = k := (congrArg Prod.fst key).trans eq
+          exact known s hs sk (sk ▸ (owners s (members ▸ hs)).2 |>.trans auth.2.symm)
+        simp only [RequestResolution.Request.withdraw, auth, ↓reduceIte, liveReasons,
+          Set.mem_ofPred_eq, Set.mem_sdiff, Set.mem_singleton_iff]
+        exact ⟨fun h => ⟨⟨h.1, different h⟩, h.2⟩, fun h => ⟨h.1.1, h.2⟩⟩
+      · rw [RequestResolution.Request.withdrawal_without_authority _ _ _ _ auth]
   obtain ⟨bound, _, live⟩ := correct
   refine ⟨bound, live, ?_⟩
   rw [← bound]
@@ -425,27 +389,16 @@ public theorem safe_history_without_interruption_check :
   have initial : Safe policy empty :=
     ⟨fun r => by simp [empty, Capacity.load, policy], fun y => by simp [empty, Phase.holds]⟩
   have reserve : Step policy empty ready := .reserve empty call.key
-  have grant : Step policy ready issued := by
-    apply Step.grant
-    · simp [ready, empty, x, Authorized.State.assign, Authorized.State.reserve, Authorized.State.empty]
-    · rw [Admissible.iff]
-      exact ⟨by simp [ready, empty], trivial, trivial,
-        fun r => by simp [Capacity.load, policy, ready, empty]⟩
+  have grant : Step policy ready issued := Step.grant _ _ _ (by simp [ready, empty, x, Authorized.State.assign, Authorized.State.reserve, Authorized.State.empty])
+    (by rw [Admissible.iff]; exact ⟨by simp [ready, empty], trivial, trivial, fun r => by simp [Capacity.load, policy, ready, empty]⟩)
   have held : x ∈ issued.reservation.held := by simp [issued, State.install]
-  have launch : Step policy issued pending := by
-    apply Step.worker _ _ _ held
-    refine ⟨by simp [issued, State.install], ?_, held, trivial, trivial, trivial⟩
-    simp [issued, State.install, ready, empty, Authorized.State.assign,
-      Authorized.State.reserve, Authorized.State.empty, x]
-  have phase : pending.phase x = .pending := by
-    simp [pending, ExecutionAuthority.State.advance, issued, State.install, Phase.advance]
-  have charged : pending.reservation.held = {x} := by
-    simp [pending, ExecutionAuthority.State.advance, issued, State.install, ready, empty, Phase.advance]
+  have launch : Step policy issued pending := Step.worker _ _ _ held
+    ⟨by simp [issued, State.install], by simp [issued, State.install, ready, empty, Authorized.State.assign, Authorized.State.reserve, Authorized.State.empty, x], held, trivial, trivial, trivial⟩
+  have phase : pending.phase x = .pending := by simp [pending, ExecutionAuthority.State.advance, issued, State.install, Phase.advance]
+  have charged : pending.reservation.held = {x} := by simp [pending, ExecutionAuthority.State.advance, issued, State.install, ready, empty, Phase.advance]
   have revoke : Step policy pending revoked := .worker pending x .revoke (by simp [charged]) trivial
-  have quiet : revoked.phase x = .quiescent := by
-    simp [revoked, ExecutionAuthority.State.advance, phase, Phase.advance]
-  have still : revoked.reservation.held = {x} := by
-    simp [revoked, ExecutionAuthority.State.advance, phase, Phase.advance, charged]
+  have quiet : revoked.phase x = .quiescent := by simp [revoked, ExecutionAuthority.State.advance, phase, Phase.advance]
+  have still : revoked.reservation.held = {x} := by simp [revoked, ExecutionAuthority.State.advance, phase, Phase.advance, charged]
   have finish : Step policy revoked settled := .worker revoked x .settle (by simp [still]) trivial
   have path := (((Relation.ReflTransGen.single reserve).tail grant).tail launch).tail revoke
   exact ⟨rfl, kept, by simp [interrupt, kept, phase], initial, reserve, grant, launch, phase, revoke,
@@ -522,14 +475,12 @@ public theorem subscriber_replay :
     cases change with
     | withdraw key owner =>
       have same : (ledger.withdraw key owner).execution = ledger.execution ∧
-          (ledger.withdraw key owner).members = ledger.members := by
-        unfold withdraw
-        split <;> exact ⟨rfl, rfl⟩
-      have h := ih (ledger.withdraw key owner) journal (same.2.symm ▸ member) known
-      simpa [applyChange, same.1, same.2, withdrawn_iff ledger a member, or_assoc] using h
+          (ledger.withdraw key owner).members = ledger.members := by unfold withdraw; split <;> exact ⟨rfl, rfl⟩
+      simpa [applyChange, same.1, same.2, withdrawn_iff ledger a member, or_assoc] using
+        ih (ledger.withdraw key owner) journal (same.2.symm ▸ member) known
     | acknowledge key token =>
-      have h := ih ledger (journal.acknowledge {(key,token)}) member known
-      simpa [applyChange, TwoStageLedger.Journal.acknowledge, known, or_assoc] using h
+      simpa [applyChange, TwoStageLedger.Journal.acknowledge, known, or_assoc] using
+        ih ledger (journal.acknowledge {(key, token)}) member known
 
 include member known in
 /-- Rebuild receipts for this subscriber from the retained journal.
@@ -658,10 +609,7 @@ public theorem stopping_without_confirmation {Reference : Type*} (events : List 
   | nil => rfl
   | cons e es ih =>
     simp only [List.mem_cons, not_or] at missing
-    rw [List.foldl_cons]
-    have keep : Phase.stopping.advance e = .stopping := by
-      cases e <;> first | rfl | exact (missing.1 rfl).elim
-    rw [keep, ih missing.2]
+    rw [List.foldl_cons, show Phase.stopping.advance e = .stopping from by cases e <;> first | rfl | exact (missing.1 rfl).elim, ih missing.2]
 
 end SubscriberReplay
 

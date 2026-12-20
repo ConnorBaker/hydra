@@ -33,12 +33,6 @@ private theorem recorded {α : Type} {x : IO α} {a : α} {s t : World}
     (ok : x s = .ok a t) : x.toBaseIO s = ⟨.ok a, t⟩ :=
   EIO.toBaseIO_eq_ok.mpr ok
 
-private theorem emptyInsert (key : UInt64 × UInt64) :
-    (∅ : Std.HashSet (UInt64 × UInt64)).containsThenInsert key =
-      (false, (∅ : Std.HashSet (UInt64 × UInt64)).insert key) :=
-  Prod.ext (Std.HashSet.containsThenInsert_fst.trans Std.HashSet.contains_empty)
-    Std.HashSet.containsThenInsert_snd
-
 /-- One eligible placement in the local planning snapshot, bound to the
 original first proposal. Capacity at contact is a separate condition. -/
 public structure Ready (o : Offers) (c : Call) where
@@ -57,66 +51,39 @@ public structure Ready (o : Offers) (c : Call) where
 
 variable {o : Offers} {c : Call}
 
-private theorem advice (h : Ready o c) :
-    ∃ p, o.snapshot.plan = .ok p ∧ p.selected =
-      #[⟨Planning.requestId c.key, h.kind, h.alt⟩] := by
-  let target : Snapshot.Request := ⟨Planning.requestId c.key, h.kind, #[h.alt]⟩
-  have listed : Listed o.snapshot target (fun _ => 0) :=
-    ⟨h.checked, [], [], by simp [h.one, target], by simp, by simp⟩
-  obtain ⟨p, planned, a, ha, hit⟩ := Visits.selected listed h.room
-  simp [target] at ha
-  subst a
-  obtain ⟨_, unique, valid⟩ := o.snapshot.validate_selections p (o.snapshot.plan_valid p planned)
-  refine ⟨p, planned, ?_⟩
-  rw [← Array.toList_inj]
-  simp only [h.one, List.mem_singleton, exists_eq_left] at valid
-  have mem := Array.mem_toList_iff.mpr hit
-  generalize p.selected.toList = xs at *
-  cases xs with
-  | nil => simp at mem
-  | cons x xs =>
-    have same := valid x (by simp)
-    have empty : xs = [] := by
-      cases xs with
-      | nil => rfl
-      | cons y ys =>
-        have other := valid y (by simp)
-        simp [← same.1, ← other.1] at unique
-    subst xs
-    simpa [target] using (List.mem_singleton.mp mem).symm
-
 local notation "Refine" => Planning.OfferedRefinement UInt64 UInt64 String
 local notation "localPlan" => (fun s : Snapshot => pure s.plan : Snapshot → IO (Except String Snapshot.Plan))
 
-private theorem io_pure {α β : Type} (x : α) (k : α → IO β) : (pure x >>= k) = k x := by
-  funext s
-  exact EIO.bind_of_ok _ (EIO.pure_eq x s)
-
-private theorem planned (h : Ready o c) (finish : Refine) {s t : World}
-    (done : ∀ p, finish o p s = .ok .disabled t) :
-    Planning.candidates o localPlan none (some finish) s = ⟨.ok #[c], t⟩ := by
-  obtain ⟨p, first, selected⟩ := advice h
+private theorem invoke_prefix (h : Ready o c) (finish : Refine) (s : World) :
+    ∃ p, o.snapshot.plan = .ok p ∧ o.snapshot.validate p = .ok () ∧
+      p.selected = #[⟨Planning.requestId c.key, h.kind, h.alt⟩] ∧
+      Planning.invoke o localPlan (some finish) s =
+        (ExceptT.lift (finish o p) >>= fun adv => pure adv.result :
+          ExceptT (Planning.Error String) IO _).run s := by
+  let target : Snapshot.Request := ⟨Planning.requestId c.key, h.kind, #[h.alt]⟩
+  obtain ⟨p, first, a, ha, hit⟩ := Visits.selected
+    (⟨h.checked, [], [], by simp [h.one, target], by simp, by simp⟩ :
+      Listed o.snapshot target (fun _ => 0)) h.room
+  simp [target] at ha; subst a
   have ok := o.snapshot.plan_valid p first
-  have reply : Planning.invoke o localPlan (some finish) s = .ok (.ok (p, none)) t := by
-    unfold Planning.invoke
-    rw [ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _
-      (Hydra.WP.ExceptT.lift_ok_iff.mpr (EIO.pure_eq o.snapshot.plan s))]
-    dsimp only [ExceptT.bindCont]
-    rw [first, ExceptT.run_bind]
-    erw [Hydra.WP.EIO.bind_of_ok _ (EIO.pure_eq (Except.ok p) s)]
-    dsimp only [ExceptT.bindCont]
-    rw [ok]
-    dsimp only
-    rw [ExceptT.run_bind]
-    erw [Hydra.WP.EIO.bind_of_ok _
-      (Hydra.WP.ExceptT.lift_ok_iff.mpr (done p))]
-    dsimp only [ExceptT.bindCont, PhaseAdvice.Advice.result]
-    split <;> exact EIO.pure_eq _ t
-  simp only [Planning.candidates, BaseIO.bind_eq, BaseIO.pure_eq, Option.isSome_none,
-    Bool.false_eq_true, ↓reduceIte, EIO.toBaseIO_eq_ok.mpr reply]
-  simp only [Except.mapError, Except.bind, Bind.bind, id,
-    ok, selected]
-  simp [Array.mapM_eq_mapM_toList, List.mapM_cons, h.bound, Except.map]
+  obtain ⟨_, unique, valid⟩ := o.snapshot.validate_selections p ok
+  have sel : p.selected = #[⟨Planning.requestId c.key, h.kind, h.alt⟩] := by
+    rw [← Array.toList_inj]
+    simp only [h.one, List.mem_singleton, exists_eq_left] at valid
+    have mem := Array.mem_toList_iff.mpr hit
+    rcases hxs : p.selected.toList with _ | ⟨x, xs⟩
+    · simp [hxs] at mem
+    · have same := valid x (by simp [hxs])
+      rcases xs with _ | ⟨y, ys⟩
+      · simpa [hxs, target] using (List.mem_singleton.mp (hxs ▸ mem)).symm
+      · have other := valid y (by simp [hxs])
+        simp [← same.1, ← other.1, hxs] at unique
+  refine ⟨p, first, ok, sel, ?_⟩
+  unfold Planning.invoke
+  rw [ExceptT.run_bind, EIO.bind_of_ok _ (ExceptT.lift_ok_iff.mpr (EIO.pure_eq o.snapshot.plan s))]
+  dsimp only [ExceptT.bindCont]; rw [first, ExceptT.run_bind]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq (Except.ok p) s)]
+  dsimp only [ExceptT.bindCont]; rw [ok]; rfl
 
 variable {j : Journal} {a : ReservedStore UInt64 UInt64 String D R}
   {planning : IO (PlanningPass UInt64 UInt64 String)} {auth : Authorize UInt64 UInt64 String}
@@ -156,54 +123,16 @@ private theorem sent (start : Turn j planning pass s f) {g u : World}
     reconcilePass j a planning auth s = ⟨#[.submission c attempt.val], attempt.state⟩ := by
   obtain ⟨b, _, d, e, enter, empty, ready, plan, step⟩ := start.entered
   have send := allow (PreparedGrant.run j a c)
+  have emptyIns (key : UInt64 × UInt64) : (∅ : Std.HashSet (UInt64 × UInt64)).containsThenInsert key =
+      (false, (∅ : Std.HashSet (UInt64 × UInt64)).insert key) :=
+    Prod.ext (Std.HashSet.containsThenInsert_fst.trans Std.HashSet.contains_empty)
+      Std.HashSet.containsThenInsert_snd
   simp only [reconcilePass, BaseIO.bind_eq, enter, Bool.false_eq_true, ↓reduceIte,
     recorded empty, BaseIO.pure_eq, Array.foldl_empty, recoverPending, ← Array.forIn_toList,
     List.forIn_nil, Array.toList_empty, ready, recorded plan, start.batches,
     Std.Legacy.Range.forIn_eq_forIn_range', show ([:2] : Std.Legacy.Range).size = 2 from rfl,
     List.range'_succ, List.forIn_cons, step, Std.HashSet.contains_empty, Bool.or_false,
-    recorded offered, go, emptyInsert, Array.contains_empty, AdmissionLoop.submit, recorded send]
-  rfl
-
-private theorem receipt {u v w : World} (prepared : j.prepare c u = .ok .pending v)
-    (reply : a.grant c.key c.operation c.request v = .ok (.grant (.recorded (.granted 0))) w)
-    (settled : j.settle c (.grant (.recorded (.granted 0))) w = .ok .settled t) :
-    ∃ trace : ReservationGrantTrace.Run c, trace.result = .ok (.grant (.recorded (.granted 0))) ∧
-      PreparedGrant.run j a c u = ⟨.submitted trace (some (.ok .settled)), t⟩ := by
-  let attempt := ReservationGrantTrace.run a c v
-  have result : attempt.val.result = .ok (.grant (.recorded (.granted 0))) := by
-    simp [attempt, ReservationGrantTrace.run, ReservationGrantTrace.submit, BaseIO.bind_eq,
-      ReservationGrantTrace.Run.result, ReservationGrantTrace.data, recorded reply, BaseIO.pure_eq]
-  have next : attempt.state = w := by
-    simp [attempt, ReservationGrantTrace.run, ReservationGrantTrace.submit, BaseIO.bind_eq,
-      recorded reply, BaseIO.pure_eq]
-  refine ⟨_, result, ?_⟩
-  unfold attempt at result next
-  simp only [PreparedGrant.run, BaseIO.bind_eq, recorded prepared, result, next,
-    recorded settled, BaseIO.pure_eq]
-  rfl
-
-private theorem rejected (h : Ready o c) (finish : Refine) {s t : World} {err : IO.Error}
-    (down : ∀ p, finish o p s = .error err t) :
-    Planning.candidates o localPlan none (some finish) s = ⟨.error (.plannerIO err), t⟩ := by
-  obtain ⟨p, first, _⟩ := advice h
-  have ok := o.snapshot.plan_valid p first
-  have reply : Planning.invoke o localPlan (some finish) s = .error err t := by
-    unfold Planning.invoke
-    rw [ExceptT.run_bind, Hydra.WP.EIO.bind_of_ok _
-      (Hydra.WP.ExceptT.lift_ok_iff.mpr (EIO.pure_eq o.snapshot.plan s))]
-    dsimp only [ExceptT.bindCont]
-    rw [first, ExceptT.run_bind]
-    erw [Hydra.WP.EIO.bind_of_ok _ (EIO.pure_eq (Except.ok p) s)]
-    dsimp only [ExceptT.bindCont]
-    rw [ok]
-    dsimp only
-    rw [ExceptT.run_bind]
-    exact EIO.bind_of_error _ (by
-      change (Except.ok <$> finish o p) s = .error err t
-      rw [map_eq_pure_bind]
-      exact EIO.bind_of_error _ (down p))
-  simp only [Planning.candidates, BaseIO.bind_eq, BaseIO.pure_eq, Option.isSome_none,
-    Bool.false_eq_true, ↓reduceIte, EIO.toBaseIO_eq_error.mpr reply]
+    recorded offered, go, emptyIns, Array.contains_empty, AdmissionLoop.submit, recorded send]
   rfl
 
 /-- A single fresh page and captured offers on the indicated pass. The
@@ -278,17 +207,21 @@ private theorem callback_eq (p : Snapshot.Plan) :
 
 private theorem interrupted {err : IO.Error} (down : v.compare v.marker = .error err t) :
     reconcilePass j a planning auth s = ⟨#[.candidateReadFailed err], t⟩ := by
-  apply failed v.entered
-  apply v.captured (.error (.plannerIO err)) t
-  apply rejected v.ready
-  intro p
-  rw [v.callback_eq]
-  erw [EIO.bind_eq]
-  have hd : (discard v.compare) v.marker = .error err t := by
-    apply Triple.error_of
-    set_option experimental.vcgen true in
-    vcgen <;> simp_all
-  rw [hd]
+  refine failed v.entered (v.captured (.error (.plannerIO err)) t ?_)
+  obtain ⟨p, _, _, _, hinv⟩ := invoke_prefix v.ready v.finish v.before
+  have reply : Planning.invoke v.offers localPlan (some v.finish) v.before = .error err t := by
+    rw [hinv, ExceptT.run_bind]
+    refine EIO.bind_of_error _ ?_
+    change (Except.ok <$> v.finish v.offers p) v.before = .error err t
+    rw [map_eq_pure_bind]
+    refine EIO.bind_of_error _ ?_
+    rw [v.callback_eq]
+    refine EIO.bind_of_error _ ?_
+    rw [Functor.discard, LawfulFunctor.map_const]
+    exact EIO.map_of_error _ down
+  simp only [Planning.candidates, BaseIO.bind_eq, BaseIO.pure_eq, Option.isSome_none,
+    Bool.false_eq_true, ↓reduceIte, EIO.toBaseIO_eq_error.mpr reply]
+  rfl
 
 private theorem dispatch {m g u : World} (won : v.compare v.marker = .ok true m)
     (reset : v.reset m = .ok () t)
@@ -296,17 +229,20 @@ private theorem dispatch {m g u : World} (won : v.compare v.marker = .ok true m)
     (allow : ∀ action, auth c action g = .ok (some (action u).val) (action u).state) :
     let attempt := PreparedGrant.run j a c u
     reconcilePass j a planning auth s = ⟨#[.submission c attempt.val], attempt.state⟩ := by
-  refine sent v.entered ?_ go allow
-  apply v.captured (.ok #[c]) t
-  apply planned v.ready
-  intro p
-  rw [v.callback_eq]
-  have hd : (discard v.compare) v.marker = .ok () m := by
-    apply Triple.ok_of
-    set_option experimental.vcgen true in
-    vcgen <;> simp_all
-  rw [EIO.bind_of_ok _ hd, EIO.bind_of_ok _ reset]
-  exact EIO.pure_eq _ t
+  refine sent v.entered (v.captured (.ok #[c]) t ?_) go allow
+  obtain ⟨p, _, ok, selected, hinv⟩ := invoke_prefix v.ready v.finish v.before
+  have reply : Planning.invoke v.offers localPlan (some v.finish) v.before = .ok (.ok (p, none)) t := by
+    rw [hinv, ExceptT.run_bind]
+    have hd : v.finish v.offers p v.before = .ok .disabled t := by
+      rw [v.callback_eq, EIO.bind_of_ok _ (EIO.discard_ok_iff.mpr ⟨true, won⟩), EIO.bind_of_ok _ reset]
+      exact EIO.pure_eq _ t
+    erw [EIO.bind_of_ok _ (ExceptT.lift_ok_iff.mpr hd)]
+    dsimp only [ExceptT.bindCont, PhaseAdvice.Advice.result]
+    split <;> exact EIO.pure_eq _ t
+  simp only [Planning.candidates, BaseIO.bind_eq, BaseIO.pure_eq, Option.isSome_none,
+    Bool.false_eq_true, ↓reduceIte, EIO.toBaseIO_eq_ok.mpr reply]
+  simp only [Except.mapError, Except.bind, Bind.bind, id, ok, selected]
+  simp [Array.mapM_eq_mapM_toList, List.mapM_cons, v.ready.bound, Except.map]
 
 end Visit
 
@@ -329,18 +265,6 @@ public abbrev accept (_ : Reservation.State Key Unit)
 /-- Reference result at the actual protected comparison. -/
 @[expose] public def answer (pool : Pool) (c : Call) : ReservedGrant.Result :=
   (pool.reserveGrant one charge accept accept c.key c.operation (proposal c)).1
-
-private theorem granted {pool : Pool} (first : c.request.expected = none)
-    (free : pool.reservation.held = ∅)
-    (fresh : pool.completion.records (c.key, c.operation) = none)
-    (reserved : pool.completion.authority c.key = .pending none) :
-    answer pool c = .grant (.recorded (.granted 0)) := by
-  unfold answer
-  apply (pool.fresh_grant_iff one charge accept accept c.key c.operation (proposal c) 0 fresh).mpr
-  constructor
-  · simp [Reservation.State.admissible, ReservedGrant.State.reservationProposal, proposal,
-      free, Capacity.withinCapacity, Capacity.load, one, charge, accept]
-  · simp [Authorized.State.assign, proposal, reserved, first]
 
 /-- The live admission wrapper reserves the generation before the
 protected grant. The store may recheck the caller at that boundary. -/
@@ -391,22 +315,35 @@ public theorem after_failure
         ⟨.ok #[.submission c (.submitted trace (some (.ok .settled)))], y⟩ := by
   have failedPass := prior.interrupted (a := reserving a₀) (auth := auth₀) down
   refine ⟨failedPass, ?_⟩
-  have first : c.request.expected = none := by
-    rw [← later.same]
-    rfl
-  have good := granted first free fresh reserved
+  have first : c.request.expected = none := by rw [← later.same]; rfl
+  have good : answer pool c = .grant (.recorded (.granted 0)) := by
+    unfold answer
+    refine (pool.fresh_grant_iff one charge accept accept c.key c.operation (proposal c) 0 fresh).mpr
+      ⟨by simp [Reservation.State.admissible, ReservedGrant.State.reservationProposal, proposal,
+            free, Capacity.withinCapacity, Capacity.load, one, charge, accept],
+       by simp [Authorized.State.assign, proposal, reserved, first]⟩
   rw [good] at compare write
   have reply : (reserving a).grant c.key c.operation c.request v =
       .ok (.grant (.recorded (.granted 0))) x := by
-    unfold reserving
-    dsimp only
-    rw [EIO.bind_of_ok _ reserve, compare]
-  obtain ⟨trace, grantedNow, recordedNow⟩ := receipt prepared reply write
-  refine ⟨trace, grantedNow, ?_⟩
+    simp only [reserving, EIO.bind_of_ok _ reserve, compare]
+  let attempt := ReservationGrantTrace.run (reserving a) c v
+  have hr : attempt.val.result = .ok (.grant (.recorded (.granted 0))) := by
+    simp [attempt, ReservationGrantTrace.run, ReservationGrantTrace.submit, BaseIO.bind_eq,
+      ReservationGrantTrace.Run.result, ReservationGrantTrace.data, recorded reply, BaseIO.pure_eq]
+  have hs : attempt.state = x := by
+    simp [attempt, ReservationGrantTrace.run, ReservationGrantTrace.submit, BaseIO.bind_eq,
+      recorded reply, BaseIO.pure_eq]
+  have recordedNow : PreparedGrant.run j (reserving a) c u =
+      ⟨.submitted attempt.val (some (.ok .settled)), y⟩ := by
+    unfold attempt at hr hs
+    simp only [PreparedGrant.run, BaseIO.bind_eq, recorded prepared, hr, hs, recorded write, BaseIO.pure_eq]
+    rfl
   have again := later.dispatch (a := reserving a) won reset go allow
   have bad : (#[AdmissionLoop.Observation.candidateReadFailed (OperationId := UInt64)
       (Claimant := UInt64) (Descriptor := String) err]).findSome? AdmissionLoop.Observation.unavailable =
       some err := by simp [AdmissionLoop.Observation.unavailable]
-  simp only [retry, BaseIO.bind_eq, failedPass, bad, recorded wake, again, recordedNow, BaseIO.pure_eq]
+  exact ⟨attempt.val, hr, by
+    simp only [retry, BaseIO.bind_eq, failedPass, bad, recorded wake, again, recordedNow,
+      BaseIO.pure_eq]⟩
 
 end Hydra.Controller.DurableQueue.RegistrationService.Retry

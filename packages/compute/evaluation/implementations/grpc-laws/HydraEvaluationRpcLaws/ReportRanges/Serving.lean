@@ -17,9 +17,9 @@ The callback and client can enforce different reconstruction budgets. -/
 
 open Hydra.Evaluator.Grpc (ReadEnv ReadM ReadError)
 open Hydra.Evaluator.ReportRanges (World)
+open Hydra.WP hiding World
 
 section
-open scoped Hydra.WP
 set_option experimental.vcgen true
 
 private theorem readM_throw_bind {α β : Type} (e : ReadError) (k : α → ReadM β) (env : ReadEnv) :
@@ -35,7 +35,22 @@ private theorem readM_read_bind {α : Type} (k : ReadEnv → ReadM α) (env : Re
 
 private theorem readM_bind_ok {α β : Type} {env : ReadEnv} {x : ReadM α} {k : α → ReadM β} {v : Except ReadError β} {s t : World} (ok : (x >>= k).run env s = .ok v t) :
     (∃ a m, x.run env s = .ok (.ok a) m ∧ (k a).run env m = .ok v t) ∨ (∃ e, x.run env s = .ok (.error e) t ∧ v = .error e) := by
-  obtain ⟨a, m, hx, hk⟩ := Hydra.WP.EIO.bind_ok ok; cases a with | ok a' => exact .inl ⟨a', m, hx, hk⟩ | error e => obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok hk; exact .inr ⟨e, hx, rfl⟩
+  obtain ⟨a, m, hx, hk⟩ := EIO.bind_ok ok; cases a with | ok a' => exact .inl ⟨a', m, hx, hk⟩ | error e => obtain ⟨rfl, rfl⟩ := EIO.pure_ok hk; exact .inr ⟨e, hx, rfl⟩
+
+private theorem BlobCalls.all {Ext : Type} {r : Hydra.Evaluator.ReportRanges.Request}
+    {read : Nat → Ext → IO (Except ε (Hydra.Evaluator.ReportRanges.Fragment × Ext))}
+    {initialExt ext : Ext} {s after : World} {fs : List Hydra.Evaluator.ReportRanges.Fragment} {sess : Hydra.Evaluator.ReportRanges.Session r}
+    {P : Hydra.Evaluator.ReportRanges.Fragment → Prop}
+    (step : ∀ {prior : Hydra.Evaluator.ReportRanges.Session r} {next f prevExt nextExt w0 w1},
+      Hydra.Evaluator.ReportRanges.Returns (read prior.bytes.size prevExt) w0 (.ok (f, nextExt)) w1 →
+      prior.accept f = some next → P f)
+    (bc : Hydra.Evaluator.ReportRanges.BlobCalls r read initialExt s fs sess ext after) : ∀ f ∈ fs, P f := by
+  induction bc with
+  | start => simp
+  | @step _ _ f _ _ _ _ _ _ ret acc ih =>
+    intro g mem; rcases List.mem_cons.mp mem with rfl | prev
+    · exact step ret acc
+    · exact ih g prev
 
 namespace Hydra.Evaluator.Grpc.Qualified
 open PageWire
@@ -50,14 +65,12 @@ private theorem extracted {kind : ReadMethod} {id : JournalAuthority.Id} {bytes 
 private theorem callRead_qualified {endpoint : Endpoint} {deadline : Nat} {kind : ReadMethod} {id : JournalAuthority.Id} {packet : ByteArray} (small : packet.size ≤ maxRequestBytes) :
     callRead endpoint deadline kind (some id) packet = (readUnary endpoint deadline kind.qualified (ReadMethod.wrap kind id.val packet) (maxPageBytes + kind.allowance) >>=
       ExceptT.bindCont fun bs => Pure.pure (f := IO) ((ReadMethod.extract kind id bs).mapError ReadError.invalidReply)) := by
-  unfold callRead callReadM; rw [ite_eq_right (Nat.not_lt_of_le small)]; dsimp only; rw [readM_read_bind]; dsimp only [ReaderT.run, liftInvalidReply, liftReadIO, ExceptT.mk]
-  change (ExceptT.run (ReaderT.run (readUnaryM kind.qualified (ReadMethod.wrap kind id.val packet) (maxPageBytes + kind.allowance))
-      { endpoint := endpoint, deadline := deadline, authority := some id }) >>=
-    ExceptT.bindCont fun bs => Pure.pure (f := IO) ((ReadMethod.extract kind id bs).mapError ReadError.invalidReply)) = _
-  rw [show ExceptT.run (ReaderT.run (readUnaryM kind.qualified (ReadMethod.wrap kind id.val packet) (maxPageBytes + kind.allowance))
-      { endpoint := endpoint, deadline := deadline, authority := some id }) =
+  unfold callRead callReadM; rw [ite_eq_right (Nat.not_lt_of_le small)]; dsimp only; rw [readM_read_bind]; dsimp only [Bind.bind, ReaderT.bind, ReaderT.run, liftInvalidReply, liftReadIO, ExceptT.mk]
+  rw [show readUnaryM kind.qualified (ReadMethod.wrap kind id.val packet) (maxPageBytes + kind.allowance)
+      { endpoint := endpoint, deadline := deadline, authority := some id } =
       readUnary endpoint deadline kind.qualified (ReadMethod.wrap kind id.val packet) (maxPageBytes + kind.allowance) from by
-    unfold readUnary readUnaryM; rw [readM_read_bind, readM_read_bind]; rfl]
+    change ReaderT.run (readUnaryM kind.qualified (ReadMethod.wrap kind id.val packet) (maxPageBytes + kind.allowance)) _ = _
+    unfold readUnary readUnaryM; rw [readM_read_bind, readM_read_bind]; rfl]; rfl
 
 /-- Qualified success fixes the unary payload, request and IO boundary. -/
 public theorem received {endpoint : Endpoint} {deadline : Nat} {kind : ReadMethod} {id : JournalAuthority.Id} {packet body : ByteArray} {echo : Option String} {s t : World}
@@ -102,9 +115,6 @@ public theorem PairedSlice.invocation {α : Type} {endpoint : Endpoint} {deadlin
   obtain ⟨⟨a, b, served⟩, envelope, decoded, unique⟩ := paired _ _ _ (received call); obtain ⟨same, reply, answer, encoded⟩ := invoked served envelope
   exact ⟨same, decoded, a, b, reply, answer, fun _ checked eq => unique _ _ valid checked rfl (eq ▸ encoded)⟩
 
-private theorem readerResult {α : Type} (op : IO α) {s t : World} {r : Except IO.Error α} (got : (liftM op.toBaseIO : IO (Except IO.Error α)) s = .ok r t) :
-    (∃ e, r = .error e) ∨ ∃ v, r = .ok v ∧ op s = .ok v t := by apply Hydra.WP.Triple.of_ok got; vcgen; all_goals grind
-
 /-- A qualified blob-range client call and canonical payload decode at one byte offset. -/
 public def DecodedBlob (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (query : BlobQuery) (offset budget : Nat) (s t : World) (echo : Option String) (payload : BlobPayload) : Prop :=
   ∃ bytes, Returns (callRead endpoint deadline .blob (some id) (encodeBlobRequest attempt query offset maxChunkBytes)) s (.ok (echo, bytes)) t ∧ decodeBlobPayload attempt query offset budget bytes = .ok payload
@@ -140,29 +150,15 @@ public def PairedBlob (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthor
 private theorem serveBlobResult_ok {Header Seal : Type} {attempt : Journal.Attempt} {query : BlobQuery} {offset limit budget : Nat} {notFound : String} {read : IO (Journal.BlobChunkResult Header Seal)}
     {check : Journal.BlobChunk Header Seal → Except String BlobPayload} {reply : ByteArray} {s t : World} (sent : serveBlobResult attempt query offset limit budget notFound read check s = .ok (reply, .ok) t) :
     ∃ chunk payload, read s = .ok (.chunk chunk) t ∧ check chunk = .ok payload ∧ validateBlobPayload attempt query offset limit budget payload = .ok () ∧ reply = encodeBlobPayload payload := by
-  unfold serveBlobResult at sent; obtain ⟨_, w, got, rest⟩ := Hydra.WP.EIO.bind_ok sent; rcases readerResult read got with ⟨_, rfl⟩ | ⟨found, rfl, h⟩; · cases (Hydra.WP.EIO.pure_ok rest).1
-  cases found with | absent | tooLarge => cases (Hydra.WP.EIO.pure_ok rest).1 | chunk chunk =>
-    dsimp only at rest; cases hchk : check chunk with | error => rw [hchk] at rest; cases (Hydra.WP.EIO.pure_ok rest).1 | ok payload =>
-      rw [hchk] at rest
-      have hRest : (match validateBlobPayload attempt query offset limit budget payload with
-          | .error msg => Pure.pure (f := IO) (ByteArray.empty, _root_.Grpc.Status.internal msg)
-          | _ =>
-            let bytes := encodeBlobPayload payload
-            if bytes.size > maxPageBytes then Pure.pure (f := IO) (ByteArray.empty, _root_.Grpc.Status.resourceExhausted "blob range reply is too large")
-            else Pure.pure (f := IO) (bytes, _root_.Grpc.Status.ok)) w = .ok (reply, .ok) t := by
-        dsimp only at rest
-        cases payload with
-        | report _ =>
-          dsimp only at rest; split at rest
-          · cases (Hydra.WP.EIO.pure_ok rest).1
-          · exact rest
-        | terminal _ | record _ | openSource _ => exact rest
-      cases hval : validateBlobPayload attempt query offset limit budget payload with
-      | error => rw [hval] at hRest; cases (Hydra.WP.EIO.pure_ok hRest).1
-      | ok u =>
-        cases u; rw [hval] at hRest; dsimp only at hRest; split at hRest
-        · cases (Hydra.WP.EIO.pure_ok hRest).1
-        · obtain ⟨hp, rfl⟩ := Hydra.WP.EIO.pure_ok hRest; cases hp; exact ⟨chunk, payload, h, hchk, hval, rfl⟩
+  apply Triple.of_ok sent
+  unfold serveBlobResult
+  vcgen <;> simp_all [_root_.Grpc.Status.ok, _root_.Grpc.Status.internal,
+    _root_.Grpc.Status.resourceExhausted, _root_.Grpc.Status.unavailable]
+  all_goals
+    have hok : ∀ {e : Except String PUnit}, (∀ m, e ≠ .error m) → e = .ok () :=
+      fun {e} h => match e with | .ok () => rfl | .error m => (h m rfl).elim
+    dsimp only [bytes] at *
+    simp_all [hok ‹∀ m, _ ≠ .error m›]
 
 /-- Dispatch witness matching a decoded `BlobPayload` to its configured `BlobHandlers` arm. -/
 @[expose] public def BlobMatch (handlers : BlobHandlers) (attempt : Journal.Attempt) (offset serverBudget : Nat) (payload : BlobPayload) : BlobQuery → Prop
@@ -178,11 +174,9 @@ public theorem associated_blob {endpoint : Endpoint} {deadline : Nat} {server id
     server = id ∧ validateBlobPayload attempt query offset maxChunkBytes clientBudget payload = .ok () ∧ validateBlobPayload attempt query offset maxChunkBytes serverBudget payload = .ok () ∧ BlobMatch handlers attempt offset serverBudget payload query := by
   obtain ⟨bytes, call, ok⟩ := decoded; obtain ⟨valid, canonical⟩ := decodeBlobPayload_ok ok; rw [← canonical] at call
   obtain ⟨same, requestOk, _, _, _, answer, unique⟩ := paired.invocation call valid; split at answer; · cases (Hydra.WP.EIO.pure_ok answer).1
-  erw [requestOk] at answer; dsimp only at answer; cases query with
-  | report _ => cases h : handlers.report? with | none => rw [h] at answer; cases (Hydra.WP.EIO.pure_ok answer).1 | some _ => rw [h] at answer; obtain ⟨c, _, inv, hchk, chk, rfl⟩ := serveBlobResult_ok answer; cases hchk; cases unique _ chk rfl; exact ⟨same, valid, chk, _, c, _, _, h, rfl, inv⟩
-  | terminal _ => cases h : handlers.terminal? with | none => rw [h] at answer; cases (Hydra.WP.EIO.pure_ok answer).1 | some _ => rw [h] at answer; obtain ⟨c, _, inv, hchk, chk, rfl⟩ := serveBlobResult_ok answer; cases hchk; cases unique _ chk rfl; exact ⟨same, valid, chk, _, c, _, _, h, rfl, inv⟩
-  | record _ _ => cases h : handlers.record? with | none => rw [h] at answer; cases (Hydra.WP.EIO.pure_ok answer).1 | some _ => rw [h] at answer; obtain ⟨c, _, inv, hchk, chk, rfl⟩ := serveBlobResult_ok answer; cases hchk; cases unique _ chk rfl; exact ⟨same, valid, chk, _, c, _, _, h, rfl, inv⟩
-  | openSource _ => cases h : handlers.openSource? with | none => rw [h] at answer; cases (Hydra.WP.EIO.pure_ok answer).1 | some _ => rw [h] at answer; obtain ⟨c, _, inv, hchk, chk, rfl⟩ := serveBlobResult_ok answer; cases hchk; cases unique _ chk rfl; exact ⟨same, valid, chk, _, c, _, _, h, rfl, inv⟩
+  erw [requestOk] at answer; dsimp only at answer
+  cases query <;> [cases h : handlers.report?; cases h : handlers.terminal?; cases h : handlers.record?; cases h : handlers.openSource?] <;>
+    (rw [h] at answer; first | cases congrArg (·.2.code) (EIO.pure_ok answer).1 | (obtain ⟨c, _, inv, hchk, chk, rfl⟩ := serveBlobResult_ok answer; cases hchk; cases unique _ chk rfl; exact ⟨same, valid, chk, _, c, _, _, h, rfl, inv⟩))
 /-- Observable non-OK outcomes of `serveBlobResult` for a given `notFound` message. -/
 public inductive BlobRefusal {Header Seal : Type} (notFound : String) (op : IO (Journal.BlobChunkResult Header Seal)) (before after : World) : _root_.Grpc.Status → Prop where
   /-- The reader reported no slice at the requested position. -/ | absent (observed : op before = .ok .absent after) : BlobRefusal notFound op before after { code := .notFound, message := notFound }
@@ -237,18 +231,15 @@ private theorem complete_trace_pin {r : ReportRanges.Request} {fs : List ReportR
   obtain ⟨firstOff, hdr⟩ := (eqrev ▸ tr).first_header; obtain ⟨f0, hLast, hSup⟩ := sup; have sameF : f0 = first := by simpa [eqrev] using hLast.symm
   subst f0
   have pin : ∀ h, sess.header = some h → ∀ f ∈ fs, f.chunk.header.source = h.source := by
-    clear sizeEq eqrev firstOff hdr hSup sameF nonempty later first
-    induction tr with
+    clear sizeEq eqrev firstOff hdr hSup sameF nonempty later first; induction tr with
     | start => simp [ReportRanges.Session.start]
     | @step prior _ _ _ prev accepted ih =>
-      unfold ReportRanges.Session.accept at accepted; split at accepted <;> [rename_i valid; contradiction]
-      cases accepted; intro h hh g mem; cases old : prior.header with
+      unfold ReportRanges.Session.accept at accepted; split at accepted <;> [rename_i valid; contradiction]; cases accepted; intro h hh g mem; cases old : prior.header with
       | none => cases prev with
-        | start => simp only [List.mem_cons, List.not_mem_nil, or_false] at mem; subst mem; simp only [old, Option.getD_none, Option.some.injEq] at hh; subst h; rfl
+        | start => simp only [List.mem_cons, List.not_mem_nil, or_false] at mem; cases mem; cases hh; rfl
         | step _ a => unfold ReportRanges.Session.accept at a; split at a <;> cases a; simp at old
       | some h0 =>
-        simp only [old, Option.getD_some, Option.some.injEq] at hh; subst h
-        rcases List.mem_cons.mp mem with rfl | earlier
+        simp only [old, Option.getD_some, Option.some.injEq] at hh; subst h; rcases List.mem_cons.mp mem with rfl | earlier
         · simp [ReportRanges.Session.valid, old, ReportRanges.Header.agrees] at valid; grind
         · exact ih h0 old g earlier
   exact Journal.retained_report_of_complete_prefix data sess.bytes (tr.prefix fun f mem => hSup f mem (by simpa [eqrev] using pin _ hdr f mem)) sizeEq
@@ -359,10 +350,10 @@ public def openRead (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthorit
   match res with | .error err => return .error err | .ok (echo, .openSource c) => return .ok (fragment echo c, ()) | .ok _ => return .error (.invalidReply "unexpected blob payload kind")
 private theorem openRead_ok {offset : Nat} {s t : World} {frag : ReportRanges.Fragment} {u : Unit} (ok : Returns (openRead endpoint deadline id attempt ordinal clientBudget absent offset ()) s (.ok (frag, u)) t) :
     ∃ tag c, Decoded endpoint deadline id attempt ordinal offset clientBudget s t tag c ∧ frag = fragment tag c := by
-  unfold Returns openRead at ok; obtain ⟨res, _, hTry, hMatch⟩ := Hydra.WP.EIO.bind_ok ok; rcases res with err | ⟨tag, payload⟩; · cases (Hydra.WP.EIO.pure_ok hMatch).1
+  unfold Returns openRead at ok; obtain ⟨res, _, hTry, hMatch⟩ := EIO.bind_ok ok; rcases res with err | ⟨tag, payload⟩; · cases (EIO.pure_ok hMatch).1
   cases payload with
-  | openSource c => obtain ⟨hp, rfl⟩ := Hydra.WP.EIO.pure_ok hMatch; cases hp; exact ⟨tag, c, Qualified.decoded_of_callBlobM (Qualified.try_callBlobM_ok hTry (fun e => by cases e <;> exact ⟨_, rfl⟩)), rfl⟩
-  | report _ | terminal _ | record _ => cases (Hydra.WP.EIO.pure_ok hMatch).1
+  | openSource c => obtain ⟨hp, rfl⟩ := EIO.pure_ok hMatch; cases hp; exact ⟨tag, c, Qualified.decoded_of_callBlobM (Qualified.try_callBlobM_ok hTry (fun e => by cases e <;> exact ⟨_, rfl⟩)), rfl⟩
+  | report _ | terminal _ | record _ => cases (EIO.pure_ok hMatch).1
 /-- Any successful `readOpenSource` produces an unmarked page at the requested ordinal. -/
 public theorem readOpenSource_page {s t : World} {echo : Option String} {result : BytesResult} (ok : Returns (readOpenSource endpoint deadline attempt ordinal (some id) clientBudget absent) s (.ok (echo, result)) t) :
     ∃ bytes, result = .page ⟨attempt, bytes, ordinal, #[], none⟩ := by
@@ -376,20 +367,19 @@ public theorem reconstructed {serverBudget : Nat} {server : JournalAuthority.Id}
       first.header.sourceSize ≤ clientBudget ∧ first.header.sourceSize ≤ serverBudget ∧ ∀ source, Slices reader attempt ordinal serverBudget first.header.snapshot source → echo = some id.val ∧ source.size ≤ clientBudget ∧ source.size ≤ serverBudget ∧ result = .page ⟨attempt, source, ordinal, #[], none⟩ := by
   unfold Returns readOpenSource at ok; obtain ⟨fs, sess, ext, calls, tr, ⟨_, _, eqfs, fin⟩, _⟩ := ReportRanges.pullBlobM_trace ok; cases ext
   change ReportRanges.BlobCalls _ (openRead endpoint deadline id attempt ordinal clientBudget absent) () s fs sess () t at calls
-  have each : ∀ {fs' sess' ext' after'} (bc : ReportRanges.BlobCalls ⟨some id.val, attempt, ordinal, maxChunkBytes⟩ (openRead endpoint deadline id attempt ordinal clientBudget absent) () s fs' sess' ext' after'),
-      ∀ f ∈ fs', ∃ u v tag c, Decoded endpoint deadline id attempt ordinal f.chunk.offset clientBudget u v tag c ∧ f = fragment tag c := by
-    intro _ _ _ _ bc; induction bc with | start => simp | @step _ _ _ _ _ _ _ _ _ ret acc ih =>
-      intro g mem; rcases List.mem_cons.mp mem with rfl | prev
-      · obtain ⟨tag, c, dec, eq⟩ := openRead_ok ret; rw [(ReportRanges.Session.checked acc).2.2.2.1]; exact ⟨_, _, tag, c, dec, eq⟩
-      · exact ih g prev
+  have each := BlobCalls.all (r := ⟨some id.val, attempt, ordinal, maxChunkBytes⟩)
+    (read := openRead endpoint deadline id attempt ordinal clientBudget absent)
+    (P := fun f => ∃ u v tag c, Decoded endpoint deadline id attempt ordinal f.chunk.offset clientBudget u v tag c ∧ f = fragment tag c)
+    (fun ret acc => by
+      obtain ⟨tag, c, dec, eq⟩ := openRead_ok ret; rw [(ReportRanges.Session.checked acc).2.2.2.1]; exact ⟨_, _, tag, c, dec, eq⟩) calls
   obtain ⟨_, firstFrag, hLast⟩ : ∃ later firstFrag, fs = later ++ [firstFrag] := by cases fs using List.reverseRecOn with | nil => cases eqfs | append_singleton l f => exact ⟨l, f, rfl⟩
-  obtain ⟨zeroOff, hdr⟩ := (hLast ▸ tr).first_header; obtain ⟨_, _, _, first, dec0, eq0⟩ := each calls firstFrag (by rw [hLast]; simp)
+  obtain ⟨zeroOff, hdr⟩ := (hLast ▸ tr).first_header; obtain ⟨_, _, _, first, dec0, eq0⟩ := each firstFrag (by rw [hLast]; simp)
   rw [zeroOff] at dec0; obtain ⟨same, cf, sf, a0, b0, resp0⟩ := associated paired dec0; obtain ⟨_, _, dOk0⟩ := dec0; obtain ⟨att0, ord0, off0, _⟩ := checked (Qualified.decodeBlobPayload_ok dOk0).1
   refine ⟨same, first, a0, b0, resp0, att0, ord0, off0, cf, sf, fun source stored => ?_⟩; dsimp only at fin; split at fin; case isFalse => simp at fin
   rename_i fullLen; have sizeEq : sess.bytes.size = first.header.sourceSize := by simpa [hdr, eq0, fragment] using beq_iff_eq.mp fullLen
   have len0 : first.header.sourceSize = source.size := (stored _ _ _ _ resp0 rfl).1
   have bytesEq := Qualified.complete_trace_pin tr (by rw [eqfs]; simp) (sizeEq.trans len0) ⟨firstFrag, by simp [hLast], fun f mem hPin _ _ _ => by
-    obtain ⟨_, _, _, _, dec, rfl⟩ := each calls f mem; obtain ⟨_, _, _, _, _, resp⟩ := associated paired dec
+    obtain ⟨_, _, _, _, dec, rfl⟩ := each f mem; obtain ⟨_, _, _, _, _, resp⟩ := associated paired dec
     obtain ⟨len, slice⟩ := stored _ _ _ _ resp (hPin.trans (by rw [eq0]; rfl)); exact ⟨hPin, len, slice⟩⟩
   simp only [Except.ok.injEq, Option.some.injEq, Prod.mk.injEq] at fin
   exact ⟨fin.1.symm.trans (tr.position (by rw [eqfs]; exact List.mem_cons_self ..)).1, len0 ▸ cf, len0 ▸ sf, by rw [← fin.2, bytesEq]⟩
@@ -405,11 +395,10 @@ public theorem refused {fs : List ReportRanges.Fragment} {sess : Session ⟨some
   cases err with
   | status rpc =>
     rcases direct with nz | okC
-    · simp [beq_eq_false_iff_ne.mpr nz]; exact Hydra.WP.EIO.pure_eq _ _
-    · obtain ⟨h1, h2⟩ := okC rpc rfl; have h1' : (rpc.code == .unimplemented) = false := by cases h : rpc.code <;> first | exact absurd h h1 | rfl
-      have h2' : (rpc.code == .notFound) = false := by cases h : rpc.code <;> first | exact absurd h h2 | rfl
-      simp [h1', h2']; change Pure.pure (f := IO) (Except.error (ReadError.status rpc)) _ = _; exact Hydra.WP.EIO.pure_eq _ _
-  | invalidRequest _ | transport _ | invalidReply _ => exact Hydra.WP.EIO.pure_eq _ _
+    · simp [beq_eq_false_iff_ne.mpr nz]; exact EIO.pure_eq _ _
+    · obtain ⟨h1, h2⟩ := okC rpc rfl; have : (rpc.code == .unimplemented) = false ∧ (rpc.code == .notFound) = false := by cases h : rpc.code <;> first | exact absurd h h1 | exact absurd h h2 | exact ⟨rfl, rfl⟩
+      simp [this]; exact EIO.pure_eq _ _
+  | invalidRequest _ | transport _ | invalidReply _ => exact EIO.pure_eq _ _
 
 end
 end Hydra.Evaluator.Grpc.OpenSource
@@ -457,10 +446,7 @@ public theorem completed {serverBudget : Nat} {server : JournalAuthority.Id} {ba
     server = id ∧ echo = some id.val ∧ next.bytes.extract 0 c.header.sourceSize = source ∧ next.bytes.extract c.header.sourceSize (c.header.sourceSize + c.header.outcomeSize) = outcome := by
   obtain ⟨same, _, _, a, b, read⟩ := associated paired decoded; obtain ⟨src, out, slice⟩ := storage a b c read; obtain ⟨label, _, _, _, _, length⟩ := ReportRanges.Session.checked accepted
   have append : next.bytes = prior.bytes ++ c.bytes := by
-    unfold ReportRanges.Session.accept at accepted; split at accepted <;> [cases accepted; contradiction]
-    split
-    · change ByteArray.empty ++ prior.bytes ++ c.bytes = _; simp
-    · rfl
+    unfold ReportRanges.Session.accept at accepted; split at accepted <;> [cases accepted; contradiction]; split <;> [change ByteArray.empty ++ prior.bytes ++ c.bytes = _; rfl]; simp
   rw [append, Journal.append_report_chunk_preserves_prefix _ _ _ _ _ prefixOk slice]
   have enough : (source ++ outcome).size ≤ prior.bytes.size + maxChunkBytes := by rw [ByteArray.size_append, ← src, ← out, ← done, length]; exact Nat.min_le_left _ _
   have full : (source ++ outcome).extract 0 (prior.bytes.size + maxChunkBytes) = source ++ outcome := by ext1; rw [ByteArray.data_extract]; exact Array.extract_eq_self_of_le (by simpa [← ByteArray.size_data] using enough)
@@ -476,14 +462,14 @@ private def termFinish (attempt : Journal.Attempt) (count : Nat) (ext : Option N
 private theorem terminalRead_ok {absent : _root_.Grpc.Status} {offset : Nat} {boundary nextBoundary : Option Nat} {last? nextLast? : Option Journal.TerminalChunk} {s t : World} {f : ReportRanges.Fragment}
     (ok : Returns (termRead endpoint deadline id attempt count clientBudget absent offset (boundary, last?)) s (.ok (f, (nextBoundary, nextLast?))) t) :
     ∃ tag c, Decoded endpoint deadline id attempt count offset clientBudget s t tag c ∧ nextLast? = some c ∧ nextBoundary = some c.header.sourceSize ∧ f = frag tag c := by
-  obtain ⟨res, _, hCall, hMatch⟩ := Hydra.WP.EIO.bind_ok ok; rcases res with err | ⟨tag, payload⟩
-  · cases err <;> first | (dsimp only at hMatch; split at hMatch <;> cases (Hydra.WP.EIO.pure_ok hMatch).1) | cases (Hydra.WP.EIO.pure_ok hMatch).1
+  obtain ⟨res, _, hCall, hMatch⟩ := EIO.bind_ok ok; rcases res with err | ⟨tag, payload⟩
+  · cases err <;> first | (dsimp only at hMatch; split at hMatch <;> cases (EIO.pure_ok hMatch).1) | cases (EIO.pure_ok hMatch).1
   cases payload with
   | terminal c =>
     dsimp only at hMatch; split at hMatch
-    · cases (Hydra.WP.EIO.pure_ok hMatch).1
-    · obtain ⟨hp, rfl⟩ := Hydra.WP.EIO.pure_ok hMatch; cases hp; exact ⟨tag, c, Qualified.decoded_of_callBlobM hCall, rfl, rfl, rfl⟩
-  | report _ | record _ | openSource _ => cases (Hydra.WP.EIO.pure_ok hMatch).1
+    · cases (EIO.pure_ok hMatch).1
+    · obtain ⟨hp, rfl⟩ := EIO.pure_ok hMatch; cases hp; exact ⟨tag, c, Qualified.decoded_of_callBlobM hCall, rfl, rfl, rfl⟩
+  | report _ | record _ | openSource _ => cases (EIO.pure_ok hMatch).1
 /-- An installed qualified terminal read that returns a sealed page recovers the retained source and outcome. -/
 public theorem reassembled {serverBudget : Nat} {server : JournalAuthority.Id} {base : _root_.Grpc.Server} {handlers : BlobHandlers} {reader : Journal.BlobChunks Journal.TerminalHeader Empty}
     {absent : _root_.Grpc.Status} {s t : World} {echo : Option String} {source outcome : ByteArray} {p : Journal.Page ByteArray ByteArray ByteArray}
@@ -496,19 +482,19 @@ public theorem reassembled {serverBudget : Nat} {server : JournalAuthority.Id} {
   obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok ret; cases hr
   obtain ⟨fs, sess, ext, calls, tr, ⟨_, _, eqfs, fin⟩, _⟩ := ReportRanges.pullBlobM_trace pulled; rcases ext with ⟨_, _⟩
   change ReportRanges.BlobCalls _ (termRead endpoint deadline id attempt count clientBudget absent) (none, none) s fs sess _ _ at calls
-  have each : ∀ {fs' sess' ext' after'} (bc : ReportRanges.BlobCalls ⟨some id.val, attempt, count, maxChunkBytes⟩ (termRead endpoint deadline id attempt count clientBudget absent) (none, none) s fs' sess' ext' after'),
-      ∀ f ∈ fs', ∃ u v tag c, Decoded endpoint deadline id attempt count f.chunk.offset clientBudget u v tag c ∧ f = frag tag c := by
-    intro _ _ _ _ bc; induction bc with | start => simp | @step _ _ _ _ _ _ _ _ _ ret acc ih =>
-      intro g mem; rcases List.mem_cons.mp mem with rfl | prev
-      · obtain ⟨tag, c, dec, _, _, eq⟩ := terminalRead_ok ret; rw [(ReportRanges.Session.checked acc).2.2.2.1]; exact ⟨_, _, tag, c, dec, eq⟩
-      · exact ih g prev
   cases calls with | start => cases eqfs | @step _ _ _ _ _ _ _ _ prevCalls retLast accLast =>
+    have each := BlobCalls.all (r := ⟨some id.val, attempt, count, maxChunkBytes⟩)
+      (read := termRead endpoint deadline id attempt count clientBudget absent)
+      (P := fun f => ∃ u v tag c, Decoded endpoint deadline id attempt count f.chunk.offset clientBudget u v tag c ∧ f = frag tag c)
+      (fun ret acc => by
+        obtain ⟨tag, c, dec, _, _, eq⟩ := terminalRead_ok ret; rw [(ReportRanges.Session.checked acc).2.2.2.1]; exact ⟨_, _, tag, c, dec, eq⟩)
+      (.step prevCalls retLast accLast)
     cases eqfs; obtain ⟨_, c, decLast, rfl, _, _⟩ := terminalRead_ok retLast; dsimp only [termFinish, terminalPage?] at fin
     split at fin
     · rename_i fullLen; simp only [Option.map, Except.ok.injEq, Option.some.injEq, Prod.mk.injEq] at fin; obtain ⟨rfl, eqPage⟩ := fin
       obtain ⟨same, cf, sf, _, _, resp0⟩ := associated paired decLast; obtain ⟨src, dst, _⟩ := stored _ _ _ _ resp0
       have bytesEq := Qualified.complete_trace_pin (data := source ++ outcome) tr (by simp) (by rw [beq_iff_eq.mp fullLen, ByteArray.size_append, src, dst]) ⟨_, rfl, fun f mem _ _ _ _ => by
-        obtain ⟨_, _, _, _, dec', rfl⟩ := each (.step prevCalls retLast accLast) f mem; obtain ⟨_, _, _, _, _, resp'⟩ := associated paired dec'; obtain ⟨src', dst', slice'⟩ := stored _ _ _ _ resp'
+        obtain ⟨_, _, _, _, dec', rfl⟩ := each f mem; obtain ⟨_, _, _, _, _, resp'⟩ := associated paired dec'; obtain ⟨src', dst', slice'⟩ := stored _ _ _ _ resp'
         exact ⟨‹_›, by simp only [frag, ByteArray.size_append, src', dst'], slice'⟩⟩
       rw [bytesEq, src, dst, ByteArray.extract_append_eq_left rfl, ByteArray.extract_append_eq_right rfl rfl] at eqPage
       exact ⟨same, (tr.position (List.mem_cons_self ..)).1, by rwa [src, dst] at cf, by rwa [src, dst] at sf, by cases eqPage; rfl⟩
@@ -667,22 +653,22 @@ private def compRead (r : Route) (kind : Journal.RecordField) (refused : _root_.
 
 private theorem compRead_ok {r : Route} {kind : Journal.RecordField} {refused : _root_.Grpc.Status} {prior : Session r.position} {h k : RecordHeader} {size : Nat} {a b : World} {frag : Fragment}
     (ok : Returns (compRead r kind refused prior.bytes.size (h, 0)) a (.ok (frag, (k, size))) b) : ∀ {next}, prior.accept frag = some next → ∃ c, Step r kind prior next h k a b c size ∧ frag = slice frag.echo c prior.bytes.size size := by
-  intro next accepted; obtain ⟨res, _, hTry, hMatch⟩ := Hydra.WP.EIO.bind_ok ok; rcases res with err | ⟨tag, payload⟩; · cases (Hydra.WP.EIO.pure_ok hMatch).1
+  intro next accepted; obtain ⟨res, _, hTry, hMatch⟩ := EIO.bind_ok ok; rcases res with err | ⟨tag, payload⟩; · cases (EIO.pure_ok hMatch).1
   cases payload with
   | record c =>
-    dsimp only at hMatch; cases hAdv : h.advance c <;> rw [hAdv] at hMatch; · cases (Hydra.WP.EIO.pure_ok hMatch).1
-    cases hSz : c.size? <;> rw [hSz] at hMatch; · cases (Hydra.WP.EIO.pure_ok hMatch).1
-    obtain ⟨hp, rfl⟩ := Hydra.WP.EIO.pure_ok hMatch; cases hp
+    dsimp only at hMatch; cases hAdv : h.advance c <;> rw [hAdv] at hMatch; · cases (EIO.pure_ok hMatch).1
+    cases hSz : c.size? <;> rw [hSz] at hMatch; · cases (EIO.pure_ok hMatch).1
+    obtain ⟨hp, rfl⟩ := EIO.pure_ok hMatch; cases hp
     have hCall := Qualified.try_callBlobM_ok hTry (fun e => by cases e <;> exact ⟨_, rfl⟩)
     unfold callBlobM at hCall; rcases readM_bind_ok hCall with ⟨⟨_, payload⟩, _, call, rest⟩ | ⟨_, _, err⟩
     · unfold liftInvalidReply liftReadIO at rest; rcases readM_bind_ok rest with ⟨dec, _, hDec, hRet⟩ | ⟨_, _, err⟩
-      · obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok hDec; obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok hRet; cases hr
+      · obtain ⟨hd, rfl⟩ := EIO.pure_ok hDec; obtain ⟨hr, rfl⟩ := EIO.pure_ok hRet; cases hr
         cases hDec' : decodeBlobPayload r.attempt (.record r.ordinal kind) prior.bytes.size r.budget payload with
         | error _ => rw [hDec'] at hd; cases hd
         | ok _ => rw [hDec'] at hd; cases hd; exact ⟨c, ⟨payload, tag, call, hDec', hAdv, hSz, accepted⟩, rfl⟩
       · cases err
     · cases err
-  | report _ | terminal _ | openSource _ => cases (Hydra.WP.EIO.pure_ok hMatch).1
+  | report _ | terminal _ | openSource _ => cases (EIO.pure_ok hMatch).1
 /-- Extract the chronological `Component` trace from a successful `readComponent` pull. -/
 public theorem component_calls {r : Route} {kind : Journal.RecordField} {h k : RecordHeader} {a b : World} {refused : _root_.Grpc.Status} {bytes : ByteArray}
     (ok : Returns (readComponent r.endpoint r.deadline r.attempt r.ordinal r.authority r.budget refused kind h) a (.ok (k, bytes)) b) : ∃ cs, Component r kind (.start _) h a cs k bytes b := by
@@ -698,16 +684,13 @@ public theorem component_calls {r : Route} {kind : Journal.RecordField} {h k : R
       rcases prevExt with ⟨_, prevSize⟩; rcases nextExt with ⟨_, nextSize⟩; obtain ⟨c, step, hFrag⟩ := compRead_ok returned accepted
       cases prevFs with
       | nil =>
-        cases previous
-        have hHdr : next.header = some ⟨c.header.snapshot, nextSize, none⟩ := by
-          unfold ReportRanges.Session.accept at accepted; split at accepted; swap; contradiction; cases accepted; rw [hFrag]; rfl
-        exact ⟨⟨_, hHdr, rfl⟩, fun {_ _ _ _} h => by rcases h with ⟨eqSz, rfl, rfl, rfl, rfl⟩ | ⟨neSz, tail⟩; exact ⟨[c], .done step eqSz⟩; exact ⟨c :: _, .more step neSz tail⟩⟩
+        cases previous; have hHdr : next.header = some ⟨c.header.snapshot, nextSize, none⟩ := by unfold ReportRanges.Session.accept at accepted; split at accepted <;> [cases accepted; contradiction]; rw [hFrag]; rfl
+        exact ⟨⟨_, hHdr, rfl⟩, fun h => by rcases h with ⟨eqSz, rfl, rfl, rfl, rfl⟩ | ⟨neSz, tail⟩; exact ⟨[c], .done step eqSz⟩; exact ⟨c :: _, .more step neSz tail⟩⟩
       | cons _ _ =>
         obtain ⟨⟨hdr, hPrior, _⟩, prevBuild⟩ := ih (by simp)
         have hAcc : next.header = some hdr ∧ prior.bytes.size < hdr.size ∧ hdr.size = nextSize := by
-          unfold ReportRanges.Session.accept at accepted; split at accepted; swap; contradiction
-          rename_i valid; cases accepted; rw [hFrag] at valid; simp [ReportRanges.Session.valid, hPrior, ReportRanges.Header.agrees, slice] at valid; refine ⟨by simp [hPrior], ?_, ?_⟩ <;> grind
-        exact ⟨⟨hdr, hAcc.1, hAcc.2.2⟩, fun {_ _ _ _} h => by rcases h with ⟨eqSz, rfl, rfl, rfl, rfl⟩ | ⟨neSz, tail⟩; exact prevBuild (.inr ⟨by omega, .done step eqSz⟩); exact prevBuild (.inr ⟨by omega, .more step neSz tail⟩)⟩
+          unfold ReportRanges.Session.accept at accepted; split at accepted <;> [rename_i valid; contradiction]; cases accepted; rw [hFrag] at valid; simp [ReportRanges.Session.valid, hPrior, ReportRanges.Header.agrees, slice] at valid; refine ⟨by simp [hPrior], ?_, ?_⟩ <;> grind
+        exact ⟨⟨hdr, hAcc.1, hAcc.2.2⟩, fun h => by rcases h with ⟨eqSz, rfl, rfl, rfl, rfl⟩ | ⟨neSz, tail⟩ <;> exact prevBuild (.inr ⟨by omega, by first | exact .done step eqSz | exact .more step neSz tail⟩)⟩
   exact (build calls (by rw [eqfs]; simp)).2 (.inl ⟨beq_iff_eq.mp fullLen, rfl, eqK.symm, eqBytes.symm, rfl⟩)
 private theorem Component.headers {r : Route} {kind : Journal.RecordField} {prior : Session r.position} {h k : RecordHeader} {a b : World} {cs : List Journal.RecordChunk} {bytes : ByteArray} (run : Component r kind prior h a cs k bytes b) : cs.foldlM RecordHeader.advance h = .ok k := by
   induction run with | done read => obtain ⟨_, _, _, _, step, _⟩ := read; rw [List.foldlM_cons, step]; rfl | more read _ _ ih => obtain ⟨_, _, _, _, step, _⟩ := read; rw [List.foldlM_cons, step]; exact ih

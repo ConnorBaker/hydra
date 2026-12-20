@@ -222,21 +222,11 @@ omit [DecidableEq Operation] in
 public theorem initial_accounted (root : Id) (scope : Scope) (denote : Scope → Set Name) :
     (initial (Operation := Operation) (Worker := Worker) (Evidence := Evidence) root scope).accounted
       denote = denote scope := by
-  have emptyFailures : (initial (Operation := Operation) (Worker := Worker) (Evidence := Evidence)
-      root scope).failedNames denote = ∅ := by
-    simp [initial, failedNames]
-  unfold accounted
-  rw [emptyFailures]
   ext name
-  simp only [initial, pendingNames, Set.empty_union, Set.mem_ofPred_eq]
-  constructor
-  · rintro ⟨id, obligation, found, named⟩
-    split at found
-    · cases found
-      exact named
-    · contradiction
-  · intro member
-    exact ⟨root, .waiting scope, by simp, member⟩
+  simp only [accounted, failedNames, pendingNames, initial, Set.mem_empty_iff_false, false_and,
+    exists_false, Set.empty_union, Set.mem_union, Set.mem_ofPred_eq, false_or]
+  exact ⟨fun ⟨_, _, found, named⟩ => by split at found <;> cases found; exact named,
+    fun member => ⟨root, .waiting scope, by simp, member⟩⟩
 
 omit [DecidableEq Operation] in
 private theorem pending_updated (denote : Scope → Set Name) (id : Id)
@@ -246,17 +236,11 @@ private theorem pending_updated (denote : Scope → Set Name) (id : Id)
         { name | ∃ key other, key ≠ id ∧ state.frontier key = some other ∧ name ∈ denote other.scope } := by
   ext name
   simp only [pendingNames, Set.mem_union, Set.mem_ofPred_eq]
-  constructor
-  · rintro ⟨key, other, existsAt, member⟩
-    by_cases here : key = id
-    · subst key
-      rw [found] at existsAt
-      cases existsAt
-      exact Or.inl member
-    · exact Or.inr ⟨key, other, here, existsAt, member⟩
-  · rintro (member | ⟨key, other, _, existsAt, member⟩)
-    · exact ⟨id, obligation, found, member⟩
-    · exact ⟨key, other, existsAt, member⟩
+  refine ⟨fun ⟨key, other, existsAt, member⟩ => ?_,
+    fun h => h.elim (fun m => ⟨id, obligation, found, m⟩) fun ⟨k, o, _, ex, m⟩ => ⟨k, o, ex, m⟩⟩
+  by_cases here : key = id
+  · subst key; rw [found] at existsAt; cases existsAt; exact Or.inl member
+  · exact Or.inr ⟨key, other, here, existsAt, member⟩
 
 omit [DecidableEq Operation] in
 private theorem pending_delegated (policy : Policy Id Worker Scope Evidence Name)
@@ -273,23 +257,17 @@ private theorem pending_delegated (policy : Policy Id Worker Scope Evidence Name
     cases existsAt : successors key with
     | none =>
       by_cases here : key = id
-      · subst key
-        simp [delegatingFrontier, existsAt] at atFrontier
-      · exact Or.inr ⟨key, other, here, by simpa [delegatingFrontier, existsAt, here] using atFrontier,
-          named⟩
+      · subst key; simp [delegatingFrontier, existsAt] at atFrontier
+      · exact Or.inr ⟨key, other, here, by simpa [delegatingFrontier, existsAt, here] using atFrontier, named⟩
     | some scope =>
       simp only [delegatingFrontier, existsAt, Option.some.injEq] at atFrontier
-      subst other
-      exact Or.inl ⟨key, scope, existsAt, named⟩
+      subst other; exact Or.inl ⟨key, scope, existsAt, named⟩
   · rintro (⟨key, scope, successor, named⟩ | ⟨key, other, notRetiring, existsAt, named⟩)
     · exact ⟨key, .waiting scope, by simp [delegatingFrontier, successor], named⟩
     · have missing : successors key = none := by
         cases found : successors key with
         | none => rfl
-        | some scope =>
-          have h := (fresh key scope found).2.1
-          rw [existsAt] at h
-          contradiction
+        | some scope => exact absurd ((fresh key scope found).2.1.symm.trans existsAt) (by simp)
       exact ⟨key, other, by simp [delegatingFrontier, missing, notRetiring, existsAt], named⟩
 
 omit [DecidableEq Operation] in
@@ -303,13 +281,9 @@ private theorem account_replacement (denote : Scope → Set Name) (id : Id)
       { name | ∃ key other, key ≠ id ∧
         (state.replacement id obligation worker).frontier key = some other ∧ name ∈ denote other.scope } =
       { name | ∃ key other, key ≠ id ∧ state.frontier key = some other ∧ name ∈ denote other.scope } := by
-    ext name
-    simp only [replacement, Set.mem_ofPred_eq]
-    constructor <;> rintro ⟨key, other, different, there, named⟩ <;>
-      exact ⟨key, other, different, by simpa [different] using there, named⟩
-  unfold accounted
-  rw [new, state.pending_updated denote id obligation found, rest]
-  rfl
+    ext name; simp only [replacement, Set.mem_ofPred_eq]
+    constructor <;> rintro ⟨k, o, d, t, n⟩ <;> exact ⟨k, o, d, by simpa [d] using t, n⟩
+  unfold accounted; rw [new, state.pending_updated denote id obligation found, rest]; rfl
 
 omit [DecidableEq Operation] in
 private theorem account_abandoned (denote : Scope → Set Name) (id : Id)
@@ -318,29 +292,19 @@ private theorem account_abandoned (denote : Scope → Set Name) (id : Id)
   have remainder :
       (state.abandoned id obligation).pendingNames denote =
         { name | ∃ key other, key ≠ id ∧ state.frontier key = some other ∧ name ∈ denote other.scope } := by
-    ext name
-    simp only [pendingNames, abandoned, Set.mem_ofPred_eq]
+    ext name; simp only [pendingNames, abandoned, Set.mem_ofPred_eq]
     constructor
     · rintro ⟨key, other, there, covered⟩
       by_cases here : key = id
-      · subst key
-        simp at there
+      · subst key; simp at there
       · exact ⟨key, other, here, by simpa [here] using there, covered⟩
-    · rintro ⟨key, other, here, there, named⟩
-      exact ⟨key, other, by simpa [here] using there, named⟩
+    · rintro ⟨key, other, here, there, named⟩; exact ⟨key, other, by simpa [here] using there, named⟩
   have failed : (state.abandoned id obligation).failedNames denote =
       state.failedNames denote ∪ denote obligation.scope := by
-    ext name
-    simp only [abandoned, failedNames, Set.mem_ofPred_eq, Set.mem_union, Set.mem_singleton_iff]
-    constructor
-    · rintro ⟨failed, known | rfl, named⟩
-      · exact Or.inl ⟨failed, known, named⟩
-      · exact Or.inr named
-    · rintro (⟨failed, known, named⟩ | named)
-      · exact ⟨failed, Or.inl known, named⟩
-      · exact ⟨(id, obligation.scope), Or.inr rfl, named⟩
-  unfold accounted
-  rw [remainder, state.pending_updated denote id obligation found, failed]
+    ext name; simp only [abandoned, failedNames, Set.mem_ofPred_eq, Set.mem_union, Set.mem_singleton_iff]
+    exact ⟨fun ⟨f, h, n⟩ => h.elim (fun k => .inl ⟨f, k, n⟩) fun eq => .inr (by cases eq; exact n),
+      fun h => h.elim (fun ⟨f, k, n⟩ => ⟨f, .inl k, n⟩) fun n => ⟨(id, obligation.scope), .inr rfl, n⟩⟩
+  unfold accounted; rw [remainder, state.pending_updated denote id obligation found, failed]
   simp [abandoned, Set.union_assoc]
 
 omit [DecidableEq Operation] in
@@ -478,6 +442,22 @@ public theorem abandoned_inhibits_seal (policy : Policy Id Worker Scope Evidence
       exact occurrence
     · simp [perform, fresh, attempt, found, authorized] at accepted
 
+private theorem settle_accepted (policy : Policy Id Worker Scope Evidence Name)
+    (operation : Operation) (id : Id) (assignment : Assignment Worker)
+    (certified : Scope) (evidence : Evidence) (successors : Successors Id Scope)
+    (fresh : state.records operation = none)
+    (accepted : (state.perform policy operation (.settle id assignment certified evidence successors)).1 =
+      .recorded .settled) :
+    ∃ obligation, state.frontier id = some obligation ∧
+      state.canDelegate policy id obligation assignment certified evidence successors := by
+  classical
+  cases found : state.frontier id with
+  | none => simp [perform, fresh, attempt, found] at accepted
+  | some obligation =>
+    by_cases permitted : state.canDelegate policy id obligation assignment certified evidence successors
+    · exact ⟨obligation, rfl, permitted⟩
+    · simp [perform, fresh, attempt, found, permitted] at accepted
+
 /-- A successful fresh settlement exposes the exact frontier update and its
 receipt together. The predecessor disappears and every successor starts as an
 unassigned obligation. Every other row keeps its original state. -/
@@ -495,19 +475,16 @@ public theorem settle_installs (policy : Policy Id Worker Scope Evidence Name)
         | some scope => some (.waiting scope)
         | none => state.frontier key) := by
   classical
-  cases found : state.frontier id with
-  | none => simp [perform, fresh, attempt, found] at accepted
-  | some obligation =>
-    by_cases permitted : state.canDelegate policy id obligation assignment certified evidence successors
-    · have missing : successors id = none := by
-        cases successor : successors id with
-        | none => rfl
-        | some scope => exact False.elim ((permitted.2.2.2.1 id scope successor).1 rfl)
-      simp [perform, fresh, WithReceipts.replayOrRun_fresh fresh, attempt, found, permitted,
-        delegated, delegatingFrontier, missing]
-      intro key different
-      cases successors key <;> simp [different]
-    · simp [perform, fresh, attempt, found, permitted] at accepted
+  obtain ⟨obligation, found, permitted⟩ := state.settle_accepted policy operation id assignment
+    certified evidence successors fresh accepted
+  have missing : successors id = none := by
+    cases successor : successors id with
+    | none => rfl
+    | some scope => exact False.elim ((permitted.2.2.2.1 id scope successor).1 rfl)
+  simp [perform, fresh, WithReceipts.replayOrRun_fresh fresh, attempt, found, permitted,
+    delegated, delegatingFrontier, missing]
+  intro key different
+  cases successors key <;> simp [different]
 
 /-- A successful fresh settlement uses a certificate for the current
 assignment and the exact retired scope. Receipt replay uses the original
@@ -521,13 +498,9 @@ public theorem settle_justified (policy : Policy Id Worker Scope Evidence Name)
     ∃ obligation, state.frontier id = some obligation ∧ obligation.holds assignment ∧
       policy.certifies id assignment obligation.scope certified evidence ∧ successors.keys.Finite ∧
       policy.denote certified ∪ successors.names policy.denote = policy.denote obligation.scope := by
-  classical
-  cases found : state.frontier id with
-  | none => simp [perform, fresh, attempt, found] at accepted
-  | some obligation =>
-    by_cases permitted : state.canDelegate policy id obligation assignment certified evidence successors
-    · exact ⟨obligation, rfl, permitted.1, permitted.2.1, permitted.2.2.1, permitted.2.2.2.2⟩
-    · simp [perform, fresh, attempt, found, permitted] at accepted
+  obtain ⟨obligation, found, permitted⟩ := state.settle_accepted policy operation id assignment
+    certified evidence successors fresh accepted
+  exact ⟨obligation, found, permitted.1, permitted.2.1, permitted.2.2.1, permitted.2.2.2.2⟩
 
 /-- A successful fresh settlement cannot reuse a predecessor, an outstanding
 key, or an already allocated historical key. -/
@@ -539,13 +512,9 @@ public theorem settled_successor_was_fresh (policy : Policy Id Worker Scope Evid
       .recorded .settled)
     (key : Id) (scope : Scope) (proposed : successors key = some scope) :
     key ≠ id ∧ state.frontier key = none ∧ key ∉ state.used := by
-  classical
-  cases found : state.frontier id with
-  | none => simp [perform, fresh, attempt, found] at accepted
-  | some obligation =>
-    by_cases permitted : state.canDelegate policy id obligation assignment certified evidence successors
-    · exact permitted.2.2.2.1 key scope proposed
-    · simp [perform, fresh, attempt, found, permitted] at accepted
+  obtain ⟨_, _, permitted⟩ := state.settle_accepted policy operation id assignment
+    certified evidence successors fresh accepted
+  exact permitted.2.2.2.1 key scope proposed
 
 /-- Every transition conserves the scope accounted for. Settlement replaces
 one outstanding contribution with its certified scope and all its successors. -/
@@ -557,33 +526,12 @@ public theorem perform_accounted (policy : Policy Id Worker Scope Evidence Name)
   unfold perform
   split
   · rfl
-  · cases command with
-    | claim id expected worker =>
-      simp only [attempt]
-      split
-      · rename_i obligation found
-        split
-        · exact state.account_replacement policy.denote id obligation worker found
-        · rfl
+  · cases command <;> simp only [attempt] <;> split <;> try rfl
+    · split <;> [exact state.account_replacement policy.denote _ _ _ ‹_›; rfl]
+    · split
+      · rename_i h; exact state.account_delegated policy _ _ _ _ ‹_› h.2.2.2.1 h.2.2.2.2
       · rfl
-    | settle id assignment certified evidence successors =>
-      simp only [attempt]
-      split
-      · rename_i obligation found
-        split
-        · rename_i allowed
-          exact state.account_delegated policy id obligation certified successors found
-            allowed.2.2.2.1 allowed.2.2.2.2
-        · rfl
-      · rfl
-    | abandon id assignment =>
-      simp only [attempt]
-      split
-      · rename_i obligation found
-        split
-        · exact state.account_abandoned policy.denote id obligation found
-        · rfl
-      · rfl
+    · split <;> [exact state.account_abandoned policy.denote _ _ ‹_›; rfl]
 
 /-- Replay a finite committed request history through the reference authority. -/
 public noncomputable def replay (policy : Policy Id Worker Scope Evidence Name)

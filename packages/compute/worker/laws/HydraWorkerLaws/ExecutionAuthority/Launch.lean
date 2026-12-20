@@ -128,6 +128,12 @@ public def Handoff (worker : Worker UInt64 UInt64 String Output Decision)
       Std.AtomicT (Entries Output) IO Unit) (Mutex.ref worker.entries) launched.state = .ok () written ∧
     (worker.entries.mutex.unlock written).state = t
 
+private theorem sample_unique {r1 r2 : Bool} {xs1 xs2 : Entries Output} {u1 u2 : World}
+    (s1 : sample worker handle s r1 xs1 u1) (s2 : sample worker handle s r2 xs2 u2) :
+    r1 = r2 ∧ xs1 = xs2 ∧ u1 = u2 := by
+  obtain ⟨_, _, v1, e1, g1⟩ := s1; obtain ⟨_, _, v2, e2, g2⟩ := s2
+  cases v1.symm.trans v2; cases e1.symm.trans e2; cases g1.symm.trans g2; exact ⟨rfl, rfl, rfl⟩
+
 /-- Every fresh start under a launch journal, including one with a lost
 reply, acquired permission and posted work on the exact cache entry. -/
 public theorem start_handoff
@@ -150,8 +156,7 @@ public theorem start_handoff
   case h_3 => cases (atomic_pure_ok branch).1
   rename_i _ i row found _ _ next _ phase
   have eq : row.phase = .pending ∧ next = .active := by
-    revert phase
-    cases row.phase <;> simp [Phase.start, eq_comm]
+    revert phase; cases row.phase <;> simp [Phase.start, eq_comm]
   obtain ⟨pending, rfl⟩ := eq
   split at branch
   case isFalse => cases (atomic_pure_ok branch).1
@@ -164,8 +169,7 @@ public theorem start_handoff
       ∃ u v, worker.Acquired handle u v ∧ worker.Handoff handle s u v t := by
     obtain ⟨task, z, created, rest⟩ := atomic_bind action
     obtain ⟨⟨⟩, w, wrote, done⟩ := atomic_bind rest
-    obtain ⟨_, hw⟩ := atomic_pure_ok done
-    rw [hw] at wrote
+    obtain ⟨_, hw⟩ := atomic_pure_ok done; rw [hw] at wrote
     have createdBase := atomic_lift_baseIO_ok created
     cases hlaunched : IO.asTask (worker.execute handle) (prio := .dedicated) v with
     | mk lv ls =>
@@ -179,11 +183,7 @@ public theorem start_handoff
     obtain ⟨_, v, acquired, action⟩ := atomic_bind branch
     split at action
     case isFalse => cases (atomic_pure_ok action).1
-    subst_vars
-    apply finish v _ action
-    unfold Acquired
-    rw [managed]
-    exact atomic_lift_io_ok acquired
+    subst_vars; exact finish v (by unfold Acquired; rw [managed]; exact atomic_lift_io_ok acquired) action
   · rename_i noManaged
     split at branch
     · rename_i journal hasJournal
@@ -191,7 +191,7 @@ public theorem start_handoff
       split at action
       case isFalse => cases (atomic_pure_ok action).1
       subst_vars
-      apply finish v _ action
+      refine finish v ?_ action
       unfold Acquired
       cases hm : worker.managed with
       | none => exact ⟨journal, hasJournal, atomic_lift_io_ok acquired⟩
@@ -206,18 +206,10 @@ public theorem start_handoff
 The earlier eligibility check may refer to a different state. -/
 public theorem start_pending {p : Phase} (ok : worker.start handle s = .ok .started t)
     (journ : worker.Journaled) (seen : worker.StartRead handle s p) : p = .pending := by
-  obtain ⟨u, v, _, rows, i, row, _, _, ⟨a, b, verify, eligible, get⟩, found, pending, _⟩ :=
-    start_handoff ok journ
-  obtain ⟨_, _, _, _, _, ⟨_, _, check, ready, read⟩, here, rfl⟩ := seen
-  rw [verify] at check
-  cases check
-  rw [eligible] at ready
-  cases ready
-  rw [get] at read
-  cases read
-  rw [found] at here
-  cases here
-  exact pending
+  obtain ⟨_, _, _, rows, i, row, _, _, s1, found, pending, _⟩ := start_handoff ok journ
+  obtain ⟨_, _, _, _, _, s2, here, rfl⟩ := seen
+  obtain ⟨_, rfl, _⟩ := sample_unique s1 s2
+  cases found.symm.trans here; exact pending
 
 /-- An actual Bind recovers an existing cache entry or inserts a fresh one.
 A retained claim can restore active or quiescent state directly. Only
@@ -245,17 +237,14 @@ public theorem bind_attachment (ok : worker.bind handle s = .ok .bound t) :
   cases found : findEntry rows handle with
   | some pair =>
     obtain ⟨i, row⟩ := pair
-    rw [found] at branch
-    simp only at branch
+    rw [found] at branch; simp only at branch
     have result : (if row.handle = handle then BindResult.bound else .conflict) = .bound ∧ b = z :=
       atomic_pure_ok branch
     simp at result
     refine ⟨false, row.phase, a, rows, b, z, atomic_lift_io_ok checked, read, released, ?_⟩
-    rw [found]
-    exact ⟨rfl, result.1, rfl, result.2⟩
+    rw [found]; exact ⟨rfl, result.1, rfl, result.2⟩
   | none =>
-    rw [found] at branch
-    simp only at branch
+    rw [found] at branch; simp only at branch
     obtain ⟨perm, c, _, consider⟩ := atomic_bind branch
     have pushed (p : Phase) (adm : p = .pending ∨ p = .active ∨ p = .quiescent)
         (u : World) (done : Atomic (do
@@ -263,45 +252,32 @@ public theorem bind_attachment (ok : worker.bind handle s = .ok .bound t) :
           pure BindResult.bound) (Mutex.ref worker.entries) u .bound z) :
         ∃ inserted p, worker.Attachment handle s t inserted p := by
       obtain ⟨⟨⟩, hw, wrote, done⟩ := atomic_bind done
-      obtain ⟨_, hdone⟩ := atomic_pure_ok done
-      rw [hdone] at wrote
+      obtain ⟨_, hdone⟩ := atomic_pure_ok done; rw [hdone] at wrote
       refine ⟨true, p, a, rows, b, z, atomic_lift_io_ok checked, read, released, ?_⟩
-      rw [found]
-      exact ⟨rfl, adm, _, wrote⟩
+      rw [found]; exact ⟨rfl, adm, _, wrote⟩
     cases perm with
     | none =>
       obtain ⟨current, u, _, result⟩ := atomic_bind consider
-      by_cases h : current = some handle.dispatch
-      · simp only [h, ↓reduceIte, Atomic, atomic_pure_bind] at result
-        exact pushed _ (.inl rfl) u result
-      · simp only [h, ↓reduceIte, Atomic, atomic_pure_bind] at result
-        cases (atomic_pure_ok result).1
-    | some kind =>
-      cases kind with
-      | unknown =>
-        simp only [Atomic, atomic_pure_bind] at consider
-        cases (atomic_pure_ok consider).1
-      | retiredUnused =>
-        simp only [Atomic, atomic_pure_bind] at consider
-        exact pushed _ (.inr (.inr rfl)) c consider
+      by_cases h : current = some handle.dispatch <;>
+        simp only [h, ↓reduceIte, Atomic, atomic_pure_bind] at result
+      · exact pushed _ (.inl rfl) u result
+      · cases (atomic_pure_ok result).1
+    | some kind => cases kind with
+      | unknown => simp only [Atomic, atomic_pure_bind] at consider; cases (atomic_pure_ok consider).1
+      | retiredUnused => simp only [Atomic, atomic_pure_bind] at consider; exact pushed _ (.inr (.inr rfl)) c consider
       | unrecorded =>
         obtain ⟨current, u, _, result⟩ := atomic_bind consider
-        by_cases h : current = some handle.dispatch
-        · simp only [h, ↓reduceIte, Atomic, atomic_pure_bind] at result
-          exact pushed _ (.inl rfl) u result
-        · simp only [h, ↓reduceIte, Atomic, atomic_pure_bind] at result
-          cases (atomic_pure_ok result).1
+        by_cases h : current = some handle.dispatch <;>
+          simp only [h, ↓reduceIte, Atomic, atomic_pure_bind] at result
+        · exact pushed _ (.inl rfl) u result
+        · cases (atomic_pure_ok result).1
       | claimed | retiredClaimed =>
         simp only at consider
         split at consider
-        case h_2 =>
-          simp only [Atomic, atomic_pure_bind] at consider
-          cases (atomic_pure_ok consider).1
+        case h_2 => simp only [Atomic, atomic_pure_bind] at consider; cases (atomic_pure_ok consider).1
         obtain ⟨managed, u, _, result⟩ := atomic_bind consider
         cases managed with
-        | none =>
-          simp only [Option.map_none, Atomic, atomic_pure_bind] at result
-          cases (atomic_pure_ok result).1
+        | none => simp only [Option.map_none, Atomic, atomic_pure_bind] at result; cases (atomic_pure_ok result).1
         | some claim =>
           simp only [Option.map_some, Atomic, atomic_pure_bind] at result
           exact pushed (if claim.quiescence.isSome then .quiescent else .active)
@@ -418,10 +394,7 @@ public theorem start_read {result} (ok : worker.start handle s = .ok result t) :
     rw [found] at branch
     obtain ⟨rfl, _⟩ := atomic_pure_ok branch
     exact .inr ⟨⟨ready, rows, _, read, found⟩, rfl⟩
-  | some pair =>
-    obtain ⟨i,row⟩ := pair
-    exact .inl ⟨row.phase, ready, rows, u, i, row, read, found, rfl⟩
-
+  | some pair => exact .inl ⟨pair.2.phase, ready, rows, u, pair.1, pair.2, read, found, rfl⟩
 
 /-- An existing action reply is impossible from a pending cache entry,
 even if a different worker has already consumed the same grant. -/
@@ -433,13 +406,8 @@ public theorem pending_not_existing (seen : worker.StartRead handle s .pending)
   obtain ⟨ready, b, eligible, body⟩ := EIO.bind_ok rest
   obtain ⟨_, locked, _⟩ := atomic_ok body
   obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
-  obtain ⟨_, _, _, _, _, ⟨_, _, check, checked, read⟩, found, pending⟩ := seen
-  rw [verify] at check
-  cases check
-  rw [eligible] at checked
-  cases checked
-  rw [read_ok got] at read
-  cases read
+  obtain ⟨_, _, _, _, _, s', found, pending⟩ := seen
+  obtain ⟨rfl, rfl, rfl⟩ := sample_unique ⟨a, b, verify, eligible, read_ok got⟩ s'
   rw [found] at branch
   simp [pending, Phase.start] at branch
   split at branch
@@ -473,15 +441,8 @@ public theorem active_retry {present : Bool} {result : StartResult}
   obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
   obtain ⟨_, _, _, _, row, read, found, phase⟩ := seen
   have action := kept _ _ _ _ _ read found
-  obtain ⟨_, _, check, checked, get⟩ := read
-  rw [verify] at check
-  cases check
-  rw [eligible] at checked
-  cases checked
-  rw [read_ok got] at get
-  cases get
-  rw [found] at branch
-  subst present
+  obtain ⟨rfl, rfl, rfl⟩ := sample_unique ⟨a, b, verify, eligible, read_ok got⟩ read
+  rw [found] at branch; subst present
   cases act : row.action <;> simp [phase, act, Phase.start] at branch ⊢ <;>
     exact (atomic_pure_ok branch).1.symm
 

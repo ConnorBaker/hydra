@@ -95,11 +95,7 @@ public theorem Exchange.readback
   obtain ⟨w, a, b, paired, served⟩ := exchange.served
   apply Triple.of_ok served
   unfold Installed.perform Hydra.Agent.NixExecutionBoundary.NamedDemand.Session.committed
-  vcgen
-  · subst_vars
-    refine ⟨w, a, _, _, _, _, paired, by grind, by assumption, by assumption, ?_, ?_⟩ <;>
-      grind
-  all_goals grind
+  vcgen <;> grind
 
 /-- The lookup reconstructs the original handle, including the assignment
 returned by this grant receipt. A historical lookup need not be runnable. -/
@@ -124,7 +120,7 @@ public theorem Paired.commit (pair : Paired c link) (done : c.Committed g r s t)
     Commit c link g r s t := by
   rcases done with terminal | ⟨a, b, d, e, pending, held, visible, ready, accepted⟩
   · exact .inl terminal
-  exact .inr ⟨a, b, d, e, pending, held, visible, pair.exchange ready, pair.exchange accepted⟩
+  · exact .inr ⟨a, b, d, e, pending, held, visible, pair.exchange ready, pair.exchange accepted⟩
 
 /-- The final call and the local release observation are distinct. The
 saved successor is checked before the worker is asked to settle. -/
@@ -181,10 +177,8 @@ public def Cut (w : Installed) (q : Question) (s t : World) : Prop :=
 public theorem cuts {w : Installed} {q : Question} {reply : Answer}
     (served : w.perform q s = .ok reply t) :
     Cut w q s s ∧ Cut w q s t := by
-  have applied : serve w s q = (.ok reply, t) := by
-    simp [serve, EIO.toBaseIO_eq_ok.mpr served]
-  obtain ⟨⟨xs, left, before⟩, ⟨ys, right, after⟩⟩ :=
-    AuthorityCall.cut_hides_application (advance := Eq) s t _ applied
+  have applied : serve w s q = (.ok reply, t) := by simp [serve, EIO.toBaseIO_eq_ok.mpr served]
+  obtain ⟨⟨xs, left, before⟩, ⟨ys, right, after⟩⟩ := AuthorityCall.cut_hides_application (advance := Eq) s t _ applied
   exact ⟨⟨⟨xs, left, before⟩, left ▸ AuthorityCall.trace_projection before⟩,
     ⟨⟨ys, right, after⟩, right ▸ AuthorityCall.trace_projection after⟩⟩
 
@@ -201,28 +195,8 @@ public theorem visit_missing {call : Proposal} {u a b d e : World}
     (missing : c.call g (.commit r) e = .ok none t) :
     c.visit call s = .ok .unobserved t := by
   obtain ⟨x, assignment, checked, receipt, same⟩ := original
-  have granted := (WorkerDispatch.recover_iff c.authority call g).mpr
-    (show ∃ a, c.authority.lookupGrantReceipt call.key call.operation call.request x =
-        .ok (some (.recorded (.granted a))) u ∧
-        g.handle = ⟨call.key, call.operation, call.request.claimant, a, call.request.descriptor⟩ from
-      ⟨assignment, receipt, same⟩)
-  unfold Client.visit
-  rw [EIO.bind_of_ok _ checked]
-  simp only [first, claimant, Option.isNone_none, beq_self_eq_true, Bool.and_self, ↓reduceIte]
-  rw [EIO.bind_of_ok _ granted]
-  dsimp only
-  rw [EIO.bind_of_ok _ pending]
-  dsimp only
-  unfold Hydra.Controller.JointRealizationConsumer.Client.advance
-  rw [EIO.bind_of_ok _ held]
-  simp only [↓reduceIte]
-  rw [EIO.bind_of_ok _ dispatch]
-  simp only [↓reduceIte]
-  rw [EIO.bind_of_ok _ ready]
-  dsimp only
-  rw [EIO.bind_of_ok _ missing]
-  apply Triple.ok_of
-  vcgen
+  have granted := (WorkerDispatch.recover_iff c.authority call g).mpr ⟨assignment, receipt, same⟩
+  apply Triple.ok_of; unfold Client.visit Client.advance; vcgen <;> grind
 
 /-- A missing observation alone need not be a transport cut. Supply the
 actual accepted worker invocation separately. Its completion may already
@@ -262,20 +236,13 @@ public theorem recovered {call : Proposal} {u : World} {next : Scheduler} {a d e
     (recorded : ∃ k, next.authority.read call.key d = .ok (.terminal (.succeeded r)) k) :
     h.handle = g.handle ∧ actual = r ∧
     next.authority.read call.key d = .ok (.terminal (.succeeded r)) e := by
-  obtain ⟨_, _, _, _, prior⟩ := first
-  obtain ⟨_, _, _, _, current⟩ := second
-  have same : h.handle = g.handle := by
-    rw [current, prior] at assignment ⊢
-    simp only at assignment
-    rw [assignment]
+  obtain ⟨_, _, _, _, prior⟩ := first; obtain ⟨_, _, _, _, current⟩ := second
+  have same : h.handle = g.handle := by rw [current, prior] at assignment ⊢; simp_all
   obtain ⟨k, recorded⟩ := recorded
   have key : h.handle.key = call.key := by rw [current]
   rcases branch with known | ⟨_, _, _, _, pending, _⟩
-  · rw [key, recorded] at known
-    cases known
-    exact ⟨same, rfl, recorded⟩
-  · rw [key, recorded] at pending
-    cases pending
+  · rw [key, recorded] at known; cases known; exact ⟨same, rfl, recorded⟩
+  · rw [key, recorded] at pending; cases pending
 
 /-- A retry can use a replacement client. Keep the original winning
 assignment and exact decision at its first authority read. The later
@@ -295,16 +262,12 @@ public theorem replay {call : Proposal} {u : World} {next : Scheduler} {a b : Wo
       (⟨next.route, h.handle, .read⟩ : Question) = ⟨c.route, g.handle, .read⟩ ∧
       next.held h i = .ok false j ∧ next.saved h.handle r j = .ok (some successor) b ∧
       next.retained ⟨next.route, h.handle, .retain r⟩ r successor = true := by
-  obtain ⟨h, d, e, f, i, j, winner, branch, read, exchange, absent, saved, valid⟩ :=
-    historical pair ok
+  obtain ⟨h, d, e, f, i, j, winner, branch, read, exchange, absent, saved, valid⟩ := historical pair ok
   obtain ⟨assignment, recorded⟩ := kept h d winner
   obtain ⟨same, rfl, known⟩ := recovered first winner branch assignment recorded
-  have key : h.handle.key = call.key := by
-    obtain ⟨_, _, _, _, current⟩ := winner
-    rw [current]
+  have key : h.handle.key = call.key := by obtain ⟨_, _, _, _, current⟩ := winner; rw [current]
   rw [key] at read
-  exact ⟨rfl, h, d, e, f, i, j, winner, same, known, read, exchange, by rw [scope, same],
-    absent, saved, valid⟩
+  exact ⟨rfl, h, d, e, f, i, j, winner, same, known, read, exchange, by rw [scope, same], absent, saved, valid⟩
 
 /-- A held retry reaches the same historical read and then conducts
 fresh handoff and settlement exchanges. The identity of any earlier
@@ -332,9 +295,7 @@ public theorem held_replay {call : Proposal} {u : World} {next : Scheduler} {a b
     retained, save, saved, before, reply, after, absent⟩ := settled pair ok
   obtain ⟨assignment, recorded⟩ := kept h d winner
   obtain ⟨same, rfl, known⟩ := recovered first winner branch assignment recorded
-  have key : h.handle.key = call.key := by
-    obtain ⟨_, _, _, _, current⟩ := winner
-    rw [current]
+  have key : h.handle.key = call.key := by obtain ⟨_, _, _, _, current⟩ := winner; rw [current]
   rw [key] at read before after
   exact ⟨rfl, h, d, e, f, i, j, k, l, m, n, o, p, released, winner, same, known, read, exchange,
     by rw [scope, same], held, retained, save, saved, before, reply, after, absent⟩
@@ -357,12 +318,8 @@ public theorem distinct_read {other : ByteArray} (different : r ≠ other)
     JointObservation.Delivered (accepts c.valid c.retained) q (.historical other) ∧
     ¬ ∃ a b, c.authority.read g.handle.key s = .ok (.terminal (.succeeded r)) a ∧
       c.authority.read g.handle.key s = .ok (.terminal (.succeeded other)) b := by
-  refine ⟨JointObservation.delivered_iff.mpr ?_, JointObservation.delivered_iff.mpr ?_, ?_⟩
-  · simp [accepts, claimant, one]
-  · simp [accepts, claimant, two]
-  · rintro ⟨_, _, read, changed⟩
-    rw [read] at changed
-    cases changed
-    exact different rfl
+  refine ⟨JointObservation.delivered_iff.mpr (by simp [accepts, claimant, one]),
+    JointObservation.delivered_iff.mpr (by simp [accepts, claimant, two]), ?_⟩
+  rintro ⟨_, _, read, changed⟩; rw [read] at changed; cases changed; exact different rfl
 
 end Hydra.Controller.JointRealizationConsumer.Projection

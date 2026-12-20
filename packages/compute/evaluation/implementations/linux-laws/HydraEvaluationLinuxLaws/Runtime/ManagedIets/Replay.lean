@@ -45,20 +45,24 @@ public theorem beforeAppend_selected {config : DerivationPublication.Config} {ca
     rw [decoded] at *
     simp_all
 
+private theorem openProtected_store
+    (opened : SQLiteJournal.openProtected authority.sqlite authority.database id o = .ok handle s) :
+    handle.store.reader.readPage = SQLiteJournal.readPage authority.sqlite authority.database (some id) false ∧
+    handle.store.begin = SQLiteJournal.beginAttempt authority.sqlite authority.database (some id) := by
+  apply Triple.of_ok opened
+  unfold SQLiteJournal.openProtected SQLiteJournal.openAt SQLiteJournal.Protected
+  vcgen
+  all_goals
+    subst_vars
+    unfold SQLiteJournal.Protected.store
+    rw [JournalAuthority.Box.get_wrap]
+
 private theorem lookup
     (opened : SQLiteJournal.openProtected authority.sqlite authority.database id o = .ok handle s)
     (read : handle.store.reader.readPage attempt 0 1 u = .ok (.page page) v) :
     SQLiteJournal.readBeginSource authority.sqlite authority.database (some id) attempt u =
       .ok (some page.source) v := by
-  have hreader : handle.store.reader.readPage =
-      SQLiteJournal.readPage authority.sqlite authority.database (some id) false := by
-    apply Triple.of_ok opened
-    unfold SQLiteJournal.openProtected SQLiteJournal.openAt SQLiteJournal.Protected
-    vcgen
-    subst_vars
-    unfold SQLiteJournal.Protected.store
-    rw [JournalAuthority.Box.get_wrap]
-  rw [hreader] at read
+  rw [(openProtected_store opened).1] at read
   unfold SQLiteJournal.readBeginSource
   rw [EIO.bind_of_ok _ read]
   exact Triple.ok_of (by vcgen)
@@ -164,29 +168,11 @@ private theorem seal_trace {Event Outcome : Type}
     ∃ bytes a b receipt, marker outcome = some bytes ∧
       store.seal attempt ⟨n, bytes⟩ a = .ok receipt b ∧
       (receipt = .sealed ∨ receipt = .replayed) := by
-  unfold Capture.runStream at ok
-  simp only [BaseIO.bind_eq] at ok
-  generalize (store.begin attempt src).toBaseIO s = answer at ok
-  rcases answer with ⟨(_ | (_ | _ | _)), u⟩ <;> simp only [BaseIO.bind_eq, BaseIO.pure_eq] at ok <;> try cases ok
-  generalize (run _).toBaseIO _ = evaluated at ok
-  generalize (ST.Ref.get (_ : IO.Ref (Option Capture.Error)) : BaseIO (Option Capture.Error)) _ = failed at ok
-  rcases failed with ⟨(_ | _), v⟩ <;> simp only [BaseIO.bind_eq, BaseIO.pure_eq] at ok <;> try cases ok
-  rcases evaluated with ⟨(_ | value), _⟩ <;> simp only [BaseIO.bind_eq, BaseIO.pure_eq] at ok <;> try cases ok
-  cases marked : marker value with
-  | none => simp only [marked, BaseIO.pure_eq] at ok; cases ok
-  | some bytes =>
-    simp only [marked, BaseIO.bind_eq] at ok
-    generalize (ST.Ref.get (IO.mkRef 0 u).val : BaseIO Nat) v = counted at ok
-    cases response : store.seal attempt ⟨counted.val, bytes⟩ counted.state with
-    | error =>
-      rw [EIO.toBaseIO_eq_error.mpr response] at ok
-      simp only [BaseIO.pure_eq] at ok
-      cases ok
-    | ok receipt b =>
-      rw [EIO.toBaseIO_eq_ok.mpr response] at ok
-      cases receipt <;> simp only [BaseIO.pure_eq] at ok <;> cases ok
-      · exact ⟨bytes, _, b, _, marked, response, .inl rfl⟩
-      · exact ⟨bytes, _, b, _, marked, response, .inr rfl⟩
+  apply Triple.of_BaseIO (show Capture.runStream store attempt src run encode marker s =
+      .mk (.ok (.sealed n outcome)) (Capture.runStream store attempt src run encode marker s).state from by
+    cases h : Capture.runStream store attempt src run encode marker s; simp_all)
+  unfold Capture.runStream
+  vcgen <;> grind
 
 /-- The capture result hides the optional unit. Keep both possibilities
 when identifying the acknowledged bytes at the protected store. -/
@@ -260,28 +246,16 @@ private theorem captured {cfg : Configuration} {store : Store ByteArray ByteArra
     let reply := (store.begin attempt src).toBaseIO observer.state
     Permits reply.val result ∧
       (reply.val ≠ .ok .created → (cleanup observer.val reply.state).state = t) := by
-  have a : (capture cfg store attempt src exe args telemetry provider prepare identity s).val = result :=
-    congrArg ST.Out.val run
-  have b : (capture cfg store attempt src exe args telemetry provider prepare identity s).state = t :=
-    congrArg ST.Out.state run
-  dsimp only
-  rw [← a, ← b]
-  unfold capture Capture.run Capture.runStream
-  simp only [BaseIO.bind_eq]
+  have a := congrArg ST.Out.val run; have b := congrArg ST.Out.state run
+  dsimp only at a b ⊢; rw [← a, ← b]; unfold capture Capture.run Capture.runStream; simp only [BaseIO.bind_eq]
   generalize (store.begin attempt src).toBaseIO (IO.mkRef (none : Observer) s).state = answer
   rcases answer with ⟨(_ | (_ | _ | _)), u⟩
   case ok.created => exact ⟨True.intro, fun h => (h rfl).elim⟩
-  all_goals simp only [Permits, BaseIO.pure_eq, cleanup, BaseIO.bind_eq]
   all_goals
+    simp only [Permits, BaseIO.pure_eq, cleanup, BaseIO.bind_eq]
     cases ((ST.Ref.get (IO.mkRef (none : Observer) s).val : BaseIO Observer) u).val with
-    | none =>
-      dsimp only
-      simp only [BaseIO.pure_eq]
-      exact ⟨rfl, fun _ => trivial⟩
-    | some _ =>
-      dsimp only
-      rw [BaseIO.bind_eq, BaseIO.pure_eq]
-      exact ⟨rfl, fun _ => rfl⟩
+    | none => dsimp only; simp only [BaseIO.pure_eq]; exact ⟨rfl, fun _ => trivial⟩
+    | some _ => dsimp only; rw [BaseIO.bind_eq, BaseIO.pure_eq]; exact ⟨rfl, fun _ => rfl⟩
 
 private theorem acknowledge_val (begin : IO BeginResult) (publish : BeginResult → IO Unit) (q : World) :
     ((acknowledging begin publish).toBaseIO q).val = (begin.toBaseIO q).val := by
@@ -329,16 +303,7 @@ private theorem owner
   have parsed : JournalAuthority.parse idParam.val = .ok idParam := by
     simp [JournalAuthority.parse, idParam.property]
   unfold execute at done
-  rw [EIO.bind_of_ok _ read, decoded] at done
-  let req : Handoff :=
-    { authority := c, invocation := attempt.invocation, number := attempt.number,
-      profile := profile, producerExecutable := exe, operation := op.data.map UInt8.toNat,
-      nonce := nonce, publication := publication, journalAuthority := some idParam.val,
-      telemetry := telemetry, inputStaging := staging, reportAdmissionBytes := cap }
-  have pureReq : IO.ofExcept (Except.ok (ε := String) req) u = .ok req u :=
-    Triple.ok_of (by vcgen; all_goals grind)
-  rw [EIO.bind_of_ok _ pureReq] at done
-  dsimp only [req] at done
+  rw [EIO.bind_of_ok _ read, decoded, EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq (ε := String), EIO.pure_eq])] at done
   simp only [parsed] at done
   apply Triple.of_ok done
   vcgen
@@ -426,15 +391,16 @@ public def Authority.ReplyAt (c : Authority) (id : JournalAuthority.Id)
     (SQLiteJournal.beginSql attempt src) (write := true) (readOnly := false)
     (IO.mkRef (none : Observer) y).state = .ok receipt z
 
-private theorem protected_begin {x y : World} {h : SQLiteJournal.Protected id}
-    (opened : SQLiteJournal.openProtected c.sqlite c.database id x = .ok h y) :
-    h.store.begin = SQLiteJournal.beginAttempt c.sqlite c.database (some id) := by
-  apply Triple.of_ok opened
-  unfold SQLiteJournal.openProtected SQLiteJournal.openAt SQLiteJournal.Protected
+private theorem beginAttempt_of_reply {src : ByteArray} {y : World} {prior : List ByteArray}
+    (reply : c.ReplyAt id attempt src y prior) :
+    ∃ z, SQLiteJournal.beginAttempt c.sqlite c.database (some id) attempt src
+      (IO.mkRef (none : Observer) y).state =
+      .ok (match prior with | [] => .created | first :: _ => if first == src then .replayed else .conflict) z := by
+  obtain ⟨z, receipt⟩ := reply
+  refine ⟨z, Triple.ok_of ?_⟩
+  unfold SQLiteJournal.beginAttempt
   vcgen
-  subst_vars
-  unfold SQLiteJournal.Protected.store
-  rw [JournalAuthority.Box.get_wrap]
+  all_goals grind
 
 /-- Extract the actual protected begin after file consumption. If SQLite
 answers from any nonempty prefix, the owner stops at acknowledgement and
@@ -454,24 +420,14 @@ public theorem Authority.after_binding
   refine ⟨key, w, x, h, y, removed, opened, ?_⟩
   intro src first rest reply
   change Permits (((h.store.begin attempt src).toBaseIO (IO.mkRef (none : Observer) y).state).val) result at permitted
-  suffices decision : ((h.store.begin attempt src).toBaseIO (IO.mkRef (none : Observer) y).state).val =
-      .ok (if first == src then .replayed else .conflict) by
-    rw [decision] at permitted
-    constructor
-    · split <;> rename_i test <;> simp [Permits, test] at permitted <;> exact permitted
-    · apply stop
-      rw [decision]
-      split <;> simp
-  obtain ⟨z, receipt⟩ := reply
-  rw [protected_begin opened]
-  have hbegin : SQLiteJournal.beginAttempt c.sqlite c.database (some id) attempt src
-      (IO.mkRef (none : Observer) y).state =
-      .ok (if first == src then .replayed else .conflict) z := by
-    apply Triple.ok_of
-    unfold SQLiteJournal.beginAttempt
-    vcgen
-    all_goals grind
-  rw [EIO.toBaseIO_eq_ok.mpr hbegin]
+  obtain ⟨z, hbegin⟩ := beginAttempt_of_reply reply
+  rw [← (openProtected_store opened).2] at hbegin
+  have decision : ((h.store.begin attempt src).toBaseIO (IO.mkRef (none : Observer) y).state).val =
+      .ok (if first == src then .replayed else .conflict) := by
+    rw [EIO.toBaseIO_eq_ok.mpr hbegin]
+  rw [decision] at permitted
+  refine ⟨?_, stop (by rw [decision]; split <;> simp)⟩
+  split <;> rename_i test <;> simp [Permits, test] at permitted <;> exact permitted
 
 /-- Two completed owners of the same request. Place the actual transactions
 at distinct positions of one retained history for this attempt. At least
@@ -542,12 +498,10 @@ public theorem Authority.sealed_competitor {n outcome} {other : Profiles.Profile
   | cons head rest =>
     cases i with
     | succ i =>
-      obtain ⟨_, reply⟩ := first
-      rw [protected_begin opened] at created
-      apply Triple.of_ok created
-      unfold SQLiteJournal.beginAttempt
-      vcgen
-      all_goals grind
+      obtain ⟨z', hbegin⟩ := beginAttempt_of_reply first
+      rw [← (openProtected_store opened).2, created] at hbegin
+      dsimp only [List.take] at hbegin
+      split at hbegin <;> cases hbegin
     | zero =>
       cases j with
       | zero => exact (distinct rfl).elim

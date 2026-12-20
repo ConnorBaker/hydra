@@ -142,8 +142,7 @@ public theorem replacement_across_cut (contract : Contract) (ledger : Ledger) (s
     classical
     simp only [Contract.perform, ShardReportAuthority.admit, ite_eq_left checked.1, decide_eq_true checked,
       afterCommit, committed]
-    rw [show ledger.2.admit (cite submitted) true = (.accepted (cite submitted), committed) from
-      Prod.ext first.1 rfl]
+    rw [show ledger.2.admit (cite submitted) true = (.accepted (cite submitted), committed) from Prod.ext first.1 rfl]
   have fenced : contract.perform replaced submitted = (.unauthorized, replaced) := by
     have denied := ShardReportAuthority.claim_fences_reports ledger.1 contract.policy operation submitted.shard
       submitted.assignment.epoch worker freshClaim obligation found current contract.parent contract.boundInput ledger.2
@@ -156,16 +155,13 @@ public theorem replacement_across_cut (contract : Contract) (ledger : Ledger) (s
   have replacedBefore : contract.replacement ledger replaced :=
     ⟨operation, submitted.shard, worker, obligation, freshClaim, found, by simp [replaced, installed, current]⟩
   have replacedAfter : contract.replacement afterCommit recovered :=
-    ⟨operation, submitted.shard, worker, obligation, freshClaim, found, by
-      simp [afterCommit, recovered, installed, current]⟩
-  refine ⟨fenced, replayed, first.1, ?_, AuthorityCall.recovered_reply_trace ledger afterCommit recovered _ _
-    recorded replacedAfter replayed⟩
-  refine ⟨[some (.call submitted), some (.cut submitted), none, some (.call submitted), none,
-    some (.response submitted .unauthorized)], rfl, ?_⟩
+    ⟨operation, submitted.shard, worker, obligation, freshClaim, found, by simp [afterCommit, recovered, installed, current]⟩
+  refine ⟨fenced, replayed, first.1, ⟨[some (.call submitted), some (.cut submitted), none, some (.call submitted),
+    none, some (.response submitted .unauthorized)], rfl, ?_⟩,
+    AuthorityCall.recovered_reply_trace ledger afterCommit recovered _ _ recorded replacedAfter replayed⟩
   open AuthorityCall.Step in
   exact .stepL (send ledger) (.stepL (cutBefore ledger) (.stepL (disconnected replacedBefore)
     (.stepL (retry replaced) (.stepL (apply fenced)
-      (.stepL (deliver replaced (ShardReportIdentity.Reply.unauthorized : Reply) ⟨replaced, replaced, fenced⟩)
-        .refl)))))
+      (.stepL (deliver replaced (ShardReportIdentity.Reply.unauthorized : Reply) ⟨replaced, replaced, fenced⟩) .refl)))))
 
 end Hydra.Controller.ShardAuthority.ReportRefinement

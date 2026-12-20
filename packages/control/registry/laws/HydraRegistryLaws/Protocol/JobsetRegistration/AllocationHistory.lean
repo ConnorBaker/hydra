@@ -68,14 +68,11 @@ variable {a : Allocation} {s : Cursor Scope Trigger Request Binding}
 public theorem signed_ceiling (a : Allocation) : a.last ≤ 9223372036854775807 := by
   obtain ⟨owner, ranges, ok⟩ := a.checked
   unfold Hydra.Controller.JobsetRunRegistry.checkedFields at ok
-  split at ok
-  · contradiction
-  split at ok
-  · contradiction
+  split at ok; · contradiction
+  split at ok; · contradiction
   rename_i checked
-  split at ok
-  · contradiction
-  rename_i selected found
+  split at ok; · contradiction
+  rename_i found
   obtain ⟨i, h, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_of_find?_eq_some found)
   simp at checked
   have bounds := checked i h
@@ -84,8 +81,7 @@ public theorem signed_ceiling (a : Allocation) : a.last ≤ 9223372036854775807 
   omega
 
 private theorem fits (a : Allocation) : a.last < 2^64 := by
-  have := signed_ceiling a
-  omega
+  have := signed_ceiling a; omega
 
 private structure Valid (a : Allocation) (log : List Input) (s : State) : Prop where
   lower : a.first ≤ s.next
@@ -100,47 +96,30 @@ omit [DecidableEq Request] in
 private theorem Valid.insert (v : Valid a log s) (cmd : Input) (space : s.next ≤ a.last) :
     Valid a (log ++ [cmd]) (⟨Function.update s.history cmd.call.address
       (some ⟨cmd.call.submission, cmd.candidate, ⟨s.next.toUInt64, 0⟩⟩), s.next + 1⟩ : State) := by
-  have bound := space.trans_lt (fits a)
-  have exactKey : s.next.toUInt64.toNat = s.next := by
-    change s.next % 2^64 = _
-    exact Nat.mod_eq_of_lt bound
-  refine ⟨Nat.le_succ_of_le v.lower, .inr ⟨cmd.call.address, _, Function.update_self .., ?_⟩, ?_, ?_⟩
-  · exact congrArg Nat.succ exactKey
-  · intro k r found
-    by_cases same : k = cmd.call.address
-    · subst k
-      simp at found
-      subst r
+  have exactKey : s.next.toUInt64.toNat = s.next := Nat.mod_eq_of_lt (space.trans_lt (fits a))
+  refine ⟨Nat.le_succ_of_le v.lower, .inr ⟨cmd.call.address, _, Function.update_self .., congrArg Nat.succ exactKey⟩,
+    fun k r found => ?_, fun x y r t first second equal => ?_⟩
+  · by_cases same : k = cmd.call.address
+    · subst k; simp at found; subst r
       exact ⟨List.mem_append_right _ (List.mem_singleton.mpr rfl),
         Set.mem_Icc.mpr (by simpa [exactKey] using And.intro v.lower space), by simp [exactKey]⟩
     · simp [Function.update, same] at found
       have previous := v.known k r found
       exact ⟨List.mem_append_left _ previous.1, previous.2.1, Nat.lt_succ_of_lt previous.2.2⟩
-  · intro x y r t first second equal
-    by_cases l : x = cmd.call.address <;> by_cases h : y = cmd.call.address
+  · by_cases l : x = cmd.call.address <;> by_cases h : y = cmd.call.address <;>
+      simp [Function.update, l, h] at first second
     · exact l.trans h.symm
-    · simp [Function.update, l, h] at first second
-      subst r
-      have prior := (v.known y t second).2.2
-      rw [← equal] at prior
-      simp [exactKey] at prior
-    · simp [Function.update, l, h] at first second
-      subst t
-      have prior := (v.known x r first).2.2
-      rw [equal] at prior
-      simp [exactKey] at prior
-    · simp [Function.update, l, h] at first second
-      exact v.unique _ _ _ _ first second equal
+    · subst r; have prior := (v.known y t second).2.2; rw [← equal] at prior; simp [exactKey] at prior
+    · subst t; have prior := (v.known x r first).2.2; rw [equal] at prior; simp [exactKey] at prior
+    · exact v.unique _ _ _ _ first second equal
 
 private theorem valid (a : Allocation) (log : List Input) : Valid a log (recover a log) := by
   induction log using List.reverseRecOn with
   | nil => exact ⟨le_rfl, .inl rfl, by simp [recover, empty], by simp [recover, empty]⟩
   | append_singleton log cmd ih =>
     have unchanged : Valid a (log ++ [cmd]) (recover a log) :=
-      ⟨ih.lower, ih.previous, fun k r h => ⟨List.mem_append_left _ (ih.known k r h).1, (ih.known k r h).2⟩,
-        ih.unique⟩
-    rw [show recover a (log ++ [cmd]) = (register a (recover a log) cmd).2 by
-      simp [recover, List.foldl_append]]
+      ⟨ih.lower, ih.previous, fun k r h => ⟨List.mem_append_left _ (ih.known k r h).1, (ih.known k r h).2⟩, ih.unique⟩
+    rw [show recover a (log ++ [cmd]) = (register a (recover a log) cmd).2 by simp [recover, List.foldl_append]]
     cases known : (recover a log).history cmd.call.address with
     | some r =>
       by_cases same : r.request = cmd.call.submission <;>
@@ -158,8 +137,7 @@ public theorem next_number (a : Allocation) (log : List Input) :
     ((s.next = a.first ∧ ∀ k, s.history k = none) ∨
       ∃ k r, s.history k = some r ∧ r.attempt.invocation.toNat + 1 = s.next) := by
   have ok := valid a log
-  refine ⟨fun k r h => (ok.known k r h).2.2, ok.previous.imp_left fun eq => ⟨eq, ?_⟩⟩
-  intro k
+  refine ⟨fun k r h => (ok.known k r h).2.2, ok.previous.imp_left fun eq => ⟨eq, fun k => ?_⟩⟩
   cases found : (recover a log).history k with
   | none => rfl
   | some r =>
@@ -176,10 +154,7 @@ public theorem recover_iff (a : Allocation) (log : List Input) (s : State) :
       (∀ k r, s.history k = some r → r.attempt.invocation.toNat < s.next) ∧
       ((s.next = a.first ∧ ∀ k, s.history k = none) ∨
         ∃ k r, s.history k = some r ∧ r.attempt.invocation.toNat + 1 = s.next) := by
-  constructor
-  · rintro rfl
-    exact ⟨fun _ => rfl, next_number a log⟩
-  rintro ⟨rows, above, bound⟩
+  refine ⟨by rintro rfl; exact ⟨fun _ => rfl, next_number a log⟩, fun ⟨rows, above, bound⟩ => ?_⟩
   obtain ⟨higher, greatest⟩ := next_number a log
   have equal : s.next = (recover a log).next := by
     rcases bound with ⟨start, empty⟩ | ⟨k, r, stored, last⟩ <;>
@@ -223,11 +198,9 @@ public theorem exhausted_iff (a : Allocation) (s : State) (cmd : Input) :
     (register a s cmd).1 = .exhausted ↔
       s.history cmd.call.address = none ∧ a.last < s.next := by
   cases h : s.history cmd.call.address with
-  | some r =>
-    by_cases same : r.request = cmd.call.submission <;>
+  | some r => by_cases same : r.request = cmd.call.submission <;>
       simp [register, Service.perform, Authority.perform, registry, h, same]
-  | none =>
-    by_cases space : s.next ≤ a.last <;>
+  | none => by_cases space : s.next ≤ a.last <;>
       simp [register, Service.perform, Authority.perform, registry, h, space]; omega
 
 /-- A committed binding came from an invocation with these exact arguments.
@@ -235,8 +208,8 @@ The explaining schedule may include calls whose replies were lost. -/
 public theorem originating_call {calls : List (Invocation Input Reply)}
     (explained : InvocationHistory.Explains (register a) (empty a) calls log)
     (stored : (recover a log).history address = some run) :
-    ∃ i ∈ calls, i.call = ⟨⟨address, run.request⟩, run.binding⟩ := by
-  exact List.mem_map.mp (explained.bounds.2.subset ((valid a log).known _ _ stored).1)
+    ∃ i ∈ calls, i.call = ⟨⟨address, run.request⟩, run.binding⟩ :=
+  List.mem_map.mp (explained.bounds.2.subset ((valid a log).known _ _ stored).1)
 
 /-- Replays, conflicts, exhaustion and new registrations at other
 addresses all preserve a retained run. -/
@@ -251,9 +224,9 @@ public theorem persists {later : List Input} (kept : log <+: later)
       (register a (recover a (log ++ tail)) cmd).2 by simp [recover, List.foldl_append]]
     generalize recover a (log ++ tail) = state at ih ⊢
     by_cases same : cmd.call.address = address
-    · simp [register, Service.perform, Authority.perform, registry, same, ih]
+    · simp only [register, Service.perform, Authority.perform, registry, same, ih]
       split <;> exact ih
-    · simp [register, Service.perform, Authority.perform, registry]
+    · simp only [register, Service.perform, Authority.perform, registry]
       split
       · split <;> exact ih
       · split <;> simp [Function.update, Ne.symm same, ih]
@@ -268,11 +241,8 @@ public def AtReply (cmd : Input) (answer : Reply) (found : Option (Run Request B
   | .exhausted => found = none
 
 private theorem full (space : a.last < s.next) (cmd : Input) : (register a s cmd).2 = s := by
-  have no := Nat.not_le.mpr space
-  simp [register, Service.perform, Authority.perform, registry, no]
-  split
-  · split <;> rfl
-  · rfl
+  simp [register, Service.perform, Authority.perform, registry, Nat.not_le.mpr space]
+  split <;> [split <;> rfl; rfl]
 
 /-- Any applied extension of the completed operation has the same lookup
 result. In particular exhaustion cannot be reversed under this allocation,
@@ -280,22 +250,18 @@ even by commands in other scopes. -/
 public theorem after_register {later : List Input} {cmd : Input}
     (kept : log ++ [cmd] <+: later) :
     AtReply cmd (register a (recover a log) cmd).1 ((recover a later).history cmd.call.address) := by
-  have next : recover a (log ++ [cmd]) = (register a (recover a log) cmd).2 := by
-    simp [recover, List.foldl_append]
+  have next : recover a (log ++ [cmd]) = (register a (recover a log) cmd).2 := by simp [recover, List.foldl_append]
   cases h : (recover a log).history cmd.call.address with
   | some r =>
-    have found := persists kept (run := r) (address := cmd.call.address) (a := a) (by
-      rw [next]
-      simp [register, Service.perform, Authority.perform, registry, h]
-      split <;> exact h)
+    have found := persists kept (run := r) (address := cmd.call.address) (a := a)
+      (by rw [next]; simp [register, Service.perform, Authority.perform, registry, h]; split <;> exact h)
     by_cases same : r.request = cmd.call.submission <;>
       simp [AtReply, register, Service.perform, Authority.perform, registry, h, same, found]
   | none =>
     by_cases space : (recover a log).next ≤ a.last
     · let r : Run Request Binding := ⟨cmd.call.submission, cmd.candidate, ⟨(recover a log).next.toUInt64, 0⟩⟩
-      have found := persists kept (run := r) (address := cmd.call.address) (a := a) (by
-        rw [next]
-        simp [register, Service.perform, Authority.perform, registry, h, space, r])
+      have found := persists kept (run := r) (address := cmd.call.address) (a := a)
+        (by rw [next]; simp [register, Service.perform, Authority.perform, registry, h, space, r])
       simp [AtReply, register, Service.perform, Authority.perform, registry, h, space, found, r]
     · obtain ⟨tail, rfl⟩ := kept
       have unchanged : recover a (log ++ [cmd] ++ tail) = recover a log := by
@@ -305,8 +271,7 @@ public theorem after_register {later : List Input} {cmd : Input}
           rw [← List.append_assoc, show recover a (log ++ [cmd] ++ tail ++ [c]) =
             (register a (recover a (log ++ [cmd] ++ tail)) c).2 by simp [recover, List.foldl_append],
             ih, full (Nat.lt_of_not_le space)]
-      rw [unchanged]
-      simp [AtReply, register, Service.perform, Authority.perform, registry, h, space]
+      rw [unchanged]; simp [AtReply, register, Service.perform, Authority.perform, registry, h, space]
 
 private theorem answer {i : Invocation Input Reply} {r : Reply} {n : Nat}
     {prior tail : List (Invocation Input Reply)}
@@ -314,12 +279,8 @@ private theorem answer {i : Invocation Input Reply} {r : Reply} {n : Nat}
     (heard : i.reply = some (n, r)) :
     (register a ((prior.map Invocation.call).foldl (fun t c => (register a t c).2) s) i.call).1 = r := by
   induction prior generalizing s with
-  | nil =>
-    rw [List.nil_append, ConcurrentGrants.Agrees] at agrees
-    exact agrees.1 (n, r) (by rw [heard]; rfl)
-  | cons _ _ ih =>
-    rw [List.cons_append, ConcurrentGrants.Agrees] at agrees
-    exact ih agrees.2
+  | nil => rw [List.nil_append, ConcurrentGrants.Agrees] at agrees; exact agrees.1 (n, r) (by rw [heard]; rfl)
+  | cons _ _ ih => rw [List.cons_append, ConcurrentGrants.Agrees] at agrees; exact ih agrees.2
 
 /-- Every successful reply identifies a retained run. Even if two gateways
 race with different candidates, a replay refers to the original submission
@@ -342,8 +303,7 @@ public theorem returned_run {calls : List (Invocation Input Reply)}
     rcases success with rfl | rfl <;>
       simp [register, Service.perform, Authority.perform, registry] at observed ⊢ <;>
       split at observed <;> split at observed <;> simp_all
-  subst run
-  exact ⟨rfl, rfl⟩
+  subst run; exact ⟨rfl, rfl⟩
 
 /-- For registrations feeding a common journal, the invocation alone identifies
 the owner, scoped trigger and entire original run. Two cuts at one owner
@@ -359,19 +319,13 @@ public theorem same_invocation {ranges : Array InvocationRange} {owner other : S
     owner = other ∧ address = key ∧ run = r := by
   have same : owner = other := by
     by_contra distinct
-    have member := in_assignment one
-    rw [equal] at member
-    exact Set.disjoint_left.mp (Allocation.reserve_disjoint left right distinct)
-      member (in_assignment two)
-  subst other
-  cases Except.ok.inj (left.symm.trans right)
+    have member := in_assignment one; rw [equal] at member
+    exact Set.disjoint_left.mp (Allocation.reserve_disjoint left right distinct) member (in_assignment two)
+  subst other; cases Except.ok.inj (left.symm.trans right)
   have unique {xs : List Input} (h : (recover a xs).history address = some run)
       (k : (recover a xs).history key = some r) : address = key ∧ run = r := by
-    have eq := (valid a xs).unique _ _ _ _ h k equal
-    subst key
-    exact ⟨rfl, Option.some.inj (h.symm.trans k)⟩
-  exact ⟨rfl, (lineage rfl).elim (fun h => unique (persists h one) two)
-    (fun h => unique one (persists h two))⟩
+    have eq := (valid a xs).unique _ _ _ _ h k equal; subst key; exact ⟨rfl, Option.some.inj (h.symm.trans k)⟩
+  exact ⟨rfl, (lineage rfl).elim (fun h => unique (persists h one) two) (fun h => unique one (persists h two))⟩
 
 /-- Across any two protected cuts, even a lost reply leaves one possible
 origin for each invocation reaching a journal. The routes may use different
@@ -477,10 +431,8 @@ public theorem authorized_retry {before after : AuthorityPromotion.State Input}
     | refl => exact ⟨before, rfl, .refl⟩
     | tail _ step ih =>
       obtain ⟨state, rfl, prior⟩ := ih
-      cases step with
-      | advance h => exact ⟨_, rfl, prior.tail h⟩
-  obtain ⟨_, equal, history⟩ := retained steps
-  cases equal
+      cases step with | advance h => exact ⟨_, rfl, prior.tail h⟩
+  obtain ⟨_, equal, history⟩ := retained steps; cases equal
   exact ⟨Assignment.policy_eq (authorized.1.trans authorized.2), Assignment.policy_eq authorized.2,
     protected_retry stored covered history served candidate⟩
 
@@ -504,8 +456,7 @@ public theorem incompatible_orders (a : Allocation) (single : a.first = a.last) 
   have full : ¬ a.last + 1 ≤ a.last := by omega
   refine ⟨⟨calls, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩,
     ⟨calls.reverse, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩, ?_, ?_, ?_, ?_, ?_⟩
-  all_goals try solve | simp [calls, Agrees]
-  all_goals try exact List.Perm.swap _ _ _
+  all_goals try solve | simp [calls, Agrees] | exact List.Perm.swap _ _ _
   all_goals simp [recover, register, registry, empty, Service.perform, Authority.perform, left, right, cmd, single, full]
 
 end Hydra.Protocol.JobsetRegistration.AllocationHistory

@@ -14,8 +14,7 @@ public theorem Observation.lookup_denotes (observation : Observation)
     observation.lookup member name = (observation.discovery member).lookup name := by
   classical
   let discovery := observation.discovery member
-  have foundReport : discovery.report name =
-      (observation.canonical.find? (·.name == name)).map Except.ok := rfl
+  have foundReport : discovery.report name = (observation.canonical.find? (·.name == name)).map Except.ok := rfl
   have covered : name ∈ discovery.coverage ↔ covers observation member name = true := Iff.rfl
   cases found : observation.canonical.find? (·.name == name) with
   | some report =>
@@ -30,9 +29,7 @@ public theorem Observation.lookup_denotes (observation : Observation)
       simp [lookup, found, hasCoverage, lookupAbsent]
     · change observation.lookup member name = discovery.lookup name
       cases observed : discovery.lookup name with
-      | present report =>
-        have reported := (discovery.lookup_present_iff name report).mp observed
-        simp [unreported] at reported
+      | present report => have := (discovery.lookup_present_iff name report).mp observed; simp [unreported] at this
       | absent => exact (hasCoverage (covered.mp (absent.mp observed).2)).elim
       | error diagnostic => exact diagnostic.elim
       | unknown => simp [lookup, found, hasCoverage]
@@ -72,11 +69,9 @@ private theorem settlementBinding {entry : Entry} {shard : String} {assignment :
   | none => simp [settledUnder, terminal] at found
   | some command =>
     cases command with
-    | claim => simp [settledUnder, terminal] at found
-    | abandon => simp [settledUnder, terminal] at found
+    | claim | abandon => simp [settledUnder, terminal] at found
     | settle id authority covered evidence successors =>
-      simp only [settledUnder, terminal] at found
-      split at found <;> simp_all
+      simp only [settledUnder, terminal] at found; split at found <;> simp_all
 
 private theorem checked_entry {observation : Observation}
     {coverage : Coverage} {certified : CertifiedCoverage}
@@ -84,13 +79,11 @@ private theorem checked_entry {observation : Observation}
     (retained : entry ∈ observation.frontier.entries) :
     matchesEntry observation coverage entry = true := by
   have checked : observation.frontier.entries.all (matchesEntry observation coverage) = true := by
-    simp only [Observation.certify] at accepted
-    split at accepted
+    simp only [Observation.certify] at accepted; split at accepted
     · exact (Bool.and_eq_true_iff.mp (by assumption)).2
     · contradiction
   obtain ⟨i, bound, atIndex⟩ := Array.mem_iff_getElem.mp retained
-  rw [← atIndex]
-  exact Array.all_eq_true.mp checked i bound
+  rw [← atIndex]; exact Array.all_eq_true.mp checked i bound
 
 /-- A checked candidate witnessed a settlement for each retained obligation.
 An unresolved obligation or abandonment cannot count as coverage. -/

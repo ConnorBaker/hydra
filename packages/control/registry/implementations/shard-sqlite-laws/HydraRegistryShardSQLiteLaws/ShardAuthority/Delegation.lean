@@ -53,29 +53,17 @@ public theorem checked_partition {Name : Type} [DecidableEq Name] (names : Strin
   obtain ⟨distinct, same⟩ := of_decide_eq_true checked
   obtain ⟨_, unique, separate⟩ := List.nodup_append.mp distinct
   have disjoint := (List.nodup_flatMap.mp unique).2
-  constructor
-  · intro i a found path mem
-    have left := (rows i a).mp found
-    have inside := (meaning a path).mp mem
-    constructor
-    · intro also
-      exact separate _ ((meaning covered path).mp also) _
-        (List.mem_flatMap.mpr ⟨_, left, inside⟩) rfl
-    · intro j b hit other
-      have right := (rows j b).mp hit
+  refine ⟨fun i a found path mem => ⟨fun also => separate _ ((meaning covered path).mp also) _
+    (List.mem_flatMap.mpr ⟨_, (rows i a).mp found, (meaning a path).mp mem⟩) rfl,
+    fun j b hit other => by
       by_contra different
-      have ne : (⟨i, a⟩ : Ledger.Obligation) ≠ ⟨j, b⟩ :=
-        fun eq => different (congrArg Ledger.Obligation.id eq)
-      have separated : List.Disjoint (names a) (names b) := disjoint.forall left right ne
-      exact separated inside ((meaning b path).mp other)
-  · ext path
-    rw [meaning, ← same.mem_iff, List.mem_append, List.mem_flatMap, Set.mem_union, meaning]
-    apply or_congr_right
-    constructor
-    · rintro ⟨i, a, found, mem⟩
-      exact ⟨_, (rows i a).mp found, (meaning a path).mp mem⟩
-    · rintro ⟨⟨i, a⟩, found, mem⟩
-      exact ⟨i, a, (rows i a).mpr found, (meaning a path).mpr mem⟩
+      have ne : (⟨i, a⟩ : Ledger.Obligation) ≠ ⟨j, b⟩ := fun eq => different (congrArg Ledger.Obligation.id eq)
+      exact disjoint.forall ((rows i a).mp found) ((rows j b).mp hit) ne
+        ((meaning a path).mp mem) ((meaning b path).mp other)⟩, ?_⟩
+  ext path
+  rw [meaning, ← same.mem_iff, List.mem_append, List.mem_flatMap, Set.mem_union, meaning]
+  exact or_congr_right ⟨fun ⟨i, a, found, mem⟩ => ⟨_, (rows i a).mp found, (meaning a path).mp mem⟩,
+    fun ⟨⟨i, a⟩, found, mem⟩ => ⟨i, a, (rows i a).mpr found, (meaning a path).mpr mem⟩⟩
 
 /-- It suffices that successor scopes route by the configured Iets geometry
 and that each named successor belongs to the uncertified remainder. -/
@@ -127,38 +115,23 @@ private theorem installed {i w : String} {r : Row} (v : Valid c f)
       ∃ old, f.frontier j = some old ∧ old.scope = s.scope ∧ old.epoch ≤ s.epoch ∧
         (s.worker = old.worker ∨ (j = i ∧ s.worker = some w)) := by
     by_cases eq : j = i
-    · subst j
-      simp only [State.replacement, Function.update_self, Option.some.injEq] at h
-      subst s
+    · subst j; simp only [State.replacement, Function.update_self, Option.some.injEq] at h; subst s
       exact ⟨r, found, rfl, Nat.le_succ _, .inr ⟨rfl, rfl⟩⟩
-    · simp only [State.replacement, Function.update_of_ne eq] at h
-      exact ⟨s, h, rfl, le_rfl, .inl rfl⟩
-  refine ⟨⟨v.finite, ?_, ?_, ?_⟩, fun _ h => h, ?_⟩
-  · intro j s h
-    obtain ⟨old, hit, _⟩ := row h
-    exact v.used j old hit
-  · intro j s h worker known
-    obtain ⟨old, hit, _, _, same | ⟨rfl, new⟩⟩ := row h
+    · simp only [State.replacement, Function.update_of_ne eq] at h; exact ⟨s, h, rfl, le_rfl, .inl rfl⟩
+  refine ⟨⟨v.finite, fun j s h => (row h).elim fun old m => v.used j old m.1,
+    fun j s h worker known => ?_, fun j s h k t hit name mem other => ?_⟩, fun _ h => h,
+    fun j _ s h => let ⟨old, hit, same, epoch, _⟩ := row h; ⟨old, hit, same, epoch⟩⟩
+  · obtain ⟨old, hit, _, _, same | ⟨rfl, new⟩⟩ := row h
     · exact v.eligible j old hit worker (same.symm.trans known)
-    · cases known.symm.trans new
-      exact ok
-  · intro j s h k t hit name mem other
-    obtain ⟨a, left, sa, _⟩ := row h
-    obtain ⟨b, right, sb, _⟩ := row hit
+    · cases known.symm.trans new; exact ok
+  · obtain ⟨a, left, sa, _⟩ := row h; obtain ⟨b, right, sb, _⟩ := row hit
     exact v.unique j a left k b right name (sa.symm ▸ mem) (sb.symm ▸ other)
-  · intro j _ s h
-    obtain ⟨old, hit, same, epoch, _⟩ := row h
-    exact ⟨old, hit, same, epoch⟩
 
 private theorem removed (v : Valid c f) (i : String) (r : Row) :
     Valid c (f.abandoned i r) ∧ Later f (f.abandoned i r) := by
-  have prior {j : String} {s : Row} (h : (f.abandoned i r).frontier j = some s) :
-      f.frontier j = some s := by
-    by_cases eq : j = i
-    · simp [State.abandoned, eq] at h
-    · simpa [State.abandoned, eq] using h
-  exact ⟨⟨v.finite, fun j s h => v.used j s (prior h),
-    fun j s h => v.eligible j s (prior h),
+  have prior {j : String} {s : Row} (h : (f.abandoned i r).frontier j = some s) : f.frontier j = some s := by
+    by_cases eq : j = i <;> simp_all [State.abandoned]
+  exact ⟨⟨v.finite, fun j s h => v.used j s (prior h), fun j s h => v.eligible j s (prior h),
     fun j s h k t hit => v.unique j s (prior h) k t (prior hit)⟩,
     fun _ h => h, fun _ _ s h => ⟨s, prior h, rfl, le_rfl⟩⟩
 
@@ -173,34 +146,26 @@ private theorem delegated {i covered evidence : String} {r : Row} {a : Assignmen
       (j ≠ i ∧ f.frontier j = some s) ∨ (next j = some s.scope ∧ s.worker = none) := by
     simp only [State.delegated, State.delegatingFrontier] at h
     split at h
-    · rename_i scope matched
-      cases h
-      exact .inr ⟨matched, rfl⟩
+    · rename_i _ matched; cases h; exact .inr ⟨matched, rfl⟩
     · split at h
       · cases h
       · exact .inl ⟨by assumption, h⟩
   have inside {j scope name} (new : next j = some scope) (mem : name ∈ c.policy.denote scope) :
-      name ∈ c.policy.denote r.scope := by
-    rw [← union]
-    exact .inr ⟨j, scope, new, mem⟩
+      name ∈ c.policy.denote r.scope := union ▸ .inr ⟨j, scope, new, mem⟩
   refine ⟨⟨v.finite.union finite, ?_, ?_, ?_⟩, fun _ h => .inl h, ?_⟩
-  · intro j s h
-    rcases row h with ⟨_, hit⟩ | ⟨new, _⟩
+  · intro j s h; rcases row h with ⟨_, hit⟩ | ⟨new, _⟩
     · exact .inl (v.used j s hit)
     · exact .inr ⟨_, new⟩
-  · intro j s h w known
-    rcases row h with ⟨_, hit⟩ | ⟨_, waiting⟩
+  · intro j s h w known; rcases row h with ⟨_, hit⟩ | ⟨_, waiting⟩
     · exact v.eligible j s hit w known
     · cases waiting.symm.trans known
   · intro j s h k t hit name left right
-    rcases row h with ⟨old, prior⟩ | ⟨new, _⟩ <;>
-      rcases row hit with ⟨old', prior'⟩ | ⟨new', _⟩
+    rcases row h with ⟨old, prior⟩ | ⟨new, _⟩ <;> rcases row hit with ⟨old', prior'⟩ | ⟨new', _⟩
     · exact v.unique j s prior k t prior' name left right
     · exact (old (v.unique j s prior i r found name left (inside new' right))).elim
     · exact (old' (v.unique k t prior' i r found name right (inside new left))).elim
     · exact (part j _ new name left).2 k _ new' right
-  · intro j used s h
-    rcases row h with ⟨_, hit⟩ | ⟨new, _⟩
+  · intro j used s h; rcases row h with ⟨_, hit⟩ | ⟨new, _⟩
     · exact ⟨s, hit, rfl, le_rfl⟩
     · exact ((fresh j _ new).2.2 used).elim
 
@@ -218,30 +183,11 @@ private theorem valid_action {cmd : Action} (v : Valid c f) (op : String)
   split
   · exact unchanged v
   apply with_records
-  cases cmd with
-  | claim i epoch worker =>
-    simp only [State.attempt]
-    split
-    · rename_i r found
-      split
-      · exact installed v found ok
-      · exact unchanged v
-    · exact unchanged v
-  | abandon i a =>
-    simp only [State.attempt]
-    split
-    · split
-      · exact removed v i _
-      · exact unchanged v
-    · exact unchanged v
-  | settle i a covered evidence next =>
-    simp only [State.attempt]
-    split
-    · rename_i r found
-      split
-      · exact delegated v found ok (by assumption)
-      · exact unchanged v
-    · exact unchanged v
+  cases cmd <;> simp only [State.attempt] <;> split <;> first | exact unchanged v | split <;> first
+    | exact unchanged v
+    | exact installed v ‹_› ok
+    | exact removed v _ _
+    | exact delegated v ‹_› ok ‹_›
 
 /-- One effect in the parent authority order. Report guards use the
 frontier at this effect, independently of when the journal was read. -/
@@ -281,10 +227,8 @@ variable {s t u : StatePair}
 
 private theorem Progress.trans (h : Progress c s t) (k : Progress c t u) :
     Progress c s u := by
-  refine ⟨k.valid, ⟨fun _ used => k.later.retained (h.later.retained used), ?_⟩,
-    k.accounted.trans h.accounted, fun op r hit => k.saved op r (h.saved op r hit),
-    h.reports.trans k.reports⟩
-  intro i used row now
+  refine ⟨k.valid, ⟨fun _ used => k.later.retained (h.later.retained used), fun i used row now => ?_⟩,
+    k.accounted.trans h.accounted, fun op r hit => k.saved op r (h.saved op r hit), h.reports.trans k.reports⟩
   obtain ⟨middle, prior, scope, stamp⟩ := k.later.active i (h.later.retained used) row now
   obtain ⟨first, hit, eq, before⟩ := h.later.active i used middle prior
   exact ⟨first, hit, eq.trans scope, before.trans stamp⟩
@@ -308,13 +252,10 @@ private theorem many (v : Valid c s.1) (events : List (Event c)) :
   | cons e _ ih => exact (one v e).trans (ih (one v e).valid)
 
 private theorem start (c : Config) : Valid c (initial c).1 := by
-  constructor
-  · exact Set.finite_singleton _
+  refine ⟨Set.finite_singleton _, ?_, ?_, ?_⟩
   · simp [initial, State.initial]
   · simp [initial, State.initial, Obligation.waiting]
-  · simp only [initial, State.initial]
-    intro i a left j b right
-    split at left <;> split at right <;> grind
+  · simp only [initial, State.initial]; intro i a left j b right; split at left <;> split at right <;> grind
 
 /-- Replaying the suffix of a faithful joint checkpoint gives exactly the
 uncut state. The suffix can include rejected and replayed commands and
@@ -418,23 +359,12 @@ public theorem overlap (c : Config) (empty scope : String)
   intro next
   have left : next "left" = some scope := by simp [next]
   have right : next "right" = some scope := by simp [next]
-  refine ⟨?_, ?_, ?_⟩
-  · apply (List.finite_toSet ["left", "right"]).subset
-    rintro i ⟨a, found⟩
-    simp only [next] at found
-    split at found
-    · simpa using (by assumption : i = "left" ∨ i = "right")
-    · cases found
-  · rw [nothing, Set.empty_union]
-    ext name
-    constructor
-    · rintro ⟨i, a, found, mem⟩
-      simp only [next] at found
-      split at found <;> cases found
-      exact mem
-    · exact fun mem => ⟨"left", scope, left, mem⟩
+  refine ⟨(List.finite_toSet ["left", "right"]).subset fun i ⟨_, found⟩ => ?_, ?_, fun part => ?_⟩
+  · simp only [next] at found; split at found <;> simp_all
+  · rw [nothing, Set.empty_union]; ext name
+    exact ⟨fun ⟨_, _, found, mem⟩ => by simp only [next] at found; split at found <;> cases found; exact mem,
+      fun mem => ⟨"left", scope, left, mem⟩⟩
   · obtain ⟨name, mem⟩ := nonempty
-    intro part
     exact (by decide : "left" ≠ "right") ((part _ _ left name mem).2 _ _ right mem)
 
 end Hydra.Controller.ShardAuthority.Delegation

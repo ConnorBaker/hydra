@@ -40,10 +40,7 @@ public theorem accepted {id : JournalAuthority.Id} {source writer : Tx} {c : Con
     {decode quiescent intent authorize result} {s t : World}
     (ran : run source writer c route decode quiescent intent authorize s = .ok result t) :
     ∃ item u, predecessor source writer c intent s = .ok item u := by
-  apply Triple.of_ok ran
-  unfold run
-  vcgen
-  all_goals exact ⟨_, _, by assumption⟩
+  apply Triple.of_ok ran; unfold run; vcgen <;> exact ⟨_, _, by assumption⟩
 
 /-- A missing or changed original policy ends even a historical retry at
 the failed predecessor check. No inspection or turnover follows. -/
@@ -51,9 +48,7 @@ public theorem refused_at_predecessor {id : JournalAuthority.Id} {source writer 
     {route : Protected ε id} {decode quiescent intent authorize cause} {s t : World}
     (denied : predecessor source writer c intent s = .error cause t) :
     run source writer c route decode quiescent intent authorize s = .error cause t := by
-  apply Triple.error_of
-  unfold run
-  vcgen <;> grind
+  apply Triple.error_of; unfold run; vcgen <;> grind
 
 /-- A confirmed predecessor obtains abstention and retry permission from
 the exact enrollment compared with the protected source. -/
@@ -64,10 +59,7 @@ public theorem retained_policy {source writer : Tx} {c : Config}
       PostgresAdmission.Identity.checkedEnrollment source writer c intent.old s = .ok (some item) u ∧
       item.entry = .evaluation scope request binding attempt ∧ FailureRule.read binding = .ok (some .abstain) ∧
       JoinedRetry.Eligibility.verify binding = .ok () := by
-  apply Triple.of_ok ok
-  unfold predecessor
-  vcgen
-  subst_vars
+  apply Triple.of_ok ok; unfold predecessor; vcgen; subst_vars
   exact ⟨_, _, _, _, _, by assumption, by assumption, by grind, by assumption⟩
 
 /-- A successful retry used the fresh proposal, with the original policy
@@ -87,14 +79,11 @@ public theorem transferred {id : JournalAuthority.Id} {source writer : Tx} {c : 
       cite source writer c intent item evidence next = .ok citation ∧
       ResourceReservedPostgres.turnoverWhen tx c.pool c.limits c.pin.identity intent.old intent.assignment next guard citation y =
         .ok true t := by
-  apply Triple.of_ok ran
-  unfold run transfer transaction
-  vcgen
+  apply Triple.of_ok ran; unfold run transfer transaction; vcgen
   all_goals try (exfalso; grind)
   · grind
-  · subst_vars
-    dsimp +zetaDelta at *
-    refine ⟨_, _, _, _, _, _, _, _, _, unchanged _, _,
+  · subst_vars; dsimp +zetaDelta at *
+    exact ⟨_, _, _, _, _, _, _, _, _, unchanged _, _,
       by assumption, by assumption, by assumption, by assumption, by assumption, by assumption⟩
 
 /-- A cold reader accepting the same enrollment and obtaining the cited bytes
@@ -112,36 +101,19 @@ public theorem cited_recovers {originalSource originalWriter source writer : Tx}
         intent.old intent.assignment next u = .ok (some raw) t) :
     ∃ evidence, recover source writer c intent s = .ok (some evidence) t ∧
       evidence.successor = next ∧ evidence.failure.failure.val = observed := by
-  have same : origin originalSource originalWriter c intent item = origin source writer c intent item := rfl
-  unfold cite at cited
-  simp only [bind, Except.bind] at cited
-  split at cited
-  · cases cited
-  rename_i prior interpreted
-  split at cited
-  · cases cited
-  split at cited
-  · cases cited
-  rename_i proposed selected
-  split at cited
-  · cases cited
-  rename_i actual restored
-  rw [same] at restored
-  split at cited
-  case isFalse => cases cited
-  rename_i matchesProposal
-  cases cited
-  refine ⟨actual.val, ?_, matchesProposal⟩
-  rw [← matchesProposal.1, actual.property.1] at read
+  unfold cite at cited; simp only [bind, Except.bind] at cited
+  repeat' first | split at cited | contradiction | cases cited
+  rename_i desc heq1 _ _ v' heq2 _ v actual _ matchesProposal
+  have ioOk {α} {x : Except String α} {a : α} {w} (h : x = .ok a) : IO.ofExcept x w = .ok a w := by
+    rw [h, IO.ofExcept_ok_eq (ε := String), EIO.pure_eq]
+  rw [← actual.1, v.property.1] at read
+  refine ⟨v.val, ?_, actual⟩
   unfold recover
-  erw [EIO.bind_of_ok _ accepted,
-    EIO.bind_of_ok _ (PostgresCursor.ofExcept_ok.mpr ⟨interpreted, rfl⟩),
-    EIO.bind_of_ok _ (PostgresCursor.ofExcept_ok.mpr ⟨selected, rfl⟩),
+  erw [EIO.bind_of_ok _ accepted, EIO.bind_of_ok _ (ioOk heq1), EIO.bind_of_ok _ (ioOk heq2),
     EIO.bind_of_ok _ read]
   dsimp only
-  erw [EIO.bind_of_ok _ (PostgresCursor.ofExcept_ok.mpr ⟨restored, rfl⟩)]
-  apply Triple.ok_of
-  vcgen
+  erw [EIO.bind_of_ok _ (ioOk matchesProposal)]
+  exact EIO.pure_eq (some v.val) t
 
 /-- A confirmed transfer uses the abstaining registration's exact proposal.
 Replacement connections recovering the same enrollment and protected receipt
@@ -171,8 +143,7 @@ public theorem transferred_recovers {id : JournalAuthority.Id} {source writer : 
     accepted, _, inspected, _, cited, won⟩ := transferred ran
   obtain ⟨scope, request, binding, attempt, u, checked, entry, policy, eligible⟩ := retained_policy accepted
   exact ⟨item, scope, request, binding, attempt, u, store, v, w, observed, next, guard, raw, y,
-    checked, entry, policy, eligible, inspected, cited, won,
-    fun _ _ _ _ _ current paired => cited_recovers cited current paired⟩
+    checked, entry, policy, eligible, inspected, cited, won, fun _ _ _ _ _ => cited_recovers cited⟩
 
 /-- Every successful recovery reads the paired receipts and presents the
 protected citation as the same retry intent's typed evidence. -/
@@ -185,15 +156,11 @@ public theorem recovered {source writer : Tx} {c : Config} {intent evidence} {s 
       NamedCapacity.interpret intent.old.request.descriptor = .ok evidence.failure.failure.val.descriptor ∧
       ResourceReservedPostgres.readTurnoverReceipt tx c.pool c.limits c.pin.identity
         intent.old intent.assignment evidence.successor v = .ok (some raw) w := by
-  apply Triple.of_ok ran
-  unfold recover
-  vcgen
+  apply Triple.of_ok ran; unfold recover; vcgen
   all_goals try (exfalso; grind)
-  subst_vars
-  rename_i h1 _
+  subst_vars; rename_i h1 _
   rw [← Option.some.inj h1, evidence.property.2, evidence.property.1]
-  unfold transaction at *
-  grind
+  unfold transaction at *; grind
 
 /-- A replay first observed an exact successful conditional grant and then
 recovered its typed historical evidence from the same retained intent. -/
@@ -207,15 +174,12 @@ public theorem recorded {id : JournalAuthority.Id} {source writer : Tx} {c : Con
       ResourceReservedPostgres.reopen tx c.pool c.limits c.pin.identity u = .ok store v ∧
       JoinedRetry.inspect decode store route quiescent intent authorize v = .ok (.recorded assignment) w ∧
       recover source writer c intent w = .ok (some evidence) t := by
-  apply Triple.of_ok ran
-  unfold run
-  vcgen
+  apply Triple.of_ok ran; unfold run; vcgen
   all_goals try (exfalso; grind)
-  subst_vars
-  dsimp +zetaDelta at *
-  unfold transaction at *
-  refine ⟨_, _, _, _, _, _, by assumption, by assumption, ?_, by assumption⟩
-  grind
+  subst_vars; dsimp +zetaDelta at *; unfold transaction at *
+  rename_i hrec _ _
+  cases hrec
+  exact ⟨_, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption⟩
 
 end
 

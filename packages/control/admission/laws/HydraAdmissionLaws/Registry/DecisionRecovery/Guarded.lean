@@ -48,39 +48,18 @@ private theorem runner {execution : Execution Op Worker Work D}
       work k w a = .ok (some e) b ∧ classify k w e b = .ok (some d) c ∧
       (execution.resolve k w.claimant w.assignment d).toBaseIO c = ⟨result, t⟩ := by
   unfold Recoverable.runDecision at run
-  rw [BaseIO.bind_eq] at run
-  rw [step_bind] at run
-  cases poll : execution.dispatch k s with
-  | error => rw [poll] at run; dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
-  | ok seen a =>
-    rw [poll] at run
-    cases seen with
-    | none => dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
-    | some dispatch =>
-      dsimp only at run
-      rw [step_bind] at run
-      cases report : work k dispatch a with
-      | error => rw [report] at run; dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
-      | ok evidence b =>
-        rw [report] at run
-        cases evidence with
-        | none => dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
-        | some value =>
-          dsimp only at run
-          rw [step_bind] at run
-          cases check : classify k dispatch value b with
-          | error => rw [check] at run; dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
-          | ok answer c =>
-            rw [check] at run
-            cases answer with
-            | none => dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
-            | some decision =>
-              dsimp only at run
-              erw [lift_pure] at run
-              dsimp only at run
-              rw [BaseIO.pure_eq] at run
-              cases run
-              exact ⟨a, b, c, rfl, report, check, rfl⟩
+  rw [BaseIO.bind_eq, step_bind] at run
+  cases poll : execution.dispatch k s <;> try (simp [poll, BaseIO.pure_eq] at run; done)
+  rename_i seen a; cases seen <;> try (simp [poll, BaseIO.pure_eq] at run; done)
+  rename_i dispatch; simp only [poll, step_bind] at run
+  cases report : work k dispatch a <;> try (simp [report, BaseIO.pure_eq] at run; done)
+  rename_i evidence b; cases evidence <;> try (simp [report, BaseIO.pure_eq] at run; done)
+  rename_i value; simp only [report] at run
+  cases check : classify k dispatch value b <;> try (simp [check, BaseIO.pure_eq] at run; done)
+  rename_i answer c; cases answer <;> try (simp [check, BaseIO.pure_eq] at run; done)
+  rename_i decision; simp only [check] at run
+  erw [lift_pure] at run; dsimp only at run; rw [BaseIO.pure_eq] at run; cases run
+  exact ⟨a, b, c, rfl, report, check, rfl⟩
 
 variable {Owner Intent Provenance Time Reference Failure : Type} [Preorder Time]
 
@@ -186,8 +165,7 @@ private structure RunnerWitness [DecidableEq Op] [DecidableEq Worker] [Decidable
 private theorem proposedWitness {call : Occurrence Op Worker Work E}
     (source : FromRunner log original policy authentic decode i call) :
     Nonempty (RunnerWitness log original policy authentic decode i call) := by
-  obtain ⟨provider, rules, w, e, result, d, restrict, command,
-    reply, run, poll, auth, check⟩ := source
+  obtain ⟨provider, rules, w, e, result, d, restrict, command, reply, run, poll, auth, check⟩ := source
   obtain ⟨a, b, c, dispatch, report, classified, guard⟩ :=
     runner (execution := call.execution) (work := call.work) (classify := call.classify) (k := original.key) run
   obtain ⟨trusted, who, number⟩ := auth a b report
@@ -246,15 +224,10 @@ private theorem same_latest {p q : GrantRecovery.State Op Worker Work}
       split
       · rename_i accepted
         by_cases key : k = target
-        · subst target
-          cases entry : before.authority k <;>
-            simp [Authorized.State.assign, entry] at accepted
-          rename_i current
-          split at accepted
+        · subst target; cases entry : before.authority k <;> simp [Authorized.State.assign, entry] at accepted
+          rename_i current; split at accepted
           · rename_i expected
-            cases current <;>
-              simp [assignmentCount, Authorized.State.assign, entry, expected, Authorized.Entry.assignment]
-                at equal
+            cases current <;> simp [assignmentCount, Authorized.State.assign, entry, expected, Authorized.Entry.assignment] at equal
           · contradiction
         · exact ite_eq_right key
       · rfl
@@ -267,18 +240,14 @@ private theorem same_dispatch {op : Op} {req : GrantRecovery.Request Worker Work
   obtain ⟨pre, ⟨post, rfl⟩, pending⟩ := issued
   have path := Journal.steps_of_append pre post
   have curr := State.pending_dispatch_authority _ _ pending
-  have latest := same_latest path (k := k) (by
-    simp only [assignmentCount, curr, winner.1, number, Authorized.Entry.assignment])
-  have first := latest.symm.trans winner.2.1
+  have latest := same_latest path (k := k) (by simp only [assignmentCount, curr, winner.1, number, Authorized.Entry.assignment])
   unfold State.pendingDispatch GrantRecovery.State.currentRecord at pending
-  rw [first, curr, number] at pending
+  rw [latest.symm.trans winner.2.1, curr, number] at pending
   cases stored : (Journal.recover pre).records (k, op) with
   | none => simp [stored] at pending
   | some row =>
     have same := Option.some.inj ((State.records_survive_steps path stored).symm.trans winner.2.2)
-    subst row
-    simp [stored] at pending
-    exact pending.symm
+    subst row; simp [stored] at pending; exact pending.symm
 
 private theorem position {order : List Visit} {op : Op} {req : GrantRecovery.Request Worker Work}
     {n : Nat} {d : Outcome} {initial : State Op Worker Work}
@@ -347,19 +316,12 @@ public theorem terminal
   · cases impossible.1
   have member := schedule.occurrences.1 (show i ∈ order by simp [eq])
   obtain ⟨rw⟩ := proposedWitness (sources pre i post eq _ _ _ submitted)
-  obtain ⟨_, claimant, assignment, status⟩ :=
-    Journal.Command.resolve.inj (rw.command.symm.trans submitted.1)
+  obtain ⟨_, claimant, assignment, status⟩ := Journal.Command.resolve.inj (rw.command.symm.trans submitted.1)
   obtain ⟨prior, sub, pending⟩ := rw.poll
-  have initial : prior <+: order.map Invocation.call := by
-    rw [eq, List.map_append]
-    exact sub.trans (List.prefix_append ..)
+  have initial : prior <+: order.map Invocation.call := by rw [eq, List.map_append]; exact sub.trans (List.prefix_append ..)
   have exactWork := same_dispatch ⟨prior, initial, pending⟩ winner assignment
-  have ran := rw.ran
-  have trusted := rw.trusted
-  have guard := rw.guard
-  rw [exactWork, status] at ran
-  rw [exactWork] at trusted
-  rw [claimant, assignment, status] at guard
+  have ran := rw.ran; have trusted := rw.trusted; have guard := rw.guard
+  rw [exactWork, status] at ran; rw [exactWork] at trusted; rw [claimant, assignment, status] at guard
   exact ⟨op, req, n, winner, grant, pre, i, post, eq, member, submitted, commit, rw.e, rw.decision, rw.s,
     rw.result, ran, guard, rw.receipt, trusted, rw.who.trans claimant, rw.number.trans assignment, rw.approved,
     rw.offered, status⟩
@@ -382,18 +344,12 @@ public theorem retry
         if other = outcome then .alreadyCommitted else .conflict
        else .stale, log.recover) := by
   have kept := survives winner path auth
-  refine ⟨kept, ?_, ?_, ?_⟩
-  · simp [Authorized.State.read, Authorized.State.history, History.read,
-      Authorized.Entry.observe, kept.1]
-  · simp [State.pendingDispatch, kept.1]
-  · by_cases same : who = req.claimant ∧ number = n
-    · rw [ite_eq_left same, same.1, same.2]
-      exact replay kept other
-    · have different : ¬(req.claimant = who ∧ n = number) := by
-        rintro ⟨rfl, rfl⟩
-        exact same ⟨rfl, rfl⟩
-      simp [State.resolve, GrantRecovery.State.currentRecord, kept.1, kept.2.1, kept.2.2,
-        same, different]
+  refine ⟨kept, by simp [Authorized.State.read, Authorized.State.history, History.read,
+      Authorized.Entry.observe, kept.1], by simp [State.pendingDispatch, kept.1], ?_⟩
+  by_cases same : who = req.claimant ∧ number = n
+  · rw [ite_eq_left same, same.1, same.2]; exact replay kept other
+  · have different : ¬(req.claimant = who ∧ n = number) := fun ⟨h1, h2⟩ => same ⟨h1.symm, h2.symm⟩
+    simp [State.resolve, GrantRecovery.State.currentRecord, kept.1, kept.2.1, kept.2.2, same, different]
 
 omit [DecidableEq Op] [DecidableEq Work] in
 private theorem won_at {state : State Op Worker Work}
@@ -422,27 +378,16 @@ private theorem resolve_pending {cut : State Op Worker Work}
     result.1 = .committed ∧ ∃ req, Winner result.2 k w.operation req w.assignment d ∧
       req.claimant = w.claimant ∧ req.descriptor = w.descriptor := by
   unfold State.pendingDispatch at pending
-  split at pending
-  · rename_i n op row entry current
-    split at pending
-    · rename_i granted
-      cases pending
-      unfold GrantRecovery.State.currentRecord at current
-      split at current
-      · contradiction
-      · rename_i latest
-        simp at current
-        obtain ⟨stored, rfl⟩ := current
-        refine ⟨?_, row.request, ?_, rfl, rfl⟩ <;>
-          simp [Winner, State.resolve, entry, GrantRecovery.State.currentRecord,
-            latest, stored, granted, Authorized.State.resolve]
-        cases row
-        simp_all
-    · contradiction
-  · contradiction
-
-section
-set_option experimental.vcgen true
+  split at pending <;> try contradiction
+  rename_i n op row entry current
+  split at pending <;> try contradiction
+  rename_i granted; cases pending
+  unfold GrantRecovery.State.currentRecord at current
+  split at current <;> try contradiction
+  rename_i latest; simp at current; obtain ⟨stored, rfl⟩ := current
+  refine ⟨?_, row.request, ?_, rfl, rfl⟩ <;>
+    simp [Winner, State.resolve, entry, GrantRecovery.State.currentRecord, latest, stored, granted, Authorized.State.resolve]
+  cases row; simp_all
 
 /-- In one history the original dispatch is still current at comparison.
 Interpret both installed calls at the consecutive resolution and grant
@@ -478,48 +423,28 @@ public theorem interrupted_replacement
   rw [first] at resolve
   have earlier := congrArg Prod.fst (State.fresh_grant_refines _ k op request fresh)
   simp [Authorized.State.assign, State.pending_dispatch_authority _ _ pending, expected] at earlier
-  have fresh : (cut.resolve k w.claimant w.assignment d).2.records (k, op) = none := by
-    unfold State.resolve
-    split <;> (try split) <;> exact fresh
-  have refused := congrArg Prod.fst (State.fresh_grant_refines _ k op request fresh)
-  have stored := State.fresh_grant_record _ k op request fresh
+  have fresh' : (cut.resolve k w.claimant w.assignment d).2.records (k, op) = none := by
+    unfold State.resolve; split <;> (try split) <;> exact fresh
+  have refused := congrArg Prod.fst (State.fresh_grant_refines _ k op request fresh')
+  have stored := State.fresh_grant_record _ k op request fresh'
   simp only [winner.1, Authorized.State.assign, Option.elim_none] at refused stored
   rw [refused] at replace
-  have kept := evolve (State.Step.grant _ k op request) winner
   have final : Winner last k w.operation req w.assignment d := by
+    have kept := evolve (State.Step.grant _ k op request) winner
     induction suffix with
     | refl => exact kept
     | tail _ step ih => exact evolve step ih
-  refine ⟨?_, earlier, replace, ?_, ?_, last.replay k op request .rejected
-    (State.records_survive_steps suffix stored)⟩
-  · have dropped : (interruptAfterCommit store peer op request cause).resolve
-        k w.claimant w.assignment d c = .error cause t := by
-      have hdropped : Triple ((interruptAfterCommit store peer op request cause).resolve
-          k w.claimant w.assignment d) (fun u => u = c) (fun _ _ => False)
-          (fun err u => err = cause ∧ u = t) := by
-        unfold interruptAfterCommit
-        dsimp only
-        vcgen <;> grind
-      exact Triple.error_of hdropped
-    have dispatched : (interruptAfterCommit store peer op request cause).dispatch k s =
-        .ok (some w) a := poll
-    unfold Recoverable.runClassified Recoverable.runDecision
-    rw [BaseIO.bind_eq, step_bind, dispatched]
-    dsimp only
-    rw [step_bind, report]
-    dsimp only
-    rw [step_bind, accepted]
-    dsimp only
-    erw [lift_pure]
-    rw [EIO.toBaseIO_eq_error.mpr dropped]
-    dsimp only
-    rw [BaseIO.pure_eq]
-  · change (last.authority k).observe = _
-    rw [final.1]
-    rfl
-  · simpa [who] using replay final d
-
-end
+  refine ⟨?_, earlier, replace, by change (last.authority k).observe = _; rw [final.1]; rfl,
+    by simpa [who] using replay final d, last.replay k op request .rejected (State.records_survive_steps suffix stored)⟩
+  have dropped : (interruptAfterCommit store peer op request cause).resolve
+      k w.claimant w.assignment d c = .error cause t := by
+    unfold interruptAfterCommit; dsimp only
+    rw [EIO.bind_of_ok _ resolve]; dsimp only
+    rw [EIO.bind_of_ok _ replace]; exact EIO.bind_throw_eq _ _ t
+  unfold Recoverable.runClassified Recoverable.runDecision
+  rw [BaseIO.bind_eq, step_bind, show (interruptAfterCommit store peer op request cause).dispatch k s = .ok (some w) a from poll]
+  dsimp only; rw [step_bind, report]; dsimp only; rw [step_bind, accepted]; dsimp only
+  erw [lift_pure]; rw [EIO.toBaseIO_eq_error.mpr dropped]; dsimp only; rw [BaseIO.pure_eq]
 
 /-- For the evidenced runner a first guard commitment binds the full
 decision, including a success reference. An IO error can hide that
@@ -555,46 +480,33 @@ public theorem evidenced [DecidableEq Reference]
   obtain ⟨a, b, c, dispatched, report, classified, guard⟩ :=
     runner (execution := store.execution) (work := work) (classify := classify) (k := original.key) run
   obtain ⟨trusted, claimant, number⟩ := auth a b report
-  obtain ⟨ok, offered⟩ := (Hydra.RequestResolution.Request.propose_eq_some_iff ..).mp
-    (check b c classified)
+  obtain ⟨ok, offered⟩ := (Hydra.RequestResolution.Request.propose_eq_some_iff ..).mp (check b c classified)
   have approved := admitted restriction ok
   have proposal := (original.propose_eq_some_iff policy _ _ _).mpr ⟨approved, offered⟩
   obtain ⟨committed, receipt⟩ := effect c guard
   have changed := committed
-  unfold Evidenced.State.resolve at changed
-  dsimp only at changed
+  unfold Evidenced.State.resolve at changed; dsimp only at changed
   split at changed
   · rename_i won
-    have read := (before.resolve_committed _ _ _ _ won).2
-    rw [committed] at read
-    refine ⟨trusted, approved, ?_, read, ?_, receipt⟩
-    · simp only [Hydra.RequestResolution.Request.resolve, proposal, approved.1, claimant, number, committed]
-      rfl
-    let cmd : Journal.Command Op Worker Work :=
-      .resolve original.key w.claimant w.assignment decision.status
-    have next := before.resolve_forget original.key w.claimant w.assignment decision
-    rw [committed] at next
-    have terminal := won_at won
-    rw [← next] at terminal
+    have read := (before.resolve_committed _ _ _ _ won).2; rw [committed] at read
+    refine ⟨trusted, approved, by simp only [Hydra.RequestResolution.Request.resolve, proposal, approved.1, claimant, number, committed]; rfl,
+      read, ?_, receipt⟩
+    let cmd : Journal.Command Op Worker Work := .resolve original.key w.claimant w.assignment decision.status
+    have next := before.resolve_forget original.key w.claimant w.assignment decision; rw [committed] at next
+    have terminal := won_at won; rw [← next] at terminal
     have link : (log ++ [cmd]).recover = after.authority := by
-      rw [next, cut]
-      exact congrArg Prod.snd (Journal.commit_refines log cmd)
+      rw [next, cut]; exact congrArg Prod.snd (Journal.commit_refines log cmd)
     obtain ⟨op, req, latest, row⟩ := GrantRecovery.State.recoverable_of_steps
       (Journal.steps_of_replay .empty (log ++ [cmd])) original.key w.assignment
-      (by change ((log ++ [cmd]).recover.authority original.key).assignment = _
-          rw [link, terminal]; rfl)
+      (by change ((log ++ [cmd]).recover.authority original.key).assignment = _; rw [link, terminal]; rfl)
     have win : Winner (log ++ [cmd]).recover original.key op req w.assignment decision.status :=
       ⟨by rw [link]; exact terminal, latest, row⟩
     obtain ⟨pre, sub, pending⟩ := poll a dispatched
     have eq := same_dispatch ⟨pre, sub.trans (List.prefix_append ..), pending⟩ win rfl
-    rw [link] at win
-    cases w
-    cases eq
-    exact ⟨req, win, rfl⟩
+    rw [link] at win; cases w; cases eq; exact ⟨req, win, rfl⟩
   · split at changed
     · cases changed
-    · rename_i lost _
-      exact (lost (congrArg Prod.fst changed)).elim
+    · rename_i lost _; exact (lost (congrArg Prod.fst changed)).elim
 
 /-- Two genuine polls at the same key can name different work if the
 stores have diverged. A common claimant and assignment let the wrong
