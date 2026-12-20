@@ -63,20 +63,13 @@ public theorem Opened.position {row : String}
     journal.position grant s = .ok after t := by
   obtain ⟨maximum, scope, rfl⟩ := opened.handle
   change SQLite.position sqlite ledger scope grant s = .ok after t
-  unfold SQLite.position
-  unfold GrantRead at read
-  erw [EIO.bind_of_ok _ read]
-  cases cell with
-  | missing empty => simp only [empty, ↓reduceIte]; exact EIO.pure_eq _ t
-  | unmarked present split number =>
-    simp only [present, Bool.false_eq_true, ↓reduceIte, split, number]
-    exact EIO.pure_eq _ t
-  | marked present split number nonempty total decoded terminal inRange valid =>
-    simp only [present, Bool.false_eq_true, ↓reduceIte, split, number, nonempty, Bool.false_and,
-      total, decoded, terminal]
-    erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
-    simp [inRange, valid]
-    exact EIO.pure_eq _ t
+  unfold GrantRead positionQuery at read
+  simp only [SQLite.handle] at read
+  cases cell <;>
+    (apply Triple.ok_of
+     unfold SQLite.position
+     set_option experimental.vcgen true in vcgen <;> simp_all)
+  all_goals grind
 
 /-- Candidate durable frontier after one atomic append, before any
 competing successor. The Bool describes the physical transaction. -/
@@ -196,29 +189,23 @@ public theorem Opened.recorded (opened : Opened sqlite ledger journal)
     (read : journal.readback grant before rows terminal s = .ok (some after) t) :
     Recorded sqlite ledger journal.scope grant before rows terminal s t after := by
   obtain ⟨maximum, scope, rfl⟩ := opened.handle
-  change SQLite.readback sqlite ledger scope grant before rows terminal s =
-    .ok (some after) t at read
-  unfold SQLite.readback at read
-  split at read
-  · cases (EIO.pure_ok read).1
-  rename_i size
-  obtain ⟨condition, u, exactGrant, rest⟩ := EIO.bind_ok read
-  obtain ⟨line, w, query, checked⟩ := EIO.bind_ok rest
-  obtain ⟨matchRange, rfl⟩ := EIO.pure_ok checked
-  simp [SQLite.checkRange, Option.bind_eq_some_iff, guard, Array.all_eq_true] at matchRange
-  obtain ⟨parsed, decoded, ordinals, covers, previous, retains, active⟩ := matchRange
-  refine ⟨⟨condition, u, line, exactGrant, query, parsed⟩, by omega, ?_, ordinals,
-    covers, ?_, ?_, ?_⟩
-  · intro row mem
-    obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp mem
-    exact decoded i hi
-  · intro m h
-    exact (previous (by simp [h])).symm.trans h
-  · intro m h
-    exact (retains (by simp [h])).trans h
-  · by_cases h : rows.size > 0
-    · exact Or.inl h
-    · exact Or.inr (active (by simpa using h))
+  change SQLite.readback sqlite ledger scope grant before rows terminal s = .ok (some after) t at read
+  apply Triple.of_ok read
+  unfold SQLite.readback
+  set_option experimental.vcgen true in vcgen
+  · cases ‹none = some after›
+  · have h := ‹SQLite.checkRange _ _ _ _ = some after›
+    simp [SQLite.checkRange, Option.bind_eq_some_iff, guard, Array.all_eq_true] at h
+    rcases h with ⟨parsed, decoded, ordinals, covers, previous, retains, active⟩
+    cases ‹_ = t›
+    simp only [SQLite.handle]
+    refine ⟨⟨_, _, _, ‹_›, ‹_›, parsed⟩, by omega,
+      fun row mem => let ⟨i, hi, eq⟩ := Array.mem_iff_getElem.mp mem; eq ▸ decoded i hi,
+      ordinals, covers, fun m h => (previous (by simp [h])).symm.trans h,
+      fun m h => (retains (by simp [h])).trans h, ?_⟩
+    by_cases pos : rows.size > 0
+    · exact Or.inl pos
+    · exact Or.inr (active (by simpa using pos))
 
 /-- The exact receipt frontier returned by the queue reader. This does not
 authenticate the SQL history or identify commitments on a copied ledger. -/
@@ -229,19 +216,13 @@ public def Saved (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant
 private theorem contains_receipts {required observed : Array SQLite.Receipt} {u : Unit}
     (ok : SQLite.checked (SQLite.covered required observed) s = .ok u t) :
     ∀ receipt ∈ required, receipt ∈ observed := by
-  cases h : SQLite.covered required observed with
-  | error reason =>
-    rw [h] at ok
-    unfold SQLite.checked at ok
-    exact (EIO.throw_ok_absurd ok).elim
-  | ok result =>
-    unfold SQLite.covered at h
-    split at h
-    · rename_i all
-      intro receipt member
-      obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp member
-      exact of_decide_eq_true (Array.all_eq_true.mp all i hi)
-    · cases h
+  unfold SQLite.covered at ok
+  split at ok
+  · rename_i all
+    intro receipt member
+    obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp member
+    exact of_decide_eq_true (Array.all_eq_true.mp all i hi)
+  · exact (EIO.throw_ok_absurd ok).elim
 
 /-- Before a guarded allocation can proceed, the journal must read the
 position and the corresponding receipt frontier. A nonempty frontier
@@ -256,20 +237,11 @@ public theorem Opened.verified {observe : IO (Array SQLite.Receipt)}
         observe v = .ok observed w ∧ ∀ receipt ∈ retained, receipt ∈ observed) := by
   obtain ⟨maximum, scope, rfl⟩ := opened.handle
   change (SQLite.verify grant observe).run ⟨sqlite, ledger, scope⟩ s = .ok () t at done
-  unfold SQLite.verify ReaderT.run at done
-  dsimp only [bind, Monad.toBind, ReaderT.instMonad, ReaderT.bind, pure, Applicative.toPure,
-    ReaderT.pure, read, MonadReader.read, MonadReaderOf.read, ReaderT.read, readThe, MonadReaderOf.read,
-    monadLift, MonadLift.monadLift, MonadLiftT.monadLift] at done
-  obtain ⟨ctx, s', hctx, done⟩ := EIO.bind_ok done
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok hctx
-  obtain ⟨pos, u, position, done⟩ := EIO.bind_ok done
-  obtain ⟨retained, v, saved, done⟩ := EIO.bind_ok done
-  refine ⟨_, _, _, _, position, saved, ?_⟩
-  split at done
-  · obtain ⟨observed, w, read, checked⟩ := EIO.bind_ok done
-    exact .inr ⟨_, _, read, contains_receipts checked⟩
-  · rename_i empty
-    exact .inl (by simpa using empty)
+  apply Triple.of_ReaderT_ok done
+  unfold SQLite.verify
+  set_option experimental.vcgen true in vcgen
+  · exact ⟨_, _, _, _, ‹_›, ‹_›, .inr ⟨_, _, ‹_›, contains_receipts ‹_›⟩⟩
+  · exact ⟨_, _, _, _, ‹_›, ‹_›, .inl (by simp_all)⟩
 
 /-- A successful concrete append requires one snapshot covering all saved
 and newly submitted receipts, unless both arrays are empty. Durability
@@ -307,22 +279,17 @@ public theorem Opened.coverage {evidence : SQLite.Coverage}
     subst x
     obtain ⟨retained, v, saved, action⟩ := EIO.bind_ok action
     obtain ⟨fresh, _, built, action⟩ := EIO.bind_ok action
-    cases eq : evidence.fresh with
-    | error => rw [eq] at built; cases (IO.ofExcept_ok built).1
-    | ok found =>
-      rw [eq] at built
-      obtain ⟨hEq, rfl⟩ := IO.ofExcept_ok built
-      cases hEq
-      refine ⟨_, _, _, saved, rfl, ?_⟩
-      by_cases empty : (retained ++ fresh).isEmpty
-      · exact .inl (by simpa using empty)
-      · refine .inr ?_
-        apply Triple.of_ok action
-        set_option experimental.vcgen true in vcgen
-        all_goals
-          first
-          | exact absurd (by simpa using empty) (by assumption : ¬(!(retained ++ fresh).isEmpty) = true)
-          | exact ⟨_, _, by assumption, contains_receipts (by assumption)⟩
+    obtain ⟨hEq, rfl⟩ := IO.ofExcept_ok built
+    refine ⟨retained, fresh, v, saved, hEq, ?_⟩
+    by_cases empty : (retained ++ fresh).isEmpty
+    · exact .inl (by simpa using empty)
+    · refine .inr ?_
+      apply Triple.of_ok action
+      set_option experimental.vcgen true in vcgen
+      all_goals
+        first
+        | exact absurd (by simpa using empty) (by assumption : ¬(!(retained ++ fresh).isEmpty) = true)
+        | exact ⟨_, _, by assumption, contains_receipts (by assumption)⟩
 
 local notation "ParentPairs" => List (Item ByteArray × Hydra.Completion.Key)
 local notation "Registry" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
@@ -478,9 +445,7 @@ public theorem Opened.append_error {error : IO.Error} (opened : Opened sqlite le
   | ok value w =>
     erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ s), EIO.toBaseIO_eq_ok.mpr write] at failed
     cases value
-    dsimp only at failed
-    rw [EIO.pure_eq] at failed
-    cases failed
+    exact (EIO.pure_error_absurd failed).elim
   | error cause u =>
     refine ⟨cause, u, ⟨_, write⟩, ?_⟩
     erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ s), EIO.toBaseIO_eq_error.mpr write] at failed
@@ -490,22 +455,12 @@ public theorem Opened.append_error {error : IO.Error} (opened : Opened sqlite le
     cases read : SQLite.readback sqlite ledger p grant before rows terminal u with
     | error e v =>
       erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ u), EIO.toBaseIO_eq_error.mpr read] at failed
-      dsimp only at failed
-      rw [EIO.throw_eq] at failed
-      cases failed
-      exact Or.inr (Or.inl ⟨e, read, rfl⟩)
+      obtain ⟨rfl, rfl⟩ := EIO.throw_error_iff.mp failed
+      exact .inr (.inl ⟨e, read, rfl⟩)
     | ok pos v =>
       erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ u), EIO.toBaseIO_eq_ok.mpr read] at failed
-      cases pos with
-      | none =>
-        dsimp only at failed
-        rw [EIO.throw_eq] at failed
-        cases failed
-        exact Or.inl ⟨read, rfl⟩
-      | some pos =>
-        dsimp only at failed
-        rw [EIO.throw_eq] at failed
-        cases failed
-        exact Or.inr (Or.inr ⟨pos, read, opened.recorded read⟩)
+      rcases pos with _ | pos <;> obtain ⟨rfl, rfl⟩ := EIO.throw_error_iff.mp failed
+      · exact .inl ⟨read, rfl⟩
+      · exact .inr (.inr ⟨pos, read, opened.recorded read⟩)
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

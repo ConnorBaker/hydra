@@ -85,6 +85,41 @@ private theorem replay_refused {result : Result} {saved : Build}
   · exact (negative key returned.symm).elim
   · exact ⟨returned.symm, by assumption⟩
 
+private theorem submit_ok {result : Result}
+    (called : SQLite.submit db targets id build a = .ok result b) :
+    (∃ saved k json, SQLite.lookup db id a = .ok (some (saved, k, json)) b ∧
+      replay saved build k = result) ∨
+    ∃ mid, SQLite.lookup db id a = .ok none mid ∧
+      ((targets.find? (·.1 == build) = none ∧ result = .rejected ∧ mid = b) ∨
+       ∃ bytes, targets.find? (·.1 == build) = some (build, bytes) ∧
+         ((result = .exhausted ∧ Ensured db id bytes .exhausted mid b) ∨
+          (∃ k, result = .registered k ∧ Ensured db id bytes (.registered k) mid b) ∨
+          (∃ cut saved k json, Ensured db id bytes .conflict mid cut ∧
+            SQLite.lookup db id cut = .ok (some (saved, k, json)) b ∧
+            replay saved build k = result))) := by
+  unfold SQLite.submit at called
+  apply Triple.of_ok called
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · exact .inl ⟨_, _, _, by assumption, rfl⟩
+  all_goals
+    have hnone3 : ∀ {α β γ : Type} {o : Option (α × β × γ)}, (∀ a b c, o = some (a, b, c) → False) → o = none :=
+      fun h => Option.eq_none_iff_forall_ne_some.mpr fun ⟨a, b, c⟩ => h a b c
+  · rename_i hno _ _ hfind _ _ hlook hens
+    rw [hnone3 hno] at hlook
+    have hbeq := Array.find?_some hfind; have := eq_of_beq hbeq; subst this
+    exact .inr ⟨_, hlook, .inr ⟨_, hfind, .inr (.inl ⟨_, rfl, hens⟩)⟩⟩
+  · rename_i hno _ _ hfind _ hlook hens
+    rw [hnone3 hno] at hlook
+    have hbeq := Array.find?_some hfind; have := eq_of_beq hbeq; subst this
+    exact .inr ⟨_, hlook, .inr ⟨_, hfind, .inl ⟨rfl, hens⟩⟩⟩
+  · rename_i hno _ _ hfind _ _ _ _ _ hlook hens hlook2
+    rw [hnone3 hno] at hlook
+    have hbeq := Array.find?_some hfind; have := eq_of_beq hbeq; subst this
+    exact .inr ⟨_, hlook, .inr ⟨_, hfind, .inr (.inr ⟨_, _, _, _, hens, hlook2, rfl⟩)⟩⟩
+  · rename_i hno hlook hnoFind
+    rw [hnone3 hno] at hlook
+    exact .inr ⟨_, hlook, .inl ⟨Option.eq_none_iff_forall_ne_some.mpr fun ⟨a, b⟩ => hnoFind a b, rfl, rfl⟩⟩
+
 /-- The three non-registration answers characterize precisely these
 stepwise reads and comparisons. No cross-call snapshot is assumed. -/
 public theorem refusal_iff {result : Result}
@@ -94,60 +129,33 @@ public theorem refusal_iff {result : Result}
   constructor
   · intro called
     obtain ⟨db, targets, opened⟩ := selected configured
-    refine ⟨db, targets, opened, ?_⟩
     rw [opened.2.1] at called
-    change SQLite.submit db targets id build a = _ at called
-    unfold SQLite.submit at called
-    obtain ⟨saved, mid, looked, rest⟩ := EIO.bind_ok called
-    cases saved with
-    | some binding =>
-      obtain ⟨stored, found, json⟩ := binding
-      obtain ⟨returned, rfl⟩ := EIO.pure_ok rest
-      obtain ⟨tag, different⟩ := replay_refused negative returned
-      exact .inl ⟨tag, stored, found, json, looked, different⟩
-    | none =>
-      refine .inr ⟨mid, looked, ?_⟩
-      generalize picked : targets.find? (·.1 == build) = chosen at rest
-      cases chosen with
-      | none => obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest; exact .inl ⟨rfl, rfl, rfl⟩
-      | some candidate =>
-        obtain ⟨work, bytes⟩ := candidate
-        have matchesBuild := Array.find?_some picked
-        have same : work = build := eq_of_beq matchesBuild
-        subst work
-        refine .inr ⟨bytes, rfl, ?_⟩
-        obtain ⟨answer, cut, issued, finish⟩ := EIO.bind_ok rest
-        cases answer with
-        | exhausted => obtain ⟨rfl, rfl⟩ := EIO.pure_ok finish; exact .inl ⟨rfl, issued⟩
-        | registered k => obtain ⟨heq, _⟩ := EIO.pure_ok finish; exact (negative k heq.symm).elim
-        | conflict =>
-          obtain ⟨saved, last, read, endCall⟩ := EIO.bind_ok finish
-          cases saved with
-          | none => exact (EIO.throw_ok_absurd endCall).elim
-          | some binding =>
-            obtain ⟨stored, found, json⟩ := binding
-            obtain ⟨returned, rfl⟩ := EIO.pure_ok endCall
-            obtain ⟨tag, different⟩ := replay_refused negative returned
-            exact .inr ⟨tag, cut, issued, stored, found, json, read, different⟩
+    refine ⟨db, targets, opened, ?_⟩
+    rcases submit_ok called with ⟨saved, k, json, looked, returned⟩ |
+      ⟨mid, looked, ⟨missing, rfl, rfl⟩ | ⟨bytes, picked, ⟨rfl, issued⟩ | ⟨k, rfl, _⟩ |
+        ⟨cut, saved, k, json, issued, read, returned⟩⟩⟩
+    · obtain ⟨tag, different⟩ := replay_refused negative returned
+      exact .inl ⟨tag, saved, k, json, looked, different⟩
+    · exact .inr ⟨mid, looked, .inl ⟨rfl, missing, rfl⟩⟩
+    · exact .inr ⟨mid, looked, .inr ⟨bytes, picked, .inl ⟨rfl, issued⟩⟩⟩
+    · exact (negative k rfl).elim
+    · obtain ⟨tag, different⟩ := replay_refused negative returned
+      exact .inr ⟨mid, looked, .inr ⟨bytes, picked, .inr ⟨tag, cut, issued, saved, k, json, read, different⟩⟩⟩
   · rintro ⟨db, targets, opened, trace⟩
     rw [opened.2.1]
     change SQLite.submit db targets id build a = _
     unfold SQLite.submit
     rcases trace with ⟨rfl, saved, k, json, read, different⟩ | ⟨mid, miss, choices⟩
-    · refine (EIO.bind_of_ok _ read).trans ?_
-      unfold replay
-      simp only [different, ↓reduceIte]
-      exact EIO.pure_eq _ b
+    · rw [EIO.bind_of_ok _ read]; simp [replay, different, EIO.pure_eq]
     refine (EIO.bind_of_ok _ miss).trans ?_
     rcases choices with ⟨rfl, missing, rfl⟩ | ⟨bytes, picked, attempts⟩
     · rw [missing]; exact EIO.pure_eq _ mid
     rw [picked]
+    dsimp only
     rcases attempts with ⟨rfl, issued⟩ | ⟨rfl, cut, issued, saved, k, json, read, different⟩
     · exact (EIO.bind_of_ok _ issued).trans (EIO.pure_eq _ b)
-    refine (EIO.bind_of_ok _ issued).trans ((EIO.bind_of_ok _ read).trans ?_)
-    unfold replay
-    simp only [different, ↓reduceIte]
-    exact EIO.pure_eq _ b
+    · refine (EIO.bind_of_ok _ issued).trans ((EIO.bind_of_ok _ read).trans ?_)
+      simp [replay, different, EIO.pure_eq]
 
 /-- A registered Observe starts with the checked lookup of this build
 and key. Its later decision and grant come from a separate read. -/
@@ -165,21 +173,17 @@ private theorem mapped_member {α β : Type} {xs : Array α} {ys : Array β}
     {f : α → Except String β} {y : β}
     (ok : xs.mapM f = .ok ys) (mem : y ∈ ys) : ∃ x, f x = .ok y := by
   rw [Array.mapM_eq_mapM_toList] at ok
-  cases done : xs.toList.mapM f with
-  | error e => rw [done] at ok; cases ok
-  | ok values =>
-    rw [done] at ok
-    cases ok
-    rw [List.mem_toArray] at mem
-    have pairs := List.mapM_eq_ok_iff_forall₂.mp done
-    clear done
-    generalize xs.toList = l at pairs
-    induction pairs with
-    | nil => cases mem
-    | cons first _ ih =>
-      rcases List.mem_cons.mp mem with rfl | rest
-      · exact ⟨_, first⟩
-      · exact ih rest
+  cases done : xs.toList.mapM f <;> rw [done] at ok <;> cases ok
+  have pairs := List.mapM_eq_ok_iff_forall₂.mp done
+  clear done
+  rw [List.mem_toArray] at mem
+  generalize xs.toList = l at pairs
+  induction pairs with
+  | nil => cases mem
+  | cons first _ ih =>
+    rcases List.mem_cons.mp mem with rfl | rest
+    · exact ⟨_, first⟩
+    · exact ih rest
 
 private theorem Configured.frozen {bytes : ByteArray}
     (opened : Configured config scope service db targets)
@@ -187,19 +191,16 @@ private theorem Configured.frozen {bytes : ByteArray}
     SQLite.frozenBuild? bytes = some build := by
   have decoded := opened.2.2
   cases h : config.getObjValAs? (Array Json) "targets" with
-  | error e => rw [h] at decoded; cases decoded
+  | error => rw [h] at decoded; cases decoded
   | ok items =>
     rw [h] at decoded
     obtain ⟨item, accepted⟩ := mapped_member
-      (show items.mapM (SQLite.readTarget db.limits) = .ok targets from decoded)
+      (show (items.mapM (SQLite.readTarget db.limits) : Except String _) = .ok targets from decoded)
       (Array.mem_of_find?_eq_some selected)
     unfold SQLite.readTarget at accepted
-    cases p : SQLite.prepareTarget db.limits item with
-    | error e => rw [p] at accepted; cases accepted
-    | ok pair =>
-      rw [p] at accepted
-      dsimp only [Bind.bind, Except.bind] at accepted
-      split at accepted
+    cases p : SQLite.prepareTarget db.limits item <;> rw [p] at accepted <;> dsimp only [Bind.bind, Except.bind] at accepted
+    · cases accepted
+    · split at accepted
       · cases accepted; assumption
       · cases accepted
 
@@ -229,44 +230,19 @@ public theorem submit_origin
   obtain ⟨db, targets, opened⟩ := selected configured
   have called := invoked.2
   rw [opened.2.1] at called
-  change SQLite.submit db targets id build a = _ at called
-  unfold SQLite.submit at called
-  obtain ⟨saved, mid, looked, rest⟩ := EIO.bind_ok called
-  cases saved with
-  | some binding =>
-    obtain ⟨stored, found, json⟩ := binding
-    obtain ⟨matchesResult, rfl⟩ := EIO.pure_ok rest
-    obtain ⟨rfl, rfl⟩ := (replay_registered_iff ..).mp matchesResult
+  rcases submit_ok called with ⟨saved, k, json, looked, returned⟩ |
+    ⟨mid, looked, ⟨_, h, _⟩ | ⟨bytes, picked, ⟨h, _⟩ | ⟨k, h, issued⟩ |
+      ⟨cut, saved, k, json, issued, read, returned⟩⟩⟩
+  · obtain ⟨rfl, rfl⟩ := (replay_registered_iff ..).mp returned
     obtain ⟨bytes, stored⟩ := stored_lookup looked
     exact ⟨bytes, db, targets, opened, .inl ⟨json, looked, stored⟩⟩
-  | none =>
-    generalize picked : targets.find? (·.1 == build) = chosen at rest
-    cases chosen with
-    | none => cases (EIO.pure_ok rest).1
-    | some candidate =>
-      obtain ⟨work, bytes⟩ := candidate
-      have matchResult := Array.find?_some picked
-      have same : work = build := eq_of_beq matchResult
-      subst work
-      obtain ⟨answer, cut, issued, finish⟩ := EIO.bind_ok rest
-      cases answer with
-      | exhausted => cases (EIO.pure_ok finish).1
-      | registered =>
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok finish
-        cases heq
-        exact ⟨bytes, db, targets, opened, .inr ⟨mid, bytes, looked,
-          picked, .inl ⟨rfl, issued⟩⟩⟩
-      | conflict =>
-        obtain ⟨saved, last, read, endCall⟩ := EIO.bind_ok finish
-        cases saved with
-        | none => exact (EIO.throw_ok_absurd endCall).elim
-        | some binding =>
-          obtain ⟨stored, found, json⟩ := binding
-          obtain ⟨matchesResult, rfl⟩ := EIO.pure_ok endCall
-          obtain ⟨rfl, rfl⟩ := (replay_registered_iff ..).mp matchesResult
-          obtain ⟨frozen, stored⟩ := stored_lookup read
-          exact ⟨frozen, db, targets, opened, .inr ⟨mid, bytes, looked,
-            picked, .inr ⟨cut, issued, json, read, stored⟩⟩⟩
+  · cases h
+  · cases h
+  · cases h
+    exact ⟨bytes, db, targets, opened, .inr ⟨mid, bytes, looked, picked, .inl ⟨rfl, issued⟩⟩⟩
+  · obtain ⟨rfl, rfl⟩ := (replay_registered_iff ..).mp returned
+    obtain ⟨frozen, stored⟩ := stored_lookup read
+    exact ⟨frozen, db, targets, opened, .inr ⟨mid, bytes, looked, picked, .inr ⟨cut, issued, json, read, stored⟩⟩⟩
 
 /-- A registered read honors the expected key and returns the indexed
 binding. The saved build need not still appear among the approved targets. -/

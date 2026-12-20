@@ -250,22 +250,13 @@ private theorem Ready.failed (v : Ready scan clients row sample)
   simp only [Option.any_some, beq_self_eq_true, ↓reduceIte]
   have failed : (v.client.call grant .start).run v.startAt =
       .ok (.error (.command .start failure)) t := by
-    unfold Client.call ExceptT.run
-    have lifted : (liftM (v.client.send grant.handle .start) : IO _) v.startAt =
-        .ok (.error failure) t := by
-      have hSend := Hydra.WP.BaseIO.toIO_eq_ok.mp send
-      apply Triple.ok_of
-      set_option experimental.vcgen true in vcgen <;> simp_all
-    dsimp only [ExceptT.mk]
-    rw [EIO.bind_of_ok _ lifted]
-    exact EIO.pure_eq _ t
-  have stop {α β : Type} {x : ExceptT Error IO α} {e : Error}
-      (f : α → ExceptT Error IO β) (h : x.run v.startAt = .ok (.error e) t) :
-      (x >>= f).run v.startAt = .ok (.error e) t := by
-    change (x.run >>= ExceptT.bindCont f) v.startAt = _
-    rw [EIO.bind_of_ok _ h]
-    exact EIO.pure_eq _ t
-  exact stop _ failed
+    have hSend := Hydra.WP.BaseIO.toIO_eq_ok.mp send
+    apply Triple.ok_of
+    unfold Client.call ExceptT.run ExceptT.mk
+    set_option experimental.vcgen true in vcgen <;> simp_all
+  change ((v.client.call grant .start).run >>= ExceptT.bindCont _) v.startAt = _
+  rw [EIO.bind_of_ok _ failed]
+  exact EIO.pure_eq _ t
 
 private theorem Ready.advanced (v : Ready scan clients row sample)
     {grant : Grant} (same : grant.handle = handle row)
@@ -306,26 +297,16 @@ private theorem Ready.task_result (v : Ready scan clients row sample)
   erw [EIO.bind_of_ok _ v.charged]
   dsimp only
   erw [EIO.bind_of_ok _ v.verified]
-  rw [v.descriptor]
-  have parsed : IO.ofExcept (Except.ok (ε := String) (v.payload, v.work)) v.dispatchAt =
-      EST.Out.ok (v.payload, v.work) v.dispatchAt := IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
-  erw [EIO.bind_of_ok _ parsed, EIO.bind_of_ok _ v.current]
+  rw [v.descriptor, IO.ofExcept_ok_eq]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq _ v.dispatchAt), EIO.bind_of_ok _ v.current]
   simp only [current, handle, ↓reduceIte, ← via.2.2]
-  have unit : (pure v.client : IO Client) v.bindAt = EST.Out.ok v.client v.bindAt :=
-    EIO.pure_eq _ v.bindAt
-  erw [EIO.bind_of_ok _ unit, EIO.bind_of_ok _ progress]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq v.client v.bindAt), EIO.bind_of_ok _ progress]
   constructor
   · rintro e rfl
-    dsimp only
-    exact EIO.bind_of_error _ (EIO.throw_eq _ t)
+    exact EIO.bind_throw_eq _ _ t
   · rintro r u rfl ok read
-    dsimp only
-    erw [EIO.bind_of_ok _ read]
-    simp only [↓reduceIte, Option.isNone_some, Option.bind_some, Option.isSome_none, Bool.or_false]
-    split
-    · rename_i bad
-      exact absurd (Option.some.inj (beq_iff_eq.mp bad)) ok
-    · exact EIO.pure_eq () u
+    apply Triple.ok_of
+    set_option experimental.vcgen true in vcgen <;> simp_all
 
 /-- Dispatch at the controller boundary. A failed Start reply fails this
 task even if the worker consumed permission. A start or adoption followed
@@ -471,9 +452,7 @@ public theorem Issued.hidden (won : Issued row before after) (path : Path after 
       | none => simp [entry] at current
       | some record =>
         simp only [entry, Option.map_some] at current
-        split at current
-        · exact congrArg some (congrArg GrantRecovery.Dispatch.operation (Option.some.inj current))
-        · contradiction
+        split at current <;> simp_all [handle]
   have record := (won.recover.2 _ path).1
   let next := (sample.resolve row.call.key row.call.request.claimant row.assignment outcome).2
   have effect : (sample.resolve row.call.key row.call.request.claimant row.assignment outcome).1 =

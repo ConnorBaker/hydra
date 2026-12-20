@@ -32,40 +32,23 @@ private theorem awaited {tasks : Array (Task (Except IO.Error Bool))}
     evaluation = .ok () := by
   unfold Hydra.Web.Jobsets.awaitBuilds at done
   obtain ⟨⟨a, b⟩, u, loop, finish⟩ := EIO.bind_ok done
-  obtain ⟨_, _, valid, hEnd⟩ := EIO.bind_ok finish
-  cases a
-  · exfalso
-    apply Triple.of_ok valid
-    set_option experimental.vcgen true in vcgen
-    simp_all
-  · clear done finish hEnd valid
-    rw [← Array.forIn_toList] at loop
-    generalize tasks.toList = xs at loop
-    generalize true = active at loop
-    induction xs generalizing evaluation active s with
-    | nil =>
-      rw [List.forIn_nil] at loop
-      obtain ⟨hEq, rfl⟩ := EIO.pure_ok loop
-      cases hEq
-      rfl
-    | cons x xs ih =>
-      rw [List.forIn_cons] at loop
-      obtain ⟨step, v, read, rest⟩ := EIO.bind_ok loop
-      obtain ⟨answer, w, _, result⟩ := EIO.bind_ok read
-      cases answer
-      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
-        dsimp only at rest
-        cases ih _ rest
-      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
-        exact ih _ rest
-
-private theorem lifted {act : IO Unit}
-    (ok : (liftM act.toBaseIO : IO (Except IO.Error Unit)) s = .ok (.ok ()) t) :
-    act s = .ok () t := by
-  rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq] at ok
-  cases h : act s with
-  | ok a u => rw [h] at ok; dsimp only at ok; cases ok; rfl
-  | error e u => rw [h] at ok; dsimp only at ok; cases ok
+  obtain ⟨_, _, valid, _⟩ := EIO.bind_ok finish
+  obtain ⟨rfl, _⟩ := IO.ofExcept_ok valid
+  clear done finish valid
+  rw [← Array.forIn_toList] at loop
+  generalize tasks.toList = xs at loop
+  generalize true = active at loop
+  induction xs generalizing evaluation active s with
+  | nil =>
+    rw [List.forIn_nil] at loop
+    exact congrArg Prod.fst (EIO.pure_ok loop).1
+  | cons x xs ih =>
+    rw [List.forIn_cons] at loop
+    obtain ⟨step, v, read, rest⟩ := EIO.bind_ok loop
+    obtain ⟨answer, _, _, result⟩ := EIO.bind_ok read
+    cases answer <;> obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
+    · cases ih _ rest
+    · exact ih _ rest
 
 /-- The initial IO state of the session call after opening a direct
 resolver and allocating both local arrays and the consumption flag. -/
@@ -90,38 +73,20 @@ public theorem coordinated {complete}
   obtain ⟨result, u3, checked, done⟩ := EIO.bind_ok done
   obtain ⟨_, u4, _, done⟩ := EIO.bind_ok done
   obtain ⟨_, u5, _, done⟩ := EIO.bind_ok done
-  have good := awaited done
-  subst result
-  obtain ⟨answer, w, action, rest⟩ := EIO.bind_ok (lifted checked)
-  have liftBase {α : Type} {x : BaseIO α} {a : α} {u0 v0 : World}
-      (hx : (liftM x : IO α) u0 = .ok a v0) : x u0 = .mk a v0 := by
-    rw [EIO.lift_BaseIO_eq] at hx
-    cases hx
-    rfl
+  obtain rfl := awaited done
+  obtain ⟨answer, w, action, rest⟩ := EIO.bind_ok (EIO.lift_toBaseIO_ok checked)
   have hStart : sessionStart d = u := by
-    unfold sessionStart
-    rw [liftBase alloc₁]; dsimp only
-    rw [liftBase alloc₂]; dsimp only
-    rw [liftBase alloc₃]
+    simp only [sessionStart, EIO.lift_BaseIO_ok alloc₁, EIO.lift_BaseIO_ok alloc₂, EIO.lift_BaseIO_ok alloc₃]
   cases answer with
-  | ok marker =>
-    rw [← hStart] at action
-    exact ⟨attached, d, _, marker, w, connected, action⟩
+  | ok marker => exact ⟨attached, d, _, marker, w, connected, hStart ▸ action⟩
   | error reason =>
     exfalso
     cases reason with
     | materialization err =>
-      cases err with
-      | conflictingReport _ _ =>
-        dsimp only at rest
-        obtain ⟨_, _, _, hthrow⟩ := EIO.bind_ok rest
-        exact EIO.throw_ok_absurd hthrow
-      | _ =>
-        dsimp only at rest
-        exact EIO.throw_ok_absurd rest
-    | _ =>
-      dsimp only at rest
-      exact EIO.throw_ok_absurd rest
+      cases err <;> first
+        | (obtain ⟨_, _, _, hthrow⟩ := EIO.bind_ok rest; exact EIO.throw_ok_absurd hthrow)
+        | exact EIO.throw_ok_absurd rest
+    | _ => exact EIO.throw_ok_absurd rest
 
 open Lean (toJson)
 open Std.Http (URI Header)

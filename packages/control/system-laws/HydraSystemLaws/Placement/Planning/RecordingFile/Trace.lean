@@ -36,23 +36,11 @@ private theorem caught {α : Type} {action : IO (Except α α)} {a b : α} {r : 
     (done : (EarlyReturn.runK r (fun x => pure x) (fun x => pure x) : IO α) t = .ok a u)
     (ne : a ≠ b) :
     ∃ result, action s = .ok result u ∧ EarlyReturn.runK result id id = a := by
-  have htry : action s = .ok r t ∨ ∃ e v, action s = .error e v ∧
-      (pure (.error b) : IO (Except α α)) v = .ok r t := by
-    apply Triple.of_ok ok
-    set_option experimental.vcgen true in vcgen <;> subst_vars
-    · left; assumption
-    · right; exact ⟨_, _, by assumption, EIO.pure_eq _ _⟩
-  rcases htry with hx | ⟨_, _, _, hCatch⟩
-  · cases r with
-    | ok v =>
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-      exact ⟨_, hx, rfl⟩
-    | error v =>
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-      exact ⟨_, hx, rfl⟩
-  · have hEq := (EIO.pure_ok hCatch).1
-    subst hEq
-    exact absurd (EIO.pure_ok done).1.symm ne
+  apply Triple.of_ok ok
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · rename_i r _ hx
+    cases r <;> obtain ⟨rfl, rfl⟩ := EIO.pure_ok done <;> exact ⟨_, hx, rfl⟩
+  · exact absurd (EIO.pure_ok done).1.symm ne
 
 /-- Which reader produced this report from the parsed manifest and when
 the caller acquired it. Baseline acquisition uses the report cut. -/
@@ -101,58 +89,56 @@ public theorem changed_manifest
   subst io
   obtain ⟨_, _, attempted, finished⟩ := EIO.bind_ok run
   obtain ⟨result, body, done⟩ := caught attempted finished unavailable
+  have ret_unavail {w : World} (h : (pure (.error .unavailable) : IO (Except _ _)) w = .ok result t) : False := by
+    cases (EIO.pure_ok h).1; exact absurd done.symm unavailable
   obtain ⟨_, u, verified, body⟩ := EIO.bind_ok body
   obtain ⟨text, v, read, body⟩ := EIO.bind_ok body
   obtain ⟨raw, _, json, body⟩ := EIO.bind_ok body
   obtain ⟨parse, rfl⟩ := IO.ofExcept_ok json
   cases coverage : RecordingForecast.Coverage.parse raw <;> rw [coverage] at body <;> dsimp only at body
   · obtain ⟨_, _, _, body⟩ := EIO.bind_ok body
-    cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
+    exact (ret_unavail body).elim
   rename_i mode
   obtain ⟨_, _, same, body⟩ := EIO.bind_ok body
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok same
   cases listed : raw.getObjValAs? (Array Expected) "offers" <;> rw [listed] at body <;> dsimp only at body
-  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
+  · exact (ret_unavail body).elim
   rename_i calls
   split at body
   swap
-  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
+  · exact (ret_unavail body).elim
   rename_i accepted
   obtain ⟨obj, _, objOk, body⟩ := EIO.bind_ok body
   obtain ⟨object, rfl⟩ := IO.ofExcept_ok objOk
   simp only [Bool.and_eq_true, beq_iff_eq, and_assoc] at accepted
   obtain ⟨domain, ledger, scope, snapshot, expiry, bound⟩ := accepted
-  refine ⟨authority, text, raw, mode, calls, u, v, ?_⟩
-  split at body
-  · rename_i baseline
-    obtain ⟨feed, w, generated, body⟩ := EIO.bind_ok body
-    obtain ⟨_, _, pair, body⟩ := EIO.bind_ok body
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok pair
-    obtain ⟨_, _, compared, body⟩ := EIO.bind_ok body
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok body
-    cases hEq
-    cases done
-    obtain ⟨available, complete, report⟩ := Measured.coverage_of_change compared changed
-    exact ⟨feed, feed.cutMs, w, rfl, verified, read, parse, coverage, listed,
-      domain, ledger, scope, snapshot, expiry, bound,
-      ⟨obj, object, by rw [ite_eq_left baseline]; exact ⟨generated, rfl⟩⟩,
-      available, fun h => complete (by rw [h]; rfl), report⟩
-  · rename_i fixed
-    obtain ⟨config, _, decode, body⟩ := EIO.bind_ok body
-    obtain ⟨decoded, rfl⟩ := IO.ofExcept_ok decode
-    obtain ⟨feed, atFeed, generated, body⟩ := EIO.bind_ok body
-    obtain ⟨acquired, w, timed, body⟩ := EIO.bind_ok body
-    obtain ⟨_, _, pair, body⟩ := EIO.bind_ok body
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok pair
-    obtain ⟨_, _, compared, body⟩ := EIO.bind_ok body
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok body
-    cases hEq
-    cases done
-    obtain ⟨available, complete, report⟩ := Measured.coverage_of_change compared changed
-    exact ⟨feed, acquired, w, rfl, verified, read, parse, coverage, listed,
-      domain, ledger, scope, snapshot, expiry, bound,
-      ⟨obj, object, by rw [ite_eq_right fixed]; exact ⟨config, atFeed, decoded, generated, timed⟩⟩,
-      available, fun h => complete (by rw [h]; rfl), report⟩
+  have ⟨feed, acquired, w, gen, endBody⟩ : ∃ (feed : RecordingForecast.Report) (acquired : Nat) (w : World),
+      Generated clock raw feed acquired v w ∧
+      (do let __x ← pure (feed, acquired)
+          let r ← Measured.compareCovered (mode.getD .common)
+            (if mode.isSome then reportRefusal else fun _ => pure ()) clock authority planner
+            offers.snapshot incumbent __x.1 __x.2
+          ExceptT.run (pure r)) w = .ok result t := by
+    split at body
+    · rename_i baseline
+      obtain ⟨feed, w, generated, body⟩ := EIO.bind_ok body
+      exact ⟨feed, feed.cutMs, w, ⟨obj, object, by rw [ite_eq_left baseline]; exact ⟨generated, rfl⟩⟩, body⟩
+    · rename_i fixed
+      obtain ⟨config, _, decode, body⟩ := EIO.bind_ok body
+      obtain ⟨decoded, rfl⟩ := IO.ofExcept_ok decode
+      obtain ⟨feed, atFeed, generated, body⟩ := EIO.bind_ok body
+      obtain ⟨acquired, w, timed, body⟩ := EIO.bind_ok body
+      exact ⟨feed, acquired, w,
+        ⟨obj, object, by rw [ite_eq_right fixed]; exact ⟨config, atFeed, decoded, generated, timed⟩⟩, body⟩
+  obtain ⟨_, _, pair, endBody⟩ := EIO.bind_ok endBody
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok pair
+  obtain ⟨_, _, compared, endBody⟩ := EIO.bind_ok endBody
+  obtain ⟨hEq, rfl⟩ := EIO.pure_ok endBody
+  cases hEq; cases done
+  obtain ⟨available, complete, report⟩ := Measured.coverage_of_change compared changed
+  exact ⟨authority, text, raw, mode, calls, u, v, feed, acquired, w, rfl, verified, read, parse,
+    coverage, listed, domain, ledger, scope, snapshot, expiry, bound, gen,
+    available, fun h => complete (by rw [h]; rfl), report⟩
 
 /-- One successful text read and JSON decode per listed file, in order.
 Even a repeated path is read again. The contents can change between reads. -/
@@ -224,8 +210,7 @@ private theorem projected {config : RecordingForecast.Config} {rows : Array Reco
     dsimp only at final
     split at final
     · cases final; rfl
-    · obtain ⟨_, _, ret⟩ := RecordingForecast.bind_ok final
-      cases ret; rfl
+    · obtain ⟨_, _, ret⟩ := RecordingForecast.bind_ok final; cases ret; rfl
   · intro o mem
     cases chosen : o.selection.select rows config.cutMs with
     | error => exact (used (RecordingForecast.project_missing mem chosen project).1).elim
@@ -352,7 +337,7 @@ public theorem metered_grid {raw : Json} {feed : RecordingForecast.Report}
   obtain ⟨_, rfl⟩ := IO.ofExcept_ok initial
   dsimp +zetaHave only at done
   split at done
-  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done; exact (EIO.throw_ok_absurd bad).elim
+  · exact (EIO.throw_bind_ok_absurd done).elim
   cases hBase : fields.get? "baseline" with
   | none => rw [hBase] at done; exact (EIO.throw_ok_absurd done).elim
   | some baseline =>
@@ -360,7 +345,7 @@ public theorem metered_grid {raw : Json} {feed : RecordingForecast.Report}
     obtain ⟨_, _, step, done⟩ := EIO.bind_ok done
     obtain ⟨_, rfl⟩ := IO.ofExcept_ok step
     split at done
-    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done; exact (EIO.throw_ok_absurd bad).elim
+    · exact (EIO.throw_bind_ok_absurd done).elim
     obtain ⟨_, _, budgets, done⟩ := EIO.bind_ok done
     obtain ⟨_, rfl⟩ := IO.ofExcept_ok budgets
     obtain ⟨_, _, loop, done⟩ := EIO.bind_ok done
@@ -369,8 +354,8 @@ public theorem metered_grid {raw : Json} {feed : RecordingForecast.Report}
       obtain ⟨_, _, valid, checked⟩ := EIO.bind_ok step
       obtain ⟨_, rfl⟩ := IO.ofExcept_ok valid
       split at checked
-      · obtain ⟨_, _, failed, _⟩ := EIO.bind_ok checked; exact (EIO.throw_ok_absurd failed).elim
-      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked; rfl)
+      · exact (EIO.throw_bind_ok_absurd checked).elim
+      · exact (EIO.pure_ok checked).2)
     cases budgetState
     obtain ⟨manifest, _, decode, done⟩ := EIO.bind_ok done
     obtain ⟨decoded, rfl⟩ := IO.ofExcept_ok decode
@@ -389,7 +374,7 @@ public theorem metered_grid {raw : Json} {feed : RecordingForecast.Report}
       rw [front] at step
       dsimp only at step
       cases h : Baseline.bindAt cut policy.toPolicy pair <;> rw [h] at step
-      · obtain ⟨_, _, failed, _⟩ := EIO.bind_ok step; exact (EIO.throw_ok_absurd failed).elim
+      · exact (EIO.throw_bind_ok_absurd step).elim
       · obtain ⟨rfl, rfl⟩ := EIO.pure_ok step; exact ⟨rfl, _, rfl, rfl⟩)
     obtain ⟨out, rfl⟩ := IO.ofExcept_ok final
     unfold HeldLoad.project at out
@@ -440,12 +425,9 @@ public theorem Generated.reads {raw : Json} {feed : RecordingForecast.Report} {a
       records, meters, timed, rfl, valid⟩
   · rw [ite_eq_right route]
     obtain ⟨config, z, decode, done, timed⟩ := call
-    unfold RecordingForecast.generate at done
-    obtain ⟨_, _, check, done⟩ := EIO.bind_ok done
-    obtain ⟨_, rfl⟩ := IO.ofExcept_ok check
-    obtain ⟨rows, y, got, done⟩ := EIO.bind_ok done
-    obtain ⟨now, _, read, final⟩ := EIO.bind_ok done
-    obtain ⟨out, rfl⟩ := IO.ofExcept_ok final
-    exact ⟨config, rows, y, now, _, decode, history got, read, out, timed, projected out used⟩
+    apply Triple.of_ok done
+    unfold RecordingForecast.generate
+    set_option experimental.vcgen true in vcgen; subst_vars
+    exact ⟨config, _, _, _, _, decode, RecordingFile.history ‹_›, ‹_›, ‹_›, timed, projected ‹_› used⟩
 
 end Hydra.Controller.Planning.RecordingFile

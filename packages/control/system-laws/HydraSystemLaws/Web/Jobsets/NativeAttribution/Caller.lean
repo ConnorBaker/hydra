@@ -420,10 +420,8 @@ public theorem historical_publication {first front : Jobset.Service} {old curren
   cases raw
   cases found
   refine ⟨canonical, answer.val, project, name, era, number, rendered, hw.r, hw.run, hw.u, hw.shown,
-    hw.saved, hw.matched, hw.wakeState, hw.invocation, hw.era, hw.read, hw.detail, all, observed, v, w, inventory, ?_, ?_⟩
-  · have sizes := pairs.length_eq
-    simp only [Array.length_toList] at sizes
-    exact sizes
+    hw.saved, hw.matched, hw.wakeState, hw.invocation, hw.era, hw.read, hw.detail, all, observed, v, w, inventory,
+    (by have sizes := pairs.length_eq; simp only [Array.length_toList] at sizes; exact sizes), ?_⟩
   intro i build index
   obtain ⟨row, slot, queried⟩ := position pairs index
   refine ⟨row, slot, queried, fun _ _ _ => prior_eq queried, ?_⟩
@@ -530,10 +528,8 @@ public theorem historical_fixed {store : ReservedStore} {first front : Jobset.Se
   cases raw
   cases found
   refine ⟨canonical, answer.val, project, name, era, number, rendered, hw.r, hw.run, hw.u, hw.shown,
-    hw.saved, hw.matched, hw.wakeState, hw.invocation, hw.era, hw.read, hw.detail, all, observed, v, w, inventory, ?_, ?_⟩
-  · have sizes := pairs.length_eq
-    simp only [Array.length_toList] at sizes
-    exact sizes
+    hw.saved, hw.matched, hw.wakeState, hw.invocation, hw.era, hw.read, hw.detail, all, observed, v, w, inventory,
+    (by have sizes := pairs.length_eq; simp only [Array.length_toList] at sizes; exact sizes), ?_⟩
   intro i build index
   obtain ⟨row, slot, queried⟩ := position pairs index
   obtain ⟨x, y, raw, withheld, called, same⟩ := queried.inspected
@@ -572,32 +568,15 @@ public theorem opened_routes {config : Config} {remote : RemoteConfig}
       @Jobset.Service.trigger front = (RemoteService.durable service).trigger wake ∧
       front.run = (RemoteService.durable service).readHistory
         (RemoteService.targets service) (Hydra.Web.Jobsets.RemoteService.readRun service) := by
-  unfold openRemoteService at opened
-  split at opened
-  · obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok opened
-    exact (EIO.throw_ok_absurd hthrow).elim
-  obtain ⟨service, z, configured, ready⟩ := EIO.bind_ok opened
-  unfold RemoteService.withGateway at ready
-  cases cat : Hydra.Web.Jobsets.Stores.catalog (RemoteService.stores service) <;> rw [cat] at ready
-  · obtain ⟨_, _, _, ready⟩ := EIO.bind_ok ready
-    unfold RemoteConfig.withGateway at ready
-    split at ready
-    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok ready
-      cases hEq
-      exact ⟨service, z, fun _ => pure false, configured, rfl, rfl⟩
-    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok ready
-      cases hEq
-      exact ⟨service, z, fun run => Hydra.Web.Jobsets.RemoteService.reconcile service run, configured, rfl, rfl⟩
-  · obtain ⟨_, _, _, ready⟩ := EIO.bind_ok ready
-    obtain ⟨_, _, _, ready⟩ := EIO.bind_ok ready
-    unfold RemoteConfig.withGateway at ready
-    split at ready
-    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok ready
-      cases hEq
-      exact ⟨service, z, fun _ => pure false, configured, rfl, rfl⟩
-    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok ready
-      cases hEq
-      exact ⟨service, z, fun run => Hydra.Web.Jobsets.RemoteService.reconcile service run, configured, rfl, rfl⟩
+  apply Triple.of_ok opened
+  unfold openRemoteService RemoteService.withGateway RemoteConfig.withGateway
+  set_option experimental.vcgen true in vcgen <;> simp_all [EIO.pure_ok_iff]
+  · subst_vars; exact ⟨⟨fun _ => pure false, rfl⟩, rfl⟩
+  · obtain ⟨rfl, rfl⟩ := ‹_ = _ ∧ _ = _›
+    exact ⟨⟨fun run => Hydra.Web.Jobsets.RemoteService.reconcile service run, rfl⟩, rfl⟩
+  · subst_vars; exact ⟨⟨fun _ => pure false, rfl⟩, rfl⟩
+  · obtain ⟨rfl, rfl⟩ := ‹_ = _ ∧ _ = _›
+    exact ⟨⟨fun run => Hydra.Web.Jobsets.RemoteService.reconcile service run, rfl⟩, rfl⟩
 
 open Hydra.Protocol.JobsetGateway (endpointLts initial exchange_trace)
 open Hydra.Web.Http.Observation (handleRequest dispatched historical_body_iff)

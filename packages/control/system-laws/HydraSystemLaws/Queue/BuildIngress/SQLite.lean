@@ -32,30 +32,11 @@ private def Configured (config : Lean.Json) (scope : Scope) (service : Service)
 private theorem selected (configured : SQLite.openService config u = .ok (scope, service) v) :
     ∃ db targets, Configured config scope service db targets := by
   unfold SQLite.openService at configured
-  obtain ⟨queue, _, _, configured⟩ := EIO.bind_ok configured
-  dsimp only at configured
-  cases h : queue.resourceLimits <;> rw [h] at configured
-  · exact (EIO.throw_ok_absurd configured).elim
-  rename_i limits
-  obtain ⟨sqlite, _, _, configured⟩ := EIO.bind_ok configured
-  cases sqlite
-  · exact (EIO.throw_ok_absurd configured).elim
-  iterate 3 obtain ⟨_, _, _, configured⟩ := EIO.bind_ok configured
-  obtain ⟨targets, _, parsed, configured⟩ := EIO.bind_ok configured
-  obtain ⟨_, _, _, configured⟩ := EIO.bind_ok configured
-  split at configured
-  case isFalse => obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok configured; exact (EIO.throw_ok_absurd thrown).elim
-  obtain ⟨_, _, _, configured⟩ := EIO.bind_ok configured
-  split at configured
-  case isFalse => obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok configured; exact (EIO.throw_ok_absurd thrown).elim
-  obtain ⟨_, _, _, configured⟩ := EIO.bind_ok configured
-  obtain ⟨heq, _⟩ := EIO.pure_ok configured
-  cases heq
-  refine ⟨_, targets, rfl, rfl, ?_⟩
-  obtain ⟨hParsed, _⟩ := IO.ofExcept_ok parsed
-  cases eq : config.getObjValAs? (Array Lean.Json) "targets" >>=
-      (·.mapM (SQLite.readTarget limits)) <;> rw [eq] at hParsed <;> cases hParsed
-  rfl
+  apply Triple.of_ok configured
+  set_option experimental.vcgen true in vcgen
+  rename_i hpair _
+  rcases Prod.mk.inj hpair with ⟨hscope, rfl⟩
+  exact ⟨_, _, hscope, rfl, by assumption⟩
 
 private theorem opened (configured : SQLite.openService config u = .ok (scope, service) v) :
     ∃ db : SQLite.Backend, service.observe = SQLite.observe db := by
@@ -71,16 +52,11 @@ private theorem local_target {target : SQLite.Target} {limits bytes}
     (checked : SQLite.evidence limits target = .ok bytes) : LocalBuild target.build := by
   unfold SQLite.evidence at checked
   dsimp only at checked
-  cases parsed : Sql.decodeBlob target.build.inputManifestSha256 with
-  | none => rw [parsed] at checked; cases checked
-  | some digest =>
-    rw [parsed] at checked
-    dsimp only at checked
-    split at checked
-    case isFalse => cases checked
-    rename_i valid
-    simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at valid
-    exact ⟨valid.2, digest, parsed, valid.1.1.1.1, valid.1.1.1.2⟩
+  cases parsed : Sql.decodeBlob target.build.inputManifestSha256 <;> rw [parsed] at checked
+  · cases checked
+  · simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at checked
+    split at checked <;> [rename_i h; cases checked]
+    exact ⟨h.2, _, parsed, h.1.1.1.1, h.1.1.1.2⟩
 
 private def Stored (db : SQLite.Backend) (build : Build) (json : Lean.Json)
     (bytes : ByteArray) : Prop :=
@@ -94,12 +70,12 @@ private theorem stored_lookup {db : SQLite.Backend} {id : Identity} {build : Bui
     ∃ bytes, Stored db build json bytes := by
   delta SQLite.lookup at read
   split at read
-  case isFalse => obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok read; exact (EIO.throw_ok_absurd thrown).elim
-  obtain ⟨⟨pins, expected, observed⟩, _, _, read⟩ := EIO.bind_ok read
+  case isFalse => exact (EIO.throw_bind_ok_absurd read).elim
+  obtain ⟨_, _, _, read⟩ := EIO.bind_ok read
   dsimp only at read
   split at read
-  case isFalse => obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok read; exact (EIO.throw_ok_absurd thrown).elim
-  obtain ⟨answer, _, _, read⟩ := EIO.bind_ok read
+  case isFalse => exact (EIO.throw_bind_ok_absurd read).elim
+  obtain ⟨_, _, _, read⟩ := EIO.bind_ok read
   split at read
   · cases (EIO.pure_ok read).1
   obtain ⟨⟨rows⟩, _, _, read⟩ := EIO.bind_ok read
@@ -108,30 +84,20 @@ private theorem stored_lookup {db : SQLite.Backend} {id : Identity} {build : Bui
     lhs; fun
     change (if intent.ordinal == 0 && key.request ≥ DurableQueue.firstRealization then _ else _)
   split at read
-  case isFalse => obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok read; exact (EIO.throw_ok_absurd thrown).elim
+  case isFalse => exact (EIO.throw_bind_ok_absurd read).elim
   generalize utf : String.fromUTF8? intent.evidence = text at read
   cases text
   · exact (EIO.throw_ok_absurd read).elim
-  rename_i text
   obtain ⟨_, _, jsonRead, read⟩ := EIO.bind_ok read
   obtain ⟨target, _, parsed, read⟩ := EIO.bind_ok read
   obtain ⟨bytes, _, evidence, read⟩ := EIO.bind_ok read
   split at read
-  case isFalse => obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok read; exact (EIO.throw_ok_absurd thrown).elim
+  case isFalse => exact (EIO.throw_bind_ok_absurd read).elim
   obtain ⟨heq, _⟩ := EIO.pure_ok read
   cases heq
-  have same : bytes = intent.evidence := eq_of_beq (by assumption)
-  refine ⟨intent.evidence, target, rfl, ?_, ?_, _, utf, ?_⟩
-  · obtain ⟨hParsed, _⟩ := IO.ofExcept_ok parsed
-    cases eq : json.getObjValAs? SQLite.Target "directBuild" <;> rw [eq] at hParsed <;> cases hParsed
-    rfl
-  · rw [← same]
-    obtain ⟨hEv, _⟩ := IO.ofExcept_ok evidence
-    cases eq : SQLite.evidence db.limits target <;> rw [eq] at hEv <;> cases hEv
-    rfl
-  · obtain ⟨hJson, _⟩ := IO.ofExcept_ok jsonRead
-    cases eq : Lean.Json.parse text <;> rw [eq] at hJson <;> cases hJson
-    rfl
+  refine ⟨intent.evidence, target, rfl, (IO.ofExcept_ok parsed).1, ?_, _, utf, (IO.ofExcept_ok jsonRead).1⟩
+  rw [← eq_of_beq (by assumption : (bytes == intent.evidence) = true)]
+  exact (IO.ofExcept_ok evidence).1
 
 private theorem local_lookup {db : SQLite.Backend} {id : Identity} {build : Build} {key json}
     (read : SQLite.lookup db id a = .ok (some (build, key, json)) b) :
@@ -145,34 +111,12 @@ private theorem checked_read {db : SQLite.Backend} {q : Query} {result : Observa
       | .registered key build _ _ => ∃ json mid, SQLite.lookup db q.id a = .ok (some (build, key, json)) mid
       | _ => True) := by
   unfold SQLite.observe at read
-  obtain ⟨binding, _, lookup, more⟩ := EIO.bind_ok read
-  cases binding with
-  | none => obtain ⟨heq, _⟩ := EIO.pure_ok more; cases heq; exact ⟨⟨rfl, trivial⟩, trivial⟩
-  | some binding =>
-    obtain ⟨build, key, json⟩ := binding
-    dsimp only at more
-    split at more
-    · rename_i mismatch
-      obtain ⟨heq, _⟩ := EIO.pure_ok more
-      cases heq
-      exact ⟨⟨rfl, fun absent => by rw [absent] at mismatch; cases mismatch⟩, trivial⟩
-    rename_i same
-    have agrees : ∀ k, q.expected = some k → k = key := by
-      intro k expected
-      simp [expected] at same
-      exact same
-    obtain ⟨offers, _, _, more⟩ := EIO.bind_ok more
-    generalize db.source.splitOn ":" = rows at more
-    rcases rows with _ | ⟨_, _ | ⟨_, _ | ⟨_, _ | _⟩⟩⟩ <;> try exact (EIO.throw_ok_absurd more).elim
-    obtain ⟨page, _, _, more⟩ := EIO.bind_ok more
-    rcases page with _ | ⟨⟨_, entry, _ | grant, reads⟩, _ | _⟩ <;> try exact (EIO.throw_ok_absurd more).elim
-    cases grant with
-    | none => obtain ⟨heq, _⟩ := EIO.pure_ok more; cases heq; exact ⟨⟨rfl, agrees⟩, ⟨_, _, lookup⟩⟩
-    | some g =>
-      dsimp only at more
-      split at more
-      · obtain ⟨heq, _⟩ := EIO.pure_ok more; cases heq; exact ⟨⟨rfl, agrees⟩, ⟨_, _, lookup⟩⟩
-      · obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok more; exact (EIO.throw_ok_absurd thrown).elim
+  apply Triple.of_ok read
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;>
+    first
+    | exact ⟨rfl, by cases hq : q.expected <;> simp_all⟩
+    | exact ⟨_, _, by assumption⟩
+    | trivial
 
 /-- The configured SQLite read supplies the expected-key check for the
 projected response. This proves neither persistent history nor delivery. -/

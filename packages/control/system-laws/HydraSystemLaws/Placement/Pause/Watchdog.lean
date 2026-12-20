@@ -245,14 +245,12 @@ public theorem Progress.finishes (progress : Progress pin steps ready l) :
       ∃ j u r, Due pin steps ready j u ∧ steps j = some r ∧ r.pin = pin ∧
         r.reply ≠ .retry ∧ j ≤ l.failures ∧ r.finished ≤ limit by
     exact loop l.failures 0 ready .first initial (by omega) (by simp [limit])
-  intro fuel
-  induction fuel with
+  intro fuel i t due bound count budget
+  induction fuel generalizing i t with
   | zero =>
-    intro i t due bound count budget
     obtain ⟨r, step, same, _, woke, _, ended, fewer⟩ := run i t due
     exact ⟨i, t, r, due, step, same, fun again => by have := fewer again; omega, by omega, by omega⟩
   | succ n ih =>
-    intro i t due bound count budget
     obtain ⟨r, step, same, _, woke, _, ended, fewer⟩ := run i t due
     rw [Nat.succ_mul] at budget
     by_cases again : r.reply = .retry

@@ -55,7 +55,7 @@ public theorem revisit
   dsimp only
   erw [EIO.bind_of_ok _ decoded]
   simp only [picked, ↓reduceIte]
-  erw [EIO.bind_of_ok _ (SharedRefusal.lift live)]
+  erw [EIO.bind_of_ok _ (BaseIO.toEIO_eq_ok.mpr live)]
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [EIO.bind_of_ok _ held]
   rfl
@@ -71,30 +71,18 @@ public theorem pending (seen : r.observeBundleFrom e.originStore (selection run 
     ⟨.error (.unconfirmed m), z⟩) :
     RemoteService.build service run intent key s = noted service run key m false z ∧
     ∃ t, RemoteService.build service run intent key s = .ok false t := by
-  rw [forwards localRoute reserved]
-  unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
-  erw [EIO.bind_of_ok _ direct]
-  dsimp only
-  erw [EIO.bind_of_ok _ decoded]
-  simp only [picked, ↓reduceIte]
-  erw [EIO.bind_of_ok _ (SharedRefusal.lift live)]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ held]
-  dsimp only
-  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)]
-  unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity
-  erw [EIO.bind_of_ok _ (SharedRefusal.lift active), SharedRefusal.through _ _ (SharedRefusal.lift seen)]
   obtain ⟨t, ht⟩ := SharedRefusal.noted_ok service run key m false z
-  refine ⟨?_, t, ?_⟩
-  all_goals
-    dsimp only [JobsetDispatch.Failure.message]
-    try rw [ht]
-    apply Triple.ok_of
-    set_option experimental.vcgen true in vcgen
+  have hb : RemoteService.build service run intent key s = .ok false t := by
+    rw [forwards localRoute reserved]
     apply Triple.of_ok ht
     unfold noted
     set_option experimental.vcgen true in vcgen
-    simp_all
+    apply Triple.ok_of
+    unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
+      Hydra.Web.Jobsets.RemoteService.withBuildActivity
+    set_option experimental.vcgen true in vcgen <;>
+      grind [selection, sharedWork, Publication.describe, JobsetDispatch.Failure.message]
+  exact ⟨hb.trans ht.symm, t, hb⟩
 
 include localRoute reserved direct decoded picked live held active in
 /-- The terminal reply for a refusal requires acknowledgement of the failure. -/
@@ -103,54 +91,39 @@ public theorem refused (seen : r.observeBundleFrom e.originStore (selection run 
     RemoteService.build service run intent key s = .ok true t ↔
       ∃ a, lease.complete .failed z = .ok true a ∧ noted service run key m true a = .ok true t := by
   rw [forwards localRoute reserved]
-  unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
-  erw [EIO.bind_of_ok _ direct]
-  dsimp only
-  erw [EIO.bind_of_ok _ decoded]
-  simp only [picked, ↓reduceIte]
-  erw [EIO.bind_of_ok _ (SharedRefusal.lift live)]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ held]
-  dsimp only
-  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)]
-  unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity
-  erw [EIO.bind_of_ok _ (SharedRefusal.lift active), SharedRefusal.through _ _ (SharedRefusal.lift seen)]
-  dsimp only
-  cases h : lease.complete .failed z with
-  | error err a =>
-    erw [SharedRefusal.throughError _ _ h]
-    constructor
-    · intro hOk; exact (EIO.throw_ok_absurd (EIO.tryFinally_ok hOk).choose_spec.1).elim
-    · rintro ⟨_, hComp, _⟩; cases hComp
-  | ok b a =>
-    erw [SharedRefusal.through _ _ h]
-    cases b
-    · constructor
-      · intro hOk
-        exfalso
+  constructor
+  · intro hOk
+    rcases hComp : lease.complete .failed z with ⟨b, a⟩ | ⟨_, _⟩
+    · have hb : b = true := by
         apply Triple.of_ok hOk
-        set_option experimental.vcgen true in vcgen
-      · rintro ⟨_, hComp, _⟩; cases hComp
-    · simp only [EST.Out.ok.injEq, true_and, exists_eq_left']
-      constructor
-      · intro hOk
-        apply Triple.of_ok hOk
-        set_option experimental.vcgen true in vcgen
-        subst_vars
-        apply Triple.ok_of
-        unfold noted
-        set_option experimental.vcgen true in vcgen
-        dsimp only [JobsetDispatch.Failure.message] at *
-        simp_all
-      · intro hOk
-        apply Triple.of_ok hOk
-        unfold noted
-        set_option experimental.vcgen true in vcgen
-        subst_vars
-        apply Triple.ok_of
-        set_option experimental.vcgen true in vcgen
-        dsimp only [JobsetDispatch.Failure.message] at *
-        simp_all
+        unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
+          Hydra.Web.Jobsets.RemoteService.withBuildActivity
+        set_option experimental.vcgen true in vcgen <;> grind [selection, sharedWork, Publication.describe]
+      subst hb
+      refine ⟨a, rfl, ?_⟩
+      apply Triple.of_ok hOk
+      unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
+        Hydra.Web.Jobsets.RemoteService.withBuildActivity
+      set_option experimental.vcgen true in vcgen <;>
+        first
+        | grind [selection, sharedWork, Publication.describe]
+        | (apply Triple.ok_of; unfold noted
+           set_option experimental.vcgen true in vcgen
+           grind [selection, sharedWork, Publication.describe, JobsetDispatch.Failure.message])
+    · exfalso
+      apply Triple.of_ok hOk
+      unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
+        Hydra.Web.Jobsets.RemoteService.withBuildActivity
+      set_option experimental.vcgen true in vcgen <;> grind [selection, sharedWork, Publication.describe]
+  · rintro ⟨a, hComp, hNoted⟩
+    apply Triple.of_ok hNoted
+    unfold noted
+    set_option experimental.vcgen true in vcgen
+    apply Triple.ok_of
+    unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
+      Hydra.Web.Jobsets.RemoteService.withBuildActivity
+    set_option experimental.vcgen true in vcgen <;>
+      grind [selection, sharedWork, Publication.describe, JobsetDispatch.Failure.message]
 
 include localRoute reserved direct decoded picked live held active in
 /-- A prepared reference alone does not settle the caller. After a successful
@@ -163,48 +136,39 @@ public theorem prepared {result : ObservedRealization (selection run intent e)}
     (∃ t, RemoteService.build service run intent key s = .ok true t) ↔
       ∃ t, lease.complete decision a = .ok true t := by
   rw [forwards localRoute reserved]
-  unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
-  erw [EIO.bind_of_ok _ direct]
-  dsimp only
-  erw [EIO.bind_of_ok _ decoded]
-  simp only [picked, ↓reduceIte]
-  erw [EIO.bind_of_ok _ (SharedRefusal.lift live)]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ held]
-  dsimp only
-  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)]
-  unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity
-  erw [EIO.bind_of_ok _ (SharedRefusal.lift active), SharedRefusal.through _ _ (SharedRefusal.lift seen)]
-  dsimp only
-  erw [SharedRefusal.through _ _ (SharedRefusal.lift proposal)]
-  dsimp only
-  cases h : lease.complete decision a with
-  | error err b =>
-    erw [SharedRefusal.throughError _ _ h]
-    constructor
-    · rintro ⟨_, done⟩; exact (EIO.throw_ok_absurd (EIO.tryFinally_ok done).choose_spec.1).elim
-    · rintro ⟨_, done⟩; cases done
-  | ok reply b =>
-    erw [SharedRefusal.through _ _ h]
-    cases reply
-    · constructor
-      · rintro ⟨_, done⟩
-        exfalso
+  have _ := picked
+  have _ := active
+  have _ := seen
+  have _ := proposal
+  constructor
+  · rintro ⟨t, done⟩
+    rcases hComp : lease.complete decision a with ⟨b, c⟩ | ⟨_, _⟩
+    · have hb : b = true := by
         apply Triple.of_ok done
-        set_option experimental.vcgen true in vcgen
-      · rintro ⟨_, done⟩; cases done
-    · let f1 := Hydra.Web.Jobsets.RemoteService.noteBuild service run key (fun x =>
-        { active := x.active, result := some (Except.ok result.result) })
-      let f2 := Hydra.Web.Jobsets.RemoteService.noteBuild service run key (fun x =>
-        { active := false, result := x.result })
-      cases h1 : f1 b with
-      | mk _ c1 =>
-        cases h2 : f2 c1 with
-        | mk _ c2 =>
-          refine iff_of_true ⟨c2, ?_⟩ ⟨_, rfl⟩
-          apply Triple.ok_of
-          set_option experimental.vcgen true in vcgen
-          simp_all [f1, f2]
+        unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
+          Hydra.Web.Jobsets.RemoteService.withBuildActivity
+        set_option experimental.vcgen true in vcgen <;> grind [selection, sharedWork, Publication.describe]
+      exact ⟨c, by grind⟩
+    · exfalso
+      apply Triple.of_ok done
+      unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
+        Hydra.Web.Jobsets.RemoteService.withBuildActivity
+      set_option experimental.vcgen true in vcgen <;> grind [selection, sharedWork, Publication.describe]
+  · rintro ⟨c, hComp⟩
+    let f1 := Hydra.Web.Jobsets.RemoteService.noteBuild service run key (fun x =>
+      { active := x.active, result := some (Except.ok result.result) })
+    let f2 := Hydra.Web.Jobsets.RemoteService.noteBuild service run key (fun x =>
+      { active := false, result := x.result })
+    cases h1 : f1 c with
+    | mk _ c1 =>
+      cases h2 : f2 c1 with
+      | mk _ c2 =>
+        refine ⟨c2, ?_⟩
+        apply Triple.ok_of
+        unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
+          Hydra.Web.Jobsets.RemoteService.withBuildActivity
+        set_option experimental.vcgen true in vcgen <;>
+          grind [selection, sharedWork, Publication.describe]
 
 
 include localRoute reserved direct decoded picked live in
@@ -261,12 +225,9 @@ include localRoute reserved direct decoded in
 public theorem not_selected (rejected : selectedForShared run intent e = false) :
     RemoteService.build service run intent key s = .ok false v := by
   rw [forwards localRoute reserved]
+  apply Triple.ok_of
   unfold Hydra.Web.Jobsets.RemoteService.buildReservedPublication
-  erw [EIO.bind_of_ok _ direct]
-  dsimp only
-  erw [EIO.bind_of_ok _ decoded]
-  simp only [rejected, Bool.false_eq_true, ↓reduceIte]
-  exact EIO.pure_eq false v
+  set_option experimental.vcgen true in vcgen <;> simp_all
 
 
 variable {old c : Config} {bytes target destination : ByteArray}

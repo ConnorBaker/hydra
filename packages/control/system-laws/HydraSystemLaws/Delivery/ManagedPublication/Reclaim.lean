@@ -29,15 +29,13 @@ public theorem reclaim_ready_iff :
   unfold reclaim
   constructor
   · intro ok
-    obtain ⟨result, u, reply, rest⟩ := EST.bind_ok ok
-    cases result with
-    | ready owner' =>
-      obtain ⟨_, v, released, done⟩ := EST.bind_ok rest
-      obtain ⟨hEq, rfl⟩ := EST.pure_ok done
-      cases hEq
-      exact ⟨u, reply, released⟩
-    | _ =>
-      cases (EST.pure_ok rest).1
+    apply Triple.of_ok ok
+    set_option experimental.vcgen true in vcgen
+    · subst_vars
+      cases Retirement.ready.inj ‹_ = Retirement.ready owner›
+      exact ⟨_, ‹_›, ‹_›⟩
+    · subst_vars
+      simp_all
   · rintro ⟨u, reply, released⟩
     exact (EST.bind_of_ok _ reply).trans ((EST.bind_of_ok _ released).trans (EST.pure_eq _ t))
 
@@ -67,18 +65,11 @@ private theorem retireTogether_ready_iff [DecidableEq Op] {actual : Owner Op} :
     rw [retireTogether, ReadyCalls]
     constructor
     · intro ok
-      obtain ⟨status, u, reply, done⟩ := EST.bind_ok ok
-      cases status with
-      | ready actual' =>
-        simp only at done
-        split at done
-        · rename_i same
-          subst_vars
-          exact ⟨(ih.mp done).1, u, reply, (ih.mp done).2⟩
-        · exact (EST.throw_ok_absurd done).elim
-      | _ =>
-        simp only at done
-        cases (EST.pure_ok done).1
+      apply Triple.of_ok ok
+      set_option experimental.vcgen true in vcgen
+      · subst_vars; exact (ih.mp ‹_›).1
+      · subst_vars; exact ⟨_, ‹_›, (ih.mp ‹_›).2⟩
+      all_goals (subst_vars; simp_all)
     · rintro ⟨rfl, u, reply, calls⟩
       exact (EST.bind_of_ok _ reply).trans (by simpa using ih.mpr ⟨rfl, calls⟩)
 
@@ -255,22 +246,16 @@ private theorem nix_release_iff :
         handle.key = RetainedPublication.nixKey namespaceId owner.key owner.operation ∧
         release.release handle s = .ok true t := by
   unfold nixReleaser
-  simp only [EIO.bind_ok_iff]
   constructor
-  · rintro ⟨checked, u, ok, b, v, done, rest⟩
-    obtain ⟨hOk, rfl⟩ := IO.ofExcept_ok ok
-    cases h : checkOwner namespaceId owner reference with
-    | error e => rw [h] at hOk; cases hOk
-    | ok val =>
-      rw [h] at hOk
-      rcases Except.ok.inj hOk with rfl
-      obtain ⟨decoded, canonical, key⟩ := val.property
-      cases b
-      · exact (EIO.throw_ok_absurd rest).elim
-      · obtain ⟨_, rfl⟩ := EIO.pure_ok rest
-        exact ⟨_, decoded, canonical, key, done⟩
+  · intro ok
+    apply Triple.of_ok ok
+    set_option experimental.vcgen true in vcgen
+    simp_all
+    obtain ⟨decoded, canonical, key⟩ := ‹Owned namespaceId owner reference›.property
+    exact ⟨_, decoded, canonical, key, ‹release.release _ s = .ok true t›⟩
   · rintro ⟨handle, decoded, canonical, key, done⟩
     obtain ⟨checked, ok, rfl⟩ := checkOwner_iff.mpr ⟨decoded, canonical, key⟩
+    simp only [EIO.bind_ok_iff]
     exact ⟨checked, s, by rw [ok, IO.ofExcept_ok_eq, EIO.pure_eq], true, t, done,
       EIO.pure_ok_iff.mpr ⟨rfl, rfl⟩⟩
 
@@ -311,34 +296,21 @@ public theorem withNixUse_checked {authority : Authority UInt64 Claimant Descrip
       registry.observeReference reference tag v = .ok (.retained pin) w ∧
       Store.PublicationRefinement.Joint.VerifiedRead registry tag pin y ∧
       UsedBy registry pin.handle.key pin (fun a b => action pin a = .ok () b) w t := by
-  unfold withNixUse at ok
-  obtain ⟨handle, _, checked, ok⟩ := EIO.bind_ok ok
-  obtain ⟨hChecked, rfl⟩ := IO.ofExcept_ok checked
-  cases h : checkOwner namespaceId owner reference with
-  | error e => rw [h] at hChecked; cases hChecked
-  | ok valid =>
-    rw [h] at hChecked
-    cases hChecked
-    obtain ⟨status, u, read, ok⟩ := EIO.bind_ok ok
-    cases status <;> try exact (EIO.throw_ok_absurd ok).elim
-    rename_i decision
-    cases decision <;> try exact (EIO.throw_ok_absurd ok).elim
-    rename_i accepted
-    dsimp +zetaHave only at ok
-    split at ok
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-    subst accepted
-    obtain ⟨hold, v, acquired, ok⟩ := EIO.bind_ok ok
-    cases hold <;> try exact (EIO.throw_ok_absurd ok).elim
-    obtain ⟨observed, w, observedAt, ok⟩ := EIO.bind_ok ok
-    cases observed <;> try exact (EIO.throw_ok_absurd ok).elim
-    obtain ⟨_, used⟩ := Registry.withUse_checked ok
-    obtain ⟨decoded, canonical, key⟩ := handle.property
-    obtain ⟨actual, _, y, capture⟩ := Store.NamedReceipt.Handoff.active_capture observedAt
-    have identity := Except.ok.inj (decoded.symm.trans actual)
-    rw [identity] at canonical key used
-    exact ⟨_, u, v, w, y, actual, canonical, key, read, acquired, observedAt,
-      Store.PublicationRefinement.Joint.retained_read capture, used⟩
+  apply Triple.of_ok ok
+  unfold withNixUse
+  set_option experimental.vcgen true in vcgen
+  subst_vars
+  obtain ⟨decoded, canonical, key⟩ := ‹Owned namespaceId owner _›.property
+  obtain ⟨_, used⟩ := Registry.withUse_checked ‹_›
+  obtain ⟨actual, _, y, capture⟩ :=
+    Store.NamedReceipt.Handoff.active_capture ‹registry.observeReference _ tag _ = _›
+  have identity := Except.ok.inj (decoded.symm.trans actual)
+  rw [identity] at canonical key used
+  exact ⟨_, _, _, _, _, actual, canonical, key,
+    ‹authority.completion.read owner.key s = _›,
+    ‹authority.acquire _ id _ = _›,
+    ‹registry.observeReference _ tag _ = _›,
+    Store.PublicationRefinement.Joint.retained_read capture, used⟩
 
 /-- Fix the request, generation and operation. A successful reclamation
 under a different namespace used a distinct canonical reference and
@@ -369,14 +341,10 @@ public theorem nix_reclaim_distinct_namespace
 private theorem marker {registry : Registry} {handle : Handle}
     (ok : registry.checkHandle handle s = .ok () t) :
     registry.tombstone handle.key = System.FilePath.mk handle.directory / (handle.key ++ ".released") := by
-  unfold Registry.checkHandle at ok
-  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isFalse => exact (EIO.throw_ok_absurd ok).elim
-  rename_i checked
-  rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at checked
-  rw [checked.2]
-  rfl
+  apply Triple.of_ok ok
+  unfold Registry.checkHandle
+  set_option experimental.vcgen true in vcgen
+  simp_all [Registry.tombstone]
 
 private theorem probe {p : System.FilePath} {value : Option IO.FS.Metadata}
     (ok : absentOr p.symlinkMetadata s = .ok value t) :
@@ -463,19 +431,20 @@ public theorem nix_reclaim_retain {authority : Authority UInt64 Claimant Descrip
       MarkerCall path ∧ ∃ a b name code detail,
         path.symlinkMetadata a = .error (.noFileOrDirectory name code detail) b := by
   obtain ⟨_, handle, _, decoded, canonical, original, done⟩ := nix_reclaim_iff.mp ready
-  unfold nixPreparation at retry
-  obtain ⟨checked, _, _, retry⟩ := EIO.bind_ok retry
-  obtain ⟨_, _, _, retry⟩ := EIO.bind_ok retry
-  obtain ⟨reply, _, seen, retry⟩ := EIO.bind_ok retry
-  cases reply with
-  | retained _ =>
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok retry
-    cases hEq
-    obtain ⟨same, exactRef, key⟩ := checked.property
-    rw [exactRef] at seen
-    have eq := Except.ok.inj (same.symm.trans decoded)
-    exact ⟨handle, decoded, canonical, original, eq ▸ key, marked done, resumed decoded seen⟩
-  | _ => cases (EIO.pure_ok retry).1
+  apply Triple.of_ok retry
+  unfold nixPreparation
+  set_option experimental.vcgen true in vcgen
+  simp_all
+  let ow := ‹Owned retryNamespace { key := key, operation := dispatch.operation } reference›
+  obtain ⟨same, exactRef, hkey⟩ := ow.property
+  have seen := ‹Registry.resumeReference registry _ _ _ _ = _›
+  rw [exactRef] at seen
+  have eq := Except.ok.inj (decoded.symm.trans same)
+  rw [← eq] at hkey
+  have hm := marked done
+  have hr := resumed decoded seen
+  rw [original] at hm hr
+  exact ⟨original.symm.trans hkey, hm, hr⟩
 
 /-- The managed observation uses the exact canonical reference and dispatch
 key. Its retained result comes from a fresh verification in the configured
@@ -524,12 +493,11 @@ public theorem nix_observe {registry : Registry} {observation : IO String}
       have valid := seen
       unfold Registry.observe at valid
       obtain ⟨_, _, checked, _⟩ := EIO.bind_ok valid
-      unfold Registry.checkHandle at checked
-      obtain ⟨_, _, _, checked⟩ := EIO.bind_ok checked
-      split at checked
-      case isFalse => exact (EIO.throw_ok_absurd checked).elim
-      rename_i matched
-      simp only [Bool.and_eq_true, beq_iff_eq] at matched
+      have matched : pin.handle.destination = registry.destination ∧
+          pin.handle.directory = registry.directory.toString := by
+        apply Triple.of_ok checked
+        unfold Registry.checkHandle
+        set_option experimental.vcgen true in vcgen <;> simp_all [Bool.and_eq_true, beq_iff_eq]
       exact ⟨actual, canonical, named, matched.1, matched.2, tag, u, a, b, tagged,
         by rw [← hT]; exact seen, scope, selector, captured,
         Store.PublicationRefinement.Joint.retained_read captured⟩
@@ -545,13 +513,13 @@ private theorem unchanged {binding : Binding} {roots : Array Store.PublicationEv
   | nil => exact (EIO.pure_ok ok).2
   | cons x xs ih =>
     rw [List.foldlM_cons] at ok
-    obtain ⟨_, _, step, more⟩ := EIO.bind_ok ok
-    obtain ⟨_, _, hAct, hMap⟩ := EIO.bind_ok step
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hMap
-    cases hRes : Store.PublicationEvidence.resolve binding.table x <;> rw [hRes] at hAct
-    · exact (EIO.throw_ok_absurd hAct).elim
-    · obtain ⟨_, rfl⟩ := EIO.pure_ok hAct
-      exact ih _ more
+    obtain ⟨_, w, step, more⟩ := EIO.bind_ok ok
+    have : s = w := by
+      apply Triple.of_ok step
+      set_option experimental.vcgen true in vcgen
+      subst_vars; rfl
+    subst this
+    exact ih _ more
 
 private theorem single {registry : Registry} {binding : Binding} {root : Store.PublicationEvidence.Artifact}
     {a : World} (roots : binding.roots a = .ok #[root] s)
@@ -563,20 +531,9 @@ private theorem single {registry : Registry} {binding : Binding} {root : Store.P
   cases roots.symm.trans got
   simp only [show (#[root]).zipIdx = #[(root, 0)] from rfl, ← Array.forIn_toList,
     List.forIn_cons, List.forIn_nil, bind_assoc] at rest
-  obtain ⟨b, v, check, tail⟩ := EIO.bind_ok rest
-  obtain ⟨_, _, hStep, hRest⟩ := EIO.bind_ok tail
-  cases b
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok hStep
-    obtain ⟨_, _, h1, h2⟩ := EIO.bind_ok hRest
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok h1
-    dsimp only at h2
-    cases (EIO.pure_ok h2).1
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok hStep
-    obtain ⟨_, _, h1, h2⟩ := EIO.bind_ok hRest
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok h1
-    dsimp only at h2
-    obtain ⟨_, rfl⟩ := EIO.pure_ok h2
-    exact check
+  apply Triple.of_ok rest
+  set_option experimental.vcgen true in vcgen
+  simp_all
 
 /-- The exact link was a symlink and the provisioned store command
 reported this link to this path. The deployment interprets that report. -/
@@ -593,62 +550,11 @@ public def RootReport (registry : Registry) (key : String) (path : String) (s t 
 private theorem report {registry : Registry} {key : String} {root : Store.PublicationEvidence.Artifact}
     (ok : registered registry (registry.link key 0) root s = .ok true t) :
     RootReport registry key root.path s t := by
-  unfold registered at ok
-  obtain ⟨seen, u, read, rest⟩ := EIO.bind_ok ok
-  cases seen
-  · cases (EIO.pure_ok rest).1
-  rename_i data
-  dsimp only at rest
-  cases h : data.type <;> rw [h] at rest <;> dsimp only at rest
-  · exact (EIO.throw_ok_absurd rest).elim
-  · exact (EIO.throw_ok_absurd rest).elim
-  · obtain ⟨_, _, query, line⟩ := EIO.bind_ok rest
-    unfold invoke at query
-    obtain ⟨result, _, call, done⟩ := EIO.bind_ok query
-    dsimp +zetaHave only at done
-    split at done
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done; exact (EIO.throw_ok_absurd bad).elim
-    rename_i success
-    obtain ⟨hOut, rfl⟩ := EIO.pure_ok done
-    obtain ⟨matched, rfl⟩ := EIO.pure_ok line
-    rw [← hOut] at matched
-    exact ⟨data, u, result, probe read, h, call, beq_iff_eq.mp success,
-      List.contains_iff_mem.mp matched⟩
-  · exact (EIO.throw_ok_absurd rest).elim
-
-private structure GuardedWitness (registry : Registry) (key : String) (retained : Retained)
-    (handoff : IO Unit) (s t : World) where
-  lock : IO.FS.Handle
-  start : World
-  u : World
-  v : World
-  w : World
-  x : World
-  y : World
-  z : World
-  a : World
-  binding : Binding
-  valid : registry.checkHandle retained.handle s = .ok () start
-  opened : IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u
-  entered : lock.lock true u = .ok () v
-  read : readBinding registry retained.handle.key v = .ok (some binding) w
-  bound : binding.handle = retained.handle
-  active : released registry key w = .ok false x
-  roots : binding.roots x = .ok retained.observation.roots y
-  table : Store.PublicationEvidence.sameMetadata binding.table retained.original = true
-  registered : rootsRegistered registry binding y = .ok true z
-  action : handoff z = .ok () a
-  left : lock.unlock a = .ok () t
-
-private theorem guarded_witness {registry : Registry} {key : String} {retained : Retained}
-    {handoff : IO Unit} {s t : World}
-    (guard : registry.withRetained key retained handoff s = .ok () t) :
-    Nonempty (GuardedWitness registry key retained handoff s t) := by
-  obtain ⟨_, lock, start, u, v, w, x, y, z, a, binding, valid, opened, entered, read,
-    bound, active, roots, table, registered, action, left⟩ :=
-    Registry.withRetained_guarded guard
-  exact ⟨⟨lock, start, u, v, w, x, y, z, a, binding, valid, opened, entered, read,
-    bound, active, roots, table, registered, action, left⟩⟩
+  apply Triple.of_ok ok
+  unfold registered invoke
+  set_option experimental.vcgen true in vcgen
+  simp_all
+  exact ⟨_, _, _, probe ‹_›, ‹_›, ‹_›, ‹_›, ‹_›⟩
 
 /-- Release one namespace, then guard a singleton in another namespace
 of that same registry. Even when both publish the very same artifact,
@@ -675,14 +581,15 @@ public theorem nix_reclaim_guard
         act z = .ok () a) t finish := by
   obtain ⟨apart, released⟩ := nix_reclaim_distinct_namespace different checked ready
   refine ⟨openLocal_release opened, apart, by rw [same]; exact released, ?_⟩
-  obtain ⟨gw⟩ := guarded_witness guard
-  have hroots := gw.roots
+  obtain ⟨_, lock, start, u, v, w, x, y, z, a, binding, valid, opened, entered, read,
+    bound, active, roots, table, registered, action, left⟩ :=
+    Registry.withRetained_guarded guard
+  have hroots := roots
   rw [one] at hroots
-  refine ⟨gw.lock, gw.start, gw.u, gw.v, gw.w, gw.x, gw.y, gw.z, gw.a, gw.binding, gw.valid,
-    gw.opened, gw.entered, gw.read, gw.bound, gw.active, gw.roots, gw.table, gw.registered,
-    ⟨⟨gw.y, ?_⟩, gw.action⟩, gw.left⟩
-  have hr := report (single hroots gw.registered)
-  have hkey : gw.binding.key = retained.handle.key := congrArg Handle.key gw.bound
+  refine ⟨lock, start, u, v, w, x, y, z, a, binding, valid, opened, entered, read, bound, active,
+    roots, table, registered, ⟨⟨y, ?_⟩, action⟩, left⟩
+  have hr := report (single hroots registered)
+  have hkey : binding.key = retained.handle.key := congrArg Handle.key bound
   rwa [hkey] at hr
 
 end Hydra.Controller.ManagedPublication

@@ -176,27 +176,12 @@ public theorem auditGenerated_calls
         none a = .ok reply b ∧ reply.exitCode = 0 ∧ readTrace dir reply.stdout = .ok rows := by
   obtain ⟨_, _, _, _, producer, _, _, _, _, _, _, _, _, output, _, _, requested, _⟩ := run
   obtain ⟨root, client, store, _⟩ := producer.selection
-  unfold auditGenerated at audit
-  simp only [root, client, store, output, requested] at audit
-  obtain ⟨reply, u, queried, rest⟩ := EIO.bind_ok audit
-  split at rest
-  case isFalse =>
-    obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok rest
-    exact (EIO.throw_ok_absurd thrown).elim
-  rename_i zero
-  obtain ⟨parsed, v, decoded, rest⟩ := EIO.bind_ok rest
-  obtain ⟨read, rfl⟩ := IO.ofExcept_ok decoded
-  split at rest
-  case isFalse =>
-    obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok rest
-    exact (EIO.throw_ok_absurd thrown).elim
-  rename_i accepted
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest
-  unfold Selected.checkTrace at accepted
-  split at accepted
-  case isFalse => cases accepted
-  obtain ⟨start, chain, matchesRows⟩ := of_decide_eq_true accepted
-  exact ⟨start, chain, _, matchesRows, reply, queried, eq_of_beq zero, read⟩
+  apply Triple.of_ok audit
+  unfold auditGenerated Selected.checkTrace
+  simp only [root, client, store, output, requested]
+  set_option experimental.vcgen true in vcgen <;> simp_all [beq_iff_eq]
+  obtain ⟨_, _, same, _⟩ := ‹request.root = _ ∧ _›
+  exact same
 
 /-- Recover the exact intermediate artifact and every named terminal
 artifact at the origin. The trace supplies addresses only. -/

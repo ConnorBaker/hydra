@@ -48,44 +48,34 @@ public theorem readRetired_source {r : Retired}
       ledger.journal.managed = some journal ∧
       journal.read r.target.handle.key r.target.handle.dispatch d =
         .ok (some ⟨r.quiet.identity, some r.quiet.evidence⟩) t := by
-  unfold readRetired at ok
-  obtain ⟨_, a, verify, ok⟩ := EIO.bind_ok ok
-  obtain ⟨status, b, terminal, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case h_2 => exact (EIO.throw_ok_absurd ok).elim
-  obtain ⟨result, c, recovered, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case h_2 => exact (EIO.throw_ok_absurd ok).elim
-  rename_i grant
-  obtain ⟨assignment, receipt, handle⟩ := (WorkerDispatch.recover_iff _ _ _).mp recovered
-  dsimp only at ok
-  split at ok
-  case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
-    exact (EIO.throw_ok_absurd impossible).elim
-  rename_i same
-  rw [handle] at same
-  simp only [beq_iff_eq] at same
-  subst assignment
-  obtain ⟨permission, d, retired, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
-    exact (EIO.throw_ok_absurd impossible).elim
-  rename_i retiredEq
-  cases managed : ledger.journal.managed <;> rw [managed] at ok
-  case none => exact (EIO.throw_ok_absurd ok).elim
-  rename_i journal
-  obtain ⟨permission, _, recorded, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case h_2 => exact (EIO.throw_ok_absurd ok).elim
-  rename_i claim
-  rcases claim with ⟨identity, _ | evidence⟩
-  · exact (EIO.throw_ok_absurd ok).elim
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
-    exact ⟨_, _, _, _, journal, rfl, verify, terminal, receipt,
-      by simpa [Target.handle, handle, eq_of_beq retiredEq] using retired,
-      rfl, by simpa [Target.handle, handle] using recorded⟩
+  apply Triple.of_ok ok
+  unfold readRetired
+  set_option experimental.vcgen true in vcgen
+  cases ‹_ = WorkerDispatch.Recovery.granted _›
+  cases ‹_ = Authorized.Entry.terminal _ _›
+  cases ‹_ = some (_ : Recovery.ManagedPermission)›
+  rename_i hrec _ _
+  obtain ⟨_, hrec_eq, hhandle⟩ := (WorkerDispatch.recover_iff _ _ _).mp hrec
+  have hsame : (handle.dispatch.assignment == r.target.assignment) = true := by
+    cases ‹({ target := _, quiet := _ } : Retired) = r›
+    assumption
+  dsimp only [handle] at hsame
+  rw [hhandle] at hsame
+  cases eq_of_beq hsame
+  cases ‹({ target := _, quiet := _ } : Retired) = r›
+  cases ‹Recovery.Permission›
+  all_goals try cases (by assumption : false = true)
+  cases ‹Recovery.ManagedPermission›
+  cases ‹_ = t›
+  cases ‹_ = some (_ : String)›
+  have hk := congrArg (·.key) hhandle
+  have hd := congrArg (·.dispatch) hhandle
+  dsimp only at hk hd
+  refine ⟨?_, ?_, ?_, ?_, ?_, rfl, ?p1, ?p2, ?p3, ?p4, ?p5, ?p6⟩
+  (case p1 => assumption); (case p2 => assumption); (case p3 => exact hrec_eq)
+  (case p4 => dsimp only [Target.handle]; rwa [← hk, ← hd])
+  (case p5 => assumption)
+  (case p6 => dsimp only [Target.handle]; rwa [← hk, ← hd])
 
 /-- A successful selection actually read the matching retirement and pinned
 the ledger before recovering the result on that exact occurrence. -/
@@ -99,53 +89,17 @@ public theorem selection_recovery {identity assignment output}
       boundary.recoverResult = some recover ∧
       boundary.pinLedger ledger.store.authority.lineage a = .ok () b ∧
       recover identity target.handle b = .ok (some bundle) t := by
-  unfold selection selectionVia at ok
-  split at ok
-  case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
-    exact (EIO.throw_ok_absurd impossible).elim
-  obtain ⟨⟨_, _⟩, _, parsed, ok⟩ := EIO.bind_ok ok
-  obtain ⟨parsedVal, rfl⟩ := IO.ofExcept_ok parsed
-  cases h : LaunchDescriptor.NamedCapacity.interpret call.request.descriptor <;>
-    rw [h] at parsedVal <;> cases parsedVal
-  obtain ⟨⟨_, _, joinedBundle⟩, _, got, ok⟩ := EIO.bind_ok ok
-  dsimp only at ok
-  cases outputRead : NativeResult.evidenceOf joinedBundle <;> rw [outputRead] at ok
-  case none => exact (EIO.throw_ok_absurd ok).elim
-  dsimp only at ok
-  split at ok
-  case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
-    exact (EIO.throw_ok_absurd impossible).elim
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
-  cases heq
-  unfold joined at got
-  obtain ⟨receipt, a, read, got⟩ := EIO.bind_ok got
-  dsimp only at got
-  cases check : checkRetired ⟨id, call, receipt.target.assignment⟩ boundary receipt <;> rw [check] at got
-  case none => exact (EIO.throw_ok_absurd got).elim
-  rename_i checked
-  unfold checkRetired at check
-  split at check
-  case isFalse => cases check
-  rename_i same
-  cases check
-  obtain ⟨_, _, recovered, got⟩ := EIO.bind_ok got
-  obtain ⟨hEq, rfl⟩ := EIO.pure_ok got
-  cases hEq
-  unfold recoverChecked at recovered
-  split at recovered
-  case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok recovered
-    exact (EIO.throw_ok_absurd impossible).elim
-  cases has : boundary.recoverResult <;> rw [has] at recovered
-  case none => exact (EIO.throw_ok_absurd recovered).elim
-  rename_i recover
-  obtain ⟨_, b, pinned, recovered⟩ := EIO.bind_ok recovered
-  obtain ⟨_ | bundle, _, fetched, recovered⟩ := EIO.bind_ok recovered
-  · exact (EIO.throw_ok_absurd recovered).elim
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok recovered
-    exact ⟨receipt, recover, _, a, b, read, same.1, rfl, same.2, rfl, pinned, fetched⟩
+  apply Triple.of_ok ok
+  unfold selection selectionVia joined recoverChecked
+  set_option experimental.vcgen true in vcgen
+  cases ‹_ = t›
+  cases ‹_ = some (_ : Realization.Bundle)›
+  obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj ‹(_, _, _) = (_, _, _)›
+  rename_i hchk _ _ _ _ _ _ _ _ _ _ _
+  unfold checkRetired at hchk
+  split at hchk <;> cases hchk
+  refine ⟨receipt, ?_, bundle, ?_, ?_, ?p1, ‹_ ∧ _›.1, rfl, ‹_ ∧ _›.2, ?p4, ?p2, ?p3⟩
+  (case p1 => assumption); (case p4 => assumption); (case p2 => assumption); (case p3 => assumption)
 
 private theorem guarded {check : IO Unit} {key : String} {act : IO Unit} {before after : World}
     (ok : registry.withRetained key retained (do check; act) before = .ok () after) :
@@ -218,72 +172,33 @@ private theorem via_handover {verify : IO Unit}
     (ok : retainVia id registry call reference (some directory) verify fetch expected s = .ok retained t) :
     ∃ h : HandoverWitness id registry call reference directory verify fetch retained s t,
       ∀ artifact, expected = some artifact → artifact = h.root := by
-  unfold retainVia at ok
-  obtain ⟨⟨identity, assignment, output⟩, u, selected, ok⟩ := EIO.bind_ok ok
-  obtain ⟨random, v, generated, ok⟩ := EIO.bind_ok ok
-  obtain ⟨⟨root, evidence⟩, w, captured, ok⟩ := EIO.bind_ok ok
-  dsimp only at ok
-  split at ok
-  case isFalse =>
-    obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
-    exact (EIO.throw_ok_absurd impossible).elim
-  rename_i same
-  have agreedRoot : ∀ artifact, expected = some artifact → artifact = root := by
-    rintro artifact rfl
-    exact eq_of_beq same
-  obtain ⟨_, x, verified, ok⟩ := EIO.bind_ok ok
-  obtain ⟨present, y, checked, ok⟩ := EIO.bind_ok ok
-  cases present
-  · simp only [Bool.false_eq_true, ↓reduceIte] at ok
-    obtain ⟨prior, a, found, ok⟩ := EIO.bind_ok ok
-    cases prior
-    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-    rename_i bytes
-    obtain ⟨matched, b, valid, ok⟩ := EIO.bind_ok ok
-    split at ok
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-    rename_i combined
-    obtain ⟨reply, z, observed, ok⟩ := EIO.bind_ok ok
-    cases reply with
-    | retained _ =>
-      obtain ⟨_, _, last, done⟩ := EIO.bind_ok ok
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-      obtain ⟨agreed, rfl⟩ := Bool.and_eq_true_iff.mp combined
-      exact ⟨⟨identity, assignment, output, u, random, v, root, evidence, w, x, y, z,
-        selected, generated, captured, verified, last, .inl
-          ⟨checked, bytes, a, b, found, fun r hr => by rw [hr] at agreed; exact eq_of_beq agreed, valid, observed⟩⟩, agreedRoot⟩
-    | _ =>
-      obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
-      exact (EIO.throw_ok_absurd bad).elim
-  · simp only [↓reduceIte] at ok
-    cases reference with
-    | none =>
-      obtain ⟨_, prepared, installed, ok⟩ := EIO.bind_ok ok
-      obtain ⟨_, z, held, ok⟩ := EIO.bind_ok ok
-      obtain ⟨_, _, last, done⟩ := EIO.bind_ok ok
-      obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-      exact ⟨⟨identity, assignment, output, u, random, v, root, evidence, w, x, y, z,
-        selected, generated, captured, verified, last, .inr
-          ⟨checked, prepared, .inl ⟨rfl, installed⟩, guarded held⟩⟩, agreedRoot⟩
-    | some bytes =>
-      obtain ⟨matched, a, valid, ok⟩ := EIO.bind_ok ok
-      cases matched
-      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-      obtain ⟨reply, prepared, resumed, ok⟩ := EIO.bind_ok ok
-      cases reply with
-      | retained _ =>
-        obtain ⟨_, _, pureLive, ok⟩ := EIO.bind_ok ok
-        obtain ⟨hEq, rfl⟩ := EIO.pure_ok pureLive
-        cases hEq
-        obtain ⟨_, z, held, ok⟩ := EIO.bind_ok ok
-        obtain ⟨_, _, last, done⟩ := EIO.bind_ok ok
-        obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-        exact ⟨⟨identity, assignment, output, u, random, v, root, evidence, w, x, y, z,
-          selected, generated, captured, verified, last, .inr
-            ⟨checked, prepared, .inr ⟨bytes, a, rfl, valid, resumed⟩, guarded held⟩⟩, agreedRoot⟩
-      | _ =>
-        obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
-        exact (EIO.throw_ok_absurd bad).elim
+  apply Triple.of_ok ok
+  unfold retainVia
+  set_option experimental.vcgen true in vcgen
+  all_goals
+    subst_vars
+    have agreedRoot : ∀ artifact, expected = some artifact → artifact = _ := fun _ h => by
+      subst h; exact eq_of_beq (by assumption)
+  · refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?a1, ?a2, ?a3, ?a4, ?a5,
+      .inr ⟨?a6, ?_, .inl ⟨rfl, ?a7⟩, guarded ?a8⟩⟩, ?a_root⟩
+    (case a1 => assumption); (case a2 => assumption); (case a3 => assumption); (case a4 => assumption)
+    (case a6 => assumption); (case a7 => assumption); (case a8 => assumption); (case a5 => assumption)
+    (case a_root => exact agreedRoot)
+  · refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?b1, ?b2, ?b3, ?b4, ?b5,
+      .inr ⟨?b6, ?_, .inr ⟨?_, ?_, ?b_eq, ?b7, ?b8⟩, guarded ?b9⟩⟩, ?b_root⟩
+    (case b_eq => rfl)
+    (case b1 => assumption); (case b2 => assumption); (case b3 => assumption); (case b4 => assumption)
+    (case b6 => assumption); (case b7 => assumption); (case b8 => assumption); (case b9 => assumption)
+    (case b5 => assumption); (case b_root => exact agreedRoot)
+  · simp only [Bool.not_eq_true] at *
+    subst_vars
+    rename_i hcomb _ _ _ _ _ _ _ _
+    obtain ⟨agreed, rfl⟩ := Bool.and_eq_true_iff.mp hcomb
+    refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?c1, ?c2, ?c3, ?c4, ?c5,
+      .inl ⟨?c6, ?cbytes, ?ca, ?cb, ?c7, fun r hr => by subst hr; simpa using agreed, ?c8, ?c9⟩⟩, ?c_root⟩
+    (case c1 => assumption); (case c2 => assumption); (case c3 => assumption); (case c4 => assumption)
+    (case c6 => assumption); (case c7 => assumption); (case c8 => assumption); (case c9 => assumption)
+    (case c5 => assumption); (case c_root => exact agreedRoot)
 
 /-- A protected handover checks the joined selection before either route.
 A missing provisional root requires a live read of the existing binding.
@@ -342,33 +257,18 @@ private theorem originalFetch_iff {identity assignment} :
   unfold originalFetch selectionVia
   constructor
   · intro ok
-    split at ok
-    case isFalse =>
-      obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
-      exact (EIO.throw_ok_absurd impossible).elim
-    rename_i shape
-    obtain ⟨domain, length⟩ := Bool.and_eq_true_iff.mp shape
-    obtain ⟨⟨_, _⟩, _, parsed, ok⟩ := EIO.bind_ok ok
-    obtain ⟨parsedVal, rfl⟩ := IO.ofExcept_ok parsed
-    cases decoded : LaunchDescriptor.NamedCapacity.interpret target.proposal.request.descriptor <;>
-      rw [decoded] at parsedVal <;> cases parsedVal
-    obtain ⟨⟨_, _, bundle⟩, _, got, ok⟩ := EIO.bind_ok ok
-    obtain ⟨_ | b, _, read, done⟩ := EIO.bind_ok got
-    · exact (EIO.throw_ok_absurd done).elim
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
-    cases hEq
-    dsimp only at ok
-    cases evidence : NativeResult.evidenceOf bundle <;> rw [evidence] at ok
-    case none => exact (EIO.throw_ok_absurd ok).elim
-    dsimp only at ok
-    split at ok
-    case isFalse =>
-      obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok ok
-      exact (EIO.throw_ok_absurd impossible).elim
-    rename_i matchesOutput
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
-    cases heq
-    exact ⟨rfl, rfl, eq_of_beq domain, eq_of_beq length, _, _, _, decoded, read, evidence, matchesOutput⟩
+    apply Triple.of_ok ok
+    set_option experimental.vcgen true in vcgen <;>
+      obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj ‹(_, _, _) = (_, _, _)›
+    · rfl
+    · rfl
+    · cases ‹_ = t›
+      cases ‹_ = some (_ : Realization.Bundle)›
+      have hres : (target.reservation.domain == "hydra_resource_reserved" &&
+        target.reservation.history.length == 64) = true := by assumption
+      obtain ⟨domain, length⟩ := Bool.and_eq_true_iff.mp hres
+      refine ⟨eq_of_beq domain, eq_of_beq length, ?_, ?_, ?_, ?p1, ?p2, ?p3, ?p4⟩
+      (case p1 => assumption); (case p2 => assumption); (case p3 => assumption); (case p4 => assumption)
   · rintro ⟨rfl, rfl, domain, length, descriptor, work, bundle, parsed, got, evidence, matched⟩
     simp only [domain, length, beq_self_eq_true, Bool.true_and, ↓reduceIte, parsed]
     refine (EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq, EIO.pure_eq])).trans ?_

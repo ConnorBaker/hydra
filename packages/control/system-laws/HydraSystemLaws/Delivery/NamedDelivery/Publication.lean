@@ -44,53 +44,34 @@ private theorem reader_apply :
     reader lookup call q s = match read lookup call q s with
       | .ok answer u => ⟨answer, u⟩
       | .error _ u => ⟨.unavailable, u⟩ := by
-  cases h : read lookup call q s with
-  | ok answer u =>
+  cases h : read lookup call q s <;> (
     apply Triple.BaseIO_of
     unfold reader
-    set_option experimental.vcgen true in vcgen <;> simp_all [Except.toOption]
-  | error e u =>
-    apply Triple.BaseIO_of
-    unfold reader
-    set_option experimental.vcgen true in vcgen <;> simp_all [Except.toOption]
-
-private theorem step {α β : Type} {x : IO α} {a : α} (ok : x s = .ok a t) (f : α → IO β) :
-    (x >>= f) s = f a t := EIO.bind_of_ok f ok
+    set_option experimental.vcgen true in vcgen <;> simp_all [Except.toOption])
 
 /-- Failure to read the protected event is inconclusive. -/
 public theorem lookup_error {err : IO.Error} (failed : lookup q s = .error err t) :
     reader lookup call q s = ⟨.unavailable, t⟩ := by
-  rw [reader_apply]
-  unfold read
-  have stop (f : Option Entry → IO Answer) : (lookup q >>= f) s = .error err t :=
-    EIO.bind_of_error f failed
-  rw [stop]
+  rw [reader_apply, read, EIO.bind_of_error _ failed]
 
 /-- An absent association returns immediately without a receiver request. -/
 public theorem missing (absent : lookup q s = .ok none t) :
     reader lookup call q s = ⟨.missing, t⟩ := by
-  rw [reader_apply]
-  unfold read
-  rw [step absent]
-  dsimp only
-  rw [EIO.pure_eq]
+  rw [reader_apply, read, EIO.bind_of_ok _ absent]
+  simp only [EIO.pure_eq]
 
 /-- A mismatched association cannot start a receiver request. -/
 public theorem conflict (found : lookup q s = .ok (some e) t) (invalid : bindEntry q e = none) :
     reader lookup call q s = ⟨.conflict, t⟩ := by
-  rw [reader_apply]
-  unfold read
-  rw [step found]
-  simp only [invalid]
-  rw [EIO.pure_eq]
+  rw [reader_apply, read, EIO.bind_of_ok _ found]
+  simp only [invalid, EIO.pure_eq]
 
 private theorem observation {u : World}
     (found : lookup q s = .ok (some e) u)
     (bound : bindEntry q e = some (order, reference)) :
     read lookup call q s = observe order reference call u := by
   unfold read
-  rw [step found]
-  simp only [bound]
+  simp only [EIO.bind_of_ok _ found, bound]
 
 /-- Every reported artifact comes from a bound entry and a successful observation. -/
 public theorem observed_iff :
@@ -102,16 +83,10 @@ public theorem observed_iff :
   constructor
   · intro h
     cases ok : read lookup call q s <;> rw [ok] at h <;> cases h
-    unfold read at ok
-    obtain ⟨_ | e, u, found, rest⟩ := EIO.bind_ok ok
-    · cases (EIO.pure_ok rest).1
-    dsimp only at rest
-    cases foundPin : bindEntry q e with
-    | none => rw [foundPin] at rest; cases (EIO.pure_ok rest).1
-    | some pair =>
-      obtain ⟨order, reference⟩ := pair
-      rw [foundPin] at rest
-      exact ⟨_, _, _, _, found, foundPin, rest⟩
+    apply Triple.of_ok ok
+    unfold read
+    set_option experimental.vcgen true in vcgen
+    all_goals grind
   · rintro ⟨e, u, order, reference, found, bound, done⟩
     rw [observation found bound, done]
 
@@ -138,18 +113,14 @@ private theorem active {registry : Retention.Registry} {transfer : Transfer} {a 
       registry.destination = claim.destination ∧ registry.directory.toString = order.directory ∧
       ∃ u v result, NamedReceipt.observe claim registry reference u = .ok result v ∧
         ∃ y, PublicationRefinement.Joint.VerifiedRead registry (Handoff.answer result).tag result.retained y := by
-  unfold observe at run
-  obtain ⟨session, _, init, rest⟩ := EIO.bind_ok run
-  have prep : prepare order (some reference) = .ok session := by
-    obtain ⟨hInit, rfl⟩ := IO.ofExcept_ok init
-    cases h : prepare order (some reference) <;> rw [h] at hInit <;> cases hInit
-    rfl
-  obtain ⟨response, _, sent, ret⟩ := EIO.bind_ok rest
-  cases response with
-  | refused => cases (EIO.pure_ok ret).1
-  | confirmed ack =>
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
-    cases heq
+  apply Triple.of_ok run
+  unfold observe
+  set_option experimental.vcgen true in vcgen
+  · rename_i eq _; cases eq
+  · rename_i sent ack hresp eq _
+    cases eq
+    cases hresp
+    have prep : prepare order (some reference) = .ok session := by assumption
     obtain ⟨same, expected, checked, _⟩ := confirmed prep ack
     obtain ⟨action, nonce, ⟨echo, outcome⟩, _, routed, request, reply, _⟩ :=
       send_origin (session := session) (call := call) (p := .observe) (exchange_iff.mpr sent)
@@ -232,68 +203,21 @@ public def ReadAck (path : System.FilePath) (entry : Entry) (s t : World) : Prop
     (event.order == ack.order) = true ∧ ack.report = some entry.first ∧
     event.order.checkReport entry.first = .ok reference ∧ h.unlock j = .ok () t
 
-private theorem sameToken {α : Type} {x : Except String α} {v : α}
-    (ok : IO.ofExcept x s = .ok v t) : s = t :=
-  (IO.ofExcept_ok ok).2
-
 /-- A successful load joins the original occurrence and first report on
 their checked order. Protection against replacement remains external. -/
 public theorem loadAck_read {path : System.FilePath}
     (ok : loadAck path s = .ok (some e) t) : ReadAck path e s t := by
-  unfold loadAck at ok
-  obtain ⟨_, _, pathOk, ok⟩ := EIO.bind_ok ok
-  obtain ⟨existsLock, _, lockOk, ok⟩ := EIO.bind_ok ok
-  cases existsLock
-  · cases (EIO.pure_ok ok).1
-  rw [IO.FS.withFile_eq] at ok
-  obtain ⟨lock, _, opened, ok⟩ := EIO.bind_ok ok
-  obtain ⟨acquired, _, enter, ok⟩ := EIO.bind_ok ok
-  dsimp +zetaHave only at ok
-  cases acquired
-  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-  simp only [↓reduceIte] at ok
-  obtain ⟨_, ok, leave⟩ := EIO.tryFinally_ok ok
-  unfold readPair at ok
-  obtain ⟨present, _, hasEvent, ok⟩ := EIO.bind_ok ok
-  cases present
-  · cases (EIO.pure_ok ok).1
-  obtain ⟨present, _, hasAck, ok⟩ := EIO.bind_ok ok
-  cases present
-  · cases (EIO.pure_ok ok).1
-  obtain ⟨event, _, eventRead, ok⟩ := EIO.bind_ok ok
-  obtain ⟨ack, _, ackRead, ok⟩ := EIO.bind_ok ok
-  obtain ⟨winner, _, valid, ok⟩ := EIO.bind_ok ok
-  cases report : ack.report with
-  | none => rw [report] at ok; dsimp only at ok; cases (EIO.pure_ok ok).1
-  | some first =>
-    rw [report] at ok
-    obtain ⟨ref, _, pin, ok⟩ := EIO.bind_ok ok
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
-    cases heq
-    obtain ⟨hPin, rfl⟩ := IO.ofExcept_ok pin
-    cases checked : event.order.checkReport first <;> rw [checked] at hPin <;> cases hPin
-    unfold Command.validateEvent at valid
-    dsimp +zetaHave only at valid
-    split at valid
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok valid; exact (EIO.throw_ok_absurd bad).elim
-    rename_i registered
-    cases won : event.winner? with
-    | none => rw [won] at valid; exact (EIO.throw_ok_absurd valid).elim
-    | some w =>
-      rw [won] at valid
-      simp only at valid
-      split at valid
-      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok valid; exact (EIO.throw_ok_absurd bad).elim
-      rename_i same
-      obtain ⟨_, _, assembled, valid⟩ := EIO.bind_ok valid
-      cases (IO.ofExcept_ok assembled).2
-      split at valid
-      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok valid
-        simp only [Bool.and_eq_true] at same
-        exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, pathOk, lockOk, opened,
-          enter, hasEvent, hasAck, eventRead, ackRead, rfl, won, rfl, registered,
-          same.1.1, report, checked, leave⟩
-      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok valid
-        exact (EIO.throw_ok_absurd bad).elim
+  apply Triple.of_ok ok
+  unfold loadAck readPair Command.validateEvent
+  set_option experimental.vcgen true in vcgen
+  all_goals try contradiction
+  simp_all [Bool.and_eq_true]
+  subst e
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    ?p1, ?p2, ?p3, ?p4, ?p5, ?p6, ?p7, ?p8, ?p9, ?p10, ?p11, ?p12, ?p13, ?p14, ?p15, ?p16⟩
+  (case p1 => assumption); (case p2 => assumption); (case p3 => assumption); (case p4 => assumption)
+  (case p5 => assumption); (case p6 => assumption); (case p7 => assumption); (case p8 => assumption)
+  (case p15 => assumption)
+  all_goals first | rfl | assumption | grind
 
 end Hydra.Controller.NamedDelivery.Publication

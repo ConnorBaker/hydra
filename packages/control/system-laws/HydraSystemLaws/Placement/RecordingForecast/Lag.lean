@@ -85,21 +85,15 @@ private theorem copy {values : Array (Except String Nat)} {row : CommonDimension
     Copied values (row.push x.toOption) tail := by
   obtain ⟨rfl, size, valid⟩ := prior
   simp only [Std.Stream.next?] at step
-  split at step
-  · cases step
-    refine ⟨rfl, ?_, ?_⟩
-    · rw [Array.size_push, ← size]
-      rfl
-    intro i n measured
-    rw [Array.getElem?_push] at measured
-    split at measured
-    · rename_i same
-      have bound := rest.stop_le_array_size
-      rw [same, ← size, Array.getElem?_eq_getElem (by omega)]
-      simp only [Except.toOption] at measured
-      split at measured <;> simp_all
-    · exact valid i n measured
-  · contradiction
+  split at step <;> cases step
+  refine ⟨rfl, by rw [Array.size_push, ← size]; rfl, fun i n measured => ?_⟩
+  rw [Array.getElem?_push] at measured
+  split at measured
+  · rename_i same
+    rw [same, ← size, Array.getElem?_eq_getElem (by have := rest.stop_le_array_size; omega)]
+    simp only [Except.toOption] at measured
+    split at measured <;> simp_all
+  · exact valid i n measured
 
 private def Supplied (values : Array (Except String Nat)) (rows : Array CommonDimensions.Row) : Prop :=
   ∃ row ∈ rows, ∀ (i n : Nat), row[i]? = some (some n) → values[i]? = some (.ok n)
@@ -244,9 +238,7 @@ public theorem project_alignment
   dsimp only at final
   split at final
   · cases final; exact ⟨ok.1, short⟩
-  · obtain ⟨_, _, ret⟩ := bind_ok final
-    cases ret
-    exact ⟨ok.1, short⟩
+  · obtain ⟨_, _, ret⟩ := bind_ok final; cases ret; exact ⟨ok.1, short⟩
 
 /-- When every original grid column is required, late alignment alone
 blocks complete coverage. Series for unused workers can reduce the
@@ -274,13 +266,12 @@ public theorem single_refused
     (late : 0 < offer.offsetUsec + r.offsetUsec)
     (single : ∀ s ∈ cfg.grid.series, s.held.size ≤ 1) (mode : Coverage) :
     out.checkCoverage mode = .error .noCommon := by
-  have empty : out.report.resources = #[] := by
-    apply Array.eq_empty_iff_forall_not_mem.mpr
-    intro res present
-    obtain ⟨s, hs, i, hi, _, aligned⟩ := (project_alignment member chosen done).1 res present
-    have zero : i = 0 := Nat.eq_zero_of_le_zero <| Nat.le_of_lt_succ (hi.trans_le (single s hs))
-    simp [zero] at aligned
-    omega
+  have empty : out.report.resources = #[] :=
+    Array.eq_empty_iff_forall_not_mem.mpr fun res present => by
+      obtain ⟨s, hs, i, hi, _, aligned⟩ := (project_alignment member chosen done).1 res present
+      have zero : i = 0 := Nat.eq_zero_of_le_zero <| Nat.le_of_lt_succ (hi.trans_le (single s hs))
+      simp [zero] at aligned
+      omega
   simp [Report.checkCoverage, empty]
 
 end Hydra.Scheduler.RecordingForecast

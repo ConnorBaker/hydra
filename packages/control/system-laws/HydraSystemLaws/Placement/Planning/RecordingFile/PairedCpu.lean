@@ -39,30 +39,26 @@ private theorem projected {cfg : Config} {rows : Array Recording} {now : Nat} {f
     rintro ⟨col, i⟩ mem a b past step old
     dsimp only at step
     split at step
-    · split at step
-      · rename_i held known
-        cases step
-        intro res got
-        rcases Array.mem_push.mp got with prev | rfl
-        · exact old _ prev
-        have idx := Array.mem_zipIdx mem
-        simp only [Nat.zero_add, Nat.sub_zero] at idx
-        have member := Array.getElem_mem idx.2.1
-        rw [← idx.2.2] at member
-        obtain ⟨series, present, hit⟩ := Array.mem_flatMap.mp member
-        obtain ⟨slot, bound, rfl⟩ := Array.mem_mapIdx.mp hit
-        exact ⟨_, present, slot, bound, rfl, rfl, by
-          rw [Array.getElem?_eq_getElem bound]
-          exact congrArg some known⟩
-      · cases step
+    · split at step <;> cases step
+      rename_i held known
+      intro res got
+      rcases Array.mem_push.mp got with prev | rfl
+      · exact old _ prev
+      have idx := Array.mem_zipIdx mem
+      simp only [Nat.zero_add, Nat.sub_zero] at idx
+      have member := Array.getElem_mem idx.2.1
+      rw [← idx.2.2] at member
+      obtain ⟨series, present, hit⟩ := Array.mem_flatMap.mp member
+      obtain ⟨slot, bound, rfl⟩ := Array.mem_mapIdx.mp hit
+      exact ⟨_, present, slot, bound, rfl, rfl, by
+        rw [Array.getElem?_eq_getElem bound]
+        exact congrArg some known⟩
     · cases step
       exact old
   dsimp only at final
   split at final
   · cases final; exact kept
-  · obtain ⟨_, _, ret⟩ := bind_ok final
-    cases ret
-    exact kept
+  · obtain ⟨_, _, ret⟩ := bind_ok final; cases ret; exact kept
 
 private theorem suffix {hard input : Snapshot} {inc : Snapshot.Plan} {feed : Report}
     {comparison : PhaseAdvice.Comparison} {acquired : Nat}
@@ -166,12 +162,10 @@ private theorem cell {load : HeldLoad.Config} {samples : Array HeldLoad.Sample} 
     pair_read files member
   change Baseline.bindAt cut policy.toPolicy pair = some b at matchPair
   have matched : pair.meter = policy.expected ∧ pair.meter.worker = budget.worker := by
-    have matchWorker := beq_iff_eq.mp (Array.mem_filter.mp hit).2
     unfold Baseline.bindAt at matchPair
     split at matchPair <;> cases matchPair
-    have same : pair.meter = policy.toPolicy.expected ∧ pair.lastAtMs ≤ cut := by assumption
-    rw [same.1]
-    exact ⟨rfl, matchWorker⟩
+    have ⟨same, _⟩ : pair.meter = policy.toPolicy.expected ∧ pair.lastAtMs ≤ cut := by assumption
+    exact ⟨same, same.symm ▸ beq_iff_eq.mp (Array.mem_filter.mp hit).2⟩
   obtain ⟨meter, worker⟩ := matched
   have inSamples : (⟨pair.meter, pair.first, pair.last⟩ : HeldLoad.Sample) ∈ samples := by
     rw [← Array.mem_toList_iff, observed]
@@ -461,16 +455,13 @@ public theorem Run.fits_selected {run : Run} {r : RetainedCpu} {row : Recording}
   rw [prefixSize, exactPick, target, ← dest] at cost
   obtain ⟨j, after, h, name, valueAt⟩ := cost
   refine ⟨j, after, h, name, price, valueAt, selected_fits accepted selected h valueAt, ?_⟩
-  cases charge with
-  | error => cases value
-  | ok n =>
-    change some n = some used at value
-    cases value
+  rcases charge with _ | n
+  · cases value
+  · cases Option.some.inj value
     obtain ⟨⟨p, _, overlap, _⟩, bounded⟩ := Offer.recorded_points
       (offer := {r.offer with offsetUsec := run.eventUsec - run.originUsec})
       (series := r.series) target (by omega) got
-    refine ⟨⟨p, overlap⟩, ?_⟩
-    intro q hit
+    refine ⟨⟨p, overlap⟩, fun q hit => ?_⟩
     obtain ⟨amount, known, lePrice⟩ := bounded q hit
     rw [metric] at known
     exact (pointValue_le_iff ..).mp ⟨amount, known, lePrice.trans fits⟩

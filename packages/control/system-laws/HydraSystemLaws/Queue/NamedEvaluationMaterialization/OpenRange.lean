@@ -268,42 +268,31 @@ public theorem Ready.rejected
   have err : ∃ reason, reason ≠ Remote.Error.unknownAttempt ∧
       Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
         before.next before.terminal 1 b = .ok (.error reason) c := by
-    unfold Remote.pollFresh
-    simp only [show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
-    erw [EIO.bind_of_ok _ read]
     by_cases same : page.start = before.next
-    · simp only [same, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+    · have step {reason : Remote.Error}
+          (h : Remote.validatePage work.attempt work.source before.next before.terminal page 1 = .error reason) :
+          Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
+            before.next before.terminal 1 b = .ok (.error reason) c := by
+        apply Triple.ok_of
+        unfold Remote.pollFresh
+        set_option experimental.vcgen true in vcgen <;> simp_all [bind, Except.bind]
       by_cases att : page.attempt = work.attempt
-      · have bad : page.source ≠ work.source := (wrong.resolve_left (not_not.mpr same)).resolve_left
-          (not_not.mpr att)
-        refine ⟨.wrongSource, by decide, ?_⟩
-        simp only [Remote.validatePage, att, ↓reduceIte, bad, bind, Except.bind]
-        exact EIO.pure_eq _ c
-      · refine ⟨.wrongAttempt, by decide, ?_⟩
-        simp only [Remote.validatePage, att, ↓reduceIte, bind, Except.bind]
-        exact EIO.pure_eq _ c
-    · refine ⟨.wrongStart before.next page.start, by simp, ?_⟩
-      simp only [bne_iff_ne, ne_eq, same, not_false_eq_true, ↓reduceIte]
-      exact EIO.pure_eq _ c
+      · have bad : page.source ≠ work.source := (wrong.resolve_left (not_not.mpr same)).resolve_left (not_not.mpr att)
+        exact ⟨.wrongSource, by decide, step (by simp [Remote.validatePage, att, bad]; rfl)⟩
+      · exact ⟨.wrongAttempt, by decide, step (by simp [Remote.validatePage, att]; rfl)⟩
+    · refine ⟨.wrongStart before.next page.start, by simp, Triple.ok_of ?_⟩
+      unfold Remote.pollFresh
+      set_option experimental.vcgen true in vcgen <;> simp_all
   obtain ⟨reason, known, polled⟩ := err
   refine ⟨reason, polled, ?_⟩
   obtain ⟨parsed, matched, active, width, route, mode, check, checked, confirmed⟩ := ready
-  unfold Failed advance advanceUsing
-  have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) entry =
-      .ok work entry := by rw [parsed]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
   unfold Checked at checked
-  erw [EIO.bind_of_ok _ ok]
-  simp only [rulesFor, ← matched]
-  erw [EIO.bind_of_ok _ checked]
-  simp only [active, Bool.false_eq_true, ↓reduceIte, route]
-  erw [EIO.bind_of_ok _ confirmed]
-  simp only [beq_self_eq_true, ↓reduceIte]
-  have ordinary : IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding) a = .ok none a := by
-    rw [mode]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
-  erw [EIO.bind_of_ok _ ordinary]
-  simp only [Option.isNone_none, ↓reduceIte, width]
-  erw [EIO.bind_of_ok _ position, EIO.bind_of_ok _ polled]
-  cases reason <;> first | contradiction | (dsimp only; exact EIO.bind_of_error _ (EIO.throw_eq _ _))
+  unfold Failed advance advanceUsing
+  apply Triple.error_of
+  set_option experimental.vcgen true in vcgen
+  all_goals try exact (fun _ _ _ _ => True)
+  all_goals simp_all +zetaDelta [rulesFor]
+  all_goals grind
 
 /-- A successful append on this path also witnesses the actual
 scheduler return. For a lost acknowledgment use Registered.aborts.
@@ -321,35 +310,13 @@ public theorem Ready.acknowledged {s t u : World} {prior : SQLite.Rows}
   obtain ⟨parsed, matched, active, width, route, mode, check, checked, confirmed⟩ := ready
   obtain ⟨_, table, items, registered, rfl, wrote⟩ := done
   refine ⟨!page.reports.isEmpty && page.terminal.all (before.next + page.reports.size < ·.reportCount), ?_⟩
-  unfold advance advanceUsing
-  have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) entry =
-      .ok work entry := by rw [parsed]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
   unfold Checked at checked
-  erw [EIO.bind_of_ok _ ok]
-  simp only [rulesFor, ← matched]
-  erw [EIO.bind_of_ok _ checked]
-  simp only [active, Bool.false_eq_true, ↓reduceIte, route]
-  erw [EIO.bind_of_ok _ confirmed]
-  simp only [beq_self_eq_true, ↓reduceIte]
-  have ordinary : IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding) a = .ok none a := by
-    rw [mode]; exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
-  erw [EIO.bind_of_ok _ ordinary]
-  simp only [Option.isNone_none, ↓reduceIte, width]
-  erw [EIO.bind_of_ok _ position, EIO.bind_of_ok _ polled]
-  dsimp only
-  erw [EIO.bind_of_ok _ (EIO.pure_eq page c)]
-  simp only [proceed, Bool.false_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ read,
-    EIO.bind_of_ok _ (restored_at (grant := grant) (work := work) (s := s)
-      (step := fun row __s =>
-        if row.ordinal < before.next then pure (ForInStep.yield (__s.offer row.report.1.name row.report.1.result).2)
-        else do
-          throw (IO.userError "another consumer advanced the report cursor")
-          pure (ForInStep.yield (__s.offer row.report.1.name row.report.1.result).2))
-      (fun row table lt => by simp only [lt, ↓reduceIte]; exact EIO.pure_eq _ _) bounds),
-    EIO.bind_of_ok _ registered]
-  dsimp only
-  erw [EIO.bind_of_ok _ wrote]
-  exact EIO.pure_eq _ u
+  unfold advance advanceUsing
+  apply Triple.ok_of
+  set_option experimental.vcgen true in vcgen
+  · exact fun pref _ b st => b = pref.foldl restore (initial grant work) ∧ st = s
+  all_goals revert bounds
+  all_goals simp_all +zetaDelta [rulesFor, List.foldl_append, Array.foldl_toList, restore, initial, build, parent]
+  all_goals first | grind | (refine ⟨_, Array.mem_toList_iff.mp ?_, ‹_›⟩; simp_all)
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

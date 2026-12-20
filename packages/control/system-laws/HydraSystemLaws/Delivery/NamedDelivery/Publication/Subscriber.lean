@@ -35,23 +35,15 @@ public theorem captured (ok : capture target event call s = .ok (some receipt) t
       observe order target.reference call s = .ok (.observed target.root) t ∧
       receipt.event = event ∧ receipt.root = target.root ∧ receipt.scope = target.scope ∧
       receipt.key = target.key ∧ receipt.occurrence = target.occurrence := by
-  unfold capture at ok
-  cases bound : target.bind event with
-  | none => rw [bound] at ok; cases (EIO.pure_ok ok).1
-  | some o =>
-    rw [bound] at ok
-    obtain ⟨answer, _, observed, returned⟩ := EIO.bind_ok ok
-    cases answer with
-    | observed root =>
-      dsimp only at returned
-      split at returned
-      · rename_i rootEq
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok returned
-        cases heq
-        rw [rootEq] at observed ⊢
-        exact ⟨o, rfl, observed, rfl, rfl, rfl, rfl, rfl⟩
-      · cases (EIO.pure_ok returned).1
-    | _ => cases (EIO.pure_ok returned).1
+  apply Triple.of_ok ok
+  unfold capture
+  set_option experimental.vcgen true in vcgen
+  · rename_i hrec _
+    subst_vars
+    cases Option.some.inj hrec
+    exact ⟨_, ‹target.bind event = some _›, ‹observe _ target.reference call s = .ok _ _›,
+      rfl, rfl, rfl, rfl, rfl⟩
+  all_goals exact absurd ‹none = some receipt› (by simp)
 
 public theorem delivered_iff {resolve : SharedSubscribers.Scope → Key → String → Option Target}
     {scope : SharedSubscribers.Scope} {principal agent occurrence : String} {key : Key} :
@@ -335,36 +327,19 @@ public def ScheduledMember (row : FamilyRow) (item : Publication.Entry × Family
       Publication.Subscriber.DispatchRead row.query item.2.root.path)
 
 private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMember row item := by
-  unfold readRow at ok
-  obtain ⟨event, u, loaded, ok⟩ := EIO.bind_ok ok
-  cases event
-  · exact (EIO.throw_ok_absurd ok).elim
-  rename_i event
-  dsimp only at ok
-  cases bound : Publication.bindEntry row.query event
-  · rw [bound] at ok; exact (EIO.throw_ok_absurd ok).elim
-  rename_i pair
-  obtain ⟨order, reference⟩ := pair
-  rw [bound] at ok
-  obtain ⟨claim, _, checked, ok⟩ := EIO.bind_ok ok
-  obtain ⟨handle, _, _, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-  rename_i valid
-  obtain ⟨saved, _, locked, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-  rename_i agreed
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
-  cases heq
+  apply Triple.of_ok ok
+  unfold readRow
+  set_option experimental.vcgen true in vcgen
+  rename_i loaded _ hEvent _ _ hBound hChk hRef valid _ locked hSaved hItem _
+  subst hEvent hSaved
+  rw [← hItem]
   obtain ⟨_, _, _, _, prior, returned⟩ := withOrder_action locked
   obtain ⟨hKnown, _⟩ := EIO.pure_ok returned
-  rw [hKnown, agreed] at prior
-  subst saved
-  obtain ⟨issuer, original, picked, dir, dest, key, exactRef⟩ := valid
-  exact ⟨s, u, order, reference, claim, Publication.loadAck_read loaded,
-    bound, issuer, original, (IO.ofExcept_ok checked).1, prior, dir, dest, rfl, rfl, key, exactRef, picked,
-    fun issued => issued.dispatch bound picked⟩
+  rw [hKnown] at prior
+  obtain ⟨issuer, original, wp, dir, dest, key, exactRef⟩ := valid
+  exact ⟨s, _, _, _, _, Publication.loadAck_read loaded,
+    hBound, issuer, original, hChk, prior, dir, dest, rfl, rfl, key, exactRef, wp,
+    fun iss => iss.dispatch hBound wp⟩
 
 private theorem scheduled_rows {rows : List FamilyRow}
     {result : List (Publication.Entry × FamilyMember)}
@@ -485,14 +460,9 @@ private theorem provisioned {registry : Registry} {inputs : List FamilyInput} {r
     obtain ⟨tail, eq, covered⟩ := ih ok
     simp only [List.reverse_cons, List.append_assoc, List.singleton_append] at eq
     refine ⟨_, eq, .cons ?_ covered⟩
-    unfold provision at head
-    dsimp only at head
-    cases h : input.issued.winner? <;> rw [h] at head
-    · exact (EIO.throw_ok_absurd head).elim
-    obtain ⟨_, _, _, head⟩ := EIO.bind_ok head
-    obtain ⟨⟨_, _⟩, _, _, head⟩ := EIO.bind_ok head
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok head
-    exact ⟨rfl, rfl, rfl⟩
+    apply Triple.of_ok head
+    unfold provision
+    set_option experimental.vcgen true in vcgen <;> (subst_vars; rfl)
 
 /-- A positive local command used the locked policy at the challenged key.
 Each checked row has its independently provisioned original event, order
@@ -511,31 +481,31 @@ public theorem runFamily_read {nix file : System.FilePath} {client : Nix.Client}
       retainScheduled registry key policy.selection rows tag x = .ok (some (pin, source)) y ∧
       familyReport pin source = .ok report ∧
       ∃ cut, VerifiedRead registry tag pin cut := by
-  unfold runFamily at ok
+  rw [runFamily] at ok
   obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   obtain ⟨policy, _, locked, ok⟩ := EIO.bind_ok ok
-  dsimp +zetaHave only at ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-  rename_i keyEq
+  swap
+  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact absurd bad EIO.throw_ok_absurd
+  have keyEq : policy.key = key := ‹_›
   obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
+  swap
+  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact absurd bad EIO.throw_ok_absurd
   obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
+  swap
+  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact absurd bad EIO.throw_ok_absurd
   obtain ⟨⟨registry, release⟩, _, opened, ok⟩ := EIO.bind_ok ok
   obtain ⟨rows, _, built, ok⟩ := EIO.bind_ok ok
-  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
-  obtain ⟨result, _, retained, out⟩ := EIO.bind_ok ok
-  cases result with
-  | none => exact (EIO.throw_ok_absurd out).elim
-  | some pair =>
-    obtain ⟨pin, source⟩ := pair
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, read⟩ := retainScheduled_read retained
-    obtain ⟨_, rfl, related⟩ := provisioned (acc := []) built
-    exact ⟨policy, _, _, registry, release, _, _, _, _, _, _, pin, source,
-      locked, keyEq, opened, related, retained, (IO.ofExcept_ok out).1, read⟩
+  obtain ⟨_, rfl, related⟩ := provisioned (acc := []) (by simpa [List.mapM] using built)
+  apply Triple.of_ok ok
+  set_option experimental.vcgen true in vcgen
+  subst_vars
+  have hret := ‹retainScheduled registry _ policy.selection rows _ _ = EST.Out.ok (some _) _›
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, read⟩ := retainScheduled_read hret
+  exact ⟨policy, _, _, _, _, _, _, _, _, _, _, _, _,
+    locked, rfl, opened, related, hret, ‹familyReport _ _ = Except.ok _›, read⟩
 
 open PublicationEvidence JobPublication
 open Hydra.Realization (Interpretation)

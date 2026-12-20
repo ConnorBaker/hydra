@@ -29,25 +29,14 @@ private theorem caught {x : Trial (Option Nat)} {s t : World} {n : Nat}
     (ok : ((tryCatchThe IO.Error x fun _ => EarlyReturnT.return none) >>= fun e =>
       EarlyReturn.runK e pure pure : IO (Option Nat)) s = .ok (some n) t) :
     ∃ v, x s = .ok v t ∧ EarlyReturn.runK v id id = some n := by
-  obtain ⟨r, u, h, out⟩ := EIO.bind_ok ok
-  have htry : x s = .ok r u ∨ ∃ e w, x s = .error e w ∧ (EarlyReturnT.return none : Trial (Option Nat)) w = .ok r u := by
-    apply Triple.of_ok h
-    set_option experimental.vcgen true in vcgen <;> subst_vars
-    · left; assumption
-    · right; exact ⟨_, _, by assumption, by assumption⟩
-  rcases htry with hx | ⟨e, w, _, hHandle⟩
-  · cases r with
-    | ok a =>
-      obtain ⟨hEq, rfl⟩ := EIO.pure_ok out
-      subst hEq
-      exact ⟨_, hx, rfl⟩
-    | error a =>
-      obtain ⟨hEq, rfl⟩ := EIO.pure_ok out
-      subst hEq
-      exact ⟨_, hx, rfl⟩
-  · have hEq := (EIO.pure_ok hHandle).1
-    subst hEq
-    cases (EIO.pure_ok out).1
+  apply Triple.of_ok ok
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · rename_i hx _ hret
+    cases ‹Except (Option Nat) (Option Nat)› <;>
+      obtain ⟨h1, rfl⟩ := EIO.pure_ok hret <;> exact ⟨_, hx, h1⟩
+  · obtain ⟨rfl, _⟩ := EIO.pure_ok (by assumption : (throw none : Trial (Option Nat)) _ = _)
+    rename_i hret
+    cases (EIO.pure_ok hret).1
 
 /-- Client returns of a count include an exact request self-check, a successful
 fetch, and two readings strictly before both deadlines. -/
@@ -63,31 +52,19 @@ public theorem client_ok {e : Hydra.Transport.Grpc.Endpoint} {k : UInt64} {sc : 
       decodeReply (encodeRequest nonce sc c) bytes = some n := by
   unfold client at ok
   obtain ⟨v, h, out⟩ := caught ok
-  obtain ⟨limit, u, pre, h⟩ := EIO.bind_ok h
-  dsimp only at h
-  obtain ⟨now, z, first, h⟩ := EIO.bind_ok h
-  split at h
-  case isFalse => have heq := (EIO.pure_ok h).1; subst heq; cases out
-  rename_i early
-  obtain ⟨nonce, w, draw, h⟩ := EIO.bind_ok h
-  cases dec : decodeRequest k sc (encodeRequest nonce sc c) with
-  | error => rw [dec] at h; have heq := (EIO.pure_ok h).1; subst heq; cases out
-  | ok decoded =>
-    rw [dec] at h
-    dsimp only at h
-    split at h
-    case isFalse => have heq := (EIO.pure_ok h).1; subst heq; cases out
-    obtain ⟨bytes, y, sent, h⟩ := EIO.bind_ok h
-    obtain ⟨after, r, last, h⟩ := EIO.bind_ok h
-    split at h
-    case isTrue => have heq := (EIO.pure_ok h).1; subst heq; cases out
-    rename_i timely
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h
-    subst hEq
-    subst decoded
-    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at early
-    exact ⟨limit, u, now, z, nonce, w, bytes, y, after, pre, first, early.1, early.2, draw,
-      dec, sent, last,Nat.lt_of_not_ge timely, out⟩
+  apply Triple.of_ok h
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  all_goals
+    first
+    | (obtain ⟨rfl, _⟩ := EIO.pure_ok (by assumption : (throw none : Trial (Option Nat)) _ = _); cases out)
+    | (have hchk := ‹(_ == k && decide (_ < _)) = true›
+       simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hchk
+       have htimely := ‹¬min d _ ≤ _›
+       obtain ⟨hret, rfl⟩ := EIO.pure_ok (by assumption : (throw (decodeReply _ _) : Trial (Option Nat)) _ = _)
+       cases hret
+       exact ⟨_, _, _, _, _, _, _, _, _, BaseIO.toEIO_eq_ok.mpr (by assumption),
+         BaseIO.toEIO_eq_ok.mpr (by assumption), hchk.1, hchk.2, by assumption, by assumption,
+         by assumption, BaseIO.toEIO_eq_ok.mpr (by assumption), Nat.lt_of_not_ge htimely, out⟩)
 
 /-- Invert an OK handler on the very request checked by the caller. Even
 zero requires an explicit count from the worker-side callback. -/
@@ -100,30 +77,14 @@ public theorem handler_ok {k : UInt64} {scope : String} {obs : String → IO (Op
       (toString measured).utf8ByteSize ≤ 64 ∧ reply = encodeReply request measured := by
   unfold handle at run
   rw [dec] at run
-  dsimp only at run
-  obtain ⟨out, u, raw, rest⟩ := EIO.bind_ok run
-  have hraw := EIO.lift_BaseIO_ok raw
-  cases out with
-  | error =>
-    obtain ⟨hEq, _⟩ := EIO.pure_ok rest
-    cases (Prod.mk.inj hEq).2
-    cases good
-  | ok answer =>
-    have measured := EIO.toBaseIO_eq_ok.mp hraw
-    cases answer with
-    | none =>
-      obtain ⟨hEq, _⟩ := EIO.pure_ok rest
-      cases (Prod.mk.inj hEq).2
-      cases good
-    | some value =>
-      dsimp only at rest
-      split at rest
-      · obtain ⟨hEq, rfl⟩ := EIO.pure_ok rest
-        cases (Prod.mk.inj hEq).1
-        exact ⟨value, measured, by assumption, rfl⟩
-      · obtain ⟨hEq, _⟩ := EIO.pure_ok rest
-        cases (Prod.mk.inj hEq).2
-        cases good
+  apply Triple.of_ok run
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · cases ‹Except.ok _ = Except.ok (some _)›
+    cases ‹(encodeReply request _, _) = (reply, status)›
+    exact ⟨_, by assumption, by assumption, rfl⟩
+  · cases ‹(ByteArray.empty, _) = (reply, status)›; cases good
+  · cases ‹(ByteArray.empty, _) = (reply, status)›; cases good
+  · cases ‹(ByteArray.empty, _) = (reply, status)›; cases good
 
 /-- At the decoded message boundary, an OK response requires exactly
 one request and a count returned by the observer on its descriptor. -/
@@ -274,17 +235,8 @@ public theorem stale {e : Hydra.Transport.Grpc.Endpoint} {k : UInt64} {sc : Stri
     ∀ n v, client e k sc c d s ≠ .ok (some n) v := by
   intro n v ok
   obtain ⟨_, _, _, _, _, _, _, _, _, a, b, _, _, g, _, f, l, fresh, _⟩ := client_ok ok
-  rw [pre] at a
-  cases a
-  rw [first] at b
-  cases b
-  rw [draw] at g
-  cases g
-  rw [sent] at f
-  cases f
-  rw [last] at l
-  cases l
-  exact (Nat.not_lt_of_le expired) fresh
+  simp_all
+  omega
 
 /-- A prior canonical reply alone, however well formed, supplies no
 measurement at a new worker step with an unavailable observer. -/

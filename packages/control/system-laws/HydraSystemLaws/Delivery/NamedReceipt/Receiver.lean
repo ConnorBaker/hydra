@@ -22,12 +22,6 @@ open Hydra.WP Std.WP
 variable {order : Order} {claim : Claim} {registry : Registry} {origin : Nix.Client}
   {s t : World} {reference : String} {report : Json}
 
-private theorem except_bind_ok {α β : Type} {x : Except String α} {f : α → Except String β}
-    {y : β} (ok : (x >>= f) = .ok y) : ∃ a, x = .ok a ∧ f a = .ok y := by
-  cases x with
-  | error => cases ok
-  | ok a => exact ⟨a, rfl, ok⟩
-
 private def ReadMarker (order : Order) (claim : Claim) (registry : Registry)
     (saved : Option String) : Prop :=
   ∃ u v raw prior,
@@ -36,6 +30,37 @@ private def ReadMarker (order : Order) (claim : Claim) (registry : Registry)
     raw = record order prior ∧
     ((prior == Json.null) = true ∧ saved = none ∨
      ∃ ref, checkReport claim order.directory prior = .ok ref ∧ saved = some ref)
+
+private theorem parse_order_report {raw : String} {stored : OrderRecord}
+    (hp : (Json.parse raw >>= fromJson? (α := OrderRecord)) = .ok stored) :
+    (Json.parse raw >>= (·.getObjVal? "report")) = .ok stored.report := by
+  cases hRaw : Json.parse raw with
+  | error => simp [hRaw, Bind.bind, Except.bind] at hp
+  | ok doc =>
+    simp only [hRaw, bind, Except.bind] at hp ⊢
+    change Hydra.Config.decodeObj doc (fun fields =>
+      OrderRecord.mk <$> Hydra.Config.field fields "order" <*>
+        Hydra.Config.field fields "report") = .ok stored at hp
+    cases doc <;> simp [Hydra.Config.decodeObj, Json.getObj?, Bind.bind, Except.bind] at hp
+    rename_i fields
+    simp only [pure, Except.pure, Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept,
+      Hydra.Config.field, Hydra.Config.fieldWith, Hydra.Config.Validate.ofExcept,
+      Hydra.Config.Validate.mapErrors, Functor.map, Hydra.Config.Validate.map, Seq.seq,
+      Hydra.Config.Validate.seq, Hydra.Config.Validate.fail] at hp
+    cases hOrd : fields.get? "order" with
+    | none =>
+      cases hRep : fields.get? "report" with
+      | none => simp [hOrd, hRep] at hp
+      | some repVal => cases jRep : fromJson? (α := Json) repVal <;> simp [hOrd, hRep, jRep] at hp
+    | some ordVal =>
+      cases hRep : fields.get? "report" with
+      | none => cases jOrd : fromJson? (α := Order) ordVal <;> simp [hOrd, hRep, jOrd] at hp
+      | some repVal =>
+        cases jOrd : fromJson? (α := Order) ordVal <;> cases jRep : fromJson? (α := Json) repVal <;>
+          simp [hOrd, hRep, jOrd, jRep] at hp
+        cases hp
+        have hRepVal : repVal = _ := Except.ok.inj jRep
+        simp [Json.getObjVal?, pure, Except.pure, hRep, hRepVal]
 
 private theorem withOrder_action {α : Type} {act : System.FilePath → Option String → IO α} {x : α}
     (h : withOrder order claim registry false act s = .ok x t) :
@@ -59,50 +84,6 @@ private theorem withOrder_action {α : Type} {act : System.FilePath → Option S
     case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h; exact (EIO.throw_ok_absurd bad).elim
     obtain ⟨raw, _, read, h⟩ := EIO.bind_ok h
     obtain ⟨stored, _, parsed, h⟩ := EIO.bind_ok h
-    have reportParsed : (Json.parse raw >>= (·.getObjVal? "report")) = .ok stored.report := by
-      have hp := (IO.ofExcept_ok parsed).1
-      cases hRaw : Json.parse raw with
-      | error => simp [hRaw, Bind.bind, Except.bind] at hp
-      | ok doc =>
-        simp only [hRaw, bind, Except.bind] at hp ⊢
-        change Hydra.Config.decodeObj doc (fun fields =>
-          OrderRecord.mk <$> Hydra.Config.field fields "order" <*>
-            Hydra.Config.field fields "report") = .ok stored at hp
-        unfold Hydra.Config.decodeObj at hp
-        cases doc with
-        | null | bool _ | num _ | str _ | arr _ =>
-          simp [Json.getObj?, Bind.bind, Except.bind] at hp
-        | obj fields =>
-          simp only [Json.getObj?, pure, Except.pure, Bind.bind, Except.bind,
-            Hydra.Config.Validate.toExceptString,
-            Hydra.Config.Validate.toExcept, Hydra.Config.field, Hydra.Config.fieldWith,
-            Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors,
-            Functor.map, Hydra.Config.Validate.map, Seq.seq, Hydra.Config.Validate.seq,
-            Hydra.Config.Validate.fail] at hp
-          cases hOrd : fields.get? "order" with
-          | none =>
-            cases hRep : fields.get? "report" with
-            | none => simp [hOrd, hRep] at hp
-            | some repVal =>
-              cases jRep : fromJson? (α := Json) repVal <;> simp [hOrd, hRep, jRep] at hp
-          | some ordVal =>
-            cases hRep : fields.get? "report" with
-            | none =>
-              cases jOrd : fromJson? (α := Order) ordVal <;> simp [hOrd, hRep, jOrd] at hp
-            | some repVal =>
-              cases jOrd : fromJson? (α := Order) ordVal with
-              | error =>
-                cases jRep : fromJson? (α := Json) repVal <;> simp [hOrd, hRep, jOrd, jRep] at hp
-              | ok ord =>
-                cases jRep : fromJson? (α := Json) repVal with
-                | error => simp [hOrd, hRep, jOrd, jRep] at hp
-                | ok rep =>
-                  simp [hOrd, hRep, jOrd, jRep] at hp
-                  cases hp
-                  have hRepVal : repVal = rep := by
-                    change Except.ok repVal = .ok rep at jRep
-                    exact Except.ok.inj jRep
-                  simp [Json.getObjVal?, pure, Except.pure, hRep, hRepVal]
     split at h
     case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h; exact (EIO.throw_ok_absurd bad).elim
     rename_i valid
@@ -111,13 +92,13 @@ private theorem withOrder_action {α : Type} {act : System.FilePath → Option S
       obtain ⟨_, _, ran, done⟩ := EIO.bind_ok h
       obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
       obtain ⟨rfl, rfl⟩ := EIO.pure_ok out
-      exact ⟨_, _, _, _, ⟨_, _, raw, stored.report, read, reportParsed,
+      exact ⟨_, _, _, _, ⟨_, _, raw, stored.report, read, parse_order_report (IO.ofExcept_ok parsed).1,
         eq_of_beq valid, .inl ⟨pending, rfl⟩⟩, ran⟩
     · obtain ⟨ref, _, checked, h⟩ := EIO.bind_ok h
       obtain ⟨_, _, ran, done⟩ := EIO.bind_ok h
       obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
       obtain ⟨rfl, rfl⟩ := EIO.pure_ok out
-      exact ⟨_, _, _, _, ⟨_, _, raw, stored.report, read, reportParsed,
+      exact ⟨_, _, _, _, ⟨_, _, raw, stored.report, read, parse_order_report (IO.ofExcept_ok parsed).1,
         eq_of_beq valid, .inr ⟨ref, (IO.ofExcept_ok checked).1, rfl⟩⟩, ran⟩
 
 -- Validating and optionally saving the report leaves the returned JSON unchanged.
@@ -129,18 +110,8 @@ private theorem saved_result {value : Json} {read : IO String} {valid : String �
       if fresh then write
       return some value : IO (Option Json)) s = .ok (some report) t) :
     value = report := by
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok ok
-  dsimp +zetaHave only at rest
-  split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-  split at rest
-  · obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
-    obtain ⟨heq, _⟩ := EIO.pure_ok done
-    cases heq
-    rfl
-  · obtain ⟨heq, _⟩ := EIO.pure_ok rest
-    cases heq
-    rfl
+  apply Triple.of_ok ok
+  set_option experimental.vcgen true in vcgen <;> simp_all
 
 private theorem local_observe
     (h : localStep order claim registry (some reference) none s = .ok (some report) t) :
@@ -170,17 +141,31 @@ private theorem local_observe
 
 variable {call : Call} {a b : World} {q echoed : Request} {transfer : Transfer}
 
+private theorem openCallWith_ok
+    (opened : openCallWith order registry transfer a = .ok call b) :
+    ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination ∧
+      registry.directory.toString = order.directory ∧
+      call = (fun req =>
+        if req.order == order then
+          match req.check with
+          | .ok _ => do
+            let outcome ← run order claim registry transfer req.action
+            pure ⟨req, outcome⟩
+          | _ => pure ⟨req, .refused⟩
+        else
+          pure ⟨req, .refused⟩) := by
+  apply Triple.of_ok opened
+  unfold openCallWith
+  set_option experimental.vcgen true in vcgen
+  rename_i claim hchk hbound _ _ _ hcall _
+  simp only [Bool.and_eq_true, beq_iff_eq] at hbound
+  exact ⟨claim, hchk, hbound.1, hbound.2, hcall.symm⟩
+
 private theorem opened_destination
     (opened : openCallWith order registry transfer a = .ok call b) :
     ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination := by
-  unfold openCallWith at opened
-  dsimp +zetaHave only at opened
-  obtain ⟨claim, _, checked, rest⟩ := EIO.bind_ok opened
-  split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-  rename_i bound
-  simp only [Bool.and_eq_true, beq_iff_eq] at bound
-  exact ⟨claim, (IO.ofExcept_ok checked).1, bound.1⟩
+  obtain ⟨claim, hchk, hdest, _⟩ := openCallWith_ok opened
+  exact ⟨claim, hchk, hdest⟩
 
 /-- This adapter includes the source reference in the registry destination.
 Even with different transfer implementations, opening two orders against
@@ -204,15 +189,9 @@ private theorem served {outcome : Outcome}
     ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination ∧
       registry.directory.toString = order.directory ∧
       run order claim registry transfer q.action s = .ok outcome t := by
-  unfold openCallWith at opened
-  dsimp +zetaHave only at opened
-  obtain ⟨claim, _, selected, opened⟩ := EIO.bind_ok opened
-  split at opened
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok opened; exact (EIO.throw_ok_absurd bad).elim
-  rename_i bound
-  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok opened
-  simp only at accepted
+  obtain ⟨claim, selected, dest, dir, hcall⟩ := openCallWith_ok opened
+  rw [hcall] at accepted
+  dsimp only at accepted
   split at accepted
   case isFalse => obtain ⟨heq, _⟩ := EIO.pure_ok accepted; cases heq; contradiction
   rename_i agreed
@@ -220,11 +199,10 @@ private theorem served {outcome : Outcome}
   | error => rw [checked] at accepted; obtain ⟨heq, _⟩ := EIO.pure_ok accepted; cases heq; contradiction
   | ok =>
     rw [checked] at accepted
-    obtain ⟨outcome, _, ran, accepted⟩ := EIO.bind_ok accepted
+    obtain ⟨_, _, ran, accepted⟩ := EIO.bind_ok accepted
     obtain ⟨heq, rfl⟩ := EIO.pure_ok accepted
     cases heq
-    simp only [Bool.and_eq_true, beq_iff_eq] at bound
-    exact ⟨rfl, agreed, rfl, claim, (IO.ofExcept_ok selected).1, bound.1, bound.2, ran⟩
+    exact ⟨rfl, agreed, rfl, claim, selected, dest, dir, ran⟩
 
 /-- An upload request requires the saved report field to pass the JSON
 null test. If the field fails this test, a successful probe checks the
@@ -402,14 +380,11 @@ private theorem checked_directory {expected : Option ByteArray} {result : Confir
     (ok : checked registry expected action s = .ok result t) :
     result.retained.handle.directory = registry.directory.toString ∧
       ∃ u, action s = .ok result u := by
-  unfold checked at ok
-  dsimp +zetaHave only at ok
-  obtain ⟨_, u, ran, done⟩ := EIO.bind_ok ok
-  split at done
-  · rename_i valid
-    obtain ⟨rfl, _⟩ := EIO.pure_ok done
-    exact ⟨valid.1, _, ran⟩
-  · exact (EIO.throw_ok_absurd done).elim
+  apply Triple.of_ok ok
+  unfold checked
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · exact (by assumption : _ ∧ _).1
+  · exact ⟨_, by assumption⟩
 
 /-- A positive report encodes a result of a registry operation for this
 claim. A concurrent installation can make the probe succeed before the
@@ -564,23 +539,11 @@ public theorem openCallWith_difference
         Handoff.Tagged u tag v ∧
         transfer ⟨claim.reference, tag, registry.storeDir⟩ claim.root claim.table v ≠
           other ⟨claim.reference, tag, registry.storeDir⟩ claim.root claim.table v := by
-  unfold openCallWith at opened also
-  obtain ⟨claim, _, selected, opened⟩ := EIO.bind_ok opened
-  obtain ⟨alt, _, checked, also⟩ := EIO.bind_ok also
-  obtain ⟨hSel, _⟩ := IO.ofExcept_ok selected
-  obtain ⟨hChk, _⟩ := IO.ofExcept_ok checked
-  cases he : order.check <;> rw [he] at hSel hChk <;> cases hSel
-  cases hChk
-  dsimp +zetaHave only at opened also
-  split at opened
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok opened; exact (EIO.throw_ok_absurd bad).elim
-  rename_i bound
-  simp only [bound] at also
-  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
-  obtain ⟨_, _, _, also⟩ := EIO.bind_ok also
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok opened
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok also
-  simp only at different
+  obtain ⟨claim, selected, _, _, hcall⟩ := openCallWith_ok opened
+  obtain ⟨alt, checked, _, _, hpeer⟩ := openCallWith_ok also
+  cases Except.ok.inj (selected.symm.trans checked)
+  rw [hcall, hpeer] at different
+  dsimp only at different
   split at different
   case isFalse => exact (different rfl).elim
   rename_i agreed
@@ -596,7 +559,7 @@ public theorem openCallWith_difference
   obtain ⟨tag, _, generated, ran⟩ := different_tail ran
   have staged := different_head ran
   unfold stage at staged
-  exact ⟨agreed, rfl, rfl, _, _, _, _, rfl, missed first, Handoff.tag_iff.mpr generated,
+  exact ⟨agreed, rfl, rfl, _, _, _, _, selected, missed first, Handoff.tag_iff.mpr generated,
     different_head staged⟩
 
 /-- Two successful confirmations for the same order and request agree

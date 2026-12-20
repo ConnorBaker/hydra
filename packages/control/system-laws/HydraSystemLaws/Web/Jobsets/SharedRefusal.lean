@@ -42,51 +42,13 @@ variable (direct : RemoteService.dispatcher service s = .ok (r, store) u)
   (held : pool.acquire key (sharedWork store intent e).encode w = .ok (.acquired lease) x)
   (active : Hydra.Web.Jobsets.RemoteService.noteBuild service run key (fun _ => Hydra.Web.Jobsets.BuildObservation.mk true none) x = ⟨(), y⟩)
 
-private theorem lift {α} {f : BaseIO α} {a : α} (h : f s = ⟨a,t⟩) :
-    (liftM f : IO α) s = .ok a t := by
-  rw [EIO.lift_BaseIO_eq, h]
-
 include direct decoded in
 /-- A crossed parent or absent selection stops before pool acquisition. -/
 public theorem not_selected (rejected : selectedForShared run intent e = false) :
     Hydra.Web.Jobsets.RemoteService.buildShared service pool run intent key s = .ok false v := by
+  apply Triple.ok_of
   unfold Hydra.Web.Jobsets.RemoteService.buildShared
-  erw [EIO.bind_of_ok _ direct]
-  dsimp only
-  erw [EIO.bind_of_ok _ decoded]
-  simp only [rejected, Bool.false_eq_true, ↓reduceIte]
-  exact EIO.pure_eq false v
-
-private theorem through {α} {f : IO α} {a : α} (k : α → IO Bool) (cleanup : IO Unit)
-    (h : f s = .ok a t) : tryFinally (f >>= k) cleanup s = tryFinally (k a) cleanup t := by
-  cases hOut : tryFinally (k a) cleanup t with
-  | ok r u =>
-    apply Triple.of_ok hOut
-    set_option experimental.vcgen true in vcgen
-    subst_vars
-    apply Triple.ok_of
-    set_option experimental.vcgen true in vcgen <;> simp_all
-  | error e u =>
-    apply Triple.of_error hOut
-    set_option experimental.vcgen true in vcgen
-    all_goals
-      subst_vars
-      apply Triple.error_of
-      set_option experimental.vcgen true in vcgen <;> simp_all
-
-private theorem throughError {α} {f : IO α} {a : IO.Error} (k : α → IO Bool) (cleanup : IO Unit)
-    (h : f s = .error a t) : tryFinally (f >>= k) cleanup s = tryFinally (throw a : IO Bool) cleanup t := by
-  cases hOut : tryFinally (throw a : IO Bool) cleanup t with
-  | ok r u =>
-    apply Triple.of_ok hOut
-    set_option experimental.vcgen true in vcgen
-  | error e u =>
-    apply Triple.of_error hOut
-    set_option experimental.vcgen true in vcgen
-    all_goals
-      subst_vars
-      apply Triple.error_of
-      set_option experimental.vcgen true in vcgen <;> simp_all
+  set_option experimental.vcgen true in vcgen <;> simp_all
 
 /-- After the observation the remaining work is exactly the diagnostic and
 activity cleanup. The diagnostic may also occur on the terminal branch. -/
@@ -124,84 +86,51 @@ public theorem pending (seen : r.observeBundleFrom e.originStore (selection run 
     Hydra.Web.Jobsets.RemoteService.buildShared service pool run intent key s =
       noted service run key m false z ∧
     ∃ t, Hydra.Web.Jobsets.RemoteService.buildShared service pool run intent key s = .ok false t := by
-  unfold Hydra.Web.Jobsets.RemoteService.buildShared
-  erw [EIO.bind_of_ok _ direct]
-  dsimp only
-  erw [EIO.bind_of_ok _ decoded]
-  simp only [picked, ↓reduceIte]
-  erw [EIO.bind_of_ok _ (lift live)]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ held]
-  dsimp only
-  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)]
-  unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity
-  erw [EIO.bind_of_ok _ (lift active), through _ _ (lift seen)]
   obtain ⟨t, ht⟩ := noted_ok service run key m false z
-  refine ⟨?_, t, ?_⟩
-  all_goals
-    dsimp only [JobsetDispatch.Failure.message]
-    try rw [ht]
-    apply Triple.ok_of
-    set_option experimental.vcgen true in vcgen
+  have hb : Hydra.Web.Jobsets.RemoteService.buildShared service pool run intent key s = .ok false t := by
     apply Triple.of_ok ht
     unfold noted
     set_option experimental.vcgen true in vcgen
-    simp_all
+    apply Triple.ok_of
+    unfold Hydra.Web.Jobsets.RemoteService.buildShared Hydra.Web.Jobsets.RemoteService.withBuildActivity
+    set_option experimental.vcgen true in vcgen <;>
+      grind [selection, sharedWork, JobsetDispatch.Failure.message]
+  exact ⟨hb.trans ht.symm, t, hb⟩
 
 include direct decoded picked live held active in
 private theorem terminal (seen : r.observeBundleFrom e.originStore (selection run intent e) none y =
     ⟨.error (.failed m), z⟩) :
     Hydra.Web.Jobsets.RemoteService.buildShared service pool run intent key s = .ok true t ↔
       ∃ a, lease.complete .failed z = .ok true a ∧ noted service run key m true a = .ok true t := by
-  unfold Hydra.Web.Jobsets.RemoteService.buildShared
-  erw [EIO.bind_of_ok _ direct]
-  dsimp only
-  erw [EIO.bind_of_ok _ decoded]
-  simp only [picked, ↓reduceIte]
-  erw [EIO.bind_of_ok _ (lift live)]
-  simp only [Bool.false_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ held]
-  dsimp only
-  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)]
-  unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity
-  erw [EIO.bind_of_ok _ (lift active), through _ _ (lift seen)]
-  dsimp only
-  cases h : lease.complete .failed z with
-  | error err a =>
-    erw [throughError _ _ h]
-    constructor
-    · intro hOk; exact (EIO.throw_ok_absurd (EIO.tryFinally_ok hOk).choose_spec.1).elim
-    · rintro ⟨_, hComp, _⟩; cases hComp
-  | ok b a =>
-    erw [through _ _ h]
-    cases b
-    · constructor
-      · intro hOk
-        exfalso
+  constructor
+  · intro hOk
+    rcases hComp : lease.complete .failed z with ⟨b, a⟩ | ⟨_, _⟩
+    · have hb : b = true := by
         apply Triple.of_ok hOk
-        set_option experimental.vcgen true in vcgen
-      · rintro ⟨_, hComp, _⟩; cases hComp
-    · simp only [EST.Out.ok.injEq, true_and, exists_eq_left']
-      simp only [ite_true]
-      constructor
-      · intro hOk
-        apply Triple.of_ok hOk
-        set_option experimental.vcgen true in vcgen
-        subst_vars
-        apply Triple.ok_of
-        unfold noted
-        set_option experimental.vcgen true in vcgen
-        dsimp only [JobsetDispatch.Failure.message] at *
-        simp_all
-      · intro hOk
-        apply Triple.of_ok hOk
-        unfold noted
-        set_option experimental.vcgen true in vcgen
-        subst_vars
-        apply Triple.ok_of
-        set_option experimental.vcgen true in vcgen
-        dsimp only [JobsetDispatch.Failure.message] at *
-        simp_all
+        unfold Hydra.Web.Jobsets.RemoteService.buildShared Hydra.Web.Jobsets.RemoteService.withBuildActivity
+        set_option experimental.vcgen true in vcgen <;> grind [selection, sharedWork]
+      subst hb
+      refine ⟨a, rfl, ?_⟩
+      apply Triple.of_ok hOk
+      unfold Hydra.Web.Jobsets.RemoteService.buildShared Hydra.Web.Jobsets.RemoteService.withBuildActivity
+      set_option experimental.vcgen true in vcgen <;>
+        first
+        | grind [selection, sharedWork]
+        | (apply Triple.ok_of; unfold noted
+           set_option experimental.vcgen true in vcgen
+           grind [selection, sharedWork, JobsetDispatch.Failure.message])
+    · exfalso
+      apply Triple.of_ok hOk
+      unfold Hydra.Web.Jobsets.RemoteService.buildShared Hydra.Web.Jobsets.RemoteService.withBuildActivity
+      set_option experimental.vcgen true in vcgen <;> grind [selection, sharedWork]
+  · rintro ⟨a, hComp, hNoted⟩
+    apply Triple.of_ok hNoted
+    unfold noted
+    set_option experimental.vcgen true in vcgen
+    apply Triple.ok_of
+    unfold Hydra.Web.Jobsets.RemoteService.buildShared Hydra.Web.Jobsets.RemoteService.withBuildActivity
+    set_option experimental.vcgen true in vcgen <;>
+      grind [selection, sharedWork, JobsetDispatch.Failure.message]
 
 include direct decoded picked live held active in
 /-- A positive acknowledgement after a checked observation requires both
@@ -216,54 +145,30 @@ public theorem succeeded {result : ObservedRealization (selection run intent e)}
     (sharedWork store intent e).encode = lease.dispatch.descriptor ∧
     ∃ a, SharedResult.CompletionCalls lease result z a := by
   obtain ⟨_, worker, path, agrees⟩ := Runtime.observeBundleFrom_sound seen
+  have _ := picked
   refine ⟨worker, path, agrees, ?_⟩
-  unfold Hydra.Web.Jobsets.RemoteService.buildShared at done
-  erw [EIO.bind_of_ok _ direct] at done
-  dsimp only at done
-  erw [EIO.bind_of_ok _ decoded] at done
-  simp only [picked, ↓reduceIte] at done
-  erw [EIO.bind_of_ok _ (lift live)] at done
-  simp only [Bool.false_eq_true, ↓reduceIte] at done
-  erw [EIO.bind_of_ok _ held] at done
-  dsimp only at done
-  erw [EIO.bind_of_ok _ (EIO.pure_eq lease x)] at done
-  unfold Hydra.Web.Jobsets.RemoteService.withBuildActivity at done
-  erw [EIO.bind_of_ok _ (lift active), through _ _ (lift seen)] at done
-  dsimp only at done
-  cases h : SharedResult.complete lease (sharedWork store intent e).origin intent.ordinal
-      (selection run intent e) result z with
-  | error err a =>
-    erw [throughError _ _ h] at done
-    exact (EIO.throw_ok_absurd (EIO.tryFinally_ok done).choose_spec.1).elim
-  | ok b a =>
-    erw [through _ _ h] at done
-    cases b
-    · exfalso
+  rcases hComp : SharedResult.complete lease (sharedWork store intent e).origin intent.ordinal
+      (selection run intent e) result z with ⟨b, a⟩ | ⟨_, _⟩
+  · have hb : b = true := by
       apply Triple.of_ok done
-      set_option experimental.vcgen true in vcgen
-    · obtain ⟨matchesWork, calls⟩ := (SharedResult.complete_iff result).mp h
-      exact ⟨matchesWork, a, calls⟩
-
+      unfold Hydra.Web.Jobsets.RemoteService.buildShared Hydra.Web.Jobsets.RemoteService.withBuildActivity
+      set_option experimental.vcgen true in vcgen <;> grind [selection, sharedWork]
+    subst hb
+    obtain ⟨matchesWork, calls⟩ := (SharedResult.complete_iff result).mp hComp
+    exact ⟨matchesWork, a, calls⟩
+  · exfalso
+    apply Triple.of_ok done
+    unfold Hydra.Web.Jobsets.RemoteService.buildShared Hydra.Web.Jobsets.RemoteService.withBuildActivity
+    set_option experimental.vcgen true in vcgen <;> grind [selection, sharedWork]
 
 private theorem acquired (held : pool.acquire key (sharedWork store intent e).encode w =
     .ok (.acquired lease) x) :
     lease.key = key ∧ lease.dispatch.descriptor = (sharedWork store intent e).encode ∧
       Hydra.Controller.SharedRealization.Lease.pool lease = pool := by
-  unfold SharedRealization.Pool.acquire at held
-  obtain ⟨_, _, _, next⟩ := EIO.bind_ok held
-  obtain ⟨_, _, _, grant⟩ := EIO.bind_ok next
-  split at grant
-  · cases (EIO.pure_ok grant).1
-  · cases (EIO.pure_ok grant).1
-  · exact (EIO.throw_ok_absurd grant).elim
-  · exact (EIO.throw_ok_absurd grant).elim
-  · obtain ⟨_, _, _, launch⟩ := EIO.bind_ok grant
-    split at launch
-    · obtain ⟨hEq, _⟩ := EIO.pure_ok launch
-      cases hEq
-      exact ⟨rfl, rfl, rfl⟩
-    · cases (EIO.pure_ok launch).1
-    · cases (EIO.pure_ok launch).1
+  apply Triple.of_ok held
+  unfold SharedRealization.Pool.acquire
+  set_option experimental.vcgen true in vcgen <;> simp_all
+  all_goals (subst_vars; rfl)
 
 /-- The particular request facts needed for a pre-launch refusal. -/
 public structure Demand where

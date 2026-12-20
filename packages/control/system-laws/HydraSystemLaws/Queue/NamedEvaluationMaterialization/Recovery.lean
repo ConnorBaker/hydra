@@ -68,9 +68,7 @@ public theorem linear_rounds {rep : World → Model → Prop}
   induction rounds with
   | nil => exact ⟨state, .gap state [], initial⟩
   | push _ registered callback ih =>
-    have hvw : ∀ {a b : World}, (pure () : IO Unit) a = .ok () b → a = b := fun h =>
-      Triple.of_ok h (by set_option experimental.vcgen true in vcgen; assumption)
-    obtain rfl := hvw callback
+    obtain rfl := (EIO.pure_ok callback).2
     obtain ⟨_, earlier, represented⟩ := ih
     obtain ⟨_, step, later⟩ := positive _ _ _ _ _ represented registered
     exact ⟨_, earlier.append step, later⟩
@@ -205,11 +203,8 @@ public theorem at_call {first : List Row} {earlier rest : List (Item (Except Str
       change ((work.attempt.invocation == work.attempt.invocation) &&
         (work.attempt.number == work.attempt.number)) = true
       simp
-    have okBytes : (IO.ofExcept (Except.ok bytes : Except String ByteArray)) t = .ok bytes t := by
-      apply Triple.ok_of
-      set_option experimental.vcgen true in vcgen <;> simp_all
-    simp only [Forwarded, attributedRegistry, producer, sameAttempt, ↓reduceIte, built]
-    rw [EIO.bind_of_ok _ okBytes]
+    simp only [Forwarded, attributedRegistry, producer, sameAttempt, ↓reduceIte, built,
+      IO.ofExcept_ok_eq, pure_bind]
     rfl
   · change pairs.map Prod.fst = earlier.filterMap (submit grant) at same
     rw [← pinned] at lookup

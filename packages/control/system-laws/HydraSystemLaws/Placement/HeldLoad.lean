@@ -86,11 +86,8 @@ public theorem cell_measurement {c : Config} {samples : Array Sample} {budget : 
   refine ⟨check.1, ?_⟩
   rw [check.1]
   refine ⟨check.2, same.symm.trans check.2, positive, domain, ?_⟩
-  cases metric : budget.metric <;> rw [metric] at result <;>
-    have data := measured (s := s) step result
-  · exact data
-  · exact data
-  · exact ⟨data, basis metric⟩
+  cases metric : budget.metric <;>
+    (rw [metric] at result; have data := measured (s := s) step result; first | exact data | exact ⟨data, basis metric⟩)
 
 /-- In a supported CPU slot, zero means the counter was present at both
 ends and unchanged. This says nothing about load after the last reading. -/

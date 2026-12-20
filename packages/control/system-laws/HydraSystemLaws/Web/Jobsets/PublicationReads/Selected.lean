@@ -59,10 +59,8 @@ private theorem origins {d : Destination} {references origins} {receipt : Receip
   obtain ⟨⟨flag, handles, seen⟩, u, loop, rest⟩ := EIO.bind_ok ok
   have inv := no_success loop (by
     rintro ⟨_, _⟩ b s y t h
-    obtain ⟨_, _, _, r⟩ := EIO.bind_ok h
-    split at r
-    · obtain ⟨hEq, _⟩ := EIO.pure_ok r; cases hEq; exact .inr rfl
-    · obtain ⟨hEq, _⟩ := EIO.pure_ok r; cases hEq; exact .inl rfl)
+    apply Triple.of_ok h
+    set_option experimental.vcgen true in vcgen <;> (subst_vars; simp))
   change flag = none ∨ flag = some none at inv
   rcases inv with rfl | rfl
   · obtain ⟨tag, a, _, rest⟩ := EIO.bind_ok rest
@@ -83,15 +81,8 @@ private theorem winners {d : Destination} {pool rows} {receipt : Receipt} {s t :
   obtain ⟨⟨flag, refs, grants⟩, _, loop, rest⟩ := EIO.bind_ok ok
   have inv := no_success loop (by
     rintro ⟨request, status⟩ b s y t h
-    dsimp only at h
-    split at h
-    · obtain ⟨winner, _, _, r⟩ := EIO.bind_ok h
-      split at r
-      · split at r
-        · obtain ⟨hEq, _⟩ := EIO.pure_ok r; cases hEq; exact .inl rfl
-        · obtain ⟨hEq, _⟩ := EIO.pure_ok r; cases hEq; exact .inr rfl
-      · obtain ⟨hEq, _⟩ := EIO.pure_ok r; cases hEq; exact .inr rfl
-    · obtain ⟨hEq, _⟩ := EIO.pure_ok h; cases hEq; exact .inr rfl)
+    apply Triple.of_ok h
+    set_option experimental.vcgen true in vcgen <;> (subst_vars; simp))
   change flag = none ∨ flag = some none at inv
   rcases inv with rfl | rfl
   · obtain ⟨x, _, read, rest⟩ := EIO.bind_ok rest
@@ -142,29 +133,25 @@ private theorem selected_read {d : Destination} {pool : EvidencedPool}
   unfold Destination.readSelected at run
   obtain ⟨rows, u, _, rest⟩ := EIO.bind_ok run
   let old := rows.map fun (q, r) => q.history d.name r.status
-  have changed : builds ≠ old := by
-    rintro rfl
-    cases shown.symm.trans (absent mem)
+  have changed : builds ≠ old := fun h => by subst h; cases shown.symm.trans (absent mem)
   dsimp +zetaHave only at rest
   split at rest
   · rename_i inventory
     obtain ⟨result, v, read, ret⟩ := EIO.bind_ok rest
     rcases result with _ | (_ | receipt)
-    · obtain ⟨rfl, _⟩ := EIO.pure_ok ret; exact (changed rfl).elim
-    · obtain ⟨rfl, _⟩ := EIO.pure_ok ret; exact (changed rfl).elim
+    · cases changed (EIO.pure_ok ret).1.symm
+    · cases changed (EIO.pure_ok ret).1.symm
     · have observed : d.captureWinners pool rows u = .ok (some receipt) v :=
         EIO.lift_toBaseIO_ok read
       obtain ⟨_, _, _, _, _, ok⟩ := winners observed
       change (pure ((display d.name requests old receipt).getD old) : IO _) v = .ok builds t at ret
       cases eq : display d.name requests old receipt
-      · rw [eq] at ret
-        obtain ⟨rfl, _⟩ := EIO.pure_ok ret
-        exact (changed rfl).elim
+      · rw [eq] at ret; cases changed (EIO.pure_ok ret).1.symm
       · rw [eq] at ret
         obtain ⟨hEq, _⟩ := EIO.pure_ok ret
         cases hEq
         exact ⟨_, _, _, _, _, _, _, ok, inventory, eq⟩
-  · obtain ⟨rfl, _⟩ := EIO.pure_ok rest; exact (changed rfl).elim
+  · cases changed (EIO.pure_ok rest).1.symm
 
 private theorem opened_config {tools : Tools} {cfg : Config} {d : Destination}
     {a b : World}
@@ -173,25 +160,10 @@ private theorem opened_config {tools : Tools} {cfg : Config} {d : Destination}
       d.registry.destination = cfg.destination ∧
       d.registry.storeDir = tools.storeDir ∧ d.name = cfg.destination ∧
       ∃ u v, IO.FS.realPath cfg.rootDirectory u = .ok d.registry.directory v := by
-  unfold openDestination at opened
-  split at opened
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok opened; exact (EIO.throw_ok_absurd bad).elim
-  obtain ⟨⟨r, authority⟩, _, localRun, rest⟩ := EIO.bind_ok opened
-  obtain ⟨_, _, _, ret⟩ := EIO.bind_ok rest
-  obtain ⟨hEq, _⟩ := EIO.pure_ok ret
-  cases hEq
-  unfold Retention.openLocal at localRun
-  split at localRun
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok localRun; exact (EIO.throw_ok_absurd bad).elim
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok localRun
-  obtain ⟨_, _, resolved, rest⟩ := EIO.bind_ok rest
-  dsimp +zetaHave only at rest
-  split at rest
-  · obtain ⟨hEq2, _⟩ := EIO.pure_ok rest
-    cases hEq2
-    exact ⟨rfl, rfl, rfl, rfl, rfl, _, _, resolved⟩
-  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest
-    exact (EIO.throw_ok_absurd bad).elim
+  apply Triple.of_ok opened
+  unfold openDestination Retention.openLocal
+  set_option experimental.vcgen true in vcgen <;> simp_all [Config.client]
+  all_goals (subst_vars; first | rfl | exact ⟨_, _, ‹_›⟩)
 
 open PublicationRefinement
 

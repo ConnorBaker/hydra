@@ -487,42 +487,22 @@ private theorem installed
 private theorem checked_family
     (ok : Retention.familyLocked registry key members tag attachment s = .ok (some (pin, source)) t) :
     FamilyCheck registry key members tag attachment pin source ∧ ∃ b, VerifiedRead registry tag pin b := by
-  unfold Retention.familyLocked at ok
-  obtain ⟨retired, x, _, ok⟩ := EIO.bind_ok ok
-  cases retired
-  case true =>
-    dsimp only at ok
-    simp only [↓reduceIte] at ok
-    cases (EIO.pure_ok ok).1
-  obtain ⟨existing, y, read, ok⟩ := EIO.bind_ok ok
-  cases existing
-  · exact installed ok
-  rename_i old
-  dsimp only at ok
-  split at ok
-  case isFalse => cases (EIO.pure_ok ok).1
-  rename_i same
-  simp only [Bool.and_eq_true, beq_iff_eq] at same
-  obtain ⟨_, z, roots, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isFalse => cases (EIO.pure_ok ok).1
-  rename_i order
-  obtain ⟨active, w, registered, ok⟩ := EIO.bind_ok ok
-  cases active
-  · exact installed ok
-  obtain ⟨_, _, fresh, ok⟩ := EIO.bind_ok ok
-  obtain ⟨_, _, result, done⟩ := EIO.bind_ok ok
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
-  cases heq
-  unfold Retention.receipt at result
-  split at result
-  case isFalse => exact (EIO.throw_ok_absurd result).elim
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
-  obtain ⟨_, _, captured⟩ := NamedReceipt.Handoff.capture_scope fresh
-  refine ⟨⟨x, y, z, w, old, read, rfl, same.2, ?_, by rwa [← order], registered⟩,
-    _, retained_read captured⟩
-  rw [same.1]
-  simp [Retention.sources, Retention.Handle.reference, Function.comp_def]
+  apply Triple.of_ok ok
+  unfold Retention.familyLocked Retention.receipt
+  set_option experimental.vcgen true in vcgen <;> simp_all [Bool.and_eq_true, beq_iff_eq]
+  · obtain ⟨rfl, rfl⟩ := ‹_ = pin ∧ _ = source›
+    obtain ⟨hfam, hatt⟩ := ‹Retention.Binding.family? _ = _ ∧ _›
+    refine ⟨_, _, _, _, _, ‹Retention.readBinding _ _ _ = _›, rfl, hatt, ?_,
+      ‹Retention.Binding.roots _ _ = _›, ‹Retention.rootsRegistered _ _ _ = _›⟩
+    rw [hfam]
+    simp [Retention.sources, Retention.Handle.reference, Function.comp_def]
+  · obtain ⟨rfl, rfl⟩ := ‹_ = pin ∧ _ = source›
+    obtain ⟨_, _, captured⟩ := NamedReceipt.Handoff.capture_scope ‹Retention.capture _ _ _ _ = _›
+    exact ⟨_, retained_read captured⟩
+  · exact (installed ‹_›).1
+  · exact (installed ‹_›).2
+  · exact (installed ‹_›).1
+  · exact (installed ‹_›).2
 
 /-- Successful retention uses the supplied registry and exact output
 order. The capture is fresh even when all original bindings have retired
@@ -534,28 +514,15 @@ public theorem retainFamily_read
     pin.handle.destination = registry.destination ∧ pin.observation.roots = members.map (·.root) ∧
     FamilyCheck registry key members tag attachment pin source ∧
     ∃ b, VerifiedRead registry tag pin b := by
-  unfold Retention.Registry.retainFamily at ok
-  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isTrue => cases (EIO.pure_ok ok).1
-  rename_i nonempty
-  split at ok
-  case isFalse => cases (EIO.pure_ok ok).1
-  rename_i localMembers
-  obtain ⟨reply, _, locked, done⟩ := EIO.bind_ok ok
-  cases reply
-  · cases (EIO.pure_ok done).1
-  rename_i reply
-  obtain ⟨actual, route⟩ := reply
-  dsimp +zetaHave only at done
-  split at done
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done; exact (EIO.throw_ok_absurd bad).elim
-  rename_i selected
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
-  cases heq
-  obtain ⟨_, _, ran⟩ := NamedReceipt.Handoff.locked_inv locked
-  exact ⟨by simpa using nonempty, Array.all_eq_true_iff_forall_mem.mp localMembers,
-    selected.1, selected.2.1, selected.2.2.1, selected.2.2.2, checked_family ran⟩
+  apply Triple.of_ok ok
+  unfold Retention.Registry.retainFamily
+  set_option experimental.vcgen true in vcgen <;> simp_all
+  · obtain ⟨i, hi, hmem⟩ := Array.mem_iff_getElem.mp ‹_ ∈ members›
+    rw [← hmem]
+    exact ‹∀ (i : ℕ) (x : i < members.size), members[i].colocated registry = true› i hi
+  all_goals
+    obtain ⟨_, _, ran⟩ := NamedReceipt.Handoff.locked_inv ‹Retention.Registry.withLock _ _ _ = _›
+    first | exact (checked_family ran).1 | exact (checked_family ran).2
 
 /-- Given the authenticated order of all requested names and the meaning
 of this one verification, only a common allowed realization remains. -/

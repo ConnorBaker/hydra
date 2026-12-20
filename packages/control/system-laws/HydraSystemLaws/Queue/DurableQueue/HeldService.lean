@@ -61,12 +61,7 @@ public theorem consider_submitted
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok found
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok joined
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok array
-  have asTaskEq : IO.asTask (prio := .dedicated) (visit row) a = ⟨task, b⟩ := by
-    apply Triple.of_ok issued
-    set_option experimental.vcgen true in vcgen
-    subst_vars
-    assumption
-  exact ⟨before, after, left, task, right, a, b, _, split, prefixTasks, asTaskEq, suffixTasks', complete⟩
+  exact ⟨before, after, left, task, right, a, b, _, split, prefixTasks, EIO.lift_BaseIO_ok issued, suffixTasks', complete⟩
 
 end Hydra.Controller.DurableQueue.HeldRound
 
@@ -269,6 +264,13 @@ private theorem exact_grant {row other : Grant role pin} {ledger : Ledger}
   simp at same found
   grind
 
+private theorem steps_of_succ {ledger : Nat → Ledger} {lo hi : Nat}
+    (order : ∀ j, lo ≤ j → j < hi → Steps (ledger j) (ledger (j+1)))
+    (j : Nat) (left : lo ≤ j) (right : j ≤ hi) : Steps (ledger lo) (ledger j) := by
+  induction j, left using Nat.le_induction with
+  | base => exact .refl
+  | succ j left ih => exact (ih (by omega)).trans (order j left right)
+
 /-- After a protected grant, a fair winning revision eventually submits
 the complete recorded comparison and assignment. The source supplies
 ordered page positions, including the wrap from the retained suffix,
@@ -311,10 +313,8 @@ public theorem held_submission (target : Grant role pin)
       Steps GrantRecovery.State.empty (ledger j) ∧
       (ledger j).grant target.call.key target.call.operation target.call.request =
         (.recorded (.granted target.assignment), ledger j) := by
-  have extendsLedger (j : Nat) : Steps (ledger 0) (ledger j) := by
-    induction j with
-    | zero => exact .refl
-    | succ j ih => exact ih.trans (order j)
+  have extendsLedger (j : Nat) : Steps (ledger 0) (ledger j) :=
+    steps_of_succ (fun j _ _ => order j) j (Nat.zero_le _) le_rfl
   have recorded (j) := GrantRecovery.State.records_survive_steps (extendsLedger j) stored
   obtain ⟨i, reached, visit⟩ := fair.visit run fun infinite pending => by
     obtain ⟨start, later, old, fresh, low, visible, _, returned, keeps⟩ := window infinite pending
@@ -491,10 +491,7 @@ public theorem readback_submission (target : Grant role pin)
       (target.call.key, target.assignment) ∈ held j ∧
       (ledger hi).grant target.call.key target.call.operation target.call.request =
         (.recorded (.granted target.assignment), ledger hi) := by
-  have extendsLedger (j) (left : lo ≤ j) (right : j ≤ hi) : Steps (ledger lo) (ledger j) := by
-    induction j, left using Nat.le_induction with
-    | base => exact .refl
-    | succ j left ih => exact (ih (by omega)).trans (order j left right)
+  have extendsLedger := steps_of_succ order
   obtain ⟨j, left, right, ready, seen⟩ := window.visit unique fun j a b other mem eq => by
     have receipt := GrantRecovery.State.records_survive_steps (extendsLedger j a b.le) stored
     exact exact_grant receipt ((writers j a b).2 other mem).1 eq

@@ -34,26 +34,17 @@ private abbrev Interrupted (action : ExceptT Error IO α) (e : Evidence) (why : 
 private theorem interrupted_bind {action : ExceptT Error IO α} {next : α → ExceptT Error IO β}
     (lost : Interrupted (action >>= next) e why s t) :
     Interrupted action e why s t ∨ ∃ value u, Succeeds action value s u ∧ Interrupted (next value) e why u t := by
-  change (action.run >>= ExceptT.bindCont next) s = _ at lost
-  obtain ⟨r, u, front, tail⟩ := EIO.bind_ok lost
-  cases r with
-  | error cause =>
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok tail
-    cases hEq
-    exact .inl front
-  | ok value =>
-    exact .inr ⟨value, u, front, tail⟩
+  apply Triple.of_ExceptT_error lost
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · exact .inr ⟨_, _, ‹_›, ‹_›⟩
+  · exact .inl ‹_›
 
 private theorem interrupted_call {cmd : Command} (lost : Interrupted (call client grant cmd) e why s t) :
     cmd = .complete e ∧ (client.send grant.handle cmd).toIO s = .ok (.error (.unobserved why)) t := by
-  unfold call at lost
-  dsimp only [Interrupted, ExceptT.run] at lost
-  obtain ⟨response, u, sent, result⟩ := EIO.bind_ok lost
-  obtain ⟨hEq, rfl⟩ := EIO.pure_ok result
-  cases response <;> cases hEq
-  refine ⟨rfl, ?_⟩
-  apply Triple.of_ok sent
-  set_option experimental.vcgen true in vcgen; simp_all [Hydra.WP.BaseIO.toIO_eq_ok]
+  apply Triple.of_ok lost
+  unfold call ExceptT.run ExceptT.mk
+  set_option experimental.vcgen true in vcgen <;>
+    (cases ‹Except Failure Reply› <;> simp_all [Hydra.WP.BaseIO.toIO_eq_ok])
 
 private theorem binding_did_not_fail (lost : Interrupted (bind client grant) e why s t) : False := by
   change Interrupted (do
@@ -62,17 +53,17 @@ private theorem binding_did_not_fail (lost : Interrupted (bind client grant) e w
     pure binding) e why s t at lost
   rcases interrupted_bind lost with failed | ⟨reply, _, _, rest⟩
   · cases (interrupted_call failed).1
-  · cases reply <;> exact absurd (EIO.pure_ok rest).1 (by intro h; cases h)
+  · cases reply <;> cases (EIO.pure_ok rest).1
 
 private theorem observation_did_not_fail (lost : Interrupted (observe client grant) e why s t) : False := by
   unfold observe at lost
   rcases interrupted_bind lost with failed | ⟨reply, _, _, rest⟩
   · cases (interrupted_call failed).1
   · cases reply with
-    | observation result =>
-      simp only at rest
-      split at rest <;> exact absurd (EIO.pure_ok rest).1 (by intro h; cases h)
-    | _ => exact absurd (EIO.pure_ok rest).1 (by intro h; cases h)
+    | observation _ =>
+      apply Triple.of_ExceptT_error rest
+      set_option experimental.vcgen true in vcgen; simp_all
+    | _ => cases (EIO.pure_ok rest).1
 
 private theorem interrupted_proposal {seen start}
     (lost : Interrupted (propose client grant accept seen start) e why s t) :
@@ -83,10 +74,8 @@ private theorem interrupted_proposal {seen start}
   split at lost
   · rename_i seenEvidence found
     rcases interrupted_bind lost with failed | ⟨approved, u, checked, rest⟩
-    · change ((Functor.map Except.ok (liftM (EIO.toBaseIO (accept seenEvidence)) : IO _)) : IO _) s = _ at failed
-      rw [← bind_pure_comp] at failed
-      obtain ⟨_, _, _, hPure⟩ := EIO.bind_ok failed
-      cases (EIO.pure_ok hPure).1
+    · apply Triple.of_ExceptT_error failed
+      set_option experimental.vcgen true in vcgen
     rcases approved with _ | (false | true)
     · cases (EIO.pure_ok rest).1
     · cases (EIO.pure_ok rest).1
@@ -96,7 +85,7 @@ private theorem interrupted_proposal {seen start}
         cases seen with
         | none => cases found
         | some snapshot => exact ⟨snapshot, u, rfl, found, policy checked, sent⟩
-      · cases reply <;> exact absurd (EIO.pure_ok rest).1 (by intro h; cases h)
+      · cases reply <;> cases (EIO.pure_ok rest).1
   · cases (EIO.pure_ok lost).1
 
 /-- The actual advance reached the final policy check and sent Complete
@@ -142,7 +131,7 @@ public theorem advance_cut (lost : client.advance grant accept s =
           (read fresh).1, accepted, sent⟩
     | _ =>
       rcases interrupted_bind rest with f | ⟨_, _, f, _⟩ <;>
-        exact absurd (EIO.pure_ok f).1 (by intro h; cases h)
+        cases (EIO.pure_ok f).1
   · rename_i notPending
     obtain ⟨snapshot, sendAt, rfl, found, accepted, sent⟩ := interrupted_proposal rest
     simp at notPending
@@ -168,51 +157,25 @@ private theorem ordinary_proposal {worker : Native} {h : DispatchHandle} {result
     worker.complete h (classify e) s = .ok (.proposed .succeeded (.ok result)) t ∧
     ∃ readAt bundle sample, worker.observe h s = .ok (some sample) readAt ∧
       sample.reply = some (.ok bundle) ∧ NativeResult.evidenceOf bundle = some e := by
-  simp only [Grpc.ordinaryControl, interpret] at served
-  change ((do
-    let result ← worker.complete h (classify e)
-    completionReply result) >>= fun answer => pure (.completion answer : Reply)) s = _ at served
-  obtain ⟨answer, u, receipt, final⟩ := EIO.bind_ok served
-  obtain ⟨hEq, rfl⟩ := EIO.pure_ok final
-  cases hEq
-  obtain ⟨proposal, v, proposed, checked⟩ := EIO.bind_ok receipt
-  unfold completionReply at checked
-  cases proposal with
-  | unknown => cases (EIO.pure_ok checked).1
-  | noReply => cases (EIO.pure_ok checked).1
-  | abstained => cases (EIO.pure_ok checked).1
-  | proposed decision reply =>
-    cases reply with
-    | error why =>
-      dsimp only at checked
-      rw [← bind_pure_comp] at checked
-      obtain ⟨val, _, hEx, hPure⟩ := EIO.bind_ok checked
-      exfalso
-      apply Triple.of_ok hEx
-      set_option experimental.vcgen true in vcgen
-      contradiction
-    | ok value =>
-      dsimp only at checked
-      rw [← bind_pure_comp] at checked
-      obtain ⟨val, w', hEx, hPure⟩ := EIO.bind_ok checked
-      obtain ⟨hEq, rfl⟩ := EIO.pure_ok hPure
-      cases hEq
-      have ⟨hDec, hv⟩ : value = result ∧ v = w' := by
-        apply Triple.of_ok hEx
-        set_option experimental.vcgen true in vcgen <;> simp_all
-      cases hDec
-      cases hv
-      obtain ⟨seen, output, sampleAt, _, observed, _, exactOutput, classified, _⟩ := worker.complete_proposed proposed
-      obtain ⟨hCls, _⟩ := EIO.pure_ok classified
-      split at hCls
-      · rename_i attributed
-        cases hCls
-        cases output with
-        | error =>
-          change (none : Option Evidence) = some e at attributed
-          cases attributed
-        | ok bundle => exact ⟨proposed, sampleAt, bundle, seen, observed, exactOutput, attributed⟩
-      · cases hCls
+  have ⟨outcome, proposed⟩ : ∃ outcome,
+      worker.complete h (classify e) s = .ok (.proposed outcome (.ok result)) t := by
+    simp only [Grpc.ordinaryControl, interpret] at served
+    apply Triple.of_ok served
+    unfold completionReply
+    set_option experimental.vcgen true in vcgen
+    all_goals first
+      | (simp_all; done)
+      | (subst_vars; cases ‹Reply.completion _ = Reply.completion _›; exact ⟨_, ‹_›⟩)
+  obtain ⟨seen, output, sampleAt, _, observed, _, exactOutput, classified, _⟩ := worker.complete_proposed proposed
+  unfold classify at classified
+  obtain ⟨hCls, _⟩ := EIO.pure_ok classified
+  split at hCls
+  · rename_i attributed
+    cases hCls
+    cases output with
+    | error => cases attributed
+    | ok bundle => exact ⟨proposed, sampleAt, bundle, seen, observed, exactOutput, attributed⟩
+  · cases hCls
 
 /-- The caller checks the route and loses a committed reply at the adapter boundary. -/
 public def hideCommit (verify : BaseIO (Except IO.Error Unit)) (call : Call)

@@ -28,37 +28,12 @@ variable {j : Journal} {scope : Scope} {s t : World} {call : Call}
 public theorem pending {state : State scope}
     (read : j.load scope s = .ok (some state) t) (noneYet : state.first = none) :
     reader (j.lookup scope.directory scope.artifact) call scope.query s = ⟨.missing, t⟩ := by
-  revert state read noneYet
-  intro st0 read noneYet
   apply missing
   unfold lookup
   refine Triple.ok_of ?_
-  set_option experimental.vcgen true in vcgen
-  · rename_i s' hload state' hm
-    have h : j.load { query := scope.query, directory := scope.directory, artifact := scope.artifact } s =
-        .ok (some st0) t := read
-    rw [h] at hload
-    cases hload
-    cases hm
-    simp only [noneYet]
-    rfl
-  · rename_i s' hload state' hm
-    have h : j.load { query := scope.query, directory := scope.directory, artifact := scope.artifact } s =
-        .ok (some st0) t := read
-    rw [h] at hload
-    cases hload
-    rfl
-  · rename_i s' hload mstate hnone hm
-    have h : j.load { query := scope.query, directory := scope.directory, artifact := scope.artifact } s =
-        .ok (some st0) t := read
-    rw [h] at hload
-    cases hload
-    rfl
-  · rename_i err s' hload
-    have h : j.load { query := scope.query, directory := scope.directory, artifact := scope.artifact } s =
-        .ok (some st0) t := read
-    rw [h] at hload
-    cases hload
+  have hload : j.load { query := scope.query, directory := scope.directory, artifact := scope.artifact } s =
+      .ok (some state) t := read
+  set_option experimental.vcgen true in vcgen <;> simp_all
 
 -- JSON comparison alone would not prove this. The assembler copies the
 -- original receipt without reserializing it, and all other fields are strings.
@@ -66,15 +41,9 @@ private theorem assembled {q : Query} {entry : Entry} {order : Order} {reference
     (bound : bindEntry q entry = some (order, reference)) : order = entry.issued.order := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, made, compared, _⟩ := bindEntry_iff.mp bound
   obtain ⟨_, _, _, _, _, _, _, same, _⟩ := Issue.attributed made
-  have receipt : order.receipt = entry.issued.order.receipt := by rw [same]
-  generalize entry.issued.order = original at receipt compared ⊢
-  cases original
+  cases original : entry.issued.order
   cases order
-  simp only [BEq.beq, instBEqOrder.beq, Bool.and_eq_true] at compared
-  simp only [decide_eq_true_eq] at compared
-  rw [Order.mk.injEq]
-  obtain ⟨a, b, c, d, e, f, g, h, i, j, k, _⟩ := compared
-  exact ⟨a, b, c, d, e, f, g, h, i, j, k, receipt⟩
+  simp_all [BEq.beq, instBEqOrder.beq]
 
 private theorem returned {order : Order} {reference : String}
     (ok : observe order reference call s = .ok (.observed root) t) :
@@ -123,14 +92,8 @@ public theorem observed
     apply Triple.of_ok found
     unfold lookup
     set_option experimental.vcgen true in vcgen
-    · rename_i w1 mstate w2 hload st hst hres hu
-      subst hst hu
-      cases hfirst : st.first with
-      | none => rw [hfirst] at hres; cases hres
-      | some first =>
-        rw [hfirst] at hres
-        cases hres
-        exact ⟨st, first, hload, hfirst, rfl⟩
+    · rename_i _ _ _ hload st _ hres _
+      cases hfirst : st.first <;> simp_all
     · contradiction
   subst horder
   obtain ⟨_, _, _, _, _, _, _, _, _, _, claim, checked, artifact⟩ := state.bound

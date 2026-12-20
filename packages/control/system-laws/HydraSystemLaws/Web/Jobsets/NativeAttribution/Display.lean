@@ -41,45 +41,14 @@ public theorem inspected_member {reply : NativeWorker.Reply} {member : Option Na
       reply = (.terminal .succeeded,
         some ⟨result.receipt.result.path, some (Hydra.Web.Jobsets.NativeWorker.Pool.config pool).name⟩,
         some (⟨(Hydra.Web.Jobsets.NativeWorker.Publication.destination publication).name, true, none⟩, some result.receipt.result.path)) := by
-  unfold Pool.inspect at h
-  cases hs : Hydra.Web.Jobsets.NativeWorker.Pool.store pool <;> cases hp : Hydra.Web.Jobsets.NativeWorker.Pool.publication pool <;> simp only [hs, hp] at h
-  all_goals try
-    obtain ⟨⟨_,_⟩,_,_,h⟩ := EIO.bind_ok h
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h
-    cases hEq
-    simp at positive
-  · obtain ⟨⟨history,completed⟩,u,hc,h⟩ := EIO.bind_ok h
-    dsimp only at h
-    split at h
-    · obtain ⟨current,v,hcur,h⟩ := EIO.bind_ok h
-      cases current with
-      | error =>
-        obtain ⟨hEq, rfl⟩ := EIO.pure_ok h
-        cases hEq
-        simp [Except.toOption] at positive
-      | ok root =>
-        cases root with
-        | none =>
-          obtain ⟨hEq, rfl⟩ := EIO.pure_ok h
-          cases hEq
-          simp [Except.toOption] at positive
-        | some displayed =>
-          obtain ⟨hEq, rfl⟩ := EIO.pure_ok h
-          cases hEq
-          have obs := EIO.lift_toBaseIO_ok hcur
-          cases completed with
-          | none => cases (EIO.pure_ok obs).1
-          | some result =>
-            obtain ⟨checked,w,hobs,hr⟩ := EIO.bind_ok obs
-            cases checked with
-            | none => cases (EIO.pure_ok hr).1
-            | some checked =>
-              obtain ⟨hEq2, rfl⟩ := EIO.pure_ok hr
-              cases hEq2
-              exact ⟨_, _, result, u, checked, rfl, rfl, hc, hobs, rfl, rfl⟩
-    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok h
-      cases hEq
-      simp at positive
+  apply Triple.of_ok h
+  unfold Pool.inspect
+  set_option experimental.vcgen true in vcgen <;>
+    first
+    | grind [Except.toOption]
+    | (cases observed with
+       | none => grind [Except.toOption]
+       | some checked => dsimp only [result] at *; grind [Except.toOption])
 
 private structure CompletedWitness (pool : Pool) (store : ReservedEvidenceStore UInt64 UInt64 String ByteArray)
     (key : Key) (job : Iets.Job) (output : String) (s t : World) (status : Observation)
@@ -94,20 +63,10 @@ private structure CompletedWitness (pool : Pool) (store : ReservedEvidenceStore 
 private theorem completed {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray} {result : Completed}
     (h : Hydra.Web.Jobsets.NativeWorker.Pool.completed pool store key job output s = .ok (status, some result) t) :
     Nonempty (CompletedWitness pool store key job output s t status result) := by
-  unfold Hydra.Web.Jobsets.NativeWorker.Pool.completed at h
-  cases e : Config.expected (Hydra.Web.Jobsets.NativeWorker.Pool.config pool) (Hydra.Web.Jobsets.NativeWorker.Pool.tools pool) job output with
-  | error =>
-    rw [e] at h
-    obtain ⟨_,_,_,h⟩ := EIO.bind_ok h
-    cases (EIO.pure_ok h).1
-  | ok expected =>
-    rw [e] at h
-    obtain ⟨p,_,hp,h⟩ := EIO.bind_ok h
-    cases he : Pool.placement pool expected <;> rw [he] at hp
-    · cases (IO.ofExcept_ok hp).1
-    · obtain ⟨hEq, rfl⟩ := IO.ofExcept_ok hp
-      cases hEq
-      exact ⟨⟨expected, p, e, he, h⟩⟩
+  apply Triple.of_ok h
+  unfold Hydra.Web.Jobsets.NativeWorker.Pool.completed
+  set_option experimental.vcgen true in vcgen <;> simp_all
+  exact ⟨⟨_, _, ‹_›, ‹_›, ‹_›⟩⟩
 
 open RealizationHandoff (SelectedIntent)
 open Hydra.Jobset (Build)
@@ -134,20 +93,16 @@ private theorem native
     (read : Hydra.Web.Jobsets.RemoteService.readUnreserved service observed intent key s = .ok build t)
     (publication : build.publication = some info) (advertised : build.outputPath = some path) :
     Nonempty (NativeWitness pool service observed intent key info path build s t) := by
-  unfold Hydra.Web.Jobsets.RemoteService.readUnreserved at read
-  obtain ⟨evidence,u,hd,h⟩ := EIO.bind_ok read
-  simp only [worker] at h
-  obtain ⟨⟨status, realized, pub⟩,v,hp,hb⟩ := EIO.bind_ok h
-  obtain ⟨_, _, h1, h2⟩ := EIO.bind_ok hb
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok h1
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok h2
-  cases pub with
-  | none => cases publication
+  apply Triple.of_ok read
+  unfold Hydra.Web.Jobsets.RemoteService.readUnreserved
+  set_option experimental.vcgen true in vcgen <;> simp_all
+  subst_vars
+  cases ‹Option (Hydra.Jobset.Publication × Option String)› with
+  | none => simp_all [directBuild]
   | some pair =>
-    rcases pair with ⟨_,_⟩
-    cases publication
-    cases advertised
-    exact ⟨⟨evidence,u,status,realized,hd,hp,rfl,rfl,rfl,by rintro rfl; rfl⟩⟩
+    cases pair
+    simp_all [directBuild]
+    exact ⟨⟨_, _, ‹_›, ‹_›, ‹_›, by simpa [Pool.observer] using ‹_›, rfl, rfl, rfl, by rintro rfl; rfl⟩⟩
 
 variable {scope : DynamicScope}
 
@@ -287,10 +242,10 @@ private theorem winner {store : ReservedStore} {call : Hydra.GrantProposal.Call 
     store.lookupGrantReceipt call.key call.operation call.request s =
       .ok (some (.recorded (.granted assignment))) t := by
   unfold Hydra.Web.Jobsets.NativeWorker.winningGrant at read
-  obtain ⟨r, u, lookup, read⟩ := EIO.bind_ok read
+  obtain ⟨r, _, lookup, read⟩ := EIO.bind_ok read
   cases r with
   | granted g =>
-    obtain ⟨a, receipt, h⟩ := (WorkerDispatch.recover_iff _ _ _).mp lookup
+    obtain ⟨_, receipt, h⟩ := (WorkerDispatch.recover_iff _ _ _).mp lookup
     dsimp only at read
     split at read
     · rename_i eq
@@ -326,32 +281,31 @@ private theorem observed_fixed {store : ReservedStore} {label : Option String}
     (fixed : (Hydra.Web.Jobsets.NativeWorker.Pool.config pool).dynamicScope = none)
     (answer : pool.observe key job output s = .ok (status, some ⟨path, label⟩) t) :
     Nonempty (ObservedFixedWitness pool store key job output status path label s t) := by
-  unfold Pool.observe at answer
-  simp only [statusOnly] at answer
-  obtain ⟨authority, u, read, answer⟩ := EIO.bind_ok answer
-  split at answer
-  · cases chosen : Config.expected (Hydra.Web.Jobsets.NativeWorker.Pool.config pool) (Hydra.Web.Jobsets.NativeWorker.Pool.tools pool) job output with
-    | error => rw [chosen] at answer; cases (EIO.pure_ok answer).1
-    | ok expected =>
-      rw [chosen] at answer
-      obtain ⟨place, v, created, answer⟩ := EIO.bind_ok answer
-      cases hp : Pool.placement pool expected <;> rw [hp] at created
-      · cases (IO.ofExcept_ok created).1
-      · obtain ⟨hEq, rfl⟩ := IO.ofExcept_ok created
-        cases hEq
-        obtain ⟨result, w, checked, answer⟩ := EIO.bind_ok answer
-        cases result with
-        | none => cases (EIO.pure_ok answer).1
-        | some g =>
-          have receipt := winner checked
-          obtain ⟨profile, member, rfl, drv, named, agrees⟩ := matched_profile fixed chosen
-          obtain ⟨hEq2, rfl⟩ := EIO.pure_ok answer
-          cases hEq2
-          unfold Pool.placement at hp
-          generalize encoded : LaunchDescriptor.encode _ = code at hp
-          cases code <;> cases hp
-          exact ⟨⟨rfl, rfl, profile, member, _, _, _, read, receipt, encoded, drv, named, rfl, agrees⟩⟩
-  · cases (EIO.pure_ok answer).1
+  cases hchosen : Config.expected (Hydra.Web.Jobsets.NativeWorker.Pool.config pool)
+      (Hydra.Web.Jobsets.NativeWorker.Pool.tools pool) job output with
+  | error =>
+    exfalso; apply Triple.of_ok answer; unfold Pool.observe
+    set_option experimental.vcgen true in vcgen <;> simp_all
+  | ok expected =>
+    cases hplace : Pool.placement pool expected with
+    | error =>
+      exfalso; apply Triple.of_ok answer; unfold Pool.observe
+      set_option experimental.vcgen true in vcgen <;> simp_all
+    | ok place =>
+      obtain ⟨profile, member, rfl, drv, named, agrees⟩ := matched_profile fixed hchosen
+      unfold Pool.placement at hplace
+      generalize encoded : LaunchDescriptor.encode _ = code at hplace
+      cases code <;> cases hplace
+      apply Triple.of_ok answer
+      unfold Pool.observe
+      set_option experimental.vcgen true in vcgen <;> simp_all
+      rename_i _ _ _ _ _ hplace_eq _ _ hOut _
+      unfold Pool.placement at hplace_eq
+      rw [encoded] at hplace_eq
+      obtain ⟨rfl⟩ := Except.ok.inj hplace_eq
+      obtain ⟨hStatus, hout, rfl⟩ := hOut
+      obtain ⟨rfl⟩ := Option.some.inj (by simpa [Profile.expected] using hout)
+      exact ⟨⟨(by cases ‹_ = Authorized.Entry.terminal _ _›; exact hStatus.symm), rfl, profile, member, _, _, _, ‹_›, winner ‹_›, encoded, drv, named, rfl, agrees⟩⟩
 
 /-- Fixed profiles report the path selected by a historical assignment.
 The exact grant comparison is a store answer. This branch makes no
@@ -384,7 +338,7 @@ public theorem fixed_path {store : ReservedStore}
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok h2
   change pool.observePublication _ _ _ _ = _ at hp
   unfold Pool.observePublication at hp
-  obtain ⟨⟨reply,member⟩,_,hp,done⟩ := EIO.bind_ok hp
+  obtain ⟨⟨reply, member⟩, _, hp, done⟩ := EIO.bind_ok hp
   obtain ⟨hEq1, rfl⟩ := EIO.pure_ok done
   cases hEq1
   unfold Pool.inspect at hp
@@ -397,8 +351,7 @@ public theorem fixed_path {store : ReservedStore}
   | some r =>
     cases r
     refine ⟨rfl, fun impossible => (by cases impossible), ?_⟩
-    intro path returned
-    cases returned
+    rintro path ⟨⟩
     obtain ⟨ofw⟩ := observed_fixed statusOnly fixed observedAt
     exact ⟨by rw [ofw.statusEq]; rfl, ofw.labelEq, ofw.profile, ofw.mem, evidence, ofw.assignment,
       ofw.descriptor, u, ofw.u, decoded, ofw.auth, ofw.receipt, ofw.encoded, rfl, rfl,
@@ -440,7 +393,8 @@ private theorem recheck {store pub result u}
   rw [EIO.bind_of_ok _ done]
   dsimp only
   simp only [bind_assoc]
-  let action := NativePublication.observe (Hydra.Web.Jobsets.NativeWorker.Publication.journal pub) (Hydra.Web.Jobsets.NativeWorker.Publication.destination pub) result
+  let action := NativePublication.observe (Hydra.Web.Jobsets.NativeWorker.Publication.journal pub)
+    (Hydra.Web.Jobsets.NativeWorker.Publication.destination pub) result
   let root := fun observed : Option (Current (Hydra.Web.Jobsets.NativeWorker.Publication.destination pub) result) =>
     observed.map fun checked => (⟨Hydra.Web.Jobsets.NativeWorker.Publication.destination pub, result, checked⟩ : NativePublication.Member)
   cases hx : action u with
@@ -448,18 +402,14 @@ private theorem recheck {store pub result u}
     have hCur : (liftM (action >>= fun observed => pure (root observed)).toBaseIO :
         IO (Except IO.Error (Option NativePublication.Member))) u = .ok (.error err) v := by
       rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq, EIO.bind_of_error _ hx]
-    erw [EIO.bind_of_ok _ hCur]
-    rw [EIO.toBaseIO_eq_error.mpr hx]
+    erw [EIO.bind_of_ok _ hCur, EIO.toBaseIO_eq_error.mpr hx]
     exact (EIO.bind_of_ok _ (EIO.pure_eq _ v)).trans (EIO.pure_eq _ v)
   | ok answer v =>
     have hCur : (liftM (action >>= fun observed => pure (root observed)).toBaseIO :
         IO (Except IO.Error (Option NativePublication.Member))) u = .ok (.ok (root answer)) v := by
       rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq, EIO.bind_of_ok _ hx, EIO.pure_eq]
-    erw [EIO.bind_of_ok _ hCur]
-    rw [EIO.toBaseIO_eq_ok.mpr hx]
-    cases answer with
-    | none => exact (EIO.bind_of_ok _ (EIO.pure_eq _ v)).trans (EIO.pure_eq _ v)
-    | some live => exact (EIO.bind_of_ok _ (EIO.pure_eq _ v)).trans (EIO.pure_eq _ v)
+    erw [EIO.bind_of_ok _ hCur, EIO.toBaseIO_eq_ok.mpr hx]
+    cases answer <;> exact (EIO.bind_of_ok _ (EIO.pure_eq _ v)).trans (EIO.pure_eq _ v)
 
 /-- After a checked terminal receipt, the direct gateway preserves historical
 success and the worker name even if the receiving check fails. Only a live

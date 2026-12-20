@@ -219,6 +219,20 @@ public def ReadConfirmation (o : Order) (route : Option Command.DirectRoute)
   ∃ prior : Command.Record, Command.readExact state s = .ok prior t ∧
     (prior.order == o) = true ∧ (prior.directRoute? == route) = true ∧ prior.report = some report
 
+open Command in
+private theorem recover_ok {route : Option DirectRoute} {state : System.FilePath}
+    {s t : World} {reference : String}
+    (ok : recover o state route s = .ok (some reference) t) :
+    ∃ prior, ReadConfirmation o route state prior s t ∧ o.checkReport prior = .ok reference := by
+  apply Triple.of_ok ok
+  unfold recover
+  set_option experimental.vcgen true in vcgen
+  · exact absurd ‹none = some reference› (by simp)
+  · cases Option.some.inj ‹some _ = some reference›
+    subst_vars
+    exact ⟨_, ⟨_, ‹readExact state s = _›, ‹(_ == o) = true›,
+      ‹(_ == route) = true›, ‹_ = some _›⟩, ‹Order.checkReport _ _ = .ok reference›⟩
+
 /-- Observing after restart uses exactly the previously confirmed reference.
 There is no unpinned delivery on this path. -/
 public theorem restart_pinned {route : Option Command.DirectRoute} {state : System.FilePath} {call : Call} {publish : Publish}
@@ -227,48 +241,12 @@ public theorem restart_pinned {route : Option Command.DirectRoute} {state : Syst
     ∃ prior reference a b, ReadConfirmation o route state prior a b ∧
       o.checkReport prior = .ok reference ∧
       deliver o (some reference) call publish b = .ok json t := by
-  unfold Command.run at ok
-  simp only [↓reduceIte] at ok
-  split at ok
-  · obtain ⟨present, _, _, ok⟩ := EIO.bind_ok ok
-    cases present
-    · simp only [Bool.false_eq_true, ↓reduceIte] at ok
-      obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
-      exact (EIO.throw_ok_absurd bad).elim
-    obtain ⟨known, v, recovered, done⟩ := EIO.bind_ok ok
-    cases known with
-    | none =>
-      dsimp only at done
-      obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done
-      exact (EIO.throw_ok_absurd bad).elim
-    | some reference =>
-      unfold Command.recover at recovered
-      obtain ⟨prior, b, read, check⟩ := EIO.bind_ok recovered
-      dsimp +zetaHave only at check
-      split at check
-      · rename_i equal
-        split at check
-        case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok check; exact (EIO.throw_ok_absurd bad).elim
-        rename_i sameRoute
-        cases report : prior.report with
-        | none => rw [report] at check; cases (EIO.pure_ok check).1
-        | some json =>
-          rw [report] at check
-          obtain ⟨ref, _, decoded, returned⟩ := EIO.bind_ok check
-          obtain ⟨heq, rfl⟩ := EIO.pure_ok returned
-          cases heq
-          obtain ⟨hDec, rfl⟩ := IO.ofExcept_ok decoded
-          cases valid : o.checkReport json with
-          | error => rw [valid] at hDec; cases hDec
-          | ok token =>
-            rw [valid] at hDec
-            cases hDec
-            dsimp only at done
-            exact ⟨json, _, _, _, ⟨prior, read, equal, sameRoute, report⟩, valid, done⟩
-      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok check
-        exact (EIO.throw_ok_absurd bad).elim
-  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok
-    exact (EIO.throw_ok_absurd bad).elim
+  apply Triple.of_ok ok
+  unfold Command.run
+  set_option experimental.vcgen true in vcgen
+  simp_all
+  obtain ⟨prior, read, valid⟩ := recover_ok ‹Command.recover o state route _ = _›
+  exact ⟨prior, _, _, _, read, valid, ‹deliver o (some _) call publish _ = _›⟩
 
 open Command in
 private theorem withLock_ok {path : System.FilePath} {α : Type} {x : IO α} {a : α} {s t : World}
@@ -355,35 +333,10 @@ private theorem started {state : System.FilePath} {route : Option DirectRoute}
       obtain ⟨rfl, rfl⟩ := EIO.pure_ok hnone
       exact proceed companion none u (by simp) rest
     obtain ⟨expected, u, read, done⟩ := EIO.bind_ok ok
-    refine proceed companion expected u ?_ done
-    rintro reference rfl
-    unfold recover at read
-    obtain ⟨prior, b, found, check⟩ := EIO.bind_ok read
-    dsimp +zetaHave only at check
-    split at check
-    · rename_i equal
-      split at check
-      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok check; exact (EIO.throw_ok_absurd bad).elim
-      rename_i same
-      cases report : prior.report with
-      | none =>
-        rw [report] at check
-        obtain ⟨heq, _⟩ := EIO.pure_ok check
-        cases heq
-      | some json =>
-        rw [report] at check
-        obtain ⟨ref, _, decoded, ret⟩ := EIO.bind_ok check
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
-        cases heq
-        obtain ⟨hDec, rfl⟩ := IO.ofExcept_ok decoded
-        cases valid : o.checkReport json with
-        | error => rw [valid] at hDec; cases hDec
-        | ok token =>
-          rw [valid] at hDec
-          cases hDec
-          exact ⟨_, _, ⟨prior, found, equal, same, report⟩, valid⟩
-    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok check
-      exact (EIO.throw_ok_absurd bad).elim
+    refine proceed companion expected u (fun reference h => ?_) done
+    subst h
+    obtain ⟨first, rec, checked⟩ := recover_ok read
+    exact ⟨_, _, rec, checked⟩
   cases existsEvent
   · cases event with
     | none => exact next (by simp) _ rest
@@ -474,12 +427,11 @@ public theorem sent {file orderFile state : System.FilePath}
       refine ⟨some saved, _, run, ⟨_, _, read⟩, ?_⟩
       unfold discard at validated
       obtain ⟨_, _, valid, _⟩ := EIO.bind_ok validated
-      unfold validateEvent at valid
-      split at valid
-      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok valid; exact (EIO.throw_ok_absurd bad).elim
-      split at valid
-      · exact ⟨by assumption, _, by assumption⟩
-      exact (EIO.throw_ok_absurd valid).elim
+      apply Triple.of_ok valid
+      unfold validateEvent
+      set_option experimental.vcgen true in vcgen
+      · assumption
+      · exact ⟨_, ‹_›⟩
     rename_i legacy
     obtain ⟨_, _, hev, more⟩ := EIO.bind_ok more
     obtain ⟨rfl, rfl⟩ := EIO.pure_ok hev
@@ -619,28 +571,19 @@ public theorem first_export {destination request receipt readers} {s t : World}
   cases exported
   case true => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
   simp only [Bool.false_eq_true, ↓reduceIte] at rest
-  obtain ⟨prior?, _, empty, rest⟩ := EIO.bind_ok rest
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok empty
-  obtain ⟨⟨q, offers, registration⟩, _, approved, rest⟩ := EIO.bind_ok rest
-  dsimp only at rest
-  split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-  rename_i allowed
-  obtain ⟨winner, _, worker, rest⟩ := EIO.bind_ok rest
-  obtain ⟨order, _, checked, rest⟩ := EIO.bind_ok rest
-  obtain ⟨⟨⟩, _, bound, saved⟩ := EIO.bind_ok rest
-  let id : BuildIngress.Identity :=
-    ⟨⟨request.authority, request.history, request.scope⟩, request.token⟩
-  let key : Completion.Key := ⟨request.request, request.generation⟩
-  let target : Issue.Target := ⟨request.receiver, request.directory⟩
-  let selection : Selection := ⟨id, key, q.build, offers, winner, target, request.source, receipt⟩
-  change IO.ofExcept (issue q target selection) _ = _ at checked
-  obtain ⟨hValid, rfl⟩ := IO.ofExcept_ok checked
-  cases valid : issue q target selection <;> rw [valid] at hValid <;> cases hValid
+  apply Triple.of_ok rest
+  set_option experimental.vcgen true in vcgen
+  subst_vars
+  have valid := ‹issue _ _ _ = Except.ok _›
   obtain ⟨identity, requestKey, _⟩ := issue_matches valid
-  simp only [Bool.and_eq_true] at allowed
-  exact ⟨q, offers, registration, winner, _, _, _, _, _, approved, worker, identity, requestKey,
-    eq_of_beq allowed.1.2, eq_of_beq allowed.2, valid, bound, saved⟩
+  simp only [Bool.and_eq_true, beq_iff_eq] at *
+  rcases ‹((_ = _ ∧ _ = _) ∧ _ = request.operation) ∧ toString _ = request.assignment› with
+    ⟨⟨⟨_, _⟩, hop⟩, hass⟩
+  exact ⟨_, _, _, _, _, _, _, _, _,
+    ‹readers.registration request _ = _›, ‹readers.worker request _ = _›,
+    identity, requestKey, hop, hass, valid,
+    ‹Command.save ⟨destination.toString ++ ".direct"⟩ _ _ = _›,
+    ‹Command.save destination _ _ = _›⟩
 
 /-- Recover the scoped direct citation and frozen offer from the exported order. -/
 public theorem Export.assembled {destination request receipt readers q offers registration winner order a}
@@ -733,69 +676,38 @@ variable {config : Sender} {nix nixStore : System.FilePath} {order : Order} {s t
 public theorem publishAttempt_checked {client : Nix.Client} {exit : PublicationExit}
     (ok : publishAttempt config nix client order s = .ok exit t) :
     Attempted config nix client order exit s t := by
-  unfold publishAttempt at ok
-  obtain ⟨claim, start, localOk, rest⟩ := EIO.bind_ok ok
-  unfold localClaim at localOk
-  obtain ⟨checkedVal, _, decoded, localOk⟩ := EIO.bind_ok localOk
-  obtain ⟨hVal, rfl⟩ := IO.ofExcept_ok decoded
-  have checked : order.check = .ok checkedVal.claim := by
-    unfold Order.check; rw [hVal]; rfl
-  have interpreted := Issue.validate_interpret hVal
-  dsimp only at localOk
-  split at localOk
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok localOk; exact (EIO.throw_ok_absurd bad).elim
-  rename_i localStore
-  simp only [Bool.and_eq_true, beq_iff_eq] at localStore
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok localOk
-  dsimp only at rest
-  split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-  rename_i valid
-  obtain ⟨⟨registry, authority⟩, u, opened, rest⟩ := EIO.bind_ok rest
-  obtain ⟨observation, v, observed, rest⟩ := EIO.bind_ok rest
-  cases observation <;> try exact (EIO.throw_ok_absurd rest).elim
-  rename_i current
-  dsimp only at rest
-  split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-  rename_i matched
-  simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at valid matched
-  obtain ⟨_, _, y, capture⟩ := NamedReceipt.Handoff.active_capture observed
-  refine ⟨_, _, _, _, _, _, u, v, checked, interpreted, localStore.1,
-    localStore.2, valid.1.2, valid.2, valid.1.1.1, valid.1.1.2, opened, observed,
-    matched.1.1, matched.1.2, fun _ => PublicationEvidence.sameMetadata_lookup matched.2,
-    ⟨y, PublicationRefinement.Joint.retained_read capture⟩, ?_⟩
-  cases socket : config.directSocket? with
-  | some path =>
-    rw [socket] at rest
-    dsimp only at rest
-    split at rest
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-    rename_i direct
-    simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at direct
-    obtain ⟨_, _, guarded, done⟩ := EIO.bind_ok rest
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-    exact .inl ⟨path, rfl, rfl, direct.1, direct.2, Retention.Registry.withRetained_guarded guarded⟩
-  | none =>
-    rw [socket] at rest
-    cases tool : config.publisher? with
-    | none => rw [tool] at rest; exact (EIO.throw_ok_absurd rest).elim
-    | some publisher =>
-      rw [tool] at rest
-      dsimp only at rest
-      split at rest
-      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-      rename_i executable
-      cases parent : nix.parent with
-      | none => rw [parent] at rest; exact (EIO.throw_ok_absurd rest).elim
-      | some bin =>
-        rw [parent] at rest
-        obtain ⟨pushed, _, guarded, done⟩ := EIO.bind_ok rest
-        obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-        obtain ⟨key, used⟩ := Retention.Registry.withUse_checked guarded
-        simp only [Bool.and_eq_true, Bool.not_eq_true'] at executable
-        refine .inr ⟨publisher, bin, rfl, rfl, executable.1, executable.2, rfl, key, used.map ?_⟩
-        exact fun _ _ act => ⟨pushed, act, rfl⟩
+  apply Triple.of_ok ok
+  unfold publishAttempt localClaim
+  set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  all_goals simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true',
+    Option.isNone_iff_eq_none] at *
+  all_goals
+    have hchk : order.check = .ok ‹CheckedOrder›.claim := by
+      unfold Order.check; rw [‹order.validate = _›]; rfl
+    have hinterp := Issue.validate_interpret ‹order.validate = _›
+    rcases ‹Agent.LaunchDescriptor.Expected.targetStore _ = some "local" ∧ _› with ⟨htarget, hstore⟩
+    rcases ‹((System.FilePath.isAbsolute _ = true ∧ _) ∧ _) ∧ order.receiver = config.receiver› with
+      ⟨⟨⟨habs, hnul⟩, hdir⟩, hrec⟩
+    rcases ‹(_ = order.source.toUTF8 ∧ _) ∧ PublicationEvidence.sameMetadata _ _ = true› with
+      ⟨⟨href, hroots⟩, hmeta⟩
+    obtain ⟨_, _, y, capture⟩ :=
+      NamedReceipt.Handoff.active_capture ‹Retention.Registry.observeReference _ _ _ _ = _›
+    refine ⟨_, _, _, _, _, _, _, _, hchk, hinterp, htarget, hstore, hdir, hrec, habs, hnul,
+      ‹Retention.openLocal _ _ _ _ _ _ = _›, ‹Retention.Registry.observeReference _ _ _ _ = _›,
+      href, hroots, fun _ => PublicationEvidence.sameMetadata_lookup hmeta,
+      ⟨y, PublicationRefinement.Joint.retained_read capture⟩, ?_⟩
+  · rcases ‹config.publisher? = none ∧ _› with ⟨hpub, hvs⟩
+    exact .inl ⟨_, rfl, ‹config.directSocket? = some _›, hpub, hvs,
+      Retention.Registry.withRetained_guarded ‹Retention.Registry.withRetained _ _ _ _ _ = _›⟩
+  · rcases ‹System.FilePath.isAbsolute ⟨_⟩ = true ∧ _› with ⟨hpabs, hpnul⟩
+    obtain ⟨key, used⟩ := Retention.Registry.withUse_checked ‹Retention.Registry.withUse _ _ _ _ _ = _›
+    have hsock : config.directSocket? = none := by
+      cases hs : config.directSocket? with
+      | none => rfl
+      | some tok => exact absurd hs (‹∀ socket, config.directSocket? = some socket → False› tok)
+    exact .inr ⟨_, _, hsock, ‹config.publisher? = some _›, hpabs, hpnul, ‹nix.parent = some _›,
+      key, used.map fun _ _ act => ⟨_, act, rfl⟩⟩
 
 /-- A nonzero child status still records the protected use. It fails
 the sender stage even if the child happened to copy every path. -/
@@ -821,17 +733,10 @@ public theorem publish_checked (ok : publish config nix nixStore order s = .ok (
     Pushed config nix nixStore order s t := by
   unfold publish publishFrom at ok
   obtain ⟨exit, _, ran, done⟩ := EIO.bind_ok ok
-  cases exit with
-  | direct =>
-    obtain ⟨_, rfl⟩ := EIO.pure_ok done
-    exact ⟨_, publishAttempt_checked ran, .inl rfl⟩
-  | cache code =>
-    dsimp only at done
-    split at done
-    case isFalse => exact (EIO.throw_ok_absurd done).elim
-    rename_i zero
-    obtain ⟨_, rfl⟩ := EIO.pure_ok done
-    exact ⟨_, publishAttempt_checked ran, .inr (congrArg _ (beq_iff_eq.mp zero))⟩
+  apply Triple.of_ok done
+  set_option experimental.vcgen true in vcgen
+  · subst_vars; exact ⟨_, publishAttempt_checked ran, .inl rfl⟩
+  · subst_vars; simp_all; exact ⟨_, publishAttempt_checked ran, .inr rfl⟩
 
 /-- A cold probe followed by a nonzero cache exit ends the delivery at
 the publisher's return state, before the installation branch. -/

@@ -373,26 +373,11 @@ private theorem checked_publication {remote : RemoteConfig} {pool : Pool} {store
     {s t : World} (mode : Hydra.Web.Jobsets.NativeWorker.Pool.store pool = .inr store)
     (ok : remote.advanceWorker pool key job output s = .ok () t) :
     ∃ result u, Hydra.Web.Jobsets.NativeWorker.publishCompleted pool store key job output result u = .ok true t := by
-  unfold RemoteConfig.advanceWorker at ok
-  obtain ⟨result, _, advanced, done⟩ := EIO.bind_ok ok
-  cases result
-  · exact (EIO.throw_ok_absurd done).elim
-  · obtain ⟨_, rfl⟩ := EIO.pure_ok done
-    split at advanced
-    · unfold Pool.advanceGranted at advanced
-      obtain ⟨⟨_, _⟩, _, _, advanced⟩ := EIO.bind_ok advanced
-      obtain ⟨grant, _, _, advanced⟩ := EIO.bind_ok advanced
-      cases grant with
-      | granted _ =>
-        rw [mode] at advanced
-        obtain ⟨_, _, _, accepted⟩ := EIO.bind_ok advanced
-        exact ⟨_, _, accepted⟩
-      | _ =>
-        exact (Bool.false_ne_true (EIO.pure_ok advanced).1).elim
-    · unfold Pool.advance at advanced
-      rw [mode] at advanced
-      obtain ⟨_, _, _, accepted⟩ := EIO.bind_ok advanced
-      exact ⟨_, _, accepted⟩
+  apply Triple.of_ok ok
+  unfold RemoteConfig.advanceWorker Pool.advanceGranted Pool.advance
+  cases remote.plannedRealization <;>
+    (simp only [Bool.false_eq_true, ↓reduceIte]
+     set_option experimental.vcgen true in vcgen <;> grind)
 
 /-- A completed native step with publication installed need not be a
 publication. Split at the actual terminal observation. On success the
@@ -416,37 +401,33 @@ public theorem advanceWorker_publication {remote : RemoteConfig} {pool : Pool} {
       (LaunchDescriptor.decode result.handle.dispatch.descriptor = .ok (.exact expected) →
         result.receipt.result.derivationPath = job.drvPath ∧ result.receipt.result.outputName = output) := by
   obtain ⟨prior, u, done⟩ := checked_publication mode ok
-  unfold Hydra.Web.Jobsets.NativeWorker.publishCompleted at done
-  rw [installed] at done
-  obtain ⟨⟨status, answer⟩, v, seen, done⟩ := EIO.bind_ok done
-  dsimp only at done
-  split at done
-  · cases answer with
-    | none => exact (EIO.throw_ok_absurd done).elim
-    | some result =>
-      obtain ⟨success, _, published, done⟩ := EIO.bind_ok done
-      cases success
-      · obtain ⟨hEq, rfl⟩ := EIO.pure_ok done; cases hEq
-      · obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
-        cases hEq
-        obtain ⟨expected, offer, chosen, offered, read⟩ := completed seen
-        obtain ⟨sw⟩ := selected dynamic chosen offered
-        obtain ⟨_, _, _, _, _, _, _, _, handle, _⟩ := readCompleted_exact read
-        refine .inr ⟨result, expected, offer, u, v, read, published, ?_, sw.claimant, sw.operation,
-          sw.profile, ?_, sw.drvEq, sw.nameEq, ?_⟩
-        · rw [handle]; rfl
-        · rw [handle]; exact sw.encoded
-        intro decoded
-        obtain ⟨derivation, selectedOutput, _⟩ := result.receipt.known_output decoded
-        exact ⟨derivation.trans sw.drvEq, selectedOutput.trans sw.nameEq⟩
-  · obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
-    cases hEq
-    have other : status ≠ .terminal .succeeded := by assumption
-    cases answer with
-    | none => exact .inl ⟨_, _, seen, other⟩
+  apply Triple.of_ok done
+  unfold Hydra.Web.Jobsets.NativeWorker.publishCompleted
+  simp only [installed]
+  set_option experimental.vcgen true in vcgen <;> simp_all
+  · obtain ⟨result, hcomp, hpub⟩ : ∃ result,
+        pool.completed store key job output u = .ok (.terminal .succeeded, some result) _ ∧
+        NativePublication.publish (Hydra.Web.Jobsets.NativeWorker.Publication.journal pub)
+          (Hydra.Web.Jobsets.NativeWorker.Publication.destination pub) result _ = .ok true t :=
+      ⟨_, ‹_›, ‹_›⟩
+    obtain ⟨expected, offer, chosen, offered, read⟩ := completed hcomp
+    obtain ⟨sw⟩ := selected dynamic chosen offered
+    obtain ⟨_, _, _, _, _, _, _, _, handle, _⟩ := readCompleted_exact read
+    refine .inr ⟨result, expected, offer, u, _, read, hpub, ?_, sw.claimant, sw.operation,
+      sw.profile, ?_, sw.drvEq, sw.nameEq, ?_⟩
+    · rw [handle]; rfl
+    · rw [handle]; exact sw.encoded
+    intro decoded
+    obtain ⟨derivation, selectedOutput, _⟩ := result.receipt.known_output decoded
+    exact ⟨derivation.trans sw.drvEq, selectedOutput.trans sw.nameEq⟩
+  · obtain ⟨s', b', hcomp, hne⟩ : ∃ s' b',
+        pool.completed store key job output u = .ok (s', b') t ∧ s' ≠ .terminal .succeeded :=
+      ⟨_, _, ‹_›, ‹_›⟩
+    cases b' with
+    | none => exact .inl ⟨_, _, hcomp, hne⟩
     | some _ =>
-      obtain ⟨_, _, _, _, read⟩ := completed seen
-      exact (other (readCompleted_exact read).1).elim
+      obtain ⟨_, _, _, _, read⟩ := completed hcomp
+      exact (hne (readCompleted_exact read).1).elim
 
 /-- A single direct output is published at the verified receiving capture
 exactly when one allowed realization supplies that artifact. The command
@@ -489,34 +470,32 @@ private theorem decode_job {item : Intent} {job : Iets.Job} {s t : World} {decod
     (read : WorkEvidence.decode item s = .ok decoded t) :
     decoded = ⟨job.drvPath, job.outputs, none⟩ := by
   obtain ⟨text, json, valid, parsed, ordinary, accepted⟩ := codec
-  simp only [WorkEvidence.decode, encoded, valid] at read
-  erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨parsed, rfl⟩)] at read
   cases json with
   | obj fields =>
     have noParent : fields.contains "parent" = false := by
-      have hAux : ∀ (t : Std.DTreeMap.Internal.Impl String (fun _ => Lean.Json)),
+      have hAux (t : Std.DTreeMap.Internal.Impl String (fun _ => Lean.Json)) :
           Std.DTreeMap.Internal.Impl.contains "parent" t =
             (Std.DTreeMap.Internal.Impl.Const.get? t "parent").isSome := by
-        intro t
         induction t with
         | leaf => rfl
-        | inner _ k v l r ihl ihr =>
+        | inner _ k _ l r ihl ihr =>
           simp only [Std.DTreeMap.Internal.Impl.contains, Std.DTreeMap.Internal.Impl.Const.get?]
           cases compare "parent" k <;> simp [ihl, ihr]
       have hEq : fields.contains "parent" = (fields.get? "parent").isSome := hAux fields.inner.inner
       rw [hEq]
       cases hVal : fields.get? "parent" with
       | none => rfl
-      | some v =>
+      | some _ =>
         unfold Lean.Json.getObjVal? at ordinary
         dsimp only at ordinary
         rw [hVal] at ordinary
         cases ordinary
-    erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨(by simp [Lean.Json.getObj?]; rfl : (Lean.Json.obj fields).getObj? = .ok fields), rfl⟩)] at read
-    simp only [noParent, Bool.false_eq_true, ↓reduceIte] at read
-    erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨accepted, rfl⟩)] at read
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok read
-    rfl
+    have notMem : "parent" ∉ fields := fun h => by
+      rw [Std.TreeMap.Raw.mem_iff_contains, noParent] at h
+      cases h
+    apply Triple.of_ok read
+    simp only [WorkEvidence.decode, encoded, valid]
+    set_option experimental.vcgen true in vcgen <;> simp_all [Lean.Json.getObj?, pure, Except.pure]
   | _ =>
     dsimp only [Lean.fromJson?] at accepted
     unfold instFromJsonWorkEvidence.fromJson at accepted

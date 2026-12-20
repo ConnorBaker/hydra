@@ -67,28 +67,20 @@ private theorem checked {target : Destination} {inventory : Std.HashMap (List St
     rw [List.foldlM_cons] at h
     obtain ⟨next, _, step, rest⟩ := EIO.bind_ok h
     obtain ⟨clear, later⟩ := ih rest
-    dsimp only at step
-    split at step
-    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok step
-      refine ⟨clear, ?_⟩
-      intro mem
+    have hstep : (next = initial ∧ (chosen.size ≤ 1 ∨
+        ∃ a b, observe target chosen (inventory.getD name #[]) a = .ok true b)) ∨
+        next = initial.insert name := by
+      apply Triple.of_ok step
+      set_option experimental.vcgen true in vcgen <;> grind
+    rcases hstep with ⟨rfl, h1⟩ | rfl
+    · refine ⟨clear, fun mem => ?_⟩
       rcases List.mem_cons.mp mem with eq | inTail
-      · cases eq; omega
+      · cases eq; exact h1.resolve_left (by omega)
       · exact later inTail
-    obtain ⟨answer, _, call, result⟩ := EIO.bind_ok step
-    cases answer
-    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
-      simp only [Std.HashSet.mem_insert, beq_iff_eq, not_or] at clear
-      refine ⟨clear.2, ?_⟩
-      intro mem
+    · simp only [Std.HashSet.mem_insert, beq_iff_eq, not_or] at clear
+      refine ⟨clear.2, fun mem => ?_⟩
       rcases List.mem_cons.mp mem with eq | inTail
       · cases eq; exact (clear.1 rfl).elim
-      · exact later inTail
-    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok result
-      refine ⟨clear, ?_⟩
-      intro mem
-      rcases List.mem_cons.mp mem with eq | inTail
-      · cases eq; exact ⟨_, _, call⟩
       · exact later inTail
 
 variable {target : Destination} {s t : World} {rows : Array Row} {requested : Array Selection}
@@ -134,38 +126,19 @@ public theorem observe_exact (h : observe target requested rows s = .ok true t) 
       row.build.selection.output = member.result.receipt.result.outputName ∧
       row.build.outputPath = some member.result.receipt.result.path) ∧
     ∃ receipt, target.observeFamily (rows.filterMap (·.member)) s = .ok (some receipt) t := by
-  unfold observe at h
-  cases first : rows[0]?
-  · rw [first] at h; exact (Bool.false_ne_true (EIO.pure_ok h).1).elim
-  rw [first] at h
-  dsimp only at h
-  split at h
-  case isFalse => exact (Bool.false_ne_true (EIO.pure_ok h).1).elim
-  rename_i valid
-  simp only [Bool.and_eq_true, Array.all_eq_true_iff_forall_mem] at valid
-  refine ⟨?_, ?_, ?_⟩
-  · simpa [Function.comp_def] using (exactSelections_iff ..).mp valid.1.1.1
-  · intro row mem
-    have ok := valid.2 row mem
+  apply Triple.of_ok h
+  unfold observe
+  set_option experimental.vcgen true in vcgen <;> simp_all [Except.toOption]
+  · rename_i hvalid _ _ _
+    simpa [Function.comp_def] using (exactSelections_iff ..).mp hvalid.1.1.1
+  · rename_i hvalid _ _ _ _
+    obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp ‹_ ∈ rows›
+    have ok := hvalid.2 i hi
     unfold aligned at ok
-    cases eq : row.member with
+    cases eq : rows[i].member with
     | none => simp [eq] at ok
-    | some member =>
-      simp [eq] at ok
-      exact ⟨member, rfl, ok.1.1.1.1.1.1.2, ok.1.1.1.2, ok.1.2⟩
-  · obtain ⟨answer, _, read, done⟩ := EIO.bind_ok h
-    cases answer with
-    | error => cases (EIO.pure_ok done).1
-    | ok receipt =>
-      cases receipt with
-      | none => cases (EIO.pure_ok done).1
-      | some result =>
-        obtain ⟨_, rfl⟩ := EIO.pure_ok done
-        refine ⟨result, ?_⟩
-        rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq] at read
-        split at read
-        · dsimp only at read; cases read; assumption
-        · dsimp only at read; cases read
+    | some member => simp [eq] at ok; exact ⟨member, rfl, ok.1.1.1.1.1.1.2, ok.1.1.1.2, ok.1.2⟩
+  · cases ‹Option Receipt› <;> simp_all
 
 /-- If any selected sibling lacks a checked handle, even an individually
 retained result loses its path. Its worker, outcome and selection survive. -/

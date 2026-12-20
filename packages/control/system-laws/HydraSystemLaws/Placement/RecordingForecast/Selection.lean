@@ -222,8 +222,7 @@ private theorem source_of_member (done : project cfg h acq = .ok out) :
   obtain ⟨_, _, final⟩ := bind_ok finish
   dsimp only at final
   split at final
-  · cases final
-    simp
+  · cases final; simp
   · obtain ⟨_, complete, ret⟩ := bind_ok final
     cases ret
     refine loop_inv (fun _ z => ∀ row ∈ z.1, Source cfg row) (by simp) ?_ complete

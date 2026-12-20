@@ -58,7 +58,7 @@ private theorem singleton_page {offers : Array Offer} {sqlite database : System.
   unfold ResourceReservedSQLite.decisionPage at ok
   dsimp only at ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
+  case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
   obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
   obtain ⟨reply, _, _, ok⟩ := EIO.bind_ok ok
   generalize reply.splitOn "\n" = lines at ok
@@ -67,16 +67,16 @@ private theorem singleton_page {offers : Array Offer} {sqlite database : System.
   rename_i got lines
   dsimp only at ok
   split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
+  case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
   obtain ⟨res, _, loop, done⟩ := EIO.bind_ok ok
   rw [← Array.forIn_toList, List.forIn_cons] at loop
   obtain ⟨_, _, one, more⟩ := EIO.bind_ok loop
   cases lines
-  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok one; exact (EIO.throw_ok_absurd bad).elim
+  · exact (EIO.throw_bind_ok_absurd one).elim
   rename_i line lines
   obtain ⟨e, _, _, read⟩ := EIO.bind_ok one
   cases lines
-  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok read; exact (EIO.throw_ok_absurd bad).elim
+  · exact (EIO.throw_bind_ok_absurd read).elim
   rename_i row lines
   obtain ⟨decoded, _, win, read⟩ := EIO.bind_ok read
   obtain ⟨⟨rest, seen⟩, _, readsLoop, final⟩ := EIO.bind_ok read
@@ -88,17 +88,17 @@ private theorem singleton_page {offers : Array Offer} {sqlite database : System.
   cases heq
   dsimp only at done
   split at done
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done; exact (EIO.throw_ok_absurd bad).elim
+  case isFalse => exact (EIO.throw_bind_ok_absurd done).elim
   obtain ⟨heq, rfl⟩ := EIO.pure_ok done
   cases heq
   refine ⟨rfl, ⟨row, _, _, win⟩, ?_⟩
   rw [← Array.forIn_toList] at readsLoop
   have h := read_operations (by
-    rintro ⟨⟨⟩, op, req⟩ (_|⟨hd, tl⟩) rows s t out ok
-    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-    · obtain ⟨result, _, _, final⟩ := EIO.bind_ok ok
-      obtain ⟨rfl, _⟩ := EIO.pure_ok final
-      exact ⟨tl, result, rfl⟩) readsLoop
+    rintro ⟨⟨⟩, op, req⟩ (_ | ⟨hd, tl⟩) rows s t out ok
+    · exact (EIO.throw_bind_ok_absurd ok).elim
+    · apply Triple.of_ok ok
+      set_option experimental.vcgen true in vcgen
+      subst_vars; exact ⟨tl, _, rfl⟩) readsLoop
   simpa using h
 
 private theorem winner_fields {offers : Array Offer} {key : Key} {entry : Authorized.Entry} {g : Grant} {row : String} {s t : World}
@@ -108,31 +108,19 @@ private theorem winner_fields {offers : Array Offer} {key : Key} {entry : Author
         RegistrationSql.decodeUInt64 op s = .ok g.operation t ∧
         ∀ p ∈ offers, p.operation = g.operation → who = toString p.claimant := by
   unfold SQLite.winner at ok
-  split at ok
-  · cases (EIO.pure_ok ok).1
-  generalize eq : row.splitOn ":" = parts at ok
-  rcases parts with _ | ⟨op, _ | ⟨who, _ | ⟨assigned, _ | ⟨held, _ | _⟩⟩⟩⟩ <;> try exact (EIO.throw_ok_absurd ok).elim
-  cases ha : entry.assignment with
-  | none => rw [ha] at ok; exact (EIO.throw_ok_absurd ok).elim
-  | some a =>
-    rw [ha] at ok
-    dsimp only at ok
-    split at ok
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-    rename_i valid
-    obtain ⟨_, _, decoded, done⟩ := EIO.bind_ok ok
-    split at done
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok done; exact (EIO.throw_ok_absurd bad).elim
-    rename_i matched
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok done
-    cases heq
-    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at valid
-    obtain ⟨rfl, rfl | rfl⟩ := valid
+  apply Triple.of_ok ok
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · contradiction
+  · contradiction
+  · rename_i hpair; cases hpair; assumption
+  · rename_i hsplit _ _ hvalid _ hdec hmatch hpair
+    cases hpair
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hvalid
+    obtain ⟨rfl, rfl | rfl⟩ := hvalid
     all_goals
-      refine ⟨rfl, op, who, by simp, decoded, ?_⟩
-      intro p mem eq
+      refine ⟨_, _, by simpa using hsplit, hdec, fun p mem eq => ?_⟩
       obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp mem
-      simpa [eq] using Array.all_eq_true.mp matched i hi
+      simpa [eq] using Array.all_eq_true.mp hmatch i hi
 
 private theorem matching_receipt {g : Grant} {reads : List Output}
     (found : reads.any (fun (_, op, r) =>
@@ -236,41 +224,24 @@ public theorem decision_read {config scope service id expected key build decisio
   rw [opened.2.1] at read
   change SQLite.observe db id expected a = _ at read
   unfold SQLite.observe at read
-  obtain ⟨binding, mid, lookup, more⟩ := EIO.bind_ok read
-  rcases binding with _ | ⟨build', key', json⟩
-  · cases (EIO.pure_ok more).1
-  dsimp only at more
-  split at more
-  · cases (EIO.pure_ok more).1
-  obtain ⟨offers, w, offered, more⟩ := EIO.bind_ok more
-  obtain ⟨hOffered, rfl⟩ := IO.ofExcept_ok offered
-  generalize decode : (DurableQueue.Capacity.Mode.named db.limits).decodePlacements json = answer at hOffered
-  cases answer <;> cases hOffered
-  generalize source : db.source.splitOn ":" = rows at more
-  rcases rows with _ | ⟨evaluation, _ | ⟨realization, _ | ⟨suffix, _ | _⟩⟩⟩ <;> try exact (EIO.throw_ok_absurd more).elim
-  obtain ⟨result, _, pageRead, more⟩ := EIO.bind_ok more
-  rcases result with _ | ⟨⟨k, entry, _ | grant, reads⟩, _ | _⟩ <;> try exact (EIO.throw_ok_absurd more).elim
-  obtain ⟨rfl, _⟩ := singleton_page pageRead
-  obtain ⟨bytes, stored⟩ := stored_lookup lookup
-  cases grant with
-  | none =>
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok more
-    cases heq
-    exact ⟨bytes, entry, offers, reads, ⟨db, targets, mid, json, evaluation, realization, suffix,
-      opened, lookup, stored, decode, source, pageRead⟩, rfl, by simp⟩
-  | some grant =>
-    dsimp only at more
-    split at more
-    · rename_i yes
-      obtain ⟨heq, rfl⟩ := EIO.pure_ok more
-      cases heq
-      refine ⟨bytes, entry, offers, reads, ⟨db, targets, mid, json, evaluation, realization, suffix,
-        opened, lookup, stored, decode, source, pageRead⟩, rfl, ?_⟩
-      intro _ eq
-      cases eq
-      exact matching_receipt yes
-    · obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok more
-      exact (EIO.throw_ok_absurd thrown).elim
+  apply Triple.of_ok read
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · contradiction
+  · rename_i hdec _ _ _ hsrc _ _ _ _ _ hmem hlook _ hobs hpage
+    cases hobs
+    have ⟨rfl, _⟩ := singleton_page hpage
+    have ⟨bytes, stored⟩ := stored_lookup hlook
+    exact ⟨bytes, _, _, _, ⟨db, targets, _, _, _, _, _, opened, hlook, stored, hdec, hsrc, hpage⟩, rfl,
+      fun _ eq => by cases eq; exact matching_receipt hmem⟩
+  · rename_i hdec _ _ _ hsrc _ _ _ _ _ hno hlook _ hobs hpage
+    cases hobs
+    have ⟨rfl, _⟩ := singleton_page hpage
+    have ⟨bytes, stored⟩ := stored_lookup hlook
+    have : _ = none := Option.eq_none_iff_forall_ne_some.mpr hno
+    subst this
+    exact ⟨bytes, _, _, _, ⟨db, targets, _, _, _, _, _, opened, hlook, stored, hdec, hsrc, hpage⟩, rfl,
+      by simp⟩
+  · contradiction
 
 /-- A checked grant comes from the assignment of the returned entry. The
 matching receipt is at the position of the named offer in the saved target. -/

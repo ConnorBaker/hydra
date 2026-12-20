@@ -28,18 +28,9 @@ require tags to be unique, nor does tag equality identify a call. -/
     tag = (Lean.toJson (bytes.data.map UInt8.toNat)).compress
 
 private theorem tag_iff : Tagged s tag u ↔ freshTag s = .ok tag u := by
-  unfold freshTag
-  constructor
-  · rintro ⟨bytes, read, rfl⟩
-    exact (EIO.bind_of_ok _ read).trans (EIO.pure_eq _ u)
-  · intro h
-    obtain ⟨bytes, _, read, done⟩ := EIO.bind_ok h
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-    exact ⟨bytes, read, rfl⟩
-
-private theorem run_bind {α β : Type} {a : α} {x : IO α} {s t : World}
-    (h : x s = .ok a t) (f : α → IO β) :
-    (x >>= f) s = f a t := EIO.bind_of_ok _ h
+  unfold freshTag Tagged
+  simp only [EIO.bind_ok_iff, EIO.pure_ok_iff]
+  exact ⟨fun ⟨b, r, h⟩ => ⟨b, u, r, h.symm, rfl⟩, fun ⟨b, _, r, h, ht⟩ => ⟨b, ht ▸ r, h.symm⟩⟩
 
 /-- A found reference whose live read reports release does not enter
 the transfer and installation branch. -/
@@ -51,13 +42,8 @@ public theorem receive_released
     receive claim registry origin s =
       .error (IO.userError "destination retention is not active") t := by
   have fresh := tag_iff.mp fresh
-  simp only [receive, checked, destination, beq_self_eq_true, ite_true, bind_assoc]
-  rw [run_bind fresh, run_bind lookup]
-  dsimp only
-  simp only [bind_assoc]
-  rw [run_bind seen]
-  dsimp only
-  simp only [bind_assoc]
+  simp only [receive, checked, destination, beq_self_eq_true, ite_true, bind_assoc,
+    EIO.bind_of_ok _ fresh, EIO.bind_of_ok _ lookup, EIO.bind_of_ok _ seen]
   exact EIO.bind_throw_eq _ _ t
 
 /-- A matching historical record alone cannot support an observation. -/
@@ -70,11 +56,8 @@ public theorem observe_inactive {expected : String} {state : Observation}
     observe claim registry expected s =
       .error (IO.userError "destination retention is not active") t := by
   have fresh := tag_iff.mp fresh
-  unfold observe checked
-  simp only [bind_assoc]
-  rw [run_bind matched]
-  simp only [destination, beq_self_eq_true, Bool.and_true, ite_true, bind_assoc]
-  rw [run_bind fresh, run_bind seen]
+  simp only [observe, checked, destination, beq_self_eq_true, Bool.and_true, ite_true, bind_assoc,
+    EIO.bind_of_ok _ matched, EIO.bind_of_ok _ fresh, EIO.bind_of_ok _ seen]
   rcases inactive with rfl | rfl | rfl <;> exact EIO.bind_throw_eq _ _ t
 
 private theorem receive_active {result : Confirmed claim}
@@ -85,14 +68,9 @@ private theorem receive_active {result : Confirmed claim}
     (directory : result.retained.handle.directory = registry.directory.toString) :
     receive claim registry origin s = .ok result t := by
   have fresh := tag_iff.mp fresh
-  simp only [receive, checked, destination, beq_self_eq_true, ite_true, bind_assoc]
-  rw [run_bind fresh, run_bind lookup]
-  dsimp only
-  simp only [bind_assoc]
-  rw [run_bind seen]
-  dsimp only [confirm]
-  rw [dite_eq_left ⟨result.key, result.destination, result.roots, result.exactMetadata⟩]
-  simp only [pure_bind]
+  simp only [receive, checked, destination, beq_self_eq_true, ite_true, bind_assoc,
+    EIO.bind_of_ok _ fresh, EIO.bind_of_ok _ lookup, EIO.bind_of_ok _ seen, confirm]
+  rw [dite_eq_left ⟨result.key, result.destination, result.roots, result.exactMetadata⟩, pure_bind]
   change ((if result.retained.handle.directory = registry.directory.toString ∧ true = true
       then pure result else throw (IO.userError "destination retention reference mismatch")) : IO _) t = _
   rw [ite_eq_left ⟨directory, rfl⟩]
@@ -130,32 +108,19 @@ public theorem active_capture {current : Retained}
       ∃ a b, PublicationEvidence.capture registry.nix registry.client
         ⟨registry.destination, tag, registry.storeDir⟩ current.observation.roots
         (some current.original) a = .ok current.observation b := by
-  unfold Registry.observeReference at h
+  unfold Registry.observeReference Registry.observe at h
   obtain ⟨handle, u, decode, h⟩ := EIO.bind_ok h
   obtain ⟨he, rfl⟩ := IO.ofExcept_ok decode
-  unfold Registry.observe at h
   obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   obtain ⟨_, _, h⟩ := locked_inv h
-  obtain ⟨binding, _, _, h⟩ := EIO.bind_ok h
-  cases binding
-  · cases (EIO.pure_ok h).1
-  · obtain ⟨released, _, _, h⟩ := EIO.bind_ok h
-    cases released
-    · obtain ⟨registered, _, _, h⟩ := EIO.bind_ok h
-      cases registered
-      · cases (EIO.pure_ok h).1
-      · obtain ⟨_, b, captured, h⟩ := EIO.bind_ok h
-        obtain ⟨_, _, h, p⟩ := EIO.bind_ok h
-        obtain ⟨_, a, run⟩ := capture_scope captured
-        unfold Retention.receipt at h
-        split at h
-        · obtain ⟨heq1, _⟩ := EIO.pure_ok h
-          subst heq1
-          obtain ⟨heq2, _⟩ := EIO.pure_ok p
-          cases heq2
-          exact ⟨he, a, _, run⟩
-        · exact (EIO.throw_ok_absurd h).elim
-    · cases (EIO.pure_ok h).1
+  apply Triple.of_ok h
+  unfold Retention.receipt
+  set_option experimental.vcgen true in vcgen <;> simp_all
+  · cases ‹{ handle := _, original := _, observation := _, exactMetadata := _ } = current›
+    rfl
+  · cases ‹{ handle := _, original := _, observation := _, exactMetadata := _ } = current›
+    obtain ⟨_, a, run⟩ := capture_scope ‹Retention.capture _ _ _ _ = _›
+    exact ⟨a, _, run⟩
 
 /-- A returned but undelivered first result is enough. If the retry finds
 the same reference and verifies the selected closure again, it needs no
@@ -195,30 +160,14 @@ public theorem observe_active {expected : String} {result : Confirmed claim}
     ∃ u v tag, registry.matchesReference claim.key expected.toUTF8 #[claim.root] s = .ok true u ∧
       Tagged u tag v ∧ registry.observeReference expected.toUTF8 tag v =
         .ok (.retained result.retained) t ∧ (answer result).tag = tag := by
-  unfold NamedReceipt.observe checked at h
-  obtain ⟨res, mid, h1, last⟩ := EIO.bind_ok h
-  have eqs : res = result ∧ mid = t := by
-    apply Triple.of_ok last
-    set_option experimental.vcgen true in vcgen <;> assumption
-  rcases eqs with ⟨rfl, rfl⟩
-  obtain ⟨_, _, matched, h2⟩ := EIO.bind_ok h1
-  split at h2
-  · rename_i yes
-    obtain ⟨tag, _, fresh, h2⟩ := EIO.bind_ok h2
-    obtain ⟨state, _, observed, h2⟩ := EIO.bind_ok h2
-    cases state <;> simp only at h2
-    all_goals try exact (EIO.throw_ok_absurd h2).elim
-    simp only [Bool.and_eq_true] at yes
-    obtain ⟨_, rfl⟩ := yes
-    unfold confirm at h2
-    split at h2
-    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok h2
-      obtain ⟨_, _, _, run⟩ := active_capture observed
-      exact ⟨_, _, tag, matched, tag_iff.mpr fresh, observed, congrArg PublicationEvidence.Scope.observation
-        (PublicationEvidence.capture_result run).1⟩
-    · exact (EIO.throw_ok_absurd h2).elim
-  · obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok h2
-    exact (EIO.throw_ok_absurd thrown).elim
+  apply Triple.of_ok h
+  unfold NamedReceipt.observe checked confirm
+  set_option experimental.vcgen true in vcgen
+  subst_vars
+  simp_all only [Bool.and_eq_true]
+  obtain ⟨_, _, _, run⟩ := active_capture ‹Registry.observeReference _ _ _ _ = _›
+  exact ⟨_, _, _, rfl, tag_iff.mpr ‹freshTag _ = _›, ‹Registry.observeReference _ _ _ _ = _›,
+    congrArg PublicationEvidence.Scope.observation (PublicationEvidence.capture_result run).1⟩
 
 /-- Compare a successful local recheck with an earlier confirmation for
 the same worker claim. Recovery of the earlier selection needs exactly
@@ -272,23 +221,15 @@ private theorem finished_capture {binding : Binding} {prior : PublicationEvidenc
   unfold finish at h
   obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   obtain ⟨installed, _, _, h⟩ := EIO.bind_ok h
-  dsimp +zetaHave only at h
-  split at h
-  all_goals
-    obtain ⟨observed, _, verification, h⟩ := EIO.bind_ok h
-    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-    split at h
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h; exact (EIO.throw_ok_absurd bad).elim
-    unfold receipt at h
-    split at h
-    case isFalse => exact (EIO.throw_ok_absurd h).elim
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok h
-  · rw [(PublicationEvidence.capture_result previous).1] at verification
-    obtain ⟨_, _, actual⟩ := capture_scope verification
+  apply Triple.of_ok h
+  unfold receipt
+  set_option experimental.vcgen true in vcgen <;> simp_all
+  · subst_vars
+    rw [(PublicationEvidence.capture_result previous).1] at *
+    obtain ⟨_, _, actual⟩ := capture_scope ‹Retention.capture _ _ _ _ = _›
     exact ⟨_, _, actual⟩
-  · obtain ⟨rfl, _⟩ := EIO.pure_ok verification
+  · subst_vars
     exact ⟨x, y, previous⟩
-
 
 private theorem prepared_capture {key : String} {binding : Binding}
     {table : PublicationEvidence.Table} {retained : Retained}
@@ -297,31 +238,14 @@ private theorem prepared_capture {key : String} {binding : Binding}
     ∃ x y, PublicationEvidence.capture registry.nix registry.client
       ⟨registry.destination, tag, registry.storeDir⟩
       retained.observation.roots (some retained.original) x = .ok retained.observation y := by
-  unfold prepareLocked at h
-  obtain ⟨existing, _, _, h⟩ := EIO.bind_ok h
-  dsimp +zetaHave only at h
-  split at h
-  case isFalse =>
-    obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok h
-    exact (EIO.throw_ok_absurd thrown).elim
-  obtain ⟨ended, _, _, h⟩ := EIO.bind_ok h
-  cases ended
-  case true =>
-    obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok h
-    exact (EIO.throw_ok_absurd thrown).elim
-  obtain ⟨prior, y, prepared, h⟩ := EIO.bind_ok h
-  obtain ⟨_, x, actual⟩ := capture_scope prepared
-  cases existing with
-  | some =>
-    obtain ⟨_, _, selected, done⟩ := EIO.bind_ok h
-    obtain ⟨rfl, _⟩ := EIO.pure_ok selected
-    exact finished_capture done ⟨x, y, actual⟩
-  | none =>
-    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-    obtain ⟨_, _, selected, done⟩ := EIO.bind_ok h
-    obtain ⟨rfl, _⟩ := EIO.pure_ok selected
-    exact finished_capture done ⟨x, y, actual⟩
+  apply Triple.of_ok h
+  unfold prepareLocked
+  set_option experimental.vcgen true in vcgen
+  all_goals
+    subst_vars
+    refine finished_capture ‹finish _ _ _ _ _ = _› ?_
+    obtain ⟨_, a, actual⟩ := capture_scope ‹Retention.capture _ _ _ _ = _›
+    exact ⟨a, _, actual⟩
 
 /-- A successful installation or retry observed the original binding at
 this registry. A fresh pin triggers another capture after registration.

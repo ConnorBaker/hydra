@@ -45,36 +45,30 @@ public theorem handled {requested : Request}
     (accepted : decodeReply limit requested output = some ⟨requested, .confirmed report⟩) :
     ∃ echoed actual, call q s = .ok ⟨echoed, .confirmed actual⟩ t ∧
       output = encodeReply ⟨echoed, .confirmed actual⟩ ∧ (report == actual) = true := by
-  unfold handle at ok
-  rw [decoded] at ok
-  obtain ⟨value, u, read, rest⟩ := EIO.bind_ok ok
-  cases value with
-  | error => cases (EIO.pure_ok rest).1
-  | ok reply =>
-    have called := EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok read)
-    dsimp only at rest
-    split at rest
-    case isTrue => cases (EIO.pure_ok rest).1
-    split at rest
-    case isFalse => cases (EIO.pure_ok rest).1
-    rename_i same
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok rest
-    cases heq
-    cases readback : decodeReply limit q (encodeReply reply) with
-    | none => rw [readback] at same; contradiction
-    | some decoded =>
-      rw [readback] at same
-      obtain ⟨echo, outcome⟩ := decoded
-      have eq := same_outcome readback accepted
-      change outcome = Outcome.confirmed report at eq
-      subst outcome
-      rcases reply with ⟨echoed, _ | actual | _⟩
-      all_goals
-        change ((_ == _) && _ : Bool) = true at same
-        have compared := (Bool.and_eq_true_iff.mp same).2
-      · contradiction
-      · exact ⟨_, _, called, rfl, compared⟩
-      · contradiction
+  apply Triple.of_ok ok
+  unfold handle
+  rw [decoded]
+  set_option experimental.vcgen true in vcgen
+  all_goals cases (Prod.mk.inj ‹(_, _) = (_, _)›).2
+  rename_i r _ hcalled _ hdec hpair ht
+  cases ht
+  have heq : response = output := (Prod.mk.inj hpair).1
+  rw [← heq] at accepted
+  cases readback : decodeReply limit q (encodeReply r) with
+  | none => rw [readback] at hdec; cases hdec
+  | some dec =>
+    rw [readback] at hdec
+    obtain ⟨echo, outcome⟩ := dec
+    have eq := same_outcome readback accepted
+    change outcome = .confirmed report at eq
+    subst outcome
+    rcases r with ⟨echoed, _ | actual | _⟩
+    all_goals
+      change ((_ == _) && _ : Bool) = true at hdec
+      have compared := (Bool.and_eq_true_iff.mp hdec).2
+    · contradiction
+    · exact ⟨_, _, hcalled, heq.symm, compared⟩
+    · contradiction
 
 open Store.PublicationRefinement.Joint in
 /-- A pinned request decoded at the provisioned handler and a confirmation
@@ -126,24 +120,15 @@ public theorem client_received {endpoint : Transport.Grpc.Endpoint} {reply : Rep
     (returned : client endpoint limit q s = .ok reply t) :
     reply.request = q ∧ Received endpoint limit q (encodeReply reply) ∧
       decodeReply limit q (encodeReply reply) = some reply := by
-  unfold client at returned
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok returned
-  obtain ⟨deadline, u, _, rest⟩ := EIO.bind_ok rest
-  dsimp only at rest
-  split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-  obtain ⟨bytes, v, received, rest⟩ := EIO.bind_ok rest
-  rw [Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at received
-  cases decoded : decodeReply limit q bytes with
-  | none => rw [decoded] at rest; exact (EIO.throw_ok_absurd rest).elim
-  | some answer =>
-    rw [decoded] at rest
-    obtain ⟨_, _, _, rest⟩ := EIO.bind_ok rest
-    split at rest
-    case isTrue => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok rest
-    obtain ⟨echo, rfl, _⟩ := decodeReply_exact decoded
-    exact ⟨echo, ⟨deadline, u, v, received⟩, decoded⟩
+  apply Triple.of_ok returned
+  unfold client
+  set_option experimental.vcgen true in vcgen <;> cases ‹_ = reply›
+  · exact (decodeReply_exact ‹decodeReply limit q _ = some reply›).1
+  · rename_i hcall _ _ _ _ _ hdec _
+    rw [Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hcall
+    obtain ⟨_, rfl, _⟩ := decodeReply_exact hdec
+    exact ⟨_, _, _, hcall⟩
+  · rename_i hdec _; obtain ⟨_, rfl, _⟩ := decodeReply_exact hdec; exact hdec
 
 /-- The request at the handler can have a different JSON object tree.
 It has the checked wire bytes, order comparison, challenge and action. -/
@@ -157,25 +142,20 @@ assumption that JSON encoding preserves tree shape is needed. -/
 public theorem client_decoded {endpoint : Transport.Grpc.Endpoint} {reply : Reply}
     (returned : client endpoint limit q s = .ok reply t) :
     ∃ actual, Decoded limit q actual := by
-  unfold client at returned
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok returned
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok rest
-  dsimp only at rest
-  split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-  rename_i checked
+  apply Triple.of_ok returned
+  unfold client
+  set_option experimental.vcgen true in vcgen
+  have hbeq : (decodeRequest limit (encodeRequest q) == some q) = true := by assumption
   cases decoded : decodeRequest limit (encodeRequest q) with
-  | none => rw [decoded] at checked; contradiction
+  | none => rw [decoded] at hbeq; cases hbeq
   | some actual =>
-    rw [decoded] at checked
+    rw [decoded] at hbeq
     have canonical := (Option.filter_eq_some_iff.mp decoded).2
-    refine ⟨actual, decoded, eq_of_beq canonical, ?_⟩
-    change (actual.order == q.order && (actual.nonce == q.nonce && actual.action == q.action)) = true at checked
-    obtain ⟨order, both⟩ := Bool.and_eq_true_iff.mp checked
-    obtain ⟨nonce, action⟩ := Bool.and_eq_true_iff.mp both
-    refine ⟨order, eq_of_beq nonce, ?_⟩
+    change (actual.order == q.order && (actual.nonce == q.nonce && actual.action == q.action)) = true at hbeq
+    obtain ⟨order, nonce, action⟩ := by simpa [Bool.and_eq_true] using hbeq
+    refine ⟨actual, decoded, eq_of_beq canonical, order, nonce, ?_⟩
     generalize actual.action = a, q.action = b at action ⊢
-    cases a <;> cases b <;> first | rfl | contradiction | exact congrArg Action.observe (eq_of_beq action)
+    cases a <;> cases b <;> first | rfl | contradiction | exact congrArg Action.observe (by simpa using action)
 
 /-- Compare the direct and served cache receivers on the same order. The
 server must decode the exact typed request, and its successful handler
@@ -338,26 +318,16 @@ public theorem handled {limit resolve input output q e} {s t : World}
     ∃ path, resolve q.selection q.receiver = some path ∧
       loadAck path s = .ok (some e) t ∧ ReadAck path e s t := by
   obtain ⟨_, selection, receiver⟩ := decodeReply_exact accepted
-  unfold handle at ok
-  rw [decoded] at ok
-  dsimp only at ok
-  cases selected : resolve q.selection q.receiver with
-  | none => rw [selected] at ok; cases (EIO.pure_ok ok).1
-  | some path =>
-    rw [selected] at ok
-    obtain ⟨value, u, read, rest⟩ := EIO.bind_ok ok
-    cases value with
-    | error => cases (EIO.pure_ok rest).1
-    | ok saved =>
-      have loaded := EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok read)
-      dsimp only at rest
-      split at rest
-      case isFalse => cases (EIO.pure_ok rest).1
-      split at rest
-      case isTrue => cases (EIO.pure_ok rest).1
-      obtain ⟨heq, rfl⟩ := EIO.pure_ok rest
-      cases heq
-      rw [faithful saved rfl] at loaded
-      exact ⟨selection, receiver, path, rfl, loaded, loadAck_read loaded⟩
+  apply Triple.of_ok ok
+  unfold handle
+  rw [decoded]
+  set_option experimental.vcgen true in vcgen
+  all_goals cases (Prod.mk.inj ‹(_, _) = (_, _)›).2
+  · exact selection
+  · exact receiver
+  · rename_i path hpath saved _ hload _ _ hpair ht
+    cases ht
+    rw [faithful saved (Prod.mk.inj hpair).1] at hload
+    exact ⟨path, hpath, hload, loadAck_read hload⟩
 
 end Hydra.Controller.NamedDelivery.Archive

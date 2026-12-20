@@ -50,29 +50,10 @@ public theorem registered_enrollment {roster : Array GrantOffer} {u : World}
     (hit : registry.lookup (scopeBytes run.scope) run.triggerId.toUTF8 s = .ok (some raw) u)
     (read : NamedQueue.registeredOffers registry cfg run s = .ok roster t) :
     raw.attempt = run.attempt ∧ NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧ t = u := by
-  unfold NamedQueue.registeredOffers at read
-  obtain ⟨_, _, lookup, read⟩ := EIO.bind_ok read
-  cases hit.symm.trans lookup
-  obtain ⟨_, _, parsed, read⟩ := EIO.bind_ok read
-  obtain ⟨_, _, launch, read⟩ := EIO.bind_ok read
-  split at read
-  · rename_i matchRow
-    simp only [Bool.and_eq_true] at matchRow
-    have exactAttempt (x y : Journal.Attempt) (h : (x == y) = true) : x = y := by
-      cases x
-      cases y
-      change (_ == _ && _ == _) = true at h
-      simpa using h
-    refine ⟨exactAttempt _ _ matchRow.1.1, ?_⟩
-    have done := IO.ofExcept_ok read
-    obtain ⟨json, rfl⟩ := IO.ofExcept_ok parsed
-    obtain ⟨_, rfl⟩ := IO.ofExcept_ok launch
-    unfold NamedQueue.decodeOffers
-    rw [json]
-    exact ⟨done.1, done.2.symm⟩
-  · exfalso
-    apply Triple.of_ok read
-    set_option experimental.vcgen true in vcgen
+  apply Triple.of_ok read
+  unfold NamedQueue.registeredOffers
+  set_option experimental.vcgen true in vcgen <;>
+    simp_all [scopeBytes, encode, NamedQueue.decodeOffers, Bind.bind, Except.bind]
 
 /-- The original roster, its ordered grant scan and the report read that
 immediately followed it. No choice of a latest run is involved. -/
@@ -275,14 +256,10 @@ private theorem assigned_begin {e : Type} {id : JournalAuthority.Id}
     rw [ExceptT.run_bind] at began
     obtain ⟨_, _, hchk, rest⟩ := EIO.bind_ok began
     unfold RemoteEvaluationWork.checkedUsing at hchk
-    simp only [decoded] at hchk
-    rw [ExceptT.run_bind] at hchk
+    simp only [decoded, ExceptT.run_bind] at hchk
     obtain ⟨_, _, hdesc, hrest⟩ := EIO.bind_ok hchk
-    change (pure (Except.error (Error.invalidDescriptor msg)) : IO _) a = _ at hdesc
-    obtain ⟨hd, rfl⟩ := EIO.pure_ok hdesc
-    cases hd
-    obtain ⟨hchkEq, rfl⟩ := EIO.pure_ok hrest
-    cases hchkEq
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hdesc
+    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hrest
     obtain ⟨hfin, _⟩ := EIO.pure_ok rest
     cases result <;> cases hfin
   | ok work =>
@@ -508,13 +485,9 @@ public theorem protected_first {initial replacement : DurableService} {old : Por
   have retained := (AllocationHistory.protected_retry stored protectedCalls steps served candidate).1
   rw [retained] at lookup
   have address : run.scope = scope ∧ run.triggerId = trigger := by
-    have observed := decoded.2 y
-    unfold receipt at observed
-    obtain ⟨_, _, _, rest⟩ := EIO.bind_ok observed
-    obtain ⟨_, _, _, done⟩ := EIO.bind_ok rest
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
-    cases hEq
-    exact ⟨rfl, rfl⟩
+    apply Triple.of_ok (decoded.2 y)
+    unfold receipt
+    set_option experimental.vcgen true in vcgen <;> (subst_vars; rfl)
   refine ⟨raw, decoded, address.1, address.2, stored, AllocationHistory.originating_call explained stored, lookup,
     register_retained valid ?_⟩
   cases opened

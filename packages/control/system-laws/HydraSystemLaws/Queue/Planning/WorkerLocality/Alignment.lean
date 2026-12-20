@@ -49,18 +49,17 @@ public theorem Target.measured
     ∃ worker, x.Measured nix scopes worker bytes s t := by
   unfold footprint footprintSelection at ok
   rw [x.selection.decoded] at ok
-  cases dynamic : scopeFor scopes x.selection.work with
-  | none => simp [Except.toOption, dynamic] at ok; cases (EIO.pure_ok ok).1
-  | some worker =>
-    by_cases good : worker.supportsFootprint = true
-    · cases found : LaunchScope.resolve worker.launch x.selection.work with
-      | error e => simp [Except.toOption, dynamic, good, found, guard] at ok; cases (EIO.pure_ok ok).1
-      | ok result =>
-        obtain ⟨expected, launch⟩ := result
+  cases dynamic : scopeFor scopes x.selection.work <;> simp [Except.toOption, dynamic] at ok
+  · cases (EIO.pure_ok ok).1
+  · rename_i worker
+    by_cases good : worker.supportsFootprint = true <;> simp [good, guard] at ok
+    · cases found : resolve worker.launch x.selection.work <;> simp [found] at ok
+      · cases (EIO.pure_ok ok).1
+      · rename_i res
+        obtain ⟨expected, launch⟩ := res
         obtain rfl := same_selection x.selection.decoded found
-        simp [Except.toOption, dynamic, good, found, guard] at ok
         exact ⟨worker, dynamic, good, ⟨launch, found⟩, ok⟩
-    · simp [Except.toOption, dynamic, good, guard] at ok; cases (EIO.pure_ok ok).1
+    · cases (EIO.pure_ok ok).1
 
 variable {scope : Scope} {cache : Store.Nix.Client}
 
@@ -94,6 +93,12 @@ open Hydra.Agent.NamedAuthority (openNix)
 open Hydra.Protocol.NamedAuthority (Delivered)
 open Hydra.Store.DerivationReplica (stage_trace)
 
+private theorem Target.selected_work {h : Control.DispatchHandle} {assignment : Nat}
+    (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
+      assignment, x.grant.val.request.descriptor⟩⟩) :
+    ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) = .ok x.selection.work := by
+  rw [assigned]; dsimp only; rw [x.selection.decoded]; rfl
+
 /-- If the measured offer became this dispatch and the same provisioned
 worker configuration gives a fresh Start, the copy request used the measured cache
 and derivation. Its destination and the measured target share a selector.
@@ -125,14 +130,8 @@ public theorem Target.Measured.staged_start
       worker.Rechecked h c u ∧
       Delivered call u v (route, .claimAt h i) (.claim .acquired) ∧
       configured.Handoff h start u v finish := by
-  have selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
-      .ok x.selection.work := by
-    rw [assigned]
-    dsimp only
-    rw [x.selection.decoded]
-    rfl
   obtain ⟨a, b, c, u, v, probe, current, staged, pending, claim, handoff⟩ :=
-    Hydra.Protocol.NamedAuthority.staged_start created checked selected measured.1 started
+    Hydra.Protocol.NamedAuthority.staged_start created checked (Target.selected_work assigned) measured.1 started
   obtain ⟨_, _, _, same, estimate⟩ := measured.direct
   refine ⟨same, estimate, a, b, c, u, v, probe, current, staged, ?_, pending, claim, handoff⟩
   obtain ⟨_, _, _, _, _, _, found, copied, _⟩ := staged
@@ -336,15 +335,9 @@ public theorem Target.retained_inventory
   obtain ⟨worker, measured⟩ := Target.measured (x := x) quote
   cases Option.some.inj (measured.1.symm.trans dynamic)
   obtain ⟨quoted, plan, inventory⟩ := measured.inventory
-  have selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
-      .ok x.selection.work := by
-    rw [assigned]
-    dsimp only
-    rw [x.selection.decoded]
-    rfl
   obtain ⟨_, launch, a, b, c, d, e, f, u, v, receipt, registry, authority, pin, prepared,
       probe, found, staged, opened, ensured, ready, pending, claimed, handoff⟩ :=
-    Hydra.Protocol.NamedAuthority.retained_start route selected dynamic started
+    Hydra.Protocol.NamedAuthority.retained_start route (Target.selected_work assigned) dynamic started
   obtain rfl := same_selection x.selection.decoded found
   obtain ⟨_, _, j, k, source, copy, target⟩ := DerivationReplica.stage_checks staged
   refine ⟨measured.direct.2.2.2.1, quoted, plan, launch, a, b, j, k, c, d, e, f, u, v, receipt,

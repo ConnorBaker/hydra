@@ -42,6 +42,16 @@ variable {scope : Scope} {service : Service} {config : Lean.Json}
   {a b u v : World} {input : ByteArray} {messages : Array ByteArray}
   {reply : Grpc.CallResult} {key : Key}
 
+private theorem observe_representable {result : Observation} {id : Identity} {expected : Option Key}
+    (configured : SQLite.openService config u = .ok (scope, service) v)
+    (called : Invoked scope service.observe id expected result a b) :
+    Observe.Representable result := by
+  cases result with
+  | absent | keyMismatch => trivial
+  | registered =>
+    obtain ⟨localBuild, digest, dec, _, enc⟩ := registered_local configured called
+    exact ⟨localBuild, digest, dec, enc⟩
+
 /-- A registered Submit receipt is backed by the actual configured operation.
 The frozen bytes, including any winning placements, select the inventory check. -/
 public theorem submit_binding
@@ -75,15 +85,8 @@ public theorem observe_binding {limit : Nat} {build : Build} {decision grant}
       ObservedBy config scope service id build key bytes a ∧ Confirmation id bytes key := by
   obtain ⟨request, id, expected, result, mid, rfl, fits, decoded, called, encoded⟩ :=
     observe_ok ran good
-  have same : request = input := Option.some.inj sent
-  subst request
-  have supported : Observe.Representable result := by
-    cases result with
-    | absent | keyMismatch => trivial
-    | registered =>
-      obtain ⟨noneHere, digest, dec, _, enc⟩ := registered_local configured called
-      exact ⟨noneHere, digest, dec, enc⟩
-  cases (Observe.roundtrip supported fits bounded native encoded).symm.trans accepted
+  cases Option.some.inj sent
+  cases (Observe.roundtrip (observe_representable configured called) fits bounded native encoded).symm.trans accepted
   obtain ⟨agrees, bytes, positive⟩ := observe_origin configured called
   exact ⟨id, expected, bytes, mid, decoded, called, agrees, positive, confirmation id bytes key⟩
 
@@ -92,6 +95,19 @@ open ReportMaterialization.Runtime (history history_keeps)
 open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.Protocol.AuthorityCall (Answered)
 open Hydra.Transport.Grpc (unaryResult Decoded unaryResult_session)
+
+private theorem recorded_eq {m : Model} {id : Identity} {b₁ b₂ : ByteArray} {k₁ k₂ : Key}
+    (h₁ : recorded m (directIntent id b₁) k₁) (h₂ : recorded m (directIntent id b₂) k₂) :
+    b₁ = b₂ ∧ k₁ = k₂ := by
+  unfold recorded at h₁ h₂
+  simpa [directIntent] using h₁.symm.trans h₂
+
+private theorem recovers_iff {saved : Submission} {expected : Option Key} {build : Build} {decision g}
+    (agrees : ∀ k, expected = some k → k = key) :
+    Recovers saved ⟨saved.id, expected⟩ (⟨saved.id, expected⟩, .registered key build decision g) key ↔
+      build = saved.build :=
+  ⟨fun ⟨_, _, _, _, e⟩ => (Observation.registered.inj e).2.1,
+   fun h => h ▸ ⟨⟨rfl, agrees⟩, rfl, decision, g, rfl⟩⟩
 
 /-- A non-registration response paired to the exact Submit invocation
 identifies a refusal trace on that configured service. HTTP success alone
@@ -166,19 +182,10 @@ public theorem observe_after_submit
     observe_binding (input := ask) reopened rfl paired good bounded native accepted
   cases asked.symm.trans decoded
   have kept := history_keeps cut calls _ _ (submittedAt first issued)
-  have seen := observedAt second looked
-  unfold recorded at kept seen
-  have same : first = second ∧ key = found := by
-    simpa [directIntent] using kept.symm.trans seen
-  obtain ⟨rfl, rfl⟩ := same
+  obtain ⟨rfl, rfl⟩ := recorded_eq kept (observedAt second looked)
   have frame := (unaryResult_session received).resolve_right fun h => h.1 good
-  refine ⟨called, frame.2, rfl, ⟨first, issued, looked⟩,
-    ⟨mid, observe_answered (q := request) reopened invoked _⟩, ?_⟩
-  constructor
-  · rintro ⟨_, _, _, _, h⟩
-    exact (Observation.registered.inj h).2.1
-  · rintro rfl
-    exact ⟨⟨rfl, agrees⟩, rfl, decision, grant, rfl⟩
+  exact ⟨called, frame.2, rfl, ⟨first, issued, looked⟩,
+    ⟨mid, observe_answered (q := request) reopened invoked _⟩, recovers_iff agrees⟩
 
 /-- Compare one received grant to a previously registered intent, including
 a winning Submit whose receipt was lost. Registration history connects the
@@ -213,11 +220,7 @@ public theorem observe_grant
   cases asked.symm.trans decoded
   obtain ⟨frozen, entry, offer, read, checked, op, assignment, result⟩ := grant_read opened invoked
   have kept := history_keeps cut calls _ _ earlier
-  have seen := observedAt frozen read
-  unfold recorded at kept seen
-  have same : bytes = frozen ∧ key = found := by
-    simpa [directIntent] using kept.symm.trans seen
-  obtain ⟨rfl, rfl⟩ := same
+  obtain ⟨rfl, rfl⟩ := recorded_eq kept (observedAt frozen read)
   have frame := (unaryResult_session received).resolve_right fun h => h.1 good
   refine ⟨frame.2, invoked.1, rfl, ?_, agrees, mid, entry, offer, invoked, checked, op, assignment, result⟩
   rw [← result]
@@ -402,18 +405,12 @@ public theorem Delivered.observe {outcome : Observation}
   obtain ⟨same, reply, _, ran, decoded⟩ := delivery.paired received
   obtain ⟨_, id, expected, actual, mid, single, fits, parsed, called, encoded⟩ := observe_ok ran rfl
   cases Option.some.inj (congrArg (·[0]?) single)
-  have supported : Observe.Representable actual := by
-    cases actual with
-    | absent | keyMismatch => trivial
-    | registered =>
-      obtain ⟨localBuild, digest, dec, _, enc⟩ := registered_local configured called
-      exact ⟨localBuild, digest, dec, enc⟩
   have bounded : reply.message.size ≤ limit := by
     change Observe.decodeAnswer limit _ reply.message = some outcome at decoded
     unfold Observe.decodeAnswer at decoded
     by_contra bad
     simp [bad] at decoded
-  cases Option.some.inj ((Observe.roundtrip supported fits bounded native encoded).symm.trans decoded)
+  cases Option.some.inj ((Observe.roundtrip (observe_representable configured called) fits bounded native encoded).symm.trans decoded)
   exact ⟨same, ⟨id, expected⟩, mid, parsed, observe_answered configured called _⟩
 
 open Hydra.Protocol.AuthorityCall (answered_iff)
@@ -479,15 +476,21 @@ public theorem Delivered.recovered {saved : Submission} {expected : Option Key} 
   have continued := linked.trans extendsRead
   have kept := continued.keeps committed
   obtain ⟨valid, approval, replayed⟩ := Snapshot.confirmed (policies t) committed continued
-  unfold recorded at kept seen
-  have eq : bytes = frozen ∧ key = found := by simpa [directIntent] using kept.symm.trans seen
-  obtain ⟨rfl, rfl⟩ := eq
-  refine ⟨same, rfl, approval, ?_, ⟨t, valid, replayed⟩, mid, called, trace⟩
-  constructor
-  · rintro ⟨_, _, _, _, e⟩
-    exact (Observation.registered.inj e).2.1
-  · rintro rfl
-    exact ⟨⟨rfl, matchesKey⟩, rfl, decision, g, rfl⟩
+  obtain ⟨rfl, rfl⟩ := recorded_eq kept seen
+  exact ⟨same, rfl, approval, recovers_iff matchesKey, ⟨t, valid, replayed⟩, mid, called, trace⟩
+
+private theorem page_success {config scope service id build key bytes entry g offer a mid}
+    {point : GrantCut} {worker : Hydra.Agent.ExecutionAuthority.CompletionHistory.Ledger}
+    (checked : Compared config scope service id build key bytes entry g offer a mid)
+    (op : offer.operation = g.operation) (assignment : entry.assignment = some g.assignment)
+    (terminal : entry.observe = .terminal .succeeded)
+    (history : Relation.ReflTransGen Hydra.Agent.ExecutionAuthority.CompletionHistory.Step .empty worker)
+    (projection : worker.authority = point.ledger)
+    (pageRows : PageRows config scope service id key point mid) :
+    point.held key g.operation = g.chargeHeld ∧ SuccessfulOffer point.ledger key g offer := by
+  obtain ⟨_, _, page, _, _⟩ := checked.claimant op
+  exact ⟨(DecisionPage.exact page pageRows).2.1 g rfl,
+    checked.successful op assignment terminal (pageRows.reflects _ _ _) (GrantCut.reachable history projection)⟩
 
 /-- A registered reply, even without a winner, reads the decision and
 all offer comparisons at one cut of a worker history. The charge flag
@@ -556,15 +559,9 @@ public theorem Delivered.success {saved : Submission} {expected : Option Key} {e
   obtain ⟨frozen, entry, offer, looked, checked, op, assignment, terminal⟩ := grant_read configured invoked
   obtain ⟨_, later, seen⟩ := looked.retained sql
   have kept := (linked.trans later).keeps committed
-  unfold recorded at kept seen
-  have equal : bytes = frozen := by simpa [directIntent] using kept.symm.trans seen
-  subst frozen
-  have pageRows := rows mid invoked
-  obtain ⟨_, _, page, _, _⟩ := checked.claimant op
-  have charge := (DecisionPage.exact page pageRows).2.1 g rfl
-  exact ⟨same, rfl, approval, charge, mid, entry, offer, checked, op,
-    checked.successful op assignment terminal (pageRows.reflects _ _ _)
-      (GrantCut.reachable history projection)⟩
+  obtain ⟨rfl, _⟩ := recorded_eq kept seen
+  obtain ⟨charge, succ⟩ := page_success checked op assignment terminal history projection (rows mid invoked)
+  exact ⟨same, rfl, approval, charge, mid, entry, offer, checked, op, succ⟩
 
 /-- Two intact native callbacks, possibly on different listeners and with
 different approvals. The registration history connects the two transactions.
@@ -618,17 +615,12 @@ public theorem Received.success_after_submit {saved : Submission} {expected : Op
   obtain ⟨frozen, entry, offer, looked, checked, op, assignment, terminal⟩ := grant_read reopened invoked
   obtain ⟨_, extended, seen⟩ := looked.retained reads
   have kept := (linked.trans extended).keeps committed
-  unfold recorded at kept seen
-  have same : bytes = frozen ∧ key = found := by simpa [directIntent] using kept.symm.trans seen
-  obtain ⟨rfl, rfl⟩ := same
+  obtain ⟨rfl, rfl⟩ := recorded_eq kept seen
   cases original.same_build looked
-  have pageRows := rows after invoked
-  obtain ⟨_, _, decision, _, _⟩ := checked.claimant op
-  have charge := (DecisionPage.exact decision pageRows).2.1 g rfl
+  obtain ⟨charge, succ⟩ := page_success checked op assignment terminal history projection (rows after invoked)
   exact ⟨(sent.owner delivered).1, (read.owner deliveredRead).1, rfl, rfl, charge,
     before, after, _, entry, offer, original.source permit,
     protectedRows _ _ _ ((ReportMaterialization.Inventory.check_exact (cut before).checked _ _).mp committed),
-    committed, checked, op, checked.successful op assignment terminal (pageRows.reflects _ _ _)
-      (GrantCut.reachable history projection)⟩
+    committed, checked, op, succ⟩
 
 end Hydra.Controller.BuildIngress.Native

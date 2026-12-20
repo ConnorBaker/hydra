@@ -40,39 +40,22 @@ public def Commit (registry : Registry) (id : Destination) (q : Update Release)
 private theorem read_exact {state : Cell (Option Release)}
     (ok : readLocked registry id s = .ok state t) :
     IO.FS.readFile (file registry id.name) s = .ok (encode registry id state) t := by
-  unfold readLocked at ok
-  dsimp +zetaHave only at ok
-  split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-  obtain ⟨raw, _, read, ok⟩ := EIO.bind_ok ok
-  obtain ⟨saved, _, decoded, ok⟩ := EIO.bind_ok ok
-  split at ok
-  · obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
-    have same : (encode registry id ⟨saved.epoch, saved.visible⟩ == raw) = true := by assumption
-    rw [eq_of_beq same]
-    cases h : Lean.Json.parse raw >>= Lean.fromJson? (α := Record) <;> rw [h] at decoded
-    · cases (IO.ofExcept_ok decoded).1
-    · obtain ⟨_, rfl⟩ := IO.ofExcept_ok decoded
-      exact read
-  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
+  apply Triple.of_ok ok
+  unfold readLocked
+  set_option experimental.vcgen true in vcgen; simp_all [beq_iff_eq]
 
 private theorem commit_exact (ok : commit registry id q retained s = .ok () t) :
     Commit registry id q retained s t := by
-  unfold commit at ok
-  obtain ⟨before, _, read, rest⟩ := EIO.bind_ok ok
-  dsimp +zetaHave only at rest
-  split at rest
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-  have gate : q.accept id Release.rank before := by assumption
+  apply Triple.of_ok ok
+  unfold commit writeRecord
+  set_option experimental.vcgen true in vcgen; simp_all
+  have gate : q.accept id Release.rank _ := ‹_›
   obtain ⟨destination, epoch, incumbent, newer⟩ := (Update.accept_iff ..).mp gate
-  rw [(Update.committed gate).1] at rest
-  obtain ⟨_, _, checked, written⟩ := EIO.bind_ok rest
-  obtain ⟨live, _, observed, done⟩ := EIO.bind_ok checked
-  obtain ⟨_, rfl⟩ := EIO.pure_ok done
-  unfold writeRecord at written
-  obtain ⟨_, _, staged, renamed⟩ := EIO.bind_ok written
-  exact ⟨before, live, _, _, _, read_exact read, destination, epoch, incumbent, newer,
-    observed, (PublicationEvidence.capture_result observed).2.2, staged, renamed⟩
+  have hcap := ‹PublicationEvidence.capture _ _ _ _ _ _ = _›
+  refine ⟨_, _, _, _, _, read_exact ‹readLocked _ _ _ = _›, destination, epoch, incumbent, newer,
+    hcap, (PublicationEvidence.capture_result hcap).2.2, ?_, ‹IO.FS.rename _ _ _ = _›⟩
+  rw [← (Update.committed gate).1]
+  exact ‹IO.FS.writeFile _ _ _ = _›
 
 /-- A successful reply identifies both the immutable pin and the ordered
 commit inside the protected interval. No precheck outside this interval
@@ -312,33 +295,23 @@ before the successful unlock. A recipient need never see that return. -/
 public theorem Change.replied {change : Change}
     (ok : change.runWith registry id (fun lock body => tryFinally body lock.unlock) s = .ok () t) :
     ∃ a, change.Occurs registry id s a ∧ ∃ lock : IO.FS.Handle, lock.unlock a = .ok () t := by
-  unfold Occurs runWith
-  unfold runWith at ok
-  cases change
-  case publish =>
-    dsimp +zetaHave only at ok ⊢
-    split at ok
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-    rename_i valid
-    obtain ⟨_, start, checked, ok⟩ := EIO.bind_ok ok
-    split at ok
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-    rename_i key
-    rw [Hydra.WP.IO.FS.withFile_eq] at ok ⊢
-    obtain ⟨lock, u, opened, ok⟩ := EIO.bind_ok ok
-    obtain ⟨_, v, enter, ok⟩ := EIO.bind_ok ok
-    obtain ⟨a, body, leave⟩ := EIO.tryFinally_ok ok
-    refine ⟨a, ?_, lock, leave⟩
-    rw [ite_eq_left valid]
-    refine (EIO.bind_of_ok _ checked).trans ?_
-    rw [ite_eq_left key]
-    exact (EIO.bind_of_ok _ opened).trans ((EIO.bind_of_ok _ enter).trans body)
-  case install =>
-    rw [Hydra.WP.IO.FS.withFile_eq] at ok ⊢
-    obtain ⟨lock, u, opened, ok⟩ := EIO.bind_ok ok
-    obtain ⟨_, v, enter, ok⟩ := EIO.bind_ok ok
-    obtain ⟨a, body, leave⟩ := EIO.tryFinally_ok ok
-    exact ⟨a, (EIO.bind_of_ok _ opened).trans ((EIO.bind_of_ok _ enter).trans body), lock, leave⟩
+  apply Triple.of_ok ok
+  unfold runWith
+  rw [Hydra.WP.IO.FS.withFile_eq]
+  cases change <;> set_option experimental.vcgen true in (vcgen; simp_all only [beq_iff_eq])
+  · refine ⟨_, ?_, _, ‹IO.FS.Handle.unlock _ _ = _›⟩
+    unfold Occurs runWith
+    rw [Hydra.WP.IO.FS.withFile_eq]
+    exact (EIO.bind_of_ok _ ‹IO.FS.Handle.mk _ _ _ = _›).trans <|
+      (EIO.bind_of_ok _ ‹IO.FS.Handle.lock _ _ _ = _›).trans ‹lockedBody _ _ _ _ = _›
+  · refine ⟨_, ?_, _, ‹IO.FS.Handle.unlock _ _ = _›⟩
+    unfold Occurs runWith
+    rw [Hydra.WP.IO.FS.withFile_eq]
+    dsimp only
+    rw [ite_eq_left (by simpa using ‹Update.next _ = _ ∧ _›),
+      EIO.bind_of_ok _ ‹Registry.checkHandle _ _ _ = _›, ite_eq_left (by simp)]
+    exact (EIO.bind_of_ok _ ‹IO.FS.Handle.mk _ _ _ = _›).trans <|
+      (EIO.bind_of_ok _ ‹IO.FS.Handle.lock _ _ _ = _›).trans ‹lockedBody _ _ _ _ = _›
 
 open PublicationRefinement JobPublication
 local notation "View" => DestinationObservation Artifact String
@@ -431,63 +404,35 @@ public theorem Change.Occurs.refines {change : Change} (event : change.Occurs re
     ∃ before after, change.Effect registry id s t before after ∧
       Renamed registry id (encode registry id before) (encode registry id after) ∧
       Ordered before after := by
+  apply Triple.of_ok event
+  unfold runWith lockedBody
+  rw [Hydra.WP.IO.FS.withFile_eq]
   cases change with
   | install epoch =>
-    unfold Occurs runWith at event
-    rw [Hydra.WP.IO.FS.withFile_eq] at event
-    obtain ⟨lock, u, opened, event⟩ := EIO.bind_ok event
-    obtain ⟨_, v, enter, body⟩ := EIO.bind_ok event
-    unfold lockedBody at body
-    obtain ⟨before, x, got, write⟩ := EIO.bind_ok body
-    unfold writeRecord at write
-    obtain ⟨_, y, staged, renamed⟩ := EIO.bind_ok write
-    have installed : Installed registry id epoch before v t :=
-      ⟨x, y, read_exact got, staged, renamed⟩
-    refine ⟨before, before.install epoch, ⟨rfl, lock, u, v, opened, enter, installed⟩,
+    unfold writeRecord
+    set_option experimental.vcgen true in vcgen; simp_all
+    have installed : Installed registry id epoch _ _ t :=
+      ⟨_, _, read_exact ‹readLocked _ _ _ = _›, ‹IO.FS.writeFile _ _ _ = _›, ‹IO.FS.rename _ _ _ = _›⟩
+    refine ⟨_, _, ⟨rfl, _, _, _, ‹IO.FS.Handle.mk _ _ _ = _›, ‹IO.FS.Handle.lock _ _ _ = _›, installed⟩,
       .installation installed, ?_⟩
     rw [Cell.install_eq]
     exact ⟨Nat.le_max_left .., fun old present => ⟨old, present, .inl rfl⟩⟩
   | publish q retained =>
-    unfold Occurs runWith at event
-    dsimp +zetaHave only at event
-    split at event
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok event; exact (EIO.throw_ok_absurd bad).elim
-    rename_i valid
-    obtain ⟨_, start, handle, event⟩ := EIO.bind_ok event
-    split at event
-    case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok event; exact (EIO.throw_ok_absurd bad).elim
-    rw [Hydra.WP.IO.FS.withFile_eq] at event
-    obtain ⟨lock, u, opened, event⟩ := EIO.bind_ok event
-    obtain ⟨_, v, enter, body⟩ := EIO.bind_ok event
-    unfold lockedBody at body
-    obtain ⟨binding, w, read, body⟩ := EIO.bind_ok body
-    cases binding with
-    | none => simp only at body; exact (EIO.throw_ok_absurd body).elim
-    | some binding =>
-      obtain ⟨ended, x, checked, body⟩ := EIO.bind_ok body
-      cases ended
-      case true => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok body; exact (EIO.throw_ok_absurd bad).elim
-      obtain ⟨roots, y, found, body⟩ := EIO.bind_ok body
-      obtain ⟨active, z, live, body⟩ := EIO.bind_ok body
-      dsimp +zetaHave only at body
-      split at body
-      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok body; exact (EIO.throw_ok_absurd bad).elim
-      rename_i matched
-      simp only [Bool.and_eq_true] at matched
-      obtain ⟨⟨same, table⟩, rfl⟩ := matched
-      obtain ⟨original, identity⟩ := exact_binding read
-      have effect := commit_exact body
-      have rank := effect.compared.2
-      have dest : q.destination = id := by
-        obtain ⟨_, _, _, _, _, _, dest, _⟩ := effect
-        exact dest
-      have gate : q.accept id Release.rank ⟨q.epoch, q.incumbent⟩ :=
-        (Update.accept_iff ..).mpr ⟨dest, rfl, rfl, rank⟩
-      refine ⟨⟨q.epoch, q.incumbent⟩, ⟨q.epoch, some q.next⟩,
-        ⟨rfl, gate, (Update.committed gate).1.symm, valid.1, valid.2.1, valid.2.2, ?_⟩,
-        .publication effect, le_rfl, fun old present => ⟨_, rfl, .inr (rank old present)⟩⟩
-      exact ⟨start, lock, u, v, w, x, y, z, binding, handle, opened, enter, original,
-        identity, checked, by rwa [← beq_iff_eq.mp same], table, live, effect⟩
+    set_option experimental.vcgen true in vcgen; simp_all [Bool.and_eq_true, beq_iff_eq]
+    obtain ⟨valid1, valid2, valid3⟩ := ‹q.next = releaseOf q.next.rank retained ∧ _›
+    obtain ⟨⟨_, table⟩, _⟩ := ‹(_ = retained.observation.roots ∧ _) ∧ _›
+    obtain ⟨original, identity⟩ := exact_binding ‹readForHandle _ _ _ = _›
+    have effect := commit_exact ‹commit _ _ _ _ _ = _›
+    have rank := effect.compared.2
+    have ⟨_, _, _, _, _, _, dest, _⟩ := effect
+    have gate : q.accept id Release.rank ⟨q.epoch, q.incumbent⟩ :=
+      (Update.accept_iff ..).mpr ⟨dest, rfl, rfl, rank⟩
+    refine ⟨⟨q.epoch, q.incumbent⟩, ⟨q.epoch, some q.next⟩,
+      ⟨rfl, gate, (Update.committed gate).1.symm, valid1, valid2, by simpa using valid3, ?_⟩,
+      .publication effect, le_rfl, fun old present => ⟨_, rfl, .inr (rank old present)⟩⟩
+    exact ⟨_, _, _, _, _, _, _, _, _, ‹Registry.checkHandle _ _ _ = _›,
+      ‹IO.FS.Handle.mk _ _ _ = _›, ‹IO.FS.Handle.lock _ _ _ = _›, original, identity,
+      ‹released _ _ _ = _›, ‹Binding.roots _ _ = _›, table, ‹rootsRegistered _ _ _ = _›, effect⟩
 
 end Hydra.Store.MutablePublication
 

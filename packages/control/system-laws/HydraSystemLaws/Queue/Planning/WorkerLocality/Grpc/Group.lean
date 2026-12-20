@@ -39,44 +39,26 @@ public theorem client_ok (ok : observeGroup route scope calls deadline s = .ok (
       fetch (endpoint route) (min deadline limit) (encodeRequest nonce scope calls) w = .ok bytes y ∧
       (liftM IO.monoMsNow : IO Nat) y = .ok after t ∧ after < min deadline limit ∧
       decodeReply (encodeRequest nonce scope calls) bytes = some n := by
-  unfold observeGroup at ok
-  split at ok
-  case isFalse => cases (EIO.pure_ok ok).1
-  rename_i port
-  unfold client at ok
-  change (tryCatch _ _ : IO (Option Nat)) s = _ at ok
-  have successful : ∀ {action : IO (Option Nat)},
-      (tryCatch action fun _ => pure none) s = .ok (some n) t → action s = .ok (some n) t := by
-    intro action hok
-    apply Triple.of_ok hok
-    set_option experimental.vcgen true in vcgen <;> subst_vars
-    · assumption
-    · rename_i hCatch; cases hCatch
-  have raw := successful ok
-  obtain ⟨limit, u, pre, h⟩ := EIO.bind_ok raw
-  dsimp only at h
-  obtain ⟨now, z, first, h⟩ := EIO.bind_ok h
-  split at h
-  case isFalse => cases (EIO.pure_ok h).1
-  rename_i early
-  obtain ⟨nonce, w, draw, h⟩ := EIO.bind_ok h
-  cases dec : decodeRequest route.claimant scope (encodeRequest nonce scope calls) with
-  | error => rw [dec] at h; cases (EIO.pure_ok h).1
-  | ok decoded =>
-    rw [dec] at h
-    dsimp only at h
-    split at h
-    case isFalse => cases (EIO.pure_ok h).1
-    subst decoded
-    obtain ⟨bytes, y, sent, h⟩ := EIO.bind_ok h
-    obtain ⟨after, r, last, h⟩ := EIO.bind_ok h
-    split at h
-    case isFalse => cases (EIO.pure_ok h).1
-    rename_i timely
-    simp only [Array.all_eq_true_iff_forall_mem, beq_iff_eq] at early
-    obtain ⟨accepted, rfl⟩ := EIO.pure_ok h
-    exact ⟨port.1, port.2, early.1, early.2.1, early.2.2.2, limit, u, now, z, nonce,
-      w, bytes, y, after, pre, first, early.2.2.1, draw, dec, sent, last, timely, accepted⟩
+  unfold observeGroup client at ok
+  apply Triple.of_ok ok
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  all_goals
+    first
+    | contradiction
+    | (rename_i h; cases h)
+    | (have hport := ‹0 < route.port ∧ route.port < UInt16.size›
+       rename_i htimely hearly hdec hsent hmiss
+       simp only [Array.all_eq_true_iff_forall_mem, beq_iff_eq] at hearly
+       first
+       | exact hport.1
+       | exact hport.2
+       | exact hearly.1
+       | exact hearly.2.1
+       | exact ⟨_, _, _, _, _, _, _, _, _, BaseIO.toEIO_eq_ok.mpr (by assumption),
+           BaseIO.toEIO_eq_ok.mpr (by assumption), hearly.2.2.1, by assumption, hdec, hsent,
+           BaseIO.toEIO_eq_ok.mpr (by assumption), htimely, hmiss⟩)
+  · rename_i h _ _ _ hmem
+    exact beq_iff_eq.mp (Array.all_eq_true_iff_forall_mem.mp h.2.2.2 _ ⟨hmem⟩)
 
 /-- An unsupported method or consistently failing transport leaves the
 group unknown. The client does not substitute a numeric answer. -/
@@ -115,30 +97,14 @@ public theorem handler_ok {k : UInt64} {scope : String} {obs : Observer}
       (toString measured).utf8ByteSize ≤ 64 ∧ reply = encodeReply request measured := by
   unfold handle at run
   rw [dec] at run
-  dsimp only at run
-  obtain ⟨out, u, raw, rest⟩ := EIO.bind_ok run
-  have hraw := EIO.lift_BaseIO_ok raw
-  cases out with
-  | error =>
-    obtain ⟨hEq, _⟩ := EIO.pure_ok rest
-    cases (Prod.mk.inj hEq).2
-    cases good
-  | ok answer =>
-    have measured := EIO.toBaseIO_eq_ok.mp hraw
-    cases answer with
-    | none =>
-      obtain ⟨hEq, _⟩ := EIO.pure_ok rest
-      cases (Prod.mk.inj hEq).2
-      cases good
-    | some value =>
-      dsimp only at rest
-      split at rest
-      · obtain ⟨hEq, rfl⟩ := EIO.pure_ok rest
-        cases (Prod.mk.inj hEq).1
-        exact ⟨value, measured, by assumption, rfl⟩
-      · obtain ⟨hEq, _⟩ := EIO.pure_ok rest
-        cases (Prod.mk.inj hEq).2
-        cases good
+  apply Triple.of_ok run
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · cases ‹Except.ok _ = Except.ok (some _)›
+    cases ‹(encodeReply request _, _) = (reply, status)›
+    exact ⟨_, by assumption, by assumption, rfl⟩
+  · cases ‹(ByteArray.empty, _) = (reply, status)›; cases good
+  · cases ‹(ByteArray.empty, _) = (reply, status)›; cases good
+  · cases ‹(ByteArray.empty, _) = (reply, status)›; cases good
 
 /-- At the decoded message boundary, an OK response requires exactly
 one request and a count returned by the observer on its descriptors. -/
@@ -224,24 +190,14 @@ public theorem measured {nix : System.FilePath} {profiles : Std.HashMap String P
   cases accepted
   have invoked := read
   unfold footprintGroup at read
-  split at read
-  case isFalse => cases (EIO.pure_ok read).1
-  cases found : (calls.map (·.request.descriptor)).mapM (footprintSelection profiles) with
-  | none => rw [found] at read; cases (EIO.pure_ok read).1
-  | some selected =>
-    rw [found] at read
-    dsimp only at read
-    cases head : selected[0]? with
-    | none => rw [head] at read; cases (EIO.pure_ok read).1
-    | some row =>
-      obtain ⟨worker, first⟩ := row
-      rw [head] at read
-      dsimp only at read
-      split at read
-      case isFalse => cases (EIO.pure_ok read).1
-      rename_i same
-      simp only [Array.all_eq_true_iff_forall_mem, beq_iff_eq] at same
-      exact ⟨nonce, u, v, selected, worker, first, exchange_iff.mpr ⟨rfl, dec, invoked, size⟩,
-        rfl, head, same, read⟩
+  apply Triple.of_ok read
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  all_goals
+    first
+    | contradiction
+    | (rename_i hsame _ hest
+       simp only [Array.all_eq_true_iff_forall_mem, beq_iff_eq] at hsame
+       exact ⟨nonce, _, _, _, _, _, exchange_iff.mpr ⟨rfl, dec, invoked, size⟩,
+         by assumption, by assumption, hsame, hest⟩)
 
 end Hydra.Controller.Planning.WorkerLocality.Grpc.Group

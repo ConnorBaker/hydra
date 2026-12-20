@@ -266,9 +266,6 @@ variable {incumbent : Snapshot.Plan} {advice : PhaseAdvice.Advice offers.snapsho
     {clock : IO Nat} {file : System.FilePath} {lineage : Option LedgerLineage}
     {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : World}
 
-private abbrev Returns {α : Type} (act : IO α) (s : World) (x : α) (t : World) : Prop :=
-  act s = .ok x t
-
 /-- A changed result requires an accepted reply to the actual projection. -/
 private theorem accepted {grid : PhaseAdvice.Forecast}
     {comparison : PhaseAdvice.Comparison} {projected : Snapshot} {reply : Except String Snapshot.Plan}
@@ -347,63 +344,49 @@ public theorem changed_manifest
   unfold refineWithInput at action
   dsimp only at action
   split at action
-  · subst io; obtain ⟨hEq, _⟩ := EIO.pure_ok run; cases hEq; exfalso; exact changed (by simp [PhaseAdvice.Advice.result])
+  · subst io; cases (EIO.pure_ok run).1; exact absurd (by simp [PhaseAdvice.Advice.result]) changed
   split at action
   swap
-  · subst io; obtain ⟨hEq, _⟩ := EIO.pure_ok run; cases hEq; contradiction
+  · subst io; cases (EIO.pure_ok run).1; contradiction
   rename_i authority
   subst io
   obtain ⟨_, _, attempted, finished⟩ := EIO.bind_ok run
   obtain ⟨result, body, done⟩ := RecordingFile.caught attempted finished unavailable
-  obtain ⟨_, a, verified, body⟩ := EIO.bind_ok body
-  obtain ⟨text, b, fileRead, body⟩ := EIO.bind_ok body
-  obtain ⟨raw, _, json, body⟩ := EIO.bind_ok body
-  obtain ⟨parse, rfl⟩ := IO.ofExcept_ok json
-  cases manifest : read input raw authority pool offers <;> rw [manifest] at body <;> dsimp only at body
-  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
-  rename_i record
-  obtain ⟨validity, estimate⟩ := record
-  dsimp only at body
-  cases built : Locality.forecast estimate incumbent <;> rw [built] at body <;> dsimp only at body
-  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
-  rename_i grid
-  change Returns _ b result t at body
-  split at body
-  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
-  rename_i comparison prepared
-  unfold Returns at body
-  cases sent : comparison.projection <;> rw [sent] at body <;> dsimp only at body
-  · cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
-  rename_i projected
-  obtain ⟨before, c, initial, body⟩ := EIO.bind_ok body
-  split at body
-  case isFalse => cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
-  rename_i start
-  obtain ⟨reply, d, solved, body⟩ := EIO.bind_ok body
-  obtain ⟨_, e, again, body⟩ := EIO.bind_ok body
-  obtain ⟨after, f, final, body⟩ := EIO.bind_ok body
-  split at body
-  case isFalse => cases (EIO.pure_ok body).1; exact absurd done.symm unavailable
-  rename_i finish
-  obtain ⟨hEq, rfl⟩ := EIO.pure_ok body
-  cases hEq
   cases done
-  obtain ⟨guard, origin, ready, stop, rows, parsed, snapshot, since, expiry, domain, identity, scope,
-    listed, rfl, earlier, priced⟩ := read_spec manifest
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at finish
-  obtain ⟨_, _, same, first, _⟩ := (ForecastGuard.accepts_expiring_iff { guard with originMs := some ready } _ _ _ expiry).mp start
-  obtain ⟨_, _, _, _, late⟩ := (ForecastGuard.accepts_expiring_iff { guard with originMs := some ready } _ _ _ expiry).mp finish.2
-  cases same
-  obtain ⟨plan, rfl, admissible⟩ := accepted prepared sent changed
-  obtain ⟨order, hard, cheaper⟩ := Locality.prefer_spec estimate
-    (.compared comparison ⟨grid, prepared⟩ (some plan)) valid
-  obtain ⟨old, new, was, now, less⟩ := cheaper changed
-  obtain ⟨xs, prior, rfl⟩ := Locality.total_sum was
-  obtain ⟨ys, next, rfl⟩ := Locality.total_sum now
-  exact ⟨authority, rfl, text, raw, rows, guard, origin, ready, before, after, stop, estimate,
-    grid, comparison, _, plan, a, b, c, d, e, verified, fileRead, parse, parsed, snapshot, since, expiry,
-    domain, identity, scope, listed, priced, fun _ => Locality.coverage built prepared sent,
-    built, prepared, sent, initial, solved, again, final, earlier, first, finish.1, late,
-    admissible, rfl, order, hard, xs, ys, prior, next, less⟩
+  apply Triple.of_ok body
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  all_goals
+    first
+    | (rename_i hret
+       have ht := hret
+       change (pure (Except.error (Locality.prefer _ _)) : IO (Except (PhaseAdvice.Advice offers.snapshot incumbent) (PhaseAdvice.Advice offers.snapshot incumbent))) _ = _ at ht
+       obtain ⟨rfl, rfl⟩ := EIO.pure_ok ht
+       have hmanifest := ‹read input _ authority pool offers = Except.ok (_, _)›
+       have hbuilt := ‹Locality.forecast _ incumbent = some _›
+       have hcomp := ‹PhaseAdvice.prepare offers.snapshot incumbent _ = Except.ok _›
+       have hproj := ‹PhaseAdvice.Comparison.projection _ = some _›
+       have hstart := ‹ForecastGuard.accepts _ offers.snapshot.id _ = true›
+       have hfin := ‹(decide (_ ≤ _) && ForecastGuard.accepts _ offers.snapshot.id _) = true›
+       obtain ⟨guard, origin, ready, stop, rows, parsed, snapshot, since, expiry, domain, identity, scope,
+         listed, rfl, earlier, priced⟩ := read_spec hmanifest
+       simp only [Bool.and_eq_true, decide_eq_true_eq] at hfin
+       obtain ⟨_, _, same, first, _⟩ := (ForecastGuard.accepts_expiring_iff { guard with originMs := some ready } _ _ _ expiry).mp hstart
+       obtain ⟨_, _, _, _, late⟩ := (ForecastGuard.accepts_expiring_iff { guard with originMs := some ready } _ _ _ expiry).mp hfin.2
+       cases same
+       obtain ⟨plan, rfl, admissible⟩ := accepted hcomp hproj changed
+       obtain ⟨order, hard, cheaper⟩ := Locality.prefer_spec _
+         (.compared _ ⟨_, hcomp⟩ (some plan)) valid
+       obtain ⟨old, new, was, now, less⟩ := cheaper changed
+       obtain ⟨xs, prior, rfl⟩ := Locality.total_sum was
+       obtain ⟨ys, next, rfl⟩ := Locality.total_sum now
+       exact ⟨authority, rfl, _, _, rows, guard, origin, ready, _, _, stop, _, _, _, _, plan,
+         _, _, _, _, _, by assumption, by assumption, by assumption, parsed, snapshot, since, expiry,
+         domain, identity, scope, listed, priced, fun _ => Locality.coverage hbuilt hcomp hproj,
+         hbuilt, hcomp, hproj, by assumption, by assumption, by assumption, by assumption, earlier,
+         first, hfin.1, late, admissible, rfl, order, hard, xs, ys, prior, next, less⟩)
+    | (have h := ‹(throw PhaseAdvice.Advice.unavailable : ExceptT (PhaseAdvice.Advice offers.snapshot incumbent) IO (PhaseAdvice.Advice offers.snapshot incumbent)) _ = _›
+       change (pure (Except.error PhaseAdvice.Advice.unavailable) : IO (Except (PhaseAdvice.Advice offers.snapshot incumbent) (PhaseAdvice.Advice offers.snapshot incumbent))) _ = _ at h
+       cases (EIO.pure_ok h).1
+       exact (unavailable rfl).elim)
 
 end Hydra.Controller.Planning.LocalityFile

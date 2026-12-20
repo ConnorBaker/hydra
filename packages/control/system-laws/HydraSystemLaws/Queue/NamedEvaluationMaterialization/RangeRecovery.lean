@@ -77,17 +77,17 @@ public theorem relay_fresh
     simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, cursor, unsealed]
   simp only [Remote.poll, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
     incomplete, Option.isSome_none] at poll
-  obtain ⟨answer, _, fresh, ret⟩ := EIO.bind_ok poll
-  cases answer with
-  | error => cases (EIO.pure_ok ret).1
-  | ok page =>
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok ret
+  apply Triple.of_ok poll
+  set_option experimental.vcgen true in vcgen
+  · simp_all
+  · rename_i cause u hpoll_eq _ hpage hEq hu
+    rw [hpage, hu] at hpoll_eq
     cases hEq
     let checkpoint : Hydra.Protocol.EvaluationPages.Cursor ByteArray IetsJournal.TerminalOutcome :=
       ⟨cursor.attempt, cursor.source, cursor.next, cursor.terminal⟩
-    obtain ⟨_, input, _, valid, rfl⟩ := Remote.Poll.fresh (before := checkpoint) fresh
+    obtain ⟨_, input, _, valid, rfl⟩ := Remote.Poll.fresh (before := checkpoint) hpoll_eq
     rw [← next]
-    convert fresh using 1
+    convert hpoll_eq using 1
     simp only at rows terminal
     simp [openPage, rows, terminal, valid.sameAttempt, valid.sameSource, valid.sameStart]
     exact ⟨rfl, rfl, rfl⟩
@@ -113,41 +113,19 @@ public theorem required_admission {page : Batch} {limit : Nat} {terminal : SQLit
       (IetsJournal.reader endpoint.reader).readPage work.attempt before.next limit x = .ok (.page page) y ∧
       CheckedPage journal grant work before page.reports y z ∧
       journal.accept grant before page.reports terminal z = .ok () t) := by
-  unfold admittedReader at read
-  obtain ⟨saved, x, pending, read⟩ := EIO.bind_ok read
-  cases saved with
-  | some pair =>
-    obtain ⟨rows, marker⟩ := pair
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok read
-    cases hEq
-    exact .inl ⟨rows, pending, rfl⟩
-  | none =>
-    obtain ⟨result, y, live, read⟩ := EIO.bind_ok read
-    cases result with
-    | page raw =>
-      dsimp only at read
-      split at read
-      · cases (EIO.pure_ok read).1
-        simp [exactStart] at *
-      generalize observed : Remote.validatePage work.attempt work.source before.next
-        before.terminal raw limit = answer at read
-      cases answer with
-      | error =>
-        cases (EIO.pure_ok read).1
-        cases observed.symm.trans valid
-      | ok marker =>
-        dsimp only at read
-        split at read
-        · cases (EIO.pure_ok read).1
-          cases Except.ok.inj (observed.symm.trans valid)
-          simp [active] at *
-        obtain ⟨⟨⟩, z, checked, read⟩ := EIO.bind_ok read
-        obtain ⟨⟨⟩, _, accepted, read⟩ := EIO.bind_ok read
-        obtain ⟨hEq, rfl⟩ := EIO.pure_ok read
-        cases hEq
-        cases Except.ok.inj (observed.symm.trans valid)
-        exact .inr ⟨x, y, z, pending, live, checked, accepted⟩
-    | _ => cases (EIO.pure_ok read).1
+  dsimp only [CheckedPage]
+  apply Triple.of_ok read
+  unfold admittedReader
+  set_option experimental.vcgen true in vcgen
+  · simp_all
+    grind
+  all_goals revert active
+  all_goals simp_all
+  all_goals first
+    | grind
+    | (cases ‹Option (Array Row × SQLite.Seal)› with
+      | none => simp
+      | some p => exact absurd rfl (‹∀ rows terminal, _ ≠ some (rows, terminal)› p.1 p.2))
 
 /-- The raw reader reply and its normalized marker, with the actual
 admission calls. A pending answer may be wider than this visit. Its
@@ -180,44 +158,36 @@ public theorem poll_admission {page input : Batch} {limit : Nat}
     (active : (page.reports.isEmpty && page.terminal.isNone) = false) :
     PollAdmission endpoint journal grant work before limit s t input page := by
   refine ⟨polled, read, ?_⟩
-  unfold Remote.pollFresh at polled
-  split at polled
-  · cases (EIO.pure_ok polled).1
-  erw [EIO.bind_of_ok _ read] at polled
-  dsimp only at polled
-  split at polled
-  · cases (EIO.pure_ok polled).1
-  rename_i start
-  have exactStart : input.start = before.next := by simpa using start
-  generalize valid : Remote.validatePage work.attempt work.source before.next before.terminal
-    input limit = answer at polled
-  have polled' := (EIO.pure_ok polled).1
-  cases answer with
-  | error => cases polled'
-  | ok marker =>
-    have normalized : page = {input with terminal := marker} := by
+  obtain ⟨exactStart, marker, valid, rfl⟩ : input.start = before.next ∧
+      ∃ marker, Remote.validatePage work.attempt work.source before.next before.terminal input limit = .ok marker ∧
+        page = {input with terminal := marker} := by
+    apply Triple.of_ok polled
+    unfold Remote.pollFresh
+    set_option experimental.vcgen true in vcgen <;> simp_all [bind, Except.bind]
+    cases valid : Remote.validatePage work.attempt work.source before.next before.terminal input limit with
+    | error => simp_all
+    | ok marker =>
+      simp_all [pure, Except.pure]
       cases marker with
-      | none => cases polled'; rfl
+      | none => simp_all
       | some m =>
-        simp only [bind, Except.bind] at polled'
-        split at polled' <;> cases polled'
-        rfl
-    subst page
-    refine ⟨exactStart, rfl, rfl, ?_⟩
-    rcases required_admission (endpoint := endpoint) read exactStart valid active with
-      ⟨rows, pending, prefixRows⟩ | live
-    · refine .inl ⟨rows, pending, prefixRows, ?_⟩
-      dsimp only
-      rw [prefixRows]
-      simp
-      by_cases h : limit ≤ rows.size
-      · rw [Nat.min_eq_left h, Array.extract_append_extract]
-        simp [Nat.max_eq_right h]
-      · have le : rows.size ≤ limit := by omega
-        simp [Nat.min_eq_right le]
-        apply Array.toList_inj.mp
-        simp [List.take_of_length_le (show rows.toList.length ≤ limit by simpa)]
-    · exact .inr live
+        have h := ‹(if _ then _ else _) = Except.ok page›
+        split at h <;> cases h; rfl
+  refine ⟨exactStart, rfl, valid, ?_⟩
+  rcases required_admission (endpoint := endpoint) read exactStart valid active with
+    ⟨rows, pending, prefixRows⟩ | live
+  · refine .inl ⟨rows, pending, prefixRows, ?_⟩
+    dsimp only
+    rw [prefixRows]
+    simp
+    by_cases h : limit ≤ rows.size
+    · rw [Nat.min_eq_left h, Array.extract_append_extract]
+      simp [Nat.max_eq_right h]
+    · have le : rows.size ≤ limit := by omega
+      simp [Nat.min_eq_right le]
+      apply Array.toList_inj.mp
+      simp [List.take_of_length_le (show rows.toList.length ≤ limit by simpa)]
+  · exact .inr live
 
 /-- Even a key learned through a hidden effect has a specific admission
 path at its first answer. The same poll ends where the registration pass
@@ -270,7 +240,6 @@ public theorem Admission.poll {x y : World}
   obtain ⟨n, marker⟩ := before
   change marker = none at unsealed
   subst marker
-  let pos : SQLite.Position := ⟨n, none⟩
   have rawRead : (IetsJournal.reader endpoint.reader).readPage work.attempt n 1 x =
       .ok (.page (openPage work n event)) y := by
     obtain ⟨_, page, read, _, same⟩ := Remote.Poll.fresh
@@ -281,29 +250,18 @@ public theorem Admission.poll {x y : World}
       .ok none := by
     simp [Remote.validatePage, openPage, bind, Except.bind]
     rfl
-  have read : (admittedReader journal grant work pos endpoint.reader).readPage work.attempt n 1 s =
+  have read : (admittedReader journal grant work ⟨n, none⟩ endpoint.reader).readPage work.attempt n 1 s =
       .ok (.page (openPage work n event)) t := by
+    apply Triple.ok_of
     unfold admittedReader
-    dsimp only
-    rcases admitted with ⟨unread, z, checked, saved⟩ | replay
-    · erw [EIO.bind_of_ok _ unread]
-      dsimp only [pos]
-      erw [EIO.bind_of_ok _ rawRead]
-      simp only [show (openPage work n event).start = n from rfl, bne_self_eq_false,
-        Bool.false_eq_true, ↓reduceIte, valid]
-      simp only [show (openPage work n event).reports.isEmpty = false from rfl, Bool.false_and,
-        Bool.false_eq_true, ↓reduceIte]
-      unfold CheckedPage at checked
-      erw [EIO.bind_of_ok _ checked, EIO.bind_of_ok _ saved]
-      exact EIO.pure_eq _ t
-    · erw [EIO.bind_of_ok _ replay]
-      exact EIO.pure_eq _ t
+    rcases admitted with ⟨unread, z, checked, saved⟩ | replay <;>
+      (set_option experimental.vcgen true in vcgen
+       all_goals simp_all [CheckedPage, openPage]
+       all_goals grind)
+  apply Triple.ok_of
   unfold Remote.pollFresh
-  simp only [show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ read]
-  simp only [show (openPage work n event).start = n from rfl, bne_self_eq_false,
-    Bool.false_eq_true, ↓reduceIte, valid]
-  exact EIO.pure_eq _ t
+  set_option experimental.vcgen true in vcgen
+  all_goals simp_all [openPage, bind, Except.bind, pure, Except.pure]
 
 variable {registrations : RegistrationSource} {store : Store} {resolve : String → Option (Endpoint ε)}
     {config : Config} {a b c : World}
