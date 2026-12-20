@@ -96,11 +96,8 @@ public theorem project_two_reports_comm [DecidableEq Name] [DecidableEq Job] [De
   by_cases atRight : right = position
   · subst position
     exact keptRight.trans (rightPresent.symm.trans (Reports.receive_other _ _ _ _ _ _ distinct).symm)
-  calc
-    _ = afterLeft.positions[position]? := Reports.receive_other _ _ _ _ _ _ atRight
-    _ = state.reports.positions[position]? := Reports.receive_other _ _ _ _ _ _ atLeft
-    _ = afterRight.positions[position]? := (Reports.receive_other _ _ _ _ _ _ atRight).symm
-    _ = _ := (Reports.receive_other _ _ _ _ _ _ atLeft).symm
+  rw [Reports.receive_other _ _ _ _ _ _ atRight, Reports.receive_other _ _ _ _ _ _ atLeft,
+    Reports.receive_other _ _ _ _ _ _ atLeft, Reports.receive_other _ _ _ _ _ _ atRight]
 
 private theorem first_report_retained (source : InputObservation Unit Unit Unit)
     (first second : Nat) (different : first ≠ second) (answer other : Bool) :
@@ -257,21 +254,14 @@ public theorem ready_iff_all_positions [DecidableEq Name] [DecidableEq Job] [Dec
     (State.initial.run xs).ready = some m ↔
     .ended m ∈ xs ∧ ∀ i < m.reportCount, ∃ n a, .report i n a ∈ xs := by
   have marker : (State.initial.run xs).marker = some m ↔ .ended m ∈ xs := retains_iff_mem h (.ended m)
+  have row (i : Nat) (n : Name) (a : Except Diagnostic Job) :
+      (State.initial.run xs).reports.positions[i]? = some (n, a) ↔ .report i n a ∈ xs :=
+    retains_iff_mem h (.report i n a)
   rw [State.ready_some_iff, marker, Reports.complete_iff]
-  constructor
-  · rintro ⟨arrived, complete⟩
-    refine ⟨arrived, fun i inside => ?_⟩
-    obtain ⟨⟨n, a⟩, entry⟩ := Option.isSome_iff_exists.mp ((complete i).mpr inside)
-    exact ⟨n, a, (retains_iff_mem h (.report i n a)).mp entry⟩
-  · rintro ⟨arrived, all⟩
-    refine ⟨arrived, fun i => ?_⟩
-    rw [Option.isSome_iff_exists]
-    constructor
-    · rintro ⟨⟨n, a⟩, entry⟩
-      exact h.2 m i n a arrived ((retains_iff_mem h (.report i n a)).mp entry)
-    · intro inside
-      obtain ⟨n, a, mem⟩ := all i inside
-      exact ⟨(n, a), (retains_iff_mem h (.report i n a)).mpr mem⟩
+  refine and_congr_right fun arrived => ?_
+  simp only [Option.isSome_iff_exists, Prod.exists, row]
+  exact ⟨fun all i inside => (all i).mpr inside, fun all i =>
+    ⟨fun ⟨n, a, mem⟩ => h.2 m i n a arrived mem, fun inside => all i inside⟩⟩
 
 /-- A compatible repeat at another ordinal gives the same open discovery.
 Under the same suffix only the receiver already holding position zero
@@ -316,9 +306,7 @@ public theorem positions_matter (source : InputObservation Id Key Provenance) :
   rw [ready_iff_all_positions valid, ne_eq, ready_iff_all_positions (valid.subset sub)]
   constructor
   · refine ⟨by simp, fun i lt => ⟨(), .ok (), ?_⟩⟩
-    change i < 2 at lt
-    have : i = 0 ∨ i = 1 := by omega
-    rcases this with rfl | rfl <;> simp [first, second]
+    rcases (show i = 0 ∨ i = 1 by change i < 2 at lt; omega) with rfl | rfl <;> simp [first, second]
   · intro h
     obtain ⟨_, _, row⟩ := h.2 0 (by decide)
     simp [second] at row

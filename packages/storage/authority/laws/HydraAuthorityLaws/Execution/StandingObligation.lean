@@ -297,11 +297,8 @@ public theorem retire_after_ack_iff (receipts : Set (Key × Occurrence)) :
     simp only [StandingPolicy.mem_image_iff_reasons, Set.nonempty_def, StandingPolicy.mem_reasons_iff,
       owing, TwoStageLedger.Journal.recover_acknowledge, TwoStageLedger.Queue.acknowledge, Set.mem_ofPred_eq,
       Set.mem_sdiff, liveReasons]
-    constructor
-    · rintro ⟨k, live, c, ⟨due, unpaid⟩, window⟩
-      exact ⟨(k, c), ⟨live, due, window⟩, unpaid⟩
-    · rintro ⟨⟨k, c⟩, ⟨live, due, window⟩, unpaid⟩
-      exact ⟨k, live, c, ⟨due, unpaid⟩, window⟩
+    exact ⟨fun ⟨k, l, c, ⟨d, u⟩, w⟩ => ⟨(k, c), ⟨l, d, w⟩, u⟩,
+      fun ⟨⟨k, c⟩, ⟨l, d, w⟩, u⟩ => ⟨k, l, c, ⟨d, u⟩, w⟩⟩
   simp [reconcile, missing, Phase.advance]
 
 /-- At a fixed observation, a recovered check permits no premature
@@ -319,11 +316,8 @@ public theorem retirement_safe_iff
           .quiescent) ↔
     liveReasons policy original now active work ⊆ liveReasons index recovered now active work := by
   simp only [retire_after_ack_iff]
-  constructor
-  · intro safe
-    exact safe active Set.Subset.rfl _ Set.Subset.rfl
-  · rintro cover survivors sub receipts done event ⟨remaining, live⟩
-    exact done ⟨remaining, (cover ⟨sub remaining, live⟩).2⟩
+  exact ⟨fun safe => safe active .rfl _ .rfl,
+    fun cover _ sub _ done _ ⟨r, l⟩ => done ⟨r, (cover ⟨sub r, l⟩).2⟩⟩
 
 /-- A recovered check covering an unacknowledged survivor changes no
 execution phase, even when interruption would otherwise be permitted. -/
@@ -398,14 +392,10 @@ public theorem MatchesUnpaid.replay {E : Type*} {original recovered : Journal E}
   | cons change rest ih =>
     apply ih
     cases change with
-    | record batch =>
-      intro unpaid
-      obtain ⟨absent, recorded⟩ := same unpaid
-      exact ⟨absent, or_congr recorded Iff.rfl⟩
-    | acknowledge receipts =>
-      intro unpaid
-      obtain ⟨absent, recorded⟩ := same (fun h => unpaid (.inl h))
-      exact ⟨fun h => h.elim absent (fun got => unpaid (.inr ⟨got.1, recorded.mpr got.2⟩)), recorded⟩
+    | record => exact fun unpaid => have ⟨a, r⟩ := same unpaid; ⟨a, or_congr r .rfl⟩
+    | acknowledge =>
+      exact fun unpaid => have ⟨a, r⟩ := same fun h => unpaid (.inl h);
+        ⟨fun h => h.elim a fun g => unpaid (.inr ⟨g.1, r.mpr g.2⟩), r⟩
 
 /-- Exactly the information needed to preserve this pending occurrence
 through every common finite sequence of records and receipt attempts.
@@ -418,12 +408,10 @@ public theorem pending_after_replay_iff {E : Type*} (original recovered : Journa
   constructor
   · intro transfer unpaid
     have late := transfer [.record {e}] ⟨.inr rfl, unpaid⟩
-    refine ⟨late.2, fun occurred => (transfer [] ⟨occurred, unpaid⟩).1, ?_⟩
-    intro extra
+    refine ⟨late.2, fun occ => (transfer [] ⟨occ, unpaid⟩).1, fun extra => ?_⟩
     by_contra absent
-    have seen := transfer [.acknowledge {e}, .record {e}]
-      ⟨.inr rfl, fun h => h.elim unpaid (fun ack => absent ack.2)⟩
-    exact seen.2 (.inr ⟨rfl, extra⟩)
+    exact (transfer [.acknowledge {e}, .record {e}]
+      ⟨.inr rfl, fun h => h.elim unpaid (fun ack => absent ack.2)⟩).2 (.inr ⟨rfl, extra⟩)
   · intro same changes pending
     obtain ⟨absent, recorded⟩ := same.replay changes pending.2
     exact ⟨recorded.mp pending.1, absent⟩
@@ -498,10 +486,8 @@ public theorem surplus_loses_start (owner other : Key) (different : other ≠ ow
   have supported : () ∈ (owing terms (after original) 1).image remaining :=
     ⟨other, by simp [withdrawn], (), pending, Nat.zero_le _, Nat.lt_succ_self _, trivial⟩
   have stopped : () ∉ (owing terms (after recovered) 1).image remaining := by
-    rintro ⟨k, member, u, due, _⟩
-    have same : k = other := by simpa [withdrawn] using member
-    subst k
-    exact due.2 receipt
+    rintro ⟨k, member, _, due, _⟩
+    simp [withdrawn] at member; subst k; exact due.2 receipt
   refine ⟨⟨rfl, rfl⟩, ?_, pending, receipt, ?_, ?_⟩
   · rintro e ⟨member, due, window⟩
     exact ⟨member, pending_record.mpr ⟨.inl due.1, due.2⟩, window⟩
@@ -528,26 +514,23 @@ public theorem pending_after_known_replay_iff {E : Type*} (original recovered : 
   · intro transfer
     refine ⟨transfer [] trivial, fun e receipt => ?_⟩
     by_contra absent
-    have late := transfer [.record {e}] trivial (show e ∈ (original.record {e}).pending from
-      ⟨.inr rfl, absent⟩)
-    exact late.2 receipt
+    exact (transfer [.record {e}] trivial (show e ∈ (original.record {e}).pending from
+      ⟨.inr rfl, absent⟩)).2 receipt
   · rintro ⟨pending, receipts⟩ changes known
     induction changes generalizing original recovered with
     | nil => exact pending
     | cons change rest ih =>
       cases change with
       | record batch =>
-        apply ih (original.record batch) (recovered.record batch) _ receipts known
-        rintro e ⟨occurred, unpaid⟩
-        exact ⟨occurred.elim (fun old => .inl (pending ⟨old, unpaid⟩).1) Or.inr,
-          fun h => unpaid (receipts h)⟩
+        exact ih _ _ (fun e ⟨occ, unpaid⟩ =>
+          ⟨occ.elim (fun o => .inl (pending ⟨o, unpaid⟩).1) .inr, fun h => unpaid (receipts h)⟩)
+          receipts known
       | acknowledge batch =>
         rw [KnownReceipts] at known
-        apply ih (original.acknowledge batch) (recovered.acknowledge batch) _
-          (Set.union_subset_union receipts (fun _ h => ⟨h.1, known.1 h.1⟩)) known.2
-        rintro e ⟨occurred, unpaid⟩
-        have prior := pending (show e ∈ original.pending from ⟨occurred, fun h => unpaid (.inl h)⟩)
-        exact ⟨prior.1, fun h => h.elim prior.2 (fun ack => unpaid (.inr ⟨ack.1, occurred⟩))⟩
+        exact ih _ _ (fun e ⟨occ, unpaid⟩ =>
+          have p := pending ⟨occ, fun h => unpaid (.inl h)⟩
+          ⟨p.1, fun h => h.elim p.2 fun ack => unpaid (.inr ⟨ack.1, occ⟩)⟩)
+          (Set.union_subset_union receipts fun _ h => ⟨h.1, known.1 h.1⟩) known.2
 
 end Replay
 
@@ -584,21 +567,18 @@ public theorem stop_through_iff {horizon : Nat}
   · intro safe event pending live supported bound nonempty
     by_contra late
     have empty := stop_iff_no_live.mp
-      (safe (policy.opens event) (Nat.le_of_not_ge late) bound active Set.Subset.rfl journal Set.Subset.rfl)
+      (safe (policy.opens event) (Nat.le_of_not_ge late) bound active .rfl journal .rfl)
     have due : event ∈ liveReasons policy journal (policy.opens event) active work :=
-      ⟨live, pending, Nat.le_refl _, nonempty, supported⟩
-    rw [empty] at due
-    exact due
+      ⟨live, pending, le_rfl, nonempty, supported⟩
+    rw [empty] at due; exact due
   · intro noOpening effect le bound survivors activeSub later pendingSub
-    apply stop_iff_no_live.mpr
-    apply Set.eq_empty_iff_forall_notMem.mpr
+    refine stop_iff_no_live.mpr (Set.eq_empty_iff_forall_notMem.mpr ?_)
     rintro event ⟨remains, pending, opened, expires, supported⟩
     have early := noOpening event (pendingSub pending) (activeSub remains) supported
       (opened.trans bound) (Nat.lt_of_le_of_lt opened expires)
     have due : event ∈ liveReasons policy journal now active work :=
       ⟨activeSub remains, pendingSub pending, early, Nat.lt_of_le_of_lt le expires, supported⟩
-    rw [checked] at due
-    exact due
+    rw [checked] at due; exact due
 
 /-- After one owner withdraws, the survivor's already recorded window
 can open between checking and stopping. The journal, the surviving

@@ -156,26 +156,19 @@ public theorem decision_safe {accept : Work → Outcome → Bool} {s next : Scop
     result = .committed ∧ next.reservation = s.reservation ∧
     next.completion.authority c.key = .terminal 0 outcome := by
   unfold decideJob at answered
-  split at answered
-  · rename_i permit
-    cases answered
-    refine ⟨permit.1, permit.2, ?_, rfl, ?_⟩
-    all_goals
-      have current := permit.2
-      unfold GrantRecovery.State.pendingDispatch at current
-      split at current
-      · rename_i assignment op record assigned granted
-        split at current
-        · rename_i matching
-          have worker := congrArg GrantRecovery.Dispatch.claimant (Option.some.inj current)
-          have zero := congrArg GrantRecovery.Dispatch.assignment (Option.some.inj current)
-          simp only at worker zero
-          subst assignment
-          simp [GrantRecovery.State.resolve, assigned, granted, matching, worker,
-            Authorized.State.resolve]
-        · cases current
-      · cases current
-  · cases answered
+  split at answered <;> cases answered
+  rename_i permit
+  have current := permit.2
+  unfold GrantRecovery.State.pendingDispatch at current
+  split at current <;> try cases current
+  split at current <;> try cases current
+  rename_i assignment _ _ assigned granted matching
+  have worker := congrArg GrantRecovery.Dispatch.claimant (Option.some.inj current)
+  have zero := congrArg GrantRecovery.Dispatch.assignment (Option.some.inj current)
+  simp only at worker zero
+  subst assignment
+  simp [permit.1, permit.2, GrantRecovery.State.resolve, assigned, granted, matching, worker,
+    Authorized.State.resolve]
 
 variable [Fintype R]
 
@@ -235,15 +228,9 @@ public theorem admit {s : Scope R} {c : Candidate} (ready : Ready s c) : Admitte
       c.call 0 [] ready.1 granted (by simp)
   have installed := (s.fresh_grant_installs Context.limit Context.charge authorize eligible
     c.key c.operation c.call.request 0 ready.1 granted).1
-  refine ⟨granted, live, ?_, ?_, ?_⟩
-  · unfold submit
-    rw [installed]
-    simp [Candidate.call]
-  · unfold submit
-    rw [installed]
-    exact ok.2.2.2.2.2
-  · unfold GrantAuthorization.start
-    exact ite_eq_left ⟨ready.1, granted, by simp [Candidate.call], by simp⟩
+  refine ⟨granted, live, by rw [submit, installed]; simp [Candidate.call],
+    by rw [submit, installed]; exact ok.2.2.2.2.2,
+    ite_eq_left ⟨ready.1, granted, by simp [Candidate.call], by simp⟩⟩
 
 /-- An accepted positive report and an output listed in it suffice for
 selection at the original source, without a finish observation. -/
@@ -360,17 +347,15 @@ public theorem turn (run : ωSequence (Frame R n)) (start : Nat) (i : Fin (n + 1
     ∃ t, start ≤ t ∧ t < start + (n + 1) ∧ visit rotating run t = some i := by
   let base := start / (n + 1) * (n + 1)
   have repr : start % (n + 1) + base = start := by
-    unfold base
-    rw [Nat.mul_comm]
-    exact Nat.mod_add_div _ _
+    dsimp [base]
+    rw [Nat.mul_comm, Nat.mod_add_div]
   have bound := Nat.mod_lt start (show 0 < n + 1 by omega)
-  by_cases before : start % (n + 1) ≤ i.val
-  · refine ⟨i.val + base, by omega, by omega, congrArg some (Fin.ext ?_)⟩
-    change (i.val + base) % (n + 1) = i.val
-    simp [base, Nat.mod_eq_of_lt i.isLt]
-  · refine ⟨i.val + base + (n + 1), by omega, by omega, congrArg some (Fin.ext ?_)⟩
-    change (i.val + base + (n + 1)) % (n + 1) = i.val
-    simp [base, Nat.mod_eq_of_lt i.isLt]
+  let t := if start % (n + 1) ≤ i.val then i.val + base else i.val + base + (n + 1)
+  refine ⟨t, by dsimp [t]; split <;> omega, by dsimp [t]; split <;> omega,
+    congrArg some (Fin.ext ?_)⟩
+  change t % (n + 1) = i.val
+  dsimp [t]
+  split <;> simp [base, Nat.mod_eq_of_lt i.isLt]
 
 /-- The one-candidate projection, including its actual readiness, whether
 it is visited, and the phase of the cited discovery. -/

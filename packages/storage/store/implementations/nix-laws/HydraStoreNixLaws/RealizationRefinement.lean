@@ -58,6 +58,10 @@ public theorem Bundle.checkDemand_iff {terminal : Bundle} {names : List String} 
     · exact .inr (siblings name path seen asked)
     · exact .inl (fun present => asked (List.contains_iff_mem.mp present))
 
+private theorem except_bind_ok {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {b : β}
+    (h : (x >>= f) = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
+  cases x <;> simp_all [Bind.bind, Except.bind]
+
 private theorem addPath_lookup
     {derivation : String} {paths next : PathTable} {named : String × String}
     (added : addPath derivation paths named = .ok next)
@@ -69,20 +73,14 @@ private theorem addPath_lookup
     simp [addPath, known] at added
     subst next
     by_cases same : key = (derivation, named.1)
-    · subst key
-      simp [known, eq_comm]
-    · have reversed : (derivation, named.1) ≠ key := Ne.symm same
-      simp only [Std.HashMap.getElem?_insert, beq_iff_eq, ite_eq_right reversed, same, false_and, or_false]
+    · subst key; simp [known, eq_comm]
+    · simp [Std.HashMap.getElem?_insert, Ne.symm same, same]
   | some previous =>
     by_cases same : previous = named.2
     · subst previous
       simp [addPath, known] at added
       subst next
-      constructor
-      · exact Or.inl
-      · rintro (old | ⟨rfl, rfl⟩)
-        · exact old
-        · exact known
+      exact ⟨Or.inl, by rintro (old | ⟨rfl, rfl⟩); exacts [old, known]⟩
     · simp [addPath, known, same] at added
 
 private theorem addPaths_lookup
@@ -97,16 +95,12 @@ private theorem addPaths_lookup
     subst next
     simp
   | cons first rest ih =>
-    cases step : addPath derivation paths first with
-    | error cause =>
-      simp [List.foldlM_cons, step, Bind.bind, Except.bind] at added
-    | ok middle =>
-      simp only [List.foldlM_cons, step, Bind.bind, Except.bind] at added
-      rw [ih added, addPath_lookup step]
-      cases first with
-      | mk firstName firstPath =>
-        simp only [Prod.mk.injEq, List.mem_cons]
-        grind
+    rw [List.foldlM_cons] at added
+    obtain ⟨middle, step, added⟩ := except_bind_ok added
+    rw [ih added, addPath_lookup step]
+    cases first
+    simp only [Prod.mk.injEq, List.mem_cons]
+    grind
 
 private theorem Observations.accept_data
     {state next : Observations} {bundle : Bundle} (accepted : state.accept bundle = .ok next) :
@@ -116,18 +110,11 @@ private theorem Observations.accept_data
   unfold Observations.accept at accepted
   split at accepted
   next yes =>
+    obtain ⟨paths, result, hPure⟩ := except_bind_ok accepted
+    cases hPure
     simp only [Bool.and_eq_true, beq_iff_eq] at yes
-    cases result : bundle.outputs.toList.foldlM (addPath bundle.derivationPath) state.paths with
-    | error cause =>
-      simp [result, Bind.bind, Except.bind] at accepted
-    | ok paths =>
-      simp [result, Bind.bind, Except.bind, Pure.pure, Except.pure] at accepted
-      have client : bundle.client = state.client := by
-        obtain ⟨executable, store⟩ := yes.1
-        exact congrArg₂ Nix.Client.mk executable store
-      exact ⟨paths, rfl, accepted.symm, client, yes.2⟩
-  next =>
-    simp [Bind.bind, Except.bind] at accepted
+    exact ⟨paths, result, rfl, congrArg₂ Nix.Client.mk yes.1.1 yes.1.2, yes.2⟩
+  next => simp [Bind.bind, Except.bind] at accepted
 
 /-- Acceptance changes the lookup by exactly the reported bindings, under
 the same scope. The disjunction includes old readings and the entire bundle. -/
@@ -165,13 +152,8 @@ public theorem Observations.accept_derivation_iff
     next.asDerivation path = some path ↔ state.asDerivation path = some path ∨ path = bundle.derivationPath := by
   obtain ⟨_, _, rfl, _, _⟩ := Observations.accept_data accepted
   simp only [Observations.asDerivation, Std.HashSet.mem_insert, beq_iff_eq]
-  by_cases old : path ∈ state.derivations <;> by_cases equal : path = bundle.derivationPath
-  · subst path
-    simp [old]
-  · simp [old, Ne.symm equal]
-  · subst path
-    simp [old]
-  · simp [old, equal, Ne.symm equal]
+  by_cases old : path ∈ state.derivations <;> by_cases equal : path = bundle.derivationPath <;>
+    simp_all [Ne.symm]
 
 /-- Every named output found in a successfully accepted bundle is supplied
 by the assembled interpretation. -/
@@ -203,36 +185,29 @@ private theorem observeChain_sound
     · exact (Hydra.Realization.Interpretation.extends_iff _ _).mpr (fun _ _ _ x => x)
     · exact Hydra.Realization.Interpretation.resolveChain_nil _ _ _
   | cons report rest recurse =>
-    cases observed : observeGeneratedBuild current report.outputName report.document report.report with
-    | error cause =>
-      simp [observeChain, observed, Bind.bind, Except.bind] at accepted
-    | ok child =>
-      cases merged : state.accept child with
-      | error cause =>
-        simp [observeChain, observed, merged, Bind.bind, Except.bind] at accepted
-      | ok next =>
-        simp only [observeChain, observed, merged, Bind.bind, Except.bind] at accepted
-        obtain ⟨later, laterDerivations, terminal, client, storeDir, tail⟩ :=
-          recurse accepted (Observations.accept_supplies merged)
-        have retains := (Hydra.Realization.Interpretation.extends_iff _ _).mp later
-        have old := (Hydra.Realization.Interpretation.extends_iff _ _).mp
-          (Observations.accept_extends merged)
-        have knownProducer := (Hydra.Realization.Interpretation.extends_iff _ _).mp hasCurrent
-        have headOutput : current.interpretation.output current.derivationPath report.outputName =
-            some child.derivationPath :=
-          (current.interpretation_output_iff _ _ _).mpr
-            ⟨rfl, Bundle.generatedDerivation_output (observeGeneratedBuild_sound observed).1⟩
-        have outputInResult := retains _ _ _ (old _ _ _ (knownProducer _ _ _ headOutput))
-        have childInResult := laterDerivations child.derivationPath
-          ((Observations.accept_derivation_iff merged child.derivationPath).mpr (.inr rfl))
-        have scope := Observations.accept_scope merged
-        refine ⟨?_, ?_, terminal, client.trans scope.1, storeDir.trans scope.2.1, ?_⟩
-        · exact (Hydra.Realization.Interpretation.extends_iff _ _).mpr
-            fun drv name path seen => retains drv name path (old drv name path seen)
-        · exact fun path previously => laterDerivations path
-            ((Observations.accept_derivation_iff merged path).mpr (.inl previously))
-        · simpa only [List.map_cons, Hydra.Realization.Interpretation.resolveChain_cons,
-            outputInResult, Option.bind_some, childInResult] using tail
+    obtain ⟨child, observed, accepted⟩ := except_bind_ok accepted
+    obtain ⟨next, merged, accepted⟩ := except_bind_ok accepted
+    obtain ⟨later, laterDerivations, terminal, client, storeDir, tail⟩ :=
+      recurse accepted (Observations.accept_supplies merged)
+    have retains := (Hydra.Realization.Interpretation.extends_iff _ _).mp later
+    have old := (Hydra.Realization.Interpretation.extends_iff _ _).mp
+      (Observations.accept_extends merged)
+    have knownProducer := (Hydra.Realization.Interpretation.extends_iff _ _).mp hasCurrent
+    have headOutput : current.interpretation.output current.derivationPath report.outputName =
+        some child.derivationPath :=
+      (current.interpretation_output_iff _ _ _).mpr
+        ⟨rfl, Bundle.generatedDerivation_output (observeGeneratedBuild_sound observed).1⟩
+    have outputInResult := retains _ _ _ (old _ _ _ (knownProducer _ _ _ headOutput))
+    have childInResult := laterDerivations child.derivationPath
+      ((Observations.accept_derivation_iff merged child.derivationPath).mpr (.inr rfl))
+    have scope := Observations.accept_scope merged
+    refine ⟨?_, ?_, terminal, client.trans scope.1, storeDir.trans scope.2.1, ?_⟩
+    · exact (Hydra.Realization.Interpretation.extends_iff _ _).mpr
+        fun drv name path seen => retains drv name path (old drv name path seen)
+    · exact fun path previously => laterDerivations path
+        ((Observations.accept_derivation_iff merged path).mpr (.inl previously))
+    · simpa only [List.map_cons, Hydra.Realization.Interpretation.resolveChain_cons,
+        outputInResult, Option.bind_some, childInResult] using tail
 
 /-- Successful chain validation binds the root and terminal outputs to
 one checked path interpretation, with the root's store scope, and resolves
@@ -246,18 +221,14 @@ public theorem observeGeneratedChain_sound
       result.observed.interpretation.resolveChain result.observed.asDerivation root.derivationPath
         (reports.map GeneratedReport.outputName) = some result.terminal.derivationPath := by
   unfold observeGeneratedChain at accepted
-  cases initialized : (Observations.empty root.client root.storeDir).accept root with
-  | error cause =>
-    simp [initialized, Bind.bind, Except.bind] at accepted
-  | ok initial =>
-    simp only [initialized, Bind.bind, Except.bind] at accepted
-    have rootInInitial := Observations.accept_supplies initialized
-    obtain ⟨later, _, terminal, client, storeDir, resolved⟩ := observeChain_sound accepted rootInInitial
-    have base := Observations.accept_scope initialized
-    have retainsRoot : root.interpretation.Extends result.observed.interpretation := by
-      rw [Hydra.Realization.Interpretation.extends_iff] at rootInInitial later ⊢
-      exact fun drv name path seen => later drv name path (rootInInitial drv name path seen)
-    exact ⟨retainsRoot, terminal, client.trans base.1, storeDir.trans base.2.1, resolved⟩
+  obtain ⟨initial, initialized, accepted⟩ := except_bind_ok accepted
+  have rootInInitial := Observations.accept_supplies initialized
+  obtain ⟨later, _, terminal, client, storeDir, resolved⟩ := observeChain_sound accepted rootInInitial
+  have base := Observations.accept_scope initialized
+  have retainsRoot : root.interpretation.Extends result.observed.interpretation := by
+    rw [Hydra.Realization.Interpretation.extends_iff] at rootInInitial later ⊢
+    exact fun drv name path seen => later drv name path (rootInInitial drv name path seen)
+  exact ⟨retainsRoot, terminal, client.trans base.1, storeDir.trans base.2.1, resolved⟩
 
 /-- A terminal output in a checked transcript agrees with resolving the
 whole generated chain, then reading that output in the combined interpretation. -/

@@ -79,23 +79,14 @@ These facts do not require that the controller heard a response. -/
 public theorem Event.step (ran : e.Ran worker o) (verified : Prop) :
     Step verified e.action.before e.action.command e.action.after := by
   obtain ⟨_, journal, result⟩ := ran
-  cases h : e.action with
-  | bind inserted p =>
-    rw [h] at result
-    have defined : p ≠ .held := result.2.2
-    cases inserted
-    · exact .rebound p defined
-    · cases p <;> first | exact .bound | exact .rebound _ defined
-  | observe p => exact .observed _
-  | start p reply =>
-    rw [h] at result
-    cases reply with
-    | started =>
-      have pending := Worker.start_pending result.1 journal result.2
-      subst p
-      exact .started .pending
-    | existing | unavailable =>
-      cases p <;> first | exact .preflightRefused | exact .started _
+  cases h : e.action <;> rw [h] at result
+  · cases ‹Bool›
+    · exact .rebound _ result.2.2
+    · cases ‹Phase› <;> first | exact .bound | exact .rebound _ result.2.2
+  · cases ‹StartResult› with
+    | started => obtain rfl := Worker.start_pending result.1 journal result.2; exact .started .pending
+    | existing | unavailable => cases ‹Phase› <;> first | exact .preflightRefused | exact .started _
+  · exact .observed _
 
 /-- Ordered handlers for one worker. Consecutive calls must sample the
 phase left by the previous handler. No continuity across workers follows
@@ -267,23 +258,19 @@ private theorem active_replies {events : List Event} {present : Bool}
     have read := kept head (by simp)
     have first : head.action = .observe .active ∨ head.action = .bind false .active ∨
         head.action = .start .active (if present then .existing else .unavailable) := by
-      cases h : head.action with
-      | observe p => exact .inl (by rw [h] at before; rw [show p = .active from before])
-      | bind inserted p =>
-        rw [h] at read before
-        have same : inserted = false := read
-        subst inserted
-        exact .inr (.inl (by rw [show p = .active from before]))
-      | start p result =>
-        rw [h] at read before ran
-        have same : p = .active := before
-        subst p
+      cases h : head.action <;> rw [h] at ran before
+      · rw [h] at read
+        obtain rfl := (read : _ = false)
+        exact .inr (.inl (congrArg _ before))
+      · obtain rfl := (before : _ = Phase.active)
+        rw [h] at read
         exact .inr (.inr (by rw [Worker.active_retry ran.1 ran.2 read]))
+      · exact .inl (congrArg _ before)
     have after : head.action.after = .active := by
-      rcases first with obs | bound | start
-      · rw [obs]; rfl
-      · rw [bound]; rfl
-      · rw [start]; split <;> rfl
+      rcases first with h | h | h <;> rw [h]
+      · rfl
+      · rfl
+      · by_cases hp : present = true <;> simp [hp, Action.after]
     rw [after] at tail
     intro e mem
     rcases List.mem_cons.mp mem with rfl | later

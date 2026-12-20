@@ -65,25 +65,14 @@ public theorem withLocalService_forgets (config : Config) (use : Service → IO 
     (planner : Option Planner) :
     withLocalService config (use ∘ forgetTriggerId) planner =
       withLocalService config use planner := by
+  have bind_congr_ok {α β} {x : IO α} {f g : α → IO β} {u}
+      (h : ∀ a v, x u = .ok a v → f a v = g a v) : (x >>= f) u = (x >>= g) u := by
+    rw [EIO.bind_eq, EIO.bind_eq]; cases hx : x u <;> simp_all
   unfold withLocalService
   congr 1
   funext processes s
-  cases h : config.runtime (some processes) planner s with
-  | error e u =>
-    rw [EIO.bind_of_error _ h, EIO.bind_of_error _ h]
-  | ok runtime u =>
-    rw [EIO.bind_of_ok _ h, EIO.bind_of_ok _ h]
-    cases log : config.logReader u with
-    | error e v =>
-      rw [EIO.bind_of_error _ log, EIO.bind_of_error _ log]
-    | ok reader v =>
-      rw [EIO.bind_of_ok _ log, EIO.bind_of_ok _ log]
-      cases next : openWith config.jobsets runtime reader config.progressDispatch v with
-      | error e w =>
-        rw [EIO.bind_of_error _ next, EIO.bind_of_error _ next]
-      | ok service w =>
-        rw [EIO.bind_of_ok _ next, EIO.bind_of_ok _ next]
-        simp [Function.comp, openWith_forgets next]
+  refine bind_congr_ok fun runtime u _ => bind_congr_ok fun reader v _ =>
+    bind_congr_ok fun service w next => by simp [Function.comp, openWith_forgets next]
 
 /-- With no planner supplied, successful setup excludes any configured
 planner endpoint. Without a roster the runtime reports tool evaluation
@@ -172,16 +161,13 @@ private theorem replan {workers : Array Worker} {planner : Planner} {pool : Pool
   · exfalso; apply Triple.of_ok opened; vcgen
   · rename_i nonempty
     rw [ite_eq_right nonempty]
-    obtain ⟨x, u, valid, opened⟩ := EIO.bind_ok opened
-    rw [EIO.bind_of_ok _ valid]
+    obtain ⟨_, u, valid, opened⟩ := EIO.bind_ok opened
     obtain ⟨state, v, fresh, opened⟩ := EIO.bind_ok opened
-    rw [EIO.bind_of_ok _ fresh]
     obtain ⟨changed, w, ready, opened⟩ := EIO.bind_ok opened
-    rw [EIO.bind_of_ok _ ready]
     have hp : pool = { workers := workers, planner := planner, state := state, changed := changed } ∧ w = t := by
       apply Triple.of_ok opened; vcgen <;> subst_vars <;> rfl
     obtain ⟨rfl, rfl⟩ := hp
-    apply Triple.ok_of; vcgen
+    rw [EIO.bind_of_ok _ valid, EIO.bind_of_ok _ fresh, EIO.bind_of_ok _ ready, EIO.pure_eq]
 
 /-- Without a configured planner endpoint the library can still install
 arbitrary advice. For a configured roster, injecting a planner preserves
@@ -218,24 +204,7 @@ public theorem Config.runtime_injected {config : Config} {processes : Option Hyd
       simp only [absent, Option.isSome, Bool.false_and, Bool.false_eq_true, ↓reduceIte,
         Option.elim]
       rw [EIO.bind_of_ok _ used]
-      have hret : (pure {
-            evaluate := (config.tools.runtime processes).evaluate
-            dispatch := { base with planner := other }.dispatch config.tools.nix ⟨config.tools.nixStore, config.tools.store⟩ config.tools.storeDir
-            workerName := fun bundle => workers.find? (fun w => w.store == bundle.client.store) |>.map (·.name)
-            dispatchFrom := some fun origin => { base with planner := other }.dispatch config.tools.nix ⟨config.tools.nixStore, origin⟩ config.tools.storeDir
-            machines := directMachines workers { base with planner := other }
-            topology := some ⟨.tool, .pool, .advisory⟩
-            retainInputs := (config.tools.runtime processes).retainInputs } : IO Runtime) t =
-          .ok {
-            evaluate := (config.tools.runtime processes).evaluate
-            dispatch := { base with planner := other }.dispatch config.tools.nix ⟨config.tools.nixStore, config.tools.store⟩ config.tools.storeDir
-            workerName := fun bundle => workers.find? (fun w => w.store == bundle.client.store) |>.map (·.name)
-            dispatchFrom := some fun origin => { base with planner := other }.dispatch config.tools.nix ⟨config.tools.nixStore, origin⟩ config.tools.storeDir
-            machines := directMachines workers { base with planner := other }
-            topology := some ⟨.tool, .pool, .advisory⟩
-            retainInputs := (config.tools.runtime processes).retainInputs } t := by
-        apply Triple.ok_of; vcgen
-      exact ⟨_, _, hret, used, eval.symm, topology, rfl, rfl⟩
+      exact ⟨_, _, EIO.pure_eq _ _, used, eval.symm, topology, rfl, rfl⟩
   · exfalso; apply Triple.of_ok opened; vcgen
 
 /-- The durable interpreter requires a nonblank trigger ID.
@@ -250,13 +219,8 @@ public theorem DurableService.omission_iff (service : DurableService)
   cases filtered : token.filter (fun id => !id.trimAscii.isEmpty) with
   | none => exact iff_of_true rfl rfl
   | some id =>
-    refine iff_of_false ?_ (by simp)
-    intro same
-    simp only [Option.filter_none] at same
-    have hnone : (pure Jobset.TriggerResult.identityRequired : IO Jobset.TriggerResult) s =
-        .ok Jobset.TriggerResult.identityRequired s := by
-      apply Triple.ok_of; vcgen
-    rw [hnone] at same
+    refine iff_of_false (fun same => ?_) (by simp)
+    simp only [Option.filter_none, EIO.pure_eq] at same
     apply Triple.of_ok same
     vcgen <;> grind
 

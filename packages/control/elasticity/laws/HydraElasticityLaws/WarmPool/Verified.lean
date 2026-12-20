@@ -29,24 +29,17 @@ private theorem activate_result {key : UInt64} {view : View} {action : Action}
   obtain ⟨_, u, patch, ok⟩ := EIO.bind_ok ok
   obtain ⟨fresh, v, read, ok⟩ := EIO.bind_ok ok
   cases serving : fresh.serving with
-  | none =>
-    simp only [serving] at ok
-    rw [EIO.pure_eq] at ok
-    cases ok
-    exact ⟨rfl, .inl rfl⟩
+  | none => simp only [serving, EIO.pure_eq] at ok; cases ok; exact ⟨rfl, .inl rfl⟩
   | some i =>
     simp only [serving] at ok
     split at ok
-    · rename_i positive
+    · next positive =>
       obtain ⟨_, y, reopened, result⟩ := EIO.bind_ok ok
-      rw [EIO.pure_eq] at result
-      cases result
+      rw [EIO.pure_eq] at result; cases result
       simp only [Bool.and_eq_true, bne_iff_ne] at positive
       exact ⟨rfl, .inr ⟨rfl, u, v, fresh, patch, read, positive.1,
         by simp [View.ready, serving], positive.2, i, serving, reopened⟩⟩
-    · rw [EIO.pure_eq] at ok
-      cases ok
-      exact ⟨rfl, .inl rfl⟩
+    · rw [EIO.pure_eq] at ok; cases ok; exact ⟨rfl, .inl rfl⟩
 
 private theorem contract_result {key : UInt64} {generation : Nat} {view : View} {action : Action}
     (ok : contract ledger provider key generation view s = .ok (idle, action) t) :
@@ -57,13 +50,32 @@ private theorem contract_result {key : UInt64} {generation : Nat} {view : View} 
   obtain ⟨closed, u, guard, ok⟩ := EIO.bind_ok ok
   cases closed
   · change (pure _ : IO Result) _ = _ at ok
-    rw [EIO.pure_eq] at ok
-    cases ok
-    exact ⟨rfl, .inl rfl⟩
+    rw [EIO.pure_eq] at ok; cases ok; exact ⟨rfl, .inl rfl⟩
   · obtain ⟨_, y, patch, result⟩ := EIO.bind_ok ok
-    rw [EIO.pure_eq] at result
-    cases result
+    rw [EIO.pure_eq] at result; cases result
     exact ⟨rfl, .inr ⟨rfl, u, guard, patch⟩⟩
+
+private theorem reconcile_steps {action : Action}
+    (ok : reconcile ledger provider graceMs clock worker since s = .ok (idle, action) t) :
+    ∃ demand now view u c v,
+      ledger.observe worker.claimant s = .ok demand u ∧ clock u = .ok now c ∧
+      provider.observe worker.claimant c = .ok view v ∧
+      (if worker.baseline || demand.charged then
+        if demand.openForLaunch && view.desired && (!view.ready || demand.admitted == view.serving) then
+          pure (none, if view.ready then .running else .warming)
+        else activate ledger provider worker.claimant view
+      else if !view.desired && !demand.openForLaunch then
+        pure (none, .cold)
+      else
+        let next := sample worker demand now since
+        if next.start + graceMs ≤ now then
+          contract ledger provider worker.claimant demand.generation view
+        else pure (some next, .waiting)) v = .ok (idle, action) t := by
+  unfold reconcile at ok
+  obtain ⟨demand, u, obs, ok⟩ := EIO.bind_ok ok
+  obtain ⟨now, c, tick, ok⟩ := EIO.bind_ok ok
+  obtain ⟨view, v, read, ok⟩ := EIO.bind_ok ok
+  exact ⟨demand, now, view, u, c, v, obs, tick, read, ok⟩
 
 private theorem contracted
     (ok : reconcile ledger provider graceMs clock worker since s = .ok (idle, .scaledDown) t) :
@@ -74,29 +86,22 @@ private theorem contracted
       provider.set worker.claimant view.version false w = .ok () t ∧
       worker.baseline = false ∧ demand.charged = false ∧
       (sample worker demand now since).start + graceMs ≤ now := by
-  unfold reconcile at ok
-  obtain ⟨demand, u, observed, ok⟩ := EIO.bind_ok ok
-  obtain ⟨now, c, tick, ok⟩ := EIO.bind_ok ok
-  obtain ⟨view, v, read, ok⟩ := EIO.bind_ok ok
-  split at ok
-  · split at ok
-    · rw [EIO.pure_eq] at ok
-      split at ok <;> cases ok
-    · have := activate_result ok
-      simp at this
-  · rename_i free
-    split at ok
-    · rw [EIO.pure_eq] at ok
-      cases ok
-    · dsimp only at ok
-      split at ok
-      · rename_i expired
-        rcases (contract_result ok).2 with wrong | ⟨_, w, close, patch⟩
+  obtain ⟨demand, now, view, u, c, v, observed, tick, read, rest⟩ := reconcile_steps ok
+  split at rest
+  · split at rest
+    · rw [EIO.pure_eq] at rest; split at rest <;> cases rest
+    · have := activate_result rest; simp at this
+  · next free =>
+    split at rest
+    · rw [EIO.pure_eq] at rest; cases rest
+    · dsimp only at rest
+      split at rest
+      · next expired =>
+        rcases (contract_result rest).2 with wrong | ⟨_, w, close, patch⟩
         · contradiction
         simp at free
         exact ⟨demand, now, view, u, c, v, w, observed, tick, read, close, patch, free.1, free.2, expired⟩
-      · rw [EIO.pure_eq] at ok
-        cases ok
+      · rw [EIO.pure_eq] at rest; cases rest
 
 /-- Successful contraction observes the demand and replica, atomically
 checks and closes this identity, then writes against the observed version. -/
@@ -122,28 +127,21 @@ public theorem activated
       provider.observe worker.claimant p = .ok fresh q ∧
       fresh.desired = true ∧ fresh.ready = true ∧ fresh.version ≠ view.version ∧
       ∃ i, fresh.serving = some i ∧ ledger.reopen worker.claimant i q = .ok () t := by
-  unfold reconcile at ok
-  obtain ⟨demand, u, observed, ok⟩ := EIO.bind_ok ok
-  obtain ⟨now, c, tick, ok⟩ := EIO.bind_ok ok
-  obtain ⟨view, v, read, ok⟩ := EIO.bind_ok ok
-  split at ok
-  · rename_i needed
-    split at ok
-    · rw [EIO.pure_eq] at ok
-      split at ok <;> cases ok
-    · rcases (activate_result ok).2 with wrong | ⟨_, p, q, fresh, patch, next, yes⟩
+  obtain ⟨demand, now, view, u, c, v, observed, tick, read, rest⟩ := reconcile_steps ok
+  split at rest
+  · next needed =>
+    split at rest
+    · rw [EIO.pure_eq] at rest; split at rest <;> cases rest
+    · rcases (activate_result rest).2 with wrong | ⟨_, p, q, fresh, patch, next, yes⟩
       · contradiction
       exact ⟨demand, now, view, fresh, u, c, v, p, q, observed, tick, read,
         Bool.or_eq_true_iff.mp needed, patch, next, yes⟩
-  · split at ok
-    · rw [EIO.pure_eq] at ok
-      cases ok
-    · dsimp only at ok
-      split at ok
-      · have := contract_result ok
-        simp at this
-      · rw [EIO.pure_eq] at ok
-        cases ok
+  · split at rest
+    · rw [EIO.pure_eq] at rest; cases rest
+    · dsimp only at rest
+      split at rest
+      · have := contract_result rest; simp at this
+      · rw [EIO.pure_eq] at rest; cases rest
 
 /-- Running without a new activation requires the very executor already
 admitted by the ledger. The provider read ends this turn. -/
@@ -154,34 +152,27 @@ public theorem running
       provider.observe worker.claimant c = .ok view t ∧
       (worker.baseline = true ∨ demand.charged = true) ∧
       view.desired = true ∧ demand.admitted = some i ∧ view.serving = some i := by
-  unfold reconcile at ok
-  obtain ⟨demand, u, observed, ok⟩ := EIO.bind_ok ok
-  obtain ⟨now, c, tick, ok⟩ := EIO.bind_ok ok
-  obtain ⟨view, v, read, ok⟩ := EIO.bind_ok ok
-  split at ok
-  · rename_i needed
-    split at ok
-    · rename_i keep
-      rw [EIO.pure_eq] at ok
-      split at ok
-      · rename_i ready
-        cases ok
+  obtain ⟨demand, now, view, u, c, v, observed, tick, read, rest⟩ := reconcile_steps ok
+  split at rest
+  · next needed =>
+    split at rest
+    · next keep =>
+      rw [EIO.pure_eq] at rest
+      split at rest
+      · next ready =>
+        cases rest
         simp only [ready, Bool.not_true, Bool.false_or, Bool.and_eq_true, beq_iff_eq] at keep
         obtain ⟨i, served⟩ := Option.isSome_iff_exists.mp ready
         exact ⟨rfl, demand, now, view, u, c, i, observed, tick, read, Bool.or_eq_true_iff.mp needed,
           keep.1.2, keep.2.trans served, served⟩
-      · cases ok
-    · have := activate_result ok
-      simp at this
-  · split at ok
-    · rw [EIO.pure_eq] at ok
-      cases ok
-    · dsimp only at ok
-      split at ok
-      · have := contract_result ok
-        simp at this
-      · rw [EIO.pure_eq] at ok
-        cases ok
+      · cases rest
+    · have := activate_result rest; simp at this
+  · split at rest
+    · rw [EIO.pure_eq] at rest; cases rest
+    · dsimp only at rest
+      split at rest
+      · have := contract_result rest; simp at this
+      · rw [EIO.pure_eq] at rest; cases rest
 
 /-- The sample has an initial uncharged observation on this ledger followed
 by the clock sample used for its start. The surrounding run supplies the
@@ -229,24 +220,18 @@ public theorem Carries.origin (run : Carries ledger provider graceMs clock worke
   | @step past prior next action s t _ ok ih =>
     intro old saved
     subst next
-    unfold reconcile at ok
-    obtain ⟨d, u, observed, ok⟩ := EIO.bind_ok ok
-    obtain ⟨now, c, tick, ok⟩ := EIO.bind_ok ok
-    obtain ⟨view, v, _, ok⟩ := EIO.bind_ok ok
-    split at ok
-    · split at ok
-      · rw [EIO.pure_eq] at ok
-        cases ok
-      · cases (activate_result ok).1
-    · rename_i free
-      split at ok
-      · rw [EIO.pure_eq] at ok
-        cases ok
-      · dsimp only at ok
-        split at ok
-        · cases (contract_result ok).1
-        · rw [EIO.pure_eq] at ok
-          cases ok
+    obtain ⟨d, now, _, u, c, _, observed, tick, _, rest⟩ := reconcile_steps ok
+    split at rest
+    · split at rest
+      · rw [EIO.pure_eq] at rest; cases rest
+      · cases (activate_result rest).1
+    · next free =>
+      split at rest
+      · rw [EIO.pure_eq] at rest; cases rest
+      · dsimp only at rest
+        split at rest
+        · cases (contract_result rest).1
+        · rw [EIO.pure_eq] at rest; cases rest
           simp at free
           exact (sample_origin ih observed free.2 tick).2.2
 
@@ -329,13 +314,12 @@ public theorem lostDown {d : Demand} {view : View} {now : Nat}
     (lost : provider.set worker.claimant view.version false x = .error e t) :
     reconcile ledger provider graceMs clock worker (some old) s = .error e t := by
   unfold reconcile
-  refine EIO.bind_error_iff.mpr (.inr ⟨d, u, observe, ?_⟩)
-  refine EIO.bind_error_iff.mpr (.inr ⟨now, v, tick, ?_⟩)
-  refine EIO.bind_error_iff.mpr (.inr ⟨view, r, read, ?_⟩)
+  rw [EIO.bind_of_ok _ observe, EIO.bind_of_ok _ tick, EIO.bind_of_ok _ read]
   simp only [optional, free, up, Bool.false_or, Bool.not_true, Bool.false_and,
     Bool.false_eq_true, ↓reduceIte, sample, key, count, first, monotone, true_and, expired]
   unfold contract
-  refine EIO.bind_error_iff.mpr (.inr ⟨true, x, closed, ?_⟩)
-  exact EIO.bind_error_iff.mpr (.inl lost)
+  rw [EIO.bind_of_ok _ closed]
+  simp only [↓reduceIte]
+  rw [EIO.bind_of_error _ lost]
 
 end Hydra.Controller.WarmPool

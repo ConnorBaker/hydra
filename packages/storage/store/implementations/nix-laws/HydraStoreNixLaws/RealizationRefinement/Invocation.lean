@@ -87,11 +87,9 @@ target. Equal selectors skip copying even with different query tools. -/
   if origin.store == target.store then s = t
   else origin.copyDerivationTo nix target job.drvPath s = .ok () t
 
-private theorem decoded {α : Type} {a : α} {raw : Except String α}
-    (ok : IO.ofExcept raw s = .ok a t) : raw = .ok a ∧ s = t := by
-  apply Triple.of_ok ok
-  vcgen
-  all_goals grind
+private theorem mapError_ok {α ε ε' : Type} {f : ε → ε'} {x : Except ε α} {a : α}
+    (h : x.mapError f = .ok a) : x = .ok a := by
+  cases x <;> cases h; rfl
 
 private theorem requested {selected : DerivationEvidence.Request dir job output}
     (ok : select dir job output s = .ok selected t) :
@@ -101,9 +99,7 @@ private theorem requested {selected : DerivationEvidence.Request dir job output}
   vcgen
   all_goals subst_vars
   · rename_i hreq
-    cases h : DerivationEvidence.request dir job output <;> simp [Except.mapError, h] at hreq
-    subst hreq
-    rfl
+    exact mapError_ok hreq
   · rfl
 
 private theorem checked {selected : DerivationEvidence.Request dir job output}
@@ -166,13 +162,9 @@ public theorem realized
   vcgen
   all_goals subst_vars
   · rename_i hreq hsame _ _ hbuild
-    cases h : DerivationEvidence.request dir job output <;> simp [Except.mapError, h] at hreq
-    subst hreq
-    exact built h (by simp [Staged, hsame]) hbuild
+    exact built (mapError_ok hreq) (by simp [Staged, hsame]) hbuild
   · rename_i hreq hdiff _ _ hcopied _ _ hran
-    cases h : DerivationEvidence.request dir job output <;> simp [Except.mapError, h] at hreq
-    subst hreq
-    exact built h (by simpa [Staged, hdiff] using hcopied) hran
+    exact built (mapError_ok hreq) (by simpa [Staged, hdiff] using hcopied) hran
 
 /-- The selected path is a singleton under the target client, including
 when neither the admitted job nor its declaration provided the path. -/
@@ -259,17 +251,11 @@ public theorem rejected
   vcgen
   all_goals subst_vars
   · rename_i hreq hsame _ _ hbad
-    cases h : DerivationEvidence.request dir job output <;> simp [Except.mapError, h] at hreq
-    subst hreq
-    exact rejectedBuild h (by simp [Staged, hsame]) hbad
+    exact rejectedBuild (mapError_ok hreq) (by simp [Staged, hsame]) hbad
   · rename_i hreq hdiff _ _ hcopied _ _ hbad
-    cases h : DerivationEvidence.request dir job output <;> simp [Except.mapError, h] at hreq
-    subst hreq
-    exact rejectedBuild h (by simpa [Staged, hdiff] using hcopied) hbad
+    exact rejectedBuild (mapError_ok hreq) (by simpa [Staged, hdiff] using hcopied) hbad
   · rename_i hreq hdiff _ _ hfault
-    cases h : DerivationEvidence.request dir job output <;> simp [Except.mapError, h] at hreq
-    subst hreq
-    exact .inr ⟨_, h, .inl ⟨by simpa using hdiff, hfault⟩⟩
+    exact .inr ⟨_, mapError_ok hreq, .inl ⟨by simpa using hdiff, hfault⟩⟩
   · rename_i hreq
     cases h : DerivationEvidence.request dir job output <;> simp [Except.mapError, h] at hreq
     subst hreq
@@ -308,6 +294,10 @@ public theorem Built.accept_iff (ok : Built nix origin target dir job output tra
       simp [Realization.Observations.accept, agree prior known, root, client, namespaceEq, same,
         dirEq, Realization.addPath, known, List.foldlM_cons, Bind.bind, Except.bind, pure, Except.pure]
 
+private theorem except_bind_ok {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {b : β}
+    (h : (x >>= f) = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
+  cases x <;> simp_all [Bind.bind, Except.bind]
+
 /-- Every sibling checked in a worker bundle comes from this invocation’s
 own successful build stdout, interpreted using its target query. -/
 public theorem Built.report (ok : Built nix origin target dir job output trace s t result) :
@@ -319,24 +309,20 @@ public theorem Built.report (ok : Built nix origin target dir job output trace s
       Realization.observeBuild target dir document job.drvPath build.stdout = .ok full ∧
       full.selectOutput? output = some (path, result) ∧ result.reportedOutputs = full.outputs := by
   obtain ⟨read, build, u, prepared, called, zero, checked⟩ := ok
-  cases request : DerivationEvidence.request dir job output with
-  | error => simp [interpretRealization, request, Bind.bind, Except.bind] at checked
-  | ok req =>
-    cases parsed : interpretDerivation target req read.stdout with
-    | error => simp [interpretRealization, request, parsed, Bind.bind, Except.bind] at checked
-    | ok obs =>
-      simp only [interpretRealization, request, parsed, Bind.bind, Except.bind] at checked
-      obtain ⟨full, path, observed, chosen, _⟩ := interpretSelected_sound checked
-      have doc : DerivationJson.parse read.stdout = .ok obs.document := by
-        unfold interpretDerivation parseReply at parsed
-        split at parsed
-        · cases parsed
-        · rename_i document decoded
-          simp only [Bind.bind, Except.bind, Reply.check] at parsed
-          split at parsed <;> cases parsed
-          exact decoded
-      exact ⟨read, build, u, obs.document, full, path, prepared, called, zero, doc, observed, chosen,
-        (Realization.Bundle.selectOutput_report chosen).trans (Realization.observeBuild_outputs observed)⟩
+  unfold interpretRealization at checked
+  obtain ⟨req, _, checked⟩ := except_bind_ok checked
+  obtain ⟨obs, parsed, checked⟩ := except_bind_ok checked
+  obtain ⟨full, path, observed, chosen, _⟩ := interpretSelected_sound checked
+  have doc : DerivationJson.parse read.stdout = .ok obs.document := by
+    unfold interpretDerivation parseReply at parsed
+    split at parsed
+    · cases parsed
+    · rename_i document decoded
+      simp only [Bind.bind, Except.bind, Reply.check] at parsed
+      split at parsed <;> cases parsed
+      exact decoded
+  exact ⟨read, build, u, obs.document, full, path, prepared, called, zero, doc, observed, chosen,
+    (Realization.Bundle.selectOutput_report chosen).trans (Realization.observeBuild_outputs observed)⟩
 
 /-- The ordinary table always accepts two successful direct selections
 of distinct names from this job. It only sees their projections, even

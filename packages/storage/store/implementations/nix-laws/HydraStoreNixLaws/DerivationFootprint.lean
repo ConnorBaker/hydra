@@ -83,6 +83,81 @@ public theorem missing_paths {expected actual : Table} {bytes : Nat}
     exact (sizes path m (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp src)
       (Option.isNone_iff_eq_none.mp dst)).symm
 
+private abbrev OptReader (ρ α : Type) := OptionT (ReaderT ρ IO) α
+
+private theorem optReader_bind_ok {ρ α β : Type} {x : OptReader ρ α} {f : α → OptReader ρ β}
+    {r : ρ} {b : β} {s t : World} (h : ((x >>= f).run.run r) s = .ok (some b) t) :
+    ∃ a u, (x.run.run r) s = .ok (some a) u ∧ ((f a).run.run r) u = .ok (some b) t := by
+  rw [Hydra.WP.OptionT.run_bind, Hydra.WP.ReaderT.run_bind] at h
+  obtain ⟨o, u, hx, hf⟩ := EIO.bind_ok h
+  cases o with
+  | none => cases (EIO.pure_ok hf).1
+  | some a => exact ⟨a, u, hx, hf⟩
+
+private theorem optReader_guard_ok {ρ : Type} {p : Prop} [Decidable p] {r : ρ} {s t : World}
+    (h : ((guard p : OptReader ρ Unit).run.run r) s = .ok (some ()) t) : p ∧ s = t := by
+  by_cases hp : p
+  · simp only [guard, hp, ↓reduceIte, Hydra.WP.OptionT.run_pure, Hydra.WP.ReaderT.run_pure] at h
+    exact ⟨hp, (EIO.pure_ok h).2⟩
+  · simp only [guard, hp, ↓reduceIte, Hydra.WP.OptionT.run_failure, Hydra.WP.ReaderT.run_pure] at h
+    cases (EIO.pure_ok h).1
+
+private theorem optReader_lift_io_ok {ρ α : Type} {x : IO α} {r : ρ} {a : α} {s t : World}
+    (h : ((liftM (m := IO) x : OptReader ρ α).run.run r) s = .ok (some a) t) : x s = .ok a t := by
+  rw [Hydra.WP.OptionT.readerT_monadLift_io_run] at h
+  obtain ⟨b, u, hx, hp⟩ := EIO.bind_ok h
+  obtain ⟨hsome, rfl⟩ := EIO.pure_ok hp
+  cases hsome
+  exact hx
+
+private theorem measureM_some {valid accept} {nix dir : System.FilePath} {source target : Nix.Client}
+    {drvs : Array String} {deadline : Nat} {s t : World}
+    {rows : List (String × Metadata)} {actual : Table} {bytes : Nat}
+    (h : ((measureM drvs valid accept deadline).run.run ⟨nix, source, target, dir⟩) s =
+      .ok (some (rows, actual, bytes)) t) :
+    ∃ expected a b finish,
+      closure nix source dir drvs deadline s = .ok expected a ∧ accept expected = true ∧
+      query nix target dir (expected.toList.map Prod.fst).toArray true deadline a = .ok actual b ∧
+      (∀ row ∈ actual.toList, ∀ ref ∈ row.2.references, actual.contains ref = true) ∧
+      missing actual expected.toList = some bytes ∧ bytes < UInt64.size ∧
+      (liftM IO.monoMsNow : IO Nat) b = .ok finish t ∧ finish < deadline := by
+  unfold measureM at h
+  rw [Hydra.WP.OptionT.readerT_read_bind] at h
+  obtain ⟨_, s1, hg1, h⟩ := optReader_bind_ok h
+  obtain ⟨_, rfl⟩ := optReader_guard_ok hg1
+  obtain ⟨expected, a, hClos, h⟩ := optReader_bind_ok h
+  replace hClos := optReader_lift_io_ok hClos
+  obtain ⟨_, s2, hg2, h⟩ := optReader_bind_ok h
+  obtain ⟨hAcc, rfl⟩ := optReader_guard_ok hg2
+  obtain ⟨act, b, hQry, h⟩ := optReader_bind_ok h
+  replace hQry := optReader_lift_io_ok hQry
+  obtain ⟨_, s3, hg3, h⟩ := optReader_bind_ok h
+  obtain ⟨hClosed, rfl⟩ := optReader_guard_ok hg3
+  cases hMiss : missing act expected.toList with
+  | none =>
+    simp only [hMiss, Hydra.WP.OptionT.run_failure, Hydra.WP.ReaderT.run_pure] at h
+    cases (EIO.pure_ok h).1
+  | some n =>
+    simp only [hMiss] at h
+    obtain ⟨finish, s4, hg4, h⟩ := optReader_bind_ok h
+    have hNow2 := optReader_lift_io_ok (x := (liftM IO.monoMsNow : IO Nat)) hg4
+    obtain ⟨_, s5, hg5, h⟩ := optReader_bind_ok h
+    obtain ⟨hLim, rfl⟩ := optReader_guard_ok hg5
+    rw [Hydra.WP.OptionT.run_pure, Hydra.WP.ReaderT.run_pure] at h
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h
+    cases hEq
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hLim
+    simp only [List.all_eq_true, Array.all_eq_true_iff_forall_mem] at hClosed
+    exact ⟨expected, a, b, finish, hClos, hAcc, hQry, hClosed, hMiss, hLim.1, hNow2, hLim.2⟩
+
+/-- Source closure traversal followed by the target query on those addresses
+with missing registrations permitted only at the target. -/
+public def Queried (nix : System.FilePath) (source target : Nix.Client)
+    (dir : System.FilePath) (drvs : Array String) (deadline : Nat)
+    (expected actual : Table) (a c : World) : Prop :=
+  ∃ b, closure nix source dir drvs deadline a = .ok expected b ∧
+    query nix target dir (expected.toList.map Prod.fst).toArray true deadline b = .ok actual c
+
 private abbrev Trial := EarlyReturnT (Option Nat) IO
 
 section
@@ -107,19 +182,6 @@ private theorem caught {x : Trial (Option Nat)} {s t : World} {n : Nat}
     obtain ⟨hnone, _⟩ := EIO.pure_ok h2
     cases hnone
 
-end
-
-/-- Source closure traversal followed by the target query on those addresses
-with missing registrations permitted only at the target. -/
-public def Queried (nix : System.FilePath) (source target : Nix.Client)
-    (dir : System.FilePath) (drvs : Array String) (deadline : Nat)
-    (expected actual : Table) (a c : World) : Prop :=
-  ∃ b, closure nix source dir drvs deadline a = .ok expected b ∧
-    query nix target dir (expected.toList.map Prod.fst).toArray true deadline b = .ok actual c
-
-section
-set_option experimental.vcgen true
-
 private theorem estimateChecked_trace {valid accept} {nix dir : System.FilePath} {source target : Nix.Client}
     {drvs : Array String} {s t : World} {bytes : Nat}
     (run : estimateChecked nix source target dir drvs valid accept s = .ok (some bytes) t) :
@@ -131,99 +193,19 @@ private theorem estimateChecked_trace {valid accept} {nix dir : System.FilePath}
       (liftM IO.monoMsNow : IO Nat) c = .ok finish t ∧ finish < start + 2000 ∧ accept expected = true := by
   unfold estimateChecked at run
   obtain ⟨value, ok, out⟩ := caught run
-  simp only [measureM, OptionT.run_bind, OptionT.run_lift,
-    guard, failure, Alternative.failure, OptionT.fail, liftM, monadLift, MonadLift.monadLift,
-    read, readThe, MonadReaderOf.read, ReaderT.read, ExceptT.run] at ok
-  have oLift : ∀ {α : Type} (x : ReaderT EstimateEnv IO α),
-      (OptionT.lift x : OptionT (ReaderT EstimateEnv IO) α) = OptionT.mk (some <$> x) :=
-    fun _ => rfl
-  have oPure : ∀ {α : Type} (a : α),
-      (pure a : OptionT (ReaderT EstimateEnv IO) α) = OptionT.mk (pure (some a)) :=
-    fun _ => rfl
-  have rBind : ∀ {α β : Type} (x : ReaderT EstimateEnv IO α) (f : α → ReaderT EstimateEnv IO β) (r : EstimateEnv),
-      (x >>= f) r = x r >>= fun a => f a r := fun _ _ _ => rfl
-  have rPure : ∀ {α : Type} (a : α) (r : EstimateEnv), (pure a : ReaderT EstimateEnv IO α) r = pure a :=
-    fun _ _ => rfl
-  have rIte : ∀ {α : Type} (c : Prop) [Decidable c] (a b : ReaderT EstimateEnv IO α) (r : EstimateEnv),
-      (if c then a else b) r = if c then a r else b r := by
-    intro α c _ a b r
-    split <;> rfl
-  have rElim : ∀ {α β : Type} (o : Option α) (a : ReaderT EstimateEnv IO β)
-      (b : α → ReaderT EstimateEnv IO β) (r : EstimateEnv),
-      o.elim a b r = o.elim (a r) (fun x => b x r) := fun o _ _ _ => by cases o <;> rfl
-  simp only [Option.elimM, oLift, oPure, OptionT.mk, OptionT.run, ReaderT.run,
-    map_eq_pure_bind] at ok
-  simp only [Option.elim_some, rBind, rPure, rIte, rElim, pure_bind, bind_assoc] at ok
   apply Triple.of_ok ok
+  dsimp only [ExceptT.run]
   vcgen
-  · subst_vars
-    rename_i start x₁ hNow1 x _ hMeasure _ _ hp
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hp
-    rcases x with _ | ⟨rows, actual₀, bytes₀⟩
-    · cases out
-    have hBytes : bytes₀ = bytes := Option.some.inj out
-    subst hBytes
-    simp only [Option.elim_some] at hMeasure
-    obtain ⟨expected, u1, hClos, hRest1⟩ := EIO.bind_ok hMeasure
-    by_cases hAcc : accept expected = true
-    · simp only [hAcc, ↓reduceIte, Option.elim_some, pure_bind] at hRest1
-      obtain ⟨actual, u2, hQry, hRest2⟩ := EIO.bind_ok hRest1
-      by_cases hClosed :
-          (actual.toList.all fun row => row.2.references.all fun ref => actual.contains ref) = true
-      · simp only [hClosed, ↓reduceIte, Option.elim_some, pure_bind] at hRest2
-        cases hMiss : missing actual expected.toList with
-        | none =>
-          simp only [hMiss, rPure] at hRest2
-          obtain ⟨hNo, _⟩ := EIO.pure_ok hRest2
-          cases hNo
-        | some b =>
-          simp only [hMiss] at hRest2
-          obtain ⟨rawFin, u3, hNow2, hRest3⟩ := EIO.bind_ok hRest2
-          obtain ⟨finish, u2', hNow2', hSome⟩ := EIO.bind_ok hNow2
-          obtain ⟨rfl, rfl⟩ := EIO.pure_ok hSome
-          have hStep : ∀ (x : OptionT (ReaderT EstimateEnv IO) PUnit)
-              (f : PUnit → OptionT (ReaderT EstimateEnv IO) (List (String × Metadata) × Table × Nat))
-              (r : EstimateEnv) (u : World)
-              {res : EST.Out IO.Error IO.RealWorld (Option (List (String × Metadata) × Table × Nat))},
-              (x >>= f) r u = res →
-              (OptionT.run x r >>= fun o => o.elim (pure none) (fun a => OptionT.run (f a) r)) u = res := by
-            intro x f r u res h
-            change (OptionT.run (x >>= f) r) u = res at h
-            rw [OptionT.run_bind, Option.elimM, rBind] at h
-            simpa [OptionT.run, rElim, rPure] using h
-          replace hRest3 := hStep _ _ _ _ hRest3
-          by_cases hLim : (decide (b < UInt64.size) && decide (finish < start + 2000)) = true
-          · simp only [hLim, ↓reduceIte, OptionT.run, rPure, pure_bind, Option.elim_some] at hRest3
-            obtain ⟨hEq, rfl⟩ := EIO.pure_ok hRest3
-            cases hEq
-            simp only [Bool.and_eq_true, decide_eq_true_eq] at hLim
-            exact ⟨start, x₁, expected, actual₀, u2, finish, hNow1, ⟨u1, hClos, hQry⟩,
-              fun row hRow ref hRef => by
-                simp only [List.all_eq_true, Array.all_eq_true] at hClosed
-                obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hRef
-                exact hClosed row hRow i hi,
-              hMiss, hLim.1, hNow2', hLim.2, hAcc⟩
-          · simp only [hLim, Bool.false_eq_true, ↓reduceIte, OptionT.run, rPure, pure_bind,
-              Option.elim_none] at hRest3
-            obtain ⟨hNo, _⟩ := EIO.pure_ok hRest3
-            cases hNo
-      · simp only [hClosed, Bool.false_eq_true, ↓reduceIte, Option.elim_none,
-          pure_bind] at hRest2
-        obtain ⟨hNo, _⟩ := EIO.pure_ok hRest2
-        cases hNo
-    · simp only [hAcc, Bool.false_eq_true, ↓reduceIte, Option.elim_none,
-        pure_bind] at hRest1
-      obtain ⟨hNo, _⟩ := EIO.pure_ok hRest1
-      cases hNo
-  · subst_vars
-    have ⟨_, _, hBad⟩ :
-        ∃ s₁ s₂, (pure none : IO (Option (List (String × Metadata) × Table × Nat))) s₁ = .ok x s₂ := by
-      simp only [Option.elim_none, rPure] at *
-      exact ⟨_, _, by assumption⟩
-    obtain ⟨rfl, _⟩ := EIO.pure_ok hBad
-    rename_i hp
-    obtain ⟨rfl, _⟩ := EIO.pure_ok hp
-    cases out
+  subst_vars
+  rename_i start x₁ hNow1 res _ hMeasure _ _ hp
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok hp
+  rcases res with _ | ⟨rows, actual, rawBytes⟩
+  · cases out
+  cases Option.some.inj out
+  obtain ⟨expected, a1, b1, finish, hClos, hAcc, hQry, hClosed, hMiss, hLim, hNow2, hFin⟩ :=
+    measureM_some hMeasure
+  exact ⟨start, x₁, expected, actual, b1, finish, BaseIO.toEIO_eq_ok.mpr hNow1, ⟨a1, hClos, hQry⟩,
+    hClosed, hMiss, hLim, hNow2, hFin, hAcc⟩
 
 end
 

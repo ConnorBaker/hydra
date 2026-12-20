@@ -30,22 +30,17 @@ public theorem read_encode {bytes : ByteArray} {mode : NativeResult.DescriptorMo
     receipt.encode = bytes := by
   unfold NativeResult.read at read
   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at read
-  obtain ⟨text, utf, encoded, _, accepted⟩ := read
-  split at accepted
-  · split at accepted
-    · rename_i checks _
-      simp only [Bool.and_eq_true, beq_iff_eq] at checks
-      rcases encoded with ⟨version, binding, result, digest⟩
-      dsimp only at checks
-      rcases checks with ⟨⟨⟨_, rfl⟩, rfl⟩, repr⟩
-      cases accepted
-      dsimp only [NativeResult.Receipt.encode]
-      rw [repr]
-      unfold String.fromUTF8? at utf
-      split at utf <;> cases utf
-      rfl
-    · cases accepted
-  · cases accepted
+  obtain ⟨text, utf, ⟨version, binding, result, digest⟩, _, accepted⟩ := read
+  split at accepted <;> try cases accepted
+  split at accepted <;> cases accepted
+  rename_i checks _
+  simp only [Bool.and_eq_true, beq_iff_eq] at checks
+  rcases checks with ⟨⟨⟨_, rfl⟩, rfl⟩, repr⟩
+  dsimp only [NativeResult.Receipt.encode]
+  rw [repr]
+  unfold String.fromUTF8? at utf
+  split at utf <;> cases utf
+  rfl
 
 /-- Two successful decodings of one terminal reference identify the entire
 dispatch and result, including the generation and original assignment. -/
@@ -121,35 +116,20 @@ public theorem capture_with_closure_in {bundle : Store.Realization.Bundle}
     (∃ scope, Store.PublicationEvidence.captureAt nix bundle.client scope echo.outputPath s =
       .ok (receipt.result.artifact, captured) t) ∧
     receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) := by
-  unfold NativeResult.captureWithClosureIn at checked
-  by_cases heq : NativeResult.evidenceOf bundle = some echo
-  · simp only [heq, ↓reduceIte] at checked
-    obtain ⟨⟨root, cap⟩, u, hobs, hret⟩ := EIO.bind_ok checked
-    dsimp only at hret
-    split at hret
-    · obtain ⟨hpair, rfl⟩ := EIO.pure_ok hret
-      have hsome := Option.some.inj hpair
-      have hr := Prod.mk.inj hsome
-      have hc : cap = captured := hr.2
-      have hres := hr.1
-      subst hc
-      have hpath : receipt.result.evidence = echo := by
-        have h3 : root.path = echo.outputPath := captured_path hobs
-        rw [← hres]
-        cases echo
-        exact congrArg (Protocol.WorkerControl.Evidence.mk _ _) h3
-      have hdig : receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 cap.table) := by
-        rw [← hres]
-      have hart : receipt.result.artifact = root := by
-        rw [← hres]
-        rfl
-      rw [← hart] at hobs
-      exact ⟨heq, hpath, ⟨_, hobs⟩, hdig⟩
-    · have hnone := (EIO.pure_ok hret).1
-      cases hnone
-  · simp only [heq, ↓reduceIte] at checked
-    have hnone := (EIO.pure_ok checked).1
-    cases hnone
+  apply Triple.of_ok checked
+  unfold NativeResult.captureWithClosureIn
+  vcgen
+  all_goals try contradiction
+  all_goals subst_vars
+  · exact ‹NativeResult.evidenceOf bundle = some echo›
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj ‹some _ = some (receipt, _)›)
+    cases echo
+    exact congrArg (Protocol.WorkerControl.Evidence.mk _ _)
+      (captured_path ‹Store.PublicationEvidence.captureAt _ _ _ _ _ = .ok _ _›)
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj ‹some _ = some (receipt, _)›)
+    exact ⟨_, ‹Store.PublicationEvidence.captureAt _ _ _ _ _ = .ok _ _›⟩
+  · obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj ‹some _ = some (receipt, _)›)
+    rfl
 
 private theorem capture_in_pair {bundle : Store.Realization.Bundle}
     {mode : NativeResult.DescriptorMode} {receipt : NativeResult.Receipt handle mode}
@@ -240,6 +220,24 @@ a concurrent decision. -/
 section
 set_option experimental.vcgen true
 
+private theorem proposed_bundle
+    {cls : Except IO.Error Store.Realization.Bundle → IO (Option (Evidenced.Decision ByteArray))}
+    {decision : Evidenced.Decision ByteArray} {result : Authorized.ResolveResult}
+    (returned : worker.complete handle cls s = .ok (.proposed decision (.ok result)) t)
+    (herr : ∀ err u v d, cls (.error err) u = .ok (some d) v → False) :
+    ∃ phase bundle u v,
+      worker.observe handle s = .ok (some ⟨phase, some (.ok bundle)⟩) u ∧
+      (∃ rows, worker.CacheRead s rows ∧ (handle, phase) ∈ rows) ∧
+      cls (.ok bundle) u = .ok (some decision) v ∧
+      worker.Guard handle decision result v t := by
+  obtain ⟨⟨phase, localReply⟩, reply, u, v, obs, cached, matched, classifier, guard⟩ :=
+    Worker.complete_proposed returned
+  change localReply = some reply at matched
+  subst localReply
+  rcases reply with err | bundle
+  · exact (herr err u v decision classifier).elim
+  · exact ⟨phase, bundle, u, v, obs, cached, classifier, guard⟩
+
 /-- A proposal from the adapter's specific classifier has a successful
 capture for the submitted evidence. An arbitrary policy need not check it. -/
 public theorem fresh_proposal_in {decision : Evidenced.Decision ByteArray}
@@ -251,23 +249,20 @@ public theorem fresh_proposal_in {decision : Evidenced.Decision ByteArray}
         .ok (.proposed decision (.ok result)) t) :
     ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
       decision = .succeeded receipt.encode ∧ Fresh worker nix handle echo receipt result s t := by
-  obtain ⟨⟨phase, localReply⟩, reply, u, v, obs, cached, matched, classifier, guard⟩ :=
-    Worker.complete_proposed returned
-  change localReply = some reply at matched
-  subst localReply
-  cases reply with
-  | error =>
-    have : False := Triple.of_ok classifier (Triple.pure none fun _ _ h _ => by cases h)
-    exact this.elim
-  | ok bundle =>
-    obtain ⟨_ | receipt, u', hcap, hret⟩ := EIO.bind_ok classifier
-    · have hnone := (EIO.pure_ok hret).1
-      cases hnone
-    · obtain ⟨hdec, rfl⟩ := EIO.pure_ok hret
-      cases hdec
-      obtain ⟨named, same⟩ := capture_in_echo hcap
-      refine ⟨receipt, same, rfl, phase, bundle, u, u', obs, cached, named, ?_, guard⟩
-      cases mode <;> exact hcap
+  obtain ⟨phase, bundle, u, v, obs, cached, classifier, guard⟩ :=
+    proposed_bundle returned (fun _ _ _ _ h => by cases (EIO.pure_ok h).1)
+  have h : ∃ receipt : NativeResult.Receipt handle mode,
+      NativeResult.captureIn mode nix handle echo bundle u = .ok (some receipt) v ∧
+      decision = .succeeded receipt.encode := by
+    apply Triple.of_ok classifier
+    vcgen
+    simp_all
+    obtain ⟨a, rfl, rfl⟩ := ‹∃ a, _›
+    exact ⟨a, rfl, rfl⟩
+  obtain ⟨receipt, hcap, rfl⟩ := h
+  obtain ⟨named, same⟩ := capture_in_echo hcap
+  refine ⟨receipt, same, rfl, phase, bundle, u, v, obs, cached, named, ?_, guard⟩
+  cases mode <;> exact hcap
 
 end
 
@@ -384,28 +379,21 @@ public theorem fresh_published_proposal_in {decision : Evidenced.Decision ByteAr
     ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
       decision = .succeeded receipt.encode ∧
       PublishedFresh worker nix publish handle echo receipt result s t := by
-  obtain ⟨⟨phase, localReply⟩, reply, u, v, obs, cached, matched, classifier, guard⟩ :=
-    Worker.complete_proposed returned
-  change localReply = some reply at matched
-  subst localReply
-  cases reply with
-  | error =>
-    have : False := Triple.of_ok classifier (Triple.pure none fun _ _ h _ => by cases h)
-    exact this.elim
-  | ok bundle =>
-    have h : ∃ (receipt : NativeResult.Receipt handle mode)
-        (captured : Store.PublicationEvidence.Receipt) (w : World),
-        NativeResult.captureWithClosureIn mode nix handle echo bundle u = .ok (some (receipt, captured)) w ∧
-        publish handle bundle receipt captured w = .ok () v ∧
-        decision = .succeeded receipt.encode := by
-      apply Triple.of_ok classifier
-      unfold publishedClassifier
-      vcgen
-      all_goals simp_all
-    obtain ⟨receipt, captured, w, checked, published, rfl⟩ := h
-    have hc := capture_with_closure_in checked
-    exact ⟨receipt, hc.2.1, rfl, phase, bundle, captured, u, w, v, obs, cached, hc.1,
-      checked, hc.2.2.2, published, guard⟩
+  obtain ⟨phase, bundle, u, v, obs, cached, classifier, guard⟩ :=
+    proposed_bundle returned (fun _ _ _ _ h => by cases (EIO.pure_ok h).1)
+  have h : ∃ (receipt : NativeResult.Receipt handle mode)
+      (captured : Store.PublicationEvidence.Receipt) (w : World),
+      NativeResult.captureWithClosureIn mode nix handle echo bundle u = .ok (some (receipt, captured)) w ∧
+      publish handle bundle receipt captured w = .ok () v ∧
+      decision = .succeeded receipt.encode := by
+    apply Triple.of_ok classifier
+    unfold publishedClassifier
+    vcgen
+    all_goals simp_all
+  obtain ⟨receipt, captured, w, checked, published, rfl⟩ := h
+  have hc := capture_with_closure_in checked
+  exact ⟨receipt, hc.2.1, rfl, phase, bundle, captured, u, w, v, obs, cached, hc.1,
+    checked, hc.2.2.2, published, guard⟩
 
 end
 

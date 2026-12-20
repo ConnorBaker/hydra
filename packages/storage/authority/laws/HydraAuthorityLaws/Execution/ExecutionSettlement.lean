@@ -21,9 +21,7 @@ private theorem first_exit {α : Type*} (P : α → Prop) {s t : α} {xs : List 
     ∃ pre u v post, s :: xs = pre ++ u :: v :: post ∧ P u ∧ ¬ P v ∧
       (v :: post).getLast? = some t := by
   induction xs generalizing s with
-  | nil =>
-    have : s = t := by simpa using last
-    exact (stop (this ▸ start)).elim
+  | nil => exact (stop ((by simpa using last : s = t) ▸ start)).elim
   | cons x xs ih =>
     have rest : (x :: xs).getLast? = some t := by simpa using last
     by_cases next : P x
@@ -150,6 +148,16 @@ public theorem released_iff {s t : State Context} {xs : List (State Context)}
   exact no_regrant p a issued (reached _ (by simp)) (by simp [State.advance, quiet, Phase.advance])
     (path t final)
 
+private def unitPolicy : Policy Unit Unit Unit Unit Unit :=
+  ⟨fun _ => ((), ()), fun _ => (), fun _ _ _ => True, fun _ _ _ => True,
+    fun _ _ _ => True, fun _ _ => 1, fun _ _ => 1⟩
+
+private theorem unitSafe (auth : Authorized.State) (ph : Phase) (holds : ph.holds) :
+    let a : Attempt := (⟨0, 0⟩, 0)
+    Safe unitPolicy ⟨⟨{a}, ()⟩, auth, Function.update (fun _ => .settled) a ph⟩ :=
+  ⟨fun _ => by simp [unitPolicy, Capacity.load],
+   fun b => by by_cases h : b = (⟨0, 0⟩, 0) <;> simp [h, Phase.holds]; exact holds⟩
+
 /-- Capacity accounting alone allows an inconsistent starting snapshot.
 The worker is active but the authority has no record of the assignment.
 After settlement the same identity can then start again. -/
@@ -161,34 +169,24 @@ public theorem missing_assignment :
       a ∈ u.reservation.held := by
   let k : Key := ⟨0, 0⟩
   let a : Attempt := (k, 0)
-  let policy : Policy Unit Unit Unit Unit Unit :=
-    ⟨fun _ => ((), ()), fun _ => (), fun _ _ _ => True, fun _ _ _ => True,
-      fun _ _ _ => True, fun _ _ => 1, fun _ _ => 1⟩
   let s : State Unit := ⟨⟨{a}, ()⟩, Function.update Authorized.State.empty k (.pending none),
     Function.update (fun _ => .settled) a .active⟩
   let stopped := s.advance a .confirmQuiescence
   let t := stopped.advance a .settle
-  have safe : Safe policy s := by
-    constructor
-    · intro r
-      simp [s, policy, Capacity.load]
-    · intro b
-      by_cases h : b = a <;> simp [s, h, Phase.holds]
-  have fresh : Admissible policy t a := by
+  have fresh : Admissible unitPolicy t a := by
     rw [Admissible.iff]
-    simp [t, stopped, s, State.advance, Phase.advance, policy]
-    intro r
-    simp [Capacity.load]
-  obtain ⟨grant, issue, start, active, _⟩ := first_lifetime policy t k
+    simp [t, stopped, s, State.advance, Phase.advance, unitPolicy]
+    exact fun _ => by simp [Capacity.load]
+  obtain ⟨grant, issue, start, active, _⟩ := first_lifetime unitPolicy t k
     (by simp [t, stopped, s, State.advance]) fresh trivial
-  have early : Relation.ReflTransGen (Step policy) s t :=
+  have early : Relation.ReflTransGen (Step unitPolicy) s t :=
     .tail (.single (.worker s a .confirmQuiescence (by simp [s]) trivial))
       (.worker stopped a .settle (by simp [stopped, s, State.advance, Phase.advance]) trivial)
   have late := (Relation.ReflTransGen.single grant).tail issue |>.tail start
-  refine ⟨policy, a, s, t, _, safe, by simp [s], by simp [s, a], early,
-    ((Admissible.iff policy t a).mp fresh).1, late, active, ?_⟩
-  apply ((safe_history policy (early.trans late) safe).2 a).mpr
-  rw [show _ = (Phase.active) from active]
+  refine ⟨unitPolicy, a, s, t, _, unitSafe _ .active (by simp [Phase.holds]), by simp [s], by simp [s, a], early,
+    ((Admissible.iff unitPolicy t a).mp fresh).1, late, active, ?_⟩
+  apply ((safe_history unitPolicy (early.trans late) (unitSafe _ .active (by simp [Phase.holds]))).2 a).mpr
+  rw [show _ = Phase.active from active]
   exact fun h => nomatch h
 
 /-- Losing one charged assignment in a single step fixes the whole update
@@ -206,26 +204,17 @@ public theorem release_effect {s t : State Context} (step : Step p s t) (a : Att
       (s.authority b.1 = .pending (some b.2) ∧ b ∈ s.reservation.held)) ↔
       s.authority a.1 ≠ .pending (some a.2)) := by
   have ready := release_requires_quiescence p step a held released safe
-  have changed : t.phase a ≠ s.phase a := by
-    intro same
-    exact released (((safe_history p (.single step) safe).2 a).mpr
-      (same.symm ▸ (safe.2 a).mp held))
+  have changed : t.phase a ≠ s.phase a := fun same =>
+    released (((safe_history p (.single step) safe).2 a).mpr (same.symm ▸ (safe.2 a).mp held))
   obtain ⟨e, rfl, different⟩ := changes p step held changed
-  have settled : e = .settle := by
-    cases e <;> simp [ready, Phase.advance, Phase.start] at different ⊢
+  have settled : e = .settle := by cases e <;> simp [ready, Phase.advance, Phase.start] at different ⊢
   subst e
-  refine ⟨rfl, ?_, ?_⟩
-  · intro r
-    simp only [State.advance, ready, Phase.advance, ite_true, Capacity.load]
+  refine ⟨rfl, fun r => ?_, ⟨fun same current => released ((same a).mpr ⟨current, held⟩).2, fun stale b => ?_⟩⟩
+  · simp only [State.advance, ready, Phase.advance, ite_true, Capacity.load]
     exact Finset.sum_erase_add _ _ held
-  · constructor
-    · intro same current
-      exact released ((same a).mpr ⟨current, held⟩).2
-    · intro stale b
-      by_cases equal : b = a
-      · subst b
-        simp [State.advance, stale]
-      · simp [State.advance, ready, Phase.advance, equal]
+  · by_cases equal : b = a
+    · subst b; simp [State.advance, stale]
+    · simp [State.advance, ready, Phase.advance, equal]
 
 /-- The quiescent phase permits settlement even for the current pending
 winner. Such a release hides the assignment from held-filtered dispatch
@@ -237,17 +226,10 @@ public theorem current_release_hides_dispatch :
       t.authority = s.authority ∧ a ∉ t.reservation.held := by
   let k : Key := ⟨0, 0⟩
   let a : Attempt := (k, 0)
-  let p : Policy Unit Unit Unit Unit Unit :=
-    ⟨fun _ => ((), ()), fun _ => (), fun _ _ _ => True, fun _ _ _ => True,
-      fun _ _ _ => True, fun _ _ => 1, fun _ _ => 1⟩
   let s : State Unit := ⟨⟨{a}, ()⟩, Function.update Authorized.State.empty k (.pending (some 0)),
     Function.update (fun _ => .settled) a .quiescent⟩
-  refine ⟨p, s, s.advance a .settle, a, ⟨?_, ?_⟩,
-    .worker s a .settle (by simp [s]) trivial, by simp [s], by simp [s, a], by simp [s], rfl, ?_⟩
-  · intro r
-    simp [s, p, Capacity.load]
-  · intro b
-    by_cases h : b = a <;> simp [s, h, Phase.holds]
-  · simp [s, State.advance, Phase.advance]
+  exact ⟨unitPolicy, s, s.advance a .settle, a, unitSafe _ .quiescent (by simp [Phase.holds]),
+    .worker s a .settle (by simp [s]) trivial, by simp [s], by simp [s, a], by simp [s], rfl,
+    by simp [s, State.advance, Phase.advance]⟩
 
 end Hydra.ExecutionAuthority

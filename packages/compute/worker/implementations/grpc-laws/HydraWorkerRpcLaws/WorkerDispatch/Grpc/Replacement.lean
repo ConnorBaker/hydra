@@ -111,14 +111,11 @@ private theorem replay {reply : Authorized.ResolveResult}
     reply = .alreadyCommitted ∧
     ∃ receipt, NativeResult.read h bytes = some receipt ∧ receipt.result.evidence = e ∧
       receipt.encode = bytes := by
-  rcases positive with fresh | historical
-  · subst reply
-    unfold Completion.terminalReply at terminal
-    split at terminal
-    · cases terminal
-    · split at terminal <;> cases terminal
-  · subst reply
-    obtain ⟨receipt, decoded, same⟩ := Completion.terminal_replay_iff.mp terminal
+  rcases positive with rfl | rfl
+  · unfold Completion.terminalReply at terminal
+    split at terminal <;> try cases terminal
+    split at terminal <;> cases terminal
+  · obtain ⟨receipt, decoded, same⟩ := Completion.terminal_replay_iff.mp terminal
     exact ⟨rfl, receipt, decoded, same, Agent.Grpc.Completion.read_encode decoded⟩
 
 /-- Work selected by the original proposal, including both the required
@@ -136,17 +133,15 @@ private theorem selected {receipt : NativeResult.Receipt h} {descriptor : String
   have valid := receipt.accepted
   unfold NativeResult.accepts at valid
   cases decoded : LaunchDescriptor.decode h.dispatch.descriptor with
-  | error cause => simp [decoded, Except.toOption] at valid
+  | error => simp [decoded, Except.toOption] at valid
   | ok value =>
     cases value with
-    | legacy profile => simp [decoded, Except.toOption] at valid
+    | legacy => simp [decoded, Except.toOption] at valid
     | exact expected =>
       simp only [decoded, Except.toOption, Bool.and_eq_true, beq_iff_eq] at valid
       obtain ⟨⟨⟨⟨⟨⟨⟨drv, name⟩, target⟩, dir⟩, origin⟩, agrees⟩, _⟩, _⟩ := valid
-      refine ⟨expected, decoded, drv, name, target, dir, origin, ?_⟩
-      intro path known
-      rw [known, Option.all_some, beq_iff_eq] at agrees
-      exact agrees
+      exact ⟨expected, decoded, drv, name, target, dir, origin, fun path known => by
+        rw [known, Option.all_some, beq_iff_eq] at agrees; exact agrees⟩
 
 /-- A replacement that recovers an evidenced grant and accepts a local
 result without another Start can only replay the exact stored success at
@@ -217,33 +212,29 @@ public theorem after_recovery {store : ReservedEvidenceStore UInt64 UInt64 Strin
   have aligned := agree _ _ _ attachment read
   change attached = phase at aligned
   subst attached
-  cases action with
-  | none => simp [localReply] at evidence
-  | some action =>
-    cases action with
-    | error => simp [localReply] at evidence
-    | ok bundle =>
-      obtain ⟨echo, named, echoed⟩ := evidence
-      rw [localReply] at echoed
-      cases echoed
-      obtain ⟨active, origin⟩ := ExecutionAuthority.Worker.start_origin launched journal keep read
-      have activePhase := active rfl
-      subst phase
-      obtain ⟨drv, outputs⟩ := NativeResult.evidenceOf_exact named
-      have checked := initial
-      obtain ⟨_, _, _, claimant, descriptor⟩ := checked
-      rw [handle] at claimant descriptor
-      refine ⟨by rw [pinned]; exact same, by rw [handle]; exact lookup, by rw [handle], claimant,
-        descriptor, samePhase.symm, already, e, b, o, r, i, j, k, m, n, _, u, v, w, q, inserted,
-        bundle, receipt, clientCalls, bindPair, observePair, completePair, route same initial,
-        route same bindRoute, route same observeRoute, route same completeRoute, launched,
-        handed.pending, bind.bind, attachment, read, origin, drv, outputs, terminal, decoded,
-        exactReply, encoded, selected (by rw [handle]) exactReply, ?_⟩
-      have trace : Trace (verified (lineage.identity, grant.handle)) .pending
-          [.start, .bind, .observe, .complete e] .active :=
-        .cons (.started .pending) (.cons (.rebound .active (by decide))
-          (.cons (.observed _) (.cons (.completed .active e) (.nil .active))))
-      exact ⟨trace, Exchange.realizes trace⟩
+  rcases action with _ | (_ | bundle)
+  · simp [localReply] at evidence
+  · simp [localReply] at evidence
+  · obtain ⟨echo, named, echoed⟩ := evidence
+    rw [localReply] at echoed
+    cases echoed
+    obtain ⟨active, origin⟩ := ExecutionAuthority.Worker.start_origin launched journal keep read
+    obtain rfl := active rfl
+    obtain ⟨drv, outputs⟩ := NativeResult.evidenceOf_exact named
+    have checked := initial
+    obtain ⟨_, _, _, claimant, descriptor⟩ := checked
+    rw [handle] at claimant descriptor
+    refine ⟨by rw [pinned]; exact same, by rw [handle]; exact lookup, by rw [handle], claimant,
+      descriptor, samePhase.symm, already, e, b, o, r, i, j, k, m, n, _, u, v, w, q, inserted,
+      bundle, receipt, clientCalls, bindPair, observePair, completePair, route same initial,
+      route same bindRoute, route same observeRoute, route same completeRoute, launched,
+      handed.pending, bind.bind, attachment, read, origin, drv, outputs, terminal, decoded,
+      exactReply, encoded, selected (by rw [handle]) exactReply, ?_⟩
+    have trace : Trace (verified (lineage.identity, grant.handle)) .pending
+        [.start, .bind, .observe, .complete e] .active :=
+      .cons (.started .pending) (.cons (.rebound .active (by decide))
+        (.cons (.observed _) (.cons (.completed .active e) (.nil .active))))
+    exact ⟨trace, Exchange.realizes trace⟩
 
 open Hydra.Agent.ExecutionAuthority
 open Hydra.Agent.ExecutionAuthority.CompletionHistory (Ledger retained positive_read)
@@ -489,8 +480,7 @@ public theorem Ordered.scoped
   · intro v mem
     rcases List.mem_append.mp mem with mid | final
     · exact (steps v mid).2.1
-    have : v = last := List.mem_singleton.mp final
-    subst v
-    exact .completed .active e
+    · obtain rfl := List.mem_singleton.mp final
+      exact .completed .active e
 
 end Hydra.Controller.WorkerDispatch.Client.Replacement

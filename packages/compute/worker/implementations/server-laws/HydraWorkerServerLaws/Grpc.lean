@@ -113,25 +113,13 @@ variable {worker : Native} {read : Key → IO (Evidenced.Observation ByteArray)}
 public theorem InterpretedCommand.bind {result}
     (call : InterpretedCommand worker read nix handle .bind (.binding result) s t) :
     worker.bind handle s = .ok result t := by
-  unfold InterpretedCommand interpret at call
-  dsimp only at call
-  rw [map_eq_pure_bind] at call
-  obtain ⟨r, _, hr, hp⟩ := EIO.bind_ok call
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok hp
-  cases heq
-  exact hr
+  apply Triple.of_ok call; simp only [interpret]; vcgen; grind
 
 /-- The launch result comes from this worker at precisely these boundaries. -/
 public theorem InterpretedCommand.start {result}
     (call : InterpretedCommand worker read nix handle .start (.start result) s t) :
     worker.start handle s = .ok result t := by
-  unfold InterpretedCommand interpret at call
-  dsimp only at call
-  rw [map_eq_pure_bind] at call
-  obtain ⟨r, _, hr, hp⟩ := EIO.bind_ok call
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok hp
-  cases heq
-  exact hr
+  apply Triple.of_ok call; simp only [interpret]; vcgen; grind
 
 /-- A snapshot reply gives the original interpreter observation. -/
 public theorem InterpretedCommand.observation {snap}
@@ -139,7 +127,35 @@ public theorem InterpretedCommand.observation {snap}
     Interpreted worker handle snap s t :=
   ⟨completeEvidenced worker read nix, call⟩
 
-end
+private theorem complete_source_terminal
+    {handle : DispatchHandle} {echo : Evidence}
+    {mode : NativeResult.DescriptorMode} {bytes : ByteArray}
+    {receipt : NativeResult.Receipt handle mode}
+    (heq : NativeResult.read handle bytes mode = some receipt)
+    (positive :
+      (if receipt.result.evidence = echo then Authorized.ResolveResult.alreadyCommitted
+        else .conflict) = .committed ∨
+      (if receipt.result.evidence = echo then Authorized.ResolveResult.alreadyCommitted
+        else .conflict) = .alreadyCommitted) :
+    receipt.result.evidence = echo ∧
+      (if receipt.result.evidence = echo then Authorized.ResolveResult.alreadyCommitted
+        else .conflict) = .alreadyCommitted ∧
+      bytes = receipt.encode ∧ NativeResult.read handle receipt.encode mode = some receipt := by
+  by_cases h : receipt.result.evidence = echo <;> simp only [h, ↓reduceIte] at positive
+  · have henc := Completion.read_encode heq
+    exact ⟨h, by simp [h], henc.symm, by rw [henc]; exact heq⟩
+  · simp at positive
+
+private theorem obs_branch {o : Evidenced.Observation ByteArray}
+    (h1 : ∀ b, o = .terminal (.succeeded b) → False) (h2 : o = .terminal .failed → False) :
+    o = .unknown ∨ o = .pending ∨ o = .terminal .cancelled := by
+  cases o with
+  | unknown => exact .inl rfl
+  | pending => exact .inr (.inl rfl)
+  | terminal d => cases d with
+    | cancelled => exact .inr (.inr rfl)
+    | failed => exact (h2 rfl).elim
+    | succeeded b => exact (h1 b rfl).elim
 
 /-- Historical success requires the exact canonical receipt and echoed
 evidence. A fresh proposal instead comes from this worker's observation,
@@ -151,67 +167,18 @@ public theorem interpreted_completion {worker : Native}
     (called : InterpretedCompletion worker read nix handle echo result s t mode)
     (positive : result = .committed ∨ result = .alreadyCommitted) :
     Completion.Source worker read nix handle echo result s t mode := by
-  unfold InterpretedCompletion interpret at called
-  dsimp only at called
-  rw [map_eq_pure_bind] at called
-  obtain ⟨rep, _, hrep0, hp0⟩ := EIO.bind_ok called
-  obtain ⟨heq0, rfl⟩ := EIO.pure_ok hp0
-  cases heq0
-  unfold completeEvidenced at hrep0
-  obtain ⟨history, u, hread, rest⟩ := EIO.bind_ok hrep0
-  cases history with
-  | unknown | pending =>
-    obtain ⟨res, _, hsub, hrep⟩ := EIO.bind_ok rest
-    cases res with
-    | unknown | noReply | abstained =>
-      simp only [completionReply] at hrep
-      cases (EIO.pure_ok hrep).1
-    | proposed decision receipt =>
-      simp only [completionReply] at hrep
-      rw [map_eq_pure_bind] at hrep
-      obtain ⟨_, _, hdec, hp_rep⟩ := EIO.bind_ok hrep
-      obtain ⟨hrep_eq, rfl⟩ := EIO.pure_ok hp_rep
-      obtain ⟨hexc, rfl⟩ := IO.ofExcept_ok hdec
-      cases hexc
-      cases hrep_eq
-      obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_proposal_in hsub
-      exact ⟨checked, same, .inr ⟨_, _, hread, by simp, fresh⟩⟩
-  | terminal decision =>
-    cases decision with
-    | cancelled =>
-      obtain ⟨res, _, hsub, hrep⟩ := EIO.bind_ok rest
-      cases res with
-      | unknown | noReply | abstained =>
-        simp only [completionReply] at hrep
-        cases (EIO.pure_ok hrep).1
-      | proposed decision receipt =>
-        simp only [completionReply] at hrep
-        rw [map_eq_pure_bind] at hrep
-        obtain ⟨_, _, hdec, hp_rep⟩ := EIO.bind_ok hrep
-        obtain ⟨hrep_eq, rfl⟩ := EIO.pure_ok hp_rep
-        obtain ⟨hexc, rfl⟩ := IO.ofExcept_ok hdec
-        cases hexc
-        cases hrep_eq
-        obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_proposal_in hsub
-        exact ⟨checked, same, .inr ⟨_, _, hread, by simp, fresh⟩⟩
-    | failed =>
-      cases (EIO.pure_ok rest).1
-    | succeeded bytes =>
-      dsimp only at rest
-      cases decoded : NativeResult.read handle bytes mode with
-      | none =>
-        simp only [decoded] at rest
-        cases (EIO.pure_ok rest).1
-      | some receipt =>
-        simp only [decoded] at rest
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok rest
-        split at heq
-        · rename_i same
-          cases heq
-          refine ⟨receipt, same, .inl ⟨rfl, ?_, ?_⟩⟩ <;>
-            rwa [Completion.read_encode decoded]
-        · cases heq
-          simp at positive
+  apply Triple.of_ok called
+  unfold interpret completeEvidenced completionReply
+  vcgen
+  all_goals simp only [Control.Reply.completion.injEq, Control.CompletionReply.decided.injEq] at *
+  all_goals try contradiction
+  all_goals subst_vars
+  · obtain ⟨same, eq, henc, hrec⟩ :=
+      complete_source_terminal ‹NativeResult.read handle _ mode = some _› positive
+    exact ⟨_, same, .inl ⟨eq, by simpa [← henc] using ‹read handle.key s = .ok _ _›, hrec⟩⟩
+  · obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_proposal_in
+      ‹worker.complete handle _ _ = .ok (.proposed _ (.ok _)) _›
+    exact ⟨checked, same, .inr ⟨_, _, ‹read handle.key s = .ok _ _›, obs_branch ‹_› ‹_›, fresh⟩⟩
 
 /-- The interpreter returned a guard status through the published-completion
 callback installed by . -/
@@ -235,67 +202,20 @@ public theorem interpreted_published_completion {worker : Native}
     (called : InterpretedPublishedCompletion worker read nix publish handle echo result s t)
     (positive : result = .committed ∨ result = .alreadyCommitted) :
     Completion.PublishedSource worker read nix publish handle echo result s t := by
-  unfold InterpretedPublishedCompletion interpret at called
-  dsimp only at called
-  rw [map_eq_pure_bind] at called
-  obtain ⟨rep, _, hrep0, hp0⟩ := EIO.bind_ok called
-  obtain ⟨heq0, rfl⟩ := EIO.pure_ok hp0
-  cases heq0
-  unfold completePublished at hrep0
-  obtain ⟨history, u, hread, rest⟩ := EIO.bind_ok hrep0
-  cases history with
-  | unknown | pending =>
-    obtain ⟨res, _, hsub, hrep⟩ := EIO.bind_ok rest
-    cases res with
-    | unknown | noReply | abstained =>
-      simp only [completionReply] at hrep
-      cases (EIO.pure_ok hrep).1
-    | proposed decision receipt =>
-      simp only [completionReply] at hrep
-      rw [map_eq_pure_bind] at hrep
-      obtain ⟨_, _, hdec, hp_rep⟩ := EIO.bind_ok hrep
-      obtain ⟨hrep_eq, rfl⟩ := EIO.pure_ok hp_rep
-      obtain ⟨hexc, rfl⟩ := IO.ofExcept_ok hdec
-      cases hexc
-      cases hrep_eq
-      obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_published_proposal_in hsub
-      exact ⟨checked, same, .inr ⟨_, _, hread, by simp, fresh⟩⟩
-  | terminal decision =>
-    cases decision with
-    | cancelled =>
-      obtain ⟨res, _, hsub, hrep⟩ := EIO.bind_ok rest
-      cases res with
-      | unknown | noReply | abstained =>
-        simp only [completionReply] at hrep
-        cases (EIO.pure_ok hrep).1
-      | proposed decision receipt =>
-        simp only [completionReply] at hrep
-        rw [map_eq_pure_bind] at hrep
-        obtain ⟨_, _, hdec, hp_rep⟩ := EIO.bind_ok hrep
-        obtain ⟨hrep_eq, rfl⟩ := EIO.pure_ok hp_rep
-        obtain ⟨hexc, rfl⟩ := IO.ofExcept_ok hdec
-        cases hexc
-        cases hrep_eq
-        obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_published_proposal_in hsub
-        exact ⟨checked, same, .inr ⟨_, _, hread, by simp, fresh⟩⟩
-    | failed =>
-      cases (EIO.pure_ok rest).1
-    | succeeded bytes =>
-      dsimp only at rest
-      cases decoded : NativeResult.read handle bytes mode with
-      | none =>
-        simp only [decoded] at rest
-        cases (EIO.pure_ok rest).1
-      | some receipt =>
-        simp only [decoded] at rest
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok rest
-        split at heq
-        · rename_i same
-          cases heq
-          refine ⟨receipt, same, .inl ⟨rfl, ?_, ?_⟩⟩ <;>
-            rwa [Completion.read_encode decoded]
-        · cases heq
-          simp at positive
+  apply Triple.of_ok called
+  unfold interpret completePublished completionReply
+  vcgen
+  all_goals simp only [Control.Reply.completion.injEq, Control.CompletionReply.decided.injEq] at *
+  all_goals try contradiction
+  all_goals subst_vars
+  · obtain ⟨same, eq, henc, hrec⟩ :=
+      complete_source_terminal ‹NativeResult.read handle _ mode = some _› positive
+    exact ⟨_, same, .inl ⟨eq, by simpa [← henc] using ‹read handle.key s = .ok _ _›, hrec⟩⟩
+  · obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_published_proposal_in
+      ‹worker.complete handle _ _ = .ok (.proposed _ (.ok _)) _›
+    exact ⟨checked, same, .inr ⟨_, _, ‹read handle.key s = .ok _ _›, obs_branch ‹_› ‹_›, fresh⟩⟩
+
+end
 
 end Completion
 

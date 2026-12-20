@@ -17,12 +17,15 @@ import all Grpc.Server
 namespace Hydra.Scheduler.Grpc.Unary
 
 open Hydra.Scheduler.Envelope (Limits)
-open Hydra.WP
+open Hydra.WP Std.WP
 
 local notation "Result" => _root_.Grpc.CallResult
 
 variable {limits : Limits} {before after : World} {s : Snapshot} {p : Snapshot.Plan}
   {call : ByteArray → IO (Except String Result)}
+
+section
+set_option experimental.vcgen true
 
 private theorem framed {host serviceName methodName : String} {address : Std.Net.SocketAddressV4}
     {deadline : Nat} {bytes : ByteArray} {result : Result}
@@ -34,14 +37,9 @@ private theorem decode_valid {bytes : ByteArray} (ok : decodeReply s bytes = .ok
     s.validate p = .ok () := by
   unfold decodeReply at ok
   simp only [bind, Except.bind] at ok
-  split at ok <;> try contradiction
-  split at ok <;> try contradiction
-  split at ok
-  · split at ok <;> try contradiction
-    split at ok <;> try contradiction
-    cases ok
-    assumption
-  · cases ok
+  repeat' first | contradiction | split at ok
+  cases ok
+  assumption
 
 /-- A local request rejection precedes any connection attempt. The receive
 path cannot report it, even on malformed replies or transport failure. -/
@@ -51,46 +49,18 @@ public theorem unaryPayloadBefore_invalidRequest {host serviceName methodName ca
       .ok (.error (.invalidRequest cause)) after) :
     limits.requestBytes < bytes.size ∧
       cause = "scheduler request is too large" ∧ before = after := by
-  unfold unaryPayloadBefore at failed
-  split at failed
-  · obtain ⟨hf, rfl⟩ := EIO.pure_ok failed
-    cases hf
-    exact ⟨by assumption, rfl, rfl⟩
-  unfold receive at failed
-  obtain ⟨value, _, _, rest⟩ := EIO.bind_ok failed
-  cases value with
-  | error => cases (EIO.pure_ok rest).1
-  | ok result =>
-    cases result with
-    | error => cases (EIO.pure_ok rest).1
-    | ok reply =>
-      simp only at rest
-      split at rest <;> try cases (EIO.pure_ok rest).1
-      split at rest <;> try cases (EIO.pure_ok rest).1
-      split at rest <;> cases (EIO.pure_ok rest).1
+  apply Triple.of_ok failed
+  unfold unaryPayloadBefore receive
+  vcgen <;> grind
 
 private theorem received {action : IO (Except String Result)} {bytes : ByteArray}
     (ok : receive limits action before = .ok (.ok bytes) after) :
     ∃ reply, action before = .ok (.ok reply) after ∧
       (reply.status.code == .ok) = true ∧ confirmedSuccess reply.trailers = true ∧
       reply.message.size ≤ limits.replyBytes ∧ reply.message = bytes := by
-  unfold receive at ok
-  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq] at ok
-  cases h : action before with
-  | error => rw [h] at ok; dsimp only at ok; cases (EIO.pure_ok ok).1
-  | ok result =>
-    rw [h] at ok
-    dsimp only at ok
-    cases result with
-    | error => cases (EIO.pure_ok ok).1
-    | ok reply =>
-      simp only at ok
-      split at ok <;> try cases (EIO.pure_ok ok).1
-      split at ok <;> try cases (EIO.pure_ok ok).1
-      split at ok <;> cases (EIO.pure_ok ok).1
-      obtain ⟨hok, rfl⟩ := EIO.pure_ok ok
-      cases hok
-      exact ⟨reply, rfl, by assumption, by assumption, by omega, rfl⟩
+  apply Triple.of_ok ok
+  unfold receive
+  vcgen <;> grind
 
 /-- A non-transport result includes the same checked response witness after
 per-call resolution. This supplies no proof of the responding peer's identity. -/
@@ -149,30 +119,16 @@ public theorem unaryPayloadBefore_refusal {host serviceName methodName : String}
       Hydra.Transport.Grpc.unaryResult limits.replyBytes response u = .ok result v ∧
       result.status = status ∧ status.code ≠ .ok ∧ response.data.isEmpty = true ∧
       result.message = ByteArray.empty := by
-  unfold unaryPayloadBefore at failed
-  split at failed
-  · cases (EIO.pure_ok failed).1
-  unfold receive at failed
-  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq] at failed
-  cases run : callNativeBefore host address deadline limits serviceName methodName request before with
-  | error => rw [run] at failed; dsimp only at failed; cases (EIO.pure_ok failed).1
-  | ok outcome =>
-    rw [run] at failed
-    dsimp only at failed
-    cases outcome with
-    | error => cases (EIO.pure_ok failed).1
-    | ok result =>
-      simp only at failed
-      split at failed
-      · split at failed <;> try cases (EIO.pure_ok failed).1
-        split at failed <;> cases (EIO.pure_ok failed).1
-      · rename_i bad
-        obtain ⟨hf, rfl⟩ := EIO.pure_ok failed
-        cases hf
-        obtain ⟨response, u, v, checked⟩ := framed run
-        have empty := (Hydra.Transport.Grpc.unaryResult_session checked).resolve_left
-          fun good => bad ((Hydra.Transport.Grpc.status_ok_iff _).mpr good.1)
-        exact ⟨_, _, _, _, checked, rfl, empty⟩
+  apply Triple.of_ok failed
+  unfold unaryPayloadBefore receive
+  vcgen
+  all_goals try grind
+  · rename_i hcall _ hx hstatus hx1 hx2
+    cases hx; cases hx1; cases hx2
+    obtain ⟨response, u, v, checked⟩ := framed hcall
+    have empty := (Hydra.Transport.Grpc.unaryResult_session checked).resolve_left
+      fun good => hstatus ((Hydra.Transport.Grpc.status_ok_iff _).mpr good.1)
+    exact ⟨_, _, _, _, checked, rfl, empty⟩
 
 /-- Observations from one successful unary client call. The peer can return
 a reply unrelated to any solver run. -/
@@ -192,43 +148,18 @@ public theorem Accepted.valid (h : Accepted limits call s p before after) :
 
 private theorem success (ok : planWith limits call s before = .ok (.ok p) after) :
     Accepted limits call s p before after := by
-  unfold planWith at ok
-  cases valid : s.validate ⟨s.id, #[]⟩ with
-  | error => rw [valid] at ok; cases (EIO.pure_ok ok).1
-  | ok value =>
-    cases value
-    simp only [valid] at ok
-    split at ok
-    · cases (EIO.pure_ok ok).1
-    · rename_i bound
-      obtain ⟨result, middle, got, done⟩ := EIO.bind_ok ok
-      cases result with
-      | error => cases (EIO.pure_ok done).1
-      | ok bytes =>
-        obtain ⟨reply, sent, status, trailers, size, rfl⟩ := received got
-        dsimp only [Bind.bind, Except.bind] at done
-        cases decoded : decodeReply s reply.message with
-        | error => rw [decoded] at done; cases (EIO.pure_ok done).1
-        | ok =>
-          rw [decoded] at done
-          obtain ⟨hd, rfl⟩ := EIO.pure_ok done
-          cases hd
-          exact ⟨valid, Nat.le_of_not_gt bound, reply, sent, status, trailers, size, decoded⟩
+  apply Triple.of_ok ok
+  unfold planWith receive
+  vcgen
+  all_goals simp only [Accepted, confirmedSuccess, Bind.bind, Except.bind, Except.mapError] at *
+  all_goals grind
 
 private theorem returned (h : Accepted limits call s p before after) :
     planWith limits call s before = .ok (.ok p) after := by
   obtain ⟨valid, fits, reply, sent, status, trailers, size, decoded⟩ := h
-  unfold planWith
-  simp only [valid, ite_eq_right (Nat.not_lt.mpr fits)]
-  refine EIO.bind_ok_iff.mpr ⟨.ok reply.message, after, ?_, ?_⟩
-  · unfold receive
-    rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq, sent]
-    change confirmedSuccess reply.trailers = true at trailers
-    simp only [status, trailers, ite_true, ite_eq_right (Nat.not_lt.mpr size)]
-    exact EIO.pure_eq _ _
-  · dsimp only [Bind.bind, Except.bind]
-    rw [decoded]
-    exact EIO.pure_eq _ _
+  apply Triple.ok_of
+  unfold planWith receive
+  vcgen <;> simp_all [confirmedSuccess, Except.mapError, Bind.bind, Except.bind] <;> grind
 
 /-- Exact success criterion for an arbitrary unary transport. -/
 public theorem success_iff :
@@ -264,12 +195,9 @@ public theorem remote_cut {cause : IO.Error} (valid : s.validate ⟨s.id, #[]⟩
     (failed : attempt host address deadline limits (encodeRequest s) before = .error cause after) :
     planRemoteBefore host address deadline s limits before = .ok (.error (.transport cause)) after := by
   change planWith limits (attempt host address deadline limits) s before = _
-  unfold planWith
-  simp only [valid, ite_eq_right (Nat.not_lt.mpr fits)]
-  refine EIO.bind_ok_iff.mpr ⟨.error (.transport cause), after, ?_, EIO.pure_eq _ _⟩
-  unfold receive
-  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq, failed]
-  exact EIO.pure_eq _ _
+  apply Triple.ok_of
+  unfold planWith receive
+  vcgen <;> simp_all [confirmedSuccess, Except.mapError, Bind.bind, Except.bind] <;> grind
 
 /-- A constant transport can reuse the response from any successful
 invocation at the same snapshot. It ignores its input and leaves state
@@ -300,89 +228,12 @@ public def Failed (limits : Limits) (call : ByteArray → IO (Except String Resu
 public theorem failure {err : PlanError}
     (bad : planWith limits call s before = .ok (.error err) after) :
     Failed limits call s err before after := by
-  unfold planWith at bad
-  cases valid : s.validate ⟨s.id, #[]⟩ with
-  | error =>
-    rw [valid] at bad
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok bad
-    cases heq
-    simp [Failed, valid]
-  | ok value =>
-    cases value
-    simp only [valid] at bad
-    split at bad
-    · rename_i large
-      obtain ⟨heq, rfl⟩ := EIO.pure_ok bad
-      cases heq
-      simp [Failed, Nat.not_le.mpr large]
-    rename_i fits
-    have ready := And.intro valid (Nat.le_of_not_gt fits)
-    obtain ⟨payload, mid, got, done⟩ := EIO.bind_ok bad
-    unfold receive at got
-    rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq] at got
-    cases h : call (encodeRequest s) before with
-    | error =>
-      rw [h] at got
-      dsimp only at got
-      obtain ⟨hg, rfl⟩ := EIO.pure_ok got
-      cases hg
-      obtain ⟨hd, rfl⟩ := EIO.pure_ok done
-      cases hd
-      exact ⟨ready, h⟩
-    | ok result =>
-      rw [h] at got
-      dsimp only at got
-      cases result with
-      | error =>
-        obtain ⟨hg, rfl⟩ := EIO.pure_ok got
-        cases hg
-        obtain ⟨hd, rfl⟩ := EIO.pure_ok done
-        cases hd
-        exact ⟨ready, _, h, fun _ same => by cases same⟩
-      | ok response =>
-        simp only at got
-        split at got
-        · rename_i status
-          split at got
-          · rename_i trailer
-            split at got
-            · rename_i large
-              obtain ⟨hg, rfl⟩ := EIO.pure_ok got
-              cases hg
-              obtain ⟨hd, rfl⟩ := EIO.pure_ok done
-              cases hd
-              refine ⟨ready, _, h, ?_⟩
-              intro _ same
-              cases same
-              exact ⟨status, fun ok => Nat.not_le.mpr large ok.2.1⟩
-            · obtain ⟨hg, rfl⟩ := EIO.pure_ok got
-              cases hg
-              dsimp only [Bind.bind, Except.bind] at done
-              cases decoded : decodeReply s response.message with
-              | error =>
-                rw [decoded] at done
-                obtain ⟨hd, rfl⟩ := EIO.pure_ok done
-                cases hd
-                refine ⟨ready, _, h, ?_⟩
-                intro _ same
-                cases same
-                exact ⟨status, by simp [decoded, Except.isOk, Except.toBool]⟩
-              | ok => rw [decoded] at done; cases (EIO.pure_ok done).1
-          · rename_i missing
-            obtain ⟨hg, rfl⟩ := EIO.pure_ok got
-            cases hg
-            obtain ⟨hd, rfl⟩ := EIO.pure_ok done
-            cases hd
-            refine ⟨ready, _, h, ?_⟩
-            intro _ same
-            cases same
-            exact ⟨status, fun ok => missing ok.1⟩
-        · rename_i refused
-          obtain ⟨hg, rfl⟩ := EIO.pure_ok got
-          cases hg
-          obtain ⟨hd, rfl⟩ := EIO.pure_ok done
-          cases hd
-          exact ⟨ready, response, h, Bool.eq_false_iff.mpr refused, rfl⟩
+  apply Triple.of_ok bad
+  unfold planWith receive
+  vcgen
+  all_goals simp only [Failed, confirmedSuccess, Bind.bind, Except.bind, Except.mapError,
+    Except.isOk, Except.toBool] at *
+  all_goals grind
 
 /-- Local rejection needs no property of the transport and leaves the
 input world unchanged. -/
@@ -397,5 +248,7 @@ public theorem preflight (bad : ¬ (s.validate ⟨s.id, #[]⟩ = .ok () ∧
     have large := Nat.lt_of_not_ge (fun fits => bad ⟨valid, fits⟩)
     simp only [ite_eq_left large]
     exact ⟨_, EIO.pure_eq _ _⟩
+
+end
 
 end Hydra.Scheduler.Grpc.Unary

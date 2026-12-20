@@ -59,54 +59,35 @@ public def Recorded (dir : Boundary) (grant : Binding) (encoded : String)
       (admission = grant.admission.toUTF8 ∧ record.version = 2)) ∧
     record.scope = dir.name ∧ record.admission.toUTF8 = admission ∧ record.result = some encoded
 
+section
+set_option experimental.vcgen true
+
 /-- The terminal bytes were read alongside an admission for this exact
 dispatch. No promise about the writer or the truth of its report follows. -/
 public theorem recorded {dir : Boundary} {grant : Binding} {encoded : String}
     (ok : dir.recoverResult grant s = .ok (some encoded) t) :
     Recorded dir grant encoded s t := by
-  unfold Boundary.recoverResult at ok
-  obtain ⟨path, u, file, rest⟩ := EIO.bind_ok ok
-  obtain ⟨admission, v, admitted, after⟩ := EIO.bind_ok rest
-  cases admission
-  case none => have h := (EIO.pure_ok after).1; cases h
-  rename_i admission
-  obtain ⟨retained, w, joined, done⟩ := EIO.bind_ok after
-  cases retained with
-  | none => have h := (EIO.pure_ok done).1; cases h
-  | some retained =>
-    obtain ⟨h1, rfl⟩ := EIO.pure_ok done
-    cases h1
-    unfold Boundary.readJoined at joined
-    split at joined
-    case isFalse => have h := (EIO.pure_ok joined).1; cases h
-    rename_i grantOk
-    obtain ⟨bytes, z, read, answer⟩ := EIO.bind_ok joined
-    cases bytes
-    case none => have h := (EIO.pure_ok answer).1; cases h
-    rename_i bytes
-    dsimp only at answer
-    split at answer
-    case isTrue => have h := (EIO.pure_ok answer).1; cases h
-    obtain ⟨result, rfl⟩ := EIO.pure_ok answer
-    obtain ⟨text, utf, parsed⟩ := Option.bind_eq_some_iff.mp result
-    obtain ⟨record, data, branch⟩ := Option.bind_eq_some_iff.mp parsed
-    have parsedOk : (Json.parse text).bind fromJson? = .ok record := by
-      cases h : (Json.parse text).bind (fromJson? (α := JoinedRecord)) <;> rw [h] at data <;>
-        cases data
-      rfl
-    simp only [Bool.or_eq_true, beq_iff_eq] at grantOk
-    split at branch
-    all_goals
-      rename_i legacy
-      split at branch
-      case isFalse => cases branch
-      rename_i checked
-      simp only [Bool.and_eq_true, beq_iff_eq] at checked
-      simp only [beq_iff_eq] at legacy
-      refine ⟨path, u, admission, v, bytes, text, record, file, admitted, read, utf, parsedOk,
-        ?_, checked.1.2, checked.2, Option.some.inj branch⟩
-    · exact .inl ⟨legacy, checked.1.1⟩
-    · exact .inr ⟨grantOk.resolve_left legacy, checked.1.1⟩
+  apply Triple.of_ok ok
+  unfold Boundary.recoverResult Boundary.readJoined
+  vcgen
+  all_goals try contradiction
+  subst_vars
+  simp only [Option.join, Option.bind_eq_bind, Option.bind_eq_some_iff,
+    Bool.or_eq_true, beq_iff_eq] at *
+  obtain ⟨_, ⟨text, utf, record, data, check⟩, rfl⟩ := ‹∃ a, _ ∧ id a = some encoded›
+  have parsedOk : (Json.parse text).bind fromJson? = .ok record := by
+    cases h : (Json.parse text).bind (fromJson? (α := JoinedRecord)) <;>
+      rw [h] at data <;> cases data; rfl
+  split at check
+  all_goals
+    rename_i hleg
+    split at check <;> try cases check
+    rename_i checked
+    simp only [Bool.and_eq_true, beq_iff_eq] at checked
+    refine ⟨_, _, _, _, _, text, record, ‹_›, ‹_›, ‹_›, utf, parsedOk, ?_, checked.1.2,
+      checked.2, Option.some.inj check⟩
+  · exact .inl ⟨beq_iff_eq.mp hleg, checked.1.1⟩
+  · exact .inr ⟨‹_ = true ∨ _›.resolve_left hleg, checked.1.1⟩
 
 /-- The inner success bytes identify the work projection and payload.
 The full grant comes from the outer lookup. -/
@@ -145,23 +126,20 @@ private theorem recovered_join {dir : Boundary} {id : ExecutionIdentity}
   obtain ⟨_, s', g1, ok⟩ := OptionT.bind_some ok
   obtain ⟨same, rfl⟩ := OptionT.guard_some g1
   obtain ⟨_, w, hDiscard, ok⟩ := OptionT.bind_some ok
-  have checked := OptionT.lift_some hDiscard
+  obtain ⟨origin, ledger⟩ := EIO.discard_ok (OptionT.lift_some hDiscard)
   obtain ⟨encoded, x, found, rest⟩ := OptionT.bind_some ok
   obtain ⟨decodedVal, x', hDec, rest⟩ := OptionT.bind_some rest
   obtain ⟨decoded, rfl⟩ := OptionT.pure_some hDec
   cases decodedVal with
-  | joinedFailure => have h := (EIO.pure_ok rest).1; cases h
+  | joinedFailure => exact (OptionT.fail_EIO_some_absurd rest).elim
   | succeeded transcript =>
     obtain ⟨selected, y, hResolve, rest⟩ := OptionT.bind_some rest
-    have resolved := OptionT.lift_some hResolve
     obtain ⟨_, y', g2, returned⟩ := OptionT.bind_some rest
     obtain ⟨supported, rfl⟩ := OptionT.guard_some g2
-    obtain ⟨check, rfl⟩ := EIO.pure_ok returned
+    obtain ⟨check, rfl⟩ := OptionT.pure_some returned
     obtain ⟨_, work, interpreted⟩ := (Request.checkTranscript_exact ..).mp check
-    obtain ⟨origin, z, ledger, ignored⟩ := EIO.bind_ok checked
-    obtain ⟨_, rfl⟩ := EIO.pure_ok ignored
     refine ⟨origin, _, x, selected, ⟨transcript.derivation, transcript.report⟩,
-      same, ledger, ?_, resolved, supported, ?_⟩
+      same, ledger, ?_, OptionT.lift_some hResolve, supported, ?_⟩
     · rw [← decoded_success decoded] at found
       change transcript.work = Work.ofSelection selected at work
       cases transcript
@@ -173,6 +151,8 @@ private theorem recovered_join {dir : Boundary} {id : ExecutionIdentity}
           selected.output transcript.derivation transcript.report with
       | error => simp [accepted, Except.toOption] at interpreted
       | ok => simpa [accepted, Except.toOption] using interpreted
+
+end
 
 /-- Positive read by the callback installed by openExecution. -/
 public theorem success_of_open {id : ExecutionIdentity} {recover}

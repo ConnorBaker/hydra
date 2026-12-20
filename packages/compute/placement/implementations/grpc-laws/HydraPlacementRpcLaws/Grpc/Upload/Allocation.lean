@@ -27,24 +27,23 @@ public def Drawn (token : String) (raw : ByteArray) : Prop :=
   token = Hydra.Hex.encode raw ∧
   ∃ table first final, issue table first = .ok (.ok raw) final
 
+section
+set_option experimental.vcgen true
+open scoped Hydra.WP
+
 /-- The handle encoder uses exactly the issued bytes. -/
 public theorem draw_ok {owner : Registration} (ok : draw owner before = .ok (.ok token) after) :
     ∃ bytes, issue owner before = .ok (.ok bytes) after ∧ Drawn token bytes := by
-  obtain ⟨result, mid, heard, step⟩ := Hydra.WP.EIO.bind_ok ok
-  rcases result with _ | bytes
-  · cases (Hydra.WP.EIO.pure_ok step).1
-  obtain ⟨hs, rfl⟩ := Hydra.WP.EIO.pure_ok step
-  cases hs
-  exact ⟨bytes, heard, rfl, _, _, _, heard⟩
+  apply Hydra.WP.Triple.of_ok ok
+  unfold draw
+  vcgen
+  simp_all [Drawn, Except.map]
+  grind
 
 
 public noncomputable def mutexRef {α : Type} (m : Std.Mutex α) : IO.Ref α := Hydra.WP.Mutex.ref m
 public noncomputable def mutexLock {α : Type} (m : Std.Mutex α) : BaseIO Unit := m.mutex.lock
 public noncomputable def mutexUnlock {α : Type} (m : Std.Mutex α) : BaseIO Unit := m.mutex.unlock
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
 
 /-- Exact cursor read and write under the registration's generation
 mutex. Instantiating the previous value with none writes none again. -/
@@ -61,8 +60,6 @@ public theorem reserve_effect (owner : Registration) (a : World) :
   vcgen
   all_goals simp_all
 
-end
-
 /-- Attribute one successful issue to its actual registration, generation
 reservation and independently returned random bytes, in that order. -/
 public theorem issue_ok {owner : Registration} {bytes : ByteArray}
@@ -72,35 +69,21 @@ public theorem issue_ok {owner : Registration} {bytes : ByteArray}
       IO.getRandomBytes 24 middle = .ok suffix after ∧ suffix.size = 24 ∧
       bytes = handleBytes n suffix := by
   unfold issue at ok
-  obtain ⟨cursor, middle, reserved, rest⟩ := Hydra.WP.ExceptT.bind_ok ok
-  have hres : (liftM (m := BaseIO) owner.reserve : IO (Option UInt64)) before = .ok cursor middle :=
-    Hydra.WP.ExceptT.lift_ok_iff.mp reserved
-  obtain _ | n := cursor
-  · change (pure (Except.error _) : IO _) middle = _ at rest
-    cases (Hydra.WP.EIO.pure_ok rest).1
-  obtain ⟨suffix, final, heard, complete⟩ := Hydra.WP.ExceptT.bind_ok rest
-  have hsuf : IO.getRandomBytes 24 middle = .ok suffix final :=
-    Hydra.WP.ExceptT.lift_ok_iff.mp heard
-  by_cases size : suffix.size = 24
-  · simp [size] at complete
-    obtain ⟨hc, rfl⟩ := Hydra.WP.EIO.pure_ok complete
-    cases hc
-    exact ⟨n, middle, suffix, hres, hsuf, size, rfl⟩
-  · simp [size] at complete
-    cases (Hydra.WP.EIO.pure_ok complete).1
+  apply Hydra.WP.Triple.of_ExceptT_ok ok
+  vcgen
+  simp_all [Hydra.WP.EIO.lift_BaseIO_eq]
+
+end
 
 /-- A live successor is strictly greater, including at the last usable
 transition. At the maximum the counter becomes permanently empty. -/
 public theorem advances {n m : UInt64} (next : successor n = some m) :
     m.toNat = n.toNat + 1 := by
   unfold successor at next
-  split at next
-  · rename_i bound
-    cases next
-    rw [UInt64.toNat_add, Nat.mod_eq_of_lt]
-    · rfl
-    · exact bound
-  · contradiction
+  split at next <;> try contradiction
+  cases next
+  rw [UInt64.toNat_add]
+  exact Nat.mod_eq_of_lt (by assumption)
 
 private theorem width (k n : Nat) : (prefixBytes k n).length = k := by
   induction k generalizing n <;> simp_all [prefixBytes]
@@ -255,10 +238,7 @@ public theorem begin_ok {header : Hydra.Protocol.Placement.Upload.Header}
   obtain ⟨raw, source, link⟩ := draw_ok issued
   have ok := successful commit
   simp only [Edit.run, bind, Except.bind] at ok
-  split at ok
-  · contradiction
-  split at ok
-  · contradiction
+  repeat' first | contradiction | split at ok
   cases ok
   exact ⟨raw, source, link, Std.HashMap.getElem?_insert_self⟩
 

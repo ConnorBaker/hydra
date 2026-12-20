@@ -12,7 +12,10 @@ namespace Hydra.Web.Jobsets.DurableService
 
 open Hydra.Controller.JobsetRunRegistry (Registry Run)
 
-open Hydra.WP
+open Hydra.WP Std.WP
+
+section
+set_option experimental.vcgen true
 
 variable {service : DurableService} {wake : DurableReceipt → BaseIO Bool}
   {project name token : String} {force replayed : Bool} {id : Nat} {s t : World}
@@ -31,34 +34,22 @@ public theorem registered_iff (valid : ¬ token.trimAscii.isEmpty = true) :
     obtain ⟨r, u, call, done⟩ := EIO.bind_ok ok
     cases r with
     | accepted receipt flag =>
-      by_cases eq : receipt.scope = (project,name) ∧ receipt.triggerId = token ∧ receipt.force = force
+      by_cases eq : receipt.scope = (project, name) ∧ receipt.triggerId = token ∧ receipt.force = force
       · simp only [check, dite_eq_left eq] at done
         obtain ⟨_, w, hwake, hd⟩ := EIO.bind_ok done
-        unfold discard at hwake
-        obtain ⟨_, w', hwake', hunit⟩ := EIO.bind_ok hwake
-        have hw' : w' = w := ((EIO.pure_ok_iff ..).mp hunit).2
-        subst hw'
-        have hw : (wake receipt u).state = w' :=
+        obtain ⟨_, hwake'⟩ := EIO.discard_ok hwake
+        have hw : (wake receipt u).state = w :=
           congrArg ST.Out.state (EIO.lift_BaseIO_ok hwake')
-        obtain ⟨heq, rfl⟩ := (EIO.pure_ok_iff ..).mp hd
+        obtain ⟨heq, rfl⟩ := EIO.pure_ok hd
         cases heq
         exact ⟨⟨receipt, eq⟩, u, call, rfl, hw⟩
       · simp only [check, dite_eq_right eq] at done
         exact (EIO.throw_ok_absurd done).elim
-    | _ =>
-      cases (EIO.pure_ok_iff ..).mp done |>.1
+    | _ => cases (EIO.pure_ok done).1
   · rintro ⟨⟨receipt, eq⟩, u, call, rfl, rfl⟩
-    rw [Hydra.WP.EIO.bind_of_ok _ call]
+    rw [EIO.bind_of_ok _ call]
     simp only [check, dite_eq_left eq]
-    cases hw : wake receipt u with
-    | mk b st =>
-      have hlift : (liftM (wake receipt) : IO Bool) u = .ok b st := BaseIO.toEIO_eq_ok.mpr hw
-      have hdisc : discard (liftM (wake receipt) : IO Bool) u = .ok () st := by
-        have hd : ∀ {α} (x : IO α), discard x = x >>= fun _ => pure PUnit.unit := fun _ => rfl
-        rw [hd, Hydra.WP.EIO.bind_of_ok _ hlift]
-        exact (EIO.pure_ok_iff ..).mpr ⟨rfl, rfl⟩
-      rw [Hydra.WP.EIO.bind_of_ok _ hdisc]
-      exact (EIO.pure_ok_iff ..).mpr ⟨rfl, rfl⟩
+    exact Triple.ok_of (by vcgen; simp_all)
 
 /-- The existing authority returned this run at the configured project,
 jobset and occurrence token, with the exact force request and successful
@@ -76,29 +67,29 @@ public theorem register_retained {scope : Scope} {r : DurableReceipt}
     service.register scope token force s = .ok (.accepted r true) t := by
   obtain ⟨run, u, lookup, same, decoded⟩ := saved
   simp only [register, valid, Bool.false_eq_true, ↓reduceIte]
-  rw [Hydra.WP.EIO.bind_of_ok _ lookup]
+  rw [EIO.bind_of_ok _ lookup]
   simp only [ByteArray.ext same, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
-  rw [Hydra.WP.EIO.bind_of_ok _ decoded]
-  exact (EIO.pure_ok_iff ..).mpr ⟨rfl, rfl⟩
+  rw [EIO.bind_of_ok _ decoded, EIO.pure_eq]
 
 /-- The underlying registry a service uses, independently of the
 configured producer resolver or current jobset selection. -/
 public def Uses (service : DurableService) (registry : Registry ByteArray ByteArray ByteArray ByteArray) :
     Prop := service.registry = registry
 
+private theorem openDurable_fields {jobsets registry resolve}
+    (opened : openDurable jobsets registry resolve s = .ok service t) :
+    service.registry = registry ∧ service.jobsets = jobsets ∧ service.resolve = resolve := by
+  unfold openDurable at opened
+  split at opened
+  · exfalso; apply Triple.of_ok opened; vcgen
+  obtain ⟨_, _, _, created⟩ := EIO.bind_ok opened
+  apply Triple.of_ok created; vcgen <;> subst_vars <;> rfl
+
 /-- Recover the actual registry used by the configured service. -/
 public theorem opened {jobsets registry resolve}
     (opened : openDurable jobsets registry resolve s = .ok service t) :
-    service.Uses registry := by
-  unfold openDurable at opened
-  split at opened
-  case isTrue =>
-    exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok opened; vcgen
-  obtain ⟨_, _, _, created⟩ := EIO.bind_ok opened
-  have hok : service.registry = registry := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok created; vcgen; subst_vars; rfl
-  exact hok
+    service.Uses registry :=
+  (openDurable_fields opened).1
 
 /-- The existing scope representation at the registry call. -/
 public def scopeBytes (scope : Scope) : ByteArray := encode scope
@@ -132,16 +123,9 @@ public theorem opened_resolved {jobsets registry resolve scope jobset producer} 
     (opened : openDurable jobsets registry resolve s = .ok service t)
     (chosen : jobsets.find? (fun j => (j.project, j.name) == scope) = some jobset)
     (resolved : resolve jobset u = .ok producer v) :
-    service.Resolved scope ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ u v := by
-  unfold openDurable at opened
-  split at opened
-  case isTrue =>
-    exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in apply Triple.of_ok opened; vcgen
-  obtain ⟨_, _, _, created⟩ := EIO.bind_ok opened
-  have hok : service.jobsets = jobsets ∧ service.resolve = resolve := by
-    open Hydra.WP Std.WP in set_option experimental.vcgen true in
-    apply Triple.of_ok created; vcgen <;> subst_vars <;> rfl
-  exact ⟨_, _, hok.1 ▸ chosen, hok.2 ▸ resolved, rfl⟩
+    service.Resolved scope ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ u v :=
+  have ⟨_, hj, hr⟩ := openDurable_fields opened
+  ⟨_, _, hj ▸ chosen, hr ▸ resolved, rfl⟩
 
 /-- An extension does not change which jobset or resolver supplies the launch binding. -/
 public theorem Resolved.withField {scope binding} (resolved : service.Resolved scope binding s t)
@@ -161,23 +145,20 @@ public theorem Candidate.withField {name value validate scope bytes}
   obtain ⟨jobset, producer, chosen, resolved, ok⟩ := prepared
   have configured : (service.withField name value validate).extension = some (name, value, validate) := rfl
   have valid : producer.operation.all Evaluator.Profiles.validOperation = true := by
-    by_contra bad
-    simp [candidate, bad] at ok
-    cases ok
+    by_contra bad; simp [candidate, bad] at ok; cases ok
   simp only [candidate, valid, ↓reduceIte, configured, bind, Except.bind] at ok
   split at ok
   · cases ok
-  · rename_i fields original
-    split at ok
-    · cases ok
-    · rename_i disjoint
+  · next fields original =>
       split at ok
       · cases ok
-      · rename_i done checked
-        cases done
-        cases ok
-        exact ⟨_, fields, ⟨jobset, producer, chosen, resolved, rfl⟩, original,
-          by simpa using disjoint, checked, rfl⟩
+      · next disjoint =>
+          split at ok
+          · cases ok
+          · next done checked =>
+              cases done; cases ok
+              exact ⟨_, fields, ⟨jobset, producer, chosen, resolved, rfl⟩, original,
+                by simpa using disjoint, checked, rfl⟩
 
 /-- Registration refuses malformed operation tokens before submission, including
 on extended services. The resolver itself is trusted to leave registration alone.
@@ -195,19 +176,19 @@ public theorem invalid_operation {scope : Scope} {registry binding operation} {u
   change producer.operation = _ at given
   unfold scopeBytes at miss
   simp only [register, valid, Bool.false_eq_true, ↓reduceIte]
-  erw [Hydra.WP.EIO.bind_of_ok _ miss]
+  erw [EIO.bind_of_ok _ miss]
   simp only [found]
   split
-  · left; open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+  · exact .inl (Triple.ok_of (by vcgen))
   · right
-    erw [Hydra.WP.EIO.bind_of_ok _ resolved]
+    erw [EIO.bind_of_ok _ resolved]
     split
-    · open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.exists_error_of (by vcgen)
+    · exact Triple.exists_error_of (by vcgen)
     · have hcand : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ =
           .error "invalid retained evaluation operation token" := by
         simp [given, candidate, malformed]; rfl
       rw [hcand]
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.exists_error_of (by vcgen <;> simp_all)
+      exact Triple.exists_error_of (by vcgen <;> simp_all)
 
 /-- A positive trigger obtained its run by a scoped lookup or a scoped
 Ensure after an empty lookup. Fresh replies must return the actual candidate.
@@ -231,40 +212,26 @@ private theorem decode_ok {α} [Lean.FromJson α] {bytes : ByteArray} {x : α}
     (ok : decode bytes s = .ok x t) : s = t ∧ ∀ u, decode bytes u = .ok x u := by
   unfold decode at *
   cases text : String.fromUTF8? bytes with
-  | none =>
-    rw [text] at ok
-    exact (EIO.throw_ok_absurd ok).elim
+  | none => rw [text] at ok; exact (EIO.throw_ok_absurd ok).elim
   | some str =>
     rw [text] at ok
     simp only at ok ⊢
     cases d : Lean.Json.parse str >>= Lean.fromJson? (α := α) with
-    | error =>
-      rw [d] at ok
-      exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in
-      apply Triple.of_ok ok; vcgen; simp_all
+    | error => rw [d] at ok; exfalso; apply Triple.of_ok ok; vcgen; simp_all
     | ok value =>
       rw [d] at ok
-      have hok : value = x ∧ s = t := by
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in
-        apply Triple.of_ok ok; vcgen <;> simp_all
-      obtain ⟨rfl, rfl⟩ := hok
-      refine ⟨rfl, fun _ => ?_⟩
-      open Hydra.WP Std.WP in set_option experimental.vcgen true in
-      exact Triple.ok_of (by vcgen <;> simp_all)
+      have ⟨rfl, rfl⟩ : value = x ∧ s = t := by apply Triple.of_ok ok; vcgen <;> simp_all
+      exact ⟨rfl, fun _ => Triple.ok_of (by vcgen <;> simp_all)⟩
 
 private theorem receipt_ok {scope : Scope} {r : DurableReceipt} {run}
     (ok : receipt scope token run s = .ok r t) : s = t ∧ Decodes scope token run r := by
   unfold receipt at ok
-  obtain ⟨request, _, decodedRequest, next⟩ := EIO.bind_ok ok
-  obtain ⟨binding, _, decodedBinding, done⟩ := EIO.bind_ok next
-  obtain ⟨rfl, req⟩ := decode_ok decodedRequest
-  obtain ⟨rfl, data⟩ := decode_ok decodedBinding
-  obtain ⟨hrec, rfl⟩ := (EIO.pure_ok_iff ..).mp done
-  cases hrec
-  refine ⟨rfl, rfl, fun u => ?_⟩
-  unfold receipt
-  rw [Hydra.WP.EIO.bind_of_ok _ (req u), Hydra.WP.EIO.bind_of_ok _ (data u)]
-  exact (EIO.pure_ok_iff ..).mpr ⟨rfl, rfl⟩
+  obtain ⟨_, _, dReq, next⟩ := EIO.bind_ok ok
+  obtain ⟨_, _, dBind, done⟩ := EIO.bind_ok next
+  obtain ⟨rfl, req⟩ := decode_ok dReq
+  obtain ⟨rfl, data⟩ := decode_ok dBind
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+  exact ⟨rfl, rfl, fun u => by unfold receipt; rw [EIO.bind_of_ok _ (req u), EIO.bind_of_ok _ (data u), EIO.pure_eq]⟩
 
 private abbrev Returns {α} (act : IO α) (x : α) (s t : World) := act s = .ok x t
 
@@ -280,84 +247,56 @@ public theorem register_recorded {scope : Scope} {r : DurableReceipt} {registry}
   cases uses
   unfold register at ok
   split at ok
-  case isTrue =>
-    obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok ok
-    exact (EIO.throw_ok_absurd hthrow).elim
+  · exact (EIO.throw_bind_ok_absurd ok).elim
   obtain ⟨prior, u, lookup, rest⟩ := EIO.bind_ok ok
   cases prior with
   | some run =>
     simp only at rest
-    split at rest
-    case isTrue => cases (EIO.pure_ok_iff ..).mp rest |>.1
-    rename_i agrees
-    obtain ⟨_, _, read, done⟩ := EIO.bind_ok rest
-    obtain ⟨hacc, rfl⟩ := (EIO.pure_ok_iff ..).mp done
-    cases hacc
-    obtain ⟨rfl, decodes⟩ := receipt_ok read
-    exact ⟨run, ⟨by simpa [forceBytes] using agrees, .inl ⟨lookup, rfl⟩⟩, decodes⟩
+    split at rest; · cases (EIO.pure_ok rest).1
+    next agrees =>
+      obtain ⟨_, _, read, done⟩ := EIO.bind_ok rest
+      obtain ⟨hacc, rfl⟩ := EIO.pure_ok done
+      cases hacc
+      obtain ⟨rfl, decodes⟩ := receipt_ok read
+      exact ⟨run, ⟨by simpa [forceBytes] using agrees, .inl ⟨lookup, rfl⟩⟩, decodes⟩
   | none =>
     simp only at rest
     change Returns _ _ u t at rest
     split at rest
-    case h_2 => exact (EIO.pure_ok_iff ..).mp rest |>.1 |> fun h => by cases h
-    rename_i jobset found
-    split at rest
-    case isTrue => exact (EIO.pure_ok_iff ..).mp rest |>.1 |> fun h => by cases h
-    obtain ⟨producer, resolved, resolve, afterResolve⟩ := EIO.bind_ok rest
-    split at afterResolve
-    case isTrue =>
-      obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok afterResolve
-      exact (EIO.throw_ok_absurd hthrow).elim
-    split at afterResolve
-    case isTrue =>
-      obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok afterResolve
-      exact (EIO.throw_ok_absurd hthrow).elim
-    obtain ⟨proposal, z, prepared, submitted⟩ := EIO.bind_ok afterResolve
-    have result : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ = .ok proposal ∧ resolved = z := by
-      cases h : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ with
-      | error msg =>
-        rw [h] at prepared
-        exfalso; open Hydra.WP Std.WP in set_option experimental.vcgen true in
-        apply Triple.of_ok prepared; vcgen; simp_all
-      | ok bytes =>
-        rw [h] at prepared
-        open Hydra.WP Std.WP in set_option experimental.vcgen true in
-        have hok : bytes = proposal ∧ resolved = z := by
-          apply Triple.of_ok prepared; vcgen <;> simp_all
-        exact ⟨congrArg Except.ok hok.1, hok.2⟩
-    obtain ⟨matchesCandidate,rfl⟩ := result
-    obtain ⟨recorded, v, ensure, post⟩ := EIO.bind_ok submitted
-    cases recorded with
-    | conflict | exhausted =>
-      cases (EIO.pure_ok_iff ..).mp post |>.1
-    | accepted run =>
-      simp only at post
-      split at post
-      case isFalse =>
-        obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok post
-        exact (EIO.throw_ok_absurd hthrow).elim
-      rename_i same
-      simp at same
-      obtain ⟨_, w2, read, done⟩ := EIO.bind_ok post
-      obtain ⟨hacc, rfl⟩ := (EIO.pure_ok_iff ..).mp done
-      cases hacc
-      obtain ⟨rfl, decodes⟩ := receipt_ok read
-      exact ⟨run, ⟨same.1, .inr ⟨u, resolved, _, lookup,
-        ⟨jobset, producer, found, resolve, matchesCandidate⟩, ensure, fun _ => same.2⟩⟩, decodes⟩
-    | replayed run =>
-      simp only at post
-      split at post
-      case isFalse =>
-        obtain ⟨_, _, hthrow, _⟩ := EIO.bind_ok post
-        exact (EIO.throw_ok_absurd hthrow).elim
-      rename_i same
-      simp at same
-      obtain ⟨_, w2, read, done⟩ := EIO.bind_ok post
-      obtain ⟨hacc, rfl⟩ := (EIO.pure_ok_iff ..).mp done
-      cases hacc
-      obtain ⟨rfl, decodes⟩ := receipt_ok read
-      exact ⟨run, ⟨same, .inr ⟨u, resolved, _, lookup,
-        ⟨jobset, producer, found, resolve, matchesCandidate⟩, ensure, by simp⟩⟩, decodes⟩
+    case h_2 => cases (EIO.pure_ok rest).1
+    next jobset found =>
+      split at rest; · cases (EIO.pure_ok rest).1
+      obtain ⟨producer, resolved, resolve, afterResolve⟩ := EIO.bind_ok rest
+      split at afterResolve; · exact (EIO.throw_bind_ok_absurd afterResolve).elim
+      split at afterResolve; · exact (EIO.throw_bind_ok_absurd afterResolve).elim
+      obtain ⟨proposal, z, prepared, submitted⟩ := EIO.bind_ok afterResolve
+      have result : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ =
+          .ok proposal ∧ resolved = z := by
+        cases h : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ with
+        | error => rw [h] at prepared; exfalso; apply Triple.of_ok prepared; vcgen; simp_all
+        | ok bytes =>
+          rw [h] at prepared
+          have hok : bytes = proposal ∧ resolved = z := by apply Triple.of_ok prepared; vcgen <;> simp_all
+          exact ⟨congrArg Except.ok hok.1, hok.2⟩
+      obtain ⟨matchesCandidate, rfl⟩ := result
+      obtain ⟨recorded, v, ensure, post⟩ := EIO.bind_ok submitted
+      cases recorded with
+      | conflict | exhausted => cases (EIO.pure_ok post).1
+      | accepted run | replayed run =>
+        simp only at post
+        split at post
+        case isFalse => exact (EIO.throw_bind_ok_absurd post).elim
+        case isTrue same =>
+          simp only [Bool.and_eq_true, beq_iff_eq] at same
+          obtain ⟨_, _, read, done⟩ := EIO.bind_ok post
+          obtain ⟨hacc, rfl⟩ := EIO.pure_ok done
+          cases hacc
+          obtain ⟨rfl, decodes⟩ := receipt_ok read
+          first
+          | exact ⟨run, ⟨same.1, .inr ⟨u, resolved, _, lookup,
+              ⟨jobset, producer, found, resolve, matchesCandidate⟩, ensure, fun _ => same.2⟩⟩, decodes⟩
+          | exact ⟨run, ⟨same, .inr ⟨u, resolved, _, lookup,
+              ⟨jobset, producer, found, resolve, matchesCandidate⟩, ensure, by simp⟩⟩, decodes⟩
 
 /-- A subsequent lookup of that same raw run, possibly in a newly opened
 service, reconstitutes the same decoded receipt. -/
@@ -374,19 +313,20 @@ public theorem retained_of_lookup {registry : Registry ByteArray ByteArray ByteA
 the binding or consulting the current configuration. -/
 public theorem conflict_of_lookup {registry : Registry ByteArray ByteArray ByteArray ByteArray}
     {run} (uses : service.Uses registry) (valid : ¬ token.trimAscii.isEmpty = true)
-    (lookup : registry.lookup (scopeBytes (project,name)) token.toUTF8 s = .ok (some run) t)
+    (lookup : registry.lookup (scopeBytes (project, name)) token.toUTF8 s = .ok (some run) t)
     (changed : run.request.data ≠ (forceBytes force).data) :
     service.trigger wake project name force (some token) s = .ok .triggerConflict t := by
   cases uses
   unfold scopeBytes at lookup
-  have refused : service.register (project,name) token force s = .ok .conflict t := by
+  unfold forceBytes at changed
+  have refused : service.register (project, name) token force s = .ok .conflict t := by
     simp only [register, valid, Bool.false_eq_true, ↓reduceIte]
-    rw [Hydra.WP.EIO.bind_of_ok _ lookup]
-    unfold forceBytes at changed
-    simp only [bne_iff_ne, ne_eq, changed, not_false_eq_true, ↓reduceIte]
-    exact (EIO.pure_ok_iff ..).mpr ⟨rfl, rfl⟩
+    rw [EIO.bind_of_ok _ lookup]
+    simp only [bne_iff_ne, ne_eq, changed, not_false_eq_true, ↓reduceIte, EIO.pure_eq]
   simp only [trigger, Option.filter, valid, Bool.not_false, ↓reduceIte]
-  rw [Hydra.WP.EIO.bind_of_ok _ refused]
-  open Hydra.WP Std.WP in set_option experimental.vcgen true in exact Triple.ok_of (by vcgen)
+  rw [EIO.bind_of_ok _ refused]
+  exact Triple.ok_of (by vcgen)
+
+end
 
 end Hydra.Web.Jobsets.DurableService

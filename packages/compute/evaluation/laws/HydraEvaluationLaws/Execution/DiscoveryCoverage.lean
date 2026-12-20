@@ -217,12 +217,8 @@ public theorem local_absence_does_not_identify_common_reference :
     | true => exact ⟨negative, by simp [allowed], Set.eqOn_singleton.mpr absent⟩
   · rintro ⟨reference, permitted, coincides⟩
     rcases (by simpa [allowed] using permitted : reference = positive ∨ reference = negative) with rfl | rfl
-    · have answer := coincides (Set.mem_univ true)
-      rw [absent] at answer
-      cases answer
-    · have answer := coincides (Set.mem_univ false)
-      rw [found] at answer
-      cases answer
+    · cases (coincides (Set.mem_univ true)).symm.trans absent
+    · cases (coincides (Set.mem_univ false)).symm.trans found
 
 /-- A matching union can hide a conflicting omission at a shared name. -/
 public theorem union_does_not_check_overlap :
@@ -279,19 +275,14 @@ public theorem compatible_partial_reference :
   have admitted := (admissible_iff scope observed reports {reference}).mpr (by
     refine ⟨reference, rfl, fun _ _ binding => binding, fun index => ⟨?_, ?_⟩⟩
     · intro name listed
-      have atJob : name = some false := by
-        have h := listed.2
-        cases index <;> simp [observed] at h
-        exact h
-      subst name
+      have h := listed.2
+      cases index <;> simp [observed] at h
+      subst h
       rfl
     · intro name omitted
-      have atMissing := (Set.mem_insert_iff.mp omitted.1).resolve_right omitted.2
-      subst name
+      cases (Set.mem_insert_iff.mp omitted.1).resolve_right omitted.2
       exact (Discovery.lookup_absent_iff reference none).mpr ⟨rfl, rfl⟩)
-  obtain ⟨inventories, other, permitted, agrees⟩ := admitted
-  have same : other = reference := permitted
-  subst other
+  obtain ⟨inventories, _, rfl, agrees⟩ := admitted
   exact ⟨scope, observed, reports, reference, by simp [scope], rfl, by simp [scope, observed],
     by simp [scope, observed], (Discovery.lookup_absent_iff _ _).mpr ⟨rfl, by simp [discovery, scope]⟩,
     (Discovery.lookup_present_iff _ _ _).mpr rfl,

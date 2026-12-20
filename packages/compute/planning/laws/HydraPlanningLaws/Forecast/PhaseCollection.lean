@@ -47,33 +47,30 @@ private theorem reading {src : Source} {s t : World} {out}
     match out with
     | none => Lost src s t
     | some r => src.read s = .ok (some r) t ∧ r.incarnation = src.incarnation := by
-  unfold Source.readBound at run
-  obtain ⟨res, u, h1, h2⟩ := EIO.bind_ok run
-  have h1' : src.read.toBaseIO s = .mk res u := EIO.lift_BaseIO_ok h1
-  cases hres : res with
-  | error e =>
-    rw [hres] at h1' h2
-    dsimp only at h2
-    obtain ⟨hc, rfl⟩ := EIO.pure_ok h2
-    cases hc
-    exact .inr (.inl ⟨e, EIO.toBaseIO_eq_error.mp h1'⟩)
-  | ok raw =>
-    rw [hres] at h1' h2
-    dsimp only at h2
-    obtain ⟨hc, rfl⟩ := EIO.pure_ok h2
-    have hread := EIO.toBaseIO_eq_ok.mp h1'
-    cases raw with
-    | none =>
-      subst hc
-      exact .inl hread
-    | some r =>
-      by_cases hinc : r.incarnation = src.incarnation
-      · simp only [Option.filter, beq_iff_eq, hinc, ↓reduceIte] at hc
-        subst hc
-        exact ⟨hread, hinc⟩
-      · simp only [Option.filter, beq_iff_eq, hinc, ↓reduceIte] at hc
-        subst hc
-        exact .inr (.inr ⟨r, hread, hinc⟩)
+  apply Triple.of_ok run
+  unfold Source.readBound
+  vcgen <;> simp_all [Lost, Option.filter] <;> cases out <;> grind
+
+@[local spec]
+private theorem Spec.readBound (src : Source)
+    (post : Option Reading → World → Prop) (eposts : IO.Error → World → Prop) :
+    Triple src.readBound
+      (fun s => (∀ t, Lost src s t → post none t) ∧
+        (∀ r t, src.read s = .ok (some r) t → r.incarnation = src.incarnation → post (some r) t))
+      post eposts := by
+  refine Triple.intro fun s ⟨hnone, hsome⟩ => ?_
+  rw [EIO.wp_apply_eq]
+  cases h : src.readBound s with
+  | error e t =>
+    exfalso
+    apply Triple.of_error h
+    unfold Source.readBound
+    vcgen
+  | ok out t =>
+    have hr := reading h
+    cases out with
+    | none => exact hnone t hr
+    | some r => exact hsome r t hr.1 hr.2
 
 private abbrev Acc := Option Capture × Reading × Array Point
 
@@ -123,45 +120,17 @@ private theorem scanned {src : Source} {wait : IO Unit} {ticks : List Nat} {r : 
           scan src wait ticks next (ps.push point) v = .ok out t) := by
       unfold scan at run
       rw [List.forIn_cons, bind_assoc] at run
-      obtain ⟨step, _, hpoll, hrest⟩ := EIO.bind_ok run
-      unfold poll at hpoll
-      dsimp only at hpoll
-      obtain ⟨_, u0, hdelay, hpoll⟩ := EIO.bind_ok hpoll
-      obtain ⟨current, v0, hread, hpoll⟩ := EIO.bind_ok hpoll
-      cases current with
-      | none =>
-        dsimp only at hpoll
-        obtain ⟨cap, v1, hfin, hpoll⟩ := EIO.bind_ok hpoll
-        obtain ⟨hdone, rfl⟩ := EIO.pure_ok hpoll
-        subst hdone
-        rw [pure_bind] at hrest
-        dsimp only at hrest
-        obtain ⟨hcap, rfl⟩ := EIO.pure_ok hrest
-        subst hcap
-        exact .inl ⟨u0, v0, hdelay, reading hread, hfin⟩
-      | some next =>
-        obtain ⟨got, same⟩ := reading hread
-        dsimp only at hpoll
-        cases hobs : interval r next with
-        | none =>
-          rw [hobs] at hpoll
-          dsimp only at hpoll
-          obtain ⟨cap, v1, hfin, hpoll⟩ := EIO.bind_ok hpoll
-          obtain ⟨hdone, rfl⟩ := EIO.pure_ok hpoll
-          subst hdone
-          rw [pure_bind] at hrest
-          dsimp only at hrest
-          obtain ⟨hcap, rfl⟩ := EIO.pure_ok hrest
-          subst hcap
-          have stale : next.clockUsec ≤ r.clockUsec := by
-            simpa [interval, guard, bound, same] using hobs
-          exact .inr (.inl ⟨u0, v0, next, hdelay, got, same, stale, hfin⟩)
-        | some point =>
-          rw [hobs] at hpoll
-          dsimp only at hpoll
-          obtain ⟨hyield, rfl⟩ := EIO.pure_ok hpoll
-          subst hyield
-          exact .inr (.inr ⟨u0, v0, next, point, hdelay, got, same, hobs, hrest⟩)
+      obtain ⟨step, v0, hpoll, hrest⟩ := EIO.bind_ok run
+      apply Triple.of_ok hpoll
+      unfold poll
+      vcgen
+      all_goals
+        rename_i hstep hv
+        rw [← hstep] at hrest
+        cases hv
+        simp_all [scan, pure_bind, EIO.pure_ok_iff]
+        try grind
+      · cases ‹Option Point› <;> simp_all [interval, guard]
     rcases hstep with ⟨u, v, delay, absent, result⟩ |
         ⟨u, v, next, delay, got, same, stale, result⟩ |
         ⟨u, v, next, point, delay, got, same, h, subrun⟩
@@ -238,13 +207,11 @@ public theorem collected {src : Source} {limit : Nat} {wait : IO Unit} {s t : Wo
       (⟨some p, stop⟩ : Capture) =
         ⟨some ⟨⟨src.incarnation, src.worker, src.workKey, stamp.toMillisecondsSinceUnixEpoch.val.toNat⟩,
           src.execution, more.toArray, some src.clock, some src.scope, src.kind⟩, stop⟩ := by
-    unfold finish at result
-    split at result
-    · cases (EIO.pure_ok result).1
-    rename_i hne
-    obtain ⟨stamp, _, hclock, hret⟩ := EIO.bind_ok result
-    obtain ⟨hcap, rfl⟩ := EIO.pure_ok hret
-    exact ⟨by simpa using hne, stamp, hclock, hcap.symm⟩
+    apply Triple.of_ok result
+    unfold finish
+    vcgen
+    all_goals simp_all
+    grind
   obtain ⟨nonempty, stamp, clock, hcap⟩ := hfin
   cases hcap
   refine ⟨first, tail, last, valid, ?_, ?_, same, u, v, stamp, got, polls, clock, rfl⟩

@@ -20,13 +20,10 @@ private abbrev Succeeds (action : ExceptT Error IO α) (x : α) (s t : World) : 
   action.run s = .ok (.ok x) t
 
 private theorem pure_ok {x v : α} (h : Succeeds (pure x) v s t) : x = v ∧ s = t := by
-  change (pure (Except.ok x) : IO (Except Error α)) s = .ok (.ok v) t at h
-  obtain ⟨hx, rfl⟩ := EIO.pure_ok h
-  exact ⟨Except.ok.inj hx, rfl⟩
+  simpa [Succeeds, ExceptT.run_pure, EIO.pure_ok_iff] using h
 
 private theorem throw_not {x : Error} {v : α} (h : Succeeds (throw x) v s t) : False := by
-  change (pure (Except.error x) : IO (Except Error α)) s = .ok (.ok v) t at h
-  cases (EIO.pure_ok h).1
+  simp [Succeeds, ExceptT.run_throw, EIO.pure_eq] at h
 
 variable {client : Client} {grant : Grant}
 
@@ -38,15 +35,10 @@ No ordering of tokens is assumed beyond their use in sequential composition. -/
 
 private theorem call_ok {c : Command} {r : Reply} (h : Succeeds (client.call grant c) r s t) :
     Sent client grant.handle c r s t := by
-  unfold Succeeds Client.call at h
-  dsimp only [ExceptT.run] at h
-  obtain ⟨a, u, hs, hp⟩ := EIO.bind_ok h
+  obtain ⟨a, _, hs, hp⟩ := EIO.bind_ok h
   obtain ⟨heq, rfl⟩ := EIO.pure_ok hp
-  cases a with
-  | error => cases heq
-  | ok _ =>
-    cases heq
-    exact BaseIO.toIO_eq_ok.mpr (EIO.lift_BaseIO_ok hs)
+  cases a <;> cases heq
+  exact BaseIO.toIO_eq_ok.mpr (EIO.lift_BaseIO_ok hs)
 
 private theorem continue_ok {x : ExceptT Error IO α} {f : α → ExceptT Error IO β} {a : α}
     (h : Succeeds x a s t) : (x >>= f).run s = (f a).run t := by
@@ -55,33 +47,24 @@ private theorem continue_ok {x : ExceptT Error IO α} {f : α → ExceptT Error 
 private theorem call_of_sent {c : Command} {r : Reply}
     (h : Sent client grant.handle c r s t) :
     Succeeds (client.call grant c) r s t := by
-  unfold Succeeds Client.call
-  dsimp only [ExceptT.run, ExceptT.mk]
-  rw [EIO.bind_of_ok _ (show (liftM (client.send grant.handle c) : IO _) s = .ok (.ok r) t from
-    BaseIO.toEIO_eq_ok.mpr (BaseIO.toIO_eq_ok.mp h))]
-  exact EIO.pure_eq _ t
+  simp [Succeeds, Client.call, ExceptT.run, ExceptT.mk,
+    EIO.bind_of_ok _ (show (liftM (client.send grant.handle c) : IO _) s = .ok (.ok r) t from
+      BaseIO.toEIO_eq_ok.mpr (BaseIO.toIO_eq_ok.mp h)), EIO.pure_eq]
 
 private theorem bind_of_sent
     (h : Sent client grant.handle .bind (.binding .bound) s t) :
     Succeeds (client.bind grant) .bound s t := by
-  unfold Client.bind Succeeds
-  rw [continue_ok (call_of_sent h)]
-  dsimp only [pure, ExceptT.pure, ExceptT.mk, ExceptT.run]
-  exact EIO.pure_eq _ t
+  simp [Succeeds, Client.bind, continue_ok (call_of_sent h), ExceptT.run_pure, EIO.pure_eq]
 
 private theorem observe_of_sent {snapshot : Snapshot}
     (h : Sent client grant.handle .observe (.observation (some snapshot)) s t)
     (fits : snapshot.replyFitsPhase = true) :
     Succeeds (client.observe grant) (some snapshot) s t := by
-  unfold Client.observe Succeeds
-  rw [continue_ok (call_of_sent h)]
-  simp only [Option.all_some, fits, ↓reduceIte, pure, ExceptT.pure, ExceptT.mk, ExceptT.run]
-  exact EIO.pure_eq _ t
+  simp [Succeeds, Client.observe, continue_ok (call_of_sent h), fits, ExceptT.run_pure, EIO.pure_eq]
 
 private theorem bound {b} (h : Succeeds (client.bind grant) b s t) :
     Sent client grant.handle .bind (.binding b) s t := by
-  unfold Client.bind at h
-  obtain ⟨r, u, call, ret⟩ := ExceptT.bind_ok h
+  obtain ⟨r, _, call, ret⟩ := ExceptT.bind_ok h
   cases r <;> try exact (throw_not ret).elim
   obtain ⟨rfl, rfl⟩ := pure_ok ret
   exact call_ok call
@@ -89,14 +72,12 @@ private theorem bound {b} (h : Succeeds (client.bind grant) b s t) :
 private theorem read {snap} (h : Succeeds (client.observe grant) snap s t) :
     Sent client grant.handle .observe (.observation snap) s t ∧
       snap.all Snapshot.replyFitsPhase = true := by
-  unfold Client.observe at h
-  obtain ⟨r, u, call, ret⟩ := ExceptT.bind_ok h
+  obtain ⟨r, _, call, ret⟩ := ExceptT.bind_ok h
   cases r <;> try exact (throw_not ret).elim
   simp only at ret
-  split at ret
-  · obtain ⟨rfl, rfl⟩ := pure_ok ret
-    exact ⟨call_ok call, by assumption⟩
-  · exact (throw_not ret).elim
+  split at ret <;> try exact (throw_not ret).elim
+  obtain ⟨rfl, rfl⟩ := pure_ok ret
+  exact ⟨call_ok call, by assumption⟩
 
 /-- Direct calls from the final snapshot to the returned progress. Only an
 accepted local success triggers the exact completion request. The policy
@@ -113,24 +94,18 @@ and the adapter can perform arbitrary effects of their own. -/
 
 private theorem policy {a : IO Bool} {b : Bool}
     (h : Succeeds (liftM a.toBaseIO) (.ok b) s t) : a s = .ok b t := by
-  unfold Succeeds at h
-  change (Except.ok <$> (MonadLift.monadLift a.toBaseIO : IO (Except IO.Error Bool))) s = .ok (.ok (.ok b)) t at h
-  rw [map_eq_pure_bind] at h
-  obtain ⟨r, u, hl, hp⟩ := EIO.bind_ok h
-  obtain ⟨heq, hu⟩ := EIO.pure_ok hp
+  obtain ⟨_, _, hl, hp⟩ := EIO.bind_ok h
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok hp
   cases Except.ok.inj heq
-  rw [hu] at hl
   exact EIO.lift_toBaseIO_ok hl
 
 private theorem lifted_policy {action : IO Bool} {b : Bool} (h : action s = .ok b t) :
     Succeeds (liftM action.toBaseIO) (.ok b) s t := by
-  unfold Succeeds
-  change (Except.ok <$> (MonadLift.monadLift action.toBaseIO : IO (Except IO.Error Bool))) s = .ok (.ok (.ok b)) t
-  rw [map_eq_pure_bind]
-  have hl : (MonadLift.monadLift action.toBaseIO : IO (Except IO.Error Bool)) s = .ok (.ok b) t :=
-    BaseIO.toEIO_eq_ok.mpr (EIO.toBaseIO_eq_ok.mpr h)
-  rw [EIO.bind_of_ok _ hl]
-  exact EIO.pure_eq _ t
+  change (Except.ok <$> (liftM action.toBaseIO : IO (Except IO.Error Bool))) s = .ok (.ok (.ok b)) t
+  rw [map_eq_pure_bind,
+    EIO.bind_of_ok _ (show (liftM action.toBaseIO : IO (Except IO.Error Bool)) s = .ok (.ok b) t from
+      BaseIO.toEIO_eq_ok.mpr (EIO.toBaseIO_eq_ok.mpr h)),
+    EIO.pure_eq]
 
 variable {accept : Evidence → IO Bool} {snapshot : Snapshot} {started : Option StartResult}
   {completion : Option CompletionReply}
@@ -146,25 +121,21 @@ private theorem proposal_ok {seen start}
     obtain ⟨r, u, test, ret⟩ := ExceptT.bind_ok h
     rcases r with _ | (_ | _)
     · exact (throw_not ret).elim
-    · obtain ⟨eq, rfl⟩ := pure_ok ret
-      cases eq
+    · obtain ⟨⟨⟩, rfl⟩ := pure_ok ret
       simp only [Option.bind_some] at he
       exact ⟨rfl, rfl, by unfold Proposal; rw [he]; exact policy test⟩
-    · obtain ⟨r, v, call, done⟩ := ExceptT.bind_ok ret
+    · obtain ⟨r, _, call, done⟩ := ExceptT.bind_ok ret
       cases r <;> try exact (throw_not done).elim
-      obtain ⟨eq, rfl⟩ := pure_ok done
-      cases eq
+      obtain ⟨⟨⟩, rfl⟩ := pure_ok done
       simp only [Option.bind_some] at he
       exact ⟨rfl, rfl, by unfold Proposal; rw [he]; exact ⟨_, policy test, call_ok call⟩⟩
   · rename_i _ he
-    obtain ⟨eq, rfl⟩ := pure_ok h
-    cases eq
+    obtain ⟨⟨⟩, rfl⟩ := pure_ok h
     simp only [Option.bind_some] at he
     refine ⟨rfl, rfl, ?_⟩
     unfold Proposal
     split
-    · rename_i evidence found
-      exact (he evidence found).elim
+    · exact (he _ ‹_›).elim
     · exact ⟨rfl, rfl⟩
 
 /-- Direct calls between a positive bind and the final observation. Only a
@@ -262,23 +233,17 @@ private theorem propose_of_trace (trace : Proposal client grant.handle accept sn
     simp only [found]
     cases completion with
     | none =>
-      rw [continue_ok (lifted_policy trace)]
-      dsimp only [pure, ExceptT.pure, ExceptT.mk, ExceptT.run]
-      exact EIO.pure_eq _ t
+      rw [continue_ok (lifted_policy trace), ExceptT.run_pure, EIO.pure_eq]
     | some reply =>
       obtain ⟨u, accepted, sent⟩ := trace
       rw [continue_ok (lifted_policy accepted)]
       simp only
-      rw [continue_ok (call_of_sent sent)]
-      dsimp only [pure, ExceptT.pure, ExceptT.mk, ExceptT.run]
-      exact EIO.pure_eq _ t
+      rw [continue_ok (call_of_sent sent), ExceptT.run_pure, EIO.pure_eq]
   · rename_i noResult
     obtain ⟨rfl, rfl⟩ := trace
     split
-    · rename_i evidence found
-      exact (noResult evidence found).elim
-    · dsimp only [pure, ExceptT.pure, ExceptT.mk, ExceptT.run]
-      exact EIO.pure_eq _ s
+    · exact (noResult _ ‹_›).elim
+    · rw [ExceptT.run_pure, EIO.pure_eq]
 
 /-- Exact positive advance of one callable worker route. The initial and
 final observations satisfy the worker-phase check. Completing the sequence

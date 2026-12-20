@@ -18,22 +18,6 @@ open Hydra.Controller.DurableQueue.RealizationEligibility (Policy)
 open Hydra.Controller.Planning.WorkerLocality.Grouped (destination)
 open Hydra.WP Std.WP
 
-section
-set_option experimental.vcgen true
-
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α} {s t : World} :
-    (tryCatch x f) s = .ok a t ↔
-      x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ f e u = .ok a t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen <;> grind
-  · rintro (hx | ⟨e, u, hx, hf⟩)
-    · apply Triple.ok_of; vcgen <;> grind
-    · apply Triple.ok_of; vcgen <;> grind
-
-end
-
 variable {clock : IO Nat} {config : Config} {policy : Policy} {budget : Nat}
   {acquire : Acquire} {lineage : Option LedgerLineage} {pool : String}
   {planner : Snapshot → IO (Except String Plan)} {offers : Capture}
@@ -56,34 +40,21 @@ private theorem priced_ok {groups : Choices} {opened deadline priced : Nat}
     (done : priceWindow clock config policy offers inc groups window opened deadline s =
       .ok (some (result, priced)) t) :
     Priced clock config policy offers inc result budget window opened deadline priced s t := by
-  unfold priceWindow at done
-  cases made : request? config policy offers inc window.invocation window.cut <;> rw [made] at done
-  case none => dsimp only at done; rw [EIO.pure_eq] at done; cases done
-  rename_i q
-  obtain ⟨response, c, read, done⟩ := EIO.bind_ok done
-  cases response with
-  | none => dsimp only at done; rw [EIO.pure_eq] at done; cases done
-  | some pair =>
-    obtain ⟨rows, measured⟩ := pair
-    dsimp only at done
-    cases chosen : choose rows groups inc <;> rw [chosen] at done
-    case none => dsimp only at done; rw [EIO.pure_eq] at done; cases done
-    obtain ⟨_, d, tick, done⟩ := EIO.bind_ok done
-    split at done
-    case isFalse => rw [EIO.pure_eq] at done; cases done
-    rename_i timely
-    obtain ⟨current, u, checked, done⟩ := EIO.bind_ok done
-    cases current <;> simp only [↓reduceIte, Bool.false_eq_true] at done <;>
-      rw [EIO.pure_eq] at done <;> cases done
-    obtain ⟨before, a, b, first, provided, last, lo, order, _⟩ := readTimed_some read
-    have same := congrArg Scope.snapshot (captured made rows).1
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at timely
-    refine ⟨q, rows, before, measured, a, b, c, d, made, first, provided, last, ?_,
-      tick, checked, lo, order, timely⟩
-    change q.scope.snapshot = offers.snapshot at same
+  apply Triple.of_ok done
+  unfold priceWindow
+  set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  all_goals try grind
+  · rename_i q hMade u rows measured winner hChosen c hTick hFin _ hEq hRead hCur
+    cases hEq
+    obtain ⟨before, a, b, first, provided, last, lo, order, _⟩ := readTimed_some hRead
+    have same := congrArg Scope.snapshot (captured hMade rows).1
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hFin
+    refine ⟨q, rows, before, measured, a, b, u, c, hMade, first, provided, last, ?_,
+      hTick, hCur, lo, order, hFin⟩
     unfold selectPlan
-    rw [same, built]
-    exact chosen
+    rw [show q.scope.snapshot = offers.snapshot from same, built]
+    exact hChosen
 
 /-- Cleanup is invoked on the state left by the body, including refusal
 and error. A cleanup error takes precedence over the body result. -/
@@ -133,46 +104,25 @@ private theorem compared_ok {authority : LedgerLineage}
     (ok : compareWindow clock config policy budget acquire authority offers inc s = .ok advice t)
     (changed : advice.result.1 ≠ inc) :
     Compared clock config policy budget acquire authority offers inc advice.result.1 s t := by
-  unfold compareWindow at ok
-  obtain ⟨start, a, tick, ok⟩ := EIO.bind_ok ok
-  obtain ⟨_, b, pin, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isFalse => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  rename_i limit
-  cases built : choices offers.snapshot inc config.maxOffers budget <;> rw [built] at ok
-  case none => dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  obtain ⟨opened, c, before, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case isFalse => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  rename_i timely
-  obtain ⟨acquired, d, openedWindow, ok⟩ := EIO.bind_ok ok
-  cases acquired with
-  | none => dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  | some w =>
-    obtain ⟨answer, f, inside, ok⟩ := EIO.bind_ok ok
-    cases answer with
-    | none => dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-    | some pair =>
-      obtain ⟨plan, priced⟩ := pair
-      obtain ⟨e, selected, released⟩ := finally_ok inside
-      obtain ⟨_, g, verified, ok⟩ := EIO.bind_ok ok
-      obtain ⟨closed, _, last, ok⟩ := EIO.bind_ok ok
-      split at ok
-      case isFalse => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-      rename_i final
-      rw [EIO.pure_eq] at ok
-      cases ok
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at timely final
-      have nonempty : inc.selected.isEmpty = false := by
-        by_contra! h
-        exact changed (by simp [PhaseAdvice.Advice.result, h])
-      rw [PhaseAdvice.Advice.direct_result plan nonempty] at changed ⊢
-      split at changed <;> rename_i accepted
-      · rw [ite_eq_left accepted]
-        exact ⟨start, opened, w, priced, closed, a, b, c, d, e, f, g, tick, pin, limit,
-          by simp [preflight, built], before, openedWindow, priced_ok built selected,
-          released, verified, last, timely.1, final⟩
-      · exact False.elim (changed rfl)
+  have nonempty : inc.selected.isEmpty = false := by
+    by_contra! h
+    exact changed (by simp [PhaseAdvice.Advice.result, h])
+  apply Triple.of_ok ok
+  unfold compareWindow
+  set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  all_goals try exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  rename_i a hTick _ b hPin hLimit groups hBuilt c hBefore hTimely
+    d w f plan priced' _ g hVer _ hLast hFin hAcq hUse
+  obtain ⟨e, selected, released⟩ := finally_ok hUse
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hTimely hFin
+  rw [PhaseAdvice.Advice.direct_result plan nonempty] at changed ⊢
+  split at changed <;> rename_i accepted
+  · rw [ite_eq_left accepted]
+    exact ⟨start, opened, w, priced', closed, a, b, c, d, e, f, g, hTick, hPin, hLimit,
+      by simp [preflight, hBuilt], hBefore, hAcq, priced_ok hBuilt selected,
+      released, hVer, hLast, hTimely.1, hFin⟩
+  · exact False.elim (changed rfl)
 
 private theorem selected_least {q : Request} (rows : Accepted q) {limit : Nat}
     (unique : (q.scope.snapshot.requests.toList.map Snapshot.Request.id).Nodup)
@@ -238,23 +188,12 @@ public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot inc}
     (changed : advice.result.1 ≠ inc) :
     ∃ authority, lineage = some authority ∧
       Compared clock config policy budget acquire authority offers inc advice.result.1 s t := by
-  unfold refine attempt at ok
-  split at ok
-  · rw [EIO.pure_eq] at ok
-    cases ok
-    exact False.elim (changed (by simp [PhaseAdvice.Advice.result]))
-  split at ok
-  case isFalse => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  split at ok
-  case isTrue => rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  cases lineage with
-  | none => dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok; exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
-  | some authority =>
-    rcases tryCatch_ok.mp ok with h | ⟨e, u, _, h⟩
-    · exact ⟨authority, rfl, compared_ok h changed⟩
-    · rw [EIO.pure_eq] at h
-      cases h
-      exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  apply Triple.of_ok ok
+  unfold refine attempt
+  set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  all_goals try (exfalso; apply changed; simp_all [PhaseAdvice.Advice.result]; done)
+  exact ⟨_, rfl, compared_ok (by assumption) changed⟩
 
 /-- At the queue boundary every proposal retains its captured call. If the
 ordered placement differs, it came from one checked and released window. -/

@@ -29,66 +29,29 @@ public def PendingRoute (request : String) (config : Configuration) (dir : Bound
     config.launches.observeWithReader ⟨grant.key, grant.dispatch⟩ handoff.origin remote rooted e =
       .ok .routeStillPending t
 
+section
+set_option experimental.vcgen true
+
 /-- The retry result is upstream of the local gate. A manager error
 after entry cannot produce this disposition. -/
 public theorem retry_before_entry {request : String} {s t : World}
     {remote : RemoteReader} (ok : executeWithReader request remote s = .ok .retryPendingRoute t) :
     ∃ config dir grant, PendingRoute request config dir grant remote t := by
-  unfold executeWithReader executeWith at ok
-  obtain ⟨json, _, parsed, ok⟩ := EIO.bind_ok ok
-  split at ok
-  case' isTrue =>
-    obtain ⟨h, _, read, ok⟩ := EIO.bind_ok ok
-    split at ok
-    case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
-    obtain ⟨value, _, forwarded, ok⟩ := EIO.bind_ok ok
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok forwarded
-    let selected := h.handoff
-    have raw : handed json h.handoff := .inr ⟨h, (IO.ofExcept_ok read).1, rfl⟩
-  case' isFalse =>
-    obtain ⟨h, _, read, ok⟩ := EIO.bind_ok ok
-    obtain ⟨value, _, forwarded, ok⟩ := EIO.bind_ok ok
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok forwarded
-    let selected := h
-    have raw : handed json h := .inl (IO.ofExcept_ok read).1
-  all_goals
-    obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
-    obtain ⟨boundary, _, reopened, ok⟩ := EIO.bind_ok ok
-    split at ok
-    case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
-    rename_i sameScope
-    obtain ⟨⟨⟩, _, pinned, ok⟩ := EIO.bind_ok ok
-    dsimp +zetaDelta only at ok
-    split at ok
-    case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
-    obtain ⟨work, _, _, ok⟩ := EIO.bind_ok ok
-    split at ok
-    case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
-    obtain ⟨installable, _, _, ok⟩ := EIO.bind_ok ok
-    obtain ⟨derivation, _, _, ok⟩ := EIO.bind_ok ok
-    obtain ⟨claim, _, observedClaim, ok⟩ := EIO.bind_ok ok
-    split at ok
-    case h_2 =>
-      rename_i noClaim
-      cases claim
-      · exact False.elim (noClaim _ rfl)
-      obtain ⟨hrep, rfl⟩ := EIO.pure_ok ok
-      cases hrep
-      exact ⟨_, boundary, ⟨selected.handle.key, selected.handle.dispatch⟩,
-        _, selected, _, _, _, _, _, (IO.ofExcept_ok parsed).1, raw, rfl, (eq_of_beq sameScope).symm, rfl,
-        reopened, pinned, observedClaim⟩
-    split at ok
-    case h_2 => exact False.elim (EIO.throw_ok_absurd ok)
-    split at ok
-    case isFalse => exact by cases (EIO.bind_throw_eq _ _ _).symm.trans ok
-    obtain ⟨result, _, _, ok⟩ := EIO.bind_ok ok
-    cases result with
-    | none =>
-      dsimp only at ok
-      exact False.elim (EIO.throw_ok_absurd ok)
-    | some result =>
-      obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
-      cases (EIO.pure_ok ok).1
+  apply Triple.of_ok ok
+  unfold executeWithReader executeWith ledgerOperations
+  vcgen
+  all_goals try contradiction
+  all_goals subst_vars
+  all_goals cases ‹ClaimObservation›
+  all_goals simp_all
+  all_goals refine ⟨_, _, _, _, _, _, _, _, _, _, ‹Json.parse _ = .ok _›, ?_, rfl,
+    ‹Boundary.name _ = _›.symm, rfl,
+    ‹Boundary.reopen _ _ = .ok _ _›, ‹Boundary.requireLedger _ _ _ = .ok () _›,
+    ‹LaunchLedger.observeWithReader _ _ _ _ _ _ = .ok _ _›⟩
+  · exact .inr ⟨‹ProtectedHandoff _›, ‹fromJson? _ = .ok _›, rfl⟩
+  · exact .inl ‹fromJson? _ = .ok _›
+
+end
 
 /-- A pending reply requires a routed ledger. The injected remote reader,
 ordinary SQLite and fixed PostgreSQL readers cannot request a retry. -/
@@ -132,12 +95,8 @@ public theorem Entered.interrupted {Output : Type} {action : IO (Output × Optio
   obtain ⟨k, found, won⟩ := entry
   refine ⟨⟨k, found, linked_of_decide won⟩, ?_⟩
   unfold DecisionTarget at found
-  unfold Boundary.runRetaining
-  rw [EIO.bind_eq, found]
-  dsimp only
-  rw [EIO.bind_eq, won]
-  dsimp only
-  rw [ite_eq_left rfl, EIO.bind_eq, failed]
+  rw [Boundary.runRetaining, EIO.bind_of_ok _ found, EIO.bind_of_ok _ won, ite_eq_left rfl]
+  exact EIO.bind_of_error _ failed
 
 /-- Validate the decision namespace again and publish the version-two
 record with exactly the bytes supplied by the joined action. -/
@@ -157,12 +116,8 @@ public theorem Entered.returned {action : IO (Except IO.Error String × Option S
       JoinRecorded dir grant path retained v t := by
   obtain ⟨k, found, won⟩ := entry
   unfold DecisionTarget at found
-  unfold Boundary.runRetaining
-  rw [EIO.bind_eq, found]
-  dsimp only
-  rw [EIO.bind_eq, won]
-  dsimp only
-  rw [ite_eq_left rfl, EIO.bind_eq, finished]
+  rw [Boundary.runRetaining, EIO.bind_of_ok _ found, EIO.bind_of_ok _ won, ite_eq_left rfl,
+    EIO.bind_of_ok _ finished]
   dsimp only
   constructor
   · intro ok

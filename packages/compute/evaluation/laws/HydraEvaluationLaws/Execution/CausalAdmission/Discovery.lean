@@ -137,20 +137,13 @@ private theorem valid (p : Producer) (xs : List Contact) :
     xs.flatMap (accepted p) ⊆ p.journal := by
   intro e he
   obtain ⟨x, _, member⟩ := List.mem_flatMap.mp he
-  cases x with
-  | page inv src events =>
-    simp only [accepted] at member
-    split at member
-    · rename_i h
-      exact h.2.2 member
-    · contradiction
-  | _ => simp [accepted] at member
+  cases x <;> simp [accepted] at member
+  exact member.1.2.2 member.2
 
 private theorem witnessed (p : Producer) (xs : List Contact) :
     ∃ w, Witnesses w (xs.flatMap (accepted p)) := by
-  obtain ⟨w, retained, bound⟩ := p.consistent
-  have sub := valid p xs
-  exact ⟨w, fun e h => retained e (sub h), fun m i n a hm hr => bound m i n a (sub hm) (sub hr)⟩
+  obtain ⟨w, ok⟩ := p.consistent
+  exact ⟨w, ok.subset (valid p xs)⟩
 
 /-- A suffix refines offers and seals from the actual checkpoint. -/
 public theorem suffix (p : Producer) (s : Checkpoint R) (xs : List Contact) :
@@ -256,16 +249,12 @@ private theorem held (p : Producer) (s : Checkpoint R) (xs : List Contact) :
   | nil => exact fun _ h => h
   | cons x xs ih =>
     refine Finset.Subset.trans ?_ (ih (step p s x).2)
-    cases x with
-    | attempt c =>
-      simp only [step]
-      split
-      · rename_i ok
-        have grant := admit ((enabled_iff ..).mp ok.2)
-        rw [grant.2.2.1]
-        exact Finset.subset_insert ..
-      · exact fun _ h => h
-    | _ => exact fun _ h => h
+    cases x <;> simp only [step] <;> try exact Finset.Subset.rfl
+    split
+    · rename_i ok
+      rw [(admit ((enabled_iff ..).mp ok.2)).2.2.1]
+      exact Finset.subset_insert ..
+    · exact Finset.Subset.rfl
 
 /-- Across any intervening discovery contacts, including policy changes,
 cuts and other controllers' transactions, the same generation cannot
@@ -340,12 +329,8 @@ public theorem early_dispatch :
     refine ⟨rfl, ?_, by decide⟩
     rw [State.project, ReportStream.Reports.project_report]
     exact (ReportStream.Reports.report_eq_some_iff ..).mpr ⟨1, atOne⟩
-  refine ⟨?_, ?_, ?_, rfl, rfl, rfl, ?_, ?_⟩
-  · rfl
-  · decide
-  · exact Finset.notMem_empty _
-  · exact present
-  · unfold Capacity.withinCapacity; decide
+  exact ⟨rfl, by decide, Finset.notMem_empty _, rfl, rfl, rfl, present,
+    by unfold Capacity.withinCapacity; decide⟩
 
 end Example
 

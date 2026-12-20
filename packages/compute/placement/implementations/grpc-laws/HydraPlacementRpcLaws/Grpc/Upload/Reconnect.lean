@@ -237,19 +237,13 @@ private theorem receiving {wire : UploadPosition} {now stamp cost count : Nat}
     (closed : (Edit.close wire).commit host.policy now start =
       (.ok (header, .retained answer), last)) : False := by
   have ok := commit_ok closed
-  generalize tableEq : Lifetime.sweep start now host.policy.idleMs = table at ok
   have present := Lifetime.lookup_sweep start wire.upload_id now host.policy.idleMs
-  rw [tableEq, found] at present
-  simp only [Option.filter] at present
-  split at present
-  · have get : entry table wire.upload_id = .ok ⟨h, stamp, .receiving cost count input⟩ := by
-      simp [entry, present]; rfl
-    cases pos : position wire.position with
-    | error => simp [Edit.run, get, pos, bind, Except.bind] at ok
-    | ok n =>
-      simp [Edit.run, get, pos, Lifetime.finish, bind, Except.bind] at ok
-      split_ifs at ok; cases ok
-  · simp [Edit.run, entry, present, bind, Except.bind] at ok
+  rw [found] at present
+  simp only [Edit.run, entry, present, Option.filter, bind, Except.bind, pure, Except.pure] at ok
+  cases hret : Lifetime.retain now host.policy.idleMs ⟨h, stamp, .receiving cost count input⟩ <;>
+    simp [hret] at ok
+  cases hpos : position wire.position <;> simp [hpos, Lifetime.finish] at ok
+  split_ifs at ok; cases ok
 
 
 variable {call : Read.Call} {extent : Nat} {inputs : List (List Snapshot.Request)}
@@ -334,6 +328,10 @@ open Hydra.Protocol.Placement.Upload
 open Hydra.Scheduler.Grpc (callNativeBefore headerValues)
 open Hydra.Scheduler.Grpc.Unary (received)
 
+section
+set_option experimental.vcgen true
+open scoped Hydra.WP
+
 /-- Exactly one extra invocation on a transport error from Finish.
 The second result is final, including a second transport failure. -/
 public theorem retryFinish_step (peer : Endpoint) (d : Nat) (method : String) (bytes : ByteArray)
@@ -345,23 +343,19 @@ public theorem retryFinish_step (peer : Endpoint) (d : Nat) (method : String) (b
       | result => result := by
   unfold retryFinish
   split
-  · rename_i finish
-    cases hcall : peer d method bytes a with
+  · cases hcall : peer d method bytes a with
     | error => rw [Hydra.WP.EIO.bind_of_error _ hcall]
     | ok result =>
       rw [Hydra.WP.EIO.bind_of_ok _ hcall]
       cases result with
       | ok => exact Hydra.WP.EIO.pure_eq _ _
-      | error cause =>
-        cases cause <;> first | exact Hydra.WP.EIO.pure_eq _ _ | rfl
-  · rename_i other
-    cases peer d method bytes a with
+      | error cause => cases cause <;> first | exact Hydra.WP.EIO.pure_eq _ _ | rfl
+  · cases peer d method bytes a with
     | error => rfl
     | ok result =>
       cases result with
       | ok => rfl
-      | error cause =>
-        cases cause <;> rfl
+      | error cause => cases cause <;> rfl
 
 /-- The original call or one transport failure followed by the exact
 same call. Even the failure need not have reached a listener. -/
@@ -374,15 +368,10 @@ public theorem retryFinish_ok {peer : Endpoint} {d : Nat} {bytes payload : ByteA
     (ok : retryFinish peer d "Finish" bytes a = .ok (.ok payload) b) :
     ∃ sent, FinishGap (peer d) bytes a sent ∧ peer d "Finish" bytes sent = .ok (.ok payload) b := by
   simp only [retryFinish, ↓reduceIte] at ok
-  obtain ⟨result, mid, first, rest⟩ := Hydra.WP.EIO.bind_ok ok
-  cases result with
-  | ok value =>
-    obtain ⟨hr, rfl⟩ := Hydra.WP.EIO.pure_ok rest
-    cases hr
-    exact ⟨a, .inl rfl, first⟩
-  | error cause =>
-    cases cause <;> try cases (Hydra.WP.EIO.pure_ok rest).1
-    exact ⟨mid, .inr ⟨_, first⟩, rest⟩
+  apply Hydra.WP.Triple.of_ok ok
+  vcgen <;> simp_all [FinishGap]
+
+end
 
 private theorem appends_retry {peer : Endpoint} {d : Nat} {token : String} {snapshot : Snapshot}
     {offset inputs a b}

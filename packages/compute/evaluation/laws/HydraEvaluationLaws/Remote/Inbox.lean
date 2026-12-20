@@ -68,13 +68,7 @@ private theorem indexed (values : List (N × Except D J)) :
     obtain ⟨table, correct⟩ := ih
     refine ⟨table.insert xs.length x, fun i => ?_⟩
     rw [Std.HashMap.getElem?_insert, correct]
-    by_cases before : i < xs.length
-    · simp [List.getElem?_append_left before, Nat.ne_of_gt before]
-    rw [List.getElem?_append_right (by omega)]
-    by_cases same : xs.length = i
-    · simp [same]
-    simp [same, List.getElem?_eq_none (show xs.length ≤ i by omega),
-      List.getElem?_eq_none (show [x].length ≤ i - xs.length by simp; omega)]
+    grind [List.getElem?_append_left, List.getElem?_append_right]
 
 /-- Construct a compatible inbox from one served journal. Name agreement
 is independent of protection of the raw bytes at their ordinals. -/
@@ -163,45 +157,15 @@ public theorem duplicate_gap (s : World) :
     ⟨⟨attempt, b, #[b], some ⟨2, b⟩⟩, (page 0).reports⟩
   let q : Progress ByteArray ByteArray ByteArray :=
     ⟨⟨attempt, b, #[b, b], some ⟨2, b⟩⟩, (page 1).reports⟩
-  have hr1 : reader.readPage attempt 0 1 s = .ok (.page (page 0)) s := by
-    apply Triple.ok_of
-    vcgen
-  have hf1 : pollFresh reader attempt b 0 none 1 s = .ok (.ok (page 0)) s := by
-    unfold pollFresh
-    simp only [show ((1 == 0) = true) = False by decide, ↓reduceIte]
-    rw [EIO.bind_of_ok _ hr1]
-    apply Triple.ok_of
-    vcgen
-    cbv
-  have first : poll reader start 1 s = .ok (.ok p) s := by
-    unfold poll
-    simp only [show ((1 == 0) = true) = False by decide, ↓reduceIte,
-      show start.outcome.isSome = false by rfl, Bool.false_eq_true]
-    change (pollFresh reader attempt b 0 none 1 >>= _) s = _
-    rw [EIO.bind_of_ok _ hf1]
-    apply Triple.ok_of
-    vcgen
-    cbv
-  have hr2 : reader.readPage attempt 1 1 s = .ok (.page (page 1)) s := by
-    apply Triple.ok_of
-    vcgen
-  have hf2 : pollFresh reader attempt b 1 (some ⟨2, b⟩) 1 s =
-      .ok (.ok { page 1 with terminal := some ⟨2, b⟩ }) s := by
-    unfold pollFresh
-    simp only [show ((1 == 0) = true) = False by decide, ↓reduceIte]
-    rw [EIO.bind_of_ok _ hr2]
-    apply Triple.ok_of
-    vcgen
-    cbv
-  have next : poll reader p.cursor 1 s = .ok (.ok q) s := by
-    unfold poll
-    simp only [show ((1 == 0) = true) = False by decide, ↓reduceIte,
-      show p.cursor.outcome.isSome = false by rfl, Bool.false_eq_true]
-    change (pollFresh reader attempt b 1 (some ⟨2, b⟩) 1 >>= _) s = _
-    rw [EIO.bind_of_ok _ hf2]
-    apply Triple.ok_of
-    vcgen
-    cbv
+  have ⟨first, next⟩ :
+      poll reader start 1 s = .ok (.ok p) s ∧ poll reader p.cursor 1 s = .ok (.ok q) s := by
+    constructor <;>
+    · apply Triple.ok_of
+      unfold poll pollFresh
+      vcgen <;> cbv at * <;>
+        first
+        | cases ‹_ = Except.error _›
+        | (cases ‹_ = Except.ok _›; simp +zetaDelta [Cursor.initial])
   have served : Served state attempt snap :=
     (served_iff (prior := snap) rfl).mpr ⟨rfl, List.prefix_rfl, fun _ => rfl⟩
   have a : ProtectedReplay state start [] :=
@@ -212,19 +176,15 @@ public theorem duplicate_gap (s : World) :
     refine ⟨start, s, [], start, s, s, 1, reader, p, rfl, a, ?_, .start, rfl, first, ?_, .head _⟩
     · simp [CoveredMarker, start, Cursor.initial]
     intro raw read
-    have eq : Journal.ReadResult.page (page 0) = .page raw :=
-      Triple.of_ok read (by vcgen; assumption)
-    cases eq
+    cases (EIO.pure_ok read).1
     exact ⟨snap, List.prefix_rfl, rfl, ⟨[b], rfl⟩, fun _ => rfl⟩
   have tail : ∀ e ∈ [row 1, .ended m], Receipt state attempt interpret e := by
     intro e mem
     refine ⟨p.cursor, s, [], p.cursor, s, s, 1, reader, q, rfl, c,
       fun _ => ⟨snap, List.prefix_rfl, rfl⟩, .start, rfl, next, ?_, mem⟩
     intro raw read
-    have eq : Journal.ReadResult.page (page 1) = .page raw :=
-      Triple.of_ok read (by vcgen; assumption)
-    cases eq
-    exact ⟨snap, List.prefix_rfl, rfl, List.prefix_rfl, by simp [page]⟩
+    cases (EIO.pure_ok read).1
+    exact ⟨snap, List.prefix_rfl, rfl, List.prefix_rfl, by simp [page, p, Cursor.next]⟩
   have entire : ∀ e ∈ full, Receipt state attempt interpret e := by
     simp [full, zero, tail _ (.head _), tail _ (.tail _ (.head _))]
   have lost : ∀ e ∈ gap, Receipt state attempt interpret e := by

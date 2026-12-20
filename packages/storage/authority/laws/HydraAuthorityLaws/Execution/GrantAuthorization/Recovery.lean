@@ -127,11 +127,7 @@ private theorem advance (s : Pool) (cmd : Command) :
   | resolve => exact .single (.resolve ..)
   | grant c =>
     simp only [step, submit, Prod.map, id_eq]
-    split
-    · exact .refl
-    · split
-      · exact .single (.grant ..)
-      · exact .refl
+    split <;> first | exact .refl | (split <;> first | exact .single (.grant ..) | exact .refl)
   | _ => exact .refl
 
 private theorem extends_log (pre post : List Command) :
@@ -176,7 +172,7 @@ public theorem available_iff {ledger : State Op Worker Descriptor}
           unfold State.currentRecord at row
           split at row
           · contradiction
-          · rename_i found
+          · next found =>
             simp at row
             obtain ⟨stored, rfl⟩ := row
             exact ⟨_, _, found, stored⟩)
@@ -184,9 +180,7 @@ public theorem available_iff {ledger : State Op Worker Descriptor}
         subst current
         simp [available, Authorized.State.read, Authorized.State.history, History.read,
           authority, Authorized.Entry.observe, row, State.pendingDispatch]
-        constructor
-        · rintro ⟨held, rfl⟩; exact ⟨rfl, held⟩
-        · rintro ⟨rfl, held⟩; exact ⟨held, rfl⟩
+        exact ⟨by rintro ⟨h, rfl⟩; exact ⟨rfl, h⟩, by rintro ⟨rfl, h⟩; exact ⟨h, rfl⟩⟩
 
 /-- At any authorized cut, recover each protected comparison, including a
 refusal. At that same cut every pending assignment has an invoked winning
@@ -226,15 +220,9 @@ public theorem serving_history
   refine ⟨op, req, invoked, stored, current, ?_⟩
   have reached : ReflTransGen State.Step .empty snapshot.recover :=
     Journal.steps_of_replay .empty snapshot
-  apply Option.ext
-  intro w
+  ext w
   rw [available_iff reached, current]
-  by_cases live : held k a
-  · simp only [live, ↓reduceIte, Option.some.injEq]
-    exact ⟨And.left, fun eq => by subst w; exact ⟨rfl, live⟩⟩
-  · simp only [ite_eq_right live, Option.some.injEq, reduceCtorEq, iff_false]
-    rintro ⟨rfl, active⟩
-    exact live active
+  by_cases live : held k a <;> simp [live] <;> grind
 
 /-- Once replaced, a dispatch cannot pass a fresh current-authority check
 at any later cut, even if the old worker is still draining and charged. -/
@@ -290,17 +278,15 @@ public theorem replay_iff :
   unfold submit
   split
   · simp_all
-  · rename_i absent
+  · next absent =>
     split
-    · constructor
-      · intro eq
-        have fresh := (State.lookupGrantReceipt_eq_none_iff ..).mp absent
-        have stored := s.ledger.fresh_grant_record c.key c.operation c.request fresh
-        have same := congrArg (fun p : ReservedGrant.Result × Pool => p.2.ledger) eq
-        simp only at same
-        rw [same, fresh] at stored
-        contradiction
-      · simp [absent]
+    · refine ⟨fun eq => ?_, by simp [absent]⟩
+      have fresh := (State.lookupGrantReceipt_eq_none_iff ..).mp absent
+      have stored := s.ledger.fresh_grant_record c.key c.operation c.request fresh
+      have same := congrArg (fun p : ReservedGrant.Result × Pool => p.2.ledger) eq
+      simp only at same
+      rw [same, fresh] at stored
+      contradiction
     · simp [absent]
 
 private theorem new_entry {cmd : Command}
@@ -312,28 +298,25 @@ private theorem new_entry {cmd : Command}
   | reserve | release | dispatch | lookup => simp [step, State.reserve, fresh] at stored
   | resolve =>
     simp only [step, State.resolve] at stored
-    split at stored
-    · simp [fresh] at stored
-    · split at stored <;> simp [fresh] at stored
+    split at stored <;> (try split at stored) <;> simp [fresh] at stored
   | grant submitted =>
     cases old : lookup s submitted with
     | some => simp [step, submit, old, fresh] at stored
     | none =>
       by_cases room : s.held.card < slots
-      · have missing := (State.lookupGrantReceipt_eq_none_iff ..).mp old
-        simp only [step, submit, old, ite_eq_left room, Prod.map, id_eq, State.grant,
-          missing, State.remember, Semantics.WithReceipts.updateKey] at stored
-        split at stored
-        · rename_i same
-          obtain ⟨key, op⟩ := Prod.mk.inj same
-          obtain ⟨req, value⟩ := Semantics.WithReceipts.Record.mk.inj (Option.some.inj stored)
-          have equal : submitted = c := by
-            cases submitted; cases c; simp_all
-          subst submitted
-          refine ⟨rfl, room, ?_⟩
-          simp [step, submit, old, room, State.grant, fresh, State.remember, value]
-        · rw [fresh] at stored; contradiction
-      · simp [step, submit, old, room, fresh] at stored
+      swap; · simp [step, submit, old, room, fresh] at stored
+      have missing := (State.lookupGrantReceipt_eq_none_iff ..).mp old
+      simp only [step, submit, old, ite_eq_left room, Prod.map, id_eq, State.grant,
+        missing, State.remember, Semantics.WithReceipts.updateKey] at stored
+      split at stored
+      swap; · rw [fresh] at stored; contradiction
+      next same =>
+        obtain ⟨key, op⟩ := Prod.mk.inj same
+        obtain ⟨req, value⟩ := Semantics.WithReceipts.Record.mk.inj (Option.some.inj stored)
+        have equal : submitted = c := by cases submitted; cases c; simp_all
+        subst submitted
+        refine ⟨rfl, room, ?_⟩
+        simp [step, submit, old, room, State.grant, fresh, State.remember, value]
 
 public abbrev Visit := Invocation Command Answer
 
@@ -375,13 +358,9 @@ private theorem exact_record (seen : lookup s c = some (.recorded r)) :
   unfold lookup State.lookupGrantReceipt at seen
   obtain ⟨⟨request, result⟩, stored, classification⟩ := Option.map_eq_some_iff.mp seen
   unfold Record.classify at classification
+  split at classification; · contradiction
   split at classification
-  · contradiction
-  split at classification
-  · rename_i same
-    cases classification
-    rw [same]
-    exact stored
+  · next same => cases classification; rw [same]; exact stored
   · contradiction
 
 /-- In each explaining order the first recording has an actual call
@@ -517,14 +496,12 @@ public theorem fresh (missing : lookup s c = none) :
   change (s.ledger.grant c.key c.operation c.request).1 =
     .recorded (comparison.elim .rejected .granted) at reply
   split
-  · rename_i room
+  · next room =>
     simp only [result, submit, missing, ite_eq_left room, reply]
-    refine ⟨trivial, State.lookupGrantReceipt_recorded _ _ _ _ _ stored, ?_, ?_⟩
-    · cases comparison <;> rfl
-    · intro a eq
-      exact s.ledger.fresh_grant_dispatch c.key c.operation c.request a unrecorded eq
-  · rename_i full
-    simp [result, submit, missing, full]
+    refine ⟨trivial, State.lookupGrantReceipt_recorded _ _ _ _ _ stored,
+      by cases comparison <;> rfl,
+      fun a eq => s.ledger.fresh_grant_dispatch c.key c.operation c.request a unrecorded eq⟩
+  · next full => simp [result, submit, missing, full]
 
 /-- A protected position distinguishes the two equal grant replies.
 A fresh successful comparison installs a new charge. Replaying after

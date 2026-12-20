@@ -52,22 +52,13 @@ private theorem read_exact {group : Batch offers policy} {r : Reading}
     (ok : read clock observe deadline last estimate group s = .ok (some (cut, r)) t) :
     ∀ path, path ∈ r.scores.map Prod.fst ↔
       path ∈ group.toList.map (·.selection.expected.derivationPath) := by
-  unfold read at ok
-  cases h : scores estimate group <;> rw [h] at ok
-  case none => dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok
-  rename_i values
-  have exactScores : r.scores = values := by
-    dsimp only at ok
-    split at ok
-    · rw [EIO.pure_eq] at ok; cases ok; rfl
-    split at ok
-    case h_2 => rw [EIO.pure_eq] at ok; cases ok
-    obtain ⟨_, _, _, rest⟩ := EIO.bind_ok ok
-    split at rest
-    case isFalse => rw [EIO.pure_eq] at rest; cases rest
-    obtain ⟨amount, _, _, rest⟩ := EIO.bind_ok rest
-    cases amount <;> dsimp only at rest <;> rw [EIO.pure_eq] at rest <;> cases rest
-    rfl
+  have exactScores : ∃ values, scores estimate group = some values ∧ r.scores = values := by
+    apply Triple.of_ok ok
+    unfold read
+    set_option experimental.vcgen true in vcgen
+    all_goals subst_vars
+    all_goals grind
+  obtain ⟨values, h, eq⟩ := exactScores
   unfold scores at h
   simp only [Option.bind_eq_some_iff, Option.pure_def, Option.some.injEq, Bind.bind] at h
   obtain ⟨xs, listed, rfl⟩ := h
@@ -76,7 +67,7 @@ private theorem read_exact {group : Batch offers policy} {r : Reading}
     obtain ⟨_, _, rfl⟩ := found
     rfl
   intro path
-  rw [exactScores, keys]
+  rw [eq, keys]
   simp only [List.mem_map, List.mem_distinct]
 
 private theorem filtered (xs : Batch offers policy) (k : UInt64) (p : String) :
@@ -121,12 +112,12 @@ public theorem costs_groups {batch : Array (Target offers policy)}
         (c.store, path) ∈ proposed.selected.toList.map dest) := by
   unfold costs at ok
   split at ok
-  case isFalse => rw [EIO.pure_eq] at ok; cases ok
+  case isFalse => cases (EIO.pure_ok ok).1
   cases initial : selected batch incumbent <;> rw [initial] at ok
-  case none => dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok
+  case none => cases (EIO.pure_ok ok).1
   rename_i old
   cases final : selected batch proposed <;> rw [final] at ok
-  case none => dsimp only at ok; rw [EIO.pure_eq] at ok; cases ok
+  case none => cases (EIO.pure_ok ok).1
   rename_i new
   obtain ⟨before, oldKey⟩ := selected_exact initial dest aligned
   obtain ⟨after, newKey⟩ := selected_exact final dest aligned
@@ -134,35 +125,26 @@ public theorem costs_groups {batch : Array (Target offers policy)}
   dsimp only at ok
   obtain ⟨⟨exit, acc, time⟩, u, run, done⟩ := EIO.bind_ok ok
   clear ok
-  -- Every store is still pending, unchanged, or covered by a recorded
-  -- change. Every recorded change has the exact roots on both sides.
   let Same := fun k => ∀ p, (k, p) ∈ old.toList.map key ↔ (k, p) ∈ new.toList.map key
-  generalize loop : ((old ++ new).toList.map (·.route.claimant)).distinct = todo at run
-  have remaining : ∀ k, k ∈ todo ∨ Same k ∨ ∃ c ∈ ([] : List Change), c.store = k := by
-    rw [← loop]
+  have remaining : ∀ k, k ∈ ((old ++ new).toList.map (·.route.claimant)).distinct ∨
+      Same k ∨ ∃ c ∈ ([] : List Change), c.store = k := by
     intro k
     simp only [List.mem_distinct, List.mem_map, Array.mem_toList_iff, Array.mem_append]
     by_cases h : ∃ x, (x ∈ old ∨ x ∈ new) ∧ x.route.claimant = k
     · exact .inl h
-    right; left
-    intro p
+    right; left; intro p
     simp only [List.mem_map, Array.mem_toList_iff, key, Prod.mk.injEq]
-    constructor
-    · rintro ⟨x, mem, eq, _⟩
-      exact False.elim (h ⟨x, .inl mem, eq⟩)
-    · rintro ⟨x, mem, eq, _⟩
-      exact False.elim (h ⟨x, .inr mem, eq⟩)
+    grind
   have exactSoFar : ∀ c ∈ ([] : List Change), Exact old new c := by simp
-  clear loop
+  generalize ((old ++ new).toList.map (·.route.claimant)).distinct = todo at run remaining
   generalize ([] : List Change) = seen at run remaining exactSoFar
   induction todo generalizing seen last s with
   | nil =>
     rw [List.forIn_nil] at run
-    rw [EIO.pure_eq] at run
-    cases run
-    dsimp only at done
-    rw [EIO.pure_eq] at done
-    cases done
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok run
+    cases hEq
+    obtain ⟨hEq, rfl⟩ := EIO.pure_ok done
+    cases hEq
     exact ⟨fun k => (remaining k).resolve_left (by simp), exactSoFar⟩
   | cons store rest ih =>
     rw [List.forIn_cons] at run
@@ -171,21 +153,17 @@ public theorem costs_groups {batch : Array (Target offers policy)}
     cases head : ((old.filter (·.route.claimant == store)) ++
       (new.filter (·.route.claimant == store)))[0]? <;> rw [head] at acted
     case none =>
-      dsimp only at acted; rw [EIO.pure_eq] at acted; cases acted
-      dsimp only at next; rw [EIO.pure_eq] at next; cases next
-      dsimp only at done; rw [EIO.pure_eq] at done; cases done
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok acted
+      obtain ⟨hEq, rfl⟩ := EIO.pure_ok next; cases hEq; cases (EIO.pure_ok done).1
     dsimp only at acted
     split at acted
     case isFalse =>
-      rw [EIO.pure_eq] at acted; cases acted
-      dsimp only at next; rw [EIO.pure_eq] at next; cases next
-      dsimp only at done; rw [EIO.pure_eq] at done; cases done
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok acted
+      obtain ⟨hEq, rfl⟩ := EIO.pure_ok next; cases hEq; cases (EIO.pure_ok done).1
     split at acted
     · rename_i unchanged
-      rw [EIO.pure_eq] at acted
-      cases acted
-      refine ih _ next ?_ exactSoFar
-      intro k
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok acted
+      refine ih _ next (fun k => ?_) exactSoFar
       rcases remaining k with h | h
       · rcases List.mem_cons.mp h with rfl | mem
         · right; left; intro p
@@ -194,17 +172,13 @@ public theorem costs_groups {batch : Array (Target offers policy)}
       · exact .inr h
     · obtain ⟨left, _, first, step⟩ := EIO.bind_ok acted
       rcases left with _ | ⟨middle, prev⟩
-      · dsimp only at step; rw [EIO.pure_eq] at step; cases step
-        dsimp only at next; rw [EIO.pure_eq] at next; cases next
-        dsimp only at done; rw [EIO.pure_eq] at done; cases done
+      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok step
+        obtain ⟨hEq, rfl⟩ := EIO.pure_ok next; cases hEq; cases (EIO.pure_ok done).1
       obtain ⟨right, _, second, step⟩ := EIO.bind_ok step
       rcases right with _ | ⟨finish, curr⟩
-      · dsimp only at step; rw [EIO.pure_eq] at step; cases step
-        dsimp only at next; rw [EIO.pure_eq] at next; cases next
-        dsimp only at done; rw [EIO.pure_eq] at done; cases done
-      dsimp only at step
-      rw [EIO.pure_eq] at step
-      cases step
+      · obtain ⟨rfl, rfl⟩ := EIO.pure_ok step
+        obtain ⟨hEq, rfl⟩ := EIO.pure_ok next; cases hEq; cases (EIO.pure_ok done).1
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok step
       apply ih _ next
       · intro k
         rcases remaining k with h | h | ⟨c, mem, eq⟩

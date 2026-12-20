@@ -78,13 +78,11 @@ private theorem kept_sweep (table : Entries) (token : String) (now idle : Nat) :
     Edit.Extends table[token]? (Lifetime.sweep table now idle)[token]? := by
   rw [Lifetime.lookup_sweep]
   intro h t b n ps found
-  cases e : table[token]? with
-  | none => simp [e] at found
-  | some row =>
-    simp only [e, Option.filter] at found
-    split at found
+  cases e : table[token]? <;> simp only [e, Option.filter] at found
+  · cases found
+  · split at found
     · exact same_entry _ _ _ _ _ found
-    · contradiction
+    · cases found
 
 private theorem Edit.Extends.trans {a b c : Option Entry}
     (left : Edit.Extends a b) (right : Edit.Extends b c) : Edit.Extends a c := by
@@ -123,9 +121,11 @@ private theorem inserted {key : String} {old updated : Entry}
 private theorem get_ok {key : String} {old : Entry}
     (ok : entry table key = .ok old) : table[key]? = some old := by
   unfold entry at ok
-  split at ok
-  · cases ok; assumption
-  · contradiction
+  split at ok <;> simp_all [pure, Except.pure]
+
+private theorem except_bind_ok_iff {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {b : β} :
+    (x >>= f) = .ok b ↔ ∃ a, x = .ok a ∧ f a = .ok b := by
+  cases x <;> simp [bind, Except.bind]
 
 private theorem accepted_step {op : Edit α} {result : α}
     (ok : op.run policy now table = .ok (result, next)) (same : ¬ op.allocates token) :
@@ -134,95 +134,69 @@ private theorem accepted_step {op : Edit α} {result : α}
   | begin key header bytes =>
     change token ≠ key at same
     simp only [Edit.run, bind, Except.bind] at ok
-    split at ok
-    · contradiction
-    split at ok
-    · contradiction
+    repeat' first | contradiction | split at ok
     cases ok
     simp [Std.HashMap.getElem?_insert, Ne.symm same]; exact ⟨.refl, same_entry⟩
   | close wire =>
-    cases get : entry table wire.upload_id with
-    | error => simp only [Edit.run, get, bind, Except.bind] at ok; contradiction
-    | ok e =>
-      cases pos : position wire.position with
-      | error => simp only [Edit.run, get, pos, bind, Except.bind] at ok; contradiction
-      | ok n =>
-        cases close : Lifetime.finish now n e with
-        | error => simp only [Edit.run, get, pos, close, bind, Except.bind] at ok; contradiction
-        | ok pair =>
-          rcases pair with ⟨action, updated⟩
-          simp only [Edit.run, get, pos, close, bind, Except.bind] at ok
-          cases ok
-          exact inserted (get_ok get) (.close close) (close_keeps close)
+    simp only [Edit.run] at ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨e, get, ok⟩ := ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨n, _, ok⟩ := ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨⟨action, updated⟩, close, ok⟩ := ok
+    cases ok
+    exact inserted (get_ok get) (.close close) (close_keeps close)
   | publish key outcome =>
-    cases get : entry table key with
-    | error => simp only [Edit.run, get, bind, Except.bind] at ok; contradiction
-    | ok e =>
-      cases complete : Lifetime.complete now e outcome with
-      | error => simp only [Edit.run, get, complete, bind, Except.bind] at ok; contradiction
-      | ok finished =>
-        simp only [Edit.run, get, complete, bind, Except.bind] at ok
-        cases ok
-        exact inserted (get_ok get) (.returned complete) (return_keeps complete)
+    simp only [Edit.run] at ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨e, get, ok⟩ := ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨finished, complete, ok⟩ := ok
+    cases ok
+    exact inserted (get_ok get) (.returned complete) (return_keeps complete)
   | release key =>
-    cases get : entry table key with
-    | error => simp only [Edit.run, get, bind, Except.bind] at ok; contradiction
-    | ok e =>
-      cases released : Lifetime.release e with
-      | error => simp only [Edit.run, get, released, bind, Except.bind] at ok; contradiction
-      | ok =>
-        simp only [Edit.run, get, released, bind, Except.bind] at ok
-        cases ok
-        by_cases eq : token = key
-        · subst token
-          rw [get_ok get, Std.HashMap.getElem?_erase_self]
-          exact ⟨.single (.released released), by simp [Edit.Extends]⟩
-        · simp [Std.HashMap.getElem?_erase, Ne.symm eq]; exact ⟨.refl, same_entry⟩
+    simp only [Edit.run] at ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨e, get, ok⟩ := ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨_, released, ok⟩ := ok
+    cases ok
+    by_cases eq : token = key
+    · subst token
+      rw [get_ok get, Std.HashMap.getElem?_erase_self]
+      exact ⟨.single (.released released), by simp [Edit.Extends]⟩
+    · simp [Std.HashMap.getElem?_erase, Ne.symm eq]; exact ⟨.refl, same_entry⟩
   | read wire =>
-    cases get : entry table wire.upload_id with
-    | error => simp only [Edit.run, lookup, get, bind, Except.bind] at ok; contradiction
-    | ok e =>
-      cases pos : position wire.position with
-      | error => simp only [Edit.run, lookup, get, pos, bind, Except.bind] at ok; contradiction
-      | ok n =>
-        rcases e with ⟨header,touched,phase⟩
-        cases phase with
-        | receiving | planning =>
-          simp only [Edit.run, lookup, get, pos, bind, Except.bind] at ok; contradiction
-        | finished out =>
-          cases out with
-          | error =>
-            simp only [Edit.run, lookup, get, pos, bind, Except.bind] at ok; contradiction
-          | ok rows =>
-            simp only [Edit.run, lookup, get, pos, bind, Except.bind] at ok
-            split at ok
-            · cases ok
-              exact inserted (get_ok get) .read (by simp [Edit.Extends])
-            · contradiction
+    simp only [Edit.run, lookup] at ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨e, get, ok⟩ := ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨n, _, ok⟩ := ok
+    rcases e with ⟨header, touched, phase⟩
+    cases phase with
+    | receiving | planning => contradiction
+    | finished out =>
+      cases out with
+      | error => contradiction
+      | ok rows =>
+        simp only [bind, Except.bind] at ok
+        split at ok <;> try contradiction
+        cases ok
+        exact inserted (get_ok get) .read (by simp [Edit.Extends])
   | append wire bytes =>
-    cases get : entry table wire.upload_id with
-    | error => simp only [Edit.run, get, bind, Except.bind] at ok; contradiction
-    | ok e =>
-      cases pos : position wire.offset with
-      | error => simp only [Edit.run, get, pos, bind, Except.bind] at ok; contradiction
-      | ok n =>
-        rcases e with ⟨header,touched,phase⟩
-        cases phase with
-        | planning | finished => simp only [Edit.run, get, pos, bind, Except.bind] at ok; contradiction
-        | receiving =>
-          simp only [Edit.run, get, pos, bind, Except.bind] at ok
-          repeat' first | contradiction | split at ok
-          all_goals
-            cases ok
-            refine inserted (get_ok get) .append ?_
-            intro h t b n ps found
-            cases found
-            refine ⟨_, _, _, _, rfl, fun p hp => by simp [hp], ?_⟩
-          · exact id
-          · rename_i positive _ contiguous _
-            simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at contiguous
-            obtain ⟨rfl, bound⟩ := contiguous
-            exact extend positive bound
+    simp only [Edit.run] at ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨e, get, ok⟩ := ok
+    rw [except_bind_ok_iff] at ok; obtain ⟨n, _, ok⟩ := ok
+    rcases e with ⟨header, touched, phase⟩
+    cases phase with
+    | planning | finished => contradiction
+    | receiving =>
+      rw [except_bind_ok_iff] at ok; obtain ⟨requests, _, ok⟩ := ok
+      simp only [bind, Except.bind] at ok
+      repeat' first | contradiction | split at ok
+      all_goals
+        cases ok
+        refine inserted (get_ok get) .append ?_
+        intro h t b n ps found
+        cases found
+        refine ⟨_, _, _, _, rfl, fun p hp => by simp [hp], ?_⟩
+      · exact id
+      · rename_i positive _ contiguous _
+        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at contiguous
+        obtain ⟨rfl, bound⟩ := contiguous
+        exact extend positive bound
 
 /-- Every intervening edit projects to the lifetime relation. In particular
 a lost reply does not erase either the sweep or the successful edit. -/

@@ -23,13 +23,6 @@ namespace Hydra.Controller.NamedRealizationConsumer.Replay
 open Hydra.Agent Hydra.RequestResolution Hydra.Controller.WorkerDispatch
 open Hydra.WP Std.WP
 
-private theorem step {α β : Type} {x : ExceptT Error IO α} {a : α} {s t : World}
-    (f : α → ExceptT Error IO β) (ok : x.run s = .ok (.ok a) t) :
-    (x >>= f).run s = (f a).run t := by
-  change (x.run >>= ExceptT.bindCont f) s = _
-  rw [EIO.bind_of_ok _ ok]
-  rfl
-
 /-- The exact pure comparison passed to the worker dispatch client. -/
 public def matchesOutput (work : LaunchDescriptor.Expected) (e : Control.Evidence) : Bool :=
   agrees work e
@@ -52,49 +45,12 @@ public theorem active_proposes (grant : Grant) (s : World) :
     scripted.advance grant (pure <| matchesOutput work ·) s =
       .ok (.ok (.observed (some reply) none (some .abstained))) s := by
   extract_lets work reply
-  have call (cmd : Control.Command) :
-      (scripted.call grant cmd).run s =
-        .ok (.ok <| match cmd with
-          | .bind => .binding .bound
-          | .observe => .observation (some ⟨.active, some (.ok ⟨"drv", "out", "output"⟩)⟩)
-          | .complete ⟨"drv", "out", "output"⟩ => .completion .abstained
-          | _ => .observation none) s := by
-    unfold Client.call ExceptT.mk scripted
-    dsimp only [ExceptT.run]
-    rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, BaseIO.pure_eq])]
-    dsimp only
-    exact EIO.pure_eq _ s
-  have bound' : (scripted.bind grant).run s = .ok (.ok .bound) s := by
-    unfold Client.bind
-    rw [step _ (call .bind)]
-    exact EIO.pure_eq _ s
-  have seen' : (scripted.observe grant).run s =
-      .ok (.ok (some ⟨.active, some (.ok ⟨"drv", "out", "output"⟩)⟩)) s := by
-    unfold Client.observe
-    rw [step _ (call .observe)]
-    exact EIO.pure_eq _ s
-  have hm : matchesOutput
-      ⟨"profile", "drv", "out", some "output", some "/nix/store", some "daemon", some "daemon"⟩
-      ⟨"drv", "out", "output"⟩ = true := by
-    simp [matchesOutput, agrees]
-  unfold Client.advance
-  erw [step _ bound']
-  simp only [↓reduceIte]
-  erw [step _ seen']
-  unfold Client.propose
-  simp only [Option.bind]
-  have acceptOk : (liftM (EIO.toBaseIO (pure (matchesOutput work ⟨"drv", "out", "output"⟩) : IO Bool)) :
-      ExceptT Error IO (Except IO.Error Bool)).run s = .ok (.ok (.ok true)) s := by
-    change (Bind.bind (liftM (EIO.toBaseIO (pure (matchesOutput work ⟨"drv", "out", "output"⟩) : IO Bool)) :
-        IO (Except IO.Error Bool)) (fun a => pure (Except.ok a))) s = .ok (.ok (.ok true)) s
-    rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr (EIO.pure_eq _ s)])]
-    dsimp only
-    rw [hm]
-    exact EIO.pure_eq _ s
-  erw [step _ acceptOk]
-  dsimp only
-  erw [step _ (call (.complete ⟨"drv", "out", "output"⟩))]
-  exact EIO.pure_eq _ s
+  rw [advance_observed_iff]
+  refine ⟨by simp [reply, Control.Snapshot.replyFitsPhase], s, s, s,
+    by simp [Sent, scripted, BaseIO.toIO_eq_ok, BaseIO.pure_eq], ⟨by simp [reply], rfl⟩,
+    by simp [Sent, scripted, reply, BaseIO.toIO_eq_ok, BaseIO.pure_eq], ?_⟩
+  refine ⟨s, ?_, by simp [Sent, scripted, BaseIO.toIO_eq_ok, BaseIO.pure_eq]⟩
+  simpa [matchesOutput, agrees, work] using EIO.pure_eq true s
 
 /-- Even with fresh input and a matching output, no classifier of just
 the expected work and output can recover a separate start cutoff. -/
@@ -204,12 +160,9 @@ private theorem respond_iff {client : Client} {snapshot : Control.Snapshot}
       ¬ ∃ e, snapshot.localReply = some (.ok e) ∧ matchesOutput work e = true := by
     simp [Option.eq_none_iff_forall_not_mem, Option.mem_def, link.proposes, allowed]
     grind
-  have ret (b c : Bool) (u v : World) : (pure b : IO Bool) u = .ok c v ↔ b = c ∧ u = v := by
-    rw [EIO.pure_eq]
-    exact ⟨fun h => by cases h; exact ⟨rfl, rfl⟩, by rintro ⟨rfl, rfl⟩; rfl⟩
   cases reply <;> rcases seen : snapshot.localReply with _ | ⟨(_|_)⟩ <;>
     simp [Responds, Proposal, seen, abstain, link.proposes, allowed, link.attribution.2.2.2,
-      ret]
+      EIO.pure_ok_iff]
 
 /-- A successful advance with a final snapshot, both on a recovered
 binding and after Start. A completion reply is not a commitment. -/
@@ -244,10 +197,7 @@ public theorem completion_iff_approved {client : Client} {grant : Grant}
   split at emitted
   · rename_i e observed
     obtain ⟨v, accepted, sent⟩ := emitted
-    dsimp only at accepted
-    rw [EIO.pure_eq] at accepted
-    obtain ⟨yes, eq⟩ := EST.Out.ok.inj accepted
-    cases eq
+    obtain ⟨yes, rfl⟩ := EIO.pure_ok accepted
     refine ⟨e, _, observed, (matches_iff link.selection e).mp yes, sent, ?_⟩
     simp [link.proposes, observed, yes]
   · cases emitted.1

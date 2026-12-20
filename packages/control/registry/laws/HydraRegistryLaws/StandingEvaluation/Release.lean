@@ -141,13 +141,9 @@ public theorem qualifies_iff (a : Attempt) (r) (chosen : Joint.Family m o) :
     (Joint.constrained m o check).qualifies a r chosen ∧
       Cited o cut read a (Joint.rows m o chosen) := by
   rw [← citations_iff]
-  constructor
-  · rintro ⟨bound, distinct, perm, diag, supplied, usable, pass⟩
-    obtain ⟨checked, cited⟩ := Bool.and_eq_true _ _ |>.mp pass
-    exact ⟨⟨bound, distinct, perm, diag, supplied, usable, checked⟩, beq_iff_eq.mp cited⟩
-  · rintro ⟨⟨bound, distinct, perm, diag, supplied, usable, checked⟩, cited⟩
-    exact ⟨bound, distinct, perm, diag, supplied, usable, Bool.and_eq_true _ _ |>.mpr
-      ⟨checked, beq_iff_eq.mpr cited⟩⟩
+  simp only [Joint.constrained, Hydra.Release.Policy.qualifies, confirmed,
+    Bool.and_eq_true, beq_iff_eq]
+  tauto
 
 /-- Compare ranks only among the original qualifying families whose
 own selected receipts are independently cited. Equal ranks survive. -/
@@ -184,16 +180,10 @@ public theorem outstanding_iff (accepted : List Request) (permits : Request → 
   simp only [Set.mem_ofPred_eq, StandingDemand.outstanding, StandingDemand.discharged,
     Set.mem_sdiff, results] at eq
   rw [eq]
-  constructor
-  · rintro ⟨mem, no⟩
-    refine ⟨mem, ?_⟩
-    rintro ⟨a, r, chosen, yes, cites, allowed⟩
-    exact no ⟨r, ⟨a, chosen, (qualifies_iff ..).mpr ⟨yes, cites⟩⟩, allowed⟩
-  · rintro ⟨mem, no⟩
-    refine ⟨mem, ?_⟩
-    rintro ⟨r, ⟨a, chosen, yes⟩, allowed⟩
-    obtain ⟨yes, cites⟩ := (qualifies_iff ..).mp yes
-    exact no ⟨a, r, chosen, yes, cites, allowed⟩
+  exact and_congr_right fun _ => not_congr
+    ⟨fun ⟨r, ⟨a, chosen, y⟩, p⟩ =>
+      let ⟨y, c⟩ := (qualifies_iff ..).mp y; ⟨a, r, chosen, y, c, p⟩,
+    fun ⟨a, r, chosen, y, c, p⟩ => ⟨r, ⟨a, chosen, (qualifies_iff ..).mpr ⟨y, c⟩⟩, p⟩⟩
 
 /-- Context supplied with a direct copy. The registration key is local to
 one registry. Neither the output path nor its contents determine the attempt. -/
@@ -477,23 +467,13 @@ public theorem registered_iff {s t : World}
   split
   · rename_i eligible
     rw [mem_plan, outstanding_iff] at eligible
-    obtain ⟨⟨accepted, unmet⟩, allowed⟩ := eligible
-    constructor
-    · intro h
-      obtain ⟨reply, _, call, final⟩ := EIO.bind_ok h
-      rw [EIO.pure_eq] at final
-      obtain ⟨eq, rfl⟩ := EST.Out.ok.inj final
-      obtain ⟨rfl, same⟩ := (checked reply replayed _).mp (Option.some.inj eq)
-      exact ⟨accepted, unmet, allowed, call, same⟩
-    · rintro ⟨_, _, _, call, req, pin⟩
-      refine (EIO.bind_of_ok _ call).trans ?_
-      rw [EIO.pure_eq, (checked _ replayed _).mpr ⟨rfl, req, pin⟩]
+    rw [EIO.bind_ok_iff]
+    simp only [EIO.pure_ok_iff, Option.some.injEq, checked]
+    grind
   · rename_i skipped
     rw [mem_plan, outstanding_iff] at skipped
-    constructor
-    · intro h; rw [EIO.pure_eq] at h; cases h
-    · rintro ⟨accepted, unmet, allowed, _⟩
-      exact (skipped ⟨⟨accepted, unmet⟩, allowed⟩).elim
+    rw [EIO.pure_ok_iff]
+    grind
 
 /-- Discharging this occurrence suppresses even an exact registry retry.
 No IO step is needed to reject a plan at the supplied observation. -/
@@ -540,20 +520,14 @@ public theorem protected_pin [DecidableEq Scope]
     (input ≠ original → registerPinned registry scope sample permits trigger run.request input encode s =
       .ok (some .conflict) t) := by
   rw [(protected_retry stored covered steps served (encode input)).2] at delivered
-  refine ⟨delivered, ?_, ?_⟩
-  · intro same
+  have step : registerPinned registry scope sample permits trigger run.request input encode s =
+      .ok (some (checkPin run.request (encode input) (.replayed run))) t := by
     unfold registerPinned
     rw [ite_eq_left planned]
-    refine (EIO.bind_of_ok _ delivered).trans ?_
-    simp [checkPin, bound, same]
-    exact EIO.pure_eq _ t
-  · intro changed
-    have mismatch : run.binding ≠ encode input := fun h => changed (faithful (h.symm.trans bound))
-    unfold registerPinned
-    rw [ite_eq_left planned]
-    refine (EIO.bind_of_ok _ delivered).trans ?_
-    simp [checkPin, mismatch]
-    exact EIO.pure_eq _ t
+    exact (EIO.bind_of_ok _ delivered).trans (EIO.pure_eq _ t)
+  refine ⟨delivered, fun same => ?_, fun changed => ?_⟩
+  · simpa [checkPin, bound, same] using step
+  · simpa [checkPin, bound, faithful.ne changed.symm] using step
 
 end Trigger
 

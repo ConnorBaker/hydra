@@ -156,26 +156,13 @@ public theorem safe_history {s t : State Context}
     | reserve | resolve => exact ⟨fits, holds⟩
     | change _ within => exact ⟨within, holds⟩
     | grant a expected _ accepted =>
-      refine ⟨((Admissible.iff p _ a).mp accepted).2.2.2, ?_⟩
-      intro b
-      by_cases same : b = a
-      · subst b
-        simp [State.install, Phase.holds]
-      · simp [State.install, same, holds]
+      refine ⟨((Admissible.iff p _ a).mp accepted).2.2.2, fun b => ?_⟩
+      by_cases same : b = a <;> simp [State.install, same, holds, Phase.holds]
     | worker a event member _ =>
-      constructor
-      · apply fits_subset _ fits
-        simp only [State.advance]
-        split
-        · exact Finset.erase_subset _ _
-        · exact Finset.Subset.refl _
-      · intro b
-        by_cases same : b = a
-        · subst b
-          simp only [State.advance, Function.update_self, Phase.holds]
-          split <;> simp_all
-        · simp only [State.advance, Function.update_of_ne same]
-          split <;> simp [same, holds]
+      refine ⟨fits_subset (by simp only [State.advance]; split <;> simp [Finset.erase_subset]) fits, fun b => ?_⟩
+      by_cases same : b = a
+      · subst b; simp only [State.advance, Function.update_self, Phase.holds]; split <;> simp_all
+      · simp only [State.advance, Function.update_of_ne same]; split <;> simp [same, holds]
 
 /-- Any finite inventory of distinct active and exercisable attempts in
 the observed history fits the current vector of bounds. -/
@@ -197,11 +184,8 @@ public theorem start_guarded {s t : State Context} (step : Step p s t) (a : Atte
     by_cases same : a = b <;> simp [State.install, same, before] at after
   | worker b event _ guard =>
     by_cases same : a = b
-    · subst b
-      simp only [State.advance, Function.update_self] at after
-      cases event with
-      | start => exact guard
-      | _ => cases h : s.phase a <;> simp_all [Phase.advance]
+    · subst b; simp only [State.advance, Function.update_self] at after
+      cases event <;> first | exact guard | cases h : s.phase a <;> simp_all [Phase.advance]
     · simp [State.advance, same, before] at after
 
 /-- Only the quiescent phase can justify a reduction in the held set.
@@ -230,20 +214,16 @@ private theorem step_epoch {s t : State Context} (step : Step p s t) (key : Key)
   cases step with
   | worker | change => exact le_rfl
   | reserve k =>
-    cases prior : s.authority k <;> simp only [Authorized.State.reserve, prior]
-    · by_cases same : key = k
-      · subst key
-        simp [prior, epoch, Authorized.Entry.assignment]
-      · simp [same]
-    all_goals exact le_rfl
+    cases prior : s.authority k <;> simp only [Authorized.State.reserve, prior] <;>
+      try exact le_rfl
+    by_cases same : key = k <;> simp [same, prior, epoch, Authorized.Entry.assignment]
   | grant a expected assigned _ =>
     simp only [State.install, Authorized.State.assign]
     split
     · next current currentAt =>
       split
       · by_cases same : key = a.1
-        · subst key
-          cases current <;> simp [currentAt, epoch, Authorized.Entry.assignment]
+        · subst key; cases current <;> simp [currentAt, epoch, Authorized.Entry.assignment]
         · simp [same]
       · exact le_rfl
     · exact le_rfl
@@ -255,8 +235,7 @@ private theorem step_epoch {s t : State Context} (step : Step p s t) (key : Key)
       split
       · next agree =>
         by_cases same : key = a.1
-        · subst key
-          simp [currentAt, ← agree, epoch, Authorized.Entry.assignment]
+        · subst key; simp [currentAt, ← agree, epoch, Authorized.Entry.assignment]
         · simp [same]
       · exact le_rfl
     · split_ifs <;> exact le_rfl
@@ -350,13 +329,10 @@ public theorem stale_permission :
       (next.phase a).start.1 = .started ∧ a ∈ next.reservation.held ∧
       ¬ Guard policy next a .start := by
   intro key a policy s next
-  have fits : Capacity.withinCapacity (policy.limit true) policy.charge s.reservation.held := by
-    intro r
+  have fits : Capacity.withinCapacity (policy.limit true) policy.charge s.reservation.held := fun _ => by
     simp [s, policy, Capacity.load]
-  refine ⟨⟨fits, ?_⟩, ?_, .change s false fits, ?_⟩
-  · intro b
-    by_cases same : b = a <;> simp [s, same, Phase.holds]
-  · simp [Guard, MayUse, s, policy, a]
-  · simp [next, State.change, Guard, MayUse, s, policy, Phase.start]
+  exact ⟨⟨fits, fun b => by by_cases same : b = a <;> simp [s, same, Phase.holds]⟩,
+    by simp [Guard, MayUse, s, policy, a], .change s false fits,
+    by simp [next, State.change, Guard, MayUse, s, policy, Phase.start]⟩
 
 end Hydra.ExecutionAuthority

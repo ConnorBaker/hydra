@@ -177,34 +177,6 @@ different basenames necessarily expand to different addresses. -/
       | none => table[path]? = none
       | some x => ∃ row, table[path]? = some row ∧ Reported dir x.2 row
 
-private theorem decodeInfo_ok {doc : Json} {info : Std.TreeMap.Raw String Json compare}
-    (h : (Hydra.Config.decodeObj doc fun obj =>
-      Hydra.Config.fieldWith obj "info" (Hydra.Config.Validate.ofExcept ∘ Json.getObj?)) = .ok info) :
-    ∃ obj, doc.getObjVal? "info" = .ok obj ∧ obj.getObj? = .ok info := by
-  unfold Hydra.Config.decodeObj at h
-  cases hDoc : doc.getObj? with
-  | error => simp [hDoc, bind, Except.bind] at h
-  | ok dObj =>
-    cases doc <;> simp [Json.getObj?] at hDoc
-    cases hDoc
-    simp only [Json.getObj?, bind, Except.bind, Pure.pure, Except.pure,
-      Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept] at h
-    unfold Hydra.Config.fieldWith at h
-    cases hGet : dObj.get? "info" with
-    | none =>
-      rw [hGet] at h
-      simp [Hydra.Config.Validate.fail] at h
-    | some obj =>
-      rw [hGet] at h
-      dsimp only [Function.comp_apply, Hydra.Config.Validate.ofExcept,
-        Hydra.Config.Validate.mapErrors] at h
-      cases hInfo : obj.getObj? with
-      | error => rw [hInfo] at h; cases h
-      | ok res =>
-        rw [hInfo] at h
-        cases h
-        exact ⟨obj, by simp [Json.getObjVal?, hGet]; rfl, hInfo⟩
-
 private theorem validate_toExceptString_ok {α : Type} {v : Hydra.Config.Validate String α} {x : α}
     (h : v.toExceptString = .ok x) : v = .ok x := by
   cases v with
@@ -213,6 +185,32 @@ private theorem validate_toExceptString_ok {α : Type} {v : Hydra.Config.Validat
     simp [h]
   | error =>
     simp [Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept] at h
+
+private theorem decodeObj_ok {α : Type} {j : Json}
+    {f : Std.TreeMap.Raw String Json compare → Hydra.Config.Validate String α} {x : α}
+    (h : Hydra.Config.decodeObj j f = .ok x) :
+    ∃ obj, j = .obj obj ∧ f obj = .ok x := by
+  obtain ⟨obj, hObj, hVal⟩ := ok_bind h
+  cases j <;> simp [Json.getObj?] at hObj
+  cases hObj
+  exact ⟨obj, rfl, validate_toExceptString_ok hVal⟩
+
+private theorem decodeInfo_ok {doc : Json} {info : Std.TreeMap.Raw String Json compare}
+    (h : (Hydra.Config.decodeObj doc fun obj =>
+      Hydra.Config.fieldWith obj "info" (Hydra.Config.Validate.ofExcept ∘ Json.getObj?)) = .ok info) :
+    ∃ obj, doc.getObjVal? "info" = .ok obj ∧ obj.getObj? = .ok info := by
+  obtain ⟨dObj, rfl, hv⟩ := decodeObj_ok h
+  unfold Hydra.Config.fieldWith at hv
+  cases hGet : dObj.get? "info" with
+  | none => simp [hGet, Hydra.Config.Validate.fail] at hv
+  | some obj =>
+    cases hInfo : obj.getObj? with
+    | error => simp [hGet, hInfo, Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors] at hv
+    | ok res =>
+      simp only [hGet, hInfo, Function.comp_apply, Hydra.Config.Validate.ofExcept,
+        Hydra.Config.Validate.mapErrors] at hv
+      cases hv
+      exact ⟨obj, by simp [Json.getObjVal?, hGet]; rfl, hInfo⟩
 
 private theorem validate_seq_ok {α β : Type} {vf : Hydra.Config.Validate String (α → β)}
     {va : Hydra.Config.Validate String α} {y : β}
@@ -249,36 +247,29 @@ private theorem decodeRow_ok {row : Json} {store hash : String} {version size : 
     row.getObjValAs? String "narHash" = .ok hash ∧
     row.getObjValAs? Nat "narSize" = .ok size ∧
     row.getObjValAs? (Array String) "references" = .ok refs := by
-  unfold Hydra.Config.decodeObj at h
-  cases hRow : row.getObj? with
-  | error => simp [hRow, bind, Except.bind] at h
-  | ok rObj =>
-    cases row <;> simp [Json.getObj?] at hRow
-    cases hRow
-    simp only [Json.getObj?, bind, Except.bind, Pure.pure, Except.pure] at h
-    have hv := validate_toExceptString_ok h
-    rcases validate_seq_ok hv with ⟨fn4, v5, h4, f5, hEq⟩
-    rcases validate_seq_ok h4 with ⟨fn3, v4, h3, f4, rfl⟩
-    rcases validate_seq_ok h3 with ⟨fn2, v3, h2, f3, rfl⟩
-    rcases validate_seq_ok h2 with ⟨fn1, v2, h1, f2, rfl⟩
-    rcases validate_map_ok h1 with ⟨v1, f1, rfl⟩
-    cases hEq
-    have toVal : ∀ {α : Type} [FromJson α] {k : String} {v : α},
-        Hydra.Config.field rObj k = .ok v → (Json.obj rObj).getObjValAs? α k = .ok v := by
-      intro α _ k v hf
-      unfold Hydra.Config.field Hydra.Config.fieldWith at hf
-      cases hk : rObj.get? k with
-      | none => simp [hk, Hydra.Config.Validate.fail] at hf
-      | some raw =>
-        simp only [hk, Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors] at hf
-        cases hp : fromJson? (α := α) raw with
-        | error => simp [hp] at hf
-        | ok val =>
-          simp only [hp] at hf
-          cases hf
-          simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, hk]
-          exact hp
-    exact ⟨toVal f1, toVal f2, toVal f3, toVal f4, toVal f5⟩
+  obtain ⟨rObj, rfl, hv⟩ := decodeObj_ok h
+  rcases validate_seq_ok hv with ⟨fn4, v5, h4, f5, hEq⟩
+  rcases validate_seq_ok h4 with ⟨fn3, v4, h3, f4, rfl⟩
+  rcases validate_seq_ok h3 with ⟨fn2, v3, h2, f3, rfl⟩
+  rcases validate_seq_ok h2 with ⟨fn1, v2, h1, f2, rfl⟩
+  rcases validate_map_ok h1 with ⟨v1, f1, rfl⟩
+  cases hEq
+  have toVal : ∀ {α : Type} [FromJson α] {k : String} {v : α},
+      Hydra.Config.field rObj k = .ok v → (Json.obj rObj).getObjValAs? α k = .ok v := by
+    intro α _ k v hf
+    unfold Hydra.Config.field Hydra.Config.fieldWith at hf
+    cases hk : rObj.get? k with
+    | none => simp [hk, Hydra.Config.Validate.fail] at hf
+    | some raw =>
+      simp only [hk, Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors] at hf
+      cases hp : fromJson? (α := α) raw with
+      | error => simp [hp] at hf
+      | ok val =>
+        simp only [hp] at hf
+        cases hf
+        simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, hk]
+        exact hp
+  exact ⟨toVal f1, toVal f2, toVal f3, toVal f4, toVal f5⟩
 
 /-- Success of the installed decoder entails exact direct reference
 membership, not just reachability or internal closure. -/
@@ -300,19 +291,15 @@ public theorem readMetadata_rows {dir : System.FilePath} {raw : String} {table :
   obtain ⟨⟨store, version, hash, size, refs⟩, rowRead, step⟩ := ok_bind step
   obtain ⟨declared, format, hashed, sized, addresses⟩ := decodeRow_ok rowRead
   dsimp only at step
-  by_cases directory : (version == 2 && dir.isAbsolute && store == dir.toString) = true
-  · simp only [directory, ↓reduceIte] at step
-    by_cases validMeta : (validBasename name && !hash.isEmpty && refs.all validBasename) = true
-    · simp only [validMeta, ↓reduceIte, Pure.pure, Except.pure] at step
-      cases step
-      simp only [Bool.and_eq_true, beq_iff_eq] at directory
-      obtain ⟨⟨rfl, _⟩, rfl⟩ := directory
-      refine ⟨_, ?_, rfl⟩
-      refine ⟨declared, format, hashed, sized, refs, addresses, ?_⟩
-      intro target
-      simp [Metadata.normalized, Std.TreeSet.mem_ofList]
-    · simp [validMeta, bind, Except.bind, throw, throwThe, MonadExcept.throw, MonadExceptOf.throw] at step
-  · simp [directory, bind, Except.bind, throw, throwThe, MonadExcept.throw, MonadExceptOf.throw] at step
+  by_cases directory : (version == 2 && dir.isAbsolute && store == dir.toString) = true <;>
+    by_cases validMeta : (validBasename name && !hash.isEmpty && refs.all validBasename) = true <;>
+    simp [directory, validMeta, bind, Except.bind, Pure.pure, Except.pure,
+      throw, throwThe, MonadExcept.throw, MonadExceptOf.throw] at step
+  cases step
+  simp only [Bool.and_eq_true, beq_iff_eq] at directory
+  obtain ⟨⟨rfl, _⟩, rfl⟩ := directory
+  refine ⟨_, ⟨declared, format, hashed, sized, refs, addresses, fun target => by
+    simp [Metadata.normalized, Std.TreeSet.mem_ofList]⟩, rfl⟩
 
 private theorem Decoded.transfer {dir : System.FilePath} {raw : String} {first second : Table}
     (decoded : Decoded dir raw first) (same : sameObservation first second = true) :

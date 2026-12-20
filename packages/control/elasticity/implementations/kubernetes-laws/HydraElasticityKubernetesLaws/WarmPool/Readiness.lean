@@ -45,10 +45,8 @@ private theorem field_getObjValAs {α : Type} [FromJson α]
     cases p : fromJson? (α := α) raw with
     | error => simp [p] at hv
     | ok val =>
-      simp only [p] at hv
-      cases hv
-      simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, hit]
-      exact p
+      simp only [p] at hv; cases hv
+      simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, hit]; exact p
 
 private theorem field_getObjVal {obj : Std.TreeMap.Raw String Json compare} {key : String} {v : Json}
     (hv : Hydra.Config.field obj key = .ok v) :
@@ -72,12 +70,8 @@ private theorem decodeObj_field_ok {α : Type} [FromJson α] {json : Json} {key 
   cases json <;> simp [Json.getObj?] at isObj
   cases isObj
   dsimp only [Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept] at ok'
-  cases fv : Hydra.Config.field (α := α) obj key with
-  | error => rw [fv] at ok'; cases ok'
-  | ok a =>
-    rw [fv] at ok'
-    cases ok'
-    exact field_getObjValAs fv
+  cases fv : Hydra.Config.field (α := α) obj key <;> rw [fv] at ok' <;> cases ok'
+  exact field_getObjValAs fv
 
 private theorem decodeObj_pair_ok {α β : Type} [FromJson α] [FromJson β]
     {json : Json} {k1 k2 : String} {v1 : α} {v2 : β} :
@@ -105,29 +99,25 @@ private theorem checked {activation : Option String} {list : Json}
   obtain ⟨ready, readyEq, d⟩ := bound c
   dsimp only at d
   split at d
-  · rename_i tests
+  swap; · contradiction
+  next tests =>
     simp only [Bool.and_eq_true, beq_iff_eq] at tests
     obtain ⟨rfl, rfl⟩ := tests
     obtain ⟨⟨name, uid⟩, idEq, parsed⟩ := bound d
     obtain ⟨podObj, rfl, fs, fm⟩ := decodeObj_pair_ok smEq
-    have metaRead : (Json.obj podObj).getObjVal? "metadata" = .ok metadata := field_getObjVal fm
-    have read : (Json.obj podObj).getObjVal? "status" = .ok status := field_getObjVal fs
-    have phaseOk : status.getObjValAs? String "phase" = .ok "Running" :=
-      decodeObj_field_ok phaseEq
     unfold identity at idEq
     obtain ⟨⟨n0, u0⟩, pairEq, idEq⟩ := bound idEq
     dsimp only at idEq
     split at idEq
-    · cases idEq
-      obtain ⟨metaObj, rfl, _, fu⟩ := decodeObj_pair_ok pairEq
-      have uidOk : (Json.obj metaObj).getObjValAs? String "uid" = .ok uid := field_getObjValAs fu
-      simp only [WorkerInstance.parse] at parsed
-      split at parsed
-      · cases parsed
-        exact ⟨_, _, _, _, selected, metaRead, uidOk, read, phaseOk, readyEq⟩
-      · contradiction
-    · cases idEq
-  · contradiction
+    swap; · cases idEq
+    cases idEq
+    obtain ⟨metaObj, rfl, _, fu⟩ := decodeObj_pair_ok pairEq
+    simp only [WorkerInstance.parse] at parsed
+    split at parsed
+    swap; · contradiction
+    cases parsed
+    exact ⟨_, _, _, _, selected, field_getObjVal fm, field_getObjValAs fu,
+      field_getObjVal fs, decodeObj_field_ok phaseEq, readyEq⟩
 
 /-- Serving requires a selected Pod in the supplied inventory. -/
 public theorem decode_serving {history scope : String} {deployment : Json} {revision : Option String}
@@ -187,60 +177,56 @@ public theorem observed {claimant : UInt64} {view : View}
   obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EIO.bind_ok created
   dsimp only at rest
   by_cases valid : (validName target.name && !target.uid.trimAscii.isEmpty) = true
-  · rw [ite_eq_left valid] at rest
-    obtain ⟨last, _, _, r1⟩ := EIO.bind_ok rest
-    obtain ⟨pending, _, _, r2⟩ := EIO.bind_ok r1
-    obtain ⟨eqP, rfl⟩ := EIO.pure_ok r2
-    cases eqP
-    change observe _ _ _ _ _ _ _ _ claimant none s = .ok view t at read
-    unfold observe at read
-    dsimp only at read
-    by_cases key : (target.claimant == claimant) = true
-    · rw [ite_eq_left key] at read
-      refine ⟨beq_iff_eq.mp key, ?_⟩
-      obtain ⟨⟨⟩, _, reset, r3⟩ := EIO.bind_ok read
-      obtain ⟨previous, _, pop, r4⟩ := EIO.bind_ok r3
-      obtain ⟨json, _, got, r5⟩ := EIO.bind_ok r4
-      obtain ⟨now, _, inspected, r6⟩ := EIO.bind_ok r5
-      obtain ⟨x, same⟩ := IO.ofExcept_ok inspected
+  swap; · rw [ite_eq_right valid] at rest; apply Triple.of_ok rest; vcgen
+  rw [ite_eq_left valid] at rest
+  obtain ⟨last, _, _, r1⟩ := EIO.bind_ok rest
+  obtain ⟨pending, _, _, r2⟩ := EIO.bind_ok r1
+  obtain ⟨eqP, rfl⟩ := EIO.pure_ok r2
+  cases eqP
+  change observe _ _ _ _ _ _ _ _ claimant none s = .ok view t at read
+  unfold observe at read
+  dsimp only at read
+  by_cases key : (target.claimant == claimant) = true
+  swap; · rw [ite_eq_right key] at read; apply Triple.of_ok read; vcgen
+  rw [ite_eq_left key] at read
+  refine ⟨beq_iff_eq.mp key, ?_⟩
+  obtain ⟨⟨⟩, _, reset, r3⟩ := EIO.bind_ok read
+  obtain ⟨previous, _, pop, r4⟩ := EIO.bind_ok r3
+  obtain ⟨json, _, got, r5⟩ := EIO.bind_ok r4
+  obtain ⟨now, _, inspected, r6⟩ := EIO.bind_ok r5
+  obtain ⟨x, same⟩ := IO.ofExcept_ok inspected
+  cases same
+  generalize revEq : previous.map Prod.fst = revision at x
+  split at r6
+  focus
+    split at r6
+    rotate_left
+    apply Triple.of_ok r6; vcgen
+  all_goals
+    split at r6
+    · obtain ⟨resources, _, fetched, r7⟩ := EIO.bind_ok r6
+      obtain ⟨list, rfl, selectedList⟩ := mapped fetched
+      obtain ⟨observed, _, resolved, r8⟩ := EIO.bind_ok r7
+      obtain ⟨⟨⟩, _, save, r9⟩ := EIO.bind_ok r8
+      obtain ⟨eqView, rfl⟩ := EIO.pure_ok r9
+      obtain ⟨resolution, same⟩ := IO.ofExcept_ok resolved
       cases same
-      generalize revEq : previous.map Prod.fst = revision at x
-      split at r6
-      focus
-        split at r6
-        rotate_left
-        apply Triple.of_ok r6; vcgen
-      all_goals
-        split at r6
-        · obtain ⟨resources, _, fetched, r7⟩ := EIO.bind_ok r6
-          obtain ⟨list, rfl, selectedList⟩ := mapped fetched
-          obtain ⟨observed, _, resolved, r8⟩ := EIO.bind_ok r7
-          obtain ⟨⟨⟩, _, save, r9⟩ := EIO.bind_ok r8
-          obtain ⟨eqView, rfl⟩ := EIO.pure_ok r9
-          obtain ⟨resolution, same⟩ := IO.ofExcept_ok resolved
-          cases same
-          have decoded : decode config history scope target json revision (some list) = .ok view := by
-            unfold decode
-            rw [x]
-            dsimp only [bind, Except.bind]
-            rw [← eqView]
-            exact resolution
-          obtain ⟨_, eq, eligible⟩ := decode_serving decoded live
-          cases eq
-          exact ⟨_, _, _, ⟨_, _, last, pending, _, _, _, _, _, _, (IO.ofExcept_ok client).1,
-            reset, pop, revEq.symm, got, selectedList, save⟩, decoded, eligible⟩
-        · obtain ⟨_, _, absent, r7⟩ := EIO.bind_ok r6
-          obtain ⟨eqAbs, rfl⟩ := EIO.pure_ok absent
-          cases eqAbs
-          obtain ⟨observed, _, resolved, r8⟩ := EIO.bind_ok r7
-          obtain ⟨⟨⟩, _, save, r9⟩ := EIO.bind_ok r8
-          obtain ⟨eqView, rfl⟩ := EIO.pure_ok r9
-          subst eqView
-          have empty := (IO.ofExcept_ok resolved).1
-          cases empty
-          cases live
-    · rw [ite_eq_right key] at read; apply Triple.of_ok read; vcgen
-  · rw [ite_eq_right valid] at rest; apply Triple.of_ok rest; vcgen
+      have decoded : decode config history scope target json revision (some list) = .ok view := by
+        unfold decode; rw [x]; dsimp only [bind, Except.bind]; rw [← eqView]; exact resolution
+      obtain ⟨_, eq, eligible⟩ := decode_serving decoded live
+      cases eq
+      exact ⟨_, _, _, ⟨_, _, last, pending, _, _, _, _, _, _, (IO.ofExcept_ok client).1,
+        reset, pop, revEq.symm, got, selectedList, save⟩, decoded, eligible⟩
+    · obtain ⟨_, _, absent, r7⟩ := EIO.bind_ok r6
+      obtain ⟨eqAbs, rfl⟩ := EIO.pure_ok absent
+      cases eqAbs
+      obtain ⟨observed, _, resolved, r8⟩ := EIO.bind_ok r7
+      obtain ⟨⟨⟩, _, save, r9⟩ := EIO.bind_ok r8
+      obtain ⟨eqView, rfl⟩ := EIO.pure_ok r9
+      subst eqView
+      have empty := (IO.ofExcept_ok resolved).1
+      cases empty
+      cases live
 
 /-- The second read in the activation session supplies the running,
 ready Pod whose UID reopens the gate. The calls do not establish

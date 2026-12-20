@@ -163,61 +163,19 @@ private theorem cost (h : Agrees r i) {p : Plan}
 section
 set_option experimental.vcgen true
 
-private theorem tryCatch_ok {ε α : Type} {x : EIO ε α} {f : ε → EIO ε α} {a : α} {s t : World} :
-    (tryCatch x f) s = .ok a t ↔
-      x s = .ok a t ∨ ∃ e u, x s = .error e u ∧ f e u = .ok a t := by
-  constructor
-  · intro h
-    apply Triple.of_ok h
-    vcgen <;> grind
-  · rintro (hx | ⟨e, u, hx, hf⟩)
-    · apply Triple.ok_of; vcgen <;> grind
-    · apply Triple.ok_of; vcgen <;> grind
-
-end
-
-private theorem uncaught {α : Type} {x : IO (Option α)} {v : α} {s t : World}
-    (ok : tryCatch x (fun _ => pure none) s = .ok (some v) t) :
-    x s = .ok (some v) t := by
-  rcases tryCatch_ok.mp ok with hx | ⟨_, _, _, hf⟩
-  · exact hx
-  · rw [EIO.pure_eq] at hf; cases hf
-
 /-- A successful read came from this exact provider invocation in the
 given monotonic comparison window. A missing reply cannot supply rows. -/
 public theorem readTimed_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
     {s t : World} {after : Nat} (ok : readTimed clock provider q start deadline s = .ok (some (r, after)) t) :
     ∃ before a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
       clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline := by
-  unfold readTimed at ok
-  have run := uncaught ok
-  split at run
-  case isFalse => rw [EIO.pure_eq] at run; cases run
-  obtain ⟨before, a, first, rest⟩ := EIO.bind_ok run
-  split at rest
-  case isFalse => rw [EIO.pure_eq] at rest; cases rest
-  rename_i timely
-  obtain ⟨reply, b, provided, rest⟩ := EIO.bind_ok rest
-  cases reply with
-  | none => simp [check] at rest; rw [EIO.pure_eq] at rest; cases rest
-  | some rows =>
-    cases verified : check q (some rows) with
-    | none => rw [verified] at rest; dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest
-    | some result =>
-      rw [verified] at rest
-      obtain ⟨finishTime, u, last, done⟩ := EIO.bind_ok rest
-      split at done
-      case isFalse => rw [EIO.pure_eq] at done; cases done
-      rename_i finish
-      rw [EIO.pure_eq] at done
-      cases done
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at timely finish
-      have same : r.val = rows := by
-        simp [check] at verified
-        obtain ⟨_, rfl⟩ := verified
-        rfl
-      rw [same]
-      exact ⟨before, a, b, first, provided, last, timely.1, finish⟩
+  apply Triple.of_ok ok
+  unfold readTimed
+  vcgen
+  all_goals subst_vars
+  all_goals try grind
+  · simp_all [check, Option.bind_eq_some_iff, Bool.and_eq_true, decide_eq_true_eq]
+    grind
 
 /-- The optional check preserves the underlying call and its clock bounds.
 The finite witnesses also give a pricing inventory for any interpretation
@@ -233,37 +191,33 @@ public theorem readTimed_commonSource {clock : IO Nat} {provider : Provider}
       ∀ size : String → Nat, (∀ row ∈ r.val, ∀ pair ∈ row.missing, pair.2 = size pair.1) →
         Agrees r ⟨fun k root => required root \ registered k, size⟩ := by
   obtain ⟨before, a, b, first, response, last, bounds⟩ := readTimed_some ok
-  unfold commonSource at response
-  obtain ⟨result, _, supplied, rest⟩ := EIO.bind_ok response
-  cases result with
-  | none => dsimp only at rest; rw [EIO.pure_eq] at rest; cases rest
-  | some rows =>
-    dsimp only at rest
-    split at rest
-    case isFalse => rw [EIO.pure_eq] at rest; cases rest
-    rename_i tested
-    rw [EIO.pure_eq] at rest
-    cases rest
-    simp only [Bool.and_eq_true] at tested
-    obtain ⟨required, registered, gaps⟩ := (compatible_iff r.val).mp tested.2
-    exact ⟨⟨before, a, _, first, supplied, last, bounds⟩, required, registered, gaps,
-      fun _ sizes row h => ⟨gaps row h, sizes row h⟩⟩
+  apply Triple.of_ok response
+  unfold commonSource
+  vcgen
+  all_goals subst_vars
+  all_goals try grind
+  rename_i rows hIf hProv
+  split at hIf <;> cases hIf
+  rename_i hTest
+  simp only [Bool.and_eq_true] at hTest
+  obtain ⟨required, registered, gaps⟩ := (compatible_iff r.val).mp hTest.2
+  exact ⟨required, registered, gaps, fun _ sizes row h => ⟨gaps row h, sizes row h⟩⟩
 
 /-- The row-only reader has the same ordered observation and provider call. -/
 public theorem read_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
     {s t : World} (ok : read clock provider q start deadline s = .ok (some r) t) :
     ∃ before after a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
       clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline := by
-  unfold read at ok
-  obtain ⟨result, u, timed, returned⟩ := EIO.bind_ok ok
-  cases result with
-  | none => rw [EIO.pure_eq] at returned; cases returned
-  | some p =>
-    obtain ⟨rows, finish⟩ := p
-    rw [EIO.pure_eq] at returned
-    cases returned
-    obtain ⟨before, seen⟩ := readTimed_some timed
-    exact ⟨before, finish, seen⟩
+  apply Triple.of_ok ok
+  unfold read
+  vcgen
+  subst_vars
+  rename_i res u hTimed hMap
+  rcases res with _ | ⟨rows, finish⟩ <;> cases hMap
+  obtain ⟨before, seen⟩ := readTimed_some hTimed
+  exact ⟨before, finish, seen⟩
+
+end
 
 /-- The bounded reference uses the exact hard capture which issued the
 read. With a single inventory explaining every returned row, the winner

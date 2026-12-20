@@ -142,10 +142,9 @@ private theorem resolved {x : Selection} {t : Target offers policy}
   · contradiction
   · simp only [Bind.bind, Option.bind_eq_some_iff] at ok
     obtain ⟨_, _, ok⟩ := ok
+    split at ok <;> try contradiction
     split at ok
-    · split at ok
-      · cases ok; rfl
-      · contradiction
+    · cases ok; rfl
     · contradiction
 
 private abbrev Targets (offers : Capture) (policy : Policy) := Array (Target offers policy)

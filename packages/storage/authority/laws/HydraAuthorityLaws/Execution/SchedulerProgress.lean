@@ -116,14 +116,9 @@ public theorem ready_cycle_accepts (state : S) (call : Call)
   refine ⟨assignment, ?_⟩
   cases contact with
   | unavailable => contradiction
-  | lost =>
-    exact ⟨by simpa [cycle, pending, GrantProposal.State.retry, committed,
-      State.record] using record, by simp [cycle, pending, GrantProposal.State.retry,
-        committed, GrantProposal.State.advance]⟩
-  | observed =>
-    exact ⟨by simpa [cycle, pending, GrantProposal.State.retry, committed,
-      State.record] using record, by simp [cycle, pending, GrantProposal.State.retry,
-        committed, GrantProposal.State.recorded_response_settles]⟩
+  | lost | observed =>
+    refine ⟨by simpa [cycle, pending, GrantProposal.State.retry, committed, State.record] using record, ?_⟩
+    simp [cycle, pending, GrantProposal.State.retry, committed, GrantProposal.State.advance]
 
 /-- Once recorded, the receipt survives retries even if capacity and current
 assignment have changed. -/
@@ -134,14 +129,10 @@ public theorem cycle_preserves_acceptance (state : S) (call : Call)
   obtain ⟨record, pending | settled⟩ := accepted
   · have replay := state.authority.replay limit charge authorize eligible
       call.key call.operation call.request (.granted assignment) record
-    cases contact
-    · exact ⟨record, .inl pending⟩
-    · simpa [cycle, pending, GrantProposal.State.retry, replay, Accepted, State.record,
-        GrantProposal.State.advance] using record
-    · simpa [cycle, pending, GrantProposal.State.retry, replay, Accepted, State.record,
-        GrantProposal.State.recorded_response_settles] using record
-  · cases contact <;>
-      simpa [cycle, settled, GrantProposal.State.retry, Accepted] using record
+    cases contact <;>
+      simpa [cycle, pending, GrantProposal.State.retry, replay, Accepted, State.record,
+        GrantProposal.State.advance, GrantProposal.State.recorded_response_settles] using record
+  · cases contact <;> simpa [cycle, settled, GrantProposal.State.retry, Accepted] using record
 
 /-- An observed retry delivers the durable receipt of the original grant. -/
 public theorem observed_cycle_settles (state : S) (call : Call)
@@ -283,23 +274,16 @@ public theorem replay_after_policy_change :
       ∃ assignment, (cycle limit charge authorize eligible withdrawn .observed).caller =
         .settled call (.granted assignment) := by
   intro call limit charge authorize eligible initial afterLost withdrawn
-  have ready : Ready limit charge authorize eligible initial call := by
-    constructor
-    · exact (initial.authority.reservation.reserve_succeeds_iff limit charge authorize eligible _).mp rfl
-    · refine ⟨0, ?_⟩
-      simp [initial, GrantRecovery.State.reserve, GrantRecovery.State.empty, Authorized.State.reserve,
-        Authorized.State.empty, Authorized.State.assign, Function.update_self, call]
+  have ready : Ready limit charge authorize eligible initial call :=
+    ⟨(initial.authority.reservation.reserve_succeeds_iff limit charge authorize eligible _).mp rfl, 0,
+     by simp [initial, GrantRecovery.State.reserve, GrantRecovery.State.empty, Authorized.State.reserve,
+       Authorized.State.empty, Authorized.State.assign, Function.update_self, call]⟩
   obtain ⟨assignment, accepted⟩ := ready_cycle_accepts limit charge authorize eligible initial
     call .lost (by decide) rfl rfl ready
-  have pending : afterLost.caller = .pending call := rfl
-  have notReady : ¬ Ready limit charge authorize eligible withdrawn call := by
-    intro readyAgain
-    have admissible := readyAgain.1
-    unfold Reservation.State.admissible at admissible
-    exact Bool.false_ne_true admissible.2.2.2.1
-  have retained : Accepted withdrawn call assignment := accepted
-  exact ⟨ready, pending, notReady, assignment,
-    observed_cycle_settles limit charge authorize eligible withdrawn call assignment retained⟩
+  have notReady : ¬ Ready limit charge authorize eligible withdrawn call := fun r =>
+    Bool.false_ne_true r.1.2.2.2.1
+  exact ⟨ready, rfl, notReady, assignment,
+    observed_cycle_settles limit charge authorize eligible withdrawn call assignment accepted⟩
 
 /-- A poll and a free slot can both occur arbitrarily late without ever
 coinciding. Separate eventual availability and poll fairness cannot supply
@@ -333,26 +317,17 @@ public theorem recurring_contacts_without_grant :
     ∀ t, (states t).caller = .pending call ∧ (states t).record call = none := by
   intro limit charge permit call states contacts
   obtain ⟨polls, free, _⟩ := alternating_opportunities_can_miss
-  refine ⟨?_, ?_, ?_, fun _ => ⟨rfl, rfl⟩⟩
-  · intro t
-    have unchanged : cycle limit charge permit permit (states t) (contacts t) = states t := by
-      by_cases even : t % 2 = 0
-      · rw [show states t = states 0 by simp [states, even],
-          show contacts t = .observed by simp [contacts, even]]
-        rfl
-      · rw [show contacts t = .unavailable by simp [contacts, even]]
-        rfl
-    simp only [unchanged]
-    exact ⟨rfl, rfl⟩
-  · intro start
-    obtain ⟨t, later, poll⟩ := polls start
-    exact ⟨t, later, by simp [contacts, poll]⟩
-  · intro start
-    obtain ⟨t, later, odd⟩ := free start
+  refine ⟨fun t => ?_, fun start => ?_, fun start => ?_, fun _ => ⟨rfl, rfl⟩⟩
+  · by_cases even : t % 2 = 0
+    · rw [show states t = states 0 by simp [states, even], show contacts t = .observed by simp [contacts, even]]
+      exact ⟨rfl, rfl⟩
+    · rw [show contacts t = .unavailable by simp [contacts, even]]
+      exact ⟨rfl, rfl⟩
+  · obtain ⟨t, later, poll⟩ := polls start; exact ⟨t, later, by simp [contacts, poll]⟩
+  · obtain ⟨t, later, odd⟩ := free start
     refine ⟨t, later, ?_⟩
     rw [show states t = states 1 by simp [states, odd]]
-    exact ⟨((states 1).authority.reservation.reserve_succeeds_iff limit charge permit permit _).mp rfl,
-      ⟨0, rfl⟩⟩
+    exact ⟨((states 1).authority.reservation.reserve_succeeds_iff limit charge permit permit _).mp rfl, ⟨0, rfl⟩⟩
 
 end
 

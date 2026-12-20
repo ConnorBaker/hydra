@@ -25,25 +25,8 @@ variable {Output Decision : Type}
     {worker : Worker UInt64 UInt64 String Output Decision}
     {h : DispatchHandle} {s t : World} {released : Bool}
 
-private theorem atomic_some_lift_io_ok {α β} {x : IO β} {r : IO.Ref α} {p : Option β} {s t : World}
-    (h : (Option.mapM (fun x' => liftM x') (some x) : Std.AtomicT α IO (Option β)) r s = .ok p t) :
-    ∃ b, p = some b ∧ x s = .ok b t := by
-  change (some <$> (liftM x : Std.AtomicT α IO β)) r s = .ok p t at h
-  apply Triple.of_ok h
-  refine Triple.intro fun u hu => ?_
-  rw [hu, ← AtomicT.wp_apply_eq (x := some <$> (liftM x : Std.AtomicT α IO β))
-    (post := fun p' _ u' => p' = p → u' = t → ∃ b, p = some b ∧ x s = .ok b t)
-    (eposts := fun _ _ => True)]
-  apply WPMonad.map_le_wp_map some (liftM x : Std.AtomicT α IO β)
-    (fun p' _ u' => p' = p → u' = t → ∃ b, p = some b ∧ x s = .ok b t)
-    (fun _ _ => True) r s
-  apply (Spec.monadLift_AtomicT (β := α) x
-    (fun b _ u' => some b = p → u' = t → ∃ b', p = some b' ∧ x s = .ok b' t)
-    (fun _ _ => True)).le_wp r s
-  rw [EIO.wp_apply_eq]
-  cases hx' : x s with
-  | ok b u' => exact fun hp hu' => ⟨b, hp.symm, hu' ▸ rfl⟩
-  | error _ _ => trivial
+section
+set_option experimental.vcgen true
 
 /-- The optional policy for reporting joined failures can defer settlement
 of the current dispatch. On that path only a retired unused grant passes. -/
@@ -80,62 +63,29 @@ public def SettlementEffect (worker : Worker UInt64 UInt64 String Output Decisio
 negative receipt after any configured ledger check and an exact match. -/
 public theorem settlement_effect (ok : worker.settle h s = .ok (.settled released) t) :
     worker.SettlementEffect h released s t := by
-  unfold settle at ok
-  obtain ⟨written, locked, unlocked⟩ := atomic_ok ok
-  obtain ⟨⟨⟩, a, checked, rest⟩ := atomic_bind locked
-  obtain ⟨rows, b, got, branch⟩ := atomic_bind rest
-  split at branch
-  case h_2 => cases (atomic_pure_ok branch).1
-  rename_i i row found
-  refine ⟨a, rows, b, i, row, atomic_lift_io_ok checked, read_ok got, found, ?_⟩
-  split at branch
-  case h_3 => cases (atomic_pure_ok branch).1
-  case h_1 phase =>
-    obtain ⟨heq, rfl⟩ := atomic_pure_ok branch
-    cases heq
-    exact .inl ⟨phase, rfl, unlocked, fun _ => .retained _⟩
-  rename_i phase
-  right
-  refine ⟨phase, ?_⟩
-  simp only [phase] at branch
-  suffices ∃ u, worker.SettlementGate h b u ∧
-      Atomic (do
-        let result ← worker.release h
-        set (rows.set! i { row with phase := .settled })
-        return .settled result) (Hydra.WP.Mutex.ref worker.entries) u (Settlement.settled released) written by
-    obtain ⟨u, gate, invoked⟩ := this
-    obtain ⟨_, v, release, rest⟩ := atomic_bind invoked
-    obtain ⟨⟨⟩, endWrite, put, done⟩ := atomic_bind rest
-    obtain ⟨heq, rfl⟩ := atomic_pure_ok done
-    cases heq
-    exact ⟨u, v, _, gate, atomic_lift_io_ok release, post_exact found _ rfl, put, unlocked,
-      fun _ _ => by rw [phase]; exact .released _ rfl⟩
-  cases policy : worker.terminalFailure with
-  | none =>
-    rw [policy] at branch
-    exact ⟨b, .inl ⟨policy, rfl⟩, branch⟩
-  | some pair =>
-    rcases pair with ⟨owner, decision⟩
-    rw [policy] at branch
-    dsimp only at branch
-    split at branch
-    case isFalse => cases (atomic_pure_ok branch).1
-    rename_i same
-    obtain ⟨current, u, read, branch⟩ := atomic_bind branch
-    split at branch
-    case isFalse other =>
-      exact ⟨u, .inr ⟨owner, decision, current, u, policy, same, atomic_lift_io_ok read, .inl ⟨other, rfl⟩⟩, branch⟩
-    rename_i original
-    split at branch
-    case h_2 => cases (atomic_pure_ok branch).1
-    rename_i journal installed
-    obtain ⟨permission, v, status, branch⟩ := atomic_bind branch
-    split at branch
-    case isFalse => cases (atomic_pure_ok branch).1
-    rename_i retired
-    subst permission
-    exact ⟨v, .inr ⟨owner, decision, current, u, policy, same, atomic_lift_io_ok read,
-      .inr ⟨original, journal, installed, atomic_lift_io_ok status⟩⟩, branch⟩
+  apply Triple.of_ok ok
+  unfold settle
+  vcgen
+  all_goals try contradiction
+  all_goals simp only [Settlement.settled.injEq] at *
+  all_goals subst_vars
+  · exact ⟨_, _, _, _, _, ‹_›, ‹_›, ‹_›, .inl ⟨‹_›, rfl, rfl, fun _ => .retained _⟩⟩
+  all_goals
+    have hquiet : _ = Phase.quiescent := ‹_ = Phase.quiescent›
+    have hfound : findExact _ h = some (_, _) := ‹findExact _ h = some _›
+    have hset : (ST.Ref.set (Mutex.ref worker.entries) _ : BaseIO Unit) _ = .mk () _ := ‹_›
+    refine ⟨_, _, _, _, _, ‹_›, ‹_›, hfound, .inr ⟨hquiet, _, _, _, ?_, ‹worker.release h _ = .ok _ _›,
+      post_exact hfound _ rfl, by
+        rw [AtomicT.set_EIO_eq, Array.set!_eq_setIfInBounds]
+        dsimp +zetaDelta only [Phase.advance] at hset
+        rw [hquiet] at hset
+        rw [hset],
+      rfl, fun _ _ => by rw [hquiet]; exact .released _ rfl⟩⟩
+  · exact .inr ⟨_, _, _, _, ‹_›, rfl, ‹_›, .inr ⟨rfl, _, ‹_›, ‹_›⟩⟩
+  · exact .inr ⟨_, _, _, _, ‹_›, rfl, ‹_›, .inl ⟨‹_›, rfl⟩⟩
+  · exact .inl ⟨by cases htf : worker.terminalFailure with | none => rfl | some p => exact (‹∀ (c : UInt64) (d : Decision), worker.terminalFailure = some (c, d) → False› p.1 p.2 htf).elim, rfl⟩
+
+end
 
 /-- A positive return from the installed callback on the full handle. -/
 public def Released (worker : Worker UInt64 UInt64 String Output Decision)
@@ -245,7 +195,7 @@ public theorem RetirementRoute.restored
   rw [miss] at branch
   simp only [route.1, route.2] at branch
   obtain ⟨perm, c, status, consider⟩ := atomic_bind branch
-  obtain ⟨kind, rfl, looked⟩ := atomic_some_lift_io_ok status
+  obtain ⟨kind, rfl, looked⟩ := AtomicT.some_mapM_lift_EIO_ok status
   have inserted (p : Phase) (adm : p = .pending ∨ p = .active ∨ p = .quiescent)
       (v : World) (done : Atomic (do
         set (rows.push ⟨h, p, none⟩)
