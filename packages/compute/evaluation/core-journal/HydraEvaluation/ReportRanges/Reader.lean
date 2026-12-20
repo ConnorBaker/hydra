@@ -38,21 +38,25 @@ the first complete page or failure. -/
     m (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray)) :=
   loopM r read invalid fuel (.start r)
 
-@[expose] public def loop (r : Request) (read : Nat → IO (Except ε Fragment)) (invalid : String → ε)
-    (fuel : Nat) (s : Session r) :
-    IO (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray)) :=
-  loopM r read invalid fuel s
-
-/-- Read one ordinal from byte zero, stopping at the first complete page or
-failure. The adapter supplies the decoder and the bound on calls. -/
-@[expose] public def pull (r : Request) (fuel : Nat) (read : Nat → IO (Except ε Fragment)) (invalid : String → ε) :
-    IO (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray)) :=
-  loop r read invalid fuel (.start r)
-
-/-- `pull` agrees definitionally with `pullM` instantiated at `IO`. -/
-public theorem pull_eq_pullM (r : Request) (fuel : Nat) (read : Nat → IO (Except ε Fragment))
-    (invalid : String → ε) :
-    pull r fuel read invalid = pullM r fuel read invalid :=
-  rfl
+/-- Effect-polymorphic bounded pull over a `ReportRanges.Session` plus mode state `Ext`. -/
+@[expose] public def pullBlobM {m : Type → Type _} [Monad m] {Ext α : Type} (r : Request)
+    (fuel : Nat) (initial : Ext) (exhausted : ε) (invalid : String → ε)
+    (read : Nat → Ext → m (Except ε (Fragment × Ext)))
+    (finish : Ext → Session r → Fragment → Except ε (Option α)) : m (Except ε α) :=
+  go fuel (.start r, initial)
+where
+  go : Nat → Session r × Ext → m (Except ε α)
+    | 0, _ => pure (.error exhausted)
+    | n + 1, (s, ext) => do
+      match ← read s.bytes.size ext with
+      | .error e => return .error e
+      | .ok (f, nextExt) =>
+        match s.accept f with
+        | none => return .error (invalid "inconsistent range during reconstruction")
+        | some next =>
+          match finish nextExt next f with
+          | .error e => return .error e
+          | .ok (some done) => return .ok done
+          | .ok none => go n (next, nextExt)
 
 end Hydra.Evaluator.ReportRanges

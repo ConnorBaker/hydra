@@ -42,10 +42,10 @@ public def orderedRanges : Except String (List Arrow) :=
     intro earlier response later split
     simp at split
   have first : Rounds none ⟨1, 0⟩ 0 3 [a] := start.push (response := a) (by
-    simp [Matches, a, sample, payload, Hydra.Evaluator.Journal.ReportChunk.size]
+    simp [Matches, a, sample, payload]
     decide)
   have both := first.push (response := b) (by
-    simp [Matches, a, b, sample, payload, Hydra.Evaluator.Journal.ReportChunk.size]
+    simp [Matches, a, b, sample, payload]
     decide)
   rangeArrows both [] [a, b] rfl
 

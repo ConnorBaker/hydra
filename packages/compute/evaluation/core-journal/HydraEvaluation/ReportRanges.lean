@@ -55,7 +55,7 @@ variable {r : Request}
 /-- An initially sealed pull requires every range to carry a seal.
 The session compares the markers themselves. -/
 public def Header.agrees (h : Header) (c : ReportChunk ByteArray ByteArray) : Bool :=
-  h.source == c.source && h.size == c.size &&
+  h.source == c.header.source && h.size == c.header.size &&
     (h.terminal.isNone || c.terminal.isSome)
 
 /-- Check attribution, cursor, progress and metadata together. Equality of
@@ -63,8 +63,8 @@ these fields cannot detect different bytes at the same retained position. -/
 public def Session.valid (s : Session r) (f : Fragment) : Bool :=
   let c := f.chunk
   decide (f.echo = r.authority) && decide (c.attempt = r.attempt) && c.ordinal == r.ordinal &&
-    c.offset == s.bytes.size && decide (0 < r.limit) && decide (c.offset ≤ c.size) &&
-    c.bytes.size == min r.limit (c.size - c.offset) &&
+    c.offset == s.bytes.size && decide (0 < r.limit) && decide (c.offset ≤ c.header.size) &&
+    c.bytes.size == min r.limit (c.header.size - c.offset) &&
     c.terminal.all (fun marker => decide (r.ordinal < marker.reportCount)) &&
     s.header.all (fun h => decide (s.bytes.size < h.size) && h.agrees c) &&
     s.observedSeal.all (fun marker => c.terminal.all (· == marker))
@@ -73,7 +73,7 @@ public def Session.valid (s : Session r) (f : Fragment) : Bool :=
 public def Session.accept (s : Session r) (f : Fragment) : Option (Session r) :=
   if s.valid f then
     let c := f.chunk
-    let first := s.header.getD ⟨c.source, c.size, c.terminal⟩
+    let first := s.header.getD ⟨c.header.source, c.header.size, c.terminal⟩
     -- Grow with received data. A peer can advertise a large total and then disappear.
     let buffer := if s.header.isNone then ByteArray.emptyWithCapacity c.bytes.size ++ s.bytes else s.bytes
     some ⟨some first, buffer ++ c.bytes, s.observedSeal <|> c.terminal⟩

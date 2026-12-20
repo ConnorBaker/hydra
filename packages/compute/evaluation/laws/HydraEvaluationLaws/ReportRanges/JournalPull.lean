@@ -17,7 +17,7 @@ The protected byte prefix cannot authenticate the outcome.
 namespace Hydra.Evaluator.ReportRanges.History
 
 open Hydra.AuthorityPromotion (State)
-open Journal (ReadResult ReportChunks Terminal)
+open Journal (BlobChunks ReadResult ReportHeader Terminal)
 open Remote.PageHistory (Snapshot Applied)
 
 variable {ε : Type}
@@ -27,14 +27,15 @@ separate IO states. Each decoded success has a matching handler return
 at the same offset and bound. This does not prove physical call identity
 or ordering on the server. -/
 @[expose] public def Delivered (r : Request) (read : Nat → IO (Except ε Fragment))
-    (handler : ReportChunks ByteArray ByteArray) (metadata : Nat) : Prop :=
+    (handler : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray)) (metadata : Nat) : Prop :=
   ∀ offset before f after, Returns (read offset) before (.ok f) after →
     ∃ u v, Returns (handler r.attempt r.ordinal offset r.limit metadata) u (.chunk f.chunk) v
 
 /-- Each successful handler call reads a single applied snapshot. The
 predicate `journal` specifies authentic snapshots of this attempt,
 including outcomes. Distinct calls can observe distinct prefixes. -/
-@[expose] public def Reads (r : Request) (handler : ReportChunks ByteArray ByteArray) (metadata : Nat)
+@[expose] public def Reads (r : Request)
+    (handler : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray)) (metadata : Nat)
     (start : State ByteArray) (journal : Snapshot → Prop) : Prop :=
   ∀ offset u chunk v, Returns (handler r.attempt r.ordinal offset r.limit metadata) u (.chunk chunk) v →
     ∃ snap, journal snap ∧ Applied start snap ∧
@@ -51,11 +52,11 @@ is explicit. -/
     ∃ handler metadata fuel invalid initial after echo page,
     r.authority = authority ∧ r.attempt = attempt ∧ r.ordinal = ordinal ∧
     Delivered r read handler metadata ∧ Reads r handler metadata start journal ∧
-    Returns (pull r fuel read invalid) initial (.ok (echo, .page page)) after ∧
+    Returns (pullM r fuel read invalid) initial (.ok (echo, .page page)) after ∧
     raw.readPage attempt ordinal 1 s = .ok (.page page) t ∧ page.terminal = none
 
 variable {r : Request} {read : Nat → IO (Except ε Fragment)}
-  {handler : ReportChunks ByteArray ByteArray} {metadata : Nat}
+  {handler : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray)} {metadata : Nat}
   {start : State ByteArray} {journal : Snapshot → Prop}
   {initial after : World} {fs : List Fragment} {s : Session r}
 
@@ -107,7 +108,7 @@ first read stays unmarked, even when a later range observes a seal. -/
 public theorem protected_pull (covered : source :: rows <+: start.protectedLog)
     (stored : rows[r.ordinal]? = some report) (wire : Delivered r read handler metadata)
     (store : Reads r handler metadata start journal)
-    (ok : Returns (pull r fuel read invalid) initial (.ok (echo, result)) after) :
+    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
     echo = r.authority ∧ ∃ snap, journal snap ∧ Applied start snap ∧
       snap.source = source ∧ rows <+: snap.rows ∧ snap.rows[r.ordinal]? = some report ∧
       result = .page ⟨r.attempt, source, r.ordinal, #[⟨r.ordinal, report⟩], snap.terminal⟩ := by

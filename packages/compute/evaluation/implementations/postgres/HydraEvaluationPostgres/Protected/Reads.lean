@@ -113,22 +113,28 @@ private def reportQuery (attempt : Attempt) (ordinal : Nat) (body : String) : St
         AND r.number = a.number AND r.ordinal = {ordinal}
       WHERE {key attempt}), 'absent')"
 
+private def runRangeQuery {Header Seal : Type} (h : Protected id) (offset limit : Nat)
+    (query : String) (decode : List String → IO (BlobChunkResult Header Seal)) :
+    IO (BlobChunkResult Header Seal) := do
+  checkRequest offset limit
+  let answer ← h.read query
+  match answer.splitOn ":" with
+  | ["absent"] => return .absent
+  | ["large"] => return .tooLarge
+  | fields => decode fields
+
 /-- Slice a report, repeating the full binding and marker only when the
 metadata fits. A metadata refusal permits the separate component route. -/
-public def reportChunks (h : Protected id) : ReportChunks ByteArray ByteArray :=
-    fun attempt ordinal offset limit budget => do
-  checkRequest offset limit
-  let answer ← h.read (reportQuery attempt ordinal s!"
+public def reportChunks (h : Protected id) : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) :=
+    fun attempt ordinal offset limit budget =>
+  runRangeQuery h offset limit (reportQuery attempt ordinal s!"
     WHEN {offset} > length(r.report) THEN 'absent'
     WHEN {metadata} > {budget} THEN 'large'
     ELSE encode(a.source, 'hex') || ':' || length(r.report) || ':' ||
       encode({slice "r.report" offset limit}, 'hex') || ':' ||
       CASE WHEN a.outcome IS NULL THEN 'open'
-        ELSE a.next_ordinal || ':' || encode(a.outcome, 'hex') END")
-  match answer.splitOn ":" with
-  | ["absent"] => return .absent
-  | ["large"] => return .metadataTooLarge
-  | source :: size :: payload :: rest =>
+        ELSE a.next_ordinal || ':' || encode(a.outcome, 'hex') END") fun
+  | source :: size :: payload :: rest => do
     let terminal ← match rest with
       | ["open"] => pure none
       | [count, outcome] => do
@@ -147,25 +153,22 @@ public def reportChunks (h : Protected id) : ReportChunks ByteArray ByteArray :=
 /-- The source and report have one stable label. A seal adds a count and
 separate outcome label, keeping an empty outcome distinct from an open row.
 These are PostgreSQL fingerprints, opaque to the wire reader. -/
-public def recordChunks (h : Protected id) : RecordChunks :=
-    fun attempt ordinal field offset limit budget => do
-  checkRequest offset limit
+public def recordChunks (h : Protected id) :
+    Attempt → Nat → RecordField → Nat → Nat → Nat → IO (BlobChunkResult RecordBlobHeader RecordSeal) :=
+    fun attempt ordinal field offset limit budget =>
   let column := match field with
     | .source => "a.source"
     | .report => "r.report"
     | .outcome => "a.outcome"
-  let answer ← h.read (reportQuery attempt ordinal s!"
+  runRangeQuery h offset limit (reportQuery attempt ordinal s!"
     WHEN {column} IS NULL OR {offset} > length({column}) THEN 'absent'
     WHEN {metadata} > {budget} OR length(r.report) > {budget} THEN 'large'
     ELSE length(a.source) || ':' || length(r.report) || ':' ||
       encode(sha256(a.source) || sha256(r.report), 'hex') || ':' ||
       encode({slice column offset limit}, 'hex') || ':' ||
       CASE WHEN a.outcome IS NULL THEN 'open'
-        ELSE a.next_ordinal || ':' || length(a.outcome) || ':' || encode(sha256(a.outcome), 'hex') END")
-  match answer.splitOn ":" with
-  | ["absent"] => return .absent
-  | ["large"] => return .tooLarge
-  | s :: r :: token :: payload :: rest =>
+        ELSE a.next_ordinal || ':' || length(a.outcome) || ':' || encode(sha256(a.outcome), 'hex') END") fun
+  | s :: r :: token :: payload :: rest => do
     let terminal ← match rest with
       | ["open"] => pure none
       | [count, size, hash] => do
@@ -177,8 +180,8 @@ public def recordChunks (h : Protected id) : RecordChunks :=
     let c : RecordChunk := ⟨attempt, ordinal, offset,
       ⟨field, ← parseOrdinal s, ← parseOrdinal r, ← parseHex token⟩, terminal, ← parseHex payload⟩
     let some size := c.size? | throw invalidRange
-    unless c.snapshot.size == 64 && c.reportSize ≤ budget &&
-        c.sourceSize + terminal.elim 0 (·.outcomeSize) ≤ budget &&
+    unless c.header.snapshot.size == 64 && c.header.reportSize ≤ budget &&
+        c.header.sourceSize + terminal.elim 0 (·.outcomeSize) ≤ budget &&
         fits size offset limit c.bytes do throw invalidRange
     return .chunk c
   | _ => throw invalidRange
@@ -206,14 +209,10 @@ private def frontierQuery (attempt : Attempt) (count offset limit budget : Nat) 
 
 /-- Observe exactly the requested sealed end, with one stable split and
 a separate hash for each side of the boundary. -/
-public def terminalChunks (h : Protected id) : TerminalChunks :=
-    fun attempt count offset limit budget => do
-  checkRequest offset limit
-  let answer ← h.read (frontierQuery attempt count offset limit budget true)
-  match answer.splitOn ":" with
-  | ["absent"] => return .absent
-  | ["large"] => return .tooLarge
-  | [s, o, token, payload] =>
+public def terminalChunks (h : Protected id) : BlobChunks TerminalHeader Empty :=
+    fun attempt count offset limit budget =>
+  runRangeQuery h offset limit (frontierQuery attempt count offset limit budget true) fun
+  | [s, o, token, payload] => do
     let source ← parseOrdinal s
     let outcome ← parseOrdinal o
     let snapshot ← parseHex token
@@ -224,14 +223,10 @@ public def terminalChunks (h : Protected id) : TerminalChunks :=
   | _ => throw invalidRange
 
 /-- An append or seal makes the old open frontier ineligible. -/
-public def openSourceChunks (h : Protected id) : OpenSourceChunks :=
-    fun attempt next offset limit budget => do
-  checkRequest offset limit
-  let answer ← h.read (frontierQuery attempt next offset limit budget false)
-  match answer.splitOn ":" with
-  | ["absent"] => return .absent
-  | ["large"] => return .tooLarge
-  | [s, token, payload] =>
+public def openSourceChunks (h : Protected id) : BlobChunks OpenSourceHeader Empty :=
+    fun attempt next offset limit budget =>
+  runRangeQuery h offset limit (frontierQuery attempt next offset limit budget false) fun
+  | [s, token, payload] => do
     let size ← parseOrdinal s
     let snapshot ← parseHex token
     let bytes ← parseHex payload

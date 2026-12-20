@@ -213,17 +213,12 @@ private def serveLocal (host : String) (port : UInt16) (config : Config) (iets :
     (inputStaging := config.inputStaging.getD #[])
   let server := Hydra.Evaluator.Grpc.registerBounded (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
     (SQLiteJournal.readBounded sqlite path identity) (authority := identity)
-  let server := Hydra.Evaluator.Grpc.registerChunks server chunks (authority := identity)
-    (reconstructionBytes := serverBytes)
-  let server := Hydra.Evaluator.Grpc.registerTerminalChunks server
-    (SQLiteJournal.terminalChunks sqlite path identity) (authority := identity)
-    (reconstructionBytes := serverBytes)
-  let server := Hydra.Evaluator.Grpc.registerRecordChunks server
-    (SQLiteJournal.recordChunks sqlite path identity) (authority := identity)
-    (reconstructionBytes := serverBytes)
-  let server := Hydra.Evaluator.Grpc.registerOpenSourceChunks server
-    (SQLiteJournal.openSourceChunks sqlite path identity) (authority := identity)
-    (reconstructionBytes := serverBytes)
+  let server := Hydra.Evaluator.Grpc.registerBlobChunks server
+    { report? := some chunks
+      terminal? := some (SQLiteJournal.terminalChunks sqlite path identity)
+      record? := some (SQLiteJournal.recordChunks sqlite path identity)
+      openSource? := some (SQLiteJournal.openSourceChunks sqlite path identity) }
+    (authority := identity) (reconstructionBytes := serverBytes)
   let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch
   let listen := H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
   let some sweep := startup | listen
@@ -267,10 +262,11 @@ private def servePostgres (host : String) (port : UInt16) (config : Config) (iet
     (controlledScratch := config.controlledScratch) (inputStaging := config.inputStaging.getD #[])
   let server := Hydra.Evaluator.Grpc.registerBounded (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
     h.readBounded (some id)
-  let server := Hydra.Evaluator.Grpc.registerChunks server h.reportChunks (some id) serverBytes
-  let server := Hydra.Evaluator.Grpc.registerTerminalChunks server h.terminalChunks (some id) serverBytes
-  let server := Hydra.Evaluator.Grpc.registerRecordChunks server h.recordChunks (some id) serverBytes
-  let server := Hydra.Evaluator.Grpc.registerOpenSourceChunks server h.openSourceChunks (some id) serverBytes
+  let server := Hydra.Evaluator.Grpc.registerBlobChunks server
+    { report? := some h.reportChunks
+      terminal? := some h.terminalChunks
+      record? := some h.recordChunks
+      openSource? := some h.openSourceChunks } (some id) serverBytes
   let server := Hydra.Evaluator.Grpc.Start.register server worker (some (id, h.prelaunch))
   H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
 

@@ -62,7 +62,7 @@ enforce the stopping rule of the actual calls. -/
     (page : Page ByteArray ByteArray ByteArray) : Prop :=
   Rounds r.authority r.attempt r.ordinal r.limit (replies fs) ∧
   ∃ first later, replies fs = first :: later ∧
-    page = ⟨r.attempt, first.2.source, r.ordinal,
+    page = ⟨r.attempt, first.2.header.source, r.ordinal,
       #[⟨r.ordinal, payload (replies fs)⟩], first.2.terminal⟩
 
 /-- The completed reducer exposes exactly the bytes delivered, in
@@ -92,7 +92,7 @@ variable {ε : Type} {read : Nat → IO (Except ε Fragment)} {initial after : W
 /-- The actual bounded loop has the projected session, with precisely
 the fragments read by the connected IO calls. -/
 public theorem pull_session
-    (ok : Returns (pull r fuel read invalid) initial (.ok (echo, result)) after) :
+    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
     echo = r.authority ∧ ∃ fs s page, Calls r read initial fs s after ∧
       s.finish = some page ∧ result = .page page ∧ fs.length ≤ fuel ∧ Projected r fs page := by
   obtain ⟨fs, s, page, calls, trace, done, eq, bound, size⟩ := pull_trace ok
@@ -107,13 +107,13 @@ implement the one-ordinal page of the first snapshot for a consumer
 without a prior terminal marker. -/
 public theorem protected_session {start : Hydra.AuthorityPromotion.State ByteArray}
     {source report : ByteArray} {rows : List ByteArray}
-    {handler : Journal.ReportChunks ByteArray ByteArray} {metadata : Nat}
+    {handler : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)} {metadata : Nat}
     {journal : Snapshot → Prop}
     (covered : source :: rows <+: start.protectedLog)
     (stored : rows[r.ordinal]? = some report)
     (wire : Delivered r read handler metadata)
     (store : Reads r handler metadata start journal)
-    (ok : Returns (pull r fuel read invalid) initial (.ok (echo, result)) after) :
+    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
     let cursor : Cursor ByteArray ByteArray := ⟨r.attempt, source, r.ordinal, none⟩
     echo = r.authority ∧ ∃ fs s page snap,
       Calls r read initial fs s after ∧ result = .page page ∧ Projected r fs page ∧

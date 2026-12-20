@@ -9,7 +9,7 @@ import HydraEvaluationSQLite.Journal
 import HydraWebGatewayLaws.Jobsets.Remote
 
 open Hydra.Evaluator Std.Async Std.Net
-open Hydra.Evaluator.Journal (Attempt ReportChunks)
+open Hydra.Evaluator.Journal (Attempt BlobChunks ReportHeader Terminal)
 
 private def require (condition : Bool) (message : String) : IO Unit := do
   unless condition do throw (IO.userError message)
@@ -197,18 +197,19 @@ private def checkRecordResume (sqlite : String) : IO Unit := IO.FS.withTempDir f
     Grpc.maxChunkBytes Grpc.maxReportBytes
   let .chunk x ← read left | throw (IO.userError "missing original outcome slice")
   let .chunk y ← read twin | throw (IO.userError "missing rival outcome slice")
-  require (x.snapshot == y.snapshot && x.bytes == marker.outcome && y.bytes == other.outcome &&
+  require (x.header.snapshot == y.header.snapshot && x.bytes == marker.outcome && y.bytes == other.outcome &&
     x.terminal.map (·.snapshot) != y.terminal.map (·.snapshot)) "record identity did not isolate the outcome"
   let fields ← IO.mkRef (#[] : Array Journal.RecordField)
   let server := fun db (outcomeDB : System.FilePath) =>
     let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun budget key n limit =>
       if n == 0 then SQLiteJournal.readBounded sqlite db (some id) budget key n limit else pure none) (some id)
-    let ranges := Grpc.registerChunks pages (fun _ _ _ _ _ => pure .metadataTooLarge) (some id)
-    Grpc.registerRecordChunks ranges (fun key n field off limit budget => do
-      require (key == attempt && n == 1 && off == 0) "record did not resume at ordinal one"
-      fields.modify (·.push field)
-      SQLiteJournal.recordChunks sqlite (if field == .outcome then outcomeDB else db) (some id)
-        key n field off limit budget) (some id)
+    Grpc.registerBlobChunks pages
+      { report? := some (fun _ _ _ _ _ => pure .tooLarge)
+        record? := some fun key n field off limit budget => do
+          require (key == attempt && n == 1 && off == 0) "record did not resume at ordinal one"
+          fields.modify (·.push field)
+          SQLiteJournal.recordChunks sqlite (if field == .outcome then outcomeDB else db) (some id)
+            key n field off limit budget } (some id)
   withPeer (server left twin) fun mixed => do
     let .error (.invalidReply "record seal disappeared or changed") ←
         Grpc.readPageAtAuthority mixed id attempt 1 1
@@ -282,13 +283,13 @@ private def checkSplice (reader : Journal.Reader ByteArray ByteArray ByteArray) 
   let offsets ← IO.mkRef (#[] : Array Nat)
   let positions := if interrupted then #[0, 1, 1, 2, 3, 4] else #[0, 1, 2, 3, 4]
   let server := Grpc.register _root_.Grpc.Server.empty reader (some id)
-  let chunks : ReportChunks ByteArray ByteArray := fun requested ordinal offset limit _ => do
+  let chunks : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) := fun requested ordinal offset limit _ => do
     offsets.modify (·.push offset)
     if interrupted && (← offsets.get).size == 2 then
       throw (IO.userError "interrupted before switching histories")
     let body := if offset == 0 then a else b
     return .chunk ⟨requested, ordinal, offset, ⟨body.size, source⟩, some marker, body.extract offset (offset + limit)⟩
-  withPeer (Grpc.registerChunks server chunks (some id)) fun endpoint => do
+  withPeer (Grpc.registerBlobChunks server { report? := some chunks } (some id)) fun endpoint => do
     let .ok receipt ← Grpc.readPageAtAuthority endpoint id attempt 0 1
       | throw (IO.userError "metadata alone unexpectedly prevented the equal-size splice")
     let .page page := receipt.value | throw (IO.userError "splice did not return a page")
@@ -305,17 +306,16 @@ private def checkSplice (reader : Journal.Reader ByteArray ByteArray ByteArray) 
 private def checkFinalByte : IO Unit := do
   let id ← JournalAuthority.fresh
   let seen ← IO.mkRef (#[] : Array Nat)
-  let chunks : ReportChunks ByteArray ByteArray := fun key ordinal offset limit metadata => do
+  let chunks : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) := fun key ordinal offset limit metadata => do
     require (key == attempt && ordinal == 1 && offset == 1 && metadata == Grpc.PageWire.maxMetadataBytes)
       "changed callback coordinates"
     seen.modify (·.push limit)
     return .chunk ⟨key, ordinal, offset, ⟨2, source⟩, some marker, "z".toUTF8⟩
-  let server := Grpc.registerChunks _root_.Grpc.Server.empty chunks (some id) 2
+  let server := Grpc.registerBlobChunks _root_.Grpc.Server.empty { report? := some chunks } (some id) 2
   let some ⟨_, _, .clientStream invoke⟩ := server.methods.back?
     | throw (IO.userError "missing qualified chunk method")
-  let request := fun (limit : Nat) => hydra_evaluator_v1.AuthorityChunkRequest.encode ⟨id.val,
-    hydra_evaluator_v1.ReportChunkRequest.encode ⟨toString attempt.invocation, toString attempt.number,
-      "1", "1", limit.toUInt32⟩⟩
+  let request := fun (limit : Nat) => hydra_evaluator_v1.AuthorityBlobChunkRequest.encode ⟨id.val,
+    Grpc.PageWire.encodeBlobRequest attempt (.report 1) 1 limit⟩
   let (one, a) ← invoke #[request 1]
   let (full, b) ← invoke #[request Grpc.maxChunkBytes]
   require (request 1 != request Grpc.maxChunkBytes && a.code == .ok && b.code == .ok &&
@@ -331,14 +331,14 @@ private def checkRetry : IO Unit := do
   let offsets ← IO.mkRef (#[] : Array Nat)
   let failures ← IO.mkRef (#[] : Array Nat)
   let cross ← IO.mkRef false
-  let chunks : ReportChunks ByteArray ByteArray := fun key ordinal offset limit _ => do
+  let chunks : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) := fun key ordinal offset limit _ => do
     offsets.modify (·.push offset)
     if (← failures.get).contains (← offsets.get).size then throw (IO.userError "unavailable")
     let binding := if offset > 0 && (← cross.get) then "other".toUTF8 else source
     return .chunk ⟨key, ordinal, offset, ⟨bytes.size, binding⟩, some marker,
       bytes.extract offset (offset + limit)⟩
   let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun _ _ _ _ => pure none) (some id)
-  withPeer (Grpc.registerChunks pages chunks (some id)) fun endpoint => do
+  withPeer (Grpc.registerBlobChunks pages { report? := some chunks } (some id)) fun endpoint => do
     let read := Grpc.readPageAtAuthority endpoint id attempt 1 1
     for (failAt, expected) in [(#[1], #[0]), (#[2, 3], #[0, m, m])] do
       offsets.set #[]
@@ -427,11 +427,11 @@ private def checkSQLite (sqlite : String) (database : System.FilePath) : IO Unit
       | throw (IO.userError "the page-only peer supplied unexpected oversized evidence")
     require (status.code == .resourceExhausted) "fallback obscured the original page-only refusal"
   let offsets ← IO.mkRef (#[] : Array Nat)
-  let server := Grpc.registerChunks pageOnly fun requested ordinal offset limit metadataBytes => do
+  let server := Grpc.registerBlobChunks pageOnly { report? := some fun requested ordinal offset limit metadataBytes => do
     require (requested == attempt && ordinal == 0 && limit == Grpc.maxChunkBytes)
       "chunk replay changed the original attempt or report ordinal"
     offsets.modify (·.push offset)
-    SQLiteJournal.reportChunks sqlite database requested ordinal offset limit metadataBytes
+    SQLiteJournal.reportChunks sqlite database requested ordinal offset limit metadataBytes }
   withPeer server fun endpoint => do
     -- One deadline covers two oversized page reads and all five ranges.
     let endpoint := { endpoint with timeoutMs := 90000 }
@@ -509,7 +509,7 @@ private def checkObservations : IO Unit := do
   let mode ← IO.mkRef Change.stable
   let offsets ← IO.mkRef (#[] : Array Nat)
   let total := 2 * Grpc.maxChunkBytes + 1
-  let chunks : ReportChunks ByteArray ByteArray := fun requested ordinal offset limit _ => do
+  let chunks : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) := fun requested ordinal offset limit _ => do
     offsets.modify (·.push offset)
     let change ← mode.get
     let later := decide (offset > 0)
@@ -526,7 +526,7 @@ private def checkObservations : IO Unit := do
     let byte := if change == .stable then 98 else 97
     return .chunk ⟨requested, ordinal, offset, ⟨size, binding⟩, terminal,
       ByteArray.mk (Array.replicate (min limit (size - offset)) byte)⟩
-  withPeer (Grpc.registerChunks _root_.Grpc.Server.empty chunks) fun endpoint => do
+  withPeer (Grpc.registerBlobChunks _root_.Grpc.Server.empty { report? := some chunks }) fun endpoint => do
     for change in #[Change.binding, .size, .lostSeal, .outcome, .count, .missing, .stable, .laterSeal, .lateConflict] do
       mode.set change
       offsets.set #[]
@@ -554,10 +554,9 @@ private def checkObservations : IO Unit := do
   -- responder would supply one at the same position.
   mode.set .missing
   let pages := Grpc.registerBounded _root_.Grpc.Server.empty fun _ _ _ _ => pure none
-  let server := Grpc.registerChunks pages chunks
-  let finish : Journal.TerminalChunks := fun key count off _ _ =>
+  let finish : BlobChunks Journal.TerminalHeader Empty := fun key count off _ _ =>
     pure (.chunk ⟨key, count, off, ⟨0, 0, source⟩, none, ByteArray.empty⟩)
-  withPeer (Grpc.registerTerminalChunks server finish) fun ep => do
+  withPeer (Grpc.registerBlobChunks pages { report? := some chunks, terminal? := some finish }) fun ep => do
     let .error (.status rpc) ← Grpc.readPage ep attempt 1 1 | throw (IO.userError "lost report became a seal")
     require (rpc.code == .notFound) "missing suffix lost its original status"
 
@@ -615,7 +614,7 @@ private def checkBinding (sqlite : String) (db : System.FilePath) (exe : String)
   let room := Grpc.maxPageBytes - overhead - ((profile 0).binding exe).size
   let store ← SQLiteJournal.openJournal sqlite db
   let pages := Grpc.registerBounded _root_.Grpc.Server.empty (SQLiteJournal.readBounded sqlite db none)
-  let server := Grpc.registerChunks pages (SQLiteJournal.reportChunks sqlite db)
+  let server := Grpc.registerBlobChunks pages { report? := some (SQLiteJournal.reportChunks sqlite db) }
   let req : Profiles.Request := ⟨attempt, "probe"⟩
   let big := profile (room + 1)
   require (size (big.binding exe) == Grpc.maxPageBytes + 1) "expected a one-byte overflow"
@@ -665,7 +664,9 @@ private def checkBinding (sqlite : String) (db : System.FilePath) (exe : String)
     let .error (.status rpc) ← Grpc.readPage { ep with timeoutMs := 120000 } other 0 1
       | throw (IO.userError "old responder supplied an oversized page")
     require (rpc.code == .notFound) "old responder lost the original range refusal"
-  withPeer (Grpc.registerTerminalChunks server (SQLiteJournal.terminalChunks sqlite db none)) fun ep => do
+  withPeer (Grpc.registerBlobChunks server
+      { report? := some (SQLiteJournal.reportChunks sqlite db)
+        terminal? := some (SQLiteJournal.terminalChunks sqlite db none) }) fun ep => do
     let .ok (.page page) ← Grpc.readPage { ep with timeoutMs := 120000 } other 0 1
       | throw (IO.userError "could not read the oversized seal")
     require (page.attempt == other && page.start == 0 && page.source == binding &&
@@ -690,7 +691,7 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
     require ((← store.seal attempt ⟨0, out.toUTF8⟩) == .sealed) "missing token seal"
     let .chunk c ← SQLiteJournal.terminalChunks sqlite path none attempt 0 0 1 4
       | throw (IO.userError "missing snapshot identity")
-    return c.snapshot
+    return c.header.snapshot
   let original ← token "original" "ab" "cd"
   require ((← token "source" "ax" "cd") != original && (← token "outcome" "ab" "cx") != original &&
     (← token "boundary" "a" "bcd") != original) "snapshot did not distinguish source and outcome"
@@ -705,16 +706,18 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
     let result ← SQLiteJournal.readBounded sqlite db (some id) bound key start limit
     path.modify (·.push (key, start, .page limit result.isNone))
     return result) (some id)
-  let server := Grpc.registerChunks pages (fun key ordinal offset limit metadata => do
+  let reportFn : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) := fun key ordinal offset limit metadata => do
     let result ← handle.reportChunks key ordinal offset limit metadata
     path.modify (·.push (key, ordinal, .report offset (result matches .absent)))
-    return result) (some id)
+    return result
   let ranges := SQLiteJournal.terminalChunks sqlite db (some id)
   let offsets ← IO.mkRef (#[] : Array Nat)
-  let current := Grpc.registerTerminalChunks server (fun key count offset limit bound => do
+  let termFn : BlobChunks Journal.TerminalHeader Empty := fun key count offset limit bound => do
     path.modify (·.push (key, count, .terminal offset))
     offsets.modify (·.push offset)
-    ranges key count offset limit bound) (some id) budget
+    ranges key count offset limit bound
+  let baseHandlers : Grpc.BlobHandlers := { report? := some reportFn, terminal? := some termFn }
+  let current := Grpc.registerBlobChunks pages baseHandlers (some id) budget
   withPeer current fun ep => do
     let ep := { ep with timeoutMs := 120000 }
     let route := Hydra.Controller.RemoteEvaluationWork.Protected.grpc id 0 ep budget
@@ -736,7 +739,7 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
       #[.page 5 true, .page 2 true, .page 1 true, .report 0 true] ++
       (List.range 5).toArray.map (fun i => .terminal (i * Grpc.maxChunkBytes))
     require ((← path.get) == expected.map (attempt, 1, ·)) "wrong route to the retained terminal"
-  withPeer (Grpc.registerTerminalChunks server ranges (some id) (budget - 1)) fun ep => do
+  withPeer (Grpc.registerBlobChunks pages { baseHandlers with terminal? := some ranges } (some id) (budget - 1)) fun ep => do
     let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 1 1 budget
       | throw (IO.userError "ignored server budget")
     require (rpc.code == .resourceExhausted) "wrong terminal budget refusal"
@@ -746,7 +749,7 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
   for expected in [none, some _root_.Grpc.StatusCode.notFound, some .unavailable] do
     offsets.set #[]
     let opened ← IO.mkRef false
-    let changed : Journal.TerminalChunks := fun key count offset limit bound => do
+    let changed : BlobChunks Journal.TerminalHeader Empty := fun key count offset limit bound => do
       offsets.modify (·.push offset)
       let result ← ranges key count offset limit bound
       if offset == 0 then return result
@@ -756,9 +759,10 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
       | none =>
         let .chunk c := result | return result
         return .chunk { c with header := { c.header with snapshot := "other snapshot".toUTF8 } }
-    let monitored := Grpc.registerOpenSourceChunks
-      (Grpc.registerTerminalChunks server changed (some id))
-      (fun _ _ _ _ _ => do opened.set true; return .absent) (some id)
+    let monitored := Grpc.registerBlobChunks pages
+      { baseHandlers with
+        terminal? := some changed
+        openSource? := some fun _ _ _ _ _ => do opened.set true; return .absent } (some id)
     withPeer monitored fun ep => do
       let ep := { ep with timeoutMs := 120000 }
       match ← Grpc.readPageAtAuthority ep id attempt 1 1 with
@@ -781,18 +785,19 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
   for moveSplit in [true, false] do
     offsets.set #[]
     let opened ← IO.mkRef false
-    let changed : Journal.TerminalChunks := fun key count offset limit bound => do
+    let changed : BlobChunks Journal.TerminalHeader Empty := fun key count offset limit bound => do
       offsets.modify (·.push offset)
       let result ← ranges key count offset limit bound
       let .chunk c := result | return result
       if moveSplit then
         if offset == 0 then return result
-        return .chunk { c with header := { c.header with sourceSize := c.sourceSize + 1, outcomeSize := c.outcomeSize - 1 } }
+        return .chunk { c with header := { c.header with sourceSize := c.header.sourceSize + 1, outcomeSize := c.header.outcomeSize - 1 } }
       if offset + c.bytes.size != budget then return result
       return .chunk { c with bytes := c.bytes.set! (c.bytes.size - 1) 0 }
-    let monitored := Grpc.registerOpenSourceChunks
-      (Grpc.registerTerminalChunks server changed (some id) budget)
-      (fun _ _ _ _ _ => do opened.set true; return .absent) (some id)
+    let monitored := Grpc.registerBlobChunks pages
+      { baseHandlers with
+        terminal? := some changed
+        openSource? := some fun _ _ _ _ _ => do opened.set true; return .absent } (some id) budget
     withPeer monitored fun ep => do
       let reply ← Grpc.readPageAtAuthority { ep with timeoutMs := 120000 } id attempt 1 1 budget
       if moveSplit then
@@ -828,12 +833,13 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
   let read := SQLiteJournal.recordChunks sqlite db (some id)
   let interrupted ← IO.mkRef false
   let seen ← IO.mkRef (#[] : Array (Journal.RecordField × Nat))
-  let records := Grpc.registerRecordChunks current (fun key n field off limit bound => do
-    seen.modify (·.push (field, off))
-    if field == .outcome && off > 0 && !(← interrupted.get) then
-      interrupted.set true
-      throw (IO.userError "interrupted outcome")
-    read key n field off limit bound) (some id) budget
+  let records := Grpc.registerBlobChunks pages { baseHandlers with
+    record? := some fun key n field off limit bound => do
+      seen.modify (·.push (field, off))
+      if field == .outcome && off > 0 && !(← interrupted.get) then
+        interrupted.set true
+        throw (IO.userError "interrupted outcome")
+      read key n field off limit bound } (some id) budget
   withPeer records fun ep => do
     let ep := { ep with timeoutMs := 120000 }
     let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 0 1 (budget - 1)
@@ -857,11 +863,12 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
   let late : Journal.Terminal ByteArray := ⟨1, binding⟩
   require ((← handle.store.begin other bytes) == .created) "missing large binding"
   require ((← handle.store.append other 0 source) == .appended) "missing open report"
-  let moved := Grpc.registerRecordChunks current (fun key n field off limit bound => do
-    let result ← read key n field off limit bound
-    if field == .source && off == 0 then
-      require ((← handle.store.seal key late) == .sealed) "missing late seal"
-    return result) (some id) budget
+  let moved := Grpc.registerBlobChunks pages { baseHandlers with
+    record? := some fun key n field off limit bound => do
+      let result ← read key n field off limit bound
+      if field == .source && off == 0 then
+        require ((← handle.store.seal key late) == .sealed) "missing late seal"
+      return result } (some id) budget
   withPeer moved fun ep => do
     let route := Hydra.Controller.RemoteEvaluationWork.Protected.grpc id 0 { ep with timeoutMs := 120000 } budget
     let .page p ← route.reader.reader.readPage other 0 1 | throw (IO.userError "missing open record")
@@ -899,22 +906,23 @@ private def checkRecordBudget (sqlite : String) : IO Unit := IO.FS.withTempDir f
   let server := fun budget =>
     let pages := Grpc.registerBounded _root_.Grpc.Server.empty
       (SQLiteJournal.readBounded sqlite left (some id)) (some id)
-    let ranges := Grpc.registerChunks pages (fun key n off limit bound => do
-      chunks.modify (·.push off)
-      journal.reportChunks key n off limit bound) (some id) budget
-    Grpc.registerRecordChunks ranges (fun key n field off limit bound => do
-      require (key == attempt && n == 0 && limit == m && bound == budget) "wrong record request"
-      seen.modify (·.push (field, off))
-      let db := if (← switch.get) && field == .report && off > 0 then right else left
-      let result ← SQLiteJournal.recordChunks sqlite db (some id) key n field off limit bound
-      if field == .outcome && off == m then
-        if ← interrupt.get then throw (IO.userError "interrupted outcome read")
-        if ← changeSeal.get then
-          let .chunk c := result | throw (IO.userError "missing outcome suffix")
-          let some stamp := c.terminal | throw (IO.userError "missing outcome stamp")
-          let changed := stamp.snapshot.set! 0 (stamp.snapshot[0]! ^^^ 1)
-          return .chunk { c with terminal := some { stamp with snapshot := changed } }
-      return result) (some id) budget
+    Grpc.registerBlobChunks pages
+      { report? := some fun key n off limit bound => do
+          chunks.modify (·.push off)
+          journal.reportChunks key n off limit bound
+        record? := some fun key n field off limit bound => do
+          require (key == attempt && n == 0 && limit == m && bound == budget) "wrong record request"
+          seen.modify (·.push (field, off))
+          let db := if (← switch.get) && field == .report && off > 0 then right else left
+          let result ← SQLiteJournal.recordChunks sqlite db (some id) key n field off limit bound
+          if field == .outcome && off == m then
+            if ← interrupt.get then throw (IO.userError "interrupted outcome read")
+            if ← changeSeal.get then
+              let .chunk c := result | throw (IO.userError "missing outcome suffix")
+              let some stamp := c.terminal | throw (IO.userError "missing outcome stamp")
+              let changed := stamp.snapshot.set! 0 (stamp.snapshot[0]! ^^^ 1)
+              return .chunk { c with terminal := some { stamp with snapshot := changed } }
+          return result } (some id) budget
   withPeer (server metadata) fun ep => do
     let ep := { ep with timeoutMs := 120000 }
     let .ok receipt ← Grpc.readPageAtAuthority ep id attempt 0 1 metadata
@@ -969,10 +977,10 @@ private def checkRecordBudget (sqlite : String) : IO Unit := IO.FS.withTempDir f
 /-- Crossing component boundaries must retain the original record. -/
 private def checkRecordIdentity : IO Unit := do
   let pages := Grpc.registerBounded _root_.Grpc.Server.empty fun _ _ _ _ => pure none
-  let server := Grpc.registerChunks pages fun _ _ _ _ _ => pure .metadataTooLarge
   let expected : Journal.RecordSeal := ⟨1, 0, "outcome".toUTF8⟩
   for change in ["stable", "report", "outcome", "count", "lost"] do
-    let read : Journal.RecordChunks := fun key n field off _ _ => do
+    let read : Attempt → Nat → Journal.RecordField → Nat → Nat → Nat →
+        IO (Journal.BlobChunkResult Journal.RecordBlobHeader Journal.RecordSeal) := fun key n field off _ _ => do
       let later := field != .source
       let token := if later && change == "report" then "other".toUTF8 else source
       let terminal := if later then match change with
@@ -982,7 +990,8 @@ private def checkRecordIdentity : IO Unit := do
         | _ => some expected
       else some expected
       return .chunk ⟨key, n, off, ⟨field, 0, 0, token⟩, terminal, ByteArray.empty⟩
-    withPeer (Grpc.registerRecordChunks server read) fun ep => do
+    withPeer (Grpc.registerBlobChunks pages
+        { report? := some (fun _ _ _ _ _ => pure .tooLarge), record? := some read }) fun ep => do
       match ← Grpc.readPage ep attempt 0 1 with
       | .ok (.page p) =>
         require (change == "stable" && p.source.isEmpty && p.reports.size == 1 &&
@@ -994,17 +1003,18 @@ private def checkRecordIdentity : IO Unit := do
 -- contribute a terminal to the page that started open.
 private def checkLateRecordSeal (id : JournalAuthority.Id) : IO Unit := do
   let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun _ _ _ _ => pure none) (some id)
-  let server := Grpc.registerChunks pages (fun _ _ _ _ _ => pure .metadataTooLarge) (some id)
   let marker : Journal.RecordSeal := ⟨1, 0, "original".toUTF8⟩
   let report := ByteArray.mk (Array.replicate (Grpc.maxChunkBytes + 1) 65)
   for finalMarker in [some marker, some { marker with outcomeSize := 1 },
       some { marker with snapshot := "other".toUTF8 }, some { marker with reportCount := 2 }, none] do
-    let read : Journal.RecordChunks := fun key n field off limit _ => do
+    let read : Attempt → Nat → Journal.RecordField → Nat → Nat → Nat →
+        IO (Journal.BlobChunkResult Journal.RecordBlobHeader Journal.RecordSeal) := fun key n field off limit _ => do
       let bytes := if field == .source then source else report
       let terminal := if field == .source then none else if off == 0 then some marker else finalMarker
       return .chunk ⟨key, n, off, ⟨field, source.size, report.size, source⟩, terminal,
         bytes.extract off (off + limit)⟩
-    withPeer (Grpc.registerRecordChunks server read (some id)) fun ep => do
+    withPeer (Grpc.registerBlobChunks pages
+        { report? := some (fun _ _ _ _ _ => pure .tooLarge), record? := some read } (some id)) fun ep => do
       let legacy ← Grpc.readPage ep attempt 0 1
       let guarded ← Grpc.readPageAtAuthority ep id attempt 0 1
       for reply in [legacy, guarded.map (·.value)] do
@@ -1035,31 +1045,31 @@ private def checkLargeDiagnostic (sqlite : String) (db : System.FilePath) (exe :
     | throw (IO.userError "diagnostic profile did not seal exactly one report")
   let .chunk chunk ← handle.reportChunks attempt 0 0 1 Grpc.PageWire.maxMetadataBytes
     | throw (IO.userError "missing diagnostic range")
-  require (chunk.source == Profiles.journalBinding (profile.binding exe) (some token) &&
-    chunk.size == 16777267) "unexpected diagnostic binding or size"
+  require (chunk.header.source == Profiles.journalBinding (profile.binding exe) (some token) &&
+    chunk.header.size == 16777267) "unexpected diagnostic binding or size"
   let ordinary := Grpc.registerBounded _root_.Grpc.Server.empty
     (SQLiteJournal.readBounded sqlite db (some id)) (some id)
   -- Raising only the reader budget cannot override the server policy.
-  withPeer (Grpc.registerChunks ordinary handle.reportChunks (some id)) fun ep => do
-    let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 0 2 chunk.size
+  withPeer (Grpc.registerBlobChunks ordinary { report? := some handle.reportChunks } (some id)) fun ep => do
+    let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 0 2 chunk.header.size
       | throw (IO.userError "default server budget was bypassed")
     require (rpc.code == .resourceExhausted) "expected a range refusal"
   let omitMiddle ← IO.mkRef true
   let offsets ← IO.mkRef (#[] : Array Nat)
-  let server := Grpc.registerChunks ordinary (fun a n off limit m => do
+  let server := Grpc.registerBlobChunks ordinary { report? := some fun a n off limit m => do
     require (a == attempt && n == 0 && limit == Grpc.maxChunkBytes && m == Grpc.PageWire.maxMetadataBytes) "wrong key"
     offsets.modify (·.push off)
     if off == 8 * Grpc.maxChunkBytes && (← omitMiddle.get) then return .absent
-    handle.reportChunks a n off limit m) (some id) chunk.size
+    handle.reportChunks a n off limit m } (some id) chunk.header.size
   withPeer server fun ep => do
     let ep := { ep with timeoutMs := 120000 }
     let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 0 2
       | throw (IO.userError "default reader budget was bypassed")
-    let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 0 2 (chunk.size - 1)
+    let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 0 2 (chunk.header.size - 1)
       | throw (IO.userError "one byte beyond the selected reader budget was accepted")
     require ((← offsets.get) == #[0, 0]) "reader continued after learning the retained size"
     offsets.set #[]
-    let route := Hydra.Controller.RemoteEvaluationWork.Protected.grpc id 0 ep chunk.size
+    let route := Hydra.Controller.RemoteEvaluationWork.Protected.grpc id 0 ep chunk.header.size
     let .error failure ← (route.reader.reader.readPage attempt 0 2).toBaseIO
       | throw (IO.userError "missing middle range produced a page")
     require (failure.toString.contains s!"gRPC status {_root_.Grpc.StatusCode.notFound.toUInt32}:" &&
@@ -1072,7 +1082,7 @@ private def checkLargeDiagnostic (sqlite : String) (db : System.FilePath) (exe :
     let #[row] := p.reports | throw (IO.userError "wrong number of reports")
     let expected := "{\"attrPath\":[\"x\"],\"fatal\":false,\"error\":\"fixture\"}".toUTF8 ++
       ByteArray.mk (Array.replicate 16777216 32) ++ "\n".toUTF8
-    require (p.attempt == attempt && p.start == 0 && p.source == chunk.source && p.terminal == chunk.terminal &&
+    require (p.attempt == attempt && p.start == 0 && p.source == chunk.header.source && p.terminal == chunk.terminal &&
       p.terminal.map (·.reportCount) == some 1 && row.ordinal == 0 && row.report == expected) "wrong bytes, seal or key"
     require ((← offsets.get) == (List.range 17).toArray.map (· * Grpc.maxChunkBytes)) "wrong offsets"
     IO.println s!"Recovered a {row.report.size}-byte diagnostic over 17 authorized ranges"
@@ -1098,11 +1108,11 @@ private def checkGatewayBudget : IO Unit := do
   let row := r#"{"attrPath":["job"],"drvPath":"job.drv","outputs":{"out":null}}"#.toUTF8
   let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun _ _ _ _ => pure none) (some id)
   let reads ← IO.mkRef 0
-  let server := Grpc.registerChunks pages (fun key ordinal offset _ _ => do
+  let server := Grpc.registerBlobChunks pages { report? := some fun key ordinal offset _ _ => do
     require (key == attempt && ordinal == 0 && offset == 0) "gateway changed the retained report position"
     reads.modify (· + 1)
     return .chunk ⟨key, ordinal, offset, ⟨row.size, producer.reportSource⟩,
-      some ⟨1, IetsJournal.encodeTerminal .completed⟩, row⟩) (some id)
+      some ⟨1, IetsJournal.encodeTerminal .completed⟩, row⟩ } (some id)
   withPeer server fun endpoint => do
     let settings := Json.mkObj [
       ("registry", Json.mkObj [("backend", toJson "sqlite"), ("database", toJson "/unused")]),
@@ -1126,9 +1136,9 @@ private def checkGatewayBudget : IO Unit := do
 
 private def checkMalformedRefusal : IO Unit := do
   let id ← JournalAuthority.fresh
-  let chunks : ReportChunks ByteArray ByteArray := fun a n off _ _ =>
+  let chunks : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray) := fun a n off _ _ =>
     pure (.chunk ⟨a, n, off, ⟨1, source⟩, none, "x".toUTF8⟩)
-  let server := Grpc.registerChunks _root_.Grpc.Server.empty chunks (some id)
+  let server := Grpc.registerBlobChunks _root_.Grpc.Server.empty { report? := some chunks } (some id)
   let calls ← IO.mkRef 0
   let responder : H2.StreamHandler := fun stream headers data ended sent => do
     if ended then calls.modify (· + 1)

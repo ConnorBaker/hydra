@@ -377,7 +377,7 @@ private def checkRange (id : JournalAuthority.Id) (journal rival : SQLiteJournal
     unless a == work.attempt && n == 2 do throw (IO.userError "different page requested")
     limits.modify (·.push limit)
     return none) (some id)
-  let server := Grpc.registerChunks pages (fun a n off size metadata => do
+  let server := Grpc.registerBlobChunks pages { report? := some fun a n off size metadata => do
     offsets.modify (·.push off)
     if (← offsets.get).size == 2 then throw (IO.userError "interrupt the first suffix")
     let provider := if splice && off > 0 then rival else journal
@@ -386,7 +386,7 @@ private def checkRange (id : JournalAuthority.Id) (journal rival : SQLiteJournal
       for handle in [journal, rival] do
         let .sealed ← handle.store.seal a ⟨3, IetsJournal.encodeTerminal .completed⟩
           | throw (IO.userError "could not seal between reads")
-    return result) (some id)
+    return result } (some id)
   let peer ← IO.asTask (prio := .dedicated) do
     serve listener (Grpc.Start.register server worker (some (id, journal.prelaunch)))
     for _ in [:6] do serve listener server

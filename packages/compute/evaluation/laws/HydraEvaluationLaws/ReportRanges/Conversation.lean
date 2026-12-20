@@ -15,7 +15,7 @@ variable {r : Request} {fs : List Fragment} {s : Session r} {page : Page ByteArr
 private theorem sizes (trace : Trace r fs s) :
     (fs = [] ∧ s = Session.start r) ∨
     ∃ h, s.header = some h ∧ ∀ before response after, replies fs = before ++ response :: after →
-      response.2.size = h.size ∧ (before ≠ [] → response.2.offset < response.2.size) := by
+      response.2.header.size = h.size ∧ (before ≠ [] → response.2.offset < response.2.header.size) := by
   induction trace with
   | start => exact .inl ⟨rfl, rfl⟩
   | @step prior next f fs _ accepted ih =>
@@ -64,17 +64,18 @@ public theorem Trace.complete (trace : Trace r fs s) (done : s.finish = some pag
 
 namespace History
 
-open Journal (ReportChunks ReadResult)
+open Journal (BlobChunks ReadResult ReportHeader Terminal)
 
 variable {ε : Type} {read : Nat → IO (Except ε Fragment)}
-    {handler : ReportChunks ByteArray ByteArray} {metadata : Nat}
+    {handler : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray)} {metadata : Nat}
     {initial after : World} {fuel : Nat} {invalid : String → ε} {echo : Option String}
     {result : ReadResult ByteArray ByteArray ByteArray}
 
 /-- The handler can supply this very chunk at the requested position.
 The authority echo is checked separately by the caller. Handler state
 tokens are local to each witness, with no server chronology asserted. -/
-@[expose] public def Answered (handler : ReportChunks ByteArray ByteArray)
+@[expose] public def Answered
+    (handler : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray))
     (metadata : Nat) (q : Call) (x : Reply) : Prop :=
   ∃ u v, Returns (handler q.attempt q.ordinal q.offset q.limit metadata) u (.chunk x.2) v
 
@@ -104,7 +105,7 @@ nonempty global conversation, its projected network, and the page
 returned by the connected reader calls. Byte provenance and seal
 authenticity still require journal evidence. -/
 public theorem pull_conversation (wire : Delivered r read handler metadata)
-    (ok : Returns (pull r fuel read invalid) initial (.ok (echo, result)) after) :
+    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
     echo = r.authority ∧ ∃ fs s page,
       Calls r read initial fs s after ∧ s.finish = some page ∧ result = .page page ∧
       fs.length ≤ fuel ∧ Projected r fs page ∧
@@ -135,8 +136,7 @@ public theorem premature :
     ⟨q.attempt, .empty, 7, #[⟨7, ⟨#[1]⟩⟩], none⟩
   let t : Session q := ⟨some ⟨.empty, 2, none⟩, ⟨#[1]⟩, none⟩
   have one : Trace q [x] t := .step .start (by
-    simp [Session.accept, Session.start, Session.valid, q, x, t,
-      Journal.ReportChunk.size, Journal.ReportChunk.source]
+    simp [Session.accept, Session.start, Session.valid, q, x, t]
     constructor <;> rfl)
   refine ⟨q, x, t, partialPage, one, rfl, ⟨one.ranges.1, _, [], rfl, rfl⟩,
     page_exchange ⟨rfl, rfl, rfl, by decide, ?_, ?_, ?_, ?_⟩, exchanges _ _ _ _ _, ?_⟩

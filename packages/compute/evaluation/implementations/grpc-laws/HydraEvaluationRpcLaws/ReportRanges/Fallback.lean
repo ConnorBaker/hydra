@@ -15,8 +15,7 @@ import all HydraAuthority.AuthorityPromotion
 
 /-! The native page reader retries the same offset at smaller limits.
 A chain of observed resource refusals down to one report selects the range
-pull. Its successful result feeds the actual reader at the original
-limit. The two IO observations share the deadline and intermediate state.
+pull. Its successful result feeds the actual reader at the original limit.
 Handler attribution and durable storage still require independent evidence. -/
 
 namespace Hydra.Evaluator.Grpc.Fallback
@@ -40,16 +39,17 @@ public def Refused (endpoint : Endpoint) (deadline : Nat) (authority : Option Jo
 /-- Page requests halve the limit until a single report is refused. -/
 public inductive Exhausted (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
     (attempt : Journal.Attempt) (start : Nat) : Nat → World → World → Prop where
+  /-- A single-report request was refused with `RESOURCE_EXHAUSTED`. -/
   | one {s t : World} (last : Refused endpoint deadline authority attempt start 1 s t) :
     Exhausted endpoint deadline authority attempt start 1 s t
+  /-- A larger request was refused and the limit halved for the remaining trace. -/
   | halve {n : Nat} {s t u : World} (many : 1 < n)
       (refused : Refused endpoint deadline authority attempt start n s t)
       (next : Exhausted endpoint deadline authority attempt start (n / 2) t u) :
     Exhausted endpoint deadline authority attempt start n s u
 
 private theorem loop {β : Type} {l : Lean.Loop} {body : Unit → β → IO (ForInStep β)}
-    (init : Nat → β) (done : β)
-    (trace : Exhausted endpoint deadline authority attempt start limit s u)
+    (init : Nat → β) (done : β) (trace : Exhausted endpoint deadline authority attempt start limit s u)
     (step : ∀ n a b, 1 < n → Refused endpoint deadline authority attempt start n a b →
       body () (init n) a = .ok (.yield (init (n / 2))) b)
     (last : ∀ a, Refused endpoint deadline authority attempt start 1 a u →
@@ -60,13 +60,11 @@ private theorem loop {β : Type} {l : Lean.Loop} {body : Unit → β → IO (For
     rw [Lean.Loop.forIn_eq_of_monadTail, Hydra.WP.EIO.bind_of_ok _ (last _ refused)]
     exact Hydra.WP.Triple.ok_of (by vcgen)
   | halve many refused _ ih =>
-    rw [Lean.Loop.forIn_eq_of_monadTail, Hydra.WP.EIO.bind_of_ok _ (step _ _ _ many refused)]
-    exact ih last
+    rw [Lean.Loop.forIn_eq_of_monadTail, Hydra.WP.EIO.bind_of_ok _ (step _ _ _ many refused)]; exact ih last
 
 variable {reconstructionBytes : Nat} {result : BytesResult} {echo : Option String}
 
-private theorem readerT_exceptT_bind_read {ρ ε α : Type} (env : ρ)
-    (k : ρ → ReaderT ρ (ExceptT ε IO) α) :
+private theorem readerT_exceptT_bind_read {ρ ε α : Type} (env : ρ) (k : ρ → ReaderT ρ (ExceptT ε IO) α) :
     ReaderT.run (do let e ← read; k e) env = ReaderT.run (k env) env :=
   pure_bind (m := IO) (α := Except ε ρ) (β := Except ε α) (Except.ok env)
     (ExceptT.bindCont (ε := ε) (m := IO) (α := ρ) (β := α) fun e =>
@@ -75,7 +73,7 @@ private theorem readerT_exceptT_bind_read {ρ ε α : Type} (env : ρ)
 private theorem readM_lift_bind {α β : Type} (act : IO α) (k : α → ReadM β) (env : ReadEnv) :
     ((liftM (m := IO) act : ReadM α) >>= k).run env =
       ExceptT.mk (ε := ReadError) (m := IO) (α := β)
-        (act >>= fun a => ExceptT.run (ε := ReadError) (m := IO) (α := β) (ReaderT.run (k a) env)) := by
+        (act >>= fun a => ExceptT.run (ε := ReadError) (m := IO) (α := β) (ReaderT.run (k a) env)) :=
   have h1 : Functor.map (f := IO) (Except.ok (ε := ReadError)) act =
       act >>= fun a => Pure.pure (f := IO) (Except.ok a) :=
     map_eq_pure_bind Except.ok act
@@ -85,7 +83,7 @@ private theorem readM_lift_bind {α β : Type} (act : IO α) (k : α → ReadM �
       act >>= fun a => ExceptT.run (ε := ReadError) (m := IO) (α := β) (ReaderT.run (k a) env) := by
     rw [bind_assoc]
     simp only [pure_bind, ExceptT.bindCont]
-  exact Eq.trans (congrArg (· >>= _) h1) h2
+  Eq.trans (congrArg (· >>= _) h1) h2
 
 private theorem recovered {reply : Except ReadError (Option String × BytesResult)}
     (valid : 0 < limit ∧ limit ≤ maxPageReports)
@@ -97,54 +95,42 @@ private theorem recovered {reply : Except ReadError (Option String × BytesResul
         Returns (readRanges endpoint deadline attempt start authority reconstructionBytes)
           u (.error (0, .status status)) w ∧
         ((status.code == .resourceExhausted ∧
-          Returns (readRecord endpoint deadline attempt start authority reconstructionBytes status)
-            w reply v) ∨
+          Returns (readRecord endpoint deadline attempt start authority reconstructionBytes status) w reply v) ∨
          (status.code = .notFound ∧
-          Returns (readTerminal endpoint deadline attempt start authority reconstructionBytes status)
-            w reply v))) :
+          Returns (readTerminal endpoint deadline attempt start authority reconstructionBytes status) w reply v))) :
     Returns (readPageWith endpoint attempt start limit authority reconstructionBytes) s reply v := by
-  have validLimit : PageWire.validateLimit limit = .ok () := by
-    unfold PageWire.validateLimit
-    simp [valid.1, valid.2]
-    rfl
-  unfold Returns readPageWith
-  rw [validLimit]
-  dsimp only
+  have validLimit : PageWire.validateLimit limit = .ok () := by unfold PageWire.validateLimit; simp [valid.1, valid.2]; rfl
+  unfold Returns readPageWith; rw [validLimit]; dsimp only
   rw [Hydra.WP.EIO.bind_of_ok _ budget]
   refine (Hydra.WP.EIO.bind_of_ok _ (loop (fun n => (none, n)) (some reply, 1) trace ?_ ?_)).trans
     (Hydra.WP.Triple.ok_of (by vcgen))
   · rintro n a b many ⟨status, eq, read⟩
-    rw [Hydra.WP.EIO.bind_of_ok _ read]
-    simp only [eq, many, ↓reduceIte]
-    exact Hydra.WP.Triple.ok_of (by vcgen)
+    rw [Hydra.WP.EIO.bind_of_ok _ read]; simp only [eq, many, ↓reduceIte]; exact Hydra.WP.Triple.ok_of (by vcgen)
   · rintro a ⟨status, eq, read⟩
-    rw [Hydra.WP.EIO.bind_of_ok _ read]
-    simp only [eq, ↓reduceIte, lt_self_iff_false]
+    rw [Hydra.WP.EIO.bind_of_ok _ read]; simp only [eq, ↓reduceIte, lt_self_iff_false]
     rcases pull with ⟨val, rfl, reports⟩ | ⟨w, status, refused, route⟩
     · refine (Hydra.WP.EIO.bind_of_ok _ ?_).trans (Hydra.WP.Triple.ok_of (by vcgen))
-      unfold readPageFallbackM
-      rw [readerT_exceptT_bind_read, readM_lift_bind]
+      unfold readPageFallbackM; rw [readerT_exceptT_bind_read, readM_lift_bind]
       refine (Hydra.WP.EIO.bind_of_ok _ reports).trans ?_
-      change Pure.pure (f := IO) (Except.ok val) v = .ok (Except.ok val) v
-      exact Hydra.WP.Triple.ok_of (by vcgen)
+      change Pure.pure (f := IO) (Except.ok val) v = .ok (Except.ok val) v; exact Hydra.WP.Triple.ok_of (by vcgen)
     refine (Hydra.WP.EIO.bind_of_ok _ ?_).trans (Hydra.WP.Triple.ok_of (by vcgen))
-    unfold readPageFallbackM
-    rw [readerT_exceptT_bind_read, readM_lift_bind]
+    unfold readPageFallbackM; rw [readerT_exceptT_bind_read, readM_lift_bind]
     refine (Hydra.WP.EIO.bind_of_ok _ refused).trans ?_
     rcases route with ⟨code, records⟩ | ⟨code, terminal⟩
-    · simp only [code, beq_self_eq_true, Bool.true_and, ↓reduceIte]
-      exact records
+    · simp only [code, beq_self_eq_true, Bool.true_and, ↓reduceIte]; exact records
     · have other : (status.code == .resourceExhausted) = false := by rw [code]; rfl
       have found : (status.code == .notFound) = true := by rw [code]; rfl
-      simp only [other, found, beq_self_eq_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte]
-      exact terminal
+      simp only [other, found, beq_self_eq_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte]; exact terminal
 
 /-- The range client runs on the original route, deadline and byte budget. -/
 public def UsesClient (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
-    (attempt : Journal.Attempt) (start : Nat)
-    (read : Nat → IO (Except ReadError ReportRanges.Fragment))
+    (attempt : Journal.Attempt) (start : Nat) (read : Nat → IO (Except ReadError ReportRanges.Fragment))
     (reconstructionBytes : Nat := maxReportBytes) : Prop :=
-  read = fun offset => readChunk endpoint deadline attempt start offset authority reconstructionBytes
+  read = fun offset =>
+    (do
+      let (echo, payload) ← callBlobM attempt (.report start) offset reconstructionBytes
+      let .report chunk := payload | throw (ReadError.invalidReply "unexpected blob payload kind")
+      return ⟨echo, chunk⟩ : ReadM ReportRanges.Fragment).run ⟨endpoint, deadline, authority⟩
 
 /-- The same route, attempt and ordinal, with a full chunk requested. -/
 public def request (authority : Option JournalAuthority.Id) (attempt : Journal.Attempt)
@@ -171,28 +157,18 @@ private theorem selected_ok
     change readOrThrow (readPage endpoint attempt start limit reconstructionBytes) s = .ok result v
     unfold readOrThrow
     have hpage : readPage endpoint attempt start limit reconstructionBytes s = .ok (.ok result) v := by
-      unfold readPage
-      exact (Hydra.WP.EIO.bind_of_ok _ ok).trans (Hydra.WP.Triple.ok_of (by vcgen; simp [Except.map]))
+      unfold readPage; exact (Hydra.WP.EIO.bind_of_ok _ ok).trans (Hydra.WP.Triple.ok_of (by vcgen; simp [Except.map]))
     exact (Hydra.WP.EIO.bind_of_ok _ hpage).trans (Hydra.WP.Triple.ok_of (by vcgen))
   | some id =>
-    have checked : ∃ receipt, JournalAuthority.Wire.checked id id.val result = .ok receipt := by
-      simp [JournalAuthority.Wire.checked]
-      exact ⟨_, rfl⟩
-    obtain ⟨receipt, eq⟩ := checked
-    have accepted : Returns (readPageAtAuthority endpoint id attempt start limit reconstructionBytes)
-        s (.ok receipt) v := by
-      unfold readPageAtAuthority
-      refine (Hydra.WP.EIO.bind_of_ok _ ok).trans ?_
-      dsimp only [Option.map, ExceptT.bindCont, ExceptT.mk]
-      rw [eq]
-      exact Hydra.WP.Triple.ok_of (by vcgen; rfl)
+    obtain ⟨receipt, eq⟩ : ∃ receipt, JournalAuthority.Wire.checked id id.val result = .ok receipt := by
+      simp [JournalAuthority.Wire.checked]; exact ⟨_, rfl⟩
+    have accepted : Returns (readPageAtAuthority endpoint id attempt start limit reconstructionBytes) s (.ok receipt) v := by
+      unfold readPageAtAuthority; refine (Hydra.WP.EIO.bind_of_ok _ ok).trans ?_
+      dsimp only [Option.map, ExceptT.bindCont, ExceptT.mk]; rw [eq]; exact Hydra.WP.Triple.ok_of (by vcgen; rfl)
     have hval := (JournalAuthority.Wire.checked_value eq).2
     dsimp only [selected, readerAtAuthority, JournalAuthority.Wire.ofChecked, JournalAuthority.Reader.reader,
       JournalAuthority.Reader.mk]
-    rw [JournalAuthority.Box.get_wrap]
-    apply Hydra.WP.Triple.ok_of
-    unfold readOrThrow
-    vcgen
+    rw [JournalAuthority.Box.get_wrap]; apply Hydra.WP.Triple.ok_of; unfold readOrThrow; vcgen
     all_goals (rw [accepted] at *; simp_all)
 
 /-- The actual page reader returns the reconstructed result. For a
@@ -201,62 +177,43 @@ public theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
     (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline authority attempt start limit t u)
     (client : UsesClient endpoint deadline authority attempt start read reconstructionBytes)
-    (pull : Returns (ReportRanges.pull (request authority attempt start) (fuel reconstructionBytes)
-      (retryRange authority read) ReadError.invalidReply)
-      u (.ok (echo, result)) v) :
+    (pull : Returns (ReportRanges.pullM (request authority attempt start) (fuel reconstructionBytes)
+      (retryRange authority read) ReadError.invalidReply) u (.ok (echo, result)) v) :
     (selected endpoint authority reconstructionBytes).readPage attempt start limit s = .ok result v := by
   obtain ⟨_, _, _, _, _, _, _, identity, _⟩ := ReportRanges.pull_trace pull
-  rw [identity] at pull
-  unfold UsesClient at client
-  subst read
+  rw [identity] at pull; unfold UsesClient at client; subst read
   have pulled : Returns (readRanges endpoint deadline attempt start authority reconstructionBytes) u
       (.ok ((request authority attempt start).authority, result)) v := by
-    change (ExceptT.run ((readRangesM attempt start reconstructionBytes).run
-      ⟨endpoint, deadline, authority⟩)) u = _
-    unfold readRangesM
-    rw [readerT_exceptT_bind_read]
-    dsimp only [ReaderT.run, ExceptT.run, ExceptT.mk, request]
-    unfold readChunk at pull
+    change (ExceptT.run ((readRangesM attempt start reconstructionBytes).run ⟨endpoint, deadline, authority⟩)) u = _
+    unfold readRangesM; rw [readerT_exceptT_bind_read]; dsimp only [ReaderT.run, ExceptT.run, ExceptT.mk, request]
     exact ReportRanges.pull_mapError (fun offset (e : ReadError) => (offset, e))
       (fun msg => (0, ReadError.invalidReply msg)) pull
-  have ok := recovered (reconstructionBytes := reconstructionBytes) valid budget trace
-    (reply := .ok ((request authority attempt start).authority, result)) (v := v)
-    (.inl ⟨_, rfl, pulled⟩)
-  exact selected_ok (result := result) (authority := authority) ok
+  exact selected_ok (result := result) (authority := authority)
+    (recovered valid budget trace (.inl ⟨_, rfl, pulled⟩))
 
 /-- A refusal at report byte zero selects the component reader on the
 same call. Its checked echo and result reach the original page reader. -/
 public theorem record_linked {id : JournalAuthority.Id} {w : World} {status : _root_.Grpc.Status}
-    (valid : 0 < limit ∧ limit ≤ maxPageReports)
-    (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
+    (valid : 0 < limit ∧ limit ≤ maxPageReports) (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline (some id) attempt start limit t u)
     (refused : Returns (readRanges endpoint deadline attempt start (some id) reconstructionBytes)
-      u (.error (0, .status status)) w)
-    (code : status.code == .resourceExhausted)
+      u (.error (0, .status status)) w) (code : status.code == .resourceExhausted)
     (records : Returns (readRecord endpoint deadline attempt start (some id) reconstructionBytes status)
       w (.ok (some id.val, result)) v) :
-    (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =
-      .ok result v := by
-  have ok := recovered (reply := .ok (some id.val, result)) (reconstructionBytes := reconstructionBytes)
-    valid budget trace (.inr ⟨w, status, refused, .inl ⟨code, records⟩⟩)
-  exact selected_ok (authority := some id) ok
+    (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s = .ok result v :=
+  selected_ok (authority := some id) (recovered valid budget trace (.inr ⟨w, status, refused, .inl ⟨code, records⟩⟩))
 
 /-- A NOT_FOUND response at report byte zero selects the terminal method. This also
 covers an open page reached through that method's own fallback. -/
 public theorem terminal_linked {id : JournalAuthority.Id} {w : World} {status : _root_.Grpc.Status}
-    (valid : 0 < limit ∧ limit ≤ maxPageReports)
-    (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
+    (valid : 0 < limit ∧ limit ≤ maxPageReports) (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline (some id) attempt start limit t u)
     (missing : Returns (readRanges endpoint deadline attempt start (some id) reconstructionBytes)
-      u (.error (0, .status status)) w)
-    (code : status.code = .notFound)
+      u (.error (0, .status status)) w) (code : status.code = .notFound)
     (terminal : Returns (readTerminal endpoint deadline attempt start (some id) reconstructionBytes status)
       w (.ok (some id.val, result)) v) :
-    (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =
-      .ok result v := by
-  have ok := recovered (reply := .ok (some id.val, result)) (reconstructionBytes := reconstructionBytes)
-    valid budget trace (.inr ⟨w, status, missing, .inr ⟨code, terminal⟩⟩)
-  exact selected_ok (authority := some id) ok
+    (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s = .ok result v :=
+  selected_ok (authority := some id) (recovered valid budget trace (.inr ⟨w, status, missing, .inr ⟨code, terminal⟩⟩))
 
 /-- The journal reader preserves transport errors and describes other read failures. -/
 public def readerError : ReadError → IO.Error
@@ -268,98 +225,74 @@ private theorem selected_error {id : JournalAuthority.Id} {failure : ReadError}
       s (.error failure) v) :
     (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =
       .error (readerError failure) v := by
-  have rejected : Returns (readPageAtAuthority endpoint id attempt start limit reconstructionBytes)
-      s (.error failure) v := by
-    unfold readPageAtAuthority
-    refine (Hydra.WP.EIO.bind_of_ok _ failed).trans ?_
-    dsimp only [ExceptT.bindCont]
-    exact Hydra.WP.Triple.ok_of (by vcgen)
+  have rejected : Returns (readPageAtAuthority endpoint id attempt start limit reconstructionBytes) s (.error failure) v := by
+    unfold readPageAtAuthority; refine (Hydra.WP.EIO.bind_of_ok _ failed).trans ?_
+    dsimp only [ExceptT.bindCont]; exact Hydra.WP.Triple.ok_of (by vcgen)
   dsimp only [readerAtAuthority, JournalAuthority.Wire.ofChecked, JournalAuthority.Reader.reader,
     JournalAuthority.Reader.mk]
-  rw [JournalAuthority.Box.get_wrap]
-  apply Hydra.WP.Triple.error_of
-  unfold readOrThrow
-  vcgen
+  rw [JournalAuthority.Box.get_wrap]; apply Hydra.WP.Triple.error_of; unfold readOrThrow; vcgen
   all_goals (rw [rejected] at *; grind [readerError])
 
-/-- A failed terminal fallback propagates through the qualified reader
-at the last IO state of that fallback. -/
-public theorem terminal_failed {id : JournalAuthority.Id} {w : World} {failure : ReadError} {status : _root_.Grpc.Status}
-    (valid : 0 < limit ∧ limit ≤ maxPageReports)
+/-- A failed terminal fallback propagates through the qualified reader at the last IO state. -/
+public theorem terminal_failed {id : JournalAuthority.Id} {w : World} {failure : ReadError}
+    {status : _root_.Grpc.Status} (valid : 0 < limit ∧ limit ≤ maxPageReports)
     (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline (some id) attempt start limit t u)
     (missing : Returns (readRanges endpoint deadline attempt start (some id) reconstructionBytes)
-      u (.error (0, .status status)) w)
-    (code : status.code = .notFound)
+      u (.error (0, .status status)) w) (code : status.code = .notFound)
     (terminal : Returns (readTerminal endpoint deadline attempt start (some id) reconstructionBytes status)
       w (.error failure) v) :
     (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =
-      .error (readerError failure) v := by
-  exact selected_error (recovered valid budget trace
-    (.inr ⟨w, status, missing, .inr ⟨code, terminal⟩⟩))
+      .error (readerError failure) v :=
+  selected_error (recovered valid budget trace (.inr ⟨w, status, missing, .inr ⟨code, terminal⟩⟩))
 
 /-- Once the first source slice promised a seal, an unsuccessful outcome
 component fails the entire qualified read, even after a complete report. -/
 public theorem outcome_interrupted {id : JournalAuthority.Id} {w x y : World}
     {status : _root_.Grpc.Status} {first second : RecordHeader} {source report : ByteArray}
-    {failure : ReadError}
-    (valid : 0 < limit ∧ limit ≤ maxPageReports)
+    {failure : ReadError} (valid : 0 < limit ∧ limit ≤ maxPageReports)
     (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline (some id) attempt start limit t u)
     (refused : Returns (readRanges endpoint deadline attempt start (some id) reconstructionBytes)
-      u (.error (0, .status status)) w)
-    (code : status.code == .resourceExhausted)
+      u (.error (0, .status status)) w) (code : status.code == .resourceExhausted)
     (binding : Returns (readComponent endpoint deadline attempt start (some id) reconstructionBytes
-      status .source {}) w (.ok (first, source)) x)
-    (sealed : first.initial.isSome)
+      status .source {}) w (.ok (first, source)) x) (sealed : first.initial.isSome)
     (row : Returns (readComponent endpoint deadline attempt start (some id) reconstructionBytes
       status .report first) x (.ok (second, report)) y)
     (cut : Returns (readComponent endpoint deadline attempt start (some id) reconstructionBytes
       status .outcome second) y (.error failure) v) :
     (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =
-      .error (match failure with
-        | .transport cause => cause
-        | other => IO.userError other.message) v := by
+      .error (match failure with | .transport cause => cause | other => IO.userError other.message) v := by
   have records : Returns (readRecord endpoint deadline attempt start (some id) reconstructionBytes status)
       w (.error failure) v := by
-    unfold readRecord readRecordM
-    rw [readerT_exceptT_bind_read]
-    dsimp only [ReaderT.run, ExceptT.run]
+    unfold readRecord readRecordM; rw [readerT_exceptT_bind_read]
+    dsimp only [ReaderT.run, ExceptT.run, liftReadIO, ExceptT.mk]
     refine (Hydra.WP.EIO.bind_of_ok _ binding).trans ?_
     refine (Hydra.WP.EIO.bind_of_ok _ row).trans ?_
     have absent : first.initial.isNone = false := by simpa using sealed
     simp only [absent, Bool.false_eq_true, ↓reduceIte]
     refine (Hydra.WP.EIO.bind_of_ok _ cut).trans ?_
-    dsimp only [ExceptT.bindCont]
-    exact Hydra.WP.Triple.ok_of (by vcgen)
-  have failed := recovered (reply := .error failure) (reconstructionBytes := reconstructionBytes)
-    valid budget trace (.inr ⟨w, status, refused, .inl ⟨code, records⟩⟩)
-  have returned := selected_error failed
+    dsimp only [ExceptT.bindCont]; exact Hydra.WP.Triple.ok_of (by vcgen)
+  have returned := selected_error (recovered valid budget trace (.inr ⟨w, status, refused, .inl ⟨code, records⟩⟩))
   cases failure <;> exact returned
 
 open ReportRanges.History
 open Remote.PageHistory (Snapshot Applied)
 
-/-- The first unavailable response on a qualified suffix leaves exactly
-one read at the same offset, including when the second call fails. -/
-public theorem retry_unavailable {id : JournalAuthority.Id} {offset : Nat}
-    {status : _root_.Grpc.Status} (suffix : 0 < offset)
-    (unavailable : status.code == .unavailable)
+/-- The first unavailable response on a qualified suffix leaves exactly one read at that offset. -/
+public theorem retry_unavailable {id : JournalAuthority.Id} {offset : Nat} {status : _root_.Grpc.Status}
+    (suffix : 0 < offset) (unavailable : status.code == .unavailable)
     (first : Returns (read offset) s (.error (.status status)) t) :
     retryRange (some id) read offset s = read offset t := by
-  unfold retryRange
-  refine (Hydra.WP.EIO.bind_of_ok _ first).trans ?_
-  simp [suffix, unavailable]
+  unfold retryRange; refine (Hydra.WP.EIO.bind_of_ok _ first).trans ?_; simp [suffix, unavailable]
 
-/-- Return the original observation unchanged on a legacy read, at byte
-zero, or after any result other than an unavailable status. -/
+/-- Return the original observation unchanged on a legacy read, at byte zero, or on non-unavailable error. -/
 public theorem retry_other {offset : Nat} {reply : Except ReadError ReportRanges.Fragment}
     (first : Returns (read offset) s reply t)
     (stop : authority = none ∨ offset = 0 ∨
       ∀ status : _root_.Grpc.Status, reply = .error (.status status) → (status.code == .unavailable) = false) :
     Returns (retryRange authority read offset) s reply t := by
-  unfold Returns retryRange
-  refine (Hydra.WP.EIO.bind_of_ok _ first).trans ?_
+  unfold Returns retryRange; refine (Hydra.WP.EIO.bind_of_ok _ first).trans ?_
   cases reply with
   | ok => exact Hydra.WP.Triple.ok_of (by vcgen)
   | error error =>
@@ -371,45 +304,36 @@ public theorem retry_other {offset : Nat} {reply : Except ReadError ReportRanges
       · simp [other status rfl]; exact Hydra.WP.Triple.ok_of (by vcgen)
     | _ => exact Hydra.WP.Triple.ok_of (by vcgen)
 
-/-- Every successful range used a successful read at that exact offset.
-The only possible preceding observation is one unavailable status on a
-qualified suffix, followed immediately by that same read action. -/
+/-- Every successful range used a successful read at that exact offset, optionally after one UNAVAILABLE. -/
 public theorem retry_success {offset : Nat} {f : ReportRanges.Fragment}
     (ok : Returns (retryRange authority read offset) s (.ok f) u) :
     Returns (read offset) s (.ok f) u ∨
       ∃ status : _root_.Grpc.Status, authority.isSome ∧ 0 < offset ∧
         status.code == .unavailable ∧ ∃ t, Returns (read offset) s (.error (.status status)) t ∧
           Returns (read offset) t (.ok f) u := by
-  apply Hydra.WP.Triple.of_ok ok
-  unfold Returns retryRange
-  vcgen
-  all_goals grind
+  apply Hydra.WP.Triple.of_ok ok; unfold Returns retryRange; vcgen; all_goals grind
 
 /-- Delivery of each decoded success suffices even after a retry. -/
 public theorem retry_delivered {r : ReportRanges.Request}
-    {handler : Journal.ReportChunks ByteArray ByteArray} {metadata : Nat}
-    (wire : Delivered r read handler metadata) :
-    Delivered r (retryRange authority read) handler metadata := by
+    {handler : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)} {metadata : Nat}
+    (wire : Delivered r read handler metadata) : Delivered r (retryRange authority read) handler metadata := by
   intro offset before fragment after ok
   rcases retry_success ok with first | ⟨_, _, _, _, t, _, second⟩
   · exact wire offset before fragment after first
   · exact wire offset t fragment after second
 
-/-- With delivery and storage evidence for the actual chunk calls, an
-active poll accepts precisely the compatible page. Its one fresh row is
-the protected report, regardless of the original page limit. -/
+/-- With delivery and storage evidence for the actual chunk calls, an active poll accepts
+precisely the compatible page and appends the protected report. -/
 public theorem protected_fallback {cursor : Remote.Cursor ByteArray ByteArray ByteArray}
     {cut : Hydra.AuthorityPromotion.State ByteArray} {source report : ByteArray} {rows : List ByteArray}
-    {handler : Journal.ReportChunks ByteArray ByteArray} {metadata : Nat} {journal : Snapshot → Prop}
-    (active : cursor.outcome = none)
-    (valid : 0 < limit ∧ limit ≤ maxPageReports)
-    (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
+    {handler : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)}
+    {metadata : Nat} {journal : Snapshot → Prop} (active : cursor.outcome = none)
+    (valid : 0 < limit ∧ limit ≤ maxPageReports) (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline authority cursor.attempt cursor.next limit t u)
     (client : UsesClient endpoint deadline authority cursor.attempt cursor.next read reconstructionBytes)
-    (pull : Returns (ReportRanges.pull (request authority cursor.attempt cursor.next) (fuel reconstructionBytes)
+    (pull : Returns (ReportRanges.pullM (request authority cursor.attempt cursor.next) (fuel reconstructionBytes)
       (retryRange authority read) ReadError.invalidReply) u (.ok (echo, result)) v)
-    (covered : source :: rows <+: cut.protectedLog)
-    (stored : rows[cursor.next]? = some report)
+    (covered : source :: rows <+: cut.protectedLog) (stored : rows[cursor.next]? = some report)
     (wire : Delivered (request authority cursor.attempt cursor.next) read handler metadata)
     (storage : Reads (request authority cursor.attempt cursor.next) handler metadata cut journal) :
     ∃ snap, journal snap ∧ Applied cut snap ∧ snap.source = source ∧ rows <+: snap.rows ∧
@@ -422,59 +346,49 @@ public theorem protected_fallback {cursor : Remote.Cursor ByteArray ByteArray By
     protected_poll (cursor := cursor) covered stored (retry_delivered wire) storage pull
       (linked valid budget trace client pull) active
   refine ⟨snap, auth, applied, binding, prefixRows, iff, ?_⟩
-  intro p ok
-  obtain ⟨fresh, pushed, next, terminal, _⟩ := advance p ok
-  exact ⟨fresh, pushed, next, terminal⟩
+  intro p ok; obtain ⟨fresh, pushed, next, terminal, _⟩ := advance p ok; exact ⟨fresh, pushed, next, terminal⟩
 
 open Remote.PageHistory (Writes Entry)
 open Hydra.AuthorityPromotion (State)
 
-/-- A successful qualified range pull following actual page refusals.
-For these coordinates each decoded success needs delivery to the given
-handler and each returned chunk must reflect a snapshot above the same
-protected journal cut. The snapshots and server IO states may differ. -/
-public def Ranged (state : State Entry) (handler : Journal.ReportChunks ByteArray ByteArray)
+/-- A successful qualified range pull following actual page refusals, with delivery
+and snapshot serving evidence above a common protected cut. -/
+public def Ranged (state : State Entry)
+    (handler : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray))
     (metadata : Nat) (endpoint : Endpoint) (id : JournalAuthority.Id)
     (attempt : Journal.Attempt) (start limit reconstructionBytes : Nat) (s v : World) : Prop :=
   let r := request (some id) attempt start
-  (0 < limit ∧ limit ≤ maxPageReports) ∧
-  ∃ deadline t u read echo result,
+  (0 < limit ∧ limit ≤ maxPageReports) ∧ ∃ deadline t u read echo result,
     Returns (liftM endpoint.deadline : IO Nat) s deadline t ∧
     Exhausted endpoint deadline (some id) attempt start limit t u ∧
     UsesClient endpoint deadline (some id) attempt start read reconstructionBytes ∧
-    Returns (ReportRanges.pull r (fuel reconstructionBytes) (retryRange (some id) read)
+    Returns (ReportRanges.pullM r (fuel reconstructionBytes) (retryRange (some id) read)
       ReadError.invalidReply) u (.ok (echo, result)) v ∧
     Delivered r read handler metadata ∧
     ∀ offset a chunk b, Returns (handler attempt start offset r.limit metadata) a (.chunk chunk) b →
       ∃ snap, Remote.PageHistory.Served state attempt snap ∧
         ReportRanges.History.readChunk r snap.source snap.rows snap.terminal offset = some chunk
 
-/-- The payload projection forgets the attempt header and seal. It is
-used only with separately supplied serving evidence for this attempt. -/
+/-- The payload projection forgets the attempt header and seal. -/
 public def payload (source : ByteArray) (written : List ByteArray) : State ByteArray :=
   ⟨⟨0, source :: written⟩, source :: written, List.prefix_rfl⟩
 
-/-- Every snapshot served above the typed acknowledgement cut supplies
-the payload prefix needed for replay, including after a lost append. -/
+/-- Every snapshot served above the typed acknowledgement cut supplies the payload prefix needed for replay. -/
 public theorem applied {state : State Entry} {producer x y source written outcome snap}
     (writes : Writes state producer attempt source x written outcome y)
     (served : Remote.PageHistory.Served state attempt snap) :
     Remote.PageHistory.Applied (payload source written) snap := by
-  let cut := payload source written
-  obtain ⟨same, pre, _⟩ := writes.prefix served
-  have prefixRows : cut.protectedLog <+: snap.source :: snap.rows := by
-    rw [same]
-    exact List.cons_prefix_cons.mpr ⟨rfl, pre⟩
-  let candidate : Hydra.Semantics.FencedCell.Cell (List ByteArray) := ⟨1, snap.source :: snap.rows⟩
-  have move : cut.CanPromote candidate := ⟨Nat.lt_succ_self 0, prefixRows⟩
-  exact ⟨_, _, .single (.promote _ candidate move), rfl, prefixRows, List.prefix_rfl⟩
+  let cut := payload source written; obtain ⟨same, pre, _⟩ := writes.prefix served
+  have prefixRows : cut.protectedLog <+: snap.source :: snap.rows := by rw [same]; exact List.cons_prefix_cons.mpr ⟨rfl, pre⟩
+  exact ⟨_, _, .single (.promote _ ⟨1, snap.source :: snap.rows⟩ ⟨Nat.lt_succ_self 0, prefixRows⟩),
+    rfl, prefixRows, List.prefix_rfl⟩
 
 /-- The qualified reader returns the protected report. For a single
 unmarked page the same native range calls witness the open relay. -/
 public theorem acknowledged_relay {state : State Entry} {id : JournalAuthority.Id}
-    {producer x y source written outcome value handler metadata}
-    (writes : Writes state producer attempt source x written outcome y)
-    (stored : written[start]? = some value)
+    {producer x y source written outcome value metadata}
+    {handler : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)}
+    (writes : Writes state producer attempt source x written outcome y) (stored : written[start]? = some value)
     (routed : Ranged state handler metadata endpoint id attempt start limit reconstructionBytes s v) :
     ∃ snap, Remote.PageHistory.Served state attempt snap ∧ snap.rows[start]? = some value ∧
       (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =
@@ -482,29 +396,24 @@ public theorem acknowledged_relay {state : State Entry} {id : JournalAuthority.I
       (limit = 1 → snap.terminal = none →
         OpenRelay (payload source written) (Remote.PageHistory.Served state attempt)
           (some id.val) (readerAtAuthority endpoint id reconstructionBytes).reader attempt start s v) := by
-  obtain ⟨valid, deadline, t, u, read, echo, result,
-    budget, trace, client, pulled, delivered, storage⟩ := routed
-  let cut := payload source written
-  have observed : Reads (request (some id) attempt start) handler metadata cut
+  obtain ⟨valid, deadline, t, u, read, echo, result, budget, trace, client, pulled, delivered, storage⟩ := routed
+  have observed : Reads (request (some id) attempt start) handler metadata (payload source written)
       (Remote.PageHistory.Served state attempt) := by
-    intro offset a chunk b success
-    obtain ⟨snap, served, slice⟩ := storage offset a chunk b success
-    refine ⟨snap, served, applied writes served, slice⟩
+    intro offset a chunk b success; obtain ⟨snap, served, slice⟩ := storage offset a chunk b success
+    exact ⟨snap, served, applied writes served, slice⟩
   obtain ⟨_, snap, served, _, _, _, exactRow, page⟩ :=
     protected_pull (source := source) (rows := written) List.prefix_rfl stored
       (retry_delivered delivered) observed pulled
-  rw [page] at pulled
-  have returned := linked valid budget trace client pulled
-  refine ⟨snap, served, exactRow, returned, ?_⟩
-  rintro rfl unmarked
+  rw [page] at pulled; have returned := linked valid budget trace client pulled
+  refine ⟨snap, served, exactRow, returned, ?_⟩; rintro rfl unmarked
   exact ⟨_, _, _, handler, metadata, _, _, _, _, _, _, rfl, rfl, rfl,
     retry_delivered delivered, observed, pulled, returned, unmarked⟩
 
 /-- The ordinary page observation, including sealed snapshots. -/
 public theorem acknowledged {state : State Entry} {id : JournalAuthority.Id}
-    {producer x y source written outcome value handler metadata}
-    (writes : Writes state producer attempt source x written outcome y)
-    (stored : written[start]? = some value)
+    {producer x y source written outcome value metadata}
+    {handler : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)}
+    (writes : Writes state producer attempt source x written outcome y) (stored : written[start]? = some value)
     (routed : Ranged state handler metadata endpoint id attempt start limit reconstructionBytes s v) :
     ∃ snap, Remote.PageHistory.Served state attempt snap ∧ snap.rows[start]? = some value ∧
       (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =

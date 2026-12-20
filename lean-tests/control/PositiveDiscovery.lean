@@ -45,7 +45,7 @@ private def require (condition : Bool) (message : String) : IO Unit :=
 private def document (root outputBasename : String) : IO DerivationJson.Document :=
   IO.ofExcept ((DerivationJson.parse (graph root outputBasename)).mapError (IO.userError ∘ reprStr))
 
-open Hydra.Evaluator.ReportRanges (Request Fragment pull)
+open Hydra.Evaluator.ReportRanges (Request Fragment pullM)
 open Hydra.Controller.NamedEvaluationMaterialization (Rule selectedOutputs)
 open Hydra.Controller.ReportMaterialization.Core (notify)
 
@@ -53,7 +53,7 @@ open Hydra.Controller.ReportMaterialization.Core (notify)
 private def ranges (ordinal : Nat) (line : String) (edit : Fragment → Fragment := id) := do
   let bytes := line.toUTF8
   let req : Request := ⟨some "producer", attempt, ordinal, (bytes.size + 1) / 2⟩
-  pull req 2 (fun offset => do
+  pullM (m := IO) req 2 (fun offset => do
     let fragment : Fragment := ⟨req.authority, ⟨attempt, ordinal, offset, ⟨bytes.size, binding⟩,
       none, bytes.extract offset (offset + req.limit)⟩⟩
     return .ok (if offset == 0 then fragment else edit fragment)) id

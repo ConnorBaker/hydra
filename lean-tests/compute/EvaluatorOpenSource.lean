@@ -74,9 +74,12 @@ private def rollover (sqlite exe : String) (db : System.FilePath) : IO Unit := d
     ten.resolve ()
     done.resolve ())
   let pages := Grpc.registerBounded _root_.Grpc.Server.empty (SQLiteJournal.readBounded sqlite db none)
-  let server := Grpc.registerChunks pages (SQLiteJournal.reportChunks sqlite db)
-  let server := Grpc.registerTerminalChunks server (SQLiteJournal.terminalChunks sqlite db none)
-  let server := Grpc.registerRecordChunks server (SQLiteJournal.recordChunks sqlite db none)
+  let handlers : Grpc.BlobHandlers := {
+    report? := some (SQLiteJournal.reportChunks sqlite db)
+    terminal? := some (SQLiteJournal.terminalChunks sqlite db none)
+    record? := some (SQLiteJournal.recordChunks sqlite db none)
+  }
+  let server := Grpc.registerBlobChunks pages handlers
   let server := Grpc.Start.register server service
   try
     withPeer server fun ep => do
@@ -91,10 +94,11 @@ private def rollover (sqlite exe : String) (db : System.FilePath) : IO Unit := d
       require (rpc.code == .notFound) "lost old peer refusal"
     let offsets ← IO.mkRef (#[] : Array Nat)
     let read := SQLiteJournal.openSourceChunks sqlite db none
-    let current := Grpc.registerOpenSourceChunks server (fun a n off limit budget => do
-      offsets.modify (·.push off)
-      if (← offsets.get).size == 2 then throw (IO.userError "lost source suffix")
-      read a n off limit budget) none binding.size
+    let current := Grpc.registerBlobChunks server { handlers with
+      openSource? := some fun a n off limit budget => do
+        offsets.modify (·.push off)
+        if (← offsets.get).size == 2 then throw (IO.userError "lost source suffix")
+        read a n off limit budget } none binding.size
     withPeer current fun ep => do
       let .error (.status rpc) ← Grpc.readPage ep attempt 10 1
         | throw (IO.userError "returned a partial source")
@@ -119,18 +123,22 @@ private def movement (sqlite : String) (db : System.FilePath) : IO Unit := do
   let binding := ByteArray.mk (Array.replicate (Grpc.maxPageBytes + 1) 255)
   require ((← store.begin attempt binding) == .created) "missing protected begin"
   let pages := Grpc.registerBounded _root_.Grpc.Server.empty (SQLiteJournal.readBounded sqlite db (some id)) (some id)
-  let server := Grpc.registerChunks pages handle.reportChunks (some id)
-  let server := Grpc.registerTerminalChunks server (SQLiteJournal.terminalChunks sqlite db (some id)) (some id)
-  let server := Grpc.registerRecordChunks server (SQLiteJournal.recordChunks sqlite db (some id)) (some id)
   let read := SQLiteJournal.openSourceChunks sqlite db (some id)
+  let authHandlers : Grpc.BlobHandlers := {
+    report? := some handle.reportChunks
+    terminal? := some (SQLiteJournal.terminalChunks sqlite db (some id))
+    record? := some (SQLiteJournal.recordChunks sqlite db (some id))
+    openSource? := some read
+  }
   -- Same snapshot label and length, but the last callback violates the
   -- stored slice contract. A source-bound cursor must refuse this page.
-  let changed := Grpc.registerOpenSourceChunks server (fun a n off limit budget => do
-    let result ← read a n off limit budget
-    if off != Grpc.maxPageBytes then return result
-    let .chunk c := result | throw (IO.userError "missing last source byte")
-    require (c.bytes.data == #[255]) "wrong stored source tail"
-    return .chunk { c with bytes := ⟨#[7]⟩ }) (some id)
+  let changed := Grpc.registerBlobChunks pages { authHandlers with
+    openSource? := some fun a n off limit budget => do
+      let result ← read a n off limit budget
+      if off != Grpc.maxPageBytes then return result
+      let .chunk c := result | throw (IO.userError "missing last source byte")
+      require (c.bytes.data == #[255]) "wrong stored source tail"
+      return .chunk { c with bytes := ⟨#[7]⟩ } } (some id)
   withPeer changed fun ep => do
     let .page p ← (Grpc.readerAtAuthority ep id).reader.readPage attempt 0 1
       | throw (IO.userError "expected the altered source to pass range checks")
@@ -140,10 +148,10 @@ private def movement (sqlite : String) (db : System.FilePath) : IO Unit := do
     let .error .wrongSource := cursor.acceptPage p 1
       | throw (IO.userError "expected rejection of the altered source")
   let expired := Grpc.registerBounded _root_.Grpc.Server.empty (fun _ _ _ _ => pure (some (.expired 1))) (some id)
-  withPeer (Grpc.registerOpenSourceChunks expired read (some id)) fun ep => do
+  withPeer (Grpc.registerBlobChunks expired { authHandlers with openSource? := some read } (some id)) fun ep => do
     let .expired 1 ← (Grpc.readerAtAuthority ep id).reader.readPage attempt 0 1
       | throw (IO.userError "expired position became a page")
-  withPeer (Grpc.registerOpenSourceChunks server read (some id) (binding.size - 1)) fun ep => do
+  withPeer (Grpc.registerBlobChunks pages authHandlers (some id) (binding.size - 1)) fun ep => do
     let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 0 1
       | throw (IO.userError "exceeded server budget")
     require (rpc.code == .resourceExhausted) "wrong source refusal"
@@ -151,17 +159,18 @@ private def movement (sqlite : String) (db : System.FilePath) : IO Unit := do
   let marker : Journal.Terminal ByteArray := ⟨1, "done".toUTF8⟩
   let change ← IO.mkRef false
   let offsets ← IO.mkRef (#[] : Array Nat)
-  let current := Grpc.registerOpenSourceChunks server (fun a n off limit budget => do
-    require (a == attempt && limit == Grpc.maxChunkBytes && budget == Grpc.maxReportBytes)
-      "wrong open source attempt, chunk limit or server budget"
-    if n == 0 then offsets.modify (·.push off)
-    let result ← read a n off limit budget
-    if off == 0 && (← change.get) then
-      if n == 0 then
-        require ((← store.append attempt 0 row) == .appended) "missing append"
-      else
-        require ((← store.seal attempt marker) == .sealed) "missing seal"
-    return result) (some id)
+  let current := Grpc.registerBlobChunks pages { authHandlers with
+    openSource? := some fun a n off limit budget => do
+      require (a == attempt && limit == Grpc.maxChunkBytes && budget == Grpc.maxReportBytes)
+        "wrong open source attempt, chunk limit or server budget"
+      if n == 0 then offsets.modify (·.push off)
+      let result ← read a n off limit budget
+      if off == 0 && (← change.get) then
+        if n == 0 then
+          require ((← store.append attempt 0 row) == .appended) "missing append"
+        else
+          require ((← store.seal attempt marker) == .sealed) "missing seal"
+      return result } (some id)
   withPeer current fun ep => do
     let reader := (Grpc.readerAtAuthority ep id).reader
     let .unknown ← reader.readPage ⟨42, 7⟩ 0 1 | throw (IO.userError "invented unknown attempt")

@@ -82,29 +82,42 @@ private theorem decode {snap : Snapshot} {report : ByteArray} {offset : Nat}
     unfold Blob at payload
     simp [pure_bind, rangeReply, parseOrdinal, Snapshot.terminal, closed, src, len, data, width, inside, n, payload]
 
-private theorem reads_at (rows : RangeRows executable database authority r metadata start journal) :
-    Reads r (reportChunksAt executable database authority) metadata start journal := by
-  intro offset u chunk v ok
-  unfold reportChunksAt at ok
-  dsimp only at ok
+private theorem runRangeQuery_ok {Header Seal : Type}
+    {executable database : System.FilePath} {authority : Option JournalAuthority.Id}
+    {offset limit : Nat} {query : String} {invalid : IO.Error}
+    {decode : List String → IO (Journal.BlobChunkResult Header Seal)}
+    {u v : World} {c : Journal.BlobChunk Header Seal}
+    (ok : Returns (runRangeQuery executable database authority offset limit query invalid decode)
+      u (.chunk c) v) :
+    0 < limit ∧ offset + limit < 9223372036854775807 ∧
+      ∃ text w, Returns (JournalAuthority.SQLite.transaction executable database authority query) u text w ∧
+        text.splitOn ":" ≠ ["absent"] ∧ text.splitOn ":" ≠ ["large"] ∧
+        text.splitOn ":" ≠ ["metadata-too-large"] ∧
+        Returns (decode (text.splitOn ":")) w (.chunk c) v := by
+  unfold runRangeQuery at ok; dsimp only at ok
   split at ok
   · rename_i within
     simp only [Bool.and_eq_true, decide_eq_true_eq] at within
     obtain ⟨text, w, selected, received⟩ := returns_bind ok
-    have raw : Selected executable database authority r offset metadata (text.splitOn ":") :=
-      ⟨u, w, text, selected, rfl⟩
-    rcases rows offset _ within.1 within.2 raw with missing | tooBig |
-      ⟨snap, report, source, size, bytes, ending, authentic, applied, stored, inside,
-        fields, src, len, data, tail⟩
-    · rw [missing] at received
-      cases (returns_pure received).1
-    · rw [tooBig] at received
-      cases (returns_pure received).1
-    · rw [fields, decode inside src len data tail] at received
-      cases (returns_pure received).1
-      exact ⟨snap, authentic, applied, by simp [readChunk, stored, inside]⟩
+    refine ⟨within.1, within.2, text, w, selected, ?_, ?_, ?_, ?_⟩
+    all_goals first
+      | (intro h; rw [h] at received; cases (returns_pure received).1)
+      | (split at received <;> first | cases (returns_pure received).1 | exact received)
   · obtain ⟨_, _, thrown, _⟩ := returns_bind ok
     exact absurd thrown returns_throw
+
+private theorem reads_at (rows : RangeRows executable database authority r metadata start journal) :
+    Reads r (reportChunksAt executable database authority) metadata start journal := by
+  intro offset u chunk v ok
+  obtain ⟨pos, within, text, w, selected, ne1, _, ne3, received⟩ := runRangeQuery_ok ok
+  rcases rows offset _ pos within ⟨u, w, text, selected, rfl⟩ with missing | tooBig |
+    ⟨snap, report, source, size, bytes, ending, authentic, applied, stored, inside,
+      fields, src, len, data, tail⟩
+  · exact absurd missing ne1
+  · exact absurd tooBig ne3
+  · rw [fields, decode inside src len data tail] at received
+    cases (returns_pure received).1
+    exact ⟨snap, authentic, applied, by simp [readChunk, stored, inside]⟩
 
 variable {attempt : Journal.Attempt} {ordinal limit : Nat}
 
@@ -170,39 +183,28 @@ public theorem protected_open_slice {source : ByteArray} {offset : Nat}
     (ok : Returns (openSourceChunks executable database authority attempt ordinal offset limit metadata)
       u (.chunk c) v) :
     (∃ reports, journal ⟨source, reports, none⟩ ∧ reports.length = ordinal) ∧
-    c.sourceSize = source.size ∧ c.bytes = source.extract offset (offset + limit) := by
-  unfold openSourceChunks at ok
-  dsimp only at ok
-  split at ok
-  · rename_i within
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at within
-    obtain ⟨text, w, selected, received⟩ := returns_bind ok
-    rcases rows offset _ within.1 within.2 ⟨u, w, text, selected, rfl⟩ with missing | tooBig |
-      ⟨⟨actual, reports, outcome⟩, size, tag, payload, authentic, ⟨finish, epoch, steps, applied⟩,
-       count, opened, fields, len, data⟩
-    · rw [missing] at received
-      cases (returns_pure received).1
-    · rw [tooBig] at received
-      cases (returns_pure received).1
-    · have fixed := covered.trans (State.served_prefix_of_steps steps applied)
-      obtain ⟨tail, eq⟩ := fixed
-      change source :: tail = actual :: reports at eq
-      obtain ⟨rfl, rfl⟩ := List.cons.inj eq
-      change outcome = none at opened
-      subst outcome
-      refine ⟨⟨tail, authentic, count⟩, ?_⟩
-      unfold Blob at data
-      rw [fields] at received
-      simp only [parseOrdinal, len, pure_bind] at received
-      obtain ⟨_, _, _, received⟩ := returns_bind received
-      simp only [pure_bind, data] at received
-      split at received
-      · cases (returns_pure received).1
-        exact ⟨rfl, rfl⟩
-      · obtain ⟨_, _, thrown, _⟩ := returns_bind received
-        exact absurd thrown returns_throw
-  · obtain ⟨_, _, thrown, _⟩ := returns_bind ok
-    exact absurd thrown returns_throw
+    c.header.sourceSize = source.size ∧ c.bytes = source.extract offset (offset + limit) := by
+  obtain ⟨pos, within, text, w, selected, ne1, ne2, _, received⟩ := runRangeQuery_ok ok
+  rcases rows offset _ pos within ⟨u, w, text, selected, rfl⟩ with missing | tooBig |
+    ⟨⟨actual, reports, outcome⟩, size, tag, payload, authentic, ⟨finish, epoch, steps, applied⟩,
+     count, opened, fields, len, data⟩
+  · exact absurd missing ne1
+  · exact absurd tooBig ne2
+  · obtain ⟨tail, eq⟩ := covered.trans (State.served_prefix_of_steps steps applied)
+    change source :: tail = actual :: reports at eq
+    obtain ⟨rfl, rfl⟩ := List.cons.inj eq
+    change outcome = none at opened
+    subst outcome
+    refine ⟨⟨tail, authentic, count⟩, ?_⟩
+    unfold Blob at data
+    rw [fields] at received
+    simp only [parseOrdinal, len, pure_bind] at received
+    obtain ⟨_, _, _, received⟩ := returns_bind received
+    simp only [pure_bind, data] at received
+    split at received
+    · cases (returns_pure received).1; exact ⟨rfl, rfl⟩
+    · obtain ⟨_, _, thrown, _⟩ := returns_bind received
+      exact absurd thrown returns_throw
 
 /-- A component SELECT under the requested authority, including the selected
 column, report position, byte interval and reconstruction budget. -/
@@ -259,43 +261,34 @@ public theorem record_slice {field : Journal.RecordField} {offset : Nat}
       c = ⟨attempt, ordinal, offset, ⟨field, snap.source.size, report.size, recordId (snap.source, report)⟩,
           snap.outcome.map (fun y => ⟨snap.rows.length, y.size, outcomeId y⟩),
           value.extract offset (offset + limit)⟩ := by
-  unfold recordChunks at ok
-  dsimp only at ok
-  split at ok
-  · rename_i within
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at within
-    obtain ⟨text, w, selected, received⟩ := returns_bind ok
-    rcases rows field offset _ within.1 within.2 ⟨u, w, text, selected, rfl⟩ with missing | tooBig |
-      ⟨snap, report, value, s, r, token, payload, ending, authentic, stored, chosen,
-        fields, src, len, label, data, tail⟩
-    · rw [missing] at received
-      cases (returns_pure received).1
-    · rw [tooBig] at received
-      cases (returns_pure received).1
-    · refine ⟨snap, report, value, authentic, stored, chosen, ?_⟩
-      unfold Blob at data label
-      rw [fields] at received
-      unfold RecordEnding at tail
-      cases sealed : snap.outcome
-      case' none =>
-        rw [sealed] at tail
-        change ending = ["open"] at tail
-        subst ending
-        simp only [parseOrdinal, src, len, label, data, pure_bind] at received
-      case' some y =>
-        rw [sealed] at tail
-        obtain ⟨count, size, digest, rfl, n, total, hash⟩ := tail
-        unfold Blob at hash
-        simp only [parseOrdinal, src, len, label, data, n, total, hash, pure_bind] at received
+  obtain ⟨pos, within, text, w, selected, ne1, ne2, _, received⟩ := runRangeQuery_ok ok
+  rcases rows field offset _ pos within ⟨u, w, text, selected, rfl⟩ with missing | tooBig |
+    ⟨snap, report, value, s, r, token, payload, ending, authentic, stored, chosen,
+      fields, src, len, label, data, tail⟩
+  · exact absurd missing ne1
+  · exact absurd tooBig ne2
+  · refine ⟨snap, report, value, authentic, stored, chosen, ?_⟩
+    unfold Blob at data label
+    rw [fields] at received
+    unfold RecordEnding at tail
+    cases sealed : snap.outcome
+    case' none =>
+      rw [sealed] at tail
+      change ending = ["open"] at tail
+      subst ending
+      simp only [parseOrdinal, src, len, label, data, pure_bind] at received
+    case' some y =>
+      rw [sealed] at tail
+      obtain ⟨count, size, digest, rfl, n, total, hash⟩ := tail
+      unfold Blob at hash
+      simp only [parseOrdinal, src, len, label, data, n, total, hash, pure_bind] at received
+    all_goals
+      repeat' split at received
       all_goals
-        repeat' split at received
-        all_goals
-          first
-          | cases (returns_pure received).1; rfl
-          | obtain ⟨_, _, thrown, _⟩ := returns_bind received
-            exact absurd thrown returns_throw
-          | exact absurd received returns_throw
-  · obtain ⟨_, _, thrown, _⟩ := returns_bind ok
-    exact absurd thrown returns_throw
+        first
+        | cases (returns_pure received).1; rfl
+        | obtain ⟨_, _, thrown, _⟩ := returns_bind received
+          exact absurd thrown returns_throw
+        | exact absurd received returns_throw
 
 end Hydra.Evaluator.SQLiteJournal

@@ -33,8 +33,8 @@ public abbrev Reply := Option String × ReportChunk ByteArray ByteArray
 contents of the authoritative journal. -/
 @[expose] public def Matches (q : Call) (reply : Reply) : Prop :=
   reply.1 = q.authority ∧ reply.2.attempt = q.attempt ∧ reply.2.ordinal = q.ordinal ∧
-    reply.2.offset = q.offset ∧ 0 < q.limit ∧ q.offset ≤ reply.2.size ∧
-    reply.2.bytes.size = min q.limit (reply.2.size - q.offset)
+    reply.2.offset = q.offset ∧ 0 < q.limit ∧ q.offset ≤ reply.2.header.size ∧
+    reply.2.bytes.size = min q.limit (reply.2.header.size - q.offset)
 
 /-- The bytes delivered in chronological order. -/
 @[expose] public def payload (replies : List Reply) : ByteArray :=

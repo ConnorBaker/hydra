@@ -87,8 +87,11 @@ public structure BlobChunk (Header Seal : Type) where
 
 /-- Observe one bounded blob range, or report why it could not be read. -/
 public inductive BlobChunkResult (Header Seal : Type) where
+  /-- The requested attempt, ordinal, or byte offset is absent. -/
   | absent
+  /-- The stored payload or metadata exceeds the configured budget. -/
   | tooLarge
+  /-- A valid slice starting at the requested byte offset. -/
   | chunk (value : BlobChunk Header Seal)
 
 /-- Read one retained blob range starting at a byte offset. -/
@@ -107,33 +110,14 @@ metadata come from the snapshot that supplied this range. -/
 public abbrev ReportChunk (Source Outcome : Type) :=
   BlobChunk (ReportHeader Source) (Terminal Outcome)
 
-/-- The full stored length of the report. -/
-@[expose] public def ReportChunk.size {Source Outcome : Type}
-    (c : ReportChunk Source Outcome) : Nat :=
-  c.header.size
-
-/-- The original binding of the attempt. -/
-@[expose] public def ReportChunk.source {Source Outcome : Type}
-    (c : ReportChunk Source Outcome) : Source :=
-  c.header.source
-
-/-- Observe one range, or report why it could not be read. -/
-public inductive ReportChunkResult (Source Outcome : Type) where
-  | absent
-  | metadataTooLarge
-  | chunk (value : ReportChunk Source Outcome)
-
-/-- Read one already retained report, starting at a byte offset. The last
-two arguments bound the report slice and the combined source and outcome
-bytes read by the adapter. A read supplies no producer authority. -/
-public abbrev ReportChunks (Source Outcome : Type) :=
-  Attempt → Nat → Nat → Nat → Nat → IO (ReportChunkResult Source Outcome)
-
 /-- Metadata for a bounded slice of the immutable source followed by the
 terminal outcome at the exclusive end of a sealed attempt. -/
 public structure TerminalHeader where
+  /-- Total size in bytes of the encoded source binding. -/
   sourceSize : Nat
+  /-- Total size in bytes of the encoded terminal outcome. -/
   outcomeSize : Nat
+  /-- Stable snapshot identifier binding both components. -/
   snapshot : ByteArray
 
 /-- A bounded slice of the immutable source followed by the terminal outcome
@@ -141,29 +125,13 @@ at the exclusive end of a sealed attempt. The snapshot identity must remain
 stable for these exact values and distinguish changes to either component. -/
 public abbrev TerminalChunk := BlobChunk TerminalHeader Empty
 
-@[expose] public def TerminalChunk.reportCount (c : TerminalChunk) : Nat :=
-  c.ordinal
-
-@[expose] public def TerminalChunk.sourceSize (c : TerminalChunk) : Nat :=
-  c.header.sourceSize
-
-@[expose] public def TerminalChunk.outcomeSize (c : TerminalChunk) : Nat :=
-  c.header.outcomeSize
-
-@[expose] public def TerminalChunk.snapshot (c : TerminalChunk) : ByteArray :=
-  c.header.snapshot
-
-/-- An open attempt or a different terminal count supplies no such page. -/
-public abbrev TerminalChunkResult := BlobChunkResult TerminalHeader Empty
-
-/-- Read the terminal at a fixed attempt and exclusive count. The remaining
-arguments are byte offset, maximum slice length and maximum combined length. -/
-public abbrev TerminalChunks := BlobChunks TerminalHeader Empty
-
 /-- Each retained component has its own byte cursor. -/
 public inductive RecordField where
+  /-- The immutable input source binding. -/
   | source
+  /-- The ordinal's evaluation report bytes. -/
   | report
+  /-- The sealed terminal outcome bytes. -/
   | outcome
   deriving BEq, ReflBEq, LawfulBEq, DecidableEq
 
@@ -193,135 +161,23 @@ identifies the immutable source and report together. Sealing cannot change
 that pair. A seal has its own identity and may appear during the pull. -/
 public abbrev RecordChunk := BlobChunk RecordBlobHeader RecordSeal
 
-@[expose] public def RecordChunk.field (c : RecordChunk) : RecordField :=
-  c.header.field
-
-@[expose] public def RecordChunk.sourceSize (c : RecordChunk) : Nat :=
-  c.header.sourceSize
-
-@[expose] public def RecordChunk.reportSize (c : RecordChunk) : Nat :=
-  c.header.reportSize
-
-@[expose] public def RecordChunk.snapshot (c : RecordChunk) : ByteArray :=
-  c.header.snapshot
-
 /-- The requested component's exact size, absent for an unsealed outcome. -/
 @[expose] public def RecordChunk.size? (c : RecordChunk) : Option Nat :=
-  match c.field with
-  | .source => some c.sourceSize
-  | .report => some c.reportSize
+  match c.header.field with
+  | .source => some c.header.sourceSize
+  | .report => some c.header.reportSize
   | .outcome => c.terminal.map (·.outcomeSize)
-
-public abbrev RecordChunkResult := BlobChunkResult RecordBlobHeader RecordSeal
-
-/-- Read an ordinal's component at a byte offset with a slice limit. The
-last bound applies separately to the report and to the source plus outcome. -/
-public abbrev RecordChunks := Attempt → Nat → RecordField → Nat → Nat → Nat → IO RecordChunkResult
 
 /-- Metadata for a source slice from an open attempt at its exact next ordinal. -/
 public structure OpenSourceHeader where
+  /-- Total size in bytes of the encoded source binding. -/
   sourceSize : Nat
+  /-- Snapshot identifier of the immutable source bytes. -/
   snapshot : ByteArray
 
 /-- A source slice from an open attempt at its exact next ordinal.
 The snapshot identifies the immutable bytes of the full source. -/
 public abbrev OpenSourceChunk := BlobChunk OpenSourceHeader Empty
-
-@[expose] public def OpenSourceChunk.nextOrdinal (c : OpenSourceChunk) : Nat :=
-  c.ordinal
-
-@[expose] public def OpenSourceChunk.sourceSize (c : OpenSourceChunk) : Nat :=
-  c.header.sourceSize
-
-@[expose] public def OpenSourceChunk.snapshot (c : OpenSourceChunk) : ByteArray :=
-  c.header.snapshot
-
-/-- No slice is available when the attempt is absent, has moved beyond
-the supplied ordinal, is behind it, or has sealed. -/
-public abbrev OpenSourceChunkResult := BlobChunkResult OpenSourceHeader Empty
-
-/-- Read the source at an exact open frontier. The remaining arguments
-are byte offset, maximum slice length and maximum source length. -/
-public abbrev OpenSourceChunks := BlobChunks OpenSourceHeader Empty
-
-/-- Header types that carry a byte length for the source binding. -/
-public class HasSourceSize (Header : Type) where
-  sourceSize : Header → Nat
-
-/-- Header types that carry a backend snapshot identifier. -/
-public class HasSnapshot (Header : Type) where
-  snapshot : Header → ByteArray
-
-public instance : HasSourceSize TerminalHeader := ⟨TerminalHeader.sourceSize⟩
-public instance : HasSourceSize RecordBlobHeader := ⟨RecordBlobHeader.sourceSize⟩
-public instance : HasSourceSize OpenSourceHeader := ⟨OpenSourceHeader.sourceSize⟩
-
-public instance : HasSnapshot TerminalHeader := ⟨TerminalHeader.snapshot⟩
-public instance : HasSnapshot RecordBlobHeader := ⟨RecordBlobHeader.snapshot⟩
-public instance : HasSnapshot OpenSourceHeader := ⟨OpenSourceHeader.snapshot⟩
-
-@[expose] public def BlobChunk.size {Source Seal : Type}
-    (c : BlobChunk (ReportHeader Source) Seal) : Nat :=
-  c.header.size
-
-@[expose] public def BlobChunk.source {Source Seal : Type}
-    (c : BlobChunk (ReportHeader Source) Seal) : Source :=
-  c.header.source
-
-@[expose] public def BlobChunk.sourceSize {Header Seal : Type} [HasSourceSize Header]
-    (c : BlobChunk Header Seal) : Nat :=
-  HasSourceSize.sourceSize c.header
-
-@[expose] public def BlobChunk.snapshot {Header Seal : Type} [HasSnapshot Header]
-    (c : BlobChunk Header Seal) : ByteArray :=
-  HasSnapshot.snapshot c.header
-
-@[expose] public def BlobChunk.reportCount {Seal : Type}
-    (c : BlobChunk TerminalHeader Seal) : Nat :=
-  c.ordinal
-
-@[expose] public def BlobChunk.outcomeSize {Seal : Type}
-    (c : BlobChunk TerminalHeader Seal) : Nat :=
-  c.header.outcomeSize
-
-@[expose] public def BlobChunk.field {Seal : Type}
-    (c : BlobChunk RecordBlobHeader Seal) : RecordField :=
-  c.header.field
-
-@[expose] public def BlobChunk.reportSize {Seal : Type}
-    (c : BlobChunk RecordBlobHeader Seal) : Nat :=
-  c.header.reportSize
-
-@[expose] public def BlobChunk.size? (c : RecordChunk) : Option Nat :=
-  c.size?
-
-@[expose] public def BlobChunk.nextOrdinal {Seal : Type}
-    (c : BlobChunk OpenSourceHeader Seal) : Nat :=
-  c.ordinal
-
-/-- Accumulated byte buffer and header state across one bounded range pull. -/
-public structure PullSession (Header : Type) where
-  header : Header
-  bytes : ByteArray
-
-/-- Start a bounded pull at byte zero with the given initial header state. -/
-@[expose] public def PullSession.start {Header : Type} (header : Header) : PullSession Header :=
-  ⟨header, .empty⟩
-
-/-- Drive a bounded range pull up to `fuel` steps until a step completes or fails. -/
-@[expose] public def PullSession.pull {Header ε α : Type}
-    (fuel : Nat) (initial : PullSession Header) (exhausted : ε)
-    (step : PullSession Header → IO (Except ε (Sum (PullSession Header) α))) :
-    IO (Except ε α) :=
-  go fuel initial
-where
-  go : Nat → PullSession Header → IO (Except ε α)
-    | 0, _ => pure (.error exhausted)
-    | n + 1, s => do
-      match ← step s with
-      | .error e => return .error e
-      | .ok (.inl next) => go n next
-      | .ok (.inr done) => return .ok done
 
 /-- Appending a range of the same immutable report at the current byte
 cursor preserves the exact retained prefix. -/

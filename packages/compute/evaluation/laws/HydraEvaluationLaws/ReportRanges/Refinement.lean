@@ -20,7 +20,7 @@ open Hydra.Protocol.EvaluationPages (Cursor Accepts)
 offset must be a slice of the same retained report. -/
 @[expose] public def Supplies (r : Request) (source report : ByteArray) (f : Fragment) : Prop :=
   f.echo = r.authority → f.chunk.attempt = r.attempt → f.chunk.ordinal = r.ordinal →
-    f.chunk.source = source ∧ f.chunk.size = report.size ∧
+    f.chunk.header.source = source ∧ f.chunk.header.size = report.size ∧
       f.chunk.bytes = report.extract f.chunk.offset (f.chunk.offset + r.limit)
 
 variable {r : Request} {fs : List Fragment} {s : Session r} {source report : ByteArray}
@@ -40,7 +40,7 @@ public theorem Session.checked {next : Session r} {f : Fragment}
     (accepted : s.accept f = some next) :
     f.echo = r.authority ∧ f.chunk.attempt = r.attempt ∧ f.chunk.ordinal = r.ordinal ∧
     f.chunk.offset = s.bytes.size ∧ 0 < r.limit ∧
-    next.bytes.size = min (s.bytes.size + r.limit) f.chunk.size := by
+    next.bytes.size = min (s.bytes.size + r.limit) f.chunk.header.size := by
   unfold Session.accept at accepted
   split at accepted
   · rename_i valid
@@ -92,7 +92,7 @@ public theorem Trace.position (trace : Trace r fs s) {f : Fragment} (mem : f ∈
 
 private theorem accept_header {next : Session r} {f : Fragment}
     (accepted : s.accept f = some next) :
-    next.header = some (s.header.getD ⟨f.chunk.source, f.chunk.size, f.chunk.terminal⟩) := by
+    next.header = some (s.header.getD ⟨f.chunk.header.source, f.chunk.header.size, f.chunk.terminal⟩) := by
   unfold Session.accept at accepted
   split at accepted
   · cases accepted; rfl
@@ -103,7 +103,7 @@ every subsequent accepted transition. -/
 public theorem Trace.first_header {later : List Fragment} {first : Fragment}
     (trace : Trace r (later ++ [first]) s) :
     first.chunk.offset = 0 ∧
-      s.header = some ⟨first.chunk.source, first.chunk.size, first.chunk.terminal⟩ := by
+      s.header = some ⟨first.chunk.header.source, first.chunk.header.size, first.chunk.terminal⟩ := by
   have run := trace_iff_mtr.mp trace
   rw [List.reverse_append, List.reverse_singleton, List.singleton_append] at run
   obtain ⟨next, accepted, rest⟩ := Cslib.LTS.MTr.cons_iff.mp run
@@ -119,7 +119,7 @@ binding and seal from offset zero. Later markers cannot promote an open
 page to a sealed one. -/
 public theorem Trace.first_snapshot {later : List Fragment} {first : Fragment}
     (trace : Trace r (later ++ [first]) s) (done : s.finish = some page) :
-    page.source = first.chunk.source ∧ page.terminal = first.chunk.terminal := by
+    page.source = first.chunk.header.source ∧ page.terminal = first.chunk.terminal := by
   unfold Session.finish at done
   rw [trace.first_header.2] at done
   simp only at done

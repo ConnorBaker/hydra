@@ -8,15 +8,9 @@ package hydra.evaluator.v1;
 // Name the generated file's final scope `end hydra_evaluator_v1` for the pinned Lean parser.
 service ReportPages {
   rpc ReadPage(PageRequest) returns (PageReply);
-  rpc ReadReportChunk(ReportChunkRequest) returns (ReportChunkReply);
   rpc ReadPageAtAuthority(AuthorityPageRequest) returns (AuthorityPageReply);
-  rpc ReadReportChunkAtAuthority(AuthorityChunkRequest) returns (AuthorityChunkReply);
-  rpc ReadTerminalChunk(TerminalChunkRequest) returns (TerminalChunkReply);
-  rpc ReadTerminalChunkAtAuthority(AuthorityTerminalRequest) returns (AuthorityTerminalReply);
-  rpc ReadRecordChunk(RecordChunkRequest) returns (RecordChunkReply);
-  rpc ReadRecordChunkAtAuthority(AuthorityRecordRequest) returns (AuthorityRecordReply);
-  rpc ReadOpenSourceChunk(OpenSourceChunkRequest) returns (OpenSourceChunkReply);
-  rpc ReadOpenSourceChunkAtAuthority(AuthorityOpenSourceRequest) returns (AuthorityOpenSourceReply);
+  rpc ReadBlobChunk(BlobChunkRequest) returns (BlobChunkReply);
+  rpc ReadBlobChunkAtAuthority(AuthorityBlobChunkRequest) returns (AuthorityBlobChunkReply);
 }
 
 // Identifiers and ordinals are canonical unsigned decimal strings.
@@ -64,28 +58,7 @@ message Terminal {
   bytes outcome = 2;
 }
 
-message ReportChunkRequest {
-  string invocation = 1;
-  string attempt = 2;
-  string ordinal = 3;
-  string offset = 4; // Byte offset within the one retained report.
-  uint32 limit = 5;  // Maximum returned report bytes.
-}
-
-message ReportChunkReply {
-  string invocation = 1;
-  string attempt = 2;
-  string ordinal = 3;
-  string offset = 4;
-  string report_size = 5; // Total byte size of this ordinal's stored report.
-  bytes source = 6;
-  bytes payload = 7;
-  // Seal visible at this range read. The reconstructed page retains the
-  // terminal observation from offset zero even if a later range sees a seal.
-  Terminal terminal = 8;
-}
-
-// Guarded reads keep the original page and chunk formats inside distinct
+// Guarded reads keep the original page and blob encodings inside distinct
 // envelopes. Use the generated encoding throughout, including nested
 // messages. Both fields are required even for an unknown attempt.
 message AuthorityPageRequest {
@@ -96,101 +69,48 @@ message AuthorityPageReply {
   string authority = 9;
   PageReply reply = 11;
 }
-message AuthorityChunkRequest {
-  string authority = 9;
-  ReportChunkRequest request = 12;
-}
-message AuthorityChunkReply {
-  string authority = 9;
-  ReportChunkReply reply = 13;
+
+enum BlobKind {
+  BLOB_KIND_UNSPECIFIED = 0;
+  REPORT = 1;
+  TERMINAL = 2;
+  RECORD_SOURCE = 3;
+  RECORD_REPORT = 4;
+  RECORD_OUTCOME = 5;
+  OPEN_SOURCE = 6;
 }
 
-// Request the sealed page at its exclusive report bound. The byte cursor
-// ranges over the exact source followed by the original terminal outcome.
-message TerminalChunkRequest {
-  string invocation = 1;
-  string attempt = 2;
-  string report_count = 3;
-  string offset = 4;
-  uint32 limit = 5;
-}
-message TerminalChunkReply {
-  string invocation = 1;
-  string attempt = 2;
-  string report_count = 3;
-  string offset = 4;
-  string source_size = 5;
-  string outcome_size = 6;
-  // A stable, nonempty snapshot identifier binding both recorded values.
-  bytes snapshot = 7;
-  bytes payload = 8;
-}
-message AuthorityTerminalRequest {
-  string authority = 9;
-  TerminalChunkRequest request = 14;
-}
-message AuthorityTerminalReply {
-  string authority = 9;
-  TerminalChunkReply reply = 15;
-}
-
-// One report and its associated metadata. Each component has its own
-// byte cursor. Source offset zero fixes the returned seal observation.
-message RecordChunkRequest {
-  string invocation = 1;
-  string attempt = 2;
-  string ordinal = 3;
-  uint32 component = 4; // 1 source, 2 report, 3 outcome
+message BlobChunkRequest {
+  BlobKind kind = 1;
+  string invocation = 2;
+  string attempt = 3;
+  string ordinal = 4;
   string offset = 5;
   uint32 limit = 6;
 }
-message RecordChunkReply {
-  string invocation = 1;
-  string attempt = 2;
-  string ordinal = 3;
-  uint32 component = 4;
+
+message BlobChunkReply {
+  BlobKind kind = 1;
+  string invocation = 2;
+  string attempt = 3;
+  string ordinal = 4;
   string offset = 5;
-  string source_size = 6;
-  string report_size = 7;
-  bytes snapshot = 8; // Stable identifier for the source and report.
-  // All three seal fields absent while open, all three present once sealed.
-  string report_count = 9;
-  string outcome_size = 10;
-  bytes outcome_snapshot = 11;
-  bytes payload = 12;
-}
-message AuthorityRecordRequest {
-  string authority = 9;
-  RecordChunkRequest request = 16;
-}
-message AuthorityRecordReply {
-  string authority = 9;
-  RecordChunkReply reply = 17;
+  string primary_size = 6;
+  string secondary_size = 7;
+  bytes source = 8;
+  Terminal terminal = 9;
+  string report_count = 10;
+  string outcome_size = 11;
+  bytes outcome_snapshot = 12;
+  bytes payload = 13;
 }
 
-// The journal is still open at exactly next_ordinal. No report or seal
-// accompanies this source. A changed frontier invalidates a partial pull.
-message OpenSourceChunkRequest {
-  string invocation = 1;
-  string attempt = 2;
-  string next_ordinal = 3;
-  string offset = 4;
-  uint32 limit = 5;
-}
-message OpenSourceChunkReply {
-  string invocation = 1;
-  string attempt = 2;
-  string next_ordinal = 3;
-  string offset = 4;
-  string source_size = 5;
-  bytes snapshot = 6;
-  bytes payload = 7;
-}
-message AuthorityOpenSourceRequest {
+message AuthorityBlobChunkRequest {
   string authority = 9;
-  OpenSourceChunkRequest request = 18;
+  BlobChunkRequest request = 12;
 }
-message AuthorityOpenSourceReply {
+
+message AuthorityBlobChunkReply {
   string authority = 9;
-  OpenSourceChunkReply reply = 19;
+  BlobChunkReply reply = 13;
 }

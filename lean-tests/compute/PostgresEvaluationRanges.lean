@@ -14,10 +14,10 @@ private def require (condition : Bool) (message : String) : IO Unit := do
 private structure Reads where
   store : Store ByteArray ByteArray ByteArray
   bounded : Nat → Attempt → Nat → Nat → IO (Option Grpc.PageWire.BytesResult)
-  reports : ReportChunks ByteArray ByteArray
-  records : RecordChunks
-  terminal : TerminalChunks
-  frontier : OpenSourceChunks
+  reports : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray)
+  records : Attempt → Nat → RecordField → Nat → Nat → Nat → IO (BlobChunkResult RecordBlobHeader RecordSeal)
+  terminal : BlobChunks TerminalHeader Empty
+  frontier : BlobChunks OpenSourceHeader Empty
 
 private def small : Attempt := ⟨18446744073709551615, 7⟩
 
@@ -31,7 +31,7 @@ private def exercise (r : Reads) : IO Unit := do
   let .tooLarge ← r.frontier small 0 0 2 3 | throw (IO.userError "oversized open source")
   let .absent ← r.frontier small 0 5 2 3 | throw (IO.userError "open offset must precede budget")
   let .chunk src ← r.frontier small 0 1 3 4 | throw (IO.userError "absent open source")
-  require (src.bytes == binding.extract 1 4 && src.sourceSize == 4) "open source bytes"
+  require (src.bytes == binding.extract 1 4 && src.header.sourceSize == 4) "open source bytes"
   require ((← r.store.append small 0 report) == .appended) "missing report"
   let .absent ← r.frontier small 0 0 2 4 | throw (IO.userError "stale open frontier")
   let .absent ← r.records small 0 .outcome 0 1 7 | throw (IO.userError "premature outcome")
@@ -50,16 +50,16 @@ private def exercise (r : Reads) : IO Unit := do
   let .none ← r.bounded 6 small 2 1 | throw (IO.userError "ignored metadata allowance")
   let some (.page last) ← r.bounded 7 small 2 1 | throw (IO.userError "no exact end")
   require (last = ⟨small, binding, 2, #[], some marker⟩) "wrong sealed end"
-  let .metadataTooLarge ← r.reports small 0 0 1 6 | throw (IO.userError "oversized metadata")
+  let .tooLarge ← r.reports small 0 0 1 6 | throw (IO.userError "oversized metadata")
   let .chunk row ← r.reports small 0 4 9 7 | throw (IO.userError "no partial suffix")
-  require (row.bytes == report.extract 4 6 && row.source == binding && row.terminal == some marker)
+  require (row.bytes == report.extract 4 6 && row.header.source == binding && row.terminal == some marker)
     "wrong report suffix"
   let .chunk empty ← r.reports small 0 6 1 7 | throw (IO.userError "no empty end")
   require empty.bytes.isEmpty "nonempty end"
   let .absent ← r.reports small 0 4294967296 1 7 | throw (IO.userError "past-end offset wrapped")
   let .tooLarge ← r.records small 0 .report 0 1 6 | throw (IO.userError "ignored seal allowance")
   let .chunk after ← r.records small 0 .outcome 0 3 7 | throw (IO.userError "missing outcome")
-  require (before.snapshot == after.snapshot && after.bytes == outcome &&
+  require (before.header.snapshot == after.header.snapshot && after.bytes == outcome &&
     after.terminal.any (fun stamp => stamp.reportCount == 2 && stamp.outcomeSize == 3))
     "seal changed the record identity"
   let .absent ← r.terminal small 1 0 1 7 | throw (IO.userError "wrong terminal count")
@@ -67,8 +67,8 @@ private def exercise (r : Reads) : IO Unit := do
   let .tooLarge ← r.terminal small 2 8 1 6 | throw (IO.userError "sealed budget must precede offset")
   let .chunk split ← r.terminal small 2 3 3 7 | throw (IO.userError "missing split")
   let .chunk suffix ← r.terminal small 2 5 3 7 | throw (IO.userError "missing terminal suffix")
-  require (split.bytes == (binding ++ outcome).extract 3 6 && split.sourceSize == 4 &&
-    suffix.bytes == outcome.extract 1 3 && suffix.snapshot == split.snapshot) "wrong split or suffix"
+  require (split.bytes == (binding ++ outcome).extract 3 6 && split.header.sourceSize == 4 &&
+    suffix.bytes == outcome.extract 1 3 && suffix.header.snapshot == split.header.snapshot) "wrong split or suffix"
   let blank : Attempt := ⟨0, 0⟩
   require ((← r.store.begin blank .empty) == .created &&
     (← r.store.append blank 0 .empty) == .appended &&
@@ -121,16 +121,17 @@ private def openReplay {id : JournalAuthority.Id} (psql : System.FilePath)
   let frontier ← IO.mkRef (#[] : Array Nat)
   let closing ← IO.mkRef false
   let pages := Grpc.registerBounded _root_.Grpc.Server.empty peer.readBounded (some id)
-  let ranges := Grpc.registerChunks pages peer.reportChunks (some id)
-  let ends := Grpc.registerTerminalChunks ranges (fun key count offset limit budget => do
-    terminal.modify (·.push offset)
-    peer.terminalChunks key count offset limit budget) (some id)
-  let server := Grpc.registerOpenSourceChunks ends (fun key next offset limit budget => do
-    frontier.modify (·.push offset)
-    let result ← peer.openSourceChunks key next offset limit budget
-    if offset == 0 && (← closing.get) then
-      require ((← writer.store.«seal» attempt marker) == .sealed) "could not seal between ranges"
-    return result) (some id)
+  let server := Grpc.registerBlobChunks pages
+    { report? := some peer.reportChunks
+      terminal? := some fun key count offset limit budget => do
+        terminal.modify (·.push offset)
+        peer.terminalChunks key count offset limit budget
+      openSource? := some fun key next offset limit budget => do
+        frontier.modify (·.push offset)
+        let result ← peer.openSourceChunks key next offset limit budget
+        if offset == 0 && (← closing.get) then
+          require ((← writer.store.«seal» attempt marker) == .sealed) "could not seal between ranges"
+        return result } (some id)
   let expected : Page ByteArray ByteArray ByteArray := ⟨attempt, source, 0, #[], none⟩
   let offsets := #[0, m, 2*m, 3*m, 4*m]
   withPeer server fun ep => do
@@ -173,13 +174,14 @@ private def terminalReplay {id : JournalAuthority.Id} (psql : System.FilePath)
   let epoch ← IO.mkRef config.epoch
   let serve := fun (h : PostgresJournal.Protected id) (promote : Bool) =>
     let pages := Grpc.registerBounded _root_.Grpc.Server.empty h.readBounded (some id)
-    let ranges := Grpc.registerChunks pages h.reportChunks (some id)
-    Grpc.registerTerminalChunks ranges (fun key count offset limit budget => do
-      seen.modify (·.push offset)
-      let result ← h.terminalChunks key count offset limit budget
-      if promote && offset == 0 then
-        epoch.set (← PostgresJournal.advance psql config id (some Grpc.maxReportBytes))
-      return result) (some id)
+    Grpc.registerBlobChunks pages
+      { report? := some h.reportChunks
+        terminal? := some fun key count offset limit budget => do
+          seen.modify (·.push offset)
+          let result ← h.terminalChunks key count offset limit budget
+          if promote && offset == 0 then
+            epoch.set (← PostgresJournal.advance psql config id (some Grpc.maxReportBytes))
+          return result } (some id)
   let expected : Page ByteArray ByteArray ByteArray := ⟨attempt, source, 0, #[], some marker⟩
   let poll := fun ep => Remote.poll
     ((Grpc.readerAtAuthority ep id).verifyPage _root_.id expected).reader (.initial attempt source) 1
@@ -213,14 +215,15 @@ private def replay {id : JournalAuthority.Id} (psql : System.FilePath) (config :
   let seen ← IO.mkRef (#[] : Array (RecordField × Nat))
   let serve := fun (h : PostgresJournal.Protected id) (interrupt : Bool) =>
     let pages := Grpc.registerBounded _root_.Grpc.Server.empty h.readBounded (some id)
-    let ranges := Grpc.registerChunks pages h.reportChunks (some id)
-    let sealedEnd := Grpc.registerTerminalChunks ranges h.terminalChunks (some id)
-    let ends := Grpc.registerOpenSourceChunks sealedEnd h.openSourceChunks (some id)
-    Grpc.registerRecordChunks ends (fun key ordinal field offset limit budget => do
-      seen.modify (·.push (field, offset))
-      let result ← h.recordChunks key ordinal field offset limit budget
-      if interrupt && field == .report && offset == m then throw (IO.userError "lost range")
-      return result) (some id)
+    Grpc.registerBlobChunks pages
+      { report? := some h.reportChunks
+        terminal? := some h.terminalChunks
+        openSource? := some h.openSourceChunks
+        record? := some fun key ordinal field offset limit budget => do
+          seen.modify (·.push (field, offset))
+          let result ← h.recordChunks key ordinal field offset limit budget
+          if interrupt && field == .report && offset == m then throw (IO.userError "lost range")
+          return result } (some id)
   let peer ← PostgresJournal.openProtected psql config id Grpc.maxReportBytes (some Grpc.maxReportBytes)
   let cursor ← withPeer (serve peer true) fun ep => do
     let reader := Grpc.readerAtAuthority ep id

@@ -112,71 +112,6 @@ def Terminal.decode (b : ByteArray) : Except String Terminal := do
     outcome := (Proto.Wire.fieldBytes? fields 2).getD ByteArray.empty
   }
 
-structure ReportChunkRequest where
-  invocation : String := ""
-  attempt : String := ""
-  ordinal : String := ""
-  offset : String := ""
-  limit : UInt32 := 0
-  deriving Inhabited
-
-def ReportChunkRequest.encode (m : ReportChunkRequest) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.ordinal.isEmpty then acc := Proto.Wire.encodeString acc 3 m.ordinal
-    if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 4 m.offset
-    if m.limit != 0 then acc := Proto.Wire.encodeUInt32 acc 5 m.limit
-    return acc
-
-def ReportChunkRequest.decode (b : ByteArray) : Except String ReportChunkRequest := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    invocation := (Proto.Wire.fieldString? fields 1).getD ""
-    attempt := (Proto.Wire.fieldString? fields 2).getD ""
-    ordinal := (Proto.Wire.fieldString? fields 3).getD ""
-    offset := (Proto.Wire.fieldString? fields 4).getD ""
-    limit := (Proto.Wire.fieldUInt32? fields 5).getD 0
-  }
-
-structure ReportChunkReply where
-  invocation : String := ""
-  attempt : String := ""
-  ordinal : String := ""
-  offset : String := ""
-  report_size : String := ""
-  source : ByteArray := ByteArray.empty
-  payload : ByteArray := ByteArray.empty
-  terminal : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def ReportChunkReply.encode (m : ReportChunkReply) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.ordinal.isEmpty then acc := Proto.Wire.encodeString acc 3 m.ordinal
-    if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 4 m.offset
-    if !m.report_size.isEmpty then acc := Proto.Wire.encodeString acc 5 m.report_size
-    if !m.source.isEmpty then acc := Proto.Wire.encodeBytes acc 6 m.source
-    if !m.payload.isEmpty then acc := Proto.Wire.encodeBytes acc 7 m.payload
-    if !m.terminal.isEmpty then acc := Proto.Wire.encodeBytes acc 8 m.terminal
-    return acc
-
-def ReportChunkReply.decode (b : ByteArray) : Except String ReportChunkReply := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    invocation := (Proto.Wire.fieldString? fields 1).getD ""
-    attempt := (Proto.Wire.fieldString? fields 2).getD ""
-    ordinal := (Proto.Wire.fieldString? fields 3).getD ""
-    offset := (Proto.Wire.fieldString? fields 4).getD ""
-    report_size := (Proto.Wire.fieldString? fields 5).getD ""
-    source := (Proto.Wire.fieldBytes? fields 6).getD ByteArray.empty
-    payload := (Proto.Wire.fieldBytes? fields 7).getD ByteArray.empty
-    terminal := (Proto.Wire.fieldBytes? fields 8).getD ByteArray.empty
-  }
-
 structure AuthorityPageRequest where
   authority : String := ""
   request : ByteArray := ByteArray.empty
@@ -215,363 +150,125 @@ def AuthorityPageReply.decode (b : ByteArray) : Except String AuthorityPageReply
     reply := (Proto.Wire.fieldBytes? fields 11).getD ByteArray.empty
   }
 
-structure AuthorityChunkRequest where
-  authority : String := ""
-  request : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def AuthorityChunkRequest.encode (m : AuthorityChunkRequest) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
-    if !m.request.isEmpty then acc := Proto.Wire.encodeBytes acc 12 m.request
-    return acc
-
-def AuthorityChunkRequest.decode (b : ByteArray) : Except String AuthorityChunkRequest := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    authority := (Proto.Wire.fieldString? fields 9).getD ""
-    request := (Proto.Wire.fieldBytes? fields 12).getD ByteArray.empty
-  }
-
-structure AuthorityChunkReply where
-  authority : String := ""
-  reply : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def AuthorityChunkReply.encode (m : AuthorityChunkReply) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
-    if !m.reply.isEmpty then acc := Proto.Wire.encodeBytes acc 13 m.reply
-    return acc
-
-def AuthorityChunkReply.decode (b : ByteArray) : Except String AuthorityChunkReply := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    authority := (Proto.Wire.fieldString? fields 9).getD ""
-    reply := (Proto.Wire.fieldBytes? fields 13).getD ByteArray.empty
-  }
-
-structure TerminalChunkRequest where
-  invocation : String := ""
-  attempt : String := ""
-  report_count : String := ""
-  offset : String := ""
-  limit : UInt32 := 0
-  deriving Inhabited
-
-def TerminalChunkRequest.encode (m : TerminalChunkRequest) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.report_count.isEmpty then acc := Proto.Wire.encodeString acc 3 m.report_count
-    if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 4 m.offset
-    if m.limit != 0 then acc := Proto.Wire.encodeUInt32 acc 5 m.limit
-    return acc
-
-def TerminalChunkRequest.decode (b : ByteArray) : Except String TerminalChunkRequest := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    invocation := (Proto.Wire.fieldString? fields 1).getD ""
-    attempt := (Proto.Wire.fieldString? fields 2).getD ""
-    report_count := (Proto.Wire.fieldString? fields 3).getD ""
-    offset := (Proto.Wire.fieldString? fields 4).getD ""
-    limit := (Proto.Wire.fieldUInt32? fields 5).getD 0
-  }
-
-structure TerminalChunkReply where
-  invocation : String := ""
-  attempt : String := ""
-  report_count : String := ""
-  offset : String := ""
-  source_size : String := ""
-  outcome_size : String := ""
-  snapshot : ByteArray := ByteArray.empty
-  payload : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def TerminalChunkReply.encode (m : TerminalChunkReply) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.report_count.isEmpty then acc := Proto.Wire.encodeString acc 3 m.report_count
-    if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 4 m.offset
-    if !m.source_size.isEmpty then acc := Proto.Wire.encodeString acc 5 m.source_size
-    if !m.outcome_size.isEmpty then acc := Proto.Wire.encodeString acc 6 m.outcome_size
-    if !m.snapshot.isEmpty then acc := Proto.Wire.encodeBytes acc 7 m.snapshot
-    if !m.payload.isEmpty then acc := Proto.Wire.encodeBytes acc 8 m.payload
-    return acc
-
-def TerminalChunkReply.decode (b : ByteArray) : Except String TerminalChunkReply := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    invocation := (Proto.Wire.fieldString? fields 1).getD ""
-    attempt := (Proto.Wire.fieldString? fields 2).getD ""
-    report_count := (Proto.Wire.fieldString? fields 3).getD ""
-    offset := (Proto.Wire.fieldString? fields 4).getD ""
-    source_size := (Proto.Wire.fieldString? fields 5).getD ""
-    outcome_size := (Proto.Wire.fieldString? fields 6).getD ""
-    snapshot := (Proto.Wire.fieldBytes? fields 7).getD ByteArray.empty
-    payload := (Proto.Wire.fieldBytes? fields 8).getD ByteArray.empty
-  }
-
-structure AuthorityTerminalRequest where
-  authority : String := ""
-  request : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def AuthorityTerminalRequest.encode (m : AuthorityTerminalRequest) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
-    if !m.request.isEmpty then acc := Proto.Wire.encodeBytes acc 14 m.request
-    return acc
-
-def AuthorityTerminalRequest.decode (b : ByteArray) : Except String AuthorityTerminalRequest := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    authority := (Proto.Wire.fieldString? fields 9).getD ""
-    request := (Proto.Wire.fieldBytes? fields 14).getD ByteArray.empty
-  }
-
-structure AuthorityTerminalReply where
-  authority : String := ""
-  reply : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def AuthorityTerminalReply.encode (m : AuthorityTerminalReply) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
-    if !m.reply.isEmpty then acc := Proto.Wire.encodeBytes acc 15 m.reply
-    return acc
-
-def AuthorityTerminalReply.decode (b : ByteArray) : Except String AuthorityTerminalReply := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    authority := (Proto.Wire.fieldString? fields 9).getD ""
-    reply := (Proto.Wire.fieldBytes? fields 15).getD ByteArray.empty
-  }
-
-structure RecordChunkRequest where
+structure BlobChunkRequest where
+  kind : UInt32 := 0
   invocation : String := ""
   attempt : String := ""
   ordinal : String := ""
-  component : UInt32 := 0
   offset : String := ""
   limit : UInt32 := 0
   deriving Inhabited
 
-def RecordChunkRequest.encode (m : RecordChunkRequest) : ByteArray :=
+def BlobChunkRequest.encode (m : BlobChunkRequest) : ByteArray :=
   Id.run do
     let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.ordinal.isEmpty then acc := Proto.Wire.encodeString acc 3 m.ordinal
-    if m.component != 0 then acc := Proto.Wire.encodeUInt32 acc 4 m.component
+    if m.kind != 0 then acc := Proto.Wire.encodeUInt32 acc 1 m.kind
+    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 2 m.invocation
+    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 3 m.attempt
+    if !m.ordinal.isEmpty then acc := Proto.Wire.encodeString acc 4 m.ordinal
     if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 5 m.offset
     if m.limit != 0 then acc := Proto.Wire.encodeUInt32 acc 6 m.limit
     return acc
 
-def RecordChunkRequest.decode (b : ByteArray) : Except String RecordChunkRequest := do
+def BlobChunkRequest.decode (b : ByteArray) : Except String BlobChunkRequest := do
   let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
   return {
-    invocation := (Proto.Wire.fieldString? fields 1).getD ""
-    attempt := (Proto.Wire.fieldString? fields 2).getD ""
-    ordinal := (Proto.Wire.fieldString? fields 3).getD ""
-    component := (Proto.Wire.fieldUInt32? fields 4).getD 0
+    kind := (Proto.Wire.fieldUInt32? fields 1).getD 0
+    invocation := (Proto.Wire.fieldString? fields 2).getD ""
+    attempt := (Proto.Wire.fieldString? fields 3).getD ""
+    ordinal := (Proto.Wire.fieldString? fields 4).getD ""
     offset := (Proto.Wire.fieldString? fields 5).getD ""
     limit := (Proto.Wire.fieldUInt32? fields 6).getD 0
   }
 
-structure RecordChunkReply where
+structure BlobChunkReply where
+  kind : UInt32 := 0
   invocation : String := ""
   attempt : String := ""
   ordinal : String := ""
-  component : UInt32 := 0
   offset : String := ""
-  source_size : String := ""
-  report_size : String := ""
-  snapshot : ByteArray := ByteArray.empty
+  primary_size : String := ""
+  secondary_size : String := ""
+  source : ByteArray := ByteArray.empty
+  terminal : ByteArray := ByteArray.empty
   report_count : String := ""
   outcome_size : String := ""
   outcome_snapshot : ByteArray := ByteArray.empty
   payload : ByteArray := ByteArray.empty
   deriving Inhabited
 
-def RecordChunkReply.encode (m : RecordChunkReply) : ByteArray :=
+def BlobChunkReply.encode (m : BlobChunkReply) : ByteArray :=
   Id.run do
     let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.ordinal.isEmpty then acc := Proto.Wire.encodeString acc 3 m.ordinal
-    if m.component != 0 then acc := Proto.Wire.encodeUInt32 acc 4 m.component
+    if m.kind != 0 then acc := Proto.Wire.encodeUInt32 acc 1 m.kind
+    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 2 m.invocation
+    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 3 m.attempt
+    if !m.ordinal.isEmpty then acc := Proto.Wire.encodeString acc 4 m.ordinal
     if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 5 m.offset
-    if !m.source_size.isEmpty then acc := Proto.Wire.encodeString acc 6 m.source_size
-    if !m.report_size.isEmpty then acc := Proto.Wire.encodeString acc 7 m.report_size
-    if !m.snapshot.isEmpty then acc := Proto.Wire.encodeBytes acc 8 m.snapshot
-    if !m.report_count.isEmpty then acc := Proto.Wire.encodeString acc 9 m.report_count
-    if !m.outcome_size.isEmpty then acc := Proto.Wire.encodeString acc 10 m.outcome_size
-    if !m.outcome_snapshot.isEmpty then acc := Proto.Wire.encodeBytes acc 11 m.outcome_snapshot
-    if !m.payload.isEmpty then acc := Proto.Wire.encodeBytes acc 12 m.payload
+    if !m.primary_size.isEmpty then acc := Proto.Wire.encodeString acc 6 m.primary_size
+    if !m.secondary_size.isEmpty then acc := Proto.Wire.encodeString acc 7 m.secondary_size
+    if !m.source.isEmpty then acc := Proto.Wire.encodeBytes acc 8 m.source
+    if !m.terminal.isEmpty then acc := Proto.Wire.encodeBytes acc 9 m.terminal
+    if !m.report_count.isEmpty then acc := Proto.Wire.encodeString acc 10 m.report_count
+    if !m.outcome_size.isEmpty then acc := Proto.Wire.encodeString acc 11 m.outcome_size
+    if !m.outcome_snapshot.isEmpty then acc := Proto.Wire.encodeBytes acc 12 m.outcome_snapshot
+    if !m.payload.isEmpty then acc := Proto.Wire.encodeBytes acc 13 m.payload
     return acc
 
-def RecordChunkReply.decode (b : ByteArray) : Except String RecordChunkReply := do
+def BlobChunkReply.decode (b : ByteArray) : Except String BlobChunkReply := do
   let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
   return {
-    invocation := (Proto.Wire.fieldString? fields 1).getD ""
-    attempt := (Proto.Wire.fieldString? fields 2).getD ""
-    ordinal := (Proto.Wire.fieldString? fields 3).getD ""
-    component := (Proto.Wire.fieldUInt32? fields 4).getD 0
+    kind := (Proto.Wire.fieldUInt32? fields 1).getD 0
+    invocation := (Proto.Wire.fieldString? fields 2).getD ""
+    attempt := (Proto.Wire.fieldString? fields 3).getD ""
+    ordinal := (Proto.Wire.fieldString? fields 4).getD ""
     offset := (Proto.Wire.fieldString? fields 5).getD ""
-    source_size := (Proto.Wire.fieldString? fields 6).getD ""
-    report_size := (Proto.Wire.fieldString? fields 7).getD ""
-    snapshot := (Proto.Wire.fieldBytes? fields 8).getD ByteArray.empty
-    report_count := (Proto.Wire.fieldString? fields 9).getD ""
-    outcome_size := (Proto.Wire.fieldString? fields 10).getD ""
-    outcome_snapshot := (Proto.Wire.fieldBytes? fields 11).getD ByteArray.empty
-    payload := (Proto.Wire.fieldBytes? fields 12).getD ByteArray.empty
+    primary_size := (Proto.Wire.fieldString? fields 6).getD ""
+    secondary_size := (Proto.Wire.fieldString? fields 7).getD ""
+    source := (Proto.Wire.fieldBytes? fields 8).getD ByteArray.empty
+    terminal := (Proto.Wire.fieldBytes? fields 9).getD ByteArray.empty
+    report_count := (Proto.Wire.fieldString? fields 10).getD ""
+    outcome_size := (Proto.Wire.fieldString? fields 11).getD ""
+    outcome_snapshot := (Proto.Wire.fieldBytes? fields 12).getD ByteArray.empty
+    payload := (Proto.Wire.fieldBytes? fields 13).getD ByteArray.empty
   }
 
-structure AuthorityRecordRequest where
+structure AuthorityBlobChunkRequest where
   authority : String := ""
   request : ByteArray := ByteArray.empty
   deriving Inhabited
 
-def AuthorityRecordRequest.encode (m : AuthorityRecordRequest) : ByteArray :=
+def AuthorityBlobChunkRequest.encode (m : AuthorityBlobChunkRequest) : ByteArray :=
   Id.run do
     let mut acc := ByteArray.empty
     if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
-    if !m.request.isEmpty then acc := Proto.Wire.encodeBytes acc 16 m.request
+    if !m.request.isEmpty then acc := Proto.Wire.encodeBytes acc 12 m.request
     return acc
 
-def AuthorityRecordRequest.decode (b : ByteArray) : Except String AuthorityRecordRequest := do
+def AuthorityBlobChunkRequest.decode (b : ByteArray) : Except String AuthorityBlobChunkRequest := do
   let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
   return {
     authority := (Proto.Wire.fieldString? fields 9).getD ""
-    request := (Proto.Wire.fieldBytes? fields 16).getD ByteArray.empty
+    request := (Proto.Wire.fieldBytes? fields 12).getD ByteArray.empty
   }
 
-structure AuthorityRecordReply where
+structure AuthorityBlobChunkReply where
   authority : String := ""
   reply : ByteArray := ByteArray.empty
   deriving Inhabited
 
-def AuthorityRecordReply.encode (m : AuthorityRecordReply) : ByteArray :=
+def AuthorityBlobChunkReply.encode (m : AuthorityBlobChunkReply) : ByteArray :=
   Id.run do
     let mut acc := ByteArray.empty
     if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
-    if !m.reply.isEmpty then acc := Proto.Wire.encodeBytes acc 17 m.reply
+    if !m.reply.isEmpty then acc := Proto.Wire.encodeBytes acc 13 m.reply
     return acc
 
-def AuthorityRecordReply.decode (b : ByteArray) : Except String AuthorityRecordReply := do
+def AuthorityBlobChunkReply.decode (b : ByteArray) : Except String AuthorityBlobChunkReply := do
   let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
   return {
     authority := (Proto.Wire.fieldString? fields 9).getD ""
-    reply := (Proto.Wire.fieldBytes? fields 17).getD ByteArray.empty
-  }
-
-structure OpenSourceChunkRequest where
-  invocation : String := ""
-  attempt : String := ""
-  next_ordinal : String := ""
-  offset : String := ""
-  limit : UInt32 := 0
-  deriving Inhabited
-
-def OpenSourceChunkRequest.encode (m : OpenSourceChunkRequest) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.next_ordinal.isEmpty then acc := Proto.Wire.encodeString acc 3 m.next_ordinal
-    if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 4 m.offset
-    if m.limit != 0 then acc := Proto.Wire.encodeUInt32 acc 5 m.limit
-    return acc
-
-def OpenSourceChunkRequest.decode (b : ByteArray) : Except String OpenSourceChunkRequest := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    invocation := (Proto.Wire.fieldString? fields 1).getD ""
-    attempt := (Proto.Wire.fieldString? fields 2).getD ""
-    next_ordinal := (Proto.Wire.fieldString? fields 3).getD ""
-    offset := (Proto.Wire.fieldString? fields 4).getD ""
-    limit := (Proto.Wire.fieldUInt32? fields 5).getD 0
-  }
-
-structure OpenSourceChunkReply where
-  invocation : String := ""
-  attempt : String := ""
-  next_ordinal : String := ""
-  offset : String := ""
-  source_size : String := ""
-  snapshot : ByteArray := ByteArray.empty
-  payload : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def OpenSourceChunkReply.encode (m : OpenSourceChunkReply) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
-    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
-    if !m.next_ordinal.isEmpty then acc := Proto.Wire.encodeString acc 3 m.next_ordinal
-    if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 4 m.offset
-    if !m.source_size.isEmpty then acc := Proto.Wire.encodeString acc 5 m.source_size
-    if !m.snapshot.isEmpty then acc := Proto.Wire.encodeBytes acc 6 m.snapshot
-    if !m.payload.isEmpty then acc := Proto.Wire.encodeBytes acc 7 m.payload
-    return acc
-
-def OpenSourceChunkReply.decode (b : ByteArray) : Except String OpenSourceChunkReply := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    invocation := (Proto.Wire.fieldString? fields 1).getD ""
-    attempt := (Proto.Wire.fieldString? fields 2).getD ""
-    next_ordinal := (Proto.Wire.fieldString? fields 3).getD ""
-    offset := (Proto.Wire.fieldString? fields 4).getD ""
-    source_size := (Proto.Wire.fieldString? fields 5).getD ""
-    snapshot := (Proto.Wire.fieldBytes? fields 6).getD ByteArray.empty
-    payload := (Proto.Wire.fieldBytes? fields 7).getD ByteArray.empty
-  }
-
-structure AuthorityOpenSourceRequest where
-  authority : String := ""
-  request : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def AuthorityOpenSourceRequest.encode (m : AuthorityOpenSourceRequest) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
-    if !m.request.isEmpty then acc := Proto.Wire.encodeBytes acc 18 m.request
-    return acc
-
-def AuthorityOpenSourceRequest.decode (b : ByteArray) : Except String AuthorityOpenSourceRequest := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    authority := (Proto.Wire.fieldString? fields 9).getD ""
-    request := (Proto.Wire.fieldBytes? fields 18).getD ByteArray.empty
-  }
-
-structure AuthorityOpenSourceReply where
-  authority : String := ""
-  reply : ByteArray := ByteArray.empty
-  deriving Inhabited
-
-def AuthorityOpenSourceReply.encode (m : AuthorityOpenSourceReply) : ByteArray :=
-  Id.run do
-    let mut acc := ByteArray.empty
-    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
-    if !m.reply.isEmpty then acc := Proto.Wire.encodeBytes acc 19 m.reply
-    return acc
-
-def AuthorityOpenSourceReply.decode (b : ByteArray) : Except String AuthorityOpenSourceReply := do
-  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
-  return {
-    authority := (Proto.Wire.fieldString? fields 9).getD ""
-    reply := (Proto.Wire.fieldBytes? fields 19).getD ByteArray.empty
+    reply := (Proto.Wire.fieldBytes? fields 13).getD ByteArray.empty
   }
 
 end hydra_evaluator_v1

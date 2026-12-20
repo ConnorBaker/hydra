@@ -182,7 +182,7 @@ public theorem unjustified_seal :
   refine ⟨f, session, ⟨state, 1, .empty, [.empty, .empty], marker, 0, .refl,
     ⟨rfl, List.prefix_rfl, List.prefix_rfl⟩, rfl⟩, .step .start ?_, rfl⟩
   simp [Session.start, Session.accept, Session.valid, request, f, marker, session,
-    ByteArray.emptyWithCapacity, Journal.ReportChunk.size, Journal.ReportChunk.source]
+    ByteArray.emptyWithCapacity]
   rfl
 
 end History

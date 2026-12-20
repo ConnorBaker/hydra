@@ -14,7 +14,7 @@ public structure Complete (xs : List Reply) : Prop where
   started : xs ≠ []
   /-- A common total and no further calls after reaching that total. -/
   size : ∀ before response after, xs = before ++ response :: after →
-    response.2.size = (payload xs).size ∧ (before ≠ [] → response.2.offset < response.2.size)
+    response.2.header.size = (payload xs).size ∧ (before ≠ [] → response.2.offset < response.2.header.size)
 
 variable {authority : Option String} {attempt : Attempt} {ordinal limit : Nat}
   {xs before after : List Reply} {response : Reply}
@@ -25,11 +25,11 @@ public theorem Complete.progress (full : Complete xs)
     (checks : Rounds authority attempt ordinal limit xs)
     (split : xs = before ++ response :: after) :
     let endPos := response.2.offset + response.2.bytes.size
-    (endPos = response.2.size ↔ after = []) ∧
-    (response.2.bytes.size = 0 → before = [] ∧ after = [] ∧ response.2.size = 0) := by
+    (endPos = response.2.header.size ↔ after = []) ∧
+    (response.2.bytes.size = 0 → before = [] ∧ after = [] ∧ response.2.header.size = 0) := by
   have total := full.size _ _ _ split
   obtain ⟨_, _, _, offset, positive, within, len⟩ := checks.at_position split
-  have last : response.2.offset + response.2.bytes.size = response.2.size ↔ after = [] := by
+  have last : response.2.offset + response.2.bytes.size = response.2.header.size ↔ after = [] := by
     cases after with
     | nil =>
       rw [total.1, offset, split]
@@ -42,7 +42,7 @@ public theorem Complete.progress (full : Complete xs)
           (payload before).size + response.2.bytes.size := by simp [payload, List.foldl_append]
       simp only [List.cons_ne_nil, iff_false]
       rw [offset]
-      exact ne_of_lt (size ▸ lt : (payload before).size + response.2.bytes.size < response.2.size)
+      exact ne_of_lt (size ▸ lt : (payload before).size + response.2.bytes.size < response.2.header.size)
   refine ⟨last, fun zero => ?_⟩
   have beginAt : before = [] := by
     by_contra h
@@ -121,7 +121,7 @@ public theorem Conversation.at_cut (law : Conversation service authority attempt
           labels authority attempt ordinal limit after ∧
     (RequestReply.caller q Matches).MTr .ready [.request q, .response response] (.accepted response) ∧
     service q response ∧
-    (response.2.offset + response.2.bytes.size = response.2.size ↔ after = []) := by
+    (response.2.offset + response.2.bytes.size = response.2.header.size ↔ after = []) := by
   rw [Dialogue.completed_trace run done]
   have pos : response.2.offset = (payload before).size :=
     (law.checked.at_position split).2.2.2.1

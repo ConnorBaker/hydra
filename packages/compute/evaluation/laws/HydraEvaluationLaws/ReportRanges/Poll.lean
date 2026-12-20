@@ -95,14 +95,14 @@ snapshot and appends one whole report, even at byte length zero. -/
 public theorem protected_poll
     {start : Hydra.AuthorityPromotion.State ByteArray} {rows : List ByteArray}
     {read : Nat → IO (Except ε Fragment)} {invalid : String → ε} {fuel : Nat}
-    {handler : Journal.ReportChunks ByteArray ByteArray} {metadata : Nat}
+    {handler : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)} {metadata : Nat}
     {journal : Snapshot → Prop} {initial final : World} {echo : Option String}
     {result : Journal.ReadResult ByteArray ByteArray ByteArray}
     (covered : source :: rows <+: start.protectedLog)
     (stored : rows[r.ordinal]? = some report)
     (wire : Delivered r read handler metadata)
     (store : Reads r handler metadata start journal)
-    (pulled : Returns (pull r fuel read invalid) initial (.ok (echo, result)) final)
+    (pulled : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) final)
     (linked : reader.readPage cursor.attempt cursor.next limit before = .ok result after)
     (active : cursor.outcome = none) :
     echo = r.authority ∧ ∃ snap, journal snap ∧ Applied start snap ∧ snap.source = source ∧ rows <+: snap.rows ∧
