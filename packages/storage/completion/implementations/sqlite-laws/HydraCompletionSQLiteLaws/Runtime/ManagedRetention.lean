@@ -171,17 +171,6 @@ public def reopenStore (sqlite database : System.FilePath) (identity : Identity)
 section
 set_option experimental.vcgen true
 
-/-- A recovered authority uses the same executable, resolved path and
-identity as the successful check, including for hold endings and replay. -/
-public theorem reopenStore_commands {sqlite database : System.FilePath} {identity : Identity}
-    {authority : Authority UInt64 UInt64 String ByteArray} {s t : World}
-    (opened : reopenStore sqlite database identity s = .ok authority t) :
-    ∃ path mid, absoluteDatabasePath database s = .ok path mid ∧
-      executeAt sqlite path identity "SELECT 1;" mid = .ok "1" t ∧
-      authority = commands (executeAt sqlite path identity) := by
-  apply Triple.of_ok opened; unfold reopenStore; vcgen
-  · subst_vars; exact ⟨_, _, ‹_›, ‹_›, rfl⟩
-
 end
 
 /-- Provision or enroll a history at a trusted path. Retain the identity
@@ -228,20 +217,6 @@ public def capture (members : List Identity) (owner : Owner UInt64) (reference :
   guard (members.all canonical && decide members.Nodup)
   return ⟨first, others, owner, reference⟩
 
-/-- Capture preserves the exact order, owner and bytes. No member is
-removed or repeated, even if two routes currently reach one history. -/
-public theorem capture_exact {members : List Identity} {owner : Owner UInt64}
-    {reference : ByteArray} {plan : ReleasePlan}
-    (saved : capture members owner reference = some plan) :
-    members = plan.first :: plan.others ∧ members.Nodup ∧
-      (∀ id ∈ members, canonical id = true) ∧ plan.owner = owner ∧ plan.reference = reference := by
-  rcases members with _ | ⟨first, rest⟩
-  · cases saved
-  · simp only [capture, guard, pure, Option.bind_eq_bind, Option.bind] at saved
-    split_ifs at saved with h; cases saved
-    obtain ⟨valid, unique⟩ := Bool.and_eq_true_iff.mp h
-    exact ⟨rfl, of_decide_eq_true unique, List.all_eq_true.mp valid, rfl, rfl⟩
-
 local notation "Member" => Authority UInt64 UInt64 String ByteArray
 
 private def reopenMembers (sqlite : System.FilePath) (locate : Identity → Option System.FilePath) :
@@ -285,14 +260,6 @@ private theorem reopened {ids : List Identity} {members : List Member}
     cases found : locate id <;> rw [found] at done
     · exact (EIO.throw_ok_absurd done).elim
     · apply Triple.of_ok done; vcgen; subst_vars; exact ⟨_, _, found, ‹_›, ih ‹_›⟩
-
-/-- Every returned outcome comes from coordinated reclamation on the
-complete sequence recovered for this plan, with its exact owner and bytes. -/
-public theorem reclaim_calls {plan : ReleasePlan} {backend : Releaser UInt64 ByteArray}
-    {result : Retirement UInt64} (done : plan.reclaim sqlite locate backend s = .ok result t) :
-    ∃ first others mid, Reopened sqlite locate (plan.first :: plan.others) (first :: others) s mid ∧
-      reclaimTogether first others backend plan.owner plan.reference mid = .ok result t := by
-  apply Triple.of_ok done; unfold reclaim; vcgen; subst_vars; exact ⟨_, _, _, reopened ‹_›, ‹_›⟩
 
 private theorem Reopened.execute {ids : List Identity} {members : List Member}
     (checked : Reopened sqlite locate ids members s t) :

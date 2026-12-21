@@ -42,29 +42,6 @@ variable {Output : Type} {worker : Worker UInt64 UInt64 String Output}
   {proposal : GrantCall} {g : Grant} {decision : Outcome} {receipt : Authorized.ResolveResult}
   {lookup before after : Ledger} {a b c d x y : World}
 
-/-- Both the direct and managed named workers install a guard indexed by
-the full dispatch. A failed proposal either propagates the exact call error
-or rejects a wrong reply constructor. Neither delivers a session answer. -/
-public theorem failed_proposal {h : DispatchHandle} {err : IO.Error}
-    {policy : Except IO.Error Output → IO (Option Outcome)}
-    (uses : worker.UsesExecutionAt h (route.execution call h))
-    (failed : worker.complete h policy c = .ok (.proposed decision (.error err)) d) :
-    ∃ seen reply u v, worker.observe h c = .ok (some seen) u ∧ seen.reply = some reply ∧
-      policy reply u = .ok (some decision) v ∧ (∀ t answer, ¬ Delivered call v t (route, .resolve h decision) answer) ∧
-      (call route (.resolve h decision) v = .error err d ∨
-        ∃ answer, call route (.resolve h decision) v = .ok answer d ∧ Command.accepts (.resolve h decision) answer = false) := by
-  obtain ⟨seen, reply, u, v, obs, _, found, classified, guard⟩ := Worker.complete_attempt failed
-  refine ⟨seen, reply, u, v, obs, found, classified, ?_⟩
-  have called := guard _ uses; simp only [Route.execution, and_self, ↓reduceIte] at called
-  change id _; apply Triple.of_error called; set_option experimental.vcgen true in vcgen
-  · subst_vars; cases ‹Reply› with
-    | resolve _ => simp_all
-    | _ =>
-      have hsent : call route (Command.resolve h decision) v = .ok _ _ := ‹_›
-      refine ⟨fun _ _ dec => ?_, .inr ⟨_, hsent, rfl⟩⟩
-      obtain ⟨returned, accepted⟩ := exchange_iff.mp dec; cases hsent.symm.trans returned; simp [Command.accepts] at accepted
-  · subst_vars; exact ⟨(error_cut (q := (route, .resolve h decision)) ‹_›).1, .inl ‹_›⟩
-
 /-- The full request at the named authority. Neither the caller's IO
 tokens nor the route string alone identify the effect in the ledger.
 The provider places this particular server invocation and its successor
@@ -212,36 +189,6 @@ public def ReadsFrom (w : Waiter) (time : Nat) (timeline : Timeline) (key : Key)
       start ≤ i ∧ i ≤ finish ∧ reader.read key s = .ok observation t ∧
       (timeline.state i).authority.read key = observation ∧ answer = .observed observation
 
-private theorem poll_answer {w : Waiter} {time start finish : Nat} {key : Key}
-    {winner : Authorized.Assignment} {answer : Hydra.Persistence.Reply}
-    (terminal : (timeline.state time).authority key = .terminal winner decision)
-    (linked : ReadsFrom w time timeline key) (later : time < start) (issued : w.issued start)
-    (got : w.reply start = some (finish, answer)) : answer = .observed (.terminal decision) := by
-  obtain ⟨_, _, _, i, _, since, _, _, read, rfl⟩ := linked start finish answer later issued got
-  have kept := (Worker.Report.keep terminal (timeline.ordered time i (later.le.trans since))).1
-  simp [← read, Authorized.State.read, Authorized.State.history, History.read, kept, Authorized.Entry.observe]
-
-/-- With a retrying reader and a responsive service, even a hidden
-commit eventually reaches the reader. Hints may be absent or repeated.
-The timer and connectivity supply a fresh post-cut poll. -/
-public theorem eventual_response {w : Waiter} {time : Nat} {key : Key}
-    {winner : Authorized.Assignment} {hints : Nat → Nat}
-    (terminal : (timeline.state time).authority key = .terminal winner decision)
-    (linked : ReadsFrom w time timeline key)
-    (poll : w.Reconciles time hints)
-    (fair : ∀ bound, ∃ n ≥ bound, w.timer n)
-    (online : ∃ bound, ∀ n ≥ bound, w.connected n)
-    (service : w.Responsive) :
-    ∃ finish, w.Received time finish decision := by
-  obtain ⟨bound, live⟩ := online; obtain ⟨n, large, ready⟩ := fair (max bound (time + 1))
-  obtain ⟨connected, later⟩ := max_le_iff.mp large
-  by_cases prior : ∃ finish < n, ∃ outcome, w.Received time finish outcome
-  · obtain ⟨finish, _, _, start, after, sent, ordered, got⟩ := prior
-    exact ⟨finish, start, after, sent, ordered, got.trans (congrArg (fun x => some (finish, x)) (poll_answer terminal linked after sent got))⟩
-  · have sent := poll n later (.inl ready) prior
-    obtain ⟨finish, ordered, _, got⟩ := service n sent (live n connected)
-    exact ⟨finish, n, later, sent, ordered, got.trans (congrArg (fun x => some (finish, x)) (poll_answer terminal linked later sent got))⟩
-
 /-- A live controller observes the authority and then advances any grant
 through the supplied client. The adapter must authenticate its route.
 The service may refuse attachment or report an already active worker. -/
@@ -251,84 +198,4 @@ public def ResponsiveVisit (store : ReservedStore) (client : Client) (key : Key)
     ∀ grant, current store key start = .ok (some grant) mid →
       ∃ progress finish, client.advance grant accept mid = .ok (.ok progress) finish
 
-/-- A persistently pending and held assignment reaches the exact Bind
-command on a live retrying controller. Authority at launch and eventual
-execution are separate questions. Each visit may use a new connection. -/
-public theorem eventual_dispatch
-    {stores : Nat → ReservedStore} {clients : Nat → Client}
-    {accept : Control.Evidence → IO Bool} {start : Nat → World}
-    {issued online : Nat → Prop}
-    {held : Nat → Key → Authorized.Assignment → Bool}
-    (retry : ∀ bound, ∃ n ≥ bound, issued n)
-    (live : ∃ bound, ∀ n ≥ bound, online n)
-    (stable : ∃ bound, ∀ n ≥ bound,
-      (timeline.state n).pendingDispatch h.key = some h.dispatch ∧ held n h.key h.dispatch.assignment)
-    (reflects : ∀ n, issued n → ∀ answer mid, (stores n).dispatch h.key (start n) = .ok answer mid →
-      answer = ((timeline.state n).pendingDispatch h.key).filter (fun d => held n h.key d.assignment))
-    (service : ∀ n, issued n → online n →
-      ResponsiveVisit (stores n) (clients n) h.key accept (start n)) :
-    ∀ bound, ∃ n ≥ bound, issued n ∧
-      ∃ grant mid result stop, current (stores n) h.key (start n) = .ok (some grant) mid ∧
-        grant.handle = h ∧ Sent (clients n) h .bind (.binding result) mid stop := by
-  intro bound; obtain ⟨a, up⟩ := live; obtain ⟨b, pending⟩ := stable
-  obtain ⟨n, large, visit⟩ := retry (max bound (max a b)); obtain ⟨later, connected, still⟩ := by simpa [max_le_iff] using large
-  obtain ⟨dispatch, charged⟩ := pending n still; obtain ⟨reply, mid, lookup, advance⟩ := service n visit (up n connected)
-  have same := reflects n visit reply mid lookup; simp [dispatch, Option.filter, charged] at same; subst reply
-  let grant := Hydra.Controller.WorkerDispatch.observed h
-  have handle : grant.handle = h := (observed_eq ..).mp rfl
-  have now := (current_iff (s := start n) (t := mid) (stores n) h.key grant).mpr ⟨h.dispatch, lookup, handle⟩
-  obtain ⟨_, finish, done⟩ := advance grant now
-  unfold Client.advance at done; obtain ⟨result, stop, first, _⟩ := ExceptT.bind_ok done
-  exact ⟨n, later, visit, grant, mid, result, stop, now, handle, handle ▸ Hydra.Controller.WorkerDispatch.bound first⟩
-
-/-- A live lookup retry recovers the original handle after takeover
-or settlement without requiring current dispatch permission. -/
-public theorem eventual_grant {stores : Nat → ReservedStore} {start : Nat → World}
-    {issued online : Nat → Prop} {time : Nat}
-    (identity : h = ⟨proposal.key, ⟨proposal.operation, proposal.request.claimant,
-        h.dispatch.assignment, proposal.request.descriptor⟩⟩)
-    (grant : (timeline.state time).lookupGrantReceipt proposal.key proposal.operation proposal.request =
-      some (.recorded (.granted h.dispatch.assignment)))
-    (retry : ∀ bound, ∃ n ≥ bound, issued n)
-    (live : ∃ bound, ∀ n ≥ bound, online n)
-    (service : ∀ n, issued n → online n →
-      ∃ (i : Nat) (answer : Option GrantRecovery.Result) (finish : World), n ≤ i ∧
-        (stores n).lookupGrantReceipt proposal.key proposal.operation proposal.request (start n) =
-          .ok answer finish ∧
-        (timeline.state i).lookupGrantReceipt proposal.key proposal.operation proposal.request = answer) :
-    ∀ bound, ∃ n ≥ bound, issued n ∧
-      ∃ g finish, recover (stores n) proposal (start n) = .ok (.granted g) finish ∧ g.handle = h := by
-  intro bound; obtain ⟨a, up⟩ := live; obtain ⟨n, large, visit⟩ := retry (max bound (max a time))
-  obtain ⟨later, connected, since⟩ := by simpa [max_le_iff] using large
-  obtain ⟨i, _, finish, called, found, reflects⟩ := service n visit (up n connected)
-  have retained := GrantRecovery.State.lookupGrantReceipt_survives_steps (timeline.ordered time i (since.trans called)) _ _ _ grant
-  exact ⟨n, later, visit, Hydra.Controller.WorkerDispatch.observed h, finish, (recover_iff ..).mpr ⟨h.dispatch.assignment,
-    by rwa [← retained, reflects], ((observed_eq ..).mp rfl).trans identity⟩, (observed_eq ..).mp rfl⟩
-
-/-- A conflicting report, a confirmation and a stale report all preserve
-the ledger. Only a first commit changes the decision projection. -/
-public theorem no_new_decision
-    (effect : before.resolve h.key h.dispatch.claimant h.dispatch.assignment decision =
-      (receipt, after))
-    (other : receipt ≠ .committed) : after = before := by
-  unfold GrantRecovery.State.resolve at effect
-  split at effect; · exact (congrArg Prod.snd effect).symm
-  split at effect; case isFalse => exact (congrArg Prod.snd effect).symm
-  simp only [Authorized.State.resolve] at effect
-  split at effect <;> (try split_ifs at effect) <;>
-    first | exact (congrArg Prod.snd effect).symm | exact (other (congrArg Prod.fst effect).symm).elim
-
-/-- The old grant remains recoverable while a replacement is pending
-and again after it resolves. A stale receipt alone cannot distinguish
-the two observations or identify the winning operation. -/
-public theorem stale_before_and_after :
-    let key : Key := ⟨7, 1⟩
-    let old : GrantRecovery.Request UInt64 String := ⟨21, none, "a"⟩
-    let first := (((.empty : Ledger).reserve key).grant key 3 old).2
-    let next := (first.grant key 4 ⟨22, some 0, "b"⟩).2
-    let done := (next.resolve key 22 1 .failed).2
-    next.lookupGrantReceipt key 3 old = some (.recorded (.granted 0)) ∧ (next.resolve key 21 0 .failed).1 = .stale ∧
-    next.pendingDispatch key = some ⟨4, 22, 1, "b"⟩ ∧ done.lookupGrantReceipt key 3 old = some (.recorded (.granted 0)) ∧
-    (done.resolve key 21 0 .failed).1 = .stale ∧ done.authority key = .terminal 1 .failed ∧
-    (done.resolve key 22 1 .succeeded).1 = .conflict := by decide
 end Hydra.Agent.ExecutionAuthority.CompletionExchange

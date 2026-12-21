@@ -184,13 +184,6 @@ end
 variable {src : Source} {limit : Nat} {wait : IO Unit} {s t : World}
   {p : RetainedProfile} {stop : Stop} {first last : Reading} {tail : List Reading}
 
-private theorem length_eq {r tail points endPoint} (h : Chain r tail points endPoint) :
-    tail.length = points.length := by induction h <;> simp_all
-
-private theorem card {n r a rs why b} (h : Polls src wait n r a rs why b) :
-    rs.length ≤ n ∧ (why = .sampleLimit ↔ rs.length = n) := by
-  induction h <;> simp_all
-
 private theorem Polls.endpoint {n r a rs why b} (polls : Polls src wait n r a rs why b)
     {index : Nat} {endpoint : Reading} (member : rs[index]? = some endpoint) :
     ∃ u v, src.read u = .ok (some endpoint) v ∧ endpoint.incarnation = src.incarnation := by
@@ -225,16 +218,6 @@ public theorem Collected.gauges (run : Collected src limit wait s t p stop first
   obtain ⟨u, v, read, same⟩ := polls.endpoint found
   exact ⟨endpoint, found, u, v, read, same, gauges⟩
 
-/-- Each retained point consumes one interval of budget. Only exhausting
-the budget permits stopping without one final unsuccessful poll. -/
-public theorem Collected.span (run : Collected src limit wait s t p stop first tail last) :
-    p.points.size ≤ limit ∧ (stop = .sampleLimit ↔ p.points.size = limit) ∧
-    first.clockUsec + (p.points.toList.map Point.runningUsec).sum = last.clockUsec := by
-  obtain ⟨_, _, chain, _, _, _, _, _, polls, _⟩ := run
-  have bound := card polls
-  rw [show tail.length = p.points.size by simpa using length_eq chain] at bound
-  exact ⟨bound.1, bound.2, chain.elapsed⟩
-
 /-- For this source the native charge is exactly the endpoint increase
 when every adjacent pair has known nondecreasing counters. Source and
 scope labels still require a faithful provider and a common meter epoch. -/
@@ -247,63 +230,9 @@ public theorem Collected.charge (run : Collected src limit wait s t p stop first
   rw [p.cpuFor_eq_some_iff _ _ _ _ _ _ chain, and_iff_right nonempty, and_iff_right valid, shape]
   simp
 
-/-- Successive collections compose when they share the entire boundary
-reading. CPU increases then add across the two consecutive chains.
-Matching only a meter name or a time does not supply that reading. -/
-public theorem Collected.append_charge
-    {v u : World} {m a b : Nat} {nextWait : IO Unit} {q : RetainedProfile} {why : Stop}
-    {more : List Reading} {final : Reading}
-    (left : Collected src limit wait s t p stop first tail last)
-    (right : Collected src m nextWait v u q why last more final)
-    (x : p.cpuFor src.scope src.clock src.execution src.kind src.worker src.workKey = some a)
-    (y : q.cpuFor src.scope src.clock src.execution src.kind src.worker src.workKey = some b) :
-    Chain first (tail ++ more) (p.points.toList ++ q.points.toList) final ∧
-    cpuTotal (p.points.toList ++ q.points.toList) = some (a + b) ∧
-    ∃ start, first.cpuUsec = some start ∧ final.cpuUsec = some (start + (a + b)) := by
-  have h := (left.charge a).mp x; have j := (right.charge b).mp y
-  obtain ⟨_, l, lc, _⟩ := left; obtain ⟨_, r, rc, _⟩ := right
-  have combined := lc.append rc
-  have total : cpuTotal (p.points.toList ++ q.points.toList) = some (a + b) := by
-    rw [cpuTotal_append l r, (lc.cpu_exact a).mpr ⟨l, h⟩, (rc.cpu_exact b).mpr ⟨r, j⟩]; rfl
-  exact ⟨combined, total, ((combined.cpu_exact _).mp total).2.2⟩
-
 section Recording
 
 open PhaseRecording
-
-/-- For two recordings of this source with the same boundary reading,
-acceptance of a new offset makes the replayed owner total exactly the
-endpoint CPU increase. The caller supplies the actual collection witnesses
-and ties both offsets to the same elapsed event. -/
-public theorem Collected.resumed_cpu
-    {Owner : Type} {owners : Finset Owner} {ref : Reference}
-    {prior next r : Allocation Owner} {delivery : UsageWindow.Batch Nat Nat}
-    {v u : World} {m : Nat} {nextWait : IO Unit}
-    {more : List Reading} {final : Reading} {event : Nat}
-    (left : Collected src limit wait s t prior.recording.profile prior.recording.stopped
-      first tail last)
-    (right : Collected src m nextWait v u next.recording.profile next.recording.stopped
-      last more final)
-    (begins : event + prior.recording.offsetUsec = first.clockUsec)
-    (continues : event + next.recording.offsetUsec = last.clockUsec)
-    (accepted : Allocation.resume src ref owners prior next = some (r, delivery)) :
-    let charge := Allocation.charges prior next
-    let base := prior.initial
-    let post := UsageWindow.ingest id charge base delivery
-    let retried := UsageWindow.ingest id charge post delivery
-    r = next ∧ Allocation.resume src ref owners r next = some (r, delivery) ∧
-    retried = post ∧ event + next.finish = final.clockUsec ∧
-    ∃ start, first.cpuUsec = some start ∧
-      final.cpuUsec = some (start + ∑ o ∈ owners, retried.totals o) := by
-  obtain ⟨good, valid, _⟩ := Allocation.resume_iff.mp accepted
-  have fresh : prior.recording.offsetUsec ≠ next.recording.offsetUsec := by
-    have lt := good.2.2.2.2.1; unfold Allocation.finish at lt; have span := left.span.2.2; omega
-  obtain ⟨same, replay, idem, totals⟩ := Allocation.resume_totals accepted fresh
-  obtain ⟨_, _, start, initial, lastCpu⟩ :=
-    left.append_charge right good.2.2.2.2.2 valid.2.2.2.2.2
-  refine ⟨same, replay, idem, ?_, start, initial, ?_⟩
-  · unfold Allocation.finish; rw [← Nat.add_assoc, continues, right.span.2.2]
-  · rw [idem, Finset.sum_congr rfl totals, Finset.sum_add_distrib]; exact lastCpu
 
 /-- The recording wrapper tracks the first offset after reading the meter.
 Its bookkeeping may change the world token but cannot invent a reading. -/
@@ -337,15 +266,6 @@ public theorem recorded {source : Source} {ref : Reference} {event limit : Nat}
     · obtain ⟨_, _, _, final⟩ := EIO.bind_ok done; exact Option.some.inj (EIO.pure_ok final).1
     · exact Option.some.inj (EIO.pure_ok done).1
   exact ⟨same ▸ Nat.le_of_not_gt later, w, same ▸ actual⟩
-
-/-- Splitting the points anywhere between two observed intervals gives
-two known charges whose sum is the same measured increase. -/
-public theorem split_total {points : List Point} {used : Nat}
-    (total : cpuTotal points = some used) {left right : List Point}
-    (split : points = left ++ right) (l : left ≠ []) (r : right ≠ []) :
-    ∃ a b, cpuTotal left = some a ∧ cpuTotal right = some b ∧ used = a + b := by
-  rw [split, cpuTotal_append l r] at total
-  cases x : cpuTotal left <;> cases y : cpuTotal right <;> simp_all
 
 private theorem known {ps : Array Point} (nonempty : ps.toList ≠ [])
     (present : ps.all (·.cpuUsec.isSome) = true) :

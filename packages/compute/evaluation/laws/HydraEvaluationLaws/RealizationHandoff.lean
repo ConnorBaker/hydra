@@ -36,41 +36,6 @@ public def fromHistory
   | some (source, job) =>
     if eligible job request then some ⟨invocation, source, name, request, job⟩ else none
 
-/-- The citation recovers the exact accepted source and report at this invocation
-and name, and the request satisfies the supplied selection policy. -/
-public theorem fromHistory_eq_some_iff
-    (history : MembershipHistory Invocation Id Key Provenance Name Job Diagnostic)
-    (eligible : Job → Request → Bool) (invocation : Invocation) (name : Name) (request : Request)
-    (source : InputObservation Id Key Provenance) (job : Job) :
-    fromHistory history eligible invocation name request =
-      some ⟨invocation, source, name, request, job⟩ ↔
-      history.lookup invocation name = some (source, job) ∧ eligible job request = true := by
-  cases found : history.lookup invocation name with
-  | none => simp [fromHistory, found]
-  | some membership =>
-    obtain ⟨observedSource, observedJob⟩ := membership
-    by_cases same : (observedSource, observedJob) = (source, job)
-    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj same; simp [fromHistory, found]
-    · refine ⟨fun cited => ?_, fun ⟨binding, _⟩ => (same (Option.some.inj binding)).elim⟩
-      by_cases accepted : eligible observedJob request = true
-      · simp only [fromHistory, found, ite_eq_left accepted] at cited
-        exact (same (congrArg (fun entry => (entry.source, entry.job)) (Option.some.inj cited))).elim
-      · simp [fromHistory, found, accepted] at cited
-
-/-- Recording further accepted reports or a terminal observation leaves an
-already justified citation available under the same selection policy. -/
-public theorem fromHistory_record_preserved
-    (history : MembershipHistory Invocation Id Key Provenance Name Job Diagnostic)
-    (eligible : Job → Request → Bool) (invocation : Invocation) (name : Name) (request : Request)
-    (source : InputObservation Id Key Provenance) (job : Job)
-    (other : Invocation) (result : Result Id Key Provenance Name Job Diagnostic)
-    (cited : fromHistory history eligible invocation name request =
-      some ⟨invocation, source, name, request, job⟩) :
-    fromHistory (history.record other result) eligible invocation name request =
-      some ⟨invocation, source, name, request, job⟩ := by
-  rw [fromHistory_eq_some_iff] at cited ⊢
-  exact ⟨history.lookup_record_preserved other result cited.1, cited.2⟩
-
 end Citation
 
 end Hydra.Realization

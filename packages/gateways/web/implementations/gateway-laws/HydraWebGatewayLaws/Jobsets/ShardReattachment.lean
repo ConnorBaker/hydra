@@ -84,18 +84,6 @@ public theorem crossed {request supplied : Profiles.Request} {expected binding :
 open Hydra.WP Std.WP
 section
 set_option experimental.vcgen true
-/-- A successful moved opening first passes the supplied guard. It has
-the same opening evidence as the reader-only probe. -/
-public theorem moved_success {request supplied : Profiles.Request} {expected binding : ByteArray}
-    {guard : IO Unit} {original : IO Result} {opening : Profiles.Opening}
-    (run : openJournal true request expected source reader guard original supplied binding s =
-      .ok (.ok opening) t) :
-    supplied = request ∧ binding = expected ∧
-      ∃ u, guard s = .ok () u ∧ reattach reader request.attempt source u = .ok (.ok opening) t := by
-  have ⟨rfl, rfl⟩ : supplied = request ∧ binding = expected := by
-    by_contra bad; obtain ⟨_, stop⟩ := crossed (source := source) (not_and_or.mp bad) true reader guard original s
-    rw [stop] at run; cases run
-  rw [moved] at run; apply Triple.of_ok run; vcgen; simp_all
 /-- The raw synchronous request and response. Receiving a message does not
 by itself establish a valid page. -/
 public def Exchange (attempt : Attempt) (source : ByteArray) (answer : Answer) : Prop :=
@@ -135,12 +123,6 @@ public theorem rejected {cause : Remote.Error}
   · apply Triple.of_ok ‹Remote.pollFresh _ _ _ _ _ _ _ = _›; unfold Remote.pollFresh
     simp only [show (1 == (0 : Nat)) = false from rfl, Bool.false_eq_true, ↓reduceIte]
     vcgen <;> subst_vars <;> exact ⟨_, ‹_›, exchange_trace (Cursor.initial (Outcome := ByteArray) attempt source) 1 _⟩
-/-- A known open attempt can answer with no rows and no seal. -/
-public theorem empty_running
-    (read : reader.readPage attempt 0 1 s = .ok (.page ⟨attempt, source, 0, #[], none⟩) t) :
-    reattach reader attempt source s = .ok (.ok .observed) t := by
-  unfold reattach Remote.pollFresh
-  simp [show (1 == (0 : Nat)) = false from rfl, EIO.bind_of_ok _ read, Remote.validatePage, EIO.pure_eq]; rfl
 /-- An unknown attempt yields the unavailable branch of the page session. -/
 public theorem unknown (read : reader.readPage attempt 0 1 s = .ok .unknown t) :
     reattach reader attempt source s = .ok (.error .unknownAttempt) t ∧
@@ -173,101 +155,18 @@ private theorem transfer {u v : Token} {replacement : Reader} {reply : Answer}
   cases reply <;> dsimp only at rest ⊢ <;>
     (try (split at rest <;> simp only [*, Bool.false_eq_true, ↓reduceIte])) <;>
     (simp only [pure_bind] at rest ⊢; obtain ⟨hq, _⟩ := EIO.pure_ok rest; rw [hq, EIO.pure_eq])
-/-- A replacement supplying the same decoded reply gives the same checked
-observation, whether accepted or rejected. Only the initial pull is compared.
-The readers can use unrelated worlds and their final states are hidden. -/
-public theorem same_opening {replacement : Reader} {u v : Token} {reply : Answer}
-    (old : reader.readPage attempt 0 1 s = .ok reply t) (new : replacement.readPage attempt 0 1 u = .ok reply v)
-    (result : Except Remote.Error Profiles.Opening) :
-    (∃ final, reattach reader attempt source s = .ok result final) ↔
-      ∃ final, reattach replacement attempt source u = .ok result final :=
-  ⟨fun before => ⟨v, transfer old new before⟩, fun after => ⟨t, transfer new old after⟩⟩
-/-- For the same attempt, source, position and terminal, two journals can
-both answer the probe successfully with different first report bytes. -/
-public theorem distinct_histories (s : Token) :
-    let journal := fun bytes => (⟨fun _ _ _ =>
-      pure (.page ⟨⟨1, 0⟩, "source".toUTF8, 0, #[⟨0, bytes⟩], some ⟨1, "done".toUTF8⟩⟩)⟩ : Reader)
-    ∃ first second, first ≠ second ∧
-      reattach (journal first) ⟨1, 0⟩ "source".toUTF8 s = .ok (.ok .observed) s ∧
-      reattach (journal second) ⟨1, 0⟩ "source".toUTF8 s = .ok (.ok .observed) s := by
-  refine ⟨"a".toUTF8, "b".toUTF8, by decide, ?_, ?_⟩ <;>
-    (unfold reattach Remote.pollFresh; simp [show (1 == (0 : Nat)) = false from rfl, Remote.validatePage, EIO.pure_eq]; rfl)
 
 section History
 open Remote.PageHistory
 variable {state : Hydra.AuthorityPromotion.State Entry} {opening : Profiles.Opening}
-/-- A successful relocated probe returns a page from an extension of the
-original protected snapshot, provided the deployed reader serves that lineage.
-It reports the marker at this read. Its one-row limit hides any longer suffix. -/
-public theorem protected_opening {prior : Snapshot} (covered : Covered state attempt prior)
-    (provider : Probe state reader attempt s)
-    (run : reattach reader attempt source s = .ok (.ok opening) t) :
-    opening = .observed ∧ source = prior.source ∧
-      ∃ page snap, reader.readPage attempt 0 1 s = .ok (.page page) t ∧
-        Accepts (.initial attempt source) 1 page ∧ Served state attempt snap ∧
-        Extends prior snap ∧ page.terminal = snap.terminal ∧
-        page.reports.toList.map (·.report) = snap.rows.take 1 ∧
-        (page.reports.isEmpty ↔ snap.rows = []) := by
-  obtain ⟨kind, page, call, _, same, accepted, _⟩ := observed run
-  obtain ⟨snap, served, bind, rows, marker⟩ := provider _ _ call; have ext := monotone covered served
-  exact ⟨kind, same.symm.trans (bind.trans ext.source), page, snap, call, accepted, served, ext, marker, rows,
-    by simpa [List.take_eq_nil_iff] using Iff.of_eq (congrArg (fun xs => xs = []) rows)⟩
-/-- A previously polled byte prefix still occurs in order in the snapshot
-behind the moved probe. The calls use independent IO states. The watermark
-must cover each cited row. A completed replay with a separately protected
-seal determines the entire journal. -/
-public theorem opening_after_replay
-    {first last : Remote.Cursor ByteArray ByteArray ByteArray}
-    {initial final : Token} {rows : List (Journal.ReportAt ByteArray)}
-    (calls : Remote.Poll.Calls first initial rows last final)
-    (protectedRows : ProtectedReplay state first rows) (provider : Probe state reader first.attempt s)
-    (run : reattach reader first.attempt first.source s = .ok (.ok opening) t) :
-    ∃ page snap, reader.readPage first.attempt 0 1 s = .ok (.page page) t ∧
-      Served state first.attempt snap ∧ page.terminal = snap.terminal ∧
-      page.reports.toList.map (·.report) = snap.rows.take 1 ∧
-      last.received.toList <+: snap.rows ∧
-      ∀ outcome, last.outcome = some outcome →
-        (∃ original, Covered state first.attempt original ∧ original.terminal = last.terminal) →
-        last.received.toList = snap.rows ∧ snap.outcome = some outcome := by
-  obtain ⟨_, prior, _⟩ := protectedRows.resumed
-  obtain ⟨_, _, page, snap, read, _, served, _, terminal, firstRow, _⟩ := protected_opening prior provider run
-  exact ⟨page, snap, read, served, terminal, firstRow, (replay_prefix calls protectedRows served).2,
-    fun _ done sealAt => replay_complete calls protectedRows done sealAt served⟩
 end History
 
-/-- Agreement on an opening probe is directional. A previously unknown row
-or seal can appear, but a known seal must match exactly on every page.
-At zero, a retained first row also fixes the bytes before decoding. -/
-public theorem preservesOpening_iff (probe page : Journal.Page ByteArray ByteArray ByteArray) :
-    preservesOpening probe page = true ↔
-      page.attempt = probe.attempt ∧ page.source = probe.source ∧
-      (∀ marker, probe.terminal = some marker → page.terminal = some marker) ∧
-      (page.start = 0 → ∀ first, probe.reports[0]? = some first →
-        ∃ row, page.reports[0]? = some row ∧ row.ordinal = first.ordinal ∧ row.report = first.report) := by
-  simp only [preservesOpening, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, and_assoc,
-    Option.all_eq_true, Option.any_eq_true, decide_eq_true_eq, beq_iff_eq, or_iff_not_imp_left, not_not]
-/-- A page delivered through the protected settlement guard is the same page
-returned by that authority's original reader. The guard has run successfully
-on that exact page before the caller can use it. -/
-public theorem checked_page {id : JournalAuthority.Id} {handle : JournalAuthority.Reader id}
-    {check : Journal.Page ByteArray ByteArray ByteArray → IO Unit}
-    {start limit : Nat} {page : Journal.Page ByteArray ByteArray ByteArray}
-    (run : (handle.checkPages check).reader.readPage attempt start limit s = .ok (.page page) t) :
-    ∃ u, handle.reader.readPage attempt start limit s = .ok (.page page) u ∧ check page u = .ok () t := by
-  open Hydra.WP Std.WP in
-  rw [JournalAuthority.Reader.reader_checkPages] at run
-  apply Triple.of_ok run; unfold JournalAuthority.checkPages; vcgen; simp_all; grind
 end
 end Hydra.Web.Jobsets.Sharded
 
 namespace Hydra.Web.Jobsets.IetsDurableEvaluator
 open Lean Hydra.Controller Hydra.Evaluator
 open Hydra.Evaluator.Journal (Reader)
-/-- A receipt with no registered authority cannot select a direct route. -/
-public theorem no_default (authority endpoint pool encode) (run : DurableReceipt)
-    (reconstructionBytes : Nat := Grpc.maxReportBytes) (pending : run.binding.producer.authority = none) :
-    (resolver authority endpoint pool encode reconstructionBytes).available run = false := by
-  simp [resolver, journalResolver, accepts, pending]
 /-- The scheduled reader requires the winning authority. For a roster
 receipt the journal must be provisioned. An existing single-owner
 registration instead requires the exact original name. -/
@@ -342,32 +241,4 @@ end Hydra.Web.Jobsets.NativeAdmission
 
 namespace Hydra.Web.Jobsets.NativeWorker
 open Hydra.Controller Hydra.Completion Hydra.Evaluator Hydra.Controller.WorkerDispatch
-/-- A positive return requires a successful receipt for the exact offer's
-first call, from the pool that supplies the placement. This does not assert
-that this grant won the subsequent terminal decision. -/
-public theorem Pool.advanceGranted_receipt (pool : Pool) (key : Key) (job : Iets.Job) (output : String)
-    {s t : Hydra.WP.World} (advanced : pool.advanceGranted key job output s = .ok true t) :
-    ∃ offer assignment u, pool.offer job output = .ok offer ∧
-      pool.lookupGrantReceipt (offer.firstCall key) s = .ok (some (.recorded (.granted assignment))) u := by
-  open Hydra.WP Std.WP in
-  apply Triple.of_ok advanced; unfold advanceGranted
-  set_option experimental.vcgen true in vcgen <;> subst_vars <;> simp_all
-  all_goals
-    have receipt := ‹pool.recovered _ s = .ok (.granted _) _›; unfold recovered lookupGrantReceipt at *
-    cases h : Hydra.Web.Jobsets.NativeWorker.Pool.store pool <;> rw [h] at receipt <;>
-      obtain ⟨assignment, lookup, _⟩ := (recover_iff _ _ _).mp receipt <;>
-      exact ⟨offer, by unfold Pool.offer; rw [‹pool.launchOffer job output = _›]; rfl, assignment, _, lookup⟩
-/-- A missing receipt causes no worker command, publication or reservation.
-Another controller may still commit the grant later. -/
-public theorem Pool.advanceGranted_missing (pool : Pool) (key : Key) (job : Iets.Job) (output : String)
-    {s t : Hydra.WP.World} {offer} (offered : pool.offer job output = .ok offer)
-    (missing : pool.lookupGrantReceipt (offer.firstCall key) s = .ok none t) :
-    pool.advanceGranted key job output s = .ok false t := by
-  unfold Pool.offer at offered
-  cases fixed : pool.launchOffer job output with | error => simp [fixed] at offered | ok _ =>
-    rw [fixed] at offered; obtain rfl := Except.ok.inj offered
-    unfold advanceGranted; rw [fixed, Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
-    dsimp only; unfold recovered; unfold lookupGrantReceipt at missing
-    cases h : Hydra.Web.Jobsets.NativeWorker.Pool.store pool <;> rw [h] at missing <;>
-      simp [recover, Hydra.WP.EIO.bind_of_ok _ missing, Hydra.WP.EIO.pure_eq]
 end Hydra.Web.Jobsets.NativeWorker

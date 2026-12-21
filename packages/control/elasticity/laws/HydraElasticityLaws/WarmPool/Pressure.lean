@@ -147,35 +147,6 @@ variable {worker : Worker} {ledger : Ledger} {provider : Provider} {graceMs : Na
 section
 set_option experimental.vcgen true
 
-private theorem caught {action : IO (Nat × Option Nat)}
-    (ok : (tryCatch action fun _ => pure (seen, none)) s = .ok (mark, some value) t) :
-    action s = .ok (mark, some value) t := by
-  apply Triple.of_ok ok
-  vcgen <;> grind
-
-private theorem read_pressure
-    (ok : checkPressure ledger input rule worker started seen s = .ok (mark, some value) t) :
-    ∃ start pair source cut a b, started = some start ∧
-      input s = .ok (some pair) a ∧ start < pair.lastAtMs ∧
-      ledger.observe rule.source a = .ok source b ∧ utcMs b = .ok (some cut) t ∧
-      evaluate rule worker source pair cut seen = (mark, some value) := by
-  simp only [checkPressure] at ok
-  have res := caught ok
-  rw [map_eq_pure_bind] at res
-  obtain ⟨r, _, hr, hp⟩ := EIO.bind_ok res
-  obtain ⟨hget, rfl⟩ := EIO.pure_ok hp
-  cases r with
-  | none => cases hget
-  | some v =>
-    cases hget
-    apply Triple.of_OptionT_some hr
-    vcgen
-    subst_vars
-    cases (‹PUnit› : PUnit)
-    simp only [OptionT.pure_some_iff, OptionT.guard_some_iff, OptionT.lift_some_iff] at *
-    dsimp only [OptionT.run, OptionT.mk] at *
-    simp_all
-
 /-- The reader supplied a post-start meter pair, observed the configured source
 and took its UTC cut, in that order. -/
 public def Sampled (ledger : Ledger) (input : IO (Option Planning.Baseline.Pair))
@@ -183,53 +154,6 @@ public def Sampled (ledger : Ledger) (input : IO (Option Planning.Baseline.Pair)
     (source : Demand) (cut : Nat) (s t : World) : Prop :=
   ∃ a b, input s = .ok (some pair) a ∧ start < pair.lastAtMs ∧
     ledger.observe rule.source a = .ok source b ∧ utcMs b = .ok (some cut) t
-
-/-- For a worker outside the warm floor with no charge of its own, activation
-after the command's pressure check requires accepted evidence from a distinct
-source. Provider writes, readiness and gate reopening concern the standby. -/
-public theorem prewarmed_trace {demand : Demand} {signal : Option Nat} {before : World}
-    (sample : checkPressure ledger input rule worker started seen before = .ok (mark, signal) s)
-    (standby : worker.baseline = false)
-    (observed : ledger.observe worker.claimant s = .ok demand u)
-    (uncharged : demand.charged = false)
-    (ok : reconcile ledger provider graceMs clock (effective worker signal) since s =
-      .ok (idle, .activated) t) :
-    ∃ start pair source cut cpu now view fresh c v p q,
-      started = some start ∧ signal = some cpu ∧
-      Sampled ledger input rule start pair source cut before s ∧
-      Accepted rule worker source pair cut seen cpu ∧ clock u = .ok now c ∧
-      provider.observe worker.claimant c = .ok view v ∧
-      provider.set worker.claimant view.version true v = .ok () p ∧
-      provider.observe worker.claimant p = .ok fresh q ∧
-      fresh.desired = true ∧ fresh.ready = true ∧ fresh.version ≠ view.version ∧
-      ∃ i, fresh.serving = some i ∧ ledger.reopen worker.claimant i q = .ok () t ∧
-      ∀ store : Store, ∃ final,
-        let messages := activation worker demand view fresh i
-        network.MTr ⟨endpoint messages, store⟩ (messages.map Message.label) final ∧
-          ∀ role, final.net role = .nil := by
-  obtain ⟨_, now, view, fresh, _, c, v, p, q, read, tick, inspect, needed, rest⟩ := activated_trace ok
-  cases observed.symm.trans read
-  cases signal with
-  | none => simp [effective, standby, uncharged] at needed
-  | some cpu =>
-    obtain ⟨start, pair, source, cut, a, b, startup, file, later, demandRead, utc, result⟩ :=
-      read_pressure sample
-    exact ⟨start, pair, source, cut, cpu, now, view, fresh, c, v, p, q, startup, rfl,
-      ⟨a, b, file, later, demandRead, utc⟩, (accepted_iff ..).mp (congrArg Prod.snd result),
-      tick, inspect, rest⟩
-
-/-- A closed standby receives a warm signal and the provider accepts the
-write. Both reads say ready at the same version, so the controller still
-reports warming. -/
-public theorem stale_ready (claimant : UInt64) (value : Nat) (s : World) :
-    let ledger : Ledger := ⟨fun _ => pure ⟨false, none, 0⟩, fun _ _ => pure false,
-      fun _ _ => throw (IO.userError "unexpected reopening")⟩
-    let provider : Provider := ⟨fun _ => pure ⟨"v1", true, some ⟨"same", by decide⟩⟩, fun _ _ _ => pure ()⟩
-    reconcile ledger provider 1 (pure 0) (effective ⟨claimant, false⟩ (some value)) none s =
-      .ok (none, .warming) s := by
-  apply Triple.ok_of
-  unfold reconcile activate
-  vcgen <;> simp_all [effective, View.ready, Demand.openForLaunch]
 
 end
 

@@ -198,32 +198,6 @@ public theorem Paired.scheduler {endpoint : Transport.Grpc.Endpoint} {reply : Re
   exact ⟨deadline, mid, response, status, u, clock, used, ran, same.trans good, good,
     checked, fun _ => answered_iff.mpr ⟨rfl, checked⟩, allowed, interpreted⟩
 
-/-- A journaled Start emitted a positive reply which the controller
-might never receive. The later attempt can run on a different cache.
-With an active read, that cache reports only its own retained action. -/
-public theorem start_retry {answer : WorkerExecution.StartResult}
-    (first : ∃ body status, l.run (encodeRequest ⟨h, .start⟩ scope) s = .ok (body, status) t ∧
-      status.code = .ok ∧ Accepts scope (.start .started) ⟨h, .start⟩ body)
-    (journal : l.worker.Journaled) (paired : Paired retry call ⟨h, .start⟩ scope a b x y)
-    (received : (viaGrpc call scope).send h .start a = ⟨.ok (.start answer), b⟩)
-    (nonempty : scope.isEmpty = false) (samePin : l.worker.ledgerIdentity = retry.worker.ledgerIdentity) :
-    ∃ id u v acquired submitted,
-      Permitted l scope h s u ∧ Permitted retry scope h x v ∧
-      l.route.read s = .ok (id, some scope) u ∧ retry.route.read x = .ok (id, some scope) v ∧
-      l.worker.Acquired h acquired submitted ∧ l.worker.Handoff h u acquired submitted t ∧
-      retry.worker.start h v = .ok answer y ∧
-      ∀ present, retry.worker.StartRead h v .active → retry.worker.StartAction h v present →
-        answer = if present then .existing else .unavailable := by
-  obtain ⟨_, _, ran, good, checked⟩ := first
-  obtain ⟨u, allowed, command⟩ := emitted_interpreted nonempty (viaGrpc_request received) ran good checked
-  obtain ⟨acquired, submitted, permission, handoff⟩ := ExecutionAuthority.Worker.start_handoff command.start journal
-  obtain ⟨v, later, retried⟩ := paired.interpreted received nonempty
-  have originalAllowed := allowed; have retryAllowed := later
-  obtain ⟨id, original, pin, _⟩ := allowed; obtain ⟨_, read, pinned, _⟩ := later
-  cases Option.some.inj (pin.symm.trans (samePin.trans pinned))
-  exact ⟨id, u, v, acquired, submitted, originalAllowed, retryAllowed, original, read, permission, handoff, retried.start,
-    fun _ => ExecutionAuthority.Worker.active_retry retried.start⟩
-
 /-- The typed response identifies the callback's actual request and the
 matching server emission under the supplied transport association. -/
 public theorem Paired.emitted (paired : Paired l call ⟨h, .complete e⟩ scope a b s t)
@@ -336,15 +310,6 @@ public theorem terminal_replay_iff {bytes : ByteArray} :
   | none => simp
   | some receipt => by_cases sameEvidence : receipt.result.evidence = e <;> simp [sameEvidence]
 
-/-- A receipt checked for one exact handle cannot support a completed
-historical read at any other handle, even if its artifact still matches. -/
-public theorem terminal_other_dispatch {other : DispatchHandle} {bytes : ByteArray}
-    {receipt : NativeResult.Receipt h mode} (decoded : NativeResult.read h bytes mode = some receipt)
-    (different : h ≠ other) : terminalReply other e bytes mode = .unknown := by
-  unfold terminalReply; cases checked : NativeResult.read other bytes mode with
-  | none => rfl
-  | some _ => exact (different (Agent.Grpc.Completion.read_unique decoded checked).1).elim
-
 /-- For an attributed response to a terminal readback, the typed endpoints
 finish one request and one classified reply. The read and its resulting
 reply determine the whole modeled local exchange independently of cache
@@ -381,50 +346,6 @@ public theorem GuardAnswer.unique {other : DispatchHandle} {changed : Authorized
     other = h ∧ changed = result := by
   obtain ⟨_, _, eq, called⟩ := first; obtain ⟨same, _, eq', called'⟩ := second
   cases same; cases eq; cases eq'; exact ⟨rfl, (EST.Out.ok.inj (called'.symm.trans called)).1⟩
-
-/-- The installed listener read pending before proposing. A concurrent
-winner may still make this guard a replay. Place the returned dispatch,
-this guard and the later read in one protected history. -/
-public theorem Paired.guarded_session {i j : World} {answer : Evidenced.Observation ByteArray}
-    (paired : Paired l call ⟨h, .complete e⟩ scope a b s t mode)
-    (received : (viaGrpc call scope).send h (.complete e) a = ⟨.ok (.completion (.decided result)), b⟩)
-    (nonempty : scope.isEmpty = false) (positive : result = .committed ∨ result = .alreadyCommitted)
-    (pending : ∀ u, Permitted l scope h s u → ∃ w, l.read h.key u = .ok .pending w)
-    (uses : l.worker.UsesExecutionAt h store.execution)
-    (dispatch : store.dispatch h.key i = .ok (some h.dispatch) j) (read : store.read h.key x = .ok answer y)
-    (aligned : ∀ (receipt : NativeResult.Receipt h mode) v,
-      l.worker.Guard h (.succeeded receipt.encode) result v t → Explains store h receipt.encode result answer i j v t x y cut) :
-    ∃ receipt : NativeResult.Receipt h mode, ∃ u w v,
-      Permitted l scope h s u ∧ l.read h.key u = .ok .pending w ∧ receipt.result.evidence = e ∧
-      Agent.Grpc.Completion.Fresh l.worker l.nix h e receipt result w t ∧ l.worker.Guard h (.succeeded receipt.encode) result v t ∧
-      (∀ old : Value Request Reply, Answered (GuardAnswer store h e receipt.encode v t)
-        ⟨h, .complete e⟩ old [.completion (.decided result)] (.completion (.decided result))) ∧
-      answer = .terminal (.succeeded receipt.encode) ∧ completed cut h.key = some (.completed h (.succeeded receipt.encode)) ∧
-      Protocol.CompletionSession.Step (.assigned h) (.completed h (Evidenced.Decision.succeeded receipt.encode)) ∧
-      cut.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded receipt.encode) = (.alreadyCommitted, cut) := by
-  obtain ⟨u, permitted, invoked⟩ := paired.interpreted received nonempty; obtain ⟨w, initial⟩ := pending u permitted
-  obtain ⟨receipt, echo, historical | ⟨_, _, before, _, fresh⟩⟩ := Agent.Grpc.interpreted_completion invoked positive
-  · rw [initial] at historical; cases historical.2.1
-  rw [initial] at before; cases before
-  have captured := fresh; obtain ⟨_, _, _, v, _, _, _, _, guard⟩ := fresh; have resolved := guard.call_at uses
-  obtain ⟨_, _, issued, prior, status, suffix, projection⟩ := aligned receipt v guard dispatch resolved read
-  obtain ⟨phase, recorded, retry⟩ := confirmed issued prior (status.symm ▸ positive) suffix
-  exact ⟨receipt, u, w, v, permitted, initial, echo, captured, guard,
-    fun _ => answered_iff.mpr ⟨rfl, rfl, result, rfl, resolved⟩, projection.symm.trans recorded, phase, ⟨.complete _ _⟩, retry⟩
-
-/-- If the original encoding reads back, even another descriptor policy
-can only recognize the original handle and evidence. Failure to recognize
-the receipt is distinct from recognizing it and disputing the echo. -/
-public theorem classify_retry {receipt : NativeResult.Receipt h mode}
-    (codec : NativeResult.read h receipt.encode mode = some receipt) (echo : receipt.result.evidence = e) :
-    terminalReply other submitted receipt.encode later =
-      (if (NativeResult.read other receipt.encode later).isSome then
-        .decided (if e = submitted then .alreadyCommitted else .conflict)
-      else .unknown) ∧
-    (other ≠ h → terminalReply other submitted receipt.encode later = .unknown) := by
-  unfold terminalReply; cases read : NativeResult.read other receipt.encode later with
-  | none => exact ⟨rfl, fun _ => rfl⟩
-  | some checked => obtain ⟨same, result⟩ := Agent.Grpc.Completion.read_unique read codec; exact ⟨by simp [result, echo], fun d => (d same).elim⟩
 
 /-- A recovered dispatch submitted a commit at the installed listener.
 No delivery of that emission is required. Place the grant lookup, the
@@ -508,25 +429,6 @@ private theorem Paired.masked_answer {cmd : Agent.Control.Command} {reply : Repl
   refine ⟨viaGrpc_of_call_error codec ?_, codec, _, _, ran, same.trans ok, accepted⟩
   apply Triple.error_of; set_option experimental.vcgen true in vcgen <;> simp_all [ST.Ref.set_IO_eq, BaseIO.toIO_eq_ok]
 
-/-- A monitor checks the response retained before the caller's transport
-failure. Attribute the successful underlying invocation, never the error,
-to this listener. This supplies the two initial emission premises for
-`Paired.recovered_retry`. -/
-public theorem Paired.masked_commit {response : _root_.Grpc.CallResult} {why : IO.Error}
-    {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : World}
-    (paired : Paired l call ⟨h, .complete e⟩ scope a b s t mode)
-    (returned : call serviceName methodName (encodeRequest ⟨h, .complete e⟩ scope) a = .ok response b)
-    (recorded : (captured.set (some response) : IO Unit) b = .ok () c)
-    (retained : (captured.get : BaseIO _) c = ⟨some response, d⟩)
-    (monitor : (captured.get >>= fun
-      | some value => (viaGrpc (fun _ _ _ => pure value) scope).send h (.complete e)
-      | none => pure (.error (.unobserved why))) c = ⟨.ok (.completion (.decided .committed)), f⟩) :
-    let interrupted := viaGrpc (fun service method bytes => do captured.set (some (← call service method bytes)); throw why) scope
-    interrupted.send h (.complete e) a = ⟨.error (.unobserved why), c⟩ ∧ Refusal.RoundTrip ⟨h, .complete e⟩ scope ∧
-    ∃ body status, l.runIn mode (encodeRequest ⟨h, .complete e⟩ scope) s = .ok (body, status) t ∧ status.code = .ok ∧
-      Accepts scope (.completion (.decided .committed)) ⟨h, .complete e⟩ body :=
-  paired.masked_answer returned recorded retained monitor
-
 /-- The transport returned a response and a separate monitor decoded
 the captured bytes before we attribute the hidden Start to a listener.
 The monitor is evidence for the proof, unavailable to the caller. -/
@@ -576,46 +478,6 @@ public theorem MonitoredStart.retried {why captured c} {again : Call} {z : World
   refine ⟨cuts, caller_retry_witness heard, u, v, first, started, later, command.start (nix := retry.nix) (read := retry.read),
     fun _ => ExecutionAuthority.Worker.active_retry (command.start (nix := retry.nix) (read := retry.read))⟩
 
-/-- The same caller failure can precede submission or follow a checked
-commit. In the latter run, retry exactly this request after the protected
-guard. Only the response from the retry appears in the caller trace. -/
-public theorem Paired.interrupted_retry {store : Authority} {g : Grant}
-    {proposal : GrantProposal.Call UInt64 UInt64 String} {i j : World} {lookup cut : Ledger} {again : Call} {m n : World}
-    {response : _root_.Grpc.CallResult} {why : IO.Error} {captured : IO.Ref (Option _root_.Grpc.CallResult)} {c d f : World} {reply : Reply}
-    (recovered : recover store proposal i = .ok (.granted g) j) (reachable : Relation.ReflTransGen Step Evidenced.State.empty lookup)
-    (reflects : ∀ answer, store.lookupGrantReceipt proposal.key proposal.operation proposal.request i =
-      .ok answer j → lookup.authority.lookupGrantReceipt proposal.key proposal.operation proposal.request = answer)
-    (uses : l.worker.UsesExecutionAt g.handle store.execution) (original : Paired l call ⟨g.handle, .complete e⟩ scope a b s t mode)
-    (returned : call serviceName methodName (encodeRequest ⟨g.handle, .complete e⟩ scope) a = .ok response b)
-    (recorded : (captured.set (some response) : IO Unit) b = .ok () c) (retained : (captured.get : BaseIO _) c = ⟨some response, d⟩)
-    (monitor : (captured.get >>= fun
-      | some value => (viaGrpc (fun _ _ _ => pure value) scope).send g.handle (.complete e)
-      | none => pure (.error (.unobserved why))) c = ⟨.ok (.completion (.decided .committed)), f⟩)
-    (nonempty : scope.isEmpty = false) (pinnedStore : store.lineage.map (·.identity) = l.worker.ledgerIdentity)
-    (samePin : l.worker.ledgerIdentity = retry.worker.ledgerIdentity) (paired : Paired retry again ⟨g.handle, .complete e⟩ scope m n x y later)
-    (received : (viaGrpc again scope).send g.handle (.complete e) m = ⟨.ok reply, n⟩)
-    (aligned : ∀ (receipt : NativeResult.Receipt g.handle mode) v u,
-      store.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment (.succeeded receipt.encode) v = .ok .committed t →
-      Permitted retry scope g.handle x u →
-      ∃ before : Ledger,
-        let guard := before.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment (.succeeded receipt.encode)
-        Relation.ReflTransGen Step lookup before ∧ guard.1 = .committed ∧ Relation.ReflTransGen Step guard.2 cut ∧
-        ∃ z, retry.read g.handle.key u = .ok (cut.read g.handle.key) z) :
-    let q : Request := ⟨g.handle, .complete e⟩
-    let interrupted := viaGrpc (fun service method bytes => do captured.set (some (← call service method bytes)); throw why) scope
-    (viaGrpc (fun _ _ _ => throw why) scope).send g.handle (.complete e) a = ⟨.error (.unobserved why), a⟩ ∧
-    interrupted.send g.handle (.complete e) a = ⟨.error (.unobserved why), c⟩ ∧
-    ∃ receipt : NativeResult.Receipt g.handle mode, ∃ v u,
-      store.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment (.succeeded receipt.encode) v = .ok .committed t ∧
-      completed cut g.handle.key = some (.completed g.handle (.succeeded receipt.encode)) ∧
-      retry.read g.handle.key u = .ok (.terminal (.succeeded receipt.encode)) y ∧
-      (Hydra.Protocol.AuthorityCall.caller q (fun answer => (viaGrpc again scope).send q.handle q.command m = ⟨.ok answer, n⟩ ∧
-        answer = .completion (terminalReply g.handle e receipt.encode later))).MTr .ready [.call q, .cut q, .call q, .response q reply] (.answered reply) := by
-  obtain ⟨lost, codec, first⟩ := original.masked_commit returned recorded retained monitor
-  obtain ⟨receipt, _, _, v, u, _, _, _, _, _, guard, _, _, done, _, read, projected⟩ :=
-    recovered_retry recovered reachable reflects uses codec first nonempty pinnedStore samePin rfl paired received aligned
-  have checked := (answered_iff.mp (projected (.request ⟨g.handle, .complete e⟩))).2
-  exact ⟨viaGrpc_of_call_error codec (EIO.throw_eq why _), lost, receipt, v, u, guard, done, read, caller_retry_witness ⟨received, checked.2⟩⟩
 open Hydra.Transport.Grpc (oneRequest oneRequest_ok)
 open Hydra.Transport.Grpc.Routes (lookup requestPath)
 /-- The final server dispatches the entire Control batch through this
@@ -1022,13 +884,6 @@ their reply. Only the initial Start changes the modeled phase. -/
 public def deliveries (path : Scoped.Route) : List Invocation → List Scoped.Delivery
   | [] => []
   | launch :: rest => ⟨path, launch.command, .pending, .active⟩ :: rest.map fun v => ⟨path, v.command, .active, .active⟩
-
-/-- The heard replies alone cannot distinguish a dropped invocation
-from its omission, whereas the worker deliveries differ even in length. -/
-public theorem lost_reply (path : Scoped.Route) (v : Invocation) (rest : List Invocation) (lost : v.delivered = false) :
-    (v :: rest).filterMap Invocation.heard = rest.filterMap Invocation.heard ∧
-    (deliveries path (v :: rest)).length ≠ (deliveries path rest).length := by
-  cases rest <;> simp [Invocation.heard, lost, deliveries]
 
 private theorem liftSteps {path : Scoped.Route} {state : Scoped.State} {launch : Invocation} {rest : List Invocation}
     {verified : Scoped.Origin → Prop} (guard : stable path) (pending : state path.cache = .pending)

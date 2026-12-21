@@ -214,33 +214,6 @@ public theorem committed_grant (steps : Relation.ReflTransGen State.Step .empty 
     t.replay _ _ _ _ saved, by simp [State.pendingDispatch, fixed],
     by simp [Projection.resolve, Projection.winner, project, current, saved, worker, fixed, Authorized.Entry.observe]⟩
 
-/-- Replaying a historical grant is different from using it to resolve. -/
-public theorem stale_even_for_same_worker :
-    let k : Key := ⟨1, 0⟩
-    let r := (State.empty : State Nat Nat Nat).reserve k
-    let first := (r.grant k 4 ⟨7, none, 55⟩).2
-    let second := (first.grant k 5 ⟨7, some 0, 56⟩).2
-    let rows := project second
-    let done := (rows.sqliteResolve k 7 1 .succeeded).2
-    Relation.ReflTransGen State.Step State.empty second ∧ rows.status k = .pending ∧
-    rows.grants (k, 4) = some ⟨⟨7, none, 55⟩, .granted 0⟩ ∧ (rows.sqliteResolve k 7 0 .succeeded).1 = .stale ∧
-    (rows.sqliteResolve k 7 1 .succeeded).1 = .committed ∧ (done.sqliteResolve k 7 0 .succeeded).1 = .stale ∧
-    (done.sqliteResolve k 7 1 .succeeded).1 = .alreadyCommitted ∧ (done.sqliteResolve k 7 1 .failed).1 = .conflict := by
-  intro k r first second rows done
-  exact ⟨.tail (.tail (.single (.reserve _ k)) (.grant r k 4 ⟨7, none, 55⟩)) (.grant first k 5 ⟨7, some 0, 56⟩), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
-/-- Arbitrary records with no reachable grant history can disagree with the
-hidden assignment. Uniqueness of the decoded keys does not imply coherence. -/
-public theorem mismatched_assignment :
-    let k : Key := ⟨1, 0⟩
-    let r := (State.empty : State Nat Nat Nat).reserve k
-    let first := (r.grant k 4 ⟨7, none, 55⟩).2
-    let broken := {first with authority := r.authority}
-    (project broken).winner k = some (7, .granted 0) ∧ (broken.resolve k 7 0 .succeeded).1 = .stale ∧
-    ((project broken).sqliteResolve k 7 0 .succeeded).1 = .committed ∧
-    ¬ Relation.ReflTransGen State.Step State.empty broken := by
-  intro k r first broken; exact ⟨rfl, rfl, rfl, fun steps => by cases winner_assignment steps k 7 0 rfl⟩
-
 /-- The ordinary write at one generation. The join is on its actual winning
 operation. Reading back the same winner and proposed decision checks only
 the target row. The last three clauses separately exclude collateral writes. -/

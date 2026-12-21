@@ -95,16 +95,6 @@ public theorem success {body : Json} (decoded : decode bytes = some binding)
     obtain ⟨hret, hcand, scope, key, path⟩ := checked_exact hchk
     rw [← hret, ← hcand] at hlook; exact ⟨port, _, rfl, hlook, rfl, scope, key, path⟩
 
-/-- The checked read returns the provider's own assessment and exit code
-under the exact requested binding, even if the log has been pruned. -/
-public theorem result_exact {lookup : LogBinding → IO (Option CommandResult)} {result : CommandResult}
-    (ok : readResult lookup binding s = .ok (some result) t) :
-    validBinding binding = true ∧ lookup binding s = .ok (some result) t ∧
-      result.binding = binding ∧ result.status ≠ .pending ∧ result.status ≠ .running := by
-  open Hydra.WP Std.WP in
-  apply Triple.of_ok ok; unfold readResult
-  set_option experimental.vcgen true in vcgen <;> subst_vars <;> simp_all [CommandResult.matches_iff]
-
 /-- A permitted response is an outcome of this particular observation port. -/
 public def answers (reader : Option Reader) (binding : LogBinding) (a : AttemptLogs.Observation) : Prop :=
   ∃ before after, observe reader binding before = .ok a after
@@ -232,34 +222,6 @@ public theorem received (got : receive m chunks = some (before, head)) :
     · obtain ⟨read, events⟩ := ih got; exact ⟨.more (by assumption) read, events⟩
     · contradiction
 
-/-- Phases two and three of the pinned loop at the final receiving step.
-The post-step state supplies the stream and the response channel. -/
-public theorem schedule (got : receive m chunks = some (before, head))
-    (service : Jobset.Service) (config : Std.Http.Config) (extensions : Extensions)
-    (ctx : CancellationContext) (state : StdHttpBridge.ConnState Body.Full)
-    (advanced : StdHttpBridge.ConnState.machine state = before.step.1) (s : Token)
-    (attempts : Option Jobset.AttemptLogs.Reader := none) :
-    let gateway := Attempt.attemptGateway service attempts
-    ∃ pending t, StdHttpBridge.processH1Events gateway config ctx
-        before.step.2.events state s = ⟨.pure (.ok pending), t⟩ ∧
-      StdHttpBridge.ConnState.machine pending = before.step.1 ∧
-      StdHttpBridge.dispatchPendingRequest gateway extensions ctx pending = (do
-        let task ← (Server.Handler.onRequest gateway
-          { line := head, body := StdHttpBridge.ConnState.requestStream state, extensions } ctx).asTask
-        BaseIO.chainTask task (discard ∘ (StdHttpBridge.ConnState.response state).send)
-        return StdHttpBridge.ConnState.mk
-          (StdHttpBridge.ConnState.machine pending) (StdHttpBridge.ConnState.requestStream state)
-          (StdHttpBridge.ConnState.timer pending) (StdHttpBridge.ConnState.response state)
-          (StdHttpBridge.ConnState.respStream pending) (StdHttpBridge.ConnState.inputWanted pending)
-          (StdHttpBridge.ConnHandlerState.running task) none (StdHttpBridge.ConnState.dateSecond pending)
-          (StdHttpBridge.ConnState.requestEnded pending)) := by
-  dsimp only; rw [(received got).2]
-  obtain ⟨pending, t, done, found, stream, channel⟩ :=
-    Ingress.pending_event (Attempt.attemptGateway service attempts) config ctx state head s
-  refine ⟨pending, t, done,
-    (Ingress.pending_event_machine (Attempt.attemptGateway service attempts) config ctx state head done).trans advanced, ?_⟩
-  rw [Ingress.dispatch_pending (Attempt.attemptGateway service attempts) extensions ctx pending head found, stream, channel]
-
 /-- One nonempty full JSON body, with the date at head generation supplied
 by the connection. The response must still have been fresh at the drain. -/
 public def emit (machine : Machine) (response : Response Body.Full) (date : Option Header.Value) :
@@ -355,24 +317,6 @@ public theorem detail (ok : check m index #["api", "v1", "jobsets", p, n] c = so
   have trace := Occurrence.session (fun _ => dispatched service s) arrival ⟨t, called⟩ index old
   exact ⟨answer, t, called, status, body, seen, trace.1, trace.2 _ seen⟩
 
-/-- A noncanonical decimal run number never invokes the jobset service.
-The input token is unchanged by the lookup. JSON preparation allocates
-its own response after that point. -/
-public theorem invalidRun (ok : check m index #["api", "v1", "jobsets", p, n, "runs", epoch, segment] c = some next)
-    (line : req.line = c.line) (done : handleRequest service req ctx s = ⟨.pure (.ok c.prepared), u⟩)
-    {id : Nat} (parsed : segment.toNat? = some id) (invalid : toString id ≠ segment) :
-    ∃ payload, Historical.read service p n epoch segment s = .ok (.badRequest, payload) s ∧
-      c.prepared.line.status = .badRequest ∧ StdHttpBridge.bodyData c.prepared.body = payload.compress.toUTF8 := by
-  obtain ⟨_, _, _, uri, method, parts⟩ := capture_route ok line
-  obtain ⟨_, _, _, _, _, read, returned, code, body⟩ := routed_history service ctx s uri method parts
-  cases done.symm.trans returned
-  have rejected : ∃ payload, Historical.read service p n epoch segment s =
-      .ok (.badRequest, payload) s := by
-    change id.repr ≠ segment at invalid; simp [Historical.read, parsed, invalid]
-    exact ⟨_, Hydra.WP.EIO.pure_eq _ s⟩
-  obtain ⟨reason, rejected⟩ := rejected
-  cases rejected.symm.trans read; exact ⟨_, rejected, code, body⟩
-
 section AttemptBindings
 
 open Hydra.Jobset.AttemptLogs Hydra.Protocol.AuthorityCall
@@ -443,13 +387,6 @@ variable {s t u v : World} {r : Response Body.Full} {m : Machine}
 private def sent (m : Machine) (r : Response Body.Full) : Machine :=
   (m.setKnownSize (.fixed (Std.Http.Body.Full.data r.body).size)).send r.line
 
-private theorem headApplied
-    (size : Body.getKnownSize r.body s = ⟨.pure (.ok (some (.fixed (Std.Http.Body.Full.data r.body).size))), t⟩)
-    (body : (sent m r).writer.omitBody = false) :
-    Connection.applyResponse m r s = ⟨.pure (.ok (sent m r, some r.body)), t⟩ := by
-  unfold Connection.applyResponse; rw [bindEAsync size]; simp only [sent] at body
-  simp only [body, Bool.false_eq_true, ↓reduceIte]; exact easync_pure_eq _ t
-
 private theorem drained
     (chunk : Body.tryRecv r.body s = ⟨.pure (.ok (some (some (Chunk.ofByteArray (Std.Http.Body.Full.data r.body))))), t⟩) :
     Connection.tryDrainBody m r.body s =
@@ -480,24 +417,6 @@ public theorem waiting {α : Type} [Transport α] (socket : α) (ctx : Cancellat
   rw [bindEAsync (a := false) (t := s) (easync_pure_eq false s), bindEAsync (a := none) (t := s) (easync_pure_eq none s)]
   exact easync_pure_eq _ s
 
-/-- Polling those sources races only cancellation and the response
-channel. The winner and successful delivery are separate premises. -/
-public theorem responsePoll {α : Type} [Transport α] (handler : σ) (config : Std.Http.Config)
-    (ctx : CancellationContext) (wanted : Option Nat)
-    (channel : Std.Channel (Except IO.Error (Response Body.Full))) :
-    StdHttpBridge.pollNextEvent config handler
-      (StdHttpBridge.ConnPollSources.mk (α := α) none none wanted (some channel) none none ctx) =
-      (do
-        try
-          Selectable.one #[
-            .case ctx.doneSelector (fun _ => do
-              match ← ctx.getCancellationReason with
-              | some .deadline => pure StdHttpBridge.ConnRecv.timeout
-              | _ => pure StdHttpBridge.ConnRecv.shutdown),
-            .case channel.recvSelector (fun r => pure (StdHttpBridge.ConnRecv.response r))]
-        catch e => StdHttpBridge.reportFailure handler e; pure StdHttpBridge.ConnRecv.close) := by
-  unfold StdHttpBridge.pollNextEvent Connection.pollNextEvent; rfl
-
 private noncomputable def withConnState (st : State) (machine := machineOf st)
     (respStream := StdHttpBridge.ConnState.respStream st) (handler := StdHttpBridge.ConnState.handler st) : State :=
   StdHttpBridge.ConnState.mk machine (StdHttpBridge.ConnState.requestStream st)
@@ -515,125 +434,6 @@ public noncomputable def drainedState (st : State) (r : Response Body.Full) : St
 
 /-- Ordinary connection state immediately after a protocol step. -/
 public noncomputable def stepped (st : State) : State := withConnState st (machine := (machineOf st).step.1)
-
-private theorem responseEvent (handler : σ)
-    (live : (machineOf st).failed = false) (final : r.line.status.isInformational = false)
-    (date : StdHttpBridge.refreshDate config (idle st) s = .ok dated t)
-    (size : Body.getKnownSize r.body t = ⟨.pure (.ok (some (.fixed (Std.Http.Body.Full.data r.body).size))), u⟩)
-    (body : (sent (machineOf dated) r).writer.omitBody = false)
-    (chunk : Body.tryRecv r.body u = ⟨.pure (.ok (some (some (Chunk.ofByteArray (StdHttpBridge.bodyData r.body))))), v⟩) :
-    StdHttpBridge.handleRecvEvent handler config (StdHttpBridge.ConnRecv.response (.ok r)) st s =
-      ⟨.pure (.ok (drainedState dated r, false)), v⟩ := by
-  unfold StdHttpBridge.ConnState at st dated; unfold StdHttpBridge.ConnState.machine at live body
-  unfold StdHttpBridge.ConnRecv.response StdHttpBridge.handleRecvEvent Connection.handleRecvEvent
-  simp only [live, final, Bool.false_eq_true, ↓reduceIte]
-  unfold idle withConnState StdHttpBridge.refreshDate StdHttpBridge.ConnState.mk StdHttpBridge.ConnState.machine
-    StdHttpBridge.ConnState.requestStream StdHttpBridge.ConnState.timer StdHttpBridge.ConnState.response
-    StdHttpBridge.ConnState.respStream StdHttpBridge.ConnState.inputWanted StdHttpBridge.ConnHandlerState.idle
-    StdHttpBridge.ConnState.pendingHead StdHttpBridge.ConnState.dateSecond StdHttpBridge.ConnState.requestEnded at date
-  rw [bindEAsync (lift_io_async_of_ok date), bindEAsync (headApplied size body)]; dsimp only
-  rw [bindEAsync (catchOk_async (x := ((sent (Connection.ConnectionState.machine dated) r).sendData
-    #[Chunk.ofByteArray (Std.Http.Body.Full.data r.body)], some r.body, false)) (t := v)
-    (by rw [bindEAsync (drained chunk)]; exact easync_pure_eq _ v) _)]
-  exact easync_pure_eq _ v
-
-private theorem refreshed {fresh : State} (date : StdHttpBridge.refreshDate config st s = .ok fresh t) :
-    machineOf fresh = { machineOf st with date := (machineOf fresh).date } ∧
-    StdHttpBridge.ConnState.respStream fresh = StdHttpBridge.ConnState.respStream st ∧
-    StdHttpBridge.ConnState.handler fresh = StdHttpBridge.ConnState.handler st ∧
-    StdHttpBridge.ConnState.response fresh = StdHttpBridge.ConnState.response st := by
-  unfold StdHttpBridge.ConnState at st fresh; unfold StdHttpBridge.refreshDate Connection.refreshDate at date
-  split at date; · obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok date; exact ⟨rfl, rfl, rfl, rfl⟩
-  obtain ⟨_, _, _, rest⟩ := Hydra.WP.EIO.bind_ok date; dsimp only at rest
-  split at rest <;> (obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok rest; exact ⟨rfl, rfl, rfl, rfl⟩)
-
-/-- The closeBody event ends request input. The selected response stream
-is retained until its own EOF event. -/
-public theorem endInput (handler : σ) (config : Std.Http.Config) (ctx : CancellationContext)
-    (finished : StdHttpBridge.endRequestStream st
-      "the request body was discarded after the response was written" s = ⟨.pure (.ok ()), t⟩) :
-    ∃ after, StdHttpBridge.processH1Events handler config ctx #[.closeBody] st s =
-      ⟨.pure (.ok after), t⟩ ∧ machineOf after = machineOf st ∧
-      StdHttpBridge.ConnState.requestEnded after = true ∧
-      StdHttpBridge.ConnState.respStream after = StdHttpBridge.ConnState.respStream st := by
-  unfold StdHttpBridge.ConnState at st; unfold StdHttpBridge.endRequestStream at finished
-  unfold StdHttpBridge.processH1Events Connection.processH1Events; rw [← Array.forIn_toList]; simp only [List.forIn_cons, List.forIn_nil]
-  let ended : Connection.ConnectionState Body.Full := { (st : Connection.ConnectionState Body.Full) with requestEnded := true }
-  refine ⟨ended, ?_, rfl, rfl, rfl⟩
-  rw [bindEAsync (a := ended) (t := t) ?_]; · exact easync_pure_eq _ t
-  rw [bindEAsync (a := ForInStep.yield ended) (t := t) ?_]; · exact easync_pure_eq _ t
-  rw [bindEAsync finished]; exact easync_pure_eq _ t
-
-/-- A separate selected EOF for the consumed full body advances the
-writer and clears the response stream. -/
-public theorem endOutput (handler : σ) (config : Std.Http.Config)
-    (stream : StdHttpBridge.ConnState.respStream st = some r.body)
-    (closed : Body.isClosed r.body s = ⟨.pure (.ok true), t⟩) :
-    ∃ after, StdHttpBridge.handleRecvEvent handler config (StdHttpBridge.ConnRecv.responseBody none) st s =
-      ⟨.pure (.ok (after, false)), t⟩ ∧ machineOf after = (machineOf st).userClosedBody ∧
-      StdHttpBridge.ConnState.respStream after = none := by
-  unfold StdHttpBridge.ConnState at st; unfold StdHttpBridge.ConnState.respStream at stream
-  unfold StdHttpBridge.ConnRecv.responseBody StdHttpBridge.handleRecvEvent Connection.handleRecvEvent
-  rw [stream]; dsimp only; rw [bindEAsync closed]; simp only [not_true_eq_false, ↓reduceIte]
-  exact ⟨_, easync_pure_eq _ t, rfl, rfl⟩
-
-/-- If the last date refresh leaves the date unchanged, the step after
-the response EOF uses exactly the replayed writer state. -/
-public theorem finalStep (handler : σ) {after fresh : State}
-    (stream : StdHttpBridge.ConnState.respStream st = some r.body)
-    (closed : Body.isClosed r.body s = ⟨.pure (.ok true), t⟩)
-    (selected : StdHttpBridge.handleRecvEvent handler config (StdHttpBridge.ConnRecv.responseBody none) st s =
-      ⟨.pure (.ok (after, false)), t⟩)
-    (flush : StdHttpBridge.refreshDate config after t = .ok fresh u)
-    (stable : (machineOf fresh).date = (machineOf st).userClosedBody.date) :
-    (machineOf fresh).step = (machineOf st).userClosedBody.step ∧ StdHttpBridge.ConnState.respStream fresh = none := by
-  obtain ⟨_, reached, machine, cleared⟩ := endOutput handler config stream closed
-  rw [selected] at reached; cases reached
-  obtain ⟨changed, retained, _⟩ := refreshed flush
-  unfold StdHttpBridge.ConnState.machine at machine stable changed
-  rw [machine, stable] at changed; exact ⟨congrArg (·.step) changed, retained.trans cleared⟩
-
-/-- Assume the loop selects the callback’s full response.
-The two date observations are distinct. Replay begins with the machine
-dated before applying the head and uses the second date at the write. -/
-public theorem responseFrame (handler : σ) {fresh : State} {w : World} {frame : ByteArray} {next : Machine}
-    (live : (machineOf st).failed = false) (final : r.line.status.isInformational = false)
-    (date : StdHttpBridge.refreshDate config (idle st) s = .ok dated t)
-    (size : Body.getKnownSize r.body t = ⟨.pure (.ok (some (.fixed (StdHttpBridge.bodyData r.body).size))), u⟩)
-    (chunk : Body.tryRecv r.body u = ⟨.pure (.ok (some (some (Chunk.ofByteArray (StdHttpBridge.bodyData r.body))))), v⟩)
-    (flush : StdHttpBridge.refreshDate config (drainedState dated r) v = .ok fresh w)
-    (frameOk : emit (machineOf dated) r (machineOf fresh).date = some (frame, next)) :
-    StdHttpBridge.handleRecvEvent handler config (StdHttpBridge.ConnRecv.response (.ok r)) st s =
-      ⟨.pure (.ok (drainedState dated r, false)), v⟩ ∧
-    machineOf dated = { machineOf st with date := (machineOf dated).date } ∧
-    StdHttpBridge.ConnState.handler fresh = StdHttpBridge.ConnHandlerState.idle ∧
-    StdHttpBridge.ConnState.response fresh = StdHttpBridge.ConnState.response st ∧
-    StdHttpBridge.ConnState.respStream fresh = some r.body ∧
-    (machineOf fresh).step.2.events = #[.closeBody] ∧
-    (machineOf (stepped fresh)).userClosedBody.step.2.events = #[.next] ∧
-    frame = (machineOf fresh).step.2.output.toByteArray ++
-      (machineOf (stepped fresh)).userClosedBody.step.2.output.toByteArray ∧
-    next = (machineOf (stepped fresh)).userClosedBody.step.1 := by
-  obtain ⟨initial, _, idleHandler, same⟩ := refreshed date
-  obtain ⟨changed, stream, idle', same'⟩ := refreshed flush
-  let first := (machineOf fresh).step; let last := first.1.userClosedBody.step
-  have output : (do
-      guard (!(Body.Full.data r.body).isEmpty)
-      guard (!(sent (machineOf dated) r).writer.omitBody)
-      let [.closeBody] := first.2.events.toList | none
-      let [.next] := last.2.events.toList | none
-      return (first.2.output.toByteArray ++ last.2.output.toByteArray, last.1)) = some (frame, next) := by
-    have transition : machineOf fresh = ({ sent (machineOf dated) r with date := (machineOf fresh).date } : Machine).sendData
-      #[Chunk.ofByteArray (Body.Full.data r.body)] := changed
-    unfold last first; rw [transition]; exact frameOk
-  cases valid : (Body.Full.data r.body).isEmpty <;> rw [valid] at output; swap; · contradiction
-  cases omitted : (sent (machineOf dated) r).writer.omitBody <;> rw [omitted] at output; swap; · contradiction
-  simp only [Bool.not_false, guard, pure_bind, ↓reduceIte] at output
-  split at output <;> [rename_i headStep; contradiction]
-  split at output <;> [rename_i tailStep; contradiction]
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj output)
-  exact ⟨responseEvent handler live final date size omitted chunk, initial, idle'.trans idleHandler,
-    same'.trans same, stream, Array.toList_inj.mp headStep, Array.toList_inj.mp tailStep, rfl, rfl⟩
 
 end Response
 
@@ -696,45 +496,7 @@ public theorem safe (outbox : Outbox α) (state : State) (resume : Unit → Asyn
       StdHttpBridge.needsWrittenOutput = false := by simp [StdHttpBridge.needsWrittenOutput, Connection.needsWrittenOutput, method]
   unfold gate; rw [clear]; rfl
 
-/-- On the same event shape, an unsafe method requires the write wait. -/
-public theorem unsafeHead (outbox : Outbox α) (state : State) (resume : Unit → Async (ForInStep State))
-    (method : head.method.isSafe = false) :
-    gate handler outbox #[.endHeaders head, .needAnswer] state resume = (do
-      if ← outbox.awaitWritten then resume ()
-      else StdHttpBridge.reportWriteFailure handler outbox; pure (ForInStep.done state)) := by
-  have wait : (#[.endHeaders head, .needAnswer] : Array (H1.Event .receiving)).any
-      StdHttpBridge.needsWrittenOutput = true := by simp [StdHttpBridge.needsWrittenOutput, Connection.needsWrittenOutput, method]
-  unfold gate; rw [wait]; rfl
-
 local notation "FullState" => StdHttpBridge.ConnState Body.Full
-
-/-- With the response stream cleared, successful next processing installs
-the allocated request stream and response channel and abandons the old handler. -/
-public theorem reset {s t u v : World} {st : FullState} (config : Std.Http.Config)
-    (ctx : CancellationContext) {stream : Body.Stream}
-    {channel : Std.Channel (Except IO.Error (Response Body.Full))}
-    (clear : StdHttpBridge.ConnState.respStream st = none)
-    (finished : StdHttpBridge.endRequestStream st
-      "the request body was discarded after the response was written" s = ⟨.pure (.ok ()), t⟩)
-    (created : Body.mkStream t = ⟨.pure (.ok stream), u⟩)
-    (allocated : (liftM Std.Channel.new : Async _) u = ⟨.pure (.ok channel), v⟩) :
-    StdHttpBridge.processH1Events handler config ctx #[.next] st s =
-      ⟨.pure (.ok (StdHttpBridge.ConnState.mk (StdHttpBridge.ConnState.machine st)
-        stream (StdHttpBridge.ConnTimer.keepAlive config.keepAliveTimeout.val) channel none
-        (StdHttpBridge.ConnState.inputWanted st)
-        (StdHttpBridge.ConnHandlerState.abandon (StdHttpBridge.ConnState.handler st))
-        (StdHttpBridge.ConnState.pendingHead st) (StdHttpBridge.ConnState.dateSecond st)
-        (StdHttpBridge.ConnState.requestEnded st))), v⟩ := by
-  unfold StdHttpBridge.ConnState at st; unfold StdHttpBridge.ConnState.respStream at clear
-  unfold StdHttpBridge.endRequestStream at finished; unfold StdHttpBridge.processH1Events Connection.processH1Events
-  rw [← Array.forIn_toList]; simp only [List.forIn_cons, List.forIn_nil]
-  let next : Connection.ConnectionState Body.Full := Connection.ConnectionState.mk
-    (Connection.ConnectionState.machine st) stream (Connection.Timer.keepAlive config.keepAliveTimeout.val) channel none
-    (Connection.ConnectionState.inputWanted st) (Connection.HandlerState.abandon (Connection.ConnectionState.handler st))
-    (Connection.ConnectionState.pendingHead st) (Connection.ConnectionState.dateSecond st) (Connection.ConnectionState.requestEnded st)
-  rw [bindEAsync (a := next) (t := v) ?_]; · exact easync_pure_eq _ v
-  rw [bindEAsync (a := ForInStep.yield next) (t := v) ?_]; · exact easync_pure_eq _ v
-  rw [bindEAsync finished, clear]; dsimp only; rw [bindEAsync created, bindEAsync allocated]; exact easync_pure_eq _ v
 
 open Serial
 

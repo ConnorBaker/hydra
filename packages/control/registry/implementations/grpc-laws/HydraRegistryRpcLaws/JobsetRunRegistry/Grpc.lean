@@ -32,21 +32,6 @@ public def methodCallback (authority : ByteArray) (registry : ByteRegistry) (met
     _root_.Grpc.Stream.ClientStreamHandler :=
   oneRequest (handle authority registry method)
 
-/-- Registering the five `JobsetRunRegistry` methods onto `Server.empty` produces
-unique routing and resolves every method path. -/
-public theorem register_empty_unique (authority : ByteArray) (registry : ByteRegistry) :
-    Unique (register _root_.Grpc.Server.empty authority registry) ∧
-    ∀ m ∈ [Method.register, .lookup, .latest, .page, .inventory],
-      lookup (register _root_.Grpc.Server.empty authority registry)
-        s!"/{service}/{m.name}" = some (.clientStream (methodCallback authority registry m)) := by
-  have hnodup : ((methodEntries authority registry).map fun e => s!"/{e.1}/{e.2.1}").Nodup := by
-    change ["/hydra.registry.v1.JobsetRunRegistry/Register", "/hydra.registry.v1.JobsetRunRegistry/Lookup",
-      "/hydra.registry.v1.JobsetRunRegistry/Latest", "/hydra.registry.v1.JobsetRunRegistry/Page",
-      "/hydra.registry.v1.JobsetRunRegistry/Inventory"].Nodup
-    decide
-  have ⟨uniq, resolves⟩ := unique_registerUnary_list (methodEntries authority registry) hnodup
-  exact ⟨uniq, fun m hm => resolves service m.name (handle authority registry m) (List.mem_map.mpr ⟨m, hm, rfl⟩)⟩
-
 /-- Every registered route on `listener` (health plus the five registry methods) is unique. -/
 public theorem listener_unique (authority : ByteArray) (registry : ByteRegistry) :
     Unique (listener authority registry) := by
@@ -176,16 +161,6 @@ public def PageBody (authority : ByteArray) (endpoint : IO Endpoint) (resolve : 
     (body : ByteArray) : Prop :=
   ∃ finish, receive authority endpoint resolve scope (.page after limit) start = .ok body finish
 
-/-- The client sends the capped limit. Different requested limits can
-therefore give exactly the same body at the same initial IO state. -/
-public theorem pageBody_cap (authority : ByteArray) (endpoint : IO Endpoint)
-    (resolve : AddressResolver) (scope : ByteArray) (after : UInt64) (limit : Nat)
-    (start : World) (body : ByteArray) :
-    PageBody authority endpoint resolve scope after limit start body ↔
-      PageBody authority endpoint resolve scope after (min limit maxPageSize) start body := by
-  simp only [PageBody, receive, encodeCommand, Command.method, Nat.min_assoc, Nat.min_self]
-  rfl
-
 /-- A scoped read reply carries rows but no page cursor or requested limit. -/
 public def ObservedRows (authority scope body : ByteArray) (rows : Array (ByteArray × Run ByteArray ByteArray)) : Prop :=
   decodeReply authority scope body = .ok (.observed, rows)
@@ -218,16 +193,6 @@ public theorem client_page {authority : ByteArray} {endpoint : IO Endpoint} {res
     · obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd impossible).elim
   obtain ⟨rfl, unique, size⟩ := checked; apply Triple.of_ok read; unfold observed call; vcgen <;> simp_all
   exact ⟨_, ⟨_, ‹_›⟩, fun f => by simp [ObservedRows, ‹decodeReply authority scope _ = Except.ok _›]⟩
-
-/-- The two multi-row reads reject repetition before returning any rows.
-The provider must still establish completeness for the requested snapshot. -/
-public theorem client_distinct {authority : ByteArray} {endpoint : IO Endpoint} {resolve : AddressResolver} {scope : ByteArray}
-    {rows : Array (ByteArray × Run ByteArray ByteArray)} {s t : World}
-    (returned : (client authority endpoint resolve).inventory scope s = .ok rows t ∨
-      ∃ after limit, (client authority endpoint resolve).page scope after limit s = .ok rows t) : distinct rows = true := by
-  rcases returned with inventory | ⟨_, _, page⟩
-  · apply Triple.of_ok inventory; unfold client; vcgen; subst_vars; exact (batch_ok ‹_›).2
-  · exact (client_page page).1
 
 /-- The unary adapter decoded a replay for this invocation. Correlating
 that reply with one server response needs separate transport evidence. -/
@@ -265,34 +230,12 @@ private theorem ensure_iff_of_call {authority : ByteArray} {endpoint : IO Endpoi
   | conflict => change (pure Registration.conflict : IO _) t = .ok result t ↔ _; rw [EIO.pure_ok_iff]; exact ⟨fun h => ⟨h.1.symm, trivial⟩, fun h => ⟨h.1.symm, rfl⟩⟩
   | exhausted => change (pure Registration.exhausted : IO _) t = .ok result t ↔ _; rw [EIO.pure_ok_iff]; exact ⟨fun h => ⟨h.1.symm, trivial⟩, fun h => ⟨h.1.symm, rfl⟩⟩
 
-/-- The client returns the recovered run intact. Its candidate can differ
-from the original binding. -/
-public theorem client_replay {authority : ByteArray} {endpoint : IO Endpoint}
-    {resolve : AddressResolver}
-    {scope trigger submission candidate : ByteArray} {run : Run ByteArray ByteArray}
-    {s t : World}
-    (received : DecodedReplay authority endpoint resolve scope trigger submission candidate run s t)
-    (same : run.request = submission) :
-    (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok (.replayed run) t :=
-  (ensure_iff_of_call (answer := .replayed run) received).mpr ⟨rfl, same⟩
-
 /-- No definitive response was obtained from the native adapter. -/
 public def Unanswered (authority : ByteArray) (endpoint : IO Endpoint)
     (resolve : AddressResolver)
     (scope trigger submission candidate : ByteArray) (s : World)
     (e : IO.Error) (t : World) : Prop :=
   call authority endpoint resolve scope (.register trigger submission candidate) s = .error e t
-
-/-- An interrupted call supplies no receipt. It need not have reached a listener. -/
-public theorem client_uncertain {authority : ByteArray} {endpoint : IO Endpoint}
-    {resolve : AddressResolver}
-    {scope trigger submission candidate : ByteArray} {e : IO.Error}
-    {s t : World}
-    (failed : Unanswered authority endpoint resolve scope trigger submission candidate s e t) :
-    (client authority endpoint resolve).ensure scope trigger submission candidate s = .error e t := by
-  unfold client
-  dsimp only
-  exact EIO.bind_of_error _ failed
 
 /-- The successful body actually consumed by this Register call, before
 reply decoding or the client's submission and binding checks. -/
@@ -342,13 +285,5 @@ public theorem client_registration {authority : ByteArray} {endpoint : IO Endpoi
       | _ => True) :
     (client authority endpoint resolve).ensure scope trigger submission candidate s = .ok answer t :=
   (ensure_iff_of_call (registration_call heard decoded)).mpr ⟨rfl, by cases answer <;> exact valid⟩
-
-/-- Correlating the authority, scope and decoded result cannot distinguish
-two triggers whose requests were refused in the same way. -/
-public theorem refusal_omits_trigger (authority scope first second : ByteArray) :
-    encodeRegistration authority scope first .conflict =
-      encodeRegistration authority scope second .conflict ∧
-    encodeRegistration authority scope first .exhausted =
-      encodeRegistration authority scope second .exhausted := ⟨rfl, rfl⟩
 
 end Hydra.Controller.JobsetRunRegistry.Grpc

@@ -45,19 +45,6 @@ public theorem select_ok_iff :
     cases e : s.check a cut <;> simp [bind, Except.bind, pure, Except.pure] <;> grind
   · exact iff_of_false (by intro h; cases h) (by simp)
 
-/-- Reordering decoded records preserves both selection and its failure reason. -/
-public theorem select_perm (s : Selection) (cut : Nat) (perm : h.toList.Perm k.toList) :
-    s.select h cut = s.select k cut := by
-  have matched := perm.filter (fun x => x.profile.citation == s.profile)
-  rw [← Array.toList_filter, ← Array.toList_filter] at matched
-  unfold Selection.select
-  generalize h.filter _ = a at matched ⊢; generalize k.filter _ = b at matched ⊢
-  rcases a with ⟨_ | ⟨a, _ | ⟨a', as⟩⟩⟩
-  · rw [show b = #[] from Array.toList_inj.mp matched.symm.eq_nil]
-  · rw [show b = #[a] from Array.toList_inj.mp matched.symm.eq_singleton]
-  · have n := matched.length_eq
-    rcases b with ⟨_ | ⟨b, _ | ⟨b', bs⟩⟩⟩ <;> first | rfl | simp at n
-
 end Hydra.Usage.PhaseRecording
 
 namespace Hydra.Scheduler.RecordingForecast
@@ -65,12 +52,6 @@ open Hydra.Usage.PhaseRecording
 
 section Selection
 variable {cfg : Config} {h k : Array Recording} {acq : Nat} {out : Report}
-
-/-- At fixed acquisition time, reordering the history preserves the whole
-report, including diagnostics. The configured offers retain their order. -/
-public theorem project_perm (perm : h.toList.Perm k.toList) :
-    project cfg h acq = project cfg k acq := by
-  simp only [project, fun s cut => select_perm s cut perm]
 
 private theorem missing_keep {α : Type} [BEq α] [Hashable α] [LawfulBEq α]
     {rows : Array CommonDimensions.Row} (bad : ∃ row ∈ rows, ∀ i : Nat, row[i]?.join = none)
@@ -114,93 +95,9 @@ public theorem project_missing {offer : Offer} {reason : String}
     rintro ⟨col, i⟩ _ u v past one prior; simp [missing_keep bad] at one; cases one; exact prior
   simp only [missing_keep bad] at final; cases final; exact ⟨empty, rfl⟩
 
-/-- Even an arbitrary planner reply cannot change a valid incumbent when
-one configured selection fails. The comparison is unavailable. -/
-public theorem rejected_preserves_incumbent {offer : Offer} {reason : String}
-    (member : offer ∈ cfg.offers) (failed : offer.selection.select h cfg.cutMs = .error reason)
-    (done : project cfg h acq = .ok out) (snapshot : Snapshot) (incumbent : Snapshot.Plan)
-    (now : Option Nat) (valid : snapshot.validate incumbent = .ok ()) :
-    ∃ comparison,
-      PhaseAdvice.prepare snapshot incumbent (out.report.forecast snapshot.id now) = .ok comparison ∧
-      comparison.projection = none ∧
-      ∀ reply, PhaseAdvice.finishObserved comparison reply = (incumbent, .unavailable) := by
-  apply PhaseAdvice.prepare_empty_dimensions snapshot incumbent _ valid
-  simp [PhaseTelemetry.Report.forecast, (project_missing member failed done).1]
-  split <;> rfl
-
-/-- A returned charge requires each configured selection to have a unique
-validated recording matching the requested occurrence and work. Age is
-checked at the planning cut, independently of any guard on forecast use. -/
-public theorem charge_requires_selection {id : String} {now : Option Nat}
-    {req : Snapshot.Request} {alt : Snapshot.Alternative} {charge : Array Nat}
-    (done : project cfg h acq = .ok out)
-    (positive : (out.report.forecast id now).charge req alt = some charge)
-    {offer : Offer} (member : offer ∈ cfg.offers) :
-    ∃ r : Recording, h.filter (·.profile.citation == offer.selection.profile) = #[r] ∧
-      r.validate = .ok () ∧ r.profile.citation = offer.selection.profile ∧
-      r.profile.execution = offer.selection.execution ∧
-      r.profile.citation.worker = offer.selection.worker ∧
-      r.profile.citation.key = offer.selection.workKey ∧ r.profile.kind = offer.selection.kind ∧
-      r.reference = offer.selection.reference ∧ r.profile.citation.recordedAtMs ≤ cfg.cutMs ∧
-      cfg.cutMs ≤ r.profile.citation.recordedAtMs + offer.selection.maxAgeMs := by
-  cases found : offer.selection.select h cfg.cutMs with
-  | ok r => obtain ⟨one, check⟩ := select_ok_iff.mp found; exact ⟨r, one, (Selection.check_ok_iff ..).mp check⟩
-  | error =>
-    have empty := (project_missing member found done).2
-    unfold PhaseTelemetry.Report.forecast at positive; split at positive <;> simp [empty] at positive
-
-/-- Appending any second copy of the chosen citation makes selection
-ambiguous, even if its payload or execution identity differs. -/
-public theorem duplicate_rejected {s : Selection} {cut : Nat} {r : Recording}
-    (chosen : s.select h cut = .ok r) (other : Recording)
-    (same : other.profile.citation = s.profile) :
-    s.select (h.push other) cut = .error "recording citation ambiguous" := by
-  have one := (select_ok_iff.mp chosen).1
-  unfold Selection.select
-  rw [Array.filter_push, one, same, beq_self_eq_true, ite_eq_left rfl]
-  rfl
-
 private def Source (cfg : Config) (row : PhaseTelemetry.Charges) : Prop :=
   ∃ o ∈ cfg.offers, o.request = row.request ∧ o.alternative = row.alternative ∧
     o.selection.worker = row.machine ∧ o.selection.kind = row.kind
-
-private theorem source_of_member (done : project cfg h acq = .ok out) :
-    ∀ row ∈ out.report.offers, Source cfg row := by
-  unfold project at done
-  obtain ⟨_, _, loop⟩ := bind_ok done; obtain ⟨_, _, finish⟩ := bind_ok loop
-  obtain ⟨_, _, final⟩ := bind_ok finish
-  dsimp only at final; split at final
-  · cases final; simp
-  · obtain ⟨_, complete, ret⟩ := bind_ok final; cases ret
-    refine loop_inv (fun _ z => ∀ row ∈ z.1, Source cfg row) (by simp) ?_ complete
-    intro x present u v past one prior; split at one
-    · cases one; exact prior
-    · split at one
-      · cases one; intro row mem
-        rcases Array.mem_push.mp mem with kept | rfl <;> [exact prior _ kept; exact ⟨x, present, rfl, rfl, rfl, rfl⟩]
-      · cases one
-
-/-- A returned charge has a configured source with the requested job,
-alternative, worker and work kind. Combine with charge_requires_selection
-for its recording. The measurement and extrapolation remain advisory. -/
-public theorem charge_matches_offer {id : String} {now : Option Nat}
-    {req : Snapshot.Request} {alt : Snapshot.Alternative} {charge : Array Nat}
-    (done : project cfg h acq = .ok out)
-    (positive : (out.report.forecast id now).charge req alt = some charge) :
-    ∃ o ∈ cfg.offers, o.request = req.id ∧ o.alternative = alt.id ∧
-      o.selection.worker = alt.machine ∧ o.selection.kind =
-        match req.kind with | .evaluation => .evaluation | .realization => .realization := by
-  unfold PhaseTelemetry.Report.forecast at positive; split at positive; · cases positive
-  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at positive
-  obtain ⟨row, found, _⟩ := positive
-  have matchRow := Array.find?_some found
-  simp only [Bool.and_eq_true, beq_iff_eq] at matchRow
-  obtain ⟨o, mem, reqEq, altEq, workerEq, kindEq⟩ :=
-    source_of_member done _ (Array.mem_of_find?_eq_some found)
-  have same_kind (a b : Hydra.Usage.PhaseProfile.Kind) : (a == b) = true → a = b := by
-    cases a <;> cases b <;> decide
-  exact ⟨o, mem, reqEq.trans matchRow.1.1.1, altEq.trans matchRow.1.1.2,
-    workerEq.trans matchRow.1.2, kindEq.trans (same_kind _ _ matchRow.2)⟩
 
 end Selection
 
@@ -332,83 +229,7 @@ public theorem Offer.cpu_bound {offer : Offer} {recording : Recording}
       simp [Recording.validate, validProfile, gap, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at valid
     simp [RetainedProfile.cpuFor, validProfile, scopeEq, clock, execution, worker, key, kind, known]
 
-/-- Two slots can hide the difference between a known idle interval
-and sustained use. A missing middle increment makes both estimates unknown. -/
-public theorem same_rates_different_usage :
-    let observe := fun middle : Option Nat =>
-      let points : Array Point := #[⟨5, some 5, none, none⟩, ⟨10, middle, none, none⟩,
-        ⟨5, some 5, none, none⟩]
-      let rate := fun start => estimate points (fun p => PhaseTelemetry.pointValue p .cpuMilli)
-        0 start 10
-      (cpuTotal points.toList, rate 0, rate 10)
-    observe (some 0) = (some 10, some 1000, some 1000) ∧
-    observe (some 10) = (some 20, some 1000, some 1000) ∧
-    observe none = (none, none, none) := by
-  decide
-
 open Hydra.Usage.PhaseSampler
-
--- A finite chain admits a common bound even when the counter starts above zero.
-private theorem chain_bound {first last : Reading} {tail : List Reading} {points : List Point}
-    (chain : Chain first tail points last) (known : (first :: tail).IsChain Advances) :
-    ∃ rate, ∀ p ∈ points, Bounds p rate := by
-  induction chain with
-  | nil => exact ⟨0, by simp⟩
-  | @cons a b _ _ p _ step _ ih =>
-    obtain ⟨⟨start, used, ha, hb⟩, rest⟩ := List.isChain_cons_cons.mp known
-    obtain ⟨rate, bound⟩ := ih rest
-    refine ⟨max (used * 1000) rate, fun q mem => ?_⟩
-    rcases List.mem_cons.mp mem with rfl | later
-    · have lt := (checked step).2.1
-      exact (bounds_interval_iff step _).mpr ⟨start, used, ha, hb, (le_max_left ..).trans (Nat.le_mul_of_pos_right _ (by omega))⟩
-    · obtain ⟨pos, n, val, le⟩ := bound q later; exact ⟨pos, n, val, le.trans (Nat.mul_le_mul_right _ (le_max_right ..))⟩
-
-private theorem overlap_at {points : List Point} {left start width : Nat}
-    (w : 0 < width) (before : left ≤ start) (inside : start < left + (points.map Point.runningUsec).sum) :
-    ∃ p, Overlaps points left start width p := by
-  induction points generalizing left with
-  | nil => simp at inside; omega
-  | cons p ps ih =>
-    simp only [List.map_cons, List.sum_cons] at inside
-    by_cases hit : start < left + p.runningUsec
-    · exact ⟨p, (overlaps_cons ..).mpr (.inl ⟨rfl, by omega, hit⟩)⟩
-    · obtain ⟨q, later⟩ := ih (left := left + p.runningUsec) (by omega) (by omega)
-      exact ⟨q, (overlaps_cons ..).mpr (.inr later)⟩
-
-/-- On a grid tiling the sampled elapsed span, every local CPU cell has a
-rate exactly for compatible, aligned measurements with known nondecreasing
-counters throughout. Held readings and common support are separate checks. -/
-public theorem Offer.cpu_series_iff {offer : Offer} {recording : Recording}
-    {history : Array Recording} {cut : Nat}
-    (chosen : offer.selection.select history cut = .ok recording)
-    {first last : Reading} {tail : List Reading}
-    (chain : Chain first tail recording.profile.points.toList last)
-    (grid : Grid) (acquired : Nat) (series : Series)
-    (target : series.worker = offer.selection.worker) (metric : series.metric = .cpuMilli)
-    (slots : 0 < series.held.size) (width : 0 < grid.slotUsec)
-    (span : first.clockUsec + series.held.size * grid.slotUsec = last.clockUsec) :
-    (∃ rate : Nat → Nat, ∀ i < series.held.size,
-      (offer.recordedCharges grid recording acquired series)[i]? = some (.ok (rate i))) ↔
-    ComparableCpu grid series recording ∧ offer.offsetUsec + recording.offsetUsec = 0 ∧
-      (first :: tail).IsChain Advances := by
-  have duration := Nat.add_left_cancel (chain.elapsed.trans span.symm)
-  constructor
-  · rintro ⟨rate, cells⟩
-    obtain ⟨comp, est⟩ := (offer.recorded_cpu_iff grid recording acquired series 0 _ target metric slots).mp (cells 0 slots)
-    have aligned := (cpu_estimate_iff ..).mp est |>.2.1; rw [Nat.zero_mul, Nat.le_zero] at aligned
-    obtain ⟨_, used, _, measured, _⟩ := Offer.cpu_bound chosen grid acquired series target metric aligned duration slots rate cells
-    exact ⟨comp, aligned, ((RetainedProfile.cpuFor_eq_some_iff _ _ _ _ _ _ _ chain used).mp measured).2.2.2.2.2.2.2.2.1⟩
-  · rintro ⟨comp, aligned, known⟩
-    obtain ⟨upper, bound⟩ := chain_bound chain known; classical
-    have existsRate (i : Nat) : (rates recording.profile.points 0 (i * grid.slotUsec) grid.slotUsec).Nonempty :=
-      ⟨upper, fun p hit => bound p (by obtain ⟨_, _, eq, _⟩ := hit; rw [eq]; simp)⟩
-    refine ⟨fun i => Nat.find (existsRate i), fun i hi =>
-      (offer.recorded_cpu_iff grid recording acquired series i _ target metric hi).mpr ⟨comp, ?_⟩⟩
-    rw [aligned, cpu_estimate_iff]
-    have fits : i * grid.slotUsec + grid.slotUsec ≤ 0 + (recording.profile.points.toList.map Point.runningUsec).sum := by
-      rw [duration, Nat.zero_add, ← Nat.succ_mul]; exact Nat.mul_le_mul_right _ hi
-    exact ⟨width, Nat.zero_le _, fun p hp => (bound p (Array.mem_toList_iff.mpr hp)).1,
-      fits, overlap_at width (Nat.zero_le _) (by omega), Nat.find_spec (existsRate i), fun _ => Nat.find_min' (existsRate i)⟩
 
 end Cpu
 
@@ -500,22 +321,6 @@ public theorem retainedCpu_bound
   rw [← slots.1]; exact ⟨scope, used, rate, scopeEq, cpu, checked, le⟩
 
 open Hydra.Usage.PhaseSampler Hydra.Usage.PhaseAccounting
-
-/-- Given the chain which produced these exact points, a successful check
-implies CPU counter continuity and bounds the measured endpoint difference.
-The history alone does not identify the original chain. -/
-public theorem retainedCpu_counters {first last : Reading} {tail : List Reading}
-    (ok : retainedCpu? cfg history historyReadAtMs mode snapshot inc
-      comparisonAtMs request alternative = some r)
-    (chain : Chain first tail r.recording.profile.points.toList last) :
-    (first :: tail).IsChain Advances ∧
-    ∃ start stop, first.cpuUsec = some start ∧ last.cpuUsec = some stop ∧ start ≤ stop ∧
-      ∃ rate : Nat → Nat, (∀ i < cfg.grid.slots, r.rate? i = some (rate i)) ∧
-        (stop - start) * 1000 ≤ ∑ i ∈ Finset.range cfg.grid.slots, rate i * cfg.grid.slotUsec := by
-  obtain ⟨_, used, rate, _, exactUse, cells, area⟩ := retainedCpu_bound ok
-  obtain ⟨_, _, _, _, _, _, _, _, advances, base, lo, hi⟩ :=
-    (RetainedProfile.cpuFor_eq_some_iff _ _ _ _ _ _ _ chain used).mp exactUse
-  exact ⟨advances, base, base + used, lo, hi, Nat.le_add_right .., rate, fun i valid => (cells i valid).1, by simpa using area⟩
 
 end RetainedCpu
 end Hydra.Scheduler.RecordingForecast

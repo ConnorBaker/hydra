@@ -28,57 +28,6 @@ variable {id : Identity} {ledger : Ledger id}
   {reference : Option ByteArray} {directory : System.FilePath}
   {retained : Retention.Retained} {s t : World}
 
-/-- Acceptance preserves the whole observation and compares both the full
-proposal (including its predecessor) and the executor's scoped identity. -/
-public theorem checkRetired_iff (target : Target)
-    (execution : ManagedExecution UInt64 UInt64 String Realization.Bundle)
-    (r : Retired) :
-    (checkRetired target execution r).map Subtype.val = some r ↔
-      r.target = target ∧ r.quiet.identity = execution.identity target.handle := by
-  unfold checkRetired; split <;> simp_all
-
-/-- Trace the authority side to the exact grant receipt and the managed
-journal's drain record. These are successive observations in the pinned
-history, not a transaction or proof of an adapter's faithfulness. -/
-public theorem readRetired_source {r : Retired}
-    (ok : readRetired ledger call s = .ok r t) :
-    ∃ a b c d journal,
-      r.target = ⟨id, call, r.target.assignment⟩ ∧
-      ledger.verify s = .ok () a ∧
-      ledger.store.authority.authority call.key a =
-        .ok (.terminal r.target.assignment .succeeded) b ∧
-      ledger.store.authority.lookupGrantReceipt call.key call.operation call.request b =
-        .ok (some (.recorded (.granted r.target.assignment))) c ∧
-      ledger.journal.read r.target.handle.key r.target.handle.dispatch c =
-        .ok .retiredClaimed d ∧
-      ledger.journal.managed = some journal ∧
-      journal.read r.target.handle.key r.target.handle.dispatch d =
-        .ok (some ⟨r.quiet.identity, some r.quiet.evidence⟩) t := by
-  apply Triple.of_ok ok; unfold readRetired; set_option experimental.vcgen true in vcgen
-  cases ‹_ = WorkerDispatch.Recovery.granted _›; cases ‹_ = Authorized.Entry.terminal _ _›
-  cases ‹_ = some (_ : Recovery.ManagedPermission)›; rename_i hrec _ _
-  obtain ⟨_, hrec_eq, hhandle⟩ := (WorkerDispatch.recover_iff _ _ _).mp hrec
-  have hsame : (handle.dispatch.assignment == r.target.assignment) = true := by cases ‹Retired.mk _ _ = r›; assumption
-  dsimp only [handle] at hsame; rw [hhandle] at hsame; cases eq_of_beq hsame
-  cases ‹Retired.mk _ _ = r›; cases ‹Recovery.Permission›; all_goals try cases (by assumption : false = true)
-  cases ‹Recovery.ManagedPermission›; cases ‹_ = t›; cases ‹_ = some (_ : String)›
-  have hk := congrArg (·.key) hhandle; have hd := congrArg (·.dispatch) hhandle; dsimp only at hk hd
-  exact ⟨_, _, _, _, _, rfl, ‹_›, ‹_›, hrec_eq, by dsimp only [Target.handle]; rwa [← hk, ← hd], ‹_›, by dsimp only [Target.handle]; rwa [← hk, ← hd]⟩
-
-/-- A successful selection actually read the matching retirement and pinned
-the ledger before recovering the result on that exact occurrence. -/
-public theorem selection_recovery {identity assignment output}
-    (ok : selection ledger boundary registry call s = .ok (identity, assignment, output) t) :
-    let target : Target := ⟨id, call, assignment⟩
-    ∃ receipt recover bundle a b,
-      readRetired ledger call s = .ok receipt a ∧ receipt.target = target ∧ receipt.quiet.identity = identity ∧
-      identity = boundary.identity target.handle ∧ boundary.recoverResult = some recover ∧
-      boundary.pinLedger ledger.store.authority.lineage a = .ok () b ∧ recover identity target.handle b = .ok (some bundle) t := by
-  apply Triple.of_ok ok; unfold selection selectionVia joined recoverChecked; set_option experimental.vcgen true in vcgen
-  cases ‹_ = t›; cases ‹_ = some (_ : Realization.Bundle)›; obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj ‹(_, _, _) = (_, _, _)›
-  rename_i hchk _ _ _ _ _ _ _ _ _ _ _; unfold checkRetired at hchk; split at hchk <;> cases hchk
-  exact ⟨_, _, _, _, _, ‹_›, ‹_ ∧ _›.1, rfl, ‹_ ∧ _›.2, ‹_›, ‹_›, ‹_›⟩
-
 private theorem guarded {check : IO Unit} {key : String} {act : IO Unit} {before after : World}
     (ok : registry.withRetained key retained (do check; act) before = .ok () after) :
     retained.handle.key = key ∧ Retention.GuardedBy registry key retained
@@ -242,46 +191,6 @@ public theorem retainOriginal_handover
 variable {tag : String} {root : PublicationEvidence.Artifact} {evidence : PublicationEvidence.Receipt}
   {a u v w x y : World} {random : ByteArray}
 
-/-- An unavailable source capture propagates its own error and world
-before the adapter can install or release a root. -/
-public theorem retainOriginal_capture_error {e : IO.Error}
-    (found : registry.lookupReference (retentionKey target.reservation target.proposal.key) s = .ok reference a)
-    (picked : OriginalSelection target quiet recover registry output a u) (generated : IO.getRandomBytes 16 u = .ok random v)
-    (failed : PublicationEvidence.captureAt registry.nix registry.client
-      ⟨registry.destination, Lean.Json.compress (Lean.toJson (random.data.map UInt8.toNat)), registry.storeDir⟩
-      output.outputPath v = .error e w) :
-    retainOriginal target quiet recover verify registry directory expected s = .error e w := by
-  rw [after_lookup found]; unfold retainVia; rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
-  dsimp only; rw [EIO.bind_of_ok _ generated]; exact EIO.bind_of_error _ failed
-
-/-- Even a same-path change in the NAR hash or size stops at the end
-of capture, before the ledger recheck, registry installation or release. -/
-public theorem retainOriginal_mismatch
-    (captured : OriginalCapture target quiet recover registry reference output tag root evidence s w)
-    (changed : expected ≠ root) :
-    retainOriginal target quiet recover verify registry directory expected s =
-      .error (IO.userError "named source differs from terminal artifact") w := by
-  obtain ⟨a, u, r, v, found, picked, gen, rfl, cap⟩ := captured
-  rw [after_lookup found]; unfold retainVia; rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
-  dsimp only; rw [EIO.bind_of_ok _ gen, EIO.bind_of_ok _ cap]
-  have ne : (expected == root) = false := by simp [changed]
-  simp only [Option.all_some, ne, Bool.false_eq_true, ↓reduceIte]; exact EIO.bind_of_error _ (EIO.throw_eq _ w)
-
-/-- With no provisional root, even a matching capture cannot create
-a new binding when the second reference lookup is empty. -/
-public theorem retainOriginal_unprotected
-    (captured : OriginalCapture target quiet recover registry reference output tag expected evidence s w)
-    (verified : verify w = .ok () x)
-    (gone : OutputRoot.present directory quiet.identity output.outputName output.outputPath registry.client x = .ok false y)
-    (missing : registry.lookupReference (retentionKey target.reservation target.proposal.key) y = .ok none t) :
-    retainOriginal target quiet recover verify registry directory expected s =
-      .error (IO.userError "missing provisional root before retention") t := by
-  obtain ⟨a, u, r, v, found, picked, gen, rfl, cap⟩ := captured
-  rw [after_lookup found]; unfold retainVia; rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
-  dsimp only; rw [EIO.bind_of_ok _ gen, EIO.bind_of_ok _ cap]
-  simp only [Option.all_some, beq_self_eq_true, ↓reduceIte, EIO.bind_of_ok _ verified, EIO.bind_of_ok _ gone, Bool.false_eq_true, EIO.bind_of_ok _ missing]
-  exact EIO.bind_of_error _ (EIO.throw_eq _ t)
-
 end Hydra.Controller.NamedRetention
 
 namespace Hydra.Completion.ManagedRetention
@@ -313,39 +222,6 @@ public def ReadyCalls (owner : Owner Op) (ref : Ref) :
 
 variable {others : List (Authority Op Claimant Descriptor Ref)}
 
-private theorem retireTogether_ready_iff [DecidableEq Op] {actual : Owner Op} :
-    retireTogether owner ref others s = .ok (.ready actual) t ↔ actual = owner ∧ ReadyCalls owner ref others s t := by
-  induction others generalizing s with
-  | nil => rw [retireTogether, ReadyCalls]; exact ⟨fun ok => let ⟨h1, h2⟩ := EIO.pure_ok ok; ⟨Retirement.ready.inj h1 |>.symm, h2⟩, fun ⟨h1, h2⟩ => by subst h1 h2; exact EIO.pure_eq _ _⟩
-  | cons a rest ih =>
-    rw [retireTogether, ReadyCalls]
-    refine ⟨fun ok => ?_, fun ⟨h1, u, r, c⟩ => by subst h1; exact (EIO.bind_of_ok _ r).trans (by simpa using ih.mpr ⟨rfl, c⟩)⟩
-    apply Triple.of_ok ok; set_option experimental.vcgen true in vcgen <;> subst_vars
-    · exact (ih.mp ‹_›).1
-    · exact ⟨_, ‹_›, (ih.mp ‹_›).2⟩
-    all_goals simp_all
-
-/-- Acknowledgment is equivalent to exact agreement in roster order
-followed by a successful release of the same owner and reference. -/
-public theorem reclaimTogether_ready_iff [DecidableEq Op] {actual : Owner Op} :
-    reclaimTogether authority others backend owner ref s = .ok (.ready actual) t ↔
-      actual = owner ∧ ∃ u, ReadyCalls owner ref (authority :: others) s u ∧ backend.release owner ref u = .ok () t := by
-  unfold reclaimTogether; rw [reclaim_ready_iff]
-  refine ⟨fun ⟨u, retired, rel⟩ => ?_, fun ⟨h, u, calls, rel⟩ => by subst h; exact ⟨u, retireTogether_ready_iff.mpr ⟨rfl, calls⟩, rel⟩⟩
-  obtain ⟨rfl, calls⟩ := retireTogether_ready_iff.mp retired; exact ⟨rfl, u, calls, rel⟩
-
-/-- Once all retirements have agreed, the exact backend error propagates.
-This permits reply loss after a physical effect. -/
-public theorem reclaimTogether_error_of_ready [DecidableEq Op] {u : World} {e : IO.Error}
-    (calls : ReadyCalls owner ref (authority :: others) s u) :
-    reclaimTogether authority others backend owner ref s = .error e t ↔ backend.release owner ref u = .error e t := by
-  have ready := retireTogether_ready_iff.mpr ⟨rfl, calls⟩; unfold reclaimTogether reclaim
-  refine ⟨fun failed => ?_, fun failed => (EIO.bind_of_ok _ ready).trans (EIO.bind_of_error _ failed)⟩
-  rcases EIO.bind_error_iff.mp failed with early | ⟨_, _, reply, rest⟩; · cases ready.symm.trans early
-  cases ready.symm.trans reply; rcases EIO.bind_error_iff.mp rest with rel | ⟨_, _, _, impossible⟩
-  · exact rel
-  · exact (EIO.pure_error_absurd impossible).elim
-
 private theorem ReadyCalls.member (calls : ReadyCalls owner ref others s t) (mem : authority ∈ others) :
     ∃ before after u v, others = before ++ authority :: after ∧
       ReadyCalls owner ref before s u ∧ authority.retire ref u = .ok (.ready owner) v ∧ ReadyCalls owner ref after v t := by
@@ -356,37 +232,6 @@ private theorem ReadyCalls.member (calls : ReadyCalls owner ref others s t) (mem
     · exact ⟨[], rest, s, u, rfl, rfl, reply, more⟩
     obtain ⟨xs, ys, v, w, eq, pre, call, post⟩ := ih more tail
     exact ⟨a :: xs, ys, v, w, by rw [eq]; rfl, ⟨u, reply, pre⟩, call, post⟩
-
-/-- Project each enrolled history's actual retirement point onto its
-ledger and follow it to the common backend effect. The roster must
-cover every history capable of using the binding. -/
-public theorem reclaimTogether_at_effect [DecidableEq Op] {History : Type*}
-    {enrolled : History → Authority Op Claimant Descriptor Ref} {cut effect : History → Ledger}
-    (cover : ∀ h, enrolled h ∈ authority :: others)
-    (project : ∀ h before after u, authority :: others = before ++ enrolled h :: after →
-      ReadyCalls owner ref before s u → ∃ v, (enrolled h).retire ref u = .ok ((cut h).retire owner).1 v)
-    (steps : ∀ h, Relation.ReflTransGen Ledger.Step ((cut h).retire owner).2 (effect h))
-    (done : reclaimTogether authority others backend owner ref s = .ok (.ready owner) t) :
-    ∃ u, backend.release owner ref u = .ok () t ∧
-      ∀ h, (effect h).closed ∧ ¬(effect h).pending ∧ (effect h).accepted = (cut h).accepted ∧ (effect h).active = ∅ := by
-  obtain ⟨_, u, calls, rel⟩ := reclaimTogether_ready_iff.mp done
-  refine ⟨u, rel, Ledger.ready_at_effect (owner := fun _ => owner) (fun h => ?_) steps⟩
-  obtain ⟨before, after, v, _, eq, pre, reply, _⟩ := calls.member (cover h)
-  obtain ⟨_, modeled⟩ := project h before after v eq pre; exact (EST.Out.ok.inj (reply.symm.trans modeled)).1.symm
-
-/-- The selected history supplies its decision through actual reclamation.
-Account separately for every other history capable of using this binding.
-The suffix in each history ends at the backend effect, even if delayed. -/
-public theorem reclaim_at_effect {History : Type*} {selected : History}
-    {cut effect : History → Ledger} {owners : History → Owner Op} {u : World}
-    (reply : authority.retire ref s = .ok ((cut selected).retire (owners selected)).1 u)
-    (others : ∀ h, h ≠ selected → ((cut h).retire (owners h)).1 = .ready (owners h))
-    (steps : ∀ h, Relation.ReflTransGen Ledger.Step ((cut h).retire (owners h)).2 (effect h))
-    (done : reclaim authority backend ref s = .ok (.ready (owners selected)) t) :
-    backend.release (owners selected) ref u = .ok () t ∧
-      ∀ h, (effect h).closed ∧ ¬(effect h).pending ∧ (effect h).accepted = (cut h).accepted ∧ (effect h).active = ∅ := by
-  obtain ⟨_, ready, rel⟩ := reclaim_ready_iff.mp done; obtain ⟨hEq, rfl⟩ := EST.Out.ok.inj (reply.symm.trans ready)
-  exact ⟨rel, Ledger.ready_at_effect (fun h => by by_cases same : h = selected; { subst h; exact hEq }; exact others h same) steps⟩
 
 /-- At one immutable reference, hold names reflect drain at every pair of
 admission and end cuts precisely when they distinguish the roster's uses.
@@ -413,13 +258,6 @@ public theorem reclaim_drained_iff {Use : Type*} {name : Use → HoldId}
   rw [reclaim_ready_iff]; rw [rows, (drain_iff_injOn name roster).mpr unique admitted joins ended ends] at cut
   refine ⟨fun ⟨_, ready, rel⟩ => ?_, fun ⟨closed, drained, rel⟩ => ⟨u, by rw [reply, cut.mpr ⟨closed, drained⟩], rel⟩⟩
   cases reply.symm.trans ready; exact ⟨(cut.mp rfl).1, (cut.mp rfl).2, rel⟩
-
-/-- Without permission to release, the composite call returns the
-retirement result with the same final state. -/
-public theorem reclaim_blocked {status : Retirement Op} (denied : ∀ o, status ≠ .ready o)
-    (reply : authority.retire ref s = .ok status t) : reclaim authority backend ref s = .ok status t := by
-  unfold reclaim; refine (EIO.bind_of_ok _ reply).trans ?_
-  cases status with | ready o => exact (denied o rfl).elim | _ => exact EIO.pure_eq _ t
 
 end Hydra.Completion.ManagedRetention
 
@@ -469,28 +307,6 @@ public theorem nix_reclaim_iff {authority : Authority UInt64 Claimant Descriptor
 
 open Store.Retention
 
-/-- A successful managed use combines a terminal read, durable admission
-and an observation of the same canonical reference. Its callback runs
-inside the shared lock obtained after a second check of the binding.
-The operator supplies trusted staging and independent use identities. -/
-public theorem withNixUse_checked {authority : Authority UInt64 Claimant Descriptor ByteArray}
-    {registry : Registry} {id : HoldId} {tag : String} {action : Retained → IO Unit}
-    (ok : withNixUse authority registry namespaceId owner reference id tag action s = .ok () t) :
-    ∃ (pin : Retained) (u v w y : World),
-      Handle.decodeReference reference = .ok pin.handle ∧ pin.handle.reference = reference ∧
-      pin.handle.key = RetainedPublication.nixKey namespaceId owner.key owner.operation ∧
-      authority.completion.read owner.key s = .ok (.terminal (.succeeded reference)) u ∧
-      authority.acquire reference id u = .ok .held v ∧
-      registry.observeReference reference tag v = .ok (.retained pin) w ∧
-      Store.PublicationRefinement.Joint.VerifiedRead registry tag pin y ∧
-      UsedBy registry pin.handle.key pin (fun a b => action pin a = .ok () b) w t := by
-  apply Triple.of_ok ok; unfold withNixUse; set_option experimental.vcgen true in vcgen; subst_vars
-  obtain ⟨decoded, canonical, key⟩ := ‹Owned namespaceId owner _›.property; obtain ⟨_, used⟩ := Registry.withUse_checked ‹_›
-  obtain ⟨actual, _, y, capture⟩ := Store.NamedReceipt.Handoff.active_capture ‹registry.observeReference _ tag _ = _›
-  rw [Except.ok.inj (decoded.symm.trans actual)] at canonical key used
-  exact ⟨_, _, _, _, _, actual, canonical, key, ‹authority.completion.read owner.key s = _›, ‹authority.acquire _ id _ = _›,
-    ‹registry.observeReference _ tag _ = _›, Store.PublicationRefinement.Joint.retained_read capture, used⟩
-
 /-- Fix the request, generation and operation. A successful reclamation
 under a different namespace used a distinct canonical reference and
 recorded release under a different registry key. The filesystem must
@@ -525,13 +341,6 @@ public def MarkerCall (path : System.FilePath) : Prop :=
   (∃ s t data, path.symlinkMetadata s = .ok data t) ∨
     (∃ s t, IO.FS.rename (System.FilePath.mk (path.toString ++ ".new")) path s = .ok () t)
 
-private theorem marked {handle : Handle} (ok : release.release handle s = .ok true t) :
-    MarkerCall (System.FilePath.mk handle.directory / (handle.key ++ ".released")) := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, checked, _, _, _, _, _, _, _, recorded, _, _⟩ := ReleaseAuthority.release_recorded ok
-  rw [← marker checked]; rcases recorded with seen | ⟨_, _, written⟩
-  · exact .inl ⟨_, _, marker_read seen⟩
-  · unfold writeRecord at written; obtain ⟨_, _, _, renamed⟩ := EIO.bind_ok written; exact .inr ⟨_, _, renamed⟩
-
 private theorem resumed {registry : Registry} {tag : String} {current : Retained} {hdl : Handle}
     (decoded : Handle.decodeReference reference = .ok hdl)
     (ok : registry.resumeReference reference tag none s = .ok (.retained current) t) :
@@ -544,27 +353,6 @@ private theorem resumed {registry : Registry} {tag : String} {current : Retained
   rw [← marker ‹Registry.checkHandle _ _ _ = _›]
   obtain ⟨b, hrel, hb⟩ : ∃ b, released registry hdl.key _ = .ok b _ ∧ b ≠ true := ⟨_, ‹released _ _ _ = _›, by assumption⟩
   rw [Bool.eq_false_iff.mpr hb] at hrel; exact ⟨_, _, marker_read hrel⟩
-
-/-- Compare managed reclamation and retention of exactly the same bytes.
-A positive retry requires a missing-file reply for the very marker pathname
-that release observed or renamed. The calls can use reopened registries.
-The deployment orders the calls and preserves the marker across recovery,
-including during the supplied observation action. -/
-public theorem nix_reclaim_retain {authority : Authority UInt64 Claimant Descriptor ByteArray}
-    {registry : Registry} {retryNamespace : UInt64} {observation : IO String}
-    {key : Completion.Key} {dispatch : Completion.GrantRecovery.Dispatch UInt64 Claimant Descriptor} {u v : World}
-    (ready : reclaim authority (nixReleaser release namespaceId) reference s = .ok (.ready owner) t)
-    (retry : (nixPreparation registry retryNamespace observation).retain key dispatch reference u = .ok true v) :
-    ∃ handle, Handle.decodeReference reference = .ok handle ∧ handle.reference = reference ∧
-      handle.key = RetainedPublication.nixKey namespaceId owner.key owner.operation ∧
-      handle.key = RetainedPublication.nixKey retryNamespace key dispatch.operation ∧
-      let path := System.FilePath.mk handle.directory / (handle.key ++ ".released")
-      MarkerCall path ∧ ∃ a b name code detail, path.symlinkMetadata a = .error (.noFileOrDirectory name code detail) b := by
-  obtain ⟨_, handle, _, decoded, canonical, original, done⟩ := nix_reclaim_iff.mp ready
-  apply Triple.of_ok retry; unfold nixPreparation; set_option experimental.vcgen true in vcgen; simp_all
-  obtain ⟨same, exactRef, hkey⟩ := (‹Owned retryNamespace { key := key, operation := dispatch.operation } reference›).property
-  have seen := ‹Registry.resumeReference registry _ _ _ _ = _›; rw [exactRef] at seen; rw [← Except.ok.inj (decoded.symm.trans same)] at hkey
-  have hm := marked done; have hr := resumed decoded seen; rw [original] at hm hr; exact ⟨original.symm.trans hkey, hm, hr⟩
 
 /-- The managed observation uses the exact canonical reference and dispatch
 key. Its retained result comes from a fresh verification in the configured

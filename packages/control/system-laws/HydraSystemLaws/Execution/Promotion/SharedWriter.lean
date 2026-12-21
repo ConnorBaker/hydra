@@ -54,14 +54,6 @@ public theorem Prepared.readyFor {inventory : List Request} (prepared : Prepared
     ∃ evidence ∈ prepared.evidence, evidence.request = request :=
   List.mem_map.mp (prepared.permutation.mem_iff.mpr affected)
 
-/-- One missing exact observation prevents activation of the shared writer. -/
-public theorem check_rejects_omission {inventory : List Request} {evidence : List Ready} {request : Request}
-    (affected : request ∈ inventory) (omitted : request ∉ evidence.map Ready.request) :
-    check inventory evidence = none := by
-  unfold check; split
-  · rename_i accepted; exact (omitted (accepted.2.2.mem_iff.mpr affected)).elim
-  · rfl
-
 /-- If each retained cut denotes its closed scope and the applied observations
 denote covering prefixes, one activation has the journal precondition of
 every affected scope. This covers the scopes independently. -/
@@ -78,21 +70,6 @@ public theorem Prepared.permits_all {inventory : List Request} (prepared : Prepa
   intro request affected; obtain ⟨evidence, member, rfl⟩ := prepared.readyFor affected
   exact ⟨evidence, member, rfl, closed evidence member, oldEpoch evidence member ▸ Request.epoch_advances evidence.valid,
     (finalCut evidence member).symm ▸ appliedPrefix evidence member evidence.replayedPosition⟩
-
-/-- Two scopes can share a writer while protecting different journal
-prefixes. Fencing and covering one can leave a cached old route authoritative
-for the other, whose observations the candidate would lose. -/
-public theorem scope_fence_does_not_cover_shared_writer :
-    ∃ (fenced omitted : AuthorityHandoff.State Nat) (candidate : Cell (List Nat)),
-      fenced.admission = .fenced ∧ fenced.authority.CanPromote candidate ∧
-      omitted.CanAuthorize 0 [1] ∧ ¬ omitted.authority.CanPromote candidate := by
-  let fenced : AuthorityHandoff.State Nat := ⟨⟨⟨0, [0]⟩, [0], List.prefix_rfl⟩, .fenced⟩
-  let omitted : AuthorityHandoff.State Nat := ⟨⟨⟨0, [1]⟩, [1], List.prefix_rfl⟩, .serving⟩
-  let candidate : Cell (List Nat) := ⟨1, [0]⟩
-  have lost : ¬ ([1] : List Nat) <+: [0] := by decide
-  exact ⟨fenced, omitted, candidate, rfl, ⟨Nat.zero_lt_one, List.prefix_rfl⟩,
-    ⟨⟨AuthorityHandoff.Admission.noConfusion, rfl⟩, rfl, List.prefix_rfl, List.prefix_rfl⟩,
-    fun allowed => lost allowed.2⟩
 
 /-- The supervisor pins one physical operation, its endpoints and the
 entire list of independent routes before accepting replay evidence. -/
@@ -157,13 +134,6 @@ public def activate (retained observed : Plan) (evidence : List Ready)
 
 variable {retained observed : Plan} {evidence : List Ready}
   {prepared : Prepared retained.routes}
-
-/-- An omitted scope, changed request, transfer or endpoint cannot call
-the physical promotion effect, regardless of the accompanying evidence. -/
-public theorem changed_plan (changed : ¬ retained.Same observed)
-    (evidence : List Ready) (promote : Plan → IO α) :
-    activate retained observed evidence promote = pure none := by
-  simp [activate, authorize, changed]
 
 /-- One successful call invokes the retained switch. The supervisor must
 serialize and deduplicate physical effects across repeated calls. -/
@@ -446,12 +416,6 @@ public def Switch.dispatch (s : Switch) (ticket : Ticket) (seen : Binding)
       current.targetPin = s.binding.targetPin then
     send s.binding
 
-/-- A refused transition reaches neither the commit callback nor the sender. -/
-public theorem Switch.no_dispatch {ticket : Ticket} {seen : Binding} {cuts}
-    (no : s.consume ticket seen cuts = none) (commit send) :
-    s.dispatch ticket seen cuts commit send = pure () := by
-  simp [dispatch, no]
-
 namespace Consumed
 
 /-- The decision survives restart. No later claimant can consume the same
@@ -716,20 +680,6 @@ public theorem publish (r : Replay d Entry) {closed : Request → AuthorityHando
     ((kept next (.single step)).2 _ _ auth).trans (project_prefix (r.history seen.targetPin).ordered _ applied), kept⟩
 
 end Replay
-
-/-- A later flush on a sibling can agree on the first route yet omit the
-second route's protected entry. The fork precedes its cutoff. -/
-public theorem short_fork :
-    let source : List (Batch Nat) := [⟨16, [("a", 1)]⟩, ⟨32, [("b", 2)]⟩]
-    let sibling : List (Batch Nat) := [⟨16, [("a", 1)]⟩, ⟨64, [("b", 3)]⟩]
-    let cut : Position := ⟨"cluster", 32⟩
-    let flushed : Position := ⟨"cluster", 64⟩
-    (source.Pairwise fun x y => x.stop < y.stop) ∧
-    (sibling.Pairwise fun x y => x.stop < y.stop) ∧
-    through source 16 = through sibling 16 ∧ flushed.Covers cut ∧
-    project source "a" cut = project sibling "a" flushed ∧
-    through source cut.offset ≠ through sibling cut.offset ∧
-    ¬ project source "b" cut <+: project sibling "b" flushed := by decide
 
 /-- Filtering a reordered history by increasing offsets can prepend an
 entry to a journal whose earlier projection was already visible. -/

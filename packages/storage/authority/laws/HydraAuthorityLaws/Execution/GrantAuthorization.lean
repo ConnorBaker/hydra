@@ -167,18 +167,7 @@ public theorem authorized_reply_survives {before after : State Entry} {epoch : N
     {laterEpoch : Nat} {laterSnapshot : List Entry} (later : after.CanAuthorize laterEpoch laterSnapshot) : snapshot <+: laterSnapshot :=
   AuthorityPromotion.State.served_prefix_of_steps (refines history) later.2
 
-/-- Withdrawal alone cannot fence a cached route. The current epoch can
-authorize the protected snapshot both before and after withdrawal. -/
-public theorem withdrawal_leaves_cached_route (before : State Entry) (openRoute : before.admission = .serving) :
-    ∃ after, Step before after ∧ after.route = none ∧ after.CanAuthorize before.authority.writer.epoch before.authority.protectedLog :=
-  ⟨{ before with admission := .draining }, .withdraw before openRoute, rfl, ⟨Admission.noConfusion, rfl⟩, rfl, List.prefix_rfl, before.authority.covers⟩
-
 end State
-
-private theorem minimal_publish {Entry : Type*} (before : State Entry) (closed : before.admission = .fenced) :
-    ∃ after, Relation.ReflTransGen State.Step before after ∧ after.CanAuthorize (before.authority.writer.epoch + 1) before.authority.protectedLog :=
-  ⟨before.publish ⟨before.authority.writer.epoch + 1, before.authority.protectedLog⟩ ⟨Nat.lt_succ_self _, List.prefix_rfl⟩,
-    .single (.publish _ closed _ _), ⟨⟨(by decide : Admission.serving ≠ .fenced), rfl⟩, rfl, List.prefix_rfl, List.prefix_rfl⟩⟩
 
 private theorem served_prefix_of_handoff {Entry : Type*} {before after : State Entry} {epoch : Nat} {snapshot : List Entry}
     (path : Relation.ReflTransGen State.Step before after) (auth : after.CanAuthorize epoch snapshot) : before.authority.protectedLog <+: snapshot :=
@@ -192,110 +181,6 @@ variable {Operation Claimant Descriptor : Type*} [DecidableEq Operation] [Decida
 local notation "Writer" => State (Journal.Command Operation Claimant Descriptor)
 local notation "Log" => Journal Operation Claimant Descriptor
 variable (key : Key) (operation : Operation) (request : Request Claimant Descriptor) (receipt : Receipt)
-
-/-- At a fenced cut the protected journal contains this comparison exactly
-when replay at every later authorized snapshot yields the receipt without
-changing the recovered state. The minimal successor is a possible history. -/
-public theorem protected_replay_iff (before : Writer) (closed : before.admission = .fenced) :
-    (Journal.recover before.authority.protectedLog).lookupGrantReceipt key operation request = some (.recorded receipt) ↔
-    ∀ (after : Writer) (epoch : Nat) (snapshot : Log),
-      Relation.ReflTransGen State.Step before after → after.CanAuthorize epoch snapshot →
-      snapshot.recover.grant key operation request = (.recorded receipt, snapshot.recover) := by
-  refine ⟨fun saved _ _ _ steps auth => ?_, fun all => ?_⟩
-  · obtain ⟨suffix, rfl⟩ := served_prefix_of_handoff steps auth
-    exact GrantRecovery.State.lookupGrantReceipt_agrees_with_replay _ _ _ _
-      (GrantRecovery.State.lookupGrantReceipt_survives_steps (Journal.steps_of_append _ suffix) key operation request saved)
-  · obtain ⟨after, steps, auth⟩ := minimal_publish before closed
-    have same := all after _ _ steps auth
-    cases found : (Journal.recover before.authority.protectedLog).lookupGrantReceipt key operation request with
-    | none =>
-      have absent := (GrantRecovery.State.lookupGrantReceipt_eq_none_iff ..).mp found
-      have stored := GrantRecovery.State.fresh_grant_record _ _ _ request absent
-      rw [same] at stored; exact absurd stored (by simp [absent])
-    | some _ => exact congrArg some (Prod.mk.inj (same ▸ GrantRecovery.State.lookupGrantReceipt_agrees_with_replay _ _ _ _ found)).1.symm
-
-/-- A single hypothetical follow-up using another expected assignment
-distinguishes a state-preserving replay from a fresh comparison. -/
-public theorem replay_iff_changed_expectation (state : GrantRecovery.State Operation Claimant Descriptor)
-    (expected : Option Authorized.Assignment) (changed : expected ≠ request.expected) :
-    let follow : Journal.Command Operation Claimant Descriptor := .grant key operation { request with expected }
-    state.grant key operation request = (.recorded receipt, state) ↔
-      Journal.repliesFrom state [.grant key operation request, follow] = .grant (.recorded receipt) :: Journal.repliesFrom state [follow] := by
-  intro follow; refine ⟨fun same => by simp only [Journal.repliesFrom, Journal.Command.run, same, Prod.map, id_eq], fun pair => ?_⟩
-  have different : { request with expected } ≠ request := fun eq => changed (congrArg Request.expected eq)
-  simp only [follow, Journal.repliesFrom, Journal.Command.run, Prod.map, id_eq, List.cons.injEq, Journal.Reply.grant.injEq] at pair
-  cases saved : state.records (key, operation) with
-  | some _ => exact Prod.ext pair.1 (by simp [GrantRecovery.State.grant, saved])
-  | none =>
-    have conflict := GrantRecovery.State.conflict _ key operation (request := { request with expected })
-      (state.fresh_grant_record key operation request saved) rfl different
-    have fresh := congrArg Prod.fst (state.fresh_grant_refines key operation { request with expected } saved)
-    simp only at fresh; rw [conflict, fresh] at pair; cases pair.2.1
-
-private theorem replay_iff_replies (state : GrantRecovery.State Operation Claimant Descriptor) :
-    state.grant key operation request = (.recorded receipt, state) ↔
-    ∀ rest : Log, Journal.repliesFrom state (.grant key operation request :: rest) =
-      .grant (.recorded receipt) :: Journal.repliesFrom state rest := by
-  refine ⟨fun same rest => by simp only [Journal.repliesFrom, Journal.Command.run, same, Prod.map, id_eq], fun replies => ?_⟩
-  let expected := match request.expected with | none => some 0 | some _ => none
-  exact (replay_iff_changed_expectation key operation request receipt state expected (by cases h : request.expected <;> simp [expected, h])).mpr (replies _)
-
-/-- Detect a protected comparison using command replies alone. Inserting
-the retry before any finite continuation adds exactly the original reply
-and leaves the remaining replies unchanged. -/
-public theorem protected_replay_replies_iff (before : Writer) (closed : before.admission = .fenced) :
-    (Journal.recover before.authority.protectedLog).lookupGrantReceipt key operation request = some (.recorded receipt) ↔
-    ∀ (after : Writer) (epoch : Nat) (snapshot : Log),
-      Relation.ReflTransGen State.Step before after → after.CanAuthorize epoch snapshot →
-      ∀ rest : Log, Journal.repliesFrom snapshot.recover (.grant key operation request :: rest) =
-        .grant (.recorded receipt) :: Journal.repliesFrom snapshot.recover rest := by
-  rw [protected_replay_iff key operation request receipt before closed]; simp only [replay_iff_replies]
-
-/-- A fresh refusal and its identical retry can both match the original
-refusal. Changing the expectation distinguishes a new comparison from
-the replay of a retained one. -/
-public theorem repeated_refusal_without_record :
-    let key : Key := ⟨0, 0⟩; let request : Request Unit Unit := ⟨(), some 0, ()⟩; let cut : Journal Unit Unit Unit := [.reserve key]
-    let retry : Journal.Command Unit Unit Unit := .grant key () request
-    let changed : Journal.Command Unit Unit Unit := .grant key () { request with expected := none }
-    cut.recover.lookupGrantReceipt key () request = none ∧
-      Journal.repliesFrom cut.recover [retry, retry, changed] = [.grant (.recorded .rejected), .grant (.recorded .rejected), .grant .conflict] ∧
-      Journal.repliesFrom cut.recover [changed] = [.grant (.recorded (.granted 0))] :=
-  ⟨rfl, rfl, rfl⟩
-
-/-- Recurring joint opportunities suffice even when epochs change between
-attempts. This describes the comparison at the authorized cut. Transport
-and eventual delivery of its reply are separate premises. -/
-public theorem recurring_replay (run : Nat → Writer) (cut : Nat)
-    (history : ∀ i, Relation.ReflTransGen State.Step (run i) (run (i + 1))) (closed : (run cut).admission = .fenced)
-    (saved : (Journal.recover (run cut).authority.protectedLog).lookupGrantReceipt key operation request = some (.recorded receipt))
-    (attempt : Nat → Nat → Log → Prop)
-    (joint : ∃ᶠ i in atTop, ∃ epoch snapshot, attempt i epoch snapshot ∧ (run i).CanAuthorize epoch snapshot) :
-    ∃ᶠ i in atTop, ∃ epoch snapshot, attempt i epoch snapshot ∧
-      (run i).CanAuthorize epoch snapshot ∧ (run cut).authority.writer.epoch < epoch ∧
-      snapshot.recover.grant key operation request = (.recorded receipt, snapshot.recover) := by
-  refine (joint.and_eventually (eventually_ge_atTop cut)).mono ?_
-  rintro i ⟨⟨epoch, snapshot, tried, served⟩, later⟩
-  have steps : Relation.ReflTransGen State.Step (run cut) (run i) :=
-    Nat.rel_of_forall_rel_succ_of_le (Relation.ReflTransGen State.Step) history later
-  have le := (AuthorityPromotion.State.preserves_of_steps (State.refines steps)).1
-  exact ⟨epoch, snapshot, tried, served, Nat.lt_of_le_of_ne (le.trans_eq served.1.2.symm)
-    (fun same => State.cached_route_fenced closed steps (same.symm ▸ served.1)),
-    (protected_replay_iff key operation request receipt _ closed).mp saved _ _ _ steps served⟩
-
-/-- A successor can repeat the same successful comparison from a shorter
-protected prefix. It returns the same assignment but creates a new record. -/
-public theorem same_reply_fresh_comparison :
-    let key : Key := ⟨0, 0⟩; let request : Request Unit Unit := ⟨(), none, ()⟩; let cut : Journal Unit Unit Unit := [.reserve key]
-    let full : Journal Unit Unit Unit := cut ++ [.grant key () request]
-    let before : State (Journal.Command Unit Unit Unit) := ⟨⟨⟨1, full⟩, cut, List.prefix_append _ _⟩, .fenced⟩
-    let after : State (Journal.Command Unit Unit Unit) := ⟨⟨⟨2, cut⟩, cut, List.prefix_rfl⟩, .serving⟩
-    before.Step after ∧ after.CanAuthorize 2 cut ∧ full.recover.lookupGrantReceipt key () request = some (.recorded (.granted 0)) ∧
-      cut.recover.lookupGrantReceipt key () request = none ∧ (cut.recover.grant key () request).1 = .recorded (.granted 0) ∧
-      (cut.recover.grant key () request).2 ≠ cut.recover := by
-  intro key request cut full before after
-  refine ⟨.publish before rfl ⟨2, cut⟩ ⟨by decide, List.prefix_rfl⟩, ⟨⟨by decide, rfl⟩, rfl, List.prefix_rfl, List.prefix_rfl⟩, rfl, rfl, rfl, fun same => ?_⟩
-  cases (congrArg (fun state => state.lookupGrantReceipt key () request) same : some (.recorded (.granted 0) : Result) = none)
 
 end Replay
 end Hydra.AuthorityHandoff
@@ -322,15 +207,6 @@ public def Live (context : Context) (call : Call) (assignment : Authorized.Assig
   state.completion.records (call.key, call.operation) = some ⟨call.request, .granted assignment⟩ ∧
   state.completion.pendingDispatch call.key = some ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩ ∧
   state.reservation.context = context ∧ call.request.descriptor.allocations.toFinset ⊆ state.reservation.held
-
-/-- For each resource the counted load splits into the other allocations
-and exactly the original charge vector of the watched placement. -/
-public theorem Live.load_eq [AddCommMonoid Quantity] (charge : Context → Allocation → Resource → Quantity)
-    {context : Context} {call : Call} {assignment : Authorized.Assignment} {s : S} (live : Live context call assignment s) (resource : Resource) :
-    let watched := call.request.descriptor.allocations.toFinset
-    Capacity.load (charge s.reservation.context) s.reservation.held resource =
-      Capacity.load (charge context) (s.reservation.held \ watched) resource + Capacity.load (charge context) watched resource := by
-  rw [live.2.2.1]; exact (Finset.sum_sdiff (f := fun a => charge context a resource) live.2.2.2).symm
 
 /-- Independent calls may compete for the same resources. Releases must
 leave every watched allocation untouched, even if its name is later reused. -/
@@ -434,63 +310,7 @@ public theorem started_live (s : S) (call : Call) (assignment : Authorized.Assig
     subst phase; rw [ite_eq_left h]; exact ⟨rfl, h.2.2.1, rfl, live_through_history limit charge authorized eligible s call assignment events h.1 h.2.1 h.2.2.2⟩
   · contradiction
 
-/-- A conflicting release or a different operation on the watched key
-blocks this start even if later calls restore the observed held set. -/
-public theorem interference_blocks_start (s : S) (call : Call) (assignment : Authorized.Assignment) (events : List Action)
-    (phase : Phase) (event : Action) (member : event ∈ events) (conflict : ¬ Independent call event) :
-    start limit charge authorized eligible s call assignment events phase = (.unavailable, phase) :=
-  ite_eq_right fun allowed => conflict (allowed.2.2.2 event member)
-
 open SchedulerProgress (Contact Follows Ready cycle)
-
-/-- Even with a successful fresh call, a lost reply, and an observed
-exact retry, the focused scheduler relation permits removal of the charge.
-Both receipt and dispatch can still match when every hold has disappeared. -/
-public theorem replay_without_charge :
-    let call : GrantProposal.Call Unit Unit (Placement Unit Unit Unit) := ⟨⟨0, 0⟩, (), ⟨(), none, ⟨(), [()], ()⟩⟩⟩
-    let limit (_ _ : Unit) : Nat := 1; let charge (_ _ _ : Unit) : Nat := 1
-    let allow (_ : Reservation.State Unit Unit) (_ : Reservation.Proposal Unit (Key × Unit × Unit)) := True
-    ∃ (s : Nat → SchedulerProgress.State Unit Unit Unit Unit Unit Unit) (c : Nat → Contact),
-      Follows limit charge allow allow s c call ∧ Ready limit charge allow allow (s 0) call ∧
-      (s 0).caller = .pending call ∧ (s 0).record call = none ∧ c 0 = .lost ∧ c 1 = .observed ∧
-      (cycle limit charge allow allow (s 0) .lost).authority.reservation.held = {()} ∧ (s 2).caller = .settled call (.granted 0) ∧
-      (s 2).record call = some ⟨call.request, .granted 0⟩ ∧
-      (s 2).authority.completion.pendingDispatch call.key = some ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩ ∧
-      (s 2).authority.reservation.held = ∅ ∧ ¬ Live () call 0 (s 2).authority := by
-  intro call limit charge allow
-  let s0 : SchedulerProgress.State Unit Unit Unit Unit Unit Unit := ⟨⟨⟨∅, ()⟩, GrantRecovery.State.empty.reserve call.key⟩, .pending call⟩
-  let s1 := { cycle limit charge allow allow s0 .lost with authority.reservation.held := ∅ }
-  let s2 := cycle limit charge allow allow s1 .observed
-  let s : Nat → SchedulerProgress.State Unit Unit Unit Unit Unit Unit | 0 => s0 | 1 => s1 | _ + 2 => s2
-  let c : Nat → Contact | 0 => .lost | 1 => .observed | _ + 2 => .unavailable
-  exact ⟨s, c, fun | 0 | 1 | _ + 2 => ⟨rfl, rfl⟩, ⟨(s0.authority.reservation.reserve_succeeds_iff limit charge allow allow _).mp rfl, 0, rfl⟩,
-    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun live => Finset.notMem_empty () (live.2.2.2 (by simp [call]))⟩
-
-/-- In a two-slot pool, another key can actually acquire a slot, return it
-and leave the original start available after a retry. If the original slot
-is instead released and reused, even the final live snapshot can look right.
-A replacement assignment with the old charge still held also blocks start. -/
-public theorem competing_grants :
-    let call : GrantProposal.Call Bool Bool (Placement Bool Unit Bool) := ⟨⟨0, 0⟩, false, ⟨false, none, ⟨(), [false], false⟩⟩⟩
-    let other : GrantProposal.Call Bool Bool (Placement Bool Unit Bool) := ⟨⟨0, 1⟩, true, ⟨true, none, ⟨(), [true], true⟩⟩⟩
-    let reuse := { other with request.descriptor.allocations := [false] }; let replace := { other with key := call.key, request.expected := some 0 }
-    let initial : State Bool Unit Bool Bool Unit Bool := ⟨⟨∅, ()⟩, (GrantRecovery.State.empty.reserve call.key).reserve other.key⟩
-    let limit (_ _ : Unit) : Nat := 2; let charge (_ : Unit) (_ : Bool) (_ : Unit) : Nat := 1
-    let allow (_ : Reservation.State Bool Unit) (_ : Reservation.Proposal Bool (Key × Bool × Unit)) := True
-    let applyEvent := step limit charge allow allow (Operation := Bool) (Work := Bool); let held := applyEvent initial (.grant call)
-    let launch := fun events => start limit charge allow allow initial call 0 events .pending
-    let reused := applyEvent (applyEvent held (.release {false})) (.grant reuse); let replaced := applyEvent held (.grant replace)
-    (applyEvent held (.grant other)).reservation.held = {false, true} ∧ launch [.grant other, .release {true}, .grant call] = (.started, .active) ∧
-      Live () call 0 reused ∧ reused.completion.pendingDispatch other.key = some ⟨true, true, 0, reuse.request.descriptor⟩ ∧
-      launch [.release {false}, .grant reuse] = (.unavailable, .pending) ∧ replaced.reservation.held = {false, true} ∧
-      replaced.completion.pendingDispatch call.key = some ⟨true, true, 1, replace.request.descriptor⟩ ∧
-      replaced.reserveGrant limit charge allow allow call.key call.operation call.request = (.grant (.recorded (.granted 0)), replaced) ∧
-      launch [.grant replace] = (.unavailable, .pending) := by
-  intro call other reuse replace initial limit charge allow applyEvent held launch reused replaced
-  refine ⟨by decide +revert, ?_, ⟨rfl, rfl, rfl, Finset.Subset.refl _⟩, rfl, ?_, by decide +revert, rfl, rfl, ?_⟩
-  · unfold launch start; apply ite_eq_left; refine ⟨rfl, rfl, by simp [call], ?_⟩; simp [Independent, call, other]
-  · apply interference_blocks_start limit charge allow allow _ _ _ _ _ (.release {false}) <;> simp [Independent, call]
-  · apply interference_blocks_start limit charge allow allow _ _ _ _ _ (.grant replace) <;> simp [Independent, replace, other, call]
 
 end StepLaws
 
@@ -508,50 +328,10 @@ public structure Matches (scope : Set Key) (s t : S) : Prop where
   /-- Every supplied request must recover the same answer, including absence. -/
   receipts : ∀ k ∈ scope, ∀ op req, s.completion.lookupGrantReceipt k op req = t.completion.lookupGrantReceipt k op req
 
-private theorem grant_agrees {scope : Set Key} {s t : S} (agree : Matches scope s t) (call : Call) (inside : call.key ∈ scope) :
-    let a := s.completion.grant call.key call.operation call.request; let b := t.completion.grant call.key call.operation call.request
-    a.1 = b.1 ∧ ∀ r : Reservation.State Allocation Context, Matches scope (⟨r, a.2⟩ : S) ⟨r, b.2⟩ := by
-  have seen := agree.receipts _ inside call.operation call.request
-  cases h : s.completion.lookupGrantReceipt call.key call.operation call.request with
-  | some _ =>
-    simp only [s.completion.lookupGrantReceipt_agrees_with_replay _ _ _ h, t.completion.lookupGrantReceipt_agrees_with_replay _ _ _ (seen.symm.trans h)]
-    exact ⟨trivial, fun _ => ⟨rfl, agree.entries, agree.receipts⟩⟩
-  | none =>
-    have l := (s.completion.lookupGrantReceipt_eq_none_iff _ _ _).mp h; have r := (t.completion.lookupGrantReceipt_eq_none_iff _ _ _).mp (seen.symm.trans h)
-    have stamp : (s.completion.authority.assign call.key call.request.expected).1 = (t.completion.authority.assign call.key call.request.expected).1 := by
-      simp only [Authorized.State.assign, agree.entries _ inside]; split <;> (try split) <;> rfl
-    have entries : ∀ k ∈ scope, (s.completion.authority.assign call.key call.request.expected).2 k =
-        (t.completion.authority.assign call.key call.request.expected).2 k := fun k hk => by
-      rw [GrantRecovery.State.authority_assign_entry, GrantRecovery.State.authority_assign_entry, stamp, agree.entries _ hk]
-    simp only [GrantRecovery.State.grant, l, r, GrantRecovery.State.remember, Prod.map, id_eq, stamp]
-    refine ⟨trivial, fun _ => ⟨rfl, entries, fun k hk op req => ?_⟩⟩
-    by_cases same : (k, op) = (call.key, call.operation)
-    · simp [GrantRecovery.State.lookupGrantReceipt, Semantics.WithReceipts.updateKey, same]
-    · simp only [GrantRecovery.State.lookupGrantReceipt, Semantics.WithReceipts.updateKey, same, ↓reduceIte]; exact agree.receipts _ hk op req
-
 variable [Fintype Resource] [AddCommMonoid Quantity] [LE Quantity] [DecidableLE Quantity]
   (limit : Context → Resource → Quantity) (charge : Context → Allocation → Resource → Quantity)
   (authorized eligible : Reservation.State Allocation Context → Reservation.Proposal Allocation (Key × Claimant × Claim) → Prop)
   [DecidableRel authorized] [DecidableRel eligible]
-
-private theorem reserve_agrees {scope : Set Key} {s t : S} (agree : Matches scope s t) (call : Call) (inside : call.key ∈ scope) :
-    let a := grant limit charge authorized eligible s call; let b := grant limit charge authorized eligible t call
-    a.1 = b.1 ∧ Matches scope a.2 b.2 := by
-  obtain ⟨reply, next⟩ := grant_agrees agree call inside
-  have fresh := iff_of_eq (congrArg (· = none) (agree.receipts _ inside call.operation call.request))
-  rw [GrantRecovery.State.lookupGrantReceipt_eq_none_iff, GrantRecovery.State.lookupGrantReceipt_eq_none_iff] at fresh
-  simp only [grant, State.reserveGrant]
-  cases a : s.completion.records (call.key, call.operation) with
-  | some _ => cases b : t.completion.records (call.key, call.operation) with
-    | none => simp [a, b] at fresh
-    | some _ => exact ⟨congrArg Result.grant reply, agree⟩
-  | none =>
-    simp only [fresh.mp a, agree.pool]; split
-    · generalize ls : s.completion.grant call.key call.operation call.request = l at *
-      generalize rs : t.completion.grant call.key call.operation call.request = r at *
-      obtain ⟨lr, _⟩ := l; obtain ⟨rr, _⟩ := r; change lr = rr at reply; subst rr
-      cases lr with | recorded rc => cases rc <;> exact ⟨rfl, next _⟩ | _ => exact ⟨rfl, next _⟩
-    · exact ⟨rfl, agree⟩
 
 /-- A grant uses the atomic comparison and reservation. A settlement releases
 exactly one allocation, reporting whether it was held. The caller is responsible
@@ -566,38 +346,8 @@ addresses the common pool by allocation identity. -/
   | .inl call => call.key ∈ scope
   | .inr _ => True
 
-private theorem effect_agrees {scope : Set Key} {s t : S} (agree : Matches scope s t) (action : Call ⊕ Allocation) (inside : covered scope action) :
-    let a := effect limit charge authorized eligible s action; let b := effect limit charge authorized eligible t action
-    a.1 = b.1 ∧ Matches scope a.2 b.2 := by
-  cases action with
-  | inl call => obtain ⟨r, n⟩ := reserve_agrees limit charge authorized eligible agree call inside; exact ⟨congrArg Sum.inl r, n⟩
-  | inr a => simp only [effect, step, agree.pool]; exact ⟨trivial, rfl, agree.entries, agree.receipts⟩
-
 local notation "execute" => effect limit charge authorized eligible
 local notation "Trace" => List (Invocation (Call ⊕ Allocation) (Result ⊕ Bool))
-
-/-- Each serial explanation keeps its observed replies and matching final
-views. Operations selected for execution advance both states even when the
-caller received no reply. -/
-public theorem order_agrees {scope : Set Key} {s t : S} (agree : Matches scope s t) (order : Trace) (inside : ∀ i ∈ order, covered scope i.call) :
-    (Agrees execute s order ↔ Agrees execute t order) ∧
-    Matches scope (order.foldl (fun u i => (execute u i.call).2) s) (order.foldl (fun u i => (execute u i.call).2) t) := by
-  induction order generalizing s t with
-  | nil => exact ⟨Iff.rfl, agree⟩
-  | cons i rest ih =>
-    obtain ⟨reply, next⟩ := effect_agrees limit charge authorized eligible agree i.call (inside _ List.mem_cons_self)
-    obtain ⟨tail, final⟩ := ih next (fun j m => inside _ (List.mem_cons_of_mem _ m))
-    exact ⟨by simp only [Agrees, reply, tail], final⟩
-
-/-- Every finite concurrent history has the same admissibility, preserving
-the order witness and the choice of which unanswered calls took effect.
-The final test must depend only on the common reservation and scoped reads. -/
-public theorem admits_iff {scope : Set Key} {s t : S} (agree : Matches scope s t) (history : Trace)
-    (inside : ∀ i ∈ history, covered scope i.call) (observed : S → Prop) (respects : ∀ a b, Matches scope a b → (observed a ↔ observed b)) :
-    Admits execute s history observed ↔ Admits execute t history observed := by
-  refine exists_congr fun order => and_congr_right fun schedule => ?_
-  obtain ⟨agrees, final⟩ := order_agrees limit charge authorized eligible agree order (fun i m => inside i (schedule.occurrences.1 m))
-  exact and_congr agrees (respects _ _ final)
 
 end History
 
@@ -652,17 +402,6 @@ public theorem afterRelease_eq (s : S) (released : Allocation) (call : Call) (as
   · have refused := mt (next.reservation.reserve_succeeds_iff limit charge authorized eligible _).mp (mt fits.mp ‹_›)
     exact congrArg Prod.fst (next.reservation_refusal_unchanged limit charge authorized eligible call.key call.operation call.request probe.fresh (Bool.eq_false_iff.mpr refused))
 
-/-- On any set of safely releasable identities, these clients recover exactly
-the held membership on that set. No release is justified by this test. -/
-public theorem afterRelease_eq_iff (before after : S) (scope : Set Allocation) (call : Call) (assignment : Authorized.Assignment)
-    (left : ∀ a ∈ scope, ReleaseProbe slots authorized eligible before a call assignment)
-    (right : ∀ a ∈ scope, ReleaseProbe slots authorized eligible after a call assignment) :
-    (∀ a ∈ scope, afterRelease slots authorized eligible before a call = afterRelease slots authorized eligible after a call) ↔
-    ∀ a ∈ scope, (a ∈ before.reservation.held ↔ a ∈ after.reservation.held) := by
-  refine forall_congr' fun a => forall_congr' fun ha => ?_
-  rw [afterRelease_eq slots authorized eligible _ _ _ _ (left a ha), afterRelease_eq slots authorized eligible _ _ _ _ (right a ha)]
-  split <;> split <;> simp_all only [not_true_eq_false, iff_self, reduceCtorEq, false_iff, true_iff]
-
 /-- The full authority can refuse the exact pending call repeatedly without
 changing the ledger or settling the caller. -/
 public theorem ReleaseProbe.blocked {s : S} {released : Allocation} {call : Call} {assignment : Authorized.Assignment}
@@ -707,80 +446,6 @@ public theorem ReleaseProbe.retry {s : S} {released : Allocation} {call : Call} 
         ((next.reservation.reserve_succeeds_iff limit charge authorized eligible _).mpr admissible)⟩
   · rw [ite_eq_right member] at reply
     exact iff_of_false member fun hs => by have h := hs.1; rw [preserved, reply, GrantProposal.State.reservation_refusal_keeps_pending] at h; contradiction
-
-/-- A later authorized snapshot includes the protected grant. Under
-independent intervening operations its charge is still present. A release
-at this point frees a slot, and exact replay leaves it free. A fresh
-one-slot probe then installs its dispatch and fills the pool. Even then,
-replaying the old operation leaves the new state intact. -/
-public theorem grant_after_handoff (initial : S) (old fresh : Call) (first second : Authorized.Assignment)
-    (released : Allocation) (before after : Writer) (epoch : Nat) (prior snapshot : List Action)
-    (closed : before.admission = .fenced) (protectedGrant : before.authority.protectedLog = prior ++ [.grant old])
-    (history : Relation.ReflTransGen AuthorityHandoff.State.Step before after) (serve : after.CanAuthorize epoch snapshot)
-    (issued : let base := prior.foldl applyEvent initial; base.completion.records (old.key, old.operation) = none ∧
-      (base.reserveGrant limit charge authorized eligible old.key old.operation old.request).1 = .grant (.recorded (.granted first)))
-    (one : old.request.descriptor.allocations = [released])
-    (safe : ∀ suffix, snapshot = before.authority.protectedLog ++ suffix → ∀ event ∈ suffix, Independent old event)
-    (probe : ReleaseProbe slots authorized eligible (snapshot.foldl applyEvent initial) released fresh second) :
-    let current := snapshot.foldl applyEvent initial; let free := applyEvent current (.release {released})
-    let installed := free.reserveGrant limit charge authorized eligible fresh.key fresh.operation fresh.request
-    let retry := fun s : S => s.reserveGrant limit charge authorized eligible old.key old.operation old.request
-    ¬after.CanUse before.authority.writer.epoch ∧ before.authority.protectedLog <+: snapshot ∧
-    Live (prior.foldl applyEvent initial).reservation.context old first current ∧ released ∈ current.reservation.held ∧
-    retry current = (.grant (.recorded (.granted first)), current) ∧ free.reservation.held.card + 1 = slots ∧
-    retry free = (.grant (.recorded (.granted first)), free) ∧ installed.1 = .grant (.recorded (.granted second)) ∧
-    installed.2.completion.pendingDispatch fresh.key = some ⟨fresh.operation, fresh.request.claimant, second, fresh.request.descriptor⟩ ∧
-    installed.2.reservation.held.card = slots ∧ released ∉ installed.2.reservation.held ∧
-    retry installed.2 = (.grant (.recorded (.granted first)), installed.2) := by
-  intro current free installed retry
-  obtain ⟨suffix, eq⟩ := AuthorityHandoff.served_prefix_of_handoff history serve
-  have live : Live (prior.foldl applyEvent initial).reservation.context old first current := by
-    simpa only [current, ← eq, protectedGrant, List.foldl_append, List.foldl_cons, List.foldl_nil] using
-      live_through_history limit charge authorized eligible (prior.foldl applyEvent initial) old first suffix issued.1 issued.2 (safe suffix eq.symm)
-  have held : released ∈ current.reservation.held := live.2.2.2 (by simp [one])
-  have freed : free.reservation.held = current.reservation.held.erase released := Finset.sdiff_singleton_eq_erase _ _
-  have count : free.reservation.held.card + 1 = slots := by
-    rw [freed, Finset.card_erase_of_mem held, ← probe.full]; exact Nat.sub_add_cancel (Finset.card_pos.mpr ⟨released, held⟩)
-  have granted : installed.1 = .grant (.recorded (.granted second)) := by
-    have r := afterRelease_eq _ _ _ _ _ _ _ probe; rw [ite_eq_left held] at r; exact r
-  have inst := free.fresh_grant_installs limit charge authorized eligible fresh.key fresh.operation fresh.request second probe.fresh granted
-  have record := GrantRecovery.State.records_survive_steps (records_advance limit charge authorized eligible free fresh) live.1
-  obtain ⟨a, ha, unused⟩ := probe.additional
-  refine ⟨AuthorityHandoff.State.cached_route_fenced closed history, ⟨suffix, eq⟩, live, held,
-    current.replay _ _ _ _ _ _ _ _ live.1, count, free.replay _ _ _ _ _ _ _ _ live.1, granted, inst.2, ?_, ?_,
-    installed.2.replay _ _ _ _ _ _ _ _ record⟩
-  · have absent : a ∉ free.reservation.held := by rw [freed]; exact Finset.notMem_mono (Finset.erase_subset _ _) unused
-    unfold installed; rw [inst.1]; simpa [ha, Finset.card_insert_of_notMem absent] using count
-  · unfold installed; rw [inst.1]; simp [freed, ha]; exact fun h => unused (h ▸ held)
-
-/-- A writer has applied a release but protected only the preceding grant.
-A legal close and publication retain the receipt and pending dispatch
-while losing the release. A different request would have succeeded at
-the applied state but now encounters a full pool. -/
-public theorem unprotected_release :
-    let old : GrantProposal.Call Bool Bool (Placement Bool Unit Bool) := ⟨⟨0, 0⟩, false, ⟨false, none, ⟨(), [false], false⟩⟩⟩
-    let fresh : GrantProposal.Call Bool Bool (Placement Bool Unit Bool) := ⟨⟨1, 0⟩, true, ⟨true, none, ⟨(), [true], true⟩⟩⟩
-    let initial : State Bool Unit Bool Bool Unit Bool := ⟨⟨∅, ()⟩, (GrantRecovery.State.empty.reserve old.key).reserve fresh.key⟩
-    let capacity (_ _ : Unit) := (1 : Nat); let cost (_ : Unit) (_ : Bool) (_ : Unit) := (1 : Nat)
-    let allow (_ : Reservation.State Bool Unit) (_ : Reservation.Proposal Bool (Key × Bool × Unit)) := True
-    let run := step capacity cost allow allow (Operation := Bool) (Work := Bool)
-    let ask := fun s : State Bool Unit Bool Bool Unit Bool => (s.reserveGrant capacity cost allow allow fresh.key fresh.operation fresh.request).1
-    ∃ earlier closed later : AuthorityHandoff.State (Event (GrantProposal.Call Bool Bool (Placement Bool Unit Bool)) Bool),
-      AuthorityHandoff.State.Step earlier closed ∧ AuthorityHandoff.State.Step closed later ∧
-      earlier.admission = .draining ∧ closed.admission = .fenced ∧ later.admission = .serving ∧
-      earlier.authority.writer.observation = [.grant old, .release {false}] ∧ earlier.authority.protectedLog = [.grant old] ∧
-      later.authority.writer.observation = [.grant old] ∧ later.CanAuthorize 2 [.grant old] ∧
-      let applied := earlier.authority.writer.observation.foldl run initial; let recovered := later.authority.writer.observation.foldl run initial
-      applied.completion = recovered.completion ∧ recovered.completion.records (old.key, old.operation) = some ⟨old.request, .granted 0⟩ ∧
-      applied.reservation.held = ∅ ∧ recovered.reservation.held = {false} ∧
-      ask applied = .grant (.recorded (.granted 0)) ∧ ask recovered = .reservationRefused := by
-  intro old fresh initial capacity cost allow run ask
-  let earlier : AuthorityHandoff.State (Event (GrantProposal.Call Bool Bool (Placement Bool Unit Bool)) Bool) :=
-    ⟨⟨⟨1, [.grant old, .release {false}]⟩, [.grant old], ⟨[.release {false}], rfl⟩⟩, .draining⟩
-  let closed := earlier.close [.grant old] ⟨rfl, List.prefix_rfl, earlier.authority.covers⟩
-  let later := closed.publish ⟨2, [.grant old]⟩ ⟨by decide, List.prefix_rfl⟩
-  exact ⟨earlier, closed, later, .close _ rfl _ _, .publish _ rfl _ _, rfl, rfl, rfl, rfl, rfl, rfl,
-    ⟨⟨by decide, rfl⟩, rfl, List.prefix_rfl, List.prefix_rfl⟩, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end ReleaseAndHandoff
 end Hydra.GrantAuthorization
@@ -916,33 +581,6 @@ public theorem available_iff {ledger : State Op Worker Descriptor} (path : ReflT
         simp [available, Authorized.State.read, Authorized.State.history, History.read, authority, Authorized.Entry.observe, row, State.pendingDispatch]
         exact ⟨by rintro ⟨h, rfl⟩; exact ⟨rfl, h⟩, by rintro ⟨rfl, h⟩; exact ⟨h, rfl⟩⟩
 
-/-- At any authorized cut, recover each protected comparison, including a
-refusal. At that same cut every pending assignment has an invoked winning
-operation. Its exact descriptor is available iff its own hold is current.
-Neither the original operation nor the winning one need have received
-an answer. The current assignment may belong to a different worker. -/
-public theorem serving_history {before after : AuthorityHandoff.State (Journal.Command Op Worker Descriptor)}
-    {snapshot : Journal Op Worker Descriptor} {epoch : Nat} {calls later : List (Invocation (Journal.Command Op Worker Descriptor) Journal.Reply)}
-    (initial : Explains completion .empty calls before.authority.protectedLog)
-    (path : ReflTransGen AuthorityHandoff.State.Step before after) (auth : after.CanAuthorize epoch snapshot)
-    (suffix : Explains completion (Journal.recover before.authority.protectedLog) later (snapshot.drop before.authority.protectedLog.length))
-    (distinct : (calls.map Invocation.start).Disjoint (later.map Invocation.start))
-    (compatible : ∀ i ∈ calls, ∀ j ∈ later, ∀ reply ∈ j.reply, i.start ≤ reply.1) (held : Key → Authorized.Assignment → Bool) :
-    Explains completion .empty (calls ++ later) snapshot ∧
-    (∀ k op req receipt, (Journal.recover before.authority.protectedLog).lookupGrantReceipt k op req = some (.recorded receipt) →
-      (∃ i ∈ calls, i.call = .grant k op req) ∧ snapshot.recover.grant k op req = (.recorded receipt, snapshot.recover)) ∧
-    ∀ k a, snapshot.recover.authority k = .pending (some a) →
-      ∃ op req, (∃ i ∈ calls ++ later, i.call = .grant k op req) ∧ snapshot.recover.records (k, op) = some ⟨req, .granted a⟩ ∧
-        snapshot.recover.pendingDispatch k = some ⟨op, req.claimant, a, req.descriptor⟩ ∧
-        available snapshot.recover held k = (if held k a then some ⟨op, req.claimant, a, req.descriptor⟩ else none) := by
-  have steps := AuthorityHandoff.State.refines path; have joint := initial.served steps auth.2 suffix distinct compatible
-  refine ⟨joint, fun _ _ _ _ h => protected_receipt initial h steps auth.2, fun k a pending => ?_⟩
-  obtain ⟨op, req, stored, current⟩ := Journal.pending_dispatch_of_recover snapshot k a pending
-  refine ⟨op, req, receipt_invoked joint (snapshot.recover.lookupGrantReceipt_recorded _ _ _ _ stored), stored, current, ?_⟩
-  ext w; have av : available snapshot.recover held k = some w ↔ snapshot.recover.pendingDispatch k = some w ∧ held k w.assignment = true :=
-    available_iff (Journal.steps_of_replay .empty snapshot) held k w
-  rw [av, current]; by_cases live : held k a <;> simp [live] <;> grind
-
 /-- Once replaced, a dispatch cannot pass a fresh current-authority check
 at any later cut, even if the old worker is still draining and charged. -/
 public theorem replaced {before after : State Op Worker Descriptor} {k : Key} {old : Dispatch Op Worker Descriptor}
@@ -1039,18 +677,6 @@ private theorem exact_record (seen : lookup s c = some (.recorded r)) : s.ledger
     · cases h; simp_all
     · contradiction
 
-/-- In each explaining order the first recording has an actual call
-position. The comparison may be unanswered. A prior reserve or a
-reservation refusal alone cannot account for the record. -/
-public theorem receipt_origin {calls order : List Visit} (scheduled : Schedule calls order)
-    (agrees : Agrees (step slots) empty order) (seen : lookup (run slots (order.map Invocation.call)) c = some (.recorded r)) :
-    ∃ pre i post, order = pre ++ i :: post ∧ i ∈ calls ∧ i.call = .grant c ∧ (∀ reply ∈ i.reply, reply.2 = .grant (.grant (.recorded r))) ∧
-      let prior := run slots (pre.map Invocation.call)
-      lookup prior c = none ∧ prior.held.card < slots ∧ (step slots prior i.call).1 = .grant (.grant (.recorded r)) := by
-  obtain ⟨pre, i, post, split, named, fresh, room, result⟩ := origin order (exact_record seen)
-  refine ⟨pre, i, post, split, scheduled.occurrences.1 (by simp [split]), named, ?_, (State.lookupGrantReceipt_eq_none_iff ..).mpr fresh, room, result⟩
-  rw [split] at agrees; exact fun reply hr => (at_visit agrees reply hr).symm.trans result
-
 local notation "Writer" => AuthorityHandoff.State Command
 
 private theorem preserved {pre : List Command} (seen : lookup (run slots pre) c = some (.recorded r)) (post : List Command) :
@@ -1062,17 +688,6 @@ private theorem preserved_at_handoff {before after : Writer} {epoch : Nat} {snap
     (path : ReflTransGen AuthorityHandoff.State.Step before after) (auth : after.CanAuthorize epoch snapshot) :
     lookup (run slots snapshot) c = some (.recorded r) := by
   obtain ⟨post, eq⟩ := AuthorityHandoff.served_prefix_of_handoff path auth; rw [← eq]; exact preserved seen post
-
-/-- A protected comparison is necessary and sufficient for exact,
-state-preserving replay at every authorized successor. Neither promotion
-nor a newly full pool makes a refusal or grant fresh again. -/
-public theorem protected_iff (before : Writer) (closed : before.admission = .fenced) :
-    lookup (run slots before.authority.protectedLog) c = some (.recorded r) ↔
-    ∀ (after : Writer) (epoch : Nat) (snapshot : List Command),
-      ReflTransGen AuthorityHandoff.State.Step before after → after.CanAuthorize epoch snapshot →
-      submit slots (run slots snapshot) c = (.grant (.recorded r), run slots snapshot) := by
-  refine ⟨fun seen _ _ _ path auth => replay_iff.mpr (preserved_at_handoff seen path auth), fun all => ?_⟩
-  obtain ⟨after, steps, auth⟩ := AuthorityHandoff.minimal_publish before closed; exact replay_iff.mp (all after _ _ steps auth)
 
 /-- Locate each answered continuation call in the same explaining
 order. At its own position, a replay preserves the entire pool, while a
@@ -1131,26 +746,6 @@ public theorem fresh (missing : lookup s c = none) :
   · next room => simp only [result, submit, missing, ite_eq_left room, reply]; exact ⟨trivial, State.lookupGrantReceipt_recorded _ _ _ _ _ stored,
       by cases comparison <;> rfl, fun a eq => s.ledger.fresh_grant_dispatch c.key c.operation c.request a unrecorded eq⟩
   · next full => simp [result, submit, missing, full]
-
-/-- A protected position distinguishes the two equal grant replies.
-A fresh successful comparison installs a new charge. Replaying after
-release returns the same receipt while the slot stays free. -/
-public theorem same_reply_without_hold :
-    let c : Call := ⟨⟨7, 1⟩, 10, ⟨21, none, "a"⟩⟩; let base := run 1 [.reserve c.key]
-    let first := submit 1 base c; let free := (step 1 first.2 (.release c.key 0)).2; let retry := submit 1 free c
-    lookup base c = none ∧ first.1 = .grant (.recorded (.granted 0)) ∧ (c.key, 0) ∈ first.2.held ∧
-      retry.1 = first.1 ∧ (c.key, 0) ∉ retry.2.held ∧ retry.2.ledger.authority c.key = .pending (some 0) ∧
-      dispatch retry.2 c.key = none := by decide
-
-/-- While full the next operation remains fresh. With a second slot it
-can supersede the original worker without settling that worker. Releasing
-the winner alone then leaves a held but superseded grant. -/
-public theorem draining_predecessor :
-    let c : Call := ⟨⟨7, 1⟩, 10, ⟨21, none, "a"⟩⟩; let next : Call := ⟨c.key, 11, ⟨22, some 0, "b"⟩⟩
-    let first := run 1 [.reserve c.key, .grant c]; let full := submit 1 first next
-    let both := run 2 [.reserve c.key, .grant c, .grant next]; let old := (step 2 both (.release c.key 1)).2
-    full.1 = .reservationRefused ∧ lookup full.2 next = none ∧ lookup both c = some (.recorded (.granted 0)) ∧
-      dispatch both c.key = some ⟨11, 22, 1, "b"⟩ ∧ (c.key, 0) ∈ old.held ∧ dispatch old c.key = none := by decide
 
 /-- The caller recovers the exact preparation after any unsettled trace.
 At a protected serving snapshot it settles with the original comparison.

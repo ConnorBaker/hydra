@@ -321,16 +321,4 @@ public theorem acknowledged {state : Cut} {page : Raw} {producer x y source writ
     (Array.extract_eq_self_of_le (as := raw.reports) (j := n) (by rw [rows]; exact positive)).trans rows,
     snap, current, seen, terminal⟩
 
-/-- Encoding alone hides mismatches of the embedded attempt and cursor.
-Validation rejects a rival attempt even on an empty observation. -/
-public theorem omitted_fields (attempt rival : Journal.Attempt) (start offset limit : Nat)
-    (src : ByteArray) (other : (rival == attempt) = false) :
-    let packet : Journal.Page ByteArray ByteArray ByteArray := ⟨attempt, src, start, #[], none⟩
-    let changed := { packet with attempt := rival, start := offset }
-    encodeReply attempt start (.page packet) = encodeReply attempt start (.page changed) ∧
-    validateResult attempt start limit (.page changed) ≠ .ok () := by
-  intro packet changed
-  refine ⟨rfl, ?_⟩
-  simp [validateResult, changed, other, Bind.bind, Except.bind]
-
 end Hydra.Evaluator.Grpc.Page

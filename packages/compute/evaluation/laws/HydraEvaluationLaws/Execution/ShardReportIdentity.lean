@@ -126,14 +126,6 @@ public theorem admit_exact_replay (state : State Parent Name Producer Fact)
     state.admit report authorized = (.accepted canonical, state) := by
   simp [admit, recorded]
 
-/-- The receiver rejects a changed submission at an occupied physical address. -/
-public theorem admit_address_conflict (state : State Parent Name Producer Fact)
-    (report : Report Parent Name Producer Fact) (prior : Receipt Parent Name Producer Fact)
-    (authorized : Bool) (recorded : state.receipts report.address = some prior)
-    (different : prior.submitted ≠ report) :
-    state.admit report authorized = (.conflict, state) := by
-  simp [admit, recorded, different]
-
 /-- A new physical event without current authority changes neither map. -/
 public theorem admit_unauthorized (state : State Parent Name Producer Fact)
     (report : Report Parent Name Producer Fact) (unseen : state.receipts report.address = none) :
@@ -160,14 +152,6 @@ public theorem admit_compatible (state : State Parent Name Producer Fact)
     next.1 = .accepted canonical ∧ next.2.canonical = state.canonical ∧
       next.2.receipts report.address = some ⟨report, canonical⟩ := by
   simp [admit, fresh, known, agrees]
-
-/-- A different fact at the same logical key cannot replace an accepted report. -/
-public theorem admit_fact_conflict (state : State Parent Name Producer Fact)
-    (report canonical : Report Parent Name Producer Fact)
-    (fresh : state.receipts report.address = none)
-    (known : state.canonical report.logicalKey = some canonical) (disagrees : canonical.fact ≠ report.fact) :
-    state.admit report true = (.conflict, state) := by
-  simp [admit, fresh, known, disagrees]
 
 /-- A canonical report is stored under its logical key and has its original
 physical receipt. Each receipt links its exact addressed submission to the
@@ -278,35 +262,7 @@ public theorem valid_of_steps {before after : State Parent Name Producer Fact}
   | refl => exact valid
   | tail _ step ih => cases step; exact admit_preserves_valid _ _ _ ih
 
-/-- A producer can recover its original receipt after a lost reply, even when
-a replacement has already supplied other accepted events. -/
-public theorem replay_after_replacement {before after : State Parent Name Producer Fact}
-    (steps : Relation.ReflTransGen Step before after)
-    (report canonical : Report Parent Name Producer Fact)
-    (recorded : before.receipts report.address = some ⟨report, canonical⟩) :
-    after.admit report false = (.accepted canonical, after) :=
-  after.admit_exact_replay report canonical false ((extends_of_steps steps).2 _ _ recorded)
-
 end State
-
-/-- An authorized replacement may start its journal at the same ordinal as
-its predecessor. The physical receipts remain distinct and both return the
-first citation. A new event from the old
-producer is refused, and changing the parent at an occupied address conflicts. -/
-public theorem replacement_example :
-    let first : Report Nat (List String) Nat Nat := ⟨10, ["ci", "job"], 2, 0, 12⟩
-    let replacement := { first with producer := 3 }
-    let stale := { first with ordinal := 1 }
-    let altered := { first with parent := 20 }
-    let initial : State Nat (List String) Nat Nat := .empty
-    let offered := initial.admit first true
-    let moved := offered.2.admit replacement true
-    moved.1 = .accepted first ∧
-      (moved.2.admit first false).1 = .accepted first ∧
-      (moved.2.admit replacement false).1 = .accepted first ∧
-      (moved.2.admit stale false).1 = .unauthorized ∧
-      (moved.2.admit altered true).1 = .conflict := by
-  decide
 
 end Hydra.Evaluation.ShardReportIdentity
 
@@ -603,78 +559,8 @@ public theorem replacement_capacity :
       grant 2 replaced.2 old = (.grant (.recorded (.granted 0)), replaced.2) :=
   ⟨rfl, rfl, rfl, rfl, rfl, by decide +revert, rfl, rfl⟩
 
-/-- Three fresh grants with disjoint allocations can alternate between two
-journal attempt numbers. Inequality only with the immediately preceding
-number leaves the third grant using the first producer's journal. -/
-public theorem assignment_does_not_freshen_attempt :
-    let first : GrantProposal.Call Nat Unit (Placement Nat Unit Nat) :=
-      ⟨⟨0, 0⟩, 0, ⟨(), none, ⟨(), [0], 0⟩⟩⟩
-    let second := { first with
-      operation := 1, request.expected := some 0,
-      request.descriptor.allocations := [1], request.descriptor.work := 1 }
-    let third := { first with
-      operation := 2, request.expected := some 1,
-      request.descriptor.allocations := [2] }
-    let initial : State Nat Unit Nat Unit Unit Nat :=
-      ⟨⟨∅, ()⟩, GrantRecovery.State.empty.reserve first.key⟩
-    let grant := fun (s : State Nat Unit Nat Unit Unit Nat)
-        (call : GrantProposal.Call Nat Unit (Placement Nat Unit Nat)) =>
-      s.reserveGrant (fun _ (_ : Unit) => (3 : Nat)) (fun _ _ _ => 1)
-        (fun _ _ => True) (fun _ _ => True) call.key call.operation call.request
-    let a := grant initial first
-    let b := grant a.2 second
-    let c := grant b.2 third
-    a.1 = .grant (.recorded (.granted 0)) ∧ b.1 = .grant (.recorded (.granted 1)) ∧
-      c.1 = .grant (.recorded (.granted 2)) ∧
-      first.request.descriptor.work ≠ second.request.descriptor.work ∧
-      second.request.descriptor.work ≠ third.request.descriptor.work ∧
-      first.request.descriptor.work = third.request.descriptor.work :=
-  ⟨rfl, rfl, rfl, by decide, by decide, rfl⟩
-
-/-- Once both results qualify as evidence, adding a second observation
-for the same source occurrence and effective inputs discharges no further
-requests under the source-only standing policy. This does not identify
-their job reports or make an open prefix a qualifying terminal result. -/
-public theorem same_inputs_same_standing {Request Id Input Provenance Name Job Diagnostic : Type*}
-    (permitted : Request → Set (Id × Input)) (accepted : Set Request)
-    (known : Set (Result Id Input Provenance Name Job Diagnostic))
-    (old next : Result Id Input Provenance Name Job Diagnostic) (historical : old ∈ known)
-    (occurrence : next.source.id = old.source.id)
-    (inputs : next.source.effectiveInputs = old.source.effectiveInputs) :
-    StandingDemand.outstanding permitted accepted (known ∪ {next}) =
-      StandingDemand.outstanding permitted accepted known := by
-  rw [StandingDemand.outstanding_union, Set.inter_eq_left]
-  exact fun _ remains => ⟨remains.1, fun ⟨_, rfl, allowed⟩ => remains.2 ⟨old, historical,
-    by rwa [← occurrence, ← inputs]⟩⟩
-
 open WorkerExecution
 open Evaluator.ReportStream (Reports)
-
-/-- Project an interleaving onto its report inbox. The producer can emit a
-positive report and remain active, or become quiescent without delivering
-a terminal. No decision based on that inbox can distinguish those two
-histories, even though settlement has different effects. -/
-public theorem open_prefix_does_not_decide_quiescence :
-    let Trace := List (WorkerExecution.Event Unit ⊕ Evaluator.ReportDelivery.Event Unit Unit Unit Unit)
-    let inbox := fun history : Trace =>
-      Evaluator.ReportDelivery.State.initial.run (history.filterMap Sum.getRight?)
-    let phase := fun history : Trace =>
-      (history.filterMap Sum.getLeft?).foldl Phase.advance .held
-    let running : Trace := [.inl .begin, .inl .start, .inr (.report 0 () (.ok ()))]
-    let interrupted := running ++ [.inl .confirmQuiescence]
-    inbox running = inbox interrupted ∧
-      (inbox running).reports.positions[0]? = some ((), .ok ()) ∧
-      (inbox running).marker = none ∧
-      (phase running).outstanding ∧
-      ((phase running).advance (.settle : WorkerExecution.Event Unit)).holds ∧
-      ¬ ((phase interrupted).advance (.settle : WorkerExecution.Event Unit)).holds ∧
-      ¬ ∃ quiet : Evaluator.ReportDelivery.State Unit Unit Unit Unit → Prop,
-        ∀ history ∈ [running, interrupted], quiet (inbox history) ↔ phase history = .quiescent := by
-  intro Trace inbox phase running interrupted
-  refine ⟨rfl, Reports.receive_fresh Reports.empty none 0 () (.ok ()) rfl (by simp [Reports.empty]) (by simp [Reports.empty]),
-    rfl, .inl trivial, show Phase.active ≠ .settled by decide, fun held => held rfl, fun ⟨_, decides⟩ => ?_⟩
-  have h : Phase.active = .quiescent := (decides running (by simp)).mp ((decides interrupted (by simp)).mpr rfl)
-  contradiction
 
 end Hydra.Evaluation.Recovery
 
@@ -688,42 +574,6 @@ open Hydra.Evaluator.ReportStream (EndMarker)
 
 variable {Invocation Id Key Provenance Name Job Diagnostic Terminal : Type*}
   [DecidableEq Invocation] [DecidableEq Name] [DecidableEq Job] [DecidableEq Diagnostic]
-
-/-- An authoritative read retains the accepted evaluation report at its exact
-position and observes the same named result after any covered history. -/
-public theorem evaluation_report_survives
-    {before after : State (Invocation × Event Name Job Diagnostic Terminal)}
-    (history : Relation.ReflTransGen State.Step before after)
-    {epoch : Nat} {snapshot : List (Invocation × Event Name Job Diagnostic Terminal)}
-    (served : after.CanServe epoch snapshot) (invocation : Invocation)
-    (checkpoint : Hydra.Evaluator.ReportDelivery.State Name Job Diagnostic Terminal)
-    (source : InputObservation Id Key Provenance) (position : Nat) (name : Name)
-    (answer : Except Diagnostic Job)
-    (accepted : (Journal.replay invocation checkpoint before.protectedLog).reports.positions[position]? =
-      some (name, answer)) :
-    let recovered := Journal.replay invocation checkpoint snapshot
-    recovered.reports.positions[position]? = some (name, answer) ∧
-      (recovered.project source).discovery.lookup name = answer.recOn Outcome.error Outcome.present ∧
-      recovered.deliver (.report position name answer) = recovered ∧
-      recovered.actions (.report position name answer) = [] :=
-  Journal.Failover.acknowledged_report_survives invocation checkpoint List.prefix_rfl
-    List.prefix_rfl (State.served_prefix_of_steps history served) source position name answer accepted
-
-/-- Once protection covers a retained terminal marker and its full report
-range, a later authoritative read reconstructs the same evaluation inbox. -/
-public theorem evaluation_seal_survives
-    {before after : State (Invocation × Event Name Job Diagnostic Terminal)}
-    (history : Relation.ReflTransGen State.Step before after)
-    {epoch : Nat} {snapshot : List (Invocation × Event Name Job Diagnostic Terminal)}
-    (served : after.CanServe epoch snapshot) (invocation : Invocation)
-    (checkpoint : Hydra.Evaluator.ReportDelivery.State Name Job Diagnostic Terminal)
-    (marker : EndMarker Name Terminal)
-    (retained : (Journal.replay invocation checkpoint before.protectedLog).marker = some marker)
-    (complete : (Journal.replay invocation checkpoint before.protectedLog).reports.Complete
-      marker.reportCount) :
-    Journal.replay invocation checkpoint snapshot = Journal.replay invocation checkpoint before.protectedLog :=
-  Journal.Failover.acknowledged_seal_survives invocation checkpoint List.prefix_rfl
-    List.prefix_rfl (State.served_prefix_of_steps history served) marker retained complete
 
 end Evaluation
 

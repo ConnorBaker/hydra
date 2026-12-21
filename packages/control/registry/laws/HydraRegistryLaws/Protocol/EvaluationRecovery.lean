@@ -216,14 +216,6 @@ public theorem confirmed_successor (trace : (session p o).MTr s events t)
   exact ⟨heard.1.2.2.2.1.trans profile, heard.1.2.2.1 ▸ inv, heard.1.2.2.1 ▸ higher,
     fun same => token (Option.some.inj (heard.1.2.2.2.2.symm.trans same)), heard⟩
 
-/-- A protected adapter attributing a confirmed echo to a validated identity
-must name exactly the original journal. Physical attribution remains trusted. -/
-public theorem confirmed_route (trace : (session p o).MTr s events t)
-    {reply : AsyncEvaluationStart.Envelope Profile} (confirmed : .inr (.confirm reply) ∈ events)
-    (id : JournalAuthority.Id) (attributed : reply.profile.authority = id.val) :
-    id = p.authority :=
-  Subtype.ext (attributed.symm.trans ((congrArg Profile.authority (confirmed_successor trace confirmed).1).trans p.routed))
-
 /-- If the profile key forgot the logical authority, the wrong responder
 could pass every remaining correlation check on a live call. In the protected
 session this envelope can be discarded and can never be confirmed. -/
@@ -242,21 +234,5 @@ public theorem wrong_authority (p : Plan) (o : Observation) (call : Nat)
   have mismatch : reply.profile ≠ target.profile := fun same => different (congrArg Profile.authority same)
   exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨.discard call reply (fun corr => mismatch corr.2.2.2.1), rfl⟩,
     fun trace seen => mismatch (confirmed_successor trace seen).2.2.2.2.1.2.2.2.1⟩
-
-/-- Both responses may be lost. A retired admission cannot confirm the retry,
-which can instead discover that the successor was already bound. -/
-public theorem recover_after_cuts (grant : o.grant p.proposal (.grant p.answer))
-    (first : o.current p.proposal (p.predecessor + 1) 0)
-    (again : o.current p.proposal (p.predecessor + 1) 1)
-    (existing : o.begin 1 (request p.next) (.accepted .existing)) :
-    (session p o).MTr .ready
-      [.inl (.call p.proposal), .inl (.transportCut p.proposal), .inl (.call p.proposal),
-       .inl (.response p.proposal (.grant p.answer)), .inr (.submit 0), .inr (.cut 0),
-       .inr (.submit 1), .inr (.discard (.forStart (request p.next) 0 .admitted)),
-       .inr (.confirm (.forStart (request p.next) 1 .existing))]
-      (.confirmed 1 .existing) :=
-  .stepL ⟨.submit, rfl⟩ (.stepL ⟨.grantCut, rfl⟩ (.stepL ⟨.retryGrant, rfl⟩ (.stepL ⟨.granted grant, rfl⟩ (.stepL ⟨.start first, rfl⟩
-    (.stepL ⟨.cut 0, rfl⟩ (.stepL ⟨.retry 0 again, rfl⟩ (.stepL ⟨.discard 1 (.forStart (request p.next) 0 .admitted) (fun h => Nat.zero_ne_one h.1), rfl⟩
-      (.stepL ⟨.confirm 1 (.forStart (request p.next) 1 .existing) ⟨rfl, rfl, rfl, rfl, rfl⟩ existing, rfl⟩ .refl))))))))
 
 end Hydra.Protocol.EvaluationRecovery

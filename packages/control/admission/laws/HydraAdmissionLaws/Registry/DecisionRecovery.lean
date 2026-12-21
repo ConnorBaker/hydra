@@ -260,70 +260,6 @@ public theorem recovery (allowed : before.CanServe epoch log) (h : Explains comp
   · rintro Evidence work policy t u ⟨_, _, _, path, available, ok⟩
     exact quiet (survives win path available) ok work policy
 
-/-- The protected prefix can be genuine while a promoted suffix has
-an uninvoked decision. The old decision remains visible. -/
-public theorem invented_suffix :
-    let key : Key := ⟨0, 0⟩; let other : Key := ⟨0, 1⟩
-    let finish := fun k => ([.reserve k, .grant k () ⟨(), none, ()⟩,
-      .resolve k () 0 .succeeded] : Journal Unit Unit Unit)
-    let old : Journal Unit Unit Unit := finish key; let next : Journal Unit Unit Unit := old ++ finish other
-    let first : AuthorityPromotion.State _ := ⟨⟨1, old⟩, old, List.prefix_rfl⟩
-    let second : AuthorityPromotion.State _ := ⟨⟨2, next⟩, old, List.prefix_append _ _⟩
-    ∃ calls, Explains completion .empty calls old ∧ first.Step second ∧ second.CanServe 2 next ∧
-      old.recover.authority.read key = .terminal .succeeded ∧
-      next.recover.authority.read key = .terminal .succeeded ∧
-      next.recover.authority.read other = .terminal .succeeded ∧
-      (∀ i ∈ calls, ∀ w n, i.call ≠ .resolve other w n .succeeded) ∧
-      ¬ Explains completion .empty calls next := by
-  intro key other finish old next first second
-  let events : List (Invocation (Journal.Command Unit Unit Unit) Journal.Reply) :=
-    [⟨0, .reserve key, some (1, .reserved)⟩, ⟨2, .grant key () ⟨(), none, ()⟩, some (3, .grant (.recorded (.granted 0)))⟩,
-     ⟨4, .resolve key () 0 .succeeded, none⟩]
-  refine ⟨events, ⟨events, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩,
-    .promote first ⟨2, next⟩ ⟨by decide, second.covers⟩, ⟨rfl, second.covers, List.prefix_rfl⟩,
-    rfl, rfl, rfl, ?_, fun fabricated => ?_⟩
-  all_goals try solve | simp [events, key, other] | (simp [events, Agrees]; exact ⟨rfl, rfl⟩)
-  have count := fabricated.bounds.2.length_le; simp [next, old, finish, events] at count
-
-/-- With only the reservation protected, even a successor with a complete
-explanation from the same calls and the same terminal assignment cannot
-identify the former winning operation. Neither grant nor resolution was
-acknowledged. The former terminal entry was never exposed as protected. -/
-public theorem unprotected_winner_ambiguous :
-    let key : Key := ⟨0, 0⟩; let request : Request Unit Unit := ⟨(), none, ()⟩
-    ∃ (calls : List (Invocation (Journal.Command Bool Unit Unit) Journal.Reply))
-      (next : Journal Bool Unit Unit) (second : AuthorityPromotion.State (Journal.Command Bool Unit Unit)),
-      (calls.filter (·.reply.isSome)).map Invocation.call = [.reserve key] ∧
-      second.CanServe 2 next ∧ Explains completion .empty calls next ∧
-      Winner next.recover key false request 0 .succeeded ∧
-      ∀ op : Bool, ∃ old : Journal Bool Unit Unit,
-        Explains completion .empty calls old ∧ Winner old.recover key op request 0 .succeeded ∧
-        old.recover.records (key, !op) = some ⟨request, .rejected⟩ ∧
-        ∃ first : AuthorityPromotion.State (Journal.Command Bool Unit Unit),
-          first.writer.observation = old ∧ first.protectedLog = [.reserve key] ∧
-          first.writer.epoch = 1 ∧ first.Step second := by
-  intro key request
-  let reserve : Invocation (Journal.Command Bool Unit Unit) Journal.Reply := ⟨0, .reserve key, some (1, .reserved)⟩
-  let grant := fun op : Bool => (⟨if op then 3 else 2, .grant key op request, none⟩ :
-    Invocation (Journal.Command Bool Unit Unit) Journal.Reply)
-  let finish : Invocation (Journal.Command Bool Unit Unit) Journal.Reply := ⟨4, .resolve key () 0 .succeeded, none⟩
-  let order := fun op : Bool => [reserve, grant op, grant (!op), finish]
-  let calls := order false
-  let journal : Bool → Journal Bool Unit Unit := fun op => (order op).map Invocation.call
-  have explains (op : Bool) : Explains completion .empty calls (journal op) := by
-    refine ⟨order op, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩
-    all_goals simp [calls, order, reserve, grant, finish, Agrees]
-    · cases op <;> [exact List.Perm.refl _; exact .swap _ _ _]
-    · rfl
-  let second : AuthorityPromotion.State _ := ⟨⟨2, journal false⟩, [.reserve key],
-    ⟨[.grant key false request, .grant key true request, .resolve key () 0 .succeeded], rfl⟩⟩
-  refine ⟨calls, journal false, second, rfl, ⟨rfl, second.covers, List.prefix_rfl⟩,
-    explains false, ⟨rfl, rfl, rfl⟩, fun op => ?_⟩
-  let first : AuthorityPromotion.State _ := ⟨⟨1, journal op⟩, [.reserve key],
-    ⟨[.grant key op request, .grant key (!op) request, .resolve key () 0 .succeeded], rfl⟩⟩
-  exact ⟨journal op, explains op, by cases op <;> exact ⟨rfl, rfl, rfl⟩, by cases op <;> rfl,
-    first, rfl, rfl, rfl, .promote first second.writer ⟨Nat.lt_succ_self 1, second.covers⟩⟩
-
 end
 
 namespace Guarded
@@ -590,63 +526,6 @@ public def interruptAfterCommit (store peer : RecoverableStore Op Worker Work)
         if let .recorded .rejected ← peer.grant key op request then throw cause
       return reply }
 
-omit [DecidableEq Op] [DecidableEq Work] in
-private theorem resolve_pending {cut : State Op Worker Work}
-    (pending : cut.pendingDispatch k = some w) (d : Outcome) :
-    let result := cut.resolve k w.claimant w.assignment d
-    result.1 = .committed ∧ ∃ req, Winner result.2 k w.operation req w.assignment d ∧
-      req.claimant = w.claimant ∧ req.descriptor = w.descriptor := by
-  unfold State.pendingDispatch GrantRecovery.State.currentRecord at pending
-  rcases ha : cut.authority k with _ | ⟨_ | n⟩ | _ <;> simp [ha] at pending
-  rcases hl : cut.latest k with _ | op <;> simp [hl] at pending
-  rcases hr : cut.records (k, op) with _ | row <;> simp [hr] at pending
-  rcases pending with ⟨granted, rfl⟩
-  refine ⟨?_, row.request, ?_, rfl, rfl⟩ <;>
-    simp [Winner, State.resolve, GrantRecovery.State.currentRecord, ha, hl, hr, granted, Authorized.State.resolve]
-  cases row; simp_all
-
-/-- In one history the original dispatch is still current at comparison.
-Interpret both installed calls at the consecutive resolution and grant
-transitions. The runner loses the reply while the replacement observes a
-refusal. Every legal continuation preserves both answers. -/
-public theorem interrupted_replacement {store peer : RecoverableStore Op Worker Work}
-    {classify : Key → Dispatch Op Worker Work → E → IO (Option Outcome)}
-    {d : Outcome} {a b c u : World} {op : Op} {request : GrantRecovery.Request Worker Work}
-    {cut committed compared last : State Op Worker Work} (cause : IO.Error)
-    (poll : store.dispatch k s = .ok (some w) a) (report : work k w a = .ok (some e) b)
-    (accepted : classify k w e b = .ok (some d) c) (pending : cut.pendingDispatch k = some w)
-    (resolve : store.resolve k w.claimant w.assignment d c = .ok (cut.resolve k w.claimant w.assignment d).1 u)
-    (commit : (cut.resolve k w.claimant w.assignment d).2 = committed)
-    (fresh : cut.records (k, op) = none) (expected : request.expected = some w.assignment)
-    (replace : peer.grant k op request u = .ok (committed.grant k op request).1 t)
-    (comparison : (committed.grant k op request).2 = compared)
-    (suffix : ReflTransGen State.Step compared last) :
-    Recoverable.runClassified (interruptAfterCommit store peer op request cause) k work classify s =
-      ⟨⟨.resolutionAttempted w e (.error cause), d⟩, t⟩ ∧
-    (cut.grant k op request).1 = .recorded (.granted (w.assignment + 1)) ∧
-    peer.grant k op request u = .ok (.recorded .rejected) t ∧ last.authority.read k = .terminal d ∧
-    last.resolve k w.claimant w.assignment d = (.alreadyCommitted, last) ∧
-    last.grant k op request = (.recorded .rejected, last) := by
-  subst committed compared
-  obtain ⟨first, req, winner, who, _⟩ := resolve_pending pending d; rw [first] at resolve
-  have earlier := congrArg Prod.fst (State.fresh_grant_refines _ k op request fresh)
-  simp [Authorized.State.assign, State.pending_dispatch_authority _ _ pending, expected] at earlier
-  have fresh' : (cut.resolve k w.claimant w.assignment d).2.records (k, op) = none := by
-    unfold State.resolve; split <;> (try split) <;> exact fresh
-  have refused := congrArg Prod.fst (State.fresh_grant_refines _ k op request fresh')
-  have stored := State.fresh_grant_record _ k op request fresh'
-  simp only [winner.1, Authorized.State.assign, Option.elim_none] at refused stored; rw [refused] at replace
-  have final : Winner last k w.operation req w.assignment d :=
-    evolve_steps suffix (evolve (.grant _ k op request) winner)
-  have dropped : (interruptAfterCommit store peer op request cause).resolve k w.claimant w.assignment d c = .error cause t := by
-    unfold interruptAfterCommit; dsimp only
-    rw [EIO.bind_of_ok _ resolve]; dsimp only; rw [EIO.bind_of_ok _ replace]; exact EIO.bind_throw_eq _ _ t
-  refine ⟨?_, earlier, replace, by change (last.authority k).observe = _; rw [final.1]; rfl,
-    by simpa [who] using replay final d, last.replay k op request .rejected (State.records_survive_steps suffix stored)⟩
-  simp only [Recoverable.runClassified, Recoverable.runDecision, BaseIO.bind_eq, step_bind,
-    show (interruptAfterCommit store peer op request cause).dispatch k s = .ok (some w) a from poll, report, accepted]
-  erw [lift_pure]; simp [EIO.toBaseIO_eq_error.mpr dropped, BaseIO.pure_eq]
-
 /-- For the evidenced runner a first guard commitment binds the full
 decision, including a success reference. An IO error can hide that
 commit, so the adapter must supply the actual serialized effect. -/
@@ -694,22 +573,6 @@ public theorem evidenced [DecidableEq Reference] {store : EvidenceStore Op Worke
   obtain ⟨pre, sub, pending⟩ := poll a dispatched
   have eq := same_dispatch ⟨pre, sub.trans (List.prefix_append ..), pending⟩ win rfl
   rw [link] at win; cases w; cases eq; exact ⟨req, win, rfl⟩
-
-/-- Two genuine polls at the same key can name different work if the
-stores have diverged. A common claimant and assignment let the wrong
-store commit, even when the success reference identifies the first job. -/
-public theorem crossed_poll :
-    let key : Key := ⟨3, 1⟩
-    let initial := (Evidenced.State.empty : Evidenced.State Bool Unit Bool Bool).reserve key
-    let left := (initial.grant key false ⟨(), none, false⟩).2
-    let right := (initial.grant key true ⟨(), none, true⟩).2
-    let job : Dispatch Bool Unit Bool := ⟨false, (), 0, false⟩
-    let wrong := right.resolve key job.claimant job.assignment (.succeeded job.descriptor)
-    left.authority.pendingDispatch key = some job ∧ right.authority.pendingDispatch key = some ⟨true, (), 0, true⟩ ∧
-      right.authority.records (key, job.operation) = none ∧ wrong.1 = .committed ∧
-      wrong.2.read key = .terminal (.succeeded false) ∧ (wrong.2.resolve key () 0 (.succeeded true)).1 = .conflict ∧
-      (wrong.2.authority.resolve key () 0 .succeeded).1 = .alreadyCommitted :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 end
 
@@ -852,80 +715,6 @@ variable {R E Owner Intent Time Provenance Failure : Type}
   {policy rules : Policy Owner Intent UInt64 Provenance Time R Failure}
   {authentic : Hydra.RequestResolution.Request Owner Intent Time → Dispatch64 → E → Prop}
   {decode : E → Report UInt64 Provenance Time R Failure}
-
-/-- At the first comparison the polled dispatch is still current. Supply a
-single protected order starting with the runner's own resolution and the
-decoded transactions at this key, including every applied unanswered call.
-The adapter attributes the actual guard call by its distinct start.
-Both engine orders recover the classified proposal. Later observations and
-retries agree on that full decision while settlements alone affect holds. -/
-public theorem evidenced_history {store : EvidenceStore UInt64 UInt64 String R}
-    {work : Key → Dispatch64 → IO (Option E)} {classify : Key → Dispatch64 → E → IO (Option (Evidenced.Decision R))}
-    {w : Dispatch64} {e : E} {result : Except IO.Error Authorized.ResolveResult} {s t : World}
-    {decision : Evidenced.Decision R} {log : Journal UInt64 UInt64 String}
-    {before : Evidenced.State UInt64 UInt64 String R} {engine : Sql.Engine} {slots : Finset Authorized.Assignment}
-    {calls order : List (Invocation (Call R) (Reply R))} {final : Rows R} {first : Invocation (Call R) (Reply R)}
-    (restriction : provider.Restricts rules original policy)
-    (run : Recoverable.runEvidenced store original.key work classify s =
-      ⟨⟨.resolutionAttempted w e result, decision⟩, t⟩)
-    (cut : before.authority = log.recover)
-    (poll : ∀ a, store.execution.dispatch original.key s = .ok (some w) a →
-      ∃ pre, pre <+: log ∧ (Journal.recover pre).pendingDispatch original.key = some w)
-    (auth : ∀ a b, work original.key w a = .ok (some e) b →
-      authentic original w e ∧ (decode e).attempt.claimant = w.claimant ∧ (decode e).attempt.assignment = w.assignment)
-    (check : ∀ b c, classify original.key w e b = .ok (some decision) c →
-      provider.propose rules (decode e).attempt (decode e).observed = some decision)
-    (cuts : Sql.Cuts calls (first :: order)) (invoked : Nat → World → World → Prop)
-    (pair : ∀ c, (store.resolve original.key w.claimant w.assignment decision).toBaseIO c = ⟨result, t⟩ →
-      invoked first.start c t ∧ first.call = .resolve w.claimant w.assignment decision ∧
-      first.reply.map Prod.snd = result.toOption.map EvidencedHistory.Reply.resolved ∧
-      before.authority.pendingDispatch original.key = some w ∧
-      Sql.Batches (EvidencedHistory.execute engine original.key)
-        ⟨project before.authority, none, slots⟩ (first :: order) final) :
-    let after := (before.resolve original.key w.claimant w.assignment decision).2
-    let answer := EvidencedHistory.answer w.claimant w.assignment decision
-    authentic original w e ∧ original.admits policy (decode e).attempt (decode e).observed ∧
-    original.resolve policy (decode e).attempt (decode e).observed before = (some .committed, after) ∧
-    after.read original.key = .terminal decision ∧
-    (∃ req, Winner after.authority original.key w.operation req w.assignment decision.status ∧
-      w = ⟨w.operation, req.claimant, w.assignment, req.descriptor⟩) ∧
-    (∀ r, result = .ok r → r = .committed) ∧
-    (∃ c, invoked first.start c t ∧
-      (store.resolve original.key w.claimant w.assignment decision).toBaseIO c = ⟨result, t⟩) ∧
-    first ∈ calls ∧ first.call = .resolve w.claimant w.assignment decision ∧
-    first.reply.map Prod.snd = result.toOption.map EvidencedHistory.Reply.resolved ∧
-    Schedule calls (first :: order) ∧ Agrees answer slots order ∧
-    final = ⟨project after.authority, some decision, order.foldl (fun h i => (answer h i.call).2) slots⟩ := by
-  intro after answer
-  obtain ⟨_, _, c, _, _, _, guard⟩ :=
-    runner (execution := store.execution) (work := work) (classify := classify) (k := original.key) run
-  obtain ⟨attributed, sent, reply, pending, rows⟩ := pair c guard
-  have reachable : Relation.ReflTransGen GrantRecovery.State.Step .empty before.authority :=
-    cut ▸ Journal.steps_of_replay .empty log
-  have committed := (resolve_pending pending decision.status).1
-  have won := (before.resolve_committed original.key w.claimant w.assignment decision committed).1
-  have write : (project before.authority).GuardedWrite (project after.authority)
-      original.key w.claimant w.assignment decision.status := by
-    rw [before.resolve_forget original.key w.claimant w.assignment decision, GrantRecovery.guarded_write_iff,
-      GrantRecovery.sqlite_resolve_refines reachable, GrantRecovery.postgres_resolve_refines reachable]
-    simp only [Prod.map, id_eq, committed, and_self]
-  have step : EvidencedHistory.execute engine original.key ⟨project before.authority, none, slots⟩ first.call =
-      (.resolved .committed, ⟨project after.authority, some decision, slots⟩) := by
-    obtain ⟨pg, lite⟩ := (GrantRecovery.guarded_write_iff ..).mp write
-    rw [sent]; cases engine <;> simp [EvidencedHistory.execute, pg, lite]
-  cases rows with
-  | next applied returned tail =>
-    rw [step] at applied; cases applied
-    have observed : ∀ r, result = .ok r → r = .committed := by
-      intro r eq; rw [eq] at reply
-      cases saw : first.reply with
-      | none => rw [saw] at reply; contradiction
-      | some pair => rw [saw, Option.map_some, ← returned pair saw] at reply; cases reply; rfl
-    obtain ⟨trusted, admitted, resolved, read, winner, _⟩ :=
-      evidenced restriction run cut poll auth check (after := after) (fun _ _ => ⟨Prod.ext won rfl, observed⟩)
-    exact ⟨trusted, admitted, resolved, read, winner, observed, ⟨c, attributed, guard⟩,
-      cuts.schedule.occurrences.1 (List.mem_cons_self ..), sent, reply, cuts.schedule,
-      EvidencedHistory.ordered reachable write tail⟩
 
 end
 end Guarded

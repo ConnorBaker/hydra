@@ -153,25 +153,6 @@ private theorem unanswered_offer :
         exact ⟨citation, output, ⟨table, sel⟩, Array.mem_toList_iff.mp mem, eq.symm⟩
   · contradiction
 
-/-- Locate the exact returned callback after a given registration prefix.
-The prefix disambiguates repeated selections of the same output. -/
-public theorem receipt_at {Selection : Type}
-    {registry : Registry Attempt (List String) Selection Evidence}
-    {note : Intent Attempt (List String) Selection Evidence → Key → IO Unit}
-    {pairs delivered : List (Intent Attempt (List String) Selection Evidence × Key)}
-    {item : Intent Attempt (List String) Selection Evidence} {key : Key}
-    (rounds : Rounds registry note s delivered t)
-    (prefixRows : pairs ++ [(item, key)] <+: delivered) :
-    ∃ u v w, Rounds registry note s pairs u ∧
-      registry.ensure item u = .ok (.registered key) v ∧ note item key v = .ok () w := by
-  induction rounds with
-  | nil => simp at prefixRows
-  | @push _ u v w _ _ earlier registered returned ih =>
-    obtain ⟨tail, eq⟩ := prefixRows
-    cases tail using List.reverseRecOn with
-    | nil => rw [List.append_nil] at eq; obtain ⟨rfl, same⟩ := List.append_inj' eq rfl; cases same; exact ⟨u, v, w, earlier, registered, returned⟩
-    | append_singleton rest _ => rw [← List.append_assoc] at eq; exact ih ⟨rest, List.append_inj_left' eq rfl⟩
-
 section
 
 variable [DecidableEq Evidence]
@@ -449,21 +430,6 @@ public theorem Run.applied
       (by rw [index, List.getElem?_append_right (le_refl _)]; simp) decoded facts.opened
     exact ⟨_, snap, legal, applied, covered, src.trans facts.binding, prefixRows, empty⟩
 
-/-- Keeping only the length and final report loses the original
-citation. Replacing a matching first answer with an unrelated diagnostic
-moves the selected output to the second ordinal. -/
-public theorem changed_prefix (attempt : Attempt) (source : InputView) (rules : Array Rule)
-    (make : Citation → String → Evidence) (event other : Event) (job : Iets.Job)
-    (good : event.1.result = .ok job) (different : other.1.name ≠ event.1.name)
-    (diagnostic : ∃ cause, other.1.result = .error cause) (output : String) (selected : selectedOutputs rules event.1.name job = #[output]) :
-    (intents attempt source rules make [event, event]).map (·.ordinal) = [0] ∧
-    (intents attempt source rules make [other, event]).map (·.ordinal) = [1] := by
-  obtain ⟨_, error⟩ := diagnostic
-  have replay := intents_append attempt source rules make [event] event
-  have fresh := intents_append attempt source rules make [other] event
-  simp only [List.cons_append, List.nil_append] at replay fresh
-  rw [replay, fresh]; simp [intents, firstRow, good, different, error, selected]
-
 /-- Each returned pair identifies the first row at its name, an actual
 matching rule and output, and the original evidence. A known output path
 is unnecessary. -/
@@ -720,12 +686,6 @@ public theorem Run.replay_receipt [DecidableEq Evidence] {retry : Snapshot → P
       ⟨d, ok, by rw [d.membership, second.exact.input], job ▸ selected,
         by rw [eq]; simp [PositiveDiscovery.Citation.acceptedReport, first.exact.input, second.exact.input, job]⟩
     exact same k' member ▸ member
-
-/-- Identical evidence replayed to two independent registries with disjoint
-allocation ranges need not recover the same key. -/
-public theorem independent_registries [DecidableEq Evidence] (item : Item Evidence) :
-    let fresh := @Hydra.Realization.Registration.State.empty Attempt (List String) String Evidence
-    ((fresh 1).ensure 2 item).1 = .registered ⟨1, 0⟩ ∧ ((fresh 2).ensure 3 item).1 = .registered ⟨2, 0⟩ := ⟨rfl, rfl⟩
 
 /-- Protection through the cited position suffices to recover the
 positive membership from two open passes. Only the common payload cut

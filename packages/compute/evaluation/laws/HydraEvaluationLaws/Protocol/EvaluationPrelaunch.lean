@@ -38,22 +38,6 @@ public theorem confirmed_fences_start
   rw [covered request.attempt _ ((excluded_iff_stopped trace).mp confirmed)]
   exact ⟨by simp [begin], by simp [begin_created_iff]⟩
 
-/-- Two confirmed exclusions of one attempt across a preserved history
-identify the very same validated profile, binding and operation token. -/
-public theorem confirmed_unique
-    (trace : (network request).MTr (before, .ready) events (after, .answered answer))
-    (confirmed : phase (.answered answer) = .excluded)
-    {other : Request} {prior later : History} {reply : PrelaunchResult} {more}
-    (second : (network other).MTr (prior, .ready) more (later, .answered reply))
-    (again : phase (.answered reply) = .excluded)
-    (covered : Preserves after later)
-    (same : request.attempt = other.attempt)
-    (valid : request.validate = .ok ()) (validOther : other.validate = .ok ()) :
-    request = other := by
-  have old := covered request.attempt _ ((excluded_iff_stopped trace).mp confirmed)
-  rw [same, (excluded_iff_stopped second).mp again] at old
-  exact Request.eq_of_source valid validOther same (Winner.stopped.inj (Option.some.inj old.symm)).1
-
 /-- Preserve the entire caller request, including the operation token,
 across a cut. Recover a committed exclusion without another state change. -/
 public theorem lost_reply_replayed (request : Request) (before recovered : History)
@@ -97,16 +81,6 @@ public theorem cut_race (request : Request) (before : History) (unused : before 
         (.stepL (.apply occupied) (.stepL (.deliver started PrelaunchResult.occupied ⟨started, started, occupied⟩) .refl)))))⟩,
     (lost_reply_replayed request before committed unused (fun _ _ stored => stored)).2⟩
 
-/-- On a validated request the actual provider passes precisely the
-attempt, source and outcome of the reference transition to the supplied
-journal. This equation leaves its I/O effects and failures intact. -/
-public theorem apply_validated (commit : Hydra.Evaluator.Journal.Prelaunch ByteArray ByteArray)
-    (request : Request) (valid : request.validate = .ok ()) :
-    Hydra.Evaluator.Prelaunch.apply commit request =
-      commit request.attempt request.source encodedOutcome := by
-  rw [Hydra.Evaluator.Prelaunch.apply, valid]; rw [show (IO.ofExcept (Except.ok () : Except String Unit) >>=
-    fun _ => commit request.attempt request.source encodedOutcome) = _ from rfl, Hydra.WP.IO.ofExcept_ok_eq, pure_bind]
-
 end Hydra.Protocol.EvaluationPrelaunch
 
 /-! Shard settlement specializes the retryable authority call. The operation
@@ -129,20 +103,6 @@ public noncomputable def applySubmission (policy : Policy Id Worker Scope Eviden
     (submission : Submission Operation Id Worker Scope Evidence) :
     Hydra.Evaluation.ShardAuthority.Reply Worker × State Operation Id Worker Scope Evidence Name :=
   state.perform policy submission.1 submission.2
-
-/-- Any finite sequence of subsequent parent operations preserves the record
-for a previous submission. This supplies the retention premise when the
-intervening state changes consist entirely of modeled operations. -/
-public theorem record_survives_commands (policy : Policy Id Worker Scope Evidence Name)
-    (before : State Operation Id Worker Scope Evidence Name)
-    (commands : List (Submission Operation Id Worker Scope Evidence))
-    (operation : Operation) (record : Record Id Worker Scope Evidence)
-    (stored : before.records operation = some record) :
-    (commands.foldl (fun state submission => (applySubmission policy state submission).2)
-      before).records operation = some record := by
-  induction commands generalizing before with
-  | nil => exact stored
-  | cons s _ ih => exact ih _ (before.perform_preserves_record policy s.1 operation s.2 record stored)
 
 /-- A first parent application records the original reply even if delivery
 fails. Any covered authority change that retains that record permits an

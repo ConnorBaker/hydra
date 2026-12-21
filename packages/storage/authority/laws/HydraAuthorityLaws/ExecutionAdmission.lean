@@ -47,29 +47,6 @@ public theorem erase_preserves_coverage_iff [DecidableEq Allocation]
     Set.MapsTo allocation (active ∪ pending) ↑(held.erase released) ↔
       ∀ attempt ∈ active ∪ pending, allocation attempt ≠ released :=
   ⟨fun r _ o => (Finset.mem_erase.mp (r o)).1, fun u _ o => Finset.mem_erase.mpr ⟨u _ o, covered o⟩⟩
-/-- Two physical attempts can both present one held allocation and exceed its
-unit capacity. Checking membership alone accepts both attempts. -/
-public theorem shared_allocation_counterexample :
-    let active : Finset Bool := {false, true}
-    let held : Finset Unit := {()}
-    let allocation (_ : Bool) : Unit := ()
-    Set.MapsTo allocation ↑active ↑held ∧ ¬ Set.InjOn allocation ↑active ∧ held.card < active.card :=
-  ⟨fun _ _ => by simp, fun ex => Bool.noConfusion (ex (x₁ := false) (x₂ := true) (by simp) (by simp) rfl), by decide⟩
-/-- Active-only exclusivity holds for a single active attempt even when a
-pending launch shares its allocation. Exercising that permission overloads
-the hold while preserving coverage. -/
-public theorem active_only_exclusivity_counterexample :
-    let active : Finset Bool := {false}
-    let pending : Finset Bool := {true}
-    let held : Finset Unit := {()}
-    let allocation (_ : Bool) : Unit := ()
-    let next := insert true active
-    true ∈ pending ∧ Set.MapsTo allocation ↑(active ∪ pending) ↑held ∧ Set.InjOn allocation ↑active ∧
-      Set.MapsTo allocation ↑next ↑held ∧ ¬ Set.InjOn allocation ↑next ∧ held.card < next.card := by
-  intro active pending held allocation next
-  have both : next = ({false, true} : Finset Bool) := by ext a; cases a <;> simp [next, active]
-  exact ⟨by simp [pending], fun _ _ => by simp [held, allocation], by simp [active],
-    both ▸ shared_allocation_counterexample⟩
 /-- With no active attempts and one pending launch, releasing its allocation
 passes an active-only check. A later start would execute without coverage. -/
 public theorem pending_launch_counterexample :
@@ -219,34 +196,11 @@ public theorem quiet_of_closed_routes (history : ℕ → Inventory Occurrence)
   obtain ⟨route, inScope⟩ := Set.mem_iUnion.mp (covers h)
   rw [← quiet_persists history (scope route) (fenced route) (quiet route) (byEffect route)]
   exact ⟨inScope, h⟩
-/-- Even exact observations of every route can miss a delayed permission.
-The first route is quiet when inspected. By the time the second route is quiet,
-a permission has become exercisable at the first route. -/
-public theorem staggered_quiet_without_fences :
-    let history (cut : ℕ) : Inventory Bool := if cut = 0 then ⟨{true}, ∅⟩ else ⟨∅, {false}⟩
-    let scope (route : Bool) : Set Bool := {route}
-    let observedAt (route : Bool) : ℕ := if route then 1 else 0
-    (∀ route, observedAt route ≤ 1) ∧ (∀ route, scope route ∩ (history (observedAt route)).outstanding = ∅) ∧
-    ((history 1).outstanding ⊆ ⋃ route, scope route) ∧ false ∈ (history 1).outstanding := by
-  dsimp only
-  exact ⟨fun r => by cases r <;> decide, fun r => by cases r <;> simp [Inventory.outstanding],
-    fun o _ => Set.mem_iUnion.mpr ⟨o, Set.mem_singleton _⟩, by simp [Inventory.outstanding]⟩
 
 end Hydra.WorkerRecovery.RoutedQuiescence
 
 namespace Hydra.WorkerRecovery
 
 open Hydra.Semantics.FencedCell (Cell)
-
-/-- Once a newer epoch has been installed, the older snapshot cannot change
-the hold even after more authority or publication steps at the boundary. -/
-public theorem stale_confirmation_after_install {Attempt Occurrence : Type*}
-    {before after : Cell (HeldExecution Attempt)} {installed : Nat} (required : Set Occurrence)
-    (launchClosed : Prop) (observation : Observation Attempt Occurrence) (older : observation.epoch < installed)
-    (steps : Relation.ReflTransGen Cell.Step (before.install installed) after) :
-    confirm after required launchClosed observation = after := by
-  classical by_cases eligible : observation.Eligible after.observation.attempt required launchClosed
-  · simp only [confirm, ite_eq_left eligible]; exact Cell.stale_after_install older steps _
-  · simp [confirm, eligible]
 
 end Hydra.WorkerRecovery

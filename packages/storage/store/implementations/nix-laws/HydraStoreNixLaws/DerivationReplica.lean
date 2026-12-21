@@ -131,23 +131,6 @@ public theorem stage_checks (ok : stageAdvertised nix source target selected s =
   rw [receipt.reported] at second
   exact ⟨root, scope, a, b, first, copy, second⟩
 
-/-- Recomputing the missing registration score on the two observed tables
-yields zero even without a positivity assumption on reported sizes. -/
-public theorem AdvertisedReceipt.none_missing (r : AdvertisedReceipt selected source target) :
-    DerivationFootprint.missing r.destination.table r.advertised.toList = some 0 := by
-  have rows : ∀ row ∈ r.advertised.toList, r.destination.table[row.1]? = some row.2 := by
-    rintro ⟨address, metadata⟩ present
-    exact (r.metadata_eq address).symm.trans (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp present)
-  apply (DerivationFootprint.missing_eq_some_iff ..).mpr
-  constructor
-  · intro row present actual observed
-    exact Option.some.inj (observed.symm.trans (rows row present))
-  · have empty : (r.advertised.toList.filter fun row => r.destination.table[row.1]?.isNone) = [] := by
-      apply List.filter_eq_nil_iff.mpr
-      intro row present
-      simp [rows row present]
-    simp [empty]
-
 variable {declared : Artifact → Set String} {resolution : String → Option Artifact}
     {accepted : Set Artifact}
 
@@ -167,19 +150,5 @@ public theorem stage_confirms (ok : stageAdvertised nix source target selected s
   refine ⟨(agrees row).1.trans (congrArg some eq), ?_⟩
   simpa only [Array.mem_singleton, Set.ofPred_eq_eq_singleton] using
     checkClosure_sound receipt.checked agrees
-
-/-- Removing just one referenced body from acceptance invalidates
-usability, even with unchanged addresses and a zero registration score. -/
-public theorem AdvertisedReceipt.missing_body (r : AdvertisedReceipt selected source target)
-    {address : String} {dependency : Artifact}
-    (reference : address ∈ declared r.root) (resolved : resolution address = some dependency) :
-    DerivationFootprint.missing r.destination.table r.advertised.toList = some 0 ∧
-    ¬ AddressedClosure.usable declared resolution (accepted \ {dependency}) {r.root} := by
-  refine ⟨r.none_missing, ?_⟩
-  intro usable
-  obtain ⟨_, roots, allowed, closed⟩ :=
-    (AddressedClosure.usable_iff_exists_closed_subset ..).mp usable
-  obtain ⟨target, present, same⟩ := closed (roots (Set.mem_singleton _)) reference
-  exact (allowed present).2 (Option.some.inj (same.symm.trans resolved))
 
 end Hydra.Store.DerivationReplica

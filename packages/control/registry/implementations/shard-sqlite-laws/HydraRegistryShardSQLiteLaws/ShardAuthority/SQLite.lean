@@ -23,72 +23,7 @@ open Delegation.Joint Hydra.WP
 open scoped Hydra.WP
 set_option experimental.vcgen true
 
-private theorem registryM_read_bind {α : Type} (ctx : Context) (k : Context → RegistryM α) :
-    ReaderT.run (do let c ← read; k c) ctx = ReaderT.run (k ctx) ctx :=
-  pure_bind ctx (fun c => ReaderT.run (k c) ctx)
-
 variable {exe db : System.FilePath} {pin : Ledger.Roster} {s t u v : World}
-
-private theorem openRegistry_ok {exe db : System.FilePath} {verify : CheckSettlement} {report : Option CheckReport}
-    {eligible : Option CheckClaim} {pin : Option Ledger.Roster} {port : Registry} {s t : World}
-    (opened : openRegistry exe db verify report eligible pin s = .ok port t) :
-    ∃ path, (pin = none → port.ensurePartition = ensurePartition exe path) ∧
-      port.submit = (fun parent op cmd => apply exe path verify eligible parent op cmd pin) ∧
-      port.snapshot = (fun parent => (snapshotM parent).run ⟨exe, path, pin⟩) := by
-  apply Triple.of_ok opened; unfold openRegistry; vcgen; subst port; exact ⟨_, fun h => by simp [h], rfl, rfl⟩
-
-/-- A successful static registration or retry through the installed SQLite
-port observed the exact initial peers under the requested parent. This is
-a separate snapshot after the registration transaction. -/
-public theorem static_registration {verify : CheckSettlement} {report : Option CheckReport} {eligible : Option CheckClaim}
-    {port : Registry} {parent : Parent} {scopes : Array Obligation} {answer : Registration}
-    (opened : openRegistry exe db verify report eligible none s = .ok port t)
-    (called : port.ensurePartition parent scopes u = .ok answer v) (accepted : answer ≠ .conflict) :
-    ∃ mid view, port.snapshot parent.id mid = .ok (some view) v ∧ view.parent = parent ∧
-      view.peers.toList.Perm scopes.toList ∧ (scopes.toList.map Ledger.Obligation.id).Nodup ∧ scopes.toList ≠ [] := by
-  obtain ⟨path, hensure, _, hsnap⟩ := openRegistry_ok opened; rw [hensure rfl] at called
-  cases normalized : initialPartition scopes with
-  | none => apply False.elim <| Triple.of_ok called ?_; unfold ensurePartition; simp [normalized]; vcgen; grind
-  | some canonical =>
-    have hview : ∃ mid view, (snapshotM parent.id).run ⟨exe, path, none⟩ mid = .ok (some view) v ∧ view.matchesInitial parent canonical = true := by
-      apply Triple.of_ok called; unfold ensurePartition; simp only [normalized]; vcgen <;> simp_all; exact ⟨_, _, ‹_›, ‹_›⟩
-    obtain ⟨mid, view, hv, hm⟩ := hview; obtain ⟨same, peers⟩ := (Ledger.Snapshot.matchesInitial_iff normalized).mp hm
-    obtain ⟨perm, unique, nonempty⟩ := initialPartition_exact normalized
-    exact ⟨mid, view, hsnap ▸ hv, same, peers, (perm.map _).nodup_iff.mp unique, fun empty => nonempty ((perm.trans (by rw [empty])).eq_nil)⟩
-
-/-- Even an exact retry through the installed port must name an eligible
-worker on this parent and this particular obligation. -/
-public theorem roster_claim {verify : CheckSettlement} {report : Option CheckReport} {eligible : Option CheckClaim}
-    {port : Registry} {parent operation id worker : String} {epoch : Nat} {answer : Result}
-    (opened : openRegistry exe db verify report eligible (some pin) s = .ok port t)
-    (called : port.submit parent operation (.claim id epoch worker) u = .ok answer v) :
-    pin.parent.id = parent ∧ (id, worker) ∈ pin.members := by
-  obtain ⟨path, _, hsubmit, _⟩ := openRegistry_ok opened; rw [hsubmit] at called; dsimp only at called
-  unfold apply applyM at called; rw [registryM_read_bind] at called; dsimp only [ReaderT.run] at called
-  by_contra invalid
-  have denied : ¬ (pin.parent.id == parent && pin.admits (.claim id epoch worker)) = true := by simpa [Ledger.Roster.admits] using invalid
-  simp only [denied, Bool.false_eq_true, ↓reduceIte] at called; exact EIO.throw_bind_ok_absurd called
-
-/-- The successful decoder checks even the worker identities hidden by
-later reassignment. This much requires no premise about storage order. -/
-public theorem read_permitted {view : Checkpoint} (heard : readCheckpoint exe db pin s = .ok view t) : view.permitted pin = true := by
-  apply Triple.of_ok heard; unfold readCheckpoint; vcgen; grind
-
-/-- Carry a concrete decoded checkpoint across promotion. The order and
-per-entry comparisons are explicit provider premises. In particular the
-new writer cannot substitute a roster-matching fork of a protected root. -/
-public theorem read_recovery {earlier later : Checkpoint} {policy : String} {c : Delegation.Config}
-    {initial final : Hydra.AuthorityPromotion.State Ledger.Committed} {epoch : Nat} {otherExe otherDb : System.FilePath}
-    (bound : Bound policy pin c) (original : readCheckpoint exe db pin s = .ok earlier t)
-    (covered : earlier.history.toList <+: initial.protectedLog)
-    (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step initial final)
-    (returned : readCheckpoint otherExe otherDb pin u = .ok later v)
-    (served : final.CanServe epoch later.history.toList) (checked : Checked pin c later.history.toList) :
-    earlier.permitted pin = true ∧ later.permitted pin = true ∧ earlier.history.toList <+: later.history.toList ∧
-    Delegation.Progress c (restore c earlier.history.toList) (restore c later.history.toList) ∧
-    (restore c later.history.toList).1.accounted c.policy.denote = c.policy.denote c.parent.root.scope ∧
-    (restore c later.history.toList).2.Valid :=
-  ⟨read_permitted original, read_permitted returned, protected_recovery bound covered steps served checked⟩
 
 private theorem distinct_before {seen : Std.HashSet ReceiptKey} {before after : List Ledger.Committed}
     {row : Ledger.Committed} (valid : distinctKeys seen (before ++ row :: after) = true) :
@@ -142,27 +77,6 @@ public theorem static_history {parent : Parent} {scopes : Array Obligation} {vie
     simp only [decide_eq_true_eq] at parents
     exact ⟨parents.1, parents.2, fenced_before guard, fun _ _ mem => address_ne_of_receiptKey ((distinct_before keys).2 _ mem)⟩
 
-private theorem authorized_before {c : Delegation.Config} {log before after : List Ledger.Committed}
-    {base : ReportRefinement.Frontier} (empty : ∀ id, base.records id = none)
-    (unique : ∀ prior op cmd reply suffix,
-      log = prior ++ Ledger.Committed.command op cmd reply :: suffix →
-      ∀ earlier answer, Ledger.Committed.command op earlier answer ∉ prior)
-    (commands : ∀ prior op cmd reply suffix,
-      log = prior ++ Ledger.Committed.command op cmd reply :: suffix →
-      reply ≠ .refused →
-        ((restoreFrom c base prior).1.perform c.policy op (action cmd)).1 = .recorded (result reply))
-    (order : log = before ++ after) (id : String) (a : Ledger.Assignment)
-    (held : (before.foldl updateAssignment {})[id]? = some a) :
-    (restoreFrom c base before).1.authorized id ⟨a.epoch, a.worker⟩ := by
-  induction before using List.reverseRecOn generalizing after with
-  | nil => simp at held
-  | append_singleton prior row ih =>
-    simp only [List.append_assoc, List.singleton_append] at order
-    simp only [List.foldl_append, List.foldl_cons, List.foldl_nil] at held; rw [snoc_from]
-    cases row with | report => exact ih order held | command op cmd reply => ?_
-    refine command_authority (command_unused_from empty (unique _ _ _ _ _ order)) (commands _ _ _ _ _ order) ?_
-    cases cmd <;> cases reply <;> first | exact ih order held | (simp only [updateAssignment, Std.HashMap.getElem?_insert, Std.HashMap.getElem?_erase, beq_iff_eq] at held; split at held <;> simp_all)
-
 /-- The retained initial peers and the request present the same starting
 frontier even if the caller enumerated the peers in a different order. -/
 public theorem static_frontier {view : Checkpoint} {parent : Parent} {scopes : Array Obligation}
@@ -173,33 +87,6 @@ public theorem static_frontier {view : Checkpoint} {parent : Parent} {scopes : A
   | some canonical =>
     obtain ⟨perm, unique, _⟩ := initialPartition_exact normalized; have d := (perm.map _).nodup_iff.mp unique
     exact ⟨d, peer_permutation d (static_history heard).2.1⟩
-
-/-- A fixed SQLite partition starts with its own peers. The successful
-read supplies fresh receipt addresses and the assignment at submission.
-Worker permission for successful claims, settlement policy, authenticated
-input, name membership and agreement with the first answer remain explicit. -/
-public theorem static_checked {view : Checkpoint} {c : Delegation.Config} {scopes : Array Obligation}
-    (heard : readStaticCheckpoint exe db c.parent scopes s = .ok view t) (owner : List String → String)
-    (routes : ∀ peer ∈ scopes, ∀ name ∈ c.policy.denote peer.scope, owner name = peer.id)
-    (commands : ∀ before op cmd reply after, view.history.toList = before ++ Ledger.Committed.command op cmd reply :: after →
-      reply ≠ .refused → Delegation.Allowed c (action cmd) ∧ ScopeCheck c cmd ∧
-        ((restoreFrom c (peerFrontier scopes) before).1.perform c.policy op (action cmd)).1 = .recorded (result reply))
-    (reports : ∀ before submitted first after, view.history.toList = before ++ Ledger.Committed.report submitted first :: after →
-      c.boundInput (ReportRefinement.cite submitted) ∧
-      (∃ ob, (restoreFrom c (peerFrontier scopes) before).1.frontier submitted.shard = some ob ∧ submitted.name ∈ c.policy.denote ob.scope) ∧
-      match (restoreFrom c (peerFrontier scopes) before).2.canonical (ReportRefinement.cite submitted).logicalKey with
-      | none => submitted = first | some known => known = ReportRefinement.cite first ∧ known.fact = submitted.fact) :
-    CheckedFrom c (peerFrontier scopes) view.history.toList := by
-  obtain ⟨_, _, fresh, published⟩ := static_history heard
-  refine ⟨peer_valid (static_frontier heard).1 owner routes, fun before row after order => ?_⟩
-  cases row with
-  | command => exact ⟨command_unused_from (fun _ => rfl) (fresh _ _ _ _ _ order), commands _ _ _ _ _ order⟩
-  | report submitted first =>
-    obtain ⟨same, _, held, unused⟩ := published _ _ _ _ order
-    have empty := report_unused_from (c := c) (base := peerFrontier scopes) (log := before) (r := submitted) unused
-    obtain ⟨input, scope, canonical⟩ := reports _ _ _ _ order
-    exact ⟨empty, report_effect empty (authorized_before (c := c) (base := peerFrontier scopes) (fun _ => rfl) fresh
-      (fun _ _ _ _ _ eq pos => (commands _ _ _ _ _ eq pos).2.2) order _ _ held) same input scope canonical⟩
 
 /-- Connect two actual reads across a protected handoff. The caller can
 reorder the static peers. The served order must extend the protected prefix,
@@ -220,35 +107,6 @@ public theorem static_recovery {earlier later : Checkpoint} {c : Delegation.Conf
   have kept := covered.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served)
   obtain ⟨progress, accounted, valid⟩ := checked.recovery kept
   exact ⟨kept, progress, accounted.trans (peer_accounted _ _), valid⟩
-
-/-- A returned checkpoint supplies operation and physical receipt freshness
-at every prefix of its decoded order. Given successful command comparisons,
-the submitted assignment is current at that prefix. The provider still
-establishes input, scope membership and canonical agreement. -/
-public theorem read_checked {view : Checkpoint} {c : Delegation.Config} (heard : readCheckpoint exe db pin s = .ok view t)
-    (commands : ∀ before op cmd reply after, view.history.toList = before ++ Ledger.Committed.command op cmd reply :: after →
-      reply ≠ .refused → ScopeCheck c cmd ∧ ((restore c before).1.perform c.policy op (action cmd)).1 = .recorded (result reply))
-    (parent : pin.parent = c.parent)
-    (reports : ∀ before submitted first after, view.history.toList = before ++ Ledger.Committed.report submitted first :: after →
-      c.boundInput (ReportRefinement.cite submitted) ∧
-      (∃ ob, (restore c before).1.frontier submitted.shard = some ob ∧ submitted.name ∈ c.policy.denote ob.scope) ∧
-      match (restore c before).2.canonical (ReportRefinement.cite submitted).logicalKey with
-      | none => submitted = first | some known => known = ReportRefinement.cite first ∧ known.fact = submitted.fact) :
-    Checked pin c view.history.toList := by
-  have permitted := read_permitted heard; simp only [Checkpoint.permitted, Bool.and_eq_true_iff] at permitted
-  obtain ⟨⟨⟨_, allKeys⟩, guard⟩, rows⟩ := permitted; intro before row after order
-  have unique := allKeys; rw [order] at unique; have fresh := (distinct_before unique).2
-  have allowed := (Array.all_eq_true_iff_forall_mem.mp rows) row (Array.mem_toList_iff.mp (order ▸ by simp))
-  cases row with
-  | command => exact ⟨command_unused fun _ _ mem => fresh _ mem rfl, allowed, commands _ _ _ _ _ order⟩
-  | report submitted first =>
-    rw [order] at guard; obtain ⟨input, scope, canonical⟩ := reports _ _ _ _ order
-    simp only [eligible, Bool.and_eq_true_iff, decide_eq_true_eq] at allowed
-    have empty := report_unused (c := c) (log := before) (r := submitted) fun _ _ m => address_ne_of_receiptKey (fresh _ m)
-    exact ⟨empty, report_effect empty (authorized_before (c := c) (base := (Delegation.initial c).1) (fun _ => rfl)
-      (fun _ _ _ _ _ eq _ _ m => by rw [eq] at allKeys; exact (distinct_before allKeys).2 _ m rfl)
-      (fun _ _ _ _ _ eq pos => (commands _ _ _ _ _ eq pos).2) order _ _ (fenced_before guard))
-      (allowed.1.1.trans parent) input scope canonical⟩
 
 end Hydra.Controller.ShardAuthority.SQLite
 

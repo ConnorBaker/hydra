@@ -46,13 +46,6 @@ private theorem observed :
 
 end
 
-/-- A missing view represents a failed provider read, with its actual
-output state retained. -/
-public theorem unavailable_iff :
-    observe read worker d s = .ok none t ↔ ∃ error, read worker.claimant s = .error error t := by
-  rw [observed]
-  cases read worker.claimant s <;> simp
-
 /-- Recover the exact provider query, its answer and the comparison with
 the supplied demand. -/
 public theorem observed_iff :
@@ -61,19 +54,6 @@ public theorem observed_iff :
   rw [observed]
   cases read worker.claimant s <;> simp
   grind
-
-/-- The complete projected conversation with this provider has the two
-labels selected by the actual observation. The independent ledger batch
-is an input to the comparison, outside this conversation. -/
-public theorem provider_trace (ok : observe read worker d s = .ok (some (v, yes)) t) :
-    read worker.claimant s = .ok v t ∧ yes = matched d v ∧
-    ∀ (store : Store) (events : List Label),
-      let messages := [Message.inspect worker.claimant, Message.inspected v]
-      (∃ final, network.MTr ⟨endpoint messages, store⟩ events final ∧
-        ∀ role, final.net role = .nil) ↔ events = messages.map Message.label := by
-  obtain ⟨called, compared⟩ := observed_iff.mp ok
-  exact ⟨called, compared, fun store events =>
-    ⟨fun ⟨_, run, done⟩ => completed_trace run done, fun h => h ▸ trace _ store⟩⟩
 
 /-- Under identical demand and view inputs, agreement plus an effective
 warm floor or charge characterizes the running branch. The controller

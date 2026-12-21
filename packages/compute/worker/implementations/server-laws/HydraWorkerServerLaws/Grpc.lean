@@ -74,19 +74,6 @@ public theorem read_unique {one two : NativeResult.Dispatch} {bytes : ByteArray}
   rcases one with ⟨⟨_, _⟩, ⟨_, _, _, _⟩⟩; rcases two with ⟨⟨_, _⟩, ⟨_, _, _, _⟩⟩
   cases h; exact ⟨rfl, hr1.symm.trans hr2⟩
 
-/-- Reusing only the observed artifact, or even all the result fields, can
-satisfy the descriptor check for another request. The original terminal
-reference fails the mandatory decoder check at that other key. -/
-public theorem result_is_not_a_receipt {handle : NativeResult.Dispatch} {bytes : ByteArray}
-    {receipt : NativeResult.Receipt handle} {other : Key}
-    (checked : NativeResult.read handle bytes = some receipt) (different : handle.key ≠ other) :
-    let changed := { handle with key := other }
-    NativeResult.accepts changed receipt.result = true ∧ NativeResult.read changed bytes = none := by
-  intro changed; refine ⟨receipt.accepted, ?_⟩
-  cases read : NativeResult.read changed bytes with
-  | none => rfl
-  | some second => exact (different (congrArg (·.key) (read_unique checked read).1)).elim
-
 /-- A successful capture with closure checks the bundle's sole output against
 the echo, binds the receipt to that exact store observation, and commits to
 its full closure SHA-256 digest in both exact and named descriptor modes. -/
@@ -129,36 +116,6 @@ public theorem capture_in_echo {bundle : Store.Realization.Bundle} {mode : Nativ
     NativeResult.evidenceOf bundle = some echo ∧ receipt.result.evidence = echo :=
   let ⟨_, hcap⟩ := capture_in_pair checked
   let h := capture_with_closure_in hcap; ⟨h.1, h.2.1⟩
-
-/-- Capture in exact descriptor mode binds the same echo. -/
-public theorem capture_echo {bundle : Store.Realization.Bundle}
-    {receipt : NativeResult.Receipt handle}
-    (checked : NativeResult.capture nix handle echo bundle s = .ok (some receipt) t) :
-    NativeResult.evidenceOf bundle = some echo ∧ receipt.result.evidence = echo :=
-  capture_in_echo checked
-
-/-- A fresh receipt in either exact or named descriptor mode commits to the
-metadata of the same store observation that supplied the output identity. -/
-public theorem capture_in_closure {bundle : Store.Realization.Bundle}
-    {mode : NativeResult.DescriptorMode} {receipt : NativeResult.Receipt handle mode}
-    (checked : NativeResult.captureIn mode nix handle echo bundle s = .ok (some receipt) t) :
-    ∃ scope captured, Store.PublicationEvidence.captureAt nix bundle.client scope echo.outputPath s =
-        .ok (receipt.result.artifact, captured) t ∧
-      receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) :=
-  let ⟨captured, hcap⟩ := capture_in_pair checked
-  let ⟨_, _, ⟨scope, obs⟩, hsha⟩ := capture_with_closure_in hcap
-  ⟨scope, captured, obs, hsha⟩
-
-/-- A fresh exact receipt commits to the metadata of the same store
-observation that supplied the output identity. This never upgrades a
-historical version 1 receipt. -/
-public theorem capture_closure {bundle : Store.Realization.Bundle}
-    {receipt : NativeResult.Receipt handle}
-    (checked : NativeResult.capture nix handle echo bundle s = .ok (some receipt) t) :
-    ∃ scope captured, Store.PublicationEvidence.captureAt nix bundle.client scope echo.outputPath s =
-        .ok (receipt.result.artifact, captured) t ∧
-      receipt.closureSha256? = some (Store.PublicationEvidence.closureSha256 captured.table) :=
-  capture_in_closure checked
 
 /-- The precise observation, capture and guarded proposal in the fresh
 branch. The observed success may itself be recovered by the worker.
@@ -228,18 +185,6 @@ public theorem fresh_proposal_in {decision : Evidenced.Decision ByteArray}
   refine ⟨receipt, same, rfl, phase, bundle, u, v, obs, cached, named, ?_, guard⟩
   cases mode <;> exact hcap
 
-/-- Specialize the proposal law to the public exact-descriptor classifier. -/
-public theorem fresh_proposal {decision : Evidenced.Decision ByteArray}
-    {result : Authorized.ResolveResult}
-    (returned : worker.complete handle (fun reply => do
-      let .ok bundle := reply | return none
-      let receipt ← NativeResult.capture nix handle echo bundle
-      return receipt.map fun attested => .succeeded attested.encode) s =
-        .ok (.proposed decision (.ok result)) t) :
-    ∃ receipt : NativeResult.Receipt handle, receipt.result.evidence = echo ∧
-      decision = .succeeded receipt.encode ∧ Fresh worker nix handle echo receipt result s t :=
-  fresh_proposal_in (mode := .exact) (nix := nix) (echo := echo) returned
-
 open CompletionHistory
 
 /-- The observed read and the installed guard are interpreted at points
@@ -265,31 +210,6 @@ placed there by other writers. -/
         let resolved := before.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment
           (.succeeded receipt.encode)
         resolved.1 = result ∧ Relation.ReflTransGen Step resolved.2 cut
-
-/-- A positive evidenced reply agrees byte for byte with the original
-successful commit in that history, including on a lost-reply retry. A
-historical read identifies the receipt's subject. Identifying its author
-also requires a rule binding every writer to its own grant. -/
-public theorem Source.agrees_with_commit
-    {read : Key → IO (Evidenced.Observation ByteArray)} {result : Authorized.ResolveResult}
-    {first cut : Ledger} {claimant : UInt64} {assignment : Authorized.Assignment} {bytes : ByteArray}
-    (source : Source worker read nix handle echo result s t)
-    (positive : result = .committed ∨ result = .alreadyCommitted)
-    (aligned : Aligned worker read nix handle echo result s t cut)
-    (committed : (first.resolve handle.key claimant assignment (.succeeded bytes)).1 = .committed)
-    (later : Relation.ReflTransGen Step
-      (first.resolve handle.key claimant assignment (.succeeded bytes)).2 cut) :
-    ∃ receipt : NativeResult.Receipt handle, receipt.result.evidence = echo ∧ receipt.encode = bytes := by
-  obtain ⟨receipt, echoEq, branch⟩ := source
-  have original := retained later (positive_read (.inl committed))
-  have same : cut.read handle.key = .terminal (.succeeded receipt.encode) := by
-    rcases branch with ⟨_, historical, _⟩ | ⟨_, _, seen, branch, _, _, _, _, obs, _, _, captured, guard⟩
-    · obtain ⟨_, recorded, suffix⟩ := aligned.1 _ historical; exact retained suffix recorded
-    · obtain ⟨_, uses, project⟩ := aligned.2
-      obtain ⟨_, returned, suffix⟩ := project _ _ _ _ _ _ _ seen branch obs captured (guard.call uses)
-      exact retained suffix (positive_read (returned.symm ▸ positive))
-  rw [original] at same
-  exact ⟨receipt, echoEq, (Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj same)).symm⟩
 
 /-- Fresh completion with durable publication custody: observation, exact
 closure capture, successful publication of that exact closure, and only then
@@ -322,28 +242,6 @@ fresh proposal that completed durable publication before entering the guard. -/
     ∃ history u, read handle.key s = .ok history u ∧
       (history = .unknown ∨ history = .pending ∨ history = .terminal .cancelled) ∧
       PublishedFresh worker nix publish handle echo receipt result u t)
-
-/-- Any fresh proposal from the published-completion classifier completed the
-configured publication gate on the exact captured closure before invoking the
-reservation guard. -/
-public theorem fresh_published_proposal_in {decision : Evidenced.Decision ByteArray}
-    {result : Authorized.ResolveResult} {mode : NativeResult.DescriptorMode}
-    {publish : PublicationGate mode}
-    (returned : worker.complete handle (publishedClassifier mode nix publish handle echo) s =
-        .ok (.proposed decision (.ok result)) t) :
-    ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
-      decision = .succeeded receipt.encode ∧
-      PublishedFresh worker nix publish handle echo receipt result s t := by
-  obtain ⟨phase, bundle, u, v, obs, cached, classifier, guard⟩ :=
-    proposed_bundle returned (fun _ _ _ _ h => by unfold publishedClassifier at h; cases (EIO.pure_ok h).1)
-  obtain ⟨receipt, captured, w, checked, published, rfl⟩ : ∃ (receipt : NativeResult.Receipt handle mode)
-      (captured : Store.PublicationEvidence.Receipt) (w : World),
-      NativeResult.captureWithClosureIn mode nix handle echo bundle u = .ok (some (receipt, captured)) w ∧
-      publish handle bundle receipt captured w = .ok () v ∧ decision = .succeeded receipt.encode := by
-    apply Triple.of_ok classifier; unfold publishedClassifier; vcgen; all_goals simp_all
-  have hc := capture_with_closure_in checked
-  exact ⟨receipt, hc.2.1, rfl, phase, bundle, captured, u, w, v, obs, cached, hc.1,
-    checked, hc.2.2.2, published, guard⟩
 
 end Hydra.Agent.Grpc.Completion
 
@@ -488,26 +386,6 @@ public def InterpretedPublishedCompletion (worker : Native)
     (s t : World) : Prop :=
   interpret worker (fun h e => completePublished worker read nix publish h e)
     ⟨handle, .complete echo⟩ s = .ok (.completion (.decided result)) t
-
-/-- Every positive completion from `completePublished` is either an
-exact historical replay or a fresh commit that completed the configured durable
-publication gate on the captured closure before entering the reservation guard. -/
-public theorem interpreted_published_completion {worker : Native}
-    {read : Key → IO (Evidenced.Observation ByteArray)}
-    {nix : System.FilePath} {mode : NativeResult.DescriptorMode}
-    {publish : Completion.PublicationGate mode}
-    {handle : DispatchHandle} {echo : Evidence}
-    {result : Authorized.ResolveResult} {s t : World}
-    (called : InterpretedPublishedCompletion worker read nix publish handle echo result s t)
-    (positive : result = .committed ∨ result = .alreadyCommitted) :
-    Completion.PublishedSource worker read nix publish handle echo result s t := by
-  apply Triple.of_ok called; unfold interpret completePublished completionReply; vcgen
-  all_goals simp only [Control.Reply.completion.injEq, Control.CompletionReply.decided.injEq] at *
-  all_goals try contradiction
-  all_goals subst_vars
-  · exact replay_branch ‹_› ‹_› rfl positive
-  · obtain ⟨_, same, _, fresh⟩ := Completion.fresh_published_proposal_in ‹_›
-    exact ⟨_, same, .inr ⟨_, _, ‹_›, obs_branch ‹_› ‹_›, fresh⟩⟩
 
 end Hydra.Agent.Grpc.Completion
 

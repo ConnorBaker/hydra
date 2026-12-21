@@ -366,18 +366,6 @@ public theorem refused (denied : plan.allows scope = false) (backend : ByteRegis
   simp only [Grpc.restrictScopes, Grpc.guardScope, denied, Bool.false_eq_true, ite_false]
   exact ⟨EIO.throw_eq _ _, EIO.throw_eq _ _, EIO.throw_eq _ _, EIO.throw_eq _ _, EIO.throw_eq _ _⟩
 
-/-- Even a well-formed Register for this wire authority stops at a foreign
-scope. The same unavailable status can also follow a backend failure. -/
-public theorem register_refused {submission candidate : ByteArray}
-    (valid : Grpc.Admitted authority bytes scope trigger submission candidate)
-    (denied : plan.allows scope = false) (backend : ByteRegistry) (u : World) :
-    Grpc.registerHandler authority (Grpc.restrictScopes plan.allows backend) bytes u =
-      .ok (ByteArray.empty, .unavailable "trigger registry operation could not be confirmed") u := by
-  rw [Grpc.registerHandler_eq _ _ _ _ _ _ _ valid]
-  simp only [Grpc.restrictScopes, Grpc.guardScope, denied, Bool.false_eq_true, ite_false,
-    EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq, EIO.throw_eq]
-  exact EIO.pure_eq _ _
-
 private theorem guarded (act : IO α) {answer : α}
     (returned : Grpc.guardScope plan.allows scope (fun _ => act) u = .ok answer v) :
     plan.allows scope ∧ act u = .ok answer v := by

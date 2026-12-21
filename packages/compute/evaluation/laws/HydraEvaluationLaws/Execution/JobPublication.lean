@@ -185,18 +185,6 @@ public theorem Transfer.range_iff {Index : Type*} (answer : Index → Artifact) 
         obtain ⟨y, present, resolutions⟩ := refs p declared
         exact ⟨y, ⟨objects, Set.singleton_subset_iff.mpr present, acc, closed⟩, resolutions⟩⟩⟩
 
-/-- The receiver can serve each output at its own time yet never serve the
-whole family at once, even with a fixed worker and no dependencies. -/
-public theorem separate_transfers :
-    ∃ (w : DestinationObservation Bool Bool) (v : Bool → DestinationObservation Bool Bool),
-      (∀ x, Transfer w (v x) {x}) ∧ ¬ ∃ t, Transfer w (v t) Set.univ := by
-  let w : DestinationObservation Bool Bool := ⟨fun _ => ∅, some, Set.univ⟩
-  let v := fun t => {w with accepted := {t}, resolve := fun p => if p = t then some t else none}
-  refine ⟨w, v, fun x => ⟨{x}, Set.Subset.rfl, Set.Subset.rfl, by simp [v, w]⟩, ?_⟩
-  rintro ⟨t, _, sel, acc, _⟩
-  have impossible : (!t) = t := acc (sel (Set.mem_univ (!t)))
-  cases t <;> contradiction
-
 /-- A reference-closed upper bound suffices to establish equality of the
 actual reachable sets. Neither store has to serve unrelated objects. -/
 public theorem Transfer.exact (copy : Transfer worker receiver roots) :
@@ -229,45 +217,6 @@ public theorem Transfer.exact (copy : Transfer worker receiver roots) :
     Set.Subset.antisymm (fun _ hy => (bwd _ hy).2) (fun _ hy => (fwd _ hy).2), fun _ hy => accepted (fwd _ hy).1⟩
 
 variable {Time Route : Type*}
-
-/-- A single admitted citation and a transfer at each promised observation
-preserve the exact named output function and keep the same closure there.
-The original worker need never be consulted again. -/
-public theorem retained_citation
-    (history : Evaluation.MembershipHistory Invocation Id Key Provenance JobName Job Diagnostic)
-    (invocation : Invocation) (name : JobName)
-    (allowed : Evaluation.InputObservation Id Key Provenance → Job →
-      Demand Fact (Realization.Interpretation Derivation Output Artifact))
-    (root : Job → Derivation) (asDerivation : Artifact → Option Derivation) (chain : List Output)
-    {names : Set Output} (facts : Set Fact) (source : Evaluation.InputObservation Id Key Provenance)
-    (answer : names → Artifact)
-    (selected : (source, answer) ∈ citedResults history invocation name
-      (fun input job => Realization.admissibleResults (allowed input job) asDerivation
-        (root job) chain names) facts)
-    (view : Route → Time → DestinationObservation Artifact Address) (destination : Route)
-    (interval : Set Time)
-    (copies : ∀ t ∈ interval, Transfer worker (view destination t) (Set.range answer)) :
-    (∀ t ∈ interval, (source, answer) ∈ citedResults history invocation name
-      (fun input job => directResults (allowed input job) asDerivation (root job) chain names
-        (view destination t)) facts) ∧
-    RetentionRelease.Promise.kept
-      ⟨Set.range answer, interval, fun _ r => r = destination,
-        some (referenceClosure worker.resolved.refersTo (Set.range answer))⟩
-      (fun r t => (view r t).resolved) :=
-  ⟨fun t ht => let ⟨job, member, admitted⟩ := selected; ⟨job, member, admitted, (copies t ht).exact.1⟩,
-    (RetentionRelease.kept_iff_exact ..).mpr fun t ht => (copies t ht).exact.2⟩
-
-/-- A receiving store can declare one missing dependency without changing
-any resolved edge or accepted object. The root then fails publication. -/
-public theorem missing_address :
-    ∃ w r : DestinationObservation Unit Bool, w.resolved = r.resolved ∧
-      AddressedClosure.usable w.references w.resolve w.accepted {()} ∧
-      ¬ AddressedClosure.usable r.references r.resolve r.accepted {()} := by
-  let w : DestinationObservation Unit Bool := ⟨fun _ => ∅, fun a => if a then none else some (), {()}⟩
-  refine ⟨w, { w with references := fun _ => {true} }, by simp [DestinationObservation.resolved, w],
-    (AddressedClosure.usable_iff_exists_closed_subset ..).mpr
-      ⟨{()}, Set.Subset.rfl, Set.Subset.rfl, fun _ _ _ mem => False.elim mem⟩,
-    AddressedClosure.not_usable_of_unresolved_root_reference (Set.mem_singleton ()) (Set.mem_singleton true) rfl⟩
 
 end Retained
 

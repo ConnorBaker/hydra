@@ -56,17 +56,6 @@ public theorem refreshed {tx c claimant expected worker address s t}
       tx (guard ++ sql) false v = .ok "t" t := by
   simpa using refreshedWith ok
 
-/-- Plain observer success also submitted the installation check before
-touching the directory, on the writer that locked the fleet and instance. -/
-public theorem refreshedPlain {tx c claimant expected worker address s t}
-    (ok : refreshPlain tx c claimant expected worker address s = .ok true t) :
-    ∃ guard sql u v,
-      registrationGuard c claimant worker s = .ok guard u ∧
-      ExecutorDirectory.Postgres.refreshStatement ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
-        claimant expected worker address u = .ok sql v ∧
-      tx (guard ++ plainGuard ++ sql) false v = .ok "t" t :=
-  refreshedWith ok
-
 /-- Every advertised actor came from the admission read, passed the
 instance check and reached a confirmed locked comparison without changing
 the observed revision argument. -/

@@ -158,20 +158,6 @@ public theorem lookup_retained (before later : View) (scope : Scope) (trigger : 
     (retained : before.rows scope <+: later.rows scope) : observe later (.lookup scope trigger) = some run := by
   rw [observe, find_iff _ (before.unique scope)] at found
   rw [observe, find_iff _ (later.unique scope)]; exact retained.subset found
-/-- With two registrations, the second row alone is an exact page after
-the first invocation. It is strictly after zero and fits a one-row limit,
-yet relabeling that payload as the initial page would skip the first row. -/
-public theorem skipped_first (view : View) (scope : Scope) (first second : Entry) (rows : view.rows scope = [first, second]) :
-    0 < invocation second ∧ observe view (.page scope first.2.attempt.invocation 1) = #[second] ∧
-    ∀ events, ¬ (RequestReply.caller (.page scope 0 1) (Accepts view)).MTr .ready events
-      (.accepted ⟨.page scope 0 1, #[second]⟩) := by
-  have positive := view.positive scope first (by simp [rows])
-  have ordered := view.ordered scope; rw [rows] at ordered
-  have lt := (List.pairwise_cons.mp ordered).1 second (by simp); have later := Nat.lt_trans positive lt
-  refine ⟨later, (by change (KeysetScan.page invocation (invocation first) 1 (view.rows scope)).toArray = _; simp [KeysetScan.page, KeysetScan.pending, rows, lt]), fun events trace => ?_⟩
-  have eq := eq_of_heq (Sigma.mk.inj ((accepted_iff _ _ _ _).mp trace).2).2
-  have ne : second ≠ first := fun h => (Nat.ne_of_lt lt) (congrArg invocation h.symm)
-  simp [observe, KeysetScan.page, KeysetScan.pending, rows, positive, later, ne] at eq
 
 end
 
@@ -180,36 +166,6 @@ open AuthorityCall
 variable {Scope Trigger Request Binding Key : Type} [DecidableEq Trigger]
 local notation "Query" => Command Scope Trigger
 local notation "Response" => Σ q : Query, Reply Request Binding q
-
-/-- At this snapshot the registry endpoint computes exactly the reply
-relation used by the caller. -/
-public theorem endpointLts_eq (view : Snapshot Scope Trigger Request Binding) :
-    endpointLts (Request := Query) (Reply := Response) = serviceLts ∧
-      initial (fun q answer => (perform view q).1 = answer) = initial (Accepts view) :=
-  ⟨rfl, congrArg initial (funext₂ fun _ _ => propext eq_comm)⟩
-/-- For this attributed reply type, a check against any query with the same
-key suffices exactly when the key identifies the entire query. -/
-public theorem query_key_iff (view : Snapshot Scope Trigger Request Binding) (key : Query → Key) (old : Value Query Response) :
-    (∀ sent events reply, (RequestReply.caller sent (AcceptsBy key (Accepts view))).MTr
-      .ready events (.accepted reply) → Projected (Accepts view) sent old events) ↔ Function.Injective key := by
-  rw [acceptsBy_sound_iff]
-  refine ⟨fun factors sent other same => ?_, fun inj a b same => by rw [inj same]⟩
-  have valid : Accepts view other ⟨other, observe view other⟩ := rfl
-  rw [← factors same] at valid; exact congrArg Sigma.fst valid.symm
-/-- A collision admits the other query's attributed observation locally.
-No completed synchronous exchange for the sent query has this trace. -/
-public theorem misattributed_reply (view : Snapshot Scope Trigger Request Binding) (key : Query → Key)
-    (sent other : Query) (same : key sent = key other) (changed : sent ≠ other) (old : Value Query Response) :
-    let reply : Response := ⟨other, observe view other⟩
-    let events := [RequestReply.Event.request sent, .response reply]
-    (RequestReply.caller sent (AcceptsBy key (Accepts view))).MTr .ready events (.accepted reply) ∧
-      ¬ Projected (Accepts view) sent old events := by
-  intro reply events
-  refine ⟨RequestReply.response_trace ⟨other, same, rfl⟩, fun projected => ?_⟩
-  obtain ⟨answer, trace⟩ := projected_iff.mp projected
-  obtain ⟨eq, _⟩ := RequestReply.accepted_trace trace
-  dsimp only [events] at eq; cases eq
-  exact wrong_query view sent other changed (observe view other) events trace
 
 end
 
@@ -306,31 +262,6 @@ public theorem protected_registration_read
     rw [observe, ← Array.mem_toList_iff, (view.complete scope).mem_iff]; exact prefixRows.subset (by simp)
   exact ⟨(lookup_iff _ _ _ _).mpr listed, listed, next_after_prefix _ _ _ _ prefixRows,
     lost_reply_replayed before replacement call binding attempt fresh allocated preserved⟩
-/-- A fresh allocation behind the retained cursor can preserve every
-binding and the latest row. Both snapshots are individually ordered, but
-traversal from the earlier cut misses the newly discoverable trigger. -/
-public theorem backfill_behind_cursor :
-    ∃ (earlier later : Snapshot Unit Bool Unit Unit) (before : Authority Bool Unit Unit Attempt) (added : Run Unit Unit),
-      let call : Call Bool Unit := ⟨true, ()⟩
-      let after := (before.perform call).2
-      Represents before (earlier.rows ()) ∧ Represents after (later.rows ()) ∧
-      (before.perform call).1 = .accepted added ∧ Preserves before after ∧
-      observe earlier (.lookup () true) = none ∧ observe later (.lookup () true) = some added ∧
-      observe earlier (.latest ()) = observe later (.latest ()) ∧
-      added.attempt.invocation < cursor (earlier.rows ()) ∧
-      observe later (.page () (cursor (earlier.rows ())) 1) = #[] ∧ ¬ earlier.rows () <+: later.rows () := by
-  let old : Run Unit Unit := ⟨(), (), ⟨3, 0⟩⟩; let added : Run Unit Unit := ⟨(), (), ⟨2, 0⟩⟩
-  let earlier : Snapshot Unit Bool Unit Unit :=
-    ⟨fun _ => [(false, old)], fun _ _ h => (List.mem_singleton.mp h) ▸ Nat.zero_lt_succ _,
-      fun _ => by simp, fun _ => by simp, fun _ => #[(false, old)], fun _ => List.Perm.refl _⟩
-  let later : Snapshot Unit Bool Unit Unit :=
-    ⟨fun _ => [(true, added), (false, old)],
-      fun _ _ h => by rcases List.mem_cons.mp h with rfl | h <;> simp_all [invocation, old, added],
-      fun _ => by simp [invocation, old, added], fun _ => by simp, fun _ => #[(true, added), (false, old)], fun _ => List.Perm.refl _⟩
-  let before : Authority Bool Unit Unit Attempt := ⟨fun t => if t then none else some old, fun _ _ => some ((), added.attempt)⟩
-  refine ⟨earlier, later, before, added, (represents_iff before earlier ()).mpr fun t => by cases t <;> rfl,
-    (represents_iff _ later ()).mpr fun t => by cases t <;> rfl, rfl, ?_, rfl, rfl, rfl, Nat.lt_succ_self 2, rfl, fun ⟨_, eq⟩ => by cases eq⟩
-  intro t r h; cases t <;> first | exact h | contradiction
 
 end
 end Hydra.Protocol.JobsetRegistryRead

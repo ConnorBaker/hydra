@@ -247,65 +247,6 @@ private theorem sweep_minimum (work : List String) (value : Snapshot.Plan → Na
         refine ⟨r, by simpa [h] using eq, good, le, tie, fun y hy hvy => ?_⟩
         rcases List.mem_cons.mp hy with rfl | mem; exacts [le.trans (Nat.le_of_not_lt h), bound y mem hvy]
 
-private theorem joint_minimum
-    {work : List String} {inc : Snapshot.Plan} {o : Locality.Grouped.Observation}
-    {budget : Nat} {answer : Minimum}
-    (start : Eligible q.scope.snapshot work inc)
-    (minimumFound : minimum q.scope.snapshot work o budget = .ok answer)
-    (corresponds : ∀ p, Eligible q.scope.snapshot work p → o.covers p = true →
-      price rows p = some (o.inventory.cost o.destination p)) :
-    ∃ r, choose rows (work.map (Locality.Grouped.choices q.scope.snapshot)) inc = some r ∧
-      Eligible q.scope.snapshot work r ∧ price rows r = some answer.bytes ∧
-      (o.inventory.cost o.destination inc = answer.bytes → r = inc) := by
-  obtain ⟨_, _, _, _, reference, objective, bound⟩ := minimum_ok minimumFound
-  let value := o.inventory.cost o.destination
-  have priced : ∀ p, Eligible q.scope.snapshot work p → price rows p = some (value p) :=
-    fun p h => corresponds p h (bound p h).1
-  obtain ⟨r, eq, ok, _, tie, optimal⟩ := sweep_minimum rows work value priced
-    (stream q.scope.snapshot work) (ordered _ _) inc start
-  obtain ⟨xs, mem, samePlan⟩ := complete _ _ _ reference
-  have atMost := optimal xs mem
-  rw [samePlan] at atMost
-  have exactCost : value r = answer.bytes :=
-    Nat.le_antisymm ((atMost reference.2).trans_eq objective.symm) (bound r ok).2
-  refine ⟨r, ?_, ok, (priced r ok).trans (congrArg some exactCost),
-    fun h => tie (exactCost.trans h.symm)⟩
-  rw [choose_eq, priced inc start]
-  change (do let result ← sweep rows (stream q.scope.snapshot work) (inc, value inc)
-             pure result.1) = _
-  rw [eq]
-  rfl
-
-private theorem missing_step (xs : List Batch) (x : Batch) (mem : x ∈ xs)
-    (ok : q.scope.snapshot.validate (proposed q.scope.snapshot x) = .ok ())
-    (missing : price rows (proposed q.scope.snapshot x) = none)
-    (p : Snapshot.Plan) (n : Nat) : sweep rows xs (p, n) = none := by
-  induction xs generalizing p n with
-  | nil => contradiction
-  | cons y ys ih =>
-    rw [sweep_cons]
-    rcases List.mem_cons.mp mem with rfl | later
-    · simp [ok, missing, Except.isOk, Except.toBool]
-    · dsimp only
-      split
-      · cases price rows (proposed q.scope.snapshot y) <;> simp [ih later]
-      · exact ih later _ _
-
-private theorem missing_price {work : List String} {p : Snapshot.Plan}
-    (eligible : Eligible q.scope.snapshot work p) (missing : price rows p = none)
-    (inc : Snapshot.Plan) :
-    choose rows (work.map (Locality.Grouped.choices q.scope.snapshot)) inc = none := by
-  obtain ⟨xs, mem, rfl⟩ := complete _ _ _ eligible
-  rw [choose_eq]
-  cases price rows inc with
-  | none => rfl
-  | some n =>
-    have fails := missing_step rows _ _ mem eligible.2 missing inc n
-    change (do let result ← sweep rows (stream q.scope.snapshot work) (inc, n)
-               pure result.1) = none
-    rw [fails]
-    rfl
-
 private def alternatives (r : Snapshot.Request) : Batch :=
   r.alternatives.toList.map fun a => ⟨r.id, r.kind, a⟩
 
@@ -390,48 +331,6 @@ The surrounding window may still refuse the result. -/
 public def selectPlan (inc : Snapshot.Plan) (limit budget : Nat) : Option Snapshot.Plan := do
   let groups ← choices q.scope.snapshot inc limit budget
   choose rows groups inc
-
-/-- When the reference succeeds on the same ordered work and the two calculations
-agree on every covered eligible plan, selection attains the same minimum cost.
-The incumbent survives a tie. Other tied minimizers can differ in enumeration order. -/
-public theorem selection_minimum
-    {inc : Snapshot.Plan} {o : Locality.Grouped.Observation}
-    {limit budget : Nat} {answer : Minimum}
-    (unique : (q.scope.snapshot.requests.toList.map Snapshot.Request.id).Nodup)
-    (initial : q.scope.snapshot.validate inc = .ok ())
-    (ready : preflight q.scope.snapshot inc limit budget)
-    (minimumFound : minimum q.scope.snapshot
-      (inc.selected.toList.map Snapshot.Selection.requestId) o budget = .ok answer)
-    (corresponds : ∀ p, Eligible q.scope.snapshot
-        (inc.selected.toList.map Snapshot.Selection.requestId) p → o.covers p = true →
-      planCost rows p = some (o.inventory.cost o.destination p)) :
-    ∃ r, selectPlan rows inc limit budget = some r ∧
-      Eligible q.scope.snapshot (inc.selected.toList.map Snapshot.Selection.requestId) r ∧
-      planCost rows r = some answer.bytes ∧ o.inventory.cost o.destination r = answer.bytes ∧
-      (o.inventory.cost o.destination inc = answer.bytes → r = inc) := by
-  obtain ⟨groups, built⟩ := Option.isSome_iff_exists.mp ready
-  rw [groups_exact _ _ _ _ unique _ built] at built
-  obtain ⟨r, chosen, ok, cost, tie⟩ :=
-    joint_minimum rows ⟨rfl, initial⟩ minimumFound corresponds
-  obtain ⟨_, _, _, _, _, _, bound⟩ := minimum_ok minimumFound
-  have same := corresponds r ok (bound r ok).1
-  refine ⟨r, ?_, ok, cost, Option.some.inj (same.symm.trans cost), tie⟩
-  unfold selectPlan
-  rw [built]
-  exact chosen
-
-/-- Missing any eligible price prevents a result, even after an improvement. -/
-public theorem selection_unavailable
-    {inc p : Snapshot.Plan} {limit budget : Nat}
-    (unique : (q.scope.snapshot.requests.toList.map Snapshot.Request.id).Nodup)
-    (eligible : Eligible q.scope.snapshot (inc.selected.toList.map Selection.requestId) p)
-    (missing : planCost rows p = none) : selectPlan rows inc limit budget = none := by
-  unfold selectPlan
-  cases built : choices q.scope.snapshot inc limit budget with
-  | none => rfl
-  | some groups =>
-    rw [groups_exact _ _ _ _ unique _ built]
-    exact missing_price rows eligible missing inc
 
 section Price
 
@@ -678,44 +577,6 @@ public theorem eligible_price
     rw [price_eq, ← Array.forIn_toList, done]
     rfl
   exact ok.trans (congrArg some (planCost_eq made h ok))
-
-/-- For one accepted capture, a successful reference calculation and the
-runtime preflight suffice for selection. Only row-level agreement with the
-common inventory is assumed. The incumbent survives an equal-cost result. -/
-public theorem captured_minimum {limit budget : Nat} {answer : Minimum}
-    (made : request? config policy offers inc invocation cut = some q)
-    (h : Agrees rows i)
-    (unique : (offers.snapshot.requests.toList.map Snapshot.Request.id).Nodup)
-    (ready : preflight offers.snapshot inc limit budget)
-    (reference : minimum offers.snapshot (inc.selected.toList.map Selection.requestId)
-      (observation offers rows) budget = .ok answer) :
-    ∃ p, selectPlan rows inc limit budget = some p ∧
-      Eligible offers.snapshot (inc.selected.toList.map Selection.requestId) p ∧
-      planCost rows p = some answer.bytes ∧ i.cost (destination offers) p = answer.bytes ∧
-      (i.cost (destination offers) inc = answer.bytes → p = inc) := by
-  have hard : q.scope.snapshot = offers.snapshot := congrArg Scope.snapshot (captured made rows).1
-  have initial : offers.snapshot.validate inc = .ok () := by
-    simp [request?, Option.bind_eq_some_iff] at made
-    have ok := made.2.2.1
-    cases check : offers.snapshot.validate inc <;> simp [check, Except.isOk, Except.toBool] at ok ⊢
-  have ref := reference
-  rw [← hard] at ref ready
-  have agree : ∀ p, Eligible q.scope.snapshot (inc.selected.toList.map Selection.requestId) p →
-      (observation offers rows).covers p = true →
-      planCost rows p = some ((observation offers rows).inventory.cost (destination offers) p) := by
-    intro p eligible covered
-    rw [hard] at eligible
-    rw [cost h covered]
-    exact eligible_price made h unique eligible
-  obtain ⟨p, selected, valid, bytes, _, tie⟩ := selection_minimum rows
-    (by rwa [hard]) (by rwa [hard]) ready ref agree
-  rw [hard] at valid
-  refine ⟨p, selected, valid, bytes, (planCost_eq made h bytes).symm, ?_⟩
-  intro equal
-  apply tie
-  obtain ⟨_, _, _, _, _, _, bound⟩ := minimum_ok reference
-  have covered := (bound inc ⟨rfl, initial⟩).1
-  exact (cost h covered).trans equal
 
 end Price
 

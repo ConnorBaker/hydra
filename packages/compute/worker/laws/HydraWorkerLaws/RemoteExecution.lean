@@ -42,22 +42,6 @@ public theorem adopts_iff {Name Work : Type*} (resolve : Name → Option Run) (n
       work ∈ sample.scope ∧ work ∈ actual.live :=
   and_congr_right' (sample.adoptable_iff exactRead b epoch work)
 
-/-- A Start that consumed a pending permission still holds capacity when
-the reply is lost. A retry through another name for the same binding reads
-the original phase history. No sequence of intervening events gives it a
-second fresh Start. Separate launch authorities must justify this sharing. -/
-public theorem lost_start [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
-    {Name : Type*} (before after : Name → Run) (old new : Name)
-    (same : before old = after new) (phase : Run → Phase)
-    (pending : phase (before old) = .pending) (events : Run → List (Event Unit)) :
-    let state := (phase (before old)).observeStart false
-    let next := Function.update phase (before old) state.2
-    state.1 = none ∧ (next (after new)).holds ∧
-      ((events (after new)).foldl Phase.advance (next (after new))).start.1 ≠ .started ∧
-      attempt (before old) = attempt (after new) := by
-  simp only [← same, pending, Function.update_self]
-  exact ⟨rfl, Phase.noConfusion, Phase.no_second_start .pending _ rfl, trivial⟩
-
 /-- Each independent run, including any exercisable launch, needs its own
 allocation. Adapters must size it for all delegated work. Multiple
 names for the same physical run do not contribute extra charges. -/
@@ -120,15 +104,6 @@ world at the handoff from the same executor's close to its join query. -/
   ∃ u, executor.close b s = .ok (some closed) u ∧
     executor.observeJoin b closed.reference u = .ok (some joined) t
 
-/-- Recover the full association before reducing it to an opaque retained
-reference. An existing reference alone is not evidence of these calls. -/
-public theorem calls_of_quiesce {executor : Executor Operation Claimant Descriptor Output}
-    {b : Run} {s t : World} {q : Recovery.Quiescence}
-    (ok : executor.managed.quiesce b.identity b.handle s = .ok (some q) t) :
-    ∃ closed joined, Calls executor b s t closed joined ∧ check b closed joined = some q := by
-  obtain ⟨same, closed, u, joined, close, join, accepted⟩ := Executor.observed ok
-  exact ⟨closed, joined, ⟨same, u, close, join⟩, accepted⟩
-
 /-- Interpretation of a fence and join pair. The roster closes by the
 receipt cut. Each listed authority is observed empty under a local fence.
 That fence must still cover the same scope if a name is reintroduced. -/
@@ -145,79 +120,9 @@ public theorem History.quiet {h : History Route Work} {byCut : Nat}
     effect (fun r => (s r).choose_spec.1.trans later) (fun r => (s r).choose_spec.2.1)
     (fun r => (s r).choose_spec.2.2) (h.covers fixed (early.trans later))
 
-/-- The real callback returns a usable reference only for its own binding.
-The executor must justify the route and inventory facts for authenticated
-fence and join observations, including delegated and in-flight work. -/
-public theorem managed_quiet {executor : Executor Operation Claimant Descriptor Output}
-    {b : Run} {s t : World} {q : Recovery.Quiescence}
-    (ok : executor.managed.quiesce b.identity b.handle s = .ok (some q) t) (history : Run → History Route Work) (byCut : Nat)
-    (meaning : ∀ closed joined, Calls executor b s t closed joined →
-      closed.binding = joined.binding → joined.fence = closed.reference → (history closed.binding).Drain byCut) :
-    q.identity = b.identity ∧ ∀ effect ≥ byCut, ((history b).actual effect).outstanding = ∅ := by
-  obtain ⟨closed, joined, calls, accepted⟩ := calls_of_quiesce ok
-  obtain ⟨fence, join, ref, rfl⟩ := check_exact accepted
-  have drain := meaning closed joined calls (fence.trans join.symm) ref
-  rw [fence] at drain; exact ⟨rfl, History.quiet drain⟩
-
 open Hydra.Agent.ExecutionAuthority (Worker ManagedExecution)
 open Hydra.Agent.Recovery (Journal ManagedJournal)
 open Hydra.Agent.Control (DispatchHandle)
-
-/-- A cold reattachment of a consumed grant returned a settlement reply.
-The provider must trace the recovered reference to an earlier accepted
-supervisor call and journal write, and interpret the matched fence and join
-over all delegated routes. The ledger effect must occur at or after the
-drain cut for physical quiet there. -/
-public theorem reattached_quiet {Decision Read : Type}
-    {worker : Worker UInt64 UInt64 String Output Decision}
-    {ledger : Hydra.Completion.ReservedStore UInt64 UInt64 String Decision Read}
-    {executor : Executor UInt64 UInt64 String Output}
-    {boundary : ManagedExecution UInt64 UInt64 String Output}
-    {launches : Journal UInt64 UInt64 String} {journal : ManagedJournal UInt64 UInt64 String}
-    {h : DispatchHandle} {s t b x y : World} {released : Bool}
-    (route : worker.RetirementRoute launches journal boundary)
-    (releases : worker.ReleasesTo ledger)
-    (cold : worker.BindMiss h s b) (bound : worker.bind h s = .ok .bound t)
-    (settled : worker.settle h x = .ok (.settled released) y)
-    (kept : ∀ p q u, worker.Attachment h s t true p →
-      Worker.Restore h launches journal boundary b p → worker.SettleRead h x u q → p = q)
-    (used : ∀ u, launches.read h.key h.dispatch b ≠ .ok .retiredUnused u)
-    (linked : World → World → String → World → World → World → Prop)
-    (prior : ∀ kind u v ref, launches.read h.key h.dispatch b = .ok kind u →
-      (kind = .claimed ∨ kind = .retiredClaimed) → journal.read h.key h.dispatch u =
-      .ok (some ⟨boundary.identity h, some ref⟩) v → ∃ a c d,
-        linked u v ref a c d ∧ executor.managed.quiesce (boundary.identity h) h a =
-          .ok (some ⟨boundary.identity h, ref⟩) c ∧
-        journal.recordQuiet h.key h.dispatch ⟨boundary.identity h, ref⟩ c = .ok true d)
-    (history : Binding UInt64 UInt64 String → History Route Work) (cut : Nat)
-    (meaning : ∀ u v ref a c d, linked u v ref a c d →
-      ∀ closed joined, Calls executor ⟨boundary.identity h, h⟩ a c closed joined →
-      closed.binding = joined.binding → joined.fence = closed.reference →
-      (history closed.binding).Drain cut) :
-    (∃ kind u v ref a c d,
-      launches.read h.key h.dispatch b = .ok kind u ∧
-      (kind = .claimed ∨ kind = .retiredClaimed) ∧ linked u v ref a c d ∧
-      journal.read h.key h.dispatch u = .ok (some ⟨boundary.identity h, some ref⟩) v ∧
-      executor.managed.quiesce (boundary.identity h) h a =
-        .ok (some ⟨boundary.identity h, ref⟩) c ∧
-      journal.recordQuiet h.key h.dispatch ⟨boundary.identity h, ref⟩ c = .ok true d) ∧
-    (∃ i j k, worker.SettleRead h x i .quiescent ∧ worker.SettlementGate h i j ∧
-      ledger.release h.key h.dispatch.assignment j = .ok released k) ∧
-    ∀ effect ≥ cut, ((history ⟨boundary.identity h, h⟩).actual effect).outstanding = ∅ := by
-  obtain ⟨_, ⟨kind, u, status, choice⟩, callback⟩ := route.reattached releases cold bound settled kept
-  have ⟨claimed, ref, v, found⟩ : (kind = .claimed ∨ kind = .retiredClaimed) ∧ ∃ ref v,
-      journal.read h.key h.dispatch u = .ok (some ⟨boundary.identity h, some ref⟩) v := by
-    cases kind with
-    | retiredUnused => exact (used u status).elim
-    | unknown => contradiction
-    | unrecorded => cases choice
-    | claimed | retiredClaimed =>
-      obtain ⟨⟨identity, _ | ref⟩, v, found, same, phase⟩ := choice
-      · cases phase
-      · cases (same : identity = _); exact ⟨by simp, ref, v, found⟩
-  obtain ⟨a, c, d, same, observed, written⟩ := prior kind u v ref status claimed found
-  exact ⟨⟨kind, u, v, ref, a, c, d, status, claimed, same, found, observed, written⟩, callback,
-    (managed_quiet (b := ⟨boundary.identity h, h⟩) observed history cut (meaning u v ref a c d same)).2⟩
 
 private def late : History Bool Bool where
   actual t := if t = 0 then ⟨∅, ∅⟩ else if t = 1 then ⟨∅, {true}⟩ else ⟨{true}, ∅⟩
@@ -225,30 +130,6 @@ private def late : History Bool Bool where
   scope r := {r}
   tracked t w member := by by_cases zero : t = 0 <;> simp_all [Inventory.outstanding]
 
-/-- With no fence on adding routes the original authority can remain
-quiet forever. A second authority can still acquire a launch right after
-the sample, then turn it into live work under the same old binding. -/
-public theorem late_authority :
-    ∃ late : History Bool Bool, late.routes 0 = {false} ∧ late.scope = (fun r => {r}) ∧
-    (late.actual 0).outstanding = ∅ ∧
-    (∀ r ∈ late.routes 0, NoNewOutstanding late.actual (late.scope r) 0) ∧
-    true ∈ (late.actual 1).permissions ∧ true ∈ (late.actual 2).live ∧
-    ¬ late.Drain 0 := by
-  refine ⟨late, rfl, rfl, by simp [late, Inventory.outstanding], fun r h t _ w c => ?_,
-    Set.mem_singleton _, Set.mem_singleton _, fun drained => Set.notMem_empty true
-      (History.quiet drained 1 (by decide) ▸ (show true ∈ (late.actual 1).outstanding from Or.inr (Set.mem_singleton _)))⟩
-  cases h; cases (c.1 : w = false); cases t <;> simp [late, Inventory.outstanding] at c
-
-/-- Reusing an occurrence and a join reference across different grants
-can erase the difference even though crossing the original evidence fails.
-Retain the exact binding through recovery. -/
-public theorem same_reference :
-    ∃ a b : Binding Nat Nat Nat, a ≠ b ∧
-      check a ⟨a, "a"⟩ ⟨a, "a", "joined"⟩ = some ⟨a.identity, "joined"⟩ ∧
-      check b ⟨b, "b"⟩ ⟨b, "b", "joined"⟩ = some ⟨a.identity, "joined"⟩ ∧
-      check a ⟨a, "a"⟩ ⟨b, "b", "joined"⟩ = none :=
-  let grant (n : Nat) : Binding Nat Nat Nat := ⟨⟨"executor", "occurrence"⟩, ⟨⟨1, 0⟩, ⟨3, 4, 5, n⟩⟩⟩
-  ⟨grant 1, grant 2, by simp [check, validReference, grant]; decide⟩
 end Hydra.Agent.RemoteExecution
 
 namespace Hydra.Agent.RemoteExecution.Launch

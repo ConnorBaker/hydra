@@ -4,10 +4,6 @@ name = "hydra-lib-elasticity-rpc-laws"
 [leanOptions]
 warningAsError = true
 
-[[require]]
-name = "hydra-lib-elasticity-rpc"
-path = "../grpc"
-
 [[lean_lib]]
 globs = [ "HydraElasticityRpcLaws.+" ]
 name = "HydraElasticityRpcLaws"

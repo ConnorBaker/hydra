@@ -46,11 +46,6 @@ public theorem easync_pure_eq {α : Type} (a : α) (s : World) :
     (pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
   baseAsync_pure_eq _ s
 
-/-- Reduce `pure a >>= f` in `Async`. -/
-public theorem easync_pure_bind {α β : Type} (a : α) (f : α → Async β) (s : World) :
-    ((pure a : Async α) >>= f) s = f a s :=
-  bindBase (baseAsync_pure_eq _ s) _
-
 /-- Reassociate and reduce the leftmost `Async` bind when `x` succeeds immediately. -/
 public theorem easync_bind_left {α β γ : Type} {x : Async α} {f : α → Async β} {g : β → Async γ}
     {a : α} (done : x s = ⟨.pure (.ok a), t⟩) :
@@ -61,42 +56,6 @@ public theorem easync_bind_left {α β γ : Type} {x : Async α} {f : α → Asy
   change ((BaseAsync.bind.bindAsyncTask Task.Priority.default false (x s).val _).toRawBaseIO >>= _)
     (x s).state = _
   rw [done]; rfl
-
-/-- Reassociate and reduce a doubly-nested leftmost `Async` bind when `x` succeeds immediately. -/
-public theorem easync_bind_left2 {α β γ δ : Type} {x : Async α} {f : α → Async β}
-    {g : β → Async γ} {h : γ → Async δ} {a : α} (done : x s = ⟨.pure (.ok a), t⟩) :
-    (((x >>= f) >>= g) >>= h) s = ((f a >>= g) >>= h) t := by
-  change ((((x.toRawBaseIO : _root_.BaseIO (MaybeTask (Except IO.Error α))) >>= _) >>= _) >>= _) s =
-    (((f a).toRawBaseIO >>= _) >>= _) t
-  rw [bind_assoc, bind_assoc, Hydra.WP.BaseIO.bind_eq]
-  unfold BaseAsync.toRawBaseIO; rw [done]
-  dsimp only [BaseAsync.bind.bindAsyncTask, BaseAsync.mk]
-  change ((f a).toRawBaseIO >>= fun x => _) t = (((f a).toRawBaseIO >>= _) >>= _) t
-  rw [← bind_assoc]
-
-/-- Reduce `((pure a >>= f) >>= g)` in `Async`. -/
-public theorem easync_pure_bind_left {α β γ : Type} (a : α) (f : α → Async β)
-    (g : β → Async γ) (s : World) :
-    (((pure a : Async α) >>= f) >>= g) s = (f a >>= g) s :=
-  easync_bind_left (easync_pure_eq a s)
-
-/-- Reduce `EAsync.tryFinally'` when both body and finalizer succeed immediately. -/
-public theorem easync_tryFinally_pure {α β : Type} {x : Async α} {c : Option α → Async β}
-    {a : α} {b : β}
-    (hx : x s = ⟨.pure (.ok a), u⟩) (hc : c (some a) u = ⟨.pure (.ok b), t⟩) :
-    EAsync.tryFinally' x c .default false s = ⟨.pure (.ok (a, b)), t⟩ := by
-  change BaseAsync.bind (x : BaseAsync _) _ .default false s = _
-  rw [bindBase hx]; dsimp only
-  change BaseAsync.bind (c (some a) : BaseAsync _) _ .default false u = _
-  rw [bindBase hc]; exact baseAsync_pure_eq _ _
-
-/-- Reduce `Functor.map` on `EAsync` when the underlying computation succeeds immediately. -/
-public theorem easync_map_eq {α β : Type} (f : α → β) {y : EAsync IO.Error α} {a : α}
-    (hy : y s = ⟨.pure (.ok a), t⟩) :
-    (f <$> y) s = ⟨.pure (.ok (f a)), t⟩ := by
-  change ((fun t => MaybeTask.map (Except.map f) .default false t) <$>
-    (y.toRawBaseIO : _root_.BaseIO _)) s = _
-  rw [Hydra.WP.BaseIO.map_eq]; unfold BaseAsync.toRawBaseIO; rw [hy]; rfl
 
 /-- Unfold a lifted `BaseIO` action in `Async`. -/
 public theorem lift_baseIO_async {α : Type} (x : _root_.BaseIO α) (s : World) :
@@ -112,34 +71,9 @@ public theorem lift_easync_eq {α : Type} (x : IO α) (s : World) :
   change (x.toBaseIO >>= (pure ∘ pure : _ → _root_.BaseIO _)) s = _
   rw [Hydra.WP.BaseIO.bind_eq]; exact Hydra.WP.BaseIO.pure_eq _ _
 
-/-- Reduce a lifted `IO` action in `Async` when the `IO` action succeeds. -/
-public theorem lift_io_async_of_ok {α : Type} {action : IO α} {x : α}
-    (done : action s = .ok x t) :
-    (liftM action : Async α) s = ⟨.pure (.ok x), t⟩ := by
-  change (action.toBaseIO >>= (pure ∘ pure : _ → _root_.BaseIO _)) s = _
-  rw [Hydra.WP.BaseIO.bind_eq, Hydra.WP.EIO.toBaseIO_eq_ok.mpr done]
-  exact Hydra.WP.BaseIO.pure_eq _ _
-
-/-- Unfold `Async.ofAsyncTask` to an immediate `MaybeTask.ofTask`. -/
-public theorem ofAsyncTask_eq {α : Type} (task : AsyncTask α) (s : World) :
-    Async.ofAsyncTask task s = ⟨.ofTask task, s⟩ :=
-  Hydra.WP.BaseIO.pure_eq _ _
-
-/-- Unfold `MaybeTask.get` on `MaybeTask.ofTask`. -/
-public theorem maybeTask_ofTask_get {α : Type} (task : Task α) :
-    (MaybeTask.ofTask task).get = task.get := by rfl
-
 /-- Unfold `MaybeTask.get` on `MaybeTask.pure`. -/
 public theorem maybeTask_pure_get {α : Type} (a : α) :
     (MaybeTask.pure a).get = a := by rfl
-
-/-- Unfold `Async.ofIOTask` by splitting on the outer `IO` outcome. -/
-public theorem ofIOTask_eq {α : Type} (x : IO (Task α)) (s : World) :
-    Async.ofIOTask x s =
-      (match (x.toBaseIO s).val with
-       | .ok task => Async.ofAsyncTask (task.map Except.ok)
-       | .error err => pure (f := _root_.BaseIO) (MaybeTask.pure (Except.error err))) (x.toBaseIO s).state :=
-  bindEAsync (lift_baseIO_async x.toBaseIO s) _
 
 /-- Reduce a `ContextAsync` bind after `liftM (EAsync.lift action)` when `action` succeeds. -/
 public theorem bindIO {α β : Type} {action : IO α} {x : α}
@@ -153,12 +87,6 @@ public theorem bindIO {α β : Type} {action : IO α} {x : α}
 public theorem catchOk {α : Type} {action : ContextAsync α} {x : α} {ctx : CancellationContext}
     (done : action ctx s = ⟨.pure (.ok x), t⟩) (f : IO.Error → ContextAsync α) :
     (tryCatch action f) ctx s = ⟨.pure (.ok x), t⟩ :=
-  (bindBase done _).trans (baseAsync_pure_eq _ _)
-
-/-- Reduce `tryCatch` in `Async` when the body succeeds immediately. -/
-public theorem catchOk_async {α : Type} {action : Async α} {x : α}
-    (done : action s = ⟨.pure (.ok x), t⟩) (f : IO.Error → Async α) :
-    (tryCatch action f) s = ⟨.pure (.ok x), t⟩ :=
   (bindBase done _).trans (baseAsync_pure_eq _ _)
 
 end Hydra.Web.Http.AsyncBridge

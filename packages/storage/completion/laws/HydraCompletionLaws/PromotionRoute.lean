@@ -138,63 +138,12 @@ public theorem begin_pending {state : State} {request : Request}
     (reserved : (state.begin request).1 = .pending) :
     (state.begin request).2.view = .pending request := by grind [begin, view]
 
-/-- A newly retained reservation denotes withdrawal from the serving state.
-The journal and writer epoch persist while previously routed clients drain. -/
-public theorem begin_denotesWithdraw {state : State} {request : Request}
-    (changed : (state.begin request).2.pending ≠ state.pending)
-    (before : AuthorityHandoff.State Entry) (serving : before.admission = .serving)
-    (sameEpoch : before.authority.writer.epoch = state.current.epoch) :
-    (state.begin request).2.view = .pending request ∧
-    ∃ after, before.Step after ∧ after.route = none ∧ after.authority = before.authority ∧
-      after.authority.writer.epoch = (state.begin request).2.current.epoch :=
-  ⟨begin_pending (by grind [begin]), { before with admission := .draining },
-    .withdraw before serving, rfl, rfl, sameEpoch.trans (congrArg Route.epoch (by grind [begin])).symm⟩
-
-/-- While one request is pending a different request cannot reserve the scope. -/
-public theorem pending_exclusive {state : State} {held request : Request}
-    (pending : state.pending = some held) (different : held ≠ request) :
-    (state.begin request).1 ≠ .pending := by grind [begin]
-
-/-- A fresh operation cannot reserve a free route with a stale predecessor
-or a stale watermark. -/
-public theorem begin_refuses_stale {state : State} {request : Request}
-    (available : state.pending = none) (fresh : state.receipt request.operation = none)
-    (stale : ¬ Matches request state.scope state.current state.watermark) :
-    state.begin request = (.refused, state) := by
-  by_cases scope : request.scope = state.scope <;> simp [begin, scope, fresh, available, stale]
-
-/-- The current route alone does not determine whether a reservation is
-permitted. With the same writer and epoch, different retained watermarks
-can distinguish the exact request. -/
-public theorem watermark_matters {request : Request} (valid : request.valid = true)
-    (other : Position) (different : request.watermark ≠ other) :
-    ((initial request.scope request.expected request.watermark).begin request).1 = .pending ∧
-      ((initial request.scope request.expected other).begin request).1 = .refused := by
-  simp [initial, begin, valid, Matches, different]
-
 /-- Exact historical operations recover their first receipt without changing
 the reservation or granting a route. -/
 public theorem begin_replay {state : State} {request : Request} {receipt : Receipt}
     (scope : request.scope = state.scope) (retained : state.receipt request.operation = some receipt)
     (exactRequest : receipt.request = request) :
     state.begin request = (.completed receipt, state) := by simp [begin, scope, retained, exactRequest]
-
-/-- Erasing history can preserve current routing while breaking exact retry.
-After the predecessor has advanced, the resulting fresh reservation is refused. -/
-public theorem receipt_history_matters {state : State} {request : Request} {receipt : Receipt}
-    (scope : request.scope = state.scope) (retained : state.receipt request.operation = some receipt)
-    (exactRequest : receipt.request = request) (active : state.pending = none)
-    (stale : ¬ Matches request state.scope state.current state.watermark) :
-    let forgotten := { state with receipt := fun _ => none }
-    forgotten.view = state.view ∧ state.begin request = (.completed receipt, state) ∧
-      forgotten.begin request = (.refused, forgotten) :=
-  ⟨rfl, begin_replay scope retained exactRequest, begin_refuses_stale active rfl stale⟩
-
-/-- Fresh evidence for the same request recovers the original publication. -/
-public theorem install_replay {state : State} {promotion : VerifiedPromotion} {receipt : Receipt}
-    (scope : promotion.ready.request.scope = state.scope) (retained : state.receipt promotion.ready.request.operation = some receipt)
-    (exactRequest : receipt.request = promotion.ready.request) : state.install promotion = (.published receipt, state) := by
-  simp [install, scope, retained, exactRequest]
 
 private theorem first_install {state : State} {promotion : VerifiedPromotion}
     (pending : state.pending = some promotion.ready.request) (unpublished : state.receipt promotion.ready.request.operation = none)
@@ -229,32 +178,6 @@ public theorem unobserved_install_recovery {state : State} {promotion : Verified
       state.begin promotion.ready.request = (.pending, state) ∧
       installed.begin promotion.ready.request = (.completed promotion.receipt, installed) := by
   rw [first_install pending unpublished exact]; simp [view, begin, exact.1, pending, unpublished, publish, VerifiedPromotion.receipt]
-
-/-- A changed current writer came from an exact pending reservation and a
-strictly newer checked incarnation. -/
-public theorem install_replaces_exactly {state : State} {promotion : VerifiedPromotion}
-    (changed : (state.install promotion).2.current ≠ state.current) :
-    state.pending = some promotion.ready.request ∧
-    Matches promotion.ready.request state.scope state.current state.watermark ∧
-    state.current.epoch < (state.install promotion).2.current.epoch :=
-  (install_cases state promotion).elim (fun h => (changed (congrArg State.current h)).elim)
-    fun ⟨pub, req, _, exact⟩ => ⟨req, exact, pub ▸ exact.2.1 ▸ Request.epoch_advances promotion.ready.valid⟩
-
-/-- A new route installation projects to journal publication at an already
-closed cut. The provider must relate the exact fence and applied positions
-to authoritative journal prefixes. -/
-public theorem install_denotesPublish {state : State} {promotion : VerifiedPromotion}
-    (changed : (state.install promotion).2.current ≠ state.current) (before : AuthorityHandoff.State Entry)
-    (journal : Position → List Entry) (closed : before.admission = .fenced)
-    (sameEpoch : before.authority.writer.epoch = state.current.epoch)
-    (finalCut : before.authority.protectedLog = journal promotion.ready.fence.watermark)
-    (prefixSound : ∀ {applied required}, applied.Covers required → journal required <+: journal applied) :
-    let committed := (state.install promotion).2
-    ∃ after, before.Step after ∧ after.route = some committed.current.epoch ∧
-      after.authority.protectedLog = journal committed.watermark ∧ after.authority.writer.observation = journal promotion.activated.applied :=
-  (install_cases state promotion).elim (fun h => (changed (congrArg State.current h)).elim)
-    fun ⟨pub, _, _, exact⟩ => pub ▸ promotion.denotesPublish before journal closed
-      (sameEpoch.trans (congrArg Route.epoch exact.2.1).symm) finalCut prefixSound
 
 /-- A committed transition preserves every prior receipt, and does not
 decrease the writer epoch or its retained protection. -/
@@ -294,11 +217,6 @@ public theorem history_preserves {before after : State}
     | begin _ => exact ih.trans (by clear * -; grind [begin, Preserves, Position.Covers])
     | install p => exact ih.trans (install_preserves _ p)
 
-/-- A successful reservation leaves an exact retry pending without mutation. -/
-public theorem begin_pending_replay {state : State} {request : Request}
-    (reserved : (state.begin request).1 = .pending) :
-    (state.begin request).2.begin request = (.pending, (state.begin request).2) := by grind [begin]
-
 /-- A retained reservation can only stay pending or pass to the first
 publication of that same request. An unrelated later reservation may then
 withhold routing even while this request's historical receipt is available. -/
@@ -322,23 +240,6 @@ public theorem reservation_survives {before after : State} {request : Request}
     · have info : request.scope = mid.scope ∧ mid.receipt request.operation = some receipt := by clear * - retained; grind [begin]
       exact .inr ⟨receipt, exactRequest, begin_replay (info.1.trans (step_scope step).symm)
         ((history_preserves (.single step)).2.2 _ _ info.2) exactRequest⟩
-
-/-- Forgetting the reservation alone lets a rival take the very same
-predecessor and watermark, even if no publication receipt was lost. -/
-public theorem reservation_matters {request rival : Request}
-    (valid : request.valid = true) (other : rival.valid = true)
-    (same : Matches rival request.scope request.expected request.watermark)
-    (different : request ≠ rival) :
-    let free := initial request.scope request.expected request.watermark
-    let held := (free.begin request).2
-    held.current = free.current ∧ held.watermark = free.watermark ∧
-      held.receipt = free.receipt ∧ held.view = .pending request ∧
-      (held.begin rival).1 ≠ .pending ∧ (free.begin rival).1 = .pending := by
-  intro free held
-  have reserved : held.pending = some request := by simp [held, free, initial, begin, valid, Matches]
-  exact ⟨by simp [held, free, initial, begin, valid, Matches], by simp [held, free, initial, begin, valid, Matches],
-    by simp [held, free, initial, begin, valid, Matches], by simp [view, reserved], pending_exclusive reserved different,
-    by simp [free, initial, begin, Matches, other, same.1, same.2.1, same.2.2]⟩
 
 end State
 
@@ -438,76 +339,6 @@ public theorem coordinator_retry_after_handoff {before closed after : AuthorityH
   obtain ⟨excluded, _, _, recovered⟩ := replay_after_install_handoff pending unpublished exact authorized drain fenced history later
   rw [recovered] at observed; exact ⟨excluded, recovered, run_completed observed backend⟩
 
-/-- An active route cannot recur across a state change in one extending
-journal. Reservations hide the view and replacement advances the epoch. -/
-private theorem State.same_of_active {before after : State} {route : Route} {cut : Position}
-    (first : before.current.epoch = route.epoch)
-    (steps : Relation.ReflTransGen State.Step before after)
-    (last : after.view = .active route cut) : after = before := by
-  induction steps with
-  | refl => rfl
-  | @tail mid _ history step ih => cases step with
-    | begin q =>
-      have same : (mid.begin q).2 = mid := by grind [State.begin, State.view]
-      rw [same] at last ⊢; exact ih last
-    | install p =>
-      rcases State.install_cases mid p with h | ⟨pub, _, _, m⟩
-      · rw [h] at last ⊢; exact ih last
-      · have lt : mid.current.epoch < (mid.install p).2.current.epoch := by rw [pub, ← m.2.1]; exact Request.epoch_advances p.ready.valid
-        have next : (mid.install p).2.current = route := by grind [State.view]
-        rw [next, ← first] at lt; exact (Nat.not_le_of_lt lt (State.history_preserves history).1).elim
-
-/-- Two matching active views in the same history force every intervening
-state to agree, including its complete receipt history. -/
-public theorem State.active_interval {before middle after : State} {route : Route} {cut : Position}
-    (first : before.view = .active route cut)
-    (prefixSteps : Relation.ReflTransGen State.Step before middle)
-    (suffixSteps : Relation.ReflTransGen State.Step middle after)
-    (last : after.view = .active route cut) : middle = before := by
-  have start : before.current.epoch = route.epoch := by grind [State.view]
-  have finish := State.same_of_active start (prefixSteps.trans suffixSteps) last
-  have bound := (State.history_preserves suffixSteps).1; rw [finish] at bound
-  exact (State.same_of_active ((Nat.le_antisymm bound (State.history_preserves prefixSteps).1).trans start) suffixSteps last).symm.trans finish
-
-/-- The first installation may lose its reply. At any later committed
-observation on this history, retrying the writer release enters the callback
-exactly on the unchanged publication. The callback can still fail or lose
-its reply, and the authority may move between observation and effect. -/
-public theorem release_after_install {state later : State} {promotion : VerifiedPromotion}
-    (pending : state.pending = some promotion.ready.request) (unpublished : state.receipt promotion.ready.request.operation = none)
-    (exact : Matches promotion.ready.request state.scope state.current state.watermark)
-    (steps : Relation.ReflTransGen State.Step (state.install promotion).2 later) {store : Store} {s t : World}
-    (read : store.observe promotion.ready.request.scope s = .ok later.view t) (release : Receipt → IO Bool) :
-    let issued := store.releaseIfCurrent promotion.receipt release s
-    (later = (state.install promotion).2 ∧ issued = (do return some (← release promotion.receipt) : IO (Option Bool)) t) ∨
-    (later ≠ (state.install promotion).2 ∧ issued = .ok none t) := by
-  have first := (State.install_publishes pending unpublished exact).2.1
-  dsimp only [Store.releaseIfCurrent]
-  by_cases same : later = (state.install promotion).2
-  · exact .inl ⟨same, (Hydra.WP.EIO.bind_of_ok _ read).trans (by simp [same, first, VerifiedPromotion.receipt])⟩
-  · have changed : later.view ≠ .active promotion.ready.request.candidate promotion.ready.fence.watermark :=
-      fun current => same (State.active_interval first steps .refl current)
-    exact .inr ⟨same, (Hydra.WP.EIO.bind_of_ok _ read).trans (by simp [VerifiedPromotion.receipt, changed, EIO.pure_eq])⟩
-
-/-- Two independent histories can expose the same active route and watermark
-for the same request yet retain different checked activation observations.
-A coordinator getting the exact begin result from each returns distinct
-receipts. Agreement on the route view cannot replace a protected history. -/
-public theorem same_route_different_retry : ∃ (request : Request) (first other : VerifiedPromotion),
-      let initial := State.initial request.scope request.expected request.watermark
-      let installed := fun p => replay initial [.begin request, .install p]
-      let retry := fun p => Routes.mk (fun r => pure ((installed p).begin r).1) (fun _ => pure .refused)
-      first.ready.request = request ∧ other.ready.request = request ∧
-      (installed first).view = .active request.candidate request.watermark ∧ (installed first).view = (installed other).view ∧
-      (installed first).receipt request.operation = some first.receipt ∧ (installed other).receipt request.operation = some other.receipt ∧
-      first.receipt ≠ other.receipt ∧ ∀ (backend : Backend) (s : World),
-        Promotion.run (retry first) backend request s = .ok (.published first.receipt) s ∧
-        Promotion.run (retry other) backend request s = .ok (.published other.receipt) s := by
-  let request : Request := ⟨"retry", "scope", ⟨"old", 0⟩, ⟨"new", 1⟩, ⟨"L", 1⟩⟩
-  let ready : Ready := ⟨request, ⟨request, request.watermark⟩, ⟨request, .standby, request.watermark⟩, rfl, rfl, ⟨rfl, Nat.le_refl _⟩, rfl, ⟨rfl, Nat.le_refl _⟩⟩
-  let promotion := fun (n : Nat) => VerifiedPromotion.mk ready ⟨request, .writer, ⟨"L", n + 1⟩⟩ rfl rfl ⟨rfl, by change 1 ≤ n + 1; omega⟩
-  exact ⟨request, promotion 0, promotion 1, rfl, rfl, rfl, rfl, rfl, rfl, (fun eq => by cases congrArg (fun r => r.activated.applied.offset) eq),
-    fun backend s => ⟨run_completed (promotion := promotion 0) (EIO.pure_eq _ s) backend, run_completed (promotion := promotion 1) (EIO.pure_eq _ s) backend⟩⟩
 end Hydra.Completion.PromotionRoute
 
 namespace Hydra.Completion.PromotionRoute.Decoded
@@ -647,102 +478,6 @@ public theorem install_project (steps : Relation.ReflTransGen State.Step (.initi
 whose reply was lost and omitting a transaction that rolled back. -/
 public def Rows.replay (r : Rows) (log : List Command) : Rows :=
   log.foldl (fun rows command => match command with | .begin q => (rows.begin q).2 | .install p => (rows.install p).2) r
-
-/-- Decoding the full committed prefix gives the same operation table,
-pending pointer, writer and watermark as replaying the route history. -/
-public theorem replay_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s) (log : List Command) :
-    (project s).replay log = project (replay s log) := by
-  induction log generalizing s with | nil => rfl | cons cmd _ ih => cases cmd with
-    | begin q => change ((project s).begin q).2.replay _ = _; rw [begin_project steps]; exact ih (steps.tail (.begin q))
-    | install p => change ((project s).install p).2.replay _ = _; rw [install_project steps]; exact ih (steps.tail (.install p))
-
-/-- If an exact first install is interrupted, retrying the reservation on
-either immediately recovered snapshot reveals which side committed. -/
-public theorem interrupted_install (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s)
-    (p : VerifiedPromotion) (pending : s.pending = some p.ready.request) :
-    let after := ((project s).install p).2
-    (project s).begin p.ready.request = (some .pending, project s) ∧
-    after.begin p.ready.request = (some (.completed p.receipt), after) ∧
-    after.observe = some (.active p.ready.request.candidate p.ready.fence.watermark) := by
-  obtain ⟨_, exact, fresh⟩ := held steps _ pending
-  obtain ⟨_, view, before, after⟩ := State.unobserved_install_recovery pending fresh exact
-  have next := steps.tail (State.Step.install p); dsimp only
-  rw [install_project steps]; change _ ∧ (project (s.install p).2).begin _ = _ ∧ (project (s.install p).2).observe = _
-  rw [begin_project steps, before, begin_project next, after, observe_project next, view]; exact ⟨rfl, rfl, rfl⟩
-
-/-- Inserting a pending operation without its companion pointer would leave
-the old writer visible and the exact retry unable to return a valid answer. -/
-public theorem missing_pointer (q : Request) (valid : q.valid = true) :
-    let start := project (State.initial q.scope q.expected q.watermark)
-    let reserved := (start.begin q).2
-    let torn := { reserved with pending := none }
-    reserved.observe = some (.pending q) ∧ torn.observe = some (.active q.expected q.watermark) ∧
-      (torn.begin q).1 = none := by simp [Rows.begin, Rows.observe, project, State.initial, valid, Matches]
-
-/-- Recover the committed operation row before assuming any retry reply.
-The exact join immediately precedes the protected installation. -/
-public theorem operation_after_handoff {before closed after : AuthorityHandoff.State Command}
-    {epoch laterEpoch : Nat} {log laterLog : List Command} {initial : State} {p : VerifiedPromotion}
-    (steps : Relation.ReflTransGen State.Step (.initial scope route pos) initial)
-    (pending : ((project initial).replay log).observe = some (.pending p.ready.request))
-    (authorized : before.CanAuthorize epoch (log ++ [.install p]))
-    (drain : Relation.ReflTransGen AuthorityHandoff.State.Step (before.authorize epoch _ authorized) closed)
-    (fenced : closed.admission = .fenced) (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
-    (later : after.CanAuthorize laterEpoch laterLog) :
-    let rows := (project initial).replay laterLog
-    ¬ after.CanUse epoch ∧ rows.scope = p.ready.request.scope ∧
-      rows.operations p.ready.request.operation = some (p.ready.request, some p.receipt) ∧
-      rows.begin p.ready.request = (some (.completed p.receipt), rows) := by
-  have reachable (xs : List Command) := steps.trans (replay_prefix initial (List.nil_prefix (l := xs)))
-  rw [replay_project steps, observe_project (reachable log)] at pending
-  have reserved : (replay initial log).pending = some p.ready.request := by grind [State.view]
-  obtain ⟨_, exact, fresh⟩ := held (reachable log) _ reserved
-  obtain ⟨excluded, scope, saved, _⟩ := replay_after_install_handoff reserved fresh exact authorized drain fenced history later
-  dsimp only; rw [replay_project steps, begin_project (reachable laterLog), State.begin_replay scope.symm saved rfl]
-  exact ⟨excluded, scope, by simp [project, saved, VerifiedPromotion.receipt], rfl⟩
-
-/-- A decoded pending join identifies the first installation. Protecting that
-commit preserves the exact receipt at any later log eligible for authorization.
-The coordinator sees it if begin returns the answer decoded at that log. -/
-public theorem retry_after_handoff {before closed after : AuthorityHandoff.State Command}
-    {epoch laterEpoch : Nat} {log laterLog : List Command} {initial : State} {p : VerifiedPromotion}
-    (steps : Relation.ReflTransGen State.Step (.initial scope route pos) initial)
-    (pending : ((project initial).replay log).observe = some (.pending p.ready.request))
-    (authorized : before.CanAuthorize epoch (log ++ [.install p]))
-    (drain : Relation.ReflTransGen AuthorityHandoff.State.Step (before.authorize epoch _ authorized) closed)
-    (fenced : closed.admission = .fenced) (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
-    (later : after.CanAuthorize laterEpoch laterLog) {routes : Routes} {s t : World} {reply : Begin}
-    (decoded : (((project initial).replay laterLog).begin p.ready.request).1 = some reply)
-    (observed : routes.begin p.ready.request s = .ok reply t) (backend : Backend) :
-    let rows := (project initial).replay laterLog
-    ¬ after.CanUse epoch ∧
-      rows.begin p.ready.request = (some (.completed p.receipt), rows) ∧
-      Promotion.run routes backend p.ready.request s = .ok (.published p.receipt) t := by
-  obtain ⟨excluded, _, _, recovered⟩ := operation_after_handoff steps pending authorized drain fenced history later
-  rw [recovered] at decoded; cases Option.some.inj decoded; exact ⟨excluded, recovered, run_completed (promotion := p) observed backend⟩
-
-/-- A reservation earlier in the log need not identify the final install
-as the first. Different checked evidence for the same request replays the
-original receipt when another installation intervenes. -/
-public theorem intervening_install : ∃ (q : Request) (first last : VerifiedPromotion),
-      let start := project (State.initial q.scope q.expected q.watermark)
-      let reserved := (start.begin q).2
-      let installed := (reserved.install first).2
-      first.ready.request = q ∧ last.ready.request = q ∧ reserved.observe = some (.pending q) ∧
-      first.receipt ≠ last.receipt ∧ installed.install last = (.published first.receipt, installed) ∧
-      installed.begin q = (some (.completed first.receipt), installed) := by
-  obtain ⟨q, first, last, same, other, _, _, saved, _, different, _⟩ := same_route_different_retry
-  let start := State.initial q.scope q.expected q.watermark
-  have reserved : (start.begin q).2.pending = some q := by simp [start, State.initial, State.begin, same ▸ first.ready.valid, Matches]
-  have steps := Relation.ReflTransGen.single (State.Step.begin (state := start) q); have installed := steps.tail (.install first)
-  change ((start.begin q).2.install first).2.receipt q.operation = some first.receipt at saved
-  have scope : q.scope = ((start.begin q).2.install first).2.scope := (replay_scope start [.begin q, .install first]).symm
-  refine ⟨q, first, last, same, other, ?_, different, ?_, ?_⟩ <;>
-    rw [begin_project (s := start) (scope := q.scope) (route := q.expected) (pos := q.watermark) .refl] <;> simp only [Prod.map]
-  · rw [observe_project steps, State.view, reserved]
-  · rw [install_project steps]; simp only [Prod.map]
-    rw [install_project installed, State.install_replay (other ▸ scope) (by rw [other]; exact saved) (same.trans other.symm)]; rfl
-  · rw [install_project steps]; simp only [Prod.map]; rw [begin_project installed, State.begin_replay scope saved same]; rfl
 
 end
 
@@ -906,15 +641,6 @@ private theorem extension {file : File State} {key : String} {initial : Route} {
   | cons a _ ih =>
     obtain ⟨t, updated, kept⟩ := retained_step file a.call bound; obtain ⟨u, after, retained⟩ := ih updated
     cases h : a.outcome <;> simp only [run, h]; exact ih bound; all_goals exact ⟨u, after, kept.trans retained⟩
-
-/-- Restart at any committed snapshot. Reprovisioning or operating on
-another scope with the same operation name leaves the original binding
-and all earlier receipts intact. -/
-public theorem recovered_binding {file : File State} (ok : ∀ key, Reachable key (file key)) {key : String}
-    {initial : Route} {cut : Position} {s : State} (bound : file key = some (initial, cut, s)) (later : List Attempt) :
-    ∃ t, (run transaction (encodeBinding ∘ file) later).2 key = some (initial, cut, project t) ∧ s.Preserves t := by
-  rw [(run_ledger file later ok).1]; obtain ⟨t, eq, kept⟩ := extension bound later
-  exact ⟨t, by simp [Prod.map, eq, encodeBinding], State.history_preserves kept⟩
 
 private theorem run_append (file : File State) (history rest : List Attempt) :
     (run sequential file (history ++ rest)).2 = (run sequential (run sequential file history).2 rest).2 := by

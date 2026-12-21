@@ -52,26 +52,10 @@ public theorem observeBuild_outputs {client : Nix.Client} {storeDir : System.Fil
     bundle.reportedOutputs = bundle.outputs :=
   (observeBuild_checked observed).2.2.2.1
 
-/-- Each accepted report retains the entry at its original store path. -/
-public theorem observeBuild_declaration {client : Nix.Client} {storeDir : System.FilePath}
-    {document : Document} {derivationPath json : String} {bundle : Bundle}
-    (observed : observeBuild client storeDir document derivationPath json = .ok bundle) :
-    ∃ base : String, (storeDir / base).toString = derivationPath ∧ document.find? base = some bundle.declaration := by
-  have found := (observeBuild_checked observed).2.2.2.2
-  simp [findDerivation?, storeBasename?, Option.bind_eq_some_iff] at found
-  obtain ⟨base, ⟨_, _, path⟩, _, entry⟩ := found; exact ⟨base, path, entry⟩
-
 /-- Restricting the usable outputs preserves the original joint observation. -/
 public theorem Bundle.selectOutput_report {bundle selected : Bundle} {name path : String}
     (selection : bundle.selectOutput? name = some (path, selected)) :
     selected.reportedOutputs = bundle.reportedOutputs := by
-  cases h : bundle.output? name <;> simp [selectOutput?, h] at selection
-  obtain ⟨_, rfl⟩ := selection; rfl
-
-/-- Selecting a single output preserves its derivation's declared inputs. -/
-public theorem Bundle.selectOutput_declaration {bundle selected : Bundle} {name path : String}
-    (selection : bundle.selectOutput? name = some (path, selected)) :
-    selected.declaration = bundle.declaration := by
   cases h : bundle.output? name <;> simp [selectOutput?, h] at selection
   obtain ⟨_, rfl⟩ := selection; rfl
 
@@ -91,14 +75,6 @@ public theorem Bundle.output_mem {bundle : Bundle} {name path : String}
   obtain ⟨⟨readName, readPath⟩, found, rfl⟩ := Option.map_eq_some_iff.mp reported
   have eq : readName = name := beq_iff_eq.mp (Array.find?_some (p := fun entry : String × String => entry.1 == name) found)
   subst eq; exact Array.mem_of_find?_eq_some found
-
-/-- A projected bundle supplies exactly its one named path. -/
-public theorem Bundle.singleton_output_iff {bundle : Bundle} {output path : String}
-    (single : bundle.outputs = #[(output, path)]) (name value : String) :
-    bundle.output? name = some value ↔ name = output ∧ value = path := by
-  by_cases same : name = output
-  · simp [output?, single, same, eq_comm]
-  · simp [output?, single, same, Ne.symm same]
 
 /-- A document-backed generated path is the producer's observed named output. -/
 public theorem Bundle.generatedDerivation_output {bundle : Bundle} {name path : String}

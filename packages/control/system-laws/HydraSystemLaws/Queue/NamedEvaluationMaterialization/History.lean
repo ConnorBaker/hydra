@@ -69,120 +69,6 @@ section Delivery
 
 variable {u v : World}
 
-/-- On the first nonempty unmarked page, the selected consumer can return
-normally only after receiving all required registrations and appending the same rows.
-The prior-row bound forces an empty lookup even for an abstract journal. -/
-public theorem Observed.first_page (done : Observed endpoint journal registry limits rules grant work limit s t)
-    (start : journal.position grant s = .ok ⟨0, none⟩ u)
-    (poll : Remote.pollFresh (admittedReader journal grant work ⟨0, none⟩ endpoint.reader) work.attempt work.source 0 none limit u = .ok (.ok page) v)
-    (fresh : page.reports.isEmpty = false) (unmarked : page.terminal = none) :
-    let cursor : Cursor ByteArray IetsJournal.TerminalOutcome := .initial work.attempt work.source
-    (admittedReader journal grant work ⟨0, none⟩ endpoint.reader).readPage work.attempt 0 limit u = .ok (.page page) v ∧
-      0 < limit ∧ Accepts cursor limit page ∧
-      (∃ msg : Message (Iets.Report × String) (.awaiting cursor limit) (.ready (cursor.advance page)), msg.response = some (.page page)) ∧
-      ∃ a b, journal.prior grant page.reports v = .ok #[] a ∧
-        Confirmed registry grant work.attempt a (due limits rules grant work [] page.reports.toList) b ∧
-        AppendResult journal grant ⟨0, none⟩ page.reports none b (.ok () t) := by
-  intro cursor; obtain ⟨_, _, _, _, position, seen, cases⟩ := done
-  rw [start] at position; cases position; rw [poll] at seen; cases seen
-  rcases cases with ⟨h, _⟩ | ⟨_, h, idle | ⟨_, applied⟩⟩
-  · contradiction
-  · cases h; simp [fresh] at idle
-  cases h
-  obtain ⟨positive, raw, read, accepted, same⟩ := poll_fresh_raw (pos := ⟨0, none⟩) poll
-  have : page = raw := same; subst raw
-  obtain ⟨prior, a, items, b, restored, bounds, classified, receipts, append⟩ := applied
-  obtain rfl : prior = #[] := by obtain ⟨_ | ⟨row, _⟩⟩ := prior <;> [rfl; exact absurd (bounds row (by simp)) (Nat.not_lt_zero _)]
-  rw [classified.exact] at receipts; rw [unmarked] at append
-  exact ⟨read, positive, accepted, ⟨.more _ _ _ accepted (by simp [Cursor.Drained, Cursor.advance, cursor, Cursor.initial, unmarked]), rfl⟩,
-    a, b, restored, receipts, append⟩
-
-/-- Any selected job first seen on this page yields a registry receipt, even
-after earlier pages or unrelated rows in this page. The prior names here
-are the ones actually restored by this visit. -/
-public theorem Confirmed.discovered {names : List (List String)} {rows}
-    {job : Iets.Job} {rule : Rule} {path : Option String} {line earlier rest ordinal}
-    (confirmed : Confirmed registry grant work.attempt s (due limits rules grant work names rows) t)
-    (found : rows = earlier ++ ⟨ordinal, ⟨rule.name, .ok job⟩, line⟩ :: rest)
-    (fresh : rule.name ∉ names ++ earlier.map (·.report.1.name)) (chosen : rule ∈ rules) (output : (rule.output, path) ∈ job.outputs) :
-    ∃ bytes key a b,
-      build limits rules grant ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩, ordinal, rule.name, job⟩ rule.output = .ok bytes ∧
-      registry.ensure ⟨⟨parent grant, rule.name, rule.output⟩, ordinal, bytes⟩ a = .ok (.registered key) b :=
-  (confirmed.receipt (due_selected limits grant work found.symm fresh chosen output)).2
-
-/-- A configured output of the first reported job has an actual receipt
-under the parent identity, even if the report gave no resolved path. -/
-public theorem Observed.first_receipt (done : Observed endpoint journal registry limits rules grant work limit s t)
-    (start : journal.position grant s = .ok ⟨0, none⟩ u)
-    (poll : Remote.pollFresh (admittedReader journal grant work ⟨0, none⟩ endpoint.reader) work.attempt work.source 0 none limit u = .ok (.ok page) v)
-    (unmarked : page.terminal = none) {job : Iets.Job} {rule : Rule} {path : Option String} {line rest}
-    (first : page.reports.toList = ⟨0, ⟨rule.name, .ok job⟩, line⟩ :: rest) (chosen : rule ∈ rules) (output : (rule.output, path) ∈ job.outputs) :
-    ∃ bytes key a b,
-      build limits rules grant ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩, 0, rule.name, job⟩ rule.output = .ok bytes ∧
-      registry.ensure ⟨⟨parent grant, rule.name, rule.output⟩, 0, bytes⟩ a = .ok (.registered key) b := by
-  have fresh : page.reports.isEmpty = false := by
-    have := congrArg List.length first; cases h : page.reports; simp_all [Array.isEmpty]
-  obtain ⟨_, _, _, _, _, _, _, confirmed, _⟩ := done.first_page start poll fresh unmarked
-  exact confirmed.discovered (earlier := []) first (by simp) chosen output
-
-open NamedCapacity.Restart in
-/-- A selected visit polls the operation passed to the checked Start. Even
-after replay, the observation may be unknown or idle. On append, every
-selection due from the restored names has a positive registry response.
-The two controller calls have independent IO states. -/
-public theorem replayed_visit {sqlite : System.FilePath} {registrations : RegistrationSource} {store : Hydra.Completion.ResourceReservation.Store}
-    {resolve : String → Option (Endpoint ε)} {config : Config} {id : JournalAuthority.Id} {route : Protected ε id} {a b : World}
-    {first current : Invocation} {hidden answer : Profiles.Admission} {rule : Rule}
-    (decoded : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
-    (earlier : first.Handled work hidden) (retained : Hydra.Evaluation.Prelaunch.Extends (first.after work) current.prior)
-    (began : NamedCapacity.begin store (.bound route) grant.call a = .ok (.ok answer) b)
-    (paired : ∀ n receipt, NamedCapacity.Sent store route grant.call work n (.ok receipt) a b → current.Handled work receipt.value)
-    (stable : ∀ n x, store.authority.lookupGrantReceipt grant.call.key grant.call.operation
-      grant.call.request a = .ok (some (.recorded (.granted n))) x → n = grant.assignment)
-    (resolved : resolve id.val = some (.bound route))
-    (chosen : rule ∈ config.selections ∧ rule.authority = work.authority ∧ rule.profile = work.profile)
-    (done : Returned sqlite registrations store resolve journal registry limits config grant s t) :
-    let rules := config.selections.filter fun r => r.authority == work.authority && r.profile == work.profile
-    let limit := config.reportPage.getD 32
-    answer = .existing ∧ Exchange id current work .existing ∧ Profiles.validOperation work.operation ∧ rule ∈ rules ∧
-    ∃ receipt x y pos u result v,
-      NamedCapacity.Sent store route grant.call work grant.assignment (.ok receipt) a b ∧
-      receipt.value = .existing ∧ Checked sqlite registrations grant rules s x ∧
-      NamedCapacity.confirm store (.bound route) grant.call x = .ok (.ok (work, grant.assignment)) y ∧
-      journal.position grant y = .ok pos u ∧
-      Remote.pollFresh (admittedReader journal grant work pos (Endpoint.bound route).reader) work.attempt work.source
-        pos.next pos.terminal limit u = .ok result v ∧
-      ((result = .error .unknownAttempt ∧ v = t) ∨ ∃ page, result = .ok page ∧
-        page.attempt = work.attempt ∧ page.start = pos.next ∧
-        source (first.after work) = some page.source ∧ source current.prior = some page.source ∧
-        page.source = Profiles.journalBinding work.profileBinding.toUTF8 (some work.operation) ∧
-        ((page.reports.isEmpty = true ∧ page.terminal = none ∧ v = t) ∨
-          ((page.reports.isEmpty && page.terminal.isNone) = false ∧ Appended journal registry limits rules grant work pos page v t ∧
-          ∃ prior c d, journal.prior grant page.reports v = .ok prior c ∧ (∀ row ∈ prior, row.ordinal < pos.next) ∧
-            Confirmed registry grant work.attempt c (due limits rules grant work (prior.toList.map (·.report.1.name)) page.reports.toList) d ∧
-            AppendResult journal grant pos page.reports page.terminal d (.ok () t)))) := by
-  intro rules limit
-  obtain ⟨n, receipt, sent, same, handled, _, exchange⟩ := accepted (client := (⟨store, route, a, b⟩ : Call ε id)) decoded began paired
-  have replay := earlier.existing handled retained; rw [replay] at same handled exchange
-  obtain ⟨x, _, lookup, _⟩ := sent.2.2; cases stable n x lookup
-  obtain ⟨actual, selected, z, parsed, _, enrolled, cases⟩ := returned done
-  rw [decoded] at parsed; cases parsed; subst selected
-  have member : rule ∈ rules := Array.mem_filter.mpr ⟨chosen.1, by simp [chosen.2.1, chosen.2.2]⟩
-  rcases cases with ⟨empty, _⟩ | ⟨_, _, y, target, confirmed, _, pos, u, result, v, start, poll, cases⟩
-  · simp [Array.isEmpty_iff.mp (by exact empty : rules.isEmpty = true)] at member
-  rw [sent.1, resolved] at target; cases target
-  refine ⟨replay, exchange, handled.decision.1, member, receipt, z, y, pos, u, result, v, sent, same, enrolled, confirmed, start, poll, ?_⟩
-  rcases cases with unknown | ⟨page, rfl, delivered⟩
-  · exact .inl unknown
-  obtain ⟨_, _, _, valid, samePage⟩ := poll_fresh_raw poll
-  have binding : page.source = work.source := samePage ▸ valid.sameSource
-  refine .inr ⟨page, rfl, samePage ▸ valid.sameAttempt, samePage ▸ valid.sameStart,
-    binding ▸ (recorded earlier).1, binding ▸ (recorded handled).2, binding, ?_⟩
-  rcases delivered with idle | ⟨changed, prior, c, items, d, previous, bounds, classified, receipts, append⟩
-  · exact .inl idle
-  exact .inr ⟨changed, ⟨prior, c, items, d, previous, bounds, classified, receipts, append⟩,
-    prior, c, d, previous, bounds, classified.exact ▸ receipts, append⟩
-
 end Delivery
 
 variable {prior rows : SQLite.Rows} {n : Nat} {cause : IO.Error}
@@ -541,44 +427,6 @@ public theorem History.receipt
           obtain ⟨u, v, reply⟩ := returned_call calls new
           exact ⟨journal, _, _, _, _, _, _, u, v, _, opened, pinned, registered, calls, new, reply, write⟩
 
-/-- Recover the caller's observation even when a competing writer may
-have supplied the checkpoint. Two contributing histories for one producer
-at the same ordinal and marker presence have the same rows and marker.
-If the registries have a common continuation, the ordered receipts agree
-as well. No writer identity, page split or callback delivery is inferred. -/
-public theorem History.same_checkpoint
-    {ys : List Row} {other : SQLite.Position} {more receipts : Pairs}
-    {left right : List (Nat × Item ByteArray)}
-    (first : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
-    (second : History sqlite ledger scope limits rules grant work stream outcome ys other final more receipts)
-    (ordinal : pos.next = other.next) (marked : pos.terminal.isSome = other.terminal.isSome)
-    (common : Runtime.history state left = Runtime.history final right) :
-    xs = ys ∧ pos.terminal = other.terminal ∧ saved = receipts := by
-  have a := first.recovered; have b := second.recovered
-  have rows : xs = ys := (List.prefix_iff_eq_take.mp a.prefixRows).trans
-    ((congrArg (stream.take ·) (a.frontier.trans (ordinal.trans b.frontier.symm))).trans
-      (List.prefix_iff_eq_take.mp b.prefixRows).symm)
-  refine ⟨rows, ?_, Runtime.same_pairs (Runtime.history final right) saved receipts
-    (by rw [a.exactRequests, b.exactRequests, rows])
-    (fun pair mem => by rw [← common]; exact Runtime.history_keeps state left _ _ (a.retained _ (a.returned _ mem)).1)
-    (fun pair mem => Runtime.history_keeps final right _ _ (b.retained _ (b.returned _ mem)).1)⟩
-  cases p : pos.terminal <;> cases q : other.terminal <;> simp_all
-  exact (a.marker _ p).trans (b.marker _ q).symm
-
-/-- Fork after registering A. In one branch B committed without a reply.
-In another, C took its key. The same allocator cursor and confirmed A
-cannot establish B's hidden key. Renumbering B also defeats exact replay. -/
-public theorem fork_after_confirmation :
-    let intent := fun name ordinal => (⟨⟨⟨1, 0⟩, [name], "out"⟩, ordinal, ByteArray.empty⟩ : Item ByteArray)
-    let a := intent "a" 0; let b := intent "b" 1; let c := intent "c" 1
-    let common := ((Hydra.Realization.Registration.State.empty 8 : Model).ensure 20 a).2
-    let left := (common.ensure 20 b).2; let right := (common.ensure 20 c).2
-    left.next = right.next ∧
-      (left.ensure 0 a).1 = .registered ⟨8, 0⟩ ∧ (right.ensure 0 a).1 = .registered ⟨8, 0⟩ ∧
-      (left.ensure 0 b).1 = .registered ⟨9, 0⟩ ∧ (right.ensure 20 b).1 = .registered ⟨10, 0⟩ ∧
-      (left.ensure 20 (intent "b" 0)).1 = .conflict := by
-  decide +kernel
-
 section Readback
 
 variable {before after : SQLite.Position}
@@ -678,13 +526,6 @@ public theorem Opened.readback {limit : Nat} {prior : SQLite.Rows} {v x y z : Wo
   obtain ⟨pairs, pass⟩ := registered.pass
   exact ⟨_, opened.position read atomic, advanced_frontier polled unfinished active published,
     .uncertain _ lost, pairs, pass, restored, bounds⟩
-
-/-- A competing writer can install the very same checkpoint. Reading it
-cannot distinguish which attempt performed the transition. -/
-public theorem competing_writer (before : SQLite.Position) (page : Batch) :
-    ¬ ∃ identify : SQLite.Position → Bool, ∀ first second,
-      identify (frontier (frontier before page first) page second) = first := by
-  rintro ⟨identify, correct⟩; cases (correct true false).symm.trans (correct false true)
 
 variable {terminal : Seal}
 
@@ -902,33 +743,6 @@ public def WriteError (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (
     (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
     (s t : World) (cause : IO.Error) : Prop :=
   ∃ evidence, SQLite.writePage sqlite ledger scope grant before rows terminal evidence s = .error cause t
-
-/-- Recover the actual check made by the append error path, including an
-unavailable snapshot. The positive case is justified by the observed
-range. Error text alone cannot establish it. -/
-public theorem Opened.append_error {error : IO.Error} (opened : Opened sqlite ledger journal)
-    (failed : AppendResult journal grant before rows terminal s (.error error t)) :
-    ∃ cause u, WriteError sqlite ledger journal.scope grant before rows terminal s u cause ∧
-      ((journal.readback grant before rows terminal u = .ok none t ∧ error = cause) ∨
-        (∃ e, journal.readback grant before rows terminal u = .error e t ∧ error = cause) ∨
-        ∃ pos, journal.readback grant before rows terminal u = .ok (some pos) t ∧
-          Recorded sqlite ledger journal.scope grant before rows terminal u t pos) := by
-  obtain ⟨maximum, scope, rfl⟩ := opened.handle; obtain ⟨evidence, failed⟩ := failed
-  change SQLite.append sqlite ledger scope grant before rows terminal evidence s = _ at failed; unfold SQLite.append at failed
-  cases write : SQLite.writePage sqlite ledger scope grant before rows terminal evidence s with
-  | ok value w => erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ s), EIO.toBaseIO_eq_ok.mpr write] at failed; cases value; exact (EIO.pure_error_absurd failed).elim
-  | error cause u =>
-    erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ s), EIO.toBaseIO_eq_error.mpr write] at failed
-    change SQLite.interrupted (SQLite.readback sqlite ledger scope grant before rows terminal) cause u = .error error t at failed
-    unfold SQLite.interrupted at failed; refine ⟨cause, u, ⟨_, write⟩, ?_⟩
-    cases read : SQLite.readback sqlite ledger scope grant before rows terminal u with
-    | error e v =>
-      erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ u), EIO.toBaseIO_eq_error.mpr read] at failed
-      obtain ⟨rfl, rfl⟩ := EIO.throw_error_iff.mp failed; exact .inr (.inl ⟨e, read, rfl⟩)
-    | ok pos v =>
-      erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ u), EIO.toBaseIO_eq_ok.mpr read] at failed
-      rcases pos with _ | pos <;> obtain ⟨rfl, rfl⟩ := EIO.throw_error_iff.mp failed <;>
-        [exact .inl ⟨read, rfl⟩; exact .inr (.inr ⟨pos, read, opened.recorded read⟩)]
 
 end Readback
 

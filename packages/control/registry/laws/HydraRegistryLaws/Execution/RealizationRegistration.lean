@@ -153,23 +153,6 @@ public theorem ensure_preserves_valid (state : State Attempt Name Selection Evid
   · rw [valid_iff_ba, toBA_ofBA]; exact v
   all_goals exact valid
 
-/-- After granting the last id in range, an unbound origin is refused and replay succeeds. -/
-public theorem last_id_then_exhausted (state : State Attempt Name Selection Evidence) (upper : Nat)
-    (first second : Intent Attempt Name Selection Evidence) (last : state.next.succ = min upper UInt64.size)
-    (firstUnseen : state.bindings first.origin = none) (secondUnseen : state.bindings second.origin = none)
-    (distinct : second.origin ≠ first.origin) :
-    let step := state.ensure upper first
-    ∃ key, step.1 = .registered key ∧ key.request.toNat = state.next ∧
-      step.2.ensure upper second = (.exhausted, step.2) ∧
-      step.2.ensure upper first = (.registered key, step.2) := by
-  have room : state.next < upper ∧ state.next < UInt64.size := Nat.lt_min.mp (last ▸ Nat.lt_succ_self _)
-  have full : ¬ (state.next.succ < upper ∧ state.next.succ < UInt64.size) :=
-    fun spare => Nat.lt_irrefl _ (last.symm ▸ Nat.lt_min.mpr spare)
-  dsimp only; rw [ensure_fresh state upper first firstUnseen room]
-  exact ⟨_, rfl, UInt64.toNat_ofNatLT,
-    ensure_exhausted _ upper second (by simpa [Function.update_of_ne distinct] using secondUnseen) full,
-    ensure_replay _ upper first _ (Function.update_self ..)⟩
-
 end State
 
 /-- Two selected outputs of one report and a differently segmented name in

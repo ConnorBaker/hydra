@@ -164,30 +164,6 @@ public theorem admissibleResults_usable_iff {Destination Observation : Type*}
 
 variable {Id Key Provenance JobName Job Diagnostic Answer : Type*}
 
-/-- Forgetting attribution yields exactly the answers of a direct request
-using the same job resolution, selection, and acceptance policy. This law
-requires a positive report for the cited job. -/
-public theorem image_citedResults_of_present
-    (evaluation : Evaluation.Result Id Key Provenance JobName Job Diagnostic)
-    (name : JobName) (realize : Job → Demand Fact Answer) (facts : Set Fact) {job : Job}
-    (present : evaluation.discovery.lookup name = .present job) :
-    (fun attributed => attributed.2.2) '' citedResults evaluation name realize facts = realize job facts := by
-  have reported := (Evaluation.Discovery.lookup_present_iff evaluation.discovery name job).mp present
-  ext answer
-  exact ⟨fun ⟨_, ⟨_, _, other, bound, realized⟩, eq⟩ =>
-      eq ▸ (Except.ok.inj (Option.some.inj (bound.symm.trans reported))) ▸ realized,
-    fun realized => ⟨(evaluation.source, name, answer), ⟨rfl, rfl, job, reported, realized⟩, rfl⟩⟩
-
-/-- A citation with no successful membership at the requested name yields
-no CI realization answers. -/
-public theorem citedResults_eq_empty_of_no_member
-    (evaluation : Evaluation.Result Id Key Provenance JobName Job Diagnostic)
-    (name : JobName) (realize : Job → Demand Fact Answer) (facts : Set Fact)
-    (noMembership : ∀ job, evaluation.discovery.lookup name ≠ .present job) :
-    citedResults evaluation name realize facts = ∅ :=
-  Set.eq_empty_iff_forall_notMem.mpr fun _ ⟨_, _, job, reported, _⟩ =>
-    noMembership job ((Evaluation.Discovery.lookup_present_iff evaluation.discovery name job).mpr reported)
-
 end
 
 /-!

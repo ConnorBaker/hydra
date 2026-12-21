@@ -169,26 +169,6 @@ public inductive BlobRefusal {Header Seal : Type} (notFound : String) (op : IO (
   | .terminal c, rpc => (handlers.terminal? = none ∧ before = after ∧ rpc = { code := .unimplemented, message := "terminal chunks unsupported" }) ∨ ∃ r, handlers.terminal? = some r ∧ BlobRefusal "no retained terminal at this report count" (r attempt c offset maxChunkBytes serverBudget) before after rpc
   | .record o f, rpc => (handlers.record? = none ∧ before = after ∧ rpc = { code := .unimplemented, message := "record chunks unsupported" }) ∨ ∃ r, handlers.record? = some r ∧ BlobRefusal "no retained record at this position" (r attempt o f offset maxChunkBytes serverBudget) before after rpc
   | .openSource n, rpc => (handlers.openSource? = none ∧ before = after ∧ rpc = { code := .unimplemented, message := "open source chunks unsupported" }) ∨ ∃ r, handlers.openSource? = some r ∧ BlobRefusal "no open source at this ordinal" (r attempt n offset maxChunkBytes serverBudget) before after rpc
-private theorem serveBlobResult_refusal {Header Seal : Type} {attempt : Journal.Attempt} {query : BlobQuery} {offset limit budget : Nat} {notFound : String}
-    {read : IO (Journal.BlobChunkResult Header Seal)} {check : Journal.BlobChunk Header Seal → Except String BlobPayload} {s t : World} {rpc : _root_.Grpc.Status} (refusal : BlobRefusal notFound read s t rpc) :
-    serveBlobResult attempt query offset limit budget notFound read check s = .ok (ByteArray.empty, rpc) t := by
-  apply Triple.ok_of; unfold serveBlobResult; vcgen <;> cases refusal <;> simp_all
-/-- An unconfigured or refusing blob handler returns the expected gRPC status with an empty payload. -/
-public theorem refused_blob (base : _root_.Grpc.Server) {handlers : BlobHandlers} {id : JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset serverBudget : Nat} {s t : World} {rpc : _root_.Grpc.Status}
-    (small : (encodeBlobRequest attempt query offset maxChunkBytes).size ≤ maxRequestBytes) (fitsPacket : (ReadMethod.wrap .blob id.val (encodeBlobRequest attempt query offset maxChunkBytes)).size ≤ maxRequestBytes + ReadMethod.blob.allowance)
-    (envelope : ReadMethod.blob.unwrap (ReadMethod.wrap .blob id.val (encodeBlobRequest attempt query offset maxChunkBytes)) = .ok (id.val, encodeBlobRequest attempt query offset maxChunkBytes))
-    (decoded : decodeBlobRequest (encodeBlobRequest attempt query offset maxChunkBytes) serverBudget = .ok (attempt, query, offset, maxChunkBytes)) (observed : BlobFailure handlers attempt offset serverBudget s t query rpc) :
-    ∃ handler, (registerBlobChunks base handlers (some id) serverBudget).methods.back? = some ⟨service, ReadMethod.blob.qualified, .clientStream handler⟩ ∧ handler #[ReadMethod.wrap .blob id.val (encodeBlobRequest attempt query offset maxChunkBytes)] s = .ok (ByteArray.empty, rpc) t := by
-  delta registerBlobChunks registerRead at *; change ∃ handler, (Array.push (_ : Array _root_.Grpc.ServiceMethod) _).back? = _ ∧ _; rw [Array.back?_push]; refine ⟨_, rfl, ?_⟩
-  change ((if _ then _ else _) : IO _) s = _; split; · exact False.elim (Nat.not_lt_of_le fitsPacket (by assumption))
-  erw [envelope]; simp only [beq_self_eq_true, ↓reduceIte]
-  rw [ite_eq_right (Nat.not_lt.mpr small)]
-  erw [decoded]; dsimp only
-  cases query <;> rcases observed with ⟨hnone, rfl, rfl⟩ | ⟨_, hsome, refusal⟩
-  all_goals first
-    | (simp only [hnone]; rw [EIO.bind_of_ok _ (EIO.pure_eq _ _)]; simp +decide [EIO.pure_eq])
-    | (simp only [hsome]; rw [EIO.bind_of_ok _ (serveBlobResult_refusal refusal)]
-       cases refusal <;> simp +decide [_root_.Grpc.Status.resourceExhausted, _root_.Grpc.Status.unavailable, EIO.pure_eq])
 private theorem callBlobM_run_eq {endpoint : Endpoint} {deadline : Nat} {authority : Option JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} :
     (callBlobM attempt query offset budget).run ⟨endpoint, deadline, authority⟩ =
       (callRead endpoint deadline .blob authority (encodeBlobRequest attempt query offset maxChunkBytes) >>=
@@ -204,9 +184,6 @@ private theorem decoded_of_callBlobM {endpoint : Endpoint} {deadline : Nat} {id 
   · dsimp only [ExceptT.bindCont] at hRest; cases hd : decodeBlobPayload attempt query offset budget bytes with
     | error => simp [hd, Except.mapError, Except.map] at hRest; cases (EIO.pure_ok hRest).1
     | ok _ => simp [hd, Except.mapError, Except.map] at hRest; obtain ⟨hp, rfl⟩ := EIO.pure_ok hRest; cases hp; exact ⟨bytes, hCall, hd⟩
-private theorem callBlobM_ok {endpoint : Endpoint} {deadline : Nat} {id : JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} {s t : World} {echo : Option String} {payload : BlobPayload}
-    (dec : DecodedBlob endpoint deadline id attempt query offset budget s t echo payload) : (callBlobM attempt query offset budget).run ⟨endpoint, deadline, some id⟩ s = .ok (.ok (echo, payload)) t := by
-  obtain ⟨bytes, call, d⟩ := dec; rw [callBlobM_run_eq, EIO.bind_of_ok _ call]; simp [ExceptT.bindCont, d, Except.mapError, Except.map, EIO.pure_eq]
 private theorem callBlobM_error {endpoint : Endpoint} {deadline : Nat} {id : JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} {s t : World} {err : ReadError}
     (failed : Returns (callRead endpoint deadline .blob (some id) (encodeBlobRequest attempt query offset maxChunkBytes)) s (.error err) t) : (callBlobM attempt query offset budget).run ⟨endpoint, deadline, some id⟩ s = .ok (.error err) t := by
   rw [callBlobM_run_eq, EIO.bind_of_ok _ failed]; exact EIO.pure_eq _ t
@@ -217,26 +194,6 @@ private theorem try_callBlobM_ok {α : Type} {act : ReadM α} {h : ReadError →
   cases res with
   | error e => obtain ⟨err, he⟩ := throws e; simp [he] at rest; cases (EIO.pure_ok rest).1
   | ok a => obtain ⟨hv, rfl⟩ := EIO.pure_ok rest; cases hv; exact r
-private theorem complete_trace_pin {r : ReportRanges.Request} {fs : List ReportRanges.Fragment} {sess : ReportRanges.Session r} {data : ByteArray}
-    (tr : ReportRanges.Trace r fs sess) (nonempty : fs ≠ []) (sizeEq : sess.bytes.size = data.size)
-    (sup : ∃ first, fs.getLast nonempty = first ∧ ∀ f ∈ fs, f.chunk.header.source = first.chunk.header.source → ReportRanges.Supplies r first.chunk.header.source data f) :
-    sess.bytes = data := by
-  obtain ⟨later, first, eqrev⟩ : ∃ later first, fs = later ++ [first] := by cases fs using List.reverseRecOn with | nil => contradiction | append_singleton l f => exact ⟨l, f, rfl⟩
-  obtain ⟨firstOff, hdr⟩ := (eqrev ▸ tr).first_header; obtain ⟨f0, hLast, hSup⟩ := sup; have sameF : f0 = first := by simpa [eqrev] using hLast.symm
-  subst f0
-  have pin : ∀ h, sess.header = some h → ∀ f ∈ fs, f.chunk.header.source = h.source := by
-    clear sizeEq eqrev firstOff hdr hSup sameF nonempty later first; induction tr with
-    | start => simp [ReportRanges.Session.start]
-    | @step prior _ _ _ prev accepted ih =>
-      unfold ReportRanges.Session.accept at accepted; split at accepted <;> [rename_i valid; contradiction]; cases accepted; intro h hh g mem; cases old : prior.header with
-      | none => cases prev with
-        | start => simp only [List.mem_cons, List.not_mem_nil, or_false] at mem; cases mem; cases hh; rfl
-        | step _ a => unfold ReportRanges.Session.accept at a; split at a <;> cases a; simp at old
-      | some h0 =>
-        simp only [old, Option.getD_some, Option.some.injEq] at hh; subst h; rcases List.mem_cons.mp mem with rfl | earlier
-        · simp [ReportRanges.Session.valid, old, ReportRanges.Header.agrees] at valid; grind
-        · exact ih h0 old g earlier
-  exact Journal.retained_report_of_complete_prefix data sess.bytes (tr.prefix fun f mem => hSup f mem (by simpa [eqrev] using pin _ hdr f mem)) sizeEq
 
 end Hydra.Evaluator.Grpc.Qualified
 
@@ -273,36 +230,6 @@ public theorem decoded_of_callBlob {offset : Nat} {s t : World} {f : Fragment} (
 public theorem associated {offset : Nat} {s t : World} {f : Fragment} (paired : Paired endpoint deadline id attempt ordinal clientBudget base handlers reader server serverBudget) (client : Fallback.UsesClient endpoint deadline (some id) attempt ordinal read clientBudget) (ok : Returns (read offset) s (.ok f) t) :
     server = id ∧ f.chunk.header.size ≤ clientBudget ∧ f.chunk.header.size ≤ serverBudget ∧ ∃ a b, Returns (reader attempt ordinal offset maxChunkBytes maxMetadataBytes) a (.chunk f.chunk) b := by
   obtain ⟨same, vc, vs, _, _, a, b, hrep, hpay, invoked⟩ := Qualified.associated_blob (paired.2 offset) (decoded_of_callBlob client ok); cases hpay; rw [paired.1] at hrep; cases hrep; exact ⟨same, fits vc, fits vs, a, b, invoked⟩
-/-- Discharge the decoded delivery premise for the exact client selected by the range fallback. -/
-public theorem delivered (client : Fallback.UsesClient endpoint deadline (some id) attempt ordinal read clientBudget) (paired : Paired endpoint deadline id attempt ordinal clientBudget base handlers reader server serverBudget) :
-    ReportRanges.History.Delivered (Fallback.request (some id) attempt ordinal) read reader maxMetadataBytes := fun _ _ _ _ ok => (associated paired client ok).2.2.2
-/-- Assemble the serving premise used by the restart and acknowledgement laws. -/
-public theorem ranged {limit : Nat} {state : Hydra.AuthorityPromotion.State Remote.PageHistory.Entry} {s t u v : World} {echo : Option String} {result : BytesResult}
-    (valid : 0 < limit ∧ limit ≤ maxPageReports) (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t) (trace : Fallback.Exhausted endpoint deadline (some id) attempt ordinal limit t u)
-    (client : Fallback.UsesClient endpoint deadline (some id) attempt ordinal read clientBudget) (pulled : Returns (ReportRanges.pullM (Fallback.request (some id) attempt ordinal) (Fallback.fuel clientBudget) (retryRange (some id) read) ReadError.invalidReply) u (.ok (echo, result)) v)
-    (paired : Paired endpoint deadline id attempt ordinal clientBudget base handlers reader server serverBudget) (storage : ∀ offset a chunk b, Returns (reader attempt ordinal offset maxChunkBytes maxMetadataBytes) a (.chunk chunk) b →
-      ∃ snap, Remote.PageHistory.Served state attempt snap ∧ ReportRanges.History.readChunk (Fallback.request (some id) attempt ordinal) snap.source snap.rows snap.terminal offset = some chunk) :
-    server = id ∧ echo = some id.val ∧ Fallback.Ranged state reader maxMetadataBytes endpoint id attempt ordinal limit clientBudget s v := by
-  obtain ⟨_, _, _, calls, _, done, _, label, _⟩ := ReportRanges.pull_trace pulled; refine ⟨?_, label, valid, deadline, t, u, read, echo, result, budget, trace, client, pulled, delivered client paired, storage⟩
-  cases calls with | start => cases done | step _ _ success _ => rcases Fallback.retry_success success with d | ⟨_, _, _, _, _, _, r⟩ <;> exact (associated paired client ‹_›).1
-/-- A completed qualified report pull returns one installed page with unique byte coverage. -/
-public theorem byte_coverage {limit : Nat} {s t u v : World} {echo : Option String} {result : BytesResult} (valid : 0 < limit ∧ limit ≤ maxPageReports) (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
-    (trace : Fallback.Exhausted endpoint deadline (some id) attempt ordinal limit t u) (client : Fallback.UsesClient endpoint deadline (some id) attempt ordinal read clientBudget)
-    (pulled : Returns (ReportRanges.pullM (Fallback.request (some id) attempt ordinal) (Fallback.fuel clientBudget) (retryRange (some id) read) ReadError.invalidReply) u (.ok (echo, result)) v) (paired : Paired endpoint deadline id attempt ordinal clientBudget base handlers reader server serverBudget) :
-    ∃ fs session source marker, ReportRanges.Calls (Fallback.request (some id) attempt ordinal) (retryRange (some id) read) u fs session v ∧ (readerAtAuthority endpoint id clientBudget).reader.readPage attempt ordinal limit s = .ok (.page ⟨attempt, source, ordinal, #[⟨ordinal, session.bytes⟩], marker⟩) v ∧
-      ∀ i (h : i < session.bytes.size), ∃ g, covering i fs = [g] ∧ g.chunk.bytes[i - g.chunk.offset]? = some session.bytes[i] ∧ ∃ a b, Returns (reader attempt ordinal g.chunk.offset maxChunkBytes maxMetadataBytes) a (.chunk g.chunk) b := by
-  have deliv : ∀ {fs0 session0 v0}, ReportRanges.Calls (Fallback.request (some id) attempt ordinal) (retryRange (some id) read) u fs0 session0 v0 →
-      ∀ g ∈ fs0, ∃ a b, Returns (reader attempt ordinal g.chunk.offset maxChunkBytes maxMetadataBytes) a (.chunk g.chunk) b := by
-    intro _ _ _ calls0; induction calls0 with
-    | start => simp
-    | @step _ _ g _ _ _ _ _ ret acc ih => intro h mem; exact List.mem_cons.mp mem |>.elim (by rintro rfl; rw [(ReportRanges.Session.checked acc).2.2.2.1]; exact Fallback.retry_delivered (delivered client paired) _ _ _ _ ret) (ih h)
-  have linked := Fallback.linked valid budget trace client pulled
-  obtain ⟨fs, session, _, calls, tr, done, rfl, _, _⟩ := ReportRanges.pull_trace pulled; unfold ReportRanges.Session.finish at done
-  split at done; · contradiction
-  split at done
-  · cases done; refine ⟨fs, session, _, _, calls, linked, fun i hi => ?_⟩; obtain ⟨g, mem, cov, _, _, eq⟩ := tr.byte_coverage hi
-    exact ⟨g, cov, eq.symm.trans (getElem?_pos session.bytes i hi), deliv calls g mem⟩
-  · contradiction
 
 end
 end Hydra.Evaluator.Grpc.Chunk
@@ -341,39 +268,6 @@ public theorem associated {serverBudget offset : Nat} {server : JournalAuthority
 public def openRead (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (ordinal clientBudget : Nat) (absent : _root_.Grpc.Status) (offset : Nat) (_ : Unit) : IO (Except ReadError (ReportRanges.Fragment × Unit)) := do
   let res ← (do try callBlobM attempt (.openSource ordinal) offset clientBudget catch | .status rpc => throw (ReadError.status (if offset == 0 && (rpc.code == .unimplemented || rpc.code == .notFound) then absent else rpc)) | err => throw err : ReadM _).run ⟨endpoint, deadline, some id⟩
   match res with | .error err => return .error err | .ok (echo, .openSource c) => return .ok (fragment echo c, ()) | .ok _ => return .error (.invalidReply "unexpected blob payload kind")
-private theorem openRead_ok {offset : Nat} {s t : World} {frag : ReportRanges.Fragment} {u : Unit} (ok : Returns (openRead endpoint deadline id attempt ordinal clientBudget absent offset ()) s (.ok (frag, u)) t) :
-    ∃ tag c, Decoded endpoint deadline id attempt ordinal offset clientBudget s t tag c ∧ frag = fragment tag c := by
-  apply Triple.of_ok ok; unfold openRead; vcgen; all_goals try grind
-  simp_all; subst_vars; exact ⟨_, _, Qualified.decoded_of_callBlobM (Qualified.try_callBlobM_ok ‹_› (fun e => by cases e <;> exact ⟨_, rfl⟩)), rfl⟩
-/-- Any successful `readOpenSource` produces an unmarked page at the requested ordinal. -/
-public theorem readOpenSource_page {s t : World} {echo : Option String} {result : BytesResult} (ok : Returns (readOpenSource endpoint deadline attempt ordinal (some id) clientBudget absent) s (.ok (echo, result)) t) :
-    ∃ bytes, result = .page ⟨attempt, bytes, ordinal, #[], none⟩ := by
-  unfold Returns readOpenSource at ok; obtain ⟨_, sess, ext, _, _, ⟨_, _, rfl, fin⟩, _⟩ := ReportRanges.pullBlobM_trace ok; cases ext; dsimp only at fin
-  split at fin <;> [ (simp only [Except.ok.injEq, Option.some.injEq, Prod.mk.injEq] at fin; exact ⟨sess.bytes, fin.2.symm⟩) ; simp at fin ]
-/-- Reconstruct the open source from paired slices using `pullBlobM_trace`. -/
-public theorem reconstructed {serverBudget : Nat} {server : JournalAuthority.Id} {base : _root_.Grpc.Server} {handlers : BlobHandlers} {reader : Journal.BlobChunks Journal.OpenSourceHeader Empty}
-    {s t : World} {echo : Option String} {result : BytesResult} (paired : Paired endpoint deadline id attempt ordinal clientBudget base handlers reader server serverBudget)
-    (ok : Returns (readOpenSource endpoint deadline attempt ordinal (some id) clientBudget absent) s (.ok (echo, result)) t) :
-    server = id ∧ ∃ first a b, Returns (reader attempt ordinal 0 maxChunkBytes serverBudget) a (.chunk first) b ∧ first.attempt = attempt ∧ first.ordinal = ordinal ∧ first.offset = 0 ∧
-      first.header.sourceSize ≤ clientBudget ∧ first.header.sourceSize ≤ serverBudget ∧ ∀ source, Slices reader attempt ordinal serverBudget first.header.snapshot source → echo = some id.val ∧ source.size ≤ clientBudget ∧ source.size ≤ serverBudget ∧ result = .page ⟨attempt, source, ordinal, #[], none⟩ := by
-  unfold Returns readOpenSource at ok; obtain ⟨fs, sess, ext, calls, tr, ⟨_, _, eqfs, fin⟩, _⟩ := ReportRanges.pullBlobM_trace ok; cases ext
-  change ReportRanges.BlobCalls _ (openRead endpoint deadline id attempt ordinal clientBudget absent) () s fs sess () t at calls
-  have each := BlobCalls.all (r := ⟨some id.val, attempt, ordinal, maxChunkBytes⟩)
-    (read := openRead endpoint deadline id attempt ordinal clientBudget absent)
-    (P := fun f => ∃ u v tag c, Decoded endpoint deadline id attempt ordinal f.chunk.offset clientBudget u v tag c ∧ f = fragment tag c)
-    (fun ret acc => by
-      obtain ⟨tag, c, dec, eq⟩ := openRead_ok ret; rw [(ReportRanges.Session.checked acc).2.2.2.1]; exact ⟨_, _, tag, c, dec, eq⟩) calls
-  obtain ⟨_, firstFrag, hLast⟩ : ∃ later firstFrag, fs = later ++ [firstFrag] := by cases fs using List.reverseRecOn with | nil => cases eqfs | append_singleton l f => exact ⟨l, f, rfl⟩
-  obtain ⟨zeroOff, hdr⟩ := (hLast ▸ tr).first_header; obtain ⟨_, _, _, first, dec0, eq0⟩ := each firstFrag (by rw [hLast]; simp)
-  rw [zeroOff] at dec0; obtain ⟨same, cf, sf, a0, b0, resp0⟩ := associated paired dec0; obtain ⟨_, _, dOk0⟩ := dec0; obtain ⟨att0, ord0, off0, _⟩ := checked (Qualified.decodeBlobPayload_ok dOk0).1
-  refine ⟨same, first, a0, b0, resp0, att0, ord0, off0, cf, sf, fun source stored => ?_⟩; dsimp only at fin; split at fin; case isFalse => simp at fin
-  rename_i fullLen; have sizeEq : sess.bytes.size = first.header.sourceSize := by simpa [hdr, eq0, fragment] using beq_iff_eq.mp fullLen
-  have len0 : first.header.sourceSize = source.size := (stored _ _ _ _ resp0 rfl).1
-  have bytesEq := Qualified.complete_trace_pin tr (by rw [eqfs]; simp) (sizeEq.trans len0) ⟨firstFrag, by simp [hLast], fun f mem hPin _ _ _ => by
-    obtain ⟨_, _, _, _, dec, rfl⟩ := each f mem; obtain ⟨_, _, _, _, _, resp⟩ := associated paired dec
-    obtain ⟨len, slice⟩ := stored _ _ _ _ resp (hPin.trans (by rw [eq0]; rfl)); exact ⟨hPin, len, slice⟩⟩
-  simp only [Except.ok.injEq, Option.some.injEq, Prod.mk.injEq] at fin
-  exact ⟨fin.1.symm.trans (tr.position (by rw [eqfs]; exact List.mem_cons_self ..)).1, len0 ▸ cf, len0 ▸ sf, by rw [← fin.2, bytesEq]⟩
 /-- Any failing open-source read after a continuing prefix propagates its error whenever fuel remains. -/
 public theorem refused {fs : List ReportRanges.Fragment} {sess : Session ⟨some id.val, attempt, ordinal, maxChunkBytes⟩} {before mid after : World} {err : ReadError}
     (calls : ReportRanges.BlobCalls ⟨some id.val, attempt, ordinal, maxChunkBytes⟩ (openRead endpoint deadline id attempt ordinal clientBudget absent) () before fs sess () mid)
@@ -436,20 +330,6 @@ public theorem associated {serverBudget offset : Nat} {server : JournalAuthority
     (decoded : Decoded endpoint deadline id attempt count offset clientBudget s t echo c) :
     server = id ∧ c.header.sourceSize + c.header.outcomeSize ≤ clientBudget ∧ c.header.sourceSize + c.header.outcomeSize ≤ serverBudget ∧ ∃ a b, Returns (reader attempt count offset maxChunkBytes serverBudget) a (.chunk c) b := by
   obtain ⟨same, vc, vs, _, _, a, b, hterm, hpay, invoked⟩ := Qualified.associated_blob (paired.2 offset) decoded; cases hpay; rw [paired.1] at hterm; cases hterm; exact ⟨same, fits vc, fits vs, a, b, invoked⟩
-/-- At the final accepted slice, extract the retained source and outcome at the split. -/
-public theorem completed {serverBudget : Nat} {server : JournalAuthority.Id} {base : _root_.Grpc.Server} {handlers : BlobHandlers} {reader : Journal.BlobChunks Journal.TerminalHeader Empty}
-    {s t : World} {c : Journal.TerminalChunk} {echo : Option String} {source outcome : ByteArray} {prior next : State id attempt count}
-    (paired : Paired endpoint deadline id attempt count clientBudget base handlers reader server serverBudget) (decoded : Decoded endpoint deadline id attempt count prior.bytes.size clientBudget s t echo c)
-    (accepted : prior.accept (frag echo c) = some next) (done : next.bytes.size = c.header.sourceSize + c.header.outcomeSize) (prefixOk : prior.bytes = (source ++ outcome).extract 0 prior.bytes.size)
-    (storage : ∀ a b raw, Returns (reader attempt count prior.bytes.size maxChunkBytes serverBudget) a (.chunk raw) b → raw.header.sourceSize = source.size ∧ raw.header.outcomeSize = outcome.size ∧ raw.bytes = (source ++ outcome).extract prior.bytes.size (prior.bytes.size + maxChunkBytes)) :
-    server = id ∧ echo = some id.val ∧ next.bytes.extract 0 c.header.sourceSize = source ∧ next.bytes.extract c.header.sourceSize (c.header.sourceSize + c.header.outcomeSize) = outcome := by
-  obtain ⟨same, _, _, a, b, read⟩ := associated paired decoded; obtain ⟨src, out, slice⟩ := storage a b c read; obtain ⟨label, _, _, _, _, length⟩ := ReportRanges.Session.checked accepted
-  have append : next.bytes = prior.bytes ++ c.bytes := by
-    unfold ReportRanges.Session.accept at accepted; split at accepted <;> [cases accepted; contradiction]; split <;> [change ByteArray.empty ++ prior.bytes ++ c.bytes = _; rfl]; simp
-  rw [append, Journal.append_report_chunk_preserves_prefix _ _ _ _ _ prefixOk slice]
-  have enough : (source ++ outcome).size ≤ prior.bytes.size + maxChunkBytes := by rw [ByteArray.size_append, ← src, ← out, ← done, length]; exact Nat.min_le_left _ _
-  have full : (source ++ outcome).extract 0 (prior.bytes.size + maxChunkBytes) = source ++ outcome := by ext1; rw [ByteArray.data_extract]; exact Array.extract_eq_self_of_le (by simpa [← ByteArray.size_data] using enough)
-  rw [full, src, out]; exact ⟨same, label, ByteArray.extract_append_eq_left rfl, ByteArray.extract_append_eq_right rfl rfl⟩
 private def termRead (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count clientBudget : Nat) (refused : _root_.Grpc.Status) (offset : Nat) (ext : Option Nat × Option Journal.TerminalChunk) :
     IO (Except (Sum ReadError _root_.Grpc.Status) (ReportRanges.Fragment × (Option Nat × Option Journal.TerminalChunk))) := do
   match ← (callBlobM attempt (.terminal count) offset clientBudget).run ⟨endpoint, deadline, some id⟩ with
@@ -458,76 +338,6 @@ private def termRead (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthori
   | .ok _ => return .error (.inl (.invalidReply "unexpected blob payload kind"))
 private def termFinish (attempt : Journal.Attempt) (count : Nat) (ext : Option Nat × Option Journal.TerminalChunk) (sess : State id attempt count) (f : ReportRanges.Fragment) :
     Except (Sum ReadError _root_.Grpc.Status) (Option (Option String × BytesResult)) := match ext.2 with | some c => .ok ((terminalPage? attempt count c sess.bytes).map (f.echo, ·)) | none => .ok none
-private theorem terminalRead_ok {absent : _root_.Grpc.Status} {offset : Nat} {boundary nextBoundary : Option Nat} {last? nextLast? : Option Journal.TerminalChunk} {s t : World} {f : ReportRanges.Fragment}
-    (ok : Returns (termRead endpoint deadline id attempt count clientBudget absent offset (boundary, last?)) s (.ok (f, (nextBoundary, nextLast?))) t) :
-    ∃ tag c, Decoded endpoint deadline id attempt count offset clientBudget s t tag c ∧ nextLast? = some c ∧ nextBoundary = some c.header.sourceSize ∧ f = frag tag c := by
-  apply Triple.of_ok ok; unfold termRead; vcgen <;> simp_all
-  subst_vars; exact ⟨_, _, Qualified.decoded_of_callBlobM ‹_›, (by simp_all), (by simp_all), (by simp_all)⟩
-/-- An installed qualified terminal read that returns a sealed page recovers the retained source and outcome. -/
-public theorem reassembled {serverBudget : Nat} {server : JournalAuthority.Id} {base : _root_.Grpc.Server} {handlers : BlobHandlers} {reader : Journal.BlobChunks Journal.TerminalHeader Empty}
-    {absent : _root_.Grpc.Status} {s t : World} {echo : Option String} {source outcome : ByteArray} {p : Journal.Page ByteArray ByteArray ByteArray}
-    (paired : Paired endpoint deadline id attempt count clientBudget base handlers reader server serverBudget) (stored : Slices reader attempt count serverBudget source outcome)
-    (ok : Returns (readTerminal endpoint deadline attempt count (some id) clientBudget absent) s (.ok (echo, .page p)) t) (closed : p.terminal.isSome) :
-    server = id ∧ echo = some id.val ∧ source.size + outcome.size ≤ clientBudget ∧ source.size + outcome.size ≤ serverBudget ∧ p = ⟨attempt, source, count, #[], some ⟨count, outcome⟩⟩ := by
-  obtain ⟨w, pulled, rfl⟩ : ∃ w, ReportRanges.pullBlobM ⟨some id.val, attempt, count, maxChunkBytes⟩ (rangeFuel clientBudget)
-      (none, none) (.inl (.invalidReply "terminal range budget exhausted")) (fun msg => .inl (.invalidReply msg))
-      (termRead endpoint deadline id attempt count clientBudget absent) (termFinish attempt count) s = .ok (.ok (echo, .page p)) w ∧ w = t := by
-    unfold Returns readTerminal at ok
-    obtain ⟨res, _, pulled, rest⟩ := EIO.bind_ok ok
-    cases res with
-    | ok _ => obtain ⟨hp, rfl⟩ := EIO.pure_ok rest; cases hp; exact ⟨_, pulled, rfl⟩
-    | error e => cases e with
-      | inl _ => cases (EIO.pure_ok rest).1
-      | inr rpc => obtain ⟨_, openEq⟩ := OpenSource.readOpenSource_page rest; cases openEq; simp at closed
-  obtain ⟨fs, sess, ext, calls, tr, ⟨_, _, eqfs, fin⟩, _⟩ := ReportRanges.pullBlobM_trace pulled; rcases ext with ⟨_, _⟩
-  change ReportRanges.BlobCalls _ (termRead endpoint deadline id attempt count clientBudget absent) (none, none) s fs sess _ _ at calls
-  cases calls with | start => cases eqfs | @step _ _ _ _ _ _ _ _ prevCalls retLast accLast =>
-    have each := BlobCalls.all (r := ⟨some id.val, attempt, count, maxChunkBytes⟩)
-      (read := termRead endpoint deadline id attempt count clientBudget absent)
-      (P := fun f => ∃ u v tag c, Decoded endpoint deadline id attempt count f.chunk.offset clientBudget u v tag c ∧ f = frag tag c)
-      (fun ret acc => by
-        obtain ⟨tag, c, dec, _, _, eq⟩ := terminalRead_ok ret; rw [(ReportRanges.Session.checked acc).2.2.2.1]; exact ⟨_, _, tag, c, dec, eq⟩)
-      (.step prevCalls retLast accLast)
-    cases eqfs; obtain ⟨_, c, decLast, rfl, _, _⟩ := terminalRead_ok retLast; dsimp only [termFinish, terminalPage?] at fin
-    split at fin
-    · rename_i fullLen; simp only [Option.map, Except.ok.injEq, Option.some.injEq, Prod.mk.injEq] at fin; obtain ⟨rfl, eqPage⟩ := fin
-      obtain ⟨same, cf, sf, _, _, resp0⟩ := associated paired decLast; obtain ⟨src, dst, _⟩ := stored _ _ _ _ resp0
-      have bytesEq := Qualified.complete_trace_pin (data := source ++ outcome) tr (by simp) (by rw [beq_iff_eq.mp fullLen, ByteArray.size_append, src, dst]) ⟨_, rfl, fun f mem _ _ _ _ => by
-        obtain ⟨_, _, _, _, dec', rfl⟩ := each f mem; obtain ⟨_, _, _, _, _, resp'⟩ := associated paired dec'; obtain ⟨src', dst', slice'⟩ := stored _ _ _ _ resp'
-        exact ⟨‹_›, by simp only [frag, ByteArray.size_append, src', dst'], slice'⟩⟩
-      rw [bytesEq, src, dst, ByteArray.extract_append_eq_left rfl, ByteArray.extract_append_eq_right rfl rfl] at eqPage
-      exact ⟨same, (tr.position (List.mem_cons_self ..)).1, by rwa [src, dst] at cf, by rwa [src, dst] at sf, by cases eqPage; rfl⟩
-    · simp at fin
-/-- For a matching identity and accepted request, the installed handler sends the reader's refusal with an empty payload. -/
-public theorem refused_reply (base : _root_.Grpc.Server) {serverBudget offset : Nat} {handlers : BlobHandlers} {reader : Journal.BlobChunks Journal.TerminalHeader Empty} {s t : World}
-    (hTerm : handlers.terminal? = some reader) (small : (encodeBlobRequest attempt (.terminal count) offset maxChunkBytes).size ≤ maxRequestBytes)
-    (fitsPacket : (ReadMethod.wrap .blob id.val (encodeBlobRequest attempt (.terminal count) offset maxChunkBytes)).size ≤ maxRequestBytes + ReadMethod.blob.allowance)
-    (envelope : ReadMethod.blob.unwrap (ReadMethod.wrap .blob id.val (encodeBlobRequest attempt (.terminal count) offset maxChunkBytes)) = .ok (id.val, encodeBlobRequest attempt (.terminal count) offset maxChunkBytes))
-    (decoded : decodeBlobRequest (encodeBlobRequest attempt (.terminal count) offset maxChunkBytes) serverBudget = .ok (attempt, .terminal count, offset, maxChunkBytes))
-    {rpc : _root_.Grpc.Status} (observed : Refusal (reader attempt count offset maxChunkBytes serverBudget) s t rpc) :
-    ∃ handler, (registerBlobChunks base handlers (some id) serverBudget).methods.back? = some ⟨service, ReadMethod.blob.qualified, .clientStream handler⟩ ∧ handler #[ReadMethod.wrap .blob id.val (encodeBlobRequest attempt (.terminal count) offset maxChunkBytes)] s = .ok (ByteArray.empty, rpc) t :=
-  Qualified.refused_blob base small fitsPacket envelope decoded (.inr ⟨reader, hTerm, observed⟩)
-/-- At offset zero only NOT_FOUND runs the open-source fallback. -/
-public theorem first_status {s t u : World} {refused rpc : _root_.Grpc.Status} {result : Except ReadError (Option String × BytesResult)} (small : (encodeBlobRequest attempt (.terminal count) 0 maxChunkBytes).size ≤ maxRequestBytes)
-    (unary : Returns (readUnary endpoint deadline ReadMethod.blob.qualified (ReadMethod.wrap .blob id.val (encodeBlobRequest attempt (.terminal count) 0 maxChunkBytes)) (maxPageBytes + ReadMethod.blob.allowance)) s (.error (.status rpc)) t)
-    (next : Returns (if rpc.code == .notFound then readOpenSource endpoint deadline attempt count (some id) clientBudget rpc else pure (.error (.status (if rpc.code == .unimplemented then refused else rpc)))) t result u) :
-    Returns (readTerminal endpoint deadline attempt count (some id) clientBudget refused) s result u := by
-  have call : Returns (callRead endpoint deadline .blob (some id) (encodeBlobRequest attempt (.terminal count) 0 maxChunkBytes)) s (.error (.status rpc)) t := by
-    unfold Returns; rw [Qualified.callRead_qualified small, EIO.bind_of_ok _ unary]; exact EIO.pure_eq _ _
-  have termErr : Returns (termRead endpoint deadline id attempt count clientBudget refused 0 (none, none)) s
-      (.error (if rpc.code == .notFound then .inr rpc else .inl (.status (if rpc.code == .unimplemented then refused else rpc)))) t := by
-    unfold Returns termRead; rw [EIO.bind_of_ok _ (Qualified.callBlobM_error call)]
-    cases hnf : rpc.code == .notFound <;> simp [hnf, EIO.pure_eq]
-  unfold Returns readTerminal ReportRanges.pullBlobM; cases hfuel : rangeFuel clientBudget with | zero => exact absurd hfuel (by unfold rangeFuel; omega) | succ m =>
-    unfold Returns termRead at termErr
-    rw [ReportRanges.pullBlobM.go.eq_2, bind_assoc]; dsimp only
-    erw [EIO.bind_of_ok _ termErr]
-    unfold Returns at next
-    cases hnf : rpc.code == .notFound
-    · simp only [Bool.false_eq_true, ↓reduceIte]
-      exact (EIO.bind_of_ok _ (EIO.pure_eq _ t)).trans (by simpa [hnf] using next)
-    · simp only [↓reduceIte]
-      exact (EIO.bind_of_ok _ (EIO.pure_eq _ t)).trans (by simpa [hnf] using next)
 /-- A chain of qualified terminal calls ending in a unary error at a positive byte offset. -/
 public inductive Interrupted (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count budget : Nat) (failure : ReadError) (t : World) : State id attempt count → Option Nat → World → Nat → Prop where
   /-- The exact request at the retained offset fails on the qualified route. -/ | stop {prior : State id attempt count} {boundary s} (later : prior.bytes.size ≠ 0) (small : (encodeBlobRequest attempt (.terminal count) prior.bytes.size maxChunkBytes).size ≤ maxRequestBytes)
@@ -536,45 +346,6 @@ public inductive Interrupted (endpoint : Endpoint) (deadline : Nat) (id : Journa
   /-- Advance only after decoding and accepting an incomplete slice with the same split. -/ | more {prior next : State id attempt count} {boundary : Option Nat} {s u echo c n} (read : Decoded endpoint deadline id attempt count prior.bytes.size budget s u echo c)
       (same : boundary.any (· != c.header.sourceSize) = false) (accepted : prior.accept (frag echo c) = some next) (partialRead : next.bytes.size ≠ c.header.sourceSize + c.header.outcomeSize)
       (tail : Interrupted endpoint deadline id attempt count budget failure t next (some c.header.sourceSize) u n) : Interrupted endpoint deadline id attempt count budget failure t prior boundary s (n + 1)
-private theorem interrupted_go {refused : _root_.Grpc.Status} {failure : ReadError} {t : World} {prior : State id attempt count} {boundary : Option Nat} {last? : Option Journal.TerminalChunk} {fs : List ReportRanges.Fragment} {s a : World} {m : Nat}
-    (bc : ReportRanges.BlobCalls ⟨some id.val, attempt, count, maxChunkBytes⟩ (termRead endpoint deadline id attempt count clientBudget refused) (none, none) s fs prior (boundary, last?) a)
-    (cont : ReportRanges.BlobContinuing (termFinish attempt count) bc) (rem : Interrupted endpoint deadline id attempt count clientBudget failure t prior boundary a m) (fit : fs.length + m ≤ rangeFuel clientBudget) :
-    Returns (ReportRanges.pullBlobM ⟨some id.val, attempt, count, maxChunkBytes⟩ (rangeFuel clientBudget) (none, none) (.inl (.invalidReply "terminal range budget exhausted")) (fun msg => .inl (.invalidReply msg)) (termRead endpoint deadline id attempt count clientBudget refused) (termFinish attempt count)) s (.error (.inl failure)) t := by
-  induction rem generalizing fs last? with
-  | @stop prior _ a later small unary =>
-    refine ReportRanges.pullBlobM_error_step bc cont (by omega) ?_
-    have call : Returns (callRead endpoint deadline .blob (some id) (encodeBlobRequest attempt (.terminal count) prior.bytes.size maxChunkBytes)) a (.error failure) t := by
-      unfold Returns; rw [Qualified.callRead_qualified small, EIO.bind_of_ok _ unary]; exact EIO.pure_eq _ _
-    unfold Returns termRead; rw [EIO.bind_of_ok _ (Qualified.callBlobM_error call)]
-    cases failure <;> simp [beq_eq_false_iff_ne.mpr later, EIO.pure_eq]
-  | @more prior next boundary a u echo c _ read same accepted partialRead _ ih =>
-    have hStep : ∀ {prevLast? : Option Journal.TerminalChunk}, Returns (termRead endpoint deadline id attempt count clientBudget refused prior.bytes.size (boundary, prevLast?)) a (.ok (frag echo c, (some c.header.sourceSize, some c))) u := by
-      intro prevLast?; unfold Returns termRead; rw [EIO.bind_of_ok _ (Qualified.callBlobM_ok read)]; simp [same, EIO.pure_eq]
-    refine ih (last? := some c) (.step bc hStep accepted) ?_ (by simp at fit ⊢; omega)
-    exact .step (returned := hStep) (accepted := accepted) cont (by simp [termFinish, terminalPage?, beq_eq_false_iff_ne.mpr partialRead])
-/-- A later unary error ends terminal reconstruction with the same error and final IO state. -/
-public theorem interrupted {n : Nat} {s t : World} {failure : ReadError} {refused : _root_.Grpc.Status} (calls : Interrupted endpoint deadline id attempt count clientBudget failure t (.start _) none s n) (within : n ≤ rangeFuel clientBudget) :
-    Returns (readTerminal endpoint deadline attempt count (some id) clientBudget refused) s (.error failure) t := by
-  have h : ReportRanges.Returns (ReportRanges.pullBlobM ⟨some id.val, attempt, count, maxChunkBytes⟩
-      (rangeFuel clientBudget) (none, none) (.inl (.invalidReply "terminal range budget exhausted"))
-      (fun msg => .inl (.invalidReply msg)) (termRead endpoint deadline id attempt count clientBudget refused)
-      (termFinish attempt count)) s (Except.error (.inl failure)) t :=
-    interrupted_go (refused := refused) .start .start calls (by simpa using within)
-  unfold Returns readTerminal; simp only [Option.map]
-  erw [EIO.bind_of_ok _ h]; exact EIO.pure_eq _ _
-/-- The public authority reader returns the retained terminal under the original limit and deadline. -/
-public theorem readPage {serverBudget limit : Nat} {server : JournalAuthority.Id} {base : _root_.Grpc.Server} {handlers : BlobHandlers} {reader : Journal.BlobChunks Journal.TerminalHeader Empty}
-    {absent : _root_.Grpc.Status} {s t u w v : World} {echo : Option String} {source outcome : ByteArray} {p : Journal.Page ByteArray ByteArray ByteArray}
-    (valid : 0 < limit ∧ limit ≤ maxPageReports) (started : Returns (liftM endpoint.deadline : IO Nat) s deadline t) (exhausted : Fallback.Exhausted endpoint deadline (some id) attempt count limit t u)
-    (missing : Returns (readRanges endpoint deadline attempt count (some id) clientBudget) u (.error (0, .status absent)) w) (code : absent.code = .notFound) (paired : Paired endpoint deadline id attempt count clientBudget base handlers reader server serverBudget)
-    (stored : Slices reader attempt count serverBudget source outcome) (terminal : Returns (readTerminal endpoint deadline attempt count (some id) clientBudget absent) w (.ok (echo, .page p)) v) (closed : p.terminal.isSome) :
-    server = id ∧ source.size + outcome.size ≤ clientBudget ∧ source.size + outcome.size ≤ serverBudget ∧ (readerAtAuthority endpoint id clientBudget).reader.readPage attempt count limit s = .ok (.page ⟨attempt, source, count, #[], some ⟨count, outcome⟩⟩) v := by
-  obtain ⟨same, label, cf, sf, recovered⟩ := reassembled paired stored terminal closed; rw [label, recovered] at terminal; exact ⟨same, cf, sf, Fallback.terminal_linked valid started exhausted missing code terminal⟩
-/-- A failed positive-offset terminal call ends the public read. -/
-public theorem readPage_interrupted {limit n : Nat} {absent : _root_.Grpc.Status} {s t u w v : World} {failure : ReadError}
-    (valid : 0 < limit ∧ limit ≤ maxPageReports) (started : Returns (liftM endpoint.deadline : IO Nat) s deadline t) (exhausted : Fallback.Exhausted endpoint deadline (some id) attempt count limit t u)
-    (missing : Returns (readRanges endpoint deadline attempt count (some id) clientBudget) u (.error (0, .status absent)) w) (code : absent.code = .notFound) (calls : Interrupted endpoint deadline id attempt count clientBudget failure v (.start _) none w n) (within : n ≤ rangeFuel clientBudget) :
-    (readerAtAuthority endpoint id clientBudget).reader.readPage attempt count limit s = .error (Fallback.readerError failure) v := Fallback.terminal_failed valid started exhausted missing code (interrupted calls within)
 
 end
 end Hydra.Evaluator.Grpc.TerminalRange
@@ -612,12 +383,6 @@ public theorem associated {endpoint : Endpoint} {deadline ordinal clientBudget s
     server = id ∧ c.header.field = field ∧ c.offset = offset ∧ Fits clientBudget c ∧ Fits serverBudget c ∧ ∃ a b, Returns (reader attempt ordinal field offset maxChunkBytes serverBudget) a (.chunk c) b := by
   obtain ⟨same, vc, vs, _, _, a, b, hrec, hpay, invoked⟩ := Qualified.associated_blob (paired.2 field offset) decoded
   cases hpay; rw [paired.1] at hrec; cases hrec; obtain ⟨sel, cur, fc⟩ := checked vc; exact ⟨same, sel, cur, fc, (checked vs).2.2, a, b, invoked⟩
-
-/-- A promised reader and the server can have different budgets. -/
-public theorem compatible {cap clientBudget serverBudget : Nat} {c : Journal.RecordChunk} (client : cap ≤ clientBudget) (provider : cap ≤ serverBudget) (admitted : Fits cap c) :
-    Fits clientBudget c ∧ Fits serverBudget c ∧ (∀ n ≤ cap, n ≤ rangeFuel clientBudget * maxChunkBytes ∧ n ≤ rangeFuel serverBudget * maxChunkBytes) := by
-  have covers : ∀ b, b ≤ rangeFuel b * maxChunkBytes := by intro b; unfold rangeFuel maxChunkBytes; omega
-  exact ⟨⟨admitted.1.trans client, admitted.2.trans client⟩, ⟨admitted.1.trans provider, admitted.2.trans provider⟩, fun _ h => ⟨h.trans (client.trans (covers _)), h.trans (provider.trans (covers _))⟩⟩
 
 /-- A single protected read, shared by all component cursors. -/
 public structure Pull where
@@ -771,30 +536,6 @@ private theorem Component.exact {p : Pull} {field : Journal.RecordField} {prior 
   induction run generalizing fs with
   | done step full => obtain ⟨wEq, sup⟩ := step_supplies matched stored step; obtain ⟨_, _, _, _, _, _, accepted⟩ := step; exact Journal.retained_report_of_complete_prefix value _ ((tr.step accepted).prefix fun f mem => (List.mem_cons.mp mem).elim (fun eq => eq ▸ sup _) (prev f)) (full.trans wEq)
   | more step _ _ ih => obtain ⟨_, sup⟩ := step_supplies matched stored step; obtain ⟨_, _, _, _, _, _, accepted⟩ := step; exact ih (.step tr accepted) fun f mem => (List.mem_cons.mp mem).elim (fun eq => eq ▸ sup _) (prev f)
-private theorem Component.keeps_initial {r : Route} {kind : Journal.RecordField} {prior : Session r.position} {h k : RecordHeader} {a b : World} {cs : List Journal.RecordChunk} {bytes : ByteArray} (run : Component r kind prior h a cs k bytes b) (has : h.identity.isSome) : k.initial = h.initial := by
-  induction run with
-  | done step => obtain ⟨_, _, _, _, adv, _⟩ := step; exact (advance_ok adv).2.2.2.2.1 has
-  | more step _ _ ih => obtain ⟨_, _, _, _, adv, _⟩ := step; obtain ⟨_, _, hid, _, keep, _⟩ := advance_ok adv; exact (ih (by simp [hid])).trans (keep has)
-private theorem Component.initial_receipt {p : Pull} {kind : Journal.RecordField} {k : RecordHeader} {a b : World} {cs : List Journal.RecordChunk} {bytes : ByteArray} (matched : p.matched) (run : Component p.route kind (.start p.route.position) {} a cs k bytes b) :
-    ∃ c, (∃ i j, Returns (p.reader p.attempt p.ordinal kind 0 maxChunkBytes p.serverBudget) i (.chunk c) j) ∧ k.initial = c.terminal := by
-  have headStep : ∀ {next h1 w1 c sz} (step : Step p.route kind (.start p.route.position) next {} h1 a w1 c sz), ∃ i j, Returns (p.reader p.attempt p.ordinal kind 0 maxChunkBytes p.serverBudget) i (.chunk c) j ∧ h1.initial = c.terminal ∧ h1.identity.isSome := by
-    intro _ _ w1 _ _ step; obtain ⟨_, _, call, dec, adv, _⟩ := step
-    have call0 : Returns (callRead p.route.endpoint p.route.deadline .blob p.route.authority (encodeBlobRequest p.route.attempt (.record p.route.ordinal kind) 0 maxChunkBytes)) a _ w1 := call
-    have dec0 : decodeBlobPayload p.route.attempt (.record p.route.ordinal kind) 0 p.route.budget _ = .ok (.record _) := dec
-    obtain ⟨_, _, _, _, _, i, j, resp⟩ := associated matched ⟨_, call0, dec0⟩; obtain ⟨_, _, hid, _, _, eq⟩ := advance_ok adv; exact ⟨i, j, resp, eq rfl, by simp [hid]⟩
-  cases run with
-  | done step => obtain ⟨i, j, resp, eq, _⟩ := headStep step; exact ⟨_, ⟨i, j, resp⟩, eq⟩
-  | more step _ rest => obtain ⟨i, j, resp, eq, has⟩ := headStep step; exact ⟨_, ⟨i, j, resp⟩, (rest.keeps_initial has).trans eq⟩
-/-- Only pairing, codec and storage correspondence are needed after a successful native qualified read. -/
-public theorem Pull.reconstructed {p : Pull} {a b : World} {refused : _root_.Grpc.Status} {tag : Option String} {result : PageWire.BytesResult} {snapshot binding report outcome : ByteArray}
-    (ok : Returns (readRecord p.endpoint p.deadline p.attempt p.ordinal (some p.id) p.clientBudget refused) a (.ok (tag, result)) b) (matched : p.matched) (sourceAt : p.stored .source snapshot binding) (reportAt : p.stored .report snapshot report)
-    (outcomeAt : ∀ first, (∃ i j, Returns (p.reader p.attempt p.ordinal .source 0 maxChunkBytes p.serverBudget) i (.chunk first) j) → first.terminal.isSome → p.stored .outcome snapshot outcome) :
-    ∃ first, (∃ i j, Returns (p.reader p.attempt p.ordinal .source 0 maxChunkBytes p.serverBudget) i (.chunk first) j) ∧ result = .page ⟨p.attempt, binding, p.ordinal, #[⟨p.ordinal, report⟩], first.terminal.map fun m => ⟨m.reportCount, outcome⟩⟩ := by
-  obtain ⟨_, _, trace, _⟩ := calls (r := p.route) ok; obtain ⟨_, _, first, _, _, _, _, _, readSource, readReport, _, _, path, _, rfl⟩ := trace
-  have sEq := readSource.exact matched sourceAt .start (by simp); have rEq := readReport.exact matched reportAt .start (by simp); obtain ⟨firstChunk, receipt, hKeep⟩ := readSource.initial_receipt matched; refine ⟨firstChunk, receipt, ?_⟩
-  rcases path with ⟨hOpen, rfl, rfl, _⟩ | ⟨_, _, readOutcome⟩
-  · rw [hKeep] at hOpen; rw [hKeep, hOpen, sEq, rEq]; rfl
-  · have oEq := readOutcome.exact matched (outcomeAt firstChunk receipt (by rwa [← hKeep])) .start (by simp); rw [← hKeep, sEq, rEq, oEq]; rfl
 
 end Hydra.Evaluator.Grpc.RecordRange
 end

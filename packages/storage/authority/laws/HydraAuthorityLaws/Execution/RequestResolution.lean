@@ -75,33 +75,6 @@ public theorem discharge_implication_iff (permitted : Request → Set (Id × Key
   ⟨fun imp r adm q => have ⟨_, only, nq⟩ := imp {r} (Set.singleton_subset_iff.mpr adm) ⟨r, Set.mem_singleton r, q⟩
     Set.mem_singleton_iff.mp only ▸ nq,
    fun imp _ sub ⟨r, seen, q⟩ => ⟨r, seen, imp r (sub seen) q⟩⟩
-/-- A qualifying evidence batch for one fixed source discharges exactly the
-requests permitting that source when the batch is nonempty. -/
-public theorem outstanding_at_fixed_source (permitted : Request → Set (Id × Key)) (accepted : Set Request)
-    (results : Set (Result Id Key Provenance Name Job Diagnostic)) (source : Id × Key)
-    (fixed : ∀ result ∈ results, (result.source.id, result.source.effectiveInputs) = source) :
-    outstanding permitted accepted results = accepted \ {request | results.Nonempty ∧ source ∈ permitted request} :=
-  congrArg (accepted \ ·) (Set.ext fun _ =>
-    ⟨fun ⟨r, s, q⟩ => ⟨⟨r, s⟩, fixed r s ▸ q⟩, fun ⟨⟨r, s⟩, p⟩ => ⟨r, s, (fixed r s).symm ▸ p⟩⟩)
-/-- Evidence from a run at a fixed source can meet an earlier recheck covered
-by that source and still leave a later accepted recheck outstanding. This
-holds even when the effective revision is permitted by both requests. -/
-public theorem earlier_run_leaves_recheck_outstanding [Preorder Id]
-    (cutoff : Request → Id) (inputs : Request → Set Key) (accepted : Set Request)
-    (results : Set (Result Id Key Provenance Name Job Diagnostic)) (source : Id × Key)
-    (fixed : ∀ result ∈ results, (result.source.id, result.source.effectiveInputs) = source)
-    (evidence : results.Nonempty) (current incoming : Request)
-    (currentAccepted : current ∈ accepted) (incomingAccepted : incoming ∈ accepted)
-    (meetsCurrent : cutoff current ≤ source.1) (currentInput : source.2 ∈ inputs current)
-    (beforeIncoming : source.1 < cutoff incoming) :
-    let permitted := fun request => {pair : Id × Key | cutoff request ≤ pair.1 ∧ pair.2 ∈ inputs request}
-    let remaining := outstanding permitted accepted results
-    current ∈ accepted \ remaining ∧ incoming ∈ remaining := by
-  intro permitted remaining
-  change current ∈ accepted \ outstanding permitted accepted results ∧ incoming ∈ outstanding permitted accepted results
-  rw [outstanding_at_fixed_source permitted accepted results source fixed]
-  exact ⟨⟨currentAccepted, fun s => s.2 ⟨evidence, meetsCurrent, currentInput⟩⟩,
-    ⟨incomingAccepted, fun a => (not_le_of_gt beforeIncoming) a.2.1⟩⟩
 
 end Hydra.JobsetRun
 
@@ -140,63 +113,6 @@ obligations at this observation. -/
 public abbrev outstandingWork (supports : SetRel Request Work) (permitted : Request → Set (Id × Key))
     (accepted : Set Request) (observed : Set (Evaluation.Result Id Key Provenance Name Job Diagnostic)) : Set Work :=
   supports.image (StandingDemand.outstanding permitted accepted observed)
-
-/-- Withdrawal and reconciliation commute at the level of request identities.
-Qualifying evidence and prior request attribution are unchanged. -/
-public theorem outstanding_withdraw (permitted : Request → Set (Id × Key)) (accepted withdrawn : Set Request)
-    (observed : Set (Evaluation.Result Id Key Provenance Name Job Diagnostic)) :
-    StandingDemand.outstanding permitted (accepted \ withdrawn) observed =
-      StandingDemand.outstanding permitted accepted observed \ withdrawn := by
-  simp only [StandingDemand.outstanding, Set.sdiff_sdiff, Set.union_comm]
-/-- A withdrawal can remove standing work only by removing every one of its
-outstanding reasons at the same evidence observation. -/
-public theorem outstandingWork_removed_iff (supports : SetRel Request Work)
-    (permitted : Request → Set (Id × Key)) (accepted withdrawn : Set Request)
-    (observed : Set (Evaluation.Result Id Key Provenance Name Job Diagnostic)) (work : Work) :
-    work ∈ outstandingWork supports permitted accepted observed \
-      outstandingWork supports permitted (accepted \ withdrawn) observed ↔
-      let priorReasons := reasons supports (StandingDemand.outstanding permitted accepted observed) work
-      priorReasons.Nonempty ∧ priorReasons ⊆ withdrawn := by
-  simp only [outstandingWork, outstanding_withdraw]
-  exact work_removed_iff supports (StandingDemand.outstanding permitted accepted observed) withdrawn work
-/-- Combining two evidence batches retains work with an accepted reason
-that survives both batches. The common reason is one request generation. -/
-public theorem mem_outstandingWork_union_iff (supports : SetRel Request Work)
-    (permitted : Request → Set (Id × Key)) (accepted : Set Request)
-    (left right : Set (Evaluation.Result Id Key Provenance Name Job Diagnostic)) (work : Work) :
-    work ∈ outstandingWork supports permitted accepted (left ∪ right) ↔
-      (reasons supports (StandingDemand.outstanding permitted accepted left) work ∩
-        reasons supports (StandingDemand.outstanding permitted accepted right) work).Nonempty := by
-  simp only [outstandingWork, StandingDemand.outstanding_union, mem_image_iff_reasons,
-    Set.nonempty_def, Set.mem_inter_iff, mem_reasons_iff]
-  exact ⟨fun ⟨r, ⟨l, ri⟩, j⟩ => ⟨r, ⟨l, j⟩, ri, j⟩, fun ⟨r, ⟨l, j⟩, ri, _⟩ => ⟨r, ⟨l, ri⟩, j⟩⟩
-/-- Two generations can justify the same item. Each evidence batch can
-leave a different reason active, while the union discharges both. -/
-public theorem work_projection_loses_reconciliation :
-    let evidence (id : Bool) : Evaluation.Result Bool Unit Unit Unit Unit Unit :=
-      ⟨⟨id, (), ()⟩, ⟨fun _ => some (.ok ()), Set.univ⟩⟩
-    let permitted (request : Bool) : Set (Bool × Unit) := {(request, ())}
-    let supports : SetRel Bool Unit := Set.univ
-    () ∈ outstandingWork supports permitted Set.univ {evidence false} ∧
-      () ∈ outstandingWork supports permitted Set.univ {evidence true} ∧
-      () ∉ outstandingWork supports permitted Set.univ ({evidence false} ∪ {evidence true}) := by
-  simp only [outstandingWork, SetRel.mem_image, StandingDemand.outstanding, StandingDemand.discharged,
-    Set.mem_sdiff, Set.mem_ofPred_eq, Set.mem_univ, Set.mem_singleton_iff, Set.mem_union, true_and, and_true]
-  refine ⟨⟨true, fun ⟨_, rfl, inc⟩ => Bool.noConfusion (Prod.mk.inj inc).1⟩,
-    ⟨false, fun ⟨_, rfl, inc⟩ => Bool.noConfusion (Prod.mk.inj inc).1⟩, fun ⟨req, still⟩ => ?_⟩
-  cases req <;> first | exact still ⟨_, Or.inl rfl, rfl⟩ | exact still ⟨_, Or.inr rfl, rfl⟩
-/-- Equal active generations and equal work sets can have different results
-after withdrawal. An implementation must retain evidence of who justifies
-the work to preserve this operation. -/
-public theorem work_projection_loses_withdrawal :
-    let shared : SetRel Bool Bool := {(false, false), (true, false), (true, true)}
-    let separate : SetRel Bool Bool := {(false, false), (true, true)}
-    shared.image Set.univ = separate.image Set.univ ∧
-      false ∈ shared.image (Set.univ \ {false}) ∧ false ∉ separate.image (Set.univ \ {false}) := by
-  refine ⟨?_, SetRel.mem_image.mpr ⟨true, by simp, by simp⟩, fun ⟨r, _, _⟩ => by cases r <;> simp_all⟩
-  ext w; rw [SetRel.mem_image, SetRel.mem_image]
-  exact ⟨fun _ => ⟨w, Set.mem_univ _, by cases w <;> simp⟩,
-    fun ⟨r, a, s⟩ => ⟨r, a, by simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at s; exact s.elim Or.inl (Or.inr ∘ Or.inr)⟩⟩
 
 end Hydra.StandingPolicy
 
@@ -315,14 +231,6 @@ public theorem resolve_unconfirmed (request : Request Principal Intent Time)
     [DecidableEq Claimant] [DecidableEq Reference]
     (state : Evidenced.State OperationId Claimant Descriptor Reference) :
     request.resolve policy attempt .unconfirmed state = (none, state) := by simp [resolve, propose, admits]
-/-- Reusing an observation as if it were about a different generation does
-not even reach the completion guard. -/
-public theorem resolve_wrong_generation (request : Request Principal Intent Time)
-    (policy : Policy Principal Intent Claimant Provenance Time Reference Failure)
-    (attempt : Attempt Claimant Provenance Time) (observed : WorkerObservation Reference Failure)
-    {OperationId Descriptor : Type*} [DecidableEq Claimant] [DecidableEq Reference]
-    (state : Evidenced.State OperationId Claimant Descriptor Reference) (different : attempt.key ≠ request.key) :
-    request.resolve policy attempt observed state = (none, state) := by simp [resolve, propose, admits, different]
 /-- Admitted evidence composes with the guarded commit. The authority keeps
 both the successful decision and the exact reference that the policy approved. -/
 public theorem resolve_committed (request : Request Principal Intent Time)
@@ -391,15 +299,6 @@ public theorem withdrawal_preserves_other_reason {Work : Type*}
     work ∈ supports.image (request.withdraw key principal active) := by
   rw [StandingPolicy.mem_image_iff_reasons, request.withdrawal_reasons key principal active supports work authorized]
   exact ⟨other, remaining, by simpa using different⟩
-/-- Even identical positive evidence can justify a request for a fresh input
-observation while failing the stronger request for a fresh execution. -/
-public theorem fresh_input_does_not_imply_fresh_execution :
-    let request : Request Unit Unit Nat := ⟨⟨0, 0⟩, (), (), some 2, none⟩
-    let attempt : Attempt Unit Unit Nat := ⟨request.key, (), 0, (), 2, some 1⟩
-    let policy : Policy Unit Unit Unit Unit Nat Unit Unit := ⟨fun _ _ _ => True, fun _ _ _ => False⟩
-    request.admits policy attempt (.success ()) ∧
-      ¬ ({ request with startNotBefore := some 2 } : Request Unit Unit Nat).admits policy attempt (.success ()) := by
-  simp [admits, fresh]
 
 /-- The provider may abstain. Every offered receipt
 must match the original interpretation, including refusal by the guard.
@@ -500,26 +399,6 @@ public theorem resolve_eq_of_mutual {OperationId Descriptor : Type*}
     provider.resolve rules a o state = original.resolve policy a o state := by
   by_cases yes : provider.admits rules a o <;> simp [resolve, propose, yes,
     by first | exact forward.admits a o yes | exact mt (back.admits a o) yes]
-/-- The same current claimant and assignment can authorize an answer
-under a relaxed start cutoff. Changing the owner under the same key
-also changes which withdrawal removes the reason for work. -/
-public theorem same_grant_changes_decision :
-    let k : Key := ⟨0, 0⟩
-    let original : Request Bool Unit Nat := ⟨k, false, (), some 2, some 2⟩
-    let provider : Request Bool Unit Nat := { original with principal := true, startNotBefore := none }
-    let initial : Evidenced.State Unit Unit Unit Bool := .empty
-    let s := ((initial.reserve k).grant k () ⟨(), none, ()⟩).2
-    let a : Attempt Unit Unit Nat := ⟨k, (), 0, (), 2, some 1⟩
-    let rules : Policy Bool Unit Unit Unit Nat Bool Unit := ⟨fun _ _ ref => ref = true, fun _ _ _ => False⟩
-    let accepted := provider.resolve rules a (.success true) s
-    original.withdraw k true {k} = {k} ∧ provider.withdraw k true {k} = ∅ ∧
-      original.resolve rules a (.success true) s = (none, s) ∧ s.read k = .pending ∧
-      accepted.1 = some .committed ∧ accepted.2.read k = .terminal (.succeeded true) := by
-  intro k original provider initial s a rules
-  have yes : provider.admits rules a (.success true) := by simp [admits, fresh, provider, original, a, rules]
-  have no : ¬ original.admits rules a (.success true) := by simp [admits, fresh, original, a]
-  simp only [resolve, propose, yes, no, ↓reduceIte]
-  refine ⟨?_, ?_, trivial, rfl, rfl, rfl⟩ <;> simp [withdraw, authorizesWithdrawal, original, provider]
 /-- Comparing one call at a common prestate does not suffice across a
 sequence. Abstaining on a failure permits a later success that conflicts
 with the original decision. No assumption about consistent reports is made. -/

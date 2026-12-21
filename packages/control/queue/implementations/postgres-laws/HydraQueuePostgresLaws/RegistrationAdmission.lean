@@ -200,16 +200,6 @@ namespace Identity
 
 section Identity
 
-/-- A successful reply uses the exact retained value in the point comparison. -/
-public theorem enrollment_checked {source writer : Tx} {c : Config} {call s item t}
-    (ok : checkedEnrollment source writer c call s = .ok (some item) t) :
-    let roster := scope source writer c
-    ∃ u, Enrollment.recover (ledger writer roster) roster call s = .ok (some item) u ∧
-      (PostgresAdmission.port (ledger writer roster) roster (read source c) 1 (fun _ => some item)).check call u =
-        .ok true t := by
-  apply Triple.of_ok ok; unfold checkedEnrollment; vcgen; all_goals try (exfalso; grind)
-  rename_i htrue h2 h3; cases htrue; cases h2; cases h3; exact ⟨_, by assumption, by assumption⟩
-
 /-- Successful reads execute the guarded source statement on a read-only
 transaction. Physical attachment of that connection remains external. -/
 public theorem executed {tx : Tx} {c : Config} {sql a reply b}
@@ -360,88 +350,6 @@ namespace Replan
 open NamedEvaluationMaterialization NamedRealizationConsumer.Postgres
 open RealizationHandoff (SelectedIntent)
 
-/-- A replacement grant at `nextAssign` is returned only after observing a
-pending held grant on `targetClaimant`, atomically fencing it as `.unused` in
-the launch journal, releasing its held slot, checking `admissible fallback`,
-and committing `store.grant` with `expected := some a` at `nextAssign = a + 1`. -/
-public theorem replanned_after_unused_retirement
-    {writer config history scope rule item key targetClaimant fallback admissible openPool}
-    {nextClaimant op nextAssign s t}
-    (ok : retireAndReplan writer config history scope rule item key targetClaimant
-      fallback admissible openPool s = .ok (.replanned nextClaimant op nextAssign) t) :
-    fallback = some nextClaimant ∧
-    ∃ o winIdx grant u journal store v w x y nextIdx,
-      ManagedObservation.Observed (writer · true) config history scope rule item key o s u ∧
-      o.winner = some (winIdx, grant) ∧
-      o.entry = .pending (some grant.row.assignment) ∧
-      grant.held = true ∧
-      grant.row.call.request.claimant = targetClaimant ∧
-      openPool targetClaimant u = .ok (journal, store) v ∧
-      journal.retire key
-        ⟨grant.row.call.operation, targetClaimant, grant.row.assignment, grant.row.call.request.descriptor⟩ v =
-        .ok .unused w ∧
-      store.release key grant.row.assignment w = .ok true x ∧
-      nextIdx ≠ winIdx ∧
-      (o.inputs nextIdx).call.request.claimant = nextClaimant ∧
-      (o.inputs nextIdx).call.operation = op ∧
-      admissible nextClaimant x = .ok true y ∧
-      store.grant key op {(o.inputs nextIdx).call.request with expected := some grant.row.assignment} y =
-        .ok (.grant (.recorded (.granted nextAssign))) t ∧
-      nextAssign = grant.row.assignment + 1 := by
-  apply Triple.of_ok ok; unfold retireAndReplan retireTarget retireUnused; vcgen
-  all_goals try (exfalso; grind)
-  · grind
-  · obtain ⟨rfl, rfl, rfl⟩ := Outcome.replanned.inj ‹_›; subst_vars
-    have hfound := of_decide_eq_true (Fin.find?_eq_some_iff.mp ‹Fin.findSome? _ = some _›).1
-    refine ⟨_, _, _, _, _, _, _, _, _, _, _, ManagedObservation.observedGroup ‹_›,
-      ‹_›, by grind, by grind, by grind, ‹_›, ‹_›, ‹_›, hfound.1, hfound.2, rfl, ‹_›, ‹_›, by grind⟩
-
-/-- A replacement grant after vanished-Pod loss is issued only after observing
-a pending held grant on `targetClaimant`, confirming the exact recorded worker
-instance equals `vanishedActor`, retiring the claim as `.claimed`
-(`retired-claimed`), recording external quiescence `evidence`, releasing the
-held slot, checking `admissible fallback`, and granting `nextAssign = a + 1`. -/
-public theorem replanned_after_claimed_loss {Actor : Type} [BEq Actor] [LawfulBEq Actor]
-    {writer config history scope rule item key targetClaimant} {vanishedActor : Actor}
-    {evidence fallback admissible openPool}
-    {nextClaimant op nextAssign s t}
-    (ok : retireClaimedAndReplan writer config history scope rule item key targetClaimant
-      vanishedActor evidence fallback admissible openPool s =
-        .ok (.replanned nextClaimant op nextAssign) t) :
-    fallback = some nextClaimant ∧
-    ∃ o winIdx grant u journal store readInstance managed perm
-      v₁ v₂ v₃ v₄ v₅ v₆ v₇ nextIdx,
-      ManagedObservation.Observed (writer · true) config history scope rule item key o s u ∧
-      o.winner = some (winIdx, grant) ∧
-      o.entry = .pending (some grant.row.assignment) ∧
-      grant.held = true ∧
-      grant.row.call.request.claimant = targetClaimant ∧
-      openPool targetClaimant u = .ok (journal, store, readInstance) v₁ ∧
-      journal.managed = some managed ∧
-      let d : GrantRecovery.Dispatch UInt64 UInt64 String :=
-        ⟨grant.row.call.operation, targetClaimant, grant.row.assignment, grant.row.call.request.descriptor⟩
-      managed.read key d v₁ = .ok (some perm) v₂ ∧
-      readInstance key d perm.identity v₂ = .ok (some vanishedActor) v₃ ∧
-      journal.retire key d v₃ = .ok .claimed v₄ ∧
-      managed.recordQuiet key d ⟨perm.identity, evidence⟩ v₄ = .ok true v₅ ∧
-      store.release key grant.row.assignment v₅ = .ok true v₆ ∧
-      nextIdx ≠ winIdx ∧
-      (o.inputs nextIdx).call.request.claimant = nextClaimant ∧
-      (o.inputs nextIdx).call.operation = op ∧
-      admissible nextClaimant v₆ = .ok true v₇ ∧
-      store.grant key op {(o.inputs nextIdx).call.request with expected := some grant.row.assignment} v₇ =
-        .ok (.grant (.recorded (.granted nextAssign))) t ∧
-      nextAssign = grant.row.assignment + 1 := by
-  apply Triple.of_ok ok; unfold retireClaimedAndReplan retireTarget retireClaimed; vcgen
-  all_goals try (exfalso; grind)
-  · grind
-  · simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at *
-    obtain ⟨rfl, rfl, rfl⟩ := ClaimedLossOutcome.replanned.inj ‹_›; subst_vars
-    have hfound := of_decide_eq_true (Fin.find?_eq_some_iff.mp ‹Fin.findSome? _ = some _›).1
-    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      ManagedObservation.observedGroup ‹_›, ‹_›, by grind, by grind, by grind,
-      ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, hfound.1, hfound.2, rfl, ‹_›, ‹_›, by grind⟩
-
 end Replan
 
 namespace Group
@@ -450,31 +358,6 @@ open NamedEvaluationMaterialization NamedRealizationConsumer.Postgres
 open RealizationHandoff (SelectedIntent)
 
 local notation "Consumer" => NamedRealizationConsumer.Postgres.ManagedWarm.Owner
-
-/-- A selected lane comes either from a single-lane group or uniquely from the
-lane in a shared fleet whose embedded report policy bytes match `item.evidence`. -/
-public theorem selectLane_exact {lanes : Array Lane} {item : SelectedIntent} {lane : Lane}
-    (ok : selectLane lanes item = .ok lane) :
-    lanes = #[lane] ∨
-    ∃ hex, policyHex item = .ok hex ∧
-      lanes.filter (fun l => l.policyBytes.any (fun bytes => Hydra.Sql.encodeBlob bytes == hex)) = #[lane] := by
-  unfold selectLane at ok
-  rcases hlist : lanes.toList with _ | ⟨a, _ | ⟨b, tail⟩⟩
-  · simp [hlist, Bind.bind, Except.bind] at ok; cases h : policyHex item <;> simp [h] at ok
-  · simp [hlist] at ok; cases ok; exact .inl (Array.ext' (by simpa using hlist))
-  · right; simp [hlist, Bind.bind, Except.bind] at ok
-    cases h : policyHex item <;> simp [h] at ok
-    rename_i hex
-    have hfilt_eq : (lanes.filter fun l =>
-        l.policyBytes.any (fun bytes => Hydra.Sql.encodeBlob bytes == hex)).toList =
-        (a :: b :: tail).filter (fun l =>
-          l.policyBytes.any (fun bytes => Hydra.Sql.encodeBlob bytes == hex)) := by
-      rw [← hlist, Array.toList_filter]
-    rw [← hfilt_eq] at ok
-    rcases hfilt : (lanes.filter fun l =>
-        l.policyBytes.any (fun bytes => Hydra.Sql.encodeBlob bytes == hex)).toList with _ | ⟨x, _ | _⟩ <;>
-      rw [hfilt] at ok <;> cases ok
-    exact ⟨hex, rfl, Array.ext' (by simpa using hfilt)⟩
 
 variable {g : Group} {row : HeldPage.Row} {s t : World}
 
@@ -614,62 +497,6 @@ public theorem Delivered.scheduled {link : Postgres.ManagedWarm.GroupLink} {rend
 superseded holds make no such observation. -/
 public def Active (g : Group) (owner : Consumer) (row : HeldPage.Row) (s t : World) : Prop :=
   NamedRealizationConsumer.Postgres.ManagedWarm.visit (g.checkedOwner owner) g.config.pin row s = .ok .active t
-
-open NamedRealizationConsumer.Postgres.ManagedWarm in
-/-- Recover the original grant before connection and the actual bind
-through that connection. The same check applies whenever the client
-returns a reply to another command. -/
-public theorem active_dispatch (ok : g.Active owner row s t) :
-    ∃ grant : WorkerDispatch.Grant, ∃ client a b c d e before,
-      owner.store.lookupGrantReceipt row.call.key row.call.operation row.call.request a =
-        .ok (some (.recorded (.granted row.assignment))) b ∧
-      owner.store.read grant.handle.key b = .ok before c ∧
-      (g.checkedOwner owner).connect g.config.pin row grant.handle c = .ok client d ∧
-      g.Delivered owner row grant.handle .bind (.binding .bound) d e ∧
-      ∀ h cmd reply u v, WorkerDispatch.Sent client h cmd reply u v →
-        h = grant.handle ∧ g.Delivered owner row h cmd reply u v := by
-  apply Triple.of_ok ok; unfold NamedRealizationConsumer.Postgres.ManagedWarm.visit; vcgen
-  all_goals try (exfalso; grind)
-  subst_vars
-  obtain ⟨e, _, _, bound, _⟩ := WorkerDispatch.advance_observed ‹_›
-  obtain ⟨_, delivered⟩ := command_checked ‹_› bound
-  obtain ⟨_, receipt, dispatch⟩ := (WorkerDispatch.recover_iff ..).mp ‹_›
-  cases (congrArg (fun h : Control.DispatchHandle => h.dispatch.assignment) (dispatch.symm.trans delivered.1))
-  exact ⟨_, _, _, _, _, _, _, _, receipt, ‹_›, ‹_›, delivered, fun _ _ _ _ _ sent => command_checked ‹_› sent⟩
-
-/-- In cold grouped mode (`g.admissible = some check`), accepting an offer for
-admission still recovers the original realization enrollment, resolves the lane,
-authenticates the evaluator transfer, observes an undecided grouped placement,
-verifies that the configured owner supports the work, and requires `check
-owner.claimant` to return `true`. Live dispatch (`active_dispatch`) still
-requires `checkedOwner` and `owner.challenge`. -/
-public theorem eligible_cold {g : Group} {check : UInt64 → IO Bool} {call : Decision.Call}
-    {s t : World} (cold : g.admissible = some check) (ok : g.eligible call s = .ok true t) :
-    call.request.expected.isNone ∧ ¬isEvaluationRequest call.key.request ∧
-    ∃ item lane u v w,
-    ∃ o : ManagedObservation.Observation lane.rule g.config.limits item call.key,
-    ∃ i : Fin lane.rule.placements.size, ∃ owner : Consumer, ∃ desc work,
-      let scope := Identity.scope g.writer g.writer g.config .managedWarm
-      Enrollment.recover (Identity.ledger g.writer scope) scope (ManagedObservation.originalCall call) s =
-        .ok (some ⟨.realization item, (o.inputs i).id, (o.inputs i).worker⟩) u ∧
-      selectLane g.lanes item = .ok lane ∧
-      lane.authenticate item call.key u = .ok () v ∧
-      ManagedObservation.Observed (g.writer · true) g.config g.history g.scope lane.rule
-        item call.key o v w ∧
-      (o.inputs i).call.operation = call.operation ∧
-      (o.views i).winner.isNone ∧ (o.views i).receipt.isNone ∧
-      g.owners.find? (·.claimant == call.request.claimant) = some owner ∧
-      Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor = .ok (desc, work) ∧
-      owner.supports work = true ∧
-      check owner.claimant w = .ok true t := by
-  apply Triple.of_ok ok; unfold Group.eligible Group.comparison Group.ownerFor; rw [cold]; vcgen
-  · simp only [Bool.or_eq_true, not_or, Bool.not_eq_true, Option.isNone_iff_eq_none] at *; simp_all
-  · simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at *; simp_all
-  · subst_vars; simp only [Bool.or_eq_true, Bool.and_eq_true, not_or, Bool.not_eq_true, Option.isNone_iff_eq_none, beq_iff_eq] at *
-    rename_i expected item hexp hlane _ _ hauth _ hobs i hfind hown desc work hinterp hsupp _ hrec hchk _ h1 h2
-    rcases expected with ⟨_, _, _⟩; dsimp only at hexp h1; subst hexp; rw [← h1.1, ← h1.2] at hrec
-    exact ⟨item, _, _, _, _, _, i, owner, desc, work, hrec, hlane, hauth, ManagedObservation.observedGroup hobs,
-      (Fin.find?_eq_some_iff.mp hfind).1 |> of_decide_eq_true, h2.1, h2.2, hown, hinterp, hsupp, hchk⟩
 
 end Group
 

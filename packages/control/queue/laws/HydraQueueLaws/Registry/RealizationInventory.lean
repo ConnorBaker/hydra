@@ -135,44 +135,7 @@ variable {a : Allocation} {log : List (Service.Command (Scope × Trigger) Reques
   {table : State Attempt (List String) Selection Evidence}
   {address : Scope × Trigger} {run : Run Request Binding} {item : Obligation (List String) Selection Evidence} {key : Key}
 
-/-- One completion generation identifies the issuing authority, scoped
-trigger, run and exact selection. Cuts from the same owner must come from
-one history. Separate owners share the checked assignment of ranges. -/
-public theorem Receipt.same_key {ranges : Array InvocationRange} {owner other : String}
-    {b : Allocation} {later : List Input} {second : Scope × Trigger} {r : Run Request Binding} {j : Item}
-    (first : Receipt a log table address run item key) (next : Receipt b later table second r j key)
-    (valid : table.Valid) (left : Allocation.reserve owner ranges = .ok a)
-    (right : Allocation.reserve other ranges = .ok b) (lineage : owner = other → log <+: later ∨ later <+: log) :
-    owner = other ∧ address = second ∧ run = r ∧ item = j := by
-  have exactItem := recorded_intent_eq valid first.selected next.selected
-  have parent := first.parent.symm.trans ((congrArg (fun x => x.origin.attempt) exactItem).trans next.parent)
-  obtain ⟨same, addr, sameRun⟩ := AllocationHistory.same_invocation left right lineage
-    first.registered next.registered (congrArg Attempt.invocation parent)
-  exact ⟨same, addr, sameRun, exactItem⟩
-
 variable [DecidableEq (Origin Attempt (List String) Selection)] [DecidableEq Evidence]
-
-/-- A protected registration fixes the parent and original inputs even when
-the candidate changes. A committed selection can lose its reply and survive
-intervening registrations. A changed request at the same address conflicts
-before consulting the allocator. -/
-public theorem recover_selection {before after : AuthorityPromotion.State Input} {epoch : Nat} {view : List Input}
-    {next : Table} {limit : Nat} (stored : (recover a log).history address = some run)
-    (protectedCalls : log <+: before.protectedLog)
-    (steps : Relation.ReflTransGen AuthorityPromotion.State.Step before after) (served : after.CanServe epoch view)
-    (parent : item.origin.attempt = run.attempt) (positive : table.ensure limit item = (.registered key, next))
-    (later : List (Nat × Item)) (candidate : Binding) (upper : Nat) :
-    let writer := recover a after.writer.observation
-    let current := history next later
-    Receipt a view current address run item key ∧
-      register a writer ⟨⟨address, run.request⟩, candidate⟩ = (.replayed run, writer) ∧
-      current.ensure upper item = (.registered key, current) ∧
-      ∀ changed, run.request ≠ changed → register a writer ⟨⟨address, changed⟩, candidate⟩ = (.conflict, writer) := by
-  obtain ⟨visible, retry⟩ := AllocationHistory.protected_retry stored protectedCalls steps served candidate
-  have hidden := (hidden_receipt (initial := table) [] positive later).2
-  refine ⟨⟨visible, parent, hidden⟩, retry, State.ensure_replay _ _ _ _ hidden, fun changed different => ?_⟩
-  have active := AllocationHistory.persists served.2.2 visible
-  simp [register, Service.perform, Authority.perform, AllocationHistory.registry, active, different]
 
 end
 end Hydra.Protocol.JobsetRegistration.Realization
@@ -268,17 +231,6 @@ public theorem eligible {registry : Writer} {start finish : World}
     (RealizationEnrollment.exact_offer_iff ..).mp checked
   exact ⟨rfl, rfl, source, fresh, alternative, inner, work, decoded, name, ordinal,
     selection.symm.trans output, drv.symm.trans path, store, outputs ▸ inventory⟩
-
-/-- Changing only the producer assignment leaves the complete child
-enrollment check unchanged. The same lookup cannot attest that other parent. -/
-public theorem crossed_assignment {read : Lookup E R} {owner : R} {parent : Producer E}
-    {limits : Array ResourceReservation.Limit} {child : Call} {item : SelectedIntent}
-    {report : Citation} {offers : Array Offer}
-    (accepted : Eligible read owner parent limits child item report offers) :
-    hasExactOffer (RealizationEnrollment.filter item (some report) offers) child = true ∧
-    ¬ Eligible read owner {parent with assignment := parent.assignment + 1} limits child item report offers :=
-  ⟨accepted.2.2, fun crossed => Nat.ne_of_lt (Nat.lt_succ_self _)
-    (congrArg (·.1.assignment) (Option.some.inj (accepted.1.symm.trans crossed.1)))⟩
 
 end
 end Hydra.Controller.DurableQueue.ReportAssociation

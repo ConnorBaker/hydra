@@ -106,25 +106,6 @@ public theorem recover (owed : first.sender row.id = some ⟨row.binding, none�
     · obtain ⟨sender, inbox⟩ := projections (.single step)
       exact .inr ⟨Runtime.retained (Writer.updates sender) receipt, Inbox.present (row := row) stored inbox⟩
 
-/-- The deployed retention check can read the journals at different
-times. For a previously pending row, its positive result is equivalent
-to an exact sender receipt at the first read and the original route. -/
-public theorem retained_iff {later : Cut} {publisher recipient : Ledger} {history : String} {sub : Subscriber} {s u t : World}
-    (owed : first.sender row.id = some ⟨row.binding, none⟩) (steps : Path first last) (between : Path last later)
-    (lookup : publisher.lookup row.id s = .ok (last.sender row.id) u)
-    (read : recipient.lookup row.id u = .ok (later.inbox row.id) t) :
-    BuildDecisions.retained publisher (BuildDecisions.receiver history sub recipient) row s = .ok true t ↔
-      row.id.1.history = history ∧ row.id.2 = sub ∧ row.binding.destination = sub ∧
-      last.sender row.id = some ⟨row.binding, some row⟩ := by
-  rw [BuildDecisions.retained_iff]
-  refine ⟨fun ⟨source, route, target, _, _, found, _⟩ =>
-      ⟨source, route, target, by have eq := lookup.symm.trans found; injection eq⟩,
-    fun ⟨source, route, target, ack⟩ => ?_⟩
-  rcases recover (row := row) owed steps with pending | ⟨_, stored⟩
-  · simp [ack] at pending
-  obtain ⟨downstream, kept⟩ := Inbox.present (row := row) stored (projections between).2
-  exact ⟨source, route, target, u, downstream, ack ▸ lookup, kept ▸ read⟩
-
 private theorem settled_of_ack {v : Visit row} {s : History}
     (inv : v.state = s) (ack : s row.id = some ⟨row.binding, some row⟩) : v.Settled := by
   obtain ⟨_, _, read, full, unique⟩ := v.inventory
@@ -342,39 +323,6 @@ public theorem service (v : Visit row) (target : row.binding.destination = row.i
   · rw [ack] at lookup; rw [EIO.toBaseIO_eq_ok.mpr (Writer.recheck lookup _)] at run; cases run
     exact ⟨prior.trans (after ack), Runtime.retained (Writer.updates (projections (after ack)).1) ack,
       Inbox.present (row := row) admitted (projections (after ack)).2, .inl hit⟩
-
-/-- The deposit returns but its confirming read fails. A replacement whose
-inventory still owes this row can meet a peer receipt or confirm the existing
-deposit. Neither case requires a processing receipt. If already recorded at
-restart, that separate receipt survives this visit. -/
-public theorem confirmation_retry (v retry : Visit row) {s a b c : World} {cause : IO.Error} {next : Cut}
-    (target : row.binding.destination = row.id.2) (pos : Position v s)
-    (owed : first.sender row.id = some ⟨row.binding, none⟩) (fresh : first.inbox row.id = none)
-    (lookup : (sender v).lookup row.id s = .ok (first.sender row.id) a)
-    (deposit : (inbox v).record row a = .ok (first.inbox.record row.id row.binding).1 b)
-    (failed : (inbox v).lookup row.id b = .error cause c)
-    (continued : Path {first with inbox := (first.inbox.record row.id row.binding).2} next)
-    (inventory : retry.state = next.sender) (pending : next.sender row.id = some ⟨row.binding, none⟩)
-    (available : Available retry next last) :
-    (row.id, .error cause) ∈ v.results ∧ Path first last ∧ next.inbox.record row.id row.binding = (.replayed, next.inbox) ∧
-    last.sender row.id = some ⟨row.binding, some row⟩ ∧ Admitted last.inbox row ∧
-    (∀ receipt, next.inbox row.id = some ⟨row.binding, some receipt⟩ → last.inbox row.id = some ⟨row.binding, some receipt⟩) ∧
-    ((row.id, .ok .alreadyAcknowledged) ∈ retry.results ∨
-      ∃ start u w reply, Position retry start ∧ (sender retry).lookup row.id start = .ok (some ⟨row.binding, none⟩) u ∧
-        (inbox retry).record row u = .ok .replayed w ∧ (reply = .recorded ∨ reply = .replayed) ∧
-        (row.id, .ok (.acknowledgement reply)) ∈ retry.results) := by
-  have admitted : Admitted next.inbox row := Inbox.present (row := row)
-    ⟨none, by simp [TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, fresh]⟩ (projections continued).2
-  obtain ⟨after, acknowledged, stored, result⟩ := service retry target inventory pending available
-  refine ⟨error_at v pos (t := c) (by
-        rw [handler_routed v target]
-        exact Inbox.confirmation_error (owed ▸ lookup) deposit (.inl (by simp [TwoStageLedger.Keyed.State.record, fresh])) failed),
-    (continued.head (.recipient first _ (.record _ row))).trans after,
-    (replacement retry owed fresh continued inventory).1, acknowledged, stored,
-    fun _ known => Runtime.retained (projections after).2 known, ?_⟩
-  rcases result with peer | ⟨start, u, w, reply, position, read, record, ok, hit⟩
-  · exact .inl peer
-  · exact .inr ⟨start, u, w, reply, position, read, record admitted, ok, hit⟩
 
 /-- The primitive contract is inhabited on the existing gateway example.
 A replaying inbox and responsive sender allow settlement. Keeping the
@@ -1012,18 +960,6 @@ private theorem Swap.preserve {l r : List Call} (swap : Swap l r) (worker : Nat)
     simp only [Prod.map_fst, Prod.map_snd, id_eq, observe] at p q
     simp only [execute_cons, Prod.map, id_eq, observe, List.filter_cons, p, q]
 
-/-- Compare *two* authorized linearizations. Different SQL clients can
-serve each. The initial pair of histories and the two scopes must agree. -/
-public theorem substitute {publisher recipient : Nat → Client} {x y : Snapshot} {left right : List Answer}
-    (fmt : Format) (first : Trace route a left b) (second : Trace {route with publisher, recipient} x right y)
-    (initial : a.cut = x.cut) (order : Relation.ReflTransGen Swap (left.map Prod.fst) (right.map Prod.fst)) (worker : Nat) :
-    observe worker left = observe worker right ∧ b.cut = y.cut := by
-  have equal {l r : List Call} (moves : Relation.ReflTransGen Swap l r) :
-      (execute write a.cut l).map (observe worker) id = (execute write a.cut r).map (observe worker) id := by
-    induction moves with | refl => rfl | tail _ swap ih => exact ih.trans (swap.preserve worker a.cut)
-  have result := equal order; rw [(first.refines fmt).1, initial, (second.refines fmt).1] at result
-  exact Prod.mk.inj result
-
 /-- An isolated caller can win both writes. -/
 public theorem isolated (c : Cut) (r : Row) (w : Nat)
     (owed : c.sender r.id = some ⟨r.binding, none⟩) (fresh : c.inbox r.id = none) :
@@ -1031,16 +967,6 @@ public theorem isolated (c : Cut) (r : Row) (w : Nat)
       [(⟨w, .deposit, r⟩, .recorded), (⟨w, .submit, r⟩, .recorded)] := by
   simp [execute_cons, write, TwoStageLedger.Keyed.State.record,
     TwoStageLedger.Keyed.State.acknowledge, owed, fresh]; rfl
-
-/-- When the first depositor pauses, a second worker can win the
-acknowledgement. The two first writes need not belong to one caller. -/
-public theorem split_winners (c : Cut) (r : Row) (w v : Nat)
-    (owed : c.sender r.id = some ⟨r.binding, none⟩) (fresh : c.inbox r.id = none) :
-    (execute write c [⟨w, .deposit, r⟩, ⟨v, .deposit, r⟩, ⟨v, .submit, r⟩, ⟨w, .submit, r⟩]).1 =
-      [(⟨w, .deposit, r⟩, .recorded), (⟨v, .deposit, r⟩, .replayed),
-       (⟨v, .submit, r⟩, .recorded), (⟨w, .submit, r⟩, .replayed)] := by
-  simp [execute_cons, write, TwoStageLedger.Keyed.State.record,
-    TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, owed, fresh]; rfl
 
 private theorem needs_empty (c : Cut) (calls : List Call) (r : Row) (w : Nat)
     (won : (⟨w, .deposit, r⟩, .recorded) ∈ (execute write c calls).1) : c.inbox r.id = none := by
@@ -1080,14 +1006,6 @@ public theorem exclusive (c : Cut) (calls : List Call) (r : Row) (w v : Nat)
     · exact (unique _ _ a b).elim
     · exact (unique _ _ b a).elim
     · exact ih _ a b
-
-/-- Swapping independent storage effects can invalidate the protocol.
-An acknowledgement at the empty inbox cut has no authorized path. -/
-public theorem missing_admission (c : Cut) (r : Row) (w : Nat)
-    (owed : c.sender r.id = some ⟨r.binding, none⟩) (fresh : c.inbox r.id = none) :
-    ¬ Path c (write c ⟨w, .submit, r⟩).2 := by
-  intro path; have h := recover owed path
-  simp [write, TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, owed, Admitted, fresh] at h
 
 end Interleaving
 
@@ -1312,73 +1230,6 @@ public theorem cold (fmt : Format) (run : Round row initial) (retry : Round row 
   rcases status with ⟨empty, _⟩ | ⟨_, eq⟩
   · obtain ⟨_, stored⟩ := replay yes; simp [stored] at empty
   · exact eq
-
-/-- A peer completes the same delivery after the independent observation.
-The first effect determines the peer's deposit status. The replacement
-sweep omits the settled key, while a direct replay returns the original
-occurrence and preserves the consumer's separate receipt. The supplied
-order concerns effects and does not order the two sweep returns. -/
-public theorem peer_settled (fmt : Format) (run : Round row initial) (peer : Round row observed)
-    (reopened : Round row restart) (target : row.binding.destination = row.id.2)
-    (failure : Failure run before observed cause committed u v)
-    (ready : ∀ start, Position peer.visit start → Contact peer observed last start)
-    {processed : Snapshot} {receipt : Row} (work : Between last.tables processed.tables)
-    (consumer : processed.cut.inbox row.id = some ⟨row.binding, some receipt⟩)
-    (gap : Between processed.tables restart.tables) {recipient : Client}
-    (again : Record recipient inboxScope restart.tables.inbox after restart.cut.inbox row s a) :
-    let deposit : WriteResult := if committed then .replayed else .recorded
-    (row.id, .error cause) ∈ run.results ∧ (row.id, .ok (.acknowledgement .recorded)) ∈ peer.results ∧
-    (∃ start finish, Position peer.visit start ∧ Confirmed peer deposit start finish) ∧
-    Trace (clients peer) observed [(⟨0, .deposit, row⟩, deposit), (⟨0, .submit, row⟩, .recorded)] last ∧
-    last.cut = ⟨(before.cut.sender.acknowledge row.id row.binding row).2, (before.cut.inbox.record row.id row.binding).2⟩ ∧
-    Path initial.cut restart.cut ∧ reopened.visit.Settled ∧
-    restart.cut.inbox row.id = some ⟨row.binding, some receipt⟩ ∧
-    restart.cut.inbox.record row.id row.binding = (.replayed, restart.cut.inbox) ∧
-    (recipient.store inboxScope).record row s = .ok .replayed a ∧
-    (BuildDecisions.receiver row.id.1.history row.id.2 (recipient.store inboxScope)).deliver row s =
-      .ok (some row) a ∧ after = restart.tables.inbox := by
-  obtain ⟨_, _, same, owed, _⟩ := distinguish fmt run target failure
-  have empty (no : committed = false) : observed.cut.inbox row.id = none := by rw [same, no]; exact failure.fresh
-  obtain ⟨error, answer, path, settled, _, _, start, finish, reply, pos, confirmed, status, forced, trace⟩ :=
-    cold fmt run peer target failure .refl .refl owed (fun no => .inl (empty no)) ready
-  have result : reply = if committed then TwoStageLedger.Keyed.WriteResult.replayed else .recorded := by
-    cases eq : committed with
-    | true => exact forced eq
-    | false => rcases status with ⟨_, fresh⟩ | ⟨⟨_, present⟩, _⟩ <;> [exact fresh; (rw [empty eq] at present; contradiction)]
-  subst reply
-  have journals : last.cut = ⟨(before.cut.sender.acknowledge row.id row.binding row).2, (before.cut.inbox.record row.id row.binding).2⟩ := by
-    rw [← show _ = last.cut from congrArg Prod.snd (trace.refines fmt).1]
-    change Cut.mk (observed.cut.sender.acknowledge row.id row.binding row).2 (observed.cut.inbox.record row.id row.binding).2 = _
-    rw [same]; cases committed <;> simp [post, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, failure.fresh]
-  have suffix := (interval fmt last.model work).trans (interval fmt processed.model gap)
-  have kept := Runtime.retained (projections (interval fmt processed.model gap)).2 consumer
-  have replay : restart.cut.inbox.record row.id row.binding = (.replayed, restart.cut.inbox) := by
-    simp [TwoStageLedger.Keyed.State.record, kept]
-  have returned : (recipient.store inboxScope).record row s = .ok .replayed a := by simpa only [replay] using again.answer
-  refine ⟨error, answer, ⟨start, finish, pos, confirmed⟩, trace, journals, path.trans suffix,
-    settled_of_ack rfl (Runtime.retained (Writer.updates (projections suffix).1) settled), kept, replay, returned, ?_, ?_⟩
-  · simp only [BuildDecisions.receiver, Subscribers.receiver, beq_self_eq_true, Bool.and_self, ite_true, target, Inbox.receiver]
-    rw [EIO.bind_of_ok _ returned]; exact EIO.pure_eq _ _
-  · rw [again.effect]; have raw := (restart.model.recipient.record fmt.key fmt.destination fmt.payload row).1
-    rw [replay] at raw; unfold TwoStageLedger.Keyed.State.record at raw ⊢; split at raw <;> first | contradiction | rfl
-
-/-- Even a reader of both complete later journals cannot decide which
-attempt first deposited the row. After no effect a peer can fill the
-slot. After a hidden commit no peer action is necessary. -/
-public theorem peer_fill (c : Cut) (r : Row) (fresh : c.inbox r.id = none) :
-    let later := post c r true
-    post c r false ≠ later ∧
-    Path (post c r false) later ∧ Path (post c r true) later ∧
-    later.inbox.record r.id r.binding = (.replayed, later.inbox) ∧
-    ¬ ∃ infer : Cut → Bool, ∀ committed cut,
-      Path (post c r committed) cut → infer cut = committed := by
-  intro later
-  have filled : Path (post c r false) later := .single (.recipient c _ (.record _ r))
-  have stored : later.inbox r.id = some ⟨r.binding, none⟩ := by
-    simp [later, post, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, fresh]
-  refine ⟨fun eq => by rw [← eq] at stored; simp [post, fresh] at stored,
-    filled, .refl, by simp [TwoStageLedger.Keyed.State.record, stored],
-    fun ⟨infer, correct⟩ => by have w := (correct false later filled).symm.trans (correct true later .refl); contradiction⟩
 
 end Retry
 

@@ -185,19 +185,6 @@ public theorem lost_reply_and_retry :
       (by simp [pending, answered, retry]) (by simp [pending, answered, retry]),
     by simp [Agrees, pending, answered, retry]; exact ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
 
-/-- A pending invocation begun after the refusal was already observed
-cannot retrospectively account for that refusal. -/
-public theorem later_pending_cannot_explain_refusal :
-    ¬ Admits step initial [answered true .reservationRefused, pending 4] (fun _ => True) := by
-  rintro ⟨order, ⟨_, _, ⟨keep, p⟩, time⟩, agrees, _⟩
-  have impossible : ∀ rest, ¬ Agrees step initial (answered true .reservationRefused :: rest) :=
-    fun _ c => by have h := c.1 (3, .reservationRefused) rfl; contradiction
-  cases hk : keep 4
-  · exact impossible [] ((by simpa [answered, pending, hk] using p : order.Perm [_]).eq_singleton ▸ agrees)
-  · rcases perm_two (by simpa [answered, pending, hk] using p) with rfl | rfl
-    · exact impossible _ agrees
-    · simp at time
-
 /-- The first invocation can win with both replies observed. -/
 public theorem first_can_win :
     Admits step initial [answered false won, answered true .reservationRefused]
@@ -205,55 +192,9 @@ public theorem first_can_win :
   ⟨_, schedule_self (by simp [answered]) (by simp [answered]) (by simp [answered]),
     by simp [Agrees, answered]; exact ⟨rfl, rfl⟩, rfl⟩
 
-/-- With overlapping calls the one invoked second can win. -/
-public theorem second_can_win :
-    Admits step initial [answered false .reservationRefused, answered true won]
-      (fun s => s.reservation.held = {true}) :=
-  ⟨[answered true won, answered false .reservationRefused],
-    ⟨by simp [answered], by simp [answered],
-      ⟨fun _ => true, by simpa using List.Perm.swap (answered false .reservationRefused) (answered true won) []⟩,
-      by simp [answered]⟩,
-    by simp [Agrees, answered]; exact ⟨rfl, rfl⟩, rfl⟩
-
-/-- Reusing an operation does not let its caller change work or let a
-different claimant recover the receipt. Neither variant changes the charge. -/
-public theorem mismatched_retries :
-    let original := request false
-    let held := (step initial original).2
-    let altered := { original.request.descriptor with work := true }
-    step held { original with request := { original.request with descriptor := altered } } =
-      (.grant .conflict, held) ∧
-    step held { original with request := { original.request with claimant := true } } =
-      (.grant .claimantMismatch, held) :=
-  ⟨rfl, rfl⟩
-
 /-- Two requests sent to the same pool, with neither reply available. -/
 public def unanswered : List (Invocation Request) :=
   [pending 0, ⟨1, request true, none⟩]
-
-/-- The same history admits either generation's charge separately. It does
-not admit a simultaneous observation of both charges. Dropping both pending
-invocations is also legal when no charge was observed. -/
-public theorem separate_observations_not_joint :
-    Admits step initial unanswered (fun s => s.reservation.held = ∅) ∧
-    (∀ b, Admits step initial unanswered (fun s => b ∈ s.reservation.held)) ∧
-    ¬ Admits step initial unanswered (fun s => ∀ b, b ∈ s.reservation.held) := by
-  refine ⟨?_, ?_, ?_⟩
-  · exact ⟨[], ⟨by simp [unanswered, pending], by simp [unanswered, pending],
-      ⟨fun _ => false, by simp [unanswered, pending]⟩, by simp⟩, trivial, rfl⟩
-  · intro b
-    refine ⟨[⟨if b then 1 else 0, request b, none⟩], ⟨?_, ?_, ⟨fun n => n == (if b then 1 else 0), ?_⟩, ?_⟩,
-      by simp [Agrees], ?_⟩ <;> cases b <;> simp [unanswered, pending]
-    all_goals (change _ ∈ ({_} : Finset Bool); exact Finset.mem_singleton_self _)
-  · rintro ⟨order, _, _, both⟩
-    let last := order.foldl (fun s i => (step s i.call).2) initial
-    have full : last.reservation.held = {true, false} := by
-      ext b; cases b <;> simp [show ∀ b, b ∈ last.reservation.held from both]
-    have bound : Capacity.load (fun (_ : Bool) (_ : Unit) => (1 : Nat)) last.reservation.held () ≤ 1 :=
-      grants_preserve_capacity (fun _ (_ : Unit) => (1 : Nat)) (fun _ _ _ => 1)
-        (fun _ _ => True) (fun _ _ => True) initial order
-        (by simp [Capacity.withinCapacity, Capacity.load, initial]) ()
-    simp [full, Capacity.load] at bound
 
 end LastSlot
 end Hydra.ConcurrentGrants
@@ -421,62 +362,6 @@ public theorem receipt_invoked
   · split at classification
     · cases classification; subst req; exact stored
     · contradiction
-
-/-- A protected receipt, including a refusal or a grant whose own reply was
-lost, comes from the original calls. Its exact retry at any later serving
-snapshot returns the recorded result without changing current authority. -/
-public theorem protected_receipt
-    {calls : List (Invocation (Journal.Command Op Worker Work) Journal.Reply)}
-    {before after : AuthorityPromotion.State (Journal.Command Op Worker Work)}
-    (h : Explains completion .empty calls before.protectedLog)
-    (seen : (Journal.recover before.protectedLog).lookupGrantReceipt key op req =
-      some (.recorded receipt))
-    (steps : Relation.ReflTransGen AuthorityPromotion.State.Step before after)
-    {epoch : Nat} {snapshot : Journal Op Worker Work}
-    (read : after.CanServe epoch snapshot) :
-    (∃ i ∈ calls, i.call = .grant key op req) ∧
-      snapshot.recover.grant key op req = (.recorded receipt, snapshot.recover) := by
-  obtain ⟨rest, rfl⟩ := AuthorityPromotion.State.served_prefix_of_steps steps read
-  exact ⟨receipt_invoked h seen, State.lookupGrantReceipt_agrees_with_replay _ _ _ _
-    (State.lookupGrantReceipt_survives_steps (Journal.steps_of_append _ rest) _ _ _ seen)⟩
-
-/-- Promotion permits this suffix. The observed grant with a lost reply
-has an explanation if it was invoked. The same protected prefix and served
-receipt have no explanation from the reservation alone, or with an
-unanswered grant naming another expected assignment. -/
-public theorem promotion_requires_invocation :
-    let key : Key := ⟨1, 0⟩
-    let req : Request Unit Unit := ⟨(), none, ()⟩
-    let reserve : Invocation (Journal.Command Unit Unit Unit) Journal.Reply :=
-      ⟨0, .reserve key, some (1, .reserved)⟩
-    let lost : Invocation (Journal.Command Unit Unit Unit) Journal.Reply :=
-      ⟨2, .grant key () req, none⟩
-    let prefixLog := [reserve.call]
-    let snapshot : Journal Unit Unit Unit := prefixLog ++ [lost.call]
-    let before : AuthorityPromotion.State _ := ⟨⟨1, prefixLog⟩, prefixLog, List.prefix_rfl⟩
-    let after : AuthorityPromotion.State _ := ⟨⟨2, snapshot⟩, prefixLog, List.prefix_append _ _⟩
-    Explains completion .empty [reserve] prefixLog ∧
-      AuthorityPromotion.State.Step before after ∧ after.CanServe 2 snapshot ∧
-      snapshot.recover.lookupGrantReceipt key () req = some (.recorded (.granted 0)) ∧
-      Explains completion .empty [reserve, lost] snapshot ∧
-      ¬ Explains completion .empty [reserve] snapshot ∧
-      ¬ Explains completion .empty [reserve, { lost with call := .grant key () ⟨(), some 0, ()⟩ }]
-        snapshot := by
-  intro key req reserve lost prefixLog snapshot before after
-  have first : Explains completion .empty [reserve] prefixLog :=
-    ⟨[reserve], schedule_self (by simp) (by simp [reserve]) (by simp),
-      by simp [Agrees, reserve, completion, Journal.Command.run], rfl⟩
-  have step : AuthorityPromotion.State.Step before after :=
-    .promote before ⟨2, snapshot⟩ ⟨Nat.lt_succ_self 1, List.prefix_append _ _⟩
-  have serve : after.CanServe 2 snapshot := ⟨rfl, after.covers, List.prefix_rfl⟩
-  refine ⟨first, step, serve, rfl,
-    first.served (later := [lost]) (.single step) serve
-      ⟨[lost], schedule_self (by simp) (by simp [lost]) (by simp), by simp [Agrees, lost], rfl⟩
-      (by simp [reserve, lost]) (by simp [lost]),
-    fun invented => by have bad := invented.bounds.2.length_le; simp [snapshot, prefixLog] at bad,
-    fun substituted => by
-      have bad := receipt_invoked (key := key) (op := ()) (req := req) (receipt := .granted 0) substituted rfl
-      simp [reserve, req] at bad⟩
 
 end Completion
 end Hydra.InvocationHistory

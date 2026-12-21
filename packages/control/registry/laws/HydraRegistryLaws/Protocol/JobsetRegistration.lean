@@ -193,25 +193,6 @@ public theorem retry_after_cut {before after : Registry} {cmd : Input} {run : Ru
   exacts [⟨retained, by simp [same], (exchange_iff ..).mpr (.replayed run retained same)⟩,
     ⟨retained, by simp [same], (exchange_iff ..).mpr (.conflict run retained same)⟩]
 
-/-- An exact retry can allocate twice when replacement forgets the
-committed run. The connection cuts after the first acceptance. -/
-public theorem forgotten_registration :
-    ∃ (before recorded after : State Unit Unit Unit Bool) (cmd : Command Unit Unit Unit),
-      perform before cmd = (.accepted ⟨(), (), false⟩, recorded) ∧
-      recorded.history cmd.call.address = some ⟨(), (), false⟩ ∧
-      let lts := AuthorityCall.network perform cmd (fun _ _ => True)
-      let answer : Registration Unit Unit Bool := .accepted ⟨(), (), true⟩
-      lts.MTr (before, .ready) [some (.call cmd), none, some (.cut cmd)] (recorded, .uncertain) ∧
-      lts.MTr (recorded, .uncertain) [none, some (.call cmd), none, some (.response cmd answer)]
-        (after, .answered answer) := by
-  let empty (n : Bool) : State Unit Unit Unit Bool := ⟨fun _ => none, fun _ _ => some n⟩
-  let cmd : Command Unit Unit Unit := ⟨⟨(), ()⟩, ()⟩
-  have step (n : Bool) : perform (empty n) cmd = (.accepted ⟨(), (), n⟩, (empty n |> (perform · cmd)).2) := rfl
-  exact ⟨empty false, (perform (empty false) cmd).2, (perform (empty true) cmd).2, cmd, rfl, rfl,
-    .stepL (.send _) (.stepL (.apply (step false)) (.stepL (.cutAfter _ _ ⟨_, _, step false⟩) .refl)),
-    .stepL (.disconnected (after := empty true) trivial)
-      (.stepL (.retry _) (.stepL (.apply (step true)) (.stepL (.deliver _ _ ⟨_, _, step true⟩) .refl)))⟩
-
 end
 end Service
 
@@ -366,27 +347,9 @@ public theorem recover_iff (a : Allocation) (log : List Input) (s : State) :
   have hiff := BoundedAllocator.recover_iff idOf a.first (toBA (recover a log)) (toBA s) ⟨lift _ higher, liftPrev _ prev⟩
   exact ⟨by rintro rfl; exact ⟨fun _ => rfl, higher, prev⟩,
     fun ⟨rows, above, alt⟩ => toBA_inj (hiff.mpr ⟨fun k => by simp [rows k], lift _ above, liftPrev _ alt⟩)⟩
-/-- With a one-key allocation, losing another scope's only registration preserves this scope's empty view. -/
-public theorem scoped_view_reuses_invocation (a : Allocation) (single : a.first = a.last) :
-    let cmd : Bool → Service.Command (Bool × Unit) Unit Unit := fun b => ⟨⟨(b, ()), ()⟩, ()⟩
-    let run : Run Unit Unit := ⟨(), (), ⟨a.first.toUInt64, 0⟩⟩
-    let prior := recover a [cmd false]; let restored := recover a ([] : List (Service.Command (Bool × Unit) Unit Unit))
-    (∀ trigger, prior.history (true, trigger) = restored.history (true, trigger)) ∧
-      prior.history (false, ()) = some run ∧ (register a restored (cmd true)).1 = .accepted run ∧
-      (register a prior (cmd true)).1 = .exhausted := by
-  intro cmd run prior restored; have full : ¬ a.last + 1 ≤ a.last := by omega
-  simp [prior, restored, recover, register, registry, empty, Service.perform, Authority.perform, cmd, run, single, full, Function.update]
 variable {address : Scope × Trigger} {run : Run Request Binding}
 public theorem in_assignment (stored : (recover a log).history address = some run) :
     run.attempt.invocation.toNat ∈ Set.Icc a.first a.last := ((valid a log).known _ _ stored).2
-public theorem exhausted_iff (a : Allocation) (s : State) (cmd : Input) :
-    (register a s cmd).1 = .exhausted ↔ s.history cmd.call.address = none ∧ a.last < s.next := by
-  cases h : s.history cmd.call.address with
-  | some r => by_cases eq : r.request = cmd.call.submission <;> simp [register_some h, eq]
-  | none =>
-    by_cases space : s.next ≤ a.last
-    · simp [register_none_le h space, Nat.not_lt.mpr space]
-    · simp [register_none_gt h (Nat.lt_of_not_le space), Nat.lt_of_not_le space]
 public theorem originating_call {calls : List (Invocation Input Reply)}
     (explained : InvocationHistory.Explains (register a) (empty a) calls log) (stored : (recover a log).history address = some run) :
     ∃ i ∈ calls, i.call = ⟨⟨address, run.request⟩, run.binding⟩ :=
@@ -471,29 +434,6 @@ public theorem same_invocation {ranges : Array InvocationRange} {owner other : S
       ⟨r.request, (r.binding, r.attempt)⟩ (by simp [h]) (by simp [k]) (congrArg UInt64.toNat equal)
     subst key; exact ⟨rfl, Option.some.inj (h.symm.trans k)⟩
   exact ⟨rfl, (lineage rfl).elim (fun h => unique (persists h one) two) (fun h => unique one (persists h two))⟩
-/-- Across any two protected cuts, even a lost reply leaves one possible
-origin for each invocation reaching a journal. The routes may use different
-attempt numbers. Only equal owners need a common promotion history. -/
-public theorem protected_origin {ranges : Array InvocationRange} {owner other : String} {b : Allocation}
-    {later : List Input} {key : Scope × Trigger} {r : Run Request Binding}
-    {before after : AuthorityPromotion.State Input} {x y : Attempt} {calls : List (Invocation Input Reply)}
-    (left : Allocation.reserve owner ranges = .ok a) (right : Allocation.reserve other ranges = .ok b)
-    (explained : InvocationHistory.Explains (register a) (empty a) calls log) (one : (recover a log).history address = some run)
-    (two : (recover b later).history key = some r) (first : log <+: before.protectedLog) (second : later <+: after.protectedLog)
-    (ordered : owner = other → Relation.ReflTransGen AuthorityPromotion.State.Step before after)
-    (route : x.invocation = run.attempt.invocation) (route' : y.invocation = r.attempt.invocation) (same : x.invocation = y.invocation) :
-    owner = other ∧ a = b ∧ address = key ∧ run = r ∧ ∃ i ∈ calls, i.call = ⟨⟨key, r.request⟩, r.binding⟩ := by
-  obtain ⟨_, rfl, rfl⟩ := same_invocation left right (fun eq => .inl (AuthorityPromotion.State.preserves_of_steps (ordered eq)).2)
-    (persists first one) (persists second two) (route.symm.trans (same.trans route'))
-  subst other; exact ⟨rfl, Except.ok.inj (left.symm.trans right), rfl, rfl, originating_call explained one⟩
-public theorem unprotected_promotion (a : Allocation) (single : a.first = a.last) :
-    let cmd : Bool → Service.Command (Bool × Unit) Unit Unit := fun b => ⟨⟨(b, ()), ()⟩, ()⟩
-    let initial : AuthorityPromotion.State _ := ⟨⟨0, [cmd false]⟩, [], List.nil_prefix⟩
-    let fresh : Hydra.Semantics.FencedCell.Cell _ := ⟨1, []⟩
-    let run : Run Unit Unit := ⟨(), (), ⟨a.first.toUInt64, 0⟩⟩
-    initial.CanPromote fresh ∧ (recover a initial.writer.observation).history (false, ()) = some run ∧
-      (register a (recover a fresh.observation) (cmd true)).1 = .accepted run :=
-  ⟨⟨Nat.zero_lt_one, List.prefix_rfl⟩, (scoped_view_reuses_invocation a single).2.1, (scoped_view_reuses_invocation a single).2.2.1⟩
 public theorem protected_retry {before after : AuthorityPromotion.State Input} {epoch : Nat} {view : List Input}
     (stored : (recover a log).history address = some run) (protectedCalls : log <+: before.protectedLog)
     (steps : Relation.ReflTransGen AuthorityPromotion.State.Step before after) (served : after.CanServe epoch view) (candidate : Binding) :
@@ -527,20 +467,6 @@ public theorem authorized_retry {before after : AuthorityPromotion.State Input} 
   obtain ⟨_, equal, history⟩ := retained steps; cases equal
   exact ⟨Assignment.policy_eq (authorized.1.trans authorized.2), Assignment.policy_eq authorized.2,
     protected_retry stored covered history served candidate⟩
-
-open ConcurrentGrants (Agrees) in
-public theorem incompatible_orders (a : Allocation) (single : a.first = a.last) :
-    let cmd : Bool → Service.Command (Bool × Unit) Bool Bool := fun b => ⟨⟨(b, ()), false⟩, b⟩
-    let calls : List (Invocation _ (Registration Bool Bool)) := [⟨0, cmd false, none⟩, ⟨1, cmd true, none⟩]
-    let left := [cmd false, cmd true]; let right := [cmd true, cmd false]
-    InvocationHistory.Explains (register a) (empty a) calls left ∧ InvocationHistory.Explains (register a) (empty a) calls right ∧
-      (recover a left).history (false, ()) = some ⟨false, false, ⟨a.first.toUInt64, 0⟩⟩ ∧
-      (recover a right).history (true, ()) = some ⟨false, true, ⟨a.first.toUInt64, 0⟩⟩ ∧
-      (recover a left).history (true, ()) = none ∧ (recover a right).history (false, ()) = none ∧ ¬ (left <+: right ∨ right <+: left) := by
-  intro cmd calls left right; have full : ¬ a.last + 1 ≤ a.last := by omega
-  refine ⟨⟨calls, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩, ⟨calls.reverse, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩, ?_, ?_, ?_, ?_, ?_⟩
-  all_goals try solve | simp [calls, Agrees] | exact List.Perm.swap _ _ _
-  all_goals simp [recover, register, registry, empty, Service.perform, Authority.perform, left, right, cmd, single, full]
 
 end
 end AllocationHistory

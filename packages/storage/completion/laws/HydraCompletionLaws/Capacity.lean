@@ -41,41 +41,6 @@ public theorem withinCapacity_insert_iff_headroom [DecidableEq Allocation]
   simp only [withinCapacity, load, Finset.sum_insert fresh]
   exact forall_congr' fun resource => by rw [le_sub_iff_add_le]; norm_cast
 
-/-- Independent added loads can be checked against the same held baseline.
-The baseline is counted once, and the new allocation identities are fresh. -/
-public theorem withinCapacity_union_iff_of_disjoint_support_over_baseline
-    [AddCommMonoid Quantity] [Preorder Quantity] [CanonicallyOrderedAdd Quantity]
-    [DecidableEq Allocation] (limit : Resource → Quantity)
-    (charge : Allocation → Resource → Quantity) (held left right : Finset Allocation)
-    (heldLeft : Disjoint held left) (heldRight : Disjoint held right)
-    (separate : Disjoint left right)
-    (independent : Disjoint (Function.support (load charge left))
-      (Function.support (load charge right))) :
-    withinCapacity limit charge (held ∪ left ∪ right) ↔
-      withinCapacity limit charge (held ∪ left) ∧ withinCapacity limit charge (held ∪ right) := by
-  have rightSeparate : Disjoint (held ∪ left) right := Finset.disjoint_union_left.mpr ⟨heldRight, separate⟩
-  refine ⟨fun joint => ⟨fun r => le_self_add.trans ((load_union charge rightSeparate r).symm ▸ joint r), fun r => ?_⟩,
-    fun ⟨fitsLeft, fitsRight⟩ r => ?_⟩
-  · have bound := joint r
-    rw [load_union charge rightSeparate, load_union charge heldLeft, add_right_comm, ← load_union charge heldRight] at bound
-    exact le_self_add.trans bound
-  · rw [load_union charge rightSeparate]
-    by_cases leftZero : load charge left r = 0
-    · rw [load_union charge heldLeft, leftZero, add_zero, ← load_union charge heldRight]; exact fitsRight r
-    · have rightZero : load charge right r = 0 := by
-        simpa only [Function.mem_support, not_not] using independent.notMem_of_mem_left (Function.mem_support.mpr leftZero)
-      rw [rightZero, add_zero]; exact fitsLeft r
-
-/-- With disjoint charged resource scopes, separate capacity checks are
-equivalent to the joint check against the same limits. -/
-public theorem withinCapacity_union_iff_of_disjoint_support [AddCommMonoid Quantity]
-    [Preorder Quantity] [CanonicallyOrderedAdd Quantity] [DecidableEq Allocation]
-    (limit : Resource → Quantity) (charge : Allocation → Resource → Quantity)
-    {left right : Finset Allocation} (distinct : Disjoint left right)
-    (independent : Disjoint (Function.support (load charge left)) (Function.support (load charge right))) :
-    withinCapacity limit charge (left ∪ right) ↔ withinCapacity limit charge left ∧ withinCapacity limit charge right := by
-  simpa only [Finset.empty_union] using withinCapacity_union_iff_of_disjoint_support_over_baseline limit charge ∅ left right (by simp) (by simp) distinct independent
-
 /-- Two allocations have the same individual peaks in both arrangements.
 The staggered arrangement fits and the simultaneous arrangement overloads a slot. -/
 public theorem same_peak_different_fit :

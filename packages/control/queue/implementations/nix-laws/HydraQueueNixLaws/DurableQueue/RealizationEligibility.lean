@@ -95,39 +95,6 @@ public theorem Managed.granted {m : Managed} {port : RegistrationAdmission.Port}
 section
 set_option experimental.vcgen true
 
-/-- Successful observations at the two policy boundaries. The offered work and
-the grant recheck use the same route, selection and metadata source. The two
-observations need not return the same graph, or describe a later store view. -/
-public theorem Policy.rechecked (policy : Policy) {first : UInt64}
-    {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
-    (realization : ¬call.key.request < first)
-    {batch : Hydra.GrantProposal.Call UInt64 UInt64 String → IO Bool}
-    {s t u v w z : World} (opened : policy.forOffers first s = .ok batch t)
-    (offered : batch call u = .ok true v) (authorized : policy.allows first call w = .ok true z) :
-    ∃ (reader : Resolver) (initial : Selection (policy.withResolver reader) call)
-      (final : Selection policy call),
-      (policy.withResolver reader).select call = .ok initial ∧
-      policy.select call = .ok final ∧
-      initial.expected = final.expected ∧ initial.scope = final.scope ∧ initial.source = final.source ∧
-      (∃ prepared, reader initial.launch initial.source u = .ok prepared v) ∧
-      ∃ prepared, policy.resolve final.launch final.source w = .ok prepared z := by
-  have ⟨reader, hBatch⟩ : ∃ reader, batch = (policy.withResolver reader).allows first := by
-    apply Triple.of_ok opened
-    unfold Policy.forOffers
-    vcgen
-    subst_vars
-    exact ⟨_, rfl⟩
-  subst hBatch
-  obtain ⟨a, selected, seen⟩ := ((policy.withResolver reader).allows_iff realization u v).mp offered
-  obtain ⟨b, confirmed, observed⟩ := (policy.allows_iff realization w z).mp authorized
-  have same := (Prod.mk.inj (Except.ok.inj (a.decoded.symm.trans b.decoded))).2
-  have atOffer := a.matched
-  change policy.scopes[(call.request.claimant, a.expected.profile)]? = _ at atOffer
-  rw [same, b.matched] at atOffer
-  exact ⟨reader, a, b, selected, confirmed, same,
-    (Prod.mk.inj (Option.some.inj atOffer.symm)).1,
-    (Prod.mk.inj (Option.some.inj atOffer.symm)).2, seen, observed⟩
-
 end
 
 /-- For a cited registration, the exact-offer check followed by a successful

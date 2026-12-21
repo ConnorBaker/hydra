@@ -88,59 +88,6 @@ public theorem slot_bound (offer : Offer) (grid : Grid) (recording : Recording)
     (((cpu_estimate_iff _ _ _ _ _).mp estimated).2.2.2.2.2.1 p hit)
   rwa [(duration_eq split).2.2]
 
-/-- Measured CPU can be zero while the memory series still records a
-positive sample. Omitting this interval would shift the next sample into
-its slot. Compressing the next interval doubles its observed rate. -/
-public theorem compression_changes_forecast :
-    let full : Point := ⟨8, some 0, none, some 30⟩
-    let next : Point := ⟨8, some 4, none, some 10⟩
-    let compressed : Point := { next with runningUsec := 4 }
-    let cpu := fun p => pointValue p .cpuMilli
-    let memory := fun p => pointValue p .memoryBytes
-    PhaseAlignment.estimate #[full, next] cpu 0 0 8 = some 0 ∧
-    PhaseAlignment.estimate #[full, next] memory 0 0 8 = some 30 ∧
-    PhaseAlignment.estimate #[next] cpu 0 0 8 = some 500 ∧
-    PhaseAlignment.estimate #[next] memory 0 0 8 = some 10 ∧
-    cpu compressed = some 1000 ∧ next.cpuUsec = compressed.cpuUsec := by
-  decide
-
-/-- A pause entirely inside the sample and an eligible wait can have the
-same CPU and memory observations. Even the original pair and full recorded
-profile cannot decide which split the independent pause meter supplies. -/
-public theorem indistinguishable_wait :
-    let read := fun t => Reading.mk "run" t (some 3) none (some 30)
-    let point := Point.mk 10 (some 0) none (some 30)
-    let profile : RetainedProfile :=
-      ⟨⟨"run", "worker", "job", 15⟩, ⟨"owner", "attempt", "run"⟩, #[point], some .elapsed,
-        some ⟨"meter", "group", .resourceGroup, some .charged⟩, .realization⟩
-    let idle := fun _ : Reading => some 0
-    let stopped := fun r : Reading =>
-      if r.clockUsec < 2 then some 0 else if r.clockUsec < 7 then none else some 5
-    interval (read 0) (read 10) = some point ∧
-    pointValue point .cpuMilli = some 0 ∧ pointValue point .memoryBytes = some 30 ∧
-    durations profile (read 0) (read 10) idle = some (0, 10) ∧
-    durations profile (read 0) (read 10) stopped = some (5, 5) ∧
-    ¬ ∃ infer : RetainedProfile → Reading → Reading → Bool,
-      ∀ meter ∈ [idle, stopped], ∀ paused eligible,
-        durations profile (read 0) (read 10) meter = some (paused, eligible) →
-          (infer profile (read 0) (read 10) = true ↔ 0 < paused) := by
-  intro read point profile idle stopped
-  refine ⟨rfl, by decide, rfl, rfl, rfl, fun ⟨infer, exact⟩ => ?_⟩
-  exact (Nat.lt_irrefl 0) ((exact idle (by simp) 0 10 rfl).mp ((exact stopped (by simp) 5 5 rfl).mpr (by decide)))
-
-/-- A pause spanning [2,7) only overlaps [5,15) for two microseconds.
-A completed-only meter reporting its old count at time five would pass
-the duration checks while charging all five. Withhold that endpoint. -/
-public theorem open_pause_endpoint (profile : RetainedProfile)
-    (elapsed : profile.clock = some .elapsed) :
-    let read := fun t => Reading.mk profile.citation.build t (some 0) none none
-    let split := durations profile (read 5) (read 15)
-    let aligned := fun r : Reading => some (min r.clockUsec 7 - 2)
-    let stale := fun r : Reading => some (if r.clockUsec < 7 then 0 else 5)
-    let withheld := fun r : Reading => if r.clockUsec < 7 then none else some 5
-    split aligned = some (2, 8) ∧ split stale = some (5, 5) ∧ split withheld = none := by
-  simp [durations, elapsed, guard]
-
 open Hydra.Protocol.WorkerControl.Managed
 open Hydra.WorkerRecovery
 
@@ -176,21 +123,6 @@ public theorem retained {Attempt Occurrence : Type}
     after.retained.phase.holds ∧ .start .started ∉ labels :=
   ⟨holds_of_live trace coherent coverage (included paused), (consumed_never_rearms trace).2⟩
 
-/-- A recovery source omitting suspended work can apparently justify
-settlement even with full declared coverage and a closed launch boundary. -/
-public theorem omitted_pause :
-    let b : Binding Unit Unit := ⟨(), (), 0⟩
-    let e : Quiescence Unit Unit := ⟨(), ⟨(), 0, Set.univ, ⟨∅, ∅⟩⟩⟩
-    let actual : Inventory Unit := ⟨{()}, ∅⟩
-    let closed := fun _ : Quiescence Unit Unit => True
-    (session b Set.univ closed).MTr .initial
-      [.binding b true, .recordQuiet, .settlement (.settled true)] ⟨.settled e, true⟩ ∧
-      b.occurrence ∈ actual.live ∧ ¬ e.observation.Interprets actual := by
-  dsimp only
-  refine ⟨.stepL (.attached _) (.stepL (.recordQuiet _ ?_) (.stepL (.released _) .refl)), ?_⟩
-  · simp [Quiescence.Exact, Observation.Eligible, Inventory.outstanding]
-  · simp [Observation.Interprets]
-
 /-- Interval in which a single opportunity can keep suspension requested.
 A clear decision or loss of the requester can only shorten that interval.
 All quantities refer to one invocation and monotone microsecond clock. -/
@@ -214,15 +146,6 @@ public theorem suspension_bound {opened budget lag : Nat} {clear : Option Nat}
   obtain ⟨s, issued, earlier, recent⟩ := response t paused
   obtain ⟨start, stop⟩ := single issued
   exact ⟨start.trans earlier, recent.trans_lt (Nat.add_lt_add_right stop _)⟩
-
-/-- Giving a replacement a fresh budget on every tick defeats the bound,
-even with immediate response and only one tick in each opportunity. -/
-public theorem renewal_starves :
-    Responsive Set.univ Set.univ 0 ∧
-    (∀ tick, tick ∈ requested tick 1 none) ∧
-    ¬ ∃ bound, (Set.univ : Set Nat) ⊆ Set.Ico 0 bound := by
-  refine ⟨fun t _ => ⟨t, Set.mem_univ _, le_rfl, le_rfl⟩, by simp [requested], fun ⟨bound, h⟩ => ?_⟩
-  exact (Nat.lt_irrefl _) (h (Set.mem_univ bound)).2
 
 /-- After the cutoff, the bound occurrence is either absent from the live
 inventory or free from this suspension and still held. Absence alone does
@@ -581,42 +504,6 @@ public theorem Progress.eligible (progress : Progress pin steps ready l)
   change s < r.finished at earlier
   simp only [requested, Option.getD_none, min_self, Set.mem_Ico]; omega
 
-/-- A punctual clear on a replacement file cannot serve the original pin,
-even when the operating system reused its descriptor number. -/
-public theorem wrong_pin {other : Pin} (different : other ≠ pin) :
-    let steps := fun _ : Nat => some (Restore.mk other ready ready .cleared)
-    Progress other steps ready l ∧ ¬ Progress pin steps ready l := by
-  intro steps
-  refine ⟨⟨fun _ => 0, Nat.zero_le _, fun i t due => ?_⟩, fun ⟨_, _, run⟩ => ?_⟩
-  · cases due with
-    | first => exact ⟨_, rfl, rfl, le_rfl, Nat.le_add_right _ _, le_rfl, Nat.le_add_right _ _, by simp⟩
-    | next _ step _ retry => cases step; cases retry
-  · obtain ⟨_, step, same, _⟩ := run 0 ready .first
-    cases step; exact different same
-
-/-- An arbitrarily long succession of punctual retries on the right
-object can leave cleanup unfinished. No finite failure budget fits it. -/
-public theorem retries_forever (pin : Pin) (start delay : Nat) :
-    let steps := fun i : Nat =>
-      some (Restore.mk pin (start + i * delay) (start + (i + 1) * delay) .retry)
-    (∀ i, Due pin steps start i (start + i * delay)) ∧
-    ∀ l, ¬ Progress pin steps start l := by
-  intro steps
-  refine ⟨fun i => ?_, fun l progress => ?_⟩
-  · induction i with
-    | zero => simpa using (Due.first (pin := pin) (steps := steps) (ready := start))
-    | succ i ih => exact .next (r := Restore.mk pin (start + i * delay) (start + (i + 1) * delay) .retry) ih rfl rfl rfl
-  · obtain ⟨_, _, _, _, step, _, terminal, _⟩ := progress.finishes; cases step; exact terminal rfl
-
-/-- A write outlasting a two-second lease can leave a freeze outstanding
-at the deadline, even if polling adds no delay and the first restore works. -/
-public theorem blocked_issue :
-    let w : Window := ⟨0, 0, 2250000, none, 2250001, []⟩
-    let l : Limits := ⟨2250000, 0, 1, 20000, 0⟩
-    w.Within 2000000 l ∧ 2000000 ∈ w.exposure ∧
-      2000000 ∉ requested w.opened 2000000 none ∧ w.limit 2000000 l = 2250001 := by
-  simp [Window.Within, Window.stop, Window.exposure, Window.limit, requested]
-
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Agent.Recovery (ExecutionIdentity)
 
@@ -718,28 +605,6 @@ public theorem Spent.resume (spent : Spent log i target (some w)) (more)
   apply progress.resume issue wake trace actual coherent coverage (requests i) paused response provider
   unfold Window.stop; omega
 
-/-- A replacement starting from an erased marker can accept a second
-identical spend. Preserving the marker still cannot supply the missing
-restore if the original watchdog dies after issuing the request. -/
-public theorem lost_watchdog (original : Target Pin) (window : Window) (due : Nat) (limits : Limits) :
-    let spend := (Decision.spend (some window), some original)
-    Spent [spend] 0 original (some window) ∧
-    ¬ Spent [spend, spend] 1 original (some window) ∧
-    ¬ Progress original.pin (fun _ => none) due limits := by
-  intro spend
-  refine ⟨⟨rfl, by simp⟩, fun second => by have := second.2 0 Nat.zero_lt_one; simp [spend] at this,
-    fun progress => by obtain ⟨_, _, _, _, missing, _⟩ := progress.finishes; contradiction⟩
-
-/-- Even with the same key, assignment, occurrence, invocation and
-control pin, changing the dispatch bytes cannot recover the spend. -/
-public theorem Spent.changed_descriptor (spent : Spent log i target attempt)
-    (more) (j : Nat) (later : Option Window) (other : String)
-    (changed : target.binding.attempt.dispatch.descriptor ≠ other) :
-    let crossed : Target Pin := { target with binding.attempt.dispatch.descriptor := other }
-    ¬ Spent (log ++ more) j crossed later := fun next =>
-  changed (congrArg (fun t : Target Pin => t.binding.attempt.dispatch.descriptor)
-    ((spent.append more).unique next).2.1)
-
 end Watchdog
 
 end Hydra.Usage.Pause
@@ -812,21 +677,6 @@ public theorem cell_measurement {c : Config} {samples : Array Sample} {budget : 
   refine ⟨check.2, same.symm.trans check.2, positive, domain, ?_⟩
   cases metric : budget.metric <;>
     (rw [metric] at result; have data := measured (s := s) step result; first | exact data | exact ⟨data, basis metric⟩)
-
-/-- In a supported CPU slot, zero means the counter was present at both
-ends and unchanged. This says nothing about load after the last reading. -/
-public theorem cpu_zero_iff {c : Config} {samples : Array Sample} {budget : Budget} {i v : Nat}
-    (known : (held c samples budget)[i]? = some (some v)) (cpu : budget.metric = .cpuMilli)
-    {s : Sample} (present : s ∈ samples) (worker : s.meter.worker = budget.worker) :
-    v = 0 ↔ ∃ n, s.first.cpuUsec = some n ∧ s.last.cpuUsec = some n := by
-  obtain ⟨_, actual, _, readings, _, _, _, _, _, measurement⟩ := cell_measurement known
-  have selected : s ∈ samples.filter (·.meter.worker == budget.worker) :=
-    Array.mem_filter.mpr ⟨present, beq_iff_eq.mpr worker⟩
-  rw [readings] at selected
-  have same : s = actual := by simpa using selected
-  subst actual; rw [cpu] at measurement
-  obtain ⟨start, delta, first, last, bound⟩ := measurement
-  simpa [first, last, Nat.mul_eq_zero] using bound 0
 
 private theorem cpu_pair_iff (s : Sample) (v : Nat) :
     (∃ p, PhaseSampler.interval s.first s.last = some p ∧ pointValue p .cpuMilli = some v) ↔

@@ -62,69 +62,7 @@ public theorem Receipt.confirms {bundle : Realization.Bundle} {name : String}
 section
 set_option experimental.vcgen true
 
-/-- Both captures returned the observations in the receipt. The receiver
-checked the table from the same origin capture that preceded the copy. -/
-public theorem copyArtifact_trace
-    (ok : copyArtifact nix origin originScope destination destinationScope root expected s = .ok receipt t) :
-    originScope.storeDir = destinationScope.storeDir ∧
-    expected.all (· == closureSha256 receipt.origin.table) = true ∧
-    ∃ a b, capture nix origin originScope #[root] none s = .ok receipt.origin a ∧
-      origin.copyTo nix destination root.path a = .ok () b ∧
-      capture nix destination destinationScope #[root] (some receipt.origin.table) b =
-        .ok receipt.destination t := by
-  apply Triple.of_ok ok
-  unfold copyArtifact transferCaptured
-  vcgen <;> grind
-
-/-- The receipt records caller-supplied scopes and the store selectors used
-by the clients. A successful copy command need not move any bytes. -/
-public theorem copyArtifact_checks
-    (ok : copyArtifact nix origin originScope destination destinationScope root expected s = .ok receipt t) :
-    receipt.origin.scope = originScope ∧ receipt.origin.selector = origin.store ∧
-    receipt.destination.scope = destinationScope ∧ receipt.destination.selector = destination.store ∧
-    receipt.destination.table.toList = receipt.origin.table.toList ∧
-    ∃ a b result, capture nix origin originScope #[root] none s = .ok receipt.origin a ∧
-      IO.Process.output {
-        cmd := nix.toString
-        args := #["--extra-experimental-features", "nix-command", "copy", "--from", origin.store,
-          "--to", destination.store, "--", root.path]
-      } none a = .ok result b ∧ result.exitCode = 0 ∧
-      capture nix destination destinationScope #[root] (some receipt.origin.table) b =
-        .ok receipt.destination t := by
-  obtain ⟨_, _, a, b, first, copy, last⟩ := copyArtifact_trace ok
-  obtain ⟨_, _, _⟩ := capture_result first
-  obtain ⟨_, _, _, _, _⟩ := capture_calls last
-  apply Triple.of_ok copy; unfold Nix.Client.copyTo Nix.Client.copy; vcgen <;> grind
-
 end
-
-/-- A different dependency can leave the root unchanged. A digest mismatch
-returns immediately in the source capture's final state, before copying. -/
-public theorem copyArtifact_changed_closure {captured : PublicationEvidence.Receipt}
-    {digest : String} (same : originScope.storeDir = destinationScope.storeDir)
-    (first : capture nix origin originScope #[root] none s = .ok captured t)
-    (changed : digest ≠ closureSha256 captured.table) :
-    copyArtifact nix origin originScope destination destinationScope root (some digest) s =
-      .error (IO.userError "source closure differs from the worker receipt") t := by
-  unfold copyArtifact
-  rw [ite_eq_left (beq_iff_eq.mpr same)]; dsimp only
-  rw [EIO.bind_of_ok _ first]
-  simp only [Option.all_some, beq_iff_eq, changed, ↓reduceIte]
-  exact EIO.bind_of_error _ (EIO.throw_eq _ t)
-
-/-- Even if the recipient already has the closure, a failed copy ends the
-operation with the same error and state. This gives no rollback guarantee. -/
-public theorem copyArtifact_copy_error {captured : PublicationEvidence.Receipt} {a : World}
-    {error : IO.Error} (same : originScope.storeDir = destinationScope.storeDir)
-    (first : capture nix origin originScope #[root] none s = .ok captured a)
-    (matched : expected.all (· == closureSha256 captured.table) = true)
-    (failed : origin.copyTo nix destination root.path a = .error error t) :
-    copyArtifact nix origin originScope destination destinationScope root expected s = .error error t := by
-  unfold copyArtifact transferCaptured
-  rw [ite_eq_left (beq_iff_eq.mpr same)]; dsimp only
-  rw [EIO.bind_of_ok _ first]
-  simp only [matched, ↓reduceIte]
-  exact EIO.bind_of_error _ failed
 
 end Hydra.Store.VerifiedTransfer
 
@@ -264,13 +202,6 @@ public theorem Observation.requisites (view : Observation client dir edge within
     exact (usable_iff_exists_closed_subset edge {x | x ∈ paths} {path}).mpr
       ⟨_, Set.singleton_subset_iff.mpr root, Set.Subset.rfl, fun x y hx => closed x hx y⟩
 
-/-- Every dependency of a reported path must also occur in a successful
-recursive answer in the same view. -/
-public theorem Observation.no_omission (view : Observation client dir edge within)
-    (valid : (pathName? dir path).isSome) (here : within s t) (read : client.requisites path s = .ok paths t)
-    {x y : String} (reported : x ∈ paths) (step : edge x y) : y ∈ paths :=
-  (view.recursive valid here (requisites_iff.mp read)).2.1 x reported y step
-
 /-- Direct queries need only cover paths actually returned by the recursive
 query. Arbitrary answers outside that set cannot enlarge the closure. -/
 public theorem Observation.compare (view : Observation client dir edge within)
@@ -283,19 +214,6 @@ public theorem Observation.compare (view : Observation client dir edge within)
   rw [equal]; refine closure_of_rows fun x hx y => ?_
   rw [← equal] at hx; obtain ⟨named, _, _, during, answer⟩ := checked x hx
   exact (view.direct named during (references_iff.mp answer) y).symm
-
-/-- Merely asking that every extra row has an incoming edge permits an
-unreachable self-cycle, even in a finite closed answer. -/
-public theorem disconnected_requisites :
-    ∃ (edge : Bool → Bool → Prop) (rows : Set Bool),
-      false ∈ rows ∧ (∀ x ∈ rows, ∀ y, edge x y → y ∈ rows) ∧
-      (∀ y ∈ rows, y ≠ false → ∃ x ∈ rows, edge x y) ∧
-      rows ≠ referenceClosure edge {false} := by
-  refine ⟨Eq, Set.univ, trivial, fun _ _ _ _ => trivial, fun y hy _ => ⟨y, hy, rfl⟩, fun equal => ?_⟩
-  have subset : usable Eq {false} {false} :=
-    (usable_iff_exists_closed_subset ..).mpr ⟨{false}, Set.Subset.rfl, Set.Subset.rfl, fun _ _ h e => e ▸ h⟩
-  have : true ∈ ({false} : Set Bool) := (usable_iff ..).mp subset (equal ▸ Set.mem_univ true)
-  simp at this
 
 open PublicationEvidence
 
@@ -389,15 +307,6 @@ public theorem auditQueries_closure
   rw [exactRows]; refine closure_of_rows fun x reached y => ?_
   rw [← exactRows] at reached
   exact calls.references faithful (by simpa using canonical) x (by simpa using reached) y
-
-/-- Collection or even replacement between checks cannot change a
-successful answer against the same receipt. The conclusion concerns
-reports at the endpoints, with no intervening availability guarantee. -/
-public theorem auditQueries_replay {later : Array String} {u v : World}
-    (first : receipt.auditQueries client root s = .ok paths t)
-    (second : receipt.auditQueries client root u = .ok later v) :
-    {x | x ∈ paths} = {x | x ∈ later} :=
-  (auditQueries_calls first).2.2.1.trans (auditQueries_calls second).2.2.1.symm
 
 /-- One checked recursive answer per selected position, in order. -/
 public def RequisiteCalls (client : Client) (table : Table) : List Artifact → World → World → Prop

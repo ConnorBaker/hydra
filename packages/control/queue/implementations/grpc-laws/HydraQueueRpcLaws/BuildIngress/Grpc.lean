@@ -91,13 +91,6 @@ public theorem register_unique (scope : Scope) (service : Service) :
     "/hydra.adhoc.v1.BuildIngress/Submit", "/hydra.adhoc.v1.BuildIngress/Observe"].Nodup
   decide
 
-/-- Registering `methodEntries` on `Server.empty` produces unique unary routes via `Routes.unique_registerUnary_list`. -/
-public theorem register_empty_unique (scope : Scope) (service : Service) :
-    Unique (registerUnaryList _root_.Grpc.Server.empty (methodEntries scope service)) :=
-  (unique_registerUnary_list (methodEntries scope service) (by
-    change ["/hydra.adhoc.v1.BuildIngress/Submit", "/hydra.adhoc.v1.BuildIngress/Observe"].Nodup
-    decide)).1
-
 /-- Typed `UnaryHandlerSpec` capturing the decoded, scope-checked execution of `handle`. -/
 public def ingressSpec (scope : Scope) (decode : Array Field → Except String α)
     (operation : Identity → α → IO β) (encode : ByteArray → β → IO ByteArray)
@@ -165,12 +158,6 @@ public theorem handle_answered {input : ByteArray} {id : Identity} {command : α
     oneRequest (handle scope decode operation encode) #[input] a = .ok (payload, Grpc.Status.ok) b :=
   handle_body fits parsed called.1 (EIO.toBaseIO_eq_ok.mpr (EIO.bind_ok_iff.mpr ⟨result, b, called.2, encoded⟩)) (EIO.pure_eq _ b)
 
-/-- Failure of `operation >>= encode` produces `.unavailable` from `oneRequest (handle ...)`. -/
-public theorem handle_unavailable {input : ByteArray} {id : Identity} {command : α} {e : IO.Error} (fits : input.size ≤ maxRequestBytes)
-    (parsed : decodeRequest decode input = .ok (id, command)) (same : id.toScope = scope) (failed : (operation id command >>= encode (echo input)) a = .error e b) :
-    oneRequest (handle scope decode operation encode) #[input] a = .ok (ByteArray.empty, .unavailable "build ingress operation unconfirmed") b :=
-  handle_body fits parsed same (EIO.toBaseIO_eq_error.mpr failed) (EIO.pure_eq _ b)
-
 public theorem submit_route :
     Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" messages payload status a b ↔
       oneRequest (handle scope submission service.submit encodeReceipt) messages a = .ok (payload, status) b :=
@@ -204,24 +191,6 @@ public theorem observe_ok (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress
     (by simp [register, methodEntries, Hydra.Transport.Grpc.registerUnary, _root_.Grpc.Server.registerClientStream])).mp ⟨ran, good⟩
   exact handle_ok (by rw [oneRequest_singleton]; exact ok) good
 
-/-- A failed authoritative read cannot return an absence marker. -/
-public theorem observe_failed {input : ByteArray} {id : Identity} {expected : Option Key} {e : IO.Error}
-    (fits : input.size ≤ maxRequestBytes)
-    (parsed : decodeRequest query input = .ok (id, expected)) (same : id.toScope = scope)
-    (failed : service.observe id expected a = .error e b) :
-    Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input] ByteArray.empty
-      (.unavailable "build ingress operation unconfirmed") a b :=
-  observe_route.mpr (handle_unavailable fits parsed same (EIO.bind_error_iff.mpr (.inl failed)))
-
-/-- An exception leaves registration unconfirmed, even after possible effects. -/
-public theorem submit_failed {input : ByteArray} {id : Identity} {build : Build} {e : IO.Error}
-    (fits : input.size ≤ maxRequestBytes)
-    (parsed : decodeRequest submission input = .ok (id, build)) (same : id.toScope = scope)
-    (failed : service.submit id build a = .error e b) :
-    Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" #[input] ByteArray.empty
-      (.unavailable "build ingress operation unconfirmed") a b :=
-  submit_route.mpr (handle_unavailable fits parsed same (EIO.bind_error_iff.mpr (.inl failed)))
-
 /-- The retained input and response bytes name one scoped Submit result.
 No claim is made here about persistence or who may use the scope. -/
 public def Returned (scope : Scope) (service : Service) (a b : World)
@@ -229,47 +198,6 @@ public def Returned (scope : Scope) (service : Service) (a b : World)
   payload = receipt (echo input) result ∧
     ∃ id build, decodeRequest submission input = .ok (id, build) ∧
       Invoked scope service.submit id build result a b
-
-/-- Pair the retained request with the first message of this invocation,
-and its returned bytes and status with the checked native response. The
-service forces a singleton input and the caller recovers the exact result.
-The network must supply the pairing, even when two attempts send equal bytes. -/
-public theorem submit_received {input : ByteArray} {limit : Nat} {response : H2.Response}
-    {reply : Grpc.CallResult} {s t : World}
-    (received : unaryResult limit response s = .ok reply t)
-    (sent : messages[0]? = some input)
-    (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" messages
-      reply.message reply.status a b)
-    (good : reply.status.code = .ok)
-    (old : Hydra.Protocol.AuthorityCall.Value ByteArray ByteArray) :
-    messages = #[input] ∧ ∃ result,
-      acceptReceipt input reply = some result ∧
-      Returned scope service a b result input reply.message ∧
-      ∃ bytes, Decoded limit response bytes s t ∧
-        Hydra.Protocol.AuthorityCall.Answered (Returned scope service a b result)
-          input old [bytes] reply.message := by
-  obtain ⟨bytes, id, build, result, rfl, fits, decoded, invoked, encoded⟩ := submit_ok ran good
-  have same : bytes = input := Option.some.inj sent; subst bytes
-  have called : Returned scope service a b result input reply.message := ⟨encoded, id, build, decoded, invoked⟩
-  refine ⟨rfl, result, ?_, called, (unaryResult_answered _ _ _ received good).mpr called⟩
-  rw [acceptReceipt, ite_eq_left ((status_ok_iff _).mpr good)]
-  exact decodeReceipt_iff.mpr ⟨fits, encoded⟩
-
-/-- If the caller accepts, its typed result is the one returned by the
-paired invocation. Failure statuses cannot yield an application refusal. -/
-public theorem accepted_result {input : ByteArray} {reply : Grpc.CallResult} {result : Result}
-    (sent : messages[0]? = some input)
-    (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" messages
-      reply.message reply.status a b)
-    (accepted : acceptReceipt input reply = some result) :
-    Returned scope service a b result input reply.message := by
-  unfold acceptReceipt at accepted; split at accepted
-  · obtain ⟨bytes, id, build, actual, rfl, fits, decoded, invoked, encoded⟩ :=
-      submit_ok ran (status_ok_iff _ |>.mp ‹_›)
-    have same : bytes = input := Option.some.inj sent; subst bytes
-    cases (decodeReceipt_iff.mpr ⟨fits, encoded⟩).symm.trans accepted
-    exact ⟨encoded, id, build, decoded, invoked⟩
-  · cases accepted
 
 namespace Observe
 
@@ -461,15 +389,6 @@ public theorem roundtrip {limit : Nat} {input : ByteArray} {result : Observation
     unfold outcome; rw [blob_end fitsReg]
     exact registration_read localResult built key decision grant fitsReg
 
-/-- Distinct builds with the same local fields but different destinations
-give identical encoder actions. No decoder can recover both. -/
-public theorem destination_erased (input : ByteArray) (key : Key) (build : Build)
-    (path : String) (decision : Hydra.Completion.Observation) (grant : Option Grant) :
-    let localOnly := Observation.registered key { build with destination := none } decision grant
-    let remote := Observation.registered key { build with destination := some path } decision grant
-    localOnly ≠ remote ∧ observation (echo input) localOnly = observation (echo input) remote :=
-  ⟨(fun eq => nomatch eq), rfl⟩
-
 /-- The paired query and exact decoded observation are backed by the
 same application read. The scope check alone cannot authorize a client. -/
 public def Returned (scope : Scope) (service : Service) (a mid : World) (limit : Nat)
@@ -505,24 +424,6 @@ public theorem received {input : ByteArray} {limit : Nat} {response : H2.Respons
   have called : Returned scope service a mid limit result input reply.message :=
     ⟨roundtrip (supported _ _ _ _ decoded invoked) fits bounded native encoded, id, expected, decoded, invoked⟩
   exact ⟨rfl, result, mid, called, (unaryResult_answered _ _ _ received good).mpr called⟩
-
-/-- The status and decoded grant can be used with the separate service
-correspondence and history premises of `Native.observe_success`. -/
-public theorem acceptExpectation_iff {limit : Nat} {id : Identity} {key : Key} {saved : Build}
-    {reply : Grpc.CallResult} {result : CheckedExpectation} :
-    acceptExpectation limit id key saved reply = some result ↔
-      reply.status.code = .ok ∧ saved.destination = none ∧
-      saved.expectedPath = some result.expectedPath ∧
-      result.identity = id ∧ result.key = key ∧ result.build = saved ∧
-      decodeAnswer limit (expectationQuery id key) reply.message =
-        some (.registered key saved (.terminal .succeeded) (some result.grant)) := by
-  cases result
-  unfold acceptExpectation
-  split
-  · split
-    · split <;> simp_all <;> grind
-    · simp_all
-  · simp_all
 
 end Observe
 

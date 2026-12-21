@@ -21,10 +21,6 @@ name = "hydra-lib-nix"
 path = "../../../../substrates/nix/implementations/cli"
 
 [[require]]
-name = "hydra-lib-placement"
-path = "../../../../compute/placement/core"
-
-[[require]]
 name = "hydra-lib-placement-rpc"
 path = "../../../../compute/placement/implementations/grpc"
 
@@ -35,10 +31,6 @@ path = "../../../../storage/store/implementations/nix"
 [[require]]
 name = "hydra-lib-store-nix-laws"
 path = "../../../../storage/store/implementations/nix-laws"
-
-[[require]]
-name = "hydra-lib-web"
-path = "../gateway"
 
 [[require]]
 name = "hydra-lib-web-local"

@@ -170,28 +170,6 @@ public theorem confirmed {config : Configuration} {resolve : String → IO NixSe
     ∃ ref, let receipt : Quiescence := ⟨adapter.identity h, ref⟩
            Logged launches journal adapter h v receipt ∧ ∃ dir, Observed dir h receipt :=
   observed_of_quiet opened (route.quiet pending ok) prior
-/-- Interpret the observations of this confirmation against the same run.
-The provider must establish a single protected decision history across
-aliases and a lasting fence for each delegated route by the confirmation
-cut. The directory name and the ledger pin cannot supply that guarantee. -/
-public theorem confirmed_quiet {config : Configuration} {resolve : String → IO NixSelection}
-    {protect : Bool} {a b : World} (opened : openExecution config resolve protect a = .ok adapter b)
-    (route : worker.RetirementRoute launches journal adapter) (pending : worker.PendingConfirmation h s v)
-    (ok : worker.confirmQuiescence h s = .ok (some .quiescent) t)
-    (prior : ∀ ref u, journal.read h.key h.dispatch v = .ok (some ⟨adapter.identity h, some ref⟩) u → Issued h ⟨adapter.identity h, ref⟩)
-    {Route Work : Type*} (history : Run → History Route Work) (cut : Nat)
-    (physical : ∀ q dir, Logged launches journal adapter h v q → Observed dir h q → (history ⟨q.identity, h⟩).Drain cut) :
-    ∀ effect ≥ cut, ((history ⟨adapter.identity h, h⟩).actual effect).outstanding = ∅ := by
-  obtain ⟨ref, logged, dir, seen⟩ := confirmed opened route pending ok prior; exact History.quiet (physical _ dir logged seen)
-/-- Even an exact identity and a nonempty retained string can pass the
-worker's read test without a possible Nix issuance. -/
-public theorem unissued (launches : Launches) (journal : Log) (adapter : Adapter) (h : DispatchHandle) (v : World) :
-    let q : Quiescence := ⟨adapter.identity h, "unverified"⟩
-    let fake := { journal with read := fun _ _ => pure (some ⟨q.identity, some q.evidence⟩) }
-    Worker.QuietRead h launches fake adapter v ∧ ¬ Issued h q := by
-  refine ⟨⟨⟨adapter.identity h, some "unverified"⟩, v, EIO.pure_eq _ _, rfl, .inl rfl⟩, ?_⟩
-  rintro ⟨_, _, _, _, _, _, _, _, init, callback⟩; obtain ⟨_, _, _, _, _, seen⟩ := observed_of_open init callback
-  exact (by decide : ¬ ("unverified" = "prevented-before-launch" ∨ "unverified" = "whole-action-joined")) seen.classify.2
 private theorem link_ok {staging path : System.FilePath}
     (ok : linkIfAbsent staging path s = .ok true t) : IO.FS.hardLink staging path s = .ok () t := by
   (apply Triple.of_ok ok; unfold linkIfAbsent; vcgen) <;>
@@ -267,14 +245,6 @@ public theorem Observed.fences {later : Boundary} {grant : Binding} {Output : Ty
     | ok won t => cases won with
       | false => exact .inr ⟨t, rfl, EIO.pure_eq none t⟩
       | true => exact (exclusive target x found (linked_of_decide decided) (retained path target x located found order (reflects path located))).elim
-/-- A retry of the retired dispatch at a protected target returns no
-output, even on a replacement boundary or after a lost reply. -/
-public theorem Observed.fences_retry {later : Boundary} {Output : Type}
-    {occupied : Nat → System.FilePath → Prop} {i j : Nat}
-    (seen : Observed dir h q) (fence : DecisionFence dir h q later ⟨h.key, h.dispatch⟩ s occupied i j)
-    (action : IO (Output × Option String)) :
-    let result := later.runRetaining ⟨h.key, h.dispatch⟩ action s
-    (∃ e t, result = .error e t) ∨ ∃ t, result = .ok none t := (seen.fences fence action).outcome
 /-- Retiring a consumed permission cannot turn a missing physical observation
 into confirmation. The exact response and final state come directly from the
 boundary, before any journal write or local phase change. -/
@@ -297,28 +267,6 @@ public theorem unconfirmed {a b c : World} (route : worker.RetirementRoute launc
   rw [Worker.confirmQuiescence, EIO.bind_of_ok _ checked,
     EIO.bind_of_ok _ ((EIO.lift_BaseIO_eq _ u).trans (by rw [observed])), route.2]
   dsimp only; rw [Worker.confirmManaged, phase, ite_eq_right (by simp), EIO.bind_of_ok _ hrec]; exact EIO.pure_eq _ c
-/-- From an active replacement with no retained receipt, confirmation
-requires a fresh observation of this grant and a successful journal write.
-The protected decision excludes an original executor still waiting to enter.
-The earlier work of an admitted executor requires a truthful join. -/
-public theorem confirmed_active {config : Configuration} {resolve : String → IO NixSelection}
-    {protect : Bool} {a b u : World} (opened : openExecution config resolve protect a = .ok adapter b)
-    (route : worker.RetirementRoute launches journal adapter) (active : worker.ConfirmationRead h s v .active)
-    (claim : journal.read h.key h.dispatch v = .ok (some ⟨adapter.identity h, none⟩) u)
-    (ok : worker.confirmQuiescence h s = .ok (some .quiescent) t) :
-    ∃ x q y z dir, launches.retire h.key h.dispatch u = .ok .claimed x ∧
-      adapter.quiesce (adapter.identity h) h x = .ok (some q) y ∧
-      q.identity = adapter.identity h ∧ journal.recordQuiet h.key h.dispatch q y = .ok true z ∧ Observed dir h q ∧
-      ∀ (later : Boundary) (w : World) occupied i j, DecisionFence dir h q later ⟨h.key, h.dispatch⟩ w occupied i j →
-        ∀ {Output : Type} (action : IO (Output × Option String)),
-          Refused later ⟨h.key, h.dispatch⟩ w (later.runRetaining ⟨h.key, h.dispatch⟩ action w) := by
-  obtain ⟨w, phase, ⟨a', row', checked, observed, state⟩, quiet⟩ := route.confirmed ok
-  obtain ⟨a, row, verified, sample, state'⟩ := active
-  rw [verified] at checked; cases checked; rw [sample] at observed; cases observed; subst phase; rw [state'] at quiet
-  obtain ⟨_, _, got, _, saved | ⟨_, x, q, y, z, retired, callback, same, recorded⟩⟩ := quiet.resolve_left (by decide)
-  · rw [claim] at got; cases got; cases saved
-  · rw [claim] at got; cases got; obtain ⟨dir, _, _, _, _, seen⟩ := observed_of_open opened callback
-    exact ⟨x, q, y, z, dir, retired, callback, same, recorded, seen, fun _ _ _ _ _ fence _ action => seen.fences fence action⟩
 end
 end
 /-- Invoke the configured service manager in wait mode for the whole group. -/
@@ -497,22 +445,6 @@ and just after the atomic operation. -/
 public def LinkEffect {Slot : Type} (occupied : Nat → Slot → Prop) (resolve : System.FilePath → Slot)
     (cut : Nat) (dir : Boundary) (grant : Binding) (path : System.FilePath) (k : World) : Prop :=
   Linked dir grant path k → ¬occupied cut (resolve path) ∧ occupied (cut + 1) (resolve path)
-/-- Two distinct admissions of the same dispatch must have used distinct
-physical targets if their successful link operations were serialized and
-the name stayed occupied through the other cut. This concerns the link
-operations even when the two manager calls overlap. Copied directories
-can share scope and ledger bytes while resolving to different slots. -/
-public theorem BuildEntry.distinct_targets {Slot : Type}
-    {left right : ExecutionConfig Ledger} {mode mode' link link' u u' dir dir' grant path path' k k'}
-    (first : BuildEntry left mode link u dir grant path k) (second : BuildEntry right mode' link' u' dir' grant path' k')
-    {occupied : Nat → Slot → Prop} {a b : System.FilePath → Slot} {i j : Nat}
-    (separate : i ≠ j) (firstCut : LinkEffect occupied a i dir grant path k)
-    (secondCut : LinkEffect occupied b j dir' grant path' k')
-    (retained : ∀ x m n, min i j < m → m ≤ n → n ≤ max i j → occupied m x → occupied n x) : a path ≠ b path' := by
-  obtain ⟨_, filled⟩ := firstCut first.linked; obtain ⟨empty', _⟩ := secondCut second.linked; intro shared
-  rcases Nat.lt_or_gt_of_ne separate with lt | gt
-  · exact empty' (shared ▸ retained _ (i + 1) j (by omega) lt (by omega) filled)
-  · exact (firstCut first.linked).1 (shared.symm ▸ retained _ (j + 1) i (by omega) gt (by omega) (secondCut second.linked).2)
 private def ClaimedJoinUsing [FromJson Ledger] (request : String) (config : ExecutionConfig Ledger)
     (dir : Boundary) (binding : Binding) (report : String) (rooted : Bool) (b t : World)
     (ops : LedgerOperations Ledger) (entry : Boundary → Binding → System.FilePath → World → Prop := Linked) : Prop :=
@@ -645,29 +577,6 @@ public theorem completed_admission {request report : String} {s t : World}
       let unit := buildUnitName ⟨scope, binding.occurrence⟩
       ManagerReply config unit installable mode link observed u v ∧ observed.exitCode = 0 ∧ observed.report = report :=
   completed_admission_with_reader (remote := noReader) ok
-/-- A completed detached execution received this exact report from a
-successful manager command for the unit derived from the request and
-wrote a matching joined transcript under the reopened boundary. -/
-public theorem completed_service {request report : String} {s t : World}
-    (ok : execute request s = .ok (.completed report) t) :
-    ∃ config scope binding installable mode, ∃ link : Option System.FilePath, ∃ observed u v a b, ∃ dir : Boundary,
-      ServiceInput request config scope binding ∧ Boundary.reopen config.directory a = .ok dir b ∧
-      dir.name = scope ∧ JoinedWrite dir binding report link.isSome t ∧
-      let unit := buildUnitName ⟨scope, binding.occurrence⟩
-      ManagerReply config unit installable mode link observed u v ∧ observed.exitCode = 0 ∧ observed.report = report := by
-  obtain ⟨c, sc, b, i, m, l, o, u, v, a, b', d, r, s, joined, rep⟩ := completed_admission ok
-  obtain ⟨json, handoff, _, _, path, _, _, g, k, w, drv, parsed, handedJson, cfgEq, scEq, _, bindEq, _, _, _, tgt, _, written⟩ := joined
-  exact ⟨c, sc, b, i, m, l, o, u, v, a, b', d, ⟨json, handoff, parsed, handedJson, cfgEq, scEq.trans s, bindEq⟩,
-    r, s, ⟨path, g, k, w, handoff.work, drv, tgt, written⟩, rep⟩
-/-- Matching the reported unit alone cannot identify the full dispatch.
-These bindings disagree on operation, claimant and descriptor
-while naming the same occurrence in any one scope. -/
-public theorem same_unit (scope : String) :
-    let left : Binding := ⟨⟨1, 2⟩, ⟨3, 4, 5, "a"⟩⟩
-    let right : Binding := ⟨⟨1, 2⟩, ⟨66, 55, 5, "b"⟩⟩
-    left.dispatch.operation ≠ right.dispatch.operation ∧ left.dispatch.claimant ≠ right.dispatch.claimant ∧
-    left.dispatch.descriptor ≠ right.dispatch.descriptor ∧
-    buildUnitName ⟨scope, left.occurrence⟩ = buildUnitName ⟨scope, right.occurrence⟩ := ⟨by decide, by decide, by decide, rfl⟩
 /-- The detached executor returned directly from a pending claim read.
 The handoff was decoded and its origin checked at the reopened boundary. -/
 public def PendingRoute (request : String) (config : Configuration) (dir : Boundary)
@@ -677,21 +586,6 @@ public def PendingRoute (request : String) (config : Configuration) (dir : Bound
     handoff.scope = dir.name ∧ grant = ⟨handoff.handle.key, handoff.handle.dispatch⟩ ∧
     Boundary.reopen config.directory a = .ok dir b ∧ dir.requireLedger handoff.origin b = .ok () c ∧
     config.launches.observeWithReader ⟨grant.key, grant.dispatch⟩ handoff.origin remote rooted e = .ok .routeStillPending t
-/-- The retry result is upstream of the local gate. A manager error
-after entry cannot produce this disposition. -/
-public theorem retry_before_entry {request : String} {s t : World} {remote : RemoteReader}
-    (ok : executeWithReader request remote s = .ok .retryPendingRoute t) :
-    ∃ config dir grant, PendingRoute request config dir grant remote t := by
-  apply Triple.of_ok ok; unfold executeWithReader executeWith ledgerOperations; vcgen
-  all_goals try contradiction
-  all_goals subst_vars
-  all_goals cases ‹ClaimObservation›
-  all_goals simp_all
-  all_goals refine ⟨_, _, _, _, _, _, _, _, _, _, ‹Json.parse _ = .ok _›, ?_, rfl,
-    ‹Boundary.name _ = _›.symm, rfl, ‹Boundary.reopen _ _ = .ok _ _›,
-    ‹Boundary.requireLedger _ _ _ = .ok () _›, ‹LaunchLedger.observeWithReader _ _ _ _ _ _ = .ok _ _›⟩
-  · exact .inr ⟨‹ProtectedHandoff _›, ‹fromJson? _ = .ok _›, rfl⟩
-  · exact .inl ‹fromJson? _ = .ok _›
 /-- A pending reply requires a routed ledger. The injected remote reader,
 ordinary SQLite and fixed PostgreSQL readers cannot request a retry. -/
 public theorem PendingRoute.routed {request config dir grant remote t}
@@ -769,69 +663,6 @@ public theorem ManagerReply.authorized {config : Configuration} {installable : S
   obtain ⟨⟨x, y, prefixPath, step, issue, later⟩, allowed, used⟩ := Launch.before_start history empty move started first
   refine ⟨⟨a, b, child, link, call, result⟩, ⟨x, y, prefixPath, step, issue, later⟩, same, ?_⟩
   rw [← same]; exact ⟨issue.recorded, allowed, used⟩
-/-- A covered descendant or exercisable delayed start witnesses an
-outstanding occurrence at this cut, even after the helper returns. Its
-allocation is still held. No earlier alleged drain can satisfy the route
-fence and observation conditions for that same physical history. -/
-public theorem descendant_held {Route Item : Type*} (physical : Run → History Route Item) (cut : Nat)
-    (history : Relation.ReflTransGen (Launch.Move p bind journal registered) initial after)
-    (empty : initial.actual.outstanding = ∅) (safe : Safe p initial.ledger)
-    (covers : ((physical (bind r)).actual cut).outstanding.Nonempty → r ∈ after.actual.outstanding)
-    {item : Item} (present : item ∈ ((physical (bind r)).actual cut).outstanding) :
-    attempt (bind r) ∈ after.ledger.reservation.held ∧ journal (attempt (bind r)) = some (bind r) ∧
-    ∀ earlier ≤ cut, ¬ (physical (bind r)).Drain earlier := by
-  have active := covers ⟨item, present⟩
-  refine ⟨(Launch.capacity history empty safe ∅ (by simp)).1 active, (Launch.aligned history empty).1.bound _ active,
-    fun earlier le drain => by rw [History.quiet drain cut le] at present; exact present⟩
-/-- A listener recovering one joined run cannot use that join for an
-overlapping occurrence. Pair the actual ledger release with its earlier
-supervisor callback and the cut containing surviving delegated work. -/
-public theorem settle_with_peer {Output Decision Read : Type} {Route Item : Type*}
-    {worker : ExecutionAuthority.Worker UInt64 UInt64 String Output Decision}
-    {ledger : Hydra.Completion.ReservedStore UInt64 UInt64 String Decision Read}
-    {executor : SupervisedExecution.Executor UInt64 UInt64 String Output}
-    {peer : Physical} {item : Item} {effect : Nat} {last : Launch.Cut Context Physical}
-    (physical : Run → History Route Item) (history : Relation.ReflTransGen (Launch.Move p bind journal registered) initial before)
-    (empty : initial.actual.outstanding = ∅) (safe : Safe p initial.ledger)
-    (both : r ∈ before.actual.outstanding ∧ peer ∈ before.actual.outstanding)
-    (route : worker.ReleasesTo ledger) (done : worker.settle (bind r).handle s = .ok (.settled true) t)
-    (linked : World → World → World → World → Recovery.Quiescence → Nat → Prop)
-    (prior : ∀ u v, ledger.release (bind r).handle.key (bind r).handle.dispatch.assignment u = .ok true v →
-      ∃ a b receipt cut, linked u v a b receipt cut ∧
-        executor.managed.quiesce (bind r).identity (bind r).handle a = .ok (some receipt) b ∧ cut ≤ effect ∧
-        (∀ closed joined, Calls executor (bind r) a b closed joined →
-          closed.binding = joined.binding → joined.fence = closed.reference → (physical closed.binding).Drain cut) ∧
-        Relation.ReflTransGen (Launch.Move p bind journal registered) before last ∧
-        Launch.Move p bind journal registered last after ∧ attempt (bind r) ∈ last.ledger.reservation.held ∧
-        attempt (bind r) ∉ after.ledger.reservation.held ∧ item ∈ ((physical (bind peer)).actual effect).outstanding ∧
-        peer ∈ after.actual.outstanding) :
-    last.ledger.phase (attempt (bind r)) = .quiescent ∧ attempt (bind r) ∈ before.ledger.reservation.held ∧
-    attempt (bind peer) ∈ before.ledger.reservation.held ∧ attempt (bind r) ≠ attempt (bind peer) ∧
-    ((physical (bind r)).actual effect).outstanding = ∅ ∧ attempt (bind peer) ∈ after.ledger.reservation.held ∧
-    journal (attempt (bind peer)) = some (bind peer) ∧
-    ∃ u v a b receipt cut closed joined,
-      ledger.release (bind r).handle.key (bind r).handle.dispatch.assignment u = .ok true v ∧
-      linked u v a b receipt cut ∧ cut ≤ effect ∧
-      executor.managed.quiesce (bind r).identity (bind r).handle a = .ok (some receipt) b ∧
-      Calls executor (bind r) a b closed joined ∧ SupervisedExecution.check (bind r) closed joined = some receipt ∧
-      ∀ fence, SupervisedExecution.check (bind peer) fence joined = none := by
-  obtain ⟨u, v, released, _⟩ := (ExecutionAuthority.Worker.settlement_effect done).released_now (Confirmed := True)
-  have call := released.at_ledger route
-  obtain ⟨a, b, receipt, cut, link, ok, le, meaning, steps, move, old, gone, present, active⟩ := prior u v call
-  have path := history.trans steps; have stable := Hydra.ExecutionAuthority.safe_history p (Launch.aligned path empty).2 safe
-  have phase := Hydra.ExecutionAuthority.release_requires_quiescence p move.step _ old gone stable
-  have quiet := (managed_quiet (b := bind r) ok physical cut meaning).2 effect le
-  have different : bind r ≠ bind peer := fun eq => by rw [eq] at quiet; rw [quiet] at present; exact present
-  have distinct : attempt (bind r) ≠ attempt (bind peer) :=
-    fun eq => different (congrArg bind ((Launch.aligned history empty).1.distinct both.1 both.2 eq))
-  have held := (Launch.capacity history empty safe ∅ (by simp)).1
-  obtain ⟨kept, saved, _⟩ := descendant_held physical effect (path.tail move) empty safe (fun _ => active) present
-  obtain ⟨closed, joined, calls, accepted⟩ := calls_of_quiesce (b := bind r) ok
-  refine ⟨phase, held both.1, held both.2, distinct, quiet, kept, saved,
-    u, v, a, b, receipt, cut, closed, joined, call, link, le, ok, calls, accepted, fun fence => ?_⟩
-  cases h : SupervisedExecution.check (bind peer) fence joined with
-  | none => rfl
-  | some q => exact (different ((SupervisedExecution.check_exact accepted).2.1.symm.trans (SupervisedExecution.check_exact h).2.1)).elim
 end
 /-- Connect the detached request to its protected payload, worker instance
 and exact occurrence. -/
@@ -877,18 +708,6 @@ public theorem AdmittedRead.port
   obtain ⟨_, _, _, _, _, v, _, _, read, matched, _, _, _⟩ := joined.entry
   obtain ⟨_, _, isRooted, u, got⟩ := (route ▸ read).remote; obtain ⟨⟨observed, called⟩, same, _⟩ := readback got
   exact ⟨same.symm.trans matched, isRooted, u, v, observed, called⟩
-/-- A detached managed invocation returning a completed report followed the
-ordinary exclusive entry and completed join for the instance-bound reader. -/
-public theorem completed_admitted_entry {request report : String} {s t : World}
-    {endpoint : AdmissionEndpoint} (done : executeAdmitted request endpoint s = .ok (.completed report) t) :
-    ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
-      (remote : RemoteReader) (config : Configuration) (dir : Boundary) (binding : Binding) (rooted : Bool) (b : World)
-      (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat),
-      AdmittedInput request payload worker occurrence (.remoteNamed history scope claimant host port timeoutMs) ∧
-      AdmittedRead remote endpoint worker occurrence ∧ ClaimedJoin payload config dir binding report rooted b t remote := by
-  (apply Triple.of_ok done; unfold executeAdmitted; vcgen); subst_vars
-  obtain ⟨cfg, _, bnd, _, _, link, _, _, _, _, b, dir, _, _, trace, _⟩ := completed_admission_with_reader ‹_›
-  exact ⟨_, _, _, _, cfg, dir, bnd, link.isSome, b, _, _, _, _, _, _, ⟨‹_›, _, ‹_›, ‹_›, ‹_›, rfl, rfl, ‹_›⟩, admitted_readback _ _ _, trace⟩
 namespace Admitted
 /-- The original route and instance in the slim endpoint's envelope. -/
 public def Input (request payload : String) (worker : WorkerInstance)
@@ -939,23 +758,6 @@ public theorem ordered_entry {manager : ProcessManager} {request report : String
       same.symm.trans matched, ⟨jP, ho, pP, hP, (congrArg ExecutionConfig.launches cEq).trans mode, bEq⟩,
       called, dec, ent.linked, ⟨path, _, c, w, ho.work, drv, dec, joined⟩, mode, ent,
       by rw [same.symm.trans matched]; exact ⟨rep, zero, repEq⟩⟩
-/-- The slim invocation reads admission for its decoded route and original
-actor. The matched occurrence enters the shared local decision and writes
-a protected join. -/
-public theorem completed_entry {request report : String} {s t : World} {endpoint : AdmissionEndpoint}
-    (done : execute request endpoint .systemd s = .ok (.completed report) t) :
-    ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
-      (originalRoute : Ledger) (originalBinding : Binding) (dir : Boundary) (binding : Binding) (path : System.FilePath)
-      (a b c : World) (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat)
-      (observed : { observed : Recovery.ExecutionIdentity // observed = occurrence }),
-      Input request payload worker occurrence originalRoute originalBinding ∧ occurrence = dir.identity binding ∧
-      PayloadInput payload (.remoteNamed history scope claimant host port timeoutMs) binding ∧
-      (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
-        worker ⟨binding.key, binding.dispatch⟩ occurrence a = .ok (some observed) b ∧
-      DecisionTarget dir binding b path c ∧ Linked dir binding path c ∧ JoinedWrite dir binding report true t := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-    input, same, payload, read, target, linked, joined, _⟩ := ordered_entry done
-  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, input, same, payload, read, target, linked, joined⟩
 end Admitted
 /-- Canonical encoding for a resolved selection and supplied code. The binding
 comes from the protected lookup outside these bytes. -/
@@ -1016,33 +818,6 @@ public theorem FailureReceipt.nix {config : Configuration} {resolve : String →
   obtain ⟨dir, u, origin, w, x, selected, code, reopened, same, lookup, result, evidence⟩ := joined_failure_of_open opened installed positive
   exact ⟨dir, u, p, v, origin, w, x, selected, code, y, receipt, reopened, read, identity.trans same, lookup,
     result, evidence.1, evidence.2.1, evidence.2.2.1, evidence.2.2.2, ⟨worker.execution h, rfl, call⟩, status⟩
-/-- A negative callback for a current, authorized occurrence ends a
-one-row page at the callback's own return. Neither guarded resolution
-nor retirement follows this read. -/
-public theorem negative_page {permission : ManagedPermission} {recover}
-    {authority : Hydra.Completion.Execution UInt64 UInt64 String Hydra.Completion.Outcome}
-    {after : Option ManagedCursor} {a b c : World}
-    (installed : worker.ManagedSource journal adapter) (uses : worker.UsesExecutionAt h authority)
-    (page : journal.unsettled adapter.scope { after, limit := some 1 } s =
-      .ok #[⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩] a)
-    (current : authority.dispatch h.key a = .ok (some h.dispatch) b)
-    (claim : journal.read h.key h.dispatch b = .ok (some permission) c)
-    (same : permission.identity = adapter.identity h) (callback : adapter.recoverJoinedFailure = some recover)
-    (negative : recover (adapter.identity h) h c = .ok false t) :
-    (worker.withTerminalJoinedFailure h.dispatch.claimant).reconcileManagedPage after 1 s =
-      .ok (some (⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩ : ManagedBinding UInt64 UInt64 String).cursor, #[(h, .ok .busy)]) t := by
-  unfold ManagedSource at installed; unfold UsesExecutionAt at uses
-  have entry : (worker.withTerminalJoinedFailure h.dispatch.claimant).recoverBinding journal adapter
-      ⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩ true a = .ok (h, .ok .busy) t := by
-    set_option experimental.vcgen true in
-    (apply Triple.ok_of; unfold Worker.recoverBinding Worker.withTerminalJoinedFailure
-       Worker.managedPermission; dsimp only; vcgen) <;> simp_all [Option.filter]
-  unfold Worker.reconcileManagedPage
-  rw [show (worker.withTerminalJoinedFailure h.dispatch.claimant).managed = some (journal, adapter) from installed]
-  dsimp only; rw [EIO.bind_of_ok _ page, EIO.bind_of_ok _ (by
-    rw [Array.mapM_eq_mapM_toList]; exact EIO.map_of_ok _ (by
-      simp only [List.mapM_cons, List.mapM_nil, pure_bind]; rw [EIO.bind_of_ok _ entry]; exact EIO.pure_eq _ _))]
-  exact EIO.pure_eq _ _
 /-- The fields needed to attribute a negative result. The directory and
 journal supply the binding, the retained record supplies work and status. -/
 public structure JoinedExit where
@@ -1070,54 +845,4 @@ public def joinedPolicy (success : Accepted → Issued → Evidence → Prop)
     attempt.assignment = exit.handle.dispatch.assignment ∧ attempt.provenance = (exit.handle, exit.identity) ∧
     request.intent = exit.selection ∧ approved request exit.handle exit.identity ∧
     authentic exit ∧ exit.code ≠ 0 ∧ exit.code < UInt32.size ∧ definitive request exit.code
-/-- The comparison extends to the entire neutral history transition for
-the handle used by the worker. Policy abstention supplies no receipt,
-even when the guard would replay an existing decision. -/
-public theorem joined_transition_iff (request : Accepted) (attempt : Issued) (exit : JoinedExit)
-    (success : Accepted → Issued → Evidence → Prop) (approved : Accepted → DispatchHandle → ExecutionIdentity → Prop)
-    (authentic : JoinedExit → Prop) (definitive : Accepted → Nat → Prop)
-    (history : Hydra.Completion.Evidenced.State UInt64 UInt64 String Evidence) :
-    let policy := joinedPolicy success approved authentic definitive
-    request.resolve policy attempt (.failure exit) history =
-        (history.resolve exit.handle.key exit.handle.dispatch.claimant exit.handle.dispatch.assignment .failed).map some id ↔
-      request.propose policy attempt (.failure exit) = some .failed := by
-  intro policy; rw [Request.resolve]
-  cases offered : request.propose policy attempt (.failure exit) with
-  | none => simp [Prod.map]
-  | some decision =>
-    obtain ⟨⟨_, key, claimant, assignment, _⟩, status⟩ := (Request.propose_eq_some_iff ..).mp offered
-    cases status; simp only [key, claimant, assignment]
-/-- The exact failure receipt supplies a candidate for the original
-request. A matching code alone cannot establish the protected origin,
-the approved grant or the request's terminal classification. -/
-public theorem FailureReceipt.policy_iff {config : Configuration} {resolve : String → IO NixSelection}
-    {protect : Bool} {a b : World} (opened : openExecution config resolve protect a = .ok adapter b)
-    (accepted : worker.FailureReceipt journal adapter h s t) (request : Accepted) (attempt : Issued)
-    (success : Accepted → Issued → Evidence → Prop) (approved : Accepted → DispatchHandle → ExecutionIdentity → Prop)
-    (authentic : JoinedExit → Prop) (definitive : Accepted → Nat → Prop) :
-    ∃ dir u permission v origin w x selected code y receipt,
-      Boundary.reopen config.directory u = .ok dir b ∧ journal.read h.key h.dispatch s = .ok (some permission) v ∧
-      permission.identity = dir.identity ⟨h.key, h.dispatch⟩ ∧ dir.ledger v = .ok origin w ∧
-      dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (failureRecord selected code)) x ∧
-      resolve h.dispatch.descriptor x = .ok selected y ∧ supports selected = true ∧ code ≠ 0 ∧ code < UInt32.size ∧
-      worker.Guard h .failed receipt y t ∧ (receipt = .committed ∨ receipt = .alreadyCommitted) ∧
-      let exit : JoinedExit := ⟨h, permission.identity, selected, code⟩
-      (request.propose (joinedPolicy success approved authentic definitive) attempt (.failure exit) = some .failed ↔
-        attempt.key = request.key ∧ attempt.key = h.key ∧ attempt.claimant = h.dispatch.claimant ∧
-        attempt.assignment = h.dispatch.assignment ∧ attempt.provenance = (h, permission.identity) ∧
-        request.intent = selected ∧ approved request h permission.identity ∧ authentic exit ∧ definitive request code) := by
-  obtain ⟨dir, u, permission, v, origin, w, x, selected, code, y, receipt,
-    reopened, read, identity, ledger, retained, resolved, localStore, nonzero, fits, guard, status⟩ := accepted.nix opened
-  refine ⟨dir, u, permission, v, origin, w, x, selected, code, y, receipt,
-    reopened, read, identity, ledger, retained, resolved, localStore, nonzero, fits, guard, status, ?_⟩
-  simp [Request.propose_eq_some_iff, Request.admits, joinedPolicy, WorkerObservation.proposal, nonzero, fits]
-/-- A retry policy leaves the modeled history unchanged, even for a
-matching authentic exit. This is a counterexample to enabling terminal
-failure for every caller of the same worker. -/
-public theorem retry_abstains (request : Accepted) (attempt : Issued) (exit : JoinedExit)
-    (success : Accepted → Issued → Evidence → Prop) (approved : Accepted → DispatchHandle → ExecutionIdentity → Prop)
-    (authentic : JoinedExit → Prop) (definitive : Accepted → Nat → Prop)
-    (retry : ¬ definitive request exit.code) (history : Hydra.Completion.Evidenced.State UInt64 UInt64 String Evidence) :
-    request.resolve (joinedPolicy success approved authentic definitive) attempt (.failure exit) history = (none, history) := by
-  simp [Request.resolve, Request.propose, Request.admits, joinedPolicy, retry]
 end Hydra.Agent.ExecutionAuthority.Worker

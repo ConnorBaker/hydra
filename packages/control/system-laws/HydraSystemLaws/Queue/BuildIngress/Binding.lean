@@ -240,13 +240,6 @@ public def RefusedBy (config : Json) (scope : Scope) (service : Service)
            (result = .conflict ∧ ∃ cut, Ensured db id bytes .conflict mid cut ∧
              Disagrees db id build cut b))))
 
-private theorem replay_refused {result : Result} {saved : Build}
-    (negative : ∀ k, result ≠ .registered k) (returned : replay saved build key = result) :
-    result = .conflict ∧ saved ≠ build := by
-  unfold replay at returned; split at returned
-  · exact (negative key returned.symm).elim
-  · exact ⟨returned.symm, by assumption⟩
-
 private theorem submit_ok {result : Result}
     (called : SQLite.submit db targets id build a = .ok result b) :
     (∃ saved k json, SQLite.lookup db id a = .ok (some (saved, k, json)) b ∧
@@ -268,30 +261,6 @@ private theorem submit_ok {result : Result}
   · rename_i hno _ _ hf _ _ _ _ _ hl he hl2; rw [h3 hno] at hl; have hb := Array.find?_some hf; cases eq_of_beq hb
     exact .inr ⟨_, hl, .inr ⟨_, hf, .inr (.inr ⟨_, _, _, _, he, hl2, rfl⟩)⟩⟩
   · rename_i hno hl hnf; rw [h3 hno] at hl; exact .inr ⟨_, hl, .inl ⟨Option.eq_none_iff_forall_ne_some.mpr fun ⟨a, b⟩ => hnf a b, rfl, rfl⟩⟩
-
-/-- The three non-registration answers characterize precisely these
-stepwise reads and comparisons. No cross-call snapshot is assumed. -/
-public theorem refusal_iff {result : Result}
-    (configured : SQLite.openService config u = .ok (scope, service) v)
-    (negative : ∀ k, result ≠ .registered k) :
-    service.submit id build a = .ok result b ↔ RefusedBy config scope service id build result a b := by
-  constructor
-  · intro called; obtain ⟨db, targets, opened⟩ := selected configured; rw [opened.2.1] at called; refine ⟨db, targets, opened, ?_⟩
-    rcases submit_ok called with ⟨saved, k, json, looked, returned⟩ |
-      ⟨mid, looked, ⟨missing, rfl, rfl⟩ | ⟨bytes, picked, ⟨rfl, issued⟩ | ⟨k, rfl, _⟩ |
-        ⟨cut, saved, k, json, issued, read, returned⟩⟩⟩
-    · have ⟨rfl, ne⟩ := replay_refused negative returned; exact .inl ⟨rfl, saved, k, json, looked, ne⟩
-    · exact .inr ⟨mid, looked, .inl ⟨rfl, missing, rfl⟩⟩
-    · exact .inr ⟨mid, looked, .inr ⟨bytes, picked, .inl ⟨rfl, issued⟩⟩⟩
-    · exact (negative k rfl).elim
-    · have ⟨rfl, ne⟩ := replay_refused negative returned; exact .inr ⟨mid, looked, .inr ⟨bytes, picked, .inr ⟨rfl, cut, issued, saved, k, json, read, ne⟩⟩⟩
-  · rintro ⟨db, targets, opened, ⟨rfl, saved, k, json, read, different⟩ | ⟨mid, miss, choices⟩⟩
-    · rw [opened.2.1]; change SQLite.submit db targets id build a = _; unfold SQLite.submit; rw [EIO.bind_of_ok _ read]; simp [replay, different, EIO.pure_eq]
-    · rw [opened.2.1]; change SQLite.submit db targets id build a = _; unfold SQLite.submit; refine (EIO.bind_of_ok _ miss).trans ?_
-      rcases choices with ⟨rfl, missing, rfl⟩ | ⟨bytes, picked, ⟨rfl, issued⟩ | ⟨rfl, cut, issued, saved, k, json, read, different⟩⟩
-      · rw [missing]; exact EIO.pure_eq _ mid
-      · rw [picked]; exact (EIO.bind_of_ok _ issued).trans (EIO.pure_eq _ b)
-      · rw [picked]; exact (EIO.bind_of_ok _ issued).trans ((EIO.bind_of_ok _ read).trans (by simp [replay, different, EIO.pure_eq]))
 
 /-- A registered Observe starts with the checked lookup of this build
 and key. Its later decision and grant come from a separate read. -/
@@ -361,18 +330,6 @@ public theorem observe_origin {expected : Option Key} {decision grant}
 
 open RealizationInventory ReportMaterialization
 open DurableQueue (firstRealization lastRealization)
-
-/-- Equal origins retain all three scope fields and the caller token. -/
-public theorem direct_origin {other : Identity} {bytes more : ByteArray}
-    (same : (directIntent id bytes).origin = (directIntent other more).origin) : id = other := by
-  rcases id with ⟨⟨_, _, _⟩, _⟩; rcases other with ⟨⟨_, _, _⟩, _⟩; simp_all [directIntent]
-
-/-- Within a single protected history, a second registered transition
-for this identity cannot change either the winning placement bytes or the key. -/
-public theorem same_binding {bytes more : ByteArray} {other : Key} {start calls}
-    (first : Registered start calls (directIntent id bytes, key))
-    (second : Registered start calls (directIntent id more, other)) : bytes = more ∧ key = other := by
-  simpa [directIntent] using first.retained.symm.trans second.retained
 
 /-- An independent inventory read may confirm this particular origin,
 frozen evidence and key. The check requires the original ordered inventory

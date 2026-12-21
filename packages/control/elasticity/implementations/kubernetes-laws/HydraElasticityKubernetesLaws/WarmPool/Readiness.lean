@@ -206,91 +206,9 @@ public theorem observed {claimant : UInt64} {view : View}
       obtain ⟨eqView, rfl⟩ := EIO.pure_ok r9; subst eqView
       have empty := (IO.ofExcept_ok resolved).1; cases empty; cases live
 
-/-- The second read in the activation session supplies the running,
-ready Pod whose UID reopens the gate. The calls do not establish
-simultaneity or continued physical availability. -/
-public theorem activated_pod {ledger : Ledger} {grace : Nat} {clock : IO Nat}
-    {worker : Worker} {since idle : Option Idle}
-    (created : provider config history scope target a = .ok p b)
-    (ok : reconcile ledger p grace clock worker since s = .ok (idle, .activated) t) :
-    target.claimant = worker.claimant ∧
-    ∃ demand now first fresh i x y u v w deployment revision list,
-      ledger.observe worker.claimant s = .ok demand x ∧ clock x = .ok now y ∧
-      p.observe worker.claimant y = .ok first u ∧
-      p.set worker.claimant first.version true u = .ok () v ∧
-      p.observe worker.claimant v = .ok fresh w ∧
-      Reads config target deployment list revision v w ∧
-      decode config history scope target deployment revision (some list) = .ok fresh ∧
-      fresh.desired = true ∧ fresh.version ≠ first.version ∧
-      Eligible config target list i ∧ fresh.serving = some i ∧
-      ledger.reopen worker.claimant i w = .ok () t ∧
-      ∀ store : Store, ∃ final,
-        let messages := activation worker demand first fresh i
-        network.MTr ⟨endpoint messages, store⟩ (messages.map Message.label) final ∧
-          ∀ role, final.net role = .nil := by
-  obtain ⟨d, now, first, fresh, x, y, u, v, w, demand, tick, previous, _, write, read, desired, _, changed, i,
-    live, reopen, trace⟩ := activated_trace ok
-  obtain ⟨key, deployment, revision, list, reads, decoded, eligible⟩ := observed created read live
-  exact ⟨key, d, now, first, fresh, i, x, y, u, v, w, deployment, revision, list, demand, tick, previous, write, read, reads,
-    decoded, desired, changed, eligible, live, reopen, trace⟩
-
 end Readiness
 
 section Incarnation
-
-/-- The pre-update generation is recoverable from the activation label. -/
-public theorem activation_injective : Function.Injective activationRevision := by
-  intro a b eq
-  exact Nat.repr_injective ((String.append_right_inj _).mp eq)
-
-/-- In an acknowledged zero-to-one write the marker expected from the
-previous generation must pass inspection as an older generation. The
-acknowledged generation therefore increased strictly. -/
-public theorem acknowledged_advance {before after : Nat} {old ack : Option String}
-    (inspected : ack = none ∨ ∃ g, g < after ∧ ack = some (activationRevision g))
-    (matching : ack = nextActivation old false true (activationRevision before)) :
-    before < after := by
-  change ack = some (activationRevision before) at matching
-  rcases inspected with absent | ⟨g, earlier, marker⟩
-  · simp [absent] at matching
-  · rwa [activation_injective (Option.some.inj (matching.symm.trans marker))]
-
-/-- One pinned deployment begins unlabeled or marked by a prior generation.
-The generation is monotone and strictly advances at each activation.
-Only transitions from zero to one use a generation-derived revision.
-Other writes and observations preserve the template marker. -/
-public theorem activation_rotates (wanted : Nat → Bool) (generation : Nat → Nat)
-    (tag : Nat → Option String) (last : Nat)
-    (initial : tag 0 = none ∨ ∃ g, g < generation 0 ∧ tag 0 = some (activationRevision g))
-    (ordered : Monotone generation)
-    (advance : ∀ i, i < last → wanted i = false → wanted (i + 1) = true →
-      generation i < generation (i + 1))
-    (writes : ∀ i, i < last → tag (i + 1) =
-      nextActivation (tag i) (wanted i) (wanted (i + 1)) (activationRevision (generation i))) :
-    Incarnation.Rotates wanted tag last := by
-  have previous : ∀ i, i ≤ last →
-      tag i = none ∨ ∃ g, g < generation i ∧ tag i = some (activationRevision g) := by
-    intro i; induction i with
-    | zero => exact fun _ => initial
-    | succ i ih =>
-      intro bound; rw [writes i bound, nextActivation]
-      split
-      · rename_i raised; simp only [Bool.and_eq_true, Bool.not_eq_true'] at raised
-        exact .inr ⟨_, advance i bound raised.2 raised.1, rfl⟩
-      · rcases ih (by omega) with missing | ⟨g, prior, marker⟩
-        · exact .inl missing
-        · exact .inr ⟨g, prior.trans_le (ordered (Nat.le_succ i)), marker⟩
-  intro i bound up
-  rw [writes i bound, nextActivation, up]
-  cases live : wanted i with
-  | true => exact .inl ⟨rfl, rfl⟩
-  | false =>
-    right; intro j earlier eq
-    change some (activationRevision (generation i)) = tag j at eq
-    rcases previous j (by omega) with missing | ⟨g, prior, marker⟩
-    · simp [missing] at eq
-    · exact (Nat.ne_of_lt (prior.trans_le (ordered earlier)))
-        (activation_injective (Option.some.inj (eq.trans marker))).symm
 
 end Incarnation
 
@@ -306,51 +224,6 @@ public def Enforces (direct : Agent.Recovery.DirectJournal) (h : DispatchHandle)
   direct.journal.claim h.key h.dispatch s ≠ .ok .acquired t ∧
   ∀ presented, direct.claimAt presented h.key h.dispatch s = .ok .acquired t →
     presented = retained
-
-/-- The observed Pod and the actual journal claim for a fresh Start.
-Pair only the matching service exchange. If the gate still enforces
-the activation at that claim, the worker used exactly that Pod UID.
-The gate may have changed before the handoff. -/
-public theorem activated_start {config : Config} {target : Target}
-    {ledger : Ledger} {p : Provider} {grace : Nat} {clock : IO Nat}
-    {worker : Worker} {since idle : Option Idle} {a b c d s t : World}
-    {route : Route} {observe : IO (String × Option String)}
-    {store : Completion.ReservedStore} {direct : Agent.Recovery.DirectJournal}
-    {executor : Agent.ExecutionAuthority.Worker UInt64 UInt64 String Output}
-    {submitted : Route} {call : Call} {source : ClaimSource} {h : DispatchHandle}
-    (created : provider config route.history route.scope target a = .ok p b)
-    (key : target.claimant = route.claimant)
-    (activated : reconcile ledger p grace clock worker since c = .ok (idle, .activated) d)
-    (uses : UsesJournal executor submitted call source)
-    (started : executor.start h s = .ok .started t)
-    (paired : ∀ u v, Delivered call u v (submitted, source.command h) (.claim .acquired) →
-      ∃ x y, Delivered (serve route observe store direct) x y
-        (submitted, source.command h) (.claim .acquired)) :
-    submitted = route ∧ direct.scope = route.scope ∧ h.dispatch.claimant = worker.claimant ∧
-    ∃ i deployment revision list fresh m n u v x z y,
-      Reads config target deployment list revision m n ∧
-      decode config route.history route.scope target deployment revision (some list) = .ok fresh ∧
-      Eligible config target list i ∧ fresh.serving = some i ∧
-      ledger.reopen worker.claimant i n = .ok () d ∧
-      executor.Handoff h s u v t ∧
-      Delivered call u v (submitted, source.command h) (.claim .acquired) ∧
-      observe x = .ok (route.history, some route.scope) z ∧
-      (match source with
-       | .direct => direct.journal.claim h.key h.dispatch
-       | .bound j => direct.claimAt j h.key h.dispatch) z = .ok .acquired y ∧
-      (Enforces direct h i z y → source = .bound i ∧
-        direct.claimAt i h.key h.dispatch z = .ok .acquired y) := by
-  obtain ⟨same, _, _, _, _, i, _, _, _, _, _, _, _, _, _, _, _, _, _, reads, decoded,
-    _, _, eligible, serving, reopened, _⟩ := activated_pod created activated
-  obtain ⟨u, v, reply, handoff⟩ := start_claim uses started
-  obtain ⟨x, y, service⟩ := paired u v reply
-  obtain ⟨address, scope, claimant, z, checked, acquired⟩ := served_claim source service
-  refine ⟨address, scope, claimant.trans (key.symm.trans same), _, _, _, _, _, _, _, _, _, _, _, _,
-    reads, decoded, eligible, serving, reopened, handoff, reply, checked, acquired, ?_⟩
-  intro gate
-  cases source with
-  | direct => exact (gate.1 acquired).elim
-  | bound j => cases gate.2 j acquired; exact ⟨rfl, acquired⟩
 
 end Launch
 
@@ -561,71 +434,6 @@ public def ConfiguredClient (config : Config) (exe : System.FilePath) (args : Ar
   config.client = .ok (exe, args)
 
 variable {revision : String} {activation : Option String} {generation : Nat} {x : World}
-
-/-- The installed idle turn has this continuation even when the PATCH
-commits and the client subsequently reports an error. -/
-public theorem closing_zero
-    (created : provider config history scope target a = .ok p b)
-    (key : target.claimant = worker.claimant)
-    (turn : Contraction.Closing ledger p grace clock worker since s w d first)
-    (cached : ZeroCache a w x first.version revision activation generation) :
-    ∃ exe args, ConfiguredClient config exe args ∧
-      reconcile ledger p grace clock worker since s =
-        (sendZero exe args config history scope target first.version revision activation generation
-          >>= fun _ => pure (none, Action.scaledDown) : IO _) x := by
-  rw [turn.result]
-  obtain ⟨exe, args, last, _, _, configured, allocated, _, hset⟩ := provider_ok created
-  obtain ⟨before, u, bytes, pop, same, rfl, rfl, nonce, rfl⟩ := cached last _ allocated
-  refine ⟨exe, args, configured, ?_⟩
-  rw [hset, bind_assoc, EIO.bind_of_ok _ pop]
-  simp only [key, same, beq_self_eq_true, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  rw [bind_assoc, EIO.bind_of_ok _ nonce]
-  simp only [pure_bind, invoke, sendZero, zeroReply, patch, activePrefix, nextActivation, bind_assoc]
-  rfl
-
-/-- The original command retains its read version across scaler replacement.
-A later checked write for the same target separates that precondition from
-every subsequent comparison in the same non-reusing provider history. -/
-public theorem fenced_zero {fromVersion toVersion : String} {version : Nat → String}
-    {read start later : Nat} {a' b' s' t' : World}
-    (created : provider config history scope target a = .ok p b)
-    (key : target.claimant = worker.claimant)
-    (turn : Contraction.Closing ledger p grace clock worker since s w d first)
-    (cached : ZeroCache a w x first.version revision activation generation)
-    (issued : ReissuedAt config history scope target fromVersion a' b' s' t' toVersion)
-    (inspected : version read = first.version) (old : read ≤ start)
-    (before : version start = fromVersion) (ack : version later = toVersion)
-    (ordered : start ≤ later) (unique : History.NoABA version) :
-    ∃ exe args, ConfiguredClient config exe args ∧
-      reconcile ledger p grace clock worker since s =
-        (sendZero exe args config history scope target first.version revision activation generation
-          >>= fun _ => pure (none, Action.scaledDown) : IO _) x ∧
-      ∀ commit ≥ later, first.version ≠ version commit := by
-  obtain ⟨exe, args, configured, exactCall⟩ := closing_zero created key turn cached
-  exact ⟨exe, args, configured, exactCall,
-    (turn.fenced inspected old (issued.separated before ack ordered unique)).2⟩
-
-/-- For one pinned Deployment, both scale and installation read a version
-before testing their issuing ledger. A stale writer that passes that test
-cannot commit against its read version after the successor changes the
-label. A later read cannot pass the same ledger test. The install and
-commit cuts refer to provider effects, even if the replies are lost. -/
-public theorem stale_after_takeover {epoch : Nat → Nat} {version : Nat → String}
-    {owner read check install ack commit : Nat}
-    (ordered : read ≤ check) (epochs : Monotone epoch)
-    (newer : owner < epoch install)
-    (updated : install ≤ ack) (changed : version install ≠ version ack)
-    (later : ack ≤ commit) (unique : History.NoABA version) :
-    epoch check ≠ owner ∨ version read ≠ version commit := by
-  by_cases current : epoch check = owner
-  · right
-    have prior : check < install := by
-      by_contra! after; exact newer.not_ge ((epochs after).trans_eq current)
-    intro same
-    exact changed ((unique read install commit (ordered.trans prior.le)
-      (updated.trans later) same).trans (unique read ack commit
-        (ordered.trans (prior.le.trans updated)) later same).symm)
-  · exact .inl current
 
 end Rebind
 

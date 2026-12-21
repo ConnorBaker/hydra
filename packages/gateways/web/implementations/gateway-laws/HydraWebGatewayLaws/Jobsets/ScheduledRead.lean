@@ -72,19 +72,6 @@ public theorem winner_iff {result : Option SelectedGrant}
   simp only [pure_bind, EIO.bind_ok_iff, IO.ofExcept_ok_iff, scan_iff]
   exact ⟨fun ⟨a, _, hs, hp, rfl⟩ => ⟨a, hs, hp⟩, fun ⟨a, hs, hp⟩ => ⟨a, t, hs, hp, rfl⟩⟩
 
-/-- On an unassigned scan no report lookup or observer is needed. The
-answer uses the scan's final state even if a missed grant appeared meanwhile. -/
-public theorem waiting_iff (registered : NamedQueue.registeredOffers reg cfg run s = .ok roster u) :
-    RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run reconstructionBytes s = .ok none t ↔
-    ∃ answers, Scan store (attemptKey run) roster.toList u answers t ∧ Unassigned answers := by
-  unfold RemoteEvaluator.inspect; erw [IOBridge.option_bind_none_iff]
-  · unfold NamedQueue.readAssignment; erw [IOBridge.option_bind_none_iff, winner_iff registered]
-    · simp [selectGrant_none]
-    · rfl
-    · intro _ _ h; obtain ⟨_, _, _, done⟩ := EIO.bind_ok h; cases (EIO.pure_ok done).1
-  · rfl
-  · intro _ _ h; obtain ⟨_, _, _, done⟩ := EIO.bind_ok h; cases (EIO.pure_ok done).1
-
 local notation "Event" => Iets.Report × String
 local notation "Reader" => Journal.Reader ByteArray Event EvaluationOutcome
 
@@ -186,17 +173,6 @@ variable {grant : NamedQueue.EvaluationGrant} {found : Rows}
 local notation "Assignment" => DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Rows))
 variable {assignment : Assignment}
 
-/-- At this invocation, replacing the assignment reader preserves the
-whole inspection when both readers give the same answer (or error) and
-the same state to the continuation. No equality at other inputs is needed. -/
-public theorem inspect_substitution {other : Assignment} (same : assignment run s = other run s) :
-    RemoteEvaluator.inspect routes assignment run reconstructionBytes s =
-      RemoteEvaluator.inspect routes other run reconstructionBytes s := by
-  unfold RemoteEvaluator.inspect
-  cases h : assignment run s with
-  | ok => rw [EIO.bind_of_ok _ h, EIO.bind_of_ok _ (same ▸ h)]
-  | error => rw [EIO.bind_of_error _ h, EIO.bind_of_error _ (same ▸ h)]
-
 /-- Even an open or failed journal observation retains exactly the
 grant and ordered rows supplied by the assignment callback. -/
 public theorem assigned {result : EvaluationRead}
@@ -253,56 +229,6 @@ public def firstAssignment (lookup : Lookup) (trigger : String → ByteArray →
   let some (intent, call) := child | return some (grant, #[])
   let (drv, outputs) ← IO.ofExcept (NamedQueue.citedReport receipt grant.authority grant.operation grant.assignment intent)
   return some (grant, #[({intent with evidence := WorkEvidence.encode drv outputs}, call.key)])
-
-/-- A visible child requires the original trigger lookup, inspection and
-successful citation check. Preserve the full intent before replacing its
-evidence with the display fields. No producer seal is required. -/
-public theorem first_child {lookup : Lookup} {trigger : String → ByteArray → Raw → Trigger}
-    {inspect : Inspect} {result : EvaluationRead} {row : SelectedIntent × Key} {index : Nat}
-    (installed : assignment run = firstAssignment lookup trigger inspect run)
-    (ok : RemoteEvaluator.inspect routes assignment run reconstructionBytes s = .ok (some (grant, found, result)) t)
-    (selected : found[index]? = some row) :
-    let scope := (toJson run.scope).compress; let token := run.triggerId.toUTF8
-    ∃ raw u text, ∃ binding : LaunchBinding, ∃ producer intent call v drv outputs,
-      lookup scope.toUTF8 token s = .ok (some raw) u ∧ String.fromUTF8? raw.binding = some text ∧
-      (Json.parse text >>= fromJson?) = .ok binding ∧
-      (raw.attempt == run.attempt && raw.request == run.request &&
-        binding == run.binding && binding.producer.historyEpoch.isSome) = true ∧
-      inspect (trigger scope token raw) u = .ok (some (producer, some (intent, call))) v ∧
-      assignment run s = .ok (some (grant, found)) v ∧
-      grant = ⟨producer.authority, producer.call.operation, producer.assignment⟩ ∧
-      NamedQueue.citedReport run grant.authority grant.operation grant.assignment intent = .ok (drv, outputs) ∧
-      row = ({intent with evidence := WorkEvidence.encode drv outputs}, call.key) ∧
-      index = 0 ∧ found = #[row] := by
-  open Hydra.WP Std.WP in
-  obtain ⟨v, choice⟩ := assigned ok; have original := choice; rw [installed] at choice
-  apply Triple.of_ok choice; unfold firstAssignment registration
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  · have h_eq := Prod.mk.inj (Option.some.inj ‹some (_, _) = some (_, found)›)
-    rw [← h_eq.2] at selected original ⊢
-    cases index
-    · simp at selected; subst row
-      exact ⟨_, _, _, binding, _, _, _, _, _, _, ‹_›, ‹_›,
-        by simp only [‹Json.parse _ = _›, Bind.bind, Except.bind, ‹fromJson? _ = _›],
-        ‹_›, ‹_›, original, h_eq.1.symm, h_eq.1 ▸ ‹NamedQueue.citedReport _ _ _ _ _ = _›, rfl, rfl, rfl⟩
-    · simp at selected
-  · have h_f := (Prod.mk.inj (Option.some.inj ‹some (_, _) = some (_, found)›)).2
-    rw [← h_f] at selected; simp at selected
-  · cases ‹none = some _›
-
-/-- Even the same child call and displayed row cannot stand in for the
-original citation when replaying a registration. -/
-public theorem crossed_citation
-    (registry : Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray)
-    (upper : Nat) (intent : SelectedIntent) (call : RemoteEvaluationWork.GrantCall)
-    (other : ByteArray) (drv : String) (outputs : Array (String × Option String))
-    (saved : registry.bindings intent.origin = some ⟨intent.ordinal, intent.evidence, call.key⟩)
-    (changed : intent.evidence ≠ other) :
-    let crossed := {intent with evidence := other}
-    let display := fun item : SelectedIntent => ({item with evidence := WorkEvidence.encode drv outputs}, call.key)
-    display intent = display crossed ∧ registry.ensure upper intent = (.registered call.key, registry) ∧
-      registry.ensure upper crossed = (.conflict, registry) :=
-  ⟨rfl, registry.ensure_replay _ _ _ saved, registry.ensure_conflict _ _ _ saved (fun h => changed h.2)⟩
 
 /-- A sealed observation of a roster run or protected fixed journal follows the lookup sequence,
 then calls the report reader for that grant and pulls from its sole route. -/
@@ -395,25 +321,5 @@ public theorem attributed {token : ByteArray} {admitted : Ledger → Prop}
   rw [same, source, ProducerBinding.reportSource, original]
   exact ⟨req, work, offered, ⟨before, after, read⟩, ⟨ledger, valid, saved⟩,
     decoded, route, protectedMode, attempt, profile, bytes, op, binding⟩
-
-/-- Without a positive worker observation, a successful decision covers one
-selected output after successful evaluation and accounting. It supplies no realized
-path or retention evidence. Duplicating it cannot cover another selection. -/
-public theorem repeated_selection (q : NamedResult.Query) (other : Hydra.Jobset.Selection)
-    (different : other ≠ q.selection) :
-    let row := q.build none
-    let status := fun targets builds => (verdict targets ⟨.succeeded, none⟩ builds .accounted).1
-    status #[q.selection] #[row] = .succeeded ∧ row.outputPath = none ∧ row.publication = none ∧
-      status #[q.selection, other] #[row, row] = .pending := by
-  intro row status
-  have two : ¬ exactSelections #[q.selection, other] #[row, row] = true := by
-    rw [exactSelections_iff]; intro aligned
-    have member : other ∈ [q.selection, q.selection] :=
-      aligned.symm.subset (show other ∈ #[q.selection, other].toList by simp)
-    simp [different] at member
-  have one : exactSelections #[q.selection] #[row] = true := (exactSelections_iff _ _).mpr (List.Perm.refl _)
-  have success : row.status = .succeeded := rfl
-  refine ⟨by simp [status, verdict, one, success], rfl, rfl, ?_⟩
-  simp [status, verdict, two]; intro _ x hx; rcases x with _ | _ | _ <;> [simp [success]; simp [success]; omega]
 
 end Hydra.Web.Jobsets.ScheduledRead

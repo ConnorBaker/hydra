@@ -125,17 +125,6 @@ public theorem Received.owner (got : Received client method input limit)
   obtain ⟨same, actual⟩ := Correlation.intact (intact ▸ got.correlated)
   exact ⟨same, response, callback, actual⟩
 
-/-- The installed method issued this refusal for the same challenge. No
-conclusion about whether a write preceded this status follows. -/
-public theorem Received.tagged_refusal (got : Received client method input limit)
-    (framed : Framed data input s a) (delivered : got.Tagged source scope service data s c)
-    {status : Grpc.Status} (failed : got.outcome = .error status) :
-    source = got.challenge ∧
-    ∃ emitted, Ran scope service ("/hydra.adhoc.v1.BuildIngress/" ++ method.name)
-      #[input] ByteArray.empty emitted a c ∧ status.code = emitted.code ∧
-      got.response.data = ByteArray.empty ∧ got.response.trailers = Grpc.Metadata.statusHeaders emitted :=
-  ⟨(got.owner delivered).1, got.callback_refusal framed (got.owner delivered).2 failed⟩
-
 /-- A tagged Submit reply completes the owned exchange for the decoded
 submission and the actual scoped operation, including application rejections. -/
 public theorem Received.tagged_submit (got : Received client .submit input limit)
@@ -265,49 +254,6 @@ private theorem observed_trace {result : Observation} {limit : Nat} {msg : ByteA
   cases Option.some.inj ((Observe.roundtrip (observe_representable configured called) fits bounded native encoded).symm.trans accepted)
   exact ⟨id, expected, mid, decoded, called⟩
 
-private theorem exact_observed {id : Identity} {expected : Option Key} {result : Observation} {limit : Nat} {msg : ByteArray} {status : Grpc.Status}
-    (configured : SQLite.openService config u = .ok (scope, service) v) (asked : decodeRequest query input = .ok (id, expected))
-    (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input] msg status a b)
-    (good : status.code = .ok) (bounded : msg.size ≤ limit) (native : limit < 2^64)
-    (accepted : Observe.decodeAnswer limit input msg = some result) :
-    ∃ mid, Invoked scope service.observe id expected result a mid := by
-  obtain ⟨_, _, mid, decoded, invoked⟩ := observed_trace configured rfl ran good bounded native accepted
-  cases asked.symm.trans decoded; exact ⟨mid, invoked⟩
-
-/-- A registered Submit receipt is backed by the actual configured operation.
-The frozen bytes, including any winning placements, select the inventory check. -/
-public theorem submit_binding
-    (configured : SQLite.openService config u = .ok (scope, service) v)
-    (sent : messages[0]? = some input)
-    (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" messages
-      reply.message reply.status a b)
-    (accepted : acceptReceipt input reply = some (.registered key)) :
-    ∃ id build bytes, decodeRequest submission input = .ok (id, build) ∧
-      Invoked scope service.submit id build (.registered key) a b ∧
-      SubmittedBy config scope service id build key bytes a b ∧ Confirmation id bytes key := by
-  obtain ⟨_, id, build, decoded, called⟩ := accepted_result sent ran accepted
-  obtain ⟨bytes, positive⟩ := submit_origin configured called; exact ⟨id, build, bytes, decoded, called, positive, confirmation id bytes key⟩
-
-/-- A successful registered Observe came from the indexed binding for this
-query and agrees with any expected key. The inventory check concerns the
-registration alone. A later decision or grant may differ. -/
-public theorem observe_binding {limit : Nat} {build : Build} {decision grant}
-    (configured : SQLite.openService config u = .ok (scope, service) v)
-    (sent : messages[0]? = some input)
-    (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" messages
-      reply.message reply.status a b)
-    (good : reply.status.code = .ok)
-    (bounded : reply.message.size ≤ limit) (native : limit < 2^64)
-    (accepted : Observe.decodeAnswer limit input reply.message =
-      some (.registered key build decision grant)) :
-    ∃ id expected bytes mid, decodeRequest query input = .ok (id, expected) ∧
-      Invoked scope service.observe id expected (.registered key build decision grant) a mid ∧
-      (∀ k, expected = some k → k = key) ∧
-      ObservedBy config scope service id build key bytes a ∧ Confirmation id bytes key := by
-  obtain ⟨id, expected, mid, decoded, called⟩ := observed_trace configured sent ran good bounded native accepted
-  obtain ⟨agrees, bytes, positive⟩ := observe_origin configured called
-  exact ⟨id, expected, bytes, mid, decoded, called, agrees, positive, confirmation id bytes key⟩
-
 private theorem recorded_eq {m : Model} {id : Identity} {b₁ b₂ : ByteArray} {k₁ k₂ : Key}
     (h₁ : recorded m (directIntent id b₁) k₁) (h₂ : recorded m (directIntent id b₂) k₂) : b₁ = b₂ ∧ k₁ = k₂ := by
   unfold recorded at h₁ h₂; simpa [directIntent] using h₁.symm.trans h₂
@@ -317,159 +263,7 @@ private theorem recovers_iff {saved : Submission} {expected : Option Key} {build
     Recovers saved ⟨saved.id, expected⟩ (⟨saved.id, expected⟩, .registered key build decision g) key ↔ build = saved.build :=
   ⟨fun ⟨_, _, _, _, e⟩ => (Observation.registered.inj e).2.1, fun h => h ▸ ⟨⟨rfl, agrees⟩, rfl, decision, g, rfl⟩⟩
 
-/-- A non-registration response paired to the exact Submit invocation
-identifies a refusal trace on that configured service. HTTP success alone
-does not identify the invocation or the database history. -/
-public theorem submit_refusal {result : Result}
-    {response : H2.Response} {limit : Nat} {p q : World}
-    (configured : SQLite.openService config u = .ok (scope, service) v)
-    (received : unaryResult limit response p = .ok reply q)
-    (paired : Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" #[input]
-      reply.message reply.status a b)
-    (accepted : acceptReceipt input reply = some result)
-    (negative : ∀ k, result ≠ .registered k) :
-    Decoded limit response reply.message p q ∧
-      reply.message = receipt (echo input) result ∧
-      ∃ id build, decodeRequest submission input = .ok (id, build) ∧
-        Invoked scope service.submit id build result a b ∧
-        RefusedBy config scope service id build result a b := by
-  obtain ⟨payload, id, build, decoded, called⟩ := accepted_result rfl paired accepted
-  unfold acceptReceipt at accepted; split at accepted <;> try cases accepted
-  exact ⟨decoded_unary received ((Hydra.Transport.Grpc.status_ok_iff _).mp ‹_›), payload, id, build,
-    decoded, called, (refusal_iff configured negative).mp called.2⟩
-
-/-- A Submit response may be lost after the handler returns. Pair a later
-registered Observe with its own invocation, possibly on another listener.
-The provider must place both operations in one reference history. The
-earlier cut can already contain the row when Submit was a replay. -/
-public theorem observe_after_submit
-    {saved : Submission} {expected : Option Key} {ask : ByteArray}
-    {other : Service} {next : Lean.Json} {c d x y p q : World}
-    {response : H2.Response} {limit : Nat} {found : Key} {build : Build} {decision grant}
-    {cut : Model} {calls : List (Nat × RealizationHandoff.SelectedIntent)}
-    (opened : SQLite.openService config u = .ok (scope, service) v)
-    (parsed : decodeRequest submission input = .ok (saved.id, saved.build))
-    (sent : Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" #[input]
-      (receipt (echo input) (.registered key)) Grpc.Status.ok a b)
-    (reopened : SQLite.openService next x = .ok (scope, other) y)
-    (asked : decodeRequest query ask = .ok (saved.id, expected))
-    (received : unaryResult limit response p = .ok reply q)
-    (paired : Ran scope other "/hydra.adhoc.v1.BuildIngress/Observe" #[ask]
-      reply.message reply.status c d)
-    (good : reply.status.code = .ok)
-    (bounded : reply.message.size ≤ limit) (native : limit < 2^64)
-    (accepted : Observe.decodeAnswer limit ask reply.message =
-      some (.registered found build decision grant))
-    (submittedAt : ∀ bytes, SubmittedBy config scope service saved.id saved.build key bytes a b →
-      recorded cut (directIntent saved.id bytes) key)
-    (observedAt : ∀ bytes, ObservedBy next scope other saved.id build found bytes c →
-      recorded (history cut calls) (directIntent saved.id bytes) found) :
-    let request : Query := ⟨saved.id, expected⟩
-    let answer := (request, Observation.registered found build decision grant)
-    Invoked scope service.submit saved.id saved.build (.registered key) a b ∧
-      Decoded limit response reply.message p q ∧ found = key ∧
-      (∃ bytes, SubmittedBy config scope service saved.id saved.build key bytes a b ∧
-        ObservedBy next scope other saved.id build found bytes c) ∧
-      (∃ mid, Answered (ObservedAt scope other c mid) request (.request request) [answer] answer) ∧
-      (Recovers saved request answer key ↔ build = saved.build) := by
-  intro request answer
-  obtain ⟨_, id, work, result, single, fits, read, called, encoded⟩ := submit_ok sent rfl
-  cases Option.some.inj (congrArg (·[0]?) single); cases parsed.symm.trans read
-  cases Option.some.inj (((decodeReceipt_iff (input := input) (result := .registered key)).mpr ⟨fits, rfl⟩).symm.trans (decodeReceipt_iff.mpr ⟨fits, encoded⟩))
-  obtain ⟨first, issued⟩ := submit_origin opened called
-  obtain ⟨mid, invoked⟩ := exact_observed reopened asked paired good bounded native accepted
-  obtain ⟨agrees, second, looked⟩ := observe_origin reopened invoked
-  obtain ⟨rfl, rfl⟩ := recorded_eq (history_keeps cut calls _ _ (submittedAt first issued)) (observedAt second looked)
-  exact ⟨called, decoded_unary received good, rfl, ⟨first, issued, looked⟩, ⟨mid, observe_answered (q := request) reopened invoked _⟩, recovers_iff agrees⟩
-
-/-- Compare one received grant to a previously registered intent, including
-a winning Submit whose receipt was lost. Registration history connects the
-two cuts. The decision page supplies the placement and receipt at one index. -/
-public theorem observe_grant
-    {id : Identity} {expected : Option Key} {bytes : ByteArray}
-    {response : H2.Response} {limit : Nat} {p q : World}
-    {found : Key} {build : Build} {decision} {g : Grant}
-    {cut : Model} {calls : List (Nat × RealizationHandoff.SelectedIntent)}
-    (opened : SQLite.openService config u = .ok (scope, service) v)
-    (asked : decodeRequest query input = .ok (id, expected))
-    (received : unaryResult limit response p = .ok reply q)
-    (paired : Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input]
-      reply.message reply.status a b)
-    (good : reply.status.code = .ok)
-    (bounded : reply.message.size ≤ limit) (native : limit < 2^64)
-    (accepted : Observe.decodeAnswer limit input reply.message =
-      some (.registered found build decision (some g)))
-    (earlier : recorded cut (directIntent id bytes) key)
-    (observedAt : ∀ frozen, ObservedBy config scope service id build found frozen a →
-      recorded (history cut calls) (directIntent id frozen) found) :
-    Decoded limit response reply.message p q ∧ id.toScope = scope ∧ found = key ∧
-      decision ≠ .unknown ∧
-      (∀ k, expected = some k → k = key) ∧
-      ∃ mid entry offer,
-        Invoked scope service.observe id expected (.registered key build decision (some g)) a mid ∧
-        Compared config scope service id build key bytes entry g offer a mid ∧
-        offer.operation = g.operation ∧ entry.assignment = some g.assignment ∧
-        entry.observe = decision := by
-  obtain ⟨mid, invoked⟩ := exact_observed opened asked paired good bounded native accepted
-  obtain ⟨agrees, _⟩ := observe_origin opened invoked
-  obtain ⟨frozen, entry, offer, read, checked, op, assignment, result⟩ := grant_read opened invoked
-  obtain ⟨rfl, rfl⟩ := recorded_eq (history_keeps cut calls _ _ earlier) (observedAt frozen read)
-  refine ⟨decoded_unary received good, invoked.1, rfl, ?_, agrees, mid, entry, offer, invoked, checked, op, assignment, result⟩
-  rw [← result]; cases entry with | unknown => cases assignment | pending | terminal => intro h; cases h
-
-/-- A paired, accepted terminal success selects the originally issued
-dispatch when the binding and grant reads reflect their respective histories. -/
-public theorem observe_success
-    {id : Identity} {expected : Option Key} {bytes : ByteArray}
-    {response : H2.Response} {limit : Nat} {p q : World}
-    {found : Key} {build : Build} {g : Grant}
-    {cut : Model} {calls : List (Nat × RealizationHandoff.SelectedIntent)}
-    (opened : SQLite.openService config u = .ok (scope, service) v)
-    (asked : decodeRequest query input = .ok (id, expected))
-    (received : unaryResult limit response p = .ok reply q)
-    (paired : Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input]
-      reply.message reply.status a b)
-    (good : reply.status.code = .ok)
-    (bounded : reply.message.size ≤ limit) (native : limit < 2^64)
-    (accepted : Observe.decodeAnswer limit input reply.message =
-      some (.registered found build (.terminal .succeeded) (some g)))
-    (earlier : recorded cut (directIntent id bytes) key)
-    (observedAt : ∀ frozen, ObservedBy config scope service id build found frozen a →
-      recorded (history cut calls) (directIntent id frozen) found)
-    {ledger : Hydra.Completion.GrantRecovery.State UInt64 UInt64 String}
-    (reachable : Relation.ReflTransGen Hydra.Completion.GrantRecovery.State.Step .empty ledger)
-    (faithful : ∀ mid, Invoked scope service.observe id expected
-      (.registered key build (.terminal .succeeded) (some g)) a mid →
-      Reflects config scope service id build key bytes ledger a mid) :
-    Decoded limit response reply.message p q ∧ id.toScope = scope ∧ found = key ∧
-      (∀ k, expected = some k → k = key) ∧
-      ∃ mid entry offer,
-        Invoked scope service.observe id expected
-          (.registered key build (.terminal .succeeded) (some g)) a mid ∧
-        Compared config scope service id build key bytes entry g offer a mid ∧
-        offer.operation = g.operation ∧ SuccessfulOffer ledger key g offer := by
-  obtain ⟨frame, scopeEq, same, _, agrees, mid, entry, offer, invoked, checked, op, assignment, terminal⟩ :=
-    observe_grant opened asked received paired good bounded native accepted earlier observedAt
-  exact ⟨frame, scopeEq, same, agrees, mid, entry, offer, invoked, checked, op,
-    checked.successful op assignment terminal (faithful mid invoked) reachable⟩
-
 open DurableQueue (firstRealization lastRealization)
-
-/-- Two independent allocators can register the same scoped token at the
-same key with different evidence. No single history explains both rows. -/
-public theorem split_registration (id : Identity) (left right : ByteArray) (different : left ≠ right) :
-    let start : Model := .empty firstRealization.toNat
-    let limit := lastRealization.toNat + 1
-    let k : Key := ⟨firstRealization, 0⟩
-    let row := fun bytes => (directIntent id bytes, k)
-    Registered start [(limit, directIntent id left)] (row left) ∧
-      Registered start [(limit, directIntent id right)] (row right) ∧
-      ¬ ∃ state calls, Registered state calls (row left) ∧ Registered state calls (row right) := by
-  intro start limit k row
-  have fresh (bytes : ByteArray) : Registered start [(limit, directIntent id bytes)] (row bytes) :=
-    ⟨[], limit, _, [], rfl, start.ensure_fresh limit (directIntent id bytes) rfl
-      ⟨by change firstRealization.toNat < lastRealization.toNat + 1; decide +kernel, firstRealization.toNat_lt⟩⟩
-  exact ⟨fresh left, fresh right, fun ⟨_, _, one, two⟩ => different (same_binding one two).1⟩
 
 /-- Physical invocation owned by one connection incarnation and stream.
 A retry may use the same input and a newly opened service. -/
@@ -515,12 +309,6 @@ public structure Delivered (routes : Handle → Option Invocation) (i : Invocati
 
 variable {routes : Handle → Option Invocation} {i : Invocation} {h source : Handle}
   {limit : Nat} {response : H2.Response} {p q : World}
-
-/-- Reusing an HTTP/2 stream number after reconnect cannot splice in the
-previous attempt's response, even for a byte-identical retry. -/
-public theorem wrong_handle (call : Pending) (different : source ≠ call.handle) :
-    call.accept source limit response reply = none := by
-  simp [Pending.accept, different]
 
 /-- The received frame selects this particular callback, including its
 method, service and IO boundaries. An echo alone cannot supply this fact. -/

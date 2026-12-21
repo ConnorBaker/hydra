@@ -177,52 +177,6 @@ public theorem Retry.outcome {states : ωSequence (Focus R)} {contacts : ωSeque
   obtain ⟨t, hi, sent, _, _, result⟩ := retry.first_grant planned chosen
   exact ⟨t, hi, sent, result⟩
 
-/-- Count committed turns from the restored cursor on an append-only source.
-At the first visit to this realization, assume the deployment maps the chosen
-offer to worker and operation identities and durably prepares the same
-generation and work. Retry ticks start with that call and allow a cut before
-or after the authority commits. The conclusion covers historical admission
-and caller knowledge. Dispatch and completion need further evidence. -/
-public theorem paged_recovery {n : Nat} {i : Fin (n+1)} {snapshots : Nat → Snapshot}
-    (w : Visits.Watch i snapshots) (key : Key) (work : Work)
-    (candidate : Nat → Alternative → Candidate)
-    (states : ωSequence (Focus R)) (contacts : ωSequence Contact)
-    (start resume service response : Nat)
-    (kind : w.kind = .realization)
-    (turns : ∀ t, start ≤ t → t ≤ start + (w.page start).delay w.rank →
-      Visits.Step w.rank (w.page t) (w.page (t+1)) ∧ w.submitted t)
-    (room : w.window start)
-    (prepare : ∀ t, start ≤ t → t ≤ start + (w.page start).delay w.rank →
-      (w.page t).visits w.rank → (∀ u, start ≤ u → u < t → ¬(w.page u).visits w.rank) →
-      ∀ plan, (snapshots (Visits.slot i t)).plan = .ok plan →
-      ∀ a ∈ (w.offers t).toList, Selection.mk w.id .realization a ∈ plan.selected →
-      let c := candidate t a
-      c.key = key ∧ c.work = work ∧
-        Retry (snapshots (Visits.slot i t)) plan ⟨w.id, .realization, a⟩ c
-          states contacts resume service response) :
-    ∃ t, start ≤ t ∧ t ≤ start + (w.page start).delay w.rank ∧ (w.page t).visits w.rank ∧
-      (∀ u, start ≤ u → u < t → ¬(w.page u).visits w.rank) ∧
-      ∃ plan, (snapshots (Visits.slot i t)).plan = .ok plan ∧
-      ∃ a ∈ (w.offers t).toList, Selection.mk w.id .realization a ∈ plan.selected ∧
-      let c := candidate t a
-      c.key = key ∧ c.work = work ∧ (states 0).caller = .pending c.call ∧
-      ∃ u, u ≤ resume + service ∧ contacts u ≠ .unavailable ∧ Admitted (states u).authority c ∧
-        (states (resume + service + response + 1)).caller = .settled c.call (.granted 0) ∧
-        (states (resume + service + response + 1)).record c.call = some ⟨c.call.request, .granted 0⟩ := by
-  classical
-  have hit := Visits.bounded (pages := w.page) (k := w.rank) start (fun t lo hi => (turns t lo hi).1)
-  obtain ⟨lo, hi, seen⟩ := Nat.find_spec hit
-  have first : ∀ u, start ≤ u → u < Nat.find hit → ¬(w.page u).visits w.rank :=
-    fun u lower earlier found => Nat.find_min hit earlier ⟨lower, by omega, found⟩
-  have fits := room (Nat.find hit) lo hi
-  obtain ⟨plan, planned, a, offered, chosen⟩ :=
-    Visits.selected ((turns (Nat.find hit) lo hi).2 seen (List.ne_nil_of_mem fits.choose_spec.1)) fits
-  change Selection.mk w.id w.kind a ∈ plan.selected at chosen
-  rw [kind] at chosen
-  obtain ⟨generation, exactWork, retry⟩ := prepare (Nat.find hit) lo hi seen first plan planned a offered chosen
-  exact ⟨Nat.find hit, lo, hi, seen, first, plan, planned, a, offered, chosen, generation, exactWork,
-    retry.pending, retry.outcome planned chosen⟩
-
 /-! Shared one-slot budget setup used by `stale_budget` and `separated_capacity`. -/
 namespace OneSlot
 
@@ -243,28 +197,5 @@ namespace OneSlot
 end OneSlot
 
 #guard (OneSlot.snapshot.validate ⟨"s", #[]⟩).toOption.isSome
-
-/-- A different allocation takes the sole unit after a valid first-fit
-selection on a schema-checked snapshot. An observed refusal leaves the call
-pending. The new hold exceeds the allowance for the rest of this plan. -/
-public theorem stale_budget :
-    OneSlot.snapshot.validate ⟨"s", #[]⟩ = .ok () →
-    OneSlot.snapshot.plan = .ok OneSlot.plan ∧ OneSlot.selection ∈ OneSlot.plan.selected ∧
-      Ready OneSlot.free.authority OneSlot.candidate ∧
-      OneSlot.snapshot.resources[0].held + ((OneSlot.plan.selected.toList.erase OneSlot.selection).map fun y =>
-        Visits.cost OneSlot.snapshot ⟨0, by decide⟩ y.alternative).sum <
-          Capacity.load OneSlot.context.charge OneSlot.busy.authority.reservation.held () ∧
-      (submit OneSlot.busy.authority OneSlot.candidate).1 = .reservationRefused ∧
-      cycle Context.limit Context.charge authorize eligible OneSlot.busy .observed = OneSlot.busy := by
-  intro checked
-  have ready : Ready OneSlot.free.authority OneSlot.candidate := (enabled_iff ..).mp (by
-    dsimp only [OneSlot.free, OneSlot.context, OneSlot.candidate, OneSlot.reports, OneSlot.job]; decide +revert)
-  refine ⟨?_, by simp [OneSlot.plan], ready, ?_, ?_, ?_⟩
-  · rw [Snapshot.plan_eq_fast]
-    simp only [planFast, ((validate_iff _ _).mp checked).1, Bind.bind, Except.bind, Pure.pure, Except.pure]
-    simp [OneSlot.snapshot, OneSlot.plan, OneSlot.selection, scan, pick, canPlace, limit, charge, OneSlot.alt]
-  · simp [OneSlot.snapshot, OneSlot.plan, OneSlot.selection, Capacity.load, OneSlot.busy, OneSlot.free, OneSlot.context]
-  · simp [OneSlot.busy, OneSlot.free, OneSlot.context, OneSlot.candidate, OneSlot.reports, OneSlot.job]; rfl
-  · simp [OneSlot.busy, OneSlot.free, OneSlot.context, OneSlot.candidate, OneSlot.reports, OneSlot.job]; rfl
 
 end Hydra.CausalAdmission

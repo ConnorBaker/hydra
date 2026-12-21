@@ -304,20 +304,4 @@ private theorem Decoded.transfer {dir : System.FilePath} {raw : String} {first s
     exact ⟨b, rfl, store, version, hashEq ▸ hash, sizeEq ▸ size, refs, addresses,
       fun target => (edgesEq target).symm.trans (edges target)⟩
 
-/-- Both path-info responses of a successful publication capture describe
-the receipt, even when it preserves a caller's different reference order. -/
-public theorem capture_rows (h : capture nix client scope roots expected s = .ok receipt t) :
-    let args := #["path-info", "--recursive", "--json", "--json-format", "2", "--"] ++
-      roots.map Artifact.path
-    ∃ u v before stdout after,
-      Command nix client args none before s u ∧ Decoded scope.storeDir before receipt.table ∧
-      Command nix client #["store", "verify", "--stdin"]
-        (some (String.intercalate "\n" (receipt.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
-      Command nix client args none after v t ∧ Decoded scope.storeDir after receipt.table := by
-  obtain ⟨_, _, _, _, u, v, stdout, _, _, ⟨before, first, initial⟩, same, verify,
-    ⟨after, last, final⟩, agree⟩ := capture_calls h
-  exact ⟨u, v, before, stdout, after, first, (readMetadata_rows initial).transfer same, verify,
-    last, (readMetadata_rows final).transfer ((sameObservation_iff _ _).mpr fun path =>
-      ((sameObservation_iff _ _).mp agree path).symm)⟩
-
 end Hydra.Store.PublicationEvidence

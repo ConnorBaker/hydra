@@ -4,34 +4,6 @@ name = "hydra-lib-elasticity-scheduler-postgres-laws"
 [leanOptions]
 warningAsError = true
 
-[[require]]
-name = "hydra-lib-elasticity-laws"
-path = "../../laws"
-
-[[require]]
-name = "hydra-lib-elasticity-postgres"
-path = "../postgres"
-
-[[require]]
-name = "hydra-lib-elasticity-postgres-laws"
-path = "../postgres-laws"
-
-[[require]]
-name = "hydra-lib-elasticity-scheduler-postgres"
-path = "../scheduler-postgres"
-
-[[require]]
-name = "hydra-lib-elasticity-systemd-laws"
-path = "../systemd-laws"
-
-[[require]]
-name = "hydra-lib-foundation"
-path = "../../../../foundation/core"
-
-[[require]]
-name = "hydra-lib-foundation-proof"
-path = "../../../../foundation/proof"
-
 [[lean_lib]]
 globs = [ "HydraElasticitySchedulerPostgresLaws.+" ]
 name = "HydraElasticitySchedulerPostgresLaws"

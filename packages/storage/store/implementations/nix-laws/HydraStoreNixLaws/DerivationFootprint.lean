@@ -36,53 +36,6 @@ public theorem missing_eq_some_iff (localRows : Table) (rows : List (String × M
       by_cases same : actual = expected <;>
         simp [missing, entry, ih, same]
 
-/-- For positive source sizes, zero means every measured source row
-has an exact local registration. This is a statement about the rows
-supplied to the comparison, not the physical contents of the store. -/
-public theorem missing_zero_iff (localRows : Table) (rows : List (String × Metadata))
-    (sizes : ∀ row ∈ rows, 0 < row.2.narSize) :
-    missing localRows rows = some 0 ↔ ∀ row ∈ rows, localRows[row.1]? = some row.2 := by
-  induction rows with
-  | nil => simp [missing]
-  | cons row rest ih =>
-    obtain ⟨path, expected⟩ := row
-    simp only [List.forall_mem_cons] at sizes ⊢
-    specialize ih sizes.2
-    rw [← ih]
-    cases h : missing localRows rest <;> cases entry : localRows[path]? <;>
-      simp [missing, h, entry, sizes.1.ne']
-
-/-- For a table of distinct source addresses, a successful comparison supplies
-a duplicate-free list of exactly the missing paths. Sizes need agree only on
-those paths. Registrations present in both tables agree. -/
-public theorem missing_paths {expected actual : Table} {bytes : Nat}
-    (measured : missing actual expected.toList = some bytes) :
-    (∀ (path : String) m n, expected[path]? = some m → actual[path]? = some n → n = m) ∧
-    ∃ paths : List String, paths.Nodup ∧
-      (∀ path, path ∈ paths ↔ (∃ m, expected[path]? = some m) ∧ actual[path]? = none) ∧
-      ∀ size : String → Nat,
-        (∀ (path : String) m, expected[path]? = some m → actual[path]? = none → size path = m.narSize) →
-        bytes = (paths.map size).sum := by
-  obtain ⟨same, total⟩ := (missing_eq_some_iff ..).mp measured
-  let absent := expected.toList.filter fun row => actual[row.1]?.isNone
-  refine ⟨fun path m n src dst =>
-    same (path, m) (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr src) n dst,
-    absent.map Prod.fst, ?_, ?_, ?_⟩
-  · have unique : (expected.toList.map Prod.fst).Nodup := by
-      rw [Std.TreeMap.map_fst_toList_eq_keys]
-      exact Std.TreeMap.nodup_keys
-    exact List.pairwise_map.mpr ((List.pairwise_map.mp unique).filter _)
-  · intro path
-    simp [absent, List.mem_map, Std.TreeMap.mem_toList_iff_getElem?_eq_some]
-  · intro size sizes
-    rw [total, List.map_map]
-    congr 1
-    apply List.map_congr_left
-    rintro ⟨path, m⟩ mem
-    obtain ⟨src, dst⟩ := List.mem_filter.mp mem
-    exact (sizes path m (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp src)
-      (Option.isNone_iff_eq_none.mp dst)).symm
-
 section
 open Lean.Order
 
@@ -231,45 +184,5 @@ public theorem estimateGroup_trace {nix dir : System.FilePath} {source target : 
   obtain ⟨start, a, expected, actual, c, finish, first, queried, closed, measured, limit, last,
     bound, _⟩ := estimateChecked_trace run
   exact ⟨start, a, expected, actual, c, finish, first, queried, closed, measured, limit, last, bound⟩
-
-/-- The target table returned by a successful `estimateGroup` is closed under
-`tableClosureOp actual`. -/
-public theorem estimateGroup_actual_isClosed {nix dir : System.FilePath}
-    {source target : Nix.Client} {drvs : Array String} {s t : World} {bytes : Nat}
-    (run : estimateGroup nix source target dir drvs s = .ok (some bytes) t) :
-    ∃ start a expected actual c finish,
-      (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
-      Queried nix source target dir drvs (start + 2000) expected actual a c ∧
-      (Closure.tableClosureOp actual).IsClosed {path | path ∈ actual} ∧
-      missing actual expected.toList = some bytes ∧ bytes < UInt64.size ∧
-      (liftM IO.monoMsNow : IO Nat) c = .ok finish t ∧ finish < start + 2000 := by
-  obtain ⟨start, a, expected, actual, c, finish, first, queried, closed, measured, limit, last,
-    bound⟩ := estimateGroup_trace run
-  refine ⟨start, a, expected, actual, c, finish, first, queried, ?_, measured, limit, last, bound⟩
-  intro parent child hparent hstep
-  obtain ⟨metadata, hmeta⟩ :=
-    Option.isSome_iff_exists.mp (Std.TreeMap.mem_iff_isSome_getElem?.mp hparent)
-  have hrow : (parent, metadata) ∈ actual.toList :=
-    Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr hmeta
-  have href : child ∈ metadata.references := by
-    simpa [referencesAt, hmeta] using hstep
-  exact Std.TreeMap.mem_iff_contains.mpr (closed (parent, metadata) hrow child href)
-
-/-- A successful input estimate used the expected root identity and
-measured missing registrations against that very source observation. -/
-public theorem estimateArtifact_trace {nix : System.FilePath} {source target : Nix.Client}
-    {root : Artifact} {s t : World} {bytes : Nat}
-    (run : estimateArtifact nix source target root s = .ok (some bytes) t) :
-    ∃ start a expected actual c finish,
-      (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
-      Queried nix source target "/nix/store" #[root.path] (start + 2000) expected actual a c ∧
-      resolve expected root.path = some root ∧
-      missing actual expected.toList = some bytes ∧
-      (liftM IO.monoMsNow : IO Nat) c = .ok finish t ∧ finish < start + 2000 := by
-  unfold estimateArtifact at run
-  obtain ⟨start, a, expected, actual, c, finish, first, queried, _, measured, _, last,
-    bound, matched⟩ := estimateChecked_trace run
-  exact ⟨start, a, expected, actual, c, finish, first, queried, of_decide_eq_true matched,
-    measured, last, bound⟩
 
 end Hydra.Store.DerivationFootprint

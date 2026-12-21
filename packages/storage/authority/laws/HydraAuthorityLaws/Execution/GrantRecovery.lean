@@ -21,10 +21,6 @@ superseded-attempt laws for authorized completion and recoverable grants.
 
 namespace Hydra.Completion.Authorized.State
 
-/-- The empty state denotes the empty completion history. -/
-public theorem history_empty : empty.history = History.empty :=
-  funext fun _ => rfl
-
 /-- The first terminal commit requires precisely the pending assignment's authority. -/
 public theorem resolve_commits_iff (state : State) (key : Key) (assignment : Assignment)
     (outcome : Outcome) :
@@ -51,17 +47,6 @@ public theorem stale_after_replacement (state : State) (key : Key) (assignment :
     let replacement := (state.assign key (some assignment)).2
     replacement.resolve key assignment outcome = (.stale, replacement) := by
   simp [resolve, (assign_successor state key assignment current).2]
-
-/-- Projecting away authority too early allows the superseded attempt to commit.
-The race applies to a known pending assignment even without any publication. -/
-public theorem unguarded_history_after_takeover (state : State) (key : Key) (assignment : Assignment)
-    (current : state key = .pending (some assignment)) (outcome : Outcome) :
-    let replacement := (state.assign key (some assignment)).2
-    (replacement.history.resolve key outcome).1 = .committed ∧
-      replacement.resolve key assignment outcome = (.stale, replacement) :=
-  ⟨(History.resolve_commits _ key outcome (by
-    simp [history, History.read, (assign_successor state key assignment current).2, Entry.observe])).1,
-    stale_after_replacement state key assignment current outcome⟩
 
 open Hydra.Semantics
 
@@ -171,12 +156,6 @@ private theorem receipts_update {s : State} {key : Key} (target : Key) {rec entr
         first | exact h |
           (split <;> (try split) <;> first | exact h | exact receipts_update target h (by simp [atTarget]))
 
-/-- Every finite history preserves all previously committed terminal receipts. -/
-public theorem receipts_preserves_steps {before after : State}
-    (steps : Relation.ReflTransGen Step before after) :
-    WithReceipts.Preserves before.receipts after.receipts :=
-  receiptsHom.preserves_steps steps
-
 /-- A recorded terminal assignment and outcome survive any finite sequence of steps. -/
 public theorem terminal_survives_steps {before after : State}
     (steps : Relation.ReflTransGen Step before after) {key : Key}
@@ -207,13 +186,6 @@ restrict these candidates to occurrences still awaiting acknowledgement. -/
 @[expose] public def eligibleDispatches (state : State OperationId Claimant Descriptor) :
     Set (Key × OperationId) :=
   { id | ∃ dispatch, state.pendingDispatch id.1 = some dispatch ∧ dispatch.operation = id.2 }
-
-/-- The current dispatch identifies the eligible operation for its generation. -/
-public theorem mem_eligibleDispatches_iff (state : State OperationId Claimant Descriptor)
-    (key : Key) (operation : OperationId) :
-    (key, operation) ∈ state.eligibleDispatches ↔
-      ∃ dispatch, state.pendingDispatch key = some dispatch ∧ dispatch.operation = operation :=
-  Iff.rfl
 
 /-- Polling a successful current grant produces a durable occurrence identity. -/
 public theorem pending_dispatch_occurred (state : State OperationId Claimant Descriptor) (key : Key)
@@ -482,47 +454,5 @@ public theorem pending_dispatch_of_recover (journal : Journal OperationId Claima
       journal.recover.pendingDispatch key =
         some ⟨operation, request.claimant, assignment, request.descriptor⟩ :=
   State.pending_dispatch_of_steps (steps_of_replay .empty journal) key assignment pending
-
-/-- A query for the same grant returns its original receipt after recovery and
-any extension of the committed journal. This includes refused comparisons. -/
-public theorem replay_grant_of_append (earlier later : Journal OperationId Claimant Descriptor)
-    (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) (receipt : Receipt)
-    (recorded : earlier.recover.records (key, operation) = some ⟨request, receipt⟩) :
-    (recover (earlier ++ later)).grant key operation request =
-      (.recorded receipt, recover (earlier ++ later)) :=
-  State.replay _ key operation request receipt
-    (State.records_survive_steps (steps_of_append earlier later) recorded)
-
-/-- Replaying a superseded grant after restart recovers the received assignment
-but leaves a resolution under that assignment stale. -/
-public theorem replay_superseded_of_append (earlier later : Journal OperationId Claimant Descriptor)
-    (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) (outcome : Outcome)
-    {old newer : Assignment}
-    (recorded : earlier.recover.records (key, operation) = some ⟨request, .granted old⟩)
-    (assigned : (earlier.recover.authority key).assignment = some newer) (superseded : old < newer) :
-    let state := recover (earlier ++ later)
-    state.grant key operation request = (.recorded (.granted old), state) ∧
-    state.resolve key request.claimant old outcome = (.stale, state) :=
-  State.replay_superseded (steps_of_append earlier later) key operation request outcome
-    recorded assigned superseded
-
-/-- Forgetting a refused comparison preserves the pending view but changes its retry reply. -/
-public theorem forgetting_refusals_changes_retry :
-    let key : Key := ⟨0, 0⟩
-    let request : Request Unit Unit := ⟨(), none, ()⟩
-    let retry : Command Unit Unit Unit := .grant key () request
-    let retained : Journal Unit Unit Unit := [retry, .reserve key]
-    let omitted : Journal Unit Unit Unit := [.reserve key]
-    retained.recover.authority key = .pending none ∧
-      omitted.recover.authority key = .pending none ∧
-      retained.recover.pendingDispatch key = none ∧
-      omitted.recover.pendingDispatch key = none ∧
-      (retained.commit retry).1 = .grant (.recorded .rejected) ∧
-      (omitted.commit retry).1 = .grant (.recorded (.granted 0)) := by
-  refine ⟨?_, ?_, rfl, rfl, ?_, ?_⟩ <;>
-    simp [commit, recover, replayFrom, Command.run, GrantRecovery.State.grant,
-      GrantRecovery.State.remember, GrantRecovery.State.reserve, GrantRecovery.State.empty,
-      GrantRecovery.Record.classify, Authorized.State.assign, Authorized.State.reserve,
-      Authorized.State.empty, Semantics.WithReceipts.updateKey, Function.update_self]
 
 end Hydra.Completion.Journal

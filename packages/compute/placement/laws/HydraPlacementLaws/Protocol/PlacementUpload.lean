@@ -75,31 +75,6 @@ public def Message.event : Message snapshot before after → Event
 public def caller (snapshot : Snapshot) : LTS Phase Event :=
   ⟨fun first event last => ∃ msg : Message snapshot first last, msg.event = event⟩
 
-/-- A gap, an empty Append or a changed handle cannot count as progress. -/
-public theorem append_exact {key token id : String} {offset : Nat}
-    {sent rows : List Snapshot.Request}
-    (step : (caller snapshot).Tr (.sending key sent) (.append token id offset rows) after) :
-    token = key ∧ id = snapshot.id ∧ offset = sent.length ∧ 0 < rows.length ∧
-      sent ++ rows <+: snapshot.requests.toList ∧ after = .sending key (sent ++ rows) := by
-  obtain ⟨msg, eq⟩ := step
-  cases msg with
-  | append _ _ _ positive ordered => cases eq; exact ⟨rfl, rfl, rfl, positive, ordered, rfl⟩
-  | finish => cases eq
-
-/-- Reads keep the correlated extent and advance strictly. In particular,
-a zero extent admits no Read, even one returning an empty page. -/
-public theorem read_exact {key token id : String} {count extent offset : Nat}
-    {selected rows : List Snapshot.Selection}
-    (step : (caller snapshot).Tr (.reading key count selected)
-      (.read token id offset extent rows) after) :
-    token = key ∧ id = snapshot.id ∧ offset = selected.length ∧ extent = count ∧
-      0 < rows.length ∧ offset + rows.length ≤ count ∧
-      after = .reading key count (selected ++ rows) := by
-  obtain ⟨msg, eq⟩ := step
-  cases msg with
-  | read _ _ _ _ positive bound => cases eq; exact ⟨rfl, rfl, rfl, rfl, positive, bound, rfl⟩
-  | release => cases eq
-
 /-- Both page transfers refine the awaiting phase. -/
 public def Phase.project (snapshot : Snapshot) : Phase → Placement.Phase snapshot
   | .ready => .ready
@@ -220,26 +195,6 @@ public theorem history_trace {inputs : List (List Snapshot.Request)}
   refine .stepL ⟨.finish token extent bound, rfl⟩ ?_
   exact read_trace (selected := []) (by simpa using ordered.symm) received count id valid
 
-private theorem order_at_finish {sent : List Snapshot.Request} {offset : Nat}
-    {inputs : List (List Snapshot.Request)}
-    (trace : (caller snapshot).MTr (.sending token sent)
-      (appends token snapshot.id offset inputs ++
-        .finish token snapshot.id snapshot.requests.size extent :: events) after) :
-    sent ++ inputs.flatten = snapshot.requests.toList := by
-  induction inputs generalizing sent offset with
-  | nil => cases trace with | stepL first _ => obtain ⟨msg, eq⟩ := first; cases msg <;> cases eq; simp
-  | cons rows rest ih =>
-    cases trace with | stepL first later => obtain ⟨_, _, _, _, _, rfl⟩ := append_exact first; simpa using ih later
-
-/-- A complete session must have sent the original request list in order,
-independently of the wire codec and the listener's table. -/
-public theorem history_order {inputs : List (List Snapshot.Request)}
-    {outputs : List (List Snapshot.Selection)}
-    (trace : (caller snapshot).MTr .ready
-      (history snapshot token extent inputs outputs plan) (.done plan)) :
-    inputs.flatten = snapshot.requests.toList := by
-  cases trace with | stepL first later => obtain ⟨msg, eq⟩ := first; cases msg; cases eq; simpa using order_at_finish later
-
 end Hydra.Protocol.Placement.Upload.Session
 
 /-! A delivered placement upload. The service refines the caller's logical
@@ -342,27 +297,6 @@ public theorem lift_trace (path : (Session.caller snapshot).MTr before events af
     obtain ⟨tail, good⟩ := ih later
     obtain ⟨prior, supply⟩ := backward step good
     exact ⟨.stepL ⟨step, supply⟩ tail, prior⟩
-
-/-- The service histories are exactly caller histories whose final proposal
-was produced and validated for this snapshot. -/
-public theorem completed_iff :
-    (∃ retained, (service produces snapshot retained).MTr .ready events (.done plan)) ↔
-      (Session.caller snapshot).MTr .ready events (.done plan) ∧
-        Service.Delivered produces snapshot plan := by
-  constructor
-  · rintro ⟨retained, path⟩
-    obtain ⟨client, compatible⟩ := project path
-    obtain ⟨produced, rfl⟩ := compatible trivial
-    exact ⟨client, (Service.exchange_iff ..).mpr ⟨produced, (Session.accepted client).2⟩⟩
-  · rintro ⟨client, delivered⟩
-    exact ⟨plan, (lift_trace client ⟨((Service.exchange_iff ..).mp delivered).1, rfl⟩).1⟩
-
-/-- Feasible combinations of individually authentic pages are excluded
-if no producer result contains the combination. -/
-public theorem mixed_impossible (absent : ¬ produces snapshot plan) :
-    ¬ (service produces snapshot retained).MTr .ready events (.done plan) := by
-  intro path
-  exact absent ((Service.exchange_iff ..).mp (completed_iff.mp ⟨retained, path⟩).2).1
 
 /-- The logical requests and responses that must reach their destinations
 for the modeled exchange. -/

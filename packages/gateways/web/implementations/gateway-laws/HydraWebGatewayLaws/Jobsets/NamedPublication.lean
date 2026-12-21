@@ -65,13 +65,6 @@ namespace Hydra.Web.Jobsets.Publication
 open Hydra.Completion Hydra.Store
 open Hydra.Completion.GrantRecovery (Dispatch)
 
-/-- An attached observation cannot support two different winning
-assignments or two different artifacts for this output. -/
-public theorem Origin.supports_unique {origin : Origin} {key winner winner' output root root'}
-    (first : origin.supports key winner output root) (second : origin.supports key winner' output root') :
-    winner = winner' ∧ root = root' := by
-  obtain ⟨_, _, d, a, _⟩ := first; obtain ⟨_, _, d', a', _⟩ := second; exact ⟨d.symm.trans d', a.symm.trans a'⟩
-
 /-- A successful projection neither drops nor reorders roots. Every row
 keeps its original decision and selection and displays exactly its own
 receiving path and destination. Equal paths do not collapse two rows. -/
@@ -87,14 +80,6 @@ public theorem display_supported {destination requests history receipt builds}
   cases shown; rename_i checked; obtain ⟨roots, rows, same, _⟩ := checked
   exact ⟨same, by simp [rows, roots], by simp [rows, roots], fun i h j k => by rw [Array.getElem_zipWith]⟩
 
-/-- Two observations in a compatible family agree wherever both give
-a path. Agreement alone cannot establish one physical realization. -/
-public theorem compatiblePaths_agree {paths : Array ((List String × String) × String)}
-    (compatible : compatiblePaths paths = true) {name first second}
-    (left : (name, first) ∈ paths) (right : (name, second) ∈ paths) : first = second := by
-  unfold compatiblePaths at compatible; rw [← Array.all_toList, List.all_eq_true] at compatible
-  exact Option.some.inj ((eq_of_beq (compatible (name, first) (by simpa using left))).symm.trans
-    (eq_of_beq (compatible (name, second) (by simpa using right))))
 end Hydra.Web.Jobsets.Publication
 
 namespace Hydra.Web.Jobsets.PublicationReads
@@ -115,32 +100,8 @@ end Hydra.Web.Jobsets.PublicationReads
 
 namespace Hydra.Web.Jobsets.NamedCatalog
 open Hydra.Controller Hydra.Completion Hydra.Jobset EvaluationEnrollment
-/-- The original lookup succeeded once and the decision still names that
-assignment. This only concerns the retained ledger, independently of launch. -/
-public theorem correlated_terminal (n : Nat) (result : Outcome) (reads : List GrantRead)
-    (authority : String) (op : UInt64) (m : Nat) :
-    correlated (.terminal n result) reads = .ok (some (authority, op, m)) ↔
-      m = n ∧ ∃ left right,
-        reads = left ++ (authority, op, some (.recorded (.granted m))) :: right ∧
-        Unassigned left ∧ Unassigned right := by
-  rw [← selectGrant_some, correlated]
-  cases selectGrant reads with
-  | error => simp
-  | ok _ =>
-    simp only [assignment, Except.ok.injEq, beq_iff_eq]; split <;> rename_i h
-    · exact ⟨fun out => by cases out; exact ⟨Option.some.inj h, rfl⟩, fun hm => congrArg _ hm.2⟩
-    · simp only [reduceCtorEq, false_iff, not_and]; rintro rfl rfl; simp at h
 end Hydra.Web.Jobsets.NamedCatalog
 
 namespace Hydra.Web.Jobsets.CatalogSql
 open Hydra.Jobset Hydra.Completion
-/-- A pending assignment is reported exactly when a pending entry has an
-assignment. Terminal decisions may still hold a reservation. -/
-public theorem work_assigned (key : Key) (entry : Authorized.Entry) :
-    (work key entry).assigned = some true ↔ ∃ n, entry = .pending (some n) := by
-  cases entry with | pending current => cases current <;> simp [work] | _ => simp [work]
-public theorem matchesGrant_iff (entry : Authorized.Entry) (g : GrantObservation) :
-    matchesGrant entry g = true ↔ entry = .pending (some g.assignment) ∨
-      ∃ outcome, entry = .terminal g.assignment outcome := by
-  cases entry with | pending n => cases n <;> simp [matchesGrant] | _ => simp [matchesGrant]
 end Hydra.Web.Jobsets.CatalogSql

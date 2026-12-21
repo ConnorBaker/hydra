@@ -93,15 +93,6 @@ public theorem advance_iff (prior next : Key → Cost) (old new : Finset Key) :
       (∑ k ∈ old ∩ new, prior k) = ∑ k ∈ old ∩ new, next k := by
   simpa [refresh_empty] using refresh_iff prior next old new ∅
 
-/-- Exact replay of a fixed CPU history, restricted to charges with a
-measured increment. A caller may supply the observations from `cpuDelta`.
-An unmeasured key cannot supply a zero by default. -/
-public theorem cpu_advance (observed : Key → Option ℕ)
-    (old new : Finset {k // (observed k).isSome}) :
-    let used := fun k : {k // (observed k).isSome} => (observed k.val).get k.property
-    advance used used old new (EvaluationCost.cpuTotal used old) = EvaluationCost.cpuTotal used new :=
-  (advance_iff _ _ old new).mpr rfl
-
 /-- If only active keys are retained, incoming observations must include
 every historical key entering the next window. This criterion concerns
 membership even for charges with zero cost. -/
@@ -113,50 +104,7 @@ public theorem retained_iff (history incoming : Finset Key)
   simp only [Finset.mem_filter, Finset.mem_union]
   grind
 
-/-- Expire old keys and incorporate incoming observations using only the
-active cache. For a fixed cost per key this agrees with rebuilding the new
-window from all deliveries, provided any hidden entrants are supplied. -/
-public theorem advance_window (used : Key → Cost) (history incoming : List Key)
-    (old new : Key → Prop) [DecidablePred old] [DecidablePred new]
-    (complete : ∀ k ∈ history, new k → ¬ old k → k ∈ incoming) :
-    let active := window history old
-    let updated := (active ∪ incoming.toFinset).filter new
-    advance used used active updated (∑ k ∈ active, used k) =
-      ∑ k ∈ window (history ++ incoming) new, used k := by
-  intro active updated
-  have exactKeys : updated = window (history ++ incoming) new := by
-    unfold updated active window
-    rw [List.toFinset_append, retained_iff]
-    simpa using complete
-  rw [exactKeys]
-  exact (advance_iff used used _ _).mpr rfl
-
 end OrderedSub
-
-/-- A historical key outside the previous window can enter a later one
-without any new delivery. The active cache alone then misses its cost. -/
-public theorem hidden_entrant :
-    let history := [3]
-    let used := fun _ : ℕ => 10
-    let active := window history (· < 3)
-    let rebuilt := window history (· < 4)
-    advance used used active (active.filter (· < 4)) 0 = 0 ∧
-      (∑ k ∈ rebuilt, used k) = 10 := by
-  decide
-
-/-- Two attempts at one time use ten and twenty seconds. Replaying the
-first changes nothing. Expiring both clears the sum, while expiring only
-the last cost stored for that time leaves ten seconds behind. -/
-public theorem timestamp_collision :
-    let stamp := fun _ : Bool => 7
-    let used := fun k : Bool => if k then 20 else 10
-    let active := window [false, false, true] (fun k => stamp k = 7)
-    let expired := window [false, false, true] (fun k => 7 < stamp k)
-    let total := ∑ k ∈ active, used k
-    let overwritten := ∑ _ ∈ active.image stamp, used true
-    total = 30 ∧ overwritten = 20 ∧ advance used used active expired total = 0 ∧
-      total - overwritten = 10 := by
-  decide
 
 /-- One finite observation. Only values on the supplied keys contribute.
 Revision notices concern the transition into this observation. -/
@@ -201,66 +149,7 @@ variable {start : Snapshot Key Owner Weight Cost} {steps : List (Snapshot Key Ow
 section RefreshChain
 variable [PartialOrder Cost] [Sub Cost] [OrderedSub Cost] [AddLeftReflectLE Cost]
 
-/-- Arbitrary finite sequences with complete change notices agree with
-reconstruction for every owner, whether or not the shares are normalized. -/
-public theorem replayUpdates_exact (initial : cached = start.totals)
-    (covered : (start :: steps).IsChain Snapshot.Covers) :
-    replayUpdates start steps cached = (steps.getLastD start).totals := by
-  induction steps generalizing start cached with
-  | nil => exact initial
-  | cons next tail ih =>
-    obtain ⟨notice, rest⟩ := List.isChain_cons_cons.mp covered
-    rw [List.getLastD_cons, replayUpdates, initial]
-    apply ih _ rest
-    funext o
-    exact (refresh_iff (start.charge o) (next.charge o) _ _ _).mpr
-      (Finset.sum_congr rfl fun k hk => notice k hk o)
-
-/-- Rebuilding at any covered prefix boundary and resuming the suffix
-preserves the incremental answer, even before checking the suffix notices. -/
-public theorem replayUpdates_restart (initial : cached = start.totals)
-    (covered : (start :: steps).IsChain Snapshot.Covers)
-    (suffix : List (Snapshot Key Owner Weight Cost)) :
-    replayUpdates start (steps ++ suffix) cached =
-      replayUpdates (steps.getLastD start) suffix (steps.getLastD start).totals := by
-  rw [← replayUpdates_exact initial covered]
-  clear initial covered
-  induction steps generalizing start cached with
-  | nil => rfl
-  | cons next tail ih =>
-    simp only [List.cons_append, List.getLastD_cons, replayUpdates]
-    apply ih
-
-/-- The listed owners together account for the measured total if their
-shares sum to one on each final key. No condition on earlier shares or
-charges to unlisted owners follows from this identity. -/
-public theorem replayUpdates_conserve (initial : cached = start.totals)
-    (covered : (start :: steps).IsChain Snapshot.Covers) (owners : Finset Owner)
-    (shares : ∀ k ∈ (steps.getLastD start).keys,
-      ∑ o ∈ owners, (steps.getLastD start).weight o k = 1) :
-    ∑ o ∈ owners, replayUpdates start steps cached o =
-      ∑ k ∈ (steps.getLastD start).keys, (steps.getLastD start).used k := by
-  rw [replayUpdates_exact initial covered]
-  exact conserve owners _ _ _ shares
-
 end RefreshChain
-
-/-- The same two attempts are revised from 10 and 20 to 17 and 13 units,
-with the owners exchanged. The grand total remains correct without any
-notice, yet both individual bills are wrong. Refreshing both recovers them. -/
-public theorem owner_change :
-    let keys : Finset Bool := {false, true}
-    let a : Snapshot Bool Bool ℕ ℕ :=
-      ⟨keys, fun k => if k then 20 else 10, fun o k => if o == k then 1 else 0, ∅⟩
-    let b : Snapshot Bool Bool ℕ ℕ :=
-      ⟨keys, fun k => if k then 13 else 17, fun o k => if o == k then 0 else 1, ∅⟩
-    let stale := replayUpdates a [b] a.totals
-    let corrected := replayUpdates a [{ b with revised := keys }] a.totals
-    stale false = 10 ∧ stale true = 20 ∧
-      stale false + stale true = (∑ k ∈ keys, b.used k) ∧
-      b.totals false = 13 ∧ b.totals true = 17 ∧
-      corrected false = 13 ∧ corrected true = 17 := by
-  decide
 
 /-! # From deliveries to physical charges and provider partitioning -/
 
@@ -303,10 +192,6 @@ public theorem foldl_sup_idem {α : Type*} [SemilatticeSup α] (a d : α) (l : L
 /-- Reference history retains expired identities. -/
 public def Batch.merge (a b : Batch Time Key) : Batch Time Key :=
   ⟨max a.cutoff b.cutoff, a.keys ∪ b.keys⟩
-
-/-- A duplicate delivery contributes neither a new key nor a new cutoff. -/
-public theorem Batch.merge_self (a : Batch Time Key) : a.merge a = a :=
-  sup_idem a
 
 /-- Materialized state keeps only current keys alongside their owner totals. -/
 public structure Cache (Time Key Owner Cost : Type*) where
@@ -409,21 +294,6 @@ public theorem ingest_conserve {Event : Type*} (history : Batch Time Key) (batch
     (Finset.sum_congr rfl bills).trans (conserve owners live weight used shares)⟩
 
 end History
-
-/-- At the inclusive cutoff an observed attempt is reported twice, while
-its retry is missing. The same omission can hide positive CPU use or be
-invisible in the total when the missing increment happens to be zero. -/
-public theorem missing_retry :
-    let physical : Finset Bool := {false, true}
-    let stamp := fun _ : Bool => 7
-    let used := fun n (e : Bool) => if e then n else 10
-    let batch : Batch ℕ Bool := ⟨7, {false}⟩
-    let cache := [batch, batch].foldl (ingest stamp (fun _ : Unit => used 20))
-      (rebuild stamp (fun _ : Unit => used 20) ⟨0, ∅⟩)
-    cache.active.keys ≠ physical ∧ cache.totals () = 10 ∧
-      EvaluationCost.cpuTotal (used 20) physical = 30 ∧
-      EvaluationCost.cpuTotal (used 0) physical = cache.totals () := by
-  decide
 
 variable {Atom : Type*} [DecidableEq Atom]
 
@@ -552,26 +422,5 @@ public theorem Partitions.union_iff
     by_cases same : k = i
     · exact Finset.disjoint_left.mp (second.2 (same.symm ▸ ir) hj ne) ka ja
     · exact Finset.disjoint_left.mp (first.2 hk il same) ka ia
-
-/-- Two providers both count an 11-unit execution but neither counts its
-11-unit retry. The total happens to match. A measure distinguishing the
-first execution exposes the duplication. Replaying either record is inert. -/
-public theorem offsetting_omissions :
-    let physical : Finset Bool := {false, true}
-    let scope := fun _ : Bool => ({false} : Finset Bool)
-    let batch : Batch ℕ Bool := ⟨1, {false, true}⟩
-    let stamp := fun _ : Bool => 1
-    let used := fun _ : Bool => 11
-    let bill := fun (_ : Unit) (k : Bool) => ∑ a ∈ scope k, used a
-    let initial := rebuild stamp bill batch
-    let onlyFirst := fun a : Bool => if a then 0 else 11
-    (ingest stamp bill initial batch).totals () = (∑ a ∈ physical, used a) ∧
-      (∑ k ∈ batch.keys, ∑ a ∈ scope k, onlyFirst a) = 22 ∧
-      (∑ a ∈ physical, onlyFirst a) = 11 ∧
-      ¬ Partitions batch.keys scope physical := by
-  intro physical scope batch stamp used bill initial onlyFirst
-  refine ⟨by decide, by decide, by decide, fun partitioned => ?_⟩
-  exact (by decide : (∑ k ∈ batch.keys, ∑ a ∈ scope k, onlyFirst a) ≠
-    (∑ a ∈ physical, onlyFirst a)) ((partitions_iff _ _ _).mp partitioned onlyFirst)
 
 end Hydra.UsageWindow

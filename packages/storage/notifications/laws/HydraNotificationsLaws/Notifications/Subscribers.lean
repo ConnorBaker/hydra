@@ -124,53 +124,6 @@ public theorem confirmation_error {a b : World} {error : IO.Error} {status : Wri
   simp only [ne_eq, not_true_eq_false, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
   rw [EIO.bind_of_ok _ (deliver_ok deposit accepted)]; dsimp only; rw [EIO.bind_of_error _ failed]
 
-/-- After a matching sender lookup, a deposit answered according to the
-recipient model can decline evidence exactly for a conflicting binding.
-The attempt then ends at that write, before verification. -/
-public theorem no_receipt_iff {before : State Id Destination Payload Evidence} {a b : World}
-    (pending : sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a)
-    (record : inbox.record row a = .ok (before.record row.id row.binding).1 b) :
-    attempt sender (receiver inbox) row s = .ok .noReceipt t ↔
-      t = b ∧ ∃ entry, before row.id = some entry ∧ entry.binding ≠ row.binding := by
-  unfold attempt; rw [EIO.bind_of_ok _ pending]
-  simp only [ne_eq, not_true_eq_false, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-  constructor
-  · intro h
-    obtain ⟨evidence, u, hdel, hrest⟩ := EIO.bind_ok h
-    cases evidence with
-    | none =>
-      have hu : u = t := by apply Triple.of_ok hrest; vcgen; simp_all
-      subst hu; unfold receiver at hdel; dsimp only at hdel
-      obtain ⟨st, w, hrec, hret⟩ := EIO.bind_ok hdel; rw [record] at hrec
-      obtain ⟨hst, rfl⟩ := EST.Out.ok.inj hrec
-      have hb : (before.record row.id row.binding).1 = .conflict ∧ b = u := by
-        cases st with
-        | conflict => exact ⟨hst, by apply Triple.of_ok hret; vcgen; simp_all⟩
-        | recorded | replayed => exfalso; apply Triple.of_ok hret; vcgen; simp_all
-        | unknown =>
-          exfalso; cases hit : before row.id with
-          | none => simp [TwoStageLedger.Keyed.State.record, hit] at hst
-          | some entry => by_cases eq : entry.binding = row.binding <;>
-              simp [TwoStageLedger.Keyed.State.record, hit, eq] at hst
-      obtain ⟨hconf, rfl⟩ := hb
-      cases hit : before row.id with
-      | none => simp [TwoStageLedger.Keyed.State.record, hit] at hconf
-      | some entry =>
-        by_cases eq : entry.binding = row.binding
-        · simp [TwoStageLedger.Keyed.State.record, hit, eq] at hconf
-        · exact ⟨rfl, entry, rfl, eq⟩
-    | some _ =>
-      exfalso; obtain ⟨ver, _, _, hlast⟩ := EIO.bind_ok hrest
-      cases ver with
-      | false => apply Triple.of_ok hlast; vcgen; simp_all
-      | true => simp only [↓reduceIte] at hlast; obtain ⟨_, _, _, hfin⟩ := EIO.bind_ok hlast
-                apply Triple.of_ok hfin; vcgen; simp_all
-  · rintro ⟨rfl, entry, hit, wrong⟩
-    rw [TwoStageLedger.Keyed.State.record_known before row.id row.binding entry hit, ite_eq_right wrong] at record
-    have hdel : (receiver inbox).deliver row a = .ok none t := by
-      unfold receiver; dsimp only; rw [EIO.bind_of_ok _ record]; apply Triple.ok_of; vcgen
-    rw [EIO.bind_of_ok _ hdel]; apply Triple.ok_of; vcgen
-
 end
 
 variable [DecidableEq Evidence]
@@ -248,62 +201,6 @@ public theorem recover
     ⟨_, attempt_iff.mpr ⟨a, b, c, .replayed, current, pending, record, .inr rfl, lookup, responded⟩, committed.1⟩,
     known, by rw [TwoStageLedger.Keyed.State.mem_pending_iff, known]; simp,
     RequestReply.response_trace ⟨rfl, current, read⟩⟩
-
-/-- Two continuations of the same admission. Submitting the consumer receipt
-would record in one and replay in the other. Both give the caller the same
-accepted exchange and first sender acknowledgement. Each store here answers
-one attempt at its indicated cut. -/
-public theorem processing_independent :
-    let item : Occurrence Unit Unit Unit := ⟨(), (), ()⟩
-    let empty : State Unit Unit Unit Bool := fun _ => none
-    let admitted := (empty.record item.id item.binding).2
-    let processed := (admitted.acknowledge item.id item.binding true).2
-    (admitted.acknowledge item.id item.binding true).1 = .recorded ∧
-    (processed.acknowledge item.id item.binding true).1 = .replayed ∧
-    ∃ outbox : Store Unit Unit Unit (Occurrence Unit Unit Unit),
-      ∀ cut ∈ [admitted, processed],
-        (RequestReply.caller item (Accepts (cut item.id))).MTr .ready
-          [.request item, .response item] (.accepted item) ∧
-        ∃ destination : Store Unit Unit Unit Bool, ∀ u : World,
-          destination.record item u = .ok .replayed u ∧
-          destination.lookup item.id u = .ok (cut item.id) u ∧
-          attempt outbox (receiver destination) item u = .ok (.acknowledgement .recorded) u := by
-  intro item empty admitted processed
-  let pending : State Unit Unit Unit (Occurrence Unit Unit Unit) := fun _ => some ⟨item.binding, none⟩
-  let outbox : Store Unit Unit Unit (Occurrence Unit Unit Unit) :=
-    ⟨fun r => pure (pending.record r.id r.binding).1,
-      fun r e => pure (pending.acknowledge r.id r.binding e).1, fun id => pure (pending id), pure [item]⟩
-  refine ⟨rfl, rfl, outbox, fun cut member => ?_⟩
-  let destination : Store Unit Unit Unit Bool :=
-    ⟨fun r => pure (cut.record r.id r.binding).1,
-      fun r e => pure (cut.acknowledge r.id r.binding e).1,
-      fun id => pure (cut id), pure (if cut item.id = some ⟨item.binding, none⟩ then [item] else [])⟩
-  obtain ⟨downstream, read⟩ : ∃ downstream, cut item.id = some ⟨item.binding, downstream⟩ := by
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
-    rcases member with rfl | rfl <;> [exact ⟨none, rfl⟩; exact ⟨some true, rfl⟩]
-  refine ⟨RequestReply.response_trace ⟨rfl, _, read⟩, destination, fun u => ?_⟩
-  set_option experimental.vcgen true in
-  have replay : destination.record item u = .ok .replayed u := by
-    simp only [destination, TwoStageLedger.Keyed.State.record, read, ite_true]; exact Triple.ok_of (by vcgen)
-  set_option experimental.vcgen true in
-  have hlook : destination.lookup item.id u = .ok (cut item.id) u := by
-    simp only [destination]; exact Triple.ok_of (by vcgen)
-  set_option experimental.vcgen true in
-  exact ⟨replay, hlook, attempt_iff.mpr ⟨u, u, u, _, downstream,
-    by simp only [outbox, pending]; exact Triple.ok_of (by vcgen), replay, .inr rfl, read ▸ hlook,
-    by simp only [outbox, pending, TwoStageLedger.Keyed.State.acknowledge]; exact Triple.ok_of (by vcgen)⟩⟩
-
-omit [DecidableEq Evidence] in
-/-- Any monad homomorphism commutes with `Inbox.receiverM`. -/
-public theorem map_receiverM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
-    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
-    (inbox : StoreM m Id Destination Payload Evidence) :
-    (receiverM inbox).map f = receiverM (inbox.map f) := by
-  simp only [ReceiverM.map, StoreM.map, receiverM]; congr 1
-  · funext row; simp only [hf.map_bind]; congr 1; funext res; cases res <;> exact hf.map_pure _
-  · funext row receipt; split
-    · exact hf.map_pure _
-    · simp only [hf.map_bind]; congr 1; funext entry; cases entry <;> exact hf.map_pure _
 
 end
 end Inbox
@@ -405,29 +302,6 @@ public theorem after_cut
   obtain ⟨x, y, result, step, member⟩ := covered b ((TwoStageLedger.Keyed.State.mem_pending_iff ..).mpr binding)
   unfold b at step; rw [routed] at step; exact ⟨x, y, result, step, member⟩
 
-/-- Every monadic attempt on a subscriber occurrence executes the selected inbox adapter. -/
-public theorem routedM {m : Type → Type _} [Monad m]
-    (sender : StoreM m (Event × Subscriber) Subscriber Payload
-      (Occurrence (Event × Subscriber) Subscriber Payload))
-    (route : Subscriber → StoreM m (Event × Subscriber) Subscriber Payload Evidence)
-    (event : Event) (sub : Subscriber) (payload : Payload) :
-    attemptM sender (receiverM route) (occurrence event sub payload) =
-      attemptM sender (Inbox.receiverM (route sub)) (occurrence event sub payload) := by
-  simp only [attemptM, receiverM, occurrence, ↓reduceIte]; rfl
-
-/-- Any monad homomorphism commutes with `Subscribers.receiverM`. -/
-public theorem map_receiverM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
-    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
-    (route : Subscriber → StoreM m (Event × Subscriber) Subscriber Payload Evidence) :
-    (receiverM route).map f = receiverM (fun sub => (route sub).map f) := by
-  simp only [ReceiverM.map, receiverM]; congr 1
-  · funext row; split
-    · rw [← Inbox.map_receiverM f hf]; rfl
-    · exact hf.map_pure _
-  · funext row receipt; split
-    · rw [← Inbox.map_receiverM f hf]; rfl
-    · exact hf.map_pure _
-
 end
 
 section Acknowledgement
@@ -476,91 +350,10 @@ public theorem acknowledgement_error_iff
 end
 end Acknowledgement
 
-/-- Even a complete sweep for every hint list can leave the same obligation
-pending forever. The inbox replays a verified deposit while each sender
-acknowledgement fails without committing. -/
-public theorem repeated_sweeps_without_acknowledgement (cause : IO.Error) :
-    let row := occurrence () () ()
-    ∃ (sender : Store (Unit × Unit) Unit Unit (Occurrence (Unit × Unit) Unit Unit))
-      (route : Unit → Store (Unit × Unit) Unit Unit Unit),
-      ∀ (s : World) (hints : List (Unit × Unit)),
-        sender.pending s = .ok [row] s ∧
-        sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) s ∧
-        (route ()).record row s = .ok .replayed s ∧
-        (route ()).lookup row.id s = .ok (some ⟨row.binding, some ()⟩) s ∧
-        (receiver route).verify row row s = .ok true s ∧
-        sender.acknowledge row row s = .error cause s ∧
-        reconcile sender (receiver route) hints s = ⟨.ok [(row.id, .error cause)], s⟩ := by
-  let row := occurrence () () ()
-  let sender : Store (Unit × Unit) Unit Unit (Occurrence (Unit × Unit) Unit Unit) :=
-    ⟨fun _ => pure .replayed, fun _ _ => throw cause, fun _ => pure (some ⟨row.binding, none⟩), pure [row]⟩
-  let route : Unit → Store (Unit × Unit) Unit Unit Unit := fun _ =>
-    ⟨fun _ => pure .replayed, fun _ _ => pure .replayed, fun _ => pure (some ⟨row.binding, some ()⟩), pure []⟩
-  have order (hints : List (Unit × Unit)) : prioritize hints [row] = [row] :=
-    List.perm_singleton.mp (prioritize_perm ..)
-  set_option experimental.vcgen true in
-  refine ⟨sender, route, fun s hints =>
-    ⟨Triple.ok_of (by vcgen), Triple.ok_of (by vcgen), Triple.ok_of (by vcgen), Triple.ok_of (by vcgen),
-      Triple.ok_of (by unfold receiver Inbox.receiver; dsimp only [route, row]; vcgen; simp_all [occurrence]),
-      Triple.error_of (by vcgen), ?_⟩⟩
-  have hatt : (attempt sender (receiver route) row).toBaseIO s = ⟨.error cause, s⟩ := by
-    rw [EIO.toBaseIO_eq_error]; apply Triple.error_of; unfold attempt receiver Inbox.receiver
-    dsimp only [sender, route, row]; vcgen; all_goals simp [row] at *
-  have hwalk := Runtime.reconcile_trace sender (receiver route) hints s
-  have hpend : sender.pending s = .ok [row] s := Triple.ok_of (by vcgen)
-  rw [hpend] at hwalk; dsimp only at hwalk; rw [order] at hwalk
-  obtain ⟨_, _, hrec, walk⟩ := hwalk
-  cases walk with | cons first rest => rw [hatt] at first; cases first; cases rest; exact hrec
-
 section Publishers
 
 variable {Origin Event Subscriber Payload : Type}
   [DecidableEq Event] [DecidableEq Subscriber] [DecidableEq Payload]
-
-/-- Two publications have the same subscriber and payload. From fresh slots,
-the second admission is a replay exactly when their event keys agree. -/
-public theorem second_admission {Evidence : Type}
-    (inbox : State (Event × Subscriber) Subscriber Payload Evidence)
-    (first second : Event) (sub : Subscriber) (body : Payload)
-    (left : inbox (first, sub) = none) (right : inbox (second, sub) = none) :
-    ((inbox.record (occurrence first sub body).id (occurrence first sub body).binding).2.record
-      (occurrence second sub body).id (occurrence second sub body).binding).1 =
-      if first = second then .replayed else .recorded := by
-  by_cases same : first = second
-  · subst second; simp [TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, occurrence, left]
-  · simp [TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, occurrence,
-      left, Ne.symm same, right, same]
-
-/-- Within one logical inbox, a stable event key distinguishes all
-independent publications exactly when it is injective on their identities.
-An identity can include both the publishing authority and its local event. -/
-public theorem independent_admissions_iff (Evidence : Type)
-    (key : Origin → Event) (sub : Subscriber) (body : Payload) :
-    Function.Injective key ↔
-      ∀ x y, x ≠ y → ∀ inbox : State (Event × Subscriber) Subscriber Payload Evidence,
-        inbox (key x, sub) = none → inbox (key y, sub) = none →
-        ((inbox.record (occurrence (key x) sub body).id (occurrence (key x) sub body).binding).2.record
-          (occurrence (key y) sub body).id (occurrence (key y) sub body).binding).1 = .recorded := by
-  constructor
-  · intro separate x y distinct inbox left right
-    rw [second_admission inbox _ _ _ _ left right, ite_eq_right (separate.ne distinct)]
-  · intro admit x y collision; by_contra distinct
-    have both := admit x y distinct (fun _ => none) rfl rfl
-    rw [second_admission _ _ _ _ _ rfl rfl, ite_eq_left collision] at both; contradiction
-
-/-- Encoding a publisher and its local event into one natural number
-preserves separate admissions in a shared inbox, even for identical payloads. -/
-public theorem paired_admissions {Evidence : Type}
-    (x y : Nat × Nat) (distinct : x ≠ y) (sub : Subscriber) (body : Payload)
-    (inbox : State (Nat × Subscriber) Subscriber Payload Evidence)
-    (left : inbox (Nat.pair x.1 x.2, sub) = none)
-    (right : inbox (Nat.pair y.1 y.2, sub) = none) :
-    ((inbox.record (occurrence (Nat.pair x.1 x.2) sub body).id
-        (occurrence (Nat.pair x.1 x.2) sub body).binding).2.record
-      (occurrence (Nat.pair y.1 y.2) sub body).id
-      (occurrence (Nat.pair y.1 y.2) sub body).binding).1 = .recorded :=
-  (independent_admissions_iff Evidence Nat.pairEquiv sub body).mp
-    Nat.pairEquiv.injective x y distinct inbox left right
 
 end Publishers
 
@@ -578,63 +371,6 @@ public def project (before : Sender) (event : Event) (sub : Subscriber)
     (committed : Option Payload) : Sender :=
   committed.elim before fun body =>
     (before.record (occurrence event sub body).id (occurrence event sub body).binding).2
-
-/-- A terminal decision alone does not put a missing subscriber in a sweep.
-Given sound projection from the retained source, a returned complete sweep
-whose inventory is taken at this cut attempts the subscriber exactly if
-its record committed.
-The attempted row uses the authoritative decision and its own route.
-The attempt may stop at sender lookup, before contacting that inbox. -/
-public theorem projection_cut
-    {sender : Store (Event × Subscriber) Subscriber Payload Row}
-    {route : Subscriber → Store (Event × Subscriber) Subscriber Payload Evidence}
-    {before : Sender} {event : Event} {sub : Subscriber} {payload : Payload}
-    {source : Event → Option Payload} {committed : Option Payload}
-    {s u t : World} {hints : List (Event × Subscriber)} {inventory : List Row}
-    {results : List ((Event × Subscriber) × Except IO.Error AttemptResult)}
-    (terminal : source event = some payload)
-    (sound : ∀ body, committed = some body → source event = some body)
-    (missing : before (event, sub) = none)
-    (read : sender.pending s = .ok inventory u)
-    (complete : ∀ row, row ∈ inventory ↔
-      (row.id, row.binding) ∈ (project before event sub committed).journal.pending)
-    (unique : (inventory.map Occurrence.id).Nodup)
-    (sweep : reconcile sender (receiver route) hints s = ⟨.ok results, t⟩) :
-    (results.map Prod.fst).Nodup ∧
-    ((event, sub) ∈ results.map Prod.fst ↔ committed.isSome) ∧
-    (committed.isSome → ∃ x y result,
-      (attempt sender (Inbox.receiver (route sub)) (occurrence event sub payload)).toBaseIO
-        x = ⟨result, y⟩ ∧ ((event, sub), result) ∈ results) := by
-  obtain ⟨once, keys, covered⟩ :=
-    Runtime.complete_sweep (project before event sub committed) read complete unique sweep
-  refine ⟨once, ?_, fun recorded => ?_⟩
-  · rw [keys]
-    cases committed <;> simp [project, TwoStageLedger.Keyed.State.record,
-      TwoStageLedger.Keyed.updateEntry, occurrence, missing]
-  · obtain ⟨body, effect⟩ := Option.isSome_iff_exists.mp recorded
-    have same := Option.some.inj (terminal.symm.trans (sound body effect))
-    subst body
-    obtain ⟨x, y, result, step, member⟩ := covered (occurrence event sub payload) (by
-      rw [TwoStageLedger.Keyed.State.mem_pending_iff]
-      simp [effect, project, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, occurrence, missing])
-    rw [routed] at step; exact ⟨x, y, result, step, member⟩
-
-/-- For a fixed event and subscriber, any first payload survives the modeled
-updates. A later projection of the authoritative decision is a replay exactly
-when that payload was right. An incorrect first projection can only conflict,
-even when the publisher identifier and subscriber are unchanged. -/
-public theorem reproject
-    {before later : Sender} {event : Event} {sub : Subscriber} {first actual : Payload}
-    (missing : before (event, sub) = none)
-    (updates : Relation.ReflTransGen Runtime.Update (project before event sub (some first)) later) :
-    later.record (occurrence event sub actual).id (occurrence event sub actual).binding =
-      (if first = actual then .replayed else .conflict, later) := by
-  let row := occurrence event sub first
-  have recorded : project before event sub (some first) row.id = some ⟨row.binding, none⟩ := by
-    simp [project, TwoStageLedger.Keyed.State.record, TwoStageLedger.Keyed.updateEntry, row, occurrence, missing]
-  obtain ⟨_, kept⟩ := Inbox.present (row := row) ⟨none, recorded⟩ updates
-  simp only [row, occurrence] at kept
-  simp [TwoStageLedger.Keyed.State.record, occurrence, kept]
 
 end Projection
 end Subscribers
@@ -725,33 +461,6 @@ public theorem retained_iff {row : Row} :
     exact Inbox.verified_iff.mpr ⟨_, found, rfl, downstream, rfl⟩
 
 end
-
-/-- Any monad homomorphism commutes with `BuildDecisions.receiverM`. -/
-public theorem map_receiverM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
-    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
-    (history : String) (subscriber : Subscriber) (inbox : LedgerM m) :
-    (receiverM history subscriber inbox).map f =
-      receiverM history subscriber (inbox.map f) := by
-  simp only [ReceiverM.map, receiverM]; congr 1
-  · funext row; split
-    · rw [← Subscribers.map_receiverM f hf]; rfl
-    · exact hf.map_pure _
-  · funext row receipt; split
-    · rw [← Subscribers.map_receiverM f hf]; rfl
-    · exact hf.map_pure _
-
-/-- Any monad homomorphism commutes with `BuildDecisions.retainedM`. -/
-public theorem map_retainedM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
-    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
-    (outbox : LedgerM m)
-    (recipient : ReceiverM m (Event × Subscriber) Subscriber Payload Row)
-    (row : Row) :
-    f (retainedM outbox recipient row) =
-      retainedM (outbox.map f) (recipient.map f) row := by
-  simp only [retainedM, StoreM.map, ReceiverM.map, hf.map_bind]; congr 1; funext current
-  split
-  · rfl
-  · exact hf.map_pure _
 
 end BuildDecisions
 

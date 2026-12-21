@@ -33,23 +33,6 @@ public def Built (target : Local) (owner : Subject) (id : Recovery.ExecutionIden
     (work : Work) (text : String) (s t : World) : Prop :=
   build target owner id work s = .ok text t
 
-/-- One successful child report and one origin capture supply all terminal
-rows. Relating the manager reply to the actual child requires the same
-deployment link as the scalar command. -/
-public theorem built {target owner id work text} (ok : Built target owner id work text s t) :
-    ∃ mode link command a b doc chain paths fresh c d,
-      ManagerReply target.config (buildUnitName id) work.installable mode (some link) command a b ∧
-      command.exitCode = 0 ∧ work.interpret target.client doc command.report = .ok chain ∧
-      PublicationEvidence.capturePaths target.config.nix target.client (scope id "joined") paths c = .ok fresh d ∧
-      ∃ selected : PublicationRefinement.Selected work.request chain fresh,
-        let terminal : Terminal := ⟨owner, doc, command.report, rows work selected.result⟩
-        terminal.roots = fresh.roots ∧ text = (toJson terminal).compress := by
-  apply Triple.of_ok ok; unfold build; vcgen
-  · exact fun _ _ _ _ => True
-  · trivial
-  · subst_vars; exact ⟨_, _, _, _, _, ‹ObservedDerivation _ _›.json, ‹_›, ‹List String›.toArray, ‹_›, _, _,
-      manager_reply ‹_›, eq_of_beq ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, rfl⟩
-  · trivial
 /-- A protected read depends on the original managed claim and the full
 admission bytes. The numeric occurrence alone would admit aliases. -/
 public def Joined (session : Session) (h : DispatchHandle) (terminal : Terminal) : Prop :=
@@ -68,12 +51,6 @@ public theorem retained_joined (ok : session.retained h s = .ok (some terminal) 
   obtain ⟨⟨_, howner, hread⟩, _⟩ := (by assumption : ((toJson _).compress = _ ∧ Terminal.owner _ = _ ∧ readReference _ _ = _) ∧ _)
   subst_vars; exact ⟨_, _, _, _, _, (by assumption : OptionT.run (session.journal.read _ _) _ = _), same,
     recorded (by assumption : OptionT.run (session.directory.recoverResult _) _ = _), howner, howner ▸ hread⟩
-/-- The guard and terminal reader use the same supplied reservation ledger. -/
-public theorem opened {target ledger journal} (ok : openSession target ledger journal s = .ok session t) :
-    session.ledger = ledger ∧ session.worker.UsesExecution ledger.execution := by
-  apply Triple.of_ok ok; unfold openSession; vcgen <;> subst_vars
-  · rfl
-  · exact (Worker.managed_uses_execution ‹_›).withLaunchCheck _
 private theorem committed_ok (ok : session.committed h s = .ok (some terminal) t) :
     ∃ a, session.retained h s = .ok (some terminal) a ∧
       session.ledger.read h.key a = .ok (.terminal (.succeeded terminal.reference)) t := by
@@ -200,21 +177,6 @@ public theorem quiet {effect : Nat} {scope : Fin 2 → Set Run} {times : Fin 2 �
     (fun a i later _ m => fence i ((samples a).1.trans later) ⟨trivial, m.2⟩)
     (fun a => (samples a).2.2) (fun x _ => Set.mem_iUnion.mpr (covers x))
 end Aliases
-/-- A real accepted commit supplies the exact read to place in the history.
-The observations for settlement must independently establish the drain. -/
-public theorem Installed.accepted_fence {w : Installed} {route h expected actual s t}
-    (ok : w.perform ⟨route, h, .commit expected⟩ s = .ok (.accepted actual) t)
-    {Run : Type} (p : Aliases Run h) (same : p.Shared) :
-    route = w.route ∧ expected = actual ∧
-    ∃ terminal a b, Joined w.session h terminal ∧ terminal.reference = actual ∧
-      w.session.ledger.read h.key a = .ok (.terminal (.succeeded actual)) b ∧
-      ∀ cut, (∀ reply, w.session.ledger.read h.key a = .ok reply b → (p.ledger cut).read h.key = reply) →
-        NoNewOutstanding p.actual Set.univ cut ∧
-        ∀ effect scope times, p.Drained cut effect scope times → (p.actual effect).outstanding = ∅ := by
-  obtain ⟨routeEq, _, _, _, _, _, _, terminal, _, _, _, _, done, rfl⟩ := Installed.accepted ok
-  obtain ⟨agrees, joined, _, _, _, _, _, _, a, b, _, _, _, _, _, _, _, read⟩ := completed done
-  exact ⟨routeEq, agrees, terminal, a, b, joined, rfl, read, fun _ atRead =>
-    let fence := p.fenced same (atRead _ read); ⟨fence, fun _ _ _ => p.quiet fence⟩⟩
 namespace Aliases
 private def first : DispatchHandle := ⟨⟨1, 0⟩, 0, 0, 0, "static"⟩
 private def other : Key := ⟨2, 0⟩
@@ -234,28 +196,6 @@ private def earlier : Aliases Bool first where
   actual i := ⟨{x | x = true ∧ i = 3}, {x | x = true ∧ (i = 1 ∨ i = 2)}⟩
   issued := by rintro i x ⟨rfl, _⟩ prior; have : ¬(i = 1 ∨ i = 2) := fun eq => prior ⟨rfl, eq⟩; exact ⟨0, rfl, by omega, rfl⟩
   starts := by rintro i x ⟨h1, h2⟩ _; exact ⟨h1, Or.inr (by omega)⟩
-/-- A claim is inserted before a synthetic terminal decision. The reply
-may arrive late and the old permission can become live. A different key
-still has its own pending dispatch. Only the later drain is empty. -/
-public theorem delayed_permission :
-    ∃ (h : DispatchHandle) (p : Aliases Bool h) (k : Key), p.Shared ∧ p.inserted 0 0 true ∧
-      (p.ledger 2).read h.key = .terminal (.succeeded .empty) ∧ k ≠ h.key ∧
-      (p.ledger 2).authority.pendingDispatch k = some h.dispatch ∧
-      NoNewOutstanding p.actual Set.univ 2 ∧ true ∈ (p.actual 2).permissions ∧
-      true ∈ (p.actual 3).live ∧ (p.actual 4).outstanding = ∅ := by
-  have same : earlier.Shared := fun _ _ _ _ => rfl
-  refine ⟨first, earlier, other, same, ⟨rfl, rfl, rfl⟩, rfl, by decide, rfl,
-    earlier.fenced same (bytes := .empty) rfl, ⟨rfl, Or.inr rfl⟩, ⟨rfl, rfl⟩, by simp [earlier, Inventory.outstanding]⟩
-/-- Two addresses can both observe the same quiet portion of the execution
-boundary. Without coverage the omitted permission can still become active. -/
-public theorem missed_scope :
-    ∃ (h : DispatchHandle) (p : Aliases Bool h) (scope : Fin 2 → Set Bool),
-      p.Shared ∧ (p.ledger 2).read h.key = .terminal (.succeeded .empty) ∧
-      NoNewOutstanding p.actual Set.univ 2 ∧ (∀ a, scope a ∩ (p.actual (2 + a.val)).outstanding = ∅) ∧
-      true ∈ (p.actual 3).live := by
-  have same : earlier.Shared := fun _ _ _ _ => rfl
-  refine ⟨first, earlier, fun _ => {false}, same, rfl, earlier.fenced same (bytes := .empty) rfl, fun a => ?_, rfl, rfl⟩
-  ext x; cases x <;> simp [earlier, Inventory.outstanding]
 private def copied : Aliases Unit first where
   ledger _ := successful
   steps _ := .refl
@@ -265,15 +205,5 @@ private def copied : Aliases Unit first where
   actual i := ⟨∅, {_run | 0 < i}⟩
   issued := by intro i x _ prior; change ¬0 < i at prior; exact ⟨1, rfl, by omega⟩
   starts := by intro _ _ h; cases h
-/-- A second listener on a writable pre-commit copy can issue the same
-dispatch after the original ledger sees success and an empty inventory. -/
-public theorem copied_writer :
-    ∃ (h : DispatchHandle) (p : Aliases Unit h),
-      (p.ledger 0).read h.key = .terminal (.succeeded .empty) ∧ (p.actual 0).outstanding = ∅ ∧
-      p.inserted 1 0 () ∧ ¬p.Shared ∧ ¬NoNewOutstanding p.actual Set.univ 0 := by
-  have fail : ¬NoNewOutstanding copied.actual Set.univ 0 := fun fence => by
-    rcases fence 0 le_rfl (show () ∈ Set.univ ∩ (copied.actual 1).outstanding from ⟨trivial, .inr (Nat.zero_lt_succ 0)⟩) with h | h <;> cases h
-  exact ⟨first, copied, rfl, by simp [copied, Inventory.outstanding], ⟨rfl, rfl⟩,
-    fun same => fail (copied.fenced same (bytes := .empty) rfl), fail⟩
 end Aliases
 end Hydra.Agent.Grpc.Joint

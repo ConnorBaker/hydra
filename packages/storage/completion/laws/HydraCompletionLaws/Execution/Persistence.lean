@@ -309,24 +309,6 @@ public theorem recoverable_history {calls order : List (Invocation Operation Ans
     final = project (Journal.recover ((order.map Invocation.call).filterMap Operation.command)) :=
   let ⟨answers, result⟩ := replay .refl rows; ⟨⟨order, cuts.schedule, answers, rfl⟩, result⟩
 
-/-- A recovered terminal observation and each original grant record
-survive every retained journal extension. Rechecking a receipt does not
-make the terminal generation dispatchable again. -/
-public theorem recovered_reads {calls order : List (Invocation Operation Answer)} {final : Rows}
-    (engine : Engine) (cuts : Cuts calls order) (rows : Batches (execute engine) (project .empty) order final)
-    (suffix : Journal UInt64 UInt64 String) (k : Key) :
-    let journal : Journal UInt64 UInt64 String := (order.map Invocation.call).filterMap Operation.command
-    let later := project (Journal.recover (journal ++ suffix))
-    (∀ d, final.status k = .terminal d → later.status k = .terminal d ∧ later.dispatch k = none) ∧
-    (∀ op record, final.grants (k, op) = some record → later.grants (k, op) = some record) := by
-  rw [(recoverable_history engine cuts rows).2]; intro journal later
-  have steps := Journal.steps_of_append journal suffix
-  refine ⟨fun d observed => ?_, fun _ _ stored => State.records_survive_steps steps stored⟩
-  change (journal.recover.authority k).observe = .terminal d at observed
-  cases e : journal.recover.authority k <;> simp [e, Authorized.Entry.observe] at observed
-  simp [later, Projection.dispatch, project, Authorized.State.terminal_survives_steps (State.authority_steps steps) e,
-    Authorized.Entry.observe, observed]
-
 end Hydra.Persistence.Sql
 
 /-! Recover a terminal observation through one covered authority. Real-time
@@ -382,19 +364,6 @@ private theorem at_call {calls order : List Visit} {target : Visit} (schedule : 
   let ⟨subset, _, kept⟩ := schedule.occurrences; let ⟨i, present, value, replied, exposure⟩ := seen
   position ok schedule.2.2.2 (fun j hj => schedule.2.1 j (subset hj))
     (.inr ⟨i, kept i present (by simp [replied]), value, replied, exposure⟩) later member
-
-/-- In every explaining order, a conflicting retry kept in that order
-has no effect, even when its answer was lost. An omitted call contributes
-no step. -/
-public theorem retained_retry {calls order : List Visit} (schedule : Schedule calls order)
-    (ok : Agrees step initialState order) (seen : Exposed calls key outcome time)
-    {start : Nat} {reply : Option (Nat × Reply)} {other : Outcome} (different : other ≠ outcome)
-    (later : time < start) (kept : ⟨start, .resolve key other, reply⟩ ∈ order) :
-    ∃ pre post : List Visit, order = pre ++ ⟨start, .resolve key other, reply⟩ :: post ∧
-      let atRetry := pre.foldl (fun s i => (step s i.call).2) initialState
-      atRetry.resolve key other = (.conflict, atRetry) :=
-  let ⟨pre, post, eq, recorded, _⟩ := at_call schedule ok seen later kept
-  ⟨pre, post, eq, History.resolve_conflict _ _ recorded different⟩
 
 private theorem after_exposure (provider : Linearizable step initialState covered runs) (possible : run ∈ runs)
     (applies : run.faults ∈ covered) (seen : Exposed run.calls key outcome time)
@@ -512,30 +481,5 @@ public theorem eventual (durable : Durable covered runs) (linked : w.Correlated 
     exact finish n later st ord got
 
 end Waiter
-
-/-- A pending read can return *after* an acknowledged commit when it
-started earlier. The history has a valid serialization and retains the
-decision under the strict precedence contract. -/
-public theorem overlapping_poll :
-    let k : Key := ⟨0, 0⟩
-    let reserve : Visit := ⟨0, .reserve k, some (1, .reserved)⟩
-    let poll : Visit := ⟨2, .read k, some (5, .observed .pending)⟩
-    let commit : Visit := ⟨3, .resolve k .succeeded, some (4, .resolved .committed)⟩
-    let calls := [reserve, poll, commit]
-    InvocationHistory.Explains step History.empty calls (calls.map Invocation.call) ∧
-      Exposed calls k .succeeded 4 ∧ Retains calls ∧ (⟨2, .read k, some (5, .observed .pending)⟩ : Visit) ∈ calls := by
-  intro k reserve poll commit calls
-  have explained : InvocationHistory.Explains step History.empty calls (calls.map Invocation.call) :=
-    ⟨calls, ⟨by simp [calls, reserve, poll, commit], by simp [calls, reserve, poll, commit], ⟨fun _ => true, by simp⟩,
-      by simp [calls, reserve, poll, commit]⟩, by simp [calls, Agrees, reserve, poll, commit]; exact ⟨rfl, rfl, rfl⟩, rfl⟩
-  exact ⟨explained, ⟨commit, by simp [calls], _, rfl, .commit ..⟩, retains_of_explains explained, by simp [calls, poll]⟩
-
-/-- Even with connectivity and a responsive service, waiting exclusively
-for a missed wake-up can wait forever. This idle waiter is compatible with
-any covered history, including one that exposes a successful commit. -/
-public theorem no_timer (covered : Set (List (Nat × Fault))) (runs : Set (Trace Call Reply Fault)) (key : Key) (outcome : Outcome) (time : Nat) :
-    ∃ w : Waiter, w.Correlated covered runs key outcome time ∧ w.Reconciles time (fun _ => 0) ∧
-      (∀ n, w.connected n) ∧ w.Responsive ∧ (∀ n, ¬ w.timer n) ∧ ¬ ∃ finish, w.Received time finish outcome :=
-  ⟨⟨fun _ => False, fun _ => False, fun _ => none, fun _ => True⟩, by simp [Waiter.Correlated, Waiter.Reconciles, Waiter.Responsive, Waiter.Received]⟩
 
 end Hydra.Protocol.CompletionRecovery

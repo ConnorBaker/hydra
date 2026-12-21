@@ -9,16 +9,8 @@ name = "hydra-lib-authority"
 path = "../../../authority/core"
 
 [[require]]
-name = "hydra-lib-authority-laws"
-path = "../../../authority/laws"
-
-[[require]]
 name = "hydra-lib-completion-api"
 path = "../../api"
-
-[[require]]
-name = "hydra-lib-completion-laws"
-path = "../../laws"
 
 [[require]]
 name = "hydra-lib-completion-postgres"
@@ -43,10 +35,6 @@ path = "../../../../foundation/proof"
 [[require]]
 name = "hydra-lib-semantics"
 path = "../../../../foundation/semantics"
-
-[[require]]
-name = "hydra-lib-sql"
-path = "../../../../substrates/sql/implementations/process"
 
 [[require]]
 name = "hydra-lib-sql-postgres"

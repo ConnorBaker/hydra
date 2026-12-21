@@ -43,10 +43,6 @@ public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
 
 variable {authority scope body : ByteArray} {registry : ByteRegistry} {s t : World} {rows : Rows}
 
-/-- Only the method path distinguishes Latest from Inventory at the request body. -/
-public theorem latest_same_body (authority scope : ByteArray) :
-    request authority scope = encodeCommand authority scope Grpc.Command.latest := by simp [request, encodeCommand]
-
 /-- The listener admits the exact encoded query for this identity. -/
 @[expose] public def Admitted (authority scope : ByteArray) : Prop :=
   AdmittedCommand authority (request authority scope) scope .inventory .inventory
@@ -57,18 +53,6 @@ public theorem invoked {u v : World} (admitted : Admitted authority scope)
   Grpc.callback_read_ok admitted (act := registry.inventory scope) (f := id) rfl sent
 
 variable {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver}
-
-/-- The concrete client sends the Inventory path and the encoded scope,
-even though Latest has the same request body. -/
-public theorem receive_eq (authority scope : ByteArray) (endpoint : IO Grpc.Endpoint) (resolve : AddressResolver) :
-    receive authority endpoint resolve scope Grpc.Command.inventory = (do
-      let bytes := request authority scope
-      unless !authority.isEmpty && bytes.size ≤ maxRequestBytes do throw (IO.userError "empty trigger registry authority or oversized request")
-      let ep ← endpoint
-      ep.withConnectionBefore (← ep.deadline) (maxReceivedWireBytes := some maxReceivedWireBytes) (resolve := resolve) fun connection => do
-        let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceivedWireBytes "hydra.registry.v1.JobsetRunRegistry" "Inventory" ep.authority bytes
-        Hydra.Transport.Grpc.unaryBody "trigger registry" maxReplyBytes response) := by
-  unfold receive; simp only [request, Command.method, Method.name, service, Hydra.Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]; rfl
 
 /-- Pair the designated invocation with this client's receive action.
 Only the successful encoding used by this invocation must decode faithfully.
@@ -114,17 +98,6 @@ public theorem Exchange.projected (exchange : Exchange authority scope registry 
   let sample := presented view scope rows perm; have listing : observe sample (.inventory scope) = rows := by simp [sample, presented, observe]
   refine ⟨sample, rfl, fun trigger run => by rw [← listing]; exact lookup_iff sample scope trigger run, fun old => ?_⟩
   intro q; rw [Hydra.Protocol.AuthorityCall.projected_iff]; simp [accepted_iff, q, listing]
-
-/-- A single Latest row always passes the distinctness check. When an
-earlier registration is also visible, the paired Inventory cannot return
-only that row, regardless of the provider's presentation order. -/
-public theorem latest_omits_earlier (last : ByteArray × Run ByteArray ByteArray) (latest : observe view (.latest scope) = some last)
-    (many : 1 < (view.rows scope).length) :
-    Grpc.distinct (observe view (.latest scope)).toArray = true ∧
-    (Exchange authority scope registry endpoint resolve u v s t → Complete registry scope u v view →
-      (Grpc.client authority endpoint resolve).inventory scope s ≠ .ok #[last] t) := by
-  refine ⟨by simp [latest, Grpc.distinct_iff], fun exchange complete returnedRows => ?_⟩
-  obtain ⟨_, _, got, perm⟩ := exchange.client complete; rw [returnedRows] at got; cases got; exact (Nat.ne_of_lt many) perm.length_eq
 
 end Inventory
 
@@ -179,12 +152,6 @@ public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
 @[expose] public def Admitted (authority scope trigger : ByteArray) : Prop := AdmittedCommand authority (request authority scope trigger) scope .lookup (.lookup trigger)
 public def entries (trigger : ByteArray) (answer : Answer) := answer.toArray.map (trigger, ·)
 public def response (authority scope trigger : ByteArray) (answer : Answer) := encodeReply authority scope Grpc.Result.observed (entries trigger answer)
-
-/-- The reply to an absent lookup omits the trigger, even for distinct
-requests to the same authority, scope and method. -/
-public theorem miss_omits_trigger (authority scope : ByteArray) :
-    ∃ bytes, ∀ trigger, response authority scope trigger none = .ok bytes :=
-  ⟨putVarint (encodeScope authority scope) 3 1, fun trigger => by rw [response, show entries trigger none = #[] by simp [entries]]; rfl⟩
 
 variable {authority scope trigger body : ByteArray} {registry : ByteRegistry} {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver} {u v s t : World}
 

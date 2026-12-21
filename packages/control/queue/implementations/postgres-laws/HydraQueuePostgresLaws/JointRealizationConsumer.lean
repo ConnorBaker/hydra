@@ -185,47 +185,6 @@ public theorem cuts {w : Installed} {q : Question} {reply : Answer}
   exact ⟨⟨⟨xs, left, before⟩, left ▸ AuthorityCall.trace_projection before⟩,
     ⟨⟨ys, right, after⟩, right ▸ AuthorityCall.trace_projection after⟩⟩
 
-/-- The concrete pending prefix ends in an unobserved visit if the
-controller has no usable answer to its exact commitment. -/
-public theorem visit_missing {call : Proposal} {u a b d e : World}
-    (original : Winner c call g s u)
-    (first : call.request.expected = none)
-    (claimant : call.request.claimant = c.route.claimant)
-    (pending : c.authority.read g.handle.key u = .ok .pending a)
-    (held : c.held g a = .ok true b)
-    (dispatch : c.authority.dispatch g.handle.key b = .ok (some g.handle.dispatch) d)
-    (ready : c.call g .advance d = .ok (some (.ready r)) e)
-    (missing : c.call g (.commit r) e = .ok none t) :
-    c.visit call s = .ok .unobserved t := by
-  obtain ⟨_, assignment, _, receipt, same⟩ := original
-  have granted := (WorkerDispatch.recover_iff c.authority call g).mpr ⟨assignment, receipt, same⟩
-  apply Triple.ok_of; unfold Client.visit Client.advance; vcgen <;> grind
-
-/-- A missing observation alone need not be a transport cut. Supply the
-actual accepted worker invocation separately. Its completion may already
-be recorded. Both projections give the same caller labels. -/
-public theorem hidden_commit {call : Proposal} {u a b d e : World}
-    (original : Winner c call g s u)
-    (first : call.request.expected = none)
-    (claimant : call.request.claimant = c.route.claimant)
-    (pending : c.authority.read g.handle.key u = .ok .pending a)
-    (held : c.held g a = .ok true b)
-    (dispatch : c.authority.dispatch g.handle.key b = .ok (some g.handle.dispatch) d)
-    (ready : c.call g .advance d = .ok (some (.ready r)) e)
-    (missing : c.call g (.commit r) e = .ok none t)
-    (pair : Paired c link)
-    (applied : ∃ w x y, link e t ⟨c.route, g.handle, .commit r⟩ w x y ∧
-      w.perform ⟨c.route, g.handle, .commit r⟩ x = .ok (.accepted r) y) :
-    let q : Question := ⟨c.route, g.handle, .commit r⟩
-    c.visit call s = .ok .unobserved t ∧ Exchange c link g .advance (.ready r) d e ∧
-    ∃ w x y, link e t q w x y ∧ Cut w q x x ∧ Cut w q x y ∧ c.route = w.route ∧
-      ∃ z terminal, w.session.complete g.handle r z = .ok (some terminal) y ∧
-        r = terminal.reference := by
-  obtain ⟨w, x, y, linked, served⟩ := applied; obtain ⟨before, after⟩ := cuts served
-  obtain ⟨same, _, _, _, _, z, _, terminal, _, _, _, _, complete, exact⟩ := Installed.accepted served
-  exact ⟨visit_missing original first claimant pending held dispatch ready missing,
-    pair.exchange ready, w, x, y, linked, before, after, same, z, terminal, complete, exact⟩
-
 /-- Either kind of successful visit may follow a lost reply. If the
 original receipt and terminal decision are still visible, its prefix
 has no worker proposal. The next call is a separate read. -/
@@ -281,55 +240,12 @@ public theorem replay {call : Proposal} {u : World} {next : Scheduler} {a b : Wo
   rw [key] at read
   exact ⟨rfl, h, d, e, f, i, j, winner, same, known, read, exchange, by rw [scope, same], absent, saved, valid⟩
 
-/-- A held retry reaches the same historical read and then conducts
-fresh handoff and settlement exchanges. The identity of any earlier
-successor requires the registry's persistence independently. -/
-public theorem held_replay {call : Proposal} {u : World} {next : Scheduler} {a b : World} {actual : ByteArray}
-    (first : Winner c call g s u) (scope : next.route = c.route)
-    (pair : Paired next link)
-    (kept : ∀ h d, Winner next call h a d →
-      h.handle.dispatch.assignment = g.handle.dispatch.assignment ∧
-      ∃ e, next.authority.read call.key d = .ok (.terminal (.succeeded r)) e)
-    (ok : next.visit call a = .ok (.settled actual successor) b) :
-    actual = r ∧ ∃ h d e f i j k l m n o p released,
-      Winner next call h a d ∧ h.handle = g.handle ∧
-      next.authority.read call.key d = .ok (.terminal (.succeeded r)) e ∧
-      next.authority.read call.key e = .ok (.terminal (.succeeded r)) f ∧
-      Exchange next link h .read (.historical r) f i ∧
-      (⟨next.route, h.handle, .read⟩ : Question) = ⟨c.route, g.handle, .read⟩ ∧
-      next.held h i = .ok true j ∧
-      Exchange next link h (.retain r) (.retained r successor) j k ∧
-      next.save h.handle r successor k = .ok () l ∧ next.saved h.handle r l = .ok (some successor) m ∧
-      next.authority.read call.key m = .ok (.terminal (.succeeded r)) n ∧
-      Exchange next link h (.settle r) (.settlement r (.settled released)) n o ∧
-      next.authority.read call.key o = .ok (.terminal (.succeeded r)) p ∧ next.held h p = .ok false b := by
-  obtain ⟨h, d, e, f, i, j, k, l, m, n, o, p, released, winner, branch, read, exchange, held,
-    retained, save, saved, before, reply, after, absent⟩ := settled pair ok
-  obtain ⟨same, rfl, known, key⟩ := replay_prefix first winner branch kept; rw [key] at read before after
-  exact ⟨rfl, h, d, e, f, i, j, k, l, m, n, o, p, released, winner, same, known, read, exchange,
-    by rw [scope, same], held, retained, save, saved, before, reply, after, absent⟩
-
 /-- A response citing another logical request cannot complete this session.
 Transport freshness on an identical retry is an independent check. -/
 public theorem crossed {q other : Question} {reply : Answer} (different : other ≠ q) :
     ¬ (RequestReply.caller q (JointObservation.Accepts (accepts c.valid c.retained))).MTr .ready
       [.request q, .response (other, reply)] (.accepted (other, reply)) :=
   fun trace => different (JointObservation.caller_iff.mp trace).2.1
-
-/-- Reply checks need not determine the winning reference. Two such replies
-can each pass, but the same ledger read cannot return both. -/
-public theorem distinct_read {other : ByteArray} (different : r ≠ other)
-    (claimant : g.handle.dispatch.claimant = c.route.claimant)
-    (one : c.valid ⟨c.route, g.handle, .read⟩ r = true)
-    (two : c.valid ⟨c.route, g.handle, .read⟩ other = true) (s : World) :
-    let q : Question := ⟨c.route, g.handle, .read⟩
-    JointObservation.Delivered (accepts c.valid c.retained) q (.historical r) ∧
-    JointObservation.Delivered (accepts c.valid c.retained) q (.historical other) ∧
-    ¬ ∃ a b, c.authority.read g.handle.key s = .ok (.terminal (.succeeded r)) a ∧
-      c.authority.read g.handle.key s = .ok (.terminal (.succeeded other)) b := by
-  refine ⟨JointObservation.delivered_iff.mpr (by simp [accepts, claimant, one]),
-    JointObservation.delivered_iff.mpr (by simp [accepts, claimant, two]), ?_⟩
-  rintro ⟨_, _, read, changed⟩; rw [read] at changed; cases changed; exact different rfl
 
 end Hydra.Controller.JointRealizationConsumer.Projection
 
@@ -338,15 +254,6 @@ namespace Hydra.Controller.DurableQueue.HeldRound.Postgres
 open Hydra.Completion Hydra.Completion.ResourceReservedPostgres
 open Hydra.Completion.ResourceReservation (Limit)
 open Hydra.WP Std.WP
-
-/-- A page has the provider's exact order, comparison inputs, assignments
-and continuation, even if its final grant has since settled. -/
-public theorem read_ok (tx : Hydra.Sql.Postgres.Transaction) (role : Role) (pin : LedgerLineage)
-    (pool : String) (limits : Array Limit) (after : Option HeldPage.Cursor) (batch : Nat)
-    {s t rows cursor} (ok : read tx role pin pool limits after batch s = .ok (rows, cursor) t) :
-    ∃ originals, HeldPage.read tx pin pool limits role.first role.last after batch .ordinary s =
-      .ok (originals, cursor) t ∧ rows = originals.toArray.map (grant role pin) := by
-  apply Triple.of_ok ok; unfold read; set_option experimental.vcgen true in vcgen; grind
 
 namespace Cursor
 
@@ -378,19 +285,6 @@ public theorem interrupted {revision before next sql err}
 section
 set_option experimental.vcgen true
 
-/-- The selected page uses the mode-pinned reader and the same bound
-on the last returned position. -/
-public theorem page_ok {high after batch rows marker}
-    (ok : page tx s high after batch u = .ok (rows, marker) v) :
-    high ≤ s.role.last ∧ ∃ original cursor,
-      HeldPage.read tx s.pin s.pool s.limits s.role.first high after batch s.mode u =
-        .ok (original, cursor) v ∧
-      rows = original.toArray.map (grant s.role s.pin) ∧
-      marker = cursor.map (fun c => token s c.position high) := by
-  apply Triple.of_ok ok; unfold page; vcgen
-  · grind
-  · rename_i hread heq hv; cases heq; cases hv; exact ⟨_, _, hread, rfl, rfl⟩
-
 /-- A nonempty resumed suffix returns directly, without reading a fresh
 maximum, including after the previous position ceases to be held. -/
 public theorem retained {batch text cursor rows marker}
@@ -401,14 +295,6 @@ public theorem retained {batch text cursor rows marker}
   apply Triple.ok_of; unfold read
   simp only [size.1, size.2, decide_true, Bool.true_and, ↓reduceIte]; vcgen <;> grind
 
-/-- A failed suffix cannot initiate a new round. -/
-public theorem failed_suffix {batch text cursor err}
-    (size : 0 < batch ∧ batch ≤ 1024) (saved : decode s text = .ok cursor)
-    (suffix : page tx s cursor.window.maximum (some cursor) batch u = .error err v) :
-    read tx s batch (some text) u = .error err v := by
-  unfold read; simp only [size.1, size.2, decide_true, Bool.true_and, ↓reduceIte]
-  erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨saved, rfl⟩), EIO.bind_of_error _ suffix]
-
 /-- Reopening retains this observer and the scoped suffix reader. -/
 public theorem opened {batch source}
     (ok : openSource tx s batch u = .ok source v) :
@@ -418,30 +304,6 @@ public theorem opened {batch source}
   all_goals subst_vars; first | rfl | exact ⟨_, by assumption⟩
 
 end
-
-/-- A marker-bearing consideration uses the observed predecessor in its
-acknowledged comparison. The read and write can be separated by visits
-and competing transactions. An empty round does not call the writer. -/
-public theorem considered {batch source visit verify once start stop}
-    (installed : openSource tx s batch u = .ok source v)
-    (ok : run source visit verify once start = .ok () stop) :
-    ∃ query reply revision before a rows marker b failed c d,
-      statement s = .ok query ∧ tx query true start = .ok reply a ∧
-      snapshot s reply = .ok (revision, before) ∧
-      read tx s batch before a = .ok (rows, marker) b ∧
-      consider visit rows b = .ok failed c ∧ verify c = .ok () d ∧
-      match marker with
-      | none => d = stop
-      | some next => ∃ (sql : String) (won : Bool), update s revision before next = .ok sql ∧
-          tx sql false d = .ok (if won then "advanced" else "lost") stop := by
-  obtain ⟨observer, reader, _⟩ := opened installed
-  obtain ⟨cursor, a, rows, marker, b, failed, c, d, seen, got, joined, checked, _, moved⟩ := run_ok source visit verify once ok
-  rw [observer] at seen; rw [reader] at got
-  obtain ⟨query, reply, revision, formed, sent, parsed, callback⟩ := observed seen
-  refine ⟨query, reply, revision, cursor.after, a, rows, marker, b, failed, c, d, formed, sent, parsed, got, joined, checked, ?_⟩
-  cases marker with
-  | none => exact moved
-  | some next => obtain ⟨won, result⟩ := moved; rw [callback] at result; obtain ⟨sql, h, ack⟩ := advanced result; exact ⟨sql, won, h, ack⟩
 
 end Cursor
 

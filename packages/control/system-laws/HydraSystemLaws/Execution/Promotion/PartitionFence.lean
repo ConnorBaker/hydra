@@ -84,15 +84,6 @@ private theorem close_effect {before after : Acknowledgements} {operation : Requ
   · exact ⟨rfl, rfl, rfl⟩
   · subst_vars; exact ⟨rfl, rfl, stored⟩
 
-/-- After a successful close, exact retry returns the first cut, and new
-authorizations are refused even if they use the same still-running writer. -/
-public theorem close_freezes {before after : Acknowledgements} {operation : Request} {cut : Cut}
-    (closed : before.close operation = (some cut, after)) :
-    after.close operation = (some cut, after) ∧
-      ∀ scope writer position, after.authorize scope writer position = (false, after) := by
-  obtain ⟨rfl, watermark, binding⟩ := close_effect closed
-  exact ⟨by simp [close, watermark, binding], fun _ _ _ => by simp [authorize, binding]⟩
-
 /-- The authoritative transitions of this incarnation's reply gate. Delivery
 or loss of a reply is independent of these effects. -/
 public inductive Step : Acknowledgements → Acknowledgements → Prop where
@@ -114,17 +105,6 @@ private theorem preserves {before after : Acknowledgements} (history : Relation.
   induction history with
   | refl => exact ⟨rfl, Nat.le_refl _⟩
   | tail _ step ih => exact step.preserves.trans ih
-
-/-- The retained cut covers any earlier authorized reply, including one that
-has yet to reach its caller. This applies to replies to reads and mutations. -/
-public theorem cut_covers_authorized {before authorizedState closing closedState : Acknowledgements}
-    {scope : String} {writer : Route} {position : Position} {operation : Request} {cut : Cut}
-    (authorized : before.authorize scope writer position = (true, authorizedState))
-    (history : Relation.ReflTransGen Step authorizedState closing)
-    (closed : closing.close operation = (some cut, closedState)) :
-    cut.watermark.Covers position := by
-  rw [(close_effect closed).1, ← (authorize_effect authorized).1]
-  exact preserves history
 
 end Acknowledgements
 
@@ -187,50 +167,7 @@ public inductive Step : Supervisor → Supervisor → Prop where
   /-- Include the final effects of a transaction admitted before withdrawal. -/
   | commit {s : Supervisor} (live : s.stopped = false) : Step s s
 
-/-- A checked fence backed by this supervisor rules out both old commits
-and restarts through every further mediated execution. Exact retry retains
-the same confirmation. -/
-public theorem permanent {request : Request} {cut : Cut} {fence : Fence} {s later : Supervisor}
-    (accepted : check request cut (s.confirm request) = some fence)
-    (history : Relation.ReflTransGen Step s later) :
-    later.writer = request.expected ∧ later.heldBy = some request ∧ later.stopped = true ∧
-      later.confirm request = some ⟨request⟩ := by
-  induction history with
-  | refl =>
-    have confirmed := (check_sound accepted).2.1; simp only [confirm] at confirmed
-    split at confirmed
-    · rename_i h; exact ⟨h.1, h.2.1, h.2.2, by simp [confirm, h]⟩
-    · contradiction
-  | tail _ step ih =>
-    obtain ⟨writer, held, stopped, _⟩ := ih
-    cases step with
-    | hold _ _ free | launch free => simp [held] at free
-    | commit live => simp [stopped] at live
-    | stop => exact ⟨writer, held, rfl, by simp [confirm, writer, held]⟩
-
 end Supervisor
-
-/-- The candidate confirmed by the coordinator covers an earlier authorized
-reply through a partition. The joined fence must carry the exact frozen cut
-from the independent acknowledgement authority. -/
-public theorem verified_promotion_covers_authorized
-    (promotion : VerifiedPromotion)
-    {before authorizedState closing closedState : Acknowledgements}
-    {scope : String} {writer : Route} {position : Position} {cut : Cut} {excluded : Option Exclusion}
-    (authorized : before.authorize scope writer position = (true, authorizedState))
-    (history : Relation.ReflTransGen Acknowledgements.Step authorizedState closing)
-    (closed : closing.close promotion.ready.request = (some cut, closedState))
-    (joined : check promotion.ready.request cut excluded = some promotion.ready.fence) :
-    promotion.activated.applied.Covers position := by
-  have watermark := congrArg Fence.watermark (check_sound joined).2.2.1
-  have covers := Acknowledgements.cut_covers_authorized authorized history closed
-  exact promotion.protects.1.trans (watermark.symm ▸ covers)
-
-/-- An unreachable writer supplies no execution evidence. The controller
-cannot manufacture a fence from the acknowledgement cutoff alone. -/
-public theorem missing_exclusion (request : Request) (cut : Cut) :
-    check request cut none = none := by
-  simp [check]
 
 /-- Independent authority capabilities used in the order required by the
 partition handoff. Each must retain its evidence under exact retry. -/

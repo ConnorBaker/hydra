@@ -22,36 +22,15 @@ open Hydra.WP
 section
 set_option experimental.vcgen true
 
-/-- Every positive observation reads the canonical bytes from the address
-validated for this claim. A missing file cannot justify confirmation. -/
-public theorem Claim.confirmed_read {claim : Claim} {directory : System.FilePath}
-    {s t : World}
-    (accepted : claim.confirmed directory s = .ok true t) :
-    ∃ file, claim.path directory = .ok file ∧ IO.FS.readFile file s = .ok claim.encode t := by
-  apply Hydra.WP.Triple.of_ok accepted
-  unfold confirmed read?
-  vcgen <;> grind
-
 end
 
 end Hydra.Evaluator.ManagedIets.JoinReceipt
 
 namespace Hydra.Evaluator.DerivationPublication.Repair
 
-/-- The same decoded fields cannot supply evidence for distinct authorities.
-Two independent journals may still contain identical report bytes. -/
-public theorem Valid.authority_unique {left right : JournalAuthority.Id} {data : Fields}
-    (first : Valid left data) (second : Valid right data) : left = right :=
-  Subtype.ext (first.1.symm.trans second.1)
-
 end Hydra.Evaluator.DerivationPublication.Repair
 
 namespace Hydra.Evaluator.IetsJournal
-
-/-- A process error supplies no terminal evidence about whether a launch took place. -/
-public theorem observeTerminal_process_error (cause : IO.Error) :
-    observeTerminal (.error (.processFailed cause)) = none := by
-  simp [observeTerminal]
 
 end Hydra.Evaluator.IetsJournal
 
@@ -83,29 +62,6 @@ private theorem matched {p : Projection geometry} {entry : Declared}
   rename_i job answer
   obtain ⟨r, found, event⟩ := Projection.answer_row answer
   exact ⟨job, r, found, Sealed.project_replay projected ▸ Projection.report_cited found, event, by simpa using same⟩
-
-/-- The returned ordinal and bytes belong to the very journal checked
-for the supplied invocation. A stock enumeration index is never substituted. -/
-public theorem check_cited
-    (ok : check expected stock root pin wire sealed = some row) :
-    wire = pin ∧ geometry.count = 1 ∧ sealed.invocation.producer = expected.producer ∧
-      sealed.invocation.chunk = expected.chunk ∧ sealed.Cites row ∧
-      ∃ rows p, encode stock root expected rows = pin ∧
-        sealed.requireClosure expected [root] (requirements rows) = some p ∧
-        ∃ entry ∈ rows, entry.name = root ∧ ∃ job,
-          row.event = .report ⟨[root], .ok job⟩ ∧
-          job.drvPath = entry.drv ∧ job.outputs = #[("out", some entry.output)] := by
-  obtain ⟨wireEq, count, rows, p, _, bound, complete, matchAll, hit⟩ := checked ok
-  have closure := complete; simp only [Sealed.requireClosure] at closure
-  split at closure
-  case isFalse => cases closure
-  rename_i h; obtain ⟨producer, chunk, _, member, _⟩ := h
-  simp [requirements] at member; obtain ⟨entry, listed, name⟩ := member
-  obtain ⟨projected, _⟩ := Sealed.requireJobs_cited closure
-  obtain ⟨job, r, found, _, event, paths⟩ := matched projected (matchAll entry listed)
-  rw [name, hit] at found; cases found
-  exact ⟨wireEq, count, producer, chunk, Sealed.project_replay projected ▸ Projection.report_cited hit,
-    rows, p, bound, complete, entry, listed, name, job, name ▸ event, paths⟩
 
 /-- Every independently pinned declaration has its own positive report
 in this completed projection. Reading the pin fixes the rows without

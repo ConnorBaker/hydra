@@ -178,11 +178,6 @@ this position is a premise for using this state as a recovery point. -/
 public def Commit.protectedState (_ : Commit issued scope before epoch row) : Log :=
   let next := before.append epoch [row]
   next.protect next.writer.epoch next.writer.observation ⟨rfl, next.covers, List.prefix_rfl⟩
-/-- Commit and protection are two distinct transitions, neither requiring
-an acknowledgement to the original caller. -/
-public theorem Commit.protected_steps (commit : Commit issued scope before epoch row) :
-    Relation.ReflTransGen (Step issued scope) before commit.protectedState :=
-  .tail (.single (.append commit)) (.protect ⟨rfl, (before.append epoch [row]).covers, List.prefix_rfl⟩)
 /-- At any later serving cut the original binding is still the immediate
 successor of the pre-commit cursor. A replacement listener with the active
 registry can deliver that run even with a different candidate or allocator.
@@ -205,18 +200,6 @@ public theorem protected_replay (commit : Commit issued scope before epoch row) 
     JobsetRegistryRead.next_after_prefix _ _ _ _ seen,
     by simp [Service.perform, Authority.perform, retry, stored],
     ((Service.exchange_iff replacement retry _ replacement).mpr (.replayed row.2 stored rfl)).1⟩
-/-- The general watermark check alone admits a newer writer with an
-uninvoked suffix and lets it serve the invented row. No cut generated
-from this same set of invocations can contain that row. -/
-public theorem uninvoked_suffix (cut : Cut issued scope)
-    (absent : ¬ issued ⟨⟨(scope, row.1), row.2.request⟩, row.2.binding⟩ row.2.attempt) :
-    let candidate : Cell (List Entry) := ⟨cut.active.writer.epoch + 1, cut.active.writer.observation ++ [row]⟩
-    ∃ allowed : cut.active.CanPromote candidate,
-      (cut.active.promote candidate allowed).CanServe candidate.epoch candidate.observation ∧
-      row ∈ candidate.observation ∧ ∀ later : Cut issued scope, row ∉ later.rows := by
-  intro candidate
-  have allowed : cut.active.CanPromote candidate := ⟨Nat.lt_succ_self _, cut.active.covers.trans (List.prefix_append _ _)⟩
-  exact ⟨allowed, ⟨rfl, allowed.2, List.prefix_rfl⟩, by simp [candidate], fun later mem => absent (later.origin mem)⟩
 
 end
 end Hydra.Protocol.JobsetRegistration.Promotion

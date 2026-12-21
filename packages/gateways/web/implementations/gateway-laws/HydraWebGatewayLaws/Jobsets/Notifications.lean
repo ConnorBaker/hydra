@@ -40,83 +40,9 @@ public theorem Subscription.opened {route : Subscription} {history : String}
       let ⟨h1, h2⟩ := Hydra.WP.EIO.pure_ok d; ⟨inbox, h2 ▸ r, h1.symm⟩,
     fun ⟨_, r, h⟩ => h ▸ Hydra.WP.EIO.bind_of_ok _ r ▸ Hydra.WP.EIO.pure_eq _ _⟩
 
-/-- The typed producer preserves every field of the v1 key and payload,
-including the exact event kind and all three terminal spellings. -/
-public theorem Decision.toV1_eq (d : Decision) :
-    d.toV1 =
-      (⟨d.history, d.scope.1, d.scope.2, d.origin.attempt.invocation.toNat,
-        d.origin.attempt.number.toNat, d.key.request.toNat, d.key.generation.toNat, "build-decision"⟩,
-       ⟨d.origin.name, d.origin.selection, match d.outcome with
-         | .succeeded => "success"
-         | .failed => "failure"
-         | .cancelled => "cancelled"⟩) := by
-  rcases d with ⟨_, _, _, _, outcome⟩; cases outcome <;> rfl
-
 namespace Source
 
 open Hydra.WP
-
-/-- Reproject the same retained selection from another source. The two
-completion calls use authorized snapshots along one handoff history. Each
-invocation lookup independently returns the original registration. These
-are successful getter observations, not claims about availability, page
-coverage, or which physical store served either call. -/
-public theorem project_after_handoff {Entry : Type} {view : List Entry → Authorized.State}
-    {before after : AuthorityHandoff.State Entry} {e f : Nat} {xs ys : List Entry}
-    {left right : Source} {scopes : Array Scope} {intent : RealizationHandoff.SelectedIntent}
-    {key : Key} {row : Decision} {a b c d u v w : World} {run : Registration}
-    (allowed : before.CanAuthorize e xs)
-    (steps : Relation.ReflTransGen AuthorityHandoff.State.Step (before.authorize e xs allowed) after)
-    (served : after.CanAuthorize f ys)
-    (valid : ∀ l x, l ++ [x] <+: ys → Relation.ReflTransGen Authorized.State.Step (view l) (view (l ++ [x])))
-    (named : left.history = right.history)
-    (first : left.completion key a = .ok ((view xs).read key) b)
-    (second : right.completion key u = .ok ((view ys).read key) v)
-    (original : left.byInvocation intent.origin.attempt.invocation b = .ok (some run) c)
-    (recovered : right.byInvocation intent.origin.attempt.invocation v = .ok (some run) w)
-    (issued : left.project scopes intent key a = .ok (some row) d) :
-    right.project scopes intent key u = .ok (some row) w := by
-  have history := AuthorityHandoff.State.steps_of_prefix valid
-    (AuthorityHandoff.State.authorized_reply_survives allowed steps served) List.prefix_rfl
-  unfold project at issued ⊢
-  rw [EIO.bind_of_ok _ first] at issued; rw [EIO.bind_of_ok _ second]
-  cases known : (view xs).read key with
-  | unknown | pending => rw [known] at issued; cases (EIO.pure_ok issued).1
-  | terminal outcome =>
-    have later : (view ys).read key = .terminal outcome :=
-      Authorized.State.decisions_subset_steps history (a := (key, outcome)) known
-    rw [known] at issued; rw [later]; dsimp only at issued ⊢
-    rw [EIO.bind_of_ok _ original] at issued; rw [EIO.bind_of_ok _ recovered]
-    cases recognized : scopes.contains run.scope
-    · simp only [recognized, Bool.false_eq_true, ↓reduceIte] at issued; cases (EIO.pure_ok issued).1
-    simp only [recognized, ↓reduceIte] at issued ⊢
-    open Std.WP in apply Triple.of_ok issued
-    set_option experimental.vcgen true in (vcgen; subst_vars)
-    rename_i hsel hacc hrow; cases Option.some.inj hrow
-    rw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨hsel, rfl⟩)]
-    simp only [hacc, ↓reduceIte, ← named, EIO.pure_eq]
-
-/-- Copies of a pending assignment can decide differently at the same
-epoch. Both snapshots authorize locally, but the second cannot follow the
-first protected observation in one handoff history. -/
-public theorem copied_assignment :
-    let key : Key := ⟨0, 0⟩
-    let pending := ((Authorized.State.empty.reserve key).assign key none).2
-    let fork := fun d : Outcome =>
-      (⟨⟨⟨7, [d]⟩, [d], List.prefix_rfl⟩, .serving⟩ : AuthorityHandoff.State Outcome)
-    let left := pending.resolve key 0 .failed
-    let right := pending.resolve key 0 .succeeded
-    left.1 = .committed ∧ left.2.read key = .terminal .failed ∧
-    right.1 = .committed ∧ right.2.read key = .terminal .succeeded ∧
-    (fork .succeeded).CanAuthorize 7 [.succeeded] ∧
-    ∃ allowed : (fork .failed).CanAuthorize 7 [.failed],
-      ¬ Relation.ReflTransGen AuthorityHandoff.State.Step
-        ((fork .failed).authorize 7 [.failed] allowed) (fork .succeeded) := by
-  intro key pending fork left right
-  have served (d : Outcome) : (fork d).CanAuthorize 7 [d] :=
-    ⟨⟨(by intro h; cases h), rfl⟩, rfl, List.prefix_rfl, List.prefix_rfl⟩
-  refine ⟨rfl, rfl, rfl, rfl, served _, served _, fun steps => by
-    simpa using AuthorityHandoff.State.authorized_reply_survives (served .failed) steps (served .succeeded)⟩
 
 end Source
 
@@ -191,70 +117,6 @@ public theorem sweep_iff :
       EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ pass.start |>.trans (by erw [pass.reconciled]))]
     exact IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩
 
-private theorem inventory_error (sender : Ledger)
-    (recipient : Receiver (Event × Subscriber) Subscriber Payload Row) {cause : IO.Error} :
-    ((do IO.ofExcept (← reconcile sender recipient [])) : IO Replies) s = .error cause t ↔
-      ∃ original, sender.pending s = .error original t ∧ cause = IO.userError (toString original) := by
-  have trace := Runtime.reconcile_trace sender recipient [] s
-  cases hcall : reconcile sender recipient [] s with
-  | mk answer w =>
-    rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ s |>.trans (by rw [hcall]))]
-    cases read : sender.pending s with
-    | error e u =>
-      rw [read] at trace; rw [trace] at hcall; cases hcall; rw [IO.ofExcept_error_iff]
-      constructor
-      · rintro ⟨_, herr, rfl, rfl⟩; cases herr; exact ⟨e, rfl, rfl⟩
-      · rintro ⟨_, herr, rfl⟩; cases herr; exact ⟨e, rfl, rfl, rfl⟩
-    | ok inventory u =>
-      rw [read] at trace; obtain ⟨_, _, returned, _⟩ := trace; rw [returned] at hcall; cases hcall
-      simp [IO.ofExcept_error_iff]
-
-/-- A thrown error for the entire gateway sweep is confined to the
-sender open, inbox open or scoped inventory read. Only the inventory
-branch renders the original error through IO.ofExcept. -/
-public theorem sweep_error_iff {cause : IO.Error} :
-    route.sweep journal history s = .error cause t ↔
-      journal.resume journal.pin.identity s = .error cause t ∨
-      ∃ sender opened, journal.resume journal.pin.identity s = .ok sender opened ∧
-        (route.inbox.resume route.inbox.pin.identity opened = .error cause t ∨
-          ∃ inbox start original, route.inbox.resume route.inbox.pin.identity opened = .ok inbox start ∧
-            (sender (outboxScope history route.subscriber)).pending start = .error original t ∧
-            cause = IO.userError (toString original)) := by
-  unfold sweep; erw [EIO.bind_error_iff]
-  refine or_congr Iff.rfl (exists_congr fun sender => exists_congr fun opened => and_congr_right fun _ => ?_)
-  erw [EIO.bind_error_iff]
-  have failed : route.receiver history opened = .error cause t ↔
-      route.inbox.resume route.inbox.pin.identity opened = .error cause t := by
-    unfold receiver; erw [EIO.bind_error_iff]
-    exact ⟨fun | .inl bad => bad | .inr ⟨_, _, _, bad⟩ => (EIO.pure_error_absurd bad).elim, Or.inl⟩
-  refine or_congr failed ⟨fun ⟨_, start, conn, bad⟩ => ?_, fun ⟨inbox, start, orig, res, read, rend⟩ => ?_⟩
-  · obtain ⟨inbox, resumed, rfl⟩ := Subscription.opened.mp conn
-    obtain ⟨original, read, rendered⟩ := (inventory_error _ _).mp bad; exact ⟨inbox, start, original, resumed, read, rendered⟩
-  · exact ⟨_, start, Subscription.opened.mpr ⟨inbox, res, rfl⟩, (inventory_error _ _).mpr ⟨orig, read, rend⟩⟩
-
-/-- Even an empty pass requires both pinned opens and a positive empty
-read of this subscriber's outbox. An error on a row cannot erase its key.
-No read of the inbox's contents is needed. -/
-public theorem sweep_empty_iff :
-    route.sweep journal history s = .ok [] t ↔
-      ∃ sender opened inbox start,
-        journal.resume journal.pin.identity s = .ok sender opened ∧
-        route.inbox.resume route.inbox.pin.identity opened = .ok inbox start ∧
-        (sender (outboxScope history route.subscriber)).pending start = .ok [] t := by
-  rw [sweep_iff]
-  refine ⟨fun ⟨pass⟩ => ⟨_, _, _, _, pass.resumed, pass.connected, ?_⟩,
-    fun ⟨sender, opened, inbox, start, resumed, connected, read⟩ =>
-      ⟨⟨sender, inbox, opened, start, resumed, connected, walk_nil read⟩⟩⟩
-  cases read : (pass.sender (outboxScope history route.subscriber)).pending pass.start with
-  | error =>
-    have trace := Runtime.reconcile_trace (pass.sender (outboxScope history route.subscriber))
-      (BuildDecisions.receiver history route.subscriber (pass.inbox inboxScope)) [] pass.start
-    rw [read] at trace; cases trace.symm.trans pass.reconciled
-  | ok rows u =>
-    have walk := reconcile_walk read pass.reconciled
-    have empty : rows = [] := by simpa [prioritize] using walk.ids.symm
-    subst rows; cases walk; rfl
-
 private theorem committed {before : History} {row : Row} {reply : WriteResult}
     (accepted : reply = .recorded ∨ reply = .replayed) (decision : (before.acknowledge row.id row.binding row).1 = reply) :
     (before.acknowledge row.id row.binding row).2 row.id = some ⟨row.binding, some row⟩ := by
@@ -265,38 +127,6 @@ private theorem committed {before : History} {row : Row} {reply : WriteResult}
     by_cases same : binding = row.binding <;> cases receipt <;>
       simp_all [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry]
     rename_i prior; by_cases eq : prior = row <;> simp_all
-
-/-- A recorded or replayed sender acknowledgement in a returned pass
-identifies an admitted, verified occurrence. If the sender operation
-refines the model and the replacement inventory describes a continuation
-of that history, the second pass skips its key. Both handles may change. -/
-public theorem Pass.after_acknowledgement {replacement other : JournalAccess}
-    {x y u : World} {replies : Replies} {event : Event} {reply : WriteResult} {current : History} {inventory : List Row}
-    (first : Pass route journal history s results t)
-    (next : Pass ⟨route.subscriber, other⟩ replacement history x replies y)
-    (member : ((event, route.subscriber), .ok (.acknowledgement reply)) ∈ results)
-    (accepted : reply = .recorded ∨ reply = .replayed)
-    (preserved : ∀ (row : Row) i j, row.id = (event, route.subscriber) →
-      (first.sender (outboxScope history route.subscriber)).acknowledge row row i = .ok reply j →
-      ∃ before : History, (before.acknowledge row.id row.binding row).1 = reply ∧
-        Relation.ReflTransGen Runtime.Update (before.acknowledge row.id row.binding row).2 current)
-    (read : (next.sender (outboxScope history route.subscriber)).pending next.start = .ok inventory u)
-    (complete : ∀ row : Row, row ∈ inventory ↔ (row.id, row.binding) ∈ current.journal.pending)
-    (unique : (inventory.map Occurrence.id).Nodup) :
-    event.history = history ∧ ∃ payload a b c d e status downstream,
-      let row := Subscribers.occurrence event route.subscriber payload
-      let sender := first.sender (outboxScope history route.subscriber)
-      let inbox := first.inbox inboxScope
-      sender.lookup row.id a = .ok (some ⟨row.binding, none⟩) b ∧
-      inbox.record row b = .ok status c ∧ (status = .recorded ∨ status = .replayed) ∧
-      inbox.lookup row.id c = .ok (some ⟨row.binding, downstream⟩) d ∧
-      sender.acknowledge row row d = .ok reply e ∧ current row.id = some ⟨row.binding, some row⟩ ∧
-      current.acknowledge row.id row.binding row = (.replayed, current) ∧ row.id ∉ replies.map Prod.fst := by
-  obtain ⟨source, _, _, _, payload, a, b, c, d, e, status, downstream, _, _,
-    found, admitted, valid, checked, submitted⟩ := BuildDecisions.acknowledged first.reconciled member
-  obtain ⟨before, decision, steps⟩ := preserved (Subscribers.occurrence event route.subscriber payload) d e rfl submitted
-  exact ⟨source, payload, a, b, c, d, e, status, downstream, found, admitted, valid, checked,
-    submitted, Runtime.retained_receipt _ (committed accepted decision) steps read complete unique next.reconciled⟩
 
 /-- The gateway ran this exact attempt in this pass and reported its result.
 The attempt can stop at its initial sender lookup. -/
@@ -326,30 +156,6 @@ private theorem updates (initial : History) (committed : List Row) :
   induction committed generalizing initial with
   | nil => exact .refl
   | cons _ _ ih => exact .head (.acknowledge initial _ _) (ih _)
-
-/-- Across two actual gateway passes, let the only intervening sender
-changes be the committed submissions of exact receipts. Each originally
-pending row appears in the replacement attempts exactly when absent from
-those commits. Neither pass needs to observe which submissions committed. -/
-public theorem Pass.after_cut {replacement other : JournalAccess} {x y u v : World} {replies : Replies}
-    {initial : History} {inventory remaining : List Row}
-    (first : Pass route journal history s results t)
-    (next : Pass ⟨route.subscriber, other⟩ replacement history x replies y) (commits : List Row)
-    (read : (first.sender (outboxScope history route.subscriber)).pending first.start = .ok inventory u)
-    (full : ∀ r : Row, r ∈ inventory ↔ (r.id, r.binding) ∈ initial.journal.pending) (unique : (inventory.map Occurrence.id).Nodup)
-    (again : (next.sender (outboxScope history route.subscriber)).pending next.start = .ok remaining v)
-    (complete : ∀ r : Row, r ∈ remaining ↔ (r.id, r.binding) ∈ (commits.foldl (acceptVerified some) initial).journal.pending)
-    (once : (remaining.map Occurrence.id).Nodup) (row : Row) (owed : row ∈ inventory) :
-    first.attempted row ∧ (replies.map Prod.fst).Nodup ∧ (next.attempted row ↔ row ∉ commits) := by
-  have pending := (full row).mp owed
-  obtain ⟨receipt, retained⟩ := Inbox.present (row := row)
-    ⟨_, (TwoStageLedger.Keyed.State.mem_pending_iff initial row.id row.binding).mp pending⟩ (updates initial commits)
-  obtain ⟨nodup, keys, retried⟩ := next.retry_iff row retained again complete once
-  refine ⟨(Runtime.complete_sweep initial read full unique first.reconciled).2.2 row pending, nodup, ?_⟩
-  have missing : receipt = none ↔ row ∉ commits := by
-    have h := pending_after_receipts (fun row => row) initial commits row
-    rw [TwoStageLedger.Keyed.State.mem_pending_iff, retained] at h; simpa [pending] using h
-  exact ⟨fun ⟨_, _, _, _, member⟩ => missing.mp (keys.mp (List.mem_map.mpr ⟨_, member, rfl⟩)), fun h => retried (missing.mpr h)⟩
 
 /-! Service for one build decision. Count returned delivery passes, allowing
 new clients and unrelated IO states. Progress depends on overlapping
@@ -446,23 +252,6 @@ private theorem kept {initial : History} (v : Visit row) {receipt : Row}
   obtain ⟨_, _, read, full, unique⟩ := v.inventory
   have ⟨same, _, omitted⟩ := Runtime.retained_receipt row known steps read full unique v.pass.reconciled
   exact ⟨same, omitted⟩
-
-/-- A reported sender write pins the exact receipt in every subsequent
-state covered by the same sender history, including a concurrent lookup. -/
-public theorem recorded_receipt (v : Visit row) {later : History}
-    (written : (row.id, .ok (.acknowledgement .recorded)) ∈ v.results)
-    (faithful : v.Corresponds later) : later row.id = some ⟨row.binding, some row⟩ := by
-  obtain ⟨_, _, answer, after⟩ := faithful .recorded written
-  exact Runtime.retained after (committed (.inl rfl) answer)
-
-/-- Once a sweep reports a new sender receipt, any later complete
-inventory in that sender history skips the occurrence. A second reported
-write for the same key rules out that continuation, even if the two
-senders later return identical receipts. -/
-public theorem recorded_settles (v next : Visit row)
-    (written : (row.id, .ok (.acknowledgement .recorded)) ∈ v.results)
-    (faithful : v.Corresponds next.state) : next.Settled :=
-  next.kept (v.recorded_receipt written faithful) .refl
 
 /-- A joint opportunity while pending records the receipt or replays
 a concurrent submission. The next inventory retains the exact evidence. -/
@@ -710,22 +499,6 @@ public theorem recurring (runs : Nat → Visit row) (target : row.binding.destin
   · exact preserved (pending owed) (path start i after) evidence hit
   · have prior := Runtime.retained (updates (path i start before)) hit; simp [owed] at prior
 
-/-- A generic writer can fill a pending slot with any different receipt.
-The gateway cannot produce that history. Even after arbitrary further
-generic writes an exact retry conflicts and the key stays out of pending. -/
-public theorem wrong_first {wrong : Row} (owed : initial row.id = some ⟨row.binding, none⟩) (different : wrong ≠ row)
-    (steps : Relation.ReflTransGen Runtime.Update (initial.acknowledge row.id row.binding wrong).2 later) :
-    (initial.acknowledge row.id row.binding wrong).1 = .recorded ∧
-    later row.id = some ⟨row.binding, some wrong⟩ ∧ later.acknowledge row.id row.binding row = (.conflict, later) ∧
-    (row.id, row.binding) ∉ later.journal.pending ∧ ¬ Relation.ReflTransGen Step initial later := by
-  have recorded : (initial.acknowledge row.id row.binding wrong).2 row.id = some ⟨row.binding, some wrong⟩ := by
-    simp [TwoStageLedger.Keyed.State.acknowledge, TwoStageLedger.Keyed.updateEntry, owed]
-  have kept := Runtime.retained steps recorded
-  exact ⟨by simp [TwoStageLedger.Keyed.State.acknowledge, owed], kept,
-    TwoStageLedger.Keyed.State.acknowledge_conflict later row.id row.binding kept different,
-    by simp [TwoStageLedger.Keyed.State.mem_pending_iff, kept],
-    fun writers => different (preserved (pending owed) writers wrong kept)⟩
-
 /-- Recover the sender outcome from a replacement sweep, even without
 a reply to the original submission. A pending key can change during
 the sweep. An exact receipt persists through every further update.
@@ -773,25 +546,6 @@ private theorem routed {sender inbox : Ledger} (source : row.id.1.history = hist
     attempt sender (BuildDecisions.receiver history route.subscriber inbox) row = attempt sender (Inbox.receiver inbox) row := by
   simp [attempt, BuildDecisions.receiver, Subscribers.receiver, source, subscriber, target]
 
-/-- A different admission under this key survives even the recipient’s
-own processing. Every correctly routed retry of the first pending row
-against that history gets a conflict and reports no receipt. -/
-public theorem conflicting_admission {a b : World} {other : Row} {before : History}
-    (pass : Pass route journal history s results t)
-    (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start = .ok (row :: rest) u)
-    (source : row.id.1.history = history) (subscriber : row.id.2 = route.subscriber) (target : row.binding.destination = route.subscriber)
-    (pending : (pass.sender (outboxScope history route.subscriber)).lookup row.id u = .ok (some ⟨row.binding, none⟩) a)
-    (known : ∃ downstream, initial other.id = some ⟨other.binding, downstream⟩) (key : other.id = row.id)
-    (different : other.binding ≠ row.binding) (continued : Relation.ReflTransGen Runtime.Update initial before)
-    (record : (pass.inbox inboxScope).record row a = .ok (before.record row.id row.binding).1 b) :
-    before.record row.id row.binding = (.conflict, before) ∧
-    (pass.inbox inboxScope).record row a = .ok .conflict b ∧ ∃ tail, results = (row.id, .ok .noReceipt) :: tail := by
-  obtain ⟨_, hit⟩ := Inbox.present (row := other) known continued; rw [key] at hit
-  have refused : before.record row.id row.binding = (.conflict, before) := by simp [TwoStageLedger.Keyed.State.record, hit, different]
-  obtain ⟨_, _, tail, eq, tried⟩ := first_result pass read
-  rw [routed source subscriber target, EIO.toBaseIO_eq_ok.mpr ((Inbox.no_receipt_iff (t := b) pending record).mpr ⟨rfl, _, hit, different⟩)] at tried
-  cases tried; rw [refused] at record; exact ⟨refused, record, tail, eq⟩
-
 /-- A crossed destination cannot even attempt a deposit, including when
 the occurrence key names the expected publisher and subscriber. -/
 public theorem crossed (inbox : Ledger) (wrong : row.binding.destination ≠ row.id.2) :
@@ -808,30 +562,6 @@ public theorem interrupted {a b : World} {cause : IO.Error} (pass : Pass route j
   obtain ⟨_, _, tail, eq, tried⟩ := first_result pass read
   rw [routed source subscriber target, EIO.toBaseIO_eq_error.mpr (Inbox.interrupted pending lost)] at tried
   cases tried; exact ⟨tail, eq⟩
-
-/-- A retained consumer receipt pins the admission across replacement.
-The next pass retries the original occurrence. Its inbox write replays,
-verification sees that same consumer receipt, and the sender submission
-carries the occurrence itself. The sender can still refuse the write. -/
-public theorem replay_admission {a b c d : World} {prior : Row} {before checked : History} {reply : WriteResult}
-    (pass : Pass route journal history s results t)
-    (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start = .ok (row :: rest) u)
-    (source : row.id.1.history = history) (subscriber : row.id.2 = route.subscriber) (target : row.binding.destination = route.subscriber)
-    (pending : (pass.sender (outboxScope history route.subscriber)).lookup row.id u = .ok (some ⟨row.binding, none⟩) a)
-    (stored : initial row.id = some ⟨row.binding, some prior⟩) (resumed : Relation.ReflTransGen Runtime.Update initial before)
-    (record : (pass.inbox inboxScope).record row a = .ok (before.record row.id row.binding).1 b)
-    (continued : Relation.ReflTransGen Runtime.Update (before.record row.id row.binding).2 checked)
-    (lookup : (pass.inbox inboxScope).lookup row.id b = .ok (checked row.id) c)
-    (submit : (pass.sender (outboxScope history route.subscriber)).acknowledge row row c = .ok reply d) :
-    (pass.inbox inboxScope).record row a = .ok .replayed b ∧
-    (pass.inbox inboxScope).lookup row.id b = .ok (some ⟨row.binding, some prior⟩) c ∧
-    ∃ tail, results = (row.id, .ok (.acknowledgement reply)) :: tail := by
-  have replay : before.record row.id row.binding = (.replayed, before) := by simp [TwoStageLedger.Keyed.State.record, Runtime.retained resumed stored]
-  rw [replay] at record continued; rw [Runtime.retained continued (Runtime.retained resumed stored)] at lookup
-  obtain ⟨_, _, tail, eq, tried⟩ := first_result pass read
-  rw [EIO.toBaseIO_eq_ok.mpr (BuildDecisions.acknowledgement_iff.mpr ⟨source, subscriber, target, a, b, c,
-    .replayed, some prior, pending, record, .inr rfl, lookup, submit⟩)] at tried
-  cases tried; exact ⟨record, lookup, tail, eq⟩
 
 /-- A recheck can find a receipt written since the inventory was read.
 Even a wrong receipt suppresses this attempt. No other sender operation
@@ -850,23 +580,6 @@ private theorem after_prefix {sender : Ledger} {recipient : Receiver (Event × S
   | nil => exact ⟨results, rfl, allRows⟩
   | cons first _ ih => cases allRows with | cons actual later =>
     cases first.symm.trans actual; obtain ⟨tail, rfl, suffix⟩ := ih later; exact ⟨tail, rfl, suffix⟩
-
-/-- When the lookup observes a peer’s reported write in the same
-sender history, the current sweep keeps all earlier results,
-reports that the entry is acknowledged, and continues from the lookup’s IO state. -/
-public theorem settled_before_lookup {front : List Row} {prior : Replies} {checked : History} {a b : World} (current : Visit row)
-    (read : (current.pass.sender (outboxScope row.id.1.history row.id.2)).pending current.pass.start = .ok (front ++ row :: rest) u)
-    (earlier : Runtime.Walk (current.pass.sender (outboxScope row.id.1.history row.id.2))
-      (BuildDecisions.receiver row.id.1.history row.id.2 (current.pass.inbox inboxScope)) u front prior a)
-    (peer : Visit row) (written : (row.id, .ok (.acknowledgement .recorded)) ∈ peer.results) (continued : peer.Corresponds checked)
-    (lookup : (current.pass.sender (outboxScope row.id.1.history row.id.2)).lookup row.id a = .ok (checked row.id) b) :
-    ∃ tail, current.results = prior ++ (row.id, .ok .alreadyAcknowledged) :: tail ∧
-      Runtime.Walk (current.pass.sender (outboxScope row.id.1.history row.id.2))
-        (BuildDecisions.receiver row.id.1.history row.id.2 (current.pass.inbox inboxScope)) b rest tail current.finish := by
-  have walk := reconcile_walk read current.pass.reconciled; simp [prioritize] at walk
-  obtain ⟨_, equal, next⟩ := after_prefix earlier walk; rw [peer.recorded_receipt written continued] at lookup
-  cases next with | cons tried suffix =>
-  rw [EIO.toBaseIO_eq_ok.mpr (recheck lookup _)] at tried; cases tried; exact ⟨_, equal, suffix⟩
 
 end Admission
 

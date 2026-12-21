@@ -226,52 +226,6 @@ public structure Frame.Prefix (f : Frame) (rank : UInt64 → Nat) (rows : Array 
   complete : rows.toList.map (fun row => rank row.key.request) =
     List.range' ((f.page rank).start + 1) ((f.page rank).stop - (f.page rank).start)
 
-/-- On a finite window of successful local comparisons, the watched rank
-occurs in an actual fetched page within the original delay, and that full
-page's callback performs the winning comparison. No offer need survive. -/
-public theorem Wins.batch_visit (history : Wins n limit frames) (i : Fin (n+1))
-    (rank : UInt64 → Nat) (zero : rank 0 = 0) (k start : Nat) (rows : Nat → Array Entry)
-    (span : slot i (start + ((frames (slot i start)).page rank).delay k + 1) ≤ limit)
-    (pages : ∀ t, start ≤ t → t ≤ start + ((frames (slot i start)).page rank).delay k →
-      (frames (slot i t)).Prefix rank (rows t) ∧ Extends (frames (slot i t)) (frames (slot i (t+1))) rank k) :
-    ∃ t, start ≤ t ∧ t ≤ start + ((frames (slot i start)).page rank).delay k ∧
-      (∃ row ∈ rows t, rank row.key.request = k+1) ∧
-      let f := frames (slot i t)
-      ∃ s u, f.cursor.advance (Lean.toJson f.marker).compress s = .ok true u ∧
-        advancePage ⟨f.cursor, f.position.openAt f.cuts f.bounds.2, rows t⟩ f.snapshot false none s = .ok () u := by
-  obtain ⟨t, lo, hi, hit⟩ := Visits.bounded (pages := fun t => (frames (slot i t)).page rank) (k := k) start fun t _ hi => by
-    obtain ⟨page, ext⟩ := pages t ‹_› hi
-    have := congrArg List.length page.complete; simp only [List.length_map, Array.length_toList, List.length_range'] at this
-    exact history.prefixStep i t (slot_within hi span) zero ⟨by have := page.nonempty; omega, page.bounded, page.exactCut⟩ ext
-  have page := (pages t lo hi).1; have inside := slot_within hi span; rw [slot_succ] at inside
-  obtain ⟨s, u, won, callback⟩ := history.callback (slot i t) (by omega); rw [submit_eq] at callback
-  refine ⟨t, lo, hi, ?_, s, u, won, by simpa only [local_eq, page.tail] using callback⟩
-  have found : k+1 ∈ (rows t).toList.map (fun row => rank row.key.request) := by
-    rw [page.complete, List.mem_range']; unfold Page.visits at hit; exact ⟨k - ((frames (slot i t)).page rank).start, by omega, by omega⟩
-  simpa only [List.mem_map, Array.mem_toList_iff] using found
-
-/-- Lift the rank bound to an actual registered row. A genuine source
-reply must agree with the retained registration at each reported rank,
-including generation, kind and placements. Consecutive ranks alone would
-also permit a fabricated row with the same rank. -/
-public theorem Wins.registered_visit (history : Wins n limit frames) (i : Fin (n+1))
-    (rank : UInt64 → Nat) (zero : rank 0 = 0) (k start : Nat) (rows : Nat → Array Entry)
-    (source : RegistrationSource) (registered : Array Entry) (target : Entry) (watch : registered[k]? = some target)
-    (span : slot i (start + ((frames (slot i start)).page rank).delay k + 1) ≤ limit)
-    (pages : ∀ t, start ≤ t → t ≤ start + ((frames (slot i start)).page rank).delay k →
-      let f := frames (slot i t)
-      f.Prefix rank (rows t) ∧ Extends f (frames (slot i (t+1))) rank k ∧
-      (∃ u v, source.readPage f.bounds.1 f.bounds.2 u = .ok (rows t) v) ∧
-      ∀ row ∈ rows t, registered[rank row.key.request - 1]? = some row) :
-    ∃ t, start ≤ t ∧ t ≤ start + ((frames (slot i start)).page rank).delay k ∧ target ∈ rows t ∧
-      let f := frames (slot i t)
-      (∃ u v, source.readPage f.bounds.1 f.bounds.2 u = .ok (rows t) v) ∧
-      ∃ s u, f.cursor.advance (Lean.toJson f.marker).compress s = .ok true u ∧
-        advancePage ⟨f.cursor, f.position.openAt f.cuts f.bounds.2, rows t⟩ f.snapshot false none s = .ok () u := by
-  obtain ⟨t, lo, hi, ⟨row, member, index⟩, won⟩ := history.batch_visit i rank zero k start rows span fun t lo hi => ⟨(pages t lo hi).1, (pages t lo hi).2.1⟩
-  have same := (pages t lo hi).2.2.2 row member; rw [index, Nat.add_sub_cancel, watch] at same
-  exact ⟨t, lo, hi, (Option.some.inj same).symm ▸ member, (pages t lo hi).2.2.1, won⟩
-
 /-- A single registration submitted with currently eligible alternatives.
 No predecessor allowance is needed on a one-row page. -/
 public def Frame.funded (f : Frame) (row : Entry) (offers : Array Snapshot.Alternative) : Prop :=
@@ -332,20 +286,6 @@ public theorem Window.selection (window : Window frames limit i rank k start) (t
   obtain ⟨t, lo, hi, inside, source, row, eq, atRank⟩ := window.visit
   have := unique t lo hi row eq (atRank.trans registered.symm); subst row
   obtain ⟨offers, fits⟩ := ready t lo hi eq; exact ⟨t, lo, hi, inside, source, eq, offers, fits, Frame.selected fits⟩
-
-/-- A restarted reader that always discards the saved marker stays on
-the first empty source even though every submitted marker names the second. -/
-public theorem restart_reset :
-    let current := fun _ : Nat => (⟨0, #[0, 0], none⟩ : PagePosition)
-    (∀ m, ((current m).openAt #[0, 0] 0 |>.advance 0).nextSource = 1) ∧ (∀ m, (current m).nextSource ≠ 1) :=
-  ⟨fun _ => rfl, fun _ => by change (0 : Nat) ≠ 1; decide⟩
-
-/-- Replacing a retained cut by a growing latest key every turn can skip
-the first row indefinitely, even with one new row read on each turn. -/
-public theorem moving_cut :
-    let page := fun t : Nat => (⟨t+1, t+2, t+3⟩ : Page)
-    ∀ t, (page t).stop = (page (t+1)).start ∧ (page t).stop < (page t).cut ∧
-      (page t).cut < (page (t+1)).cut ∧ ¬ (page t).visits 0 ∧ ¬ Step 0 (page t) (page (t+1)) := fun t => by simp [Page.visits, Step]
 
 /-! ### Retry across reported admission outages -/
 
@@ -564,48 +504,6 @@ public def retry (first : BaseIO Events) (resume : IO.Error → IO Unit) (next :
   | .error cause => return .error cause
   | .ok () => return .ok (← next)
 
-/-- Two serviced turns in one protected history. A failing cursor write
-interrupts the first before preparation. A fresh visit of the same call
-with a winning comparison and available capacity settles assignment zero.
-The retry driver and repository adapters must supply the intervening wake,
-faithful projections and authority responses. -/
-public theorem after_failure
-    {j₀ : Journal} {a₀ : ReservedStore UInt64 UInt64 String D R}
-    {plan₀ : IO (PlanningPass UInt64 UInt64 String)} {auth₀ : Authorize UInt64 UInt64 String}
-    {s₀ t₀ m g u v w x y : World} {err : IO.Error}
-    (prior : Visit c j₀ plan₀ s₀) (down : prior.compare prior.marker = .error err t₀)
-    (resume : IO.Error → IO Unit) (wake : resume err t₀ = .ok () s)
-    (later : Visit c j planning s) (won : later.compare later.marker = .ok true m)
-    (reset : later.reset m = .ok () t) (go : IO.checkCanceled t = ⟨false, g⟩)
-    (allow : ∀ action, auth c action g = .ok (some (action u).val) (action u).state)
-    (prepared : j.prepare c u = .ok .pending v) (reserve : a.reserve c.key v = .ok () w)
-    (pool : Pool) (free : pool.reservation.held = ∅) (fresh : pool.completion.records (c.key, c.operation) = none)
-    (reserved : pool.completion.authority c.key = .pending none)
-    (compare : a.grant c.key c.operation c.request w = .ok (answer pool c) x)
-    (write : j.settle c (answer pool c) x = .ok .settled y) :
-    reconcilePass j₀ (reserving a₀) plan₀ auth₀ s₀ = ⟨#[.candidateReadFailed err], t₀⟩ ∧
-    ∃ trace : ReservationGrantTrace.Run c, trace.result = .ok (.grant (.recorded (.granted 0))) ∧
-      retry (reconcilePass j₀ (reserving a₀) plan₀ auth₀) resume (reconcilePass j (reserving a) planning auth) s₀ =
-        ⟨.ok #[.submission c (.submitted trace (some (.ok .settled)))], y⟩ := by
-  have failedPass := prior.interrupted (a := reserving a₀) (auth := auth₀) down
-  have first : c.request.expected = none := by rw [← later.same]; rfl
-  have good : answer pool c = .grant (.recorded (.granted 0)) :=
-    (pool.fresh_grant_iff one charge accept accept c.key c.operation (proposal c) 0 fresh).mpr
-      ⟨by simp [Reservation.State.admissible, ReservedGrant.State.reservationProposal, proposal, free, Capacity.withinCapacity, Capacity.load, one, charge, accept],
-       by simp [Authorized.State.assign, proposal, reserved, first]⟩
-  rw [good] at compare write
-  have reply : (reserving a).grant c.key c.operation c.request v = .ok (.grant (.recorded (.granted 0))) x := by simp only [reserving, EIO.bind_of_ok _ reserve, compare]
-  let attempt := ReservationGrantTrace.run (reserving a) c v
-  have hr : attempt.val.result = .ok (.grant (.recorded (.granted 0))) := by
-    simp [attempt, ReservationGrantTrace.run, ReservationGrantTrace.submit, BaseIO.bind_eq, ReservationGrantTrace.Run.result, ReservationGrantTrace.data, recorded reply, BaseIO.pure_eq]
-  have hs : attempt.state = x := by simp [attempt, ReservationGrantTrace.run, ReservationGrantTrace.submit, BaseIO.bind_eq, recorded reply, BaseIO.pure_eq]
-  have recordedNow : PreparedGrant.run j (reserving a) c u = ⟨.submitted attempt.val (some (.ok .settled)), y⟩ := by
-    unfold attempt at hr hs; simp only [PreparedGrant.run, BaseIO.bind_eq, recorded prepared, hr, hs, recorded write, BaseIO.pure_eq]; rfl
-  have again := later.dispatch (a := reserving a) won reset go allow
-  have bad : (#[AdmissionLoop.Observation.candidateReadFailed (OperationId := UInt64) (Claimant := UInt64) (Descriptor := String) err]).findSome? AdmissionLoop.Observation.unavailable = some err :=
-    by simp [AdmissionLoop.Observation.unavailable]
-  exact ⟨failedPass, attempt.val, hr, by simp only [retry, BaseIO.bind_eq, failedPass, bad, recorded wake, again, recordedNow, BaseIO.pure_eq]⟩
-
 end Retry
 
 end Hydra.Controller.DurableQueue.RegistrationService
@@ -615,26 +513,6 @@ end Hydra.Controller.DurableQueue.RegistrationService
 namespace Hydra.Controller.DurableQueue.Pins
 
 open Hydra.Agent.ReservationScope
-
-/-- A successful observation preserves both wire identities from the
-same ledger row. The registration binding must match and any supplied
-source pin must name that scope. -/
-public theorem decode_ok {registrations observation : String}
-    {identity : Hydra.Agent.ReservationIdentity} (ok : decode registrations observation = some identity) :
-    ∃ evaluation realization pin row,
-      registrations.splitOn ":" = [evaluation, realization, pin] ∧
-      observation.splitOn "\n" = [evaluation ++ ":" ++ realization, row] ∧
-      row.splitOn ":" = [identity.history, identity.scope] ∧
-      identity.domain = "hydra_resource_reserved" ∧ evaluation ≠ realization ∧
-      valid evaluation = true ∧ valid realization = true ∧
-      valid identity.history = true ∧ valid identity.scope = true ∧
-      (pin = "-" ∨ pin = identity.scope) := by
-  unfold decode at ok
-  repeat (split at ok <;> try contradiction)
-  simp [guard, and_assoc] at ok
-  repeat (split at ok <;> try contradiction)
-  obtain ⟨rfl, h₁, h₂, different⟩ := ‹_ ∧ _ ∧ _ ∧ _›; cases ok
-  exact ⟨_, _, _, _, ‹_›, ‹_›, ‹_›, rfl, different, h₁, h₂, by assumption⟩
 
 end Hydra.Controller.DurableQueue.Pins
 

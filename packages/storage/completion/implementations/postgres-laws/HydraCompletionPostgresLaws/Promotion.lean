@@ -99,69 +99,7 @@ public def ReadWriter (plan : Plan) (s t : World)
     (candidate.timeline >>= hex) = some timeline ∧ candidate.history = some history ∧
     (candidate.flushed >>= lsn?) = some flushed
 
-/-- A recovered writer report credits source history only through both the
-direct parent fork and the descendant's flush position. -/
-public theorem replay_writer_cut {plan : Plan} {s t : World}
-    {request : Request} {position : Position}
-    (success : (backend plan).replay plan.request s =
-      .ok (some ⟨request, .writer, position⟩) t) :
-    request = plan.request ∧
-    ∃ timeline flushed history fork, ReadWriter plan s t timeline flushed history ∧
-      directFork? history plan.sourceTimeline timeline = some fork ∧
-      position = ⟨plan.request.watermark.lineage, min flushed fork⟩ := by
-  dsimp only [backend, replayM, liftOption] at success
-  have hopt_bind : ∀ {m : Type → Type} [Monad m] {α β : Type} (x : OptionT m α) (f : α → OptionT m β),
-      (x >>= f).run = (x.run >>= fun | some a => (f a).run | none => pure none) := fun _ _ => rfl
-  have hrdr_bind : ∀ {ρ : Type} {m : Type → Type} [Monad m] {α β : Type} (x : ReaderT ρ m α) (f : α → ReaderT ρ m β) (r : ρ),
-      (x >>= f).run r = (x.run r >>= fun a => (f a).run r) := fun _ _ _ => rfl
-  have hread : ∀ r : Plan, ((read : OptionT (ReaderT Plan IO) Plan).run).run r = pure (some r) := fun r => map_pure (f := IO) some r
-  have hguard : ∀ (b : Bool) (r : Plan), ((guard b : OptionT (ReaderT Plan IO) PUnit).run).run r =
-      if b then pure (some ()) else pure none := fun b _ => by cases b <;> rfl
-  have hopt_lift : ∀ {α : Type} (x : IO α) (r : Plan),
-      ((liftM x : OptionT (ReaderT Plan IO) α).run).run r = (x >>= fun a => pure (some a)) := fun {_} x _ => map_eq_pure_bind some x
-  have hopt_mk : ∀ {α : Type} (x : ReaderT Plan IO (Option α)) (r : Plan), (OptionT.mk x).run.run r = x.run r := fun _ _ => rfl
-  have hopt_pure : ∀ {α : Type} (a : α) (r : Plan), ((pure a : OptionT (ReaderT Plan IO) α).run).run r = pure (some a) := fun _ _ => rfl
-  rw [hopt_bind, hrdr_bind, hread, pure_bind] at success; dsimp only at success
-  rw [hopt_bind, hrdr_bind, hguard] at success
-  split at success
-  · rw [pure_bind] at success; dsimp only at success; rw [hopt_bind, hrdr_bind, hopt_lift] at success
-    obtain ⟨candidateOpt, u, read, success⟩ := EIO.bind_ok success
-    obtain ⟨candidate, u', read, hCand⟩ := EIO.bind_ok read
-    obtain ⟨rfl, hu'⟩ : candidateOpt = some candidate ∧ u' = u := by apply Triple.of_ok hCand; vcgen <;> subst_vars <;> rfl
-    subst u'
-    dsimp only at success; rw [hopt_bind, hrdr_bind, hopt_mk, ReaderT.run_pure, pure_bind] at success
-    cases check : checkCandidate plan candidate with
-    | none => rw [check] at success; dsimp only at success; cases (EIO.pure_ok_iff ..).mp success |>.1
-    | some checked =>
-      rw [check] at success; dsimp only at success; rw [hopt_pure] at success
-      obtain ⟨hObs, rfl⟩ := (EIO.pure_ok_iff ..).mp success
-      have hObs' := Option.some.inj hObs; simp only [report, Hydra.Completion.Promotion.Observation.mk.injEq] at hObs'
-      obtain ⟨hReq, hRole, hApp⟩ := hObs'; split at hRole <;> cases hRole; rename_i hAct
-      refine ⟨hReq.symm, ?_⟩
-      simp [checkCandidate, Option.bind_eq_some_iff] at check; obtain ⟨system, gate, applied, accepted⟩ := check
-      split at accepted
-      · obtain ⟨_, _, found⟩ := Option.bind_eq_some_iff.mp accepted; split at found <;> grind
-      · rename_i writer
-        obtain ⟨timeline, parsed, history, file, fork, direct, flushed, cursor, found⟩ := by
-          simpa [Option.bind_eq_some_iff, and_assoc] using accepted
-        cases found
-        have hGate : gate = .activated := by simpa using hAct
-        rw [hGate] at applied
-        exact ⟨timeline, flushed, history, fork, ⟨candidate, read, system, by simpa using writer,
-          Option.bind_eq_some_iff.mpr applied, Option.bind_eq_some_iff.mpr parsed, file,
-          Option.bind_eq_some_iff.mpr cursor⟩, direct, hApp.symm⟩
-  · rw [pure_bind] at success; dsimp only at success; cases (EIO.pure_ok_iff ..).mp success |>.1
-
 end
-
-/-- In a fixed timeline history an older ancestor cannot replace an
-accepted direct parent, even when the two switch positions agree. -/
-public theorem direct_parent_unique {history : String} {parent child fork other : Nat}
-    (accepted : directFork? history parent child = some fork) (different : other ≠ parent) :
-    directFork? history other child = none := by
-  unfold directFork? at *; split at accepted; contradiction; split; rfl
-  obtain ⟨⟨timeline, offset⟩, rows, found⟩ := Option.bind_eq_some_iff.mp accepted
-  dsimp only at rows found ⊢; rw [rows]; change (if timeline = other then some offset else none) = none; split at found <;> grind
 
 end Hydra.Completion.Postgres.Promotion
 

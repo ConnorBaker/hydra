@@ -142,12 +142,6 @@ public theorem recorded (yes : p.accepts a r chosen) : p.history a = some r := y
 registered attempt's expected source and retained result before projection. -/
 public theorem exact_scan (yes : p.accepts a r chosen) : (p.scan a).1 = (a, r) ∧ r.source = (p.expected a).1 ∧ a ∈ p.completed :=
   ⟨yes.1.2.2.2.1, yes.1.2.2.1, yes.1.2.2.2.2.1⟩
-/-- Even with the right generation, a receipt is rejected if its chosen
-interpretation lacks the requested output or supplies another artifact. -/
-public theorem wrong_artifact (n : p.selected.toFinset)
-    (wrong : (chosen n).interpretation.output (chosen n).terminal (p.output n.val) ≠ some (chosen n).artifact) :
-    ¬ p.accepts a r chosen := fun yes =>
-  wrong (((p.accepts_iff _ _ _).mp yes).2.2.2.2.1 n).2.2.2.2.2
 /-- The actual chosen artifacts form an eligible selection for the original
 publication semantics at this attempt, with the same admitted interpretations. -/
 public theorem publishes (yes : p.accepts a r chosen) :
@@ -272,18 +266,6 @@ public theorem Compatible.current_iff (h : p.Compatible d version) (winner : (p.
      by_cases seen : p.Visible d family
      · exact winner.2 b s family ((h.accepts_iff ..).mpr ⟨yes, seen⟩)
      · exact missing b s family yes seen⟩⟩
-/-- If a greatest reference family exists, preserving the exact set of
-winners requires and suffices to deliver every tie. Lower witnesses can
-still matter to standing requests. -/
-public theorem Compatible.ties_iff (h : p.Compatible d version) (existsBest : ∃ a r family, p.current a r family) :
-    (∀ a r family, (p.delivered d).current a r family ↔ p.current a r family) ↔
-    ∀ a r family, p.current a r family → p.Visible d family := by
-  refine ⟨fun same a r family best => ((h.accepts_iff ..).mp (((same a r family).mpr best).1)).2, fun all => ?_⟩
-  have keep a r family (best : p.current a r family) : (p.delivered d).current a r family :=
-    ⟨(h.accepts_iff ..).mpr ⟨best.1, all a r family best⟩, fun b s f ok => best.2 b s f (((h.accepts_iff ..).mp ok).1)⟩
-  obtain ⟨b, s, f, best⟩ := existsBest
-  exact fun a r family => ⟨fun winner => (h.current_iff winner).mpr fun u v g ok _ =>
-    le_trans (best.2 u v g ok) (winner.2 b s f (keep b s f best).1), keep a r family⟩
 
 end Policy
 end Hydra.Release

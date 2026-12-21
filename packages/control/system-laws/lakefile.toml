@@ -97,36 +97,12 @@ name = "hydra-lib-delivery-sqlite-laws"
 path = "../delivery/implementations/sqlite-laws"
 
 [[require]]
-name = "hydra-lib-direct"
-path = "../../gateways/jobset/implementations/direct"
-
-[[require]]
-name = "hydra-lib-elasticity"
-path = "../elasticity/core"
-
-[[require]]
-name = "hydra-lib-elasticity-files-laws"
-path = "../elasticity/implementations/files-laws"
-
-[[require]]
 name = "hydra-lib-elasticity-kubernetes-laws"
 path = "../elasticity/implementations/kubernetes-laws"
 
 [[require]]
 name = "hydra-lib-elasticity-laws"
 path = "../elasticity/laws"
-
-[[require]]
-name = "hydra-lib-elasticity-postgres-laws"
-path = "../elasticity/implementations/postgres-laws"
-
-[[require]]
-name = "hydra-lib-elasticity-rpc"
-path = "../elasticity/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-elasticity-rpc-laws"
-path = "../elasticity/implementations/grpc-laws"
 
 [[require]]
 name = "hydra-lib-elasticity-session"
@@ -327,10 +303,6 @@ path = "../../compute/worker/laws"
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"
 path = "../../compute/worker/implementations/recovery-sqlite"
-
-[[require]]
-name = "hydra-lib-worker-rpc"
-path = "../../compute/worker/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-rpc-laws"

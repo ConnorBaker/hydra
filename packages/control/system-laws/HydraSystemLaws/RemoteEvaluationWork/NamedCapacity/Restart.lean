@@ -49,27 +49,6 @@ public def Delivered (store : Store) (call : GrantCall) (work : Descriptor) (end
     store.authority.dispatch call.key u = .ok (some ⟨call.operation, call.request.claimant, n, call.request.descriptor⟩) v →
     Authority.Delivered (invoked i) server id (submission work) endpoint v t
 
-/-- Trace the configured Begin through its two grant reads to the
-qualified client. Attribution to a candidate invocation still requires
-delivery evidence for this call. -/
-public theorem configured_response {store call endpoint} {id : JournalAuthority.Id} {work : Descriptor} {s t : World}
-    {claimant : UInt64} {budget : Nat} {result : Except Hydra.Evaluator.Grpc.Start.Error Profiles.Admission}
-    (candidate : Legacy.Invocation) (server : JournalAuthority.Id)
-    (decoded : interpret call.request.descriptor = .ok work)
-    (ran : begin store (.bound (Protected.grpc id claimant endpoint budget)) call s = .ok (result.mapError Error.start) t) :
-    work.authority = id.val ∧ call.request.claimant = claimant ∧ (Authority.identity (submission work)).source = work.source ∧
-    ∃ n answer u v,
-      store.authority.lookupGrantReceipt call.key call.operation call.request s = .ok (some (.recorded (.granted n))) u ∧
-      store.authority.dispatch call.key u = .ok (some ⟨call.operation, call.request.claimant, n, call.request.descriptor⟩) v ∧
-      answer.map JournalAuthority.Receipt.value = result ∧
-      Legacy.Received endpoint (fun deadline =>
-        Authority.receive endpoint deadline (Authority.encode id (Authority.identity (submission work))))
-        maxAuthorityReplyBytes (Authority.decodeReply id (Authority.identity (submission work))) v t answer ∧
-      Authority.Result candidate server id (submission work) endpoint v t answer := by
-  obtain ⟨n, answer, ⟨auth, valid, u, v, lookup, dispatch, start⟩, eq⟩ := begin_sent (result := result) decoded ran
-  exact ⟨auth, valid, rfl, n, answer, u, v, lookup, dispatch, eq,
-    Authority.observed (q := submission work) (server := server) (id := id) (i := candidate) (endpoint := endpoint) start⟩
-
 /-- Supply the paired-handler premise of Restart.accepted or Restart.recovered
 for the protected gRPC route. The owner law concerns just the selected
 profile, token and invocation. -/
@@ -128,23 +107,6 @@ public theorem lost {store call endpoint s t cause} {id server : JournalAuthorit
       (result := .error (.transport cause)) run).resolve_right (by rintro ⟨_, h⟩; cases h)
     obtain ⟨matched, hidden, applied, _⟩ := Authority.issued (i := invoked i) (server := server) codec handled
     exact ⟨matched, hidden, stable n u grant ▸ sent, managed, applied, owner⟩
-
-/-- Retrying the native submission can observe the same attributed source
-and replay decision on a copied authority that stopped before launch.
-Those observations do not establish the retention needed by a later visit. -/
-public theorem replay_without_continuity (work : Descriptor) (marker : ByteArray) :
-    let expected := (Authority.identity (submission work)).source
-    let original : Entry := some (.producer expected)
-    let copy : Entry := some (.stopped expected marker)
-    source original = source copy ∧
-      (Hydra.Evaluation.Prelaunch.begin original expected).1 = .replayed ∧
-      (Hydra.Evaluation.Prelaunch.begin copy expected).1 = .replayed ∧
-      ¬ Hydra.Evaluation.Prelaunch.Extends original copy := by
-  intro expected original copy
-  refine ⟨rfl, by simp [original, Hydra.Evaluation.Prelaunch.begin],
-    by simp [copy, Hydra.Evaluation.Prelaunch.begin], fun retained => ?_⟩
-  have impossible := retained (.producer expected) rfl
-  dsimp [copy] at impossible; cases impossible
 
 /-- Provider evidence for one selected managed invocation. A successful
 callback has the decision of its particular journal begin. -/
@@ -240,48 +202,6 @@ public theorem resumed_producer {old current : Store} {call : GrantCall} {work :
     applied.existing confirmed kept, exchange, fun _ _ _ _ _ _ _ _ stored parsed ranged => ?_⟩
   obtain ⟨snap, served, row, read⟩ := acknowledged writes stored ranged
   exact ⟨snap, served, row, read, IetsJournal.poll_line read ranged.1.1 (List.getElem?_eq_some_iff.mp row).choose parsed⟩
-
-/-- Resume a named dispatch after a lost Start reply. The original
-managed creation must account for the protected producer writes. The
-retried Start and single-row read can use a reopened listener. The caller supplies
-physical ordering, the owner’s journal and begin point, pairings for all
-three exchanges and the common protected cut. -/
-public theorem resumed_report {old current : Store} {call : GrantCall} {work : Descriptor}
-    {id original server : JournalAuthority.Id} {claimant : UInt64} {before after : Hydra.Evaluator.Grpc.Endpoint}
-    {first last : Invocation} {s t u v x y : World} {cause : IO.Error} {answer : Profiles.Admission}
-    {state : Hydra.AuthorityPromotion.State Remote.PageHistory.Entry}
-    {journal : Journal.Store ByteArray ByteArray ByteArray} {origin : World}
-    {written : List ByteArray} {ordinal : Nat} {value : ByteArray} {page : Journal.Page ByteArray ByteArray ByteArray}
-    (decoded : interpret call.request.descriptor = .ok work)
-    (cut : begin old (.bound (Protected.grpc id claimant before)) call s = .ok (.error (.start (.transport cause))) t)
-    (retry : begin current (.bound (Protected.grpc id claimant after)) call u = .ok (.ok answer) v)
-    (stable : ∀ n a m b, old.authority.lookupGrantReceipt call.key call.operation call.request s =
-        .ok (some (.recorded (.granted n))) a →
-      current.authority.lookupGrantReceipt call.key call.operation call.request u =
-        .ok (some (.recorded (.granted m))) b → n = m)
-    (hidden : LostReply old call work before original id first cause s t)
-    (heard : Delivered current call work after server id last u v) (initial : Owner first work) (fresh : first.prior = none)
-    (again : Owner last work) (kept : Hydra.Evaluation.Prelaunch.Extends (first.after work) last.prior)
-    (produced : ∀ start, first.service.Managed work.profile start →
-      ∀ (profile : Profiles.Profile) (exe : String), profile.binding exe = work.profileBinding.toUTF8 →
-        start work.attempt profile exe work.operation first.initial = .ok .created first.final →
-        ∃ outcome b, Remote.PageHistory.Writes state journal work.attempt work.source origin written outcome b)
-    (stored : written[ordinal]? = some value)
-    (selected : Hydra.Evaluator.Grpc.Page.Selected state after id work.attempt ordinal x y)
-    (read : (Protected.grpc id claimant after).reader.reader.readPage work.attempt ordinal 1 x = .ok (.page page) y) :
-    work.authority = id.val ∧
-      (∃ n receipt, Sent old (Protected.grpc id claimant before) call work n (.error (.transport cause)) s t ∧
-        Sent current (Protected.grpc id claimant after) call work n (.ok receipt) u v ∧ receipt.value = answer) ∧
-      first.Handled work .admitted ∧
-      (∃ outcome b, Remote.PageHistory.Writes state journal work.attempt work.source origin written outcome b) ∧
-      answer = .existing ∧ Exchange id last work answer ∧ page.attempt = work.attempt ∧ page.source = work.source ∧
-      page.start = ordinal ∧ page.reports = #[⟨ordinal, value⟩] ∧
-      ∃ snap, Remote.PageHistory.Served state work.attempt snap ∧ snap.rows[ordinal]? = some value ∧
-        page.terminal = snap.terminal := by
-  obtain ⟨authority, both, admitted, ⟨outcome, b, writes⟩, existing, exchange, _⟩ :=
-    resumed_producer decoded cut retry stable hidden heard initial fresh again kept produced
-  exact ⟨authority, both, admitted, ⟨outcome, b, writes⟩, existing, exchange,
-    Hydra.Evaluator.Grpc.Page.acknowledged writes stored selected read⟩
 
 section Settlement
 
@@ -465,51 +385,6 @@ public theorem completed {profile : Lean.Json} {n : Nat} {outcome : IetsJournal.
       apply Triple.of_ok done; set_option experimental.vcgen true in vcgen
       rename_i _ s1 hresolve _ hrelease heq hstate; cases heq; subst hstate; exact ⟨s1, hresolve, hrelease, rfl⟩
     subst evidence; exact ⟨⟨rfl, rfl, rfl, .inl ⟨j, rfl, manager j rfl⟩⟩, w, d, _, resolved, release⟩
-
-/-- Replay after a hidden successful creation on the replacement. This
-trace requires a protected history through listener replacement, paired
-delivery and owner observations, and stable holds until settlement. -/
-public theorem installed {front back : Hydra.Evaluator.Grpc.Endpoint} {first last : Invocation}
-    {cause : IO.Error} {reply : Profiles.Admission} {x y : World} (overlap : Overlap p store pin before both limit charge)
-    (reopened : scope current = some pin)
-    (cut : begin store (.bound (Protected.grpc p.authority p.proposal.request.claimant front)) p.proposal s =
-      .ok (.error (.start (.transport cause))) t)
-    (retry : begin current (.bound (Protected.grpc p.authority p.proposal.request.claimant back)) p.proposal x = .ok (.ok reply) y)
-    (old : ∀ n a, store.authority.lookupGrantReceipt p.proposal.key p.proposal.operation
-      p.proposal.request s = .ok (some (.recorded (.granted n))) a → n = p.predecessor + 1)
-    (stable : ∀ n a, current.authority.lookupGrantReceipt p.proposal.key p.proposal.operation
-      p.proposal.request x = .ok (some (.recorded (.granted n))) a → n = p.predecessor + 1)
-    (hidden : LostReply store p.proposal p.next front p.authority p.authority first cause s t)
-    (heard : Delivered current p.proposal p.next back p.authority p.authority last x y)
-    (initial : Owner first p.next) (fresh : first.prior = none) (again : Owner last p.next) (kept : Extends (first.after p.next) last.prior)
-    (settled : Settled p store route history drained evidence u z)
-    (step : ∀ c d proposal, store.authority.resolve p.previous.key p.previous.request.claimant
-      p.predecessor proposal c = .ok .stale d → ReflectsRelease store both remaining d z) :
-    p.next.attempt.invocation = p.old.attempt.invocation ∧ p.old.attempt.number < p.next.attempt.number ∧ p.next.operation ≠ p.old.operation ∧
-    scope current = scope store ∧
-    Sent store (Protected.grpc p.authority p.proposal.request.claimant front) p.proposal p.next (p.predecessor + 1) (.error (.transport cause)) s t ∧
-    first.Handled p.next .admitted ∧ last.prior = some (.producer p.next.source) ∧
-    (∃ receipt, Sent current (Protected.grpc p.authority p.proposal.request.claimant back)
-      p.proposal p.next (p.predecessor + 1) (.ok receipt) x y ∧ receipt.value = reply) ∧
-    reply = .existing ∧ Exchange p.authority last p.next reply ∧
-    (p.previous.key, p.predecessor) ∈ both ∧ (p.previous.key, p.predecessor + 1) ∈ both ∧ withinCapacity limit charge both ∧
-    (∀ r, load charge both r = units p.previous r + load charge before r) ∧ Disposition p route history drained evidence ∧
-    (∃ xs a, store.authority.held z = .ok xs a ∧ xs.toList.toFinset = remaining) ∧ remaining = both.erase (p.previous.key, p.predecessor) ∧
-    (p.previous.key, p.predecessor + 1) ∈ remaining ∧ ∀ r, load charge remaining r = load charge before r := by
-  obtain ⟨_, invocation, higher, distinct, _⟩ := validReplacement_at p.valid
-  obtain ⟨_, result, sent, handled⟩ := lost p.replacement cut old hidden initial.1 initial.2
-  cases admitted_of_fresh fresh handled
-  have prior := kept (.producer p.next.source) (by rw [Invocation.after, fresh]; rfl)
-  obtain ⟨n, receipt, sentAgain, visible, confirmed, _, exchange⟩ := accepted
-    (client := ⟨current, Protected.grpc p.authority p.proposal.request.claimant back, x, y⟩)
-    p.replacement retry (paired _ heard again.1 again.2)
-  obtain ⟨a, _, read, _⟩ := sentAgain.2.2; cases stable n a read
-  obtain ⟨one, two, bounded, sum⟩ := overlap.charged
-  obtain ⟨_, _, disposition, c, d, proposal, resolve, release⟩ := settled
-  obtain ⟨_, after, erased, survives, restored⟩ := overlap.released overlap.lineage (step c d proposal resolve) release
-  exact ⟨invocation, higher, distinct, reopened.trans overlap.lineage.symm, sent, handled, prior,
-    ⟨receipt, sentAgain, visible⟩, handled.existing confirmed kept, exchange, one, two, bounded,
-    sum, disposition, after, erased, survives, restored⟩
 
 end Settlement
 

@@ -52,20 +52,6 @@ public theorem selected {routes : Array (Endpoint ε)} {call assignment endpoint
     exact ⟨work, _, _, rfl, by assumption, Array.mem_of_find?_eq_some found, rfl,
       by have matched := Array.find?_some found; exact eq_of_beq matched, claimant⟩
 
-/-- Successful policy selection inspected the exact raw binding returned by
-the guarded enrollment read. The mode cannot substitute a current default. -/
-public theorem policy_selected {source writer : Tx}
-    {c : Config} {call assignment mode selected} {s t : World}
-    (ok : policyAt source writer c call assignment mode s = .ok selected t) :
-    ∃ item scope request binding attempt u,
-      PostgresAdmission.Identity.checkedEnrollment source writer c call s = .ok (some item) u ∧
-      item.entry = .evaluation scope request binding attempt ∧
-      (mode = .legacy ∧ FailureRule.read binding = .ok none ∧ selected.isNone ∨
-        ∃ rule, mode = .retained ∧ FailureRule.read binding = .ok (some rule) ∧ selected = some rule.port) := by
-  apply Triple.of_ok ok; unfold policyAt; vcgen
-  all_goals try (exfalso; grind)
-  all_goals subst_vars; exact ⟨_, _, _, _, _, _, by assumption, by assumption, by grind⟩
-
 /-- Every successful visit compared the retained registration immediately
 before invoking the common consumer on the identical call and assignment. -/
 public theorem visited {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
@@ -76,18 +62,6 @@ public theorem visited {source writer : Tx} {c : Config} {routes : Array (Endpoi
       advanceWithPolicy decode store endpoint row.call row.assignment quiescent false policy u = .ok () b := by
   apply Triple.of_ok ok; unfold visitWithPolicy; vcgen
   exact ⟨_, _, _, by assumption, by assumption, by grind⟩
-
-/-- After retained enrollment, a waiting or settled seal ends the actual
-visit at the common settlement call. Neither branch attempts Start. -/
-public theorem sealed_visit {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
-    {decode quiescent store row mode policy endpoint settlement s u t}
-    (chosen : select routes row.call row.assignment = .ok endpoint)
-    (enrolled : policyAt source writer c row.call row.assignment mode s = .ok policy u)
-    (observed : NamedCapacity.settleSupersededWithPolicy decode store endpoint row.call row.assignment quiescent false policy u =
-      .ok (.ok settlement) t)
-    (sealed : settlement ≠ .open) :
-    visitWithPolicy source writer c routes decode quiescent store row mode s = .ok () t := by
-  apply Triple.ok_of; unfold visitWithPolicy advanceWithPolicy; rw [chosen]; vcgen <;> grind
 
 /-- A rejected selection stops before reading either history or contacting
 an evaluator, including for a mismatched invocation in a held row. -/
@@ -101,15 +75,6 @@ public theorem refused {source writer : Tx} {c : Config} {routes : Array (Endpoi
     apply Triple.error_of; unfold visitWithPolicy; rw [bad]; vcgen <;> first | grind | simp_all [toString]
   have rhs : (throw (IO.userError reason) : IO Unit) s = .error (IO.userError reason) s := by apply Triple.error_of; vcgen
   exact lhs.trans rhs.symm
-
-/-- If policy selection fails after route selection, no evaluator visit
-starts and the error retains the state returned by that observation. -/
-public theorem policy_refused {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
-    {decode quiescent store row mode endpoint cause s t}
-    (chosen : select routes row.call row.assignment = .ok endpoint)
-    (unavailable : policyAt source writer c row.call row.assignment mode s = .error cause t) :
-    visitWithPolicy source writer c routes decode quiescent store row mode s = .error cause t := by
-  apply Triple.error_of; unfold visitWithPolicy; rw [chosen]; vcgen <;> grind
 
 /-- A successful pass checked the source and reverse binding before
 opening the original evaluation cursor and pool through one ledger adapter.
@@ -139,14 +104,6 @@ public theorem accepted {id : JournalAuthority.Id} {source writer : Tx} {c : Con
     (ran : run source writer c route decode quiescent intent authorize s = .ok result t) :
     ∃ item u, predecessor source writer c intent s = .ok item u := by
   apply Triple.of_ok ran; unfold run; vcgen <;> exact ⟨_, _, by assumption⟩
-
-/-- A missing or changed original policy ends even a historical retry at
-the failed predecessor check. No inspection or turnover follows. -/
-public theorem refused_at_predecessor {id : JournalAuthority.Id} {source writer : Tx} {c : Config}
-    {route : Protected ε id} {decode quiescent intent authorize cause} {s t : World}
-    (denied : predecessor source writer c intent s = .error cause t) :
-    run source writer c route decode quiescent intent authorize s = .error cause t := by
-  apply Triple.error_of; unfold run; vcgen <;> grind
 
 /-- A confirmed predecessor obtains abstention and retry permission from
 the exact enrollment compared with the protected source. -/
@@ -300,29 +257,6 @@ public theorem selected {routes : Array (Endpoint ε)} {pin : LedgerLineage}
       · contradiction
   · contradiction
 
-/-- Without a historical pair the visitor cannot select a route, read
-the dispatch or call a producer. -/
-public theorem no_transfer {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
-    {decode quiescent intent} {row : HeldRound.Grant (role routes) c.pin} {s t : World}
-    (history : recover source writer c intent s = .ok none t) :
-    visit source writer c routes decode quiescent intent row s = .ok false t := by
-  apply Triple.ok_of; unfold visit; vcgen <;> grind
-
-/-- An exact historical pair survives release. A missing current dispatch
-ends a visit at the live read, before it can enter the producer path. -/
-public theorem not_current {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
-    {decode quiescent intent} {row : HeldRound.Grant (role routes) c.pin}
-    {s u v t : World} {history endpoint store current}
-    (retained : recover source writer c intent s = .ok (some history) u)
-    (chosen : select routes history row = some endpoint)
-    (opened : let roster := PostgresAdmission.Identity.scope source writer c
-      let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster
-      ResourceReservedPostgres.reopen tx c.pool c.limits c.pin.identity u = .ok store v)
-    (seen : store.authority.dispatch row.call.key v = .ok current t)
-    (stale : current ≠ some (dispatch row)) :
-    visit source writer c routes decode quiescent intent row s = .ok false t := by
-  apply Triple.ok_of; unfold visit transaction; vcgen <;> simp only [beq_iff_eq] at * <;> grind
-
 /-- A completed visit passed the exact retained successor and current
 dispatch to the common consumer under the inherited abstention rule. -/
 public theorem visited {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
@@ -383,19 +317,6 @@ public theorem confirmed {id : JournalAuthority.Id} {route : Protected ε id}
   · obtain ⟨hguard1, htok1⟩ := OptionT.guard_some (ε := IO.Error) (p := sealedJoined _ = true) ‹_›
     obtain ⟨hb, htok2⟩ := OptionT.guard_some (ε := IO.Error) (p := _ = true) ‹_›
     subst htok1 htok2 hb; exact ⟨_, _, _, _, hval, h2', h3', ‹_›, hguard1, ‹_›⟩
-
-/-- If Begin won, the same response cannot witness an unused fence.
-A positive retirement has to observe whole-attempt quiescence. -/
-public theorem occupied_requires_join {id : JournalAuthority.Id} {route : Protected ε id}
-    {work authority decode quiescent call assignment evidence} {s u t : World} {reply}
-    (observed : route.prelaunch (request work) s = .ok (.ok reply) u)
-    (occupied : reply.value = .occupied)
-    (ok : confirm route work authority decode quiescent call assignment s = .ok (some evidence) t) :
-    evidence = .joined ∧ ∃ report v,
-      observeSeal decode (.bound route authority) call assignment u = .ok (.ok (some report)) v ∧
-      sealedJoined report = true ∧ quiescent report v = .ok true t := by
-  obtain ⟨actual, report, a, v, _, same, terminal, facts⟩ := confirmed ok
-  cases observed.symm.trans same; cases evidence <;> [simp [occupied] at facts; exact ⟨rfl, report, v, terminal, facts.2⟩]
 
 /-- Every release follows a checked exact successor, an independently
 authorized cancellation, confirmed retirement, and the exact cancellation

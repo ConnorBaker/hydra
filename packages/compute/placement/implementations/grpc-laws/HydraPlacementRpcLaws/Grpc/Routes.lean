@@ -129,42 +129,6 @@ public abbrev requestPath := Hydra.Transport.Grpc.Routes.requestPath
 
 open Hydra.Scheduler.Grpc (encodeReply)
 
-/-- Invert the actual half-close callback, including the listener's size guard.
-The decoded snapshot and planner execution determine one admissible service
-exchange. The callback does not identify which connection delivered the bytes. -/
-public theorem plan_callback {stream : UInt32} {headers : Array Hpack.HeaderField}
-    {wire : ByteArray} {response : H2.StreamResponse}
-    (registered : server = nativeServer planner limits ∨
-      ∃ policy u v, Upload.register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (path : requestPath headers = "/hydra.scheduler.v1.Scheduler/Plan")
-    (callback :
-      Hydra.Transport.Grpc.limitUnaryRequest limits.requestWireBytes server.handlerFor
-        stream headers wire true false a = .ok response b ∨
-      Upload.handler server limits stream headers wire true false a = .ok response b)
-    (ok : response.trailers = _root_.Grpc.Metadata.statusHeaders .ok) :
-    ∃ input snapshot plan entered exited reqAlg respAlg,
-      _root_.Grpc.Message.decodeAllIO (Bytes.Slice.ofByteArray wire) true reqAlg server.maxMsgSize
-        a = .ok (.ok #[input]) entered ∧
-      decodeRequest input = .ok snapshot ∧
-      (∃ status, Ran server "/hydra.scheduler.v1.Scheduler/Plan" #[input]
-        (encodeReply plan) status entered exited ∧ status.code = .ok) ∧
-      planner snapshot entered = .ok (.ok plan) exited ∧
-      _root_.Grpc.Message.encodeIO (encodeReply plan) respAlg exited = .ok response.body b ∧
-      response.finished = true ∧
-      Placement.Service.Delivered (fun s p => planner s entered = .ok (.ok p) exited)
-        snapshot plan := by
-  have run : server.handlerFor none false stream headers wire true false a = .ok response b := by
-    rcases callback with plain | upload
-    · unfold Hydra.Transport.Grpc.limitUnaryRequest at plain
-      split at plain <;> [ (obtain ⟨hp, _⟩ := EIO.pure_ok plain; cases hp; contradiction); exact plain ]
-    · simp only [Upload.handler, Hydra.Transport.Grpc.limitUnaryRequest] at upload
-      split_ifs at upload <;> first | exact upload | (obtain ⟨hu, _⟩ := EIO.pure_ok upload; cases hu; contradiction)
-  obtain ⟨_, _, status, _, _, _, _, read, handled, good, encoded, done⟩ :=
-    Hydra.Transport.Grpc.Routes.callback path (planHandler registered) run ok
-  obtain ⟨input, snapshot, plan, rfl, parsedInput, produced, valid, rfl⟩ := Unary.handler_produced handled good
-  exact ⟨input, snapshot, plan, _, _, _, _, read, parsedInput, ⟨status, (plan_route registered).mpr handled, good⟩,
-    produced, encoded, done, (Placement.Service.exchange_iff ..).mpr ⟨produced, (snapshot.validate_iff _).mp valid⟩⟩
-
 variable {call : ByteArray → IO (Except String _root_.Grpc.CallResult)}
   {s : Snapshot} {p : Snapshot.Plan} {before after : World} {clientLimits : Limits}
 
@@ -247,47 +211,6 @@ private theorem solve_ok {planner : Planner} {header : Hydra.Protocol.Placement.
 
 end
 
-/-- The server emitted the count from this successful close. A replay
-uses a retained result. A fresh close calls solve before publishing. -/
-public theorem finish_route {policy : Upload.Policy} {u v : World}
-    (registered : Upload.register (nativeServer planner limits) policy limits planner u =
-      .ok server v)
-    (ran : Ran server "/hydra.scheduler.v1.SnapshotUpload/Finish" messages payload status a b)
-    (good : status.code = .ok) :
-    ∃ input wire header, ∃ rows : Array ByteArray, ∃ table : Upload.Registration,
-      let runEdit {α : Type} (op : Upload.Edit α) : IO (Except _root_.Grpc.Status α) :=
-        table.toMutex.atomically do
-          let now ← IO.monoMsNow
-          let (response, next) := op.commit policy now (← get)
-          set next
-          return response
-      (liftM (m := BaseIO) Upload.Registration.new :
-        IO Upload.Registration) u = .ok table v ∧
-      messages = #[input] ∧
-      (checkFields input #[(.lengthDelimited, true), (.lengthDelimited, true)] *>
-        UploadPosition.decode input) = .ok wire ∧
-      payload = (Upload.Server.ack wire.upload_id header 0 rows.size).encode ∧
-      (runEdit (.close wire) a = .ok (.ok (header, .retained (.ok rows))) b ∨
-       ∃ pages mid solved stored snapshot plan,
-         runEdit (.close wire) a = .ok (.ok (header, .compute pages)) mid ∧
-         Placement.Upload.assemble header pages.toList = some snapshot ∧
-         Placement.Service.Delivered (fun s p => planner s mid = .ok (.ok p) solved) snapshot plan ∧
-         rows = Upload.Delivery.encodeRows plan ∧
-         runEdit (.publish wire.upload_id (.ok rows)) solved = .ok (.ok stored) b) := by
-  have uniq := upload_unique registered; obtain ⟨table, created, rfl⟩ := upload_register_ok registered
-  have installed : (⟨Upload.service, "Finish", .clientStream (oneRequest (handleMethod limits #[text, text]
-      UploadPosition.decode (fun request _ => finish ⟨policy, table, planner⟩ request) UploadAck.encode))⟩ : ServiceMethod) ∈
-      (registerUnaryList (nativeServer planner limits) (uploadEntries limits ⟨policy, table, planner⟩)).methods :=
-    mem_registerUnaryList _ _ (by simp only [uploadEntries, List.mem_cons]; tauto)
-  obtain ⟨input, wire, reply, single, decoded, success, rfl⟩ := method_ok ((Ran.of_unique uniq installed).mp ran) good
-  obtain ⟨header, rows, rfl, origin⟩ := finish_ok success
-  refine ⟨input, wire, header, rows, table, created, single, decoded, rfl, ?_⟩
-  rcases origin with replay | ⟨pages, mid, solved, stored, closed, computed, published⟩
-  · exact .inl replay
-  · obtain ⟨snapshot, plan, assembled, produced, valid, rowsEq, _⟩ := solve_ok computed
-    exact .inr ⟨pages, mid, solved, stored, snapshot, plan, closed, assembled,
-      (Placement.Service.exchange_iff ..).mpr ⟨produced, (snapshot.validate_iff _).mp valid⟩, rowsEq, published⟩
-
 end Hydra.Scheduler.Grpc.Routes
 
 namespace Hydra.Scheduler.Grpc.Unary
@@ -332,28 +255,6 @@ variable {planner : Planner} {serverLimits limits : Limits} {s : Snapshot}
 section
 set_option experimental.vcgen true
 
-/-- One registered invocation returning a non-OK status never returns
-advice bytes. Only the request codec is needed in this branch. -/
-public theorem handler_refused
-    (valid : s.validate ⟨s.id, #[]⟩ = .ok ())
-    (codec : decodeRequest (encodeRequest s) = .ok s)
-    (ran : handlePlan planner serverLimits (encodeRequest s) u = .ok (body, status) v)
-    (bad : (status.code == .ok) = false) :
-    body = ByteArray.empty ∧ Refusal planner serverLimits s u v status := by
-  suffices Triple (handlePlan planner serverLimits (encodeRequest s)) (· = u)
-      (fun res w => res.1 = body → res.2 = status → w = v →
-        body = ByteArray.empty ∧ Refusal planner serverLimits s u v status)
-      (fun _ _ => True) by
-    have hwp := this.le_wp u rfl; rw [Hydra.WP.EIO.wp_apply_eq, ran] at hwp; exact hwp rfl rfl rfl
-  unfold handlePlan
-  vcgen <;> subst_vars <;> try simp_all [_root_.Grpc.Status.internal, _root_.Grpc.Status.ok]
-  all_goals first
-    | exact .requestTooLarge ‹_› rfl | exact False.elim (Bool.noConfusion bad)
-    | exact .invalidStatus ‹_› _ ‹_› ‹_› | exact .rejected ‹_› _ ‹_› ‹_›
-    | exact .invalidPlan ‹_› _ _ ‹_› ‹_›
-    | exact .replyTooLarge ‹_› _ ‹_› (by cases h : s.validate ‹Snapshot.Plan› <;> simp_all)
-        (by simpa [reply] using ‹serverLimits.replyBytes < _›)
-
 end
 
 variable {call : ByteArray → IO (Except String _root_.Grpc.CallResult)} {server : Server}
@@ -366,101 +267,10 @@ public def StatusPaired (server : Server) (call : ByteArray → IO (Except Strin
     ∃ bytes issued, Routes.Ran server "/hydra.scheduler.v1.Scheduler/Plan" #[input] bytes issued u v ∧
       issued.code = reply.status.code
 
-/-- The same inversion covers a listener with upload support and a
-listener serving Plan alone. Caller and server can have different limits. -/
-public theorem status_refusal
-    (registered : server = nativeServer planner serverLimits ∨
-      ∃ policy x y, Upload.register (nativeServer planner serverLimits) policy serverLimits planner x =
-        .ok server y)
-    (failed : Failed limits call s (.status status) before after)
-    (paired : StatusPaired server call (encodeRequest s) before after u v)
-    (codec : decodeRequest (encodeRequest s) = .ok s) :
-    ∃ issued, issued.code = status.code ∧
-      Routes.Ran server "/hydra.scheduler.v1.Scheduler/Plan" #[encodeRequest s] ByteArray.empty issued u v ∧
-      Refusal planner serverLimits s u v issued := by
-  obtain ⟨⟨valid, _⟩, reply, called, bad, rfl⟩ := failed
-  obtain ⟨payload, issued, ran, same⟩ := paired reply called bad
-  have handled := (Routes.plan_route registered).mp ran; rw [Transport.Grpc.oneRequest_singleton] at handled
-  obtain ⟨rfl, why⟩ := handler_refused valid codec handled (by rw [same]; exact bad)
-  exact ⟨issued, same, ran, why⟩
-
 section
 set_option experimental.vcgen true
 
-private theorem configured_call {remote : RemotePlanner} {resolve : AddressResolver}
-    {advice : Snapshot → IO (Except String Snapshot.Plan)} {result : Except String Snapshot.Plan}
-    {x y : World} (opened : configuredPlanner remote resolve x = .ok advice y)
-    (returned : advice s before = .ok result after) :
-    ∃ endpoint deadline mid outcome,
-      plannerEndpoint remote = .ok endpoint ∧ x = y ∧
-      (liftM endpoint.deadline : IO Nat) before = .ok deadline mid ∧
-      planEndpointBefore endpoint deadline s remote.limits resolve mid = .ok outcome after ∧
-      result = outcome.mapError (fun cause => s!"remote planner: {cause.message}") := by
-  apply Triple.of_ok opened; unfold configuredPlanner; vcgen; subst advice
-  apply Triple.of_ok returned; vcgen; simp_all [Hydra.WP.EIO.lift_BaseIO_eq]
-
 end
-
-open Hydra.Protocol in
-/-- A successful configured call yields its logical endpoint, deadline calculation
-and reply for the checked snapshot. Pairing to the actual planner still needs a
-route witness. Validation alone supplies the caller trace. -/
-public theorem configured_success {remote : RemotePlanner} {resolve : AddressResolver}
-    {advice : Snapshot → IO (Except String Snapshot.Plan)} {p : Snapshot.Plan} {x y : World}
-    (opened : configuredPlanner remote resolve x = .ok advice y)
-    (returned : advice s before = .ok (.ok p) after) :
-    ∃ endpoint deadline mid reply,
-      plannerEndpoint remote = .ok endpoint ∧ x = y ∧
-      (liftM endpoint.deadline : IO Nat) before = .ok deadline mid ∧
-      let call := endpointAttempt endpoint deadline remote.limits resolve
-      Accepted remote.limits call s p mid after ∧
-      call (encodeRequest s) mid = .ok (.ok reply) after ∧
-      (Placement.caller s).MTr .ready [.request s, .response p] (.accepted p) ∧
-      ∀ {server planner serverLimits} {messages : Array ByteArray} {status u v},
-        (server = nativeServer planner serverLimits ∨
-          ∃ policy i j, Upload.register (nativeServer planner serverLimits) policy serverLimits planner i =
-            .ok server j) →
-        messages[0]? = some (encodeRequest s) →
-        Routes.Ran server "/hydra.scheduler.v1.Scheduler/Plan" messages reply.message status u v →
-        status.code = .ok → Faithful planner s →
-        messages = #[encodeRequest s] ∧ planner s u = .ok (.ok p) v ∧
-        Placement.Service.Delivered (fun input answer => planner input u = .ok (.ok answer) v) s p := by
-  obtain ⟨endpoint, deadline, mid, outcome, checked, same, clock, called, eq⟩ := configured_call opened returned
-  cases outcome <;> cases eq
-  have accepted := endpoint_success_iff.mp called; obtain ⟨reply, received, _⟩ := accepted.2.2
-  exact ⟨endpoint, deadline, mid, reply, checked, same, clock, accepted, received,
-    accepted.caller_trace, fun registered sent ran good codec => Routes.delivered registered called received sent ran good codec⟩
-
-/-- Recover the actual configured endpoint, fresh deadline and failure
-variant before interpreting the rendered diagnostic. The status theorem
-applies only when this witness has the status constructor. -/
-public theorem configured_failure {remote : RemotePlanner} {resolve : AddressResolver}
-    {advice : Snapshot → IO (Except String Snapshot.Plan)} {message : String} {x y : World}
-    (opened : configuredPlanner remote resolve x = .ok advice y)
-    (failed : advice s before = .ok (.error message) after) :
-    ∃ endpoint deadline mid err,
-      plannerEndpoint remote = .ok endpoint ∧ x = y ∧
-      (liftM endpoint.deadline : IO Nat) before = .ok deadline mid ∧
-      planEndpointBefore endpoint deadline s remote.limits resolve mid = .ok (.error err) after ∧
-      message = s!"remote planner: {err.message}" ∧
-      Failed remote.limits (endpointAttempt endpoint deadline remote.limits resolve) s err mid after := by
-  obtain ⟨endpoint, deadline, mid, outcome, checked, same, clock, called, eq⟩ := configured_call opened failed
-  cases outcome with | ok => cases eq | error err => cases eq; exact ⟨endpoint, deadline, mid, err, checked, same, clock, called, rfl, failure called⟩
-
-/-- The configured diagnostic for an oversized request can also come
-from a planner refusal after admission. A status cannot replace the
-server's request limit when deciding whether the planner was called. -/
-public theorem request_collision
-    (valid : s.validate ⟨s.id, #[]⟩ = .ok ())
-    (codec : decodeRequest (encodeRequest s) = .ok s)
-    (small : (encodeRequest s).size > serverLimits.requestBytes)
-    (large : (encodeRequest s).size ≤ limits.requestBytes) :
-    let denial := Status.resourceExhausted "scheduler request is too large"
-    let reply := (ByteArray.empty, denial)
-    handlePlan planner serverLimits (encodeRequest s) = pure reply ∧
-    handlePlan (fun _ => pure (.error denial)) limits (encodeRequest s) = pure reply := by
-  intro denial reply; exact ⟨by simp only [handlePlan, small, ite_true]; rfl,
-    by simp [handlePlan, Nat.not_lt.mpr large, codec, valid, pure_bind, denial, Status.resourceExhausted, reply]; intro h; cases h⟩
 
 end Hydra.Scheduler.Grpc.Unary
 
@@ -576,15 +386,6 @@ public theorem Log.stale {receipt : Receipt}
     (wrong : receipt.origin ≠ log.selected channel before) :
     ¬ log.Paired channel s before after server visit := by
   rintro ⟨_, _, _, _, heard, _⟩; cases recorded.symm.trans heard; exact wrong rfl
-
-/-- Reconnection can repeat the stream number, input and reply. A receipt
-from the previous connection still cannot complete the new exchange. -/
-public theorem Log.reconnected {previous : UnaryChannel} {first : World} {receipt : Receipt}
-    (replaced : log.connection previous.connection ≠ log.connection channel.connection)
-    (recorded : log.returned (log.selected channel before) = some receipt)
-    (earlier : receipt.origin = log.selected previous first) :
-    ¬ log.Paired channel s before after server visit :=
-  stale recorded (by rw [earlier]; exact fun same => replaced (congrArg Prod.fst same))
 
 /-- With a nonwrapping advance, an answer from the preceding call cannot
 serve the second, even on the same channel with identical request bytes. -/

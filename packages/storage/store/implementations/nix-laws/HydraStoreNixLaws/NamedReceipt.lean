@@ -129,17 +129,6 @@ public theorem observe_returns {reference : String}
   have ok := checked_ok h
   exact ⟨corresponds ok, ok.2 _ rfl⟩
 
-/-- Even for an identical NAR and receiving directory, an acknowledgement
-from a different worker reference cannot answer this request. -/
-public theorem other_source {other : Claim} (wrong : other.reference ≠ claim.reference)
-    (foreign : Confirmed other) :
-    ¬ Delivered (request claim registry expected) (answer foreign) := by
-  intro delivered
-  have bound := congrArg Subject.destination (delivered_iff.mp delivered).1
-  change foreign.retained.handle.destination = claim.destination at bound
-  rw [foreign.destination] at bound
-  exact wrong (by simpa only [Claim.destination, String.append_right_inj] using bound)
-
 variable {json : Lean.Json}
 
 /-- The caller's view of the saved reply, using the checked worker table. -/

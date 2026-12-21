@@ -20,16 +20,6 @@ open Hydra.WP Std.WP Hydra.Semantics
 section
 set_option experimental.vcgen true
 
-/-- The guard applies even to a handle that has already passed its startup probe. -/
-public theorem resume_pinned {service : Hydra.Sql.Postgres.Service} {pin : String}
-    {history : History} {s t : World} (opened : resume service pin s = .ok history t) :
-    Pinned history service pin := by
-  unfold resume at opened
-  by_cases valid : (pin.length == 64 && (Sql.decodeBlob pin).isSome) = true
-  · rw [ite_eq_left valid] at opened
-    apply Triple.of_ok opened; vcgen; subst_vars; exact ⟨rfl, fun _ => rfl⟩
-  · rw [ite_eq_right valid] at opened; exfalso; apply Triple.of_ok opened; vcgen
-
 end
 
 /-- No intervening commit can change the target of the conditional write. -/
@@ -297,20 +287,6 @@ An error alone establishes neither abortion nor commitment. -/
 public def Aborted (history : History) (scope : String) (raw after : Raw) (op : Mutation)
     (error : IO.Error) (s t : World) : Prop :=
   after = raw ∧ history.run (op.sql scope) s = .error error t
-
-/-- An aborted INSERT leaves the occurrence state unchanged. -/
-public theorem record_aborted (journal : Journal raw state)
-    (abort : Aborted history scope raw after ⟨encodeRow row, none⟩ error s t) :
-    (history.store scope : Store I D P R).record row s = .error error t ∧
-      Represents after state := by
-  rw [record_sql journal]; exact ⟨write_error abort.2, abort.1.symm ▸ journal.represents⟩
-
-/-- An aborted UPDATE cannot settle a pending obligation. -/
-public theorem acknowledge_aborted (journal : Journal raw state)
-    (abort : Aborted history scope raw after ⟨encodeRow row, some (encode receipt)⟩ error s t) :
-    (history.store scope : Store I D P R).acknowledge row receipt s = .error error t ∧
-      Represents after state := by
-  rw [acknowledge_sql journal]; exact ⟨write_error abort.2, abort.1.symm ▸ journal.represents⟩
 
 /-- After the first receipt committed without a reply, a replacement
 starting at the retained table can only replay that receipt or refuse a

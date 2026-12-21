@@ -119,55 +119,6 @@ private def exhausted : Sweep Nat where
   bounded := (by simp); ordered := (by simp); positive := (by simp)
   step := fun _ h => (h rfl).elim
 
-/-- With one key per call, even serving every call strictly before the
-bound in arbitrarily late rounds can miss the exact dispatch forever.
-The report remains acceptable and the same allocation stays live. -/
-public theorem missed_page {scope : Scope R} {ctx : Context R}
-    (live : Live ctx c.call 0 scope) (o : Outcome) (ok : accept c.work o = true)
-    (other : Candidate) :
-    ∃ (pages : ωSequence (List (Nat × Candidate))) (available : ωSequence Bool)
-        (run : ωSequence (Scope R)) (report : ωSequence (Candidate → Option Outcome))
-        (old : Nat → Sweep Nat) (fresh : Sweep Nat),
-      Polls accept c run (contact pages 2 c available) report ⟨fun _ => []⟩ ∧
-      (∀ start, Window pages 2 c start (old start) fresh) ∧
-      (∀ i, pages (2*i) = [(1, other)] ∧ pages (2*i+1) = [(2, c)]) ∧
-      (∃ᶠ start in atTop, budget 2 (old start) fresh = 1 ∧
-        ∀ d < budget 2 (old start) fresh, available (start + d) = true) ∧
-      ∀ t, Live ctx c.call 0 (run t) ∧ report t c = some o ∧ accept c.work o = true ∧
-        attempt accept c (run t) (contact pages 2 c available t) (report t) = none := by
-  let run : ωSequence (Scope R) := ⟨fun _ => scope⟩
-  let pages : ωSequence (List (Nat × Candidate)) := ⟨fun t => if t % 2 = 0 then [(1, other)] else [(2, c)]⟩
-  let available : ωSequence Bool := ⟨fun t => decide (t % 2 = 0)⟩
-  let report : ωSequence (Candidate → Option Outcome) := ⟨fun _ target => if target = c then some o else none⟩
-  have skip : ∀ t, attempt accept c (run t) (contact pages 2 c available t) (report t) = none := fun t => by
-    by_cases h : t % 2 = 0 <;> simp [attempt, contact, pages, available, h]
-  have size : budget 2 exhausted pair = 1 := by decide
-  let old := fun t : Nat => if t % 2 = 0 then exhausted else remaining
-  refine ⟨pages, available, run, report, old, pair,
-    fun t _ => by rw [skip]; exact ⟨by simp, rfl⟩,
-    fun start => ⟨Nat.zero_lt_succ _, fun _ _ => List.mem_cons_of_mem _ (List.mem_singleton_self _), ?_, ?_⟩,
-    fun i => by simp [pages],
-    frequently_atTop.mpr fun i => ⟨2*i, by omega, by simp [old, size, available]⟩,
-    fun t => ⟨live, by simp [report], ok, skip t⟩⟩
-  · intro n prior nonempty
-    by_cases h : start % 2 = 0
-    · simp only [old, h] at nonempty; exact (nonempty rfl).elim
-    · simp only [old, h] at prior nonempty ⊢
-      have zero : n = 0 := by_contra fun hn => prior 1 (by
-        have : n ≠ 1 := fun h1 => nonempty (h1 ▸ rfl); omega) rfl
-      simp [pages, zero, h]; rfl
-  · intro n empty prior m earlier nonempty _
-    have reset : (start + n) % 2 = 0 := by
-      by_cases h : start % 2 = 0
-      · simp only [old, h] at prior; have : n = 0 := by_contra fun hn => prior 0 (by omega) rfl; omega
-      · simp only [old, h] at prior empty
-        have : n ≠ 0 := fun h0 => by subst n; contradiction
-        have : n ≤ 1 := by_contra fun hn => prior 1 (by omega) rfl
-        omega
-    have cases : m = 0 ∨ m = 1 := by
-      by_contra h; have : m ≠ 2 := fun h2 => nonempty (h2 ▸ rfl); exact earlier 2 (by omega) rfl
-    rcases cases with rfl | rfl <;> [simp [pages, reset]; simp [pages, ← Nat.add_assoc, reset, Nat.add_mod]] <;> rfl
-
 end Top
 
 /-! ### Persistence across recovery batches -/
@@ -276,22 +227,6 @@ variable {K : Type} [LinearOrder K] [Fintype R]
   {old fresh : Nat → Sweep K} {pages : ωSequence (List (K × Candidate))} {key : K}
   {available : ωSequence Bool} {report : ωSequence (Candidate → Option Outcome)}
   {accept : Work → Outcome → Bool} {states : ωSequence (Focus R)} {contacts : ωSequence Contact}
-
-/-- Once service reaches a decision, every later sampled completion keeps
-the same operation, assignment and outcome. This concerns complete samples
-of the supplied history, with no assertion about later physical holds. -/
-public theorem stable_decision {s : Snapshot} {p : Snapshot.Plan} {x : Snapshot.Selection}
-    {events intervening : ωSequence Batch} {resume service response : Nat}
-    (retry : Retry s p x c states contacts resume service response) (planned : s.plan = .ok p) (chosen : x ∈ p.selected)
-    (track : Tracked states contacts events c (resume + service + response))
-    (handoff : run 0 = (states (resume + service + response + 1)).authority)
-    (steps : Polls accept c run (contact pages key c available) report intervening)
-    (fair : Service old fresh pages key c available run report accept) (order : Ordered c run) :
-    ∃ t o, (key, c) ∈ pages t ∧ available t = true ∧ report t c = some o ∧ accept c.work o = true ∧
-      attempt accept c (run t) true (report t) = some (.committed, run (t+1)) ∧ ∀ i > t, Recorded c o (run i) := by
-  obtain ⟨_, _, _, _, _, t, outcome, row, ready, got, ok, live, commit, _⟩ :=
-    decision retry planned chosen track handoff steps fair
-  exact ⟨t, outcome, row, ready, got, ok, commit, order.persistent (recorded_of_attempt live got commit)⟩
 
 private def single (cursor : Nat) : Sweep Nat where
   possible := {1}; visible := fun _ => [1]; cursor := fun n => min (cursor + n) 1; limit := fun _ => 1

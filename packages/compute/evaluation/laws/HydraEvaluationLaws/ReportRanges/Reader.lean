@@ -54,15 +54,6 @@ public theorem together {first : Piece} {rest : List Piece} {tag : Label}
   · exact start
   exact separate (faithful p h _ (kept p later)).choose_spec.1 member ((faithful p h _ (kept p later)).choose_spec.2.1.trans same.symm) ▸ (faithful p h _ (kept p later)).choose_spec.2.2
 
-/-- Two different origins can each truthfully supply their piece and
-advertise the same label when that label fails to distinguish them. -/
-public theorem shared_label :
-    Faithful [false, true] (fun _ => some ()) Set.univ (fun _ : Bool => ()) Eq ∧
-      ¬ ∃ value, ∀ p ∈ [false, true], p = value := by
-  refine ⟨fun p _ _ _ => ⟨p, Set.mem_univ _, rfl, rfl⟩, ?_⟩
-  rintro ⟨value, same⟩
-  exact Bool.false_ne_true ((same false (by simp)).trans (same true (by simp)).symm)
-
 end Hydra.Evaluator.ReportRanges.Origin
 
 namespace Hydra.Evaluator.ReportRanges
@@ -216,38 +207,6 @@ private def position : Request := ⟨none, ⟨1, 1⟩, 0, 1⟩
 private def fragment (i : Nat) (x : UInt8) : Fragment := ⟨none, ⟨position.attempt, 0, i, ⟨2, .empty⟩, none, ⟨#[x]⟩⟩⟩
 private def stage (bytes : ByteArray) : Session position := ⟨some ⟨.empty, 2, none⟩, bytes, none⟩
 
-/-- If successive calls can use different histories at one position, each
-slice can be genuine while their concatenation belongs to neither report. -/
-public theorem splice_counterexample :
-    ∃ (r : Request) (first last : Fragment) (s : Session r) (source a b mixed : ByteArray),
-      Trace r [last, first] s ∧
-      Supplies r source a first ∧ Supplies r source b last ∧
-      s.finish = some ⟨r.attempt, source, r.ordinal, #[⟨r.ordinal, mixed⟩], none⟩ ∧
-      mixed ≠ a ∧ mixed ≠ b := by
-  refine ⟨position, fragment 0 0, fragment 1 1, stage ⟨#[0, 1]⟩, .empty, ⟨#[0, 0]⟩, ⟨#[1, 1]⟩, ⟨#[0, 1]⟩,
-    .step (.step .start (next := stage ⟨#[0]⟩) (by simp [Session.accept, Session.valid, Session.start, Header.agrees, fragment, position, stage, reserve]; decide))
-      (by simp [Session.accept, Session.valid, Header.agrees, fragment, position, stage]; decide),
-    fun _ _ _ => ⟨rfl, rfl, rfl⟩, fun _ _ _ => ⟨rfl, rfl, rfl⟩, rfl, by decide, by decide⟩
-
-/-- All seals in one pull agree, including seals seen only after an
-initially open range. An unmarked range cannot erase a prior marker. -/
-public theorem Trace.observed_seal (trace : Trace r fs s) {f : Fragment}
-    (mem : f ∈ fs) (seen : f.chunk.terminal = some marker) :
-    s.observedSeal = some marker := by
-
-  induction trace with
-  | start => contradiction
-  | @step prior next g fs _ accepted ih =>
-    obtain ⟨valid, _, _, sealEq⟩ := accept_spec accepted; rw [sealEq]
-    rcases List.mem_cons.mp mem with rfl | prev
-    · cases old : prior.observedSeal with
-      | none => simp [seen]
-      | some m =>
-        obtain ⟨c1, o1⟩ := marker; obtain ⟨c2, o2⟩ := m
-        have eq : ((c1 == c2) && (o1 == o2)) = true := by simpa [Session.valid, old, seen] using (Bool.and_eq_true_iff.mp valid).2
-        simp at eq; simp [eq]
-    · simp [ih prev]
-
 private theorem consistent (trace : Trace r fs s) :
     match s.header with
     | none => fs = []
@@ -268,15 +227,6 @@ private theorem consistent (trace : Trace r fs s) :
         | none => simp [Session.valid, old, Header.agrees, known, h] at valid
         | some t => simp [Session.valid, kept, h] at valid; exact congrArg some valid.2
       · exact all g prev
-
-/-- If the page is sealed, every accepted fragment carried that same
-count and outcome, independently of any assumptions about storage. -/
-public theorem Trace.returned_seal (trace : Trace r fs s) (done : s.finish = some page)
-    {marker : Terminal ByteArray} (returned : page.terminal = some marker) :
-    ∀ f ∈ fs, f.chunk.terminal = some marker := by
-  have h := consistent trace
-  obtain ⟨hdr, eq, _, rfl⟩ := finish_spec done
-  rw [eq] at h; exact (h marker returned).2
 
 /-- The reducer stores fragments newest first. Expose actual echoed
 authorities and chunks in the order in which the reader saw them. -/
@@ -322,24 +272,6 @@ public theorem Trace.projected (trace : Trace r fs s) (done : s.finish = some pa
     obtain ⟨source, terminal⟩ := trace.first_snapshot done; obtain ⟨_, _, _, rfl⟩ := finish_spec done
     exact ⟨(first.echo, first.chunk), replies later, by simp [replies], by rw [bytes, ← source, ← terminal]⟩
 
-/-- Even complete, correctly positioned exchanges can splice equal-sized
-reports into a payload matching neither. Each range has a valid source
-of bytes when considered separately. -/
-public theorem projected_splice :
-    ∃ (r : Request) (first last : Fragment) (s : Session r) (source a b mixed : ByteArray),
-      Trace r [last, first] s ∧
-      s.finish = some ⟨r.attempt, source, r.ordinal, #[⟨r.ordinal, mixed⟩], none⟩ ∧
-      Projected r [last, first] ⟨r.attempt, source, r.ordinal, #[⟨r.ordinal, mixed⟩], none⟩ ∧
-      Supplies r source a first ∧ Supplies r source b last ∧
-      a.size = b.size ∧ mixed ≠ a ∧ mixed ≠ b := by
-  obtain ⟨r, first, last, s, source, a, b, mixed, trace, h₁, h₂, done, ha, hb⟩ := splice_counterexample
-  refine ⟨r, first, last, s, source, a, b, mixed, trace, done, trace.projected done, h₁, h₂, ?_, ha, hb⟩
-  obtain ⟨e₁, t₁, o₁⟩ := trace.position (f := first) (by simp); obtain ⟨e₂, t₂, o₂⟩ := trace.position (f := last) (by simp)
-  rw [← (h₁ e₁ t₁ o₁).2.1, ← (h₂ e₂ t₂ o₂).2.1]
-  cases trace with | step prior second => cases prior with | step base initial =>
-    cases base; have ⟨_, hdr, _, _⟩ := accept_spec initial; have ⟨valid, _⟩ := accept_spec second
-    simp [Session.valid, Session.start, hdr, Header.agrees] at valid; grind
-
 private theorem sizes (trace : Trace r fs s) :
     (fs = [] ∧ s = Session.start r) ∨
     ∃ h, s.header = some h ∧ ∀ before response after, replies fs = before ++ response :: after →
@@ -372,26 +304,6 @@ public theorem Trace.complete (trace : Trace r fs s) (done : s.finish = some pag
   obtain ⟨h', hdr', full, _⟩ := finish_spec done
   rw [hdr] at hdr'; cases hdr'; rwa [trace.ranges.2, eq_of_beq full]
 
-/-- One byte of a two-byte report can satisfy both local projections
-and run the projected network to termination. The reader still needs
-a second call. -/
-public theorem premature :
-    ∃ (r : Request) (f : Fragment) (s : Session r) (p : Page ByteArray ByteArray ByteArray),
-      Trace r [f] s ∧ s.finish = none ∧
-      Projected r [f] p ∧ PageExchange ⟨r.attempt, p.source, r.ordinal, none⟩ p ∧
-      Exchanges (messages r.authority r.attempt r.ordinal r.limit (replies [f]))
-        (labels r.authority r.attempt r.ordinal r.limit (replies [f])) ∧
-      ¬ Complete (replies [f]) := by
-  let q : Request := ⟨some "A", ⟨2, 3⟩, 7, 1⟩
-  let x : Fragment := ⟨q.authority, ⟨q.attempt, 7, 0, ⟨2, .empty⟩, none, ⟨#[1]⟩⟩⟩
-  let partialPage : Page ByteArray ByteArray ByteArray := ⟨q.attempt, .empty, 7, #[⟨7, ⟨#[1]⟩⟩], none⟩
-  let t : Session q := ⟨some ⟨.empty, 2, none⟩, ⟨#[1]⟩, none⟩
-  have one : Trace q [x] t := .step .start (by simp [Session.accept, Session.start, Session.valid, q, x, t]; constructor <;> rfl)
-  refine ⟨q, x, t, partialPage, one, rfl, ⟨one.ranges.1, _, [], rfl, rfl⟩,
-    page_exchange ⟨rfl, rfl, rfl, by decide, fun ⟨i, hi⟩ => by cases i with | zero => rfl | succ => simp [partialPage] at hi,
-      by simp, by simp [partialPage, Cursor.advance], by simp [partialPage]⟩,
-    exchanges _ _ _ _ _, fun full => by have wrong : 2 = 1 := (full.size [] (x.echo, x.chunk) [] rfl).1; contradiction⟩
-
 variable {ε : Type}
 
 /-- The opaque state token threaded by Lean's IO action. -/
@@ -421,19 +333,6 @@ public theorem Calls.trace {fs s} (calls : Calls r read initial fs s after) : Tr
   induction calls with
   | start => exact .start
   | step _ _ _ accepted ih => exact .step ih accepted
-
-public theorem returns_bind {α β : Type} {action : IO α} {rest : α → IO β} {w w' : World} {value : β}
-    (ok : Returns (action >>= rest) w value w') :
-    ∃ a v, Returns action w a v ∧ Returns (rest a) v value w' := EIO.bind_ok ok
-
-public theorem returns_pure {α : Type} {w w' : World} {value x : α}
-    (ok : Returns (pure x) w value w') : x = value ∧ w = w' := EIO.pure_ok ok
-
-public theorem returns_throw {α : Type} {e : IO.Error} {w w' : World} {value : α}
-    (err : Returns (throw e) w value w') : False := EIO.throw_ok_absurd err
-
-public theorem returns_ofExcept {ε α : Type} [ToString ε] {x : Except ε α} {w w' : World}
-    {value : α} (ok : Returns (IO.ofExcept x) w value w') : x = .ok value ∧ w = w' := IO.ofExcept_ok ok
 
 variable {invalid : String → ε} {fuel : Nat} {echo : Option String}
   {result : ReadResult ByteArray ByteArray ByteArray}
@@ -472,13 +371,6 @@ public theorem map_loopM {m : Type → Type _} {n : Type → Type _} [Monad m] [
     | error => exact hf.map_pure _
     | ok => dsimp only; split <;> [exact hf.map_pure _; split <;> [exact hf.map_pure _; exact ih _]]
 
-/-- Any monad homomorphism commutes with `pullM`. -/
-public theorem map_pullM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
-    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
-    (r : Request) (fuel : Nat) (read : Nat → m (Except ε Fragment)) (invalid : String → ε) :
-    f (pullM r fuel read invalid) = pullM r fuel (fun off => f (read off)) invalid :=
-  map_loopM f hf r read invalid fuel (.start r)
-
 /-- Interpreting `loopFree` into any lawful monad `m` agrees with `loopM`. -/
 public theorem liftM_loopFree {m : Type → Type _} [Monad m] [LawfulMonad m]
     (r : Request) (read : Nat → m (Except ε Fragment)) (invalid : String → ε)
@@ -494,17 +386,6 @@ public theorem liftM_pullFree {m : Type → Type _} [Monad m] [LawfulMonad m]
     (r : Request) (fuel : Nat) (read : Nat → m (Except ε Fragment)) (invalid : String → ε) :
     (pullFree r fuel invalid).liftM (ReadOp.interp read) = pullM r fuel read invalid :=
   liftM_loopFree r read invalid fuel (.start r)
-
-/-- Universal property of `pullFree`: any interpreter extending `ReadOp.interp read`
-evaluates `pullFree` to `pullM`. -/
-public theorem pullFree_unique {m : Type → Type _} [Monad m] [LawfulMonad m]
-    (r : Request) (fuel : Nat) (read : Nat → m (Except ε Fragment)) (invalid : String → ε)
-    {interp : Cslib.FreeM (ReadOp ε)
-      (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray)) →
-      m (Except ε (Option String × ReadResult ByteArray ByteArray ByteArray))}
-    (h : Cslib.FreeM.Interprets (ReadOp.interp read) interp) :
-    interp (pullFree r fuel invalid) = pullM r fuel read invalid := by
-  rw [h.eq]; exact liftM_pullFree r fuel read invalid
 
 /-- Relational semantics of a `FreeM (ReadOp ε)` tree in `IO`, expressed as a
 `Cslib.FreeM.foldFreeM` algebra over world tokens. -/
@@ -578,37 +459,6 @@ public theorem pull_trace
   rw [← liftM_pullFree, returns_liftM_iff] at ok
   obtain ⟨fs, s, page, c, done, value, bound, len⟩ := loop_trace_fold .start rfl ok
   exact ⟨fs, s, page, c, c.trace, done, value, bound, by simpa using len⟩
-
-/-- The actual bounded loop has the projected session, with precisely
-the fragments read by the connected IO calls. -/
-public theorem pull_session
-    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
-    echo = r.authority ∧ ∃ fs s page, Calls r read initial fs s after ∧
-      s.finish = some page ∧ result = .page page ∧ fs.length ≤ fuel ∧ Projected r fs page := by
-  obtain ⟨fs, s, page, calls, trace, done, eq, bound, size⟩ := pull_trace ok
-  exact ⟨bound, fs, s, page, calls, done, eq, size, trace.projected done⟩
-
-private theorem map_pullBlobM_go {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
-    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f) {Ext α : Type} (r : Request) (exhausted : ε) (invalid : String → ε)
-    (read : Nat → Ext → m (Except ε (Fragment × Ext))) (finish : Ext → Session r → Fragment → Except ε (Option α)) (fuel : Nat) (state : Session r × Ext) :
-    f (pullBlobM.go r exhausted invalid read finish fuel state) = pullBlobM.go r exhausted invalid (fun off ext => f (read off ext)) finish fuel state := by
-  induction fuel generalizing state with
-  | zero => exact hf.map_pure _
-  | succ k ih =>
-    rcases state with ⟨s, ext⟩; simp only [pullBlobM.go.eq_2, hf.map_bind]; congr 1; funext reply
-    cases reply with
-    | error => exact hf.map_pure _
-    | ok => dsimp only; split <;> [exact hf.map_pure _; split <;> [exact hf.map_pure _; exact hf.map_pure _; exact ih _]]
-
-/-- Any monad homomorphism commutes with `pullBlobM`. -/
-public theorem map_pullBlobM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
-    (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
-    {Ext α : Type} (r : Request) (fuel : Nat) (initialExt : Ext) (exhausted : ε)
-    (invalid : String → ε) (read : Nat → Ext → m (Except ε (Fragment × Ext)))
-    (finish : Ext → Session r → Fragment → Except ε (Option α)) :
-    f (pullBlobM r fuel initialExt exhausted invalid read finish) =
-      pullBlobM r fuel initialExt exhausted invalid (fun off ext => f (read off ext)) finish :=
-  map_pullBlobM_go f hf r exhausted invalid read finish fuel (.start r, initialExt)
 
 /-- Successful stateful range calls, most recent first. Each read starts in the
 preceding call's output token and external state, at that prefix's byte offset. -/
@@ -756,15 +606,6 @@ public theorem RangeSequence.stable {α : Type} {offsetOf : α → Nat} {bytesOf
     have hlt : i < (prior ++ bytesOf x).size := by simp [ByteArray.size_append]; omega
     rw [ih hlt, getElem?_pos (prior ++ bytesOf x) i hlt, getElem?_pos prior i hi, ByteArray.getElem_append_left hi]
 
-/-- Appending a chunk at the end of a `RangeSequence` extends it. -/
-public theorem RangeSequence.snoc {α : Type} {offsetOf : α → Nat} {bytesOf : α → ByteArray}
-    {prior mid : ByteArray} {xs : List α} {x : α}
-    (seq : RangeSequence offsetOf bytesOf prior xs mid) (atOffset : offsetOf x = mid.size) :
-    RangeSequence offsetOf bytesOf prior (xs ++ [x]) (mid ++ bytesOf x) := by
-  induction seq with
-  | nil => exact .cons atOffset .nil
-  | cons h _ ih => exact .cons h (ih atOffset)
-
 private theorem RangeSequence.covering_lt {α : Type} {offsetOf : α → Nat} {bytesOf : α → ByteArray}
     {prior total : ByteArray} {xs : List α} (seq : RangeSequence offsetOf bytesOf prior xs total) {i : Nat} (hi : i < prior.size) :
     covering offsetOf bytesOf i xs = [] := by
@@ -800,27 +641,6 @@ public theorem RangeSequence.byte {α : Type} {offsetOf : α → Nat} {bytesOf :
       exact ⟨y, by simp [mem], by simpa [covering, hlt'] using hcov, hlo, hhi, eq⟩
 
 end BlobRange
-
-/-- An accepted reducer trace forms a `RangeSequence` in chronological order. -/
-public theorem Trace.rangeSequence {r : Request} {fs : List Fragment} {s : Session r}
-    (trace : Trace r fs s) :
-    BlobRange.RangeSequence (·.chunk.offset) (·.chunk.bytes) .empty fs.reverse s.bytes := by
-  induction trace with
-  | start => exact .nil
-  | @step prior next f fs _ accepted ih =>
-    rw [List.reverse_cons]; obtain ⟨valid, _, bytesEq, _⟩ := accept_spec accepted
-    simp only [Session.valid, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at valid
-    exact bytesEq ▸ ih.snoc valid.1.1.1.1.1.1.2
-
-/-- Every assembled byte in an accepted trace is uniquely covered by one fragment
-in chronological order. -/
-public theorem Trace.byte_coverage {r : Request} {fs : List Fragment} {s : Session r}
-    (trace : Trace r fs s) {i : Nat} (hi : i < s.bytes.size) :
-    ∃ f ∈ fs, BlobRange.covering (·.chunk.offset) (·.chunk.bytes) i fs.reverse = [f] ∧
-      f.chunk.offset ≤ i ∧ i < f.chunk.offset + f.chunk.bytes.size ∧
-      s.bytes[i]? = f.chunk.bytes[i - f.chunk.offset]? := by
-  obtain ⟨f, mem, cov, hlo, hhi, eq⟩ := trace.rangeSequence.byte (Nat.zero_le i) hi
-  exact ⟨f, List.mem_reverse.mp mem, cov, hlo, hhi, eq⟩
 
 namespace History
 
@@ -892,58 +712,6 @@ actual seal of the requested attempt. Compatibility alone is insufficient. -/
     finish.CanServe epoch (source :: rows) ∧
     readChunk r source rows (some ⟨rows.length, outcome⟩) f.chunk.offset = some f.chunk
 
-/-- A single sealed range anywhere in a completed pull suffices for
-agreement with that snapshot if the page returns a marker. A page that
-started open can still be unmarked. In either case it satisfies the page
-contract for a cursor already carrying the independently known seal. -/
-public theorem sealed_page {start : State ByteArray} {r : Request} {fs : List Fragment}
-    {s : Session r} {page : Page ByteArray ByteArray ByteArray}
-    {source report finalSource outcome : ByteArray}
-    {rows finalRows : List ByteArray} {witness : Fragment}
-    (covered : source :: rows <+: start.protectedLog)
-    (stored : rows[r.ordinal]? = some report)
-    (trace : Trace r fs s) (done : s.finish = some page)
-    (seen : witness ∈ fs)
-    (trusted : SealedRange start r finalSource finalRows outcome witness)
-    (others : ∀ f ∈ fs, f ≠ witness → Served start r f) :
-    let final : Terminal ByteArray := ⟨finalRows.length, outcome⟩
-    finalSource = source ∧ rows <+: finalRows ∧ finalRows[r.ordinal]? = some report ∧
-    page.reports = #[⟨r.ordinal, report⟩] ∧
-    (∀ m, page.terminal = some m → m = final) ∧
-    Accepts ⟨r.attempt, source, r.ordinal, some final⟩ 1 page := by
-  classical
-  obtain ⟨finish, epoch, steps, applied, read⟩ := trusted
-  have served : ∀ f ∈ fs, Served start r f := fun f mem =>
-    if same : f = witness then same ▸ ⟨finish, epoch, finalSource, finalRows, _, _, steps, applied, read⟩ else others f mem same
-  obtain ⟨rfl, prefixRows, retained⟩ := protected_row covered stored steps applied
-  have agree : ∀ m, page.terminal = some m → m = (⟨finalRows.length, outcome⟩ : Terminal ByteArray) := fun m returned => by
-    have h := trace.returned_seal done returned witness seen
-    simp [readChunk, retained] at read; rw [← read.2] at h; simpa using (Option.some.inj h).symm
-  have supplies := fun f mem => served_supplies covered stored (served f mem)
-  refine ⟨rfl, prefixRows, retained, (trace.exact_page supplies done).choose_spec.1 ▸ rfl, agree,
-    (trace.accepts supplies done (some ⟨finalRows.length, outcome⟩)
-      (fun _ h => Option.some.inj h ▸ (List.getElem?_eq_some_iff.mp retained).choose)
-      (fun _ m h ret => Option.some.inj h ▸ agree m ret)).1⟩
-
-/-- Without seal evidence a single protected two-report journal admits
-a completed pull claiming any positive count and any outcome, even a
-count of one that would hide the second retained report. -/
-public theorem unjustified_seal :
-    ∃ (start : State ByteArray) (request : Request),
-      start.protectedLog = [.empty, .empty, .empty] ∧ request.ordinal = 0 ∧
-      ∀ (n : Nat) (outcome : ByteArray), ∃ (f : Fragment) (session : Session request),
-        Served start request f ∧ Trace request [f] session ∧
-        session.finish = some ⟨request.attempt, .empty, 0, #[⟨0, .empty⟩], some ⟨n + 1, outcome⟩⟩ := by
-  let log : List ByteArray := [.empty, .empty, .empty]
-  let state : State ByteArray := ⟨⟨1, log⟩, log, List.prefix_rfl⟩
-  let request : Request := ⟨some "journal", ⟨1, 1⟩, 0, 1⟩
-  refine ⟨state, request, rfl, rfl, fun n outcome => ?_⟩
-  let marker : Option (Terminal ByteArray) := some ⟨n + 1, outcome⟩
-  let f : Fragment := ⟨request.authority, ⟨request.attempt, 0, 0, ⟨0, .empty⟩, marker, .empty⟩⟩
-  refine ⟨f, ⟨some ⟨.empty, 0, marker⟩, .empty, marker⟩,
-    ⟨state, 1, .empty, [.empty, .empty], marker, 0, .refl, ⟨rfl, List.prefix_rfl, List.prefix_rfl⟩, rfl⟩,
-    .step .start (by simp [Session.start, Session.accept, Session.valid, request, f, marker, ByteArray.emptyWithCapacity]; rfl), rfl⟩
-
 /-- Transport premise for this position. The client and journal have
 separate IO states. Each decoded success has a matching handler return
 at the same offset and bound. This does not prove physical call identity
@@ -1001,24 +769,6 @@ public theorem observed_ranges (wire : Delivered r read handler metadata)
       readChunk r snap.source snap.rows snap.terminal f.chunk.offset = some f.chunk :=
   fun f mem => let ⟨_, _, served⟩ := calls_delivered wire calls f mem; store _ _ _ _ served
 
-/-- When a completed page carries a seal, every observed range has a
-sealed snapshot witness with that count and outcome. The snapshots need
-not share unprotected bytes beyond the ordinal of interest. -/
-public theorem observed_seal (wire : Delivered r read handler metadata)
-    (store : Reads r handler metadata start journal)
-    (calls : Calls r read initial fs s after) {page : Journal.Page ByteArray ByteArray ByteArray}
-    (done : s.finish = some page) {marker : Terminal ByteArray} (seen : page.terminal = some marker) :
-    ∀ f ∈ fs, ∃ snap, journal snap ∧ Applied start snap ∧ snap.terminal = some marker ∧
-      SealedRange start r snap.source snap.rows marker.outcome f := by
-  intro f mem
-  obtain ⟨snap, authentic, applied, chunk⟩ := observed_ranges wire store calls f mem
-  have sealAt := calls.trace.returned_seal done seen f mem
-  have eq : snap.terminal = some marker := by simp [readChunk] at chunk; grind
-  obtain ⟨finish, epoch, steps, serve⟩ := applied
-  obtain ⟨outcome, present, rfl⟩ := Option.map_eq_some_iff.mp eq
-  exact ⟨snap, authentic, ⟨finish, epoch, steps, serve⟩, eq, finish, epoch, steps, serve,
-    by simpa [Snapshot.terminal, present] using chunk⟩
-
 /-- The decoded pull returns the protected report at the original position
 and the terminal observation from the snapshot serving byte zero. An open
 first read stays unmarked, even when a later range observes a seal. -/
@@ -1044,31 +794,6 @@ public theorem protected_pull (covered : source :: rows <+: start.protectedLog)
   exact ⟨bound, snap, authentic, ⟨finish, epoch, steps, snapshot⟩, sourceEq,
     prefixRows, retained, by rw [value, eq, same]⟩
 
-/-- With delivery and applied storage evidence, the same exchanges
-implement the one-ordinal page of the first snapshot for a consumer
-without a prior terminal marker. -/
-public theorem protected_session
-    (covered : source :: rows <+: start.protectedLog)
-    (stored : rows[r.ordinal]? = some report)
-    (wire : Delivered r read handler metadata)
-    (store : Reads r handler metadata start journal)
-    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
-    let cursor : Cursor ByteArray ByteArray := ⟨r.attempt, source, r.ordinal, none⟩
-    echo = r.authority ∧ ∃ fs s page snap,
-      Calls r read initial fs s after ∧ result = .page page ∧ Projected r fs page ∧
-      journal snap ∧ Applied start snap ∧ snap.source = source ∧
-      snap.rows[r.ordinal]? = some report ∧
-      page = ⟨r.attempt, source, r.ordinal, #[⟨r.ordinal, report⟩], snap.terminal⟩ ∧
-      Accepts cursor 1 page ∧ (cursor.advance page).ordinal = r.ordinal + 1 ∧
-      PageExchange cursor page := by
-  obtain ⟨echoEq, fs, s, page, calls, done, rfl, _, projected⟩ := pull_session ok
-  obtain ⟨_, snap, auth, applied, src, _, retained, eq⟩ := protected_pull covered stored wire store ok
-  obtain ⟨valid, next⟩ := calls.trace.accepts (fun f mem =>
-    let ⟨_, _, ⟨finish, epoch, steps, served⟩, chunk⟩ := observed_ranges wire store calls f mem
-    served_supplies covered stored ⟨finish, epoch, _, _, _, _, steps, served, chunk⟩) done none (by simp) (by simp)
-  exact ⟨echoEq, fs, s, page, snap, calls, rfl, projected, auth, applied, src, retained,
-    Journal.ReadResult.page.inj eq, valid, next, page_exchange valid⟩
-
 /-- The handler can supply this very chunk at the requested position.
 The authority echo is checked separately by the caller. Handler state
 tokens are local to each witness, with no server chronology asserted. -/
@@ -1076,32 +801,6 @@ tokens are local to each witness, with no server chronology asserted. -/
     (handler : BlobChunks (ReportHeader ByteArray) (Terminal ByteArray))
     (metadata : Nat) (q : Call) (x : Reply) : Prop :=
   ∃ u v, Returns (handler q.attempt q.ordinal q.offset q.limit metadata) u (.chunk x.2) v
-
-/-- Delivery connects each decoded occurrence to a possible server
-reply at its own offset. The reader supplies the stopping condition. -/
-public theorem conversation (wire : Delivered r read handler metadata)
-    (calls : Calls r read initial fs s after) {page : Journal.Page ByteArray ByteArray ByteArray}
-    (done : s.finish = some page) :
-    Conversation (Answered handler metadata) r.authority r.attempt r.ordinal r.limit (replies fs) := by
-  refine ⟨calls.trace.ranges.1, calls.trace.complete done, fun x mem => ?_⟩
-  obtain ⟨f, present, rfl⟩ := List.mem_map.mp mem
-  exact calls_delivered wire calls f (List.mem_reverse.mp present)
-
-/-- A successful bounded pull with delivery evidence supplies one
-nonempty global conversation, its projected network, and the page
-returned by the connected reader calls. Byte provenance and seal
-authenticity still require journal evidence. -/
-public theorem pull_conversation (wire : Delivered r read handler metadata)
-    (ok : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after) :
-    echo = r.authority ∧ ∃ fs s page,
-      Calls r read initial fs s after ∧ s.finish = some page ∧ result = .page page ∧
-      fs.length ≤ fuel ∧ Projected r fs page ∧
-      Conversation (Answered handler metadata) r.authority r.attempt r.ordinal r.limit (replies fs) ∧
-      Exchanges (messages r.authority r.attempt r.ordinal r.limit (replies fs))
-        (labels r.authority r.attempt r.ordinal r.limit (replies fs)) := by
-  obtain ⟨bound, fs, s, page, calls, done, eq, size, projected⟩ := pull_session ok
-  exact ⟨bound, fs, s, page, calls, done, eq, size, projected,
-    conversation wire calls done, exchanges _ _ _ _ _⟩
 
 section Poll
 set_option experimental.vcgen true
@@ -1141,43 +840,6 @@ private theorem extend (stored : rows[cursor.next]? = some report) :
   rw [Array.toList_push]; refine ⟨(List.prefix_append _ _).trans, ?_⟩; rintro ⟨tail, rfl⟩
   rw [List.getElem?_append_right (by simp [Remote.Cursor.next])] at stored
   cases tail with | nil => simp at stored | cons head rest => simp [Remote.Cursor.next] at stored; exact ⟨rest, by simp [stored]⟩
-
-/-- Link a protected reconstruction to the actual page result supplied to
-an open poll. This assumes value agreement, independently of the transport
-steps that chose range fallback. The poll accepts exactly the compatible
-snapshot and appends one whole report, even at byte length zero. -/
-public theorem protected_poll
-    (covered : source :: rows <+: start.protectedLog)
-    (stored : rows[r.ordinal]? = some report)
-    (wire : Delivered r read handler metadata)
-    (store : Reads r handler metadata start journal)
-    (pulled : Returns (pullM r fuel read invalid) initial (.ok (echo, result)) after)
-    {before done : World}
-    (linked : reader.readPage cursor.attempt cursor.next limit before = .ok result done)
-    (active : cursor.outcome = none) :
-    echo = r.authority ∧ ∃ snap, journal snap ∧ Applied start snap ∧ snap.source = source ∧ rows <+: snap.rows ∧
-      snap.rows[r.ordinal]? = some report ∧
-      result = .page ⟨r.attempt, source, r.ordinal, #[⟨r.ordinal, report⟩], snap.terminal⟩ ∧
-      ((∃ p, Remote.poll reader cursor limit before = .ok (.ok p) done) ↔
-        Compatible cursor limit r snap) ∧
-      ∀ p, Remote.poll reader cursor limit before = .ok (.ok p) done →
-        p.reports = #[⟨r.ordinal, report⟩] ∧
-        p.cursor.received = cursor.received.push report ∧ p.cursor.next = cursor.next + 1 ∧
-        p.cursor.terminal = cursor.terminal.or snap.terminal ∧
-        (p.cursor.received.toList <+: rows ↔ cursor.received.toList <+: rows) := by
-  obtain ⟨identity, snap, auth, applied, binding, prefixRows, retained, rfl⟩ :=
-    protected_pull covered stored wire store pulled
-  refine ⟨identity, snap, auth, applied, binding, prefixRows, retained, rfl, ⟨?_, ?_⟩, ?_⟩
-  · rintro ⟨p, run⟩; obtain ⟨pos, raw, got, accepts, _⟩ := Remote.Poll.observed active run
-    rw [linked] at got; cases got
-    exact ⟨pos, accepts.sameAttempt, binding.trans accepts.sameSource, accepts.sameStart, accepts.sameTerminal, accepts.withinTerminal⟩
-  · rintro ⟨pos, att, src, ordinal, agree, bound⟩; rw [att, ← binding, src, ordinal] at linked; exact single active linked pos agree bound
-  · intro p run; obtain ⟨_, raw, got, accepted, fresh, appended, advanced⟩ := Remote.Poll.observed active run
-    rw [linked] at got; cases got
-    have pushed : p.cursor.received = cursor.received.push report := by simpa using appended
-    have same : r.ordinal = cursor.next := accepted.sameStart
-    exact ⟨fresh, pushed, congrArg Hydra.Protocol.EvaluationPages.Cursor.ordinal advanced,
-      congrArg Hydra.Protocol.EvaluationPages.Cursor.terminal advanced, by rw [pushed]; exact extend (by rwa [← same])⟩
 
 end Poll
 

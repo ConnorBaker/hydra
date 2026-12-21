@@ -51,23 +51,6 @@ public theorem usable_range_iff (view : DestinationObservation Artifact Address)
       ∀ n, AddressedClosure.usable view.references view.resolve view.accepted {answer n} := by
   simpa using Release.usable_iUnion view (fun n => {answer n})
 
-/-- Even at one receiving observation with both leaves usable, separate
-allowed interpretations can disagree. Each allowed bundle assigns the
-same leaf to both names. The mixed answer never belongs to one bundle. -/
-public theorem incompatible_singletons :
-    ∃ (allowed : Demand Unit (Hydra.Realization.Interpretation Unit Bool Bool))
-      (view : DestinationObservation Bool Bool),
-      (∀ i, (fun _ => i) ∈ directResults allowed (fun _ => none) () [] {i} view ∅) ∧
-      AddressedClosure.usable view.references view.resolve view.accepted Set.univ ∧
-      (fun i : ↥(Set.univ : Set Bool) => i.val) ∉
-        directResults allowed (fun _ => none) () [] Set.univ view ∅ := by
-  obtain ⟨_, each, mixed⟩ := Realization.compatible_reports_without_joint_answer
-  let view : DestinationObservation Bool Bool := ⟨fun _ => ∅, some, Set.univ⟩
-  have usable (roots : Set Bool) : AddressedClosure.usable view.references view.resolve view.accepted roots :=
-    (AddressedClosure.usable_iff_exists_closed_subset ..).mpr
-      ⟨Set.univ, Set.subset_univ _, Set.Subset.rfl, by simp [view]⟩
-  exact ⟨_, view, fun i => ⟨each i, usable _⟩, usable _, fun joint => mixed joint.1⟩
-
 open Evaluation
 
 variable {Fact Invocation Id Key Provenance JobName Job Diagnostic Derivation Output : Type*}
@@ -221,48 +204,6 @@ public theorem separate_reads_miss_correlation :
       · exact .inl f,
     fun | .inl m, a, _ => ⟨fun _ => a true, rfl, fun b hb => by cases b <;> simp_all⟩
         | .inr m, a, _ => ⟨fun _ => a false, rfl, fun b hb => by cases b <;> simp_all⟩⟩
-
-/-- Which whole output tables can a caller distinguish at a pinned source?
-Give exact artifact identities the discrete topology. Every finite order of
-reads is preserved exactly when each replacement answer lies in the closure
-of the original answers for that source in the product topology. -/
-public theorem reads_subset_iff_subset_closure [TopologicalSpace Artifact] [DiscreteTopology Artifact]
-    (replacement original : Set (Source × (Name → Artifact))) (source : Source) :
-    (∀ queries, reads replacement source queries ⊆ reads original source queries) ↔
-      {answer | (source, answer) ∈ replacement} ⊆ closure {answer | (source, answer) ∈ original} := by
-  have basis (answer : Name → Artifact) :
-      (nhds answer).HasBasis Set.Finite (fun names => {other | ∀ n ∈ names, other n = answer n}) := by
-    rw [nhds_pi, nhds_discrete Artifact]; exact Filter.hasBasis_pi_pure answer
-  exact ⟨fun all answer allowed => (mem_closure_iff_nhds_basis (basis answer)).mpr fun names finite =>
-      let ⟨other, permitted, same⟩ := (reads_subset_iff ..).mp (all finite.toFinset.toList) answer allowed
-      ⟨other, permitted, fun n member => same n (by simpa using member)⟩,
-    fun included queries => (reads_subset_iff ..).mpr fun answer allowed =>
-      (mem_closure_iff_nhds_basis (basis answer)).mp (included allowed) _ queries.finite_toSet⟩
-
-/-- Finite reads force one original witness for each complete replacement
-answer, for every replacement, exactly when the original answer set is closed. -/
-public theorem reads_determine_answers_iff [TopologicalSpace Artifact] [DiscreteTopology Artifact]
-    (original : Set (Source × (Name → Artifact))) (source : Source) :
-    (∀ replacement, (∀ queries, reads replacement source queries ⊆ reads original source queries) →
-      ∀ answer, (source, answer) ∈ replacement → (source, answer) ∈ original) ↔
-      IsClosed {answer | (source, answer) ∈ original} := by
-  simp only [reads_subset_iff_subset_closure]
-  exact ⟨fun sound => isClosed_of_closure_subset fun answer limit =>
-      sound {(source, answer)} (by simpa using limit) answer rfl,
-    fun closed replacement sub answer allowed => by rw [closed.closure_eq] at sub; exact sub allowed⟩
-
-/-- Every finite read can miss a false output somewhere else. The table
-returning true everywhere passes all those tests but has no original witness. -/
-public theorem finite_reads_miss_answer :
-    let original : Set (Unit × (Nat → Bool)) := {p | ∃ i, p.2 i = false}
-    let replacement : Set (Unit × (Nat → Bool)) := {((), fun _ => true)}
-    (∀ qs, reads replacement () qs ⊆ reads original () qs) ∧ ¬ replacement ⊆ original := by
-  intro original replacement
-  refine ⟨fun qs => (reads_subset_iff ..).mpr fun a ha => ?_,
-    fun sub => by obtain ⟨_, bad⟩ := sub (show ((), fun _ => true) ∈ replacement from rfl); cases bad⟩
-  cases (Prod.mk.inj (Set.mem_singleton_iff.mp ha)).2
-  obtain ⟨k, bound⟩ := qs.finite_toSet.bddAbove
-  exact ⟨fun i => decide (i ≤ k), ⟨k + 1, by simp⟩, fun i hi => decide_eq_true (bound hi)⟩
 
 end Substitution
 

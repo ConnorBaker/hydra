@@ -67,14 +67,6 @@ public theorem Observation.lookup_absent_iff (observation : Observation)
   | none => simp [covers, receipt]
   | some value => rcases value with ⟨parent, outcome⟩; cases outcome <;> simp [covers, receipt, and_assoc]
 
-/-- An unmet request policy preserves uncertainty about any unreported name. -/
-public theorem Observation.lookup_unsatisfied_unknown (observation : Observation)
-    (member : Parent → String → List String → Bool) (name : List String)
-    {parent : Parent} {reason : String} {children : Array Citation}
-    (receipt : observation.receipt = some ⟨parent, .unsatisfied reason children⟩)
-    (unreported : observation.canonical.find? (·.name == name) = none) :
-    observation.lookup member name = .unknown := by simp [lookup, covers, receipt, unreported]
-
 private theorem settlementBinding {entry : Entry} {shard : String} {assignment : Assignment}
     (found : settledUnder entry = some (shard, assignment)) :
     shard = entry.obligation.id ∧ assignment.epoch = entry.epoch ∧
@@ -93,19 +85,6 @@ private theorem checked_entry {observation : Observation} {coverage : Coverage} 
     simp only [Observation.certify] at accepted
     split at accepted <;> [exact (Bool.and_eq_true_iff.mp ‹_›).2; contradiction]
   obtain ⟨i, bound, atIndex⟩ := Array.mem_iff_getElem.mp retained; rw [← atIndex]; exact Array.all_eq_true.mp checked i bound
-
-/-- A checked candidate witnessed a settlement for each retained obligation.
-An unresolved obligation or abandonment cannot count as coverage. -/
-public theorem Observation.certify_requires_settlement {observation : Observation}
-    {coverage : Coverage} {certified : CertifiedCoverage}
-    (accepted : observation.certify coverage = some certified) {entry : Entry}
-    (retained : entry ∈ observation.frontier.entries) :
-    ∃ id assignment covered evidence successors,
-      entry.terminal = some (.settle id assignment covered evidence successors) := by
-  have matched := checked_entry accepted retained
-  cases settlement : settledUnder entry with
-  | none => simp [matchesEntry, settlement] at matched
-  | some scope => obtain ⟨_, _, _, c, e, s, t⟩ := settlementBinding settlement; exact ⟨scope.1, scope.2, c, e, s, t⟩
 
 /-- Each retained obligation has an exact replay candidate with precisely the
 positive reports accepted for that physical authority. -/
@@ -138,37 +117,6 @@ namespace Hydra.Controller.ShardAuthority.IetsCoverage
 
 open Hydra.Evaluator
 open SQLite (Entry Obligation Parent Report)
-
-/-- The manifest's complete-report policy can be checked on consecutive pages. -/
-public theorem Manifest.complete_append (manifest : Manifest) (parent : Parent) (scope : Obligation)
-    (left right : Array (Iets.Report × String)) (outcome : IetsJournal.TerminalOutcome) :
-    manifest.complete parent scope (left ++ right) outcome =
-      (manifest.complete parent scope left outcome && manifest.complete parent scope right outcome) := by
-  simp [Manifest.complete, Bool.and_assoc, Bool.and_left_comm, Bool.and_comm]
-
-/-- An unmet name belongs to the original manifest and precludes a positive
-certificate from the same evidence. This decision asserts no job absence. -/
-public theorem Manifest.unsatisfied_refuses_certificate {manifest : Manifest}
-    {observation : Sealing.Observation} {name : List String}
-    (failed : manifest.unsatisfied observation = some name) :
-    (∃ expected ∈ manifest.required, expected.name = name) ∧ manifest.certify observation = none := by
-  unfold Manifest.unsatisfied at failed; split at failed <;> try contradiction
-  obtain ⟨expected, found, rfl⟩ := Option.map_eq_some_iff.mp failed
-  obtain ⟨i, bound, index⟩ := Array.mem_iff_getElem.mp (Array.mem_of_find?_eq_some found)
-  have incomplete : manifest.required.all (retained observation) = false := Bool.eq_false_iff.mpr fun cov => by
-    have m := Array.all_eq_true.mp cov i bound; rw [index] at m; have := Array.find?_some found; simp [m] at this
-  exact ⟨⟨expected, Array.mem_of_find?_eq_some found, rfl⟩, by simp [Manifest.certify, incomplete]⟩
-
-/-- Once bound to the manifest, an immutable inventory supplies a positive
-certificate exactly when no required positive is left unsatisfied. -/
-public theorem Manifest.unsatisfied_none_iff {manifest : Manifest} {observation : Sealing.Observation}
-    (bound : observation.frontier.parent.root.scope = manifest.evidence) :
-    manifest.unsatisfied observation = none ↔ manifest.certify observation = some manifest.evidence := by
-  simp only [Manifest.unsatisfied, Manifest.certify, bound, beq_self_eq_true, ite_true, Option.map_eq_none_iff, Array.find?_eq_none]
-  refine ⟨fun noneUnmet => by simp [Array.all_eq_true_iff_forall_mem.mpr fun e r => by simpa using noneUnmet e r], fun certified expected required => ?_⟩
-  split at certified
-  · simpa using Array.all_eq_true_iff_forall_mem.mp (by assumption : manifest.required.all (retained observation) = true) expected required
-  · contradiction
 
 /-- A covered name has a first citation and agrees with its expected fact if
 the manifest specified one. A missing required name therefore prevents a seal. -/
@@ -207,46 +155,12 @@ public theorem Manifest.certify_requires_positive {manifest : Manifest}
         exact ⟨latest, entry, scope, settlement, successors, Array.getElem_mem inPhysical, physicalAt.1.1.1,
           physicalAt.1.1.2, physicalAt.1.2, Array.getElem_mem inEntries, by simpa only [sameShard, sameAssignment] using terminal⟩
 
-/-- A seal backed by this certificate cannot report a name absent. Membership
-asserts that the name is required, and the certificate requires its citation. -/
-public theorem Manifest.lookup_ne_absent {manifest : Manifest} {observation : Sealing.Observation}
-    {coverage : Sealing.CertifiedCoverage} {name : List String}
-    (closed : manifest.certify observation = some coverage.evidence)
-    (sealed : observation.receipt = some ⟨observation.frontier.parent, .succeeded coverage⟩) :
-    observation.lookup manifest.member name ≠ .absent := by
-  intro absent
-  obtain ⟨missing, _, _, receipt, covered⟩ := (observation.lookup_absent_iff manifest.member name).mp absent
-  rw [sealed] at receipt; cases receipt
-  obtain ⟨_, _, _, _, reported, _⟩ := Manifest.certify_requires_positive closed covered; rw [reported] at missing; contradiction
-
-/-- A diagnostic at any ancestor of a required name blocks coverage even
-when the diagnostic's producer would not own the descendant. -/
-public theorem Manifest.complete_refuses_requested_prefix {manifest : Manifest} {parent : Parent}
-    {scope : Obligation} {rows : Array (Iets.Report × String)} {outcome : IetsJournal.TerminalOutcome}
-    {path : List String} {diagnostic : Iets.Diagnostic} {raw : String} {required : Expected}
-    (observed : (⟨path, .error diagnostic⟩, raw) ∈ rows) (requested : required ∈ manifest.required)
-    (ancestor : path <+: required.name) : manifest.complete parent scope rows outcome = false := by
-  apply Bool.eq_false_iff.mpr; intro closed
-  obtain ⟨i, inRows, row⟩ := Array.mem_iff_getElem.mp observed; obtain ⟨j, inManifest, expected⟩ := Array.mem_iff_getElem.mp requested
-  have failed := Array.all_eq_true.mp (Bool.and_eq_true_iff.mp closed).2 i inRows; rw [row] at failed
-  have hasPrefix : (manifest.required.any fun expected => path.isPrefixOf expected.name) = true :=
-    Array.any_eq_true.mpr ⟨j, inManifest, by simpa [expected] using List.isPrefixOf_iff_prefix.mpr ancestor⟩
-  simp [Manifest.allowsReport, hasPrefix] at failed
-
 end Hydra.Controller.ShardAuthority.IetsCoverage
 
 namespace Hydra.Controller.ShardAuthority.IetsRun
 
 open Hydra.Evaluator
 open Hydra.Evaluator.ShardPlanner (Geometry)
-
-/-- Each retained name is requested exactly on its owning chunk. -/
-public theorem mem_selectedJobs (geometry : Geometry) (chunk : Fin geometry.count)
-    (manifest : IetsCoverage.Manifest) (path : List String) :
-    path ∈ IetsInventoryJournal.requiredPaths (selectedJobs geometry chunk manifest) ↔
-      (∃ expected ∈ manifest.required, expected.name = path) ∧ geometry.owner path = chunk := by
-  simp [IetsInventoryJournal.mem_requiredPaths, selectedJobs]
-  exact ⟨fun ⟨e, ⟨l, o⟩, eq⟩ => ⟨⟨e, l, eq.symm⟩, eq ▸ o⟩, fun ⟨⟨e, l, eq⟩, o⟩ => ⟨e, ⟨l, eq ▸ o⟩, eq.symm⟩⟩
 
 end Hydra.Controller.ShardAuthority.IetsRun
 
@@ -371,19 +285,6 @@ public inductive ReplayPages {Event Outcome : Type} (store : Store) (request : R
       (same : marker terminal.outcome = some outcome) (advanced : PageAdvance store request count outcome inspect page u v)
       (tail : ReplayPages store request reader attempt source count outcome marker inspect limit (start + page.reports.size) v t) :
       ReplayPages store request reader attempt source count outcome marker inspect limit start s t
-
-/-- A resumed page with a misplaced report cannot contribute to a verified
-suffix, even when its payload and marker would pass inspection. -/
-public theorem ReplayPages.reject_misnumbered {Event Outcome : Type} {store : Store} {request : Request}
-    {reader : Journal.Reader ByteArray Event Outcome} {attempt : Journal.Attempt} {source : ByteArray}
-    {count limit start : Nat} {outcome : String} {marker : Outcome → Option String}
-    {inspect : Event → Option (Option (List String × String))} {page : Journal.Page ByteArray Event Outcome} {u : World}
-    (pending : start < count) (read : reader.readPage attempt start (min limit (count - start)) s = .ok (.page page) u)
-    (wrong : (page.reports.zipIdx.all fun (row, i) => row.ordinal == start + i) = false) :
-    ¬ ReplayPages store request reader attempt source count outcome marker inspect limit start s t := by
-  intro pages; cases pages with
-  | done => exact Nat.lt_irrefl _ pending
-  | page actual _ _ _ _ _ ordinals => cases read.symm.trans actual; exact Bool.false_ne_true (wrong.symm.trans ordinals)
 
 /-- The probe lookup returned this particular cursor and state. -/
 public def CursorLoaded (store : Store) (request : Request) (count : Nat) (outcome : String)
@@ -617,32 +518,6 @@ public inductive ByteSuffix (store : Store) (request : Request)
       ByteSuffix store request raw attempt source count closed outcome marker inspect limit start s t
         (rows.toList.map (·.report) ++ remaining)
 
-/-- A protected sealed history fixes every resumed byte and terminal when
-the ordinary reader's raw calls are served above the same cut. -/
-public theorem ReplayPages.protected_suffix
-    {store : Store} {request : Request} {raw : Journal.Reader ByteArray ByteArray ByteArray}
-    {chunk : Fin c.geometry.count} {origin : ParallelEvaluation.Attribution} {attempt : Journal.Attempt}
-    {state : Hydra.AuthorityPromotion.State Entry} {source closed : ByteArray} {rows : List ByteArray} {outcome : String}
-    {marker : TerminalOutcome → Option String} {inspect : ParallelEvaluation.Row → Option (Option (List String × String))}
-    {start limit : Nat} (ordinary : c.input.inventoryRowLimit = none)
-    (protectedAt : Covered state attempt ⟨source, rows, some closed⟩) (provider : ServedPages state raw attempt)
-    (pages : ReplayPages store request (ParallelEvaluation.readerFor c.input chunk origin raw)
-      attempt source rows.length outcome marker inspect limit start s t) :
-    ByteSuffix store request raw attempt source rows.length closed outcome marker inspect limit start s t (rows.drop start) := by
-  induction pages with
-  | done => rw [List.drop_length]; exact .done
-  | @page start s u v t page terminal read producer input offset progress bounded ordinals term size accepted advanced tail ih =>
-    obtain ⟨payload, bytes, obs, first, decoded, he, value⟩ := ordinary_page (c := c) ordinary read term
-    obtain ⟨snap, served, _, prefixRows, sealEq⟩ := provider _ _ _ _ _ first; have fixed := (monotone protectedAt served).sealed rfl; subst snap
-    simp only [Snapshot.terminal, Option.map, Option.some.injEq, Journal.Terminal.mk.injEq] at sealEq; obtain ⟨_, rfl⟩ := sealEq
-    have sameLength := decoded.length_eq; simp only [Array.length_toList] at sameLength
-    have window := List.prefix_iff_eq_take.mp prefixRows; simp only [List.length_map, Array.length_toList, sameLength] at window
-    rw [← (by rw [window, ← List.drop_drop, List.take_append_drop] : payload.toList.map (·.report) ++ rows.drop (start + page.reports.size) = rows.drop start)]
-    rw [producer, input, offset, size] at first; rw [producer, input] at he; rw [value] at accepted
-    refine .page first decoded progress bounded ordinals he accepted ?_ ih
-    have sealValue : terminal = ⟨rows.length, obs.outcome⟩ := by rw [← size, ← value]
-    exact (by rw [← producer, ← input, ← offset, ← sealValue, ← term] : page = ⟨attempt, source, start, page.reports, some ⟨rows.length, obs.outcome⟩⟩) ▸ advanced
-
 /-- At the ordinary checkpoint call inside replayChecked, a sealed nonempty
 history protects the exact first JSONL record and the marker used to load
 the cursor. The deployment supplies protection and the raw probe association. -/
@@ -796,59 +671,6 @@ public theorem FrontierCalls.listed {store : Store} {manifest : Manifest} {obs :
     rcases List.mem_cons.mp member with rfl | later
     · exact ⟨_, List.mem_cons_self, _, _, call⟩
     · obtain ⟨child, found, u, v, verified⟩ := ih later; exact ⟨child, List.mem_cons_of_mem _ found, u, v, verified⟩
-
-/-- A covered decision requires a compatible producer at every listed
-settlement, including entries after a completed checkpoint. -/
-public theorem covered_requires_producer {store : Store} {manifest : Manifest} {obs : Observation}
-    {coverage : Sealing.Coverage} {entry : SQLite.Entry} {assignment : SQLite.Assignment} {a b : String}
-    {next : Array SQLite.Obligation} (decision : CoveredDecision c store manifest obs coverage s t)
-    (listed : entry ∈ obs.frontier.entries) (settled : entry.terminal = some (.settle entry.obligation.id assignment a b next)) :
-    ∃ chunk identity profile calls u v, c.chunkFor entry.obligation = some chunk ∧
-      JournalBinding.Identity.parse assignment.worker = .ok identity ∧
-      Materialize.workerIdentity (ParallelEvaluation.attributionFor c.input chunk identity.producerAttempt
-        profile identity.authority identity.originStore) = assignment.worker ∧
-      c.connect identity u = .ok (some calls) v := by
-  obtain ⟨_, _, replay, _⟩ := covered_frontier decision
-  obtain ⟨_, _, _, _, _, _, _, _, chunk, identity, origin, calls, _, _, terminal, scope, parsed, worker, ⟨profile, rfl⟩, connect, _, _⟩ := replay.listed (by simpa using listed)
-  cases settled.symm.trans terminal; exact ⟨chunk, identity, profile, calls, _, _, scope, parsed, worker, connect⟩
-
-/-- Every settled occurrence has a child whose citation uses the exact
-configured parent, settled assignment, parsed producer and freshly probed
-terminal count. Even a zero count needs a successful empty advance. -/
-public theorem covered_citation {store : Store} {manifest : Manifest} {obs : Observation} {coverage : Sealing.Coverage}
-    {entry : SQLite.Entry} {assignment : SQLite.Assignment} {a b : String} {next : Array SQLite.Obligation}
-    (decision : CoveredDecision c store manifest obs coverage s t) (listed : entry ∈ obs.frontier.entries)
-    (settled : entry.terminal = some (.settle entry.obligation.id assignment a b next)) :
-    let request : Request := ⟨c.parent, entry.obligation, assignment, .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
-    ∃ child ∈ coverage.children, ∃ chunk, ∃ identity : JournalBinding.Identity, ∃ profile calls start u v finish page terminal witness source,
-      let origin := ParallelEvaluation.attributionFor c.input chunk identity.producerAttempt profile identity.authority identity.originStore
-      CheckpointCall c store manifest obs entry child start finish ∧ c.chunkFor entry.obligation = some chunk ∧
-      JournalBinding.Identity.parse assignment.worker = .ok identity ∧ identity.source = some source ∧
-      Materialize.workerIdentity origin = assignment.worker ∧ c.connect identity start = .ok (some calls) u ∧
-      (ParallelEvaluation.readerFor c.input chunk origin calls.reader).readPage identity.producerAttempt 0 1 u = .ok (.page page) v ∧
-      page.attempt = identity.producerAttempt ∧ page.source = source ∧ page.start = 0 ∧ page.terminal = some terminal ∧
-      manifest.complete c.parent entry.obligation #[] terminal.outcome ∧
-      (terminal.reportCount = 0 → EmptyPass store request "completed" witness v finish) ∧
-      witness.request = request ∧ witness.count = terminal.reportCount ∧ obs.checkpointReplay witness = some child ∧
-      child.parent = c.parent ∧ child.obligation = entry.obligation ∧
-      child.citation = ⟨entry.obligation.id, assignment, identity.invocation, identity.attempt, terminal.reportCount⟩ ∧
-      child.positives = witness.positives := by
-  obtain ⟨parent, _, replay, _⟩ := covered_frontier decision; obtain ⟨child, member, start, finish, call⟩ := replay.listed (by simpa using listed)
-  obtain ⟨_, _, _, _, chunk, identity, origin, calls, u, witness, terminal, scope, parsed, worker, ⟨profile, rfl⟩, connect, verify, check⟩ := id call
-  cases settled.symm.trans terminal; rw [parent] at verify
-  obtain ⟨_, _, id0, source, reader, page, terminal', outcome, _, u', v, _, src, lookup, read, attempt, binding, zero, term, mark, _, _, empty, suffix⟩ := checkpoint_probe verify (by intro h; cases h)
-  split at lookup <;> try (cases (Hydra.WP.EIO.pure_ok lookup).1; done)
-  rename_i found; obtain ⟨hl, hu⟩ := Hydra.WP.EIO.pure_ok lookup; cases beq_iff_eq.mp found; cases Option.some.inj hl; subst u'
-  simp at mark; obtain ⟨completed, hcomp⟩ := mark; rw [← hcomp] at empty
-  let request : Request := ⟨c.parent, entry.obligation, assignment, .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
-  have exactFields : witness.request = request ∧ witness.count = terminal'.reportCount := by
-    by_cases h : terminal'.reportCount = 0
-    · obtain ⟨_, _, _, _, _, req, count⟩ := empty witness rfl h; exact ⟨req, count.trans h.symm⟩
-    · obtain ⟨_, _, _, _, _, _, _, _, fields⟩ := suffix witness rfl (Nat.pos_of_ne_zero h); exact fields
-  refine ⟨child, by simpa using member, chunk, identity, profile, calls, start, u, v, finish, page, terminal', witness, source, call, scope, parsed, src, worker, connect, read, attempt, binding, zero, term, completed, empty witness rfl, exactFields.1, exactFields.2, check, ?_⟩
-  simp only [Observation.checkpointReplay, exactFields.1, request, parsed, Except.toOption, Option.bind, bind, guard] at check
-  split at check <;> try (cases check; done)
-  have hchild := (Option.some.inj check).symm; exact ⟨congrArg (·.parent) hchild, congrArg (·.obligation) hchild, (congrArg (·.citation) hchild).trans (by rw [exactFields.2]), congrArg (·.positives) hchild⟩
 
 /-- At any listed occurrence with a nonempty protected journal, recover
 the raw opening probe and exact typed suffix at the connection's own state. -/
@@ -1192,15 +1014,5 @@ public theorem replacement (possible : (allowed c.input).Nonempty) (combine : Di
   obtain ⟨row, found, eq⟩ := Option.map_eq_some_iff.mp visible; cases eq
   have hname : old.name = name := beq_iff_eq.mp (Array.find?_some (a := old) found); rw [hname] at emits; rw [exactOn required]
   exact (explains (name, old.fact) ⟨view, hv, old.ordinal, emits⟩).trans (by simp [lookup, Sealing.Observation.lookup, found])
-
-/-- Two disjoint positives, each permitted on its own, need not be
-permitted together. Neither name is disputed by another positive. -/
-public theorem independent_is_insufficient :
-    ∃ left right : Answer, left ["a"] = .present "A" ∧ right ["b"] = .present "B" ∧
-      left ["b"] = .unknown ∧ right ["a"] = .unknown ∧
-      ¬ ∃ ref ∈ ({left,right} : Set Answer), ref ["a"] = .present "A" ∧ ref ["b"] = .present "B" := by
-  let left : Answer := fun n => if n = ["a"] then .present "A" else .unknown; let right : Answer := fun n => if n = ["b"] then .present "B" else .unknown
-  refine ⟨left, right, rfl, rfl, rfl, rfl, fun ⟨ref, member, a, b⟩ => ?_⟩
-  rcases Set.mem_insert_iff.mp member with rfl | h <;> [cases b; (rw [Set.mem_singleton_iff.mp h] at a; cases a)]
 
 end Hydra.Controller.ShardAuthority.Refinement

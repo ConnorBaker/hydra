@@ -37,17 +37,6 @@ typed transport failure. A thrown IO exception supplies no such result. -/
       .ok (.ok .open) u ∧
     NamedCapacity.begin store (.bound remote) row.call u = .ok (reply.mapError Error.start) t
 
-/-- The return value of the consumer alone cannot distinguish no dispatch
-from a successful Start. -/
-public theorem no_dispatch
-    (opened : NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok (.ok .open) u)
-    (stale : NamedCapacity.begin store (.bound remote) row.call u = .ok (.error .notDispatched) t) :
-    advance IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
-      ¬Observed store remote row q enabled s := by
-  refine ⟨?_, fun ⟨_, _, reply, first, second⟩ => by cases first.symm.trans opened; cases reply <;> cases second.symm.trans stale⟩
-  dsimp only [NamedCapacity.settleSuperseded] at opened
-  apply Triple.ok_of; unfold advance advanceWithPolicy; set_option experimental.vcgen true in vcgen <;> grind
-
 /-- A closed attempt awaiting physical evidence does not retry Start. -/
 public theorem awaiting {evidence : Seal}
     (waiting : NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s =
@@ -203,29 +192,6 @@ public theorem Target.Issued.submit (issued : x.Issued exe store table s)
       (EvaluationStart.caller request heard).Tr .ready (.submit request) .awaiting :=
   let ⟨_, _, _, t, answer, _, _, ⟨auth, _, _, w, _, _, sent⟩, _⟩ := issued
   ⟨_, _, w, answer, t, auth, rfl, rfl, sent, .request, rfl⟩
-
-/-- A journal-only endpoint throws on every Start. It cannot supply the
-typed observation, even if both clients have the same authority label. -/
-public theorem Target.no_start
-    (localOnly : ∀ w answer t, x.remote.start ⟨x.work.attempt, x.work.profile⟩ x.work.profileBinding.toUTF8 x.work.operation w ≠ .ok answer t) :
-    ¬x.Issued exe store table s :=
-  fun ⟨_, _, _, _, _, _, _, ⟨_, _, _, _, _, _, sent⟩, _⟩ => localOnly _ _ _ sent
-
-/-- Neither a missing route nor a substituted recovery reader supplies
-the selected remote submission. -/
-public theorem Target.no_remote
-    (missing : table[x.work.authority]? = none ∨ ∀ a, selectEndpoint exe x.route (.bound x.remote) x.work s ≠ .ok (.bound x.remote) a) :
-    ¬x.Issued exe store table s := by
-  rintro ⟨lookup, a, _, _, _, selected, _⟩
-  rcases missing with absent | localOnly <;> [cases absent.symm.trans lookup; exact localOnly a selected]
-
-/-- An IO exception during Begin cannot be used as a typed Start reply.
-There can still have been physical effects. -/
-public theorem begin_exception {cause : IO.Error}
-    (opened : NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok (.ok .open) u)
-    (failed : NamedCapacity.begin store (.bound remote) row.call u = .error cause t) :
-    ¬Observed store remote row q enabled s := by
-  rintro ⟨_, _, _, first, second⟩; cases first.symm.trans opened; cases second.symm.trans failed
 
 /-- Winning evaluation scans at one pinned ledger. Each page has a
 snapshot index on a common history. Concurrent row tasks can observe

@@ -131,41 +131,12 @@ private theorem submitted
         ‹Provider.read _ _ = _›, ‹(_ == _) = true›⟩,
       ‹Provider.update _ _ _ _ _ _ = _›, ‹IO.println _ _ = _›⟩
 
-private theorem pin_matches {psql : System.FilePath} {id : Identity} {r : Registration} {x y : World}
-    (opened : Postgres.openProvider psql id s = .ok provider t)
-    (ack : submit (fun _ => true) provider r.request x = .ok true y) :
-    r.current.identity = id := by
-  apply Triple.of_ok opened; unfold Postgres.openProvider Postgres.openWith; vcgen; subst_vars
-  apply Triple.of_ok ack; simp only [submit, ite_true]; vcgen; simp_all [Registration.request]
-
 /-- Link the queue configuration and pin read to this exact provider. -/
 public def Opened (file : System.FilePath) (queue : Json) (provider : Provider Address)
     (id : Identity) (s t : World) : Prop :=
   ∃ psql config a b, readJson file s = .ok queue a ∧
     Admission.psql queue = .ok (some psql) ∧ fromJson? queue = .ok config ∧
     DurableQueue.Pins.read config a = .ok id b ∧ Postgres.openProvider psql id b = .ok provider t
-
-public theorem register_submitted {file : System.FilePath}
-    (done : runFile file ["register", path.toString, instanceName, host, port] s = .ok 0 t) :
-    ∃ (r : Registration) (queue : Json) (provider : Provider Address) (a b c : World),
-      Opened file queue provider r.current.identity s a ∧
-      r.Checked queue provider path instanceName host port a b ∧
-      submit (fun _ => true) provider r.request b = .ok true c ∧
-      IO.println (Json.mkObj [("revision", Lean.toJson (toString (r.request.expected + 1)))]).compress c =
-        .ok () t := by
-  apply Triple.of_ok done; unfold runFile; vcgen; all_goals try grind
-  simp only [List.cons.injEq, true_and, and_true] at *
-  rcases ‹path.toString = _ ∧ _› with ⟨hpath, rfl, rfl, rfl⟩; subst_vars
-  have ch := ‹change _ _ _ _ _ = _›
-  rw [show System.FilePath.mk path.toString = path by cases path; rfl] at ch
-  obtain ⟨r, b, c, checkedRoute, updated, written⟩ := submitted (path := path) ch
-  have same := pin_matches ‹Postgres.openProvider _ _ _ = _› updated
-  have hpin := ‹DurableQueue.Pins.read _ _ = _›
-  have hopen := ‹Postgres.openProvider _ _ _ = _›
-  rw [← same] at hpin hopen
-  exact ⟨r, _, _, _, b, c,
-    ⟨_, _, _, _, ‹readJson _ _ = _›, ‹Admission.psql _ = _›, ‹fromJson? _ = _›, hpin, hopen⟩,
-    checkedRoute, updated, written⟩
 
 /-- The operator's address policy. Access to the command itself requires
 independent authorization. Drain and withdrawal need no roster entry. -/

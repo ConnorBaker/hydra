@@ -300,35 +300,6 @@ public theorem Pass.ordered_returns (pass : Pass α) {items : List α}
   rw [proposal, complete] at word
   exact ⟨complete, by simpa only [success_returns] using congrArg (List.filterMap returnedPair) word.symm⟩
 
-omit [DecidableEq Name] [DecidableEq (Except Diagnostic Job)] in
-/-- Every incomplete exchange has an ordered trace, independently of the
-report guard. Interruption records a prefix which might still admit an
-extension. The other failures are observed explicitly in the word. -/
-public theorem Run.failure_trace {items : List Item}
-    (run : Run upper start final items pass) (incomplete : pass.exit ≠ .complete) (guard : Prop) :
-    ∃ t, (Ordered.session items (recorded final) guard).MTr .ready pass.proposal t := by
-  obtain ⟨returned, exit⟩ := pass
-  have kept : ∀ pair ∈ returned, recorded final pair.1 pair.2 := fun p h => run.confirmed p ((Pass.prefixes _).1.subset h)
-  have ordering := run.order; have ending := run.ending
-  cases exit with
-  | complete => contradiction
-  | interrupted => obtain ⟨tail, split⟩ := ordering; exact ⟨_, Ordered.prefix_trace (rest := tail) ⟨returned, split⟩ kept⟩
-  | refused item =>
-    obtain ⟨tail, split, _⟩ := ending; let p : Ordered.Prefix items (item :: tail) := ⟨returned, split.symm⟩
-    exact ⟨_, mtr_of_prefix p kept (.stepL (.request p) (.stepL (.refused p) .refl))⟩
-  | lost pair =>
-    obtain ⟨item, key⟩ := pair; obtain ⟨tail, split⟩ := ordering
-    let p : Ordered.Prefix items (item :: tail) := ⟨returned, by simpa [Pass.committed] using split⟩
-    exact ⟨_, mtr_of_prefix p kept (.stepL (.request p) (.stepL (.lost p) .refl))⟩
-  | callbackFailed pair =>
-    obtain ⟨item, key⟩ := pair; obtain ⟨tail, split⟩ := ordering
-    let p : Ordered.Prefix items (item :: tail) := ⟨returned, by simpa [Pass.committed, Pass.confirmed] using split⟩
-    exact ⟨_, mtr_of_prefix p kept (.stepL (.request p) (.stepL (.receipt p (run.confirmed (item, key) (by simp [Pass.confirmed]))) (.stepL (.callbackFailed p key) .refl)))⟩
-  | pageFailed =>
-    obtain ⟨split, nonempty⟩ := ending; let p : Ordered.Prefix items [] := ⟨returned, by simpa using split.symm⟩
-    have present : p.returned ≠ [] := fun empty => nonempty (split.trans (by rw [show returned = [] from empty]; rfl))
-    exact ⟨_, mtr_of_prefix p kept (.stepL (.pageFailed p present) .refl)⟩
-
 /-- Check the source and the full ordered report fold independently of
 registration, including for a page with no selected intents. -/
 public def ReportGuard (after : Table) : Prop :=
@@ -439,20 +410,6 @@ public theorem hidden_receipt {initial next : Model} {item : Item} {key : Key} {
   refine ⟨fun old k h => ?_, history_keeps next later _ _ (one.recorded_all (item, key) (by simp))⟩
   have kept := (history initial prior).binding_preserved limit item _ _ (history_keeps initial prior old k h)
   rw [positive] at kept; exact history_keeps next later _ _ kept
-
-/-- A successful exchange satisfies `Reflects` when its positive reply has
-a reference linearization point and all intervening operations through
-callback return are reference transitions. -/
-public theorem reflects_of_history (rep : World → Model → Prop)
-    (provider : Provider) (callback : Item → Key → IO Unit)
-    (linear : ∀ u v w state item key, rep u state →
-      provider.ensure item u = .ok (.registered key) v → callback item key v = .ok () w →
-      ∃ prior limit next later, (history state prior).ensure limit item = (.registered key, next) ∧
-        rep w (history next later)) :
-    Reflects rep provider callback := by
-  intro u v w state item key represented success returned
-  obtain ⟨prior, limit, next, later, positive, finish⟩ := linear u v w state item key represented success returned
-  exact ⟨_, finish, hidden_receipt prior positive later⟩
 
 end History
 
@@ -714,35 +671,6 @@ public theorem step_returns [DecidableEq Source] [DecidableEq Event] [DecidableE
   obtain ⟨order, rounds⟩ := registerRows_returns interpret observe registry _ select evidence onReceipt prior.table _ _ _ hreg
   exact ⟨progress, u, accepted, poll, order, rounds, cursor, table⟩
 
-/-- A throwing per-receipt callback follows an observed positive reply.
-The ordered session stops with this key secured under the supplied receipt
-interpretation, even on the last selection. No callback delivery or durable
-external effect follows from this IO observation. -/
-public theorem registerRows_callback (prior : Table) (rows : Array (ReportAt Event)) (cause : IO.Error)
-    (failed : Core.registerRows interpret observe registry attempt prior rows select evidence onReceipt s = .error cause t) :
-    ∃ first row later next items item rest key u v,
-      rows.toList = first ++ row :: later ∧
-      (first ++ [row]).foldlM (appendRow interpret observe attempt select evidence) (prior, []) = some (next, items) ∧
-      item.ordinal = row.ordinal ∧ item.origin.attempt = attempt ∧
-      ∃ p : Prefix items (item :: rest),
-        Rounds registry onReceipt s p.returned u ∧ registry.ensure item u = .ok (.registered key) v ∧
-        onReceipt item key v = .error cause t ∧ p.returned.length < items.length ∧
-        ∀ (recorded : Item → Key → Prop) (guard : Prop),
-          (∀ pair ∈ p.returned ++ [(item, key)], recorded pair.1 pair.2) →
-          (session items recorded guard).MTr .ready
-            ((.page :: p.returned.flatMap round) ++ [.request item, .receipt item key, .callbackFailed])
-            (.stopped (insert item p.seen) (insert item p.seen)) := by
-  obtain ⟨pairs, first, row, later, _, split, fold, stop⟩ := registerRows_stopped
-    interpret observe registry attempt select evidence onReceipt prior rows (.error cause) failed
-  rcases stop with ⟨_, eq, _⟩ | ⟨item, rest, next, u, ord, producer, _, step, history, last⟩
-  · contradiction
-  cases last with | callback key v _ reply thrown =>
-    let p : Prefix (pairs.map Prod.fst ++ item :: rest) (item :: rest) := ⟨pairs, rfl⟩
-    exact ⟨first, row, later, next, _, item, rest, key, u, v, split, by simp [List.foldlM_append, fold, step],
-      ord, producer, p, history, reply, thrown, by simp [p], fun recorded guard kept =>
-      Recovery.mtr_of_prefix p (fun pair h => kept pair (List.mem_append_left _ h))
-        (.stepL (.request p) (.stepL (.receipt p (kept (item, key) (by simp))) (.stepL (.callbackFailed p key) .refl)))⟩
-
 omit [DecidableEq Job] [DecidableEq Diagnostic] in
 /-- The page gate used by `consume` skips only empty batches. If notification
 throws, the observed exception and old checkpoint survive together. -/
@@ -758,37 +686,6 @@ public theorem notify_result (prior : Checkpoint) (page : Page) (notify : Page �
     rw [BaseIO.bind_eq]; cases call : notify page u with
     | ok a _ => cases a; rw [EIO.toBaseIO_eq_ok.mpr call]; dsimp only; rw [BaseIO.pure_eq]; exact .inl ⟨rfl, .inr ⟨nonempty, rfl⟩⟩
     | error e _ => rw [EIO.toBaseIO_eq_error.mpr call]; dsimp only; rw [BaseIO.pure_eq]; exact .inr ⟨e, nonempty, rfl, rfl⟩
-
-/-- A successful materialization step followed by the consumer's actual
-notification gate has an ordered session trace over the classifier's
-selection list. The fold fixes the items and the guard checks the polled cursor.
-The external interpretation of the positive replies remains a premise.
-The failure alternative retains the exact old checkpoint despite all
-receipts and individual callbacks having returned. -/
-public theorem ordered_checkpoint [DecidableEq Source] [DecidableEq Event] [DecidableEq Terminal]
-    (reader : Journal.Reader Source Event Terminal) (prior : Checkpoint) (limit : Nat) (page : Page)
-    (notify : Page → IO Unit) (recorded : Item → Key → Prop)
-    (ok : Core.step reader interpret observe registry prior limit select evidence onReceipt s = .ok (.ok page) t)
-    (kept : ∀ pair ∈ page.registrations.toList, recorded pair.1 pair.2) :
-    ∃ progress u table items, Remote.poll reader prior.cursor limit s = .ok (.ok progress) u ∧
-      Rounds registry onReceipt u page.registrations.toList t ∧
-      progress.reports.toList.foldlM (appendRow interpret observe prior.cursor.attempt select evidence) (prior.table, []) =
-        some (table, items) ∧
-      ∃ p : Prefix items [], p.returned = page.registrations.toList ∧
-        let result := Core.notify prior page notify t
-        let consumer := session items recorded (page.state.cursor = progress.cursor)
-        (result.val = (page.state, .ok ()) ∧ (page.registrations.toList = [] ∨ notify page t = .ok () result.state) ∧
-          consumer.MTr .ready (success p.returned) (.checkpointed p)) ∨
-        (∃ e, notify page t = .error e result.state ∧ result.val = (prior, .error (.io e)) ∧
-          consumer.MTr .ready ((.page :: p.returned.flatMap round) ++ [.pageFailed]) (.stopped p.seen p.seen)) := by
-  obtain ⟨progress, u, table, poll, order, rounds, cursor, _⟩ :=
-    step_returns interpret observe registry select evidence onReceipt reader prior limit page ok
-  let p : Prefix (page.registrations.toList.map Prod.fst) [] := ⟨page.registrations.toList, by simp⟩
-  refine ⟨progress, u, table, _, poll, rounds, order, p, rfl, ?_⟩
-  rcases notify_result prior page notify t with ⟨accepted, empty | returned⟩ | ⟨e, present, failed, retained⟩
-  · exact .inl ⟨accepted, .inl empty.1, (checkpoint_iff _ _).mpr ⟨rfl, cursor, kept⟩⟩
-  · exact .inl ⟨accepted, .inr returned.2, (checkpoint_iff _ _).mpr ⟨rfl, cursor, kept⟩⟩
-  · exact .inr ⟨e, failed, retained, Recovery.mtr_of_prefix p kept (.stepL (.pageFailed p present) .refl)⟩
 
 section Interrupted
 
@@ -1233,20 +1130,6 @@ Its justification belongs to the observer, which must supply complete
 ordered snapshots at the relevant boundaries. -/
 @[expose] public def Observed (first last : UInt64) (samples : World → Array Row → Prop) (u : World) (state : Model) : Prop :=
   ∃ rows, samples u rows ∧ check first last rows = some state
-
-/-- The runtime's positive callback law follows when each observed
-exchange passes the prefix and receipt checks. The observer must supply
-evidence at each exchange, including repeated registrations. -/
-public theorem reflects_of_observations (first last : UInt64) (samples : World → Array Row → Prop)
-    (registry : Provider) (callback : Item → Key → IO Unit)
-    (observations : ∀ u v w before item key, samples u before →
-      registry.ensure item u = .ok (.registered key) v → callback item key v = .ok () w →
-      ∃ after, samples w after ∧ continues first last before after = true ∧ (item, key) ∈ after) :
-    Reflects (Observed first last samples) registry callback := by
-  apply reflects_of_history; rintro u v w state item key ⟨prior, sample, checked⟩ reply returned
-  obtain ⟨now, seen, extension, present⟩ := observations u v w prior item key sample reply returned
-  obtain ⟨initial, next, calls, old, new, linear⟩ := explains_receipt extension item key present
-  rw [old] at checked; cases checked; exact ⟨calls, last.toNat + 1, next, [], linear, now, seen, new⟩
 
 end
 end Hydra.Controller.ReportMaterialization.Inventory

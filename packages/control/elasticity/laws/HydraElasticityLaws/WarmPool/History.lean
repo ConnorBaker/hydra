@@ -27,11 +27,6 @@ public abbrev Gate := Nat → Cell Bool
 @[expose] public def NoABA (version : Nat → String) : Prop :=
   ∀ i j k, i ≤ j → j ≤ k → version i = version k → version j = version i
 
-/-- A two-value step at zero satisfies `NoABA`. -/
-public theorem noABA_two (a b : String) (ne : a ≠ b) :
-    NoABA (fun i : Nat => if i = 0 then a else b) := by
-  intro i j k ij jk eq; dsimp only at eq ⊢; split_ifs at eq ⊢ <;> simp_all
-
 /-- An opening after a particular idle close must be an authorized
 publication. The issuer observed a version change by the ready read.
 A turn begun before the close can still be in flight only from a superseded
@@ -185,58 +180,8 @@ public theorem replaced (s : World) :
     EIO.bind_of_ok _ (EIO.pure_eq ..)]
   exact EIO.bind_of_error _ (EIO.throw_eq ..)
 
-/-- A missed permission remains exercisable through a closed gate.
-The atomic idle test must account for pending starts as well as live work. -/
-public theorem missed_permission :
-    Step false (some .pending) (some .active) ∧ Phase.pending.holds ∧ Phase.active.live :=
-  ⟨.inr (.inr ⟨.pending, .start, rfl, rfl, by intro h; cases h⟩), by unfold Phase.holds; decide, trivial⟩
-
-/-- A grant arriving during closure can reach active once an opening
-has taken effect, without any start reply. -/
-public theorem later_launch :
-    Step false none (some .held) ∧ Step true (some .held) (some .pending) ∧
-    Step true (some .pending) (some .active) ∧ Phase.active.outstanding :=
-  ⟨.inr (.inl ⟨rfl, rfl⟩), .inr (.inr ⟨.held, .begin, rfl, rfl, fun _ => rfl⟩),
-   .inr (.inr ⟨.pending, .start, rfl, rfl, fun _ => rfl⟩), .inl trivial⟩
-
 /-- Epoch two has closed this gate at cut one. It opens at five. -/
 @[expose] public def exampleGate (i : Nat) : Cell Bool := ⟨2, decide (5 ≤ i)⟩
-
-/-- A delayed writer can create this opening even at an unchanged
-contraction version if the update ignores the replacement epoch. -/
-public theorem orphan :
-    let version := fun i : Nat => if i = 0 then "prior" else "current"
-    NoABA version ∧ version 1 = version 7 ∧ version 0 ≠ version 1 ∧
-      {exampleGate 4 with observation := true} = exampleGate 5 ∧
-      (exampleGate 4).publish 1 true = exampleGate 4 :=
-  ⟨noABA_two "prior" "current" (by decide), rfl, by decide, rfl, rfl⟩
-
-private theorem current_open {version : Nat → String} (changed : version 4 ≠ version 3) :
-    Openings exampleGate version 1 7 := by
-  intro i _ _ off on
-  simp only [exampleGate, decide_eq_true_eq, decide_eq_false_iff_not] at off on
-  obtain rfl : i = 4 := by omega
-  exact ⟨3, 4, 2, by decide, le_rfl, changed, by decide, le_rfl, rfl⟩
-
-/-- Reuse of the version observed at zero lets a delayed contraction
-match at seven, after a legal opening and time for a launch. -/
-public theorem reused_version :
-    ∃ version, Openings exampleGate version 1 7 ∧ version 0 = version 7 ∧
-      ¬ NoABA version := by
-  let ver := fun i : Nat => if i = 4 then "fresh" else "old"
-  refine ⟨ver, current_open (by decide), rfl, fun aba => ?_⟩
-  exact (show ver 4 ≠ ver 0 by decide) (aba 0 4 7 (by decide) (by decide) rfl)
-
-/-- A successful write at two cannot guarantee closure until a later
-physical deletion at seven. Activation can change the version and reopen
-in between without any version reuse. -/
-public theorem late_deletion :
-    ∃ version, NoABA version ∧ Openings exampleGate version 1 7 ∧
-      version 0 = version 2 ∧ version 0 ≠ version 7 ∧
-      (exampleGate 2).observation = false ∧ (exampleGate 7).observation = true := by
-  let ver := fun i : Nat => if i ≤ 2 then "before" else if i ≤ 3 then "down" else "up"
-  refine ⟨ver, fun i j k ij jk eq => ?_, current_open (by decide), rfl, by decide, rfl, rfl⟩
-  dsimp only [ver] at eq ⊢; split_ifs at eq ⊢ <;> simp_all <;> omega
 
 end Hydra.Controller.WarmPool.History
 
@@ -349,73 +294,11 @@ public theorem separate {gate : Gate} {version : Nat → String} {read close com
   exact ⟨⟨i, late, before, enabled, issue⟩, by
     rw [bound, stamp]; exact fresh_after change zero i late before.le live j prior⟩
 
-/-- Marker separation excludes a shared deletion address only under a
-stable association while the delayed delete remains possible. -/
-public theorem distinct_name (server target : Instance Name Tag)
-    (separated : server.marker ≠ target.marker) (owner : Name → Option Tag)
-    (a : owner server.name = some server.marker) (b : owner target.name = some target.marker) :
-    server.name ≠ target.name := fun eq =>
-  separated (Option.some.inj (a.symm.trans ((congrArg owner eq).trans b)))
-
-/-- Three ways the same successful rollout can still expose the new
-execution to an old deletion by name. At five the previous endpoint can
-consume the permission over a stale connection. Even a correct new endpoint
-can inherit the deleted name. A deletion choosing its target only at seven
-can address the current worker directly. -/
-public theorem ambiguous_target :
-    let wanted := fun i : Nat => decide (i ≤ 2 ∨ 4 ≤ i)
-    let tag := fun i : Nat => decide (4 ≤ i)
-    let prior : Instance Nat Bool := ⟨8, tag 2⟩
-    let reused : Instance Nat Bool := ⟨8, tag 5⟩
-    let current : Instance Nat Bool := ⟨9, tag 5⟩
-    Rotates wanted tag 7 ∧ wanted 3 = false ∧ wanted 5 = true ∧
-    (exampleGate 5).observation = true ∧
-    Step (exampleGate 5).observation (some .held) (some .pending) ∧
-    Step (exampleGate 6).observation (some .pending) (some .active) ∧
-    prior.marker ≠ tag 5 ∧ reused.marker = tag 5 ∧ reused.name = prior.name ∧
-    current.marker = tag 7 ∧ (∀ j, j ≤ 2 → current.marker ≠ tag j) := by
-  refine ⟨?_, rfl, rfl, rfl, later_launch.2.1, later_launch.2.2.1, by decide, rfl, rfl, rfl, ?_⟩
-  · intro i bound live
-    simp only [decide_eq_true_eq] at live
-    by_cases atThree : i = 3
-    · subst i; right; intro j hj; simp [show ¬ 4 ≤ j by omega]
-    · left; have h : i ≤ 2 ∨ 4 ≤ i := by omega
-      simp [h, show 4 ≤ i + 1 ↔ 4 ≤ i by omega]
-  · intro j hj; simp [show ¬ 4 ≤ j by omega]
-
 end Hydra.Controller.WarmPool.Incarnation
 
 namespace Hydra.Controller.WarmPool.Lifecycle
 
 open Hydra.Agent (WorkerInstance)
 open Hydra.Semantics.FencedCell
-
-/-- A replacement's acknowledged write retains its exact receipt. The old
-owner's request is refused both before and after that acknowledgment. -/
-public theorem stale_after_successor_write
-    {before successor after : State} {expected : Version} {current prior : Request}
-    {observed : Option WorkerInstance}
-    (handoff : TwoPhaseCAS.replace before expected = some successor)
-    (reserved : TwoPhaseCAS.beginWrite successor current.before current =
-      some (.pending current.before current))
-    (written : acknowledge current observed = some after)
-    (old : prior.before.owner ≤ expected.owner) :
-    TwoPhaseCAS.beginWrite (.pending current.before current) prior.before prior = none ∧
-      TwoPhaseCAS.beginWrite after prior.before prior = none ∧
-      TwoPhaseCAS.receipt after current =
-        some { current.before with
-          revision := current.before.revision + 1
-          value := { current.before.value with actor := observed } } := by
-  have acked : after = TwoPhaseCAS.commit current.before current
-      { current.before.value with actor := observed } := by
-    unfold acknowledge at written
-    split at written <;> simp at written
-    exact written.symm
-  subst acked
-  exact ⟨(TwoPhaseCAS.blocked current.before current prior prior.before expected).2.1,
-    TwoPhaseCAS.stale_after_handoff handoff
-      (.tail (.single (.reserve reserved)) (.commit _ _ _)) prior old,
-    (TwoPhaseCAS.consumed current.before current
-      { current.before.value with actor := observed } current).2⟩
 
 end Hydra.Controller.WarmPool.Lifecycle

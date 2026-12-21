@@ -175,59 +175,6 @@ private theorem settle_after_observe {ε : Type} {id : JournalAuthority.Id} {rou
 section OneShotPolicy
 open Hydra.Completion Hydra.RequestResolution Std.WP
 
-/-- Reobserve one original command failure under its attributable grant. -/
-public theorem one_shot_command_failure {id : JournalAuthority.Id} {route : Protected ε id} {decode : ExecutionDecoder}
-    {store : ResourceReservation.Store} {q : Seal → IO Bool} {call : GrantCall} {assignment : Authorized.Assignment}
-    {work : Descriptor} {s u v w : Token} {n code diagnostic join quiet} (same : work.authority = id.val)
-    (decoded : interpret call.request.descriptor = .ok work) (claimant : call.request.claimant = route.claimant)
-    (receipt : store.authority.lookupGrantReceipt call.key call.operation call.request s = .ok (some (.recorded (.granted assignment))) u)
-    (observed : observeSeal decode (.bound route same) call assignment u =
-      .ok (.ok (some ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩)) v)
-    (quiescent : q ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩ v = .ok quiet w) :
-    let evidence : Seal := ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩
-    settleSuperseded decode store (.bound route) call assignment q false s =
-      if quiet then
-        (do
-          let decision ← store.authority.resolve call.key call.request.claimant assignment .failed
-          let released ← store.authority.release call.key assignment
-          return .ok (.settled evidence decision released) : IO (Except (Error ε) Settlement)) w
-      else .ok (.ok (.awaitingQuiescence evidence)) w := by
-  intro evidence
-  rw [settleSuperseded, settle_after_observe (classify := none) same decoded claimant receipt observed
-    (fun h => nomatch h), settleSeal_of_ok quiescent]
-  cases quiet <;> simp [evidence, executionAdapter]
-
-/-- Classify the exact confirmed failure after the quiescence observation. -/
-public theorem retained_command_failure {id : JournalAuthority.Id} {route : Protected ε id} {decode : ExecutionDecoder}
-    {store : ResourceReservation.Store} {q : Seal → IO Bool} {call : GrantCall} {assignment : Authorized.Assignment}
-    {work : Descriptor} {classify : FailurePolicy call assignment} {s u v w t : Token} {n code diagnostic join ruling}
-    (same : work.authority = id.val) (decoded : interpret call.request.descriptor = .ok work)
-    (claimant : call.request.claimant = route.claimant)
-    (receipt : store.authority.lookupGrantReceipt call.key call.operation call.request s = .ok (some (.recorded (.granted assignment))) u)
-    (observed : observeSeal decode (.bound route same) call assignment u =
-      .ok (.ok (some ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩)) v)
-    (quiescent : q ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩ v = .ok true w)
-    (classified : let observation : Seal := ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩
-      classify ⟨⟨observation, code, diagnostic, rfl⟩, rfl, rfl⟩ w = .ok ruling t) :
-    let evidence : Seal := ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩
-    settleSupersededWithPolicy decode store (.bound route) call assignment q false (some classify) s =
-      match ruling with
-      | .abstain => .ok (.ok (.withheldDecision evidence)) t
-      | .definitive => (do
-          let decision ← store.authority.resolve call.key call.request.claimant assignment .failed
-          let released ← store.authority.release call.key assignment
-          return .ok (.settled evidence decision released) : IO (Except (Error ε) Settlement)) t := by
-  intro evidence
-  rw [settle_after_observe (classify := some classify) same decoded claimant receipt observed (fun h => nomatch h),
-    ExceptT.run_bind]; erw [ExceptT.run_lift]; rw [map_eq_pure_bind, bind_assoc]; erw [EIO.bind_of_ok _ quiescent]
-  simp only [pure_bind, ↓reduceIte]; rw [ExceptT.run_bind]; erw [ExceptT.run_lift]
-  rw [map_eq_pure_bind, bind_assoc]; erw [EIO.bind_of_ok _ classified]; simp only [pure_bind]
-  cases ruling with
-  | abstain => exact EIO.pure_eq _ t
-  | definitive =>
-    simpa [evidence, executionAdapter] using settleSeal_of_ok (ε := ε) (decode := decode)
-      (store := store) (q := fun _ => pure true) (evidence := evidence) (EIO.pure_eq true t)
-
 /-- The terminal kind addressed by the ordinary one-shot failure rule. -/
 public abbrev CommandFailure := RemoteEvaluationWork.CommandFailure
 
@@ -237,65 +184,6 @@ input and execution times. Receipt recovery alone does not establish either. -/
     (started : Option Time) : Attempt UInt64 Seal Time :=
   let evidence := failure.val
   ⟨evidence.call.key, evidence.call.request.claimant, evidence.assignment, evidence, input, started⟩
-
-/-- A one-shot failure proposal agrees with the accepted request precisely
-when the generation and definitive failure rule both match. A scalar worker
-outcome does not settle acceptance under another request or a retry policy. -/
-public theorem one_shot_proposal_iff {Principal Demand Time Reference : Type} [Preorder Time]
-    (failure : CommandFailure) (input : Time) (started : Option Time)
-    (request : Request Principal Demand Time)
-    (policy : Policy Principal Demand UInt64 Seal Time Reference Seal) :
-    request.propose policy (failure.report input started) (.failure failure.val) = some .failed ↔
-      request.key = failure.val.call.key ∧ policy.establishesFailure request
-        (failure.report input started) failure.val := by
-  rw [Request.propose_eq_some_iff]; simp [Request.admits, CommandFailure.report, WorkerObservation.proposal, eq_comm]
-
-/-- At a faithfully modeled cut, an accepted failure retires exactly this
-hold and projects to the same scalar decision transition as the installed
-call. Quiescence and provider continuity are supplied independently. -/
-public theorem one_shot_retires {Context Principal Demand Time Reference : Type} [Preorder Time] [DecidableEq Reference]
-    (failure : CommandFailure) (input : Time) (started : Option Time) (request : Request Principal Demand Time)
-    (policy : Policy Principal Demand UInt64 Seal Time Reference Seal) (execution : Hydra.ExecutionAuthority.State Context)
-    (history : { h : Evidenced.State UInt64 UInt64 String Reference // execution.authority = h.authority.authority })
-    (accepted : request.key = failure.val.call.key ∧ policy.establishesFailure request (failure.report input started) failure.val)
-    (held : (failure.val.call.key, failure.val.assignment) ∈ execution.reservation.held)
-    (quiet : execution.phase (failure.val.call.key, failure.val.assignment) = .quiescent) :
-    let evidence := failure.val
-    let retired := (evidence.call.key, evidence.assignment)
-    let step := request.settleJoined policy (failure.report input started) (.failure evidence) execution retired history
-    step.1.reservation.held = execution.reservation.held.erase retired ∧ step.1.phase retired = .settled ∧
-      step.2.2.authority = (history.val.authority.resolve evidence.call.key evidence.call.request.claimant evidence.assignment .failed).2 := by
-  intro evidence retired step
-  have proposal : request.propose policy (failure.report input started) (.failure evidence) = some .failed :=
-    (one_shot_proposal_iff failure input started request policy).mpr accepted
-  have physical := Request.settleJoined_retires request policy (failure.report input started)
-    (.failure evidence) execution retired history held quiet
-  refine ⟨physical.1, physical.2, ?_⟩
-  simp only [step, Request.settleJoined, show retired ∈ execution.reservation.held from held,
-    show execution.phase retired = .quiescent from quiet, and_self, ite_true,
-    show ((failure.report input started).key, (failure.report input started).assignment) = retired from rfl,
-    Request.resolve, proposal]
-  exact Evidenced.State.resolve_forget history.val evidence.call.key evidence.call.request.claimant
-    evidence.assignment .failed
-
-/-- On a live exact grant, the default failed proposal can change the
-decision where a retry policy would leave the full history intact. The
-same physical retirement remains valid under the retry policy. -/
-public theorem retry_disagrees {Context Principal Demand Time Reference : Type} [Preorder Time] [DecidableEq Reference]
-    (failure : CommandFailure) (input : Time) (started : Option Time) (request : Request Principal Demand Time)
-    (retry : Policy Principal Demand UInt64 Seal Time Reference Seal) (execution : Hydra.ExecutionAuthority.State Context)
-    (history : { h : Evidenced.State UInt64 UInt64 String Reference // execution.authority = h.authority.authority })
-    (declined : ¬retry.establishesFailure request (failure.report input started) failure.val)
-    (held : (failure.val.call.key, failure.val.assignment) ∈ execution.reservation.held)
-    (quiet : execution.phase (failure.val.call.key, failure.val.assignment) = .quiescent)
-    (guarded : (history.val.authority.resolve failure.val.call.key failure.val.call.request.claimant failure.val.assignment .failed).1 = .committed) :
-    let retired := (failure.val.call.key, failure.val.assignment)
-    (history.val.resolve failure.val.call.key failure.val.call.request.claimant failure.val.assignment .failed).2.read failure.val.call.key = .terminal .failed ∧
-    request.settleJoined retry (failure.report input started) (.failure failure.val) execution retired history =
-      (execution.advance retired .settle, none, history.val) :=
-  ⟨(Evidenced.State.resolve_committed history.val failure.val.call.key failure.val.call.request.claimant
-    failure.val.assignment .failed guarded).2, Request.settleJoined_abstains _ _ _ _ _ _ _ held quiet
-    (.inr (by simp [Request.propose, Request.admits, declined]))⟩
 
 end OneShotPolicy
 

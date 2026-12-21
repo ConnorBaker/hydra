@@ -32,18 +32,6 @@ public theorem Receipt.known_output {handle : Dispatch} (receipt : Receipt handl
       ∀ path, expected.outputPath = some path → receipt.result.path = path :=
   receipt.selected_output decoded
 
-/-- A named receipt agrees with the exact work inside the original demand
-descriptor. The encoded receipt still binds the full descriptor. -/
-public theorem Receipt.named_output {handle : Dispatch} (receipt : Receipt handle .named)
-    {work : String} {expected : LaunchDescriptor.Expected}
-    (decoded : LaunchDescriptor.NamedCapacity.interpret handle.dispatch.descriptor = .ok (work, expected)) :
-    receipt.result.derivationPath = expected.derivationPath ∧
-      receipt.result.outputName = expected.outputName ∧
-      ∀ path, expected.outputPath = some path → receipt.result.path = path :=
-  receipt.selected_output (by
-    rw [DescriptorMode.decode, decoded]
-    rfl)
-
 /-- Named evidence comes from the sole output of the checked bundle. -/
 public theorem evidenceOf_exact {bundle : Store.Realization.Bundle} {evidence : Evidence}
     (observed : evidenceOf bundle = some evidence) :

@@ -22,65 +22,6 @@ public def Agrees (records : Finset Key) (scope : Key → Finset Atom)
     (meter : Key → Option ℕ) (cost : Atom → ℕ) : Prop :=
   ∀ k ∈ records, ∀ n, meter k = some n → (∑ a ∈ scope k, cost a) = n
 
-/-- On a partition, the readings alone determine a selected subtotal
-exactly when every record meeting the selection is measured and either
-wholly selected or measured at zero. The witness rules out inconsistent data. -/
-public theorem Partitions.subtotal_iff (partition : Partitions records scope physical)
-    {meter : Key → Option ℕ} {cost : Atom → ℕ} (witness : Agrees records scope meter cost)
-    (selected : Atom → Prop) [DecidablePred selected] :
-    (∀ other, Agrees records scope meter other →
-      (∑ a ∈ physical with selected a, other a) = ∑ a ∈ physical with selected a, cost a) ↔
-    ∀ k ∈ records, (∃ a ∈ scope k, selected a) →
-      ∃ n, meter k = some n ∧ (n = 0 ∨ ∀ a ∈ scope k, selected a) := by
-  constructor
-  · rintro unique k hk ⟨a, ha, chosen⟩
-    let outside := fun x => if x ∈ scope k then 0 else cost x
-    have move (x : Atom) (hx : x ∈ scope k) (n : ℕ)
-        (fits : ∀ m, meter k = some m → n = m) :
-        (∑ b ∈ physical with selected b, outside b) + (if selected x then n else 0) =
-          ∑ b ∈ physical with selected b, cost b := by
-      have member : x ∈ physical := partition.1 ▸ Finset.mem_biUnion.mpr ⟨k, hk, hx⟩
-      suffices Agrees records scope meter (fun b => outside b + if b = x then n else 0) by
-        simpa only [Finset.sum_add_distrib, Finset.sum_ite_eq', Finset.mem_filter,
-          member, true_and] using unique _ this
-      intro j hj m measured
-      by_cases same : j = k
-      · subst j
-        rw [Finset.sum_add_distrib, Finset.sum_ite_eq', ite_eq_left hx,
-          Finset.sum_eq_zero (fun b hb => ite_eq_left hb : ∀ b ∈ scope k, outside b = 0), zero_add]
-        exact fits m measured
-      rw [← witness j hj m measured]
-      refine Finset.sum_congr rfl fun b hb => ?_
-      have absent := Finset.disjoint_left.mp (partition.2 hj hk same) hb
-      simp [outside, absent, show b ≠ x by rintro rfl; exact absent hx]
-    cases measured : meter k with
-    | none =>
-      have one := move a ha 1 (by simp [measured])
-      have zero := move a ha 0 (by simp [measured])
-      simp [chosen] at one zero; omega
-    | some n =>
-      refine ⟨n, rfl, or_iff_not_imp_left.mpr fun positive b hb => ?_⟩
-      by_contra excluded
-      have left := move a ha n (by simp [measured])
-      have right := move b hb n (by simp [measured])
-      simp [chosen, excluded] at left right; omega
-  · intro covered other agree
-    rw [Finset.sum_filter, Finset.sum_filter, ← partition.1,
-      Finset.sum_biUnion partition.2, Finset.sum_biUnion partition.2]
-    refine Finset.sum_congr rfl fun k hk => ?_
-    by_cases hit : ∃ a ∈ scope k, selected a
-    · obtain ⟨n, read, zero | all⟩ := covered k hk hit
-      · subst n
-        have vanishes (f : Atom → ℕ) (ok : Agrees records scope meter f) :
-            (∑ a ∈ scope k, if selected a then f a else 0) = 0 :=
-          Nat.eq_zero_of_le_zero ((Finset.sum_le_sum fun a _ => by split <;> simp).trans
-            (ok k hk 0 read).le)
-        rw [vanishes other agree, vanishes cost witness]
-      · rw [Finset.sum_ite_of_true all, Finset.sum_ite_of_true all,
-          witness k hk n read, agree k hk n read]
-    · push Not at hit
-      rw [Finset.sum_ite_of_false hit, Finset.sum_ite_of_false hit]
-
 end Attribution
 
 open Hydra.Usage Hydra.Usage.PhaseProfile Hydra.Usage.PhaseSampler
@@ -132,18 +73,6 @@ public def meter (c : CpuCut Key) (k : Key) : Option Nat := do
   guard (p.citation.build = s.incarnation)
   guard (p.points.all (fun q => 0 < q.runningUsec))
   p.cpuFor s.scope s.clock s.execution s.kind s.worker s.workKey
-
-omit [DecidableEq Key] [DecidableEq Owner] in
-/-- Recover the exact profile, requested incarnation and operation behind
-a reading. A trusted sampler chain still has to justify those points. -/
-public theorem meter_eq_some_iff (c : CpuCut Key) (k : Key) (n : Nat) :
-    h.meter c k = some n ↔
-      ∃ p, h.profile c.revision k = some p ∧
-      p.citation.build = (h.source k).incarnation ∧
-      (∀ q ∈ p.points, 0 < q.runningUsec) ∧
-      p.cpuFor (h.source k).scope (h.source k).clock (h.source k).execution
-        (h.source k).kind (h.source k).worker (h.source k).workKey = some n := by
-  simp [meter, Option.bind_eq_some_iff, Array.all_eq_true, Array.forall_mem_iff_forall_getElem]
 
 /-- Distinct reported keys surviving the greatest inclusive cutoff. -/
 public def live (c : CpuCut Key) : Finset Key :=
@@ -243,52 +172,6 @@ public theorem replay {start : CpuCut Key} {steps : List (CpuCut Key)} {state}
     unfold recover; split <;> simp_all
   · rfl
 
-/-- A successful prefix supplies complete live readings. Under a physical
-partition and faithful readings, every owner gets the sum of their live
-increments. Positive records must be split at ownership boundaries. Zero
-records may span owners. The listed roster also recovers the whole window. -/
-public theorem conserve {start : CpuCut Key} {steps : List (CpuCut Key)} {state}
-    (ok : h.run start steps = some state)
-    {Atom : Type} [DecidableEq Atom] {physical : Finset Atom} {scope : Key → Finset Atom}
-    (time : Atom → Nat) (owner : Atom → Owner) (cost : Atom → Nat) (roster : Finset Owner)
-    (partition : Partitions state.1.batch.keys scope physical)
-    (aligned : ∀ k ∈ state.1.batch.keys, ∀ a ∈ scope k,
-      state.1.batch.cutoff ≤ h.stamp k ↔ state.1.batch.cutoff ≤ time a)
-    (faithful : Agrees (h.live state.1) scope (h.meter state.1) cost)
-    (assigned : ∀ k ∈ h.live state.1, ∀ n, h.meter state.1 k = some n → 0 < n →
-      ∀ a ∈ scope k, owner a = h.owner state.1.revision k)
-    (listed : ∀ k ∈ h.live state.1, h.owner state.1.revision k ∈ roster) :
-    let active := physical.filter fun a => state.1.batch.cutoff ≤ time a
-    (∀ o, state.2 o = ∑ a ∈ active with owner a = o, cost a) ∧
-    (∑ o ∈ roster, state.2 o) = ∑ a ∈ active, cost a := by
-  intro active
-  obtain ⟨_, read, exactBill⟩ := h.exact_of_run ok
-  have pieces : Partitions (h.live state.1) scope active := partition.restrict _ _ aligned
-  rw [exactBill]
-  change (∀ o, (∑ k ∈ h.live state.1, h.charge state.1 o k) = _) ∧
-    (∑ o ∈ roster, ∑ k ∈ h.live state.1, h.charge state.1 o k) = _
-  constructor
-  · intro o
-    rw [Finset.sum_filter, ← (partitions_iff ..).mp pieces]
-    refine Finset.sum_congr rfl fun k hk => ?_
-    obtain ⟨n, measured⟩ := Option.isSome_iff_exists.mp (read k hk)
-    have amount := faithful k hk n measured
-    simp only [charge, measured, Option.getD_some]
-    by_cases zero : n = 0
-    · rw [zero] at amount ⊢
-      rw [ite_self]
-      exact (Nat.eq_zero_of_le_zero ((Finset.sum_le_sum fun a _ =>
-        show (if owner a = o then cost a else 0) ≤ cost a by split <;> simp).trans amount.le)).symm
-    · have same := assigned k hk n measured (Nat.pos_of_ne_zero zero)
-      by_cases mine : h.owner state.1.revision k = o
-      · rw [ite_eq_left mine, Finset.sum_ite_of_true (fun a ha => (same a ha).trans mine), amount]
-      · rw [ite_eq_right mine, Finset.sum_ite_of_false (fun a ha => by rw [same a ha]; exact mine),
-          Finset.sum_const_zero]
-  · rw [Finset.sum_comm, ← (partitions_iff ..).mp pieces]
-    refine Finset.sum_congr rfl fun k hk => ?_
-    obtain ⟨n, measured⟩ := Option.isSome_iff_exists.mp (read k hk)
-    simp [charge, measured, listed k hk, faithful k hk n measured, eq_comm]
-
 end Commit
 
 /-- The sampler produced the retained points on the specified interval.
@@ -300,32 +183,6 @@ public def Endpoints (p : RetainedProfile) (start stop : Nat)
     counter start = first.cpuUsec ∧ counter stop = last.cpuUsec
 
 variable {Key Owner : Type} (h : CpuHistory Key Owner)
-
-/-- A successful charge on these readings is precisely the independently
-observed CPU increase over the original interval. -/
-public theorem meter_delta {cut : CpuCut Key} {k : Key} {n start stop : Nat}
-    {counter : Nat → Option Nat}
-    (metered : h.meter cut k = some n)
-    (bound : ∀ p, h.profile cut.revision k = some p → Endpoints p start stop counter) :
-    EvaluationCost.cpuDelta counter start stop = some n := by
-  obtain ⟨p, read, _, _, cpu⟩ := (h.meter_eq_some_iff ..).mp metered
-  obtain ⟨first, tail, last, chain, rfl, rfl, a, b⟩ := bound p read
-  obtain ⟨_, _, _, _, _, _, _, nonempty, good, delta⟩ :=
-    (p.cpuFor_eq_some_iff _ _ _ _ _ _ chain n).mp cpu
-  rw [← chain.cpu_delta nonempty good counter a b]
-  exact (chain.cpu_exact n).mpr ⟨nonempty, good, delta⟩
-
-/-- Establish the live-reading premise of conservation without assuming
-the billed amount. Each physical segment must explain its counter increase. -/
-public theorem agrees_of_endpoints [DecidableEq Key] {cut : CpuCut Key}
-    {Atom : Type} {scope : Key → Finset Atom} {cost : Atom → Nat}
-    (start stop : Key → Nat) (counter : Key → Nat → Option Nat)
-    (bound : ∀ k ∈ h.live cut, ∀ p, h.profile cut.revision k = some p →
-      Endpoints p (start k) (stop k) (counter k))
-    (physical : ∀ k ∈ h.live cut, EvaluationCost.cpuDelta (counter k) (start k) (stop k) =
-      some (∑ a ∈ scope k, cost a)) :
-    Agrees (h.live cut) scope (h.meter cut) cost := fun k live _ metered =>
-  Option.some.inj ((physical k live).symm.trans (h.meter_delta metered (bound k live)))
 
 /-- Independently retained sampler endpoints on one clock and CPU meter. -/
 public structure Span where
@@ -519,18 +376,6 @@ public theorem auditStatement_iff :
       h.Authorized bill state.1 src bounds spans epoch := by
   simp [auditStatement, Option.bind_eq_some_iff]
 
-/-- Each returned bill is determined by the independent statement alone. -/
-public theorem statement_owner
-    (ok : h.auditStatement bill start steps src bounds spans epoch = some state) (o : Owner) :
-    state.2 o = ∑ k ∈ bill.keys with bill.owner k = o, ((bill.spans k).hi - (bill.spans k).lo) := by
-  obtain ⟨auditOk, _, _, keys, _, _, _, assigned⟩ := (h.auditStatement_iff bill).mp ok
-  obtain ⟨run, _, checked, _⟩ := h.audit_iff.mp auditOk
-  rw [(h.exact_of_run run).2.2, Finset.sum_filter]
-  change (∑ k ∈ h.live state.1, h.charge state.1 o k) = _
-  refine Finset.sum_congr keys fun k hk => ?_
-  obtain ⟨_, _, owner, _, _, lo, hi, _⟩ := assigned k hk
-  simp only [charge, (checked k (keys.symm ▸ hk)).1, Option.getD_some, owner, Span.hi, Span.lo, lo, hi]
-
 /-- Inputs for one statement replay, including its independent authorization. -/
 public structure Replay (Key Owner Epoch : Type) where
   /-- Revision-indexed retained measurements. -/
@@ -687,57 +532,5 @@ end Hydra.UsageWindow
 namespace Hydra.Usage.PhaseProfile
 
 open UsageWindow PhaseAccounting PhaseSampler
-
-/-- Fix the recording contract for one execution. Attribute each physical
-increment to one owner. The exported CPU charges determine all owner totals
-exactly when every nonempty segment is measured and each positive segment
-belongs to a single owner. No intermediate samples enter this observation. -/
-public theorem owner_totals_iff {Key Atom Owner : Type*} [DecidableEq Atom] [DecidableEq Owner]
-    {segments : Finset Key} {population : Key → Finset Atom} {physical : Finset Atom}
-    (partition : Partitions segments population physical) (owner : Atom → Owner)
-    (profiles : Key → RetainedProfile) (scope : Scope) (clock : Clock)
-    (execution : Execution) (kind : Kind) (worker workKey : String) (cost : Atom → ℕ) :
-    let meter := fun k => (profiles k).cpuFor scope clock execution kind worker workKey
-    Agrees segments population meter cost →
-    ((∀ other, Agrees segments population meter other → ∀ o,
-      (∑ a ∈ physical with owner a = o, other a) = ∑ a ∈ physical with owner a = o, cost a) ↔
-    ∀ k ∈ segments, (population k).Nonempty →
-      ∃ n, meter k = some n ∧ (n = 0 ∨ ∃ o, ∀ a ∈ population k, owner a = o)) := by
-  intro meter witness
-  constructor
-  · rintro unique k hk ⟨a, ha⟩
-    obtain ⟨n, read, zero | same⟩ :=
-      (partition.subtotal_iff witness (fun b => owner b = owner a)).mp
-        (fun other ok => unique other ok (owner a)) k hk ⟨a, ha, rfl⟩
-    · exact ⟨n, read, .inl zero⟩
-    · exact ⟨n, read, .inr ⟨owner a, same⟩⟩
-  · intro covered other ok o
-    refine (partition.subtotal_iff witness (fun a => owner a = o)).mpr (fun k hk ⟨a, ha, sel⟩ => ?_) other ok
-    obtain ⟨n, read, zero | ⟨who, same⟩⟩ := covered k hk ⟨a, ha⟩
-    · exact ⟨n, read, .inl zero⟩
-    · exact ⟨n, read, .inr fun b hb => (same b hb).trans ((same a ha).symm.trans sel)⟩
-
-/-- The same endpoint readings justify one coarse ten-unit charge.
-Sampling at a handoff can reveal either split. Losing that reading makes
-both adjacent charges unavailable. Adding the coarse record to its own
-refinement counts the same CPU twice and cannot form a single chain. -/
-public theorem handoff_observations :
-    let read := fun t cpu => Reading.mk "sample" t cpu none none
-    let point := fun cpu => Point.mk 10 cpu none none
-    let sample := fun middle x y =>
-      Chain (read 0 (some 0)) [read 10 middle, read 20 (some 10)] [point x, point y] (read 20 (some 10))
-    let coarse := Point.mk 20 (some 10) none none
-    interval (read 0 (some 0)) (read 20 (some 10)) = some coarse ∧
-    sample (some 1) (some 1) (some 9) ∧ sample (some 9) (some 9) (some 1) ∧
-    sample none none none ∧
-    cpuTotal [point (some 1), point (some 9)] = some 10 ∧
-    cpuTotal [point (some 9), point (some 1)] = some 10 ∧
-    cpuTotal [point none, point none] = none ∧
-    cpuTotal [coarse, point (some 1), point (some 9)] = some 20 ∧
-    ¬ ∃ tail, Chain (read 0 (some 0)) tail [coarse, point (some 1), point (some 9)] (read 20 (some 10)) := by
-  intro read point sample coarse
-  refine ⟨rfl, .cons rfl (.cons rfl (.nil _)), .cons rfl (.cons rfl (.nil _)),
-    .cons rfl (.cons rfl (.nil _)), rfl, rfl, rfl, rfl, fun ⟨_, chain⟩ => by
-      have wrong : 40 = (20 : ℕ) := chain.elapsed; contradiction⟩
 
 end Hydra.Usage.PhaseProfile

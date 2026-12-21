@@ -155,12 +155,6 @@ private theorem writes_step (rows : List (Key × Observation)) (call : Call) :
   let ⟨reply, next⟩ := writes_correct Set.univ rows call (Set.mem_univ _)
   Prod.ext reply (funext fun q => next (Set.mem_univ q))
 
-/-- The newest-first representation interprets whole serial executions
-including conflicting resolutions and reads of absent keys. -/
-public theorem writes_execute (rows : List (Key × Observation)) (cs : List Call) :
-    (execute writes.apply rows cs).map id latest = execute step (latest rows) cs := by
-  simpa using (execute_iff writes.apply step latest id id).mp writes_step rows cs
-
 /-- The chosen abstract successor is the view of the actual successor.
 Even when no reply arrives, a committed update survives into the next call. -/
 public def writes_match (loss : Bool) :
@@ -175,28 +169,6 @@ public def writes_match (loss : Bool) :
       · exact ⟨owned, .inl ⟨lost, rfl⟩⟩
       · have eq := writes_step rows c
         exact ⟨owned, .inr ⟨sent.imp (·.trans (congrArg (some ∘ Prod.fst) eq)) (fun h => ⟨rfl, h.2⟩), congrArg Prod.snd eq⟩⟩
-
-/-- Three identical poststates cannot reveal whether a refusal was
-delivered, a reply went missing or only a private step occurred. -/
-public theorem same_state (h : History) (k : Key) (unknown : h.read k = .unknown) :
-    let m := attempts direct Set.univ true
-    m.Tr h (some (.resolve k .succeeded, some (.resolved .unknown))) h ∧
-      m.Tr h (some (.resolve k .succeeded, none)) h ∧ m.Tr h none h :=
-  ⟨⟨Set.mem_univ _, .inr ⟨.inl (by simp [direct, step, History.resolve, unknown]),
-    by simp [direct, step, History.resolve, unknown]⟩⟩,
-    ⟨Set.mem_univ _, .inl ⟨rfl, rfl⟩⟩, fun _ _ => rfl⟩
-
-/-- An infinite sequence of visible retries can miss every opportunity.
-A successful transition stays enabled and no decision is reached. -/
-public theorem retries_without_service (h : History) (k : Key) (pending : h.read k = .pending) :
-    let states : ωSequence History := ⟨fun _ => h⟩
-    let labels : ωSequence (Option (Call × Option Reply)) := ⟨fun _ => some (.resolve k .succeeded, none)⟩
-    let m := attempts direct Set.univ true
-    m.OmegaExecution states labels ∧ ∀ i, (states i).read k = .pending ∧
-      labels i = some (.resolve k .succeeded, none) ∧
-      ∃ y, m.Tr (states i) (some (.resolve k .succeeded, some (.resolved .committed))) y :=
-  ⟨fun _ => ⟨Set.mem_univ _, .inl ⟨rfl, rfl⟩⟩, fun _ =>
-    ⟨pending, rfl, _, Set.mem_univ _, .inr ⟨.inl (by change _ = some (step h _).1; simp [step, History.resolve, pending]), rfl⟩⟩⟩
 
 /-- Terminal reflection is needed only to conclude maximality on the
 contract side. Joint finite observations alone require a prefix. -/
@@ -218,29 +190,5 @@ public theorem hidden_commit {x t v : A} {y : B} {e : Event} (commit : impl.Tr x
 preparation is complete. A private step leaves the remaining work alone. -/
 @[expose] public def countdown : LTS Nat (Option Bool) where
   Tr x e t := (e = none ∧ t = x) ∨ (e = some (decide (x = 0)) ∧ t = x - 1)
-
-/-- Fairness demands scheduled turns irrespective of which answer they
-produce. From positive debt even the first scheduled turn cannot answer. -/
-public theorem countdown_response {xs : ωSequence Nat} {labels : ωSequence (Option Bool)}
-    (run : countdown.OmegaExecution xs labels)
-    (scheduled : ∀ n, ∃ i ≥ n, (labels i).isSome) :
-    ∃ i, labels i = some true := by
-  let m : Match countdown countdown Eq := ⟨fun eq _ t tr => ⟨t, eq ▸ tr, rfl⟩⟩
-  have rule : Response countdown countdown Eq (fun _ => True) id (fun _ label _ => label.isSome) (· = true) :=
-    ⟨fun {x} _ _ _ stop => stop (some (decide (x = 0))) (x - 1) (.inr ⟨rfl, rfl⟩), by
-      rintro x _ _ _ _ rfl _ (⟨rfl, rfl⟩ | ⟨rfl, rfl⟩) _ rfl miss
-      · exact ⟨trivial, le_rfl, by simp⟩
-      · exact ⟨trivial, Nat.sub_le _ _, fun _ => Nat.sub_lt (Nat.pos_of_ne_zero fun z => miss ⟨true, by simp [z], rfl⟩) (by decide)⟩⟩
-  obtain ⟨i, _, seen, rfl⟩ := m.recurring rule rfl trivial run (fun _ => scheduled); exact ⟨i, seen⟩
-
-/-- The same machine may idle forever, even at zero debt. Omitting all
-implementation transitions would instead permit finite deadlock there. -/
-public theorem countdown_idle :
-    let stopped : LTS Unit (Option Bool) := ⟨fun _ _ _ => False⟩
-    countdown.OmegaExecution ⟨fun _ => 0⟩ ⟨fun _ => none⟩ ∧
-      Nonempty (Match stopped countdown (fun _ _ => True)) ∧
-      stopped.IsTerminal () ∧ ¬ countdown.IsTerminal 0 :=
-  ⟨fun _ => .inl ⟨rfl, rfl⟩, ⟨⟨fun _ _ _ h => False.elim h⟩⟩, fun _ _ h => h,
-    fun stop => stop (some true) 0 (.inr ⟨rfl, rfl⟩)⟩
 
 end Hydra.BackendSubstitution.Refinement

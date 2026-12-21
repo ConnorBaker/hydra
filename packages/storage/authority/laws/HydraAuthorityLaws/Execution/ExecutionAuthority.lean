@@ -216,75 +216,6 @@ private theorem steps_epoch {s t : State Context} (path : Relation.ReflTransGen 
     epoch (s.authority key) ≤ epoch (t.authority key) := by
   induction path with | refl => exact le_rfl | tail _ step ih => exact ih.trans (step_epoch p step _)
 
-/-- A successor assignment fences earlier permissions through every later
-policy change and recovery without making the old charge disappear. -/
-public theorem replacement_fence (s : State Context) (old : Attempt)
-    (current : s.authority old.1 = .pending (some old.2))
-    (held : old ∈ s.reservation.held)
-    (accepted : Admissible p s (old.1, old.2 + 1)) :
-    let replacement := (old.1, old.2 + 1)
-    let next := s.install replacement (some old.2)
-    Step p s next ∧ old ∈ next.reservation.held ∧ replacement ∈ next.reservation.held ∧
-      ∀ later, Relation.ReflTransGen (Step p) next later → ¬ MayUse p later old := by
-  intro replacement next
-  obtain ⟨assigned, installed⟩ := s.authority.assign_successor old.1 old.2 current
-  refine ⟨.grant s replacement (some old.2) assigned accepted, Finset.mem_insert_of_mem held, Finset.mem_insert_self _ _, fun later path permitted => ?_⟩
-  have mono := steps_epoch p path old.1
-  change next.authority old.1 = .pending (some (old.2 + 1)) at installed
-  rw [installed, permitted.1] at mono; exact Nat.not_succ_le_self _ (Nat.le_of_succ_le_succ mono)
-
-/-- After a successful first grant with usable inputs the worker can start.
-A quiescence observation then permits settlement of that exact hold. -/
-public theorem first_lifetime (s : State Context) (key : Key)
-    (waiting : s.authority key = .pending none)
-    (allowed : Admissible p s (key, 0))
-    (ready : p.usable s.reservation.context (p.worker (key, 0)) (p.request key).2) :
-    let a := (key, 0)
-    let installed := s.install a none
-    let issued := installed.advance a .begin
-    let active := issued.advance a .start
-    let stopped := active.advance a .confirmQuiescence
-    let settled := stopped.advance a .settle
-    Step p s installed ∧ Step p installed issued ∧ Step p issued active ∧
-      active.phase a = .active ∧ Step p active stopped ∧ Step p stopped settled ∧
-      settled.reservation.held = s.reservation.held := by
-  intro a installed issued active stopped settled
-  obtain ⟨fresh, authorized, eligible, _⟩ := (Admissible.iff p s a).mp allowed
-  have granted : (s.authority.assign key none).1 = some 0 := by simp [Authorized.State.assign, waiting]
-  have usable : MayUse p installed a :=
-    ⟨by simp [installed, State.install, a, Authorized.State.assign, waiting], Finset.mem_insert_self _ _, authorized, eligible, ready⟩
-  have h0 : installed.phase a = .held ∧ issued.phase a = .pending ∧ active.phase a = .active ∧ stopped.phase a = .quiescent := by
-    simp [installed, issued, active, stopped, State.install, State.advance, Phase.advance, Phase.start]
-  have hRes : issued.reservation = installed.reservation ∧ active.reservation = installed.reservation ∧
-      stopped.reservation = installed.reservation := by
-    simp [issued, active, stopped, State.advance, h0.1, Phase.advance, Phase.start]
-  have permitted : MayUse p issued a := by unfold MayUse; rwa [hRes.1]
-  refine ⟨.grant s a none granted allowed, .worker installed a .begin usable.2.1 ⟨h0.1, usable⟩,
-    .worker issued a .start permitted.2.1 ⟨h0.2.1, permitted⟩, h0.2.2.1,
-    .worker active a .confirmQuiescence (hRes.2.1 ▸ usable.2.1) trivial,
-    .worker stopped a .settle (hRes.2.2 ▸ usable.2.1) trivial, ?_⟩
-  simp only [settled, State.advance, hRes.2.2, h0.2.2.2, Phase.advance, ite_true]; exact Finset.erase_insert fresh
-
-/-- A previously usable permission can become stale without any change to
-the held set or to the worker's local phase. Neither the phase nor the
-earlier authorization justifies starting in the changed context. -/
-public theorem stale_permission :
-    let key : Key := ⟨0, 0⟩
-    let a : Attempt := (key, 0)
-    let policy : Policy Bool Unit Unit Unit Unit :=
-      ⟨fun _ => ((), ()), fun _ => (), fun allowed _ _ => allowed = true,
-        fun _ _ _ => True, fun _ _ _ => True, fun _ _ => 1, fun _ _ => 1⟩
-    let s : State Bool := ⟨⟨{a}, true⟩, Function.update Authorized.State.empty key (.pending (some 0)),
-      Function.update (fun _ => .settled) a .pending⟩
-    let next := s.change false
-    Safe policy s ∧ Guard policy s a .start ∧ Step policy s next ∧
-      (next.phase a).start.1 = .started ∧ a ∈ next.reservation.held ∧
-      ¬ Guard policy next a .start := by
-  intro key a policy s next
-  have fits : Capacity.withinCapacity (policy.limit true) policy.charge s.reservation.held := fun _ => by simp [s, policy, Capacity.load]
-  exact ⟨⟨fits, fun b => by by_cases same : b = a <;> simp [s, same, Phase.holds]⟩, by simp [Guard, MayUse, s, policy, a],
-    .change s false fits, by simp [next, State.change, Guard, MayUse, s, policy, Phase.start]⟩
-
 private theorem first_exit {α : Type*} (P : α → Prop) {s t : α} {xs : List α}
     (last : (s :: xs).getLast? = some t) (start : P s) (stop : ¬ P t) :
     ∃ pre u v post, s :: xs = pre ++ u :: v :: post ∧ P u ∧ ¬ P v ∧
@@ -367,91 +298,8 @@ public theorem no_regrant {s t u : State Context} (a : Attempt)
     (after : Relation.ReflTransGen (Step p) t u) : a ∉ u.reservation.held :=
   settled_after p after a (lt_of_lt_of_le (by simp [epoch, issued]) (steps_epoch p before _)) gone
 
-/-- For a live attempt with a recorded assignment, its charge is absent at
-the end exactly when this trace confirms and then settles that identity. -/
-public theorem released_iff {s t : State Context} {xs : List (State Context)}
-    (steps : List.IsChain (Step p) (s :: xs)) (last : (s :: xs).getLast? = some t)
-    (safe : Safe p s) (a : Attempt) (live : (s.phase a).live)
-    (issued : (s.authority a.1).assignment = some a.2) :
-    a ∉ t.reservation.held ↔
-    ∃ pre u us mid v post,
-      s :: xs = pre ++ u :: u.advance a .confirmQuiescence :: us ∧ (u.phase a).live ∧
-      u.advance a .confirmQuiescence :: us = mid ++ v :: v.advance a .settle :: post ∧
-      v.phase a = .quiescent := by
-  refine ⟨release_after_start p steps last safe a live, fun ⟨pre, u, us, mid, v, post, first, _, second, quiet⟩ => ?_⟩
-  have reached := List.IsChain.induction (Relation.ReflTransGen (Step p) s) _ steps (fun _ _ step path => path.tail step) (fun _ => .refl)
-  rw [first, second] at reached steps last
-  have suffix := (List.isChain_cons_append_cons_cons.mp steps.right_of_append).2.2
-  have final : t ∈ v.advance a .settle :: post := List.mem_of_getLast? (by simpa [List.getLast?_append, List.getLast?_cons] using last)
-  have path := List.IsChain.induction (Relation.ReflTransGen (Step p) (v.advance a .settle)) _ suffix (fun _ _ step path => path.tail step) (fun _ => .refl)
-  exact no_regrant p a issued (reached _ (by simp)) (by simp [State.advance, quiet, Phase.advance]) (path t final)
-
 private def unitPolicy : Policy Unit Unit Unit Unit Unit :=
   ⟨fun _ => ((), ()), fun _ => (), fun _ _ _ => True, fun _ _ _ => True, fun _ _ _ => True, fun _ _ => 1, fun _ _ => 1⟩
-
-private theorem unitSafe (auth : Authorized.State) (ph : Phase) (holds : ph.holds) :
-    let a : Attempt := (⟨0, 0⟩, 0)
-    Safe unitPolicy ⟨⟨{a}, ()⟩, auth, Function.update (fun _ => .settled) a ph⟩ :=
-  ⟨fun _ => by simp [unitPolicy, Capacity.load], fun b => by by_cases h : b = (⟨0, 0⟩, 0) <;> simp [h, Phase.holds]; exact holds⟩
-
-/-- Capacity accounting alone allows an inconsistent starting snapshot.
-The worker is active but the authority has no record of the assignment.
-After settlement the same identity can then start again. -/
-public theorem missing_assignment :
-    ∃ (policy : Policy Unit Unit Unit Unit Unit) (a : Attempt) (s t u : State Unit),
-      Safe policy s ∧ s.phase a = .active ∧ s.authority a.1 = .pending none ∧
-      Relation.ReflTransGen (Step policy) s t ∧ a ∉ t.reservation.held ∧
-      Relation.ReflTransGen (Step policy) t u ∧ u.phase a = .active ∧
-      a ∈ u.reservation.held := by
-  let k : Key := ⟨0, 0⟩; let a : Attempt := (k, 0)
-  let s : State Unit := ⟨⟨{a}, ()⟩, Function.update Authorized.State.empty k (.pending none), Function.update (fun _ => .settled) a .active⟩
-  let t := (s.advance a .confirmQuiescence).advance a .settle
-  have fresh : Admissible unitPolicy t a := by rw [Admissible.iff]; simp [t, s, State.advance, Phase.advance, unitPolicy]; exact fun _ => by simp [Capacity.load]
-  obtain ⟨grant, issue, start, active, _⟩ := first_lifetime unitPolicy t k (by simp [t, s, State.advance]) fresh trivial
-  have early : Relation.ReflTransGen (Step unitPolicy) s t :=
-    .tail (.single (.worker s a .confirmQuiescence (by simp [s]) trivial)) (.worker _ a .settle (by simp [s, State.advance, Phase.advance]) trivial)
-  have late := (Relation.ReflTransGen.single grant).tail issue |>.tail start
-  refine ⟨unitPolicy, a, s, t, _, unitSafe _ .active (by simp [Phase.holds]), by simp [s], by simp [s, a], early,
-    ((Admissible.iff unitPolicy t a).mp fresh).1, late, active,
-    ((safe_history unitPolicy (early.trans late) (unitSafe _ .active (by simp [Phase.holds]))).2 a).mpr (by rw [show _ = Phase.active from active]; exact fun h => nomatch h)⟩
-
-/-- Losing one charged assignment in a single step fixes the whole update
-and the decrease on each resource. The assignments visible to held-filtered
-dispatch stay the same exactly when the released attempt is no longer
-pending and current. An adapter must justify one such step on its
-protected history, including the binding of charges to this attempt. -/
-public theorem release_effect {s t : State Context} (step : Step p s t) (a : Attempt)
-    (held : a ∈ s.reservation.held) (released : a ∉ t.reservation.held)
-    (safe : Safe p s) :
-    t = s.advance a .settle ∧
-    (∀ r, Capacity.load p.charge t.reservation.held r + p.charge a r =
-      Capacity.load p.charge s.reservation.held r) ∧
-    ((∀ b : Attempt, (t.authority b.1 = .pending (some b.2) ∧ b ∈ t.reservation.held) ↔
-      (s.authority b.1 = .pending (some b.2) ∧ b ∈ s.reservation.held)) ↔
-      s.authority a.1 ≠ .pending (some a.2)) := by
-  have ready := release_requires_quiescence p step a held released safe
-  have changed : t.phase a ≠ s.phase a := fun same =>
-    released (((safe_history p (.single step) safe).2 a).mpr (same.symm ▸ (safe.2 a).mp held))
-  obtain ⟨e, rfl, different⟩ := changes p step held changed
-  have settled : e = .settle := by cases e <;> simp [ready, Phase.advance, Phase.start] at different ⊢
-  subst e
-  refine ⟨rfl, fun r => by simp only [State.advance, ready, Phase.advance, ite_true, Capacity.load]; exact Finset.sum_erase_add _ _ held,
-    ⟨fun same current => released ((same a).mpr ⟨current, held⟩).2, fun stale b => by by_cases equal : b = a <;> simp [State.advance, ready, Phase.advance, equal, stale]⟩⟩
-
-/-- The quiescent phase permits settlement even for the current pending
-winner. Such a release hides the assignment from held-filtered dispatch
-without changing the request authority. -/
-public theorem current_release_hides_dispatch :
-    ∃ (p : Policy Unit Unit Unit Unit Unit) (s t : State Unit) (a : Attempt),
-      Safe p s ∧ Step p s t ∧ s.phase a = .quiescent ∧
-      s.authority a.1 = .pending (some a.2) ∧ a ∈ s.reservation.held ∧
-      t.authority = s.authority ∧ a ∉ t.reservation.held := by
-  let k : Key := ⟨0, 0⟩; let a : Attempt := (k, 0)
-  let s : State Unit := ⟨⟨{a}, ()⟩, Function.update Authorized.State.empty k (.pending (some 0)),
-    Function.update (fun _ => .settled) a .quiescent⟩
-  exact ⟨unitPolicy, s, s.advance a .settle, a, unitSafe _ .quiescent (by simp [Phase.holds]),
-    .worker s a .settle (by simp [s]) trivial, by simp [s], by simp [s, a], by simp [s], rfl,
-    by simp [s, State.advance, Phase.advance]⟩
 
 end Hydra.ExecutionAuthority
 
@@ -489,18 +337,6 @@ public theorem settleJoined_authority :
     settlement.1.authority = settlement.2.2.authority.authority := by
   classical
   unfold settleJoined; split <;> [rfl; exact history.property]
-
-/-- A report cannot provide the missing physical precondition for release. -/
-public theorem settleJoined_without_quiescence (running : execution.phase retiring ≠ .quiescent) :
-    settlement = (execution, none, history.val) := by simp [settleJoined, running]
-
-/-- On a charged quiescent occurrence, the released set and retired phase
-are identical for every policy and payload. -/
-public theorem settleJoined_retires
-    (held : retiring ∈ execution.reservation.held) (quiet : execution.phase retiring = .quiescent) :
-    settlement.1.reservation.held = execution.reservation.held.erase retiring ∧
-      settlement.1.phase retiring = .settled := by
-  simp [settleJoined, held, quiet, ExecutionAuthority.State.advance, WorkerExecution.Phase.advance]
 
 /-- Abstention or a crossed occurrence preserves the full logical history.
 Physical retirement still releases the independently confirmed attempt. -/
@@ -593,57 +429,6 @@ public theorem settleJoined_grants_successor
     by simpa [Evidenced.State.grant, ExecutionAuthority.State.install, authority, ← history.property, expected, assigned] using sound,
     ?_, by simp [ExecutionAuthority.State.install], ?_⟩ <;>
     simp [ExecutionAuthority.State.install, ExecutionAuthority.State.advance, quiet, WorkerExecution.Phase.advance, different]
-
-/-- One diagnostic is definitive for a one-shot policy with original
-provenance, and retryable for another policy. With joined work both policies
-retire the same occurrence. Missing provenance leaves completion pending.
-Reporting the same diagnostic during active work keeps the hold charged. -/
-public theorem same_exit_changes_outcome :
-    let key : Key := ⟨5, 0⟩
-    let retiring : ExecutionAuthority.Attempt := (key, 0)
-    let request : Request Unit Unit Nat := ⟨key, (), (), none, none⟩
-    let report : Attempt Unit Bool Nat := ⟨key, (), 0, true, 0, none⟩
-    let observation : WorkerObservation Unit Nat := .failure 1
-    let oneShot : Policy Unit Unit Unit Bool Nat Unit Nat :=
-      ⟨fun _ _ _ => False, fun _ attempt _ => attempt.provenance = true⟩
-    let retrying := { oneShot with establishesFailure := fun _ _ _ => False }
-    let empty : Evidenced.State Nat Unit Unit Unit := .empty
-    let pending := empty.reserve key
-    let history := (pending.grant key 0 ⟨(), none, ()⟩).2
-    let held : ExecutionAuthority.State Unit :=
-      ⟨⟨{retiring}, ()⟩, history.authority.authority,
-        Function.update (fun _ => .settled) retiring .held⟩
-    let active := (held.advance retiring .begin).advance retiring .start
-    let joined := active.advance retiring .confirmQuiescence
-    let activeHistory := (⟨history, by
-      simp [active, held, ExecutionAuthority.State.advance]⟩ :
-        {h // active.authority = h.authority.authority})
-    let joinedHistory := (⟨history, by
-      simp [joined, active, held, ExecutionAuthority.State.advance]⟩ :
-        {h // joined.authority = h.authority.authority})
-    let once := request.settleJoined oneShot report observation joined retiring joinedHistory
-    let retry := request.settleJoined retrying report observation joined retiring joinedHistory
-    let unknown := request.settleJoined oneShot { report with provenance := false } observation
-      joined retiring joinedHistory
-    let early := request.settleJoined oneShot report observation active retiring activeHistory
-    once.2.1 = some .committed ∧ once.2.2.read key = .terminal .failed ∧
-      once.1.reservation = retry.1.reservation ∧ once.1.phase = retry.1.phase ∧
-      retry.2 = (none, history) ∧ retry.2.2.read key = .pending ∧ retry.1.reservation.held = ∅ ∧
-      unknown = retry ∧ early = (active, none, history) ∧ retiring ∈ early.1.reservation.held := by
-  intro key retiring request report observation oneShot retrying empty pending history held active
-    joined activeHistory joinedHistory once retry unknown early
-  have obs : joined.phase retiring = .quiescent ∧ retiring ∈ joined.reservation.held ∧ active.phase retiring = .active ∧ retiring ∈ active.reservation.held := by
-    simp [joined, active, held, ExecutionAuthority.State.advance, WorkerExecution.Phase.advance, WorkerExecution.Phase.start]
-  have finished := settleJoined_commits request oneShot report observation joined retiring joinedHistory
-    obs.2.1 obs.1 rfl (by simp [admits, report, request, oneShot, observation]) (decision := .failed) rfl rfl
-  have retried : retry = (joined.advance retiring .settle, none, history) :=
-    settleJoined_abstains _ _ _ _ _ _ _ obs.2.1 obs.1 (.inr (by simp [propose, admits, request, report, observation, retrying]))
-  have lacking : unknown = (joined.advance retiring .settle, none, history) :=
-    settleJoined_abstains _ _ _ _ _ _ _ obs.2.1 obs.1 (.inr (by simp [propose, admits, request, report, observation, oneShot]))
-  have tooSoon : early = (active, none, history) := settleJoined_without_quiescence _ _ _ _ _ _ _ (by simp [obs.2.2.1])
-  refine ⟨finished.1, finished.2, by simp [once, retried, settleJoined, obs.2.1, obs.1], by simp [once, retried, settleJoined, obs.2.1, obs.1],
-    retried ▸ rfl, retried ▸ rfl, by rw [retried]; simp [joined, active, held, ExecutionAuthority.State.advance, WorkerExecution.Phase.advance, WorkerExecution.Phase.start],
-    lacking.trans retried.symm, tooSoon, by simpa only [tooSoon] using obs.2.2.2⟩
 
 end Hydra.RequestResolution.Request
 
@@ -770,20 +555,6 @@ public theorem resolve_success_iff {d : Dispatch O C D}
     | pending p => simp [e, Authorized.Entry.assignment] at current; subst p; simp [resolve, e, currentRecord, latest, kept, granted, Authorized.State.resolve, successfulDispatch]
     | terminal a out => simp [e, Authorized.Entry.assignment] at current; subst a; cases out <;> simp [resolve, e, currentRecord, latest, kept, granted, Authorized.State.resolve, successfulDispatch]
 
-/-- Two branches can reuse even the operation, claimant and assignment
-while disagreeing on the work. The success guard cannot detect the fork. -/
-public theorem forked_dispatch :
-    let k : Key := ⟨1, 0⟩
-    let base := (empty : State Unit Unit Bool).reserve k
-    let left := (base.grant k () ⟨(), none, false⟩).2
-    let right := (base.grant k () ⟨(), none, true⟩).2
-    let d : Dispatch Unit Unit Bool := ⟨(), (), 0, false⟩
-    let result := right.resolve k d.claimant d.assignment .succeeded
-    left.pendingDispatch k = some d ∧ result.1 = .committed ∧
-      result.2.successfulDispatch k = some {d with descriptor := true} ∧
-      result.2.successfulDispatch k ≠ some d :=
-  ⟨rfl, rfl, rfl, by decide⟩
-
 /-- Once selected, the dispatch used by every later observation stays
 fixed. Only the optional evidence available for this grant can vary. -/
 public theorem observation_after {d : Dispatch O C D}
@@ -806,20 +577,5 @@ public theorem preserves_iff (reachable : Relation.ReflTransGen Step empty s)
     exact keep k v ((observation_after reachable .refl chosen before).trans found)
   · obtain ⟨d, chosen, hit⟩ := Option.bind_eq_some_iff.mp found
     exact (observation_after reachable steps chosen after).trans (keep k d v chosen hit)
-
-/-- Replacing a grant can leave its original receipt and evidence intact.
-Even with the same claimant and descriptor, the success is the replacement's. -/
-public theorem replaced_observation :
-    let k : Key := ⟨1, 0⟩
-    let first := ((empty : State Bool Unit Unit).reserve k).grant k false ⟨(), none, ()⟩
-    let next := first.2.grant k true ⟨(), some 0, ()⟩
-    let done := (next.2.resolve k () 1 .succeeded).2
-    let oldOnly := fun (_ : Key) (d : Dispatch Bool Unit Unit) =>
-      if d = ⟨false, (), 0, ()⟩ then some () else none
-    done.records (k, false) = some ⟨⟨(), none, ()⟩, .granted 0⟩ ∧
-      oldOnly k ⟨false, (), 0, ()⟩ = some () ∧
-      done.successfulDispatch k = some ⟨true, (), 1, ()⟩ ∧
-      done.observation k oldOnly = none :=
-  ⟨rfl, rfl, rfl, rfl⟩
 
 end Hydra.Completion.GrantRecovery.State

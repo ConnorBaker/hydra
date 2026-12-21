@@ -25,21 +25,6 @@ public theorem tryFinally_cleanup_err {ε α β : Type} {x : EIO ε α} {cleanup
   apply Triple.error_of; vcgen
   all_goals rcases hx with ⟨_, hx'⟩ | ⟨_, hx'⟩ <;> simp_all
 
-/-- Characterization of `(do discard x; pure b) s = .ok b t` in `EIO`. -/
-public theorem discard_pure_iff {ε α β : Type} {x : EIO ε α} {b : β} {s t : World} :
-    ((do discard x; pure b) : EIO ε β) s = .ok b t ↔ ∃ a, x s = .ok a t := by
-  rw [EIO.bind_ok_iff]
-  exact ⟨fun ⟨_, _, hd, hp⟩ => EIO.discard_ok ((EIO.pure_ok hp).2 ▸ hd),
-    fun ⟨a, hx⟩ => ⟨(), t, EIO.discard_ok_iff.mpr ⟨a, hx⟩, EIO.pure_eq _ _⟩⟩
-
-/-- Characterization of `(do discard x; pure b) s = .error e t` in `EIO`. -/
-public theorem discard_pure_error_iff {ε α β : Type} {x : EIO ε α} {b : β} {e : ε} {s t : World} :
-    ((do discard x; pure b) : EIO ε β) s = .error e t ↔ x s = .error e t := by
-  refine ⟨fun h => ?_, fun hx => EIO.bind_of_error _ (EIO.bind_of_error _ hx)⟩
-  rcases EIO.bind_error h with h1 | ⟨_, _, _, hp⟩
-  · exact (EIO.bind_error h1).elim id fun ⟨_, _, _, hp⟩ => (EIO.pure_error_absurd hp).elim
-  · exact (EIO.pure_error_absurd hp).elim
-
 end
 
 /-- Commute a succeeding prefix out of `tryFinally (f >>= k) cleanup`. -/
@@ -54,17 +39,5 @@ public theorem tryFinally_bind_ok {ε α β γ : Type} {f : EIO ε α} {a : α} 
   | error e u => cases hc : cleanup u with
     | ok _ v => exact (EIO.tryFinally_error_of (hb.trans hk) hc).trans (EIO.tryFinally_error_of hk hc).symm
     | error e' v => exact (tryFinally_cleanup_err (.inr ⟨e, hb.trans hk⟩) hc).trans (tryFinally_cleanup_err (.inr ⟨e, hk⟩) hc).symm
-
-/-- Reduce `(x >>= f) s = .ok none t` in `EIO` when `none` maps to `pure none` and `some` never returns `none`. -/
-public theorem option_bind_none_iff {ε α γ : Type} {x : EIO ε (Option α)}
-    {f : Option α → EIO ε (Option γ)} {s t : World} (hnone : f none = pure none)
-    (hsome : ∀ a u, f (some a) u = .ok none t → False) :
-    (x >>= f) s = .ok none t ↔ x s = .ok none t := by
-  rw [EIO.bind_ok_iff]
-  constructor
-  · rintro ⟨_ | a, _, hx, tail⟩
-    · rw [hnone] at tail; cases (EIO.pure_ok tail).2; exact hx
-    · exact (hsome a _ tail).elim
-  · intro h; exact ⟨none, t, h, hnone ▸ EIO.pure_eq _ _⟩
 
 end Hydra.Web.Jobsets.IOBridge

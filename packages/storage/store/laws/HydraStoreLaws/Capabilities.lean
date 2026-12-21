@@ -19,12 +19,6 @@ public theorem referenceClosure_union (refersTo : Artifact → Artifact → Prop
       referenceClosure refersTo left ∪ referenceClosure refersTo right :=
   SetRel.image_union (reaches refersTo) left right
 
-/-- A joint usability query agrees with querying each family in the same context. -/
-public theorem usable_union (refersTo : Artifact → Artifact → Prop) (available left right : Set Artifact) :
-    usable refersTo available (left ∪ right) ↔
-      usable refersTo available left ∧ usable refersTo available right := by
-  simp only [usable, referenceClosure_union, Set.union_subset_iff]
-
 /-- Finite certificates exist exactly for usable queries with finite reference
 closure. The observed store itself can be infinite. -/
 public theorem finite_usable_iff_exists_finite_closed_subset (refersTo : Artifact → Artifact → Prop)
@@ -55,29 +49,6 @@ public theorem finite_usable_iff_exists_finite_closed_subset (refersTo : Artifac
 
 @[simp] public theorem referenceClosureOp_apply (refersTo : Artifact → Artifact → Prop) (roots : Set Artifact) :
     referenceClosureOp refersTo roots = referenceClosure refersTo roots := rfl
-
-/-- `referenceClosureOp` is lower adjoint to `usableRoots`. -/
-public theorem referenceClosureOp_gc (refersTo : Artifact → Artifact → Prop) :
-    GaloisConnection (referenceClosureOp refersTo) (usableRoots refersTo) := fun roots available =>
-  (usable_iff refersTo available roots).symm.trans (usable_iff_subset_usableRoots refersTo available roots)
-
-/-- Usability is equivalent to the existence of a `referenceClosureOp`-closed
-certificate covering the roots inside `available`. -/
-public theorem usable_iff_isClosed_subset (refersTo : Artifact → Artifact → Prop)
-    (available roots : Set Artifact) :
-    usable refersTo available roots ↔
-      ∃ certificate : Set Artifact,
-        (referenceClosureOp refersTo).IsClosed certificate ∧
-        roots ⊆ certificate ∧ certificate ⊆ available := by
-  rw [usable_iff_exists_closed_subset]
-  exact ⟨fun ⟨c, h1, h2, h3⟩ => ⟨c, h3, h1, h2⟩, fun ⟨c, h1, h2, h3⟩ => ⟨c, h2, h3, h1⟩⟩
-
-/-- A present root with a missing reference refutes the root-presence criterion. -/
-public theorem root_presence_is_insufficient :
-    ∃ (refersTo : Bool → Bool → Prop) (available roots : Set Bool),
-      roots ⊆ available ∧ ¬ usable refersTo available roots :=
-  ⟨fun p c => p = false ∧ c = true, {r | r = false}, {r | r = false}, fun _ h => h, fun u =>
-    Bool.noConfusion (u ((mem_referenceClosure _ {r | r = false} true).mpr ⟨false, rfl, .single ⟨rfl, rfl⟩⟩))⟩
 
 end Hydra.Availability
 

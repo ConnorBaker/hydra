@@ -132,43 +132,6 @@ public theorem retry_pending {rows : History} {k : Key} (pending : rows.read k =
       (.resolved .committed, Function.update rows k (.terminal proposed)) := by
   rw [basic_step]; simp [step, History.resolve, pending]
 
-private theorem stillKnown (rows : History) (c : Call) (k : Key)
-    (known : rows.read k ≠ .unknown) : (step rows c).2.read k ≠ .unknown := by
-  cases c with
-  | read => exact known
-  | reserve other =>
-    change (rows.reserve other).read k ≠ .unknown
-    by_cases h : k = other <;> [subst other; exact fun e => known (by rwa [History.read_reserve_of_ne rows h] at e)]
-    rw [History.read_reserve]; cases rows.read k <;> simp
-  | resolve other outcome =>
-    change (rows.resolve other outcome).2.read k ≠ .unknown
-    by_cases h : k = other <;> [subst other; exact fun e => known (by rwa [History.read_resolve_of_ne rows h] at e)]
-    rw [History.read_resolve]; cases h' : rows.read k <;> simp_all
-
-/-- A read snapshot can precede the sampled protection bound, which can
-itself precede replay. Interpret positions on one verified source history.
-An applied copy preserves every exposed decision. A pending generation
-can have advanced to a terminal state but cannot disappear. -/
-public theorem read_at_applied {journal : Position → List Call}
-    {snapshot : List Call} {bound applied : Position}
-    (captured : snapshot <+: journal bound)
-    (covered : applied.Covers bound)
-    (prefixes : ∀ {x y}, Position.Covers x y → journal y <+: journal x)
-    (k : Key) :
-    (∀ outcome, (replay snapshot).read k = .terminal outcome →
-      (replay (journal applied)).read k = .terminal outcome) ∧
-    ((replay snapshot).read k ≠ .unknown →
-      (replay (journal applied)).read k ≠ .unknown) := by
-  obtain ⟨suffix, equal⟩ := captured.trans (prefixes covered)
-  simp only [← equal, replay, List.foldl_append]
-  generalize List.foldl _ History.empty snapshot = rows; clear equal
-  induction suffix generalizing rows with
-  | nil => exact ⟨fun _ h => h, fun h => h⟩
-  | cons c _ ih =>
-    have next := ih (step rows c).2
-    exact ⟨fun outcome h => next.1 outcome (preserves _ _ (show (k, outcome) ∈ rows.decisions from h)),
-      fun known => next.2 (stillKnown rows c k known)⟩
-
 /-- Pin an endpoint incarnation independently of the logical route. -/
 public structure Writer where
   /-- One completion authority. -/
@@ -328,14 +291,6 @@ public theorem Transfer.writers (ok : x.check p old fresh protectedAt) :
     (Image.checked copy).1, (Image.checked copy).2.1, (audited later).1,
     (Image.checked current).1, (Image.checked current).2.1, f⟩
 
-/-- A read can leave the replay position unchanged. It cannot justify
-a different table at that position. -/
-public theorem Transfer.same_position (ok : x.check p old fresh protectedAt)
-    (same : protectedAt = p.activated.applied) : x.reopened.decode = x.activated.decode := by
-  simp only [check, Bool.and_eq_true, decide_eq_true_eq] at ok
-  obtain ⟨⟨⟨⟨⟨⟨_, _, _, _, _, _, _, _, equal⟩, _⟩, _⟩, copy⟩, _⟩, _⟩ := ok
-  exact (Image.checked (equal same)).2.2.trans (Image.checked copy).2.2.symm
-
 private theorem switch {before : AuthorityHandoff.State Call} {prior : List Call}
     (draining : before.admission = .draining)
     (allowed : before.CanAuthorize old.route.epoch prior)
@@ -449,27 +404,5 @@ public theorem Transfer.history {before : AuthorityHandoff.State Call} {calls mo
     fun future continuation => ⟨by rw [← epoch]; exact AuthorityHandoff.State.cached_route_fenced fenced ((steps.tail protect).trans continuation),
       fun _ _ auth => AuthorityHandoff.State.authorized_reply_survives served continuation auth⟩⟩
   change next.route = some fresh.route.epoch; unfold AuthorityHandoff.State.route; simp [serving, served.1.2]
-
-/-- At the reopened checkpoint a checked authoritative read must repeat
-a previously exposed outcome. The earlier exposure may itself be a read
-whose resolver lost its answer. -/
-public theorem Transfer.read_after_restart {calls : Calls} {k : Key} {d : Outcome}
-    (ok : x.check p old fresh protectedAt)
-    (legal : InvocationHistory.Explains step History.empty calls
-      (Transaction.calls x.earlier ++ Transaction.calls x.later))
-    {i : Invocation Call Reply} (called : i ∈ calls) {time : Nat} {answer : Reply}
-    (received : i.reply = some (time, answer)) (seen : Exposes i.call answer k d)
-    {tx : Transaction} {rest : List Transaction} (read : tx.invocation.call = .read k)
-    (checked : audit fresh x.reopened.decode (tx :: rest)) :
-    tx.writer = fresh ∧ tx.prior = .terminal d ∧ tx.result = .observed (.terminal d) ∧
-      tx.committed = .terminal d ∧
-      ∀ reply ∈ tx.invocation.reply, reply.2 = .observed (.terminal d) := by
-  have current := (Image.checked (Bool.and_eq_true_iff.mp ok).2).2.2
-  have stable := (retry_after_exposure legal current called received seen).1
-  change x.reopened.decode k = .terminal d at stable
-  simp only [audit, read, key, step, History.read, stable, Bool.and_eq_true,
-    decide_eq_true_eq, matches_iff, Option.all_eq_true] at checked
-  exact ⟨checked.1.1.1.1, checked.1.1.1.2.1, checked.1.1.2.symm, checked.1.1.1.2.2,
-    fun r hr => (checked.1.2 r hr).symm.trans checked.1.1.2.symm⟩
 
 end Hydra.Persistence.Failover

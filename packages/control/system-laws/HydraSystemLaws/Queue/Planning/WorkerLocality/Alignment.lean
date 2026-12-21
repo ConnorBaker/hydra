@@ -74,16 +74,6 @@ public theorem Target.Measured.direct
   obtain ⟨origin, target, directory, _⟩ := x.selection.launch.same_work launch
   exact ⟨origin, target, directory, good.2.1.1, read⟩
 
-/-- A direct probe cannot report even zero for a profile whose destination
-differs from the store where staging checks the inputs. -/
-public theorem Target.split_stores
-    (dynamic : scopeFor scopes x.selection.work = some ⟨scope, .direct cache⟩)
-    (different : scope.origin.store ≠ scope.target.store) :
-    footprint nix scopes x.grant.val.request.descriptor s ≠ .ok (some bytes) t := by
-  intro ok
-  obtain ⟨_, measured⟩ := Target.measured (x := x) ok
-  cases Option.some.inj (measured.1.symm.trans dynamic); exact different measured.direct.2.2.2.1
-
 open Hydra.Agent.NamedAuthority (openNix)
 open Hydra.Protocol.NamedAuthority (Delivered)
 open Hydra.Store.DerivationReplica (stage_trace)
@@ -217,62 +207,6 @@ private theorem Target.Measured.inventory
   obtain ⟨start, a, source, localRows, c, finish, began, queried, _, counted, _, ended, timely⟩ :=
     DerivationFootprint.estimateGroup_trace measured.direct.2.2.2.2
   exact ⟨source, localRows, start, a, c, finish, began, queried, counted, ended, timely⟩
-
-/-- Apply to the staging step of the assigned Start and a second observation
-of that same selection. Compare only if both measured closures agree with
-the verified receiver. Ordering the reads and keeping the target stable
-through the copy require independent evidence. -/
-public theorem Target.Measured.staged_inventory
-    {opened installed p q start finish pre post : World} {fresh : Nat} {i : WorkerInstance}
-    {route : NamedAuthority.Route} {call : NamedAuthority.Call}
-    {resolveWork : String → IO ExecutionAuthority.NixSelection} {trust : Bool}
-    {observer : Option (ExecutionAuthority.NixObserver UInt64 UInt64 String)}
-    {worker configured : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle}
-    {h : Control.DispatchHandle} {assignment : Nat}
-    (measured : x.Measured nix scopes ⟨scope, .direct cache⟩ bytes s t)
-    (remeasured : x.Measured nix scopes ⟨scope, .direct cache⟩ fresh pre post)
-    (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
-      assignment, x.grant.val.request.descriptor⟩⟩)
-    (created : openNix route call nix resolveWork trust (.bound i) observer opened = .ok worker installed)
-    (checked : checkLaunches worker nix scopes
-      (fun encoded => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret encoded) p = .ok configured q)
-    (started : configured.start h start = .ok .started finish) :
-    scope.origin.store = scope.target.store ∧
-    ∃ quoted plan current entry advertised verified a b j k z c u v,
-      x.Inventory nix scope cache bytes s t quoted plan ∧
-      x.Inventory nix scope cache fresh pre post current entry ∧
-      worker.Probed h start a b ∧
-      Delivered call a b (route, .current h) (.current true) ∧
-      DerivationReplica.Observed nix (endpoints scope cache h).1
-        x.selection.expected.derivationPath advertised
-        #["store", "verify", "--no-contents", "--stdin"] b j ∧
-      cache.copyDerivationTo nix scope.origin x.selection.expected.derivationPath j = .ok () k ∧
-      DerivationReplica.Observed nix (endpoints scope cache h).2
-        x.selection.expected.derivationPath verified #["store", "verify", "--stdin"] k z ∧
-      sameMetadata advertised verified = true ∧
-      (∃ launch : Launch scope x.selection.expected, ∃ prepared,
-        launch.prepare nix z = .ok prepared c) ∧
-      worker.Rechecked h c u ∧
-      Delivered call u v (route, .claimAt h i) (.claim .acquired) ∧
-      configured.Handoff h start u v finish ∧
-      (sameMetadata quoted verified = true → sameMetadata current verified = true →
-        fresh = registered verified entry verified ∧
-        fresh + registered verified plan entry = bytes + registered verified entry plan ∧
-        ∀ cuts added lost, movements verified plan cuts = some (added, lost) →
-          added = bytes + lost) := by
-  obtain ⟨quoted, plan, first⟩ := measured.inventory; obtain ⟨current, entry, last⟩ := remeasured.inventory
-  obtain ⟨same, _, a, b, c, u, v, probe, pending, staged, _, rechecked, claim, handoff⟩ :=
-    measured.staged_start assigned created checked started
-  obtain ⟨_, launch, receipt, prepared, z, _, found, copied, ready⟩ := staged
-  obtain rfl := same_selection x.selection.decoded found
-  obtain ⟨_, _, j, k, source, copy, target⟩ := DerivationReplica.stage_checks copied
-  refine ⟨same, quoted, plan, current, entry, receipt.advertised, receipt.destination.table,
-    a, b, j, k, z, c, u, v, first, last, probe, pending, source, copy, target, receipt.agrees,
-    ⟨launch, prepared, ready⟩, rechecked, claim, handoff, fun stable recent => ?_⟩
-  obtain ⟨_, _, _, _, _, _, planned, _⟩ := first; obtain ⟨_, _, _, _, _, _, before, _⟩ := last
-  unfold sameMetadata at stable recent; rw [of_decide_eq_true stable] at planned; rw [of_decide_eq_true recent] at before
-  obtain ⟨now, balance⟩ := registration_balance planned before
-  exact ⟨now, balance, fun _ _ _ trace => movements_balance planned trace⟩
 
 /-- A managed Start using the retained-input preflight stages the quoted
 derivation and offers the verified receiver receipt to the registry under

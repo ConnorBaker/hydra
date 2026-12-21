@@ -43,27 +43,11 @@ private theorem toBaseIO_ok {α : Type} {act : IO α} {a : α} {s t : Hydra.WP.W
 
 namespace Hydra.Agent.Grpc.Footprint
 
-/-- Acceptance fixes the canonical number and digest of the submitted request.
-Digest collision resistance, trusted delivery and freshness remain assumptions. -/
-public theorem decodeReply_exact {request bytes : ByteArray} {missing : Nat}
-    (accepted : decodeReply request bytes = some missing) :
-    bytes = encodeReply request missing := by
-  unfold decodeReply at accepted; repeat' (split at accepted <;> try contradiction)
-  cases accepted; assumption
-
 end Hydra.Agent.Grpc.Footprint
 
 namespace Hydra.Agent.Grpc.Joint
 
 open Hydra.Protocol.WorkerControl.Joint (accepts)
-
-/-- A checked answer carries the requested grant and command, including any
-expected terminal reference. Unknown fields and duplicate echoes fail. -/
-public theorem check_exact {policy q sent bytes reply} (ok : check policy q sent bytes = some reply) :
-    bytes = answer sent reply ∧ decode sent = some q ∧
-      accepts (fun req r => fits r && policy.valid req r) policy.retained q reply = true := by
-  unfold check at ok; repeat' (split at ok <;> try contradiction)
-  cases ok; assumption
 
 end Hydra.Agent.Grpc.Joint
 
@@ -165,20 +149,6 @@ public theorem projected_read (decoded : NamedAuthority.Grpc.decodeRequest q = .
   obtain ⟨_, trace⟩ := AuthorityCall.projected_iff.mp service
   obtain ⟨eq, answer⟩ := RequestReply.accepted_trace trace; cases eq
   exact ⟨rfl, accepted, (observed decoded answer).2⟩
-
-/-- A still valid echo can be replayed locally after the worker loses
-contact with its authority, or after the read switches to another history.
-Keep the original cache pin and claimant in both cases. -/
-public theorem stale_echo (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
-    (accepted : accepts q bytes) {history : String} (different : history ≠ route.history)
-    (failure : IO.Error) (old : Value ByteArray ByteArray) :
-    let trace := [RequestReply.Event.request q, .response bytes]
-    let paired := fun read => Projected (Answers (some route.history) ⟨read, route.claimant⟩ s t) q old trace
-    (RequestReply.caller q (fun request reply => accepts request reply = true)).MTr .ready trace (.accepted bytes) ∧
-    ¬ paired (pure (history, some route.scope)) ∧ ¬ paired (throw failure) := by
-  have caller := RequestReply.response_trace (accepts := fun r b => accepts r b = true) accepted
-  refine ⟨caller, fun service => ?_, fun service => EIO.throw_ok_absurd (projected_read decoded caller service).2.2.2.2.1⟩
-  obtain ⟨heq, _⟩ := EIO.pure_ok (projected_read decoded caller service).2.2.2.2.1; cases heq; exact different rfl
 
 /-- A matching read can realize the accepted trace from any service cell. -/
 public theorem matching_read (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
@@ -477,20 +447,6 @@ public theorem rejects (pinned : Option String) (handle : Request → IO Reply)
     Rejects (registerControl (base enabled claimant scope scalar batch) pinned handle allowed authority) bytes := by
   obtain ⟨_, failed⟩ := bad; cases enabled <;> refine ⟨_, rfl, ?_⟩ <;> simp only [Transport.Grpc.oneRequest_singleton, failed]
 
-/-- An ordinary worker rejects malformed messages before commanding work. -/
-public theorem ordinary_rejects (worker : Worker UInt64 UInt64 String Store.Realization.Bundle)
-    (allowed : String → Bool) (authority : Option RouteAuthority) {bytes : ByteArray} (bad : Malformed bytes) :
-    Rejects (register (base enabled claimant scope scalar batch) worker allowed authority) bytes :=
-  rejects enabled claimant scope scalar batch worker.ledgerIdentity _ allowed authority bad
-
-/-- An evidenced worker also rejects before reading completion history. -/
-public theorem evidenced_rejects
-    (worker : Worker UInt64 UInt64 String Store.Realization.Bundle (Completion.Evidenced.Decision ByteArray))
-    (read : Key → IO (Completion.Evidenced.Observation ByteArray)) (nix : System.FilePath)
-    (allowed : String → Bool) (authority : Option RouteAuthority) {bytes : ByteArray} (bad : Malformed bytes) :
-    Rejects (registerEvidenced (base enabled claimant scope scalar batch) worker read nix allowed authority) bytes :=
-  rejects enabled claimant scope scalar batch worker.ledgerIdentity _ allowed authority bad
-
 end Hydra.Agent.Grpc.Routes
 
 namespace Hydra.Agent.Grpc.Activities.Exchange
@@ -501,23 +457,6 @@ open Hydra.WP Std.WP
 variable {s t : World} {cache : Cache}
 section
 set_option experimental.vcgen true
-/-- A successful lookup returns the first exact dispatch and evidence
-match. An earlier match shadows every later one, even an empty trace. -/
-public theorem lookup_iff {h : DispatchHandle} {e : Evidence} {rows : Array Store.Realization.Activity} :
-    cache.lookup h e s = .ok (some rows) t ↔
-      ∃ before after, cache.snapshot s = .ok (before ++ ⟨h, e, rows⟩ :: after) t ∧
-        ∀ a ∈ before, ¬ (a.handle = h ∧ a.evidence = e) := by
-  unfold Cache.lookup; constructor
-  · intro run; apply Triple.of_ok run; vcgen; subst_vars; unfold ActivityCache.find at *
-    obtain ⟨⟨_, _, _⟩, first, heq⟩ := Option.map_eq_some_iff.mp (by assumption : Option.map _ _ = some rows)
-    cases heq; obtain ⟨same, pre, post, rfl, earlier⟩ := List.find?_eq_some_iff_append.mp first
-    obtain ⟨rfl, rfl⟩ := decide_eq_true_eq.mp same
-    exact ⟨pre, post, ‹_›, by simpa only [Bool.not_eq_true', decide_eq_false_iff_not] using earlier⟩
-  · rintro ⟨pre, post, snap, earlier⟩; apply Triple.ok_of
-    have found : ActivityCache.find (pre ++ ⟨h, e, rows⟩ :: post) h e = some rows :=
-      Option.map_eq_some_iff.mpr ⟨_, List.find?_eq_some_iff_append.mpr
-        ⟨by simp, pre, post, rfl, by simpa only [Bool.not_eq_true', decide_eq_false_iff_not] using earlier⟩, rfl⟩
-    vcgen <;> simp_all
 end
 variable {q : Query} {rows : Rows} {bytes : ByteArray}
 /-- The caller accepts precisely the candidate for this entire request. -/

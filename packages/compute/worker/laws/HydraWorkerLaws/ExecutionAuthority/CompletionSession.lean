@@ -202,17 +202,6 @@ public theorem session (first : worker.Report h d .committed s)
   exact ⟨fun a => by split_ifs at a; rename_i eq1 eq2; exact ⟨eq1 ▸ ⟨.complete ..⟩, eq2⟩,
     fun ⟨⟨msg⟩, h⟩ => by subst h; simp [completion_keeps_identity msg]⟩
 
-/-- A guard identity does not identify the operation or descriptor, even
-when comparing with a pending dispatch in a reachable history. -/
-public theorem other_work :
-    let h : DispatchHandle := ⟨⟨7, 3⟩, ⟨10, 21, 0, "first"⟩⟩
-    let g : DispatchHandle := ⟨h.key, ⟨11, 21, 0, "other"⟩⟩
-    let ledger := ((State.empty : Ledger).reserve h.key).grant h.key 10 ⟨21, none, "first"⟩
-    ledger.2.pendingDispatch h.key = some h.dispatch ∧
-      h.dispatch.operation ≠ g.dispatch.operation ∧ h.dispatch.descriptor ≠ g.dispatch.descriptor ∧
-      identity h = identity g ∧ (ledger.2.resolve g.key g.dispatch.claimant g.dispatch.assignment .succeeded).1 = .committed :=
-  ⟨rfl, by decide, by decide, rfl, rfl⟩
-
 -- Without a newer assignment, the original grant still binds the claimant,
 -- even when a terminal decision has removed the pending dispatch.
 private theorem original (issued : s.pendingDispatch h.key = some h.dispatch)
@@ -255,54 +244,8 @@ public theorem stale_iff_replaced (issued : s.pendingDispatch h.key = some h.dis
     · split at answer <;> contradiction
   · rintro ⟨a, observed, older⟩; exact (later.superseded .refl observed older).1
 
-/-- If an earlier call committed without returning a receipt to the caller,
-a later report can only replay that decision or conflict with it. A stale
-reply thus excludes this hidden commitment in the specified history. -/
-public theorem after_hidden_commit {u : Ledger} {e : Outcome}
-    (issued : s.pendingDispatch h.key = some h.dispatch)
-    (before : Relation.ReflTransGen State.Step s u)
-    (committed : (u.resolve h.key h.dispatch.claimant h.dispatch.assignment e).1 = .committed)
-    (after : Relation.ReflTransGen State.Step
-      (u.resolve h.key h.dispatch.claimant h.dispatch.assignment e).2 t)
-    (later : worker.Report h d r t) :
-    r = if d = e then .alreadyCommitted else .conflict := by
-  have last := (keep (committed_authority committed).2.2.1 after).1
-  rcases after_dispatch issued ((before.tail (.resolve u h.key h.dispatch.claimant h.dispatch.assignment e)).trans after) later
-    with ⟨_, _, assigned, older⟩ | ⟨_, pending⟩ | ⟨_, entry, answer⟩
-  · simp [last, Authorized.Entry.assignment] at assigned; exact False.elim (Nat.lt_irrefl _ (assigned ▸ older))
-  · rw [last] at pending; contradiction
-  · rw [last] at entry; cases entry; exact answer
-
 open Hydra.Agent.NamedAuthority Hydra.Protocol.NamedAuthority Hydra.WP
 
-/-- Pair this worker call with an exact named server invocation. The adapter
-must justify transport correlation and interpret the guard at the chosen
-state, including the pinned observation and claim read. IO tokens alone
-cannot order calls or establish that two servers share a history. -/
-public theorem of_served {route : Route} {call : Call} {observe : IO (String × Option String)}
-    {ledger : ReservedStore} {direct : Hydra.Agent.Recovery.DirectJournal}
-    {policy : Except IO.Error Output → IO (Option Outcome)} {a b x y : World}
-    (uses : worker.UsesExecutionAt h (route.execution call h))
-    (completed : worker.complete h policy a = .ok (.proposed d (.ok r)) b)
-    (transport : ∀ u, call route (.resolve h d) u = .ok (.resolve r) b →
-      Delivered (serve route observe ledger direct) x y (route, .resolve h d) (.resolve r))
-    (interpret : ∀ u v p, observe x = .ok (route.history, some route.scope) u →
-      direct.journal.read h.key h.dispatch u = .ok p v → (p = .claimed ∨ p = .retiredClaimed) →
-      ledger.resolve h.key h.dispatch.claimant h.dispatch.assignment d v = .ok r y →
-      (t.resolve h.key h.dispatch.claimant h.dispatch.assignment d).1 = r) :
-    worker.Report h d r t ∧ h.dispatch.claimant = route.claimant ∧
-      ∃ v, ledger.resolve h.key h.dispatch.claimant h.dispatch.assignment d v = .ok r y := by
-  obtain ⟨u, called⟩ := complete_resolve uses completed
-  obtain ⟨_, _, who, _, v, _, seen, read, claimed, resolved⟩ := served_resolve (transport u called)
-  exact ⟨⟨_, _, _, _, completed, uses, fun _ _ => interpret _ _ _ seen read claimed resolved⟩, who, v, resolved⟩
-
-/-- Separate histories can issue the same assignment to different claimants.
-A report can then be stale without any assignment increment. -/
-public theorem split_history :
-    let h : DispatchHandle := ⟨⟨7, 3⟩, ⟨10, 21, 0, "work"⟩⟩
-    let grant := fun who => (((State.empty : Ledger).reserve h.key).grant h.key 10 ⟨who, none, "work"⟩).2
-    (grant 21).pendingDispatch h.key = some h.dispatch ∧ (grant 22).authority h.key = .pending (some h.dispatch.assignment) ∧
-      (grant 22).resolve h.key h.dispatch.claimant h.dispatch.assignment .succeeded = (.stale, grant 22) := ⟨rfl, rfl, rfl⟩
 end Report
 end Hydra.Agent.ExecutionAuthority.Worker
 
@@ -393,37 +336,4 @@ public def Explains (store : Store) (handle : DispatchHandle) (bytes : ByteArray
     Relation.ReflTransGen Step (before.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment (.succeeded bytes)).2 after ∧
     after.read handle.key = answer
 
-/-- For a dispatch observed before the worker proposal, a positive guarded
-return and a later read agree on the decision. The terminal projection
-recovers the full dispatch even though the guard omits two of its fields. -/
-public theorem worker_session {Output : Type}
-    {worker : Worker UInt64 UInt64 String Output (Evidenced.Decision ByteArray)} {store : Store}
-    {classify : Except IO.Error Output → IO (Option (Evidenced.Decision ByteArray))}
-    {result : Authorized.ResolveResult} {answer : Evidenced.Observation ByteArray} {a b c d e f : World} {cut : Ledger}
-    (uses : worker.UsesExecutionAt h store.execution) (dispatch : store.dispatch h.key a = .ok (some h.dispatch) b)
-    (proposal : worker.complete h classify c = .ok (.proposed (.succeeded bytes) (.ok result)) d)
-    (positive : result = .committed ∨ result = .alreadyCommitted) (read : store.read h.key e = .ok answer f)
-    (aligned : ∀ u, Explains store h bytes result answer a b u d e f cut) :
-    answer = .terminal (.succeeded bytes) ∧
-    (∃ final, completed cut h.key = some final ∧ final = .completed h (.succeeded bytes) ∧ Protocol.CompletionSession.Step (.assigned h) final) ∧
-    cut.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) = (.alreadyCommitted, cut) := by
-  obtain ⟨_, _, _, u, _, _, _, _, guard⟩ := Worker.complete_proposed proposal
-  obtain ⟨_, _, pending, prior, receipt, suffix, observed⟩ := aligned u dispatch (guard.call_at uses) read
-  obtain ⟨phase, recorded, retry⟩ := confirmed pending prior (receipt ▸ positive) suffix
-  exact ⟨observed.symm.trans recorded, ⟨_, phase, rfl, ⟨.complete _ _⟩⟩, retry⟩
-
-/-- The guard can succeed on a different operation if a new history reuses
-the generation, claimant and assignment. The original session is then lost. -/
-public theorem different_history (bytes : ByteArray) :
-    let key : Key := ⟨1, 0⟩
-    let initial := (Evidenced.State.empty : Ledger).reserve key
-    let left := (initial.grant key 14 ⟨4, none, "A"⟩).2
-    let right := (initial.grant key 17 ⟨4, none, "B"⟩).2
-    let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨14, 4, 0, "A"⟩
-    let resolved := right.resolve key dispatch.claimant dispatch.assignment (.succeeded bytes)
-    left.authority.pendingDispatch key = some dispatch ∧ resolved.1 = .committed ∧
-      resolved.2.read key = .terminal (.succeeded bytes) ∧
-      completed resolved.2 key ≠ some (.completed ⟨key, dispatch⟩ (.succeeded bytes)) := by
-  refine ⟨rfl, rfl, rfl, fun same => (by decide : (17 : UInt64) ≠ 14) (congrArg
-    (fun h : DispatchHandle => h.dispatch.operation) (Protocol.CompletionSession.Phase.completed.inj (Option.some.inj same)).1)⟩
 end Hydra.Agent.ExecutionAuthority.CompletionHistory

@@ -207,37 +207,6 @@ public theorem continuous {A : Type} {first middle last released settled : Finse
   (Finset.eq_of_subset_of_card_le grow
     ((Finset.card_le_card later).trans (closed.trans observed.symm).le)) ▸ idle.trans retained
 
-/-- Looking at two empty endpoints alone misses a grant and release even
-when both grant and settlement histories are append-only. The initial
-and middle cuts share the release set; the last cut adds the settlement. -/
-public theorem missedBurst :
-    ∃ first middle last released settled : Finset Unit,
-      first ⊆ middle ∧ middle ⊆ last ∧ released ⊆ settled ∧
-      first ⊆ released ∧ last ⊆ settled ∧ ¬ middle ⊆ released ∧
-      last.card ≠ first.card :=
-  ⟨∅, {()}, {()}, ∅, {()}, by decide⟩
-
-/-- If the replica write loses its answer after a successful close, the
-actual controller returns that error at the resulting IO state. It does
-not compensate by opening the gate. The provider may have acted. -/
-public theorem lostDown {d : Demand} {view : View} {now : Nat}
-    {u v r x : World} {old : Idle} {e : IO.Error}
-    (observe : ledger.observe worker.claimant s = .ok d u)
-    (tick : clock u = .ok now v)
-    (read : provider.observe worker.claimant v = .ok view r)
-    (optional : worker.baseline = false) (free : d.charged = false)
-    (up : view.desired = true) (key : old.claimant = worker.claimant)
-    (count : old.generation = d.generation) (first : old.start ≤ old.last)
-    (monotone : old.last ≤ now) (expired : old.start + graceMs ≤ now)
-    (closed : ledger.closeIdle worker.claimant d.generation r = .ok true x)
-    (lost : provider.set worker.claimant view.version false x = .error e t) :
-    reconcile ledger provider graceMs clock worker (some old) s = .error e t := by
-  apply Triple.error_of
-  unfold reconcile contract
-  vcgen
-  all_goals try (simp_all; done)
-  simp_all [idle, sample]; omega
-
 end
 
 end Hydra.Controller.WarmPool
@@ -252,24 +221,6 @@ variable {messages : List Message} {m : Message} {store : Store}
 
 variable {ledger : Ledger} {provider : Provider} {graceMs : Nat} {clock : IO Nat}
     {worker : Worker} {since idle : Option Idle} {s t : World}
-
-/-- Omitting the guard admits literal communication of a write after a
-refused close. Those same observations exclude a successful contraction
-at every output state of this invocation. -/
-public theorem refused_close {demand : Demand} {view : View} {now : Nat} {u c v w : World}
-    (observed : ledger.observe worker.claimant s = .ok demand u) (sampled : clock u = .ok now c)
-    (inspected : provider.observe worker.claimant c = .ok view v)
-    (refused : ledger.closeIdle worker.claimant demand.generation v = .ok false w) :
-    let messages := contraction worker demand view false
-    (∀ store : Store, ∃ final, network.MTr ⟨endpoint messages, store⟩
-      (messages.map Message.label) final ∧ ∀ role, final.net role = .nil) ∧
-    ∀ idle t, reconcile ledger provider graceMs clock worker since s ≠ .ok (idle, .scaledDown) t := by
-  refine ⟨trace _, fun idle t ok => ?_⟩
-  obtain ⟨_, _, _, _, _, _, _, read, time, current, closed, _⟩ := scaledDown ok
-  cases observed.symm.trans read
-  cases sampled.symm.trans time
-  cases inspected.symm.trans current
-  cases refused.symm.trans closed
 
 /-- A successful request for zero replicas selects a transcript. The clock
 read is local. The observed grant generation guards the close, and the

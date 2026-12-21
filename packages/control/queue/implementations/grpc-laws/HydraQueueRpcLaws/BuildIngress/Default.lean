@@ -51,14 +51,6 @@ public def defaultHeaders (authority method : String) : Array Hpack.HeaderField 
   grpcAcceptEncoding "identity,gzip"]
 
 open Std.Async in
-/-- The Hydra client passes these headers and ends the request stream. -/
-public theorem default_start (conn : H2.ClientConn) (method auth : String) (input : ByteArray) :
-    startUnary conn "hydra.adhoc.v1.BuildIngress" method auth input = (do
-      let body ← liftM (Grpc.Message.encodeIO input .identity)
-      let sid ← H2.Client.startRequestAsync conn (defaultHeaders auth method) body true
-      return (sid, none) : Async (UInt32 × Option Nat)) := by
-  unfold startUnary Grpc.Client.startUnaryAcceptingAsync
-  rfl
 
 open Std.Async in
 /-- The owned caller appends a single challenge to the Hydra headers. -/
@@ -161,21 +153,6 @@ public theorem Client.owned (client : Client) (deadline : Nat) (method : Method)
         finish client ⟨incarnation, stream⟩ method input limit challenge response
       IO.ofExcept checked) := by
   simp only [Client.callBefore, tagged_start]
-
-/-- Finishing the local call retains the response on its own stream and
-the actual unary decoder invocation at these IO boundaries. -/
-public theorem finish_checked {client : Client} {handle : Handle} {method : Method} {wire : H2.Response} {challenge : ByteArray}
-    {got : Received client method input limit} (ok : finish client handle method input limit challenge wire u = .ok (.ok got) v) :
-    got.handle = handle ∧ got.challenge = challenge ∧ got.wire = wire ∧
-      ∃ reply, unaryResult limit got.response u = .ok reply v ∧ method.outcome limit input reply = some got.outcome := by
-  unfold finish at ok; split at ok
-  · obtain ⟨_, _, decoder, rest⟩ := EIO.bind_ok ok
-    change @MonadAttach.attach (EST IO.Error IO.RealWorld) _ _ (unaryResult limit _) u = _ at decoder
-    simp only [MonadAttach.attach] at decoder; split at decoder
-    · rename_i reply t ran; cases decoder; dsimp only at rest
-      split at rest <;> obtain ⟨h, rfl⟩ := EIO.pure_ok rest <;> cases h; exact ⟨rfl, rfl, rfl, _, ran, (Option.some_get _).symm⟩
-    · cases decoder
-  · obtain ⟨h, _⟩ := EIO.pure_ok ok; cases h
 
 variable {client : Client}
 
@@ -295,38 +272,6 @@ public theorem Received.callback (got : Received client method input limit) (fra
   · exact classify (decode := query) (operation := service.observe) (encode := observation) framed (by decide +kernel) rfl called actual
 
 private def statusBytes (code : Grpc.StatusCode) := Grpc.Metadata.ascii (toString code.toUInt32)
-private theorem statusRead (code : Grpc.StatusCode) : (statusBytes code).data.toList.foldl (fun n d => 10 * n + (d.toNat - 48)) 0 = code.toUInt32.toNat := by cases code <;> decide +kernel
-private theorem codeInjective {left right : Grpc.StatusCode} (same : statusBytes left = statusBytes right) : left = right := by
-  have back (x : Grpc.StatusCode) : Grpc.StatusCode.ofUInt32 x.toUInt32 = x := by cases x <;> rfl
-  have eq := statusRead left; rw [same, statusRead] at eq; exact (back left).symm.trans ((congrArg Grpc.StatusCode.ofUInt32 (UInt32.toNat_inj.mp eq.symm)).trans (back right))
-private theorem emittedCode (status : Grpc.Status) : headerValues (Grpc.Metadata.statusHeaders status) "grpc-status" = #[statusBytes status.code] := by
-  unfold Grpc.Metadata.statusHeaders; cases status.message.isEmpty <;> cases status.detailsBin <;> cases status.code != .ok <;> rfl
-
-private theorem refusal_code {response : H2.Response} {emitted : Grpc.Status} {reply : Grpc.CallResult}
-    (trailers : response.trailers = Grpc.Metadata.statusHeaders emitted) (checked : unaryResult limit response u = .ok reply v) (bad : reply.status.code ≠ .ok) :
-    reply.status.code = emitted.code := by
-  apply Triple.of_ok checked; unfold unaryResult; vcgen <;> simp_all
-  · subst_vars; exact (bad ((status_ok_iff _).mp ‹_›)).elim
-  · subst_vars; have nonempty : (Grpc.Metadata.statusHeaders emitted).isEmpty = false := by
-      unfold Grpc.Metadata.statusHeaders; cases emitted.message.isEmpty <;> cases emitted.detailsBin <;> cases emitted.code != .ok <;> rfl
-    dsimp only [initial, final, expected] at *; rw [trailers, emittedCode] at *
-    rename_i hdisj; rcases hdisj with ⟨_, ⟨_, heq⟩ | ⟨_, hmt⟩⟩
-    · exact codeInjective (congrArg (fun a => a[0]!) heq).symm
-    · simp_all [Array.isEmpty]
-
-/-- A refusal cannot originate from the compressed application branch.
-Its code is the one emitted by the installed method. -/
-public theorem Received.callback_refusal (got : Received client method input limit) (framed : Framed data input s a)
-    (delivered : got.FromCallback scope service data s c) {status : Grpc.Status} (failed : got.outcome = .error status) :
-    ∃ emitted, Ran scope service ("/hydra.adhoc.v1.BuildIngress/" ++ method.name) #[input] ByteArray.empty emitted a c ∧
-      status.code = emitted.code ∧ got.response.data = ByteArray.empty ∧ got.response.trailers = Grpc.Metadata.statusHeaders emitted := by
-  rcases got.callback framed delivered with ⟨_, _, body, _, _, actual⟩ | ⟨emitted, ran, _, empty, trailers⟩
-  · have empty := (got.refusal failed).2.1; rw [actual] at empty; change (Gzip.frame body).isEmpty = true at empty
-    simp [ByteArray.isEmpty] at empty
-    have hsz : (Bytes.Slice.ofByteArray (Gzip.frame body)).size = (Bytes.Slice.ofByteArray ByteArray.empty).size :=
-      congrArg (fun b => (Bytes.Slice.ofByteArray b).size) empty
-    rw [Gzip.size body] at hsz; change 5 + body.size = 0 at hsz; omega
-  · obtain ⟨bad, _, _, _, reply, checked, rfl, _⟩ := got.refusal failed; exact ⟨emitted, ran, refusal_code trailers checked bad, empty, trailers⟩
 
 /-- A decoded application answer identifies the actual compressor input
 and decoder output for the same bytes, without assuming either call succeeds

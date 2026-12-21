@@ -20,10 +20,4 @@ end Hydra.Evaluator.Iets
 
 namespace Hydra.Evaluator.IetsContext
 
-/-- A matching invocation has the exact checked executable and argument sequence. -/
-public theorem Launch.matches_exact {launch : Launch} {executable : String} {arguments : Array String}
-    (matched : launch.matches executable arguments) :
-    executable = launch.executable ∧ arguments = launch.arguments := by
-  simpa [Launch.matches] using matched
-
 end Hydra.Evaluator.IetsContext

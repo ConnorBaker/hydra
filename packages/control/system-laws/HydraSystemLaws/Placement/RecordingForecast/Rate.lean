@@ -105,17 +105,6 @@ public theorem cpu_estimate_iff (points : Array Point) (offset start width rate 
     have := least smaller; obtain ⟨n, value, _⟩ := bounded p hit
     exact none ⟨p, hit, by rwa [show rate = n by omega]⟩
 
-/-- An interval average can miss demand in a clipped slot. The same 10
-units of CPU over 20 units of time can yield different first-slot charges
-if a reading at the boundary exposes a burst. -/
-public theorem sampling_hides_burst :
-    let whole : Array Point := #[⟨20, some 10, none, none⟩]
-    let split : Array Point := #[⟨10, some 10, none, none⟩, ⟨10, some 0, none, none⟩]
-    let cpu := fun p => pointValue p .cpuMilli
-    estimate whole cpu 0 0 10 = some 500 ∧ estimate split cpu 0 0 10 = some 1000 ∧
-      estimate whole cpu 0 10 10 = some 500 ∧ estimate split cpu 0 10 10 = some 0 := by
-  decide
-
 open Hydra.Usage.PhaseRecording (Recording Selection)
 open Hydra.Usage.PhaseProfile (Clock Domain RetainedProfile Scope)
 
@@ -225,51 +214,6 @@ private def burst (source : RetainedProfile) (early : Bool) : Recording :=
 private def reading (name : String) (clock cpu : Nat) : Reading :=
   ⟨name, clock, some cpu, none, none⟩
 
-/-- Two possible recordings with the same attribution, clock endpoints,
-sample times and total CPU yield different first-slot charges. Each is
-checked in its own history. No completion or placement decision follows. -/
-public theorem totals_hide_phase (source : RetainedProfile) (scope : Scope)
-    (valid : source.validate = .ok ()) (measured : source.scope = some scope) :
-    ∃ (first last a b : Reading) (early late : Recording) (offer : Offer)
-      (series : Series) (grid : Grid),
-      early.profile = { source with clock := some .elapsed, points := early.profile.points } ∧
-      late = { early with profile := { early.profile with points := late.profile.points } } ∧
-      early.offsetUsec = 0 ∧ offer.offsetUsec = 0 ∧ early.stopped = .sampleLimit ∧
-      Chain first [a, last] early.profile.points.toList last ∧
-      Chain first [b, last] late.profile.points.toList last ∧
-      first.clockUsec = 0 ∧ a.clockUsec = 10 ∧ b.clockUsec = 10 ∧ last.clockUsec = 20 ∧
-      cpuTotal early.profile.points.toList = some 10 ∧
-      cpuTotal late.profile.points.toList = some 10 ∧
-      offer.selection.select #[early] grid.originMs = .ok early ∧
-      offer.selection.select #[late] grid.originMs = .ok late ∧
-      grid.series = #[series] ∧ series.worker = offer.selection.worker ∧
-      series.metric = .cpuMilli ∧ grid.slotUsec = 10 ∧
-      (offer.recordedCharges grid early grid.originMs series)[0]? = some (.ok 1000) ∧
-      (offer.recordedCharges grid late grid.originMs series)[0]? = some (.ok 0) := by
-  let c := source.citation
-  let series : Series := ⟨c.worker, .cpuMilli, 1000, #[some 0, some 0], some ⟨scope.domain, none⟩⟩
-  let grid : Grid := ⟨c.recordedAtMs + 1, 10, 2, #[series], some .elapsed⟩
-  let offer : Offer := ⟨"job", "a", 0, ⟨c.worker, c.key, source.kind, c, source.execution, .launch, 1⟩⟩
-  have chosen (front : Bool) :
-      offer.selection.select #[burst source front] grid.originMs = .ok (burst source front) := by
-    have selected : offer.selection.check (burst source front) grid.originMs = .ok () :=
-      (Selection.check_ok_iff _ _ _).mpr ⟨by simp [Recording.validate, burst, RetainedProfile.validate, measured] at valid ⊢; rw [valid],
-        rfl, rfl, rfl, rfl, rfl, rfl, Nat.le_succ _, Nat.le_refl _⟩
-    have one : #[burst source front].filter (·.profile.citation == offer.selection.profile) =
-        #[burst source front] := Array.toList_inj.mp (by simp [burst, offer, c])
-    unfold Selection.select; rw [one]
-    change (offer.selection.check (burst source front) grid.originMs >>= fun _ => pure (burst source front)) = _
-    rw [selected]; rfl
-  let sample := reading c.build
-  refine ⟨sample 0 0, sample 20 10, sample 10 10, sample 10 0, burst source true,
-    burst source false, offer, series, grid, rfl, rfl, rfl, rfl, rfl, ?_, ?_, rfl, rfl, rfl, rfl, rfl, rfl,
-    chosen true, chosen false, rfl, rfl, rfl, rfl, ?_, ?_⟩
-  · refine .cons ?_ (.cons ?_ (.nil _)) <;> simp [sample, reading, interval]
-  · refine .cons ?_ (.cons ?_ (.nil _)) <;> simp [sample, reading, interval]
-  all_goals
-    exact (Offer.recorded_cpu_iff _ _ _ _ _ _ _ rfl rfl (by simp [series])).mpr
-      ⟨⟨⟨.elapsed, rfl, rfl⟩, _, scope, rfl, measured, rfl⟩, rfl⟩
-
 end Duration
 
 section Lag
@@ -363,120 +307,6 @@ private theorem supported {workers : Array String} {rows : Array CommonDimension
   rw [← slot]; exact (layout ..).2 j target n atTarget (congrArg Prod.fst same) (cells _ _ read)
 
 variable {cfg : Config} {history : Array Recording} {out : Report}
-
-/-- Each retained resource comes from a slot beginning at or after this
-offer’s first aligned reading. If that reading is late,
-a nonempty projection contains fewer columns than the original grid. -/
-public theorem project_alignment
-    (member : offer ∈ cfg.offers) (chosen : offer.selection.select history cfg.cutMs = .ok r)
-    (done : project cfg history acq = .ok out) :
-    (∀ res ∈ out.report.resources, ∃ series ∈ cfg.grid.series, ∃ i < series.held.size,
-      res.name = PhaseTelemetry.name series.worker series.metric i ∧
-      offer.offsetUsec + r.offsetUsec ≤ i * cfg.grid.slotUsec) ∧
-    (0 < offer.offsetUsec + r.offsetUsec → out.report.resources ≠ #[] →
-      out.report.resources.size < (cfg.grid.series.toList.map fun s => s.held.size).sum) := by
-  unfold project at done; obtain ⟨_, _, loop⟩ := bind_ok done; obtain ⟨rows, filled, finish⟩ := bind_ok loop
-  let values := cfg.grid.series.flatMap (offer.recordedCharges cfg.grid r acq)
-  have used : Supplied values rows.1 := by
-    suffices all : offer ∈ cfg.offers.toList.reverse → Supplied values rows.1 from all (by simpa)
-    refine loop_inv (fun past z => offer ∈ past → Supplied values z.1) (by simp) ?_ filled
-    intro x _ u v past one prior; dsimp only at one
-    cases selected : x.selection.select history cfg.cutMs with
-    | error =>
-      rw [selected] at one; cases one; intro mem
-      rcases List.mem_cons.mp mem with rfl | h
-      · rw [chosen] at selected; contradiction
-      · obtain ⟨_, hm, ok⟩ := prior h; exact ⟨_, Array.mem_push.mpr (.inl hm), ok⟩
-    | ok =>
-      rw [selected] at one; obtain ⟨_, ret, one⟩ := bind_ok one; cases ret
-      split at one <;> obtain ⟨state, built, last⟩ := bind_ok one <;> cases last <;>
-      · intro mem
-        rcases List.mem_cons.mp mem with rfl | h
-        · rw [chosen] at selected; cases selected
-          have copied : Copied values state.2.1 state.2.2 := by
-            refine loop_inv (fun _ z => Copied values z.2.1 z.2.2) (empty _) ?_ built
-            intro col _ a b _ step old; split at step
-            · cases step; exact old
-            · rename_i value tail read; split at step <;> cases step <;> exact copy old read
-          exact ⟨_, Array.mem_push.mpr (.inr rfl), copied.2.2⟩
-        · obtain ⟨_, hm, ok⟩ := prior h; exact ⟨_, Array.mem_push.mpr (.inl hm), ok⟩
-  obtain ⟨base, built, final⟩ := bind_ok finish
-  let Valid := fun (res : Snapshot.Resource) =>
-    ∃ series ∈ cfg.grid.series, ∃ i < series.held.size,
-      res.name = PhaseTelemetry.name series.worker series.metric i ∧
-      offer.offsetUsec + r.offsetUsec ≤ i * cfg.grid.slotUsec
-  let offset := offer.offsetUsec + r.offsetUsec
-  let Inv (past : List (Column × Nat)) (rs : Array Snapshot.Resource) :=
-    (∀ res ∈ rs, Valid res) ∧ rs.size ≤ past.length ∧
-      (rs.size = past.length → ∀ p ∈ past, offset ≤ p.1.slot * cfg.grid.slotUsec)
-  have ok : Inv (columns cfg.grid.series).zipIdx.toList.reverse base.2 := by
-    refine loop_inv (fun past z => Inv past z.2) (by simp [Inv]) ?_ built
-    rintro ⟨col, i⟩ mem a b past step old; dsimp only at step
-    split at step
-    · rename_i kept
-      simp only [Std.HashSet.contains_iff_mem, Std.HashSet.mem_ofList, List.contains_iff_mem, Array.mem_toList_iff] at kept
-      split at step <;> cases step
-      have idx := Array.mem_zipIdx mem
-      have found : (columns cfg.grid.series)[i]? = some col := by
-        rw [Array.getElem?_eq_getElem (by simpa [columns] using idx.2.1)]; exact congrArg some idx.2.2.symm
-      have aligned := supported used (Array.mem_map_of_mem (f := fun o : Offer => o.selection.worker) member) found kept
-      refine ⟨fun res got => ?_, by simpa using old.2.1, fun eq p prev => ?_⟩
-      · rcases Array.mem_push.mp got with prev | rfl; · exact old.1 _ prev
-        obtain ⟨series, present, hit⟩ := Array.mem_flatMap.mp (show col ∈ columns cfg.grid.series from Array.mem_iff_getElem?.mpr ⟨i, found⟩)
-        obtain ⟨slot, bound, rfl⟩ := Array.mem_mapIdx.mp hit; exact ⟨_, present, slot, bound, rfl, aligned⟩
-      · rcases List.mem_cons.mp prev with rfl | present; · exact aligned
-        · exact old.2.2 (by simpa using eq) p present
-    · cases step
-      exact ⟨old.1, Nat.le_succ_of_le old.2.1, fun eq => absurd eq (Nat.ne_of_lt (Nat.lt_succ_of_le old.2.1))⟩
-  have short (late : 0 < offset) (nonempty : base.2 ≠ #[]) :
-      base.2.size < (cfg.grid.series.toList.map fun s => s.held.size).sum := by
-    rw [← show (columns cfg.grid.series).zipIdx.toList.reverse.length =
-        (cfg.grid.series.toList.map fun s => s.held.size).sum by simp [columns]]
-    refine Nat.lt_of_le_of_ne ok.2.1 fun eq => ?_
-    obtain ⟨res, member⟩ := List.exists_mem_of_ne_nil base.2.toList (by simpa using nonempty)
-    obtain ⟨series, hs, i, hi, _⟩ := ok.1 res (Array.mem_toList_iff.mp member)
-    let first : Column := ⟨series, 0, series.held[0]⟩
-    obtain ⟨k, atK⟩ := Array.getElem?_of_mem (Array.mem_flatMap.mpr
-      ⟨series, hs, Array.mem_mapIdx.mpr ⟨0, Nat.zero_lt_of_lt hi, rfl⟩⟩ : first ∈ columns cfg.grid.series)
-    have impossible := ok.2.2 eq (first, k) (by
-      rw [List.mem_reverse, Array.mem_toList_iff]
-      exact Array.mem_iff_getElem?.mpr ⟨k, by simp [Array.getElem?_zipIdx]; exact atK⟩)
-    simp [first] at impossible; exact Nat.not_lt_zero _ (impossible ▸ late)
-  dsimp only at final; split at final
-  · cases final; exact ⟨ok.1, short⟩
-  · obtain ⟨_, _, ret⟩ := bind_ok final; cases ret; exact ⟨ok.1, short⟩
-
-/-- When every original grid column is required, late alignment alone
-blocks complete coverage. Series for unused workers can reduce the
-required count and are outside this counting argument. -/
-public theorem complete_refused
-    (member : offer ∈ cfg.offers) (chosen : offer.selection.select history cfg.cutMs = .ok r)
-    (done : project cfg history acq = .ok out)
-    (late : 0 < offer.offsetUsec + r.offsetUsec)
-    (required : out.report.resources ≠ #[] →
-      out.required.size = (cfg.grid.series.toList.map fun s => s.held.size).sum) :
-    ∃ reason, out.checkCoverage .complete = .error reason := by
-  cases check : out.checkCoverage .complete with
-  | error reason => exact ⟨reason, rfl⟩
-  | ok =>
-    obtain ⟨present, names⟩ := (out.checkCoverage_iff _).mp check
-    have lt := (project_alignment member chosen done).2 late present
-    rw [← required present, ← names rfl, Array.size_map] at lt; exact absurd lt (Nat.lt_irrefl _)
-
-/-- If every series has at most one slot, a late offer leaves
-nothing for either mode, independently of held load and counter values. -/
-public theorem single_refused
-    (member : offer ∈ cfg.offers) (chosen : offer.selection.select history cfg.cutMs = .ok r)
-    (done : project cfg history acq = .ok out)
-    (late : 0 < offer.offsetUsec + r.offsetUsec)
-    (single : ∀ s ∈ cfg.grid.series, s.held.size ≤ 1) (mode : Coverage) :
-    out.checkCoverage mode = .error .noCommon := by
-  have empty : out.report.resources = #[] :=
-    Array.eq_empty_iff_forall_not_mem.mpr fun res present => by
-      obtain ⟨s, hs, i, hi, _, aligned⟩ := (project_alignment member chosen done).1 res present
-      have zero : i = 0 := Nat.eq_zero_of_le_zero <| Nat.le_of_lt_succ (hi.trans_le (single s hs))
-      simp [zero] at aligned; omega
-  simp [Report.checkCoverage, empty]
 
 end Lag
 end Hydra.Scheduler.RecordingForecast

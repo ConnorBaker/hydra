@@ -5,10 +5,6 @@ name = "hydra-lib-queue-rpc-laws"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-authority"
-path = "../../../../storage/authority/core"
-
-[[require]]
 name = "hydra-lib-completion-api"
 path = "../../../../storage/completion/api"
 
@@ -47,14 +43,6 @@ path = "../../../../substrates/protocol/implementations/grpc-laws"
 [[require]]
 name = "hydra-lib-worker-laws"
 path = "../../../../compute/worker/laws"
-
-[[require]]
-name = "hydra-lib-worker-rpc"
-path = "../../../../compute/worker/implementations/grpc"
-
-[[require]]
-name = "hydra-lib-worker-rpc-laws"
-path = "../../../../compute/worker/implementations/grpc-laws"
 
 [[require]]
 name = "hydra-lib-worker-server"

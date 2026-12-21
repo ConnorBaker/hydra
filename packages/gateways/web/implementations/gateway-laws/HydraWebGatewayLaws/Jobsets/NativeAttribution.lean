@@ -174,20 +174,6 @@ public theorem identifies (first : Seen a s x) (second : Seen a t y) (steps : Ex
     first.registered second.registered (congrArg Attempt.invocation origin.1)
   exact recovered first second steps valid ⟨run.2.1, origin.2⟩
 
-/-- Identical evidence, name and output across two attempts. A fresh registry
-from a stale empty cut can hand out the same worker key to another run.
-A registry on the same history instead preserves the first key on replay. -/
-public theorem fork_reuses_key (report : ByteArray) :
-    let empty : Registry := .empty 0
-    let left : Intent := ⟨⟨⟨7, 0⟩, ["ci", "job"], "out"⟩, 0, report⟩
-    let right : Intent := {left with origin := {left.origin with attempt := ⟨8, 0⟩}}
-    let one := empty.ensure 2 left
-    let two := one.2.ensure 2 right
-    one.1 = .registered ⟨0, 0⟩ ∧ two.1 = .registered ⟨1, 0⟩ ∧
-      (two.2.ensure 2 left).1 = .registered ⟨0, 0⟩ ∧ (empty.ensure 2 right).1 = .registered ⟨0, 0⟩ := by
-  intro empty left right one two
-  exact ⟨rfl, rfl, by rw [Realization.Registration.State.ensure_replay _ _ _ ⟨0, 0⟩ rfl], rfl⟩
-
 end Core
 
 section Inventory
@@ -303,24 +289,6 @@ public theorem history {project jobset epoch : String} {id : Nat} {detail : RunD
   split <;> try rfl
   split <;> rfl
 
-/-- Given sound inventory rows and the same attempt and segmented
-selection, the gateway read the original ordinal, evidence and key.
-No assumption of distinct evidence or completeness is needed. -/
-public theorem Seen.read_item {a : Controller.JobsetRunRegistry.Allocation} {cut : Cut} {x : Sample}
-    {observed : Option RunObservation} {all : Array (SelectedIntent × Key)} {receipt : DurableReceipt}
-    {row : SelectedIntent × Key} {build : Build}
-    (seen : Seen a cut x) (shown : ReadRow service observed all receipt row build)
-    (reflected : Reflects cut.intents all) (run : receipt.attempt = x.run.attempt)
-    (selected : build.selection = ⟨x.name, x.output⟩) {path} (visible : build.outputPath = some path) :
-    row = (⟨x.origin, x.ordinal, x.evidence⟩, x.handle.key) ∧
-    ∃ u v, RemoteService.readUnreserved service observed ⟨x.origin, x.ordinal, x.evidence⟩
-      x.handle.key u = .ok build v := by
-  have origin : row.1.origin = x.origin := by
-    have attempt := shown.attempt.trans run; have choice := shown.selection.symm.trans selected
-    rcases row with ⟨⟨⟨_, _, _⟩, _, _⟩, _⟩; simp_all [Sample.origin]
-  have stored := reflected _ shown.member; rw [origin, seen.selection] at stored
-  rcases row with ⟨⟨_, _, _⟩, _⟩; cases stored; cases origin; exact ⟨rfl, shown.called visible⟩
-
 end Inventory
 
 section Open
@@ -331,28 +299,6 @@ open ReportMaterialization Hydra.WP EvaluationAdmission
 
 variable {r : DurableReceipt} {x : Sample} {scope : Scope} {token authority : String}
   {pool : Pool} {endpoint : Grpc.Endpoint} {reconstructionBytes : Nat} {p : Producer} {s t u v : World}
-
-/-- An open-journal check requires the exact grant prepared from the
-decoded registration. A historical grant alone confers no launch permission. -/
-public theorem checked_grant (decoded : DurableService.Decodes scope token x.run r)
-    (issued : pool.forRun authority endpoint r reconstructionBytes s = .ok p t)
-    (checked : p.checkOpen u = .ok () v) :
-    ∃ work : Descriptor, ∃ assignment,
-      let call : RemoteEvaluationWork.GrantCall := ⟨x.attemptKey, 0, ⟨0, none, work.encode⟩⟩
-      Producer.call p = call ∧
-      (Producer.store p).lookupGrantReceipt call.key call.operation call.request u =
-        .ok (some (.recorded (.granted assignment))) v ∧
-      r.binding.producer.authority = some authority ∧ work.attempt = x.run.attempt ∧ work.authority = authority ∧
-      work.profile = r.binding.producer.profile ∧ work.profileBinding.toUTF8 = r.binding.producer.journalSource ∧
-      some work.operation = r.binding.producer.operation ∧ work.source = r.binding.producer.reportSource := by
-  obtain ⟨auth, _, work, hop, made, grant⟩ := EvaluationAdmission.forRun_exact issued
-  obtain ⟨attempt, journal, profile, bytes, same, src, _⟩ := EvaluationEnrollment.created made
-  unfold Producer.checkOpen at checked; obtain ⟨_, _, looked, ok⟩ := EIO.bind_ok checked
-  split at ok; case h_2 => exact (EIO.throw_ok_absurd ok).elim
-  obtain ⟨_, rfl⟩ := EIO.pure_ok ok; change p.call = _ at grant; rw [grant] at looked
-  simp only [Sample.attemptKey, ← decoded.attempt]
-  exact ⟨work, _, grant, looked, auth, attempt, journal, profile, bytes,
-    hop.symm ▸ congrArg some same, by rw [ProducerBinding.reportSource, hop, src]⟩
 
 local notation "Event" => Iets.Report × String
 local notation "Row" => Journal.ReportAt Event
@@ -506,57 +452,6 @@ public structure Reflected (cut : Cut) (producer : Producer) (u v : World) (reg 
     cut.evaluations.records (call.key, call.operation) = some ⟨call.request, .granted n⟩
   intent : (∃ i j, reg.ensure item i = .ok (.registered key) j) →
     cut.intents.bindings item.origin = some ⟨item.ordinal, item.evidence, key⟩
-
-/-- A retained native success whose worker key occurs in the successful
-step traces to this scoped run, its evaluator grant and its selected
-positive row. The valid registry identifies the intent by key. No equality
-of work evidence or report contents across observations is assumed. -/
-public theorem Seen.from_open {allocation : JobsetRunRegistry.Allocation} {cut : Cut} {item : Intent}
-    (seen : Seen allocation cut x) (valid : cut.intents.Valid)
-    (address : x.address = (DurableService.scopeBytes scope, token.toUTF8))
-    (decoded : DurableService.Decodes scope token x.run r)
-    (issued : pool.forRun authority endpoint r reconstructionBytes s = .ok p t)
-    (checked : p.checkOpen u = .ok () v) (reflected : Reflected cut p u v registry item x.handle.key)
-    (applied : Applied r prior reader limit registry note progress a b)
-    (selected : (item, x.handle.key) ∈ progress.registrations) :
-    ∃ work : Descriptor, ∃ page stop row job path,
-      (Protocol.JobsetRegistration.AllocationHistory.recover allocation cut.calls).history
-        (DurableService.scopeBytes scope, token.toUTF8) = some x.run ∧
-      x.evaluation = ⟨0, none, work.encode⟩ ∧ Producer.call p = ⟨x.attemptKey, 0, x.evaluation⟩ ∧
-      (Producer.store p).lookupGrantReceipt x.attemptKey 0 x.evaluation u =
-        .ok (some (.recorded (.granted x.assignment))) v ∧
-      work.attempt = x.run.attempt ∧ work.authority = authority ∧ r.binding.producer.authority = some authority ∧
-      work.profile = r.binding.producer.profile ∧ work.profileBinding.toUTF8 = r.binding.producer.journalSource ∧
-      some work.operation = r.binding.producer.operation ∧
-      reader.readPage work.attempt prior.cursor.next limit a = .ok (.page page) stop ∧
-      page.attempt = work.attempt ∧ page.source = work.source ∧ row ∈ page.reports ∧
-      row.ordinal = x.ordinal ∧ row.report.1.name = x.name ∧ row.report.1.result = .ok job ∧
-      (x.output, path) ∈ job.outputs ∧
-      progress.state.table.interpret.result.membership x.name = some (prior.table.source, job) ∧
-      (∃ rule ∈ r.binding.selections, rule.name = x.name ∧ rule.output = x.output) ∧
-      x.evidence = WorkEvidence.encode job.drvPath job.outputs ∧
-      x.receipt.result.outputName = x.output ∧ item = ⟨x.origin, x.ordinal, x.evidence⟩ ∧
-      ∃ i j k, registry.ensure item i = .ok (.registered x.handle.key) j ∧ note item x.handle.key j = .ok () k := by
-  obtain ⟨work, assignment, uses, looked, auth, att, owner, profile, bytes, op, source⟩ :=
-    checked_grant decoded issued checked
-  have eq := Option.some.inj (seen.evaluator.symm.trans (reflected.evaluator _ _ uses looked))
-  simp only [Semantics.WithReceipts.Record.mk.injEq, Completion.GrantRecovery.Receipt.granted.injEq] at eq
-  obtain ⟨⟨page, stop, read, attempt, journal, row, member, positive, sourceEq, retained⟩, i, j, k, ensured, callback⟩ :=
-    applied.positive selected
-  have registered := reflected.intent ⟨_, _, ensured⟩
-  have origin := valid.2 _ _ _ _ registered seen.selection rfl; rw [origin] at registered
-  have same := Option.some.inj (registered.symm.trans seen.selection)
-  simp only [Realization.Registration.Binding.mk.injEq] at same
-  have exactItem : item = ⟨x.origin, x.ordinal, x.evidence⟩ := by rw [← origin, ← same.1, ← same.2.1]
-  obtain ⟨job, rule, path, result, configured, name, present, rfl⟩ := positive
-  simp only [Sample.origin, Realization.Registration.Origin.mk.injEq] at origin
-  rw [decoded.attempt, ← att] at read attempt
-  refine ⟨work, page, stop, row, job, path, address ▸ seen.registered, eq.1, eq.1 ▸ uses,
-    eq.1 ▸ eq.2 ▸ looked, att, owner, auth, profile, bytes, op, read, attempt, journal.trans source.symm,
-    member, same.1, origin.2.1, result, origin.2.2 ▸ present, ?_,
-    ⟨rule, configured, name.trans origin.2.1, origin.2.2⟩, same.2.1.symm, seen.output, exactItem, i, j, k, ensured, callback⟩
-  apply (Evaluation.Result.membership_iff_lookup _ _ _ _).mpr
-  refine ⟨sourceEq.symm, (Evaluation.Discovery.lookup_present_iff _ _ _).mpr ?_⟩; rwa [result, origin.2.1] at retained
 
 end Open
 

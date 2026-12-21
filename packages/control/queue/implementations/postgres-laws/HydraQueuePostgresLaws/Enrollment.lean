@@ -73,41 +73,6 @@ public theorem checked {read : String → IO String} {binding : RegistrationBind
   exact ⟨entry, offers, v, source, w, hlookup, decoded, initial,
     ⟨_, member, accepted.1, accepted.2, op, who, desc⟩, observed, permitted, authorized⟩
 
-/-- Follow the actual named realization check through its by-key read
-and placement decoder. The same evidence supplies the accepted placement
-and any independent producer comparison, before the ledger recheck. -/
-public theorem checkedRealization {read binding limits intent id worker}
-    {call : Call} {allocation} {s t}
-    (ok : check read binding limits (.realization intent) id worker call allocation s = .ok true t) :
-    ∃ u text json rows report,
-      lookup read call.key allocation s = .ok (some (.realization intent)) u ∧
-      String.fromUTF8? intent.evidence = some text ∧ Lean.Json.parse text = .ok json ∧
-      (Capacity.Mode.named limits).decodePlacements json = .ok rows ∧
-      RealizationEnrollment.citation json = .ok report ∧ RealizationEnrollment.Attributed json ∧
-      call.request.expected = none ∧
-      ∃ p ∈ RealizationEnrollment.filter intent report rows,
-        p.id = id ∧ p.worker = worker ∧ p.operation = call.operation ∧
-        p.claimant = call.request.claimant ∧ p.descriptor = call.request.descriptor := by
-  obtain ⟨u, offers, v, _, _, found, placed, fresh, ⟨p, member, name, who, op, claimant, exact⟩, _⟩ :=
-    checked ok
-  have nonempty : offers ≠ #[] := by rintro rfl; simp at member
-  obtain ⟨text, json, rows, report, hutf, hparse, hdec_p, hcit, rfl, _⟩ :=
-    EnrollmentPlacements.placements_nonempty_realization nonempty placed
-  exact ⟨u, text, json, rows, report, found, hutf, hparse, hdec_p, hcit,
-    RealizationEnrollment.attributed hcit, fresh, p, member, name, who, op, claimant, exact⟩
-
-/-- A successful evaluation comparison binds the work to this registration
-attempt even when the stored placement was supplied explicitly. -/
-public theorem checkedEvaluation {read binding limits scope request producer attempt id worker}
-    {call : Call} {allocation} {s t}
-    (ok : check read binding limits (.evaluation scope request producer attempt) id worker call allocation s
-      = .ok true t) :
-    ∃ work, evaluationWork call = .ok work ∧ work.attempt = attempt := by
-  apply Triple.of_ok ok; unfold check; set_option experimental.vcgen true in vcgen
-  have hcompat : compatible (.evaluation scope request producer attempt) call = true := by assumption
-  simp only [compatible] at hcompat
-  split at hcompat <;> [exact ⟨_, by assumption, of_decide_eq_true hcompat⟩; contradiction]
-
 end Hydra.Controller.DurableQueue.PostgresEnrollment
 
 namespace Hydra.Controller.DurableQueue.PostgresRegistration
@@ -142,12 +107,6 @@ public theorem Scope.same {a b : Scope} (ha : a.valid) (hb : b.valid)
     (key : a.key = b.key) : a.identity = b.identity := by
   simp only [valid, Bool.and_eq_true, decide_eq_true_eq] at ha hb
   exact Option.some.inj (ha.2.symm.trans ((congrArg (fun k => (decodeIdentity k).toOption) key).trans hb.2))
-
-/-- A previously installed valid scope cannot be reopened as an unbound
-roster or under a different managed admission policy using the same key. -/
-public theorem Scope.same_policy {a b : Scope} (ha : a.valid) (hb : b.valid)
-    (key : a.key = b.key) : a.policy = b.policy :=
-  congrArg Identity.policy? (Scope.same ha hb key)
 
 /-- Equal valid row keys force the same physical source order and
 registration origins. The last column is always the realization source. -/

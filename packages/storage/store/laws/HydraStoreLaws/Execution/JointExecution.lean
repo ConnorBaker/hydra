@@ -46,15 +46,6 @@ public theorem run_append (p q : List (Effect C B)) : run (p ++ q) = run p ○ r
   | nil => simp [run]
   | cons e p ih => simp only [List.cons_append, run, ih, SetRel.comp_assoc]
 
-/-- Every successful execution includes its input bundles unchanged in order. -/
-public theorem history_prefix {p : List (Effect C B)} {a z : Frame C B}
-    (executed : (a,z) ∈ run p) : a.2 <+: z.2 := by
-  induction p generalizing a with
-  | nil => rw [SetRel.mem_id.mp executed]
-  | cons e p ih =>
-    obtain ⟨m, ⟨_, _, _, added⟩, rest⟩ := SetRel.mem_comp.mp executed
-    exact List.IsPrefix.trans ⟨_, added.symm⟩ (ih rest)
-
 /-- An effect anywhere in a plan needs its own prerequisites at that cut. -/
 public theorem at_use {p q : List (Effect C B)} {e : Effect C B} {a z : Frame C B} :
     (a,z) ∈ run (p ++ e :: q) ↔
@@ -71,12 +62,6 @@ bundles and their order. This is partial correctness. -/
 public def Refines (view : C → D) (implementation : List (Effect C B))
     (specification : List (Effect D B)) : Prop :=
   ∀ ⦃a z⦄, (a,z) ∈ run implementation → ((view a.1, a.2), (view z.1, z.2)) ∈ run specification
-
-/-- Separate simulations compose across a single concrete cut. -/
-public theorem Refines.append {view : C → D} {p q : List (Effect C B)} {u v : List (Effect D B)}
-    (left : Refines view p u) (right : Refines view q v) : Refines view (p ++ q) (u ++ v) := by
-  intro a z h; rw [run_append, SetRel.mem_comp] at h ⊢
-  exact let ⟨_, before, after⟩ := h; ⟨_, left before, right after⟩
 
 /-- The same answer is justified when the observer reads represented evidence. -/
 public theorem Refines.possible {view : C → D} {p : List (Effect C B)} {u : List (Effect D B)}
@@ -119,18 +104,6 @@ public theorem accumulation_iff (es : List E) (seed : Set Fact) (bs : List B) (z
   induction es generalizing seed bs with
   | nil => simp [run, SetRel.mem_id, Ready]
   | cons e es ih => simp only [List.map_cons, contribute, guarded_cons, Ready]; simp [ih, Set.union_assoc, and_assoc]
-
-/-- Adding evidence to the seed preserves possible answers if each test
-and the final demand are monotone for a fixed history of outcomes. -/
-public theorem accumulation_mono (tests : ∀ e, Monotone (test e))
-    {demand : Demand Fact (List B × Answer)} (monotone : Monotone demand) {small big : Set Fact}
-    (more : small ⊆ big) (es : List E) (bs : List B) (answer : Answer)
-    (possible : Possible id demand (small, bs) (es.map (contribute test facts emit)) answer) :
-    Possible id demand (big, bs) (es.map (contribute test facts emit)) answer := by
-  obtain ⟨z, runSmall, accepted⟩ := possible; obtain ⟨ready, rfl⟩ := (accumulation_iff test facts emit es small bs z).mp runSmall
-  have lift : ∀ (xs : List E) {s t : Set Fact}, s ⊆ t → Ready test facts s xs → Ready test facts t xs := by
-    intro xs; induction xs with | nil => simp [Ready] | cons e _ ih => exact fun sub h => ⟨tests e sub h.1, ih (Set.union_subset_union_left _ sub) h.2⟩
-  exact ⟨_, (accumulation_iff test facts emit es big bs _).mpr ⟨lift es more ready, rfl⟩, monotone (Set.union_subset_union_left _ more) accepted⟩
 
 end Accumulation
 
@@ -193,58 +166,6 @@ public theorem sequential :
   simp only [job, List.cons_append, List.nil_append, start, publish, settle, guarded_cons]
   simp [initial, run, SetRel.mem_id, Reservation.State.admissible, fits.1, fits.2.1]
 
-/-- Even after the first receipt, the second cannot take a still-counted
-slot. A negative quiescence check cannot help. -/
-public theorem overlap_rejected (z : Frame State Bundle) :
-    (initial,z) ∉ run [start false, start true] ∧
-    (initial,z) ∉ run [start false, publish false, start true] ∧
-    (initial,z) ∉ run [start false, publish false, settle false false, start true] := by
-  have over := Capacity.shared_last_slot_counterexample.2.2
-  simp only [Finset.singleton_union] at over
-  simp only [start, publish, settle, guarded_cons]
-  simp [initial, Reservation.State.admissible, over]
-
-/-- A later restoration cannot satisfy the input check at the second start. -/
-public theorem restored_too_late (z : Frame State Bundle) :
-    (initial,z) ∉ run (job false ++ [lose, start true, restore]) := by
-  simp only [job, List.cons_append, List.nil_append, start, publish, settle, lose, restore, guarded_cons]
-  simp [initial]
-
-/-- The cut after losing the dependency is reachable with receipts and roots. -/
-public theorem loss_history :
-    ∃ z, (initial,z) ∈ run (job false ++ job true ++ [lose]) ∧
-      z.2 = [(false, some false), (true, some true)] ∧ none ∉ z.1.context ∧
-      {some false, some true} ⊆ z.1.context := by
-  obtain ⟨z, executed, receipts, roots⟩ := sequential
-  refine ⟨(⟨z.1.held, z.1.context \ {none}⟩, z.2), ?_, receipts, by simp, fun root mem => ?_⟩
-  · rw [run_append, SetRel.mem_comp]
-    exact ⟨z, executed, by simp only [lose, guarded_cons]; exact ⟨trivial, SetRel.mem_id.mpr (by simp)⟩⟩
-  · refine ⟨(Availability.usable_iff ..).mp roots ((Availability.mem_referenceClosure ..).mpr ⟨root, mem, .refl⟩), ?_⟩
-    simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at mem ⊢; rcases mem with rfl | rfl <;> simp
-
-/-- Removing only the dependency leaves both roots and receipts but prevents
-any jointly published answer at that observation. -/
-public theorem loss_rejected (answer : Artifact × Artifact) :
-    ¬ Possible Reservation.State.context publication initial (job false ++ job true ++ [lose]) answer := by
-  rintro ⟨z, executed, pairs, usable⟩
-  simp only [job, List.cons_append, List.nil_append, start, publish, settle, lose, guarded_cons] at executed
-  simp only [run, SetRel.mem_id] at executed; obtain ⟨_, _, _, _, _, _, _, rfl⟩ := executed
-  rcases answer with ⟨x, y⟩; simp [initial] at pairs; obtain ⟨rfl, rfl⟩ := pairs
-  have missing := (Availability.usable_iff ..).mp usable
-    ((Availability.mem_referenceClosure refers {some false, some true} none).mpr ⟨some false, by simp, .single ⟨rfl, rfl⟩⟩)
-  simp at missing
-
 end LastSlot
-
-/-- Projecting away emitted witnesses invents a splice. Two fragments work
-at the same context but disagree on which correlated pair was returned. -/
-public theorem incompatible_cut :
-    let first : Effect Unit (Bool × Bool) := guarded (fun _ => True) id (some (false, false))
-    let second : Effect Unit (Bool × Bool) := guarded (fun a => (true, true) ∈ a.2) id none
-    ((((), []), ((), [(false,false)])) ∈ run [first]) ∧
-      ((((), [(true,true)]), ((), [(true,true)])) ∈ run [second]) ∧
-      ∀ z, (((), []),z) ∉ run ([first] ++ [second]) := by
-  intro first second
-  simp only [List.cons_append, List.nil_append, first, second, guarded_cons]; simp [run, SetRel.mem_id]
 
 end Hydra.Joint

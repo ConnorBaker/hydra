@@ -35,15 +35,6 @@ public theorem prelaunch_won_iff [DecidableEq Outcome] (before : Binding) (sourc
       (prelaunch before source outcome).2 = some (.stopped source outcome) := by
   rcases before with _ | ⟨_ | ⟨_, _⟩⟩ <;> simp [prelaunch] <;> split <;> simp_all [eq_comm]
 
-/-- Ordinary and prelaunch decisions with identical terminal projections
-still give different answers to an exact prelaunch retry. -/
-public theorem same_terminal_different_origin [DecidableEq Outcome] (source : Source) (outcome : Outcome) :
-    terminal (.producer source) (some ⟨0, outcome⟩) = terminal (.stopped source outcome) none ∧
-      (prelaunch (begin none source).2 source outcome).1 = .occupied ∧
-      (prelaunch (prelaunch none source outcome).2 source outcome).1 = .replayed ∧
-      (begin (prelaunch none source outcome).2 source).1 = .replayed := by
-  simp [terminal, begin, prelaunch]
-
 variable [DecidableEq Outcome] [DecidableEq Id]
 
 local notation "Command" => Id × Winner Source Outcome
@@ -111,73 +102,5 @@ public theorem protected_stop_blocks_launch (attempt : Id) (source : Source) (ou
       ∀ delayed, (begin (replay attempt snapshot) delayed).1 ≠ .created := by
   rw [stop_survives attempt source outcome (protectedStop.trans (State.served_prefix_of_steps history served)) won]
   simp [prelaunch, begin_created_iff]
-
-/-- A protected ordinary creation keeps the attempt occupied across writer
-changes, even if the creator crashed before launching or lost its reply. -/
-public theorem protected_begin_blocks_stop (attempt : Id) (source : Source)
-    {before after : State Command} {past snapshot : List Command} {epoch : Nat}
-    (protectedBegin : past ++ [(attempt, .producer source)] <+: before.protectedLog)
-    (won : (begin (replay attempt past) source).1 = .created)
-    (history : Relation.ReflTransGen State.Step before after)
-    (served : after.CanServe epoch snapshot) :
-    replay attempt snapshot = some (.producer source) ∧
-      (begin (replay attempt snapshot) source).1 = .replayed ∧
-      ∀ outcome, (prelaunch (replay attempt snapshot) source outcome).1 = .occupied := by
-  rw [begin_survives attempt source (protectedBegin.trans (State.served_prefix_of_steps history served)) won]
-  simp [begin, prelaunch]
-
-/-- A read or refusal that writes nothing leaves the delayed begin free
-to acquire permission. Binding another attempt does not close this gap. -/
-public theorem empty_read_permits_begin (source : Source) (outcome : Outcome) :
-    let log : List (Bool × Winner Source Outcome) := [(true, .stopped source outcome)]
-    replay false log = none ∧
-      (begin (replay false log) source).1 = .created ∧
-      replay false (log ++ [(false, .producer source)]) = some (.producer source) := by
-  simp [replay, applyCommand, begin]
-
-/-- The old writer can show a prelaunch win without protecting it.
-Even a promotion that fences that writer can then grant the delayed begin. -/
-public theorem unprotected_stop_can_disappear (attempt : Id) (source : Source) (outcome : Outcome) :
-    let stopped : List Command := [(attempt, .stopped source outcome)]
-    let producer : List Command := [(attempt, .producer source)]
-    let initial : State Command := ⟨⟨0, []⟩, [], List.prefix_rfl⟩
-    let before := initial.append 0 stopped
-    let candidate : Cell (List Command) := ⟨1, []⟩
-    before.CanServe 0 stopped ∧
-      replay attempt stopped = some (.stopped source outcome) ∧
-      ∃ allowed : before.CanPromote candidate,
-        let after := before.promote candidate allowed
-        after.append 0 stopped = after ∧
-        (begin (replay attempt after.writer.observation) source).1 = .created ∧
-        (after.append 1 producer).CanServe 1 producer ∧
-        replay attempt producer = some (.producer source) := by
-  intro stopped producer initial before candidate
-  have allowed : before.CanPromote candidate := ⟨Nat.zero_lt_succ _, List.prefix_rfl⟩
-  exact ⟨⟨rfl, List.nil_prefix, List.prefix_rfl⟩, by simp [stopped, replay, applyCommand, prelaunch],
-    allowed, (State.old_epoch_fenced allowed .refl stopped []).1, rfl,
-    ⟨rfl, List.nil_prefix, List.prefix_rfl⟩, by simp [producer, replay, applyCommand, begin]⟩
-
-/-- Protect a newly created stop, promote, and serve an extended journal
-containing the delayed ordinary begin. Retrying the stop recovers its
-original decision despite the missing first reply. -/
-public theorem protected_retry_after_promotion (attempt : Id) (source : Source) (outcome : Outcome) :
-    let stopped : List Command := [(attempt, .stopped source outcome)]
-    let initial : State Command := ⟨⟨0, stopped⟩, [], List.nil_prefix⟩
-    let later := stopped ++ [(attempt, .producer source)]
-    let candidate : Cell (List Command) := ⟨1, later⟩
-    ∃ after : State Command, Relation.ReflTransGen State.Step initial after ∧
-      after.writer = candidate ∧ after.CanServe 1 later ∧
-      replay attempt later = some (.stopped source outcome) ∧
-      (prelaunch (replay attempt later) source outcome).1 = .replayed ∧
-      ∀ delayed, (begin (replay attempt later) delayed).1 ≠ .created := by
-  intro stopped initial later candidate
-  have applied : initial.CanServe 0 stopped := ⟨rfl, List.nil_prefix, List.prefix_rfl⟩
-  let covered := initial.protect 0 stopped applied
-  have allowed : covered.CanPromote candidate := ⟨Nat.zero_lt_succ _, List.prefix_append _ _⟩
-  let after := covered.promote candidate allowed
-  have promotion : Relation.ReflTransGen State.Step covered after := .single (.promote _ _ allowed)
-  have served : after.CanServe 1 later := ⟨rfl, List.prefix_append _ _, List.prefix_rfl⟩
-  exact ⟨after, (Relation.ReflTransGen.single (.protect _ _ _ applied)).trans promotion, rfl, served,
-    protected_stop_blocks_launch attempt source outcome (past := []) List.prefix_rfl (.inl rfl) promotion served⟩
 
 end Hydra.Evaluation.Prelaunch

@@ -84,32 +84,6 @@ public theorem interrupted (prepared : j.prepare c s = .ok .pending u)
   exact ⟨by simp only [PreparedGrant.run, BaseIO.bind_eq, BaseIO.pure_eq, EIO.toBaseIO_eq_ok.mpr prepared, ← ans, ← finish],
     ans.symm, by rw [Run.events, retries, ← ans]; rfl, by rw [Run.phase, ← ans]; rfl⟩
 
-/-- Invert an uncertain submission at the public preparation entry point.
-The reserve/grant distinction needs the wrapper's intermediate evidence. -/
-public theorem uncertain_iff :
-    (∃ trace : Run c, PreparedGrant.run j (reserving a) c s = ⟨.submitted trace none, t⟩ ∧
-      trace.result = .error e) ↔
-      ∃ u, j.prepare c s = .ok .pending u ∧
-        (reserving a).grant c.key c.operation c.request u = .error e t := by
-  refine ⟨?_, fun ⟨u, prepared, cut⟩ => ⟨_, (interrupted prepared cut).1, (interrupted prepared cut).2.1⟩⟩
-  rintro ⟨trace, sent, lost⟩
-  simp only [PreparedGrant.run, BaseIO.bind_eq] at sent
-  cases prepared : j.prepare c s with
-  | error => simp [EIO.toBaseIO_eq_error.mpr prepared, BaseIO.pure_eq] at sent
-  | ok p u =>
-    rw [EIO.toBaseIO_eq_ok.mpr prepared] at sent
-    cases p with
-    | conflict | settled => simp [BaseIO.pure_eq] at sent
-    | pending =>
-      refine ⟨u, rfl, ?_⟩
-      have spec := (run_at (reserving a) c u).1; dsimp only at sent; rw [BaseIO.bind_eq] at sent
-      generalize (ReservationGrantTrace.run (reserving a) c u).val.result = result at sent
-      rcases result with _ | (_ | (_ | _ | _)) <;> simp only [BaseIO.bind_eq, BaseIO.pure_eq] at sent <;> cases sent
-      all_goals
-        rw [lost] at spec; cases eq : (reserving a).grant c.key c.operation c.request u
-        · rw [EIO.toBaseIO_eq_ok.mpr eq] at spec; cases spec
-        · rw [EIO.toBaseIO_eq_error.mpr eq] at spec; cases spec; rfl
-
 /-- An explicit in-process retry invokes the same wrapper, preserving its
 original store, proposal and error. It does not settle the caller journal. -/
 public theorem retry_at {s' t' : World} {answer : GrantRecovery.Result}
@@ -309,24 +283,5 @@ public theorem dispatch {key : Key} {assignment : Nat} {calls : List (Visit Op W
   obtain ⟨op, req, recorded, dispatch⟩ := served.pending_dispatch_of_recover key assignment pending
   refine ⟨op, req, InvocationHistory.receipt_invoked explained (served.recover.lookupGrantReceipt_recorded _ _ _ _ recorded), recorded, ?_⟩
   rw [read, dispatch]; rfl
-
-/-- Recomputing a comparison for a reused operation can report rejection
-although replay must recover the original successful assignment. Both
-attempts in this example lost their replies. -/
-public theorem freshness_matters :
-    let key : Key := ⟨3, 4⟩
-    let c : Call Nat Unit Unit := ⟨key, 0, ⟨(), none, ()⟩⟩
-    let reserve : Visit Nat Unit Unit := ⟨0, .reserve key, some (1, .reserved)⟩
-    let first : Visit Nat Unit Unit := ⟨2, .grant key 0 c.request, none⟩
-    let retry : Visit Nat Unit Unit := ⟨3, .grant key 0 c.request, none⟩
-    let o : Ordered c := ⟨[reserve, first, retry], [], 0, 1, [first], 3, by decide⟩
-    Schedule o.calls o.order ∧ Agrees completion .empty o.order ∧
-      o.receipt = .rejected ∧
-      (Journal.recover (o.order.map Invocation.call)).lookupGrantReceipt key 0 c.request =
-        some (.recorded (.granted 0)) := by
-  intro key c reserve first retry o
-  refine ⟨⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl, rfl⟩ <;>
-    simp [o, Ordered.order, Ordered.prior, reserve, first, retry, c, Agrees]
-  rfl
 
 end Hydra.Controller.GrantRecoveryTrace

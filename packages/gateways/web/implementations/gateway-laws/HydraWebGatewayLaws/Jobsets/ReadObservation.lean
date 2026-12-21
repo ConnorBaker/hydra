@@ -108,14 +108,6 @@ public def Resolved (service : DurableService) (scope : Scope) (binding : Launch
     service.resolve jobset s = .ok producer t ∧
     binding = ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩
 
-/-- Build the resolution premise from the exact jobset and resolver supplied at open. -/
-public theorem opened_resolved {jobsets registry resolve scope jobset producer} {u v : World}
-    (opened : openDurable jobsets registry resolve s = .ok service t)
-    (chosen : jobsets.find? (fun j => (j.project, j.name) == scope) = some jobset)
-    (resolved : resolve jobset u = .ok producer v) :
-    service.Resolved scope ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ u v :=
-  have ⟨_, hj, hr⟩ := openDurable_fields opened; ⟨_, _, hj ▸ chosen, hr ▸ resolved, rfl⟩
-
 /-- An extension does not change which jobset or resolver supplies the launch binding. -/
 public theorem Resolved.withField {scope binding} (resolved : service.Resolved scope binding s t)
     (name value validate) : (service.withField name value validate).Resolved scope binding s t := resolved
@@ -142,29 +134,6 @@ public theorem Candidate.withField {name value validate scope bytes}
       next done checked =>
         cases done; cases ok
         exact ⟨_, fields, ⟨jobset, producer, chosen, resolved, rfl⟩, original, by simp [disjoint], checked, rfl⟩
-
-/-- Registration refuses malformed operation tokens before submission, including
-on extended services. The resolver itself is trusted to leave registration alone.
-A disabled jobset can also stop before resolution. -/
-public theorem invalid_operation {scope : Scope} {registry binding operation} {u v : World}
-    (uses : service.Uses registry) (valid : ¬ token.trimAscii.isEmpty = true)
-    (miss : registry.lookup (scopeBytes scope) token.toUTF8 s = .ok none u)
-    (resolved : service.Resolved scope binding u v) (given : binding.producer.operation = some operation)
-    (malformed : Evaluator.Profiles.validOperation operation = false) :
-    service.register scope token force s = .ok .disabled u ∨
-    ∃ cause, service.register scope token force s = .error cause v := by
-  cases uses; obtain ⟨jobset, producer, found, resolved, rfl⟩ := resolved
-  change producer.operation = _ at given; unfold scopeBytes at miss
-  simp only [register, valid, Bool.false_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ miss]; simp only [found]
-  split
-  · exact .inl (EIO.pure_eq _ _)
-  · right; erw [EIO.bind_of_ok _ resolved]
-    split; · exact ⟨_, EIO.bind_throw_eq _ _ _⟩
-    split; · exact ⟨_, EIO.bind_throw_eq _ _ _⟩
-    have hcand : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ =
-        .error "invalid retained evaluation operation token" := by simp [given, candidate, malformed]; rfl
-    rw [hcand, IO.ofExcept_eq]; exact ⟨_, EIO.bind_throw_eq _ _ _⟩
 
 /-- A positive trigger obtained its run by a scoped lookup or a scoped
 Ensure after an empty lookup. Fresh replies must return the actual candidate.
@@ -303,83 +272,9 @@ public theorem history_iff {jobs p n epoch id detail} :
 
 open Hydra.Jobset Hydra.Protocol.JobsetRegistryRead
 
-/-- Opening the gateway checks the route's declared ceiling. Every
-accepted history request retains its full width on this registry. -/
-public theorem history_width {jobsets registry resolve}
-    (opened : openDurable jobsets registry resolve s = .ok service t)
-    {limit : Nat} (width : limit ≤ maxHistoryPageSize) :
-    registry.pageCeiling.elim limit (fun cap => min limit cap.val) = limit := by
-  apply Triple.of_ok opened; unfold openDurable; vcgen
-  cases declared : registry.pageCeiling <;> simp_all; exact width.trans ‹_›
-
-/-- At the effective width the registry model returns the exact prefix. -/
-public theorem history_page_rows (view : Snapshot Scope String Bool LaunchBinding)
-    (scope : Scope) (after : UInt64) (limit : Nat) :
-    (observe view (.page scope after limit)).toList =
-      ((view.rows scope).filter fun row => decide (after.toNat < invocation row)).take limit := by
-  rw [observe, List.toList_toArray]; rfl
-
-/-- The durable projection preserves the ordinary history page and its
-final state. No run or build status follows from these registrations. -/
-public theorem job_history {jobs : Array Jobset} {p n job cursor limit page}
-    (visible : service.jobPage jobs p n job cursor limit s = .ok (.page page) t) :
-    service.historyPage jobs p n cursor limit s = .ok (.page page.history) t ∧
-      ∀ row ∈ page.rows, row.observation = none := by
-  apply Triple.of_ok visible; unfold DurableService.jobPage
-  vcgen <;> subst_vars <;> simp_all [DurableService.historyPage]
-  · have member : jobs.any (fun j => (j.project, j.name) == (p, n)) = true := by
-      rw [← Array.isSome_find?, ‹Array.find? (fun j => (j.project, j.name) == (p, n)) jobs = some _›]; rfl
-    simp only [Array.any_iff_exists, beq_iff_eq, Prod.mk.injEq] at member
-    rcases member with ⟨i, hi, _, _, hp, hn⟩
-    rw [ite_eq_left ⟨i, hi, hp, hn⟩, map_eq_pure_bind,
-      EIO.bind_of_ok _ ‹service.readPage _ _ _ _ _ = _›, EIO.pure_eq]
-    cases ‹_ = page›; rfl
-  · cases ‹_ = page›; rcases Array.mem_map.mp ‹_ ∈ rows› with ⟨_, _, rfl⟩; rfl
-
 end
 
 open Hydra.Jobset Hydra.Protocol.JobsetRegistryRead
-
-/-- Given an exact page observation, resuming at a still observable upper
-handle checks the same page as reading at the original cut. Later
-registrations need only extend this jobset's history. The two registry
-calls can see different states. -/
-public theorem resume_at_cut {jobs : Array Jobset} {p n limit} (cursor : HistoryCursor)
-    (before later : Snapshot Scope String Bool LaunchBinding) (cut : String × Run Bool LaunchBinding)
-    (configured : jobs.any (fun job : Jobset => (job.project, job.name) == (p, n)) = true)
-    (width : 0 < limit ∧ limit ≤ maxHistoryPageSize)
-    (range : 0 < cursor.after ∧ cursor.after < cursor.through.id ∧ cursor.through.id < UInt64.size)
-    (latest : observe before (.latest (p, n)) = some cut)
-    (bound : cursor.through = ⟨cut.2.binding.producer.historyEpoch, invocation cut⟩)
-    (extendsScope : before.rows (p, n) <+: later.rows (p, n))
-    {anchor rows : Array DurableReceipt} {receipt}
-    (recheck : service.inventoryPage (p, n) (cursor.through.id - 1).toUInt64 1 s = .ok anchor u)
-    (first : anchor[0]? = some receipt) (same : handle receipt = cursor.through)
-    (read : service.inventoryPage (p, n) cursor.after.toUInt64 limit u = .ok rows t)
-    (exactPage : rows.toList.map (fun r => (r.triggerId, (⟨r.force, r.binding, r.attempt⟩ :
-      Run Bool LaunchBinding))) = (observe later (.page (p, n) cursor.after.toUInt64 limit)).toList) :
-    service.historyPage jobs p n (some cursor) limit s =
-      historySlice p n (some cursor) limit cursor.through
-        ((observe before (.page (p, n) cursor.after.toUInt64 limit)).toList.map
-          (fun x => ⟨x.2.binding.producer.historyEpoch, invocation x⟩)).toArray t := by
-  have cutPage := page_at_cut before later (p, n) cursor.after.toUInt64 limit cut latest extendsScope
-  rw [← exactPage, List.takeWhile_map] at cutPage
-  simp only [historyPage, readPage, width.1, width.2, configured, range.1, range.2.1, range.2.2,
-    decide_true, Bool.and_self, ↓reduceIte]
-  rw [bind_assoc, EIO.bind_of_ok _ recheck]
-  have sameHandle : (cursor.through == cursor.through) = true := by
-    rcases cursor.through with ⟨e, i⟩; change ((e == e) && (i == i)) = true; simp
-  simp only [first, Option.map_some, same, Option.filter, sameHandle, ↓reduceIte, pure_bind, Option.elim]
-  rw [bind_assoc, EIO.bind_of_ok _ read]
-  have eqLhs :
-      (List.map (fun x => ⟨x.2.binding.producer.historyEpoch, invocation x⟩)
-        (observe before (.page (p, n) cursor.after.toUInt64 limit)).toList).toArray =
-      ((rows.toList.takeWhile fun r => r.attempt.invocation.toNat ≤ invocation cut).map handle).toArray := by
-    rw [← cutPage]; unfold handle; simp only [List.map_map, Function.comp_def, invocation]; rfl
-  rw [eqLhs, bound, bind_assoc]
-  cases hs : historySlice p n (some cursor) limit ⟨cut.2.binding.producer.historyEpoch, invocation cut⟩
-    ((rows.toList.takeWhile fun r => r.attempt.invocation.toNat ≤ invocation cut).map handle).toArray t <;>
-    first | rw [EIO.bind_of_error _ hs] | (rw [EIO.bind_of_ok _ hs, pure_bind, EIO.pure_eq])
 
 end Read
 

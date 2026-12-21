@@ -67,15 +67,6 @@ public theorem published_fixed_iff (interpretation : Realization.Interpretation 
         derivation names destination observation ↔
       Publication.published interpretation refersTo available derivation names destination observation := Iff.rfl
 
-/-- A view-independent reference relation recovers the original retention contract. -/
-public theorem retained_fixed_iff (interpretation : Realization.Interpretation Derivation Name Artifact)
-    (refersTo : Artifact → Artifact → Prop) (available : Destination → Observation → Set Artifact)
-    (derivation : Derivation) (names : Set Name) (destination : Destination) (interval : Set Observation) :
-    retained interpretation (fun target snapshot => ⟨refersTo, available target snapshot⟩)
-        derivation names destination interval ↔
-      Publication.retained interpretation refersTo available derivation names destination interval := by
-  simp only [retained, Publication.retained_iff, published_fixed_iff]
-
 /-- With all names resolved, retaining their exact closure implies publication
 at every observation. -/
 public theorem retained_of_exactClosure
@@ -170,22 +161,6 @@ public theorem disjoint_at_effect_of_subset (refersTo : Artifact → Artifact �
     Disjoint ((protects refersTo roots).image current) collected :=
   allowed.mono_left (SetRel.image_mono noNewReasons)
 
-/-- An observation with no active reasons permits collecting an object. A
-new hold can protect that object as a dependency of a different root. The
-old observation and the new set of direct roots both miss this dependency. -/
-public theorem stale_collection_can_break_dependency :
-    let roots : SetRel Bool Bool := SetRel.id
-    let refersTo : Bool → Bool → Prop := fun parent child => parent = true ∧ child = false
-    Disjoint ((protects refersTo roots).image (∅ : Set Bool)) ({false} : Set Bool) ∧
-      Availability.usable refersTo Set.univ (roots.image {true}) ∧
-      Disjoint (roots.image {true}) ({false} : Set Bool) ∧
-      ¬ Availability.usable refersTo (Set.univ \ {false}) (roots.image {true}) := by
-  dsimp only
-  refine ⟨Set.disjoint_singleton_right.mpr (by simp),
-    (Availability.usable_iff _ _ _).mpr (Set.subset_univ _), by simp [SetRel.image_id], fun usable => ?_⟩
-  apply Set.disjoint_singleton_right.mp ((usable_after_collection_iff _ _ _ _ _).mp usable).2
-  rw [protects_image, SetRel.image_id, Availability.mem_referenceClosure]; exact ⟨true, Set.mem_singleton true, .single ⟨rfl, rfl⟩⟩
-
 end
 
 /-! Publication promises over coherent observations. Routes are interfaces
@@ -249,67 +224,6 @@ losses must be reflected at every route that depends on them. -/
     (lost : Route → Time → Set Artifact) (route : Route) (t : Time) : StoreObservation Artifact :=
   {view route t with available := (view route t).available \ lost route t}
 
-private theorem joint_iff (p : Use → Promise Time Route Artifact)
-    (active : Set Use) (edges : Artifact → Artifact → Prop) (available : Set Artifact) :
-    usable edges available ((selections p).image active) ↔ ∀ i ∈ active, usable edges available (p i).roots := by
-  simp only [usable_iff_subset_usableRoots, SetRel.image_subset_iff]; rfl
-
-/-- All promises survive exactly when each use has a permitted route
-at each owed observation and every route can jointly serve the assigned
-uses after collection. A shared dependency is checked once in that
-route's joint closure. Assignment need not be unique or static.
-Extra protection is permitted and does not authorize routing. -/
-public theorem kept_after_iff (p : Use → Promise Time Route Artifact)
-    (view : Route → Time → StoreObservation Artifact) (lost : Route → Time → Set Artifact) :
-    (∀ i, (p i).kept (remaining view lost)) ↔
-    ∃ assigned : Route → Time → Set Use,
-      (∀ i t, t ∈ (p i).interval → ∃ route, i ∈ assigned route t ∧ (p i).allows view t route) ∧
-      ∀ route t,
-        usable (view route t).refersTo (view route t).available ((selections p).image (assigned route t)) ∧
-        Disjoint ((protects (view route t).refersTo (selections p)).image (assigned route t)) (lost route t) := by
-  simp_rw [← usable_after_collection_iff, joint_iff]
-  exact ⟨fun kept => ⟨fun route t => {i | usable (view route t).refersTo
-      ((view route t).available \ lost route t) (p i).roots},
-      fun i t active => let ⟨route, allows, avail⟩ := kept i t active; ⟨route, avail, allows⟩,
-      fun _ _ _ h => h⟩,
-    fun ⟨assigned, cover, present⟩ i t active =>
-      let ⟨route, member, allows⟩ := cover i t active; ⟨route, allows, present route t i member⟩⟩
-
-/-- A closed binding can be removed without dropping a retention
-promise. Include each live guard, independent hold and promised use
-in the cover. Every use relying on the retiring binding during the
-affected interval must have been visible at the retirement cut.
-Other bindings may be added at any time. Their protection must cover
-actual losses at each route, including shared physical dependencies. -/
-public theorem kept_after_retirement {Binding : Type*} (p : Use → Promise Time Route Artifact)
-    (view : Route → Time → StoreObservation Artifact) (lost : Route → Time → Set Artifact)
-    (backs : Binding → Route → Time → Set Use) (retired : Binding) (affected : Set Time) (atCut : Set Use)
-    (cover : ∀ i t, t ∈ (p i).interval → ∃ ref route, i ∈ backs ref route t ∧ (p i).allows view t route)
-    (closed : ∀ route t, t ∈ affected → backs retired route t ⊆ atCut) (drained : atCut = ∅)
-    (surviving : ∀ ref route t, (ref ≠ retired ∨ t ∉ affected) →
-      usable (view route t).refersTo (view route t).available ((selections p).image (backs ref route t)) ∧
-      Disjoint ((protects (view route t).refersTo (selections p)).image (backs ref route t)) (lost route t)) :
-    ∀ i, (p i).kept (remaining view lost) := by
-  simp_rw [← usable_after_collection_iff, joint_iff] at surviving
-  intro i t active
-  obtain ⟨ref, route, held, allowed⟩ := cover i t active
-  refine ⟨route, allowed, surviving ref route t (or_iff_not_imp_left.mpr fun h aff => ?_) i held⟩
-  have needed := closed route t aff (not_not.mp h ▸ held); simp [drained] at needed
-
-/-- Two routes can each report the availability of one selected output
-without any route supplying the complete selection. -/
-public theorem separate_routes :
-    ∃ view : Bool → Unit → StoreObservation Bool,
-      let request := fun roots => Promise.mk (Time := Unit) (Route := Bool) roots Set.univ (fun _ _ => True) none
-      (∀ x : Bool, (request {x}).kept view) ∧ ¬ (request Set.univ).kept view := by
-  let view (route : Bool) (_ : Unit) : StoreObservation Bool := ⟨fun _ _ => False, {route}⟩
-  refine ⟨view, fun x _ _ => ⟨x, ⟨trivial, by simp⟩, (usable_iff ..).mpr fun a h => ?_⟩, fun kept => ?_⟩
-  · obtain ⟨_, member, path⟩ := (mem_referenceClosure ..).mp h
-    cases path with | refl => exact member | tail _ step => exact False.elim step
-  · obtain ⟨route, _, avail⟩ := kept () (Set.mem_univ _)
-    have wrong : (!route) = route := (usable_iff ..).mp avail ((mem_referenceClosure ..).mpr ⟨!route, Set.mem_univ _, .refl⟩)
-    cases route <;> contradiction
-
 end Hydra.RetentionRelease
 
 namespace Hydra.Completion.ManagedRetention
@@ -350,32 +264,6 @@ public inductive Step : Ledger → Ledger → Prop where
 
 variable {a b : Ledger}
 
-/-- An uncertain admission cannot revive a use that ended before it. -/
-public theorem ended_persists (steps : Relation.ReflTransGen Step a b)
-    {id : HoldId} (marked : id ∈ a.ended) (absent : id ∉ a.active) :
-    id ∈ b.ended ∧ id ∉ b.active := by
-  induction steps with
-  | refl => exact ⟨marked, absent⟩
-  | tail _ step ih => cases step with
-    | admit _ _ _ fresh => exact ⟨ih.1, fun h => (Set.mem_insert_iff.mp h).elim (fun eq => fresh (eq ▸ ih.1)) ih.2⟩
-    | endUse _ => exact ⟨Set.mem_insert_of_mem _ ih.1, fun h => ih.2 h.1⟩
-    | _ => exact ih
-
-/-- Between closing and the physical effect, exactly the newly ended names
-disappear from the active set. Acceptance and the fence cannot change. -/
-public theorem after_close (steps : Relation.ReflTransGen Step {a with closed := True} b)
-    (settled : ¬a.pending) (distinct : Disjoint a.active a.ended) :
-    b.closed ∧ ¬b.pending ∧ b.accepted = a.accepted ∧ b.active = a.active \ b.ended := by
-  induction steps with
-  | refl => exact ⟨trivial, settled, rfl, Set.Subset.antisymm (fun _ h => ⟨h, Set.disjoint_left.mp distinct h⟩) (fun _ h => h.1)⟩
-  | tail _ step ih => cases step with
-    | commit p _ | discard p => exact (ih.2.1 p).elim
-    | admit _ _ live _ => exact (live ih.1).elim
-    | close _ => exact ⟨trivial, ih.2⟩
-    | endUse id =>
-      refine ⟨ih.1, ih.2.1, ih.2.2.1, Set.ext fun i => ?_⟩
-      have := Set.ext_iff.mp ih.2.2.2 i; simp only [Set.mem_sdiff, Set.mem_singleton_iff, Set.mem_insert_iff] at *; tauto
-
 /-- Retirement on a known binding. A pending winner keeps the binding open.
 Otherwise retirement closes admission before reporting the remaining holds. -/
 public noncomputable def retire {Op : Type} (l : Ledger) (owner : Owner Op) : Retirement Op × Ledger := by
@@ -383,48 +271,11 @@ public noncomputable def retire {Op : Type} (l : Ledger) (owner : Owner Op) : Re
   exact if l.pending then (.completionPending, l)
     else (if l.active = ∅ then .ready owner else .consumersActive, {l with closed := True})
 
-/-- Every history capable of using the same binding must be covered.
-Readiness in each such history can be observed at a different earlier cut. -/
-public theorem ready_at_effect {History : Type*} {Op : Type} {cut effect : History → Ledger}
-    {owner : History → Owner Op} (ready : ∀ h, ((cut h).retire (owner h)).1 = .ready (owner h))
-    (steps : ∀ h, Relation.ReflTransGen Step ((cut h).retire (owner h)).2 (effect h)) :
-    ∀ h, (effect h).closed ∧ ¬(effect h).pending ∧ (effect h).accepted = (cut h).accepted ∧ (effect h).active = ∅ := by
-  intro h; have hr := ready h; have hs := steps h; unfold retire at hr hs
-  split at hr
-  · contradiction
-  · rename_i settled
-    rw [ite_eq_right settled] at hs
-    split at hr
-    · rename_i drained; have s := after_close hs settled (by simp [drained])
-      exact ⟨s.1, s.2.1, s.2.2.1, by simp [s.2.2.2, drained]⟩
-    · contradiction
-
 end Ledger
 end Hydra.Completion.ManagedRetention
 
 namespace Hydra.RetentionRelease
 
 open Availability Completion.ManagedRetention
-
-/-- When every remaining obligation on a retired binding is represented
-by a pending winner or a hold, the fence excludes that binding at every
-affected observation. Surviving promises still require joint protection. -/
-public theorem kept_after_ready {Use Time Route Artifact Binding History : Type*} {Op : Type}
-    {owner : History → Owner Op} {cut : History → Ledger} {later : Time → History → Ledger}
-    (p : Use → Promise Time Route Artifact) (view : Route → Time → StoreObservation Artifact)
-    (lost : Route → Time → Set Artifact) (backs : Binding → Route → Time → Set Use)
-    (retired : Binding) (affected : Set Time) (ready : ∀ h, ((cut h).retire (owner h)).1 = .ready (owner h))
-    (steps : ∀ t ∈ affected, ∀ h, Relation.ReflTransGen Ledger.Step ((cut h).retire (owner h)).2 (later t h))
-    (recorded : ∀ route t, t ∈ affected → ∀ i ∈ backs retired route t,
-      ∃ h, (later t h).pending ∨ (later t h).active.Nonempty)
-    (cover : ∀ i t, t ∈ (p i).interval → ∃ ref route, i ∈ backs ref route t ∧ (p i).allows view t route)
-    (surviving : ∀ ref route t, (ref ≠ retired ∨ t ∉ affected) →
-      usable (view route t).refersTo (view route t).available ((selections p).image (backs ref route t)) ∧
-      Disjoint ((protects (view route t).refersTo (selections p)).image (backs ref route t)) (lost route t)) :
-    ∀ i, (p i).kept (remaining view lost) := by
-  refine kept_after_retirement p view lost backs retired affected ∅ cover (fun route t ht i hi => ?_) rfl surviving
-  obtain ⟨h, reason⟩ := recorded route t ht i hi
-  obtain ⟨_, settled, _, drained⟩ := Ledger.ready_at_effect ready (steps t ht) h
-  simp [settled, drained] at reason
 
 end Hydra.RetentionRelease

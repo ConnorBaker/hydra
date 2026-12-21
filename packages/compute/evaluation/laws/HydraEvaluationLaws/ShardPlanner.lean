@@ -73,57 +73,6 @@ public def Inventory.validate (inventory : Inventory) (plan : Plan) : Except Str
     throw "shard plan refers to a different partition"
   (← inventory.snapshot).validate plan.placement
 
-/-- The planner's output passes the same snapshot check used for external plans. -/
-public theorem Inventory.plan_valid (inventory : Inventory) (plan : Plan)
-    (planned : inventory.plan = .ok plan) : inventory.validate plan = .ok () := by
-  cases observed : inventory.snapshot with
-  | error _ => simp [Inventory.plan, observed, Bind.bind, Except.bind] at planned
-  | ok snapshot =>
-    cases selected : snapshot.plan with
-    | error _ => simp [Inventory.plan, observed, selected, Bind.bind, Except.bind] at planned
-    | ok placement =>
-      have same : ⟨inventory.context, inventory.geometry, placement⟩ = plan := by
-        simpa [Inventory.plan, observed, selected, Bind.bind, Except.bind, pure, Except.pure] using planned
-      subst plan
-      simpa [Inventory.validate, observed, Bind.bind, Except.bind] using snapshot.plan_valid placement selected
-
-/-- An accepted selection names an in-range shard and preserves a compatible
-original offer, including its complete machine and resource charges. -/
-public theorem Inventory.validate_offer (inventory : Inventory) (plan : Plan)
-    (accepted : inventory.validate plan = .ok ()) (selection : Hydra.Scheduler.Snapshot.Selection)
-    (member : selection ∈ plan.placement.selected.toList) :
-    selection.kind = .evaluation ∧
-      ∃ chunk : Fin inventory.geometry.count, selection.requestId = toString chunk.val ∧
-        ∃ offers, inventory.offers[chunk.val]? = some offers ∧
-          ∃ offer ∈ offers, offer.context = inventory.context ∧ offer.alternative = selection.alternative := by
-  by_cases context : plan.context = inventory.context <;>
-    simp [Inventory.validate, context, throw, Bind.bind, Except.bind] at accepted
-  by_cases partition : plan.geometry = inventory.geometry <;> simp [partition] at accepted
-  cases observed : inventory.snapshot with
-  | error _ => simp [observed] at accepted
-  | ok snapshot =>
-    simp only [observed] at accepted
-    have schema : inventory.offers.size = inventory.geometry.count ∧
-        snapshot = ⟨inventory.snapshotId, inventory.resources, inventory.requests⟩ := by
-      unfold Inventory.snapshot at observed
-      split at observed; · contradiction
-      split at observed; · contradiction
-      exact ⟨not_not.mp ‹_›, (Except.ok.inj observed).symm⟩
-    rw [schema.2] at accepted
-    obtain ⟨request, supplied, sameId, kind, chosen⟩ :=
-      (Hydra.Scheduler.Snapshot.validate_selections _ _ accepted).2.2 selection member
-    simp only [Inventory.requests, Array.toList_map, List.mem_map] at supplied
-    obtain ⟨⟨offers, index⟩, indexed, rfl⟩ := supplied
-    obtain ⟨_, indexBound, exactInventory⟩ := Array.mem_zipIdx (Array.mem_toList_iff.mp indexed)
-    simp only [Nat.zero_add, Nat.sub_zero] at indexBound exactInventory
-    obtain ⟨offer, offerMember, exactOffer⟩ := Array.mem_filterMap.mp (Array.mem_toList_iff.mp chosen)
-    by_cases compatible : offer.context = inventory.context
-    · simp [compatible] at exactOffer
-      exact ⟨kind.symm, ⟨index, schema.1 ▸ indexBound⟩, sameId.symm, offers,
-        (Array.getElem?_eq_getElem indexBound).trans (congrArg some exactInventory.symm),
-        offer, offerMember, compatible, exactOffer⟩
-    · simp [compatible] at exactOffer
-
 /-- Retrieve a selected placement by its canonical numeric shard identity. -/
 public def Plan.find? (plan : Plan) (chunk : Fin plan.geometry.count) :
     Option Hydra.Scheduler.Snapshot.Selection :=

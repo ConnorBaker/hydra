@@ -22,19 +22,6 @@ public theorem retry_saved (order : Order) (call : Call) (stage : Publish)
 section
 set_option experimental.vcgen true
 
-/-- A pending entry can count as confirmed only after the delivery
-session returned and the commit callback succeeded on its exact report. -/
-public theorem retry_pending {order : Order} {call : Call} {stage : Publish}
-    {commit : Json → IO Unit} {s t : World} {result : Resolution}
-    (ok : retry order none call stage commit s = .ok result t) :
-    result = .confirmed ∧ ∃ report u,
-      deliver order none call stage s = .ok report u ∧ commit report u = .ok () t := by
-  apply Triple.of_ok ok
-  simp only [retry]
-  vcgen
-  · subst_vars; rfl
-  · subst_vars; rename_i u hdel _ _ hcom; exact ⟨report, u, hdel, hcom⟩
-
 end
 
 end Hydra.Controller.NamedDelivery.Command

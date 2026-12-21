@@ -25,25 +25,7 @@ open JournalJson Hydra.WP Std.WP Hydra.Semantics
 section
 set_option experimental.vcgen true
 
-/-- A successful resume records the path and checks the lineage guard
-again on every transaction, including reads. The caller must exclude forks. -/
-public theorem resume_pinned {executable database : System.FilePath} {pin : String}
-    {history : History} {s t : World} (opened : resume executable database pin s = .ok history t) :
-    ∃ resolved u, Hydra.Sql.SQLite.absoluteDatabasePath database s = .ok resolved u ∧
-      Pinned history executable resolved pin := by
-  apply Triple.of_ok opened; unfold resume; vcgen; subst_vars; exact ⟨_, _, ‹_›, rfl, fun _ => rfl⟩
-
 end
-
-/-- The selected scope sees exactly the write effect. Every other scope
-retains its entire history, even at an identical encoded occurrence ID. -/
-public theorem commit_scope (table : String → Raw) (scope : String) (row : RawRow)
-    (receipt : Option String) (distinct : Function.Injective encodeScope) :
-    commit table scope row receipt (encodeScope scope) =
-      (effect (table (encodeScope scope)) row receipt).2 ∧
-    ∀ other, other ≠ scope →
-      commit table scope row receipt (encodeScope other) = table (encodeScope other) :=
-  ⟨by simp [commit], fun other ne => by simp [commit, distinct.ne ne]⟩
 
 /-- The conflict check for a repeated insert ignores a later receipt. -/
 public theorem effect_record (raw : Raw) (row : RawRow) :

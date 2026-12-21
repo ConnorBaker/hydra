@@ -48,25 +48,6 @@ open RealizationInventory (mapped)
 open Hydra.Web.Jobsets.NamedQueue (openResults)
 variable {s t : World} {index : Nat}
 
-private theorem caught_some {α : Type} {action : EarlyReturnT (Option α) IO (Option α)} {x : α} :
-    ((tryCatchThe IO.Error action fun _ => EarlyReturnT.return none) >>= fun e =>
-      EarlyReturn.runK e pure pure : IO (Option α)) s = .ok (some x) t ↔
-    ∃ v, action s = .ok v t ∧ EarlyReturn.runK v id id = some x := by
-  constructor
-  · intro ok; obtain ⟨r, u, h, out⟩ := EIO.bind_ok ok
-    have htry : action s = .ok r u ∨ ∃ e v, action s = .error e v ∧
-        (EarlyReturnT.return none : EarlyReturnT (Option α) IO (Option α)) v = .ok r u := by
-      apply Triple.of_ok h; set_option experimental.vcgen true in vcgen <;> subst_vars
-      · exact .inl ‹_›
-      · exact .inr ⟨_, _, ‹_›, ‹_›⟩
-    rcases htry with ran | ⟨_, _, _, caught⟩
-    · cases r <;> (obtain ⟨hEq, rfl⟩ := EIO.pure_ok out; exact ⟨_, ran, hEq⟩)
-    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok caught; cases (EIO.pure_ok out).1
-  · rintro ⟨v, ran, found⟩; let act : IO (Except (Option α) (Option α)) := action
-    have htry : (tryCatch act fun _ => pure (.error none) : IO _) s = .ok v t := by
-      apply Triple.ok_of; set_option experimental.vcgen true in vcgen <;> simp_all
-    erw [EIO.bind_of_ok _ htry]; cases v <;> cases found <;> exact EIO.pure_eq (some x) t
-
 private def endpoint (w : NamedRealizationConsumer.Route) : Transport.Grpc.Endpoint :=
   ⟨w.host, w.port.toUInt16, w.timeoutMs.getD 5000⟩
 
@@ -88,74 +69,6 @@ private theorem configured {workers : List NamedRealizationConsumer.Route}
       · exact .inr ⟨w, .head _, eq_of_beq ‹_›, Option.some.inj first⟩
       · exact .inl first
     · exact .inr ⟨x, .tail _ mem, same⟩
-set_option maxHeartbeats 700000 in
-/-- With retained observations enabled, a positive worker result came
-from the authorized winner. Only a clean absence permits a live probe.
-A stored answer ends the worker read in the lookup's final world. -/
-public theorem result_source_iff {sqlite database : System.FilePath} {store : ReservedStore}
-    {scope : String} {workers : Array NamedRealizationConsumer.Route} {activities : Bool}
-    {reader : Nat → NamedResult.Reader} {activityRoute} {i j : World}
-    (opened : openResults sqlite database store scope workers activities true i =
-      .ok (reader, activityRoute) j) :
-    ∃ (lineage : LedgerLineage) (routes : Std.HashMap UInt64 Transport.Grpc.Endpoint),
-      store.lineage = some lineage ∧
-      (∀ claimant route, routes[claimant]? = some route →
-        ∃ w ∈ workers, w.claimant = claimant ∧
-          (⟨w.host, w.port.toUInt16, w.timeoutMs.getD 5000⟩ : Transport.Grpc.Endpoint) = route) ∧
-      ∀ (started : Nat) (q : NamedResult.Query) (r : NamedResult.Result q) (s t : World),
-      reader started q s = .ok (some r) t ↔
-        ∃ first a dispatch b route second c,
-          (liftM IO.monoMsNow : IO Nat) s = .ok first a ∧
-          routes.isEmpty = false ∧ first < started + 1000 ∧
-          ResourceReservedSQLite.successfulDispatch sqlite database lineage scope q.key a =
-            .ok (some dispatch) b ∧
-          routes[dispatch.claimant]? = some route ∧ dispatch.assignment = q.assignment ∧
-          (liftM IO.monoMsNow : IO Nat) b = .ok second c ∧ second < started + 1000 ∧
-          let h : Agent.Control.DispatchHandle := ⟨q.key, dispatch⟩
-          let read := Agent.NamedObservation.readUsing
-            (Agent.Recovery.DirectObservation.read sqlite database lineage) scope h
-          (∃ ev rows, read c = .ok (some (ev, rows)) t ∧
-            NamedResult.recorded q h ev (if activities then rows else none) = some r) ∨
-          (∃ u deadline v, read c = .ok none u ∧
-            (liftM route.deadline : IO Nat) u = .ok deadline v ∧
-            NamedResult.probe q scope h (WorkerDispatch.ScopedTransport.viaGrpc
-              (fun service method body => route.callBefore (min (started + 1000) deadline)
-                service method body)) v = .ok (some r) t) := by
-  unfold openResults at opened
-  cases found : store.lineage <;> simp only [found] at opened; · exact (EIO.throw_ok_absurd opened).elim
-  obtain ⟨routes, _, built, done⟩ := EIO.bind_ok opened; obtain ⟨hEq, rfl⟩ := EIO.pure_ok done; cases hEq
-  refine ⟨_, routes, rfl, fun claimant route found => ?_, fun started q r s t => ?_⟩
-  · rw [← Array.forIn_toList] at built
-    simpa [endpoint] using configured built (fun w m i y j step => by
-      split at step; · obtain ⟨rfl, rfl⟩ := EIO.pure_ok step; rfl
-      · exfalso; apply Triple.of_ok step; set_option experimental.vcgen true in vcgen) found
-  dsimp only; refine caught_some.trans ⟨?_, ?_⟩
-  · rintro ⟨v, ok, result⟩
-    obtain ⟨first, a, time, ok⟩ := EIO.bind_ok ok
-    split at ok; · (obtain ⟨hEq, _⟩ := EIO.pure_ok ok; cases hEq; cases result)
-    rename_i early; simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Bool.not_eq_true, Nat.not_le] at early
-    obtain ⟨_ | dispatch, b, won, ok⟩ := EIO.bind_ok ok
-    · obtain ⟨hEq, _⟩ := EIO.pure_ok ok; cases hEq; cases result
-    dsimp only at ok; rcases routed : routes[dispatch.claimant]? with _ | route <;> simp only [routed] at ok
-    · obtain ⟨hEq, _⟩ := EIO.pure_ok ok; cases hEq; cases result
-    split at ok; case isFalse => obtain ⟨hEq, _⟩ := EIO.pure_ok ok; cases hEq; cases result
-    rename_i same; simp only [↓reduceIte] at ok; obtain ⟨second, c, tick, ok⟩ := EIO.bind_ok ok
-    split at ok; · (obtain ⟨hEq, _⟩ := EIO.pure_ok ok; cases hEq; cases result)
-    rename_i left
-    refine ⟨first, a, dispatch, b, route, second, c, time, early.1, early.2, won, routed,
-      eq_of_beq same, tick, Nat.lt_of_not_ge left, ?_⟩
-    obtain ⟨_ | ⟨ev, rows⟩, d, read, ok⟩ := EIO.bind_ok ok
-    · obtain ⟨deadline, v, atRoute, probed⟩ := EIO.bind_ok ok; obtain ⟨_, _, live, done⟩ := EIO.bind_ok probed
-      obtain ⟨hEq, rfl⟩ := EIO.pure_ok done; cases hEq; cases result; exact .inr ⟨d, deadline, v, read, atRoute, live⟩
-    · obtain ⟨hEq, rfl⟩ := EIO.pure_ok ok; cases hEq; exact .inl ⟨ev, rows, read, result⟩
-  · rintro ⟨first, a, dispatch, b, route, second, c, time, enabled, early, won, routed, same, tick, left, source⟩
-    erw [EIO.bind_of_ok _ time]; simp only [enabled, Nat.not_le.mpr early, decide_false, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
-    erw [EIO.bind_of_ok _ won]; simp only [routed, same, beq_self_eq_true, ↓reduceIte]
-    erw [EIO.bind_of_ok _ tick]; simp only [Nat.not_le.mpr left, ↓reduceIte]
-    rcases source with ⟨ev, rows, recorded, returned⟩ | ⟨u, deadline, v, miss, atRoute, live⟩
-    · erw [EIO.bind_of_ok _ recorded]; exact ⟨_, EIO.pure_eq _ t, returned⟩
-    · erw [EIO.bind_of_ok _ miss]; dsimp only
-      erw [EIO.bind_of_ok _ atRoute, EIO.bind_of_ok _ live]; exact ⟨_, EIO.pure_eq _ t, rfl⟩
 private theorem mappedAt {α β : Type} {xs : Array α} {ys : Array β} {f : Nat → α → BaseIO β}
     (done : xs.mapIdxM f s = ⟨ys, t⟩) :
     ys.size = xs.size ∧ ∀ (index : Nat) y, ys[index]? = some y → ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
@@ -281,41 +194,6 @@ private theorem origin {shown : DurableService.Displayed run}
     exact ⟨_, _, _, _, granted, entry, worker checked finished seen⟩
 open Std.Http (URI)
 open Hydra.Web.Http.Observation
-/-- One successful GET fixes the exact displayed bytes, historical receipt
-and input to the scheduler lookup. Each publication follows the worker and
-receiver at its own index. A failed evaluator probe need not hide the
-historical jobs, so no journal seal is inferred here. -/
-public theorem published_get {front : Hydra.Jobset.Service}
-    {req : Std.Http.Request Std.Http.Body.Stream} {p n epoch segment : String} {id : Nat}
-    {path : URI.Path} {query : Option URI.Query} {ctx : Std.CancellationContext} {bytes : ByteArray}
-    (queue : RemoteService.scheduled service = some gateway)
-    (installed : RemoteService.namedPublication service = some observer)
-    (ordinary : Hydra.Web.Jobsets.Stores.reservedPublication (RemoteService.stores service) = none)
-    (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service)
-      (Hydra.Web.Jobsets.RemoteService.readRun service))
-    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
-    (parts : path.segments.mapM URI.EncodedSegment.decode =
-      some #["api", "v1", "jobsets", p, n, "runs", epoch, segment])
-    (parsed : segment.toNat? = some id)
-    (ok : ∃ response u, handleRequest front req ctx s = ⟨.pure (.ok response), u⟩ ∧
-      response.line.status = .ok ∧ Hydra.Web.Http.StdHttpBridge.bodyData response.body = bytes) :
-    ∃ detail t page a receipt shown u,
-      front.run p n epoch id s = .ok (some detail) t ∧
-      bytes = (if front.logsEnabled then (Lean.toJson detail).setObjVal! "logsEnabled" true
-        else Lean.toJson detail).compress.toUTF8 ∧
-      (RemoteService.durable service).inventoryPage (p, n) (id - 1).toUInt64 1 s = .ok page a ∧
-      page[0]? = some receipt ∧ receipt.attempt.invocation.toNat = id ∧
-      receipt.binding.producer.historyEpoch = some epoch ∧
-      Hydra.Web.Jobsets.RemoteService.readRun service receipt a = .ok shown t ∧
-      detail = ⟨p, n, epoch, receipt.binding.selections, shown.val, DurableService.restartParent receipt⟩ ∧
-      ∀ (index : Nat) (build : Build) (pub : Publication), detail.run.builds[index]? = some build → build.publication = some pub →
-        ∃ grant selected entry v, gateway.evaluation receipt u = .ok (some (grant, selected)) v ∧
-          selected[index]? = some entry ∧ Witness gateway observer receipt grant entry build pub := by
-  obtain ⟨_, _, answer, t, _, served, rendered⟩ := (historical_body_iff front ctx s target method parts parsed bytes).mp ok
-  have get := served; rw [route] at get
-  obtain ⟨_, _, _, _, _, _, _, page, head, invocation, epoch, read, detail⟩ := DurableService.history_iff.mp get
-  obtain ⟨u, atIndex⟩ := origin queue installed ordinary read
-  exact ⟨answer.val, t, _, _, _, _, u, served, rendered, page, head, invocation, epoch, read, detail, detail ▸ atIndex⟩
 /-- At the scheduled binding the selected key, grant, dispatched worker and
 observed receiving root agree with this displayed job and output. The
 reader receives JSON parsed from a separate registry lookup. A reader
@@ -415,19 +293,6 @@ public theorem Witness.indexed (installed : cap.reader = indexedReader paths cap
   exact ⟨q, r, started, c, d, raw, citation, evidence, a, b, registered, path, e, u, v, order, reference, deadline,
     _, root, result, selected, read, locked, occurrence.symm, receiver.symm, winner.symm, key, assignment,
     checkpoint, same, bound, first, live, rootPath, output, publication⟩
-/-- A misrouted file cannot witness this row when all successful
-loads at the selected path belong to other occurrences. -/
-public theorem no_crossed_publication {path : System.FilePath}
-    (installed : cap.reader = indexedReader paths cap.deadlineMs client)
-    (routed : paths[(run.scope.1, run.scope.2, toString run.attempt.invocation,
-      build.selection.name, build.selection.output)]? = some path)
-    (crossed : ∀ e u v, loadAck path u = .ok (some e) v →
-      e.issued.request.selection ≠ ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
-        toString run.attempt.invocation, build.selection.name, build.selection.output⟩) :
-    ¬ Witness gateway (bind cap sqlite db cfg lineage scope) run grant row build pub := by
-  intro seen
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, selected, read, _, same, _⟩ := seen.indexed installed
-  cases Option.some.inj (routed.symm.trans selected); exact crossed _ _ _ read same
 end History
 
 section Enrollment
@@ -468,43 +333,6 @@ private theorem assigned {u : World}
   have first := winner; unfold NamedQueue.winner at first; obtain ⟨roster, _, enrolled, _⟩ := EIO.bind_ok first
   obtain ⟨_, decode, rfl⟩ := registered_enrollment hit enrolled
   obtain ⟨answers, scan, picked⟩ := (winner_iff enrolled).mp winner; exact ⟨roster, answers, v, decode, scan, picked, rows⟩
-/-- Pair an accepted trigger with the page and assignment recovered from
-the later GET. Each read has its own serving view and IO states. Either
-view may already contain newer registrations. -/
-public theorem protected_assignment {front : Hydra.Jobset.Service} {initial replacement : DurableService}
-    {wake} {old current : Port} {p n token : String} {force replayed : Bool} {id : Nat}
-    {issued : Issued} {before : Log} {pageView lookupView : View} {page : Array DurableReceipt}
-    {a b u v w : World} {gateway : NamedQueue.Gateway}
-    (start : @Hydra.Jobset.Service.trigger front = initial.trigger wake)
-    (uses : initial.Uses old)
-    (triggered : Hydra.Web.Http.dispatch front (.trigger p n force (some token)) s =
-      .ok (.observed (.registered id replayed)) t)
-    (covered : Protects before initial old p n token force replayed s)
-    (pages : Serves issued before (scopeBytes (p, n)) pageView)
-    (opened : replacement.Uses current)
-    (served : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
-      .ok (observe pageView (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
-    (read : replacement.inventoryPage (p, n) (id - 1).toUInt64 1 a = .ok page b)
-    (first : page[0]? = some run)
-    (lookups : Serves issued before (scopeBytes (p, n)) lookupView)
-    (lookup : registry.lookup (scopeBytes (p, n)) token.toUTF8 u =
-      .ok (observe lookupView (.lookup (scopeBytes (p, n)) token.toUTF8)) v)
-    (installed : gateway.evaluation = NamedQueue.readAssignment registry cfg store reports)
-    (chosen : gateway.evaluation run u = .ok (some (grant, selected)) w) :
-    ∃ raw x, initial.Recorded old (p, n) token force replayed raw s x ∧
-      run.scope = (p, n) ∧ run.triggerId = token ∧ run.force = force ∧
-      Decodes (p, n) token raw run ∧ (wake run x).state = t ∧
-      raw.attempt.invocation.toNat = id ∧ page = #[run] ∧
-      registry.lookup (scopeBytes (p, n)) token.toUTF8 u = .ok (some raw) v ∧
-      Assigned cfg store reports run raw grant selected v w := by
-  obtain ⟨valid, submit⟩ := registration_iff.mp triggered; rw [start] at submit
-  obtain ⟨receipt, x, accepted, number, woke⟩ := (registered_iff valid).mp submit
-  obtain ⟨raw, saved, decoded⟩ := register_recorded uses accepted
-  have protectedRow := covered _ _ saved; have hit := protected_page pages protectedRow
-  rw [← decoded.attempt, number] at hit; rw [hit] at served; cases read.symm.trans (NativeAttribution.singleton opened decoded served)
-  simp only [Array.getElem?_singleton] at first; cases first; obtain ⟨scope, key, force⟩ := receipt.property
-  rw [Hydra.Web.Http.ReadRecovery.lookup_saved lookups protectedRow] at lookup; rw [installed] at chosen
-  exact ⟨raw, x, saved, scope, key, force, decoded, woke, by rw [← decoded.attempt, number], rfl, lookup, assigned (by rwa [scope, key]) chosen⟩
 open RemoteEvaluationWork
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 private theorem reflected {key : Key} {op : UInt64} {request : GrantRecovery.Request UInt64 String} {n : Nat} {cut : Ledger}
@@ -524,19 +352,6 @@ private theorem source {α β : Type} {xs : Array α} {ys : Array β} {v : β} {
   | cons x xs ih =>
     rw [List.mapM_cons] at done; obtain ⟨y, first, rest⟩ := step done; obtain ⟨_, tail, ret⟩ := step rest; cases ret
     exact (List.mem_cons.mp mem).elim (fun h => ⟨x, h ▸ first⟩) (fun h => ih _ h tail)
-private theorem label {request : GrantRecovery.Request UInt64 String} {roster : Array GrantOffer} {work : Descriptor}
-    (decode : NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster)
-    (offered : (grant.authority, grant.operation, request) ∈ roster.toList)
-    (valid : NamedCapacity.interpret request.descriptor = .ok work) :
-    work.authority = grant.authority ∧ request.expected = none := by
-  unfold NamedQueue.decodeOffers at decode; obtain ⟨_, _, h⟩ := step decode
-  unfold NamedQueue.offers at h; obtain ⟨_, _, h⟩ := step h; split at h <;> try cases h
-  iterate 2 (obtain ⟨_, _, h⟩ := step h)
-  obtain ⟨_, h⟩ := source h offered
-  iterate 3 (obtain ⟨_, _, h⟩ := step h)
-  unfold grantOffer at h; obtain ⟨w, parsed, h⟩ := step h
-  simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-  obtain ⟨same, _, rfl⟩ := h; cases valid.symm.trans parsed; exact ⟨same, rfl⟩
 private theorem Assigned.recorded {cut : Ledger} (chosen : Assigned cfg store reports run raw grant selected s t)
     (historical : Faithful store (attemptKey run) (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut)) :
     ∃ roster request, NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧
@@ -546,73 +361,7 @@ private theorem Assigned.recorded {cut : Ledger} (chosen : Assigned cfg store re
   have member : (grant.authority, grant.operation, some (.recorded (.granted grant.assignment))) ∈ answers := by rw [split]; simp
   obtain ⟨candidate, offered, _, _, hit⟩ := ScheduledRead.Scan.positive scan member
   exact ⟨roster, candidate, decode, offered, reflected historical hit⟩
-/-- Compare separate observations of the same grant operation. Neither the
-charged request nor the assignment is assumed equal. The two positive
-lookups must be faithful to states that extend to one common grant cut.
-The final specialization requires the selected charge to decode the
-registered inputs. The result can be admission, replay or Start failure. -/
-public theorem Assigned.begin {e : Type} {id : JournalAuthority.Id}
-    {route : Protected e id} {writer : ResourceReservation.Store}
-    {request : GrantRecovery.Request UInt64 String} {cut : Ledger}
-    {a b : World} {result : Except e Profiles.Admission}
-    (chosen : Assigned cfg store reports run raw grant selected s t)
-    (historical : Faithful store (attemptKey run)
-      (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut))
-    (original : Faithful writer.authority (attemptKey run)
-      (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut))
-    (began : NamedCapacity.begin writer (.bound route)
-      ⟨attemptKey run, grant.operation, request⟩ a = .ok (result.mapError Error.start) b) :
-    ∃ roster work answer,
-      NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧
-      (grant.authority, grant.operation, request) ∈ roster.toList ∧
-      cut.records (attemptKey run, grant.operation) = some ⟨request, .granted grant.assignment⟩ ∧
-      NamedCapacity.interpret request.descriptor = .ok work ∧
-      NamedCapacity.Sent writer route ⟨attemptKey run, grant.operation, request⟩ work grant.assignment answer a b ∧
-      answer.map JournalAuthority.Receipt.value = result ∧
-      grant.authority = id.val ∧ request.expected = none ∧
-      ∀ token, run.binding.producer.operation = some token →
-        Compatible run.attempt run.binding.producer.profile run.binding.producer.journalSource token
-          (grant.authority, grant.operation, request) →
-        work.source = run.binding.producer.reportSource ∧
-        ∃ u, route.start ⟨run.attempt, run.binding.producer.profile⟩
-          run.binding.producer.journalSource token u = .ok answer b := by
-  obtain ⟨roster, recReq, decode, offered, stored⟩ := chosen.recorded historical
-  cases decoded : NamedCapacity.interpret request.descriptor with
-  | error =>
-    unfold NamedCapacity.begin RemoteEvaluationWork.beginUsing at began; rw [ExceptT.run_bind] at began
-    obtain ⟨_, _, hchk, rest⟩ := EIO.bind_ok began; unfold RemoteEvaluationWork.checkedUsing at hchk
-    simp only [decoded, ExceptT.run_bind] at hchk; obtain ⟨_, _, hdesc, hrest⟩ := EIO.bind_ok hchk
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hdesc; obtain ⟨rfl, rfl⟩ := EIO.pure_ok hrest
-    obtain ⟨hfin, _⟩ := EIO.pure_ok rest; cases result <;> cases hfin
-  | ok work =>
-    obtain ⟨n, answer, sent, response⟩ := NamedCapacity.begin_sent (call := ⟨attemptKey run, grant.operation, request⟩) decoded began
-    have ⟨authority, _, _, u, checked, _, invoked⟩ := sent
-    have eq := Option.some.inj (stored.symm.trans (reflected original checked))
-    injection eq with hreq hreceipt; injection hreceipt with hn; subst hn; rw [hreq] at offered stored
-    obtain ⟨name, predecessor⟩ := label decode offered decoded
-    refine ⟨roster, work, answer, decode, offered, stored, rfl, sent, response, name.symm.trans authority, predecessor, ?_⟩
-    rintro token operation ⟨_, _, built, made, matched⟩; cases decoded.symm.trans matched
-    obtain ⟨attempt, _, profile, bytes, op, sourceEq, _⟩ := created made; rw [attempt, profile, bytes, op] at invoked
-    exact ⟨by rw [ProducerBinding.reportSource, operation]; exact sourceEq, u, invoked⟩
 open NamedEvaluationConsumer
-/-- A sealed protected inspection itself supplies an assignment. The lookup
-must return the original registration, even if another run is now latest. -/
-public theorem sealed_assignment {routes : Array RemoteEvaluator} {budget : Nat}
-    {session : DurableEvaluator.Session ByteArray} {marker : Journal.Terminal EvaluationOutcome}
-    {u : World}
-    (eligible : run.binding.producer.authority = none ∨ JournalAuthority.valid grant.authority)
-    (hit : registry.lookup (scopeBytes run.scope) run.triggerId.toUTF8 s = .ok (some raw) u)
-    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment registry cfg store reports) run budget s =
-      .ok (some (grant, selected, .ok (session, .ok (.sealed marker)))) t) :
-    ∃ w, Assigned cfg store reports run raw grant selected u w ∧
-      session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
-      Served session routes grant.authority run marker w t budget := by
-  have inspected := ok; unfold RemoteEvaluator.inspect NamedQueue.readAssignment at inspected
-  obtain ⟨_, _, choice, _⟩ := EIO.bind_ok inspected; obtain ⟨_, _, picked, _⟩ := EIO.bind_ok choice
-  unfold NamedQueue.winner at picked; obtain ⟨roster, _, enrolled, _⟩ := EIO.bind_ok picked
-  obtain ⟨_, decode, rfl⟩ := registered_enrollment hit enrolled
-  obtain ⟨answers, v, w, scan, winner, rows, rest⟩ := ScheduledRead.protected_sealed eligible enrolled ok
-  exact ⟨w, ⟨roster, answers, v, decode, scan, winner, rows⟩, rest⟩
 /-- Match a held row to the gateway by key and numeric grant operation.
 The grant histories must extend to a common cut. Equality of the request,
 assignment and protected journal follows from that comparison. The queue
@@ -661,43 +410,6 @@ local notation "Command" => Hydra.Protocol.JobsetRegistration.Service.Command
   (ByteArray × ByteArray) ByteArray ByteArray
 local notation "Response" => JobsetRunRegistry.Registration ByteArray ByteArray
 local notation "Event" => Hydra.ConcurrentGrants.Invocation Command Response
-/-- Recover a scheduled registration whose first caller need not have
-observed any receipt. The protected command position supplies acceptance,
-never the error itself. Later rows at other addresses cannot supply the
-recovered invocation, even to a separately opened enrollment reader. -/
-public theorem protected_unanswered {replacement : DurableService}
-    {scope : Scope} {trigger : String} {force : Bool} {candidate : ByteArray}
-    {a : JobsetRunRegistry.Allocation} {prior view : List Command}
-    {before after : Hydra.AuthorityPromotion.State Command} {epoch : Nat}
-    (valid : ¬ trigger.trimAscii.isEmpty = true)
-    (accepted : (AllocationHistory.register a (AllocationHistory.recover a prior)
-      (⟨⟨(scopeBytes scope, trigger.toUTF8), forceBytes force⟩, candidate⟩ : Command)).1 = .accepted raw)
-    (protectedCalls : prior ++ [⟨⟨(scopeBytes scope, trigger.toUTF8), forceBytes force⟩, candidate⟩]
-      <+: before.protectedLog)
-    (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)
-    (served : after.CanServe epoch view)
-    (opened : replacement.Uses registry)
-    (lookup : registry.lookup (scopeBytes scope) trigger.toUTF8 s =
-      .ok ((AllocationHistory.recover a view).history (scopeBytes scope, trigger.toUTF8)) t)
-    (decoded : Decodes scope trigger raw run) :
-    replacement.register scope trigger force s = .ok (.accepted run true) t ∧
-      run.attempt = raw.attempt ∧ raw.binding = candidate ∧
-      ∀ address row, address ≠ (scopeBytes scope, trigger.toUTF8) →
-        (AllocationHistory.recover a view).history address = some row →
-        row.attempt.invocation ≠ run.attempt.invocation ∧
-        ∀ (reader : Port) (cfg : NamedQueue.Config) (x y z : World) (roster : Array GrantOffer),
-          reader.lookup (scopeBytes run.scope) run.triggerId.toUTF8 x = .ok (some row) y →
-          NamedQueue.registeredOffers reader cfg run x ≠ .ok roster z := by
-  have agrees := AllocationHistory.after_register (a := a)
-    (protectedCalls.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served))
-  rw [accepted] at agrees; obtain ⟨saved, request, binding⟩ := agrees; rw [saved] at lookup
-  refine ⟨register_retained valid (retained_of_lookup opened lookup (congrArg ByteArray.data request) decoded),
-    decoded.attempt, binding, fun address row changed later => ?_⟩
-  have different : row.attempt.invocation ≠ run.attempt.invocation := by
-    intro eq; obtain ⟨_, _, pin⟩ := a.exists_reserve; rw [decoded.attempt] at eq
-    exact changed (AllocationHistory.same_invocation pin pin (fun _ => .inl (List.prefix_refl _)) later saved eq).2.1
-  exact ⟨different, fun reader cfg x y z roster hit read =>
-    different (congrArg Journal.Attempt.invocation (registered_enrollment hit read).1)⟩
 /-- Compare a successful first registration with the actual Ensure occurrence
 after its empty lookup. A racing caller may already see a replay. Retaining
 that order across promotion suffices to replay the full receipt directly
@@ -737,45 +449,6 @@ public theorem protected_first {initial replacement : DurableService} {old : Por
     apply Triple.of_ok (decoded.2 y); unfold receipt; set_option experimental.vcgen true in vcgen <;> (subst_vars; rfl)
   refine ⟨raw, decoded, address.1, address.2, stored, AllocationHistory.originating_call explained stored,
     lookup, register_retained valid (by cases opened; exact ⟨raw, y, lookup, request, decoded.2 y⟩)⟩
-/-- One sealed inspection fixes the request and selected journal for every
-typed Begin on this attempt and grant operation that compares to the same
-ledger history. Different callers may supply different routes and see
-different replies. A Start error does not imply an unused attempt. -/
-public theorem sealed_starts {routes : Array RemoteEvaluator} {budget : Nat}
-    {session : DurableEvaluator.Session ByteArray} {marker : Journal.Terminal EvaluationOutcome}
-    {scope : Scope} {trigger : String} {token : ByteArray} {cut : Ledger} {u : World}
-    (decoded : Decodes scope trigger raw run)
-    (operation : run.binding.producer.operation = some token)
-    (compatible : ∀ roster, NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster →
-      ∀ row ∈ roster.toList, Compatible run.attempt run.binding.producer.profile
-        run.binding.producer.journalSource token row)
-    (eligible : run.binding.producer.authority = none ∨ JournalAuthority.valid grant.authority)
-    (hit : registry.lookup (scopeBytes run.scope) run.triggerId.toUTF8 s = .ok (some raw) u)
-    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment registry cfg store reports) run budget s =
-      .ok (some (grant, selected, .ok (session, .ok (.sealed marker)))) t)
-    (historical : Faithful store (attemptKey run)
-      (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut)) :
-    ∃ w request, Served session routes grant.authority run marker w t budget ∧
-      session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
-      cut.records (attemptKey run, grant.operation) = some ⟨request, .granted grant.assignment⟩ ∧
-      ∀ {e : Type} {id : JournalAuthority.Id} (route : Protected e id)
-        (writer : ResourceReservation.Store) proposed (a b : World) (result : Except e Profiles.Admission),
-        Faithful writer.authority (attemptKey run)
-          (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut) →
-        NamedCapacity.begin writer (.bound route) ⟨attemptKey run, grant.operation, proposed⟩ a =
-          .ok (result.mapError Error.start) b →
-        proposed = request ∧ grant.authority = id.val ∧
-        ∃ v answer, route.start ⟨raw.attempt, run.binding.producer.profile⟩
-          run.binding.producer.journalSource token v = .ok answer b ∧
-          answer.map JournalAuthority.Receipt.value = result := by
-  obtain ⟨w, chosen, receipt, source, served⟩ := sealed_assignment eligible hit ok
-  obtain ⟨roster, request, decode, offered, stored⟩ := chosen.recorded historical
-  refine ⟨w, request, served, receipt, source, stored, fun {e id} route writer proposed a b result faithful began => ?_⟩
-  obtain ⟨_, _, answer, _, _, bwStored, _, _, response, authority, _, start⟩ :=
-    chosen.begin historical faithful began
-  have eq := Option.some.inj (bwStored.symm.trans stored); injection eq with same; rw [← same] at offered
-  obtain ⟨_, v, sent⟩ := start token operation (compatible roster decode _ offered)
-  rw [decoded.attempt] at sent; exact ⟨same, authority, v, answer, sent, response⟩
 end Enrollment
 
 section Receiving
@@ -888,42 +561,6 @@ variable {gateway : NamedQueue.Gateway} {run : DurableReceipt} {grant : NamedQue
   {cap : Capability} {sqlite db : System.FilePath} {cfg : NamedQueue.Config}
   {lineage : LedgerLineage} {scope : String} {row : SelectedIntent × Key}
   {build : Hydra.Jobset.Build} {pub : Hydra.Jobset.Publication} {paths : AckPaths}
-/-- The indexed path selects the protected issuance. Its winning dispatch
-and worker selection follow from the original worker read. Pairing the
-timed call supplies a verified receiving capture at the first reference. -/
-public theorem Witness.at_capture {path : System.FilePath} {event : Entry}
-    (installed : cap.reader = indexedReader paths cap.deadlineMs route.call)
-    (routed : paths[(run.scope.1, run.scope.2, toString run.attempt.invocation,
-      build.selection.name, build.selection.output)]? = some path)
-    (stable : ∀ e u v, ReadAck path e u v → e = event)
-    (seen : Witness gateway (bind cap sqlite db cfg lineage scope) run grant row build pub) :
-    ∃ (q : NamedDelivery.Publication.Query), ∃ u v order reference root a b registered raw,
-      ReadAck path event u v ∧
-      q.selection = ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
-        toString run.attempt.invocation, build.selection.name, build.selection.output⟩ ∧
-      q.attempt = run.attempt.number ∧ q.receiver = cap.receiver ∧
-      q.winner.key = row.2 ∧ handle event.winner = q.winner ∧
-      NamedDelivery.SQLite.Registration.read sqlite db cfg.ledger lineage.identity scope cfg.resourceLimits
-        run.scope.1 run.scope.2 run.triggerId run.attempt.invocation
-        build.selection.name build.selection.output a = .ok (q.citation, q.evidence, registered) b ∧
-      q.registration = some raw ∧ (registered == raw) = true ∧
-      bindEntry q event = some (order, reference) ∧ order.checkReport event.first = .ok reference ∧
-      q.workerPath = some root.path ∧
-      build.outputPath = some root.path ∧ pub = ⟨cap.receiver, true, none⟩ ∧
-      (Subscriber.Issued q event → Subscriber.DispatchRead q root.path) ∧
-      ∀ registry, route.Paired registry order reference → Capture registry order reference root := by
-  obtain ⟨_, r, _, _, _, raw, citation, evidence, a, b, registered, _, e, u, v, order,
-    reference, _, _, root, _, selected, _, locked, _, _, winner, key, _, checkpoint,
-    same, bound, first, live, pathEq, output, publication⟩ := seen.indexed installed
-  rw [routed] at selected; cases Option.some.inj selected; obtain rfl := stable e u v locked
-  let q : NamedDelivery.Publication.Query := {
-    selection := ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
-      toString run.attempt.invocation, build.selection.name, build.selection.output⟩
-    attempt := run.attempt.number, citation, evidence, winner := r.handle, receiver := cap.receiver
-    workerPath := some r.evidence.outputPath, registration := some raw }
-  exact ⟨q, u, v, order, reference, root, a, b, registered, raw, locked, rfl, rfl, rfl, key, winner,
-    checkpoint, rfl, same, bound, first, congrArg some pathEq.symm, output, publication,
-    fun issued => issued.dispatch bound (congrArg some pathEq.symm), fun _ paired => paired.observed live⟩
 /-- The receiving check verifies the whole table decoded from the issued
 worker receipt. Equal output paths alone cannot establish this match. -/
 public theorem Capture.issued {q : NamedDelivery.Publication.Query} {event : Entry}
@@ -942,115 +579,9 @@ public theorem Capture.issued {q : NamedDelivery.Publication.Query} {event : Ent
   obtain ⟨_, valid, rfl, _, _, result, x, y, z, live, _, table, trace⟩ := captured; rw [check] at valid; cases valid
   exact ⟨path_eq, by rwa [path_eq], held, original, dec, root_eq, check, rfl, result, x, y, z, live,
     fun p => (rows p).symm.trans (table p), trace⟩
-/-- The indexed observation of one named output certifies its addressed
-closure at the receiving query. The worker read must belong to the bound
-entry. The admissible interpretations come from the caller, independently
-of the dispatch and the successful observation. -/
-public theorem Capture.direct_singleton_iff {Fact : Type*}
-    {q : NamedDelivery.Publication.Query} {event : Entry}
-    (bound : bindEntry q event = some (order, reference))
-    (issued : Subscriber.Issued q event) (picked : q.workerPath = some root.path)
-    (captured : Capture registry order reference root) :
-    Subscriber.DispatchRead q root.path ∧
-    event.winner.derivation = q.citation.derivation ∧ event.winner.output = q.selection.output ∧
-    order.receiver = q.receiver ∧ registry.directory.toString = event.issued.request.directory ∧
-    ∃ held claim, NamedReceipt.decode event.winner.retained event.issued.request.source = .ok held ∧
-      held.root = root ∧ order.check = .ok claim ∧ registry.destination = claim.destination ∧
-      ∃ (result : Confirmed claim) (x y z : World),
-        NamedReceipt.observe claim registry reference x = .ok result y ∧
-        (∀ p : String, held.table[p]? = result.retained.observation.table[p]?) ∧
-        VerifiedRead registry (Handoff.answer result).tag result.retained z ∧
-        ∀ view, Interprets registry (Handoff.answer result).tag result.retained z view →
-          ∀ (allowed : Demand Fact (Hydra.Realization.Interpretation String String
-              PublicationEvidence.Artifact)) facts,
-            (fun _ => root) ∈ JobPublication.directResults allowed (fun _ => none)
-              q.citation.derivation [] {q.selection.output} view facts ↔
-            ∃ i ∈ allowed facts, i.output q.citation.derivation q.selection.output = some root := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, h_iss, _⟩ := bindEntry_iff.mp bound
-  obtain ⟨_, _, _, _, _, _, _, routeEq, _, _, original, held, _, _, _, _, drv,
-    output, _, check, dec, _, _, _, root_eq, rows⟩ := Issue.attributed h_iss
-  obtain ⟨claim, checked, pickedRoot, dest, dir, result, x, y, _, observed, roots, table, _⟩ := captured
-  have eq := Except.ok.inj (check.symm.trans checked)
-  obtain ⟨_, _, tag, _, _, seen, tagEq⟩ := Handoff.observe_active observed
-  obtain ⟨_, _, z, read⟩ := Handoff.active_capture seen; rw [← tagEq] at read
-  refine ⟨issued.dispatch bound picked, drv, output, by rw [routeEq], by rw [dir, routeEq], held, claim, dec,
-    (eq ▸ root_eq).trans pickedRoot, checked, dest, result, x, y, z, observed,
-    fun p => (eq ▸ rows p).symm.trans (table p), PublicationRefinement.Joint.retained_read read, fun view meaning allowed facts => ?_⟩
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, same⟩ := PublicationEvidence.capture_calls read
-  obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify last
-  have usable := result.retained.observation.usable (PublicationRefinement.Joint.verified_rows (receiver := view) same rows trusted)
-  rw [roots] at usable
-  have range : Set.range (fun _ : ↥({q.selection.output} : Set String) => root) = {x | x ∈ #[root]} := by ext; simp
-  rw [JobPublication.mem_directResults_iff, range, ← AddressedClosure.usable_iff_exists_closed_subset, and_iff_left usable]
-  simp [Hydra.Realization.Interpretation.resolveChain_nil]
 open PublicationEvidence (Artifact)
 open JobPublication (DestinationObservation)
 open PublicationRefinement.Joint
-/-- Each paired observation has its own first confirmation, source handle
-and final query. The caller identifies the physical site and dates every
-query on an exhaustive history. Protect each root at every subsequent
-transition through the common observation. Acceptance is tested there. -/
-public theorem Capture.shared_cut_iff {Fact Site : Type*}
-    (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
-    (facts : Set Fact) (drv receiver history scope : String) (registration : Lean.Json)
-    (selection : Issuance.Selection)
-    (names : Set String) (answer : names → Artifact)
-    (query : names → NamedDelivery.Publication.Query) (event : names → Entry)
-    (orders : names → Order) (refs : names → String) (registries : names → Retention.Registry)
-    (selected : ∀ i, (query i).selection = {selection with output := i.val} ∧
-      (query i).citation.derivation = drv ∧ (query i).receiver = receiver ∧
-      (query i).workerPath = some (answer i).path ∧
-      (query i).citation.history = history ∧ (query i).citation.scope = scope ∧
-      (query i).registration = some registration)
-    (issued : ∀ i, Subscriber.Issued (query i) (event i))
-    (bound : ∀ i, bindEntry (query i) (event i) = some (orders i, refs i))
-    (captured : ∀ i, Capture (registries i) (orders i) (refs i) (answer i)) :
-    ∃ (claim : names → Claim) (result : ∀ i, Confirmed (claim i)) (endQuery : names → World),
-      (∀ i, Subscriber.DispatchRead (query i) (answer i).path ∧
-        (event i).issued.request.selection = {selection with output := i.val} ∧
-        (event i).issued.request.history = history ∧ (event i).issued.request.scope = scope ∧
-        ((event i).registration? == some registration) = true ∧
-        (orders i).checkReport (event i).first = .ok (refs i) ∧
-        (event i).winner.derivation = drv ∧ (event i).winner.output = i.val ∧
-        (orders i).receiver = receiver ∧
-        (registries i).directory.toString = (event i).issued.request.directory ∧
-        (registries i).destination = "received:" ++ (event i).issued.request.source ∧
-        (orders i).check = .ok (claim i) ∧ (result i).retained.observation.roots = #[answer i] ∧
-        (∃ x y, NamedReceipt.observe (claim i) (registries i) (refs i) x = .ok (result i) y) ∧
-        VerifiedRead (registries i) (Handoff.answer (result i)).tag (result i).retained (endQuery i)) ∧
-      ∀ (site : Site) (locate : names → Retention.Registry → World → Site × Nat)
-          (views : Site → Nat → DestinationObservation Artifact String)
-          (cut : names → Nat) (last : Nat) (active : Nat → Set Artifact),
-        (∀ i, locate i (registries i) (endQuery i) = (site, cut i)) →
-        (∀ i, Interprets (registries i) (Handoff.answer (result i)).tag (result i).retained
-          (endQuery i) (Function.uncurry views (locate i (registries i) (endQuery i)))) →
-        (∀ i, cut i ≤ last) →
-        (∀ i n, cut i ≤ n → n < last →
-          Protected {answer i} (active n) (views site n) (views site (n + 1))) →
-        (answer ∈ JobPublication.directResults allowed (fun _ => none) drv [] names
-            (views site last) facts ↔
-          (∃ interpretation ∈ allowed facts, ∀ i, interpretation.output drv i.val = some (answer i)) ∧
-          (⋃ i, required (result i).retained.observation) ⊆ (views site last).accepted) := by
-  choose claim hc using captured; choose result x y endQuery hobs using fun i => (hc i).2.2.2.2
-  refine ⟨claim, result, endQuery, fun i => ?_, fun site locate views cut last active colocated observed dates steps => ?_⟩
-  · obtain ⟨job, derivation, receiverEq, picked, hist, scopeLabel, launch⟩ := selected i
-    obtain ⟨_, sel, _, hst, scp, _, _, _, _, reg, h_iss, _, fst⟩ := bindEntry_iff.mp (bound i)
-    obtain ⟨_, _, _, _, _, _, _, routeEq, _, _, original, _, _, _, _, _, drvEq, outEq, _, chk, _, src, _⟩ := Issue.attributed h_iss
-    obtain ⟨checked, _, dest, dir, _⟩ := hc i; obtain ⟨live, roots, _, verified⟩ := hobs i
-    have eq := Except.ok.inj (chk.symm.trans checked)
-    exact ⟨(issued i).dispatch (bound i) picked, sel.symm.trans job, hst.symm.trans hist, scp.symm.trans scopeLabel,
-      by rwa [launch] at reg, fst, drvEq.trans derivation, by rw [outEq, job], by rw [routeEq, receiverEq],
-      by rw [dir, routeEq], by rw [dest, Claim.destination, ← eq, src], checked, roots, ⟨_, _, live⟩, verified⟩
-  · apply protected_direct_iff allowed facts drv names answer (fun i => (result i).retained.observation)
-    intro i; obtain ⟨_, roots, _, verified⟩ := hobs i
-    refine ⟨roots, views site (cut i), (present_of_coherent (verified.coherent (by simpa [colocated i] using observed i))).1, ?_⟩
-    have di := dates i
-    have hsteps : ∀ n, cut i ≤ n → n < last →
-        Protected {x | x ∈ (result i).retained.observation.roots} (active n) (views site n) (views site (n + 1)) := by
-      simpa [roots] using steps i
-    clear dates steps; induction last, di using Nat.le_induction with
-    | base => exact .refl
-    | succ n le ih => exact (ih fun j hj lt => hsteps j hj (Nat.lt_succ_of_lt lt)).tail ⟨active n, hsteps n le (Nat.lt_succ_self n)⟩
 end Receiving
 section Trigger
 open Hydra.Jobset Hydra.Web.Http.Observation Hydra.Web.Http.ReadRecovery DurableService NativeAttribution

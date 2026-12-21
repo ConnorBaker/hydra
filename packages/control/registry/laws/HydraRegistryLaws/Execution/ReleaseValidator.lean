@@ -286,8 +286,6 @@ public def validate : List (Attempt × List (Path × Receipt)) :=
   (current m o).attach.map fun a =>
     let ok := ((mem_current m o _).mp a.property).choose
     (a.val, (names m).attach.map fun n => (n.val, selected m o a.val ok ⟨n.val, List.mem_toFinset.mpr n.property⟩))
-public theorem validate_attempts : (validate m o).map Prod.fst = current m o := by
-  simp [validate, Function.comp_def]; exact (List.attach_map_val (l := current m o) (f := id)).trans (List.map_id _)
 /-- Each emitted row carries precisely the family certified by the policy. -/
 public theorem mem_validate {a : Attempt} {rows : List (Path × Receipt)} (h : (a, rows) ∈ validate m o) :
     ∃ ok : eligible m o a, (policy m o).current a (result (o.scan a)) (fun n => (selected m o a ok n).witness) ∧

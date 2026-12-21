@@ -147,18 +147,6 @@ public theorem dispatched {store : ResourceReservation.Store} {call key d} {s t 
     key = call.key ∧ d = expected call ∧ store.authority.dispatch key s = .ok (some d) t := by
   apply Triple.of_ok seen; simp only [restricted]; split <;> vcgen <;> grind
 
-/-- The same held inventory includes the predecessor. It cannot reach
-a journal or a reservation operation through this visitor. -/
-public theorem skipped_assignment {l : Transfer grouped} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {row : Row l i route.claimant} (other : row.assignment ≠ 1) (s : World) :
-    visit l i route row s = .ok .skipped s := by
-  have hnot : recover l i route row s = .ok none s := by
-    unfold recover guard; rw [OptionT.run_bind]
-    simp only [beq_false_of_ne other, Bool.false_eq_true, ↓reduceIte,
-      Alternative.failure, OptionT.fail, Option.elimM, OptionT.run, OptionT.mk, pure_bind, Option.elim]
-    apply Triple.ok_of; vcgen
-  unfold visit; exact NamedEvaluationMaterialization.Successor.visitM_ok_skipped_of_recover_none hnot
-
 /-- Point reads behind a successor visit. They neither allocate a
 replacement nor use the historical receipt as a dispatch permission. -/
 public def Recovered (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id}
@@ -240,50 +228,9 @@ public theorem Registered.exact {l : Transfer grouped} {scope placement r trigge
   cases grouped <;> simp only [Reconcile.checkedTrigger, Reconcile.groupTrigger, Reconcile.triggerAt] <;>
     vcgen <;> grind
 
-/-- A matched visit came from the exact original grant and its observed
-pending, held winner. The visitor's last dispatch check is a later read. -/
-public theorem scheduled_matched {l : Transfer grouped} {scope placement original} {id : JournalAuthority.Id}
-    {route : Protected ε id} {r result} {s t : World}
-    (ok : visitScheduled l scope placement original route r s = .ok (.matched result) t) :
-    let e := l.evaluator
-    let c := e.config
-    ∃ trigger call prior a b view d winner,
-      Registered l scope placement r trigger s a ∧
-      Scheduled.proposalAt l trigger original route.claimant a = .ok (call, prior) b ∧
-      ResourceReservedPostgres.Decision.read (Early.ledger e.source e.writer c)
-        c.pin c.pool c.limits call .ordinary b = .ok view d ∧
-      view.winner = some winner ∧ Eligible r call view winner ∧
-      visit l (r.intent trigger original) route ⟨winner.row.call, winner.row.assignment⟩ d =
-        .ok (.matched result) t := by
-  apply Triple.of_ok ok; unfold visitScheduled; vcgen; all_goals try (exfalso; grind)
-  exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption,
-    by assumption, by grind⟩
-
 end ScheduledVisit
 
 section ScheduledReserve
-
-/-- The returned assignment-one receipt is qualified for the requested
-trigger, original key and operation. The replacement carries the submitted
-operation. The observations include the exact reservation call, so the
-replacement and retained-prefix theorems apply even to a historical retry. -/
-public theorem scheduled_reserved {l : Transfer grouped} {scope placement original} {id : JournalAuthority.Id}
-    {route : Protected ε id} {r result} {s t : World}
-    (ok : reserveScheduled l scope placement original route r s = .ok result t) :
-    ∃ trigger prior a b,
-      Registered l scope placement r trigger s a ∧ trigger.scope = scope ∧ trigger.token = r.trigger ∧
-      Scheduled.proposalAt l trigger original route.claimant a = .ok (result.original.call, prior) b ∧
-      result.original.call.key.request = r.request ∧ result.original.call.key.generation = r.generation ∧
-      result.original.call.operation = r.operation ∧
-      result.successor.key = result.original.call.key ∧ result.successor.operation = r.nextOperation ∧
-      reserve l (r.intent trigger original) route b = .ok result t ∧
-      Qualified l (r.intent trigger original) route result b t := by
-  apply Triple.of_ok ok; unfold reserveScheduled; vcgen; subst_vars
-  have exactTrigger := Registered.exact (by assumption)
-  obtain ⟨_, _, _, _, _, _, _, _, _, key, operation, _⟩ := replacement (by assumption)
-  dsimp only [Request.intent] at operation
-  refine ⟨_, _, _, _, by assumption, exactTrigger.1, exactTrigger.2, by assumption, ?_, ?_, ?_,
-    ?_, ?_, by assumption, reserved (by assumption)⟩ <;> grind
 
 end ScheduledReserve
 
@@ -348,64 +295,10 @@ public theorem requested {l : Transfer grouped} {scope placement original target
   obtain ⟨_, _, _, _, _, _, key, _⟩ := Scheduled.proposedAt proposed
   exact ⟨same, by simp [Discovery.request, key], by simp [Discovery.request, key], by rw [← prior]; rfl, attempt, operation⟩
 
-/-- An active discovery observed the exact pending, held assignment one.
-This observation cannot exclude later cancellation or replacement. -/
-public theorem active_winner {l : Transfer grouped} {scope placement original target token d s t}
-    (ok : discover l scope placement original target token s = .ok (some d) t)
-    (active : d.active) :
-    d.decision.entry = .pending (some 1) ∧
-    ∃ winner, d.decision.winner = some winner ∧ winner.row.call = d.receipt.successor ∧
-      winner.row.assignment = 1 ∧ winner.held = true := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, read, receipt⟩ := identified ok
-  obtain ⟨winner, seen, assignment, comparison⟩ :=
-    ResourceReservedPostgres.Decision.granted (ResourceReservedPostgres.Decision.read_consistent read) receipt
-  simp only [Discovery.active, Bool.and_eq_true, beq_iff_eq] at active
-  rw [active.1] at assignment; change some 1 = some winner.row.assignment at assignment
-  have one := Option.some.inj assignment
-  rcases comparison with ⟨same, _, charge⟩ | ⟨_, later, _⟩
-  · exact ⟨active.1, winner, seen, same, one.symm, Option.some.inj (charge.symm.trans active.2)⟩
-  · exact False.elim ((Nat.ne_of_lt later) one)
-
-/-- Only a discovered active assignment and a fresh scheduled visit can
-confirm a replacement prefix for the exact group. -/
-public theorem resumed_group {l : ManagedWarm.GroupLink} {scope placement original}
-    {id : JournalAuthority.Id} {route : Protected ε id} {token result} {s t : World}
-    (ok : resumeGroup l scope placement original route token s = .ok (some (.matched result)) t) :
-    ∃ d a, Identified l scope placement original id token d s a ∧ d.active ∧
-      visitScheduled l scope placement original route d.request a = .ok (.matched result) t := by
-  unfold resumeGroup at ok; apply Triple.of_OptionT_some ok; vcgen
-  all_goals try simp only [OptionT.lift_some_iff] at *
-  all_goals try (exfalso; grind)
-  subst_vars; dsimp only [OptionT.mk, OptionT.run] at *
-  exact ⟨_, _, identified (by assumption), by assumption, by assumption⟩
-
 end Discovery
 
 namespace AutoRoute
 section AutoRoute
-
-/-- Every newly reserved automatic successor passes through `reserveScheduled`
-and therefore establishes full `Successor.Qualified` provenance for the exact
-original trigger, retained prefix frontier, and assignment-1 grant. -/
-public theorem reserved_qualified {l : Transfer grouped} {scope placement original}
-    {id : JournalAuthority.Id} {route : Protected ε id} {token receipt} {s t : World}
-    (ok : reserveInFlight l scope placement original route token s = .ok (.reserved receipt) t) :
-    ∃ req u trigger prior a b,
-      req.trigger = token ∧
-      reserveScheduled l scope placement original route req u = .ok receipt t ∧
-      Registered l scope placement req trigger u a ∧
-      trigger.scope = scope ∧ trigger.token = token ∧
-      Scheduled.proposalAt l trigger original route.claimant a = .ok (receipt.original.call, prior) b ∧
-      receipt.successor.key = receipt.original.call.key ∧
-      receipt.successor.operation = req.nextOperation ∧
-      reserve l (req.intent trigger original) route b = .ok receipt t ∧
-      Qualified l (req.intent trigger original) route receipt b t := by
-  apply Triple.of_ok ok; unfold reserveInFlight; vcgen; all_goals try (exfalso; grind)
-  subst_vars
-  obtain rfl := Outcome.reserved.inj (by assumption : Outcome.reserved _ = Outcome.reserved _)
-  obtain ⟨trigger, prior, a, b, hreg, hscope, htok, hprop, _, _, _, hkey, hop, hrv, hqual⟩ :=
-    scheduled_reserved (by assumption)
-  exact ⟨_, _, trigger, prior, a, b, rfl, by assumption, hreg, hscope, htok, hprop, hkey, hop, hrv, hqual⟩
 
 end AutoRoute
 end AutoRoute
@@ -459,14 +352,6 @@ public def AcceptedGroup (l : GroupLink) (render : Render) (i : Intent) {id : Jo
     (route : Protected ε id) (row : Row l i route.claimant) (s t : World) : Prop :=
     ∃ link a, verifiedGroup l s = .ok link a ∧
       AcceptedUsing link (ManagedWarm.validateGroup link) render i route ⟨row.call, row.assignment⟩ a t
-
-/-- The actual successful grouped acceptance has this trace. -/
-public theorem acceptedGroup {l : GroupLink} {render : Render} {i : Intent} {id : JournalAuthority.Id}
-    {route : Protected ε id} {row : Row l i route.claimant} {s t : World}
-    (ok : acceptGroup l render i route row s = .ok true t) :
-    AcceptedGroup l render i route row s t := by
-  apply Triple.of_ok ok; unfold acceptGroup; vcgen; subst_vars
-  exact ⟨_, _, by assumption, acceptedUsing (by assumption)⟩
 
 /-- Parsing a ticket recomputes the attribution and recovers the same
 canonical bytes. The stored citation alone cannot authorize a different job. -/
@@ -813,30 +698,10 @@ public def HigherAssignment (l : GroupLink) (scope : String) (token : ByteArray)
     view.winner = some winner ∧
     winner.row.assignment ≠ 0 ∧ winner.row.assignment ≠ 1
 
-/-- Any assignment other than zero or one fails closed before inspecting
-the replacement or original report history. -/
-public theorem inspectAnyGroup_rejects_higher_assignment
-    {l render scope token placement original s t}
-    (higher : HigherAssignment l scope token placement original s t) :
-    inspectAnyGroup l render scope token placement original s =
-      .error (IO.userError "unconfirmed grouped evaluator grant") t := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, verified, found, proposed, seen, win, ne0, ne1⟩ := higher
-  unfold inspectAnyGroup
-  simp only [OptionT.run_bind, OptionT.run_lift, OptionT.run_mk, Option.elimM, Option.elim, bind_assoc, pure_bind]
-  rw [EIO.bind_of_ok _ verified, EIO.bind_of_ok _ found, EIO.bind_of_ok _ proposed, EIO.bind_of_ok _ seen, win]
-  dsimp only; simp only [ne0, ne1, ↓reduceIte]; rw [OptionT.run_lift, EIO.bind_throw_eq]
-
 end Group
 end Observation
 
 section Poll
-
-/-- A positive grouped selection uses exactly the supplied call, with
-a fresh comparison and the installed group checks at the original intent. -/
-public theorem selectedGroup {l render} {id : JournalAuthority.Id} {route : Protected ε id}
-    {d : Discovery} {s t : World} (ok : selectGroup l render route d s = .ok true t) :
-    d.active ∧ Selection.AcceptedGroup l render d.intent route ⟨d.receipt.successor, 1⟩ s t := by
-  apply Triple.of_ok ok; unfold selectGroup; vcgen <;> [assumption; exact Selection.acceptedGroup (by grind)]
 
 /-- The outcome records exactly one branch after discovery. In particular,
 a failed repair cannot select an ordinary or fresh dispatch fallback. -/

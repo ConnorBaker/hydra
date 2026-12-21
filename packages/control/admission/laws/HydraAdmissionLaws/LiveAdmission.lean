@@ -190,15 +190,6 @@ public theorem Routes.guard_some_iff (routes : IO (Routes OperationId Claimant D
   | error => simp
   | ok ready u => cases yes : ready call <;> simp [yes]
 
-/-- The routing filter neither adds placements nor changes grant data. -/
-public theorem Work.mem_routed_iff (work : Work OperationId Claimant Descriptor)
-    (available ready : Call OperationId Claimant Descriptor → Bool)
-    (offer : Placement OperationId Claimant Descriptor) :
-    offer ∈ work.routed available ready ↔
-      offer ∈ work.placements ∧ available (offer.firstCall work.key) = true ∧
-        ready (offer.firstCall work.key) = true := by
-  simp [routed]
-
 end Hydra.Controller.LiveAdmission
 
 section
@@ -256,15 +247,6 @@ public theorem unavailable (previous : Bool) (stamp : Option α) :
     skip previous none stamp = false ∧ skip previous stamp none = false := by
   cases previous <;> cases stamp <;> exact ⟨rfl, rfl⟩
 
-set_option experimental.vcgen true in
-/-- For every input world the actual wait action returns exactly the
-policy flag. On a miss its resulting world is that of the supplied delay. -/
-public theorem pause_exact (delay : BaseIO Unit) (previous : Bool) (before after : Option α)
-    (s : World) :
-    pause delay previous before after s =
-      ⟨skip previous before after, if skip previous before after then s else (delay s).state⟩ := by
-  apply Triple.BaseIO_of; unfold pause; vcgen <;> grind
-
 /-- Every finite trace keeps at least half its delays rounded down,
 even if every observation spuriously signals new work. -/
 public theorem bounded (previous : Bool) (samples : List (Option α × Option α)) :
@@ -294,13 +276,6 @@ public theorem withdraw_iff (credential : Credential) (requested : Scope) (key :
 
 section
 set_option experimental.vcgen true
-/-- A positive reply witnesses the exact authenticated provider call,
-including its input and output state. -/
-public theorem submit_success_iff (apply : String → Change Receipt → IO Unit)
-    (q : Request Credential Receipt) (start finish : World) :
-    submit policy scope apply q start = .ok true finish ↔
-      ∃ principal, authorize policy scope q = some principal ∧ apply principal q.change start = .ok () finish := by
-  apply Triple.iff_ok; unfold submit; vcgen <;> grind
 
 /-- Every returned authorization reply is a projected exchange. A provider
 error has no such reply. Durability of a successful update is a provider law. -/
@@ -311,20 +286,6 @@ public theorem submit_projected (old : Value (Request Credential Receipt) Bool)
   apply projected_iff.mpr; refine ⟨reply, RequestReply.response_trace ?_⟩
   apply Triple.of_ok returned; unfold submit; vcgen <;> grind
 end
-
-public theorem register_iff (credential : Credential) (principal : String) :
-    authorize policy scope ⟨scope, credential, .register⟩ = some principal ↔
-      policy.authenticate ⟨scope, credential, .register⟩ = some principal ∧
-      policy.admit scope principal ∧ policy.interruptUnused scope := by
-  simp [authorize, guard, Option.bind_eq_some_iff]
-
-public theorem acknowledge_iff (credential : Credential) (requested : Scope) (key : Key)
-    (token : String) (receipt : Receipt) (principal : String) :
-    authorize policy scope ⟨requested, credential, .acknowledge key token receipt⟩ = some principal ↔
-      requested = scope ∧ policy.authenticate ⟨requested, credential, .acknowledge key token receipt⟩ = some principal ∧
-      (∃ member ∈ scope.members, member.key = key ∧ member.occurrence = token) ∧
-      policy.delivered scope principal key token receipt := by
-  simp [authorize, guard, Option.bind_eq_some_iff]
 
 namespace Handoff
 open Evaluation.Prelaunch
@@ -344,39 +305,6 @@ public theorem exclusive {attempt : Attempt} {state next : Handoff} {live permit
 end Handoff
 
 variable {Evidence : Type}
-public theorem Executor.decision_iff (executor : Executor Evidence) (attempt : Attempt)
-    (observation : Option Evidence) (decision : Evidenced.Decision ByteArray) :
-    executor.decision attempt observation = some decision ↔
-      ∃ evidence, observation = some evidence ∧ executor.quiescent attempt evidence ∧
-        executor.accept attempt evidence = some decision := by
-  simp [Executor.decision, guard, Option.bind_eq_some_iff]
-
-public theorem authorizeHeld_iff (requested : Scope) (credential : Credential)
-    (key : Key) (attempt : Attempt) (principal : String) :
-    authorizeHeld policy scope requested credential key attempt = some principal ↔
-      attempt = scope.attempt ∧ requested = scope ∧
-      policy.authenticate ⟨requested, credential, .withdraw key⟩ = some principal ∧
-      ∃ member ∈ scope.members, member.key = key ∧ member.owner = principal := by
-  unfold authorizeHeld; split <;> simp_all [withdraw_iff]
-
-/-- Removal preserves the original grant call and exactly the ordered
-list of reasons for the other generations, including on retries. -/
-public theorem held_reasons {requested : Scope} {credential : Credential} {key : Key} {attempt : Attempt}
-    {principal : String} (authorized : authorizeHeld policy scope requested credential key attempt = some principal)
-    (ledger : Ledger String String UInt64 UInt64 String) (paid : List (Key × String)) (roster : ledger.members = scope.members) :
-    (ledger.withdraw key principal).execution = ledger.execution ∧
-    (ledger.withdraw key principal).reasons paid = (ledger.reasons paid).filter fun r => decide (r.1 ≠ key) := by
-  obtain ⟨_, _, _, member, mem, ownerKey, owner⟩ := (authorizeHeld_iff ..).mp authorized
-  have own : (ledger.members.any fun m => decide (m.key = key ∧ m.owner = principal)) = true :=
-    List.any_eq_true.mpr ⟨member, by rw [roster]; exact mem, by simp [ownerKey, owner]⟩
-  unfold Ledger.withdraw
-  split
-  · refine ⟨rfl, ?_⟩; simp only [Ledger.reasons, List.filter_filter]; congr 1; funext r; grind
-  · rename_i gone
-    have removed : key ∈ ledger.withdrawn := by grind
-    refine ⟨rfl, Eq.symm (List.filter_eq_self.mpr fun r live => ?_)⟩
-    simp only [Ledger.reasons, List.mem_filter, decide_eq_true_eq] at live
-    exact decide_eq_true fun eq => live.2.1 (eq.symm ▸ removed)
 
 end Hydra.Controller.SharedSubscribers
 end

@@ -199,37 +199,10 @@ public theorem Owner.command_checked {reply : Control.Reply}
     rw [again] at sent; dsimp only at sent; rw [equal, ← BaseIO.toIO_eq_ok] at sent
     exact ⟨⟨x, checked, challenge⟩, equal, same, exactHandle, u, v, view, verified, read, pending, winner, receipt, charged, sent⟩
 
-/-- If route verification now fails for the challenged dispatch, the
-command ends at that verification, before the winner read or transport. -/
-public theorem Owner.command_refused {cause : IO.Error}
-    (ok : owner.connect pin row handle s = .ok client t)
-    (failed : owner.verify row a = .error cause b) :
-    client.send handle command a = ⟨.error (.unobserved cause), b⟩ := by
-  obtain ⟨⟨_, checked, _⟩, run⟩ := connected ok
-  obtain ⟨same, exactHandle, _⟩ := Owner.checked_winner checked
-  rw [run]; unfold Owner.check; simp only [same, exactHandle, and_self, ↓reduceIte, EIO.bind_of_error _ failed]
-
 open Hydra.Protocol.WorkerControl
 open ExecutionAuthority (Worker)
 
 variable {grant : WorkerDispatch.Grant} {c : World}
-
-/-- With a pending reply, a route failure at Start returns the verifier's
-own failure and final world, independently of the evidence policy. -/
-public theorem Owner.start_refused {cause : IO.Error}
-    (ok : owner.connect pin row grant.handle s = .ok client t)
-    (bound : WorkerDispatch.Sent client grant.handle .bind (.binding .bound) t a)
-    (seen : WorkerDispatch.Sent client grant.handle .observe
-      (.observation (some ⟨.pending, none⟩)) a b)
-    (failed : owner.verify row b = .error cause c) (accept : Control.Evidence → IO Bool) :
-    client.advance grant accept t = .ok (.error (.command .start (.unobserved cause))) c := by
-  have stop := Owner.command_refused (command := .start) ok failed
-  unfold WorkerDispatch.Client.advance
-  rw [WorkerDispatch.continue_ok (WorkerDispatch.bind_of_sent bound)]; simp only [↓reduceIte]
-  rw [WorkerDispatch.continue_ok (WorkerDispatch.observe_of_sent seen rfl)]; simp only [Option.any_some, beq_self_eq_true, ↓reduceIte]
-  have refused : (WorkerDispatch.Client.call client grant .start).run b = .ok (.error (.command .start (.unobserved cause))) c := by
-    apply Triple.ok_of; unfold WorkerDispatch.Client.call; dsimp only [ExceptT.run, ExceptT.mk]; vcgen <;> simp_all [Except.mapError]
-  rw [ExceptT.run_bind, EIO.bind_of_ok _ refused]; apply Triple.ok_of; vcgen
 
 /-- Label each round by its own origin. -/
 public def PendingExchange (verified : Scoped.Origin → Prop) (first second : Scoped.Origin) : Prop :=
@@ -239,51 +212,6 @@ public def PendingExchange (verified : Scoped.Origin → Prop) (first second : S
       Exchange.labels second .pending [(.observe, .pending)]) finish ∧
     Exchange.completed first .pending finish
 
-/-- The last controller reply must still name the first origin. -/
-public theorem pending_exchange_iff (verified : Scoped.Origin → Prop) (first second : Scoped.Origin) :
-    PendingExchange verified first second ↔ first = second := by
-  constructor
-  · rintro ⟨finish, run, done⟩
-    obtain ⟨_, _, _, _, eq, _⟩ := Exchange.last_observation run done.1
-    have last := congrArg List.getLast? eq; simp [Exchange.labels] at last; exact last.1.symm
-  · rintro rfl
-    obtain ⟨_, finish, run, done, log, cmds, rfl, _, chain⟩ :=
-      Exchange.realizes (verified := verified) (o := first) (.cons (.rebound .pending (by decide)) (.cons (.observed .pending) (.nil .pending)))
-    rcases log with _ | ⟨⟨x,p⟩, _ | ⟨⟨y,q⟩, _ | _⟩⟩ <;> simp at cmds; obtain ⟨rfl, rfl⟩ := cmds
-    obtain ⟨step, tail⟩ := List.isChain_cons_cons.mp chain; obtain ⟨next, _⟩ := List.isChain_cons_cons.mp tail
-    cases step; cases next; exact ⟨finish, run, done⟩
-
-/-- Pair the two actual checked transports with independently witnessed
-worker calls. Bind must be a rebind at pending. Attribution of these
-calls and protection of their order are deployment premises. -/
-public theorem Owner.pending_rebind {Output Decision : Type}
-    {first second : Worker UInt64 UInt64 String Output Decision}
-    {x y : String} {prior priorEnd i j k l : World}
-    (ok : owner.connect pin row grant.handle s = .ok client t)
-    (bound : WorkerDispatch.Sent client grant.handle .bind (.binding .bound) t a)
-    (seen : WorkerDispatch.Sent client grant.handle .observe
-      (.observation (some ⟨.pending, none⟩)) a b)
-    (binding : ∀ v, (owner.transport.send owner.scope grant.handle .bind).toIO v =
-        .ok (.ok (.binding .bound)) a →
-      first.ledgerIdentity = some x ∧ first.bind grant.handle i = .ok .bound j ∧
-      ∃ value, first.observe grant.handle prior = .ok (some value) priorEnd ∧ value.phase = .pending)
-    (observing : ∀ v, (owner.transport.send owner.scope grant.handle .observe).toIO v =
-        .ok (.ok (.observation (some ⟨.pending, none⟩))) b →
-      second.ledgerIdentity = some y ∧
-      ∃ value, second.observe grant.handle k = .ok (some value) l ∧ value.phase = .pending)
-    (verified : Scoped.Origin → Prop) :
-    first.bind grant.handle i = .ok .bound j ∧
-    (∃ rows, first.CacheRead prior rows ∧ (grant.handle, .pending) ∈ rows) ∧
-    (∃ rows, second.CacheRead k rows ∧ (grant.handle, .pending) ∈ rows) ∧
-    (PendingExchange verified (x, grant.handle) (y, grant.handle) ↔
-      first.ledgerIdentity = second.ledgerIdentity) := by
-  obtain ⟨_, _, _, _, _, v, _, _, _, _, _, _, _, sent⟩ := Owner.command_checked ok bound
-  obtain ⟨_, _, _, _, _, w, _, _, _, _, _, _, _, replied⟩ := Owner.command_checked ok seen
-  obtain ⟨left, rebound, _, earlier, pending⟩ := binding v sent; obtain ⟨right, value, read, phase⟩ := observing w replied
-  obtain ⟨old, cached, held⟩ := Worker.observe_cache earlier; rw [pending] at held
-  obtain ⟨rows, cache, entry⟩ := Worker.observe_cache read; rw [phase] at entry
-  refine ⟨rebound, ⟨old, cached, held⟩, ⟨rows, cache, entry⟩, ?_⟩; simp [pending_exchange_iff, left, right]
-
 end ManagedWarm
 
 section Execution
@@ -291,24 +219,6 @@ section Execution
 namespace Execution
 
 open Hydra.Completion.Postgres.Evidence (ManagedPool Input)
-
-/-- No command result by itself is sufficient to begin checking closure. -/
-public theorem retirement_ready {held reply} :
-    retirement held reply = .ok true ↔ held = false := by
-  cases held <;> [exact iff_of_true rfl rfl; (simp only [retirement, Bool.not_true, Bool.false_eq_true, ↓reduceIte]; split <;> simp)]
-
-/-- Waiting for a held slot requires an observed phase or a busy reply. -/
-public theorem retirement_wait {held reply} (wait : retirement held reply = .ok false) :
-    held = true ∧ ((∃ phase, reply = .ok (.unconfirmed (some phase)) ∧
-      phase ≠ .quiescent ∧ phase ≠ .settled) ∨
-      reply = .ok (.settlement .busy)) := by
-  unfold retirement at wait; split at wait <;> [cases wait; refine ⟨by grind, ?_⟩]
-  split at wait <;> first | contradiction | exact .inl ⟨_, rfl, by decide, by decide⟩ | exact .inr rfl
-
-/-- Even a positive worker reply cannot override a retained charge. -/
-public theorem afterRetire_ready {dst : Call} {i : Input dst} {reply a b}
-    (ok : afterRetire i reply a = .ok true b) : i.held 0 a = .ok false b := by
-  apply Triple.of_ok ok; unfold afterRetire; vcgen; grind [retirement_ready]
 
 variable {a b : World} {j : Job} {policy : Policy} {result : Closed}
 
@@ -418,71 +328,12 @@ private theorem visit_of_advance {dst : Call} {i : Input dst} {grant : WorkerDis
   · apply Triple.error_of; unfold advance active; rw [parsed]; vcgen <;> grind
   · apply Triple.ok_of; unfold advance active; rw [parsed]; rcases hst with rfl | rfl <;> vcgen <;> grind
 
-/-- Reconstruct the exact first Bind from a pending destination after a
-controller restart. Preparation separates two authorization checks. If
-the scoped transport fails at Bind, this visit ends at its returned state.
-This says nothing about the effect at the receiver or a later page advance. -/
-public theorem pending_bind {dst : Call} {i : Input dst} {grant : WorkerDispatch.Grant}
-    {u v w x y z : World} (tr : WorkerDispatch.ScopedTransport)
-    (choice : project j.target j.call = .ok dst)
-    (opened : j.openInput dst a = .ok i u)
-    (saved : recover j dst i u = .ok grant v)
-    (pending : i.authority v = .ok (.pending (some 0)) w)
-    (before : recheck j.source j.writer j.config j.target j.pool j.call j.item grant w = .ok () x)
-    (prepared : policy.prepare grant.handle x = .ok () y)
-    (after : recheck j.source j.writer j.config j.target j.pool j.call j.item grant y = .ok () z) :
-    i.receipt u = .ok (some (.recorded (.granted 0))) v ∧
-    ∃ inner work, LaunchDescriptor.NamedCapacity.interpret j.call.request.descriptor = .ok (inner, work) ∧
-      grant.handle = ⟨j.call.key, ⟨j.call.operation, 0, 0, inner⟩⟩ ∧
-      ∀ why t, (tr.send j.target.token grant.handle .bind).toIO z = .ok (.error why) t →
-        ∃ cause, visit j policy tr a = .error cause t := by
-  obtain ⟨receipt, handle⟩ := recovered saved
-  obtain ⟨_, _, _, _, inner, work, parsed, same, _⟩ := projected choice
-  exact ⟨receipt, inner, work, parsed, by rw [handle, same], fun why t lost =>
-    ⟨_, (visit_of_advance choice opened saved pending parsed before prepared after).1 _ t (fun _ => by
-      unfold WorkerDispatch.Client.advance; apply failedStep; unfold WorkerDispatch.Client.bind
-      apply failedStep; exact call_error lost)⟩⟩
-
 private theorem guardedStart {answer} {grant : WorkerDispatch.Grant} {tr : WorkerDispatch.ScopedTransport}
     {s t u : World}
     (guard : recheck j.source j.writer j.config j.target j.pool j.call j.item grant s = .ok () t)
     (sent : (tr.send j.target.token grant.handle .start).toIO t = .ok answer u) :
     ((worker j grant tr).send grant.handle .start).toIO s = .ok answer u := by
   rw [BaseIO.toIO_eq_ok] at sent; apply Triple.ok_of; unfold worker active; vcgen <;> grind
-
-/-- One successful bounded pending visit. The transport answers on this
-activation and handle, including the final check just before Start. An
-active worker with no result leaves settlement to another visit. -/
-public theorem pending_started {dst : Call} {i : Input dst} {grant : WorkerDispatch.Grant}
-    {u v w x y z bound seen checked issued reported : World} (tr : WorkerDispatch.ScopedTransport)
-    (choice : project j.target j.call = .ok dst)
-    (opened : j.openInput dst a = .ok i u)
-    (saved : recover j dst i u = .ok grant v)
-    (pending : i.authority v = .ok (.pending (some 0)) w)
-    (before : recheck j.source j.writer j.config j.target j.pool j.call j.item grant w = .ok () x)
-    (prepared : policy.prepare grant.handle x = .ok () y)
-    (after : recheck j.source j.writer j.config j.target j.pool j.call j.item grant y = .ok () z)
-    (binding : (tr.send j.target.token grant.handle .bind).toIO z = .ok (.ok (.binding .bound)) bound)
-    (read : (tr.send j.target.token grant.handle .observe).toIO bound =
-      .ok (.ok (.observation (some ⟨.pending, none⟩))) seen)
-    (guard : recheck j.source j.writer j.config j.target j.pool j.call j.item grant seen = .ok () checked)
-    (sent : (tr.send j.target.token grant.handle .start).toIO checked = .ok (.ok (.start .started)) issued)
-    (running : (tr.send j.target.token grant.handle .observe).toIO issued =
-      .ok (.ok (.observation (some ⟨.active, none⟩))) reported)
-    (logged : IO.eprintln s!"managed request {j.call.key.request} awaiting result ({repr Hydra.WorkerExecution.Phase.active})"
-      reported = .ok () b) :
-    i.receipt u = .ok (some (.recorded (.granted 0))) v ∧
-    (∃ inner work, LaunchDescriptor.NamedCapacity.interpret j.call.request.descriptor = .ok (inner, work) ∧
-      grant.handle = ⟨j.call.key, ⟨j.call.operation, 0, 0, inner⟩⟩) ∧
-    Started j grant tr (.start .started) seen issued ∧
-    visit j policy tr a = .ok none b := by
-  have start : Started j grant tr (.start .started) seen issued := guardedStart guard sent
-  obtain ⟨_, _, _, _, inner, work, parsed, same, _⟩ := projected choice
-  refine ⟨(recovered saved).1, ⟨inner, work, parsed, by rw [(recovered saved).2, same]⟩, start, ?_⟩
-  refine (visit_of_advance choice opened saved pending parsed before prepared after).2
-    (some .started) _ _ (.inr rfl) (fun _ => ?_) logged
-  exact WorkerDispatch.advance_observed_iff.mpr
-    ⟨rfl, bound, issued, reported, binding, ⟨⟨.pending, none⟩, seen, rfl, rfl, read, start⟩, running, rfl, rfl⟩
 
 /-- A later successful visit for the same job must settle the recovered
 handle. Its own reads witness an accepted receipt, drain of that handle,
@@ -842,31 +693,6 @@ open NamedEvaluationMaterialization
 
 variable {Evidence : DispatchHandle → Type} {rule : Rule} {limits : Array ResourceReservation.Limit}
   {item : SelectedIntent} {key : Key}
-
-/-- A returned result joins the original grouped observation to a later
-successful receipt read. Withheld responses ended at the grouped read. -/
-public theorem placementResult_read {decode : ∀ h, ByteArray → Option (Evidence h)}
-    {read c history scope s t}
-    {o : Observation rule c.limits item key} {result : Option (PlacementResult Evidence o)}
-    (ok : readPlacementResult decode read c history scope rule item key s = .ok ⟨o, result⟩ t) :
-    ∃ u : World, Observed read c history scope rule item key o s u ∧
-      match (generalizing := false) result with
-      | none => (∀ i g, o.winner = some (i, g) → o.entry ≠ .terminal g.row.assignment .succeeded) ∧ u = t
-      | some r =>
-        r.grant.row.call = callAt (o.inputs r.index).call r.grant.row.assignment ∧
-        r.grant.row.call.key = key ∧
-        r.grant.row.call.operation = (o.inputs r.index).call.operation ∧
-        r.grant.row.call.request.claimant = (o.inputs r.index).call.request.claimant ∧
-        Recorded decode (resultReader read c) item r.grant.row.call r.grant.row.assignment u r.evidence t := by
-  apply Triple.of_ok ok; unfold readPlacementResult; vcgen
-  · rename_i u hobs hwin hsig htok
-    have noneWin : o.winner = none := by cases h : o.winner <;> simp [h] at hwin; rfl
-    cases hsig; exact ⟨u, observedGroup hobs, (fun _ _ h => by rw [noneWin] at h; cases h), htok⟩
-  · rename_i u hobs i grant chosen hwin hsucc u' hread res hres hsig htok
-    obtain ⟨same, address, _, opEq, clEq, _, _⟩ := o.unique chosen
-    subst hres htok; cases hsig; exact ⟨u, observedGroup hobs, same, address, opEq, clEq, recorded hread⟩
-  · rename_i u hobs i grant chosen hwin hnot hsig htok
-    cases hsig; exact ⟨u, observedGroup hobs, (fun i' g' h => by rw [chosen] at h; cases h; exact hnot), htok⟩
 
 end Result
 

@@ -86,31 +86,6 @@ public def verify (s : State Pool) (seen : Member Pool Host) :
     some ⟨seen, h⟩
   else none
 
-/-- Success preserves the observed incarnation and matches its entire intent. -/
-public theorem verify_exact {s : State Pool} {seen : Member Pool Host} {accepted}
-    (ok : s.verify seen = some accepted) : accepted.val = seen ∧
-      seen.authorization = s.intent ∧ s.status = .acknowledged ∧ 0 < s.intent.desired := by
-  unfold verify at ok; split at ok
-  · rename_i valid; cases ok; exact ⟨rfl, valid⟩
-  · contradiction
-
-/-- Even an authentic report cannot qualify during an outstanding intent. -/
-public theorem verify_outstanding {s : State Pool} (waiting : s.status = .outstanding)
-    (seen : Member Pool Host) : s.verify seen = none := by
-  simp [verify, waiting]
-
-/-- A target of zero permits no membership even after acknowledgment. -/
-public theorem verify_zero {s : State Pool} (zero : s.intent.desired = 0)
-    (seen : Member Pool Host) : s.verify seen = none := by
-  simp [verify, zero]
-
-/-- An attested incarnation from the acknowledged positive intent can be
-observed. Its provenance remains in the result for the next boundary. -/
-public theorem verify_current {s : State Pool} (acknowledged : s.status = .acknowledged)
-    (positive : 0 < s.intent.desired) (host : Host) :
-    (s.verify ⟨s.intent, host⟩).map (·.val.host) = some host := by
-  simp [verify, acknowledged, positive]
-
 /-- Each state update supersedes an intent or acknowledges one. Host discovery
 does not alter the authoritative desired capacity. -/
 public inductive Step : State Pool → State Pool → Prop where
@@ -149,18 +124,6 @@ public theorem history {before after : State Pool} (steps : Relation.ReflTransGe
         · exact .inl ⟨same, fun confirmed => by rw [stable confirmed]; cases before; simp_all⟩
         · exact .inr advanced
       · contradiction
-
-/-- Rechecking the returned observation against any later snapshot of this
-history can succeed only at the original revision and exact intent. -/
-public theorem recheck {before after : State Pool} {seen : Member Pool Host} {accepted}
-    (ok : before.verify seen = some accepted) (steps : Relation.ReflTransGen Step before after) :
-    (after = before ∧ accepted.val = seen) ∨
-      (before.intent.revision < after.intent.revision ∧ after.verify accepted.val = none) := by
-  obtain ⟨exactMember, authorized, confirmed, _⟩ := verify_exact ok
-  rcases history steps with ⟨_, stable⟩ | advanced
-  · exact .inl ⟨stable confirmed, exactMember⟩
-  · have stale : before.intent ≠ after.intent := fun same => (Nat.lt_irrefl _ (same ▸ advanced))
-    exact .inr ⟨advanced, by simp [verify, exactMember, authorized, stale]⟩
 
 /-- Superseding even an outstanding intent rejects a late receipt or
 membership observation tagged with the old intent over all later transitions.

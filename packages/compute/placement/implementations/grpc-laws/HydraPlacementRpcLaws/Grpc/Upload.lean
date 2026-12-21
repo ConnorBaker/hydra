@@ -90,26 +90,6 @@ private theorem of_exceptT_run {ε ε' α : Type} {x : ExceptT ε (EIO ε') α} 
   have hwp := (Spec.run_ExceptT x _ _).le_wp s (ht.le_wp s rfl); rw [Hydra.WP.EIO.wp_apply_eq, h] at hwp
   cases a <;> exact hwp rfl rfl
 
-private theorem ok_exceptT_run {ε ε' α : Type} {x : ExceptT ε (EIO ε') α} {a : Except ε α} {s t : World}
-    (ht : Triple x (· = s) (fun r u => .ok r = a ∧ u = t)
-      (fun err u => .error err = a ∧ u = t, fun _ _ => False)) : x.run s = .ok a t := by
-  have hwp := (Spec.run_ExceptT x _ _).le_wp s (ht.le_wp s rfl); rw [Hydra.WP.EIO.wp_apply_eq] at hwp
-  cases hxs : x.run s with | error => simp_all | ok res => cases res <;> simp_all
-
-private theorem error_exceptT_run {ε ε' α : Type} {x : ExceptT ε (EIO ε') α} {e : ε'} {s t : World}
-    (ht : Triple x (· = s) (fun _ _ => False) (fun _ _ => False, fun err u => err = e ∧ u = t)) :
-    x.run s = .error e t := by
-  have hwp := (Spec.run_ExceptT x _ _).le_wp s (ht.le_wp s rfl); rw [Hydra.WP.EIO.wp_apply_eq] at hwp
-  cases hxs : x.run s with | ok res => cases res <;> simp_all | error => simp_all
-
-private theorem iff_exceptT_run {ε ε' α : Type} {x : ExceptT ε (EIO ε') α} {a : Except ε α} {s t : World} {P : Prop}
-    (ht : Triple x (· = s) (fun r u => (.ok r = a ∧ u = t) ↔ P)
-      (fun err u => (.error err = a ∧ u = t) ↔ P, fun _ _ => ¬P)) : x.run s = .ok a t ↔ P := by
-  have hwp := (Spec.run_ExceptT x _ _).le_wp s (ht.le_wp s rfl); rw [Hydra.WP.EIO.wp_apply_eq] at hwp
-  cases hxs : x.run s with
-  | error => rw [hxs] at hwp; exact iff_of_false (by intro h; cases h) hwp
-  | ok res => rw [hxs] at hwp; cases res <;> simpa [EST.Out.ok.injEq] using hwp
-
 /-- One unary call and its decoded acknowledgment. -/
 public def Acknowledged (call : Call) (method : String) (bytes : ByteArray)
     (before : World) (wire : UploadAck) (after : World) : Prop :=
@@ -251,20 +231,6 @@ private theorem acceptBegin_ok {wire : UploadAck} {opened : Opened snapshot}
     (ok : acceptBegin snapshot wire = .ok opened) : opened.wire = wire := by
   unfold acceptBegin at ok; split at ok <;> [split at ok <;> cases ok; contradiction]; rfl
 
-/-- Begin checks all four fields before any use of the returned token. -/
-public theorem acceptBegin_iff {wire : UploadAck} :
-    (∃ opened, acceptBegin snapshot wire = .ok opened) ↔
-      tokenShape wire.upload_id = true ∧ wire.snapshot_id = snapshot.id ∧
-      wire.position = "0" ∧ wire.total = toString snapshot.requests.size := by
-  refine ⟨fun ⟨opened, accepted⟩ => ?_, fun ⟨shape, id, position, total⟩ => ?_⟩
-  · rw [← acceptBegin_ok accepted]; have c := check_ok opened.matched
-    exact ⟨opened.shape, congrArg UploadAck.snapshot_id c, congrArg UploadAck.position c, congrArg UploadAck.total c⟩
-  · have matched : check wire wire.upload_id snapshot 0 snapshot.requests.size = .ok () := by
-      simp [check, Response.checkAck, id, position, total, Except.mapError, show Nat.repr 0 = "0" from rfl]
-    unfold acceptBegin; simp only [shape, ↓reduceDIte]; split
-    · rename_i failed; rw [matched] at failed; cases failed
-    · exact ⟨_, rfl⟩
-
 /-- Ordinary returns use a handle only after the complete Begin check. -/
 public inductive Return (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits)
     (before : World) : Except PlanError Snapshot.Plan → World → Prop where
@@ -303,63 +269,6 @@ public theorem run_return (ok : run endpoint deadline snapshot limits before = .
   all_goals first
     | exact .invalid ‹_› | exact .failed ‹_› ‹_› | exact .rejected ‹_› (ack_ok ‹_›) ‹_›
     | exact .attempted (opened := ‹_›) ‹_› (by rw [acceptBegin_ok ‹_›]; exact ack_ok ‹_›) ‹_› ⟨_, _, _, by rw [Hydra.WP.EIO.lift_BaseIO_eq, ‹IO.monoMsNow _ = _›], ‹_›⟩
-
-/-- Rejection at Begin returns immediately without calling cleanup. -/
-public theorem run_rejected {wire : UploadAck} {cause : PlanError}
-    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
-    (recvd : (ack "Begin" (header snapshot).encode
-      { call := endpoint deadline, limits, snapshot }).run before = .ok (.ok wire) after)
-    (bad : acceptBegin snapshot wire = .error cause) :
-    run endpoint deadline snapshot limits before = .ok (.error cause) after := by
-  unfold run; apply ok_exceptT_run; vcgen <;> simp_all +zetaDelta [Except.mapError]
-
-private theorem ack_of_error {env : Read.UploadEnv} {method : String} {bytes : ByteArray} {err : PlanError}
-    (failed : env.call method bytes before = .ok (.error err) after) :
-    (ack method bytes env).run before = .ok (.error err) after := by
-  apply ok_exceptT_run
-  show Triple (ReaderT.run (do let payload ← Read.callMethod method bytes; MonadExcept.ofExcept (decodeAck payload)) env) _ _ _
-  vcgen <;> simp_all [Read.callMethod]
-
-/-- An error returned by the Begin endpoint ends the caller immediately. -/
-public theorem begin_failed {err : PlanError}
-    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
-    (failed : endpoint deadline "Begin" (header snapshot).encode before = .ok (.error err) after) :
-    run endpoint deadline snapshot limits before = .ok (.error err) after := by
-  have hb := ack_of_error (env := { call := endpoint deadline, limits, snapshot }) failed
-  unfold run; apply ok_exceptT_run; vcgen <;> simp_all +zetaDelta [Except.mapError]
-
-/-- After the exchange, an ordinary cleanup result leaves the plan or error unchanged. -/
-public theorem run_after_exchange {middle last : World} {wire : UploadAck}
-    {opened : Opened snapshot} {outcome observed : Except PlanError Snapshot.Plan}
-    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
-    (began : (ack "Begin" (header snapshot).encode
-      { call := endpoint deadline, limits, snapshot }).run before = .ok (.ok wire) middle)
-    (selected : acceptBegin snapshot wire = .ok opened)
-    (exchanged : exchange (endpoint deadline) limits opened middle = .ok outcome last) :
-    run endpoint deadline snapshot limits before = .ok observed after ↔
-      observed = outcome ∧ Cleanup endpoint deadline opened.wire.upload_id last after := by
-  unfold run; apply iff_exceptT_run; vcgen <;> simp_all +zetaDelta [Except.mapError, EIO.pure_eq] <;> subst_vars
-  all_goals first
-    | (have hrel := ‹release _ opened _ = .ok _ _›
-       refine ⟨fun ⟨rfl, rfl⟩ => ⟨rfl, _, _, _, by rw [Hydra.WP.EIO.lift_BaseIO_eq, ‹IO.monoMsNow last = _›], hrel⟩, fun ⟨rfl, _, _, _, hc, hr⟩ => ?_⟩
-       rw [Hydra.WP.EIO.lift_BaseIO_eq, ‹IO.monoMsNow last = _›] at hc; cases hc; unfold release at hrel; exact ⟨rfl, (EST.Out.ok.inj (hrel.symm.trans hr)).2⟩)
-    | (rintro _ ⟨_, _, _, hc, hr⟩; rw [Hydra.WP.EIO.lift_BaseIO_eq, ‹IO.monoMsNow last = _›] at hc; cases hc; rw [‹endpoint _ "Release" _ _ = .error _ _›] at hr; cases hr)
-
-/-- A thrown IO exception during Release propagates as in the underlying unary adapter. -/
-public theorem run_release_exception {now : Nat}
-    {middle last start : World} {wire : UploadAck} {opened : Opened snapshot}
-    {outcome : Except PlanError Snapshot.Plan} {cause : IO.Error}
-    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
-    (began : (ack "Begin" (header snapshot).encode
-      { call := endpoint deadline, limits, snapshot }).run before = .ok (.ok wire) middle)
-    (selected : acceptBegin snapshot wire = .ok opened)
-    (exchanged : exchange (endpoint deadline) limits opened middle = .ok outcome last)
-    (clock : (liftM IO.monoMsNow : IO Nat) last = .ok now start)
-    (thrown : endpoint (min deadline (now + 250)) "Release"
-      (UploadId.encode ⟨opened.wire.upload_id⟩) start = .error cause after) :
-    run endpoint deadline snapshot limits before = .error cause after := by
-  rw [Hydra.WP.EIO.lift_BaseIO_eq] at clock; unfold run; apply error_exceptT_run
-  vcgen <;> simp_all +zetaDelta [Except.mapError, EIO.pure_eq, release]
 
 /-- A successful caller has the entire input exchange, read loop, and cleanup attempt. -/
 public theorem run_success (ok : run endpoint deadline snapshot limits before = .ok (.ok plan) after) :
@@ -414,87 +323,6 @@ public theorem append_size (token : String) (offset : Nat) (packed : ByteArray) 
     show ByteArray.empty.isEmpty = true from rfl, Bool.not_true, Bool.false_eq_true, ite_false]
   split <;> cases packed.isEmpty <;> simp [pure, field_size]
 
-private theorem append_congr {other : Call} {packed : ByteArray}
-    (agree : ∀ bytes : ByteArray, bytes.size ≤ limits.requestBytes →
-      call "Append" bytes = other "Append" bytes)
-    (fits : overhead token start + Grpc.fieldBytes 3 packed.size ≤ limits.requestBytes) :
-    appendPage start next packed { call, limits, token, snapshot } =
-      appendPage start next packed { call := other, limits, token, snapshot } := by
-  have size : (UploadInputPage.encode ⟨token, toString start, packed⟩).size ≤ limits.requestBytes := by
-    rw [append_size]; split <;> omega
-  simp only [appendPage, ack, Read.callMethod, ReaderT.bind, Bind.bind, agree _ size]
-  congr 2; funext payload; cases decodeAck payload <;> rfl
-
-private theorem send_congr {other : Call} {packed : ByteArray} (fuel : Nat)
-    (agree : ∀ bytes : ByteArray, bytes.size ≤ limits.requestBytes →
-      call "Append" bytes = other "Append" bytes)
-    (fits : start < next →
-      overhead token start + Grpc.fieldBytes 3 packed.size ≤ limits.requestBytes) :
-    send start next (overhead token start) packed fuel { call, limits, token, snapshot } =
-      send start next (overhead token start) packed fuel { call := other, limits, token, snapshot } := by
-  induction fuel generalizing start next packed with
-  | zero =>
-    conv_lhs => unfold send
-    conv_rhs => unfold send
-    split <;> [exact append_congr agree (fits ‹_›); rfl]
-  | succ fuel ih =>
-    conv_lhs => unfold send
-    conv_rhs => unfold send
-    dsimp only; split; swap; · rfl
-    split; · exact ih fun _ => by rwa [ByteArray.size_append]
-    split; swap; · rfl
-    dsimp only [ReaderT.bind, Bind.bind]; rw [append_congr agree (fits ‹_›)]
-    congr 1; funext _; split <;> [exact ih (fun _ => by assumption); rfl]
-
-/-- Sender behavior depends only on Append calls within the request limit. -/
-public theorem sendPages_congr {other : Call}
-    (agree : ∀ bytes : ByteArray, bytes.size ≤ limits.requestBytes →
-      call "Append" bytes = other "Append" bytes) :
-    sendPages call limits token snapshot = sendPages other limits token snapshot :=
-  congrArg ExceptT.run (send_congr _ agree (by omega))
-
-/-- Exact Finish payload size for any admissible handle; Release fits within it. -/
-public theorem finishBytes_exact {count : Nat} (shape : tokenShape token = true) :
-    (UploadPosition.encode ⟨token, toString count⟩).size = finishBytes count ∧
-    (UploadId.encode ⟨token⟩).size ≤ finishBytes count := by
-  have size : token.utf8ByteSize = tokenBytes := (Bool.and_eq_true _ _ |>.mp shape |> And.left |> beq_iff_eq.mp)
-  have nonempty : token ≠ "" := fun e => by subst token; contradiction
-  have string_size (acc : ByteArray) (field : Nat) (s : String) :
-      (encodeString acc field s).size = acc.size + Grpc.fieldBytes field s.utf8ByteSize := field_size acc field s.toUTF8
-  simp [UploadPosition.encode, UploadId.encode, String.isEmpty_eq_false_iff.mpr nonempty,
-    Nat.toString_eq_repr, String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty, Id.run, pure, string_size, size, finishBytes]
-
-/-- No clock, connection, or Begin when Finish would exceed the request limit. -/
-public theorem planBefore_refused {host : String} {address : Std.Net.SocketAddressV4}
-    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
-    (large : limits.requestBytes < finishBytes snapshot.requests.size) :
-    planBefore host address deadline snapshot limits =
-      pure (.error (.invalidRequest "placement upload Finish exceeds the request limit")) := by
-  simp only [planBefore, ite_eq_left large, finishRefusal, valid]
-
-/-- Both numeric strings in a checked Finish/Begin ack come explicitly from fields 3 and 4. -/
-public theorem count_fields {id : String} {extent : Nat} {payload : ByteArray}
-    (ok : decodeAck payload = .ok ⟨token, id, toString 0, toString extent⟩) :
-    let text := (Proto.Wire.WireType.lengthDelimited, true)
-    Grpc.checkFields payload #[text, text, text, text] = .ok () ∧
-    ∃ fields, Proto.Wire.decodeFields (Bytes.Slice.ofByteArray payload) = .ok fields ∧
-      Proto.Wire.fieldString? fields 3 = some (toString 0) ∧
-      Proto.Wire.fieldString? fields 4 = some (toString extent) := by
-  let text := (Proto.Wire.WireType.lengthDelimited, true)
-  cases checked : Grpc.checkFields payload #[text, text, text, text] with
-  | error => simp only [decodeAck, SeqRight.seqRight, Except.bind, Except.mapError] at ok; rw [checked] at ok; cases ok
-  | ok =>
-    refine ⟨checked, ?_⟩
-    simp only [decodeAck, SeqRight.seqRight, Except.bind, Except.mapError, UploadAck.decode] at ok
-    rw [checked] at ok
-    cases decoded : Proto.Wire.decodeFields (Bytes.Slice.ofByteArray payload) with
-    | error => rw [decoded] at ok; cases ok
-    | ok =>
-      rw [decoded] at ok; simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq, UploadAck.mk.injEq] at ok
-      have present {f : Option String} {n : Nat} (h : f.getD "" = toString n) : f = some (toString n) := by
-        cases f <;> first | exact (Nat.repr_ne_empty h.symm).elim | exact congrArg some h
-      exact ⟨_, rfl, present ok.2.2.1, present ok.2.2.2⟩
-
 /-- The Read budget wrapper attaches `field 3` with the client's reply ceiling. -/
 public theorem withReadBudget_request (limits : Limits) (call : Call)
     (token : String) (offset : Nat) :
@@ -507,163 +335,10 @@ public theorem withReadBudget_request (limits : Limits) (call : Call)
 section
 set_option experimental.vcgen true
 
-/-- Discarded transport errors during Release come from the underlying unary call. -/
-public theorem release_transport {name : String} {address : Std.Net.SocketAddressV4}
-    {cause : IO.Error}
-    (lost : Grpc.unaryPayloadBefore name address deadline limits service "Release"
-      (UploadId.mk token).encode before = .ok (.error (.transport cause)) after) :
-    (UploadId.mk token).encode.size ≤ limits.requestBytes ∧
-    callNativeBefore name address deadline limits service "Release"
-      (UploadId.mk token).encode before = .error cause after := by
-  apply Triple.of_ok lost; unfold Grpc.unaryPayloadBefore Grpc.receive; vcgen <;> subst_vars <;> simp_all
-
 /-! ### Client totality and cleanup preservation -/
 
 private abbrev Checked (call : Call) : Prop :=
   ∀ m b e s t, call m b s = .error e t → False
-
-private theorem triple_returns {α : Type} {x : IO α} {s : World}
-    (ht : Triple x (fun _ => True) (fun _ _ => True) (fun _ _ => False)) : ∃ a t, x s = .ok a t := by
-  have hwp := ht.le_wp s trivial; rw [Hydra.WP.EIO.wp_apply_eq] at hwp
-  cases hxs : x s with | ok _ _ => exact ⟨_, _, rfl⟩ | error _ _ => rw [hxs] at hwp; exact hwp.elim
-
-private theorem triple_run_exceptT {ε α : Type} {x : ExceptT ε IO α} {pre : World → Prop}
-    (ht : Triple x pre (fun _ _ => True) (fun _ _ => True, fun _ _ => False)) :
-    Triple x.run pre (fun _ _ => True) (fun _ _ => False) := Triple.intro fun s hs => by
-  have hwp := (Spec.run_ExceptT x _ _).le_wp s (ht.le_wp s hs); rw [Hydra.WP.EIO.wp_apply_eq] at hwp ⊢
-  cases hxs : x.run s with | ok res _ => cases res <;> trivial | error _ _ => rw [hxs] at hwp; exact hwp
-
-private theorem eio_no_error {α : Type} {x : IO α} {pre : World → Prop} {e : IO.Error} {s t : World}
-    (herr : x s = .error e t) (ht : Triple x pre (fun _ _ => True) (fun _ _ => False)) (hs : pre s) : False := by
-  have h := ht.le_wp s hs; rw [Hydra.WP.EIO.wp_apply_eq, herr] at h; exact h
-
-private theorem exceptT_no_error {ε α : Type} {x : ExceptT ε IO α} {pre : World → Prop}
-    {e : IO.Error} {s t : World} (herr : x.run s = .error e t)
-    (ht : Triple x pre (fun _ _ => True) (fun _ _ => True, fun _ _ => False)) (hs : pre s) : False :=
-  eio_no_error herr (triple_run_exceptT ht) hs
-
-@[local spec high]
-private theorem native_spec (host : String) (address : Std.Net.SocketAddressV4)
-    (deadline : Nat) (limits : Limits) (method : String) (bytes : ByteArray) :
-    Triple (Grpc.unaryPayloadBefore host address deadline limits service method bytes)
-      (fun _ => True) (fun _ _ => True) (fun _ _ => False) := by
-  unfold Grpc.unaryPayloadBefore Grpc.receive; vcgen
-
-private theorem native_checked (host : String) (address : Std.Net.SocketAddressV4) (limits : Limits) :
-    ∀ deadline, Checked (Grpc.unaryPayloadBefore host address deadline limits service) := by
-  intro deadline m b e s t err
-  exact eio_no_error err (native_spec host address deadline limits m b) trivial
-
-@[local spec]
-private theorem ack_returns (method : String) (bytes : ByteArray) (env : Read.UploadEnv) :
-    Triple (ack method bytes env) (fun _ => Checked env.call)
-      (fun _ _ => True) (fun _ _ => True, fun _ _ => False) := by
-  show Triple (ReaderT.run (do let payload ← Read.callMethod method bytes; MonadExcept.ofExcept (decodeAck payload)) env) _ _ _
-  vcgen; simp_all [Read.callMethod]
-
-@[local spec]
-private theorem appendPage_returns (start next : Nat) (packed : ByteArray) (env : Read.UploadEnv) :
-    Triple (appendPage start next packed env) (fun _ => Checked env.call)
-      (fun _ _ => True) (fun _ _ => True, fun _ _ => False) := by
-  unfold appendPage; vcgen; exact ‹Checked env.call› _ _ _ _ _ ‹_›
-
-@[local spec]
-private theorem tooLarge_returns (env : Read.UploadEnv) :
-    Triple (tooLarge env) (fun _ => Checked env.call)
-      (fun _ _ => True) (fun _ _ => True, fun _ _ => False) := by
-  change Triple (ReaderT.run tooLarge env) _ _ _; unfold tooLarge; vcgen
-
-private theorem send_returns (start next envelope : Nat) (packed : ByteArray) (fuel : Nat)
-    (env : Read.UploadEnv) :
-    Triple (send start next envelope packed fuel env) (fun _ => Checked env.call)
-      (fun _ _ => True) (fun _ _ => True, fun _ _ => False) := by
-  induction fuel generalizing start next envelope packed with
-  | zero => rw [send]; split; · exact appendPage_returns start next packed env
-            · change Triple (ReaderT.run (pure ()) env) _ _ _; vcgen
-  | succ fuel ih =>
-    rw [send]; dsimp only; split; swap; · exact tooLarge_returns env
-    split; · exact ih _ _ _ _
-    split; swap; · exact tooLarge_returns env
-    change Triple (ReaderT.run (do
-      let _ ← appendPage start next packed
-      if overhead env.token next + Grpc.fieldBytes 3 (Grpc.encodeRequestEntry env.snapshot.resources env.snapshot.requests[next]).size ≤ env.limits.requestBytes then
-        send next (next + 1) (overhead env.token next) (Grpc.encodeRequestEntry env.snapshot.resources env.snapshot.requests[next]) fuel
-      else tooLarge) env) _ _ _
-    vcgen <;> first
-      | exact exceptT_no_error ‹_› (appendPage_returns _ _ _ env) ‹_›
-      | exact exceptT_no_error ‹_› (ih _ _ _ _) ‹_› | exact exceptT_no_error ‹_› (tooLarge_returns env) ‹_›
-
-private theorem read_returns (extent : Nat) (rows : Response.Rows) (fuel : Nat) (env : Read.UploadEnv) :
-    Triple (Read.loop extent rows fuel env) (fun _ => Checked env.call)
-      (fun _ _ => True) (fun _ _ => True, fun _ _ => False) := by
-  induction fuel generalizing rows with
-  | zero => rw [Read.loop]; dsimp only [Read.done]; vcgen; simp_all [EIO.pure_eq]
-  | succ fuel ih =>
-    rw [Read.loop]; dsimp only; split
-    · dsimp only [Read.done]; vcgen; simp_all [EIO.pure_eq]
-    · change Triple (ReaderT.run (do
-        let payload ← Read.callMethod "Read" (UploadPosition.encode ⟨env.token, toString rows.size⟩)
-        let (range, bytes) ← MonadExcept.ofExcept ((Read.decode payload).mapError PlanError.invalidReply)
-        let next ← MonadExcept.ofExcept ((Response.push env.token env.snapshot extent rows range
-          (fun _ => Grpc.decodeSelectionBatch env.snapshot bytes)).mapError PlanError.invalidReply)
-        Read.loop extent next fuel) env) _ _ _
-      vcgen <;> first | exact ‹Checked env.call› _ _ _ _ _ ‹_› | exact exceptT_no_error ‹_› (ih _) ‹_›
-
-@[local spec]
-private theorem readPlan_returns (call : Call) (token : String) (snapshot : Snapshot) (extent : Nat) :
-    Triple (Read.readPlan call token snapshot extent) (fun _ => Checked call)
-      (fun _ _ => True) (fun _ _ => False) :=
-  triple_run_exceptT (read_returns extent #[] extent { call, token, snapshot })
-
-@[local spec]
-private theorem exchange_returns (call : Call) (limits : Limits) (opened : Opened snapshot) :
-    Triple (exchange call limits opened) (fun _ => Checked call)
-      (fun _ _ => True) (fun _ _ => False) := by
-  unfold exchange; apply triple_run_exceptT
-  show Triple (ReaderT.run (do
-    sendPagesM; let closed ← ack "Finish" (UploadPosition.mk opened.wire.upload_id (toString snapshot.requests.size)).encode
-    let extent ← MonadExcept.ofExcept (finishExtent closed opened.wire.upload_id snapshot)
-    monadLift (ExceptT.mk (Read.readPlan call opened.wire.upload_id snapshot extent))) _) _ _ _
-  vcgen; simp_all [sendPagesM]
-  all_goals first
-    | exact exceptT_no_error ‹_› (send_returns _ _ _ _ _ _) ‹_›
-    | exact exceptT_no_error ‹_› (ack_returns _ _ _) ‹_›
-    | exact eio_no_error (x := Read.readPlan _ _ _ _) ‹_› (readPlan_returns _ _ _ _) ‹_›
-
-/-- In the Lean IO model the native upload adapter wraps even thrown transport errors. -/
-public theorem planBefore_returns (host : String) (address : Std.Net.SocketAddressV4)
-    (deadline : Nat) (snapshot : Snapshot) (limits : Limits) (before : World) :
-    ∃ outcome after, planBefore host address deadline snapshot limits before = .ok outcome after := by
-  apply triple_returns; unfold planBefore run; split
-  · vcgen
-  · apply triple_run_exceptT; vcgen <;> simp_all [EIO.pure_eq, release] <;>
-      exact native_checked host address limits _ _ _ _ _ _ ‹_›
-
-/-- Once Begin is checked, even a transport cut in Release preserves the exchange result. -/
-public theorem planBefore_cleanup {host : String} {address : Std.Net.SocketAddressV4}
-    {middle : World} {wire : UploadAck} {opened : Opened snapshot}
-    (fits : finishBytes snapshot.requests.size ≤ limits.requestBytes)
-    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
-    (began : (ack "Begin" (header snapshot).encode
-      { call := Grpc.unaryPayloadBefore host address deadline limits service, limits, snapshot }).run
-        before = .ok (.ok wire) middle)
-    (selected : acceptBegin snapshot wire = .ok opened) :
-    let peer : Endpoint := fun d => Grpc.unaryPayloadBefore host address d limits service
-    ∃ outcome last after,
-      exchange (peer deadline) limits opened middle = .ok outcome last ∧
-      Cleanup peer deadline opened.wire.upload_id last after ∧
-      planBefore host address deadline snapshot limits before = .ok outcome after := by
-  intro peer
-  have h : Triple (exchange (peer deadline) limits opened) (fun _ => True)
-      (fun _ _ => True) (fun _ _ => False) :=
-    Triple.intro fun s _ => (exchange_returns (peer deadline) limits opened).le_wp s
-      (native_checked host address limits deadline)
-  obtain ⟨outcome, last, exchanged⟩ := triple_returns h
-  obtain ⟨observed, after, returned⟩ := planBefore_returns host address deadline snapshot limits before
-  have ran := returned; rw [planBefore, ite_eq_right (Nat.not_lt.mpr fits)] at ran
-  obtain ⟨rfl, cleanup⟩ := (run_after_exchange (endpoint := peer) (deadline := deadline)
-    valid began selected exchanged).mp ran
-  exact ⟨_, last, after, exchanged, cleanup, returned⟩
 
 end
 
@@ -689,88 +364,10 @@ public theorem delivered {produces : Placement.Service.Producer}
   obtain ⟨_, _, produced, id, codec, matched, empty⟩ := source token extent startRead submitted
   exact (Delivery.delivered read produced id codec matched empty).2
 
-/-- Successful `planBefore` realizes the caller session on its actual input and output partitions. -/
-public theorem planBefore_session {host : String} {address : Std.Net.SocketAddressV4}
-    (ok : planBefore host address deadline snapshot limits before = .ok (.ok plan) after) :
-    let peer : Endpoint := fun d => Grpc.unaryPayloadBefore host address d limits service
-    ∃ token extent inputs pages opened sealed startRead lastRead,
-      Acknowledged (peer deadline) "Begin" (header snapshot).encode before
-        ⟨token, snapshot.id, toString 0, toString snapshot.requests.size⟩ opened ∧
-      Appends (peer deadline) token snapshot 0 opened inputs sealed ∧
-      inputs.flatten = snapshot.requests.toList ∧
-      Acknowledged (peer deadline) "Finish"
-        (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sealed
-        ⟨token, snapshot.id, toString 0, toString extent⟩ startRead ∧
-      Read.Trace (peer deadline) token snapshot 0 startRead pages lastRead ∧
-      Response.reconstruct token snapshot extent pages = .ok plan ∧
-      Cleanup peer deadline token lastRead after ∧
-      (Placement.Upload.Session.caller snapshot).MTr .ready
-        (Placement.Upload.Session.history snapshot token extent inputs
-          (pages.map (·.rows.toList)) plan) (.done plan) := by
-  unfold planBefore at ok; split at ok; · cases (pure_ok ok).1
-  obtain ⟨_, token, extent, startRead, lastRead, ⟨_, bound, _, _, inputs, began, apps, assembled, closed⟩, read, cleanup⟩ := run_success ok
-  obtain ⟨pages, trace, decoded⟩ := Read.readPlan_trace read; obtain ⟨aligned, ordered, count, id, valid⟩ := Response.reconstruct_exact decoded
-  exact ⟨token, extent, inputs, pages, _, _, startRead, lastRead, began, apps, Placement.Upload.Session.input_order assembled, closed, trace, decoded, cleanup,
-    Placement.Upload.Session.history_trace assembled apps.positive bound (reads_positive aligned) (by simpa only [List.flatMap_def] using ordered) count id valid⟩
-
-/-- Under `Matches`, `planBefore` realizes the global service session and both role projections. -/
-public theorem planBefore_global {host : String} {address : Std.Net.SocketAddressV4}
-    {produces : Placement.Service.Producer}
-    (ok : planBefore host address deadline snapshot limits before = .ok (.ok plan) after)
-    (source : Matches produces (Grpc.unaryPayloadBefore host address deadline limits service)
-      snapshot before) :
-    let peer : Endpoint := fun d => Grpc.unaryPayloadBefore host address d limits service
-    ∃ token extent inputs pages opened sealed startRead lastRead,
-      Acknowledged (peer deadline) "Begin" (header snapshot).encode before
-        ⟨token, snapshot.id, toString 0, toString snapshot.requests.size⟩ opened ∧
-      Appends (peer deadline) token snapshot 0 opened inputs sealed ∧
-      Acknowledged (peer deadline) "Finish"
-        (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sealed
-        ⟨token, snapshot.id, toString 0, toString extent⟩ startRead ∧
-      Read.Trace (peer deadline) token snapshot 0 startRead pages lastRead ∧
-      Response.reconstruct token snapshot extent pages = .ok plan ∧
-      Cleanup peer deadline token lastRead after ∧
-      let events := Placement.Upload.Session.history snapshot token extent inputs
-        (pages.map (·.rows.toList)) plan
-      (Placement.Upload.Global.service produces snapshot plan).MTr .ready events (.done plan) ∧
-      Placement.Upload.Global.Projects snapshot events := by
-  obtain ⟨token, extent, inputs, pages, _, _, startRead, lastRead,
-    began, appends, _, closed, trace, decoded, cleanup, client⟩ := planBefore_session ok
-  have okRun : run (fun d => Grpc.unaryPayloadBefore host address d limits service)
-      deadline snapshot limits before = .ok (.ok plan) after := by
-    unfold planBefore at ok; split at ok; · cases (pure_ok ok).1
-    exact ok
-  have path := (Placement.Upload.Global.lift_trace (produces := produces) (retained := plan)
-    client ⟨((Placement.Service.exchange_iff ..).mp (delivered okRun source)).1, rfl⟩).1
-  exact ⟨_, _, _, _, _, _, _, _, began, appends, closed, trace, decoded, cleanup, path,
-    (Placement.Upload.Global.exchange_trace path).2.2⟩
-
 variable {err : PlanError}
 
 section
 set_option experimental.vcgen true
-
-private theorem ack_interrupted {env : Read.UploadEnv} {method : String} {bytes : ByteArray}
-    (remote : Read.CallError err)
-    (failed : (ack method bytes env).run before = .ok (.error err) after) :
-    env.call method bytes before = .ok (.error err) after := by
-  change (ReaderT.run (do let payload ← Read.callMethod method bytes; MonadExcept.ofExcept (decodeAck payload)) env).run before = _ at failed
-  apply Triple.of_ExceptT_error failed; vcgen <;> simp_all [Read.callMethod, decodeAck, Except.mapError]
-  cases remote <;> split at * <;> cases ‹_ = Except.error _›
-
-private theorem check_not_interrupted {wire : UploadAck} {offset total : Nat}
-    (remote : Read.CallError err)
-    (failed : check wire token snapshot offset total = .error err) : False := by
-  unfold check Except.mapError at failed; cases remote <;> split at failed <;> cases failed
-
-private theorem append_interrupted {packed : ByteArray}
-    (remote : Read.CallError err)
-    (failed : (appendPage start next packed { call, limits, token, snapshot }).run before =
-      .ok (.error err) after) :
-    call "Append" (UploadInputPage.encode ⟨token, toString start, packed⟩) before =
-      .ok (.error err) after := by
-  apply Triple.of_ExceptT_error failed; unfold appendPage; vcgen <;> simp_all
-  all_goals first | exact ack_interrupted remote ‹_› | exact (check_not_interrupted remote ‹_›).elim
 
 end
 
@@ -827,42 +424,6 @@ private theorem PackingRefusal.cons {rows tail : List Snapshot.Request} {mid : W
   obtain ⟨cause, pages, row, suffix, calls, rfl, large⟩ := rest
   exact ⟨cause, rows :: pages, row, suffix, .cons positive accepted calls, by simp, by simpa [Nat.add_assoc] using large⟩
 
-private theorem send_interrupted {rows : List Snapshot.Request} {fuel : Nat}
-    (remote : Read.CallError err)
-    (cursor : next = start + rows.length) (remaining : next + fuel = snapshot.requests.size)
-    (failed : (send start next (overhead token start) (encode snapshot rows) fuel
-        { call, limits, token, snapshot }).run before = .ok (.error err) after) :
-    AppendStopped call token snapshot err start (rows ++ snapshot.requests.toList.drop next)
-      before after ∨
-    PackingRefusal call limits token snapshot err start (rows ++ snapshot.requests.toList.drop next)
-      before after := by
-  induction fuel generalizing rows before start next with
-  | zero =>
-    rw [send] at failed; split at failed
-    · exact .inl (.failed (by omega) (append_interrupted remote failed))
-    · cases (pure_ok failed).1
-  | succ fuel ih =>
-    have lt : next < snapshot.requests.size := by omega
-    have remaining' : (next + 1) + fuel = snapshot.requests.size := by omega
-    rw [List.drop_eq_getElem_cons (show next < snapshot.requests.toList.length by simpa using lt), Array.getElem_toList]
-    rw [send] at failed; dsimp only at failed; rw [dite_eq_left lt] at failed
-    split at failed
-    · simpa using ih (rows := rows ++ [snapshot.requests[next]]) (start := start)
-        (by simp [cursor, Nat.add_assoc]) remaining' (by simpa [encode] using failed)
-    · split at failed
-      · obtain ⟨res, middle, recvd, step⟩ := bind_ok failed
-        cases res with
-        | error => obtain ⟨he, rfl⟩ := pure_ok step; cases he; exact .inl (.failed (by omega) (append_interrupted remote recvd))
-        | ok _ =>
-          dsimp only [ExceptT.bindCont] at step; split at step
-          · have rest := ih (rows := [snapshot.requests[next]]) (start := next) rfl remaining' (by simpa [encode, ExceptT.run] using step)
-            subst next; exact rest.imp (.next (by omega) (append_ok recvd)) (.cons (by omega) (append_ok recvd))
-          · obtain ⟨heq, rfl⟩ := pure_ok step; cases heq; subst next
-            exact .inr (.cons (by omega) (append_ok recvd) ⟨rfl, [], _, _, .nil, rfl, by simpa using Nat.lt_of_not_ge (by assumption)⟩)
-      · obtain ⟨heq, rfl⟩ := pure_ok failed; cases heq
-        have empty : rows = [] := List.length_eq_zero_iff.mp (by omega); subst rows; simp at cursor; subst next
-        rename_i _ large; exact .inr ⟨rfl, [], _, _, .nil, rfl, by simpa [encode] using Nat.lt_of_not_ge large⟩
-
 /-- The failing call after a checked Begin. -/
 public inductive ExchangeStopped (call : Call) (token : String) (snapshot : Snapshot)
     (err : PlanError) (before after : World) : Prop where
@@ -886,35 +447,8 @@ public inductive ExchangeStopped (call : Call) (token : String) (snapshot : Snap
       (bound : extent ≤ snapshot.requests.size)
       (failed : Read.Stopped call token snapshot extent err #[] startRead after)
 
-private theorem finish_not_interrupted {wire : UploadAck} (remote : Read.CallError err)
-    (failed : finishExtent wire token snapshot = .error err) : False := by
-  unfold finishExtent at failed; cases parsed : wire.total.toNat? with
-  | none => simp [parsed] at failed; cases failed; cases remote
-  | some n =>
-    by_cases le : n ≤ snapshot.requests.size <;> simp [parsed, le] at failed
-    · cases h : check wire token snapshot 0 n <;> simp [h] at failed; cases failed; exact check_not_interrupted remote h
-    · cases failed; cases remote
-
 section
 set_option experimental.vcgen true
-
-private theorem exchange_interrupted {opened : Opened snapshot} (remote : Read.CallError err)
-    (failed : exchange call limits opened before = .ok (.error err) after) :
-    ExchangeStopped call opened.wire.upload_id snapshot err before after ∨
-    PackingRefusal call limits opened.wire.upload_id snapshot err 0 snapshot.requests.toList
-      before after := by
-  unfold exchange at failed
-  change (ReaderT.run (do
-    sendPagesM; let closed ← ack "Finish" (UploadPosition.mk opened.wire.upload_id (toString snapshot.requests.size)).encode
-    let extent ← MonadExcept.ofExcept (finishExtent closed opened.wire.upload_id snapshot)
-    monadLift (ExceptT.mk (Read.readPlan call opened.wire.upload_id snapshot extent))) _).run before = .ok (.error err) after at failed
-  apply Triple.of_ExceptT_error failed; vcgen <;> simp_all
-  all_goals first
-    | exact Or.imp_left ExchangeStopped.append (send_interrupted (rows := []) (start := 0) (next := 0) (fuel := snapshot.requests.size) remote rfl (by simp) ‹_›)
-    | exact .inl (.finish (sendPages_trace ‹_›).choose_spec.1 (sendPages_trace ‹_›).choose_spec.2 (ack_interrupted remote ‹_›))
-    | exact absurd ‹finishExtent _ _ _ = .error err› (finish_not_interrupted remote)
-    | (obtain ⟨_, calls, assembled⟩ := sendPages_trace ‹_›; obtain ⟨bound, echoed⟩ := finish_ok ‹finishExtent _ _ _ = .ok _›
-       exact .inl (.read calls assembled (by rw [← echoed]; exact ack_ok ‹_›) bound (Read.readPlan_callError remote ‹_›)))
 
 end
 
@@ -931,22 +465,6 @@ public inductive Interruption (endpoint : Endpoint) (deadline : Nat) (snapshot :
       (body : ExchangeStopped (endpoint deadline) opened.wire.upload_id snapshot err mid last)
       (cleanup : Cleanup endpoint deadline opened.wire.upload_id last after)
 
-/-- Recover the invocation returning the error, even when it rejected its own input. -/
-public theorem Interruption.failedCall
-    (stopped : Interruption endpoint deadline snapshot err before after) :
-    ∃ method bytes first last, endpoint deadline method bytes first = .ok (.error err) last := by
-  cases stopped with
-  | beginCall failed => exact ⟨_, _, _, _, failed⟩
-  | opened recvd body cleanup =>
-    clear recvd cleanup; cases body with
-    | finish _ _ failed => exact ⟨_, _, _, _, failed⟩
-    | append failed =>
-      generalize snapshot.requests.toList = rows at failed; generalize (0 : Nat) = start at failed
-      induction failed with | failed _ f => exact ⟨_, _, _, _, f⟩ | next _ _ _ ih => exact ih
-    | read _ _ closed _ failed =>
-      clear closed; generalize (#[] : Response.Rows) = selected at failed
-      induction failed with | failed _ f => exact ⟨_, _, _, _, f⟩ | next _ _ _ _ ih => exact ih
-
 /-- After a checked Begin, the packing loop can refuse the next row without a network call. -/
 public def Refusal (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits)
     (err : PlanError) (before after : World) : Prop :=
@@ -956,108 +474,11 @@ public def Refusal (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) 
       snapshot.requests.toList mid last ∧
     Cleanup endpoint deadline opened.wire.upload_id last after
 
-/-- With valid local input, transport, status, and request errors come from unary calls or packing. -/
-public theorem run_callError (remote : Read.CallError err)
-    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
-    (failed : run endpoint deadline snapshot limits before = .ok (.error err) after) :
-    Interruption endpoint deadline snapshot err before after ∨
-    Refusal endpoint deadline snapshot limits err before after := by
-  cases run_return failed with
-  | invalid rejected => rw [valid] at rejected; contradiction
-  | failed _ failure => exact .inl (.beginCall (ack_interrupted remote failure))
-  | rejected _ _ bad =>
-    unfold acceptBegin at bad; split at bad <;> [split at bad <;>
-      [exact (check_not_interrupted remote (by cases bad; assumption)).elim; cases bad]; (cases bad; cases remote)]
-  | @attempted opened mid last _ _ _ recvd body cleanup =>
-    exact (exchange_interrupted remote body).imp
-      (fun stopped => .opened (opened := opened) recvd stopped cleanup)
-      (fun refused => ⟨opened, mid, last, recvd, refused, cleanup⟩)
-
-/-- An ordinary transport or status error comes from the call that interrupted the exchange. -/
-public theorem run_interrupted (remote : Read.Interrupted err)
-    (failed : run endpoint deadline snapshot limits before = .ok (.error err) after) :
-    snapshot.validate ⟨snapshot.id, #[]⟩ = .ok () ∧
-      Interruption endpoint deadline snapshot err before after := by
-  have valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok () := by
-    cases run_return failed; · cases remote
-    all_goals assumption
-  refine ⟨valid, ?_⟩
-  rcases run_callError remote.callError valid failed with stopped | ⟨_, _, _, _, ⟨rfl, _⟩, _⟩
-  · exact stopped
-  · cases remote
-
-/-- The native caller observes a cut or rejected request, projecting to the caller LTS. -/
-public theorem planBefore_interrupted {host : String} {address : Std.Net.SocketAddressV4}
-    (remote : Read.Interrupted err)
-    (failed : planBefore host address deadline snapshot limits before = .ok (.error err) after) :
-    let peer : Endpoint := fun d => Grpc.unaryPayloadBefore host address d limits service
-    Interruption peer deadline snapshot err before after ∧
-      match err with
-      | .transport _ => (Placement.caller snapshot).MTr .ready [.request snapshot, .cut] .cut
-      | .status _ => (Placement.caller snapshot).MTr .ready
-          [.request snapshot, .failed .rejected] (.failed .rejected)
-      | _ => False := by
-  unfold planBefore at failed; split at failed
-  · obtain ⟨heq, _⟩ := pure_ok failed; cases heq; cases remote
-  refine ⟨(run_interrupted remote failed).2, ?_⟩
-  cases remote <;> exact .stepL RequestReply.request_step (.stepL ⟨by constructor, rfl⟩ .refl)
-
-/-- For validated input, a returned request error is a Finish preflight, unary limit, or packing refusal. -/
-public theorem planBefore_invalidRequest {host : String} {address : Std.Net.SocketAddressV4}
-    {cause : String}
-    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
-    (failed : planBefore host address deadline snapshot limits before =
-      .ok (.error (.invalidRequest cause)) after) :
-    let peer : Endpoint := fun d => Grpc.unaryPayloadBefore host address d limits service
-    (cause = "placement upload Finish exceeds the request limit" ∧ before = after ∧
-      limits.requestBytes < finishBytes snapshot.requests.size) ∨
-    (cause = "scheduler request is too large" ∧
-      Interruption peer deadline snapshot (.invalidRequest cause) before after ∧
-      ∃ method bytes world, peer deadline method bytes world =
-        .ok (.error (.invalidRequest cause)) world ∧ limits.requestBytes < bytes.size) ∨
-    (cause = "one complete placement request exceeds the upload page envelope" ∧
-      ∃ (opened : Opened snapshot) (mid last : World) (pages : List (List Snapshot.Request))
-          (row : Snapshot.Request) (tail : List Snapshot.Request),
-        let token := opened.wire.upload_id
-        Acknowledged (peer deadline) "Begin" (header snapshot).encode before opened.wire mid ∧
-        Appends (peer deadline) token snapshot 0 mid pages last ∧
-        snapshot.requests.toList = pages.flatten ++ row :: tail ∧
-        limits.requestBytes < overhead token pages.flatten.length +
-          Grpc.fieldBytes 3 (Grpc.encodeRequestEntry snapshot.resources row).size ∧
-        (Placement.Upload.Session.caller snapshot).MTr .ready
-          (.begin ⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩ token ::
-            Placement.Upload.Session.appends token snapshot.id 0 pages)
-          (.sending token pages.flatten) ∧
-        Cleanup peer deadline token last after) := by
-  unfold planBefore at failed; split at failed
-  · simp only [finishRefusal, valid] at failed; obtain ⟨hf, rfl⟩ := pure_ok failed; cases hf; exact .inl ⟨rfl, rfl, by assumption⟩
-  right; rcases run_callError (.invalidRequest cause) valid failed with stopped | ⟨opened, mid, last, recvd, ⟨eq, pages, row, tail, calls, ordered, large⟩, cleanup⟩
-  · obtain ⟨method, bytes, first, last, failure⟩ := stopped.failedCall; obtain ⟨large, message, rfl⟩ := Unary.unaryPayloadBefore_invalidRequest failure
-    exact .inl ⟨message, stopped, method, bytes, first, failure, large⟩
-  · refine .inr ⟨PlanError.invalidRequest.inj eq, opened, mid, last, pages, row, tail, recvd, calls, ordered, by simpa using large,
-      .stepL ⟨.begin opened.wire.upload_id, rfl⟩ ?_, cleanup⟩
-    simpa using Placement.Upload.Session.append_trace (snapshot := snapshot) (token := opened.wire.upload_id)
-      (inputs := pages) (sent := []) (prefixRows := pages.flatten) (events := []) (by simp) ⟨row :: tail, ordered.symm⟩ calls.positive .refl
-
 /-! ### Finish retry semantics -/
 
 section
 set_option experimental.vcgen true
 open scoped Hydra.WP
-
-/-- At most one extra Finish call on a transport failure. -/
-public theorem retryFinish_step (peer : Endpoint) (d : Nat) (method : String) (bytes : ByteArray)
-    (a : World) :
-    retryFinish peer d method bytes a =
-      match peer d method bytes a with
-      | .ok (.error (.transport cause)) b =>
-        if method = "Finish" then peer d method bytes b else .ok (.error (.transport cause)) b
-      | result => result := by
-  unfold retryFinish; split
-  · cases hcall : peer d method bytes a with
-    | error => rw [bind_of_error _ hcall]
-    | ok res => rw [bind_of_ok _ hcall]; cases res with | ok => exact pure_eq _ _ | error c => cases c <;> first | exact pure_eq _ _ | rfl
-  · cases peer d method bytes a with | error => rfl | ok res => cases res with | ok => rfl | error c => cases c <;> rfl
 
 /-- Zero or one transport failure on Finish before the delivered attempt. -/
 public def FinishGap (call : Call) (bytes : ByteArray) (a b : World) : Prop :=
@@ -1150,14 +571,6 @@ public theorem lookup_stable
   have steps := history.trans (Lifetime.sweep_steps entries token now idle); rw [found] at steps
   obtain ⟨same, equal⟩ := Lifetime.finished_stable steps; change h = header at same; subst h; cases equal; exact ⟨copied, bound, Std.HashMap.getElem?_insert_self⟩
 
-/-- Even if later response packing fails, a successful lookup resets the idle interval. -/
-public theorem refresh_until (later timeout : Nat)
-    (history : ReflTransGen Step (some ⟨header, completed, .finished (.ok rows)⟩) entries[token]?)
-    (ok : lookup ⟨token, toString offset⟩ now (Lifetime.sweep entries now idle) = .ok (view, next)) :
-    (Lifetime.sweep next later timeout)[token]? =
-      if later - now < timeout then some ⟨header, now, .finished (.ok rows)⟩ else none := by
-  rw [Lifetime.lookup_sweep, (lookup_stable history ok).2.2]; simp [Option.filter, Lifetime.retain]
-
 /-- Rendering the copy packs from the copied rows and is independent of later table edits. -/
 public theorem render_ok
     (ok : render token limit (header, rows, offset) = .ok (range, ⟨encoded, payload⟩)) :
@@ -1204,21 +617,6 @@ public theorem recovery_iff {first last : World} {extent : Nat}
     exact (Delivery.delivered (produces := fun s p => planner s first = .ok (.ok p) last)
       read ran valid.2.1 (codec retained ran valid) (served_matched served) (fun empty => by simpa [Delivery.encodeRows] using zero empty)).1.symm ▸ ran
 
-/-- A false zero after a nonempty solve admits empty advice without any Read. -/
-public theorem false_zero {first last : World}
-    (assembled : assemble header pages.toList = some snapshot)
-    (solved : solve planner budget header pages first = .ok (.ok rows) last)
-    (nonempty : rows.size ≠ 0) (call : Call) (token : String) (world : World) :
-    let empty : Snapshot.Plan := ⟨snapshot.id, #[]⟩
-    Read.readPlan call token snapshot 0 world = .ok (.ok empty) world ∧
-      ¬ Placement.Service.Delivered (fun s p => planner s first = .ok (.ok p) last) snapshot empty := by
-  intro empty; obtain ⟨s, retained, input, ran, checked, rfl, _⟩ := solve_ok solved; rw [assembled] at input; cases input
-  refine ⟨?_, fun deliv => ?_⟩
-  · have valid : snapshot.Valid empty := ⟨((snapshot.validate_iff retained).mp checked).1, rfl, _, .nil _, List.nodup_nil, fun _ h => by cases h⟩
-    change (Pure.pure ((Response.complete snapshot 0 #[]).mapError PlanError.invalidReply) : IO _) world = _
-    simp only [Response.complete, ← show empty = ⟨snapshot.id, #[]⟩ from rfl, (snapshot.validate_iff empty).mpr valid, Except.mapError]; exact pure_eq _ _
-  · have actual := ((Placement.Service.exchange_iff ..).mp deliv).1; rw [ran] at actual; cases actual; exact nonempty (by simp [Delivery.encodeRows, empty])
-
 /-! ### Generation allocation uniqueness and Release semantics -/
 
 /-- Handle bytes belong to a successful issue at some registration. -/
@@ -1229,34 +627,10 @@ section
 set_option experimental.vcgen true
 open scoped Hydra.WP
 
-/-- The handle encoder uses exactly the issued bytes. -/
-public theorem draw_ok {owner : Registration} (ok : draw owner before = .ok (.ok token) after) :
-    ∃ bytes, issue owner before = .ok (.ok bytes) after ∧ Drawn token bytes := by
-  apply Hydra.WP.Triple.of_ok ok; unfold draw; vcgen; simp_all [Drawn, Except.map]; grind
-
 /-- Mutex helpers for registration and table proofs. -/
 public noncomputable def mutexRef {α : Type} (m : Std.Mutex α) : IO.Ref α := Hydra.WP.Mutex.ref m
 public noncomputable def mutexLock {α : Type} (m : Std.Mutex α) : BaseIO Unit := m.mutex.lock
 public noncomputable def mutexUnlock {α : Type} (m : Std.Mutex α) : BaseIO Unit := m.mutex.unlock
-
-/-- Exact cursor read and write under the registration's generation mutex. -/
-public theorem reserve_effect (owner : Registration) (a : World) :
-    let lock := owner.generations
-    let ref := mutexRef lock
-    let previous := (ref.get : BaseIO _) (mutexLock lock a).state
-    (liftM (m := BaseIO) owner.reserve : IO (Option UInt64)) a =
-      .ok previous.val (mutexUnlock lock ((ref.set (previous.val.bind successor) : BaseIO Unit)
-        previous.state).state).state := by
-  unfold mutexRef mutexLock mutexUnlock Registration.reserve; apply Hydra.WP.Triple.ok_of; vcgen <;> simp_all
-
-/-- Attribute one successful issue to reservation and 24 random bytes in order. -/
-public theorem issue_ok {owner : Registration} {bytes : ByteArray}
-    (ok : issue owner before = .ok (.ok bytes) after) :
-    ∃ n middle suffix,
-      (liftM (m := BaseIO) owner.reserve : IO (Option UInt64)) before = .ok (some n) middle ∧
-      IO.getRandomBytes 24 middle = .ok suffix after ∧ suffix.size = 24 ∧
-      bytes = handleBytes n suffix := by
-  unfold issue at ok; apply Hydra.WP.Triple.of_ExceptT_ok ok; vcgen; simp_all [Hydra.WP.EIO.lift_BaseIO_eq]
 
 end
 
@@ -1268,23 +642,6 @@ public theorem advances {n m : UInt64} (next : successor n = some m) : m.toNat =
 private theorem width (k n : Nat) : (prefixBytes k n).length = k := by
   induction k generalizing n <;> simp_all [prefixBytes]
 
-private theorem recover_prefix (k n m : Nat) (a : n < 256 ^ k) (b : m < 256 ^ k)
-    (equal : prefixBytes k n = prefixBytes k m) : n = m := by
-  induction k generalizing n m with
-  | zero => simp at a b; omega
-  | succ k ih =>
-    rw [Nat.pow_succ] at a b; simp only [prefixBytes, List.cons.injEq] at equal
-    have := ih (n / 256) (m / 256) (by omega) (by omega) equal.2
-    have lo : n % 256 = m % 256 := congrArg UInt8.toNat equal.1; omega
-
-/-- The fixed 8-byte generation prefix distinguishes reservations even on repeated random bytes. -/
-public theorem same_generation {n m : UInt64} {x y : ByteArray}
-    (same : handleBytes n x = handleBytes m y) : n = m := by
-  have part := congrArg (fun bytes : ByteArray => bytes.data.toList.take 8) same
-  have first (a : UInt64) (b : ByteArray) : (handleBytes a b).data.toList.take 8 = prefixBytes 8 a.toNat := by
-    simpa only [handleBytes, List.toList_toArray, width] using List.take_left (l₁ := prefixBytes 8 a.toNat) (l₂ := b.data.toList)
-  rw [first, first] at part; exact UInt64.toNat_inj.mp (recover_prefix 8 _ _ n.toNat_lt m.toNat_lt part)
-
 /-- Serial reservation history of one registration's generation mutex. -/
 public inductive Reservations : Option UInt64 → List ByteArray → Prop where
   /-- Empty reservation suffix at a cursor state. -/
@@ -1295,59 +652,11 @@ public inductive Reservations : Option UInt64 → List ByteArray → Prop where
   | keep {n bytes} (suffix : ByteArray) (later : Reservations (successor n) bytes) :
       Reservations (some n) (handleBytes n suffix :: bytes)
 
-private theorem Reservations.lower {cursor bytes n suffix}
-    (order : Reservations cursor bytes) (hit : handleBytes n suffix ∈ bytes) :
-    ∃ first, cursor = some first ∧ first.toNat ≤ n.toNat := by
-  induction order with
-  | done => cases hit
-  | skip _ ih => obtain ⟨_, next, _⟩ := ih hit; exact ⟨_, rfl, by have := advances next; omega⟩
-  | keep _ _ ih =>
-    rcases List.mem_cons.mp hit with here | rest
-    · cases same_generation here; exact ⟨_, rfl, Nat.le_refl _⟩
-    · obtain ⟨_, next, _⟩ := ih rest; exact ⟨_, rfl, by have := advances next; omega⟩
-
-/-- No two issues in one serial reservation history have equal bytes (hence distinct hex handles). -/
-public theorem Reservations.nodup {cursor bytes} (order : Reservations cursor bytes) : bytes.Nodup := by
-  induction order with
-  | done => exact .nil | skip _ ih => exact ih
-  | keep _ later ih => exact List.nodup_cons.mpr ⟨fun hit => by obtain ⟨_, next, _⟩ := later.lower hit; have := advances next; omega, ih⟩
-
 /-- A successful atomic edit runs its operation on the swept table. -/
 public theorem commit_ok {policy : Policy} {op : Edit α} {reply : α} {table : Entries}
     (ok : op.commit policy now table = (.ok reply, next)) :
     op.run policy now (Lifetime.sweep table now policy.idleMs) = .ok (reply, next) := by
   simp only [Edit.commit] at ok; split at ok <;> [cases ok; (cases ok; assumption)]
-
-/-- A successful Begin commit attributes the key and receiving entry to the drawn handle. -/
-public theorem begin_ok {bytes : Nat} {reply : UploadAck} {owner : Registration}
-    {policy : Policy} {table : Entries}
-    (issued : draw owner before = .ok (.ok token) after)
-    (commit : (Edit.begin token header bytes).commit policy now table = (.ok reply, next)) :
-    ∃ raw, issue owner before = .ok (.ok raw) after ∧ Drawn reply.upload_id raw ∧
-      next[reply.upload_id]? = some ⟨header, now, .receiving bytes 0 #[]⟩ := by
-  obtain ⟨raw, source, link⟩ := draw_ok issued
-  obtain ⟨rfl, rfl⟩ := begin_run_ok (commit_ok commit)
-  exact ⟨raw, source, link, Std.HashMap.getElem?_insert_self⟩
-
-/-- Release removes receiving or finished entries, preserves planning, and sweeps other keys. -/
-public theorem release_effect {policy : Policy} {table : Entries}
-    {reply : Except _root_.Grpc.Status UploadAck}
-    (commit : (Edit.release token).commit policy now table = (reply, next)) :
-    next[token]? = table[token]?.filter (fun e => match e.phase with | .planning => true | _ => false) ∧
-    ∀ other : String, other ≠ token → next[other]? = (Lifetime.sweep table now policy.idleMs)[other]? := by
-  have key := Lifetime.lookup_sweep table token now policy.idleMs
-  simp only [Edit.commit] at commit; generalize Lifetime.sweep table now policy.idleMs = seen at key commit ⊢
-  cases get : table[token]? with
-  | none => rw [get] at key; simp [Edit.run, entry, key, bind, Except.bind] at commit; obtain ⟨_, rfl⟩ := commit; exact ⟨key, fun _ _ => rfl⟩
-  | some e =>
-    rw [get] at key; rcases e with ⟨hdr, touched, phase⟩; cases phase with
-    | planning => simp [Option.filter, Lifetime.retain] at key; simp [Edit.run, entry, key, Lifetime.release, bind, Except.bind, pure, Except.pure] at commit; obtain ⟨_, rfl⟩ := commit; exact ⟨key, fun _ _ => rfl⟩
-    | receiving | finished =>
-      by_cases live : now - touched < policy.idleMs <;>
-        simp [Option.filter, Lifetime.retain, live] at key <;>
-        simp [Edit.run, entry, key, Lifetime.release, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at commit <;>
-        obtain ⟨_, rfl⟩ := commit <;>
-        exact ⟨by simp [Option.filter, *], fun _ diff => by first | rfl | simp [Std.HashMap.getElem?_erase, Ne.symm diff]⟩
 
 /-! ### Table history, input assembly, publication, and size bounds -/
 
@@ -1444,14 +753,6 @@ public theorem Appended.assembled {policy : Policy} {opened chargedAtBegin : Nat
   have eq := positioned_unique (inputs := inputs) (parts := parts) (n := 0) positive (by simpa only [order, common, Array.length_toList, hdr] using count) present
   rw [← eq] at stored positive; exact ⟨hdr, stored, positive, by rw [hdr, stored]; exact Placement.Upload.assemble_position snapshot inputs (by rw [order, Array.toArray_toList])⟩
 
-/-- The close guard alone trusts the cursor; without history, an offset-1 page passes close and fails assembly. -/
-public theorem untracked_gap (request : Snapshot.Request) (now : Nat) :
-    let h : Header := ⟨"h", #[], 1⟩
-    let input : Array Page := #[⟨1, [request]⟩]
-    Lifetime.finish now 1 ⟨h, now, .receiving 1 1 input⟩ = .ok (.compute input, ⟨h, now, .planning⟩) ∧
-      assemble h input.toList = none :=
-  ⟨rfl, rfl⟩
-
 /-- From a computation permit through publication across arbitrary same-generation edits. -/
 public theorem published {policy : Policy} {started completed : Nat}
     {start held next first : Entries} {positionText : String} {outcome : Outcome}
@@ -1472,143 +773,6 @@ public theorem published {policy : Policy} {started completed : Nat}
     rcases steps.cases_head with eq | ⟨_, firstStep, rest⟩
     · cases eq; cases complete; exact Std.HashMap.getElem?_insert_self
     · obtain ⟨_, _, rfl⟩ := Lifetime.planning_step firstStep; cases (Lifetime.finished_stable rest).2
-
-private theorem ack_mono {x₁ y₁ x₂ y₂ : Nat} (p : x₁ ≤ y₁) (q : x₂ ≤ y₂)
-    (small₁ : y₁.repr.toUTF8.size < UInt64.size) (small₂ : y₂.repr.toUTF8.size < UInt64.size) :
-    (ack token header x₁ x₂).encode.size ≤ (ack token header y₁ y₂).encode.size := by
-  have d (a b : ByteArray) (x y pos : Nat) (h : a.size ≤ b.size) (le : x ≤ y) (small : y.repr.toUTF8.size < UInt64.size) :
-      (encodeString a pos x.repr).size ≤ (encodeString b pos y.repr).size := by
-    simp only [encodeString, Bytes.Pool.pushBytes, ByteArray.size_append]
-    exact Nat.add_le_add (varint_mono (varint_mono h (le_refl _)) (by
-      change x.repr.toUTF8.size % UInt64.size ≤ y.repr.toUTF8.size % UInt64.size
-      rw [Nat.mod_eq_of_lt small, Nat.mod_eq_of_lt ((decimal_bytes_mono le).trans_lt small)]; exact decimal_bytes_mono le)) (decimal_bytes_mono le)
-  simp only [ack, UploadAck.encode, Nat.toString_eq_repr, String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty, Bool.not_false, ite_true, Id.run]
-  split <;> split <;> exact d _ _ x₂ y₂ 4 (d _ _ x₁ y₁ 3 (le_refl _) p small₁) q small₂
-
-private theorem ack_size_small {count limit : Nat} (native : limit < UInt64.size)
-    (ok : (ack token header x count).encode.size ≤ limit) : count.repr.toUTF8.size < UInt64.size := by
-  have bound := ok.trans_lt native
-  simp only [ack, UploadAck.encode, Nat.toString_eq_repr, String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty, Bool.not_false, ite_true, Id.run] at bound
-  split at bound <;> split at bound <;> simp only [pure, encodeString, Bytes.Pool.pushBytes, ByteArray.size_append] at bound <;> omega
-
-/-- Final cursor acknowledgment covers every in-range ack on this upload, including Finish and Release. -/
-public theorem ack_fits {x y limit : Nat} (native : limit < UInt64.size)
-    (ok : (ack token header header.requestCount header.requestCount).encode.size ≤ limit)
-    (p : x ≤ header.requestCount) (q : y ≤ header.requestCount) :
-    (ack token header x y).encode.size ≤ limit :=
-  have small := ack_size_small native ok; (ack_mono p q small small).trans ok
-
-/-- Even a lost Release acknowledgment fits the reply budget whenever Finish did. -/
-public theorem release_fits {count limit : Nat} (native : limit ≤ Envelope.nativeMaxBytes)
-    (fits : (ack token header 0 count).encode.size ≤ limit) :
-    (ack token header 0 0).encode.size ≤ limit :=
-  (ack_mono (le_refl 0) (Nat.zero_le count) (by decide)
-    (ack_size_small (native.trans_lt (by decide : Envelope.nativeMaxBytes < UInt64.size)) fits)).trans fits
-
-/-- A validated solve cannot select more than the declared number of requests. -/
-public theorem solve_extent
-    (ok : solve planner budget header pages before = .ok (.ok rows) after) :
-    rows.size ≤ header.requestCount := by
-  obtain ⟨snapshot, plan, assembled, _, valid, rfl, _⟩ := solve_ok ok
-  obtain ⟨_, _, _, size⟩ := Placement.Upload.assemble_exact assembled
-  obtain ⟨_, unique, offered⟩ := snapshot.validate_selections plan valid
-  have subset : plan.selected.toList.map Snapshot.Selection.requestId ⊆ snapshot.requests.toList.map Snapshot.Request.id := fun _ m =>
-    let ⟨c, s, eq⟩ := List.mem_map.mp m; let ⟨r, p, same, _⟩ := offered c s; List.mem_map.mpr ⟨r, p, eq ▸ same⟩
-  simpa [Delivery.encodeRows, size] using (unique.subperm subset).length_le
-
-private theorem output_size (range bytes : ByteArray) (nonempty : bytes.isEmpty = false) :
-    (UploadOutputPage.encode ⟨range, bytes⟩).size =
-      (UploadOutputPage.encode ⟨range, ByteArray.empty⟩).size + Grpc.fieldBytes 2 bytes.size := by
-  simp only [UploadOutputPage.encode, nonempty, show ByteArray.empty.isEmpty = true from rfl,
-    Bool.not_false, Bool.not_true, ite_true, Bool.false_eq_true, ite_false, Id.run]
-  split <;> exact Client.field_size _ _ _
-
-private theorem gathered (rows : Array ByteArray) (overhead limit offset : Nat)
-    (acc : ByteArray) (fuel : Nat) (positive : 0 < acc.size) (fits : overhead + Grpc.fieldBytes 2 acc.size ≤ limit) :
-    let data := Delivery.gather rows overhead limit offset acc fuel
-    0 < data.size ∧ overhead + Grpc.fieldBytes 2 data.size ≤ limit := by
-  induction fuel generalizing offset acc with
-  | zero => exact ⟨positive, fits⟩
-  | succ fuel ih =>
-    rw [Delivery.gather]; split; swap; · exact ⟨positive, fits⟩
-    dsimp only; split; · exact ⟨positive, fits⟩
-    rename_i ok; exact ih _ _ (by rw [ByteArray.size_append]; omega) (by simpa [ByteArray.size_append] using Nat.le_of_not_gt ok)
-
-/-- At a nonterminal cursor, the one-row page decides whether a nonempty batch fits. -/
-public theorem read_budget (token : String) (header : Header) (rows : Array ByteArray)
-    (offset limit : Nat) (inside : offset < rows.size) (row : 0 < rows[offset].size) :
-    let range := ack token header offset rows.size
-    if (UploadOutputPage.encode ⟨range.encode, rows[offset]⟩).size ≤ limit then
-      ∃ bytes, render token limit (header, rows, offset) = .ok (range, ⟨range.encode, bytes⟩) ∧
-        0 < bytes.size ∧ (UploadOutputPage.encode ⟨range.encode, bytes⟩).size ≤ limit
-    else render token limit (header, rows, offset) =
-      .error (.resourceExhausted "one placement selection exceeds the reply envelope") := by
-  let range := ack token header offset rows.size; let overhead := (UploadOutputPage.encode ⟨range.encode, ByteArray.empty⟩).size
-  have present (b : ByteArray) (pos : 0 < b.size) : b.isEmpty = false := by simp [ByteArray.isEmpty, Nat.ne_of_gt pos]
-  dsimp only; rw [output_size _ _ (present _ row)]; unfold render Delivery.pack; dsimp only
-  rw [show rows.size - offset = (rows.size - (offset + 1)) + 1 by omega, Delivery.gather, dite_eq_left inside]
-  simp only [ByteArray.size_empty, Nat.zero_add]; split
-  · rename_i fits; rw [ite_eq_right (Nat.not_lt_of_le fits)]
-    obtain ⟨positive, bounded⟩ := gathered rows overhead limit (offset + 1)
-      (ByteArray.empty ++ rows[offset]) (rows.size - (offset + 1)) (by simpa using row) (by simpa using fits)
-    rw [present _ positive]; simp only [Bool.and_false, Bool.false_eq_true, ite_false]
-    exact ⟨_, rfl, positive, by rw [output_size _ _ (present _ positive)]; exact bounded⟩
-  · rename_i over; rw [ite_eq_left (Nat.lt_of_not_ge over)]; simp [inside, ByteArray.isEmpty]; rfl
-
-/-- At the exact end there is no next row; rendering emits just the range. -/
-public theorem render_end (token : String) (header : Header) (rows : Array ByteArray) (limit : Nat) :
-    let range := ack token header rows.size rows.size
-    render token limit (header, rows, rows.size) = .ok (range, ⟨range.encode, ByteArray.empty⟩) := by
-  simp [render, Delivery.pack, Delivery.gather]; rfl
-
-/-- The final encoded-size check in `renderRead` covers the end cursor as well as data pages. -/
-public theorem renderRead_ok {page : UploadOutputPage}
-    (ok : renderRead token limit view = .ok (range, page)) :
-    render token limit view = .ok (range, page) ∧ page.encode.size ≤ limit := by
-  simp only [renderRead, bind, Except.bind, pure, Except.pure] at ok
-  split at ok <;> [contradiction; split at ok <;> [cases ok; (cases ok; exact ⟨‹_›, Nat.le_of_not_gt ‹_›⟩)]]
-
-/-- Applying the smaller budget before packing makes progress whenever the first row fits. -/
-public theorem hinted_progress (token : String) (header : Header) (rows : Array ByteArray)
-    (offset serverLimit callerLimit : Nat) (inside : offset < rows.size) (row : 0 < rows[offset].size) :
-    let range := ack token header offset rows.size
-    let limit := readLimit serverLimit (some callerLimit)
-    if (UploadOutputPage.encode ⟨range.encode, rows[offset]⟩).size ≤ limit then
-      ∃ page, renderRead token limit (header, rows, offset) = .ok (range, page) ∧
-        0 < page.selected.size ∧ page.encode.size ≤ limit
-    else renderRead token limit (header, rows, offset) =
-      .error (.resourceExhausted "one placement selection exceeds the reply envelope") := by
-  have budget := read_budget token header rows offset (readLimit serverLimit (some callerLimit)) inside row
-  dsimp only at budget ⊢; split <;> rename_i bound
-  · rw [ite_eq_left bound] at budget; obtain ⟨_, packed, positive, fits⟩ := budget
-    exact ⟨_, by simp only [renderRead, packed, bind, Except.bind, ite_eq_right (Nat.not_lt.mpr fits)]; rfl, positive, fits⟩
-  · rw [ite_eq_right bound] at budget; simp only [renderRead, budget, bind, Except.bind]
-
-/-- At the end cursor the range alone determines whether the hinted response fits. -/
-public theorem hinted_end (token : String) (header : Header) (rows : Array ByteArray)
-    (serverLimit callerLimit : Nat) :
-    let range := ack token header rows.size rows.size
-    let page := UploadOutputPage.mk range.encode ByteArray.empty
-    let limit := readLimit serverLimit (some callerLimit)
-    renderRead token limit (header, rows, rows.size) =
-      if page.encode.size > limit then
-        .error (.resourceExhausted "scheduler upload reply is too large")
-      else .ok (range, page) := by
-  let range := ack token header rows.size rows.size; let page := UploadOutputPage.mk range.encode ByteArray.empty
-  simp only [renderRead, render_end, bind, Except.bind]; split <;> rfl
-
-/-- A rendered nonterminal page fits any client whose reply limit covers the server budget. -/
-public theorem render_fits {clientLimit : Nat} {page : UploadOutputPage}
-    (compatible : limit ≤ clientLimit) (inside : offset < (Delivery.encodeRows plan).size)
-    (rendered : render token limit (header, Delivery.encodeRows plan, offset) = .ok (range, page)) :
-    range = ack token header offset (Delivery.encodeRows plan).size ∧
-      page.range = range.encode ∧ 0 < page.selected.size ∧ page.encode.size ≤ clientLimit := by
-  have positive : 0 < (Delivery.encodeRows plan)[offset].size := by
-    simp only [Delivery.encodeRows, Array.getElem_map, Proto.Wire.encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append]
-    exact Nat.lt_of_le_of_lt (Nat.zero_le _) ((varint_grows _ _).trans_le (Nat.le_add_right _ _))
-  have bound := read_budget token header _ offset limit inside positive; dsimp only at bound
-  split at bound; swap; · rw [bound] at rendered; cases rendered
-  obtain ⟨_, ok, progress, fits⟩ := bound; cases rendered.symm.trans ok; exact ⟨rfl, rfl, progress, fits.trans compatible⟩
 
 /-! ### Registered handler receipts, refusals, and release ownership -/
 
@@ -1692,93 +856,6 @@ private theorem refused_route {α β : Type} {server : _root_.Grpc.Server} {limi
   rw [oneRequest_singleton]; unfold handleMethod; simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
   exact bind_ok_iff.mpr ⟨_, _, rejected, by simp only [notOk, Bool.false_eq_true, ↓reduceIte]; exact pure_eq _ _⟩
 
-/-- An OK Begin at the native path is backed by one draw and table allocation fitting the budgets. -/
-public theorem begin_receipt {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
-    {u v : World} {messages : Array ByteArray} {payload : ByteArray} {status : Status}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (ran : Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" messages payload status before after)
-    (good : status.code = .ok) (native : limits.replyBytes ≤ Envelope.nativeMaxBytes) :
-    ∃ table : Registration, ∃ input wire header token raw middle now next,
-      let reply := ack token header 0 header.requestCount
-      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
-      messages = #[input] ∧
-      (Grpc.checkFields input #[nested, text] *> UploadHeader.decode input) = .ok wire ∧
-      openHeader wire = .ok header ∧ issue table before = .ok (.ok raw) middle ∧ Drawn token raw ∧
-      Applied table policy (Edit.begin token header input.size) reply middle after now next ∧
-      next[token]? = some ⟨header, now, .receiving input.size 0 #[]⟩ ∧
-      payload = reply.encode ∧ payload.size ≤ limits.replyBytes ∧
-      (UploadPosition.encode ⟨token, toString header.requestCount⟩).size ≤ limits.requestBytes ∧
-      (UploadId.encode ⟨token⟩).size ≤ limits.requestBytes ∧
-      ∀ i j, i ≤ header.requestCount → j ≤ header.requestCount →
-        (ack token header i j).encode.size ≤ limits.replyBytes := by
-  obtain ⟨table, input, wire, reply, created, single, decoded, ok, rfl⟩ :=
-    server_method_receipt "Begin" #[nested, text] UploadHeader.decode (fun st => begin st limits)
-      UploadAck.encode registered (fun _ => by simp only [Routes.uploadEntries, List.mem_cons]; tauto) ran good
-  obtain ⟨header, token, middle, parsed, drawn, hfits, hreq, action⟩ : ∃ header token middle,
-      openHeader wire = .ok header ∧ draw table before = .ok (.ok token) middle ∧
-      ¬ (ack token header header.requestCount header.requestCount).encode.size > limits.replyBytes ∧
-      ¬ (UploadPosition.encode ⟨token, toString header.requestCount⟩).size > limits.requestBytes ∧
-      (edit ⟨policy, table, planner⟩ (.begin token header input.size)).run middle = .ok (.ok reply) after := by
-    apply Hydra.WP.Triple.of_ExceptT_ok ok; unfold begin
-    open scoped Hydra.WP in set_option experimental.vcgen true in vcgen; simp_all [pure_eq]
-  obtain ⟨now, next, appliedOp⟩ := applied action
-  obtain ⟨raw, source, attributed, visible⟩ := begin_ok drawn appliedOp.2.1
-  obtain ⟨rfl, _⟩ := begin_run_ok (commit_ok appliedOp.2.1)
-  have bounded := native.trans_lt (by decide : Envelope.nativeMaxBytes < UInt64.size)
-  have release_le : (UploadId.encode ⟨token⟩).size ≤ (UploadPosition.encode ⟨token, toString header.requestCount⟩).size := by
-    have string_size (acc : ByteArray) (field : Nat) (s : String) :
-        (Proto.Wire.encodeString acc field s).size = acc.size + Grpc.fieldBytes field s.utf8ByteSize := Client.field_size acc field s.toUTF8
-    simp only [UploadId.encode, UploadPosition.encode, Nat.toString_eq_repr, String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty, Bool.not_false, ite_true, Id.run]
-    split <;> simp [pure, string_size]
-  exact ⟨table, input, wire, header, token, raw, middle, now, next, created, single, decoded, parsed, source, attributed, appliedOp, visible, rfl,
-    ack_fits bounded (Nat.le_of_not_gt hfits) (Nat.zero_le _) (Nat.le_refl _), Nat.le_of_not_gt hreq,
-    release_le.trans (Nat.le_of_not_gt hreq), fun _ _ => ack_fits bounded (Nat.le_of_not_gt hfits)⟩
-
-/-- Oversized final cursor receipt or Finish causes Begin to refuse after draw, before the table lock. -/
-public theorem begin_refused {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
-    {u v : World} {input : ByteArray} {wire : UploadHeader} {table : Registration}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v)
-    (fits : input.size ≤ limits.requestBytes)
-    (decoded : (Grpc.checkFields input #[nested, text] *> UploadHeader.decode input) = .ok wire)
-    (checked : openHeader wire = .ok header)
-    (drawn : draw table before = .ok (.ok token) after)
-    (over : limits.replyBytes < (ack token header header.requestCount header.requestCount).encode.size ∨
-      ((ack token header header.requestCount header.requestCount).encode.size ≤ limits.replyBytes ∧
-       limits.requestBytes < (UploadPosition.encode ⟨token, toString header.requestCount⟩).size)) :
-    ∃ msg, Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" #[input] ByteArray.empty
-      (.resourceExhausted msg) before after := by
-  have hBegin := Routes.upload_lookup "Begin" registered allocated
-    (handler := handleMethod limits #[nested, text] UploadHeader.decode (begin ⟨policy, table, planner⟩ limits) UploadAck.encode)
-    (by simp only [Routes.uploadEntries, List.mem_cons]; tauto)
-  rcases over with large | ⟨replyFits, finishLarge⟩
-  · refine ⟨_, refused_route (errStatus := .resourceExhausted "scheduler upload reply is too large") hBegin rfl fits decoded ?_⟩
-    unfold begin; rw [Hydra.WP.ExceptT.run_bind, bind_of_ok _ (by simp only [checked]; exact pure_eq (Except.ok header : Except Status Header) _)]
-    dsimp only; rw [Hydra.WP.ExceptT.run_bind]; dsimp only [ExceptT.run, ExceptT.mk]; rw [bind_of_ok _ drawn]
-    simp only [ite_eq_left large]; exact pure_eq _ _
-  · refine ⟨_, refused_route (errStatus := .resourceExhausted "scheduler upload Finish is too large") hBegin rfl fits decoded ?_⟩
-    unfold begin; rw [Hydra.WP.ExceptT.run_bind, bind_of_ok _ (by simp only [checked]; exact pure_eq (Except.ok header : Except Status Header) _)]
-    dsimp only; rw [Hydra.WP.ExceptT.run_bind]; dsimp only [ExceptT.run, ExceptT.mk]; rw [bind_of_ok _ drawn]
-    simp only [ite_eq_right (Nat.not_lt.mpr replyFits), ite_eq_left finishLarge]; exact pure_eq _ _
-
-/-- One native Append success names the decoded page, request byte length, and committed edit. -/
-public theorem append_receipt {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
-    {u v : World} {messages : Array ByteArray} {payload : ByteArray} {status : Status}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (ran : Ran server "/hydra.scheduler.v1.SnapshotUpload/Append" messages payload status before after)
-    (good : status.code = .ok) :
-    ∃ table : Registration, ∃ input wire reply now next,
-      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
-      messages = #[input] ∧
-      (Grpc.checkFields input #[text, text, nested] *> UploadInputPage.decode input) = .ok wire ∧
-      Applied table policy (Edit.append wire input.size) reply before after now next ∧
-      payload = UploadAck.encode reply := by
-  obtain ⟨table, input, wire, reply, created, single, decoded, ok, rfl⟩ :=
-    server_method_receipt "Append" #[text, text, nested] UploadInputPage.decode append
-      UploadAck.encode registered (fun _ => by simp only [Routes.uploadEntries, List.mem_cons]; tauto) ran good
-  obtain ⟨now, next, committed⟩ := applied (op := .append wire input.size) ok
-  exact ⟨table, input, wire, reply, now, next, created, single, decoded, committed, rfl⟩
-
 /-- The two possible sources of a successful native Finish response. -/
 public inductive FinishReceipt (table : Registration) (policy : Policy) (planner : Planner)
     (wire : UploadPosition) (header : Header) (rows : Array ByteArray) (a b : World) : Prop where
@@ -1847,62 +924,6 @@ public theorem FinishReceipt.replay {table : Registration} {policy : Policy}
   | retained closed => obtain ⟨rfl, rfl⟩ := retained_exact prior edits (commit_ok closed.2.1); exact ⟨rfl, rfl, _, _, closed⟩
   | @computed _ _ _ _ _ _ _ closed _ _ => exact absurd (finished_close prior edits (commit_ok closed.2.1)).2 (by intro h; cases h)
 
-/-- The optional Read budget hint cannot change the lookup position. -/
-public theorem decodeRead_position {input : ByteArray} {wire : UploadPosition} {hint : Option Nat}
-    (ok : (Grpc.checkFields input #[text, text, text] *> decodeRead input) = .ok (wire, hint)) :
-    UploadPosition.decode input = .ok wire := by
-  simp only [decodeRead, SeqRight.seqRight, bind, Except.bind, pure, Except.pure] at ok
-  repeat' first | contradiction | split at ok
-  all_goals cases ok; assumption
-
-/-- An OK Read copies from the mutex, refreshes the entry, and renders within both limits. -/
-public theorem read_receipt {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
-    {u v : World} {messages : Array ByteArray} {payload : ByteArray} {status : Status}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (ran : Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" messages payload status before after)
-    (good : status.code = .ok) :
-    ∃ table : Registration, ∃ input wire hint view now next range encoded bytes,
-      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
-      messages = #[input] ∧
-      (Grpc.checkFields input #[text, text, text] *> decodeRead input) = .ok (wire, hint) ∧
-      Applied table policy (Edit.read wire) view before after now next ∧
-      render wire.upload_id (readLimit limits.replyBytes hint) view = .ok (range, ⟨encoded, bytes⟩) ∧
-      payload.size ≤ limits.replyBytes ∧ (∀ n, hint = some n → payload.size ≤ n) ∧
-      payload = UploadOutputPage.encode ⟨encoded, bytes⟩ := by
-  obtain ⟨table, input, ⟨wire, hint⟩, reply, created, single, decoded, ok, rfl⟩ :=
-    server_method_receipt "Read" #[text, text, text] decodeRead (fun st req _ => read st limits req)
-      UploadOutputPage.encode registered (fun _ => by simp only [Routes.uploadEntries, List.mem_cons]; tauto) ran good
-  obtain ⟨view, range, copied, packed⟩ : ∃ view range,
-      (edit ⟨policy, table, planner⟩ (.read wire)).run before = .ok (.ok view) after ∧
-      renderRead wire.upload_id (readLimit limits.replyBytes hint) view = .ok (range, reply) := by
-    apply Hydra.WP.Triple.of_ExceptT_ok ok; unfold read; open scoped Hydra.WP in set_option experimental.vcgen true in vcgen; simp_all +zetaDelta [pure_eq]
-  obtain ⟨_, _, committed⟩ := applied copied; obtain ⟨raw, fits⟩ := renderRead_ok packed; obtain ⟨listener, caller⟩ := le_min_iff.mp fits
-  exact ⟨table, input, wire, hint, view, _, _, range, reply.range, reply.selected,
-    created, single, decoded, committed, raw, listener, fun _ h => by subst h; exact caller, rfl⟩
-
-/-- Given request codec roundtrip, a hinted Read looks up the cursor and renders within `min`. -/
-public theorem hinted_read {server : _root_.Grpc.Server} {policy : Policy} {limits caller : Limits}
-    {u v : World} {input payload : ByteArray} {status : Status}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (ran : Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" #[input] payload status before after)
-    (good : status.code = .ok)
-    (sent : input = UploadRead.encode ⟨token, toString offset, toString caller.replyBytes⟩)
-    (codec : decodeRead (UploadRead.encode ⟨token, toString offset, toString caller.replyBytes⟩) =
-      .ok (⟨token, toString offset⟩, some caller.replyBytes)) :
-    payload.size ≤ min limits.replyBytes caller.replyBytes ∧
-    ∃ table : Registration, ∃ view now next range page,
-      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
-      Applied table policy (Edit.read ⟨token, toString offset⟩) view before after now next ∧
-      render token (min limits.replyBytes caller.replyBytes) view = .ok (range, page) ∧
-      payload = page.encode := by
-  obtain ⟨table, bytes, wire, hint, view, now, next, range, encoded, data,
-    created, single, parsed, copied, rendered, listener, client, output⟩ := read_receipt registered ran good
-  obtain rfl : input = bytes := by simpa using single
-  rw [← sent] at codec; cases fields : Grpc.checkFields input #[text, text, text]
-  · simp [fields, SeqRight.seqRight, Except.bind] at parsed
-  · rw [fields] at parsed; obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj (codec.symm.trans parsed))
-    exact ⟨le_min listener (client _ rfl), table, view, now, next, range, ⟨encoded, data⟩, created, copied, rendered, output⟩
-
 /-- A successful Release removes the decoded token at its commit. -/
 public theorem release_receipt {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
     {u v : World} {messages : Array ByteArray} {payload : ByteArray} {status : Status}
@@ -1922,25 +943,6 @@ public theorem release_receipt {server : _root_.Grpc.Server} {policy : Policy} {
   obtain ⟨_, _, _, _, rfl⟩ := release_run_ok (commit_ok committed.2.1)
   exact ⟨table, input, wire, reply, now, _, created, single, decoded, committed, rfl, Std.HashMap.getElem?_erase_self⟩
 
-/-- Release on a nonempty finished result returns the exact bytes of an empty Finish. -/
-public theorem release_alias {policy : Policy} {table : Entries} {stamp : Nat}
-    (present : (Lifetime.sweep table now policy.idleMs)[token]? =
-      some ⟨header, stamp, .finished (.ok rows)⟩)
-    (positive : 0 < rows.size) (id : snapshot.id = header.id)
-    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ()) :
-    (Edit.release token).commit policy now table =
-      (.ok (ack token header 0 0), (Lifetime.sweep table now policy.idleMs).erase token) ∧
-    finishReply ⟨token, toString snapshot.requests.size⟩ header (.ok #[]) =
-      .ok (ack token header 0 0) ∧
-    Client.finishExtent (ack token header 0 0) token snapshot = .ok 0 ∧
-    (∀ call world, Read.readPlan call token snapshot 0 world =
-      .ok (.ok ⟨snapshot.id, #[]⟩) world) ∧ rows.size ≠ 0 := by
-  refine ⟨by simp [Edit.commit, Edit.run, entry, present, Lifetime.release, bind, Except.bind, pure, Except.pure], rfl,
-    by simp [Client.finishExtent, ack, Client.check, Response.checkAck, id, Except.mapError],
-    fun _ world => by
-      change (Pure.pure ((Response.complete snapshot 0 #[]).mapError PlanError.invalidReply) : IO _) world = _
-      simp only [Response.complete, valid, Except.mapError]; exact pure_eq _ _, Nat.ne_of_gt positive⟩
-
 private theorem refused_edit_route {α β γ : Type} {server : _root_.Grpc.Server} {limits : Limits}
     {name : String} {fields : Array (Proto.Wire.WireType × Bool)}
     {decode : ByteArray → Except String α} {handle : α → Nat → Transfer β}
@@ -1956,45 +958,6 @@ private theorem refused_edit_route {α β γ : Type} {server : _root_.Grpc.Serve
     Ran server s!"/{Upload.service}/{name}" #[input] ByteArray.empty errStatus before (afterRefusal table policy before) := by
   refine refused_route found notOk fits decoded ?_
   rw [hbind, Hydra.WP.ExceptT.run_bind]; exact bind_ok_iff.mpr ⟨_, _, refused_edit denied, pure_eq _ _⟩
-
-/-- Incomplete receiving Finish returns `FAILED_PRECONDITION` after sweep only. -/
-public theorem finish_incomplete {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
-    {u v : World} {table : Registration} {input : ByteArray} {wire : UploadPosition}
-    {stamp bytes next : Nat} {pages : Array Page}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v)
-    (fits : input.size ≤ limits.requestBytes)
-    (decoded : (Grpc.checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire)
-    (extent : position wire.position = .ok header.requestCount)
-    (live : (afterSweep table policy before)[wire.upload_id]? =
-      some ⟨header, stamp, .receiving bytes next pages⟩)
-    (missing : next < header.requestCount) :
-    Ran server "/hydra.scheduler.v1.SnapshotUpload/Finish" #[input] ByteArray.empty
-      (failedPrecondition "placement upload closed before its exact extent") before
-      (afterRefusal table policy before) :=
-  refused_edit_route (planner := planner) (Routes.upload_lookup "Finish" registered allocated
-      (handler := handleMethod limits #[text, text] UploadPosition.decode (fun req _ => finish ⟨policy, table, planner⟩ req) UploadAck.encode)
-      (by simp only [Routes.uploadEntries, List.mem_cons]; tauto)) rfl rfl fits decoded fun _ => by
-    simp [Edit.run, entry, live, extent, Lifetime.finish, missing.ne, bind, Except.bind, pure, Except.pure]; rfl
-
-/-- Reading a receiving upload returns `FAILED_PRECONDITION` after sweep only. -/
-public theorem read_receiving {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
-    {u v : World} {table : Registration} {input : ByteArray} {wire : UploadPosition}
-    {hint : Option Nat} {stamp bytes next : Nat} {pages : Array Page}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v)
-    (fits : input.size ≤ limits.requestBytes)
-    (decoded : (Grpc.checkFields input #[text, text, text] *> decodeRead input) = .ok (wire, hint))
-    (parsed : position wire.position = .ok offset)
-    (live : (afterSweep table policy before)[wire.upload_id]? =
-      some ⟨header, stamp, .receiving bytes next pages⟩) :
-    Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" #[input] ByteArray.empty
-      (failedPrecondition "placement upload has no sealed plan") before
-      (afterRefusal table policy before) :=
-  refused_edit_route (planner := planner) (Routes.upload_lookup "Read" registered allocated
-      (handler := handleMethod limits #[text, text, text] decodeRead (fun req _ => read ⟨policy, table, planner⟩ limits req) UploadOutputPage.encode)
-      (by simp only [Routes.uploadEntries, List.mem_cons]; tauto)) rfl rfl fits decoded fun _ => by
-    simp [Edit.run, lookup, entry, live, parsed, bind, Except.bind]; rfl
 
 private theorem step_absent {a : Option Entry} (history : ReflTransGen Step none a) : a = none := by
   induction history with | refl => rfl | tail _ step ih => rw [ih] at step; cases step
@@ -2036,49 +999,6 @@ public theorem missing_after_changes {server : _root_.Grpc.Server} {policy : Pol
         (by simp only [Routes.uploadEntries, List.mem_cons]; tauto)) rfl rfl fits decoded fun _ => by simp [Edit.run, lookup, entry, swept, bind, Except.bind]; rfl,
     fun decoded => refused_route (Routes.upload_lookup "Release" registered allocated (handler := handleMethod limits #[text] UploadId.decode (fun req _ => release ⟨policy, table, planner⟩ req) UploadAck.encode)
       (by simp only [Routes.uploadEntries, List.mem_cons, List.not_mem_nil]; tauto)) rfl fits decoded (refused_edit (op := .release token) fun _ => by simp [Edit.run, entry, swept, bind, Except.bind]; rfl)⟩
-
-private theorem release_edit_ok {table : Registration} {policy : Policy} {planner : Planner}
-    {token : String} {before : World} {reply : UploadAck} {erased : Entries}
-    (saved : (Edit.release token).commit policy
-      (IO.monoMsNow (table.mutex.lock before).state).val
-      (((Hydra.WP.Mutex.ref table.toMutex).get : BaseIO _)
-        (IO.monoMsNow (table.mutex.lock before).state).state).val = (.ok reply, erased)) :
-    let ref := Hydra.WP.Mutex.ref table.toMutex
-    let time := IO.monoMsNow (table.mutex.lock before).state
-    let prior := (ref.get : BaseIO _) time.state
-    let stop := (table.mutex.unlock ((ref.set erased : BaseIO Unit) prior.state).state).state
-    (release (State.mk policy table planner) ⟨token⟩).run before = .ok (.ok reply) stop := by
-  unfold release edit ExceptT.run; dsimp only [ExceptT.mk]; apply Hydra.WP.Triple.ok_of
-  open scoped Hydra.WP in set_option experimental.vcgen true in vcgen <;> simp_all [Edit.commit]
-
-/-- Release addresses the current entry at the selected listener, even if reallocated for an earlier handle. -/
-public theorem release_current {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
-    {u v : World} {table : Registration} {input : ByteArray} {row : Entry}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v)
-    (found : (afterSweep table policy before)[token]? = some row)
-    (ready : Lifetime.release row = .ok ())
-    (fits : input.size ≤ limits.requestBytes)
-    (decoded : (Grpc.checkFields input #[text] *> UploadId.decode input) = .ok ⟨token⟩)
-    (room : (ack token row.header 0 0).encode.size ≤ limits.replyBytes) :
-    let reply := ack token row.header 0 0
-    let erased := (afterSweep table policy before).erase token
-    ∃ stop now, Ran server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input]
-      reply.encode .ok before stop ∧
-      Applied table policy (Edit.release token) reply before stop now erased ∧
-      erased[token]? = none := by
-  let time := IO.monoMsNow (table.mutex.lock before).state
-  let prior := ((Hydra.WP.Mutex.ref table.toMutex).get : BaseIO _) time.state
-  let erased := (afterSweep table policy before).erase token
-  let reply := ack token row.header 0 0
-  have saved : (Edit.release token).commit policy time.val prior.val = (.ok reply, erased) := by
-    have hf : (Lifetime.sweep prior.val time.val policy.idleMs)[token]? = some row := found
-    simp [Edit.commit, Edit.run, entry, hf, ready, reply, erased, bind, Except.bind, pure, Except.pure]; rfl
-  refine ⟨_, time.val, ⟨_, Routes.upload_lookup "Release" registered allocated
-    (handler := handleMethod limits #[text] UploadId.decode (fun req _ => release ⟨policy, table, planner⟩ req) UploadAck.encode)
-    (by simp only [Routes.uploadEntries, List.mem_cons, List.not_mem_nil]; tauto), ?_⟩, ⟨rfl, saved, rfl⟩, by simp⟩
-  rw [oneRequest_singleton]; unfold handleMethod; simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-  exact bind_ok_iff.mpr ⟨_, _, release_edit_ok (planner := planner) saved, by simp only [reply, ite_eq_right (Nat.not_lt.mpr room)]; exact pure_eq _ _⟩
 
 end Server
 

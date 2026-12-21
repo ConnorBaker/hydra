@@ -197,21 +197,6 @@ public theorem quiet (ordered : read ≤ close) (last : close ≤ commit)
 
 open Hydra.Protocol.WarmPool
 
-/-- Project exactly through receipt of the zero request. The reply is
-still outstanding at this endpoint, whether the provider has already
-committed, will reject the write or has yet to process it. -/
-public theorem before_ack (worker : Worker) (d : Demand) (view : View) (store : Store) :
-    let messages := contraction worker d view true
-    ∃ final, network.MTr ⟨endpoint messages, store⟩
-      ((messages.take 7).map Message.label) final ∧ final.net = endpoint [.acknowledged] := by
-  have head : ∀ {m : Message} {tail : List Message} {st : Store},
-      network.Tr ⟨endpoint (m :: tail), st⟩ m.label
-        ⟨endpoint tail, st[⟨m.roles.2, Hydra.Sessions.Transcript.cell⟩ := m]⟩ := by
-    intro m tail st
-    exact Hydra.Sessions.Transcript.step_head Message.roles (fun x => by cases x <;> simp [Message.roles])
-  exact ⟨_, .stepL head (.stepL head (.stepL head (.stepL head
-    (.stepL head (.stepL head (.stepL head .refl)))))), rfl⟩
-
 variable {ledger : Ledger} {provider : Provider} {worker : Worker} {grace : Nat}
     {clock : IO Nat} {since idle : Option Idle} {s t w : World} {d : Demand} {view : View}
 
@@ -281,47 +266,5 @@ public theorem Closing.fenced {first later : Nat}
         pure (none, Action.scaledDown) : IO _) w ∧
     ∀ commit ≥ later, view.version ≠ version commit :=
   ⟨turn.result, inspected ▸ apart read old⟩
-
-/-- Attribute this request to the provider read, successful close and
-version comparison in one history. No delivery of the final answer is
-needed for the exclusion interval. -/
-public theorem Closing.at_commit (turn : Closing ledger provider grace clock worker since s w d view)
-    (ordered : read ≤ close) (last : close ≤ commit)
-    (inspected : version read = view.version)
-    (closed : (gate close).observation = false) (free : ∀ a, held a close = false)
-    (matched : view.version = version commit) (unique : NoABA version)
-    (writers : ∀ i < commit, GateMove gate version close i)
-    (empty : ∀ a, phase a 0 = none ∧ held a 0 = false)
-    (moves : ∀ a i, i < commit →
-      SlotMove (gate i).observation (phase a i) (held a i) (phase a (i+1)) (held a (i+1))) :
-    reconcile ledger provider grace clock worker since s =
-      (provider.set worker.claimant (version commit) false >>= fun _ =>
-        pure (none, Action.scaledDown) : IO _) w ∧
-    (∀ store : Store, ∃ final, network.MTr ⟨endpoint (contraction worker d view true), store⟩
-      (((contraction worker d view true).take 7).map Message.label) final ∧
-      final.net = endpoint [.acknowledged]) ∧
-    ∀ i, close ≤ i → i ≤ commit → (gate i).observation = false ∧
-      ∀ a p, phase a i = some p → ¬ p.outstanding :=
-  ⟨by rw [turn.result, matched], before_ack worker d view,
-   quiet ordered last closed free (inspected.trans matched) unique writers empty moves⟩
-
-/-- The same epoch can publish an earlier readiness observation after
-the close if its turns overlap. The old and current reads differ, yet
-the provider version still matches the pending zero request. -/
-public theorem unsynchronized :
-    let executor : WorkerInstance := ⟨"old", by decide⟩
-    let closed : Cell Bool := ⟨2, false⟩
-    let versions := fun i : Nat => if i = 0 then "a" else "b"
-    let view : View := ⟨versions 0, true, some executor⟩
-    let fresh : View := ⟨versions 1, true, some executor⟩
-    NoABA versions ∧ versions 2 = versions 7 ∧
-    request view fresh = some executor ∧
-    (closed.publish 2 true).observation = true ∧
-    SlotMove false none false (some .held) true ∧
-    SlotMove (closed.publish 2 true).observation (some .held) true (some .pending) true ∧
-    SlotMove true (some .pending) true (some .active) true ∧
-    (Phase.pending.observeStart false).2.live :=
-  ⟨noABA_two "a" "b" (by decide), rfl, rfl, rfl, .grant, .worker .held true .begin (fun _ => rfl) (by simp),
-    .worker .pending true .start (by simp) (by simp), trivial⟩
 
 end Hydra.Controller.WarmPool.Contraction

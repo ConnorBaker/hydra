@@ -35,38 +35,6 @@ namespace Telemetry
 
 open Lean Hydra.Usage
 
-/-- A single marker cannot label two different execution identities, even
-if the unit name and manager invocation are reused. -/
-public theorem readMarker_unique {x y : Usage.Execution} {wire a b}
-    (left : readMarker x wire = some a) (right : readMarker y wire = some b) :
-    x = y ∧ a = b := by
-  unfold readMarker at left right
-  cases h : (Json.parse wire >>= fromJson? (α := Started)).toOption <;> rw [h] at left right <;> simp only [Option.bind, Bind.bind] at left right
-  · contradiction
-  split at left <;> try contradiction
-  split at right <;> try contradiction
-  rename_i hx hy; exact ⟨hx.1.symm.trans hy.1, Option.some.inj (left.symm.trans right)⟩
-
-/-- One post-spawn marker cannot certify distinct attributed inputs. -/
-public theorem source_unique {wire : String} {a b : ByteArray}
-    (first : matchesSource wire a) (second : matchesSource wire b) : a = b := by
-  simp only [matchesSource, decide_eq_true_eq] at first second
-  exact ByteArray.ext (by simpa [Function.comp_def] using congrArg (Array.map UInt8.ofNat) (Option.some.inj (first.symm.trans second)))
-
-/-- Two observers accepted by the same binding and start marker agree on
-the journal execution and meter even if neither produced an interval. -/
-public theorem retry_binding {saved first later a b x y start stop}
-    {p q : SystemdTelemetry.Attachment}
-    (original : acceptsBinding saved first a p) (retry : acceptsBinding saved later b q)
-    (left : readMarker x first = some start) (right : readMarker y later = some stop) :
-    x = y ∧ start = stop ∧ a.cgroupRoot = b.cgroupRoot ∧
-    a.profile = b.profile ∧ a.worker = b.worker ∧ a.workKey = b.workKey ∧
-    p.unit = q.unit ∧ p.invocation = q.invocation ∧ p.cgroup = q.cgroup ∧ p.epoch = q.epoch := by
-  simp only [acceptsBinding, decide_eq_true_eq] at original retry
-  have same := Option.some.inj (original.1.symm.trans retry.1); simp only [binding, Binding.mk.injEq] at same
-  obtain ⟨rfl, root, profile, worker, key, unit, invocation, group, epoch⟩ := same; obtain ⟨execution, started⟩ := readMarker_unique left right
-  exact ⟨execution, started, congrArg System.FilePath.mk root, profile, worker, key, unit, invocation, congrArg System.FilePath.mk group, epoch⟩
-
 public theorem checked_binding {target : PhaseTelemetry.Target} {wire envelope recording readings}
     (ok : checked target wire envelope = some (recording, readings)) :
     readMarker target.execution wire = some (target.incarnation, target.startedUsec) ∧
@@ -77,57 +45,6 @@ public theorem checked_binding {target : PhaseTelemetry.Target} {wire envelope r
   split at ok
   · rename_i validated; cases ok; exact ⟨validated.1, validated.2.1 ▸ unit, parsed, validated.2.2⟩
   · contradiction
-
-/-- Two readers accepting the same envelope for a fixed cgroup path
-agree on its epoch, including whether the optional observation was made. -/
-public theorem checked_epoch {x y : SystemdTelemetry.Attachment}
-    {a b : PhaseTelemetry.Target} {first later envelope ra rb xs ys}
-    (original : checked a first envelope = some (ra, xs))
-    (reopened : checked b later envelope = some (rb, ys))
-    (left : a.scope = x.scope) (right : b.scope = y.scope) (path : x.cgroup = y.cgroup) : x.epoch = y.epoch := by
-  obtain ⟨_, _, parsed, valid⟩ := checked_binding original; obtain ⟨_, _, again, accepted⟩ := checked_binding reopened
-  obtain rfl := Option.some.inj (parsed.symm.trans again)
-  obtain ⟨_, _, _, _, _, before, _⟩ := PhaseTelemetry.Target.identity valid; obtain ⟨_, _, _, _, _, after, _⟩ := PhaseTelemetry.Target.identity accepted
-  rw [left] at before; rw [right] at after; exact SystemdTelemetry.Attachment.epoch_eq path (Option.some.inj (before.symm.trans after))
-
-/-- An independently attributed recording and each of its measured CPU
-increments belong to one physical launch, even under a replacement observer.
-A CPU total requires a complete series of known nondecreasing counters. -/
-public theorem attached {Launch : Type} {provider : PhaseTelemetry.Provider Launch}
-    {target : PhaseTelemetry.Target} {wire envelope recording readings}
-    (ok : checked target wire envelope = some (recording, readings)) (origin : provider.evidence target readings) :
-    readMarker target.execution wire = some (target.incarnation, target.startedUsec) ∧
-    (envelope.getObjValAs? String "unit").toOption = some (commandUnit target.execution.id) ∧
-    ∃ launch first tail last,
-      provider.started launch target.execution target.startedUsec ∧
-      provider.owns launch target.worker target.scope target.incarnation ∧
-      (∀ r ∈ readings, provider.measured launch r) ∧
-      (∀ y, provider.owns y target.worker target.scope target.incarnation → y = launch) ∧
-      readings = first :: tail ∧
-      PhaseAccounting.Chain first tail recording.profile.points.toList last ∧
-      ∀ n, PhaseAccounting.cpuTotal recording.profile.points.toList = some n ↔
-        recording.profile.points.toList ≠ [] ∧ (first :: tail).IsChain PhaseAccounting.Advances ∧
-        ∃ start, first.cpuUsec = some start ∧ last.cpuUsec = some (start + n) := by
-  obtain ⟨binding, unit, _, verified⟩ := checked_binding ok
-  obtain ⟨x, started, owner, samples, unique⟩ := PhaseTelemetry.Provider.attached verified origin
-  obtain ⟨first, tail, last, rows, _, chain, _⟩ := PhaseTelemetry.Target.intervals verified
-  exact ⟨binding, unit, x, first, tail, last, started, owner, samples, unique, rows, chain, chain.cpu_exact⟩
-
-/-- Rereading the same private marker after replacing the observer preserves
-physical ownership when worker and meter scope are unchanged. The two
-prefixes can overlap and their sums require reconciliation. -/
-public theorem reread {Launch : Type} {provider : PhaseTelemetry.Provider Launch}
-    {a b : PhaseTelemetry.Target} {wire left right ra rb xs ys}
-    (first : checked a wire left = some (ra, xs)) (later : checked b wire right = some (rb, ys))
-    (worker : a.worker = b.worker) (scope : a.scope = b.scope)
-    (before : provider.evidence a xs) (after : provider.evidence b ys) :
-    a.execution = b.execution ∧ a.startedUsec = b.startedUsec ∧
-    ∃ launch, provider.started launch a.execution a.startedUsec ∧ ∀ r ∈ xs ++ ys, provider.measured launch r := by
-  obtain ⟨ea, _, _, va⟩ := checked_binding first; obtain ⟨eb, _, _, vb⟩ := checked_binding later
-  obtain ⟨execution, same⟩ := readMarker_unique ea eb; obtain ⟨incarnation, clock⟩ := Prod.mk.inj same
-  obtain ⟨x, started, _, leftSamples, unique⟩ := PhaseTelemetry.Provider.attached va before; obtain ⟨y, _, owns, rightSamples, _⟩ := PhaseTelemetry.Provider.attached vb after
-  rw [← worker, ← scope, ← incarnation] at owns; obtain rfl := unique y owns
-  exact ⟨execution, clock, _, started, fun r mem => (List.mem_append.mp mem).elim (leftSamples r) (rightSamples r)⟩
 
 end Telemetry
 
@@ -385,26 +302,6 @@ public theorem Authority.retained {nonce : String}
   simp only [Option.isNone_some, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
   rw [EIO.bind_of_ok _ generated, EIO.bind_of_ok _ (lookup opened read)]
   simp only [Handoff.source, operation_roundtrip]; exact Triple.ok_of (by vcgen)
-
-/-- With two well-formed tokens, replay of a retained attributed binding
-identifies both the operation and the configured profile bytes. -/
-public theorem Authority.replayed_iff {nonce : String} {binding token operation : ByteArray}
-    (opened : SQLiteJournal.openProtected authority.sqlite authority.database id o = .ok handle s)
-    (generated : freshNonce t = .ok nonce u)
-    (read : handle.store.reader.readPage attempt 0 1 u = .ok (.page page) v)
-    (bound : page.source = Profiles.journalBinding binding (some token))
-    (original : Profiles.validOperation token) (valid : Profiles.validOperation operation)
-    (publication : Option DerivationPublication.Config)
-    (telemetry : Option Telemetry.Config) (staging : Array InputStaging.Route) (cap : Option Nat)
-    (profile : Profiles.Profile) (exe : String) :
-    authority.start publication (some id) telemetry staging cap attempt profile exe operation t =
-      .ok .replayed v ↔ binding = profile.binding exe ∧ token = operation := by
-  rw [Authority.retained opened generated read, bound]
-  constructor
-  · intro hit; split at hit
-    · exact Profiles.journalBinding_attributed_eq original valid (eq_of_beq ‹_›)
-    · cases hit
-  · rintro ⟨rfl, rfl⟩; simp
 
 section Owner
 
@@ -673,45 +570,6 @@ public theorem Authority.two_owners
     cases i with
     | succ i => exact .inl (a original (rest.take i) first)
     | zero => cases j with | zero => exact (distinct rfl).elim | succ j => exact .inr (b original (rest.take j) second)
-
-/-- With both begin transactions in one protected order, the sealed owner
-must occupy the first position. A different valid operation on the same
-attempt conflicts even if it arrived first at the service. -/
-public theorem Authority.sealed_competitor {n outcome} {other : Profiles.Profile} {token : ByteArray}
-    {file' wire' exe' : String} {got' : Attempt}
-    (left : c.Supplied id file wire attempt profile exe op s)
-    (right : c.Supplied id file' wire' attempt other exe' token u)
-    (valid : Profiles.validOperation op) (valid' : Profiles.validOperation token) (changed : op ≠ token)
-    (done : execute file s = .ok (got, .ok (.sealed n outcome)) t) (done' : execute file' u = .ok (got', result) v) :
-    got = attempt ∧ got' = attempt ∧ ∃ x h y x' h' y',
-      SQLiteJournal.openProtected c.sqlite c.database id x = .ok h y ∧
-      SQLiteJournal.openProtected c.sqlite c.database id x' = .ok h' y' ∧
-      let src := Profiles.journalBinding (profile.binding exe) (some op)
-      let alternate := Profiles.journalBinding (other.binding exe') (some token)
-      Acknowledged h.store attempt src n outcome ∧
-      ∀ (log : List ByteArray) (i j : Nat), i ≠ j →
-        log[i]? = some src → log[j]? = some alternate →
-        c.ReplyAt id attempt src y (log.take i) → c.ReplyAt id attempt alternate y' (log.take j) →
-        i = 0 ∧ result = .error .beginConflict ∧ Stopped wire' (h'.store.begin attempt alternate) y' v := by
-  obtain ⟨key, x, h, y, z, opened, created, ack⟩ := Authority.seal_acknowledged left done
-  obtain ⟨key', _, x', h', y', _, opened', later⟩ := Authority.after_binding right done'
-  refine ⟨key, key', x, h, y, x', h', y', opened, opened', ack, fun log i j distinct atI _ first second => ?_⟩
-  cases log with
-  | nil => simp at atI
-  | cons head rest =>
-    cases i with
-    | succ i =>
-      obtain ⟨_, hbegin⟩ := beginAttempt_of_reply first
-      rw [← (openProtected_store opened).2, created] at hbegin; dsimp only [List.take] at hbegin
-      split at hbegin <;> cases hbegin
-    | zero =>
-      cases j with
-      | zero => exact (distinct rfl).elim
-      | succ j =>
-        have same : head = Profiles.journalBinding (profile.binding exe) (some op) := Option.some.inj atI; subst head
-        obtain ⟨answer, stopped⟩ := later _ (rest.take j) second
-        refine ⟨rfl, ?_, stopped⟩; rw [answer, ite_eq_right]
-        exact fun equal => changed (Profiles.journalBinding_attributed_eq valid valid' (eq_of_beq equal)).2
 
 end Owner
 end Detached

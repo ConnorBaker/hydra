@@ -149,21 +149,4 @@ public theorem Attempts.selected {α : Type} {clients : Array Grpc.ByteRegistry}
   | retry _ _ _ ih => exact ih eq
   | answered slot answer => cases eq; exact ⟨_, _, _, _, slot, answer, rfl⟩
 
-/-- Even an empty page came from a native client at a configured
-slot using the original attachment and the caller's exact cursor.
-The slot need not be the one that answered the startup probe. -/
-public theorem Attached.selected_page {route : Route} {history : History} {registry : Grpc.ByteRegistry}
-    {s t a b : World} {endpoints : Array Grpc.Endpoint} {preferred : IO.Ref Nat}
-    {scope : ByteArray} {after : UInt64} {limit : Nat} {rows : Array (ByteArray × Run ByteArray ByteArray)}
-    (attached : Attached route history registry s t endpoints preferred)
-    (returned : registry.page scope after limit a = .ok rows b) :
-    ∃ index endpoint u v, endpoints[index]? = some endpoint ∧
-      (Grpc.client history.authority (pure endpoint)).page scope after limit u = .ok rows v ∧
-      ((preferred.set index : BaseIO Unit) v).state = b := by
-  obtain ⟨index, client, u, v, slot, called, final⟩ :=
-    Attempts.selected ((attached.page scope after limit a _).mp returned)
-  rw [native, Array.getElem?_map, Option.map_eq_some_iff] at slot
-  obtain ⟨ep, found, rfl⟩ := slot
-  exact ⟨index, ep, u, v, found, called, final⟩
-
 end Hydra.Controller.JobsetRunRegistry.ColocatedSQLite

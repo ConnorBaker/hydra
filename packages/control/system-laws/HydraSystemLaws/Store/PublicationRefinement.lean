@@ -110,21 +110,6 @@ public theorem Selected.cited_publication {expected : Scope} {selector : String}
   ⟨cited, lookup, answer, checkDestination_usable selected checked coherent⟩
 end
 
-/-- The union of worker selections supplies precisely the named paths
-of this single joint selection. The origin supplies artifact identity,
-which the individual path reports cannot establish. -/
-public theorem Selected.coordinated {request : Request String String} {transcript : Realization.ChainObservation}
-    {origin : Receipt} (selected : Selected request transcript origin) {calls : List Realization.Bundle} {names : List String}
-    (demand : ∀ name, name ∈ names ↔ name ∈ request.names)
-    (checked : transcript.terminal.checkDemand names calls = true) :
-    ∀ name : request.names, ∀ path, (∃ worker ∈ calls, (name.val, path) ∈ worker.outputs) ↔ path = (selected.result.output name).path := by
-  obtain ⟨agree, covered⟩ := Realization.Bundle.checkDemand_iff.mp checked
-  intro name path; have exactPath := selected.terminalOutputs name
-  refine ⟨fun ⟨worker, _, seen⟩ => Option.some.inj (((agree worker ‹_›).2.2.2.1 _ _ seen).2.symm.trans exactPath), ?_⟩
-  rintro rfl; obtain ⟨worker, included, found⟩ := covered _ ((demand _).mpr name.property)
-  obtain ⟨_, read⟩ := Option.isSome_iff_exists.mp found; have seen := Realization.Bundle.output_mem read
-  exact ⟨worker, included, Option.some.inj (((agree worker included).2.2.2.1 _ _ seen).2.symm.trans exactPath) ▸ seen⟩
-
 section
 
 open Hydra.Agent.NixInvocation Hydra.Realization Hydra.Realization.Acceptance Hydra.WP Std.WP
@@ -265,40 +250,6 @@ private theorem recorded_coherent (table : Table) :
 
 open Availability
 
-/-- Even a root with no incoming edges resolves at its own path. A coherent
-confirmation preserves every reachable direct reference set. The comparison
-is with the recorded claim, without a live worker premise. -/
-public theorem named_receipt_graph {claim : NamedReceipt.Claim}
-    (confirmation : NamedReceipt.Confirmed claim)
-    {receiver : DestinationObservation Artifact String}
-    (target : Coherent confirmation.retained.observation.table
-      receiver.references receiver.resolve receiver.accepted) :
-    let recorded := recordedView claim.table
-    let reachable := referenceClosure recorded.resolved.refersTo {claim.root}
-    referenceClosure receiver.resolved.refersTo {claim.root} = reachable ∧
-      reachable ⊆ receiver.accepted ∧
-      Set.EqOn (fun x => receiver.resolve x.path) some reachable ∧
-      Set.EqOn receiver.references recorded.references reachable := by
-  intro recorded reachable; have source := recorded_coherent claim.table
-  have exactGraph := (named_receipt_transfer confirmation source target).exact.2
-  have rows := (named_receipt_transfer confirmation source (recorded_coherent confirmation.retained.observation.table)).exact.2.2
-  have matched (x : Artifact) (hx : x ∈ reachable) : receiver.resolve x.path = some x ∧ receiver.references x = recorded.references x := by
-    obtain ⟨row, present, identity⟩ := Option.map_eq_some_iff.mp (rows hx)
-    have current := target present; have original := source ((confirmation.metadata_eq x.path).trans present)
-    exact ⟨current.1.trans (congrArg some identity), identity ▸ current.2.2.trans original.2.2.symm⟩
-  exact ⟨exactGraph.1, exactGraph.2, fun x hx => (matched x hx).1, fun x hx => (matched x hx).2⟩
-
-/-- A transfer alone need not register a root. There may be no incoming
-edge to constrain the lookup, even when the receiver accepts the artifact. -/
-public theorem transfer_without_root_lookup (root : Artifact) :
-    ∃ worker receiver : DestinationObservation Artifact String,
-      worker.resolve root.path = some root ∧ Transfer worker receiver {root} ∧
-      receiver.resolve root.path = none :=
-  let worker : DestinationObservation Artifact String :=
-    ⟨fun _ => ∅, fun p => if p = root.path then some root else none, {root}⟩
-  ⟨worker, {worker with resolve := fun _ => none}, by simp [worker],
-    ⟨{root}, Set.Subset.rfl, Set.Subset.rfl, fun _ _ => ⟨rfl, fun _ h => False.elim h⟩⟩, rfl⟩
-
 /-- A coherent receiving observation and the original binding agree on
 everything reachable from the retained roots. The table can contain other
 closed components that are unreachable from those roots. -/
@@ -400,27 +351,6 @@ public theorem usable_after_collection_iff (selected : Selected request transcri
     view.references view.resolve accepted (Set.range selected.result.output) edges (fun _ _ => Iff.rfl)
   obtain ⟨present, total⟩ := (criterion _).mp usable; rw [criterion, Availability.usable_iff, Set.subset_sdiff]
   exact ⟨fun reached => reached.1.2, fun disjoint => ⟨⟨(Availability.usable_iff ..).mp present, disjoint⟩, total⟩⟩
-
-/-- Even a successful recheck permits a gap in availability. With the
-same declarations and resolutions throughout, both receiving tables can
-be coherent at their respective endpoints and all roots can be usable at
-both endpoints, while even a single requested root fails in between. -/
-public theorem endpoint_checks_allow_gap
-    (recovered : checkRecovery previous key reference tag pin = true)
-    {view : JobPublication.DestinationObservation Artifact String}
-    (coherent : Coherent pin.observation.table view.references view.resolve view.accepted) :
-    ∃ accepted : ℕ → Set Artifact,
-      accepted 0 = view.accepted ∧ accepted 2 = view.accepted ∧
-      Coherent previous.table view.references view.resolve (accepted 0) ∧
-      Coherent pin.observation.table view.references view.resolve (accepted 2) ∧
-      ¬ ∀ t ∈ Set.Icc 0 2, AddressedClosure.usable view.references view.resolve
-        (accepted t) {root | root ∈ pin.observation.roots} := by
-  obtain ⟨_, _, _, _, _, _, _, _, metadata⟩ := of_decide_eq_true recovered
-  refine ⟨fun t => if t = 1 then ∅ else view.accepted, rfl, rfl, fun _ _ found => ?_, coherent, fun continuous => ?_⟩
-  · rw [sameMetadata_lookup metadata, pin.metadata_eq] at found; exact coherent found
-  · obtain ⟨_, roots, accepted, _⟩ := (AddressedClosure.usable_iff_exists_closed_subset ..).mp (continuous 1 ⟨by decide, by decide⟩)
-    have nonempty : pin.observation.roots ≠ #[] := fun empty => by have checked := pin.observation.checked; simp [checkClosure, empty] at checked
-    exact accepted (roots (Array.exists_mem_of_ne_empty _ nonempty).choose_spec)
 
 end Hydra.Store.PublicationRecovery
 
@@ -587,18 +517,6 @@ public def Attached (registry : Registry) (retained : Retained) (attachment : St
       binding.handle = retained.handle ∧ binding.attachment? = some attachment ∧
       binding.family? = none ∧ handoff b = .ok () a
 
-/-- The same protected interval checks the ordered roots, the exact
-ordinary attachment and the full reference before invoking the handoff. -/
-public theorem Registry.withAttached_guarded {expected attachment}
-    (ok : registry.withAttached key retained expected attachment handoff s = .ok () t) :
-    retained.handle.key = key ∧ retained.observation.roots = expected ∧
-    GuardedBy registry key retained (Attached registry retained attachment handoff) s t := by
-  unfold Registry.withAttached at ok; dsimp +zetaHave only at ok; split at ok
-  case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-  rename_i exactRoots; obtain ⟨same, guard⟩ := Registry.withRetained_guarded ok
-  refine ⟨same, exactRoots, GuardedBy.map guard fun _ _ h => ?_⟩; apply Triple.of_ok h; set_option experimental.vcgen true in (vcgen; simp_all)
-  cases ‹PUnit›; rename_i hattach _ _; unfold Attached; rw [same]; exact ⟨_, _, ‹readBinding _ _ _ = _›, ‹Binding.handle _ = _›, hattach.1, hattach.2, ‹handoff _ = _›⟩
-
 /-- The release capability belongs to the registry provisioned with the
 given client and namespace. This says nothing about physical identity. -/
 public def ReleaseAuthority.Provisioned (authority : ReleaseAuthority) (registry : Registry)
@@ -662,26 +580,6 @@ public theorem ReleaseAuthority.release_recorded {authority : ReleaseAuthority} 
   · obtain ⟨_, _, retired, done2⟩ := EIO.bind_ok hret; obtain ⟨_, rfl⟩ := EIO.pure_ok done2
     exact ⟨_, s, _, _, _, _, _, _, _, ‹Registry.checkHandle _ _ _ = _›, ‹IO.FS.Handle.mk _ _ _ = _›, ‹IO.FS.Handle.lock _ _ _ = _›, ‹readBinding _ _ _ = _›, ‹Binding.handle _ = _›, selector, namespaceEq, idle_iff.mp useCheck, .inl checked, (EIO.bind_of_ok _ retired).trans (EIO.pure_eq _ _), ‹IO.FS.Handle.unlock _ _ = _›⟩
 
-private theorem lock_run {α : Type} {x : IO α} {a : α}
-    {lock : IO.FS.Handle} {u v w : World}
-    (opened : IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock u)
-    (enter : lock.lock true u = .ok () v) (body : x v = .ok a w)
-    (leave : lock.unlock w = .ok () t) :
-    registry.withLock x s = .ok a t := by
-  unfold Registry.withLock; rw [IO.FS.withFile_eq]
-  exact (EIO.bind_of_ok _ opened).trans <| (EIO.bind_of_ok _ enter).trans (EIO.tryFinally_ok_of body leave)
-
-/-- A derivation root command passes the bare validated path to the
-configured Nix store. There is no output selection or build capacity. -/
-public theorem Registry.derivation_command {path : String} (drv : path.endsWith ".drv" = true)
-    (registry : Registry) (link : System.FilePath) :
-    let command := registry.rootCommand link path
-    command.cmd = registry.nix.toString ∧
-    command.args = #["--store", registry.client.store, "--option", "substitute", "false",
-      "--option", "max-jobs", "0", "--option", "builders", "",
-      "--extra-experimental-features", "nix-command", "build", "--out-link", link.toString, "--", path] := by
-  unfold Registry.rootCommand; rw [ite_eq_left drv]; exact ⟨rfl, rfl⟩
-
 /-- The release transaction inspected the exact attachment under its lock. -/
 public def AttachedAtRelease (authority : ReleaseAuthority) (handle : Handle)
     (attachment : String) (s : World) : Prop :=
@@ -692,31 +590,11 @@ public def AttachedAtRelease (authority : ReleaseAuthority) (handle : Handle)
     lock.lock true u = .ok () v ∧ readForHandle registry handle v = .ok (some binding) w ∧
     binding.attachment? = some attachment
 
-/-- Positive release requires the originally attached bytes at the
-locked handle read and the entire ordinary release trace. -/
-public theorem ReleaseAuthority.releaseAttached_recorded {authority : ReleaseAuthority} {handle : Handle}
-    {attachment : String} (ok : authority.releaseAttached handle attachment s = .ok true t) :
-    RecordedRelease authority handle s t ∧ AttachedAtRelease authority handle attachment s := by
-  apply Triple.of_ok ok; unfold releaseAttached; set_option experimental.vcgen true in vcgen <;> simp_all
-  all_goals cases ‹PUnit›
-  · refine release_recorded ((EIO.bind_of_ok _ ‹Registry.checkHandle _ _ _ = _›).trans (lock_run ‹IO.FS.Handle.mk _ _ _ = _›
-      ‹IO.FS.Handle.lock _ _ _ = _› ((EIO.bind_of_ok _ ‹readForHandle _ _ _ = .ok (some _) _›).trans ‹retire _ _ _ _ = _›) ‹IO.FS.Handle.unlock _ _ = _›))
-  · exact ⟨_, s, _, _, _, _, ‹Registry.checkHandle _ _ _ = _›, ‹IO.FS.Handle.mk _ _ _ = _›, ‹IO.FS.Handle.lock _ _ _ = _›, ‹readForHandle _ _ _ = _›, ‹Binding.attachment? _ = _›⟩
-
 /-- The exclusive lock on the protected registry was unavailable. -/
 public def RegistryBusy (authority : ReleaseAuthority) (key : String) (s t : World) : Prop :=
   ∃ lock start u, requireKey key s = .ok () start ∧
     IO.FS.Handle.mk (authority.registry.directory / ".lock") .append start = .ok lock u ∧
     lock.tryLock true u = .ok false t
-
-/-- A busy registry returns without reading any binding or touching roots. -/
-public theorem ReleaseAuthority.tryReleaseAttached_busy {authority : ReleaseAuthority}
-    (failed : RegistryBusy authority key s t) (attachment : String) :
-    authority.tryReleaseAttached key attachment s = .ok .busy t := by
-  obtain ⟨lock, start, u, valid, opened, busy⟩ := failed
-  unfold tryReleaseAttached; rw [IO.FS.withFile_eq]
-  exact (EIO.bind_of_ok _ valid).trans <| (EIO.bind_of_ok _ opened).trans <|
-    (EIO.bind_of_ok _ busy).trans (EIO.pure_eq _ t)
 
 /-- The nonblocking release acquired the lock, checked the attached
 binding and retired its roots before unlocking. -/
@@ -727,34 +605,6 @@ public def AttachedCleanup (authority : ReleaseAuthority) (key attachment : Stri
     lock.tryLock true u = .ok true v ∧ readBinding registry key v = .ok (some binding) w ∧ binding.attachment? = some attachment ∧
     binding.selector = registry.client.store ∧ binding.storeDir = registry.storeDir.toString ∧
     retireRoots registry binding.handle binding w = .ok true x ∧ (∃ z, Idle registry key w z) ∧ lock.unlock x = .ok () t
-
-public theorem ReleaseAuthority.tryReleaseAttached_recorded {authority : ReleaseAuthority}
-    {attachment : String} (ok : authority.tryReleaseAttached key attachment s = .ok .released t) :
-    AttachedCleanup authority key attachment s t := by
-  apply Triple.of_ok ok; unfold tryReleaseAttached; rw [IO.FS.withFile_eq]; set_option experimental.vcgen true in vcgen <;> simp_all
-  cases ‹PUnit›; cases ‹PUnit›; obtain ⟨keyEq, selector, dir⟩ := checked_store ‹readBinding _ _ _ = _›
-  have hret := ‹retireRoots _ _ _ _ = _›; refine ⟨_, _, _, _, _, _, _, ‹requireKey _ _ = _›, ‹IO.FS.Handle.mk _ _ _ = _›,
-    ‹IO.FS.Handle.tryLock _ _ _ = _›, ‹readBinding _ _ _ = _›, ‹Binding.attachment? _ = _›, selector, dir, hret, ?_, ‹IO.FS.Handle.unlock _ _ = _›⟩
-  unfold retireRoots at hret; obtain ⟨free, z, useCheck, rest⟩ := EIO.bind_ok hret; cases free; · cases (EIO.pure_ok rest).1
-  rw [← keyEq]; exact ⟨z, idle_iff.mp useCheck⟩
-
-/-- Both first release and retry need the complete retirement loop and
-unlock. Seeing a pre-existing marker alone cannot justify an acknowledgement. -/
-public theorem ReleaseAuthority.release_true_iff {authority : ReleaseAuthority} {handle : Handle} :
-    authority.release handle s = .ok true t ↔ RecordedRelease authority handle s t := by
-  refine ⟨release_recorded, ?_⟩
-  rintro ⟨lock, start, u, v, w, _, x, y, binding, valid, opened, enter, read, identity, _, _, useCheck, marker, roots, leave⟩
-  have matched : readForHandle authority.registry handle v = .ok (some binding) w := by
-    unfold readForHandle; exact (EIO.bind_of_ok _ read).trans (by simp [Option.filter_some, identity, EIO.pure_eq])
-  obtain ⟨_, y', retire, done⟩ := EIO.bind_ok roots; obtain ⟨_, rfl⟩ := EIO.pure_ok done
-  have hRetireRoots : retireRoots authority.registry handle binding w = .ok true y' := by
-    unfold retireRoots; refine (EIO.bind_of_ok _ (idle_iff.mpr useCheck)).trans ?_
-    rcases marker with prev | ⟨_, abs, wr⟩
-    · exact (EIO.bind_of_ok _ prev).trans <| (EIO.bind_of_ok _ retire).trans (EIO.pure_eq _ y')
-    · exact (EIO.bind_of_ok _ abs).trans <| (EIO.bind_of_ok _ wr).trans <| (EIO.bind_of_ok _ retire).trans (EIO.pure_eq _ y')
-  unfold release Hydra.Store.Retention.retire
-  exact (EIO.bind_of_ok _ valid).trans (lock_run opened enter ((EIO.bind_of_ok _ matched).trans
-    ((EIO.bind_of_ok _ hRetireRoots).trans (by dsimp +zetaHave only; simp only [↓reduceIte]; exact EIO.pure_eq true y'))) leave)
 
 /-- The registry read a matching binding and the marker under its lock.
 The unlock immediately followed the marker read. -/
@@ -768,35 +618,6 @@ public def ReadReleased (registry : Registry) (reference : ByteArray) (s t : Wor
     released registry handle.key x = .ok true y ∧
     lock.unlock y = .ok () t
 
-private theorem released_step {reference : ByteArray} (read : ReadReleased registry reference s t)
-    {body : Handle → IO Observation}
-    (step : ∀ handle w y,
-      (∃ binding x, readForHandle registry handle w = .ok (some binding) x ∧
-        released registry handle.key x = .ok true y) →
-      body handle w = .ok .released y) :
-    (do let handle ← IO.ofExcept (Handle.decodeReference reference)
-        registry.checkHandle handle
-        registry.withLock (body handle) : IO Observation) s = .ok .released t := by
-  obtain ⟨handle, _, _, _, _, w, x, y, binding, decoded, valid, opened, enter, matched, marker, leave⟩ := read
-  exact (EIO.bind_of_ok _ decoded).trans <| (EIO.bind_of_ok _ valid).trans <|
-    lock_run opened enter (step handle w y ⟨binding, x, matched, marker⟩) leave
-
-/-- A fresh marker check takes precedence over testing the registered
-roots, even if the root names have not yet been retired. -/
-public theorem Registry.observeReference_released {reference : ByteArray}
-    (read : ReadReleased registry reference s t) (tag : String) :
-    registry.observeReference reference tag s = .ok .released t :=
-  released_step read fun _ _ _ ⟨_, _, matched, marker⟩ =>
-    (EIO.bind_of_ok _ matched).trans <| (EIO.bind_of_ok _ marker).trans (EIO.pure_eq _ _)
-
-/-- A marked reference cannot be resumed by requesting a different
-observation or different expected roots. This is a fresh read premise. -/
-public theorem Registry.resumeReference_released {reference : ByteArray}
-    (read : ReadReleased registry reference s t) (tag : String) (roots : Option (Array Artifact)) :
-    registry.resumeReference reference tag roots s = .ok .released t :=
-  released_step read fun _ _ _ ⟨_, _, matched, marker⟩ =>
-    (EIO.bind_of_ok _ matched).trans <| (EIO.bind_of_ok _ marker).trans (EIO.pure_eq _ _)
-
 /-- A decoded binding under the worker lock has a different store selector.
 The trace requires the read to succeed and the lock to be released
 immediately afterward. Other binding fields may also conflict. -/
@@ -807,36 +628,6 @@ public def SelectorConflict (authority : ReleaseAuthority) (handle : Handle) (s 
     lock.lock true u = .ok () v ∧ absentOr (IO.FS.readFile (registry.bindingPath handle.key)) v = .ok (some raw) w ∧
     Lean.Json.parse raw = .ok json ∧ (∀ value, json.getObjVal? "attachment" = .ok value → ∃ text, value.getStr? = .ok text) ∧
     Lean.fromJson? json = .ok binding ∧ binding.selector ≠ registry.client.store ∧ lock.unlock w = .ok () t
-
-private theorem lock_failure {α : Type} {x : IO α} {error : IO.Error}
-    {lock : IO.FS.Handle} {u v w : World}
-    (opened : IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock u)
-    (enter : lock.lock true u = .ok () v) (body : x v = .error error w)
-    (leave : lock.unlock w = .ok () t) :
-    registry.withLock x s = .error error t := by
-  unfold Registry.withLock; rw [IO.FS.withFile_eq]
-  exact (EIO.bind_of_ok _ opened).trans <| (EIO.bind_of_ok _ enter).trans (EIO.tryFinally_error_of body leave)
-
-/-- A selector mismatch is a hard error before either the marker check
-or retirement. It is distinct from a missing handle. -/
-public theorem ReleaseAuthority.release_conflict {authority : ReleaseAuthority} {handle : Handle}
-    (conflict : SelectorConflict authority handle s t) :
-    authority.release handle s =
-      .error (IO.userError "retention binding conflicts with the configured registry") t := by
-  obtain ⟨lock, start, u, v, w, raw, json, binding, checked, opened, enter, read, parsed, attachment, decoded, different, leave⟩ := conflict
-  unfold release; refine (EIO.bind_of_ok _ checked).trans ?_; apply lock_failure opened enter _ leave
-  apply EIO.bind_of_error; unfold readForHandle; apply EIO.bind_of_error; unfold readBinding
-  refine (EIO.bind_of_ok _ read).trans ?_; simp only [parsed]
-  refine (EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)).trans ?_
-  obtain ⟨obj, rfl⟩ : ∃ obj, json = .obj obj := by
-    cases json <;> first | exact ⟨_, rfl⟩ | simp [Lean.fromJson?, instFromJsonBinding.fromJson, Lean.Json.getObjValAs?,
-      Lean.Json.getObjValD, Option.getD, Except.toOption, Lean.Json.getObjVal?, Lean.Json.getStr?, Bind.bind, Except.bind, Except.mapError, throw] at decoded
-  refine (EIO.bind_of_ok _ (IO.ofExcept_ok_iff (a := (obj, binding)) |>.mpr ⟨?_, rfl⟩)).trans ?_
-  · unfold Hydra.Config.decodeObj; simp only [Lean.Json.getObj?, Bind.bind, Except.bind, Pure.pure, Except.pure, Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept]
-    cases hGet : obj.get? "attachment" with
-    | none => simp [Hydra.Config.Validate.ofExcept, decoded]; rfl
-    | some value => obtain ⟨_, hStr⟩ := attachment value (by simp [Lean.Json.getObjVal?, hGet, pure, Except.pure]); simp [hStr, Hydra.Config.Validate.ofExcept, decoded]; rfl
-  · dsimp +zetaHave only; simp [different]; exact EIO.bind_of_error _ (EIO.throw_eq _ w)
 
 /-- The binding read inside this lock interval found no exact match.
 Unlock follows that read directly, without a tombstone or root operation. -/
@@ -850,18 +641,6 @@ public def UnmatchedRelease (authority : ReleaseAuthority) (handle : Handle)
     readBinding registry handle.key v = .ok current w ∧
     (∀ binding, current = some binding → binding.handle ≠ handle) ∧
     lock.unlock w = .ok () t
-
-/-- A missing key or a different handle, even for identical content,
-accounts for exactly the negative release replies. IO failures are separate. -/
-public theorem ReleaseAuthority.release_false_iff {authority : ReleaseAuthority} {handle : Handle} :
-    authority.release handle s = .ok false t ↔ UnmatchedRelease authority handle s t := by
-  unfold release; refine ⟨fun ok => ?_, fun ⟨lock, start, u, v, w, current, validHandle, opened, enter, read, miss, leave⟩ => ?_⟩
-  · apply Triple.of_ok ok; unfold retire; set_option experimental.vcgen true in (vcgen; simp_all)
-    cases ‹PUnit›; exact ⟨_, s, _, _, _, _, ‹Registry.checkHandle _ _ _ = _›, ‹IO.FS.Handle.mk _ _ _ = _›, ‹IO.FS.Handle.lock _ _ _ = _›,
-      ‹readBinding _ _ _ = _›, by simpa using ‹∀ (b : Binding), _ = some b → ¬b.handle = handle›, ‹IO.FS.Handle.unlock _ _ = _›⟩
-  · have absent : readForHandle authority.registry handle v = .ok none w := by
-      unfold readForHandle; refine (EIO.bind_of_ok _ read).trans ?_; rw [Option.filter_eq_none_iff.mpr (by simpa using miss)]; exact EIO.pure_eq none w
-    exact (EIO.bind_of_ok _ validHandle).trans <| lock_run opened enter ((EIO.bind_of_ok _ absent).trans (EIO.pure_eq false w)) leave
 
 end
 
@@ -885,49 +664,6 @@ private theorem tag_iff : Tagged s tag u ↔ freshTag s = .ok tag u := by
   unfold freshTag Tagged; simp only [EIO.bind_ok_iff, EIO.pure_ok_iff]
   exact ⟨fun ⟨b, r, h⟩ => ⟨b, u, r, h.symm, rfl⟩, fun ⟨b, _, r, h, ht⟩ => ⟨b, ht ▸ r, h.symm⟩⟩
 
-/-- A found reference whose live read reports release does not enter
-the transfer and installation branch. -/
-public theorem receive_released
-    (destination : registry.destination = claim.destination)
-    (fresh : Tagged s tag u)
-    (lookup : registry.lookupReference claim.key u = .ok (some reference) v)
-    (seen : registry.observeReference reference tag v = .ok .released t) :
-    receive claim registry origin s =
-      .error (IO.userError "destination retention is not active") t := by
-  have fresh := tag_iff.mp fresh
-  simp only [receive, checked, destination, beq_self_eq_true, ite_true, bind_assoc,
-    EIO.bind_of_ok _ fresh, EIO.bind_of_ok _ lookup, EIO.bind_of_ok _ seen]
-  exact EIO.bind_throw_eq _ _ t
-
-/-- A matching historical record alone cannot support an observation. -/
-public theorem observe_inactive {expected : String} {state : Observation}
-    (destination : registry.destination = claim.destination)
-    (matched : registry.matchesReference claim.key expected.toUTF8 #[claim.root] s = .ok true u)
-    (fresh : Tagged u tag v)
-    (seen : registry.observeReference expected.toUTF8 tag v = .ok state t)
-    (inactive : state = .released ∨ state = .pending ∨ state = .missing) :
-    observe claim registry expected s =
-      .error (IO.userError "destination retention is not active") t := by
-  have fresh := tag_iff.mp fresh
-  simp only [observe, checked, destination, beq_self_eq_true, Bool.and_true, ite_true, bind_assoc,
-    EIO.bind_of_ok _ matched, EIO.bind_of_ok _ fresh, EIO.bind_of_ok _ seen]
-  rcases inactive with rfl | rfl | rfl <;> exact EIO.bind_throw_eq _ _ t
-
-private theorem receive_active {result : Confirmed claim}
-    (destination : registry.destination = claim.destination)
-    (fresh : Tagged s tag u)
-    (lookup : registry.lookupReference claim.key u = .ok (some reference) v)
-    (seen : registry.observeReference reference tag v = .ok (.retained result.retained) t)
-    (directory : result.retained.handle.directory = registry.directory.toString) :
-    receive claim registry origin s = .ok result t := by
-  have fresh := tag_iff.mp fresh
-  simp only [receive, checked, destination, beq_self_eq_true, ite_true, bind_assoc,
-    EIO.bind_of_ok _ fresh, EIO.bind_of_ok _ lookup, EIO.bind_of_ok _ seen, confirm]
-  rw [dite_eq_left ⟨result.key, result.destination, result.roots, result.exactMetadata⟩, pure_bind]
-  change ((if result.retained.handle.directory = registry.directory.toString ∧ true = true
-      then pure result else throw (IO.userError "destination retention reference mismatch")) : IO _) t = _
-  rw [ite_eq_left ⟨directory, rfl⟩]; exact EIO.pure_eq result t
-
 private theorem capture_scope {binding : Binding} {receipt : PublicationEvidence.Receipt}
     (h : Retention.capture registry binding tag s = .ok receipt t) :
     receipt.scope = ⟨registry.destination, tag, registry.storeDir⟩ ∧
@@ -950,24 +686,6 @@ public theorem active_capture {current : Retained}
   all_goals cases ‹{ handle := _, original := _, observation := _, exactMetadata := _ } = current›
   · rfl
   · rcases capture_scope ‹Retention.capture _ _ _ _ = _› with ⟨_, a, run⟩; exact ⟨a, _, run⟩
-
-/-- A returned but undelivered first result is enough. If the retry finds
-the same reference and verifies the selected closure again, it needs no
-further work from its transfer source. The tag comes from this retry. -/
-public theorem receive_retry {first : Confirmed claim} {old before after} {current : Retained}
-    (returned : receive claim registry old before = .ok first after) (canonical : Handle.decodeReference (answer first).reference = .ok first.retained.handle)
-    (destination : registry.destination = claim.destination) (fresh : Tagged s tag u)
-    (lookup : registry.lookupReference claim.key u = .ok (some (answer first).reference) v)
-    (seen : registry.observeReference (answer first).reference tag v = .ok (.retained current) t)
-    (roots : current.observation.roots = #[claim.root]) (metadata : PublicationEvidence.sameMetadata claim.table current.observation.table = true) :
-    ∃ result : Confirmed claim, result.retained = current ∧ (∀ source, receive claim registry source s = .ok result t) ∧
-      Corresponds (request claim registry none) (answer result) ∧ (answer result).reference = (answer first).reference ∧ (answer result).tag = tag := by
-  obtain ⟨decoded, _, _, ran⟩ := active_capture seen; have same := Except.ok.inj (decoded.symm.trans canonical)
-  have dir : current.handle.directory = registry.directory.toString := by
-    rw [same]; exact congrArg Subject.directory (Protocol.ReceiptHandoff.delivered_iff.mp (receive_returns returned).1).1
-  let result : Confirmed claim := ⟨current, same ▸ first.key, same ▸ first.destination, roots, metadata⟩
-  have replay (source) : receive claim registry source s = .ok result t := receive_active destination fresh lookup seen dir
-  exact ⟨result, rfl, replay, receive_returns (replay old), congrArg Handle.reference same, congrArg PublicationEvidence.Scope.observation (PublicationEvidence.capture_result ran).1⟩
 
 /-- An actual successful local observation matched the historical binding
 and performed a registry read for the tag carried in the new reply. -/

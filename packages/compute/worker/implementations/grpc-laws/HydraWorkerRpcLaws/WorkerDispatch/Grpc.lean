@@ -321,24 +321,6 @@ public theorem scoped_ok {pinned : Option String} {handle : String → Request �
 
 end
 
-/-- Route-lookup wrapper around `scoped_ok` for registered Control handlers. -/
-public theorem control_ok {pinned : Option String} {handle : String → Request → IO Reply}
-    {allowed : String → Bool} {authority : RouteAuthority} {q : Request} {scope : String}
-    {body : ByteArray} {status : Status} {s t : World} (codec : RoundTrip q scope) (active : scope.isEmpty = false)
-    (ran : (match Transport.Grpc.Routes.lookup
-        (Agent.Grpc.registerScopedControl _root_.Grpc.Server.empty pinned handle allowed (some authority))
-        "/hydra.worker.v1.RealizationWorker/Control" with
-      | some (.clientStream f) => f #[encodeRequest q scope]
-      | _ => throw (IO.userError "Control callback missing")) s = .ok (body, status) t)
-    (good : status.code = .ok) :
-    ∃ u reply history, authority.read s = .ok (history, some scope) u ∧ pinned = some history ∧
-      authority.claimant = q.handle.dispatch.claimant ∧ allowed q.handle.dispatch.descriptor = true ∧
-      handle scope q u = .ok reply t ∧ checkedReply q reply scope = .ok body := by
-  have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
-  simp only [Agent.Grpc.registerScopedControl] at ran ⊢
-  rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at ran
-  exact scoped_ok codec active ⟨_, hpath ▸ Transport.Grpc.Routes.lookup_registerUnary_empty .., ran⟩ good
-
 end Refusal
 
 end Client

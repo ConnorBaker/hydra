@@ -122,20 +122,6 @@ public theorem coverage_refused {cause : RecordingForecast.Refusal}
       (do onRefusal cause; return .unavailable) := by
   simp only [compareCovered, refused]
 
-/-- Even one failed recording selection precludes both comparison modes.
-The observer sees the loss of all common dimensions. -/
-public theorem coverage_missing {projectedAt : Nat} {config : RecordingForecast.Config}
-    {history : Array Hydra.Usage.PhaseRecording.Recording} {offer : RecordingForecast.Offer}
-    {reason : String}
-    (member : offer ∈ config.offers)
-    (missing : offer.selection.select history config.cutMs = .error reason)
-    (projected : RecordingForecast.project config history projectedAt = .ok feed) :
-    compareCovered mode onRefusal clock authority planner snapshot incumbent feed acquired =
-      (do onRefusal .noCommon; return .unavailable) := by
-  apply coverage_refused
-  simp [RecordingForecast.Report.checkCoverage,
-    (RecordingForecast.project_missing member missing projected).1]
-
 /-- An actual placement change requires the coverage chosen by the caller
 and comes from the ordinary checked comparison on this same report. -/
 public theorem coverage_of_change

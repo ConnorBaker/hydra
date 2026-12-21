@@ -193,13 +193,6 @@ public theorem ManagedLaunch.opened {boundary} (opened : openManagedWorker store
     ∃ j, journal.managed = some j ∧ worker.ManagedLaunch journal j boundary := by
   obtain ⟨j, _, found, rfl⟩ := openManagedWorkerAt_eq opened; exact ⟨j, found, rfl, rfl, fun _ => rfl⟩
 
-/-- A managed worker claims through the configured journal and boundary. -/
-public theorem openedManaged {boundary} (opened : openManagedWorker store journal boundary s = .ok worker t) :
-    worker.Journaled ∧ ∃ j, journal.managed = some j ∧
-      ∀ (h : DispatchHandle) u v, worker.Acquired h u v ↔ j.claim h.key h.dispatch (boundary.identity h) u = .ok .acquired v := by
-  obtain ⟨j, found, launches, managed, _⟩ := ManagedLaunch.opened opened
-  exact ⟨by simp [Journaled, launches], j, found, fun _ _ _ => by simp [Acquired, managed]⟩
-
 variable {claims : ManagedJournal UInt64 UInt64 String} {boundary : ManagedExecution UInt64 UInt64 String Output}
 
 /-- Preflight can withhold a start but cannot redirect the claim or the action. -/
@@ -215,32 +208,12 @@ public theorem ManagedLaunch.start (route : worker.ManagedLaunch journal claims 
   obtain ⟨u, v, acquired, posted⟩ := start_handoff ok (by simp [Journaled, route.1])
   exact ⟨u, v, by simpa [Acquired, route.2.1] using acquired, posted⟩
 
-/-- Even if two handles have the same occurrence name, permission for just
-the expected dispatch cannot authorize a different Start. -/
-public theorem ManagedLaunch.wrong_handle (route : worker.ManagedLaunch journal claims boundary)
-    {expected : DispatchHandle} (sameKey : handle.key = expected.key)
-    (sameAssignment : handle.dispatch.assignment = expected.dispatch.assignment)
-    (unique : ∀ (h : DispatchHandle), h.key = expected.key → h.dispatch.assignment = expected.dispatch.assignment →
-      ∀ u v, claims.claim h.key h.dispatch (boundary.identity h) u = .ok .acquired v → h = expected)
-    (different : handle ≠ expected) : worker.start handle s ≠ .ok .started t := fun ok =>
-  let ⟨u, v, claimed, _⟩ := route.start ok; different (unique handle sameKey sameAssignment u v claimed)
-
 /-- The guarded Start could not locate a cache entry for the full handle. -/
 public def Missing (worker : Worker UInt64 UInt64 String Output Decision) (handle : DispatchHandle) (s : World) : Prop :=
   ∃ ready rows u, sample worker handle s ready rows u ∧ findExact rows handle = none
 
 section
 set_option experimental.vcgen true
-
-/-- A returned Start result either arises from a local read, or reports
-unavailability after a cache miss. A miss is outside the attached session. -/
-public theorem start_read {result} (ok : worker.start handle s = .ok result t) :
-    (∃ p, worker.StartRead handle s p) ∨ (worker.Missing handle s ∧ result = .unavailable) := by
-  change id _; apply Triple.of_ok ok; unfold start; vcgen; all_goals subst_vars
-  all_goals first
-    | exact .inl ⟨_, _, _, _, _, _, ⟨_, _, ‹_›, ‹_›, ‹_›⟩, ‹_›, rfl⟩
-    | exact .inr ⟨⟨_, _, _, ⟨_, _, ‹_›, ‹_›, ‹_›⟩, by
-        cases h : findExact _ handle with | none => rfl | some p => cases p; simp_all⟩, rfl⟩
 
 /-- An existing action reply is impossible from a pending cache entry,
 even if a different worker has already consumed the same grant. -/

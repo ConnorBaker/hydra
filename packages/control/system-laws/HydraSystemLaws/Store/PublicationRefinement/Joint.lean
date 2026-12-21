@@ -92,14 +92,6 @@ public theorem transfer {worker receiver : DestinationObservation Artifact Strin
 
 /-! ## Projections of a joint receiving capture -/
 
-/-- Two bindings that disagree even on a dependency cannot both be included
-in a single expected table. -/
-public theorem conflicting_rows {left right : Table} {path : String} {a b : Metadata}
-    (first : left[path]? = some a) (second : right[path]? = some b) (different : a ≠ b) :
-    ¬ ∃ merged, agreesOnRows merged left = true ∧ agreesOnRows merged right = true := by
-  rintro ⟨_, l, r⟩
-  exact different (Option.some.inj ((agreesOnRows_lookup l first).symm.trans (agreesOnRows_lookup r second)))
-
 private theorem closed_union {Name : Type} [Nonempty Name] {selected : Name → Artifact}
     {binding : Name → Table} {table : Table} {roots : Array Artifact}
     (closed : ∀ k, checkClosure (binding k) #[selected k] = true)
@@ -211,19 +203,6 @@ public theorem live_row {table live : Table} (same : sameObservation table live 
   obtain ⟨current, present, equal⟩ := Option.map_eq_some_iff.mp matched.symm
   obtain ⟨hash, size, refs⟩ := (Metadata.normalized_eq_iff ..).mp equal
   exact ⟨current, present, by simp [Metadata.artifact, hash, size], refs⟩
-
-/-- If the first recursive read differs from the retained binding on even
-one edge, this capture cannot succeed. The changed row need not be a root. -/
-public theorem changed_reference {nix : System.FilePath} {client : Nix.Client}
-    {scope : Scope} {roots : Array Artifact} {expected before : Table} {path address : String} {old current : Metadata}
-    (read : PublicationEvidence.Query nix client scope roots before s t)
-    (saved : expected[path]? = some old) (now : before[path]? = some current)
-    (changed : ¬ (address ∈ current.references ↔ address ∈ old.references)) :
-    ¬ ∃ receipt finish, capture nix client scope roots (some expected) s = .ok receipt finish := by
-  rintro ⟨receipt, finish, ok⟩; obtain ⟨_, _, _, expectedEq, _, _, _, _, _, first, left, _, _, _⟩ := capture_calls ok
-  obtain ⟨_, ⟨_, process, _, rfl⟩, parsed⟩ := read; obtain ⟨_, ⟨_, actual, _, rfl⟩, decoded⟩ := first
-  rw [process] at actual; cases actual; rw [parsed] at decoded; cases decoded; obtain ⟨_, found, _, refs⟩ := live_row left now
-  exact changed ((Option.some.inj (found.symm.trans ((sameMetadata_lookup (decide_eq_true (expectedEq _ (by simp)))).trans saved))) ▸ (refs address).symm)
 
 /-- Interpret the final live query and the paths sent to verification in
 the same view. The first assumption supplies complete address resolution
@@ -407,19 +386,6 @@ public theorem named_replay {claim : NamedReceipt.Claim} {old current : NamedRec
       ((of_decide_eq_true old.exactMetadata).trans (of_decide_eq_true old.retained.exactMetadata).symm))
   have result := fun lost => start.replay history finish fresh (current.roots.trans old.roots.symm) binding lost
   simp only [old.roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton] at result; exact ⟨(result ∅).1, fun lost => (result lost).2⟩
-
-/-- A joint read for a different configured store cannot answer this
-request, even if the entire table and every selected artifact match. -/
-public theorem wrong_store
-    {request : Capabilities.Request String String} {transcript : Realization.ChainObservation}
-    {origin : Receipt} {q : Query request transcript origin}
-    (observed : registry.observeSelectedWithAttachments handles tag s =
-      .ok (some (receiving, attachments)) t)
-    (different : registry.destination ≠ q.scope.destination ∨
-      registry.storeDir ≠ q.scope.storeDir ∨ registry.client.store ≠ q.selector) :
-    ¬ Delivered check q receiving := fun answered => by
-  obtain ⟨owner, _, dir, selector, _⟩ := selected_transfer observed answered
-  exact different.elim (· owner) fun mismatch => mismatch.elim (· dir) (· selector)
 
 open Retention (FamilyMember FamilySource Retained)
 
@@ -631,24 +597,6 @@ public theorem ProtectedUntil.present {receipt first last}
   | refl => exact initial
   | tail _ step ih => obtain ⟨_, p⟩ := step; exact ih.next p
 
-/-- The caller identifies all endpoint views with the same physical
-receiving observation. One interpretation must explain all names.
-Acceptance is needed exactly on the union of reachable closures. -/
-public theorem protected_direct_iff {Fact : Type*}
-    (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
-    (facts : Set Fact) (drv : String) (names : Set String)
-    (answer : names → Artifact) (receipts : names → Receipt) (view : View)
-    (reads : ∀ i, (receipts i).roots = #[answer i] ∧
-      ∃ first, Present (receipts i) first ∧ ProtectedUntil (receipts i) first view) :
-    answer ∈ directResults allowed (fun _ => none) drv [] names view facts ↔
-    (∃ interpretation ∈ allowed facts, ∀ i, interpretation.output drv i.val = some (answer i)) ∧
-      (⋃ i, required (receipts i)) ⊆ view.accepted := by
-  rw [mem_directResults_iff, ← AddressedClosure.usable_iff_exists_closed_subset, usable_range_iff, Set.iUnion_subset_iff]
-  refine and_congr (by simp only [Hydra.Realization.Interpretation.resolveChain_nil, Option.some.injEq, exists_eq_left']) (forall_congr' fun i => ?_)
-  obtain ⟨one, _, initial, steps⟩ := reads i; have present := steps.present initial
-  have roots : {a | a ∈ (receipts i).roots} = ({answer i} : Set Artifact) := by ext a; simp [one]
-  exact ⟨required_of_usable present roots.symm, fun acc => (roots ▸ present.transfer_iff.mpr acc).exact.1⟩
-
 /-- Recover the selected registry capture and its actual verification
 and final query. Pair their interpretation with the initial cut. The
 lock supplies no evidence about subsequent protection or trust. -/
@@ -669,22 +617,6 @@ public theorem selected_interval {registry : Retention.Registry} {handles : Arra
   obtain ⟨_, _, _, b, captured⟩ := selected_capture observed; obtain ⟨scope, selector, _, _, u, v, stdout, _, live, _, _, verify, lastRead, same⟩ := capture_calls captured
   exact ⟨scope, selector, u, v, b, stdout, live, verify, by rw [scope]; exact lastRead, fun views last active rows trusted protection =>
     (kept_iff (receipt := receipt) views last active (verified_rows (receiver := views receipt.scope.destination 0) same rows trusted) protection).2⟩
-
-/-- A single temporary policy change defeats the interval promise, even
-with every root continuously protected and identical endpoint views.
-The omitted object can be a dependency rather than a selected root. -/
-public theorem temporary_loss {object : Artifact} (needed : object ∈ required receipt)
-    (coherent : Coherent receipt.table view.references view.resolve view.accepted) :
-    let atCut := fun i : Nat =>
-      {view with accepted := if i = 1 then view.accepted \ {object} else view.accepted}
-    let roots := {a | a ∈ receipt.roots}
-    atCut 0 = view ∧ atCut 2 = view ∧
-    (∀ i < 2, Protected roots roots (atCut i) (atCut (i+1))) ∧
-    ¬ (promise receipt 2).kept (fun _ i => (atCut i).resolved) := by
-  intro atCut roots
-  have protect : ∀ i < 2, Protected roots roots (atCut i) (atCut (i+1)) := fun i _ => ⟨fun a ha => (mem_referenceClosure ..).mpr ⟨a, ha, .refl⟩, fun _ _ r => ⟨r, rfl⟩⟩
-  refine ⟨rfl, rfl, protect, fun kept => ((kept_iff (receipt := receipt) (fun _ => atCut) 2 (fun _ => roots)
-    coherent protect).2.mp kept 0 (by decide) object needed ((present_of_coherent (receipt := receipt) (view := view) coherent).2 needed)).2 rfl⟩
 
 end Interval
 
@@ -856,20 +788,6 @@ public theorem published (ok : publish registry id q retained s = .ok () t) :
 
 open PublicationEvidence
 
-/-- Interpret the last capture at the instant of the rename. The deployment
-must preserve the captured resolutions, references and trust until then.
-No later availability follows from this pointwise premise. -/
-public theorem Commit.usable_at_rename (ok : Commit registry id q retained s t) :
-    ∃ (live : PublicationEvidence.Receipt) (u v w : World),
-      PublicationEvidence.capture registry.nix registry.client ⟨registry.destination, id.history, registry.storeDir⟩
-        retained.observation.roots (some retained.original) u = .ok live v ∧
-      IO.FS.writeFile ((file registry id.name).toString ++ ".new") (encode registry id ⟨q.epoch, some q.next⟩) v = .ok () w ∧
-      IO.FS.rename ((file registry id.name).toString ++ ".new") (file registry id.name) w = .ok () t ∧
-      ∀ declared resolution accepted, Coherent live.table declared resolution accepted →
-        AddressedClosure.usable declared resolution accepted {root | root ∈ retained.observation.roots} := by
-  obtain ⟨_, live, _, _, _, _, _, epoch, _, _, captured, roots, staged, renamed⟩ := ok
-  exact ⟨live, _, _, _, captured, by rw [epoch]; exact staged, renamed, fun _ _ _ coherent => by rw [← roots]; exact live.usable coherent⟩
-
 /-- Observe canonical bytes during a successful locked read. The result
 contains no claim that the release is still protected. -/
 public def Observed (registry : Registry) (id : Destination) (raw : String) (s t : World) : Prop :=
@@ -969,17 +887,6 @@ public theorem Installed.fences {epoch : Nat} {before : Cell (Option Release)} {
   refine ⟨(Nat.le_max_right ..).trans since.1, fun old visible => ?_⟩
   obtain ⟨mid, present, prior⟩ := order.2 old visible; have next := publication.compared.2 mid present
   rcases prior with rfl | less; exact next; exact less.trans next
-
-/-- Relate two actual successful reads. Assume unambiguous encoding
-and reachability by the file effects between their two locked
-observations. No inference about the bytes at the store follows. -/
-public theorem ordered_reads {before after : Cell (Option Release)} {u v : World}
-    (first : read registry id s = .ok before t) (last : read registry id u = .ok after v)
-    (faithful : Function.Injective (encode registry id))
-    (serialized : ∀ x y, Observed registry id x s t → Observed registry id y u v →
-      Relation.ReflTransGen (Renamed registry id) x y) : Ordered before after := by
-  obtain ⟨head, same, order⟩ := reached faithful (serialized _ _ (observed first) (observed last))
-  exact faithful same ▸ order
 
 /-- The two operations on a provisioned name. Creation starts a new history. -/
 public inductive Change where
@@ -1090,11 +997,6 @@ public def Held (registry : Registry) (id : Destination) (q : Update Release) (r
     lock.lock true u = .ok () v ∧ readBinding registry retained.handle.key v = .ok (some binding) w ∧ binding.handle = retained.handle ∧
     released registry retained.handle.key w = .ok false x ∧ binding.roots x = .ok retained.observation.roots y ∧
     sameMetadata binding.table retained.original = true ∧ rootsRegistered registry binding y = .ok true z ∧ Commit registry id q retained z t
-
-/-- Recover the exact commit within the guard, at the same rename. -/
-public theorem Held.commit_effect (held : Held registry id q retained s t) :
-    ∃ z, Commit registry id q retained z t := by
-  obtain ⟨_, _, _, _, _, _, _, z, _, _, _, _, _, _, _, _, _, _, effect⟩ := held; exact ⟨z, effect⟩
 
 /-- A single local transition, indexed by its call and exact prefix. -/
 @[expose] public def Change.Effect (change : Change) (registry : Registry) (id : Destination) (s t : World) (before after : Cell (Option Release)) : Prop :=

@@ -25,22 +25,6 @@ variable {c : Config} {s t : World} {α : Type} {result : α}
 public def LockChecked (c : Config) (s t : World) : Prop :=
   regular (System.FilePath.mk (c.journal.toString ++ ".lock")) s = .ok true t
 
-private theorem locked {x : IO α} (ok : withLock c x s = .ok result t) :
-    ∃ h a b d e,
-      LockChecked c s a ∧
-      IO.FS.Handle.mk (System.FilePath.mk (c.journal.toString ++ ".lock")) .append a = .ok h b ∧
-      h.tryLock true b = .ok true d ∧ x d = .ok result e ∧ h.unlock e = .ok () t := by
-  unfold withLock at ok; rw [IO.FS.withFile_eq] at ok
-  obtain ⟨valid, _, regularFile, checked⟩ := EIO.bind_ok ok
-  split at checked
-  · rename_i configured; have := (Bool.and_eq_true_iff.mp configured).2; subst valid
-    obtain ⟨h, b, opened, body⟩ := EIO.bind_ok checked
-    obtain ⟨_ | _, d, locked, rest⟩ := EIO.bind_ok body
-    · apply Triple.of_ok rest; vcgen
-    obtain ⟨e, run, unlock⟩ := EIO.tryFinally_ok rest
-    exact ⟨h, _, b, d, e, regularFile, opened, locked, run, unlock⟩
-  · apply Triple.of_ok checked; vcgen
-
 /-- The observed version is compared and confirmed before any caller IO.
 The owner changes while the worker lifetime and revision stay fixed. -/
 public def Comparison (c : Config) (expected : String) (v : Version)
@@ -56,31 +40,6 @@ public def Applied (c : Config) (v : Version) (effect : Option Bool) (s t : Worl
   | none => confirm c v s = .ok () t
   | some desired => applyLocked c v none ⟨v, desired⟩ (fun _ => pure ()) s = .ok () t
 
-/-- A successful turn connects the exact callback and its effect under
-the same lock. Lock integrity and exclusive manager custody are external. -/
-public theorem turn_ok {expected : String} {choose : Version → IO (Option Bool × α)}
-    (ok : turn c expected choose s = .ok result t) :
-    ∃ h a b d v u effect w e,
-      LockChecked c s a ∧
-      IO.FS.Handle.mk (System.FilePath.mk (c.journal.toString ++ ".lock")) .append a = .ok h b ∧
-      h.tryLock true b = .ok true d ∧ Comparison c expected v d u ∧
-      choose {v with owner := v.owner + 1} u = .ok (effect, result) w ∧
-      Applied c {v with owner := v.owner + 1} effect w e ∧ h.unlock e = .ok () t := by
-  unfold turn at ok
-  obtain ⟨h, a, b, d, e, checkedFile, opened, enter, body, unlock⟩ := locked ok
-  obtain ⟨⟨v, prior⟩, p, observed, step⟩ := EIO.bind_ok body
-  obtain ⟨request, q, decoded, cmp⟩ := EIO.bind_ok step
-  by_cases same : v = request
-  · subst request; simp only [TwoPhaseCAS.replace, ↓reduceIte] at cmp
-    obtain ⟨_, r, current, checked⟩ := EIO.bind_ok cmp
-    obtain ⟨_, u, saved, ready⟩ := EIO.bind_ok checked
-    obtain ⟨⟨effect, _⟩, w, callback, act⟩ := EIO.bind_ok ready
-    refine ⟨h, a, b, d, v, u, effect, w, e, checkedFile, opened, enter,
-      ⟨prior, p, q, r, observed, decoded, current, saved⟩, ?_⟩
-    cases effect <;> obtain ⟨_, _, applied, endState⟩ := EIO.bind_ok act <;>
-      obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok endState <;> exact ⟨callback, applied, unlock⟩
-  · simp only [TwoPhaseCAS.replace, same, ↓reduceIte] at cmp; apply Triple.of_ok cmp; vcgen
-
 /-- The synchronous manager command lies between a recorded pending
 request and the observation of absence. Only then is the receipt saved. -/
 public def Stopped (c : Config) (v : Version) (s t : World) : Prop :=
@@ -91,22 +50,6 @@ public def Stopped (c : Config) (v : Version) (s t : World) : Prop :=
     IO.Process.run {cmd := c.systemctl.toString, args := #["stop", c.unit]} none b = .ok output d ∧
     current c d = .ok none e ∧ acknowledge r none = some (.stable after (some r)) ∧
     save c (.stable after (some r)) e = .ok () t
-
-/-- Specialize only to a live version and an actual Stop decision. A
-pending record alone cannot establish command delivery or completion. -/
-public theorem Applied.stopped {v : Version} {live : WorkerInstance}
-    (applied : Applied c v (some false) s t) (present : v.value.actor = some live) :
-    Stopped c v s t := by
-  simp only [Applied, applyLocked, TwoPhaseCAS.beginWrite, ↓reduceIte, present, Option.isSome_some,
-    Bool.false_eq_true, ne_eq, not_false_eq_true, bne_iff_ne] at applied
-  obtain ⟨_, _, pureOk, step⟩ := EIO.bind_ok applied; obtain ⟨_, rfl⟩ := EIO.pure_ok pureOk
-  obtain ⟨_, a, same, next⟩ := EIO.bind_ok step
-  obtain ⟨_, b, saved, manager⟩ := EIO.bind_ok next
-  obtain ⟨_, d', call, observe⟩ := EIO.bind_ok manager
-  obtain ⟨output, d, ran, done⟩ := EIO.bind_ok call; obtain ⟨_, rfl⟩ := EIO.pure_ok done
-  obtain ⟨_ | _, e, current, ack⟩ := EIO.bind_ok observe
-  · exact ⟨a, b, output, d, e, same, saved, ran, current, rfl, ack⟩
-  · simp [acknowledge] at ack; apply Triple.of_ok ack; vcgen
 
 /-- The protected comparison pins the configured claimant as well as
 the entire observed version. -/

@@ -30,10 +30,6 @@ name = "lean-grpc"
 rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
-name = "hydra-lib-evaluation-postgres"
-path = "../postgres"
-
-[[require]]
 name = "hydra-lib-evaluation-rpc"
 path = "../grpc"
 
@@ -44,10 +40,6 @@ path = "../../core-ingestion"
 [[require]]
 name = "hydra-lib-foundation-proof"
 path = "../../../../foundation/proof"
-
-[[require]]
-name = "hydra-lib-sql-api"
-path = "../../../../substrates/sql/api"
 
 [[require]]
 git = "https://github.com/leanprover-community/batteries"

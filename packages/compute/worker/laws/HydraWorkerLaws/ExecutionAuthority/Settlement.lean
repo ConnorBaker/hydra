@@ -292,11 +292,6 @@ public theorem ReleasesTo.managed {launches boundary}
 public theorem ReleasesTo.withLaunchCheck (route : worker.ReleasesTo ledger) (check) :
     (worker.withLaunchCheck check).ReleasesTo ledger := route
 
-/-- Recover the exact positive ledger invocation and both local IO boundaries. -/
-public theorem Released.at_ledger (route : worker.ReleasesTo ledger) (released : worker.Released h s t) :
-    ledger.release h.key h.dispatch.assignment s = .ok true t := by
-  unfold Released at released; rwa [route] at released
-
 /-- The verified Bind read had no entry for this key and assignment.
 The launch journal is consulted at the resulting token. -/
 public def BindMiss (worker : Worker UInt64 UInt64 String Output Decision)
@@ -375,29 +370,6 @@ public def SettleRead (worker : Worker UInt64 UInt64 String Output Decision)
   ∃ a rows i row, worker.verify (worker.entries.mutex.lock x).state = .ok () a ∧
     ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, u⟩ ∧
     findExact rows h = some (i, row) ∧ row.phase = phase
-
-/-- If Settle sees the phase recovered on a cold Bind, a settled response
-requires a quiescent insertion and a ledger callback, even for false.
-A cache hit on a prior settlement cannot witness this path. -/
-public theorem RetirementRoute.reattached {x y : World} {released : Bool}
-    (route : worker.RetirementRoute launches journal boundary)
-    (releases : worker.ReleasesTo ledger)
-    (cold : worker.BindMiss h s b) (bound : worker.bind h s = .ok .bound t)
-    (settled : worker.settle h x = .ok (.settled released) y)
-    (kept : ∀ p q u, worker.Attachment h s t true p → Restore h launches journal boundary b p →
-      worker.SettleRead h x u q → p = q) :
-    worker.Attachment h s t true .quiescent ∧ Restore h launches journal boundary b .quiescent ∧
-    ∃ u v w, worker.SettleRead h x u .quiescent ∧ worker.SettlementGate h u v ∧
-      ledger.release h.key h.dispatch.assignment v = .ok released w := by
-  obtain ⟨p, inserted, source⟩ := route.restored cold bound
-  obtain ⟨a, rows, u, i, row, verified, fetched, found, hit | ⟨quiet, v, w, _, gate, call, _⟩⟩ :=
-    settlement_effect settled
-  · cases kept p .settled u inserted source ⟨a, rows, i, row, verified, fetched, found, hit.1⟩
-    obtain ⟨kind, _, _, choice⟩ := source; cases kind <;> simp only [reduceCtorEq] at choice
-    all_goals obtain ⟨_, _, _, _, impossible⟩ := choice; split at impossible <;> contradiction
-  · have sample : worker.SettleRead h x u .quiescent := ⟨a, rows, i, row, verified, fetched, found, quiet⟩
-    cases kept p .quiescent u inserted source sample; rw [releases] at call
-    exact ⟨inserted, source, u, v, w, sample, gate, call⟩
 
 private theorem mapM_append_singleton {α β : Type} {f : α → IO β} {xs : List α} {ys : List β}
     {x : α} {y : β} {s u v : World}
@@ -502,19 +474,6 @@ private theorem page_binding {Decision : Type} {current : Worker UInt64 UInt64 S
   · simpa using mapM_append_singleton ‹_› ‹_›
   · obtain ⟨_, hres⟩ := Prod.mk.inj ‹(none, #[]) = (_, results)›; simp [← hres] at settled
 
-/-- Extract the actual inventory and matching handler for one returned
-settlement. The dispatch test is local to that handler, before retirement.
-A repeated settlement need not release a hold. Positive callback answers
-are evidence at this interface only. -/
-public theorem terminal_page {after next : Option ManagedCursor} {limit : Nat} {results}
-    (run : (plain.withTerminalJoinedFailure claimant).reconcileManagedPage after limit s = .ok (next, results) t)
-    (settled : (h, .ok (.settled released)) ∈ results) :
-    ∃ journal boundary bindings u, plain.ManagedSource journal boundary ∧
-      journal.unsettled boundary.scope { after, limit := some limit } s = .ok bindings u ∧
-      ∃ binding ∈ bindings, ∃ a b,
-        (plain.withTerminalJoinedFailure claimant).TerminalRow journal boundary binding h claimant released a b :=
-  let ⟨journal, boundary, bindings, u, managed, listed, binding, member, a, b, called, _⟩ := page_binding run settled
-  ⟨journal, boundary, bindings, u, managed, listed, binding, member, a, b, row rfl called⟩
 end
 
 section

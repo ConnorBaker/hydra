@@ -356,37 +356,6 @@ public theorem Built.distinct {other : String} {observer : Trace} {a b : World}
     · simp [single, Ne.symm different] at member
   exact ⟨middle, next.choose, accepted, next.choose_spec⟩
 
-/-- After checking separate direct calls against a single generated
-transcript, every demanded name has a real staged invocation at its
-resolved path. The worker job here is the terminal derivation. The
-caller attributes these calls to the demand and supplies its transcript. -/
-public theorem coordinated {root : Realization.Bundle} {reports : List Realization.GeneratedReport}
-    {chain : Realization.ChainObservation} {calls : List Realization.Bundle} {names : List String}
-    (observed : Realization.observeGeneratedChain root reports = .ok chain)
-    (returned : ∀ worker ∈ calls, ∃ name observer a b,
-      realizeFrom nix origin target dir job name observer a = .ok worker b)
-    (checked : chain.terminal.checkDemand names calls = true) :
-    ∀ name ∈ names, ∃ worker ∈ calls, ∃ observer a b path,
-      Built nix origin target dir job name observer a b worker ∧
-      job.drvPath = chain.terminal.derivationPath ∧ target = chain.terminal.client ∧
-      dir = chain.terminal.storeDir ∧ worker.outputs = #[(name, path)] ∧
-      chain.observed.interpretation.resolveOutput chain.observed.asDerivation root.derivationPath
-        (reports.map Realization.GeneratedReport.outputName) name = some path := by
-  obtain ⟨agree, covered⟩ := Realization.Bundle.checkDemand_iff.mp checked
-  intro name demanded
-  obtain ⟨worker, included, found⟩ := covered name demanded
-  obtain ⟨path, read⟩ := Option.isSome_iff_exists.mp found
-  obtain ⟨output, observer, a, b, run⟩ := returned worker included
-  have invoked := realized run
-  obtain ⟨drv, client, directory, selected, single, _⟩ := invoked.selection
-  have member := Realization.Bundle.output_mem read
-  obtain ⟨same, scope, terminal, chosen, _⟩ := agree worker included
-  have exactPath := (chosen name path member).2
-  obtain ⟨rfl, rfl⟩ : name = output ∧ path = selected := by simpa [single] using member
-  exact ⟨worker, included, observer, a, b, _, invoked, drv.symm.trans terminal,
-    client.symm.trans same, directory.symm.trans scope, single,
-    Realization.observeGeneratedChain_output observed exactPath⟩
-
 section Generated
 
 variable {name terminal : String} {additional : List String} {result : GeneratedResult}
@@ -523,33 +492,6 @@ public theorem Generated.lookup (run : Generated nix origin target dir job name 
     observeGeneratedChain_output accepted path
 
 open Hydra.Realization Hydra.Realization.Acceptance
-
-/-- The complete demand has one answer read from the nested report.
-Under the resulting interpretation the joint answer is admissible exactly
-when the evidence clears the input, root and policy checks. -/
-public theorem Generated.joint_accepted_iff {I P : Type*}
-    (run : Generated nix origin target dir job name terminal s t result additional)
-    (policy : Policy (Evidence I String String String P)) (input : I)
-    (e : Evidence I String String String P)
-    (same : e.interpretation = result.chain.observed.interpretation) :
-    let names : Set String := {n | n ∈ terminal :: additional}
-    ∃ answer : names → String,
-      (∀ n : names, result.chain.terminal.output? n = some (answer n)) ∧
-      (answer ∈ admissibleResults (allowed policy input job.drvPath)
-        result.chain.observed.asDerivation job.drvPath [name] names {e} ↔
-        Accepts policy input job.drvPath e) := by
-  obtain ⟨_, _, _, _, producer, _, _, _, _, _, _, _, _, output, accepted, path, _, complete⟩ := run
-  let names : Set String := {n | n ∈ terminal :: additional}
-  have present (n : names) : (result.chain.terminal.output? n).isSome := by
-    rcases List.mem_cons.mp n.property with h | h
-    · simp [h, path]
-    · exact complete n h
-  let answer (n : names) := (result.chain.terminal.output? n).get (present n)
-  have read (n : names) : result.chain.terminal.output? n = some (answer n) :=
-    (Option.some_get (present n)).symm
-  refine ⟨answer, read, ?_⟩
-  simpa only [producer.selection.1, List.map_cons, List.map_nil, output] using
-    observeGeneratedChain_accepted_iff policy input e accepted same answer read
 
 /-- For this actual invocation the exact requested terminal path is
 supplied. Acceptance of its evidence still tests the original input,

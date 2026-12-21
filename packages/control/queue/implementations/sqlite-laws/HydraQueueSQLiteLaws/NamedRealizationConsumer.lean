@@ -31,27 +31,6 @@ open Hydra.Completion Hydra.WP Std.WP
 section
 set_option experimental.vcgen true
 
-/-- Opening binds the same ledger and role to the read and its cursor.
-The returned observer is exactly the one opened for this roster. -/
-public theorem openSource_ok (sqlite ledger : System.FilePath) (role : Role) (pin : LedgerLineage)
-    (batch : Nat) {s t source} (ok : openSource sqlite ledger role pin batch s = .ok source t) :
-    source.read = read sqlite ledger role pin batch ∧
-    (match role with
-     | .evaluation _ roster => SQLiteCursor.openEvaluationSweep sqlite ledger roster (some pin)
-     | .realization _ _ claimants => SQLiteCursor.openRealizationSweep sqlite ledger claimants pin)
-      s = .ok source.observe t := by
-  apply Triple.of_ok ok; unfold openSource; cases role <;> vcgen <;> (subst_vars; first | rfl | exact by assumption)
-
-/-- The successful read preserved order and marker at the exact IO cut. -/
-public theorem read_ok (sqlite ledger : System.FilePath) (role : Role) (pin : LedgerLineage)
-    (batch : Nat) (after : Option String) {s t rows marker}
-    (ok : read sqlite ledger role pin batch after s = .ok (rows, marker) t) :
-    ∃ originals, ResourceReservedSQLite.heldRound sqlite ledger role.last after batch role.first
-      (some pin) s = .ok (originals, marker) t ∧ rows = originals.map (grant role pin) := by
-  apply Triple.of_ok ok; unfold read; vcgen; subst_vars
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (Array.map (grant role pin) _, _) = (_, _))
-  exact ⟨_, by assumption, rfl⟩
-
 end
 
 end Hydra.Controller.DurableQueue.HeldRound.SQLite
@@ -91,29 +70,6 @@ private theorem checked (id : Identity) {read : IO (String × Option String)}
    fun ⟨px, valid⟩ => let ⟨v, ax⟩ := (obs s _).mpr px; ⟨v, by apply Triple.ok_of; unfold verifyObserved; cases u; vcgen <;> grind⟩⟩
 
 end
-
-/-- On one SQLite snapshot, suppose each handle checks the same BLOB
-guard, and the guarded scope query returns exactly the original raw row
-when that guard succeeds. The original three invocations and the single
-joint verification agree on acceptance, including parse failures. This
-does not assume that separate opens of a mutable path see one snapshot. -/
-public theorem same_snapshot {id : Identity} (ledger : Ledger id)
-    (sqlite database : System.FilePath) (guard : Prop) (rows : String → Prop)
-    (domain : id.domain = "hydra_resource_reserved")
-    (observer : ledger.observe = ReservationScope.observeSQLite sqlite database .named)
-    (store : Answers (ledger.store.authority.lineage.forM (·.verify)) (fun _ => guard))
-    (journal : Answers (ledger.journal.lineage.forM (·.verify)) (fun _ => guard))
-    (scope : Answers (SQLiteHistory.query sqlite database ReservationScope.Family.named.observationSQL) rows)
-    (joint : Answers (SQLiteHistory.queryPinned
-        (SQLiteHistory.atIdentity id.domain id.history sqlite database) sqlite database
-        ReservationScope.Family.named.observationSQL) (fun row => guard ∧ rows row))
-    (s : World) : (∃ t, ledger.verify s = .ok () t) ↔ (∃ t, verifySQLite id sqlite database s = .ok () t) := by
-  have a := store.bind (fun _ => journal.bind (fun _ => checked id (scope.bind decoded)))
-  have b := checked id (joint.bind decoded)
-  unfold Ledger.verify verifySQLite; rw [observer]; unfold ReservationScope.observePinnedSQLite ReservationScope.observeSQLite
-  have route : ((SQLiteHistory.atIdentity id.domain id.history sqlite database).domain ==
-      ReservationScope.Family.named.tables.1) = true := beq_iff_eq.mpr domain
-  simp only [route, ↓reduceIte]; exact (a s ()).trans (by rw [b s ()]; grind)
 
 private theorem client_keys (connect : Route → α) (routes : List Route)
     (start finish : Std.HashMap UInt64 α) (ok : routes.foldlM (addClient connect) start = .ok finish) :
@@ -195,14 +151,6 @@ public def SQLiteClient {id : Identity} (ledger : Ledger id) (sqlite database : 
   ledger.store.authority.lineage = some pin ∧ ledger.journal.lineage = some pin ∧
     client = checkedClient id (verifySQLite id sqlite database) tr
 
-/-- Opening both handles at the same pin admits the concrete SQLite client. -/
-public theorem sqlite_client {id : Identity} (ledger : Ledger id) (tr : ScopedTransport)
-    (sqlite database : System.FilePath)
-    (store : ledger.store.authority.lineage = some (Completion.SQLiteHistory.atIdentity id.domain id.history sqlite database))
-    (journal : ledger.journal.lineage = ledger.store.authority.lineage) :
-    ∃ client, SQLiteClient ledger sqlite database tr client :=
-  ⟨checkedClient id (verifySQLite id sqlite database) tr, store, journal.trans store, rfl⟩
-
 private theorem SQLiteClient.checked {id : Identity} {ledger : Ledger id} {tr : ScopedTransport}
     {sqlite database : System.FilePath} {client : Client} (via : SQLiteClient ledger sqlite database tr client) :
     Checked {ledger with observe := pinnedRead id sqlite database} tr client := by
@@ -220,20 +168,6 @@ public theorem sqlite_observed_scope {id : Identity} (ledger : Ledger id) (tr : 
   rcases via with ⟨_, _, rfl⟩
   obtain ⟨u, checked, sent⟩ := named id (verifySQLite id sqlite database) tr h c r s t call
   unfold verifySQLite at checked; obtain ⟨valid, read⟩ := route_ok checked; exact ⟨valid, _, read, sent⟩
-
-/-- The joint check supplies the pre-send observation for the same single
-projected exchange. Pairing with the worker is an external hypothesis. -/
-public theorem sqlite_advance_projection {id : Identity} {ledger : Ledger id} {tr : ScopedTransport}
-    {client : Client} {grant : Grant} {accept snapshot started completion} {s t : World}
-    {Output Decision : Type} {worker : Worker UInt64 UInt64 String Output Decision}
-    {activation : String} {allowed : UInt64}
-    (verified : Scoped.Origin → Prop) (linked : World → World → World → World → Prop)
-    {sqlite database : System.FilePath} (via : SQLiteClient ledger sqlite database tr client)
-    (advance : client.advance grant accept s = .ok (.ok (.observed (some snapshot) started completion)) t)
-    (paired : ∀ u v, (tr.send id.scope grant.handle .observe).toIO u = .ok (.ok (.observation (some snapshot))) v →
-      ∃ a b, linked u v a b ∧ Matched worker id grant.handle snapshot activation allowed a b) :
-    Projection id (pinnedRead id sqlite database) tr grant snapshot worker activation allowed verified linked :=
-  advance_checked verified linked via.checked advance paired
 
 /-- Match the successful receipt lookup and a separately observed command
 on the recovered handle to the route selected by the original claimant.

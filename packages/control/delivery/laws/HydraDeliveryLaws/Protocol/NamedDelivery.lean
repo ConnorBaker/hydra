@@ -38,12 +38,6 @@ public theorem confirmed {order : Order} {expected : Option String} {s : Session
   | error => simp [b] at valid
   | ok bound => exact ⟨bound, by simpa [b] using valid⟩
 
-/-- Validating a wire order produces a checked order whose claim equals `Order.check`. -/
-public theorem Order.validate_check (order : Order) (claim : Claim) :
-    order.check = .ok claim ↔ ∃ checked, order.validate = .ok checked ∧ checked.claim = claim := by
-  unfold Order.check
-  cases order.validate <;> simp [Except.map, eq_comm]
-
 end Hydra.Controller.NamedDelivery
 
 /-! One delivery attempt under a fixed order. The sender calls two
@@ -122,58 +116,6 @@ public theorem perform_iff (only : Bool) :
       · exact ⟨_, _, need, EIO.bind_ok_iff.mpr ⟨(), v, push,
           EIO.bind_ok_iff.mpr ⟨_, _, received, EIO.pure_ok_iff.mpr ⟨rfl, rfl⟩⟩⟩⟩
 
-/-- An exceptional attempt preserves the failing callback's error and
-final state. A refusal is a completed conversation returning none.
-Installation can fail after a successful publication. -/
-public theorem perform_error_iff (only : Bool) {e : IO.Error} :
-    perform send publish only s = .error e t ↔
-      if only then send .observe s = .error e t
-      else send .probe s = .error e t ∨
-        ∃ u, send .probe s = .ok .need u ∧
-          (publish u = .error e t ∨
-            ∃ v, publish u = .ok () v ∧ send .install v = .error e t) := by
-  cases only <;> simp only [perform, Bool.false_eq_true, ↓reduceIte] <;> rw [EIO.bind_error_iff]
-  · apply or_congr_right
-    constructor
-    · rintro ⟨r, u, probed, rest⟩
-      cases r with
-      | confirmed | refused => exact (EIO.pure_error_absurd rest).elim
-      | need =>
-        refine ⟨u, probed, ?_⟩
-        rcases EIO.bind_error_iff.mp rest with failed | ⟨_, v, pushed, installed⟩
-        · exact .inl failed
-        · rcases EIO.bind_error_iff.mp installed with failed | ⟨r, _, _, done⟩
-          · exact .inr ⟨v, pushed, failed⟩
-          · cases r <;> exact (EIO.pure_error_absurd done).elim
-    · rintro ⟨u, probed, failed | ⟨v, pushed, failed⟩⟩
-      · exact ⟨_, u, probed, EIO.bind_error_iff.mpr (.inl failed)⟩
-      · exact ⟨_, u, probed, EIO.bind_error_iff.mpr
-          (.inr ⟨(), v, pushed, EIO.bind_error_iff.mpr (.inl failed)⟩)⟩
-  · apply or_iff_left_of_imp
-    rintro ⟨r, _, _, done⟩
-    cases r <;> exact (EIO.pure_error_absurd done).elim
-
-/-- Translating a complete attempt agrees with translating its callbacks.
-The same phase-indexed answers determine whether publication is needed. -/
-public theorem map_perform {m n : Type → Type} [Monad m] [Monad n]
-    (f : ∀ {α}, m α → n α) (h : Cslib.IsMonadHom m n f)
-    (send : (p : Phase) → m (Response A p)) (publish : m Unit) (only : Bool) :
-    f (perform send publish only) =
-      perform (fun p => f (send p)) (f publish) only := by
-  cases only <;> simp only [perform, Bool.false_eq_true, ite_false, ite_true, h.map_bind]
-  all_goals congr 1; funext reply; cases reply <;> simp only [h.map_pure, h.map_bind]
-  congr 1; funext _; congr 1; funext reply; cases reply <;> exact h.map_pure _
-
-/-- An interpreter preserving monadic operations exposes the same successful
-conversation at the given IO worlds. The provider must still justify each
-callback, including the binding of acknowledgements to the original order. -/
-public theorem map_perform_iff {m : Type → Type} [Monad m]
-    (f : ∀ {α}, m α → IO α) (h : Cslib.IsMonadHom m IO f)
-    (send : (p : Phase) → m (Response A p)) (publish : m Unit) (only : Bool) :
-    f (perform send publish only) s = .ok answer t ↔
-      Conversation (fun p => f (send p)) (f publish) only answer s t := by
-  rw [map_perform f h, perform_iff]
-
 variable {session : Session} {call : Call} {p : Phase} {result : Response (Ack session) p}
 
 /-- Outcome visible before the checked response acquires its evidence. -/
@@ -242,35 +184,5 @@ public theorem delivered
     obtain ⟨rfl, rfl⟩ := EIO.pure_ok_iff.mp h
     obtain ⟨ho, he, _⟩ := confirmed prep a
     exact ⟨c, a, prep, rfl, ho, he, (perform_iff ..).mp run⟩
-
-/-- Refusal rules out a successful conversation even if both remaining
-callbacks could succeed in isolation. -/
-public theorem refused_probe {a : A} {u v : World}
-    (denied : send .probe s = .ok .refused u)
-    (staged : publish u = .ok () v)
-    (installed : send .install v = .ok (.confirmed a) t) :
-    Exchange Phase.probe (send .probe) .refused s u ∧
-    Exchange () publish () u v ∧
-    Exchange Phase.install (send .install) (.confirmed a) v t ∧
-    ¬ Conversation send publish false (some a) s t ∧
-    perform send publish false s = .ok none u := by
-  simp [perform_iff, Conversation, exchange_iff, terminal, denied, staged, installed]
-
-/-- A cut during installation propagates even though publication returned.
-A later confirmed probe on that same order needs no second publisher call.
-A transport error alone cannot establish that installation committed. -/
-public theorem retry_hit {a : Ack session} {e : IO.Error} {u v w : World}
-    (new : session.expected = none)
-    (need : session.send call .probe s = .ok .need u)
-    (staged : publisher session.order u = .ok () v)
-    (cut : session.send call .install v = .error e w)
-    (hit : session.send call .probe w = .ok (.confirmed a) t) :
-    session.run call publisher s = .error e w ∧
-    ∀ other : Publish, session.run call other w = .ok (some a) t := by
-  unfold Session.run; rw [new]
-  refine ⟨?_, fun _ => by simp [perform_iff, Conversation, exchange_iff, terminal, hit]⟩
-  simp only [perform, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-  rw [EIO.bind_of_ok _ need]; dsimp only
-  rw [EIO.bind_of_ok _ staged, EIO.bind_of_error _ cut]
 
 end Hydra.Protocol.NamedDelivery

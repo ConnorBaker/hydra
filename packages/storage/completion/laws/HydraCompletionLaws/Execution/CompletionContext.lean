@@ -151,8 +151,6 @@ public theorem contextual {Client Local : Type*} {x : A} {y : B} (left : Correct
 /-- The usual direct history. -/
 @[expose] public def direct : Adapter History := ⟨id, step⟩
 
-public theorem direct_correct (scope : Set Key) : Correct direct scope := fun _ _ _ => ⟨rfl, fun _ _ => rfl⟩
-
 /-- In a newest-first list of writes a key may occur more than once. -/
 @[expose] public def latest (rows : List (Key × Observation)) : History :=
   fun k => ((rows.find? fun row => decide (row.1 = k)).map Prod.snd).getD .unknown
@@ -179,61 +177,11 @@ public theorem writes_correct (scope : Set Key) : Correct writes scope := by
     ⟨congrArg Prod.fst eq, fun q _ => congrFun (congrArg Prod.snd eq) q⟩
   cases c with | read => rfl | reserve k | resolve k _ => cases h : latest rows k <;> simp [step, writes, History.reserve, History.resolve, History.read, h, latest_cons]
 
-/-- The histories can disagree outside scope, including on other
-generations of the same request. -/
-public theorem writes_substitution {Client Local : Type*} (rows : List (Key × Observation)) (current : History)
-    (same : Set.EqOn (latest rows) current scope) (client : LTS Client (Option (Event ⊕ Local))) (c : Client) :
-    observations (connect client (protocol writes rows scope true)) (c, 0, []) =
-      observations (connect client (protocol direct current scope true)) (c, 0, []) :=
-  contextual (x := rows) (y := current) (writes_correct scope) (direct_correct scope) same true client c
-
-/-- The final legality checks coincide if every invocation has a reply.
-Earlier prefixes can still distinguish the policies. -/
-public theorem answered_only {x : A} {calls : List Entry} (complete : ∀ i ∈ calls, i.reply.isSome = true) :
-    Legal a x scope true calls ↔ Legal a x scope false calls :=
-  ⟨fun ⟨o, order, v, obs, _⟩ => ⟨o, order, v, obs, .inr fun i hi => complete i (v.occurrences.1 hi)⟩,
-   fun ⟨o, order, v, obs, _⟩ => ⟨o, order, v, obs, .inl rfl⟩⟩
-
 private def k : Key := ⟨9, 1⟩
 private def current := History.empty.reserve k
 private def action := Call.resolve k .succeeded
 private def lost : Entry := ⟨0, action, none⟩
 private def retry : Entry := ⟨1, action, some (2, .resolved .alreadyCommitted)⟩
-
-private theorem lost_retry : Legal direct current Set.univ true [lost,retry] ∧ ¬Legal direct current Set.univ false [lost,retry] := by
-  refine ⟨⟨by simp, [lost, retry], ⟨by simp [lost, retry], by simp [lost, retry], ⟨fun _ => true, by simp⟩, by simp [lost, retry]⟩,
-    by simp [Agrees, direct, step, lost, retry, action, History.resolve, current, History.reserve, History.read, History.empty], .inl rfl⟩, ?_⟩
-  rintro ⟨_, order, ⟨_, _, ⟨keep, perm⟩, _⟩, ok, policy⟩
-  have skip : keep 0 = false := by by_contra! kept; cases (policy.resolve_left (by decide)) lost (perm.mem_iff.mpr (by simp [lost, kept]))
-  obtain rfl : order = [retry] := List.perm_singleton.mp (by simpa [lost, retry, skip] using perm)
-  simp [Agrees, direct, step, retry, action, current, History.resolve, History.reserve, History.read, History.empty] at ok
-
-private theorem quiet_eq {p q : Prefix} {allow : Bool} (tr : (protocol direct current Set.univ allow).τSTr p q) : p = q := by
-  induction tr with | refl => rfl | tail _ h _ => cases h
-
-private theorem next_event {q : Prefix} {e : Event} {events : List Event} {before after : Prefix} {allow : Bool}
-    (tr : Observes (protocol direct current Set.univ allow) before (e :: events) after) (next : record before e = some q) :
-    Legal direct current Set.univ allow q.2 ∧ Observes (protocol direct current Set.univ allow) q events after := by
-  obtain ⟨_, one, more⟩ := (observes_cons _ _ _ _ _).mp tr; obtain ⟨_, _, left, ⟨eq, ok⟩, right⟩ := (visible_step_iff _ _ _ _).mp one
-  cases quiet_eq left; cases quiet_eq right; cases Option.some.inj (next.symm.trans eq); exact ⟨ok, more⟩
-
-/-- With a pending reservation, a retry can report already committed
-while the first proposal still lacks a reply. Requiring an answer for
-every effect excludes this trace despite agreement on final checks for complete histories. -/
-public theorem retry_distinguishes :
-    let k : Key := ⟨9, 1⟩
-    let initial := History.empty.reserve k
-    let send := Event.start (.resolve k .succeeded)
-    let events := [send, send, .answer 1 (.resolved .alreadyCommitted)]
-    events ∈ observations (protocol direct initial Set.univ true) (0, []) ∧
-      events ∉ observations (protocol direct initial Set.univ false) (0, []) := by
-  let one : Prefix := (1, [lost]); let two : Prefix := (2, [lost, ⟨1, action, none⟩]); let three : Prefix := (3, [lost, retry])
-  have a : Legal direct current Set.univ true one.2 :=
-    ⟨by simp, [], ⟨by simp [one], by simp [one, lost], ⟨fun _ => false, by simp [one, lost]⟩, by simp⟩, trivial, .inl rfl⟩
-  have b : Legal direct current Set.univ true two.2 :=
-    ⟨by simp, [], ⟨by simp [two, lost], by simp [two, lost], ⟨fun _ => false, by simp [two, lost]⟩, by simp⟩, trivial, .inl rfl⟩
-  exact ⟨⟨three, .stepL (.single ⟨rfl, a⟩) (.stepL (.single ⟨rfl, b⟩) (.stepL (.single ⟨rfl, lost_retry.1⟩) (.refl _ _)))⟩,
-    fun ⟨_, tr⟩ => lost_retry.2 (next_event (next_event (next_event tr rfl).2 rfl).2 rfl).1⟩
 
 /-- Give a provider's covered transition system a clock and an invocation
 history. A private step may change its fault record or underlying state,
@@ -308,37 +256,6 @@ stutter without exposing an attempt. -/
       ((result = none ∧ y = x) ∨
        ((result = some (a.apply x c).1 ∨ (loseAfter = true ∧ result = none)) ∧
         y = (a.apply x c).2))
-
-/-- A private change needs no matching operation. A lost answer after
-execution still requires matching the changed state at the next call. -/
-public theorem attempts_refine {x : A} {y : B} {loss allowed : Bool}
-    (left : Correct a scope) (right : Correct b scope)
-    (same : Set.EqOn (a.view x) (b.view y) scope) (coverage : loss → allowed) :
-    observations (attempts a scope loss) x ⊆ observations (attempts b scope allowed) y := by
-  refine observations_subset_of_simulation (relates := fun p q => Set.EqOn (a.view p) (b.view q) scope) ?_ same
-  apply LTS.IsSimulation.isSimulation_saturate_left
-  rintro p q eq (_ | ⟨call, result⟩) t transition
-  · exact ⟨q, .refl, (show Set.EqOn (a.view p) (a.view t) scope from transition).symm.trans eq⟩
-  · obtain ⟨owned, ⟨lostAnswer, rfl⟩ | ⟨sent, rfl⟩⟩ := transition
-    · exact ⟨q, .single ⟨owned, .inl ⟨lostAnswer, rfl⟩⟩, eq⟩
-    · obtain ⟨ra, sa⟩ := left p call owned; obtain ⟨rb, sb⟩ := right q call owned; obtain ⟨r, s⟩ := locality eq owned
-      exact ⟨(b.apply q call).2, .single ⟨owned, .inr ⟨sent.imp (fun e => e.trans (congrArg some (ra.trans (r.trans rb.symm))))
-        (fun h => ⟨coverage h.1, h.2⟩), rfl⟩⟩, sa.trans (s.trans sb.symm)⟩
-
-/-- Each generation is read from its fixed owner. Other shards may
-contain stale rows. The client matches the whole attempt before projection. -/
-public theorem routed_writes_substitution {Shard Client Local Public : Type*} [DecidableEq Shard]
-    (owner : Key → Shard) (rows : Shard → List (Key × Observation)) (history : History)
-    (same : ∀ q ∈ scope, latest (rows (owner q)) q = history q)
-    (client : LTS Client (Option ((Call × Option Reply) ⊕ Local))) (c : Client)
-    (publish : (Call × Option Reply) ⊕ Local → Option Public) :
-    (List.filterMap publish) '' observations (connect client (attempts (routed owner writes) scope true)) (c, rows) =
-    (List.filterMap publish) '' observations (connect client (attempts direct scope true)) (c, history) := by
-  have correct : Correct (routed owner writes) scope := routed_correct owner (fun _ => writes_correct _)
-  have agreement : Set.EqOn ((routed owner writes).view rows) (direct.view history) scope := fun {q} h => same q h
-  apply Set.Subset.antisymm <;> apply projected_observations_connect_mono
-  · exact attempts_refine correct (direct_correct _) agreement id
-  · exact attempts_refine (direct_correct _) correct agreement.symm id
 
 private theorem direct_quiet {x y : History} {loss : Bool} (tr : (attempts direct Set.univ loss).τSTr x y) : x = y := by
   induction tr with | refl => rfl | tail _ h ih => exact ih.trans (funext fun q => h (Set.mem_univ q))

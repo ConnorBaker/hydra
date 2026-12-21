@@ -493,17 +493,6 @@ public theorem checkpoint_iff (p : Prefix items []) (events : List (Event Item))
     · simp only [ite_eq_right (show ¬ p.returned.isEmpty = true by simpa using empty)]
       exact .stepL (.notified p empty) (.stepL (.checkpoint p empty accepted) .refl)
 
-/-- The old choreography sees precisely one request and positive reply
-per returned callback, in order, with neither omissions nor deduplication. -/
-public theorem checkpoint_labels (batch : BatchPage) {recorded : Intent → Key → Prop}
-    {p : Prefix batch.intents []} {events : List (Event Intent)}
-    (trace : (session batch.intents recorded Guard).MTr .ready events (.checkpointed p)) :
-    labels batch events = some (.page batch.page) ::
-      (p.returned.flatMap (fun pair => [some (.request pair.1), some (.receipt pair.1 pair.2)]) ++
-        [some (.checkpoint batch.next)]) := by
-  rw [((checkpoint_iff p events).mp trace).1]; unfold success
-  split <;> simp [labels, Language.Hom.lift_eq_flatMap, List.flatMap_assoc, round]
-
 /-- Losing a second reply for the same intent yields a projected trace
 that can checkpoint in the set protocol. No extension of the ordered
 pass can checkpoint. A fresh pass can recover both occurrences. -/
@@ -603,56 +592,5 @@ private def batch : Batch Unit (Unit × Except Unit Bool) Unit Unit Unit Bool wh
   intents := [testIntent]
   justifies := fun _ answer requested => answer = (requested.origin.name, .ok requested.evidence)
   attributed := by intro _ member; cases List.mem_singleton.mp member; exact ⟨rfl, ⟨⟨0, by decide⟩, rfl, rfl⟩⟩
-
-/-- A valid page reaching its terminal count can justify and register the
-first positive report and reach a receipt-only checkpoint. The guarded
-checkpoint refuses the subsequent contradiction at ordinal one. It preserves
-the original acceptance and the exact registration still replays. -/
-public theorem receipt_checkpoint_can_contain_conflicting_report :
-    ∃ (batch : Batch Unit (Unit × Except Unit Bool) Unit Unit Unit Bool)
-      (intent : Intent Attempt Unit Unit Bool) (registry : State Attempt Unit Unit Bool) (key : Key),
-      batch.intents = [intent] ∧ batch.next.Drained ∧
-      (State.empty 0).ensure 1 intent = (.registered key, registry) ∧
-      Path batch.selected (recorded registry) (fun _ => False) .ready (.checkpointed batch.selected) ∧
-      ∃ first later : Fin batch.page.reports.size,
-        first.val = 0 ∧ later.val = 1 ∧ intent.ordinal = batch.page.reports[first].ordinal ∧
-        let before : Prefix Unit Unit Unit Unit Bool Unit Unit := .initial ⟨(), (), ()⟩
-        let earlier := before.offer batch.page.reports[first].report.1 batch.page.reports[first].report.2
-        let conflict := earlier.2.offer batch.page.reports[later].report.1 batch.page.reports[later].report.2
-        earlier.1 = .inserted ∧ conflict.1 = .conflict ∧ conflict.2 = earlier.2 ∧
-        conflict.2.report intent.origin.name = some (.ok intent.evidence) ∧
-        registry.ensure 1 intent = (.registered key, registry) ∧
-        acceptReports before batch.page.reports.toList = .error (1, (), .conflict) ∧
-        ∀ after secured, ¬ Checkpoint batch (fun _ => ()) before after secured := by
-  let empty : State Attempt Unit Unit Bool := .empty 0
-  let room : empty.next < 1 ∧ empty.next < UInt64.size := by decide
-  let key : Key := ⟨UInt64.ofNatLT empty.next room.2, 0⟩
-  let registry : State Attempt Unit Unit Bool :=
-    ⟨empty.next.succ, Function.update empty.bindings testIntent.origin (some ⟨testIntent.ordinal, testIntent.evidence, key⟩)⟩
-  have firstReceipt : recorded registry testIntent key := by simp [recorded, registry]
-  have path : Path batch.selected (recorded registry) (fun _ => False) .ready (.checkpointed (insert testIntent ∅)) :=
-    .tail (.tail (.tail (.single ⟨.receivePage⟩) ⟨.request testIntent (by simp [Batch.selected, batch])⟩)
-      ⟨.registered testIntent key (Set.mem_insert _ _) firstReceipt⟩) ⟨.checkpoint (by simp [Batch.selected, batch])⟩
-  refine ⟨batch, testIntent, registry, key, rfl, ⟨⟨2, ()⟩, rfl, rfl⟩, empty.ensure_fresh 1 testIntent rfl room,
-    (by simp [Batch.selected, batch] : insert testIntent ∅ = batch.selected) ▸ path, ⟨0, by decide⟩, ⟨1, by decide⟩, rfl, rfl, rfl, ?_⟩
-  let before : Prefix Unit Unit Unit Unit Bool Unit Unit := .initial ⟨(), (), ()⟩
-  let earlier := before.offer () (.ok true)
-  let conflict := earlier.2.offer () (.ok false)
-  change earlier.1 = .inserted ∧ conflict.1 = .conflict ∧ conflict.2 = earlier.2 ∧
-    conflict.2.report () = some (.ok true) ∧ registry.ensure 1 testIntent = (.registered key, registry) ∧
-    acceptReports before batch.page.reports.toList = .error (1, (), .conflict) ∧
-    ∀ after secured, ¬ Checkpoint batch (fun _ => ()) before after secured
-  have accepted : earlier.2.report () = some (.ok true) :=
-    (earlier.2.discovery.lookup_present_iff () true).mp (before.offer_lookup_of_inserted () _ rfl)
-  have rejected : conflict.1 = .conflict := by
-    change earlier.2.phase.offerDisposition (earlier.2.report ()) (.ok false) = .conflict
-    simp [show earlier.2.phase = .open from rfl, accepted, Hydra.Evaluation.Phase.offerDisposition]
-  have preserved : conflict.2 = earlier.2 := earlier.2.offer_unchanged () (.ok false) (by change conflict.1 ≠ .inserted; simp [rejected])
-  have rejectedPage : acceptReports before batch.page.reports.toList = .error (1, (), .conflict) := by
-    simp [acceptReports, batch, acceptReport, show (before.offer () (.ok true)).1 = .inserted from rfl,
-      show ((before.offer () (.ok true)).2.offer () (.ok false)).1 = .conflict from rejected, Bind.bind, Except.bind]
-  exact ⟨rfl, rejected, preserved, show conflict.2.report () = some (.ok true) from preserved ▸ accepted,
-    registry.ensure_replay 1 testIntent key firstReceipt, rejectedPage, fun _ _ c => by
-      have h := c.reportsAccepted; change acceptReports before batch.page.reports.toList = .ok _ at h; rw [rejectedPage] at h; cases h⟩
 
 end Hydra.Controller.ReportMaterialization

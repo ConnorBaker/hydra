@@ -276,15 +276,4 @@ public theorem page_applied (opened : recoverAssigned execute pin s = .ok port t
 
 end
 
-/-- A failed read or failed assignment check cannot report exhaustion. -/
-public theorem page_interrupted {err : IO.Error} (opened : recoverAssigned execute pin s = .ok port t)
-    (positive : 0 < limit) (within : after < 9223372036854775807)
-    (failed : execute (pageQuery pin scope after limit) true u = .error err v) :
-    port.page scope after limit u = .error err v := by
-  rw [page_action opened]; split
-  · rcases (by assumption : limit = 0 ∨ 9223372036854775807 ≤ after) with h | h
-    · exact (Nat.ne_of_gt positive h).elim
-    · exact (Nat.not_le_of_gt within h).elim
-  exact EIO.bind_of_error _ failed
-
 end Hydra.Controller.PostgresJobsetRunRegistry.Transfer

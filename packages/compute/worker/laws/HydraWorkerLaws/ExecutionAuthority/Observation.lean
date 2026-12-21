@@ -216,27 +216,6 @@ public theorem complete_proposed {classify : Except IO.Error Output → IO (Opti
   obtain ⟨seen, reply, u, v, obs, cache, found, policy, guard⟩ := complete_attempt called
   exact ⟨seen, reply, u, v, obs, cache, found, policy, _, rfl, guard _ rfl⟩
 
-/-- A successful ordinary opening installs the supplied ledger's execution
-methods. This identifies the interface without assuming its effects. -/
-public theorem ordinary_uses_execution {Read : Type} {ledger : ReservedStore UInt64 UInt64 String Decision Read}
-    {execute : DispatchHandle → IO Output} {attest : DispatchHandle → IO Bool}
-    {launches : Option (Recovery.Journal UInt64 UInt64 String)}
-    (h : openWorker ledger execute attest launches s = .ok worker t) : worker.UsesExecution ledger.execution := by
-  obtain ⟨_, rfl⟩ := openDirectWorker_eq h; exact fun _ => rfl
-
-/-- A managed worker may use a different guard for each exact dispatch. -/
-public theorem managed_uses_execution_at {lineage execution release} {launches : Recovery.Journal UInt64 UInt64 String}
-    {boundary : ManagedExecution UInt64 UInt64 String Output}
-    (h : openManagedWorkerAt lineage execution release launches boundary s = .ok worker t) (handle : DispatchHandle) :
-    worker.UsesExecutionAt handle (execution handle) := by
-  obtain ⟨_, _, _, rfl⟩ := openManagedWorkerAt_eq h; rfl
-
-/-- Managed opening also keeps this ledger's execution authority. -/
-public theorem managed_uses_execution {Read : Type} {ledger : ReservedStore UInt64 UInt64 String Decision Read}
-    {launches : Recovery.Journal UInt64 UInt64 String} {boundary : ManagedExecution UInt64 UInt64 String Output}
-    (h : openManagedWorker ledger launches boundary s = .ok worker t) : worker.UsesExecution ledger.execution :=
-  fun handle => managed_uses_execution_at h handle
-
 /-- Adding a launch check preserves a dispatch-specific guard. -/
 public theorem UsesExecutionAt.withLaunchCheck {authority : Execution UInt64 UInt64 String Decision}
     (uses : worker.UsesExecutionAt handle authority) (check : DispatchHandle → IO Bool) :

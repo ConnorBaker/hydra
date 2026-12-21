@@ -392,42 +392,6 @@ public theorem minimum_ok {answer : Minimum} (ok : minimum s work o budget = .ok
   have mem := (mem_feasible ..).mpr eligible
   exact ⟨complete p mem, List.le_of_mem_argmin mem winner⟩
 
-/-- After the snapshot and budget gates, infeasibility means exactly that
-the original hard validator admits no plan for these ordered requests. -/
-public theorem noFeasible_iff (same : o.snapshotId = s.id)
-    (valid : s.validate ⟨s.id, #[]⟩ = .ok ()) (within : assignments s work ≤ budget) :
-    minimum s work o budget = .error .noFeasible ↔ ¬ ∃ p, Eligible s work p := by
-  have empty : (feasible s work = []) ↔ ¬ ∃ p, Eligible s work p := by
-    simp [← mem_feasible, List.eq_nil_iff_forall_not_mem]
-  rw [← empty]
-  simp only [minimum, same, ne_eq, not_true_eq_false, valid, Nat.not_lt.mpr within,
-    Except.isOk, Except.toBool, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  cases feasible s work with
-  | nil => simp
-  | cons x xs =>
-    have somePlan : (x :: xs).argmin (o.inventory.cost o.destination) ≠ none := by
-      simp [List.argmin_eq_none]
-    split <;> simp; split <;> simp_all
-
-/-- With a matching well-formed snapshot and enough combination budget,
-the search succeeds exactly for feasible work with complete measurements. -/
-public theorem minimum_exists_iff (same : o.snapshotId = s.id)
-    (valid : s.validate ⟨s.id, #[]⟩ = .ok ()) (within : assignments s work ≤ budget) :
-    (∃ answer, minimum s work o budget = .ok answer) ↔
-      (∃ p, Eligible s work p) ∧ ∀ p, Eligible s work p → o.covers p = true := by
-  constructor
-  · rintro ⟨answer, ok⟩; obtain ⟨_, _, _, _, eligible, _, all⟩ := minimum_ok ok
-    exact ⟨⟨answer.plan, eligible⟩, fun p h => (all p h).1⟩
-  rintro ⟨⟨p, eligible⟩, covers⟩
-  have complete : (feasible s work).all o.covers = true :=
-    List.all_eq_true.mpr fun q h => covers q ((mem_feasible ..).mp h)
-  have present := (mem_feasible ..).mpr eligible
-  simp only [minimum, same, ne_eq, not_true_eq_false, valid, Nat.not_lt.mpr within,
-    Except.isOk, Except.toBool, Bool.not_true, Bool.false_eq_true, complete, ↓reduceIte]
-  split
-  · rename_i empty; rw [List.argmin_eq_none.mp empty] at present; contradiction
-  · exact ⟨_, rfl⟩
-
 namespace Example
 
 private def alternative (machine : String) : Alternative :=

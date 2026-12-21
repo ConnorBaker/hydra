@@ -319,14 +319,6 @@ public theorem perform_replay (policy : Policy Id Worker Scope Evidence Name)
   classical
   simp [perform, recorded, WithReceipts.replayOrRun_replay recorded]
 
-/-- A changed request cannot use another command's receipt. -/
-public theorem perform_conflict (policy : Policy Id Worker Scope Evidence Name)
-    (operation : Operation) (original altered : Command Id Worker Scope Evidence) (receipt : Receipt Worker)
-    (recorded : state.records operation = some ⟨original, receipt⟩) (changed : altered ≠ original) :
-    state.perform policy operation altered = (.conflict, state) := by
-  classical
-  simp [perform, recorded, WithReceipts.replayOrRun_conflict recorded (Ne.symm changed)]
-
 /-- A fresh command retains its exact result for retries, including refusals. -/
 public theorem perform_remembers (policy : Policy Id Worker Scope Evidence Name)
     (operation : Operation) (command : Command Id Worker Scope Evidence)
@@ -380,23 +372,6 @@ public theorem stale_settlement_refused (policy : Policy Id Worker Scope Evidenc
   | some obligation =>
     have h : ¬ obligation.holds assignment := fun holds => stale ⟨obligation, found, holds⟩
     simp [perform, fresh, attempt, found, canDelegate, h]
-
-/-- Abandoning a scope creates an explicit failure and rules out successful
-parent closure, even when the abandoned scope denotes the empty set. -/
-public theorem abandoned_inhibits_seal (policy : Policy Id Worker Scope Evidence Name)
-    (operation : Operation) (id : Id) (assignment : Assignment Worker)
-    (fresh : state.records operation = none)
-    (accepted : (state.perform policy operation (.abandon id assignment)).1 = .recorded .abandoned)
-    (requested : Set Name) :
-    ¬ (state.perform policy operation (.abandon id assignment)).2.readyToSeal requested := by
-  classical
-  cases found : state.frontier id with
-  | none => simp [perform, fresh, attempt, found] at accepted
-  | some obligation =>
-    by_cases auth : obligation.holds assignment <;> simp_all [perform, attempt, abandoned]
-    intro ready
-    have := congrArg ((id, obligation.scope) ∈ ·) ready.2.1
-    simp at this
 
 private theorem settle_accepted (policy : Policy Id Worker Scope Evidence Name)
     (operation : Operation) (id : Id) (assignment : Assignment Worker)
@@ -491,15 +466,6 @@ public noncomputable def replay (policy : Policy Id Worker Scope Evidence Name)
     State Operation Id Worker Scope Evidence Name :=
   commands.foldl (fun current (operation, command) => (current.perform policy operation command).2) state
 
-/-- A history of retries, grants, splits, or failures preserves the initially
-accounted scope. This law concerns safety and makes no progress claim. -/
-public theorem replay_accounted (policy : Policy Id Worker Scope Evidence Name)
-    (commands : List (Operation × Command Id Worker Scope Evidence)) :
-    (state.replay policy commands).accounted policy.denote = state.accounted policy.denote := by
-  induction commands generalizing state with
-  | nil => rfl
-  | cons head tail ih => exact (ih _).trans (state.perform_accounted policy head.1 head.2)
-
 omit [DecidableEq Id] [DecidableEq Operation] in
 /-- In a ledger conserving the requested scope, an empty frontier without
 failures gives exact coverage of the request. An empty frontier after
@@ -511,60 +477,6 @@ public theorem readyToSeal_iff (denote : Scope → Set Name) (requested : Set Na
   have pending : state.pendingNames denote = ∅ := by ext name; simp [pendingNames, empty]
   have cover : state.covered = requested := by simpa [accounted, failedNames, failed, pending] using conserved
   rw [cover]
-
-/-- A frontier with successful coverage and no explicit failures stays ready
-to seal. Fresh commands have no scope effect after every obligation has closed. -/
-public theorem readyToSeal_preserved (policy : Policy Id Worker Scope Evidence Name)
-    (operation : Operation) (command : Command Id Worker Scope Evidence)
-    (requested : Set Name) (ready : state.readyToSeal requested) :
-    (state.perform policy operation command).2.readyToSeal requested := by
-  classical
-  cases saved : state.records operation with
-  | some _ => simpa [perform, saved] using ready
-  | none => rcases ready with ⟨closed, succ, cov⟩; cases command <;> simp [perform, saved, attempt, closed, readyToSeal, succ, cov]
-
-/-- A fully delegated root has a successful receipt but keeps the parent
-open. Losing the reply preserves that result and keeps the same successor on
-retry. An altered command under the same identity conflicts. Deleting the
-predecessor alone would lose the entire outstanding scope. -/
-public theorem split_crash_collision_example :
-    ∃ (before : State Nat Bool Unit Bool Unit Unit) (policy : Policy Bool Unit Bool Unit Unit)
-      (request : Command Bool Unit Bool Unit),
-      let result := before.perform policy 1 request
-      result.1 = .recorded .settled ∧
-        result.2.frontier false = none ∧
-        result.2.frontier true = some (.waiting true) ∧
-        ¬ result.2.readyToSeal Set.univ ∧
-        result.2.perform policy 1 request = (.recorded .settled, result.2) ∧
-        result.2.perform policy 1 (.abandon false ⟨1, ()⟩) = (.conflict, result.2) ∧
-        result.2.accounted policy.denote = Set.univ ∧
-        ({ before with frontier := Function.update before.frontier false none } :
-          State Nat Bool Unit Bool Unit Unit).accounted policy.denote = ∅ := by
-  let policy : Policy Bool Unit Bool Unit Unit :=
-    ⟨fun scope => if scope then Set.univ else ∅, fun _ _ _ covered _ => covered = false⟩
-  let root : State Nat Bool Unit Bool Unit Unit := initial false true
-  let before := (root.perform policy 0 (.claim false 0 ())).2
-  let next : Successors Bool Bool := fun key => if key then some true else none
-  let request : Command Bool Unit Bool Unit := .settle false ⟨1, ()⟩ false () next
-  have fresh : before.records 1 = none := by simp [before, root, perform, initial, WithReceipts.replayOrRun, WithReceipts.updateKey]
-  have atRoot : before.frontier false = some ⟨true, 1, some ()⟩ := by simp [before, root, perform, initial, attempt, replacement, Obligation.waiting]
-  have newKeys : before.successorsFresh next false := fun id scope succ => by
-    cases id <;> simp_all [next, before, root, perform, initial, attempt, replacement, Obligation.waiting]
-  have allowed : before.canDelegate policy false ⟨true, 1, some ()⟩ ⟨1, ()⟩ false () next :=
-    ⟨⟨rfl, rfl⟩, rfl, Set.toFinite _, newKeys, by ext name; simp [policy, Successors.names, next]⟩
-  have settled : (before.perform policy 1 request).1 = .recorded .settled := by
-    classical
-    simp [request, perform, fresh, attempt, atRoot, allowed]
-  have installed := before.settle_installs policy 1 false ⟨1, ()⟩ false () next fresh settled
-  have succ : (before.perform policy 1 request).2.frontier true = some (.waiting true) := installed.2.2.2 true (by decide)
-  refine ⟨before, policy, request, settled, installed.2.1, succ,
-    fun r => by have := r.1 true; rw [succ] at this; contradiction,
-    (before.perform policy 1 request).2.perform_replay policy 1 request .settled installed.1,
-    (before.perform policy 1 request).2.perform_conflict policy 1 request (.abandon false ⟨1, ()⟩) .settled installed.1 (by simp [request]),
-    ?_, by simp [accounted, pendingNames, failedNames, before, root, perform, initial, attempt, replacement, Obligation.waiting]⟩
-  rw [before.perform_accounted, show before.accounted policy.denote = root.accounted policy.denote from root.perform_accounted ..,
-    initial_accounted]
-  simp [policy]
 
 end State
 end Hydra.Evaluation.ShardAuthority
@@ -602,11 +514,6 @@ namespace Hydra.Controller.ShardAuthority.Replacement
 
 open Hydra.Evaluator.Journal (Attempt)
 
-/-- The first assignment uses the same number as a fixed web shard. -/
-public theorem initial_attemptNumber {count : Nat} (chunk : Fin count) :
-    attemptNumber chunk 0 = chunk.val + 1 := by
-  simp [attemptNumber]
-
 /-- Equality of allocated numbers fixes both the chunk and the predecessor
 epoch. In particular replacing an old worker with the same profile and
 authority uses a different journal key. -/
@@ -620,23 +527,11 @@ public theorem attemptNumber_injective {count : Nat} {left right : Fin count} {e
     Nat.div_eq_of_lt right.isLt, Nat.zero_add] at epoch
   exact ⟨Fin.ext chunk, epoch⟩
 
-/-- A slot in the numbering has a wire representation exactly when it fits. -/
-public theorem attempt_exists_iff {count : Nat} (parent : Attempt) (chunk : Fin count) (expectedEpoch : Nat) :
-    (∃ producer, attempt parent chunk expectedEpoch = some producer) ↔
-      attemptNumber chunk expectedEpoch < UInt64.size := by
-  by_cases fits : attemptNumber chunk expectedEpoch < UInt64.size <;> simp [attempt, fits]
-
 private theorem attempt_eq {count : Nat} {parent producer : Attempt} {chunk : Fin count} {epoch : Nat}
     (allocated : attempt parent chunk epoch = some producer) :
     producer.invocation = parent.invocation ∧ producer.number.toNat = attemptNumber chunk epoch := by
   by_cases fits : attemptNumber chunk epoch < UInt64.size <;> simp [attempt, fits] at allocated
   cases allocated; exact ⟨rfl, UInt64.toNat_ofNatLT⟩
-
-/-- The journal key inherits the parent's invocation. Producers allocated
-under different parent invocations therefore have different journal keys. -/
-public theorem attempt_invocation {count : Nat} {parent producer : Attempt} {chunk : Fin count} {epoch : Nat}
-    (allocated : attempt parent chunk epoch = some producer) : producer.invocation = parent.invocation :=
-  (attempt_eq allocated).1
 
 /-- The actual wire attempt preserves the injectivity of the allocation. -/
 public theorem attempt_injective {count : Nat} {parent producer : Attempt} {left right : Fin count}

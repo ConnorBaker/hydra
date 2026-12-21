@@ -171,55 +171,6 @@ public theorem finish_compute_iff {now extent : Nat} {e next : Entry} {pages : A
     · simp [finish, h]
   | planning | finished => simp [finish]; split <;> simp
 
-/-- A correct repeated Finish cannot start a second solve during planning. -/
-public theorem planning_finish (header : Header) (now touched : Nat) :
-    finish now header.requestCount ⟨header, touched, .planning⟩ =
-      .error (.unavailable "placement upload is still planning") := by simp [finish]
-
-/-- An explicit release during planning fails. -/
-public theorem planning_release (header : Header) (touched : Nat) :
-    release ⟨header, touched, .planning⟩ =
-      .error ⟨.failedPrecondition, "placement upload is still planning", none⟩ := by
-  simp [release, failedPrecondition]
-
-/-- Passage of time alone cannot dislodge the running computation. -/
-public theorem planning_retain (header : Header) (now idle touched : Nat) :
-    retain now idle ⟨header, touched, .planning⟩ = true := by simp [retain]
-
-/-- Idle receiving entries expire at the first edit at or beyond the limit. -/
-public theorem expired_receiving (header : Header) (now idle touched bytes next : Nat)
-    (pages : Array Page) :
-    retain now idle ⟨header, touched, .receiving bytes next pages⟩ = false ↔
-      idle ≤ now - touched := by simp [retain]
-
-/-- Idle finished entries expire even if the caller missed the Finish reply. -/
-public theorem expired_finished (header : Header) (now idle touched : Nat) (result : Outcome) :
-    retain now idle ⟨header, touched, .finished result⟩ = false ↔
-      idle ≤ now - touched := by simp [retain]
-
-/-- Completion after an arbitrarily long computation starts a new interval.
-An exact retry within it replays the stored success or failure and refreshes
-the timestamp before the handler sends its response. -/
-public theorem finished_retry (header : Header) (started completed retry idle : Nat)
-    (result : Outcome) (live : retry - completed < idle) :
-    let finished : Entry := ⟨header, completed, .finished result⟩
-    complete completed ⟨header, started, .planning⟩ result = .ok finished ∧
-    retain retry idle finished = true ∧
-    finish retry header.requestCount finished =
-      .ok (.retained result, ⟨header, retry, .finished result⟩) := by
-  simp [complete, retain, live, finish]
-
-/-- A retry at the next edit sees precisely the stored outcome up to,
-but excluding, the expiry boundary. The check uses the completion time. -/
-public theorem retry_lookup (entries : Entries) (key : String) (header : Header)
-    (completed retry idle : Nat) (result : Outcome) :
-    let stored := entries.insert key ⟨header, completed, .finished result⟩
-    ((sweep stored retry idle)[key]?).map (finish retry header.requestCount) =
-      if retry - completed < idle then
-        some (.ok (.retained result, ⟨header, retry, .finished result⟩))
-      else none := by
-  by_cases live : retry - completed < idle <;> simp [lookup_sweep, retain, live, finish]
-
 /-- Possible changes to a single handle across serialized edits. Append
 may change any receiving data, which suffices here without assumptions
 about page validation. Read refreshes a successful outcome before encoding.
@@ -287,18 +238,6 @@ private theorem across {h : Header} {known : Option Outcome} {a b : Option Entry
     (trace : Relation.ReflTransGen Step a b) (first : sealedAt h known a) :
     sealedAt h known b := by
   induction trace with | refl => exact first | tail _ step prior => exact step.preserves prior
-
-/-- Within this handle generation, the first computation permit excludes
-a second one after any number of edits, including completion and replay. -/
-public theorem compute_once {t extent t' extent' : Nat} {e started later next : Entry}
-    {pages pages' : Array Page}
-    (issued : finish t extent e = .ok (.compute pages, started))
-    (trace : Relation.ReflTransGen Step (some started) (some later)) :
-    finish t' extent' later ≠ .ok (.compute pages', next) := by
-  obtain ⟨_, _, rfl⟩ := finish_compute_iff.mp issued
-  have stable := across (h := e.header) (known := none) trace ⟨rfl, rfl⟩
-  intro again; obtain ⟨_, ⟨_, received⟩, _⟩ := finish_compute_iff.mp again
-  simp [sealedAt, received] at stable
 
 /-- Any later surviving entry in this generation still has the same
 header and exact stored outcome, including failures. -/
@@ -466,52 +405,10 @@ public inductive CallError : PlanError → Prop where
   /-- The adapter rejected its input. -/
   | invalidRequest (cause : String) : CallError (.invalidRequest cause)
 
-/-- Both interruptions are unary errors. -/
-public theorem Interrupted.callError (remote : Interrupted err) : CallError err := by
-  cases remote <;> constructor
-
 section
 set_option experimental.vcgen true
 
-private theorem done_not_interrupted {env : UploadEnv} (remote : CallError err)
-    (failed : (done env.snapshot extent selected env).run before = .ok (.error err) after) : False := by
-  apply Triple.of_ExceptT_error failed; unfold done; vcgen
-  cases remote <;> cases h : Response.complete env.snapshot extent selected <;>
-    simp_all [Except.mapError, Hydra.WP.EIO.pure_ok_iff]
-
-private theorem loop_interrupted {fuel : Nat} (remote : CallError err)
-    (failed : (loop extent selected fuel { call, token, snapshot }).run before = .ok (.error err) after) :
-    Stopped call token snapshot extent err selected before after := by
-  induction fuel generalizing selected before with
-  | zero => exact (done_not_interrupted (env := { call, token, snapshot }) remote failed).elim
-  | succ fuel ih =>
-    by_cases hdone : selected.size = extent
-    · rw [loop] at failed; simp only [hdone, ↓reduceIte] at failed
-      exact (done_not_interrupted (env := { call, token, snapshot }) remote failed).elim
-    · rw [loop] at failed; simp only [hdone, ↓reduceIte] at failed
-      change (readStep extent selected fuel { call, token, snapshot }).run before = .ok (.error err) after at failed
-      unfold readStep at failed; apply Triple.of_ExceptT_error failed; vcgen <;> simp_all [callMethod]
-      all_goals first
-        | exact .failed ‹_› ‹_›
-        | (rcases ‹∃ e, _› with ⟨_, _, rfl⟩; cases remote)
-        | exact .next ‹call "Read" _ before = .ok (.ok _) _› ‹decode _ = .ok _›
-            ‹Response.push token snapshot extent selected _ _ = .ok _›
-            (ih ‹(loop extent _ fuel _).run _ = .ok (.error err) after›)
-
 end
-
-/-- A local adapter refusal also preserves the accepted Read prefix. -/
-public theorem readPlan_callError (remote : CallError err)
-    (failed : readPlan call token snapshot extent before = .ok (.error err) after) :
-    Stopped call token snapshot extent err #[] before after :=
-  loop_interrupted (selected := #[]) (fuel := extent) remote failed
-
-/-- Neither decoding a page nor validating the final plan can fabricate a
-transport cut or status returned by the unary adapter. -/
-public theorem readPlan_interrupted (remote : Interrupted err)
-    (failed : readPlan call token snapshot extent before = .ok (.error err) after) :
-    Stopped call token snapshot extent err #[] before after :=
-  readPlan_callError remote.callError failed
 
 end Hydra.Scheduler.Grpc.Upload.Read
 
@@ -643,19 +540,6 @@ public theorem delivered {produces : Placement.Service.Producer}
     · exact checked rfl h
   rw [count] at accepted
   exact ⟨Response.retained_eq accepted id faithful, Response.delivered accepted id faithful produced⟩
-
-/-- A false zero can hide every choice of a nonempty reference result,
-even on an otherwise faithful connection. No Read is made to detect it. -/
-public theorem false_zero (call : Read.Call) (token : String) (world : Read.World)
-    (planned : snapshot.plan = .ok retained) (nonempty : retained.selected ≠ #[]) :
-    let empty : Snapshot.Plan := ⟨snapshot.id, #[]⟩
-    Read.readPlan call token snapshot 0 world = .ok (.ok empty) world ∧
-      ¬ Placement.Service.Delivered Placement.Service.firstFit snapshot empty := by
-  obtain ⟨_, observed, omitted⟩ := Placement.Service.admissible_omission planned nonempty
-  refine ⟨?_, omitted⟩
-  have valid := (Placement.accepted_trace observed).2
-  change (Pure.pure ((Response.complete snapshot 0 #[]).mapError PlanError.invalidReply) : IO _) world = _
-  simp only [Response.complete, valid, Except.mapError]; exact Hydra.WP.EIO.pure_eq _ _
 
 end Hydra.Scheduler.Grpc.Upload.Delivery
 

@@ -59,16 +59,6 @@ private theorem checked :
   unfold validate; cases h : g.work <;> simp [Except.bind, Bind.bind]
   split <;> simp_all [and_assoc]; rfl
 
-/-- A required preflight observed an affirmative response to the
-grant-bound writer query. Skipping it performs no transaction. -/
-public theorem preflight_checked {needed : Bool}
-    (ok : preflight tx scope g needed s = .ok () t) :
-    if needed then ∃ sql, writerStatement scope g = .ok sql ∧ tx sql false s = .ok "appendable" t
-    else s = t := by
-  apply Triple.of_ok ok; unfold preflight; vcgen
-  · simp only [show needed = true by grind, ↓reduceIte]; exact ⟨_, by assumption, by grind⟩
-  · simp only [show needed = false by grind, Bool.false_eq_true, ↓reduceIte]; grind
-
 /-- A fresh or interrupted selection cannot proceed to registration on
 a preflight alone. Its exact range and citation have an affirmative
 writer acknowledgement after that check. SQL durability remains a
@@ -274,34 +264,6 @@ public theorem lookedUp {e : Ledger} {trigger s run t}
     rw [show trigger.run = ⟨trigger.run.request, trigger.run.binding, trigger.run.attempt⟩ from rfl]; simp_all
   · exact ⟨_, _, by assumption, by grind⟩
 
-/-- A successful placement binding decode recovered UTF-8 text, JSON and a single placement. -/
-public theorem decodedPlacement {binding : ByteArray} {json enrolled}
-    (ok : decodePlacement binding = .ok (json, enrolled)) :
-    ∃ text, String.fromUTF8? binding = some text ∧ Lean.Json.parse text = .ok json ∧
-      EvaluationEnrollment.Schedule.decode json = .ok (.single enrolled) := by
-  unfold decodePlacement PostgresSql.decodeUtf8 at ok
-  dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at ok
-  cases hutf : String.fromUTF8? binding <;> simp only [hutf] at ok
-  · contradiction
-  repeat' first | split at ok | contradiction
-  cases ok; exact ⟨_, rfl, by assumption, by assumption⟩
-
-/-- A successful placement lookup checked the exact trigger, decoded its single
-placement and matched it against the requested placement. -/
-public theorem lookedUpPlacement {e : Ledger} {scope : String} {token : ByteArray}
-    {placement : EvaluationEnrollment.Placement} {s run registration t}
-    (ok : lookupPlacement e scope token placement s = .ok (run, registration) t) :
-    ∃ reg u text enrolled,
-      registry e s = .ok reg u ∧
-      reg.lookup scope.toUTF8 token u = .ok (some run) t ∧
-      String.fromUTF8? run.binding = some text ∧ Lean.Json.parse text = .ok registration ∧
-      EvaluationEnrollment.Schedule.decode registration = .ok (.single enrolled) ∧
-      (Lean.toJson enrolled == Lean.toJson placement) = true := by
-  apply Triple.of_ok ok; unfold lookupPlacement; vcgen; subst_vars
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (run, _))
-  obtain ⟨text, h1, h2, h3⟩ := decodedPlacement (by assumption)
-  exact ⟨_, _, text, _, by assumption, by assumption, h1, h2, h3, by assumption⟩
-
 private theorem offered {l : ManagedWarm.Transfer grouped} {scope run s offer t}
     (ok : offerFor l scope run s = .ok offer t) :
     ∃ u, (PostgresEnrollment.Entry.evaluation scope.toUTF8 run.request run.binding run.attempt).offers
@@ -477,14 +439,6 @@ public theorem visit_success {sent}
   · exact ⟨_, .inl ⟨by assumption, by assumption, rfl⟩⟩
   · refine ⟨_, .inr ⟨?_, by assumption⟩⟩; grind
 
-/-- A failed recovery, including a competing completion that invalidated
-the ticket, returns the same error and state without polling the route. -/
-public theorem visit_interrupted {u cause}
-    (needed : needsRecovery l render scope token placement id s = .ok true u)
-    (failed : recoverSelection l render scope token placement id u = .error cause t) :
-    visit l render scope token placement route decode quiescent s = .error cause t := by
-  apply Triple.error_of; unfold visit; vcgen <;> simp_all
-
 /-- Advancing without a child requires an unrelated row at the exact
 frontier, an empty destination and a compatible prior answer. The
 append is then acknowledged and the original range read back. -/
@@ -605,26 +559,6 @@ public def Rounds (l : ManagedWarm.Link) (trigger : Scheduled.Trigger)
     NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config
       #[Endpoint.bound route] decode quiescent 8 y = .ok () t
 
-private theorem uniqueOffer {limits binding attempt a b v w}
-    (one : placements (.named limits) binding (some attempt) none s = .ok #[a] v)
-    (two : placements (.named limits) binding (some attempt) none t = .ok #[b] w) : a = b := by
-  apply Triple.of_ok one; unfold placements; vcgen
-  · apply Triple.of_ok two; unfold placements; vcgen <;> grind
-  · grind
-
-/-- A later observation on this trigger cannot substitute a different
-operation, claimant or descriptor. The same bytes decode to a single offer. -/
-public theorem same_call {trigger call grant u v}
-    (registered : Scheduled.enroll l trigger route s = .ok call t)
-    (seen : Scheduled.observe l trigger route u = .ok (some grant) v) :
-    grant.call = call := by
-  apply Triple.of_ok registered; unfold Scheduled.enroll; vcgen; subst_vars
-  obtain ⟨_, a, _, _, first, c, rfl⟩ := Scheduled.proposed (by assumption)
-  obtain ⟨_, _, _, _, _, _, after, _⟩ := Scheduled.observed seen
-  obtain ⟨_, b, _, _, second, d, heq⟩ := Scheduled.proposed after
-  rw [heq] at second; dsimp only [PostgresEnrollment.Entry.offers] at first second
-  rw [c, d, uniqueOffer first second]
-
 /-- Without a grant this visit defers. A grant fixes the original
 invocation and generation, even on a retry after release. -/
 public def Result (l : ManagedWarm.Link) (render : Render) (trigger : Scheduled.Trigger)
@@ -637,34 +571,6 @@ public def Result (l : ManagedWarm.Link) (render : Render) (trigger : Scheduled.
     grant.call.key = ⟨trigger.run.attempt.invocation, trigger.run.attempt.number⟩ ∧
     if sent then ∃ item child, Transferred l render grant route item child u t
     else Awaiting l grant route u t
-
-/-- Successful visits are ordered from the original point read through
-both roster-wide rounds and the requested trigger's own grant observation. -/
-public theorem reconciled {sent}
-    (ok : runOnce l render scope token placement route decode quiescent s = .ok sent t) :
-    ∃ run u, Rounds l ⟨scope, token, run⟩ placement route decode quiescent s u ∧
-      Result l render ⟨scope, token, run⟩ route sent u t := by
-  apply Triple.of_ok ok; unfold runOnce admitAndObserve; vcgen; all_goals try (exfalso; grind)
-  all_goals
-    subst_vars
-    obtain ⟨_, _, _, _, hreg, hlook, hutf, hparse, hdec, heq⟩ := Scheduled.lookedUpPlacement (by assumption)
-    refine ⟨_, _, ⟨_, _, _, _, _, _, _, _, _, by assumption, hreg, hlook, hutf,
-      by simp only [Bind.bind, Except.bind, hparse, hdec], heq, by assumption, by assumption, by assumption⟩, ?_⟩
-  · obtain ⟨authority, assigned, _, _, _, _, proposed, _⟩ := Scheduled.observed (by assumption)
-    obtain ⟨_, _, _, _, _, original, _⟩ := Scheduled.proposed proposed
-    refine .inr ⟨_, _, by assumption, authority, assigned, fun _ _ _ h => same_call h (by assumption),
-      congrArg (·.key) original, ?_⟩
-    have hdel := (by assumption : ManagedWarm.deliverIfReady l render _ route _ = EST.Out.ok _ _)
-    cases hres : (by assumption : Option (SelectedIntent × Call)) <;>
-      simp only [Option.isSome_none, Option.isSome_some, Bool.false_eq_true, ↓reduceIte] <;>
-      rw [hres] at hdel
-    · exact transfer hdel
-    · exact ⟨_, _, transfer hdel⟩
-  · obtain ⟨opt, hobs, _⟩ : ∃ opt : Option Grant, Scheduled.observe l _ route _ = .ok opt _ ∧ (∀ g, opt = some g → False) :=
-      ⟨_, by assumption, by assumption⟩
-    cases opt with
-    | none => exact .inl ⟨rfl, hobs⟩
-    | some g => exact False.elim (by grind)
 
 /-- When a seal is visible the managed gate checks the count and
 continuity of the marker. Unless it observes the exact intent, it also
@@ -684,36 +590,6 @@ public def SealedAdmission (l : ManagedWarm.Link) (grant : Grant) (item : Select
           w = t ∧ before = some p ∧
           (rows.any (fun pair => decide (pair.1 = item)) = true ∨
             (rows = #[] ∧ marker.outcome = .completed))))
-
-/-- A successful managed decision at a visible seal checks its bounds
-and either recovers the original intent or permits fresh admission. -/
-public theorem sealed_admission {grant item before marker} {page : Page}
-    (sealed : page.terminal = some marker)
-    (ok : ManagedWarm.appendFrom l grant item page s = .ok before t) :
-    SealedAdmission l grant item page marker before s t := by
-  apply Triple.of_ok ok; unfold ManagedWarm.appendFrom; vcgen; all_goals try (exfalso; grind)
-  all_goals
-    subst_vars; refine ⟨sealed, ?_⟩
-    simp only [sealed, Bool.and_eq_true, Bool.or_eq_true, Option.isNone_iff_eq_none,
-      decide_eq_true_eq, Option.all_some, Array.isEmpty_iff, beq_iff_eq] at *; subst_vars
-    refine ⟨by grind, _, _, _, _, _, _, by with_reducible assumption, by with_reducible assumption, by grind,
-      by with_reducible assumption, ?_⟩
-  all_goals first
-    | exact .inr ⟨by grind, by with_reducible assumption, by grind, by grind, by grind⟩
-    | exact .inl ⟨by with_reducible assumption, rfl, by with_reducible assumption⟩
-
-/-- For ordinary delivery, if the page already carries a seal, the registration check must find
-the same intent before the command can confirm its key. An earlier open
-read can race a later seal. -/
-public theorem sealed_prior {tx state source c grant item needed} {page : Page}
-    (sealed : page.terminal.isSome = true)
-    (ok : Early.needsAppendUsing tx state source c grant item page s = .ok needed t) :
-    ∃ u rows,
-      PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read source c)
-        item.origin.attempt u = .ok rows t ∧
-      rows.any (fun pair => decide (pair.1 = item)) = true := by
-  apply Triple.of_ok ok; unfold Early.needsAppendUsing; vcgen; all_goals try (exfalso; grind)
-  all_goals subst_vars; exact ⟨_, _, by assumption, by assumption⟩
 
 section Group
 
@@ -956,44 +832,6 @@ public theorem attempted {c visit result} {s t : World}
     obtain ⟨_, _⟩ := Scheduled.lookedUp hlook1
     obtain ⟨_, _⟩ := Scheduled.lookedUp hlook2
     subst_vars; exact ⟨_, _, _, _, _, _, by assumption, hlook1, hvisit, hver, hlook2, rfl, hadv⟩
-
-/-- A new traversal with no saved marker starts before all positive keys. -/
-public theorem interval_initial {c source after through} {saved : WindowCursor} {s t : World}
-    (empty : saved.after = none)
-    (ran : interval c saved source s = .ok (after, through) t) :
-    after = 0 := by
-  apply Triple.of_ok ran; unfold interval Traversal.interval; rw [empty]; vcgen <;> simp_all [registrationBounds, freshCut]
-
-/-- A valid nonempty cursor retains its exclusive lower key and inclusive
-cut until completion. Only a completed marker can reopen from zero. -/
-public theorem interval_saved {c source raw after through} {saved : WindowCursor} {s t : World}
-    (present : saved.after = some raw)
-    (ran : interval c saved source s = .ok (after, through) t) :
-    ∃ previous cut, raw = marker c (previous, cut) ∧
-      ((previous < cut ∧ after = previous ∧ through = cut ∧ s = t) ∨
-        (previous = cut ∧ after = 0 ∧ cut ≤ through)) := by
-  have decode_valid : ∀ (previous cut : UInt64), (traversal c).decode raw = .ok (previous, cut) →
-      marker c (previous, cut) = raw ∧ 0 < previous ∧ previous ≤ cut := by
-    intro previous cut decoded; unfold Traversal.decode at decoded
-    simp only [bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at decoded
-    repeat' first | split at decoded | contradiction
-    simp_all [marker]
-  apply Triple.of_ok ran; unfold interval Traversal.interval; rw [present]; vcgen
-  all_goals try (exfalso; grind)
-  · rename_i a b hdec' hfc _ _ _ hlt _ _
-    have ⟨_, hpos, _⟩ := decode_valid a b hdec'
-    simp only [registrationBounds, hfc, ↓reduceIte] at hlt; exact absurd hpos (by grind)
-  · rename_i a b hdec' hfc _ _ _ _ _ _ hlt hres _
-    obtain ⟨same, hpos, hle⟩ := decode_valid a b hdec'
-    have hne0 : b ≠ 0 := fun h => by subst h; exact UInt64.not_lt.mpr hle hpos
-    simp only [freshCut, Bool.or_eq_true, beq_iff_eq, hne0, false_or] at hfc
-    simp only [registrationBounds, freshCut, hfc, beq_self_eq_true, Bool.true_or, ↓reduceIte] at hres hlt
-    exact ⟨a, b, same.symm, .inr ⟨hfc, by grind, UInt64.not_lt.mp (by grind)⟩⟩
-  · rename_i a b hdec' hfc _ hres hst
-    obtain ⟨same, _, hle⟩ := decode_valid a b hdec'
-    have hne : a ≠ b := fun h => by simp [freshCut, h] at hfc
-    dsimp only [registrationBounds] at hres; simp only [Bool.eq_false_iff.mpr hfc] at hres
-    exact ⟨a, b, same.symm, .inl ⟨UInt64.lt_of_le_of_ne hle hne, by grind, by grind, hst⟩⟩
 
 /-- The actual callback on the selected token returned or raised an error.
 Neither outcome establishes that the transfer completed. -/

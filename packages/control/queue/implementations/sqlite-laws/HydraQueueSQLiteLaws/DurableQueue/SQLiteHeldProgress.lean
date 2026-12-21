@@ -85,14 +85,6 @@ public theorem held_step {after anchor : String} {cut : UInt64} {limit : Nat}
 
 variable {K : Type} [LinearOrder K]
 
-/-- Every ordering of the stored anchor tuples has a finite covering set.
-A smaller bound can use the actual candidate keys for the observed interval. -/
-public theorem finite_anchors (key : String → K) :
-    ∃ possible : Finset K, ∀ g : RecordedGrant, key g.anchor ∈ possible := by
-  let : Fintype UInt64 := Fintype.ofInjective UInt64.toFin (Function.LeftInverse.injective UInt64.ofFin_toFin)
-  exact ⟨Finset.univ.image fun p : UInt64 × UInt64 × UInt64 => key s!"{p.1}:{p.2.1}:{p.2.2}",
-    fun g => Finset.mem_image.mpr ⟨(g.call.key.request, g.call.key.generation, g.call.operation), Finset.mem_univ _, rfl⟩⟩
-
 /-- A positive page limit and marker comparison lift the held scan to
 the revisit bound. The order key must implement the ledger's tuple order.
 Supply exact SQL observations only until the first hit. The upper-bound
@@ -348,17 +340,6 @@ on the visitor to use it. -/
 @[expose] public def finish {β : Type} (w : Window) (next : IO β) : IO β := do
   if let some token := w.next then discard <| w.cursor.advance token
   next
-
-/-- An absent marker skips the cursor write. -/
-public theorem finish_empty {β : Type} {w : Window} (empty : w.next = none) (next : IO β) :
-    finish w next = next := by unfold finish; rw [empty]
-
-/-- The continuation runs after either Boolean result of the revision check. -/
-public theorem finish_compared {β : Type} {w : Window} {s t : World} {won : Bool}
-    {token : String} (marker : w.next = some token)
-    (compared : w.cursor.advance token s = .ok won t) (next : IO β) :
-    finish w next s = next t := by
-  unfold finish; rw [marker]; exact EIO.bind_of_ok _ (EIO.discard_ok_iff.mpr ⟨won, compared⟩)
 
 /-- Each successful prefix reduces to the visitor on exactly that slice
 of the roster. No completion or worker response is required. -/
@@ -715,33 +696,6 @@ public theorem Scan.stable_roster {run : ωSequence (Scope R)}
     let ⟨row, ready⟩ := (auth c mem).row (selected c mem) hit
     ⟨t, before, o, (snapshots t).1, row, ready, result⟩⟩
 
-/-- Projection can identify distinct requests. Their original comparisons
-are still distinguished by replay on one protected history. -/
-public theorem descriptor_alias (work : Work) :
-    let key : Key := ⟨7, 1⟩; let initial : Journal := .empty
-    let original : RecordedGrant := ⟨⟨key, 4, ⟨5, none, "first"⟩⟩, 0⟩
-    let other : RecordedGrant := ⟨⟨key, 4, ⟨5, none, "second"⟩⟩, 0⟩
-    let state := ((initial.reserve key).grant key original.call.operation original.call.request).2
-    let interpret := fun _ : String => some work
-    other.anchor = original.anchor ∧ original.selection interpret = some ⟨key, 4, 5, work⟩ ∧
-      other.selection interpret = original.selection interpret ∧
-      state.grant key other.call.operation other.call.request = (.conflict, state) := ⟨rfl, rfl, rfl, rfl⟩
-
-/-- Changing only the original expectation preserves the ordering tuple
-and every field exposed by the current dispatch. Replaying that modified
-request conflicts and it cannot witness the first allocation. -/
-public theorem changed_expectation (work : Work) :
-    let key : Key := ⟨7, 1⟩; let initial : Journal := .empty
-    let original : RecordedGrant := ⟨⟨key, 4, ⟨5, none, "work"⟩⟩, 0⟩
-    let changed : RecordedGrant := ⟨⟨key, 4, ⟨5, some 0, "work"⟩⟩, 0⟩
-    let state := ((initial.reserve key).grant key original.call.operation original.call.request).2
-    let interpret := fun _ : String => some work
-    changed.anchor = original.anchor ∧
-      state.pendingDispatch changed.call.key =
-        some ⟨changed.call.operation, changed.call.request.claimant, changed.assignment, changed.call.request.descriptor⟩ ∧
-      original.selection interpret = some ⟨key, 4, 5, work⟩ ∧ changed.selection interpret = none ∧
-      state.grant key changed.call.operation changed.call.request = (.conflict, state) := ⟨rfl, rfl, rfl, rfl, rfl⟩
-
 /-! ### Finite cursor window and query snapshots -/
 
 section Window
@@ -863,17 +817,6 @@ public theorem Scan.Window.visit (window : s.Window target start possible)
   obtain ⟨d, le, read, mem, prior⟩ := window.wins.first_row auth; obtain ⟨_, _, _, _, _, _, saves⟩ := window
   have left := possible.card_filter_le (s.key (s.anchor start) < ·); have right := possible.card_filter_le (· < s.key target.anchor)
   unfold Scan.delay at le space; exact ⟨d, le, by omega, by omega, read, mem, (saves d le prior).2.2.2⟩
-
-/-- With a batch of one, lifting the inclusive cut before each suffix
-query follows each new arrival. Holding it fixed empties the suffix,
-so the wrap can return the older request even at the new maximum.
-These are request numbers in range, with one anchor per request. -/
-public theorem moving_upper (n : Nat) (within : n+4 < 2^64) :
-    let roster := [2, n+3, n+4]; let through := fun m => roster.filter (fun r => decide (r ≤ m))
-    roster.Pairwise (· < ·) ∧ (∀ r ∈ roster, r < 2^64) ∧
-    page id (n+3) 1 (through (n+3)) = [] ∧ page id 0 1 (through (n+4)) = [2] ∧ page id (n+3) 1 (through (n+4)) = [n+4] := by
-  simp [page, pending, show 2 ≤ n+3 by omega, show 2 ≤ n+4 by omega,
-    show ¬ n+3 < 2 by omega, show n+3 ≤ n+4 by omega, show ¬ n+4 ≤ n+3 by omega]; omega
 
 end Window
 

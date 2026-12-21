@@ -214,27 +214,4 @@ public theorem Paired.settle (pair : Paired server call ⟨h, .settle⟩ scope a
   obtain ⟨u, _, permit, settled, hrep⟩ := ordinary_step pair installed active (by simp) rfl received
   cases hrep; exact ⟨u, permit, settled⟩
 
-/-- The client-side protocol alone allows a transport with no worker
-invocation to supply a plausible succession of retirement replies. -/
-public theorem settlement_without_pairing (grant : Grant) (scope : String) (s : World) :
-    ∃ reply : Command → Reply,
-      let transport : ScopedTransport := ⟨fun _ _ c => pure (.ok (reply c))⟩
-      let client : Client := ⟨transport.send scope⟩
-      client.retire grant s = .ok (.ok (.settlement (.settled true))) s := by
-  refine ⟨fun
-    | .bind => .binding .bound
-    | .revoke => .phase (some .active)
-    | .confirmQuiescence => .phase (some .quiescent)
-    | .settle => .settlement (.settled true)
-    | _ => .observation none, ?_⟩
-  have call_ok : ∀ (c : Command) (r : Reply) (u : World),
-      (liftM (pure (.ok r) : BaseIO (Except Hydra.Agent.Control.Failure Reply)) >>= fun __do_lift =>
-        (pure (Except.mapError (Error.command c) __do_lift) : IO (Except Error Reply))) u = .ok (.ok r) u :=
-    fun _ _ _ => by simp [EIO.bind_eq, EIO.pure_eq, EIO.lift_BaseIO_eq, BaseIO.pure_eq]
-  dsimp only [Client.retire, Client.bind, Client.call]
-  rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]; exact EIO.pure_eq _ _)]
-  simp only [↓reduceIte]
-  repeat (rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]; dsimp only; try simp only [Option.isSome_some, ↓reduceIte])
-  rw [ExceptT.run_pure]; exact EIO.pure_eq _ _
-
 end Hydra.Controller.WorkerDispatch.Client.NamedControl

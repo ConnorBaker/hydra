@@ -52,18 +52,6 @@ private theorem checked_call_ok {call : Endpoint → Nat → ByteArray → IO (E
     (fun x => call endpoint deadline x >>= IO.ofExcept) bytes s = .ok result t := by
   dsimp only; rw [EIO.bind_of_ok _ ok, IO.ofExcept_ok_eq, EIO.pure_eq]
 
-/-- A key-only request can select a binding larger than the request itself.
-If even the initial empty page cannot carry that source, the callback rejects
-it without invoking the worker or changing the IO state. -/
-public theorem unbound_too_large {worker : Service} {bytes binding : ByteArray} {request : Request}
-    (decoded : decodeRequest bytes = .ok (request, none, none))
-    (configured : worker.profileBinding? request.profile = .ok (some binding))
-    (tooBig : maxPageBytes < PageWire.sourcePageBytes request.attempt 0 binding.size) :
-    handle worker #[bytes] s = .ok
-      (ByteArray.empty, .resourceExhausted "evaluation binding exceeds the page budget") s := by
-  rw [handle, Hydra.Transport.Grpc.oneRequest_singleton]; unfold handleOne
-  simp only [decoded, configured, tooBig, Option.isNone_none, ↓reduceIte]; exact EIO.pure_eq _ s
-
 /-- A single attributed submission, shared by both attempts when a caller retries. -/
 public structure Submission where
   /-- Attempt and configured profile name. -/
@@ -274,13 +262,6 @@ public theorem accepted_input {q : Submission} {endpoint : Endpoint} {s t : Worl
   · rename_i valid; simpa using valid
   · cases (EIO.pure_ok run).1
 
-/-- No attributed replay can reuse a source under a different valid token,
-even if the second submission changes the profile bytes as well. -/
-public theorem Submission.source_ne_of_operation_ne {first next : Submission}
-    (one : Profiles.validOperation first.operation) (two : Profiles.validOperation next.operation)
-    (different : first.operation ≠ next.operation) : first.source ≠ next.source :=
-  fun same => different (Profiles.journalBinding_attributed_eq one two same).2
-
 /-- The first decision at the requested attempt, if any. -/
 public abbrev Entry := Option (Winner ByteArray ByteArray)
 
@@ -360,16 +341,6 @@ public theorem accepted (run : startAttributedOn endpoint q.request q.binding q.
     i.applied q (.ok a) ∧ i.worker.profileBinding? q.request.profile = .ok (some q.binding) ∧
     i.heard q prior after q.logical (.accepted (admission a)) ∧ Exchange i q prior after (.accepted (admission a)) :=
   Invocation.exchange ((attributed (i := i) run) paired) faithful
-
-/-- The callback law for the selected managed owner suffices for the
-journal interpretation. No law about unrelated requests is needed. -/
-public theorem faithful_of_managed (managed : i.worker.managedAt q.request.profile)
-    (owner : ∀ start, i.worker.Managed q.request.profile start → ∀ (profile : Profiles.Profile) exe result,
-      profile.binding exe = q.binding → start q.request.attempt profile exe q.operation i.initial = .ok result i.final →
-      (Hydra.Evaluation.Prelaunch.begin prior q.source).1 = result) : i.Faithful q prior := by
-  intro a effect; obtain ⟨start, selected⟩ := (Profiles.Service.managedAt_iff _ _).mp managed
-  obtain ⟨_, _, profile, exe, same, ran⟩ := Profiles.Service.managed_admission selected effect
-  exact owner start selected profile exe _ same ran
 
 /-- This two-call explanation attributes the observed admission only to
 the retry. The first physical call yields no caller observation. -/
@@ -708,14 +679,6 @@ public theorem unavailable {status : _root_.Grpc.Status} {start : Profiles.Manag
   obtain ⟨profile, exe, binding, _, error⟩ := Profiles.Service.managed_failure (request := q.request) (s := i.initial) (t := i.final) managed configured valid
   exact ⟨same, configured, profile, exe, cause, binding, effect, error cause effect⟩
 
-/-- A provider promise restricted to positive admissions holds vacuously
-for a service conflict, even against an empty history where the protocol
-cannot justify that refusal. -/
-public theorem conflict_needs_history (applied : i.applied q (.error .bindingConflict)) :
-    i.Faithful q none ∧ ¬ i.heard q none none q.logical (.refused .bindingConflict) :=
-  ⟨fun _ admitted => (by unfold Invocation.applied at admitted applied; rw [applied] at admitted; cases admitted),
-   by simp [Invocation.heard, EvaluationStart.observesWith, Submission.logical, Submission.view]⟩
-
 /-- Project the checked admission at the selected journal. The logical
 exchange retains the binding and operation but erases the authority. -/
 public theorem accepted (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t)
@@ -798,93 +761,12 @@ public theorem Retained.unique {entries : Journal.Attempt → Entry} {first next
     first | exact Hydra.Evaluation.Prelaunch.Winner.producer.inj eq
           | exact (Hydra.Evaluation.Prelaunch.Winner.stopped.inj eq).1 | contradiction
 
-/-- Apply the managed admission inversion to the same invocation as the
-checked reply. Interpret the decision against the pre-call entry only.
-The winner may be a prelaunch seal with no producer. -/
-public theorem existing_origin {start : Profiles.ManagedStart} {entries : Journal.Attempt → Entry}
-    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t)
-    (existing : receipt.value = .existing) (paired : Delivered i server id q endpoint s t)
-    (managed : i.worker.Managed q.request.profile start) (faithful : i.Faithful q (entries q.request.attempt)) :
-    server = id ∧ (identity q).validate = .ok () ∧
-    (∃ (profile : Profiles.Profile) (exe : String), profile.binding exe = q.binding ∧
-      start q.request.attempt profile exe q.operation i.initial = .ok .replayed i.final) ∧
-    Retained entries (identity q) ∧
-    (∀ earlier : Prelaunch.Request, earlier.validate = .ok () → earlier.attempt = q.request.attempt →
-      Retained entries earlier → earlier = identity q) := by
-  obtain ⟨same, applied⟩ := (attributed (i := i) (server := server) run) paired; rw [existing] at applied
-  obtain ⟨_, _, profile, exe, binding, called⟩ := Profiles.Service.managed_admission managed applied
-  have retained : Retained entries (identity q) := by
-    have decision := faithful _ applied
-    rcases prior : entries q.request.attempt with _ | ⟨original | ⟨original, value⟩⟩ <;>
-      simp [prior, Hydra.Evaluation.Prelaunch.begin, Profiles.Service.decision] at decision
-    · exact .inl (by change entries q.request.attempt = some (.producer q.source); rw [prior, decision])
-    · exact .inr ⟨value, by change entries q.request.attempt = some (.stopped q.source value); rw [prior, decision]⟩
-  exact ⟨same, (accepted_input run).1, ⟨profile, exe, binding, called⟩, retained,
-    fun _ checked attempt old => old.unique retained checked (accepted_input run).1 attempt⟩
-
-/-- An unused entry at a replacement listener rules out the claimed
-delivery there, even when the client checked the replay bytes. -/
-public theorem existing_unpaired {start : Profiles.ManagedStart} {entries : Journal.Attempt → Entry}
-    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t)
-    (existing : receipt.value = .existing) (managed : i.worker.Managed q.request.profile start)
-    (faithful : i.Faithful q (entries q.request.attempt)) (fresh : entries q.request.attempt = none) :
-    ¬ Delivered i server id q endpoint s t := by
-  intro paired; have winner := (existing_origin run existing paired managed faithful).2.2.2.1; simp [Retained, identity, fresh] at winner
-
 end Hydra.Evaluator.Grpc.Start.Authority
 
 namespace Hydra.Controller.ParallelEvaluation
 
 open Hydra.Evaluator Hydra.Evaluator.Grpc.Start.Legacy Hydra.Protocol
 open Hydra.WP Std.WP
-
-private theorem first_page (input : Input) {geometry : ShardPlanner.Geometry} (chunk : Fin geometry.count)
-    (origin : Attribution) (q : Submission) (operation : input.operation = some q.operation)
-    (attempt : origin.attempt = q.request.attempt) (profile : input.profileBindingFrom origin.binding = some q.binding)
-    (reader : Journal.Reader ByteArray ByteArray ByteArray) {u v : World} {limit : Nat}
-    {progress : Remote.Progress ByteArray Row IetsJournal.TerminalOutcome} :
-    let initial : Cursor := Remote.Cursor.initial origin.attempt origin.binding
-    Remote.poll (readerFor input chunk origin reader) initial limit u = .ok (.ok progress) v →
-    ∃ page, (readerFor input chunk origin reader).readPage q.request.attempt 0 limit u = .ok (.page page) v ∧
-      page.attempt = q.request.attempt ∧ page.source = q.source ∧ progress.reports = page.reports ∧
-      ∃ reply : EvaluationPages.Message Row (.awaiting (Remote.Poll.position initial) limit)
-          (Remote.Poll.phase progress.cursor), reply.response = some (.page page) := by
-  intro initial poll; obtain ⟨_, page, read, valid, rows, _⟩ := Remote.Poll.observed (by rfl) poll
-  obtain ⟨_, other, seen, reply⟩ := Remote.Poll.response (by rfl) poll; rw [read] at seen; cases seen
-  have source := input.profileBindingFrom_sound profile; rw [operation] at source
-  refine ⟨page, ?_, valid.sameAttempt.trans attempt, valid.sameSource.trans source, rows, reply⟩
-  rw [← attempt]; exact read
-
-/-- An attributed Start on the ordinary route and a successful initial poll
-agree on the attempt and the operation-bound journal source. The typed reply
-carries exactly the rows made available for scope checking, even while open.
-The observations need not be adjacent. Pairing Start with the worker and
-establishing the journal's history are separate transport and provider duties. -/
-public theorem Calls.attributed_first_page (input : Input) {geometry : ShardPlanner.Geometry}
-    (chunk : Fin geometry.count) (origin : Attribution) (q : Submission) (operation : input.operation = some q.operation)
-    (attempt : origin.attempt = q.request.attempt) (profile : input.profileBindingFrom origin.binding = some q.binding)
-    (endpoint : Grpc.Endpoint) (claimant : UInt64)
-    (ordinary : origin.authority.startsWith JournalAuthority.marker = false)
-    {i : Invocation} {prior : Entry} {a : Profiles.Admission} {s t u v : World}
-    {limit : Nat} {progress : Remote.Progress ByteArray Row IetsJournal.TerminalOutcome}
-    (paired : Delivered i q endpoint s t) (faithful : i.Faithful q prior) :
-    let calls := Calls.attributed (.grpc origin.authority claimant endpoint) q.operation
-    let initial : Cursor := Remote.Cursor.initial origin.attempt origin.binding
-    calls.openJournal q.request q.binding s = .ok (.ok (.admission a)) t →
-    Remote.poll (readerFor input chunk origin calls.reader) initial limit u = .ok (.ok progress) v →
-    Exchange i q prior (Hydra.Evaluation.Prelaunch.begin prior q.source).2 (.accepted (admission a)) ∧
-      ∃ page, (readerFor input chunk origin (Grpc.reader endpoint)).readPage q.request.attempt 0 limit u = .ok (.page page) v ∧
-        page.attempt = q.request.attempt ∧ page.source = q.source ∧ progress.reports = page.reports ∧
-        ∃ reply : EvaluationPages.Message Row (.awaiting (Remote.Poll.position initial) limit)
-            (Remote.Poll.phase progress.cursor), reply.response = some (.page page) := by
-  intro calls initial start poll
-  simp only [calls, RemoteEvaluationWork.Endpoint.grpc, ordinary, Bool.false_eq_true, ↓reduceIte] at start poll
-  have sent : Grpc.Start.startAttributedOn endpoint q.request q.binding q.operation s = .ok (.ok a) t := by
-    apply Triple.of_ok start; simp only [Calls.attributed, RemoteEvaluationWork.Endpoint.start]
-    set_option experimental.vcgen true in vcgen
-    cases ‹Except _ _› <;> simp_all [Except.map]
-  exact ⟨(Grpc.Start.Legacy.accepted sent paired faithful).2.2.2,
-    first_page input chunk origin q operation attempt profile (Grpc.reader endpoint) poll⟩
 
 open Grpc.Start
 open Hydra.Evaluation.Prelaunch (begin)
@@ -904,22 +786,6 @@ public structure ProtectedAdmission (id : JournalAuthority.Id) (endpoint : Grpc.
 
 variable {id server : JournalAuthority.Id} {endpoint : Grpc.Endpoint}
     {q : Submission} {i : Invocation} {prior : Entry} {a : Profiles.Admission} {s t : World}
-
-/-- Invert the actual protected shard opening. A successful reply went
-through StartAtAuthority, with no legacy or read-only success branch. -/
-public theorem Calls.protected_admission (claimant : UInt64)
-    (paired : Authority.Delivered i server id q endpoint s t)
-    (faithful : i.Faithful q prior)
-    (start : (Calls.attributed (.grpcProtected id claimant endpoint) q.operation).openJournal
-      q.request q.binding s = .ok (.ok (.admission a)) t) :
-    server = id ∧ ProtectedAdmission id endpoint q i prior a s t := by
-  obtain ⟨receipt, call, ha⟩ : ∃ receipt : JournalAuthority.Receipt id Profiles.Admission,
-      Grpc.Start.startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t ∧ receipt.value = a := by
-    apply Triple.of_ok start
-    simp only [Calls.attributed, RemoteEvaluationWork.Endpoint.grpcProtected, RemoteEvaluationWork.Endpoint.start]
-    set_option experimental.vcgen true in vcgen; cases ‹Except _ _› <;> simp_all [Except.map]; exact ⟨_, ‹_›, ‹_›⟩
-  subst ha; obtain ⟨same, effect, _, _, exchange⟩ := Authority.accepted call paired faithful
-  exact ⟨same, ⟨receipt, call, rfl⟩, (Authority.accepted_input call).1, effect, faithful _ effect, exchange⟩
 
 /-- An existing journal may be the prelaunch winner. Neither answer
 certifies that a producer is running. -/
@@ -943,29 +809,5 @@ public theorem ProtectedAdmission.replay {other : Grpc.Endpoint} {later : Submis
   have same := Prelaunch.Request.eq_of_source first.validated next.validated attempt decision.symm
   rcases q with ⟨⟨_, _⟩, _, _⟩; rcases later with ⟨⟨_, _⟩, _, _⟩
   simp [Authority.identity, Prelaunch.Request.mk.injEq] at same; simp [same]
-
-/-- On the protected shard route, both the Start receipt and the typed
-page reader use the retained authority. The first poll reports the exact
-operation source and physical rows for scope checking. Delivery, the begin
-decision and history continuity have separate evidence. -/
-public theorem Calls.protected_first_page (input : Input) {geometry : ShardPlanner.Geometry}
-    (chunk : Fin geometry.count) (origin : Attribution) (operation : input.operation = some q.operation)
-    (attempt : origin.attempt = q.request.attempt) (profile : input.profileBindingFrom origin.binding = some q.binding)
-    (authority : origin.authority = id.val) (claimant : UInt64)
-    {u v : World} {limit : Nat} {progress : Remote.Progress ByteArray Row IetsJournal.TerminalOutcome}
-    (paired : Authority.Delivered i server id q endpoint s t) (faithful : i.Faithful q prior) :
-    let calls := Calls.attributed (.grpcProtected id claimant endpoint) q.operation
-    let initial : Cursor := Remote.Cursor.initial origin.attempt origin.binding
-    calls.openJournal q.request q.binding s = .ok (.ok (.admission a)) t →
-    Remote.poll (readerFor input chunk origin calls.reader) initial limit u = .ok (.ok progress) v →
-    server.val = origin.authority ∧ ProtectedAdmission id endpoint q i prior a s t ∧
-      ∃ page, (readerFor input chunk origin (Grpc.readerAtAuthority endpoint id).reader).readPage
-          q.request.attempt 0 limit u = .ok (.page page) v ∧
-        page.attempt = q.request.attempt ∧ page.source = q.source ∧ progress.reports = page.reports ∧
-        ∃ reply : EvaluationPages.Message Row (.awaiting (Remote.Poll.position initial) limit)
-            (Remote.Poll.phase progress.cursor), reply.response = some (.page page) := by
-  intro calls initial start poll; obtain ⟨rfl, accepted⟩ := Calls.protected_admission claimant paired faithful start
-  exact ⟨authority.symm, accepted, first_page input chunk origin q operation attempt profile
-    (Grpc.readerAtAuthority endpoint _).reader poll⟩
 
 end Hydra.Controller.ParallelEvaluation

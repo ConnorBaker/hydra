@@ -4,38 +4,6 @@ name = "hydra-lib-admission-sqlite-laws"
 [leanOptions]
 warningAsError = true
 
-[[require]]
-name = "hydra-lib-admission"
-path = "../../core"
-
-[[require]]
-name = "hydra-lib-admission-laws"
-path = "../../laws"
-
-[[require]]
-name = "hydra-lib-admission-sqlite"
-path = "../sqlite"
-
-[[require]]
-name = "hydra-lib-authority"
-path = "../../../../storage/authority/core"
-
-[[require]]
-name = "hydra-lib-completion-sqlite"
-path = "../../../../storage/completion/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-foundation-proof"
-path = "../../../../foundation/proof"
-
-[[require]]
-name = "hydra-lib-sessions"
-path = "../../../../substrates/protocol/sessions"
-
-[[require]]
-name = "hydra-lib-sql-api"
-path = "../../../../substrates/sql/api"
-
 [[lean_lib]]
 globs = [ "HydraAdmissionSQLiteLaws.+" ]
 name = "HydraAdmissionSQLiteLaws"

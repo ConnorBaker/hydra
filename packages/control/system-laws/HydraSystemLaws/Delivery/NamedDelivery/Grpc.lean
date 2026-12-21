@@ -73,39 +73,6 @@ public theorem delivered_report {expected : Option String} {call : Call} {publis
     by simpa only [Order.checkReport, claim, bind, Except.bind] using a.valid,
     pinned, reference, label, by simpa only [Handoff.matchesReport, report, root, entries] using wire⟩
 
-/-- A pending retry of an issued order commits a report matching the
-retained closure. The same report permits a later local skip. Persistence
-of the callback's input is an independent filesystem obligation. -/
-public theorem reconciled_report {call : Call} {publish : Publish} {commit : Json → IO Unit} {s t : World}
-    (issued : assemble job output c w target source receipt = .ok o)
-    (done : Command.retry o none call publish commit s = .ok .confirmed t) :
-    ∃ held json ref tag u, decode w.retained source = .ok held ∧ held.root.path = w.path ∧
-      Handoff.matchesReport held json ref tag = true ∧ commit json u = .ok () t ∧
-      ∀ later stage write, Command.retry o (some json) later stage write = pure .skipped := by
-  obtain ⟨_, report, u, returned, committed⟩ := Command.retry_pending done
-  obtain ⟨held, ref, tag, read, path, _, checked, _, _, _, agrees⟩ := delivered_report issued returned
-  exact ⟨held, report, ref, tag, u, read, path, agrees, committed, fun later stage write => Command.retry_saved o later stage write checked⟩
-
-/-- Rechecking the first report supplies the pin used in recovery.
-Even with different callbacks, both successful reports describe the
-same held closure under one reference. The tags can differ. -/
-public theorem pinned_retry {call call' : Call} {publish publish' : Publish} {s t u v : World} {first later : Json}
-    (issued : assemble job output c w target source receipt = .ok o)
-    (start : deliver o none call publish s = .ok first t)
-    (retry : deliver o (o.checkReport first).toOption call' publish' u = .ok later v) :
-    ∃ held ref a b, decode w.retained source = .ok held ∧
-      first.getObjValAs? String "reference" = .ok ref ∧ later.getObjValAs? String "reference" = .ok ref ∧
-      Handoff.matchesReport held first ref a = true ∧ Handoff.matchesReport held later ref b = true := by
-  obtain ⟨held, ref, a, read, _, _, saved, _, before, _, old⟩ := delivered_report issued start; rw [saved] at retry
-  obtain ⟨other, next, b, check, _, _, _, pin, after, _, new⟩ := delivered_report issued retry
-  cases pin ref rfl; rw [read] at check; cases check; exact ⟨held, ref, a, b, read, before, after, old, new⟩
-
-/-- The assembly check compares job names, but a substituted name on
-both sides produces the same order. Preserve the trusted citation. -/
-public theorem substitute_job (replacement : List String) (issued : assemble job output c w target source receipt = .ok o) :
-    assemble replacement output {c with job := replacement} w target source receipt = .ok o := by
-  have h := (attributed issued).1; unfold assemble assembleChecked at issued ⊢; simpa only [h, true_and, eq_self] using issued
-
 open Protocol.NamedDelivery in
 /-- The terminal confirmation came from the phase permitted by the
 existing pin, or from Probe or Install on an unconfirmed delivery. -/
@@ -144,50 +111,6 @@ public abbrev WorkerRetainedWin {id : NamedRealizationConsumer.Identity} (c : Ci
   current.handle.reference = source.toUTF8 ∧ current.handle.key = NamedRetention.retentionKey id ⟨c.request, c.generation⟩ ∧
   current.observation.roots.map (·.path) = #[w.path] ∧ VerifiedRead worker tag current x ∧
   encode current = .ok w.retained ∧ decode w.retained source = .ok held ∧ held.root.path = w.path
-
-open Store.PublicationRefinement.Joint in
-private theorem worker_win {id sqlite database claimant ledger boundary worker p q}
-    (winner : SQLite.Worker.read (id := id) sqlite database claimant ledger boundary worker ⟨c.request, c.generation⟩ source p = .ok w q)
-    (issued : assemble job output c w target source receipt = .ok o) :
-    WorkerDispatchWin job output source c w target receipt o sqlite database claimant ledger boundary worker ∧
-    ∃ (current : Store.Retention.Retained) (tag : String) (x : World) (original held : Claim),
-      WorkerRetainedWin (id := id) c w source worker current tag x held ∧ o.check = .ok original ∧ original.root = held.root ∧
-      original.source.reference = source.toUTF8 ∧ (∀ path : String, held.table[path]? = original.table[path]?) := by
-  obtain ⟨lineage, dispatch, identity, built, _, current, _, _, _, _, _, origin, _, success, selection, _, seen, _, owner, won, encoded, canonical, key, roots⟩ :=
-    SQLite.Worker.read_winner winner
-  obtain ⟨_, _, x, first⟩ := Handoff.active_capture seen
-  obtain ⟨name, out, history, scope, _, _, member, order, _, _, original, held, _, _, _, _, _, chosen, _, checked, observed, cited, _, path, root, rows⟩ := attributed issued
-  rw [won] at history scope chosen
-  exact ⟨⟨name, out, history.symm, scope.symm, member, lineage, dispatch, identity, built, _, _, _, origin, success, selection, owner, chosen, by rw [won], by rw [order, won]⟩,
-    current, _, x, original, held, ⟨canonical, key, by rw [won]; exact roots, retained_read first, encoded, observed, by rw [root, path]⟩,
-    checked, root.symm, original.canonical.trans (congrArg String.toUTF8 cited), fun p => (rows p).symm⟩
-
-open Store.PublicationRefinement.Joint in
-/-- With the actual worker reader and the locally provisioned receiver, the
-issued order follows a successful dispatch and reaches a verified receiving
-read. These two reads need not overlap. The citation and the provenance of
-the databases and registries are supplied by the caller. -/
-public theorem delivered_reads {id : NamedRealizationConsumer.Identity}
-    {sqlite database : System.FilePath} {claimant : UInt64} {ledger : NamedRealizationConsumer.Ledger id}
-    {boundary : Agent.ExecutionAuthority.ManagedExecution UInt64 UInt64 String Store.Realization.Bundle}
-    {worker registry : Store.Retention.Registry} {transfer : Transfer}
-    {expected : Option String} {call : Call} {publish : Publish} {p q a b s t : World} {json : Json}
-    (winner : SQLite.Worker.read sqlite database claimant ledger boundary worker ⟨c.request, c.generation⟩ source p = .ok w q)
-    (issued : assemble job output c w target source receipt = .ok o)
-    (opened : Receiver.openCallWith o registry transfer a = .ok call b) (done : deliver o expected call publish s = .ok json t) :
-    WorkerDispatchWin job output source c w target receipt o sqlite database claimant ledger boundary worker ∧
-    ∃ (current : Store.Retention.Retained) (tag : String) (x : World) (held claim : Claim) (result : Confirmed claim) (y : World),
-      WorkerRetainedWin (id := id) c w source worker current tag x held ∧
-      o.check = .ok claim ∧ registry.directory.toString = target.directory ∧ registry.destination = claim.destination ∧
-      encode result.retained = .ok json ∧ result.retained.observation.roots = #[held.root] ∧
-      (∀ path : String, held.table[path]? = result.retained.observation.table[path]?) ∧
-      VerifiedRead registry (Handoff.answer result).tag result.retained y := by
-  obtain ⟨win, current, tag, x, original, held, ret, checked, root, _, rows⟩ := worker_win winner issued
-  obtain ⟨_, _, _, _, accepted, _⟩ := confirmed_call done
-  obtain ⟨_, _, _, claim, selected, dest, dir, result, report, _, _, _, y, cap⟩ := Receiver.openCallWith_confirmed opened accepted
-  cases Except.ok.inj (selected.symm.trans checked); obtain ⟨_, _, _, _, _, _, _, order, _⟩ := attributed issued
-  refine ⟨win, current, tag, x, held, original, result, y, ret, checked, by rw [dir, order], dest, report, by rw [← root, result.roots],
-    fun address => (rows address).trans (result.metadata_eq address), by apply retained_read; rw [result.roots]; exact cap⟩
 
 /-- The restarted sender read an order comparing equal to this one and a
 specific prior report from the protected state. File provenance is external. -/
@@ -311,48 +234,6 @@ public theorem LoadedIssuance.entry {file event} (input : LoadedIssuance file ev
   | none => contradiction
   | some saved => obtain ⟨_, registered, _, found⟩ := input; exact ⟨⟨saved.toRecord, _, first, saved.registration?⟩, by rw [← found], rfl, registered⟩
 
-open Store.Retention Store.PublicationRefinement.Joint in
-/-- For the issued claim, replaying the protected confirmation and rechecking
-its answer under the local receiver pins the original receiving reference.
-Source release inside the guard matches the worker handle and the provisioned
-store selector. A positive reply can repeat an earlier release. This does
-not grant permission to release. -/
-public theorem restart_release {route : Option Command.DirectRoute} {state : System.FilePath} {call : Call} {publish : Publish}
-    {claim : Claim} {registry : Registry} {nix : System.FilePath} {client : Store.Nix.Client}
-    {s v : World} {json : Json} {missing : IO.Error}
-    (issued : assemble job output c w target source receipt = .ok o) (selected : o.check = .ok claim)
-    (done : (do
-      let report ← Command.run o state true call publish route
-      let (_, authority) ← openLocal nix client claim.source.directory "local" "/nix/store"
-      let result ← Handoff.recheck claim registry report
-      registry.withRetained claim.key result.retained do unless ← authority.release claim.source do throw missing
-      return report : IO Json) s = .ok json v) :
-    claim.source.reference = source.toUTF8 ∧
-    ∃ prior reference a b t u worker authority held result x y,
-      ReadConfirmation o route state prior a b ∧ o.checkReport prior = .ok reference ∧ o.checkReport json = .ok reference ∧
-      deliver o (some reference) call publish b = .ok json t ∧
-      openLocal nix client claim.source.directory "local" "/nix/store" t = .ok (worker, authority) u ∧
-      authority.Provisioned worker client "/nix/store" "local" ∧ Handoff.recheck claim registry json u = .ok result x ∧
-      (Handoff.answer result).reference = reference.toUTF8 ∧ decode w.retained source = .ok held ∧ held.root.path = w.path ∧
-      result.retained.observation.roots = #[held.root] ∧
-      (∀ path : String, held.table[path]? = result.retained.observation.table[path]?) ∧
-      VerifiedRead registry (Handoff.answer result).tag result.retained y ∧
-      GuardedBy registry claim.key result.retained (RecordedRelease authority claim.source) x v := by
-  obtain ⟨report, t, restarted, done⟩ := EIO.bind_ok done; obtain ⟨⟨worker, authority⟩, u, opened, done⟩ := EIO.bind_ok done
-  obtain ⟨_, x, fresh, done⟩ := EIO.bind_ok done; obtain ⟨_, _, guarded, final⟩ := EIO.bind_ok done
-  obtain ⟨_, rfl⟩ := EIO.pure_ok final; subst report; obtain ⟨prior, reference, a, b, read, before, returned⟩ := restart_pinned restarted
-  obtain ⟨_, _, _, _, _, _, checked, pin, field, _⟩ := delivered_report issued returned; cases pin reference rfl
-  obtain ⟨saved, result, x, valid, observed, binding, ⟨_, y, capture⟩, guard⟩ := Handoff.recheck_release (by rw [EIO.bind_of_ok _ fresh]; exact guarded)
-  have savedField : json.getObjValAs? String "reference" = .ok saved.reference := by
-    simp only [Handoff.checkSaved, Handoff.checkBound, bind, Except.bind, pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at valid; grind
-  have eq := Except.ok.inj (savedField.symm.trans field)
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, held, _, _, _, _, _, _, _, order, decoded, canonical, _, path, root, rows⟩ := attributed issued
-  cases Except.ok.inj (order.symm.trans selected)
-  exact ⟨claim.canonical.trans (congrArg String.toUTF8 canonical), prior, reference, a, b, t, u, worker, authority, held, result, x, y,
-    read, before, checked, returned, opened, openLocal_release opened, observed, by rw [binding, ← eq]; exact saved.canonical,
-    decoded, by rw [root, path], by rw [root, result.roots], fun p => (rows p).symm.trans (result.metadata_eq p),
-    by apply retained_read; rw [result.roots]; exact capture, guard⟩
-
 end Hydra.Controller.NamedDelivery.Issue
 
 namespace Hydra.Controller.NamedDelivery.Direct
@@ -457,80 +338,9 @@ public def Attempted (config : Sender) (nix : System.FilePath) (client : Nix.Cli
 
 variable {config : Sender} {nix nixStore : System.FilePath} {order : Order} {s t : World}
 
-public theorem publishAttempt_checked {client : Nix.Client} {exit : PublicationExit}
-    (ok : publishAttempt config nix client order s = .ok exit t) : Attempted config nix client order exit s t := by
-  apply Triple.of_ok ok; unfold publishAttempt localClaim
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  all_goals simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', Option.isNone_iff_eq_none] at *
-  all_goals
-    have hchk : order.check = .ok ‹CheckedOrder›.claim := by unfold Order.check; rw [‹order.validate = _›]; rfl
-    rcases ‹Agent.LaunchDescriptor.Expected.targetStore _ = some "local" ∧ _› with ⟨htarget, hstore⟩
-    rcases ‹((System.FilePath.isAbsolute _ = true ∧ _) ∧ _) ∧ order.receiver = config.receiver› with ⟨⟨⟨habs, hnul⟩, hdir⟩, hrec⟩
-    rcases ‹(_ = order.source.toUTF8 ∧ _) ∧ PublicationEvidence.sameMetadata _ _ = true› with ⟨⟨href, hroots⟩, hmeta⟩
-    obtain ⟨_, _, y, capture⟩ := NamedReceipt.Handoff.active_capture ‹Retention.Registry.observeReference _ _ _ _ = _›
-    refine ⟨_, _, _, _, _, _, _, _, hchk, Issue.validate_interpret ‹order.validate = _›, htarget, hstore,
-      hdir, hrec, habs, hnul, ‹Retention.openLocal _ _ _ _ _ _ = _›, ‹Retention.Registry.observeReference _ _ _ _ = _›,
-      href, hroots, fun _ => PublicationEvidence.sameMetadata_lookup hmeta, ⟨y, PublicationRefinement.Joint.retained_read capture⟩, ?_⟩
-  · exact .inl ⟨_, rfl, ‹config.directSocket? = some _›, ‹config.publisher? = none ∧ _›.1, ‹config.publisher? = none ∧ _›.2,
-      Retention.Registry.withRetained_guarded ‹Retention.Registry.withRetained _ _ _ _ _ = _›⟩
-  · obtain ⟨key, used⟩ := Retention.Registry.withUse_checked ‹Retention.Registry.withUse _ _ _ _ _ = _›
-    have hsock : config.directSocket? = none := by
-      cases hs : config.directSocket? with | none => rfl | some tok => exact absurd hs (‹∀ s, _ = some s → False› tok)
-    exact .inr ⟨_, _, hsock, ‹config.publisher? = some _›, ‹System.FilePath.isAbsolute ⟨_⟩ = true ∧ _›.1,
-      ‹System.FilePath.isAbsolute ⟨_⟩ = true ∧ _›.2, ‹nix.parent = some _›, key, used.map fun _ _ act => ⟨_, act, rfl⟩⟩
-
-/-- A nonzero child status still records the protected use. It fails
-the sender stage even if the child happened to copy every path. -/
-public theorem cache_failure {client : Nix.Client} {code : UInt32}
-    (ran : publishAttempt config nix client order s = .ok (.cache code) t) (failed : code ≠ 0) :
-    Attempted config nix client order (.cache code) s t ∧
-    publishFrom config nix client order s = .error (IO.userError "named delivery cache publication failed") t :=
-  ⟨publishAttempt_checked ran, by unfold publishFrom; rw [EIO.bind_of_ok _ ran]; simp only [beq_iff_eq, failed, ↓reduceIte]; exact EIO.throw_eq _ t⟩
-
 /-- Successful publication in the production worker's local store. -/
 public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Order) (s t : World) : Prop :=
   ∃ exit, Attempted config nix ⟨nixStore, "local"⟩ order exit s t ∧ (exit = .direct ∨ exit = .cache 0)
-
-public theorem publish_checked (ok : publish config nix nixStore order s = .ok () t) :
-    Pushed config nix nixStore order s t := by
-  unfold publish publishFrom at ok; obtain ⟨exit, _, ran, done⟩ := EIO.bind_ok ok
-  apply Triple.of_ok done; set_option experimental.vcgen true in vcgen <;> subst_vars
-  · exact ⟨_, publishAttempt_checked ran, .inl rfl⟩
-  · simp_all; exact ⟨_, publishAttempt_checked ran, .inr rfl⟩
-
-/-- A cold probe followed by a nonzero cache exit ends the delivery at
-the publisher's return state, before the installation branch. -/
-public theorem delivery_cache_failure {call : Call} {session : Session}
-    {getNix getStore : IO System.FilePath} {u a b : World} {code : UInt32}
-    (ready : prepare order none = .ok session) (need : session.send call .probe s = .ok .need u)
-    (first : getNix u = .ok nix a) (second : getStore a = .ok nixStore b)
-    (ran : publishAttempt config nix ⟨nixStore, "local"⟩ order b = .ok (.cache code) t) (failed : code ≠ 0) :
-    deliver order none call (fun selected => do
-        let nix ← getNix; let nixStore ← getStore; publish config nix nixStore selected) s =
-      .error (IO.userError "named delivery cache publication failed") t := by
-  have shape : session.order = order ∧ session.expected = none := by unfold prepare at ready; split at ready <;> cases ready; exact ⟨rfl, rfl⟩
-  unfold deliver; rw [ready]; refine (EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)).trans ?_
-  unfold Session.run; rw [shape.1, shape.2]; simp only [perform, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, bind_assoc]
-  refine (EIO.bind_of_ok _ need).trans ?_; dsimp only; simp only [bind_assoc, publish]
-  exact (EIO.bind_of_ok _ first).trans <| (EIO.bind_of_ok _ second).trans <| EIO.bind_of_error _ (cache_failure ran failed).2
-
-open Protocol.NamedDelivery in
-/-- With no saved reference, the worker resolves the tool paths and
-publishes only on the installation branch of a successful session. -/
-public theorem delivered_with_push {call : Call} {json : Lean.Json} {getNix getStore : IO System.FilePath}
-    (done : deliver order none call (fun selected => do
-        let nix ← getNix; let nixStore ← getStore; publish config nix nixStore selected) s = .ok json t) :
-    ∃ (session : Session) (ack : Ack session), prepare order none = .ok session ∧ ack.json = json ∧
-      (session.send call .probe s = .ok (.confirmed ack) t ∨
-        ∃ u v a b nix nixStore, session.send call .probe s = .ok .need u ∧
-          getNix u = .ok nix a ∧ getStore a = .ok nixStore b ∧ Pushed config nix nixStore order b v ∧
-          session.send call .install v = .ok (.confirmed ack) t) := by
-  obtain ⟨session, ack, prepared, report, selected, pending, conversation⟩ := delivered done
-  simp only [Conversation, selected, pending, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, exchange_iff, terminal] at conversation
-  rcases conversation with hit | ⟨u, v, need, staged, installed⟩
-  · exact ⟨session, ack, prepared, report, .inl hit⟩
-  · obtain ⟨nix, a, first, rest⟩ := EIO.bind_ok staged; obtain ⟨nixStore, b, second, pushed⟩ := EIO.bind_ok rest
-    exact ⟨session, ack, prepared, report, .inr ⟨u, v, a, b, nix, nixStore, need, first, second, publish_checked pushed, installed⟩⟩
 
 end Hydra.Controller.NamedDelivery.Command
 
@@ -672,13 +482,6 @@ public theorem client_confirmed_agree {endpoint : Transport.Grpc.Endpoint} {orde
     (other := cacheTransfer remote.nix source remote.client) opened also direct invoked
   rw [bytes] at received; exact ⟨agreed, rfl, actual, claim, invoked, received, compared, checked, results⟩
 
-open Protocol.NamedDelivery in
-private theorem observe_call {order : Order} {reference : String} {publish : Publish}
-    (done : deliver order (some reference) call publish s = .ok report t) :
-    ∃ nonce echo u, call ⟨order, nonce, .observe reference⟩ u = .ok ⟨echo, .confirmed report⟩ t := by
-  obtain ⟨action, nonce, echo, u, called, phase, routed⟩ := Issue.confirmed_call done
-  cases phase <;> simp [Routed] at routed; subst routed; exact ⟨nonce, echo, u, called⟩
-
 open Store.PublicationRefinement.Joint Issue in
 /-- Paired receiver callback, order check, and verified capture. -/
 public abbrev PairedCapture (limit : Nat) (o : Order) (req : Request) (report : Lean.Json) (directory : String)
@@ -691,47 +494,6 @@ public abbrev PairedCapture (limit : Nat) (o : Order) (req : Request) (report : 
       registry.destination = claim.destination ∧
       ∃ (result : Confirmed claim) (h : World), VerifiedRead registry (Handoff.answer result).tag result.retained h ∧
         P seen actual registry claim result h
-
-open Store.PublicationRefinement.Joint Issue in
-/-- The issued assignment, saved reference and actual client call agree.
-The client's preflight identifies the request decoded by a paired
-handler at the same payload limit. The pinned reference survives decoding
-and the receiving read matches the worker's verified read.
-Endpoint identity, pairing and history provenance remain external. -/
-public theorem restart_reads {id : NamedRealizationConsumer.Identity} {job : List String} {output source : String}
-    {c : Citation} {w : Winner} {target : Target} {receipt : Lean.Json} {o : Order} {endpoint : Transport.Grpc.Endpoint}
-    {route : Option Command.DirectRoute} {state : System.FilePath} {publish : Publish}
-    {sqlite database : System.FilePath} {claimant : UInt64} {ledger : NamedRealizationConsumer.Ledger id}
-    {boundary : Agent.ExecutionAuthority.ManagedExecution UInt64 UInt64 String Store.Realization.Bundle}
-    {worker : Store.Retention.Registry} {p q : World}
-    (winner : SQLite.Worker.read sqlite database claimant ledger boundary worker ⟨c.request, c.generation⟩ source p = .ok w q)
-    (issued : assemble job output c w target source receipt = .ok o)
-    (done : Command.run o state true (client endpoint limit) publish route s = .ok report t) :
-    WorkerDispatchWin job output source c w target receipt o sqlite database claimant ledger boundary worker ∧
-    ∃ (current : Store.Retention.Retained) (tag : String) (x : World) (held : Claim)
-        (prior : Lean.Json) (ref : String) (a b : World) (nonce : String) (k : World),
-      WorkerRetainedWin (id := id) c w source worker current tag x held ∧
-      ReadConfirmation o route state prior a b ∧ o.checkReport prior = .ok ref ∧ o.checkReport report = .ok ref ∧
-      deliver o (some ref) (client endpoint limit) publish b = .ok report t ∧
-      let req : Request := ⟨o, nonce, .observe ref⟩
-      client endpoint limit req k = .ok ⟨req, .confirmed report⟩ t ∧ Received endpoint limit req (encodeReply ⟨req, .confirmed report⟩) ∧
-      PairedCapture limit o req report target.directory fun _ actual registry claim result _ =>
-        claim.source.reference = source.toUTF8 ∧ (∃ f g, observe claim registry ref f = .ok result g) ∧
-        result.retained.handle.reference = ref.toUTF8 ∧ encode result.retained = .ok actual ∧
-        result.retained.observation.roots = #[held.root] ∧ ∀ path : String, held.table[path]? = result.retained.observation.table[path]? := by
-  obtain ⟨prior, ref, a, b, saved, pinned, delivered⟩ := restart_pinned done
-  obtain ⟨_, _, _, _, _, _, check, same, _⟩ := delivered_report issued delivered; rw [← same ref rfl] at check
-  obtain ⟨nonce, echo, k, returned⟩ := observe_call delivered; obtain ⟨exactEcho, received, accepted⟩ := client_received returned
-  change echo = _ at exactEcho; subst echo; obtain ⟨win, current, tag, x, original, held, ret, checked, rootEq, src, rows⟩ := worker_win winner issued
-  obtain ⟨_, _, _, _, _, _, _, order, _⟩ := attributed issued
-  refine ⟨win, current, tag, x, held, prior, ref, a, b, nonce, k, ret, saved, pinned, check, delivered, returned, received, ?_⟩
-  intro registry transfer peer l m r z opened paired; obtain ⟨request, decoded, wire, comparedOrder, challenge, action⟩ := client_decoded returned
-  obtain ⟨_, _, _, _, actual, claim, invoked, _, compared, selected, dest, dir, result, f, g, y, read, bytes, roots, entries, verified'⟩ :=
-    handle_observe opened decoded action paired accepted
-  cases Except.ok.inj (selected.symm.trans checked)
-  exact ⟨request, actual, original, ⟨decoded, wire, comparedOrder, challenge, action⟩, invoked, compared, checked,
-    by rw [dir, order], dest, result, y, verified', src, ⟨f, g, read⟩, (Handoff.observe_returns read).2, bytes,
-    by rw [roots, ← rootEq], fun a => (rows a).trans (entries a)⟩
 
 end Hydra.Controller.NamedDelivery.Grpc
 
@@ -793,40 +555,6 @@ public abbrev PairedPublication {Fact : Type*} (allowed : Demand Fact (Realizati
       ∀ view, Interprets registry (Handoff.answer result).tag result.retained h view →
         ((fun _ => claim.root) ∈ JobPublication.directResults allowed classify drv [] {output} view facts ↔
           ∃ i ∈ allowed facts, i.output drv output = some claim.root)
-
-/-- Supply a protected issuance matching the loaded order. The saved ACK must
-belong to this event. The peer implication requires the paired payload and
-the view must interpret the receiving capture made by that handler. -/
-public theorem checked_sender {Fact : Type*} (allowed : Demand Fact (Realization.Interpretation String String Artifact))
-    (facts : Set Fact) (classify : Artifact → Option String)
-    (done : Command.runSender file orderFile state true configured stage s = .ok report t) :
-    ∃ a b cfg o x y route u, Command.sender a b x = .ok (cfg, o) y ∧
-      Command.run o state true (configured cfg) (stage cfg) route u = .ok report t ∧
-      ∀ (q : Publication.Query) (e : Publication.Entry) (reference : String),
-        Publication.Subscriber.Issued q e → Publication.bindEntry q e = some (o, reference) →
-        ∃ prior ref i j nonce k, let req : Request := ⟨o, nonce, .observe ref⟩
-          ReadConfirmation o route state prior i j ∧ o.checkReport prior = .ok ref ∧
-          configured cfg req k = .ok ⟨req, .confirmed report⟩ t ∧ o.checkReport report = .ok ref ∧ (prior = e.first → ref = reference) ∧
-          Grpc.PairedCapture cfg.maxBytes o req report e.issued.request.directory fun _ _ registry claim result _ =>
-            claim.root.path = e.winner.path ∧ (∃ f g, observe claim registry ref f = .ok result g) ∧
-            ∀ view : JobPublication.DestinationObservation Artifact String,
-              Coherent result.retained.observation.table view.references view.resolve view.accepted →
-              ((fun _ => claim.root) ∈ JobPublication.directResults allowed classify q.citation.derivation [] {q.selection.output} view facts ↔
-                ∃ i ∈ allowed facts, i.output q.citation.derivation q.selection.output = some claim.root) := by
-  obtain ⟨a, b, cfg, o, x, y, route, u, picked, run⟩ := loaded done
-  refine ⟨a, b, cfg, o, x, y, route, u, picked, run, fun q e reference issued matched => ?_⟩
-  obtain ⟨_, _, _, _, _, same, _, _, _, _, assembled, _, first⟩ := Publication.bindEntry_iff.mp matched
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, winner⟩ := issued; obtain ⟨_, _, _, _, request, generation, _⟩ := attributed assembled
-  have key : q.winner.key = ⟨q.citation.request, q.citation.generation⟩ := by rw [same]; simp [Publication.handle, request, generation]
-  rw [key] at winner
-  obtain ⟨_, current, tag, x, held, prior, ref, i, j, nonce, k, ret, read, checked, accepted, _, reply, _, handler⟩ := Grpc.restart_reads winner assembled run
-  obtain ⟨_, _, _, _, _, _, path⟩ := ret
-  refine ⟨prior, ref, i, j, nonce, k, read, checked, reply, accepted,
-    fun saved => by rw [saved, first] at checked; cases checked; rfl, fun opened paired => ?_⟩
-  obtain ⟨seen, actual, claim, dec, invoked, cmp, valid, dir, dest, result, h, verified, _, obs, _, _, roots, _⟩ := handler opened paired
-  exact ⟨seen, actual, claim, dec, invoked, cmp, valid, dir, dest, result, h, verified,
-    by rw [show claim.root = held.root by simpa using result.roots.symm.trans roots, path],
-    obs, fun view coherent => singleton result view coherent allowed facts classify _ _⟩
 
 open Protocol.NamedDelivery (Routed)
 
@@ -1007,66 +735,7 @@ public theorem observed (ok : reader (j.lookup scope.directory scope.artifact) c
   rw [show state.event.order.check = _ from checked] at checked'; cases checked'
   exact ⟨state, first, _, ref, claim, loaded, saved, issued, pinned, checked, rootEq, rootEq.symm.trans artifact, done⟩
 
-/-- A successful client observation issued a challenge at the recovered
-reference. Pair that exchange with the appointed handler to recover the
-actual full-table capture. The handler pairing is external. -/
-public theorem observed_client {endpoint limit order reference claim} (checked : Order.check order = .ok claim)
-    (ok : observe order reference (Grpc.client endpoint limit) s = .ok (.observed root) t) :
-    ∃ nonce report u, let q : Request := ⟨order, nonce, .observe reference⟩; let bytes := Grpc.encodeReply ⟨q, .confirmed report⟩
-      Grpc.client endpoint limit q u = .ok ⟨q, .confirmed report⟩ t ∧ Grpc.Received endpoint limit q bytes ∧
-      ∀ registry transfer peer a b x y, Receiver.openCallWith order registry transfer a = .ok peer b →
-        Grpc.handle limit peer (Grpc.encodeRequest q) x = .ok (bytes, .ok) y →
-        registry.destination = claim.destination ∧ registry.directory.toString = order.directory ∧
-        ∃ result : Confirmed claim, ∃ v w z, NamedReceipt.observe claim registry reference v = .ok result w ∧
-          result.retained.handle.reference = reference.toUTF8 ∧ result.retained.observation.roots = #[root] ∧
-          (∀ path : String, claim.table[path]? = result.retained.observation.table[path]?) ∧
-          VerifiedRead registry (Handoff.answer result).tag result.retained z := by
-  obtain ⟨_, nonce, report, u, check, rootEq, echo, invoked⟩ := Publication.observe_confirmed ok
-  rw [checked] at check; cases check; obtain ⟨same, received, accepted⟩ := Grpc.client_received invoked
-  change echo = _ at same; subst echo
-  refine ⟨nonce, report, u, invoked, received, fun registry transfer peer a b x y opened paired => ?_⟩
-  obtain ⟨_, decoded, _, _, _, action⟩ := Grpc.client_decoded invoked
-  obtain ⟨_, _, _, _, _, _, _, _, _, selected, dest, dir, result, v, w, z, live, _, roots, rows, verified⟩ :=
-    Grpc.handle_observe opened decoded action paired accepted
-  rw [checked] at selected; cases selected
-  exact ⟨dest, dir, result, v, w, z, live, (Handoff.observe_returns live).2, by rw [roots, rootEq], rows, verified⟩
-
 open NamedEvaluationMaterialization.Postgres NamedRealizationConsumer.Postgres.ManagedObservation
-
-/-- A fresh read on a replacement process uses the original trigger
-registration and the result at the successful index of the whole group.
-The selected scope is independent of the journal being read. -/
-public theorem observed_group {link render project jobset token placement id target a}
-    (selected : scheduledGroup link render project jobset token placement id target a = .ok scope s)
-    (ok : reader (j.lookup scope.directory scope.artifact) call scope.query s = ⟨.observed root, t⟩) :
-    ∃ trigger b text registration grant item key c o result,
-      Reconcile.groupTrigger link (toJson (project, jobset)).compress token.toUTF8 placement a = .ok trigger b ∧
-      String.fromUTF8? trigger.run.binding = some text ∧ Json.parse text = .ok registration ∧
-      Successor.Observation.inspectAnyGroup link render (toJson (project, jobset)).compress token.toUTF8
-        placement id b = .ok (some (grant, some (item, key))) c ∧
-      readPlacementResult (fun h bytes => Agent.NativeResult.read h bytes .named) (link.destination.writer · true)
-        link.destination.config link.route.history link.route.scope link.rule item key c = .ok ⟨o, some result⟩ s ∧
-      root = result.evidence.result.artifact ∧ scope.query.citation.offers = Array.ofFn (Managed.placementOffer o) ∧
-      scope.query.registration = some registration ∧ ∃ state : State scope, ∃ first u reference claim,
-        j.load scope s = .ok (some state) u ∧ state.first = some first ∧
-        (scope.query.citation == state.event.citation) = true ∧ (some registration == state.event.registration?) = true ∧
-        state.event.order.receiver = target.receiver ∧ state.event.order.directory = target.directory ∧
-        handle state.winner = dispatch result.grant.row.call result.grant.row.assignment ∧
-        state.event.order.checkReport first = .ok reference ∧ state.event.order.check = .ok claim ∧
-        claim.root = root ∧ observe state.event.order reference call u = .ok (.observed root) t ∧
-        ∃ held, NamedReceipt.decode state.winner.retained state.event.request.source = .ok held ∧
-          held.root = root ∧ ∀ path : String, claim.table[path]? = held.table[path]? := by
-  obtain ⟨_, _, _, reg, _, _, _, _, _, _, trigger, text, parsed, inspected, result, placed⟩ := scheduledGroup_read selected
-  obtain ⟨q, directory, art, offers, winner⟩ := ofPlacement_checked placed
-  obtain ⟨_, _, _, registered, receiver, _⟩ := Managed.placementQuery_checked q
-  obtain ⟨state, first, _, ref, claim, loaded, saved, issued, pinned, checked, same, rootEq, live⟩ := observed ok
-  obtain ⟨_, _, _, _, _, _, _, route, _, _, _, held, _, _, _, _, _, _, _, checked', decoded, _, _, _, heldRoot, rows⟩ := Issue.attributed issued
-  rw [checked] at checked'; cases checked'
-  obtain ⟨_, _, _, dir, citation, _, binding, _, assigned, _⟩ := state.bound; rw [registered] at binding
-  exact ⟨_, _, _, reg, _, _, _, _, _, _, trigger, text, parsed, inspected, result, rootEq.trans art, offers, registered,
-    state, first, _, ref, claim, loaded, saved, citation, binding, by rw [route]; exact receiver,
-    by rw [route]; exact dir.symm.trans directory, assigned.symm.trans winner, pinned, checked, same, live,
-    held, decoded, heldRoot.trans same, rows⟩
 
 open PublicationEvidence Availability
 

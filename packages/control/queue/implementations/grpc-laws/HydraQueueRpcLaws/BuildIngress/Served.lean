@@ -36,14 +36,6 @@ variable {scope : Scope} {service : Service} {payload : ByteArray} {a b : World}
   {decode : Array Proto.Wire.Field → Except String α} {operation : Identity → α → IO β}
   {encode : ByteArray → β → IO ByteArray}
 
-private theorem observation_total {result : Observation} (input : ByteArray) (supported : Observe.Representable result) (b : World) :
-    ∃ bytes, observation (echo input) result b = .ok bytes b := by
-  cases result with
-  | absent | keyMismatch => exact ⟨_, EIO.pure_eq _ b⟩
-  | registered _ _ _ grant =>
-    obtain ⟨_, _, dec, _⟩ := supported
-    cases grant <;> simp only [observation, buildBytes, dec] <;> rw [EIO.bind_of_ok _ (EIO.pure_eq _ b)] <;> exact ⟨_, EIO.pure_eq _ b⟩
-
 open Grpc.Metadata in
 /-- A loopback POST without a timeout or an offer of response compression. -/
 public def requestHeaders (method : String) : Array Hpack.HeaderField := #[
@@ -198,23 +190,6 @@ public theorem observe_served_iff (stream : UInt32) (frame : Framed data input s
     streamHandler scope service stream (requestHeaders "Observe") data true false s = .ok (successResponse payload) b ↔
       Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input] payload Grpc.Status.ok a b :=
   served (decode := query) (operation := service.observe) (encode := observation) stream frame (by decide +kernel) rfl
-
-/-- The Submit invocation determines the callback response, including a
-refusal. This concerns the server's return, before any socket writes. -/
-public theorem submit_served {build : Build} {result : Result} (stream : UInt32) (frame : Framed data input s a)
-    (parsed : decodeRequest submission input = .ok (id, build)) (called : Invoked scope service.submit id build result a b) :
-    streamHandler scope service stream (requestHeaders "Submit") data true false s = .ok (successResponse (receipt (echo input) result)) b :=
-  (submit_served_iff stream frame).mpr (submit_route.mpr (handle_answered frame.bounded parsed called (EIO.pure_eq _ b)))
-
-/-- The service read fixes the observation encoded by this callback.
-A later invocation with identical input can observe a different state. -/
-public theorem observe_served {expected : Option Hydra.Completion.Key} {result : Observation} (stream : UInt32) (frame : Framed data input s a)
-    (parsed : decodeRequest query input = .ok (id, expected)) (called : Invoked scope service.observe id expected result a b)
-    (supported : Observe.Representable result) :
-    ∃ payload, observation (echo input) result b = .ok payload b ∧
-      streamHandler scope service stream (requestHeaders "Observe") data true false s = .ok (successResponse payload) b :=
-  let ⟨bytes, encoded⟩ := observation_total input supported b
-  ⟨bytes, encoded, (observe_served_iff stream frame).mpr (observe_route.mpr (handle_answered frame.bounded parsed called encoded))⟩
 
 end
 

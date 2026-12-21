@@ -78,35 +78,6 @@ its resource vector as the charge at the assigned slot. -/
   ⟨s.authority, fun k => (s.records k).map fun r =>
     ⟨⟨r.request.claimant, r.request.expected, r.request.descriptor.claim⟩, r.receipt⟩, s.latest⟩
 
-/-- A fresh success projects to one dispatch comparison and adds just its
-assignment to the inventory. Retrying changes neither the charge nor the grant. -/
-public theorem reserved {C R : Type} [Fintype R]
-    (limit : C → R → Nat) (charge : C → Slot → R → Nat)
-    (authorized eligible : Reservation.State Slot C →
-      Reservation.Proposal Slot (Key × UInt64 × String) → Prop)
-    [DecidableRel authorized] [DecidableRel eligible]
-    (s : ReservedGrant.State Slot C UInt64 UInt64 String Unit)
-    (fresh : s.completion.records (row.call.key, row.call.operation) = none)
-    (granted : (s.reserveGrant limit charge authorized eligible row.call.key row.call.operation
-      (placement row)).1 = .grant (.recorded (.granted row.assignment))) :
-    let next := (s.reserveGrant limit charge authorized eligible row.call.key row.call.operation
-      (placement row)).2
-    Issued row (journal s.completion) (journal next.completion) ∧
-    next.reservation.held = insert (row.call.key, row.assignment) s.reservation.held ∧
-    next.reserveGrant limit charge authorized eligible row.call.key row.call.operation (placement row) =
-      (.grant (.recorded (.granted row.assignment)), next) := by
-  obtain ⟨admitted, assigned⟩ := (s.fresh_grant_iff limit charge authorized eligible _ _ _ _ fresh).mp granted
-  have accepted := (s.reservation.reserve_succeeds_iff limit charge authorized eligible _).mpr admitted
-  have installed := (s.fresh_grant_installs limit charge authorized eligible _ _ _ _ fresh granted).1
-  refine ⟨⟨by simp [journal, fresh], ?_⟩, by rw [installed]; simp [placement],
-    (s.retry_after_comparison limit charge authorized eligible _ _ _ fresh accepted).trans (Prod.ext granted rfl)⟩
-  have comparison := congrArg Prod.fst (s.completion.fresh_grant_refines _ _ (placement row) fresh)
-  dsimp only at comparison
-  simp only [ReservedGrant.State.reserveGrant, fresh, accepted, ↓reduceIte, comparison, assigned, Option.elim_some]
-  change (s.completion.authority.assign row.call.key row.call.request.expected).1 = some row.assignment at assigned
-  simp [journal, GrantRecovery.State.grant, GrantRecovery.State.remember, fresh, placement, assigned]
-  funext key; by_cases same : key = (row.call.key, row.call.operation) <;> simp [Semantics.WithReceipts.updateKey, same]
-
 end Reservation
 
 /-- The dispatch already exists at the commit point. Even a replay after
@@ -333,43 +304,6 @@ public def Ready.Accepted (v : Ready scan clients row sample) : Prop :=
     v.ledger.store.authority.dispatch row.call.key t = .ok (some (handle row).dispatch) w ∧
     ∀ release, v.task release v.entryAt = .ok () w
 
-public theorem Ready.accepted (v : Ready scan clients row sample)
-    (checked : v.Dispatched connect) (available : v.Available) : v.Accepted := by
-  obtain ⟨_, _, _, via, _, _, _, _, _, _, done⟩ := checked; obtain ⟨r, u, t, w, start, ok, active, read⟩ := available
-  refine ⟨r, u, t, w, v.sent.trans start, ok, active, read, fun release => (done release).2 _ _ _ _ (via ▸ start) ok active read⟩
-
-/-- Fair retry for an unstarted assignment. Count winning page reads.
-If no visit had a pending snapshot and available service, preserve
-the assignment and give it one complete window of available service.
-Other tasks and earlier attempts can fail. -/
-public theorem Issued.eventually [LinearOrder K] (won : Issued row before after)
-    (opened : scan.config.clients connect = .ok clients) (run : Nat → State)
-    (initial : run 0 = after) (order : ∀ i, Path (run i) (run (i+1)))
-    (faithful : ∀ i, ∀ g ∈ scan.rows i, (run i).records (g.call.key, g.call.operation) =
-      some ⟨g.call.request, .granted g.assignment⟩)
-    (id : Identity) (visits : ∀ i, Ready scan clients row (run i) → Prop)
-    (attributed : ∀ i v, visits i v → scan.Read i ∧ row ∈ scan.rows i ∧ v.id = id ∧
-      (run i).pendingDispatch row.call.key = some (handle row).dispatch)
-    (stable : ∀ i, (run i).pendingDispatch row.call.key = some (handle row).dispatch →
-      (¬ ∃ v, visits i v ∧ v.Available) → (run (i+1)).pendingDispatch row.call.key = some (handle row).dispatch)
-    (fair : (∀ i, (run i).pendingDispatch row.call.key = some (handle row).dispatch) →
-      ∃ start possible, scan.Wins row start possible ∧
-      ∀ d ≤ scan.delay row start possible, scan.Read (start+d) → row ∈ scan.rows (start+d) →
-        ∃ v, visits (start+d) v ∧ v.Available) :
-    ∃ i, scan.Read i ∧ row ∈ scan.rows i ∧
-      ∃ v : Ready scan clients row (run i), visits i v ∧ v.id = id ∧ v.Dispatched connect ∧ v.Accepted := by
-  have history (i : Nat) : Path after (run i) := by induction i with | zero => rw [initial] | succ n ih => exact ih.trans (order n)
-  have progress : ∃ i v, visits i v ∧ v.Available := by
-    by_contra absent
-    have always (i : Nat) : (run i).pendingDispatch row.call.key = some (handle row).dispatch := by
-      induction i with | zero => rw [initial]; exact won.recover.1 | succ n ih => exact stable n ih fun h => absent ⟨n, h⟩
-    obtain ⟨start, _, win, service⟩ := fair always
-    obtain ⟨d, bound, read, mem⟩ := win.exact_row ⟨run, (won.recover.2 _ (history 0)).1, order, faithful⟩
-    exact absent ⟨start+d, service d bound read mem⟩
-  obtain ⟨i, v, visited, service⟩ := progress; obtain ⟨read, mem, same, pending⟩ := attributed i v visited
-  have checked := won.dispatch (history _) opened pending v
-  exact ⟨i, read, mem, v, visited, same, checked, v.accepted checked service⟩
-
 /-- A guard application in the protected ledger is sufficient even if
 its reply reaches neither worker nor controller. Later reads cannot
 reactivate this handle and replay cannot add a second decision. -/
@@ -413,31 +347,6 @@ public def Offered (scan : Scan K) (row : RecordedGrant) (clock : S → Nat)
     (states : ωSequence S) (i : Nat) : Prop :=
   clock (states (i+1)) = clock (states i) + 1 ∧ realizationHit scan row (clock (states i))
 
-/-- Revisit the exact receipt arbitrarily late on the global execution,
-even with arbitrarily many intervening stutters. The finite tuple set and
-the saved cursor may differ between successful windows. -/
-public theorem recurring [LinearOrder K] (auth : scan.Authentic row)
-    (clock : S → Nat) (run : Maximal ts states labels)
-    (enabled : ∀ i, Reached ts states labels i → ¬ ts.IsTerminal (states i))
-    (step : ∀ i, Reached ts states labels (i+1) →
-      clock (states (i+1)) = clock (states i) ∨ clock (states (i+1)) = clock (states i) + 1)
-    (fair : ts.OmegaExecution states labels →
-      ∃ᶠ i in atTop, clock (states (i+1)) = clock (states i) + 1)
-    (windows : ts.OmegaExecution states labels →
-      ∃ᶠ j in atTop, ∃ cut, scan.Wins row j cut) :
-    ∃ᶠ i in atTop, Reached ts states labels (i+1) ∧ Offered scan row clock states i := by
-  apply frequently_atTop.mpr; intro n
-  let w : Watch S := ⟨clock, fun _ => True, fun j => clock (states 0) + n ≤ j⟩
-  have active : w.Fair (realizationHit scan row) ts states labels :=
-    ⟨trivial, fun i r _ => enabled i r, fun i r _ => step i r, fun _ _ _ _ => trivial, fun infinite _ => fair infinite⟩
-  obtain ⟨i, reached, _, advance, late, found⟩ := active.visit run fun infinite _ => by
-    obtain ⟨j, bound, _, win⟩ := frequently_atTop.mp (windows infinite) (clock (states 0) + n)
-    obtain ⟨d, le, read, mem⟩ := win.exact_row auth
-    exact ⟨j, Nat.le_trans (Nat.le_add_right _ _) bound, _, ⟨bound, fun _ _ prev _ => Nat.le.step prev⟩, d, le, read, mem⟩
-  have speed (k : Nat) (hk : k ≤ i) : clock (states k) ≤ clock (states 0) + k := by
-    induction k with | zero => exact le_rfl | succ k ih => have := step k (fun j lt => reached j (by omega)); have := ih (by omega); omega
-  exact ⟨i, Nat.le_of_add_le_add_left (late.trans (speed i le_rfl)), reached, advance, found⟩
-
 /-- A return from the configured Start transport, including an error.
 The client sees that same response and state. Every transport failure
 stops the poll there, even after a hidden effect. -/
@@ -460,52 +369,6 @@ public theorem Ready.attempt {sample : State} (v : Ready scan clients row sample
     same.trans (Hydra.WP.BaseIO.toIO_eq_ok.mpr rfl), fun cause failed release =>
       (done release).1 cause result.state (by rw [← failed]; exact Hydra.WP.BaseIO.toIO_eq_ok.mpr rfl)⟩
 
-/-- A continuously pending grant has recurrent exact Start attempts.
-Task fairness is conditional on recurrent offers. Eventual readiness
-concerns only calls preceding Start. The receipt and dispatch reads
-agree with the page's history sample. -/
-public theorem Issued.repeated [LinearOrder K] {before after : State} (won : Issued row before after)
-    (opened : scan.config.clients connect = .ok clients)
-    (history : Nat → State) (initial : history 0 = after)
-    (order : ∀ j, Path (history j) (history (j+1)))
-    (preserved : ∀ j, (history j).pendingDispatch row.call.key = some (handle row).dispatch →
-      (history (j+1)).pendingDispatch row.call.key = some (handle row).dispatch)
-    (faithful : ∀ j, ∀ g ∈ scan.rows j, (history j).records (g.call.key, g.call.operation) =
-      some ⟨g.call.request, .granted g.assignment⟩)
-    (clock : S → Nat) (run : Maximal ts states labels)
-    (enabled : ∀ i, Reached ts states labels i → ¬ ts.IsTerminal (states i))
-    (step : ∀ i, Reached ts states labels (i+1) →
-      clock (states (i+1)) = clock (states i) ∨ clock (states (i+1)) = clock (states i) + 1)
-    (fair : ts.OmegaExecution states labels →
-      ∃ᶠ i in atTop, clock (states (i+1)) = clock (states i) + 1)
-    (windows : ts.OmegaExecution states labels →
-      ∃ᶠ j in atTop, ∃ cut, scan.Wins row j cut)
-    (scheduled : Nat → Prop)
-    (tasks : (∃ᶠ i in atTop, Reached ts states labels (i+1) ∧ Offered scan row clock states i) →
-      ∃ᶠ i in atTop, Reached ts states labels (i+1) ∧ Offered scan row clock states i ∧ scheduled i)
-    (id : Identity)
-    (visits : ∀ i, Ready scan clients row (history (clock (states i))) → Prop)
-    (ready : ∀ᶠ i in atTop, Reached ts states labels (i+1) → Offered scan row clock states i →
-      scheduled i → ∃ v, visits i v ∧ v.id = id) :
-    ∃ᶠ i in atTop, Reached ts states labels (i+1) ∧ Offered scan row clock states i ∧ scheduled i ∧
-      ∃ v, visits i v ∧ v.id = id ∧ v.Attempt connect := by
-  have pinned (j : Nat) : Path after (history j) ∧ (history j).pendingDispatch row.call.key = some (handle row).dispatch := by
-    induction j with | zero => rw [initial]; exact ⟨.refl, won.recover.1⟩ | succ j ih => exact ⟨ih.1.trans (order j), preserved j ih.2⟩
-  apply ((tasks (recurring ⟨history, (won.recover.2 _ (pinned 0).1).1, order, faithful⟩ clock run enabled step fair windows)).and_eventually ready).mono
-  rintro i ⟨⟨reached, offered, started⟩, willing⟩; obtain ⟨v, seen, same⟩ := willing reached offered started
-  obtain ⟨path, current⟩ := pinned (clock (states i))
-  exact ⟨reached, offered, started, v, seen, same, v.attempt (won.dispatch path opened current v)⟩
-
-/-- A scheduler which restarts every batch at the bottom can complete
-arbitrarily many first pages and miss the same second row throughout.
-Keeping the first anchor suffices on each of these ordered snapshots. -/
-public theorem reset_starves (n : Nat) :
-    let held := [1, 2, n+3]
-    held.Pairwise (· < ·) ∧ 2 ∈ held ∧
-    Hydra.Semantics.KeysetScan.page id 0 1 held = [1] ∧
-    Hydra.Semantics.KeysetScan.page id 1 1 held = [2] := by
-  simp [Hydra.Semantics.KeysetScan.page, Hydra.Semantics.KeysetScan.pending]
-
 end Progress
 
 end Hydra.Controller.NamedRealizationConsumer.Dispatch
@@ -525,44 +388,6 @@ private abbrev Interrupted (action : ExceptT Error IO α) (e : Evidence) (why : 
     (s t : World) : Prop :=
   action.run s = .ok (.error (.command (.complete e) (.unobserved why))) t
 
-private theorem interrupted_bind {action : ExceptT Error IO α} {next : α → ExceptT Error IO β}
-    (lost : Interrupted (action >>= next) e why s t) :
-    Interrupted action e why s t ∨ ∃ value u, Succeeds action value s u ∧ Interrupted (next value) e why u t := by
-  apply Triple.of_ExceptT_error lost
-  set_option experimental.vcgen true in vcgen <;> subst_vars <;> [exact .inr ⟨_, _, ‹_›, ‹_›⟩; exact .inl ‹_›]
-
-private theorem interrupted_call {cmd : Command} (lost : Interrupted (call client grant cmd) e why s t) :
-    cmd = .complete e ∧ (client.send grant.handle cmd).toIO s = .ok (.error (.unobserved why)) t := by
-  apply Triple.of_ok lost; unfold call ExceptT.run ExceptT.mk
-  set_option experimental.vcgen true in vcgen <;> (cases ‹Except Failure Reply› <;> simp_all [Hydra.WP.BaseIO.toIO_eq_ok])
-
-private theorem binding_did_not_fail (lost : Interrupted (bind client grant) e why s t) : False := by
-  rcases interrupted_bind lost with f | ⟨r, _, _, rest⟩
-  · cases (interrupted_call f).1
-  · cases r <;> cases (EIO.pure_ok rest).1
-
-private theorem observation_did_not_fail (lost : Interrupted (observe client grant) e why s t) : False := by
-  unfold observe at lost
-  rcases interrupted_bind lost with f | ⟨r, _, _, rest⟩
-  · cases (interrupted_call f).1
-  · cases r with
-    | observation _ => apply Triple.of_ExceptT_error rest; set_option experimental.vcgen true in vcgen; simp_all
-    | _ => cases (EIO.pure_ok rest).1
-
-private theorem interrupted_proposal {seen start} (lost : Interrupted (propose client grant accept seen start) e why s t) :
-    ∃ (snapshot : Snapshot) (u : World), seen = some snapshot ∧ snapshot.localReply = some (.ok e) ∧
-      accept e s = .ok true u ∧ (client.send grant.handle (.complete e)).toIO u = .ok (.error (.unobserved why)) t := by
-  unfold propose at lost; split at lost
-  · rename_i _ found
-    rcases interrupted_bind lost with f | ⟨approved, u, checked, rest⟩
-    · apply Triple.of_ExceptT_error f; set_option experimental.vcgen true in vcgen
-    rcases approved with _ | (false | true) <;> try cases (EIO.pure_ok rest).1
-    rcases interrupted_bind rest with f | ⟨r, _, _, rest⟩
-    · obtain ⟨same, sent⟩ := interrupted_call f; cases same
-      cases seen with | none => cases found | some snapshot => exact ⟨snapshot, u, rfl, found, policy checked, sent⟩
-    · cases r <;> cases (EIO.pure_ok rest).1
-  · cases (EIO.pure_ok lost).1
-
 /-- The actual advance reached the final policy check and sent Complete
 for the accepted evidence. This caller cut supplies no worker effect. -/
 public def Attempted (client : Client) (h : DispatchHandle) (accept : Evidence → IO Bool)
@@ -574,31 +399,6 @@ public def Attempted (client : Client) (h : DispatchHandle) (accept : Evidence �
     Sent client h .observe (.observation (some snapshot)) u v ∧
     accept e v = .ok true sendAt ∧
     (client.send h (.complete e)).toIO sendAt = .ok (.error (.unobserved why)) t
-
-/-- A failure on Complete came after a bound handle and a positive local
-observation, with the optional Start dictated by the initial snapshot. -/
-public theorem advance_cut (lost : client.advance grant accept s =
-    .ok (.error (.command (.complete e) (.unobserved why))) t) :
-    ∃ snapshot sendAt, Attempted client grant.handle accept snapshot e why s sendAt t := by
-  unfold Client.advance at lost
-  rcases interrupted_bind lost with f | ⟨binding, b, started, rest⟩; · exact (binding_did_not_fail f).elim
-  split at rest; case isFalse => cases (EIO.pure_ok rest).1
-  subst binding
-  rcases interrupted_bind rest with f | ⟨first, u, initial, rest⟩; · exact (observation_did_not_fail f).elim
-  split at rest
-  · rename_i pending; rcases interrupted_bind rest with f | ⟨reply, v, submitted, rest⟩; · cases (interrupted_call f).1
-    cases reply with
-    | start launch =>
-      rcases interrupted_bind rest with f | ⟨_, w, fresh, done⟩; · exact (observation_did_not_fail f).elim
-      obtain ⟨snapshot, sendAt, rfl, found, accepted, sent⟩ := interrupted_proposal done
-      cases first with | none => contradiction | some prior =>
-        simp at pending
-        exact ⟨snapshot, sendAt, some launch, b, v, w, found, (read fresh).2, bound started,
-          ⟨prior, u, pending, (read initial).2, (read initial).1, call_ok submitted⟩, (read fresh).1, accepted, sent⟩
-    | _ => rcases interrupted_bind rest with f | ⟨_, _, f, _⟩ <;> cases (EIO.pure_ok f).1
-  · rename_i notPending; obtain ⟨snapshot, sendAt, rfl, found, accepted, sent⟩ := interrupted_proposal rest
-    simp at notPending
-    exact ⟨snapshot, sendAt, none, b, b, u, found, (read initial).2, bound started, ⟨notPending, rfl⟩, (read initial).1, accepted, sent⟩
 
 open Client.NamedControl (Listener Paired Permitted)
 open ExecutionAuthority (Worker CompletionResult)
@@ -612,20 +412,6 @@ local notation "Call" => String → String → ByteArray → IO _root_.Grpc.Call
 /-- Recheck the echoed evidence against this worker's own named output. -/
 public def classify (echo : Evidence) (output : Except IO.Error Store.Realization.Bundle) : IO (Option Outcome) :=
   pure (if output.toOption.bind NativeResult.evidenceOf = some echo then some .succeeded else none)
-
-private theorem ordinary_proposal {worker : Native} {h : DispatchHandle} {result : Authorized.ResolveResult}
-    (served : Grpc.ordinaryControl worker ⟨h, .complete e⟩ s = .ok (.completion (.decided result)) t) :
-    worker.complete h (classify e) s = .ok (.proposed .succeeded (.ok result)) t ∧
-    ∃ readAt bundle sample, worker.observe h s = .ok (some sample) readAt ∧
-      sample.reply = some (.ok bundle) ∧ NativeResult.evidenceOf bundle = some e := by
-  have ⟨outcome, proposed⟩ : ∃ outcome, worker.complete h (classify e) s = .ok (.proposed outcome (.ok result)) t := by
-    simp only [Grpc.ordinaryControl, interpret] at served; apply Triple.of_ok served; unfold completionReply
-    set_option experimental.vcgen true in vcgen
-    all_goals first | (simp_all; done) | (subst_vars; cases ‹Reply.completion _ = Reply.completion _›; exact ⟨_, ‹_›⟩)
-  obtain ⟨seen, output, sampleAt, _, observed, _, exactOutput, classified, _⟩ := worker.complete_proposed proposed
-  unfold classify at classified; obtain ⟨hCls, _⟩ := EIO.pure_ok classified; split at hCls
-  · rename_i attributed; cases hCls; cases output with | error => cases attributed | ok bundle => exact ⟨proposed, sampleAt, bundle, seen, observed, exactOutput, attributed⟩
-  · cases hCls
 
 /-- The caller checks the route and loses a committed reply at the adapter boundary. -/
 public def hideCommit (verify : BaseIO (Except IO.Error Unit)) (call : Call)
@@ -662,55 +448,6 @@ public structure AtCut (worker : Native) (handle : DispatchHandle) (cut : Ledger
 
 open Hydra.RequestResolution
 open Hydra.Agent.ExecutionAuthority.Worker.Report (retained winner)
-
-/-- The policy-approved ordinary Complete may commit before the caller's
-response disappears. Attribute the emitted reply and the protected ledger
-transition independently. Every later state that includes the effect
-retains that decision. Repeating the agreeing guard changes no state. -/
-public theorem approved_commit {listener : Listener} {scope : String} {cut last : Ledger}
-    {request : Request BuildIngress.Identity BuildIngress.Build Nat}
-    {attempt : Attempt UInt64 DispatchHandle Nat} {work : LaunchDescriptor.Expected}
-    {approved : BuildIngress.Identity → BuildIngress.Build → DispatchHandle → Prop}
-    (requestLink : Replay.Linked request attempt grant.handle work)
-    (allowed : approved request.principal request.intent grant.handle)
-    (lost : client.advance grant (pure <| Replay.matchesOutput work ·) s =
-      .ok (.error (.command (.complete e) (.unobserved why))) t)
-    (active : scope.isEmpty = false)
-    (paired : ∀ snapshot sendAt,
-      Attempted client grant.handle (pure <| Replay.matchesOutput work ·) snapshot e why s sendAt t →
-        Dropped client listener grant.handle scope e why sendAt)
-    (comparison : AtCut listener.worker grant.handle cut)
-    (kept : Relation.ReflTransGen GrantRecovery.State.Step
-      (cut.resolve grant.handle.key grant.handle.dispatch.claimant grant.handle.dispatch.assignment .succeeded).2 last) :
-    (∃ snapshot sendAt,
-      Attempted client grant.handle (pure <| Replay.matchesOutput work ·) snapshot e why s sendAt t ∧
-      request.propose (Replay.reuse approved) attempt (Replay.report snapshot) = some (.succeeded e)) ∧
-    (∃ a u b, Permitted listener ⟨grant.handle, .complete e⟩ scope a u ∧
-      (∀ old : Protocol.AuthorityCall.Value Agent.Grpc.Request Reply,
-        Protocol.AuthorityCall.Answered (fun cmd answer =>
-          cmd = ⟨grant.handle, .complete e⟩ ∧ listener.control scope cmd u = .ok answer b)
-          ⟨grant.handle, .complete e⟩ old [.completion (.decided .committed)] (.completion (.decided .committed))) ∧
-      ∃ readAt bundle sample, listener.worker.observe grant.handle u = .ok (some sample) readAt ∧
-        sample.reply = some (.ok bundle) ∧ NativeResult.evidenceOf bundle = some e ∧
-        listener.worker.complete grant.handle (classify e) u = .ok (.proposed .succeeded (.ok .committed)) b) ∧
-    cut.pendingDispatch grant.handle.key = some grant.handle.dispatch ∧
-    listener.worker.Report grant.handle .succeeded .committed cut ∧
-    last.authority grant.handle.key = .terminal grant.handle.dispatch.assignment .succeeded ∧
-    last.resolve grant.handle.key grant.handle.dispatch.claimant grant.handle.dispatch.assignment .succeeded =
-      (.alreadyCommitted, last) := by
-  obtain ⟨snapshot, sendAt, attempted⟩ := advance_cut lost
-  have ⟨_, _, _, _, evidence, _, _, _, _, accept, _⟩ := attempted
-  have policy := (requestLink.proposes (approved := approved) snapshot _).mpr ⟨e, evidence, allowed, (EIO.pure_ok accept).1, rfl⟩
-  obtain ⟨⟨_, server, call, _, _, a, b, _, _, installed, linked, received⟩⟩ := paired snapshot sendAt attempted
-  obtain ⟨u, permitted, served, answered⟩ := linked.control installed active received
-  rw [nonobserve (q := ⟨grant.handle, .complete e⟩) (by intro no; cases no)] at served
-  obtain ⟨finished, readAt, bundle, sample, sampled, observed, exactEvidence⟩ := ordinary_proposal served
-  obtain ⟨authority, uses, reflect⟩ := comparison.guard
-  have report : listener.worker.Report grant.handle .succeeded .committed cut := ⟨_, _, _, authority, finished, uses, fun _ => reflect _ _⟩
-  obtain ⟨terminal, winnerMatches⟩ := retained report kept
-  refine ⟨⟨snapshot, sendAt, attempted, policy⟩, ⟨a, u, b, permitted, answered, readAt, bundle, sample, sampled, observed, exactEvidence, finished⟩,
-    comparison.pending, report, terminal, ?_⟩
-  unfold winner at winnerMatches; simp [GrantRecovery.State.resolve, terminal, winnerMatches, Authorized.State.resolve]
 
 end Hydra.Controller.NamedRealizationConsumer.CompletionCut
 
@@ -761,55 +498,7 @@ variable {id : Identity} {ledger : Ledger id} {transport : ScopedTransport}
   {worker : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle}
   {entry retireAt : World}
 
-/-- If the protected history includes the commit and still exposes a
-charged claimed grant, the next visit recovers that grant and executes
-retirement from this read. The path to the commit can include a lost
-reply. No Start, Observe, or Complete occurs in this continuation. -/
-public theorem after_commit (won : Issued row before issued) (earlier : Path issued cut)
-    (comparison : CompletionCut.AtCut worker (handle row) cut)
-    (kept : Path (cut.resolve row.call.key row.call.request.claimant row.assignment .succeeded).2 last)
-    (visit : Visit ledger row last entry retireAt) :
-    ∃ grant, grant.handle = handle row ∧
-      last.authority row.call.key = .terminal row.assignment .succeeded ∧
-      advance ledger transport row.call row.assignment entry = continueAt ledger transport grant retireAt := by
-  obtain ⟨_, retained⟩ := won.hidden earlier comparison.pending .succeeded
-  obtain ⟨terminal, inactive, _, _⟩ := retained last kept
-  obtain ⟨_, _, _, _, _, _, _, _, verified, found, charged, rechecked, parsed, current, journal, classified⟩ := visit.observed
-  have path := (earlier.tail (.resolve cut row.call.key row.call.request.claimant row.assignment .succeeded)).trans kept
-  rw [last.lookupGrantReceipt_recorded _ _ _ _ (won.recover.2 last path).1] at found
-  obtain ⟨grant, same⟩ := exists_grant (handle row)
-  have recovered : recover ledger.store.authority row.call _ = .ok (.granted grant) _ := (recover_iff ..).mpr ⟨row.assignment, found, same⟩
-  rw [inactive] at current; refine ⟨grant, same, terminal, ?_⟩
-  unfold advance advanceWith continueAt
-  erw [EIO.bind_of_ok _ verified, EIO.bind_of_ok _ recovered]; simp only [same, handle, beq_self_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ charged]; dsimp only; erw [EIO.bind_of_ok _ rechecked]; rw [parsed]
-  erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩ : IO.ofExcept (Except.ok (ε := String) (_, _)) _ = .ok _ _), EIO.bind_of_ok _ current]
-  simp only [reduceCtorEq, ↓reduceIte]; erw [EIO.bind_of_ok _ journal]
-  rcases classified with rfl | rfl <;>
-  · dsimp only; erw [EIO.bind_of_ok _ (EIO.pure_eq none _)]; dsimp only; erw [EIO.bind_of_ok _ (EIO.pure_eq _ _)]; rfl
-
 open Hydra.Controller.WorkerDispatch (Succeeds call_ok bound pure_ok throw_not)
 variable {client : Client} {grant : Grant} {s t : World}
-
-/-- When the checked phase is still stopping, retirement stops at
-ConfirmQuiescence. Its return boundary is that command's return boundary. -/
-public theorem still_stopping
-    (ok : client.retire grant s = .ok (.ok (.unconfirmed (some .stopping))) t) :
-    ∃ b r revoked,
-      Sent client grant.handle .bind (.binding .bound) s b ∧
-      Sent client grant.handle .revoke (.phase (some revoked)) b r ∧
-      Sent client grant.handle .confirmQuiescence (.phase (some .stopping)) r t := by
-  unfold Client.retire at ok; obtain ⟨binding, b, initiated, afterBind⟩ := ExceptT.bind_ok ok
-  split at afterBind; case isFalse => cases (pure_ok afterBind).1
-  subst binding; obtain ⟨revoked, r, revoke, afterRevoke⟩ := ExceptT.bind_ok afterBind
-  cases revoked <;> try exact (throw_not afterRevoke).elim
-  rename_i phase; cases phase; case none => cases (pure_ok afterRevoke).1
-  obtain ⟨confirmed, u, confirm, rest⟩ := ExceptT.bind_ok afterRevoke
-  cases confirmed <;> try exact (throw_not rest).elim
-  rename_i phase; cases phase with | none => cases (pure_ok rest).1 | some phase =>
-    cases phase
-    case stopping => obtain ⟨_, rfl⟩ := pure_ok rest; exact ⟨b, r, _, bound initiated, call_ok revoke, call_ok confirm⟩
-    all_goals first | cases (pure_ok rest).1 |
-      (obtain ⟨reply, _, _, run⟩ := ExceptT.bind_ok rest; (cases reply <;> try exact (throw_not run).elim); cases (pure_ok run).1)
 
 end Hydra.Controller.NamedRealizationConsumer.TerminalRetirement

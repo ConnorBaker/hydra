@@ -107,18 +107,6 @@ public theorem accepts_offer_of_recorded
   simp only [Accepts, recorded]
   exact ⟨state.offer_preserves_result_source name answer, state.offer_extendsReports name answer⟩
 
-/-- Finishing an invocation preserves the source and reports already recorded. -/
-public theorem accepts_finish_of_recorded
-    (history : MembershipHistory Invocation Id Key Provenance Name Job Diagnostic)
-    {Terminal : Type*} (invocation : Invocation)
-    (state : Prefix Id Key Provenance Name Job Diagnostic Terminal)
-    (terminal : Terminal) (certificate : Option (Set Name))
-    (recorded : history invocation = some state.result) :
-    history.Accepts invocation (state.finish terminal certificate).result := by
-  simp only [Accepts, recorded]
-  obtain ⟨source, reports⟩ := state.finish_preserves_source_and_reports terminal certificate
-  exact ⟨source, fun name _ previous => (congrFun reports name).trans previous⟩
-
 /-- A previously observed membership retains its job and original provenance. -/
 public theorem lookup_record_preserved
     (history : MembershipHistory Invocation Id Key Provenance Name Job Diagnostic)

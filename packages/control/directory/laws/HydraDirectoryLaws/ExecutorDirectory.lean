@@ -25,21 +25,6 @@ open Hydra.Semantics
       rw [old, new]; exact Nat.le_succ _
     · rw [((Snapshot.lookup_apply accepted).2.2 role h).2]
 
-/-- Every finite history preserves or advances the revision of each role. -/
-public theorem Snapshot.revision_le_of_steps {Route : Type} {s t : Snapshot Route}
-    (history : Relation.ReflTransGen (fun x y : Snapshot Route =>
-      ∃ role revision change, x.apply role revision change = some y) s t) (role : Role) :
-    s.revision role ≤ t.revision role :=
-  (Snapshot.revisionHom Route role).epoch_le_of_steps history
-
-/-- Any revision strictly older than an observed state stays stale through all later updates. -/
-public theorem Snapshot.apply_stale_after_steps {Route : Type} {s t : Snapshot Route}
-    (history : Relation.ReflTransGen (fun x y : Snapshot Route =>
-      ∃ role revision change, x.apply role revision change = some y) s t)
-    {role : Role} {stale : Nat} (older : stale < s.revision role) (change : Change Route) :
-    t.apply role stale change = none :=
-  t.apply_stale role stale change (Nat.ne_of_gt ((Snapshot.revisionHom Route role).lt_of_handoff older history))
-
 /-- Every serialized history of accepted changes satisfies the observation
 law for each role separately. Changes to other roles can be interleaved. -/
 public theorem Snapshot.advances {Route : Type} {s t : Snapshot Route}
@@ -96,42 +81,6 @@ read. Agreement on a reply alone says nothing about the stored routes. -/
 
 variable {provider : Provider Route} {start finish : World}
 
-/-- A provider can discharge the comparison obligation by checking only
-the requested row and showing that it changed no other role. -/
-public theorem AtomicAt.of_role
-    (checked : ∀ reply, provider.update q.identity q.role q.expected q.change start = .ok reply finish →
-      (reply = true ↔ s.identity = q.identity ∧ s.revision q.role = q.expected ∧
-        (q.change.next (s.lookup q.role)).isSome = true) ∧
-      (if reply then t.identity = s.identity ∧ t.revision q.role = q.expected + 1 ∧
-        q.change.next (s.lookup q.role) = some (t.lookup q.role) ∧
-        ∀ r, q.role ≠ r → t.lookup r = s.lookup r ∧ t.revision r = s.revision r
-      else Agrees s t)) :
-    AtomicAt provider q start finish s t := by
-  intro reply returned
-  obtain ⟨decision, effect⟩ := checked reply returned
-  have possible : reply = true ↔ s.identity = q.identity ∧
-      ∃ next, s.apply q.role q.expected q.change = some next := by
-    rw [decision, Snapshot.apply_some_iff]
-    cases q.change <;> cases s.lookup q.role <;> simp [Change.next]
-  dsimp only; unfold Snapshot.update
-  cases reply with
-  | false =>
-    split
-    · next scope =>
-      split
-      · next next step => exact (Bool.false_ne_true (possible.mpr ⟨scope, next, step⟩)).elim
-      · exact ⟨rfl, effect⟩
-    · exact ⟨rfl, effect⟩
-  | true =>
-    obtain ⟨scope, next, step⟩ := possible.mp rfl
-    rw [ite_eq_left scope, step]
-    obtain ⟨id, rev, row, others⟩ := by simpa using effect
-    obtain ⟨origin, changed, preserved⟩ := Snapshot.lookup_apply step
-    refine ⟨rfl, origin.trans id.symm, fun r => ?_⟩
-    by_cases h : q.role = r
-    · subst r; exact ⟨(Snapshot.revision_apply step).2.trans rev.symm, Option.some.inj (changed.symm.trans row)⟩
-    · exact ⟨(preserved r h).2.trans (others r h).2.symm, (preserved r h).1.trans (others r h).1.symm⟩
-
 private theorem successful_call
     (returned : submit allowed provider q start = .ok true finish)
     (atomic : AtomicAt provider q start finish s t) :
@@ -172,24 +121,6 @@ public theorem readback_iff (seen : Snapshot Route)
   obtain ⟨_, scope, id, _, rev, row, _⟩ := submit_effect returned atomic
   simp only [Observation.Advances, Snapshot.observation, id, scope, rev, row, Option.some.injEq]
   exact and_congr eq_comm (or_congr (and_congr Iff.rfl eq_comm) Iff.rfl)
-
-/-- If a successful read comes from the same serialized history, it sees
-the requested change or a strictly later revision of this role. Intervening
-work on other roles cannot explain a different route at that revision. -/
-public theorem submit_read {reader : Provider Route} {a b : World}
-    {seen : Snapshot Route} (returned : submit allowed provider q start = .ok true finish)
-    (atomic : AtomicAt provider q start finish s t)
-    (read : reader.read a = .ok seen b)
-    (history : ∀ view, reader.read a = .ok view b →
-      ∃ final, Relation.ReflTransGen (fun x y : Snapshot Route =>
-        ∃ role revision change, x.apply role revision change = some y) t final ∧ Agrees final view) :
-    seen.identity = q.identity ∧
-      ((seen.revision q.role = q.expected + 1 ∧
-        q.change.next (s.lookup q.role) = some (seen.lookup q.role)) ∨
-       q.expected + 1 < seen.revision q.role) := by
-  obtain ⟨final, chain, same⟩ := history seen read
-  rw [← same.1, ← (same.2 q.role).1, ← (same.2 q.role).2]
-  exact (readback_iff final returned atomic).mp (Snapshot.advances chain q.role)
 
 /-- The first successful server result is lost. The second submission,
 possibly to another provider, reports failure and leaves all roles intact.

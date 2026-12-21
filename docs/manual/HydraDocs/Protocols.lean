@@ -4,7 +4,6 @@ import HydraAdmissionLaws.LiveAdmission
 import Cslib.Languages.Mech.Choreography.Basic
 import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
-import HydraSystemLaws.Worker.ExecutionAuthority.CompletionHandoff
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport

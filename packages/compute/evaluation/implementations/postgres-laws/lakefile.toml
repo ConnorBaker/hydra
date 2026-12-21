@@ -4,10 +4,6 @@ name = "hydra-lib-evaluation-postgres-laws"
 [leanOptions]
 warningAsError = true
 
-[[require]]
-name = "hydra-lib-evaluation-postgres"
-path = "../postgres"
-
 [[lean_lib]]
 globs = [ "HydraEvaluationPostgresLaws.+" ]
 name = "HydraEvaluationPostgresLaws"

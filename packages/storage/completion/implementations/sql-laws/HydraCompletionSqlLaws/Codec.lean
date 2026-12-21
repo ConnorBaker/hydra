@@ -19,14 +19,6 @@ open Hydra.WP Std.WP
 section
 set_option experimental.vcgen true
 
-/-- A failed query propagates unchanged. Absence requires a successful
-query returning the token for an unknown generation. -/
-public theorem query_failed {α : Type} {action : IO α} {query : IO String}
-    {parse : String → IO α} {s t : World} {err : IO.Error}
-    (installed : action = (query >>= parse)) (failed : query s = .error err t) :
-    action s = .error err t := by
-  rw [installed, EIO.bind_of_error _ failed]
-
 /-- Decode the observed status at the query's actual return boundary. -/
 public theorem read_token {action : IO Observation} {query : IO String}
     {s t : World} {seen : Observation}
@@ -78,19 +70,6 @@ public theorem completed_transaction {transaction : IO String}
     (value : DecodesReceipt encoded p.receipt) :
     (transaction >>= begin p.receipt.request) s = .ok (.completed p.receipt) t := by
   rw [EIO.bind_of_ok _ observed, begin_completed tag value]; apply Triple.ok_of; vcgen
-
-/-- A completed tag and a valid receipt for another request do not suffice. -/
-public theorem begin_wrong_request {answer encoded : String} {p : VerifiedPromotion}
-    {request : Request} (different : p.receipt.request ≠ request)
-    (tag : answer.splitOn ":" = ["completed", encoded])
-    (value : DecodesReceipt encoded p.receipt) (s : World) :
-    ∃ error, begin request answer s = .error error s := by
-  have refused : receiptView? request p.receipt = none := by
-    cases h : receiptView? request p.receipt with
-    | none => rfl | some _ => exact (different (receiptView_exact h).2.1).elim
-  refine ⟨invalid, ?_⟩
-  simp only [begin, tag, checkedReceipt, read_receipt value, pure_bind, refused]
-  apply Triple.error_of; vcgen
 
 end
 

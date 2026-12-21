@@ -81,13 +81,6 @@ public theorem unaryResult_answered {limit : Nat} {response : H2.Response} {s t 
 public theorem oneRequest_singleton (handle : _root_.Grpc.UnaryHandler) (bytes : ByteArray) :
     oneRequest handle #[bytes] = handle bytes := by rfl
 
-/-- A cardinality error cannot invoke the application handler. -/
-public theorem oneRequest_rejected (handle : _root_.Grpc.UnaryHandler) (messages : Array ByteArray)
-    (invalid : messages.size ≠ 1) :
-    oneRequest handle messages =
-      pure (ByteArray.empty, .invalidArgument "expected one request message") := by
-  simp [oneRequest, receiveOne?, invalid]
-
 /-- Classify the handler action before it runs. The request branch preserves
 the whole application action, including failures after effects. -/
 public theorem oneRequest_session (handle : _root_.Grpc.UnaryHandler) (messages : Array ByteArray) :
@@ -148,16 +141,6 @@ public theorem UnaryEndpoint.callCheckedBefore_framed
     {authority : String} {resolve : AddressResolver} {result : _root_.Grpc.CallResult}
     {before after : Token}
     (ok : spec.callCheckedBefore endpoint deadline request authority resolve before =
-      .ok (.ok result) after) :
-    Framed spec.maxReplyBytes result :=
-  mappedFrame ok
-
-/-- An accepted checked address call carries framing evidence from `unaryResult`. -/
-public theorem UnaryEndpoint.callCheckedAddressBefore_framed
-    {spec : UnaryEndpoint} {host : String} {address : Std.Net.SocketAddressV4}
-    {deadline : Nat} {request : ByteArray} {result : _root_.Grpc.CallResult}
-    {before after : Token}
-    (ok : spec.callCheckedAddressBefore host address deadline request before =
       .ok (.ok result) after) :
     Framed spec.maxReplyBytes result :=
   mappedFrame ok
@@ -317,57 +300,6 @@ public theorem UnaryHandlerSpec.handler_ok {Req Resp : Type}
       | ok resp =>
         obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
         exact ⟨input, req, resp, rfl, hdec, hact, rfl, rfl⟩
-
-/-- Convenience specialization of `UnaryHandlerSpec.handler_ok` for `ofIO`. -/
-public theorem UnaryHandlerSpec.ofIO_ok {Req Resp : Type}
-    {decode : ByteArray → Except String Req} {action : Req → IO Resp}
-    {encode : Resp → ByteArray} {messages : Array ByteArray}
-    {bytes : ByteArray} {status : _root_.Grpc.Status} {u v : Token}
-    (run : oneRequest (UnaryHandlerSpec.ofIO decode action encode).handler messages u =
-      .ok (bytes, status) v)
-    (good : status.code = .ok) :
-    ∃ input req resp, messages = #[input] ∧ decode input = .ok req ∧
-      action req u = .ok resp v ∧ bytes = encode resp ∧ status = .ok := by
-  obtain ⟨input, req, resp, hmsg, hdec, hact, henc, hst⟩ := UnaryHandlerSpec.handler_ok run good
-  change (Except.ok <$> action req) u = .ok (.ok resp) v at hact
-  rw [map_eq_pure_bind] at hact
-  obtain ⟨_, _, hcall, hpure⟩ := EIO.bind_ok hact
-  obtain ⟨hok, rfl⟩ := EIO.pure_ok hpure; cases hok
-  exact ⟨input, req, resp, hmsg, hdec, hcall, henc, hst⟩
-
-/-- A non-OK invocation of `spec.handler` emits an empty body and one of
-the classified `UnaryHandlerSpec.Refusal` branches. -/
-public theorem UnaryHandlerSpec.handler_refused {Req Resp : Type}
-    {spec : UnaryHandlerSpec Req Resp} {input body : ByteArray}
-    {status : _root_.Grpc.Status} {u v : Token}
-    (run : spec.handler input u = .ok (body, status) v)
-    (bad : status.code ≠ .ok) :
-    body = ByteArray.empty ∧ UnaryHandlerSpec.Refusal spec input u v status := by
-  unfold UnaryHandlerSpec.handler at run
-  cases hdec : spec.decode input with
-  | error msg =>
-    rw [hdec] at run; obtain ⟨hpair, rfl⟩ := EIO.pure_ok run; cases hpair
-    exact ⟨rfl, .invalidRequest msg hdec rfl⟩
-  | ok req =>
-    rw [hdec] at run; dsimp only at run
-    obtain ⟨res, w, raw, rest⟩ := EIO.bind_ok run
-    have hraw := EIO.lift_BaseIO_ok raw
-    cases res with
-    | error cause =>
-      obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
-      exact ⟨rfl, .ioError req hdec cause (EIO.toBaseIO_eq_error.mp hraw)⟩
-    | ok outcome =>
-      have hact : spec.action req u = .ok outcome w := EIO.toBaseIO_eq_ok.mp hraw
-      cases outcome with
-      | error st =>
-        dsimp only at rest; split at rest
-        · rename_i okBeq
-          obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
-          exact ⟨rfl, .invalidStatus req hdec st hact ((status_ok_iff _).mp okBeq)⟩
-        · rename_i notOkBeq
-          obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
-          exact ⟨rfl, .rejected req hdec _ hact (fun h => notOkBeq ((status_ok_iff _).mpr h))⟩
-      | ok => obtain ⟨hpair, _⟩ := EIO.pure_ok rest; cases hpair; exact (bad rfl).elim
 
 /-- Specification of a nonce-echoing unary gRPC client with a post-call clock check. -/
 public structure NonceClientSpec (Req Resp : Type) where

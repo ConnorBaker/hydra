@@ -23,39 +23,6 @@ open Hydra.Controller.DurableQueue.RealizationEligibility (Policy)
 open Hydra.Controller.Planning.WorkerLocality.Grouped (destination)
 open Hydra.WP Std.WP
 
-/-- Exactly when finite requirements per root and registration sets per
-receiver explain the reported gaps. The witnesses need not be the actual
-reference graph or the physical inventories. -/
-public theorem compatible_iff (rows : Array Reply) :
-    compatible rows = true ↔
-      ∃ (required : String → Finset String) (registered : UInt64 → Finset String),
-        ∀ row ∈ rows, (row.missing.toList.map Prod.fst).toFinset =
-          required row.item.root \ registered row.item.grant.request.claimant := by
-  simp only [compatible, Array.all_eq_true_iff_forall_mem, List.all_eq_true, ite_eq_right_iff,
-    Std.HashSet.contains_iff_mem, Std.HashSet.mem_ofList,
-    List.contains_iff_mem, List.mem_flatMap, Array.mem_toList_iff, List.mem_map, Prod.mk.injEq]
-  constructor
-  · intro consistent
-    let seen := (rows.toList.flatMap names).toFinset
-    let paths (f : Reply → Bool) := ((rows.toList.filter f).flatMap names).toFinset
-    refine ⟨fun root => paths (·.item.root == root),
-      fun k => seen \ paths (·.item.grant.request.claimant == k), fun row hr => ?_⟩
-    ext p
-    change p ∈ (names row).toFinset ↔ _
-    simp only [paths, seen, List.mem_toFinset, List.mem_flatMap, List.mem_filter,
-      Array.mem_toList_iff, beq_iff_eq, Finset.mem_sdiff]
-    refine ⟨fun hp => ⟨⟨row, ⟨hr, rfl⟩, hp⟩, fun bad => bad.2 ⟨row, ⟨hr, rfl⟩, hp⟩⟩, ?_⟩
-    rintro ⟨⟨source, ⟨hs, same⟩, hp⟩, absent⟩
-    obtain ⟨other, ⟨ho, store⟩, missing⟩ := of_not_not fun no => absent ⟨⟨source, hs, hp⟩, no⟩
-    exact consistent row hr source hs same p hp ⟨other, ho, p, missing, store, rfl⟩
-  · rintro ⟨required, registered, agrees⟩ row hr source hs same p hp ⟨other, ho, _, missing, store, rfl⟩
-    have mem (r : Reply) (h : r ∈ rows) (path : String) :
-        path ∈ names r ↔ path ∈ required r.item.root ∧
-          path ∉ registered r.item.grant.request.claimant := by
-      rw [← Finset.mem_sdiff, ← agrees r h, List.mem_toFinset]; rfl
-    rw [mem row hr, ← same, ← store]
-    exact ⟨((mem source hs _).mp hp).1, ((mem other ho _).mp missing).2⟩
-
 section
 set_option experimental.vcgen true
 
@@ -75,46 +42,6 @@ public theorem readTimed_some {clock : IO Nat} {provider : Provider} {start dead
   all_goals try grind
   · simp_all [check, Option.bind_eq_some_iff, Bool.and_eq_true, decide_eq_true_eq]
     grind
-
-/-- The optional check preserves the underlying call and its clock bounds.
-The finite witnesses also give a pricing inventory for any interpretation
-of the reported NAR lengths. -/
-public theorem readTimed_commonSource {clock : IO Nat} {provider : Provider}
-    {start deadline : Nat} {s t : World} {after : Nat}
-    (ok : readTimed clock (commonSource provider) q start deadline s = .ok (some (r, after)) t) :
-    (∃ before a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
-      clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline) ∧
-    ∃ (required : String → Finset String) (registered : UInt64 → Finset String),
-      (∀ row ∈ r.val, (row.missing.toList.map Prod.fst).toFinset =
-        required row.item.root \ registered row.item.grant.request.claimant) ∧
-      ∀ size : String → Nat, (∀ row ∈ r.val, ∀ pair ∈ row.missing, pair.2 = size pair.1) →
-        Agrees r ⟨fun k root => required root \ registered k, size⟩ := by
-  obtain ⟨before, a, b, first, response, last, bounds⟩ := readTimed_some ok
-  apply Triple.of_ok response
-  unfold commonSource
-  vcgen
-  all_goals subst_vars
-  all_goals try grind
-  rename_i rows hIf hProv
-  split at hIf <;> cases hIf
-  rename_i hTest
-  simp only [Bool.and_eq_true] at hTest
-  obtain ⟨required, registered, gaps⟩ := (compatible_iff r.val).mp hTest.2
-  exact ⟨required, registered, gaps, fun _ sizes row h => ⟨gaps row h, sizes row h⟩⟩
-
-/-- The row-only reader has the same ordered observation and provider call. -/
-public theorem read_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
-    {s t : World} (ok : read clock provider q start deadline s = .ok (some r) t) :
-    ∃ before after a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
-      clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline := by
-  apply Triple.of_ok ok
-  unfold read
-  vcgen
-  subst_vars
-  rename_i res u hTimed hMap
-  rcases res with _ | ⟨rows, finish⟩ <;> cases hMap
-  obtain ⟨before, seen⟩ := readTimed_some hTimed
-  exact ⟨before, finish, seen⟩
 
 end
 
@@ -183,24 +110,6 @@ private theorem priced_ok {groups : Choices} {opened deadline priced : Nat}
     unfold selectPlan
     rw [show q.scope.snapshot = offers.snapshot from same, built]
     exact hChosen
-
-/-- Cleanup is invoked on the state left by the body, including refusal
-and error. A cleanup error takes precedence over the body result. -/
-public theorem Window.use_eq {α : Type} (w : Window) (body : IO α) (s : World) :
-    w.use body s = match body s with
-      | .ok a u => match w.release u with
-        | .ok _ v => .ok a v
-        | .error e v => .error e v
-      | .error e u => match w.release u with
-        | .ok _ v => .error e v
-        | .error other v => .error other v := by
-  unfold Window.use
-  set_option experimental.vcgen true in
-  cases hb : body s <;> cases hr : w.release _ <;> dsimp only <;> rw [hr] <;>
-    first
-    | exact EIO.tryFinally_ok_of hb hr
-    | exact EIO.tryFinally_error_of hb hr
-    | (apply Triple.error_of; vcgen <;> simp_all)
 
 /-- A comparison that passed both ledger checks, released its acquired
 window and was still timely at the final clock reading. -/

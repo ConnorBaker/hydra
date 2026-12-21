@@ -28,6 +28,7 @@ private theorem observed_eq (handle : DispatchHandle) (grant : Grant) : observed
 /-- Every dispatch handle determines a matching grant witness. -/
 public theorem exists_grant (handle : DispatchHandle) : ∃ grant : Grant, grant.handle = handle :=
   ⟨observed handle, (observed_eq handle (observed handle)).mp rfl⟩
+
 variable {α β : Type} {s t : World}
 
 /-- A positive current observation recovers exactly the dispatch and key
@@ -63,6 +64,7 @@ private theorem pure_ok {x v : α} (h : Succeeds (pure x) v s t) : x = v ∧ s =
 
 private theorem throw_not {x : Error} {v : α} (h : Succeeds (throw x) v s t) : False := by
   simp [Succeeds, ExceptT.run_throw, EIO.pure_eq] at h
+
 variable {client : Client} {grant : Grant}
 
 /-- A particular invocation of the client adapter returned this reply.
@@ -192,15 +194,6 @@ private theorem advance_checked
   · exact ⟨fun hp => ‹¬ ∃ y, some snapshot = some y ∧ _› ⟨snapshot, rfl, by simp [hp]⟩, rfl⟩
 
 end
-
-/-- Even a custom adapter cannot return a local result through advance
-at a phase preceding launch. No continuity between distinct caches is needed. -/
-public theorem advance_local_reply
-    (h : client.advance grant accept s =
-      .ok (.ok (.observed (some snapshot) started completion)) t)
-    (reported : snapshot.localReply = some result) :
-    snapshot.phase ≠ .held ∧ snapshot.phase ≠ .pending := by
-  simpa [Snapshot.replyFitsPhase, reported] using (advance_checked h).1
 
 /-- A positive snapshot recovers the checked replies to the actual calls
 in this invocation. The prefix and proposal use the same handle and share

@@ -43,25 +43,6 @@ private theorem fields {α : Type} [FromJson α] [ToJson α] (field : String) :
   unfold decode
   repeat' first | split | exact .inl ⟨_, fun _ => rfl⟩ | exact .inr fun _ => rfl | exact .inr fun _ => throw_bind_io _ _
 
-/-- The raw answer and the field codecs determine one typed observation
-for every adapter, or every adapter raises its own designated error.
-Neither case performs further IO. -/
-public theorem lookup_result (answer : String) :
-    (∃ result : Option (Entry Destination Payload Receipt), ∀ e, lookup e answer = pure result) ∨
-    (∀ e, lookup e answer = (throw e : IO (Option (Entry Destination Payload Receipt)))) := by
-  change Uniform fun e => lookup (Destination := Destination) (Payload := Payload) (Receipt := Receipt) e answer
-  unfold lookup; split
-  · exact .inl ⟨none, fun _ => rfl⟩
-  rcases answer.splitOn ":" with _ | ⟨d, _ | ⟨p, _ | ⟨r, _ | _⟩⟩⟩ <;> try exact .inr fun _ => rfl
-  dsimp only; split
-  · exact Uniform.bind (.inl ⟨none, fun _ => rfl⟩) fun _ =>
-      Uniform.bind (fields d) fun _ => Uniform.bind (fields p) fun _ => .inl ⟨_, fun _ => rfl⟩
-  · refine Uniform.bind ?_ fun _ =>
-      Uniform.bind (fields d) fun _ => Uniform.bind (fields p) fun _ => .inl ⟨_, fun _ => rfl⟩
-    rcases fields (α := Receipt) r with ⟨receipt, ok⟩ | bad
-    · exact .inl ⟨some receipt, fun e => by simp only [ok, map_pure]⟩
-    · exact .inr fun e => by simp only [bad, map_eq_pure_bind, throw_bind_io]
-
 end Journal
 
 variable {I D P R : Type}
@@ -84,14 +65,6 @@ public theorem Canonical.injective {α : Type} [ToJson α] [FromJson α] (h : Ca
   rw [ha, hb] at ok; exact (EST.Out.ok.inj ok).1
 
 end
-
-/-- A hexadecimal round trip on scope bytes suffices to separate journal names. -/
-public theorem encodeScope_injective
-    (hex : ∀ s : String, Hex.decode (Hex.encode s.toUTF8) = some s.toUTF8) :
-    Function.Injective encodeScope := by
-  intro a b eq
-  have bytes := congrArg Hex.decode eq; unfold encodeScope at bytes; rw [hex, hex] at bytes
-  exact String.toByteArray_inj.mp (Option.some.inj bytes)
 
 private theorem binding_injective (dest : Canonical D) (payload : Canonical P) :
     Function.Injective (encodeBinding (D := D) (P := P)) := by

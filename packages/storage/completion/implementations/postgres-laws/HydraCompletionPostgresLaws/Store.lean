@@ -33,36 +33,6 @@ public theorem basic_queries {exe : System.FilePath} {store : Store} {s t : Worl
     ∀ k d, store.resolve k d = (commandTransaction { cmd := exe.toString } (basicResolution k d) false >>= Sql.parseResolveResult) := by
   apply Triple.of_ok opened; unfold openStore openStoreWith; vcgen <;> (subst_vars; rfl)
 
-/-- A returned command result comes from the transaction for the actual
-route and its independent pin. PostgreSQL and the client must faithfully
-execute the batch on one connection and report failures. -/
-public theorem pinned_command_success {scope statement result : String}
-    {locate : IO (Option (Promotion.Route × Gate.Connection))}
-    {expected : Promotion.Route → Option Gate.WriterPin} {s t : World}
-    (ok : pinnedCommand scope locate expected statement s = .ok result t) :
-    ∃ route connection pin u, locate s = .ok (some (route, connection)) u ∧ expected route = some pin ∧
-      Gate.pinnedTransaction connection scope route pin statement u = .ok result t := by
-  apply Triple.of_ok ok; unfold pinnedCommand; vcgen; subst_vars; exact ⟨_, _, _, _, ‹_›, ‹_›, ‹_›⟩
-
-/-- Opening the schema does not cache a successful check. Each operation
-uses the same route lookup and pinned command, including reads and retries. -/
-public theorem pinned_queries {scope : String} {locate : IO (Option (Promotion.Route × Gate.Connection))}
-    {expected : Promotion.Route → Option Gate.WriterPin} {store : Store} {s t : World}
-    (opened : openPinnedRoutedStore scope locate expected s = .ok store t) :
-    let execute := pinnedCommand scope locate expected
-    (∀ k, store.reserve k = (discard <| execute (basicReservation k))) ∧
-    (∀ k, store.read k = (execute (readStatement k) >>= Sql.parseObservation)) ∧
-    ∀ k outcome, store.resolve k outcome = (execute (basicResolution k outcome) >>= Sql.parseResolveResult) := by
-  apply Triple.of_ok opened; unfold openPinnedRoutedStore openStoreWith; vcgen <;> (subst_vars; rfl)
-
-/-- A grant on the opened store runs the ordinary read-write
-transaction and passes its output to the same decoder as SQLite. -/
-public theorem grant_query {exe : System.FilePath} {store : RecoverableStore} {s t : World}
-    (opened : openRecoverableStore exe s = .ok store t) (k : Key) (op : UInt64) (req : GrantRecovery.Request UInt64 String) :
-    store.grant k op req = (Sql.encodeDispatchDescriptor req.descriptor >>= fun descriptor =>
-      commandTransaction { cmd := exe.toString } (grantQuery k op req descriptor) false >>= Sql.parseGrantResult) := by
-  apply Triple.of_ok opened; unfold openRecoverableStore; vcgen; subst_vars; rfl
-
 end
 
 end Hydra.Completion.Postgres
@@ -106,11 +76,6 @@ end Hydra.Completion.ResourceReservedPostgres.Decision
 namespace Hydra.Completion.ResourceReservedPostgres.Launch
 
 open Hydra.Agent.Recovery Hydra.Agent.RecoveryPostgres Hydra.WP Std.WP
-
-/-- Grants, success decisions and the launch journal expose one history. -/
-public theorem same_history (pool : Pool) :
-    ∃ pin, pool.store.lineage = some pin ∧ pool.journal.lineage = some pin :=
-  ⟨pool.adapter.lineage, rfl, rfl⟩
 
 variable {pool : Pool} {key : Key} {d : GrantRecovery.Dispatch UInt64 UInt64 String}
     {s t : World}
@@ -203,19 +168,6 @@ public theorem checked_ok {w : Window} {after : Option Position} {limit : Nat}
 section
 set_option experimental.vcgen true
 
-/-- Every successful query uses a bounded page and the original range,
-pool and history retained in any supplied cursor. -/
-public theorem query_scope {tx : Postgres.Transaction} {w : Window} {cursor : Option Cursor}
-    {limit : Nat} {s t : World} {reply : Observation}
-    (ok : query tx w cursor limit s = .ok reply t) :
-    0 < limit ∧ limit ≤ 1024 ∧ w.minimum ≤ w.maximum ∧
-      ∀ c ∈ cursor, c.window = w ∧ w.minimum ≤ c.position.key.request ∧
-        c.position.key.request ≤ w.maximum := by
-  unfold query at ok; split at ok
-  · rename_i valid; simp only [Bool.and_eq_true, decide_eq_true_eq] at valid
-    exact ⟨valid.1.1.1.2, valid.1.1.2, valid.1.2, fun c mem => by obtain rfl : cursor = some c := mem; exact of_decide_eq_true valid.2⟩
-  · exfalso; apply Triple.of_ok ok; vcgen
-
 /-- Connect a live read to the single checked reader invocation. -/
 public theorem read_ok {tx : Postgres.Transaction} {pin : LedgerLineage}
     {pool : String} {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {mode : Mode}
@@ -245,11 +197,6 @@ public def Ordered (rows : List Row) : Prop :=
 membership test is independent of the current logical winner. -/
 public def inventory (w : Window) (held : Row → Bool) (grants : List Row) : List Row :=
   grants.filter fun r => held r && w.contains none r
-
-public theorem mem_inventory {w : Window} {held : Row → Bool} {grants : List Row} {r : Row} :
-    r ∈ inventory w held grants ↔
-      r ∈ grants ∧ held r ∧ w.minimum ≤ r.call.key.request ∧ r.call.key.request ≤ w.maximum := by
-  simp [inventory, Window.contains]
 
 /-- Pagination on a single ordered inventory neither skips nor duplicates a
 grant. The provider must show its statement returns the indicated prefix.

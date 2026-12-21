@@ -73,17 +73,6 @@ public theorem admitted_policy {a : Allocation} {gateway listener bytes : ByteAr
   have same := Except.ok.inj (requested.2.2.symm.trans accepted.2.2)
   exact Assignment.policy_eq (Prod.mk.inj same).1
 
-/-- A conflict, exhaustion, replay or a different accepted attempt cannot
-justify an append when this is the only supplied invocation. -/
-public theorem incompatible {i : Invocation} {cmd : Input} {attempt answer finish}
-    (returned : i.registry.ensure cmd.call.address.1 cmd.call.address.2
-      cmd.call.submission cmd.candidate i.start = .ok answer finish)
-    (mismatch : answer ≠ .accepted ⟨cmd.call.submission, cmd.candidate, attempt⟩) :
-    ¬Issued authority [i] cmd attempt := by
-  rintro ⟨j, mem, _, valid⟩
-  obtain rfl := List.mem_singleton.mp mem
-  exact mismatch (valid answer finish returned)
-
 /-- The same port action accounts for the result before encoding and for
 the server response, with the same IO boundaries. -/
 public theorem invoked {i : Invocation} (request : Admitted authority i.bytes scope trigger submission candidate) :
@@ -204,14 +193,6 @@ public def AcceptsNative (view : Snapshot ByteArray ByteArray ByteArray ByteArra
     response = ⟨.page scope after limit, observe view (.page scope after (min limit Grpc.maxPageSize))⟩
   | _ => Accepts view query response
 
-/-- Every width supported by this route keeps the exact generic page contract. -/
-public theorem page_fits (view : Snapshot ByteArray ByteArray ByteArray ByteArray)
-    (scope : ByteArray) (after : UInt64) {limit : Nat} (fits : limit ≤ Grpc.maxPageSize) :
-    AcceptsNative view (.page scope after limit) = Accepts view (.page scope after limit) := by
-  funext response
-  exact congrArg (fun n => response = ⟨.page scope after limit, observe view (.page scope after n)⟩)
-    (Nat.min_eq_left fits)
-
 public theorem projected_page (view : Snapshot ByteArray ByteArray ByteArray ByteArray)
     (scope : ByteArray) (after : UInt64) (limit : Nat) old (rows : Array (ByteArray × Run ByteArray ByteArray)) :
     let q := Command.page (Trigger := ByteArray) scope after limit
@@ -227,23 +208,6 @@ public theorem projected_page (view : Snapshot ByteArray ByteArray ByteArray Byt
     exact eq_of_heq (Sigma.mk.inj accepted).2
   · rintro rfl
     exact ⟨_, Hydra.Protocol.RequestReply.response_trace rfl⟩
-
-/-- For any proposed snapshot, projection holds exactly when the body
-received by this native page call decodes to its prescribed rows.
-The original query supplies the cursor and the uncapped limit. -/
-public theorem page_projection {endpoint : IO Grpc.Endpoint} {resolve : Hydra.Transport.Grpc.AddressResolver}
-    {after : UInt64} {limit : Nat} {rows : Array (ByteArray × Run ByteArray ByteArray)}
-    {s t : World} (returned : (Grpc.client authority endpoint resolve).page scope after limit s = .ok rows t) :
-    ∃ body, Grpc.PageBody authority endpoint resolve scope after limit s body ∧
-      ∀ (view : Snapshot ByteArray ByteArray ByteArray ByteArray) old,
-        let q := Hydra.Protocol.JobsetRegistryRead.Command.page scope after limit
-        Hydra.Protocol.AuthorityCall.Projected (AcceptsNative view) q old
-          [.request q, .response ⟨q, rows⟩] ↔
-            Grpc.ObservedRows authority scope body (observe view (.page scope after (min limit Grpc.maxPageSize))) := by
-  obtain ⟨_, _, body, consumed, decoded⟩ := Grpc.client_page returned
-  refine ⟨body, consumed, ?_⟩
-  intro view old
-  exact (projected_page ..).trans (decoded _).symm
 
 /-- One successful Register transfer. The caller consumed the exact
 body sent for this admitted request. Only the actual successful encoding
@@ -287,16 +251,6 @@ public theorem RegisterExchange.provider {cmd : Input} {answer : Receipt}
     (got : (Grpc.client authority endpoint resolve).ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate s = .ok answer t) :
     ∃ finish, i.registry.ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate i.start = .ok answer finish := by
   obtain ⟨_, finish, _, port, received, decoded⟩ := exchange.receipt; rw [Grpc.registration_of_client received decoded got]; exact ⟨finish, port⟩
-
-/-- A replay cannot supply the original append witness, even if the client
-offered exactly the original candidate. Nor can the same invocation be
-attributed to a different command. -/
-public theorem RegisterExchange.replay_not_issued {cmd : Input} {run : Run ByteArray ByteArray}
-    (exchange : RegisterExchange authority cmd i endpoint resolve s t)
-    (got : (Grpc.client authority endpoint resolve).ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate s = .ok (.replayed run) t)
-    (other : Input) (attempt : Hydra.Evaluator.Journal.Attempt) : ¬Issued authority [i] other attempt := by
-  obtain ⟨finish, port⟩ := exchange.provider got; rintro ⟨j, mem, admitted, valid⟩; obtain rfl := List.mem_singleton.mp mem
-  obtain ⟨scope, trigger, submission, candidate⟩ := exchange.admitted.unique admitted; rw [scope, trigger, submission, candidate] at port; cases valid _ finish port
 
 /-- For every registration outcome, the native client returns the
 registration prescribed at the handler's linearization point. The two

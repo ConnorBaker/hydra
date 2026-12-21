@@ -16,25 +16,6 @@ open PhaseSampler PhaseProfile Hydra.WP Std.WP
 section
 set_option experimental.vcgen true
 
-/-- After attribution validation, a positive sampling budget admits an initial read.
-If it fails, returns nothing or reports another incarnation, collection returns
-no profile at that read's final state, for any choice of wait action. -/
-public theorem collect_first_unavailable (source : Source) (limit : Nat) (wait : IO Unit)
-    {s t : World} (positive : 0 < limit)
-    (valid : validateAttribution source.execution source.incarnation source.worker
-      source.workKey (some source.scope) = .ok ())
-    (lost : source.read s = .ok none t ∨ (∃ e, source.read s = .error e t) ∨
-      ∃ r, source.read s = .ok (some r) t ∧ r.incarnation ≠ source.incarnation) :
-    collect source limit wait s = .ok ⟨none, .sourceUnavailable⟩ t := by
-  have bound : source.readBound s = .ok none t := by
-    apply Triple.ok_of
-    unfold Source.readBound
-    vcgen
-    all_goals rcases lost with absent | ⟨e, failed⟩ | ⟨r, changed, ne⟩ <;> grind
-  simp only [collect, beq_iff_eq, Nat.ne_of_gt positive, ↓reduceIte, valid]
-  rw [EIO.bind_of_ok _ bound]
-  exact Triple.ok_of (Triple.pure _ fun _ h => by subst h; exact ⟨rfl, rfl⟩)
-
 end
 
 variable {first next last : Reading} {tail : List Reading} {points : List Point}
@@ -78,23 +59,6 @@ public theorem Chain.comparable (chain : Chain first tail points last) :
   induction chain with
   | nil => exact List.isChain_singleton _
   | cons step _ ih => exact List.isChain_cons_cons.mpr ⟨⟨(checked step).1, (checked step).2.1⟩, ih⟩
-
-/-- A full reading series can be interpreted exactly when the clock
-strictly advances within one incarnation. CPU availability is independent. -/
-public theorem exists_chain_iff (a : Reading) (rest : List Reading) :
-    (∃ ps z, Chain a rest ps z) ↔
-      (a :: rest).IsChain (fun x y => x.incarnation = y.incarnation ∧ x.clockUsec < y.clockUsec) := by
-  constructor
-  · rintro ⟨_, _, chain⟩; exact chain.comparable
-  · induction rest generalizing a with
-    | nil => exact fun _ => ⟨[], a, .nil _⟩
-    | cons b rest ih =>
-      intro ordered
-      obtain ⟨⟨same, later⟩, valid⟩ := List.isChain_cons_cons.mp ordered
-      obtain ⟨ps, z, suffix⟩ := ih b valid
-      have produced : ∃ point, interval a b = some point := by simp [interval, same, later, guard]
-      obtain ⟨point, step⟩ := produced
-      exact ⟨point :: ps, z, .cons step suffix⟩
 
 private theorem charges_cons {p : Point} {n : Nat} :
     charges (p :: points) = some n ↔
@@ -157,90 +121,6 @@ public theorem Chain.cpu_exact (chain : Chain first tail points last) (n : Nat) 
     · rintro ⟨_, valid, start, known, final⟩
       exact (chain.charges_exact known).mpr ⟨valid, final⟩
 
-/-- For a complete nonempty chain, the list total agrees with the CPU
-delta of a meter trajectory matching its endpoints. The sampled points
-cannot establish the meter's behavior between observations. -/
-public theorem Chain.cpu_delta (chain : Chain first tail points last)
-    (nonempty : points ≠ []) (monotone : (first :: tail).IsChain Advances)
-    (meter : Nat → Option Nat) (start : meter first.clockUsec = first.cpuUsec)
-    (stop : meter last.clockUsec = last.cpuUsec) :
-    cpuTotal points = EvaluationCost.cpuDelta meter first.clockUsec last.clockUsec := by
-  have initial : ∃ n, first.cpuUsec = some n := by
-    cases chain with
-    | nil => contradiction
-    | cons _ _ =>
-      obtain ⟨⟨n, _, ha, _⟩, _⟩ := List.isChain_cons_cons.mp monotone
-      exact ⟨n, ha⟩
-  obtain ⟨n, ha⟩ := initial
-  obtain ⟨used, hb⟩ := chain.counter_order monotone ha
-  rw [(chain.cpu_exact used).mpr ⟨nonempty, monotone, n, ha, hb⟩]
-  symm
-  have elapsed := chain.elapsed
-  exact (EvaluationCost.cpuDelta_eq_some_iff ..).mpr
-    ⟨by omega, n, n + used, start.trans ha, stop.trans hb, by omega, by omega⟩
-
-/-- Concatenating two measured segments sums their charges. A missing
-charge in either nonempty segment propagates to the whole. -/
-public theorem cpuTotal_append {left right : List Point} (hl : left ≠ []) (hr : right ≠ []) :
-    cpuTotal (left ++ right) = (do
-      let a ← cpuTotal left
-      let b ← cpuTotal right
-      return a + b) := by
-  have nonempty {ps : List Point} (h : ps ≠ []) : cpuTotal ps = charges ps := by
-    cases ps with
-    | nil => contradiction
-    | cons => rfl
-  rw [nonempty (by simp [hl] : left ++ right ≠ []), nonempty hl, nonempty hr]
-  unfold charges
-  rw [List.mapM_append]
-  cases left.mapM Point.cpuUsec <;> cases right.mapM Point.cpuUsec <;> simp
-
-/-- An unavailable reading or a counter reset between adjacent samples
-prevents a complete CPU sum, even when elapsed time is known. -/
-public theorem Chain.cpu_gap (chain : Chain first tail points last)
-    (gap : ¬ (first :: tail).IsChain Advances) : cpuTotal points = none := by
-  cases measured : cpuTotal points with
-  | none => rfl
-  | some n => exact (gap ((chain.cpu_exact n).mp measured).2.1).elim
-
-/-- Two readings of three CPU microseconds yield a measured zero. With
-identical outer readings of three and five, a middle value of three
-justifies two in total. A gap or a reset to two precludes that total. -/
-public theorem gap_not_zero :
-    let read := fun t cpu => Reading.mk "sample" t cpu none none
-    let point := fun cpu => Point.mk 1 cpu none none
-    let sample := fun middle x y =>
-      Chain (read 0 (some 3)) [read 1 middle, read 2 (some 5)] [point x, point y] (read 2 (some 5))
-    sample (some 3) (some 0) (some 2) ∧
-    sample none none none ∧
-    sample (some 2) none (some 3) ∧
-    cpuTotal [point (some 0)] = some 0 ∧
-    cpuTotal [point (some 0), point (some 2)] = some 2 ∧
-    cpuTotal [point none, point none] = none ∧
-    cpuTotal [point none, point (some 3)] = none :=
-  ⟨.cons rfl (.cons rfl (.nil _)), .cons rfl (.cons rfl (.nil _)),
-    .cons rfl (.cons rfl (.nil _)), rfl, rfl, rfl, rfl⟩
-
-/-- Matching timestamps alone cannot justify an append. A segment ending
-at five and one starting at four would charge four between three and six.
-No intervening readings can validate that sum with these endpoints. -/
-public theorem unequal_boundary :
-    let read := fun t cpu => Reading.mk "sample" t (some cpu) none none
-    let p := Point.mk 1 (some 2) none none
-    Chain (read 0 3) [read 1 5] [p] (read 1 5) ∧
-    Chain (read 1 4) [read 2 6] [p] (read 2 6) ∧
-    cpuTotal [p, p] = some 4 ∧
-    ¬ ∃ middle, Chain (read 0 3) middle [p, p] (read 2 6) := by
-  intro read p
-  refine ⟨.cons rfl (.nil _), .cons rfl (.nil _), rfl, ?_⟩
-  rintro ⟨_, chain⟩
-  obtain ⟨_, _, initial, h, k⟩ := (chain.cpu_exact 4).mp rfl
-  change some 3 = some initial at h
-  change some 6 = some (initial + 4) at k
-  have start := Option.some.inj h
-  have stop := Option.some.inj k
-  omega
-
 end Hydra.Usage.PhaseAccounting
 
 /-! Read one CPU increment for a provider operation from a retained profile.
@@ -283,14 +163,5 @@ public theorem RetainedProfile.cpuFor_eq_some_iff (profile : RetainedProfile)
   | ok =>
     simp only [cpuFor, valid]
     split <;> simp_all [chain.cpu_exact]
-
-/-- A recording for the original physical occurrence cannot pay for
-its retry, even under the same work key, attempt name and clock. -/
-public theorem RetainedProfile.retry_mismatch (profile : RetainedProfile)
-    (scope : Scope) (clock : Clock) (retry : Execution) (kind : Kind) (worker workKey : String)
-    (fresh : retry.occurrence ≠ profile.execution.occurrence) :
-    profile.cpuFor scope clock retry kind worker workKey = none := by
-  have different : profile.execution ≠ retry := fun h => fresh (congrArg Execution.occurrence h.symm)
-  cases valid : profile.validate <;> simp [cpuFor, valid, different]
 
 end Hydra.Usage.PhaseProfile

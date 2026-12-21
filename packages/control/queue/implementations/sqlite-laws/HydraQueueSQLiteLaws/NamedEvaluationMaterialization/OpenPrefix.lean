@@ -71,21 +71,6 @@ public def Required (rules : Array Rule) (evidence : Nat → List String → Job
       intent = ⟨⟨batch.cursor.attempt, row.report.1, rule.output⟩, row.ordinal,
         evidence row.ordinal row.report.1 job rule.output⟩
 
-/-- All obligations for one name cite the same first row, even when
-several outputs are selected or the page repeats a positive answer. -/
-public theorem Required.same_ordinal {rules : Array Rule}
-    {evidence : Nat → List String → Job → String → Evidence}
-    {before : AcceptedPrefix Id InputKey Provenance Outcome}
-    {batch : ReportBatch Source Outcome Evidence} {left right : Item Evidence}
-    (first : Required rules evidence before batch left)
-    (second : Required rules evidence before batch right)
-    (same : left.origin.name = right.origin.name) :
-    left.ordinal = right.ordinal := by
-  obtain ⟨i, _, _, _, a, _, _, _, _, rfl⟩ := first
-  obtain ⟨j, _, _, _, b, _, _, _, _, rfl⟩ := second
-  have equal : i = j := le_antisymm (le_of_not_gt fun h => a.2 j h same.symm) (le_of_not_gt fun h => b.2 i h same)
-  subst j; rfl
-
 private def atRow (rules : Array Rule) (evidence : Nat → List String → Job → String → Evidence)
     (attempt : Attempt) (row : ReportAt Answer) : List (Item Evidence) :=
   match row.report.2 with
@@ -139,39 +124,6 @@ public noncomputable def configure (rules : Array Rule) (evidence : Nat → List
       intro intent found
       obtain ⟨i, job, rule, path, _, positive, member, same, present, rfl⟩ := (mem_pageIntents_iff ..).mp found
       exact ⟨rfl, i, rfl, job, Prod.ext rfl positive, (mem_selectedOutputs_iff ..).mpr ⟨⟨rule, member, same, rfl⟩, path, present⟩, rfl⟩ }
-
-/-- The configured batch covers every required intent, and only those.
-There is no assumption on the intents present in the input frame. -/
-public theorem selected_iff_required (rules : Array Rule) (evidence : Nat → List String → Job → String → Evidence)
-    (before : AcceptedPrefix Id InputKey Provenance Outcome)
-    (batch : ReportBatch Source Outcome Evidence) (intent : Item Evidence) :
-    intent ∈ (configure rules evidence before batch).selected ↔ Required rules evidence before batch intent :=
-  mem_pageIntents_iff rules evidence before batch intent
-
-/-- Erasing every intent still satisfies the generic attribution field,
-but cannot secure an empty checkpoint under the configured selector when
-even one output is required. -/
-public theorem no_empty_checkpoint_of_required {rules : Array Rule} {evidence : Nat → List String → Job → String → Evidence}
-    {before after : AcceptedPrefix Id InputKey Provenance Outcome} {batch : ReportBatch Source Outcome Evidence}
-    {encodeSource : InputObservation Id InputKey Provenance → Source} {intent : Item Evidence}
-    (required : Required rules evidence before batch intent) :
-    let erased := { batch with intents := [], attributed := by simp }
-    ¬ Checkpoint (configure rules evidence before erased) encodeSource before after ∅ :=
-  fun checked => checked.covered ((selected_iff_required rules evidence before _ intent).mpr required)
-
-/-- After a successful page exchange each configured output present on a
-first positive answer has an exact receipt or retained reconstruction.
-The trusted prior prefix and evidence function are fixed independently.
-The guarded checkpoint here uses exact answer equality. Extending it to
-the runtime comparison modulo output order is a separate obligation. -/
-public theorem checkpoint_required_recoverable {rules : Array Rule} {evidence : Nat → List String → Job → String → Evidence}
-    {before after : AcceptedPrefix Id InputKey Provenance Outcome} {batch : ReportBatch Source Outcome Evidence}
-    {encodeSource : InputObservation Id InputKey Provenance → Source}
-    {recorded : Item Evidence → Hydra.Completion.Key → Prop} {retained : Item Evidence → Prop} {requested secured : Set (Item Evidence)}
-    (checked : Checkpoint (configure rules evidence before batch) encodeSource before after secured)
-    (working : Path (configure rules evidence before batch).selected recorded retained .ready (.working requested secured)) :
-    {intent | Required rules evidence before batch intent} ⊆ recoverable recorded retained :=
-  fun _ required => (checked.project working).checkpoint_recoverable ((selected_iff_required ..).mpr required)
 
 end Refinement
 
@@ -292,18 +244,6 @@ public theorem offered_iff_required {Source : Type} (rules : Array Rule)
   rw [offers_after_prefix_iff rules evidence batch.cursor.attempt batch.page.reports tables initial i (fun j _ => steps j)]
   simp only [← exists_and_left]
 
-/-- A repeated positive answer is compared by the actual job observation.
-A match leaves the first answer intact and offers no new citation. -/
-public theorem repeat_positive (attempt : Attempt) (table : Table) (ordinal : Nat)
-    (name : List String) (prior offered : Job) (isOpen : table.phase = .open)
-    (known : table.reports[name]? = some (.ok prior)) :
-    selectRow observeJob attempt table ⟨ordinal, name, .ok offered⟩ =
-      if observeJob prior = observeJob offered then .ok (table, none)
-      else .error (.conflictingReport ordinal name) := by
-  by_cases same : prior = offered
-  · subst offered; simp [selectRow, ReportTable.offer, isOpen, known, Hydra.Evaluation.Phase.offerDisposition]
-  · simp [selectRow, ReportTable.offer, isOpen, known, Hydra.Evaluation.Phase.offerDisposition, same]
-
 end OpenPrefix
 
 end Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix
@@ -321,28 +261,6 @@ open Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix (Offers offers_a
 variable {Evidence : Type} (attempt : Attempt)
 variable {JId JInput JProvenance Outcome : Type}
 local notation "IetsTable" => Ingestion.ReportTable JId JInput JProvenance Iets.Job Iets.Diagnostic Outcome
-
-/-- Specialize the exact request list used by `appendRow` to named Iets
-selections. At this frontier no later step, seal or output path resolution
-is required. The caller supplies the rules for this producer. -/
-public theorem requests_iff (rules : Array Rule)
-    (make : Core.AcceptedReport JId JInput JProvenance Iets.Job → String → Evidence)
-    (rows : Array (ReportAt Answer)) (tables : Nat → IetsTable)
-    (initial : (tables 0).phase = .open) (i : Fin rows.size)
-    (steps : ∀ j : Fin rows.size, j < i → ∃ selected,
-      Core.selectRow observeJob attempt (tables j.val) rows[j] = .ok (tables (j.val + 1), selected))
-    (report : Option (Core.AcceptedReport JId JInput JProvenance Iets.Job))
-    (here : Core.selectRow observeJob attempt (tables i.val) rows[i] =
-      .ok (tables (i.val + 1), report))
-    (item : Intent Attempt (List String) String Evidence) :
-    item ∈ requests (fun r => selectedOutputs rules r.name r.job) make report ↔
-      First (tables 0).interpret rows i ∧
-      ∃ (job : Iets.Job) (rule : Rule) (path : Option String), rows[i].report.2 = .ok job ∧
-        rule ∈ rules ∧ rule.name = rows[i].report.1 ∧ (rule.output, path) ∈ job.outputs ∧
-        item = ⟨⟨attempt, rows[i].report.1, rule.output⟩, rows[i].ordinal,
-          make ⟨attempt, (tables 0).source, rows[i].ordinal, rows[i].report.1, job⟩ rule.output⟩ := by
-  rw [← offers_after_prefix_iff rules make attempt rows tables initial i steps item]
-  simp only [Offers, here]; cases report <;> simp [requests, eq_comm]
 
 end Runtime
 

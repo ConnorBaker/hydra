@@ -27,37 +27,6 @@ public theorem Snapshot.routes_iff (s : Snapshot Route) (id : Identity)
   rw [routes, Observation.routes_iff]
   cases h : Role.ofCall call <;> simp [observation]
 
-/-- An unchanged role revision preserves this admission check across a
-serialized history, even if other roles on the same machine have changed. -/
-public theorem Snapshot.routes_eq {s t : Snapshot Route}
-    (history : Relation.ReflTransGen (fun x y : Snapshot Route =>
-      ∃ role revision change, x.apply role revision change = some y) s t)
-    (id : Identity) (approve : Role → Entry Route → Bool) {call : Call UInt64 UInt64 String} {role : Role}
-    (resolved : Role.ofCall call = some role) (same : t.revision role = s.revision role) :
-    t.routes id approve call = s.routes id approve call :=
-  Observation.routes_eq id (fun role (entry : Entry Route) => !entry.draining && approve role entry)
-    resolved (Snapshot.advances history role) same
-
-/-- Success at the pre-submission recheck requires a matching observation
-and the original authorization. A withdrawal after the observation may
-race with that authorization. -/
-public theorem guard_some_iff (read : IO (Snapshot Route)) (id : Identity)
-    (approve : Role → Entry Route → Bool) (authorize : AdmissionLoop.Authorize UInt64 UInt64 String)
-    (call : Call UInt64 UInt64 String) (submit : BaseIO (PreparedGrant.Result call))
-    (result : PreparedGrant.Result call) (s t : World) :
-    LiveAdmission.Routes.guard (observe read id approve) authorize call submit s = .ok (some result) t ↔
-      ∃ snapshot u, read s = .ok snapshot u ∧ snapshot.identity = id ∧
-        (∃ role entry, Role.ofCall call = some role ∧ snapshot.lookup role = some entry ∧
-          entry.draining = false ∧ approve role entry = true) ∧
-        authorize call submit u = .ok (some result) t := by
-  rw [LiveAdmission.Routes.guard_some_iff]
-  cases hr : read s with
-  | error _ _ => simp [observe, EIO.bind_of_error _ hr]
-  | ok snapshot u =>
-    have run : observe read id approve s = .ok (snapshot.routes id approve) u := by
-      unfold observe; rw [EIO.bind_of_ok _ hr]; apply Triple.ok_of; set_option experimental.vcgen true in vcgen
-    simp [run, Snapshot.routes_iff, and_assoc]
-
 namespace Admission
 
 /-- Each successful route check refers to the same destination in the

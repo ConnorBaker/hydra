@@ -189,56 +189,6 @@ private theorem Reads.split {paths : List System.FilePath} {rows : List Recordin
     exact ⟨path :: ps, p, qs, row :: xs, ys, a, contents, b, rfl, rfl,
       .cons got decode prefixRead, middle, ok, suffixRead⟩
 
-section
-open Hydra.Usage.PhaseAccounting Hydra.Usage.PhaseSampler Hydra.Usage.PhaseProfile
-
-/-- Locate a replayed alternative in the original read sequence. The
-file alone cannot recover the readings or authenticate the incarnation. -/
-public theorem RetainedRates.reading_bound {cfg : Config} {rows : Array Recording}
-    {now acquired : Nat} {mode : Coverage} {hard input : Snapshot} {inc : Snapshot.Plan}
-    {paths : List System.FilePath} {s t : World} {request alternative : String} {r : RetainedCpu}
-    (rates : RetainedRates cfg rows now mode hard inc acquired input)
-    (read : Reads paths s rows.toList t)
-    (ok : retainedCpu? cfg rows now mode hard inc acquired request alternative = some r) :
-    ∃ prior path rest before after u text v,
-      paths = prior ++ path :: rest ∧ rows.toList = before ++ r.recording :: after ∧
-      Reads prior s before u ∧ IO.FS.readFile path u = .ok text v ∧
-      (Json.parse text >>= fromJson?) = .ok r.recording ∧ Reads rest v after t ∧
-      rows.filter (·.profile.citation == r.offer.selection.profile) = #[r.recording] ∧
-      r.recording.profile.citation.recordedAtMs ≤ cfg.cutMs ∧
-      cfg.cutMs ≤ r.recording.profile.citation.recordedAtMs + r.offer.selection.maxAgeMs ∧
-      r.projection = input ∧
-      ∀ (first last : Reading) (tail : List Reading),
-        first.incarnation = r.recording.profile.citation.build →
-        Chain first tail r.recording.profile.points.toList last →
-        first.incarnation = r.offer.selection.profile.build ∧
-        first.clockUsec + cfg.grid.slots * cfg.grid.slotUsec = last.clockUsec ∧
-        (first :: tail).IsChain Advances ∧
-        ∃ start used, first.cpuUsec = some start ∧ last.cpuUsec = some (start + used) ∧
-          ∃ rate : Nat → Nat,
-            (∀ i < cfg.grid.slots, ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
-              input.resources[j].name = PhaseTelemetry.name r.alternative.machine .cpuMilli i ∧
-              r.alternative.charges[j]? = some (rate i)) ∧
-            used * 1000 ≤ ∑ i ∈ Finset.range cfg.grid.slots, rate i * cfg.grid.slotUsec := by
-  obtain ⟨same, selected, _, _, _, _, _, scope, used, rate, _, cpu, cells, bound⟩ :=
-    rates request alternative r ok
-  obtain ⟨unique, checked⟩ := select_ok_iff.mp selected
-  obtain ⟨_, citation, _, _, _, _, _, lower, upper⟩ := (Selection.check_ok_iff ..).mp checked
-  have mem : r.recording ∈ rows.toList := by
-    rw [Array.mem_toList_iff]
-    exact (Array.mem_filter.mp (show r.recording ∈ rows.filter
-      (·.profile.citation == r.offer.selection.profile) by rw [unique]; simp)).1
-  obtain ⟨ps, p, qs, xs, ys, u, text, v, pathsEq, rowsEq, prior, got, decoded, rest⟩ := read.split mem
-  refine ⟨ps, p, qs, xs, ys, u, text, v, pathsEq, rowsEq, prior, got, decoded, rest,
-    unique, lower, upper, same, fun first last tail identity chain => ?_⟩
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, span⟩ := retainedCpu_source ok
-  obtain ⟨_, _, _, _, _, _, _, _, advances, start, lo, hi⟩ :=
-    (RetainedProfile.cpuFor_eq_some_iff _ _ _ _ _ _ _ chain used).mp cpu
-  exact ⟨by rw [identity, citation], by rw [← span]; exact chain.elapsed,
-    advances, start, used, lo, hi, rate, cells, bound⟩
-
-end
-
 /-- Check the worker, metric and slot interpretation of a single resource
 name on this grid. No injectivity assumption on the general JSON codec. -/
 public def identifiesCpu (cfg : Config) (worker : String) (slot : Nat) : Bool :=
@@ -453,54 +403,6 @@ private theorem selected_fits {input : Snapshot} {plan : Snapshot.Plan} {pick : 
       input.resources[j].limit := input.validate_capacity plan accepted ⟨j, valid⟩
   have le := List.le_sum_of_mem mem
   omega
-
-/-- For any selected placement, the measured CPU of its entire historical
-prefix fits the integrated spare capacity on that worker. Each slot uses
-the held load recovered from the files and the exact selected charge at
-the same resource index. No assertion about unmeasured or future work. -/
-public theorem RetainedRates.selected_cpu {mode : Coverage} {hard input : Snapshot}
-    {inc plan : Snapshot.Plan} {pick : Snapshot.Selection}
-    (grid : MeteredGrid raw paths policies pairs cut cfg)
-    (files : Reads (policies.toList.map (·.sample)) s pairs.toList t)
-    (rates : RetainedRates cfg rows cut mode hard inc cut input)
-    (checked : auditCpu cfg rows cut mode hard inc cut input = true)
-    (accepted : input.validate plan = .ok ()) (selected : pick ∈ plan.selected.toList) :
-    ∃ r scope used, ∃ rate spare : Nat → Nat,
-      retainedCpu? cfg rows cut mode hard inc cut pick.requestId pick.alternative.id = some r ∧
-      r.alternative = pick.alternative ∧
-      r.recording.profile.scope = some scope ∧
-      r.recording.profile.cpuFor scope .elapsed r.offer.selection.execution r.offer.selection.kind
-        r.offer.selection.worker r.offer.selection.workKey = some used ∧
-      used * 1000 ≤ ∑ i ∈ Finset.range cfg.grid.slots, rate i * cfg.grid.slotUsec ∧
-      (∑ i ∈ Finset.range cfg.grid.slots, rate i * cfg.grid.slotUsec) ≤
-        ∑ i ∈ Finset.range cfg.grid.slots, spare i * cfg.grid.slotUsec ∧
-      ∀ i < cfg.grid.slots, ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
-        input.resources[j].name = PhaseTelemetry.name pick.alternative.machine .cpuMilli i ∧
-        pick.alternative.charges[j]? = some (rate i) ∧
-        spare i = input.resources[j].limit - input.resources[j].held ∧
-        ∃ elapsed delta, HeldInput policies pairs s t pick.alternative.machine cut i
-          cfg.grid.slotUsec input.resources[j] elapsed delta := by
-  obtain ⟨job, listed, id, _, member⟩ := (input.validate_selections plan accepted).2.2 pick selected
-  obtain ⟨r, ok, ⟨_, exactAlt⟩, names⟩ :=
-    ((auditCpu_iff.mp checked).2 job (by simpa using listed)).2 pick.alternative (by simpa using member)
-  rw [id] at ok
-  obtain ⟨_, _, scope, used, rate, observed, cpu, bound, cells⟩ := rates.paired grid files ok
-  rw [exactAlt] at cells
-  have existsSpare (i : Nat) : ∃ room, i < cfg.grid.slots → rate i ≤ room ∧
-      ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
-        input.resources[j].name = PhaseTelemetry.name pick.alternative.machine .cpuMilli i ∧
-        pick.alternative.charges[j]? = some (rate i) ∧ room = input.resources[j].limit - input.resources[j].held ∧
-        ∃ elapsed delta, HeldInput policies pairs s t pick.alternative.machine cut i
-          cfg.grid.slotUsec input.resources[j] elapsed delta := by
-    by_cases hi : i < cfg.grid.slots
-    · obtain ⟨j, after, valid, name, charge, _, held⟩ := cells i hi (names i hi)
-      exact ⟨_, fun _ => ⟨selected_fits accepted selected valid charge, j, after, valid, name, charge, rfl, held⟩⟩
-    · exact ⟨0, fun h => (hi h).elim⟩
-  let spare := fun i => Classical.choose (existsSpare i)
-  have fit := fun i hi => Classical.choose_spec (existsSpare i) hi
-  exact ⟨r, scope, used, rate, spare, ok, exactAlt, observed, cpu, bound,
-    Finset.sum_le_sum fun i hi => Nat.mul_le_mul_right _ (fit i (Finset.mem_range.mp hi)).1,
-    fun i hi => (fit i hi).2⟩
 
 open Hydra.Usage
 

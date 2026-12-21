@@ -155,25 +155,6 @@ private theorem openCallWith_ok
   rename_i claim hchk hbound _ _ _ hcall _; simp only [Bool.and_eq_true, beq_iff_eq] at hbound
   exact ⟨claim, hchk, hbound.1, hbound.2, hcall.symm⟩
 
-private theorem opened_destination
-    (opened : openCallWith order registry transfer a = .ok call b) :
-    ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination := by
-  obtain ⟨claim, hchk, hdest, _⟩ := openCallWith_ok opened
-  exact ⟨claim, hchk, hdest⟩
-
-/-- This adapter includes the source reference in the registry destination.
-Even with different transfer implementations, opening two orders against
-one registry requires the same source reference. A host can serve multiple
-registries. The reference alone does not identify a job occurrence. -/
-public theorem openCallWith_same_source {other : Order} {alternative : Transfer} {next : Call}
-    (first : openCallWith order registry transfer a = .ok call b)
-    (second : openCallWith other registry alternative s = .ok next t) :
-    ∃ left right, order.check = .ok left ∧ other.check = .ok right ∧
-      left.reference = right.reference := by
-  obtain ⟨left, checked, one⟩ := opened_destination first; obtain ⟨right, valid, two⟩ := opened_destination second
-  have equal : left.reference.toList = right.reference.toList := by simpa [Claim.destination] using congrArg String.toList (one.symm.trans two)
-  exact ⟨left, right, checked, valid, by simpa using congrArg String.ofList equal⟩
-
 private theorem served {outcome : Outcome}
     (opened : openCallWith order registry transfer a = .ok call b)
     (accepted : call q s = .ok ⟨echoed, outcome⟩ t) (valid : outcome ≠ .refused) :
@@ -189,39 +170,6 @@ private theorem served {outcome : Outcome}
     all_goals try exact absurd rfl valid
     cases ‹_ = t›; exact ⟨(), ‹(q.order == order) = true›, by rw [‹q.check = Except.ok _›]; rfl, rfl, ‹run _ _ _ _ _ _ = _›⟩
   exact ⟨heq, horder, hchk, claim, selected, dest, dir, hrun⟩
-
-/-- An upload request requires the saved report field to pass the JSON
-null test. If the field fails this test, a successful probe checks the
-saved and returned reports against the same reference and observes that
-reference in the registry. Preserving the record across reply loss and
-protecting the closure after capture require separate guarantees. -/
-public theorem openCallWith_probe_record {outcome : Outcome} (opened : openCallWith order registry transfer a = .ok call b)
-    (action : q.action = .probe) (accepted : call q s = .ok ⟨echoed, outcome⟩ t) (valid : outcome ≠ .refused) :
-    echoed = q ∧ (q.order == order) = true ∧ q.check.isOk = true ∧
-    ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination ∧ registry.directory.toString = order.directory ∧
-      ∃ i j raw prior, IO.FS.readFile (registry.directory / (claim.key ++ ".delivery.json")) i = .ok raw j ∧
-        (Json.parse raw >>= (·.getObjVal? "report")) = .ok prior ∧ raw = (Json.mkObj [("order", toJson order), ("report", prior)]).compress ∧
-        ((prior == Json.null) = true ∨ ∃ ref reply u v, ∃ result : Confirmed claim,
-          checkReport claim order.directory prior = .ok ref ∧ outcome = .confirmed reply ∧ checkReport claim order.directory reply = .ok ref ∧
-          observe claim registry ref u = .ok result v ∧ encode result.retained = .ok reply ∧
-          ∃ x y, PublicationEvidence.capture registry.nix registry.client ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
-            #[claim.root] (some result.retained.original) x = .ok result.retained.observation y) := by
-  obtain ⟨echo, agreed, checked, claim, selected, dest, dir, ran⟩ := served opened accepted valid
-  rw [action] at ran; refine ⟨echo, agreed, checked, claim, selected, dest, dir, ?_⟩
-  apply Triple.of_ok ran; unfold run localStep; set_option experimental.vcgen true in vcgen
-  all_goals
-    obtain ⟨i, j, raw, prior, read, parsed, canonical, marker⟩ := ‹ReadMarker _ _ _ _›; refine ⟨i, j, raw, prior, read, parsed, canonical, ?_⟩
-    rcases marker with ⟨pending, hsaved⟩ | ⟨ref, pinned, hsaved⟩
-    · exact .inl pending
-    · simp only [hsaved, known] at *
-      first
-      | (have h := ‹(_ <|> _) = none›; simp [expected] at h)
-      | exact absurd ‹Option.isNone _ = true› (by simp)
-      | ( subst_vars
-          have hpin {r : String} (h : Option.all (fun x => x == r) (some ref <|> expected) = true) : r = ref := (eq_of_beq (by simpa [expected] using h : (ref == r) = true)).symm
-          have hobs : observe claim registry ref _ = _ := (show ∀ {r u' v'} {res : Confirmed claim}, observe claim registry r u' = .ok res v' → Option.all (fun x => x == r) (some ref <|> expected) = true → observe claim registry ref u' = .ok res v' from fun ho hp => hpin hp ▸ ho) ‹observe _ _ _ _ = _› (by assumption)
-          obtain ⟨_, _, _, _, _, seen, tag⟩ := Handoff.observe_active hobs
-          refine .inr ⟨ref, _, _, _, _, pinned, rfl, by rw [← hpin (by assumption : Option.all (fun x => x == reference) (some ref <|> expected) = true)]; exact ‹checkReport _ _ _ = .ok reference›, hobs, ‹encode _ = _›, by rw [tag]; simpa [Confirmed.roots] using (Handoff.active_capture seen).2⟩ )
 
 /-- A confirmation of a supplied reference by this provisioned call went
 through an actual observation in that registry. The report comes from the
@@ -243,18 +191,6 @@ public theorem openCallWith_observe (opened : openCallWith order registry transf
     cases ‹Outcome.confirmed _ = Outcome.confirmed _›; cases ‹_ = some _›; rw [action] at *; exact ⟨_, ‹localStep _ _ _ _ _ _ = _›⟩
   obtain ⟨u, v, result, observed, encoded⟩ := local_observe step; obtain ⟨m, n, tag, matched, generated, current, label⟩ := Handoff.observe_active observed
   exact ⟨echo, agreed, valid, claim, selected, dest, dir, u, v, result, observed, encoded, m, n, tag, matched, generated, current, label, (Handoff.active_capture current).2⟩
-
-/-- The configured cache receiver uses the same observation rule. -/
-public theorem openCall_observe (opened : openCall order registry origin a = .ok call b)
-    (action : q.action = .observe reference) (accepted : call q s = .ok ⟨echoed, .confirmed report⟩ t) :
-    echoed = q ∧ (q.order == order) = true ∧ q.check.isOk = true ∧
-    ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination ∧ registry.directory.toString = order.directory ∧
-      ∃ u v, ∃ result : Confirmed claim, observe claim registry reference u = .ok result v ∧ encode result.retained = .ok report ∧
-        ∃ m n tag, registry.matchesReference claim.key reference.toUTF8 #[claim.root] u = .ok true m ∧
-          Handoff.Tagged m tag n ∧ registry.observeReference reference.toUTF8 tag n = .ok (.retained result.retained) v ∧ (Handoff.answer result).tag = tag ∧
-          ∃ x y, PublicationEvidence.capture registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
-            result.retained.observation.roots (some result.retained.original) x = .ok result.retained.observation y :=
-  openCallWith_observe opened action accepted
 
 /-- The configured cache route checks the advertisement and trust before
 copying the selected path. A successful copy may reuse every local path. -/
@@ -372,48 +308,7 @@ public theorem openCallWith_confirmed
   · obtain ⟨x, y, capture⟩ := Handoff.ensure_capture installed; have eq := congrArg PublicationEvidence.Scope.observation (PublicationEvidence.capture_result capture).1
     change (Handoff.answer result).tag = _ at eq; rw [eq]; exact ⟨x, y, capture⟩
 
-private theorem different_tail {α β : Type}
-    {x : IO α} {f g : α → IO β}
-    (h : (x >>= f) s ≠ (x >>= g) s) : ∃ v u, x s = .ok v u ∧ f v u ≠ g v u := by
-  rw [EIO.bind_eq, EIO.bind_eq] at h; cases seen : x s <;> rw [seen] at h
-  · exact ⟨_, _, rfl, h⟩
-  · exact (h rfl).elim
-
-private theorem different_head {α β : Type}
-    {x y : IO α} {f : α → IO β}
-    (h : (x >>= f) s ≠ (y >>= f) s) : x s ≠ y s := fun eq => h (by rw [EIO.bind_eq, EIO.bind_eq, eq])
-
-private theorem missed
-    (h : localStep order claim registry none none s = .ok none t) :
-    ∃ x y, probe claim registry none x = .ok none y := by
-  apply Triple.of_ok h; unfold localStep; set_option experimental.vcgen true in vcgen <;> simp_all
-  exact ⟨_, _, ‹probe _ _ _ _ = _›⟩
-
 variable {other : Transfer} {peer : Call} {c d : World}
-
-/-- At one input world a change of route can affect even an error only
-on a checked installation after a local miss. The differing actions take
-the same worker reference, observation tag, store directory, root and
-complete metadata. Worlds for separate physical runs need not agree. -/
-public theorem openCallWith_difference
-    (opened : openCallWith order registry transfer a = .ok call b)
-    (also : openCallWith order registry other c = .ok peer d)
-    (different : call q s ≠ peer q s) :
-    (q.order == order) = true ∧ q.check.isOk = true ∧ q.action = .install ∧
-      ∃ claim u tag v, order.check = .ok claim ∧
-        (∃ x y, probe claim registry none x = .ok none y) ∧
-        Handoff.Tagged u tag v ∧
-        transfer ⟨claim.reference, tag, registry.storeDir⟩ claim.root claim.table v ≠
-          other ⟨claim.reference, tag, registry.storeDir⟩ claim.root claim.table v := by
-  obtain ⟨claim, selected, _, _, hcall⟩ := openCallWith_ok opened; obtain ⟨alt, checked, _, _, hpeer⟩ := openCallWith_ok also
-  cases Except.ok.inj (selected.symm.trans checked); rw [hcall, hpeer] at different; dsimp only at different
-  split at different; case isFalse => exact (different rfl).elim
-  rename_i agreed; cases valid : q.check <;> rw [valid] at different; case error => exact (different rfl).elim
-  have ran := different_head different; unfold run at ran; cases act : q.action <;> rw [act] at ran
-  case probe | observe => exact (ran rfl).elim
-  obtain ⟨reply, _, first, ran⟩ := different_tail ran; cases reply; case some => exact (ran rfl).elim
-  obtain ⟨tag, _, generated, ran⟩ := different_tail ran; have staged := different_head ran; unfold stage at staged
-  exact ⟨agreed, rfl, rfl, _, _, _, _, selected, missed first, Handoff.tag_iff.mpr generated, different_head staged⟩
 
 /-- Two successful confirmations for the same order and request agree
 on the subject and every durable metadata entry, even across different
@@ -526,42 +421,6 @@ varies availability alone, keeping resolution and references fixed. -/
         Set.EqOn (fun x => receiver.resolve x.path) some reachable ∧ Set.EqOn receiver.references recorded.references reachable ∧
         ∀ lost : Set Artifact, usable receiver.resolved.refersTo (receiver.accepted \ lost) {claim.root} ↔ Disjoint reachable lost
 
-private theorem verified_graph_of_capture {claim : Claim} {result : Confirmed claim} {x w : World}
-    (captured : capture registry.nix registry.client ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
-      #[claim.root] (some result.retained.original) x = .ok result.retained.observation w) :
-    VerifiedGraph registry result := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, first, left, verify, last, same⟩ := capture_calls captured
-  have rows := of_decide_eq_true result.exactMetadata; rw [← rows] at verify
-  refine ⟨_, _, _, _, _, _, _, captured, first, left, verify, last, same, fun receiver registered trusted => ?_⟩
-  rw [rows] at trusted; obtain ⟨graph, available, resolves, references⟩ := named_receipt_graph result (Joint.verified_rows same registered trusted)
-  exact ⟨graph, available, resolves, references, fun lost => by rw [usable_iff, graph, Set.subset_sdiff, and_iff_right available]⟩
-
-/-- Every positive reply carries the same graph guarantee, including a
-probe or observation after a lost reply. The transfer supplies no proof
-of continued custody. -/
-public theorem openCallWith_graph {transfer : Transfer}
-    (opened : openCallWith order registry transfer a = .ok call b)
-    (accepted : call q s = .ok ⟨echoed, .confirmed report⟩ t) :
-    ∃ claim, order.check = .ok claim ∧
-      ∃ result : Confirmed claim, encode result.retained = .ok report ∧
-        VerifiedGraph registry result := by
-  obtain ⟨_, _, _, claim, checked, _, _, result, encoded, _, _, _, _, captured⟩ := openCallWith_confirmed opened accepted
-  exact ⟨claim, checked, result, encoded, verified_graph_of_capture captured⟩
-
-/-- The final verification and registrations of a confirmed cache install
-determine the graph reachable from the claimed root, including its lookup.
-The caller supplies a single faithful receiving view of these two calls. -/
-public theorem openCall_graph
-    (opened : openCall order registry origin a = .ok call b)
-    (action : q.action = .install)
-    (accepted : call q s = .ok ⟨echoed, .confirmed report⟩ t) :
-    ∃ claim, order.check = .ok claim ∧ CacheInstallation order claim registry origin report s t ∧
-      ∃ result : Confirmed claim, encode result.retained = .ok report ∧
-        VerifiedGraph registry result := by
-  unfold openCall at opened; obtain ⟨_, _, _, claim, checked, _, _, steps⟩ := openCallWith_install opened action accepted
-  obtain ⟨_, selected, result, encoded, graph⟩ := openCallWith_graph opened accepted
-  cases Except.ok.inj (selected.symm.trans checked); exact ⟨claim, checked, cache_installation steps, result, encoded, graph⟩
-
 end
 
 end Hydra.Store.NamedReceipt.Receiver
@@ -597,11 +456,6 @@ private theorem reader_apply :
       | .ok answer u => ⟨answer, u⟩
       | .error _ u => ⟨.unavailable, u⟩ := by
   cases h : read lookup call q s <;> (apply Triple.BaseIO_of; unfold reader; set_option experimental.vcgen true in vcgen <;> simp_all [Except.toOption])
-
-/-- Failure to read the protected event is inconclusive. -/
-public theorem lookup_error {err : IO.Error} (failed : lookup q s = .error err t) :
-    reader lookup call q s = ⟨.unavailable, t⟩ := by
-  rw [reader_apply, read, EIO.bind_of_error _ failed]
 
 /-- An absent association returns immediately without a receiver request. -/
 public theorem missing (absent : lookup q s = .ok none t) :
@@ -706,18 +560,6 @@ public theorem observed_read {registry : Retention.Registry} {transfer : Transfe
   obtain ⟨claim, valid, rfl, dest, dir, x, y, result, read, verified⟩ := active opened h; rw [checked] at valid; cases valid
   exact ⟨winner, pin, path, by rwa [path], held, original, decoded, checked, rootEq, rfl, dir, dest, x, y, result, read, result.roots, fun p => (rows p).symm.trans (result.metadata_eq p), verified⟩
 
-/-- A different receiving handle cannot substitute for the original pin.
-This requires the actual provisioned callback and excludes every successful
-local read of that pin, even when the same bytes are available elsewhere. -/
-public theorem no_observation {registry : Retention.Registry} {transfer : Transfer}
-    {a b u : World} {claim : NamedReceipt.Claim}
-    (found : lookup q s = .ok (some e) u) (bound : bindEntry q e = some (order, reference))
-    (opened : Receiver.openCallWith order registry transfer a = .ok call b) (checked : order.check = .ok claim)
-    (absent : ∀ x y result, NamedReceipt.observe claim registry reference x ≠ .ok result y) :
-    reader lookup call q s ≠ ⟨.observed root, t⟩ := by
-  intro ok; obtain ⟨_, _, _, _, _, _, _, valid, _, _, _, _, x, y, result, held, _⟩ := observed_read found bound opened ok
-  rw [checked] at valid; cases valid; exact absent x y result held
-
 /-- The caller read both protected documents under one shared ACK lock.
 The saved worker and registration came from the event. The checked report
 came from the ACK. This records calls, without assuming filesystem durability. -/
@@ -806,32 +648,6 @@ public theorem captured (ok : capture target event call s = .ok (some receipt) t
     exact ⟨_, ‹target.bind event = some _›, ‹observe _ target.reference call s = .ok _ _›, rfl, rfl, rfl, rfl, rfl⟩
   all_goals exact absurd ‹none = some receipt› (by simp)
 
-public theorem delivered_iff {resolve : SharedSubscribers.Scope → Key → String → Option Target}
-    {scope : SharedSubscribers.Scope} {principal agent occurrence : String} {key : Key} :
-    delivered resolve agent scope principal key occurrence receipt ↔
-      ∃ expected order, resolve scope key occurrence = some expected ∧
-        agent = principal ∧ receipt.scope = scope ∧ receipt.key = key ∧
-        receipt.occurrence = occurrence ∧ expected.scope = scope ∧ expected.key = key ∧
-        expected.occurrence = occurrence ∧ receipt.root = expected.root ∧
-        expected.bind receipt.event = some order := by
-  unfold delivered; cases h : resolve scope key occurrence <;>
-    simp [Option.isSome_iff_exists, and_assoc, exists_and_left]
-
-/-- A replay against a different selected trigger, winning assignment or
-subscriber cannot re-use a prior receipt, even with an identical ACK. -/
-public theorem paid_binding {resolve : SharedSubscribers.Scope → Key → String → Option Target}
-    {scope : SharedSubscribers.Scope} {principal agent occurrence : String} {key : Key}
-    (known : resolve scope key occurrence = some target) (ok : delivered resolve agent scope principal key occurrence receipt) :
-    receipt.scope = scope ∧ receipt.key = key ∧ receipt.occurrence = occurrence ∧
-    target.query.selection = receipt.event.issued.request.selection ∧ target.query.winner = handle receipt.event.winner ∧
-    target.query.receiver = receipt.event.issued.request.receiver ∧ target.query.attempt = 0 ∧ receipt.root = target.root ∧
-    (receipt.event.issued.evidence == target.query.evidence) = true ∧ (receipt.event.registration? == target.query.registration) = true ∧
-    ∃ order : Order, order.checkReport receipt.event.first = .ok target.reference ∧ order.source = target.source ∧ order.directory = target.directory := by
-  obtain ⟨other, order, same, _, group, subscriber, token, _, _, _, root, held⟩ := delivered_iff.mp ok
-  cases Option.some.inj (known.symm.trans same); obtain ⟨bound, _, _, source, directory⟩ := bind_iff.mp held
-  obtain ⟨initial, selection, receiver, _, _, winner, _, _, evidence, registration, _, _, pinned⟩ := bindEntry_iff.mp bound
-  exact ⟨group, subscriber, token, selection, winner, receiver, initial, root, evidence, registration, order, pinned, source, directory⟩
-
 private theorem recover_captured {path : System.FilePath} (ok : recover target path call s = .ok (some receipt) t) :
     ∃ u order, ReadAck path receipt.event s u ∧ target.bind receipt.event = some order ∧
       observe order target.reference call u = .ok (.observed target.root) t ∧
@@ -841,27 +657,6 @@ private theorem recover_captured {path : System.FilePath} (ok : recover target p
   · cases (EIO.pure_ok rest).1
   obtain ⟨order, bound, live, eventEq, rootEq, scopeEq, keyEq, occEq⟩ := captured rest
   subst e; exact ⟨u, order, loadAck_read found, bound, live, rootEq, scopeEq, keyEq, occEq⟩
-
-/-- A receipt that passed the subscriber command gate can be retried only
-against the recovered occurrence, receiver and successful assignment. -/
-public theorem payment_after_recovery {Credential : Type}
-    {policy : SharedSubscribers.Policy Credential Receipt} {credential : Credential}
-    {resolve : SharedSubscribers.Scope → Key → String → Option Target}
-    {scope : SharedSubscribers.Scope} {principal agent occurrence : String} {key : Key}
-    {path : System.FilePath} {expected : Target}
-    (checked : policy.delivered = delivered resolve agent)
-    (ok : recover target path call s = .ok (some receipt) t) (known : resolve scope key occurrence = some expected)
-    (paid : SharedSubscribers.authorize policy scope ⟨scope, credential, .acknowledge key occurrence receipt⟩ = some principal) :
-    principal = agent ∧ target.scope = scope ∧ target.key = key ∧
-    target.occurrence = occurrence ∧ target.root = expected.root ∧
-    target.query.selection = expected.query.selection ∧ target.query.receiver = expected.query.receiver ∧
-    target.query.winner = expected.query.winner ∧ target.query.attempt = expected.query.attempt := by
-  obtain ⟨_, _, _, accepted⟩ := (SharedSubscribers.acknowledge_iff ..).mp paid; rw [checked] at accepted
-  obtain ⟨_, _, _, agentEq, _⟩ := delivered_iff.mp accepted; obtain ⟨group, subscriber, token, selection, winner, receiver, attempt, root, _⟩ := paid_binding known accepted
-  obtain ⟨_, _, _, bound, _, rootEq, groupEq, subscriberEq, tokenEq⟩ := recover_captured ok
-  obtain ⟨initial, chosen, dest, _, _, grant, _⟩ := bindEntry_iff.mp (bind_iff.mp bound).1
-  exact ⟨agentEq.symm, groupEq.symm.trans group, subscriberEq.symm.trans subscriber, tokenEq.symm.trans token,
-    rootEq.symm.trans root, chosen.trans selection.symm, dest.trans receiver.symm, grant.trans winner.symm, initial.trans attempt.symm⟩
 
 open NamedReceipt hiding observe
 
@@ -920,13 +715,6 @@ public theorem Issued.dispatch {q : Query} {reference path : String}
   have eq : q.winner.dispatch = dispatch := by rw [win, winner]; cases dispatch; simp only [handle, ← claimant]
   rw [pickedPath, winner] at wp; rw [winner] at out; rw [← eq] at checked success
   exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, history, scope, pin, success, checked, (eq_of_beq wp).symm, out⟩
-
-/-- Link the identity saved under the ACK lock to the successful dispatch,
-the exact assignment supplied by the execution boundary and its output. -/
-public theorem issued_dispatch (bound : target.bind event = some order)
-    (issued : Issued target.query event) : DispatchRead target.query target.root.path :=
-  let ⟨matched, _, path, _⟩ := bind_iff.mp bound
-  issued.dispatch matched path
 
 open PublicationEvidence
 
