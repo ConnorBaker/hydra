@@ -1,6 +1,6 @@
 import HydraElasticityPostgres.Managed
-import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Group
-import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
+import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
+import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import HydraRegistryPostgres.RealizationRegistration
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 

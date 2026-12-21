@@ -5,14 +5,32 @@ public import HydraWorkerRecovery.ReservationIdentity
 public import HydraWorker.ReservationScope.Core
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSql.Codec
+import HydraSqlApi.Reply
 import HydraSqlSQLite.Client
 import HydraWorkerRecoverySQLite.ReservationScope
+import Lean.Data.Json
 
 /-! Observe an existing queue without opening its provisioning or admission
 paths. The two database reads assume protected, stable file bindings.
 Copying a history copies its pins and never fences the previous writer. -/
 
-namespace Hydra.Controller.DurableQueue.Pins
+namespace Hydra.Controller.DurableQueue
+
+private def ensure (ok : Bool) (message : String) : IO Unit :=
+  unless ok do throw (IO.userError message)
+
+private def resolveSQLite (configured : Option System.FilePath) (message : String) : IO System.FilePath := do
+  let some path ← configured.elim (return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
+      (pure ∘ some) | throw (IO.userError message)
+  return path
+
+private def readJsonFile [Lean.FromJson α] (file : System.FilePath) : IO α := do
+  IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file) >>= Lean.fromJson?)
+
+private def checkAbsPaths (paths : Array System.FilePath) (message : String) : IO Unit :=
+  ensure (paths.all fun p => p.isAbsolute && !p.toString.contains '\x00') message
+
+namespace Pins
 
 open Hydra.Completion Hydra.Agent.ReservationScope Lean
 
@@ -20,8 +38,7 @@ open Hydra.Completion Hydra.Agent.ReservationScope Lean
 private def sourceQuery : String := "
   SELECT lower(hex(s.evaluation)) || ':' || lower(hex(s.realization)) || ':' ||
          CASE WHEN p.singleton IS NULL THEN '-' ELSE lower(hex(p.identity)) END
-    FROM hydra_queue_registration_identity AS s
-    LEFT JOIN hydra_queue_ledger_pin AS p USING (singleton)
+    FROM hydra_queue_registration_identity AS s LEFT JOIN hydra_queue_ledger_pin AS p USING (singleton)
     WHERE s.singleton = 1 AND s.evaluation <> s.realization
       AND typeof(s.evaluation) = 'blob' AND length(s.evaluation) = 32
       AND typeof(s.realization) = 'blob' AND length(s.realization) = 32
@@ -37,8 +54,7 @@ private def sourceMatches (expected : String) : String :=
 private def provisioned (observed expected : String) (first last : Int) : String := s!"
     ({sourceMatches observed} OR {sourceMatches expected})
     AND (SELECT journal_mode FROM pragma_journal_mode) = 'delete'
-    AND EXISTS (SELECT 1 FROM hydra_realization_range
-      WHERE singleton = 1 AND first_request = {first} AND last_request = {last})"
+    AND EXISTS (SELECT 1 FROM hydra_realization_range WHERE singleton = 1 AND first_request = {first} AND last_request = {last})"
 
 -- Check the full registration source inside each transaction. A missing
 -- singleton yields NULL and fails the guard. A copy retaining all three
@@ -49,15 +65,13 @@ private def sourceGuard (condition : String) : String := s!"
 
 private def ledger (pool : String) (limits : Array ResourceReservation.Limit) : IO String := do
   let name ← Sql.encodeDispatchDescriptor pool
-  let rows := ResourceReservedSQLite.pairs (limits.map fun limit => (limit.name, limit.maximum))
+  let rows := ResourceReservedSQLite.pairs (limits.map fun l => (l.name, l.maximum))
   return s!"
     BEGIN;
     WITH configured(name, capacity) AS ({rows})
     SELECT lower(hex(b.evaluation)) || ':' || lower(hex(b.realization))
-      FROM hydra_queue_registration_binding b
-      JOIN hydra_queue_capacity_mode m USING (singleton)
-      JOIN hydra_resource_reserved_scope p USING (singleton)
-      JOIN hydra_resource_reserved_lineage l USING (singleton)
+      FROM hydra_queue_registration_binding b JOIN hydra_queue_capacity_mode m USING (singleton)
+      JOIN hydra_resource_reserved_scope p USING (singleton) JOIN hydra_resource_reserved_lineage l USING (singleton)
       JOIN hydra_resource_worker_scope r USING (singleton)
       WHERE b.singleton = 1 AND m.mode = 'named' AND p.name = X'{name}'
         AND typeof(b.evaluation) = 'blob' AND typeof(b.realization) = 'blob'
@@ -83,9 +97,7 @@ public def decode (registrations observation : String) : Option Hydra.Agent.Rese
 private def readBound (sqlite registrations database : System.FilePath) (pool : String)
     (limits : Array ResourceReservation.Limit) : IO (Hydra.Agent.ReservationIdentity × String × String) := do
   IO.ofExcept (ResourceReservedSQLite.validateLimits pool limits)
-  unless [sqlite, registrations, database].all
-      (fun path => path.isAbsolute && !path.toString.contains '\x00') do
-    throw (IO.userError "expected absolute SQLite, registrations and ledger paths")
+  checkAbsPaths #[sqlite, registrations, database] "expected absolute SQLite, registrations and ledger paths"
   let registrations ← Sql.readOnlySQLite sqlite registrations source
   let observation ← Sql.readOnlySQLite sqlite database (← ledger pool limits)
   let some identity := decode registrations observation
@@ -99,4 +111,6 @@ public def readAt (sqlite registrations database : System.FilePath) (pool : Stri
     (limits : Array ResourceReservation.Limit) : IO Hydra.Agent.ReservationIdentity :=
   Prod.fst <$> readBound sqlite registrations database pool limits
 
-end Hydra.Controller.DurableQueue.Pins
+end Pins
+
+end Hydra.Controller.DurableQueue

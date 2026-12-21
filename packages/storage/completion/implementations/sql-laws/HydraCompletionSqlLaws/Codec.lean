@@ -3,7 +3,6 @@ module
 public import HydraCompletionSql.Codec
 public import HydraCompletionSql.RouteObservation
 public import HydraCompletionPromotion.Route
-public import HydraCompletionSql.PromotionJson
 public import HydraCompletionApi.Completion
 public import HydraCompletionApi.GrantRecovery
 public import HydraSqlApi.Batch

@@ -7,8 +7,8 @@ public import HydraQueue.Directory.ExecutorDirectory
 public import HydraDirectoryPostgres.ExecutorDirectory
 public import HydraElasticity.WarmPool.Host
 public import HydraElasticitySystemd.WarmPool
-public import HydraElasticityPostgres.Managed.Intake.Lease
-public import HydraElasticityPostgres.Managed.Registration
+public import HydraElasticityPostgres.Managed.Intake
+public import HydraElasticityPostgres.Managed
 public import HydraNixExecution.LaunchScope
 public import HydraNixExecution.NativeResult
 public import HydraPlacement.Snapshot
@@ -16,7 +16,7 @@ public import HydraPlacementRpc.RemotePlanner
 public import HydraQueue.NamedRealizationConsumer.Route
 public import HydraQueueNix.DurableQueue.RealizationEligibility
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
-public import HydraQueuePostgres.RegistrationAdmission.Identity
+public import HydraQueuePostgres.RegistrationAdmission
 public import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 public import HydraSqlPostgres.Service
 public import HydraTransport.Grpc

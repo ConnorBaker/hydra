@@ -65,12 +65,19 @@ public inductive ReplayObstacle where
   /-- The next pass can resume a verified prefix. -/
   | progress (shard : String) (checked : ReplayCheckpoint.Progress)
 
-private def replayWithinM [DecidableEq Event] [DecidableEq Outcome]
+/-- Resolve and read the whole terminal journal named by the assigned worker.
+The trusted resolver attaches its configured authority. The paging interface
+requires the provisioned attempt and source on each page. `complete` checks the
+outcome and full reports, including diagnostics, and may retain extra evidence
+from these same rows. `project` normalizes every positive observation. A
+bounded read requests at most one row beyond the available budget to detect
+exhaustion even when the next page has no terminal marker. -/
+public def replayWithin [DecidableEq Event] [DecidableEq Outcome]
     (resolve : Identity → IO (Option (Reader ByteArray Event Outcome)))
     (parent : Parent) (obligation : Obligation) (assignment : Assignment) (limit : Nat)
     (complete : Array Event → Outcome → Option Evidence) (project : Event → Option (List String × String))
     (maxReports : Option Nat := none) :
-    ExceptT ReplayObstacle IO (ChildReplay × Evidence) := do
+    IO (Except ReplayObstacle (ChildReplay × Evidence)) := ExceptT.run do
   let .ok identity := Identity.parse assignment.worker | throw .uncertified
   let some source := identity.source | throw .uncertified
   let some reader ← resolve identity | throw .uncertified
@@ -93,21 +100,6 @@ private def replayWithinM [DecidableEq Event] [DecidableEq Outcome]
         cursor.next⟩, positives⟩, checked)
     if progress.reports.isEmpty then throw .uncertified
   throw .uncertified
-
-/-- Resolve and read the whole terminal journal named by the assigned worker.
-The trusted resolver attaches its configured authority. The paging interface
-requires the provisioned attempt and source on each page. `complete` checks the
-outcome and full reports, including diagnostics, and may retain extra evidence
-from these same rows. `project` normalizes every positive observation. A
-bounded read requests at most one row beyond the available budget to detect
-exhaustion even when the next page has no terminal marker. -/
-public def replayWithin [DecidableEq Event] [DecidableEq Outcome]
-    (resolve : Identity → IO (Option (Reader ByteArray Event Outcome)))
-    (parent : Parent) (obligation : Obligation) (assignment : Assignment) (limit : Nat)
-    (complete : Array Event → Outcome → Option Evidence) (project : Event → Option (List String × String))
-    (maxReports : Option Nat := none) :
-    IO (Except ReplayObstacle (ChildReplay × Evidence)) :=
-  (replayWithinM resolve parent obligation assignment limit complete project maxReports).run
 
 /-- Obtain a checked witness when the caller needs only successful evidence. -/
 public def replayWith [DecidableEq Event] [DecidableEq Outcome]
@@ -242,13 +234,10 @@ public structure Store where
 private def observeWith (read : String → IO String) (roster : Option Ledger.Roster) (parent : String) :
     IO (Option Observation) := do
   let key := blob parent
-  let answer ← read s!"
-    WITH frontier(value) AS ({SQLite.snapshotSql parent})
+  let answer ← read s!"WITH frontier(value) AS ({SQLite.snapshotSql parent})
     SELECT CASE WHEN {SQLite.matchesRoster parent roster} THEN json_object(
-      'frontier', json(frontier.value),
-      'canonical', json(({SQLite.reportInventorySql parent})),
-      'physical', json((
-        SELECT json_group_array(json(CAST(report AS TEXT)) ORDER BY shard, epoch, worker, ordinal)
+      'frontier', json(frontier.value), 'canonical', json(({SQLite.reportInventorySql parent})),
+      'physical', json((SELECT json_group_array(json(CAST(report AS TEXT)) ORDER BY shard, epoch, worker, ordinal)
         FROM hydra_shard_report_receipts WHERE parent = {key})),
       'receipt', json((SELECT CAST(receipt AS TEXT) FROM hydra_shard_seals WHERE parent = {key})))
     ELSE 'mismatch' END FROM frontier;"
@@ -259,19 +248,6 @@ private def observeWith (read : String → IO String) (roster : Option Ledger.Ro
     unless receipt.parent = observation.frontier.parent do
       throw (IO.userError "seal does not match the retained parent binding")
   return some observation
-
-private structure StoreEnv where
-  executable : System.FilePath
-  database : System.FilePath
-  roster : Option Ledger.Roster
-
-private def observeM (parent : String) : ReaderT StoreEnv IO (Option Observation) := do
-  let env ← read
-  observeWith (fun sql => query env.executable env.database sql) env.roster parent
-
-private def observe (executable database : System.FilePath) (roster : Option Ledger.Roster) (parent : String) :
-    IO (Option Observation) :=
-  (observeM parent).run ⟨executable, database, roster⟩
 
 /-- Observe a parent through a read-only connection to an existing database.
 No registry initialization, seal or receipt replay takes place. -/
@@ -318,59 +294,48 @@ public def Observation.certify (observation : Observation) (coverage : Coverage)
     return ⟨coverage.evidence, citations⟩
   else none
 
-private def commitM (observation : Observation) (outcome : Outcome) : ReaderT StoreEnv IO Result := do
-  let env ← read
+private def commitResult (executable database : System.FilePath) (roster : Option Ledger.Roster)
+    (observation : Observation) (outcome : Outcome) : IO Result := do
   let parent := observation.frontier.parent
   let key := blob parent.id
   let receipt : Receipt := ⟨parent, outcome⟩
   let expectsAbandonment := match outcome with | .partialFailure => 1 | _ => 0
   -- A terminal frontier cannot be extended or publish fresh physical reports.
   -- Compare its shape and inventories again in the same write transaction as the seal.
-  let answer ← query env.executable env.database s!"
-    BEGIN IMMEDIATE;
-    INSERT INTO hydra_shard_seals (parent, receipt)
-    SELECT p.parent, {blob receipt} FROM hydra_shard_parents AS p
-    WHERE p.parent = {key} AND p.description = {blob parent} AND {SQLite.matchesRoster parent.id env.roster}
+  let answer ← query executable database s!"BEGIN IMMEDIATE;
+    INSERT INTO hydra_shard_seals (parent, receipt) SELECT p.parent, {blob receipt} FROM hydra_shard_parents AS p
+    WHERE p.parent = {key} AND p.description = {blob parent} AND {SQLite.matchesRoster parent.id roster}
       AND NOT EXISTS (SELECT 1 FROM hydra_shard_obligations WHERE parent = p.parent AND terminal IS NULL)
-      AND (SELECT count(*) FROM hydra_shard_obligations WHERE parent = p.parent)
-        = {observation.frontier.entries.size}
-      AND (SELECT count(*) FROM hydra_shard_reports WHERE parent = p.parent)
-        = {observation.canonical.size}
-      AND (SELECT count(*) FROM hydra_shard_report_receipts WHERE parent = p.parent)
-        = {observation.physical.size}
+      AND (SELECT count(*) FROM hydra_shard_obligations WHERE parent = p.parent) = {observation.frontier.entries.size}
+      AND (SELECT count(*) FROM hydra_shard_reports WHERE parent = p.parent) = {observation.canonical.size}
+      AND (SELECT count(*) FROM hydra_shard_report_receipts WHERE parent = p.parent) = {observation.physical.size}
       AND EXISTS (SELECT 1 FROM hydra_shard_obligations AS o JOIN hydra_shard_receipts AS r
-        ON r.parent = o.parent AND r.operation = o.terminal
-        WHERE o.parent = p.parent AND r.result = 'abandoned') = {expectsAbandonment}
+        ON r.parent = o.parent AND r.operation = o.terminal WHERE o.parent = p.parent AND r.result = 'abandoned') = {expectsAbandonment}
     ON CONFLICT (parent) DO NOTHING;
-    SELECT json_array(changes() = 1, json(CAST(receipt AS TEXT)))
-      FROM hydra_shard_seals WHERE parent = {key} AND {SQLite.matchesRoster parent.id env.roster};
+    SELECT json_array(changes() = 1, json(CAST(receipt AS TEXT))) FROM hydra_shard_seals WHERE parent = {key} AND {SQLite.matchesRoster parent.id roster};
     COMMIT;"
   if answer.isEmpty then return .notReady
   let (inserted, retained) ← decode (α := Nat × Receipt) answer
-  unless retained.parent = parent do
-    throw (IO.userError "seal does not match the requested parent binding")
+  unless retained.parent = parent do throw (IO.userError "seal does not match the requested parent binding")
   return if inserted == 1 then .sealed retained else .replayed retained
 
-private def closeParentM (check : CheckDecision) (parent : Parent) : ReaderT StoreEnv IO Result := do
-  let some view ← observeM parent.id | return .unknownParent
+private def closeParent (executable database : System.FilePath) (roster : Option Ledger.Roster)
+    (check : CheckDecision) (parent : Parent) : IO Result := do
+  let some view ← observeWith (query executable database) roster parent.id | return .unknownParent
   unless view.frontier.parent = parent do return .conflict
   if let some prior := view.receipt then return .replayed prior
   if view.frontier.entries.any (·.terminal.isNone) then return .notReady
-  if view.frontier.entries.any isAbandoned then return ← commitM view .partialFailure
+  if view.frontier.entries.any isAbandoned then return ← commitResult executable database roster view .partialFailure
   match ← check view with
   | .pending => return .uncertified
   | .replayBudgetExceeded detail => return .replayBudgetExceeded detail
   | .replayProgress shard checked => return .replayProgress shard checked
   | .covered coverage =>
     let some certified := view.certify coverage | return .uncertified
-    commitM view (.succeeded certified)
+    commitResult executable database roster view (.succeeded certified)
   | .unsatisfied reason children =>
     let some verified := view.certify ⟨reason, children⟩ | return .uncertified
-    commitM view (.unsatisfied reason verified.children)
-
-private def closeParent (executable database : System.FilePath) (roster : Option Ledger.Roster) (check : CheckDecision) (parent : Parent) :
-    IO Result :=
-  (closeParentM check parent).run ⟨executable, database, roster⟩
+    commitResult executable database roster view (.unsatisfied reason verified.children)
 
 /-- Open an adapter for coverage and final eligibility decisions on an existing
 registry. The checker can read independent journals without holding the write
@@ -380,7 +345,7 @@ first to install the roster tables. Keep earlier writer binaries fenced. -/
 public def openDecisionStore (executable database : System.FilePath) (check : CheckDecision)
     (roster : Option Ledger.Roster := none) : IO Store := do
   let database ← absoluteDatabasePath database
-  return ⟨closeParent executable database roster check, observe executable database roster⟩
+  return ⟨closeParent executable database roster check, observeWith (query executable database) roster⟩
 
 /-- Open an adapter for policies that determine coverage or leave the request
 open. The database must have been initialized by `SQLite.openRegistry`. -/

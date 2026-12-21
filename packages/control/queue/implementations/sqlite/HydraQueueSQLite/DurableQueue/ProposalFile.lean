@@ -32,16 +32,14 @@ public def writer (directory : System.FilePath) (scope : ProposalBatch.Scope) : 
     if data.utf8ByteSize ≤ limit then handle.putStr data
     handle.flush
     IO.FS.rename temporary (path directory)
-  catch e =>
-    IO.FS.removeFile temporary
-    throw e
+  catch e => IO.FS.removeFile temporary; throw e
 
 private def decode (scope : ProposalBatch.Scope) (bytes : ByteArray) : Option Batch := do
   guard (bytes.size ≤ limit)
   let text ← String.fromUTF8? bytes
   let batch : Batch ← ((Json.parse text).bind fromJson?).toOption
   guard (batch.scope = scope ∧ batch.token.length = 32 ∧ batch.rows.size ≤ 1024)
-  guard (batch.token.toList.all fun c => "0123456789abcdef".toList.contains c)
+  guard (batch.token.toList.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f'))
   guard (!batch.rows.isEmpty && (toJson batch).compress == text)
   let mut seen : Std.HashSet (UInt64 × UInt64) := {}
   for row in batch.rows do
@@ -54,9 +52,7 @@ private def decode (scope : ProposalBatch.Scope) (bytes : ByteArray) : Option Ba
 the independent grant and registration observations available. -/
 public def reader (directory : System.FilePath) : Reader := fun scope => do
   unless directory.isAbsolute do return none
-  try
-    IO.FS.withFile (path directory) .read fun handle => do
-      return decode scope (← handle.read (limit + 1).toUSize)
+  try IO.FS.withFile (path directory) .read fun h => decode scope <$> h.read (limit + 1).toUSize
   catch _ => return none
 
 end Hydra.Controller.DurableQueue.ProposalFile

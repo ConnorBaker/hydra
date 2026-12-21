@@ -1,6 +1,5 @@
 module
 
-public import HydraNotificationsPostgres.Refinement
 public import HydraNotificationsPostgres.Postgres
 public import HydraNotificationsJson.Recovery
 public import HydraFoundationProof.WP
@@ -9,7 +8,6 @@ import all HydraNotifications.Notifications
 import HydraNotificationsLaws.Notifications
 import all HydraNotificationsJson.Recovery
 import all HydraSqlApi.Batch
-import all HydraNotificationsPostgres.Refinement
 public import HydraNotificationsJsonLaws.Recovery
 
 namespace Hydra.Controller.Notifications.Postgres

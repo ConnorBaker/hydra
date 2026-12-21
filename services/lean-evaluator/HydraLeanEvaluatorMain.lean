@@ -2,7 +2,7 @@ module
 
 import HydraFoundation.Cli
 import HydraEvaluationNixCache.Profiles
-import HydraEvaluationPostgres.Protected.Reads
+import HydraEvaluationPostgres.Protected
 import HydraEvaluationSQLite.DerivationPublication.Repair
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start

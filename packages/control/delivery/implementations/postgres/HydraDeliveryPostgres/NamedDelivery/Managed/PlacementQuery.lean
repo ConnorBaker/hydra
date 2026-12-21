@@ -1,8 +1,7 @@
 module
 
 public import HydraDeliveryNix.NamedDelivery.Publication.Managed
-public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
-import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
+public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 
 namespace Hydra.Controller.NamedDelivery.Postgres.Managed
 

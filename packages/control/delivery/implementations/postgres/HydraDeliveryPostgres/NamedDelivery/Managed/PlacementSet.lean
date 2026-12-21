@@ -1,7 +1,7 @@
 module
 
 public import HydraDeliveryPostgres.NamedDelivery.Managed
-public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
+public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 
 /-! Issuer-side observation of a successful placement and its retired
 execution. The caller authenticates the selected intent and key. The

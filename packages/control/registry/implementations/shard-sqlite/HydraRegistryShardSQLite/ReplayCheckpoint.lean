@@ -69,12 +69,8 @@ private structure Bound where
 
 private def schema : String := r#"
 CREATE TABLE IF NOT EXISTS hydra_shard_replay_checkpoints (
-  parent BLOB NOT NULL,
-  shard BLOB NOT NULL,
-  binding BLOB NOT NULL,
-  next TEXT NOT NULL,
-  PRIMARY KEY (parent, shard),
-  FOREIGN KEY (parent, shard) REFERENCES hydra_shard_obligations(parent, shard)
+  parent BLOB NOT NULL, shard BLOB NOT NULL, binding BLOB NOT NULL, next TEXT NOT NULL,
+  PRIMARY KEY (parent, shard), FOREIGN KEY (parent, shard) REFERENCES hydra_shard_obligations(parent, shard)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS hydra_shard_replay_ordinals ON hydra_shard_report_receipts
   (parent, shard, epoch, worker, length(ordinal), ordinal);"#
@@ -126,13 +122,11 @@ private def matchesLedger : String :=
 -- and terminal. Reconcile that observation before reusing any progress,
 -- including a completed checkpoint that will not read a further page.
 private def load (store : Store) (binding : Bound) (probe : Array Report) : IO (Option Nat) := do
-  let result ← query store.executable store.database s!"
-    BEGIN;
+  let result ← query store.executable store.database s!"BEGIN;
     {stagePage binding.request 0 (min 1 binding.count) probe}
     SELECT CASE WHEN {matchesLedger} THEN COALESCE((
       SELECT CASE WHEN binding = {blob binding} THEN next ELSE 'mismatch' END
-      FROM hydra_shard_replay_checkpoints WHERE {atRequest binding.request}
-    ), '0') ELSE 'mismatch' END;
+      FROM hydra_shard_replay_checkpoints WHERE {atRequest binding.request}), '0') ELSE 'mismatch' END;
     COMMIT;"
   return result.toNat?
 
@@ -140,23 +134,17 @@ private def advance (store : Store) (binding : Bound) (start next : Nat) (positi
     IO Bool := do
   let request := binding.request
   let parent := blob request.parent.id
-  let shard := blob request.obligation.id
-  let activeBinding := blob binding
   let original := atAssignment request
-  let result ← query store.executable store.database s!"
-    BEGIN IMMEDIATE;
+  let result ← query store.executable store.database s!"BEGIN IMMEDIATE;
     {stagePage request start next positives}
     INSERT INTO hydra_shard_replay_checkpoints (parent, shard, binding, next)
-      SELECT {parent}, {shard}, {activeBinding}, '{next}'
-      WHERE EXISTS (SELECT 1 FROM hydra_shard_parents
-        WHERE parent = {parent} AND description = {blob request.parent})
+      SELECT {parent}, {blob request.obligation.id}, {blob binding}, '{next}'
+      WHERE EXISTS (SELECT 1 FROM hydra_shard_parents WHERE parent = {parent} AND description = {blob request.parent})
       AND EXISTS (SELECT 1 FROM hydra_shard_obligations WHERE {original} AND scope = {blob request.obligation.scope}
         AND terminal IN (SELECT operation FROM hydra_shard_receipts
           WHERE parent = {parent} AND result = 'settled' AND request = {blob request.settlement}))
-      AND NOT EXISTS (SELECT 1 FROM hydra_shard_report_receipts
-        WHERE {original} AND (length(ordinal), ordinal) >= {ordinalKey binding.count})
-      AND {matchesLedger}
-      AND COALESCE((SELECT next FROM hydra_shard_replay_checkpoints WHERE {atRequest request}), '0') = '{start}'
+      AND NOT EXISTS (SELECT 1 FROM hydra_shard_report_receipts WHERE {original} AND (length(ordinal), ordinal) >= {ordinalKey binding.count})
+      AND {matchesLedger} AND COALESCE((SELECT next FROM hydra_shard_replay_checkpoints WHERE {atRequest request}), '0') = '{start}'
       ON CONFLICT (parent, shard) DO UPDATE SET next = excluded.next
         WHERE hydra_shard_replay_checkpoints.binding = excluded.binding;
     SELECT changes();

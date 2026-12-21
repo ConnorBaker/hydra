@@ -11,13 +11,10 @@ authenticated managed fleet, with protected histories at both endpoints. -/
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.ManagedWarm
 
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoint
-
 open RealizationHandoff (SelectedIntent)
-
 open Lean (toJson)
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
-
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
 /-- One source-bound reservation history. -/
@@ -56,28 +53,21 @@ public structure Transfer (grouped : Bool) where
 
 /-- Existing single-worker policy and wire encoding. -/
 public abbrev Link := Transfer false
-
 /-- Ordered alternatives in a dedicated managed pool. -/
 public abbrev GroupLink := Transfer true
 
-private def Transfer.tx (l : Transfer grouped) :=
-  Early.ledger l.evaluator.source l.evaluator.writer l.evaluator.config
-
+private def Transfer.tx (l : Transfer grouped) := Early.ledger l.evaluator.source l.evaluator.writer l.evaluator.config
 private def Transfer.target (l : Transfer grouped) :=
   PostgresAdmission.Identity.scope l.destination.source l.destination.writer l.destination.config .managedWarm
-
 private def Transfer.policy (l : Transfer grouped) : Scope :=
   let e := l.evaluator
   let fromKey := (PostgresAdmission.Identity.scope e.source e.writer e.config).identity
   let bytes := match grouped, l with
-    | false, link =>
-      let target := (link.target.identity, link.route.history, link.route.scope, link.route.claimant)
-      toJson ("managed-first-report-v1", fromKey, target, link.rule)
-    | true, link =>
-      let target := (link.target.identity, link.route.history, link.route.scope)
-      toJson ("managed-first-report-group-v2", fromKey, target, link.rule)
+    | false, link => toJson ("managed-first-report-v1", fromKey,
+        (link.target.identity, link.route.history, link.route.scope, link.route.claimant), link.rule)
+    | true, link => toJson ("managed-first-report-group-v2", fromKey,
+        (link.target.identity, link.route.history, link.route.scope), link.rule)
   ⟨e.config.pin, e.config.pool, e.config.limits, .ordinary, bytes.compress.toUTF8⟩
-
 private def Transfer.verify (l : Link) : IO Unit := do
   let #[offer] := l.rule.placements | throw (IO.userError "expected one warm placement")
   unless JournalAuthority.valid l.rule.authority && Profiles.validKey l.rule.profile &&
@@ -102,27 +92,20 @@ its firstEvaluation field contains the claimant and charged descriptor. -/
 public def classify (l : Transfer grouped) (render : Render) (g : Grant) (page : Page) :
     Except String SelectedIntent := do
   let item ← Early.classifyAt page.start g l.rule render page
-  let some text := String.fromUTF8? item.evidence | throw "invalid warm citation"
-  let citation ← Lean.Json.parse text
+  let citation ← Lean.Json.parse (← PostgresSql.decodeUtf8 "invalid warm citation" item.evidence)
   let parent := toJson (Hydra.Sql.encodeBlob l.policy.policy, g.call.key.request, g.call.key.generation)
   return {item with evidence := (citation.setObjVal! "managedEvaluation" parent).compress.toUTF8}
 
-private def prepare (l : Link) (g : Grant) {id : JournalAuthority.Id} (route : Protected ε id) :
-    IO Descriptor := do
+private def prepare (l : Link) (g : Grant) {id : JournalAuthority.Id} (route : Protected ε id) : IO Descriptor := do
   l.verify
   let e := l.evaluator
   Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route
 
 local notation "Offer" => LiveAdmission.Placement UInt64 UInt64 String
-
-private def proposal (key : Key) (offer : Offer) : Call :=
-  ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
-
-private def expected (item : SelectedIntent) (offer : Offer) : PostgresAdmission.Expected :=
-  ⟨.realization item, offer.id, offer.worker⟩
-
-private def writer (l : Link) := PostgresAdmission.Identity.ledger l.destination.writer l.target
-
+private def proposal (key : Key) (offer : Offer) : Call := ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩
+private def expected (item : SelectedIntent) (offer : Offer) : PostgresAdmission.Expected := ⟨.realization item, offer.id, offer.worker⟩
+private def writer (l : Link) :=
+  PostgresAdmission.Identity.scopedLedger l.destination.source l.destination.writer l.destination.config .managedWarm
 private def check (l : Link) (child : Call) (original : PostgresAdmission.Expected) : IO Unit := do
   let read := PostgresAdmission.Identity.read l.destination.source l.destination.config
   unless (← PostgresAdmission.Enrollment.recover (writer l) l.target child) = some original do
@@ -130,12 +113,10 @@ private def check (l : Link) (child : Call) (original : PostgresAdmission.Expect
   unless ← PostgresEnrollment.check (PostgresAdmission.atKey read child) l.target.binding
       l.target.limits original.entry original.id original.worker child do
     throw (IO.userError "changed managed registration")
-
 private def lastPage (work : Descriptor) (snapshot : Snapshot) : Except String Page := do
   let [(ordinal, bytes)] := snapshot.rows | throw "missing original report"
   unless snapshot.position.next == ordinal + 1 do throw "unconfirmed report"
-  let row ← IetsJournal.decodeReport bytes
-  return ⟨work.attempt, work.source, ordinal, #[⟨ordinal, row⟩], snapshot.position.terminal⟩
+  return ⟨work.attempt, work.source, ordinal, #[⟨ordinal, ← IetsJournal.decodeReport bytes⟩], snapshot.position.terminal⟩
 
 /-- Recover by child key without polling the producer, registering another
 child or inserting a missing enrollment. Reconstruct the proposal from the
@@ -143,10 +124,8 @@ last retained raw row on the grant-bound checkpoint. -/
 public def recover (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) (key : Key) : IO (SelectedIntent × Call) := do
   let work ← prepare l g route
-  let sql ← IO.ofExcept (latestStatement l.policy g)
-  let snapshot ← IO.ofExcept (parse (← l.tx sql true))
-  let page ← IO.ofExcept (lastPage work snapshot)
-  let item ← IO.ofExcept (classify l render g page)
+  let snapshot ← IO.ofExcept (parse (← l.tx (← IO.ofExcept (latestStatement l.policy g)) true))
+  let item ← IO.ofExcept (classify l render g (← IO.ofExcept (lastPage work snapshot)))
   let offer ← Early.validateOffer l.destination.config l.rule item
   let child := proposal key offer
   check l child (expected item offer)
@@ -154,38 +133,29 @@ public def recover (l : Link) (render : Render) (g : Grant) {id : JournalAuthori
 
 private def inventory (l : Transfer grouped) (work : Descriptor) :=
   let d := l.destination
-  PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read d.source d.config)
-    work.attempt
+  PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read d.source d.config) work.attempt
 
 /-- Recover the single registered selection matching the latest report row. -/
 public def registeredSelection (l : Transfer grouped) (render : Render) (g : Grant)
-    (work : Descriptor) (snapshot : Snapshot) (missingMsg changedMsg : String) :
-    IO (SelectedIntent × Key) := do
-  let page ← IO.ofExcept (lastPage work snapshot)
-  let item ← IO.ofExcept (classify l render g page)
+    (work : Descriptor) (snapshot : Snapshot) (missingMsg changedMsg : String) : IO (SelectedIntent × Key) := do
+  let item ← IO.ofExcept (classify l render g (← IO.ofExcept (lastPage work snapshot)))
   let [(saved, key)] := (← inventory l work).toList | throw (IO.userError missingMsg)
   unless saved = item do throw (IO.userError changedMsg)
   return (item, key)
 
-/-- Recheck the first occurrence by raw bytes and ordinal, including a
-second point read independent of the name index. -/
 private def prior (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position) (name : List String) :
     IO (Option (Journal.ReportAt (Iets.Report × String))) := do
-  let sql ← IO.ofExcept (priorStatement l.policy g name)
-  let snapshot ← IO.ofExcept (parse (← l.tx sql true))
+  let snapshot ← IO.ofExcept (parse (← l.tx (← IO.ofExcept (priorStatement l.policy g name)) true))
   unless snapshot.position = p do throw (IO.userError "changed report frontier")
   if snapshot.rows.isEmpty then return none
   let [(ordinal, bytes)] := snapshot.rows | throw (IO.userError "ambiguous prior report")
   let event ← IO.ofExcept (IetsJournal.decodeReport bytes)
   unless ordinal < p.next && event.1.name == name do throw (IO.userError "crossed report index")
   let row := Journal.ReportAt.mk ordinal event
-  let page : Page := ⟨work.attempt, work.source, ordinal, #[row], none⟩
-  unless (← readback l.tx l.policy g ⟨⟨ordinal, none⟩, page⟩) = some p do
+  unless (← readback l.tx l.policy g ⟨⟨ordinal, none⟩, ⟨work.attempt, work.source, ordinal, #[row], none⟩⟩) = some p do
     throw (IO.userError "changed prior report")
   return some row
 
-/-- Preserve the first accepted job or diagnostic for this name.
-An unrelated conflicting report still blocks advancement. -/
 private def compatible (g : Grant) (work : Descriptor)
     (first : Option (Journal.ReportAt (Iets.Report × String)))
     (row : Journal.ReportAt (Iets.Report × String)) : Except String Unit := do
@@ -203,40 +173,29 @@ public def resume (l : Transfer grouped) (work : Descriptor) (snapshot : Snapsho
   if snapshot.position.next == 0 then
     unless snapshot.rows.isEmpty do throw "unexpected initial report"
     return 0
-  let page ← lastPage work snapshot
-  let [row] := page.reports.toList | throw "missing frontier report"
+  let [row] := (← lastPage work snapshot).reports.toList | throw "missing frontier report"
   return if row.report.1.name == l.rule.name then row.ordinal else snapshot.position.next
 
-/-- Confirm one unrelated row without granting permission to pass a
-previously selected child, including after a lost registration reply. -/
-private def advance (l : Transfer grouped) (g : Grant) (work : Descriptor) (before : Position)
-    (page : Page) : IO Unit := do
+private def advance (l : Transfer grouped) (g : Grant) (work : Descriptor) (before : Position) (page : Page) : IO Unit := do
   let [row] := page.reports.toList | throw (IO.userError "expected one report")
-  unless row.report.1.name != l.rule.name && page.start == before.next &&
-      (← inventory l work).isEmpty do throw (IO.userError "cannot skip a managed selection")
-  let first ← prior l g work before row.report.1.name
-  IO.ofExcept (compatible g work first row)
+  unless row.report.1.name != l.rule.name && page.start == before.next && (← inventory l work).isEmpty do
+    throw (IO.userError "cannot skip a managed selection")
+  IO.ofExcept (compatible g work (← prior l g work before row.report.1.name) row)
   preflight l.tx l.policy g true
   append l.tx l.policy g ⟨before, page⟩
-  unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do
-    throw (IO.userError "unconfirmed managed prefix")
+  unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do throw (IO.userError "unconfirmed managed prefix")
 
 private def nextPage (l : Transfer grouped) (work : Descriptor) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (Option Page) := do
-  let sql ← IO.ofExcept (latestStatement l.policy g)
-  let snapshot ← IO.ofExcept (parse (← l.tx sql true))
+  let snapshot ← IO.ofExcept (parse (← l.tx (← IO.ofExcept (latestStatement l.policy g)) true))
   let start ← IO.ofExcept (resume l work snapshot)
-  let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
-    work.attempt work.source start snapshot.position.terminal 1
+  let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader) work.attempt work.source start snapshot.position.terminal 1
     | throw (IO.userError "failed managed report lookup")
   if page.reports.isEmpty && page.terminal.isNone && start == snapshot.position.next then return none
   let some row := page.reports[0]? | throw (IO.userError "missing selected report")
-  if row.report.1.name != l.rule.name then
-    advance l g work snapshot.position page
-    return none
+  if row.report.1.name != l.rule.name then advance l g work snapshot.position page; return none
   return some page
 
-/-- Keep ordinal-zero recovery independent of the later name index. -/
 private def earlier (l : Transfer grouped) (g : Grant) (work : Descriptor) (p : Position) :=
   if p.next == 0 then pure none else prior l g work p l.rule.name
 
@@ -248,22 +207,18 @@ public def appendFrom (l : Transfer grouped) (g : Grant) (item : SelectedIntent)
     IO (Option Position) := do
   let work ← IO.ofExcept g.work
   let p ← position l.tx l.policy g
-  unless (p.terminal.isNone || decide (p.terminal = page.terminal)) &&
-      page.terminal.all (fun m => page.start < m.reportCount) do
+  unless (p.terminal.isNone || decide (p.terminal = page.terminal)) && page.terminal.all (fun m => page.start < m.reportCount) do
     throw (IO.userError "invalid producer marker")
   if p.next == page.start then
     unless (← earlier l g work p).isNone do throw (IO.userError "earlier selected name")
     let rows ← inventory l work
-    unless rows.any (fun pair => decide (pair.1 = item)) ||
-        (rows.isEmpty && page.terminal.all (fun m => decide (m.outcome = .completed))) do
+    unless rows.any (fun pair => decide (pair.1 = item)) || (rows.isEmpty && page.terminal.all (fun m => decide (m.outcome = .completed))) do
       throw (IO.userError "unconfirmed managed selection")
     return some p
-  unless (← inventory l work).any (fun pair => decide (pair.1 = item)) do
-    throw (IO.userError "missing managed registration")
+  unless (← inventory l work).any (fun pair => decide (pair.1 = item)) do throw (IO.userError "missing managed registration")
   unless p.next == page.start + 1 do throw (IO.userError "changed managed selection")
   if page.start != 0 then
-    let some original ← prior l g work p l.rule.name
-      | throw (IO.userError "missing retained selection")
+    let some original ← prior l g work p l.rule.name | throw (IO.userError "missing retained selection")
     unless original.ordinal == page.start do throw (IO.userError "changed selected ordinal")
   unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩) = some p do
     throw (IO.userError "different retained selection")
@@ -271,24 +226,18 @@ public def appendFrom (l : Transfer grouped) (g : Grant) (item : SelectedIntent)
 
 private def deliverTransfer {Choice Out : Type} (l : Transfer grouped) (render : Render) (g : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) (prepare : IO Descriptor)
-    (validate : SelectedIntent → IO Choice) (verifyMsg : String)
-    (retain : SelectedIntent → Choice → Key → IO Out) : IO (Option Out) :=
+    (validate : SelectedIntent → IO Choice) (verifyMsg : String) (retain : SelectedIntent → Choice → Key → IO Out) :
+    IO (Option Out) :=
   let d := l.destination
   Delivery.deliverM {
-    prepare := prepare
-    poll := fun work => nextPage l work g route
-    classify := fun page => IO.ofExcept (classify l render g page)
-    validate := validate
-    originalPage := fun page item => originalPage l.tx l.policy g page item.evidence
-    ticket := appendFrom l g
-    accept := fun before page item => accept l.tx l.policy g before page item.evidence
-    confirm := Early.confirm d.source d.config
+    prepare := prepare, poll := fun work => nextPage l work g route
+    classify := fun page => IO.ofExcept (classify l render g page), validate := validate
+    originalPage := fun page item => originalPage l.tx l.policy g page item.evidence, ticket := appendFrom l g
+    accept := fun before page item => accept l.tx l.policy g before page item.evidence, confirm := Early.confirm d.source d.config
     finish := fun before page item => finish l.tx l.policy g before page item.evidence
     verify := fun page => do
-      unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do
-        throw (IO.userError verifyMsg)
-    retain := retain
-  }
+      unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do throw (IO.userError verifyMsg)
+    retain := retain }
 
 /-- Transfer the selected positive report. Retry uncertain registration
 on the same destination and keep the citation independent of the seal. -/
@@ -304,8 +253,7 @@ public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : Journal
 /-- Require the selected report, including when replaying a retained transfer. -/
 public def deliver (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (SelectedIntent × Call) := do
-  let some result ← deliverIfReady l render g route
-    | throw (IO.userError "expected one evaluation report")
+  let some result ← deliverIfReady l render g route | throw (IO.userError "expected one evaluation report")
   return result
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.ManagedWarm

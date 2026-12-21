@@ -7,7 +7,7 @@ import HydraEvaluation.JournalAuthority.Wire
 import HydraEvaluation.ManagedIets.Descriptor
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
-import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor.Retirement
+import HydraQueuePostgres.NamedEvaluationConsumer.Retry
 import HydraQueuePostgresLaws.NamedEvaluationConsumer
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue Hydra.Evaluator RemoteEvaluationWork

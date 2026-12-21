@@ -5,13 +5,11 @@ public import HydraEvaluationRpcLaws.ReportRanges.Serving
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraEvaluationPostgres.Journal
 public import HydraEvaluationPostgres.Protected
-public import HydraEvaluationPostgres.Protected.Reads
 public import HydraEvaluationRpc.Grpc.Client
 public import HydraSqlApi.Batch
 import all HydraEvaluationRpcLaws.ReportRanges.Serving
 import all HydraEvaluationRpc.Grpc.Client
 import all HydraEvaluationPostgres.Protected
-import all HydraEvaluationPostgres.Protected.Reads
 import all HydraEvaluationPostgres.Journal
 import all HydraSqlApi.Batch
 
@@ -36,7 +34,7 @@ private theorem runRangeQuery_ok {Header Seal : Type} {id : JournalAuthority.Id}
     apply Triple.ok_of; unfold checkRequest; vcgen; simp_all
   apply Triple.of_ok ok; unfold runRangeQuery checkRequest; vcgen; all_goals try grind
   · exact chkOk (by have hc := ‹(decide (0 < limit) && decide (offset + limit < 9223372036854775807)) = true›; simpa [Bool.and_eq_true, decide_eq_true_eq] using hc)
-  · exact ⟨_, _, ‹_›, by simp_all, by simp_all, by rw [‹answer.splitOn ":" = _›]; cases ‹_ = Journal.BlobChunkResult.chunk c›; cases ‹_ = v›; exact ‹_›⟩
+  · exact ⟨_, _, ‹_›, by simp_all, by simp_all, by rw [‹String.splitOn _ ":" = _›]; cases ‹_ = Journal.BlobChunkResult.chunk c›; cases ‹_ = v›; exact ‹_›⟩
 
 namespace Hydra.Evaluator.Grpc.TerminalRange.Postgres
 open PageWire

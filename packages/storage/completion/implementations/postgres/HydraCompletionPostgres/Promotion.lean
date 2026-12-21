@@ -80,8 +80,7 @@ private def Plan.valid (plan : Plan) : Bool :=
 
 private def writerAssertion (plan : Plan) (timeline : Nat) : String :=
   s!"DO $$ BEGIN
-    IF pg_catalog.pg_is_in_recovery()
-       OR {systemIdQuery} <> '{plan.systemId}'
+    IF pg_catalog.pg_is_in_recovery() OR {systemIdQuery} <> '{plan.systemId}'
        OR {writerTimeline} <> upper(lpad(to_hex({timeline}::bigint), 8, '0'))
        OR pg_catalog.current_setting('fsync') <> 'on' THEN
       RAISE EXCEPTION 'unverified PostgreSQL writer identity';
@@ -166,8 +165,7 @@ private def observeReplica (cut : ReadCut) : IO Replica := do
   -- Avoid requiring permission to inspect PGDATA on unpinned deployments.
   let directory := if cut.standbyDirectory.isSome then
     "pg_catalog.current_setting('data_directory')" else "NULL::text"
-  let result ← cut.plan.candidate.batch #[s!"
-    SELECT json_build_object(
+  let result ← cut.plan.candidate.batch #[s!"SELECT json_build_object(
       'directory', {directory}, 'database', pg_catalog.current_database(), 'systemId', {systemIdQuery},
       'standby', pg_catalog.pg_is_in_recovery(), 'checkpoint', {sourceCheckpoint},
       'target', pg_catalog.current_setting('recovery_target_timeline'),
@@ -199,11 +197,9 @@ private structure Candidate where
   deriving FromJson
 
 private def observe (plan : Plan) : IO Candidate := do
-  let result ← plan.candidate.batch #[s!"
-    WITH server AS MATERIALIZED (
+  let result ← plan.candidate.batch #[s!"WITH server AS MATERIALIZED (
       SELECT pg_catalog.pg_is_in_recovery() AS standby,
-        CASE WHEN NOT pg_catalog.pg_is_in_recovery() THEN {writerTimeline} END AS timeline
-    )
+        CASE WHEN NOT pg_catalog.pg_is_in_recovery() THEN {writerTimeline} END AS timeline)
     SELECT json_build_object(
       'systemId', {systemIdQuery}, 'inRecovery', standby, 'checkpoint', {sourceCheckpoint},
       'target', pg_catalog.current_setting('recovery_target_timeline'),
@@ -212,8 +208,7 @@ private def observe (plan : Plan) : IO Candidate := do
       'history', CASE WHEN timeline <> '00000001'
           THEN pg_catalog.pg_read_file('pg_wal/' || timeline || '.history') END,
       'gate', CASE WHEN {Gate.dedicated} THEN {Gate.stateQuery plan.request} END,
-      'cutoff', {Gate.cutoffQuery plan.request}
-    ) FROM server"]
+      'cutoff', {Gate.cutoffQuery plan.request}) FROM server"]
   match Json.parse result >>= fromJson? with
   | .ok found => return found
   | .error _ => throw (IO.userError "invalid PostgreSQL promotion observation")
@@ -263,8 +258,7 @@ private def recoverFence (plan : Plan) : IO (Option Fence) :=
   recoverFenceM.run.run plan
 
 private def promote (plan : Plan) (ready : Ready) : IO Bool := do
-  let output ← plan.candidate.batch #[s!"
-    SELECT CASE WHEN pg_catalog.pg_is_in_recovery()
+  let output ← plan.candidate.batch #[s!"SELECT CASE WHEN pg_catalog.pg_is_in_recovery()
         AND {systemIdQuery} = '{plan.systemId}' AND {sourceCheckpoint} = {plan.sourceTimeline}
         AND pg_catalog.current_setting('recovery_target_timeline') IN ('current', '{plan.sourceTimeline}')
         AND {Gate.dedicated} AND {Gate.stateQuery plan.request} = 'closed'

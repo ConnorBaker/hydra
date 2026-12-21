@@ -2,7 +2,6 @@ module
 
 public import HydraQueuePostgres.Enrollment
 public import HydraQueuePostgres.RegistrationPage
-public import HydraQueuePostgres.RegistrationPage.Cursor
 public import HydraQueuePostgres.Cursor
 public import HydraQueue.DurableQueue.Capacity.Placements
 public import HydraQueue.DurableQueue.EnrollmentPlacements
@@ -21,7 +20,6 @@ public import HydraFoundationProof.WP
 import HydraFoundationProof.Distinct
 import all HydraQueuePostgres.Enrollment
 import all HydraQueuePostgres.RegistrationPage
-import all HydraQueuePostgres.RegistrationPage.Cursor
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import HydraQueuePostgresLaws.Cursor
 

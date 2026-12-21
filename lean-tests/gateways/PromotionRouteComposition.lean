@@ -1,4 +1,4 @@
-import HydraCompletionSql.PromotionJson
+import HydraCompletionSql.RouteObservation
 import HydraCompletionPostgres.Promotion
 import HydraNixExecutionRecovery.Boundary
 import HydraRegistryPostgres.JobsetRunRegistry

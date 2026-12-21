@@ -3,9 +3,6 @@ import HydraDirectoryPostgres.ExecutorDirectory
 import HydraSqlApi.Batch
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake
-import HydraElasticityPostgres.Managed.Intake.Lease
-import HydraElasticityPostgres.Managed.Registration
-import HydraElasticityPostgres.Managed.Worker
 import HydraElasticityPostgres.WarmPool
 import HydraElasticityRuntime.WarmPool.Command
 import HydraCompletionApi.ResourceReservation.Json

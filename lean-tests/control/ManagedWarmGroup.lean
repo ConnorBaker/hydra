@@ -1,10 +1,9 @@
-import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
-import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Replan
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraPlacement.Snapshot
 import HydraElasticityPostgres.Managed
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueue.NamedEvaluationMaterialization.Codec
-import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraQueuePostgresLaws.NamedRealizationConsumer

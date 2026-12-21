@@ -1,7 +1,7 @@
 import HydraSystemLaws.Execution.Promotion.SharedWriter
 import HydraCompletionPostgres.Gate
 import HydraCompletionPostgres.Launch
-import HydraCompletionSql.PromotionJson
+import HydraCompletionSql.RouteObservation
 import HydraSystemLaws.Execution.Promotion.PartitionFence
 import HydraCompletionSQLite.PromotionRoute
 import Lean.Data.Json

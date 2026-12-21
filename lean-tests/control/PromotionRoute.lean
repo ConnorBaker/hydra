@@ -1,4 +1,4 @@
-import HydraCompletionSql.PromotionJson
+import HydraCompletionSql.RouteObservation
 import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute

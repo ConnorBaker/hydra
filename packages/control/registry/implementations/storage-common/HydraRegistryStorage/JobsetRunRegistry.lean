@@ -3,6 +3,7 @@ module
 public import HydraRegistryApi.JobsetRunRegistry
 import HydraSqlApi.Batch
 import HydraSqlApi.Identifier
+import HydraSqlApi.Reply
 
 /-! Decode committed jobset registry rows from the SQLite and PostgreSQL clients. -/
 
@@ -43,9 +44,8 @@ private def parseEntry (row : String) : IO (ByteArray × Run ByteArray ByteArray
   return (← parseHex trigger, ← parseRun fields)
 
 /-- Decode the last fresh registration seen for one scope. -/
-public def parseLatest (answer : String) : IO (Option (ByteArray × Run ByteArray ByteArray)) := do
-  if answer.isEmpty then return none
-  return some (← parseEntry answer)
+public def parseLatest (answer : String) : IO (Option (ByteArray × Run ByteArray ByteArray)) :=
+  Hydra.Sql.parseOptionalLine answer parseEntry "invalid reply from SQL jobset run registry"
 
 /-- Decode all the registered trigger identities in a scoped snapshot. -/
 public def parseInventory (answer : String) : IO (Array (ByteArray × Run ByteArray ByteArray)) := do

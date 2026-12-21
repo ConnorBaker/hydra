@@ -2,7 +2,7 @@ import HydraDeliveryPostgres.NamedDelivery.Managed.PlacementSet
 import HydraElasticityPostgres.Managed
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueue.NamedEvaluationMaterialization.Codec
-import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraDeliveryPostgresLaws.NamedDelivery.Managed

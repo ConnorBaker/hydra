@@ -1,6 +1,5 @@
 module
 
-public import HydraNotificationsSQLite.Recovery
 public import HydraNotificationsSQLite.SQLite
 public import HydraNotificationsSQLite.BuildDecisions
 public import HydraNotificationsJson.BuildDecisions
@@ -14,7 +13,6 @@ import all HydraNotifications.Notifications
 import HydraNotificationsLaws.Notifications
 import all HydraSqlApi.Batch
 public import HydraFoundationProof.WP
-import all HydraNotificationsSQLite.Recovery
 import all HydraNotificationsSQLite.BuildDecisions
 public import HydraNotificationsJsonLaws.Recovery
 public import HydraSqlSQLiteLaws.Client
@@ -163,7 +161,8 @@ public theorem Acknowledge.result (h : Acknowledge history scope raw after state
 public theorem Lookup.result {key : I} (h : Lookup history scope raw state key s t) :
     (history.store scope : Store I D P R).lookup key s = .ok (state key) t := by
   obtain ⟨snap, answer, run, frame⟩ := h
-  simp only [History.store, literal_ok snap.key, pure_bind]
+  unfold selectEntry encodeScope at run
+  simp only [History.store, literal_ok snap.key, Hydra.Sql.encodeBlob, pure_bind]
   erw [EIO.bind_of_ok _ run, snap.rep.lookup snap.dest snap.payload snap.evidence key invalid frame]
   set_option experimental.vcgen true in apply Triple.ok_of; vcgen
 

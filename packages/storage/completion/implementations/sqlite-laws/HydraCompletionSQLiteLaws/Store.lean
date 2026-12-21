@@ -3,7 +3,6 @@ module
 public import HydraCompletionSQLite.Store
 public import HydraCompletionSQLite.PromotionRoute
 public import HydraCompletionPromotion.Route
-public import HydraCompletionSql.PromotionJson
 public import HydraCompletionSql.RouteObservation
 public import HydraAuthority.Discovery
 public import HydraCompletionApi.Store

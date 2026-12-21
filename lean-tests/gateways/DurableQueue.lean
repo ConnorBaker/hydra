@@ -5,7 +5,6 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.Reserved
-import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraPlacementRpc.Grpc

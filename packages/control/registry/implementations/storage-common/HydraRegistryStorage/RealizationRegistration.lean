@@ -3,6 +3,7 @@ module
 public import HydraRegistryRealizationApi.RealizationRegistration
 public import HydraSqlApi.Identifier
 import HydraSqlApi.Batch
+import HydraSqlApi.Reply
 import Lean.Data.Json
 
 /-! Lossless arguments and results for the SQL registration adapters. -/
@@ -24,21 +25,16 @@ public def encodeName (name : List String) : String :=
 private def decodeHex (text : String) : IO ByteArray :=
   Hydra.Sql.decodeBlobIO "invalid blob from SQL realization registry" text
 
-private def decodeText (encoded : String) : IO String := do
-  let some value := String.fromUTF8? (← decodeHex encoded)
-    | throw (IO.userError "invalid UTF-8 from SQL realization registry")
-  return value
+private def decodeText (encoded : String) : IO String :=
+  Hydra.Sql.decodeTextBlobIO "invalid UTF-8 from SQL realization registry" encoded
 
-private def decodeNat (digits : String) : IO Nat := do
-  let some value := digits.toNat?
-    | throw (IO.userError "invalid unsigned integer from SQL realization registry")
-  return value
+private def decodeNat (digits : String) : IO Nat :=
+  Hydra.Sql.parseNatIO "invalid unsigned integer from SQL realization registry" digits
 
 export Hydra.Sql (decodeUInt64)
 
 /-- The SQL engines return a stable request, conflict, or exhausted namespace. -/
-public def decodeResult (decodeRequest : String → IO UInt64) (answer : String) :
-    IO Result := do
+public def decodeResult (decodeRequest : String → IO UInt64) (answer : String) : IO Result :=
   match answer.splitOn ":" with
   | ["registered", request] => return .registered ⟨← decodeRequest request, 0⟩
   | ["conflict"] => return .conflict

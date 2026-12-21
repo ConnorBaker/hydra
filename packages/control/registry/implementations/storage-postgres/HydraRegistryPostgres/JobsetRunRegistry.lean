@@ -6,6 +6,7 @@ public import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistryStorage.JobsetRunRegistry
 import HydraSqlApi.Batch
 import HydraSqlApi.Identifier
+import HydraSqlApi.Reply
 
 /-!
 # Jobset run registration in PostgreSQL
@@ -24,26 +25,15 @@ open Hydra.Sql.Postgres (Transaction transactionOn)
 private def schema : String := r#"
 SELECT pg_advisory_xact_lock(hashtext('hydra_jobset_run_registry.schema'));
 CREATE SCHEMA IF NOT EXISTS hydra_jobset_run_registry;
-CREATE SEQUENCE IF NOT EXISTS hydra_jobset_run_registry.invocations
-  AS bigint MINVALUE 1 NO CYCLE CACHE 1;
+CREATE SEQUENCE IF NOT EXISTS hydra_jobset_run_registry.invocations AS bigint MINVALUE 1 NO CYCLE CACHE 1;
 CREATE TABLE IF NOT EXISTS hydra_jobset_run_registry.runs (
   invocation bigint PRIMARY KEY CHECK (invocation > 0),
-  scope bytea NOT NULL,
-  trigger_id bytea NOT NULL,
-  submission bytea NOT NULL,
-  binding bytea NOT NULL
-);
-CREATE INDEX IF NOT EXISTS jobset_runs_trigger
-  ON hydra_jobset_run_registry.runs (md5(scope), md5(trigger_id));
-CREATE INDEX IF NOT EXISTS jobset_runs_latest
-  ON hydra_jobset_run_registry.runs (md5(scope), invocation);
-
+  scope bytea NOT NULL, trigger_id bytea NOT NULL, submission bytea NOT NULL, binding bytea NOT NULL);
+CREATE INDEX IF NOT EXISTS jobset_runs_trigger ON hydra_jobset_run_registry.runs (md5(scope), md5(trigger_id));
+CREATE INDEX IF NOT EXISTS jobset_runs_latest ON hydra_jobset_run_registry.runs (md5(scope), invocation);
 CREATE TABLE IF NOT EXISTS hydra_jobset_run_registry.allocation (
-  singleton boolean PRIMARY KEY CHECK (singleton),
-  manifest bytea NOT NULL,
-  lower_bound bigint NOT NULL CHECK (lower_bound > 0),
-  upper_bound bigint NOT NULL CHECK (upper_bound >= lower_bound)
-);
+  singleton boolean PRIMARY KEY CHECK (singleton), manifest bytea NOT NULL,
+  lower_bound bigint NOT NULL CHECK (lower_bound > 0), upper_bound bigint NOT NULL CHECK (upper_bound >= lower_bound));
 
 CREATE OR REPLACE FUNCTION hydra_jobset_run_registry.check_allocation(expected bytea)
 RETURNS void LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $guard$
@@ -53,17 +43,13 @@ BEGIN
   IF (SELECT manifest FROM hydra_jobset_run_registry.allocation) IS DISTINCT FROM expected THEN
     RAISE EXCEPTION 'Jobset registry invocation assignment differs';
   END IF;
-END;
-$guard$;
+END; $guard$;
 
 CREATE OR REPLACE FUNCTION hydra_jobset_run_registry.register_run(
-  input_scope bytea, input_trigger bytea, input_submission bytea, input_binding bytea,
-  expected bytea
+  input_scope bytea, input_trigger bytea, input_submission bytea, input_binding bytea, expected bytea
 ) RETURNS text LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $register$
 DECLARE
-  original hydra_jobset_run_registry.runs%ROWTYPE;
-  next_run bigint;
-  assigned hydra_jobset_run_registry.allocation%ROWTYPE;
+  original hydra_jobset_run_registry.runs%ROWTYPE; next_run bigint; assigned hydra_jobset_run_registry.allocation%ROWTYPE;
 BEGIN
   PERFORM hydra_jobset_run_registry.check_allocation(expected);
   -- A collision only serializes independent jobsets. All comparisons use the original bytes.
@@ -73,16 +59,11 @@ BEGIN
     AND md5(trigger_id) = md5(input_trigger) AND trigger_id = input_trigger;
   IF FOUND THEN
     IF original.submission <> input_submission THEN RETURN 'conflict'; END IF;
-    RETURN concat('replayed:', original.invocation, ':', encode(original.submission, 'hex'),
-      ':', encode(original.binding, 'hex'));
+    RETURN concat('replayed:', original.invocation, ':', encode(original.submission, 'hex'), ':', encode(original.binding, 'hex'));
   END IF;
-
   IF expected IS NULL THEN
-    BEGIN
-      next_run := nextval('hydra_jobset_run_registry.invocations'::regclass);
-    EXCEPTION WHEN SQLSTATE '2200H' THEN
-      RETURN 'exhausted';
-    END;
+    BEGIN next_run := nextval('hydra_jobset_run_registry.invocations'::regclass);
+    EXCEPTION WHEN SQLSTATE '2200H' THEN RETURN 'exhausted'; END;
     INSERT INTO hydra_jobset_run_registry.runs (invocation, scope, trigger_id, submission, binding)
     VALUES (next_run, input_scope, input_trigger, input_submission, input_binding);
   ELSE
@@ -96,8 +77,7 @@ BEGIN
     VALUES (next_run, input_scope, input_trigger, input_submission, input_binding, true);
   END IF;
   RETURN concat('accepted:', next_run, ':', encode(input_submission, 'hex'), ':', encode(input_binding, 'hex'));
-END;
-$register$;
+END; $register$;
 
 CREATE OR REPLACE FUNCTION hydra_jobset_run_registry.register_run(
   input_scope bytea, input_trigger bytea, input_submission bytea, input_binding bytea
@@ -113,7 +93,6 @@ private def equalBytes (column : String) (value : ByteArray) : String :=
   s!"md5({column}) = md5({literal}) AND {column} = {literal}"
 
 private def runColumns := "concat(invocation, ':', encode(submission, 'hex'), ':', encode(binding, 'hex'))"
-
 private def entryColumns := "encode(trigger_id, 'hex') || ':' || " ++ runColumns
 
 private def ensure (execute : Transaction) (expected : String) (scope trigger submission binding : ByteArray) :
@@ -122,20 +101,17 @@ private def ensure (execute : Transaction) (expected : String) (scope trigger su
     {blob scope}, {blob trigger}, {blob submission}, {blob binding}, {expected});"
   parseRegistration (← execute sql false)
 
-private def lookup (execute : Transaction) (scope trigger : ByteArray) :
-    IO (Option (Run ByteArray ByteArray)) := do
+private def lookup (execute : Transaction) (scope trigger : ByteArray) : IO (Option (Run ByteArray ByteArray)) := do
   let sql := s!"SELECT {runColumns} FROM hydra_jobset_run_registry.runs
     WHERE {equalBytes "scope" scope} AND {equalBytes "trigger_id" trigger};"
   parseLookup (← execute sql true)
 
-private def latest (execute : Transaction) (scope : ByteArray) :
-    IO (Option (ByteArray × Run ByteArray ByteArray)) := do
+private def latest (execute : Transaction) (scope : ByteArray) : IO (Option (ByteArray × Run ByteArray ByteArray)) := do
   let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
     WHERE {equalBytes "scope" scope} ORDER BY invocation DESC LIMIT 1;"
   parseLatest (← execute sql true)
 
-private def inventory (execute : Transaction) (scope : ByteArray) :
-    IO (Array (ByteArray × Run ByteArray ByteArray)) := do
+private def inventory (execute : Transaction) (scope : ByteArray) : IO (Array (ByteArray × Run ByteArray ByteArray)) := do
   let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
     WHERE {equalBytes "scope" scope} ORDER BY invocation;"
   parseInventory (← execute sql true)
@@ -151,12 +127,10 @@ private def page (execute : Transaction) (scope : ByteArray) (after : UInt64) (l
 -- The schema lock serializes initializers. The table lock also orders the
 -- migration against an older writer that does not yet take the shared lock.
 private def pin (assignment : Assignment) : String := s!"
-DO $pin$
-BEGIN
+DO $pin$ BEGIN
   IF NOT EXISTS (SELECT FROM hydra_jobset_run_registry.allocation) THEN
     LOCK TABLE hydra_jobset_run_registry.runs IN ACCESS EXCLUSIVE MODE;
-    IF EXISTS (SELECT FROM hydra_jobset_run_registry.runs) OR
-       (SELECT is_called FROM hydra_jobset_run_registry.invocations) THEN
+    IF EXISTS (SELECT FROM hydra_jobset_run_registry.runs) OR (SELECT is_called FROM hydra_jobset_run_registry.invocations) THEN
       RAISE EXCEPTION 'Cannot assign an invocation range to a used registry';
     END IF;
     INSERT INTO hydra_jobset_run_registry.allocation VALUES
@@ -166,8 +140,7 @@ BEGIN
       ADD COLUMN allocated boolean NOT NULL REFERENCES hydra_jobset_run_registry.allocation (singleton),
       ADD CHECK (invocation BETWEEN {assignment.allocation.first} AND {assignment.allocation.last});
   END IF;
-END;
-$pin$;"
+END; $pin$;"
 
 private def checkAllocation (expected : String) : String :=
   s!"DO $$ BEGIN PERFORM hydra_jobset_run_registry.check_allocation({expected}); END $$;"
@@ -175,26 +148,26 @@ private def checkAllocation (expected : String) : String :=
 private def expectedAllocation (allocation : Option Assignment) : String :=
   (allocation.map fun a => blob a.binding).getD "NULL"
 
+private def readGuarded (read : String → IO String) (allocation : Option Assignment) (sql : String) : IO String :=
+  read (checkAllocation (expectedAllocation allocation) ++ sql)
+
 /-- Read only the high water mark of a dedicated scope. The caller
 guards the original registration history in each read transaction. -/
 public def latestInvocationUsing (read : String → IO String) (scope : ByteArray)
-    (allocation : Option Assignment := none) :
-    IO (Option UInt64) := do
-  let sql := s!"SELECT invocation FROM hydra_jobset_run_registry.runs
-    WHERE {equalBytes "scope" scope} ORDER BY invocation DESC LIMIT 1;"
-  let reply ← read (checkAllocation (expectedAllocation allocation) ++ sql)
-  if reply.isEmpty then return none
-  some <$> Hydra.Sql.decodeUInt64 reply
+    (allocation : Option Assignment := none) : IO (Option UInt64) := do
+  let reply ← readGuarded read allocation
+    s!"SELECT invocation FROM hydra_jobset_run_registry.runs WHERE {equalBytes "scope" scope} ORDER BY invocation DESC LIMIT 1;"
+  Hydra.Sql.parseOptionalLine reply Hydra.Sql.decodeUInt64
 
 /-- Read the bounded suffix of one dedicated scope without decoding
 registrations made above the retained cut. -/
 public def pageThroughUsing (read : String → IO String) (scope : ByteArray)
     (after through : UInt64) (limit : Nat) (allocation : Option Assignment := none) :
     IO (Array (ByteArray × Run ByteArray ByteArray)) := do
-  let sql := s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
-    WHERE {equalBytes "scope" scope} AND invocation > {after} AND invocation <= {through}
-    ORDER BY invocation LIMIT {min limit maxPageSize};"
-  parseInventory (← read (checkAllocation (expectedAllocation allocation) ++ sql))
+  parseInventory (← readGuarded read allocation
+    s!"SELECT {entryColumns} FROM hydra_jobset_run_registry.runs
+      WHERE {equalBytes "scope" scope} AND invocation > {after} AND invocation <= {through}
+      ORDER BY invocation LIMIT {min limit maxPageSize};")
 
 /-- Observe a candidate and the least eligible invocation independently
 in one statement on a dedicated scope. The inclusive cut must still
@@ -206,13 +179,11 @@ public def firstThroughUsing (read : String → IO String) (scope : ByteArray)
   let table := "hydra_jobset_run_registry.runs"
   let exactScope := equalBytes "scope" scope
   let eligible := s!"{exactScope} AND invocation > {after} AND invocation <= {through}"
-  let sql := s!"SELECT (SELECT min(invocation) FROM {table} WHERE {eligible})::text
-      || '|' || candidate.payload
-    FROM (SELECT {entryColumns} AS payload FROM {table} WHERE {eligible}
-      ORDER BY invocation LIMIT 1) candidate
+  let sql := s!"SELECT (SELECT min(invocation) FROM {table} WHERE {eligible})::text || '|' || candidate.payload
+    FROM (SELECT {entryColumns} AS payload FROM {table} WHERE {eligible} ORDER BY invocation LIMIT 1) candidate
     WHERE EXISTS (SELECT FROM {table} WHERE {exactScope} AND invocation = {through})
       AND ({after} = 0 OR EXISTS (SELECT FROM {table} WHERE {exactScope} AND invocation = {after}));"
-  let [least, payload] := (← read (checkAllocation (expectedAllocation allocation) ++ sql)).splitOn "|"
+  let [least, payload] := (← readGuarded read allocation sql).splitOn "|"
     | throw (IO.userError "missing scheduled registration witness")
   return (← Hydra.Sql.decodeUInt64 least, ← parseInventory payload)
 

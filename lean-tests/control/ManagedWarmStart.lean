@@ -1,6 +1,6 @@
 import Grpc.Health
 import HydraCompletionApi.ResourceReservation.Json
-import HydraElasticityPostgres.Managed.Worker
+import HydraElasticityPostgres.Managed
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission

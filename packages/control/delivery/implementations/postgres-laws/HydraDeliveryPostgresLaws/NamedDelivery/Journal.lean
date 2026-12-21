@@ -8,9 +8,8 @@ public import HydraDeliveryFiles.NamedDelivery.Command
 import all HydraDeliveryFiles.NamedDelivery.Command
 import all HydraDeliveryPostgres.NamedDelivery.Journal.Read
 import all HydraDeliveryPostgres.NamedDelivery.Journal.Group
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Group
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
 public import HydraFoundationProof.WP
 import all HydraDeliveryPostgres.NamedDelivery.Journal
 import HydraDeliveryNixLaws.NamedDelivery.Listener

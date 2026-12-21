@@ -1,8 +1,8 @@
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraWeb.Jobsets.Durable
-import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
-import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
-import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
+import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraQueueNix.NamedPlacement.Offer
 import HydraSqlPostgres.Service
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization

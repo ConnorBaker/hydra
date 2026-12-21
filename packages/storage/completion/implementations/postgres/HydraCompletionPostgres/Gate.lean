@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletionPromotion.Coordinator
-import HydraCompletionSql.PromotionJson
+import HydraCompletionSql.RouteObservation
 import HydraSqlApi.Batch
 
 /-!
@@ -39,8 +39,11 @@ public def Connection.batch (connection : Connection) (commands : Array String) 
     throw (IO.userError s!"PostgreSQL authority operation unobserved: {output.stderr}")
   return output.stdout.trimAscii.toString
 
+private def pgBytea (value : String) : String :=
+  s!"pg_catalog.decode('{Hydra.Sql.encodeBlob value.toUTF8}', 'hex')"
+
 private def textLiteral (value : String) : String :=
-  s!"pg_catalog.convert_from(pg_catalog.decode('{Hydra.Sql.encodeBlob value.toUTF8}', 'hex'), 'UTF8')"
+  s!"pg_catalog.convert_from({pgBytea value}, 'UTF8')"
 
 private def routePredicate (route : Route) : String :=
   s!"writer = {textLiteral route.writer} AND epoch = {route.epoch}"
@@ -51,32 +54,18 @@ private def fingerprint (request : Request) : String :=
 private def schema : String := r#"
 CREATE SCHEMA IF NOT EXISTS hydra_authority_gate;
 CREATE TABLE IF NOT EXISTS hydra_authority_gate.routes (
-  scope text PRIMARY KEY,
-  writer text NOT NULL,
-  epoch numeric NOT NULL,
-  accepting boolean NOT NULL DEFAULT true,
-  fenced_by text,
-  cutoff pg_lsn,
-  activated_by text,
-  activated_cutoff pg_lsn,
-  CHECK (fenced_by IS NOT NULL OR cutoff IS NULL)
-);
+  scope text PRIMARY KEY, writer text NOT NULL, epoch numeric NOT NULL,
+  accepting boolean NOT NULL DEFAULT true, fenced_by text, cutoff pg_lsn,
+  activated_by text, activated_cutoff pg_lsn, CHECK (fenced_by IS NOT NULL OR cutoff IS NULL));
 CREATE OR REPLACE FUNCTION hydra_authority_gate.admit(
   wanted_scope text, wanted_writer text, wanted_epoch numeric
-) RETURNS void
-LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = pg_catalog, pg_temp
-AS $gate$
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $gate$
 BEGIN
   PERFORM 1 FROM hydra_authority_gate.routes
     WHERE scope = wanted_scope AND writer = wanted_writer AND epoch = wanted_epoch
-      AND accepting AND fenced_by IS NULL
-    FOR SHARE;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Hydra writer incarnation is closed or stale';
-  END IF;
-END;
-$gate$;
+      AND accepting AND fenced_by IS NULL FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Hydra writer incarnation is closed or stale'; END IF;
+END; $gate$;
 REVOKE ALL ON SCHEMA hydra_authority_gate FROM PUBLIC;
 REVOKE ALL ON FUNCTION hydra_authority_gate.admit(text, text, numeric) FROM PUBLIC;
 "#
@@ -88,14 +77,11 @@ private def beginTxn :=
 table to one scope. An index with the same name on a column, on some rows
 only or on another table supplies no evidence. The schema owner controls
 DDL and the gate API never removes or renames a scope. -/
-public def dedicated : String := "
-  EXISTS (SELECT 1 FROM pg_catalog.pg_index
+public def dedicated : String := "EXISTS (SELECT 1 FROM pg_catalog.pg_index
     WHERE indexrelid = pg_catalog.to_regclass('hydra_authority_gate.dedicated_scope')
       AND indrelid = 'hydra_authority_gate.routes'::regclass
-      AND EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = indrelid
-        AND relkind = 'r' AND relpersistence = 'p')
-      AND indisunique AND indisvalid AND indisready AND indimmediate
-      AND indnkeyatts = 1 AND indpred IS NULL
+      AND EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = indrelid AND relkind = 'r' AND relpersistence = 'p')
+      AND indisunique AND indisvalid AND indisready AND indimmediate AND indnkeyatts = 1 AND indpred IS NULL
       AND pg_catalog.pg_get_indexdef(indexrelid, 1, false) = '(1)')"
 
 /-- Observe the expected open route without attempting writer admission.
@@ -113,14 +99,11 @@ public def dedicateStatement (scope : String) (route : Route) : String :=
   s!"DO $$ BEGIN
     IF NOT ({dedicated}) THEN
       LOCK TABLE hydra_authority_gate.routes IN SHARE ROW EXCLUSIVE MODE;
-      IF NOT ({active})
-        OR EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE scope <> {scope}) THEN
+      IF NOT ({active}) OR EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE scope <> {scope}) THEN
         RAISE EXCEPTION 'dedicated gate requires exactly one active route';
       END IF;
       CREATE UNIQUE INDEX IF NOT EXISTS dedicated_scope ON hydra_authority_gate.routes ((1));
-      IF NOT ({dedicated}) THEN
-        RAISE EXCEPTION 'unexpected dedicated gate index';
-      END IF;
+      IF NOT ({dedicated}) THEN RAISE EXCEPTION 'unexpected dedicated gate index'; END IF;
     END IF;
   END $$"
 
@@ -129,16 +112,12 @@ private def provisionWith (single : Bool) (connection : Connection) (scope : Str
   let dedicate := dedicateStatement scope route
   let matching := activeQuery scope route
   let scope := textLiteral scope
-  let commands := #[
-    beginTxn, verifyWriter,
-    "DO $$ BEGIN PERFORM pg_catalog.pg_advisory_xact_lock(1650657654, 45754901); END $$",
-    schema,
+  let commands := #[beginTxn, verifyWriter,
+    "DO $$ BEGIN PERFORM pg_catalog.pg_advisory_xact_lock(1650657654, 45754901); END $$", schema,
     s!"INSERT INTO hydra_authority_gate.routes (scope, writer, epoch)
        VALUES ({scope}, {textLiteral route.writer}, {route.epoch}) ON CONFLICT DO NOTHING"]
-  let commands := if single then commands.push dedicate else commands
-  let output ← connection.batch (commands ++ #[
-    s!"SELECT {matching}", "COMMIT"])
-  return output == "t"
+  let commands := (if single then commands.push dedicate else commands) ++ #[s!"SELECT {matching}", "COMMIT"]
+  return (← connection.batch commands) == "t"
 
 /-- Install a scope's initial gate. The administrator is responsible for
 granting only `USAGE` on its schema and `EXECUTE` on `admit` to applications.
@@ -185,13 +164,10 @@ public def WriterPin.assertion (pin : WriterPin) : String :=
     IF pg_catalog.pg_is_in_recovery() IS DISTINCT FROM false
        OR pg_catalog.current_setting('transaction_read_only') IS DISTINCT FROM 'off'
        OR (SELECT system_identifier FROM pg_catalog.pg_control_system()) IS DISTINCT FROM {pin.systemId}
-       OR pg_catalog.convert_to(pg_catalog.current_database()::text, 'UTF8')
-            IS DISTINCT FROM pg_catalog.decode('{Hydra.Sql.encodeBlob pin.database.toUTF8}', 'hex')
-       OR pg_catalog.convert_to(pg_catalog.current_setting('data_directory'), 'UTF8')
-            IS DISTINCT FROM pg_catalog.decode('{Hydra.Sql.encodeBlob pin.directory.toUTF8}', 'hex') THEN
+       OR pg_catalog.convert_to(pg_catalog.current_database()::text, 'UTF8') IS DISTINCT FROM {pgBytea pin.database}
+       OR pg_catalog.convert_to(pg_catalog.current_setting('data_directory'), 'UTF8') IS DISTINCT FROM {pgBytea pin.directory} THEN
       RAISE EXCEPTION 'unexpected PostgreSQL writer installation';
-    END IF;
-  END $$"
+    END IF; END $$"
 
 /-- Check the physical pin while holding the route admission lock in
 the same session that runs the trusted application statement. -/
@@ -206,17 +182,14 @@ public def close (connection : Connection) (request : Request) (verifyWriter : S
   let scope := textLiteral request.scope
   let expected := routePredicate request.expected
   let operation := fingerprint request
-  let output ← connection.batch #[
-    beginTxn, verifyWriter,
+  let output ← connection.batch #[beginTxn, verifyWriter,
     s!"UPDATE hydra_authority_gate.routes SET accepting = false, fenced_by = {operation}
-       WHERE scope = {scope} AND {expected} AND fenced_by IS NULL",
-    "COMMIT",
+       WHERE scope = {scope} AND {expected} AND fenced_by IS NULL", "COMMIT",
     beginTxn, verifyWriter,
     s!"UPDATE hydra_authority_gate.routes SET cutoff = pg_current_wal_flush_lsn()
        WHERE scope = {scope} AND {expected} AND fenced_by = {operation} AND cutoff IS NULL",
     s!"SELECT cutoff::text FROM hydra_authority_gate.routes
-       WHERE scope = {scope} AND {expected} AND fenced_by = {operation}",
-    "COMMIT"]
+       WHERE scope = {scope} AND {expected} AND fenced_by = {operation}", "COMMIT"]
   return if output.isEmpty then none else some output
 
 /-- The locally applied gate state for one exact request. -/
@@ -230,28 +203,22 @@ public inductive Applied where
 
 private def stateSQL (request : Request) : String :=
   let operation := fingerprint request
-  s!"CASE
-       WHEN {routePredicate request.expected} AND fenced_by = {operation} THEN 'closed'
-       WHEN {routePredicate request.candidate} AND fenced_by IS NULL
-         AND activated_by = {operation} THEN 'activated'
+  s!"CASE WHEN {routePredicate request.expected} AND fenced_by = {operation} THEN 'closed'
+       WHEN {routePredicate request.candidate} AND fenced_by IS NULL AND activated_by = {operation} THEN 'activated'
        ELSE 'unrelated' END"
 
 /-- A scalar query for the local marker of the precise request. Use this in
 the same server statement as the physical PostgreSQL observation. -/
 public def stateQuery (request : Request) : String :=
-  s!"(SELECT {stateSQL request} FROM hydra_authority_gate.routes
-    WHERE scope = {textLiteral request.scope})"
+  s!"(SELECT {stateSQL request} FROM hydra_authority_gate.routes WHERE scope = {textLiteral request.scope})"
 
 /-- Observe the cutoff for the exact old close or its staged successor.
 The row projection reads an older staged schema without the cutoff column
 as an unavailable observation. -/
 public def cutoffQuery (request : Request) : String :=
-  s!"(SELECT CASE ({stateSQL request})
-        WHEN 'closed' THEN cutoff::text
-        WHEN 'activated' THEN pg_catalog.to_jsonb(gate) ->> 'activated_cutoff'
-        ELSE NULL END
-      FROM hydra_authority_gate.routes AS gate
-      WHERE scope = {textLiteral request.scope})"
+  s!"(SELECT CASE ({stateSQL request}) WHEN 'closed' THEN cutoff::text
+        WHEN 'activated' THEN pg_catalog.to_jsonb(gate) ->> 'activated_cutoff' ELSE NULL END
+      FROM hydra_authority_gate.routes AS gate WHERE scope = {textLiteral request.scope})"
 
 /-- Decode an exact applied marker. Other scope states supply no evidence. -/
 public def parseState (output : String) : Option Applied :=
@@ -267,19 +234,16 @@ public def stageCandidate (connection : Connection) (ready : Ready) (verifyWrite
   let scope := textLiteral request.scope
   let operation := fingerprint request
   let cut := s!"('0/0'::pg_lsn + {ready.fence.watermark.offset}::numeric)"
-  let output ← connection.batch #[
-    beginTxn, verifyWriter,
+  let output ← connection.batch #[beginTxn, verifyWriter,
     "ALTER TABLE hydra_authority_gate.routes ADD COLUMN IF NOT EXISTS activated_cutoff pg_lsn",
     s!"UPDATE hydra_authority_gate.routes SET writer = {textLiteral request.candidate.writer},
         epoch = {request.candidate.epoch}, accepting = false,
         fenced_by = NULL, cutoff = NULL, activated_by = {operation}, activated_cutoff = {cut}
-       WHERE scope = {scope} AND {routePredicate request.expected} AND fenced_by = {operation}
-         AND cutoff = {cut}",
+       WHERE scope = {scope} AND {routePredicate request.expected} AND fenced_by = {operation} AND cutoff = {cut}",
     s!"UPDATE hydra_authority_gate.routes SET activated_cutoff = {cut}
        WHERE scope = {scope} AND {stateSQL request} = 'activated' AND activated_cutoff IS NULL",
     s!"SELECT EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE scope = {scope}
-       AND {stateSQL request} = 'activated' AND activated_cutoff = {cut})",
-    "COMMIT"]
+       AND {stateSQL request} = 'activated' AND activated_cutoff = {cut})", "COMMIT"]
   return output == "t"
 
 /-- Allow application admission after the routing authority has committed
@@ -293,12 +257,9 @@ public def release (connection : Connection) (promotion : VerifiedPromotion)
   let current := s!"scope = {textLiteral request.scope} AND {routePredicate request.candidate}
     AND fenced_by IS NULL AND activated_by = {fingerprint request}
     AND ({stagedCut} IS NULL OR {stagedCut} = {cut})"
-  let output ← connection.batch #[
-    beginTxn, verifyWriter,
-    s!"UPDATE hydra_authority_gate.routes AS gate SET accepting = true
-       WHERE {current} AND NOT accepting",
-    s!"SELECT EXISTS (SELECT 1 FROM hydra_authority_gate.routes AS gate WHERE {current} AND accepting)",
-    "COMMIT"]
+  let output ← connection.batch #[beginTxn, verifyWriter,
+    s!"UPDATE hydra_authority_gate.routes AS gate SET accepting = true WHERE {current} AND NOT accepting",
+    s!"SELECT EXISTS (SELECT 1 FROM hydra_authority_gate.routes AS gate WHERE {current} AND accepting)", "COMMIT"]
   return output == "t"
 
 end Hydra.Completion.Postgres.Gate

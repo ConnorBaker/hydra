@@ -10,7 +10,7 @@ import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
 import all HydraElasticitySchedulerPostgres.WarmPool.PostgresHost
 import all HydraElasticityPostgresLaws.Managed.Registration
-import all HydraElasticityPostgres.Managed.Intake.Lease
+import all HydraElasticityPostgres.Managed.Intake
 
 namespace Hydra.Controller.SchedulerPostgresHost
 

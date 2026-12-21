@@ -1,4 +1,4 @@
-import HydraElasticityPostgres.Managed.Election
+import HydraElasticityPostgres.Managed
 import HydraSqlPostgres.Service
 
 /-! Exercise the installed PostgreSQL scaler with a real managed hold.

@@ -2,11 +2,10 @@ module
 
 public import HydraCompletionApi.ReservedEvidence
 public import HydraWorker.LaunchDescriptor.NamedCapacity
-public import HydraCompletionPostgres.ResourceReserved.Decision
+public import HydraCompletionPostgres.ResourceReserved
 public import HydraWorker.WorkerDispatch
 public import HydraWorker.ExecutionAuthority.Observation
-public import HydraQueuePostgres.HeldRound.Cursor
-import HydraCompletionPostgres.ResourceReserved
+public import HydraQueuePostgres.HeldRound
 import HydraQueue.DurableQueue.RequestRange
 
 /-! One bounded observation of pre-existing named realization grants.
@@ -36,7 +35,6 @@ public structure Owner where
 
 private def Owner.decision (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row) :=
   Decision.read owner.writer pin owner.pool owner.limits row.call .managedWarm
-
 private def Owner.current (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row) : IO Unit := do
   let view ← owner.decision pin row
   unless view.entry = .pending (some row.assignment) ∧ view.winner = some ⟨row, true⟩ ∧
@@ -64,21 +62,16 @@ public def Owner.connect (owner : Owner) (pin : LedgerLineage) (row : HeldPage.R
 
 open ExecutionAuthority (Worker)
 
-private inductive Visit where
-  | superseded
-  | active
-  | evidenced
+private inductive Visit where | superseded | active | evidenced
 
 private def visit (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row) : IO Visit := do
   let view ← owner.decision pin row
   unless view.receipt = some (.recorded (.granted row.assignment)) do
     throw (IO.userError "missing managed warm assignment")
-  -- Defer superseded holds. Unused assignments still need separate retirement.
   if view.winner.any (·.row.assignment > row.assignment) then return .superseded
   let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret row.call.request.descriptor)
   unless owner.supports work do throw (IO.userError "unsupported managed warm work")
-  let .granted grant ← WorkerDispatch.recover owner.store row.call
-    | throw (IO.userError "missing original warm grant receipt")
+  let .granted grant ← WorkerDispatch.recover owner.store row.call | throw (IO.userError "missing original warm grant receipt")
   let handle := grant.handle
   unless handle.dispatch.assignment == row.assignment do throw (IO.userError "changed warm assignment")
   let completed := fun bytes => do
@@ -88,8 +81,7 @@ private def visit (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row) : I
   let client ← owner.connect pin row handle
   let .ok (.observed (some snapshot) start _) ← client.advance grant (fun result =>
       pure (result.derivationPath == work.derivationPath && result.outputName == work.outputName &&
-        work.outputPath.all (· == result.outputPath)))
-    | throw (IO.userError "unconfirmed managed warm worker command")
+        work.outputPath.all (· == result.outputPath))) | throw (IO.userError "unconfirmed managed warm worker command")
   match ← owner.store.read handle.key with
   | .terminal (.succeeded bytes) => completed bytes
   | .pending =>
@@ -102,8 +94,7 @@ private def visit (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row) : I
 /-- A whole-inventory visit needs one extra held row to detect overflow.
 A cursor page can use the full query limit. -/
 public def validateInventoryBatch (limit : Nat) : IO Unit := do
-  unless 0 < limit && limit + 1 ≤ 1024 do
-    throw (IO.userError "expected a managed warm batch in 1 through 1023")
+  unless 0 < limit && limit + 1 ≤ 1024 do throw (IO.userError "expected a managed warm batch in 1 through 1023")
 
 /-- Visit one bounded realization inventory. Return the number of observed
 active and evidenced completions respectively. No admission or cursor writes.
@@ -116,8 +107,7 @@ public def runOnce (owner : Owner) (limit : Nat) : IO (Nat × Nat) := do
   let (rows, _) ← HeldPage.read owner.writer pin owner.pool owner.limits
     DurableQueue.firstRealization DurableQueue.lastRealization none (limit + 1) .managedWarm
   unless rows.length ≤ limit do throw (IO.userError "managed warm inventory exceeds visit bound")
-  let mut active := 0
-  let mut completed := 0
+  let mut active := 0; let mut completed := 0
   for row in rows do
     if row.call.request.claimant != owner.claimant then continue
     match ← visit owner pin row with
@@ -129,8 +119,7 @@ public def runOnce (owner : Owner) (limit : Nat) : IO (Nat × Nat) := do
 open DurableQueue
 
 /-- The managed visitor owns one claimant over the selected request interval. -/
-public def role (claimant : UInt64) : HeldRound.Role :=
-  .realization firstRealization lastRealization #[claimant]
+public def role (claimant : UInt64) : HeldRound.Role := .realization firstRealization lastRealization #[claimant]
 
 /-- A durable alternative to the bounded whole-inventory visit. The page
 decoder checked the charge vector before projecting each grant. Recreate
@@ -138,13 +127,12 @@ that vector in canonical order for the independent winner comparison.
 The cursor records consideration even when a worker was unavailable. -/
 public def runPage (owner : Owner) (batch : Nat) : IO Unit := do
   let some pin := owner.store.lineage | throw (IO.userError "missing warm pool history")
-  let s : HeldRound.Postgres.Cursor.Scope :=
-    ⟨role owner.claimant, pin, owner.pool, owner.limits, .managedWarm⟩
+  let s : HeldRound.Postgres.Cursor.Scope := ⟨role owner.claimant, pin, owner.pool, owner.limits, .managedWarm⟩
   let window := HeldPage.window pin owner.pool owner.limits firstRealization lastRealization .managedWarm
   let page ← HeldRound.Postgres.Cursor.openSource owner.writer s batch
   HeldRound.run page (fun grant => do
     if grant.call.request.claimant != owner.claimant then return
-    let charges ← IO.ofExcept (chargeVector window.limits grant.call.request.descriptor)
-    discard <| visit owner pin ⟨grant.call, grant.assignment, charges⟩) pin.verify true
+    discard <| visit owner pin ⟨grant.call, grant.assignment, ← IO.ofExcept (chargeVector window.limits grant.call.request.descriptor)⟩)
+    pin.verify true
 
 end Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm

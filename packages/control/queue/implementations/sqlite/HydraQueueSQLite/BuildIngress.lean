@@ -39,21 +39,20 @@ worker scope. Pin an empty registration source once before accepting work. -/
 public def openService (json : Json) : IO (Scope × Service) := do
   let queue : DurableQueue.Config ← IO.ofExcept (json.getObjValAs? _ "queue")
   let some limits := queue.resourceLimits | throw invalid
-  let some sqlite ← queue.sqlite.elim (do return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
-      (pure ∘ some) | throw (IO.userError "configure an absolute SQLite executable")
+  let sqlite ← DurableQueue.resolveSQLite queue.sqlite "configure an absolute SQLite executable"
   let scope : Scope := ⟨← IO.ofExcept (json.getObjValAs? String "authority"),
     ← IO.ofExcept (json.getObjValAs? String "history"), ← IO.ofExcept (json.getObjValAs? String "scope")⟩
   let targets ← IO.ofExcept (json.getObjValAs? (Array Json) "targets" >>= (·.mapM (readTarget limits)))
-  unless validText scope.authority && targets.allDistinctBy (buildKey ∘ Prod.fst) &&
-      (← IO.ofExcept json.getObj?).size == 5 do throw (IO.userError "invalid build ingress configuration")
+  DurableQueue.ensure (validText scope.authority && targets.allDistinctBy (buildKey ∘ Prod.fst) &&
+    (← IO.ofExcept json.getObj?).size == 5) "invalid build ingress configuration"
   let (pins, expected, observed) ← DurableQueue.Pins.readBound sqlite queue.registrations queue.ledger queue.pool limits
   unless pins.history == scope.history && pins.scope == scope.scope do throw invalid
   -- The scheduler owns provisioning. Check its existing range and journal
   -- in the pin transaction. A concurrent opener may have installed this pin.
-  let first := SQLiteRealizationRegistration.encodeRequest DurableQueue.firstRealization
-  let last := SQLiteRealizationRegistration.encodeRequest DurableQueue.lastRealization
   DurableQueue.SQLiteIdentity.pinWhen sqlite queue.registrations scope.scope
-    (DurableQueue.Pins.provisioned observed expected first last)
+    (DurableQueue.Pins.provisioned observed expected
+      (SQLiteRealizationRegistration.encodeRequest DurableQueue.firstRealization)
+      (SQLiteRealizationRegistration.encodeRequest DurableQueue.lastRealization))
   let db : Backend := ⟨sqlite, ⟨queue.registrations, queue.ledger, queue.pool⟩, expected, limits, scope⟩
   return (scope, ⟨submit db targets, observe db⟩)
 

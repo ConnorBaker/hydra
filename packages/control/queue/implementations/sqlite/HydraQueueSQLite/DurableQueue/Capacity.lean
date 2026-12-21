@@ -24,7 +24,7 @@ private def Mode.name : Mode → String
 /-- Validate the accounting configuration before opening either namespace. -/
 public def Mode.validate (mode : Mode) (pool : String) : Except String Unit :=
   match mode with
-  | .unit slots => do
+  | .unit slots =>
     unless !pool.trimAscii.isEmpty && slots > 0 && slots < UInt64.size do
       throw "configure a named pool and positive uint64 quota"
   | .named limits => ResourceReservedSQLite.validateLimits pool limits
@@ -39,18 +39,11 @@ public def Mode.bind (mode : Mode) (sqlite ledger : System.FilePath) : IO Unit :
     | .named _ => (Mode.unit 1).requestsTable
   let status ← Hydra.Sql.SQLite.query sqlite ledger s!"
     BEGIN IMMEDIATE;
-    CREATE TABLE IF NOT EXISTS hydra_queue_capacity_mode (
-      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-      mode TEXT NOT NULL CHECK (mode IN ('unit', 'named'))
-    ) STRICT;
-    INSERT INTO hydra_queue_capacity_mode (singleton, mode)
-    SELECT 1, '{mode.name}'
-    WHERE NOT EXISTS (
-      SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '{otherTable}'
-    ) ON CONFLICT DO NOTHING;
+    CREATE TABLE IF NOT EXISTS hydra_queue_capacity_mode (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), mode TEXT NOT NULL CHECK (mode IN ('unit', 'named'))) STRICT;
+    INSERT INTO hydra_queue_capacity_mode (singleton, mode) SELECT 1, '{mode.name}'
+      WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '{otherTable}') ON CONFLICT DO NOTHING;
     SELECT COALESCE((SELECT mode FROM hydra_queue_capacity_mode WHERE singleton = 1), 'mismatch');
     COMMIT;"
-  unless status == mode.name do
-    throw (IO.userError "the scheduler ledger belongs to a different capacity mode")
+  unless status == mode.name do throw (IO.userError "the scheduler ledger belongs to a different capacity mode")
 
 end Hydra.Controller.DurableQueue.Capacity

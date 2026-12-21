@@ -1,17 +1,12 @@
 module
 
 public import HydraQueuePostgres.RegistrationAdmission
-public import HydraQueuePostgres.RegistrationAdmission.Enrollment
-public import HydraQueuePostgres.RegistrationAdmission.Identity
-public import HydraQueuePostgres.RegistrationAdmission.PlacementSet
 public import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
-public import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
-public import HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Replan
-public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
+public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 public import HydraQueue.DurableQueue.RegistrationAdmission
 public import HydraQueue.NamedEvaluationMaterialization.PlacementSet
-public import HydraQueuePostgres.RegistrationPage.Cursor
+public import HydraQueuePostgres.RegistrationPage
 public import HydraQueuePostgres.Enrollment
 public import HydraAdmissionPostgres.GrantProposalJournal
 public import HydraCompletionApi.ReservedEvidence
@@ -24,20 +19,15 @@ public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraFoundationProof.WP
 import all HydraCompletionPostgres.ResourceReserved
 import all HydraQueuePostgres.RegistrationAdmission
-import all HydraQueuePostgres.RegistrationAdmission.Enrollment
 import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm
-import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Group
-import all HydraQueuePostgres.RegistrationAdmission.ManagedWarm.Replan
-import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
+import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import all HydraQueue.DurableQueue.RegistrationAdmission
 import all HydraQueuePostgres.Enrollment
 import all HydraRegistryPostgres.JobsetRunRegistry
 import all HydraRegistryPostgres.RealizationRegistration
-import all HydraQueuePostgres.RegistrationPage.Cursor
+import all HydraQueuePostgres.RegistrationPage
 import all HydraQueuePostgres.Cursor
-import all HydraQueuePostgres.RegistrationAdmission.Identity
-import all HydraQueuePostgres.RegistrationAdmission.PlacementSet
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import HydraQueuePostgresLaws.Cursor
 public import HydraQueuePostgresLaws.Enrollment
@@ -168,12 +158,22 @@ public theorem recovered {tx : Tx} {s : Scope} {call : Call} {a b item}
     ∃ reply text, ledger tx s (statement s call) true a = .ok reply b ∧
       (Sql.decodeBlob reply >>= String.fromUTF8?) = some text ∧ decode s call text = .ok item := by
   apply Triple.of_ok ok; unfold recover; vcgen; subst_vars
-  rename_i _ hread h; unfold parse at h
-  split at h; · cases h
+  rename_i _ hread h; unfold parse PostgresSql.decodeHexUtf8 PostgresSql.decodeUtf8 PostgresSql.decodeHex at h
   split at h
-  · rename_i text bytes; cases valid : decode s call text <;> rw [valid] at h <;> cases h
-    exact ⟨_, text, by grind, bytes, valid⟩
-  · contradiction
+  · cases h
+  · cases h1 : Sql.decodeBlob ‹_› with
+    | none => simp [h1, throw, bind, Except.bind] at h
+    | some bs =>
+      simp [h1] at h
+      cases h2 : String.fromUTF8? bs with
+      | none => simp [h2, throw, bind, Except.bind] at h
+      | some txt =>
+        simp [h2] at h
+        cases h3 : decode s call txt with
+        | error _ => simp [h3] at h
+        | ok val =>
+          simp [h3] at h; cases h
+          exact ⟨_, txt, hread, by simp [h1, h2], h3⟩
 
 /-- Given a faithful read of the bytes protected at insertion, even a
 retry on a later page must use the same original entry for its grant. -/
@@ -337,8 +337,10 @@ public theorem Target.granted {target : Target} {source writer c limit}
   obtain ⟨w, checked, sent⟩ := RegistrationAdmission.Port.grantedUsing (call := call) ok
   apply Triple.of_ok checked; simp only [port]; vcgen <;> try (exfalso; grind)
   · grind
-  · simp only [beq_iff_eq] at *; subst_vars
-    exact ⟨_, _, _, _, _, by assumption, by assumption, by assumption, by assumption, by assumption, sent⟩
+  · simp only [Bool.and_eq_true, beq_iff_eq] at *
+    obtain ⟨hw, rfl⟩ := ‹_ = target.worker ∧ _ = true›
+    subst_vars
+    exact ⟨_, _, _, _, _, ‹_›, hw, ‹_›, ‹_›, ‹_›, sent⟩
 
 -- Both admission profiles recover the same protected caller before
 -- attaching the fleet-wide store and reading its resource vector.

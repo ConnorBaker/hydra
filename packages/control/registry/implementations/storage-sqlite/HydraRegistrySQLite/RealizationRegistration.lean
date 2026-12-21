@@ -2,6 +2,7 @@ module
 
 public import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistryStorage.RealizationRegistration
+import HydraSqlApi.Reply
 import HydraSqlSQLite.Client
 
 /-! A durable realization registry in a local SQLite file. The registry owns a
@@ -16,27 +17,16 @@ open Hydra.Controller.RegistrationSql
 public abbrev SelectedIntent := RealizationHandoff.SelectedIntent
 
 private def schema : String := r#"
-PRAGMA journal_mode = DELETE;
-BEGIN IMMEDIATE;
+PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS hydra_realization_range (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-  first_request INTEGER NOT NULL,
-  last_request INTEGER NOT NULL,
-  next_request INTEGER NOT NULL,
+  first_request INTEGER NOT NULL, last_request INTEGER NOT NULL, next_request INTEGER NOT NULL,
   exhausted INTEGER NOT NULL DEFAULT 0 CHECK (exhausted IN (0, 1)),
-  CHECK (first_request <= next_request AND next_request <= last_request)
-) STRICT;
+  CHECK (first_request <= next_request AND next_request <= last_request)) STRICT;
 CREATE TABLE IF NOT EXISTS hydra_realization_intents (
-  request_id INTEGER PRIMARY KEY,
-  invocation TEXT NOT NULL,
-  attempt_number TEXT NOT NULL,
-  job_name BLOB NOT NULL,
-  selection BLOB NOT NULL,
-  ordinal TEXT NOT NULL,
-  evidence BLOB NOT NULL,
-  UNIQUE (invocation, attempt_number, job_name, selection)
-) STRICT;
-"#
+  request_id INTEGER PRIMARY KEY, invocation TEXT NOT NULL, attempt_number TEXT NOT NULL,
+  job_name BLOB NOT NULL, selection BLOB NOT NULL, ordinal TEXT NOT NULL, evidence BLOB NOT NULL,
+  UNIQUE (invocation, attempt_number, job_name, selection)) STRICT;"#
 
 private def query (executable database : System.FilePath) (sql : String)
     (create := false) : IO String :=
@@ -60,34 +50,23 @@ public def decodeRequest (digits : String) : IO UInt64 := do
 -- A trusted adapter may assert the source under the write lock before
 -- either allocation or replay. The shell reads separate lines with -bail.
 public def ensure (executable database : System.FilePath) (guardSql : String)
-    (intent : SelectedIntent) :
-    IO Hydra.Realization.Registration.Result := do
+    (intent : SelectedIntent) : IO Hydra.Realization.Registration.Result := do
   let attempt := intent.origin.attempt
-  let name := encodeName intent.origin.name
-  let selection := encodeHex intent.origin.selection.toUTF8
-  let evidence := encodeHex intent.evidence
-  let sql := s!"
-    BEGIN IMMEDIATE;
-    {guardSql}
-    INSERT INTO hydra_realization_intents
-      (request_id, invocation, attempt_number, job_name, selection, ordinal, evidence)
-    SELECT next_request, '{attempt.invocation}', '{attempt.number}',
-      X'{name}', X'{selection}', '{intent.ordinal}', X'{evidence}'
-    FROM hydra_realization_range
-    WHERE singleton = 1 AND exhausted = 0
+  let (name, selection, evidence) :=
+    (encodeName intent.origin.name, encodeHex intent.origin.selection.toUTF8, encodeHex intent.evidence)
+  let sql := s!"BEGIN IMMEDIATE; {guardSql}
+    INSERT INTO hydra_realization_intents (request_id, invocation, attempt_number, job_name, selection, ordinal, evidence)
+    SELECT next_request, '{attempt.invocation}', '{attempt.number}', X'{name}', X'{selection}', '{intent.ordinal}', X'{evidence}'
+    FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 0
     ON CONFLICT (invocation, attempt_number, job_name, selection) DO NOTHING;
-    UPDATE hydra_realization_range SET
-      exhausted = (next_request = last_request),
+    UPDATE hydra_realization_range SET exhausted = (next_request = last_request),
       next_request = CASE WHEN next_request < last_request THEN next_request + 1 ELSE next_request END
     WHERE singleton = 1 AND changes() = 1;
-    SELECT COALESCE((
-      SELECT CASE WHEN ordinal = '{intent.ordinal}' AND evidence = X'{evidence}'
+    SELECT COALESCE((SELECT CASE WHEN ordinal = '{intent.ordinal}' AND evidence = X'{evidence}'
         THEN 'registered:' || request_id ELSE 'conflict' END
-      FROM hydra_realization_intents
-      WHERE invocation = '{attempt.invocation}' AND attempt_number = '{attempt.number}'
-        AND job_name = X'{name}' AND selection = X'{selection}'
-    ), (SELECT 'exhausted' FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 1));
-    COMMIT;"
+      FROM hydra_realization_intents WHERE invocation = '{attempt.invocation}'
+        AND attempt_number = '{attempt.number}' AND job_name = X'{name}' AND selection = X'{selection}'),
+      (SELECT 'exhausted' FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 1)); COMMIT;"
   decodeResult decodeRequest (← query executable database sql)
 
 /-- SQL projection of intent rows for registry and joined snapshot reads.
@@ -110,14 +89,13 @@ private def readRows (executable database : System.FilePath) (suffix : String) :
 
 /-- Read the upper bound using the caller's SQLite snapshot checks. -/
 public def lastRequestUsing (execute : String → IO String) : IO (Option UInt64) := do
-  let row ← execute
-    "SELECT request_id FROM hydra_realization_intents ORDER BY request_id DESC LIMIT 1;"
-  if row.isEmpty then return none
-  some <$> decodeRequest row
+  Hydra.Sql.parseOptionalLine
+    (← execute "SELECT request_id FROM hydra_realization_intents ORDER BY request_id DESC LIMIT 1;")
+    decodeRequest
 
 /-- The last committed key at this snapshot, without loading the intent's evidence. -/
 public def lastRequest (executable database : System.FilePath) : IO (Option UInt64) :=
-  lastRequestUsing (fun sql => query executable database sql)
+  lastRequestUsing (query executable database ·)
 
 /-- Read an indexed page using the caller's SQLite snapshot checks. -/
 public def pageUsing (execute : String → IO String) (after : Option UInt64) (limit : Nat) :
@@ -129,15 +107,14 @@ public def pageUsing (execute : String → IO String) (after : Option UInt64) (l
 private signed representation preserves the ordering of the original IDs. -/
 public def page (executable database : System.FilePath) (after : Option UInt64) (limit : Nat) :
     IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
-  pageUsing (fun sql => query executable database sql) after limit
+  pageUsing (query executable database ·) after limit
 
 /-- Observe the selected intents attributed to this evaluation attempt in
 registration order, independently of any admission or dispatch decisions. -/
 public def byAttempt (executable database : System.FilePath) (attempt : Hydra.Evaluator.Journal.Attempt) :
     IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
   readRows executable database s!"
-    WHERE invocation = '{attempt.invocation}' AND attempt_number = '{attempt.number}'
-    ORDER BY request_id;"
+    WHERE invocation = '{attempt.invocation}' AND attempt_number = '{attempt.number}' ORDER BY request_id;"
 
 /-- Recover the exact original registration for an already prepared key. -/
 public def byKey (executable database : System.FilePath) (key : Hydra.Completion.Key) :
@@ -169,8 +146,7 @@ public def openRegistration (executable database : System.FilePath)
   let database ← Hydra.Sql.SQLite.absoluteDatabasePath database
   let sql := schema ++ s!"
     INSERT INTO hydra_realization_range (singleton, first_request, last_request, next_request)
-    VALUES (1, {first}, {last}, {first})
-    ON CONFLICT (singleton) DO NOTHING;
+    VALUES (1, {first}, {last}, {first}) ON CONFLICT (singleton) DO NOTHING;
     SELECT CASE WHEN first_request = {first} AND last_request = {last}
       THEN 'ready' ELSE 'range-mismatch' END
     FROM hydra_realization_range WHERE singleton = 1;

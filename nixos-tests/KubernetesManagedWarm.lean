@@ -1,12 +1,12 @@
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraSqlPostgres.Service
-import HydraQueuePostgres.RegistrationAdmission.Identity
+import HydraQueuePostgres.RegistrationAdmission
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import HydraElasticityPostgres.Managed
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
-import HydraQueuePostgres.HeldRound.Cursor
+import HydraQueuePostgres.HeldRound
 import HydraCompletionPostgres.ResourceReserved
 import HydraQueue.DurableQueue.RequestRange
 import HydraRegistryPostgres.JobsetRunRegistry

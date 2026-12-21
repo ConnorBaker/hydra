@@ -5,6 +5,7 @@ public import HydraQueueSQLite.NamedEvaluationMaterialization
 import all HydraQueueSQLite.NamedEvaluationMaterialization
 import all HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import all HydraQueueSQLite.DurableQueue.Selection
+import all HydraQueueSQLite.DurableQueue.Pins.Core
 import HydraQueue.DurableQueue.EnrollmentPlacements
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraCompletionSQLite.History
@@ -17,7 +18,9 @@ materializer's streaming, checkpoint and registration machinery. -/
 namespace Hydra.Controller.NamedEvaluationMaterialization
 
 open Lean (Json toJson fromJson? FromJson)
-open Hydra.Completion Hydra.Evaluator RemoteEvaluationWork
+open Hydra.Completion
+open Hydra.Evaluator
+open RemoteEvaluationWork
 open Hydra.Completion.ResourceReservation (Limit)
 open Hydra.Completion.ResourceReservedSQLite (RecordedGrant)
 
@@ -30,18 +33,15 @@ public inductive SelectionConfig where
 public instance : FromJson SelectionConfig where
   fromJson? json := Hydra.Config.decodeObj json fun obj =>
     (Hydra.Config.field (α := Json) obj "selections").andThen fun raw =>
-      if raw.getArr?.isOk then
-        .scalar <$> Hydra.Config.Validate.ofExcept (fromJson? json)
-      else
-        (Hydra.Config.Validate.ofExcept (fromJson? (α := Joint.Policy) raw)).andThen fun policy =>
-          (fun _ reportPage => .joint policy reportPage) <$>
-            Hydra.Config.Validate.guard
-              (raw == toJson policy &&
-                obj.toList.all (fun (k, _) => k == "selections" || k == "reportPage"))
-              "unexpected joint selection fields" <*>
-            match obj.get? "reportPage" with
-            | none => .ok none
-            | some value => some <$> Hydra.Config.Validate.ofExcept (fromJson? value)
+      if raw.getArr?.isOk then .scalar <$> Hydra.Config.Validate.ofExcept (fromJson? json)
+      else (Hydra.Config.Validate.ofExcept (fromJson? (α := Joint.Policy) raw)).andThen fun policy =>
+        (fun _ reportPage => .joint policy reportPage) <$>
+          Hydra.Config.Validate.guard
+            (raw == toJson policy && obj.toList.all (fun (k, _) => k == "selections" || k == "reportPage"))
+            "unexpected joint selection fields" <*>
+          match obj.get? "reportPage" with
+          | none => .ok none
+          | some value => some <$> Hydra.Config.Validate.ofExcept (fromJson? value)
 
 namespace Joint
 
@@ -59,12 +59,11 @@ private def check (sqlite : System.FilePath) (source : RegistrationSource) (limi
   let .single _ ← IO.ofExcept (EvaluationEnrollment.Schedule.decode enrollment)
     | throw (IO.userError "joint enrollment requires one scheduled evaluator")
   let selected ← IO.ofExcept (Hydra.Config.decodeObj enrollment (Hydra.Config.field (α := Json) · "selections"))
-  unless work.requiresAuthority && run.attempt == work.attempt &&
-      run.attempt == ⟨grant.call.key.request, grant.call.key.generation⟩ &&
-      selected == toJson (Policy.mk rules target) && !rules.isEmpty &&
-      DurableQueue.hasExactOffer (← DurableQueue.placements (.named limits) run.binding (some run.attempt))
-        grant.call do
-    throw (IO.userError "joint selection differs from protected evaluator enrollment")
+  DurableQueue.ensure (work.requiresAuthority && run.attempt == work.attempt &&
+    run.attempt == ⟨grant.call.key.request, grant.call.key.generation⟩ &&
+    selected == toJson (Policy.mk rules target) && !rules.isEmpty &&
+    DurableQueue.hasExactOffer (← DurableQueue.placements (.named limits) run.binding (some run.attempt)) grant.call)
+    "joint selection differs from protected evaluator enrollment"
 
 /-- Retain the original queue pin for the whole grant. No scalar path
 is tried on a failed joint visit. -/
@@ -73,12 +72,11 @@ public def openRounds (sqlite ledger registrations : System.FilePath) (pool : St
     (batch : Nat) (policy : Policy) (reportPage : Option Nat)
     (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) := do
   let width := reportPage.getD 32
-  unless 0 < width && width ≤ maxReportPage do throw (IO.userError "invalid joint report page size")
+  DurableQueue.ensure (0 < width && width ≤ maxReportPage) "invalid joint report page size"
   openRoundsUsing sqlite ledger registrations pool store limits maximumEvaluation batch true (validate policy)
     (policy.joint.all (fun rule => (resolve rule.authority).isSome)) policy.bytes width
-    (fun source journal registry =>
-      advanceUsing sqlite source store resolve journal registry width (matching policy)
-        (check sqlite source limits policy.target) select (fun rules grant => evidence rules grant.assignment))
+    (fun source journal registry => advanceUsing sqlite source store resolve journal registry width
+      (matching policy) (check sqlite source limits policy.target) select (fun rules grant => evidence rules grant.assignment))
 
 private def selectedItem (items : Array (RealizationHandoff.SelectedIntent × Key))
     (attempt : Journal.Attempt) (rule : Rule) : Except String (RealizationHandoff.SelectedIntent × Key) := do

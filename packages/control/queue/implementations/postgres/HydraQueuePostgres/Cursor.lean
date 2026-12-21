@@ -1,13 +1,76 @@
 module
 
 public import HydraQueue.DurableQueue.Cursor
-public import HydraCompletionPostgres.ResourceReserved.HeldPage
-import HydraCompletionPostgres.ResourceReserved
+public import HydraCompletionPostgres.ResourceReserved
+public import HydraSqlApi.Reply
+
+namespace Hydra.Controller.DurableQueue.PostgresSql
+
+open Hydra.Completion
+local notation "Tx" => Hydra.Sql.Postgres.Transaction
+
+/-- Format raw bytes as a PostgreSQL `decode('...', 'hex')` literal. -/
+public def sqlBytes (b : ByteArray) : String := s!"decode('{Sql.encodeBlob b}', 'hex')"
+/-- Format UTF-8 text as a PostgreSQL `decode('...', 'hex')` literal. -/
+public def sqlText (s : String) : String := sqlBytes s.toUTF8
+/-- Format a pre-encoded hex string as a PostgreSQL `decode('...', 'hex')` literal. -/
+public def sqlHex (h : String) : String := s!"decode('{h}', 'hex')"
+/-- Decode lowercase hexadecimal bytes or throw `msg`. -/
+public def decodeHex (msg h : String) : Except String ByteArray := do
+  let some bytes := Sql.decodeBlob h | throw msg
+  return bytes
+/-- Decode canonical lowercase hexadecimal bytes with optional exact length check. -/
+public def decodeHexExact (msg h : String) (size? : Option Nat := none) : Except String ByteArray := do
+  let bytes ← decodeHex msg h
+  unless size?.all (bytes.size == ·) && Sql.encodeBlob bytes == h do throw msg
+  return bytes
+/-- Decode UTF-8 bytes or throw `msg`. -/
+public def decodeUtf8 (msg : String) (b : ByteArray) : Except String String := do
+  let some text := String.fromUTF8? b | throw msg
+  return text
+/-- Decode a lowercase hexadecimal blob into UTF-8 text or throw `msg`. -/
+public def decodeHexUtf8 (msg h : String) : Except String String := do
+  decodeUtf8 msg (← decodeHex msg h)
+/-- Parse JSON from `text` and decode as `α`. -/
+public def parseJsonAs [Lean.FromJson α] (text : String) : Except String α :=
+  Lean.Json.parse text >>= Lean.fromJson?
+/-- Decode UTF-8 bytes and parse JSON as `α`. -/
+public def parseUtf8Json [Lean.FromJson α] (msg : String) (b : ByteArray) : Except String α := do
+  parseJsonAs (← decodeUtf8 msg b)
+/-- Parse a canonical decimal natural number (no leading zeros). -/
+public def parseCanonicalNat (invalid noncanonical text : String) : Except String Nat := do
+  let some n := text.toNat? | throw invalid
+  unless toString n == text do throw noncanonical
+  return n
+/-- Execute `sql` and require the exact reply `expected`, else throw `msg`. -/
+public def checkReply (tx : Tx) (sql expected msg : String) (ro : Bool := false) : IO Unit := do
+  unless (← tx sql ro) == expected do throw (IO.userError msg)
+/-- Wrap a read-only SQL callback so accidental writes fail before reaching `read`. -/
+public def readOnlyTx (msg : String) (read : String → IO String) : Tx := fun sql ro => do
+  unless ro do throw (IO.userError msg)
+  read sql
+/-- Validate a 16-byte canonical ledger lineage in `table` and return its raw bytes. -/
+public def verifyLineage (pin : LedgerLineage) (table msg : String) : Except String ByteArray := do
+  let bytes ← decodeHexExact msg pin.identity (some 16)
+  unless pin.domain == table do throw msg
+  return bytes
+/-- SQL predicate pinning a request/generation pair. -/
+public def parentKey (k : Key) : String :=
+  s!"request_id = {k.request} AND generation = {k.generation}"
+/-- SQL predicate matching the ordered warm fleet claimants against `warm_workers`. -/
+public def warmClaimantsMatch (table claimants : String) : String :=
+  s!"f.claimants = ARRAY[{claimants}]::numeric[]
+    AND f.claimants = ARRAY(SELECT claimant FROM {table}.warm_workers ORDER BY claimant)"
+/-- SQL predicate pinning `warm_fleet` wire history, scope, and ordered claimants. -/
+public def warmFleetMatch (table history scope claimants : String) : String :=
+  s!"f.wire_history = {sqlHex history} AND f.scope = {sqlHex scope}
+    AND {warmClaimantsMatch table claimants}"
+
+end Hydra.Controller.DurableQueue.PostgresSql
 
 namespace Hydra.Controller.DurableQueue.PostgresCursor
 
-open Hydra.Completion Hydra.Completion.ResourceReservedPostgres
-
+open Hydra.Completion Hydra.Completion.ResourceReservedPostgres PostgresSql
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
 /-- Independent installations for distinct scheduler observations. -/
@@ -41,17 +104,15 @@ public structure Scope where
   validate : String → Except String Unit
 
 private def header (s : Scope) : Except String String := do
-  let some bytes := Sql.decodeBlob s.pin.identity | throw "invalid cursor ledger"
-  unless s.pin.domain == table && bytes.size == 16 && Sql.encodeBlob bytes == s.pin.identity &&
-      s.valid do throw "invalid cursor scope"
-  return s!"p.singleton AND uuid_send(p.lineage) = decode('{Sql.encodeBlob bytes}', 'hex')
-    AND p.binding = decode('{Sql.encodeBlob s.binding}', 'hex')"
+  let bytes ← verifyLineage s.pin table "invalid cursor ledger"
+  unless s.valid do throw "invalid cursor scope"
+  return s!"p.singleton AND uuid_send(p.lineage) = {sqlBytes bytes} AND p.binding = {sqlBytes s.binding}"
 
 /-- Pin one cursor row to its pool and exact scope. -/
 public def guardScope (s : Scope) : Except String String := do
   let guard ← header s
-  return s!"{guard} AND c.lineage = p.lineage AND c.binding = p.binding
-    AND c.id = sha256(decode('{Sql.encodeBlob s.key}', 'hex')) AND c.scope = decode('{Sql.encodeBlob s.key}', 'hex')"
+  let k := sqlBytes s.key
+  return s!"{guard} AND c.lineage = p.lineage AND c.binding = p.binding AND c.id = sha256({k}) AND c.scope = {k}"
 
 /-- Install the complete roster list once. Normal startup never initializes
 a missing cursor. The digest serves only as an index on the exact scope. -/
@@ -61,16 +122,15 @@ public def provision (tx : Tx) (stream : Stream) (scopes : Array Scope) : IO Uni
     unless scope.stream = stream do throw (IO.userError "mixed cursor streams")
     let guard ← IO.ofExcept (header scope)
     return s!"INSERT INTO {table}.{stream.relation} (scope, lineage, binding)
-        SELECT decode('{Sql.encodeBlob scope.key}', 'hex'), p.lineage, p.binding FROM {table}.pool p WHERE {guard};
+        SELECT {sqlBytes scope.key}, p.lineage, p.binding FROM {table}.pool p WHERE {guard};
       IF NOT FOUND THEN RAISE EXCEPTION 'missing cursor pool'; END IF;"
-  let result ← tx s!"CREATE TABLE {table}.{stream.relation} (
+  checkReply tx s!"CREATE TABLE {table}.{stream.relation} (
       scope bytea NOT NULL, id bytea GENERATED ALWAYS AS (sha256(scope)) STORED PRIMARY KEY,
       lineage uuid NOT NULL, binding bytea NOT NULL,
       revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0), marker bytea,
       CHECK ((revision = 0) = (marker IS NULL)), CHECK (octet_length(marker) > 0));
     DO $install$ BEGIN {String.intercalate "\n" inserts.toList} END $install$;
-    SELECT 'installed'" false
-  unless result == "installed" do throw (IO.userError "unconfirmed cursor installation")
+    SELECT 'installed'" "installed" "unconfirmed cursor installation"
 
 /-- Prepare the revision comparison for the exact observed predecessor.
 Only a matching pool and cursor can return a lost comparison. -/
@@ -78,12 +138,11 @@ public def update (s : Scope) (revision : Nat) (before : Option String) (next : 
     Except String String := do
   let guard ← guardScope s
   s.validate next
-  let previous := before.elim "NULL" fun m => s!"decode('{Sql.encodeBlob m.toUTF8}', 'hex')"
+  let previous := before.elim "NULL" sqlText
   return s!"WITH locked AS MATERIALIZED (
       SELECT c.id, c.revision, c.marker FROM {table}.{s.stream.relation} c, {table}.pool p
       WHERE {guard} FOR UPDATE OF c), moved AS (
-      UPDATE {table}.{s.stream.relation} c SET revision = c.revision + 1,
-        marker = decode('{Sql.encodeBlob next.toUTF8}', 'hex')
+      UPDATE {table}.{s.stream.relation} c SET revision = c.revision + 1, marker = {sqlText next}
       FROM locked l WHERE c.id = l.id AND l.revision = {revision}
         AND l.marker IS NOT DISTINCT FROM {previous} RETURNING c.revision)
     SELECT CASE WHEN EXISTS (SELECT FROM moved) THEN 'advanced'
@@ -95,8 +154,7 @@ private def answer (reply : String) : Except String Bool :=
   else .error "unconfirmed cursor comparison"
 
 /-- Compare once. An uncertain reply requires observing the cursor again. -/
-public def advance (tx : Tx) (s : Scope) (revision : Nat) (before : Option String)
-    (next : String) : IO Bool := do
+public def advance (tx : Tx) (s : Scope) (revision : Nat) (before : Option String) (next : String) : IO Bool := do
   let sql ← IO.ofExcept (update s revision before next)
   IO.ofExcept (answer (← tx sql false))
 
@@ -110,10 +168,10 @@ public def statement (s : Scope) : Except String String := do
 public def snapshot (s : Scope) (reply : String) : Except String (Nat × Option String) := do
   let invalid := "missing or malformed cursor"
   let [rev, raw] := reply.splitOn ":" | throw invalid
-  let some revision := rev.toNat? | throw invalid
-  unless toString revision == rev && (revision == 0) == raw.isEmpty do throw invalid
+  let revision ← parseCanonicalNat invalid invalid rev
+  unless (revision == 0) == raw.isEmpty do throw invalid
   let before ← if raw.isEmpty then pure none else do
-    let some text := Sql.decodeBlob raw >>= String.fromUTF8? | throw invalid
+    let text ← decodeHexUtf8 invalid raw
     s.validate text
     pure (some text)
   return (revision, before)

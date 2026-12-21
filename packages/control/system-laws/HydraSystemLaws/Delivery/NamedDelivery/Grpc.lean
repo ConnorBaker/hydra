@@ -13,7 +13,7 @@ public import HydraSystemLaws.Store.PublicationRefinement
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraDeliveryPostgres.NamedDelivery.Journal.Handoff
 public import HydraDeliveryPostgres.NamedDelivery.Journal.Group
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 public import HydraDeliveryPostgresLaws.NamedDelivery.Journal
 public import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 public import HydraDeliverySession.Protocol.NamedDelivery

@@ -20,6 +20,22 @@ open Hydra.Sql.SQLite (queryLines)
 public def keyCondition (key : Key) (qualifier := "") : String :=
   s!"{qualifier}request_id = '{key.request}' AND {qualifier}generation = '{key.generation}'"
 
+/-- Encode UTF-8 text as a SQLite hexadecimal BLOB literal. -/
+public def hexBlob (text : String) : String :=
+  s!"X'{Sql.encodeBlob text.toUTF8}'"
+
+/-- Encode raw bytes as a SQLite hexadecimal BLOB literal. -/
+public def bytesBlob (bytes : ByteArray) : String :=
+  s!"X'{Sql.encodeBlob bytes}'"
+
+/-- Project `operation:claimant:assignment:hex(descriptor)` from a grant row. -/
+public def dispatchProjection (qualifier := "") : String :=
+  s!"{qualifier}operation || ':' || {qualifier}claimant || ':' || {qualifier}assignment || ':' || lower(hex({qualifier}descriptor))"
+
+/-- Execute statements inside an immediate SQLite transaction. -/
+public def tx (execute : String → IO String) (body : String) : IO String :=
+  execute s!"BEGIN IMMEDIATE;\n{body}\nCOMMIT;"
+
 /-- Bind a retained identity to a database path without provisioning it.
 Verification and guarded queries both require the matching lineage row. -/
 public def atIdentity (domain identity : String) (executable database : System.FilePath) :
@@ -37,8 +53,7 @@ private def pinUsing (execute : System.FilePath → System.FilePath → String �
       SELECT 1 FROM sqlite_schema WHERE name = '{tablePrefix}_lineage') AS fresh;
     CREATE TABLE IF NOT EXISTS {tablePrefix}_lineage (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-      identity BLOB NOT NULL CHECK (length(identity) = 32)
-    ) STRICT;
+      identity BLOB NOT NULL CHECK (length(identity) = 32)) STRICT;
     INSERT INTO {tablePrefix}_lineage SELECT 1, randomblob(32) FROM provision WHERE fresh;
     SELECT lower(hex(identity)) FROM {tablePrefix}_lineage WHERE singleton = 1;
     COMMIT;"
@@ -97,34 +112,26 @@ public def readFrom (executable database : System.FilePath) (table : String) (ke
 public def recoverableSchema (tablePrefix : String) (grantColumns := "") (requestColumns := "") : String := s!"
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS {tablePrefix}_requests (
-  request_id TEXT NOT NULL,
-  generation TEXT NOT NULL,
+  request_id TEXT NOT NULL, generation TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('unknown', 'pending', 'succeeded', 'failed', 'cancelled')),
   winning_operation TEXT,
   {requestColumns}CHECK (state IN ('unknown', 'pending') OR winning_operation IS NOT NULL),
   CHECK (state <> 'unknown' OR winning_operation IS NULL),
-  PRIMARY KEY (request_id, generation)
-) STRICT;
+  PRIMARY KEY (request_id, generation)) STRICT;
 CREATE TABLE IF NOT EXISTS {tablePrefix}_grants (
-  request_id TEXT NOT NULL,
-  generation TEXT NOT NULL,
-  operation TEXT NOT NULL,
-  claimant TEXT NOT NULL,
-  expected TEXT,
-  descriptor BLOB NOT NULL CHECK (length(descriptor) <= 16384),
-  assignment TEXT,
+  request_id TEXT NOT NULL, generation TEXT NOT NULL, operation TEXT NOT NULL,
+  claimant TEXT NOT NULL, expected TEXT,
+  descriptor BLOB NOT NULL CHECK (length(descriptor) <= 16384), assignment TEXT,
   {grantColumns}PRIMARY KEY (request_id, generation, operation),
   UNIQUE (request_id, generation, assignment),
-  FOREIGN KEY (request_id, generation) REFERENCES {tablePrefix}_requests (request_id, generation)
-) STRICT;
+  FOREIGN KEY (request_id, generation) REFERENCES {tablePrefix}_requests (request_id, generation)) STRICT;
 CREATE TRIGGER IF NOT EXISTS {tablePrefix}_advance
 AFTER INSERT ON {tablePrefix}_grants WHEN NEW.assignment IS NOT NULL
 BEGIN
   UPDATE {tablePrefix}_requests SET winning_operation = NEW.operation
   WHERE request_id = NEW.request_id AND generation = NEW.generation;
 END;
-COMMIT;
-"
+COMMIT;"
 
 public def winningGrantJoin (tablePrefix : String) : String := s!"
     LEFT JOIN {tablePrefix}_grants AS g
@@ -141,19 +148,15 @@ public def reserveRecoverableUsing (execute : String → IO String)
 /-- Check both reservation insertion and the resulting pending state. -/
 public def reserveCheckedUsing (execute : String → IO String) (tablePrefix : String)
     (key : Key) : IO Unit :=
-  discard <| execute s!"
-    BEGIN IMMEDIATE;
+  discard <| tx execute s!"
     CREATE TEMP TABLE reservation (ok INTEGER NOT NULL CHECK (ok = 1));
     INSERT INTO reservation SELECT 1 WHERE NOT EXISTS (
       SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key} AND state <> 'unknown');
     INSERT INTO {tablePrefix}_requests (request_id, generation, state)
     VALUES ('{key.request}', '{key.generation}', 'pending')
-    ON CONFLICT (request_id, generation) DO UPDATE SET state = 'pending'
-      WHERE {tablePrefix}_requests.state = 'unknown';
+    ON CONFLICT (request_id, generation) DO UPDATE SET state = 'pending' WHERE {tablePrefix}_requests.state = 'unknown';
     UPDATE OR ROLLBACK reservation SET ok = changes() = 1 AND EXISTS (
-      SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key}
-        AND state = 'pending' AND winning_operation IS NULL);
-    COMMIT;"
+      SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key} AND state = 'pending' AND winning_operation IS NULL);"
 
 public def reserveRecoverable (executable database : System.FilePath)
     (tablePrefix : String) (key : Key) : IO Unit :=
@@ -165,30 +168,23 @@ private def insertGrant (tablePrefix : String) (key : Key) (operation : UInt64)
   -- Calculate the successor without narrowing the assignment to SQLite's
   -- integer range. The transaction compares the retained predecessor.
   let next := request.expected.elim 0 Nat.succ
-  return s!"
-    BEGIN IMMEDIATE;
+  return s!"BEGIN IMMEDIATE;
     INSERT INTO {tablePrefix}_requests (request_id, generation, state)
-    VALUES ('{key.request}', '{key.generation}', 'unknown')
-    ON CONFLICT (request_id, generation) DO NOTHING;
+    VALUES ('{key.request}', '{key.generation}', 'unknown') ON CONFLICT (request_id, generation) DO NOTHING;
     CREATE TEMP TABLE placeholder (ok INTEGER NOT NULL CHECK (ok = 1));
-    INSERT OR ROLLBACK INTO placeholder SELECT EXISTS (
-      SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key}
-        AND (changes() = 0 OR (state = 'unknown' AND winning_operation IS NULL)));
-    CREATE TEMP TABLE fresh_grant (
-      state TEXT, winner TEXT, assigned TEXT, ok INTEGER NOT NULL DEFAULT 1 CHECK (ok = 1));
+    INSERT OR ROLLBACK INTO placeholder SELECT EXISTS (SELECT 1 FROM {tablePrefix}_requests
+      WHERE {keyCondition key} AND (changes() = 0 OR (state = 'unknown' AND winning_operation IS NULL)));
+    CREATE TEMP TABLE fresh_grant (state TEXT, winner TEXT, assigned TEXT, ok INTEGER NOT NULL DEFAULT 1 CHECK (ok = 1));
     INSERT INTO fresh_grant (state, winner, assigned)
     SELECT r.state, r.winning_operation,
       CASE WHEN r.state = 'pending' AND g.assignment IS {expected} THEN '{next}' ELSE NULL END
     FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
     WHERE {keyCondition key "r."} AND NOT EXISTS (
       SELECT 1 FROM {tablePrefix}_grants WHERE {keyCondition key} AND operation = '{operation}');
-    INSERT INTO {tablePrefix}_grants
-      (request_id, generation, operation, claimant, expected, descriptor, assignment)
-    SELECT '{key.request}', '{key.generation}', '{operation}', '{request.claimant}',
-      {expected}, X'{descriptor}', assigned FROM fresh_grant;
+    INSERT INTO {tablePrefix}_grants (request_id, generation, operation, claimant, expected, descriptor, assignment)
+    SELECT '{key.request}', '{key.generation}', '{operation}', '{request.claimant}', {expected}, X'{descriptor}', assigned FROM fresh_grant;
     UPDATE OR ROLLBACK fresh_grant SET ok = changes() = 1 AND EXISTS (
-      SELECT 1 FROM {tablePrefix}_requests r JOIN {tablePrefix}_grants g
-        ON (r.request_id, r.generation) = (g.request_id, g.generation)
+      SELECT 1 FROM {tablePrefix}_requests r JOIN {tablePrefix}_grants g USING (request_id, generation)
       WHERE {keyCondition key "r."} AND r.state = fresh_grant.state
         AND r.winning_operation IS CASE WHEN assigned IS NULL THEN winner ELSE '{operation}' END
         AND g.operation = '{operation}' AND g.claimant = '{request.claimant}'
@@ -202,8 +198,7 @@ public def grantBatch (tablePrefix : String) (key : Key) (operation : UInt64)
     SELECT CASE WHEN claimant <> '{request.claimant}' THEN 'claimant-mismatch'
       WHEN expected IS NOT {expected} OR descriptor <> X'{descriptor}' THEN 'conflict'
       ELSE COALESCE(assignment, 'rejected') END
-    FROM {tablePrefix}_grants
-    WHERE {keyCondition key} AND operation = '{operation}';
+    FROM {tablePrefix}_grants WHERE {keyCondition key} AND operation = '{operation}';
     COMMIT;"
 
 /-- Share the exact comparison and receipt transaction for unreserved
@@ -228,24 +223,16 @@ public def grantFresh (executable database : System.FilePath) (tablePrefix : Str
     IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) := do
   let descriptor ← Sql.encodeDispatchDescriptor description
   let command := s!"{insertGrant tablePrefix key operation ⟨claimant, none, description⟩ descriptor}
-    SELECT COALESCE((
-      SELECT operation || ':' || claimant || ':' || assignment || ':' || lower(hex(descriptor))
-      FROM {tablePrefix}_grants
-      WHERE EXISTS (SELECT 1 FROM fresh_grant) AND {keyCondition key} AND operation = '{operation}'
-    ), 'none');
-    COMMIT;"
+    SELECT COALESCE((SELECT {dispatchProjection} FROM {tablePrefix}_grants
+      WHERE EXISTS (SELECT 1 FROM fresh_grant) AND {keyCondition key} AND operation = '{operation}'), 'none'); COMMIT;"
   Sql.parseDispatch (← queryLines executable database command)
 
 public def dispatchRecoverableUsing (execute : String → IO String)
     (tablePrefix : String) (key : Key) (filter := "") :
     IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) := do
-  let command := s!"
-    SELECT COALESCE((
-      SELECT g.operation || ':' || g.claimant || ':' || g.assignment || ':' || lower(hex(g.descriptor))
+  Sql.parseDispatch (← execute s!"SELECT COALESCE((SELECT {dispatchProjection "g."}
       FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
-      WHERE {keyCondition key "r."} AND r.state = 'pending'{filter}
-    ), 'none');"
-  Sql.parseDispatch (← execute command)
+      WHERE {keyCondition key "r."} AND r.state = 'pending'{filter}), 'none');")
 
 public def dispatchRecoverable (executable database : System.FilePath)
     (tablePrefix : String) (key : Key) (filter := "") :
@@ -257,9 +244,9 @@ public def referenceLimit : Nat := 16384
 
 private def referenceLiteral : Evidenced.Decision ByteArray → IO String
   | .succeeded reference => do
-    if reference.size > referenceLimit then
-      throw (IO.userError s!"SQLite success reference exceeds {referenceLimit} bytes")
-    return s!"X'{Sql.encodeBlob reference}'"
+    let encoded ← Sql.encodeBoundedBlob referenceLimit
+      s!"SQLite success reference exceeds {referenceLimit} bytes" reference
+    return s!"X'{encoded}'"
   | .failed | .cancelled => pure "NULL"
 
 private def resolutionBatch (tablePrefix : String) (key : Key) (claimant : UInt64)
@@ -272,27 +259,19 @@ private def resolutionBatch (tablePrefix : String) (key : Key) (claimant : UInt6
   let winner := s!"FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
       WHERE {keyCondition key "r."} AND g.claimant = '{claimant}' AND g.assignment = '{assignment}'
         AND ({eligible})"
-  s!"
-    BEGIN IMMEDIATE;
-    CREATE TEMP TABLE hydra_resolution (
-      operation TEXT NOT NULL, applied INTEGER NOT NULL DEFAULT 1 CHECK (applied = 1));
-    INSERT INTO hydra_resolution (operation)
-      SELECT r.winning_operation {winner} AND r.state = 'pending';
+  s!"BEGIN IMMEDIATE;
+    CREATE TEMP TABLE hydra_resolution (operation TEXT NOT NULL, applied INTEGER NOT NULL DEFAULT 1 CHECK (applied = 1));
+    INSERT INTO hydra_resolution (operation) SELECT r.winning_operation {winner} AND r.state = 'pending';
     UPDATE {tablePrefix}_requests AS r SET state = '{outcome}'{write}
-    WHERE {keyCondition key "r."} AND r.state = 'pending'
-      AND r.winning_operation = (SELECT operation FROM hydra_resolution);
+    WHERE {keyCondition key "r."} AND r.state = 'pending' AND r.winning_operation = (SELECT operation FROM hydra_resolution);
     UPDATE OR ROLLBACK hydra_resolution SET applied = (changes() = 1 AND EXISTS (
-      SELECT 1 {winner} AND r.winning_operation = hydra_resolution.operation AND {matchesDecision}
-    ));
+      SELECT 1 {winner} AND r.winning_operation = hydra_resolution.operation AND {matchesDecision}));
     SELECT CASE WHEN EXISTS (SELECT 1 FROM hydra_resolution) THEN 'committed' ELSE COALESCE((
       SELECT CASE WHEN r.state = 'unknown' THEN 'unknown'
         WHEN g.claimant IS NOT '{claimant}' OR g.assignment IS NOT '{assignment}' THEN 'stale'
-        WHEN {matchesDecision} THEN 'already-committed'
-        ELSE 'conflict' END
-      FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
-      WHERE {keyCondition key "r."}
-    ), 'unknown') END;
-    COMMIT;"
+        WHEN {matchesDecision} THEN 'already-committed' ELSE 'conflict' END
+      FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix} WHERE {keyCondition key "r."}
+    ), 'unknown') END; COMMIT;"
 
 /-- Resolve under a single writer lock in the adapter's fixed tables.
 Save the eligible operation before updating so a suppressed write cannot

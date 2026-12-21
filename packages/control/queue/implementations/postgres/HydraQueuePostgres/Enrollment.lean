@@ -16,7 +16,6 @@ namespace Hydra.Controller.DurableQueue.PostgresEnrollment
 open Hydra.Completion Hydra.Evaluator
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
-
 local notation "Offer" => LiveAdmission.Placement UInt64 UInt64 String
 
 /-- The expected registration, independently retained from the grant call.
@@ -35,8 +34,7 @@ public def lookup (read : String → IO String) (key : Key)
   if isEvaluationRequest key.request then
     let some (scope, run) ← PostgresJobsetRunRegistry.byInvocationUsing read key.request allocation
       | return none
-    unless run.attempt.invocation == key.request && run.attempt.number == key.generation do
-      return none
+    unless run.attempt.invocation == key.request && run.attempt.number == key.generation do return none
     return some (.evaluation scope run.request run.binding run.attempt)
   return (← PostgresRealizationRegistration.byKeyUsing read key).map Entry.realization
 

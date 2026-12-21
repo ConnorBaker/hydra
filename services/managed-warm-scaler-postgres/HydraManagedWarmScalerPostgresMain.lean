@@ -2,7 +2,7 @@ module
 
 import HydraCompletionApi.ResourceReservation.Json
 import HydraElasticityKubernetes.WarmPool
-import HydraElasticityPostgres.Managed.Election
+import HydraElasticityPostgres.Managed
 import HydraElasticityScheduler.WarmPool.Command
 import HydraFoundation.Cli
 import HydraSqlPostgres.Service

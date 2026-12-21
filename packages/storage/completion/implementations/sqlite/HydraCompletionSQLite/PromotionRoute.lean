@@ -1,7 +1,6 @@
 module
 
 public import HydraCompletionPromotion.Route
-import HydraCompletionSql.PromotionJson
 public import HydraCompletionSql.RouteObservation
 public import HydraSqlSQLite.Client
 import HydraSqlApi.Batch
@@ -39,21 +38,13 @@ public abbrev Store := PromotionRoute.Store
 public def schema : String := "
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS hydra_promotion_routes (
-  scope BLOB PRIMARY KEY NOT NULL,
-  initial_route BLOB NOT NULL,
-  initial_position BLOB NOT NULL,
-  current_route BLOB NOT NULL,
-  protected_position BLOB NOT NULL,
-  pending_operation BLOB,
-  FOREIGN KEY (scope, pending_operation) REFERENCES hydra_promotion_operations (scope, operation)
-) STRICT;
+  scope BLOB PRIMARY KEY NOT NULL, initial_route BLOB NOT NULL, initial_position BLOB NOT NULL,
+  current_route BLOB NOT NULL, protected_position BLOB NOT NULL, pending_operation BLOB,
+  FOREIGN KEY (scope, pending_operation) REFERENCES hydra_promotion_operations (scope, operation)) STRICT;
 CREATE TABLE IF NOT EXISTS hydra_promotion_operations (
   scope BLOB NOT NULL REFERENCES hydra_promotion_routes (scope),
-  operation BLOB NOT NULL,
-  request BLOB NOT NULL,
-  receipt BLOB,
-  PRIMARY KEY (scope, operation)
-) STRICT;
+  operation BLOB NOT NULL, request BLOB NOT NULL, receipt BLOB,
+  PRIMARY KEY (scope, operation)) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS hydra_promotion_one_pending
   ON hydra_promotion_operations (scope) WHERE receipt IS NULL;
 COMMIT;"
@@ -71,14 +62,11 @@ private def guardTable : String := "
     CREATE TEMP TABLE promotion_guard (ok INTEGER NOT NULL CHECK (ok = 1));"
 
 private def checkWrite (predicate : String) : String := s!"
-    UPDATE OR ROLLBACK promotion_guard SET ok = changes() = 1 AND EXISTS (
-      SELECT 1 FROM {predicate}
-    );"
+    UPDATE OR ROLLBACK promotion_guard SET ok = changes() = 1 AND EXISTS (SELECT 1 FROM {predicate});"
 
 private def provision (executable database : System.FilePath) (scope : String) (route : Route)
     (position : Position) : IO Provision := do
-  if scope.isEmpty || route.writer.isEmpty || position.lineage.isEmpty then
-    return .invalid
+  if scope.isEmpty || route.writer.isEmpty || position.lineage.isEmpty then return .invalid
   let key := blob scope
   let initial := jsonBlob route
   let watermark := jsonBlob position
@@ -89,16 +77,13 @@ private def provision (executable database : System.FilePath) (scope : String) (
       SELECT 1 FROM hydra_promotion_routes WHERE scope = {key});
     INSERT INTO hydra_promotion_routes
       (scope, initial_route, initial_position, current_route, protected_position)
-    VALUES ({key}, {initial}, {watermark}, {initial}, {watermark})
-    ON CONFLICT (scope) DO NOTHING;
+    VALUES ({key}, {initial}, {watermark}, {initial}, {watermark}) ON CONFLICT (scope) DO NOTHING;
     {checkWrite s!"hydra_promotion_routes WHERE scope = {key}
         AND initial_route = {initial} AND initial_position = {watermark}
-        AND current_route = {initial} AND protected_position = {watermark}
-        AND pending_operation IS NULL"}
+        AND current_route = {initial} AND protected_position = {watermark} AND pending_operation IS NULL"}
     SELECT CASE WHEN EXISTS (SELECT 1 FROM promotion_guard) THEN 'created'
       WHEN initial_route = {initial} AND initial_position = {watermark} THEN 'existing'
-      ELSE 'conflict' END
-    FROM hydra_promotion_routes WHERE scope = {key};
+      ELSE 'conflict' END FROM hydra_promotion_routes WHERE scope = {key};
     COMMIT;"
   SqlObservation.provision answer
 
@@ -127,17 +112,12 @@ public def reservationBatch (request : Request) : String :=
   let expected := jsonBlob request.expected
   let position := jsonBlob request.watermark
   let eligible := if request.valid then "1" else "0"
-  s!"
-    BEGIN IMMEDIATE;
+  s!"BEGIN IMMEDIATE;
     {guardTable}
-    INSERT INTO promotion_guard SELECT 1
-    FROM hydra_promotion_routes
+    INSERT INTO promotion_guard SELECT 1 FROM hydra_promotion_routes
     WHERE {eligible} AND scope = {scope} AND pending_operation IS NULL
       AND current_route = {expected} AND protected_position = {position}
-      AND NOT EXISTS (
-        SELECT 1 FROM hydra_promotion_operations
-        WHERE scope = {scope} AND operation = {operation}
-      );
+      AND NOT EXISTS (SELECT 1 FROM hydra_promotion_operations WHERE scope = {scope} AND operation = {operation});
     INSERT INTO hydra_promotion_operations (scope, operation, request)
     SELECT {scope}, {operation}, {original} FROM promotion_guard;
     {checkWrite s!"hydra_promotion_operations WHERE scope = {scope} AND operation = {operation}
@@ -150,8 +130,7 @@ public def reservationBatch (request : Request) : String :=
       SELECT CASE WHEN operation.request <> {original} THEN 'conflict'
         WHEN operation.receipt IS NOT NULL THEN 'completed:' || lower(hex(operation.receipt))
         WHEN route.pending_operation = {operation}
-          AND route.current_route = {expected} AND route.protected_position = {position}
-          THEN 'pending'
+          AND route.current_route = {expected} AND route.protected_position = {position} THEN 'pending'
         ELSE 'inconsistent' END
       FROM hydra_promotion_operations AS operation JOIN hydra_promotion_routes AS route
         ON operation.scope = route.scope
@@ -174,34 +153,26 @@ private def install (executable database : System.FilePath) (verified : Verified
   let proposed := jsonBlob receipt
   -- The operation fixes the request. Concurrent recovery attempts can supply
   -- different valid observations and all read the first committed receipt.
-  let answer ← queryLines executable database s!"
-    BEGIN IMMEDIATE;
+  let answer ← queryLines executable database s!"BEGIN IMMEDIATE;
     {guardTable}
     INSERT INTO promotion_guard SELECT 1 FROM hydra_promotion_operations
     WHERE scope = {scope} AND operation = {operation} AND request = {original} AND receipt IS NULL
-      AND EXISTS (
-        SELECT 1 FROM hydra_promotion_routes WHERE scope = {scope} AND pending_operation = {operation}
-          AND current_route = {expected} AND protected_position = {position}
-      );
+      AND EXISTS (SELECT 1 FROM hydra_promotion_routes WHERE scope = {scope} AND pending_operation = {operation}
+          AND current_route = {expected} AND protected_position = {position});
     UPDATE hydra_promotion_operations SET receipt = {proposed}
     WHERE scope = {scope} AND operation = {operation} AND EXISTS (SELECT 1 FROM promotion_guard);
     {checkWrite s!"hydra_promotion_operations WHERE scope = {scope} AND operation = {operation}
         AND request = {original} AND receipt = {proposed}"}
-    UPDATE hydra_promotion_routes
-    SET current_route = {jsonBlob request.candidate},
-      protected_position = {jsonBlob receipt.fence.watermark},
-      pending_operation = NULL
+    UPDATE hydra_promotion_routes SET current_route = {jsonBlob request.candidate},
+      protected_position = {jsonBlob receipt.fence.watermark}, pending_operation = NULL
     WHERE scope = {scope} AND EXISTS (SELECT 1 FROM promotion_guard);
     {checkWrite s!"hydra_promotion_routes WHERE scope = {scope} AND pending_operation IS NULL
-        AND current_route = {jsonBlob request.candidate}
-        AND protected_position = {jsonBlob receipt.fence.watermark}"}
+        AND current_route = {jsonBlob request.candidate} AND protected_position = {jsonBlob receipt.fence.watermark}"}
     SELECT COALESCE((
       SELECT CASE WHEN request <> {original} THEN 'conflict'
-        WHEN receipt IS NULL THEN 'refused'
-        ELSE 'published:' || lower(hex(receipt)) END
+        WHEN receipt IS NULL THEN 'refused' ELSE 'published:' || lower(hex(receipt)) END
       FROM hydra_promotion_operations WHERE scope = {scope} AND operation = {operation}
-    ), 'refused');
-    COMMIT;"
+    ), 'refused'); COMMIT;"
   SqlObservation.install request answer
 
 /-- Operations on the absolute database path returned by schema initialization. -/

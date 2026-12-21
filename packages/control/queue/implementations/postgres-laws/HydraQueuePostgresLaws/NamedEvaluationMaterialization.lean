@@ -4,17 +4,13 @@ public import HydraQueuePostgres.NamedEvaluationMaterialization
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Early
 public import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
-public import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Group
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
-public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
 public import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 public import HydraQueue.NamedEvaluationMaterialization.Codec
 public import HydraEvaluation.IetsJournal.Reader
-public import HydraCompletionPostgres.ResourceReserved.HeldPage
-public import HydraCompletionPostgres.ResourceReserved.Decision
+public import HydraCompletionPostgres.ResourceReserved
 public import HydraRegistryPostgres.RealizationRegistration
 public import HydraRegistryPostgres.JobsetRunRegistry
 public import HydraWorker.NamedAuthority
@@ -25,17 +21,14 @@ import all HydraCompletionPostgres.ResourceReserved
 import all HydraQueue.NamedEvaluationMaterialization.Checkpoint
 import all HydraQueue.DurableQueue.EnrollmentPlacements
 import all HydraQueue.ReportMaterialization.Core
-import all HydraQueuePostgres.RegistrationAdmission.Identity
-import all HydraQueuePostgres.RegistrationAdmission.Enrollment
+import all HydraQueuePostgres.RegistrationAdmission
 import all HydraQueuePostgres.Enrollment
 import all HydraQueuePostgres.Cursor
 import all HydraQueuePostgres.NamedEvaluationMaterialization
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Early
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
-import all HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 public import HydraQueuePostgresLaws.Cursor
 public import HydraQueuePostgresLaws.Enrollment
@@ -108,7 +101,7 @@ public theorem readback_iff {p : Position} :
   · intro ok; apply Triple.of_ok ok; vcgen
     obtain ⟨w, work, bound, codec, page⟩ := checked.mp (by assumption)
     subst_vars; rcases observed with ⟨pos, found⟩; obtain rfl : pos = p := by grind
-    exact ⟨w, sql, _, found, work, bound, codec, page, by assumption, by assumption, by assumption, by grind⟩
+    exact ⟨w, _, _, found, work, bound, codec, page, by assumption, by assumption, by assumption, by grind⟩
   · rintro ⟨w, sql, reply, found, work, bound, codec, page, formed, sent, parsed, matched⟩
     apply Triple.ok_of; vcgen <;> simp_all [checked.mpr ⟨w, work, bound, codec, page⟩]
 
@@ -286,9 +279,12 @@ public theorem decodedPlacement {binding : ByteArray} {json enrolled}
     (ok : decodePlacement binding = .ok (json, enrolled)) :
     ∃ text, String.fromUTF8? binding = some text ∧ Lean.Json.parse text = .ok json ∧
       EvaluationEnrollment.Schedule.decode json = .ok (.single enrolled) := by
-  unfold decodePlacement at ok; dsimp only [Bind.bind, Except.bind] at ok
+  unfold decodePlacement PostgresSql.decodeUtf8 at ok
+  dsimp only [Bind.bind, Except.bind, Pure.pure, Except.pure, throw, throwThe, MonadExceptOf.throw] at ok
+  cases hutf : String.fromUTF8? binding <;> simp only [hutf] at ok
+  · contradiction
   repeat' first | split at ok | contradiction
-  cases ok; exact ⟨_, by assumption, by assumption, by assumption⟩
+  cases ok; exact ⟨_, rfl, by assumption, by assumption⟩
 
 /-- A successful placement lookup checked the exact trigger, decoded its single
 placement and matched it against the requested placement. -/
@@ -312,7 +308,7 @@ private theorem offered {l : ManagedWarm.Transfer grouped} {scope run s offer t}
       l.evaluator.config.limits u = .ok #[offer] t := by
   apply Triple.of_ok ok; unfold offerFor; vcgen
   rename_i hlist heq htok; subst htok; rw [heq] at hlist
-  have eq := Array.toList_inj.mp (hlist : offers.toList = (#[_]).toList)
+  have eq := Array.toList_inj.mp (show Array.toList _ = (#[offer]).toList from hlist)
   subst eq; exact ⟨_, by assumption⟩
 
 /-- The caller cannot substitute a launch, generation or parent after
@@ -768,9 +764,8 @@ private theorem occurrence {l : GroupLink} {g : Grant} {work item page render}
   unfold ManagedWarm.classify at ok
   cases picked : Early.classifyAt page.start g l.rule render page <;> rw [picked] at ok
   · contradiction
-  simp only [bind, Except.bind] at ok
-  split at ok; case h_2 => contradiction
-  split at ok; · contradiction
+  simp only [bind, Except.bind, pure, Except.pure] at ok
+  repeat' first | contradiction | split at ok
   cases ok; unfold ManagedWarm.lastPage at last
   split at last; case h_2 => contradiction
   split at last; case isFalse => contradiction
@@ -956,7 +951,7 @@ public theorem attempted {c visit result} {s t : World}
   apply Triple.of_ok ok; unfold runOnce Traversal.runOnce Traversal.attempt; vcgen
   all_goals try (exfalso; grind)
   all_goals
-    rename_i hlook1 _ _ hvisit _ _ hver _ _ hlook2 _ hadv hsome _
+    rename_i hlook1 _ _ hvisit _ _ hver _ _ hlook2 _ _ hadv hsome _
     obtain ⟨rfl⟩ := Option.some.inj hsome
     obtain ⟨_, _⟩ := Scheduled.lookedUp hlook1
     obtain ⟨_, _⟩ := Scheduled.lookedUp hlook2

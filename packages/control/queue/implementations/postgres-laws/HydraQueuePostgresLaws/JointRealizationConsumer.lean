@@ -9,14 +9,12 @@ public import HydraWorkerServerLaws.Grpc
 public import HydraQueueLaws.JointRealizationConsumer
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraQueuePostgres.HeldRound
-public import HydraQueuePostgres.HeldRound.Cursor
 public import HydraQueuePostgres.Cursor
 public import HydraQueue.DurableQueue.HeldRound
-public import HydraCompletionPostgres.ResourceReserved.HeldPage
+public import HydraCompletionPostgres.ResourceReserved
 public import HydraSqlApi.Identifier
 import all HydraCompletionPostgres.ResourceReserved
 import all HydraQueuePostgres.HeldRound
-import all HydraQueuePostgres.HeldRound.Cursor
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import HydraQueuePostgresLaws.Cursor
 import all HydraQueue.JointRealizationConsumer

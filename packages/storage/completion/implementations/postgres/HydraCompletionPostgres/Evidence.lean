@@ -1,5 +1,6 @@
 module
 
+public import HydraAuthority.GrantProposal
 public import HydraCompletionPostgres.Launch
 public import HydraCompletionPostgres.Publication
 public import HydraCompletionApi.ReservedEvidence
@@ -7,6 +8,7 @@ import all HydraCompletionPostgres.Store
 import all HydraCompletionPostgres.Launch
 import all HydraCompletionPostgres.Reserved
 import HydraCompletionSql.Codec
+import Lean.Data.Json
 
 /-! A separate PostgreSQL reservation pool for evidence-bearing decisions.
 Standalone pools rely on caller-supplied settlement. Managed pools
@@ -50,15 +52,8 @@ public def read (table : String) (execute : Transaction) (key : Key) : IO (Evide
       SELECT CASE WHEN state = 'succeeded' THEN state || ':' || encode(success_reference, 'hex')
         ELSE state END FROM {table}.recoverable_requests WHERE {keyPredicate key}
     ), 'unknown')" true
-  match answer.splitOn ":" with
-  | ["unknown"] => return .unknown
-  | ["pending"] => return .pending
-  | ["failed"] => return .terminal .failed
-  | ["cancelled"] => return .terminal .cancelled
-  | ["succeeded", hex] =>
-    let some bytes := Sql.decodeBlob hex | throw (IO.userError "invalid PostgreSQL success reference")
-    return .terminal (.succeeded bytes)
-  | _ => throw (IO.userError "invalid evidenced PostgreSQL observation")
+  Sql.parseEvidencedObservation "invalid evidenced PostgreSQL observation"
+    "invalid PostgreSQL success reference" answer
 
 /-- Current assignment, slot and exact terminal reference on this authority.
 The caller authenticates the claimant, validates success evidence and
@@ -96,26 +91,28 @@ private def Settlement.encode (mode : Settlement) (name : String) : IO String :=
 -- client. Reopening a partially restored pool cannot mint new permissions.
 private def Settlement.check : Settlement → String
   | .standalone => ""
-  | .managed => s!"
-    AND to_regclass('{table}.launches') IS NOT NULL
+  | .managed => s!" AND to_regclass('{table}.launches') IS NOT NULL
     AND to_regprocedure('{table}.claim_launch(numeric,numeric,numeric,numeric,text,bytea,bytea,bytea)') IS NOT NULL
     AND current_setting('session_replication_role') <> 'replica'
-    AND EXISTS (
-      SELECT 1 FROM pg_catalog.pg_trigger
+    AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
       WHERE tgrelid = '{table}.slot_grants'::regclass AND tgname = 'require_launch_settlement'
-        AND tgfoid = to_regprocedure('{table}.require_launch_settlement()')
-        AND tgenabled IN ('O', 'A'))"
+        AND tgfoid = to_regprocedure('{table}.require_launch_settlement()') AND tgenabled IN ('O', 'A'))"
 
 private def Settlement.binding (mode : Settlement) (encoded : String) (slots : UInt64)
     (route provider : String) : String :=
   s!"singleton AND name = decode('{encoded}', 'hex') AND slots = {slots}
     AND route_scope IS NOT DISTINCT FROM {route} AND route_authority IS NOT DISTINCT FROM {provider}{mode.check}"
 
+private def modeBinding (mode : Settlement) (authority : LaunchAuthority) (name : String)
+    (slots : UInt64) : IO (String × String) := do
+  let encoded ← mode.encode name
+  let (route, provider) ← modeLiterals authority.mode
+  return (encoded, mode.binding encoded slots route provider)
+
 private def pinned (authority : LaunchAuthority) (binding identity : String) : Transaction :=
   fun sql _ => authority.transaction s!"
     DO $pin$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM {table}.slot_pool
-        WHERE {binding} AND uuid_send(lineage) = decode('{identity}', 'hex')) THEN
+      IF NOT EXISTS (SELECT 1 FROM {table}.slot_pool WHERE {binding} AND uuid_send(lineage) = decode('{identity}', 'hex')) THEN
         RAISE EXCEPTION 'PostgreSQL evidenced ledger changed';
       END IF;
     END $pin$;
@@ -123,54 +120,44 @@ private def pinned (authority : LaunchAuthority) (binding identity : String) : T
 
 private def provisionPool (mode : Settlement) (authority : LaunchAuthority)
     (name : String) (slots : UInt64) : IO Pool := do
-  let encoded ← mode.encode name
+  let (encoded, binding) ← modeBinding mode authority name slots
   let launches := match mode with
     | .standalone => ""
     | .managed => s!"EXECUTE $managed${Hydra.Agent.RecoveryPostgres.schema .evidenced}$managed$;"
   let (route, provider) ← modeLiterals authority.mode
-  let binding := mode.binding encoded slots route provider
   -- Capture freshness under the schema lock before issuing any DDL. A
   -- partial restore must not rebind existing grants to a new authority.
-  let provision := s!"
-    DO $provision$ BEGIN
+  let provision := s!"DO $provision$ BEGIN
       PERFORM pg_advisory_xact_lock(hashtext('{table}.schema'));
       IF to_regnamespace('{table}') IS NOT NULL AND (
         to_regclass('{table}.recoverable_requests') IS NULL OR to_regclass('{table}.recoverable_grants') IS NULL OR
         to_regclass('{table}.slot_pool') IS NULL OR to_regclass('{table}.slot_grants') IS NULL
-      ) THEN
-        RAISE EXCEPTION 'incomplete PostgreSQL evidenced pool';
-      END IF;
+      ) THEN RAISE EXCEPTION 'incomplete PostgreSQL evidenced pool'; END IF;
       PERFORM set_config('hydra.new_evidence_pool', (to_regnamespace('{table}') IS NULL)::text, true);
     END $provision$;"
-  let configure := s!"
-    DO $configure$ BEGIN
+  let configure := s!"DO $configure$ BEGIN
       IF current_setting('hydra.new_evidence_pool')::boolean THEN
-        ALTER TABLE {table}.slot_pool ADD COLUMN lineage uuid NOT NULL DEFAULT gen_random_uuid();
-        ALTER TABLE {table}.slot_pool ADD COLUMN route_scope text;
-        ALTER TABLE {table}.slot_pool ADD COLUMN route_authority text;
+        ALTER TABLE {table}.slot_pool ADD COLUMN lineage uuid NOT NULL DEFAULT gen_random_uuid(),
+          ADD COLUMN route_scope text, ADD COLUMN route_authority text;
         INSERT INTO {table}.slot_pool (singleton, name, slots, route_scope, route_authority)
         VALUES (true, decode('{encoded}', 'hex'), {slots}, {route}, {provider});
         {launches}
-        CREATE TABLE {table}.publication_policy (
-          singleton boolean PRIMARY KEY CHECK (singleton), binding bytea);
+        CREATE TABLE {table}.publication_policy (singleton boolean PRIMARY KEY CHECK (singleton), binding bytea);
         INSERT INTO {table}.publication_policy VALUES (true, NULL);
         CREATE TABLE {table}.publications (
           request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
           native_result bytea NOT NULL CHECK (octet_length(native_result) BETWEEN 1 AND 16384),
           retention_reference bytea NOT NULL CHECK (octet_length(retention_reference) BETWEEN 1 AND 16384),
           PRIMARY KEY (request_id, generation),
-          FOREIGN KEY (request_id, generation) REFERENCES {table}.recoverable_requests (request_id, generation)
-        );
+          FOREIGN KEY (request_id, generation) REFERENCES {table}.recoverable_requests (request_id, generation));
       END IF;
     END $configure$;
     SELECT encode(uuid_send(lineage), 'hex') FROM {table}.slot_pool WHERE {binding}"
   let identity ← authority.transaction
     (provision ++ recoverableSchema scope ++ ReservedPostgres.schema table ++ configure) false
-  unless identity.length == 32 && (Sql.decodeBlob identity).isSome do
-    throw (IO.userError "PostgreSQL evidenced pool has a different pool or routing authority")
+  requireHexIdentity "PostgreSQL evidenced pool has a different pool or routing authority" identity
   let execute := pinned authority binding identity
-  let lineage : LedgerLineage := ⟨table, identity, discard (execute "SELECT 1" true)⟩
-  return representation.2 ⟨lineage, execute⟩
+  return representation.2 ⟨⟨table, identity, discard (execute "SELECT 1" true)⟩, execute⟩
 
 private opaque publicationRepresentation : Σ carrier : Type, Pool ≃ carrier := ⟨Pool, Equiv.refl _⟩
 
@@ -249,11 +236,8 @@ public structure Detached where
 
 private def managedTransaction (authority : LaunchAuthority) (name : String) (slots : UInt64)
     (identity : String) : IO Transaction := do
-  unless identity.length == 32 && (Sql.decodeBlob identity).isSome do
-    throw (IO.userError "invalid PostgreSQL evidenced ledger binding")
-  let encoded ← Settlement.managed.encode name
-  let (route, provider) ← modeLiterals authority.mode
-  let binding := Settlement.managed.binding encoded slots route provider
+  requireHexIdentity "invalid PostgreSQL evidenced ledger binding" identity
+  let (_, binding) ← modeBinding .managed authority name slots
   return pinned authority binding identity
 
 /-- Recover only the specified managed history. No installation, repair or
@@ -274,16 +258,14 @@ public def detached (authority : LaunchAuthority) (name : String) (slots : UInt6
   return {
     verify := discard (execute "SELECT 1" true)
     readClaim := fun key dispatch => readManaged .evidenced execute key dispatch
-    readLaunchable := fun key dispatch => readLaunchableIn .evidenced execute key dispatch "true"
-  }
+    readLaunchable := fun key dispatch => readLaunchableIn .evidenced execute key dispatch "true" }
 
 open Hydra.Completion.Postgres.Publication (Target Link)
 
 private def policyBytes (destination : String) : String :=
   s!"decode('{Sql.encodeBlob destination.toUTF8}', 'hex')"
 
-private def checkPolicy (destination : String) : String := s!"
-    DO $policy$ BEGIN
+private def checkPolicy (destination : String) : String := s!"DO $policy$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM {table}.publication_policy
           WHERE singleton AND binding = {policyBytes destination}) THEN
         RAISE EXCEPTION 'PostgreSQL native publication destination policy changed';
@@ -308,28 +290,23 @@ private def Pool.terminal (pool : Pool) (target : Target) : IO String := do
   let lineage := pool.adapter.lineage
   unless target.lineage.domain == lineage.domain && target.lineage.identity == lineage.identity do
     throw (IO.userError "native publication belongs to another completion ledger")
-  let dispatch := target.dispatch
-  let descriptor ← Sql.encodeDispatchDescriptor dispatch.descriptor
-  let key := target.key
-  return s!"
-    SELECT r.request_id, r.generation, r.success_reference
+  let d := target.dispatch
+  let descriptor ← Sql.encodeDispatchDescriptor d.descriptor
+  return s!"SELECT r.request_id, r.generation, r.success_reference
     FROM {table}.recoverable_requests AS r {winningGrantJoin scope}
-    WHERE (r.request_id, r.generation) = ({key.request}, {key.generation})
+    WHERE (r.request_id, r.generation) = ({target.key.request}, {target.key.generation})
       AND r.state = 'succeeded' AND r.success_reference = decode('{Sql.encodeBlob target.result}', 'hex')
-      AND g.operation = {dispatch.operation} AND g.claimant = {dispatch.claimant}
-      AND g.assignment::text = '{dispatch.assignment}' AND g.descriptor = decode('{descriptor}', 'hex')"
+      AND g.operation = {d.operation} AND g.claimant = {d.claimant}
+      AND g.assignment::text = '{d.assignment}' AND g.descriptor = decode('{descriptor}', 'hex')"
 
 /-- Check the original winner, terminal bytes and pinned destination before
 observing a retained link. A missing matching terminal is an error. -/
 public def PublicationAuthority.readPublication (authority : PublicationAuthority) (target : Target) :
     IO (Option ByteArray) := do
-  let pool := authority.pool
-  let success ← pool.terminal target
-  let answer ← pool.adapter.execute s!"
-    {checkPolicy target.destination}
+  let success ← authority.pool.terminal target
+  let answer ← authority.pool.adapter.execute s!"{checkPolicy target.destination}
     SELECT CASE WHEN p.request_id IS NULL THEN 'unpublished'
-      WHEN p.native_result = r.success_reference THEN encode(p.retention_reference, 'hex')
-      ELSE 'conflict' END
+      WHEN p.native_result = r.success_reference THEN encode(p.retention_reference, 'hex') ELSE 'conflict' END
     FROM ({success}) AS r LEFT JOIN {table}.publications AS p USING (request_id, generation)" true
   if answer.isEmpty then throw (IO.userError "missing matching terminal native grant")
   if answer == "unpublished" then return none
@@ -341,19 +318,130 @@ public def PublicationAuthority.readPublication (authority : PublicationAuthorit
 transaction. Only the exact retained link may replay a committed entry. -/
 public def PublicationAuthority.commitPublication (authority : PublicationAuthority) (link : Link) :
     IO Bool := do
-  let pool := authority.pool
-  let ⟨target, reference⟩ := link
-  let success ← pool.terminal target
-  let linkBytes := s!"decode('{Sql.encodeBlob reference}', 'hex')"
-  let answer ← pool.adapter.execute s!"
-    {checkPolicy target.destination}
+  let success ← authority.pool.terminal link.target
+  let linkBytes := s!"decode('{Sql.encodeBlob link.reference}', 'hex')"
+  let answer ← authority.pool.adapter.execute s!"{checkPolicy link.target.destination}
     INSERT INTO {table}.publications
     SELECT request_id, generation, success_reference, {linkBytes} FROM ({success}) AS r
     ON CONFLICT (request_id, generation) DO NOTHING;
-    SELECT EXISTS (
-      SELECT 1 FROM ({success}) AS r JOIN {table}.publications AS p USING (request_id, generation)
-      WHERE p.native_result = r.success_reference AND p.retention_reference = {linkBytes}
-    )" false
+    SELECT EXISTS (SELECT 1 FROM ({success}) AS r JOIN {table}.publications AS p USING (request_id, generation)
+      WHERE p.native_result = r.success_reference AND p.retention_reference = {linkBytes})" false
   return answer == "t"
+
+/-- Independent pins for the destination and the permitted issuer.
+Persist all three fields before allowing a grant. -/
+public structure Activation where
+  /-- UUID of the original managed slot pool. -/
+  history : String
+  /-- Fresh 32-byte worker routing identity in lower-case hexadecimal. -/
+  token : String
+  /-- The issuer's immutable source and worker policy. -/
+  binding : ByteArray
+
+private def Activation.values (a : Activation) (pool : ManagedPool) : IO String := do
+  unless pool.pool.adapter.lineage.identity == a.history && a.token.length == 64 &&
+      (Sql.decodeBlob a.token).map Sql.encodeBlob == some a.token && !a.binding.isEmpty do
+    throw (IO.userError "invalid managed destination activation")
+  return s!"decode('{a.history}', 'hex'), decode('{a.token}', 'hex'), decode('{Sql.encodeBlob a.binding}', 'hex')"
+
+/-- Install once on a dedicated, unused managed destination. Reading or
+reopening a destination never creates this activation. -/
+public def Activation.install (a : Activation) (pool : ManagedPool) : IO Unit := do
+  let values ← a.values pool
+  let answer ← pool.pool.adapter.execute s!"LOCK TABLE {table}.recoverable_requests IN SHARE MODE;
+    DO $fresh$ BEGIN
+      IF EXISTS (SELECT FROM {table}.recoverable_requests) OR EXISTS (SELECT FROM {table}.publication_policy WHERE binding IS NOT NULL) THEN
+        RAISE EXCEPTION 'expected unused managed worker';
+      END IF; END $fresh$;
+    CREATE TABLE {table}.worker_scope (singleton boolean PRIMARY KEY CHECK (singleton), lineage uuid NOT NULL,
+      identity bytea NOT NULL CHECK (octet_length(identity) = 32), binding bytea NOT NULL);
+    INSERT INTO {table}.worker_scope SELECT true, lineage, auth.token, auth.policy
+      FROM {table}.slot_pool, (VALUES ({values})) AS auth(history, token, policy) WHERE singleton AND uuid_send(lineage) = auth.history;
+    CREATE TABLE {table}.worker_inputs (request_id numeric(20,0), generation numeric(20,0),
+      input bytea NOT NULL, PRIMARY KEY (request_id,generation));
+    CREATE FUNCTION {table}.immutable_input() RETURNS trigger LANGUAGE plpgsql AS $keep$
+    BEGIN RAISE EXCEPTION 'immutable worker activation or input'; END $keep$;
+    CREATE TRIGGER keep_inputs BEFORE UPDATE OR DELETE OR TRUNCATE ON {table}.worker_inputs FOR EACH STATEMENT EXECUTE FUNCTION {table}.immutable_input();
+    CREATE TRIGGER keep_scope BEFORE UPDATE OR DELETE OR TRUNCATE ON {table}.worker_scope FOR EACH STATEMENT EXECUTE FUNCTION {table}.immutable_input();
+    SELECT 'installed' FROM {table}.worker_scope WHERE singleton" false
+  unless answer == "installed" do throw (IO.userError "unconfirmed worker activation")
+
+section
+
+local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+
+private opaque inputRepresentation (_ : Call) : Σ carrier : Type, Pool ≃ carrier := ⟨Pool, Equiv.refl _⟩
+
+/-- A protected input admits operations only for its own comparison. -/
+public def Input (call : Call) := (inputRepresentation call).1
+
+public def Input.store {call : Call} (i : Input call) :=
+  ((inputRepresentation call).2.symm i).store
+
+/-- Reserve this generation. -/
+public def Input.reserve {call : Call} (i : Input call) := i.store.reserve call.key
+
+/-- Submit the bound comparison exactly. -/
+public def Input.grant {call : Call} (i : Input call) :=
+  i.store.grant call.key call.operation call.request
+
+/-- Observe the original comparison receipt. -/
+public def Input.receipt {call : Call} (i : Input call) :=
+  i.store.lookupGrantReceipt call.key call.operation call.request
+
+/-- Observe the dispatch for this generation. -/
+public def Input.dispatch {call : Call} (i : Input call) := i.store.dispatch call.key
+
+/-- The winner or terminal assignment of this input's generation. -/
+public def Input.authority {call : Call} (i : Input call) := i.store.authority call.key
+
+/-- The historical decision bytes at this input's generation. -/
+public def Input.read {call : Call} (i : Input call) := i.store.read call.key
+
+/-- Membership of this generation and assignment in the charged slots. -/
+public def Input.held {call : Call} (i : Input call) (assignment : Authorized.Assignment) : IO Bool := do
+  return (← i.store.held).contains (call.key, assignment)
+
+private def Activation.guards (a : Activation) (pool : ManagedPool) (call : Call)
+    (input : ByteArray) : IO (String × String × String) := do
+  let values ← a.values pool
+  let check := s!"DO $activation$ BEGIN
+    IF NOT EXISTS (SELECT FROM {table}.worker_scope WHERE singleton AND (uuid_send(lineage), identity, binding) = ({values})) THEN
+      RAISE EXCEPTION 'changed managed worker activation';
+    END IF; END $activation$;"
+  let row := s!"request_id = {call.key.request} AND generation = {call.key.generation}"
+  let input := (Lean.toJson (call.key.request, call.key.generation, call.operation, call.request.claimant,
+    call.request.expected, call.request.descriptor, Sql.encodeBlob input)).compress.toUTF8
+  return (check, row, s!"decode('{Sql.encodeBlob input}', 'hex')")
+
+/-- Guard every operation by the exact original input and worker activation.
+Use only for this key under the exclusive issuer's comparison protocol. -/
+public def Activation.reopen (a : Activation) (pool : ManagedPool) (call : Call)
+    (input : ByteArray) : IO (Input call) := do
+  let (check, row, evidence) ← a.guards pool call input
+  let adapter := pool.pool.adapter
+  let execute := fun sql ro => adapter.execute s!"{check}
+    DO $input$ BEGIN
+      IF NOT EXISTS (SELECT FROM {table}.worker_inputs WHERE {row} AND input = {evidence}) THEN
+        RAISE EXCEPTION 'missing or changed worker input';
+      END IF;
+    END $input$; {sql}" ro
+  return (inputRepresentation call).2 <| representation.2 ⟨adapter.lineage, execute⟩
+
+/-- Retain a single canonical input per destination generation before
+reservation. A missing record for an existing request fails closed.
+The issuer supplies the source evidence. The adapter adds the exact call. -/
+public def Activation.retain (a : Activation) (pool : ManagedPool) (call : Call)
+    (input : ByteArray) : IO (Input call) := do
+  let (check, row, evidence) ← a.guards pool call input
+  let adapter := pool.pool.adapter
+  let answer ← adapter.execute s!"{check}
+    INSERT INTO {table}.worker_inputs SELECT {call.key.request}, {call.key.generation}, {evidence}
+      WHERE NOT EXISTS (SELECT FROM {table}.recoverable_requests WHERE {row}) ON CONFLICT DO NOTHING;
+    SELECT 'retained' FROM {table}.worker_inputs WHERE {row} AND input = {evidence}" false
+  unless answer == "retained" do throw (IO.userError "missing or conflicting worker input")
+  a.reopen pool call input
+
+end
 
 end Hydra.Completion.Postgres.Evidence

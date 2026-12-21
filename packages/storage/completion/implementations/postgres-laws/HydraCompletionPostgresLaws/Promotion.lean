@@ -5,7 +5,6 @@ public import HydraCompletionPostgres.PromotionRoute
 public import HydraCompletionPostgres.Gate
 public import HydraSqlPostgres.Transaction
 public import HydraCompletionPromotion.Route
-public import HydraCompletionSql.PromotionJson
 public import HydraCompletionSql.RouteObservation
 public import Lean.Data.Json
 import all HydraCompletionPostgres.Promotion

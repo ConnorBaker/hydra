@@ -5,7 +5,7 @@ import HydraEvaluationLaws.Execution.ShardReportIdentity
 import HydraSystemLaws.Store.PublicationRefinement.Joint
 import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
-import HydraQueuePostgres.NamedRealizationConsumer.Execution
+import HydraQueuePostgres.NamedRealizationConsumer
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraSystemLaws.Execution.DatabaseFailover

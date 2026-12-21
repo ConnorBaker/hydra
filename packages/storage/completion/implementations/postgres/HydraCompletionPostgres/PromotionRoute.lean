@@ -2,7 +2,6 @@ module
 
 public import HydraSqlPostgres.Transaction
 public import HydraCompletionPromotion.Route
-import HydraCompletionSql.PromotionJson
 public import HydraCompletionSql.RouteObservation
 import HydraSqlApi.Batch
 import Lean.Data.Json
@@ -38,28 +37,18 @@ public def schema : String := r#"
 DO $$ BEGIN PERFORM pg_advisory_xact_lock(218913221, 0); END $$;
 CREATE SCHEMA IF NOT EXISTS hydra_promotion_route;
 CREATE TABLE IF NOT EXISTS hydra_promotion_route.routes (
-  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  scope bytea NOT NULL,
-  initial_route bytea NOT NULL,
-  initial_position bytea NOT NULL,
-  current_route bytea NOT NULL,
-  protected_position bytea NOT NULL,
-  pending_operation bigint
-);
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, scope bytea NOT NULL,
+  initial_route bytea NOT NULL, initial_position bytea NOT NULL,
+  current_route bytea NOT NULL, protected_position bytea NOT NULL, pending_operation bigint);
 CREATE INDEX IF NOT EXISTS route_scope_lookup ON hydra_promotion_route.routes (md5(scope));
-
 CREATE TABLE IF NOT EXISTS hydra_promotion_route.operations (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   route_id bigint NOT NULL REFERENCES hydra_promotion_route.routes (id),
-  operation bytea NOT NULL,
-  request bytea NOT NULL,
-  receipt bytea
-);
+  operation bytea NOT NULL, request bytea NOT NULL, receipt bytea);
 CREATE INDEX IF NOT EXISTS route_operation_lookup
   ON hydra_promotion_route.operations (route_id, md5(operation));
 CREATE UNIQUE INDEX IF NOT EXISTS one_pending_operation
   ON hydra_promotion_route.operations (route_id) WHERE receipt IS NULL;
-
 CREATE OR REPLACE FUNCTION hydra_promotion_route.provision(
   wanted_scope bytea, wanted_route bytea, wanted_position bytea
 ) RETURNS text LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $provision$
@@ -72,9 +61,7 @@ BEGIN
   SELECT * INTO route FROM hydra_promotion_route.routes
     WHERE md5(scope) = md5(wanted_scope) AND scope = wanted_scope;
   IF FOUND THEN
-    IF route.initial_route = wanted_route AND route.initial_position = wanted_position THEN
-      RETURN 'existing';
-    END IF;
+    IF route.initial_route = wanted_route AND route.initial_position = wanted_position THEN RETURN 'existing'; END IF;
     RETURN 'conflict';
   END IF;
   INSERT INTO hydra_promotion_route.routes
@@ -89,15 +76,12 @@ BEGIN
   RETURN 'created';
 END;
 $provision$;
-
 CREATE OR REPLACE FUNCTION hydra_promotion_route.reserve(
   wanted_scope bytea, wanted_operation bytea, wanted_request bytea,
   expected_route bytea, expected_position bytea, eligible boolean
 ) RETURNS text LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $reserve$
 DECLARE
-  route hydra_promotion_route.routes%ROWTYPE;
-  recorded hydra_promotion_route.operations%ROWTYPE;
-  reserved bigint;
+  route hydra_promotion_route.routes%ROWTYPE; recorded hydra_promotion_route.operations%ROWTYPE; reserved bigint;
 BEGIN
   SELECT * INTO route FROM hydra_promotion_route.routes
     WHERE md5(scope) = md5(wanted_scope) AND scope = wanted_scope FOR UPDATE;
@@ -108,15 +92,11 @@ BEGIN
     IF recorded.request <> wanted_request THEN RETURN 'conflict'; END IF;
     IF recorded.receipt IS NOT NULL THEN RETURN 'completed:' || encode(recorded.receipt, 'hex'); END IF;
     IF route.pending_operation = recorded.id AND route.current_route = expected_route
-        AND route.protected_position = expected_position THEN
-      RETURN 'pending';
-    END IF;
+        AND route.protected_position = expected_position THEN RETURN 'pending'; END IF;
     RAISE EXCEPTION 'inconsistent PostgreSQL promotion reservation';
   END IF;
   IF NOT eligible OR route.pending_operation IS NOT NULL OR route.current_route <> expected_route
-      OR route.protected_position <> expected_position THEN
-    RETURN 'refused';
-  END IF;
+      OR route.protected_position <> expected_position THEN RETURN 'refused'; END IF;
   INSERT INTO hydra_promotion_route.operations (route_id, operation, request)
     VALUES (route.id, wanted_operation, wanted_request) RETURNING id INTO STRICT reserved;
   UPDATE hydra_promotion_route.routes SET pending_operation = reserved WHERE id = route.id;
@@ -131,15 +111,12 @@ BEGIN
   RETURN 'pending';
 END;
 $reserve$;
-
 CREATE OR REPLACE FUNCTION hydra_promotion_route.publish(
   wanted_scope bytea, wanted_operation bytea, wanted_request bytea,
   expected_route bytea, expected_position bytea, replacement bytea,
   protected_cut bytea, proposed_receipt bytea
 ) RETURNS text LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $publish$
-DECLARE
-  route hydra_promotion_route.routes%ROWTYPE;
-  recorded hydra_promotion_route.operations%ROWTYPE;
+DECLARE route hydra_promotion_route.routes%ROWTYPE; recorded hydra_promotion_route.operations%ROWTYPE;
 BEGIN
   SELECT * INTO route FROM hydra_promotion_route.routes
     WHERE md5(scope) = md5(wanted_scope) AND scope = wanted_scope FOR UPDATE;
@@ -150,25 +127,20 @@ BEGIN
   IF recorded.request <> wanted_request THEN RETURN 'conflict'; END IF;
   IF recorded.receipt IS NOT NULL THEN RETURN 'published:' || encode(recorded.receipt, 'hex'); END IF;
   IF route.pending_operation IS DISTINCT FROM recorded.id OR route.current_route <> expected_route
-      OR route.protected_position <> expected_position THEN
-    RETURN 'refused';
-  END IF;
+      OR route.protected_position <> expected_position THEN RETURN 'refused'; END IF;
   UPDATE hydra_promotion_route.operations SET receipt = proposed_receipt WHERE id = recorded.id;
   IF NOT FOUND THEN RAISE EXCEPTION 'missing PostgreSQL promotion receipt'; END IF;
   UPDATE hydra_promotion_route.routes SET current_route = replacement,
     protected_position = protected_cut, pending_operation = NULL WHERE id = route.id;
   IF NOT FOUND THEN RAISE EXCEPTION 'missing PostgreSQL promotion publication'; END IF;
-  PERFORM 1 FROM hydra_promotion_route.routes r JOIN hydra_promotion_route.operations o
-    ON r.id = o.route_id
+  PERFORM 1 FROM hydra_promotion_route.routes r JOIN hydra_promotion_route.operations o ON r.id = o.route_id
     WHERE r.id = route.id AND r.scope = wanted_scope AND r.current_route = replacement
       AND r.protected_position = protected_cut AND r.initial_route = route.initial_route
       AND r.initial_position = route.initial_position AND r.pending_operation IS NULL
-      AND o.id = recorded.id AND o.operation = wanted_operation AND o.request = wanted_request
-      AND o.receipt = proposed_receipt;
+      AND o.id = recorded.id AND o.operation = wanted_operation AND o.request = wanted_request AND o.receipt = proposed_receipt;
   IF NOT FOUND THEN RAISE EXCEPTION 'incorrect PostgreSQL promotion publication'; END IF;
   RETURN 'published:' || encode(proposed_receipt, 'hex');
-END;
-$publish$;
+END; $publish$;
 "#
 
 private def blob (value : String) : String :=
@@ -182,8 +154,7 @@ public def systemIdentityStatement (systemId : Nat) : String :=
   s!"DO $$ BEGIN
     IF (SELECT system_identifier::text FROM pg_catalog.pg_control_system()) <> '{systemId}' THEN
       RAISE EXCEPTION 'unexpected PostgreSQL system identifier';
-    END IF;
-  END $$;"
+    END IF; END $$;"
 
 private def bindIdentity (execute : Transaction) (identity : Identity) : Transaction :=
   fun statement readOnly => do
@@ -192,16 +163,14 @@ private def bindIdentity (execute : Transaction) (identity : Identity) : Transac
       DO $$ BEGIN
         IF pg_catalog.current_database()::text <> pg_catalog.convert_from({blob identity.database}, 'UTF8') THEN
           RAISE EXCEPTION 'unexpected PostgreSQL route authority database';
-        END IF;
-      END $$;\n" ++ statement) readOnly
+        END IF; END $$;\n" ++ statement) readOnly
 
 private def requireWriter (execute : Transaction) : Transaction := fun statement readOnly =>
   execute ("SET LOCAL statement_timeout = '20s'; SET LOCAL lock_timeout = '10s';
     DO $$ BEGIN
       IF pg_is_in_recovery() OR current_setting('fsync') <> 'on' THEN
         RAISE EXCEPTION 'promotion routes require the durable authority writer';
-      END IF;
-    END $$;\n" ++ statement) readOnly
+      END IF; END $$;\n" ++ statement) readOnly
 
 private def provision (execute : Transaction) (scope : String) (route : Route) (position : Position) :
     IO Provision := do

@@ -1,13 +1,28 @@
 module
 
+public import HydraCompletionPromotion.Coordinator
 public import HydraCompletionPromotion.Route
-import HydraCompletionSql.PromotionJson
+public import Lean.Data.Json.FromToJson.Basic
 import HydraSqlApi.Batch
 import Lean.Data.Json
 
-/-! SQLite and PostgreSQL encode committed route observations in the same
+/-! The route ledgers and PostgreSQL gate compare compact JSON bytes on
+replay. Keep their persisted format in sync with the promotion command.
+SQLite and PostgreSQL encode committed route observations in the same
 format. Both adapters check pending requests and retained receipts against
 the promotion model before returning them to callers. -/
+
+namespace Hydra.Completion.Promotion
+
+open Lean (FromJson ToJson)
+
+public section
+
+deriving instance FromJson, ToJson for Position, Route, Request, Fence, Role, Observation, Receipt
+
+end
+
+end Hydra.Completion.Promotion
 
 namespace Hydra.Completion.PromotionRoute.SqlObservation
 

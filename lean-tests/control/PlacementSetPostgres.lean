@@ -1,7 +1,7 @@
 import HydraElasticityPostgres.Managed
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueue.NamedEvaluationMaterialization.Codec
-import HydraQueuePostgres.RegistrationAdmission.PlacementSet
+import HydraQueuePostgres.RegistrationAdmission
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraQueuePostgresLaws.RegistrationAdmission

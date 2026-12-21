@@ -36,8 +36,7 @@ private structure Target where
 
 private def buildKey (b : Build) :
     String × String × String × String × String × Option String × String × Option String :=
-  (b.source, b.inputManifestSha256, b.storeDir, b.derivationPath,
-    b.outputName, b.expectedPath, b.policy, b.destination)
+  (b.source, b.inputManifestSha256, b.storeDir, b.derivationPath, b.outputName, b.expectedPath, b.policy, b.destination)
 
 private def validText (s : String) : Bool :=
   !s.trimAscii.isEmpty && s.toList.all (fun c => 32 ≤ c.toNat && c.toNat != 127)
@@ -171,27 +170,19 @@ private def observe (db : Backend) (id : Identity) (expected : Option Key) :
 saved submission and its complete frozen target to remain approved. The
 worker supplies its own executable and ledger path. No registration is opened
 for writing, even on a miss. Keep the histories protected across both reads. -/
-public def approved (sqlite ledger : System.FilePath) (config : Json) (id : Identity)
-    (expected : Key) (saved : Json) :
+public def approved (sqlite ledger : System.FilePath) (config : Json) (id : Identity) (expected : Key) (saved : Json) :
     IO (CheckedExpectation × Array (UInt64 × UInt64 × String) × Json) := do
-  let ((queue, limits, slots), authority, history, scope, targets, configObj) ←
-    IO.ofExcept <| Hydra.Config.decodeObj config fun obj =>
-      (fun q a h sc t => (q, a, h, sc, t, obj)) <$>
-        Hydra.Config.fieldWith obj "queue" (fun raw =>
-          Hydra.Config.Validate.ofExcept <| Hydra.Config.decodeObj raw fun qObj =>
-            (fun src lim sl => (src, lim, sl)) <$>
-              Hydra.Config.Validate.ofExcept (fromJson? (α := Source) raw) <*>
-              Hydra.Config.field (α := Array Limit) qObj "resourceLimits" <*>
-              Hydra.Config.optField (α := Nat) qObj "slots") <*>
-        Hydra.Config.field (α := String) obj "authority" <*>
-        Hydra.Config.field (α := String) obj "history" <*>
-        Hydra.Config.field (α := String) obj "scope" <*>
-        Hydra.Config.field (α := Array Json) obj "targets"
+  let ((queue, limits, slots), authority, history, scope, targets, configObj) ← IO.ofExcept <| Hydra.Config.decodeObj config fun obj =>
+    (fun q a h sc t => (q, a, h, sc, t, obj)) <$>
+      Hydra.Config.fieldWith obj "queue" (fun raw => Hydra.Config.Validate.ofExcept <| Hydra.Config.decodeObj raw fun qObj =>
+        (·, ·, ·) <$> Hydra.Config.Validate.ofExcept (fromJson? (α := Source) raw) <*>
+          Hydra.Config.field (α := Array Limit) qObj "resourceLimits" <*> Hydra.Config.optField (α := Nat) qObj "slots") <*>
+      Hydra.Config.field (α := String) obj "authority" <*> Hydra.Config.field (α := String) obj "history" <*>
+      Hydra.Config.field (α := String) obj "scope" <*> Hydra.Config.field (α := Array Json) obj "targets"
   let .none := slots | throw invalid
-  unless queue.ledger == ledger && configObj.size == 5 &&
-      authority == id.authority && history == id.history && scope == id.scope &&
-      validText id.authority && [sqlite, queue.registrations, ledger].all
-        (fun p => p.isAbsolute && !p.toString.contains '\x00') do throw invalid
+  DurableQueue.ensure (queue.ledger == ledger && configObj.size == 5 &&
+    authority == id.authority && history == id.history && scope == id.scope && validText id.authority) "inconsistent direct build history"
+  DurableQueue.checkAbsPaths #[sqlite, queue.registrations, ledger] "inconsistent direct build history"
   let approved ← IO.ofExcept (targets.mapM (readTarget limits))
   unless approved.allDistinctBy (buildKey ∘ Prod.fst) do throw invalid
   let source ← Sql.readOnlySQLite sqlite queue.registrations DurableQueue.Pins.source
@@ -199,16 +190,11 @@ public def approved (sqlite ledger : System.FilePath) (config : Json) (id : Iden
   let db : Backend := ⟨sqlite, queue, source, limits, id.toScope⟩
   let some (build, key, json) ← lookup db id | throw invalid
   let some path := build.expectedPath | throw invalid
-  let some target := targets.find? (fun t =>
-      (t.getObj?.toOption.bind (·.get? "build")) == some saved)
-    | throw (IO.userError "direct build is no longer approved")
-  unless key == expected && (← IO.ofExcept (readTarget limits target)) == (build, json.compress.toUTF8) do
-    throw (IO.userError "direct registration or approved target changed")
-  let .registered found work (.terminal .succeeded) (some grant) ← observe db id (some key)
-    | throw (IO.userError "expected a successful direct assignment")
+  let some target := targets.find? (·.getObj?.toOption.bind (·.get? "build") == some saved) | throw (IO.userError "direct build is no longer approved")
+  DurableQueue.ensure (key == expected && (← IO.ofExcept (readTarget limits target)) == (build, json.compress.toUTF8)) "direct registration or approved target changed"
+  let .registered found work (.terminal .succeeded) (some grant) ← observe db id (some key) | throw (IO.userError "expected a successful direct assignment")
   unless key == found && build == work do throw invalid
   let offers ← IO.ofExcept ((DurableQueue.Capacity.Mode.named limits).decodePlacements json)
-  return (⟨id, key, build, grant, path⟩,
-    offers.map (fun p => (p.operation, p.claimant, p.descriptor)), json)
+  return (⟨id, key, build, grant, path⟩, offers.map (fun p => (p.operation, p.claimant, p.descriptor)), json)
 
 end Hydra.Controller.BuildIngress.SQLite

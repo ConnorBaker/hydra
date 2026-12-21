@@ -8,10 +8,9 @@ public import HydraDeliveryNix.NamedDelivery.Publication.Managed
 public import HydraDeliveryNix.NamedRetention
 public import HydraElasticityPostgres.Managed
 public import HydraNixExecution.NixExecutionBoundary.Retained
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Group
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
-public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
+public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 public import HydraDeliveryFiles.NamedDelivery.Files
 public import HydraFoundationProof.WP
 import all HydraDeliveryNix.NamedDelivery.Publication.Managed

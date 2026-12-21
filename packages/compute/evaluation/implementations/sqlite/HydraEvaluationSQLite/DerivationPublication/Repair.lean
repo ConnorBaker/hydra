@@ -30,14 +30,12 @@ The next opted-in restart begins a fresh pass, including warm entries. -/
 public def sweep (sqlite database : System.FilePath) (id : JournalAuthority.Id)
     (config : Config) (executable : String) (profile : Profiles.Profile) : IO Unit := do
   let reader ← SQLiteJournal.openReader sqlite database id
-  let query := fun sql =>
-    JournalAuthority.SQLite.transaction sqlite database (some id) sql (readOnly := true)
+  let query sql := JournalAuthority.SQLite.transaction sqlite database (some id) sql (readOnly := true)
   let last ← natural (← query "SELECT COALESCE(max(rowid), 0) FROM hydra_eval_reports;")
   let mut cursor := 0
   while cursor < last do
     if ← IO.checkCanceled then return
-    let batch ← query s!"
-      SELECT rowid, invocation, number, ordinal FROM hydra_eval_reports
+    let batch ← query s!"SELECT rowid, invocation, number, ordinal FROM hydra_eval_reports
       WHERE rowid > {cursor} AND rowid <= {last} ORDER BY rowid LIMIT 64;"
     for row in batch.splitOn "\n" do
       if ← IO.checkCanceled then return

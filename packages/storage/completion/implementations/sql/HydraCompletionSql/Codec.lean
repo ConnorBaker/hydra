@@ -1,8 +1,11 @@
 module
 
 public import HydraCompletionApi.Completion
+public import HydraCompletionApi.Evidence
 public import HydraCompletionApi.GrantRecovery
+public import HydraCompletionApi.Reserved
 public import HydraSqlApi.Batch
+public import HydraSqlApi.Reply
 import HydraSqlApi.Identifier
 
 /-! Completion and grant codecs shared by the local SQL CLI adapters. -/
@@ -127,6 +130,49 @@ public def parseDispatch (answer : String) :
   match decodeDispatch answer with
   | some dispatch => return some dispatch
   | none => throw (IO.userError "unexpected recoverable dispatch from SQL adapter")
+
+/-- Decode a reserved grant or quota-refusal reply. -/
+public def parseReservedGrant (answer : String) : IO ReservedGrant.Result := do
+  if answer == "reservation-refused" then return .reservationRefused
+  return .grant (← parseGrantResult answer)
+
+/-- Decode an evidenced observation reply (`state` or `succeeded:hex`). -/
+public def parseEvidencedObservation (invalidMsg invalidRefMsg answer : String) :
+    IO (Evidenced.Observation ByteArray) :=
+  match answer.splitOn ":" with
+  | ["unknown"] => pure .unknown
+  | ["pending"] => pure .pending
+  | ["failed"] => pure (.terminal .failed)
+  | ["cancelled"] => pure (.terminal .cancelled)
+  | ["succeeded", encoded] => do
+    let some reference := decodeBlob encoded | throw (IO.userError invalidRefMsg)
+    pure (.terminal (.succeeded reference))
+  | _ => throw (IO.userError invalidMsg)
+
+/-- Decode `request:generation:assignment` lines of held slots. -/
+public def parseHeldSlots (invalidMsg reply : String) :
+    IO (Array (Key × Authorized.Assignment)) :=
+  Hydra.Sql.parseLines reply fun row => do
+    let [request, generation, assignment] := row.splitOn ":" | throw (IO.userError invalidMsg)
+    return (⟨← Hydra.Sql.decodeUInt64 request, ← Hydra.Sql.decodeUInt64 generation⟩,
+      ← Hydra.Sql.parseNatIO invalidMsg assignment)
+
+/-- Encode a bounded byte array as lowercase hexadecimal or raise `message`. -/
+public def encodeBoundedBlob (limit : Nat) (message : String) (bytes : ByteArray) : IO String := do
+  if bytes.size > limit then throw (IO.userError message)
+  return encodeBlob bytes
+
+/-- Parse a two-token boolean SQL reply or raise `message`. -/
+public def parseBoolIO (trueTok falseTok message reply : String) : IO Bool :=
+  if reply == trueTok then pure true
+  else if reply == falseTok then pure false
+  else throw (IO.userError message)
+
+/-- Decode a JSON string into `α` or raise `message`. -/
+public def decodeJson [Lean.FromJson α] (message row : String) : IO α :=
+  match Lean.Json.parse row >>= Lean.fromJson? with
+  | .ok value => pure value
+  | .error _ => throw (IO.userError message)
 
 end Sql
 

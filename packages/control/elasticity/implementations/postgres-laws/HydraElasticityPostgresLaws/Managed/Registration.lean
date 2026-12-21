@@ -1,10 +1,8 @@
 module
 
-public import HydraElasticityPostgres.Managed.Registration
-public import HydraElasticityPostgres.Managed.Intake
-public import HydraElasticityPostgres.Managed.Intake.Lease
-public import HydraDirectoryPostgres.ExecutorDirectory.Refresh
 public import HydraElasticityPostgres.Managed
+public import HydraElasticityPostgres.Managed.Intake
+public import HydraDirectoryPostgres.ExecutorDirectory.Refresh
 public import HydraElasticityPostgres.WarmPool
 public import HydraCompletionApi.ReservedEvidence
 public import HydraCompletionApi.ResourceReservation
@@ -19,9 +17,7 @@ public import HydraFoundationProof.WP
 public import Lean.Data.Json
 import all HydraElasticityPostgres.Managed
 import all HydraElasticityPostgres.WarmPool
-import all HydraElasticityPostgres.Managed.Registration
 import all HydraElasticityPostgres.Managed.Intake
-import all HydraElasticityPostgres.Managed.Intake.Lease
 
 /-! Registration, intake attachment, and lease-handoff laws for Postgres-backed
 managed warm pools. -/

@@ -1,5 +1,5 @@
 import HydraDirectoryPostgres.ExecutorDirectory
-import HydraElasticityPostgres.Managed.Registration
+import HydraElasticityPostgres.Managed
 import HydraNixExecution.NativeResult
 import HydraSqlPostgres.Service
 import HydraWorkerRpc.Grpc.RouteCheck

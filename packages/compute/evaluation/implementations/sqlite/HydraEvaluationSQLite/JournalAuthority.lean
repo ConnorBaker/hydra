@@ -1,6 +1,7 @@
 module
 
 public import HydraEvaluationApi.JournalAuthority
+import HydraSqlApi.Reply
 import HydraSqlSQLite.Client
 
 /-! SQLite evaluator journal provisioning. An authority identifies one
@@ -12,30 +13,17 @@ namespace Hydra.Evaluator.JournalAuthority.SQLite
 
 private def schema : String := r#"
 CREATE TABLE IF NOT EXISTS hydra_eval_attempts (
-  invocation TEXT NOT NULL,
-  number TEXT NOT NULL,
-  source BLOB NOT NULL,
-  next_ordinal TEXT NOT NULL DEFAULT '0',
-  outcome BLOB,
-  PRIMARY KEY (invocation, number)
-) STRICT;
+  invocation TEXT NOT NULL, number TEXT NOT NULL, source BLOB NOT NULL,
+  next_ordinal TEXT NOT NULL DEFAULT '0', outcome BLOB, PRIMARY KEY (invocation, number)) STRICT;
 CREATE TABLE IF NOT EXISTS hydra_eval_prelaunch (
-  invocation TEXT NOT NULL,
-  number TEXT NOT NULL,
-  PRIMARY KEY (invocation, number),
-  FOREIGN KEY (invocation, number) REFERENCES hydra_eval_attempts (invocation, number)
-) STRICT;
+  invocation TEXT NOT NULL, number TEXT NOT NULL, PRIMARY KEY (invocation, number),
+  FOREIGN KEY (invocation, number) REFERENCES hydra_eval_attempts (invocation, number)) STRICT;
 CREATE TABLE IF NOT EXISTS hydra_eval_reports (
-  invocation TEXT NOT NULL,
-  number TEXT NOT NULL,
-  ordinal TEXT NOT NULL,
-  report BLOB NOT NULL,
+  invocation TEXT NOT NULL, number TEXT NOT NULL, ordinal TEXT NOT NULL, report BLOB NOT NULL,
   PRIMARY KEY (invocation, number, ordinal),
-  FOREIGN KEY (invocation, number) REFERENCES hydra_eval_attempts (invocation, number)
-) STRICT;
+  FOREIGN KEY (invocation, number) REFERENCES hydra_eval_attempts (invocation, number)) STRICT;
 CREATE INDEX IF NOT EXISTS hydra_eval_reports_page
-  ON hydra_eval_reports (invocation, number, length(ordinal), ordinal);
-"#
+  ON hydra_eval_reports (invocation, number, length(ordinal), ordinal);"#
 
 private def query (executable database : System.FilePath) (sql : String)
     (create := false) (readOnly := false) : IO String :=
@@ -55,22 +43,17 @@ private def identityTable := "hydra_eval_authority"
 -- A constraint violation stops the batch before any journal operation.
 -- A missing identity table on a protected open must also abort the batch.
 private def requireCondition (condition : String) : String := s!"
-  CREATE TEMP TABLE require_evaluator_authority (
-    verified INTEGER NOT NULL CONSTRAINT journal_authority_mismatch CHECK (verified = 1)
-  ) STRICT;
-  INSERT INTO require_evaluator_authority VALUES ({condition});
-"
+  CREATE TEMP TABLE require_evaluator_authority (verified INTEGER NOT NULL CONSTRAINT journal_authority_mismatch CHECK (verified = 1));
+  INSERT INTO require_evaluator_authority VALUES ({condition});"
 
 private def matchesHistory (expected : JournalAuthority.Id) : String :=
   s!"(SELECT count(*) FROM {identityTable}) = 1
-      AND EXISTS (SELECT 1 FROM {identityTable} WHERE singleton = 1 AND authority = '{expected.val}')
+      AND EXISTS (SELECT 1 FROM {identityTable} WHERE singleton = 1 AND authority = {Hydra.Sql.sqlTextLiteral expected.val})
       AND (SELECT count(*) FROM sqlite_schema WHERE type = 'table'
         AND name IN ('hydra_eval_attempts', 'hydra_eval_reports', 'hydra_eval_prelaunch')) = 3"
 
-private def guardHistory (authority : Option JournalAuthority.Id) : String :=
-  match authority with
-  | none =>
-    requireCondition s!"NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = '{identityTable}')"
+private def guardHistory : Option JournalAuthority.Id → String
+  | none => requireCondition s!"NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = '{identityTable}')"
   | some expected => requireCondition (matchesHistory expected)
 
 /-- An optional local observation may be unavailable. Distinguish a positive
@@ -79,10 +62,8 @@ another adapter. Evaluate the scalar expression only in the checked history. -/
 public def observe? (executable database : System.FilePath) (expected : JournalAuthority.Id)
     (expression : String) : IO (Option String) := do
   requireAbsolute database "expected an absolute evaluator journal path"
-  let sql := s!"BEGIN;
-    SELECT CASE WHEN {matchesHistory expected} AND (SELECT journal_mode FROM pragma_journal_mode) = 'delete'
-      THEN 'ok:' || ({expression}) ELSE 'mismatch' END;
-    COMMIT;"
+  let sql := s!"BEGIN; SELECT CASE WHEN {matchesHistory expected} AND (SELECT journal_mode FROM pragma_journal_mode) = 'delete'
+    THEN 'ok:' || ({expression}) ELSE 'mismatch' END; COMMIT;"
   let .ok answer ← (query executable database sql (readOnly := true)).toBaseIO | return none
   unless answer.startsWith "ok:" do throw (IO.userError "unexpected evaluator journal identity or mode")
   return some (answer.drop 3).toString
@@ -94,17 +75,11 @@ public def provision (executable database : System.FilePath) : IO JournalAuthori
   requireAbsolute database "provisioning requires an absolute journal path"
   let id ← fresh
   discard <| IO.FS.Handle.mk database .writeNew
-  let sql := s!"
-    PRAGMA journal_mode = DELETE;
-    BEGIN IMMEDIATE;
+  let sql := s!"PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE;
     {requireCondition "NOT EXISTS (SELECT 1 FROM sqlite_schema)"}
     {schema}
-    CREATE TABLE {identityTable} (
-      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-      authority TEXT NOT NULL
-    ) STRICT;
-    INSERT INTO {identityTable} VALUES (1, '{id.val}');
-    COMMIT;"
+    CREATE TABLE {identityTable} (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), authority TEXT NOT NULL) STRICT;
+    INSERT INTO {identityTable} VALUES (1, {Hydra.Sql.sqlTextLiteral id.val}); COMMIT;"
   requireDeleteMode executable database sql "SQLite evaluator journal provisioning requires DELETE mode"
   return id
 
@@ -127,8 +102,7 @@ public def openDatabase (executable database : System.FilePath) (authority : Opt
 All accesses after initialization require an existing file. -/
 public def transaction (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (sql : String) (write := false) (readOnly := false) : IO String := do
-  let check := guardHistory authority
   let start := if write then "BEGIN IMMEDIATE;" else "BEGIN;"
-  query executable database s!"{start} {check} {sql} COMMIT;" (readOnly := readOnly)
+  query executable database s!"{start} {guardHistory authority} {sql} COMMIT;" (readOnly := readOnly)
 
 end Hydra.Evaluator.JournalAuthority.SQLite

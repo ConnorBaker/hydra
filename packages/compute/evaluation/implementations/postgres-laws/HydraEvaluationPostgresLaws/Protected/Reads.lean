@@ -1,7 +1,7 @@
 module
 
-public import HydraEvaluationPostgres.Protected.Reads
-import all HydraEvaluationPostgres.Protected.Reads
+public import HydraEvaluationPostgres.Protected
+import all HydraEvaluationPostgres.Protected
 import all HydraEvaluationPostgres.Journal
 
 /-! Cursor and wire-range prefix laws for authority-guarded PostgreSQL reads. -/

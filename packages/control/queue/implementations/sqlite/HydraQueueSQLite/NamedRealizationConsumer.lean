@@ -8,16 +8,14 @@ public import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionSQLite.ResourceReserved
 public import HydraCompletionSQLite.History
 import HydraQueueSQLite.DurableQueue.HeldRound
+import all HydraQueueSQLite.DurableQueue.Pins.Core
 public import Std.Data.HashMap
 
 /-! Recover a bounded page of named realization holds from a SQLite queue. -/
 
 namespace Hydra.Controller.NamedRealizationConsumer
 
-open Hydra.Completion
-
-open Hydra.Agent
-
+open Hydra.Completion Hydra.Agent
 open Lean (FromJson Json fromJson?)
 
 /-- Admission and consumer configurations may share a file. -/
@@ -54,31 +52,22 @@ public def Config.clients (config : Config) (connect : Route → α) :
 across process replacements. Each uncertain attempt keeps its own charge. -/
 public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
     (connect : Route → WorkerDispatch.ScopedTransport) : IO Unit := do
-  let config : Config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
-  let some sqlite ← (match config.sqlite with
-    | some file => pure (some file)
-    | none => return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
-    | throw (IO.userError "configure SQLite or set HYDRA_SCHEDULER_SQLITE")
-  unless sqlite.isAbsolute && config.ledger.isAbsolute do
-    throw (IO.userError "configure absolute SQLite and ledger paths")
-  let batch := config.realizationBatch.getD 8
-  let interval := config.interval.getD 1000
-  unless 0 < batch && batch ≤ 32 && 0 < interval && interval < UInt32.size do
-    throw (IO.userError "configure a realization batch of 1 through 32 and a positive uint32 poll interval")
+  let config : Config ← DurableQueue.readJsonFile file
+  let sqlite ← DurableQueue.resolveSQLite config.sqlite "configure SQLite or set HYDRA_SCHEDULER_SQLITE"
+  DurableQueue.checkAbsPaths #[sqlite, config.ledger] "configure absolute SQLite and ledger paths"
+  let (batch, interval) := (config.realizationBatch.getD 8, config.interval.getD 1000)
+  DurableQueue.ensure (0 < batch && batch ≤ 32 && 0 < interval && interval < UInt32.size)
+    "configure a realization batch of 1 through 32 and a positive uint32 poll interval"
   -- Pin the history and route before any independent open. A path
   -- replacement cannot redirect even the pool configuration transaction.
   let inspect := ReservationScope.observeSQLite sqlite config.ledger .named
-  let (history, some scope) ← inspect
-    | throw (IO.userError "the named worker ledger has no active scope")
+  let (history, some scope) ← inspect | throw (IO.userError "the named worker ledger has no active scope")
   let id : Identity := ⟨"hydra_resource_reserved", history, scope⟩
-  let verify := do
-    unless (← inspect) == (history, some scope) do
-      throw (IO.userError "named worker ledger changed since startup")
+  let verify := do DurableQueue.ensure ((← inspect) == (history, some scope)) "named worker ledger changed since startup"
   let lineage := SQLiteHistory.atIdentity id.domain history sqlite config.ledger
-  let named ← SQLiteHistory.queryPinned lineage sqlite config.ledger "
-    SELECT EXISTS (SELECT 1 FROM hydra_queue_capacity_mode WHERE mode = 'named')
-       AND EXISTS (SELECT 1 FROM hydra_queue_registration_binding WHERE singleton = 1);"
-  unless named == "1" do throw (IO.userError "expected an initialized named-capacity queue ledger")
+  let named ← SQLiteHistory.queryPinned lineage sqlite config.ledger
+    "SELECT EXISTS (SELECT 1 FROM hydra_queue_capacity_mode WHERE mode = 'named') AND EXISTS (SELECT 1 FROM hydra_queue_registration_binding WHERE singleton = 1);"
+  DurableQueue.ensure (named == "1") "expected an initialized named-capacity queue ledger"
   let clients ← IO.ofExcept (config.clients connect)
   verify
   let store ← ResourceReservedSQLite.openPinnedStore sqlite config.ledger config.pool config.resourceLimits lineage
@@ -95,9 +84,7 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
       DurableQueue.HeldRound.run source (fun row =>
         advanceWith ledger (verifySQLite id sqlite config.ledger) clients[row.call.request.claimant]?
           (some settleUnused) row.call row.assignment) verify once
-    catch cause =>
-      if once then throw cause
-      IO.eprintln s!"hydra-scheduler: realization sweep: {cause}"
+    catch cause => if once then throw cause else IO.eprintln s!"hydra-scheduler: realization sweep: {cause}"
     if once then return
     IO.sleep interval.toUInt32
 

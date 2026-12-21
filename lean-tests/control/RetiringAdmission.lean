@@ -1,5 +1,5 @@
 import HydraAdmission.RetiringAdmission
-import HydraCompletionSQLite.Reserved.Retirement
+import HydraCompletionSQLite.Reserved
 import HydraAdmissionSQLite.GrantProposalJournal
 
 open Hydra.Completion

@@ -2,8 +2,8 @@ module
 
 public import HydraDeliveryPostgres.NamedDelivery.Journal.Read
 public import HydraDeliveryPostgres.NamedDelivery.Managed.PlacementQuery
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Group
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 
 namespace Hydra.Controller.NamedDelivery.Postgres.Journal
 

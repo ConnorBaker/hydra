@@ -24,16 +24,12 @@ public instance : FromJson Withdrawal where
     let identityField (field : String) : Except String UInt64 := do
       let encoded ← json.getObjValAs? String field
       let value ← fromJson? (α := UInt64) (toJson encoded)
-      unless toString value == encoded do
-        throw s!"expected a canonical decimal string for withdrawal {field}"
+      unless toString value == encoded do throw s!"expected a canonical decimal string for withdrawal {field}"
       return value
-    let request ← identityField "request"
-    let generation ← identityField "generation"
-    let operation ← identityField "operation"
-    let claimant ← identityField "claimant"
+    let request ← identityField "request"; let generation ← identityField "generation"
+    let operation ← identityField "operation"; let claimant ← identityField "claimant"
     let descriptor ← json.getObjValAs? String "descriptor"
-    unless (← json.getObj?).size == 5 do
-      throw "unexpected fields in first-grant withdrawal"
+    unless (← json.getObj?).size == 5 do throw "unexpected fields in first-grant withdrawal"
     return ⟨⟨⟨request, generation⟩, operation, ⟨claimant, none, descriptor⟩⟩⟩
 
 /-- An external placement service speaking Hydra's native scheduler protocol. -/
@@ -59,8 +55,7 @@ public instance : FromJson WorkerComparison where
       | none | some (.str "perOffer") => pure Accounting.perOffer
       | some (.str "perStore") => pure Accounting.perStore
       | _ => throw "workerLocality.accounting must be perOffer or perStore"
-    unless fields.size == (if fields.contains "accounting" then 3 else 2) do
-      throw "unexpected fields in workerLocality"
+    unless fields.size == (if fields.contains "accounting" then 3 else 2) do throw "unexpected fields in workerLocality"
     return ⟨limits, accounting⟩
 
 /-- Source and admission authority configuration for one dedicated queue. -/
@@ -113,32 +108,23 @@ public structure Config where
 public instance : FromJson Config where
   fromJson? json := do
     let fields ← json.getObj?
-    let slots ← json.getObjValAs? (Option Nat) "slots"
-    let resourceLimits ← json.getObjValAs?
-      (Option (Array Hydra.Completion.ResourceReservation.Limit)) "resourceLimits"
-    unless slots.isSome != resourceLimits.isSome do
-      throw "configure exactly one of slots and resourceLimits"
+    let get (α : Type) [FromJson α] (k : String) : Except String α := json.getObjValAs? α k
+    let slots ← get (Option Nat) "slots"
+    let resourceLimits ← get (Option (Array Hydra.Completion.ResourceReservation.Limit)) "resourceLimits"
+    unless slots.isSome != resourceLimits.isSome do throw "configure exactly one of slots and resourceLimits"
     return {
-      sqlite := ← json.getObjValAs? (Option System.FilePath) "sqlite"
-      registrations := ← json.getObjValAs? System.FilePath "registrations"
-      ledger := ← json.getObjValAs? System.FilePath "ledger"
-      pool := ← json.getObjValAs? String "pool"
-      slots := slots.getD 0
-      resourceLimits
+      sqlite := ← get _ "sqlite", registrations := ← get _ "registrations", ledger := ← get _ "ledger"
+      pool := ← get _ "pool", slots := slots.getD 0, resourceLimits
       realizationEligibility := ← RealizationEligibility.read json
-      evaluationScopes := ← json.getObjValAs? (Array String) "evaluationScopes"
-      registrationPageSize := ← json.getObjValAs? (Option Nat) "registrationPageSize"
-      forecast := ← json.getObjValAs? (Option System.FilePath) "forecast"
-      recordingForecast := ← json.getObjValAs? (Option System.FilePath) "recordingForecast"
-      localityForecast := ← json.getObjValAs? (Option System.FilePath) "localityForecast"
+      evaluationScopes := ← get _ "evaluationScopes", registrationPageSize := ← get _ "registrationPageSize"
+      forecast := ← get _ "forecast", recordingForecast := ← get _ "recordingForecast"
+      localityForecast := ← get _ "localityForecast"
       workerLocality := ← (fields.get? "workerLocality").mapM fromJson?
-      remotePlanner := ← json.getObjValAs? (Option RemotePlanner) "remotePlanner"
-      plannerWindowBytes := ← json.getObjValAs? (Option Nat) "plannerWindowBytes"
-      interval := ← json.getObjValAs? (Option Nat) "interval"
-      wakeOnRegistrationChange := (← json.getObjValAs? (Option Bool) "wakeOnRegistrationChange").getD false
+      remotePlanner := ← get _ "remotePlanner", plannerWindowBytes := ← get _ "plannerWindowBytes"
+      interval := ← get _ "interval"
+      wakeOnRegistrationChange := (← get (Option Bool) "wakeOnRegistrationChange").getD false
       withdrawals := ← (fields.get? "withdrawals").mapM fromJson?
       requiresDirectory := fields.contains "executorDirectory"
-      proposalDirectory := ← json.getObjValAs? (Option System.FilePath) "proposalDirectory"
-      reportAuthority := ← json.getObjValAs? (Option String) "reportAuthority" }
+      proposalDirectory := ← get _ "proposalDirectory", reportAuthority := ← get _ "reportAuthority" }
 
 end Hydra.Controller.DurableQueue

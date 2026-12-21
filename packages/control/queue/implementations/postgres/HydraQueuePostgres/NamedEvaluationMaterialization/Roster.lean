@@ -1,14 +1,14 @@
 module
 
-public import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 
-/-! Cyclic discovery for a single installed evaluation transfer. The
+/-! Cyclic discovery for single and grouped installed evaluation transfers. The
 cursor records an attempted visit, never a grant, release or transfer. -/
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster
 
 open Hydra.Evaluator DurableQueue
-
 open Lean (toJson fromJson? Json)
 
 /-- Roles and immutable policy of one supervised traversal. -/
@@ -32,8 +32,7 @@ private def key (c : Config) :=
   match c.successor with
   | none => (toJson ("scheduled-trigger-v1", c.scope, policy, c.placement, c.trustDirectSuccess)).compress
   | some (target, repair) =>
-    (toJson ("scheduled-trigger-v2", c.scope, policy, c.placement,
-      c.trustDirectSuccess, target.val, repair)).compress
+    (toJson ("scheduled-trigger-v2", c.scope, policy, c.placement, c.trustDirectSuccess, target.val, repair)).compress
 
 /-- Check both protected histories and the original report policy. -/
 public def verify (c : Config) : IO Unit := do
@@ -42,17 +41,13 @@ public def verify (c : Config) : IO Unit := do
     throw (IO.userError "expected a distinct successor authority")
   ScheduledObservation.verifyTransfer c.link
 
--- The transfer policy supplies the immutable key and the live verification.
--- Keep the cursor format, bounded traversal and comparison common to both modes.
-
 private structure Traversal where
   evaluator : ManagedWarm.Ledger
   scope : String
   key : String
   verify : IO Unit
 
-private def traversal (c : Config) : Traversal :=
-  ⟨c.link.evaluator, c.scope, key c, verify c⟩
+private def traversal (c : Config) : Traversal := ⟨c.link.evaluator, c.scope, key c, verify c⟩
 
 /-- Include the complete cursor identity in each saved position. -/
 private def Traversal.marker (c : Traversal) (position : UInt64 × UInt64) :=
@@ -73,15 +68,11 @@ private def Traversal.cursor (c : Traversal) : PostgresCursor.Scope :=
 
 /-- Include the complete cursor identity in each saved position. -/
 public def marker (c : Config) (position : UInt64 × UInt64) := (traversal c).marker position
-
 /-- Original trigger stream and validated ledger scope for one installation. -/
 public def cursor (c : Config) : PostgresCursor.Scope := (traversal c).cursor
-
 /-- Install once with operator authority. Neither a read nor a failed
 comparison provisions or resets this independent ledger table. -/
-public def install (c : Config) : IO Unit := do
-  verify c
-  PostgresCursor.provision c.link.evaluator.writer .trigger #[cursor c]
+public def install (c : Config) : IO Unit := do verify c; PostgresCursor.provision c.link.evaluator.writer .trigger #[cursor c]
 
 local notation "Entry" => ByteArray × JobsetRunRegistry.Run ByteArray ByteArray
 
@@ -102,11 +93,8 @@ public structure Turn where
 
 /-- Read an upper key at a round boundary and preserve an unfinished cut. -/
 private def Traversal.interval (c : Traversal) (saved : WindowCursor)
-    (source : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray) :
-    IO (UInt64 × UInt64) := do
-  let (previous, retained) ← match saved.after with
-    | none => pure (0, 0)
-    | some raw => IO.ofExcept (c.decode raw)
+    (source : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray) : IO (UInt64 × UInt64) := do
+  let (previous, retained) ← match saved.after with | none => pure (0, 0) | some raw => IO.ofExcept (c.decode raw)
   let latest ← if freshCut previous retained then do
       match ← source.latest c.scope.toUTF8 with
       | none => pure 0
@@ -124,8 +112,7 @@ private def Traversal.next (c : Traversal) : IO (Option Turn) := do
   c.verify
   let e := c.evaluator
   let saved ← PostgresCursor.observe e.writer c.cursor
-  let source ← Scheduled.registry e
-  let (after, through) ← c.interval saved source
+  let (after, through) ← c.interval saved (← Scheduled.registry e)
   if through == 0 then return none
   let (least, rows) ← PostgresJobsetRunRegistry.firstThroughUsing
     (PostgresAdmission.Identity.read e.source e.config) c.scope.toUTF8 after through e.config.allocation
@@ -137,7 +124,6 @@ private def Traversal.next (c : Traversal) : IO (Option Turn) := do
 public def interval (c : Config) (saved : WindowCursor)
     (source : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray) :
     IO (UInt64 × UInt64) := (traversal c).interval saved source
-
 /-- Select one row in the authenticated jobset's protected window. -/
 public def next (c : Config) : IO (Option Turn) := (traversal c).next
 
@@ -152,26 +138,61 @@ public structure Result where
 
 /-- Keep per-trigger failures visible and give the next trigger a turn.
 Failures to authenticate the page, policy or point read do not advance it. -/
-private def Traversal.attempt (c : Traversal) (turn : Turn)
-    (visit : ByteArray → IO Bool) : IO Result := do
+private def Traversal.attempt (c : Traversal) (turn : Turn) (visit : ByteArray → IO Bool) : IO Result := do
   let t := turn.trigger
   let _ ← Scheduled.lookup c.evaluator t
   let outcome ← (visit t.token).toBaseIO
   c.verify
   let _ ← Scheduled.lookup c.evaluator t
   let n := t.run.attempt.invocation
-  let advanced ← turn.saved.advance (c.marker (n, turn.through))
-  return ⟨n, outcome, advanced⟩
+  return ⟨n, outcome, ← turn.saved.advance (c.marker (n, turn.through))⟩
 
 /-- Attempt the single row selected from this scope, if any. Supply the
 exact reconciler for this same configuration and protected history. -/
-private def Traversal.runOnce (c : Traversal) (visit : ByteArray → IO Bool) :
-    IO (Option Result) := do
+private def Traversal.runOnce (c : Traversal) (visit : ByteArray → IO Bool) : IO (Option Result) := do
   let some turn ← c.next | return none
   return some (← c.attempt turn visit)
 
 /-- Run the supplied reconciler once on the next original token. -/
-public def runOnce (c : Config) (visit : ByteArray → IO Bool) :
-    IO (Option Result) := (traversal c).runOnce visit
+public def runOnce (c : Config) (visit : ByteArray → IO Bool) : IO (Option Result) := (traversal c).runOnce visit
 
+namespace Group
+
+/-- Poll one scheduled evaluator with a fixed ordered group of managed offers.
+This cursor has no successor journal or replacement policy. -/
+public structure Config where
+  /-- Installed evaluator and dedicated managed fleet. -/
+  link : ManagedWarm.GroupLink
+  /-- Encoded project and jobset. -/
+  scope : String
+  /-- Original evaluator enrollment. -/
+  placement : EvaluationEnrollment.Placement
+  /-- Whether a direct successful command proves quiescence. -/
+  trustDirectSuccess : Bool
+
+/-- Check both histories, the shared fleet and the complete ordered rule
+before reading even an empty roster and again before advancing. -/
+public def verify (c : Config) : IO Unit := do
+  discard <| IO.ofExcept (JournalAuthority.parse c.link.rule.authority)
+  IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.placement))
+  unless c.link.evaluator.config.scopes == #[c.scope] do throw (IO.userError "changed grouped trigger scope")
+  ScheduledObservation.verifyGroup c.link
+
+private def traversal (c : Config) : Traversal :=
+  let policy := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes c.link)
+  ⟨c.link.evaluator, c.scope, (toJson ("scheduled-trigger-group-v1", c.scope, policy, c.placement, c.trustDirectSuccess)).compress, verify c⟩
+
+/-- Retain the group identity with the last attempted invocation and cut. -/
+public def marker (c : Config) (position : UInt64 × UInt64) := (traversal c).marker position
+/-- A group uses a distinct cursor identity from either single-worker mode. -/
+public def cursor (c : Config) : PostgresCursor.Scope := (traversal c).cursor
+/-- Provision once. Replacement pollers must reopen the original cursor. -/
+public def install (c : Config) : IO Unit := do verify c; PostgresCursor.provision c.link.evaluator.writer .trigger #[cursor c]
+/-- Select the least remaining registration through the retained cut. -/
+public def next (c : Config) : IO (Option Turn) := (traversal c).next
+/-- Attempt one token with this group's reconciler. A competing cursor
+advance does not undo the callback or establish its transfer outcome. -/
+public def runOnce (c : Config) (visit : ByteArray → IO Bool) : IO (Option Result) := (traversal c).runOnce visit
+
+end Group
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster

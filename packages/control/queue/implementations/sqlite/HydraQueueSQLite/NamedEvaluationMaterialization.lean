@@ -45,13 +45,11 @@ private def rulesFor (rules : Array Rule) (work : Descriptor) : Array Rule :=
 private def maxReportPage := 256
 
 private def validation (limits : Array Limit) (config : Config) : Except String Unit := do
-  let identities := config.selections.toList.map fun rule =>
-    (rule.authority, rule.profile, rule.name, rule.output)
+  let identities := config.selections.toList.map fun rule => (rule.authority, rule.profile, rule.name, rule.output)
   unless !identities.isEmpty && identities.allDistinct do
     throw "configure distinct, nonempty headless report selections"
   let reportPage := config.reportPage.getD 32
-  unless 0 < reportPage && reportPage ≤ maxReportPage do
-    throw "headless reportPage must be in 1 through 256"
+  unless 0 < reportPage && reportPage ≤ maxReportPage do throw "headless reportPage must be in 1 through 256"
   for rule in config.selections do
     unless !rule.authority.trimAscii.isEmpty && Profiles.validKey rule.profile do
       throw "headless report selection requires an authority, profile, provisioned origin, and placements"
@@ -79,61 +77,51 @@ public structure RegistrationSource where
   path : System.FilePath
   private guardSql : String
 
-private def RegistrationSource.read (source : RegistrationSource) (sqlite : System.FilePath)
-    (sql : String) : IO String :=
-  Sql.readOnlySQLite sqlite source.path s!"
-    BEGIN;
-    {source.guardSql}
-    {sql}
-    COMMIT;"
+private def RegistrationSource.read (source : RegistrationSource) (sqlite : System.FilePath) (sql : String) : IO String :=
+  Sql.readOnlySQLite sqlite source.path s!"BEGIN;\n{source.guardSql}\n{sql}\nCOMMIT;"
 
 private def openSource (sqlite ledger path : System.FilePath) (pool : String)
-    (limits : Array Limit) (maximumEvaluation : UInt64) (lineage : LedgerLineage)
-    (requirePin := false) :
+    (limits : Array Limit) (maximumEvaluation : UInt64) (lineage : LedgerLineage) (requirePin := false) :
     IO RegistrationSource := do
   let (identity, expected, observed) ← DurableQueue.Pins.readBound sqlite path ledger pool limits
   if requirePin && observed != expected then throw (IO.userError "expected a pinned registration source")
-  unless identity.domain == lineage.domain && identity.history == lineage.identity do
-    throw (IO.userError "the report source belongs to another reservation history")
+  DurableQueue.ensure (identity.domain == lineage.domain && identity.history == lineage.identity)
+    "the report source belongs to another reservation history"
   -- An unpinned source may acquire the matching worker pin after startup.
   -- An already pinned source may never lose it. The deployment still fences
   -- copies with identical identities and keeps the ledger binding stable.
   let first := SQLiteRealizationRegistration.encodeRequest (maximumEvaluation + 1)
   let last := SQLiteRealizationRegistration.encodeRequest (UInt64.ofNat (UInt64.size - 1))
-  let condition := DurableQueue.Pins.provisioned observed expected first last
-  let source : RegistrationSource := ⟨path, DurableQueue.Pins.sourceGuard condition⟩
+  let source : RegistrationSource := ⟨path, DurableQueue.Pins.sourceGuard (DurableQueue.Pins.provisioned observed expected first last)⟩
   discard <| source.read sqlite "SELECT 1 FROM hydra_realization_intents LIMIT 0;"
   return source
 
-private def RegistrationSource.registry (source : RegistrationSource) (sqlite : System.FilePath) :
-    Registry where
+private def RegistrationSource.registry (source : RegistrationSource) (sqlite : System.FilePath) : Registry where
   ensure := SQLiteRealizationRegistration.ensure sqlite source.path source.guardSql
   observe := do
     SQLiteRealizationRegistration.decodeSelections
       (← source.read sqlite (SQLiteRealizationRegistration.selectionRows ++ " ORDER BY request_id;"))
 
 private def receipt (item : RealizationHandoff.SelectedIntent) (key : Key) : SQLite.Receipt :=
-  ⟨item.origin.name, item.origin.selection, item.ordinal, Sql.encodeBlob item.evidence,
-    key.request, key.generation⟩
+  ⟨item.origin.name, item.origin.selection, item.ordinal, Sql.encodeBlob item.evidence, key.request, key.generation⟩
 
 -- Use one guarded inventory snapshot for this parent, independent of the
 -- producer attempt named inside its citation.
 private def RegistrationSource.items (source : RegistrationSource) (sqlite : System.FilePath)
     (grant : RecordedGrant) : IO (Array (RealizationHandoff.SelectedIntent × Key)) := do
   let parent := grant.call.key
-  let rows ← source.read sqlite (SQLiteRealizationRegistration.selectionRows ++ s!"
-    WHERE invocation = '{parent.request}' AND attempt_number = '{parent.generation}';")
-  SQLiteRealizationRegistration.decodeSelections rows
+  SQLiteRealizationRegistration.decodeSelections (← source.read sqlite (SQLiteRealizationRegistration.selectionRows ++
+    s!" WHERE invocation = '{parent.request}' AND attempt_number = '{parent.generation}';"))
 
 private def RegistrationSource.inventory (source : RegistrationSource) (sqlite : System.FilePath) (grant : RecordedGrant) :
-    IO (Array SQLite.Receipt) := do
-  return (← source.items sqlite grant).map fun (item, key) => receipt item key
+    IO (Array SQLite.Receipt) :=
+  (·.map fun (item, key) => receipt item key) <$> source.items sqlite grant
 
 private def coverage (source : RegistrationSource) (sqlite : System.FilePath) (grant : RecordedGrant)
-    (pairs : Array (Hydra.Realization.Registration.Intent Attempt (List String) String
-      (Except String ByteArray) × Key)) : SQLite.Coverage where
+    (pairs : Array (Hydra.Realization.Registration.Intent Attempt (List String) String (Except String ByteArray) × Key)) :
+    SQLite.Coverage where
   observe := source.inventory sqlite grant
-  fresh := pairs.mapM fun (item, key) => do
+  fresh := pairs.mapM fun (item, key) =>
     let parent : Attempt := ⟨grant.call.key.request, grant.call.key.generation⟩
     return receipt ⟨{item.origin with attempt := parent}, item.ordinal, ← item.evidence⟩ key
 
@@ -152,7 +140,7 @@ private def checkRows (journal : SQLite.Journal) (grant : RecordedGrant) (work :
   let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
       IetsJournal.TerminalOutcome := .initial ⟨grant.call, work.source, work.authority⟩
   for row in ← journal.prior grant rows do
-    unless row.ordinal < position.next do throw (IO.userError "another consumer advanced the report cursor")
+    DurableQueue.ensure (row.ordinal < position.next) "another consumer advanced the report cursor"
     table := (table.offer row.report.1.name row.report.1.result).2
   for row in rows do
     let answer := row.report.1
@@ -187,8 +175,7 @@ public def admittedReader (journal : SQLite.Journal) (grant : RecordedGrant) (wo
 private def advanceUsing {α : Type} (sqlite : System.FilePath) (registrations : RegistrationSource)
     (store : ResourceReservation.Store) (resolve : String → Option (Endpoint StartFailure))
     (journal : SQLite.Journal) (registry : Registry) (width : Nat)
-    (matching : Descriptor → Array α)
-    (check : RecordedGrant → Array α → IO Unit)
+    (matching : Descriptor → Array α) (check : RecordedGrant → Array α → IO Unit)
     (select : Array α → Accepted → Array String)
     (render : Array α → RecordedGrant → Accepted → String → Except String ByteArray)
     (grant : RecordedGrant) : IO Bool := do
@@ -199,44 +186,35 @@ private def advanceUsing {α : Type} (sqlite : System.FilePath) (registrations :
     journal.finishUnselected grant
     return false
   let some endpoint := resolve work.authority | throw (IO.userError "the report authority has no route")
-  let .ok (work, assignment) ← NamedCapacity.confirm store endpoint grant.call
-    | throw (IO.userError "the report journal has no exact evaluator grant")
-  unless assignment == grant.assignment do
-    throw (IO.userError "the report grant changed its retained assignment")
+  let .ok (work, assignment) ← NamedCapacity.confirm store endpoint grant.call | throw (IO.userError "the report journal has no exact evaluator grant")
+  unless assignment == grant.assignment do throw (IO.userError "the report grant changed its retained assignment")
   let mode ← IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding)
   unless mode.isNone do throw (IO.userError "headless report selection currently requires ordinary Iets reports")
   let attributed := attributedRegistry registry ⟨grant.call.key.request, grant.call.key.generation⟩ work.attempt
   let position ← journal.position grant
-  let page ← match ← Remote.pollFresh
-      (admittedReader journal grant work position endpoint.reader) work.attempt work.source
-      position.next position.terminal width with
+  let page ← match ← Remote.pollFresh (admittedReader journal grant work position endpoint.reader) work.attempt work.source position.next position.terminal width with
     | .error .unknownAttempt => return false
     | .error cause => throw (IO.userError s!"could not read the next evaluator report page: {repr cause}")
     | .ok page => pure page
   if page.reports.isEmpty && page.terminal.isNone then return false
-  let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
-      IetsJournal.TerminalOutcome := .initial ⟨grant.call, work.source, work.authority⟩
+  let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic IetsJournal.TerminalOutcome := .initial ⟨grant.call, work.source, work.authority⟩
   for row in ← journal.prior grant page.reports do
     unless row.ordinal < position.next do throw (IO.userError "another consumer advanced the report cursor")
     table := (table.offer row.report.1.name row.report.1.result).2
-  match ← ReportMaterialization.Core.registerRows
-      (fun (report, _) => (report.name, report.result)) ReportMaterialization.observeJob
+  match ← ReportMaterialization.Core.registerRows (fun (report, _) => (report.name, report.result)) ReportMaterialization.observeJob
       attributed work.attempt table page.reports (select rules) (render rules grant) with
   | .error (.registrationIO _ cause) => throw cause
-  | .error (.conflictingReport ordinal name) =>
-    throw (IO.userError s!"conflicting evaluator binding at ordinal {ordinal} for {toJson name}")
+  | .error (.conflictingReport ordinal name) => throw (IO.userError s!"conflicting evaluator binding at ordinal {ordinal} for {toJson name}")
   | .error _ => throw (IO.userError "could not materialize the next exact evaluator report page")
   | .ok (_, pairs) =>
     journal.append grant position page.reports page.terminal (coverage registrations sqlite grant pairs)
     return !page.reports.isEmpty && page.terminal.all (position.next + page.reports.size < ·.reportCount)
 
 private def advance (sqlite : System.FilePath) (registrations : RegistrationSource) (store : ResourceReservation.Store)
-    (resolve : String → Option (Endpoint StartFailure))
-    (journal : SQLite.Journal) (registry : Registry) (limits : Array Limit) (config : Config)
-    (grant : RecordedGrant) : IO Bool :=
+    (resolve : String → Option (Endpoint StartFailure)) (journal : SQLite.Journal) (registry : Registry)
+    (limits : Array Limit) (config : Config) (grant : RecordedGrant) : IO Bool :=
   advanceUsing sqlite registrations store resolve journal registry (config.reportPage.getD 32)
-    (rulesFor config.selections) (checkSelections sqlite registrations)
-    (fun rules report => selectedOutputs rules report.name report.job) (evidence limits) grant
+    (rulesFor config.selections) (checkSelections sqlite registrations) (fun rules report => selectedOutputs rules report.name report.job) (evidence limits) grant
 
 /-- The outcome of one fixed inventory batch. Time spent draining a busy
 grant can count toward the normal poll delay. -/
@@ -286,9 +264,7 @@ private def openRoundsUsing (sqlite ledger registrations : System.FilePath) (poo
     for (grant, worker) in rows.zip workers do
       match ← IO.wait worker with
       | .ok pending => busy := busy || pending
-      | .error cause =>
-        failed := true
-        IO.eprintln s!"hydra-scheduler: evaluation reports {grant.anchor}: {cause}"
+      | .error cause => failed := true; IO.eprintln s!"hydra-scheduler: evaluation reports {grant.anchor}: {cause}"
     if let some next := marker then discard <| cursor.advance next
     let elapsed := (← IO.monoMsNow) - start
     return ⟨failed, if busy then min sliceMs elapsed else 0⟩
@@ -297,9 +273,8 @@ private def openRoundsUsing (sqlite ledger registrations : System.FilePath) (poo
 Zero gives one visit per grant. Even a full slice cannot start requests for
 more report positions per grant than one maximum-sized page. -/
 public def openRounds (sqlite ledger registrations : System.FilePath) (pool : String)
-    (store : ResourceReservation.Store)
-    (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat) (config : Config)
-    (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) :=
+    (store : ResourceReservation.Store) (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat)
+    (config : Config) (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) :=
   openRoundsUsing sqlite ledger registrations pool store limits maximumEvaluation batch false (validation limits config)
     (config.selections.all (fun rule => (resolve rule.authority).isSome))
     (toJson config.selections).compress.toUTF8 (config.reportPage.getD 32)
@@ -309,10 +284,9 @@ public def openRounds (sqlite ledger registrations : System.FilePath) (pool : St
 and its established named ledger. The returned operation processes one
 bounded round of report pages, including after evaluator capacity release. -/
 public def openSweep (sqlite ledger registrations : System.FilePath) (pool : String)
-    (store : ResourceReservation.Store)
-    (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat) (config : Config)
-    (resolve : String → Option (Endpoint StartFailure)) : IO (IO Bool) := do
+    (store : ResourceReservation.Store) (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat)
+    (config : Config) (resolve : String → Option (Endpoint StartFailure)) : IO (IO Bool) := do
   let run ← openRounds sqlite ledger registrations pool store limits maximumEvaluation batch config resolve
-  return do return (← run 0).failed
+  return (·.failed) <$> run 0
 
 end Hydra.Controller.NamedEvaluationMaterialization

@@ -1,4 +1,4 @@
-import HydraElasticityPostgres.Managed.Election
+import HydraElasticityPostgres.Managed
 import HydraCompletionApi.ResourceReservation.Json
 import HydraSqlPostgres.Service
 

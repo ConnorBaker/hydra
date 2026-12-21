@@ -1,7 +1,7 @@
 import HydraCompletionApi.ResourceReservation.Json
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed.Intake
-import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
+import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import HydraSqlPostgres.Service
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraElasticityPostgresLaws.Managed.Registration

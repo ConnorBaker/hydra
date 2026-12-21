@@ -1,7 +1,8 @@
 module
 
+public import HydraAuthority.ProposalRetirement.Ledger
 public import HydraCompletionApi.ReservedEvidence
-import HydraCompletionSQLite.Evidence.History
+import HydraCompletionSQLite.Evidence
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlApi.Identifier
@@ -18,30 +19,19 @@ private def defaultTablePrefix := "hydra_reserved"
 private def schema (tablePrefix requestColumns : String) : String :=
   recoverableSchema tablePrefix
     "slot_held INTEGER NOT NULL CHECK (slot_held IN (0, 1)), CHECK (slot_held = 0 OR assignment IS NOT NULL), "
-    requestColumns ++
-  s!"
+    requestColumns ++ s!"
 CREATE TABLE IF NOT EXISTS {tablePrefix}_pool (
-  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-  name BLOB NOT NULL,
-  capacity TEXT NOT NULL
-) STRICT;
-CREATE INDEX IF NOT EXISTS {tablePrefix}_held
-  ON {tablePrefix}_grants (slot_held) WHERE slot_held = 1;
-"
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1), name BLOB NOT NULL, capacity TEXT NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS {tablePrefix}_held ON {tablePrefix}_grants (slot_held) WHERE slot_held = 1;"
 
 private def checkPool (execute : String → IO String)
     (tablePrefix pool : String) (slots : UInt64) : IO Unit := do
   let name ← Sql.encodeDispatchDescriptor pool
-  let sql := s!"
-    BEGIN IMMEDIATE;
-    INSERT INTO {tablePrefix}_pool (singleton, name, capacity)
-    VALUES (1, X'{name}', '{slots}')
+  let answer ← tx execute s!"INSERT INTO {tablePrefix}_pool (singleton, name, capacity) VALUES (1, X'{name}', '{slots}')
     ON CONFLICT (singleton) DO NOTHING;
     SELECT CASE WHEN name = X'{name}' AND capacity = '{slots}' THEN 'ready' ELSE 'mismatch' END
-    FROM {tablePrefix}_pool WHERE singleton = 1;
-    COMMIT;"
-  unless (← execute sql) == "ready" do
-    throw (IO.userError "SQLite reservation pool name or capacity changed")
+    FROM {tablePrefix}_pool WHERE singleton = 1;"
+  unless answer == "ready" do throw (IO.userError "SQLite reservation pool name or capacity changed")
 
 -- Compare the exact decimal values without narrowing UInt64 to SQLite INTEGER.
 private def hasRoom (tablePrefix : String) : String := s!"
@@ -67,34 +57,24 @@ private def lookupGrantReceipt (execute : String → IO String) (tablePrefix : S
   Sql.parseGrantReceiptLookup (← execute s!"SELECT COALESCE(({receipt}), 'unrecorded');")
 
 private def unrecordedGrant (tablePrefix : String) (key : Key) (operation : UInt64) : String :=
-  s!"NOT EXISTS (SELECT 1 FROM {tablePrefix}_grants
-    WHERE {keyCondition key} AND operation = '{operation}')"
+  s!"NOT EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {keyCondition key} AND operation = '{operation}')"
 
 private def grantTransaction (tablePrefix : String) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) (descriptor fresh known : String) : String :=
   let expected := Sql.assignmentLiteral request.expected
   let next := request.expected.elim 0 Nat.succ
-  s!"
-    BEGIN IMMEDIATE;
+  s!"BEGIN IMMEDIATE;
     INSERT INTO {tablePrefix}_requests (request_id, generation, state)
     SELECT '{key.request}', '{key.generation}', 'unknown' WHERE {fresh} AND {hasRoom tablePrefix}
     ON CONFLICT (request_id, generation) DO NOTHING;
-    INSERT INTO {tablePrefix}_grants
-      (request_id, generation, operation, claimant, expected, descriptor, assignment, slot_held)
-    SELECT request_id, generation, '{operation}', '{request.claimant}', {expected}, X'{descriptor}',
-      assigned, assigned IS NOT NULL
-    FROM (
-      SELECT r.request_id, r.generation,
+    INSERT INTO {tablePrefix}_grants (request_id, generation, operation, claimant, expected, descriptor, assignment, slot_held)
+    SELECT request_id, generation, '{operation}', '{request.claimant}', {expected}, X'{descriptor}', assigned, assigned IS NOT NULL
+    FROM (SELECT r.request_id, r.generation,
         CASE WHEN r.state = 'pending' AND g.assignment IS {expected} THEN '{next}' ELSE NULL END AS assigned
-      FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
-      WHERE {keyCondition key "r."}
-    ) WHERE {fresh} AND {hasRoom tablePrefix}
-    ON CONFLICT (request_id, generation, operation) DO NOTHING;
-    SELECT COALESCE({known}, (
-      SELECT 'reservation-refused' FROM {tablePrefix}_pool
-      WHERE singleton = 1 AND NOT {hasRoom tablePrefix}
-    ));
-    COMMIT;"
+      FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix} WHERE {keyCondition key "r."})
+    WHERE {fresh} AND {hasRoom tablePrefix} ON CONFLICT (request_id, generation, operation) DO NOTHING;
+    SELECT COALESCE({known}, (SELECT 'reservation-refused' FROM {tablePrefix}_pool
+      WHERE singleton = 1 AND NOT {hasRoom tablePrefix})); COMMIT;"
 
 private def grant (execute : String → IO String) (tablePrefix : String) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) : IO ReservedGrant.Result := do
@@ -102,22 +82,17 @@ private def grant (execute : String → IO String) (tablePrefix : String) (key :
   let receipt := grantReceiptQuery tablePrefix key operation request descriptor
   let sql := grantTransaction tablePrefix key operation request descriptor
     (unrecordedGrant tablePrefix key operation) s!"({receipt})"
-  let answer ← execute sql
-  if answer == "reservation-refused" then return .reservationRefused
-  return .grant (← Sql.parseGrantResult answer)
+  Sql.parseReservedGrant (← execute sql)
 
 private def release (execute : String → IO String) (tablePrefix : String) (key : Key)
     (assignment : Authorized.Assignment) : IO Bool := do
   -- No changed row can mean a replay or a suppressed update. Check the
   -- same charge under the pinned write lock before acknowledging settlement.
   let held := s!"{keyCondition key} AND assignment = '{assignment}' AND slot_held = 1"
-  let sql := s!"
-    BEGIN IMMEDIATE;
+  let answer ← tx execute s!"
     UPDATE {tablePrefix}_grants SET slot_held = 0 WHERE {held};
-    SELECT CASE WHEN EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {held})
-      THEN 'held' ELSE changes() END;
-    COMMIT;"
-  match ← execute sql with
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {held}) THEN 'held' ELSE changes() END;"
+  match answer with
   | "1" => return true
   | "0" => return false
   | "held" => throw (IO.userError "SQLite settlement left the reservation held")
@@ -147,13 +122,7 @@ private def held (execute : String → IO String) (tablePrefix : String) :
     IO (Array (Key × Authorized.Assignment)) := do
   let sql := s!"SELECT request_id || ':' || generation || ':' || assignment
     FROM {tablePrefix}_grants WHERE slot_held = 1;"
-  let answer ← execute sql
-  if answer.isEmpty then return #[]
-  (answer.splitOn "\n").toArray.mapM fun row => do
-    let error := IO.userError "invalid held slot from SQLite"
-    let [request, generation, assignment] := row.splitOn ":" | throw error
-    let some assignment := assignment.toNat? | throw error
-    return (⟨← Sql.decodeUInt64 request, ← Sql.decodeUInt64 generation⟩, assignment)
+  Sql.parseHeldSlots "invalid held slot from SQLite" (← execute sql)
 
 private def openAt (executable database : System.FilePath) (pool tablePrefix : String)
     (slots : UInt64) (requestColumns : String)
@@ -214,5 +183,89 @@ public def openEvidenceStore (executable database : System.FilePath) (pool : Str
   openAt executable database pool tablePrefix slots SQLiteEvidence.History.requestColumns
     (fun execute => SQLiteEvidence.History.resolveAtUsing execute tablePrefix)
     (fun execute => SQLiteEvidence.History.readAtUsing execute tablePrefix)
+
+namespace Retirement
+
+open Hydra.ProposalRetirement (Call Ledger Submission)
+
+private def tablePrefix := defaultTablePrefix
+
+private def install : String := s!"
+  BEGIN IMMEDIATE;
+  CREATE TABLE IF NOT EXISTS {tablePrefix}_retirements (
+    request_id TEXT NOT NULL, generation TEXT NOT NULL, operation TEXT NOT NULL,
+    claimant TEXT NOT NULL, expected TEXT, descriptor BLOB NOT NULL CHECK (length(descriptor) <= 16384),
+    PRIMARY KEY (request_id, generation, operation)) STRICT;
+  CREATE TRIGGER IF NOT EXISTS {tablePrefix}_no_retired_grant
+  BEFORE INSERT ON {tablePrefix}_grants
+  WHEN EXISTS (SELECT 1 FROM {tablePrefix}_retirements AS r
+    WHERE (r.request_id, r.generation, r.operation) = (NEW.request_id, NEW.generation, NEW.operation))
+  BEGIN SELECT RAISE(ABORT, 'a retired proposal cannot acquire a grant'); END;
+  COMMIT;"
+
+private def address (call : Call) : String :=
+  s!"{keyCondition call.key} AND operation = '{call.operation}'"
+
+private def known (call : Call) (descriptor : String) : String :=
+  let retired := s!"SELECT CASE
+    WHEN claimant = '{call.request.claimant}' AND expected IS {Sql.assignmentLiteral call.request.expected}
+      AND descriptor = X'{descriptor}' THEN 'retired'
+    ELSE 'retirement-conflict' END FROM {tablePrefix}_retirements WHERE {address call}"
+  s!"COALESCE(({retired}), ({grantReceiptQuery tablePrefix call.key call.operation call.request descriptor}))"
+
+private def readKnown (answer : String) : IO Hydra.ProposalRetirement.Observation :=
+  match answer with
+  | "retired" => pure .retired
+  | "retirement-conflict" => pure .conflict
+  | _ => .comparison <$> Sql.parseGrantResult answer
+
+private def observe (execute : String → IO String) (call : Call) :
+    IO (Option Hydra.ProposalRetirement.Observation) := do
+  let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
+  let answer ← execute s!"SELECT COALESCE({known call descriptor}, 'unrecorded');"
+  if answer == "unrecorded" then return none
+  some <$> readKnown answer
+
+private def retire (execute : String → IO String) (call : Call) (permitted : Bool) :
+    IO Hydra.ProposalRetirement.Retirement := do
+  let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
+  let expected := Sql.assignmentLiteral call.request.expected
+  let permission := if permitted then "1" else "0"
+  let answer ← tx execute s!"
+    INSERT INTO {tablePrefix}_retirements (request_id, generation, operation, claimant, expected, descriptor)
+    SELECT '{call.key.request}', '{call.key.generation}', '{call.operation}', '{call.request.claimant}',
+      {expected}, X'{descriptor}'
+    WHERE {permission} AND {unrecordedGrant tablePrefix call.key call.operation}
+    ON CONFLICT (request_id, generation, operation) DO NOTHING;
+    SELECT COALESCE({known call descriptor}, 'declined');"
+  if answer == "declined" then return .declined
+  return .observed (← readKnown answer)
+
+private def submit (execute : String → IO String) (call : Call) : IO Submission := do
+  let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
+  let fresh := s!"{unrecordedGrant tablePrefix call.key call.operation}
+    AND NOT EXISTS (SELECT 1 FROM {tablePrefix}_retirements WHERE {address call})"
+  let answer ← execute
+    (grantTransaction tablePrefix call.key call.operation call.request descriptor fresh (known call descriptor))
+  if answer == "reservation-refused" then return .grant .reservationRefused
+  match ← readKnown answer with
+  | .retired => return .retired
+  | .conflict => return .conflict
+  | .comparison receipt => return .grant (.grant receipt)
+
+/-- Enable exact retirement for the named default SQLite reservation pool.
+The existing quota and assignments keep their meaning. An existing generic
+grant handle cannot insert a comparison at a retired key. Use the typed port
+to distinguish that permanent retirement from a failed call or a refusal. -/
+public def openStore (executable database : System.FilePath) (pool : String) (slots : UInt64) :
+    IO Ledger := do
+  let database ← absoluteDatabasePath database
+  let history ← ReservedSQLite.openStore executable database pool slots
+  let some lineage := history.lineage | throw (IO.userError "missing SQLite retirement ledger identity")
+  let execute := queryPinned lineage executable database
+  discard <| execute install
+  return ⟨history, observe execute, retire execute, submit execute⟩
+
+end Retirement
 
 end Hydra.Completion.ReservedSQLite

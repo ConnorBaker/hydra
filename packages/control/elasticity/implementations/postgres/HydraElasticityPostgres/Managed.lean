@@ -1,13 +1,15 @@
 module
 
+public import HydraDirectoryPostgres.ExecutorDirectory.Refresh
 public import HydraElasticityPostgres.WarmPool
-public import HydraCompletionPostgres.ResourceReserved.Launch
+public import HydraCompletionPostgres.ResourceReserved
 public import HydraWorkerRecovery.Recovery.Admission
 public import HydraWorker.NamedAuthority.ManagedAdmission
+public import HydraWorker.ExecutionAuthority.Core
 import all HydraElasticityPostgres.WarmPool
-import HydraCompletionPostgres.ResourceReserved
 import HydraCompletionPostgres.Launch
 import HydraSqlApi.Batch
+import HydraSqlApi.Reply
 
 /-!
 One dedicated managed fleet per fresh named reservation history. Trust
@@ -29,33 +31,19 @@ open Hydra.Agent.Recovery
 open Hydra.Agent.RecoveryPostgres
 open Hydra.Sql.Postgres (Transaction)
 
-private structure Context where
-  tx : Transaction
-  config : Config
-
-private abbrev ManagedM := ReaderT Context IO
-
-private def provisionWithM (extra : String) : ManagedM Config := do
-  let { tx, config := c } ← read
+private def provisionWith (tx : Transaction) (c : Config) (extra : String) : IO Config := do
   unless c.history.isEmpty do throw (IO.userError "expected an unprovisioned warm pool")
   let limits ← ordered c.pool c.limits
   let b ← fleet c
-  let ddl := s!"
-    DO $$ BEGIN
-      IF NOT current_setting('hydra.fresh_pool')::boolean THEN
-        RAISE EXCEPTION 'warm launch installation requires an empty namespace';
-      END IF;
+  let ddl := s!"DO $$ BEGIN
+      IF NOT current_setting('hydra.fresh_pool')::boolean THEN RAISE EXCEPTION 'warm launch installation requires an empty namespace'; END IF;
     END $$;
     {settlementSchema .named}
-    ALTER TABLE hydra_resource_reserved.launches ADD COLUMN instance bytea
-      CHECK (octet_length(instance) BETWEEN 1 AND 128),
+    ALTER TABLE hydra_resource_reserved.launches ADD COLUMN instance bytea CHECK (octet_length(instance) BETWEEN 1 AND 128),
       ADD CHECK ((instance IS NULL) = (state = 'retired-unused'));
     {install b}{extra}"
   let id ← configure tx (bytes (poolBinding c.pool limits .managedWarm)) (some ddl)
   return {c with history := id}
-
-private def provisionWith (tx : Transaction) (c : Config) (extra : String) : IO Config :=
-  (provisionWithM extra).run ⟨tx, c⟩
 
 /-- Create the named history and initially closed gates together. Supply
 an empty native history and retain the newly returned UUID independently.
@@ -73,28 +61,20 @@ private def activationGuard (claimant : UInt64) (worker : WorkerInstance) : Stri
     WHERE g.claimant = {claimant} AND l.instance IS NOT NULL AND l.instance <> {instanceId}
       AND (l.state <> 'retired-claimed' OR l.quiet_evidence IS NULL)))"
 
-private def admittedM (claimant : UInt64) : ManagedM (Option Agent.WorkerInstance) := do
-  let { tx, config := c } ← read
-  unless c.claimants.contains claimant do throw (IO.userError "worker outside managed fleet")
-  let b ← bind c .managedWarm
-  decodeInstance (← tx s!"{guardFleet b none}
-    SELECT {instanceBytes} FROM hydra_resource_reserved.warm_workers w
-    WHERE w.claimant = {claimant}" false)
-
 /-- Observe the admitted instance without acquiring a scaler epoch.
 An observation cannot authorize Start. The worker must claim under its
 own identity in the protected transaction. -/
 public def admitted (tx : Transaction) (c : Config) (claimant : UInt64) :
-    IO (Option Agent.WorkerInstance) :=
-  (admittedM claimant).run ⟨tx, c⟩
+    IO (Option Agent.WorkerInstance) := do
+  checkClaimant c claimant "worker outside managed fleet"
+  readInstance tx (← bind c .managedWarm) claimant
 
 -- Both protected host profiles need the intake owner. Recheck after the
 -- pool lock on every transaction, including the epoch comparison itself.
 private def plain := "to_regclass('hydra_resource_reserved.warm_intake') IS NULL
     AND to_regclass('hydra_resource_reserved.warm_lease') IS NULL"
 
-private def openScalerM : ManagedM Scaler := do
-  let { tx, config := c } ← read
+private def openScaler (tx : Transaction) (c : Config) : IO Scaler := do
   let b ← bind c .managedWarm
   let lock := b.lock ++ s!"
     DO $plain$ BEGIN
@@ -107,40 +87,34 @@ A gate change waits for exact closure of every foreign retained claim.
 Reasserting the current instance proceeds. The hold can remain until
 separate settlement. -/
 public def openLedger (tx : Transaction) (c : Config) : IO Ledger :=
-  (·.ledger) <$> openScalerM.run ⟨tx, c⟩
+  (·.ledger) <$> openScaler tx c
 
-private def inspectM : ManagedM (Array Observation) := do
-  let { tx, config := c } ← read
+/-- Read one ordered snapshot of the configured plain fleet without
+advancing the epoch or taking a writer lock. -/
+public def inspect (tx : Transaction) (c : Config) : IO (Array Observation) := do
   let b ← bind c .managedWarm
   let ordered := String.intercalate "," (c.claimants.toList.map toString)
-  let result ← tx s!"
-    SELECT w.claimant::text || ':' || f.epoch::text || ':' || {demandColumns}
+  let result ← tx s!"SELECT w.claimant::text || ':' || f.epoch::text || ':' || {demandColumns}
     FROM hydra_resource_reserved.pool p
     JOIN hydra_resource_reserved.warm_fleet f USING (singleton, lineage, binding)
     CROSS JOIN unnest(ARRAY[{ordered}]::numeric[]) WITH ORDINALITY AS requested(claimant, position)
     JOIN hydra_resource_reserved.warm_workers w USING (claimant)
-    WHERE {b.poolMatch} AND {fleetMatch b.toFleet} AND {plain}
-    ORDER BY requested.position" true
+    WHERE {b.poolMatch} AND {fleetMatch b.toFleet} AND {plain} ORDER BY requested.position" true
   let invalid := IO.userError "missing or inconsistent plain PostgreSQL warm fleet"
   let rows := result.splitOn "\n"
   unless rows.length == c.claimants.size do throw invalid
   let mut snapshot := #[]
   for row in rows, claimant in c.claimants do
     let who :: epochText :: columns := row.splitOn ":" | throw invalid
-    let some epoch := epochText.toNat? | throw invalid
+    let epoch ← Sql.parseNatIO "missing or inconsistent plain PostgreSQL warm fleet" epochText
     unless who == toString claimant do throw invalid
     snapshot := snapshot.push (claimant, epoch, ← decode (String.intercalate ":" columns))
   return snapshot
 
-/-- Read one ordered snapshot of the configured plain fleet without
-advancing the epoch or taking a writer lock. -/
-public def inspect (tx : Transaction) (c : Config) : IO (Array Observation) :=
-  inspectM.run ⟨tx, c⟩
-
 /-- The caller supplies the original protected writer and fixed binding
 for both read-only inspection and plain-fleet enrollment. -/
 public def storage (tx : Transaction) (c : Config) : Storage :=
-  ⟨openScalerM.run ⟨tx, c⟩, inspectM.run ⟨tx, c⟩⟩
+  ⟨openScaler tx c, inspect tx c⟩
 
 private abbrev Contract := GrantRecovery.Dispatch UInt64 UInt64 String
 
@@ -180,44 +154,35 @@ private def acquire (execute : Transaction) (actor : WorkerInstance) (key : Key)
   -- execute takes the pool lock before the fleet check. Resolution
   -- also needs the generation lock. Recheck all mutable state after
   -- waiting and return the UID from INSERT, never from a replay.
-  let result ← execute s!"
-    {lockGeneration .named key}
-    {lockSlot .named key d}
+  let answer ← execute s!"{lockGeneration .named key} {lockSlot .named key d}
     WITH fresh AS (
-      INSERT INTO hydra_resource_reserved.launches
-        (request_id, generation, assignment, state, boundary, occurrence, instance)
+      INSERT INTO hydra_resource_reserved.launches (request_id, generation, assignment, state, boundary, occurrence, instance)
       SELECT g.request_id, g.generation, g.assignment, 'claimed', {boundary}, {occurrence}, w.instance
       FROM hydra_resource_reserved.recoverable_grants g {heldSlot .named}
       JOIN hydra_resource_reserved.recoverable_requests r
         ON (r.request_id, r.generation, r.winning_operation) = (g.request_id, g.generation, g.operation)
       JOIN hydra_resource_reserved.warm_workers w ON w.claimant = g.claimant
       WHERE {exact} AND r.state = 'pending' AND w.instance = {instanceId}
-      ON CONFLICT (request_id, generation, assignment) DO NOTHING
-      RETURNING instance)
+      ON CONFLICT (request_id, generation, assignment) DO NOTHING RETURNING instance)
     SELECT COALESCE((SELECT encode(instance, 'hex') FROM fresh), ({permission .named exact}))" false
-  let answer : Admission ← match result with
+  let answer : Admission ← match answer with
     | "claimed" => pure .spent
     | "unknown" | "unrecorded" | "retired-unused" | "retired-claimed" => pure .refused
-    | uid => do
-      let some inserted ← decodeInstance uid | throw (IO.userError "missing insertion identity")
-      pure (.inserted inserted)
+    | uid => pure (.inserted (← (decodeInstance uid).bind fun
+        | some i => pure i | none => throw (IO.userError "missing insertion identity")))
   return answer.decideClaim actor
 
 private def requireSupervisor (claimant : UInt64) (actor : WorkerInstance) : String :=
-  s!"
-    DO $supervisor$ BEGIN
-      PERFORM 1 FROM hydra_resource_reserved.warm_workers
-        WHERE claimant = {claimant} AND instance = {bytes actor.text} FOR UPDATE;
-      IF NOT FOUND THEN
-        RAISE EXCEPTION 'managed supervisor instance is not admitted';
-      END IF;
+  s!"DO $supervisor$ BEGIN
+      PERFORM 1 FROM hydra_resource_reserved.warm_workers WHERE claimant = {claimant} AND instance = {bytes actor.text} FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'managed supervisor instance is not admitted'; END IF;
     END $supervisor$;"
 
 -- Lock the pool before locking the actor row, the same order as gate changes.
 -- A stale snapshot may not authorize a write using the superseded row version.
-private def openPoolsM (claimant : UInt64) : ManagedM (Option WorkerInstance → Pool) := do
-  let { tx, config := c } ← read
-  unless c.claimants.contains claimant do throw (IO.userError "unconfigured worker listener")
+private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
+    IO (Option WorkerInstance → Pool) := do
+  checkClaimant c claimant "unconfigured worker listener"
   let limits ← ordered c.pool c.limits
   let b ← bind c .managedWarm
   let guard := guardFleet b none
@@ -238,30 +203,20 @@ private def openPoolsM (claimant : UInt64) : ManagedM (Option WorkerInstance →
       {methods with claim := fun _ _ _ => pure .refused}
     {
       store := {store with grant := fun key op request => do
-        unless c.claimants.contains request.claimant do throw (IO.userError "worker outside warm fleet")
-        store.grant key op request}
+        checkClaimant c request.claimant "worker outside warm fleet"; store.grant key op request}
       capacity := pool.capacity
       journal := {journal with managed}
       readInstance := fun key d id => do
-        let exact ← exactGrant key d
-        let identity ← exactIdentity id
-        decodeInstance (← execute s!"SELECT COALESCE((
-          SELECT encode(l.instance, 'hex')
+        let exact ← exactGrant key d; let identity ← exactIdentity id
+        decodeInstance (← execute s!"SELECT COALESCE((SELECT encode(l.instance, 'hex')
           FROM hydra_resource_reserved.recoverable_grants g JOIN hydra_resource_reserved.launches l
-            USING (request_id, generation, assignment)
-          WHERE {exact} AND {identity}), '-')" true)
-      claimAt := fun submitted actor key d id => do
-        checkRoute submitted d
-        acquire execute actor key d id
+            USING (request_id, generation, assignment) WHERE {exact} AND {identity}), '-')" true)
+      claimAt := fun submitted actor key d id => do checkRoute submitted d; acquire execute actor key d id
       readLaunchableAt := fun submitted actor key d id => do
         checkRoute submitted d
-        let occurrence ← exactIdentity id
-        let instanceId := bytes actor.text
-        let some observed ← readLaunchableIn .named execute key d s!"
-          {occurrence} AND l.instance = {instanceId}
-          AND EXISTS (
-            SELECT 1 FROM hydra_resource_reserved.warm_workers w
-            WHERE w.claimant = {claimant} AND w.instance = {instanceId})" | return none
+        let occurrence ← exactIdentity id; let instanceId := bytes actor.text
+        let some observed ← readLaunchableIn .named execute key d s!"{occurrence} AND l.instance = {instanceId}
+          AND EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_workers w WHERE w.claimant = {claimant} AND w.instance = {instanceId})" | return none
         if exact : observed.identity = id then return some ⟨observed.identity, exact⟩
         throw (IO.userError "managed entry observation changed the execution occurrence")
     }
@@ -269,9 +224,8 @@ private def openPoolsM (claimant : UInt64) : ManagedM (Option WorkerInstance →
 /-- Reopen the trusted controller ports without provisioning. Every effect
 checks the retained native and wire histories, roster, deployment scope,
 limits and pool mode. -/
-public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool := do
-  let pools ← (openPoolsM claimant).run ⟨tx, c⟩
-  return pools none
+public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool :=
+  return (← openPools tx c claimant) none
 
 /-- An opened authority whose admission and worker ports use one protected writer. -/
 public structure ScopedPool (route : Agent.NamedAuthority.Route) where
@@ -282,7 +236,7 @@ public structure ScopedPool (route : Agent.NamedAuthority.Route) where
 /-- Check the retained native history and retain the configured worker route. -/
 public def reopenScoped (tx : Transaction) (c : Config) (claimant : UInt64) :
     IO (ScopedPool (c.route claimant)) := do
-  let pools ← (openPoolsM claimant).run ⟨tx, c⟩
+  let pools ← openPools tx c claimant
   return ⟨pools none, fun actor => pools (some actor)⟩
 
 /-- Project only the admission operations from the checked pool. -/
@@ -296,5 +250,210 @@ public def ScopedPool.admission {route : Agent.NamedAuthority.Route} (opened : S
 public def reopenAdmission (tx : Transaction) (c : Config) (claimant : UInt64) :
     IO (Agent.NamedAuthority.ManagedAdmission.At (c.route claimant)) :=
   ScopedPool.admission <$> reopenScoped tx c claimant
+
+/-- Lock the original pool, check its fleet and lock the admitted actor
+before comparing the corresponding realization role. -/
+public def registrationGuard (c : Config) (claimant : UInt64) (worker : WorkerInstance) : IO String := do
+  checkClaimant c claimant "worker outside managed fleet"
+  let b ← bind c .managedWarm
+  return guardFleet b none ++ requireSupervisor claimant worker
+
+private def refreshWith (mode : String) (tx : Transaction) (c : Config) (claimant : UInt64) (expected : Nat)
+    (worker : WorkerInstance) (address : ExecutorDirectory.Address) : IO Bool := do
+  let guard ← registrationGuard c claimant worker
+  let guarded : Transaction := fun sql _ => tx (guard ++ mode ++ sql) false
+  ExecutorDirectory.Postgres.refresh guarded ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+    claimant expected worker address
+
+/-- Enroll or refresh one admitted worker on a fixed Service route. Supply
+the protected READ COMMITTED writer, using the current owner's ordered
+transaction where an epoch is required. Authenticate the endpoint and worker
+independently. This neither opens intake nor grants launch permission. -/
+public def refresh (tx : Transaction) (c : Config) (claimant : UInt64) (expected : Nat)
+    (worker : WorkerInstance) (address : ExecutorDirectory.Address) : IO Bool :=
+    refreshWith "" tx c claimant expected worker address
+
+/-- Refuse independent directory publication on a controlled installation. -/
+public def plainGuard : String := "
+    DO $plain$ BEGIN
+      IF to_regclass('hydra_resource_reserved.warm_intake') IS NOT NULL OR
+          to_regclass('hydra_resource_reserved.warm_lease') IS NOT NULL THEN
+        RAISE EXCEPTION 'managed refresh requires the intake owner';
+      END IF;
+    END $plain$;"
+
+/-- Publish from an independent observer only on a fleet installed without
+controlled intake. Check the installation under the same fleet lock as the actor
+and role comparison. An intake owner must use its own ordered writer instead. -/
+public def refreshPlain (tx : Transaction) (c : Config) (claimant : UInt64) (expected : Nat)
+    (worker : WorkerInstance) (address : ExecutorDirectory.Address) : IO Bool :=
+    refreshWith plainGuard tx c claimant expected worker address
+
+private def needsAdvertisement (snapshot : ExecutorDirectory.Snapshot ExecutorDirectory.Address)
+    (role : ExecutorDirectory.Role) (actor : WorkerInstance) (address : ExecutorDirectory.Address) : Bool :=
+  match snapshot.lookup role with
+  | none => snapshot.revision role == 0
+  | some entry => !entry.draining && entry.route == address && entry.worker != actor
+
+/-- One independent observation of a fixed plain-fleet endpoint. Sample
+the role before the challenge and recheck both revision and admitted
+instance on the protected writer afterwards. Do not retain a failed
+comparison or attempt to reactivate a disabled role. -/
+public def advertise (tx : Transaction) (c : Config) (claimant : UInt64)
+    (address : ExecutorDirectory.Address) (check : WorkerInstance → IO Bool) :
+    IO (Option WorkerInstance) := do
+  let directory ← ExecutorDirectory.Postgres.openWith tx ⟨"hydra_resource_reserved", c.wireHistory, c.scope⟩
+  let snapshot ← directory.read
+  let role := ExecutorDirectory.Role.realization claimant
+  let some actor ← admitted tx c claimant | return none
+  unless needsAdvertisement snapshot role actor address do return none
+  unless ← check actor do throw (IO.userError "unconfirmed managed worker instance")
+  unless ← refreshPlain tx c claimant (snapshot.revision role) actor address do
+    throw (IO.userError "managed directory comparison failed")
+  return some actor
+
+namespace Election
+
+-- A plain scaler, including a binary predating this mode, advances only
+-- the epoch. Reject that write instead of letting it preempt the winner.
+private def install := "
+  ALTER TABLE hydra_resource_reserved.warm_fleet ADD COLUMN pulse bigint NOT NULL DEFAULT 0 CHECK (pulse >= 0);
+  CREATE FUNCTION hydra_resource_reserved.require_election() RETURNS trigger LANGUAGE plpgsql AS $guard$
+  BEGIN
+    IF NEW.epoch <> OLD.epoch + 1 OR NEW.pulse <> OLD.pulse + 1 THEN RAISE EXCEPTION 'expected a managed scaler election'; END IF;
+    RETURN NEW;
+  END $guard$;
+  CREATE TRIGGER elected_epoch BEFORE UPDATE OF epoch ON hydra_resource_reserved.warm_fleet
+    FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.require_election();"
+
+/-- Install only on a fresh managed namespace. No in-place adoption
+of an existing scaler, controlled intake or leased host. -/
+public def provision (tx : Transaction) (c : Config) : IO Config :=
+  provisionWith tx c install
+
+private def pause (ms : Nat) : IO Unit := do
+  let start ← IO.monoMsNow
+  let mut last := start
+  repeat
+    if ← IO.checkCanceled then throw (IO.userError "scaler election cancelled")
+    let now ← IO.monoMsNow
+    if now < last then throw (IO.userError "scaler election clock regressed")
+    if now ≥ start + ms then return
+    last := now
+    IO.sleep (min 100 (start + ms - now)).toUInt32
+
+private def owner (tx : Transaction) (c : Config) (b : Binding) (epoch pulse : Nat) : IO Scaler := do
+  let pending ← IO.mkRef (c.claimants, pulse)
+  let guard := guardFleet b (some epoch)
+  let completed := fun (who : UInt64) => do
+    let (waiting, previous) ← pending.get
+    let rest := waiting.erase who
+    if !rest.isEmpty then pending.set (rest, previous) else
+      let result ← tx s!"{guard} UPDATE hydra_resource_reserved.warm_fleet SET pulse = pulse + 1 WHERE pulse = {previous} RETURNING pulse" false
+      unless result == toString (previous + 1) do throw (IO.userError "unconfirmed scaler progress")
+      pending.set (c.claimants, previous + 1)
+  let scaler ← scalerAt tx c b epoch activationGuard (some completed)
+  return { scaler with checkUsable := do
+    scaler.checkUsable
+    unless (← tx (guard ++ "SELECT 1") false) == "1" do throw (IO.userError "unconfirmed scaler ownership") }
+
+/-- Observe a fresh pair, wait locally and try to replace just that pair.
+A competing election or one completed roster invalidates this attempt.
+On any error discard the sample. A lost reply never supplies a handle. -/
+public def acquire (tx : Transaction) (c : Config) (quietMs : Nat) : IO (Option Scaler) := do
+  unless quietMs > 0 do throw (IO.userError "expected a positive quiet interval")
+  let b ← bind c .managedWarm
+  let guard := guardFleet b none
+  let sample ← tx s!"{guard} SELECT epoch::text || ':' || pulse::text FROM hydra_resource_reserved.warm_fleet WHERE {plain}" false
+  let [e, p] := sample.splitOn ":" | throw (IO.userError "missing scaler observation")
+  let epoch ← Sql.parseNatIO "invalid scaler epoch" e
+  let pulse ← Sql.parseNatIO "invalid scaler progress" p
+  pause quietMs
+  let result ← tx s!"{guard} WITH won AS (
+      UPDATE hydra_resource_reserved.warm_fleet SET epoch = epoch + 1, pulse = pulse + 1
+        WHERE epoch = {epoch} AND pulse = {pulse} AND {plain} RETURNING epoch)
+    SELECT COALESCE((SELECT epoch::text FROM won), 'changed')" false
+  if result == "changed" then return none
+  unless result == toString (epoch + 1) do throw (IO.userError "unconfirmed scaler election")
+  return some (← owner tx c b (epoch + 1) (pulse + 1))
+
+end Election
+
+section Worker
+
+open Hydra.Agent.Control (DispatchHandle)
+open Hydra.Agent.NamedAuthority (Route)
+open Hydra.Agent.ExecutionAuthority (ManagedExecution openManagedWorkerAt)
+open Hydra.Agent.Recovery (ManagedJournal)
+
+private abbrev Decision := Evidenced.Decision ByteArray
+
+/-- The exact worker and its completion read on the same protected route. -/
+public structure Supervisor (route : Route) (Output : Type) where
+  private mk ::
+  /-- The worker's live bindings, actions and physical settlement. -/
+  worker : Agent.ExecutionAuthority.Worker UInt64 UInt64 String Output (Evidenced.Decision ByteArray)
+  /-- Read the retained completion from the opened writer. Interpret evidence
+  only against the original dispatch. -/
+  read : Key → IO (Evidenced.Observation ByteArray)
+  /-- Recheck the protected PostgreSQL authority behind the wire route. -/
+  verify : IO Unit
+
+private def requireClaimant (route : Route) (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) : IO Unit :=
+  unless dispatch.claimant = route.claimant do
+    throw (IO.userError "managed supervisor received another claimant")
+
+private def executionFor (route : Route) (pool : Pool) (managed : ManagedJournal UInt64 UInt64 String)
+    (handle : DispatchHandle) : Execution UInt64 UInt64 String Decision where
+  dispatch key := do
+    requireClaimant route handle.dispatch
+    unless key = handle.key do throw (IO.userError "unexpected managed dispatch key")
+    let live ← pool.store.dispatch key
+    return live.filter (· == handle.dispatch)
+  resolve key claimant assignment decision := do
+    requireClaimant route handle.dispatch
+    unless key = handle.key && claimant == route.claimant && assignment == handle.dispatch.assignment do
+      throw (IO.userError "unexpected managed completion coordinates")
+    unless (← managed.read key handle.dispatch).isSome do
+      throw (IO.userError "missing managed claim for completion")
+    pool.store.resolve key claimant assignment decision
+
+/-- Bind fresh Start to the admitted instance and use the existing exact
+managed worker for completion and retirement. The boundary must execute as
+this instance at the opened route and observe whole-attempt closure. -/
+public def ScopedPool.openWorker {route : Route} {Output : Type} (opened : ScopedPool route)
+    (actor : WorkerInstance) (boundary : ManagedExecution UInt64 UInt64 String Output) :
+    IO (Supervisor route Output) := do
+  let pool := opened.supervisorPool actor
+  let some native := pool.store.lineage | throw (IO.userError "missing managed PostgreSQL history")
+  let some original := pool.journal.managed | throw (IO.userError "missing managed launch journal")
+  let lineage := { native with identity := route.history }
+  let managed : ManagedJournal UInt64 UInt64 String := {
+    read := fun key dispatch => do requireClaimant route dispatch; original.read key dispatch
+    claim := fun key dispatch occurrence => do
+      if assigned : dispatch.claimant = route.claimant then
+        opened.admission.claim actor ⟨⟨key, dispatch⟩, assigned⟩ occurrence
+      else return .refused
+    recordQuiet := fun key dispatch quiet => do requireClaimant route dispatch; original.recordQuiet key dispatch quiet
+    unsettled := fun scope scan => do
+      let rows ← original.unsettled scope scan
+      unless rows.all (·.dispatch.claimant == route.claimant) do throw (IO.userError "execution boundary shared by multiple claimants")
+      return rows
+    retireUnsettled := fun key dispatch occurrence => do requireClaimant route dispatch; original.retireUnsettled key dispatch occurrence
+  }
+  let journal : Agent.Recovery.Journal UInt64 UInt64 String := {
+    read := fun key dispatch => do requireClaimant route dispatch; pool.journal.read key dispatch
+    claim := fun _ _ => pure .refused
+    retire := fun key dispatch => do requireClaimant route dispatch; pool.journal.retire key dispatch
+    managed := some managed, lineage := some lineage
+  }
+  let release := fun (handle : DispatchHandle) => do
+    match ← journal.read handle.key handle.dispatch with
+    | .retiredClaimed | .retiredUnused => pool.store.release handle.key handle.dispatch.assignment
+    | _ => throw (IO.userError "managed launch has not retired")
+  let worker ← openManagedWorkerAt (some lineage) (executionFor route pool managed) release journal boundary
+  return ⟨worker, pool.store.read, native.verify⟩
+
+end Worker
 
 end Hydra.Controller.WarmPool.Postgres.Managed

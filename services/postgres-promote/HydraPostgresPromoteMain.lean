@@ -2,7 +2,7 @@ module
 
 import HydraCompletionPostgres.Promotion
 import HydraCompletionRouting.Provider
-import HydraCompletionSql.PromotionJson
+import HydraCompletionSql.RouteObservation
 import HydraFoundation.Cli
 
 open Lean (FromJson toJson)

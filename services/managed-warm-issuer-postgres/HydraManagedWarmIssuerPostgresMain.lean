@@ -11,8 +11,8 @@ import HydraElasticityPostgres.Managed
 import HydraFoundation.Cli
 import HydraNixExecution.LaunchScope.Preparation
 import HydraQueueNix.NamedPlacement.Offer
-import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
-import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
+import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import HydraSqlPostgres.Service
 import HydraStore.DurablePublication
 import HydraWorker.ReservationScope.Core

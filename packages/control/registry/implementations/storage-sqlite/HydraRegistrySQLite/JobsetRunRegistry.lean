@@ -5,6 +5,7 @@ public import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistryStorage.JobsetRunRegistry
 import HydraSqlApi.Batch
 import HydraSqlApi.Identifier
+import HydraSqlApi.Reply
 import HydraSqlSQLite.Client
 
 /-! The SQLite adapter uses a single transaction to compare the immutable
@@ -12,8 +13,7 @@ submission, allocate an invocation, and publish the source binding. -/
 
 namespace Hydra.Controller.SQLiteJobsetRunRegistry
 
-open JobsetRunRegistry
-open JobsetRunRegistrySql
+open JobsetRunRegistry JobsetRunRegistrySql
 
 private abbrev ByteRegistry := Registry ByteArray ByteArray ByteArray ByteArray
 
@@ -30,46 +30,27 @@ public structure Attachment where
   identity : ByteArray
 
 private def schema : String := r#"
-PRAGMA journal_mode = DELETE;
-BEGIN IMMEDIATE;
+PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS hydra_jobset_runs (
   invocation INTEGER PRIMARY KEY CHECK (invocation > 0),
-  scope BLOB NOT NULL,
-  trigger BLOB NOT NULL,
-  submission BLOB NOT NULL,
-  binding BLOB NOT NULL,
-  UNIQUE (scope, trigger)
-) STRICT;
+  scope BLOB NOT NULL, trigger BLOB NOT NULL, submission BLOB NOT NULL, binding BLOB NOT NULL, UNIQUE (scope, trigger)) STRICT;
 CREATE INDEX IF NOT EXISTS hydra_jobset_runs_scope_order ON hydra_jobset_runs(scope, invocation);
 CREATE TABLE IF NOT EXISTS hydra_jobset_allocation (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-  first_id INTEGER NOT NULL CHECK (first_id > 0),
-  last_id INTEGER NOT NULL CHECK (last_id >= first_id),
-  binding BLOB NOT NULL,
-  issuing INTEGER NOT NULL DEFAULT 0 CHECK (issuing IN (0, 1))
-) STRICT;
-COMMIT;
-"#
+  first_id INTEGER NOT NULL CHECK (first_id > 0), last_id INTEGER NOT NULL CHECK (last_id >= first_id),
+  binding BLOB NOT NULL, issuing INTEGER NOT NULL DEFAULT 0 CHECK (issuing IN (0, 1))) STRICT;
+COMMIT;"#
 
 private def query (executable database : System.FilePath) (sql : String)
     (create := false) (readOnly := false) : IO String :=
-  Hydra.Sql.SQLite.queryStrict executable database sql
-    "SQLite jobset run registry failed" create readOnly
+  Hydra.Sql.SQLite.queryStrict executable database sql "SQLite jobset run registry failed" create readOnly
 
 private def blob (value : ByteArray) : String := s!"X'{Hydra.Sql.encodeBlob value}'"
 
-private def attachmentSchema := r#"
-CREATE TABLE IF NOT EXISTS hydra_jobset_registry_attachment (
-  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-  authority BLOB NOT NULL,
-  identity BLOB NOT NULL CHECK (length(identity) = 32)
-) STRICT;"#
+private def attachmentSchema := "CREATE TABLE IF NOT EXISTS hydra_jobset_registry_attachment (
+  singleton INTEGER PRIMARY KEY CHECK (singleton = 1), authority BLOB NOT NULL, identity BLOB NOT NULL CHECK (length(identity) = 32)) STRICT;"
 
-private inductive Access where
-  | ordinary
-  | attached (expected : Attachment)
-  | reserved (assignment : Assignment)
-  | reader
+private inductive Access where | ordinary | attached (expected : Attachment) | reserved (assignment : Assignment) | reader
 
 private def matchesAllocation (assignment : Assignment) : String :=
   s!"EXISTS (SELECT 1 FROM hydra_jobset_allocation WHERE singleton = 1
@@ -78,49 +59,36 @@ private def matchesAllocation (assignment : Assignment) : String :=
 
 private def unreserved := "NOT EXISTS (SELECT 1 FROM hydra_jobset_allocation)"
 
-private def transaction (executable database : System.FilePath) (access : Access)
-    (write : Bool) (sql : String) : IO String := do
+private def transaction (executable database : System.FilePath) (access : Access) (write : Bool) (sql : String) : IO String := do
   let condition ← match access with
     | .reader =>
       if write then throw (IO.userError "the jobset registration reader cannot allocate invocations")
       return ← query executable database sql
     | .ordinary => pure unreserved
-    | .attached expected => pure s!"{unreserved} AND EXISTS (
-        SELECT 1 FROM hydra_jobset_registry_attachment WHERE singleton = 1
-          AND authority = {blob expected.authority} AND identity = {blob expected.identity})"
+    | .attached expected => pure s!"{unreserved} AND EXISTS (SELECT 1 FROM hydra_jobset_registry_attachment
+        WHERE singleton = 1 AND authority = {blob expected.authority} AND identity = {blob expected.identity})"
     | .reserved assignment => pure (matchesAllocation assignment)
-  let begin := if write then "BEGIN IMMEDIATE;" else "BEGIN;"
-  let guard := s!"
-    CREATE TEMP TABLE hydra_trigger_attachment_check (exact INTEGER NOT NULL CHECK (exact = 1));
+  let guard := s!"CREATE TEMP TABLE hydra_trigger_attachment_check (exact INTEGER NOT NULL CHECK (exact = 1));
     INSERT INTO hydra_trigger_attachment_check SELECT {condition};"
-  query executable database ("PRAGMA temp_store = MEMORY;" ++ begin ++ guard ++ sql ++ "COMMIT;")
+  query executable database ("PRAGMA temp_store = MEMORY;" ++ (if write then "BEGIN IMMEDIATE;" else "BEGIN;") ++ guard ++ sql ++ "COMMIT;")
 
 private def runColumns : String := "invocation || ':' || lower(hex(submission)) || ':' || lower(hex(binding))"
-
 private def entryColumns : String := "lower(hex(trigger)) || ':' || " ++ runColumns
 
 private def ensure (executable database : System.FilePath) (access : Access)
-    (scope trigger submission binding : ByteArray) :
-    IO (Registration ByteArray ByteArray) := do
+    (scope trigger submission binding : ByteArray) : IO (Registration ByteArray ByteArray) := do
   let (first, last, enter, leave) := match access with
-    | .reserved assignment => (assignment.allocation.first, assignment.allocation.last,
-        "UPDATE hydra_jobset_allocation SET issuing = 1;",
-        "UPDATE hydra_jobset_allocation SET issuing = 0;")
+    | .reserved a => (a.allocation.first, a.allocation.last,
+        "UPDATE hydra_jobset_allocation SET issuing = 1;", "UPDATE hydra_jobset_allocation SET issuing = 0;")
     | _ => (1, 9223372036854775807, "", "")
-  let sql := s!"
-    {enter}
+  let sql := s!"{enter}
     INSERT INTO hydra_jobset_runs (invocation, scope, trigger, submission, binding)
     SELECT previous + 1, {blob scope}, {blob trigger}, {blob submission}, {blob binding}
     FROM (SELECT COALESCE(MAX(invocation), {first - 1}) AS previous FROM hydra_jobset_runs)
-    WHERE previous < {last}
-    ON CONFLICT (scope, trigger) DO NOTHING;
-    SELECT COALESCE((
-      SELECT CASE WHEN submission = {blob submission}
-        THEN (CASE WHEN changes() = 1 THEN 'accepted:' ELSE 'replayed:' END) || {runColumns}
-        ELSE 'conflict' END
-      FROM hydra_jobset_runs WHERE scope = {blob scope} AND trigger = {blob trigger}
-    ), 'exhausted');
-    {leave}"
+    WHERE previous < {last} ON CONFLICT (scope, trigger) DO NOTHING;
+    SELECT COALESCE((SELECT CASE WHEN submission = {blob submission}
+        THEN (CASE WHEN changes() = 1 THEN 'accepted:' ELSE 'replayed:' END) || {runColumns} ELSE 'conflict' END
+      FROM hydra_jobset_runs WHERE scope = {blob scope} AND trigger = {blob trigger}), 'exhausted'); {leave}"
   parseRegistration (← transaction executable database access true sql)
 
 private def lookupSql (scope trigger : ByteArray) (ordinary : Bool := false) : String :=
@@ -131,16 +99,12 @@ private def lookupSql (scope trigger : ByteArray) (ordinary : Bool := false) : S
 connection without initializing the database. A retained range assignment
 withholds the result, even when the trigger exists. -/
 public def lookupReadOnly (executable database : System.FilePath) (scope trigger : ByteArray) :
-    IO (Option (Run ByteArray ByteArray)) :=
-  do parseLookup (← query executable database (lookupSql scope trigger (ordinary := true)) (readOnly := true))
-
-private def runRead {α : Type} (executable database : System.FilePath) (access : Access)
-    (sql : String) (parse : String → IO α) : IO α := do
-  parse (← transaction executable database access false sql)
+    IO (Option (Run ByteArray ByteArray)) := do
+  parseLookup (← query executable database (lookupSql scope trigger (ordinary := true)) (readOnly := true))
 
 private def lookup (executable database : System.FilePath) (access : Access) (scope trigger : ByteArray) :
-    IO (Option (Run ByteArray ByteArray)) :=
-  runRead executable database access (lookupSql scope trigger) parseLookup
+    IO (Option (Run ByteArray ByteArray)) := do
+  parseLookup (← transaction executable database access false (lookupSql scope trigger))
 
 /-- Observe a trigger in an already provisioned history without initializing
 the database or schema. A missing trigger returns none. An unavailable
@@ -149,59 +113,46 @@ public def lookupExisting (executable database : System.FilePath) (scope trigger
     IO (Option (Run ByteArray ByteArray)) :=
   lookup executable database .reader scope trigger
 
-private def latest (executable database : System.FilePath) (access : Access) (scope : ByteArray) :
-    IO (Option (ByteArray × Run ByteArray ByteArray)) :=
-  runRead executable database access s!"SELECT {entryColumns}
-    FROM hydra_jobset_runs WHERE scope = {blob scope} ORDER BY invocation DESC LIMIT 1;" parseLatest
-
-private def inventory (executable database : System.FilePath) (access : Access) (scope : ByteArray) :
-    IO (Array (ByteArray × Run ByteArray ByteArray)) :=
-  runRead executable database access s!"SELECT {entryColumns}
-    FROM hydra_jobset_runs WHERE scope = {blob scope} ORDER BY invocation;" parseInventory
-
-private def page (executable database : System.FilePath) (access : Access) (scope : ByteArray) (after : UInt64)
-    (limit : Nat) : IO (Array (ByteArray × Run ByteArray ByteArray)) := do
-  if limit == 0 || after ≥ 9223372036854775807 then return #[]
-  runRead executable database access s!"SELECT {entryColumns} FROM hydra_jobset_runs
-    WHERE scope = {blob scope} AND invocation > {after}
-    ORDER BY invocation LIMIT {min limit maxPageSize};" parseInventory
+private def scopeRead {α : Type} (executable database : System.FilePath) (access : Access)
+    (parse : String → IO α) (scope : ByteArray) (tail : String) : IO α := do
+  parse (← transaction executable database access false
+    s!"SELECT {entryColumns} FROM hydra_jobset_runs WHERE scope = {blob scope} {tail};")
 
 /-- The last invocation in the scope without loading its binding or submission. -/
-public def latestInvocation (executable database : System.FilePath) (scope : ByteArray) :
-    IO (Option UInt64) := do
-  let row ← query executable database s!"SELECT invocation FROM hydra_jobset_runs
-    WHERE scope = {blob scope} ORDER BY invocation DESC LIMIT 1;"
-  if row.isEmpty then return none
-  some <$> Hydra.Sql.decodeUInt64 row
+public def latestInvocation (executable database : System.FilePath) (scope : ByteArray) : IO (Option UInt64) := do
+  let row ← query executable database
+    s!"SELECT invocation FROM hydra_jobset_runs WHERE scope = {blob scope} ORDER BY invocation DESC LIMIT 1;"
+  Hydra.Sql.parseOptionalLine row Hydra.Sql.decodeUInt64
 
 /-- Recover a binding using the caller's SQLite snapshot checks. -/
 public def byInvocationUsing (execute : String → IO String) (invocation : UInt64) :
     IO (Option (ByteArray × Run ByteArray ByteArray)) := do
-  let sql := s!"SELECT lower(hex(scope)) || ':' || {runColumns}
-    FROM hydra_jobset_runs WHERE invocation = {invocation};"
-  parseLatest (← execute sql)
+  parseLatest (← execute s!"SELECT lower(hex(scope)) || ':' || {runColumns}
+    FROM hydra_jobset_runs WHERE invocation = {invocation};")
 
 /-- Look up the retained scope and binding of one invocation by its durable
 key. This lets proposal recovery identify the original enrollment even when
 its occurrence lies outside the fresh planning page. -/
 public def byInvocation (executable database : System.FilePath) (invocation : UInt64) :
     IO (Option (ByteArray × Run ByteArray ByteArray)) :=
-  byInvocationUsing (fun sql => query executable database sql) invocation
+  byInvocationUsing (query executable database ·) invocation
 
 private def opened (executable database : System.FilePath) (access : Access) : ByteRegistry := {
   ensure := ensure executable database access
   lookup := lookup executable database access
-  latest := latest executable database access
-  inventory := inventory executable database access
+  latest := (scopeRead executable database access parseLatest · "ORDER BY invocation DESC LIMIT 1")
+  inventory := (scopeRead executable database access parseInventory · "ORDER BY invocation")
   pageCeiling := some ⟨maxPageSize, by decide⟩
-  page := page executable database access
+  page := fun scope after limit =>
+    if limit == 0 || after ≥ 9223372036854775807 then return #[]
+    else scopeRead executable database access parseInventory scope
+      s!"AND invocation > {after} ORDER BY invocation LIMIT {min limit maxPageSize}"
 }
 
 private def initializeDatabase (executable database : System.FilePath) : IO System.FilePath := do
   let database ← Hydra.Sql.SQLite.absoluteDatabasePath database
   Hydra.Sql.SQLite.requireDeleteMode executable database schema
-    "SQLite jobset run registry failed"
-    "SQLite jobset run registry requires DELETE journal mode" (create := true)
+    "SQLite jobset run registry failed" "SQLite jobset run registry requires DELETE journal mode" (create := true)
   return database
 
 /-- Open a registry retained on a local filesystem with SQLite rollback
@@ -232,19 +183,16 @@ the same assignment to all owners sharing a journal. -/
 public def openAssigned (executable database : System.FilePath) (assignment : Assignment) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
   let database ← initializeDatabase executable database
-  let status ← query executable database s!"
-    BEGIN IMMEDIATE;
+  let status ← query executable database s!"BEGIN IMMEDIATE;
     INSERT INTO hydra_jobset_allocation (singleton, first_id, last_id, binding)
     SELECT 1, {assignment.allocation.first}, {assignment.allocation.last}, {blob assignment.binding}
     WHERE NOT EXISTS (SELECT 1 FROM hydra_jobset_runs)
       AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'hydra_jobset_registry_attachment')
     ON CONFLICT DO NOTHING;
     CREATE TRIGGER IF NOT EXISTS hydra_jobset_allocated_insert AFTER INSERT ON hydra_jobset_runs
-    WHEN EXISTS (SELECT 1 FROM hydra_jobset_allocation
-      WHERE issuing = 0 OR NEW.invocation NOT BETWEEN first_id AND last_id)
+    WHEN EXISTS (SELECT 1 FROM hydra_jobset_allocation WHERE issuing = 0 OR NEW.invocation NOT BETWEEN first_id AND last_id)
     BEGIN SELECT RAISE(ABORT, 'invocation outside the active registry allocation'); END;
-    SELECT {matchesAllocation assignment};
-    COMMIT;"
+    SELECT {matchesAllocation assignment}; COMMIT;"
   unless status == "1" do
     throw (IO.userError "expected an empty standalone registry or its exact retained invocation range assignment")
   return opened executable database (.reserved assignment)
@@ -269,14 +217,11 @@ public def openAttachedRegistry (executable database : System.FilePath) (authori
     IO (Registry ByteArray ByteArray ByteArray ByteArray × Attachment) := do
   let database ← IO.FS.realPath (← initializeDatabase executable database)
   let candidate ← IO.getRandomBytes 32
-  let answer ← transaction executable database .ordinary true s!"
-    {attachmentSchema}
-    INSERT INTO hydra_jobset_registry_attachment VALUES (1, {blob authority}, {blob candidate})
-    ON CONFLICT DO NOTHING;
+  let answer ← transaction executable database .ordinary true s!"{attachmentSchema}
+    INSERT INTO hydra_jobset_registry_attachment VALUES (1, {blob authority}, {blob candidate}) ON CONFLICT DO NOTHING;
     SELECT CASE WHEN authority = {blob authority} THEN lower(hex(identity)) ELSE 'different' END
       FROM hydra_jobset_registry_attachment WHERE singleton = 1;"
-  let some identity := Hydra.Sql.decodeBlob answer
-    | throw (IO.userError "the SQLite trigger registry has a different retained authority")
+  let identity ← Hydra.Sql.decodeBlobIO "the SQLite trigger registry has a different retained authority" answer
   unless identity.size == 32 do throw (IO.userError "invalid SQLite trigger registry attachment")
   let attachment : Attachment := ⟨database, authority, identity⟩
   return (opened executable database (.attached attachment), attachment)

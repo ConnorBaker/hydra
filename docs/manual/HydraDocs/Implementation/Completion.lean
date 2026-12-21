@@ -6,10 +6,8 @@ import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 import HydraCompletionPostgres.Reserved
 import HydraCompletionPostgres.ResourceReserved
-import HydraCompletionPostgres.ResourceReserved.Decision
 import HydraCompletionPostgresLaws.Store
 import HydraCompletionSQLite.Reserved
-import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History

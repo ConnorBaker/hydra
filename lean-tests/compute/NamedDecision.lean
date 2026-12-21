@@ -1,4 +1,4 @@
-import HydraCompletionPostgres.ResourceReserved.Decision
+import HydraCompletionPostgres.ResourceReserved
 import HydraCompletionPostgresLaws.Store
 
 open Hydra.Completion

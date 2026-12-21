@@ -1,10 +1,10 @@
 module
 
 public import HydraQueue.NamedEvaluationMaterialization.Checkpoint
+public import HydraCompletionPostgres.ResourceReserved
 import HydraEvaluation.IetsJournal.Reader
-public import HydraCompletionPostgres.ResourceReserved.HeldPage
-import HydraCompletionPostgres.ResourceReserved
 import HydraSqlApi.Batch
+import HydraQueuePostgres.Cursor
 
 /-! Report checkpoints on the named PostgreSQL ledger. They observe an
 original grant after release as well as before it. They neither assign
@@ -13,9 +13,7 @@ work nor attest registration of the corresponding realization intents. -/
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres
 
 open Hydra.Completion Hydra.Completion.ResourceReservedPostgres
-
-open Hydra.Evaluator Checkpoint
-
+open Hydra.Evaluator Checkpoint DurableQueue
 open Lean (fromJson? Json)
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
@@ -33,12 +31,10 @@ public structure Scope where
   /-- Exact encoded selection policy. -/
   policy : ByteArray
 
-private def blob (b : ByteArray) := s!"decode('{Sql.encodeBlob b}', 'hex')"
+private abbrev blob := PostgresSql.sqlBytes
 
 private def pool (scope : Scope) : Except String String := do
-  let some identity := Sql.decodeBlob scope.lineage.identity | throw "invalid report ledger"
-  unless scope.lineage.domain == table && identity.size == 16 &&
-      Sql.encodeBlob identity == scope.lineage.identity do throw "invalid report ledger"
+  let identity ← PostgresSql.verifyLineage scope.lineage table "invalid report ledger"
   let w := HeldPage.window scope.lineage scope.pool scope.limits 0 0 scope.mode
   return s!"p.singleton AND uuid_send(p.lineage) = {blob identity} AND p.binding = {blob w.binding}"
 
@@ -46,40 +42,28 @@ private def pool (scope : Scope) : Except String String := do
 tables or acquire a new policy. Protect this history together with the pool. -/
 public def provision (tx : Tx) (scope : Scope) : IO Unit := do
   let guard ← IO.ofExcept (pool scope)
-  let result ← tx s!"
-    CREATE TABLE {table}.report_policy (
-      singleton boolean PRIMARY KEY CHECK (singleton),
-      lineage uuid NOT NULL, binding bytea NOT NULL, policy bytea NOT NULL);
+  PostgresSql.checkReply tx s!"
+    CREATE TABLE {table}.report_policy (singleton boolean PRIMARY KEY CHECK (singleton), lineage uuid NOT NULL, binding bytea NOT NULL, policy bytea NOT NULL);
     CREATE TABLE {table}.report_cursor (
       request_id numeric(20,0), generation numeric(20,0), operation numeric(20,0),
       frontier numeric NOT NULL DEFAULT 0, total numeric, outcome bytea, pending bytea,
-      CHECK (frontier >= 0 AND scale(frontier) = 0),
-      CHECK ((total IS NULL) = (outcome IS NULL)),
-      CHECK (total >= frontier AND scale(total) = 0),
+      CHECK (frontier >= 0 AND scale(frontier) = 0), CHECK ((total IS NULL) = (outcome IS NULL)), CHECK (total >= frontier AND scale(total) = 0),
       PRIMARY KEY (request_id, generation, operation),
-      FOREIGN KEY (request_id, generation, operation)
-        REFERENCES {table}.recoverable_grants (request_id, generation, operation));
+      FOREIGN KEY (request_id, generation, operation) REFERENCES {table}.recoverable_grants (request_id, generation, operation));
     CREATE TABLE {table}.report_rows (
       request_id numeric(20,0), generation numeric(20,0), operation numeric(20,0),
-      ordinal numeric NOT NULL CHECK (ordinal >= 0 AND scale(ordinal) = 0), report bytea NOT NULL,
-      name bytea NOT NULL,
+      ordinal numeric NOT NULL CHECK (ordinal >= 0 AND scale(ordinal) = 0), report bytea NOT NULL, name bytea NOT NULL,
       previous numeric GENERATED ALWAYS AS (CASE WHEN ordinal > 0 THEN ordinal - 1 END) STORED,
       PRIMARY KEY (request_id, generation, operation, ordinal),
-      FOREIGN KEY (request_id, generation, operation, previous)
-        REFERENCES {table}.report_rows (request_id, generation, operation, ordinal),
-      FOREIGN KEY (request_id, generation, operation)
-        REFERENCES {table}.report_cursor (request_id, generation, operation));
+      FOREIGN KEY (request_id, generation, operation, previous) REFERENCES {table}.report_rows (request_id, generation, operation, ordinal),
+      FOREIGN KEY (request_id, generation, operation) REFERENCES {table}.report_cursor (request_id, generation, operation));
     CREATE INDEX ON {table}.report_rows (request_id, generation, operation, sha256(name), ordinal);
     DO $install$ BEGIN
-      INSERT INTO {table}.report_policy SELECT true, p.lineage, p.binding, {blob scope.policy}
-        FROM {table}.pool p WHERE {guard};
+      INSERT INTO {table}.report_policy SELECT true, p.lineage, p.binding, {blob scope.policy} FROM {table}.pool p WHERE {guard};
       IF NOT FOUND THEN RAISE EXCEPTION 'missing named pool or changed binding'; END IF;
-    END $install$; SELECT 'installed'" false
-  unless result == "installed" do throw (IO.userError "unconfirmed checkpoint installation")
+    END $install$; SELECT 'installed'" "installed" "unconfirmed checkpoint installation"
 
-private def key (g : Grant) :=
-  s!"{g.call.key.request}, {g.call.key.generation}, {g.call.operation}"
-
+private def key (g : Grant) := s!"{g.call.key.request}, {g.call.key.generation}, {g.call.operation}"
 private def atKey (g : Grant) (qualifier : String) :=
   s!"({qualifier}.request_id, {qualifier}.generation, {qualifier}.operation) = ({key g})"
 
@@ -98,6 +82,11 @@ private def marker (p : Position) : String × String :=
   | none => ("NULL", "NULL")
   | some m => (toString m.reportCount, blob (IetsJournal.encodeTerminal m.outcome))
 
+private def cursorAt (g : Grant) (before : Position) : String :=
+  let (prior, previous) := marker before
+  s!"{atKey g "c"} AND c.frontier = {before.next}
+    AND c.total IS NOT DISTINCT FROM {prior} AND c.outcome IS NOT DISTINCT FROM {previous}"
+
 /-- Reparse the proposed original lines and check terminal codec and count
 before treating the bytes as the supplied reports and marker. -/
 public def canonical (r : Range) : Bool :=
@@ -115,57 +104,38 @@ but lacks the name bytes and generated predecessor used by new appends.
 Assume a protected, unchanged schema and writer across the later effects. -/
 public def writerStatement (scope : Scope) (g : Grant) : Except String String := do
   let guard ← exact scope g
-  return s!"SELECT 'appendable' WHERE {guard}
-    AND current_setting('transaction_read_only') = 'off'
-    AND EXISTS (SELECT FROM pg_attribute
-      WHERE attrelid = '{table}.report_cursor'::regclass AND NOT attisdropped
-        AND attname = 'pending' AND atttypid = 'bytea'::regtype AND attgenerated = ''
-        AND NOT attnotnull AND has_column_privilege(attrelid, attnum, 'SELECT')
-        AND has_column_privilege(attrelid, attnum, 'UPDATE'))
-    AND (SELECT count(*) = 6 FROM pg_attribute
-      WHERE attrelid = '{table}.report_cursor'::regclass AND NOT attisdropped
-        AND attgenerated = '' AND has_column_privilege(attrelid, attnum, 'SELECT')
-        AND ((attname IN ('request_id','generation','operation')
-              AND has_column_privilege(attrelid, attnum, 'INSERT'))
-          OR (attname IN ('frontier','total','outcome')
-              AND has_column_privilege(attrelid, attnum, 'UPDATE'))))
-    AND (SELECT count(*) = 6 FROM pg_attribute
-      WHERE attrelid = '{table}.report_rows'::regclass AND NOT attisdropped
-        AND attnotnull AND attgenerated = ''
-        AND ((attname IN ('report','name') AND atttypid = 'bytea'::regtype)
-          OR (attname IN ('request_id','generation','operation','ordinal') AND atttypid = 'numeric'::regtype))
-        AND has_column_privilege(attrelid, attnum, 'INSERT')
-        AND has_column_privilege(attrelid, attnum, 'SELECT'))
-    AND EXISTS (SELECT FROM pg_attribute
-      WHERE attrelid = '{table}.report_rows'::regclass AND NOT attisdropped
-        AND attname = 'previous' AND atttypid = 'numeric'::regtype AND attgenerated = 's')"
+  return s!"SELECT 'appendable' WHERE {guard} AND current_setting('transaction_read_only') = 'off'
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = '{table}.report_cursor'::regclass AND NOT attisdropped
+      AND attname = 'pending' AND atttypid = 'bytea'::regtype AND attgenerated = '' AND NOT attnotnull
+      AND has_column_privilege(attrelid, attnum, 'SELECT') AND has_column_privilege(attrelid, attnum, 'UPDATE'))
+    AND (SELECT count(*) = 6 FROM pg_attribute WHERE attrelid = '{table}.report_cursor'::regclass AND NOT attisdropped
+      AND attgenerated = '' AND has_column_privilege(attrelid, attnum, 'SELECT')
+      AND ((attname IN ('request_id','generation','operation') AND has_column_privilege(attrelid, attnum, 'INSERT'))
+        OR (attname IN ('frontier','total','outcome') AND has_column_privilege(attrelid, attnum, 'UPDATE'))))
+    AND (SELECT count(*) = 6 FROM pg_attribute WHERE attrelid = '{table}.report_rows'::regclass AND NOT attisdropped AND attnotnull AND attgenerated = ''
+      AND ((attname IN ('report','name') AND atttypid = 'bytea'::regtype) OR (attname IN ('request_id','generation','operation','ordinal') AND atttypid = 'numeric'::regtype))
+      AND has_column_privilege(attrelid, attnum, 'INSERT') AND has_column_privilege(attrelid, attnum, 'SELECT'))
+    AND EXISTS (SELECT FROM pg_attribute WHERE attrelid = '{table}.report_rows'::regclass AND NOT attisdropped
+      AND attname = 'previous' AND atttypid = 'numeric'::regtype AND attgenerated = 's')"
 
 /-- Refuse an unsupported ledger before requesting a child registration
 when a new report row is needed. Replay skips the report writer check. -/
 public def preflight (tx : Tx) (scope : Scope) (g : Grant) (needed : Bool) : IO Unit := do
   if needed then
     let sql ← IO.ofExcept (writerStatement scope g)
-    unless (← tx sql false) == "appendable" do
-      throw (IO.userError "unsupported report checkpoint writer")
-
--- Serialize with record_grant_request and turnover on this generation.
--- The winner survives settlement. A slot hold is neither required nor sufficient.
+    unless (← tx sql false) == "appendable" do throw (IO.userError "unsupported report checkpoint writer")
 
 private def winner (g : Grant) :=
   s!"PERFORM FROM {table}.recoverable_requests
        WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}
          AND winning_operation = {g.call.operation} FOR UPDATE;"
 
--- The cursor binds the grant, policy and predecessor. Store the exact
--- selection bytes, original reports and marker, independently of the child key.
-
 private def ticketBytes (page : Page) (citation : ByteArray) :=
   let rows := page.reports.map fun row => (row.ordinal, row.report.2)
   let terminalBytes := page.terminal.map fun m => (m.reportCount, Sql.encodeBlob (IetsJournal.encodeTerminal m.outcome))
   (Lean.toJson ("selected-report-v1", page.start, rows, terminalBytes, Sql.encodeBlob citation)).compress.toUTF8
 
-private def ticket (page : Page) (citation : ByteArray) :=
-  blob (ticketBytes page citation)
+private def ticket (page : Page) (citation : ByteArray) := blob (ticketBytes page citation)
 
 /-- Recover an open selection across a later seal. Compare the full open
 ticket before dropping that marker. Missing columns on old, read-only
@@ -187,19 +157,13 @@ public def acceptStatement (scope : Scope) (g : Grant) (r : Range)
     (citation : ByteArray) : Except String String := do
   validate g r
   let guard ← exact scope g
-  let (prior, previous) := marker r.before
   let value := ticket r.page citation
-  return s!"
-    DO $accept$ DECLARE current_producer boolean; BEGIN
-      {winner g}
-      current_producer := FOUND;
+  return s!"DO $accept$ DECLARE current_producer boolean; BEGIN
+      {winner g} current_producer := FOUND;
       INSERT INTO {table}.report_cursor (request_id, generation, operation)
         SELECT {key g} WHERE current_producer AND {guard} ON CONFLICT DO NOTHING;
-      UPDATE {table}.report_cursor c SET pending = {value}
-        WHERE {atKey g "c"} AND c.frontier = {r.before.next}
-          AND c.total IS NOT DISTINCT FROM {prior} AND c.outcome IS NOT DISTINCT FROM {previous}
-          AND ((current_producer AND c.pending IS NULL) OR c.pending = {value})
-          AND {guard};
+      UPDATE {table}.report_cursor c SET pending = {value} WHERE {cursorAt g r.before}
+        AND ((current_producer AND c.pending IS NULL) OR c.pending = {value}) AND {guard};
       IF NOT FOUND THEN RAISE EXCEPTION 'stale or conflicting report selection'; END IF;
     END $accept$; SELECT 'accepted'"
 
@@ -211,31 +175,22 @@ public def accept (tx : Tx) (scope : Scope) (g : Grant) (before : Option Positio
     let sql ← IO.ofExcept (acceptStatement scope g ⟨p, page⟩ citation)
     unless (← tx sql false) == "accepted" do throw (IO.userError "unconfirmed report acceptance")
 
-private def updateWith (scope : Scope) (g : Grant) (r : Range)
-    (citation : Option ByteArray) : Except String String := do
+private def updateWith (scope : Scope) (g : Grant) (r : Range) (citation : Option ByteArray) : Except String String := do
   let (fence, pending) := match citation with
-    | none => (s!"{winner g}
-        IF NOT FOUND THEN RAISE EXCEPTION 'stale report producer'; END IF;", "c.pending IS NULL")
+    | none => (s!"{winner g} IF NOT FOUND THEN RAISE EXCEPTION 'stale report producer'; END IF;", "c.pending IS NULL")
     | some bytes => ("", s!"c.pending = {ticket r.page bytes}")
   let guard ← exact scope g
-  let (prior, previous) := marker r.before
   let (total, outcome) := marker r.after
   let values := r.page.reports.toList.map fun row =>
-    let name := (Lean.toJson row.report.1.name).compress.toUTF8
-    s!"({key g}, {row.ordinal}, {blob row.report.2.toUTF8}, {blob name})"
+    s!"({key g}, {row.ordinal}, {blob row.report.2.toUTF8}, {blob (Lean.toJson row.report.1.name).compress.toUTF8})"
   let insert := if values.isEmpty then "" else s!"
     INSERT INTO {table}.report_rows (request_id, generation, operation, ordinal, report, name) VALUES {String.intercalate "," values};
-    GET DIAGNOSTICS inserted = ROW_COUNT;
-    IF inserted <> {values.length} THEN RAISE EXCEPTION 'missing report rows'; END IF;"
-  return s!"
-    DO $append$ DECLARE inserted bigint; BEGIN
+    GET DIAGNOSTICS inserted = ROW_COUNT; IF inserted <> {values.length} THEN RAISE EXCEPTION 'missing report rows'; END IF;"
+  return s!"DO $append$ DECLARE inserted bigint; BEGIN
       {fence}
-      INSERT INTO {table}.report_cursor (request_id, generation, operation)
-        SELECT {key g} WHERE {guard} ON CONFLICT DO NOTHING;
+      INSERT INTO {table}.report_cursor (request_id, generation, operation) SELECT {key g} WHERE {guard} ON CONFLICT DO NOTHING;
       UPDATE {table}.report_cursor c SET pending = NULL, frontier = {r.after.next}, total = {total}, outcome = {outcome}
-        WHERE {atKey g "c"} AND c.frontier = {r.before.next}
-          AND c.total IS NOT DISTINCT FROM {prior} AND c.outcome IS NOT DISTINCT FROM {previous}
-          AND {pending} AND {guard};
+        WHERE {cursorAt g r.before} AND {pending} AND {guard};
       IF NOT FOUND THEN RAISE EXCEPTION 'stale or unauthorized checkpoint'; END IF;
       {insert}
     END $append$; SELECT 'advanced'"
@@ -251,7 +206,7 @@ public def finish (tx : Tx) (scope : Scope) (g : Grant) (before : Option Positio
     let r : Range := ⟨p, page⟩
     IO.ofExcept (validate g r)
     let sql ← IO.ofExcept (updateWith scope g r (some citation))
-    unless (← tx sql false) == "advanced" do throw (IO.userError "unconfirmed selected report")
+    PostgresSql.checkReply tx sql "advanced" "unconfirmed selected report"
 
 /-- Compare the entire predecessor, insert every original line and publish
 the frontier in one transaction. The caller must have obtained the required
@@ -270,52 +225,37 @@ public structure Snapshot where
   /-- Exact ordinal and original bytes in ascending order. -/
   rows : Rows
 
-/-- A missing cursor means zero only when the grant, policy and reservation
-identity match. A missing header instead makes the read fail. -/
-private def snapshotQuery (scope : Scope) (g : Grant) (condition : String)
-    (withPending := false) : Except String String := do
+private def snapshotQuery (scope : Scope) (g : Grant) (condition : String) (withPending := false) : Except String String := do
   let guard ← exact scope g
-  let snapshot := s!"json_build_array(coalesce(c.frontier::text,'0'), c.total::text,
-      encode(c.outcome,'hex'), coalesce((SELECT json_agg(json_build_array(r.ordinal::text,
-        encode(r.report,'hex')) ORDER BY r.ordinal) FROM {table}.report_rows r
-        WHERE {atKey g "r"} AND {condition}), '[]'::json))"
-  let result := if withPending then
-      s!"json_build_array(to_jsonb(c)->>'pending' IS NOT NULL, {snapshot})"
-    else snapshot
-  return s!"SELECT {result}
-    FROM (SELECT 1) singleton LEFT JOIN {table}.report_cursor c ON {atKey g "c"}
-    WHERE {guard}"
+  let snapshot := s!"json_build_array(coalesce(c.frontier::text,'0'), c.total::text, encode(c.outcome,'hex'),
+      coalesce((SELECT json_agg(json_build_array(r.ordinal::text, encode(r.report,'hex')) ORDER BY r.ordinal)
+        FROM {table}.report_rows r WHERE {atKey g "r"} AND {condition}), '[]'::json))"
+  let result := if withPending then s!"json_build_array(to_jsonb(c)->>'pending' IS NOT NULL, {snapshot})" else snapshot
+  return s!"SELECT {result} FROM (SELECT 1) singleton LEFT JOIN {table}.report_cursor c ON {atKey g "c"} WHERE {guard}"
 
 /-- Restrict a protected checkpoint read to the requested half-open range. -/
 public def statement (scope : Scope) (g : Grant) (start stop : Nat) : Except String String :=
   snapshotQuery scope g s!"r.ordinal >= {start} AND r.ordinal < {stop}"
-
 /-- Read the last retained row at the same observation as the cursor.
 This query also works on older checkpoints without a name index. -/
 public def latestStatement (scope : Scope) (g : Grant) : Except String String :=
   snapshotQuery scope g "r.ordinal = c.frontier - 1"
-
 /-- Select the earliest retained occurrence by exact encoded name.
 The digest only narrows the index search. -/
 public def priorStatement (scope : Scope) (g : Grant) (name : List String) : Except String String :=
   let encoded := blob (Lean.toJson name).compress.toUTF8
-  snapshotQuery scope g s!"r.ordinal = (
-    SELECT i.ordinal FROM {table}.report_rows i WHERE {atKey g "i"}
-      AND sha256(i.name) = sha256({encoded}) AND i.name = {encoded}
-      AND i.ordinal < c.frontier ORDER BY i.ordinal LIMIT 1)"
+  snapshotQuery scope g s!"r.ordinal = (SELECT i.ordinal FROM {table}.report_rows i WHERE {atKey g "i"}
+      AND sha256(i.name) = sha256({encoded}) AND i.name = {encoded} AND i.ordinal < c.frontier ORDER BY i.ordinal LIMIT 1)"
 
-private def number (text : String) : Except String Nat := do
-  let some n := text.toNat? | throw "invalid checkpoint ordinal"
-  unless toString n == text do throw "noncanonical checkpoint ordinal"
-  return n
+private def number (text : String) : Except String Nat :=
+  PostgresSql.parseCanonicalNat "invalid checkpoint ordinal" "noncanonical checkpoint ordinal" text
 
 /-- Decode both terminal fields together, preserving an explicit empty seal. -/
 public def parse (reply : String) : Except String Snapshot := do
-  let #[frontier, count, outcome, entries] ← (← Json.parse reply).getArr?
-    | throw "missing report checkpoint"
+  let #[frontier, count, outcome, entries] ← (← Json.parse reply).getArr? | throw "missing report checkpoint"
   let next ← number (← fromJson? frontier)
   let terminal ← if count == .null && outcome == .null then pure none else do
-    let some bytes := Sql.decodeBlob (← fromJson? outcome) | throw "invalid report seal"
+    let bytes ← PostgresSql.decodeHex "invalid report seal" (← fromJson? outcome)
     let value ← IetsJournal.decodeTerminal bytes
     unless bytes == IetsJournal.encodeTerminal value do throw "noncanonical report seal"
     pure (some (⟨← number (← fromJson? count), value⟩ : Journal.Terminal IetsJournal.TerminalOutcome))
@@ -323,36 +263,27 @@ public def parse (reply : String) : Except String Snapshot := do
   unless p.valid && p.terminal.all (fun m => m.outcome.validReportCount m.reportCount) do throw "invalid report bound"
   let rows ← (← entries.getArr?).toList.mapM fun entry => do
     let #[ordinal, text] ← entry.getArr? | throw "invalid report row"
-    let some bytes := Sql.decodeBlob (← fromJson? text) | throw "invalid report bytes"
-    return (← number (← fromJson? ordinal), bytes)
+    return (← number (← fromJson? ordinal), ← PostgresSql.decodeHex "invalid report bytes" (← fromJson? text))
   return ⟨p, rows⟩
 
 /-- Inspect the protected selection and latest row in one snapshot.
 Old read-only cursors have no pending column. A missing grant or
 malformed reply is an error, even for a zero frontier. -/
-public def selectionStatus (tx : Tx) (scope : Scope) (g : Grant) :
-    IO (Bool × Snapshot) := do
+public def selectionStatus (tx : Tx) (scope : Scope) (g : Grant) : IO (Bool × Snapshot) := do
   let sql ← IO.ofExcept (snapshotQuery scope g "r.ordinal = c.frontier - 1" true)
-  let #[pending, snapshot] ← IO.ofExcept (Json.parse (← tx sql true) >>= Json.getArr?)
+  let #[pending, snapshot] ← Hydra.Sql.decodeJsonArr "missing scheduled checkpoint status" (← tx sql true)
     | throw (IO.userError "missing scheduled checkpoint status")
   IO.ofExcept do return (← fromJson? pending, ← parse snapshot.compress)
 
--- Decode exactly the single original selection. Re-encoding catches
--- noncanonical JSON, blob encodings and changes to the ticket version.
-
-private def decodePending (g : Grant) (before : Position) (bytes : ByteArray) :
-    Except String (Range × ByteArray) := do
+private def decodePending (g : Grant) (before : Position) (bytes : ByteArray) : Except String (Range × ByteArray) := do
   let work ← g.work
-  let some text := String.fromUTF8? bytes | throw "invalid selection ticket"
-  let (_, start, rows, terminal, evidence) ← fromJson?
-    (α := String × Nat × Array (Nat × String) × Option (Nat × String) × String) (← Json.parse text)
+  let (_, start, rows, terminal, evidence) ← PostgresSql.parseUtf8Json
+    (α := String × Nat × Array (Nat × String) × Option (Nat × String) × String) "invalid selection ticket" bytes
   let #[(ordinal, line)] := rows | throw "expected a single accepted report"
-  let row ← IetsJournal.decodeReport line.toUTF8
-  let some citation := Sql.decodeBlob evidence | throw "invalid accepted citation"
+  let citation ← PostgresSql.decodeHex "invalid accepted citation" evidence
   let marker ← terminal.mapM fun pair => do
-    let some encoded := Sql.decodeBlob pair.2 | throw "invalid accepted marker"
-    return Journal.Terminal.mk pair.1 (← IetsJournal.decodeTerminal encoded)
-  let page : Page := ⟨work.attempt, work.source, start, #[⟨ordinal, row⟩], marker⟩
+    return Journal.Terminal.mk pair.1 (← IetsJournal.decodeTerminal (← PostgresSql.decodeHex "invalid accepted marker" pair.2))
+  let page : Page := ⟨work.attempt, work.source, start, #[⟨ordinal, ← IetsJournal.decodeReport line.toUTF8⟩], marker⟩
   let r : Range := ⟨before, page⟩
   validate g r
   unless ticketBytes page citation == bytes do throw "noncanonical selection ticket"
@@ -361,44 +292,34 @@ private def decodePending (g : Grant) (before : Position) (bytes : ByteArray) :
 /-- Recover one accepted row and its predecessor in one snapshot. The
 caller must still reconstruct the selected intent under the installed
 policy. No ticket means no permission to register a child. -/
-public def pendingSelection (tx : Tx) (scope : Scope) (g : Grant) :
-    IO (Option (Range × ByteArray)) := do
+public def pendingSelection (tx : Tx) (scope : Scope) (g : Grant) : IO (Option (Range × ByteArray)) := do
   let guard ← IO.ofExcept (exact scope g)
-  let reply ← tx s!"SELECT json_build_array(json_build_array(c.frontier::text,
-      c.total::text, encode(c.outcome,'hex'), '[]'::json), encode(c.pending,'hex'))
-    FROM {table}.report_cursor c WHERE {atKey g "c"} AND {guard}" true
-  let #[cursor, value] ← IO.ofExcept (Json.parse reply >>= Json.getArr?)
-    | throw (IO.userError "missing selection cursor")
+  let reply ← tx s!"SELECT json_build_array(json_build_array(c.frontier::text, c.total::text, encode(c.outcome,'hex'), '[]'::json),
+      encode(c.pending,'hex')) FROM {table}.report_cursor c WHERE {atKey g "c"} AND {guard}" true
+  let #[cursor, value] ← Hydra.Sql.decodeJsonArr "missing selection cursor" reply | throw (IO.userError "missing selection cursor")
   let snapshot ← IO.ofExcept (parse cursor.compress)
   if value == .null then return none
-  let some bytes := Sql.decodeBlob (← IO.ofExcept (fromJson? value))
-    | throw (IO.userError "invalid pending bytes")
+  let bytes ← Hydra.Sql.decodeBlobIO "invalid pending bytes" (← IO.ofExcept (fromJson? value))
   return some (← IO.ofExcept (decodePending g snapshot.position bytes))
 
 /-- Check the reconstructed selection against the protected writer.
 Unlike acceptance this comparison cannot install or replace a ticket. -/
-public def checkPending (tx : Tx) (scope : Scope) (g : Grant) (r : Range) (citation : ByteArray) :
-    IO Unit := do
+public def checkPending (tx : Tx) (scope : Scope) (g : Grant) (r : Range) (citation : ByteArray) : IO Unit := do
   preflight tx scope g true
   let guard ← IO.ofExcept (exact scope g)
-  let (prior, previous) := marker r.before
-  let result ← tx s!"SELECT 'matched' FROM {table}.report_cursor c
-    WHERE {atKey g "c"} AND c.frontier = {r.before.next}
-      AND c.total IS NOT DISTINCT FROM {prior} AND c.outcome IS NOT DISTINCT FROM {previous}
-      AND c.pending = {ticket r.page citation} AND {guard} FOR UPDATE" false
-  unless result == "matched" do throw (IO.userError "changed pending selection")
+  PostgresSql.checkReply tx s!"SELECT 'matched' FROM {table}.report_cursor c
+    WHERE {cursorAt g r.before} AND c.pending = {ticket r.page citation} AND {guard} FOR UPDATE"
+    "matched" "changed pending selection"
 
 /-- Read the frontier without retrieving the producer history. -/
 public def position (tx : Tx) (scope : Scope) (g : Grant) : IO Position := do
-  let sql ← IO.ofExcept (statement scope g 0 0)
-  return (← IO.ofExcept (parse (← tx sql true))).position
+  return (← IO.ofExcept (parse (← tx (← IO.ofExcept (statement scope g 0 0)) true))).position
 
 /-- Recheck an interrupted append on the original grant. A matching range
 can have been supplied by another writer. Mismatch gives no write permission. -/
 public def readback (tx : Tx) (scope : Scope) (g : Grant) (r : Range) : IO (Option Position) := do
   IO.ofExcept (validate g r)
-  let sql ← IO.ofExcept (statement scope g r.before.next r.after.next)
-  let observed ← IO.ofExcept (parse (← tx sql true))
+  let observed ← IO.ofExcept (parse (← tx (← IO.ofExcept (statement scope g r.before.next r.after.next)) true))
   return if r.matchesAt observed.position observed.rows then some observed.position else none
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres

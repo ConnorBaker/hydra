@@ -6,10 +6,9 @@ import HydraQueueSQLite.NamedEvaluationConsumer
 import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraCompletionSQLite.ResourceReserved.Turnover
+import HydraCompletionSQLite.ResourceReserved
 import HydraSqlSQLite.Client
 import HydraAdmission.RemoteEvaluationWork.Quiescence
-import HydraCompletionSQLite.ResourceReserved
 import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluation.ManagedIets.Descriptor
 import HydraEvaluationSQLite.JournalAuthority

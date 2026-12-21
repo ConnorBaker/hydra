@@ -58,6 +58,9 @@ public def rosterBinding (database : Option System.FilePath) (sender : Pin)
     (subscribers : Array (Subscriber × Pin)) : IO ByteArray :=
   IO.ofExcept (V1.rosterBinding database sender subscribers)
 
+private def validSourceTable : String :=
+  "EXISTS (SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND strict = 1 AND name = 'hydra_web_notifications')"
+
 /-- Pin the ordered roster before any delivery. The publisher namespace
 belongs to the source registry, even when other publishers share a sender
 and allocate the same numeric request IDs. -/
@@ -65,21 +68,15 @@ public def bindSource (sqlite database : System.FilePath) (sender : Pin)
     (subscribers : Array (Subscriber × Pin)) : IO String := do
   let binding := Hydra.Sql.encodeBlob
     (← rosterBinding (some (← Hydra.Sql.SQLite.absoluteDatabasePath database)) sender subscribers)
-  let history ← Hydra.Sql.SQLite.query sqlite database s!"
-    BEGIN IMMEDIATE;
+  let history ← Hydra.Sql.SQLite.query sqlite database s!"BEGIN IMMEDIATE;
     CREATE TEMP TABLE provision AS SELECT NOT EXISTS (
       SELECT 1 FROM sqlite_schema WHERE name COLLATE NOCASE = 'hydra_web_notifications') AS fresh;
     CREATE TABLE IF NOT EXISTS hydra_web_notifications (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-      history BLOB NOT NULL CHECK (length(history) = 32),
-      binding BLOB NOT NULL
-    ) STRICT;
-    INSERT INTO hydra_web_notifications SELECT 1, randomblob(32), X'{binding}'
-      FROM provision WHERE fresh;
+      history BLOB NOT NULL CHECK (length(history) = 32), binding BLOB NOT NULL) STRICT;
+    INSERT INTO hydra_web_notifications SELECT 1, randomblob(32), X'{binding}' FROM provision WHERE fresh;
     SELECT lower(hex(history)) FROM hydra_web_notifications
-      WHERE singleton = 1 AND binding = X'{binding}'
-        AND EXISTS (SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND type = 'table'
-          AND strict = 1 AND name = 'hydra_web_notifications');
+      WHERE singleton = 1 AND binding = X'{binding}' AND {validSourceTable};
     COMMIT;"
   unless history.utf8ByteSize == 64 do
     throw (IO.userError "notifications require the original sender and subscriber roster")
@@ -92,18 +89,13 @@ public def Config.bind (config : Config) (sqlite database : System.FilePath) : I
 /-- Check the publisher on the very snapshot that supplies the projected
 rows. A separate path check could miss a switch for just one query. -/
 public def readSource (sqlite database : System.FilePath) (history sql : String) : IO String := do
-  let some identity := Hydra.Sql.decodeBlob history
-    | throw (IO.userError "invalid notification source identity")
+  let identity ← Hydra.Sql.decodeBlobIO "invalid notification source identity" history
   unless identity.size == 32 do throw (IO.userError "invalid notification source identity")
-  Hydra.Sql.readOnlySQLite sqlite database s!"
-    PRAGMA temp_store = MEMORY;
-    BEGIN;
+  Hydra.Sql.readOnlySQLite sqlite database s!"PRAGMA temp_store = MEMORY; BEGIN;
     CREATE TEMP TABLE publisher (exact INTEGER NOT NULL CONSTRAINT notification_source CHECK (exact = 1));
     INSERT INTO publisher SELECT EXISTS (
       SELECT 1 FROM main.hydra_web_notifications WHERE singleton = 1
-        AND history = X'{Hydra.Sql.encodeBlob identity}'
-        AND EXISTS (SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND type = 'table'
-          AND strict = 1 AND name = 'hydra_web_notifications'));
+        AND history = X'{Hydra.Sql.encodeBlob identity}' AND {validSourceTable});
     {sql}
     COMMIT;"
 

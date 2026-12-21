@@ -5,15 +5,15 @@ import HydraFoundation.Cli
 import HydraFoundation.Distinct
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraSqlPostgres.Service
-import HydraQueuePostgres.RegistrationAdmission.Identity
+import HydraQueuePostgres.RegistrationAdmission
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
-import HydraQueuePostgres.NamedEvaluationMaterialization.Group
+import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueue.NamedEvaluationMaterialization.PlacementSet
-import HydraElasticityPostgres.Managed.Election
-import HydraElasticityPostgres.Managed.Intake.Lease
+import HydraElasticityPostgres.Managed
+import HydraElasticityPostgres.Managed.Intake
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
-import HydraQueuePostgres.HeldRound.Cursor
+import HydraQueuePostgres.HeldRound
 import HydraCompletionPostgres.ResourceReserved
 import HydraQueue.DurableQueue.RequestRange
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -24,8 +24,7 @@ import HydraTransport.Grpc
 import HydraJobsetApi.Service.Types
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueueNix.DurableQueue.RealizationEligibility.Registration
-import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
-import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
+import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 
 /-! One installation under exclusive custody of three fresh databases on
 the same protected writer. Each database transaction commits separately.

@@ -232,8 +232,29 @@ private theorem operations_eq (init : openWith (.routed scope locate) pool slots
     rw [← (Prod.mk.inj ‹(_, _) = (store, journal)›).1]
     dsimp +zetaDelta [LaunchAuthority.transaction, LaunchAuthority.routed, RecoveryPostgres.scope, Postgres.RecoverableNamespace.sqlName]
     simp only [Equiv.symm_apply_apply]
-  · unfold ReservedPostgres.dispatch Postgres.routedTransaction; rfl
-  · unfold Postgres.resolveRecoverable Postgres.routedTransaction; rfl
+  · unfold ReservedPostgres.dispatch Postgres.routedTransaction dispatchTransaction
+      ReservedPostgres.heldGrantJoin Postgres.winningGrantJoin Postgres.dispatchSelect
+    simp only [Postgres.RecoverableNamespace.sqlName]
+    refine congrArg (· >>= Sql.parseDispatch) (congrArg (locate >>= ·) ?_)
+    funext x; cases x
+    · rfl
+    · rename_i rc
+      refine congrArg (fun s => Postgres.transactionOn rc.2 s false)
+        (congrArg (fun (s : String) =>
+          ("SET LOCAL statement_timeout = '20s'; SET LOCAL lock_timeout = '10s';\n    " ++
+            Postgres.Gate.admissionStatement scope rc.1 ++ "\n    ") ++ s) ?_)
+      simp only [String.append_assoc, toString]; rfl
+  · unfold Postgres.resolveRecoverable Postgres.routedTransaction resolutionTransaction
+    simp only [Postgres.RecoverableNamespace.sqlName]
+    refine congrArg (· >>= Sql.parseAuthorizedResolveResult) (congrArg (locate >>= ·) ?_)
+    funext x; cases x
+    · rfl
+    · rename_i rc
+      refine congrArg (fun s => Postgres.transactionOn rc.2 s false)
+        (congrArg (fun (s : String) =>
+          ("SET LOCAL statement_timeout = '20s'; SET LOCAL lock_timeout = '10s';\n    " ++
+            Postgres.Gate.admissionStatement scope rc.1 ++ "\n    ") ++ s) ?_)
+      simp only [String.append_assoc, toString]; rfl
 
 /-- Every successful read, including absence, uses a fresh route selection
 and the scoped read-write transaction on that selected client. In particular

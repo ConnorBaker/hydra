@@ -1,14 +1,15 @@
 module
 
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 public import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
 public import HydraQueue.NamedEvaluationMaterialization.Delivery
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
+import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationMaterialization
 import HydraCompletionPostgres.ResourceReserved
 import HydraEvaluation.IetsJournal.Reader
+import HydraQueuePostgres.Cursor
 
 /-! An immutable selection on assignment one. The evaluator writer accepts
 one report before the separate realization registration. Repair needs the
@@ -17,12 +18,10 @@ original trigger and transfer but neither a live evaluator nor a new grant. -/
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection
 
 open Hydra.Evaluator Hydra.Completion DurableQueue RemoteEvaluationWork Checkpoint
-
 open RealizationHandoff (SelectedIntent)
-
 open ManagedWarm (Link GroupLink Transfer)
-
 open Lean (toJson fromJson? Json)
+open ResourceReservedPostgres (table)
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
@@ -30,25 +29,20 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 The second immutable record distinguishes completed delivery from repair. -/
 public def install (l : Transfer grouped) : IO Unit := do
   let _ ← verified l
-  let reply ← l.tx "
-    CREATE TABLE hydra_resource_reserved.successor_selection (
+  PostgresSql.checkReply l.tx s!"
+    CREATE TABLE {table}.successor_selection (
       request_id numeric(20,0), generation numeric(20,0), ticket bytea NOT NULL,
       PRIMARY KEY (request_id, generation),
-      FOREIGN KEY (request_id, generation)
-        REFERENCES hydra_resource_reserved.report_successors (request_id, generation));
-    CREATE TABLE hydra_resource_reserved.successor_delivery (
+      FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
+    CREATE TABLE {table}.successor_delivery (
       request_id numeric(20,0), generation numeric(20,0), child numeric(20,0) NOT NULL,
       PRIMARY KEY (request_id, generation),
-      FOREIGN KEY (request_id, generation)
-        REFERENCES hydra_resource_reserved.successor_selection (request_id, generation));
+      FOREIGN KEY (request_id, generation) REFERENCES {table}.successor_selection (request_id, generation));
     CREATE TRIGGER retain_selection BEFORE UPDATE OR DELETE OR TRUNCATE
-      ON hydra_resource_reserved.successor_selection FOR EACH STATEMENT
-      EXECUTE FUNCTION hydra_resource_reserved.retain_successor();
+      ON {table}.successor_selection FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
     CREATE TRIGGER retain_delivery BEFORE UPDATE OR DELETE OR TRUNCATE
-      ON hydra_resource_reserved.successor_delivery FOR EACH STATEMENT
-      EXECUTE FUNCTION hydra_resource_reserved.retain_successor();
-    SELECT 'installed'" false
-  unless reply == "installed" do throw (IO.userError "unconfirmed successor selection installation")
+      ON {table}.successor_delivery FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
+    SELECT 'installed'" "installed" "unconfirmed successor selection installation"
 
 private structure SavedPage where
   start : Nat
@@ -61,15 +55,10 @@ private def save (p : Page) : SavedPage :=
     p.terminal.map fun m => (m.reportCount, Sql.encodeBlob (IetsJournal.encodeTerminal m.outcome))⟩
 
 private def SavedPage.restore (p : SavedPage) (work : Descriptor) : Except String Page := do
-  let rows ← p.rows.mapM fun (ordinal, raw) => do
-    return Journal.ReportAt.mk ordinal (← IetsJournal.decodeReport raw.toUTF8)
-  let marker ← p.marker.mapM fun (count, encoded) => do
-    let some bytes := Sql.decodeBlob encoded | throw "invalid successor marker"
-    return Journal.Terminal.mk count (← IetsJournal.decodeTerminal bytes)
+  let rows ← p.rows.mapM fun (ordinal, raw) => return Journal.ReportAt.mk ordinal (← IetsJournal.decodeReport raw.toUTF8)
+  let marker ← p.marker.mapM fun (count, encoded) =>
+    return Journal.Terminal.mk count (← IetsJournal.decodeTerminal (← PostgresSql.decodeHex "invalid successor marker" encoded))
   return ⟨work.attempt, work.source, p.start, rows, marker⟩
-
--- Both producer descriptors include the attempt and source. Re-encode the
--- complete ticket on readback rather than trusting any decoded attribution.
 
 private structure Ticket where
   version : String
@@ -87,74 +76,52 @@ private structure Ticket where
 /-- Canonical ticket bytes for the two journal observations and selected continuation. -/
 public def encode (l : Transfer grouped) (i : Intent) (r : Receipt) (compared suffix : Page)
     (item : SelectedIntent) : ByteArray :=
-  let t := i.trigger
-  let prior := r.original.call
+  let (t, prior) := (i.trigger, r.original.call)
   let launch := (t.scope, Sql.encodeBlob t.token, Sql.encodeBlob t.run.request, Sql.encodeBlob t.run.binding)
-  let ticket : Ticket := ⟨"successor-selection-v1", (prior.key.request, prior.key.generation),
+  (toJson (⟨"successor-selection-v1", (prior.key.request, prior.key.generation),
     launch, Sql.encodeBlob l.policy.policy, (prior.operation, prior.request.descriptor),
     (r.successor.operation, r.successor.request.descriptor), save r.retained,
-    save compared, save suffix, Sql.encodeBlob item.evidence⟩
-  (toJson ticket).compress.toUTF8
+    save compared, save suffix, Sql.encodeBlob item.evidence⟩ : Ticket)).compress.toUTF8
 
 /-- Reconstruct the selection using the configured policy and Iets decoder. -/
 public def propose (l : Transfer grouped) (render : Render) (r : Receipt) (compared suffix : Page) :=
   SuccessorSelection.propose IetsJournal.decodeReport render l.policy.policy l.rule
     r.original r.successor r.retained compared suffix
 
--- The assignment-zero cursor cannot extend past this frozen open prefix.
--- Match every ordinal, original raw line and indexed name independently.
-
 /-- SQL predicate for the original transfer, both grants, policy and frozen checkpoint. -/
 public def bound (l : Transfer grouped) (i : Intent) (r : Receipt) : Except String String := do
-  let g := r.original
-  let next := r.successor
+  let (g, next) := (r.original, r.successor)
   let guard ← exact l.policy g
   let rows := r.retained.reports.toList.map fun row =>
     s!"({row.ordinal}, {blob row.report.2.toUTF8}, {blob (toJson row.report.1.name).compress.toUTF8})"
-  unless 0 < i.frontier && i.frontier ≤ 256 && i.frontier == rows.length do
-    throw "invalid successor prefix length"
-  return s!"({guard}) AND EXISTS (SELECT FROM hydra_resource_reserved.report_successors
-      WHERE {parent r} AND predecessor = {g.call.operation} AND successor = {next.operation}
-        AND evidence = {evidence l i r})
-    AND EXISTS (SELECT FROM hydra_resource_reserved.recoverable_grants
+  unless 0 < i.frontier && i.frontier ≤ 256 && i.frontier == rows.length do throw "invalid successor prefix length"
+  return s!"({guard}) AND EXISTS (SELECT FROM {table}.report_successors
+      WHERE {parent r} AND predecessor = {g.call.operation} AND successor = {next.operation} AND evidence = {evidence l i r})
+    AND EXISTS (SELECT FROM {table}.recoverable_grants
       WHERE {parent r} AND operation = {next.operation} AND assignment = 1 AND expected = '0'
         AND claimant = {next.request.claimant} AND descriptor = {blob next.request.descriptor.toUTF8})
-    AND EXISTS (SELECT FROM hydra_resource_reserved.report_cursor
+    AND EXISTS (SELECT FROM {table}.report_cursor
       WHERE {parent r} AND operation = {g.call.operation} AND frontier = {i.frontier}
         AND total IS NULL AND outcome IS NULL AND pending IS NULL)
-    AND (SELECT count(*) FROM hydra_resource_reserved.report_rows
-      WHERE {parent r} AND operation = {g.call.operation}) = {i.frontier}
+    AND (SELECT count(*) FROM {table}.report_rows WHERE {parent r} AND operation = {g.call.operation}) = {i.frontier}
     AND NOT EXISTS (VALUES {String.intercalate "," rows} EXCEPT
-      SELECT ordinal, report, name FROM hydra_resource_reserved.report_rows
-      WHERE {parent r} AND operation = {g.call.operation})"
-
--- Lock in the same order as turnover. Use separate READ COMMITTED statements
--- so the final comparison sees a competing acceptance or settlement.
+      SELECT ordinal, report, name FROM {table}.report_rows WHERE {parent r} AND operation = {g.call.operation})"
 
 private def commit (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray) : IO Unit := do
   let guard ← IO.ofExcept (bound l i r)
   let c := l.evaluator.config
-  let limits ← ResourceReservedPostgres.ordered c.pool c.limits
-  let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits r.successor.request.descriptor)
-  let answer ← l.tx s!"{ResourceReservedPostgres.lock}
-    DO $request$ BEGIN
-      PERFORM FROM hydra_resource_reserved.recoverable_requests WHERE {parent r} FOR UPDATE;
-    END $request$;
-    DO $cursor$ BEGIN
-      PERFORM FROM hydra_resource_reserved.report_cursor WHERE {parent r}
-        AND operation = {r.original.call.operation} FOR UPDATE;
-    END $cursor$;
-    INSERT INTO hydra_resource_reserved.successor_selection
+  let demand ← IO.ofExcept (ResourceReservedPostgres.charges (← ResourceReservedPostgres.ordered c.pool c.limits) r.successor.request.descriptor)
+  PostgresSql.checkReply l.tx s!"{ResourceReservedPostgres.lock}
+    DO $request$ BEGIN PERFORM FROM {table}.recoverable_requests WHERE {parent r} FOR UPDATE; END $request$;
+    DO $cursor$ BEGIN PERFORM FROM {table}.report_cursor WHERE {parent r} AND operation = {r.original.call.operation} FOR UPDATE; END $cursor$;
+    INSERT INTO {table}.successor_selection
       SELECT {r.original.call.key.request}, {r.original.call.key.generation}, {blob bytes}
       WHERE {guard}
-        AND EXISTS (SELECT FROM hydra_resource_reserved.recoverable_requests WHERE {parent r}
-          AND state = 'pending' AND winning_operation = {r.successor.operation})
-        AND EXISTS (SELECT FROM hydra_resource_reserved.slot_grants WHERE {parent r}
-          AND operation = {r.successor.operation} AND held AND charges = {demand})
+        AND EXISTS (SELECT FROM {table}.recoverable_requests WHERE {parent r} AND state = 'pending' AND winning_operation = {r.successor.operation})
+        AND EXISTS (SELECT FROM {table}.slot_grants WHERE {parent r} AND operation = {r.successor.operation} AND held AND charges = {demand})
       ON CONFLICT DO NOTHING;
-    SELECT 'accepted' FROM hydra_resource_reserved.successor_selection WHERE {parent r}
-      AND ticket = {blob bytes} AND {guard}" false
-  unless answer == "accepted" do throw (IO.userError "stale or conflicting successor selection")
+    SELECT 'accepted' FROM {table}.successor_selection WHERE {parent r} AND ticket = {blob bytes} AND {guard}"
+    "accepted" "stale or conflicting successor selection"
 
 private def acceptUsing (l : Transfer grouped) (validate : SelectedIntent → IO α)
     (render : Render) (i : Intent) {id : JournalAuthority.Id}
@@ -207,8 +174,7 @@ public structure Decoded where
 and trigger and separately verify the transfer and checkpoint with `bound`. -/
 public def decode (l : Transfer grouped) (render : Render) (trigger : Scheduled.Trigger) (g : Grant)
     (bytes : ByteArray) : Except String Decoded := do
-  let some text := String.fromUTF8? bytes | throw "invalid successor selection"
-  let ticket : Ticket ← fromJson? (← Json.parse text)
+  let ticket : Ticket ← PostgresSql.parseUtf8Json "invalid successor selection" bytes
   let original ← JournalAuthority.parse g.authority
   let old ← g.work
   let next ← NamedCapacity.interpret ticket.successor.2
@@ -227,21 +193,16 @@ public def decode (l : Transfer grouped) (render : Render) (trigger : Scheduled.
 /-- Read and optionally record delivery of the accepted successor ticket. -/
 public def deliveredUsing (tx : Sql.Postgres.Transaction) (l : Transfer grouped) (i : Intent)
     (r : Receipt) (bytes : ByteArray) (finish : Option UInt64) : IO (Option UInt64) := do
-  let guard ← IO.ofExcept (bound l i r)
-  let matchesTicket := s!"{parent r} AND ticket = {blob bytes} AND {guard}"
-  let record := match finish with
-    | none => ""
-    | some child => s!"INSERT INTO hydra_resource_reserved.successor_delivery
-        SELECT request_id, generation, {child} FROM hydra_resource_reserved.successor_selection
-          WHERE {matchesTicket} ON CONFLICT DO NOTHING;"
+  let matchesTicket := s!"{parent r} AND ticket = {blob bytes} AND {← IO.ofExcept (bound l i r)}"
+  let record := finish.elim "" fun child =>
+    s!"INSERT INTO {table}.successor_delivery SELECT request_id, generation, {child} FROM {table}.successor_selection WHERE {matchesTicket} ON CONFLICT DO NOTHING;"
   let reply ← tx s!"{record}
-    SELECT coalesce((SELECT child::text FROM hydra_resource_reserved.successor_delivery
-      WHERE {parent r}), 'pending') FROM hydra_resource_reserved.successor_selection
-      WHERE {matchesTicket}" finish.isNone
+    SELECT coalesce((SELECT child::text FROM {table}.successor_delivery WHERE {parent r}), 'pending')
+    FROM {table}.successor_selection WHERE {matchesTicket}" finish.isNone
   if reply == "pending" then return none
-  let some child := reply.toNat? | throw (IO.userError "missing or changed successor ticket")
-  unless toString child.toUInt64 == reply do throw (IO.userError "invalid delivered key")
-  return some child.toUInt64
+  let child ← Hydra.Sql.decodeUInt64 reply
+  unless toString child == reply do throw (IO.userError "invalid delivered key")
+  return some child
 
 private def delivered (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray)
     (finish : Option UInt64) : IO (Option UInt64) :=
@@ -254,16 +215,14 @@ private def inventory (l : Transfer grouped) (d : Decoded) : IO (Option Key) := 
   match (← ManagedWarm.inventory l old).toList with
   | [] => return none
   | [(saved, key)] =>
-    unless saved = d.selection.registered ∧ firstRealization ≤ key.request ∧
-        key.request ≤ lastRealization ∧ key.generation = 0 do
+    unless saved = d.selection.registered ∧ firstRealization ≤ key.request ∧ key.request ≤ lastRealization ∧ key.generation = 0 do
       throw (IO.userError "conflicting logical child")
     return some key
   | _ => throw (IO.userError "ambiguous logical child")
 
 private def repairUsing (l : Transfer grouped) (validate : SelectedIntent → IO α)
     (deliver : SelectedIntent → Key → α → Bool → IO β)
-    (render : Render) (i : Intent) (id : JournalAuthority.Id)
-    (claimant : UInt64) : IO (SelectedIntent × β) :=
+    (render : Render) (i : Intent) (id : JournalAuthority.Id) (claimant : UInt64) : IO (SelectedIntent × β) :=
   Delivery.Repair.repairM {
     stage := do
       let g ← Reconcile.originalGrant l i.trigger i.original claimant
@@ -279,34 +238,26 @@ private def repairUsing (l : Transfer grouped) (validate : SelectedIntent → IO
       let completed ← delivered l i d.receipt bytes none
       let existing ← inventory l d
       let status : Delivery.Repair.Status Unit UInt64 := match completed with
-        | none => .pending ()
-        | some child => .completed child
+        | none => .pending () | some child => .completed child
       return ((d, bytes, item, offer, existing), status)
     confirm := fun (d, _, item, _, existing) _ => do
-      let dest := l.destination
-      let key ← Early.confirm dest.source dest.config item
-      unless existing.all (· == key) && decide ((← inventory l d) = some key) do
-        throw (IO.userError "unconfirmed successor child")
+      let key ← Early.confirm l.destination.source l.destination.config item
+      unless existing.all (· == key) && decide ((← inventory l d) = some key) do throw (IO.userError "unconfirmed successor child")
       return key
     reuse := fun (_, _, _, _, existing) child => do
       let some key := existing | throw (IO.userError "missing delivered child")
       unless key.request == child do throw (IO.userError "different delivered child")
       return key
-    deliver := fun (_, _, item, offer, _) key pending => do
-      let child ← deliver item key offer pending
-      return (item, child)
+    deliver := fun (_, _, item, offer, _) key pending => return (item, ← deliver item key offer pending)
     complete := fun (d, bytes, _, _, _) key => do
       unless (← delivered l i d.receipt bytes (some key.request)) == some key.request do
-        throw (IO.userError "unconfirmed successor delivery")
-  }
+        throw (IO.userError "unconfirmed successor delivery") }
 
 private def single (l : Link) (item : SelectedIntent) (key : Key)
     (offer : LiveAdmission.Placement UInt64 UInt64 String) (pending : Bool) : IO Call := do
   let dest := l.destination
-  let child := ManagedWarm.proposal key offer
-  let expected := ManagedWarm.expected item offer
-  if pending then
-    PostgresAdmission.Identity.retainUsing .managedWarm dest.source dest.writer dest.config child expected
+  let (child, expected) := (ManagedWarm.proposal key offer, ManagedWarm.expected item offer)
+  if pending then PostgresAdmission.Identity.retainUsing .managedWarm dest.source dest.writer dest.config child expected
   ManagedWarm.check l child expected
   return child
 
@@ -320,13 +271,10 @@ public def repair (l : Link) (render : Render) (i : Intent) (id : JournalAuthori
   ScheduledObservation.verifyTransfer l
   repairUsing l (Early.validateOffer l.destination.config l.rule) (single l) render i id claimant
 
-private def group (l : GroupLink) (item : SelectedIntent) (key : Key) (_ : Unit)
-    (pending : Bool) : IO Key := do
+private def group (l : GroupLink) (item : SelectedIntent) (key : Key) (_ : Unit) (pending : Bool) : IO Key := do
   let d := l.destination
-  if pending then
-    let _ ← PostgresAdmission.Enrollment.retainRegistered d.writer d.config l.rule item key
-  let _ ← NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
-    l.route.history l.route.scope l.rule item key
+  if pending then let _ ← PostgresAdmission.Enrollment.retainRegistered d.writer d.config l.rule item key
+  let _ ← NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config l.route.history l.route.scope l.rule item key
   return key
 
 /-- Return one logical child after checking all its enrolled alternatives.

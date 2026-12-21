@@ -22,15 +22,18 @@ public structure Checkpoint where
   /-- First command and physical report receipts, in commit order. -/
   history : Array Ledger.Committed
 
+private def fromJsonIO [FromJson α] (json : Json) : IO α :=
+  IO.ofExcept (fromJson? json)
+
 private def decodeEntry (entry : Array Json) : IO Ledger.Committed := do
   match entry with
   | #[op, request, reply, .null, .null, .null] =>
-    let operation ← IO.ofExcept (fromJson? op)
-    let command ← IO.ofExcept (fromJson? request)
+    let operation ← fromJsonIO op
+    let command ← fromJsonIO request
     return .command operation command (← receipt command (← IO.ofExcept reply.getStr?))
   | #[.null, .null, .null, submitted, canonical, .arr address] =>
-    let report : Report ← IO.ofExcept (fromJson? submitted)
-    let first : Report ← IO.ofExcept (fromJson? canonical)
+    let report : Report ← fromJsonIO submitted
+    let first : Report ← fromJsonIO canonical
     let key := #[toJson (toJson report.shard).compress, toJson (toString report.assignment.epoch),
       toJson (toJson report.assignment.worker).compress, toJson (toString report.ordinal),
       toJson (toJson report.name).compress, toJson (toJson report.fact).compress]
@@ -96,33 +99,22 @@ private def load (executable database : System.FilePath) (key table condition : 
   -- Each decoded history entry must join a retained receipt. Equal counts
   -- and distinct decoded keys then exclude missing or duplicated receipts.
   -- Check the first physical report for every logical name independently.
-  let line ← Hydra.Sql.SQLite.query executable database s!"
-    WITH {peers} history AS MATERIALIZED (
-      SELECT * FROM {table} WHERE parent = {blob key}
-    ), physical AS MATERIALIZED (
-      SELECT * FROM hydra_shard_report_receipts WHERE parent = {blob key}
-    ), firsts AS (
-      SELECT name, min(sequence) AS first FROM history WHERE report IS NOT NULL GROUP BY name
-    )
+  let line ← Hydra.Sql.SQLite.query executable database s!"WITH {peers}
+    history AS MATERIALIZED (SELECT * FROM {table} WHERE parent = {blob key}),
+    physical AS MATERIALIZED (SELECT * FROM hydra_shard_report_receipts WHERE parent = {blob key}),
+    firsts AS (SELECT name, min(sequence) AS first FROM history WHERE report IS NOT NULL GROUP BY name)
     SELECT json_array(json(({snapshotSql key})), json(({reportInventorySql key})), json((
-      SELECT json_group_array(json_array(
-        json(CAST(h.operation AS TEXT)), json(CAST(r.request AS TEXT)), r.result,
+      SELECT json_group_array(json_array(json(CAST(h.operation AS TEXT)), json(CAST(r.request AS TEXT)), r.result,
         json(CAST(h.report AS TEXT)), json(CAST(c.report AS TEXT)),
         CASE WHEN p.report IS NOT NULL THEN json_array(CAST(p.shard AS TEXT), p.epoch,
-          CAST(p.worker AS TEXT), p.ordinal, CAST(p.name AS TEXT), CAST(c.fact AS TEXT)) END
-        ) ORDER BY h.sequence)
-      FROM history AS h
-      LEFT JOIN physical AS p ON p.report = h.report AND p.name = h.name
+          CAST(p.worker AS TEXT), p.ordinal, CAST(p.name AS TEXT), CAST(c.fact AS TEXT)) END) ORDER BY h.sequence)
+      FROM history AS h LEFT JOIN physical AS p ON p.report = h.report AND p.name = h.name
       LEFT JOIN hydra_shard_receipts AS r ON r.parent = h.parent AND r.operation = h.operation
-      LEFT JOIN hydra_shard_reports AS c ON c.parent = h.parent AND c.name = h.name
-      )))
+      LEFT JOIN hydra_shard_reports AS c ON c.parent = h.parent AND c.name = h.name)))
     WHERE ({condition})
-      AND (SELECT count(*) FROM history) =
-        (SELECT count(*) FROM hydra_shard_receipts WHERE parent = {blob key}) + (SELECT count(*) FROM physical)
-      AND NOT EXISTS (
-        SELECT name, report FROM hydra_shard_reports WHERE parent = {blob key}
-        EXCEPT SELECT h.name, h.report FROM history h JOIN firsts f ON f.first = h.sequence
-      );"
+      AND (SELECT count(*) FROM history) = (SELECT count(*) FROM hydra_shard_receipts WHERE parent = {blob key}) + (SELECT count(*) FROM physical)
+      AND NOT EXISTS (SELECT name, report FROM hydra_shard_reports WHERE parent = {blob key}
+        EXCEPT SELECT h.name, h.report FROM history h JOIN firsts f ON f.first = h.sequence);"
   if line.isEmpty then throw (IO.userError "different shard binding or incomplete checkpoint")
   let #[frontier, canonical, events] ← decode (α := Array Json) line
     | throw (IO.userError "invalid shard checkpoint")
@@ -150,14 +142,10 @@ public def readStaticCheckpoint (executable database : System.FilePath) (parent 
     (scopes : Array Obligation) : IO Checkpoint := do
   let some canonical := initialPartition scopes | throw (IO.userError "invalid static shard partition")
   let key := blob parent.id
-  let view ← load executable database parent.id "hydra_shard_static_history" s!"
-    {matchesRoster parent.id none}
-    AND EXISTS (SELECT 1 FROM hydra_shard_static_orders m
-      JOIN hydra_shard_partitions i ON i.parent=m.parent
-      JOIN hydra_shard_parents p ON p.parent=m.parent
-      WHERE m.parent={key} AND i.scopes={blob canonical} AND p.description={blob parent})
-    AND NOT ({peerMismatch key})"
-    s!"initial_scopes(shard,scope) AS (VALUES {scopeRows canonical}),"
+  let view ← load executable database parent.id "hydra_shard_static_history" s!"{matchesRoster parent.id none}
+    AND EXISTS (SELECT 1 FROM hydra_shard_static_orders m JOIN hydra_shard_partitions i ON i.parent=m.parent
+      JOIN hydra_shard_parents p ON p.parent=m.parent WHERE m.parent={key} AND i.scopes={blob canonical} AND p.description={blob parent})
+    AND NOT ({peerMismatch key})" s!"initial_scopes(shard,scope) AS (VALUES {scopeRows canonical}),"
   unless view.frontier.matchesInitial parent canonical &&
       distinctKeys {} view.history.toList && fenced {} view.history.toList &&
       view.canonical.all (fun r => decide (r.parent = parent)) &&

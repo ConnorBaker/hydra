@@ -1,12 +1,56 @@
 module
 
 public import HydraCompletionApi.Evidence
-import HydraCompletionSQLite.Evidence.History
+import HydraCompletionSql.Codec
 import HydraCompletionSQLite.History
 
 /-! Evidence-bearing completion in its own SQLite history. The installed
 assignment authorizes the transition that records both terminal status and
 the exact success reference. -/
+
+namespace Hydra.Completion.SQLiteEvidence.History
+
+open SQLiteHistory
+
+/-- Request columns for adapters recording a success reference with its terminal status. -/
+public def requestColumns : String := s!"
+    success_reference BLOB
+      CHECK ((state = 'succeeded') = (success_reference IS NOT NULL))
+      CHECK (length(success_reference) <= {referenceLimit}),
+    "
+
+/-- Create a recoverable evidence history under the adapter's fixed prefix. -/
+public def schemaAt (tablePrefix : String) : String :=
+  recoverableSchema tablePrefix (requestColumns := requestColumns)
+
+/-- Guard a terminal decision in one transaction, checking exact evidence on replay.
+The supplied prefix names the adapter's fixed completion tables. -/
+public def resolveAtUsing (execute : String → IO String) (tablePrefix : String) (key : Key)
+    (claimant : UInt64) (assignment : Authorized.Assignment)
+    (decision : Evidenced.Decision ByteArray) : IO Authorized.ResolveResult :=
+  resolveUsing execute tablePrefix key claimant assignment (.inr decision)
+
+public def resolveAt (executable database : System.FilePath) (tablePrefix : String) (key : Key)
+    (claimant : UInt64) (assignment : Authorized.Assignment)
+    (decision : Evidenced.Decision ByteArray) : IO Authorized.ResolveResult :=
+  resolveAtUsing (fun sql => query executable database sql) tablePrefix key claimant assignment decision
+
+/-- Read history including an exact success reference under the adapter's fixed prefix. -/
+public def readAtUsing (execute : String → IO String) (tablePrefix : String) (key : Key) :
+    IO (Evidenced.Observation ByteArray) := do
+  let invalid := "unexpected evidenced completion observation from SQLite"
+  Sql.parseEvidencedObservation invalid invalid (← execute s!"
+    SELECT COALESCE((
+      SELECT CASE WHEN state = 'succeeded' AND success_reference IS NOT NULL
+        THEN state || ':' || lower(hex(success_reference)) ELSE state END
+      FROM {tablePrefix}_requests WHERE {keyCondition key}
+    ), 'unknown');")
+
+public def readAt (executable database : System.FilePath) (tablePrefix : String) (key : Key) :
+    IO (Evidenced.Observation ByteArray) :=
+  readAtUsing (fun sql => query executable database sql) tablePrefix key
+
+end Hydra.Completion.SQLiteEvidence.History
 
 namespace Hydra.Completion.SQLiteEvidence
 

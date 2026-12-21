@@ -2,7 +2,7 @@ module
 
 public import HydraQueuePostgres.Cursor
 public import HydraQueue.DurableQueue.Cursor
-public import HydraCompletionPostgres.ResourceReserved.HeldPage
+public import HydraCompletionPostgres.ResourceReserved
 import all HydraCompletionPostgres.ResourceReserved
 public import HydraFoundationProof.WP
 import all HydraQueuePostgres.Cursor

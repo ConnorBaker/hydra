@@ -1,18 +1,12 @@
 module
 
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledVisit
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledReserve
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.AutoRoute
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
-public import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Group
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 public import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
 public import HydraEvaluationApi.Remote.RecoveryPrefix
 public import HydraEvaluation.IetsJournal.Reader
@@ -24,22 +18,15 @@ public import HydraQueuePostgresLaws.RegistrationAdmission
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import all HydraQueue.NamedEvaluationMaterialization.Checkpoint
 import all HydraQueuePostgres.NamedEvaluationMaterialization
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
-import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
-import all HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
+import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import all HydraQueuePostgres.NamedEvaluationConsumer.Retry
 import all HydraCompletionPostgres.ResourceReserved
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Visit
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledVisit
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.ScheduledReserve
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.AutoRoute
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
-import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.GroupObservation
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import all HydraQueuePostgresLaws.NamedEvaluationMaterialization
 
@@ -535,8 +522,8 @@ public theorem repaired {l : Link} {render i id claimant item child s t}
       htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl,
       (by with_reducible assumption), (by with_reducible assumption), (by with_reducible assumption), rfl,
       (by with_reducible assumption), ?_⟩
-  · exact .inr ⟨by grind, by dsimp only [child, ManagedWarm.proposal]; grind⟩
-  · exact .inl ⟨by dsimp only [child, ManagedWarm.proposal]; grind, rfl, rfl, rfl⟩
+  · exact .inr ⟨by grind, by dsimp only [ManagedWarm.proposal]; grind⟩
+  · exact .inl ⟨by dsimp only [ManagedWarm.proposal]; grind, rfl, rfl, rfl⟩
 
 /-- The ticket and both producer identities are checked before the first
 child effect. Pending delivery confirms and enrolls the original logical
@@ -603,7 +590,7 @@ public def Delivered (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (win
     Selection.decode r.link r.render trigger g bytes = .ok d ∧
     d.receipt.original = g ∧ d.receipt.successor = winner ∧
     p = ⟨d.target.val, winner.operation, 1, d.suffix.attempt, d.suffix.source⟩ ∧
-    delivered r d bytes b = .ok (some call.key.request) c ∧
+    deliveredUsing r.tx r.link d bytes b = .ok (some call.key.request) c ∧
     Selection.inventory r.link d c = .ok (some call.key) e ∧
     item = d.selection.registered ∧ item.origin.attempt = trigger.run.attempt ∧
     Early.validateOffer r.destination.config r.rule item e = .ok offer f ∧

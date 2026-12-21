@@ -19,11 +19,9 @@ open Hydra.Sql.SQLite (queryLines initializeStoreLines)
 /-- Bootstrap statement for the basic table. -/
 public def basicSchema : String := "
     CREATE TABLE IF NOT EXISTS hydra_completion (
-      request_id TEXT NOT NULL,
-      generation TEXT NOT NULL,
+      request_id TEXT NOT NULL, generation TEXT NOT NULL,
       state TEXT NOT NULL CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled')),
-      PRIMARY KEY (request_id, generation)
-    );"
+      PRIMARY KEY (request_id, generation));"
 
 /-- Exact scalar read issued against the basic table. -/
 public def readStatement (key : Key) : String := s!"
@@ -34,20 +32,16 @@ checks its completion marker after the batch commits. -/
 public def basicResolution (key : Key) (outcome : Outcome) : String :=
   let condition := keyCondition key
   let outcome := Sql.outcomeName outcome
-  s!"
-        BEGIN IMMEDIATE;
-        CREATE TEMP TABLE resolving (ok INTEGER NOT NULL CHECK (ok = 1));
-        INSERT INTO resolving SELECT 1 FROM hydra_completion
-          WHERE {condition} AND state = 'pending';
-        UPDATE hydra_completion SET state = '{outcome}'
-          WHERE {condition} AND state = 'pending';
-        UPDATE OR ROLLBACK resolving SET ok = changes() = 1 AND EXISTS (
-          SELECT 1 FROM hydra_completion WHERE {condition} AND state = '{outcome}');
-        SELECT CASE WHEN EXISTS (SELECT 1 FROM resolving) THEN 'committed' ELSE COALESCE((
-          SELECT CASE state WHEN '{outcome}' THEN 'already-committed' ELSE 'conflict' END
-            FROM hydra_completion WHERE {condition}
-        ), 'unknown') END;
-        COMMIT;"
+  s!"BEGIN IMMEDIATE;
+    CREATE TEMP TABLE resolving (ok INTEGER NOT NULL CHECK (ok = 1));
+    INSERT INTO resolving SELECT 1 FROM hydra_completion WHERE {condition} AND state = 'pending';
+    UPDATE hydra_completion SET state = '{outcome}' WHERE {condition} AND state = 'pending';
+    UPDATE OR ROLLBACK resolving SET ok = changes() = 1 AND EXISTS (
+      SELECT 1 FROM hydra_completion WHERE {condition} AND state = '{outcome}');
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM resolving) THEN 'committed' ELSE COALESCE((
+      SELECT CASE state WHEN '{outcome}' THEN 'already-committed' ELSE 'conflict' END
+      FROM hydra_completion WHERE {condition}), 'unknown') END;
+    COMMIT;"
 
 /-- Open the completion table in a local SQLite file, creating it if needed.
 The adapter uses the DELETE rollback journal and EXTRA synchronization for
@@ -117,23 +111,18 @@ such a reply cannot infer ownership from a subsequent refused comparison. -/
 public def openGuardedStore (executable database : System.FilePath) : IO GuardedStore := do
   let database ← initializeStore executable database s!"
     CREATE TABLE IF NOT EXISTS {guardedTable} (
-      request_id TEXT NOT NULL,
-      generation TEXT NOT NULL,
+      request_id TEXT NOT NULL, generation TEXT NOT NULL,
       state TEXT NOT NULL CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled')),
-      assignment TEXT,
-      CHECK (state = 'pending' OR assignment IS NOT NULL),
-      PRIMARY KEY (request_id, generation)
-    ) STRICT;"
+      assignment TEXT, CHECK (state = 'pending' OR assignment IS NOT NULL),
+      PRIMARY KEY (request_id, generation)) STRICT;"
   return {
-    reserve := fun key => do
-      discard <| query executable database s!"
+    reserve := fun key => discard <| query executable database s!"
         INSERT INTO {guardedTable} (request_id, generation, state)
         VALUES ('{key.request}', '{key.generation}', 'pending')
         ON CONFLICT (request_id, generation) DO NOTHING;"
     assign := assignGuarded executable database
     resolve := resolveGuarded executable database
-    read := readFrom executable database guardedTable
-  }
+    read := readFrom executable database guardedTable }
 
 private def tablePrefix := "hydra_recoverable"
 

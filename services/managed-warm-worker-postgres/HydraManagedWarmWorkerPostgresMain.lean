@@ -2,7 +2,7 @@ module
 
 import Grpc.Health
 import HydraCompletionApi.ResourceReservation.Json
-import HydraElasticityPostgres.Managed.Worker
+import HydraElasticityPostgres.Managed
 import HydraFoundation.Cli
 import HydraNixExecution.LaunchScope.InputRetention
 import HydraNixExecution.NixExecutionBoundary.Admitted

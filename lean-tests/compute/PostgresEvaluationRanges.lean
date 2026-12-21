@@ -1,4 +1,4 @@
-import HydraEvaluationPostgres.Protected.Reads
+import HydraEvaluationPostgres.Protected
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationSQLite.Journal
 import HydraIngestion.Remote
