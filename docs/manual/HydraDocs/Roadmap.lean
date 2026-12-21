@@ -136,7 +136,7 @@ An attributed publication is admissible exactly when three witnesses agree.
 3. One certificate accepted at the destination contains those outputs and resolves every reference within the certificate.
 :::
 
-:::theorem "proposal-attribution" (parent := "end-to-end") (uses := "standing-evaluation-evidence, rotating-admission, causal-admission-safety, membership-history, attributed-job-publication") (lean := "Hydra.JobsetFlow.History, Hydra.JobsetFlow.Input, Hydra.JobsetFlow.proposal_attribution")
+:::theorem "proposal-attribution" (parent := "end-to-end") (uses := "standing-evaluation-evidence, rotating-admission, causal-admission-safety, membership-history, attributed-job-publication") (lean := "Hydra.JobsetFlow.proposal_attribution")
 Suppose each rotating proposal takes effect in the next frame. For one proposal, let history accept the evaluation prefix and let the request permit its source and effective inputs. The next frame has the live assignment. Counting that prefix as evaluation evidence discharges the evaluation request. The recorded invocation and name identify the same source and job.
 
 For the selected direct output, cited publication holds exactly when the answer is admissible and its artifacts are usable together at the destination. The grant alone establishes neither execution nor availability.
@@ -164,7 +164,7 @@ Suppose {bpref "repeated-output-omission"}[one interpretation] supplies both sel
 
 The {ref "scheduled-receiver-checks"}[receiver check] separates loss of a pin from loss of artifacts. While the bytes remain usable, a retention check can already fail. After collection, justify the fixed bindings or establish {bpref "published-output-reads"}[fresh usability] at the new observation.
 
-:::theorem "observed-job-family" (parent := "end-to-end") (uses := "attributed-job-publication, joint-artifact-capabilities, retained-job-transfer") (lean := "Hydra.JobPublication.publication_calls, Hydra.JobPublication.recordedDestination, Hydra.JobPublication.family_closure, Hydra.JobPublication.usable_at_cut_iff, Hydra.JobPublication.observed_family_iff")
+:::theorem "observed-job-family" (parent := "end-to-end") (uses := "attributed-job-publication, joint-artifact-capabilities, retained-job-transfer") (lean := "Hydra.JobPublication.publication_calls, Hydra.JobPublication.family_closure, Hydra.JobPublication.usable_at_cut_iff, Hydra.JobPublication.observed_family_iff")
 Fix an accepted invocation and job name. Use the historical input and job to determine the root derivation, generated output chain and complete selection of terminal names. A successful {bpref "joint-artifact-capabilities"}[publication call] identifies the realization reply and the ensuing read of the exact set of selected artifacts at the requested destination. Names may alias.
 
 Require the actual realization reply to supply an allowed interpretation for that input, job and evidence. Its successful classifications of generated artifacts must agree with the classifier for the same input and job. Interpret the destination reply at one receiving observation. For each artifact reachable from the selection in the reply, require agreement on its declared addresses and their resolutions.

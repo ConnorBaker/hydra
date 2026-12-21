@@ -166,12 +166,25 @@ function checkObligationIndex() {
   const expected = new Map();
   for (const { primaryKey, assessment } of manifest.nodes) {
     const preview = previews.get(primaryKey);
+    const decls = preview?.codeData?.externalDecls ?? [];
+    if (preview?.kind === "theorem") {
+      const nonTheorems = decls.filter(declaration => declaration.kind !== "theorem");
+      if (nonTheorems.length > 0) {
+        const names = nonTheorems.map(declaration => declaration.canonical).join(", ");
+        throw Error(`Theorem ${preview.authoredLabel} pins non-theorem declaration(s): ${names}`);
+      }
+    } else if (preview?.kind === "definition") {
+      const theorems = decls.filter(declaration => declaration.kind === "theorem");
+      if (theorems.length > 0) {
+        const names = theorems.map(declaration => declaration.canonical).join(", ");
+        throw Error(`Definition ${preview.authoredLabel} must not pin theorem declaration(s): ${names}`);
+      }
+    }
     if (preview?.tags.includes("open-obligation")) {
       expected.set(preview.authoredLabel, new URL(preview.href, site).href);
     } else if (preview?.kind === "theorem") {
-      const theorems = preview.codeData?.externalDecls?.filter(declaration => declaration.kind === "theorem") ?? [];
       const checks = new Map(preview.codeData?.externalChecks);
-      const proved = theorems.length > 0 && theorems.every(declaration =>
+      const proved = decls.length > 0 && decls.every(declaration =>
         declaration.present === true && checks.get(declaration.canonical) === "proved");
       if (assessment?.requiredComplete !== true || assessment.proofRoleComplete !== true || !proved) {
         throw Error(`Theorem ${preview.authoredLabel} needs checked Lean evidence or an open-obligation tag`);
