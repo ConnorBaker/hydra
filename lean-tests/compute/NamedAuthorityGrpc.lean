@@ -1,6 +1,6 @@
 import HydraWorkerRpc.NamedAuthority.Grpc
 import HydraWorkerRpc.NamedAuthority.Managed.Codec
-import HydraWorkerRpcLaws.NamedAuthority.Managed.Codec
+import HydraWorkerRpcLaws.NamedAuthority.Resolve
 
 /-! Reuse the same dispatch across invocations, including the ambiguous
 case in which the first claim committed and the worker retries. -/

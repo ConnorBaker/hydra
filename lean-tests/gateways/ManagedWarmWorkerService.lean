@@ -24,7 +24,7 @@ import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraPlacementRpcLaws.Grpc
-import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
+import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import HydraDeliveryPostgresLaws.NamedDelivery.Journal
 import HydraDeliveryPostgresLaws.NamedDelivery.Managed

@@ -1,6 +1,6 @@
 module
 
-public import HydraQueueSQLiteLaws.DurableQueue.ReportGrant
+public import HydraQueueSQLiteLaws.DurableQueue.RegistrationService
 public import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 public import HydraSystemLaws.Queue.Planning.WorkerLocality.Alignment
 import all HydraQueue.DurableQueue.RequestRange

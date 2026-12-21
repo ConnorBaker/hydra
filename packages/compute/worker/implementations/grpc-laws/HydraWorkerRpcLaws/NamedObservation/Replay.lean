@@ -6,15 +6,8 @@ import all HydraWorkerRpc.NamedObservation
 
 namespace Hydra.Agent.NamedObservation
 
-open Hydra.Completion Hydra.Completion.GrantRecovery
-open Hydra.Agent.Control
+open Hydra.Completion Hydra.Completion.GrantRecovery Hydra.Agent.Control
 open Hydra.Agent.Grpc.Activities (Rows)
-
-private theorem unpack {q : Grpc.Activities.Query} {rows : Rows} {bytes : ByteArray}
-    (packed : pack q rows = some bytes) : Grpc.Activities.decodeReply q bytes = some rows := by
-  simp [pack, guard, Bind.bind, pure, Option.bind_eq_some_iff] at packed
-  obtain ⟨_, _, exactRows, rfl⟩ := packed
-  exact exactRows
 
 /-- After a successful encoding, reading the unchanged bytes checks
 both scope and full dispatch. It recovers the exact path evidence and
@@ -35,7 +28,11 @@ public theorem replay {original requested : String} {issued asked : DispatchHand
     | some rs =>
       cases stored : pack ⟨original, issued, ev⟩ rs with
       | none => simp [decode, q, guard, stored, Option.mapM, Bind.bind]
-      | some bytes => simp [decode, q, guard, stored, Option.mapM, Bind.bind, unpack stored]
+      | some bytes =>
+        have packed : Grpc.Activities.decodeReply ⟨original, issued, ev⟩ bytes = some rs := by
+          simp [pack, guard, Bind.bind, pure, Option.bind_eq_some_iff] at stored
+          obtain ⟨_, _, exactRows, rfl⟩ := stored; exact exactRows
+        simp [decode, q, guard, stored, Option.mapM, Bind.bind, packed]
   · simp [decode, q, guard, same, Bind.bind]
 
 /-- An optional historical read after arbitrary further authority steps.
@@ -56,9 +53,6 @@ public theorem read_after {s t : State UInt64 UInt64 String} {winner : DispatchH
       if original = scope ∧ issued = winner then
         some (ev, if reply.isSome then rows else none)
       else none := by
-  rw [State.observation_after reachable steps won]
-  cases winner
-  rw [read]
-  exact replay written
+  rw [State.observation_after reachable steps won]; cases winner; rw [read]; exact replay written
 
 end Hydra.Agent.NamedObservation

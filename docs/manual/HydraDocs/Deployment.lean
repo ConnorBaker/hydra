@@ -2,8 +2,8 @@ import HydraAuthority.Fencing.Publication
 import HydraAuthorityLaws.CompletionFailover
 import HydraSemantics.FencedCell
 import HydraEvaluationLaws.Execution.ShardReportIdentity
-import HydraSystemLaws.Store.MutablePublication
-import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
+import HydraSystemLaws.Store.PublicationRefinement.Joint
+import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
 import HydraQueuePostgres.NamedRealizationConsumer.Execution
 import HydraCompletionPostgres.Store

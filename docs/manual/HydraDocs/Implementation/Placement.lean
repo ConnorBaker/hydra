@@ -3,7 +3,7 @@ import Grpc.Health
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc.Footprint
 import HydraWorkerRpc.Grpc.Footprint.Group
-import HydraWorkerRpcLaws.Grpc.Footprint
+import HydraWorkerRpcLaws.Grpc.Routes
 import HydraPlacementHighsLaws.Highs
 import HydraNixExecution.LaunchScope.Footprint
 import HydraNixExecution.LaunchScope.Preparation

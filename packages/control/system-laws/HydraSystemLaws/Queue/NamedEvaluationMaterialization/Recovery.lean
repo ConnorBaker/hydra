@@ -8,8 +8,7 @@ import all HydraIngestion.Remote
 import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueueSQLite.NamedEvaluationMaterialization
-import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Interrupted
-import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Prior
+import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 import all HydraRegistryLaws.Execution.RealizationRegistration
 import all HydraRegistryLaws.Protocol.ReportMaterialization

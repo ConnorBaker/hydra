@@ -8,7 +8,7 @@ public import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 public import HydraQueueNixLaws.Planning.WorkerLocality
 public import HydraNixExecutionLaws.LaunchScope
 public import HydraFoundationProof.WP
-import HydraSystemLaws.Store.NamedReceipt.Guard
+import HydraSystemLaws.Store.PublicationRefinement
 import all HydraStoreNixLaws.DerivationFootprint
 import all HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope.Footprint

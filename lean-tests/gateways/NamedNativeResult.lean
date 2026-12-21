@@ -9,10 +9,10 @@ import HydraWorker.WorkerDispatch.Grant
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpc.WorkerDispatch.Grpc
-import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Unavailable
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraWorkerServer.Grpc
 import HydraWorkerLaws.WorkerDispatch.Observation
-import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
+import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraWorkerServerLaws.Grpc
 
 /-! A named reservation preserves its full demand descriptor when the native

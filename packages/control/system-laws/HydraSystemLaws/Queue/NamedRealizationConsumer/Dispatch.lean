@@ -3,9 +3,8 @@ module
 public import HydraSystemLaws.Queue.NamedRealizationConsumer.Service
 public import HydraSystemLaws.Queue.DurableQueue.HeldService
 public import HydraQueueSQLiteLaws.NamedRealizationConsumer
-public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
+public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 public import HydraCompletionApi.ReservedGrant
-public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Cold
 public import HydraFoundationProof.WP
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWorkerLaws.WorkerDispatch.Observation

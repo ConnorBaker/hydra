@@ -2,8 +2,7 @@ module
 
 public import HydraWorkerLaws.ExecutionAuthority.Launch
 public import HydraWorkerRpcLaws.Grpc.Routes
-public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
-public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
+public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 public import HydraWorkerServer.Grpc
 public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
@@ -12,8 +11,7 @@ import all HydraWorker.ReservationScope.Core
 import all HydraWorker.WorkerDispatch
 import all HydraWorkerRpc.Grpc
 import all HydraWorkerRpc.WorkerDispatch.Grpc
-import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
-import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
+import all HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import all HydraWorkerRpcLaws.Grpc.Routes
 import all HydraWorkerServer.Grpc
 import all HydraWorkerServerLaws.Grpc
@@ -24,15 +22,12 @@ Continuity across replacements still requires a shared authority history. -/
 
 namespace Hydra.Controller.WorkerDispatch.Client.NamedControl
 
-open Hydra.Agent Hydra.Completion
+open Hydra.Agent Hydra.Completion Hydra.WP Std.WP
 open Hydra.Agent.Control (Command DispatchHandle Reply Snapshot)
 open Hydra.Agent.ExecutionAuthority (Worker BindResult Settlement)
-open Hydra.Agent.Grpc (Request RouteAuthority)
+open Hydra.Agent.Grpc (Request RouteAuthority encodeRequest checkedReply serviceName methodName interpret)
 open Hydra.Protocol.AuthorityCall (Answered Value answered_iff)
 open Hydra.WorkerExecution (StartResult)
-open Hydra.Agent.Grpc (encodeRequest checkedReply serviceName methodName)
-open Hydra.WP Std.WP
-open Hydra.Agent.Grpc (interpret)
 
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
 local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
@@ -64,8 +59,7 @@ public def Listener.register (l : Listener) (base : _root_.Grpc.Server) : _root_
 private theorem register_scoped (l : Listener) (base : _root_.Grpc.Server) :
     l.register base = Agent.Grpc.registerScopedControl base l.worker.ledgerIdentity
       l.control l.allowed (some l.route) := by
-  cases l
-  next _ _ _ winner => cases winner <;> rfl
+  cases l; next _ _ _ winner => cases winner <;> rfl
 
 /-- Invoke the listener's selected Control callback with one message. -/
 public def atControl (server : _root_.Grpc.Server) (bytes : ByteArray) : IO (ByteArray × _root_.Grpc.Status) :=
@@ -97,14 +91,12 @@ variable {l : Listener} {q : Request} {scope : String} {a b s t : World}
 /-- The route read agreed with the worker pin, scope and claimant and the
 descriptor policy approved this command. -/
 public def Permitted (l : Listener) (q : Request) (scope : String) (s u : World) : Prop :=
-  ∃ history, l.route.read s = .ok (history, some scope) u ∧
-    l.worker.ledgerIdentity = some history ∧
+  ∃ history, l.route.read s = .ok (history, some scope) u ∧ l.worker.ledgerIdentity = some history ∧
     l.route.claimant = q.handle.dispatch.claimant ∧ l.allowed q.handle.dispatch.descriptor = true
 
 private theorem invoked {body : ByteArray} {status : _root_.Grpc.Status}
     (codec : Refusal.RoundTrip q scope) (active : scope.isEmpty = false)
-    (ran : atControl (l.register _root_.Grpc.Server.empty) (encodeRequest q scope) s =
-      .ok (body, status) t)
+    (ran : atControl (l.register _root_.Grpc.Server.empty) (encodeRequest q scope) s = .ok (body, status) t)
     (good : status.code = .ok) :
     ∃ u reply, Permitted l q scope s u ∧ l.control scope q u = .ok reply t ∧
       checkedReply q reply scope = .ok body := by
@@ -132,14 +124,12 @@ public theorem Paired.control (pair : Paired server call q scope a b s t)
     (received : (ScopedTransport.viaGrpc call).send scope q.handle q.command a = ⟨.ok reply, b⟩) :
     ∃ u, Permitted l q scope s u ∧ l.control scope q u = .ok reply t ∧
       ∀ old : Value Request Reply,
-        Answered (fun cmd answer => cmd = q ∧ l.control scope cmd u = .ok answer t)
-          q old [reply] reply := by
+        Answered (fun cmd answer => cmd = q ∧ l.control scope cmd u = .ok answer t) q old [reply] reply := by
   obtain ⟨response, sent, good, accepted, _⟩ := viaGrpc_answered received
-  obtain ⟨status, run, code⟩ := pair response sent
-  rw [installed] at run
+  obtain ⟨status, run, code⟩ := pair response sent; rw [installed] at run
   obtain ⟨u, actual, permitted, action, encoded⟩ := invoked (viaGrpc_request received) active run (code.trans good)
-  have checked := (Client.checked_reply encoded).2
-  unfold Accepts at checked accepted; cases Except.ok.inj (checked.symm.trans accepted)
+  have checked := (Client.checked_reply encoded).2; unfold Accepts at checked accepted
+  cases Except.ok.inj (checked.symm.trans accepted)
   exact ⟨u, permitted, action, fun _ => answered_iff.mpr ⟨rfl, rfl, action⟩⟩
 
 private theorem nonobserve {q : Request} (other : q.command ≠ .observe) :
@@ -152,8 +142,7 @@ private theorem nonobserve {q : Request} (other : q.command ≠ .observe) :
 private theorem ordinary_step {cmd : Agent.Control.Command} {α : Type}
     {step : IO α} {wrap : α → Reply} {reply : Reply}
     (pair : Paired server call ⟨h, cmd⟩ scope a b s t)
-    (installed : l.Installed server) (active : scope.isEmpty = false)
-    (other : cmd ≠ .observe)
+    (installed : l.Installed server) (active : scope.isEmpty = false) (other : cmd ≠ .observe)
     (eq : Agent.Grpc.ordinaryControl l.worker ⟨h, cmd⟩ = wrap <$> step)
     (received : (ScopedTransport.viaGrpc call).send scope h cmd a = ⟨.ok reply, b⟩) :
     ∃ u res, Permitted l ⟨h, cmd⟩ scope s u ∧ step u = .ok res t ∧ wrap res = reply := by
@@ -170,7 +159,7 @@ public theorem Paired.bind (pair : Paired server call ⟨h, .bind⟩ scope a b s
     (received : (ScopedTransport.viaGrpc call).send scope h .bind a = ⟨.ok (.binding result), b⟩) :
     ∃ u, Permitted l ⟨h, .bind⟩ scope s u ∧ l.worker.bind h u = .ok result t ∧
       (result = .bound → ∃ inserted phase, l.worker.Attachment h u t inserted phase) := by
-  obtain ⟨u, res, permit, bound, hrep⟩ := ordinary_step pair installed active (by simp) rfl received
+  obtain ⟨u, _, permit, bound, hrep⟩ := ordinary_step pair installed active (by simp) rfl received
   cases hrep; exact ⟨u, permit, bound, fun eq => Worker.bind_attachment (eq ▸ bound)⟩
 
 /-- A served Start belongs to that worker's dispatch. Fresh success on a
@@ -181,7 +170,7 @@ public theorem Paired.start (pair : Paired server call ⟨h, .start⟩ scope a b
     ∃ u, Permitted l ⟨h, .start⟩ scope s u ∧ l.worker.start h u = .ok result t ∧
       (result = .started → l.worker.Journaled → ∃ acquired submitted,
         l.worker.Acquired h acquired submitted ∧ l.worker.Handoff h u acquired submitted t) := by
-  obtain ⟨u, res, permit, started, hrep⟩ := ordinary_step pair installed active (by simp) rfl received
+  obtain ⟨u, _, permit, started, hrep⟩ := ordinary_step pair installed active (by simp) rfl received
   cases hrep; exact ⟨u, permit, started, fun eq journal => Worker.start_handoff (eq ▸ started) journal⟩
 
 /-- An attributed snapshot comes from the existing cache entry, or from
@@ -189,8 +178,7 @@ a retired managed result after a clean miss. A cache hit can itself recover
 a result through its attached execution boundary. -/
 public theorem Paired.observe (pair : Paired server call ⟨h, .observe⟩ scope a b s t)
     (installed : l.Installed server) (active : scope.isEmpty = false) {snap : Snapshot}
-    (received : (ScopedTransport.viaGrpc call).send scope h .observe a =
-      ⟨.ok (.observation (some snap)), b⟩) :
+    (received : (ScopedTransport.viaGrpc call).send scope h .observe a = ⟨.ok (.observation (some snap)), b⟩) :
     ∃ u, Permitted l ⟨h, .observe⟩ scope s u ∧
       ((Agent.Grpc.Interpreted l.worker h snap u t ∧
           ∃ rows, l.worker.CacheRead u rows ∧ (h, snap.phase) ∈ rows) ∨
@@ -200,10 +188,9 @@ public theorem Paired.observe (pair : Paired server call ⟨h, .observe⟩ scope
           value.reply = some (.ok bundle) ∧ NativeResult.evidenceOf bundle = some evidence ∧
           snap = ⟨value.phase, some (.ok evidence)⟩) := by
   obtain ⟨u, permit, action, _⟩ := pair.control installed active received; refine ⟨u, permit, ?_⟩
-  have cached (actual : Agent.Grpc.ordinaryControl l.worker ⟨h, .observe⟩ u =
-      .ok (.observation (some snap)) t) : Agent.Grpc.Interpreted l.worker h snap u t ∧
-      ∃ rows, l.worker.CacheRead u rows ∧ (h, snap.phase) ∈ rows :=
-    let ⟨value, observed, eq, _⟩ := Agent.Grpc.interpreted_observation ⟨_, actual⟩
+  have cached (actual : Agent.Grpc.ordinaryControl l.worker ⟨h, .observe⟩ u = .ok (.observation (some snap)) t) :
+      Agent.Grpc.Interpreted l.worker h snap u t ∧ ∃ rows, l.worker.CacheRead u rows ∧ (h, snap.phase) ∈ rows :=
+    let ⟨_, observed, eq, _⟩ := Agent.Grpc.interpreted_observation ⟨_, actual⟩
     ⟨⟨_, actual⟩, eq ▸ Worker.observe_cache observed⟩
   cases mode : l.winner with
   | none => exact .inl (cached (by simpa [Listener.control, mode] using action))
@@ -211,8 +198,7 @@ public theorem Paired.observe (pair : Paired server call ⟨h, .observe⟩ scope
     have served : Agent.Grpc.managedControl l.worker winner scope ⟨h, .observe⟩ u =
         .ok (.observation (some snap)) t := by simpa [Listener.control, mode] using action
     change id _; apply Triple.of_ok served; unfold Agent.Grpc.managedControl
-    set_option experimental.vcgen true in vcgen
-    all_goals subst_vars
+    set_option experimental.vcgen true in vcgen <;> subst_vars
     all_goals try (exfalso; cases ‹Reply.observation _ = Reply.observation _›; done)
     all_goals try (exfalso; cases ‹_ = Reply.observation _›; done)
     · obtain ⟨value, bundle, evidence, got, result, check, eq⟩ := Agent.Grpc.managed_after_miss ‹_› served
@@ -223,10 +209,9 @@ public theorem Paired.observe (pair : Paired server call ⟨h, .observe⟩ scope
 settlement law must still justify any release and physical quiescence. -/
 public theorem Paired.settle (pair : Paired server call ⟨h, .settle⟩ scope a b s t)
     (installed : l.Installed server) (active : scope.isEmpty = false) {result : Settlement}
-    (received : (ScopedTransport.viaGrpc call).send scope h .settle a =
-      ⟨.ok (.settlement result), b⟩) :
+    (received : (ScopedTransport.viaGrpc call).send scope h .settle a = ⟨.ok (.settlement result), b⟩) :
     ∃ u, Permitted l ⟨h, .settle⟩ scope s u ∧ l.worker.settle h u = .ok result t := by
-  obtain ⟨u, res, permit, settled, hrep⟩ := ordinary_step pair installed active (by simp) rfl received
+  obtain ⟨u, _, permit, settled, hrep⟩ := ordinary_step pair installed active (by simp) rfl received
   cases hrep; exact ⟨u, permit, settled⟩
 
 /-- The client-side protocol alone allows a transport with no worker
@@ -244,12 +229,10 @@ public theorem settlement_without_pairing (grant : Grant) (scope : String) (s : 
     | _ => .observation none, ?_⟩
   have call_ok : ∀ (c : Command) (r : Reply) (u : World),
       (liftM (pure (.ok r) : BaseIO (Except Hydra.Agent.Control.Failure Reply)) >>= fun __do_lift =>
-        (pure (Except.mapError (Error.command c) __do_lift) : IO (Except Error Reply))) u =
-      .ok (.ok r) u := fun _ _ _ => by simp [EIO.bind_eq, EIO.pure_eq, EIO.lift_BaseIO_eq, BaseIO.pure_eq]
+        (pure (Except.mapError (Error.command c) __do_lift) : IO (Except Error Reply))) u = .ok (.ok r) u :=
+    fun _ _ _ => by simp [EIO.bind_eq, EIO.pure_eq, EIO.lift_BaseIO_eq, BaseIO.pure_eq]
   dsimp only [Client.retire, Client.bind, Client.call]
-  rw [ExceptT.run_bind, EIO.bind_of_ok _ (by
-    rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]
-    exact EIO.pure_eq _ _)]
+  rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]; exact EIO.pure_eq _ _)]
   simp only [↓reduceIte]
   repeat (rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]; dsimp only; try simp only [Option.isSome_some, ↓reduceIte])
   rw [ExceptT.run_pure]; exact EIO.pure_eq _ _

@@ -201,10 +201,6 @@ name = "hydra-lib-nix-api"
 path = "../../substrates/nix/api"
 
 [[require]]
-name = "hydra-lib-nix-laws"
-path = "../../substrates/nix/implementations/cli-laws"
-
-[[require]]
 name = "hydra-lib-nix-execution"
 path = "../../compute/worker/implementations/nix-execution"
 

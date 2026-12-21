@@ -3,7 +3,7 @@ import HydraTransport.Grpc.Gzip
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.NamedAuthority.Managed.Codec
 import HydraWorkerRpc.WorkerDispatch.Grpc
-import HydraWorkerRpcLaws.NamedAuthority.Managed.Codec
+import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import HydraTransportLaws.Grpc.Gzip
 

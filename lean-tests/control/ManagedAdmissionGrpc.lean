@@ -3,8 +3,7 @@ import HydraElasticityPostgres.Managed
 import HydraSqlApi.Batch
 import HydraWorkerRpc.NamedAuthority.Managed.Codec
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
-import HydraWorkerRpcLaws.NamedAuthority.Managed.Codec
-import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
+import HydraWorkerRpcLaws.NamedAuthority.Resolve
 
 /-! Run the typed admission exchange on a loopback listener backed by the
 protected managed PostgreSQL writer. A discarded reply stays ambiguous

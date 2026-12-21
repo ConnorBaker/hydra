@@ -22,7 +22,6 @@ import HydraDeliveryRpcLaws.NamedDelivery.Grpc
 import HydraSystemLaws.Delivery.NamedDelivery.Grpc
 import HydraDeliveryFiles.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
-import HydraSystemLaws.Delivery.NamedDelivery.Journal
 import HydraDeliveryNixLaws.NamedDelivery.Listener
 import HydraSystemLaws.Delivery.NamedDelivery.Publication
 import HydraDeliverySQLite.NamedDelivery.Registration
@@ -33,7 +32,7 @@ import HydraDeliveryNix.NamedRetention
 import HydraDelivery.RetainedPublication
 import HydraDeliveryNix.RetainedPublication.Nix
 import HydraEvaluationLaws.Execution.JobPublication
-import HydraSystemLaws.Store.DestinationReader
+import HydraSystemLaws.Store.PublicationRefinement.Joint
 import HydraStore.DerivationFootprint
 import HydraStore.DerivationReplica
 import HydraStoreNixLaws.DerivationReplica
@@ -44,9 +43,7 @@ import HydraStore.NamedReceipt
 import HydraStoreNixLaws.NamedReceipt
 import HydraStore.NamedReceipt.Probe
 import HydraDeliveryNix.Store.NamedReceipt.Receiver
-import HydraSystemLaws.Store.NamedReceipt.Guard
-import HydraSystemLaws.Delivery.NamedReceipt.Receiver
-import HydraSystemLaws.Delivery.NamedRetention
+import HydraSystemLaws.Store.PublicationRefinement
 import HydraStoreApi.NamedReceipt.Report
 import HydraNix.Nix
 import HydraStore.PublicationEvidence

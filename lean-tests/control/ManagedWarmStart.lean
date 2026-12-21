@@ -6,7 +6,7 @@ import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerServer.Grpc
-import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
+import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import HydraWorkerServerLaws.Grpc
 

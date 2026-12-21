@@ -2,7 +2,7 @@ module
 
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraFoundationProof.WP
-public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Interrupted
+public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 public import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
@@ -12,8 +12,7 @@ import all HydraEvaluationSession.Protocol.EvaluationPages
 import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueueSQLite.NamedEvaluationMaterialization.Journal
-import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Interrupted
-import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Prior
+import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 import all HydraRegistryLaws.Execution.RealizationRegistration
 import all HydraRegistryLaws.Protocol.ReportMaterialization

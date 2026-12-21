@@ -3,7 +3,7 @@ import HydraWebLocal.Http
 import HydraWeb.Jobsets.Remote
 import HydraNixExecution.NamedAuthority
 import HydraWorkerRpc.NamedAuthority.Grpc
-import HydraWorkerRpcLaws.NamedAuthority.Grpc
+import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraQueueSQLite.DurableQueue
 import HydraWorkerRpc.WorkerDispatch.Grpc

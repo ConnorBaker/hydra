@@ -3,7 +3,7 @@ import HydraNixExecution.NixExecutionBoundary.Admitted
 import HydraNixExecutionRecovery.Boundary
 import HydraSqlApi.Batch
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
-import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
+import HydraWorkerRpcLaws.NamedAuthority.Resolve
 
 /-! Exercise both orders at the local admission decision. The test uses
 real gRPC and a protected PostgreSQL admission ledger, a manager that
