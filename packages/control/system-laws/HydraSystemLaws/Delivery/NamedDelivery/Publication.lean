@@ -18,7 +18,7 @@ public import HydraDeliverySession.Protocol.NamedDelivery
 public import HydraAdmissionLaws.SharedSubscribers
 public import HydraDeliverySQLiteLaws.NamedDelivery.Worker
 public import HydraFoundationProof.WP
-import HydraStoreLaws.AdmissibleRealization
+import HydraStoreLaws.Realization
 import all HydraDeliveryFiles.NamedDelivery.Acknowledgement
 import all HydraDeliveryFiles.NamedDelivery.Publication.Subscriber
 import all HydraDeliveryNix.NamedDelivery.Publication.Managed

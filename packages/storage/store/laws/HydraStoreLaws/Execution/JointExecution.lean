@@ -50,11 +50,9 @@ public theorem run_append (p q : List (Effect C B)) : run (p ++ q) = run p ○ r
 public theorem history_prefix {p : List (Effect C B)} {a z : Frame C B}
     (executed : (a,z) ∈ run p) : a.2 <+: z.2 := by
   induction p generalizing a with
-  | nil =>
-    have h := SetRel.mem_id.mp executed
-    rw [h]
+  | nil => rw [SetRel.mem_id.mp executed]
   | cons e p ih =>
-    obtain ⟨m, ⟨_, b, _, added⟩, rest⟩ := SetRel.mem_comp.mp executed
+    obtain ⟨m, ⟨_, _, _, added⟩, rest⟩ := SetRel.mem_comp.mp executed
     exact List.IsPrefix.trans ⟨_, added.symm⟩ (ih rest)
 
 /-- An effect anywhere in a plan needs its own prerequisites at that cut. -/
@@ -63,43 +61,34 @@ public theorem at_use {p q : List (Effect C B)} {e : Effect C B} {a z : Frame C 
       ∃ m next b, (a,m) ∈ run p ∧ e.requires m ∧ (next,b) ∈ e.outcomes m ∧
         ((next, m.2 ++ b.toList),z) ∈ run q := by
   rw [run_append, SetRel.mem_comp, run]
-  constructor
-  · rintro ⟨m, prior, continuation⟩
-    obtain ⟨⟨c, bs⟩, ⟨allowed, b, possible, eq⟩, suffix⟩ := SetRel.mem_comp.mp continuation
-    change bs = m.2 ++ b.toList at eq
-    subst bs
-    exact ⟨m, c, b, prior, allowed, possible, suffix⟩
-  · rintro ⟨m, c, b, prior, allowed, possible, suffix⟩
-    exact ⟨m, prior, SetRel.mem_comp.mpr ⟨_, ⟨allowed, b, possible, rfl⟩, suffix⟩⟩
+  refine ⟨fun ⟨m, prior, cont⟩ => ?_, fun ⟨m, c, b, prior, allowed, possible, suffix⟩ =>
+    ⟨m, prior, SetRel.mem_comp.mpr ⟨_, ⟨allowed, b, possible, rfl⟩, suffix⟩⟩⟩
+  obtain ⟨⟨c, bs⟩, ⟨allowed, b, possible, eq⟩, suffix⟩ := SetRel.mem_comp.mp cont
+  change bs = m.2 ++ b.toList at eq; subst bs; exact ⟨m, c, b, prior, allowed, possible, suffix⟩
 
 /-- A representation can hide implementation state, preserving all returned
 bundles and their order. This is partial correctness. -/
 public def Refines (view : C → D) (implementation : List (Effect C B))
     (specification : List (Effect D B)) : Prop :=
-  ∀ ⦃a z⦄, (a,z) ∈ run implementation →
-    ((view a.1, a.2), (view z.1, z.2)) ∈ run specification
+  ∀ ⦃a z⦄, (a,z) ∈ run implementation → ((view a.1, a.2), (view z.1, z.2)) ∈ run specification
 
 /-- Separate simulations compose across a single concrete cut. -/
-public theorem Refines.append {view : C → D} {p q : List (Effect C B)}
-    {u v : List (Effect D B)} (left : Refines view p u) (right : Refines view q v) :
-    Refines view (p ++ q) (u ++ v) := by
-  intro a z h
-  rw [run_append, SetRel.mem_comp] at h ⊢
-  obtain ⟨m, before, after⟩ := h
-  exact ⟨_, left before, right after⟩
+public theorem Refines.append {view : C → D} {p q : List (Effect C B)} {u v : List (Effect D B)}
+    (left : Refines view p u) (right : Refines view q v) : Refines view (p ++ q) (u ++ v) := by
+  intro a z h; rw [run_append, SetRel.mem_comp] at h ⊢
+  exact let ⟨_, before, after⟩ := h; ⟨_, left before, right after⟩
 
 /-- The same answer is justified when the observer reads represented evidence. -/
 public theorem Refines.possible {view : C → D} {p : List (Effect C B)} {u : List (Effect D B)}
-    {observe : D → Set Fact} {demand : Demand Fact (List B × Answer)}
-    {initial : Frame C B} {answer : Answer} (refines : Refines view p u)
+    {observe : D → Set Fact} {demand : Demand Fact (List B × Answer)} {initial : Frame C B}
+    {answer : Answer} (refines : Refines view p u)
     (possible : Possible (observe ∘ view) demand initial p answer) :
-    Possible observe demand (view initial.1, initial.2) u answer := by
-  obtain ⟨final, executed, witnessed⟩ := possible
-  exact ⟨_, refines executed, witnessed⟩
+    Possible observe demand (view initial.1, initial.2) u answer :=
+  let ⟨_, executed, witnessed⟩ := possible; ⟨_, refines executed, witnessed⟩
 
 /-- Deterministic change with a prerequisite and an optional emission. -/
-public def guarded (ready : Frame C B → Prop) (change : C → C) (emit : Option B) :
-    Effect C B := ⟨ready, fun a => {(change a.1, emit)}⟩
+public def guarded (ready : Frame C B → Prop) (change : C → C) (emit : Option B) : Effect C B :=
+  ⟨ready, fun a => {(change a.1, emit)}⟩
 
 /-- Exact success condition for one deterministic effect followed by a plan. -/
 public theorem guarded_cons {ready : Frame C B → Prop} {change : C → C} {emit : Option B}
@@ -113,8 +102,7 @@ section Accumulation
 variable {E : Type*} (test : E → Set Fact → Prop) (facts : E → Set Fact) (emit : E → Option B)
 
 /-- An effect that only contributes fixed evidence and an optional bundle. -/
-public def contribute (e : E) : Effect (Set Fact) B :=
-  guarded (fun a => test e a.1) (· ∪ facts e) (emit e)
+public def contribute (e : E) : Effect (Set Fact) B := guarded (fun a => test e a.1) (· ∪ facts e) (emit e)
 
 /-- Test each prerequisite on the evidence accumulated strictly before it. -/
 public def Ready (seed : Set Fact) : List E → Prop
@@ -124,36 +112,25 @@ public def Ready (seed : Set Fact) : List E → Prop
 /-- Without revocation, consumption or context-dependent outcomes,
 executability is exactly prefix readiness. The final facts are the union
 and all result bundles remain in order. -/
-public theorem accumulation_iff (es : List E) (seed : Set Fact) (bs : List B)
-    (z : Frame (Set Fact) B) :
+public theorem accumulation_iff (es : List E) (seed : Set Fact) (bs : List B) (z : Frame (Set Fact) B) :
     ((seed,bs),z) ∈ run (es.map (contribute test facts emit)) ↔
       Ready test facts seed es ∧
       (seed ∪ ⋃ e ∈ es, facts e, bs ++ es.flatMap (fun e => (emit e).toList)) = z := by
   induction es generalizing seed bs with
   | nil => simp [run, SetRel.mem_id, Ready]
-  | cons e es ih =>
-    simp only [List.map_cons, contribute, guarded_cons, Ready]
-    simp [ih, Set.union_assoc, and_assoc]
+  | cons e es ih => simp only [List.map_cons, contribute, guarded_cons, Ready]; simp [ih, Set.union_assoc, and_assoc]
 
 /-- Adding evidence to the seed preserves possible answers if each test
 and the final demand are monotone for a fixed history of outcomes. -/
 public theorem accumulation_mono (tests : ∀ e, Monotone (test e))
-    {demand : Demand Fact (List B × Answer)} (monotone : Monotone demand)
-    {small big : Set Fact} (more : small ⊆ big) (es : List E) (bs : List B) (answer : Answer)
+    {demand : Demand Fact (List B × Answer)} (monotone : Monotone demand) {small big : Set Fact}
+    (more : small ⊆ big) (es : List E) (bs : List B) (answer : Answer)
     (possible : Possible id demand (small, bs) (es.map (contribute test facts emit)) answer) :
     Possible id demand (big, bs) (es.map (contribute test facts emit)) answer := by
-  obtain ⟨z, runSmall, accepted⟩ := possible
-  obtain ⟨ready, rfl⟩ := (accumulation_iff test facts emit es small bs z).mp runSmall
-  have lift : ∀ (xs : List E) {s t : Set Fact}, s ⊆ t →
-      Ready test facts s xs → Ready test facts t xs := by
-    intro xs
-    induction xs with
-    | nil => simp [Ready]
-    | cons e tail ih =>
-      intro s t larger h
-      exact ⟨tests e larger h.1, ih (Set.union_subset_union_left _ larger) h.2⟩
-  refine ⟨_, (accumulation_iff test facts emit es big bs _).mpr ⟨lift es more ready, rfl⟩, ?_⟩
-  exact monotone (Set.union_subset_union_left _ more) accepted
+  obtain ⟨z, runSmall, accepted⟩ := possible; obtain ⟨ready, rfl⟩ := (accumulation_iff test facts emit es small bs z).mp runSmall
+  have lift : ∀ (xs : List E) {s t : Set Fact}, s ⊆ t → Ready test facts s xs → Ready test facts t xs := by
+    intro xs; induction xs with | nil => simp [Ready] | cons e _ ih => exact fun sub h => ⟨tests e sub h.1, ih (Set.union_subset_union_left _ sub) h.2⟩
+  exact ⟨_, (accumulation_iff test facts emit es big bs _).mpr ⟨lift es more ready, rfl⟩, monotone (Set.union_subset_union_left _ more) accepted⟩
 
 end Accumulation
 
@@ -196,8 +173,7 @@ public def job (j : Bool) := [start j, publish j, settle j true]
 
 /-- Return both actual job roots only if they are jointly usable. -/
 public def publication : Demand Artifact (List Bundle × (Artifact × Artifact)) :=
-  fun live => {p | p.1 = [(false, p.2.1), (true, p.2.2)] ∧
-    Availability.usable refers live {p.2.1, p.2.2}}
+  fun live => {p | p.1 = [(false, p.2.1), (true, p.2.2)] ∧ Availability.usable refers live {p.2.1, p.2.2}}
 
 /-- Lose the common dependency without losing the historical receipts. -/
 public def lose : Effect State Bundle :=
@@ -209,19 +185,13 @@ public def restore : Effect State Bundle :=
 
 /-- The same last slot can be reused after evidence permits release. -/
 public theorem sequential :
-    Possible Reservation.State.context publication initial (job false ++ job true)
-      (some false, some true) := by
+    Possible Reservation.State.context publication initial (job false ++ job true) (some false, some true) := by
   have fits := Capacity.shared_last_slot_counterexample
-  refine ⟨(⟨∅, {some true, some false, none}⟩,
-    [(false, some false), (true, some true)]), ?_, rfl, ?_⟩
-  · simp only [job, List.cons_append, List.nil_append, start, publish, settle, guarded_cons]
-    simp [initial, run, SetRel.mem_id, Reservation.State.admissible, fits.1, fits.2.1]
-  · apply (Availability.usable_iff_exists_closed_subset _ _ _).mpr
-    refine ⟨{some true, some false, none}, ?_, Set.Subset.rfl, ?_⟩
-    · simp [Set.insert_subset_iff]
-    · intro parent child _ ref
-      simp [ref.2]
-
+  refine ⟨(⟨∅, {some true, some false, none}⟩, [(false, some false), (true, some true)]), ?_, rfl,
+    (Availability.usable_iff_exists_closed_subset _ _ _).mpr ⟨{some true, some false, none},
+      by simp [Set.insert_subset_iff], Set.Subset.rfl, fun _ _ _ ref => by simp [ref.2]⟩⟩
+  simp only [job, List.cons_append, List.nil_append, start, publish, settle, guarded_cons]
+  simp [initial, run, SetRel.mem_id, Reservation.State.admissible, fits.1, fits.2.1]
 
 /-- Even after the first receipt, the second cannot take a still-counted
 slot. A negative quiescence check cannot help. -/
@@ -237,8 +207,7 @@ public theorem overlap_rejected (z : Frame State Bundle) :
 /-- A later restoration cannot satisfy the input check at the second start. -/
 public theorem restored_too_late (z : Frame State Bundle) :
     (initial,z) ∉ run (job false ++ [lose, start true, restore]) := by
-  simp only [job, List.cons_append, List.nil_append, start, publish, settle, lose,
-    restore, guarded_cons]
+  simp only [job, List.cons_append, List.nil_append, start, publish, settle, lose, restore, guarded_cons]
   simp [initial]
 
 /-- The cut after losing the dependency is reachable with receipts and roots. -/
@@ -247,33 +216,22 @@ public theorem loss_history :
       z.2 = [(false, some false), (true, some true)] ∧ none ∉ z.1.context ∧
       {some false, some true} ⊆ z.1.context := by
   obtain ⟨z, executed, receipts, roots⟩ := sequential
-  refine ⟨(⟨z.1.held, z.1.context \ {none}⟩, z.2), ?_, receipts, by simp, ?_⟩
+  refine ⟨(⟨z.1.held, z.1.context \ {none}⟩, z.2), ?_, receipts, by simp, fun root mem => ?_⟩
   · rw [run_append, SetRel.mem_comp]
-    refine ⟨z, executed, ?_⟩
-    simp only [lose, guarded_cons]
-    exact ⟨trivial, SetRel.mem_id.mpr (by simp)⟩
-  · rw [Availability.usable_iff] at roots
-    intro root member
-    refine ⟨roots ((Availability.mem_referenceClosure _ _ _).mpr ⟨root, member, .refl⟩), ?_⟩
-    simp at member
-    rcases member with rfl | rfl <;> simp
+    exact ⟨z, executed, by simp only [lose, guarded_cons]; exact ⟨trivial, SetRel.mem_id.mpr (by simp)⟩⟩
+  · refine ⟨(Availability.usable_iff ..).mp roots ((Availability.mem_referenceClosure ..).mpr ⟨root, mem, .refl⟩), ?_⟩
+    simp only [Set.mem_insert_iff, Set.mem_singleton_iff] at mem ⊢; rcases mem with rfl | rfl <;> simp
 
 /-- Removing only the dependency leaves both roots and receipts but prevents
 any jointly published answer at that observation. -/
 public theorem loss_rejected (answer : Artifact × Artifact) :
-    ¬ Possible Reservation.State.context publication initial
-      (job false ++ job true ++ [lose]) answer := by
-  rintro ⟨z, executed, observed⟩
+    ¬ Possible Reservation.State.context publication initial (job false ++ job true ++ [lose]) answer := by
+  rintro ⟨z, executed, pairs, usable⟩
   simp only [job, List.cons_append, List.nil_append, start, publish, settle, lose, guarded_cons] at executed
-  simp only [run, SetRel.mem_id] at executed
-  obtain ⟨_, _, _, _, _, _, _, rfl⟩ := executed
-  rcases answer with ⟨x, y⟩
-  obtain ⟨pairs, usable⟩ := observed
-  simp [initial] at pairs
-  obtain ⟨rfl, rfl⟩ := pairs
-  rw [Availability.usable_iff] at usable
-  have missing := usable ((Availability.mem_referenceClosure refers {some false, some true} none).mpr
-    ⟨some false, by simp, .single ⟨rfl, rfl⟩⟩)
+  simp only [run, SetRel.mem_id] at executed; obtain ⟨_, _, _, _, _, _, _, rfl⟩ := executed
+  rcases answer with ⟨x, y⟩; simp [initial] at pairs; obtain ⟨rfl, rfl⟩ := pairs
+  have missing := (Availability.usable_iff ..).mp usable
+    ((Availability.mem_referenceClosure refers {some false, some true} none).mpr ⟨some false, by simp, .single ⟨rfl, rfl⟩⟩)
   simp at missing
 
 end LastSlot
@@ -281,15 +239,12 @@ end LastSlot
 /-- Projecting away emitted witnesses invents a splice. Two fragments work
 at the same context but disagree on which correlated pair was returned. -/
 public theorem incompatible_cut :
-    let first : Effect Unit (Bool × Bool) :=
-      guarded (fun _ => True) id (some (false, false))
-    let second : Effect Unit (Bool × Bool) :=
-      guarded (fun a => (true, true) ∈ a.2) id none
+    let first : Effect Unit (Bool × Bool) := guarded (fun _ => True) id (some (false, false))
+    let second : Effect Unit (Bool × Bool) := guarded (fun a => (true, true) ∈ a.2) id none
     ((((), []), ((), [(false,false)])) ∈ run [first]) ∧
       ((((), [(true,true)]), ((), [(true,true)])) ∈ run [second]) ∧
       ∀ z, (((), []),z) ∉ run ([first] ++ [second]) := by
   intro first second
-  simp only [List.cons_append, List.nil_append, first, second, guarded_cons]
-  simp [run, SetRel.mem_id]
+  simp only [List.cons_append, List.nil_append, first, second, guarded_cons]; simp [run, SetRel.mem_id]
 
 end Hydra.Joint

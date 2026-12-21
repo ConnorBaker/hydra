@@ -6,7 +6,7 @@ public import HydraSystemLaws.Store.PublicationRefinement
 public import HydraFoundationProof.WP
 public import HydraStore.Retention
 public import HydraStoreNixLaws.Retention
-public import HydraStoreLaws.Execution.PublicationRetention
+public import HydraStoreLaws.Execution.RetentionRelease
 public import HydraStore.DestinationReader
 public import HydraStoreNixLaws.ArtifactTransfer
 public import HydraStore.MutablePublication

@@ -25,10 +25,6 @@ name = "hydra-lib-worker-laws"
 path = "../../laws"
 
 [[require]]
-name = "hydra-lib-worker-recovery-sqlite"
-path = "../recovery-sqlite"
-
-[[require]]
 name = "hydra-lib-worker-rpc"
 path = "../grpc"
 

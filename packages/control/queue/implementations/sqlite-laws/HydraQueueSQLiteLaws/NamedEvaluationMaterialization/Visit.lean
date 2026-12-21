@@ -15,7 +15,6 @@ public import Mathlib.Order.Filter.AtTopBot.Basic
 import HydraFoundationProof.Distinct
 import all HydraEvaluationApi.Journal
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
-import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import all HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
 import all HydraIngestion.Ingestion
 import all HydraIngestion.EvaluationIngestion

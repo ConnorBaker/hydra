@@ -3,8 +3,8 @@ module
 public import HydraEvaluationLaws.Execution.JobPublication
 public import HydraAuthorityLaws.Execution.Service
 public import Mathlib.Topology.Constructions
-import HydraStoreLaws.Execution.PublicationCompletion
-import HydraStoreLaws.AdmissibleRealization
+import HydraStoreLaws.Capabilities
+import HydraStoreLaws.Realization
 import HydraEvaluationLaws.Execution.PublishedRelease
 import all HydraStoreApi.AdmissibleRealization
 import all HydraEvaluationLaws.Execution.JobPublication

@@ -1,4 +1,4 @@
-import HydraQueueLaws.NamedEvaluationMaterialization.PlacementSet.Resolution
+import HydraQueueLaws.NamedEvaluationMaterialization.Successor.Reconciliation
 import HydraQueue.NamedEvaluationMaterialization.Codec
 import HydraQueueNix.NamedPlacement.Offer
 import HydraCompletionSQLite.ResourceReserved

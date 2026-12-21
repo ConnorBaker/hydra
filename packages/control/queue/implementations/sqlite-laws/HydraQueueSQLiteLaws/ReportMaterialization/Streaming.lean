@@ -3,7 +3,6 @@ module
 public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
 public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 public import HydraQueueLaws.Registry.PositiveDiscovery
-public import HydraQueueLaws.Registry.ReportMaterialization.Recovery
 public import HydraEvaluationLaws.ReportRanges.Reader
 public import HydraEvaluation.IetsJournal.Reader
 public import HydraFoundationProof.WP

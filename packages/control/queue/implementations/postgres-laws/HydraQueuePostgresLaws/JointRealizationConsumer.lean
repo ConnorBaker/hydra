@@ -5,8 +5,7 @@ public import HydraFoundationProof.WP
 public import HydraQueue.JointRealizationConsumer
 public import HydraWorkerServer.Grpc.Joint
 public import HydraSessions.JointObservation
-import HydraWorkerServerLaws.Grpc
-public import HydraWorkerServerLaws.Grpc.Joint
+public import HydraWorkerServerLaws.Grpc
 public import HydraQueueLaws.JointRealizationConsumer
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraQueuePostgres.HeldRound
@@ -18,14 +17,14 @@ public import HydraSqlApi.Identifier
 import all HydraCompletionPostgres.ResourceReserved
 import all HydraQueuePostgres.HeldRound
 import all HydraQueuePostgres.HeldRound.Cursor
-public import HydraQueueLaws.DurableQueue.HeldRound
+public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import HydraQueuePostgresLaws.Cursor
 import all HydraQueue.JointRealizationConsumer
 import all HydraWorkerServer.Grpc.Joint
 import all HydraNixExecution.NixExecutionBoundary.NamedExecution
 import all HydraWorkerSession.Protocol.WorkerControl.Joint
 import all HydraWorkerLaws.WorkerDispatch.Observation
-import all HydraWorkerServerLaws.Grpc.Joint
+import all HydraWorkerServerLaws.Grpc
 import all HydraQueueLaws.JointRealizationConsumer
 
 /-! Attribute each successful scheduler call to a separate serving invocation.

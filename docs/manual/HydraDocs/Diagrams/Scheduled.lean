@@ -9,7 +9,7 @@ import HydraQueueSQLite.DurableQueue
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraEvaluationSQLite.Journal
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
-import HydraNixExecutionLaws.NamedAuthority
+import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 import HydraWebGatewayLaws.Jobsets.Remote
 
 /-! Logical interfaces exercised by nixos-tests/scheduled-jobset-competition.py.

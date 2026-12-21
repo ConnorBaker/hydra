@@ -11,7 +11,7 @@ public import HydraCompletionSQLite.History
 public import HydraQueueSQLite.DurableQueue.HeldRound
 public import HydraQueue.DurableQueue.HeldRound
 public import HydraQueueSQLite.DurableQueue.Cursor
-public import HydraQueueLaws.DurableQueue.HeldRound
+public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import Std.Data.HashMap
 public import HydraQueueLaws.WorkerDispatch.Projected
 public import HydraWorkerLaws.WorkerDispatch.Observation

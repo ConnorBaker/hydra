@@ -3,7 +3,7 @@ module
 public import HydraNixApi.Nix.Path
 public import HydraStore.ArtifactTransfer
 public import HydraStore.VerifiedTransfer
-public import HydraStoreLaws.Availability
+public import HydraStoreLaws.Capabilities
 public import HydraStoreNixLaws.PublicationEvidence
 import all HydraStore.ArtifactTransfer
 import all HydraNix.Nix

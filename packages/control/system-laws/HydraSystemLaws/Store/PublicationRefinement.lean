@@ -10,9 +10,7 @@ public import HydraStoreNixLaws.NamedReceipt
 public import HydraStoreNixLaws.PublicationEvidence
 public import HydraStoreNixLaws.Retention
 public import HydraStoreLaws.Capabilities
-public import HydraStoreLaws.Execution.PublicationCompletion
 public import HydraFoundationProof.WP
-import HydraStoreNixLaws.RealizationRefinement.Invocation
 import all HydraStoreNixLaws.RealizationRefinement.Invocation
 import all HydraEvaluationLaws.Execution.JobPublication
 import all HydraStore.PublicationSelection

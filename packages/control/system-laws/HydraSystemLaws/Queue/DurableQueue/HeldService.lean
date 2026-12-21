@@ -11,7 +11,7 @@ public import HydraCompletionApi.GrantRecovery
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraSemantics.KeysetScan
 public import HydraFoundationProof.WP
-public import HydraQueueLaws.DurableQueue.HeldRound
+public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import HydraPlacementLaws.Admission.Dispatch
 public import HydraAuthorityLaws.Execution.StandingObligation
 import all HydraQueue.DurableQueue.HeldRound

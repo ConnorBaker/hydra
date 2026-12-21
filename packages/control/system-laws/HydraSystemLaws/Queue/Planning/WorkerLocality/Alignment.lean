@@ -6,7 +6,6 @@ public import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 public import HydraStoreNixLaws.DerivationFootprint
 public import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 public import HydraQueueNixLaws.Planning.WorkerLocality
-public import HydraNixExecutionLaws.LaunchScope
 public import HydraFoundationProof.WP
 import HydraSystemLaws.Store.PublicationRefinement
 import all HydraStoreNixLaws.DerivationFootprint

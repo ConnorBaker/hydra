@@ -228,7 +228,7 @@ Phase 2 Waves 1–3 landed `HydraSemantics` shared algebras, `BlobChunk`/`PullSe
 * * Queue A (`HydraFoundationProof.{WP,Mutex}`)
   * *Completed.* Retired `EST.lean`, isolated `import all Init.System.*` and `Std.Sync.Mutex` inside `packages/foundation/proof/`, and swept compute and non-compute `-laws` modules onto `Hydra.WP.*` (preserving intentional `Except`/`Status` helpers)
 * * Queue B (boundary placement & `Mathlib` isolation)
-  * *Completed.* Moved `apply_validated` to `HydraEvaluationLaws`, split `Subscribers`/`SubscriberController` into `HydraAdmissionSQLite`, replaced `LaunchScope.resolve_expected` with `HydraNixExecutionLaws.LaunchScope.resolve_exact` over `resolveExact`, and kept zero `Mathlib`/`Cslib` imports in runtime `implementations/` and `services/`
+  * *Completed.* Moved `apply_validated` to `HydraEvaluationLaws`, split `Subscribers`/`SubscriberController` into `HydraAdmissionSQLite`, replaced `LaunchScope.resolve_expected` with `Hydra.Agent.LaunchScope.resolve_exact` (`HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging`) over `resolveExact`, and kept zero `Mathlib`/`Cslib` imports in runtime `implementations/` and `services/`
 * * Queue C (`ExceptT`/`OptionT`/`ReaderT`, `[Monad m]`, `FreeM`)
   * *Completed (within intentional atomic/`unfold` boundaries).* Lifted `ReportRanges.Reader`, `HydraNotifications`, and `HydraQueue` onto `[Monad m]` + `Cslib.FreeM`/`IsMonadHom` and flattened remaining `IO (Except/Option ...)` flows across control, compute, storage, and web packages
 * * Queue D (JSON decoders & CLI)

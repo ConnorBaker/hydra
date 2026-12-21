@@ -77,13 +77,11 @@ uncertain start and use the previous checkpoint or replay from the receipt. -/
 public def Endpoint.step (endpoint : Endpoint StartFailure) (checkpoint : Checkpoint)
     (registry : Registry Attempt (List String) Selection Evidence) (limit : Nat)
     (select : AcceptedReport → Array Selection) (evidence : AcceptedReport → Selection → Evidence)
-    (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit :=
-      fun _ _ => pure ()) :
+    (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit := fun _ _ => pure ()) :
     IO (Except ReadError (Progress Selection Evidence)) := do
   unless checkpoint.cursor.source.data == endpoint.binding.data do return .error .wrongBinding
-  let progress ← ReportMaterialization.step (IetsJournal.reader endpoint.reader)
-    registry checkpoint limit select evidence onReceipt
-  return progress.mapError .materialization
+  return (← ReportMaterialization.step (IetsJournal.reader endpoint.reader)
+    registry checkpoint limit select evidence onReceipt).mapError .materialization
 
 /-- Consume one registered attempt until the counted report prefix is sealed
 or local observation stops. `onReceipt` observes each confirmed registration
@@ -96,8 +94,7 @@ public def Endpoint.consume (endpoint : Endpoint StartFailure) (initial : Checkp
     (registry : Registry Attempt (List String) Selection Evidence) (limit : Nat) (polling : Remote.Polling)
     (select : AcceptedReport → Array Selection) (evidence : AcceptedReport → Selection → Evidence)
     (onRegistered : (Progress Selection Evidence) → IO Unit := fun _ => pure ())
-    (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit :=
-      fun _ _ => pure ()) :
+    (onReceipt : Intent Attempt (List String) Selection Evidence → Hydra.Completion.Key → IO Unit := fun _ _ => pure ()) :
     BaseIO (Checkpoint × Except ReadError IetsJournal.TerminalOutcome) :=
   ReportMaterialization.Core.consume initial
     (fun checkpoint => endpoint.step checkpoint registry limit select evidence onReceipt) polling onRegistered

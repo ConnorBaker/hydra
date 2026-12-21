@@ -9,7 +9,7 @@ public import HydraFoundationProof.WP
 public import HydraQueue.DurableQueue.RequestRange
 public import HydraQueueLaws.BuildIngress
 public import HydraQueueLaws.Registry.RealizationInventory
-public import HydraQueueLaws.Registry.ReportMaterialization.Recovery
+public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 public import HydraQueueRpcLaws.BuildIngress
 public import HydraQueueSQLite.BuildIngress
 public import HydraRegistryLaws.Protocol.ReportMaterialization
@@ -19,7 +19,6 @@ import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionSQLite.ResourceReserved
 import all HydraQueue.BuildIngress
-import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueueRpcLaws.BuildIngress
 import all HydraQueueSQLite.BuildIngress

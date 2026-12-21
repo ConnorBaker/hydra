@@ -1,9 +1,9 @@
 import HydraStore.NamedReceipt.Handoff
 import HydraNixExecution.Agent
 import HydraNixExecution.NixExecutionBoundary.Result
-import HydraNixExecutionLaws.NixExecutionBoundary.Result
+import HydraNixExecutionLaws.NixExecutionBoundary.Positive
 import HydraNixLaws.Direct
-import HydraStoreLaws.AdmissibleRealization
+import HydraStoreLaws.Realization
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLiteLaws.Runtime.ManagedRetention
@@ -48,14 +48,12 @@ import HydraStoreApi.NamedReceipt.Report
 import HydraNix.Nix
 import HydraStore.PublicationEvidence
 import HydraStoreNixLaws.PublicationEvidence
-import HydraSystemLaws.Store.PublicationRefinement
-import HydraSystemLaws.Store.PublicationRefinement.Joint
 import HydraNix.Realization
 import HydraNixLaws.Realization
 import HydraStoreNixLaws.RealizationRefinement
 import HydraStoreNixLaws.RealizationRefinement.Invocation
 import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
-import HydraNixExecutionLaws.NixExecutionBoundary.NamedDemand
+import HydraNixExecutionLaws.NixExecutionBoundary.JointFence
 import HydraStore.Retention
 import HydraStoreNixLaws.Retention
 import HydraStore.ArtifactTransfer

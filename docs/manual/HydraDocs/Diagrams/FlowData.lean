@@ -5,7 +5,7 @@ import HydraCompletionApi.GrantRecovery
 import HydraAuthorityLaws.Execution.GrantRecovery
 import HydraEvaluationLaws.Execution.JobPublication
 import HydraAuthorityLaws.StandingDemand
-import HydraSystemLaws.Execution.JobsetFlow
+import HydraSystemLaws.Execution.Denotation
 
 /-! How to read the evidence for one selected job. The order of the
 edges here controls presentation only. -/

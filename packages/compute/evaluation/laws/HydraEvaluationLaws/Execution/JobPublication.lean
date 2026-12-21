@@ -3,13 +3,12 @@ module
 public import HydraStoreApi.AddressedClosure
 public import HydraStoreApi.AdmissibleRealization
 public import HydraEvaluationLaws.MembershipHistory
-public import HydraStoreLaws.Execution.PublicationRetention
+public import HydraStoreLaws.Execution.RetentionRelease
 public import HydraStoreApi.Capabilities
 public import HydraStoreLaws.Capabilities
 public import HydraFoundationProof.WP
-import HydraStoreLaws.Execution.PublicationCompletion
 import all HydraStoreApi.AdmissibleRealization
-import all HydraStoreLaws.Execution.StoreObservation
+import all HydraStoreLaws.Execution.RetentionRelease
 import all HydraStoreApi.Capabilities
 import all HydraStoreApi.Realization
 

@@ -1,6 +1,6 @@
 import HydraRegistrySQLite.RealizationRegistration
 import HydraQueue.ReportMaterialization.Core
-import HydraQueueLaws.Registry.ReportMaterialization.Recovery
+import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 
 open Hydra.Completion (Key)
 open Hydra.Controller.SQLiteRealizationRegistration (byKey lastRequest openRegistration)

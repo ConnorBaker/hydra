@@ -2,7 +2,7 @@ module
 
 public import HydraStore.Retention
 public import HydraStoreApi.PublicationEvidence
-public import HydraStoreLaws.Availability
+public import HydraStoreLaws.Capabilities
 import Std.Data.TreeMap.Lemmas
 
 /-! Mathlib `ClosureOperator` interface and laws for retained store closures. -/

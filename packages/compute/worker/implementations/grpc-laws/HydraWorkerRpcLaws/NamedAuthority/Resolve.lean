@@ -16,7 +16,7 @@ public import HydraTransport.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
 public import HydraTransportLaws.Proto.Strict
 public import HydraFoundationProof.WP
-public import HydraNixExecutionLaws.NamedAuthority
+public import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 import all HydraWorkerRpc.NamedAuthority.Grpc
 import all HydraWorkerRpc.NamedAuthority.Managed.Codec
 import all HydraWorkerRpc.NamedAuthority.Managed.Generated

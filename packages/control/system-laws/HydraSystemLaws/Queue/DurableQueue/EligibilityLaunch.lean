@@ -6,7 +6,7 @@ public import HydraSystemLaws.Queue.Planning.WorkerLocality.Alignment
 import all HydraQueue.DurableQueue.RequestRange
 import all HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope
-public import HydraNixExecutionLaws.LaunchScope
+public import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 public import HydraFoundationProof.WP
 
 /-! Follow a cited registration through submission and a direct worker's

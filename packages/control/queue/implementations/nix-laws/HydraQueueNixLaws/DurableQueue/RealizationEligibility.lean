@@ -10,7 +10,7 @@ public import HydraWorker.LaunchDescriptor.Core
 public import HydraFoundationProof.WP
 public import HydraAdmissionLaws.AdmissionLoop
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
-public import HydraNixExecutionLaws.LaunchScope
+public import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 import all HydraNixExecution.LaunchScope
 import all HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraQueueNix.DurableQueue.RealizationEligibility.Config

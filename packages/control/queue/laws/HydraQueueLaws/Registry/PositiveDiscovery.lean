@@ -55,19 +55,16 @@ public def check [DecidableEq Source] (state : State Source Id Key Provenance) (
         | some (⟨actual, .ok job⟩, line) =>
           have actualMatches : actual = name := by
             have found := Array.of_findIdx?_eq_some first
-            rw [received] at found
-            exact beq_iff_eq.mp found
+            rw [received] at found; exact beq_iff_eq.mp found
           if accepted : state.table.reports[name]? = some (.ok job) then
-            return ⟨job, line, attemptMatches, bindingMatches, first,
-              actualMatches ▸ received, accepted⟩
+            return ⟨job, line, attemptMatches, bindingMatches, first, actualMatches ▸ received, accepted⟩
           else none
         | _ => none
       else none
     else none
   else none
 
-variable {state : State Source Id Key Provenance} {attempt : Attempt} {binding : Source}
-variable {ordinal : Nat} {name : List String}
+variable {state : State Source Id Key Provenance} {attempt : Attempt} {binding : Source} {ordinal : Nat} {name : List String}
 
 /-- Project the positive answer with its original input provenance. -/
 public def Citation.acceptedReport (citation : Citation state attempt binding ordinal name) :
@@ -77,9 +74,8 @@ public def Citation.acceptedReport (citation : Citation state attempt binding or
 /-- A checked citation supplies the named membership under the result's
 original input observation, regardless of producer outcome and coverage. -/
 public theorem Citation.membership (citation : Citation state attempt binding ordinal name) :
-    state.table.interpret.result.membership name = some (state.table.source, citation.job) := by
-  apply (Result.membership_iff_lookup _ _ _ _).mpr
-  exact ⟨rfl, (Discovery.lookup_present_iff _ _ _).mpr citation.accepted⟩
+    state.table.interpret.result.membership name = some (state.table.source, citation.job) :=
+  (Result.membership_iff_lookup _ _ _ _).mpr ⟨rfl, (Discovery.lookup_present_iff _ _ _).mpr citation.accepted⟩
 
 /-- Recording a compatible checkpoint makes its positive citation observable
 at the exact attempt and name in membership history. -/
@@ -88,7 +84,6 @@ public theorem Citation.record_lookup (citation : Citation state attempt binding
     (compatible : history.Accepts attempt state.table.interpret.result) :
     (history.record attempt state.table.interpret.result).lookup attempt name =
       some (state.table.source, citation.job) :=
-  (history.lookup_record_of_accepts attempt state.table.interpret.result name compatible).trans
-    citation.membership
+  (history.lookup_record_of_accepts attempt state.table.interpret.result name compatible).trans citation.membership
 
 end Hydra.Controller.PositiveDiscovery

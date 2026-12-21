@@ -13,7 +13,6 @@ import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
 import HydraNotificationsLaws.Notifications.Subscribers
 import HydraRegistryLaws.ReconciliationTrace
-import HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import HydraQueueSQLiteLaws.ReportMaterialization.Streaming
 import HydraAdmission.ReservationGrantTrace

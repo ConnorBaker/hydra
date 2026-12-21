@@ -16,7 +16,6 @@ import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationRpc.Grpc.Endpoint
 import HydraWeb.Jobsets.NativeWorker
 import HydraWorkerServerLaws.Grpc
-import HydraWorkerServerLaws.Grpc.Joint
 import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import HydraCompletionSQLiteLaws.Store
 

@@ -2,7 +2,7 @@ module
 
 public import HydraStore.RealizationObservations
 public import HydraNixLaws.Realization
-public import HydraStoreLaws.Execution.RealizationAcceptance
+public import HydraStoreLaws.Realization
 import HydraStoreNixLaws.PublicationEvidence
 import all HydraStore.RealizationObservations
 import Std.Data.HashMap.Lemmas

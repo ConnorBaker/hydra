@@ -5,7 +5,7 @@ public import HydraNixExecution.NixExecutionBoundary.OutputRoot
 public import HydraNixExecution.NativeResult
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraDeliveryNix.ManagedPublication
-public import HydraStoreLaws.Execution.RetentionRelease.History
+public import HydraStoreLaws.Execution.RetentionRelease
 public import HydraSystemLaws.Store.PublicationRefinement
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraFoundationProof.WP

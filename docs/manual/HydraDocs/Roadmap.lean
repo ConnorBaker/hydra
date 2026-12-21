@@ -1,5 +1,5 @@
 import HydraDocs.Publishing.OpenObligations
-import HydraSystemLaws.Execution.JobsetFlow
+import HydraSystemLaws.Execution.Denotation
 import HydraEvaluationLaws.Execution.JobPublication
 import HydraEvaluationLaws.Execution.JobPublication.Reads
 import VersoBlueprint

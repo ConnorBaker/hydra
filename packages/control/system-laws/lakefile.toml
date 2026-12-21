@@ -181,10 +181,6 @@ name = "hydra-lib-ingestion"
 path = "../../compute/evaluation/core-ingestion"
 
 [[require]]
-name = "hydra-lib-jobset-api"
-path = "../../gateways/jobset/api"
-
-[[require]]
 name = "hydra-lib-jobset-laws"
 path = "../../gateways/jobset/laws"
 
