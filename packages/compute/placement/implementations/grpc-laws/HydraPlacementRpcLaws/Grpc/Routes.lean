@@ -14,6 +14,7 @@ import all HydraPlacementRpcLaws.Grpc.Unary
 import all HydraTransport.Grpc
 import all HydraTransport.Grpc.Callback
 import all HydraTransport.Grpc.Routes
+import all HydraTransportLaws.Grpc.Routes
 import all Grpc.Server
 import all Grpc.Metadata
 import all Init.Control.Id
@@ -27,8 +28,10 @@ open Hydra.Protocol
 open Envelope (Limits)
 open Upload.Server (Planner)
 open Hydra.Transport.Grpc (oneRequest oneRequest_ok)
-open Hydra.Transport.Grpc.Routes (Ran.of_unique registerUnaryList)
-open Hydra.WP
+open Hydra.Transport.Grpc.Routes (Ran.of_unique registerUnaryList mem_registerUnaryList
+  mem_registerUnaryList_base unique_registerUnaryList_aux)
+open Hydra.WP Std.WP
+open scoped Hydra.WP
 open _root_.Grpc (ServiceMethod)
 
 variable {planner : Planner} {limits : Limits} {server : _root_.Grpc.Server} {a b : World}
@@ -53,20 +56,21 @@ private def uploadEntries (limits : Limits) (state : State) :
    (Upload.service, "Release", handleMethod limits #[text] UploadId.decode
       (fun request _ => release state request) UploadAck.encode)]
 
+section
+set_option experimental.vcgen true
+
 private theorem upload_register_ok {base : _root_.Grpc.Server} {policy : Upload.Policy} {u v : World}
     (ok : Upload.register base policy limits planner u = .ok server v) :
     ∃ table : Upload.Registration,
       (liftM (m := BaseIO) Upload.Registration.new : IO Upload.Registration) u = .ok table v ∧
       server = registerUnaryList base (uploadEntries limits ⟨policy, table, planner⟩) := by
-  unfold Upload.register at ok
-  dsimp only at ok
-  split at ok
-  · obtain ⟨table, _, created, rest⟩ := EIO.bind_ok ok
-    obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-    cases hr
-    exact ⟨table, created, rfl⟩
-  · obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok ok
-    exact (EIO.throw_ok_absurd thrown).elim
+  apply Triple.of_ok ok
+  unfold Upload.register
+  vcgen
+  simp_all +zetaDelta [registerMethod, uploadEntries, registerUnaryList, List.foldl,
+    Hydra.WP.EIO.lift_BaseIO_eq]
+
+end
 
 private theorem native_unique (planner : Planner) (limits : Limits) :
     Hydra.Transport.Grpc.Routes.Unique (nativeServer planner limits) := by
@@ -81,13 +85,11 @@ private theorem upload_unique {policy : Upload.Policy} {u v : World}
     (ok : Upload.register (nativeServer planner limits) policy limits planner u = .ok server v) :
     Hydra.Transport.Grpc.Routes.Unique server := by
   obtain ⟨table, _, rfl⟩ := upload_register_ok ok
-  simp only [Hydra.Transport.Grpc.Routes.Unique, uploadEntries, registerUnaryList,
-    List.foldl_cons, List.foldl_nil, Hydra.Transport.Grpc.registerUnary,
-    _root_.Grpc.Server.registerClientStream, nativeServer, registerWithPlanner,
-    _root_.Grpc.Health.register, _root_.Grpc.Server.register, _root_.Grpc.Server.empty,
-    Array.toList_push, List.map_append, List.map_cons, List.map_nil,
-    Hydra.Transport.Grpc.Routes.path, Hydra.Scheduler.Grpc.service, Hydra.Scheduler.Grpc.method,
-    Upload.service]
+  apply unique_registerUnaryList_aux
+  simp only [uploadEntries, nativeServer, registerWithPlanner, Hydra.Transport.Grpc.registerUnary,
+    _root_.Grpc.Server.registerClientStream, _root_.Grpc.Health.register, _root_.Grpc.Server.register,
+    _root_.Grpc.Server.empty, Array.toList_push, List.map_append, List.map_cons, List.map_nil,
+    Hydra.Transport.Grpc.Routes.path, Hydra.Scheduler.Grpc.service, Hydra.Scheduler.Grpc.method, Upload.service]
   decide
 
 private theorem planHandler
@@ -95,25 +97,14 @@ private theorem planHandler
       ∃ policy u v, Upload.register (nativeServer planner limits) policy limits planner u = .ok server v) :
     Hydra.Transport.Grpc.Routes.lookup server "/hydra.scheduler.v1.Scheduler/Plan" =
       some (.clientStream (oneRequest (handlePlan planner limits))) := by
-  let entry : ServiceMethod := ⟨"hydra.scheduler.v1.Scheduler", "Plan",
-    .clientStream (oneRequest (handlePlan planner limits))⟩
-  have pathEq : Hydra.Transport.Grpc.Routes.path entry = "/hydra.scheduler.v1.Scheduler/Plan" := rfl
+  have baseMem : (⟨"hydra.scheduler.v1.Scheduler", "Plan",
+      .clientStream (oneRequest (handlePlan planner limits))⟩ : ServiceMethod) ∈ (nativeServer planner limits).methods :=
+    Array.mem_push.mpr (.inr rfl)
   rcases registered with rfl | ⟨policy, u, v, ok⟩
-  · have installed : entry ∈ (nativeServer planner limits).methods := by
-      simp only [entry, nativeServer, registerWithPlanner, Hydra.Transport.Grpc.registerUnary,
-        _root_.Grpc.Server.registerClientStream, Hydra.Scheduler.Grpc.service,
-        Hydra.Scheduler.Grpc.method]
-      exact Array.mem_push.mpr (.inr rfl)
-    simpa [pathEq] using Hydra.Transport.Grpc.Routes.Unique.resolves (native_unique planner limits) installed
+  · exact Hydra.Transport.Grpc.Routes.Unique.resolves (native_unique planner limits) baseMem
   · have uniq := upload_unique ok
-    obtain ⟨table, _, rfl⟩ := upload_register_ok ok
-    have installed : entry ∈ (registerUnaryList (nativeServer planner limits)
-        (uploadEntries limits ⟨policy, table, planner⟩)).methods := by
-      rw [← Array.mem_toList_iff]
-      simp [entry, uploadEntries, registerUnaryList, Hydra.Transport.Grpc.registerUnary,
-        _root_.Grpc.Server.registerClientStream, nativeServer, registerWithPlanner,
-        Hydra.Scheduler.Grpc.service, Hydra.Scheduler.Grpc.method]
-    simpa [pathEq] using Hydra.Transport.Grpc.Routes.Unique.resolves uniq installed
+    obtain ⟨_, _, rfl⟩ := upload_register_ok ok
+    exact Hydra.Transport.Grpc.Routes.Unique.resolves uniq (mem_registerUnaryList_base _ _ baseMem)
 
 /-- Enabling uploads on the listener leaves the native Plan handler in place. -/
 public theorem plan_route
@@ -157,18 +148,14 @@ public theorem plan_callback {stream : UInt32} {headers : Array Hpack.HeaderFiel
   have run : server.handlerFor none false stream headers wire true false a = .ok response b := by
     rcases callback with plain | upload
     · unfold Hydra.Transport.Grpc.limitUnaryRequest at plain
-      split at plain
-      · obtain ⟨hp, _⟩ := EIO.pure_ok plain; cases hp; contradiction
-      exact plain
+      split at plain <;> [ (obtain ⟨hp, _⟩ := EIO.pure_ok plain; cases hp; contradiction); exact plain ]
     · simp only [Upload.handler, Hydra.Transport.Grpc.limitUnaryRequest] at upload
       split_ifs at upload <;> first | exact upload | (obtain ⟨hu, _⟩ := EIO.pure_ok upload; cases hu; contradiction)
-  obtain ⟨messages, payload, status, entered, exited, reqAlg, respAlg, read, handled, good, encoded, done⟩ :=
+  obtain ⟨_, _, status, _, _, _, _, read, handled, good, encoded, done⟩ :=
     Hydra.Transport.Grpc.Routes.callback path (planHandler registered) run ok
-  obtain ⟨input, snapshot, plan, rfl, parsedInput, produced, valid, rfl⟩ :=
-    Unary.handler_produced handled good
-  exact ⟨input, snapshot, plan, _, _, _, _, read, parsedInput,
-    ⟨status, (plan_route registered).mpr handled, good⟩, produced, encoded, done,
-    (Placement.Service.exchange_iff ..).mpr ⟨produced, (snapshot.validate_iff _).mp valid⟩⟩
+  obtain ⟨input, snapshot, plan, rfl, parsedInput, produced, valid, rfl⟩ := Unary.handler_produced handled good
+  exact ⟨input, snapshot, plan, _, _, _, _, read, parsedInput, ⟨status, (plan_route registered).mpr handled, good⟩,
+    produced, encoded, done, (Placement.Service.exchange_iff ..).mpr ⟨produced, (snapshot.validate_iff _).mp valid⟩⟩
 
 variable {call : ByteArray → IO (Except String _root_.Grpc.CallResult)}
   {s : Snapshot} {p : Snapshot.Plan} {before after : World} {clientLimits : Limits}
@@ -190,12 +177,22 @@ public theorem delivered
   cases received.symm.trans got
   obtain ⟨input, snapshot, plan, rfl, parsed, produced, valid, encoded⟩ :=
     Unary.handler_produced ((plan_route registered).mp ran) good
-  have same : input = encodeRequest s := Option.some.inj sent
-  subst input
-  cases codec.1.symm.trans parsed
-  rw [encoded] at decoded
+  obtain rfl : input = encodeRequest s := Option.some.inj sent
+  cases codec.1.symm.trans parsed; rw [encoded] at decoded
   cases (codec.2 _ _ _ produced valid).symm.trans decoded
   exact ⟨rfl, produced, (Placement.Service.exchange_iff ..).mpr ⟨produced, (s.validate_iff _).mp valid⟩⟩
+
+section
+set_option experimental.vcgen true
+
+@[local spec high]
+private theorem spec_run_ExceptT_EIO {ε ε₁ α : Type} (x : ExceptT ε (EIO ε₁) α)
+    (post : Except ε α → World → Prop) (eposts : ε₁ → World → Prop) :
+    Triple x.run
+      (fun s => (∀ a t, x.run s = .ok a t → post a t) ∧
+        (∀ e t, x.run s = .error e t → eposts e t))
+      post eposts :=
+  Spec.call_EIO x.run post eposts
 
 private theorem method_ok {α β : Type} {fields : Array (Proto.Wire.WireType × Bool)}
     {decode : ByteArray → Except String α}
@@ -206,29 +203,16 @@ private theorem method_ok {α β : Type} {fields : Array (Proto.Wire.WireType ×
       (checkFields input fields *> decode input) = .ok request ∧
       (handle request input.size).run a = .ok (.ok reply) b ∧ payload = encode reply := by
   obtain ⟨input, rfl, ok⟩ := oneRequest_ok ran good
-  unfold handleMethod at ok
-  split at ok
-  · obtain ⟨ho, rfl⟩ := EIO.pure_ok ok; cases ho; cases good
-  cases parsed : checkFields input fields *> decode input <;> rw [parsed] at ok
-  · obtain ⟨ho, rfl⟩ := EIO.pure_ok ok; cases ho; cases good
-  obtain ⟨result, _, done, rest⟩ := EIO.bind_ok ok
-  cases result with
-  | error =>
-    dsimp only at rest
-    split at rest
-    · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest; cases hr; cases good
-    · rename_i denied
-      obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-      cases hr
-      rw [good] at denied
-      contradiction
-  | ok reply =>
-    dsimp only at rest
-    split at rest
-    · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest; cases hr; cases good
-    · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-      cases hr
-      exact ⟨input, _, reply, rfl, parsed, done, rfl⟩
+  rcases status with ⟨code, msg, det⟩
+  dsimp only at good
+  subst code
+  apply Triple.of_ok ok
+  unfold handleMethod
+  vcgen <;> simp_all [_root_.Grpc.Status.resourceExhausted, _root_.Grpc.Status.invalidArgument,
+    _root_.Grpc.Status.internal, _root_.Grpc.Status.ok]
+  · rename_i hcall _ hbad _ _
+    exact absurd hbad (by decide)
+  · grind
 
 private theorem finish_ok {state : State} {wire : UploadPosition} {reply : UploadAck}
     (ok : (finish state wire).run a = .ok (.ok reply) b) :
@@ -239,35 +223,11 @@ private theorem finish_ok {state : State} {wire : UploadPosition} {reply : Uploa
         Upload.Server.solve (State.planner state) (State.policy state).retainedBytes header pages mid =
           .ok (.ok rows) solved ∧
         (edit state (.publish wire.upload_id (.ok rows))).run solved = .ok (.ok stored) b) := by
-  unfold finish at ok
-  obtain ⟨⟨header, action⟩, mid, closed, rest⟩ := Hydra.WP.ExceptT.bind_ok ok
-  cases action with
-  | retained result =>
-    dsimp only at rest
-    obtain ⟨_, _, hres, rest⟩ := EIO.bind_ok rest
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hres
-    cases result with
-    | error => cases (EIO.pure_ok rest).1
-    | ok rows =>
-      obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-      cases hr
-      exact ⟨header, rows, rfl, .inl closed⟩
-  | compute pages =>
-    dsimp only at rest
-    obtain ⟨result, solved, ran, next⟩ := Hydra.WP.ExceptT.bind_ok rest
-    obtain ⟨output, _, published, final⟩ := Hydra.WP.ExceptT.bind_ok next
-    obtain ⟨_, _, hres, final⟩ := EIO.bind_ok final
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok hres
-    cases result with
-    | error => cases (EIO.pure_ok final).1
-    | ok rows =>
-      obtain ⟨hf, rfl⟩ := EIO.pure_ok final
-      cases hf
-      refine ⟨header, rows, rfl, .inr ⟨pages, mid, solved, output, closed, ?_, published⟩⟩
-      obtain ⟨_, _, action, ret⟩ := EIO.bind_ok ran
-      obtain ⟨hr, rfl⟩ := EIO.pure_ok ret
-      cases hr
-      exact action
+  apply Triple.of_ExceptT_ok ok
+  unfold finish
+  vcgen <;> simp_all [Upload.Server.finishReply, bind, Except.bind, EIO.pure_ok_iff] <;>
+    cases ‹Except _root_.Grpc.Status (Array ByteArray)› <;>
+    simp_all [pure, Except.pure] <;> grind
 
 private theorem solve_ok {planner : Planner} {header : Hydra.Protocol.Placement.Upload.Header}
     {pages : Array Hydra.Protocol.Placement.Upload.Page} {rows : Array ByteArray} {budget : Nat}
@@ -276,37 +236,14 @@ private theorem solve_ok {planner : Planner} {header : Hydra.Protocol.Placement.
       planner snapshot a = .ok (.ok plan) b ∧
       snapshot.validate plan = .ok () ∧ rows = Upload.Delivery.encodeRows plan ∧
       rows.foldl (fun size row => size + row.size) 0 ≤ budget := by
-  unfold Upload.Server.solve at ok
-  cases h : Hydra.Protocol.Placement.Upload.assemble header pages.toList with
-  | none => simp only [h] at ok; cases (EIO.pure_ok ok).1
-  | some s =>
-    cases valid : s.validate ⟨s.id, #[]⟩ with
-    | error => simp only [h, valid] at ok; cases (EIO.pure_ok ok).1
-    | ok =>
-      simp only [h, valid] at ok
-      rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ _), EIO.toBaseIO_eq] at ok
-      cases heard : planner s a with
-      | error => rw [heard] at ok; dsimp only at ok; cases (EIO.pure_ok ok).1
-      | ok answer =>
-        rw [heard] at ok
-        dsimp only at ok
-        cases answer with
-        | error => cases (EIO.pure_ok ok).1
-        | ok candidate =>
-          cases checked : s.validate candidate with
-          | error =>
-            simp [checked, bind, Except.bind, Except.mapError] at ok
-            cases (EIO.pure_ok ok).1
-          | ok u =>
-            cases u
-            by_cases bound : (Upload.Delivery.encodeRows candidate).foldl
-                (fun size row => size + row.size) 0 > budget
-            · simp [checked, bind, Except.bind, Except.mapError, bound] at ok
-              cases (EIO.pure_ok ok).1
-            · simp [checked, bind, Except.bind, Except.mapError, bound] at ok
-              obtain ⟨hs, rfl⟩ := EIO.pure_ok ok
-              cases hs
-              exact ⟨s, candidate, rfl, heard, checked, rfl, Nat.le_of_not_gt bound⟩
+  apply Triple.of_ok ok
+  unfold Upload.Server.solve
+  vcgen <;> simp_all [bind, Except.bind, Except.mapError]
+  cases ‹Except _root_.Grpc.Status Snapshot.Plan› <;> simp_all
+  cases hp : Snapshot.validate ‹Snapshot› ‹Snapshot.Plan› <;> simp_all
+  split_ifs at *; simp_all [pure, Except.pure]
+
+end
 
 /-- The server emitted the count from this successful close. A replay
 uses a retained result. A fresh close calls solve before publishing. -/
@@ -337,26 +274,18 @@ public theorem finish_route {policy : Upload.Policy} {u v : World}
          runEdit (.publish wire.upload_id (.ok rows)) solved = .ok (.ok stored) b) := by
   have uniq := upload_unique registered
   obtain ⟨table, created, rfl⟩ := upload_register_ok registered
-  let state : State := State.mk policy table planner
-  let finishHandle := handleMethod limits #[text, text] UploadPosition.decode
-    (fun request _ => finish state request) UploadAck.encode
-  have installed : (⟨Upload.service, "Finish", .clientStream (oneRequest finishHandle)⟩ :
-      ServiceMethod) ∈ (registerUnaryList (nativeServer planner limits)
-        (uploadEntries limits state)).methods := by
-    rw [← Array.mem_toList_iff]
-    simp [finishHandle, uploadEntries, registerUnaryList, Hydra.Transport.Grpc.registerUnary,
-      _root_.Grpc.Server.registerClientStream]
-  have resolved := (Ran.of_unique uniq installed (messages := messages) (payload := payload)
-    (status := status) (s := a) (t := b)).mp ran
-  obtain ⟨input, wire, reply, single, decoded, success, rfl⟩ := method_ok resolved good
+  have installed : (⟨Upload.service, "Finish", .clientStream (oneRequest (handleMethod limits #[text, text]
+      UploadPosition.decode (fun request _ => finish ⟨policy, table, planner⟩ request)
+      UploadAck.encode))⟩ : ServiceMethod) ∈
+      (registerUnaryList (nativeServer planner limits) (uploadEntries limits ⟨policy, table, planner⟩)).methods :=
+    mem_registerUnaryList _ _ (by simp [uploadEntries])
+  obtain ⟨input, wire, reply, single, decoded, success, rfl⟩ := method_ok ((Ran.of_unique uniq installed).mp ran) good
   obtain ⟨header, rows, rfl, origin⟩ := finish_ok success
   refine ⟨input, wire, header, rows, table, created, single, decoded, rfl, ?_⟩
   rcases origin with replay | ⟨pages, mid, solved, stored, closed, computed, published⟩
   · exact .inl replay
-  obtain ⟨snapshot, plan, assembled, produced, valid, rowsEq, _⟩ :=
-    solve_ok computed
+  obtain ⟨snapshot, plan, assembled, produced, valid, rowsEq, _⟩ := solve_ok computed
   exact .inr ⟨pages, mid, solved, stored, snapshot, plan, closed, assembled,
-    (Placement.Service.exchange_iff ..).mpr ⟨produced, (snapshot.validate_iff _).mp valid⟩,
-    rowsEq, published⟩
+    (Placement.Service.exchange_iff ..).mpr ⟨produced, (snapshot.validate_iff _).mp valid⟩, rowsEq, published⟩
 
 end Hydra.Scheduler.Grpc.Routes

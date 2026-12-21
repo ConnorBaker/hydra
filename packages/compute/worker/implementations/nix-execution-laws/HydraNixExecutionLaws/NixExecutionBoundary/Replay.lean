@@ -34,24 +34,17 @@ public theorem replay_iff {receipt : NativeResult.Receipt h} {other : DispatchHa
     InterpretedCompletion worker read nix other echo .alreadyCommitted s finish ↔
       other = h ∧ echo = receipt.result.evidence ∧ finish = t := by
   constructor
-  · intro returned
-    obtain ⟨got, same, branch⟩ := interpreted_completion returned (.inr rfl)
-    rcases branch with ⟨_, historical, checked⟩ | ⟨history, _, observed, allowed, _⟩
-    · have henc : receipt.encode = got.encode :=
-        Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj
-          (EST.Out.ok.inj (seen.symm.trans historical)).1)
-      rw [← henc] at checked
-      obtain ⟨binding, result⟩ := Hydra.Agent.Grpc.Completion.read_unique checked decoded
-      have hfin : t = finish := (EST.Out.ok.inj (seen.symm.trans historical)).2
-      exact ⟨binding, same.symm.trans (congrArg NativeResult.Result.evidence result), hfin.symm⟩
-    · rw [seen] at observed
-      cases observed
-      rcases allowed with impossible | impossible | impossible <;> cases impossible
+  · intro returned; obtain ⟨got, same, branch⟩ := interpreted_completion returned (.inr rfl)
+    rcases branch with ⟨_, historical, checked⟩ | ⟨_, _, observed, allowed, _⟩
+    · have henc : receipt.encode = got.encode := Evidenced.Decision.succeeded.inj
+        (Evidenced.Observation.terminal.inj (EST.Out.ok.inj (seen.symm.trans historical)).1)
+      obtain ⟨binding, result⟩ := Hydra.Agent.Grpc.Completion.read_unique (henc ▸ checked) decoded
+      exact ⟨binding, same.symm.trans (congrArg NativeResult.Result.evidence result),
+        (EST.Out.ok.inj (seen.symm.trans historical)).2.symm⟩
+    · rw [seen] at observed; cases observed; rcases allowed with h | h | h <;> cases h
   · rintro ⟨rfl, rfl, rfl⟩
     set_option experimental.vcgen true in
-    (apply Triple.ok_of
-     unfold Hydra.Agent.Grpc.interpret Hydra.Agent.Grpc.completeEvidenced
-     vcgen) <;> simp_all
+    (apply Triple.ok_of; unfold Hydra.Agent.Grpc.interpret Hydra.Agent.Grpc.completeEvidenced; vcgen) <;> simp_all
     exact False.elim (‹∀ r : NativeResult.Receipt other, ¬ _ = some r› _ ‹some _ = _›.symm)
 
 /-- From the writer's interpreted request through a later historical
@@ -93,22 +86,14 @@ public theorem taskless_replay {config : Configuration} {resolve : String → IO
   obtain ⟨receipt, same, branch⟩ := interpreted_completion committed (.inl rfl)
   rcases branch with ⟨impossible, _⟩ | ⟨_, _, seen, _, phase, bundle, v, w, obs, _, _, capture, guard⟩
   · cases impossible
-  rw [pending] at seen
-  cases seen
+  rw [pending] at seen; cases seen
   obtain ⟨z, y, sample, got⟩ := Hydra.Agent.NixExecutionBoundary.recovered empty obs
-  have saved := Hydra.Agent.NixExecutionBoundary.readback opened route got
   have resolved := guard.call_at uses
-  obtain ⟨_, _, dispatch, steps, accepted, suffix, atRead⟩ :=
-    project phase bundle v receipt w obs capture issued resolved later
+  obtain ⟨_, _, dispatch, steps, accepted, suffix, atRead⟩ := project phase bundle v receipt w obs capture issued resolved later
   obtain ⟨session, retained, _⟩ := confirmed dispatch steps (.inl accepted) suffix
-  have terminal := atRead.symm.trans retained
-  refine ⟨receipt, phase, bundle, z, y, v, w, same, obs, sample, saved, capture, resolved,
-    session, terminal, ?_⟩
-  intro decoded replacement bin other evidence finish key
-  subst answer
-  rw [retained] at later
-  rw [← key] at later
-  exact same ▸ replay_iff decoded later
+  refine ⟨receipt, phase, bundle, z, y, v, w, same, obs, sample, Hydra.Agent.NixExecutionBoundary.readback opened route got,
+    capture, resolved, session, atRead.symm.trans retained, fun decoded _ _ _ _ _ key => ?_⟩
+  subst answer; rw [retained, ← key] at later; exact same ▸ replay_iff decoded later
 
 /-- The terminal reader alone cannot identify which grant wrote the
 receipt. A successor can commit bytes that decode under the old grant.
@@ -127,9 +112,7 @@ public theorem replay_after_takeover (descriptor : String)
       InterpretedCompletion replacement (fun k => pure (written.2.read k)) bin h
         receipt.result.evidence .alreadyCommitted start start := by
   intro h issued next written
-  refine ⟨rfl, rfl, rfl, ?_⟩
-  exact (replay_iff decoded (Triple.ok_of (Triple.pure _ fun _ hs => by
-    subst hs; exact ⟨rfl, rfl⟩))).mpr ⟨rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, (replay_iff decoded (Triple.ok_of (Triple.pure _ fun _ hs => hs ▸ ⟨rfl, rfl⟩))).mpr ⟨rfl, rfl, rfl⟩⟩
 
 /-- A managed Observe served after an ordinary miss returns the named
 output of the retained transcript. The configured winner and journal
@@ -156,12 +139,9 @@ public theorem retired_observation {serving : Worker UInt64 UInt64 String Store.
       Readback config resolve protect b journal h (adapter.identity h) bundle y t ∧
       bundle.derivationPath = ev.derivationPath ∧
       bundle.outputs.toList = [(ev.outputName, ev.outputPath)] := by
-  obtain ⟨⟨phase, reply⟩, bundle, ev, observed, same, evidence, rfl⟩ :=
-    Hydra.Agent.Grpc.managed_after_miss miss hit
-  dsimp only at same
-  subst reply
-  obtain ⟨rfl, v, w, x, z, ref, y, sample, won, retired, permission, checked⟩ :=
-    retired_readback opened route fresh observed
+  obtain ⟨⟨_, _⟩, bundle, ev, observed, same, evidence, rfl⟩ := Hydra.Agent.Grpc.managed_after_miss miss hit
+  dsimp only at same; subst same
+  obtain ⟨rfl, v, w, x, z, ref, y, sample, won, retired, permission, checked⟩ := retired_readback opened route fresh observed
   exact ⟨ev, bundle, v, w, x, z, ref, y, rfl, observed, sample, won, retired, permission, checked,
     NativeResult.evidenceOf_exact evidence⟩
 

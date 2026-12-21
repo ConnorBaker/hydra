@@ -34,9 +34,7 @@ import HydraElasticityPostgresLaws.Managed.Intake.Lease
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
-import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgresLaws.RegistrationAdmission
-import HydraQueuePostgresLaws.RegistrationAdmission.Identity
 
 /-! Drive the packaged warm worker and its detached entry over gRPC and
 PostgreSQL. The stock mode uses a real guest service and Nix store. The

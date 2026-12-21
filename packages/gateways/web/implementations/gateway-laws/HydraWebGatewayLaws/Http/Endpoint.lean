@@ -118,26 +118,21 @@ public theorem historical_ok_iff {p n epoch segment : String} {id : Nat} {payloa
         dispatch service (.run p n epoch id) s = .ok (.observed (some (answer, logs))) t ∧
         payload = if logs then (toJson answer.val).setObjVal! "logsEnabled" true else toJson answer.val := by
   simp only [Historical.read, parsed]
-  by_cases valid : toString id = segment ∧ ¬epoch.trimAscii.isEmpty = true
-  · obtain ⟨rfl, epochOk⟩ := valid
-    simp only [Bool.not_eq_true] at epochOk
-    simp only [epochOk, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ite_false,
-      Hydra.WP.EIO.bind_ok_iff]
+  split
+  · rename_i invalid
+    simp only [Bool.or_eq_true, bne_iff_ne] at invalid
     constructor
-    · rintro ⟨(_ | reply) | _, u, called, rendered⟩
-      · cases (Hydra.WP.EIO.pure_ok rendered).1
-      · simp only [withLogFlag] at rendered
-        obtain ⟨hpair, rfl⟩ := Hydra.WP.EIO.pure_ok rendered
-        exact ⟨trivial, by simp, reply.1, reply.2, called, (Prod.mk.inj hpair).2.symm⟩
-      · cases (Hydra.WP.EIO.pure_ok rendered).1
-    · rintro ⟨_, _, answer, logs, called, rfl⟩
-      exact ⟨_, _, called, by simp only [withLogFlag]; exact Hydra.WP.EIO.pure_eq _ _⟩
-  · have invalid : epoch.trimAscii.isEmpty || toString id != segment := by
-      simp only [Bool.or_eq_true, bne_iff_ne]; tauto
-    simp only [invalid, ite_true]
-    constructor
-    · intro bad; cases (Hydra.WP.EIO.pure_ok bad).1
-    · exact fun h => (valid ⟨h.1, h.2.1⟩).elim
+    · intro h; cases (Hydra.WP.EIO.pure_ok h).1
+    · intro h; rcases invalid with e | ne <;> simp_all
+  · rename_i valid
+    simp only [Bool.or_eq_true, bne_iff_ne, not_or, Bool.not_eq_true] at valid
+    rw [Hydra.WP.EIO.bind_ok_iff]
+    refine ⟨?_, fun ⟨_, _, answer, logs, called, eq⟩ => ⟨_, _, called, by rw [eq]; simp [withLogFlag, Hydra.WP.EIO.pure_eq]⟩⟩
+    rintro ⟨(_ | reply) | _, u, called, rendered⟩ <;> simp only [withLogFlag] at rendered
+    · cases (Hydra.WP.EIO.pure_ok rendered).1
+    · obtain ⟨hpair, rfl⟩ := Hydra.WP.EIO.pure_ok rendered
+      exact ⟨not_not.mp valid.2, by simp [valid.1], reply.1, reply.2, called, (Prod.mk.inj hpair).2.symm⟩
+    · cases (Hydra.WP.EIO.pure_ok rendered).1
 
 private theorem registered_reply {answer : Jobset.TriggerResult} {id : Nat} {replayed : Bool} :
     Trigger.reply answer = Trigger.reply (.registered id replayed) ↔
@@ -164,17 +159,17 @@ public theorem submit_registered_iff {p n : String} {bytes : ByteArray} {id : Na
         dispatch service (.trigger p n force token) s = .ok (.observed (.registered id replayed)) t := by
   change Trigger.submit service p n bytes s = .ok (Trigger.reply (.registered id replayed)) t ↔ _
   cases parsed : Trigger.decode bytes with
-  | error problem =>
-    simp [Trigger.submit, parsed, Trigger.reply]
-    intro h; cases (Hydra.WP.EIO.pure_ok h).1
+  | error =>
+    constructor
+    · intro h; simp [Trigger.submit, parsed] at h; cases (Hydra.WP.EIO.pure_ok h).1
+    · rintro ⟨_, _, h, _⟩; cases h
   | ok data =>
     obtain ⟨force, token⟩ := data
     simp only [Trigger.submit, parsed, Hydra.WP.EIO.bind_ok_iff, Except.ok.injEq, Prod.mk.injEq]
     constructor
     · rintro ⟨result | _, u, done, same⟩
       · obtain ⟨hrep, rfl⟩ := Hydra.WP.EIO.pure_ok same
-        obtain rfl := registered_reply.mp hrep
-        exact ⟨_, _, ⟨rfl, rfl⟩, done⟩
+        exact ⟨_, _, ⟨rfl, rfl⟩, (registered_reply.mp hrep) ▸ done⟩
       · cases (Hydra.WP.EIO.pure_ok same).1
     · rintro ⟨_, _, ⟨rfl, rfl⟩, done⟩
       exact ⟨_, _, done, Hydra.WP.EIO.pure_eq _ _⟩
@@ -202,7 +197,7 @@ public theorem registration_session_iff {p n : String} {bytes : ByteArray} {id :
       simp only [operation, invoke] at called
       cases result : service.trigger p n force none s with
       | error => rw [result] at called; cases called
-      | ok answer v => rw [result] at called; cases answer <;> simp [checkReply, checkedTrigger] at called
+      | ok answer _ => rw [result] at called; cases answer <;> simp [checkReply, checkedTrigger] at called
     | some key =>
       refine ⟨force, key, decoded, ⟨⟨_, response_trace _⟩, by simpa using ⟨_, called⟩⟩,
         ⟨⟨_, cut_trace _⟩, by simp⟩, fun reused localTrace => ?_⟩
@@ -339,15 +334,13 @@ public theorem historyPage_iff {service : Service} {s t : Token} {p n : String}
     (answer : Reply (.historyPage p n cursor limit)) :
     dispatch service (.historyPage p n cursor limit) s = .ok (.observed answer) t ↔
       service.historyPage p n cursor limit s = .ok answer.val t := by
-  rw [dispatch_outcome]
-  simp only [operation, invoke]
-  cases service.historyPage p n cursor limit s with
-  | error => simp
-  | ok raw u =>
-    simp only [checkReply]
-    split
-    · simp [Subtype.ext_iff]
-    · simp [show raw ≠ answer.val from by rintro rfl; exact ‹¬_› answer.property]
+  rw [dispatch_observed_iff]
+  simp only [operation, invoke, checkReply]
+  constructor
+  · rintro ⟨raw, read, checked⟩
+    split at checked <;> simp_all [Subtype.ext_iff]
+  · intro read
+    exact ⟨answer.val, read, by simp [answer.property]⟩
 
 /-- Selecting from a particular checked page uses the same caller rule
 as selecting from the full history. A later observation at that key can
@@ -404,17 +397,11 @@ public theorem job_page_iff (service : Service) (s : Token) (old : Value)
   | error => simp
   | ok raw t =>
     by_cases valid : jobPageMatches p n job cursor limit raw
-    · cases raw with
-      | unknown | expired => simp [checkReply, valid]
-      | page rawPage =>
-        simp [checkReply, valid]
-        simp only [jobPageMatches, beq_iff_eq, Bool.and_eq_true, and_assoc] at valid
-        constructor
-        · rintro ⟨_, rfl⟩; exact ⟨valid.1, valid.2.1, valid.2.2.1, valid.2.2.2, rfl⟩
-        · rintro ⟨hp, hn, hj, shape, _, rfl⟩
-          exact ⟨by simp [jobPageMatches, hp, hn, hj, shape], rfl⟩
-    · simp [checkReply, valid]
-      rintro hp hn hj shape ⟨_, rfl⟩
+    · cases raw <;> simp [checkReply, valid]
+      simp only [jobPageMatches, beq_iff_eq, Bool.and_eq_true, and_assoc] at valid
+      exact ⟨by rintro ⟨_, rfl⟩; exact ⟨valid.1, valid.2.1, valid.2.2.1, valid.2.2.2, rfl⟩,
+        by rintro ⟨hp, hn, hj, shape, _, rfl⟩; exact ⟨by simp [jobPageMatches, hp, hn, hj, shape], rfl⟩⟩
+    · simp [checkReply, valid]; rintro hp hn hj shape ⟨_, rfl⟩
       exact valid (by simp [jobPageMatches, hp, hn, hj, shape])
 
 /-- At the projected endpoints a missing log is possible only for a
@@ -439,13 +426,9 @@ public theorem log_exchange_iff (service : Service) (s : Token) (old : Value)
       cases raw with
       | none => cases answer <;> simp [result, checkReply]
       | some item =>
-        by_cases good : logMatches key item
-        · cases answer <;> simp [result, checkReply, good, Subtype.ext_iff]
-          exact eq_comm
-        · cases answer with
-          | none => simp [result, checkReply, good]
-          | some log =>
-            simp [result, checkReply, good, show item ≠ log.val from by rintro rfl; exact good log.property]
+        by_cases good : logMatches key item <;> cases answer <;> simp [result, checkReply, good, Subtype.ext_iff]
+        · exact eq_comm
+        · exact fun h => good (h ▸ Subtype.property ‹_›)
 
 /-- Changing either advertised capability distinguishes a present jobset read. -/
 private theorem capabilities_visible {service other : Service} {s t : Token} (u : Token)

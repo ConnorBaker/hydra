@@ -41,28 +41,10 @@ public theorem observer_connected {authority endpoint winner encode reconstructi
       EvaluationAdmission.endpointFor authority endpoint reconstructionBytes v = .ok route t ∧
       attached = DurableEvaluator.session run ev ∧ ev.source = run.binding.producer.reportSource ∧
       ev.reader = journal provider route.reader := by
-  simp only [observer, journalResolver] at ok
-  split at ok
-  case isFalse =>
-    obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.EIO.bind_ok ok
-    exact (Hydra.WP.EIO.throw_ok_absurd hthrow).elim
-  cases hop : run.binding.producer.operation with
-  | none =>
-    rw [hop] at ok
-    exact (Hydra.WP.EIO.throw_ok_absurd ok).elim
-  | some operation =>
-    rw [hop] at ok
-    obtain ⟨_, _, _, rest⟩ := Hydra.WP.EIO.bind_ok ok
-    obtain ⟨_, _, _, last⟩ := Hydra.WP.EIO.bind_ok rest
-    split at last
-    case isFalse =>
-      obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.EIO.bind_ok last
-      exact (Hydra.WP.EIO.throw_ok_absurd hthrow).elim
-    obtain ⟨route, w, connected, done⟩ := Hydra.WP.EIO.bind_ok last
-    simp only [Option.mapM] at done
-    rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.pure_eq _ _)] at done
-    obtain ⟨hatt, rfl⟩ := Hydra.WP.EIO.pure_ok done
-    cases hatt
-    exact ⟨_, route, _, _, connected, rfl, rfl, rfl⟩
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok ok
+  simp only [observer, journalResolver]; set_option experimental.vcgen true in vcgen; simp_all [EIO.pure_ok_iff]
+  exact ⟨_, _, ⟨_, ‹EvaluationAdmission.endpointFor _ _ _ _ = _›⟩,
+    _, ‹DurableEvaluator.session _ _ = attached›.symm, rfl, rfl⟩
 
 end Hydra.Web.Jobsets.IetsDurableEvaluator

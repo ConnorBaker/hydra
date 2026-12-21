@@ -3,7 +3,7 @@ import HydraAuthorityLaws.CompletionFailover
 import HydraSemantics.FencedCell
 import HydraEvaluationLaws.Execution.AuthorityPromotion
 import HydraSystemLaws.Store.MutablePublication
-import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Window
+import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch.Progress
 import HydraQueuePostgres.NamedRealizationConsumer.Execution

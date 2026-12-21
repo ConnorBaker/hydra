@@ -2,7 +2,7 @@ module
 
 public import HydraQueueSQLite.NamedEvaluationMaterialization
 public import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
-public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Runtime
+public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraEvaluation.IetsInventoryProfile.Binding
 import HydraFoundationProof.WP
@@ -47,7 +47,8 @@ local notation "Citation" => Core.AcceptedReport GrantCall ByteArray String Iets
 variable {ε : Type} {s t : World} {store : Store} {endpoint : Endpoint ε} {grant : RecordedGrant}
     {work : Descriptor} {registry : Writer} {journal : SQLite.Journal}
 
-set_option experimental.vcgen true in
+set_option experimental.vcgen true
+
 private theorem confirmed_work {w : Descriptor} {assignment}
     (read : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
     (confirmed : NamedCapacity.confirm store endpoint grant.call s = .ok (.ok (w, assignment)) t) :
@@ -57,9 +58,7 @@ private theorem confirmed_work {w : Descriptor} {assignment}
   obtain ⟨val, u, checked, done⟩ := EIO.bind_ok confirmed
   obtain ⟨hval, rfl⟩ := EIO.pure_ok done
   cases val with | error => cases hval | ok val =>
-  cases hval
-  apply Triple.of_ExceptT_ok checked
-  vcgen; simp_all; grind
+  cases hval; apply Triple.of_ExceptT_ok checked; vcgen; simp_all; grind
 
 /-- The realization registry groups outputs by logical request and generation. -/
 @[expose] public def parent (grant : RecordedGrant) : Attempt :=
@@ -96,12 +95,13 @@ private theorem positive {pairs : List (Pending × Key)} {producer : Attempt}
   | nil => exact .nil
   | @push ps u v w item key _ registered returned ih =>
     obtain ⟨_, rfl⟩ := EIO.pure_ok returned
-    simp only [attributedRegistry] at registered
-    split at registered
-    · obtain ⟨bytes, _, output, receipt⟩ := EIO.bind_ok registered
-      obtain ⟨built, rfl⟩ := IO.ofExcept_ok output
-      exact List.map_append ▸ .push ih (attempt_eq ‹_›) built receipt
-    · exact False.elim (EIO.throw_bind_ok_absurd registered)
+    have ⟨hprod, bytes, built, receipt⟩ : (item.origin.attempt == producer) = true ∧
+        ∃ bytes, item.evidence = .ok bytes ∧
+        registry.ensure (rekey grant item bytes) u = .ok (.registered key) v := by
+      apply Triple.of_ok registered; unfold attributedRegistry; vcgen
+      · assumption
+      · exact ⟨_, by assumption, by subst_vars; assumption⟩
+    exact List.map_append ▸ .push ih (attempt_eq hprod) built receipt
 
 /-- An empty table for the confirmed grant and journal source. -/
 @[expose] public def initial (grant : RecordedGrant) (work : Descriptor) : Table :=
@@ -110,27 +110,6 @@ private theorem positive {pairs : List (Pending × Key)} {producer : Attempt}
 /-- Restore a prior answer for a name on the fresh page. -/
 @[expose] public def restore (prior : Table) (row : ReportAt Event) : Table :=
   (prior.offer row.report.1.name row.report.1.result).2
-
-private def fetch (pos : SQLite.Position) (row : ReportAt Event) (table : Table) :
-    IO (ForInStep Table) := do
-  unless row.ordinal < pos.next do throw (IO.userError "another consumer advanced the report cursor")
-  pure (.yield (restore table row))
-
-private theorem restore_exact {pos : SQLite.Position} {prior : SQLite.Rows} {before after : Table}
-    (read : forIn prior before (fetch pos) s = .ok after t) :
-    (∀ row ∈ prior, row.ordinal < pos.next) ∧ prior.toList.foldl restore before = after ∧ s = t := by
-  rw [← Array.forIn_toList] at read; simp only [← Array.mem_toList_iff]
-  generalize prior.toList = rows at *
-  induction rows generalizing before with
-  | nil => rw [List.forIn_nil] at read; obtain ⟨rfl, rfl⟩ := EIO.pure_ok read; simp
-  | cons row rows ih =>
-    rw [List.forIn_cons] at read
-    obtain ⟨_, _, first, rest⟩ := EIO.bind_ok read; unfold fetch at first
-    split at first
-    · obtain ⟨h, rfl⟩ := EIO.pure_ok first; cases h
-      obtain ⟨bounds, rebuilt, eq⟩ := ih rest
-      exact ⟨List.forall_mem_cons.mpr ⟨‹_›, bounds⟩, rebuilt, eq⟩
-    · exact False.elim (EIO.throw_bind_ok_absurd first)
 
 /-- The queue's own placement and evidence encoder, including its failures. -/
 public def build (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant) :
@@ -320,58 +299,37 @@ public theorem returned_submission
           IetsInventoryProfile.ofBinding work.profileBinding = .ok none ∧
           Observation endpoint journal grant work (config.reportPage.getD 32) v t
             (Accepted sqlite registrations journal registry limits rules grant work))) := by
-  obtain ⟨_, done⟩ := done; unfold advance advanceUsing at done
-  obtain ⟨work, _, interpreted, next⟩ := EIO.bind_ok done
-  obtain ⟨parsed, rfl⟩ := IO.ofExcept_ok interpreted
-  obtain ⟨⟨⟩, u, checked, body⟩ := EIO.bind_ok next
-  refine ⟨work, rulesFor config.selections work, u, parsed, rfl, checked, ?_⟩
-  split at body
-  · obtain ⟨⟨⟩, _, finish, ret⟩ := EIO.bind_ok body
-    obtain ⟨_, rfl⟩ := EIO.pure_ok ret; exact .inl ⟨‹_›, finish⟩
-  · refine .inr ⟨Bool.eq_false_iff.mpr ‹_›, ?_⟩
-    cases route : resolve work.authority with
-    | none => simp [route, EIO.throw_eq] at body
-    | some endpoint =>
-      rw [route] at body; obtain ⟨response, v, confirm, reply⟩ := EIO.bind_ok body
-      cases response with
-      | error => simp [EIO.throw_eq] at reply
-      | ok val =>
-        obtain ⟨w, assignment⟩ := val
-        have eq := confirmed_work parsed confirm; subst w; dsimp only at reply
-        split at reply
-        · rename_i same; have a : assignment = grant.assignment := eq_of_beq same; subst assignment
-          obtain ⟨mode, _, bound, poll⟩ := EIO.bind_ok reply
-          obtain ⟨modeEq, rfl⟩ := IO.ofExcept_ok bound
-          cases mode with
-          | some => exact False.elim (EIO.throw_bind_ok_absurd poll)
-          | none =>
-            obtain ⟨pos, z, position, reading⟩ := EIO.bind_ok poll
-            obtain ⟨seen, p, remote, post⟩ := EIO.bind_ok reading
-            refine ⟨endpoint, v, rfl, confirm, modeEq, pos, z, seen, p, position, remote, ?_⟩
-            cases seen with
-            | error cause =>
-              cases cause <;> first
-                | (obtain ⟨_, rfl⟩ := EIO.pure_ok post; exact .inl ⟨rfl, rfl⟩)
-                | exact False.elim (EIO.throw_bind_ok_absurd post)
-            | ok page =>
-              obtain ⟨_, _, lifted, proceed⟩ := EIO.bind_ok post
-              obtain ⟨rfl, rfl⟩ := EIO.pure_ok lifted
-              refine .inr ⟨page, rfl, ?_⟩
-              split at proceed
-              · rename_i idle; obtain ⟨_, rfl⟩ := EIO.pure_ok proceed
-                exact .inl ⟨(Bool.and_eq_true_iff.mp idle).1, by simpa using (Bool.and_eq_true_iff.mp idle).2, rfl⟩
-              · refine .inr ⟨Bool.eq_false_iff.mpr ‹_›, ?_⟩
-                obtain ⟨prior, a, previous, restoreLoop⟩ := EIO.bind_ok proceed
-                obtain ⟨table, _, restored, registering⟩ := EIO.bind_ok restoreLoop
-                obtain ⟨bounds, rfl, rfl⟩ := restore_exact (pos := pos) (before := initial grant work) (prior := prior) restored
-                obtain ⟨receipt, b, registered, applied⟩ := EIO.bind_ok registering
-                cases receipt with
-                | error err => cases err <;> simp [EIO.throw_eq] at applied
-                | ok val =>
-                  obtain ⟨after, pairs⟩ := val; obtain ⟨⟨⟩, _, appended, ret⟩ := EIO.bind_ok applied
-                  obtain ⟨_, rfl⟩ := EIO.pure_ok ret
-                  exact ⟨prior, a, b, previous, bounds, _, after, pairs, registered, rfl, appended⟩
-        · exact False.elim (EIO.throw_bind_ok_absurd reply)
+  obtain ⟨_, done⟩ := done
+  apply Triple.of_ok done; unfold advance advanceUsing; vcgen
+  · rename_i _ w0 _
+    exact fun pref _ tbl s1 => (∀ row ∈ pref, row.ordinal < position.next) ∧ tbl = pref.foldl restore table ∧ s1 = w0
+  · subst_vars; exact ⟨_, _, _, by assumption, rfl, by simpa [Checked, rulesFor] using ‹checkSelections _ _ _ _ _ = _›,
+      .inl ⟨by assumption, by simpa using ‹journal.finishUnselected _ _ = _›⟩⟩
+  · subst_vars; have := confirmed_work (by assumption) (by assumption)
+    obtain rfl : _ = grant.assignment := eq_of_beq (by assumption); subst_vars
+    exact ⟨_, _, _, by assumption, rfl, by simpa [Checked, rulesFor] using ‹checkSelections _ _ _ _ _ = _›,
+      .inr ⟨Bool.eq_false_iff.mpr (by assumption), _, _, by assumption, by assumption, by grind [Option.isNone_iff_eq_none],
+        _, _, _, _, by assumption, by assumption, .inl ⟨rfl, rfl⟩⟩⟩
+  · subst_vars; have := confirmed_work (by assumption) (by assumption)
+    obtain rfl : _ = grant.assignment := eq_of_beq (by assumption); subst_vars
+    obtain ⟨h1, h2⟩ := Bool.and_eq_true_iff.mp (by assumption : (_ && _) = true)
+    exact ⟨_, _, _, by assumption, rfl, by simpa [Checked, rulesFor] using ‹checkSelections _ _ _ _ _ = _›,
+      .inr ⟨Bool.eq_false_iff.mpr (by assumption), _, _, by assumption, by assumption, by grind [Option.isNone_iff_eq_none],
+        _, _, _, _, by assumption, by assumption, .inr ⟨_, rfl, .inl ⟨h1, by simpa using h2, rfl⟩⟩⟩⟩
+  · simp
+  · subst_vars; have := confirmed_work (by assumption) (by assumption)
+    obtain rfl : _ = grant.assignment := eq_of_beq (by assumption); subst_vars
+    obtain ⟨bounds, rfl, rfl⟩ := (by assumption : (∀ row ∈ _, _) ∧ _ ∧ _)
+    exact ⟨_, _, _, by assumption, rfl, by simpa [Checked, rulesFor] using ‹checkSelections _ _ _ _ _ = _›,
+      .inr ⟨Bool.eq_false_iff.mpr (by assumption), _, _, by assumption, by assumption, by grind [Option.isNone_iff_eq_none],
+        _, _, _, _, by assumption, by assumption, .inr ⟨_, rfl, .inr ⟨Bool.eq_false_iff.mpr (by assumption),
+          _, _, _, by assumption, by simpa using bounds, _, _, _,
+          by have hreg := ‹Core.registerRows _ _ _ _ _ _ _ _ _ _ = _›; dsimp +zetaDelta at hreg
+             rw [show (fun x : Event => match x with | (report, _) => (report.name, report.result)) =
+               (fun row : Event => (row.1.name, row.1.result)) by funext ⟨_, _⟩; rfl] at hreg
+             simpa [parent, initial, rulesFor, build] using hreg,
+          rfl, by simpa using ‹journal.append _ _ _ _ _ _ = _›⟩⟩⟩⟩
+  · simp_all; grind [restore]
 
 /-- Forget the encoded checkpoint evidence, retaining the ordered calls. -/
 public theorem Accepted.appended {rules : Array Rule} {pos : SQLite.Position} {page : Batch}
@@ -572,7 +530,6 @@ public def SourceOpened (sqlite ledger path : System.FilePath) (pool : String) (
     (maximum : UInt64) (lineage : Hydra.Completion.LedgerLineage) (s t : World) : Prop :=
   ∃ source, openSource sqlite ledger path pool limits maximum lineage false s = .ok source t
 
-set_option experimental.vcgen true in
 /-- A successful opener took its identity from the reservation authority.
 It supplied that same identity to registration verification, the journal
 and the scan cursor, with the configured selection bytes at both opens. -/
@@ -585,9 +542,7 @@ public theorem round_scope {ledger path pool maximum batch round a b}
       SourceOpened sqlite ledger path pool limits maximum lineage s t ∧
       SQLite.openJournal sqlite ledger ⟨lineage, policy⟩ maximum t = .ok journal u ∧
       DurableQueue.SQLiteCursor.openReportSweep sqlite ledger lineage policy u = .ok observe b := by
-  unfold openRounds openRoundsUsing at opened
-  apply Triple.of_ok opened
-  vcgen; simp_all
+  unfold openRounds openRoundsUsing at opened; apply Triple.of_ok opened; vcgen; simp_all
   exact ⟨_, _, ⟨_, ‹_›⟩, _, ⟨_, ‹_›⟩, _, ‹_›⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

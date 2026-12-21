@@ -42,31 +42,24 @@ private def Checked {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) 
 private theorem NamedClient.checked {id : Identity} {ledger : Ledger id} {tr : ScopedTransport}
     {client : Client} (via : NamedClient ledger tr client) : Checked ledger tr client := by
   cases via
-  refine ⟨(do ledger.store.authority.lineage.forM (·.verify)
-              ledger.journal.lineage.forM (·.verify)), ?_⟩
+  refine ⟨(do ledger.store.authority.lineage.forM (·.verify); ledger.journal.lineage.forM (·.verify)), ?_⟩
   unfold Hydra.Controller.NamedRealizationConsumer.Ledger.client Ledger.verify
-  congr 1
-  funext s
-  exact congrFun (bind_assoc _ _ _).symm s
+  congr 1; funext s; exact congrFun (bind_assoc _ _ _).symm s
 
 private theorem named (id : Identity) (check : IO Unit) (tr : ScopedTransport) (h : DispatchHandle)
     (c : Command) (r : Reply) (s t : World)
     (call : Sent (checkedClient id check tr) h c r s t) :
     ∃ u, check s = .ok () u ∧ (tr.send id.scope h c).toIO u = .ok (.ok r) t := by
-  unfold Sent checkedClient at call
-  dsimp only at call
+  unfold Sent checkedClient at call; dsimp only at call
   rw [BaseIO.toIO_eq_ok, BaseIO.bind_eq] at call
   cases checked : check s with
   | error cause u => simp [EIO.toBaseIO_eq_error.mpr checked, BaseIO.pure_eq] at call
-  | ok x u =>
-    rw [EIO.toBaseIO_eq_ok.mpr checked] at call
-    exact ⟨u, by cases x; rfl, BaseIO.toIO_eq_ok.mpr call⟩
+  | ok x u => rw [EIO.toBaseIO_eq_ok.mpr checked] at call; exact ⟨u, by cases x; rfl, BaseIO.toIO_eq_ok.mpr call⟩
 
 private theorem route_ok {id : Identity} {read : IO (String × Option String)} {s u : World}
     (verified : verifyObserved id read s = .ok () u) :
     ReservationScope.valid id.scope ∧ read s = .ok (id.history, some id.scope) u := by
-  apply Triple.of_ok verified
-  unfold verifyObserved
+  apply Triple.of_ok verified; unfold verifyObserved
   set_option experimental.vcgen true in vcgen <;> simp_all
 
 private theorem checked_scope {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
@@ -110,9 +103,7 @@ private theorem singleton (verified : Scoped.Origin → Prop) (o : Scoped.Origin
     Exchange.realizes (o := o) (verified := verified) (.cons (.observed p) (.nil p))
   rcases log with _ | ⟨⟨c,q⟩, _ | _⟩
   · contradiction
-  · simp at commands last
-    subst c q
-    exact ⟨finish, run, complete⟩
+  · simp at commands last; subst c q; exact ⟨finish, run, complete⟩
   · simp at commands
 
 /-- Independent projected observations do not entail a single session.
@@ -179,8 +170,7 @@ private theorem advance_checked {id : Identity} {ledger : Ledger id} {tr : Scope
   obtain ⟨seen, read, phase⟩ := matched.2
   obtain ⟨rows, cache, mem⟩ := Worker.observe_cache read
   rw [phase] at mem
-  exact ⟨valid, owner, active, claimant,
-    ⟨_, _, _, a, b, rows, route, sent, pairing, matched, cache, mem⟩, singleton verified _ _⟩
+  exact ⟨valid, owner, active, claimant, ⟨_, _, _, a, b, rows, route, sent, pairing, matched, cache, mem⟩, singleton verified _ _⟩
 
 /-- A positive advance using the named client has an exact final observation.
 The caller supplies a relation between the two IO boundaries and a matching

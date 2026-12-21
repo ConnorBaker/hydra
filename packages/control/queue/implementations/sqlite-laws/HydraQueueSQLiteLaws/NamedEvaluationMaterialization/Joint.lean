@@ -64,15 +64,11 @@ public theorem readJob_checked {sqlite registrations ledger history scope limits
     (ok : readJob sqlite registrations ledger history scope limits policy attempt rule s =
       .ok (item, key, job) t) :
     Checked sqlite registrations ledger history scope limits policy attempt rule item key job s t := by
-  apply Triple.of_ok ok
-  unfold readJob
-  set_option experimental.vcgen true in vcgen
-  subst_vars
+  apply Triple.of_ok ok; unfold readJob; set_option experimental.vcgen true in vcgen; subst_vars
   have hsel := ‹selectedItem _ _ _ = Except.ok (_, _)›
-  unfold selectedItem at hsel
-  split at hsel <;> simp_all
+  unfold selectedItem at hsel; split at hsel <;> simp_all
   obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hsel)
-  obtain ⟨rfl, rfl, rfl⟩ := ‹_ = _ ∧ _ = _ ∧ _ = _›
+  obtain ⟨rfl, rfl, rfl⟩ := (by assumption : item = _ ∧ key = _ ∧ job = _)
   obtain ⟨p, ep, _⟩ := rendered ‹render _ _ _ = .ok _›
   exact ⟨‹rule ∈ policy.joint ∧ _›.1, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
     by assumption, by assumption, rfl, by assumption, by assumption,
@@ -83,10 +79,7 @@ public theorem read_checked {sqlite registrations ledger history scope limits po
     (ok : read sqlite registrations ledger history scope limits policy attempt rule s =
       .ok (item, key) t) :
     ∃ job, Checked sqlite registrations ledger history scope limits policy attempt rule item key job s t := by
-  unfold read at ok
-  obtain ⟨⟨i, k, j⟩, _, found, ok⟩ := EIO.bind_ok ok
-  cases (EIO.pure_ok ok).2
-  cases (EIO.pure_ok ok).1
-  exact ⟨j, readJob_checked found⟩
+  unfold read at ok; obtain ⟨⟨i, k, j⟩, _, found, ok⟩ := EIO.bind_ok ok
+  cases (EIO.pure_ok ok).2; cases (EIO.pure_ok ok).1; exact ⟨j, readJob_checked found⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Joint

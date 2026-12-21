@@ -78,15 +78,14 @@ public theorem selected_history {project jobset epoch : String} {id : Nat} {deta
         receipt.binding.selections requests c = .ok detail.run.builds d := by
   obtain ⟨_, _, _, rows, r, receipt, shown, page, firstPage, inv, epoch, seen, rfl⟩ := DurableService.history_iff.mp read
   have observedRun := seen
-  unfold Hydra.Web.Jobsets.RemoteService.readRun at seen
-  simp only [direct, installed, pure_bind] at seen
-  obtain ⟨observed, _, _, h⟩ := EIO.bind_ok seen
-  obtain ⟨⟨evaluation, marker⟩, u, _, h⟩ := EIO.bind_ok h
-  obtain ⟨all, v, read, h⟩ := EIO.bind_ok h
-  obtain ⟨started, a, clock, h⟩ := EIO.bind_ok h
-  obtain ⟨⟨runtime, store⟩, b, opened, h⟩ := EIO.bind_ok h
-  obtain ⟨requests, c, mappedRequests, h⟩ := EIO.bind_ok h
-  obtain ⟨builds, d, selected, h⟩ := EIO.bind_ok h
+  obtain ⟨observed, all, u, v, started, a, pending, b, deadline, c, read, clock, hbranch, hfin⟩ :=
+    RemoteService.readRun_unscheduled_builds direct seen
+  unfold readUnscheduledPending at hbranch
+  rw [installed] at hbranch
+  obtain ⟨⟨runtime, store⟩, b, opened, hbranch⟩ := EIO.bind_ok hbranch
+  obtain ⟨requests, c, mappedRequests, hbranch⟩ := EIO.bind_ok hbranch
+  obtain ⟨builds, d, selected, done⟩ := EIO.bind_ok hbranch
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
   refine ⟨rows, r, receipt, shown, all, u, v, started, runtime, store, a, b, observed, requests, c, d,
     page, firstPage, inv, epoch, observedRun, rfl, read, clock, opened, mappedRequests, ?_, ?_⟩
   · apply (mapped mappedRequests).imp
@@ -95,19 +94,7 @@ public theorem selected_history {project jobset epoch : String} {id : Nat} {deta
     obtain ⟨hreq, _⟩ := EIO.pure_ok ok
     rw [← hreq]
     exact ⟨_, _, _, parsed, rfl, rfl, rfl⟩
-  split at h
-  case' isFalse =>
-    rcases marker with _ | ⟨marker, session⟩
-    case' some =>
-      cases e : observed.bind RunObservation.reportConflict
-      all_goals rw [e] at h
-      case' none => obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-  all_goals
-    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-    obtain ⟨_, _, second, h⟩ := EIO.bind_ok h
-    obtain ⟨hshown, _⟩ := EIO.pure_ok h
-    rw [← hshown]
-    rw [finished second] at selected
+  · rw [finished hfin] at selected
     exact selected
 
 end Hydra.Web.Jobsets.Publication

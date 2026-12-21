@@ -67,22 +67,17 @@ public theorem authorize_some_iff (work : Array (LiveAdmission.Work UInt64 UInt6
       (∃ row ∈ work, row.kind = .realization ∧
         ∃ offer ∈ row.placements, offer.firstCall row.key = call) ∧
       submit s = ⟨result, t⟩ := by
+  open Hydra.WP Std.WP in
   unfold authorize
-  simp only [Array.any_eq_true, Bool.and_eq_true, decide_eq_true_eq, Array.mem_iff_getElem]
-  simp
-  split <;> rename_i h
-  · simp only [h, true_and]
-    rw [map_eq_pure_bind, Hydra.WP.EIO.bind_ok_iff]
-    constructor
-    · rintro ⟨res, u, hlift, done⟩
-      obtain ⟨hres, rfl⟩ := Hydra.WP.EIO.pure_ok done
-      cases hres
-      exact Hydra.WP.EIO.lift_BaseIO_ok hlift
-    · intro hsub
-      exact ⟨result, t, Hydra.WP.EIO.lift_BaseIO_eq _ s |>.trans (by rw [hsub]),
-        Hydra.WP.EIO.pure_eq _ _⟩
-  · simp only [h, false_and, iff_false]
-    exact fun bad => by cases (Hydra.WP.EIO.pure_ok bad).1
+  simp [Array.any_eq_true, Bool.and_eq_true, decide_eq_true_eq, Array.mem_iff_getElem]
+  constructor
+  · intro ok
+    apply Triple.of_ok ok
+    set_option experimental.vcgen true in vcgen <;> simp_all
+  · rintro ⟨h, hsub⟩
+    rw [ite_eq_left h, map_eq_pure_bind]
+    exact Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ s |>.trans (by rw [hsub])) |>.trans
+      (Hydra.WP.EIO.pure_eq _ _)
 
 end Hydra.Web.Jobsets.NativeAdmission
 
@@ -98,31 +93,17 @@ public theorem Pool.advanceGranted_receipt (pool : Pool) (key : Key) (job : Iets
     (advanced : pool.advanceGranted key job output s = .ok true t) :
     ∃ offer assignment u, pool.offer job output = .ok offer ∧
       pool.lookupGrantReceipt (offer.firstCall key) s = .ok (some (.recorded (.granted assignment))) u := by
-  unfold advanceGranted at advanced
-  cases fixed : pool.launchOffer job output with
-  | error e =>
-    rw [fixed, Hydra.WP.IO.ofExcept_eq] at advanced
-    exact (Hydra.WP.EIO.throw_bind_ok_absurd advanced).elim
-  | ok pair =>
-    obtain ⟨expected, offer⟩ := pair
-    rw [fixed] at advanced
-    rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)] at advanced
-    dsimp only at advanced
-    cases receipt : pool.recovered (offer.firstCall key) s with
-    | error e u =>
-      rw [Hydra.WP.EIO.bind_of_error _ receipt] at advanced
-      cases advanced
-    | ok seen u =>
-      rw [Hydra.WP.EIO.bind_of_ok _ receipt] at advanced
-      cases seen with
-      | unobserved | refused _ => cases (Hydra.WP.EIO.pure_ok advanced).1
-      | granted grant =>
-        refine ⟨offer, grant.handle.dispatch.assignment, u, by unfold Pool.offer; rw [fixed]; rfl, ?_⟩
-        unfold recovered at receipt
-        unfold lookupGrantReceipt
-        cases h : Hydra.Web.Jobsets.NativeWorker.Pool.store pool <;> rw [h] at receipt <;>
-          obtain ⟨assignment, lookup, handle⟩ := (recover_iff _ _ _).mp receipt <;>
-          rw [handle] <;> exact lookup
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok advanced
+  unfold advanceGranted
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;> simp_all
+  all_goals
+    have receipt := ‹pool.recovered _ s = .ok (.granted _) _›
+    unfold recovered at receipt
+    unfold lookupGrantReceipt
+    cases h : Hydra.Web.Jobsets.NativeWorker.Pool.store pool <;> rw [h] at receipt <;>
+      obtain ⟨assignment, lookup, _⟩ := (recover_iff _ _ _).mp receipt <;>
+      exact ⟨offer, by unfold Pool.offer; rw [‹pool.launchOffer job output = _›]; rfl, assignment, _, lookup⟩
 
 /-- A missing receipt causes no worker command, publication or reservation.
 Another controller may still commit the grant later. -/
@@ -133,30 +114,12 @@ public theorem Pool.advanceGranted_missing (pool : Pool) (key : Key) (job : Iets
     pool.advanceGranted key job output s = .ok false t := by
   unfold Pool.offer at offered
   cases fixed : pool.launchOffer job output with
-  | error e =>
-    rw [fixed] at offered
-    change Except.error e = Except.ok offer at offered
-    contradiction
+  | error => simp [fixed] at offered
   | ok pair =>
-    obtain ⟨expected, placement⟩ := pair
-    rw [fixed] at offered
-    change Except.ok placement = Except.ok offer at offered
-    cases offered
-    unfold advanceGranted
-    rw [fixed]
-    rw [Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
-    dsimp only
-    have absent : pool.recovered (offer.firstCall key) s = .ok .unobserved t := by
-      have noGrant {D R : Type} (store : ReservedStore UInt64 UInt64 String D R) (call : FirstCall)
-          (noneSeen : store.lookupGrantReceipt call.key call.operation call.request s = .ok none t) :
-          recover store call s = .ok .unobserved t := by
-        unfold recover
-        rw [Hydra.WP.EIO.bind_of_ok _ noneSeen]
-        exact Hydra.WP.EIO.pure_eq _ _
-      unfold recovered
-      unfold lookupGrantReceipt at missing
-      cases h : Hydra.Web.Jobsets.NativeWorker.Pool.store pool <;> rw [h] at missing <;> exact noGrant _ _ missing
-    rw [Hydra.WP.EIO.bind_of_ok _ absent]
-    exact Hydra.WP.EIO.pure_eq _ _
+    rw [fixed] at offered; obtain rfl := Except.ok.inj offered
+    unfold advanceGranted; rw [fixed, Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)]
+    dsimp only; unfold recovered; unfold lookupGrantReceipt at missing
+    cases h : Hydra.Web.Jobsets.NativeWorker.Pool.store pool <;> rw [h] at missing <;>
+      simp [recover, Hydra.WP.EIO.bind_of_ok _ missing, Hydra.WP.EIO.pure_eq]
 
 end Hydra.Web.Jobsets.NativeWorker

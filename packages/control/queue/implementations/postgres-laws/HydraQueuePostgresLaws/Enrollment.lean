@@ -14,7 +14,7 @@ import all HydraQueue.DurableQueue.RealizationEnrollment
 import all HydraQueue.DurableQueue.EnrollmentPlacements
 public import HydraFoundationProof.WP
 import all HydraQueuePostgres.Enrollment
-public import HydraQueueLaws.DurableQueue.RegistrationBinding
+public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 
 namespace Hydra.Controller.DurableQueue.PostgresEnrollment
 
@@ -86,40 +86,11 @@ public theorem checkedRealization {read binding limits intent id worker}
         p.claimant = call.request.claimant ∧ p.descriptor = call.request.descriptor := by
   obtain ⟨u, offers, v, _, _, found, placed, fresh, ⟨p, member, name, who, op, claimant, exact⟩, _⟩ :=
     checked ok
-  apply Triple.of_ok placed
-  unfold Entry.offers placements
-  set_option experimental.vcgen true in vcgen
-  · rename_i decoded res hdec heq _
-    cases heq
-    dsimp only [decoded] at hdec
-    cases hutf : String.fromUTF8? intent.evidence <;> rw [hutf] at hdec
-    · cases hdec
-    · rename_i text
-      cases hparse : Lean.Json.parse text <;> simp only [hparse, bind, Except.bind] at hdec
-      · cases hdec
-      · rename_i json
-        cases hobj : json.getObj? <;> simp only [hobj] at hdec
-        · cases hdec
-        · rename_i fields
-          cases hjoint : (fields.contains "jointReport" ||
-              (some intent).any (isJointSelection ·.origin.selection)) <;>
-            simp only [hjoint, Bool.false_eq_true, ↓reduceIte] at hdec
-          · cases hdec_p : (Capacity.Mode.named limits).decodePlacements json <;>
-              simp only [hdec_p, Option.elim] at hdec
-            · cases hdec
-            · rename_i rows
-              cases hcit : RealizationEnrollment.citation json <;>
-                simp only [hcit, pure, Except.pure, Except.ok.injEq] at hdec
-              · cases hdec
-              · rename_i report
-                cases hdec
-                exact ⟨u, text, json, rows, report, found, rfl, hparse, hdec_p, hcit,
-                  RealizationEnrollment.attributed hcit, fresh, p, member, name, who, op, claimant, exact⟩
-          · cases hdec
-            simp at member
-  · rename_i hnil _
-    cases hnil
-    simp at member
+  have nonempty : offers ≠ #[] := by rintro rfl; simp at member
+  obtain ⟨text, json, rows, report, hutf, hparse, hdec_p, hcit, rfl, _⟩ :=
+    EnrollmentPlacements.placements_nonempty_realization nonempty placed
+  exact ⟨u, text, json, rows, report, found, hutf, hparse, hdec_p, hcit,
+    RealizationEnrollment.attributed hcit, fresh, p, member, name, who, op, claimant, exact⟩
 
 /-- A successful evaluation comparison binds the work to this registration
 attempt even when the stored placement was supplied explicitly. -/

@@ -48,34 +48,20 @@ public theorem readRetired_source {r : Retired}
       ledger.journal.managed = some journal ∧
       journal.read r.target.handle.key r.target.handle.dispatch d =
         .ok (some ⟨r.quiet.identity, some r.quiet.evidence⟩) t := by
-  apply Triple.of_ok ok
-  unfold readRetired
-  set_option experimental.vcgen true in vcgen
-  cases ‹_ = WorkerDispatch.Recovery.granted _›
-  cases ‹_ = Authorized.Entry.terminal _ _›
+  apply Triple.of_ok ok; unfold readRetired; set_option experimental.vcgen true in vcgen
+  cases ‹_ = WorkerDispatch.Recovery.granted _›; cases ‹_ = Authorized.Entry.terminal _ _›
   cases ‹_ = some (_ : Recovery.ManagedPermission)›
-  rename_i hrec _ _
-  obtain ⟨_, hrec_eq, hhandle⟩ := (WorkerDispatch.recover_iff _ _ _).mp hrec
+  rename_i hrec _ _; obtain ⟨_, hrec_eq, hhandle⟩ := (WorkerDispatch.recover_iff _ _ _).mp hrec
   have hsame : (handle.dispatch.assignment == r.target.assignment) = true := by
-    cases ‹({ target := _, quiet := _ } : Retired) = r›
-    assumption
-  dsimp only [handle] at hsame
-  rw [hhandle] at hsame
-  cases eq_of_beq hsame
-  cases ‹({ target := _, quiet := _ } : Retired) = r›
-  cases ‹Recovery.Permission›
+    cases ‹({ target := _, quiet := _ } : Retired) = r›; assumption
+  dsimp only [handle] at hsame; rw [hhandle] at hsame; cases eq_of_beq hsame
+  cases ‹({ target := _, quiet := _ } : Retired) = r›; cases ‹Recovery.Permission›
   all_goals try cases (by assumption : false = true)
-  cases ‹Recovery.ManagedPermission›
-  cases ‹_ = t›
-  cases ‹_ = some (_ : String)›
-  have hk := congrArg (·.key) hhandle
-  have hd := congrArg (·.dispatch) hhandle
+  cases ‹Recovery.ManagedPermission›; cases ‹_ = t›; cases ‹_ = some (_ : String)›
+  have hk := congrArg (·.key) hhandle; have hd := congrArg (·.dispatch) hhandle
   dsimp only at hk hd
-  refine ⟨?_, ?_, ?_, ?_, ?_, rfl, ?p1, ?p2, ?p3, ?p4, ?p5, ?p6⟩
-  (case p1 => assumption); (case p2 => assumption); (case p3 => exact hrec_eq)
-  (case p4 => dsimp only [Target.handle]; rwa [← hk, ← hd])
-  (case p5 => assumption)
-  (case p6 => dsimp only [Target.handle]; rwa [← hk, ← hd])
+  exact ⟨_, _, _, _, _, rfl, ‹_›, ‹_›, hrec_eq, by dsimp only [Target.handle]; rwa [← hk, ← hd],
+    ‹_›, by dsimp only [Target.handle]; rwa [← hk, ← hd]⟩
 
 /-- A successful selection actually read the matching retirement and pinned
 the ledger before recovering the result on that exact occurrence. -/
@@ -89,28 +75,19 @@ public theorem selection_recovery {identity assignment output}
       boundary.recoverResult = some recover ∧
       boundary.pinLedger ledger.store.authority.lineage a = .ok () b ∧
       recover identity target.handle b = .ok (some bundle) t := by
-  apply Triple.of_ok ok
-  unfold selection selectionVia joined recoverChecked
+  apply Triple.of_ok ok; unfold selection selectionVia joined recoverChecked
   set_option experimental.vcgen true in vcgen
-  cases ‹_ = t›
-  cases ‹_ = some (_ : Realization.Bundle)›
+  cases ‹_ = t›; cases ‹_ = some (_ : Realization.Bundle)›
   obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj ‹(_, _, _) = (_, _, _)›
-  rename_i hchk _ _ _ _ _ _ _ _ _ _ _
-  unfold checkRetired at hchk
-  split at hchk <;> cases hchk
-  refine ⟨receipt, ?_, bundle, ?_, ?_, ?p1, ‹_ ∧ _›.1, rfl, ‹_ ∧ _›.2, ?p4, ?p2, ?p3⟩
-  (case p1 => assumption); (case p4 => assumption); (case p2 => assumption); (case p3 => assumption)
+  rename_i hchk _ _ _ _ _ _ _ _ _ _ _; unfold checkRetired at hchk; split at hchk <;> cases hchk
+  exact ⟨_, _, _, _, _, ‹_›, ‹_ ∧ _›.1, rfl, ‹_ ∧ _›.2, ‹_›, ‹_›, ‹_›⟩
 
 private theorem guarded {check : IO Unit} {key : String} {act : IO Unit} {before after : World}
     (ok : registry.withRetained key retained (do check; act) before = .ok () after) :
     retained.handle.key = key ∧ Retention.GuardedBy registry key retained
-      (fun a b => ∃ c, check a = .ok () c ∧ act c = .ok () b) before after := by
-  obtain ⟨same, lock, start, a, b, c, d, e, f, g, binding,
-    valid, opened, enter, read, identity, active, roots, table, live, ran, leave⟩ :=
-    Retention.Registry.withRetained_guarded ok
-  obtain ⟨_, _, verify, done⟩ := EIO.bind_ok ran
-  exact ⟨same, lock, start, a, b, c, d, e, f, g, binding,
-    valid, opened, enter, read, identity, active, roots, table, live, ⟨_, verify, done⟩, leave⟩
+      (fun a b => ∃ c, check a = .ok () c ∧ act c = .ok () b) before after :=
+  have ⟨hk, hg⟩ := Retention.Registry.withRetained_guarded ok
+  ⟨hk, hg.map fun _ _ h => by apply Triple.of_ok h; set_option experimental.vcgen true in vcgen; subst_vars; exact ⟨_, ‹_›, ‹_›⟩⟩
 
 
 /-- The two successful routes after capture and the ledger recheck. Record the
@@ -138,67 +115,31 @@ public abbrev Handover (registry : Retention.Registry) (key : String)
           OutputRoot.release directory identity output.outputName output.outputPath registry.client c =
             .ok () b) prepared z))
 
-private structure HandoverWitness (id : Identity) (registry : Retention.Registry)
-    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) (reference : Option ByteArray)
-    (directory : System.FilePath) (verify : IO Unit)
-    (fetch : IO (Recovery.ExecutionIdentity × Authorized.Assignment × Protocol.WorkerControl.Evidence))
-    (retained : Retention.Retained) (s t : World) where
-  identity : Recovery.ExecutionIdentity
-  assignment : Authorized.Assignment
-  output : Protocol.WorkerControl.Evidence
-  u : World
-  random : ByteArray
-  v : World
-  root : PublicationEvidence.Artifact
-  evidence : PublicationEvidence.Receipt
-  w : World
-  x : World
-  y : World
-  z : World
-  selected : fetch s = .ok (identity, assignment, output) u
-  generated : IO.getRandomBytes 16 u = .ok random v
-  captured : PublicationEvidence.captureAt registry.nix registry.client
-    ⟨registry.destination, Lean.Json.compress (Lean.toJson ((random : ByteArray).data.map UInt8.toNat)),
-      registry.storeDir⟩ output.outputPath v = .ok (root, evidence) w
-  first : verify w = .ok () x
-  last : verify z = .ok () t
-  handover : Handover registry (retentionKey id call.key) reference verify directory identity
-    output (Lean.Json.compress (Lean.toJson ((random : ByteArray).data.map UInt8.toNat)))
-    root evidence retained x y z
-
 private theorem via_handover {verify : IO Unit}
     {fetch : IO (Recovery.ExecutionIdentity × Authorized.Assignment × Protocol.WorkerControl.Evidence)}
     {expected : Option PublicationEvidence.Artifact}
     (ok : retainVia id registry call reference (some directory) verify fetch expected s = .ok retained t) :
-    ∃ h : HandoverWitness id registry call reference directory verify fetch retained s t,
-      ∀ artifact, expected = some artifact → artifact = h.root := by
-  apply Triple.of_ok ok
-  unfold retainVia
-  set_option experimental.vcgen true in vcgen
-  all_goals
-    subst_vars
-    have agreedRoot : ∀ artifact, expected = some artifact → artifact = _ := fun _ h => by
-      subst h; exact eq_of_beq (by assumption)
-  · refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?a1, ?a2, ?a3, ?a4, ?a5,
-      .inr ⟨?a6, ?_, .inl ⟨rfl, ?a7⟩, guarded ?a8⟩⟩, ?a_root⟩
-    (case a1 => assumption); (case a2 => assumption); (case a3 => assumption); (case a4 => assumption)
-    (case a6 => assumption); (case a7 => assumption); (case a8 => assumption); (case a5 => assumption)
-    (case a_root => exact agreedRoot)
-  · refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?b1, ?b2, ?b3, ?b4, ?b5,
-      .inr ⟨?b6, ?_, .inr ⟨?_, ?_, ?b_eq, ?b7, ?b8⟩, guarded ?b9⟩⟩, ?b_root⟩
-    (case b_eq => rfl)
-    (case b1 => assumption); (case b2 => assumption); (case b3 => assumption); (case b4 => assumption)
-    (case b6 => assumption); (case b7 => assumption); (case b8 => assumption); (case b9 => assumption)
-    (case b5 => assumption); (case b_root => exact agreedRoot)
-  · simp only [Bool.not_eq_true] at *
-    subst_vars
-    rename_i hcomb _ _ _ _ _ _ _ _
-    obtain ⟨agreed, rfl⟩ := Bool.and_eq_true_iff.mp hcomb
-    refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?c1, ?c2, ?c3, ?c4, ?c5,
-      .inl ⟨?c6, ?cbytes, ?ca, ?cb, ?c7, fun r hr => by subst hr; simpa using agreed, ?c8, ?c9⟩⟩, ?c_root⟩
-    (case c1 => assumption); (case c2 => assumption); (case c3 => assumption); (case c4 => assumption)
-    (case c6 => assumption); (case c7 => assumption); (case c8 => assumption); (case c9 => assumption)
-    (case c5 => assumption); (case c_root => exact agreedRoot)
+    ∃ identity assignment output u random v root evidence w x y z,
+      let tag := Lean.Json.compress (Lean.toJson ((random : ByteArray).data.map UInt8.toNat))
+      fetch s = .ok (identity, assignment, output) u ∧
+      IO.getRandomBytes 16 u = .ok random v ∧
+      PublicationEvidence.captureAt registry.nix registry.client
+        ⟨registry.destination, tag, registry.storeDir⟩ output.outputPath v = .ok (root, evidence) w ∧
+      verify w = .ok () x ∧ verify z = .ok () t ∧
+      (∀ artifact, expected = some artifact → artifact = root) ∧
+      Handover registry (retentionKey id call.key) reference verify directory identity
+        output tag root evidence retained x y z := by
+  apply Triple.of_ok ok; unfold retainVia; set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  · exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›,
+      fun _ h => by subst h; exact eq_of_beq ‹_›, .inr ⟨‹_›, _, .inl ⟨rfl, ‹_›⟩, guarded ‹_›⟩⟩
+  · exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›,
+      fun _ h => by subst h; exact eq_of_beq ‹_›, .inr ⟨‹_›, _, .inr ⟨_, _, rfl, ‹_›, ‹_›⟩, guarded ‹_›⟩⟩
+  · simp only [Bool.not_eq_true] at *; subst_vars
+    obtain ⟨agreed, rfl⟩ := Bool.and_eq_true_iff.mp (by assumption : (_ && _) = true)
+    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›,
+      fun _ h => by subst h; exact eq_of_beq ‹_›,
+      .inl ⟨‹_›, _, _, _, ‹_›, fun r hr => by subst hr; simpa using agreed, ‹_›, ‹_›⟩⟩
 
 /-- A protected handover checks the joined selection before either route.
 A missing provisional root requires a live read of the existing binding.
@@ -217,9 +158,8 @@ public theorem retain_handover
       ledger.verify w = .ok () x ∧ ledger.verify z = .ok () t ∧
       Handover registry key reference ledger.verify directory identity output tag root evidence retained x y z := by
   unfold retain at ok
-  obtain ⟨h, _⟩ := via_handover ok
-  exact ⟨h.identity, h.assignment, h.output, h.u, h.random, h.v, h.root, h.evidence, h.w, h.x,
-    h.y, h.z, h.selected, h.generated, h.captured, h.first, h.last, h.handover⟩
+  obtain ⟨id', assn, out, u, rnd, v, root, ev, w, x, y, z, sel, gen, cap, first, last, _, handover⟩ := via_handover ok
+  exact ⟨id', assn, out, u, rnd, v, root, ev, w, x, y, z, sel, gen, cap, first, last, handover⟩
 
 variable {target : Target} {quiet : Recovery.Quiescence}
   {recover : Recovery.ExecutionIdentity → Control.DispatchHandle → IO (Option Realization.Bundle)}
@@ -254,29 +194,22 @@ private theorem originalFetch_iff {identity assignment} :
     originalFetch target quiet recover registry s = .ok (identity, assignment, output) t ↔
       identity = quiet.identity ∧ assignment = target.assignment ∧
         OriginalSelection target quiet recover registry output s t := by
-  unfold originalFetch selectionVia
-  constructor
-  · intro ok
-    apply Triple.of_ok ok
-    set_option experimental.vcgen true in vcgen <;>
-      obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj ‹(_, _, _) = (_, _, _)›
+  unfold originalFetch selectionVia; refine ⟨fun ok => ?_, ?_⟩
+  · apply Triple.of_ok ok
+    set_option experimental.vcgen true in vcgen <;> obtain ⟨rfl, rfl, rfl⟩ := Prod.mk.inj ‹(_, _, _) = (_, _, _)›
     · rfl
     · rfl
-    · cases ‹_ = t›
-      cases ‹_ = some (_ : Realization.Bundle)›
-      have hres : (target.reservation.domain == "hydra_resource_reserved" &&
-        target.reservation.history.length == 64) = true := by assumption
-      obtain ⟨domain, length⟩ := Bool.and_eq_true_iff.mp hres
-      refine ⟨eq_of_beq domain, eq_of_beq length, ?_, ?_, ?_, ?p1, ?p2, ?p3, ?p4⟩
-      (case p1 => assumption); (case p2 => assumption); (case p3 => assumption); (case p4 => assumption)
+    · cases ‹_ = t›; cases ‹_ = some (_ : Realization.Bundle)›
+      obtain ⟨domain, length⟩ := Bool.and_eq_true_iff.mp
+        (by assumption : (target.reservation.domain == "hydra_resource_reserved" &&
+          target.reservation.history.length == 64) = true)
+      exact ⟨eq_of_beq domain, eq_of_beq length, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›⟩
   · rintro ⟨rfl, rfl, domain, length, descriptor, work, bundle, parsed, got, evidence, matched⟩
     simp only [domain, length, beq_self_eq_true, Bool.true_and, ↓reduceIte, parsed]
-    refine (EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq, EIO.pure_eq])).trans ?_
-    refine (EIO.bind_of_ok (a := (quiet.identity, target.assignment, bundle)) (t := t) _ ?_).trans ?_
-    · rw [EIO.bind_of_ok _ got]
-      exact EIO.pure_eq (quiet.identity, target.assignment, bundle) t
-    · simp only [evidence, matched, ↓reduceIte]
-      exact EIO.pure_eq _ t
+    refine (EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq, EIO.pure_eq])).trans <|
+      (EIO.bind_of_ok (a := (quiet.identity, target.assignment, bundle)) (t := t) _
+        (by rw [EIO.bind_of_ok _ got]; exact EIO.pure_eq _ t)).trans ?_
+    simp only [evidence, matched, ↓reduceIte]; exact EIO.pure_eq _ t
 
 /-- Concrete calls up to and including the source capture. The registry
 lookup precedes recovery and does not by itself establish a live root. -/
@@ -317,12 +250,13 @@ public theorem retainOriginal_handover
       verify z = .ok () t := by
   obtain ⟨reference, a, found, _⟩ := EIO.bind_ok ok
   rw [after_lookup found] at ok
-  obtain ⟨h, eq⟩ := via_handover ok
-  obtain ⟨hid, _, picked⟩ := originalFetch_iff.mp h.selected
+  obtain ⟨identity, assignment, output, u, random, v, root, evidence, w, x, y, z,
+    sel, gen, cap, first, last, eq, handover⟩ := via_handover ok
+  obtain ⟨hid, _, picked⟩ := originalFetch_iff.mp sel
   have hroot := eq expected rfl
-  refine ⟨reference, h.output, _, h.evidence, h.w, h.x, h.y, h.z,
-    ⟨a, h.u, h.random, h.v, found, picked, h.generated, rfl, by rw [hroot]; exact h.captured⟩,
-    h.first, by rw [← hid, hroot]; exact h.handover, h.last⟩
+  refine ⟨reference, output, _, evidence, w, x, y, z,
+    ⟨a, u, random, v, found, picked, gen, rfl, by rw [hroot]; exact cap⟩,
+    first, by rw [← hid, hroot]; exact handover, last⟩
 
 variable {tag : String} {root : PublicationEvidence.Artifact} {evidence : PublicationEvidence.Receipt}
   {a u v w x y : World} {random : ByteArray}
@@ -338,12 +272,9 @@ public theorem retainOriginal_capture_error {e : IO.Error}
       ⟨registry.destination, Lean.Json.compress (Lean.toJson (random.data.map UInt8.toNat)), registry.storeDir⟩
       output.outputPath v = .error e w) :
     retainOriginal target quiet recover verify registry directory expected s = .error e w := by
-  rw [after_lookup found]
-  unfold retainVia
-  rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
-  dsimp only
-  rw [EIO.bind_of_ok _ generated]
-  exact EIO.bind_of_error _ failed
+  rw [after_lookup found]; unfold retainVia
+  rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]; dsimp only
+  rw [EIO.bind_of_ok _ generated]; exact EIO.bind_of_error _ failed
 
 /-- Even a same-path change in the NAR hash or size stops at the end
 of capture, before the ledger recheck, registry installation or release. -/
@@ -353,10 +284,8 @@ public theorem retainOriginal_mismatch
     retainOriginal target quiet recover verify registry directory expected s =
       .error (IO.userError "named source differs from terminal artifact") w := by
   obtain ⟨a, u, r, v, found, picked, gen, rfl, cap⟩ := captured
-  rw [after_lookup found]
-  unfold retainVia
-  rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
-  dsimp only
+  rw [after_lookup found]; unfold retainVia
+  rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]; dsimp only
   rw [EIO.bind_of_ok _ gen, EIO.bind_of_ok _ cap]
   have ne : (expected == root) = false := by simp [changed]
   simp only [Option.all_some, ne, Bool.false_eq_true, ↓reduceIte]
@@ -373,15 +302,12 @@ public theorem retainOriginal_unprotected
     retainOriginal target quiet recover verify registry directory expected s =
       .error (IO.userError "missing provisional root before retention") t := by
   obtain ⟨a, u, r, v, found, picked, gen, rfl, cap⟩ := captured
-  rw [after_lookup found]
-  unfold retainVia
-  rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]
-  dsimp only
+  rw [after_lookup found]; unfold retainVia
+  rw [EIO.bind_of_ok _ (originalFetch_iff.mpr ⟨rfl, rfl, picked⟩)]; dsimp only
   rw [EIO.bind_of_ok _ gen, EIO.bind_of_ok _ cap]
   simp only [Option.all_some, beq_self_eq_true, ↓reduceIte]
   rw [EIO.bind_of_ok _ verified, EIO.bind_of_ok _ gone]
   simp only [Bool.false_eq_true, ↓reduceIte]
-  rw [EIO.bind_of_ok _ missing]
-  exact EIO.bind_of_error _ (EIO.throw_eq _ t)
+  rw [EIO.bind_of_ok _ missing]; exact EIO.bind_of_error _ (EIO.throw_eq _ t)
 
 end Hydra.Controller.NamedRetention

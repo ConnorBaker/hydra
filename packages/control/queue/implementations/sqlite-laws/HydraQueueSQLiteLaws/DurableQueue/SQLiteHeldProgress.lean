@@ -38,14 +38,16 @@ private theorem anchor_token {s t : World} {a : String} {key : Key × UInt64}
     (ok : decodeAnchor a s = .ok key t) : s = t := by
   have step {x : String} {v : UInt64} {b c : World} (h : Hydra.Sql.decodeUInt64 x b = .ok v c) : b = c := by
     obtain ⟨_, eq⟩ := Hydra.Sql.decodeUInt64_eq_ofExcept x; rw [eq] at h; exact (IO.ofExcept_ok h).2
-  unfold decodeAnchor at ok; generalize a.splitOn ":" = xs at ok
-  match xs with
+  apply Triple.of_ok ok
+  unfold decodeAnchor
+  match hxs : a.splitOn ":" with
   | [_, _, _] =>
-    dsimp only at ok
-    obtain ⟨_, _, a, ok⟩ := EIO.bind_ok ok; obtain ⟨_, _, b, ok⟩ := EIO.bind_ok ok
-    obtain ⟨_, _, c, ok⟩ := EIO.bind_ok ok
-    exact (step a).trans ((step b).trans ((step c).trans (EIO.pure_ok ok).2))
-  | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ => exact (EIO.throw_ok_absurd (by exact ok)).elim
+    set_option experimental.vcgen true in
+    vcgen
+    subst_vars
+    exact (step ‹_›).trans ((step ‹_›).trans (step ‹_›))
+  | [] | [_] | [_, _] | _ :: _ :: _ :: _ :: _ =>
+    set_option experimental.vcgen true in vcgen
 
 /-- With a request still held in range at each upper-bound observation,
 a successful call first tries the retained suffix. An empty suffix causes a
@@ -131,15 +133,11 @@ public theorem held_progress
             out n = page id bottom (limit n) (fresh n) ∧ hit ∈ fresh n))) →
     ∃ i ≤ bound, ∃ g ∈ rows i,
       g.call.key = target.call.key ∧ g.call.operation = target.call.operation := by
-  intro hit request out bound calls
-  by_contra missing
-  have absent (i : Nat) (h : i ≤ bound) : hit ∉ out i := by
-    intro mem
-    obtain ⟨g, listed, eq⟩ := List.mem_map.mp mem
-    exact missing ⟨i, h, g, Array.mem_toList_iff.mp listed, distinguish g eq⟩
-  have supplied (n : Nat) (h : n ≤ bound) :=
-    calls n h (fun i hi => absent i (hi.le.trans h))
-  -- Pad beyond the finite budget. No extra database operations are postulated.
+  intro hit request out bound calls; by_contra missing
+  have absent (i : Nat) (h : i ≤ bound) : hit ∉ out i := fun mem =>
+    let ⟨g, listed, eq⟩ := List.mem_map.mp mem
+    missing ⟨i, h, g, Array.mem_toList_iff.mp listed, distinguish g eq⟩
+  have supplied (n : Nat) (h : n ≤ bound) := calls n h (fun i hi => absent i (hi.le.trans h))
   let pos (n : Nat) := if n ≤ bound + 1 then key (anchor n) else hit
   let eligible (n : Nat) := request ≤ (cut n).toNat ∨ bound + 1 < n
   let old (n : Nat) := if n ≤ bound then suffix n else [hit]
@@ -154,10 +152,9 @@ public theorem held_progress
        (p = [] ∧ eligible (n + 1) ∧ hit ∈ newRows n ∧ result n = page id bottom (size n) (newRows n))) := by
     by_cases h : n ≤ bound
     · obtain ⟨positive, _, _, _, fields, saved, s, t, call, prior, restart⟩ := supplied n h
-      obtain ⟨v, rs, through, read, stored, branch⟩ := held_step (fun v q w empty observed => by
-        obtain ⟨r, rfl, mem, greatest, _⟩ := restart v q w empty observed
-        exact ⟨r, rfl, UInt64.le_iff_toNat_le.mpr
-          ((UInt64.le_iff_toNat_le.mp fromLo).trans (greatest.2 mem))⟩) fields call
+      obtain ⟨v, rs, through, read, stored, branch⟩ := held_step (fun v q w empty observed =>
+        let ⟨r, hr, mem, greatest, _⟩ := restart v q w empty observed
+        ⟨r, hr, UInt64.le_iff_toNat_le.mpr ((UInt64.le_iff_toNat_le.mp fromLo).trans (greatest.2 mem))⟩) fields call
       obtain ⟨exactRows, held⟩ := prior rs v read
       have moves (someRows : out n ≠ []) :
           key (anchor (n + 1)) = advance id (key (anchor n)) (out n) ∧ cut (n + 1) = through := by
@@ -171,22 +168,18 @@ public theorem held_progress
         show ¬bound + 1 < n + 1 by omega, or_false, ↓reduceIte]
       refine ⟨fun hn => (moves hn).1, held, ?_⟩
       rcases branch with ⟨nonzero, same, rfl, _⟩ | ⟨rfl, w, observed, _, got⟩
-      · subst rs
-        have someRows : out n ≠ [] := by simpa [out] using nonzero
+      · subst rs; have someRows : out n ≠ [] := by simpa [out] using nonzero
         exact .inl ⟨exactRows, exactRows ▸ someRows, by rw [(moves someRows).2]; exact id⟩
-      · obtain ⟨_, eq, mem, greatest, ready⟩ := restart _ _ _ read observed
-        cases eq
+      · obtain ⟨_, eq, mem, greatest, ready⟩ := restart _ _ _ read observed; cases eq
         obtain ⟨equal, present⟩ := ready got
         have someRows : out n ≠ [] := by
           rw [equal]
-          have mem : hit ∈ pending id bottom (fresh n) :=
-            List.mem_filter.mpr ⟨present, decide_eq_true low⟩
+          have mem : hit ∈ pending id bottom (fresh n) := List.mem_filter.mpr ⟨present, decide_eq_true low⟩
           simp only [ne_eq, page, List.take_eq_nil_iff, Nat.ne_of_gt positive, false_or]
           exact fun h => by rw [h] at mem; contradiction
         exact .inr ⟨exactRows.symm, by rw [(moves someRows).2]; exact greatest.2 mem, present, equal⟩
     · have later : pos (n + 1) = hit := by simp [pos, h]
-      simp only [old, newRows, size, result, h, ↓reduceIte, later]
-      refine ⟨by simp [advance], by simp, ?_⟩
+      simp only [old, newRows, size, result, h, ↓reduceIte, later]; refine ⟨by simp [advance], by simp, ?_⟩
       by_cases lt : pos n < hit
       · left; simp [page, pending, lt, eligible, show bound + 1 < n + 1 by omega]
       · right; simp [page, pending, lt, show bottom < hit from low, eligible, show bound + 1 < n + 1 by omega]
@@ -201,10 +194,7 @@ public theorem held_progress
   have hpos : ∀ n, 0 < size n := fun n => by unfold size; split <;> [exact (supplied n ‹_›).1; decide]
   let oldSweep : Sweep K := ⟨possible, old, pos, size,
     fun n k h => hbound n k (List.mem_append_left _ h), fun n => (hord n).1, hpos,
-    fun n h => by
-      rcases (casesAt n).2.2 with ⟨eq, _⟩ | ⟨_, _⟩
-      · rw [← eq] at h ⊢; exact (casesAt n).1 h
-      · contradiction⟩
+    fun n h => by rcases (casesAt n).2.2 with ⟨eq, _⟩ | ⟨_, _⟩; rw [← eq] at h ⊢; exact (casesAt n).1 h; contradiction⟩
   obtain ⟨n, _, empty, prior, _⟩ := coverage_at_finite_cut oldSweep.possible oldSweep.visible
     oldSweep.cursor oldSweep.limit oldSweep.bounded oldSweep.ordered oldSweep.positive oldSweep.step
   have restart : eligible (n + 1) ∧ hit ∈ newRows n ∧ result n = page id bottom (size n) (newRows n) := by
@@ -223,20 +213,13 @@ public theorem held_progress
   let nextSweep : Sweep K := ⟨possible, nextRows, nextPos, fun i => size (n + i),
     (by intro i k h; cases i <;> [exact hbound n k (List.mem_append_right _ h);
       exact hbound (n + _ + 1) k (List.mem_append_left _ h)]),
-    (by intro i; cases i <;> [exact (hord n).2; exact (hord (n + _ + 1)).1]),
-    (fun i => hpos _),
-    (by
-      intro i h
-      have move := (casesAt (n + i)).1 (by rw [returned i h]; exact h)
-      rw [returned i h] at move
-      obtain ⟨k, last⟩ := Option.ne_none_iff_exists'.mp
-        (mt List.getLast?_eq_none_iff.mp (show nextPage i ≠ [] from h))
-      change pos (n + i + 1) = advance id (nextPos i) (nextPage i)
-      rw [move]; simp [advance, last])⟩
-  obtain ⟨l, m, stop, before, _, found, beforeBound⟩ := Sweep.held_revisit oldSweep nextSweep hit low (by
-    intro i h; cases i <;> [exact restart.2.1; exact (casesAt _).2.1 (above _) h])
-  have : l = n := le_antisymm
-    (le_of_not_gt fun lt => before n lt empty) (le_of_not_gt fun lt => prior l lt stop)
+    (by intro i; cases i <;> [exact (hord n).2; exact (hord (n + _ + 1)).1]), fun _ => hpos _,
+    (by intro i h; have move := (casesAt (n + i)).1 (by rw [returned i h]; exact h); rw [returned i h] at move
+        obtain ⟨k, last⟩ := Option.ne_none_iff_exists'.mp (mt List.getLast?_eq_none_iff.mp (show nextPage i ≠ [] from h))
+        change pos (n + i + 1) = advance id (nextPos i) (nextPage i); rw [move]; simp [advance, last])⟩
+  obtain ⟨l, m, stop, before, _, found, beforeBound⟩ := Sweep.held_revisit oldSweep nextSweep hit low fun i h => by
+    cases i <;> [exact restart.2.1; exact (casesAt _).2.1 (above _) h]
+  have : l = n := le_antisymm (le_of_not_gt fun lt => before n lt empty) (le_of_not_gt fun lt => prior l lt stop)
   subst l
   have h : n + m ≤ bound := by simpa [oldSweep, nextSweep, pos, bound] using beforeBound
   have ne : nextPage m ≠ [] := fun h0 => by rw [show nextSweep.rows m = [] from h0] at found; contradiction

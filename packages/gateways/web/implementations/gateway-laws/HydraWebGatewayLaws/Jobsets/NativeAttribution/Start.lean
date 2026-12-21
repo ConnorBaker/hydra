@@ -29,22 +29,17 @@ private theorem started {run : DurableReceipt}
     (first : (session run ev).observe s = .ok (.ok .registered) t)
     (done : (session run ev).coordinate reg limit polling callback s = .ok (.ok marker) u) :
     ∃ r v, polling.cancelled t = .ok false r ∧ ev.start r = .ok () v := by
-  simp only [session] at first done
-  unfold DurableEvaluator.coordinate at done
+  simp only [session, DurableEvaluator.coordinate] at first done
   obtain ⟨obs, w, hobs, next⟩ := Hydra.WP.ExceptT.bind_ok done
-  have hobs' := Hydra.WP.ExceptT.lift_ok_iff.mp hobs
-  rw [first] at hobs'
-  obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hobs'
+  obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj (first.symm.trans (Hydra.WP.ExceptT.lift_ok_iff.mp hobs))
   dsimp only at next
   obtain ⟨cancel, r, hcancel, rest⟩ := Hydra.WP.ExceptT.bind_ok next
   have check := Hydra.WP.ExceptT.lift_ok_iff.mp hcancel
   cases cancel
   · obtain ⟨_, v, hcall, _⟩ := Hydra.WP.ExceptT.bind_ok rest
     exact ⟨r, v, check, Hydra.WP.ExceptT.lift_ok_iff.mp hcall⟩
-  · exfalso
-    simp only [↓reduceIte] at rest
+  · exfalso; simp only [↓reduceIte] at rest
     obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok rest
-    change (pure (Except.error _) : IO _) r = _ at hthrow
     cases (Hydra.WP.EIO.pure_ok hthrow).1
 
 variable {run : DurableReceipt} {attached : Session ByteArray} {s t : Token}
@@ -58,8 +53,7 @@ private theorem retained_key {profile executable}
   obtain ⟨_, _, _, read⟩ := Hydra.WP.EIO.bind_ok read
   obtain ⟨⟨_, _⟩, _, _, read⟩ := Hydra.WP.EIO.bind_ok read
   obtain ⟨hprof, _⟩ := Hydra.WP.EIO.pure_ok read
-  cases hprof
-  exact ⟨rfl, rfl⟩
+  cases hprof; exact ⟨rfl, rfl⟩
 
 private theorem connected_start {route : RemoteEvaluator} {budget encode}
     {u v w : Token} {reg polling callback marker limit}
@@ -79,40 +73,27 @@ private theorem connected_start {route : RemoteEvaluator} {budget encode}
       polling.cancelled v = .ok false y ∧
       endpoint.start ⟨run.attempt, run.binding.producer.profile⟩ run.binding.producer.journalSource
         operation y = .ok (.ok result) z := by
+  open Hydra.WP Std.WP in
   simp only [resolver, journalResolver, accepts, Bool.and_eq_true, beq_iff_eq] at available
-  simp only [resolver, journalResolver] at connected
-  split at connected
-  case isFalse => exact (Hydra.WP.EIO.throw_bind_ok_absurd connected).elim
-  cases op : run.binding.producer.operation <;> rw [op] at connected
-  · exact (Hydra.WP.EIO.throw_ok_absurd connected).elim
-  obtain ⟨⟨profile, executable⟩, _, prof, rest⟩ := Hydra.WP.EIO.bind_ok connected
-  obtain ⟨⟨alternate, source⟩, _, binding, last⟩ := Hydra.WP.EIO.bind_ok rest
-  split at last
-  case isFalse => exact (Hydra.WP.EIO.throw_bind_ok_absurd last).elim
-  rename_i valid
-  simp only [Bool.and_eq_true, beq_iff_eq] at valid
-  have launch : profile.launchBinding executable = .ok (alternate, run.binding.producer.journalSource) := by
-    rw [← valid.1]
-    exact (Hydra.WP.IO.ofExcept_ok binding).1
-  obtain ⟨endpoint, w1, resolved, tail⟩ := Hydra.WP.EIO.bind_ok last
-  dsimp only [Option.mapM] at tail
-  simp only [pure_bind] at tail
-  obtain ⟨hatt, rfl⟩ := Hydra.WP.EIO.pure_ok tail
-  subst attached
-  obtain ⟨y, z, checked, launched⟩ := started first done
-  simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at launched
-  obtain ⟨result, w2, invoked, ok⟩ := Hydra.WP.EIO.bind_ok launched
-  cases result with
-  | error => exact (Hydra.WP.EIO.throw_ok_absurd ok).elim
-  | ok admission =>
-    obtain ⟨hadm, hw2⟩ := Hydra.WP.EIO.pure_ok ok
-    cases hadm
-    rw [hw2] at invoked
-    refine ⟨rfl, rfl, available.1.2,
-      ⟨profile, executable, alternate, (retained_key prof).1, (retained_key prof).2, valid.2, launch⟩,
-      _, endpoint, _, y, z, admission, rfl, resolved, checked, ?_⟩
-    rw [← (retained_key prof).1]
-    exact invoked
+  apply Triple.of_ok connected
+  simp only [resolver, journalResolver, Option.mapM]
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · rfl
+  · rfl
+  · exact available.1.2
+  · simp_all only [Bool.and_eq_true, beq_iff_eq, true_and]
+    have hprof := retained_key ‹retainedProfile run s = _›
+    exact ⟨_, _, _, hprof.1, hprof.2, by simp_all, by simp_all; exact ‹Profiles.Profile.launchBinding _ _ = _›⟩
+  · have hprof := retained_key ‹retainedProfile run s = _›
+    obtain ⟨y, z, checked, launched⟩ := started first done
+    simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at launched
+    obtain ⟨result, _, invoked, ok⟩ := Hydra.WP.EIO.bind_ok launched
+    cases result with
+    | error => exact (Hydra.WP.EIO.throw_ok_absurd ok).elim
+    | ok admission =>
+      obtain ⟨_, hw⟩ := Hydra.WP.EIO.pure_ok ok; rw [hw] at invoked
+      exact ⟨_, _, _, y, z, admission, ‹run.binding.producer.operation = _›,
+        ‹EvaluationAdmission.endpointFor _ _ _ _ = _›, checked, by rw [← hprof.1]; exact invoked⟩
 
 local notation "Raw" => JobsetRunRegistry.Run ByteArray ByteArray
 local notation "Port" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
@@ -168,19 +149,14 @@ public theorem registered_start {front : Jobset.Service} {initial replacement : 
           endpoint.start ⟨raw.attempt, run.binding.producer.profile⟩ run.binding.producer.journalSource
             operation y = .ok (.ok result) z := by
   obtain ⟨_, _, parsed, accepted⟩ := submit_registered_iff.mp submitted
-  rw [decoded] at parsed
-  cases parsed
-  obtain ⟨valid, call⟩ := registration_iff.mp accepted
-  rw [start] at call
+  rw [decoded] at parsed; cases parsed
+  obtain ⟨valid, call⟩ := registration_iff.mp accepted; rw [start] at call
   obtain ⟨receipt, x, registered, number, woke⟩ := (registered_iff valid).mp call
   obtain ⟨raw, recorded, matched⟩ := register_recorded uses registered
   have hit := protected_page serving (covered _ _ recorded)
-  rw [← matched.attempt, number] at hit
-  rw [hit] at page
-  have exactPage := singleton opened matched page
-  cases read.symm.trans exactPage
-  simp only [Array.mem_singleton] at picked
-  subst run
+  rw [← matched.attempt, number] at hit; rw [hit] at page
+  cases read.symm.trans (singleton opened matched page)
+  simp only [Array.mem_singleton] at picked; subst run
   obtain ⟨route, one, available, connection⟩ := ScheduledRead.unique connected
   obtain ⟨same, source, authority, profile, op, endpoint, m, y, z, result, operation,
     resolved, checked, invoked⟩ := connected_start available connection first done
@@ -190,10 +166,7 @@ public theorem registered_start {front : Jobset.Service} {initial replacement : 
   refine ⟨raw, x, recorded, project, identity, requested, matched, woke, number, rfl,
     Option.isNone_iff_eq_none.mp available.1.1, same, source, route, ?_, authority,
     profile, op, endpoint, m, y, z, result, operation, resolved, checked, invoked⟩
-  convert one using 2
-  funext r
-  apply Bool.eq_iff_iff.mpr
-  simp [resolver, journalResolver, accepts, authority, operation, available.1.1]
-  exact eq_comm
+  convert one using 2; funext r; apply Bool.eq_iff_iff.mpr
+  simp [resolver, journalResolver, accepts, authority, operation, available.1.1]; exact eq_comm
 
 end Hydra.Web.Jobsets.NativeAttribution

@@ -1,6 +1,6 @@
 module
 
-public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Runtime
+public import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
 public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 public import HydraEvaluationLaws.ReportRanges.Reader
 public import HydraEvaluation.IetsJournal.Reader
@@ -38,24 +38,15 @@ local notation "Polled" => Remote.Progress ByteArray Event IetsJournal.TerminalO
 variable {raw : Raw} {cursor : Cursor} {report : ByteArray} {event : Event}
   {s t : Hydra.WP.World}
 
-private theorem singleton {α β : Type} (f : α → IO β) (a : α) :
-    Array.mapM f #[a] = (do let b ← f a; pure #[b]) := by
-  simp [Array.mapM, Array.mapM.map]
-
 private theorem decoded {actual : Attempt} {source : ByteArray}
     (read : raw.readPage cursor.attempt cursor.next 1 s = .ok (.page
       ⟨actual, source, cursor.next, #[⟨cursor.next, report⟩], none⟩) t)
     (parsed : IetsJournal.decodeReport report = .ok event) :
     (IetsJournal.reader raw).readPage cursor.attempt cursor.next 1 s = .ok (.page
       ⟨actual, source, cursor.next, #[⟨cursor.next, event⟩], none⟩) t := by
-  simp only [IetsJournal.reader, IetsJournal.readWith, IetsJournal.payloadDecoder,
-    Remote.PayloadDecoder.reader]
-  erw [EIO.bind_of_ok _ read]
-  dsimp only
-  simp only [singleton, parsed, Except.mapError, bind_assoc, Option.mapM]
-  erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩), EIO.bind_of_ok _ (EIO.pure_eq _ t),
-    EIO.bind_of_ok _ (EIO.pure_eq _ t), EIO.bind_of_ok _ (EIO.pure_eq _ t)]
-  exact EIO.pure_eq _ t
+  dsimp only [IetsJournal.reader, IetsJournal.readWith, IetsJournal.payloadDecoder, Remote.PayloadDecoder.reader]
+  rw [EIO.bind_of_ok _ read]; simp [parsed, Except.mapError, Option.mapM]
+  apply Triple.ok_of; set_option experimental.vcgen true in vcgen <;> grind
 
 private theorem accepted
     (opened : cursor.terminal = none) :
@@ -75,17 +66,15 @@ private theorem open_poll
   have fresh : Remote.pollFresh (IetsJournal.reader raw) cursor.attempt cursor.source
       cursor.next cursor.terminal 1 s = .ok (.ok
         ⟨cursor.attempt, cursor.source, cursor.next, #[⟨cursor.next, event⟩], none⟩) t := by
-    simp only [Remote.pollFresh, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
-    erw [EIO.bind_of_ok _ (decoded read parsed)]
-    simp [accepted (event := event) opened]
-    exact EIO.pure_eq _ t
-  have incomplete : cursor.outcome = none := by
-    simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, opened]
+    dsimp only [Remote.pollFresh]
+    simp only [show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+    rw [EIO.bind_of_ok _ (decoded read parsed)]; simp [accepted (event := event) opened]
+    apply Triple.ok_of; set_option experimental.vcgen true in (vcgen; rfl)
+  have incomplete : cursor.outcome = none := by simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, opened]
+  apply Triple.ok_of
   simp only [Remote.poll, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
     incomplete, Option.isSome_none]
-  erw [EIO.bind_of_ok _ fresh]
-  simp
-  exact EIO.pure_eq _ t
+  set_option experimental.vcgen true in vcgen <;> grind
 
 open Hydra.Evaluator.ReportRanges
 open Hydra.Evaluator.Remote.PageHistory (Snapshot Applied)
@@ -118,13 +107,11 @@ public theorem OpenPull.poll (pull : OpenPull start journal authority raw cursor
   obtain ⟨_, r, _, _, _, _, _, _, _, _, page, _, attempt, ordinal, wire, store, ok, read, unmarked⟩ := pull
   obtain ⟨_, snap, legal, applied, source, prefixRows, _, eq⟩ :=
     protected_pull covered (r := r) (by rw [ordinal]; exact stored) wire store ok
-  rw [attempt, ordinal] at eq
-  cases eq
+  rw [attempt, ordinal] at eq; cases eq
   have empty : snap.outcome = none := by simpa [Snapshot.terminal] using unmarked
   rw [show snap.terminal = none by simp [Snapshot.terminal, empty]] at read
-  refine ⟨⟨snap, legal, applied, source, prefixRows, empty⟩,
-    _, open_poll read parsed opened, rfl, ?_, rfl, rfl⟩
-  simp [Remote.Cursor.next]
+  exact ⟨⟨snap, legal, applied, source, prefixRows, empty⟩, _, open_poll read parsed opened, rfl,
+    by simp [Remote.Cursor.next], rfl, rfl⟩
 
 variable {Id Input Provenance Evidence : Type}
 local notation "Page" => Progress ByteArray Id Input Provenance String Evidence
@@ -151,17 +138,12 @@ private theorem unanswered_offer :
   rcases lost with ⟨earlier, row, later, z, next, _, split, index, _, _, previous, _, appended, _⟩
   change [⟨prior.cursor.next, event⟩] = earlier ++ row :: later at split
   rcases List.append_eq_singleton_iff.mp split.symm with ⟨rfl, h⟩ | ⟨_, h⟩
-  · cases h
-    have e : (prior.table, ([] : List (Item Evidence))) = z := Option.some.inj previous
-    subst z
-    refine ⟨index.symm, ?_⟩
-    unfold appendRow at appended
-    cases sel : Core.selectRow observeJob prior.cursor.attempt prior.table
-        ⟨prior.cursor.next, interpret event⟩ with
-    | error err => simp [sel, Except.toOption] at appended
+  · cases h; have e : (prior.table, ([] : List (Item Evidence))) = z := Option.some.inj previous; subst z
+    refine ⟨index.symm, ?_⟩; unfold appendRow at appended
+    cases sel : Core.selectRow observeJob prior.cursor.attempt prior.table ⟨prior.cursor.next, interpret event⟩ with
+    | error => simp [sel, Except.toOption] at appended
     | ok val =>
-      obtain ⟨table, selected⟩ := val
-      simp [sel, Except.toOption] at appended
+      obtain ⟨table, selected⟩ := val; simp [sel, Except.toOption] at appended
       have mem : item ∈ requests (choose rules) make selected := by rw [appended.2]; simp
       cases selected with
       | none => contradiction
@@ -186,14 +168,8 @@ public theorem receipt_at {Selection : Type}
   | @push prior u v w last k earlier registered returned ih =>
     obtain ⟨tail, eq⟩ := prefixRows
     cases tail using List.reverseRecOn with
-    | nil =>
-      rw [List.append_nil] at eq
-      obtain ⟨rfl, same⟩ := List.append_inj' eq rfl
-      cases same
-      exact ⟨u, v, w, earlier, registered, returned⟩
-    | append_singleton rest final =>
-      rw [← List.append_assoc] at eq
-      exact ih ⟨rest, List.append_inj_left' eq rfl⟩
+    | nil => rw [List.append_nil] at eq; obtain ⟨rfl, same⟩ := List.append_inj' eq rfl; cases same; exact ⟨u, v, w, earlier, registered, returned⟩
+    | append_singleton rest final => rw [← List.append_assoc] at eq; exact ih ⟨rest, List.append_inj_left' eq rfl⟩
 
 variable [DecidableEq Evidence]
 
@@ -253,33 +229,19 @@ public theorem recover {u x v y : Hydra.WP.World} {retry : Raw} {other : Writer}
   unfold step at failed ok
   obtain ⟨progress, token, pairs, item, rest, actual, lost⟩ :=
     step_lost _ interpret _ _ _ _ (choose rules) _ _ _ _ failed
-  rw [poll] at actual
-  cases actual
-  rw [reports] at lost
+  rw [poll] at actual; cases actual; rw [reports] at lost
   obtain ⟨index, offer⟩ := unanswered_offer lost
-  obtain ⟨phase, absent, job, rule, path, result, member, same, provides, eq⟩ :=
-    (offers_iff ..).mp offer
+  obtain ⟨phase, absent, job, rule, path, result, member, same, provides, eq⟩ := (offers_iff ..).mp offer
   obtain ⟨progress, token, _, actual, _, rounds, cursorEq, _⟩ :=
     step_returns interpret observeJob other (choose rules) make callback _ _ _ _ ok
-  rw [again] at actual
-  cases actual
-  have replay := replay_hidden lost represented sound (IetsJournal.reader retry) other callback
-    1 x y page view correct ok (by
-      intro progress z h pre row tail partition _
-      rw [again] at h
-      cases h
-      rw [fresh, partition]
-      exact ⟨tail, by simp⟩) known (by
-      intro w before progress z priorRounds model error polled
-      rw [again] at polled
-      cases polled
-      exact survives pairs item rest lost w before priorRounds model error)
+  rw [again] at actual; cases actual
+  have replay := replay_hidden lost represented sound (IetsJournal.reader retry) other callback 1 x y page view correct ok
+    (fun progress z h pre row tail partition _ => by rw [again] at h; cases h; rw [fresh, partition]; exact ⟨tail, by simp⟩)
+    known (fun w before progress z priorRounds model error polled => by
+      rw [again] at polled; cases polled; exact survives pairs item rest lost w before priorRounds model error)
   obtain ⟨_, _, _, _, _, w, _, _, _, _, _, _, _, priorRounds, fail⟩ := lost
-  rw [aligned] at snap
-  rw [cursorEq, index]
-  refine ⟨snap, rfl, phase, absent, advance, unmarked, bytes, rounds,
-    pairs, job, rule, path, result, member, same, provides, ?_⟩
-  rw [eq] at fail replay
-  exact ⟨⟨w, priorRounds, fail⟩, replay⟩
+  rw [aligned] at snap; rw [cursorEq, index]; rw [eq] at fail replay
+  exact ⟨snap, rfl, phase, absent, advance, unmarked, bytes, rounds,
+    pairs, job, rule, path, result, member, same, provides, ⟨w, priorRounds, fail⟩, replay⟩
 
 end Hydra.Controller.ReportMaterialization.Streaming

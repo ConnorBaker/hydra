@@ -4,7 +4,7 @@ public import HydraStore.MutablePublication
 public import HydraSemantics.FencedCell
 public import HydraSystemLaws.Store.NamedReceipt.Guard
 public import HydraStoreNixLaws.PublicationEvidence.Capture
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
+public import HydraSystemLaws.Store.PublicationRefinement.Joint
 import all HydraStore.MutablePublication
 import all HydraStore.Retention
 import HydraStoreNixLaws.Retention
@@ -40,22 +40,17 @@ public def Commit (registry : Registry) (id : Destination) (q : Update Release)
 private theorem read_exact {state : Cell (Option Release)}
     (ok : readLocked registry id s = .ok state t) :
     IO.FS.readFile (file registry id.name) s = .ok (encode registry id state) t := by
-  apply Triple.of_ok ok
-  unfold readLocked
-  set_option experimental.vcgen true in vcgen; simp_all [beq_iff_eq]
+  apply Triple.of_ok ok; unfold readLocked; set_option experimental.vcgen true in vcgen; simp_all [beq_iff_eq]
 
 private theorem commit_exact (ok : commit registry id q retained s = .ok () t) :
     Commit registry id q retained s t := by
-  apply Triple.of_ok ok
-  unfold commit writeRecord
-  set_option experimental.vcgen true in vcgen; simp_all
+  apply Triple.of_ok ok; unfold commit writeRecord; set_option experimental.vcgen true in vcgen; simp_all
   have gate : q.accept id Release.rank _ := ‹_›
   obtain ⟨destination, epoch, incumbent, newer⟩ := (Update.accept_iff ..).mp gate
   have hcap := ‹PublicationEvidence.capture _ _ _ _ _ _ = _›
   refine ⟨_, _, _, _, _, read_exact ‹readLocked _ _ _ = _›, destination, epoch, incumbent, newer,
     hcap, (PublicationEvidence.capture_result hcap).2.2, ?_, ‹IO.FS.rename _ _ _ = _›⟩
-  rw [← (Update.committed gate).1]
-  exact ‹IO.FS.writeFile _ _ _ = _›
+  rw [← (Update.committed gate).1]; exact ‹IO.FS.writeFile _ _ _ = _›
 
 /-- A successful reply identifies both the immutable pin and the ordered
 commit inside the protected interval. No precheck outside this interval
@@ -64,16 +59,12 @@ public theorem published (ok : publish registry id q retained s = .ok () t) :
     q.next = releaseOf q.next.rank retained ∧
     q.next.reference.toUTF8 = retained.handle.reference ∧ q.next.roots ≠ #[] ∧
     GuardedBy registry retained.handle.key retained (Commit registry id q retained) s t := by
-  unfold publish at ok
-  dsimp +zetaHave only at ok
-  split at ok
+  unfold publish at ok; dsimp +zetaHave only at ok; split at ok
   case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact (EIO.throw_ok_absurd bad).elim
-  obtain ⟨_, lock, start, u, v, w, x, y, z, a, binding, handle, opened, enter, bound,
-    identity, active, roots, table, registered, handoff, leave⟩ := Registry.withRetained_guarded ok
+  obtain ⟨_, guard⟩ := Registry.withRetained_guarded ok
   have valid : q.next = releaseOf q.next.rank retained ∧
       q.next.reference.toUTF8 = retained.handle.reference ∧ q.next.roots ≠ #[] := by assumption
-  exact ⟨valid.1, valid.2.1, valid.2.2, lock, start, u, v, w, x, y, z, a, binding, handle,
-    opened, enter, bound, identity, active, roots, table, registered, commit_exact handoff, leave⟩
+  exact ⟨valid.1, valid.2.1, valid.2.2, GuardedBy.map guard fun _ _ => commit_exact⟩
 
 open PublicationEvidence
 
@@ -92,10 +83,8 @@ public theorem Commit.usable_at_rename (ok : Commit registry id q retained s t) 
         AddressedClosure.usable declared resolution accepted
           {root | root ∈ retained.observation.roots} := by
   obtain ⟨before, live, _, _, _, _, _, epoch, _, _, captured, roots, staged, renamed⟩ := ok
-  refine ⟨live, _, _, _, captured, by rw [epoch]; exact staged, renamed, ?_⟩
-  intro declared resolution accepted coherent
-  rw [← roots]
-  exact live.usable coherent
+  exact ⟨live, _, _, _, captured, by rw [epoch]; exact staged, renamed,
+    fun _ _ _ coherent => by rw [← roots]; exact live.usable coherent⟩
 
 /-- Observe canonical bytes during a successful locked read. The result
 contains no claim that the release is still protected. -/
@@ -110,8 +99,9 @@ canonical record read under this registry's lock. -/
 public theorem observed {head : Cell (Option Release)}
     (ok : read registry id s = .ok head t) :
     Observed registry id (encode registry id head) s t := by
-  obtain ⟨lock, u, v, w, opened, enter, body, leave⟩ := lock_ok ok
-  exact ⟨lock, u, v, w, opened, enter, read_exact body, leave⟩
+  apply Triple.of_ok ok; unfold read Registry.withLock; rw [IO.FS.withFile_eq]
+  set_option experimental.vcgen true in vcgen
+  cases ‹_ = head›; cases ‹_ = t›; cases ‹PUnit›; exact ⟨_, _, _, _, ‹_›, ‹_›, read_exact ‹_›, ‹_›⟩
 
 /-- The installation effect ends at rename, even if unlock or delivery
 of the acknowledgement subsequently fails. -/
@@ -128,12 +118,9 @@ public theorem installed {epoch : Nat} (ok : install registry id epoch s = .ok (
       IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock u ∧
       lock.lock true u = .ok () v ∧ Installed registry id epoch before v w ∧
       lock.unlock w = .ok () t := by
-  unfold install at ok
-  obtain ⟨lock, u, v, w, opened, enter, body, leave⟩ := lock_ok ok
-  obtain ⟨before, x, got, write⟩ := EIO.bind_ok body
-  unfold writeRecord at write
-  obtain ⟨_, y, staged, renamed⟩ := EIO.bind_ok write
-  exact ⟨lock, u, v, w, before, opened, enter, ⟨x, y, read_exact got, staged, renamed⟩, leave⟩
+  apply Triple.of_ok ok; unfold install writeRecord Registry.withLock; rw [IO.FS.withFile_eq]
+  set_option experimental.vcgen true in vcgen
+  cases ‹_ = t›; cases ‹PUnit›; cases ‹PUnit›; exact ⟨_, _, _, _, _, ‹_›, ‹_›, ⟨_, _, read_exact ‹_›, ‹_›, ‹_›⟩, ‹_›⟩
 
 /-- One protected name's file at consecutive rename points. Capture
 the effect even when no reply was delivered. The caller must establish
@@ -155,10 +142,8 @@ public def Ordered (before after : Cell (Option Release)) : Prop :=
     ∃ next, after.observation = some next ∧ (old = next ∨ old.rank < next.rank)
 
 private theorem ordered_trans {a b c} (ab : Ordered a b) (bc : Ordered b c) : Ordered a c := by
-  refine ⟨ab.1.trans bc.1, ?_⟩
-  intro old present
-  obtain ⟨mid, visible, left⟩ := ab.2 old present
-  obtain ⟨next, final, right⟩ := bc.2 mid visible
+  refine ⟨ab.1.trans bc.1, fun old present => ?_⟩
+  obtain ⟨mid, visible, left⟩ := ab.2 old present; obtain ⟨next, final, right⟩ := bc.2 mid visible
   refine ⟨next, final, ?_⟩
   rcases left with rfl | less
   · exact right
@@ -186,13 +171,11 @@ private theorem reached (faithful : Function.Injective (encode registry id))
     cases edge with
     | installation effect =>
       obtain rfl := faithful same
-      refine ⟨_, rfl, ordered_trans previous ?_⟩
-      rw [Cell.install_eq]
-      exact ⟨Nat.le_max_left .., fun old present => ⟨old, present, .inl rfl⟩⟩
+      refine ⟨_, rfl, ordered_trans previous (by
+        rw [Cell.install_eq]; exact ⟨Nat.le_max_left .., fun old present => ⟨old, present, .inl rfl⟩⟩)⟩
     | publication effect =>
       obtain rfl := faithful same
-      exact ⟨_, rfl, ordered_trans previous
-        ⟨le_rfl, fun old present => ⟨_, rfl, .inr (effect.compared.2 old present)⟩⟩⟩
+      exact ⟨_, rfl, ordered_trans previous ⟨le_rfl, fun old present => ⟨_, rfl, .inr (effect.compared.2 old present)⟩⟩⟩
 
 /-- At a later publication rename on the same history, the installed
 epoch still fences older writers. A previously visible release must be
@@ -204,14 +187,11 @@ public theorem Installed.fences {epoch : Nat} {before : Cell (Option Release)} {
     (between : Relation.ReflTransGen (Renamed registry id)
       (encode registry id (before.install epoch)) (encode registry id ⟨q.epoch, q.incumbent⟩)) :
     epoch ≤ q.epoch ∧ ∀ old, before.observation = some old → old.rank < q.next.rank := by
-  have path := Relation.ReflTransGen.head (Renamed.installation installation) between
-  obtain ⟨_, same, order⟩ := reached faithful path
+  obtain ⟨_, same, order⟩ := reached faithful (Relation.ReflTransGen.head (Renamed.installation installation) between)
   obtain rfl := faithful same
-  obtain ⟨_, last, since⟩ := reached faithful between
-  obtain rfl := faithful last
+  obtain ⟨_, last, since⟩ := reached faithful between; obtain rfl := faithful last
   rw [Cell.install_eq] at since
-  refine ⟨(Nat.le_max_right ..).trans since.1, ?_⟩
-  intro old visible
+  refine ⟨(Nat.le_max_right ..).trans since.1, fun old visible => ?_⟩
   obtain ⟨mid, present, prior⟩ := order.2 old visible
   have next := publication.compared.2 mid present
   rcases prior with rfl | less
@@ -226,8 +206,7 @@ public theorem ordered_reads {before after : Cell (Option Release)} {u v : World
     (faithful : Function.Injective (encode registry id))
     (serialized : ∀ x y, Observed registry id x s t → Observed registry id y u v →
       Relation.ReflTransGen (Renamed registry id) x y) : Ordered before after := by
-  obtain ⟨head, same, order⟩ := reached faithful
-    (serialized _ _ (observed first) (observed last))
+  obtain ⟨head, same, order⟩ := reached faithful (serialized _ _ (observed first) (observed last))
   exact faithful same ▸ order
 
 /-- The two operations on a provisioned name. Creation starts a new history. -/
@@ -295,19 +274,14 @@ before the successful unlock. A recipient need never see that return. -/
 public theorem Change.replied {change : Change}
     (ok : change.runWith registry id (fun lock body => tryFinally body lock.unlock) s = .ok () t) :
     ∃ a, change.Occurs registry id s a ∧ ∃ lock : IO.FS.Handle, lock.unlock a = .ok () t := by
-  apply Triple.of_ok ok
-  unfold runWith
-  rw [Hydra.WP.IO.FS.withFile_eq]
+  apply Triple.of_ok ok; unfold runWith; rw [Hydra.WP.IO.FS.withFile_eq]
   cases change <;> set_option experimental.vcgen true in (vcgen; simp_all only [beq_iff_eq])
   · refine ⟨_, ?_, _, ‹IO.FS.Handle.unlock _ _ = _›⟩
-    unfold Occurs runWith
-    rw [Hydra.WP.IO.FS.withFile_eq]
+    unfold Occurs runWith; rw [Hydra.WP.IO.FS.withFile_eq]
     exact (EIO.bind_of_ok _ ‹IO.FS.Handle.mk _ _ _ = _›).trans <|
       (EIO.bind_of_ok _ ‹IO.FS.Handle.lock _ _ _ = _›).trans ‹lockedBody _ _ _ _ = _›
   · refine ⟨_, ?_, _, ‹IO.FS.Handle.unlock _ _ = _›⟩
-    unfold Occurs runWith
-    rw [Hydra.WP.IO.FS.withFile_eq]
-    dsimp only
+    unfold Occurs runWith; rw [Hydra.WP.IO.FS.withFile_eq]; dsimp only
     rw [ite_eq_left (by simpa using ‹Update.next _ = _ ∧ _›),
       EIO.bind_of_ok _ ‹Registry.checkHandle _ _ _ = _›, ite_eq_left (by simp)]
     exact (EIO.bind_of_ok _ ‹IO.FS.Handle.mk _ _ _ = _›).trans <|
@@ -342,24 +316,19 @@ public theorem Commit.at_rename (effect : Commit registry id q retained s t) :
         (JobPublication.Transfer (recordedView live.table) visible
           {a | a ∈ retained.observation.roots} ↔ Joint.required live ⊆ visible.accepted) := by
   obtain ⟨before, live, _, _, _, _, _, epoch, _, _, captured, roots, staged, renamed⟩ := effect
-  obtain ⟨_, _, _, original, a, b, stdout, _, rows, _, _, verify, last, same⟩ :=
-    capture_calls captured
+  obtain ⟨_, _, _, original, a, b, stdout, _, rows, _, _, verify, last, same⟩ := capture_calls captured
   refine ⟨live, rows, a, b, _, _, stdout, roots, original _ rfl, verify, last,
-    by rw [epoch]; exact staged, renamed, ?_⟩
-  intro checked visible active registration trusted protection
+    by rw [epoch]; exact staged, renamed, fun checked visible active registration trusted protection => ?_⟩
   have start := (Joint.present_of_coherent (receipt := live) (view := checked)
     (Joint.verified_rows same registration trusted)).1
   rw [← roots] at protection ⊢
   have present := start.next protection
-  refine ⟨present, ⟨?_, fun accepted => (present.transfer_iff.mpr accepted).exact.1⟩,
-    present.transfer_iff⟩
-  intro usable
+  refine ⟨present, ⟨fun usable => ?_, fun accepted => (present.transfer_iff.mpr accepted).exact.1⟩, present.transfer_iff⟩
   have resolved := ((AddressedClosure.usable_iff_resolved_usable_and_total
     _ _ _ _ visible.resolved.refersTo (fun _ _ => Iff.rfl)).mp usable).1
-  have graph : Availability.referenceClosure visible.resolved.refersTo {a | a ∈ live.roots} =
-      Joint.required live := present.transfer.exact.2.1
-  rw [← graph]
-  exact (Availability.usable_iff ..).mp resolved
+  have hreq : Availability.referenceClosure visible.resolved.refersTo {a | a ∈ live.roots} = Joint.required live :=
+    present.transfer.exact.2.1
+  rw [← hreq]; exact (Availability.usable_iff ..).mp resolved
 
 /-- Those checks made under the registry lock before running the final
 comparison, capture and write. This ends at rename, before unlock. -/
@@ -380,8 +349,7 @@ public def Held (registry : Registry) (id : Destination) (q : Update Release)
 /-- Recover the exact commit within the guard, at the same rename. -/
 public theorem Held.commit_effect (held : Held registry id q retained s t) :
     ∃ z, Commit registry id q retained z t := by
-  obtain ⟨_, _, _, _, _, _, _, z, _, _, _, _, _, _, _, _, _, _, effect⟩ := held
-  exact ⟨z, effect⟩
+  obtain ⟨_, _, _, _, _, _, _, z, _, _, _, _, _, _, _, _, _, _, effect⟩ := held; exact ⟨z, effect⟩
 
 /-- A single local transition, indexed by its call and exact prefix. -/
 @[expose] public def Change.Effect (change : Change) (registry : Registry) (id : Destination)
@@ -418,10 +386,12 @@ public theorem Change.Occurs.refines {change : Change} (event : change.Occurs re
     rw [Cell.install_eq]
     exact ⟨Nat.le_max_left .., fun old present => ⟨old, present, .inl rfl⟩⟩
   | publish q retained =>
-    set_option experimental.vcgen true in vcgen; simp_all [Bool.and_eq_true, beq_iff_eq]
+    unfold readForHandle
+    set_option experimental.vcgen true in vcgen
+    simp_all [Bool.and_eq_true, beq_iff_eq]
+    cases ‹PUnit›
     obtain ⟨valid1, valid2, valid3⟩ := ‹q.next = releaseOf q.next.rank retained ∧ _›
     obtain ⟨⟨_, table⟩, _⟩ := ‹(_ = retained.observation.roots ∧ _) ∧ _›
-    obtain ⟨original, identity⟩ := exact_binding ‹readForHandle _ _ _ = _›
     have effect := commit_exact ‹commit _ _ _ _ _ = _›
     have rank := effect.compared.2
     have ⟨_, _, _, _, _, _, dest, _⟩ := effect
@@ -430,9 +400,12 @@ public theorem Change.Occurs.refines {change : Change} (event : change.Occurs re
     refine ⟨⟨q.epoch, q.incumbent⟩, ⟨q.epoch, some q.next⟩,
       ⟨rfl, gate, (Update.committed gate).1.symm, valid1, valid2, by simpa using valid3, ?_⟩,
       .publication effect, le_rfl, fun old present => ⟨_, rfl, .inr (rank old present)⟩⟩
-    exact ⟨_, _, _, _, _, _, _, _, _, ‹Registry.checkHandle _ _ _ = _›,
-      ‹IO.FS.Handle.mk _ _ _ = _›, ‹IO.FS.Handle.lock _ _ _ = _›, original, identity,
-      ‹released _ _ _ = _›, ‹Binding.roots _ _ = _›, table, ‹rootsRegistered _ _ _ = _›, effect⟩
+    refine ⟨_, _, _, _, _, _, _, _, _, ‹Registry.checkHandle _ _ _ = _›,
+      ‹IO.FS.Handle.mk _ _ _ = _›, ‹IO.FS.Handle.lock _ _ _ = _›, ‹readBinding _ _ _ = _›,
+      ?_, ‹released _ _ _ = _›, ‹Binding.roots _ _ = _›, table,
+      ‹rootsRegistered _ _ _ = _›, effect⟩
+    exact (fun {b : Binding} {o : Option Binding} (h : o = some b ∧ b.handle = retained.handle) => h.2)
+      (by assumption)
 
 end Hydra.Store.MutablePublication
 
@@ -451,8 +424,7 @@ public theorem Update.delayed {Value : Type*} [DecidableEq Value]
         q.apply atName rank after = ⟨after.epoch, some q.next⟩) := by
   by_cases ok : q.accept atName rank after
   · obtain ⟨_, epoch, incumbent, newer⟩ := (accept_iff ..).mp ok
-    exact .inr ⟨epoch.symm ▸ Cell.epoch_le_of_steps steps, incumbent.trans visible,
-      newer old visible, (committed ok).1⟩
+    exact .inr ⟨epoch.symm ▸ Cell.epoch_le_of_steps steps, incumbent.trans visible, newer old visible, (committed ok).1⟩
   exact .inl (by simp [apply, ok])
 
 end Hydra.Fencing

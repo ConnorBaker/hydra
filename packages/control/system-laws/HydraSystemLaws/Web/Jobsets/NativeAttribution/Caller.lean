@@ -9,7 +9,7 @@ public import HydraWebGatewayLaws.Jobsets.Remote
 public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 public import HydraWorkerServer.Grpc
 public import HydraWorkerServerLaws.Grpc
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
+public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraWebGatewayLaws.Http.Endpoint
 public import HydraWebGatewayLaws.Http.Historical
 public import HydraWebGatewayLaws.Http.StdHttpBridge

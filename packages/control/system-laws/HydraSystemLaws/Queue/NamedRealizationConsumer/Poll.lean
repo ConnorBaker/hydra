@@ -1,9 +1,9 @@
 module
 
 public import HydraQueueNixLaws.NamedRealizationConsumer.Replay
-public import HydraQueueSQLiteLaws.NamedRealizationConsumer.SQLiteProjection
+public import HydraQueueSQLiteLaws.NamedRealizationConsumer
 public import HydraWorker.LaunchDescriptor.NamedCapacity
-import all HydraQueueSQLiteLaws.NamedRealizationConsumer.SQLiteProjection
+import all HydraQueueSQLiteLaws.NamedRealizationConsumer
 import all HydraQueueNixLaws.NamedRealizationConsumer.Replay
 import all HydraQueue.NamedRealizationConsumer
 public import HydraFoundationProof.WP

@@ -31,15 +31,8 @@ public theorem Target.openAdmitted_exact {boundary : Boundary} {binding : Bindin
     target.unit = NixExecutionBoundary.buildUnitName target.identity ∧
     target.attempt = s!"{binding.key.request}/{binding.key.generation}" ∧
     target.worker = worker ∧ target.workKey = workKey := by
-  unfold openAdmitted at ok
-  split at ok
-  · obtain ⟨answer, _, read, ok⟩ := EIO.bind_ok ok
-    cases answer
-    · exact False.elim (by apply Triple.of_ok ok; vcgen)
-    · obtain ⟨h1, rfl⟩ := EIO.pure_ok ok
-      cases h1
-      exact ⟨read, rfl, rfl, rfl, rfl, rfl⟩
-  · exact False.elim (by apply Triple.of_ok ok; vcgen)
+  (apply Triple.of_ok ok; unfold openAdmitted; split <;> vcgen) <;>
+    first | (subst_vars; simp_all; exact rfl) | (subst_vars; simp_all)
 
 end
 
@@ -63,24 +56,17 @@ public theorem Pin.collect_exact {pin : Pin} {ctl root : System.FilePath} {targe
         .ok (some recording) c ∧
       readLaunchUsec ctl target.unit pin.invocation c = .ok (some pin.launchUsec) t := by
   unfold collect at ok
-  obtain ⟨attached, a, opened, ok⟩ := OptionT.bind_some ok
-  obtain ⟨_, a', g1, ok⟩ := OptionT.bind_some ok
-  obtain ⟨scopeEq, rfl⟩ := OptionT.guard_some g1
-  obtain ⟨firstVal, b, hFirst, ok⟩ := OptionT.bind_some ok
-  have before := OptionT.lift_some hFirst
-  obtain ⟨_, b', g2, ok⟩ := OptionT.bind_some ok
-  obtain ⟨first, rfl⟩ := OptionT.guard_some g2
-  obtain ⟨observed, c, collected, ok⟩ := OptionT.bind_some ok
-  obtain ⟨_, c', g3, ok⟩ := OptionT.bind_some ok
-  obtain ⟨full, rfl⟩ := OptionT.guard_some g3
-  obtain ⟨lastVal, t', hLast, ok⟩ := OptionT.bind_some ok
-  have after := OptionT.lift_some hLast
-  obtain ⟨_, t'', g4, ok⟩ := OptionT.bind_some ok
-  obtain ⟨last, rfl⟩ := OptionT.guard_some g4
-  obtain ⟨hrec, rfl⟩ := EIO.pure_ok ok
-  cases hrec
-  obtain ⟨unitName, invocation, epoch, _⟩ := SystemdTelemetry.pinned opened
-  exact ⟨full, attached, a, b, c, opened, unitName, invocation, epoch rfl, scopeEq,
-    first ▸ before, collected, last ▸ after⟩
+  obtain ⟨attached, a, hAttach, ok⟩ := OptionT.bind_some ok
+  obtain ⟨⟨⟩, _, h, ok⟩ := OptionT.bind_some ok; obtain ⟨hscope, rfl⟩ := OptionT.guard_some h
+  obtain ⟨l1, b, hR1, ok⟩ := OptionT.bind_some ok
+  obtain ⟨⟨⟩, _, h, ok⟩ := OptionT.bind_some ok; obtain ⟨g1, rfl⟩ := OptionT.guard_some h
+  obtain ⟨rec, c, hColl, ok⟩ := OptionT.bind_some ok
+  obtain ⟨⟨⟩, _, h, ok⟩ := OptionT.bind_some ok; obtain ⟨hcomp, rfl⟩ := OptionT.guard_some h
+  obtain ⟨l2, d, hR2, ok⟩ := OptionT.bind_some ok
+  obtain ⟨⟨⟩, _, h, ok⟩ := OptionT.bind_some ok; obtain ⟨g2, rfl⟩ := OptionT.guard_some h
+  rw [OptionT.run_pure] at ok; obtain ⟨hrec, rfl⟩ := EIO.pure_ok ok; cases hrec
+  obtain ⟨unitName, invocation, epoch, _⟩ := SystemdTelemetry.pinned hAttach
+  exact ⟨hcomp, _, _, _, _, hAttach, unitName, invocation, epoch rfl, hscope,
+    g1 ▸ OptionT.lift_some hR1, hColl, g2 ▸ OptionT.lift_some hR2⟩
 
 end Hydra.Agent.RealizationTelemetry

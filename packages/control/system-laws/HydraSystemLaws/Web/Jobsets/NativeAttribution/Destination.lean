@@ -9,8 +9,7 @@ public import HydraWeb.Jobsets.Remote
 public import HydraWeb.Jobsets.NativeWorker
 public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Remote
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
+public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraEvaluationLaws.Execution.JobPublication.Capabilities
 import HydraDeliveryNixLaws.NativePublication
 import HydraWebLocalLaws.Jobsets.Inventory
@@ -22,9 +21,9 @@ import all HydraWeb.Jobsets.NativeFamily
 import all HydraAdmission.LiveAdmission
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution
 import all HydraSystemLaws.Delivery.NativePublication
-import all HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
+import all HydraSystemLaws.Store.PublicationRefinement.Joint
 import all HydraCompletionApi.Completion
-import all HydraSystemLaws.Store.PublicationTransfer
+import all HydraSystemLaws.Store.PublicationRefinement
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
 

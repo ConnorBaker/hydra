@@ -10,7 +10,6 @@ public import HydraEvaluationLaws.Execution.JobPublication.Substitution
 public import HydraEvaluationLaws.Execution.PublishedRelease
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraFoundationProof.WP
-import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
 import all HydraEvaluationLaws.Execution.JobPublication
 import all HydraStore.PublicationEvidence
 import all HydraSystemLaws.Store.PublicationRefinement

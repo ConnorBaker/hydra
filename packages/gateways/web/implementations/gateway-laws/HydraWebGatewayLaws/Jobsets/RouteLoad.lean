@@ -2,6 +2,7 @@ module
 
 public import HydraWeb.Jobsets.RouteLoad
 public import HydraFoundationProof.WP
+public import HydraWebGatewayLaws.Jobsets.IOBridge
 import all HydraWeb.Jobsets.RouteLoad
 import all HydraQueue.NamedRealizationConsumer.Route
 
@@ -16,8 +17,7 @@ public theorem Manifest.bound {manifest : Manifest} {routes : Array NamedRealiza
     manifest.sources.map (address ·.route) = routes.map address := by
   unfold validate at valid
   split at valid
-  · rename_i h
-    simpa [and_assoc] using h
+  · rename_i h; simpa [and_assoc] using h
   · cases valid
 
 /-- Both the age of the start and the lag of the end consume the configured
@@ -68,30 +68,14 @@ public theorem observe_exact {sources : Array Source} {read : Reader} {verify : 
     ∃ samples a cut, sources.mapM (sample read) s = .ok samples a ∧
       rows = project sources samples cut ∧
       (∀ ms, cut = some ms → ∃ b, verify a = .ok () b ∧ clock b = .ok (some ms) t) := by
+  open Hydra.WP Std.WP in
   unfold observe at ok
-  obtain ⟨samples, a, readings, ok⟩ := Hydra.WP.EIO.bind_ok ok
-  obtain ⟨cut, u, stamp, ok⟩ := Hydra.WP.EIO.bind_ok ok
-  obtain ⟨rfl, hu⟩ := Hydra.WP.EIO.pure_ok ok
-  subst u
+  obtain ⟨samples, a, readings, ok⟩ := EIO.bind_ok ok
+  obtain ⟨cut, u, stamp, ok⟩ := EIO.bind_ok ok
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok
   refine ⟨project_claimants .., samples, a, cut, readings, rfl, ?_⟩
   rintro ms rfl
-  let action : IO (Option Nat) := do verify; clock
-  change (tryCatch action (fun _ => pure none)) a = .ok (some ms) t at stamp
-  have hact : action a = .ok (some ms) t := by
-    open Hydra.WP Std.WP in
-    apply Triple.of_ok stamp
-    refine Triple.intro fun s' hs => ?_
-    have hwp := (Spec.tryCatch_EIO action (fun _ => pure none)
-      (fun r w => r = some ms → w = t → action a = .ok (some ms) t) (fun _ _ => True)).le_wp s'
-    rw [EIO.wp_apply_eq] at hwp
-    apply hwp
-    cases h : action s' with
-    | ok r u => rintro rfl rfl; rw [← hs]; exact h
-    | error e u =>
-      dsimp only
-      rw [EIO.wp_apply_eq, EIO.pure_eq (none : Option Nat) u]
-      intro hbad; cases hbad
-  obtain ⟨⟨⟩, b, valid, time⟩ := Hydra.WP.EIO.bind_ok hact
-  exact ⟨b, valid, time⟩
+  apply Triple.of_ok (IOBridge.tryCatch_ok_of_fallback_none stamp)
+  set_option experimental.vcgen true in vcgen <;> grind
 
 end Hydra.Web.Jobsets.RouteLoad

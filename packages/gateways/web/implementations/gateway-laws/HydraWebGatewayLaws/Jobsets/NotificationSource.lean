@@ -63,8 +63,8 @@ public theorem project_after_handoff
   have earlier := AuthorityHandoff.State.authorized_reply_survives allowed steps served
   have history := AuthorityHandoff.State.steps_of_prefix valid earlier List.prefix_rfl
   unfold project at issued ⊢
-  rw [Hydra.WP.EIO.bind_of_ok _ first] at issued
-  rw [Hydra.WP.EIO.bind_of_ok _ second]
+  rw [EIO.bind_of_ok _ first] at issued
+  rw [EIO.bind_of_ok _ second]
   cases known : (view xs).read key with
   | unknown | pending =>
     rw [known] at issued
@@ -81,17 +81,13 @@ public theorem project_after_handoff
     · simp only [recognized, Bool.false_eq_true, ↓reduceIte] at issued
       cases (EIO.pure_ok issued).1
     simp only [recognized, ↓reduceIte] at issued ⊢
-    obtain ⟨selections, s, decoded, out⟩ := EIO.bind_ok issued
-    rw [EIO.bind_of_ok _ (repeat_selections decoded w)]
-    cases accepted : (run.attempt == intent.origin.attempt &&
-        selections.any fun s => s.name == intent.origin.name && s.output == intent.origin.selection)
-    · simp only [accepted, Bool.false_eq_true, ↓reduceIte] at out
-      exact (EIO.throw_bind_ok_absurd out).elim
-    simp only [accepted, ↓reduceIte] at out
-    simp only [↓reduceIte, ← named]
-    obtain ⟨hok, _⟩ := EIO.pure_ok out
-    cases hok
-    exact EIO.pure_eq _ _
+    open Std.WP in
+    apply Triple.of_ok issued
+    set_option experimental.vcgen true in (vcgen; subst_vars)
+    rename_i selections hsel hacc hrow
+    cases Option.some.inj hrow
+    rw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨hsel, rfl⟩)]
+    simp only [hacc, ↓reduceIte, ← named, EIO.pure_eq]
 
 /-- Copies of a pending assignment can decide differently at the same
 epoch. Both snapshots authorize locally, but the second cannot follow the

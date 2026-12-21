@@ -40,25 +40,22 @@ private theorem position {s : History} {order : List Visit} {target : Visit}
   induction order generalizing s with
   | nil => contradiction
   | cons i rest ih =>
-    obtain ⟨first, tail⟩ := ok
-    obtain ⟨before, pairwise⟩ := List.pairwise_cons.mp precedence
+    obtain ⟨first, tail⟩ := ok; obtain ⟨before, pairwise⟩ := List.pairwise_cons.mp precedence
     rcases List.mem_cons.mp member with rfl | after
     · refine ⟨[], rest, rfl, ?_, first⟩
       rcases known with recorded | ⟨j, hj, reply, answered, _⟩
       · exact recorded
-      · apply False.elim
-        apply Nat.not_le_of_lt later
-        rcases List.mem_cons.mp hj with rfl | remains
-        · exact valid _ (by simp) (time, reply) answered
-        · exact before j remains (time, reply) answered
+      · exact False.elim (Nat.not_le_of_lt later (by
+          rcases List.mem_cons.mp hj with rfl | remains
+          · exact valid _ (by simp) (time, reply) answered
+          · exact before j remains (time, reply) answered))
     · have next : (key, outcome) ∈ (execute s i).decisions ∨ Exposed rest key outcome time := by
         rcases known with recorded | ⟨j, hj, reply, answered, exposed⟩
         · exact .inl (preserves _ _ recorded)
         rcases List.mem_cons.mp hj with rfl | remains
         · exact .inl (established s exposed (first (time, reply) answered))
         · exact .inr ⟨j, remains, reply, answered, exposed⟩
-      obtain ⟨pre, post, order, recorded, answer⟩ := ih tail pairwise
-        (fun j hj => valid j (List.mem_cons_of_mem _ hj)) next after
+      obtain ⟨pre, post, order, recorded, answer⟩ := ih tail pairwise (fun j hj => valid j (List.mem_cons_of_mem _ hj)) next after
       exact ⟨i :: pre, post, congrArg (i :: ·) order, recorded, answer⟩
 
 private theorem at_call {calls order : List Visit} {target : Visit}
@@ -67,11 +64,9 @@ private theorem at_call {calls order : List Visit} {target : Visit}
     ∃ pre post, order = pre ++ target :: post ∧
       (pre.foldl execute initialState).read key = .terminal outcome ∧
       ∀ r ∈ target.reply, (step (pre.foldl execute initialState) target.call).1 = r.2 := by
-  obtain ⟨subset, _, kept⟩ := schedule.occurrences
-  obtain ⟨i, present, value, replied, exposure⟩ := seen
-  have seen' : Exposed order key outcome time :=
-    ⟨i, kept i present (by simp [replied]), value, replied, exposure⟩
-  exact position ok schedule.2.2.2 (fun j hj => schedule.2.1 j (subset hj)) (.inr seen') later member
+  obtain ⟨subset, _, kept⟩ := schedule.occurrences; obtain ⟨i, present, value, replied, exposure⟩ := seen
+  exact position ok schedule.2.2.2 (fun j hj => schedule.2.1 j (subset hj))
+    (.inr ⟨i, kept i present (by simp [replied]), value, replied, exposure⟩) later member
 
 /-- In every explaining order, a conflicting retry kept in that order
 has no effect, even when its answer was lost. An omitted call contributes
@@ -83,9 +78,9 @@ public theorem retained_retry {calls order : List Visit}
     (kept : ⟨start, .resolve key other, reply⟩ ∈ order) :
     ∃ pre post : List Visit, order = pre ++ ⟨start, .resolve key other, reply⟩ :: post ∧
       let atRetry := pre.foldl (fun s i => (step s i.call).2) initialState
-      atRetry.resolve key other = (.conflict, atRetry) := by
-  obtain ⟨pre, post, eq, recorded, _⟩ := at_call schedule ok seen later kept
-  exact ⟨pre, post, eq, History.resolve_conflict _ _ recorded different⟩
+      atRetry.resolve key other = (.conflict, atRetry) :=
+  let ⟨pre, post, eq, recorded, _⟩ := at_call schedule ok seen later kept
+  ⟨pre, post, eq, History.resolve_conflict _ _ recorded different⟩
 
 private theorem after_exposure (provider : Linearizable step initialState covered runs)
     (possible : run ∈ runs) (applies : run.faults ∈ covered)
@@ -98,8 +93,7 @@ private theorem after_exposure (provider : Linearizable step initialState covere
       (pre.foldl execute initialState).read key = .terminal outcome ∧
       (step (pre.foldl execute initialState) command).1 = answer := by
   obtain ⟨_, order, schedule, ok, _⟩ := provider run possible applies
-  obtain ⟨pre, post, rfl, recorded, correct⟩ :=
-    at_call schedule ok seen later (schedule.occurrences.2.2 _ member rfl)
+  obtain ⟨pre, post, rfl, recorded, correct⟩ := at_call schedule ok seen later (schedule.occurrences.2.2 _ member rfl)
   exact ⟨pre, post, schedule, ok, recorded, correct (finish, answer) rfl⟩
 
 /-- An answered lookup strictly after exposure returns that decision.
@@ -119,12 +113,9 @@ public theorem recovered_read (provider : Linearizable step initialState covered
         endpointLts.MTr (initial atRead wake key) (readLabels wake key (.terminal outcome)) final ∧
         final.store .caller .answer = .observation (.terminal outcome) ∧
         ∀ role, final.net role = .nil := by
-  obtain ⟨pre, post, order, ok, recorded, returned⟩ :=
-    after_exposure provider possible applies seen later lookup
-  refine ⟨returned.symm.trans (congrArg Reply.observed recorded), pre, post, order, ok, ?_⟩
-  intro wake
-  have path := readTrace (pre.foldl execute initialState) key wake
-  rwa [recorded] at path
+  obtain ⟨pre, post, order, ok, recorded, returned⟩ := after_exposure provider possible applies seen later lookup
+  exact ⟨returned.symm.trans (congrArg Reply.observed recorded), pre, post, order, ok, fun wake =>
+    recorded ▸ readTrace (pre.foldl execute initialState) key wake⟩
 
 /-- A different resolution started after exposure gets a conflict if
 answered. Its transition at that position preserves the entire history. -/
@@ -140,11 +131,9 @@ public theorem recovered_conflict (provider : Linearizable step initialState cov
       let atRetry := pre.foldl (fun s i => (step s i.call).2) initialState
       Schedule run.calls order ∧ Agrees step initialState order ∧
       atRetry.resolve key other = (.conflict, atRetry) := by
-  obtain ⟨pre, post, order, ok, recorded, returned⟩ :=
-    after_exposure provider possible applies seen later retry
+  obtain ⟨pre, post, order, ok, recorded, returned⟩ := after_exposure provider possible applies seen later retry
   have refused := History.resolve_conflict _ _ recorded different
-  refine ⟨returned.symm.trans ?_, pre, post, order, ok, refused⟩
-  simp [step, refused]
+  exact ⟨returned.symm.trans (by simp [step, refused]), pre, post, order, ok, refused⟩
 
 /-- Observations for one waiter watching one generation. Start positions
 identify its reads, even when another caller also polls that generation. -/
@@ -196,10 +185,8 @@ private theorem delivered (durable : Durable covered runs)
     {start finish answer} (later : time < start) (sent : w.issued start)
     (answered : w.reply start = some (finish, answer)) :
     answer = .observed (.terminal outcome) := by
-  obtain ⟨run, possible, applies, ⟨i, member, reply, received, exposed⟩, poll⟩ :=
-    linked _ _ _ later sent answered
-  exact durable run possible applies i member time reply received key outcome exposed
-    start finish answer later poll
+  obtain ⟨run, possible, applies, ⟨i, member, reply, received, exposed⟩, poll⟩ := linked _ _ _ later sent answered
+  exact durable run possible applies i member time reply received key outcome exposed start finish answer later poll
 
 /-- The waiter receives the exposed decision despite arbitrary missed or
 duplicate hints. Fair timer opportunities and eventual connectivity supply
@@ -212,17 +199,14 @@ public theorem eventual (durable : Durable covered runs)
     (online : ∃ bound, ∀ n ≥ bound, w.connected n)
     (service : w.Responsive) :
     ∃ finish, w.Received time finish outcome := by
-  obtain ⟨bound, live⟩ := online
-  obtain ⟨n, large, ready⟩ := fair (max bound (time + 1))
+  obtain ⟨bound, live⟩ := online; obtain ⟨n, large, ready⟩ := fair (max bound (time + 1))
   obtain ⟨connected, later⟩ := max_le_iff.mp large
   by_cases prior : ∃ finish < n, ∃ decision, w.Received time finish decision
-  · obtain ⟨finish, _, decision, start, after, sent, ordered, got⟩ := prior
-    exact ⟨finish, start, after, sent, ordered,
-      got.trans (congrArg (fun r => some (finish, r)) (delivered durable linked after sent got))⟩
+  · obtain ⟨finish, _, _, start, after, sent, ordered, got⟩ := prior
+    exact ⟨finish, start, after, sent, ordered, got.trans (congrArg (fun r => some (finish, r)) (delivered durable linked after sent got))⟩
   · have sent := poll n later (.inl ready) prior
-    obtain ⟨finish, ordered, reply, got⟩ := service n sent (live n connected)
-    exact ⟨finish, n, later, sent, ordered,
-      got.trans (congrArg (fun r => some (finish, r)) (delivered durable linked later sent got))⟩
+    obtain ⟨finish, ordered, _, got⟩ := service n sent (live n connected)
+    exact ⟨finish, n, later, sent, ordered, got.trans (congrArg (fun r => some (finish, r)) (delivered durable linked later sent got))⟩
 
 end Waiter
 
@@ -243,8 +227,7 @@ public theorem overlapping_poll :
     ⟨calls, ⟨by simp [calls, reserve, poll, commit], by simp [calls, reserve, poll, commit],
       ⟨fun _ => true, by simp⟩, by simp [calls, reserve, poll, commit]⟩,
       by simp [calls, Agrees, reserve, poll, commit]; exact ⟨rfl, rfl, rfl⟩, rfl⟩
-  exact ⟨explained, ⟨commit, by simp [calls], _, rfl, .commit ..⟩,
-    retains_of_explains explained, by simp [calls, poll]⟩
+  exact ⟨explained, ⟨commit, by simp [calls], _, rfl, .commit ..⟩, retains_of_explains explained, by simp [calls, poll]⟩
 
 /-- Even with connectivity and a responsive service, waiting exclusively
 for a missed wake-up can wait forever. This idle waiter is compatible with
@@ -253,8 +236,8 @@ public theorem no_timer (covered : Set (List (Nat × Fault))) (runs : Set (Trace
     (key : Key) (outcome : Outcome) (time : Nat) :
     ∃ w : Waiter, w.Correlated covered runs key outcome time ∧
       w.Reconciles time (fun _ => 0) ∧ (∀ n, w.connected n) ∧ w.Responsive ∧
-      (∀ n, ¬ w.timer n) ∧ ¬ ∃ finish, w.Received time finish outcome := by
-  refine ⟨⟨fun _ => False, fun _ => False, fun _ => none, fun _ => True⟩, ?_⟩
-  simp [Waiter.Correlated, Waiter.Reconciles, Waiter.Responsive, Waiter.Received]
+      (∀ n, ¬ w.timer n) ∧ ¬ ∃ finish, w.Received time finish outcome :=
+  ⟨⟨fun _ => False, fun _ => False, fun _ => none, fun _ => True⟩,
+    by simp [Waiter.Correlated, Waiter.Reconciles, Waiter.Responsive, Waiter.Received]⟩
 
 end Hydra.Protocol.CompletionRecovery

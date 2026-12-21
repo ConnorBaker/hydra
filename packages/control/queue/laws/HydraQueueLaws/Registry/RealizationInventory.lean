@@ -57,57 +57,32 @@ public theorem Reflects.later {cut : Model} {rows : Array Row}
 
 variable {s t : World}
 
-public scoped instance : LawfulMonad IO := LawfulMonad.mk' _
-  (by
-    intro α x
-    funext w
-    cases hx : x w with
-    | ok a u =>
-      apply Triple.ok_of
-      set_option experimental.vcgen true in
-      vcgen <;> grind
-    | error e u =>
-      apply Triple.error_of
-      set_option experimental.vcgen true in
-      vcgen <;> grind)
-  (by
-    intro α β x f
-    funext w
-    exact EIO.bind_of_ok _ (EIO.pure_eq x w))
-  (by
-    intro α β γ x f g
-    funext w
-    cases hx : x w with
-    | error e u =>
-      rw [EIO.bind_of_error _ hx, EIO.bind_of_error _ (EIO.bind_of_error _ hx)]
-    | ok a u =>
-      have hxf : (x >>= f) w = f a u := EIO.bind_of_ok _ hx
-      rw [EIO.bind_of_ok _ hx]
-      cases hf : f a u with
-      | error e v =>
-        rw [EIO.bind_of_error _ (by rw [hxf, hf]), EIO.bind_of_error _ hf]
-      | ok b v =>
-        rw [EIO.bind_of_ok _ (by rw [hxf, hf]), EIO.bind_of_ok _ hf])
+public scoped instance : LawfulMonad IO := inferInstance
 
 /-- A successful traversal preserves the input position of every returned row. -/
 public theorem mapped {α β : Type} {f : α → IO β} {xs : Array α} {ys : Array β}
     (h : xs.mapM f s = .ok ys t) :
     List.Forall₂ (fun x y => ∃ a b, f x a = .ok y b) xs.toList ys.toList := by
-  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp] at h
-  obtain ⟨items, _, done, h⟩ := EIO.bind_ok h
-  rw [EIO.pure_eq] at h
-  cases h
-  rw [List.toList_toArray]
-  clear h
-  generalize xs.toList = inputs at *
-  induction inputs generalizing s items with
-  | nil => rw [List.mapM_nil] at done; rw [EIO.pure_eq] at done; cases done; exact .nil
-  | cons x xs ih =>
-    rw [List.mapM_cons] at done
-    obtain ⟨y, u, first, tail⟩ := EIO.bind_ok done
-    obtain ⟨_, _, rest, tail⟩ := EIO.bind_ok tail
-    rw [EIO.pure_eq] at tail
-    cases tail
-    exact .cons ⟨s, u, first⟩ (ih _ rest)
+  let inv : Std.WP.Invariant α (Array β) (World → Prop) :=
+    fun pref _ acc _ => List.Forall₂ (fun x y => ∃ a b, f x a = .ok y b) pref acc.toList
+  have ht := Spec.array_mapM (m := IO) (Pred := World → Prop) (EPosts := IO.Error → World → Prop)
+    (xs := xs) (f := f) (eposts := fun _ _ => True) inv fun pref _ _ _ ys => by
+      refine Triple.intro fun u hu => ?_
+      rw [EIO.wp_apply_eq]
+      cases hf : f _ u with
+      | error _ _ => trivial
+      | ok y v =>
+        simp only [inv, Array.toList_push]
+        have append {l₁ l₂ : List α} {r₁ r₂ : List β}
+            (h₁ : List.Forall₂ (fun x y => ∃ a b, f x a = .ok y b) l₁ r₁)
+            (h₂ : List.Forall₂ (fun x y => ∃ a b, f x a = .ok y b) l₂ r₂) :
+            List.Forall₂ (fun x y => ∃ a b, f x a = .ok y b) (l₁ ++ l₂) (r₁ ++ r₂) := by
+          induction h₁ with
+          | nil => exact h₂
+          | cons ha _ ih => exact .cons ha ih
+        exact append hu (.cons ⟨u, v, hf⟩ .nil)
+  have hwp := ht.le_wp s List.Forall₂.nil
+  rw [EIO.wp_apply_eq, h] at hwp
+  exact hwp
 
 end Hydra.Controller.RealizationInventory

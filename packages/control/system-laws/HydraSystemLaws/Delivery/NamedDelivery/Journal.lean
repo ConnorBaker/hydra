@@ -7,8 +7,7 @@ public import HydraSystemLaws.Delivery.NamedDelivery.Grpc
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.ManagedPublication.Reclaim
 public import HydraSystemLaws.Store.NamedReceipt.Guard
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
+public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraDeliveryPostgresLaws.NamedDelivery.Journal
 public import HydraDeliveryPostgresLaws.NamedDelivery.Journal.Read
 public import HydraDeliveryPostgresLaws.NamedDelivery.Journal.Group

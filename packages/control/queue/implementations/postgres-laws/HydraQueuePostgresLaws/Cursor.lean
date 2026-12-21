@@ -17,12 +17,6 @@ local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
 variable {tx : Tx} {s : Scope} {u v : World}
 
-/-- Successful validated decoding leaves the IO state unchanged. -/
-public theorem ofExcept_ok {α : Type} {x : Except String α} {a : α} :
-    IO.ofExcept x u = .ok a v ↔ x = .ok a ∧ u = v := by
-  apply Triple.iff_ok
-  set_option experimental.vcgen true in vcgen <;> grind
-
 section
 set_option experimental.vcgen true
 
@@ -58,12 +52,17 @@ public theorem advanced {revision before next won}
 
 end
 
+/-- Successful validated decoding leaves the IO state unchanged. -/
+public theorem ofExcept_ok {α : Type} {x : Except String α} {a : α} {u v : World} :
+    IO.ofExcept x u = .ok a v ↔ x = .ok a ∧ u = v :=
+  Hydra.WP.IO.ofExcept_ok_iff
+
 /-- A dropped transaction reply is an error, including after commit. -/
 public theorem interrupted {revision before next sql err}
     (formed : update s revision before next = .ok sql)
     (failed : tx sql false u = .error err v) :
     advance tx s revision before next u = .error err v := by
   unfold advance
-  erw [EIO.bind_of_ok _ (ofExcept_ok.mpr ⟨formed, rfl⟩), EIO.bind_of_error _ failed]
+  erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨formed, rfl⟩), EIO.bind_of_error _ failed]
 
 end Hydra.Controller.DurableQueue.PostgresCursor

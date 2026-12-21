@@ -93,8 +93,7 @@ public theorem Exchange.readback
       terminal.reference = r ∧ w.session.ledger.read g.handle.key e =
         .ok (.terminal (.succeeded r)) b := by
   obtain ⟨w, a, b, paired, served⟩ := exchange.served
-  apply Triple.of_ok served
-  unfold Installed.perform Hydra.Agent.NixExecutionBoundary.NamedDemand.Session.committed
+  apply Triple.of_ok served; unfold Installed.perform Hydra.Agent.NixExecutionBoundary.NamedDemand.Session.committed
   vcgen <;> grind
 
 /-- The lookup reconstructs the original handle, including the assignment
@@ -194,7 +193,7 @@ public theorem visit_missing {call : Proposal} {u a b d e : World}
     (ready : c.call g .advance d = .ok (some (.ready r)) e)
     (missing : c.call g (.commit r) e = .ok none t) :
     c.visit call s = .ok .unobserved t := by
-  obtain ⟨x, assignment, checked, receipt, same⟩ := original
+  obtain ⟨_, assignment, _, receipt, same⟩ := original
   have granted := (WorkerDispatch.recover_iff c.authority call g).mpr ⟨assignment, receipt, same⟩
   apply Triple.ok_of; unfold Client.visit Client.advance; vcgen <;> grind
 
@@ -266,8 +265,7 @@ public theorem replay {call : Proposal} {u : World} {next : Scheduler} {a b : Wo
   obtain ⟨assignment, recorded⟩ := kept h d winner
   obtain ⟨same, rfl, known⟩ := recovered first winner branch assignment recorded
   have key : h.handle.key = call.key := by obtain ⟨_, _, _, _, current⟩ := winner; rw [current]
-  rw [key] at read
-  exact ⟨rfl, h, d, e, f, i, j, winner, same, known, read, exchange, by rw [scope, same], absent, saved, valid⟩
+  rw [key] at read; exact ⟨rfl, h, d, e, f, i, j, winner, same, known, read, exchange, by rw [scope, same], absent, saved, valid⟩
 
 /-- A held retry reaches the same historical read and then conducts
 fresh handoff and settlement exchanges. The identity of any earlier

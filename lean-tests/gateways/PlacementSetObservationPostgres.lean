@@ -9,7 +9,6 @@ import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 import HydraDeliveryPostgresLaws.NamedDelivery.Managed.PlacementSet
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
-import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation.Result
 
 open Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open NamedEvaluationMaterialization RealizationHandoff PostgresAdmission PostgresAdmission.Identity

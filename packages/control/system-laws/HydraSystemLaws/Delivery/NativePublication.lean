@@ -1,7 +1,7 @@
 module
 
 public import HydraDeliveryNix.NativePublication
-public import HydraSystemLaws.Store.NamedReceipt.Recovery
+public import HydraSystemLaws.Store.NamedReceipt.Guard
 import all HydraDelivery.RetainedPublication
 import all HydraStore.Retention
 import all HydraDeliveryNix.NativePublication
@@ -26,37 +26,26 @@ private theorem completed {store : ReservedEvidenceStore UInt64 UInt64 String By
         .ok (some (.recorded (.granted assignment))) t ∧
       result.handle = ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩ ∧
       NativeResult.read result.handle bytes = some result.receipt := by
-  suffices hs : ∃ (assignment : Nat) (bytes : ByteArray) (u v : World) (grant : Grant)
-      (receipt : NativeResult.Receipt grant.handle),
-      store.authority call.key s = .ok (.terminal assignment .succeeded) u ∧
-      store.read call.key u = .ok (.terminal (.succeeded bytes)) v ∧
-      recover store call v = .ok (.granted grant) t ∧
-      (grant.handle.dispatch.assignment == assignment) = true ∧
-      NativeResult.read grant.handle bytes = some receipt ∧
-      status = .terminal .succeeded ∧
-      result = (box Success).wrap { lineage := store.lineage, handle := grant.handle, receipt := receipt } by
-    obtain ⟨_, bytes, u, v, grant, receipt, ha, hr, hg, heq, read, rfl, rfl⟩ := hs
-    obtain ⟨a', look, eq⟩ := (recover_iff _ _ _).mp hg
-    rw [eq] at heq
-    cases eq_of_beq heq
-    unfold Completed.handle Completed.receipt
-    rw [Box.get_wrap]
-    exact ⟨rfl, rfl, _, bytes, u, v, ha, hr, look, eq, read⟩
-  apply Triple.of_ok h
-  unfold readCompleted
-  set_option experimental.vcgen true in vcgen
-  all_goals try (cases (Prod.mk.inj ‹(_, _) = (_, _)›).2; done)
-  cases ‹_ = t›
-  obtain ⟨h1, h2⟩ := Prod.mk.inj ‹(_, _) = (_, _)›
-  have ⟨_, ha_eq⟩ : ∃ a, authority = .terminal a .succeeded := ⟨_, by assumption⟩
-  cases ha_eq
-  cases ‹Authorized.Entry.terminal _ _ = _›
-  cases ‹_ = Evidenced.Observation.terminal _›
-  cases ‹_ = Recovery.granted _›
-  cases Option.some.inj h2
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?p1, ?p2, ?p3, ?p4, ?p5, h1.symm, ?p6⟩
-  (case p1 => assumption); (case p2 => assumption); (case p3 => assumption)
-  (case p4 => assumption); (case p5 => assumption); (case p6 => rfl)
+  have ⟨assignment, bytes, u, v, ha, hr, hl, hhand, hread, hlin, hst⟩ :
+      ∃ assignment bytes u v,
+        store.authority call.key s = .ok (.terminal assignment .succeeded) u ∧
+        store.read call.key u = .ok (.terminal (.succeeded bytes)) v ∧
+        store.lookupGrantReceipt call.key call.operation call.request v =
+          .ok (some (.recorded (.granted assignment))) t ∧
+        result.handle = ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩ ∧
+        NativeResult.read result.handle bytes = some result.receipt ∧
+        ((box Success).get result).lineage = store.lineage ∧ status = .terminal .succeeded := by
+    apply Triple.of_ok h; unfold readCompleted; set_option experimental.vcgen true in vcgen
+    all_goals try (cases (Prod.mk.inj ‹(_, _) = (_, _)›).2; done)
+    cases ‹_ = t›; obtain ⟨h1, h2⟩ := Prod.mk.inj ‹(_, _) = (_, _)›
+    have ⟨_, ha_eq⟩ : ∃ a, authority = .terminal a .succeeded := ⟨_, by assumption⟩
+    cases ha_eq; cases ‹Authorized.Entry.terminal _ _ = _›
+    cases ‹_ = Evidenced.Observation.terminal _›; cases ‹_ = Recovery.granted _›
+    cases Option.some.inj h2; obtain ⟨a', look, eq⟩ := (recover_iff _ _ _).mp ‹recover store call _ = _›
+    rw [eq] at ‹(_ == _) = true›; cases eq_of_beq ‹(_ == _) = true›
+    dsimp only [Completed.handle, Completed.receipt]; rw [Box.get_wrap]
+    exact ⟨_, _, _, _, ‹_›, ‹_›, look, eq, ‹_›, rfl, h1.symm⟩
+  exact ⟨hlin, hst, assignment, bytes, u, v, ha, hr, hl, hhand, hread⟩
 
 /-- A successful read threads the world through the terminal authority,
 terminal bytes and original grant lookup. The assignment, decoded handle
@@ -89,6 +78,14 @@ private theorem proposed {work : IO (Option P)}
   cases retained <;> simp_all
   exact ⟨_, _, by assumption⟩
 
+private theorem observeReference_of_observe {registry : Retention.Registry} {reference : ByteArray}
+    {handle : Retention.Handle} {tag : String} {u t : World} {obs : Retention.Observation}
+    (hDec : Retention.Handle.decodeReference reference = .ok handle)
+    (hObs : registry.observe handle tag u = .ok obs t) :
+    registry.observeReference reference tag u = .ok obs t := by
+  unfold Retention.Registry.observeReference; rw [hDec]
+  exact (EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq (ε := String), EIO.pure_eq])).trans hObs
+
 private theorem observed {current : Current destination result}
     (h : destination.observeReference result reference s = .ok (some current) t) :
     let registry := destination.data.registry
@@ -98,35 +95,26 @@ private theorem observed {current : Current destination result}
       ∃ a b, PublicationEvidence.capture registry.nix registry.client
         ⟨registry.destination, tag, registry.storeDir⟩ #[result.receipt.result.artifact]
         (some current.retained.original) a = .ok current.retained.observation b := by
-  suffices hs : ∃ (handle : Retention.Handle) (tag : String) (u : World) (retained : Retention.Retained),
-      Retention.Handle.decodeReference reference = .ok handle ∧
-      (handle.reference == reference && handle.key == destination.operationKey result) = true ∧
-      destination.data.registry.observe handle tag u = .ok (.retained retained) t ∧
-      retained.observation.roots = #[result.receipt.result.artifact] ∧
-      current.retained = retained by
-    obtain ⟨handle, tag, u, retained, hDec, checked, live, root, hret⟩ := hs
-    rw [hret]
-    have observed : destination.data.registry.observeReference reference tag u =
-        .ok (.retained retained) t := by
-      unfold Retention.Registry.observeReference
-      rw [hDec]
-      exact (EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq (ε := String), EIO.pure_eq])).trans live
+  have ⟨tag, u, hobs, hcap, href, hkey⟩ :
+      ∃ tag u, destination.data.registry.observeReference reference tag u = .ok (.retained current.retained) t ∧
+        (∃ a b, PublicationEvidence.capture destination.data.registry.nix destination.data.registry.client
+          ⟨destination.data.registry.destination, tag, destination.data.registry.storeDir⟩
+          #[result.receipt.result.artifact] (some current.retained.original) a =
+            .ok current.retained.observation b) ∧
+        current.retained.handle.reference = reference ∧
+        current.retained.handle.key = destination.operationKey result := by
+    apply Triple.of_ok h; unfold Destination.observeReference; set_option experimental.vcgen true in vcgen
+    all_goals try cases ‹none = some current›
+    cases ‹_ = t›; cases ‹_ = Retention.Observation.retained _›; cases ‹_ = some current›.symm
+    simp only [Current.retained, Box.get_wrap] at *
+    have hDec := ‹Retention.Handle.decodeReference reference = Except.ok _›
+    have checked := ‹(_ && _) = true›
+    have observed := observeReference_of_observe hDec ‹destination.data.registry.observe _ _ _ = _›
     obtain ⟨decoded', capture⟩ := NamedReceipt.Handoff.active_capture observed
-    have same := Except.ok.inj (decoded'.symm.trans hDec)
-    rw [← same, Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at checked
-    rw [← root]
-    exact ⟨checked.1, checked.2, tag, u, observed, capture⟩
-  apply Triple.of_ok h
-  unfold Destination.observeReference
-  set_option experimental.vcgen true in vcgen
-  · rename_i h _ _ _ _ _ _ _ hcur _
-    cases hcur.symm
-    cases ‹_ = t›
-    cases ‹_ = Retention.Observation.retained _›
-    refine ⟨?_, ?_, ?_, ?_, ?p1, ?p2, ?p3, ‹_ ∧ _›.1, ?p4⟩
-    (case p1 => assumption); (case p2 => assumption); (case p3 => assumption)
-    case p4 => simp [Current.retained, Box.get_wrap]
-  · cases ‹none = some current›
+    rw [← Except.ok.inj (decoded'.symm.trans hDec), Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at checked
+    exact ⟨_, _, observed, by simpa [← (‹_ = #[result.receipt.result.artifact] ∧ _› : _ ∧ _).1] using capture,
+      checked.1, checked.2⟩
+  exact ⟨href, hkey, tag, u, hobs, hcap⟩
 
 /-- Read-only identification of the configured receiving registry and
 dispatch key without providing an operation to open a registry. -/
@@ -140,17 +128,13 @@ public def Journal.accepted (journal : Journal) (result : Completed)
     (reference : ByteArray) (s t : World) : Prop :=
   ((box Adapter).get journal).commit result reference s = .ok true t
 
-private theorem checked_scope {start u : World}
-    (policy : journal.checkDestination destination s = .ok () start)
-    (checked : destination.checkNamespace result start = .ok () u) :
+private theorem checked_scope {start u : World} {p1 p2 : Unit}
+    (policy : journal.checkDestination destination s = .ok p1 start)
+    (checked : destination.checkNamespace result start = .ok p2 u) :
     u = s ∧ result.receipt.result.storeDir = destination.data.registry.storeDir.toString := by
   have hstart : start = s := by
-    apply Triple.of_ok policy
-    unfold Journal.checkDestination
-    set_option experimental.vcgen true in vcgen <;> simp_all
-  subst start
-  apply Triple.of_ok checked
-  unfold Destination.checkNamespace
+    apply Triple.of_ok policy; unfold Journal.checkDestination; set_option experimental.vcgen true in vcgen <;> simp_all
+  subst start; apply Triple.of_ok checked; unfold Destination.checkNamespace
   set_option experimental.vcgen true in vcgen
   · exact Eq.symm (by assumption)
   · exact eq_of_beq (by assumption)
@@ -216,18 +200,21 @@ already holds a publication reference. This confers no future lease. -/
 public theorem observe_exact {current : Current destination result}
     (h : observe journal destination result s = .ok (some current) t) :
     current.captured journal s t := by
-  unfold observe at h
-  obtain ⟨_, start, policy, h⟩ := EIO.bind_ok h
-  obtain ⟨_, u, checked, h⟩ := EIO.bind_ok h
-  obtain ⟨same, scope⟩ := checked_scope policy checked
-  subst u
-  obtain ⟨prior, v, read, h⟩ := EIO.bind_ok h
-  cases prior with
-  | none => cases (EIO.pure_ok h).1
-  | some ref =>
-    obtain ⟨reference, key, tag, w, live, capture⟩ := observed h
-    rw [← reference] at read live
-    exact ⟨_, tag, v, w, ⟨rfl, key.symm⟩, scope, read, live, capture⟩
+  apply Triple.of_ok h
+  unfold observe
+  set_option experimental.vcgen true in vcgen
+  · cases ‹_ = t›
+    cases ‹_ = some current›
+    cases ‹_ = some _›
+    obtain ⟨hu, scope⟩ := checked_scope ‹Journal.checkDestination _ _ _ = _› ‹Destination.checkNamespace _ _ _ = _›
+    have hread0 := ‹Journal.read _ _ _ = _›
+    rw [hu] at hread0
+    obtain ⟨reference, key, tag, w, live, capture⟩ := observed ‹Destination.observeReference _ _ _ _ = _›
+    rw [← reference] at live
+    have ⟨u, hread⟩ : ∃ u, journal.read result s = .ok (some current.retained.handle.reference) u :=
+      ⟨_, by rw [reference]; exact hread0⟩
+    exact ⟨_, tag, u, w, ⟨rfl, key.symm⟩, scope, hread, live, capture⟩
+  cases ‹none = some current›
 
 /-- Successful publication either checked a historical binding or obtained
 a current receiving observation before the journal accepted the same
@@ -246,35 +233,32 @@ public theorem publish_exact (h : publish journal destination result s = .ok tru
             ⟨registry.destination, tag, registry.storeDir⟩ #[result.receipt.result.artifact]
             (some current.retained.original) a = .ok current.retained.observation b) ∧
           journal.accepted result ref y t)) := by
-  unfold publish at h
-  obtain ⟨_, start, policy, h⟩ := EIO.bind_ok h
-  obtain ⟨_, u, checked, h⟩ := EIO.bind_ok h
-  obtain ⟨same, scope⟩ := checked_scope policy checked
-  subst u
-  obtain ⟨prior, v, read, h⟩ := EIO.bind_ok h
-  cases prior with
-  | some ref =>
-    obtain ⟨matched, _, found, h⟩ := EIO.bind_ok h
-    cases matched
-    · dsimp +zetaHave only at h
-      simp only [Bool.false_eq_true, ↓reduceIte] at h
-      obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h
-      exact (EIO.throw_ok_absurd bad).elim
-    · obtain ⟨_, rfl⟩ := EIO.pure_ok h
-      exact ⟨_, _, ref, v, ⟨rfl, rfl⟩, scope, .inl ⟨read, found⟩⟩
-  | none =>
-    obtain ⟨proposal, y, attempted, h⟩ := EIO.bind_ok h
-    cases proposal
-    · cases (EIO.pure_ok h).1
-    rename_i decision
-    cases decision <;> try exact absurd (EIO.pure_ok h).1 (by decide)
-    rename_i ref
-    have issued : Issued journal destination result ref s y :=
-      ⟨start, s, v, policy, checked, read, attempted⟩
-    obtain ⟨registry, current, tag, _, x, configured, dir, pinned, _, live, captured⟩ :=
-      issued.capture
-    exact ⟨registry, _, ref, v, configured, dir,
-      .inr ⟨read, current, tag, x, y, pinned, rfl, live, captured, h⟩⟩
+  apply Triple.of_ok h
+  unfold publish
+  set_option experimental.vcgen true in vcgen
+  · cases ‹_ = true›
+    cases ‹_ = some _›
+    cases ‹_ = t›
+    obtain ⟨rfl, scope⟩ := checked_scope ‹Journal.checkDestination _ _ _ = _› ‹Destination.checkNamespace _ _ _ = _›
+    exact ⟨_, _, _, _, ⟨rfl, rfl⟩, scope, .inl ⟨‹Journal.read _ _ _ = _›, ‹_ = EST.Out.ok true t›⟩⟩
+  · cases ‹PUnit›
+    cases ‹PUnit›
+    obtain ⟨hu, _⟩ := checked_scope ‹Journal.checkDestination _ _ _ = _› ‹Destination.checkNamespace _ _ _ = _›
+    have hnone : ∀ {u v : World} {o o' : Option ByteArray},
+        journal.read result u = .ok o v → o = o' → (∀ c, o' = some c → False) →
+        journal.read result u = .ok none v := by
+      rintro _ _ (_ | c) _ h rfl hne
+      · exact h
+      · exact absurd rfl (hne c)
+    have hread_u := hnone ‹Journal.read _ _ _ = _› (by assumption) (by assumption)
+    have hread_s := hread_u
+    rw [hu] at hread_s
+    cases ‹_ = true›
+    cases ‹_ = some (Evidenced.Decision.succeeded _)›
+    cases ‹_ = t›
+    obtain ⟨_, current, tag, _, x, configured, dir, pinned, _, live, captured⟩ :=
+      Issued.capture ⟨_, _, _, by assumption, by assumption, hread_u, ‹Destination.proposal _ _ _ = _›⟩
+    exact ⟨_, _, _, _, configured, dir, .inr ⟨hread_s, current, tag, x, _, pinned, rfl, live, captured, by assumption⟩⟩
 
 /-- Compare the two stable names on the journal. Equality of physical
 ledgers across time is a separate deployment premise. -/
@@ -289,13 +273,9 @@ private theorem read_lineage
     (read : readCompleted store call s = .ok (status, some result) u)
     (found : journal.read result v = .ok prior t) :
     ∃ lineage, store.lineage = some lineage ∧ journal.names lineage.domain lineage.identity := by
-  apply Triple.of_ok found
-  unfold Journal.read
-  rw [(completed read).1]
-  set_option experimental.vcgen true in vcgen
-  rename_i ok _ _ _ _ _
-  rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at ok
-  exact ⟨_, by assumption, ok.1.symm, ok.2.symm⟩
+  apply Triple.of_ok found; unfold Journal.read; rw [(completed read).1]
+  set_option experimental.vcgen true in vcgen; rename_i ok _ _ _ _ _
+  rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at ok; exact ⟨_, by assumption, ok.1.symm, ok.2.symm⟩
 
 /-- Even an ordinary absence from the receiving check requires the same
 pinned ledger. Reusing a terminal receipt with a journal of a different
@@ -307,8 +287,7 @@ public theorem read_observe_lineage
     (read : readCompleted store call s = .ok (status, some result) u)
     (checked : observe journal destination result u = .ok answer t) :
     ∃ lineage, store.lineage = some lineage ∧ journal.names lineage.domain lineage.identity := by
-  apply Triple.of_ok checked
-  unfold observe
+  apply Triple.of_ok checked; unfold observe
   set_option experimental.vcgen true in vcgen <;> exact read_lineage read (by assumption)
 
 /-- Keep the same completed result and change the journal's ledger
@@ -327,9 +306,7 @@ public theorem changed_identity
   | error => exact ⟨_, _, rfl⟩
   | ok =>
     obtain ⟨original, same, bound⟩ := read_observe_lineage read seen
-    rw [pinned] at same
-    cases same
-    exact (changed (bound.2.symm.trans named.2)).elim
+    rw [pinned] at same; cases same; exact (changed (bound.2.symm.trans named.2)).elim
 
 /-- Either publication path after the terminal read requires a pinned
 ledger whose domain and identity match the publication journal. -/
@@ -341,10 +318,7 @@ public theorem read_publish_lineage
     (ack : publish journal destination result u = .ok true t) :
     ∃ lineage, store.lineage = some lineage ∧ journal.names lineage.domain lineage.identity := by
   obtain ⟨_, _, _, _, _, _, branch⟩ := publish_exact ack
-  have found : ∃ prior v, journal.read result u = .ok prior v := by
-    rcases branch with ⟨r, _⟩ | ⟨r, _⟩ <;> exact ⟨_, _, r⟩
-  obtain ⟨prior, v, found⟩ := found
-  exact read_lineage read found
+  rcases branch with ⟨r, _⟩ | ⟨r, _⟩ <;> exact read_lineage read r
 
 /-- A family success comes from a single registry observation with the
 original handles. Each paired root retains its full artifact identity. -/
@@ -356,29 +330,20 @@ public theorem Destination.family_read {destination : Destination} {members : Ar
       (∀ m ∈ members, destination.targets m.result registry m.current.retained.handle.key) ∧
       registry.observeSelectedWithAttachments (members.map (·.current.retained.handle)) tag u =
         .ok (some (receipt, attachments)) t := by
-  suffices hs : ∃ tag u attachments,
-      (members.all fun m =>
-        m.destination.binding == destination.binding &&
-        m.current.retained.handle.key == destination.operationKey m.result) = true ∧
-      destination.data.registry.observeSelectedWithAttachments
-        (members.map (·.current.retained.handle)) tag u = .ok (some (receipt, attachments)) t ∧
-      receipt.roots = members.map (·.result.receipt.result.artifact) by
-    obtain ⟨tag, u, attachments, bound, read, roots⟩ := hs
-    refine ⟨roots, _, tag, attachments, u, ?_, read⟩
-    intro m mem
-    simp only [Array.all_eq_true_iff_forall_mem, Bool.and_eq_true, beq_iff_eq] at bound
-    exact ⟨rfl, (bound m mem).2.symm⟩
-  apply Triple.of_ok h
-  unfold Destination.observeFamily
-  set_option experimental.vcgen true in vcgen
-  · cases Option.some.inj ‹some _ = some receipt›
-    cases ‹_ = t›
-    cases ‹_ = some (receipt, _)›
-    refine ⟨?tag, ?u, ?att, (by assumption), ?p2, (by assumption)⟩
-    case p2 => assumption
-  · cases ‹none = some receipt›
-  · cases ‹none = some receipt›
-  · cases ‹none = some receipt›
-  · cases ‹none = some receipt›
+  have hobs : ∃ registry tag attachments u,
+      receipt.roots = members.map (·.result.receipt.result.artifact) ∧
+      (∀ m ∈ members, destination.targets m.result registry m.current.retained.handle.key) ∧
+      registry.observeSelectedWithAttachments (members.map (·.current.retained.handle)) tag u =
+        .ok (some (receipt, attachments)) t := by
+    apply Triple.of_ok h; unfold Destination.observeFamily; set_option experimental.vcgen true in vcgen
+    · cases Option.some.inj ‹some _ = some receipt›; cases ‹_ = t›; cases ‹_ = some (receipt, _)›
+      refine ⟨_, _, _, _, ‹_›, fun m mem => ?_, ‹_›⟩
+      have bound : (members.all fun m => m.destination.binding == destination.binding &&
+          m.current.retained.handle.key == destination.operationKey m.result) = true := by assumption
+      simp only [Array.all_eq_true_iff_forall_mem, Bool.and_eq_true, beq_iff_eq] at bound
+      exact ⟨rfl, (bound m mem).2.symm⟩
+    all_goals cases ‹none = some receipt›
+  obtain ⟨registry, tag, attachments, u, hroots, hmem, hreg⟩ := hobs
+  exact ⟨hroots, registry, tag, attachments, u, hmem, hreg⟩
 
 end Hydra.Controller.NativePublication

@@ -87,13 +87,11 @@ private theorem offered {table next : Table} {row : Row} {item : Intent} {citati
   | none => contradiction
   | some c =>
     obtain ⟨output, selected, rfl⟩ := List.mem_map.mp member
-    have chosen := Array.mem_toList_iff.mp selected
-    obtain ⟨rule, valid, rfl⟩ := Array.mem_map.mp chosen
+    obtain ⟨rule, valid, rfl⟩ := Array.mem_map.mp (Array.mem_toList_iff.mp selected)
     obtain ⟨mem, agrees⟩ := Array.mem_filter.mp valid
     simp only [Bool.and_eq_true, beq_iff_eq, Array.contains_iff_mem, Array.mem_map] at agrees
     obtain ⟨name, ⟨out, path⟩, declared, eq⟩ := agrees
-    change out = rule.output at eq
-    subst out
+    cases (eq : out = rule.output)
     unfold Core.selectRow at accepted
     dsimp only [interpret] at accepted
     split at accepted
@@ -119,10 +117,9 @@ private theorem kept {before next : Table} {row : Row} {citation : Option Citati
       simp [Core.selectRow, interpret, Ingestion.ReportTable.offer, phase, prior,
         Evaluation.Phase.offerDisposition] at step
       rw [← step.1]
-      refine ⟨rfl, ?_, by simp⟩
-      intro n a found
-      have ne : row.report.1.name ≠ n := by intro same; rw [← same, prior] at found; contradiction
-      simp [Std.HashMap.getElem?_insert, ne, found]
+      exact ⟨rfl, fun n a found => by
+        have ne : row.report.1.name ≠ n := by intro same; rw [← same, prior] at found; contradiction
+        simp [Std.HashMap.getElem?_insert, ne, found], by simp⟩
     | some old =>
       have same : before = next ∧ citation = none := by
         cases old <;> cases e : row.report.1.result <;>
@@ -146,18 +143,16 @@ private theorem from_rows {before after : Table × List Intent} {rows : List Row
     cases step : Core.selectRow observeJob r.attempt before.1 ⟨row.ordinal, interpret row.report⟩ with
     | error e => rw [step] at fold; cases fold
     | ok pair =>
-      obtain ⟨next, citation⟩ := pair
       rw [step] at fold
       obtain ⟨source, retain, here⟩ := kept step
       obtain ⟨same, later, selected⟩ :=
-        ih (before := (next, before.2 ++ Runtime.requests (select r) evidence citation)) fold
-      refine ⟨same.trans source, fun n a found => later n a (retain n a found), ?_⟩
-      intro item mem
+        ih (before := (pair.1, before.2 ++ Runtime.requests (select r) evidence pair.2)) fold
+      refine ⟨same.trans source, fun n a found => later n a (retain n a found), fun item mem => ?_⟩
       rcases selected item mem with old | ⟨other, there, pos⟩
       · rcases List.mem_append.mp old with old | fresh
         · exact .inl old
         · exact .inr ⟨row, .head _, offered step fresh,
-            later _ _ (here (by intro eq; subst citation; contradiction))⟩
+            later _ _ (here (by intro eq; rw [eq] at fresh; contradiction))⟩
       · exact .inr ⟨other, .tail _ there, pos⟩
 
 local notation "Checkpoint" => Core.State ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome
@@ -298,17 +293,13 @@ public theorem Seen.from_open {allocation : JobsetRunRegistry.Allocation} {cut :
   obtain ⟨job, rule, path, result, configured, name, present, rfl⟩ := positive
   simp only [Sample.origin, Realization.Registration.Origin.mk.injEq] at origin
   rw [decoded.attempt, ← att] at read attempt
-  refine ⟨work, page, stop, row, job, path, address ▸ seen.registered, eq.1, ?_, ?_, att, owner, auth,
-    profile, bytes, op, read, attempt, journal.trans source.symm, member, same.1, origin.2.1,
-    result, ?_, ?_, ⟨rule, configured, name.trans origin.2.1, origin.2.2⟩, same.2.1.symm, seen.output, exactItem,
-    i, j, k, ensured, callback⟩
-  · rwa [eq.1]
-  · rw [eq.1, eq.2]
-    exact looked
-  · rwa [← origin.2.2]
-  · apply (Evaluation.Result.membership_iff_lookup _ _ _ _).mpr
-    refine ⟨sourceEq.symm, (Evaluation.Discovery.lookup_present_iff _ _ _).mpr ?_⟩
-    rw [result, origin.2.1] at retained
-    exact retained
+  refine ⟨work, page, stop, row, job, path, address ▸ seen.registered, eq.1, eq.1 ▸ uses,
+    eq.1 ▸ eq.2 ▸ looked, att, owner, auth, profile, bytes, op, read, attempt,
+    journal.trans source.symm, member, same.1, origin.2.1, result, origin.2.2 ▸ present, ?_,
+    ⟨rule, configured, name.trans origin.2.1, origin.2.2⟩, same.2.1.symm, seen.output,
+    exactItem, i, j, k, ensured, callback⟩
+  apply (Evaluation.Result.membership_iff_lookup _ _ _ _).mpr
+  refine ⟨sourceEq.symm, (Evaluation.Discovery.lookup_present_iff _ _ _).mpr ?_⟩
+  rwa [result, origin.2.1] at retained
 
 end Hydra.Web.Jobsets.NativeAttribution

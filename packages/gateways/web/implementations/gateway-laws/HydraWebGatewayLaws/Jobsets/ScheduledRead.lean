@@ -4,6 +4,7 @@ public import HydraRegistryLaws.Execution.RealizationRegistration
 public import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraWebGatewayLaws.Jobsets.Remote
+import HydraWebGatewayLaws.Jobsets.IOBridge
 import HydraWebLocalLaws.Jobsets.Inventory
 import all HydraAdmission.EvaluationEnrollment.Selection
 import all HydraAdmission.RemoteEvaluationWork
@@ -62,10 +63,8 @@ private theorem scan_iff {xs : List GrantOffer} {ys : List GrantRead} :
     rw [List.mapM_cons]
     simp only [ask, EIO.bind_ok_iff, EIO.pure_ok_iff]
     constructor
-    · rintro ⟨_, _, ⟨_, _, read, rfl, rfl⟩, _, _, tail, rfl, rfl⟩
-      exact .cons read (ih.mp tail)
-    · intro h
-      cases h with
+    · rintro ⟨_, _, ⟨_, _, read, rfl, rfl⟩, _, _, tail, rfl, rfl⟩; exact .cons read (ih.mp tail)
+    · intro h; cases h with
       | cons read tail => exact ⟨_, _, ⟨_, _, read, rfl, rfl⟩, _, _, ih.mpr tail, rfl, rfl⟩
 
 public abbrev attemptKey (run : DurableReceipt) : Key :=
@@ -86,17 +85,6 @@ public theorem winner_iff {result : Option SelectedGrant}
   simp only [pure_bind, EIO.bind_ok_iff, IO.ofExcept_ok_iff, scan_iff]
   exact ⟨fun ⟨a, _, hs, hp, rfl⟩ => ⟨a, hs, hp⟩, fun ⟨a, hs, hp⟩ => ⟨a, t, hs, hp, rfl⟩⟩
 
-private theorem option_bind_none_iff {α γ : Type} {x : IO (Option α)}
-    {f : Option α → IO (Option γ)} (hnone : f none = pure none)
-    (hsome : ∀ a u, f (some a) u = .ok none t → False) :
-    (x >>= f) s = .ok none t ↔ x s = .ok none t := by
-  rw [EIO.bind_ok_iff]
-  constructor
-  · rintro ⟨_ | a, _, hx, tail⟩
-    · rw [hnone] at tail; cases (EIO.pure_ok tail).2; exact hx
-    · exact (hsome a _ tail).elim
-  · intro h; exact ⟨none, t, h, hnone ▸ EIO.pure_eq _ _⟩
-
 /-- On an unassigned scan no report lookup or observer is needed. The
 answer uses the scan's final state even if a missed grant appeared meanwhile. -/
 public theorem waiting_iff
@@ -105,9 +93,9 @@ public theorem waiting_iff
       .ok none t ↔
     ∃ answers, Scan store (attemptKey run) roster.toList u answers t ∧ Unassigned answers := by
   unfold RemoteEvaluator.inspect
-  rw [option_bind_none_iff]
+  erw [IOBridge.option_bind_none_iff]
   · unfold NamedQueue.readAssignment
-    rw [option_bind_none_iff, winner_iff registered]
+    erw [IOBridge.option_bind_none_iff, winner_iff registered]
     · simp [selectGrant_none]
     · rfl
     · intro _ _ h; obtain ⟨_, _, _, done⟩ := EIO.bind_ok h; cases (EIO.pure_ok done).1
@@ -180,8 +168,8 @@ private theorem unique {α : Type} {resolve : α → DurableEvaluator.Resolver B
   · obtain ⟨⟨_⟩, rfl⟩ := EIO.pure_ok done
     simp only [Function.comp_def] at one
     rw [show #[x].map resolve = #[resolve x] by simp] at call
-    have member : x ∈ xs.filter (fun x => (resolve x).available run) := by rw [one]; simp
-    exact ⟨x, one, (Array.mem_filter.mp member).2, call⟩
+    exact ⟨x, one, (Array.mem_filter.mp (show x ∈ xs.filter (fun x => (resolve x).available run) by
+      rw [one]; simp)).2, call⟩
   · exact (EIO.throw_bind_ok_absurd done).elim
 
 /-- The connection starts in the report callback’s final state. The pull
@@ -246,12 +234,11 @@ public theorem assigned {result : EvaluationRead}
     (ok : RemoteEvaluator.inspect routes assignment run reconstructionBytes s =
       .ok (some (grant, found, result)) t) :
     ∃ u, assignment run s = .ok (some (grant, found)) u := by
-  unfold RemoteEvaluator.inspect at ok
-  obtain ⟨_ | ⟨g, selected⟩, _, choice, seen⟩ := EIO.bind_ok ok
-  · cases (EIO.pure_ok seen).1
-  obtain ⟨_, _, _, done⟩ := EIO.bind_ok seen
-  cases (EIO.pure_ok done).1
-  exact ⟨_, choice⟩
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok ok
+  unfold RemoteEvaluator.inspect
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;>
+    first | cases ‹none = some _› | (cases ‹some _ = some (grant, found, result)›; exact ⟨_, ‹_›⟩)
 
 /-- A sealed observation connects the original receipt and report source
 to the sole matching route starting at the assignment callback's return. -/
@@ -262,17 +249,12 @@ public theorem assigned_seal
     ∃ u, assignment run s = .ok (some (grant, found)) u ∧
       session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
       Served session routes grant.authority run marker u t reconstructionBytes := by
-  unfold RemoteEvaluator.inspect at ok
-  obtain ⟨_ | ⟨g, selected⟩, u, choice, seen⟩ := EIO.bind_ok ok
-  · cases (EIO.pure_ok seen).1
-  obtain ⟨_, _, observed, done⟩ := EIO.bind_ok seen
-  obtain ⟨hres, rfl⟩ := EIO.pure_ok done
-  cases hres
-  obtain ⟨_, _, opened, rest⟩ := EIO.bind_ok (EIO.lift_toBaseIO_ok observed)
-  obtain ⟨_, _, checked, done⟩ := EIO.bind_ok rest
-  obtain ⟨hres, rfl⟩ := EIO.pure_ok done
-  cases hres
-  exact ⟨u, choice, served eligible opened checked⟩
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok ok
+  unfold RemoteEvaluator.inspect
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · cases ‹some _ = some (grant, found, _)›; exact ⟨_, ‹_›, served eligible ‹_› ‹_›⟩
+  all_goals first | cases ‹none = some _› | cases ‹some _ = some (grant, found, _)›
 
 open NamedEvaluationMaterialization.Checkpoint (Grant)
 open Lean (toJson Json fromJson?)
@@ -335,32 +317,24 @@ public theorem first_child {lookup : Lookup} {trigger : String → ByteArray →
         .ok (drv, outputs) ∧
       row = ({intent with evidence := WorkEvidence.encode drv outputs}, call.key) ∧
       index = 0 ∧ found = #[row] := by
+  open Hydra.WP Std.WP in
   obtain ⟨v, choice⟩ := assigned ok; have original := choice
-  rw [installed] at choice; unfold firstAssignment at choice
-  obtain ⟨_, _, start, rest⟩ := EIO.bind_ok choice
-  unfold registration at start
-  obtain ⟨_ | raw, u, hit, reg⟩ := EIO.bind_ok start
-  · exact (EIO.throw_ok_absurd reg).elim
-  cases txt : String.fromUTF8? raw.binding <;> simp only [txt] at reg
-  case none => exact (EIO.throw_ok_absurd reg).elim
-  simp only [EIO.bind_ok_iff, IO.ofExcept_ok_iff] at reg
-  obtain ⟨_, _, ⟨json, rfl⟩, binding, _, ⟨decode, rfl⟩, checked⟩ := reg
-  split at checked
-  case isFalse => exact (EIO.throw_bind_ok_absurd checked).elim
-  rename_i guard
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked
-  obtain ⟨_ | ⟨producer, child⟩, _, inspected, rest⟩ := EIO.bind_ok rest
-  · cases (EIO.pure_ok rest).1
-  rcases child with _ | ⟨intent, call⟩
-  · cases (EIO.pure_ok rest).1; simp at selected
-  simp only [EIO.bind_ok_iff, IO.ofExcept_ok_iff, EIO.pure_ok_iff] at rest
-  obtain ⟨⟨drv, outputs⟩, _, ⟨citation, rfl⟩, ⟨_⟩, rfl⟩ := rest
-  cases index with
-  | zero =>
-    simp at selected; subst row
-    exact ⟨raw, _, _, binding, producer, intent, call, _, drv, outputs, hit, txt,
-      by rw [json]; exact decode, guard, inspected, original, rfl, citation, rfl, rfl, rfl⟩
-  | succ => simp at selected
+  rw [installed] at choice
+  apply Triple.of_ok choice
+  unfold firstAssignment registration
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · have h_eq := Prod.mk.inj (Option.some.inj ‹some (_, _) = some (_, found)›)
+    rw [← h_eq.2] at selected original ⊢
+    cases index
+    · simp at selected
+      subst row
+      exact ⟨_, _, _, binding, _, _, _, _, _, _, ‹_›, ‹_›,
+        by simp only [‹Json.parse _ = _›, Bind.bind, Except.bind, ‹fromJson? _ = _›],
+        ‹_›, ‹_›, original, h_eq.1.symm, h_eq.1 ▸ ‹NamedQueue.citedReport _ _ _ _ _ = _›, rfl, rfl, rfl⟩
+    · simp at selected
+  · have h_f := (Prod.mk.inj (Option.some.inj ‹some (_, _) = some (_, found)›)).2
+    rw [← h_f] at selected; simp at selected
+  · cases ‹none = some _›
 
 /-- Even the same child call and displayed row cannot stand in for the
 original citation when replaying a registration. -/
@@ -390,13 +364,15 @@ public theorem protected_sealed
       session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
       Served session routes grant.authority run marker w t reconstructionBytes := by
   obtain ⟨w, choice, pulled⟩ := assigned_seal eligible ok
-  unfold NamedQueue.readAssignment at choice
-  obtain ⟨_ | ⟨a, op, n⟩, _, picked, read⟩ := EIO.bind_ok choice
-  · cases (EIO.pure_ok read).1
-  obtain ⟨_, _, reports, done⟩ := EIO.bind_ok read
-  obtain ⟨⟨_⟩, rfl⟩ := EIO.pure_ok done
-  obtain ⟨answers, scanned, selection⟩ := (winner_iff registered).mp picked
-  exact ⟨answers, _, _, scanned, selection, reports, pulled⟩
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok choice
+  unfold NamedQueue.readAssignment
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;>
+    first
+    | cases ‹none = some _›
+    | (cases ‹some _ = some (grant, found)›
+       obtain ⟨answers, scanned, selection⟩ := (winner_iff registered).mp ‹_›
+       exact ⟨answers, _, _, scanned, selection, ‹_›, pulled⟩)
 
 /-- A sealed observation of a roster run follows the lookup sequence,
 then calls the report reader for that grant and pulls from its sole route. -/

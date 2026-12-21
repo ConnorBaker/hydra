@@ -35,22 +35,12 @@ public theorem forRun_spec {pool : Pool} {authority endpoint run budget} {p : Pr
       endpointFor authority endpoint budget s = .ok ep t ∧
       Producer.store p = pool.store ∧ Producer.endpoint p = ep ∧
       p.grant = ⟨⟨run.attempt.invocation, run.attempt.number⟩, 0, ⟨0, none, descriptor.encode⟩⟩ := by
-  simp only [Pool.forRun] at prepared
-  split at prepared
-  · rename_i matched
-    cases op : run.binding.producer.operation with
-    | none => rw [op] at prepared; exact (EIO.throw_ok_absurd prepared).elim
-    | some operation =>
-      rw [op] at prepared
-      simp only [Pool.producer] at prepared
-      split at prepared
-      · obtain ⟨descriptor, _, made, next⟩ := EIO.bind_ok prepared
-        obtain ⟨hmade, rfl⟩ := IO.ofExcept_ok made
-        obtain ⟨ep, _, epOk, done⟩ := EIO.bind_ok next
-        obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-        exact ⟨by simpa using matched, operation, descriptor, ep, rfl, hmade, epOk, rfl, rfl, rfl⟩
-      · exact (EIO.throw_bind_ok_absurd prepared).elim
-  · exact (EIO.throw_bind_ok_absurd prepared).elim
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok prepared
+  unfold Pool.forRun Pool.producer
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;> simp_all
+  · exact ‹_ = some authority›
+  · exact ⟨_, ‹_›, _, ‹_›, rfl⟩
 
 /-- Construction must match the stored authority and use the exact retained
 attempt, profile binding and operation. A replacement transport can change. -/
@@ -117,16 +107,10 @@ public theorem same_grant
   obtain ⟨_, _, _, _, _, grant⟩ := forRun_exact prepared
   obtain ⟨_, _, _, _, _, grant'⟩ := forRun_exact prepared'
   have invocation : run.attempt.invocation = run'.attempt.invocation := by
-    rw [← decoded.attempt, ← decoded'.attempt]
-    rw [grant, grant'] at equal
-    exact congrArg (·.request) equal
+    rw [← decoded.attempt, ← decoded'.attempt]; rw [grant, grant'] at equal; exact congrArg (·.request) equal
   obtain ⟨same, address, rfl⟩ := same_invocation reserved reserved' lineage one two invocation
   obtain ⟨scopes, tokens⟩ := Prod.mk.inj address
-  have matching : token = token' := by
-    cases token
-    cases token'
-    cases tokens
-    rfl
+  have matching : token = token' := by cases token; cases token'; cases tokens; rfl
   have binding := same_binding decoded decoded' s
   have attempt := decoded.attempt.trans decoded'.attempt.symm
   exact ⟨same, scopes, matching, rfl, binding, same_request prepared prepared' binding attempt⟩
@@ -169,13 +153,11 @@ public theorem journal_grant {p : Producer} {s t : World} {result}
     ∃ assignment u v, (Producer.store p).reserve p.grant.key s = .ok () u ∧
       (Producer.store p).grant p.grant.key p.grant.operation p.grant.request u =
         .ok (.grant (.recorded (.granted assignment))) v := by
-  unfold Producer.openJournal at opened
-  obtain ⟨_, u, reserved, rest⟩ := EIO.bind_ok opened
-  obtain ⟨granted, v, issued, rest⟩ := EIO.bind_ok rest
-  split at rest
-  · exact (EIO.throw_ok_absurd rest).elim
-  · exact ⟨_, u, v, reserved, issued⟩
-  · exact (EIO.throw_ok_absurd rest).elim
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok opened
+  unfold Producer.openJournal
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  all_goals exact ⟨_, _, _, ‹_›, ‹_›⟩
 
 open Hydra.Completion.GrantRecovery (State)
 
@@ -250,15 +232,14 @@ private theorem protected_route {pool : Pool} {id : JournalAuthority.Id} {endpoi
     Producer.endpoint p = .bound (Protected.grpc id 0 endpoint budget) ∧ Producer.store p = Pool.store pool := by
   obtain ⟨_, _, _, ep, _, _, epOk, store, endpoint, _⟩ := forRun_spec prepared
   have valid := id.property
-  have marker : id.val.startsWith JournalAuthority.marker = true := by
-    simp only [JournalAuthority.valid, Bool.and_eq_true] at valid
-    exact valid.1.1
-  simp only [endpointFor, marker, ↓reduceIte, JournalAuthority.parse, valid, ↓reduceDIte] at epOk
-  obtain ⟨_, _, parsed, done⟩ := EIO.bind_ok epOk
-  obtain ⟨h_id, _⟩ := IO.ofExcept_ok parsed
-  cases h_id
-  obtain ⟨rfl, _⟩ := EIO.pure_ok done
-  exact ⟨endpoint, store⟩
+  have marker : id.val.startsWith JournalAuthority.marker = true :=
+    (Bool.and_eq_true _ _ |>.mp (Bool.and_eq_true _ _ |>.mp valid).1).1
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok epOk
+  simp only [endpointFor, marker, ↓reduceIte, JournalAuthority.parse, valid, ↓reduceDIte]
+  set_option experimental.vcgen true in vcgen
+  all_goals simp_all [Controller.RemoteEvaluationWork.Endpoint.grpcProtected, claimant]
+  grind
 
 /-- Terminal replay is distinct from the Begin branch. A returned admission
 or a Start error both identify the Begin call and its exact grant. -/
@@ -266,28 +247,11 @@ private theorem opened {p : Producer} {s t : World} {result : Except Grpc.Start.
     (ran : p.openJournal s = .ok (result.map Profiles.Opening.admission) t) :
     ∃ u, Hydra.Controller.RemoteEvaluationWork.begin (Producer.store p) (Producer.endpoint p) p.grant u =
       .ok (result.mapError Hydra.Controller.RemoteEvaluationWork.Error.start) t := by
-  unfold Producer.openJournal at ran
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok ran
-  obtain ⟨granted, _, _, rest⟩ := EIO.bind_ok rest
-  split at rest
-  · exact (EIO.throw_ok_absurd rest).elim
-  · obtain ⟨terminal, u, _, rest⟩ := EIO.bind_ok rest
-    split at rest
-    · exact (EIO.pure_ok rest).1 |> fun h => by cases result <;> cases h
-    obtain ⟨reply, w1, began, done⟩ := EIO.bind_ok rest
-    split at done
-    · obtain ⟨hm, rfl⟩ := EIO.pure_ok done
-      cases result <;> cases hm
-      exact ⟨u, began⟩
-    · obtain ⟨hm, rfl⟩ := EIO.pure_ok done
-      cases result <;> cases hm
-      exact ⟨u, began⟩
-    · obtain ⟨_, _, _, after⟩ := EIO.bind_ok done
-      split at after
-      · exact (EIO.pure_ok after).1 |> fun h => by cases result <;> cases h
-      · exact (EIO.throw_bind_ok_absurd after).elim
-    · exact (EIO.throw_ok_absurd done).elim
-  · exact (EIO.throw_ok_absurd rest).elim
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok ran
+  unfold Producer.openJournal
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;>
+    (cases result <;> simp_all [Except.map, Except.mapError]) <;> exact ⟨_, ‹_›⟩
 
 /-- The Start client uses the registered arguments after exact
 grant and dispatch checks, including when the Start answer is lost. -/
@@ -311,9 +275,8 @@ public theorem protected_start {pool : Pool} {id : JournalAuthority.Id} {endpoin
   obtain ⟨route, store⟩ := protected_route prepared
   obtain ⟨u, began⟩ := opened ran
   rw [route, store] at began
-  have decoded : Descriptor.decode p.grant.request.descriptor = .ok d := by rw [grant]; exact codec token d op created
-  obtain ⟨n, answer, sent, mapped⟩ :=
-    Hydra.Controller.RemoteEvaluationWork.begin_sent (result := result) decoded began
+  obtain ⟨n, answer, sent, mapped⟩ := Hydra.Controller.RemoteEvaluationWork.begin_sent
+    (result := result) (by rw [grant]; exact codec token d op created) began
   obtain ⟨attempt, _, profile, binding, operation, _⟩ := Hydra.Controller.EvaluationEnrollment.created created
   obtain ⟨_, v, _, _, start⟩ := sent.2.2
   rw [attempt, profile, binding, operation] at start

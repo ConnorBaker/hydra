@@ -3,7 +3,7 @@ module
 public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
 public import HydraQueueNixLaws.NamedRealizationConsumer.Active
 public import HydraSystemLaws.Queue.NamedRealizationConsumer.Poll
-public import HydraQueueSQLiteLaws.NamedRealizationConsumer.Selected
+public import HydraQueueSQLiteLaws.NamedRealizationConsumer
 public import HydraWorkerServer.Grpc
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraWorkerServerLaws.Grpc

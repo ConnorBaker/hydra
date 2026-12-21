@@ -124,37 +124,24 @@ public theorem successor_before_result
   have assigned := (state.forget.completion.authority.assign_successor key old pending).1
   have granted := (state.forget.fresh_grant_iff limit charge authorized eligible key operation
     next old.succ fresh).mpr ⟨allowed, by rwa [expected]⟩
-  obtain ⟨inventory, dispatch⟩ := state.forget.fresh_grant_installs limit charge authorized eligible
-    key operation next old.succ fresh granted
+  obtain ⟨inventory, dispatch⟩ := state.forget.fresh_grant_installs limit charge authorized eligible key operation next old.succ fresh granted
   have retained := (state.reservation.reserve_succeeds_iff limit charge authorized eligible _).mpr allowed
   have receipt := congrArg Prod.fst (state.forget.completion.fresh_grant_refines key operation next fresh)
   simp only [expected, assigned, Option.elim_some] at receipt
   have same : (state.forget.reserveGrant limit charge authorized eligible key operation next).2.completion =
       (state.completion.grant key operation next).2.authority := by
-    change (state.forget.reserveGrant limit charge authorized eligible key operation next).2.completion =
-      (state.forget.completion.grant key operation next).2
+    change _ = (state.forget.completion.grant key operation next).2
     change (state.forget.reservation.reserve limit charge authorized eligible _).1 = true at retained
     simp [ReservedGrant.State.reserveGrant, fresh, retained, receipt]
-  rw [same] at dispatch
-  dsimp only
-  refine ⟨granted, state.forget.retry_after_comparison limit charge authorized eligible key operation
-    next fresh retained, same, ?_, ?_, dispatch, ?_, ?_⟩
-  · rw [inventory, slot]
-    simp [forget]
-  · rw [inventory, slot]
-    simp [forget, settled]
-  · intro op record recorded
-    exact GrantRecovery.State.records_survive_steps
-      (.single (.grant state.forget.completion key operation next)) recorded
-  · let installed := (state.completion.grant key operation next).2
-    have current := installed.authority.pending_dispatch_authority key dispatch
-    change installed.authority.authority key = .pending (some old.succ) at current
-    have stale : (installed.authority.resolve key claimant old decision.status).1 = .stale := by
-      have refused := installed.authority.authority.resolve_stale key old decision.status
-        (by simp [current]) (by simp [current, Authorized.Entry.assignment])
-      simp [GrantRecovery.State.resolve, current, refused]
-    change installed.resolve key claimant old decision = (.stale, installed)
-    simp [Evidenced.State.resolve, stale]
+  rw [same] at dispatch; dsimp only
+  refine ⟨granted, state.forget.retry_after_comparison limit charge authorized eligible key operation next fresh retained,
+    same, by rw [inventory, slot]; simp [forget], by rw [inventory, slot]; simp [forget, settled], dispatch,
+    fun _ _ recorded => GrantRecovery.State.records_survive_steps (.single (.grant state.forget.completion key operation next)) recorded, ?_⟩
+  have current : (state.completion.grant key operation next).2.authority.authority key = .pending (some old.succ) :=
+    (state.completion.grant key operation next).2.authority.pending_dispatch_authority key dispatch
+  have refused := (state.completion.grant key operation next).2.authority.authority.resolve_stale
+    key old decision.status (by simp [current]) (by simp [current, Authorized.Entry.assignment])
+  simp [Evidenced.State.resolve, GrantRecovery.State.resolve, current, refused]
 
 /-- In the opposite order, an authorized result can still commit after
 settlement. The fresh comparison records rejection even with room to retry.
@@ -180,60 +167,37 @@ public theorem result_before_successor
         after.authority.records op = some record) := by
   let finished := state.resolve key claimant old decision
   have current : (state.forget.completion.resolve key claimant old decision.status).1 = .committed := by
-    unfold GrantRecovery.State.pendingDispatch at pending
-    split at pending
-    · rename_i assignment op record stamp bound
-      split at pending
-      · rename_i granted
-        simp only [Option.some.injEq, GrantRecovery.Dispatch.mk.injEq] at pending
-        obtain ⟨rfl, rfl, rfl, rfl⟩ := pending
-        simp [GrantRecovery.State.resolve, stamp, bound, granted, Authorized.State.resolve]
-      · contradiction
-    · contradiction
+    unfold GrantRecovery.State.pendingDispatch at pending; split at pending <;> try contradiction
+    split at pending <;> try contradiction
+    obtain ⟨rfl, rfl, rfl, rfl⟩ := Option.some.inj pending; simp [GrantRecovery.State.resolve, *, Authorized.State.resolve]
   have accepted := state.completion.resolve_committed key claimant old decision current
-  have step : finished.2.forget.completion =
-      (state.forget.completion.resolve key claimant old decision.status).2 :=
+  have step : finished.2.forget.completion = (state.forget.completion.resolve key claimant old decision.status).2 :=
     congrArg ReservedGrant.State.completion (resolve_forget state key claimant old decision)
   have result : finished.2.forget.completion.authority key = .terminal old decision.status ∧
       finished.2.forget.completion.records (key, operation) = none := by
-    rw [step]
-    unfold GrantRecovery.State.resolve at current ⊢
+    rw [step]; unfold GrantRecovery.State.resolve at current ⊢
     split at current <;> try contradiction
     split at current <;> try contradiction
-    simp only [Prod.map, id_eq] at current
+    simp only [Prod.map, id_eq] at current; rename_i exactClaim
     have pending := (Authorized.State.resolve_commits_iff _ _ _ _).mp current
-    rename_i exactClaim
     simp [Authorized.State.resolve, pending, exactClaim, fresh]
-  have refused : (finished.2.forget.completion.authority.assign key next.expected).1 = none := by
-    simp [Authorized.State.assign, result.1]
+  have refused : (finished.2.forget.completion.authority.assign key next.expected).1 = none := by simp [Authorized.State.assign, result.1]
   have retained := (state.reservation.reserve_succeeds_iff limit charge authorized eligible _).mpr allowed
-  have rejection := finished.2.forget.fresh_grant_refusal limit charge authorized eligible key operation
-    next result.2 retained refused
+  have rejection := finished.2.forget.fresh_grant_refusal limit charge authorized eligible key operation next result.2 retained refused
+  have trace : Relation.ReflTransGen GrantRecovery.State.Step state.forget.completion finished.2.forget.completion := by
+    rw [step]; exact .single (.resolve _ _ _ _ _)
   dsimp only
   refine ⟨accepted.1, congrArg Prod.fst rejection,
-    finished.2.forget.retry_after_comparison limit charge authorized eligible key operation next
-      result.2 retained, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [rejection]; rfl
-  · rw [rejection]; rfl
-  · rw [rejection]; exact settled
-  · change (finished.2.completion.grant key operation next).2.read key = _
-    have terminal : finished.2.completion.read key = .terminal decision := accepted.2
-    have same : (finished.2.completion.grant key operation next).2.authority.authority =
-        finished.2.completion.authority.authority := by
-      have projection := congrArg Prod.snd
-        (finished.2.forget.completion.fresh_grant_refines key operation next result.2)
-      simp only [Authorized.State.assign, result.1] at projection
-      exact projection
-    rw [← terminal]
-    unfold Evidenced.State.read
-    split <;> split <;> first | rfl | (rename_i h k; rw [same, k] at h; contradiction)
-  · intro op record recorded
-    have trace : Relation.ReflTransGen GrantRecovery.State.Step state.forget.completion
-        finished.2.forget.completion := by
-      rw [step]
-      exact .single (.resolve _ _ _ _ _)
-    exact GrantRecovery.State.records_survive_steps
-      (trace.tail (.grant finished.2.forget.completion key operation next)) recorded
+    finished.2.forget.retry_after_comparison limit charge authorized eligible key operation next result.2 retained,
+    by rw [rejection]; rfl, by rw [rejection]; rfl, by rw [rejection]; exact settled, ?_,
+    fun _ _ rec => GrantRecovery.State.records_survive_steps (trace.tail (.grant finished.2.forget.completion key operation next)) rec⟩
+  change (finished.2.completion.grant key operation next).2.read key = _
+  have same : (finished.2.completion.grant key operation next).2.authority.authority = finished.2.completion.authority.authority := by
+    have p := congrArg Prod.snd (finished.2.forget.completion.fresh_grant_refines key operation next result.2)
+    simp only [Authorized.State.assign, result.1] at p; exact p
+  have terminal : finished.2.completion.read key = .terminal decision := accepted.2
+  rw [← terminal]; unfold Evidenced.State.read
+  split <;> split <;> first | rfl | (rename_i h k; rw [same, k] at h; contradiction)
 
 end Succession
 end State

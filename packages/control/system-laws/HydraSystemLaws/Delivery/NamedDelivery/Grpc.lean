@@ -12,7 +12,7 @@ public import HydraDeliveryRpcLaws.NamedDelivery.Grpc
 public import HydraDeliveryRpcLaws.NamedDelivery.Archive
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.NamedReceipt.Receiver
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
+public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraSystemLaws.Store.NamedReceipt.Guard
 public import HydraDeliverySession.Protocol.NamedDelivery
 public import HydraDeliveryLaws.Protocol.NamedDelivery
@@ -37,7 +37,7 @@ import all HydraDeliveryNix.Store.NamedReceipt.Receiver
 import all HydraDeliveryRpc.NamedDelivery.Grpc
 import all HydraDeliveryRpc.NamedDelivery.Archive
 import all HydraSystemLaws.Delivery.NamedDelivery.Publication
-import all HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
+import all HydraSystemLaws.Store.PublicationRefinement.Joint
 
 /-! Follow issued, direct, and unary gRPC deliveries through pinned
 confirmations and paired receiving observations. -/

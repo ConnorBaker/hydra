@@ -69,6 +69,11 @@ public theorem crossed {request supplied : Profiles.Request} {expected binding :
     ExceptT Grpc.Start.Error IO Unit).run = pure (.error _) from rfl, pure_bind]
   exact ⟨_, EIO.pure_eq _ _⟩
 
+open Hydra.WP Std.WP
+
+section
+set_option experimental.vcgen true
+
 /-- A successful moved opening first passes the supplied guard. It has
 the same opening evidence as the reader-only probe. -/
 public theorem moved_success {request supplied : Profiles.Request} {expected binding : ByteArray}
@@ -83,10 +88,8 @@ public theorem moved_success {request supplied : Profiles.Request} {expected bin
     obtain ⟨_, stop⟩ := crossed (source := source) (not_and_or.mp bad) true reader guard original s
     rw [stop] at run; cases run
   rw [moved] at run
-  obtain ⟨_, _, permit, rest⟩ := EIO.bind_ok run
-  obtain ⟨result, _, read, done⟩ := EIO.bind_ok rest
-  cases result <;> obtain ⟨h, rfl⟩ := EIO.pure_ok done <;> cases h
-  exact ⟨rfl, rfl, _, permit, read⟩
+  apply Triple.of_ok run
+  vcgen; simp_all
 
 /-- The raw synchronous request and response. Receiving a message does not
 by itself establish a valid page. -/
@@ -108,16 +111,13 @@ public theorem observed {opening : Profiles.Opening}
       Accepts cursor 1 page ∧ Exchange attempt source (.page page) ∧
       ∃ next, ∃ reply : Message ByteArray (.awaiting cursor 1) next,
         reply.response = some (.page page) := by
-  obtain ⟨answer, _, read, done⟩ := EIO.bind_ok run
-  cases answer with
-  | error => cases (EIO.pure_ok done).1
-  | ok page =>
-    obtain ⟨h, rfl⟩ := EIO.pure_ok done
-    cases h
-    let cursor : Cursor ByteArray ByteArray := .initial attempt source
-    obtain ⟨_, raw, call, accepts, _⟩ := Remote.Poll.fresh (before := cursor) read
-    refine ⟨rfl, raw, call, accepts.sameAttempt, accepts.sameSource, accepts,
-      exchange_trace cursor 1 (.page raw), ?_⟩
+  apply Triple.of_ok run
+  unfold reattach
+  vcgen <;> subst_vars <;> (cases h : ‹Except Remote.Error _› <;> simp [Except.map, h] at *; subst_vars)
+  · rfl
+  · let cursor : Cursor ByteArray ByteArray := .initial attempt source
+    obtain ⟨_, raw, call, accepts, _⟩ := Remote.Poll.fresh (before := cursor) ‹Remote.pollFresh _ _ _ _ _ _ _ = _›
+    refine ⟨raw, call, accepts.sameAttempt, accepts.sameSource, accepts, exchange_trace cursor 1 (.page raw), ?_⟩
     by_cases drained : (cursor.advance raw).Drained
     · exact ⟨_, .finish _ _ _ accepts drained, rfl⟩
     · exact ⟨_, .more _ _ _ accepts drained, rfl⟩
@@ -128,19 +128,15 @@ public theorem rejected {cause : Remote.Error}
     (run : reattach reader attempt source s = .ok (.error cause) t) :
     Remote.pollFresh reader attempt source 0 none 1 s = .ok (.error cause) t ∧
       ∃ answer, reader.readPage attempt 0 1 s = .ok answer t ∧ Exchange attempt source answer := by
-  obtain ⟨answer, _, read, done⟩ := EIO.bind_ok run
-  cases answer with
-  | ok => cases (EIO.pure_ok done).1
-  | error =>
-    obtain ⟨h, rfl⟩ := EIO.pure_ok done
-    cases h
-    refine ⟨read, ?_⟩
-    unfold Remote.pollFresh at read
-    simp only [show (1 == (0 : Nat)) = false from rfl, Bool.false_eq_true, ↓reduceIte] at read
-    obtain ⟨reply, _, call, result⟩ := EIO.bind_ok read
-    have same := exchange_trace (Cursor.initial (Outcome := ByteArray) attempt source) 1 reply
-    cases reply <;> dsimp only at result <;> (try split at result) <;>
-      (obtain ⟨_, rfl⟩ := EIO.pure_ok result; exact ⟨_, call, same⟩)
+  apply Triple.of_ok run
+  unfold reattach
+  vcgen <;> subst_vars <;> (cases h : ‹Except Remote.Error _› <;> simp [Except.map, h] at *; subst_vars)
+  · exact ‹Remote.pollFresh _ _ _ _ _ _ _ = _›
+  · apply Triple.of_ok ‹Remote.pollFresh _ _ _ _ _ _ _ = _›
+    unfold Remote.pollFresh
+    simp only [show (1 == (0 : Nat)) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+    vcgen <;> subst_vars <;>
+      exact ⟨_, ‹_›, exchange_trace (Cursor.initial (Outcome := ByteArray) attempt source) 1 _⟩
 
 /-- A known open attempt can answer with no rows and no seal. -/
 public theorem empty_running
@@ -168,16 +164,12 @@ public theorem interrupted {cause : IO.Error}
     reader.readPage attempt 0 1 s = .error cause t ∧
       let cursor : Cursor ByteArray ByteArray := .initial attempt source
       Path ByteArray (.ready cursor) (.retry cursor) := by
+  open Hydra.WP Std.WP in
   refine ⟨?_, .tail (.single ⟨.pull _ 1 (by decide)⟩) ⟨.transportFailure _ _⟩⟩
-  rcases EIO.bind_error run with pull | ⟨_, _, _, done⟩
-  · unfold Remote.pollFresh at pull
-    simp only [show (1 == (0 : Nat)) = false from rfl, Bool.false_eq_true, ↓reduceIte] at pull
-    rcases EIO.bind_error pull with read | ⟨answer, _, _, result⟩
-    · exact read
-    cases answer <;> try exact (EIO.pure_error_absurd result).elim
-    dsimp only at result
-    split at result <;> exact (EIO.pure_error_absurd result).elim
-  · exact (EIO.pure_error_absurd done).elim
+  apply Triple.of_error run
+  unfold reattach Remote.pollFresh
+  simp only [show (1 == (0 : Nat)) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+  vcgen; subst_vars; assumption
 
 private theorem transfer {u v : Token}
     {replacement : Reader}
@@ -219,8 +211,7 @@ public theorem distinct_histories (s : Token) :
       reattach (journal second) ⟨1, 0⟩ "source".toUTF8 s = .ok (.ok .observed) s := by
   refine ⟨"a".toUTF8, "b".toUTF8, by decide, ?_, ?_⟩ <;>
     (unfold reattach Remote.pollFresh
-     simp [show (1 == (0 : Nat)) = false from rfl, Remote.validatePage, EIO.pure_eq]
-     rfl)
+     simp [show (1 == (0 : Nat)) = false from rfl, Remote.validatePage, EIO.pure_eq]; rfl)
 
 
 section History
@@ -296,13 +287,12 @@ public theorem checked_page {id : JournalAuthority.Id} {handle : JournalAuthorit
     (run : (handle.checkPages check).reader.readPage attempt start limit s = .ok (.page page) t) :
     ∃ u, handle.reader.readPage attempt start limit s = .ok (.page page) u ∧
       check page u = .ok () t := by
+  open Hydra.WP Std.WP in
   rw [JournalAuthority.Reader.reader_checkPages] at run
-  obtain ⟨answer, u, read, rest⟩ := EIO.bind_ok run
-  cases answer with
-  | unknown | offsetAhead | expired => cases (EIO.pure_ok rest).1
-  | page _ =>
-    obtain ⟨_, _, accepted, done⟩ := EIO.bind_ok rest
-    obtain ⟨h, rfl⟩ := EIO.pure_ok done
-    cases h
-    exact ⟨u, read, accepted⟩
+  apply Triple.of_ok run
+  unfold JournalAuthority.checkPages
+  vcgen; simp_all; grind
+
+end
+
 end Hydra.Web.Jobsets.Sharded

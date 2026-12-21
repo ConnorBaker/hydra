@@ -38,20 +38,19 @@ public theorem protected_page (served : Serves issued before scope view)
     (saved : (key, run) ∈ before.protectedLog) :
     observe view (.page scope (run.attempt.invocation.toNat - 1).toUInt64 1) = #[(key, run)] := by
   have found := Hydra.Web.Http.ReadRecovery.member served saved
-  have pos := view.positive scope _ found
   have ordered := view.ordered scope
   obtain ⟨prior, tail, split⟩ := List.mem_iff_append.mp found
   rw [split] at ordered
-  have earlier := (List.pairwise_append.mp ordered).2.2
-  have cursor : (run.attempt.invocation.toNat - 1).toUInt64.toNat = invocation (key, run) - 1 := by
-    change (run.attempt.invocation.toNat - 1) % UInt64.size = run.attempt.invocation.toNat - 1
-    exact Nat.mod_eq_of_lt (lt_of_le_of_lt (Nat.sub_le ..) run.attempt.invocation.toNat_lt_size)
-  have skipped : (prior.filter fun row => decide (invocation (key, run) - 1 < invocation row)) = [] := by
-    refine List.filter_eq_nil_iff.mpr fun row mem h => ?_
-    have := earlier row mem (key, run) (by simp)
-    have := of_decide_eq_true h
-    omega
-  have keep : invocation (key, run) - 1 < invocation (key, run) := by omega
+  have cursor : (run.attempt.invocation.toNat - 1).toUInt64.toNat = invocation (key, run) - 1 :=
+    Nat.mod_eq_of_lt (lt_of_le_of_lt (Nat.sub_le ..) run.attempt.invocation.toNat_lt_size)
+  have skipped : (prior.filter fun row => decide (invocation (key, run) - 1 < invocation row)) = [] :=
+    List.filter_eq_nil_iff.mpr fun row mem h => by
+      have := (List.pairwise_append.mp ordered).2.2 row mem (key, run) (by simp)
+      have := of_decide_eq_true h
+      have := view.positive scope _ found
+      omega
+  have keep : invocation (key, run) - 1 < invocation (key, run) := by
+    have := view.positive scope _ found; omega
   simp [observe, Hydra.Semantics.KeysetScan.page,
     Hydra.Semantics.KeysetScan.pending, split, List.filter_append, cursor, skipped, keep]
 
@@ -63,16 +62,11 @@ private theorem singleton (uses : service.Uses registry)
     (raw : registry.page (scopeBytes (p, n)) after 1 s = .ok #[(token.toUTF8, run)] t) :
     service.inventoryPage (p, n) after 1 s = .ok #[r] t := by
   cases uses
-  unfold inventoryPage
+  unfold inventoryPage readReceipt
   erw [Hydra.WP.EIO.bind_of_ok _ raw]
-  have utf : String.fromUTF8? token.toUTF8 = some token := by
-    simp [String.fromUTF8?, token.isValidUTF8]
-  have one : readReceipt (p, n) (token.toUTF8, run) t = .ok r t := by
-    unfold readReceipt
-    simp only [utf]
-    exact decoded.2 t
-  simp [Array.mapM, Array.mapM.map]
-  exact Hydra.WP.EIO.map_of_ok (fun a => #[a]) one
+  have utf : String.fromUTF8? token.toUTF8 = some token := by simp [String.fromUTF8?, token.isValidUTF8]
+  have one : readReceipt (p, n) (token.toUTF8, run) t = .ok r t := by unfold readReceipt; simp only [utf]; exact decoded.2 t
+  simp [Array.mapM, Array.mapM.map]; exact Hydra.WP.EIO.map_of_ok (fun a => #[a]) one
 
 /-- For the invocation returned by the trigger, a present historical
 answer uses the exact receipt passed to reconciliation. The run handler

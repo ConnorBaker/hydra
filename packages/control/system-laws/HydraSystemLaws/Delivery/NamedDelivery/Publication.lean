@@ -12,7 +12,7 @@ public import HydraDeliverySQLite.NamedDelivery.Worker
 public import HydraSystemLaws.Delivery.NamedReceipt.Receiver
 public import HydraDeliveryLaws.NamedDelivery.Confirmation
 public import HydraDeliveryLaws.Protocol.NamedDelivery
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
+public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraDeliverySession.Protocol.NamedDelivery
 public import HydraAdmissionLaws.SharedSubscribers
 public import HydraDeliverySQLiteLaws.NamedDelivery.Worker
@@ -531,12 +531,10 @@ public def ScheduledMember (row : FamilyRow) (item : Publication.Entry × Family
 private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMember row item := by
   apply Triple.of_ok ok; unfold readRow
   set_option experimental.vcgen true in vcgen
-  rename_i loaded _ hEvent _ _ hBound hChk hRef valid _ locked hSaved hItem _
-  subst hEvent hSaved; rw [← hItem]
-  obtain ⟨_, _, _, _, prior, returned⟩ := withOrder_action locked
-  obtain ⟨hKnown, _⟩ := EIO.pure_ok returned; rw [hKnown] at prior
+  rename_i loaded _ hEvent order reference hBound hChk _ valid _ _ prior _ _ hSaved hItem _
+  subst hEvent; rw [hSaved] at prior; rw [← hItem]
   obtain ⟨issuer, original, wp, dir, dest, key, exactRef⟩ := valid
-  exact ⟨s, _, _, _, _, Publication.loadAck_read loaded, hBound, issuer, original, hChk,
+  exact ⟨s, _, order, reference, claim, Publication.loadAck_read loaded, hBound, issuer, original, hChk,
     prior, dir, dest, rfl, rfl, key, exactRef, wp, fun iss => iss.dispatch hBound wp⟩
 
 private theorem scheduled_rows {rows : List FamilyRow} {result : List (Publication.Entry × FamilyMember)}

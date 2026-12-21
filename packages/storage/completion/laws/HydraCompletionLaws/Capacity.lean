@@ -56,30 +56,18 @@ public theorem withinCapacity_union_iff_of_disjoint_support_over_baseline
       (Function.support (load charge right))) :
     withinCapacity limit charge (held ∪ left ∪ right) ↔
       withinCapacity limit charge (held ∪ left) ∧ withinCapacity limit charge (held ∪ right) := by
-  have rightSeparate : Disjoint (held ∪ left) right :=
-    Finset.disjoint_union_left.mpr ⟨heldRight, separate⟩
-  constructor
-  · intro joint
-    refine ⟨?_, ?_⟩
-    · intro resource
-      have bound := joint resource
-      rw [load_union charge rightSeparate] at bound
-      exact le_self_add.trans bound
-    · intro resource
-      have bound := joint resource
-      rw [load_union charge rightSeparate, load_union charge heldLeft, add_right_comm,
-        ← load_union charge heldRight] at bound
-      exact le_self_add.trans bound
-  · rintro ⟨fitsLeft, fitsRight⟩ resource
-    rw [load_union charge rightSeparate]
-    by_cases leftZero : load charge left resource = 0
-    · rw [load_union charge heldLeft, leftZero, add_zero, ← load_union charge heldRight]
-      exact fitsRight resource
-    · have outside := independent.notMem_of_mem_left (Function.mem_support.mpr leftZero)
-      have rightZero : load charge right resource = 0 := by
-        simpa only [Function.mem_support, not_not] using outside
-      rw [rightZero, add_zero]
-      exact fitsLeft resource
+  have rightSeparate : Disjoint (held ∪ left) right := Finset.disjoint_union_left.mpr ⟨heldRight, separate⟩
+  refine ⟨fun joint => ⟨fun r => ?_, fun r => ?_⟩, fun ⟨fitsLeft, fitsRight⟩ r => ?_⟩
+  · exact le_self_add.trans ((load_union charge rightSeparate r).symm ▸ joint r)
+  · have bound := joint r
+    rw [load_union charge rightSeparate, load_union charge heldLeft, add_right_comm, ← load_union charge heldRight] at bound
+    exact le_self_add.trans bound
+  · rw [load_union charge rightSeparate]
+    by_cases leftZero : load charge left r = 0
+    · rw [load_union charge heldLeft, leftZero, add_zero, ← load_union charge heldRight]; exact fitsRight r
+    · have rightZero : load charge right r = 0 := by
+        simpa only [Function.mem_support, not_not] using independent.notMem_of_mem_left (Function.mem_support.mpr leftZero)
+      rw [rightZero, add_zero]; exact fitsLeft r
 
 /-- With disjoint charged resource scopes, separate capacity checks are
 equivalent to the joint check against the same limits. -/
@@ -106,16 +94,10 @@ public theorem same_peak_different_fit :
       withinCapacity limit (charge false) {false, true} ∧
       ¬ withinCapacity limit (charge true) {false, true} := by
   dsimp
-  refine ⟨?_, ?_, ?_⟩
-  · intro aligned work
-    refine ⟨⟨if aligned then false else work, by simp⟩, ?_⟩
-    intro slot
-    cases aligned <;> cases work <;> cases slot <;> decide
-  · intro slot
-    cases slot <;> decide
-  · intro fits
-    have bound := fits false
-    simp [load] at bound
+  refine ⟨fun aligned work => ⟨⟨if aligned then false else work, by simp⟩,
+      fun slot => by cases aligned <;> cases work <;> cases slot <;> decide⟩,
+    fun slot => by cases slot <;> decide,
+    fun fits => by have bound := fits false; simp [load] at bound⟩
 
 /-- Placements on different machines can share a quota counted in an
 additional resource dimension. Both fit individually and overload it together. -/
@@ -128,12 +110,9 @@ public theorem disjoint_machines_share_quota :
       withinCapacity (fun _ => 1) machineAndQuotaCharge {true} ∧
       ¬ withinCapacity (fun _ => 1) machineAndQuotaCharge {false, true} := by
   intro machineCharge machineAndQuotaCharge
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · exact (checkWithinCapacity_eq_true_iff _ machineCharge _).mp (by decide)
-  · exact (checkWithinCapacity_eq_true_iff _ machineAndQuotaCharge _).mp (by decide)
-  · exact (checkWithinCapacity_eq_true_iff _ machineAndQuotaCharge _).mp (by decide)
-  · intro fits
-    have bound := fits (2 : Fin 3)
-    simp [load, machineAndQuotaCharge] at bound
+  refine ⟨(checkWithinCapacity_eq_true_iff _ machineCharge _).mp (by decide),
+    (checkWithinCapacity_eq_true_iff _ machineAndQuotaCharge _).mp (by decide),
+    (checkWithinCapacity_eq_true_iff _ machineAndQuotaCharge _).mp (by decide),
+    fun fits => by have bound := fits (2 : Fin 3); simp [load, machineAndQuotaCharge] at bound⟩
 
 end Hydra.Capacity

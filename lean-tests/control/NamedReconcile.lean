@@ -17,12 +17,9 @@ import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import HydraQueuePostgresLaws.HeldRound
-import HydraQueuePostgresLaws.HeldRound.Cursor
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.NamedRealizationConsumer.Execution
-import HydraQueuePostgresLaws.NamedRealizationConsumer.Round
 import HydraQueuePostgresLaws.RegistrationAdmission
-import HydraQueuePostgresLaws.RegistrationAdmission.Identity
 
 /-! The operator provisions independent registration, reservation and
 worker histories with one retained placement. A separate login runs only

@@ -225,8 +225,7 @@ public theorem install_denotesPublish {state : State} {promotion : VerifiedPromo
       after.authority.writer.observation = journal promotion.activated.applied := by
   rcases install_cases state promotion with h | ⟨pub, _, _, exact⟩
   · exact (changed (congrArg State.current h)).elim
-  · rw [pub]
-    exact promotion.denotesPublish before journal closed
+  · exact pub ▸ promotion.denotesPublish before journal closed
       (sameEpoch.trans (congrArg Route.epoch exact.2.1).symm) finalCut prefixSound
 
 /-- A committed transition preserves every prior receipt, and does not
@@ -240,18 +239,22 @@ private theorem Preserves.trans {a b c : State} (ab : Preserves a b) (bc : Prese
 
 private theorem install_preserves (state : State) (promotion : VerifiedPromotion) :
     Preserves state (state.install promotion).2 := by
-  rcases install_cases state promotion with unchanged | ⟨published, _, unpublished, _, predecessor, watermark⟩
+  rcases install_cases state promotion with unchanged | ⟨pub, _, unpub, _, pred, wm⟩
   · rw [unchanged]; exact ⟨Nat.le_refl _, ⟨rfl, Nat.le_refl _⟩, fun _ _ h => h⟩
-  · rw [published]
-    refine ⟨predecessor ▸ Nat.le_of_lt (Request.epoch_advances promotion.ready.valid),
-      watermark ▸ promotion.ready.fencedPosition, fun key receipt retained => ?_⟩
-    have other : key ≠ promotion.ready.request.operation := fun same => by subst key; simp [unpublished] at retained
-    simpa [publish, Function.update_of_ne other] using retained
+  · rw [pub]
+    refine ⟨pred ▸ Nat.le_of_lt (Request.epoch_advances promotion.ready.valid), wm ▸ promotion.ready.fencedPosition, fun k r ret => ?_⟩
+    have other : k ≠ promotion.ready.request.operation := fun same => by subst k; simp [unpub] at ret
+    simpa [publish, Function.update_of_ne other] using ret
 
 /-- Changes made by committed begin and install transactions. -/
 public inductive Step (state : State) : State → Prop where
   | begin (request : Request) : Step state (state.begin request).2
   | install (promotion : VerifiedPromotion) : Step state (state.install promotion).2
+
+private theorem step_scope {a b : State} (step : Step a b) : b.scope = a.scope := by
+  cases step with
+  | begin => grind [begin]
+  | install p => rcases install_cases a p with u | ⟨pub, _⟩ <;> simp_all [publish]
 
 /-- Any finite history of committed route operations preserves every earlier
 receipt, the writer epoch, and the old protected watermark. -/
@@ -260,7 +263,7 @@ public theorem history_preserves {before after : State}
   induction history with
   | refl => exact ⟨Nat.le_refl _, ⟨rfl, Nat.le_refl _⟩, fun _ _ h => h⟩
   | tail _ step ih => cases step with
-    | begin q => exact ih.trans (by clear * -; grind [begin, Preserves, Position.Covers])
+    | begin _ => exact ih.trans (by clear * -; grind [begin, Preserves, Position.Covers])
     | install p => exact ih.trans (install_preserves _ p)
 
 /-- A successful reservation leaves an exact retry pending without mutation. -/
@@ -285,19 +288,16 @@ public theorem reservation_survives {before after : State} {request : Request}
         have v := begin_pending (state := mid) (request := request) (by rw [pending])
         rw [pending] at v; grind [State.view]
       cases step with
-      | begin other => left; have u : (mid.begin other).2 = mid := by clear * - same; grind [begin]
-                       rwa [u]
-      | install promotion =>
-        rcases install_cases mid promotion with h | ⟨pub, reserved, _, exact⟩
+      | begin other =>
+        left; have u : (mid.begin other).2 = mid := by clear * - same; grind [begin]
+        rwa [u]
+      | install p =>
+        rcases install_cases mid p with h | ⟨pub, reserved, _, exact⟩
         · rw [h]; exact .inl pending
         · cases Option.some.inj (reserved.symm.trans same); rw [pub]
-          exact .inr ⟨promotion.receipt, rfl, begin_replay exact.1 (by simp [publish]) rfl⟩
+          exact .inr ⟨p.receipt, rfl, begin_replay exact.1 (by simp [publish]) rfl⟩
     · have info : request.scope = mid.scope ∧ mid.receipt request.operation = some receipt := by clear * - retained; grind [begin]
-      have scope : last.scope = mid.scope := by
-        cases step with
-        | begin => clear * - mid; grind [begin]
-        | install p => rcases install_cases mid p with u | ⟨pub, _⟩ <;> simp_all [publish]
-      exact .inr ⟨receipt, exactRequest, begin_replay (info.1.trans scope.symm)
+      exact .inr ⟨receipt, exactRequest, begin_replay (info.1.trans (step_scope step).symm)
         ((history_preserves (.single step)).2.2 _ _ info.2) exactRequest⟩
 
 /-- Forgetting the reservation alone lets a rival take the very same
@@ -342,19 +342,21 @@ public theorem replay_prefix (initial : State) {earlier log : List Command} (h :
     | begin q => exact .head (.begin q) (ih _)
     | install p => exact .head (.install p) (ih _)
 
-private theorem excluded_after_close {before closed after : AuthorityHandoff.State α}
-    {epoch : Nat} {log : List α} (authorized : before.CanAuthorize epoch log)
+private theorem handoff_recovery {before closed after : AuthorityHandoff.State α}
+    {epoch laterEpoch : Nat} {log laterLog : List α}
+    (authorized : before.CanAuthorize epoch log)
     (drain : Relation.ReflTransGen AuthorityHandoff.State.Step
       (before.authorize epoch log authorized) closed)
     (fenced : closed.admission = .fenced)
-    (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after) :
-    ¬ after.CanUse epoch := by
+    (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
+    (later : after.CanAuthorize laterEpoch laterLog) :
+    ¬ after.CanUse epoch ∧ log <+: laterLog := by
   have le := (AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines drain)).1
   have le' := (AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines history)).1
-  intro stale
-  exact AuthorityHandoff.State.cached_route_fenced fenced history
+  refine ⟨fun stale => AuthorityHandoff.State.cached_route_fenced fenced history
     ((Nat.le_antisymm (Nat.le_trans (Nat.le_of_eq authorized.1.2) le)
-      (Nat.le_trans le' (Nat.le_of_eq stale.2.symm))) ▸ stale)
+      (Nat.le_trans le' (Nat.le_of_eq stale.2.symm))) ▸ stale),
+    AuthorityHandoff.State.authorized_reply_survives authorized (drain.trans history) later⟩
 
 /-- After the route service closes, a cached client loses admission. Every
 later authorized snapshot preserves all prior protected receipts and lets
@@ -376,18 +378,40 @@ public theorem route_service_recovery
         recovered.begin request = (.pending, recovered) ∨
           ∃ receipt, receipt.request = request ∧
             recovered.begin request = (.completed receipt, recovered) := by
-  have steps := replay_prefix initial
-    (AuthorityHandoff.State.authorized_reply_survives authorized (drain.trans history) later)
-  exact ⟨excluded_after_close authorized drain fenced history, State.history_preserves steps,
-    fun _ held => State.reservation_survives held steps⟩
+  obtain ⟨excluded, prefixKept⟩ := handoff_recovery authorized drain fenced history later
+  have steps := replay_prefix initial prefixKept
+  exact ⟨excluded, State.history_preserves steps, fun _ held => State.reservation_survives held steps⟩
 
 private theorem replay_scope (initial : State) (log : List Command) :
     (replay initial log).scope = initial.scope := by
   induction log generalizing initial with
   | nil => rfl
-  | cons cmd _ ih => cases cmd with
-    | begin q => exact (ih _).trans (by grind [State.begin])
-    | install p => exact (ih _).trans (by grind [State.install, State.publish])
+  | cons cmd _ ih => cases cmd <;> exact (ih _).trans (State.step_scope (by constructor))
+
+private theorem replay_after_install_handoff
+    {before closed after : AuthorityHandoff.State Command}
+    {epoch laterEpoch : Nat} {log laterLog : List Command}
+    {initial : State} {p : VerifiedPromotion}
+    (pending : (replay initial log).pending = some p.ready.request)
+    (unpublished : (replay initial log).receipt p.ready.request.operation = none)
+    (exact : Matches p.ready.request (replay initial log).scope
+      (replay initial log).current (replay initial log).watermark)
+    (authorized : before.CanAuthorize epoch (log ++ [.install p]))
+    (drain : Relation.ReflTransGen AuthorityHandoff.State.Step
+      (before.authorize epoch _ authorized) closed)
+    (fenced : closed.admission = .fenced)
+    (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
+    (later : after.CanAuthorize laterEpoch laterLog) :
+    ¬ after.CanUse epoch ∧
+    (replay initial laterLog).scope = p.ready.request.scope ∧
+    (replay initial laterLog).receipt p.ready.request.operation = some p.receipt ∧
+    (replay initial laterLog).begin p.ready.request = (.completed p.receipt, replay initial laterLog) := by
+  obtain ⟨excluded, preserved, _⟩ := route_service_recovery authorized drain fenced history later initial
+  have retained := (State.install_publishes pending unpublished exact).2.2
+  simp only [replay, List.foldl_append, List.foldl_cons, List.foldl_nil] at preserved
+  have saved := preserved.2.2 _ _ retained
+  have scope := exact.1.trans ((replay_scope initial log).trans (replay_scope initial laterLog).symm)
+  exact ⟨excluded, scope.symm, saved, State.begin_replay scope saved rfl⟩
 
 private theorem run_completed {routes : Routes} {s t : World} {promotion : VerifiedPromotion}
     (observed : routes.begin promotion.ready.request s = .ok (.completed promotion.receipt) t)
@@ -425,11 +449,8 @@ public theorem coordinator_retry_after_handoff
     (replay initial laterLog).begin promotion.ready.request =
       (.completed promotion.receipt, replay initial laterLog) ∧
     Promotion.run routes backend promotion.ready.request s = .ok (.published promotion.receipt) t := by
-  obtain ⟨excluded, preserved, _⟩ := route_service_recovery authorized drain fenced history later initial
-  have retained := (State.install_publishes pending unpublished exact).2.2
-  simp only [replay, List.foldl_append, List.foldl_cons, List.foldl_nil] at preserved
-  have recovered := State.begin_replay
-    (exact.1.trans ((replay_scope initial log).trans (replay_scope initial laterLog).symm)) (preserved.2.2 _ _ retained) rfl
+  obtain ⟨excluded, _, _, recovered⟩ :=
+    replay_after_install_handoff pending unpublished exact authorized drain fenced history later
   rw [recovered] at observed
   exact ⟨excluded, recovered, run_completed observed backend⟩
 
@@ -446,10 +467,10 @@ private theorem State.same_of_active {before after : State} {route : Route} {cut
       have same : (mid.begin q).2 = mid := by grind [State.begin, State.view]
       rw [same] at last ⊢; exact ih last
     | install p =>
-      rcases State.install_cases mid p with unchanged | ⟨pub, _, _, matchesRoute⟩
-      · rw [unchanged] at last ⊢; exact ih last
+      rcases State.install_cases mid p with h | ⟨pub, _, _, m⟩
+      · rw [h] at last ⊢; exact ih last
       · have lt : mid.current.epoch < (mid.install p).2.current.epoch := by
-          rw [pub, ← matchesRoute.2.1]; exact Request.epoch_advances p.ready.valid
+          rw [pub, ← m.2.1]; exact Request.epoch_advances p.ready.valid
         have next : (mid.install p).2.current = route := by grind [State.view]
         rw [next, ← first] at lt; exact (Nat.not_le_of_lt lt (State.history_preserves history).1).elim
 
@@ -575,6 +596,7 @@ public def Rows.observe (r : Rows) : Option View :=
       else none
     | _ => none
 
+section
 variable {s : State} {scope : String} {route : Route} {pos : Position}
 
 /-- A reachable joined snapshot always yields the corresponding routing view. -/
@@ -582,9 +604,7 @@ public theorem observe_project (steps : Relation.ReflTransGen State.Step (.initi
     (project s).observe = some s.view := by
   cases h : s.pending with
   | none => simp [Rows.observe, project, State.view, h]
-  | some q =>
-    obtain ⟨valid, exact, fresh⟩ := held steps q h
-    simp [Rows.observe, project, State.view, h, fresh, valid, exact]
+  | some q => obtain ⟨valid, exact, fresh⟩ := held steps q h; simp [Rows.observe, project, State.view, h, fresh, valid, exact]
 
 /-- Insert the eligible operation and set its pending pointer.
 On a miss, classify the original operation before consulting the predecessor.
@@ -642,11 +662,9 @@ public theorem begin_project (steps : Relation.ReflTransGen State.Step (.initial
         · have no : ¬ (q.valid = true ∧ q.expected = s.current ∧ q.watermark = s.watermark) := fun h => eligible ⟨h.1, sc, h.2⟩
           simp [Rows.begin, State.begin, project, sc, saved, pending, Matches, no, Prod.map]
       | some other =>
-        obtain ⟨_, ⟨_, route, pos⟩, _⟩ := held steps other pending
-        by_cases eq : other = q
+        obtain ⟨_, ⟨_, route, pos⟩, _⟩ := held steps other pending; by_cases eq : other = q
         · subst other; simp [Rows.begin, State.begin, project, sc, saved, pending, route, pos, Prod.map]
-        · by_cases same : other.operation = q.operation <;>
-            simp [Rows.begin, State.begin, project, sc, saved, pending, eq, same, Prod.map]
+        · by_cases same : other.operation = q.operation <;> simp [Rows.begin, State.begin, project, sc, saved, pending, eq, same, Prod.map]
   · simp [Rows.begin, State.begin, project, sc, Prod.map]
 
 /-- The decoded companion update publishes the first evidence, preserving
@@ -662,8 +680,7 @@ public theorem install_project (steps : Relation.ReflTransGen State.Step (.initi
       | some other =>
         by_cases eq : other = p.ready.request
         · subst other; obtain ⟨_, exact, _⟩ := held steps _ pending
-          simp [Rows.install, State.install, project, State.publish, sc, saved, pending, exact,
-            exact.2.1, exact.2.2, Prod.map]
+          simp [Rows.install, State.install, project, State.publish, sc, saved, pending, exact, exact.2.1, exact.2.2, Prod.map]
           funext k; by_cases h : k = p.ready.request.operation <;> simp [h, VerifiedPromotion.receipt, Ne.symm]
         · by_cases same : other.operation = p.ready.request.operation <;>
             simp [Rows.install, State.install, project, sc, saved, pending, eq, same, Prod.map]
@@ -681,9 +698,7 @@ pending pointer, writer and watermark as replaying the route history. -/
 public theorem replay_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s)
     (log : List Command) :
     (project s).replay log = project (replay s log) := by
-  induction log generalizing s with
-  | nil => rfl
-  | cons cmd _ ih => cases cmd with
+  induction log generalizing s with | nil => rfl | cons cmd _ ih => cases cmd with
     | begin q => change ((project s).begin q).2.replay _ = _; rw [begin_project steps]; exact ih (steps.tail (.begin q))
     | install p => change ((project s).install p).2.replay _ = _; rw [install_project steps]; exact ih (steps.tail (.install p))
 
@@ -697,9 +712,8 @@ public theorem interrupted_install (steps : Relation.ReflTransGen State.Step (.i
     after.observe = some (.active p.ready.request.candidate p.ready.fence.watermark) := by
   obtain ⟨_, exact, fresh⟩ := held steps _ pending
   obtain ⟨_, view, before, after⟩ := State.unobserved_install_recovery pending fresh exact
-  have next := steps.tail (State.Step.install p)
-  dsimp only; rw [install_project steps]
-  change _ ∧ (project (s.install p).2).begin _ = _ ∧ (project (s.install p).2).observe = _
+  have next := steps.tail (State.Step.install p); dsimp only
+  rw [install_project steps]; change _ ∧ (project (s.install p).2).begin _ = _ ∧ (project (s.install p).2).observe = _
   rw [begin_project steps, before, begin_project next, after, observe_project next, view]; exact ⟨rfl, rfl, rfl⟩
 
 /-- Inserting a pending operation without its companion pointer would leave
@@ -736,14 +750,9 @@ public theorem operation_after_handoff
   rw [replay_project steps, observe_project (reachable log)] at pending
   have reserved : (replay initial log).pending = some p.ready.request := by grind [State.view]
   obtain ⟨_, exact, fresh⟩ := held (reachable log) _ reserved
-  obtain ⟨excluded, preserved, _⟩ := route_service_recovery authorized drain fenced history later initial
-  have retained := (State.install_publishes reserved fresh exact).2.2
-  simp only [replay, List.foldl_append, List.foldl_cons, List.foldl_nil] at preserved
-  have saved : (replay initial laterLog).receipt p.ready.request.operation = some p.receipt :=
-    preserved.2.2 _ _ retained
-  have scope := exact.1.trans ((replay_scope initial log).trans (replay_scope initial laterLog).symm)
-  dsimp only; rw [replay_project steps, begin_project (reachable laterLog), State.begin_replay scope saved rfl]
-  exact ⟨excluded, scope.symm, by simp [project, saved, VerifiedPromotion.receipt], rfl⟩
+  obtain ⟨excluded, scope, saved, _⟩ := replay_after_install_handoff reserved fresh exact authorized drain fenced history later
+  dsimp only; rw [replay_project steps, begin_project (reachable laterLog), State.begin_replay scope.symm saved rfl]
+  exact ⟨excluded, scope, by simp [project, saved, VerifiedPromotion.receipt], rfl⟩
 
 /-- A decoded pending join identifies the first installation. Protecting that
 commit preserves the exact receipt at any later log eligible for authorization.
@@ -799,11 +808,7 @@ public theorem intervening_install :
   · rw [install_project steps]; simp only [Prod.map]
     rw [begin_project installed, State.begin_replay scope saved same]; rfl
 
-end Hydra.Completion.PromotionRoute.Decoded
-
-namespace Hydra.Completion.PromotionRoute.Decoded
-
-open Hydra.Completion.Promotion Hydra.WP
+end
 
 /-! A route database binds each scope independently. Opening an empty schema
 starts from no bindings. Reopening a retained schema changes no rows. Work
@@ -951,14 +956,11 @@ public theorem run_ledger (file : File State) (history : List Attempt)
   | cons a rest ih =>
     obtain ⟨step, valid⟩ := transaction_ledger a.call _ (ok a.call.scope)
     let next := Function.update file a.call.scope (ledger a.call (file a.call.scope)).2
-    have good : ∀ key, Reachable key (next key) := fun key => by
-      by_cases eq : key = a.call.scope <;> simp [next, eq, valid, ok]
-    have update : Function.update (encodeBinding ∘ file) a.call.scope
-        (encodeBinding (ledger a.call (file a.call.scope)).2) = encodeBinding ∘ next :=
-      funext fun key => by by_cases eq : key = a.call.scope <;> simp [next, eq]
+    have good : ∀ key, Reachable key (next key) := fun key => by by_cases eq : key = a.call.scope <;> simp [next, eq, valid, ok]
+    have update : Function.update (encodeBinding ∘ file) a.call.scope (encodeBinding (ledger a.call (file a.call.scope)).2) =
+        encodeBinding ∘ next := funext fun key => by by_cases eq : key = a.call.scope <;> simp [next, eq]
     have changed := ih next good; have same := ih file ok
-    cases h : a.outcome <;>
-      simp only [run, h, Function.comp_apply, step, Prod.map, sequential, id_eq, update, changed.1, same.1] <;>
+    cases h : a.outcome <;> simp only [run, h, Function.comp_apply, step, Prod.map, sequential, id_eq, update, changed.1, same.1] <;>
       constructor <;> first | trivial | exact same.2 | exact changed.2
 
 private theorem real_time {history : List Attempt}
@@ -982,8 +984,7 @@ private theorem retained_step (file : File State) (call : Call) {key : String}
     ∃ t, Function.update file call.scope (sequential call (file call.scope)).2 key =
       some (initial, cut, t) ∧ Relation.ReflTransGen State.Step s t := by
   by_cases eq : key = call.scope
-  · subst key; rw [Function.update_self, bound]
-    cases call with
+  · subst key; rw [Function.update_self, bound]; cases call with
     | provision => simp only [sequential, ledger]; split <;> exact ⟨s, rfl, .refl⟩
     | observe => exact ⟨s, rfl, .refl⟩
     | begin q => exact ⟨_, rfl, .single (.begin q)⟩
@@ -998,8 +999,7 @@ private theorem extension {file : File State} {key : String} {initial : Route}
   induction later generalizing file s with
   | nil => exact ⟨s, bound, .refl⟩
   | cons a _ ih =>
-    obtain ⟨t, updated, kept⟩ := retained_step file a.call bound
-    obtain ⟨u, after, retained⟩ := ih updated
+    obtain ⟨t, updated, kept⟩ := retained_step file a.call bound; obtain ⟨u, after, retained⟩ := ih updated
     cases h : a.outcome <;> simp only [run, h]
     · exact ih bound
     all_goals exact ⟨u, after, kept.trans retained⟩
@@ -1012,16 +1012,13 @@ public theorem recovered_binding {file : File State} (ok : ∀ key, Reachable ke
     (bound : file key = some (initial, cut, s)) (later : List Attempt) :
     ∃ t, (run transaction (encodeBinding ∘ file) later).2 key =
       some (initial, cut, project t) ∧ s.Preserves t := by
-  rw [(run_ledger file later ok).1]
-  obtain ⟨t, eq, kept⟩ := extension bound later
+  rw [(run_ledger file later ok).1]; obtain ⟨t, eq, kept⟩ := extension bound later
   exact ⟨t, by simp [Prod.map, eq, encodeBinding], State.history_preserves kept⟩
 
 private theorem run_append (file : File State) (history rest : List Attempt) :
     (run sequential file (history ++ rest)).2 =
       (run sequential (run sequential file history).2 rest).2 := by
-  induction history generalizing file with
-  | nil => rfl
-  | cons _ _ ih => simp only [List.cons_append, run]; exact ih _
+  induction history generalizing file with | nil => rfl | cons _ _ ih => simp only [List.cons_append, run]; exact ih _
 
 /-- A pending join at the protected point must still withdraw the route
 with the same predecessor, or recover the first receipt on exact retry.
@@ -1042,11 +1039,9 @@ public theorem retry_extension {key : String} {initial : Route} {cut : Position}
   have prior : s.begin q = (.pending, s) := by simp [State.begin, same, exact.1, fresh]
   rw [begin_project (ok.trans steps)]
   rcases State.reservation_survives prior steps with still | ⟨r, eq, replayed⟩
-  · left
-    have reserved := State.begin_pending (state := t) (request := q) (by rw [still])
+  · left; have reserved := State.begin_pending (state := t) (request := q) (by rw [still])
     rw [still] at reserved; have pointer : t.pending = some q := by grind [State.view]
-    rw [observe_project (ok.trans steps), still]
-    exact ⟨congrArg some reserved, (held (ok.trans steps) _ pointer).2.1, rfl⟩
+    rw [observe_project (ok.trans steps), still]; exact ⟨congrArg some reserved, (held (ok.trans steps) _ pointer).2.1, rfl⟩
   · have saved : t.receipt q.operation = some r := by clear * - replayed; grind [State.begin]
     rw [replayed]; exact .inr ⟨r, eq, by simp [project, saved, eq], rfl⟩
 
@@ -1071,22 +1066,17 @@ public theorem postgres_handoff
       ∃ s t, project s = rows ∧ Reachable key (some (initial, cut, s)) ∧
         (run transaction (fun _ => none) later).2 key = some (initial, cut, project t) ∧
         Relation.ReflTransGen State.Step s t ∧ s.Preserves t := by
-  have prior := AuthorityHandoff.State.authorized_reply_survives authorized (drain.trans handoff) ready
-  have refined := (run_ledger (fun _ => none) later (fun _ => trivial)).1
-  refine ⟨excluded_after_close authorized drain fenced handoff, real_time ordered, refined, ?_⟩
-  intro key initial cut rows bound
+  obtain ⟨excluded, rest, rfl⟩ := handoff_recovery authorized drain fenced handoff ready
+  have refined := (run_ledger (fun _ => none) (history ++ rest) (fun _ => trivial)).1
+  refine ⟨excluded, real_time ordered, refined, fun key initial cut rows bound => ?_⟩
   obtain ⟨start, valid⟩ := run_ledger (fun _ => none) history (fun _ => trivial)
-  change (run transaction (encodeBinding ∘ fun _ => none) history).2 key = _ at bound
-  rw [start] at bound
-  change encodeBinding ((run sequential (fun _ => none) history).2 key) = _ at bound
-  specialize valid key
+  change (run transaction (encodeBinding ∘ fun _ => none) history).2 key = _ at bound; rw [start] at bound
+  change encodeBinding ((run sequential (fun _ => none) history).2 key) = _ at bound; specialize valid key
   rcases h : (run sequential (fun _ => none) history).2 key with _ | ⟨i, c, s⟩
   · rw [h] at bound; contradiction
   · rw [h] at bound valid; simp only [encodeBinding, Option.some.injEq, Prod.mk.injEq] at bound
-    obtain ⟨rfl, rfl, rfl⟩ := bound; obtain ⟨rest, rfl⟩ := prior
-    obtain ⟨t, result, steps⟩ := extension h rest
-    refine ⟨s, t, rfl, valid, ?_, steps, State.history_preserves steps⟩
-    change (run transaction (encodeBinding ∘ fun _ => none) _).2 _ = _
-    rw [refined]; simp [Prod.map, run_append, result, encodeBinding]
+    obtain ⟨rfl, rfl, rfl⟩ := bound; obtain ⟨t, result, steps⟩ := extension h rest
+    exact ⟨s, t, rfl, valid, by change (run transaction (encodeBinding ∘ fun _ => none) _).2 _ = _; rw [refined]; simp [Prod.map, run_append, result, encodeBinding],
+      steps, State.history_preserves steps⟩
 
 end Hydra.Completion.PromotionRoute.Decoded

@@ -210,14 +210,10 @@ private theorem interrupted {err : IO.Error} (down : v.compare v.marker = .error
   refine failed v.entered (v.captured (.error (.plannerIO err)) t ?_)
   obtain ⟨p, _, _, _, hinv⟩ := invoke_prefix v.ready v.finish v.before
   have reply : Planning.invoke v.offers localPlan (some v.finish) v.before = .error err t := by
-    rw [hinv, ExceptT.run_bind]
-    refine EIO.bind_of_error _ ?_
+    rw [hinv, ExceptT.run_bind]; refine EIO.bind_of_error _ ?_
     change (Except.ok <$> v.finish v.offers p) v.before = .error err t
-    rw [map_eq_pure_bind]
-    refine EIO.bind_of_error _ ?_
-    rw [v.callback_eq]
-    refine EIO.bind_of_error _ ?_
-    rw [Functor.discard, LawfulFunctor.map_const]
+    rw [map_eq_pure_bind]; refine EIO.bind_of_error _ ?_; rw [v.callback_eq]
+    refine EIO.bind_of_error _ ?_; rw [Functor.discard, LawfulFunctor.map_const]
     exact EIO.map_of_error _ down
   simp only [Planning.candidates, BaseIO.bind_eq, BaseIO.pure_eq, Option.isSome_none,
     Bool.false_eq_true, ↓reduceIte, EIO.toBaseIO_eq_error.mpr reply]
@@ -237,8 +233,7 @@ private theorem dispatch {m g u : World} (won : v.compare v.marker = .ok true m)
       rw [v.callback_eq, EIO.bind_of_ok _ (EIO.discard_ok_iff.mpr ⟨true, won⟩), EIO.bind_of_ok _ reset]
       exact EIO.pure_eq _ t
     erw [EIO.bind_of_ok _ (ExceptT.lift_ok_iff.mpr hd)]
-    dsimp only [ExceptT.bindCont, PhaseAdvice.Advice.result]
-    split <;> exact EIO.pure_eq _ t
+    dsimp only [ExceptT.bindCont, PhaseAdvice.Advice.result]; split <;> exact EIO.pure_eq _ t
   simp only [Planning.candidates, BaseIO.bind_eq, BaseIO.pure_eq, Option.isSome_none,
     Bool.false_eq_true, ↓reduceIte, EIO.toBaseIO_eq_ok.mpr reply]
   simp only [Except.mapError, Except.bind, Bind.bind, id, ok, selected]

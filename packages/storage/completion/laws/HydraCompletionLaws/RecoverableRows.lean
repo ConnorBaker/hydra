@@ -161,16 +161,12 @@ private theorem first_grant {t : State Op Worker Work} (edge : State.Step s t)
   | reserve => exact (absent issued).elim
   | resolve => unfold State.resolve at issued; grind
   | grant target fresh request =>
-    unfold State.grant at issued ⊢
-    split at issued
-    · by_cases same : (k, op) = (target, fresh)
-      · obtain ⟨rfl, rfl⟩ := Prod.mk.inj same
-        cases current : s.authority k <;>
-          simp [State.remember, Authorized.State.assign, current, Semantics.WithReceipts.updateKey] at issued
-        split at issued <;> simp_all [State.remember, Authorized.State.assign,
-          Authorized.State.assignmentCount, Authorized.Entry.assignment]
-      · exact (absent (by simpa [State.remember, Semantics.WithReceipts.updateKey, same] using issued)).elim
-    · exact (absent issued).elim
+    unfold State.grant at issued ⊢; split at issued <;> try exact (absent issued).elim
+    by_cases same : (k, op) = (target, fresh)
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj same
+      cases current : s.authority k <;> simp [State.remember, Authorized.State.assign, current, Semantics.WithReceipts.updateKey] at issued
+      split at issued <;> simp_all [State.remember, Authorized.State.assign, Authorized.State.assignmentCount, Authorized.Entry.assignment]
+    · exact (absent (by simpa [State.remember, Semantics.WithReceipts.updateKey, same] using issued)).elim
 
 private theorem grant_bound (steps : Relation.ReflTransGen State.Step .empty s)
     (issued : s.records (k, op) = some ⟨req, .granted a⟩) :
@@ -179,11 +175,8 @@ private theorem grant_bound (steps : Relation.ReflTransGen State.Step .empty s)
   | refl => simp [State.empty] at issued
   | @tail prev _ history edge ih =>
     by_cases old : prev.records (k, op) = some ⟨req, .granted a⟩
-    · exact Nat.lt_of_lt_of_le (ih old)
-        (Authorized.State.assignmentCount_le_of_steps (State.authority_steps (.single edge)) k)
-    · obtain ⟨_, latest⟩ := first_grant edge issued old
-      simp [Authorized.State.assignmentCount,
-        (State.assigned_iff (history.tail edge) k a).mpr ⟨op, req, latest, issued⟩]
+    · exact Nat.lt_of_lt_of_le (ih old) (Authorized.State.assignmentCount_le_of_steps (State.authority_steps (.single edge)) k)
+    · simp [Authorized.State.assignmentCount, (State.assigned_iff (history.tail edge) k a).mpr ⟨op, req, (first_grant edge issued old).2, issued⟩]
 
 /-- Within one generation, even past receipts identify at most one operation
 and original request per assignment. Reachability rules out duplicate stamps across operations. -/
@@ -191,8 +184,7 @@ public theorem grant_unique (steps : Relation.ReflTransGen State.Step .empty s)
     (issued : s.records (k, op) = some ⟨req, .granted a⟩)
     (also : s.records (k, other) = some ⟨alt, .granted a⟩) :
     op = other ∧ req = alt := by
-  suffices eq : op = other by
-    subst other; exact ⟨rfl, (Semantics.WithReceipts.Record.mk.inj (Option.some.inj (issued.symm.trans also))).1⟩
+  suffices eq : op = other by subst other; exact ⟨rfl, (Semantics.WithReceipts.Record.mk.inj (Option.some.inj (issued.symm.trans also))).1⟩
   induction steps with
   | refl => simp [State.empty] at issued
   | @tail prev _ history edge ih =>
@@ -219,8 +211,7 @@ public theorem committed_grant (steps : Relation.ReflTransGen State.Step .empty 
       t.grant k id request = (.recorded (.granted a), t) ∧ t.pendingDispatch k = none ∧
       (project t).resolve k who a d = (.alreadyCommitted, project t) := by
   have won : (project s).status k = .pending ∧ (project s).winner k = some (who, .granted a) := by
-    unfold Projection.resolve at accepted
-    split at accepted <;> (try split at accepted) <;> simp_all
+    unfold Projection.resolve at accepted; split at accepted <;> (try split at accepted) <;> simp_all
     split at accepted <;> contradiction
   have pending : s.authority k = .pending (some a) := by
     have stamp := winner_assignment steps k who a won.2
@@ -234,10 +225,10 @@ public theorem committed_grant (steps : Relation.ReflTransGen State.Step .empty 
   have reached := steps.trans suffix; have saved := State.records_survive_steps suffix record
   obtain ⟨op', req', current, assigned⟩ := (State.assigned_iff reached k a).mp (by rw [fixed]; rfl)
   obtain ⟨rfl, rfl⟩ := grant_unique reached saved assigned
-  refine ⟨_, _, worker, ?_, fixed, current, ?_, t.replay _ _ _ _ saved, by simp [State.pendingDispatch, fixed], ?_⟩
-  · simp [State.pendingDispatch, State.currentRecord, pending, latest, record, worker]
-  · exact fun id' request' => ⟨fun m => grant_unique reached m saved, by rintro ⟨rfl, rfl⟩; exact saved⟩
-  · simp [Projection.resolve, Projection.winner, project, current, saved, worker, fixed, Authorized.Entry.observe]
+  exact ⟨_, _, worker, by simp [State.pendingDispatch, State.currentRecord, pending, latest, record, worker],
+    fixed, current, fun id' request' => ⟨fun m => grant_unique reached m saved, by rintro ⟨rfl, rfl⟩; exact saved⟩,
+    t.replay _ _ _ _ saved, by simp [State.pendingDispatch, fixed],
+    by simp [Projection.resolve, Projection.winner, project, current, saved, worker, fixed, Authorized.Entry.observe]⟩
 
 /-- Replaying a historical grant is different from using it to resolve. -/
 public theorem stale_even_for_same_worker :
@@ -295,28 +286,23 @@ public theorem guarded_write_iff (r next : Projection Op Worker Work) (key : Key
     r.GuardedWrite next key who stamp outcome ↔
       r.postgresResolve key who stamp outcome = (.committed, next) ∧
       r.sqliteResolve key who stamp outcome = (.committed, next) := by
-  rw [← resolve_orders_agree, and_self]
-  constructor
+  rw [← resolve_orders_agree, and_self]; constructor
   · rintro ⟨pending, ⟨id, request, winner, saved, bound, retained⟩, decision, statuses, winners, grants⟩
     have won : r.winner key = some (who, .granted stamp) := by simp [Projection.winner, winner, saved, bound]
     have unchanged : next.winning = r.winning := funext fun i => by by_cases h : i = key <;> simp_all
     have written : next.status = Function.update r.status key (.terminal outcome) := funext fun i => by
       by_cases h : i = key <;> simp [h, decision, statuses]
     simp [Projection.sqliteResolve, pending, won, Projection.commit, ← written, ← unchanged, ← grants]
-  · unfold Projection.sqliteResolve
-    split
-    · rintro ⟨⟩; rename_i eligible
-      obtain ⟨pending, matchGrant⟩ := eligible
-      refine ⟨pending, ?_, by simp [Projection.commit], fun _ ne => Function.update_of_ne ne _ _, fun _ _ => rfl, rfl⟩
+  · unfold Projection.sqliteResolve; split
+    · rintro ⟨⟩; rename_i eligible; obtain ⟨pending, matchGrant⟩ := eligible
       cases w : r.winning key with
       | none => simp [Projection.winner, w] at matchGrant
-      | some id =>
-        cases saved : r.grants (key, id) with
+      | some id => cases saved : r.grants (key, id) with
         | none => simp [Projection.winner, w, saved] at matchGrant
         | some record =>
           simp [Projection.winner, w, saved] at matchGrant
-          exact ⟨id, record.request, rfl, by rw [← matchGrant.2, saved], matchGrant.1,
-            by simp [Projection.commit, w]⟩
+          exact ⟨pending, ⟨id, record.request, w, by rw [← matchGrant.2, saved], matchGrant.1, by simp [Projection.commit, w]⟩,
+            by simp [Projection.commit], fun _ ne => Function.update_of_ne ne _ _, fun _ _ => rfl, rfl⟩
     · split_ifs <;> simp
 
 /-- The guard on a later terminal comparison still checks identity and
@@ -340,12 +326,9 @@ public theorem retry_after_write (steps : Relation.ReflTransGen State.Step .empt
     (project t).status k = .terminal d ∧ (project t).winner k = some (who, .granted a) ∧
     (project t).postgresResolve k caller stamp decision = (result, project t) ∧
     (project t).sqliteResolve k caller stamp decision = (result, project t) := by
-  have initial := ((guarded_write_iff ..).mp write).1
-  rw [postgres_resolve_refines steps] at initial
-  obtain ⟨id, req, bound, _, terminal, winning, unique, _⟩ :=
-    committed_grant steps (by rw [resolve_project steps, initial]) later
-  have won : (project t).winner k = some (who, .granted a) := by
-    simp [Projection.winner, winning, (unique id req).mpr ⟨rfl, rfl⟩, bound]
+  have initial := ((guarded_write_iff ..).mp write).1; rw [postgres_resolve_refines steps] at initial
+  obtain ⟨id, req, bound, _, terminal, winning, unique, _⟩ := committed_grant steps (by rw [resolve_project steps, initial]) later
+  have won : (project t).winner k = some (who, .granted a) := by simp [Projection.winner, winning, (unique id req).mpr ⟨rfl, rfl⟩, bound]
   have status : (project t).status k = .terminal d := by simp [project, terminal, Authorized.Entry.observe]
   refine ⟨(congrArg Prod.snd initial).symm, status, won, ?_⟩
   rw [← resolve_orders_agree, and_self]
@@ -363,9 +346,7 @@ public def Projection.assignment (r : Projection Op Worker Work) (key : Key) :
 private theorem assignment_project (steps : Relation.ReflTransGen State.Step .empty s) (k : Key) :
     (project s).assignment k = (s.authority k).assignment := by
   cases h : (s.authority k).assignment with
-  | some a =>
-    obtain ⟨op, req, latest, recorded⟩ := (State.assigned_iff steps k a).mp h
-    simp [Projection.assignment, Projection.winner, project, latest, recorded]
+  | some a => obtain ⟨op, req, latest, recorded⟩ := (State.assigned_iff steps k a).mp h; simp [Projection.assignment, Projection.winner, project, latest, recorded]
   | none =>
     unfold Projection.assignment; split
     · next who a won => exact (h.symm.trans (winner_assignment steps k who a won)).symm
@@ -405,20 +386,18 @@ public theorem grant_project (steps : Relation.ReflTransGen State.Step .empty s)
     (project s).grant k op req = (s.grant k op req).map id project := by
   unfold Projection.grant State.grant; rw [assignment_project steps k]
   cases h : s.records (k, op) with
-  | some record => simp [project, h, Record.classify, Prod.map]
+  | some _ => simp [project, h, Record.classify, Prod.map]
   | none =>
     have recEq : ∀ v, Function.update s.records (k, op) v = Semantics.WithReceipts.updateKey s.records (k, op) v :=
       fun v => funext fun x => by by_cases hx : x = (k, op) <;> simp [Semantics.WithReceipts.updateKey, hx]
     cases entry : s.authority k with
-    | unknown | terminal =>
-      simp [project, h, State.remember, Authorized.State.assign, entry, Authorized.Entry.observe, Prod.map, recEq]
+    | unknown | terminal => simp [project, h, State.remember, Authorized.State.assign, entry, Authorized.Entry.observe, Prod.map, recEq]
     | pending current =>
       have latestEq : Function.update s.latest k (some op) = fun other => if other = k then some op else s.latest other :=
         funext fun other => by by_cases ho : other = k <;> simp [ho]
-      by_cases eq : req.expected = current <;>
-        simp [project, h, State.remember, Authorized.State.assign, entry, eq,
-          Authorized.Entry.observe, Authorized.Entry.assignment, Prod.map, recEq, latestEq]
-      funext key; by_cases hk : key = k <;> simp [hk, entry]
+      by_cases eq : req.expected = current <;> simp [project, h, State.remember, Authorized.State.assign, entry, eq,
+        Authorized.Entry.observe, Authorized.Entry.assignment, Prod.map, recEq, latestEq]
+      · funext key; by_cases hk : key = k <;> simp [hk, entry]
 
 /-- Dispatch joins a pending generation to its own latest operation. -/
 public def Projection.dispatch (r : Projection Op Worker Work) (k : Key) :
@@ -433,15 +412,12 @@ public theorem dispatch_project (steps : Relation.ReflTransGen State.Step .empty
     (project s).dispatch k = s.pendingDispatch k := by
   cases entry : s.authority k with
   | unknown | terminal => simp [Projection.dispatch, State.pendingDispatch, project, entry, Authorized.Entry.observe]
-  | pending current =>
-    cases latest : s.latest k with
+  | pending current => cases latest : s.latest k with
     | none => cases current <;> simp_all [Projection.dispatch, State.pendingDispatch, State.currentRecord, project, Authorized.Entry.observe]
-    | some op =>
-      cases row : s.records (k, op) with
+    | some op => cases row : s.records (k, op) with
       | none => cases current <;> simp_all [Projection.dispatch, State.pendingDispatch, State.currentRecord, project, Authorized.Entry.observe]
       | some record =>
-        rcases record with ⟨req, r⟩
-        cases r with
+        rcases record with ⟨req, r⟩; cases r with
         | rejected => cases current <;> simp_all [Projection.dispatch, State.pendingDispatch, State.currentRecord, project, Authorized.Entry.observe]
         | granted n =>
           have won := (State.assigned_iff steps k n).mpr ⟨op, req, latest, row⟩

@@ -46,18 +46,9 @@ public theorem capability (service : Hydra.Jobset.Service) (reader : Option Read
         ⟨.pure (.ok response), t⟩ ∧ response.line.status = .ok ∧
       StdHttpBridge.bodyData response.body =
         (Json.mkObj [("enabled", toJson reader.isSome)]).compress.toUTF8 := by
-  let payload := Json.mkObj [("enabled", toJson reader.isSome)]
-  have selected : route service req reader = jsonResponse .ok payload := by
-    delta route
-    rw [target]
-    dsimp only
-    rw [parts, method]
-    rfl
-  obtain ⟨response, t, rendered, result⟩ := Observation.jsonDone .ok payload ctx s
-  refine ⟨response, t, ?_, result⟩
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
-  cases reader <;> change (tryCatch (route service req _) _) ctx s = _ <;>
-    rw [selected] <;> exact catchOk rendered _
+  cases reader <;> exact Observation.handle_route_json
+    (by delta route; rw [target]; dsimp only; rw [parts, method]; rfl)
 
 /-- Both the default and opt-in listeners select the same typed operation.
 The stream read remains in the server's asynchronous context. -/
@@ -74,11 +65,7 @@ public theorem routed (service : Hydra.Jobset.Service) (reader : Option Reader)
         discard (reportFailure error).toBaseIO
         unavailable) := by
   have selected : route service req reader = request reader req := by
-    delta route
-    rw [target]
-    dsimp only
-    rw [parts, method]
-    rfl
+    delta route; rw [target]; dsimp only; rw [parts, method]; rfl
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
   cases reader <;> change tryCatch (route service req _) _ = _ <;>
     rw [selected] <;> unfold request <;> rw [media] <;> rfl
@@ -106,26 +93,23 @@ public theorem success {body : Json} (decoded : decode bytes = some binding)
       log.log.key = binding.key ∧ log.log.derivationPath = binding.derivationPath := by
   obtain ⟨a, observed, response⟩ := (submit_iff decoded).mp sent
   cases a <;> cases response
-  rename_i log
   cases reader with
   | none => cases (Hydra.WP.EIO.pure_ok observed).1
   | some port =>
-    unfold observe at observed
-    obtain ⟨res, u, raw, done⟩ := Hydra.WP.EIO.bind_ok observed
-    cases res with
-    | error => cases (Hydra.WP.EIO.pure_ok done).1
-    | ok row =>
-      obtain ⟨classified, rfl⟩ := Hydra.WP.EIO.pure_ok done
-      rcases row with _ | ⟨retained, candidate⟩
-      · cases classified
-      simp only [classify] at classified
-      split at classified
-      · cases classified
-      · rename_i checked
-        cases classified
-        obtain ⟨rfl, rfl, scope, key, path⟩ := checked_exact checked
-        exact ⟨port, _, rfl, Hydra.WP.EIO.toBaseIO_eq_ok.mp (Hydra.WP.EIO.lift_BaseIO_ok raw),
-          rfl, scope, key, path⟩
+    open Hydra.WP Std.WP in
+    apply Triple.of_ok observed
+    unfold observe classify
+    set_option experimental.vcgen true in vcgen <;> subst_vars
+    all_goals try cases ‹_ = AttemptLogs.Observation.found _›
+    rename_i row _ hlook hmatch
+    cases row with
+    | none => cases hmatch
+    | some pair =>
+      rcases pair with ⟨retained, candidate⟩
+      cases hchk : checked binding retained candidate <;> simp only [hchk] at hmatch <;> cases hmatch
+      obtain ⟨hret, hcand, scope, key, path⟩ := checked_exact hchk
+      rw [← hret, ← hcand] at hlook
+      exact ⟨port, _, rfl, hlook, rfl, scope, key, path⟩
 
 /-- The checked read returns the provider's own assessment and exit code
 under the exact requested binding, even if the log has been pruned. -/
@@ -133,20 +117,10 @@ public theorem result_exact {lookup : LogBinding → IO (Option CommandResult)} 
     (ok : readResult lookup binding s = .ok (some result) t) :
     validBinding binding = true ∧ lookup binding s = .ok (some result) t ∧
       result.binding = binding ∧ result.status ≠ .pending ∧ result.status ≠ .running := by
-  unfold readResult at ok
-  cases valid : validBinding binding <;> simp only [valid, Bool.false_eq_true, ↓reduceIte] at ok
-  · exact (Hydra.WP.EIO.throw_bind_ok_absurd ok).elim
-  obtain ⟨row, u, found, done⟩ := Hydra.WP.EIO.bind_ok ok
-  cases row with
-  | none => cases (Hydra.WP.EIO.pure_ok done).1
-  | some value =>
-    dsimp only at done
-    cases accepted : value.matches binding <;>
-      simp only [accepted, Bool.false_eq_true, ↓reduceIte] at done
-    · exact (Hydra.WP.EIO.throw_bind_ok_absurd done).elim
-    · obtain ⟨hval, rfl⟩ := Hydra.WP.EIO.pure_ok done
-      cases hval
-      exact ⟨rfl, found, CommandResult.matches_iff.mp accepted⟩
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok ok
+  unfold readResult
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;> simp_all [CommandResult.matches_iff]
 
 open Hydra.Protocol.AuthorityCall
 
@@ -193,12 +167,8 @@ public theorem routed (service : Hydra.Jobset.Service) (reader : Option Reader)
         discard (reportFailure error).toBaseIO
         unavailable) := by
   have selected : route service req reader = respondBindings reader key := by
-    delta route
-    rw [target]
-    dsimp only
-    rw [parts, method]
-    change bindingsRequest reader p n epoch id selection step = _
-    rw [bindingsRequest, decoded]
+    delta route; rw [target]; dsimp only; rw [parts, method]
+    change bindingsRequest reader p n epoch id selection step = _; rw [bindingsRequest, decoded]
   unfold Server.Handler.onRequest instHandlerAttemptGateway attemptOnRequest attemptGateway
   cases reader <;> change tryCatch (route service req _) _ = _ <;> rw [selected]
 
@@ -210,17 +180,12 @@ public theorem found {rows : { rows : Array LogBinding // Discovery.valid key ro
   cases reader with
   | none => cases (Hydra.WP.EIO.pure_ok seen).1
   | some port =>
-    unfold Discovery.observe at seen
-    obtain ⟨res, u, raw, done⟩ := Hydra.WP.EIO.bind_ok seen
-    cases res with
-    | error => cases (Hydra.WP.EIO.pure_ok done).1
-    | ok bindings =>
-      dsimp only at done
-      by_cases valid : Discovery.valid key bindings <;> simp only [valid, ↓reduceDIte] at done
-      · obtain ⟨hrows, rfl⟩ := Hydra.WP.EIO.pure_ok done
-        cases hrows
-        exact ⟨port, rfl, Hydra.WP.EIO.toBaseIO_eq_ok.mp (Hydra.WP.EIO.lift_BaseIO_ok raw)⟩
-      · cases (Hydra.WP.EIO.pure_ok done).1
+    open Hydra.WP Std.WP in
+    apply Triple.of_ok seen
+    unfold Discovery.observe
+    set_option experimental.vcgen true in vcgen <;> subst_vars
+    all_goals cases ‹_ = Discovery.Result.found rows›
+    exact ⟨port, rfl, ‹port.bindings _ _ = _›⟩
 
 /-- Bind a reply, including an empty list, to one exact step on this listener. -/
 public def answers (reader : Option Reader) (other : Discovery.StepKey) (a : Discovery.Result key) : Prop :=

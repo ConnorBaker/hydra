@@ -3,8 +3,10 @@ module
 public import HydraPlacementRpc.Grpc.Upload.Table
 public import HydraPlacementRpcLaws.Grpc
 public import HydraPlacementRpcLaws.Grpc.Upload.Lifetime
+public import HydraFoundationProof.WP
 import Std.Data.HashMap.Lemmas
 import all HydraPlacementRpc.Grpc.Upload.Lifetime
+import all HydraPlacementRpc.Grpc.Upload.Server
 import all HydraPlacementRpc.Grpc.Upload.Table
 
 /-! Project one serialized table history onto an upload generation.
@@ -16,6 +18,8 @@ open Lifetime (Entries Entry Step)
 open Hydra.Protocol.Placement.Upload (Page position_push)
 open Server (entry position lookup)
 open Relation (ReflTransGen)
+open Hydra.WP Std.WP Lean.Order
+open scoped Hydra.WP
 
 variable {policy : Policy} {token : String} {now : Nat} {table next : Entries}
 
@@ -52,18 +56,14 @@ public def Edit.Aligned (limit n : Nat) (ps : Array Page) : Prop :=
     n = parts.flatten.length ∧ ∀ rows ∈ parts, 0 < rows.length
 
 private theorem extend {limit n : Nat} {ps : Array Page} {rows : Array Snapshot.Request}
-    (positive : ¬ rows.isEmpty = true) (bound : n + rows.size ≤ limit)
-    (aligned : Edit.Aligned limit n ps) :
+    (positive : ¬ rows.isEmpty = true) (bound : n + rows.size ≤ limit) (aligned : Edit.Aligned limit n ps) :
     Edit.Aligned limit (n + rows.size) (ps.push ⟨n, rows.toList⟩) := by
   obtain ⟨_, parts, ordered, rfl, nonempty⟩ := aligned
-  refine ⟨bound, parts ++ [rows.toList], by rw [Array.toList_push, ordered, position_push],
-    by simp, ?_⟩
-  intro part mem
-  rcases List.mem_append.mp mem with old | last
+  refine ⟨bound, parts ++ [rows.toList], by rw [Array.toList_push, ordered, position_push], by simp, ?_⟩
+  rintro part mem; rcases List.mem_append.mp mem with old | last
   · exact nonempty part old
-  obtain rfl := List.mem_singleton.mp last
-  apply List.length_pos_iff.mpr
-  simpa [Array.isEmpty_iff] using positive
+  · obtain rfl := List.mem_singleton.mp last
+    exact List.length_pos_iff.mpr (by simpa [Array.isEmpty_iff] using positive)
 
 private def Edit.Extends (prior later : Option Entry) : Prop :=
   ∀ h t b n ps, later = some ⟨h, t, .receiving b n ps⟩ →
@@ -76,13 +76,10 @@ private theorem same_entry {e : Option Entry} : Edit.Extends e e :=
 
 private theorem kept_sweep (table : Entries) (token : String) (now idle : Nat) :
     Edit.Extends table[token]? (Lifetime.sweep table now idle)[token]? := by
-  rw [Lifetime.lookup_sweep]
-  intro h t b n ps found
+  rw [Lifetime.lookup_sweep]; intro h t b n ps found
   cases e : table[token]? <;> simp only [e, Option.filter] at found
   · cases found
-  · split at found
-    · exact same_entry _ _ _ _ _ found
-    · cases found
+  · split at found <;> [exact same_entry _ _ _ _ _ found; cases found]
 
 private theorem Edit.Extends.trans {a b c : Option Entry}
     (left : Edit.Extends a b) (right : Edit.Extends b c) : Edit.Extends a c := by
@@ -94,17 +91,13 @@ private theorem Edit.Extends.trans {a b c : Option Entry}
 private theorem close_keeps {now extent : Nat} {old updated : Entry} {action}
     (ok : Lifetime.finish now extent old = .ok (action, updated)) :
     Edit.Extends (some old) (some updated) := by
-  intro h t b n ps found
-  cases found
-  rcases old with ⟨header, touched, phase⟩
+  intro h t b n ps found; cases found; rcases old with ⟨header, touched, phase⟩
   cases phase <;> simp [Lifetime.finish] at ok <;> split_ifs at ok <;> simp_all
 
 private theorem return_keeps {now : Nat} {old updated : Entry} {outcome}
     (ok : Lifetime.complete now old outcome = .ok updated) :
     Edit.Extends (some old) (some updated) := by
-  intro h t b n ps found
-  cases found
-  rcases old with ⟨header, touched, phase⟩
+  intro h t b n ps found; cases found; rcases old with ⟨header, touched, phase⟩
   cases phase <;> simp [Lifetime.complete] at ok
 
 private theorem inserted {key : String} {old updated : Entry}
@@ -113,19 +106,77 @@ private theorem inserted {key : String} {old updated : Entry}
     ReflTransGen Step table[token]? (table.insert key updated)[token]? ∧
       Edit.Extends table[token]? (table.insert key updated)[token]? := by
   by_cases equal : token = key
-  · subst token
-    rw [Std.HashMap.getElem?_insert_self, found]
-    exact ⟨.single step, keeps⟩
+  · subst token; rw [Std.HashMap.getElem?_insert_self, found]; exact ⟨.single step, keeps⟩
   · simp [Std.HashMap.getElem?_insert, Ne.symm equal]; exact ⟨.refl, same_entry⟩
 
-private theorem get_ok {key : String} {old : Entry}
-    (ok : entry table key = .ok old) : table[key]? = some old := by
-  unfold entry at ok
-  split at ok <;> simp_all [pure, Except.pure]
+@[local spec low]
+private theorem call_Except {ε α : Type} (x : Except ε α) (post : α → Prop) (eposts : ε → Prop) :
+    Triple x ((∀ a, x = .ok a → post a) ∧ (∀ e, x = .error e → eposts e)) post eposts := by
+  refine Triple.intro fun ⟨hok, herr⟩ => ?_
+  simp only [WP.wp, WP.trans, PredTrans.apply_mk, pushExcept]
+  cases hx : x with | ok a => exact hok a hx | error e => exact herr e hx
 
-private theorem except_bind_ok_iff {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {b : β} :
-    (x >>= f) = .ok b ↔ ∃ a, x = .ok a ∧ f a = .ok b := by
-  cases x <;> simp [bind, Except.bind]
+private theorem of_except_ok {ε α : Type} {x : Except ε α} {a : α} {P : Prop}
+    (h : x = .ok a) (ht : Triple x True (fun r => r = a → P) (fun _ => True)) : P := by
+  have hwp := ht.le_wp trivial; rw [h] at hwp
+  simp only [WP.wp, WP.trans, PredTrans.apply_mk, pushExcept] at hwp; exact hwp trivial
+
+section
+set_option experimental.vcgen true
+
+private theorem begin_run_ok {key : String} {header : Hydra.Protocol.Placement.Upload.Header}
+    {bytes : Nat} {reply : hydra_scheduler_v1.UploadAck}
+    (ok : (Edit.begin key header bytes).run policy now table = .ok (reply, next)) :
+    reply = Server.ack key header 0 header.requestCount ∧
+      next = table.insert key ⟨header, now, .receiving bytes 0 #[]⟩ := by
+  apply of_except_ok ok; unfold Edit.run; vcgen; simp_all; grind
+
+private theorem close_run_ok {wire : hydra_scheduler_v1.UploadPosition} {header : Hydra.Protocol.Placement.Upload.Header}
+    {action : Lifetime.Close} (ok : (Edit.close wire).run policy now table = .ok ((header, action), next)) :
+    ∃ old updated pos, table[wire.upload_id]? = some old ∧ position wire.position = .ok pos ∧
+      Lifetime.finish now pos old = .ok (action, updated) ∧
+      header = old.header ∧ next = table.insert wire.upload_id updated := by
+  apply of_except_ok ok; unfold Edit.run entry; vcgen; simp_all
+
+private theorem publish_run_ok {result stored : Lifetime.Outcome}
+    (ok : (Edit.publish token result).run policy now table = .ok (stored, next)) :
+    ∃ old finished, table[token]? = some old ∧ Lifetime.complete now old result = .ok finished ∧
+      stored = result ∧ next = table.insert token finished := by
+  apply of_except_ok ok; unfold Edit.run entry; vcgen; simp_all
+
+private theorem release_run_ok {reply : hydra_scheduler_v1.UploadAck}
+    (ok : (Edit.release token).run policy now table = .ok (reply, next)) :
+    ∃ old, table[token]? = some old ∧ Lifetime.release old = .ok () ∧
+      reply = Server.ack token old.header 0 0 ∧ next = table.erase token := by
+  apply of_except_ok ok; unfold Edit.run entry; vcgen; simp_all
+
+private theorem read_run_ok {wire : hydra_scheduler_v1.UploadPosition} {view : Server.View}
+    (ok : (Edit.read wire).run policy now table = .ok (view, next)) :
+    ∃ header touched rows pos, table[wire.upload_id]? = some ⟨header, touched, .finished (.ok rows)⟩ ∧
+      position wire.position = .ok pos ∧ pos ≤ rows.size ∧
+      view = (header, rows, pos) ∧ next = table.insert wire.upload_id ⟨header, now, .finished (.ok rows)⟩ := by
+  apply of_except_ok ok; unfold Edit.run lookup entry; vcgen
+  cases ‹Entry› with | mk h t ph => cases ph <;> simp_all
+
+private theorem append_run_ok {wire : hydra_scheduler_v1.UploadInputPage} {bytes : Nat}
+    {reply : hydra_scheduler_v1.UploadAck}
+    (ok : (Edit.append wire bytes).run policy now table = .ok (reply, next)) :
+    ∃ header touched charged cur pages pos requests,
+      table[wire.upload_id]? = some ⟨header, touched, .receiving charged cur pages⟩ ∧
+      position wire.offset = .ok pos ∧ Grpc.decodeRequestBatch header.resources wire.requests = .ok requests ∧
+      ¬ requests.isEmpty = true ∧
+      ((pos < cur ∧ next = table.insert wire.upload_id ⟨header, now, .receiving charged cur pages⟩ ∧
+          (pages.find? (·.offset == pos)).any (fun prior => decide (prior = ⟨pos, requests.toList⟩)) = true) ∨
+       (pos = cur ∧ pos + requests.size ≤ header.requestCount ∧
+          next = table.insert wire.upload_id ⟨header, now, .receiving (charged + bytes)
+            (pos + requests.size) (pages.push ⟨pos, requests.toList⟩)⟩)) := by
+  apply of_except_ok ok; unfold Edit.run entry; vcgen <;> simp_all [Except.mapError]
+  all_goals cases ‹Entry› with | mk h t ph =>
+    cases ph <;> simp_all
+    cases hdec : Grpc.decodeRequestBatch h.resources wire.requests <;> simp_all
+    first | exact .inl ‹_› | exact ⟨by omega, by grind⟩
+
+end
 
 private theorem accepted_step {op : Edit α} {result : α}
     (ok : op.run policy now table = .ok (result, next)) (same : ¬ op.allocates token) :
@@ -133,70 +184,28 @@ private theorem accepted_step {op : Edit α} {result : α}
   cases op with
   | begin key header bytes =>
     change token ≠ key at same
-    simp only [Edit.run, bind, Except.bind] at ok
-    repeat' first | contradiction | split at ok
-    cases ok
+    obtain ⟨_, rfl⟩ := begin_run_ok ok
     simp [Std.HashMap.getElem?_insert, Ne.symm same]; exact ⟨.refl, same_entry⟩
   | close wire =>
-    simp only [Edit.run] at ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨e, get, ok⟩ := ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨n, _, ok⟩ := ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨⟨action, updated⟩, close, ok⟩ := ok
-    cases ok
-    exact inserted (get_ok get) (.close close) (close_keeps close)
+    obtain ⟨_, _, _, found, _, close, _, rfl⟩ := close_run_ok ok
+    exact inserted found (.close close) (close_keeps close)
   | publish key outcome =>
-    simp only [Edit.run] at ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨e, get, ok⟩ := ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨finished, complete, ok⟩ := ok
-    cases ok
-    exact inserted (get_ok get) (.returned complete) (return_keeps complete)
+    obtain ⟨_, _, found, complete, _, rfl⟩ := publish_run_ok ok
+    exact inserted found (.returned complete) (return_keeps complete)
   | release key =>
-    simp only [Edit.run] at ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨e, get, ok⟩ := ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨_, released, ok⟩ := ok
-    cases ok
+    obtain ⟨_, found, released, _, rfl⟩ := release_run_ok ok
     by_cases eq : token = key
-    · subst token
-      rw [get_ok get, Std.HashMap.getElem?_erase_self]
-      exact ⟨.single (.released released), by simp [Edit.Extends]⟩
+    · subst token; rw [found, Std.HashMap.getElem?_erase_self]; exact ⟨.single (.released released), by simp [Edit.Extends]⟩
     · simp [Std.HashMap.getElem?_erase, Ne.symm eq]; exact ⟨.refl, same_entry⟩
   | read wire =>
-    simp only [Edit.run, lookup] at ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨e, get, ok⟩ := ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨n, _, ok⟩ := ok
-    rcases e with ⟨header, touched, phase⟩
-    cases phase with
-    | receiving | planning => contradiction
-    | finished out =>
-      cases out with
-      | error => contradiction
-      | ok rows =>
-        simp only [bind, Except.bind] at ok
-        split at ok <;> try contradiction
-        cases ok
-        exact inserted (get_ok get) .read (by simp [Edit.Extends])
+    obtain ⟨_, _, _, _, found, _, _, _, rfl⟩ := read_run_ok ok
+    exact inserted found .read (by simp [Edit.Extends])
   | append wire bytes =>
-    simp only [Edit.run] at ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨e, get, ok⟩ := ok
-    rw [except_bind_ok_iff] at ok; obtain ⟨n, _, ok⟩ := ok
-    rcases e with ⟨header, touched, phase⟩
-    cases phase with
-    | planning | finished => contradiction
-    | receiving =>
-      rw [except_bind_ok_iff] at ok; obtain ⟨requests, _, ok⟩ := ok
-      simp only [bind, Except.bind] at ok
-      repeat' first | contradiction | split at ok
-      all_goals
-        cases ok
-        refine inserted (get_ok get) .append ?_
-        intro h t b n ps found
-        cases found
-        refine ⟨_, _, _, _, rfl, fun p hp => by simp [hp], ?_⟩
-      · exact id
-      · rename_i positive _ contiguous _
-        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at contiguous
-        obtain ⟨rfl, bound⟩ := contiguous
-        exact extend positive bound
+    obtain ⟨_, _, _, _, _, _, _, found, _, _, nonempty, hbr⟩ := append_run_ok ok
+    rcases hbr with ⟨_, rfl, _⟩ | ⟨rfl, bound, rfl⟩
+    · exact inserted found .append fun _ _ _ _ _ hf => by cases hf; exact ⟨_, _, _, _, rfl, fun _ h => h, id⟩
+    · exact inserted found .append fun _ _ _ _ _ hf => by
+        cases hf; exact ⟨_, _, _, _, rfl, fun _ h => by simp [h], extend nonempty bound⟩
 
 /-- Every intervening edit projects to the lifetime relation. In particular
 a lost reply does not erase either the sweep or the successful edit. -/

@@ -8,10 +8,9 @@ import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementS
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Group
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
-import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation.PlacementSet
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Evaluator RemoteEvaluationWork Std.Async Std.Net

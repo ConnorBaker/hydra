@@ -152,23 +152,16 @@ public theorem pair {bytes frame : ByteArray} {response : Response Body.Full} {d
     emit before.step.1 response date = some (frame, next) ∧
     next.step.2.events = #[.endHeaders second, .needAnswer] := by
   unfold buffered at ok
-  split at ok
-  case h_2 => contradiction
-  dsimp only at ok
-  split at ok
-  case h_2 => contradiction
+  split at ok; swap; · contradiction
+  dsimp only at ok; split at ok; swap; · contradiction
   rename_i first
   simp only [guard] at ok
-  split at ok
-  case isFalse => contradiction
+  split at ok; swap; · contradiction
   rename_i tail
   cases sent : emit (start.step.1.feed bytes).step.1 response date <;> rw [sent] at ok
-  case none => contradiction
-  rename_i result
-  obtain ⟨frame₀, next₀⟩ := result
+  · contradiction
   simp only [bind, Option.bind, pure] at ok
-  split at ok
-  case h_2 => contradiction
+  split at ok; swap; · contradiction
   rename_i last
   cases ok
   exact ⟨Array.toList_inj.mp first, tail, sent, Array.toList_inj.mp last⟩

@@ -56,24 +56,16 @@ public theorem pool_trace {sqlite database ranges config authorities managed own
     (opened : openIndependent sqlite database ranges config authorities managed owners s =
       .ok (pool, policy) t) :
     PoolTrace sqlite database ranges config authorities managed owners pool policy s t := by
-  unfold openIndependent at opened
-  obtain ⟨path, i, located, rest⟩ := EIO.bind_ok opened
-  obtain ⟨configured, _, checked, rest⟩ := EIO.bind_ok rest
-  obtain ⟨verified, rfl⟩ := IO.ofExcept_ok checked
-  obtain ⟨_, _, discarded, rest⟩ := EIO.bind_ok rest
-  unfold discard at discarded
-  obtain ⟨bytes, _, encoded, done⟩ := EIO.bind_ok discarded
-  obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp done
-  obtain ⟨⟨⟩, k, bound, rest⟩ := EIO.bind_ok rest
-  obtain ⟨store, _, actual, rest⟩ := EIO.bind_ok rest
-  cases lineage : store.lineage with
-  | some ledger =>
-    rw [lineage] at rest
-    obtain ⟨h, rfl⟩ := (EIO.pure_ok_iff ..).mp rest
-    cases h
-    exact ⟨configured, path, ledger, _, _, k, bytes, verified, rfl, located, encoded,
-      bound, actual, rfl, lineage⟩
-  | none => rw [lineage] at rest; exact (EIO.throw_ok_absurd rest).elim
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok opened
+  unfold openIndependent PoolTrace
+  set_option experimental.vcgen true in vcgen; subst_vars
+  cases ‹({ store := _, authorities := _ }, _) = (pool, _)›
+  exact ⟨_, _, _, _, _, _, _, ‹_›, rfl, ‹_›,
+    by simpa [poolBinding] using ‹Sql.encodeDispatchDescriptor _ _ = _›,
+    by simpa [poolBinding] using ‹bind _ _ _ _ = _›,
+    by simpa [poolBinding] using ‹ReservedSQLite.openScopedStore _ _ _ _ _ _ = _›,
+    rfl, ‹_›⟩
 
 private theorem checked_jobs {jobs : Array Scope} {owners : ScopeOwners} {s t : World} {result}
     (ran : (forIn jobs PUnit.unit fun job _ =>
@@ -87,28 +79,24 @@ private theorem checked_jobs {jobs : Array Scope} {owners : ScopeOwners} {s t : 
   generalize jobs.toList = xs at *
   induction xs generalizing s with
   | nil => rw [List.forIn_nil] at ran; exact ⟨((EIO.pure_ok_iff ..).mp ran).2, by simp⟩
-  | cons x xs ih =>
-    rw [List.forIn_cons] at ran
-    obtain ⟨step', _, first, rest⟩ := EIO.bind_ok ran
-    split at first
-    · rename_i accepted
-      obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp first
-      obtain ⟨same, tail⟩ := ih rest
-      exact ⟨same, List.forall_mem_cons.mpr ⟨accepted, tail⟩⟩
-    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok first
-      exact (EIO.throw_ok_absurd bad).elim
+    | cons x xs ih =>
+      rw [List.forIn_cons] at ran
+      obtain ⟨_, _, first, rest⟩ := EIO.bind_ok ran
+      split at first
+      · rename_i accepted
+        obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp first
+        obtain ⟨same, tail⟩ := ih rest
+        exact ⟨same, List.forall_mem_cons.mpr ⟨accepted, tail⟩⟩
+      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok first
+        exact (EIO.throw_ok_absurd bad).elim
 
 private theorem qualified_bytes {a : Allocation} {policy : AdmissionPolicy} {assigned : Assignment}
     (selected : Assignment.qualified a policy = .ok assigned) :
     ∃ bytes, policy.encode = .ok bytes ∧ assigned = ⟨a, some bytes⟩ := by
   unfold Assignment.qualified at selected
-  cases h : policy.encode with
-  | error _ => rw [h] at selected; cases selected
-  | ok bytes =>
-    simp only [h, Bind.bind, Except.bind] at selected
-    split at selected
-    · exact ⟨bytes, rfl, (Except.ok.inj selected).symm⟩
-    · cases selected
+  cases h : policy.encode <;> simp only [h, Bind.bind, Except.bind] at selected
+  · cases selected
+  · split at selected <;> [exact ⟨_, rfl, (Except.ok.inj selected).symm⟩; cases selected]
 
 /-- A mapped startup checks every configured jobset, binds one concrete quota
 to the live pool and probes the returned client with this exact assignment. -/
@@ -135,36 +123,21 @@ public theorem startup {route : RegistryRoute} {json sqlite database config auth
     obtain ⟨opt, _, checked, rest⟩ := EIO.bind_ok rest
     obtain ⟨reserved, rfl⟩ := IO.ofExcept_ok valid
     obtain ⟨present, rfl⟩ := IO.ofExcept_ok checked
-    cases h : ScopeOwners.check route.authority route.invocationRanges json with
-    | error _ => simp [Option.mapM, h] at present
-    | ok owners =>
+    cases h : ScopeOwners.check route.authority route.invocationRanges json <;>
       simp [Option.mapM, h] at present
-      subst opt
-      obtain ⟨_, _, ran, rest⟩ := EIO.bind_ok rest
-      obtain ⟨rfl, allowed⟩ := checked_jobs ran
-      cases probe : owners.scopes[0]? with
-      | none =>
-        rw [probe] at rest
-        dsimp only at rest
-        obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest
-        exact (EIO.throw_ok_absurd bad).elim
-      | some scope =>
-        rw [probe] at rest
-        dsimp only at rest
-        obtain ⟨_, _, point, rest⟩ := EIO.bind_ok rest
-        obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp point
-        obtain ⟨⟨_, policy⟩, j, initial, rest⟩ := EIO.bind_ok rest
-        obtain ⟨assigned, k, assignedOK, rest⟩ := EIO.bind_ok rest
-        obtain ⟨qualified, rfl⟩ := IO.ofExcept_ok assignedOK
-        obtain ⟨bytes, encoding, rfl⟩ := qualified_bytes qualified
-        obtain ⟨_, _, lookup, finish⟩ := EIO.bind_ok rest
-        obtain ⟨hpair, rfl⟩ := (EIO.pure_ok_iff ..).mp finish
-        cases hpair
-        obtain ⟨response, _, seen, done⟩ := EIO.bind_ok lookup
-        obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp done
-        exact ⟨a, owners, policy, bytes, scope, response, _, reserved, rfl,
-          ScopeOwners.selected h, allowed, pool_trace initial, encoding,
-          qualified, rfl, probe, seen⟩
+    subst opt
+    obtain ⟨_, _, ran, rest⟩ := EIO.bind_ok rest
+    obtain ⟨rfl, allowed⟩ := checked_jobs ran
+    open Hydra.WP Std.WP in
+    apply Triple.of_ok rest
+    set_option experimental.vcgen true in (vcgen; subst_vars)
+    · obtain ⟨hclient, hpool⟩ := Prod.mk.inj ‹(_, pool) = (_, _)›
+      cases hpool
+      obtain ⟨bytes, encoding, h_ab⟩ := qualified_bytes ‹Assignment.qualified _ _ = .ok _›
+      cases h_ab
+      exact ⟨a, _, _, bytes, _, _, _, reserved, by simp, ScopeOwners.selected h, allowed,
+        pool_trace ‹openIndependent _ _ _ _ _ _ _ _ = _›, encoding, ‹_›, hclient.symm, ‹_›,
+        by rw [← hclient]; exact ‹client.lookup _ _ _ = _›⟩
   · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok opened
     exact (EIO.throw_ok_absurd bad).elim
 
@@ -247,12 +220,9 @@ public theorem Site.Write.accepted {site : Site a} {prior : List Command} {cmd :
   obtain ⟨_, _, sent, _⟩ := exchange.transferred
   have allowed := (GrpcObservation.Scoped.register (plan := site.owners)
     (backend := site.backend) exchange.admitted sent).1
-  have matchesPort : Corresponds site.handler server (registry a (recover a prior)) cmd := by
-    intro reply finish act
-    unfold handler at act
-    rw [(GrpcObservation.Scoped.delegated allowed site.backend).1] at act
-    exact Transfer.compared site.opened provider _ _ act
-  exact ⟨allowed, (exchange.accepted matchesPort observed).1⟩
+  refine ⟨allowed, (exchange.accepted (fun reply finish act => by
+    unfold handler at act; rw [(GrpcObservation.Scoped.delegated allowed site.backend).1] at act
+    exact Transfer.compared site.opened provider _ _ act) observed).1⟩
 
 /-- The replacement's lookup is paired with the actual applied read prefix. -/
 public def Site.Read (site : Site a) (view : List Command) (scope trigger : ByteArray) (s t : World) : Prop :=
@@ -361,19 +331,16 @@ public theorem ChargeHistory.continuous {p q : Producer} {x z w : World}
       (p.grant.key, assignment) ∈ cut.reservation.held := by
   obtain ⟨entry, first⟩ := h.recorded assignment m n reserved granted
   have retained := GrantRecovery.State.records_survive_steps h.advanced entry
-  have pending := h.pending
-  have latest := h.latest
-  have charged := h.charged
+  have pending := h.pending; have latest := h.latest; have charged := h.charged
   rw [← same] at pending latest charged
   have active := h.later.pending_dispatch_authority _ pending
   simp [GrantRecovery.State.pendingDispatch, GrantRecovery.State.currentRecord, active, latest, retained] at pending
   obtain ⟨eq, dispatch⟩ := pending
   rw [← eq] at charged
-  refine ⟨by rw [eq]; exact dispatch.symm, charged, ?_⟩
-  intro cut before after
-  by_contra gone
-  apply no_regrant policy (p.grant.key, assignment) _ before gone after ((h.faithful _).mp charged)
-  simp [h.initial, first, Authorized.Entry.assignment]
+  refine ⟨eq ▸ dispatch.symm, charged, fun cut before after => by
+    by_contra gone
+    apply no_regrant policy (p.grant.key, assignment) _ before gone after ((h.faithful _).mp charged)
+    simp [h.initial, first, Authorized.Entry.assignment]⟩
 
 public def command (scope : Scope) (token : String) (force : Bool) (candidate : ByteArray) : Command :=
   ⟨⟨(scopeBytes scope, token.toUTF8), forceBytes force⟩, candidate⟩

@@ -51,9 +51,10 @@ private theorem attributed_ok {item : Pending} {u : World} {r}
     (prod : item.origin.attempt = work.attempt)
     (h : (attributedRegistry registry (parent grant) work.attempt).ensure item u = .ok r t) :
     ∃ bytes, item.evidence = .ok bytes ∧ registry.ensure (rekey grant item bytes) u = .ok r t := by
-  simp only [attributedRegistry, prod, attempt_refl, ↓reduceIte] at h
-  obtain ⟨bytes, _, out, rec⟩ := EIO.bind_ok h
-  exact ⟨bytes, (IO.ofExcept_ok out).1, (IO.ofExcept_ok out).2 ▸ rec⟩
+  apply Triple.of_ok h; unfold attributedRegistry
+  simp only [prod, attempt_refl, ↓reduceIte]
+  set_option experimental.vcgen true in vcgen
+  exact ⟨_, by assumption, by subst_vars; assumption⟩
 
 private theorem Interrupted.classified (failed : Interrupted registry limits rules grant work prior rows s t n cause) :
     ∃ first, ∃ row : Journal.ReportAt (Iets.Report × String), ∃ later earlier, ∃ item : Pending, ∃ rest u,
@@ -70,14 +71,11 @@ private theorem Interrupted.classified (failed : Interrupted registry limits rul
     ⟨next, by simp only [List.foldlM_append, previous, List.foldlM_cons,
       List.foldlM_nil, Option.bind_eq_bind, Option.bind_some, last]; rfl⟩,
     positive rounds, ?_⟩
-  simp only [attributedRegistry, producer, attempt_refl, ↓reduceIte] at lost
-  cases h : item.evidence with
-  | error reason =>
-    rw [h] at lost; erw [EIO.bind_of_error _ (IO.ofExcept_error_iff.mpr ⟨_, rfl, rfl, rfl⟩)] at lost
-    cases lost; exact .inl ⟨reason, rfl, rfl, rfl⟩
-  | ok bytes =>
-    rw [h] at lost; erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨rfl, rfl⟩)] at lost
-    exact .inr ⟨bytes, rfl, lost⟩
+  apply Triple.of_error lost; unfold attributedRegistry
+  simp only [producer, attempt_refl, ↓reduceIte]
+  set_option experimental.vcgen true in vcgen
+  · exact .inr ⟨_, by assumption, by subst_vars; assumption⟩
+  · exact .inl ⟨_, by assumption, by subst_vars; rfl, by subst_vars; rfl⟩
 
 /-- The confirmed parent calls form the ordered prefix before the interrupted
 selection. Local evidence rejection leaves the token unchanged. Otherwise
@@ -275,10 +273,10 @@ private theorem attributed_rounds {pairs : List (Pending × Hydra.Completion.Key
   | nil => exact ⟨[], .nil, by simp, rfl⟩
   | @push ps u v w item key _ registered returned ih =>
     obtain ⟨_, rfl⟩ := EIO.pure_ok returned
-    have source : item.origin.attempt = work.attempt := by
-      simp only [attributedRegistry] at registered; split at registered
-      · exact attempt_eq ‹_›
-      · exact False.elim (EIO.throw_bind_ok_absurd registered)
+    have hprod : (item.origin.attempt == work.attempt) = true := by
+      apply Triple.of_ok registered; unfold attributedRegistry
+      set_option experimental.vcgen true in (vcgen; grind)
+    have source := attempt_eq hprod
     obtain ⟨bytes, built, receipt⟩ := attributed_ok source registered
     obtain ⟨parents, prior, attributed, same⟩ := ih
     refine ⟨_, .push prior receipt (EIO.pure_eq _ _), fun p h =>

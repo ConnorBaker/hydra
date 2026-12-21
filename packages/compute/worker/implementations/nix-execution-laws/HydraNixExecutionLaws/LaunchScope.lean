@@ -14,22 +14,13 @@ descriptor decodes to. -/
 public theorem resolve_exact {scope : Scope} {descriptor : String} {expected : Expected}
     {launch : Launch scope expected} (accepted : resolve scope descriptor = .ok ⟨expected, launch⟩) :
     LaunchDescriptor.decode descriptor = .ok (.exact expected) := by
-  cases decoded : LaunchDescriptor.decode descriptor with
-  | error message => simp [resolve, decoded, Bind.bind, Except.bind] at accepted
-  | ok decodedValue =>
-    cases decodedValue with
-    | legacy profile => simp [resolve, decoded, Bind.bind, Except.bind] at accepted
-    | exact retained =>
-      by_cases matched : acceptsRoute scope retained
-      · cases checked : DerivationEvidence.request scope.storeDir (job retained) retained.outputName with
-        | error message =>
-          simp [resolve, resolveExact, decoded, matched, checked, Bind.bind, Except.bind] at accepted
-        | ok request =>
-          simp only [resolve, resolveExact, decoded, Bind.bind, Except.bind, dite_eq_left matched,
-            checked, Pure.pure, Except.pure, Except.ok.injEq] at accepted
-          cases congrArg Sigma.fst accepted
-          rfl
-      · simp [resolve, resolveExact, decoded, matched, Bind.bind, Except.bind] at accepted
+  unfold resolve resolveExact at accepted
+  cases decoded : LaunchDescriptor.decode descriptor <;>
+    simp [decoded, Bind.bind, Except.bind] at accepted
+  rename_i decodedValue
+  cases decodedValue <;> simp at accepted
+  rename_i retained
+  split at accepted <;> simp_all [Pure.pure, Except.pure]
 
 /-- Even across different scope policies, accepting the same descriptor
 preserves the same store addresses, derivation, and selected output. The

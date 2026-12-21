@@ -340,29 +340,20 @@ def readAssignment (registry : JobsetRunRegistry.Registry ByteArray ByteArray By
   let reports ← rows run authority operation assignment
   return some (EvaluationGrant.mk authority operation assignment, reports)
 
-private structure SQLiteEnv where
-  sqlite : System.FilePath
-  config : Config
-  lineage : LedgerLineage
-  identity : String
-
-private def readResourcesM : ReaderT SQLiteEnv (OptionT IO) (Array PoolResource) := fun env => do
-  guard env.config.readCapacity
-  let .ok loads ← OptionT.lift <| (ResourceReservedSQLite.scopedCapacity env.sqlite env.config.ledger
-    env.lineage env.identity env.config.pool).toBaseIO | failure
-  let limits := env.config.resourceLimits.qsort (fun x y => x.name < y.name)
+/-- Sample all dimensions together through the scheduler's capacity reader.
+Guard both original identities and the configured pool in that transaction.
+An unavailable reading must never appear as a pool with no charges. -/
+def readResources (sqlite : System.FilePath) (config : Config) (lineage : LedgerLineage)
+    (identity : String) : IO (Option (Array PoolResource)) := OptionT.run do
+  guard config.readCapacity
+  let .ok loads ← OptionT.lift <| (ResourceReservedSQLite.scopedCapacity sqlite config.ledger
+    lineage identity config.pool).toBaseIO | failure
+  let limits := config.resourceLimits.qsort (fun x y => x.name < y.name)
   guard (loads.map (fun l => (l.name, l.limit)) == limits.map (fun l => (l.name, l.maximum)))
   loads.mapM fun row =>
     if h : row.held ≤ row.limit then
       return (⟨row.name, row.limit, row.held, h⟩ : PoolResource)
     else failure
-
-/-- Sample all dimensions together through the scheduler's capacity reader.
-Guard both original identities and the configured pool in that transaction.
-An unavailable reading must never appear as a pool with no charges. -/
-def readResources (sqlite : System.FilePath) (config : Config) (lineage : LedgerLineage)
-    (identity : String) : IO (Option (Array PoolResource)) :=
-  (readResourcesM.run ⟨sqlite, config, lineage, identity⟩).run
 
 /-- A partial or reordered reading cannot supply zeros for missing routes. -/
 def checkedHolds (routes : Array UInt64) (counts : Array (UInt64 × Nat)) :
@@ -370,20 +361,17 @@ def checkedHolds (routes : Array UInt64) (counts : Array (UInt64 × Nat)) :
   let rows := counts.map fun (id, n) => RouteHold.mk id n
   if rows.map (·.claimant) = routes then some rows else none
 
-private def readRouteHoldsM : ReaderT SQLiteEnv (OptionT IO) (Array RouteHold) := fun env => do
-  guard env.config.readRouteHolds
-  let routes ← OptionT.mk (pure env.config.realizationRoutes)
-  let counts ← OptionT.lift <| (ResourceReservedSQLite.scopedHeldCounts env.sqlite env.config.ledger
-    env.lineage env.identity env.config.pool DurableQueue.firstRealization
-    DurableQueue.lastRealization routes).toBaseIO
-  let raw ← OptionT.mk (pure counts.toOption)
-  OptionT.mk (pure (checkedHolds routes raw))
-
 /-- Read the realization interval only. The grant remains counted until
 release even when the work is terminal or a successor has taken over. -/
 def readRouteHolds (sqlite : System.FilePath) (config : Config) (lineage : LedgerLineage)
-    (identity : String) : IO (Option (Array RouteHold)) :=
-  (readRouteHoldsM.run ⟨sqlite, config, lineage, identity⟩).run
+    (identity : String) : IO (Option (Array RouteHold)) := OptionT.run do
+  guard config.readRouteHolds
+  let routes ← OptionT.mk (pure config.realizationRoutes)
+  let counts ← OptionT.lift <| (ResourceReservedSQLite.scopedHeldCounts sqlite config.ledger
+    lineage identity config.pool DurableQueue.firstRealization
+    DurableQueue.lastRealization routes).toBaseIO
+  let raw ← OptionT.mk (pure counts.toOption)
+  OptionT.mk (pure (checkedHolds routes raw))
 
 /-- Check one scheduler route against the queue pins captured at open. -/
 def checkRoute (history scope : String) (worker : NamedRealizationConsumer.Route)
@@ -393,8 +381,10 @@ def checkRoute (history scope : String) (worker : NamedRealizationConsumer.Route
     ⟨history, scope, worker.claimant⟩
   return ⟨worker.claimant, if answered then .answered else .unconfirmed⟩
 
-private def readRouteChecksM (config : Config) (history scope : String) (cursor : Std.Mutex Nat) :
-    OptionT IO (Array RouteObservation) := do
+/-- Advance the starting point by one on each read so slow workers cannot
+permanently exclude later routes. Report in the original roster order. -/
+def readRouteChecks (config : Config) (history scope : String) (cursor : Std.Mutex Nat) :
+    IO (Option (Array RouteObservation)) := OptionT.run do
   guard config.readRouteChecks
   let roster ← OptionT.mk (pure config.schedulerRoster)
   let workers := roster.consumer.realizationWorkers
@@ -412,12 +402,6 @@ private def readRouteChecksM (config : Config) (history scope : String) (cursor 
     checks := checks.setIfInBounds i (← OptionT.lift <| checkRoute history scope worker remaining)
   return checks
 
-/-- Advance the starting point by one on each read so slow workers cannot
-permanently exclude later routes. Report in the original roster order. -/
-def readRouteChecks (config : Config) (history scope : String) (cursor : Std.Mutex Nat) :
-    IO (Option (Array RouteObservation)) :=
-  (readRouteChecksM config history scope cursor).run
-
 def Config.checkLoads (config : Config) (history scope : String) : Except String Unit := do
   let some manifest := config.routeLoads | return ()
   let some roster := config.schedulerRoster | throw "route loads require a scheduler roster"
@@ -433,24 +417,18 @@ private def preflightLoads (sqlite : System.FilePath) (config : Config) : IO Uni
     | throw (IO.userError "route loads require an activated worker scope")
   IO.ofExcept (config.checkLoads history scope)
 
-private def loadGuardM : ReaderT SQLiteEnv IO Unit := fun env =>
-  discard <| ResourceReservedSQLite.scopedCapacity env.sqlite env.config.ledger env.lineage
-    env.identity env.config.pool
-
 def loadGuard (sqlite : System.FilePath) (config : Config) (lineage : LedgerLineage)
     (identity : String) : IO Unit :=
-  loadGuardM.run ⟨sqlite, config, lineage, identity⟩
+  discard <| ResourceReservedSQLite.scopedCapacity sqlite config.ledger lineage identity config.pool
 
 def readMeter (source : RouteLoad.Source) := WarmPool.Pressure.readFile source.meter.sample
 
-private def readRouteLoadsM : ReaderT SQLiteEnv (OptionT IO) (Array RouteLoad) := fun env => do
-  let manifest ← OptionT.mk (pure env.config.routeLoads)
-  let .ok () := env.config.checkLoads env.lineage.identity env.identity | failure
-  OptionT.lift <| RouteLoad.observe manifest.sources readMeter (loadGuardM.run env) RouteLoad.utcMs
-
 def readRouteLoads (sqlite : System.FilePath) (config : Config) (lineage : LedgerLineage)
-    (identity : String) : IO (Option (Array RouteLoad)) :=
-  (readRouteLoadsM.run ⟨sqlite, config, lineage, identity⟩).run
+    (identity : String) : IO (Option (Array RouteLoad)) := OptionT.run do
+  let manifest ← OptionT.mk (pure config.routeLoads)
+  let .ok () := config.checkLoads lineage.identity identity | failure
+  OptionT.lift <| RouteLoad.observe manifest.sources readMeter
+    (loadGuard sqlite config lineage identity) RouteLoad.utcMs
 
 /-- Open the queue's two protected histories and pin the registry to its
 configured completion authority. Jobsets share this single named ledger.

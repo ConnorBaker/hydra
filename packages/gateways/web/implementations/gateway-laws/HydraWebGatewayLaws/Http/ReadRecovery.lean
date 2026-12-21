@@ -140,17 +140,12 @@ open Protocol.JobsetGateway in
 private theorem absent_read {gateway : Jobset.Service}
     (miss : dispatch gateway (.read p n) s = .ok (.observed none) t) :
     gateway.read p n s = .ok none t := by
-  rw [Observation.dispatch_outcome] at miss
-  simp only [Observation.operation, invoke] at miss
-  cases h : gateway.read p n s with
-  | error => rw [h] at miss; cases miss
-  | ok raw =>
-    rw [h] at miss
-    cases raw with
-    | none => cases miss; rfl
-    | some value =>
-      simp [checkReply, checkedRead] at miss
-      split at miss <;> cases miss.1
+  rw [Observation.dispatch_observed_iff] at miss
+  obtain ⟨raw, invoked, checked⟩ := miss
+  simp only [Observation.operation, invoke, checkReply, checkedRead] at invoked checked
+  cases raw with
+  | none => exact invoked
+  | some d => by_cases h : d.project = p ∧ d.name = n <;> simp [h] at checked
 
 /-- Retry delivers the same registration to the replacement wake callback.
 Any returned detail from the protected history names that run with its

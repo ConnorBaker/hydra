@@ -16,6 +16,7 @@ namespace Hydra.Agent.ExecutionAuthority.Worker
 
 open Hydra.Agent.NixExecutionBoundary Hydra.Agent.ExecutionBoundary
 open Hydra.Agent.Recovery Hydra.Agent.Control Hydra.RequestResolution Hydra.WP Std.WP
+open scoped Hydra.WP
 
 local notation "Adapter" => ManagedExecution UInt64 UInt64 String Store.Realization.Bundle
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
@@ -42,23 +43,15 @@ public theorem negative_page {permission : ManagedPermission} {recover}
     (worker.withTerminalJoinedFailure h.dispatch.claimant).reconcileManagedPage after 1 s =
       .ok (some (⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩ :
         ManagedBinding UInt64 UInt64 String).cursor, #[(h, .ok .busy)]) t := by
-  unfold ManagedSource at installed
-  unfold UsesExecutionAt at uses
+  unfold ManagedSource at installed; unfold UsesExecutionAt at uses
   have entry : (worker.withTerminalJoinedFailure h.dispatch.claimant).recoverBinding journal adapter
       ⟨h.key, h.dispatch, (adapter.identity h).occurrence⟩ true a = .ok (h, .ok .busy) t := by
-    unfold recoverBinding
-    rw [EIO.bind_eq, EIO.lift_BaseIO_eq, (EIO.toBaseIO_eq_ok (a := Settlement.busy) (t := t)).mpr ?_]
-    · exact EIO.pure_eq _ _
-    · simp only [withTerminalJoinedFailure, uses, ↓reduceIte, callback]
-      rw [EIO.bind_of_ok _ current, ite_eq_left rfl, EIO.bind_of_ok _ (by
-        unfold managedPermission; rw [EIO.bind_of_ok _ claim]
-        simp only [Option.filter, same, decide_true, ↓reduceIte]; exact EIO.pure_eq _ _)]
-      simp only [Option.isSome_some, ↓reduceIte]
-      rw [EIO.bind_of_ok _ negative]; exact EIO.pure_eq _ _
-  unfold reconcileManagedPage
+    set_option experimental.vcgen true in
+    (apply Triple.ok_of; unfold Worker.recoverBinding Worker.withTerminalJoinedFailure
+       Worker.managedPermission; dsimp only; vcgen) <;> simp_all [Option.filter]
+  unfold Worker.reconcileManagedPage
   rw [show (worker.withTerminalJoinedFailure h.dispatch.claimant).managed = some (journal, adapter) from installed]
-  dsimp only
-  rw [EIO.bind_of_ok _ page, EIO.bind_of_ok _ (by
+  dsimp only; rw [EIO.bind_of_ok _ page, EIO.bind_of_ok _ (by
     rw [Array.mapM_eq_mapM_toList]; exact EIO.map_of_ok _ (by
       simp only [List.mapM_cons, List.mapM_nil, pure_bind]
       rw [EIO.bind_of_ok _ entry]; exact EIO.pure_eq _ _))]
@@ -109,15 +102,12 @@ public theorem joined_transition_iff (request : Accepted) (attempt : Issued) (ex
         (history.resolve exit.handle.key exit.handle.dispatch.claimant exit.handle.dispatch.assignment
           .failed).map some id ↔
       request.propose policy attempt (.failure exit) = some .failed := by
-  intro policy
-  rw [Request.resolve]
+  intro policy; rw [Request.resolve]
   cases offered : request.propose policy attempt (.failure exit) with
   | none => simp [Prod.map]
   | some decision =>
-    obtain ⟨admitted, status⟩ := (Request.propose_eq_some_iff ..).mp offered
-    obtain ⟨_, key, claimant, assignment, _⟩ := admitted
-    cases status
-    simp only [key, claimant, assignment]
+    obtain ⟨⟨_, key, claimant, assignment, _⟩, status⟩ := (Request.propose_eq_some_iff ..).mp offered
+    cases status; simp only [key, claimant, assignment]
 
 /-- The exact failure receipt supplies a candidate for the original
 request. A matching code alone cannot establish the protected origin,

@@ -16,7 +16,8 @@ open Envelope (Limits)
 open Upload.Server (Planner)
 open _root_.Grpc (Server Status)
 open Hydra.Transport.Grpc (AddressResolver)
-open Hydra.WP
+open Hydra.WP Std.WP
+open scoped Hydra.WP
 
 /-- Exact causes of non-OK status after faithful request decoding and
 successful client validation. An oversized request precedes dispatch.
@@ -48,6 +49,9 @@ public inductive Refusal (planner : Planner) (limits : Limits) (s : Snapshot)
 variable {planner : Planner} {serverLimits limits : Limits} {s : Snapshot}
   {u v before after : World} {body : ByteArray} {status : Status}
 
+section
+set_option experimental.vcgen true
+
 /-- One registered invocation returning a non-OK status never returns
 advice bytes. Only the request codec is needed in this branch. -/
 public theorem handler_refused
@@ -56,46 +60,26 @@ public theorem handler_refused
     (ran : handlePlan planner serverLimits (encodeRequest s) u = .ok (body, status) v)
     (bad : (status.code == .ok) = false) :
     body = ByteArray.empty ∧ Refusal planner serverLimits s u v status := by
-  unfold handlePlan at ran
-  split at ran
-  · next large =>
-    obtain ⟨hr, rfl⟩ := EIO.pure_ok ran
-    cases hr
-    exact ⟨rfl, .requestTooLarge large rfl⟩
-  rename_i size
-  have fits := Nat.le_of_not_gt size
-  simp only [codec, valid] at ran
-  obtain ⟨result, w, planned, rest⟩ := EIO.bind_ok ran
-  cases result with
-  | error denied =>
-    dsimp only at rest
-    split at rest
-    · next ok =>
-      obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-      cases hr
-      exact ⟨rfl, .invalidStatus fits denied planned ok⟩
-    · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-      cases hr
-      exact ⟨rfl, .rejected fits _ planned bad⟩
-  | ok plan =>
-    dsimp only at rest
-    cases checked : s.validate plan with
-    | error cause =>
-      rw [checked] at rest
-      obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-      cases hr
-      exact ⟨rfl, .invalidPlan fits plan cause planned checked⟩
-    | ok checkedUnit =>
-      cases checkedUnit
-      simp only [checked] at rest
-      split at rest
-      · next large =>
-        obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-        cases hr
-        exact ⟨rfl, .replyTooLarge fits plan planned checked large⟩
-      · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest
-        cases hr
-        cases bad
+  suffices Triple (handlePlan planner serverLimits (encodeRequest s)) (· = u)
+      (fun res w => res.1 = body → res.2 = status → w = v →
+        body = ByteArray.empty ∧ Refusal planner serverLimits s u v status)
+      (fun _ _ => True) by
+    have hwp := this.le_wp u rfl
+    rw [Hydra.WP.EIO.wp_apply_eq, ran] at hwp
+    exact hwp rfl rfl rfl
+  unfold handlePlan
+  vcgen <;> subst_vars <;> try simp_all [_root_.Grpc.Status.internal, _root_.Grpc.Status.ok]
+  all_goals first
+    | exact .requestTooLarge ‹_› rfl
+    | exact False.elim (Bool.noConfusion bad)
+    | exact .invalidStatus ‹_› _ ‹_› ‹_›
+    | exact .rejected ‹_› _ ‹_› ‹_›
+    | exact .invalidPlan ‹_› _ _ ‹_› ‹_›
+    | exact .replyTooLarge ‹_› _ ‹_›
+        (by cases h : s.validate ‹Snapshot.Plan› <;> simp_all)
+        (by simpa [reply] using ‹serverLimits.replyBytes < _›)
+
+end
 
 variable {call : ByteArray → IO (Except String _root_.Grpc.CallResult)}
   {server : Server}
@@ -127,6 +111,9 @@ public theorem status_refusal
   obtain ⟨rfl, why⟩ := handler_refused valid codec handled (by rw [same]; exact bad)
   exact ⟨issued, same, ran, why⟩
 
+section
+set_option experimental.vcgen true
+
 private theorem configured_call {remote : RemotePlanner} {resolve : AddressResolver}
     {advice : Snapshot → IO (Except String Snapshot.Plan)} {result : Except String Snapshot.Plan}
     {x y : World} (opened : configuredPlanner remote resolve x = .ok advice y)
@@ -136,19 +123,15 @@ private theorem configured_call {remote : RemotePlanner} {resolve : AddressResol
       (liftM endpoint.deadline : IO Nat) before = .ok deadline mid ∧
       planEndpointBefore endpoint deadline s remote.limits resolve mid = .ok outcome after ∧
       result = outcome.mapError (fun cause => s!"remote planner: {cause.message}") := by
-  unfold configuredPlanner at opened
-  obtain ⟨endpoint, _, checked, ret⟩ := EIO.bind_ok opened
-  cases validation : plannerEndpoint remote <;> rw [validation] at checked
-  · cases (IO.ofExcept_ok checked).1
-  · obtain ⟨hc, rfl⟩ := IO.ofExcept_ok checked
-    cases hc
-    obtain ⟨hr, rfl⟩ := EIO.pure_ok ret
-    cases hr
-    obtain ⟨deadline, mid, clock, attempt⟩ := EIO.bind_ok returned
-    obtain ⟨outcome, _, called, rendered⟩ := EIO.bind_ok attempt
-    obtain ⟨hre, rfl⟩ := EIO.pure_ok rendered
-    cases hre
-    exact ⟨_, deadline, mid, outcome, rfl, rfl, clock, called, rfl⟩
+  apply Triple.of_ok opened
+  unfold configuredPlanner
+  vcgen
+  subst advice
+  apply Triple.of_ok returned
+  vcgen
+  simp_all [Hydra.WP.EIO.lift_BaseIO_eq]
+
+end
 
 open Hydra.Protocol in
 /-- A successful configured call yields its logical endpoint, deadline calculation
@@ -178,9 +161,8 @@ public theorem configured_success {remote : RemotePlanner} {resolve : AddressRes
   cases outcome <;> cases eq
   have accepted := endpoint_success_iff.mp called
   obtain ⟨reply, received, _⟩ := accepted.2.2
-  refine ⟨endpoint, deadline, mid, reply, checked, same, clock, accepted, received, accepted.caller_trace, ?_⟩
-  intro server planner serverLimits messages status u v registered sent ran good codec
-  exact Routes.delivered registered called received sent ran good codec
+  exact ⟨endpoint, deadline, mid, reply, checked, same, clock, accepted, received,
+    accepted.caller_trace, fun registered sent ran good codec => Routes.delivered registered called received sent ran good codec⟩
 
 /-- Recover the actual configured endpoint, fresh deadline and failure
 variant before interpreting the rendered diagnostic. The status theorem
@@ -198,9 +180,7 @@ public theorem configured_failure {remote : RemotePlanner} {resolve : AddressRes
   obtain ⟨endpoint, deadline, mid, outcome, checked, same, clock, called, eq⟩ := configured_call opened failed
   cases outcome with
   | ok => cases eq
-  | error err =>
-    cases eq
-    exact ⟨endpoint, deadline, mid, err, checked, same, clock, called, rfl, failure called⟩
+  | error err => cases eq; exact ⟨endpoint, deadline, mid, err, checked, same, clock, called, rfl, failure called⟩
 
 /-- The configured diagnostic for an oversized request can also come
 from a planner refusal after admission. A status cannot replace the
@@ -216,11 +196,8 @@ public theorem request_collision
     handlePlan (fun _ => pure (.error denial)) limits (encodeRequest s) = pure reply := by
   intro denial reply
   constructor
-  · simp only [handlePlan, small, ite_true]
-    rfl
-  · simp [handlePlan, Nat.not_lt.mpr large, codec, valid, pure_bind,
-      denial, Status.resourceExhausted, reply]
-    intro h
-    cases h
+  · simp only [handlePlan, small, ite_true]; rfl
+  · simp [handlePlan, Nat.not_lt.mpr large, codec, valid, pure_bind, denial, Status.resourceExhausted, reply]
+    intro h; cases h
 
 end Hydra.Scheduler.Grpc.Unary

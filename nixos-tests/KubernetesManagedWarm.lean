@@ -13,14 +13,10 @@ import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraAdmission.EvaluationEnrollment
 import HydraQueuePostgresLaws.HeldRound
-import HydraQueuePostgresLaws.HeldRound.Cursor
 import HydraQueuePostgresLaws.NamedEvaluationConsumer
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
 import HydraQueuePostgresLaws.NamedRealizationConsumer
-import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgresLaws.RegistrationAdmission
-import HydraQueuePostgresLaws.RegistrationAdmission.Identity
 
 /-! Install a dedicated scheduled evaluation and managed destination on fresh
 fixture databases. A second invocation admits the checked systemd listener.

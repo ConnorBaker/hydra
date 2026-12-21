@@ -8,8 +8,10 @@ public import HydraWebGatewayLaws.Jobsets.Notifications
 public import HydraCompletionPostgresLaws.Store
 import all HydraWeb.Jobsets.Remote.Stores
 import all HydraWeb.Jobsets.Remote.Gateway
+import all HydraWeb.Jobsets.Remote.Inspect
 import all HydraWeb.Jobsets.SelectedPublication
 import all HydraWeb.Jobsets.NamedQueue
+import all HydraWeb.Jobsets.Verdict
 
 
 namespace Hydra.Web.Jobsets
@@ -52,16 +54,14 @@ public theorem RemoteConfig.planned_step {remote : RemoteConfig} (planned : remo
     (s t : Hydra.WP.World) :
     remote.advanceWorker worker key job output s = .ok () t ↔
       worker.advanceGranted key job output s = .ok true t := by
-  simp only [advanceWorker, planned, ite_true]
-  constructor
-  · intro done
-    obtain ⟨b, w, called, finish⟩ := Hydra.WP.EIO.bind_ok done
-    cases b with
-    | false => exact (Hydra.WP.EIO.throw_ok_absurd finish).elim
-    | true => obtain ⟨_, rfl⟩ := Hydra.WP.EIO.pure_ok finish; exact called
-  · intro called
+  open Hydra.WP Std.WP in
+  refine ⟨fun done => ?_, fun called => by
+    simp only [advanceWorker, planned, ite_true]
     rw [Hydra.WP.EIO.bind_of_ok _ called]
-    exact Hydra.WP.EIO.pure_eq _ _
+    exact Hydra.WP.EIO.pure_eq _ _⟩
+  apply Triple.of_ok done
+  simp only [advanceWorker, planned, ite_true]
+  set_option experimental.vcgen true in vcgen; grind
 
 /-- A detached native reader cannot fall through to local execution,
 even if a caller attempts to dispatch registered work through it. -/
@@ -160,23 +160,42 @@ public theorem RemoteService.operations_queue {service : RemoteService} {evaluat
         (service.scheduled.elim (pure none) (·.routeHolds)) c = .ok status.realizationHolds d ∧
         (service.scheduled.elim (pure none) (·.resources)) d = .ok status.resources e ∧
         (service.scheduled.elim (pure none) (·.routeLoads)) e = .ok status.realizationLoads t := by
-  unfold operations at read
-  cases hw : service.remote.realizationWorker
-  case' none =>
-    cases hd : service.direct
-    case' some pair => obtain ⟨_, _⟩ := pair
-    all_goals simp only [hw, hd] at read
-    case' some => obtain ⟨_, _, _, read⟩ := Hydra.WP.EIO.bind_ok read
-  case' some => simp only [hw] at read
-  all_goals
-    obtain ⟨⟨_, _⟩, a, _, read⟩ := Hydra.WP.EIO.bind_ok read
-    obtain ⟨js, b, listed, read⟩ := Hydra.WP.EIO.bind_ok read
-    obtain ⟨rc, c, checked, read⟩ := Hydra.WP.EIO.bind_ok read
-    obtain ⟨rh, d, holds, read⟩ := Hydra.WP.EIO.bind_ok read
-    obtain ⟨res, e, resources, read⟩ := Hydra.WP.EIO.bind_ok read
-    obtain ⟨rl, f, loads, read⟩ := Hydra.WP.EIO.bind_ok read
-    obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok read
-    exact ⟨rfl, a, b, c, d, e, listed, checked, holds, resources, loads⟩
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok read
+  unfold operations
+  set_option experimental.vcgen true in
+  cases hw : service.remote.realizationWorker <;> simp only [hw]
+  · cases service.direct <;> simp only [] <;> vcgen <;> grind
+  · vcgen <;> grind
+
+/-- Unscheduled `RemoteService.readRun` extracts the observed run, intent inventory,
+branch-specific pending builds, and finished display builds. -/
+public theorem RemoteService.readRun_unscheduled_builds
+    {service : RemoteService} {receipt : DurableReceipt} {shown : DurableService.Displayed receipt}
+    {s t : Hydra.WP.World}
+    (direct : service.scheduled = none)
+    (read : service.readRun receipt s = .ok shown t) :
+    ∃ observed : Option RunObservation, ∃ all : Array (SelectedIntent × Key), ∃ u v started a,
+      ∃ pending : Array NamedPublication.Pending, ∃ b deadline c,
+      (Stores.intents service.stores).observe u = .ok all v ∧
+      (liftM IO.monoMsNow : IO Nat) v = .ok started a ∧
+      readUnscheduledPending service observed receipt (all.filter (·.1.origin.attempt == receipt.attempt))
+        started none a = .ok pending b ∧
+      pending.mapM (fun row => (liftM (row.finish deadline) : IO Build)) c = .ok shown.val.builds t := by
+  open Hydra.WP in
+  unfold readRun finishRun at read
+  obtain ⟨observed, _, _, read⟩ := EIO.bind_ok read
+  simp only [direct, Option.bind_none, pure_bind] at read
+  obtain ⟨⟨evaluation, marker⟩, _, _, read⟩ := EIO.bind_ok read
+  obtain ⟨all, v, obs, read⟩ := EIO.bind_ok read
+  obtain ⟨started, a, hclock, read⟩ := EIO.bind_ok read
+  obtain ⟨pending, b, hbranch, read⟩ := EIO.bind_ok read
+  obtain ⟨_, _, _, read⟩ := EIO.bind_ok read
+  obtain ⟨deadline, c, _, read⟩ := EIO.bind_ok read
+  obtain ⟨builds, _, hfin, read⟩ := EIO.bind_ok read
+  obtain ⟨hret, rfl⟩ := EIO.pure_ok read
+  rw [← hret]
+  exact ⟨observed, all, _, v, started, a, pending, b, deadline + 1000, c, obs, hclock, hbranch, hfin⟩
 
 /-- For a consumer using the disclosed configuration, the displayed IDs
 are in route order, without duplicates, and exactly index its client map. -/

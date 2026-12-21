@@ -139,29 +139,17 @@ No identity of bytes, descriptors or paths is required between the reads. -/
 public theorem recovered (first : Seen a s x) (second : Seen a t y) (steps : Extends upper s t)
     (valid : s.intents.Valid) (same : SameRequest x y) : Exact x y := by
   have preserved := first.retained steps valid
-  have stored := preserved.registered
-  rw [same.1] at stored
-  have run := Option.some.inj (stored.symm.trans second.registered)
-  have grant := preserved.evaluator
-  have key : x.attemptKey = y.attemptKey := by simp only [Sample.attemptKey, run]
-  rw [key] at grant
-  have eq := Option.some.inj (grant.symm.trans second.evaluator)
+  have run := Option.some.inj ((same.1 ▸ preserved.registered).symm.trans second.registered)
+  have hkey : x.attemptKey = y.attemptKey := by simp only [Sample.attemptKey, run]
+  have eq := Option.some.inj ((hkey ▸ preserved.evaluator).symm.trans second.evaluator)
   simp only [Semantics.WithReceipts.Record.mk.injEq, GrantRecovery.Receipt.granted.injEq] at eq
-  have selected := preserved.selection
   have origin : x.origin = y.origin := by simp only [Sample.origin, run, same.2.1, same.2.2]
-  rw [origin] at selected
-  have bound := Option.some.inj (selected.symm.trans second.selection)
+  have bound := Option.some.inj ((origin ▸ preserved.selection).symm.trans second.selection)
   simp only [Realization.Registration.Binding.mk.injEq] at bound
-  have accepted := preserved.terminal
-  rw [bound.2.2] at accepted
-  have bytes := (Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj
-    (accepted.symm.trans second.terminal)))
-  have decoded := first.decoded
-  rw [bytes] at decoded
-  have matchResult := Hydra.Agent.Grpc.Completion.read_unique decoded second.decoded
-  have saved := preserved.granted
-  rw [matchResult.1] at saved
-  have prior := Option.some.inj (saved.symm.trans second.granted)
+  have bytes := Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj
+    ((bound.2.2 ▸ preserved.terminal).symm.trans second.terminal))
+  have matchResult := Hydra.Agent.Grpc.Completion.read_unique (bytes ▸ first.decoded) second.decoded
+  have prior := Option.some.inj ((matchResult.1 ▸ preserved.granted).symm.trans second.granted)
   simp only [Semantics.WithReceipts.Record.mk.injEq, GrantRecovery.Request.mk.injEq, true_and, and_true] at prior
   exact ⟨same, run, eq.1, eq.2, bound.1, bound.2.1, prior, matchResult.1, bytes, matchResult.2⟩
 
@@ -170,9 +158,7 @@ scoped trigger and selection across protected cuts. -/
 public theorem identifies
     (first : Seen a s x) (second : Seen a t y) (steps : Extends upper s t)
     (valid : s.intents.Valid) (same : x.bytes = y.bytes) : Exact x y := by
-  have decoded := first.decoded
-  rw [same] at decoded
-  have matchResult := Hydra.Agent.Grpc.Completion.read_unique decoded second.decoded
+  have matchResult := Hydra.Agent.Grpc.Completion.read_unique (same ▸ first.decoded) second.decoded
   obtain ⟨safe, selected⟩ := kept steps.selections valid first.selection
   have origin := safe.2 _ _ _ _ selected second.selection (congrArg (·.key) matchResult.1)
   simp only [Sample.origin, Realization.Registration.Origin.mk.injEq] at origin

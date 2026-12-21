@@ -116,23 +116,19 @@ private theorem responseEvent (handler : σ)
       ⟨.pure (.ok (some (some (Chunk.ofByteArray (Std.Http.Body.Full.data r.body))))), v⟩) :
     StdHttpBridge.handleRecvEvent handler config (StdHttpBridge.ConnRecv.response (.ok r)) st s =
       ⟨.pure (.ok (drainedState dated r, false)), v⟩ := by
-  unfold StdHttpBridge.ConnState at st dated
-  unfold StdHttpBridge.ConnState.machine at live
-  unfold StdHttpBridge.ConnRecv.response
-  unfold StdHttpBridge.handleRecvEvent Connection.handleRecvEvent
+  unfold StdHttpBridge.ConnState at st dated; unfold StdHttpBridge.ConnState.machine at live body
+  unfold StdHttpBridge.ConnRecv.response StdHttpBridge.handleRecvEvent Connection.handleRecvEvent
   simp only [live, final, Bool.false_eq_true, ↓reduceIte]
   unfold idle at date
   unfold StdHttpBridge.refreshDate StdHttpBridge.ConnState.mk StdHttpBridge.ConnState.machine
     StdHttpBridge.ConnState.requestStream StdHttpBridge.ConnState.timer StdHttpBridge.ConnState.response
     StdHttpBridge.ConnState.respStream StdHttpBridge.ConnState.inputWanted StdHttpBridge.ConnHandlerState.idle
     StdHttpBridge.ConnState.pendingHead StdHttpBridge.ConnState.dateSecond StdHttpBridge.ConnState.requestEnded at date
-  unfold StdHttpBridge.ConnState.machine at body
   rw [bindEAsync (lift_io_async_of_ok date), bindEAsync (headApplied size body)]
   dsimp only
   rw [bindEAsync (catchOk_async (x := ((sent (Connection.ConnectionState.machine dated) r).sendData
-    #[Chunk.ofByteArray (Std.Http.Body.Full.data r.body)], some r.body, false)) (t := v) ?_ _)]
-  · exact easync_pure_eq _ v
-  rw [bindEAsync (drained chunk)]
+    #[Chunk.ofByteArray (Std.Http.Body.Full.data r.body)], some r.body, false)) (t := v)
+    (by rw [bindEAsync (drained chunk)]; exact easync_pure_eq _ v) _)]
   exact easync_pure_eq _ v
 
 private theorem refreshed {fresh : State}
@@ -170,21 +166,13 @@ public theorem endInput (handler : σ) (config : Std.Http.Config) (ctx : Cancell
   unfold StdHttpBridge.ConnState at st
   unfold StdHttpBridge.endRequestStream at finished
   unfold StdHttpBridge.processH1Events Connection.processH1Events
-  rw [← Array.forIn_toList]
-  simp only [List.forIn_cons, List.forIn_nil]
-  let ended : Connection.ConnectionState Body.Full := Connection.ConnectionState.mk
-    (Connection.ConnectionState.machine st) (Connection.ConnectionState.requestStream st)
-    (Connection.ConnectionState.timer st) (Connection.ConnectionState.response st)
-    (Connection.ConnectionState.respStream st) (Connection.ConnectionState.inputWanted st)
-    (Connection.ConnectionState.handler st) (Connection.ConnectionState.pendingHead st)
-    (Connection.ConnectionState.dateSecond st) true
+  rw [← Array.forIn_toList]; simp only [List.forIn_cons, List.forIn_nil]
+  let ended : Connection.ConnectionState Body.Full :=
+    { (st : Connection.ConnectionState Body.Full) with requestEnded := true }
   refine ⟨ended, ?_, rfl, rfl, rfl⟩
-  rw [bindEAsync (a := ended) (t := t) ?_]
-  · exact easync_pure_eq _ t
-  rw [bindEAsync (a := ForInStep.yield ended) (t := t) ?_]
-  · exact easync_pure_eq _ t
-  rw [bindEAsync finished]
-  exact easync_pure_eq _ t
+  rw [bindEAsync (a := ended) (t := t) ?_]; · exact easync_pure_eq _ t
+  rw [bindEAsync (a := ForInStep.yield ended) (t := t) ?_]; · exact easync_pure_eq _ t
+  rw [bindEAsync finished]; exact easync_pure_eq _ t
 
 /-- A separate selected EOF for the consumed full body advances the
 writer and clears the response stream. -/
@@ -194,14 +182,9 @@ public theorem endOutput (handler : σ) (config : Std.Http.Config)
     ∃ after, StdHttpBridge.handleRecvEvent handler config (StdHttpBridge.ConnRecv.responseBody none) st s =
       ⟨.pure (.ok (after, false)), t⟩ ∧ machineOf after = (machineOf st).userClosedBody ∧
       StdHttpBridge.ConnState.respStream after = none := by
-  unfold StdHttpBridge.ConnState at st
-  unfold StdHttpBridge.ConnState.respStream at stream
-  unfold StdHttpBridge.ConnRecv.responseBody
-  unfold StdHttpBridge.handleRecvEvent Connection.handleRecvEvent
-  rw [stream]
-  dsimp only
-  rw [bindEAsync closed]
-  simp only [not_true_eq_false, ↓reduceIte]
+  unfold StdHttpBridge.ConnState at st; unfold StdHttpBridge.ConnState.respStream at stream
+  unfold StdHttpBridge.ConnRecv.responseBody StdHttpBridge.handleRecvEvent Connection.handleRecvEvent
+  rw [stream]; dsimp only; rw [bindEAsync closed]; simp only [not_true_eq_false, ↓reduceIte]
   exact ⟨_, easync_pure_eq _ t, rfl, rfl⟩
 
 /-- If the last date refresh leaves the date unchanged, the step after
@@ -260,27 +243,17 @@ public theorem responseFrame (handler : σ) {fresh : State} {w : World}
         some (frame, next) := by
     let A := (({sent (machineOf dated) r with date := (machineOf fresh).date} : Machine).sendData
       #[Chunk.ofByteArray (Std.Http.Body.Full.data r.body)])
-    have transition : machineOf fresh = A := by
-      unfold StdHttpBridge.ConnState.machine drainedState StdHttpBridge.ConnState.mk
-        StdHttpBridge.bodyData at changed
-      unfold StdHttpBridge.ConnState.machine
-      exact changed
-    unfold last first
-    rw [transition]
-    exact frameOk
+    have transition : machineOf fresh = A := changed
+    unfold last first; rw [transition]; exact frameOk
   cases valid : (Std.Http.Body.Full.data r.body).isEmpty <;> rw [valid] at output
-  case true => contradiction
-  cases omitted : (sent (machineOf dated) r).writer.omitBody <;> rw [omitted] at output
-  case true => contradiction
-  simp only [Bool.not_false, guard, pure_bind, ↓reduceIte] at output
-  split at output
-  case h_2 => contradiction
-  rename_i headStep
-  split at output
-  case h_2 => contradiction
-  rename_i tailStep
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj output)
-  exact ⟨responseEvent handler live final date size omitted chunk, initial, idle'.trans idleHandler,
-    same'.trans same, stream, Array.toList_inj.mp headStep, Array.toList_inj.mp tailStep, rfl, rfl⟩
+  · cases omitted : (sent (machineOf dated) r).writer.omitBody <;> rw [omitted] at output
+    · simp only [Bool.not_false, guard, pure_bind, ↓reduceIte] at output
+      split at output <;> [rename_i headStep; contradiction]
+      split at output <;> [rename_i tailStep; contradiction]
+      obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj output)
+      exact ⟨responseEvent handler live final date size omitted chunk, initial, idle'.trans idleHandler,
+        same'.trans same, stream, Array.toList_inj.mp headStep, Array.toList_inj.mp tailStep, rfl, rfl⟩
+    · contradiction
+  · contradiction
 
 end Hydra.Web.Http.Observation.Serial

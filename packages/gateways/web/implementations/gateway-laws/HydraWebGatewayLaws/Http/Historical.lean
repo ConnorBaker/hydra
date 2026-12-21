@@ -39,12 +39,10 @@ public theorem direct_lift {α : Type} (action : IO α) (ctx : CancellationConte
     let prior := (liftM action : ContextAsync α) ctx s
     let direct := (liftM (EAsync.lift action) : ContextAsync α) ctx s
     prior.val.get = direct.val.get ∧ prior.state = direct.state := by
-  have old := ofIOTask_eq (Task.pure <$> action) s
-  have new := lift_easync_eq action s
   dsimp only
   change (Async.ofIOTask (Task.pure <$> action) s).val.get = (EAsync.lift action s).val.get ∧
     (Async.ofIOTask (Task.pure <$> action) s).state = (EAsync.lift action s).state
-  rw [old, new]
+  rw [ofIOTask_eq, lift_easync_eq]
   cases done : action s with
   | ok a u =>
     rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr (Hydra.WP.EIO.map_of_ok Task.pure done),
@@ -54,7 +52,8 @@ public theorem direct_lift {α : Type} (action : IO α) (ctx : CancellationConte
   | error e u =>
     rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr (Hydra.WP.EIO.map_of_error Task.pure done),
       Hydra.WP.EIO.toBaseIO_eq_error.mpr done]
-    dsimp only; rw [Hydra.WP.BaseIO.pure_eq]; exact ⟨rfl, rfl⟩
+    dsimp only; rw [Hydra.WP.BaseIO.pure_eq]
+    exact ⟨rfl, rfl⟩
 
 public theorem jsonDone (status : Status) (payload : Json) (ctx : CancellationContext) (s : Token) :
     ∃ response t, jsonResponse status payload none ctx s = ⟨.pure (.ok response), t⟩ ∧
@@ -67,31 +66,41 @@ public theorem jsonDone (status : Status) (payload : Json) (ctx : CancellationCo
     bindEAsync (easync_pure_def _ _)]
   exact ⟨_, _, easync_pure_def _ _, rfl, rfl⟩
 
-private theorem handle_route_io {α : Type} {action : IO α} {a : α} {t : Token}
-    {f : α → Status × Json} {ctx : CancellationContext}
-    (sel : route service req = (do let x ← EAsync.lift action; let (st, pl) := f x; jsonResponse st pl))
+public theorem handle_route_io {α : Type} {action : IO α} {a : α} {t : Token}
+    {f : α → Status × Json} {ctx : CancellationContext} {body : ContextAsync (Response Body.Full)}
+    (sel : body = (do let x ← liftM (EAsync.lift action); let (st, pl) := f x; jsonResponse st pl))
     (done : action s = .ok a t) :
-    ∃ response u, handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
+    ∃ response u,
+      (tryCatch body fun error => do
+        discard (reportFailure error).toBaseIO
+        unavailable) ctx s = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = (f a).1 ∧ StdHttpBridge.bodyData response.body = (f a).2.compress.toUTF8 := by
   obtain ⟨response, u, rendered, code, data⟩ := jsonDone (f a).1 (f a).2 ctx t
-  refine ⟨response, u, ?_, code, data⟩
-  unfold handleRequest
-  change (tryCatch (route service req) _) ctx s = _
-  exact catchOk (by rw [sel]; exact (bindIO done _ _).trans rendered) _
+  exact ⟨response, u, catchOk (by rw [sel]; exact (bindIO done _ _).trans rendered) _, code, data⟩
+
+/-- Any route that immediately selects `jsonResponse status payload` renders
+that exact status and compact JSON body without throwing. -/
+public theorem handle_route_json {status : Status} {payload : Json} {ctx : CancellationContext}
+    {action : ContextAsync (Response Body.Full)}
+    (sel : action = jsonResponse status payload) :
+    ∃ response u,
+      (tryCatch action fun error => do
+        discard (reportFailure error).toBaseIO
+        unavailable) ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = status ∧ StdHttpBridge.bodyData response.body = payload.compress.toUTF8 := by
+  obtain ⟨response, u, rendered, result⟩ := jsonDone status payload ctx s
+  exact ⟨response, u, catchOk (sel ▸ rendered) _, result⟩
 
 private theorem readReturns (service : Jobset.Service) (p n epoch segment : String) (s : Token) :
     ∃ status payload t, Historical.read service p n epoch segment s = .ok (status, payload) t := by
   unfold Historical.read
-  cases segment.toNat? with
-  | none => exact ⟨_, _, _, Hydra.WP.EIO.pure_eq _ _⟩
-  | some id =>
-    dsimp only; split
+  cases segment.toNat?
+  · exact ⟨_, _, _, Hydra.WP.EIO.pure_eq _ _⟩
+  · dsimp only; split
     · exact ⟨_, _, _, Hydra.WP.EIO.pure_eq _ _⟩
-    · obtain ⟨answer, t, invoked⟩ := dispatch_returns service (.run p n epoch id) s
+    · obtain ⟨answer, t, invoked⟩ := dispatch_returns service (.run p n epoch _) s
       erw [Hydra.WP.EIO.bind_of_ok _ invoked]
-      rcases answer with result | _
-      · cases result <;> exact ⟨_, _, _, Hydra.WP.EIO.pure_eq _ _⟩
-      · exact ⟨_, _, _, Hydra.WP.EIO.pure_eq _ _⟩
+      rcases answer with (_ | _) | _ <;> exact ⟨_, _, _, Hydra.WP.EIO.pure_eq _ _⟩
 
 /-- Routing a decoded historical GET produces exactly the status and body of the endpoint. -/
 public theorem routed_history (service : Jobset.Service) (ctx : CancellationContext) (s : Token)
@@ -103,7 +112,7 @@ public theorem routed_history (service : Jobset.Service) (ctx : CancellationCont
       handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = status ∧ StdHttpBridge.bodyData response.body = payload.compress.toUTF8 := by
   obtain ⟨status, payload, t, done⟩ := readReturns service p n epoch segment s
-  obtain ⟨response, u, rendered, code, data⟩ := handle_route_io (f := id)
+  obtain ⟨response, u, rendered, code, data⟩ := handle_route_io (body := route service req) (f := id)
     (by delta route; rw [target]; dsimp only; rw [parts, method]; rfl) done
   exact ⟨status, payload, t, response, u, done, rendered, code, data⟩
 
@@ -149,15 +158,12 @@ public theorem inputs_exact {detail : Jobset.RunDetail} {key : Jobset.InputKey}
       inputs.derivationPath = b.derivationPath ∧ (b.status == .succeeded) ∧
       b.outputPath = some inputs.outputPath := by
   unfold Jobset.RunDetail.inputs at found
-  split at found
-  · rename_i valid
-    obtain ⟨project, name, epoch, valid, id, selections⟩ := valid
-    split at found <;> [rename_i b one; cases found]
-    split at found <;> [cases found; rename_i x retained]
-    split at found <;> [rename_i checked; cases found]
-    cases found
-    exact ⟨project, name, epoch, valid, id, selections, b, one, retained, checked⟩
-  · cases found
+  split at found <;> [rename_i valid; cases found]
+  obtain ⟨project, name, epoch, valid, id, selections⟩ := valid
+  split at found <;> [rename_i b one; cases found]
+  split at found <;> [cases found; rename_i x retained]
+  split at found <;> [rename_i checked; cases found]
+  cases found; exact ⟨project, name, epoch, valid, id, selections, b, one, retained, checked⟩
 
 /-- A positive endpoint result requires a parsed key and a checked historical
 answer from this invocation of the gateway, before response serialization. -/
@@ -170,20 +176,14 @@ public theorem inputs_returned {encoded : String}
       dispatch service (.run key.project key.name key.epoch key.id) s =
         .ok (.observed (some (answer, logs))) t ∧
       answer.val.inputs key = .observed inputs ∧ body = Json.mkObj [("inputs", toJson inputs)] := by
-  unfold Historical.inputs at returned
-  cases parsed : Historical.inputKey? p n epoch segment encoded with
-  | none => rw [parsed] at returned; cases (Hydra.WP.EIO.pure_ok returned).1
-  | some key =>
-    rw [parsed] at returned
-    obtain ⟨observed, u, called, result⟩ := Hydra.WP.EIO.bind_ok returned
-    rcases observed with (_ | ⟨answer, logs⟩) | _
-    · cases (Hydra.WP.EIO.pure_ok result).1
-    · cases located : answer.val.inputs key <;> simp only [located] at result
-      · cases (Hydra.WP.EIO.pure_ok result).1
-      · exact (present (Prod.mk.inj (Hydra.WP.EIO.pure_ok result).1).2.symm).elim
-      · obtain ⟨hpair, rfl⟩ := Hydra.WP.EIO.pure_ok result
-        exact ⟨key, answer, logs, _, rfl, called, located, (Prod.mk.inj hpair).2.symm⟩
-    · cases (Hydra.WP.EIO.pure_ok result).1
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok returned
+  unfold Historical.inputs
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  all_goals cases (Prod.mk.inj ‹(_, _) = (Status.ok, body)›).1
+  · exact (present (Prod.mk.inj ‹(_, _) = (Status.ok, body)›).2.symm).elim
+  · exact ⟨_, _, _, _, ‹Historical.inputKey? _ _ _ _ _ = _›, ‹_›, ‹_›,
+      (Prod.mk.inj ‹(_, _) = (Status.ok, body)›).2.symm⟩
 
 /-- The installed GET for a parsed key and a positive checked answer emits
 the exact declaration selected from the same service call. -/
@@ -206,7 +206,7 @@ public theorem inputs_body (ctx : CancellationContext) {encoded : String} {key :
     erw [Hydra.WP.EIO.bind_of_ok _ called]
     simp only [found]
     exact Hydra.WP.EIO.pure_eq _ _
-  exact ⟨((run_iff _).mp called).1, handle_route_io (f := id)
+  exact ⟨((run_iff _).mp called).1, handle_route_io (body := route service req) (f := id)
     (by delta route; rw [target]; dsimp only; rw [parts, method]; rfl) done⟩
 
 
@@ -278,7 +278,7 @@ public theorem routed_detail (service : Jobset.Service) (ctx : CancellationConte
          .com .gateway .caller (Value.result (.read p n) answer)] final ∧
         final.store .caller () = .result (.read p n) answer ∧ ∀ role, final.net role = .nil := by
   obtain ⟨answer, t, done⟩ := dispatch_returns service (.read p n) s
-  obtain ⟨response, u, rendered, code, data⟩ := handle_route_io (f := detailReply)
+  obtain ⟨response, u, rendered, code, data⟩ := handle_route_io (body := route service req) (f := detailReply)
     (by delta route; rw [target]; dsimp only; rw [parts, method]; rfl) done
   exact ⟨answer, t, response, u, done, rendered, code, data,
     exchange_trace (dispatched service s) _ old answer ⟨_, done⟩⟩
@@ -356,12 +356,7 @@ public theorem log_invalid (service : Jobset.Service) (ctx : CancellationContext
     ∃ response u, handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = .badRequest ∧ StdHttpBridge.bodyData response.body =
         (Json.mkObj [("code", toJson "invalid_log"), ("error", toJson "invalid log request")]).compress.toUTF8 := by
-  obtain ⟨response, u, rendered, code, data⟩ := jsonDone .badRequest
-    (Json.mkObj [("code", toJson "invalid_log"), ("error", toJson "invalid log request")]) ctx s
-  refine ⟨response, u, ?_, code, data⟩
-  unfold handleRequest
-  change (tryCatch (route service req) _) ctx s = _
-  exact catchOk (by rw [selectLog service target method parts, logRequest, invalid]; exact rendered) _
+  exact handle_route_json (action := route service req) (by rw [selectLog service target method parts, logRequest, invalid]; rfl)
 
 /-- Both installed log GETs use the same full-key command for the service
 operation, projected exchange and prepared response. -/
@@ -380,7 +375,7 @@ public theorem routed_log (service : Jobset.Service) (ctx : CancellationContext)
          .com .gateway .caller (Value.result (.log key) answer)] final ∧
         final.store .caller () = .result (.log key) answer ∧ ∀ role, final.net role = .nil := by
   obtain ⟨answer, t, done⟩ := dispatch_returns service (.log key) s
-  obtain ⟨response, u, rendered, code, data⟩ := handle_route_io (f := logReply)
+  obtain ⟨response, u, rendered, code, data⟩ := handle_route_io (body := route service req) (f := logReply)
     (by rw [selectLog service target method parts, logRequest, parsed]) done
   exact ⟨answer, t, response, u, done, rendered, code, data,
     exchange_trace (dispatched service s) _ old answer ⟨_, done⟩⟩
@@ -432,10 +427,9 @@ public theorem log_rejected (service : Jobset.Service) (ctx : CancellationContex
         (Json.mkObj [("error", toJson "gateway request failed")]).compress.toUTF8 := by
   obtain ⟨answer, _, response, u, called, returned, code, data, _⟩ :=
     routed_log service ctx s target method parts parsed (.command (.log key))
-  have bad : ¬logMatches key observation := fun good => by
-    rcases crossed with different | different
-    · simp [logMatches, scopedLogMatches, different] at good
-    · exact different (logMatches_derivation good)
+  have bad : ¬logMatches key observation := fun good =>
+    crossed.elim (fun d => by simp [logMatches, scopedLogMatches, d] at good)
+      (fun d => d (logMatches_derivation good))
   rw [dispatch_outcome] at called
   simp [operation, invoke, read, checkReply, bad] at called
   obtain ⟨rfl, rfl⟩ := called; exact ⟨response, u, returned, code, data⟩
@@ -483,15 +477,10 @@ public theorem receive_iff : receive machine chunks = some head ↔ Reads machin
   · induction chunks generalizing machine with
     | nil =>
       rw [receive]; split
-      · split
-        · intro h; cases h; exact .ready (by assumption) (by assumption)
-        · simp
+      · split <;> [intro h; simp]; cases h; exact .ready (by assumption) (by assumption)
       · simp
     | cons x xs ih => rw [receive]; split; exact fun h => .more (by assumption) (ih h); simp
-  · intro read
-    induction read with
-    | more wait _ ih => rw [receive, wait]; exact ih
-    | ready done empty => rw [receive, done]; simp [empty]
+  · intro read; induction read <;> simp_all [receive]
 
 open Std.Http.Server
 
@@ -521,12 +510,10 @@ private theorem pending_event_spec {σ β : Type} [Handler σ] [Body β]
   unfold StdHttpBridge.processH1Events Connection.processH1Events
   unfold StdHttpBridge.ConnState.pendingHead StdHttpBridge.ConnState.requestStream
     StdHttpBridge.ConnState.response StdHttpBridge.ConnState.machine
-  rw [← Array.forIn_toList]
-  simp only [List.forIn_cons, List.forIn_nil]
+  rw [← Array.forIn_toList]; simp only [List.forIn_cons, List.forIn_nil]
   cases H1.Message.Head.getSize (dir := .receiving) head true with
   | none =>
-    dsimp only
-    rw [easync_pure_bind_left, easync_pure_bind_left, easync_pure_bind]
+    dsimp only; rw [easync_pure_bind_left, easync_pure_bind_left, easync_pure_bind]
     exact ⟨_, _, easync_pure_eq _ _, rfl, rfl, rfl, rfl⟩
   | some size =>
     obtain ⟨u, hset⟩ := setKnownSize_ok state.requestStream size s
@@ -546,8 +533,7 @@ public theorem pending_event {σ β : Type} [Handler σ] [Body β]
       StdHttpBridge.ConnState.pendingHead next = some head ∧
       StdHttpBridge.ConnState.requestStream next = StdHttpBridge.ConnState.requestStream state ∧
       StdHttpBridge.ConnState.response next = StdHttpBridge.ConnState.response state := by
-  obtain ⟨next, t, h, hp, hr, hresp, _⟩ := pending_event_spec handler config ctx state head s
-  exact ⟨next, t, h, hp, hr, hresp⟩
+  obtain ⟨next, t, h, hp, hr, hresp, _⟩ := pending_event_spec handler config ctx state head s; exact ⟨next, t, h, hp, hr, hresp⟩
 
 /-- Any `processH1Events` execution for `#[.endHeaders head, .needAnswer]` preserves
 `ConnState.machine` even on the stream-sized branch. -/
@@ -558,9 +544,7 @@ public theorem pending_event_machine {σ β : Type} [Handler σ] [Body β]
     (done : StdHttpBridge.processH1Events handler config ctx
       #[.endHeaders head, .needAnswer] state s = ⟨.pure (.ok pending), t⟩) :
     StdHttpBridge.ConnState.machine pending = StdHttpBridge.ConnState.machine state := by
-  obtain ⟨_, _, h, _, _, _, hm⟩ := pending_event_spec handler config ctx state head s
-  cases h.symm.trans done
-  exact hm
+  obtain ⟨_, _, h, _, _, _, hm⟩ := pending_event_spec handler config ctx state head s; cases h.symm.trans done; exact hm
 
 /-- At a pending head the server starts the installed callback with this
 connection's request stream. The continuation targets the response channel
@@ -578,20 +562,16 @@ public theorem dispatch_pending {σ : Type} [Handler σ] (handler : σ) (extensi
         (StdHttpBridge.ConnState.respStream state) (StdHttpBridge.ConnState.inputWanted state)
         (StdHttpBridge.ConnHandlerState.running task) none (StdHttpBridge.ConnState.dateSecond state)
         (StdHttpBridge.ConnState.requestEnded state)) := by
-  unfold StdHttpBridge.ConnState at state
-  unfold StdHttpBridge.ConnState.pendingHead at pending
-  unfold StdHttpBridge.dispatchPendingRequest Connection.dispatchPendingRequest
-  rw [pending]; rfl
+  unfold StdHttpBridge.ConnState at state; unfold StdHttpBridge.ConnState.pendingHead at pending
+  unfold StdHttpBridge.dispatchPendingRequest Connection.dispatchPendingRequest; rw [pending]; rfl
 
 /-- This dispatch step has no handler effect without a pending head. -/
 public theorem dispatch_idle {σ : Type} [Handler σ] (handler : σ) (extensions : Extensions)
     (ctx : CancellationContext) (state : StdHttpBridge.ConnState (Handler.ResponseBody σ))
     (idle : StdHttpBridge.ConnState.pendingHead state = none) :
     StdHttpBridge.dispatchPendingRequest handler extensions ctx state = pure state := by
-  unfold StdHttpBridge.ConnState at state
-  unfold StdHttpBridge.ConnState.pendingHead at idle
-  unfold StdHttpBridge.dispatchPendingRequest Connection.dispatchPendingRequest
-  rw [idle]; rfl
+  unfold StdHttpBridge.ConnState at state; unfold StdHttpBridge.ConnState.pendingHead at idle
+  unfold StdHttpBridge.dispatchPendingRequest Connection.dispatchPendingRequest; rw [idle]; rfl
 
 /-- A caller's expected history handle, checked against the decoded origin form.
 Require no query and the canonical decoded run number. -/

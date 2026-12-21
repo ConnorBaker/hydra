@@ -11,7 +11,7 @@ public import HydraDeliveryPostgresLaws.NamedDelivery.Journal
 public import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 public import HydraDeliveryPostgresLaws.NamedDelivery.Managed.PlacementQuery
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Group
+public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Reconcile
 
 namespace Hydra.Controller.NamedDelivery.Postgres.Journal
 

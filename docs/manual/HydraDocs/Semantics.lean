@@ -1,6 +1,6 @@
 import HydraAdmissionLaws.SharedSubscribers
 import HydraEvaluationLaws.Execution.JobPublication.Reads
-import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
+import HydraSystemLaws.Store.PublicationRefinement.Joint
 import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination
 import HydraSystemLaws.Delivery.NamedDelivery.Publication
 import HydraAdmission.SharedSubscribers
@@ -41,7 +41,7 @@ import HydraRegistryLaws.Execution.ReleaseValidator.Joint
 import HydraAuthorityLaws.Execution.RequestResolution.Refinement
 import HydraAuthorityLaws.Execution.RequestResolution.Retirement
 import HydraNixExecutionLaws.NixExecutionBoundary.FailurePolicy
-import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry.Refusal
+import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.OneShotPolicy
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
@@ -70,7 +70,7 @@ import HydraAuthority.WorkerExecution
 import HydraPlacementLaws.Admission
 import HydraPlacementLaws.Admission.Dispatch
 import HydraPlacementLaws.Admission.FramedPolling
-import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
+import HydraQueueLaws.DurableQueue.HeldDecision
 import HydraSystemLaws.Queue.DurableQueue.HeldService
 import HydraSystemLaws.Queue.DurableQueue.HeldService.Admission
 import HydraSystemLaws.Queue.DurableQueue.HeldService.Survivor

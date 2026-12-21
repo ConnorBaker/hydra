@@ -5,7 +5,6 @@ import HydraQueuePostgres.RegistrationAdmission.PlacementSet
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraQueuePostgresLaws.RegistrationAdmission
-import HydraQueuePostgresLaws.RegistrationAdmission.PlacementSet
 
 open Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open NamedEvaluationMaterialization RealizationHandoff PostgresAdmission PostgresAdmission.Identity

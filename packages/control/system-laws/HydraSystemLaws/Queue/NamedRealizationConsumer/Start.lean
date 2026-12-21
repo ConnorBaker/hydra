@@ -1,7 +1,7 @@
 module
 
 public import HydraSystemLaws.Queue.NamedRealizationConsumer.Poll
-public import HydraQueueSQLiteLaws.NamedRealizationConsumer.Selected
+public import HydraQueueSQLiteLaws.NamedRealizationConsumer
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 import all HydraWorker.ReservationScope.Core

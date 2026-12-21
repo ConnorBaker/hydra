@@ -29,9 +29,7 @@ public theorem Payload.check_recovers_bundle (payload : Payload) (selection : Ni
   have accepted : Agent.interpretRealization selection.target selection.storeDir selection.job
       selection.output payload.derivation payload.report = .ok bundle := by
     cases replayed : Agent.interpretRealization selection.target selection.storeDir selection.job
-        selection.output payload.derivation payload.report with
-    | error => simp [interpret, replayed, Except.toOption] at interpreted
-    | ok => simpa [interpret, replayed, Except.toOption] using interpreted
+        selection.output payload.derivation payload.report <;> simp_all [interpret, Except.toOption]
   exact ⟨bundle, accepted, NativeResult.evidenceOf_exact observed⟩
 
 /-- The worker echo supplies the selected path in the target store and agrees
@@ -46,13 +44,9 @@ public theorem Payload.check_selection {payload : Payload} {s : NixSelection}
       bundle.interpretation.output s.job.drvPath s.output = some echo.outputPath := by
   obtain ⟨bundle, accepted, drv, outputs⟩ := Payload.check_recovers_bundle payload s ok
   obtain ⟨root, client, dir, path, single, agrees⟩ := interpretRealization_sound accepted
-  simp [single] at outputs
-  obtain ⟨name, rfl⟩ := outputs
-  rw [← name]
-  refine ⟨drv.symm.trans root, rfl, agrees, bundle, ?_, client, dir,
-    (bundle.interpretation_output_iff _ _ _).mpr ⟨root.symm, ?_⟩⟩
-  · simp [Payload.interpret, accepted, Except.toOption]
-  · exact (Bundle.singleton_output_iff single _ _).mpr ⟨rfl, rfl⟩
+  simp [single] at outputs; obtain ⟨name, rfl⟩ := outputs; rw [← name]
+  exact ⟨drv.symm.trans root, rfl, agrees, bundle, by simp [Payload.interpret, accepted, Except.toOption],
+    client, dir, (bundle.interpretation_output_iff _ _ _).mpr ⟨root.symm, (Bundle.singleton_output_iff single _ _).mpr ⟨rfl, rfl⟩⟩⟩
 
 /-- Two successful replays of the same selection admit a common interpretation
 of their selected outputs exactly when they report the same path. This forgets
@@ -66,22 +60,18 @@ public theorem Payload.shared_iff {left right : Payload} {s : NixSelection}
   obtain ⟨dy, ny, _, r, hr, _, _, lookR⟩ := Payload.check_selection b
   constructor
   · rintro ⟨l', r', w, hl', hr', el, er⟩
-    cases Option.some.inj (hl.symm.trans hl')
-    cases Option.some.inj (hr.symm.trans hr')
+    cases Option.some.inj (hl.symm.trans hl'); cases Option.some.inj (hr.symm.trans hr')
     exact Option.some.inj (((Interpretation.extends_iff _ _).mp el _ _ _ lookL).symm.trans
       ((Interpretation.extends_iff _ _).mp er _ _ _ lookR))
   · intro equal
     obtain ⟨first, seen, dl, ol⟩ := Payload.check_recovers_bundle left s a
     obtain ⟨second, read, dr, oright⟩ := Payload.check_recovers_bundle right s b
-    refine ⟨first, second, first.interpretation, ?_, ?_, ?_, ?_⟩
-    · simp [Payload.interpret, seen, Except.toOption]
-    · simp [Payload.interpret, read, Except.toOption]
-    · exact (Interpretation.extends_iff _ _).mpr (fun _ _ _ h => h)
-    · rw [Interpretation.extends_iff]
-      intro d n p obs
-      rw [second.interpretation_output_iff, Bundle.singleton_output_iff (Array.toList_inj.mp oright)] at obs
-      rw [first.interpretation_output_iff, Bundle.singleton_output_iff (Array.toList_inj.mp ol)]
-      simpa only [dl, dr, dx, dy, nx, ny, equal] using obs
+    refine ⟨first, second, first.interpretation, by simp [Payload.interpret, seen, Except.toOption],
+      by simp [Payload.interpret, read, Except.toOption], (Interpretation.extends_iff _ _).mpr (fun _ _ _ h => h), ?_⟩
+    rw [Interpretation.extends_iff]; intro d n p obs
+    rw [second.interpretation_output_iff, Bundle.singleton_output_iff (Array.toList_inj.mp oright)] at obs
+    rw [first.interpretation_output_iff, Bundle.singleton_output_iff (Array.toList_inj.mp ol)]
+    simpa only [dl, dr, dx, dy, nx, ny, equal] using obs
 
 /-- An evaluator literal suffices for agreement across successful replays. -/
 public theorem Payload.literal_shared {left right : Payload} {s : NixSelection}
@@ -90,11 +80,8 @@ public theorem Payload.literal_shared {left right : Payload} {s : NixSelection}
     {p : String} (literal : Outputs.named s.job.outputs s.output = [some p]) :
     ∃ l r w, left.interpret s = some l ∧ right.interpret s = some r ∧
       l.interpretation.Extends w ∧ r.interpretation.Extends w := by
-  apply (Payload.shared_iff a b).mpr
-  have ax := (Payload.check_selection a).2.2.1
-  have by' := (Payload.check_selection b).2.2.1
-  simp [Outputs.agrees, literal] at ax by'
-  exact ax.symm.trans by'
+  have ax := (Payload.check_selection a).2.2.1; have by' := (Payload.check_selection b).2.2.1
+  simp [Outputs.agrees, literal] at ax by'; exact (Payload.shared_iff a b).mpr (ax.symm.trans by')
 
 /-- Instantiating the cold observation with the native checker identifies the
 exact retained binding and work as well as the Nix bundle supplying the reply. -/
@@ -112,13 +99,10 @@ public theorem observed_nix_result {Binding Work : Type} [DecidableEq Binding] [
         transcript.payload.derivation transcript.payload.report = .ok bundle ∧
       bundle.derivationPath = evidence.derivationPath ∧
       bundle.outputs.toList = [(evidence.outputName, evidence.outputPath)] := by
-  let selection := resolve request.work
-  let check : Payload → Option Evidence := (·.check selection)
-  have checkedReply : read.observe request check = some (phase, some evidence) :=
-    (read.observe_bind request (·.interpret selection) NativeResult.evidenceOf).symm.trans observed
-  obtain ⟨phaseRead, returned⟩ := (read.observed_success_iff request check phase evidence).mp checkedReply
-  obtain ⟨_, transcript, _, terminal, _, _, claim, binding, work, checked⟩ :=
-    (read.result_exact request check evidence).mp returned
+  let selection := resolve request.work; let check : Payload → Option Evidence := (·.check selection)
+  obtain ⟨phaseRead, returned⟩ := (read.observed_success_iff request check phase evidence).mp
+    ((read.observe_bind request (·.interpret selection) NativeResult.evidenceOf).symm.trans observed)
+  obtain ⟨_, transcript, _, terminal, _, _, claim, binding, work, checked⟩ := (read.result_exact request check evidence).mp returned
   obtain ⟨bundle, interpreted, derivation, outputs⟩ := Payload.check_recovers_bundle _ selection checked
   exact ⟨transcript, bundle, phaseRead, claim, terminal, binding, work, interpreted, derivation, outputs⟩
 

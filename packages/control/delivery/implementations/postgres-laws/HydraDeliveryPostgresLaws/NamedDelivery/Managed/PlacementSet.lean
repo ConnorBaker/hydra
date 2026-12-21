@@ -8,7 +8,6 @@ import all HydraDeliveryPostgres.NamedDelivery.Managed.PlacementSet
 public import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
 public import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
-public import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation.Result
 
 namespace Hydra.Controller.NamedDelivery.Postgres.Managed
 

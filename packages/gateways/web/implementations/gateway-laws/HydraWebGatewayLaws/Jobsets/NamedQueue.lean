@@ -4,19 +4,19 @@ public import HydraWeb.Jobsets.NamedQueue
 public import HydraQueueSQLiteLaws.NamedRealizationConsumer
 public import HydraWebGatewayLaws.Jobsets.NamedResult.Runtime
 public import HydraWebGatewayLaws.Jobsets.RouteLoad
+public import HydraFoundationProof.WP
 import all HydraWeb.Jobsets.NamedQueue
 import all HydraWeb.Jobsets.RouteLoad
 import all HydraWeb.Jobsets.Durable
 import all HydraWeb.Jobsets.NamedResult
 import all HydraWeb.Jobsets.SQLiteMode
 import all HydraQueueSQLite.NamedRealizationConsumer
-import all HydraWebGatewayLaws.Jobsets.RouteLoad
 
 namespace Hydra.Web.Jobsets.NamedQueue
 
 open Lean Hydra.Jobset Hydra.Controller Hydra.Completion
-
 open Hydra.Controller.RealizationHandoff (SelectedIntent)
+open Hydra.WP Std.WP
 
 /-- Every accepted roster restart retains exactly the ordered alternatives
 whose journal differs from the parent's. -/
@@ -48,10 +48,7 @@ public theorem restartSchedule_single (placement : EvaluationEnrollment.Placemen
 public theorem readResources_disabled (sqlite : System.FilePath) (config : Config)
     (lineage : LedgerLineage) (identity : String) (disabled : config.readCapacity = false) :
     readResources sqlite config lineage identity = pure none := by
-  unfold readResources readResourcesM
-  dsimp only [ReaderT.run]
-  simp only [disabled, OptionT.run_bind, guard, failure, Alternative.failure, OptionT.fail,
-    OptionT.run_mk, Option.elimM, Option.elim, Bool.false_eq_true, ↓reduceIte, pure_bind]
+  simp [readResources, disabled, OptionT.run_failure, guard]
 
 public theorem checkedHolds_exact {routes : Array UInt64} {counts : Array (UInt64 × Nat)}
     {rows : Array RouteHold} (read : checkedHolds routes counts = some rows) :
@@ -65,10 +62,10 @@ public theorem checkedHolds_exact {routes : Array UInt64} {counts : Array (UInt6
 public theorem readRouteHolds_disabled (sqlite : System.FilePath) (config : Config)
     (lineage : LedgerLineage) (identity : String) (disabled : config.readRouteHolds = false) :
     readRouteHolds sqlite config lineage identity = pure none := by
-  unfold readRouteHolds readRouteHoldsM
-  dsimp only [ReaderT.run]
-  simp only [disabled, OptionT.run_bind, guard, failure, Alternative.failure, OptionT.fail,
-    OptionT.run_mk, Option.elimM, Option.elim, Bool.false_eq_true, ↓reduceIte, pure_bind]
+  simp [readRouteHolds, disabled, OptionT.run_failure, guard]
+
+section
+set_option experimental.vcgen true
 
 /-- An affirmative observation uses this exact worker and both original pins. -/
 public theorem checkRoute_answered (history scope : String) (worker : NamedRealizationConsumer.Route)
@@ -79,19 +76,14 @@ public theorem checkRoute_answered (history scope : String) (worker : NamedReali
       Agent.Grpc.RouteCheck.client
         ⟨worker.host, worker.port.toUInt16, min remaining (min 500 (worker.timeoutMs.getD 500))⟩
         ⟨history, scope, worker.claimant⟩ s = .ok true t := by
-  unfold checkRoute at read
-  obtain ⟨reply, w, call, read⟩ := Hydra.WP.EIO.bind_ok read
-  obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok read
-  cases reply
-  · contradiction
-  · exact ⟨rfl, call⟩
+  apply Triple.of_ok read
+  unfold checkRoute
+  vcgen <;> grind
 
 public theorem readRouteChecks_disabled (config : Config) (history scope : String) (cursor : Std.Mutex Nat)
     (disabled : config.readRouteChecks = false) :
     readRouteChecks config history scope cursor = pure none := by
-  unfold readRouteChecks readRouteChecksM
-  simp only [disabled, OptionT.run_bind, guard, failure, Alternative.failure, OptionT.fail,
-    OptionT.run_mk, Option.elimM, Option.elim, Bool.false_eq_true, ↓reduceIte, pure_bind]
+  simp [readRouteChecks, disabled, OptionT.run_failure, guard]
 
 /-- Every enabled result has the ordered roster of the activation at open,
 even if all meters were unavailable. Each successful cut checks that same
@@ -105,48 +97,37 @@ public theorem readRouteLoads_exact {sqlite : System.FilePath} {config : Config}
       manifest.scope = identity ∧
       RouteLoad.observe manifest.sources readMeter (loadGuard sqlite config lineage identity)
         RouteLoad.utcMs s = .ok rows t := by
-  unfold readRouteLoads readRouteLoadsM at ok
-  dsimp only [ReaderT.run] at ok
-  cases disclosed : config.routeLoads with
-  | none =>
-    rw [disclosed] at ok
-    simp only [OptionT.run_bind, OptionT.run_mk, Option.elimM, Option.elim_none, pure_bind] at ok
-    cases (Hydra.WP.EIO.pure_ok ok).1
-  | some manifest =>
-    rw [disclosed] at ok
-    simp only [OptionT.run_bind, OptionT.run_mk, Option.elimM, Option.elim_some, pure_bind] at ok
-    cases valid : config.checkLoads lineage.identity identity with
-    | error e =>
-      rw [valid] at ok
-      simp only [OptionT.run_failure] at ok
-      cases (Hydra.WP.EIO.pure_ok ok).1
-    | ok value =>
-      rw [valid] at ok
-      cases value
-      simp only [OptionT.run_lift] at ok
-      rw [show (loadGuardM { sqlite := sqlite, config := config, lineage := lineage, identity := identity }) =
-        loadGuard sqlite config lineage identity from rfl] at ok
-      obtain ⟨rows', w, measured, ok⟩ := Hydra.WP.EIO.bind_ok ok
-      obtain ⟨hrows, rfl⟩ := Hydra.WP.EIO.pure_ok ok
-      cases hrows
-      unfold Config.checkLoads at valid
-      rw [disclosed] at valid
-      dsimp only at valid
-      cases roster : config.schedulerRoster <;> rw [roster] at valid
-      case none => cases valid
-      obtain ⟨history, scope, ordered⟩ := RouteLoad.Manifest.bound valid
-      refine ⟨?_, manifest, rfl, history, scope, measured⟩
-      have ids := congrArg (Array.map Prod.fst) ordered
-      simp [Config.realizationRoutes, roster, (RouteLoad.observe_exact measured).1]
-      simpa [Array.map_map, Function.comp_def, RouteLoad.address] using ids.symm
+  suffices h : ∃ manifest, config.routeLoads = some manifest ∧
+      config.checkLoads lineage.identity identity = .ok () ∧
+      RouteLoad.observe manifest.sources readMeter (loadGuard sqlite config lineage identity)
+        RouteLoad.utcMs s = .ok rows t by
+    rcases h with ⟨manifest, h_man, h_chk, h_meas⟩
+    unfold Config.checkLoads at h_chk
+    rw [h_man] at h_chk
+    cases roster : config.schedulerRoster <;> rw [roster] at h_chk
+    · cases h_chk
+    obtain ⟨history, scope, ordered⟩ := RouteLoad.Manifest.bound h_chk
+    refine ⟨?_, manifest, h_man, history, scope, h_meas⟩
+    have ids := congrArg (Array.map Prod.fst) ordered
+    simp only [Config.realizationRoutes, roster, (RouteLoad.observe_exact h_meas).1]
+    simpa [Array.map_map, Function.comp_def, RouteLoad.address] using ids.symm
+  unfold readRouteLoads at ok
+  apply Triple.of_OptionT_some ok
+  vcgen <;> subst_vars
+  · rename_i h_man h_chk _ _ h_obs
+    simp only [OptionT.run_mk, OptionT.run_lift, EIO.pure_ok_iff, EIO.bind_ok_iff] at h_man h_obs
+    obtain ⟨h_man_eq, rfl⟩ := h_man
+    obtain ⟨_, _, h_meas, h_some, rfl⟩ := h_obs
+    cases h_some
+    exact ⟨_, h_man_eq, h_chk, h_meas⟩
+  · rename_i h_fail _
+    rw [OptionT.run_failure] at h_fail
+    exact absurd (EIO.pure_ok h_fail).1 (by simp)
 
 public theorem readRouteLoads_disabled (sqlite : System.FilePath) (config : Config)
     (lineage : LedgerLineage) (identity : String) (disabled : config.routeLoads = none) :
     readRouteLoads sqlite config lineage identity = pure none := by
-  unfold readRouteLoads readRouteLoadsM
-  dsimp only [ReaderT.run]
-  simp only [disabled, OptionT.run_bind, OptionT.run_mk, Option.elimM, pure_bind]
-  rfl
+  simp [readRouteLoads, disabled, OptionT.run_bind, OptionT.run_mk]
 
 /-- A reported count vector comes from the enabled reader, with exactly
 the configured claimants and the complete provider response in order. -/
@@ -158,34 +139,29 @@ public theorem readRouteHolds_exact {sqlite : System.FilePath} {config : Config}
     ResourceReservedSQLite.scopedHeldCounts sqlite config.ledger lineage identity config.pool
       DurableQueue.firstRealization DurableQueue.lastRealization (rows.map (·.claimant)) s =
         .ok (rows.map (fun row => (row.claimant, row.held))) t := by
-  unfold readRouteHolds readRouteHoldsM at read
-  dsimp only [ReaderT.run] at read
-  cases enabled : config.readRouteHolds with
-  | false =>
-    simp only [enabled, OptionT.run_bind, guard, failure, Alternative.failure, OptionT.fail,
-      OptionT.run_mk, Option.elimM, Option.elim, Bool.false_eq_true, ↓reduceIte, pure_bind] at read
-    cases (Hydra.WP.EIO.pure_ok read).1
-  | true =>
-    simp only [enabled, OptionT.run_bind, guard, OptionT.run_mk, Option.elimM,
-      ↓reduceIte, pure_bind] at read
-    cases roster : config.realizationRoutes with
-    | none =>
-      rw [roster] at read
-      simp only [Option.elim_none] at read
-      cases (Hydra.WP.EIO.pure_ok read).1
-    | some routes =>
-      rw [roster] at read
-      simp only [Option.elim_some] at read
-      rw [OptionT.run_lift, bind_assoc] at read
-      obtain ⟨rawRes, w', raw, done⟩ := Hydra.WP.EIO.bind_ok read
-      simp only [pure_bind, Option.elim_some] at done
-      cases rawRes with
-      | error => cases (Hydra.WP.EIO.pure_ok done).1
-      | ok counts =>
-        obtain ⟨ok, rfl⟩ := Hydra.WP.EIO.pure_ok done
-        obtain ⟨ids, values⟩ := checkedHolds_exact ok
-        rw [ids, values]
-        exact ⟨rfl, rfl, Hydra.WP.EIO.toBaseIO_eq_ok.mp (Hydra.WP.EIO.lift_BaseIO_ok raw)⟩
+  suffices h : ∃ routes raw, config.readRouteHolds = true ∧
+      config.realizationRoutes = some routes ∧
+      ResourceReservedSQLite.scopedHeldCounts sqlite config.ledger lineage identity config.pool
+        DurableQueue.firstRealization DurableQueue.lastRealization routes s = .ok raw t ∧
+      checkedHolds routes raw = some rows by
+    rcases h with ⟨routes, raw, h_guard, h_routes, h_counts, h_chk⟩
+    obtain ⟨ids, values⟩ := checkedHolds_exact h_chk
+    rw [ids, values]
+    exact ⟨h_guard, h_routes, h_counts⟩
+  unfold readRouteHolds at read
+  apply Triple.of_OptionT_some read
+  vcgen; subst_vars
+  rename_i h_guard _ h_routes _ h_counts _ h_raw _ _ h_chk
+  obtain ⟨h_guard_eq, rfl⟩ := OptionT.guard_some h_guard
+  simp only [OptionT.run_mk, OptionT.run_lift, EIO.pure_ok_iff, EIO.bind_ok_iff] at h_routes h_counts h_raw h_chk
+  obtain ⟨h_routes_eq, rfl⟩ := h_routes
+  obtain ⟨counts', _, h_counts_ok, h_c, rfl⟩ := h_counts
+  cases h_c; obtain ⟨h_toOpt, rfl⟩ := h_raw; obtain ⟨h_chk_eq, rfl⟩ := h_chk
+  cases counts with
+  | error => simp [Except.toOption] at h_toOpt
+  | ok _ =>
+    simp only [Except.toOption, Option.some.injEq] at h_toOpt; subst h_toOpt
+    exact ⟨_, _, by simpa using h_guard_eq, h_routes_eq, EIO.lift_toBaseIO_ok h_counts_ok, h_chk_eq⟩
 
 /-- Opening a named queue checks the roster and installs the hold and load readers
 with the lineage and worker scope returned by this same open. -/
@@ -201,30 +177,21 @@ public theorem openSQLiteWithIdentity_observations {sqlite database : System.Fil
     config.checkLoads lineage.identity identity = .ok () ∧
     gateway.routeLoads = readRouteLoads sqlite config lineage identity := by
   unfold openSQLiteWithIdentity at opened
-  split at opened
-  case isFalse => exact (Hydra.WP.EIO.throw_bind_ok_absurd opened).elim
-  obtain ⟨_, _, valid, opened⟩ := Hydra.WP.EIO.bind_ok opened
-  refine ⟨(Hydra.WP.IO.ofExcept_ok valid).1, ?_⟩
+  split at opened <;> [skip; exact (EIO.throw_bind_ok_absurd opened).elim]
+  obtain ⟨_, _, hroster, opened⟩ := EIO.bind_ok opened
+  iterate 6 obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
+  obtain ⟨store, _, _, opened⟩ := EIO.bind_ok opened
+  iterate 6 obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
   dsimp only at opened
-  iterate 6
-    obtain ⟨_, _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
-  obtain ⟨store, _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
-  obtain ⟨_, _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
-  obtain ⟨id', _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
-  iterate 4
-    obtain ⟨_, _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
-  cases pin : store.authority.lineage with
-  | none =>
-    rw [pin] at opened
-    exact (Hydra.WP.EIO.throw_ok_absurd opened).elim
-  | some lin' =>
-    rw [pin] at opened
-    obtain ⟨_, _, checked, opened⟩ := Hydra.WP.EIO.bind_ok opened
-    obtain ⟨_, _, _, opened⟩ := Hydra.WP.EIO.bind_ok opened
-    obtain ⟨heq, _⟩ := Hydra.WP.EIO.pure_ok opened
-    obtain ⟨hgw, rfl, rfl⟩ := Prod.mk.inj heq
-    cases hgw
-    exact ⟨rfl, (Hydra.WP.IO.ofExcept_ok checked).1, rfl⟩
+  cases hlin : store.authority.lineage <;> rw [hlin] at opened
+  · exact (EIO.throw_ok_absurd opened).elim
+  obtain ⟨_, _, hloads, opened⟩ := EIO.bind_ok opened
+  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
+  obtain ⟨hret, _⟩ := EIO.pure_ok opened
+  cases hret
+  exact ⟨(IO.ofExcept_ok hroster).1, rfl, (IO.ofExcept_ok hloads).1, rfl⟩
+
+end
 
 public theorem openSQLiteWithIdentity_holds {sqlite database : System.FilePath} {config : Config}
     {registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray}

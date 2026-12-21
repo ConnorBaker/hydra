@@ -1,6 +1,7 @@
 module
 
 public import HydraNixExecution.ExecutionAuthority
+public import HydraNixExecutionLaws.NixExecutionBoundary.Core
 public import HydraWorkerLaws.ExecutionAuthority.Retirement
 public import HydraNixExecutionRecovery.Boundary
 public import HydraWorkerLaws.RemoteExecution
@@ -21,6 +22,7 @@ open Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary
 open Hydra.Agent.Recovery Hydra.Agent.Control
 open Hydra.Agent.RemoteExecution
 open Hydra.WP Std.WP
+open scoped Hydra.WP
 
 local notation "Adapter" => ManagedExecution UInt64 UInt64 String Store.Realization.Bundle
 local notation "Run" => SupervisedExecution.Binding UInt64 UInt64 String
@@ -60,11 +62,7 @@ public theorem Observed.classify (seen : Observed dir h q) :
 private theorem admission_of_join {path grant bytes result}
     (ok : dir.readJoined grant path bytes s = .ok (some result) t) :
     bytes = (grant.record "admitted").toUTF8 ∨ bytes = grant.admission.toUTF8 := by
-  unfold Boundary.readJoined at ok
-  split at ok
-  · rename_i accepted
-    simpa using accepted
-  · cases (EIO.pure_ok ok).1
+  unfold Boundary.readJoined at ok; split at ok <;> simp_all [EIO.pure_eq]
 
 /-- A positive retirement re-reads the winning decision even if it attempted
 to install prevention. A missing decision or missing join cannot suffice. -/
@@ -74,19 +72,15 @@ public theorem observed_of_retire
   set_option experimental.vcgen true in
   (apply Triple.of_ok ok; unfold Boundary.retire; vcgen) <;>
     simp only [Option.some.injEq, reduceCtorEq] at * <;> subst_vars
-  · exact ⟨rfl, _, s, _, _, _, _, _, _, ‹_›, ‹_›,
-      by simp only [‹Option.isNone _ = true›, ↓reduceIte]; exact EIO.discard_ok_iff.mpr ⟨_, ‹_›⟩,
+  · exact ⟨rfl, _, s, _, _, _, _, _, _, ‹_›, ‹_›, by simp only [‹Option.isNone _ = true›, ↓reduceIte]; exact EIO.discard_ok_iff.mpr ⟨_, ‹_›⟩,
       by simpa [eq_of_beq ‹_›] using ‹readIfPresent _ _ = _›, .inl ⟨eq_of_beq ‹_›, rfl⟩⟩
   · obtain ⟨res, rfl⟩ := Option.isSome_iff_exists.mp ‹Option.isSome _ = true›
-    exact ⟨rfl, _, s, _, _, _, _, _, _, ‹_›, ‹_›,
-      by simp only [‹Option.isNone _ = true›, ↓reduceIte]; exact EIO.discard_ok_iff.mpr ⟨_, ‹_›⟩,
+    exact ⟨rfl, _, s, _, _, _, _, _, _, ‹_›, ‹_›, by simp only [‹Option.isNone _ = true›, ↓reduceIte]; exact EIO.discard_ok_iff.mpr ⟨_, ‹_›⟩,
       ‹_›, .inr ⟨admission_of_join ‹_›, ⟨res, _, ‹_›⟩, rfl⟩⟩
-  · exact ⟨rfl, _, s, _, _, _, _, _, _, ‹_›, ‹_›,
-      by simp only [‹¬ Option.isNone _ = true›]; exact EIO.pure_eq _ _,
+  · exact ⟨rfl, _, s, _, _, _, _, _, _, ‹_›, ‹_›, by simp only [‹¬ Option.isNone _ = true›]; exact EIO.pure_eq _ _,
       by simpa [eq_of_beq ‹_›] using ‹readIfPresent _ _ = _›, .inl ⟨eq_of_beq ‹_›, rfl⟩⟩
   · obtain ⟨res, rfl⟩ := Option.isSome_iff_exists.mp ‹Option.isSome _ = true›
-    exact ⟨rfl, _, s, _, _, _, _, _, _, ‹_›, ‹_›,
-      by simp only [‹¬ Option.isNone _ = true›]; exact EIO.pure_eq _ _,
+    exact ⟨rfl, _, s, _, _, _, _, _, _, ‹_›, ‹_›, by simp only [‹¬ Option.isNone _ = true›]; exact EIO.pure_eq _ _,
       ‹_›, .inr ⟨admission_of_join ‹_›, ⟨res, _, ‹_›⟩, rfl⟩⟩
 
 /-- The callback actually installed by the Linux worker consults the
@@ -97,17 +91,14 @@ public theorem observed_of_open {config : Configuration} {resolve : String → I
     (ok : adapter.quiesce id h s = .ok (some q) t) :
     ∃ dir u v, Boundary.reopen config.directory u = .ok dir v ∧
       id = q.identity ∧ Observed dir h q := by
-  unfold openExecution at opened
-  obtain ⟨_, u, _, rest⟩ := EIO.bind_ok opened
-  obtain ⟨dir, v, reopened, done⟩ := EIO.bind_ok rest
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+  obtain ⟨dir, u, _, _, reopened, rfl⟩ := openExecution_ok opened
   dsimp only [Boundary.managed] at ok
-  obtain ⟨_, _, _, checked⟩ := EIO.bind_ok ok
-  split at checked
-  · rename_i same
-    have observed := observed_of_retire (h := h) checked
-    exact ⟨dir, u, v, reopened, same.trans observed.1.symm, observed⟩
-  · cases (EIO.pure_ok checked).1
+  have ⟨same, checked⟩ : id = dir.identity ⟨h.key, h.dispatch⟩ ∧ ∃ v, dir.retire ⟨h.key, h.dispatch⟩ v = .ok (some q) t := by
+    set_option experimental.vcgen true in (apply Triple.of_ok ok; vcgen) <;> simp_all
+    · rfl
+    · exact ⟨_, ‹dir.retire _ _ = _›⟩
+  have observed := observed_of_retire (h := h) checked.choose_spec
+  exact ⟨dir, u, b, reopened, same.trans observed.1.symm, observed⟩
 
 /-- Issuance by a managed Nix adapter for this full grant. A journal may
 remember a call by a worker that has since been replaced. -/
@@ -142,15 +133,13 @@ public theorem observed_of_quiet {config : Configuration} {resolve : String → 
       .ok (some ⟨adapter.identity h, some ref⟩) u → Issued h ⟨adapter.identity h, ref⟩) :
     ∃ ref, let receipt : Quiescence := ⟨adapter.identity h, ref⟩
            Logged launches journal adapter h v receipt ∧ ∃ dir, Observed dir h receipt := by
-  obtain ⟨⟨id, evidence⟩, u, read, same, witness⟩ := quiet
-  dsimp only at same witness; subst id
+  obtain ⟨⟨id, evidence⟩, u, read, same, witness⟩ := quiet; dsimp only at same witness; subst id
   rcases witness with already | ⟨_, x, ⟨id, ref⟩, y, z, retired, call, exactId, written⟩
   · cases evidence with
     | none => cases already
     | some ref =>
       obtain ⟨_, _, _, _, _, _, _, _, init, callback⟩ := prior ref u read
-      obtain ⟨dir, _, _, _, _, seen⟩ := observed_of_open init callback
-      exact ⟨ref, ⟨u, .inl read⟩, dir, seen⟩
+      obtain ⟨dir, _, _, _, _, seen⟩ := observed_of_open init callback; exact ⟨ref, ⟨u, .inl read⟩, dir, seen⟩
   · dsimp only at exactId; subst id evidence
     obtain ⟨dir, _, _, _, _, seen⟩ := observed_of_open opened call
     exact ⟨ref, ⟨u, .inr ⟨read, x, y, z, retired, call, written⟩⟩, dir, seen⟩
@@ -206,8 +195,9 @@ private theorem link_ok {staging path : System.FilePath}
     IO.FS.hardLink staging path s = .ok () t := by
   set_option experimental.vcgen true in
   (apply Triple.of_ok ok; unfold linkIfAbsent; vcgen) <;>
-    simp_all [throw, MonadExcept.throw, throwThe, MonadExceptOf.throw, ExceptT.mk, EIO.pure_eq] <;>
-    (obtain ⟨rfl, rfl⟩ := ‹_ ∧ _›; simp_all [EIO.pure_eq])
+    simp_all [throw, MonadExcept.throw, throwThe, MonadExceptOf.throw, ExceptT.mk, EIO.pure_eq]
+  · next _ _ _ _ _ h _ _ _ => obtain ⟨rfl, rfl⟩ := h; simp_all [EIO.pure_eq]
+  · next _ _ _ _ _ _ _ h _ _ _ => obtain ⟨rfl, rfl⟩ := h; simp_all [EIO.pure_eq]
 
 /-- The admission staging file and the exclusive link at this handoff.
 A successful link can survive a later cleanup failure. -/
@@ -221,13 +211,10 @@ public def Linked (dir : Boundary) (grant : Binding) (path : System.FilePath) (s
 private theorem linked_of_decide {path : System.FilePath} {grant : Binding}
     (won : dir.decide path grant.admission.toUTF8 s = .ok true t) :
     Linked dir grant path s := by
-  unfold Boundary.decide at won
-  obtain ⟨nonce, u, fresh, body⟩ := EIO.bind_ok won
-  obtain ⟨handle, v, opened, later⟩ := EIO.bind_ok body
-  obtain ⟨y, action, _⟩ := EIO.tryFinally_ok later
-  obtain ⟨_, w, wrote, next⟩ := EIO.bind_ok action
-  obtain ⟨_, x, flushed, linked⟩ := EIO.bind_ok next
-  exact ⟨nonce, u, handle, v, w, x, y, fresh, opened, wrote, flushed, link_ok linked⟩
+  set_option experimental.vcgen true in
+  (apply Triple.of_ok won; unfold Boundary.decide; vcgen); simp_all
+  exact ⟨_, _, _, _, _, _, _, ‹freshNonce _ = _›, ‹IO.FS.Handle.mk _ _ _ = _›,
+    ‹IO.FS.Handle.write _ _ _ = _›, ‹IO.FS.Handle.flush _ _ = _›, link_ok ‹linkIfAbsent _ _ _ = _›⟩
 
 /-- The concrete exclusive operation for the attempted publication. -/
 public theorem Linked.hardLink {grant : Binding} {path : System.FilePath}
@@ -287,23 +274,17 @@ public theorem Observed.fences {later : Boundary} {grant : Binding} {Output : Ty
     (seen : Observed dir h q) (fence : DecisionFence dir h q later grant s occupied i j)
     (action : IO (Output × Option String)) :
     Refused later grant s (later.runRetaining grant action s) := by
-  obtain ⟨_, path, located⟩ := seen
-  obtain ⟨order, reflects, retained, exclusive⟩ := fence
-  unfold Boundary.runRetaining
-  rw [EIO.bind_eq]
+  obtain ⟨_, path, located⟩ := seen; obtain ⟨order, reflects, retained, exclusive⟩ := fence
+  unfold Boundary.runRetaining; rw [EIO.bind_eq]
   cases found : later.decisionFile grant s with
   | error e t => exact .inl ⟨e, t, found, rfl⟩
   | ok target x =>
-    refine .inr ⟨target, x, found, ?_⟩
-    dsimp only
-    rw [EIO.bind_eq]
+    refine .inr ⟨target, x, found, ?_⟩; dsimp only; rw [EIO.bind_eq]
     cases decided : later.decide target grant.admission.toUTF8 x with
     | error e t => exact .inl ⟨e, t, rfl, rfl⟩
-    | ok won t =>
-      cases won with
+    | ok won t => cases won with
       | false => exact .inr ⟨t, rfl, EIO.pure_eq none t⟩
-      | true => exact (exclusive target x found (linked_of_decide decided)
-          (retained path target x located found order (reflects path located))).elim
+      | true => exact (exclusive target x found (linked_of_decide decided) (retained path target x located found order (reflects path located))).elim
 
 /-- A retry of the retired dispatch at a protected target returns no
 output, even on a replacement boundary or after a lost reply. -/
@@ -327,25 +308,19 @@ public theorem unconfirmed {a b c : World}
     (silent : adapter.quiesce (adapter.identity h) h b = .ok none c) :
     worker.confirmQuiescence h s = .ok (some .active) c := by
   obtain ⟨u, row, checked, observed, phase⟩ := active
-  have hobs : (liftM (worker.observeLocal h) : IO _) u = .ok (some row) v :=
-    (EIO.lift_BaseIO_eq _ u).trans (by rw [observed])
-  unfold Worker.confirmQuiescence Worker.confirmManaged
-  rw [EIO.bind_of_ok _ checked, EIO.bind_of_ok _ hobs]
-  simp only [route.2, phase]
-  rw [ite_eq_right (fun h => by simp at h)]
-  suffices hrec : (worker.recordManagedQuiescence h journal adapter).run v = .ok none c by
-    rw [EIO.bind_of_ok _ hrec]; exact EIO.pure_eq (some WorkerExecution.Phase.active) c
-  unfold Worker.recordManagedQuiescence Worker.managedPermission
-  let obind := fun {α β : Type} (x : OptionT IO α) (k : α → OptionT IO β) s =>
-    congrFun (Hydra.WP.OptionT.run_bind x k) s
-  rw [obind, EIO.bind_of_ok _ (by simp only [route.1]; exact EIO.pure_eq _ _)]; dsimp only
-  rw [obind, EIO.bind_of_ok _ (by
-    dsimp only [OptionT.run, OptionT.mk]; rw [EIO.bind_of_ok _ claim]; simp only [Option.filter_some, decide_true, ↓reduceIte]; exact EIO.pure_eq _ _)]
-  simp only [Option.isNone_none, ↓reduceIte]
-  rw [obind, EIO.bind_of_ok _ (OptionT.lift_some_iff.mpr retired)]; dsimp only
-  rw [obind, EIO.bind_of_ok _ (by simp only [guard]; exact EIO.pure_eq _ _)]; dsimp only
-  rw [obind]; dsimp only [OptionT.run, OptionT.mk]
-  rw [EIO.bind_of_ok _ silent]; exact EIO.pure_eq none c
+  have hrec : (worker.recordManagedQuiescence h journal adapter).run v = .ok none c := by
+    unfold Worker.recordManagedQuiescence Worker.managedPermission
+    let obind := fun {α β : Type} (x : OptionT IO α) (k : α → OptionT IO β) s =>
+      congrFun (Hydra.WP.OptionT.run_bind x k) s
+    rw [obind, EIO.bind_of_ok _ (by simp only [route.1]; exact EIO.pure_eq _ _)]; dsimp only
+    rw [obind, EIO.bind_of_ok _ (by dsimp only [OptionT.run, OptionT.mk]; rw [EIO.bind_of_ok _ claim]; simp [Option.filter]; exact EIO.pure_eq _ _)]
+    simp only [Option.isNone_none, ↓reduceIte]
+    rw [obind, EIO.bind_of_ok _ (OptionT.lift_some_iff.mpr retired)]; dsimp only
+    rw [obind, EIO.bind_of_ok _ (by simp only [guard]; exact EIO.pure_eq _ _)]; dsimp only
+    rw [obind]; dsimp only [OptionT.run, OptionT.mk]; rw [EIO.bind_of_ok _ silent]; exact EIO.pure_eq none c
+  rw [Worker.confirmQuiescence, EIO.bind_of_ok _ checked,
+    EIO.bind_of_ok _ ((EIO.lift_BaseIO_eq _ u).trans (by rw [observed])), route.2]
+  dsimp only; rw [Worker.confirmManaged, phase, ite_eq_right (by simp), EIO.bind_of_ok _ hrec]; exact EIO.pure_eq _ c
 
 /-- From an active replacement with no retained receipt, confirmation
 requires a fresh observation of this grant and a successful journal write.
@@ -369,15 +344,10 @@ public theorem confirmed_active {config : Configuration} {resolve : String → I
           Refused later ⟨h.key, h.dispatch⟩ w (later.runRetaining ⟨h.key, h.dispatch⟩ action w) := by
   obtain ⟨w, phase, ⟨a', row', checked, observed, state⟩, quiet⟩ := route.confirmed ok
   obtain ⟨a, row, verified, sample, state'⟩ := active
-  rw [verified] at checked; cases checked
-  rw [sample] at observed; cases observed
-  subst phase; rw [state'] at quiet
-  obtain ⟨_, _, got, _, saved | ⟨_, x, q, y, z, retired, callback, same, recorded⟩⟩ :=
-    quiet.resolve_left (by decide)
+  rw [verified] at checked; cases checked; rw [sample] at observed; cases observed; subst phase; rw [state'] at quiet
+  obtain ⟨_, _, got, _, saved | ⟨_, x, q, y, z, retired, callback, same, recorded⟩⟩ := quiet.resolve_left (by decide)
   · rw [claim] at got; cases got; cases saved
-  · rw [claim] at got; cases got
-    obtain ⟨dir, _, _, _, _, seen⟩ := observed_of_open opened callback
-    exact ⟨x, q, y, z, dir, retired, callback, same, recorded, seen,
-      fun _ _ _ _ _ fence _ action => seen.fences fence action⟩
+  · rw [claim] at got; cases got; obtain ⟨dir, _, _, _, _, seen⟩ := observed_of_open opened callback
+    exact ⟨x, q, y, z, dir, retired, callback, same, recorded, seen, fun _ _ _ _ _ fence _ action => seen.fences fence action⟩
 
 end Hydra.Agent.NixExecutionBoundary

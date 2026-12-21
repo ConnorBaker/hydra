@@ -1,7 +1,9 @@
 module
 
 public import HydraQueuePostgres.NamedRealizationConsumer.Execution
+public import HydraQueuePostgres.NamedRealizationConsumer.Round
 public import HydraQueuePostgres.NamedRealizationConsumer
+public import HydraQueuePostgres.HeldRound.Cursor
 import all HydraQueuePostgres.NamedRealizationConsumer
 import all HydraCompletionPostgres.Evidence.Activation
 import all HydraQueue.NamedRealizationConsumer
@@ -9,15 +11,22 @@ public import HydraFoundationProof.WP
 import all HydraWorker.WorkerDispatch
 import all HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraQueuePostgres.NamedRealizationConsumer.Execution
+import all HydraQueuePostgres.NamedRealizationConsumer.Round
+public import HydraQueuePostgresLaws.HeldRound
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
 
-namespace Hydra.Controller.NamedRealizationConsumer.Postgres.Execution
-
-open Hydra.Completion Hydra.Agent DurableQueue ResourceReservedPostgres
-
-open Hydra.Completion.Postgres.Evidence (ManagedPool Input)
+namespace Hydra.Controller.NamedRealizationConsumer.Postgres
 
 open Hydra.WP Std.WP
+
+set_option experimental.vcgen true
+
+section Execution
+
+namespace Execution
+
+open Hydra.Completion Hydra.Agent DurableQueue ResourceReservedPostgres
+open Hydra.Completion.Postgres.Evidence (ManagedPool Input)
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
@@ -40,16 +49,10 @@ public theorem retirement_wait {held reply} (wait : retirement held reply = .ok 
   · refine ⟨by grind, ?_⟩
     split at wait <;> first | contradiction | exact .inl ⟨_, rfl, by decide, by decide⟩ | exact .inr rfl
 
-section
-set_option experimental.vcgen true
-
 /-- Even a positive worker reply cannot override a retained charge. -/
 public theorem afterRetire_ready {dst : Call} {i : Input dst} {reply a b}
     (ok : afterRetire i reply a = .ok true b) : i.held 0 a = .ok false b := by
-  apply Triple.of_ok ok
-  unfold afterRetire
-  vcgen
-  grind [retirement_ready]
+  apply Triple.of_ok ok; unfold afterRetire; vcgen; grind [retirement_ready]
 
 variable {a b : World} {j : Job} {policy : Policy} {result : Closed}
 
@@ -58,13 +61,9 @@ public theorem recovered {dst : Call} {i : Input dst} {grant}
     (ok : recover j dst i a = .ok grant b) :
     i.receipt a = .ok (some (.recorded (.granted 0))) b ∧
       grant.handle = ⟨dst.key, ⟨dst.operation, dst.request.claimant, 0, dst.request.descriptor⟩⟩ := by
-  apply Triple.of_ok ok
-  unfold recover
-  vcgen <;>
-    (subst_vars
-     obtain ⟨n, receipt, handle⟩ := (WorkerDispatch.recover_iff i.store dst _).mp (by assumption)
-     cases (by grind : n = 0)
-     first | exact receipt | exact handle)
+  apply Triple.of_ok ok; unfold recover; vcgen <;>
+    (subst_vars; obtain ⟨n, receipt, handle⟩ := (WorkerDispatch.recover_iff i.store dst _).mp (by assumption)
+     cases (by grind : n = 0); first | exact receipt | exact handle)
 
 /-- The managed authority identifies the occurrence and the positive
 drain observation for this retired claim. -/
@@ -137,10 +136,8 @@ private theorem call_error {client : WorkerDispatch.Client} {grant : WorkerDispa
     {cmd : Control.Command} {why : Control.Failure} {s t : World}
     (lost : (client.send grant.handle cmd).toIO s = .ok (.error why) t) :
     (WorkerDispatch.Client.call client grant cmd).run s = .ok (.error (.command cmd why)) t := by
-  apply Triple.ok_of; unfold WorkerDispatch.Client.call
-  dsimp only [ExceptT.run, ExceptT.mk]
-  rw [BaseIO.toIO_eq_ok] at lost
-  vcgen <;> simp_all [Except.mapError]
+  apply Triple.ok_of; unfold WorkerDispatch.Client.call; dsimp only [ExceptT.run, ExceptT.mk]
+  rw [BaseIO.toIO_eq_ok] at lost; vcgen <;> simp_all [Except.mapError]
 
 private theorem visit_of_advance {dst : Call} {i : Input dst} {grant : WorkerDispatch.Grant}
     {tr : WorkerDispatch.ScopedTransport} {u v w x y z : World} {inner work}
@@ -157,8 +154,6 @@ private theorem visit_of_advance {dst : Call} {i : Input dst} {grant : WorkerDis
         .ok (.ok (.observed (some ⟨.active, none⟩) st none)) r) →
       IO.eprintln s!"managed request {j.call.key.request} awaiting result ({repr Hydra.WorkerExecution.Phase.active})" r = .ok () t →
       visit j policy tr a = .ok none t) := by
-  have ofEx : IO.ofExcept (Except.ok (inner, work) : Except String _) w = .ok (inner, work) w := by
-    rw [IO.ofExcept_ok_eq (ε := String), EIO.pure_eq]
   have go : ∀ {res : EST.Out IO.Error IO.RealWorld Unit},
       advance j policy (worker j grant tr) grant w = res →
       visit j policy tr a = match res with | .ok () endW => .ok none endW | .error e endW => .error e endW := by
@@ -167,12 +162,9 @@ private theorem visit_of_advance {dst : Call} {i : Input dst} {grant : WorkerDis
     | error e endW => apply Triple.error_of; unfold visit drive; rw [choice]; vcgen <;> grind
   refine ⟨fun why r h => go (res := .error (IO.userError (unavailable why)) r) ?_,
       fun st r t hst h logged => go (res := .ok () t) ?_⟩
-  all_goals
-    unfold advance active; rw [parsed]; erw [EIO.bind_of_ok _ ofEx]; dsimp only
-    erw [EIO.bind_of_ok _ before, EIO.bind_of_ok _ prepared, EIO.bind_of_ok _ after,
-      EIO.bind_of_ok _ (h _)]
-  · apply Triple.error_of; vcgen
-  · rcases hst with rfl | rfl <;> exact logged
+  · apply Triple.error_of; unfold advance active; rw [parsed]; vcgen <;> grind
+  · apply Triple.ok_of; unfold advance active; rw [parsed]
+    rcases hst with rfl | rfl <;> vcgen <;> grind
 
 /-- Reconstruct the exact first Bind from a pending destination after a
 controller restart. Preparation separates two authorization checks. If
@@ -259,9 +251,7 @@ public theorem recovered_settlement {dst : Call} {i : Input dst} {grant : Worker
   apply Triple.of_ok done; unfold visit; vcgen
   all_goals try (exfalso; grind)
   all_goals
-    subst_vars
-    rename_i issued r _ hsettle hr _
-    cases hr
+    subst_vars; rename_i issued r _ hsettle hr _; cases hr
     obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, closed, _, _, _, _, _, _, _, final, success, free⟩ := settled hsettle
     obtain ⟨dst', _, _, _, _, _, _, _, same, _, again, handle, _, _, accepted, drain, _⟩ := closure closed
     rw [choice] at same; cases same
@@ -388,6 +378,95 @@ public theorem Bound.interrupted {seen checked : World} {cause : IO.Error}
   obtain ⟨handle, accepted, _, _, _, _, _, _, quiet, final⟩ := recovered_settlement choice saved done
   exact ⟨handle, accepted, _, _, _, _, quiet, final⟩
 
-end
+end Execution
 
-end Hydra.Controller.NamedRealizationConsumer.Postgres.Execution
+end Execution
+
+section Round
+
+open Hydra.Completion DurableQueue
+open Hydra.Completion.Postgres.Evidence (ManagedPool)
+
+namespace Round
+
+variable (r : Round)
+
+local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
+
+/-- The first slot was recovered from retained evidence, or an absent
+comparison was followed by a successful exact reservation. -/
+public def Prepared (j : Execution.Job) (dst : Call) (a b : World) : Prop :=
+  let s := PostgresAdmission.Identity.scope j.source j.writer j.config
+  ∃ i u, (j.target.activation s).retain j.pool dst (input s j.call j.item) a = .ok i u ∧
+    (i.receipt u = .ok (some (.recorded (.granted 0))) b ∨
+      ∃ v grant, i.receipt u = .ok none v ∧
+        reserve j.source j.writer j.config j.target j.pool j.call j.item v = .ok grant b)
+
+private theorem ensured {j dst a b} (ok : ensure j dst a = .ok () b) : Prepared j dst a b := by
+  apply Triple.of_ok ok; unfold ensure; vcgen <;> subst_vars
+  · exact ⟨_, _, by assumption, .inr ⟨_, _, by assumption, by assumption⟩⟩
+  · exact ⟨_, _, by assumption, .inl (by assumption)⟩
+
+/-- The source and reverse binding were checked before reading the exact
+activation on the configured slot history. These are separate observations. -/
+public theorem verified {a b : World} (ok : r.verify a = .ok () b) :
+    ∃ u pin, (PostgresAdmission.Identity.scope r.source r.writer r.config).binding.verify a = .ok () u ∧
+      r.pool.pool.store.lineage = some pin ∧ pin.identity = r.target.history ∧
+      r.pool.readActivation u = .ok r.target.token b := by
+  apply Triple.of_ok ok; unfold verify
+  cases hp : r.pool.pool.store.lineage with
+  | none => vcgen
+  | some pin => vcgen; simp only [hp] at *; exact ⟨_, pin, by assumption, rfl, by grind, by grind⟩
+
+private theorem original_decision {j view a b} (ok : Execution.original j a = .ok view b) :
+    view.receipt = some (.recorded (.granted 0)) ∧
+    (view.entry = .pending (some 0) ∨ view.entry = .terminal 0 .succeeded) := by
+  apply Triple.of_ok ok
+  unfold Execution.original
+  vcgen
+  all_goals grind
+
+/-- An individual successful visit uses the retained owner, original
+charge and exact projected work, even when the worker has released its slot. -/
+public theorem visited {row : r.Wake} {a b : World} (ok : r.visit row a = .ok () b) :
+    row.assignment = 0 ∧ row.call.request.claimant = r.target.claimant ∧
+    ∃ dst item u view v,
+      project r.target row.call = .ok dst ∧
+      PostgresAdmission.Identity.recover r.source r.writer r.config row.call a = .ok (some item) u ∧
+      item.worker = r.target.worker ∧
+      Execution.original (r.job row item) u = .ok view v ∧ view.charged = some true ∧
+      view.receipt = some (.recorded (.granted 0)) ∧
+      ((view.entry = .pending (some 0) ∧ ∃ w result, Prepared (r.job row item) dst v w ∧
+        Execution.visit (r.job row item) r.policy r.transport w = .ok result b) ∨
+       (view.entry = .terminal 0 .succeeded ∧ ∃ result,
+        Execution.settle (r.job row item) r.policy v = .ok result b)) := by
+  apply Triple.of_ok ok; unfold visit; vcgen
+  · grind
+  · exact (projected (by assumption)).2.2.2.1
+  · subst_vars; exact ⟨_, _, _, _, _, by assumption, by assumption, by grind, by assumption, by assumption,
+      (original_decision (by assumption)).1, .inl ⟨by grind, _, _, ensured (by assumption), by assumption⟩⟩
+  · grind
+  · exact (projected (by assumption)).2.2.2.1
+  · subst_vars; exact ⟨_, _, _, _, _, by assumption, by assumption, by grind, by assumption, by assumption,
+      (original_decision (by assumption)).1, .inr ⟨(original_decision (by assumption)).2.resolve_left (by grind), _, by assumption⟩⟩
+
+/-- The installed reader and common round use the same owner and verify
+the same endpoints before opening and after joining all visits. -/
+public theorem reopened {batch a b} (ok : r.runOnce batch a = .ok () b) :
+    ∃ u held v tx, r.verify a = .ok () u ∧
+      r.openSource batch u = .ok held v ∧
+      HeldRound.Postgres.Cursor.openSource tx
+        ⟨role r.target, r.config.pin, r.config.pool, r.config.limits, .ordinary⟩ batch u = .ok held v ∧
+      HeldRound.run held r.visit r.verify true v = .ok () b := by
+  apply Triple.of_ok ok
+  unfold runOnce
+  vcgen
+  · subst_vars
+    exact ⟨_, _, _, guarded r.writer r.scope r.target, by assumption, by assumption, by assumption,
+      by assumption⟩
+
+end Round
+
+end Round
+
+end Hydra.Controller.NamedRealizationConsumer.Postgres

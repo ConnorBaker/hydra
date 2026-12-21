@@ -4,7 +4,7 @@ public import HydraNixExecution.LaunchScope.Footprint
 public import HydraQueueNix.Planning.WorkerLocality
 public import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 public import HydraStoreNixLaws.DerivationFootprint
-import HydraSystemLaws.Store.NamedReceipt.Recovery
+import HydraSystemLaws.Store.NamedReceipt.Guard
 public import HydraFoundationProof.WP
 import all HydraStoreNixLaws.DerivationFootprint
 import all HydraQueueNix.DurableQueue.RealizationEligibility

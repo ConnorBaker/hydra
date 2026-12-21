@@ -78,29 +78,12 @@ public theorem Result.withActivities_preserves {q : Query} {r displayed : Result
     q.build (some displayed) = { q.build (some r) with activities := displayed.activities } ∧
       (displayed = r ∨ Agent.Grpc.Activities.client route deadline
         ⟨scope, r.handle, r.evidence⟩ s = .ok displayed.activities t) := by
-  unfold Result.withActivities at read
-  split at read
-  · rw [BaseIO.pure_eq] at read
-    cases read
-    exact ⟨rfl, .inl rfl⟩
-  let call := Agent.Grpc.Activities.client route deadline ⟨scope, r.handle, r.evidence⟩
-  change (call.toBaseIO >>= fun reply => pure (match reply with
-    | .ok (some rows) => { r with activities := some rows }
-    | _ => r)) s = ⟨displayed, t⟩ at read
-  change _ ∧ (displayed = r ∨ call s = .ok displayed.activities t)
-  cases run : call s with
-  | error e u =>
-    rw [(BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_error.mpr run)).trans (BaseIO.pure_eq r u)] at read
-    cases read; exact ⟨rfl, .inl rfl⟩
-  | ok rows u =>
-    cases rows with
-    | none =>
-      rw [(BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr run)).trans (BaseIO.pure_eq r u)] at read
-      cases read; exact ⟨rfl, .inl rfl⟩
-    | some rows =>
-      rw [(BaseIO.bind_of_mk _ (EIO.toBaseIO_eq_ok.mpr run)).trans
-        (BaseIO.pure_eq { r with activities := some rows } u)] at read
-      cases read; exact ⟨rfl, .inr rfl⟩
+  open Std.WP in
+  apply Triple.of_BaseIO read
+  unfold Result.withActivities
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  all_goals first | rfl | exact .inl rfl |
+    (cases ‹Option (Array Store.Realization.Activity)› <;> simp_all <;> first | rfl | exact .inr ‹_›)
 
 /-- Even with a caller-supplied transport, a live result requires a
 snapshot past the held and pending phases. It can be historical. -/
@@ -110,30 +93,12 @@ public theorem probe_observed {q : Query} {scope : String} {h : DispatchHandle} 
     r.handle = h ∧ ∃ snap,
       (transport.send scope h .observe).toIO s = .ok (.ok (.observation (some snap))) t ∧
       snap.localReply = some (.ok r.evidence) ∧ snap.phase ≠ .held ∧ snap.phase ≠ .pending := by
-  unfold probe at got
-  obtain ⟨reply, u, sent, rest⟩ := EIO.bind_ok got
-  cases reply with
-  | error => cases (EIO.pure_ok rest).1
-  | ok body =>
-    cases body <;> try cases (EIO.pure_ok rest).1
-    rename_i m
-    cases m with
-    | none => cases (EIO.pure_ok rest).1
-    | some snap =>
-      dsimp only at rest
-      split at rest <;> try cases (EIO.pure_ok rest).1
-      rename_i fits
-      cases hrep : snap.localReply <;> try (rw [hrep] at rest; cases (EIO.pure_ok rest).1)
-      rename_i rep
-      cases rep with
-      | error => rw [hrep] at rest; cases (EIO.pure_ok rest).1
-      | ok ev =>
-        rw [hrep] at rest; dsimp only at rest
-        split at rest
-        · obtain ⟨hr, rfl⟩ := EIO.pure_ok rest; cases hr
-          simp [Snapshot.replyFitsPhase, hrep] at fits
-          exact ⟨rfl, snap, sent, hrep, fits.1, fits.2⟩
-        · cases (EIO.pure_ok rest).1
+  open Std.WP in
+  apply Triple.of_ok got
+  unfold probe
+  set_option experimental.vcgen true in vcgen <;> simp_all [Snapshot.replyFitsPhase]
+  · grind
+  · grind
 
 /-- A positive result from the live probe came from a successful unary
 observation of exactly the supplied dispatch, under its original scope. -/

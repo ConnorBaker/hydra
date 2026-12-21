@@ -6,6 +6,9 @@ public import HydraSqlApi.Batch
 public import HydraFoundationProof.WP
 import all HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 public import HydraSqlSQLiteLaws.Client
+public import HydraEvaluationLaws.Remote.Poll
+import all HydraEvaluationSession.Protocol.EvaluationPages
+public import Mathlib.Order.Filter.AtTopBot.Basic
 
 /-! A named SQLite visit asks only for first answers to names on the fresh
 page. Recover prior-name agreement from the actual response cells and the
@@ -42,9 +45,8 @@ reservation identity and selection policy used by its operations. -/
 private theorem Opened.handle (opened : Opened sqlite ledger journal) :
     ∃ maximum scope, journal = SQLite.handle sqlite ledger scope maximum := by
   obtain ⟨maximum, scope, _, _, handle⟩ := opened
-  unfold SQLite.openJournal at handle
-  split at handle <;> [obtain ⟨_, _, _, loaded⟩ := EIO.bind_ok handle; exact False.elim (EIO.throw_bind_ok_absurd handle)]
-  split at loaded <;> [exact ⟨_, _, (EIO.pure_ok loaded).1.symm⟩; exact False.elim (EIO.throw_bind_ok_absurd loaded)]
+  apply Triple.of_ok handle; unfold SQLite.openJournal
+  set_option experimental.vcgen true in (vcgen; grind)
 
 /-- The exact query sent to the SQLite adapter for a nonempty page. -/
 public def priorQuery (grant : RecordedGrant) (rows : SQLite.Rows) : String :=
@@ -78,12 +80,10 @@ private theorem lines_exact {step : String → SQLite.Rows → IO (ForInStep SQL
     rw [List.forIn_cons] at parsed
     obtain ⟨step', u, one, tail⟩ := EIO.bind_ok parsed
     rcases hstep line start s step' u one with
-      ⟨blank, rfl, rfl⟩ |
-      ⟨nonblank, ordinal, report, ord, bytes, value, splitLine, number, blob, dec, rfl, rfl⟩
+      ⟨blank, rfl, rfl⟩ | ⟨nonblank, ordinal, report, ord, bytes, value, splitLine, number, blob, dec, rfl, rfl⟩
     · rw [ih tail]; have missing : ¬ Cell line row := by simp only [Cell, blank]; simp
       simp [missing]
-    · rw [ih tail]
-      have here : Cell line row ↔ row = ⟨ord, value⟩ := by
+    · rw [ih tail]; have here : Cell line row ↔ row = ⟨ord, value⟩ := by
         obtain ⟨i, y⟩ := row; simp [Cell, nonblank, splitLine, number, blob, dec, eq_comm]
       simp [here, or_assoc]
 
@@ -92,7 +92,6 @@ public def GrantRead (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (g
     (sql : String) (s : World) (result : String) (t : World) : Prop :=
   SQLite.readGrant sqlite ledger scope grant sql s = .ok result t
 
-set_option experimental.vcgen true in
 /-- Relate the actual journal read to its batch and the cells parsed from
 stdout. An empty page bypasses SQLite entirely. -/
 public theorem Opened.prior {rows prior : SQLite.Rows}
@@ -103,15 +102,13 @@ public theorem Opened.prior {rows prior : SQLite.Rows}
       ∀ row, row ∈ prior ↔ ∃ line ∈ result.splitOn "\n", Cell line row := by
   obtain ⟨maximum, scope, rfl⟩ := opened.handle
   change SQLite.prior sqlite ledger scope grant rows s = .ok prior t at read
-  unfold SQLite.prior at read
-  simp only [nonempty, Bool.false_eq_true, ↓reduceIte] at read
+  unfold SQLite.prior at read; simp only [nonempty, Bool.false_eq_true, ↓reduceIte] at read
   obtain ⟨result, v, query, parse⟩ := EIO.bind_ok read
   obtain ⟨answers, w, lines, returned⟩ := EIO.bind_ok parse
   obtain ⟨rfl, _⟩ := EIO.pure_ok returned
   refine ⟨result, v, query, fun row => ?_⟩
-  have exact := lines_exact (lines := result.splitOn "\n") (start := #[]) ?_ lines row
-  · simpa using exact
-  · intro line answers s res u h; apply Triple.of_ok h; vcgen <;> simp_all
+  simpa using lines_exact (lines := result.splitOn "\n") (start := #[])
+    (fun _ _ _ _ _ h => by apply Triple.of_ok h; set_option experimental.vcgen true in vcgen <;> simp_all) lines row
 
 /-- External prior-query contract at this visit. The SQL answer is taken
 from the given replayed prefix, possibly extended before the statement
@@ -224,40 +221,33 @@ private theorem ordinals {xs : List Row} {i stop next : Nat} {last : Std.Legacy.
     rw [List.forIn_cons] at checked
     obtain ⟨step, u, first, more⟩ := EIO.bind_ok checked
     have lt : i < stop := by simp at size; omega
-    unfold index at first
-    rw [show Std.Stream.next? [i:stop] = some (i, [i+1:stop]) by simp [Std.Stream.next?, lt]] at first
-    dsimp only at first
-    split at first
-    · obtain ⟨rfl, rfl⟩ := EIO.pure_ok first
-      have rest := ih (i := i+1) (by simp at size; omega) more
-      exact ⟨by simp [List.range'_succ, eq_of_beq ‹_›, rest.1, Nat.add_assoc], rest.2⟩
-    · exact False.elim (EIO.throw_bind_ok_absurd first)
+    have hstep : (row.ordinal == next + i) = true ∧ step = .yield [i+1:stop] ∧ u = s := by
+      apply Triple.of_ok first; unfold index
+      rw [show Std.Stream.next? [i:stop] = some (i, [i+1:stop]) by simp [Std.Stream.next?, lt]]
+      set_option experimental.vcgen true in (vcgen <;> try (exfalso; grind))
+      all_goals (subst_vars; first | assumption | rfl)
+    obtain ⟨heq, rfl, rfl⟩ := hstep
+    have rest := ih (i := i+1) (by simp at size; omega) more
+    exact ⟨by simp [List.range'_succ, eq_of_beq heq, rest.1, Nat.add_assoc], rest.2⟩
 
-set_option experimental.vcgen true in
 private theorem interruption {observe : IO (Option SQLite.Position)} {cause : IO.Error} :
     SQLite.interrupted observe cause s ≠ .ok () t := by
-  intro h; unfold SQLite.interrupted at h; apply Triple.of_ok h; vcgen
+  intro h; unfold SQLite.interrupted at h; apply Triple.of_ok h; set_option experimental.vcgen true in vcgen
 
 /-- A returned SQLite append passed the actual per-row ordinal guard. -/
 public theorem Opened.consecutive (opened : Opened sqlite ledger journal)
     (done : AppendResult journal grant before page.reports page.terminal s (.ok () t)) :
     page.reports.toList.map (·.ordinal) = List.range' before.next page.reports.size := by
-  obtain ⟨maximum, scope, rfl⟩ := opened.handle
-  obtain ⟨evidence, done⟩ := done
-  change SQLite.append sqlite ledger scope grant before page.reports page.terminal evidence s =
-    .ok () t at done
+  obtain ⟨maximum, scope, rfl⟩ := opened.handle; obtain ⟨evidence, done⟩ := done
+  change SQLite.append sqlite ledger scope grant before page.reports page.terminal evidence s = .ok () t at done
   unfold SQLite.append at done
-  cases action : SQLite.writePage sqlite ledger scope grant before
-      page.reports page.terminal evidence s with
-  | error cause u =>
-    erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ s), EIO.toBaseIO_eq_error.mpr action] at done
-    exact absurd done interruption
-  | ok val u =>
+  cases action : SQLite.writePage sqlite ledger scope grant before page.reports page.terminal evidence s with
+  | error => erw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ s), EIO.toBaseIO_eq_error.mpr action] at done; exact absurd done interruption
+  | ok =>
     unfold SQLite.writePage at action
     obtain ⟨last, v, test, _⟩ := EIO.bind_ok action
     change forIn page.reports [:page.reports.size] (index before.next) s = .ok last v at test
-    rw [← Array.forIn_toList] at test
-    simpa using (ordinals (by simp) test).1
+    rw [← Array.forIn_toList] at test; simpa using (ordinals (by simp) test).1
 
 /-- The replayed prefix has exactly one row at each ordinal below the
 frontier. This says nothing about future SQL snapshots. -/
@@ -280,5 +270,115 @@ public theorem omitted (event : Iets.Report × String)
     ¬ Classified limits rules grant work #[] #[⟨1, event⟩] [] := by
   obtain ⟨_, duplicate, renewed⟩ := false_prior event selected
   exact ⟨duplicate, fun fresh => renewed fresh.exact.symm⟩
+
+section Progress
+
+open Hydra.Protocol.EvaluationPages (Cursor)
+open Filter
+
+local notation "Marker" => Journal.Terminal IetsJournal.TerminalOutcome
+
+variable {ε : Type} {s u v t : World} {endpoint : Endpoint ε} {limit : Nat} {marker : Marker}
+
+/-- A successful poll carrying a new or retained seal cannot take the
+idle branch of the selected visit. With no rows left it appends the
+marker alone. With unread rows it supplies at least one of them. -/
+public theorem Observed.sealed_page
+    (done : Observed endpoint journal registry limits rules grant work limit s t)
+    (start : journal.position grant s = .ok before u)
+    (poll : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
+      before.next before.terminal limit u = .ok (.ok page) v)
+    (known : page.terminal = some marker) :
+    Appended journal registry limits rules grant work before page v t ∧
+    before.next + page.reports.size ≤ marker.reportCount ∧
+    (before.next < marker.reportCount → 0 < page.reports.size) := by
+  obtain ⟨pos, _, result, _, position, seen, cases⟩ := done
+  rw [start] at position; cases position; rw [poll] at seen; cases seen
+  rcases cases with ⟨h, _⟩ | ⟨_, h, idle | ⟨_, applied⟩⟩
+  · contradiction
+  · cases h; simp [known] at idle
+  cases h
+  let cursor : Cursor ByteArray IetsJournal.TerminalOutcome := ⟨work.attempt, work.source, before.next, before.terminal⟩
+  obtain ⟨_, raw, _, accepted, rfl⟩ := Remote.Poll.fresh (before := cursor) poll
+  exact ⟨applied, accepted.withinTerminal marker known, accepted.includesUnread marker known⟩
+
+/-- The frontier accounts for every row and for the exact outcome. -/
+@[expose] public def Complete (marker : Marker) (pos : SQLite.Position) : Prop :=
+  pos.next = marker.reportCount ∧ pos.terminal = some marker
+
+/-- Even at the exclusive count, an unmarked checkpoint leaves the
+terminal observation outstanding. This includes a zero-report attempt. -/
+public theorem unmarked_incomplete (marker : Marker) :
+    ¬Complete marker ⟨marker.reportCount, none⟩ := by
+  simp [Complete]
+
+/-- A selected visit in a trace. Record just the calls needed to relate
+the actual poll to the returned append. Handles can change on restart. -/
+public structure Contact (ε : Type) where
+  /-- Route used for this visit. -/
+  endpoint : Endpoint ε
+  /-- Report checkpoint handle used by the worker. -/
+  journal : SQLite.Journal
+  /-- Requested report limit. -/
+  limit : Nat
+  /-- Validated page, including any retained marker. -/
+  page : Batch
+  /-- IO state before the checkpoint lookup. -/
+  start : World
+  /-- IO state before polling the evaluator. -/
+  read : World
+  /-- IO state after the poll and before first-answer lookup. -/
+  prior : World
+  /-- IO state after the selected visit returned. -/
+  finish : World
+
+/-- The visit observed a page at this exact durable position. Its
+effective terminal may have come from the previously saved position. -/
+@[expose] public def Contact.Sealed (c : Contact ε) (registry : Writer)
+    (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant) (work : Descriptor)
+    (pos : SQLite.Position) (marker : Marker) : Prop :=
+  Observed c.endpoint c.journal registry limits rules grant work c.limit c.start c.finish ∧
+  c.journal.position grant c.start = .ok pos c.read ∧
+  Remote.pollFresh (admittedReader c.journal grant work pos c.endpoint.reader) work.attempt work.source
+    pos.next pos.terminal c.limit c.read = .ok (.ok c.page) c.prior ∧
+  c.page.terminal = some marker
+
+/-- If the grant stays unfinished, require arbitrarily late successful
+visits with its seal. Persist those returned appends in the same history.
+Other steps may stall or advance farther. No time bound follows. -/
+public theorem eventually_complete {pos : Nat → SQLite.Position}
+    {contact : Nat → Contact ε → Prop}
+    (bounded : ∀ i, (pos i).next ≤ marker.reportCount)
+    (forward : Monotone fun i => (pos i).next)
+    (retained : ∀ i, (pos i).terminal = some marker → (pos (i+1)).terminal = some marker)
+    (fair : (∀ i, ¬Complete marker (pos i)) → ∃ᶠ i in atTop, ∃ c, contact i c)
+    (observed : ∀ i c, contact i c → c.Sealed registry limits rules grant work (pos i) marker)
+    (stored : ∀ i c, contact i c → ∀ w,
+      AppendResult c.journal grant (pos i) c.page.reports c.page.terminal w (.ok () c.finish) →
+      (pos i).next + c.page.reports.size ≤ (pos (i+1)).next ∧
+        (pos (i+1)).terminal = c.page.terminal) :
+    ∀ᶠ i in atTop, Complete marker (pos i) := by
+  classical
+  suffices ∃ i, Complete marker (pos i) by
+    obtain ⟨i, hi⟩ := this; apply eventually_atTop.mpr
+    refine ⟨i, fun j later => ⟨Nat.le_antisymm (bounded j) (hi.1 ▸ forward later), ?_⟩⟩
+    induction j, later using Nat.le_induction with
+    | base => exact hi.2
+    | succ j _ ih => exact retained j ih
+  by_contra! pending
+  let reached : Nat → Prop := fun n => ∃ i, (pos i).next = n
+  obtain ⟨i, hi⟩ := Nat.findGreatest_spec (P := reached) (bounded 0) ⟨0, rfl⟩
+  obtain ⟨j, later, c, asked⟩ := frequently_atTop.mp (fair pending) i
+  obtain ⟨visit, start, poll, known⟩ := observed j c asked
+  obtain ⟨appended, _, step⟩ := visit.sealed_page start poll known
+  obtain ⟨_, _, _, _, _, _, _, _, committed⟩ := appended
+  obtain ⟨saved, markerSaved⟩ := stored j c asked _ committed
+  have peak := Nat.le_findGreatest (P := reached) (bounded (j+1)) ⟨j+1, rfl⟩
+  have beforePeak := forward later
+  change (pos i).next ≤ (pos j).next at beforePeak
+  apply pending (j+1); refine ⟨?_, markerSaved.trans known⟩
+  have atMost := bounded (j+1); by_contra ne; have := step (by omega); omega
+
+end Progress
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

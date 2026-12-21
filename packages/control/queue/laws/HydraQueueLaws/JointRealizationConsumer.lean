@@ -69,18 +69,13 @@ private theorem Client.settled {c : Client R T} {g r successor s t result}
     (success : Result.Positive result)
     (ok : c.settle g r successor s = .ok result t) :
     result = .settled r successor ∧ c.Settled g r successor s t := by
-  apply Triple.of_ok ok
-  unfold settle
-  vcgen [Client.call_spec]
+  apply Triple.of_ok ok; unfold settle; vcgen [Client.call_spec]
   all_goals try grind [Result.Positive]
-  · subst_vars
-    have hacc := ‹accepts _ _ ⟨_, _, .settle _⟩ _ = true›
+  · subst_vars; have hacc := ‹accepts _ _ ⟨_, _, .settle _⟩ _ = true›
     simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc
-    obtain ⟨_, hsel, _⟩ := hacc
-    subst hsel
+    obtain ⟨_, hsel, _⟩ := hacc; subst hsel
     cases ‹Bool›
-    · dsimp +zetaDelta at *
-      exact ⟨_, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›⟩
+    · dsimp +zetaDelta at *; exact ⟨_, _, _, _, _, _, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›⟩
     · contradiction
 
 /-- A live handoff requires an independent check of the terminal ledger
@@ -111,22 +106,16 @@ private theorem Client.finished {c : Client R T} {g r s t result}
     (ok : c.finish g r s = .ok result t) :
     ∃ successor, (result = .settled r successor ∧ c.Handoff g r successor s t) ∨
       (result = .historical r successor ∧ c.Historical g r successor s t) := by
-  apply Triple.of_ok ok
-  unfold finish
-  vcgen [Client.call_spec]
+  apply Triple.of_ok ok; unfold finish; vcgen [Client.call_spec]
   all_goals try grind [Result.Positive]
-  · subst_vars
-    have hacc := ‹accepts _ _ ⟨_, _, .read⟩ _ = true›
+  · subst_vars; have hacc := ‹accepts _ _ ⟨_, _, .read⟩ _ = true›
     simp only [accepts, Bool.and_eq_true] at hacc
     cases ‹Bool›
-    · dsimp +zetaDelta at *
-      exact ⟨_, .inr ⟨rfl, _, _, _, ‹_›, ‹_›, hacc.2, ‹_›, ‹_›, ‹_›⟩⟩
+    · dsimp +zetaDelta at *; exact ⟨_, .inr ⟨rfl, _, _, _, ‹_›, ‹_›, hacc.2, ‹_›, ‹_›, ‹_›⟩⟩
     · simp at ‹(!true) = true›
-  · subst_vars
-    have hacc := ‹accepts _ _ ⟨_, _, .retain _⟩ _ = true›
+  · subst_vars; have hacc := ‹accepts _ _ ⟨_, _, .retain _⟩ _ = true›
     simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc
-    obtain ⟨_, ⟨hreq, _⟩, _⟩ := hacc
-    subst hreq
+    obtain ⟨_, ⟨hreq, _⟩, _⟩ := hacc; subst hreq
     cases ‹Bool›
     · simp at ‹¬(!false) = true›
     · dsimp +zetaDelta at *
@@ -153,15 +142,11 @@ private theorem Client.fresh {c : Client R T} {g s a t} {result : Result R T}
     (pending : c.authority.read g.handle.key s = .ok .pending a)
     (ok : c.advance g a = .ok result t) :
     ∃ r u, c.Committed g r s u ∧ c.finish g r u = .ok result t := by
-  apply Triple.of_ok ok
-  unfold advance
-  vcgen [Client.call_spec]
+  apply Triple.of_ok ok; unfold advance; vcgen [Client.call_spec]
   all_goals try grind [Result.Positive]
-  · subst_vars
-    have hacc := ‹accepts _ _ ⟨_, _, .commit _⟩ _ = true›
+  · subst_vars; have hacc := ‹accepts _ _ ⟨_, _, .commit _⟩ _ = true›
     simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at hacc
-    obtain ⟨_, hsel, _⟩ := hacc
-    subst hsel
+    obtain ⟨_, hsel, _⟩ := hacc; subst hsel
     exact ⟨_, _, .inr ⟨_, _, _, _, pending, ‹_›, ‹_›, ‹_›, ‹_›⟩, ‹_›⟩
 
 private theorem Client.visit_finish {c : Client R T} {call s t} {result : Result R T}
@@ -170,15 +155,11 @@ private theorem Client.visit_finish {c : Client R T} {call s t} {result : Result
     ∃ g a b d r, c.verify s = .ok () a ∧
       WorkerDispatch.recover c.authority call a = .ok (.granted g) b ∧
       c.Committed g r b d ∧ c.finish g r d = .ok result t := by
-  apply Triple.of_ok ok
-  unfold visit
-  vcgen
+  apply Triple.of_ok ok; unfold visit; vcgen
   all_goals try grind [Result.Positive]
-  · subst_vars
-    obtain ⟨r, u, hcomm, hfin⟩ := Client.fresh success ‹c.authority.read _ _ = .ok .pending _› ‹c.advance _ _ = .ok _ _›
+  · subst_vars; obtain ⟨r, u, hcomm, hfin⟩ := Client.fresh success ‹c.authority.read _ _ = .ok .pending _› ‹c.advance _ _ = .ok _ _›
     exact ⟨_, _, _, _, r, ‹_›, ‹_›, hcomm, ‹_›⟩
-  · subst_vars
-    exact ⟨_, _, _, _, _, ‹_›, ‹_›, .inl ‹_›, ‹_›⟩
+  · subst_vars; exact ⟨_, _, _, _, _, ‹_›, ‹_›, .inl ‹_›, ‹_›⟩
 
 end
 
@@ -189,12 +170,10 @@ public theorem Client.visit_settled {c : Client R T} {call s t r successor}
     ∃ g a b d, c.verify s = .ok () a ∧
       WorkerDispatch.recover c.authority call a = .ok (.granted g) b ∧
       c.Committed g r b d ∧ c.Handoff g r successor d t := by
-  obtain ⟨_, _, _, _, _, v, grant, committed, done⟩ :=
-    Client.visit_finish (result := .settled r successor) trivial ok
-  obtain ⟨_, ⟨same, handoff⟩ | ⟨same, _⟩⟩ := Client.finished (result := .settled r successor) trivial done
-  · cases same
-    exact ⟨_, _, _, _, v, grant, committed, handoff⟩
-  cases same
+  obtain ⟨_, _, _, _, _, v, grant, committed, done⟩ := Client.visit_finish (result := .settled r successor) trivial ok
+  obtain ⟨_, ⟨same, handoff⟩ | ⟨same, _⟩⟩ := Client.finished (result := .settled r successor) trivial done <;>
+    cases same
+  exact ⟨_, _, _, _, v, grant, committed, handoff⟩
 
 /-- Historical recovery can follow a fresh proposal or an already terminal
 read. The observations identify neither a settling party nor live roots. -/
@@ -203,11 +182,9 @@ public theorem Client.visit_historical {c : Client R T} {call s t r successor}
     ∃ g a b d, c.verify s = .ok () a ∧
       WorkerDispatch.recover c.authority call a = .ok (.granted g) b ∧
       c.Committed g r b d ∧ c.Historical g r successor d t := by
-  obtain ⟨_, _, _, _, _, v, grant, committed, done⟩ :=
-    Client.visit_finish (result := .historical r successor) trivial ok
-  obtain ⟨_, ⟨same, _⟩ | ⟨same, history⟩⟩ := Client.finished (result := .historical r successor) trivial done
-  · cases same
-  cases same
+  obtain ⟨_, _, _, _, _, v, grant, committed, done⟩ := Client.visit_finish (result := .historical r successor) trivial ok
+  obtain ⟨_, ⟨same, _⟩ | ⟨same, history⟩⟩ := Client.finished (result := .historical r successor) trivial done <;>
+    cases same
   exact ⟨_, _, _, _, v, grant, committed, history⟩
 
 end Hydra.Controller.JointRealizationConsumer

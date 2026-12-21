@@ -1,6 +1,7 @@
 module
 
 public import HydraWebGatewayLaws.Jobsets.Remote
+import HydraWebGatewayLaws.Jobsets.IOBridge
 import all HydraDirect.JobsetDispatch
 import all HydraWeb.Jobsets.Remote.Execution
 import all Init.Control.Except
@@ -22,37 +23,6 @@ open Hydra.WP
     (evidence : WorkEvidence) : Admission :=
   ⟨⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩,
     ⟨intent.origin.name, intent.origin.selection⟩, ⟨evidence.derivationPath, evidence.outputs⟩⟩
-
-private theorem tryFinally_cleanup_err {β : Type} {x : IO β} {cleanup : IO Unit}
-    {s u v : World} {e : IO.Error}
-    (hx : (∃ b, x s = .ok b u) ∨ (∃ e', x s = .error e' u)) (hc : cleanup u = .error e v) :
-    tryFinally x cleanup s = .error e v := by
-  open Hydra.WP Std.WP in
-  apply Triple.error_of
-  refine Triple.intro fun w hw => ?_
-  cases hw
-  refine (Spec.tryFinally x cleanup (fun _ _ => False) (fun err z => err = e ∧ z = v)).le_wp s ?_
-  refine (Spec.tryFinally'_EIO x (fun _ => cleanup) (fun _ _ => False) (fun err z => err = e ∧ z = v)).le_wp s ?_
-  rw [EIO.wp_apply_eq]
-  rcases hx with ⟨b, hxb⟩ | ⟨e', hxe⟩
-  · rw [hxb]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
-  · rw [hxe]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
-
-private theorem through {α β} {f : IO α} {a : α} {s t : World}
-    (k : α → IO β) (cleanup : IO Unit) (h : f s = .ok a t) :
-    tryFinally (f >>= k) cleanup s = tryFinally (k a) cleanup t := by
-  have hb := EIO.bind_of_ok k h
-  cases hk : k a t with
-  | ok b u => cases hc : cleanup u with
-    | ok _ v => exact (EIO.tryFinally_ok_of (hb.trans hk) hc).trans (EIO.tryFinally_ok_of hk hc).symm
-    | error e v =>
-      exact (tryFinally_cleanup_err (.inl ⟨b, hb.trans hk⟩) hc).trans
-        (tryFinally_cleanup_err (.inl ⟨b, hk⟩) hc).symm
-  | error e u => cases hc : cleanup u with
-    | ok _ v => exact (EIO.tryFinally_error_of (hb.trans hk) hc).trans (EIO.tryFinally_error_of hk hc).symm
-    | error e' v =>
-      exact (tryFinally_cleanup_err (.inr ⟨e, hb.trans hk⟩) hc).trans
-        (tryFinally_cleanup_err (.inr ⟨e, hk⟩) hc).symm
 
 variable {service : RemoteService} {run : DurableReceipt} {intent : SelectedIntent}
   {key : Key} {runtime : Runtime} {evidence : WorkEvidence} {origin : String}
@@ -140,25 +110,20 @@ private theorem buildUnreserved_observed {failure : JobsetDispatch.Failure}
   dsimp only
   unfold Hydra.Web.Jobsets.RemoteService.observeBuild Hydra.Web.Jobsets.RemoteService.withBuildActivity
   rw [EIO.bind_of_ok _ (a := ()) (t := y) (by rw [EIO.lift_BaseIO_eq, active]), bind_assoc]
-  erw [through _ _ (a := .error failure) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
+  erw [IOBridge.tryFinally_bind_ok _ _ (a := .error failure) (t := z) (by erw [EIO.lift_BaseIO_eq, seen]; rfl)]
   cases failure with
   | unconfirmed message =>
     unfold noteUnconfirmed note
     apply congrArg (tryFinally · (clear service run key) z)
-    funext state
-    simp only [Except.map, Except.mapError]
+    funext state; simp only [Except.map, Except.mapError]
     exact EIO.bind_of_ok _ (EIO.pure_eq _ state)
   | failed message =>
     unfold recordRefusal note
     apply congrArg (tryFinally · (clear service run key) z)
-    funext state
-    simp only [Except.map, Except.mapError, JobsetDispatch.Failure.message]
-    rw [bind_assoc]
+    funext state; simp only [Except.map, Except.mapError, JobsetDispatch.Failure.message]; rw [bind_assoc]
     cases hres : (Hydra.Web.Jobsets.Stores.completion (RemoteService.stores service)).resolve key assignment .failed state with
     | error => rw [EIO.bind_of_error _ hres, EIO.bind_of_error _ hres]
-    | ok r =>
-      rw [EIO.bind_of_ok _ hres, EIO.bind_of_ok _ hres]
-      split <;> simp only [pure_bind]
+    | ok _ => rw [EIO.bind_of_ok _ hres, EIO.bind_of_ok _ hres]; split <;> simp only [pure_bind]
 
 include direct decoded plain reserved assigned active in
 /-- An unconfirmed worker read contributes a diagnostic only, even after

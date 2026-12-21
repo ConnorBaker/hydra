@@ -15,14 +15,16 @@ public import HydraFoundationProof.WP
 namespace Hydra.Controller.NamedEvaluationConsumer
 
 open Hydra.Evaluator Hydra.Completion RemoteEvaluationWork
-open Hydra.WP
-local notation "Token" => World
+open Hydra.WP Std.WP
+
+section
+set_option experimental.vcgen true
 
 /-- A protected direct success alone takes the waiting branch. This visit
 returns at the seal observation, without calling either settlement port. -/
 public theorem direct_waits {id : JournalAuthority.Id} {route : Protected ε id}
     {store : ResourceReservation.Store} {call : GrantCall} {assignment : Authorized.Assignment}
-    {work : Descriptor} {decode : ExecutionDecoder} {profile : Lean.Json} {s u t : Token} {n join}
+    {work : Descriptor} {decode : ExecutionDecoder} {profile : Lean.Json} {s u t : World} {n join}
     (decoded : NamedCapacity.interpret call.request.descriptor = .ok work)
     (same : work.authority = id.val) (claimant : call.request.claimant = route.claimant)
     (receipt : store.authority.lookupGrantReceipt call.key call.operation call.request s =
@@ -44,35 +46,22 @@ public theorem direct_waits {id : JournalAuthority.Id} {route : Protected ε id}
       beq_self_eq_true, ↓reduceIte]
     refine Hydra.WP.ExceptT.bind_ok_iff.mpr
       ⟨some (GrantRecovery.Result.recorded (GrantRecovery.Receipt.granted assignment)), u,
-        Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, ?_⟩
-    exact EIO.pure_eq _ u
+        Hydra.WP.ExceptT.lift_ok_iff.mpr receipt, EIO.pure_eq _ u⟩
   have waiting : evidence.quiescent false t = .ok false t := by
-    unfold Seal.quiescent
-    dsimp only [evidence]
-    rw [binding, IO.ofExcept_ok_eq, pure_bind, parsed, IO.ofExcept_ok_eq, pure_bind,
-      direct, IO.ofExcept_ok_eq, pure_bind]
-    exact EIO.pure_eq false t
-  have stalled : NamedCapacity.settleSuperseded decode store (.bound route) call assignment
-      (·.quiescent false) false s = .ok (.ok (.awaitingQuiescence evidence)) t := by
-    unfold NamedCapacity.settleSuperseded NamedCapacity.settleSupersededWithPolicy
+    apply Triple.ok_of; unfold Seal.quiescent; dsimp only [evidence]; vcgen <;> simp_all
+  have stalled : NamedCapacity.settleSupersededWithPolicy decode store (.bound route) call assignment
+      (·.quiescent false) false none s = .ok (.ok (.awaitingQuiescence evidence)) t := by
+    unfold NamedCapacity.settleSupersededWithPolicy
     refine Hydra.WP.ExceptT.bind_ok_iff.mpr ⟨⟨work, .bound route same, assignment⟩, u, checked, ?_⟩
-    dsimp only
-    simp only [beq_self_eq_true, ↓reduceIte]
+    dsimp only; simp only [beq_self_eq_true, ↓reduceIte]
     refine Hydra.WP.ExceptT.bind_ok_iff.mpr
       ⟨.ok (some evidence), t, Hydra.WP.ExceptT.lift_ok_iff.mpr read, ?_⟩
     dsimp only
     rw [ite_eq_right (show ¬(IetsJournal.TerminalOutcome.completed == Prelaunch.outcome) = true by decide)]
     refine Hydra.WP.ExceptT.lift_ok_iff.mpr ?_
-    change settleSeal _ _ _ _ t = _
-    unfold settleSeal
-    erw [EIO.bind_eq]
-    dsimp only
-    rw [waiting]
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    exact EIO.pure_eq _ t
-  unfold advance advanceWithPolicy
-  unfold NamedCapacity.settleSuperseded at stalled
-  erw [EIO.bind_of_ok _ stalled]
-  exact EIO.pure_eq () t
+    apply Triple.ok_of; unfold settleSeal; vcgen <;> simp_all [evidence]
+  apply Triple.ok_of; unfold advance advanceWithPolicy; vcgen <;> simp_all
+
+end
 
 end Hydra.Controller.NamedEvaluationConsumer

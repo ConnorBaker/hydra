@@ -46,8 +46,9 @@ public theorem no_dispatch
     advance IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
       ¬Observed store remote row q enabled s := by
   constructor
-  · unfold advance advanceWithPolicy
-    exact EIO.bind_ok_iff.mpr ⟨_, _, opened, EIO.bind_ok_iff.mpr ⟨_, _, stale, EIO.pure_eq _ t⟩⟩
+  · dsimp only [NamedCapacity.settleSuperseded] at opened
+    apply Triple.ok_of; unfold advance advanceWithPolicy
+    set_option experimental.vcgen true in vcgen <;> grind
   · rintro ⟨_, _, reply, first, second⟩
     cases first.symm.trans opened
     cases reply <;> cases second.symm.trans stale
@@ -59,7 +60,9 @@ public theorem awaiting {evidence : Seal}
     advance IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
       ¬Observed store remote row q enabled s := by
   constructor
-  · unfold advance advanceWithPolicy; exact EIO.bind_ok_iff.mpr ⟨_, _, waiting, EIO.pure_eq _ t⟩
+  · dsimp only [NamedCapacity.settleSuperseded] at waiting
+    apply Triple.ok_of; unfold advance advanceWithPolicy
+    set_option experimental.vcgen true in vcgen <;> grind
   · rintro ⟨_, _, _, first, _⟩; cases first.symm.trans waiting
 
 /-- An unavailable receipt, a failed journal check, or an IO error before
@@ -198,13 +201,20 @@ public theorem Target.Opportunity.issued (ready : x.Opportunity exe store table 
   have advanced : advance IetsInventoryProfile.executionDecoder store (.bound x.remote) x.grant.call x.grant.assignment
       (·.quiescent (x.route.trustDirectSuccess.getD false)) (x.route.enablePrelaunch.getD false) a =
       finish (answer.map JournalAuthority.Receipt.value) t := by
-    unfold advance advanceWithPolicy; erw [EIO.bind_of_ok _ opened]; dsimp only
-    erw [EIO.bind_of_ok _ began]; cases answer <;> simp [Except.map, Except.mapError, finish]
+    dsimp only [NamedCapacity.settleSuperseded] at opened
+    simp only [Except.mapError, Except.map] at began
+    cases answer
+    · dsimp only [Except.map, finish]; rw [EIO.throw_eq]
+      apply Triple.error_of; unfold advance advanceWithPolicy
+      set_option experimental.vcgen true in vcgen <;> grind
+    · dsimp only [Except.map, finish]; rw [EIO.pure_eq]
+      apply Triple.ok_of; unfold advance advanceWithPolicy
+      set_option experimental.vcgen true in vcgen <;> grind
   refine ⟨lookup, a, u, t, answer, selected, opened, sent, began,
     ⟨u, t, answer.map JournalAuthority.Receipt.value, opened, began⟩, advanced, ?_⟩
   unfold task advanceHeld; unfold selectEndpoint at selected; simp only [x.decoded]
-  erw [EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq, EIO.pure_eq])]; simp only [lookup]
-  erw [EIO.bind_of_ok _ selected]; exact advanced
+  rw [EIO.bind_of_ok _ (by rw [IO.ofExcept_ok_eq, EIO.pure_eq])]; simp only [lookup]
+  rw [EIO.bind_of_ok _ selected]; exact advanced
 
 open Hydra.Protocol
 

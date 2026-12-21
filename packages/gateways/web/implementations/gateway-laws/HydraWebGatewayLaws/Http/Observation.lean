@@ -34,6 +34,15 @@ public theorem dispatch_outcome (service : Service) (c : Command) (s : Token) :
         .ok .unavailable ((reportFailure cause).toBaseIO u).state :=
   handle_outcome service reportFailure c s
 
+/-- Any observed reply comes directly from a successful service invocation
+passing the response checker in the same initial and final states. -/
+public theorem dispatch_observed_iff {answer : Reply c} :
+    dispatch service c s = .ok (.observed answer) t ↔
+      ∃ raw, operation service c s = .ok raw t ∧
+        checkReply (detailCapabilities service) c raw = .observed answer := by
+  rw [dispatch_outcome]
+  cases h : operation service c s <;> simp [and_comm]
+
 /-- The typed caller and both projected roles can make the exchange for
 each returned result, including the response after a service exception. -/
 public theorem dispatch_exchange {answer : Result c} (old : Value)
@@ -59,40 +68,27 @@ public theorem detail_iff {p n : String}
     dispatch service (.read p n) s = .ok (.observed (some detail)) t ↔
       service.read p n s = .ok (some detail.1.val) t ∧ detail.2 = detailCapabilities service := by
   obtain ⟨detail, capabilities⟩ := detail
-  rw [dispatch_outcome]
-  simp only [operation, invoke]
-  cases hx : service.read p n s with
-  | error => simp
-  | ok raw u =>
-    cases raw with
-    | none => simp [checkReply, checkedRead]
-    | some d =>
-      by_cases matchesKey : d.project = p ∧ d.name = n
-      · simp [checkReply, checkedRead, matchesKey, Subtype.ext_iff]; grind
-      · have diff : d ≠ detail.val := by rintro rfl; exact matchesKey detail.property
-        simp [checkReply, checkedRead, matchesKey, diff]
+  rw [dispatch_observed_iff]
+  simp only [operation, invoke, checkReply, checkedRead]
+  refine ⟨?_, fun ⟨read, eq⟩ => ⟨some detail.val, read, by simp [detail.property, eq]⟩⟩
+  rintro ⟨_ | d, read, checked⟩
+  · cases checked
+  · by_cases h : d.project = p ∧ d.name = n <;> simp [h, Subtype.ext_iff] at checked
+    grind
 
 /-- A history response is the supplied service's exact list at the requested
 jobset, or its explicit absence. The gateway does not sort or filter handles. -/
 public theorem history_iff {p n : String} (answer : Reply (.history p n)) :
     dispatch service (.history p n) s = .ok (.observed answer) t ↔
       service.history p n s = .ok (answer.map Subtype.val) t := by
-  rw [dispatch_outcome]
-  simp only [operation, invoke]
-  cases service.history p n s with
-  | error => simp
-  | ok raw u =>
-    cases raw with
-    | none => cases answer <;> simp [checkReply, checkedHistory]
-    | some h =>
-      simp only [checkReply, checkedHistory]
-      split
-      · cases answer <;> simp [Subtype.ext_iff]
-      · cases answer with
-        | none => simp
-        | some a =>
-          have diff : h ≠ a.val := by rintro rfl; exact ‹¬_› a.property
-          simp [diff]
+  rw [dispatch_observed_iff]
+  simp only [operation, invoke, checkReply, checkedHistory]
+  refine ⟨?_, fun read => ⟨answer.map Subtype.val, read,
+    by cases answer with | none => simp | some a => simp [a.property]⟩⟩
+  rintro ⟨_ | h, read, checked⟩
+  · cases answer <;> simp_all
+  · by_cases hm : h.project = p ∧ h.name = n <;> simp [hm] at checked
+    cases answer <;> simp_all [Subtype.ext_iff]
 
 /-- A returned run has the requested jobset, epoch and invocation. All
 fields come from the service observation at that key. A missing run requires
@@ -101,22 +97,15 @@ public theorem run_iff {p n epoch : String} {id : Nat} (answer : Reply (.run p n
     dispatch service (.run p n epoch id) s = .ok (.observed answer) t ↔
       service.run p n epoch id s = .ok (answer.map fun x => x.1.val) t ∧
       answer.all (fun x => x.2 == service.logsEnabled) := by
-  rw [dispatch_outcome]
-  simp only [operation, invoke]
-  cases service.run p n epoch id s with
-  | error => simp
-  | ok raw u =>
-    cases raw with
-    | none => cases answer <;> simp [checkReply, checkedRun]
-    | some d =>
-      simp only [checkReply, checkedRun, detailCapabilities]
-      split
-      · obtain _ | ⟨a, enabled⟩ := answer <;> simp [Subtype.ext_iff]; grind
-      · cases answer with
-        | none => simp
-        | some a =>
-          have diff : d ≠ a.1.val := by rintro rfl; exact ‹¬_› a.1.property
-          simp [diff]
+  rw [dispatch_observed_iff]
+  simp only [operation, invoke, checkReply, checkedRun, detailCapabilities]
+  refine ⟨?_, fun ⟨read, allOk⟩ => ⟨answer.map (·.1.val), read, by
+    obtain _ | ⟨a, _⟩ := answer <;> [simp; simp_all [a.property]]⟩⟩
+  rintro ⟨_ | d, read, checked⟩
+  · cases answer <;> simp_all
+  · by_cases hm : d.project = p ∧ d.name = n ∧ d.epoch = epoch ∧ d.run.id = id ∧
+        ¬epoch.trimAscii.isEmpty = true ∧ d.validParent = true <;>
+      obtain _ | ⟨a, _⟩ := answer <;> simp_all [Subtype.ext_iff] <;> grind
 
 variable {p n k : String} {f b : Bool} {runId : Nat}
 
@@ -126,13 +115,10 @@ public theorem registration_iff :
     dispatch service (.trigger p n f (some k)) s = .ok (.observed (.registered runId b)) t ↔
       (¬ k.trimAscii.isEmpty = true) ∧
       service.trigger p n f (some k) s = .ok (.registered runId b) t := by
-  rw [dispatch_outcome]
-  simp only [operation, invoke]
-  cases hx : service.trigger p n f (some k) s with
-  | error => simp
-  | ok raw u =>
-    cases raw <;> simp [checkReply, checkedTrigger]
-    split <;> simp_all
+  rw [dispatch_observed_iff]
+  simp only [operation, invoke, checkReply, checkedTrigger]
+  exact ⟨by rintro ⟨raw, read, checked⟩; cases raw <;> simp at checked; (split at checked <;> simp_all),
+    fun ⟨valid, read⟩ => ⟨.registered runId b, read, by simp [valid]⟩⟩
 
 open Hydra.Controller.JobsetRunRegistry (Registry)
 
@@ -173,14 +159,10 @@ public theorem retry_registration {list read} (uses : first.Uses old)
           .ok (.observed (.registered runId true)) (wake' r.val u').state := by
   obtain ⟨valid, ok⟩ := registration_iff.mp returned
   obtain ⟨r, u, accepted, id, done⟩ :=
-    (registered_iff (service := first) (wake := wake) (project := p) (name := n)
-      (force := f) valid).mp ok
+    (registered_iff (service := first) (wake := wake) (project := p) (name := n) (force := f) valid).mp ok
   obtain ⟨run, record, dec⟩ := register_recorded uses accepted
-  refine ⟨r, run, u, record, dec, done, ?_, ?_⟩
-  · rw [← dec.attempt, id]
-  · intro retry current list' read' wake' s' u' configured lookup
-    rw [← id, dec.attempt]
-    exact replay_lookup (r := r) configured valid lookup record.1 dec
+  exact ⟨r, run, u, record, dec, done, dec.attempt ▸ id,
+    fun {_ _} _ _ _ _ _ configured lookup => by rw [← id, dec.attempt]; exact replay_lookup (r := r) configured valid lookup record.1 dec⟩
 
 /-- An exception from the selected service does not abort the handler.
 The caller may receive an unavailable response or lose even that response.
@@ -190,10 +172,7 @@ public theorem exception_or_cut {cause u} (failed : operation service c s = .err
     (caller c).MTr .ready [.request, .response .unavailable] .unavailable ∧
     (caller c).MTr .ready [.request, .cut] .cut ∧
     ∀ answer after, ¬ (caller c).MTr .cut [.response answer] after := by
-  refine ⟨?_, response_trace .unavailable, cut_trace c, ?_⟩
-  · rw [dispatch_outcome, failed]
-    exact ⟨_, rfl⟩
-  · intro answer after trace
-    cases (cut_ends trace).1
+  exact ⟨by rw [dispatch_outcome, failed]; exact ⟨_, rfl⟩,
+    response_trace .unavailable, cut_trace c, fun _ _ trace => by cases (cut_ends trace).1⟩
 
 end Hydra.Web.Http.Observation

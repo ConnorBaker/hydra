@@ -1,6 +1,7 @@
 module
 
 public import HydraNixExecutionRecovery.Boundary
+import HydraNixExecutionLaws.NixExecutionBoundary.Core
 public import HydraWorkerLaws.ExecutionAuthority.Terminal
 public import HydraWorker.ExecutionAuthority.Completion
 import all HydraWorker.ExecutionAuthority.Completion
@@ -59,24 +60,14 @@ public theorem joined_failure_of_open {config : Configuration} {resolve : String
       dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (failureRecord selected code)) x ∧
       resolve h.dispatch.descriptor x = .ok selected t ∧
       supports selected = true ∧ code ≠ 0 ∧ code < UInt32.size := by
-  unfold openExecution at opened
-  obtain ⟨_, u, _, rest⟩ := EIO.bind_ok opened
-  obtain ⟨dir, v, reopened, done⟩ := EIO.bind_ok rest
-  obtain ⟨hd, rfl⟩ := EIO.pure_ok done
-  cases hd; cases installed
-  apply Triple.of_ok (P := _root_.id (∃ dir u w x y selected code,
-      Boundary.reopen config.directory u = .ok dir v ∧
-      id = dir.identity ⟨h.key, h.dispatch⟩ ∧
-      dir.ledger s = .ok w x ∧
-      dir.recoverResult ⟨h.key, h.dispatch⟩ x = .ok (some (failureRecord selected code)) y ∧
-      resolve h.dispatch.descriptor y = .ok selected t ∧
-      supports selected = true ∧ code ≠ 0 ∧ code < UInt32.size)) ok
+  obtain ⟨dir, u, _, _, reopened, rfl⟩ := openExecution_ok opened
+  cases installed
+  apply Triple.of_ok ok
   vcgen
-  dsimp only [_root_.id]
   obtain ⟨format, _, nonzero, size⟩ :=
     decoded_failure ‹decodeRetained _ protect = some (.joinedFailure _)›
   simp_all only [Bool.and_eq_true, decide_eq_true_eq]
-  obtain ⟨localStore, matching⟩ := ‹_ ∧ _›
+  obtain ⟨localStore, matching⟩ := (by assumption : supports _ = true ∧ _)
   cases ‹JoinedFailure›
   simp only at matching
   subst_vars

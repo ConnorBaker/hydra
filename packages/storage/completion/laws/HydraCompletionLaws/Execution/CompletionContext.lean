@@ -49,20 +49,15 @@ private theorem locality {x y : History} {c : Call} (same : Set.EqOn x y scope)
   cases c with
   | read => exact ⟨congrArg Reply.observed atKey, same⟩
   | reserve k =>
+    change x k = y k at atKey
     refine ⟨rfl, fun q hq => ?_⟩
-    by_cases eq : q = k
-    · subst q; change (x.reserve k).read k = (y.reserve k).read k
-      rw [History.read_reserve, History.read_reserve, show x.read k = y.read k from atKey]
-    · change (x.reserve k).read q = (y.reserve k).read q
-      rw [History.read_reserve_of_ne _ eq, History.read_reserve_of_ne _ eq]; exact same hq
+    cases h : x k <;> by_cases eq : q = k <;>
+      simp [step, History.reserve, History.read, h, ← atKey, eq, same hq]
   | resolve k d =>
-    change x.read k = y.read k at atKey
-    refine ⟨by cases h : y.read k <;> simp [step, History.resolve, atKey, h], fun q hq => ?_⟩
-    by_cases eq : q = k
-    · subst q; change (x.resolve k d).2.read k = (y.resolve k d).2.read k
-      rw [History.read_resolve, History.read_resolve, atKey]
-    · change (x.resolve k d).2.read q = (y.resolve k d).2.read q
-      rw [History.read_resolve_of_ne _ eq, History.read_resolve_of_ne _ eq]; exact same hq
+    change x k = y k at atKey
+    refine ⟨by cases h : x k <;> simp [step, History.resolve, History.read, h, ← atKey], fun q hq => ?_⟩
+    cases h : x k <;> by_cases eq : q = k <;>
+      simp [step, History.resolve, History.read, h, ← atKey, eq, same hq]
 
 local notation "Entry" => Invocation Call Reply
 
@@ -164,8 +159,7 @@ public theorem contextual {Client Local : Type*} {x : A} {y : B} (left : Correct
     observations (connect client (protocol a x scope allow)) (c, 0, []) =
       observations (connect client (protocol b y scope allow)) (c, 0, []) := by
   suffices eq : protocol a x scope allow = protocol b y scope allow by rw [eq]
-  apply LTS.ext; funext p e q
-  cases e with
+  apply LTS.ext; funext p e q; cases e with
   | none => rfl
   | some _ => exact propext (and_congr Iff.rfl ⟨legal_transfer left right same, legal_transfer right left same.symm⟩)
 
@@ -235,35 +229,23 @@ private def retry : Entry := ⟨1, action, some (2, .resolved .alreadyCommitted)
 private theorem lost_retry :
     Legal direct current Set.univ true [lost,retry] ∧
     ¬Legal direct current Set.univ false [lost,retry] := by
-  constructor
-  · refine ⟨by simp, [lost, retry], ⟨by simp [lost, retry], by simp [lost, retry],
-      ⟨fun _ => true, by simp⟩, by simp [lost, retry]⟩, ?_, .inl rfl⟩
-    simp [Agrees, direct, step, lost, retry, action, History.resolve, current, History.reserve,
-      History.read, History.empty]
-  · rintro ⟨_, order, sch, ok, policy⟩
-    have confirmed := policy.resolve_left (by decide)
-    obtain ⟨_, _, ⟨keep, perm⟩, _⟩ := sch
+  refine ⟨⟨by simp, [lost, retry], ⟨by simp [lost, retry], by simp [lost, retry], ⟨fun _ => true, by simp⟩, by simp [lost, retry]⟩, ?_, .inl rfl⟩, ?_⟩
+  · simp [Agrees, direct, step, lost, retry, action, History.resolve, current, History.reserve, History.read, History.empty]
+  · rintro ⟨_, order, ⟨_, _, ⟨keep, perm⟩, _⟩, ok, policy⟩
     have skip : keep 0 = false := by
-      by_contra! kept; cases confirmed lost (perm.mem_iff.mpr (by simp [lost, kept]))
-    have eq : order = [retry] := List.perm_singleton.mp (by simpa [lost, retry, skip] using perm)
-    subst order
-    simp [Agrees, direct, step, retry, action, current, History.resolve, History.reserve,
-      History.read, History.empty] at ok
+      by_contra! kept; cases (policy.resolve_left (by decide)) lost (perm.mem_iff.mpr (by simp [lost, kept]))
+    obtain rfl : order = [retry] := List.perm_singleton.mp (by simpa [lost, retry, skip] using perm)
+    simp [Agrees, direct, step, retry, action, current, History.resolve, History.reserve, History.read, History.empty] at ok
 
-private theorem quiet_eq {p q : Prefix} {allow : Bool}
-    (tr : (protocol direct current Set.univ allow).τSTr p q) : p = q := by
+private theorem quiet_eq {p q : Prefix} {allow : Bool} (tr : (protocol direct current Set.univ allow).τSTr p q) : p = q := by
   induction tr with | refl => rfl | tail _ h _ => cases h
 
-private theorem next_event {q : Prefix} {e : Event} {events : List Event}
-    {before after : Prefix} {allow : Bool}
-    (tr : Observes (protocol direct current Set.univ allow) before (e :: events) after)
-    (next : record before e = some q) :
-    Legal direct current Set.univ allow q.2 ∧
-    Observes (protocol direct current Set.univ allow) q events after := by
+private theorem next_event {q : Prefix} {e : Event} {events : List Event} {before after : Prefix} {allow : Bool}
+    (tr : Observes (protocol direct current Set.univ allow) before (e :: events) after) (next : record before e = some q) :
+    Legal direct current Set.univ allow q.2 ∧ Observes (protocol direct current Set.univ allow) q events after := by
   obtain ⟨u, one, more⟩ := (observes_cons _ _ _ _ _).mp tr
   obtain ⟨v, w, left, ⟨eq, ok⟩, right⟩ := (visible_step_iff _ _ _ _).mp one
-  cases quiet_eq left; cases quiet_eq right; cases Option.some.inj (next.symm.trans eq)
-  exact ⟨ok, more⟩
+  cases quiet_eq left; cases quiet_eq right; cases Option.some.inj (next.symm.trans eq); exact ⟨ok, more⟩
 
 /-- With a pending reservation, a retry can report already committed
 while the first proposal still lacks a reply. Requiring an answer for
@@ -313,21 +295,18 @@ public theorem projected {Client Local Public P Fault : Type*} {x : A} {y : B}
     (publish : Event ⊕ Local → Option Public) :
     (List.filterMap publish) '' observations (connect client provider) (c, p) ⊆
     (List.filterMap publish) '' observations (connect client (protocol b y scope true)) (c, 0, []) := by
-  apply projected_observations_connect_mono
-  rintro events ⟨finish, trace⟩
+  apply projected_observations_connect_mono; rintro events ⟨finish, trace⟩
   obtain ⟨labels, rfl, raw⟩ := (observes_iff_erases _ _ _ _).mp trace
-  refine ⟨observed finish, ?_⟩
-  rw [← start]; clear start trace
+  refine ⟨observed finish, ?_⟩; rw [← start]; clear start trace
   induction raw with
   | refl => exact .refl _ _
   | @stepL s e t _ _ tr _ ih =>
     have seen := capture s e t tr
     cases e with
-    | none => change observed s = observed t at seen; rw [seen]; exact ih
-    | some label =>
-      obtain ⟨next, owned, coveredNow, possible⟩ := seen
-      obtain ⟨log, explanation⟩ := linear _ possible coveredNow
-      exact .stepL (.single ⟨next, legal_iff.mpr ⟨owned, log, explains left right same owned explanation⟩⟩) ih
+    | none => exact (show observed s = observed t from seen) ▸ ih
+    | some _ =>
+      obtain ⟨next, owned, coveredNow, possible⟩ := seen; obtain ⟨_, explanation⟩ := linear _ possible coveredNow
+      exact .stepL (.single ⟨next, legal_iff.mpr ⟨owned, _, explains left right same owned explanation⟩⟩) ih
 
 /-- Route by the full generation key. Each shard has its own state.
 The same owner function selects the authoritative read and receives the write. -/
@@ -344,19 +323,14 @@ still implements the single history because the routed view ignores those copies
 public theorem routed_correct {Shard : Type*} [DecidableEq Shard] (owner : Key → Shard)
     (localCorrect : ∀ i, Correct a {q | q ∈ scope ∧ owner q = i}) :
     Correct (routed owner a) scope := by
-  intro states c owned
-  let i := owner (key c); have localKey : key c ∈ {q | q ∈ scope ∧ owner q = i} := ⟨owned, rfl⟩
-  have agree : Set.EqOn (a.view (states i)) ((routed owner a).view states) {q | q ∈ scope ∧ owner q = i} :=
-    fun q h => by simp only [routed, h.2]
-  obtain ⟨reply, next⟩ := localCorrect i (states i) c localKey
-  obtain ⟨answer, after⟩ := locality agree localKey
+  intro states c owned; let i := owner (key c); have localKey : key c ∈ {q | q ∈ scope ∧ owner q = i} := ⟨owned, rfl⟩
+  have agree : Set.EqOn (a.view (states i)) ((routed owner a).view states) {q | q ∈ scope ∧ owner q = i} := fun _ h => by simp only [routed, h.2]
+  obtain ⟨reply, next⟩ := localCorrect i (states i) c localKey; obtain ⟨answer, after⟩ := locality agree localKey
   refine ⟨reply.trans answer, fun q hq => ?_⟩
   by_cases atOwner : owner q = i
-  · simpa only [routed, ← show owner (key c) = i from rfl, atOwner, Function.update_self] using
-      (next.trans after) ⟨hq, atOwner⟩
+  · simpa only [routed, ← show owner (key c) = i from rfl, atOwner, Function.update_self] using (next.trans after) ⟨hq, atOwner⟩
   · have ne : q ≠ key c := fun h => atOwner (congrArg owner h)
-    change a.view (Function.update states i (a.apply (states i) c).2 (owner q)) q = _
-    rw [Function.update_of_ne atOwner]
+    change a.view (Function.update states i (a.apply (states i) c).2 (owner q)) q = _; rw [Function.update_of_ne atOwner]
     cases c <;> symm <;> first | rfl | exact History.read_reserve_of_ne _ ne | exact History.read_resolve_of_ne _ ne _
 
 /-- A serial attempt exposes its exact request and either its reply or
@@ -380,20 +354,13 @@ public theorem attempts_refine {x : A} {y : B} {loss allowed : Bool}
     observations (attempts a scope loss) x ⊆ observations (attempts b scope allowed) y := by
   refine observations_subset_of_simulation (relates := fun p q => Set.EqOn (a.view p) (b.view q) scope) ?_ same
   apply LTS.IsSimulation.isSimulation_saturate_left
-  intro p q eq label t transition
-  cases label with
-  | none =>
-    change Set.EqOn (a.view p) (a.view t) scope at transition
-    exact ⟨q, .refl, transition.symm.trans eq⟩
-  | some event =>
-    obtain ⟨call, result⟩ := event
-    obtain ⟨owned, ⟨lostAnswer, rfl⟩ | ⟨sent, rfl⟩⟩ := transition
+  rintro p q eq (_ | ⟨call, result⟩) t transition
+  · exact ⟨q, .refl, (show Set.EqOn (a.view p) (a.view t) scope from transition).symm.trans eq⟩
+  · obtain ⟨owned, ⟨lostAnswer, rfl⟩ | ⟨sent, rfl⟩⟩ := transition
     · exact ⟨q, .single ⟨owned, .inl ⟨lostAnswer, rfl⟩⟩, eq⟩
-    · obtain ⟨ra, sa⟩ := left p call owned; obtain ⟨rb, sb⟩ := right q call owned
-      obtain ⟨r, s⟩ := locality eq owned
-      exact ⟨(b.apply q call).2, .single ⟨owned, .inr ⟨sent.imp
-        (fun e => e.trans (congrArg some (ra.trans (r.trans rb.symm)))) (fun h => ⟨coverage h.1, h.2⟩), rfl⟩⟩,
-        sa.trans (s.trans sb.symm)⟩
+    · obtain ⟨ra, sa⟩ := left p call owned; obtain ⟨rb, sb⟩ := right q call owned; obtain ⟨r, s⟩ := locality eq owned
+      exact ⟨(b.apply q call).2, .single ⟨owned, .inr ⟨sent.imp (fun e => e.trans (congrArg some (ra.trans (r.trans rb.symm))))
+        (fun h => ⟨coverage h.1, h.2⟩), rfl⟩⟩, sa.trans (s.trans sb.symm)⟩
 
 /-- Each generation is read from its fixed owner. Other shards may
 contain stale rows. The client matches the whole attempt before projection. -/
@@ -428,20 +395,16 @@ public theorem lost_resolution_read (history : History) (q : Key) (d : Outcome)
       events ∉ observations (attempts direct Set.univ false) history := by
   let updated := (history.resolve q d).2
   have terminal : updated.read q = .terminal d := by simp only [updated, History.read_resolve, pending]
-  constructor
-  · exact ⟨updated, .stepL (.single ⟨Set.mem_univ _, .inr ⟨.inr ⟨rfl, rfl⟩, rfl⟩⟩)
-      (.stepL (.single ⟨Set.mem_univ _, .inr ⟨.inl (congrArg (fun o => some (Reply.observed o)) terminal.symm), rfl⟩⟩) (.refl _ _))⟩
-  · rintro ⟨_, tr⟩
-    obtain ⟨_, first, rest⟩ := (observes_cons _ _ _ _ _).mp tr
-    obtain ⟨x, y, before, ⟨_, effect⟩, after⟩ := (visible_step_iff _ _ _ _).mp first
-    have unchanged : y = x := by rcases effect with ⟨_, eq⟩ | ⟨h | ⟨h, _⟩, _⟩ <;> [exact eq; cases h; cases h]
-    obtain ⟨_, second, _⟩ := (observes_cons _ _ _ _ _).mp rest
-    obtain ⟨z, _, quiet, ⟨_, result⟩, _⟩ := (visible_step_iff _ _ _ _).mp second
-    have eq : history = z := (direct_quiet before).trans (unchanged.symm.trans ((direct_quiet after).trans (direct_quiet quiet)))
-    rcases result with ⟨h, _⟩ | ⟨h | ⟨h, _⟩, _⟩
-    · cases h
-    · change some (Reply.observed (.terminal d)) = some (.observed (z.read q)) at h; rw [← eq, pending] at h; cases h
-    · cases h
+  refine ⟨⟨updated, .stepL (.single ⟨Set.mem_univ _, .inr ⟨.inr ⟨rfl, rfl⟩, rfl⟩⟩)
+    (.stepL (.single ⟨Set.mem_univ _, .inr ⟨.inl (congrArg (fun o => some (Reply.observed o)) terminal.symm), rfl⟩⟩) (.refl _ _))⟩, ?_⟩
+  rintro ⟨_, tr⟩
+  obtain ⟨_, first, rest⟩ := (observes_cons _ _ _ _ _).mp tr
+  obtain ⟨x, y, before, ⟨_, effect⟩, after⟩ := (visible_step_iff _ _ _ _).mp first
+  have unchanged : y = x := by rcases effect with ⟨_, eq⟩ | ⟨h | ⟨h, _⟩, _⟩ <;> [exact eq; cases h; cases h]
+  obtain ⟨_, second, _⟩ := (observes_cons _ _ _ _ _).mp rest; obtain ⟨z, _, quiet, ⟨_, result⟩, _⟩ := (visible_step_iff _ _ _ _).mp second
+  have eq : history = z := (direct_quiet before).trans (unchanged.symm.trans ((direct_quiet after).trans (direct_quiet quiet)))
+  rcases result with ⟨h, _⟩ | ⟨h | ⟨h, _⟩, _⟩ <;> try cases h
+  change some (Reply.observed (.terminal d)) = some (.observed (z.read q)) at h; rw [← eq, pending] at h; cases h
 
 /-- Interrupt the caller immediately before issuing a resolution or after
 receiving its first-commit reply. Use the same error at either boundary. -/
@@ -490,6 +453,31 @@ public def Reopened (engine : Persistence.Sql.Engine) (reopened : Store)
     changed.1 = .resolved otherReply ∧ reopened.resolve k other b = .ok otherReply c ∧
     reopened.read k c = .ok (changed.2.read k) v
 
+private def observeDecision : Option Outcome → Observation
+  | none => .pending
+  | some d => .terminal d
+
+/-- The first read, both comparison receipts and the final read. -/
+public def PeerRestart.answers (d other : Outcome) (decision : Option Outcome) :
+    Observation × ResolveResult × ResolveResult × Observation :=
+  let final := decision.getD d
+  (observeDecision decision,
+    if decision.isNone then .committed else if d = final then .alreadyCommitted else .conflict,
+    if other = final then .alreadyCommitted else .conflict, .terminal final)
+
+private theorem Reopened.probe {engine : Persistence.Sql.Engine} {store : Store} {h : History} {k : Key}
+    {d other : Outcome} {u v : World} {decision : Option Outcome}
+    (calls : Reopened engine store h k d other u v)
+    (seen : h.read k = observeDecision decision) :
+    retryAfterRestart store k d other u = .ok (PeerRestart.answers d other decision) v := by
+  unfold Reopened at calls; rw [Persistence.Sql.basic_step] at calls
+  obtain ⟨a, b, c, r, next, read, one, exactCall, two, changedCall, last⟩ := calls
+  have recorded : History.read (Function.update h k (.terminal d)) k = .terminal d := Function.update_self ..
+  rw [runProbe read exactCall changedCall last]
+  cases decision <;>
+    simp [observeDecision, step, History.resolve, seen, recorded, PeerRestart.answers] at one two seen ⊢ <;>
+    exact ⟨one.symm, two.symm⟩
+
 /-- Interpret consecutive callbacks in one retained history. The caller
 may reopen a different handle. There is no intervening write to this key.
 Each transaction's answer belongs to its own read or comparison. -/
@@ -516,31 +504,21 @@ public theorem Restart.observed {engine : Persistence.Sql.Engine} {original reop
     retryAfterRestart reopened k d other u = .ok (seen, receipt, .conflict, .terminal d) v ∧
     (∀ loss, [(.resolve k d, none), (.read k, some (.observed seen))] ∈
       observations (attempts direct Set.univ loss) initial ↔ (applied → loss)) := by
-  intro seen receipt
-  unfold Restart Reopened at calls; rw [Persistence.Sql.basic_step] at calls
-  obtain ⟨first, a, b, c, r, otherReply, read, exactReply, repeated, comparison, changed, final⟩ := calls
-  have recorded : History.read (Function.update initial k (.terminal d)) k = .terminal d := Function.update_self ..
-  have classification : r = receipt ∧ otherReply = .conflict ∧
-      reopened.read k u = .ok seen a ∧ reopened.read k c = .ok (.terminal d) v := by
-    cases applied <;>
-      simp [step, Prod.map, History.resolve, recorded, pending, different, receipt, seen]
-        at exactReply comparison read final ⊢ <;>
-      exact ⟨exactReply.symm, comparison.symm, read, final⟩
-  obtain ⟨rfl, rfl, initialRead, terminalRead⟩ := classification
-  refine ⟨?_, runProbe initialRead repeated changed terminalRead, ?_⟩
+  intro seen receipt; unfold Restart at calls; rw [Persistence.Sql.basic_step] at calls
+  obtain ⟨first, reopenedCalls⟩ := calls
+  have probed : retryAfterRestart reopened k d other u = .ok (seen, receipt, .conflict, .terminal d) v := by
+    have p := Reopened.probe reopenedCalls (decision := if applied then some d else none) (by
+      cases applied <;> simp [step, History.resolve, pending, observeDecision]
+      exact Function.update_self ..)
+    cases applied <;> simpa [PeerRestart.answers, observeDecision, different, seen, receipt] using p
+  refine ⟨?_, probed, fun loss => ?_⟩
   · cases applied with
     | false => exact ⟨s, interrupt_error rfl⟩
-    | true =>
-      obtain ⟨t, result, eq, call⟩ := first rfl
-      simp [step, History.resolve, pending] at eq; subst result
-      exact ⟨t, interrupt_error call⟩
-  · intro loss
-    cases applied with
-    | true =>
-      obtain ⟨allowed, excluded⟩ := lost_resolution_read initial k d pending
-      cases loss <;> [exact ⟨fun h => (excluded h).elim, fun h => by cases h rfl⟩; exact ⟨fun _ _ => rfl, fun _ => allowed⟩]
-    | false =>
-      refine ⟨(fun _ h => by cases h), fun _ => ⟨initial, .stepL (.single ⟨Set.mem_univ _, .inl ⟨rfl, rfl⟩⟩)
+    | true => obtain ⟨t, r, eq, call⟩ := first rfl; simp [step, History.resolve, pending] at eq; exact ⟨t, interrupt_error (eq ▸ call)⟩
+  · cases applied with
+    | true => obtain ⟨allowed, excluded⟩ := lost_resolution_read initial k d pending
+              cases loss <;> [exact ⟨fun h => (excluded h).elim, fun h => by cases h rfl⟩; exact ⟨fun _ _ => rfl, fun _ => allowed⟩]
+    | false => exact ⟨(fun _ h => by cases h), fun _ => ⟨initial, .stepL (.single ⟨Set.mem_univ _, .inl ⟨rfl, rfl⟩⟩)
         (.stepL (.single ⟨Set.mem_univ _, .inr ⟨.inl (congrArg (fun o => some (Reply.observed o)) pending.symm), rfl⟩⟩) (.refl _ _))⟩⟩
 
 /-- The two providers need only agree on pending status for this key.
@@ -556,8 +534,7 @@ public theorem Restart.paired {x y x' y' : Store} {h h' : History} {k : Key}
     (∃ t, interrupt x' k d right cause s' = .error cause t) ∧
     ((∃ result, retryAfterRestart y k d other u = .ok result v ∧
       retryAfterRestart y' k d other u' = .ok result v') ↔ left = right) := by
-  obtain ⟨lost, a, _⟩ := one.observed pending different cause
-  obtain ⟨lost', b, _⟩ := two.observed pending' different cause
+  obtain ⟨lost, a, _⟩ := one.observed pending different cause; obtain ⟨lost', b, _⟩ := two.observed pending' different cause
   refine ⟨lost, lost', ?_⟩; rw [a, b]; cases left <;> cases right <;> simp
 
 /-- The original attempt and an optional peer use two handles to the same
@@ -585,31 +562,6 @@ can decide the generation. Without either effect the generation is pending. -/
 public def retained (d : Outcome) (applied : Bool) (proposal : Option Outcome) : Option Outcome :=
   if applied then some d else proposal
 
-private def observeDecision : Option Outcome → Observation
-  | none => .pending
-  | some d => .terminal d
-
-/-- The first read, both comparison receipts and the final read. -/
-public def answers (d other : Outcome) (decision : Option Outcome) :
-    Observation × ResolveResult × ResolveResult × Observation :=
-  let final := decision.getD d
-  (observeDecision decision,
-    if decision.isNone then .committed else if d = final then .alreadyCommitted else .conflict,
-    if other = final then .alreadyCommitted else .conflict, .terminal final)
-
-private theorem probe {engine : Persistence.Sql.Engine} {store : Store} {h : History} {k : Key}
-    {d other : Outcome} {u v : World} {decision : Option Outcome}
-    (calls : Reopened engine store h k d other u v)
-    (seen : h.read k = observeDecision decision) :
-    retryAfterRestart store k d other u = .ok (answers d other decision) v := by
-  unfold Reopened at calls; rw [Persistence.Sql.basic_step] at calls
-  obtain ⟨a, b, c, r, next, read, one, exactCall, two, changedCall, last⟩ := calls
-  have recorded : History.read (Function.update h k (.terminal d)) k = .terminal d := Function.update_self ..
-  rw [runProbe read exactCall changedCall last]
-  cases decision <;>
-    simp [observeDecision, step, History.resolve, seen, recorded, answers] at one two seen ⊢ <;>
-    exact ⟨one.symm, two.symm⟩
-
 /-- The peer's own receipt can distinguish who committed, even when
 the four observations of the recovering caller cannot. -/
 public theorem observed {engine : Persistence.Sql.Engine} {x peer y : Store} {h : History} {k : Key}
@@ -623,11 +575,11 @@ public theorem observed {engine : Persistence.Sql.Engine} {x peer y : Store} {h 
   unfold PeerRestart at calls; rw [Persistence.Sql.basic_step] at calls
   obtain ⟨first, second, rest⟩ := calls
   have recorded : History.read (Function.update h k (.terminal d)) k = .terminal d := Function.update_self ..
-  refine ⟨interrupt_error ?_, ?_, probe rest ?_⟩
-  · cases applied <;> simp_all [step, History.resolve]
-  · rintro p rfl; cases applied <;> simpa [step, History.resolve, pending, recorded] using second
-  · cases applied <;> cases proposal <;> simp [step, History.resolve, pending, recorded, retained, observeDecision]
-    exact Function.update_self ..
+  refine ⟨interrupt_error (by cases applied <;> simp_all [step, History.resolve]),
+    fun p hp => by subst hp; cases applied <;> simpa [step, History.resolve, pending, recorded] using second,
+    Reopened.probe rest (by
+      cases applied <;> cases proposal <;> simp [step, History.resolve, pending, recorded, retained, observeDecision]
+      exact Function.update_self ..)⟩
 
 /-- Compare only the recovering caller. The two services keep independent
 histories and need agree initially only on this pending key. Identical cold
@@ -643,12 +595,10 @@ public theorem paired {x peer y x' peer' y' : Store} {h h' : History} {k : Key}
     ((∃ result, retryAfterRestart y k d other u = .ok result v ∧
       retryAfterRestart y' k d other u' = .ok result v') ↔
         retained d left p = retained d right q) := by
-  obtain ⟨lost, _, a⟩ := one.observed pending cause
-  obtain ⟨lost', _, b⟩ := two.observed pending' cause
+  obtain ⟨lost, _, a⟩ := one.observed pending cause; obtain ⟨lost', _, b⟩ := two.observed pending' cause
   refine ⟨lost, lost', ?_⟩; rw [a, b]
-  refine ⟨fun ⟨_, first, second⟩ => ?_, fun same => ⟨_, by rw [same], rfl⟩⟩
-  have same := congrArg Prod.fst ((EST.Out.ok.inj first).1.trans (EST.Out.ok.inj second).1.symm)
-  exact (by rintro (_ | p) (_ | q) eq <;> cases eq <;> rfl : Function.Injective observeDecision) same
+  refine ⟨fun ⟨_, f, g⟩ => (by rintro (_ | _) (_ | _) eq <;> cases eq <;> rfl : Function.Injective observeDecision)
+    (congrArg Prod.fst ((EST.Out.ok.inj f).1.trans (EST.Out.ok.inj g).1.symm)), fun same => ⟨_, by rw [same], rfl⟩⟩
 
 end PeerRestart
 

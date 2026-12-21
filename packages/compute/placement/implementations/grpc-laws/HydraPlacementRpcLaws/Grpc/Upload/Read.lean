@@ -10,6 +10,8 @@ namespace Hydra.Scheduler.Grpc.Upload.Read
 
 open Hydra.Protocol
 open hydra_scheduler_v1 (UploadAck UploadOutputPage UploadPosition)
+open Hydra.WP Std.WP
+open scoped Hydra.WP
 
 /-- Token threaded by the Lean IO semantics. -/
 public abbrev World := Hydra.WP.World
@@ -32,25 +34,64 @@ public inductive Trace (call : Call) (token : String) (snapshot : Snapshot) :
 variable {call : Call} {token : String} {snapshot : Snapshot} {extent : Nat}
   {selected : Response.Rows} {before after : World} {plan : Snapshot.Plan}
 
-private theorem ofExcept_invalidReply {α : Type} {env : UploadEnv} {e : Except String α}
-    {v : Except PlanError α} {s t : World}
-    (ok : ((MonadExcept.ofExcept (e.mapError PlanError.invalidReply) : UploadM α) env).run s = .ok v t) :
-    v = e.mapError PlanError.invalidReply ∧ s = t := by
+@[local spec high]
+private theorem spec_run_ReaderT {ρ : Type} {m : Type → Type} {Pred EPosts : Type}
+    [Monad m] [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts]
+    {α : Type} (x : ReaderT ρ m α) (r : ρ) (post : α → Pred) (eposts : EPosts) :
+    Triple (ReaderT.run x r) (wp x (fun a _ => post a) eposts r) post eposts := by
+  refine Triple.intro ?_
+  simp only [WP.wp, WP.trans, Lean.Order.PredTrans.apply_mk]
+  exact Lean.Order.PartialOrder.rel_refl
+
+@[local spec low]
+private theorem spec_call_UploadM {α : Type} (x : UploadM α)
+    (post : α → UploadEnv → World → Prop)
+    (eposts : (PlanError → World → Prop) × (IO.Error → World → Prop)) :
+    Triple x
+      (fun env s =>
+        (∀ a t, (x env).run s = .ok (.ok a) t → post a env t) ∧
+        (∀ e t, (x env).run s = .ok (.error e) t → eposts.1 e t) ∧
+        (∀ e₁ t, (x env).run s = .error e₁ t → eposts.2 e₁ t))
+      post eposts := by
+  refine Triple.intro fun env s h => ?_
+  simp only [WP.wp, WP.trans, Lean.Order.PredTrans.pushExceptT, Lean.Order.PredTrans.apply_mk]
+  cases hrun : (ReaderT.run x env).run s with
+  | error e₁ t => exact h.2.2 e₁ t hrun
+  | ok res t => cases res with
+    | ok a => exact h.1 a t hrun
+    | error e => exact h.2.1 e t hrun
+
+@[local spec high]
+private theorem spec_ofExcept_UploadM {α : Type} (e : Except PlanError α)
+    (post : α → UploadEnv → World → Prop)
+    (eposts : (PlanError → World → Prop) × (IO.Error → World → Prop)) :
+    Triple (MonadExcept.ofExcept e : UploadM α)
+      (fun env s => (∀ a, e = .ok a → post a env s) ∧ (∀ err, e = .error err → eposts.1 err s))
+      post eposts := by
+  refine Triple.intro fun env s ⟨hok, herr⟩ => (spec_call_UploadM _ post eposts).le_wp env s ?_
   cases e with
-  | error msg => obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok ok; exact ⟨rfl, rfl⟩
-  | ok a => obtain ⟨rfl, rfl⟩ := Hydra.WP.EIO.pure_ok ok; exact ⟨rfl, rfl⟩
+  | ok a =>
+    exact ⟨fun _ _ h => by change (pure _ : EIO IO.Error _) s = _ at h; simp_all [EIO.pure_ok_iff],
+      fun _ _ h => by change (pure _ : EIO IO.Error _) s = _ at h; simp [EIO.pure_ok_iff] at h,
+      fun _ _ h => (EIO.pure_error_absurd h).elim⟩
+  | error err =>
+    exact ⟨fun _ _ h => by change (pure _ : EIO IO.Error _) s = _ at h; simp [EIO.pure_ok_iff] at h,
+      fun _ _ h => by change (pure _ : EIO IO.Error _) s = _ at h; simp_all [EIO.pure_ok_iff],
+      fun _ _ h => (EIO.pure_error_absurd h).elim⟩
+
+section
+set_option experimental.vcgen true
 
 private theorem done_ok {env : UploadEnv}
     (ok : (done env.snapshot extent selected env).run before = .ok (.ok plan) after) :
     ∃ pages, Trace env.call env.token env.snapshot selected.size before pages after ∧
       Response.reconstructFrom env.token env.snapshot extent selected pages = .ok plan := by
-  obtain ⟨hd, rfl⟩ := Hydra.WP.EIO.pure_ok ok
-  cases h : Response.complete env.snapshot extent selected with
-  | error => simp [h, Except.mapError] at hd
-  | ok =>
-    simp [h, Except.mapError] at hd
-    subst hd
-    exact ⟨[], .nil, h⟩
+  apply Triple.of_ExceptT_ok ok
+  unfold done
+  vcgen
+  cases h : Response.complete env.snapshot extent selected <;>
+    simp_all [Except.mapError, Hydra.WP.EIO.pure_ok_iff]
+  exact ⟨[], .nil, h⟩
 
 private theorem loop_trace {fuel : Nat}
     (ok : (loop extent selected fuel { call, token, snapshot }).run before = .ok (.ok plan) after) :
@@ -63,20 +104,23 @@ private theorem loop_trace {fuel : Nat}
     dsimp only at ok
     split at ok
     · exact done_ok (env := { call, token, snapshot }) ok
-    · obtain ⟨payload, middle, received, step⟩ := Hydra.WP.ExceptT.bind_ok ok
-      obtain ⟨⟨range, bytes⟩, _, decoded, step⟩ := Hydra.WP.ExceptT.bind_ok step
-      obtain ⟨hdec, rfl⟩ := ofExcept_invalidReply decoded
-      cases hdec' : decode payload <;> rw [hdec'] at hdec <;> cases hdec
-      obtain ⟨next, _, pushed, step⟩ := Hydra.WP.ExceptT.bind_ok step
-      obtain ⟨hpush, rfl⟩ := ofExcept_invalidReply pushed
-      cases hpush' : Response.push token snapshot extent selected range
-          (fun _ => Grpc.decodeSelectionBatch snapshot bytes) <;>
-        rw [hpush'] at hpush <;> cases hpush
-      obtain ⟨rows, batch, accepted⟩ := Response.push_decoded hpush'
-      have appended := (Response.push_exact (page := ⟨range, rows⟩) accepted).2.2
-      obtain ⟨tail, chain, final⟩ := ih step
-      exact ⟨⟨range, rows⟩ :: tail, .cons received hdec' batch (by simpa [appended] using chain),
+    · change (ReaderT.run (do
+          let payload ← callMethod "Read" (UploadPosition.encode ⟨token, toString selected.size⟩)
+          let (range, bytes) ← MonadExcept.ofExcept ((decode payload).mapError PlanError.invalidReply)
+          let next ← MonadExcept.ofExcept
+            ((Response.push token snapshot extent selected range
+              (fun _ => Grpc.decodeSelectionBatch snapshot bytes)).mapError PlanError.invalidReply)
+          loop extent next fuel) { call, token, snapshot }).run before = .ok (.ok plan) after at ok
+      apply Triple.of_ExceptT_ok ok
+      vcgen; simp_all [callMethod]
+      obtain ⟨rows, batch, accepted⟩ := Response.push_decoded ‹Response.push token snapshot extent selected _ _ = .ok _›
+      have appended := (Response.push_exact (page := ⟨_, rows⟩) accepted).2.2
+      obtain ⟨tail, chain, final⟩ := ih ‹(loop extent _ fuel _).run _ = .ok (.ok plan) after›
+      exact ⟨⟨_, rows⟩ :: tail, .cons ‹call "Read" _ before = .ok (.ok _) _› ‹decode _ = .ok _› batch
+          (by simpa [appended] using chain),
         by simpa only [Response.reconstructFrom, accepted] using final⟩
+
+end
 
 /-- A successful live loop supplies an uninterrupted IO chain of Read
 replies that reconstructs the returned plan. The proof starts immediately
@@ -135,24 +179,16 @@ public inductive CallError : PlanError → Prop where
 public theorem Interrupted.callError (remote : Interrupted err) : CallError err := by
   cases remote <;> constructor
 
+section
+set_option experimental.vcgen true
+
 private theorem done_not_interrupted {env : UploadEnv} (remote : CallError err)
     (failed : (done env.snapshot extent selected env).run before = .ok (.error err) after) : False := by
-  obtain ⟨hd, _⟩ := Hydra.WP.EIO.pure_ok failed
+  apply Triple.of_ExceptT_error failed
+  unfold done
+  vcgen
   cases remote <;> cases h : Response.complete env.snapshot extent selected <;>
-    simp [h, Except.mapError] at hd
-
-private theorem upload_bind_error {α β : Type} {env : UploadEnv} {x : UploadM α}
-    {k : α → UploadM β}
-    (failed : ((x >>= k) env).run before = .ok (.error err) after) :
-    (x env).run before = .ok (.error err) after ∨
-      ∃ a middle, (x env).run before = .ok (.ok a) middle ∧ (k a env).run middle = .ok (.error err) after := by
-  obtain ⟨res, middle, hx, hk⟩ := Hydra.WP.EIO.bind_ok failed
-  cases res with
-  | error e =>
-    obtain ⟨he, rfl⟩ := Hydra.WP.EIO.pure_ok hk
-    cases he
-    exact .inl hx
-  | ok a => exact .inr ⟨a, middle, hx, hk⟩
+    simp_all [Except.mapError, Hydra.WP.EIO.pure_ok_iff]
 
 private theorem loop_interrupted {fuel : Nat} (remote : CallError err)
     (failed : (loop extent selected fuel { call, token, snapshot }).run before = .ok (.error err) after) :
@@ -164,25 +200,23 @@ private theorem loop_interrupted {fuel : Nat} (remote : CallError err)
     dsimp only at failed
     split at failed
     · exact (done_not_interrupted (env := { call, token, snapshot }) remote failed).elim
-    · rcases upload_bind_error failed with received | ⟨payload, _, received, step⟩
-      · exact .failed (by assumption) received
-      · rcases upload_bind_error step with decoded | ⟨⟨range, bytes⟩, _, decoded, step⟩
-        · obtain ⟨hdec, _⟩ := ofExcept_invalidReply decoded
-          cases hdec' : decode payload <;> rw [hdec'] at hdec <;> cases hdec
-          cases remote
-        · obtain ⟨hdec, rfl⟩ := ofExcept_invalidReply decoded
-          cases hdec' : decode payload <;> rw [hdec'] at hdec <;> cases hdec
-          rcases upload_bind_error step with pushed | ⟨next, _, pushed, step⟩
-          · obtain ⟨hpush, _⟩ := ofExcept_invalidReply pushed
-            cases hpush' : Response.push token snapshot extent selected range
-                (fun _ => Grpc.decodeSelectionBatch snapshot bytes) <;>
-              rw [hpush'] at hpush <;> cases hpush
-            cases remote
-          · obtain ⟨hpush, rfl⟩ := ofExcept_invalidReply pushed
-            cases hpush' : Response.push token snapshot extent selected range
-                (fun _ => Grpc.decodeSelectionBatch snapshot bytes) <;>
-              rw [hpush'] at hpush <;> cases hpush
-            exact .next received hdec' hpush' (ih step)
+    · change (ReaderT.run (do
+          let payload ← callMethod "Read" (UploadPosition.encode ⟨token, toString selected.size⟩)
+          let (range, bytes) ← MonadExcept.ofExcept ((decode payload).mapError PlanError.invalidReply)
+          let next ← MonadExcept.ofExcept
+            ((Response.push token snapshot extent selected range
+              (fun _ => Grpc.decodeSelectionBatch snapshot bytes)).mapError PlanError.invalidReply)
+          loop extent next fuel) { call, token, snapshot }).run before = .ok (.error err) after at failed
+      apply Triple.of_ExceptT_error failed
+      vcgen <;> simp_all [callMethod]
+      all_goals first
+        | exact .failed ‹_› ‹_›
+        | (rcases ‹∃ e, _› with ⟨_, _, rfl⟩; cases remote)
+        | exact .next ‹call "Read" _ before = .ok (.ok _) _› ‹decode _ = .ok _›
+            ‹Response.push token snapshot extent selected _ _ = .ok _›
+            (ih ‹(loop extent _ fuel _).run _ = .ok (.error err) after›)
+
+end
 
 /-- A local adapter refusal also preserves the accepted Read prefix. -/
 public theorem readPlan_callError (remote : CallError err)

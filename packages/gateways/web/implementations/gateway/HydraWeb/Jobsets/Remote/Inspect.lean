@@ -196,23 +196,29 @@ publication supplies its own path independently of historical success. -/
     (localWork.bind (·.result)) (.native result publication)
   return ⟨intent, key, build, member⟩
 
-@[expose, reducible] def readScheduledRun (routes : Array RemoteEvaluator) (reconstructionBytes : Nat)
-    (scheduled : NamedQueue.Gateway) (observer : Option NamedPublication.Observer)
-    (accounts : Std.Mutex (Std.HashMap Scope AccountingCache)) (recovery : Recovery)
-    (observed : Option RunObservation) (receipt : DurableReceipt) :
+@[expose, reducible] def classifyScheduled
+    (found : Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationRead)) :
+    Option NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationStatus ×
+      Option (Terminal EvaluationOutcome × DurableEvaluator.Session ByteArray) :=
+  match found with
+  | none => (none, #[], ⟨.pending, some "Awaiting an evaluator grant"⟩, none)
+  | some (winner, rows, result) =>
+    let (evaluation, marker) := classifyEvaluation result
+    (some winner, rows, evaluation, marker)
+
+@[expose, reducible] def finishRun (accounts : Std.Mutex (Std.HashMap Scope AccountingCache))
+    (recovery : Recovery) (receipt : DurableReceipt) (grant : Option NamedQueue.EvaluationGrant)
+    (evaluation : EvaluationStatus)
+    (marker : Option (Terminal EvaluationOutcome × DurableEvaluator.Session ByteArray))
+    (observed : Option RunObservation) (selected : Array (SelectedIntent × Key))
+    (pending : Array NamedPublication.Pending) (observer : Option NamedPublication.Observer) :
     IO (DurableService.Displayed receipt) := do
-  let (grant, selected, evaluation, marker) ←
-    match ← RemoteEvaluator.inspect routes scheduled.evaluation receipt reconstructionBytes with
-    | none => pure (none, #[], ⟨.pending, some "Awaiting an evaluator grant"⟩, none)
-    | some (winner, rows, result) => pure (some winner, rows, classifyEvaluation result)
   let sharded := receipt.binding.producer.shards.isSome
   let evaluation := if sharded && evaluation.status == .pending then
     { evaluation with message := (observed.bind (·.message)).or evaluation.message }
   else evaluation
-  let started ← IO.monoMsNow
-  let pending ← selected.mapM fun (intent, key) =>
-    scheduledBuild scheduled observer started intent key (grant.map (receipt, ·))
-  let accounting ← if sharded then
+  let calcAccounting : IO DurableEvaluator.Accounting :=
+    if sharded then
       pure (if evaluation.status == .succeeded || evaluation.status == .failed then .accounted
         else .pending evaluation.message)
     else match marker, observed.bind (·.reportConflict) with
@@ -220,6 +226,7 @@ publication supplies its own path independently of historical success. -/
       | some (terminal, session), none =>
         readAccounting accounts recovery receipt grant session terminal selected
       | none, message => pure (.pending message)
+  let accounting ← calcAccounting
   -- All primary observations precede the separate page budget for diagnostics.
   let deadline := (← IO.monoMsNow) + 1000
   let builds ← pending.mapM fun row => row.finish deadline
@@ -227,6 +234,41 @@ publication supplies its own path independently of historical success. -/
     | none => pure builds
     | some o => NamedPublication.enrich o.deadlineMs pending builds
   return displayRun receipt evaluation builds accounting (observed.bind (·.message))
+
+@[expose, reducible] def readScheduledRun (routes : Array RemoteEvaluator) (reconstructionBytes : Nat)
+    (scheduled : NamedQueue.Gateway) (observer : Option NamedPublication.Observer)
+    (accounts : Std.Mutex (Std.HashMap Scope AccountingCache)) (recovery : Recovery)
+    (observed : Option RunObservation) (receipt : DurableReceipt) :
+    IO (DurableService.Displayed receipt) := do
+  let found ← RemoteEvaluator.inspect routes scheduled.evaluation receipt reconstructionBytes
+  let (grant, selected, evaluation, marker) ← pure (classifyScheduled found)
+  let started ← IO.monoMsNow
+  let pending ← selected.mapM fun (intent, key) =>
+    scheduledBuild scheduled observer started intent key (grant.map (receipt, ·))
+  finishRun accounts recovery receipt grant evaluation marker observed selected pending observer
+
+@[expose, reducible] def readUnscheduledPending (service : RemoteService)
+    (observed : Option RunObservation) (receipt : DurableReceipt)
+    (selected : Array (SelectedIntent × Key)) (started : Nat)
+    (grant : Option NamedQueue.EvaluationGrant) : IO (Array NamedPublication.Pending) :=
+  match service.stores.reservedPublication with
+  | none => match service.scheduled, service.stores.worker with
+    | none, some worker => do
+      let rows ← selected.mapM (readNative worker observed)
+      let withheld ← NativeFamily.unavailable worker.destination receipt.binding.selections rows
+      pure (rows.map fun row => { finish := fun _ => pure (NativeFamily.display withheld row.build) })
+    | _, _ => selected.mapM fun (intent, key) =>
+      service.readBuild observed started intent key (grant.map (receipt, ·))
+  | some reserved => do
+    let (_, store) ← service.dispatcher
+    let requests ← selected.mapM fun (intent, key) => do
+      let evidence ← WorkEvidence.decode intent
+      let localWork := observed.bind (fun run => run.builds[buildKey key]?)
+      return ({
+        key, work := sharedWork store intent evidence, outputs := evidence.outputs
+        active := localWork.any (·.active), cached := localWork.bind (·.result) } : Publication.Request)
+    let builds ← reserved.destination.readSelected reserved.pool receipt.binding.selections requests
+    pure (builds.map fun build => { finish := fun _ => pure build })
 
 @[expose] public def RemoteService.readRun (service : RemoteService) (receipt : DurableReceipt) :
     IO (DurableService.Displayed receipt) := do
@@ -238,56 +280,19 @@ publication supplies its own path independently of historical success. -/
     readScheduledRun routes service.remote.reconstructionBytes scheduled service.namedPublication
       service.accounting service.recovery observed receipt
   | _, _ =>
-    let (grant, scheduledRows, evaluation, marker) ← match service.scheduled with
-      | none => do pure (none, #[], ← service.evaluation receipt)
-      | some scheduled => do
+    let (grant, selected, evaluation, marker) ← match service.scheduled with
+      | none => do
+        let (evaluation, marker) ← service.evaluation receipt
+        let selected := (← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt)
+        pure (none, selected, evaluation, marker)
+      | some scheduled =>
         let routes := service.remote.evaluator.toList.toArray ++ service.remote.retainedEvaluators
-        match ← RemoteEvaluator.inspect routes scheduled.evaluation receipt service.remote.reconstructionBytes with
-        | none => pure (none, #[], ⟨.pending, some "Awaiting an evaluator grant"⟩, none)
-        | some (winner, rows, result) => pure (some winner, rows, classifyEvaluation result)
-    let sharded := receipt.binding.producer.shards.isSome
-    let evaluation := if sharded && evaluation.status == .pending then
-      { evaluation with message := (observed.bind (·.message)).or evaluation.message }
-    else evaluation
-    let selected ← match service.scheduled with
-      | some _ => pure scheduledRows
-      | none => pure ((← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt))
+        let found ← RemoteEvaluator.inspect routes scheduled.evaluation receipt service.remote.reconstructionBytes
+        pure (classifyScheduled found)
     let started ← IO.monoMsNow
-    let pending ← match service.stores.reservedPublication with
-      | none => match service.scheduled, service.stores.worker with
-        | none, some worker => do
-          let rows ← selected.mapM (readNative worker observed)
-          let withheld ← NativeFamily.unavailable worker.destination receipt.binding.selections rows
-          pure (rows.map fun row => { finish := fun _ => pure (NativeFamily.display withheld row.build) })
-        | _, _ => selected.mapM fun (intent, key) =>
-          service.readBuild observed started intent key (grant.map (receipt, ·))
-      | some reserved => do
-        let (_, store) ← service.dispatcher
-        let requests ← selected.mapM fun (intent, key) => do
-          let evidence ← WorkEvidence.decode intent
-          let localWork := observed.bind (fun run => run.builds[buildKey key]?)
-          return ({
-            key, work := sharedWork store intent evidence, outputs := evidence.outputs
-            active := localWork.any (·.active), cached := localWork.bind (·.result) } : Publication.Request)
-        let builds ← reserved.destination.readSelected reserved.pool receipt.binding.selections requests
-        pure (builds.map fun build => { finish := fun _ => pure build })
-    let accounting ← if sharded then
-        pure (if evaluation.status == .succeeded || evaluation.status == .failed then .accounted
-          else .pending evaluation.message)
-      else match marker, observed.bind (·.reportConflict) with
-        | some _, some message => pure (.rejected message)
-        | some (terminal, session), none =>
-          readAccounting service.accounting service.recovery receipt grant session terminal selected
-        | none, message => pure (.pending message)
-    -- All primary observations precede the separate page budget for diagnostics.
-    let deadline := (← IO.monoMsNow) + 1000
-    let builds ← pending.mapM fun row => row.finish deadline
-    let builds ← match service.scheduled with
-      | none => pure builds
-      | some _ => match service.namedPublication with
-        | none => pure builds
-        | some observer => NamedPublication.enrich observer.deadlineMs pending builds
-    return displayRun receipt evaluation builds accounting (observed.bind (·.message))
+    let pending ← readUnscheduledPending service observed receipt selected started grant
+    finishRun service.accounting service.recovery receipt grant evaluation marker observed selected
+      pending (service.scheduled.bind fun _ => service.namedPublication)
 
 -- A retained run link allows an explicit detail read without probing
 -- every worker or evaluator to serve the overview.

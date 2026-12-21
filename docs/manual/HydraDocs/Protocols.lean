@@ -19,7 +19,6 @@ import HydraRegistryLaws.ReconciliationTrace
 import HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import HydraQueueSQLiteLaws.ReportMaterialization.Streaming.Pass
-import HydraQueueSQLiteLaws.ReportMaterialization.Streaming.Replay
 import HydraAdmission.ReservationGrantTrace
 import HydraWorker.WorkerDispatch
 import HydraQueueLaws.WorkerDispatch.Projected

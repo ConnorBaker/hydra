@@ -70,20 +70,14 @@ public theorem closed (same : p.Shared)
     ∀ a x, ¬p.inserted a i x := by
   have path : Relation.ReflTransGen Step (p.ledger cut) (p.ledger i) := by
     induction i, later using Nat.le_induction with
-    | base => exact .refl
-    | succ k _ prior => exact prior.trans (p.steps k)
+    | base => exact .refl | succ k _ prior => exact prior.trans (p.steps k)
   have fixed := retained path seen
-  refine ⟨fixed, ?_⟩
-  intro a x inserted
-  have dispatch := p.pending a i x inserted
-  rw [same a i x inserted] at dispatch
+  refine ⟨fixed, fun a x inserted => ?_⟩
+  have dispatch := same a i x inserted ▸ p.pending a i x inserted
   have pending := (p.ledger i).authority.pending_dispatch_authority h.key dispatch
-  have status := (p.ledger i).read_status h.key
-  rw [fixed] at status
-  change Completion.Observation.terminal .succeeded =
-    ((p.ledger i).authority.authority h.key).observe at status
-  rw [pending] at status
-  cases status
+  have status := (p.ledger i).read_status h.key; rw [fixed] at status
+  change Completion.Observation.terminal .succeeded = ((p.ledger i).authority.authority h.key).observe at status
+  rw [pending] at status; cases status
 
 /-- A delayed acknowledgement can still precede a start. That action uses
 an earlier permission and contributes no new independent occurrence. -/
@@ -91,9 +85,7 @@ public theorem fenced (same : p.Shared)
     (seen : (p.ledger cut).read h.key = .terminal (.succeeded bytes)) :
     NoNewOutstanding p.actual Set.univ cut := by
   rintro i later x ⟨_, live | right⟩
-  · by_cases old : x ∈ (p.actual i).live
-    · exact .inl old
-    · exact .inr (p.starts i x live old)
+  · by_cases old : x ∈ (p.actual i).live <;> [exact .inl old; exact .inr (p.starts i x live old)]
   · by_cases old : x ∈ (p.actual i).permissions
     · exact .inr old
     obtain ⟨a, fresh⟩ := p.issued i x right old
@@ -112,12 +104,9 @@ public theorem quiet {effect : Nat} {scope : Fin 2 → Set Run} {times : Fin 2 �
     (fence : NoNewOutstanding p.actual Set.univ cut)
     (drained : p.Drained cut effect scope times) : (p.actual effect).outstanding = ∅ := by
   obtain ⟨covers, samples⟩ := drained
-  refine quiet_of_closed_routes p.actual scope times effect (fun a => (samples a).2.1)
-    ?_ (fun a => (samples a).2.2) ?_
-  · intro a i later x member
-    exact fence i ((samples a).1.trans later) ⟨trivial, member.2⟩
-  · intro x _
-    exact Set.mem_iUnion.mpr (covers x)
+  exact quiet_of_closed_routes p.actual scope times effect (fun a => (samples a).2.1)
+    (fun a i later _ m => fence i ((samples a).1.trans later) ⟨trivial, m.2⟩)
+    (fun a => (samples a).2.2) (fun x _ => Set.mem_iUnion.mpr (covers x))
 
 end Aliases
 
@@ -135,10 +124,8 @@ public theorem Installed.accepted_fence {w : Installed} {route h expected actual
         ∀ effect scope times, p.Drained cut effect scope times → (p.actual effect).outstanding = ∅ := by
   obtain ⟨routeEq, _, _, _, _, _, _, terminal, _, _, _, _, done, rfl⟩ := Installed.accepted ok
   obtain ⟨agrees, joined, _, _, _, _, _, _, a, b, _, _, _, _, _, _, _, read⟩ := completed done
-  refine ⟨routeEq, agrees, terminal, a, b, joined, rfl, read, ?_⟩
-  intro cut atRead
-  have fence := p.fenced same (atRead _ read)
-  exact ⟨fence, fun _ _ _ => p.quiet fence⟩
+  exact ⟨routeEq, agrees, terminal, a, b, joined, rfl, read, fun _ atRead =>
+    let fence := p.fenced same (atRead _ read); ⟨fence, fun _ _ _ => p.quiet fence⟩⟩
 
 namespace Aliases
 
@@ -156,8 +143,7 @@ private def successful : Ledger :=
 
 private def earlier : Aliases Bool first where
   ledger i := if i < 2 then pendingLedger else successful
-  steps i := by
-    match i with
+  steps i := by match i with
     | 0 => exact .refl
     | 1 => exact .single (.resolve pendingLedger first.key 0 0 (.succeeded .empty))
     | _ + 2 => simp [show ∀ n : Nat, ¬n + 2 < 2 by omega]; exact .refl
@@ -165,18 +151,8 @@ private def earlier : Aliases Bool first where
   inserted a i x := a = 0 ∧ i = 0 ∧ x = true
   pending := by rintro _ _ _ ⟨rfl, rfl, rfl⟩; rfl
   actual i := ⟨{x | x = true ∧ i = 3}, {x | x = true ∧ (i = 1 ∨ i = 2)}⟩
-  issued := by
-    intro i x current prior
-    change x = true ∧ (i + 1 = 1 ∨ i + 1 = 2) at current
-    change ¬(x = true ∧ (i = 1 ∨ i = 2)) at prior
-    obtain ⟨rfl, times⟩ := current
-    have absent : ¬(i = 1 ∨ i = 2) := fun eq => prior ⟨rfl, eq⟩
-    have zero : i = 0 := by omega
-    exact ⟨0, rfl, zero, rfl⟩
-  starts := by
-    intro i x live _
-    change x = true ∧ i + 1 = 3 at live
-    exact ⟨live.1, Or.inr (by omega)⟩
+  issued := by rintro i x ⟨rfl, _⟩ prior; have : ¬(i = 1 ∨ i = 2) := fun eq => prior ⟨rfl, eq⟩; exact ⟨0, rfl, by omega, rfl⟩
+  starts := by rintro i x ⟨h1, h2⟩ _; exact ⟨h1, Or.inr (by omega)⟩
 
 /-- A claim is inserted before a synthetic terminal decision. The reply
 may arrive late and the old permission can become live. A different key
@@ -201,11 +177,8 @@ public theorem missed_scope :
       (∀ a, scope a ∩ (p.actual (2 + a.val)).outstanding = ∅) ∧
       true ∈ (p.actual 3).live := by
   have same : earlier.Shared := fun _ _ _ _ => rfl
-  refine ⟨first, earlier, fun _ => {false}, same, rfl,
-    earlier.fenced same (bytes := .empty) rfl, ?_, rfl, rfl⟩
-  intro a
-  ext x
-  cases x <;> simp [earlier, Inventory.outstanding]
+  refine ⟨first, earlier, fun _ => {false}, same, rfl, earlier.fenced same (bytes := .empty) rfl, fun a => ?_, rfl, rfl⟩
+  ext x; cases x <;> simp [earlier, Inventory.outstanding]
 
 private def copied : Aliases Unit first where
   ledger _ := successful
@@ -214,10 +187,7 @@ private def copied : Aliases Unit first where
   inserted a i _ := a = 1 ∧ i = 0
   pending := by rintro _ _ _ ⟨rfl, rfl⟩; rfl
   actual i := ⟨∅, {_run | 0 < i}⟩
-  issued := by
-    intro i x _ prior
-    change ¬0 < i at prior
-    exact ⟨1, rfl, by omega⟩
+  issued := by intro i x _ prior; change ¬0 < i at prior; exact ⟨1, rfl, by omega⟩
   starts := by intro _ _ h; cases h
 
 /-- A second listener on a writable pre-commit copy can issue the same
@@ -227,16 +197,10 @@ public theorem copied_writer :
       (p.ledger 0).read h.key = .terminal (.succeeded .empty) ∧
       (p.actual 0).outstanding = ∅ ∧ p.inserted 1 0 () ∧
       ¬p.Shared ∧ ¬NoNewOutstanding p.actual Set.univ 0 := by
-  have fail : ¬NoNewOutstanding copied.actual Set.univ 0 := by
-    intro fence
-    have old := fence 0 le_rfl
-      (show () ∈ Set.univ ∩ (copied.actual 1).outstanding from ⟨trivial, .inr (Nat.zero_lt_succ 0)⟩)
-    rcases old with old | old
-    · cases old
-    · exact (Nat.lt_irrefl 0) old
-  refine ⟨first, copied, rfl, ?_, ⟨rfl, rfl⟩,
+  have fail : ¬NoNewOutstanding copied.actual Set.univ 0 := fun fence => by
+    rcases fence 0 le_rfl (show () ∈ Set.univ ∩ (copied.actual 1).outstanding from ⟨trivial, .inr (Nat.zero_lt_succ 0)⟩) with h | h <;> cases h
+  exact ⟨first, copied, rfl, by simp [copied, Inventory.outstanding], ⟨rfl, rfl⟩,
     fun same => fail (copied.fenced same (bytes := .empty) rfl), fail⟩
-  simp [copied, Inventory.outstanding]
 
 end Aliases
 

@@ -1,7 +1,7 @@
 module
 
 public import HydraSystemLaws.Queue.NamedRealizationConsumer.Poll
-public import HydraQueueSQLiteLaws.NamedRealizationConsumer.Selected
+public import HydraQueueSQLiteLaws.NamedRealizationConsumer
 public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
 public import HydraCompletionApi.ReservedGrant
 public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Cold
@@ -10,7 +10,7 @@ public import HydraFoundationProof.WP
 import all HydraCompletionApi.ReservedGrant
 import all HydraCompletionApi.Reservation
 import all HydraSystemLaws.Queue.NamedRealizationConsumer.Poll
-import all HydraQueueSQLiteLaws.NamedRealizationConsumer.SQLiteProjection
+import all HydraQueueSQLiteLaws.NamedRealizationConsumer
 import all HydraQueueNixLaws.NamedRealizationConsumer.Replay
 import all HydraQueue.NamedRealizationConsumer
 import all HydraQueueLaws.WorkerDispatch.Projected

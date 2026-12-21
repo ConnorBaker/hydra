@@ -114,12 +114,6 @@ public theorem WindowCursorM.trace_no_marker {α : Type}
   simp [WindowCursorM.withPageM, StateT.run, StateT.bind,
     Except.bind, Except.pure, bind, pure, List.append_assoc]
 
-private theorem stateT_id_bind {σ α β : Type} (x : StateT σ Id α) (f : α → StateT σ Id β)
-    (s : σ) : (x >>= f) s = f (x s).1 (x s).2 := rfl
-
-private theorem stateT_id_discard {σ α : Type} (x : StateT σ Id α) (s : σ) :
-    (discard x) s = ((), (x s).2) := rfl
-
 /-- Pagination with a marker runs `observe`, `read`, `visit`, `advance`, and
 `finish` in exact order. -/
 public theorem WindowCursorM.trace_with_marker {α : Type}
@@ -132,7 +126,8 @@ public theorem WindowCursorM.trace_with_marker {α : Type}
       (fun rs k t =>
         k (fun t'' => ((), t'' ++ [.finish])) (t ++ [.visit rs]))).run tr =
       ((), tr ++ [.observe after, .read after rows (some token), .visit rows, .advance token, .finish]) := by
-  simp [WindowCursorM.withPageM, StateT.run, stateT_id_bind, stateT_id_discard, List.append_assoc]
+  simp [WindowCursorM.withPageM, StateT.run, StateT.bind, StateT.map,
+    bind, pure, discard, Functor.mapConst, List.append_assoc]
 
 /-- A failing `read` aborts pagination before `visit` or `advance`. -/
 public theorem WindowCursorM.trace_read_error {α : Type}

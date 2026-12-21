@@ -30,12 +30,9 @@ public theorem initial_slot (receipt : DurableReceipt) (geometry : ShardPlanner.
     lt_trans (lt_of_le_of_lt chunk.isLt geometry.fitsUInt32) (by decide : UInt32.size < UInt64.size)
   have number : (producerAttempt receipt geometry chunk).number.toNat = chunk.val + 1 :=
     UInt64.toNat_ofNatLT
-  refine ⟨?_, ?_, number, ?_⟩
-  · simp [Replacement.attempt, Replacement.initial_attemptNumber, fits, producerAttempt]
-  · simp [producerAttempt, UInt64.ofNatLT_eq_ofNat, Nat.toUInt64_eq]
-  · intro zero
-    rw [zero] at number
-    simp at number
+  exact ⟨by simp [Replacement.attempt, Replacement.initial_attemptNumber, fits, producerAttempt],
+    by simp [producerAttempt, UInt64.ofNatLT_eq_ofNat, Nat.toUInt64_eq],
+    number, fun zero => by simp [zero] at number⟩
 
 variable {a : Allocation} {history : List Command} {scope : Scope} {token : String}
     {run : Run ByteArray ByteArray} {receipt : DurableReceipt}
@@ -57,16 +54,10 @@ public theorem same_child {b : Allocation} {later : List Command} {scope' : Scop
     (equal : producerAttempt receipt left i = producerAttempt receipt' right j) :
     owner = other ∧ scopeBytes scope = scopeBytes scope' ∧ token = token' ∧ run = run' ∧ i.val = j.val := by
   have invocation : run.attempt.invocation = run'.attempt.invocation := by
-    rw [← decoded.attempt, ← decoded'.attempt]
-    have same := congrArg Attempt.invocation equal
-    exact same
+    rw [← decoded.attempt, ← decoded'.attempt]; have same := congrArg Attempt.invocation equal; exact same
   obtain ⟨same, address, registration⟩ := same_invocation reserved reserved' lineage one two invocation
   obtain ⟨scopes, tokens⟩ := Prod.mk.inj address
-  have matching : token = token' := by
-    cases token
-    cases token'
-    cases tokens
-    rfl
+  have matching : token = token' := by cases token; cases token'; cases tokens; rfl
   have slot := (initial_slot receipt left i).2.2.1
   rw [equal, (initial_slot receipt' right j).2.2.1] at slot
   exact ⟨same, scopes, matching, registration, Nat.succ.inj slot.symm⟩
@@ -91,8 +82,7 @@ public theorem recover_registration
       .ok ((recover a view).history (scopeBytes scope, token.toUTF8)) v) :
     replacement.register scope token force u = .ok (.accepted receipt true) v := by
   obtain ⟨run, recorded, decoded⟩ := register_recorded uses accepted
-  have visible := (protected_retry (stored run recorded) protectedCalls steps served run.binding).1
-  rw [visible] at lookup
+  rw [(protected_retry (stored run recorded) protectedCalls steps served run.binding).1] at lookup
   exact register_retained valid (retained_of_lookup attached lookup recorded.1 decoded)
 
 end Hydra.Web.Jobsets.Sharded

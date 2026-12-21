@@ -281,11 +281,10 @@ public theorem attemptBindings {reader : Option Reader} {id selection step : Str
   cases done.symm.trans (catchOk returned _)
   refine ⟨position, answer, t, seen, code, body, wire, ?_, localTrace, globalTrace⟩
   intro successful
-  cases answer with
-  | unsupported => rw [code] at successful; cases successful
-  | unavailable => rw [code] at successful; cases successful
-  | found rows =>
-    obtain ⟨port, mounted, read⟩ := Attempt.Bindings.found seen
+  rcases answer with _ | _ | rows <;> rw [code] at successful
+  · cases successful
+  · cases successful
+  · obtain ⟨port, mounted, read⟩ := Attempt.Bindings.found seen
     exact ⟨rows, port, mounted, rfl, read⟩
 
 end AttemptBindings

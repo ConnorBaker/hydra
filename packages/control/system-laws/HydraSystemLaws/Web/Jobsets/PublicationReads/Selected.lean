@@ -2,7 +2,7 @@ module
 
 public import HydraWeb.Jobsets.SelectedPublication
 public import HydraWebGatewayLaws.Jobsets.SelectedPublication
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
+public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraWebGatewayLaws.Jobsets.PublicationReads.History
 public import HydraWeb.Jobsets.NamedResult
 public import HydraWebGatewayLaws.Http.Historical
@@ -24,7 +24,6 @@ import all HydraStore.Retention
 import HydraStoreNixLaws.Retention
 import HydraWebGatewayLaws.Jobsets.Verdict
 import all HydraEvaluationLaws.Execution.JobPublication
-import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
 
 /-! Relate the reserved gateway's displayed paths to the joint receiving
 read, historical GET responses, and browser submissions. -/

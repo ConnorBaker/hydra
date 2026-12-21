@@ -8,7 +8,7 @@ public import HydraWebGatewayLaws.Http.StdHttpBridge
 public import HydraQueueLaws.Registry.RealizationInventory
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.NamedDelivery.Grpc
-public import HydraSystemLaws.Store.PublicationRefinement.Joint.Interval
+public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraQueueSQLiteLaws.NamedEvaluationConsumer.Service
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.History
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
@@ -38,7 +38,7 @@ import all HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 import all HydraEvaluationApi.Journal
 import all HydraSystemLaws.Delivery.NamedDelivery.Publication
 import all HydraSystemLaws.Delivery.NamedDelivery.Grpc
-import all HydraSystemLaws.Store.PublicationRefinement.Joint.Retention
+import all HydraSystemLaws.Store.PublicationRefinement.Joint
 
 namespace Hydra.Web.Jobsets.NamedPublication
 
@@ -347,12 +347,12 @@ private theorem origin {shown : DurableService.Displayed run}
         ∃ grant selected entry v, gateway.evaluation run u = .ok (some (grant, selected)) v ∧
           selected[index]? = some entry ∧ Witness gateway observer run grant entry build pub := by
   unfold Hydra.Web.Jobsets.RemoteService.readRun at read
-  simp only [queue, installed, ordinary] at read
+  simp only [queue, installed, ordinary, Hydra.Web.Jobsets.readScheduledRun,
+    Hydra.Web.Jobsets.classifyScheduled, Hydra.Web.Jobsets.finishRun, pure_bind] at read
   obtain ⟨observed, u, _, read⟩ := EIO.bind_ok read
   refine ⟨u, fun index build pub row published => ?_⟩
   obtain ⟨found, v, inspected, h⟩ := EIO.bind_ok read
   rcases found with _ | ⟨grant, rows, result⟩
-  all_goals simp only [pure_bind] at h
   all_goals
     obtain ⟨started, a, clock, h⟩ := EIO.bind_ok h
     obtain ⟨pending, b, first, h⟩ := EIO.bind_ok h
@@ -363,6 +363,7 @@ private theorem origin {shown : DurableService.Displayed run}
       cases conflict : observed.bind RunObservation.reportConflict
       all_goals rw [conflict] at h
   all_goals split at h
+  all_goals simp only [pure_bind] at h
   case' some.some.none.isFalse => obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
   all_goals
     obtain ⟨_, _, _, h⟩ := EIO.bind_ok h; obtain ⟨_, _, second, h⟩ := EIO.bind_ok h
@@ -370,7 +371,7 @@ private theorem origin {shown : DurableService.Displayed run}
     obtain ⟨raw, original, receipt⟩ := enriched third row published
     obtain ⟨p, _, _, deferred, finished⟩ := before second original
     obtain ⟨⟨intent, key⟩, _, _, entry, checked⟩ := before first deferred
-    try simp at entry
+    simp at entry
   all_goals
     unfold RemoteEvaluator.inspect at inspected
     obtain ⟨_ | ⟨g, items⟩, _, granted, inspected⟩ := EIO.bind_ok inspected

@@ -34,7 +34,7 @@ public theorem read_confirmed {cap : Capability} {sqlite db : System.FilePath} {
         attempt := run.attempt.number, citation, evidence, winner := r.handle, receiver := cap.receiver
         workerPath := some r.evidence.outputPath, registration := some raw } c = ⟨.observed root, t⟩ ∧
       root.path = r.evidence.outputPath ∧ pub = ⟨cap.receiver, true, none⟩ := by
-  open Hydra.WP in
+  open Hydra.WP Std.WP in
   have ok : observe cap sqlite db cfg lineage.identity scope run grant intent q r deadline s =
       .ok (some pub) t := by
     change ((fun e : Except IO.Error (Option Jobset.Publication) => e.toOption.join) <$>
@@ -44,33 +44,21 @@ public theorem read_confirmed {cap : Capability} {sqlite db : System.FilePath} {
     cases hobs : observe cap sqlite db cfg lineage.identity scope run grant intent q r deadline s with
     | error => rw [hobs] at success; cases success
     | ok v => rw [hobs] at success; cases v <;> cases success; rfl
-  unfold observe at ok
-  obtain ⟨⟨⟩, _, h1, ok⟩ := OptionT.bind_some ok
-  obtain ⟨_, rfl⟩ := OptionT.guard_some h1
-  obtain ⟨raw, a, hread, ok⟩ := OptionT.bind_some ok
-  obtain ⟨⟨citation, evidence, reg⟩, b, hmatched, ok⟩ := OptionT.bind_some ok
-  obtain ⟨⟨⟩, _, hsame, ok⟩ := OptionT.bind_some ok
-  obtain ⟨same, rfl⟩ := OptionT.guard_some hsame
-  obtain ⟨⟨drv, outputs⟩, _, hcited, ok⟩ := OptionT.bind_some ok
-  obtain ⟨⟨⟩, _, hchecked, ok⟩ := OptionT.bind_some ok
-  obtain ⟨checked, rfl⟩ := OptionT.guard_some hchecked
-  obtain ⟨clock, c, htick, ok⟩ := OptionT.bind_some ok
-  obtain ⟨⟨⟩, _, htime, ok⟩ := OptionT.bind_some ok
-  obtain ⟨timeLeft, rfl⟩ := OptionT.guard_some htime
-  obtain ⟨answer, _, hgot, ok⟩ := OptionT.bind_some ok
-  cases answer with
-  | observed root =>
-    obtain ⟨⟨⟩, _, hhpath, ok⟩ := OptionT.bind_some ok
-    obtain ⟨hpath, rfl⟩ := OptionT.guard_some hhpath
-    obtain ⟨hok, rfl⟩ := EIO.pure_ok ok
-    cases hok
-    simp only [Bool.and_eq_true, beq_iff_eq] at checked
-    obtain ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, request⟩, generation⟩, _⟩, _⟩, _⟩ := checked
-    obtain ⟨citationOk, rfl⟩ := IO.ofExcept_ok (OptionT.lift_some hcited)
-    exact ⟨_, _, _, _, _, _, c, clock, root, OptionT.lift_some hread, OptionT.lift_some hmatched,
-      same, citationOk, request, generation, EIO.lift_BaseIO_ok (OptionT.lift_some htick),
-      Nat.pos_of_ne_zero (by simpa [bne_iff_ne] using timeLeft),
-      EIO.lift_BaseIO_ok (OptionT.lift_some hgot), eq_of_beq hpath, rfl⟩
-  | _ => exact (OptionT.fail_EIO_some_absurd ok).elim
+  apply Triple.of_OptionT_some ok
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · obtain ⟨_, hw1⟩ := OptionT.guard_some ‹OptionT.run (guard (f := OptionT (EIO IO.Error)) _) s = _›
+    obtain ⟨h2, hw2⟩ := OptionT.guard_some ‹OptionT.run (guard (f := OptionT (EIO IO.Error)) ((_ == raw) = true)) _ = _›
+    obtain ⟨h3, hw3⟩ := OptionT.guard_some ‹OptionT.run (guard (f := OptionT (EIO IO.Error)) ((_ && citation.offers.contains _ = true))) _ = _›
+    obtain ⟨h4, hw4⟩ := OptionT.guard_some ‹OptionT.run (guard (f := OptionT (EIO IO.Error)) ((remaining != 0) = true)) _ = _›
+    obtain ⟨h5, hw5⟩ := OptionT.guard_some ‹OptionT.run (guard (f := OptionT (EIO IO.Error)) ((_ == r.evidence.outputPath) = true)) _ = _›
+    simp only [OptionT.lift_some_iff, Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at *
+    obtain ⟨hcit_ok, hwcit⟩ := IO.ofExcept_ok
+      ‹IO.ofExcept (NamedQueue.citedReport run grant.authority grant.operation grant.assignment _) _ = _›
+    subst hw1; subst hw2; subst hwcit; subst hw3; subst hw4; subst hw5
+    rcases h3 with ⟨⟨⟨⟨⟨⟨rfl, rfl⟩, hcr⟩, hcg⟩, _⟩, _⟩, _⟩
+    exact ⟨_, _, _, _, _, _, _, _, _, ‹registration _ _ _ _ = _›,
+      ‹NamedDelivery.SQLite.Registration.read _ _ _ _ _ _ _ _ _ _ _ _ _ = _›, h2, hcit_ok,
+      hcr, hcg, ‹IO.monoMsNow _ = _›, Nat.pos_of_ne_zero h4, ‹cap.reader _ _ _ = _›, h5, trivial⟩
+  · exfalso; exact OptionT.fail_EIO_some_absurd ‹_›
 
 end Hydra.Web.Jobsets.NamedPublication

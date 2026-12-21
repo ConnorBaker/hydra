@@ -6,7 +6,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Group
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Group
+import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Roster
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue

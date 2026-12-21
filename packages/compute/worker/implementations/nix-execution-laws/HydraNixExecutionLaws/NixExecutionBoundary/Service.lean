@@ -16,6 +16,7 @@ manager honesty and lasting quiescence need separate deployment evidence. -/
 namespace Hydra.Agent.NixExecutionBoundary
 
 open Lean Hydra.Agent.ExecutionBoundary Hydra.WP Std.WP
+open scoped Hydra.WP
 
 /-- Invoke the configured service manager in wait mode for the whole group. -/
 @[expose] public def buildService (manager helper : System.FilePath) (unit : String)
@@ -102,8 +103,7 @@ public theorem buildCommand_child {nix : System.FilePath} {unit installable : St
     nix.isAbsolute ∧ (∀ path ∈ link, path.isAbsolute) ∧ ∃ child,
       IO.Process.output (localBuild nix installable mode link) none s = .ok child t ∧
       observed = ⟨unit, child.exitCode.toNat, child.stdout⟩ := by
-  set_option experimental.vcgen true in
-  (apply Triple.of_ok run; unfold buildCommand; vcgen) <;> simp_all <;>
+  set_option experimental.vcgen true in (apply Triple.of_ok run; unfold buildCommand; vcgen) <;> simp_all <;>
     exact ⟨_, by cases mode <;> simpa [localBuild, buildOptions] using ‹IO.Process.output _ _ _ = _›, ‹_ = observed›.symm⟩
 
 /-- The deployment links a manager interval to the actual selected helper
@@ -126,9 +126,7 @@ public theorem ManagerReply.child {config : ExecutionConfig Ledger} {unit instal
       observed = ⟨unit, child.exitCode.toNat, child.stdout⟩ := by
   obtain ⟨output, selected, run, zero, decoded, _⟩ := manager
   obtain ⟨a, b, action, paired, chosen, returned⟩ := supplies output run zero decoded
-  rw [selected] at chosen
-  cases chosen
-  obtain ⟨child, call, result⟩ := (buildCommand_child returned).2.2
+  cases selected ▸ chosen; obtain ⟨child, call, result⟩ := (buildCommand_child returned).2.2
   exact ⟨a, b, child, paired, call, result⟩
 
 public theorem manager_reply {manager : ProcessManager} {config : ExecutionConfig Ledger} {identity : Recovery.ExecutionIdentity} {installable : String} {mode : BuildMode}
@@ -138,7 +136,7 @@ public theorem manager_reply {manager : ProcessManager} {config : ExecutionConfi
       observed s t manager := by
   set_option experimental.vcgen true in
   (apply Triple.of_ok ok; unfold ExecutionConfig.joinBuild ExecutionConfig.runService; vcgen); simp_all
-  refine ⟨_, ?_, by cases manager <;> exact ‹_›, ‹_›, ‹_›, ‹_ ∧ _›.1, ‹_ ∧ _›.2⟩
+  refine ⟨_, ?_, by cases manager <;> exact ‹_›, ‹_›, ‹_›, by assumption⟩
   cases mode <;> cases link <;> simp [buildArguments, buildHelper?]
 
 private def handed [FromJson Ledger] (json : Json) (handoff : Handoff Ledger) : Prop :=
@@ -181,10 +179,10 @@ public theorem ClaimRead.sqlite {executable database binding origin claim s t re
     (read : ClaimRead (.sqlite executable database) binding origin claim s t remote rooted) :
     ∃ u, (LaunchLedger.sqlite executable database).readClaim
       ⟨binding.key, binding.dispatch⟩ origin u = .ok (some claim) t := by
-  obtain ⟨_, u, _, read⟩ := EIO.bind_ok (by exact read : (LaunchLedger.sqlite executable database).observeClaim ⟨binding.key, binding.dispatch⟩ origin s = _)
-  obtain ⟨_, _, got, done⟩ := EIO.bind_ok read
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok done; cases heq
-  exact ⟨u, got⟩
+  unfold ClaimRead LaunchLedger.observeWithReader LaunchLedger.observeClaim at read
+  simp only [LaunchLedger.routedObservation?] at read
+  set_option experimental.vcgen true in (apply Triple.of_ok read; clear read; vcgen)
+  cases ClaimObservation.observed.inj ‹ClaimObservation.observed _ = _›; subst_vars; exact ⟨_, ‹_›⟩
 
 /-- A remote observation checks the exact history, claimant and protection
 mode and calls the supplied reader with this dispatch and configured route. -/
@@ -195,16 +193,13 @@ public theorem ClaimRead.remote {history scope claimant host port timeoutMs bind
       rooted = true ∧ ∃ u, remote history scope claimant host port timeoutMs
         ⟨binding.key, binding.dispatch⟩ u = .ok (some claim) t := by
   set_option experimental.vcgen true in
-  (apply Triple.of_ok (P := id (origin = some ("hydra_resource_reserved", history) ∧
-      binding.dispatch.claimant = claimant ∧ rooted = true ∧
-      ∃ u, remote history scope claimant host port timeoutMs
-        ⟨binding.key, binding.dispatch⟩ u = .ok (some claim) t)) read
-   unfold LaunchLedger.observeWithReader observeNamed; vcgen)
-  · dsimp only [id]
+  (apply Triple.of_ok read; clear read; unfold LaunchLedger.observeWithReader observeNamed; vcgen) <;>
     simp only [Bool.and_eq_true, beq_iff_eq] at *
-    rcases ‹(_ ∧ _) ∧ _› with ⟨⟨rfl, rfl⟩, rfl⟩
-    cases ‹ClaimObservation.observed _ = _›; subst ‹_ = t›
-    exact ⟨rfl, rfl, rfl, _, ‹_›⟩
+  · exact (by assumption : (origin = _ ∧ _) ∧ _).1.1
+  · exact (by assumption : (_ ∧ binding.dispatch.claimant = _) ∧ _).1.2
+  · exact (by assumption : (_ ∧ _) ∧ rooted = true).2
+  · obtain ⟨rfl⟩ := ClaimObservation.observed.inj ‹ClaimObservation.observed _ = _›
+    subst ‹_ = t›; exact ⟨_, ‹_›⟩
 
 /-- Publish the exact binding at the resolved decision path and return
 from the staging cleanup before beginning the selected action. -/
@@ -232,8 +227,7 @@ public def BuildEntry (config : ExecutionConfig Ledger) (mode : BuildMode)
 The link can precede the return of the decision's staging cleanup. -/
 public theorem BuildEntry.linked {config : ExecutionConfig Ledger} {mode link u dir grant path k}
     (entry : BuildEntry config mode link u dir grant path k) : Linked dir grant path k := by
-  obtain ⟨_, _, _, _, _, _, won, _⟩ := entry
-  exact linked_of_decide won
+  let ⟨_, _, _, _, _, _, won, _⟩ := entry; exact linked_of_decide won
 
 /-- In a rooted invocation the derivation observation is followed by the
 actual reservation for this execution. Its return state is the manager's
@@ -282,13 +276,11 @@ public theorem BuildEntry.distinct_targets {Slot : Type}
     (retained : ∀ x m n, min i j < m → m ≤ n → n ≤ max i j →
       occupied m x → occupied n x) :
     a path ≠ b path' := by
-  obtain ⟨empty, filled⟩ := firstCut first.linked
-  obtain ⟨empty', filled'⟩ := secondCut second.linked
-  intro shared
-  rw [← shared] at empty' filled'
-  rcases Nat.lt_or_gt_of_ne separate with earlier | later
-  · exact empty' (retained _ (i + 1) j (by omega) earlier (by omega) filled)
-  · exact empty (retained _ (j + 1) i (by omega) later (by omega) filled')
+  obtain ⟨empty, filled⟩ := firstCut first.linked; obtain ⟨empty', filled'⟩ := secondCut second.linked
+  intro shared; rw [← shared] at empty' filled'
+  rcases Nat.lt_or_gt_of_ne separate with lt | gt
+  · exact empty' (retained _ (i + 1) j (by omega) lt (by omega) filled)
+  · exact empty (retained _ (j + 1) i (by omega) gt (by omega) filled')
 
 /-- The same decoded handoff, ledger pin, claim observation and local
 decision used for a completed execution. The terminal write targets the
@@ -325,25 +317,55 @@ public theorem ClaimedJoin.entry {request config dir binding report rooted b t r
       DecisionTarget dir binding g path k ∧ Linked dir binding path k ∧
       ∀ earlier q occupied i j, Observed earlier ⟨binding.key, binding.dispatch⟩ q →
         ¬ DecisionFence earlier ⟨binding.key, binding.dispatch⟩ q dir binding g occupied i j := by
-  obtain ⟨_, _, origin, claim, path, c, e, g, k, _, _, _, _, _, _, _, _,
-    pinned, observed, claimId, target, admitted, _⟩ := joined
-  refine ⟨origin, claim, path, c, e, g, k, pinned, observed, claimId, target, admitted, ?_⟩
-  rintro earlier q occupied i j ⟨_, previous, seen⟩ fence
-  exact fence.exclusive path k target admitted
-    (fence.retained previous path k seen target fence.ordered (fence.read previous seen))
+  obtain ⟨_, _, origin, claim, path, c, e, g, k, _, _, _, _, _, _, _, _, pinned, obs, id, tgt, adm, _⟩ := joined
+  refine ⟨origin, claim, path, c, e, g, k, pinned, obs, id, tgt, adm, fun _ _ _ _ _ ⟨_, prev, seen⟩ fence =>
+    fence.exclusive path k tgt adm (fence.retained prev path k seen tgt fence.ordered (fence.read prev seen))⟩
 
 private theorem ClaimedJoinUsing.mono [FromJson Ledger] {request : String} {config : ExecutionConfig Ledger}
     {dir : Boundary} {binding : Binding} {report : String} {rooted : Bool} {b t : World}
     {ops : LedgerOperations Ledger} {e₁ e₂ : Boundary → Binding → System.FilePath → World → Prop}
     (imp : ∀ {d g p w}, e₁ d g p w → e₂ d g p w)
     (h : ClaimedJoinUsing request config dir binding report rooted b t ops e₁) :
-    ClaimedJoinUsing request config dir binding report rooted b t ops e₂ := by
-  obtain ⟨json, handoff, origin, claim, path, c, e, g, k, w, derivation,
-    a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12⟩ := h
-  exact ⟨json, handoff, origin, claim, path, c, e, g, k, w, derivation,
-    a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, imp a11, a12⟩
+    ClaimedJoinUsing request config dir binding report rooted b t ops e₂ :=
+  let ⟨j, ho, o, cl, p, c, e, g, k, w, drv, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12⟩ := h
+  ⟨j, ho, o, cl, p, c, e, g, k, w, drv, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, imp a11, a12⟩
 
-set_option maxHeartbeats 1200000 in
+private theorem runRetaining_ok {Output : Type} {dir : Boundary} {binding : Binding}
+    {action : IO (Output × Option String)} {res : Output} {s t : World}
+    (ok : dir.runRetaining binding action s = .ok (some res) t) :
+    ∃ path k d v retained w,
+      DecisionTarget dir binding s path k ∧ dir.decide path binding.admission.toUTF8 k = .ok true d ∧
+      action d = .ok (res, retained) v ∧ (discard (dir.decisionFile binding) : IO Unit) v = .ok () w ∧
+      writeRecord (path.withExtension "quiescence")
+        (toJson (⟨2, dir.name, binding.admission, retained⟩ : JoinedRecord)).compress w = .ok () t := by
+  set_option experimental.vcgen true in (apply Triple.of_ok ok; unfold Boundary.runRetaining; vcgen) <;> simp_all
+  subst_vars; exact ⟨_, _, ‹_›, _, ‹_›, _, _, ‹_›, _, EIO.discard_ok_iff.mpr ⟨_, ‹_›⟩, ‹_›⟩
+
+private theorem interpret_ok {claim : Recovery.ManagedPermission}
+    {config : ExecutionConfig Ledger} {selected : ExecutionAuthority.NixSelection}
+    {handoff : Handoff Ledger} {capturedJson report : String} {outLink : Option System.FilePath}
+    {observed : CommandExit} {retained : Option String} {r s : World}
+    (ok : (match Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
+        capturedJson observed.report with
+      | .error why => pure (Except.error (IO.userError why), none)
+      | .ok bundle => do
+        if outLink.isSome then
+          let #[(name, path)] := bundle.outputs
+            | throw (IO.userError "expected a single protected output")
+          OutputRoot.check config.directory claim.identity name path selected.target
+        let transcript : Transcript := ⟨handoff.work, capturedJson, observed.report⟩
+        return (.ok observed.report, some (transcript.encode outLink.isSome)) :
+        IO (Except IO.Error String × Option String)) r = .ok (.ok report, retained) s) :
+    observed.report = report ∧
+      retained = some (Transcript.encode ⟨handoff.work, capturedJson, report⟩ outLink.isSome) := by
+  generalize Agent.interpretRealization _ _ _ _ _ _ = answer at ok
+  rcases answer with _ | ⟨_, _, _, _, ⟨_ | ⟨⟨name, path⟩, _ | _⟩⟩⟩ <;> try cases (EIO.pure_ok ok).1
+  all_goals
+    cases enabled : outLink.isSome <;> rw [enabled] at ok
+    · obtain ⟨hrep, hret⟩ := Prod.mk.inj (EIO.pure_ok ok).1; cases Except.ok.inj hrep; exact ⟨rfl, hret.symm⟩
+    · first | exact (EIO.throw_bind_ok_absurd ok).elim |
+        (obtain ⟨_, _, _, done⟩ := EIO.bind_ok ok; obtain ⟨hrep, hret⟩ := Prod.mk.inj (EIO.pure_ok done).1; cases Except.ok.inj hrep; exact ⟨rfl, hret.symm⟩)
+
 /-- A completed invocation checked the ledger and observed the matching
 claim before its exclusive admission. The resulting manager report and
 terminal write belong to that same decoded handoff. -/
@@ -358,84 +380,46 @@ private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
       ManagerReply config (buildUnitName ⟨scope, binding.occurrence⟩)
         installable mode link observed u v manager ∧
       observed.exitCode = 0 ∧ observed.report = report := by
-  unfold executeWith at ok
-  obtain ⟨json, _, parsed, ok⟩ := EIO.bind_ok ok
-  split at ok
+  unfold executeWith at ok; obtain ⟨json, _, parsed, ok⟩ := EIO.bind_ok ok; split at ok
   case' isTrue =>
     obtain ⟨h, _, read, ok⟩ := EIO.bind_ok ok
-    split at ok
-    case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
-    obtain ⟨_, _, forwarded, ok⟩ := EIO.bind_ok ok
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok forwarded
-    let protectedInput := some h.nixStore; let selected := h.handoff
-    have raw : handed json h.handoff := .inr ⟨h, (IO.ofExcept_ok read).1, rfl⟩
+    split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
+    obtain ⟨_, _, fwd, ok⟩ := EIO.bind_ok ok; obtain ⟨rfl, rfl⟩ := EIO.pure_ok fwd
+    let nixStore := some h.nixStore; let handoff := h.handoff; have raw : handed json h.handoff := .inr ⟨h, (IO.ofExcept_ok read).1, rfl⟩
   case' isFalse =>
-    obtain ⟨h, _, read, ok⟩ := EIO.bind_ok ok
-    obtain ⟨_, _, forwarded, ok⟩ := EIO.bind_ok ok
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok forwarded
-    let protectedInput : Option System.FilePath := none; let selected := h
-    have raw : handed json h := .inl (IO.ofExcept_ok read).1
+    obtain ⟨h, _, read, ok⟩ := EIO.bind_ok ok; obtain ⟨_, _, fwd, ok⟩ := EIO.bind_ok ok; obtain ⟨rfl, rfl⟩ := EIO.pure_ok fwd
+    let nixStore : Option System.FilePath := none; let handoff := h; have raw : handed json h := .inl (IO.ofExcept_ok read).1
   all_goals
+    obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok; obtain ⟨boundary, _, reopened, ok⟩ := EIO.bind_ok ok
+    split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
+    rename_i sameScope; obtain ⟨⟨⟩, _, pinned, ok⟩ := EIO.bind_ok ok; dsimp +zetaDelta only at ok
+    split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
     obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
-    obtain ⟨boundary, _, reopened, ok⟩ := EIO.bind_ok ok
     split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
-    rename_i sameScope
-    obtain ⟨⟨⟩, _, pinned, ok⟩ := EIO.bind_ok ok
-    dsimp +zetaDelta only at ok
-    split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
-    obtain ⟨work, _, _, ok⟩ := EIO.bind_ok ok
-    split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
-    obtain ⟨installable, _, _, ok⟩ := EIO.bind_ok ok
-    obtain ⟨derivation, _, _, ok⟩ := EIO.bind_ok ok
+    obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok; obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
     obtain ⟨claim, _, observedClaim, ok⟩ := EIO.bind_ok ok
     split at ok; case h_2 => cases (EIO.pure_ok ok).1
     split at ok; case h_2 => exact (EIO.throw_ok_absurd ok).elim
     split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
-    rename_i matched
-    obtain ⟨_ | result, _, action, ok⟩ := EIO.bind_ok ok
+    rename_i matched; obtain ⟨_ | result, _, action, ok⟩ := EIO.bind_ok ok
     · exact (EIO.throw_ok_absurd ok).elim
     obtain ⟨text, _, returned, ok⟩ := EIO.bind_ok ok
-    obtain ⟨htext, rfl⟩ := EIO.pure_ok ok; cases htext
-    obtain ⟨rfl, rfl⟩ := IO.ofExcept_ok returned
-    unfold Boundary.runRetaining at action
-    obtain ⟨decision, _, decisionRead, action⟩ := EIO.bind_ok action
-    obtain ⟨_, _, admitted, action⟩ := EIO.bind_ok action
-    split at action; case isFalse => cases (EIO.pure_ok action).1
-    rename_i won; rw [won] at admitted
-    obtain ⟨⟨output, kept⟩, _, action, endRun⟩ := EIO.bind_ok action
-    obtain ⟨_, _, _, endRun⟩ := EIO.bind_ok endRun
-    obtain ⟨⟨⟩, _, written, endRun⟩ := EIO.bind_ok endRun
-    obtain ⟨hsum, rfl⟩ := EIO.pure_ok endRun; cases hsum
-    obtain ⟨_ | captured, _, capturedAt, action⟩ := EIO.bind_ok action
-    · cases (EIO.pure_ok action).1
-    obtain ⟨link, _, linkRead, action⟩ := EIO.bind_ok action
-    have linkMode : link.isSome = protectedInput.isSome := by
-      first | (obtain ⟨_, _, _, d⟩ := EIO.bind_ok linkRead; exact (EIO.pure_ok d).1 ▸ rfl)
-            | exact (EIO.pure_ok linkRead).1 ▸ rfl
-    obtain ⟨observed, _, joined, action⟩ := EIO.bind_ok action
-    split at action; case isTrue => cases (EIO.pure_ok action).1
+    obtain ⟨htext, rfl⟩ := EIO.pure_ok ok; cases htext; obtain ⟨rfl, rfl⟩ := IO.ofExcept_ok returned
+    obtain ⟨path, k, d, retained, v', _, decisionRead, admitted, actionOk, _, written2⟩ := runRetaining_ok action
+    obtain ⟨_ | captured, r, capturedAt, actionOk⟩ := EIO.bind_ok actionOk; · cases (EIO.pure_ok actionOk).1
+    obtain ⟨outLink, u, linkRead, actionOk⟩ := EIO.bind_ok actionOk
+    obtain ⟨observed, v'', joined, actionOk⟩ := EIO.bind_ok actionOk
+    split at actionOk; · cases (EIO.pure_ok actionOk).1
     rename_i zero
-    obtain ⟨returned, keptEq⟩ : observed.report = report ∧
-        kept = some (Transcript.encode ⟨selected.work, captured.json, report⟩ link.isSome) := by
-      generalize interpretRealization _ _ _ _ _ _ = answer at action
-      cases answer with
-      | error => cases (EIO.pure_ok action).1
-      | ok bundle =>
-        cases enabled : link.isSome with
-        | false => rw [enabled] at action; obtain ⟨hact, rfl⟩ := EIO.pure_ok action; cases hact; exact ⟨rfl, rfl⟩
-        | true =>
-          rw [enabled] at action; rcases bundle with ⟨_, _, _, _, outputs⟩
-          rcases outputs with ⟨_ | ⟨⟨name, path⟩, _ | _⟩⟩ <;> obtain ⟨_, _, checked, done⟩ := EIO.bind_ok action <;>
-            first | exact (EIO.throw_ok_absurd checked).elim
-                  | (obtain ⟨hdone, rfl⟩ := EIO.pure_ok done; cases hdone; exact ⟨rfl, rfl⟩)
-    subst kept
-    refine ⟨_, _, ⟨selected.handle.key, selected.handle.dispatch⟩, _, _, _, _, _, _, _, _,
+    have linkMode : outLink.isSome = nixStore.isSome := by
+      first | (obtain ⟨_, _, _, d⟩ := EIO.bind_ok linkRead; exact (EIO.pure_ok d).1 ▸ rfl) | exact (EIO.pure_ok linkRead).1 ▸ rfl
+    obtain ⟨hrep, rfl⟩ := interpret_ok actionOk; subst hrep
+    exact ⟨_, _, ⟨handoff.handle.key, handoff.handle.dispatch⟩, _, _, outLink, observed, u, v'', _, _,
       boundary, reopened, eq_of_beq sameScope,
-      ⟨_, _, _, _, decision, _, _, _, _, _, captured.json, (IO.ofExcept_ok parsed).1, raw,
-        rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, by rw [linkMode]; exact observedClaim,
-        matched, decisionRead, ⟨selected.work.selection (protectedInput.getD selected.configuration.nix),
-          _, captured, protectedInput, _, _, admitted, capturedAt, rfl, by rw [← matched]; exact linkRead⟩,
-        by simpa [selected] using written⟩, manager_reply joined, by simpa using zero, returned⟩
+      ⟨json, handoff, _, _, path, _, _, _, k, _, captured.json, (IO.ofExcept_ok parsed).1, raw,
+        rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, linkMode ▸ observedClaim, matched, decisionRead,
+        ⟨handoff.work.selection (nixStore.getD handoff.configuration.nix), _, captured, nixStore, _, _, admitted,
+          capturedAt, rfl, matched ▸ linkRead⟩, by simpa [handoff] using written2⟩, manager_reply joined, by simpa using zero, rfl⟩
 
 /-- The configured detached provider is a specialization of the common
 admission and join path. -/
@@ -448,11 +432,8 @@ public theorem completed_admission_with_reader {request report : String} {s t : 
       let unit := buildUnitName ⟨scope, binding.occurrence⟩
       ManagerReply config unit installable mode link observed u v ∧
         observed.exitCode = 0 ∧ observed.report = report := by
-  obtain ⟨config, scope, binding, installable, mode, link, observed, u, v, a, b, dir,
-    reopened, sameScope, trace, reply, zero, reportEq⟩ :=
-    completed_admission_using (ops := ledgerOperations remote) ok
-  exact ⟨config, scope, binding, installable, mode, link, observed, u, v, a, b, dir,
-    reopened, sameScope, ClaimedJoinUsing.mono (fun e => e.linked) trace, reply, zero, reportEq⟩
+  obtain ⟨c, sc, b, i, m, l, o, u, v, a', b', d, r, s, tr, rep, z, eq⟩ := completed_admission_using (ops := ledgerOperations remote) ok
+  exact ⟨c, sc, b, i, m, l, o, u, v, a', b', d, r, s, ClaimedJoinUsing.mono (fun e => e.linked) tr, rep, z, eq⟩
 
 /-- Without a remote reader the same admission check still applies. -/
 public theorem completed_admission {request report : String} {s t : World}
@@ -479,13 +460,10 @@ public theorem completed_service {request report : String} {s t : World}
       let unit := buildUnitName ⟨scope, binding.occurrence⟩
       ManagerReply config unit installable mode link observed u v ∧
         observed.exitCode = 0 ∧ observed.report = report := by
-  obtain ⟨config, scope, binding, installable, mode, link, observed, u, v, a, b, dir,
-    reopened, same, joined, reply⟩ := completed_admission ok
-  obtain ⟨json, handoff, _, _, path, _, _, g, k, w, derivation,
-    parsed, handedJson, configEq, scopeEq, _, bindingEq, _, _, _, target, _, written⟩ := joined
-  exact ⟨config, scope, binding, installable, mode, link, observed, u, v, a, b, dir,
-    ⟨json, handoff, parsed, handedJson, configEq, scopeEq.trans same, bindingEq⟩,
-    reopened, same, ⟨path, g, k, w, handoff.work, derivation, target, written⟩, reply⟩
+  obtain ⟨c, sc, b, i, m, l, o, u, v, a, b', d, r, s, joined, rep⟩ := completed_admission ok
+  obtain ⟨json, handoff, _, _, path, _, _, g, k, w, drv, parsed, handedJson, cfgEq, scEq, _, bindEq, _, _, _, tgt, _, written⟩ := joined
+  exact ⟨c, sc, b, i, m, l, o, u, v, a, b', d, ⟨json, handoff, parsed, handedJson, cfgEq, scEq.trans s, bindEq⟩,
+    r, s, ⟨path, g, k, w, handoff.work, drv, tgt, written⟩, rep⟩
 
 /-- Matching the reported unit alone cannot identify the full dispatch.
 These bindings disagree on operation, claimant and descriptor

@@ -125,19 +125,14 @@ public theorem retry_then_recover
   refine ⟨second, ran, reply, events, unchanged, kept, ?_⟩
   cases result : o.receipt with
   | rejected =>
-    rw [result] at lookup
-    unfold recover
-    rw [EIO.bind_of_ok _ lookup]
-    apply Triple.ok_of
-    set_option experimental.vcgen true in
-    vcgen
+    rw [result] at lookup; unfold recover; rw [EIO.bind_of_ok _ lookup]
+    apply Triple.ok_of; set_option experimental.vcgen true in vcgen
   | granted n =>
     rw [result] at lookup
     let h : DispatchHandle := ⟨c.key, ⟨c.operation, c.request.claimant, n, c.request.descriptor⟩⟩
     have handle : (observed h).handle = h := (observed_eq _ _).mp rfl
     refine ⟨observed h, (recover_iff ..).mpr ⟨n, lookup, handle⟩, handle, ?_⟩
-    rw [handle]
-    exact issued kept result
+    rw [handle]; exact issued kept result
 
 open Hydra.Agent.NamedAuthority
 open Hydra.Protocol.NamedAuthority (Delivered start_claim served_claim)

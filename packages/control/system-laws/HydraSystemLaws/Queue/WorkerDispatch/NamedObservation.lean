@@ -1,6 +1,6 @@
 module
 
-public import HydraQueueSQLiteLaws.NamedRealizationConsumer.SQLiteProjection
+public import HydraQueueSQLiteLaws.NamedRealizationConsumer
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 public import HydraWorkerSession.Protocol.WorkerControl.Scoped
 public import HydraWorker.ReservationScope.Core

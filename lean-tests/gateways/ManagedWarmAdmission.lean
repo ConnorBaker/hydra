@@ -15,7 +15,6 @@ import HydraPlacement.Snapshot
 import HydraQueueLaws.Directory.ExecutorDirectory
 import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 import HydraQueuePostgresLaws.NamedRealizationConsumer
-import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgresLaws.RegistrationAdmission
 import HydraQueuePostgresLaws.RegistrationAdmission.ManagedWarm
 

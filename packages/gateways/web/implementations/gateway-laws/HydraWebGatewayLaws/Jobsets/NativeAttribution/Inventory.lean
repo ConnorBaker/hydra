@@ -36,20 +36,19 @@ public theorem inspected {observed : Option RunObservation} {worker : NativeWork
     (call : Hydra.Web.Jobsets.readNative worker observed row s = .ok result t) :
     result.intent = row.1 ∧ result.key = row.2 ∧
     RemoteService.readUnreserved service observed row.1 row.2 s = .ok result.build t := by
-  unfold Hydra.Web.Jobsets.readNative at call
-  obtain ⟨evidence, _, decoded, h⟩ := EIO.bind_ok call
-  obtain ⟨⟨⟨_, _, _⟩, _⟩, w, inspected, done⟩ := EIO.bind_ok h
-  obtain ⟨hres, hw⟩ := EIO.pure_ok done
-  cases hres
-  subst hw
-  refine ⟨rfl, rfl, ?_⟩
-  unfold RemoteService.readUnreserved NativeWorker.Observer.observePublication
-  dsimp only
-  erw [EIO.bind_of_ok _ decoded]
-  simp only [installed, bind_assoc]
-  erw [EIO.bind_of_ok _ inspected]
-  simp only [pure_bind]
-  exact EIO.pure_eq _ _
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok call
+  unfold Hydra.Web.Jobsets.readNative
+  set_option experimental.vcgen true in vcgen <;> subst_vars
+  · rfl
+  · rfl
+  · unfold RemoteService.readUnreserved NativeWorker.Observer.observePublication
+    dsimp only
+    erw [EIO.bind_of_ok _ ‹WorkEvidence.decode _ _ = _›]
+    simp only [installed, bind_assoc]
+    erw [EIO.bind_of_ok _ ‹worker.inspect _ _ _ _ = _›]
+    simp only [pure_bind]
+    exact EIO.pure_eq _ _
 
 /-- Invert the installed native run read, retaining the exact requests,
 inspections and family decision that supplied the displayed builds. -/
@@ -66,32 +65,19 @@ public theorem family_read {receipt : DurableReceipt} {shown : DurableService.Di
       NativeFamily.unavailable pool.observer.destination receipt.binding.selections rows b =
         .ok withheld c ∧
       shown.val.builds = rows.map (fun row => NativeFamily.display withheld row.build) := by
-  unfold Hydra.Web.Jobsets.RemoteService.readRun at h
-  simp only [direct, unreserved, worker, pure_bind] at h
-  obtain ⟨observed, _, _, h⟩ := EIO.bind_ok h
-  obtain ⟨⟨evaluation, marker⟩, u, _, h⟩ := EIO.bind_ok h
-  obtain ⟨all, v, read, h⟩ := EIO.bind_ok h
-  obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-  obtain ⟨rows, b, first, h⟩ := EIO.bind_ok h
-  obtain ⟨withheld, c, family, h⟩ := EIO.bind_ok h
-  split at h
-  case' isFalse =>
-    rcases marker with _ | ⟨marker, session⟩
-    case' some =>
-      cases e : observed.bind RunObservation.reportConflict
-      all_goals rw [e] at h
-      case' none => obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-  all_goals
-    obtain ⟨_, _, _, h⟩ := EIO.bind_ok h
-    obtain ⟨_, w2, second, h⟩ := EIO.bind_ok h
-    obtain ⟨hs, _⟩ := EIO.pure_ok h
-    rw [← hs]
-    have pairs := mapped second
-    rw [Array.toList_map, List.forall₂_map_left_iff] at pairs
-    refine ⟨all, observed, u, v, rows, withheld, _, b, c, read, first, family,
-      Array.ext (by simpa [displayRun, ← Array.length_toList] using pairs.length_eq.symm) fun i hi1 hi2 => ?_⟩
-    obtain ⟨_, _, same⟩ := pairs.get (by simpa using hi2) (by simpa [displayRun] using hi1)
-    simpa [displayRun, List.get_eq_getElem] using (BaseIO.pure_mk_iff.mp (EIO.lift_BaseIO_ok same)).1.symm
+  obtain ⟨observed, all, u, v, started, a, pending, b, deadline, c, read, _, hbranch, hfin⟩ :=
+    RemoteService.readRun_unscheduled_builds direct h
+  unfold readUnscheduledPending at hbranch
+  rw [direct, unreserved, worker] at hbranch
+  obtain ⟨rows, _, first, hbranch⟩ := EIO.bind_ok hbranch
+  obtain ⟨withheld, c', family, done⟩ := EIO.bind_ok hbranch
+  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
+  have pairs := mapped hfin
+  rw [Array.toList_map, List.forall₂_map_left_iff] at pairs
+  refine ⟨all, observed, u, v, rows, withheld, _, _, c', read, first, family,
+    Array.ext (by simpa [displayRun, ← Array.length_toList] using pairs.length_eq.symm) fun i hi1 hi2 => ?_⟩
+  obtain ⟨_, _, same⟩ := pairs.get (by simpa using hi2) (by simpa [displayRun] using hi1)
+  simpa [displayRun, List.get_eq_getElem] using (BaseIO.pure_mk_iff.mp (EIO.lift_BaseIO_ok same)).1.symm
 
 private theorem same (x y : Attempt) : (x == y) = true ↔ x = y := by
   change (x.invocation == y.invocation && x.number == y.number) = true ↔ _
@@ -99,17 +85,13 @@ private theorem same (x y : Attempt) : (x == y) = true ↔ x = y := by
 
 private theorem worker_selection {observed : Option RunObservation} {row : SelectedIntent × Key}
     {build : Build} {pool : NativeWorker.Pool}
-    (worker : Hydra.Web.Jobsets.Stores.worker (RemoteService.stores service) = some pool.observer)
+    (_worker : Hydra.Web.Jobsets.Stores.worker (RemoteService.stores service) = some pool.observer)
     (read : RemoteService.readUnreserved service observed row.1 row.2 s = .ok build t) :
     build.selection = ⟨row.1.origin.name, row.1.origin.selection⟩ := by
-  unfold RemoteService.readUnreserved at read
-  obtain ⟨_, _, _, h⟩ := EIO.bind_ok read
-  simp only [worker] at h
-  obtain ⟨⟨_, _, _⟩, w, _, done⟩ := EIO.bind_ok h
-  simp only [pure_bind] at done
-  obtain ⟨hb, _⟩ := EIO.pure_ok done
-  cases hb
-  rfl
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok read
+  unfold RemoteService.readUnreserved
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;> rfl
 
 /-- One row of the original inventory and the build returned by its direct
 read. A same-attempt row can still carry the wrong registration key. -/
@@ -188,17 +170,10 @@ public theorem Seen.read_item {a : Controller.JobsetRunRegistry.Allocation} {cut
     have attempt := shown.attempt.trans run
     have choice := shown.selection.symm.trans selected
     rcases row with ⟨⟨⟨_, _, _⟩, _, _⟩, _⟩
-    simp only [Jobset.Selection.mk.injEq] at choice
-    simp only [Sample.origin, Realization.Registration.Origin.mk.injEq]
-    exact ⟨attempt, choice⟩
+    simp_all [Sample.origin]
   have stored := reflected _ shown.member
   rw [origin, seen.selection] at stored
-  have item : row = (⟨x.origin, x.ordinal, x.evidence⟩, x.handle.key) := by
-    rcases row with ⟨⟨_, _, _⟩, _⟩
-    cases stored
-    cases origin
-    rfl
-  subst row
+  rcases row with ⟨⟨_, _, _⟩, _⟩; cases stored; cases origin
   exact ⟨rfl, shown.called visible⟩
 
 end Hydra.Web.Jobsets.NativeAttribution

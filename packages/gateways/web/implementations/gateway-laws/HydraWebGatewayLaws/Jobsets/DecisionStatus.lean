@@ -65,10 +65,7 @@ public theorem scheduled {gateway started context winner outcome message evidenc
   rw [Hydra.WP.EIO.bind_of_ok _ progress, Hydra.WP.EIO.bind_of_ok _ decoded]
   cases outcome
   · contradiction
-  · dsimp only [directStatus, Build.scheduled]
-    exact Hydra.WP.EIO.pure_eq _ _
-  · dsimp only [directStatus, Build.scheduled]
-    exact Hydra.WP.EIO.pure_eq _ _
+  all_goals (dsimp only [directStatus, Build.scheduled]; exact Hydra.WP.EIO.pure_eq _ _)
 
 /-- The same keyed authority read supplies the pending diagnostic. Neither
 a missing entry nor an assignment probes a result or publication. -/
@@ -87,11 +84,8 @@ public theorem scheduledPending {gateway started context entry message evidence}
         .pending evidence.derivationPath evidence.outputs (some (message.getD diagnostic))) } t := by
   simp only [Hydra.Web.Jobsets.RemoteService.readBuild, configured, scheduledBuild]
   rw [Hydra.WP.EIO.bind_of_ok _ progress, Hydra.WP.EIO.bind_of_ok _ decoded]
-  rcases entry with _ | (_ | _) | _
-  · simp only [Authorized.Entry.assignment]; exact Hydra.WP.EIO.pure_eq _ _
-  · simp only [Authorized.Entry.assignment]; exact Hydra.WP.EIO.pure_eq _ _
-  · simp only [Authorized.Entry.assignment]; exact Hydra.WP.EIO.pure_eq _ _
-  · simp [Authorized.Entry.observe] at openDecision
+  rcases entry with _ | (_ | _) | _ <;>
+    first | exact Hydra.WP.EIO.pure_eq _ _ | simp [Authorized.Entry.observe] at openDecision
 
 /-- Only a complete accounted inventory with a successful evaluation
 can report an aggregate cancellation. The other rows must all have a
@@ -104,13 +98,7 @@ public theorem cancelled_iff (selections : Array Selection) (evaluation : Evalua
       (∃ b ∈ builds, b.status = .cancelled) ∧
       ∀ b ∈ builds, b.status = .succeeded ∨ b.status = .cancelled := by
   have hasCancelled : builds.any (·.status == .cancelled) = true ↔ ∃ b ∈ builds, b.status = .cancelled := by
-    rw [Array.any_eq_true]
-    constructor
-    · rintro ⟨i, h, found⟩
-      exact ⟨_, Array.getElem_mem h, eq_of_beq found⟩
-    · rintro ⟨b, mem, found⟩
-      obtain ⟨i, h, eq⟩ := Array.mem_iff_getElem.mp mem
-      exact ⟨i, h, by simp [eq, found]⟩
+    simp [Array.any_eq_true, Array.mem_iff_getElem]
   cases accounting with
   | pending => simp [verdict]
   | rejected => simp [verdict]; split <;> simp
@@ -119,11 +107,7 @@ public theorem cancelled_iff (selections : Array Selection) (evaluation : Evalua
     split
     · rename_i success
       simp only [Bool.and_eq_true, Array.all_eq_true_iff_forall_mem, beq_iff_eq] at success
-      have only := success.1.2
-      refine iff_of_false (by simp) ?_
-      rintro ⟨_, _, ⟨b, mem, h⟩, _⟩
-      rw [only b mem] at h
-      contradiction
+      exact iff_of_false (by simp) fun ⟨_, _, ⟨b, mem, h⟩, _⟩ => by rw [success.1.2 b mem] at h; contradiction
     · split
       · rename_i cancelled
         simp only [Bool.and_eq_true, hasCancelled, Array.all_eq_true_iff_forall_mem,
@@ -132,7 +116,6 @@ public theorem cancelled_iff (selections : Array Selection) (evaluation : Evalua
       · rename_i miss
         simp only [Bool.and_eq_true, hasCancelled, Array.all_eq_true_iff_forall_mem,
           beq_iff_eq, exactSelections_iff, Bool.or_eq_true] at miss
-        refine iff_of_false ?_ (fun ⟨ok, perm, any, all⟩ => miss ⟨⟨⟨ok, any⟩, all⟩, perm⟩)
-        split_ifs <;> simp
+        exact iff_of_false (by split_ifs <;> simp) fun ⟨ok, perm, any, all⟩ => miss ⟨⟨⟨ok, any⟩, all⟩, perm⟩
 
 end Hydra.Web.Jobsets.DecisionStatus

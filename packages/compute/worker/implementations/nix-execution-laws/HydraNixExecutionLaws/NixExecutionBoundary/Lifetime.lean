@@ -15,6 +15,7 @@ join. A process exit report alone says nothing about surviving descendants. -/
 namespace Hydra.Agent.NixExecutionBoundary
 
 open Lean ExecutionBoundary RemoteExecution Hydra.WP Std.WP
+open scoped Hydra.WP
 
 /-- The detached executor returned directly from a pending claim read.
 The handoff was decoded and its origin checked at the reopened boundary. -/
@@ -37,17 +38,14 @@ after entry cannot produce this disposition. -/
 public theorem retry_before_entry {request : String} {s t : World}
     {remote : RemoteReader} (ok : executeWithReader request remote s = .ok .retryPendingRoute t) :
     ∃ config dir grant, PendingRoute request config dir grant remote t := by
-  apply Triple.of_ok ok
-  unfold executeWithReader executeWith ledgerOperations
-  vcgen
+  apply Triple.of_ok ok; unfold executeWithReader executeWith ledgerOperations; vcgen
   all_goals try contradiction
   all_goals subst_vars
   all_goals cases ‹ClaimObservation›
   all_goals simp_all
   all_goals refine ⟨_, _, _, _, _, _, _, _, _, _, ‹Json.parse _ = .ok _›, ?_, rfl,
-    ‹Boundary.name _ = _›.symm, rfl,
-    ‹Boundary.reopen _ _ = .ok _ _›, ‹Boundary.requireLedger _ _ _ = .ok () _›,
-    ‹LaunchLedger.observeWithReader _ _ _ _ _ _ = .ok _ _›⟩
+    ‹Boundary.name _ = _›.symm, rfl, ‹Boundary.reopen _ _ = .ok _ _›,
+    ‹Boundary.requireLedger _ _ _ = .ok () _›, ‹LaunchLedger.observeWithReader _ _ _ _ _ _ = .ok _ _›⟩
   · exact .inr ⟨‹ProtectedHandoff _›, ‹fromJson? _ = .ok _›, rfl⟩
   · exact .inl ‹fromJson? _ = .ok _›
 
@@ -61,23 +59,11 @@ public theorem PendingRoute.routed {request config dir grant remote t}
       | .postgresRouted .. | .postgresRoutedAuthority .. | .postgresEvidenceRouted .. => True
       | _ => False) := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, read⟩ := pending
-  generalize config.launches = ledger at read ⊢
-  cases ledger <;> try trivial
+  generalize config.launches = ledger at read ⊢; cases ledger <;> try trivial
   all_goals
-    unfold LaunchLedger.observeWithReader at read
-    dsimp only at read
-    try unfold observeNamed at read
-    first
-    | unfold LaunchLedger.observeClaim at read
-      obtain ⟨_, _, _, read⟩ := EIO.bind_ok read
-      obtain ⟨_, _, _, read⟩ := EIO.bind_ok read
-      try obtain ⟨_, _, _, read⟩ := EIO.bind_ok read
-      cases (EIO.pure_ok read).1
-    | split at read
-      · obtain ⟨_, _, _, done⟩ := EIO.bind_ok read
-        cases (EIO.pure_ok done).1
-      · obtain ⟨_, _, failed, _⟩ := EIO.bind_ok read
-        exact False.elim (EIO.throw_ok_absurd failed)
+    unfold LaunchLedger.observeWithReader observeNamed LaunchLedger.observeClaim at read
+    simp only [LaunchLedger.routedObservation?] at read
+    set_option experimental.vcgen true in (apply Triple.of_ok read; vcgen); simp_all
 
 variable {dir : Boundary} {grant : Binding} {s u t : World} {path : System.FilePath}
 
@@ -94,9 +80,8 @@ public theorem Entered.interrupted {Output : Type} {action : IO (Output × Optio
       dir.runRetaining grant action s = .error error t := by
   obtain ⟨k, found, won⟩ := entry
   refine ⟨⟨k, found, linked_of_decide won⟩, ?_⟩
-  unfold DecisionTarget at found
-  rw [Boundary.runRetaining, EIO.bind_of_ok _ found, EIO.bind_of_ok _ won, ite_eq_left rfl]
-  exact EIO.bind_of_error _ failed
+  set_option experimental.vcgen true in
+  (apply Triple.error_of; unfold Boundary.runRetaining; dsimp only; vcgen) <;> simp_all [DecisionTarget]
 
 /-- Validate the decision namespace again and publish the version-two
 record with exactly the bytes supplied by the joined action. -/
@@ -114,21 +99,13 @@ public theorem Entered.returned {action : IO (Except IO.Error String × Option S
     (finished : action u = .ok (result, retained) v) :
     dir.runRetaining grant action s = .ok (some result) t ↔
       JoinRecorded dir grant path retained v t := by
-  obtain ⟨k, found, won⟩ := entry
-  unfold DecisionTarget at found
-  rw [Boundary.runRetaining, EIO.bind_of_ok _ found, EIO.bind_of_ok _ won, ite_eq_left rfl,
-    EIO.bind_of_ok _ finished]
-  dsimp only
-  constructor
-  · intro ok
-    obtain ⟨⟨⟩, w, checked, ok⟩ := EIO.bind_ok ok
-    obtain ⟨⟨⟩, _, written, ok⟩ := EIO.bind_ok ok
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok ok
-    cases heq
-    exact ⟨w, checked, written⟩
-  · rintro ⟨w, checked, written⟩
-    rw [EIO.bind_of_ok _ checked, EIO.bind_of_ok _ written]
-    exact EIO.pure_eq (some result) t
+  obtain ⟨k, found, won⟩ := entry; constructor
+  · intro ok; set_option experimental.vcgen true in
+    (apply Triple.of_ok ok; unfold Boundary.runRetaining; dsimp only; vcgen) <;> simp_all [DecisionTarget]
+    exact ⟨_, EIO.discard_ok_iff.mpr ⟨_, ‹dir.decisionFile _ _ = _›⟩, ‹writeRecord _ _ _ = _›⟩
+  · rintro ⟨w, checked, written⟩; set_option experimental.vcgen true in
+    (apply Triple.ok_of; unfold Boundary.runRetaining; dsimp only; vcgen) <;>
+      simp_all [DecisionTarget, EIO.discard_ok_iff]
 
 open Hydra.ExecutionAuthority (Attempt Guard Policy Safe)
 local notation "Run" => SupervisedExecution.Binding UInt64 UInt64 String
@@ -173,12 +150,9 @@ public theorem ManagerReply.authorized {config : Configuration} {installable : S
       r ∉ after.actual.permissions := by
   obtain ⟨a, b, child, link, call, result⟩ := manager.child (linked run r) supplies
   obtain ⟨same, first, started⟩ := paired _ _ _ _ link call
-  obtain ⟨⟨x, y, prefixPath, step, issue, later⟩, allowed, used⟩ :=
-    Launch.before_start history empty move started first
-  refine ⟨⟨a, b, child, link, call, result⟩, ⟨x, y, prefixPath, step, issue, later⟩, ?_⟩
-  refine ⟨same, ?_⟩
-  rw [← same]
-  exact ⟨issue.recorded, allowed, used⟩
+  obtain ⟨⟨x, y, prefixPath, step, issue, later⟩, allowed, used⟩ := Launch.before_start history empty move started first
+  refine ⟨⟨a, b, child, link, call, result⟩, ⟨x, y, prefixPath, step, issue, later⟩, same, ?_⟩
+  rw [← same]; exact ⟨issue.recorded, allowed, used⟩
 
 /-- A covered descendant or exercisable delayed start witnesses an
 outstanding occurrence at this cut, even after the helper returns. Its
@@ -194,11 +168,8 @@ public theorem descendant_held {Route Item : Type*}
     journal (attempt (bind r)) = some (bind r) ∧
     ∀ earlier ≤ cut, ¬ (physical (bind r)).Drain earlier := by
   have active := covers ⟨item, present⟩
-  have held := (Launch.capacity history empty safe ∅ (by simp)).1 active
-  refine ⟨held, (Launch.aligned history empty).1.bound _ active, ?_⟩
-  intro earlier le drain
-  rw [History.quiet drain cut le] at present
-  exact present
+  refine ⟨(Launch.capacity history empty safe ∅ (by simp)).1 active, (Launch.aligned history empty).1.bound _ active,
+    fun earlier le drain => by rw [History.quiet drain cut le] at present; exact present⟩
 
 /-- A listener recovering one joined run cannot use that join for an
 overlapping occurrence. Pair the actual ledger release with its earlier
@@ -243,32 +214,23 @@ public theorem settle_with_peer {Output Decision Read : Type} {Route Item : Type
       Calls executor (bind r) a b closed joined ∧
       SupervisedExecution.check (bind r) closed joined = some receipt ∧
       ∀ fence, SupervisedExecution.check (bind peer) fence joined = none := by
-  obtain ⟨u, v, released, _⟩ :=
-    (ExecutionAuthority.Worker.settlement_effect done).released_now (Confirmed := True)
+  obtain ⟨u, v, released, _⟩ := (ExecutionAuthority.Worker.settlement_effect done).released_now (Confirmed := True)
   have call := released.at_ledger route
-  obtain ⟨a, b, receipt, cut, link, ok, le, meaning, steps, move, old, gone, present, active⟩ :=
-    prior u v call
+  obtain ⟨a, b, receipt, cut, link, ok, le, meaning, steps, move, old, gone, present, active⟩ := prior u v call
   have path := history.trans steps
   have stable := Hydra.ExecutionAuthority.safe_history p (Launch.aligned path empty).2 safe
   have phase := Hydra.ExecutionAuthority.release_requires_quiescence p move.step _ old gone stable
   have quiet := (managed_quiet (b := bind r) ok physical cut meaning).2 effect le
-  have different : bind r ≠ bind peer := by
-    intro eq
-    rw [eq] at quiet
-    rw [quiet] at present
-    exact present
-  have distinct : attempt (bind r) ≠ attempt (bind peer) := fun eq =>
-    different (congrArg bind ((Launch.aligned history empty).1.distinct both.1 both.2 eq))
+  have different : bind r ≠ bind peer := fun eq => by rw [eq] at quiet; rw [quiet] at present; exact present
+  have distinct : attempt (bind r) ≠ attempt (bind peer) :=
+    fun eq => different (congrArg bind ((Launch.aligned history empty).1.distinct both.1 both.2 eq))
   have held := (Launch.capacity history empty safe ∅ (by simp)).1
-  obtain ⟨kept, saved, _⟩ := descendant_held physical effect (path.tail move) empty safe
-    (fun _ => active) present
+  obtain ⟨kept, saved, _⟩ := descendant_held physical effect (path.tail move) empty safe (fun _ => active) present
   obtain ⟨closed, joined, calls, accepted⟩ := calls_of_quiesce (b := bind r) ok
   refine ⟨phase, held both.1, held both.2, distinct, quiet, kept, saved,
     u, v, a, b, receipt, cut, closed, joined, call, link, le, ok, calls, accepted, fun fence => ?_⟩
   cases h : SupervisedExecution.check (bind peer) fence joined with
   | none => rfl
-  | some q =>
-    exact (different ((SupervisedExecution.check_exact accepted).2.1.symm.trans
-      (SupervisedExecution.check_exact h).2.1)).elim
+  | some q => exact (different ((SupervisedExecution.check_exact accepted).2.1.symm.trans (SupervisedExecution.check_exact h).2.1)).elim
 
 end Hydra.Agent.NixExecutionBoundary

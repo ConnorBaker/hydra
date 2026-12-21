@@ -105,22 +105,12 @@ public theorem Attempts.deterministic (left : Attempts cs p op i xs e s z)
   | exhausted => cases right; rfl
   | retry first lost _ ih =>
     cases right with
-    | retry second lost' rest =>
-      cases Option.some.inj (first.symm.trans second)
-      cases lost.symm.trans lost'
-      exact ih rest
-    | answered second ok =>
-      cases Option.some.inj (first.symm.trans second)
-      cases lost.symm.trans ok
+    | retry second lost' rest => cases Option.some.inj (first.symm.trans second); cases lost.symm.trans lost'; exact ih rest
+    | answered second ok => cases Option.some.inj (first.symm.trans second); cases lost.symm.trans ok
   | answered first ok =>
     cases right with
-    | retry second lost _ =>
-      cases Option.some.inj (first.symm.trans second)
-      cases ok.symm.trans lost
-    | answered second ok' =>
-      cases Option.some.inj (first.symm.trans second)
-      cases ok.symm.trans ok'
-      rfl
+    | retry second lost _ => cases Option.some.inj (first.symm.trans second); cases ok.symm.trans lost
+    | answered second ok' => cases Option.some.inj (first.symm.trans second); cases ok.symm.trans ok'; rfl
 
 private theorem across_iff {α : Type} {clients : Array Grpc.ByteRegistry} {preferred : IO.Ref Nat}
     {invoke : Grpc.ByteRegistry → IO α} {s : World} {out : Result α} :
@@ -167,14 +157,11 @@ public theorem Route.opened {route : Route} {history : History} {registry : Grpc
   case isFalse => exact (EIO.throw_bind_ok_absurd opened).elim
   rename_i named
   obtain ⟨endpoints, u, prepared, more⟩ := EIO.bind_ok opened
-  obtain ⟨preferred, v, created, next⟩ := EIO.bind_ok more
-  obtain ⟨_, w, probe, finish⟩ := EIO.bind_ok next
-  obtain ⟨hreg, rfl⟩ := EIO.pure_ok finish
-  cases hreg
-  obtain ⟨reply, u2, called, done⟩ := EIO.bind_ok probe
-  obtain ⟨_, rfl⟩ := EIO.pure_ok done
-  exact ⟨endpoints, preferred, by simpa using configured, by simpa using named,
-    ⟨u, v, reply, prepared, created, across_iff.mp called⟩,
+  open Hydra.WP Std.WP in
+  apply Triple.of_ok more
+  set_option experimental.vcgen true in vcgen; subst_vars
+  exact ⟨endpoints, _, by simpa using configured, by simpa using named,
+    ⟨u, _, _, prepared, Hydra.WP.BaseIO.toEIO_eq_ok.mpr ‹IO.mkRef 0 u = _›, across_iff.mp ‹_›⟩,
     fun _ _ _ _ _ _ => across_iff, fun _ _ _ _ => across_iff, fun _ _ _ _ _ => across_iff⟩
 
 /-- A successful traversal ends at a configured slot. Preserve both

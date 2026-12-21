@@ -1,36 +1,129 @@
 module
 
-public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 public import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Group
+public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
+public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.PlacementSet
+public import HydraRegistryPostgres.RealizationRegistration
+public import HydraWorker.ReservationScope.Core
+public import HydraFoundationProof.WP
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Early
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
-import all HydraQueuePostgres.Enrollment
-import all HydraQueue.DurableQueue.EnrollmentPlacements
-public import HydraFoundationProof.WP
+import all HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+import all HydraQueuePostgres.NamedEvaluationMaterialization.Group
+import all HydraQueuePostgres.Enrollment
+import all HydraQueuePostgres.RegistrationAdmission.Enrollment
+import all HydraQueue.DurableQueue.EnrollmentPlacements
+import all HydraQueue.ReportMaterialization.Core
+import all HydraCompletionPostgres.ResourceReserved
 public import HydraQueuePostgresLaws.Enrollment
+public import HydraQueuePostgresLaws.RegistrationAdmission
+public import HydraQueuePostgresLaws.NamedRealizationConsumer
+public import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Early
-public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ManagedWarm
-public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Scheduled
-public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.ScheduledObservation
 
-namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile
+namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres
 
-open Hydra.Evaluator DurableQueue RemoteEvaluationWork Checkpoint
+open Hydra.WP Std.WP
+
+set_option experimental.vcgen true
+
+namespace ScheduledObservation
+
+section ScheduledObservation
+
+open Hydra.Completion Hydra.Evaluator DurableQueue Checkpoint
+open RealizationHandoff (SelectedIntent)
+open NamedRealizationConsumer.Postgres
 
 local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
+/-- The exact registered proposal, winning comparison and independently
+retained enrollment on the evaluator history. -/
+public def Granted (r : Reader) (trigger : Scheduled.Trigger) (g : Grant) (s t : World) : Prop :=
+  let e := r.evaluator.bound
+  let c := e.config
+  g.authority = r.authority.val ∧ g.assignment = 0 ∧
+    ∃ original u view v,
+      Scheduled.proposalAt r.link trigger r.authority r.claimant s = .ok (g.call, original) u ∧
+      ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits g.call .ordinary u = .ok view v ∧
+      view.receipt = some (.recorded (.granted 0)) ∧ view.winner.map (·.row.call) = some g.call ∧
+      PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary g.call v =
+        .ok (some original) t
+
+/-- A positive evaluation observation contains the first producer assignment. -/
+public theorem granted {r trigger s g t} (ok : evaluation r trigger s = .ok (some g) t) :
+    Granted r trigger g s t := by
+  unfold evaluation at ok
+  apply Triple.of_ReaderT_ok ok
+  unfold evaluationM
+  vcgen
+  all_goals try (exfalso; grind)
+  subst_vars
+  rename_i hsome
+  have hg := Option.some.inj hsome
+  have hauth : g.authority = r.authority.val := congrArg Grant.authority hg.symm
+  have hassign : g.assignment = 0 := congrArg Grant.assignment hg.symm
+  have hcall := congrArg Grant.call hg.symm
+  refine ⟨hauth, hassign, ?_⟩
+  rw [hcall]
+  exact ⟨_, _, _, _, by assumption, by assumption, by grind, by grind, by grind⟩
+
+/-- Ordered reads and classification underlying one displayed selection.
+The last retained report determines the entire intent, including parent metadata,
+and the destination confirms this exact call and selection by key. -/
+public def Associated (r : Reader) (trigger : Scheduled.Trigger) (g : Grant)
+    (item : SelectedIntent) (call : Call) (s t : World) : Prop :=
+  ∃ u v rows w snapshot x work page offer y view,
+    Granted r trigger g s u ∧ r.link.target.binding.verify u = .ok () v ∧
+    r.children trigger v = .ok rows w ∧ rows.toList = [(item, call.key)] ∧
+    r.checkpoint g w = .ok snapshot x ∧ g.work = .ok work ∧
+    ManagedWarm.lastPage work snapshot = .ok page ∧
+    ManagedWarm.classify r.link r.render g page = .ok item ∧
+    Early.validateOffer r.destination.config r.rule item x = .ok offer y ∧
+    call = ManagedWarm.proposal call.key offer ∧
+    ManagedObservation.Confirmed r.results item call y view t
+
+/-- A successful inspection with a child uses one exact registered
+comparison on each history and never substitutes another report. -/
+public theorem inspected {r trigger s g item call t}
+    (ok : inspect r trigger s = .ok (some (g, some (item, call))) t) :
+    Associated r trigger g item call s t := by
+  unfold inspect at ok
+  apply Triple.of_ReaderT_ok ok
+  unfold inspectM childM
+  vcgen
+  all_goals try (exfalso; grind)
+  rename_i hopt _
+  obtain ⟨hgeq, hpair⟩ := Prod.mk.inj (Option.some.inj hopt)
+  obtain ⟨hiteq, hceq⟩ := Prod.mk.inj (Option.some.inj hpair)
+  subst hgeq hiteq hceq
+  subst_vars
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, granted (by assumption),
+    by assumption, by assumption, by assumption, by assumption, by assumption, by assumption,
+    by assumption, by assumption, rfl, ManagedObservation.observed (by assumption)⟩
+
+end ScheduledObservation
+
+end ScheduledObservation
+
+namespace Reconcile
+
+section Reconcile
+
+open Hydra.Evaluator DurableQueue RemoteEvaluationWork Checkpoint
 open RealizationHandoff (SelectedIntent)
+open Hydra.Completion
+
+local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
 variable {l : ManagedWarm.Link} {render : Render} {scope : String} {token : ByteArray}
   {placement : EvaluationEnrollment.Placement} {id : JournalAuthority.Id} {route : Protected ε id}
   {decode : ExecutionDecoder} {quiescent : Seal → IO Bool} {s t : World}
-
-open Hydra.Completion
-
-open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
 
@@ -78,8 +171,7 @@ public theorem visit_interrupted {u cause}
     (needed : needsRecovery l render scope token placement id s = .ok true u)
     (failed : recoverSelection l render scope token placement id u = .error cause t) :
     visit l render scope token placement route decode quiescent s = .error cause t := by
-  unfold visit; rw [EIO.bind_of_ok _ needed]
-  simp only [↓reduceIte]; exact EIO.bind_of_error _ failed
+  apply Triple.error_of; unfold visit; set_option experimental.vcgen true in (vcgen <;> simp_all)
 
 /-- Advancing without a child requires an unrelated row at the exact
 frontier, an empty destination and a compatible prior answer. The
@@ -255,9 +347,10 @@ public theorem reconciled {sent}
     refine .inr ⟨_, _, by assumption, authority, assigned, fun _ _ _ h => same_call h (by assumption),
       congrArg (·.key) original, ?_⟩
     have hdel := (by assumption : ManagedWarm.deliverIfReady l render _ route _ = EST.Out.ok _ _)
-    cases hres : (by assumption : Option (SelectedIntent × Call)) with
-    | none => simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte]; rw [hres] at hdel; exact transfer hdel
-    | some pair => simp only [Option.isSome_some, ↓reduceIte]; rw [hres] at hdel; exact ⟨pair.1, pair.2, transfer hdel⟩
+    cases hres : (by assumption : Option (SelectedIntent × Call)) <;>
+      simp only [Option.isSome_none, Option.isSome_some, Bool.false_eq_true, ↓reduceIte]
+    · rw [hres] at hdel; exact transfer hdel
+    · rw [hres] at hdel; exact ⟨_, _, transfer hdel⟩
   · obtain ⟨opt, hobs, _⟩ : ∃ opt : Option Grant, Scheduled.observe l _ route _ = .ok opt _ ∧ (∀ g, opt = some g → False) :=
       ⟨_, by assumption, by assumption⟩
     cases opt with
@@ -315,4 +408,218 @@ public theorem sealed_prior {tx state source c grant item needed} {page : Page}
   all_goals try (exfalso; grind)
   all_goals subst_vars; exact ⟨_, _, by assumption, by assumption⟩
 
-end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile
+end Reconcile
+
+section Group
+
+open Hydra.Completion Hydra.Evaluator DurableQueue RemoteEvaluationWork Checkpoint
+open RealizationHandoff (SelectedIntent)
+open ManagedWarm (GroupLink)
+
+/-- Exact registration and queue checks following a checkpoint repair. -/
+public def RepairedGroup (l : GroupLink) (render : Render) (scope : String)
+    (token : ByteArray) (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id)
+    (s t : World) : Prop :=
+  ∃ link a trigger b g x item key y rows z decision,
+    verifiedGroup l s = .ok link a ∧
+    triggerAt link.evaluator scope token placement a = .ok trigger b ∧
+    originalGrant link trigger id placement.claimant b = .ok g x ∧
+    g.assignment = 0 ∧ g.authority = id.val ∧
+    restoreWith link render g (ManagedWarm.validateGroup link) x = .ok (item, key, ()) y ∧
+    PostgresAdmission.Enrollment.RetainedGroup link.destination.writer
+      link.destination.config link.rule item key rows y z ∧
+    NamedRealizationConsumer.Postgres.ManagedObservation.Observed (link.destination.writer · true)
+      link.destination.config link.route.history link.route.scope link.rule item key decision z t
+
+/-- A completed checkpoint alone cannot yield success. Repair also needs
+the exact group write receipt and the grouped observation for this child. -/
+public theorem repairedGroup {l render scope token placement id s t}
+    (ok : recoverGroup l render scope token placement id s = .ok () t) :
+    RepairedGroup l render scope token placement id s t := by
+  apply Triple.of_ok ok
+  unfold recoverGroup restoreGroup ManagedWarm.confirmGroup
+  vcgen
+  subst_vars
+  have grant := original_granted (by assumption)
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _,
+    by assumption, by assumption, by assumption, grant.1, grant.2.1, by assumption,
+    PostgresAdmission.Enrollment.retainedGroup (by assumption),
+    NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup (by assumption)⟩
+
+-- A positive probe only permits a full recheck. If the first enrollment
+-- transaction was interrupted, repair without consulting the producer.
+
+end Group
+
+end Reconcile
+
+namespace ScheduledObservation
+
+section GroupObservation
+
+open Hydra.Completion Hydra.Evaluator DurableQueue Checkpoint
+open RealizationHandoff (SelectedIntent)
+open NamedRealizationConsumer.Postgres
+open ManagedWarm (GroupLink)
+
+-- Reconstruct the citation through the actual selected row, independently
+-- of any promise about which attempt the SQL inventory returned.
+private theorem occurrence {l : GroupLink} {g : Grant} {work item page render}
+    (valid : g.work = .ok work)
+    (last : ManagedWarm.lastPage work snapshot = .ok page)
+    (ok : ManagedWarm.classify l render g page = .ok item) :
+    item.origin.attempt = work.attempt := by
+  unfold ManagedWarm.classify at ok
+  cases picked : Early.classifyAt page.start g l.rule render page <;> rw [picked] at ok
+  case error => contradiction
+  simp only [bind, Except.bind] at ok
+  split at ok
+  case h_2 => contradiction
+  split at ok
+  · contradiction
+  cases ok
+  unfold ManagedWarm.lastPage at last
+  split at last
+  case h_2 => contradiction
+  split at last
+  case isFalse => contradiction
+  simp only [bind, Except.bind] at last
+  split at last
+  · contradiction
+  cases last
+  delta Early.classifyAt at picked
+  rw [valid] at picked
+  dsimp only [bind, Except.bind] at picked
+  split at picked
+  case isFalse => contradiction
+  conv at picked => lhs; whnf
+  dsimp at picked
+  split at picked
+  case h_2 => contradiction
+  rename_i _ report accepted
+  have origin : report.attempt = work.attempt := by
+    unfold ReportMaterialization.Core.selectRow at accepted
+    repeat' split at accepted
+    all_goals try contradiction
+    all_goals simp only [reduceCtorEq, and_false, Except.ok.injEq, Prod.mk.injEq, Option.map_eq_some_iff] at accepted
+    obtain ⟨_, _, _, rfl⟩ := accepted
+    rfl
+  repeat' first | contradiction | split at picked
+  cases picked
+  exact origin
+
+private theorem pinned {l link : GroupLink} {s t : World}
+    (ok : verifiedGroup l s = .ok link t) :
+    link.evaluator = l.evaluator ∧ link.destination.config = l.destination.config ∧
+    link.route = l.route ∧ link.rule = l.rule := by
+  apply Triple.of_ok ok
+  unfold verifiedGroup ManagedWarm.boundGroup
+  vcgen <;> grind
+
+private theorem requested {e scope token placement trigger} {s t : World}
+    (ok : Reconcile.triggerAt e scope token placement s = .ok trigger t) :
+    trigger.scope = scope ∧ trigger.token = token := by
+  apply Triple.of_ok ok
+  unfold Reconcile.triggerAt
+  vcgen <;> grind
+
+/-- A grouped read with a selected child. The evaluator still has the
+original winner at its decision read, independently of the hold. A later
+read verifies the enrolled placement group for the very same selection. -/
+public def GroupSelection (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
+    (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id)
+    (g : Grant) (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
+  let e := l.evaluator
+  let c := e.config
+  let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
+  g.authority = id.val ∧ g.assignment = 0 ∧
+  ∃ link a trigger b original u view v winner x work rows y snapshot z page decision,
+    verifiedGroup l s = .ok link a ∧
+    link.evaluator = e ∧ link.destination.config = l.destination.config ∧
+    link.route = l.route ∧ link.rule = l.rule ∧
+    Reconcile.triggerAt e scope token placement a = .ok trigger b ∧
+    trigger.scope = scope ∧ trigger.token = token ∧
+    Scheduled.proposalAt link trigger id placement.claimant b = .ok (g.call, original) u ∧
+    g.call.key = ⟨trigger.run.attempt.invocation, trigger.run.attempt.number⟩ ∧
+    g.call.request.claimant = placement.claimant ∧
+    ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits g.call .ordinary u = .ok view v ∧
+    view.receipt = some (.recorded (.granted 0)) ∧ view.winner = some winner ∧
+    winner.row.call = g.call ∧ winner.row.assignment = 0 ∧ view.charged = some winner.held ∧
+    PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary g.call v = .ok (some original) x ∧
+    g.work = .ok work ∧ work.attempt = trigger.run.attempt ∧
+    item.origin.attempt = trigger.run.attempt ∧
+    ManagedWarm.inventory link work x = .ok rows y ∧ rows.toList = [(item, key)] ∧
+    selectionStatus tx link.policy g y = .ok (false, snapshot) z ∧
+    ManagedWarm.lastPage work snapshot = .ok page ∧ ManagedWarm.classify link render g page = .ok item ∧
+    ManagedObservation.Observed (link.destination.writer · true) link.destination.config
+      link.route.history link.route.scope link.rule item key decision z t
+
+/-- Invert the actual read used after coordinator replacement. An old
+receipt alone does not identify the evaluator's current winner. -/
+public theorem inspectedGroup {l render scope token placement id g item key s t}
+    (ok : inspectGroup l render scope token placement id s = .ok (some (g, some (item, key))) t) :
+    GroupSelection l render scope token placement id g item key s t := by
+  have hobs :
+      ∃ link a trigger b call original u view v x work rows y snapshot z page decision,
+        g = ⟨call, 0, id.val⟩ ∧ verifiedGroup l s = .ok link a ∧
+        Reconcile.triggerAt link.evaluator scope token placement a = .ok trigger b ∧
+        Scheduled.proposalAt link trigger id placement.claimant b = .ok (call, original) u ∧
+        ResourceReservedPostgres.Decision.read (PostgresAdmission.Identity.ledger link.evaluator.writer
+            (PostgresAdmission.Identity.scope link.evaluator.source link.evaluator.writer link.evaluator.config))
+          link.evaluator.config.pin link.evaluator.config.pool link.evaluator.config.limits call .ordinary u = .ok view v ∧
+        view.winner ≠ none ∧
+        PostgresAdmission.Identity.observeEnrollment link.evaluator.source link.evaluator.writer
+          link.evaluator.config .ordinary call v = .ok (some original) x ∧
+        view.receipt = some (.recorded (.granted 0)) ∧ view.winner.map (·.row.call) = some call ∧
+        g.work = .ok work ∧ ManagedWarm.inventory link work x = .ok rows y ∧
+        selectionStatus (PostgresAdmission.Identity.ledger link.evaluator.writer
+            (PostgresAdmission.Identity.scope link.evaluator.source link.evaluator.writer link.evaluator.config))
+          link.policy g y = .ok (false, snapshot) z ∧
+        rows.toList = [(item, key)] ∧ ManagedWarm.lastPage work snapshot = .ok page ∧
+        ManagedWarm.classify link render g page = .ok item ∧
+        ManagedObservation.observe (link.destination.writer · true) link.destination.config
+          link.route.history link.route.scope link.rule item key z = .ok decision t := by
+    apply Triple.of_ok ok; unfold inspectGroup; vcgen
+    all_goals try (exfalso; grind)
+    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at *
+    rename_i hopt _ hcond
+    obtain ⟨hgeq, hpair⟩ := Prod.mk.inj (Option.some.inj hopt)
+    obtain ⟨hiteq, hceq⟩ := Prod.mk.inj (Option.some.inj hpair)
+    obtain ⟨rfl, rfl⟩ := hcond
+    obtain ⟨hrec, hmap, hsaved⟩ := (by assumption :
+      _ = some (GrantRecovery.Result.recorded (GrantRecovery.Receipt.granted 0)) ∧
+      Option.map (fun x : ResourceReservedPostgres.Decision.Grant => x.row.call) _ = some _ ∧ _ = some _)
+    subst hgeq hiteq hceq hsaved; subst_vars
+    refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl,
+      by assumption, by assumption, by assumption, by assumption, by grind, by assumption,
+      hrec, hmap, by assumption, by assumption, by assumption, by assumption, by assumption,
+      by assumption, by assumption⟩
+  rcases hobs with ⟨link, a, trigger, b, call, original, u, view, v, x, work, rows, y, snapshot, z,
+    page, decision, hg, checked, found, proposed, read, hwin, enrolled, hrec, hmap, valid, inventory,
+    status, registered, lastPage, classification, observed⟩
+  subst hg
+  obtain ⟨evaluator, config, route, rule⟩ := pinned checked
+  obtain ⟨jobset, requestedToken⟩ := requested found
+  obtain ⟨⟨claimant, enrolledWork, identified, _⟩, _, _, _, _, _, offer, _⟩ := Scheduled.proposedAt proposed
+  have parent : call.key = ⟨trigger.run.attempt.invocation, trigger.run.attempt.number⟩ := by rw [offer]
+  obtain ⟨winner, current, _, same | stale⟩ := ResourceReservedPostgres.Decision.granted
+    (ResourceReservedPostgres.Decision.read_consistent read) hrec
+  case inr =>
+    rw [current, Option.map_some] at hmap
+    exact (stale.1 (congrArg (·.operation) (Option.some.inj hmap))).elim
+  obtain ⟨interpreted, _, _, _, _, invocation, number⟩ := PostgresEnrollment.identified identified
+  have sameWork : enrolledWork = work := Except.ok.inj (interpreted.symm.trans (Grant.original valid).1)
+  rw [sameWork, parent] at invocation number
+  have attempt : work.attempt = trigger.run.attempt := congrArg₂ Journal.Attempt.mk invocation number
+  rw [evaluator] at found read enrolled status
+  have cited := (occurrence valid lastPage classification).trans attempt
+  exact ⟨rfl, rfl, link, a, trigger, b, original, u, view, v, winner, x, work, rows, y, snapshot, z,
+    page, decision, checked, evaluator, config, route, rule, found, jobset, requestedToken, proposed,
+    parent, claimant, read, hrec, current, same.1, same.2.1.symm, same.2.2, enrolled, valid, attempt,
+    cited, inventory, registered, status, lastPage, classification, ManagedObservation.observedGroup observed⟩
+
+end GroupObservation
+
+end ScheduledObservation
+
+end Hydra.Controller.NamedEvaluationMaterialization.Postgres

@@ -29,33 +29,15 @@ private theorem no_local_acceptance {initial : DurableService} {wake} {id reused
     (start : @Jobset.Service.trigger front = initial.trigger wake)
     (called : dispatch front (.trigger p n false (some token)) s =
       .ok (.observed (.accepted id reused)) t) : False := by
-  rw [dispatch_outcome] at called
-  simp only [operation, invoke, start] at called
-  cases call : initial.trigger wake p n false (some token) s with
-  | error => rw [call] at called; cases called
-  | ok raw u =>
-    rw [call] at called
-    cases raw <;> simp only [checkReply, checkedTrigger] at called <;> try cases called
-    · unfold DurableService.trigger at call
-      cases hit : Option.filter (fun value : String => !value.trimAscii.isEmpty) (some token) with
-      | none =>
-        rw [hit] at call
-        dsimp only at call
-        rw [Hydra.WP.EIO.pure_eq] at call
-        cases call
-      | some key =>
-        rw [hit] at call
-        dsimp only at call
-        obtain ⟨result, u, _, next⟩ := Hydra.WP.EIO.bind_ok_iff.mp call
-        cases result with
-        | accepted receipt flag =>
-          dsimp only at next
-          cases matchReceipt : DurableService.check (p, n) key false receipt <;> rw [matchReceipt] at next
-          · exact (Hydra.WP.EIO.throw_ok_absurd next).elim
-          · obtain ⟨_, _, _, done⟩ := Hydra.WP.EIO.bind_ok next
-            cases (Hydra.WP.EIO.pure_ok done).1
-        | _ => cases (Hydra.WP.EIO.pure_ok next).1
-    · split at called <;> cases called
+  rw [dispatch_observed_iff] at called
+  obtain ⟨raw, call, checked⟩ := called
+  simp only [operation, invoke, start] at call
+  cases raw <;> simp only [checkReply, checkedTrigger] at checked <;> try cases checked
+  · open Hydra.WP Std.WP in
+    apply Triple.of_ok call
+    unfold DurableService.trigger
+    set_option experimental.vcgen true in vcgen <;> subst_vars <;> simp_all
+  · split at checked <;> cases checked
 
 private theorem accepted_submission {initial : DurableService} {wake} {ctx : CancellationContext}
     (start : @Jobset.Service.trigger front = initial.trigger wake)
@@ -65,34 +47,23 @@ private theorem accepted_submission {initial : DurableService} {wake} {ctx : Can
     ∃ id replayed, payload = (Trigger.reply (.registered id replayed)).2 ∧
       Trigger.submit front p n body s = .ok (Trigger.reply (.registered id replayed))
         (((liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s).state) := by
-  have lifted : (liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s =
-      ⟨.pure ((Trigger.submit front p n body).toBaseIO s).val,
-        ((Trigger.submit front p n body).toBaseIO s).state⟩ :=
-    lift_easync_eq (Trigger.submit front p n body) s
-  rw [lifted] at taken ⊢
+  rw [show (liftM (EAsync.lift (Trigger.submit front p n body)) : ContextAsync _) ctx s =
+      _ from lift_easync_eq (Trigger.submit front p n body) s] at taken ⊢
   dsimp only [ST.Out.val, ST.Out.state] at taken ⊢
   rw [maybeTask_pure_get] at taken
   cases submitted : Trigger.submit front p n body s with
+  | error e w => rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr submitted] at taken; cases taken
   | ok res w =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr submitted] at taken ⊢
-    cases taken
-    simp only [Trigger.submit, decoded] at submitted
-    obtain ⟨result, u, call, rendered⟩ := Hydra.WP.EIO.bind_ok_iff.mp submitted
-    cases result with
-    | unavailable => cases (Hydra.WP.EIO.pure_ok rendered).1
-    | observed answer =>
-      cases answer with
-      | accepted id reused => exact (no_local_acceptance start call).elim
-      | registered id replayed =>
-        obtain ⟨hrep, rfl⟩ := Hydra.WP.EIO.pure_ok rendered
-        cases hrep
-        exact ⟨_, _, rfl, rfl⟩
-      | _ =>
-        have hrep := (Hydra.WP.EIO.pure_ok rendered).1
-        dsimp only [Trigger.reply] at hrep; cases hrep
-  | error e w =>
-    rw [Hydra.WP.EIO.toBaseIO_eq_error.mpr submitted] at taken
-    cases taken
+    rw [Hydra.WP.EIO.toBaseIO_eq_ok.mpr submitted] at taken ⊢; cases taken
+    open Hydra.WP Std.WP in
+    apply Triple.of_ok submitted
+    simp only [Trigger.submit, decoded]
+    set_option experimental.vcgen true in vcgen <;> subst_vars
+    · cases ‹Jobset.TriggerResult› with
+      | accepted => exact (no_local_acceptance start ‹_›).elim
+      | registered id replayed => cases ‹Trigger.reply _ = _›; exact ⟨_, _, rfl, rfl⟩
+      | _ => simp [Trigger.reply] at *
+    · cases (Prod.mk.inj ‹(_, _) = (Status.accepted, payload)›).1
 
 
 open Hydra.Controller Hydra.Evaluator DurableEvaluator
@@ -163,13 +134,10 @@ public theorem browser_start {initial : DurableService} {wake} {old : Port}
               endpoint.start ⟨raw.attempt, run.binding.producer.profile⟩ run.binding.producer.journalSource
                 operation y = .ok (.ok result) z := by
   intro submit
-  refine ⟨routed_trigger front target method parts ?_, ?_⟩
-  · simp only [hasJsonBody, header, media, beq_self_eq_true]
-  intro body token ctx s payload decoded taken
+  refine ⟨routed_trigger front target method parts (by simp only [hasJsonBody, header, media, beq_self_eq_true]),
+    fun decoded taken => ?_⟩
   obtain ⟨id, replayed, reply, submitted⟩ := accepted_submission start decoded taken
-  refine ⟨id, replayed, reply, ?_⟩
-  intro replacement current run attached issued before view a b c d u v w rows routes
-    budget reg polling callback marker limit covered serving opened page read picked connected first done
+  refine ⟨id, replayed, reply, fun covered serving opened page read picked connected first done => ?_⟩
   obtain ⟨raw, x, recorded, scope, key, force, matched, woke, number, single, _, _, _,
       route, unique, authority, _, operation, endpoint, m, y, z, result, call⟩ :=
     registered_start start uses decoded submitted covered serving opened page read picked connected first done

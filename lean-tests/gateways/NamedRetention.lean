@@ -10,7 +10,7 @@ import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraNixExecution.NixExecutionBoundary.Result
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
 import HydraStore.ArtifactTransfer
-import HydraSystemLaws.Store.PublicationRecovery
+import HydraSystemLaws.Store.PublicationRefinement
 import HydraDeliveryFilesLaws.NamedDelivery.Command
 import HydraDeliverySQLiteLaws.NamedDelivery.Worker
 

@@ -12,10 +12,13 @@ namespace Hydra.Web.Jobsets.DurableService
 
 open Hydra.Controller.JobsetRunRegistry (Registry Run)
 
-open Hydra.WP
+open Hydra.WP Std.WP
 
 variable {service : DurableService} {wake : DurableReceipt → BaseIO Bool}
   {project name token : String} {force replayed : Bool} {id : Nat} {s t : World}
+
+section
+set_option experimental.vcgen true
 
 /-- The exact command returned a durable registration precisely when
 registration accepted the checked receipt, its invocation number matched
@@ -28,21 +31,16 @@ public theorem registered_iff (valid : ¬ token.trimAscii.isEmpty = true) :
   simp only [trigger, Option.filter, valid, Bool.not_false, ↓reduceIte]
   constructor
   · intro ok
-    obtain ⟨r, u, call, done⟩ := EIO.bind_ok ok
-    cases r with
-    | accepted receipt flag =>
-      by_cases eq : receipt.scope = (project, name) ∧ receipt.triggerId = token ∧ receipt.force = force
-      · simp only [check, dite_eq_left eq] at done
-        obtain ⟨_, w, hwake, hd⟩ := EIO.bind_ok done
-        obtain ⟨_, hwake'⟩ := EIO.discard_ok hwake
-        have hw : (wake receipt u).state = w :=
-          congrArg ST.Out.state (EIO.lift_BaseIO_ok hwake')
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok hd
-        cases heq
-        exact ⟨⟨receipt, eq⟩, u, call, rfl, hw⟩
-      · simp only [check, dite_eq_right eq] at done
-        exact (EIO.throw_ok_absurd done).elim
-    | _ => cases (EIO.pure_ok done).1
+    apply Triple.of_ok ok
+    simp only [check]
+    vcgen <;> simp_all only
+    all_goals try contradiction
+    · have hchk := ‹(if h : _ then some _ else none) = some _›
+      split at hchk
+      · cases hchk
+        cases ‹Jobset.TriggerResult.registered _ _ = Jobset.TriggerResult.registered id replayed›
+        exact ⟨⟨_, ‹_›⟩, _, rfl, rfl, by rw [‹wake _ _ = _›]⟩
+      · cases hchk
   · rintro ⟨⟨receipt, eq⟩, u, call, rfl, rfl⟩
     rw [EIO.bind_of_ok _ call]
     simp only [check, dite_eq_left eq]
@@ -77,12 +75,9 @@ public def Uses (service : DurableService) (registry : Registry ByteArray ByteAr
 private theorem openDurable_fields {jobsets registry resolve}
     (opened : openDurable jobsets registry resolve s = .ok service t) :
     service.registry = registry ∧ service.jobsets = jobsets ∧ service.resolve = resolve := by
-  unfold openDurable at opened
-  split at opened
-  · exact (EIO.throw_bind_ok_absurd opened).elim
-  obtain ⟨_, _, _, created⟩ := EIO.bind_ok opened
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok created
-  exact ⟨rfl, rfl, rfl⟩
+  apply Triple.of_ok opened
+  unfold openDurable
+  vcgen <;> simp_all <;> subst_vars <;> rfl
 
 /-- Recover the actual registry used by the configured service. -/
 public theorem opened {jobsets registry resolve}
@@ -142,22 +137,19 @@ public theorem Candidate.withField {name value validate scope bytes}
       let enriched := Json.obj (fields.insert name value)
       validate enriched = .ok () ∧ bytes = enriched.compress.toUTF8 := by
   obtain ⟨jobset, producer, chosen, resolved, ok⟩ := prepared
-  have configured : (service.withField name value validate).extension = some (name, value, validate) := rfl
   have valid : producer.operation.all Evaluator.Profiles.validOperation = true := by
     by_contra bad; simp [candidate, bad] at ok; cases ok
-  simp only [candidate, valid, ↓reduceIte, configured, bind, Except.bind] at ok
-  split at ok
-  · cases ok
-  · next fields original =>
-      split at ok
-      · cases ok
-      · next disjoint =>
-          split at ok
-          · cases ok
-          · next done checked =>
-              cases done; cases ok
-              exact ⟨_, fields, ⟨jobset, producer, chosen, resolved, rfl⟩, original,
-                by simpa using disjoint, checked, rfl⟩
+  simp only [candidate, valid, ↓reduceIte, show (service.withField name value validate).extension =
+    some (name, value, validate) from rfl, bind, Except.bind] at ok
+  split at ok; · cases ok
+  next fields original =>
+    split at ok; · cases ok
+    next disjoint =>
+      split at ok; · cases ok
+      next done checked =>
+        cases done; cases ok
+        exact ⟨_, fields, ⟨jobset, producer, chosen, resolved, rfl⟩, original,
+          by simpa using disjoint, checked, rfl⟩
 
 /-- Registration refuses malformed operation tokens before submission, including
 on extended services. The resolver itself is trusted to leave registration alone.
@@ -175,21 +167,16 @@ public theorem invalid_operation {scope : Scope} {registry binding operation} {u
   change producer.operation = _ at given
   unfold scopeBytes at miss
   simp only [register, valid, Bool.false_eq_true, ↓reduceIte]
-  erw [EIO.bind_of_ok _ miss]
-  simp only [found]
+  erw [EIO.bind_of_ok _ miss]; simp only [found]
   split
   · exact .inl (EIO.pure_eq _ _)
-  · right
-    erw [EIO.bind_of_ok _ resolved]
-    split
-    · exact ⟨_, EIO.bind_throw_eq _ _ _⟩
-    · split
-      · exact ⟨_, EIO.bind_throw_eq _ _ _⟩
-      · have hcand : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ =
-            .error "invalid retained evaluation operation token" := by
-          simp [given, candidate, malformed]; rfl
-        rw [hcand, IO.ofExcept_eq]
-        exact ⟨_, EIO.bind_throw_eq _ _ _⟩
+  · right; erw [EIO.bind_of_ok _ resolved]
+    split; · exact ⟨_, EIO.bind_throw_eq _ _ _⟩
+    split; · exact ⟨_, EIO.bind_throw_eq _ _ _⟩
+    have hcand : service.candidate ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ =
+        .error "invalid retained evaluation operation token" := by
+      simp [given, candidate, malformed]; rfl
+    rw [hcand, IO.ofExcept_eq]; exact ⟨_, EIO.bind_throw_eq _ _ _⟩
 
 /-- A positive trigger obtained its run by a scoped lookup or a scoped
 Ensure after an empty lookup. Fresh replies must return the actual candidate.
@@ -222,15 +209,11 @@ private theorem decode_ok {α} [Lean.FromJson α] {bytes : ByteArray} {x : α}
 
 private theorem receipt_ok {scope : Scope} {r : DurableReceipt} {run}
     (ok : receipt scope token run s = .ok r t) : s = t ∧ Decodes scope token run r := by
-  unfold receipt at ok
-  obtain ⟨_, _, dReq, next⟩ := EIO.bind_ok ok
-  obtain ⟨_, _, dBind, done⟩ := EIO.bind_ok next
-  obtain ⟨rfl, req⟩ := decode_ok dReq
-  obtain ⟨rfl, data⟩ := decode_ok dBind
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-  exact ⟨rfl, rfl, fun u => by unfold receipt; rw [EIO.bind_of_ok _ (req u), EIO.bind_of_ok _ (data u), EIO.pure_eq]⟩
-
-private abbrev Returns {α} (act : IO α) (x : α) (s t : World) := act s = .ok x t
+  apply Triple.of_ok ok; unfold receipt; vcgen <;> subst_vars
+  · exact (decode_ok ‹decode run.request _ = _›).1.trans (decode_ok ‹decode run.binding _ = _›).1
+  · refine ⟨rfl, fun u => ?_⟩; unfold receipt
+    rw [EIO.bind_of_ok _ ((decode_ok ‹decode run.request _ = _›).2 u),
+      EIO.bind_of_ok _ ((decode_ok ‹decode run.binding _ = _›).2 u), EIO.pure_eq]
 
 /-- The registration attempt identifier is taken from the registry run. -/
 public theorem Decodes.attempt {scope token run r} (ok : Decodes scope token run r) :
@@ -242,50 +225,20 @@ public theorem register_recorded {scope : Scope} {r : DurableReceipt} {registry}
     (ok : service.register scope token force s = .ok (.accepted r replayed) t) :
     ∃ run, Recorded service registry scope token force replayed run s t ∧ Decodes scope token run r := by
   cases uses
-  unfold register at ok
-  split at ok
-  · exact (EIO.throw_bind_ok_absurd ok).elim
-  obtain ⟨prior, u, lookup, rest⟩ := EIO.bind_ok ok
-  cases prior with
-  | some run =>
-    simp only at rest
-    split at rest; · cases (EIO.pure_ok rest).1
-    next agrees =>
-      obtain ⟨_, _, read, done⟩ := EIO.bind_ok rest
-      obtain ⟨hacc, rfl⟩ := EIO.pure_ok done
-      cases hacc
-      obtain ⟨rfl, decodes⟩ := receipt_ok read
-      exact ⟨run, ⟨by simpa [forceBytes] using agrees, .inl ⟨lookup, rfl⟩⟩, decodes⟩
-  | none =>
-    simp only at rest
-    change Returns _ _ u t at rest
-    split at rest
-    case h_2 => cases (EIO.pure_ok rest).1
-    next jobset found =>
-      split at rest; · cases (EIO.pure_ok rest).1
-      obtain ⟨producer, resolved, resolve, afterResolve⟩ := EIO.bind_ok rest
-      split at afterResolve; · exact (EIO.throw_bind_ok_absurd afterResolve).elim
-      split at afterResolve; · exact (EIO.throw_bind_ok_absurd afterResolve).elim
-      obtain ⟨proposal, z, prepared, submitted⟩ := EIO.bind_ok afterResolve
-      obtain ⟨matchesCandidate, rfl⟩ := IO.ofExcept_ok prepared
-      obtain ⟨recorded, v, ensure, post⟩ := EIO.bind_ok submitted
-      cases recorded with
-      | conflict | exhausted => cases (EIO.pure_ok post).1
-      | accepted run | replayed run =>
-        simp only at post
-        split at post
-        case isFalse => exact (EIO.throw_bind_ok_absurd post).elim
-        case isTrue same =>
-          simp only [Bool.and_eq_true, beq_iff_eq] at same
-          obtain ⟨_, _, read, done⟩ := EIO.bind_ok post
-          obtain ⟨hacc, rfl⟩ := EIO.pure_ok done
-          cases hacc
-          obtain ⟨rfl, decodes⟩ := receipt_ok read
-          first
-          | exact ⟨run, ⟨same.1, .inr ⟨u, resolved, _, lookup,
-              ⟨jobset, producer, found, resolve, matchesCandidate⟩, ensure, fun _ => same.2⟩⟩, decodes⟩
-          | exact ⟨run, ⟨same, .inr ⟨u, resolved, _, lookup,
-              ⟨jobset, producer, found, resolve, matchesCandidate⟩, ensure, by simp⟩⟩, decodes⟩
+  apply Triple.of_ok ok
+  unfold register
+  vcgen <;> subst_vars <;> simp_all [Bool.and_eq_true, beq_iff_eq]
+  · obtain ⟨rfl, decodes⟩ := receipt_ok ‹receipt _ _ _ _ = _›
+    exact ⟨_, ⟨‹_›, .inl ⟨‹service.registry.lookup _ _ _ = _›, rfl⟩⟩, decodes⟩
+  all_goals
+    have hnone := Option.eq_none_iff_forall_ne_some.mpr ‹∀ previous : Run ByteArray ByteArray, ¬ _ = some previous›
+    have hlook := ‹service.registry.lookup _ _ _ = EST.Out.ok _ _›
+    rw [hnone] at hlook
+    obtain ⟨rfl, decodes⟩ := receipt_ok ‹receipt _ _ _ _ = _›
+    refine ⟨_, ⟨by unfold forceBytes; grind, .inr ⟨_, _, _, hlook,
+      ⟨_, _, by assumption, by assumption, by assumption⟩, by assumption, fun _ => by grind⟩⟩, decodes⟩
+
+end
 
 /-- A subsequent lookup of that same raw run, possibly in a newly opened
 service, reconstitutes the same decoded receipt. -/
@@ -308,12 +261,8 @@ public theorem conflict_of_lookup {registry : Registry ByteArray ByteArray ByteA
   cases uses
   unfold scopeBytes at lookup
   unfold forceBytes at changed
-  have refused : service.register (project, name) token force s = .ok .conflict t := by
-    simp only [register, valid, Bool.false_eq_true, ↓reduceIte]
-    rw [EIO.bind_of_ok _ lookup]
-    simp only [bne_iff_ne, ne_eq, changed, not_false_eq_true, ↓reduceIte, EIO.pure_eq]
-  simp only [trigger, Option.filter, valid, Bool.not_false, ↓reduceIte]
-  rw [EIO.bind_of_ok _ refused]
-  exact EIO.pure_eq _ _
+  simp only [trigger, Option.filter, valid, Bool.not_false, ↓reduceIte, register, Bool.false_eq_true]
+  rw [bind_assoc, EIO.bind_of_ok _ lookup]
+  simp [bne_iff_ne, changed, EIO.pure_eq]
 
 end Hydra.Web.Jobsets.DurableService

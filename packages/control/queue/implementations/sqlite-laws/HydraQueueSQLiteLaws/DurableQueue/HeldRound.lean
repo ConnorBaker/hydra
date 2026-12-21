@@ -13,6 +13,9 @@ namespace Hydra.Controller.DurableQueue.HeldRound.SQLite
 open Hydra.Completion
 open Hydra.WP Std.WP
 
+section
+set_option experimental.vcgen true
+
 /-- Opening binds the same ledger and role to the read and its cursor.
 The returned observer is exactly the one opened for this roster. -/
 public theorem openSource_ok (sqlite ledger : System.FilePath) (role : Role) (pin : LedgerLineage)
@@ -23,13 +26,9 @@ public theorem openSource_ok (sqlite ledger : System.FilePath) (role : Role) (pi
      | .evaluation _ roster => SQLiteCursor.openEvaluationSweep sqlite ledger roster (some pin)
      | .realization _ _ claimants => SQLiteCursor.openRealizationSweep sqlite ledger claimants pin)
       s = .ok source.observe t := by
-  unfold openSource at ok
-  cases role <;> (
-    obtain ⟨observe, _, h, he⟩ := EIO.bind_ok ok
-    dsimp only at he
-    rw [EIO.pure_eq] at he
-    cases he
-    exact ⟨rfl, h⟩)
+  apply Triple.of_ok ok
+  unfold openSource
+  cases role <;> vcgen <;> (subst_vars; first | rfl | exact by assumption)
 
 /-- The successful read preserved order and marker at the exact IO cut. -/
 public theorem read_ok (sqlite ledger : System.FilePath) (role : Role) (pin : LedgerLineage)
@@ -37,11 +36,13 @@ public theorem read_ok (sqlite ledger : System.FilePath) (role : Role) (pin : Le
     (ok : read sqlite ledger role pin batch after s = .ok (rows, marker) t) :
     ∃ originals, ResourceReservedSQLite.heldRound sqlite ledger role.last after batch role.first
       (some pin) s = .ok (originals, marker) t ∧ rows = originals.map (grant role pin) := by
-  unfold read at ok
-  obtain ⟨⟨originals, _⟩, _, h, he⟩ := EIO.bind_ok ok
-  dsimp only at he
-  rw [EIO.pure_eq] at he
-  cases he
-  exact ⟨originals, h, rfl⟩
+  apply Triple.of_ok ok
+  unfold read
+  vcgen
+  subst_vars
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (Array.map (grant role pin) _, _) = (_, _))
+  exact ⟨_, by assumption, rfl⟩
+
+end
 
 end Hydra.Controller.DurableQueue.HeldRound.SQLite

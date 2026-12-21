@@ -15,7 +15,8 @@ namespace Hydra.Scheduler.Grpc.Channel
 open Hydra.Protocol
 open Hydra.Transport.Grpc (UnaryChannel unaryResult Decoded status_ok_iff)
 open Envelope (Limits)
-open Hydra.WP
+open Hydra.WP Std.WP
+open scoped Hydra.WP
 
 /-- A connection occurrence at a particular installation of the listener. -/
 public structure Connection where
@@ -49,13 +50,9 @@ public theorem checked (ok : planOn channel s before = .ok (.ok p) after) :
   obtain ⟨_, _, result, returned, status, _⟩ := Unary.channel_success_iff.mp ok
   have run : channel.call "hydra.scheduler.v1.Scheduler" "Plan" (encodeRequest s) before =
       .ok result after := by
-    change (channel.call "hydra.scheduler.v1.Scheduler" "Plan" (encodeRequest s) >>=
-      fun r => (pure (Except.ok r) : IO (Except String _root_.Grpc.CallResult))) before =
-      EST.Out.ok (Except.ok result) after at returned
-    obtain ⟨r, _, called, ret⟩ := EIO.bind_ok returned
-    obtain ⟨hr, rfl⟩ := EIO.pure_ok ret
-    cases hr
-    exact called
+    apply Triple.of_ok returned
+    set_option experimental.vcgen true in vcgen
+    simp_all
   obtain ⟨fits, state, mid, read, openConnection, exp, s1, s2, s3, response, received, exch,
     unary, dec⟩ := Hydra.Transport.Grpc.Channel.call_checked run ((status_ok_iff _).mp status)
   exact ⟨result, state, mid, run, read, openConnection, exp, fits, s1, s2, s3, response,
@@ -176,9 +173,7 @@ public theorem Log.delivered {planner : Snapshot → IO (Except _root_.Grpc.Stat
   refine Routes.delivered registered (call := fun bytes =>
     .ok <$> channel.call "hydra.scheduler.v1.Scheduler" "Plan" bytes)
     (clientLimits := .default) ok (reply := result) ?_ sent ran good codec
-  change (channel.call "hydra.scheduler.v1.Scheduler" "Plan" (encodeRequest s) >>=
-    fun r => (pure (Except.ok r) : IO (Except String _root_.Grpc.CallResult))) before =
-    EST.Out.ok (Except.ok result) after
-  exact EIO.bind_ok_iff.mpr ⟨result, after, called, EIO.pure_eq _ _⟩
+  apply Triple.ok_of
+  set_option experimental.vcgen true in vcgen <;> simp_all
 
 end Hydra.Scheduler.Grpc.Channel
