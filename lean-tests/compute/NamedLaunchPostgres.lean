@@ -113,6 +113,8 @@ def main (args : List String) : IO Unit := do
   require ((← store.resolve key 6 0 (.succeeded result)) = .stale) "wrong claimant"
   let some retained ← journal.read key d | throw (IO.userError "lost claim")
   require (retained.identity = actor ∧ retained.quiescence.isNone) "lost occurrence"
+  let #[row] ← journal.unsettled actor.boundary ⟨none, none⟩ | throw (IO.userError "unsettled scan")
+  require (row.key = key ∧ row.dispatch = d ∧ row.occurrence = actor.occurrence) "unsettled scan"
   require (← journal.retireUnsettled key d actor) "retirement"
   require ((← journal.claim key d actor) = .refused) "rearmed"
   reject (store.release key 0) guarded

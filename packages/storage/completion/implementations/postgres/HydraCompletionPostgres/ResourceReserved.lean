@@ -56,12 +56,15 @@ open ResourceReservation (Binding Limit Load)
           to_regclass('{table}.pool') IS NULL OR to_regclass('{table}.slot_grants') IS NULL) THEN
         RAISE EXCEPTION 'incomplete PostgreSQL named reservation history';
       END IF;
-      IF to_regnamespace('{table}') IS NOT NULL AND (
-          NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding})
-          OR (to_regclass('{table}.launches') IS NOT NULL) <> {managed}
-          OR EXISTS (SELECT FROM pg_attribute WHERE attrelid = '{table}.recoverable_requests'::regclass
-               AND attname = 'success_reference' AND NOT attisdropped) <> {managed}) THEN
-        RAISE EXCEPTION 'PostgreSQL named pool, limits or launch mode changed';
+      -- PostgreSQL resolves relation names before evaluating AND. On first
+      -- install the pool does not exist yet, so plan this query only on reopen.
+      IF to_regnamespace('{table}') IS NOT NULL THEN
+        IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding})
+            OR (to_regclass('{table}.launches') IS NOT NULL) <> {managed}
+            OR EXISTS (SELECT FROM pg_attribute WHERE attrelid = '{table}.recoverable_requests'::regclass
+                 AND attname = 'success_reference' AND NOT attisdropped) <> {managed} THEN
+          RAISE EXCEPTION 'PostgreSQL named pool, limits or launch mode changed';
+        END IF;
       END IF;
       PERFORM set_config('hydra.fresh_pool', (to_regnamespace('{table}') IS NULL)::text, true);
     END $prepare$;"
@@ -153,7 +156,7 @@ public abbrev Dispatch := GrantRecovery.Dispatch UInt64 UInt64 String
   Sql.parseDispatch (← execute s!"SELECT COALESCE((
       SELECT {Postgres.dispatchSelect "g"} FROM {table}.recoverable_requests AS r {Postgres.winningGrantJoin scope}
       JOIN {table}.recoverable_grants AS h ON (r.request_id, r.generation) = (h.request_id, h.generation)
-      JOIN {table}.slot_grants AS s USING (request_id, generation, operation)
+      JOIN {table}.slot_grants AS s ON (s.request_id, s.generation, s.operation) = (h.request_id, h.generation, h.operation)
       WHERE (h.request_id, h.generation, h.operation) = ({key.request}, {key.generation}, {held.operation})
         AND h.claimant = {held.claimant} AND h.assignment::text = '{held.assignment}'
         AND h.descriptor = decode('{descriptor}', 'hex') AND s.held AND s.charges = {demand}

@@ -116,7 +116,8 @@ CREATE TABLE IF NOT EXISTS {history.table}.launches (
 CREATE OR REPLACE FUNCTION {history.table}.require_launch_settlement() RETURNS trigger LANGUAGE plpgsql AS $settlement$
 BEGIN
   IF OLD.held AND NOT NEW.held AND NOT EXISTS (
-    SELECT 1 FROM {history.table}.recoverable_grants AS g JOIN {history.table}.launches AS l USING (request_id, generation, assignment)
+    SELECT 1 FROM {history.table}.recoverable_grants AS g
+    JOIN {history.table}.launches AS l ON (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
     WHERE (g.request_id, g.generation, g.operation) = (NEW.request_id, NEW.generation, NEW.operation)
       AND (l.state = 'retired-unused' OR (l.state = 'retired-claimed' AND l.quiet_evidence IS NOT NULL))
   ) THEN RAISE EXCEPTION 'slot settlement requires exact launch closure'; END IF;
@@ -190,7 +191,7 @@ private def invalid : IO.Error :=
 
 public def permission (history : LaunchHistory) (exact : String) : String := s!"SELECT COALESCE((
     SELECT COALESCE(l.state, 'unrecorded') FROM {history.table}.recoverable_grants AS g
-    LEFT JOIN {history.table}.launches AS l USING (request_id, generation, assignment)
+    LEFT JOIN {history.table}.launches AS l ON (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
     WHERE {exact}
   ), 'unknown')"
 
@@ -264,7 +265,7 @@ private def readManagedM (key : Key) (dispatch : Contract) (pool := "true") :
   let answer ← env.execute s!"
     SELECT concat(encode(l.boundary, 'hex'), ':', encode(l.occurrence, 'hex'), ':', encode(l.quiet_evidence, 'hex'))
     FROM {env.history.table}.recoverable_grants AS g JOIN {env.history.table}.launches AS l
-      USING (request_id, generation, assignment)
+      ON (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
     WHERE {exact} AND l.boundary IS NOT NULL AND {pool}" true
   if answer.isEmpty then return none
   let [boundary, occurrence, evidence] := answer.splitOn ":" | throw invalid
@@ -289,7 +290,7 @@ private def recordQuietM (key : Key) (dispatch : Contract) (receipt : Quiescence
     WHERE (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
       AND {exact} AND {identity} AND l.state = 'retired-claimed' AND l.quiet_evidence IS NULL;
     SELECT EXISTS (SELECT 1 FROM {env.history.table}.recoverable_grants AS g
-      JOIN {env.history.table}.launches AS l USING (request_id, generation, assignment)
+      JOIN {env.history.table}.launches AS l ON (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
       WHERE {exact} AND {identity} AND l.quiet_evidence = {evidence});" false)
 
 private def unsettledM (boundary : String) (scan : ManagedScan) :
@@ -302,7 +303,8 @@ private def unsettledM (boundary : String) (scan : ManagedScan) :
   let answer ← env.execute s!"
     SELECT concat(g.request_id, ':', g.generation, '|', {Postgres.dispatchSelect "g"}, '|', encode(l.occurrence, 'hex'))
     FROM {env.history.table}.recoverable_grants AS g {heldSlot env.history}
-    JOIN {env.history.table}.launches AS l USING (request_id, generation, assignment)
+    JOIN {env.history.table}.launches AS l
+      ON (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
     WHERE l.boundary = {boundary} {after} ORDER BY g.request_id, g.generation, g.assignment {limit}" true
   Hydra.Sql.parseLines answer fun row => do
     let [key, dispatch, occurrence] := row.splitOn "|" | throw invalid
@@ -318,13 +320,13 @@ private def retireUnsettledM (key : Key) (dispatch : Contract) (execution : Exec
     {lockGeneration env.history key} {lockSlot env.history key dispatch}
     UPDATE {env.history.table}.launches AS l SET state = 'retired-claimed'
     FROM {env.history.table}.recoverable_requests AS r
-    JOIN {env.history.table}.recoverable_grants AS g USING (request_id, generation) {heldSlot env.history}
+    JOIN {env.history.table}.recoverable_grants AS g ON (g.request_id, g.generation) = (r.request_id, r.generation) {heldSlot env.history}
     WHERE (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
       AND {exact} AND {identity} AND l.state = 'claimed'
       AND (r.state <> 'pending' OR r.winning_operation IS DISTINCT FROM g.operation);
     SELECT EXISTS (SELECT 1 FROM {env.history.table}.recoverable_grants AS g
-      JOIN {env.history.table}.slot_grants AS s USING (request_id, generation, operation)
-      JOIN {env.history.table}.launches AS l USING (request_id, generation, assignment)
+      JOIN {env.history.table}.slot_grants AS s ON (s.request_id, s.generation, s.operation) = (g.request_id, g.generation, g.operation)
+      JOIN {env.history.table}.launches AS l ON (l.request_id, l.generation, l.assignment) = (g.request_id, g.generation, g.assignment)
       WHERE {exact} AND {identity} AND l.state = 'retired-claimed' AND (s.held OR l.quiet_evidence IS NOT NULL));" false)
 
 private def launchJournal (history : LaunchHistory) (execute : Postgres.Transaction)
@@ -409,7 +411,7 @@ public def readLaunchableIn (history : LaunchHistory) (execute : Postgres.Transa
   readManaged history execute key dispatch s!"{pool} AND l.state = 'claimed' AND l.quiet_evidence IS NULL
     AND EXISTS (
       SELECT 1 FROM {history.table}.recoverable_requests AS r
-      JOIN {history.table}.slot_grants AS s USING (request_id, generation)
+      JOIN {history.table}.slot_grants AS s ON (s.request_id, s.generation) = (r.request_id, r.generation)
       WHERE (r.request_id, r.generation, r.winning_operation, s.operation) =
         (g.request_id, g.generation, g.operation, g.operation) AND r.state = 'pending' AND s.held)"
 
