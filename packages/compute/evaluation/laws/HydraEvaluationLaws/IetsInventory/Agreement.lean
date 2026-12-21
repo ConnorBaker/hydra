@@ -12,15 +12,13 @@ private theorem includesSharedChildren_iff {geometry : ShardPlanner.Geometry}
       ∀ child ∈ reported.children, reported.coversChild child = true ∧ compared.coversChild child = true →
         child ∈ compared.children := by
   rw [includesSharedChildren, Array.all_eq_true_iff_forall_mem]
-  constructor
-  · intro checked child present covered
-    simpa [covered.1, covered.2, Array.contains_iff_mem] using checked child present
-  · intro checked child present
-    by_cases own : reported.coversChild child = true
-    · by_cases other : compared.coversChild child = true
-      · simpa [own, other] using checked child present ⟨own, other⟩
-      · simp [own, Bool.eq_false_iff.mpr other]
-    · simp [Bool.eq_false_iff.mpr own]
+  refine ⟨fun checked child p c => by simpa [c.1, c.2, Array.contains_iff_mem] using checked child p,
+    fun checked child p => ?_⟩
+  by_cases own : reported.coversChild child = true
+  · by_cases other : compared.coversChild child = true
+    · simpa [own, other] using checked child p ⟨own, other⟩
+    · simp [own, Bool.eq_false_iff.mpr other]
+  · simp [Bool.eq_false_iff.mpr own]
 
 /-- The finite comparison is exactly equality on the common enumerated scope. -/
 public theorem Frame.agrees_iff_eqOn {geometry : ShardPlanner.Geometry} (first second : Frame geometry) :
@@ -28,20 +26,10 @@ public theorem Frame.agrees_iff_eqOn {geometry : ShardPlanner.Geometry} (first s
       Set.EqOn first.children.contains second.children.contains
         {child | first.coversChild child = true ∧ second.coversChild child = true} := by
   rw [Frame.agrees, Bool.and_eq_true_iff, includesSharedChildren_iff, includesSharedChildren_iff]
-  constructor
-  · intro compared child scope
-    apply Bool.eq_iff_iff.mpr
-    rw [Array.contains_iff_mem, Array.contains_iff_mem]
-    exact ⟨fun present => compared.1 child present scope,
-      fun present => compared.2 child present ⟨scope.2, scope.1⟩⟩
-  · intro same
-    constructor
-    · intro child present scope
-      exact Array.contains_iff_mem.mp ((Bool.eq_iff_iff.mp (same (x := child) scope)).mp
-        (Array.contains_iff_mem.mpr present))
-    · intro child present scope
-      exact Array.contains_iff_mem.mp ((Bool.eq_iff_iff.mp (same (x := child) ⟨scope.2, scope.1⟩)).mpr
-        (Array.contains_iff_mem.mpr present))
+  refine ⟨fun cmp _ scope => Bool.eq_iff_iff.mpr (Array.contains_iff_mem.trans
+      ⟨fun p => cmp.1 _ p scope, fun p => cmp.2 _ p ⟨scope.2, scope.1⟩⟩ |>.trans Array.contains_iff_mem.symm),
+    fun same => ⟨fun child p scope => Array.contains_iff_mem.mp ((Bool.eq_iff_iff.mp (same scope)).mp (Array.contains_iff_mem.mpr p)),
+      fun child p scope => Array.contains_iff_mem.mp ((Bool.eq_iff_iff.mp (same ⟨scope.2, scope.1⟩)).mpr (Array.contains_iff_mem.mpr p))⟩⟩
 
 /-- The check compares the segmented leaf path and the frame's covered slice. -/
 public theorem Frame.compatibleWithJob_iff {geometry : ShardPlanner.Geometry} (frame : Frame geometry)
@@ -74,19 +62,13 @@ public theorem Frame.pairwise_agrees_iff_exists_represents {geometry : ShardPlan
       (frames first).agrees (frames second) = true ↔
         Set.EqOn (· ∈ observed first) (· ∈ observed second) (scope first ∩ scope second) := by
     rw [Frame.agrees_iff_eqOn]
-    constructor
-    · intro same child overlap
-      exact propext (Array.contains_iff_mem.symm.trans
-        ((Bool.eq_iff_iff.mp (same overlap)).trans Array.contains_iff_mem))
-    · intro same child overlap
-      exact Bool.eq_iff_iff.mpr (Array.contains_iff_mem.trans
-        ((Iff.of_eq (same overlap)).trans Array.contains_iff_mem.symm))
+    exact ⟨fun same _ o => propext (Array.contains_iff_mem.symm.trans ((Bool.eq_iff_iff.mp (same o)).trans Array.contains_iff_mem)),
+      fun same _ o => Bool.eq_iff_iff.mpr (Array.contains_iff_mem.trans ((Iff.of_eq (same o)).trans Array.contains_iff_mem.symm))⟩
   rw [show (∀ first second, (frames first).agrees (frames second) = true) ↔
-    ∀ first second, Set.EqOn (· ∈ observed first) (· ∈ observed second) (scope first ∩ scope second)
-    from ⟨fun same first second => (agrees first second).mp (same first second),
-      fun same first second => (agrees first second).mpr (same first second)⟩]
-  rw [← Evaluation.Distributed.scoped_membership_common_iff scope observed]
-  exact ⟨fun ⟨children, same⟩ => ⟨children, fun index _ covered => Iff.of_eq (same index covered)⟩,
-    fun ⟨children, same⟩ => ⟨children, fun index _ covered => propext (same index _ covered)⟩⟩
+      ∀ first second, Set.EqOn (· ∈ observed first) (· ∈ observed second) (scope first ∩ scope second)
+      from forall₂_congr agrees,
+    ← Evaluation.Distributed.scoped_membership_common_iff scope observed]
+  exact ⟨fun ⟨c, same⟩ => ⟨c, fun i _ h => Iff.of_eq (same i h)⟩,
+    fun ⟨c, same⟩ => ⟨c, fun i _ h => propext (same i _ h)⟩⟩
 
 end Hydra.Evaluator.IetsInventory

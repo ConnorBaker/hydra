@@ -3,7 +3,6 @@ module
 public import HydraPlacementLaws.Admission
 public import Mathlib.Order.Filter.Finite
 import all HydraEvaluationLaws.Execution.CausalAdmission
-import all HydraEvaluationLaws.Execution.CausalAdmission.Recovery
 import all HydraAuthorityLaws.Execution.GrantAuthorization
 import all HydraAuthorityLaws.Execution.SchedulerProgress
 import all HydraAuthority.GrantProposal

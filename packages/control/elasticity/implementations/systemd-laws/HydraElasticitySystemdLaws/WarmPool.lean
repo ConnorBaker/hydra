@@ -13,11 +13,8 @@ namespace Hydra.Controller.WarmPool.Systemd
 
 open Hydra.Agent (WorkerInstance)
 open Hydra.Semantics.FencedCell
-
 open Lifecycle
-
 open Lean (Json FromJson ToJson fromJson? toJson)
-
 open Hydra.WP Std.WP
 
 set_option experimental.vcgen true
@@ -33,16 +30,12 @@ private theorem locked {x : IO α} (ok : withLock c x s = .ok result t) :
       LockChecked c s a ∧
       IO.FS.Handle.mk (System.FilePath.mk (c.journal.toString ++ ".lock")) .append a = .ok h b ∧
       h.tryLock true b = .ok true d ∧ x d = .ok result e ∧ h.unlock e = .ok () t := by
-  unfold withLock at ok
-  rw [IO.FS.withFile_eq] at ok
+  unfold withLock at ok; rw [IO.FS.withFile_eq] at ok
   obtain ⟨valid, _, regularFile, checked⟩ := EIO.bind_ok ok
   split at checked
-  · rename_i configured
-    have validFile := (Bool.and_eq_true_iff.mp configured).2
-    subst valid
+  · rename_i configured; have := (Bool.and_eq_true_iff.mp configured).2; subst valid
     obtain ⟨h, b, opened, body⟩ := EIO.bind_ok checked
-    obtain ⟨yes, d, locked, rest⟩ := EIO.bind_ok body
-    cases yes
+    obtain ⟨_ | _, d, locked, rest⟩ := EIO.bind_ok body
     · apply Triple.of_ok rest; vcgen
     obtain ⟨e, run, unlock⟩ := EIO.tryFinally_ok rest
     exact ⟨h, _, b, d, e, regularFile, opened, locked, run, unlock⟩
@@ -78,15 +71,14 @@ public theorem turn_ok {expected : String} {choose : Version → IO (Option Bool
   obtain ⟨⟨v, prior⟩, p, observed, step⟩ := EIO.bind_ok body
   obtain ⟨request, q, decoded, cmp⟩ := EIO.bind_ok step
   by_cases same : v = request
-  · subst request
-    simp only [TwoPhaseCAS.replace, ↓reduceIte] at cmp
+  · subst request; simp only [TwoPhaseCAS.replace, ↓reduceIte] at cmp
     obtain ⟨_, r, current, checked⟩ := EIO.bind_ok cmp
     obtain ⟨_, u, saved, ready⟩ := EIO.bind_ok checked
-    obtain ⟨⟨effect, answer⟩, w, callback, act⟩ := EIO.bind_ok ready
+    obtain ⟨⟨effect, _⟩, w, callback, act⟩ := EIO.bind_ok ready
     refine ⟨h, a, b, d, v, u, effect, w, e, checkedFile, opened, enter,
       ⟨prior, p, q, r, observed, decoded, current, saved⟩, ?_⟩
     cases effect <;> obtain ⟨_, _, applied, endState⟩ := EIO.bind_ok act <;>
-      obtain ⟨eqA, rfl⟩ := EIO.pure_ok endState <;> cases eqA <;> exact ⟨callback, applied, unlock⟩
+      obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok endState <;> exact ⟨callback, applied, unlock⟩
   · simp only [TwoPhaseCAS.replace, same, ↓reduceIte] at cmp; apply Triple.of_ok cmp; vcgen
 
 /-- The synchronous manager command lies between a recorded pending
@@ -107,19 +99,14 @@ public theorem Applied.stopped {v : Version} {live : WorkerInstance}
     Stopped c v s t := by
   simp only [Applied, applyLocked, TwoPhaseCAS.beginWrite, ↓reduceIte, present, Option.isSome_some,
     Bool.false_eq_true, ne_eq, not_false_eq_true, bne_iff_ne] at applied
-  obtain ⟨_, _, pureOk, step⟩ := EIO.bind_ok applied
-  obtain ⟨_, rfl⟩ := EIO.pure_ok pureOk
+  obtain ⟨_, _, pureOk, step⟩ := EIO.bind_ok applied; obtain ⟨_, rfl⟩ := EIO.pure_ok pureOk
   obtain ⟨_, a, same, next⟩ := EIO.bind_ok step
   obtain ⟨_, b, saved, manager⟩ := EIO.bind_ok next
   obtain ⟨_, d', call, observe⟩ := EIO.bind_ok manager
-  obtain ⟨output, d, ran, done⟩ := EIO.bind_ok call
-  obtain ⟨_, rfl⟩ := EIO.pure_ok done
-  obtain ⟨actor, e, current, ack⟩ := EIO.bind_ok observe
-  cases actor with
-  | none => exact ⟨a, b, output, d, e, same, saved, ran, current, rfl, ack⟩
-  | some actor =>
-    simp [acknowledge] at ack
-    apply Triple.of_ok ack; vcgen
+  obtain ⟨output, d, ran, done⟩ := EIO.bind_ok call; obtain ⟨_, rfl⟩ := EIO.pure_ok done
+  obtain ⟨_ | _, e, current, ack⟩ := EIO.bind_ok observe
+  · exact ⟨a, b, output, d, e, same, saved, ran, current, rfl, ack⟩
+  · simp [acknowledge] at ack; apply Triple.of_ok ack; vcgen
 
 /-- The protected comparison pins the configured claimant as well as
 the entire observed version. -/
@@ -127,30 +114,19 @@ public theorem Comparison.version {expected v}
     (h : Comparison c expected v s t) : encode v = expected ∧
     v.value.installation = (toJson (c.installation, c.unit)).compress ∧
     v.value.claimant = c.claimant := by
-  obtain ⟨prior, a, _, _, read, parsed, _⟩ := h
-  constructor
-  · unfold decode at parsed
+  obtain ⟨_, a, _, _, read, parsed, _⟩ := h
+  refine ⟨eq_of_beq (by
+    unfold decode at parsed
     obtain ⟨_, _, _, parsing⟩ := EIO.bind_ok parsed
     obtain ⟨_, _, _, canonical⟩ := EIO.bind_ok parsing
-    have okEq : (encode v == expected) = true := by
-      apply Triple.of_ok canonical
-      vcgen
-      rename_i _ hEq _
-      subst hEq
-      assumption
-    exact eq_of_beq okEq
+    apply Triple.of_ok canonical; vcgen; rename_i _ hEq _; subst hEq; assumption), ?_⟩
   unfold readStable at read
-  obtain ⟨b, _, _, file⟩ := EIO.bind_ok read
-  cases b
-  · apply Triple.of_ok file; vcgen
+  obtain ⟨_ | _, _, _, file⟩ := EIO.bind_ok read; · apply Triple.of_ok file; vcgen
   obtain ⟨_, _, _, raw⟩ := EIO.bind_ok file
   obtain ⟨_, _, _, row⟩ := EIO.bind_ok raw
   have okCheck : (v.value.installation == c.identity && v.value.claimant == c.claimant) = true := by
-    apply Triple.of_ok row
-    vcgen
-    · rename_i hEq _; cases hEq; assumption
-    · rename_i hEq _; cases hEq; assumption
-  obtain ⟨identity, who⟩ := Bool.and_eq_true_iff.mp okCheck
-  exact ⟨eq_of_beq identity, eq_of_beq who⟩
+    apply Triple.of_ok row; vcgen <;> (rename_i hEq _; cases hEq; assumption)
+  have ⟨id, who⟩ := Bool.and_eq_true_iff.mp okCheck
+  exact ⟨eq_of_beq id, eq_of_beq who⟩
 
 end Hydra.Controller.WarmPool.Systemd

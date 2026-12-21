@@ -1,7 +1,7 @@
 module
 
 public import HydraWeb.Jobsets.Verdict
-public import HydraWebLocalLaws.Jobsets.Inventory
+public import HydraWebLocalLaws.Jobsets
 import all HydraWeb.Jobsets.Verdict
 
 namespace Hydra.Web.Jobsets

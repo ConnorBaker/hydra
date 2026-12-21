@@ -1,21 +1,81 @@
 module
 
-public import HydraTransport.Grpc
-public import HydraTransport.Proto.Canonical
+public import HydraFoundationProof.WP
+public import HydraSessions.AuthorityCall.Reply
 public import HydraSessions.AuthorityCall.Unary
 public import HydraSessions.AuthorityCall
-public import HydraTransportLaws.Grpc.Reply
-import HydraFoundationProof.WP
+public import HydraTransport.Grpc
+public import HydraTransport.Grpc.Callback
+public import HydraTransport.Grpc.Replay
+public import HydraTransport.Grpc.Routes
+public import HydraTransport.Proto.Canonical
 import all HydraTransport.Grpc
+import all HydraTransport.Grpc.Callback
+import all HydraTransport.Grpc.Replay
+import all HydraTransport.Grpc.Routes
 import all HydraTransport.Proto.Canonical
 import all HydraTransport.Proto.Strict
 import all HydraSessions.AuthorityCall.Unary
+import all Grpc.Server
+import all Grpc.Client
+import all Grpc.Metadata
+import all Init.Control.Id
+import all Init.Data.Nat.ToString
 
 namespace Hydra.Transport.Grpc
 
 open Hydra.Protocol.AuthorityCall (Answered Received Value answered_iff received_iff receiveOne?)
 open Hydra.Transport.Proto (CanonicalCodec)
 open Hydra.WP Std.WP
+
+public abbrev Token := Hydra.WP.World
+
+/-- One call to the configured decoder on the entire data buffer, with
+no remaining bytes and the caller's exact IO boundaries. -/
+public def Decoded (limit : Nat) (response : H2.Response) (payload : ByteArray) (s t : Token) : Prop :=
+  ∃ encoding trailing,
+    _root_.Grpc.Message.decodeOneIO (Bytes.Slice.ofByteArray response.data) true encoding limit s =
+      .ok (.ok (payload, trailing)) t ∧ trailing.isEmpty = true
+
+section
+set_option experimental.vcgen true
+
+public theorem unaryBody_decoded {limit : Nat} {response : H2.Response} {s t : Token}
+    {label : String} {payload : ByteArray}
+    (run : unaryBody label limit response s = .ok payload t) :
+    Decoded limit response payload s t := by
+  apply Triple.of_ok run; unfold unaryBody; vcgen
+  · subst_vars; exact ⟨_, _, by assumption, by assumption⟩
+
+public theorem status_ok_iff (code : _root_.Grpc.StatusCode) :
+    (code == .ok) = true ↔ code = .ok := by
+  cases code <;> constructor <;> intro eq <;> cases eq <;> rfl
+
+/-- Classify the returned observation before any interpretation of the payload.
+The empty array in a failure record represents absent data. -/
+public theorem unaryResult_session {limit : Nat} {response : H2.Response} {s t : Token}
+    {result : _root_.Grpc.CallResult}
+    (run : unaryResult limit response s = .ok result t) :
+    (result.status.code = .ok ∧ Decoded limit response result.message s t) ∨
+    (result.status.code ≠ .ok ∧ response.data.isEmpty = true ∧ result.message = ByteArray.empty) := by
+  apply Triple.of_ok run; unfold unaryResult; vcgen; all_goals try grind
+  · subst_vars; exact .inl ⟨(status_ok_iff _).mp (by assumption), unaryBody_decoded (by assumption)⟩
+  · subst_vars; simp_all [status_ok_iff]
+
+end
+
+/-- A successful callback can be explained by one projected exchange
+exactly when the retained request permits the returned payload. -/
+public theorem unaryResult_answered {limit : Nat} {response : H2.Response} {s t : Token}
+    {Request : Type} (answers : Request → ByteArray → Prop)
+    (request : Request) (old : Value Request ByteArray) {result : _root_.Grpc.CallResult}
+    (run : unaryResult limit response s = .ok result t) (good : result.status.code = .ok) :
+    (∃ payload, Decoded limit response payload s t ∧
+      Answered answers request old [payload] result.message) ↔ answers request result.message := by
+  obtain ⟨_, decoded⟩ | ⟨bad, _⟩ := unaryResult_session run
+  · exact ⟨fun ⟨_, _, trace⟩ => (answered_iff.mp trace).2,
+      fun permitted => ⟨result.message, decoded, answered_iff.mpr ⟨rfl, permitted⟩⟩⟩
+  · exact (bad good).elim
 
 /-- Forward a sole message unchanged, including errors and side effects. -/
 public theorem oneRequest_singleton (handle : _root_.Grpc.UnaryHandler) (bytes : ByteArray) :
@@ -37,10 +97,8 @@ public theorem oneRequest_session (handle : _root_.Grpc.UnaryHandler) (messages 
   cases h : receiveOne? messages with
   | some q => exact .inl ⟨q.val, received_iff.mpr q.property, by simp [oneRequest, h]⟩
   | none =>
-    refine .inr ⟨?_, by simp [oneRequest, h]⟩
-    rintro ⟨q, rq⟩
-    have eq := received_iff.mp rq
-    have : (receiveOne? messages).isSome = true := by simp [receiveOne?, eq]
+    refine .inr ⟨fun ⟨q, rq⟩ => ?_, by simp [oneRequest, h]⟩
+    have : (receiveOne? messages).isSome = true := by simp [receiveOne?, received_iff.mp rq]
     simp [h] at this
 
 /-- Success preserves the sole input, application reply and both IO boundaries. -/
@@ -50,13 +108,11 @@ public theorem oneRequest_ok {messages : Array ByteArray} {handle : _root_.Grpc.
     (good : status.code = .ok) :
     ∃ bytes, messages = #[bytes] ∧ handle bytes s = .ok (reply, status) t := by
   rcases oneRequest_session handle messages with ⟨q, received, action⟩ | ⟨_, rejected⟩
-  · rw [action] at run
-    exact ⟨q, received_iff.mp received, run⟩
+  · rw [action] at run; exact ⟨q, received_iff.mp received, run⟩
   · rw [rejected] at run
     have hbad : status = .invalidArgument "expected one request message" :=
       Triple.of_ok run (Triple.pure _ fun _ _ h _ => by simp_all)
-    rw [hbad] at good
-    cases good
+    rw [hbad] at good; cases good
 
 /-- Equational specification for `UnaryEndpoint.callBodyBefore`. -/
 public theorem UnaryEndpoint.callBodyBefore_eq (spec : UnaryEndpoint) (endpoint : Endpoint)
@@ -79,14 +135,10 @@ private theorem mappedFrame {limit : Nat}
       let checked ← action
       return checked.map Subtype.val : IO (Except String _root_.Grpc.CallResult)) before =
       .ok (.ok result) after) : Framed limit result := by
-  apply Triple.of_ok ok
-  vcgen
-  rename_i checked _ _ hmap _
-  cases checked with
+  apply Triple.of_ok ok; vcgen
+  rename_i checked _ _ hmap _; cases checked with
   | error => cases hmap
-  | ok checked =>
-    cases hmap
-    exact checked.property
+  | ok checked => cases hmap; exact checked.property
 
 end
 
@@ -125,9 +177,7 @@ public theorem PairedUnary.handler_ok {call : ByteArray → IO _root_.Grpc.CallR
     (paired : PairedUnary call handle input a b u v)
     (called : call input a = .ok reply b) (good : reply.status.code = .ok) :
     ∃ status, handle input u = .ok (reply.message, status) v ∧ status.code = .ok := by
-  obtain ⟨status, ran, eq⟩ := paired reply called
-  rw [oneRequest_singleton] at ran
-  exact ⟨status, ran, eq.trans good⟩
+  obtain ⟨status, ran, eq⟩ := paired reply called; exact ⟨status, ran, eq.trans good⟩
 
 /-- A non-OK `PairedUnary` call reduces directly to a non-OK invocation of `handle`. -/
 public theorem PairedUnary.refusal {call : ByteArray → IO _root_.Grpc.CallResult}
@@ -137,9 +187,7 @@ public theorem PairedUnary.refusal {call : ByteArray → IO _root_.Grpc.CallResu
     (called : call input a = .ok reply b) (bad : reply.status.code ≠ .ok) :
     ∃ status, handle input u = .ok (reply.message, status) v ∧
       status.code = reply.status.code ∧ status.code ≠ .ok := by
-  obtain ⟨status, ran, eq⟩ := paired reply called
-  rw [oneRequest_singleton] at ran
-  exact ⟨status, ran, eq, eq ▸ bad⟩
+  obtain ⟨status, ran, eq⟩ := paired reply called; exact ⟨status, ran, eq, eq ▸ bad⟩
 
 /-- Pair a body-only unary call (`IO ByteArray`) with an OK singleton
 invocation of `oneRequest handle` returning that exact payload. -/
@@ -154,10 +202,8 @@ public theorem PairedUnaryBody.handler_ok {call : ByteArray → IO ByteArray}
     {bytes : ByteArray}
     (paired : PairedUnaryBody call handle input a b u v)
     (called : call input a = .ok bytes b) :
-    ∃ status, handle input u = .ok (bytes, status) v ∧ status.code = .ok := by
-  obtain ⟨status, ran, good⟩ := paired bytes called
-  rw [oneRequest_singleton] at ran
-  exact ⟨status, ran, good⟩
+    ∃ status, handle input u = .ok (bytes, status) v ∧ status.code = .ok :=
+  paired bytes called
 
 /-- Pair a non-OK `CallResult` with a singleton invocation of `oneRequest handle`
 emitting a matching status code, without assuming body equality. -/
@@ -174,10 +220,8 @@ public theorem PairedUnaryStatus.refusal {call : ByteArray → IO _root_.Grpc.Ca
     (paired : PairedUnaryStatus call handle input a b u v)
     (called : call input a = .ok reply b) (bad : reply.status.code ≠ .ok) :
     ∃ body status, handle input u = .ok (body, status) v ∧
-      status.code = reply.status.code := by
-  obtain ⟨body, status, ran, eq⟩ := paired reply called bad
-  rw [oneRequest_singleton] at ran
-  exact ⟨body, status, ran, eq⟩
+      status.code = reply.status.code :=
+  paired reply called bad
 
 /-- Specification of a typed unary gRPC handler: decode request bytes, execute
 an authority action returning either a refusal status or a typed reply, and
@@ -254,37 +298,24 @@ public theorem UnaryHandlerSpec.handler_ok {Req Resp : Type}
   obtain ⟨input, rfl, ok⟩ := oneRequest_ok run good
   unfold UnaryHandlerSpec.handler at ok
   cases hdec : spec.decode input with
-  | error msg =>
-    rw [hdec] at ok
-    obtain ⟨hpair, _⟩ := EIO.pure_ok ok
-    cases hpair
-    cases good
+  | error => rw [hdec] at ok; obtain ⟨hpair, _⟩ := EIO.pure_ok ok; cases hpair; cases good
   | ok req =>
-    rw [hdec] at ok
-    dsimp only at ok
+    rw [hdec] at ok; dsimp only at ok
     obtain ⟨res, w, raw, rest⟩ := EIO.bind_ok ok
     have hraw := EIO.lift_BaseIO_ok raw
     cases res with
-    | error cause =>
-      obtain ⟨hpair, _⟩ := EIO.pure_ok rest
-      cases hpair
-      cases good
+    | error => obtain ⟨hpair, _⟩ := EIO.pure_ok rest; cases hpair; cases good
     | ok outcome =>
       have hact : spec.action req u = .ok outcome w := EIO.toBaseIO_eq_ok.mp hraw
       cases outcome with
       | error st =>
-        dsimp only at rest
-        split at rest
-        · obtain ⟨hpair, _⟩ := EIO.pure_ok rest
-          cases hpair
-          cases good
-        · obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest
-          cases hpair
+        dsimp only at rest; split at rest
+        · obtain ⟨hpair, _⟩ := EIO.pure_ok rest; cases hpair; cases good
+        · obtain ⟨hpair, _⟩ := EIO.pure_ok rest; cases hpair
           rename_i badStatus
           exact (badStatus ((status_ok_iff _).mpr good)).elim
       | ok resp =>
-        obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest
-        cases hpair
+        obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
         exact ⟨input, req, resp, rfl, hdec, hact, rfl, rfl⟩
 
 /-- Convenience specialization of `UnaryHandlerSpec.handler_ok` for `ofIO`. -/
@@ -297,13 +328,11 @@ public theorem UnaryHandlerSpec.ofIO_ok {Req Resp : Type}
     (good : status.code = .ok) :
     ∃ input req resp, messages = #[input] ∧ decode input = .ok req ∧
       action req u = .ok resp v ∧ bytes = encode resp ∧ status = .ok := by
-  obtain ⟨input, req, resp, hmsg, hdec, hact, henc, hst⟩ :=
-    UnaryHandlerSpec.handler_ok run good
+  obtain ⟨input, req, resp, hmsg, hdec, hact, henc, hst⟩ := UnaryHandlerSpec.handler_ok run good
   change (Except.ok <$> action req) u = .ok (.ok resp) v at hact
   rw [map_eq_pure_bind] at hact
-  obtain ⟨resp', _, hcall, hpure⟩ := EIO.bind_ok hact
-  obtain ⟨hok, rfl⟩ := EIO.pure_ok hpure
-  cases hok
+  obtain ⟨_, _, hcall, hpure⟩ := EIO.bind_ok hact
+  obtain ⟨hok, rfl⟩ := EIO.pure_ok hpure; cases hok
   exact ⟨input, req, resp, hmsg, hdec, hcall, henc, hst⟩
 
 /-- A non-OK invocation of `spec.handler` emits an empty body and one of
@@ -317,38 +346,28 @@ public theorem UnaryHandlerSpec.handler_refused {Req Resp : Type}
   unfold UnaryHandlerSpec.handler at run
   cases hdec : spec.decode input with
   | error msg =>
-    rw [hdec] at run
-    obtain ⟨hpair, rfl⟩ := EIO.pure_ok run
-    cases hpair
+    rw [hdec] at run; obtain ⟨hpair, rfl⟩ := EIO.pure_ok run; cases hpair
     exact ⟨rfl, .invalidRequest msg hdec rfl⟩
   | ok req =>
-    rw [hdec] at run
-    dsimp only at run
+    rw [hdec] at run; dsimp only at run
     obtain ⟨res, w, raw, rest⟩ := EIO.bind_ok run
     have hraw := EIO.lift_BaseIO_ok raw
     cases res with
     | error cause =>
-      obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest
-      cases hpair
+      obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
       exact ⟨rfl, .ioError req hdec cause (EIO.toBaseIO_eq_error.mp hraw)⟩
     | ok outcome =>
       have hact : spec.action req u = .ok outcome w := EIO.toBaseIO_eq_ok.mp hraw
       cases outcome with
       | error st =>
-        dsimp only at rest
-        split at rest
+        dsimp only at rest; split at rest
         · rename_i okBeq
-          obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest
-          cases hpair
+          obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
           exact ⟨rfl, .invalidStatus req hdec st hact ((status_ok_iff _).mp okBeq)⟩
         · rename_i notOkBeq
-          obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest
-          cases hpair
+          obtain ⟨hpair, rfl⟩ := EIO.pure_ok rest; cases hpair
           exact ⟨rfl, .rejected req hdec _ hact (fun h => notOkBeq ((status_ok_iff _).mpr h))⟩
-      | ok resp =>
-        obtain ⟨hpair, _⟩ := EIO.pure_ok rest
-        cases hpair
-        exact (bad rfl).elim
+      | ok => obtain ⟨hpair, _⟩ := EIO.pure_ok rest; cases hpair; exact (bad rfl).elim
 
 /-- Specification of a nonce-echoing unary gRPC client with a post-call clock check. -/
 public structure NonceClientSpec (Req Resp : Type) where
@@ -382,8 +401,7 @@ set_option experimental.vcgen true
 private theorem tryCatch_some {α : Type} {action : IO (Option α)} {s t : Token} {a : α}
     (ok : (tryCatch action fun _ => pure none) s = .ok (some a) t) :
     action s = .ok (some a) t := by
-  apply Triple.of_ok ok
-  vcgen <;> subst_vars
+  apply Triple.of_ok ok; vcgen <;> subst_vars
   · assumption
   · rename_i hCatch; cases hCatch
 
@@ -394,28 +412,20 @@ private theorem optionLift_bind {α β : Type} {x : IO α} {f : α → OptionT I
     (ok : (OptionT.lift x >>= f).run s = .ok v t) :
     ∃ a u, x s = .ok a u ∧ (f a).run u = .ok v t := by
   change ((do let a ← x; pure (some a)) >>= fun | some a => (f a).run | none => pure none) s = .ok v t at ok
-  obtain ⟨a?, u, hx, hf⟩ := EIO.bind_ok ok
+  obtain ⟨_, _, hx, hf⟩ := EIO.bind_ok ok
   obtain ⟨a, w, hx', hpure⟩ := EIO.bind_ok hx
-  obtain ⟨hEq, rfl⟩ := EIO.pure_ok hpure
-  cases hEq
-  exact ⟨a, w, hx', hf⟩
+  obtain ⟨hEq, rfl⟩ := EIO.pure_ok hpure; cases hEq; exact ⟨a, w, hx', hf⟩
 
 private theorem optionGuard_bind {p : Prop} [Decidable p] {α : Type}
     {f : Unit → OptionT IO α} {v : α} {s t : Token}
     (ok : (guard p >>= f).run s = .ok (some v) t) :
     p ∧ (f ()).run s = .ok (some v) t := by
   by_cases hp : p
-  · refine ⟨hp, ?_⟩
-    simp only [guard, hp, ↓reduceIte, bind, OptionT.bind, pure, OptionT.pure, OptionT.run, OptionT.mk] at ok
-    obtain ⟨o, u, h1, h2⟩ := EIO.bind_ok ok
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h1
-    cases hEq
-    exact h2
+  · simp only [guard, hp, ↓reduceIte, bind, OptionT.bind, pure, OptionT.pure, OptionT.run, OptionT.mk] at ok
+    obtain ⟨_, _, h1, h2⟩ := EIO.bind_ok ok; obtain ⟨hEq, rfl⟩ := EIO.pure_ok h1; cases hEq; exact ⟨hp, h2⟩
   · simp only [guard, hp, ↓reduceIte, bind, OptionT.bind, failure, Alternative.failure,
       OptionT.fail, pure, OptionT.run, OptionT.mk] at ok
-    obtain ⟨o, u, h1, h2⟩ := EIO.bind_ok ok
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h1
-    cases hEq
+    obtain ⟨_, _, h1, h2⟩ := EIO.bind_ok ok; obtain ⟨hEq, rfl⟩ := EIO.pure_ok h1; cases hEq
     cases (EIO.pure_ok h2).1
 
 /-- A successful nonce-echoing client call exposes its exact deadline, drawn
@@ -431,14 +441,12 @@ public theorem NonceClientSpec.client_ok {Req Resp : Type} {spec : NonceClientSp
       (liftM IO.monoMsNow : IO Nat) b = .ok after t ∧
       after < limit ∧ spec.decodeReply nonce bytes = some resp := by
   unfold NonceClientSpec.call at ok
-  have body := tryCatch_some ok
-  obtain ⟨limit, u, start, rest⟩ := optionLift_bind body
+  obtain ⟨limit, u, start, rest⟩ := optionLift_bind (tryCatch_some ok)
   obtain ⟨nonce, a, draw, rest⟩ := optionLift_bind rest
   obtain ⟨bytes, b, sent, rest⟩ := optionLift_bind rest
   dsimp only at rest
-  obtain ⟨after, v, clock, rest⟩ := optionLift_bind (f := fun after => (do
-    guard (after < limit)
-    OptionT.mk (pure (spec.decodeReply nonce bytes)) : OptionT IO Resp)) rest
+  obtain ⟨after, _, clock, rest⟩ := optionLift_bind (f := fun after => (do
+    guard (after < limit); OptionT.mk (pure (spec.decodeReply nonce bytes)) : OptionT IO Resp)) rest
   obtain ⟨early, rest⟩ := optionGuard_bind
     (f := fun _ => OptionT.mk (pure (spec.decodeReply nonce bytes))) rest
   obtain ⟨decoded, rfl⟩ := EIO.pure_ok rest
@@ -455,16 +463,9 @@ public theorem NonceClientSpec.expired {Req Resp : Type} {spec : NonceClientSpec
     (late : limit ≤ after) :
     ∀ resp v, spec.call req s ≠ .ok (some resp) v := by
   intro resp v ok
-  obtain ⟨_, _, _, _, _, _, _, pre, rand, actual, clock, early, _⟩ :=
-    NonceClientSpec.client_ok ok
-  rw [start] at pre
-  cases pre
-  rw [draw] at rand
-  cases rand
-  rw [sent] at actual
-  cases actual
-  rw [last] at clock
-  cases clock
+  obtain ⟨_, _, _, _, _, _, _, pre, rand, actual, clock, early, _⟩ := NonceClientSpec.client_ok ok
+  rw [start] at pre; cases pre; rw [draw] at rand; cases rand
+  rw [sent] at actual; cases actual; rw [last] at clock; cases clock
   exact (Nat.not_lt_of_le late) early
 
 private theorem delivered_of_handler_ok {Req Resp : Type}
@@ -481,11 +482,9 @@ private theorem delivered_of_handler_ok {Req Resp : Type}
     spec.action req u = .ok (.ok resp) v ∧
     ∀ old : Value Req Resp,
       Answered (fun q r => q = req ∧ spec.action q u = .ok (.ok r) v) req old [resp] resp := by
-  obtain ⟨input, req', resp', single, hdec, hact, hbytes, _⟩ :=
-    UnaryHandlerSpec.handler_ok ran good
+  obtain ⟨input, _, resp', single, hdec, hact, hbytes, _⟩ := UnaryHandlerSpec.handler_ok ran good
   have hinput : input = reqCodec.encode req := by simpa using single.symm
-  subst hinput
-  cases reqRoundtrip.symm.trans hdec
+  subst hinput; cases reqRoundtrip.symm.trans hdec
   unfold CanonicalCodec.decodeCanonical Hydra.Transport.Proto.Strict.decodeCanonical at decoded
   cases hrep : respCodec.decode bytes with
   | error => simp [hrep, bind, Except.bind] at decoded
@@ -495,8 +494,7 @@ private theorem delivered_of_handler_ok {Req Resp : Type}
     split at decoded
     · cases decoded
       have hround := respRoundtrip resp' hact
-      rw [← hbytes] at hround
-      cases hround.symm.trans hrep
+      rw [← hbytes] at hround; cases hround.symm.trans hrep
       exact ⟨hact, fun _ => answered_iff.mpr ⟨rfl, rfl, hact⟩⟩
     · cases decoded
 
@@ -519,8 +517,7 @@ public theorem PairedUnary.delivered {Req Resp : Type}
     spec.action req u = .ok (.ok resp) v ∧
     ∀ old : Value Req Resp,
       Answered (fun q r => q = req ∧ spec.action q u = .ok (.ok r) v) req old [resp] resp := by
-  obtain ⟨status, ran, okStatus⟩ := paired.handler_ok called good
-  rw [← oneRequest_singleton spec.handler (reqCodec.encode req)] at ran
+  obtain ⟨_, ran, okStatus⟩ := paired.handler_ok called good
   exact delivered_of_handler_ok ran okStatus reqRoundtrip respRoundtrip decoded
 
 /-- Compose a `PairedUnaryBody` correlation witness with a `UnaryHandlerSpec`
@@ -541,8 +538,349 @@ public theorem PairedUnaryBody.delivered {Req Resp : Type}
     spec.action req u = .ok (.ok resp) v ∧
     ∀ old : Value Req Resp,
       Answered (fun q r => q = req ∧ spec.action q u = .ok (.ok r) v) req old [resp] resp := by
-  obtain ⟨status, ran, okStatus⟩ := paired.handler_ok called
-  rw [← oneRequest_singleton spec.handler (reqCodec.encode req)] at ran
+  obtain ⟨_, ran, okStatus⟩ := paired.handler_ok called
   exact delivered_of_handler_ok ran okStatus reqRoundtrip respRoundtrip decoded
 
 end Hydra.Transport.Grpc
+
+namespace Hydra.Transport.Grpc.Channel
+
+open Std.WP
+open Hydra.WP hiding World
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+/-- The next client stream expected before checking `wentAway` and allocating a stream. -/
+public def expected (channel : UnaryChannel) (before : World) : UInt32 :=
+  ((channel.connection.state.get : BaseIO H2.ConnState) before).val.nextClientStreamId
+
+/-- One async request-send and response-await exchange run in a single `.block`. -/
+public def Exchanged (channel : UnaryChannel) (service method : String)
+    (request : ByteArray) (expected : UInt32) (response : H2.Response)
+    (mid received : World) : Prop :=
+  (channel.exchangeAsync service method request expected).block .default mid = .ok response received
+
+section
+set_option experimental.vcgen true
+
+/-- Decompose a `UnaryChannel.call` whose request fits the channel size limit
+into its pre-send stream checks, single async exchange, and response decoding. -/
+public theorem call_checked_of_fits
+    {channel : UnaryChannel} {service method : String} {request : ByteArray}
+    {result : _root_.Grpc.CallResult} {before after : World}
+    (call : channel.call service method request before = .ok result after)
+    (fits : request.size ≤ _root_.Grpc.Message.defaultMaxMsgSize) :
+    ∃ state mid,
+      (channel.connection.state.get : BaseIO H2.ConnState) before = ⟨state, mid⟩ ∧
+      state.wentAway = false ∧ expected channel before = state.nextClientStreamId ∧
+      let stream := expected channel before
+      stream.toNat < 2^31 ∧ stream.toNat % 2 = 1 ∧ state.getStream stream = none ∧
+      ∃ response received,
+        Exchanged channel service method request stream response mid received ∧
+        unaryResult _root_.Grpc.Message.defaultMaxMsgSize response received = .ok result after ∧
+        (result.status.code = .ok →
+          Decoded _root_.Grpc.Message.defaultMaxMsgSize response result.message received after) := by
+  apply Triple.of_ok call; unfold UnaryChannel.call; simp only [Nat.not_lt.mpr fits, ↓reduceIte]
+  vcgen; simp_all
+  · rename_i state mid hget response received _ _ haway hvalid hexch hres _ _
+    subst_vars
+    have hexp : expected channel before = state.nextClientStreamId := by simp [expected, hget]
+    refine ⟨hexp, by simp [hexp, hvalid.1], by simp [hexp, hvalid.2.1], by simp [hexp, hvalid.2.2],
+      response, received, hexp ▸ hexch, hres, fun good =>
+        ((unaryResult_session hres).resolve_right fun bad => bad.1 good).2⟩
+
+/-- Decompose a successful `UnaryChannel.call` (`status.code = .ok`) into its
+request size bound, pre-send stream checks, single async exchange, and decoded
+unary response. -/
+public theorem call_checked
+    {channel : UnaryChannel} {service method : String} {request : ByteArray}
+    {result : _root_.Grpc.CallResult} {before after : World}
+    (call : channel.call service method request before = .ok result after)
+    (ok : result.status.code = .ok) :
+    request.size ≤ _root_.Grpc.Message.defaultMaxMsgSize ∧
+    ∃ state mid,
+      (channel.connection.state.get : BaseIO H2.ConnState) before = ⟨state, mid⟩ ∧
+      state.wentAway = false ∧ expected channel before = state.nextClientStreamId ∧
+      let stream := expected channel before
+      stream.toNat < 2^31 ∧ stream.toNat % 2 = 1 ∧ state.getStream stream = none ∧
+      ∃ response received,
+        Exchanged channel service method request stream response mid received ∧
+        unaryResult _root_.Grpc.Message.defaultMaxMsgSize response received = .ok result after ∧
+        Decoded _root_.Grpc.Message.defaultMaxMsgSize response result.message received after := by
+  have fits : request.size ≤ _root_.Grpc.Message.defaultMaxMsgSize := by
+    by_contra oversized
+    have gt : request.size > _root_.Grpc.Message.defaultMaxMsgSize := Nat.lt_of_not_le oversized
+    apply Triple.of_ok call; unfold UnaryChannel.call; simp only [gt, ↓reduceIte]; vcgen
+    · rename_i hres _; cases hres; simp_all [_root_.Grpc.Status.resourceExhausted, eq_comm]
+  obtain ⟨state, mid, read, openConn, exp, s1, s2, s3, response, received, exch, unary, dec⟩ :=
+    call_checked_of_fits call fits
+  exact ⟨fits, state, mid, read, openConn, exp, s1, s2, s3, response, received, exch, unary, dec ok⟩
+
+end
+
+end Hydra.Transport.Grpc.Channel
+
+namespace Hydra.Transport.Grpc.Routes
+
+open _root_.Grpc (Server ServiceMethod MethodHandler)
+open _root_.Grpc.Server (findHandler)
+open Hydra.WP Std.WP
+
+/-- A registered method resolves to its own handler independently of the
+other registrations when the complete table has unique paths. -/
+public theorem Unique.resolves {server : Server} (unique : Unique server)
+    {entry : ServiceMethod} (installed : entry ∈ server.methods) :
+    lookup server (path entry) = some entry.handler := by
+  unfold Unique at unique; rw [← Array.mem_toList_iff] at installed
+  unfold lookup findHandler; rw [← Array.forIn_toList]
+  generalize server.methods.toList = methods at *
+  induction methods with
+  | nil => cases installed
+  | cons first rest ih =>
+    rw [List.map_cons, List.nodup_cons] at unique; rw [List.forIn_cons]
+    rcases List.mem_cons.mp installed with rfl | later
+    · simp [path]
+    · have ne : path first ≠ path entry := fun h => unique.1 (List.mem_map.mpr ⟨entry, later, h.symm⟩)
+      unfold path at ne; simpa [path, ne] using ih unique.2 later
+
+/-- Distinct pairs need not route independently. A later guard cannot
+replace the first handler at the same rendered path. -/
+public theorem shadow (first second : MethodHandler) :
+    let server : Server := ⟨#[⟨"A/B", "C", first⟩, ⟨"A", "B/C", second⟩], 1024⟩
+    ¬Unique server ∧ lookup server "/A/B/C" = some first :=
+  ⟨fun h => (List.nodup_cons.mp h).1 (List.mem_singleton.mpr rfl), rfl⟩
+
+/-- `_root_.Grpc.Server.empty` has no registered methods. -/
+public theorem empty_methods : _root_.Grpc.Server.empty.methods = #[] := by rfl
+
+/-- Looking up the route of a unary handler registered on any server with no
+prior methods returns that exact `oneRequest`-wrapped handler. -/
+public theorem lookup_registerUnary_of_empty {base : Server} (empty : base.methods = #[])
+    (service method : String) (handler : _root_.Grpc.UnaryHandler) :
+    lookup (Hydra.Transport.Grpc.registerUnary base service method handler)
+      s!"/{service}/{method}" =
+      some (.clientStream (Hydra.Transport.Grpc.oneRequest handler)) := by
+  rcases base with ⟨methods, maxMsgSize⟩; cases empty
+  simp [lookup, findHandler, Hydra.Transport.Grpc.registerUnary, _root_.Grpc.Server.registerClientStream]
+
+/-- Looking up the route of a unary handler registered on `Server.empty`
+returns its `oneRequest`-wrapped handler. -/
+public theorem lookup_registerUnary_empty (service method : String)
+    (handler : _root_.Grpc.UnaryHandler) :
+    lookup (Hydra.Transport.Grpc.registerUnary _root_.Grpc.Server.empty service method handler)
+      s!"/{service}/{method}" =
+      some (.clientStream (Hydra.Transport.Grpc.oneRequest handler)) :=
+  lookup_registerUnary_of_empty rfl service method handler
+
+/-- An invocation of the client-stream method selected by `lookup` on `server`. -/
+@[expose] public def Ran (server : Server) (routePath : String) (messages : Array ByteArray)
+    (payload : ByteArray) (status : _root_.Grpc.Status) (s t : Token) : Prop :=
+  ∃ handle, lookup server routePath = some (.clientStream handle) ∧
+    handle messages s = .ok (payload, status) t
+
+/-- Under unique route paths, `Ran` at a registered client-stream entry reduces
+to invoking that entry's handler directly. -/
+public theorem Ran.of_unique {server : Server} (unique : Unique server)
+    {service method : String} {handle : _root_.Grpc.Stream.ClientStreamHandler}
+    (installed : (⟨service, method, .clientStream handle⟩ : ServiceMethod) ∈ server.methods)
+    {messages : Array ByteArray} {payload : ByteArray} {status : _root_.Grpc.Status}
+    {s t : Token} :
+    Ran server s!"/{service}/{method}" messages payload status s t ↔
+      handle messages s = .ok (payload, status) t := by
+  have found := Unique.resolves unique installed; unfold path at found; dsimp only at found
+  simp only [Ran, found, Option.some.injEq, MethodHandler.clientStream.injEq, exists_eq_left']
+
+/-- On a server with unique paths and a `registerUnary`-wrapped entry, an OK
+`Ran` invocation reduces to a singleton request passed to `handle`. -/
+public theorem Ran.ok_iff_oneRequest {server : Server} (unique : Unique server)
+    {service method : String} {handle : _root_.Grpc.UnaryHandler}
+    (installed : (⟨service, method, .clientStream (Hydra.Transport.Grpc.oneRequest handle)⟩ :
+      ServiceMethod) ∈ server.methods)
+    {messages : Array ByteArray} {payload : ByteArray} {status : _root_.Grpc.Status}
+    {s t : Token} :
+    (Ran server s!"/{service}/{method}" messages payload status s t ∧ status.code = .ok) ↔
+      (∃ bytes, messages = #[bytes] ∧ handle bytes s = .ok (payload, status) t ∧
+        status.code = .ok) := by
+  rw [Ran.of_unique unique installed]
+  exact ⟨fun ⟨run, good⟩ => let ⟨b, h, r⟩ := oneRequest_ok run good; ⟨b, h, r, good⟩,
+    fun ⟨_, h, r, good⟩ => ⟨h ▸ r, good⟩⟩
+
+/-- Register a list of `(service, method, handler)` unary endpoints on `base`. -/
+@[expose] public def registerUnaryList (base : Server)
+    (entries : List (String × String × _root_.Grpc.UnaryHandler)) : Server :=
+  entries.foldl (fun server (service, method, handler) =>
+    Hydra.Transport.Grpc.registerUnary server service method handler) base
+
+private theorem mem_registerUnaryList_base (base : Server)
+    (entries : List (String × String × _root_.Grpc.UnaryHandler))
+    {m : ServiceMethod} (hm : m ∈ base.methods) :
+    m ∈ (registerUnaryList base entries).methods := by
+  induction entries generalizing base with
+  | nil => exact hm
+  | cons _ _ ih =>
+    apply ih; simp only [Hydra.Transport.Grpc.registerUnary, _root_.Grpc.Server.registerClientStream]
+    exact Array.mem_push.mpr (.inl hm)
+
+private theorem mem_registerUnaryList (base : Server)
+    (entries : List (String × String × _root_.Grpc.UnaryHandler))
+    {service method : String} {handler : _root_.Grpc.UnaryHandler}
+    (hmem : (service, method, handler) ∈ entries) :
+    (⟨service, method, .clientStream (Hydra.Transport.Grpc.oneRequest handler)⟩ :
+      ServiceMethod) ∈ (registerUnaryList base entries).methods := by
+  induction entries generalizing base with
+  | nil => cases hmem
+  | cons _ tail ih =>
+    rcases List.mem_cons.mp hmem with rfl | htail
+    · exact mem_registerUnaryList_base _ tail (Array.mem_push.mpr (.inr rfl))
+    · exact ih _ htail
+
+private theorem unique_registerUnaryList_aux (base : Server)
+    (entries : List (String × String × _root_.Grpc.UnaryHandler))
+    (distinct : (base.methods.toList.map path ++ entries.map fun e => s!"/{e.1}/{e.2.1}").Nodup) :
+    Unique (registerUnaryList base entries) := by
+  induction entries generalizing base with
+  | nil => change Unique base; simpa [Unique] using distinct
+  | cons head tail ih =>
+    apply ih
+    have eqList :
+        (Hydra.Transport.Grpc.registerUnary base head.1 head.2.1 head.2.2).methods.toList.map path ++
+          tail.map (fun e => s!"/{e.1}/{e.2.1}") =
+        base.methods.toList.map path ++ (s!"/{head.1}/{head.2.1}" :: tail.map (fun e => s!"/{e.1}/{e.2.1}")) := by
+      simp [Hydra.Transport.Grpc.registerUnary, _root_.Grpc.Server.registerClientStream,
+        Array.toList_push, path, List.append_assoc]
+    rw [eqList]; exact distinct
+
+/-- Registering a list of `(service, method, handler)` entries with pairwise
+distinct rendered paths onto a server with no prior methods yields `Unique`
+routing and every entry resolves via `lookup`. -/
+public theorem unique_registerUnary_list_of_empty {base : Server} (empty : base.methods = #[])
+    (entries : List (String × String × _root_.Grpc.UnaryHandler))
+    (distinct : (entries.map fun e => s!"/{e.1}/{e.2.1}").Nodup) :
+    let server := registerUnaryList base entries
+    Unique server ∧
+    ∀ service method handler, (service, method, handler) ∈ entries →
+      lookup server s!"/{service}/{method}" =
+        some (.clientStream (Hydra.Transport.Grpc.oneRequest handler)) := by
+  have uniq := unique_registerUnaryList_aux base entries (by simpa [empty] using distinct)
+  refine ⟨uniq, fun _ _ _ hmem => ?_⟩
+  have found := Unique.resolves uniq (mem_registerUnaryList base entries hmem)
+  unfold path at found; exact found
+
+/-- Registering a list of `(service, method, handler)` entries with pairwise
+distinct rendered paths onto `_root_.Grpc.Server.empty` yields `Unique` routing
+and every entry resolves via `lookup`. -/
+public theorem unique_registerUnary_list
+    (entries : List (String × String × _root_.Grpc.UnaryHandler))
+    (distinct : (entries.map fun e => s!"/{e.1}/{e.2.1}").Nodup) :
+    let server := registerUnaryList _root_.Grpc.Server.empty entries
+    Unique server ∧
+    ∀ service method handler, (service, method, handler) ∈ entries →
+      lookup server s!"/{service}/{method}" =
+        some (.clientStream (Hydra.Transport.Grpc.oneRequest handler)) :=
+  unique_registerUnary_list_of_empty empty_methods entries distinct
+
+private theorem statusCode {status : _root_.Grpc.Status}
+    (ok : _root_.Grpc.Metadata.statusHeaders status = _root_.Grpc.Metadata.statusHeaders .ok) :
+    status.code = .ok := by
+  have first : _root_.Grpc.Metadata.ascii (toString status.code.toUInt32) = _root_.Grpc.Metadata.ascii "0" := by
+    have h := congrArg (fun headers => headers[0]?.map (·.value)) ok
+    unfold _root_.Grpc.Metadata.statusHeaders at h; dsimp only at h
+    split at h <;> split at h <;> split at h <;> exact Option.some.inj h
+  cases code : status.code
+  · rfl
+  all_goals rw [code] at first; exact absurd first (by decide)
+
+/-- Invert a successful buffered dispatch at half-close. The request decoder,
+selected handler and response encoder are successive IO actions of this
+callback. Associating this invocation with a client is a separate premise. -/
+public theorem callback {server : Server} {stream : UInt32} {headers : Array Hpack.HeaderField}
+    {wire : ByteArray} {response : H2.StreamResponse} {a b : World} {target : String}
+    {handler : _root_.Grpc.Stream.ClientStreamHandler}
+    (path : requestPath headers = target)
+    (found : lookup server target = some (.clientStream handler))
+    (run : server.handlerFor none false stream headers wire true false a = .ok response b)
+    (ok : response.trailers = _root_.Grpc.Metadata.statusHeaders .ok) :
+    ∃ messages payload status entered exited reqAlg respAlg,
+      _root_.Grpc.Message.decodeAllIO (Bytes.Slice.ofByteArray wire) true reqAlg server.maxMsgSize
+        a = .ok (.ok messages) entered ∧
+      handler messages entered = .ok (payload, status) exited ∧ status.code = .ok ∧
+      _root_.Grpc.Message.encodeIO payload respAlg exited = .ok response.body b ∧
+      response.finished = true := by
+  unfold lookup at found
+  simp only [_root_.Grpc.Server.handlerFor, Bool.not_true, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at run
+  obtain ⟨fields, t, parsed, rest⟩ := EIO.bind_ok run
+  have selected : fields.1 = requestPath headers ∧ a = t := by
+    clear run rest ok path found; unfold requestPath; rw [← Array.forIn_toList] at parsed
+    generalize headers.toList = xs at *
+    generalize init : ("", "", "", "identity", "identity") = initial at parsed
+    rw [show "" = initial.1 from congrArg Prod.fst init]; clear init
+    induction xs generalizing initial a with
+    | nil => rw [List.forIn_nil] at parsed; obtain ⟨h1, h2⟩ := EIO.pure_ok parsed; exact ⟨congrArg Prod.fst h1.symm, h2⟩
+    | cons x xs ih =>
+      rw [List.forIn_cons] at parsed; obtain ⟨step, u, first, tail⟩ := EIO.bind_ok parsed
+      rw [List.foldl_cons]; split at first
+      · rename_i yes; simp only [yes, ↓reduceIte]
+        (repeat' split at first) <;>
+          · obtain ⟨hstep, hu⟩ := EIO.pure_ok first; subst hstep hu; dsimp only at tail
+            have saved := ih _ tail; exact saved
+      · rename_i no; simp only [no]
+        (repeat' split at first) <;>
+          · obtain ⟨hstep, hu⟩ := EIO.pure_ok first; subst hstep hu; dsimp only at tail
+            have saved := ih _ tail; exact saved
+  obtain ⟨selected, rfl⟩ := selected; rw [selected, path, found] at rest; dsimp only at rest
+  split at rest
+  · have := (EIO.pure_ok rest).1; subst this; contradiction
+  cases clock : _root_.Grpc.Metadata.parseTimeoutMs fields.2.2.1 <;> rw [clock] at rest <;> dsimp only at rest
+  case' some => split at rest; · have := (EIO.pure_ok rest).1; subst this; contradiction
+  all_goals
+    split at rest
+    · have hres := (EIO.pure_ok rest).1; subst hres; dsimp only at ok; have := statusCode ok; contradiction
+    obtain ⟨decoded, _, read, continuation⟩ := EIO.bind_ok rest
+    cases decoded with
+    | error =>
+      have hres := (EIO.pure_ok continuation).1; subst hres; dsimp only at ok
+      have rejected := statusCode ok; split at rejected <;> contradiction
+    | ok =>
+      obtain ⟨_, _, pureStep, dispatch⟩ := EIO.bind_ok continuation
+      obtain ⟨hmsg, hpur⟩ := EIO.pure_ok pureStep; subst hmsg hpur
+      split at dispatch
+      all_goals
+        obtain ⟨⟨payload, status⟩, _, handled, reply⟩ := EIO.bind_ok dispatch
+        split at reply
+        · rename_i failed; obtain ⟨_, _, _, h1⟩ := EIO.bind_ok reply
+          have hres := (EIO.pure_ok h1).1; subst hres
+          rw [statusCode (status := status) ok] at failed; contradiction
+        obtain ⟨body, _, encoded, final⟩ := EIO.bind_ok reply
+        obtain ⟨hres, hlast⟩ := EIO.pure_ok final; subst hres hlast
+        exact ⟨_, _, _, _, _, _, _, read, handled, statusCode (status := status) ok, encoded, rfl⟩
+
+end Hydra.Transport.Grpc.Routes
+
+namespace Hydra.Transport.Grpc.Replay
+
+open H2
+
+section
+local instance : DecidableEq Hpack.HeaderField := fun a b => by
+  cases a; cases b; simp only [Hpack.HeaderField.mk.injEq]; exact inferInstance
+
+local instance : DecidableEq H2.Response := fun a b => by
+  cases a; cases b; simp only [H2.Response.mk.injEq]; exact inferInstance
+
+local instance : DecidableEq StreamResponse := fun a b => by
+  cases a; cases b; simp only [StreamResponse.mk.injEq]; exact inferInstance
+
+local instance (c : Capture) : Decidable c.Waiting := by unfold Capture.Waiting; infer_instance
+
+/-- An accepted recording gives both directions of frame replay and
+an intact response, including trailers and compressed payload. -/
+public theorem checked {peer c wire} (ok : check peer c wire) :
+    c.peer = peer ∧ server c.reads c.reply = some (c.prefixes.map Prod.fst, c.request, c.writes) ∧
+    c.Waiting ∧
+    client c.writes = some wire ∧ wire = Gzip.asResponse c.reply := by
+  obtain ⟨same, request, waiting, sent, got⟩ := of_decide_eq_true ok
+  exact ⟨same, request, waiting, got, Option.some.inj (got.symm.trans sent)⟩
+
+end
+
+end Hydra.Transport.Grpc.Replay

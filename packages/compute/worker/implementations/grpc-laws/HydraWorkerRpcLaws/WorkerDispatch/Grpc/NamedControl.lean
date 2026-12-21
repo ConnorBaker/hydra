@@ -6,7 +6,6 @@ public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
 public import HydraWorkerServer.Grpc
 public import HydraTransport.Grpc.Routes
-public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
 public import HydraWorkerServerLaws.Grpc
 import all HydraWorker.ReservationScope.Core

@@ -7,9 +7,8 @@ public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWorkerRpc.NamedAuthority.Grpc
 public import HydraWorkerRpcLaws.NamedAuthority.Grpc
 public import HydraTransport.Grpc.Routes
-public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
-public import HydraTransportLaws.Proto.Size
+public import HydraTransportLaws.Proto.Strict
 public import HydraFoundationProof.WP
 public import HydraNixExecutionLaws.NamedAuthority
 import all HydraWorkerRpc.NamedAuthority.Grpc

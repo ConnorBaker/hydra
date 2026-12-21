@@ -13,19 +13,12 @@ open Hydra.Usage.PhaseSampler (Reading Source)
 open Hydra.Usage.PhaseRecording (Recording)
 
 private theorem metrics_eq {p q : Point} (eq : metrics p = metrics q) : p = q := by
-  cases p
-  cases q
-  simp [metrics] at eq
-  obtain ⟨rfl, rfl, rfl, rfl⟩ := eq
-  rfl
+  cases p; cases q; simp [metrics] at eq; obtain ⟨rfl, rfl, rfl, rfl⟩ := eq; rfl
 
 private theorem replay_chain {first : Reading} {tail : List Reading} {points : List Point}
     (ok : replay first tail points) : ∃ last, PhaseAccounting.Chain first tail points last := by
   induction tail generalizing first points with
-  | nil =>
-    cases points with
-    | nil => exact ⟨_, .nil _⟩
-    | cons => contradiction
+  | nil => cases points with | nil => exact ⟨_, .nil _⟩ | cons => contradiction
   | cons next tail ih =>
     cases points with
     | nil => contradiction
@@ -71,7 +64,7 @@ public theorem Target.identity (ok : target.accepts recording readings) :
       p.clock = some .elapsed ∧ recording.reference = .postSpawn := by
   cases readings with
   | nil => contradiction
-  | cons first tail =>
+  | cons _ _ =>
     simp only [Target.accepts, Bool.and_eq_true, decide_eq_true_eq] at ok
     obtain ⟨a, b, c, d, e, f, g, h, _⟩ := ok.1.1.1.2
     exact ⟨a, b, c, d, e, f, g, h⟩
@@ -107,8 +100,7 @@ public theorem Provider.attached {Launch : Type} {provider : Provider Launch}
       ∀ y, provider.owns y target.worker target.scope target.incarnation → y = x := by
   obtain ⟨⟨x, start, owns⟩, samples⟩ := origin
   obtain ⟨_, _, _, _, _, _, _, _, same⟩ := Target.intervals checked
-  refine ⟨x, start, owns, ?_, fun _ other => provider.unique other owns⟩
-  intro r mem
+  refine ⟨x, start, owns, fun r mem => ?_, fun _ other => provider.unique other owns⟩
   obtain ⟨y, measured, meter⟩ := samples r mem
   rw [same r mem] at meter
   exact provider.unique meter owns ▸ measured

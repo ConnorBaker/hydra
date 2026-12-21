@@ -5,7 +5,6 @@ public import HydraFoundationProof.WP
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraTransport.Grpc
 public import HydraTransport.Grpc.Routes
-public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
 public import HydraTransportLaws.Proto.Strict
 public import Grpc.Health

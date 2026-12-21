@@ -3,7 +3,7 @@ import HydraAuthoritySession.Execution.Protocol.CompletionSession
 import HydraAuthoritySession.Execution.Protocol.Reconciliation
 import HydraAuthoritySession.Protocol.CompletionSession
 import HydraAuthoritySession.Protocol.ReservationGrant
-import HydraDeliveryNixLaws.Protocol.NamedDelivery
+import HydraDeliveryNixLaws.NamedDelivery.Listener
 import HydraDeliverySession.Protocol.NamedDelivery
 import HydraDirectorySession.Protocol.ExecutorRegistration
 import HydraDocs.Protocols
@@ -15,12 +15,10 @@ import HydraEvaluationSession.Protocol.EvaluationShard
 import HydraEvaluationSession.Protocol.EvaluationStart
 import HydraEvaluationLaws.Protocol.EvaluationStartEdit
 import HydraEvaluationSession.Protocol.EvaluationSweeps
-import HydraEvaluationLaws.Protocol.EvaluationSweeps.Causality
 import HydraEvaluationSession.Protocol.PagedReportDelivery
 import HydraEvaluationSession.Protocol.RangeSession
 import HydraEvaluationSession.Protocol.RangeSession.Global
 import HydraJobsetLaws.Protocol.JobsetGateway.Handler
-import HydraJobsetLaws.Protocol.JobsetGateway.Occurrence
 import HydraJobsetSession.Protocol.JobsetGateway
 import HydraJobsetSession.Protocol.JobsetGateway.Service
 import HydraPlacementSession.Protocol.Placement

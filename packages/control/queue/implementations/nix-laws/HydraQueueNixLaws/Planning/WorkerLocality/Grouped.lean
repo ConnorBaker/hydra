@@ -1,14 +1,13 @@
 module
 
 public import HydraFoundationProof.WP
-public import HydraPlanningLaws.Forecast.Locality.Grouped.Cost
+public import HydraPlanningLaws.Forecast.Locality.Coverage
 public import HydraQueueNix.Planning.WorkerLocality.Grouped
 public import HydraQueueNixLaws.Planning.WorkerLocality
 import all HydraQueueNix.Planning.WorkerLocality
 import all HydraQueueNix.Planning.WorkerLocality.Grouped
 import all HydraQueueNixLaws.Planning.WorkerLocality
 import HydraFoundationProof.Distinct
-import HydraPlanningLaws.Forecast.Locality.Grouped.Coverage
 import Std.Data.HashSet.Lemmas
 
 /-! Coverage, budget trace, and joint inventory cost decrease for grouped worker locality. -/

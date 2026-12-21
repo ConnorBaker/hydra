@@ -1,12 +1,10 @@
 module
 
 public import HydraEvaluationLaws.Execution.CausalAdmission
-public import HydraEvaluationLaws.Execution.CausalAdmission.Recovery
 public import HydraPlacementLaws.Visits
 public import HydraPlacement.Snapshot
 import all HydraPlacement.Snapshot
 import all HydraEvaluationLaws.Execution.CausalAdmission
-import all HydraEvaluationLaws.Execution.CausalAdmission.Recovery
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraStoreApi.Evaluation

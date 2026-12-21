@@ -16,19 +16,16 @@ local notation "Binding" => Option (Winner Source Outcome)
 
 public theorem begin_extends (before : Binding) (source : Source) :
     Extends before (begin before source).2 := by
-  rintro winner rfl
-  cases winner <;> rfl
+  rintro winner rfl; cases winner <;> rfl
 
 /-- Creation is the only ordinary begin that can authorize a launch. -/
 public theorem begin_created_iff (before : Binding) (source : Source) :
     (begin before source).1 = .created ↔ before = none := by
   rcases before with _ | ⟨_ | _⟩ <;> simp [begin] <;> split <;> simp
 
-
 public theorem prelaunch_extends [DecidableEq Outcome] (before : Binding) (source : Source) (outcome : Outcome) :
     Extends before (prelaunch before source outcome).2 := by
-  rintro winner rfl
-  cases winner <;> rfl
+  rintro winner rfl; cases winner <;> rfl
 
 /-- Both successful responses attest the exact stopped binding. An
 ordinary producer cannot justify either response. -/
@@ -36,12 +33,7 @@ public theorem prelaunch_won_iff [DecidableEq Outcome] (before : Binding) (sourc
     ((prelaunch before source outcome).1 = .created ∨
       (prelaunch before source outcome).1 = .replayed) ↔
       (prelaunch before source outcome).2 = some (.stopped source outcome) := by
-  rcases before with _ | ⟨original | ⟨original, result⟩⟩
-  · simp [prelaunch]
-  · simp [prelaunch]
-    split <;> simp
-  · simp [prelaunch]
-    split <;> simp_all [eq_comm]
+  rcases before with _ | ⟨_ | ⟨_, _⟩⟩ <;> simp [prelaunch] <;> split <;> simp_all [eq_comm]
 
 /-- Ordinary and prelaunch decisions with identical terminal projections
 still give different answers to an exact prelaunch retry. -/
@@ -52,9 +44,7 @@ public theorem same_terminal_different_origin [DecidableEq Outcome] (source : So
       (begin (prelaunch none source outcome).2 source).1 = .replayed := by
   simp [terminal, begin, prelaunch]
 
-variable [DecidableEq Outcome]
-
-variable [DecidableEq Id]
+variable [DecidableEq Outcome] [DecidableEq Id]
 
 local notation "Command" => Id × Winner Source Outcome
 
@@ -67,21 +57,18 @@ public theorem replay_extends (attempt : Id) {earlier later : List Command}
   rw [replay, List.foldl_append]
   apply List.foldlRecOn (motive := fun b => b = some winner) suffix (applyCommand attempt) bound
   intro before retained command _
-  unfold applyCommand
-  split
+  unfold applyCommand; split
   · split
     · exact begin_extends _ _ winner retained
     · exact prelaunch_extends _ _ _ winner retained
   · exact retained
 
 private theorem stop_survives (attempt : Id) (source : Source) (outcome : Outcome)
-    {past log : List Command}
-    (included : past ++ [(attempt, .stopped source outcome)] <+: log)
+    {past log : List Command} (included : past ++ [(attempt, .stopped source outcome)] <+: log)
     (won : (prelaunch (replay attempt past) source outcome).1 = .created ∨
       (prelaunch (replay attempt past) source outcome).1 = .replayed) :
-    replay attempt log = some (.stopped source outcome) := by
-  apply replay_extends attempt included
-  simpa [replay, List.foldl_append, applyCommand] using (prelaunch_won_iff _ _ _).mp won
+    replay attempt log = some (.stopped source outcome) :=
+  replay_extends attempt included _ (by simpa [replay, List.foldl_append, applyCommand] using (prelaunch_won_iff _ _ _).mp won)
 
 private theorem begin_survives (attempt : Id) (source : Source) {past log : List Command}
     (included : past ++ [(attempt, .producer source)] <+: log)
@@ -122,9 +109,7 @@ public theorem protected_stop_blocks_launch (attempt : Id) (source : Source) (ou
     replay attempt snapshot = some (.stopped source outcome) ∧
       (prelaunch (replay attempt snapshot) source outcome).1 = .replayed ∧
       ∀ delayed, (begin (replay attempt snapshot) delayed).1 ≠ .created := by
-  have bound := stop_survives attempt source outcome
-    (protectedStop.trans (State.served_prefix_of_steps history served)) won
-  rw [bound]
+  rw [stop_survives attempt source outcome (protectedStop.trans (State.served_prefix_of_steps history served)) won]
   simp [prelaunch, begin_created_iff]
 
 /-- A protected ordinary creation keeps the attempt occupied across writer
@@ -138,9 +123,7 @@ public theorem protected_begin_blocks_stop (attempt : Id) (source : Source)
     replay attempt snapshot = some (.producer source) ∧
       (begin (replay attempt snapshot) source).1 = .replayed ∧
       ∀ outcome, (prelaunch (replay attempt snapshot) source outcome).1 = .occupied := by
-  have bound := begin_survives attempt source
-    (protectedBegin.trans (State.served_prefix_of_steps history served)) won
-  rw [bound]
+  rw [begin_survives attempt source (protectedBegin.trans (State.served_prefix_of_steps history served)) won]
   simp [begin, prelaunch]
 
 /-- A read or refusal that writes nothing leaves the delayed begin free
@@ -192,11 +175,9 @@ public theorem protected_retry_after_promotion (attempt : Id) (source : Source) 
   let covered := initial.protect 0 stopped applied
   have allowed : covered.CanPromote candidate := ⟨Nat.zero_lt_succ _, List.prefix_append _ _⟩
   let after := covered.promote candidate allowed
-  have promotion : Relation.ReflTransGen State.Step covered after :=
-    .single (.promote _ _ allowed)
+  have promotion : Relation.ReflTransGen State.Step covered after := .single (.promote _ _ allowed)
   have served : after.CanServe 1 later := ⟨rfl, List.prefix_append _ _, List.prefix_rfl⟩
   exact ⟨after, (Relation.ReflTransGen.single (.protect _ _ _ applied)).trans promotion, rfl, served,
-    protected_stop_blocks_launch attempt source outcome (past := []) List.prefix_rfl
-      (.inl rfl) promotion served⟩
+    protected_stop_blocks_launch attempt source outcome (past := []) List.prefix_rfl (.inl rfl) promotion served⟩
 
 end Hydra.Evaluation.Prelaunch

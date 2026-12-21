@@ -2,7 +2,7 @@ module
 
 public import HydraWeb.Jobsets.Sharded
 public import HydraWebGatewayLaws.Jobsets.ShardConfig
-public import HydraEvaluationLaws.Remote.PageHistory
+public import HydraEvaluationLaws.Remote.Poll
 import all HydraWeb.Jobsets.Sharded
 import all HydraEvaluationLaws.Remote.Poll
 

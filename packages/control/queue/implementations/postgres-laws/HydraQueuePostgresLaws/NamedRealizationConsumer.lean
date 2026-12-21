@@ -25,7 +25,7 @@ import all HydraWorkerSession.Protocol.WorkerControl.Exchange
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 public import HydraQueuePostgresLaws.RegistrationAdmission
 public import HydraQueuePostgresLaws.HeldRound
-public import HydraCompletionPostgresLaws.ResourceReserved.Decision
+public import HydraCompletionPostgresLaws.Store
 public import HydraWorkerLaws.WorkerDispatch.Grant
 public import HydraWorkerLaws.ExecutionAuthority.Observation
 

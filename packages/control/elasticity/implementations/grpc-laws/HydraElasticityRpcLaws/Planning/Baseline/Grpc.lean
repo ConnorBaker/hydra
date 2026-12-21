@@ -23,18 +23,15 @@ public theorem same_nonce {sent received response : ByteArray} {pair : Pair}
     (request : decodeRequest (encodeRequest sent) = some received)
     (reply : decodeReply sent response = some pair) : sent = received ∧ sent.size = 32 := by
   have first : sent.size = 32 := by
-    cases h : sent.size == 32 with
-    | true => exact beq_iff_eq.mp h
-    | false =>
-      simp only [decodeReply, observation, h, Bool.false_and, Option.filter] at reply
-      contradiction
+    cases h : sent.size == 32
+    · simp only [decodeReply, observation, h, Bool.false_and, Option.filter] at reply; contradiction
+    · exact beq_iff_eq.mp h
   have second : received.size = 32 := by
     have read := (Option.filter_eq_some_iff.mp request).1
-    unfold challenge at read
-    simp [Option.bind_eq_some_iff, guard] at read
+    simp [challenge, Option.bind_eq_some_iff, guard] at read
     obtain ⟨_, _, _, size, rfl⟩ := read
     exact size
-  have eq := decodeRequest_exact request
   refine ⟨?_, first⟩
   simpa [encodeRequest, Challenge.encode, ByteArray.isEmpty, first, second,
-    Proto.Wire.encodeBytes, Bytes.Pool.pushBytes, ByteArray.append_right_inj] using eq
+    Proto.Wire.encodeBytes, Bytes.Pool.pushBytes, ByteArray.append_right_inj] using
+    decodeRequest_exact request

@@ -1,7 +1,6 @@
 module
 
 public import HydraEvaluationLaws.Execution.JobPublication
-public import HydraEvaluationLaws.Execution.JobPublication.Retained
 public import HydraStore.PublicationSelection
 public import HydraStore.NamedReceipt
 public import HydraStore.Retention

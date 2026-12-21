@@ -3,9 +3,9 @@ module
 public import HydraRegistryShardSQLite.IetsCoverage
 public import HydraRegistryShardSQLite.IetsRun
 public import HydraRegistryShardSQLite.Sealing
-public import HydraEvaluationLaws.Remote.PageHistory
+public import HydraEvaluationLaws.Remote.Poll
 public import HydraEvaluationLaws.Execution.DistributedEvaluation
-public import HydraEvaluationLaws.ShardAuthority.Positive
+public import HydraEvaluationLaws.Execution.ShardAuthority
 public import HydraFoundationProof.WP
 import Batteries.Lean.LawfulMonad
 import Init.Internal.Order.While

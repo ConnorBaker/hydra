@@ -2,7 +2,7 @@ module
 
 public import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 public import HydraWorkerLaws.WorkerDispatch.Observation
-public import HydraCompletionLaws.Execution.Protocol.CompletionRecovery.Persistence
+public import HydraCompletionLaws.Execution.Persistence
 import all HydraWorkerLaws.WorkerDispatch.Interval
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraWorker.WorkerDispatch.Grant
@@ -18,7 +18,7 @@ import all HydraCompletionApi.AuthorizedCompletion
 import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.Completion
 import all HydraCompletionApi.Reserved
-import all HydraCompletionLaws.Execution.Protocol.CompletionRecovery.Persistence
+import all HydraCompletionLaws.Execution.Persistence
 public import HydraFoundationProof.WP
 public import HydraWorkerLaws.NamedAuthority.Completion
 public import HydraWorkerLaws.WorkerDispatch.Grant

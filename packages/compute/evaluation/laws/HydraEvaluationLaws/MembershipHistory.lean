@@ -33,8 +33,7 @@ public theorem membership_iff_lookup (result : Result Id Key Provenance Name Job
   rw [Discovery.lookup_present_iff]
   cases reported : result.discovery.report name with
   | none => simp [membership, reported]
-  | some answer =>
-    cases answer <;> simp [membership, reported, eq_comm, and_comm]
+  | some answer => cases answer <;> simp [membership, reported, eq_comm, and_comm]
 
 end Result
 
@@ -86,8 +85,8 @@ private theorem record_of_ne
     (different : other ≠ invocation) :
     history.record invocation result other = history other := by
   classical
-  by_cases accepts : history.Accepts invocation result
-  all_goals simp [record, accepts, Function.update_of_ne different]
+  by_cases accepts : history.Accepts invocation result <;>
+    simp [record, accepts, Function.update_of_ne different]
 
 /-- Recording any result preserves lookup at another invocation. -/
 public theorem lookup_record_of_ne
@@ -118,9 +117,7 @@ public theorem accepts_finish_of_recorded
     history.Accepts invocation (state.finish terminal certificate).result := by
   simp only [Accepts, recorded]
   obtain ⟨source, reports⟩ := state.finish_preserves_source_and_reports terminal certificate
-  refine ⟨source, ?_⟩
-  intro name answer previous
-  exact (congrFun reports name).trans previous
+  exact ⟨source, fun name _ previous => (congrFun reports name).trans previous⟩
 
 /-- A previously observed membership retains its job and original provenance. -/
 public theorem lookup_record_preserved
@@ -138,11 +135,9 @@ public theorem lookup_record_preserved
         simpa [Accepts, recorded] using accepts
       obtain ⟨source_eq, present⟩ := (prior.membership_iff_lookup name source job).mp old
       rw [lookup_record_of_accepts history invocation result name accepts, result.membership_iff_lookup]
-      exact ⟨source_eq.trans extension.1.symm,
-        Discovery.lookup_present_of_extendsReports extension.2 present⟩
+      exact ⟨source_eq.trans extension.1.symm, Discovery.lookup_present_of_extendsReports extension.2 present⟩
     · simpa [record, accepts] using observed
-  · rw [lookup_record_of_ne history result name same]
-    exact observed
+  · rw [lookup_record_of_ne history result name same]; exact observed
 
 /-- Any finite sequence of proposed records preserves previously observed membership. -/
 public theorem lookup_foldl_record_preserved
@@ -154,9 +149,8 @@ public theorem lookup_foldl_record_preserved
       invocation name = some (source, job) := by
   induction records generalizing history with
   | nil => exact observed
-  | cons entry entries ih =>
-    rw [List.foldl_cons]
-    exact ih _ (lookup_record_preserved history entry.1 entry.2 observed)
+  | cons entry _ ih =>
+    rw [List.foldl_cons]; exact ih _ (lookup_record_preserved history entry.1 entry.2 observed)
 
 /-- Two invocations can discover different jobs at the same name from the
 same input observation. An input observation alone cannot index both answers. -/
@@ -173,20 +167,14 @@ public theorem input_observation_does_not_determine_membership :
   let empty : MembershipHistory Bool Unit Unit Unit Unit Bool Unit := fun _ => none
   let first := empty.record false (result false)
   let history := first.record true (result true)
-  have accepts_first : empty.Accepts false (result false) := by simp [Accepts, empty]
-  have first_lookup : first.lookup false () = some (source, false) :=
-    lookup_record_of_accepts empty false (result false) () accepts_first
+  have first_lookup := lookup_record_of_accepts empty false (result false) () (by simp [Accepts, empty])
   have accepts_second : first.Accepts true (result true) := by
-    have different : true ≠ false := by decide
-    have unseen : first true = none := record_of_ne empty (result false) different
+    have unseen : first true = none := record_of_ne empty (result false) (by decide)
     simp [Accepts, unseen]
-  have earlier : history.lookup false () = some (source, false) :=
-    lookup_record_preserved first true (result true) first_lookup
-  have later : history.lookup true () = some (source, true) :=
-    lookup_record_of_accepts first true (result true) () accepts_second
-  refine ⟨source, history, earlier, later, ?_⟩
-  rintro ⟨byInput, agrees⟩
-  exact Bool.false_ne_true (Option.some.inj ((agrees false false earlier).symm.trans (agrees true true later)))
+  have earlier := lookup_record_preserved first true (result true) first_lookup
+  have later := lookup_record_of_accepts first true (result true) () accepts_second
+  refine ⟨source, history, earlier, later, fun ⟨byInput, agrees⟩ =>
+    Bool.false_ne_true (Option.some.inj ((agrees false false earlier).symm.trans (agrees true true later)))⟩
 
 end MembershipHistory
 

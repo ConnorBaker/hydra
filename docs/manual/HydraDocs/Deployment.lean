@@ -1,7 +1,7 @@
 import HydraAuthority.Fencing.Publication
 import HydraAuthorityLaws.CompletionFailover
 import HydraSemantics.FencedCell
-import HydraEvaluationLaws.Execution.AuthorityPromotion
+import HydraEvaluationLaws.Execution.ShardReportIdentity
 import HydraSystemLaws.Store.MutablePublication
 import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
@@ -26,9 +26,8 @@ import VersoManual
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.NamedRealizationConsumer.Execution
 import HydraCompletionPostgresLaws.Promotion
-import HydraCompletionPostgresLaws.PromotionRoute
 import HydraCompletionPostgresLaws.Store
-import HydraCompletionSqlLaws.RouteObservation
+import HydraCompletionSqlLaws.Codec
 
 open Verso.Genre Manual
 open Informal

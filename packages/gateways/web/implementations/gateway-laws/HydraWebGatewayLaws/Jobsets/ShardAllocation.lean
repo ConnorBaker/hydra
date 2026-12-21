@@ -2,7 +2,7 @@ module
 
 public import HydraWeb.Jobsets.Sharded
 public import HydraWebGatewayLaws.Jobsets.GatewayObservation
-public import HydraEvaluationLaws.ShardAuthority.Replacement
+public import HydraEvaluationLaws.Execution.ShardAuthority
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 import all HydraEvaluation.ShardAuthority.Replacement
 import all HydraWeb.Jobsets.Sharded

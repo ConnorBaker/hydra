@@ -1,7 +1,7 @@
 module
 
 public import HydraWeb.Jobsets.PublicationPaths
-public import HydraWebLocalLaws.Jobsets.OutputPath
+public import HydraWebLocalLaws.Jobsets
 import all HydraWeb.Jobsets.PublicationPaths
 
 namespace Hydra.Web.Jobsets.PublicationReads

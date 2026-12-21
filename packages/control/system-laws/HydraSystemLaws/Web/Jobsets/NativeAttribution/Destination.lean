@@ -10,9 +10,9 @@ public import HydraWeb.Jobsets.NativeWorker
 public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Remote
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
-public import HydraEvaluationLaws.Execution.JobPublication.Capabilities
-import HydraDeliveryNixLaws.NativePublication
-import HydraWebLocalLaws.Jobsets.Inventory
+public import HydraEvaluationLaws.Execution.JobPublication
+import HydraDeliveryNixLaws.NamedDelivery.Listener
+import HydraWebLocalLaws.Jobsets
 import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.NativeWorker
 import all HydraWeb.Jobsets.SelectedPublication

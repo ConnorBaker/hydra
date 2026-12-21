@@ -3,6 +3,7 @@ module
 public import HydraAuthorityLaws.Execution.PrefixService
 public import HydraAuthorityLaws.Execution.GrantAuthorization
 public import HydraEvaluationLaws.MembershipHistory
+public import HydraEvaluationLaws.ReportReordering
 import all HydraAuthorityLaws.Execution.PrefixService
 import all HydraAuthorityLaws.Execution.GrantAuthorization
 import all HydraCompletionApi.GrantRecovery
@@ -14,6 +15,9 @@ import all HydraAuthority.GrantProposal
 import all HydraAuthorityLaws.Execution.SchedulerProgress
 import all HydraIngestion.EvaluationIngestion
 import all HydraEvaluationLaws.MembershipHistory
+import all HydraEvaluationLaws.ReportReordering
+import all HydraIngestion.ReportDelivery
+import all HydraIngestion.ReportStream
 import all HydraStoreApi.Evaluation
 import all Batteries.Data.Except
 
@@ -103,14 +107,10 @@ public theorem Work.present_iff (w : Work) (p : Reports) :
     p.result.membership w.name = some (⟨w.source.1, w.source.2.1, w.source.2.2⟩, w.job) ∧
     ∃ path, (w.output, path) ∈ w.job.outputs := by
   rw [Evaluation.Result.membership_iff_lookup, Evaluation.Discovery.lookup_present_iff]
-  unfold present
-  rw [decide_eq_true_eq]
+  unfold present; rw [decide_eq_true_eq]
   simp only [Evaluation.Prefix.result, Evaluation.Prefix.discovery, List.mem_map]
-  constructor
-  · rintro ⟨eq, report, ⟨name, path⟩, member, rfl⟩
-    exact ⟨⟨by rw [← eq], report⟩, path, member⟩
-  · rintro ⟨⟨source, report⟩, path, member⟩
-    exact ⟨by simp [← source], report, (w.output, path), member, rfl⟩
+  exact ⟨fun ⟨eq, rep, ⟨_, path⟩, m, rfl⟩ => ⟨⟨eq ▸ rfl, rep⟩, path, m⟩,
+    fun ⟨⟨src, rep⟩, path, m⟩ => ⟨by simp [← src], rep, (w.output, path), m, rfl⟩⟩
 
 variable {R : Type}
 
@@ -155,18 +155,14 @@ public theorem decision_safe {accept : Work → Outcome → Bool} {s next : Scop
       some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩ ∧
     result = .committed ∧ next.reservation = s.reservation ∧
     next.completion.authority c.key = .terminal 0 outcome := by
-  unfold decideJob at answered
-  split at answered <;> cases answered
-  rename_i permit
-  have current := permit.2
-  unfold GrantRecovery.State.pendingDispatch at current
+  unfold decideJob at answered; split at answered <;> cases answered
+  rename_i permit; have current := permit.2; unfold GrantRecovery.State.pendingDispatch at current
   split at current <;> try cases current
   split at current <;> try cases current
   rename_i assignment _ _ assigned granted matching
   have worker := congrArg GrantRecovery.Dispatch.claimant (Option.some.inj current)
   have zero := congrArg GrantRecovery.Dispatch.assignment (Option.some.inj current)
-  simp only at worker zero
-  subst assignment
+  simp only at worker zero; subst assignment
   simp [permit.1, permit.2, GrantRecovery.State.resolve, assigned, granted, matching, worker,
     Authorized.State.resolve]
 
@@ -223,13 +219,9 @@ public theorem admit {s : Scope R} {c : Candidate} (ready : Ready s c) : Admitte
   have granted : (submit s c).1 = .grant (.recorded (.granted 0)) :=
     (s.fresh_grant_iff Context.limit Context.charge authorize eligible c.key c.operation
       c.call.request 0 ready.1).mpr ⟨ok.2, by simp [Authorized.State.assign, Candidate.call, ready.2.1]⟩
-  have live : GrantAuthorization.Live s.reservation.context c.call 0 (submit s c).2 :=
-    GrantAuthorization.live_through_history Context.limit Context.charge authorize eligible s
-      c.call 0 [] ready.1 granted (by simp)
-  have installed := (s.fresh_grant_installs Context.limit Context.charge authorize eligible
-    c.key c.operation c.call.request 0 ready.1 granted).1
-  refine ⟨granted, live, by rw [submit, installed]; simp [Candidate.call],
-    by rw [submit, installed]; exact ok.2.2.2.2.2,
+  have inst := (s.fresh_grant_installs Context.limit Context.charge authorize eligible c.key c.operation c.call.request 0 ready.1 granted).1
+  exact ⟨granted, GrantAuthorization.live_through_history Context.limit Context.charge authorize eligible s c.call 0 [] ready.1 granted (by simp),
+    by rw [submit, inst]; simp [Candidate.call], by rw [submit, inst]; exact ok.2.2.2.2.2,
     ite_eq_left ⟨ready.1, granted, by simp [Candidate.call], by simp⟩⟩
 
 /-- An accepted positive report and an output listed in it suffice for
@@ -240,9 +232,8 @@ public theorem present_after_insert (w : Work) (p : Reports)
     (selected : ∃ path, (w.output, path) ∈ w.job.outputs) :
     w.present (p.offer w.name (.ok w.job)).2 = true := by
   rw [Work.present_iff, Evaluation.Result.membership_iff_lookup]
-  refine ⟨⟨?_, p.offer_lookup_of_inserted _ _ inserted⟩, selected⟩
-  rw [p.offer_preserves_result_source, ← source]
-  rfl
+  exact ⟨⟨by rw [p.offer_preserves_result_source, ← source]; rfl,
+    p.offer_lookup_of_inserted _ _ inserted⟩, selected⟩
 
 /-- A conflicting answer leaves the first selection intact. Recording
 a failed finish preserves it too. Neither observation validates aggregate
@@ -254,9 +245,8 @@ public theorem conflict_and_failure {w : Work} {p : Reports}
     w.present (p.finish false) = true ∧ (p.finish false).phase = .sealed false none := by
   unfold Work.present at positive
   have report := (decide_eq_true_eq.mp positive).2.1
-  exact ⟨by simp [Evaluation.Prefix.offer, Evaluation.Phase.offerDisposition, opened,
-      report, Ne.symm different], positive, by simp [Evaluation.Prefix.finish,
-        Evaluation.Phase.finish, opened]⟩
+  exact ⟨by simp [Evaluation.Prefix.offer, Evaluation.Phase.offerDisposition, opened, report, Ne.symm different],
+    positive, by simp [Evaluation.Prefix.finish, Evaluation.Phase.finish, opened]⟩
 
 /-- One roster observation. A candidate is tagged by the exact proposed
 work and worker, not just an anonymous availability flag. -/
@@ -308,8 +298,7 @@ public theorem causal (policy : Strategy n) (left right : ωSequence (Frame R n)
     propose policy left tick = propose policy right tick := by
   have equal : visit policy left tick = visit policy right tick :=
     congrArg (policy tick) (funext fun i => same _ (Nat.le_of_lt_succ i.isLt))
-  unfold propose
-  rw [equal, same tick le_rfl]
+  unfold propose; rw [equal, same tick le_rfl]
 
 /-- Every preparation made this way is enabled in that frame. An atomic
 submission then installs exactly that work, regardless of strategy. -/
@@ -317,15 +306,10 @@ public theorem proposed_safe {policy : Strategy n} {run : ωSequence (Frame R n)
     {c : Candidate} (proposed : propose policy run tick = some c) :
     (∃ i, visit policy run tick = some i ∧ (run tick).roster i = c) ∧
     Ready (run tick).scope c ∧ Admitted (run tick).scope c := by
-  unfold propose at proposed
-  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Frame.observe] at proposed
+  unfold propose at proposed; simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Frame.observe] at proposed
   obtain ⟨i, chosen, picked⟩ := proposed
-  by_cases accepted : enabled (run tick).scope ((run tick).roster i) = true
-  · simp only [accepted, ite_true, Option.some.injEq] at picked
-    subst c
-    have ready := (enabled_iff ..).mp accepted
-    exact ⟨⟨i, chosen, rfl⟩, ready, admit ready⟩
-  · simp [accepted] at picked
+  by_cases acc : enabled (run tick).scope ((run tick).roster i) = true <;> simp [acc] at picked
+  subst c; have ready := (enabled_iff ..).mp acc; exact ⟨⟨i, chosen, rfl⟩, ready, admit ready⟩
 
 /-- Round-robin visits all tags, including jobs of a stalled evaluator. -/
 @[expose] public def rotating : Strategy n :=
@@ -346,16 +330,18 @@ any fairness assumption about how many other slots are ready. -/
 public theorem turn (run : ωSequence (Frame R n)) (start : Nat) (i : Fin (n + 1)) :
     ∃ t, start ≤ t ∧ t < start + (n + 1) ∧ visit rotating run t = some i := by
   let base := start / (n + 1) * (n + 1)
-  have repr : start % (n + 1) + base = start := by
-    dsimp [base]
-    rw [Nat.mul_comm, Nat.mod_add_div]
+  have repr : start % (n + 1) + base = start := by dsimp [base]; rw [Nat.mul_comm, Nat.mod_add_div]
   have bound := Nat.mod_lt start (show 0 < n + 1 by omega)
   let t := if start % (n + 1) ≤ i.val then i.val + base else i.val + base + (n + 1)
   refine ⟨t, by dsimp [t]; split <;> omega, by dsimp [t]; split <;> omega,
-    congrArg some (Fin.ext ?_)⟩
-  change t % (n + 1) = i.val
-  dsimp [t]
-  split <;> simp [base, Nat.mod_eq_of_lt i.isLt]
+    congrArg some (Fin.ext (by change t % (n + 1) = i.val; dsimp [t]; split <;> simp [base, Nat.mod_eq_of_lt i.isLt]))⟩
+
+private theorem first_turn (run : ωSequence (Frame R n)) (start : Nat) (i : Fin (n + 1)) :
+    ∃ t, start ≤ t ∧ t < start + (n + 1) ∧ visit rotating run t = some i ∧
+      ∀ u, start ≤ u → u < t → visit rotating run u ≠ some i := by
+  have h := turn run start i
+  exact ⟨Nat.find h, (Nat.find_spec h).1, (Nat.find_spec h).2.1, (Nat.find_spec h).2.2,
+    fun u lo lt seen => Nat.find_min h lt ⟨lo, lt_trans lt (Nat.find_spec h).2.1, seen⟩⟩
 
 /-- The one-candidate projection, including its actual readiness, whether
 it is visited, and the phase of the cited discovery. -/
@@ -366,11 +352,9 @@ it is visited, and the phase of the cited discovery. -/
 
 /-- Every position receives the recurring visits required by prefix service. -/
 public theorem recurring (run : ωSequence (Frame R n)) (i : Fin (n + 1)) :
-    ∃ᶠ t in Filter.atTop, (watch run i t).visited = true := by
-  apply Filter.frequently_atTop.mpr
-  intro start
-  obtain ⟨t, later, _, seen⟩ := turn run start i
-  exact ⟨t, later, decide_eq_true seen⟩
+    ∃ᶠ t in Filter.atTop, (watch run i t).visited = true :=
+  Filter.frequently_atTop.mpr fun start =>
+    let ⟨t, later, _, seen⟩ := turn run start i; ⟨t, later, decide_eq_true seen⟩
 
 /-- Each proposal produces the exact authority state of the next frame.
 Other ticks may expose new reports, policy changes or competing actions. -/
@@ -394,18 +378,10 @@ public theorem within_rotation {run : ωSequence (Frame R n)} (served : Serves r
     ∃ t, start ≤ t ∧ t < start + (n + 1) ∧ visit rotating run t = some i ∧
       propose rotating run t = some c ∧ Admitted (run t).scope c ∧
       GrantAuthorization.Live (run t).scope.reservation.context c.call 0 (run (t + 1)).scope := by
-  have existsTurn := turn run start i
-  let t := Nat.find existsTurn
-  obtain ⟨lower, upper, visitAt⟩ := Nat.find_spec existsTurn
-  have first : ∀ u, start ≤ u → u < t → visit rotating run u ≠ some i := by
-    intro u early before seen
-    exact Nat.find_min existsTurn before ⟨early, lt_trans before upper, seen⟩
+  obtain ⟨t, lower, upper, visitAt, first⟩ := first_turn run start i
   obtain ⟨same, checks⟩ := waiting t lower upper first
-  have proposal : propose rotating run t = some c := by
-    change visit rotating run t = some i at visitAt
-    simp [propose, visitAt, Frame.observe, same, (enabled_iff ..).mpr checks]
-  have admitted := admit checks
-  exact ⟨t, lower, upper, visitAt, proposal, admitted, by rw [served t c proposal]; exact admitted.2.1⟩
+  have prop : propose rotating run t = some c := by simp [propose, visitAt, Frame.observe, same, (enabled_iff ..).mpr checks]
+  exact ⟨t, lower, upper, visitAt, prop, admit checks, by rw [served t c prop]; exact (admit checks).2.1⟩
 
 /-- A seal-only update, including a failure or empty coverage certificate,
 leaves every position's executable readiness unchanged. -/
@@ -415,13 +391,9 @@ public theorem finish_independent (s : Scope R) (inv : Nat) (verdict : Bool)
     let changed := Function.update reports inv ((reports inv).finish verdict certificate)
     let later := { s with reservation.context.reports := changed }
     enabled later c = enabled s c := by
-  intro reports changed later
-  rw [Bool.eq_iff_iff, enabled_iff, enabled_iff]
-  by_cases same : c.work.invocation = inv
-  · subst inv
-    simp [Ready, later, changed, reports]
-    intros; rfl
-  · simp [Ready, later, changed, reports, Function.update_of_ne same]
+  intro reports changed later; rw [Bool.eq_iff_iff, enabled_iff, enabled_iff]
+  by_cases same : c.work.invocation = inv <;> simp [Ready, later, changed, reports, same]
+  subst inv; intros; rfl
 
 /-- The rotating slot also supplies visits to the separate prepared-call
 protocol. Here preparation is local and can precede the authority contact.
@@ -444,36 +416,22 @@ public theorem delayed_service {run : ωSequence (Frame R n)} {i : Fin (n + 1)}
       ∃ a u, t + 1 < u ∧ (states u).caller = .settled c.call (.granted a) ∧
         (run u).scope.completion.records (c.key, c.operation) =
           some ⟨c.call.request, .granted a⟩ := by
-  have enabledAt (t : Nat) : (watch run i t).enabled = true ↔ Ready (run t).scope c := by
-    change enabled (run t).scope ((run t).roster i) = true ↔ _
-    rw [fixed, enabled_iff]
-  have persists : ∀ t, (states t).caller = .unprepared → (watch run i t).enabled = true →
-      (watch run i t).visited ≠ true → (watch run i (t + 1)).enabled = true := by
-    intro t before on missed
-    exact (enabledAt _).mpr (stable t before ((enabledAt _).mp on)
-      (fun hit => missed (decide_eq_true hit)))
-  obtain ⟨t, later, before, on, hit, pending⟩ :=
-    PrefixService.eventually_pending PrefixService.eager_prompt prepare persists
-      (recurring run i) start idle ((enabledAt _).mpr ready)
+  have en (t : Nat) : (watch run i t).enabled = true ↔ Ready (run t).scope c := by
+    change enabled (run t).scope ((run t).roster i) = true ↔ _; rw [fixed, enabled_iff]
+  obtain ⟨t, later, before, on, hit, pending⟩ := PrefixService.eventually_pending PrefixService.eager_prompt
+    prepare (fun t b on m => (en _).mpr (stable t b ((en _).mp on) (fun h => m (decide_eq_true h))))
+    (recurring run i) start idle ((en _).mpr ready)
   have turnAt : visit rotating run t = some i := of_decide_eq_true hit
-  have proposal : propose rotating run t = some c := by
-    simp [propose, turnAt, Frame.observe, fixed, (enabled_iff ..).mpr ((enabledAt _).mp on)]
-  obtain ⟨fresh, follows, service, response, lt, served, observed, holds⟩ := retry t before pending
-  have initial : (states.drop (t + 1) 0).caller = .pending c.call := by
-    rw [ωSequence.get_drop, Nat.add_zero]
-    exact pending
-  obtain ⟨a, u, _, _, settled, record⟩ :=
-    SchedulerProgress.settles_within Context.limit Context.charge authorize eligible _ _ c.call
-      follows 0 service response initial fresh (fun j _ upper => holds j (by omega))
-      ⟨service, by omega, by omega, served⟩ ⟨response, by omega, by omega, observed⟩
-  rw [ωSequence.get_drop] at settled record
-  refine ⟨t, later, proposal, pending, a, t + 1 + u, ?_, settled, ?_⟩
-  · by_contra! early
-    obtain rfl : u = 0 := by omega
-    rw [Nat.add_zero, pending] at settled
-    contradiction
-  · rw [← same]
-    exact record
+  have prop : propose rotating run t = some c := by
+    simp [propose, turnAt, Frame.observe, fixed, (enabled_iff ..).mpr ((en _).mp on)]
+  obtain ⟨fresh, follows, srv, rsp, _, served, obs, holds⟩ := retry t before pending
+  obtain ⟨a, u, _, _, settled, rec⟩ := SchedulerProgress.settles_within Context.limit Context.charge
+    authorize eligible _ _ c.call follows 0 srv rsp (by rw [ωSequence.get_drop, Nat.add_zero]; exact pending)
+    fresh (fun j _ upper => holds j (by omega)) ⟨srv, by omega, by omega, served⟩ ⟨rsp, by omega, by omega, obs⟩
+  rw [ωSequence.get_drop] at settled rec
+  refine ⟨t, later, prop, pending, a, t + 1 + u, ?_, settled, by rw [← same]; exact rec⟩
+  by_contra! early; obtain rfl : u = 0 := by omega
+  rw [Nat.add_zero, pending] at settled; contradiction
 
 /-- Two positive jobs compete with an evaluator's existing hold. Both
 fit the last slot in isolation. The first gets a live dispatch before
@@ -504,5 +462,484 @@ public theorem shared_open_slot :
   refine ⟨rfl, ready, ?_, ?_, ?_, admit ((enabled_iff ..).mp ready), ?_,
     congrArg Prod.fst refused, by rw [refused]⟩
   all_goals clear refused ready; decide +revert
+
+/-!
+One receiver follows one protected evaluator history. Page attribution,
+journal continuity across replacement and the policy observations supplied
+at a grant are premises at the adapter boundary. The shared authority
+orders first dispatches, including attempts by different controllers.
+-/
+
+namespace Discovery
+
+open Hydra.Evaluator ReportDelivery ReportDelivery.State Hydra.Completion
+
+public abbrev Delivery := Event (List String) Job String Bool
+public abbrev Inbox := State (List String) Job String Bool
+
+/-- The protected prefix can include a terminal marker. Its coverage and
+outcome need independent evidence for this invocation and input. -/
+public structure Producer where
+  /-- Identity of this run, even for repeated evaluation of the same inputs. -/
+  invocation : Nat
+  /-- The observed inputs and their provenance. -/
+  source : Evaluation.InputObservation Nat Nat Nat
+  /-- Reports and any terminal marker from the protected history. -/
+  journal : List Delivery
+  /-- All entries agree by position and name and respect the declared bound. -/
+  consistent : ∃ inbox, Witnesses inbox journal
+  /-- Independent evidence rule for terminal results and coverage. -/
+  certifies : Nat → Evaluation.InputObservation Nat Nat Nat →
+    ReportStream.EndMarker (List String) Bool → Prop
+  /-- The actual marker meets that rule for this invocation and source. -/
+  verified : ∀ m, .ended m ∈ journal → certifies invocation source m
+
+/-- A policy refresh changes permissions or input availability while
+keeping the shared ledger and its charges. -/
+public structure Policy where
+  /-- Current permission for the key, worker and work. -/
+  allowed : Key → Nat → Work → Bool
+  /-- Current worker compatibility with this job. -/
+  compatible : Nat → Job → Bool
+  /-- Availability of the required inputs at the worker. -/
+  usable : Nat → Work → Bool
+
+/-- A page may repeat or omit entries, including the end marker. -/
+public inductive Contact where
+  /-- Read reports or a terminal marker with their attribution. -/
+  | page (invocation : Nat) (source : Evaluation.InputObservation Nat Nat Nat)
+      (events : List Delivery)
+  /-- Lose contact and resume with the durable state unchanged. -/
+  | cut
+  /-- Observe a policy change at the authority. -/
+  | refresh (policy : Policy)
+  /-- Request first assignment under the current policy. -/
+  | attempt (candidate : Candidate)
+
+/-- Journal inclusion specifies an authenticated page independently of
+the wire format. -/
+public noncomputable def accepted (p : Producer) : Contact → List Delivery := by
+  classical
+  exact fun
+    | .page inv src xs =>
+      if inv = p.invocation ∧ src = p.source ∧ xs ⊆ p.journal then xs else []
+    | _ => []
+
+public abbrev Checkpoint (R : Type) := Inbox × Scope R
+
+variable {R : Type}
+
+/-- Use only the current inbox for the followed invocation, even if a
+previous controller left a different report map in the context. -/
+public noncomputable def current (p : Producer) (s : Checkpoint R) : Scope R :=
+  let shared := s.2
+  let context := shared.reservation.context
+  { shared with reservation.context.reports :=
+      Function.update context.reports p.invocation (s.1.project p.source) }
+
+private def refresh (shared : Scope R) (policy : Policy) : Scope R :=
+  { shared with reservation.context := { shared.reservation.context with
+      allowed := policy.allowed
+      compatible := policy.compatible
+      usable := policy.usable } }
+
+variable [Fintype R]
+
+/-- A first dispatch is visible only at the transaction that allocates
+its assignment. A retried operation is not another first dispatch. -/
+public noncomputable def step (p : Producer) (s : Checkpoint R) (contact : Contact) :
+    Option Candidate × Checkpoint R :=
+  match contact with
+  | .refresh policy => (none, s.1, refresh s.2 policy)
+  | .attempt c =>
+    let now := current p s
+    if c.work.invocation = p.invocation ∧ enabled now c = true then
+      (some c, s.1, (submit now c).2)
+    else (none, s)
+  | _ => (none, s.1.run (accepted p contact), s.2)
+
+/-- Resume from the last checkpoint, including the shared ledger. -/
+public noncomputable def run (p : Producer) (s : Checkpoint R) (xs : List Contact) :
+    Checkpoint R :=
+  xs.foldl (fun state contact => (step p state contact).2) s
+
+public theorem resume (p : Producer) (s : Checkpoint R) (xs ys : List Contact) :
+    run p s (xs ++ .cut :: ys) = run p (run p s xs) ys := by
+  simp [run, step, accepted, State.run]
+
+public theorem receive (p : Producer) (s : Checkpoint R) (xs : List Contact) :
+    (run p s xs).1 = s.1.run (xs.flatMap (accepted p)) := by
+  induction xs generalizing s with
+  | nil => rfl
+  | cons x _ ih =>
+    change (run p (step p s x).2 _).1 = _
+    rw [ih, List.flatMap_cons, State.run, State.run, List.foldl_append]
+    cases x with | attempt _ => simp [step, accepted]; split <;> rfl | _ => rfl
+
+private theorem valid (p : Producer) (xs : List Contact) : xs.flatMap (accepted p) ⊆ p.journal := by
+  intro _ he; obtain ⟨x, _, m⟩ := List.mem_flatMap.mp he
+  cases x <;> simp [accepted] at m; exact m.1.2.2 m.2
+
+private theorem witnessed (p : Producer) (xs : List Contact) :
+    ∃ w, Witnesses w (xs.flatMap (accepted p)) :=
+  let ⟨w, ok⟩ := p.consistent; ⟨w, ok.subset (valid p xs)⟩
+
+/-- A suffix refines offers and seals from the actual checkpoint. -/
+public theorem suffix (p : Producer) (s : Checkpoint R) (xs : List Contact) :
+    (run p s xs).1.project p.source =
+      (s.1.trace (xs.flatMap (accepted p))).foldl Action.apply (s.1.project p.source) := by
+  rw [receive, State.run_refines]
+
+/-- Replaying from the beginning permits different page boundaries,
+reordering and repetitions. Intermediate decisions can still differ. -/
+public theorem replay (p : Producer) (a b : Scope R) (xs ys : List Contact)
+    (same : ∀ e, e ∈ xs.flatMap (accepted p) ↔ e ∈ ys.flatMap (accepted p)) :
+    (run p (.initial, a) xs).1.project p.source =
+      (run p (.initial, b) ys).1.project p.source := by
+  obtain ⟨_, ok⟩ := witnessed p xs
+  rw [receive, receive]
+  exact project_eq_of_same_events ok same p.source
+
+/-- The terminal observation carries the original certificate, and the
+receiver needs every ordinal before using that certificate. -/
+public theorem terminal (p : Producer) (a : Scope R) (xs : List Contact)
+    (m : ReportStream.EndMarker (List String) Bool) :
+    (run p (.initial, a) xs).1.ready = some m ↔
+      p.certifies p.invocation p.source m ∧ .ended m ∈ xs.flatMap (accepted p) ∧
+      ∀ i < m.reportCount, ∃ n answer, .report i n answer ∈ xs.flatMap (accepted p) := by
+  obtain ⟨_, ok⟩ := witnessed p xs
+  rw [receive]
+  exact (ready_iff_all_positions ok m).trans ⟨fun h => ⟨p.verified m (valid p xs h.1), h⟩, And.right⟩
+
+/-- Neither finish nor receipt of other jobs is a precondition. -/
+public theorem dispatch_iff (p : Producer) (s : Checkpoint R) (c : Candidate) :
+    (step p s (.attempt c)).1 = some c ↔
+      c.work.invocation = p.invocation ∧ Ready (current p s) c := by
+  rw [← enabled_iff]; simp only [step]; split <;> simp_all
+
+/-- A first dispatch cites an actual delivered ordinal, the original
+input observation and a selected output. The post-state installs both
+the dispatch record and its charge in the shared authority. -/
+public theorem dispatch (p : Producer) (a : Scope R) (xs : List Contact)
+    (x : Contact) (c : Candidate)
+    (sent : (step p (run p (.initial, a) xs) x).1 = some c) :
+    let s := run p (.initial, a) xs
+    let next := (step p s x).2.2
+    x = .attempt c ∧
+      c.work.invocation = p.invocation ∧
+      c.work.source = (p.source.id, p.source.effectiveInputs, p.source.provenance) ∧
+      (∃ i, .report i c.work.name (.ok c.work.job) ∈ xs.flatMap (accepted p)) ∧
+      (∃ path, (c.work.output, path) ∈ c.work.job.outputs) ∧
+      Ready (current p s) c ∧
+      GrantAuthorization.Live (current p s).reservation.context c.call 0 next ∧
+      next.reservation.held = insert (c.key, 0) s.2.reservation.held ∧
+      Capacity.withinCapacity next.reservation.context.limit next.reservation.context.charge
+        next.reservation.held := by
+  intro s next; cases x with
+  | cut | page | refresh => cases sent
+  | attempt proposal =>
+    change (step p s (.attempt proposal)).1 = some c at sent
+    simp only [step] at sent; split at sent <;> cases sent; rename_i ok
+    have ready := (enabled_iff ..).mp ok.2
+    have present := ready.2.2.2.2.2.2.1; simp only [current, ok.1, Function.update_self] at present
+    obtain ⟨_, paths⟩ := (Work.present_iff ..).mp present
+    obtain ⟨source, report, _⟩ := decide_eq_true_eq.mp present
+    rw [State.project, ReportStream.Reports.project_report] at report
+    obtain ⟨i, position⟩ := (ReportStream.Reports.report_eq_some_iff ..).mp report
+    have retained : Retains s.1 (.report i c.work.name (.ok c.work.job)) := position
+    unfold s at retained; rw [receive] at retained
+    obtain ⟨_, witness⟩ := witnessed p xs; have grant := admit ready
+    have same : next = (submit (current p s) c).2 := by simp [next, step, ok]
+    rw [same, State.project_eq] at *
+    exact ⟨rfl, ok.1, source.symm, ⟨i, (retains_iff_mem witness _).mp retained⟩, paths, ready, grant.2.1, grant.2.2.1, grant.2.2.2.1⟩
+
+/-- A prepared candidate does not carry the old worker directory into
+the next decision. Even a matching prior discovery cannot reinstate it. -/
+public theorem revoked (p : Producer) (s : Checkpoint R) (policy : Policy) (c : Candidate)
+    (removed : policy.allowed c.key c.worker c.work = false) :
+    let next := (step p s (.refresh policy)).2
+    step p next (.attempt c) = (none, next) := by
+  intro next
+  have denied : enabled (current p next) c = false := Bool.eq_false_iff.mpr fun h =>
+    Bool.false_ne_true (removed.symm.trans ((enabled_iff ..).mp h).2.2.2.1)
+  simp [step, denied]
+
+private theorem held (p : Producer) (s : Checkpoint R) (xs : List Contact) :
+    s.2.reservation.held ⊆ (run p s xs).2.reservation.held := by
+  induction xs generalizing s with
+  | nil => exact fun _ h => h
+  | cons x _ ih =>
+    refine Finset.Subset.trans ?_ (ih (step p s x).2)
+    cases x <;> simp only [step] <;> try exact Finset.Subset.rfl
+    split
+    · rename_i ok; rw [(admit ((enabled_iff ..).mp ok.2)).2.2.1]; exact Finset.subset_insert ..
+    · exact Finset.Subset.rfl
+
+/-- Across any intervening discovery contacts, including policy changes,
+cuts and other controllers' transactions, the same generation cannot
+obtain another first assignment. There are no releases in this session. -/
+public theorem no_second_dispatch (p : Producer) (a : Scope R) (xs ys : List Contact)
+    (x : Contact) (c rival : Candidate)
+    (sent : (step p (run p (.initial, a) xs) x).1 = some c) (same : rival.key = c.key) :
+    let next := run p (.initial, a) (xs ++ x :: ys)
+    (step p next (.attempt rival)).1 ≠ some rival := by
+  intro next again
+  obtain ⟨_, _, _, _, _, _, _, charged, _⟩ := dispatch p a xs x c sent
+  apply ((dispatch_iff ..).mp again).2.2.2.1
+  change (rival.key, 0) ∈ next.2.reservation.held; unfold next; rw [run, List.foldl_append, List.foldl_cons]
+  exact held p _ ys (by
+    change (rival.key, 0) ∈ (step p (run p (.initial, a) xs) x).2.2.reservation.held
+    rw [charged, same]; exact Finset.mem_insert_self ..)
+
+namespace Example
+
+public def candidate : Candidate :=
+  ⟨⟨1, 0⟩, 7, 1, ⟨4, (1, 2, 3), ["a"], ⟨"drv", [("dev", none)]⟩, "dev"⟩⟩
+
+public def row : Delivery := .report 1 ["a"] (.ok candidate.work.job)
+
+private theorem row_at_one :
+    (State.initial.deliver row).reports.positions[1]? = some (["a"], .ok candidate.work.job) :=
+  ReportStream.Reports.receive_fresh _ _ _ _ _ rfl
+    (by simp [State.initial, ReportStream.Reports.empty]) (by simp [State.initial, ReportStream.Reports.empty])
+
+public def producer : Producer where
+  invocation := 4
+  source := ⟨1, 2, 3⟩
+  journal := [row]
+  consistent := ⟨State.initial.deliver row, fun _ mem => by cases List.mem_singleton.mp mem; exact row_at_one, by simp [row]⟩
+  certifies := fun _ _ _ => False
+  verified := by simp [row]
+
+public def authority : Scope Unit :=
+  ⟨⟨∅, ⟨fun _ => .initial producer.source, fun _ _ _ => true, fun _ _ => true,
+    fun _ _ => true, fun _ => 1, fun _ _ => 1⟩⟩, GrantRecovery.State.empty.reserve candidate.key⟩
+
+/-- Reusing the source with the wrong invocation cannot authorize a job.
+A matching page can dispatch after a cut, before position zero or a seal. -/
+public theorem early_dispatch :
+    let start : Checkpoint Unit := (.initial, authority)
+    let wrong := run producer start [.page 5 producer.source [row]]
+    let right := run producer wrong [.page 4 producer.source [row], .cut]
+    (step producer wrong (.attempt candidate)).1 = none ∧ right.1.ready = none ∧
+      (step producer right (.attempt candidate)).1 = some candidate := by
+  intro start wrong right
+  have skipped : wrong = start := by simp [wrong, run, step, accepted, producer, State.run]
+  have delivered : right = (State.initial.deliver row, authority) := by
+    simp [right, skipped, start, run, step, accepted, producer, State.run]
+  rw [skipped, delivered, dispatch_iff]
+  have absent : enabled (current producer start) candidate = false := by
+    simp only [current, start, initial_project]; decide +revert
+  have present : candidate.work.present ((State.initial.deliver row).project producer.source) = true := by
+    rw [Work.present, decide_eq_true_eq]
+    exact ⟨rfl, by rw [State.project, ReportStream.Reports.project_report]; exact (ReportStream.Reports.report_eq_some_iff ..).mpr ⟨1, row_at_one⟩, by decide⟩
+  exact ⟨by simp [step, absent], rfl, rfl, rfl, by decide, Finset.notMem_empty _, rfl, rfl, rfl, present,
+    by unfold Capacity.withinCapacity; decide⟩
+
+end Example
+
+end Discovery
+
+/-!
+# Recovering an initial grant after contention
+
+A planning turn prepares the exact call. A full pool at a later submission
+does not consume the operation. The first contact that clears reservation
+checks must still find the expected generation. Only the retained receipt
+and caller state need survive the intervening actions before recovery.
+-/
+
+section Recovery
+
+open SchedulerProgress
+
+/-- Caller state and authority for one shared-scope operation. -/
+public abbrev Focus (R : Type) := SchedulerProgress.State Attempt (Context R) Nat Nat Work Work
+local notation "cycleAt" => cycle Context.limit Context.charge authorize eligible
+
+/-- A serviced contact meets the reservation policy and fits the counted
+load at that instant. The assignment comparison is a separate check. -/
+@[expose] public def Opportunity (s : Scope R) (c : Candidate) (contact : Contact) : Prop :=
+  contact ≠ .unavailable ∧
+  (s.reservation.reserve Context.limit Context.charge authorize eligible
+    (ReservedGrant.State.reservationProposal c.key c.call.request)).1 = true
+
+/-- Finite restriction of the focused protocol. Each step includes intervening
+work, which may change everything except the watched record and caller.
+An observed reply here includes local settlement of a matching receipt. -/
+@[expose] public def Reconciles (states : ωSequence (Focus R)) (contacts : ωSequence Contact)
+    (c : Candidate) (start last : Nat) : Prop :=
+  ∀ t, start ≤ t → t ≤ last →
+    let after := cycleAt (states t) (contacts t)
+    (states (t + 1)).record c.call = after.record c.call ∧
+      (states (t + 1)).caller = after.caller
+
+variable {states : ωSequence (Focus R)} {contacts : ωSequence Contact} {c : Candidate}
+  {start last : Nat}
+
+private theorem wait_until {t : Nat} (steps : Reconciles states contacts c start last)
+    (pending : (states start).caller = .pending c.call)
+    (fresh : (states start).record c.call = none)
+    (lower : start ≤ t) (upper : t ≤ last)
+    (miss : ∀ u, start ≤ u → u < t → ¬Opportunity (states u).authority c (contacts u)) :
+    (states t).caller = .pending c.call ∧ (states t).record c.call = none := by
+  induction t, lower using Nat.le_induction with
+  | base => exact ⟨pending, fresh⟩
+  | succ t le ih =>
+    obtain ⟨waiting, absent⟩ := ih (by omega) (fun u lo hi => miss u lo (by omega))
+    obtain ⟨record, caller⟩ := steps t le (by omega); rw [caller, record]
+    by_cases reached : contacts t = .unavailable
+    · rw [reached]; exact ⟨waiting, absent⟩
+    have refused := (states t).authority.reservation_refusal_unchanged Context.limit Context.charge authorize eligible
+      c.key c.operation c.call.request absent (Bool.eq_false_iff.mpr fun fits => miss t le (by omega) ⟨reached, fits⟩)
+    simp only [Candidate.call] at refused
+    cases kind : contacts t <;> try contradiction
+    all_goals simp [cycle, waiting, GrantProposal.State.retry, refused, GrantProposal.State.advance, State.record, Candidate.call] at absent ⊢; exact absent
+
+private theorem commit {t : Nat} (steps : Reconciles states contacts c start last)
+    (lower : start ≤ t) (upper : t ≤ last) (reached : contacts t ≠ .unavailable)
+    (waiting : (states t).caller = .pending c.call)
+    (admitted : Admitted (states t).authority c) :
+    Accepted (states (t + 1)) c.call 0 ∧
+    ((states (t + 1)).caller = .settled c.call (.granted 0) ↔ contacts t = .observed) := by
+  obtain ⟨record, caller⟩ := steps t lower upper
+  have r1 := admitted.1; have r2 := admitted.2.1.1; unfold submit at r1 r2
+  cases kind : contacts t <;> try contradiction
+  all_goals simp_all [Accepted, cycle, GrantProposal.State.retry, State.record, GrantProposal.State.advance, Candidate.call]
+
+private theorem recover {t : Nat} (steps : Reconciles states contacts c start last)
+    (lower : start ≤ t) (upper : t ≤ last)
+    (accepted : Accepted (states (t + 1)) c.call 0)
+    (initial : (states (t + 1)).caller = .settled c.call (.granted 0) ↔ contacts t = .observed) :
+    Accepted (states (last + 1)) c.call 0 ∧
+      ((states (last + 1)).caller = .settled c.call (.granted 0) ↔
+        ∃ u, t ≤ u ∧ u ≤ last ∧ contacts u = .observed) := by
+  induction last, upper using Nat.le_induction with
+  | base => exact ⟨accepted, initial.trans ⟨fun seen => ⟨t, le_rfl, le_rfl, seen⟩, fun ⟨u, lo, hi, seen⟩ => by rwa [le_antisymm lo hi]⟩⟩
+  | succ k le ih =>
+    obtain ⟨active, known⟩ := ih (fun u lo hi => steps u lo (by omega))
+    obtain ⟨record, caller⟩ := steps (k + 1) (by omega) le_rfl
+    have acc : Accepted (states (k + 2)) c.call 0 := by
+      have after := cycle_preserves_acceptance Context.limit Context.charge authorize eligible
+        (states (k + 1)) c.call 0 (contacts (k + 1)) active
+      unfold Accepted at after ⊢; rwa [record, caller]
+    refine ⟨acc, ?_⟩; rw [caller]
+    by_cases heard : contacts (k + 1) = .observed
+    · rw [heard]; exact iff_of_true (observed_cycle_settles Context.limit Context.charge authorize eligible _ _ _ active) ⟨k + 1, by omega, le_rfl, heard⟩
+    have unchanged : (cycleAt (states (k + 1)) (contacts (k + 1))).caller = (states (k + 1)).caller := by
+      cases op : contacts (k + 1) with | observed => contradiction | unavailable => rfl | lost =>
+        rcases active.2 with pending | pending <;> simp [cycle, pending, GrantProposal.State.retry, GrantProposal.State.advance]
+    rw [unchanged, known]
+    exact ⟨fun ⟨u, lo, hi, seen⟩ => ⟨u, lo, by omega, seen⟩,
+      fun ⟨u, lo, hi, seen⟩ => ⟨u, lo, by have : u ≠ k + 1 := fun eq => heard (eq ▸ seen); omega, seen⟩⟩
+
+/-- Finite contention and transport assumptions after preparation.
+A single serviced opportunity suffices. A competing mutation of the expected
+assignment matters only when the fresh operation reaches comparison. -/
+public structure Window (states : ωSequence (Focus R)) (contacts : ωSequence Contact)
+    (c : Candidate) (start last : Nat) : Prop where
+  /-- The chosen operation is initially unused. -/
+  fresh : (states start).record c.call = none
+  /-- Reconcile the original submission through this finite prefix. -/
+  steps : Reconciles states contacts c start last
+  /-- Contact and feasibility must coincide at least once. -/
+  service : ∃ t, start ≤ t ∧ t ≤ last ∧ Opportunity (states t).authority c (contacts t)
+  /-- No competing assignment consumes the initial comparison. -/
+  current : ∀ t, start ≤ t → t ≤ last → Opportunity (states t).authority c (contacts t) →
+    (states t).record c.call = none → (states t).authority.completion.authority c.key = .pending none
+
+/-- The first serviced reservation opportunity installs the initial grant.
+The caller records that exact assignment by the end iff it observes a contact
+from that point onward. Earlier observed refusals cannot supply evidence. -/
+public theorem Window.outcome (w : Window states contacts c start last)
+    (pending : (states start).caller = .pending c.call) :
+    ∃ t, start ≤ t ∧ t ≤ last ∧ Opportunity (states t).authority c (contacts t) ∧
+      (∀ u, start ≤ u → u < t → ¬Opportunity (states u).authority c (contacts u)) ∧
+      Admitted (states t).authority c ∧ Accepted (states (last + 1)) c.call 0 ∧
+      ((states (last + 1)).caller = .settled c.call (.granted 0) ↔
+        ∃ u, t ≤ u ∧ u ≤ last ∧ contacts u = .observed) := by
+  classical
+  let t := Nat.find w.service
+  obtain ⟨lo, hi, contact⟩ := Nat.find_spec w.service
+  have first : ∀ u, start ≤ u → u < t → ¬Opportunity (states u).authority c (contacts u) :=
+    fun u lower earlier found => Nat.find_min w.service earlier ⟨lower, by omega, found⟩
+  obtain ⟨waiting, absent⟩ := wait_until w.steps pending w.fresh lo hi first
+  have installed := admit ((enabled_iff ..).mp (Bool.and_eq_true_iff.mpr
+    ⟨Bool.and_eq_true_iff.mpr ⟨Option.isNone_iff_eq_none.mpr absent, decide_eq_true (w.current t lo hi contact absent)⟩, contact.2⟩))
+  obtain ⟨accepted, initial⟩ := commit w.steps lo hi contact.1 waiting installed
+  exact ⟨t, lo, hi, contact, first, installed, recover w.steps lo hi accepted initial⟩
+
+/-- Within one rotation the planning visit need only be ready at the turn.
+A finite retry window with a final observed contact then suffices, including
+direct delivery. Neither the roster nor spare capacity needs to stay fixed
+while awaiting the serviced opportunity.
+The recovered grant is historical and may no longer be dispatchable. -/
+public theorem rotating_recovery {run : ωSequence (Frame R n)} (i : Fin (n + 1))
+    (same : ∀ t, (states t).authority = (run t).scope)
+    (prepare : PrefixService.PreparesBy PrefixService.eager (watch run i)
+      (fun t => (states t).caller) c.call)
+    (idle : (states start).caller = .unprepared)
+    (onTurn : ∀ t, start ≤ t → t < start + (n + 1) → visit rotating run t = some i →
+      (run t).roster i = c ∧ Ready (run t).scope c)
+    (retry : ∀ t, start ≤ t → t < start + (n + 1) → (states t).caller = .unprepared →
+      propose rotating run t = some c →
+      (states (t + 1)).caller = .pending c.call →
+        Window states contacts c (t + 1) last)
+    (observed : contacts last = .observed) :
+    ∃ t, start ≤ t ∧ t < start + (n + 1) ∧ propose rotating run t = some c ∧
+      (states (t + 1)).caller = .pending c.call ∧
+      ∃ u, t < u ∧ u ≤ last ∧ contacts u ≠ .unavailable ∧ Admitted (run u).scope c ∧
+        (states (last + 1)).caller = .settled c.call (.granted 0) ∧
+        (run (last + 1)).scope.completion.records (c.key, c.operation) =
+          some ⟨c.call.request, .granted 0⟩ := by
+  obtain ⟨t, lo, hi, seen, first⟩ := first_turn run start i
+  have before : ∀ u, start ≤ u → u ≤ t → (states u).caller = .unprepared := fun u lower upper => by
+    induction u, lower using Nat.le_induction with
+    | base => exact idle
+    | succ u le ih =>
+      have off : (watch run i u).visited = false := decide_eq_false (first u le (by omega))
+      simpa [off] using prepare u (ih (by omega))
+  obtain ⟨fixed, ready⟩ := onTurn t lo hi seen
+  have en : (watch run i t).enabled = true := by
+    change enabled (run t).scope ((run t).roster i) = true; rw [fixed, enabled_iff]; exact ready
+  have hit : (watch run i t).visited = true := decide_eq_true seen
+  have prop : propose rotating run t = some c := by
+    change visit rotating run t = some i at seen; simp [propose, seen, Frame.observe, fixed, (enabled_iff ..).mpr ready]
+  have pending : (states (t + 1)).caller = .pending c.call := by
+    simpa [en, hit, PrefixService.eager_prompt _ _ en hit, GrantProposal.State.advance] using prepare t (before t lo le_rfl)
+  obtain ⟨u, later, bound, contact, _, installed, accepted, heard⟩ := (retry t lo hi (before t lo le_rfl) prop pending).outcome pending
+  exact ⟨t, lo, hi, prop, pending, u, later, bound, contact.1, by rwa [← same],
+    heard.mpr ⟨last, bound, le_rfl, observed⟩, by rw [← same]; exact accepted.1⟩
+
+/-- The caller observes a refusal while a competitor holds the only slot.
+The next contact gets the grant but loses the reply. A response somewhere
+in the window is insufficient, even with exact reconciliation. -/
+public theorem observed_too_early :
+    ∃ (trace : ωSequence (Focus Unit)) (events : ωSequence Contact) (candidate : Candidate),
+      Window trace events candidate 0 1 ∧
+      (trace 0).caller = .pending candidate.call ∧ events 0 = .observed ∧
+      (submit (trace 0).authority candidate).1 = .reservationRefused ∧
+      events 1 = .lost ∧ Accepted (trace 2) candidate.call 0 ∧
+      (trace 2).caller = .pending candidate.call := by
+  let job : Job := ⟨"drv", [("out", none)]⟩
+  let seed : Reports := .initial ⟨1, 2, 3⟩
+  let reports := (seed.offer ["a"] (.ok job)).2
+  let candidate : Candidate := ⟨⟨1, 0⟩, 7, 1, ⟨4, (1, 2, 3), ["a"], job, "out"⟩⟩
+  let context : Context Unit := ⟨fun _ => reports, fun _ _ _ => true,
+    fun _ _ => true, fun _ _ => true, fun _ => 1, fun _ _ => 1⟩
+  let free : Focus Unit := ⟨⟨⟨∅, context⟩, Completion.GrantRecovery.State.empty.reserve candidate.key⟩,
+    .pending candidate.call⟩
+  let rival : Attempt := (⟨0, 0⟩, 0)
+  let busy := { free with authority.reservation.held := {rival} }
+  let events : ωSequence Contact := ⟨fun | 0 => .observed | _ => .lost⟩
+  let trace : ωSequence (Focus Unit) := ⟨fun | 0 => busy | 1 => free | _ => cycleAt free .lost⟩
+  have w : Window trace events candidate 0 1 :=
+    ⟨rfl, fun t _ _ => by rcases (by omega : t = 0 ∨ t = 1) with rfl | rfl <;> exact ⟨rfl, rfl⟩,
+      ⟨1, by decide, le_rfl, by decide +revert, by decide +revert⟩,
+      fun t _ _ _ _ => by rcases (by omega : t = 0 ∨ t = 1) with rfl | rfl <;> rfl⟩
+  obtain ⟨_, _, _, _, _, _, result, _⟩ := w.outcome rfl
+  exact ⟨trace, events, candidate, w, rfl, rfl, rfl, rfl, result, rfl⟩
+
+end Recovery
 
 end Hydra.CausalAdmission

@@ -1,6 +1,6 @@
 module
 
-public import HydraPlanningLaws.Forecast.Locality.Grouped.Minimum
+public import HydraPlanningLaws.Forecast.Locality.Coverage
 public import HydraPlacementLaws.Planning.Binding
 public import HydraQueueNixLaws.Planning.WorkerLocality.Grouped
 public import HydraQueueNixLaws.Planning.WorkerLocality.Roster.Selection
@@ -11,7 +11,7 @@ import all HydraQueueNix.Planning.WorkerLocality.Roster
 import all HydraQueueNix.Planning.WorkerLocality.Roster.Refine
 import all HydraQueueNix.Planning.WorkerLocality
 import all HydraQueueNixLaws.Planning.WorkerLocality.Roster.Selection
-import all HydraPlanningLaws.Forecast.Locality.Grouped.Minimum
+import all HydraPlanningLaws.Forecast.Locality.Coverage
 import HydraPlanning.PhaseAdvice
 
 /-! Roster observation compatibility, timed readers, and bounded window execution laws. -/

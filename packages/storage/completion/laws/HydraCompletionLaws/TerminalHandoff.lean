@@ -39,39 +39,32 @@ private theorem changed_to_terminal (s : State Op Worker Work)
     · split at seen <;> try contradiction
       by_cases eq : k = target <;> simp [eq, old] at seen; contradiction
   | resolve target who stamp outcome =>
-    have after : ((project s).resolve target who stamp outcome).2.status k = .terminal d := by
-      rw [resolve_project reached]; exact seen
+    have after : ((project s).resolve target who stamp outcome).2.status k = .terminal d := by rw [resolve_project reached]; exact seen
     unfold Projection.resolve at after; split at after <;> try contradiction
     split at after
     · rename_i pending winner; by_cases eq : k = target
-      · subst target; simp [Projection.commit] at after; subst outcome
-        exact ⟨who, stamp, rfl, by simp [Projection.resolve, pending, winner]⟩
+      · subst target; simp [Projection.commit] at after; subst outcome; exact ⟨who, stamp, rfl, by simp [Projection.resolve, pending, winner]⟩
       · simp [Projection.commit, eq, old] at after
     · contradiction
     · split at after <;> contradiction
 
-private theorem journal_first_change {P : State Op Worker Work → Prop}
-    (base : ¬ P .empty) {log : Log} (holds : P log.recover) :
-    ∃ prior : Log, ∃ cmd, prior ++ [cmd] <+: log ∧ ¬ P prior.recover ∧
-      P (cmd.run prior.recover).2 := by
+private theorem journal_first_change {P : State Op Worker Work → Prop} (base : ¬ P .empty) {log : Log} (holds : P log.recover) :
+    ∃ prior : Log, ∃ cmd, prior ++ [cmd] <+: log ∧ ¬ P prior.recover ∧ P (cmd.run prior.recover).2 := by
   induction log using List.reverseRecOn with
   | nil => exact (base holds).elim
   | append_singleton prior cmd ih =>
     by_cases old : P (Journal.recover prior)
-    · obtain ⟨earlier, step, covered, notOld, now⟩ := ih old
-      exact ⟨earlier, step, covered.trans (List.prefix_append _ _), notOld, now⟩
+    · obtain ⟨e, s, c, no, now⟩ := ih old; exact ⟨e, s, c.trans (List.prefix_append _ _), no, now⟩
     · exact ⟨prior, cmd, List.prefix_rfl, old, congrArg Prod.snd (Journal.commit_refines prior cmd) ▸ holds⟩
 
 /-- A terminal row identifies a deciding command in this journal without
 any premise that its caller received the resolver's acknowledgement. -/
-public theorem terminal_origin {log : Log}
-    (seen : (project log.recover).status k = .terminal d) :
+public theorem terminal_origin {log : Log} (seen : (project log.recover).status k = .terminal d) :
     ∃ prior : Log, ∃ who stamp, prior ++ [.resolve k who stamp d] <+: log ∧
-      ((project prior.recover).resolve k who stamp d).1 = .committed := by
-  obtain ⟨prior, cmd, covered, old, now⟩ :=
-    journal_first_change (P := fun s => (project s).status k = .terminal d) (fun h => by cases h) seen
-  obtain ⟨who, stamp, rfl, first⟩ := changed_to_terminal prior.recover (Journal.steps_of_append ([] : Log) prior) cmd old now
-  exact ⟨prior, who, stamp, covered, first⟩
+      ((project prior.recover).resolve k who stamp d).1 = .committed :=
+  let ⟨prior, cmd, covered, old, now⟩ := journal_first_change (P := fun s => (project s).status k = .terminal d) (fun h => by cases h) seen
+  let ⟨who, stamp, eq, first⟩ := changed_to_terminal prior.recover (Journal.steps_of_append ([] : Log) prior) cmd old now
+  ⟨prior, who, stamp, eq ▸ covered, first⟩
 
 /-- Locate the first comparison that wrote this exact grant record.
 Later replays of the same operation cannot supply this witness. -/
@@ -80,15 +73,10 @@ public theorem record_origin {log : Log} {op : Op} {req : Request Worker Work} {
     ∃ earlier : Log, earlier ++ [.grant k op req] <+: log ∧
       earlier.recover.records (k, op) = none ∧
       (earlier.recover.grant k op req).1 = .recorded receipt := by
-  obtain ⟨prior, cmd, covered, held, now⟩ :=
-    journal_first_change (P := fun s => s.records (k, op) = some ⟨req, receipt⟩) (fun h => by cases h) saved
+  obtain ⟨prior, cmd, covered, held, now⟩ := journal_first_change (P := fun s => s.records (k, op) = some ⟨req, receipt⟩) (fun h => by cases h) saved
   cases cmd with
   | reserve => exact (held now).elim
-  | resolve =>
-    simp only [Journal.Command.run, State.resolve] at now
-    split at now
-    · exact (held now).elim
-    · split at now <;> exact (held now).elim
+  | resolve => simp only [Journal.Command.run, State.resolve] at now; split at now; exact (held now).elim; split at now <;> exact (held now).elim
   | grant target id request =>
     simp only [Journal.Command.run, State.grant, Prod.map, id_eq] at now; split at now <;> try exact (held now).elim
     rename_i fresh; by_cases same : (k, op) = (target, id)
@@ -128,11 +116,10 @@ public theorem terminal_handoff {reader closed successor : Writer} {old fresh : 
         rows.sqliteResolve k caller assignment proposed = (reply, rows) := by
   have excluded := AuthorityHandoff.State.cached_route_fenced fenced history
   have prefixKept := AuthorityHandoff.State.authorized_reply_survives allowed (drain.trans history) later
-  have le := (AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines drain)).1
   have advance : closed.authority.writer.epoch < fresh := Nat.lt_of_le_of_ne
     ((AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines history)).1.trans_eq later.1.2.symm)
     fun same => excluded (same.symm ▸ later.1)
-  refine ⟨excluded, Nat.lt_of_le_of_lt (allowed.1.2.trans_le le) advance, prefixKept, ?_⟩
+  refine ⟨excluded, Nat.lt_of_le_of_lt (allowed.1.2.trans_le (AuthorityPromotion.State.preserves_of_steps (AuthorityHandoff.State.refines drain)).1) advance, prefixKept, ?_⟩
   obtain ⟨prior, who, stamp, covered, first⟩ := terminal_origin seen
   have reached : Relation.ReflTransGen State.Step .empty prior.recover := Journal.steps_of_append [] prior
   have suffix : Relation.ReflTransGen State.Step (prior.recover.resolve k who stamp d).2 current.recover := by
@@ -145,9 +132,8 @@ public theorem terminal_handoff {reader closed successor : Writer} {old fresh : 
     rw [guarded_write_iff, ← resolve_orders_agree, and_self, sqlite_resolve_refines reached]
     rw [resolve_project reached] at first; exact Prod.ext first rfl
   have recorded : prior.recover.records (k, op) = some ⟨request, .granted stamp⟩ := by
-    obtain ⟨id, req, _, record, _, _⟩ := write.2.1
-    obtain ⟨rfl, rfl⟩ := (unique id req).mp <| State.records_survive_steps
-      (Relation.ReflTransGen.head (.resolve prior.recover k request.claimant stamp d) suffix) record
+    obtain ⟨id, req, _, record, _⟩ := write.2.1
+    obtain ⟨rfl, rfl⟩ := (unique id req).mp <| State.records_survive_steps (.head (.resolve prior.recover k request.claimant stamp d) suffix) record
     exact record
   exact ⟨prior, op, request, stamp, covered, record_origin recorded, dispatch, first,
     by simp [project, terminal, Authorized.Entry.observe], winner, replay, done',
@@ -161,13 +147,9 @@ public theorem unprotected_terminal_read :
     let resolved := pending ++ [.resolve key () 0 .succeeded]
     let reader : AuthorityHandoff.State (Journal.Command Unit Unit Unit) :=
       ⟨⟨⟨1, resolved⟩, pending, List.prefix_append _ _⟩, .draining⟩
-    ∃ closed next,
-      reader.CanAuthorize 1 resolved ∧ reader.Step closed ∧ closed.admission = .fenced ∧
-      closed.Step next ∧
-      next.CanAuthorize 2 pending ∧
-      (project (Journal.recover resolved)).status key = .terminal .succeeded ∧
-      (project pending.recover).status key = .pending ∧
-      ((project pending.recover).resolve key () 0 .succeeded).1 = .committed := by
+    ∃ closed next, reader.CanAuthorize 1 resolved ∧ reader.Step closed ∧ closed.admission = .fenced ∧
+      closed.Step next ∧ next.CanAuthorize 2 pending ∧ (project (Journal.recover resolved)).status key = .terminal .succeeded ∧
+      (project pending.recover).status key = .pending ∧ ((project pending.recover).resolve key () 0 .succeeded).1 = .committed := by
   intro key pending resolved reader
   let closed := reader.close pending ⟨rfl, List.prefix_rfl, reader.authority.covers⟩
   exact ⟨closed, closed.publish ⟨2, pending⟩ ⟨by decide, List.prefix_rfl⟩,

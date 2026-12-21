@@ -13,13 +13,12 @@ import HydraRegistryShardSQLite.Delegation
 import HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement
 import HydraSystemLaws.Execution.Denotation
 import HydraEvaluationLaws.Execution.CausalAdmission
-import HydraEvaluationLaws.Execution.CausalAdmission.Recovery
 import HydraAuthorityLaws.CompletionFailover
 import HydraAuthorityLaws.CompletionJournal
 import HydraAuthorityLaws.DispatchDiscovery
 import HydraAuthorityLaws.Execution.ConcurrentGrants
 import HydraIngestion.EvaluationFailover
-import HydraEvaluationLaws.Execution.EvaluationRecovery
+import HydraEvaluationLaws.Execution.ShardReportIdentity
 import HydraAuthorityLaws.Execution.ExecutionAuthority
 import HydraAuthorityLaws.Execution.ExecutionSettlement
 import HydraAuthorityLaws.Execution.GrantAuthorization

@@ -9,7 +9,6 @@ public import HydraDeliverySQLite.NamedDelivery.Worker
 public import HydraDeliveryRpc.NamedDelivery.Grpc
 public import HydraDeliveryRpc.NamedDelivery.Archive
 public import HydraDeliveryRpcLaws.NamedDelivery.Grpc
-public import HydraDeliveryRpcLaws.NamedDelivery.Archive
 public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.NamedReceipt.Receiver
 public import HydraSystemLaws.Store.PublicationRefinement.Joint

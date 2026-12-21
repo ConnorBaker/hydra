@@ -2,7 +2,7 @@ module
 
 public import HydraFoundationProof.WP
 public import HydraPlacementRpcLaws.Grpc.Routes
-public import HydraTransportLaws.Grpc.Channel
+public import HydraTransportLaws.Grpc.Unary
 import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpcLaws.Grpc
 

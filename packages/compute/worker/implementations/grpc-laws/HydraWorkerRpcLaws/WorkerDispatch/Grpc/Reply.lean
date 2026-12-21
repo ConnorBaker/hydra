@@ -1,7 +1,7 @@
 module
 
 public import HydraWorkerRpc.WorkerDispatch.Grpc
-public import HydraTransportLaws.Grpc.Reply
+public import HydraTransportLaws.Grpc.Unary
 public import HydraFoundationProof.WP
 import all HydraWorkerRpc.Grpc
 import all HydraWorkerRpc.WorkerDispatch.Grpc

@@ -5,7 +5,7 @@ public import HydraQueue.NamedEvaluationMaterialization.Checkpoint
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraWebGatewayLaws.Jobsets.Remote
 import HydraWebGatewayLaws.Jobsets.IOBridge
-import HydraWebLocalLaws.Jobsets.Inventory
+import HydraWebLocalLaws.Jobsets
 import all HydraAdmission.EvaluationEnrollment.Selection
 import all HydraAdmission.RemoteEvaluationWork
 import all HydraEvaluationApi.JournalAuthority

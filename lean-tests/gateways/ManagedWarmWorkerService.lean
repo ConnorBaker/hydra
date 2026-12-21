@@ -28,8 +28,7 @@ import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 import HydraDeliveryPostgresLaws.NamedDelivery.Journal
 import HydraDeliveryPostgresLaws.NamedDelivery.Managed
-import HydraElasticityPostgresLaws.Managed.Intake
-import HydraElasticityPostgresLaws.Managed.Intake.Lease
+import HydraElasticityPostgresLaws.Managed.Registration
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation

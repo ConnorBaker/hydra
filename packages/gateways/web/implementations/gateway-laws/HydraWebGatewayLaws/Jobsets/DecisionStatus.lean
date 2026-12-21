@@ -1,7 +1,7 @@
 module
 
 public import HydraWebGatewayLaws.Jobsets.Remote
-import HydraWebLocalLaws.Jobsets.Inventory
+import HydraWebLocalLaws.Jobsets
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraJobsetApi.Service.Types
 import all HydraWeb.Jobsets.SelectedPublication

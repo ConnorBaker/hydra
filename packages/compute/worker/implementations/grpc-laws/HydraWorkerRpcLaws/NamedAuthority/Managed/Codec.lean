@@ -4,7 +4,7 @@ public import HydraWorkerRpc.NamedAuthority.Managed.Codec
 public import HydraWorkerRpc.NamedAuthority.Grpc
 public import HydraWorkerRpcLaws.NamedAuthority.Grpc
 public import HydraWorkerRpc.NamedAuthority.Managed.Generated
-public import HydraTransportLaws.Grpc.Reply
+public import HydraTransportLaws.Grpc.Unary
 import all HydraWorkerRpc.NamedAuthority.Managed.Codec
 import all HydraWorkerRpc.NamedAuthority.Managed.Generated
 

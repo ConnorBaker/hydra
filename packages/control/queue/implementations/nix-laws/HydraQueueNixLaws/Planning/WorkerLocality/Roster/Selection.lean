@@ -2,7 +2,7 @@ module
 
 public import HydraQueueNix.Planning.WorkerLocality.Roster
 public import HydraQueueNix.Planning.WorkerLocality.Roster.Refine
-public import HydraPlanningLaws.Forecast.Locality.Grouped.Minimum
+public import HydraPlanningLaws.Forecast.Locality.Coverage
 public import HydraQueueNixLaws.Planning.WorkerLocality
 public import HydraQueueNixLaws.Planning.WorkerLocality.Grouped
 import all HydraQueueNixLaws.Planning.WorkerLocality.Grouped
@@ -10,7 +10,7 @@ import all HydraQueueNix.Planning.WorkerLocality.Roster
 import all HydraQueueNix.Planning.WorkerLocality.Roster.Refine
 import all HydraQueueNix.Planning.WorkerLocality
 import all HydraQueue.Planning.WorkerLocality.Roster
-import all HydraPlanningLaws.Forecast.Locality.Grouped.Minimum
+import all HydraPlanningLaws.Forecast.Locality.Coverage
 import Mathlib.Data.List.Monad
 import Mathlib.Data.List.Sections
 import Std.Data.HashSet.Lemmas

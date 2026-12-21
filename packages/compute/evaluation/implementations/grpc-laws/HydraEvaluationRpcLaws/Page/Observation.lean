@@ -3,10 +3,10 @@ module
 import Init.Internal.Order.While
 public import HydraFoundationProof.WP
 public import HydraEvaluationRpc.Grpc
-public import HydraEvaluationLaws.Remote.PageHistory
+public import HydraEvaluationLaws.Remote.Poll
 import all HydraEvaluationRpc.Grpc
 import all HydraEvaluationRpc.Grpc.Client
-import all HydraEvaluationLaws.Remote.PageHistory
+import all HydraEvaluationLaws.Remote.Poll
 import all HydraEvaluation.JournalAuthority.Wire
 import all HydraEvaluationApi.JournalAuthority
 import all HydraEvaluationApi.Journal

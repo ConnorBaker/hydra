@@ -1,6 +1,6 @@
 module
 
-public import HydraJobsetLaws.Protocol.JobsetGateway.Occurrence
+public import HydraJobsetLaws.Protocol.JobsetGateway.Handler
 public import HydraWebGatewayLaws.Http.AttemptLogs
 import all HydraWebGatewayLaws.Http.AttemptLogs
 

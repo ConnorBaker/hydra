@@ -4,7 +4,6 @@ public import HydraRegistryLaws.StandingEvaluation
 public import HydraRegistryLaws.StandingEvaluation.Release
 public import HydraIngestion.Remote
 public import HydraEvaluationLaws.Remote.Poll
-public import HydraEvaluationLaws.Remote.PageHistory
 public import HydraEvaluationApi.JournalAuthority
 import all HydraAuthority.AuthorityPromotion
 import all HydraEvaluationSession.Protocol.EvaluationPages

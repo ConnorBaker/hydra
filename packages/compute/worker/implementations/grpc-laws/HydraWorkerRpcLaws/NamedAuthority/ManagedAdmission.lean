@@ -5,7 +5,7 @@ public import HydraWorkerRpc.NamedAuthority.ManagedAdmission.Codec
 public import HydraWorker.NamedAuthority.ManagedAdmission
 public import HydraWorkerRpc.Grpc
 public import HydraWorkerRpc.NamedAuthority.ManagedAdmission.Generated
-public import HydraTransportLaws.Grpc.Reply
+public import HydraTransportLaws.Grpc.Unary
 public import HydraFoundationProof.WP
 import all HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import all HydraWorkerRpc.NamedAuthority.ManagedAdmission.Codec

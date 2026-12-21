@@ -11,8 +11,6 @@ import HydraElasticityRuntime.WarmPool.Command
 import HydraCompletionApi.ResourceReservation.Json
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerLaws.WorkerDispatch.Grant
-import HydraElasticityPostgresLaws.Managed.Intake
-import HydraElasticityPostgresLaws.Managed.Intake.Lease
 import HydraElasticityPostgresLaws.Managed.Registration
 
 open Hydra.Completion

@@ -1,6 +1,6 @@
 module
 
-public import HydraElasticityKubernetesLaws.Directory.WarmPool.Kubernetes.Rebind
+public import HydraElasticityKubernetesLaws.WarmPool.Readiness
 public import HydraElasticitySQLite.WarmPool
 public import HydraElasticitySession.Protocol.WarmPool
 import all HydraElasticitySQLite.WarmPool

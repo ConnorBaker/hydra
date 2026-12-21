@@ -6,7 +6,7 @@ import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
 import HydraSystemLaws.Worker.ExecutionAuthority.CompletionHandoff
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
-import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Completion
+import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.ExecutionAuthority.Report
 import HydraWorkerRpcLaws.Grpc.RouteCheck
@@ -24,7 +24,7 @@ import HydraWorker.WorkerDispatch
 import HydraQueueLaws.WorkerDispatch.Projected
 import HydraQueueRpcLaws.BuildIngress
 import HydraSemantics.TwoStageLedger
-import HydraTransportLaws.Grpc.Routes
+import HydraTransportLaws.Grpc.Unary
 import HydraIngestion.ReportDelivery
 import HydraIngestion.ReportStream
 import HydraEvaluationSession.Protocol.AsyncEvaluationStart
@@ -32,9 +32,9 @@ import HydraSessions.AuthorityCall
 import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
 import HydraSessions.AuthorityCall.Projection
 import HydraSessions.AuthorityCall.Unary
-import HydraEvaluationLaws.Execution.CausalAdmission.Discovery
+import HydraEvaluationLaws.Execution.CausalAdmission
 import HydraAuthoritySession.Execution.Protocol.CompletionRecovery
-import HydraCompletionLaws.Execution.Protocol.CompletionRecovery.Persistence
+import HydraCompletionLaws.Execution.Persistence
 import HydraAuthoritySession.Execution.Protocol.CompletionSession
 import HydraAuthorityLaws.Execution.SuccessfulDispatch
 import HydraSessions.Dialogue
@@ -49,11 +49,10 @@ import HydraWorkerSession.Protocol.ManagedProgress
 import HydraEvaluationSession.Protocol.EvaluationShard
 import HydraEvaluationSession.Protocol.EvaluationStart
 import HydraEvaluationSession.Protocol.EvaluationSweeps
-import HydraEvaluationLaws.Protocol.EvaluationSweeps.Causality
+import HydraEvaluationLaws.Protocol.EvaluationStartEdit
 import HydraSessions.JointObservation
 import HydraJobsetSession.Protocol.JobsetGateway
 import HydraJobsetLaws.Protocol.JobsetGateway.Handler
-import HydraJobsetLaws.Protocol.JobsetGateway.Occurrence
 import HydraJobsetSession.Protocol.JobsetGateway.Service
 import HydraWebLocal.Http
 import HydraWebGatewayLaws.Http.Endpoint
@@ -74,7 +73,6 @@ import HydraPlacementRpcLaws.Grpc.Upload
 import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
 import HydraWorkerLaws.Protocol.NamedAuthority.Unused
 import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
-import HydraDeliveryLaws.NamedDelivery.Confirmation
 import HydraDeliverySession.Protocol.NamedDelivery
 import HydraEvaluationSession.Protocol.PagedReportDelivery
 import HydraPlacementSession.Protocol.Placement
@@ -91,7 +89,6 @@ import HydraSessions.ReceiptHandoff
 import HydraSessions.ReceiptHandoff.Retention
 import HydraSessions.RequestReply
 import HydraAuthoritySession.Protocol.ReservationGrant
-import HydraEvaluationLaws.Protocol.ShardDelegation
 import HydraElasticityLaws.WarmPool.Pressure
 import HydraElasticitySession.Protocol.WarmPool
 import HydraElasticityLaws.Protocol.WarmPool.Fleet
@@ -103,7 +100,6 @@ import HydraWorkerSession.Protocol.WorkerControl.Scoped
 import HydraDocs.Diagrams.RangeData
 import HydraDocs.Diagrams.Render
 import HydraSessions.AuthorityCall.Reply
-import HydraEvaluationLaws.Protocol.EvaluationStartEdit
 import VersoBlueprint
 import VersoManual
 import HydraDirectoryLaws.ExecutorDirectory

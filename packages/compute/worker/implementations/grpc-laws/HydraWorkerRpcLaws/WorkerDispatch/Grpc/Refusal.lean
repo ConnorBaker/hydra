@@ -2,7 +2,6 @@ module
 
 public import HydraWorkerRpc.WorkerDispatch.Grpc
 public import HydraTransport.Grpc.Routes
-public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
 import all HydraWorker.ReservationScope.Core
 import all HydraWorkerRpc.Grpc

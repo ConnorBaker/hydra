@@ -1,5 +1,5 @@
 import HydraCompletionPostgres.ResourceReserved.Decision
-import HydraCompletionPostgresLaws.ResourceReserved.Decision
+import HydraCompletionPostgresLaws.Store
 
 open Hydra.Completion
 open Hydra.Completion.ResourceReservation (Binding Limit)

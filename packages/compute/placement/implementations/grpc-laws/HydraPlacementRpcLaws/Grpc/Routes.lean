@@ -3,8 +3,7 @@ module
 public import HydraTransport.Grpc.Callback
 public import HydraPlacementRpcLaws.Grpc.Unary
 public import HydraPlacementRpc.Grpc.Upload
-public import HydraTransportLaws.Grpc.Callback
-public import HydraTransportLaws.Grpc.Routes
+public import HydraTransportLaws.Grpc.Unary
 public import HydraFoundationProof.WP
 import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpc.Grpc.Upload
@@ -14,7 +13,7 @@ import all HydraPlacementRpcLaws.Grpc.Unary
 import all HydraTransport.Grpc
 import all HydraTransport.Grpc.Callback
 import all HydraTransport.Grpc.Routes
-import all HydraTransportLaws.Grpc.Routes
+import all HydraTransportLaws.Grpc.Unary
 import all Grpc.Server
 import all Grpc.Metadata
 import all Init.Control.Id

@@ -3,7 +3,7 @@ import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 import HydraSystemLaws.Execution.Promotion.SharedWriter
-import HydraCompletionPostgresLaws.PromotionRoute
+import HydraCompletionPostgresLaws.Promotion
 import HydraCompletionSQLiteLaws.Store
 
 open Hydra.Completion.Promotion

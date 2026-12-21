@@ -1,10 +1,9 @@
 module
 
-public import HydraCompletionLaws.PromotionRefinement
+public import HydraCompletionLaws.PromotionRoute
 public import HydraSemantics.FencedCell
 public import Mathlib.Data.List.Perm.Basic
 public import HydraSystemLaws.Execution.Promotion.PartitionFence
-public import HydraCompletionLaws.PromotionRoute
 import all HydraCompletionPromotion.Coordinator
 import all HydraAuthorityLaws.AuthorityHandoff
 import all HydraCompletionLaws.PromotionRoute

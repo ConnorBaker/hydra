@@ -2,12 +2,11 @@ module
 
 public import HydraAuthority.AuthorityPromotion
 public import HydraEvaluation.IetsGeometry
-public import HydraEvaluationLaws.Execution.ShardReportAuthority
+public import HydraEvaluationLaws.Execution.ShardReportIdentity
 public import HydraEvaluationShards.ShardAuthority.Registry
 public import HydraRegistryLaws.Execution.RealizationRegistration
 public import HydraSessions.AuthorityCall
 import all HydraEvaluationLaws.Execution.ShardAuthority
-import all HydraEvaluationLaws.Execution.ShardReportAuthority
 import all HydraEvaluationLaws.Execution.ShardReportIdentity
 import all HydraEvaluationShards.ShardAuthority.Registry
 import all HydraRegistryLaws.Execution.RealizationRegistration

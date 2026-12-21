@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletionLaws.Execution.Persistence
-public import HydraCompletionLaws.PromotionRefinement
+public import HydraCompletionLaws.PromotionRoute
 import all HydraCompletionLaws.Execution.Persistence
 import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraCompletionApi.Completion

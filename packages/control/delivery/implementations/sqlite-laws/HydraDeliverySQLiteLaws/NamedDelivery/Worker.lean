@@ -52,36 +52,27 @@ public theorem read_winner {id : Identity} {sqlite database : System.FilePath}
     cases dispatch with
     | none => exact (EIO.throw_ok_absurd h).elim
     | some dispatch =>
-      dsimp only at h
-      split at h
-      case isFalse =>
-        obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok h
-        exact (EIO.throw_ok_absurd impossible).elim
+      dsimp only at h; split at h
+      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h; exact (EIO.throw_ok_absurd bad).elim
       rename_i owner
       obtain ⟨⟨identity, assignment, output⟩, s₃, joined, h⟩ := EIO.bind_ok h
-      dsimp only at h
-      split at h
-      case isFalse =>
-        obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok h
-        exact (EIO.throw_ok_absurd impossible).elim
+      dsimp only at h; split at h
+      case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h; exact (EIO.throw_ok_absurd bad).elim
       rename_i exactAssignment
       obtain ⟨bytes, s₄, random, h⟩ := EIO.bind_ok h
       obtain ⟨seen, s₅, observed, h⟩ := EIO.bind_ok h
       split at h
       · rename_i current
         split at h
-        case isFalse =>
-          obtain ⟨_, _, impossible, _⟩ := EIO.bind_ok h
-          exact (EIO.throw_ok_absurd impossible).elim
+        case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h; exact (EIO.throw_ok_absurd bad).elim
         rename_i matchesRoot
         cases encoded : NamedReceipt.encode current with
-        | error e => rw [encoded] at h; exact (EIO.throw_ok_absurd h).elim
+        | error => rw [encoded] at h; exact (EIO.throw_ok_absurd h).elim
         | ok receipt =>
           rw [encoded] at h
           obtain ⟨_, _, closed, h⟩ := EIO.bind_ok h
           obtain ⟨rfl, rfl⟩ := EIO.pure_ok h
-          have same := eq_of_beq exactAssignment
-          subst assignment
+          have same := eq_of_beq exactAssignment; subst assignment
           simp only [Bool.and_eq_true, beq_iff_eq, and_assoc] at matchesRoot
           exact ⟨lineage, dispatch, identity, output, bytes, current, s₁, s₂, s₃, s₄, s₅,
             rfl, opened, selected, joined, random, observed, closed, eq_of_beq owner,

@@ -5,7 +5,6 @@ public import HydraWorkerServer.Grpc
 public import HydraWorkerRpc.Grpc.Activities
 public import HydraWorkerRpc.Grpc.Footprint.Group
 public import HydraTransport.Grpc.Routes
-public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
 public import Grpc.Health
 public import HydraFoundationProof.WP

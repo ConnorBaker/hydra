@@ -1,7 +1,7 @@
 module
 
 public import HydraWorker.WorkerDispatch.Grant
-public import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Completion
+public import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.CompletionRecovery
 public import HydraWorkerLaws.WorkerDispatch.Grant
 import all HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor

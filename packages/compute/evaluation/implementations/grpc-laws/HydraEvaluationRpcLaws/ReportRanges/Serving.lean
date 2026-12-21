@@ -7,7 +7,6 @@ import all HydraEvaluationApi.Journal
 import all HydraEvaluationRpc.Grpc
 import all HydraEvaluationRpc.Grpc.Client
 import all HydraEvaluationRpcLaws.ReportRanges.Fallback
-import all HydraEvaluationLaws.ReportRanges.Refinement
 import all HydraEvaluationLaws.ReportRanges.Reader
 import all Grpc.Server
 

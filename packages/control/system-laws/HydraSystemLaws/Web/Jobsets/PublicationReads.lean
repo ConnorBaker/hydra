@@ -6,7 +6,6 @@ public import HydraWebGatewayLaws.Jobsets.Verdict
 public import HydraWebGatewayLaws.Jobsets.PublicationPaths
 public import HydraNixApi.Report
 public import HydraEvaluationLaws.Execution.JobPublication.Reads
-public import HydraEvaluationLaws.Execution.JobPublication.Substitution
 public import HydraEvaluationLaws.Execution.PublishedRelease
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraFoundationProof.WP

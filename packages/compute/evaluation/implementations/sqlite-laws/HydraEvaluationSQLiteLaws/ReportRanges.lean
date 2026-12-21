@@ -5,7 +5,6 @@ import all HydraEvaluationSQLite.Journal
 import all HydraEvaluationApi.JournalAuthority
 import HydraEvaluationSQLite.JournalAuthority
 import all HydraEvaluation.ReportRanges.Reader
-import all HydraEvaluationLaws.ReportRanges.Refinement
 import all HydraEvaluationLaws.ReportRanges.Reader
 public import HydraEvaluationLaws.ReportRanges.Reader
 import HydraFoundationProof.WP

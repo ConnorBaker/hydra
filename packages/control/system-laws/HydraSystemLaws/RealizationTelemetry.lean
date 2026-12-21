@@ -1,7 +1,7 @@
 module
 
 public import HydraNixExecution.RealizationTelemetry
-public import HydraPlanningLaws.Forecast.PhaseCollection.Recording
+public import HydraPlanningLaws.Forecast.PhaseCollection
 import HydraSystemLaws.Placement.RecordingForecast.Selection
 public import HydraNixExecutionLaws.RealizationTelemetry
 public import HydraFoundationProof.WP

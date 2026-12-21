@@ -4,7 +4,7 @@ import HydraElasticityPostgres.Managed.Intake
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraSqlPostgres.Service
 import HydraWorkerRpc.Grpc.RouteCheck
-import HydraElasticityPostgresLaws.Managed.Intake
+import HydraElasticityPostgresLaws.Managed.Registration
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 
 /-! Exercise the installed refresh producer against the original PostgreSQL

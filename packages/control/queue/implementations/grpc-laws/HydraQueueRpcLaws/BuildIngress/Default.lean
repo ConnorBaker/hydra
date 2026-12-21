@@ -26,7 +26,7 @@ import all HydraQueueRpcLaws.BuildIngress.Served
 import all HydraTransport.Grpc
 import all HydraTransport.Grpc.Gzip
 import all HydraTransportLaws.Grpc.Gzip
-import all HydraTransportLaws.Grpc.Reply
+import all HydraTransportLaws.Grpc.Unary
 
 /-! Hydra offers identity and gzip for unary replies.
 Trace one scoped call to the listener and read its exact response with Hydra's

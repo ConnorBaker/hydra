@@ -3,13 +3,13 @@ module
 import HydraElasticitySchedulerPostgres.WarmPool.PostgresHost
 import HydraElasticityLaws.WarmPool.Host
 import HydraElasticitySystemdLaws.WarmPool
-import HydraElasticityPostgresLaws.Managed.Intake.Lease
+import HydraElasticityPostgresLaws.Managed.Registration
 import HydraFoundationProof.WP
 import HydraFoundation.Config
 import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
 import all HydraElasticitySchedulerPostgres.WarmPool.PostgresHost
-import all HydraElasticityPostgresLaws.Managed.Intake.Lease
+import all HydraElasticityPostgresLaws.Managed.Registration
 import all HydraElasticityPostgres.Managed.Intake.Lease
 
 namespace Hydra.Controller.SchedulerPostgresHost
@@ -31,8 +31,7 @@ private theorem draining_disabled {id r gate snapshot entry}
     (present : snapshot.lookup (.realization r.claimant) = some entry)
     (draining : entry.draining = true) :
     routeState id r gate snapshot = .disabled := by
-  unfold routeState
-  split_ifs <;> simp_all
+  unfold routeState; split_ifs <;> simp_all
 
 private theorem serving_iff {id r gate snapshot} :
     routeState id r gate snapshot = .serving ↔
@@ -45,24 +44,13 @@ private theorem runBoth_admission_error {admit : IO Unit} {visit : Bool → IO U
     {s u t cause} (failed : admit s = .error cause u) (visited : visit true u = .ok () t) :
     runBoth admit visit s = .error cause t := by
   have h1 : (liftM admit.toBaseIO : IO (Except IO.Error Unit)) s = .ok (.error cause) u := by
-    apply Triple.ok_of
-    vcgen
-    · rename_i h; rw [failed] at h; cases h
-    · rename_i h; rw [failed] at h; cases h
-    · rename_i h; rw [failed] at h; cases h; rfl
-    · rename_i h; rw [failed] at h; cases h; rfl
+    apply Triple.ok_of; vcgen <;> (rename_i h; rw [failed] at h; cases h)
+    all_goals rfl
   have h2 : (liftM (visit true).toBaseIO : IO (Except IO.Error Unit)) u = .ok (.ok ()) t := by
-    apply Triple.ok_of
-    vcgen
-    · rfl
-    · rename_i h; rw [visited] at h; exact (EST.Out.ok.inj h).2.symm
-    · rename_i h; rw [visited] at h; cases h
-    · rename_i h; rw [visited] at h; cases h
-  rw [runBoth, EIO.bind_of_ok _ h1]
-  dsimp only
-  rw [EIO.bind_of_ok _ h2]
-  apply Triple.error_of
-  vcgen
+    apply Triple.ok_of; vcgen <;>
+      first | rfl | (rename_i h; rw [visited] at h; first | exact (EST.Out.ok.inj h).2.symm | cases h)
+  rw [runBoth, EIO.bind_of_ok _ h1]; dsimp only
+  rw [EIO.bind_of_ok _ h2]; apply Triple.error_of; vcgen
 
 private theorem hostReply_stopped {o desired actor s t decision effect}
     (run : WarmPool.Host.decide o desired actor s = .ok decision t)
@@ -70,15 +58,12 @@ private theorem hostReply_stopped {o desired actor s t decision effect}
     desired = false ∧ WarmPool.Host.Stopped o actor s t ∧
     effect = if actor.isSome then some false else none := by
   cases decision <;> simp [hostReply] at reply
-  · obtain ⟨rfl, rfl, stopped⟩ := WarmPool.Host.absent run
-    exact ⟨rfl, stopped, reply.symm⟩
-  · obtain ⟨rfl, _, rfl, stopped⟩ := WarmPool.Host.stop run
-    exact ⟨rfl, stopped, reply.symm⟩
+  · obtain ⟨rfl, rfl, stopped⟩ := WarmPool.Host.absent run; exact ⟨rfl, stopped, reply.symm⟩
+  · obtain ⟨rfl, _, rfl, stopped⟩ := WarmPool.Host.stop run; exact ⟨rfl, stopped, reply.symm⟩
 
 open WarmPool.Postgres.Managed.Intake.Lease in
 private theorem sameTerm {a b : Term} (ok : (a == b) = true) : a = b := by
-  cases a; cases b
-  simpa [BEq.beq, instBEqTerm.beq] using ok
+  cases a; cases b; simpa [BEq.beq, instBEqTerm.beq] using ok
 
 private theorem decoded_pair {α β : Type} [FromJson α] [FromJson β]
     {doc : Json} {k1 k2 : String} {v1 : α} {v2 : β}
@@ -87,36 +72,20 @@ private theorem decoded_pair {α β : Type} [FromJson α] [FromJson β]
     doc.getObjValAs? α k1 = .ok v1 ∧ doc.getObjValAs? β k2 = .ok v2 := by
   unfold Hydra.Config.decodeObj at ok
   cases doc with
-  | null | bool _ | num _ | str _ | arr _ =>
-    simp [Json.getObj?, Bind.bind, Except.bind] at ok
+  | null | bool _ | num _ | str _ | arr _ => simp [Json.getObj?, Bind.bind, Except.bind] at ok
   | obj fields =>
     simp only [Json.getObj?, pure, Except.pure, Bind.bind, Except.bind,
-      Hydra.Config.Validate.toExceptString,
-      Hydra.Config.Validate.toExcept, Hydra.Config.field, Hydra.Config.fieldWith,
-      Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors,
-      Functor.map, Hydra.Config.Validate.map, Seq.seq, Hydra.Config.Validate.seq,
-      Hydra.Config.Validate.fail] at ok
-    cases h1 : fields[k1]? with
-    | none =>
-      cases h2 : fields[k2]? with
-      | none => simp [h1, h2] at ok
-      | some r2 => cases jf2 : fromJson? (α := β) r2 <;> simp [h1, h2, jf2] at ok
-    | some r1 =>
-      cases h2 : fields[k2]? with
-      | none =>
-        cases jf1 : fromJson? (α := α) r1 <;> simp [h1, h2, jf1] at ok
-      | some r2 =>
-        cases jf1 : fromJson? (α := α) r1 with
-        | error =>
-          cases jf2 : fromJson? (α := β) r2 <;> simp [h1, h2, jf1, jf2] at ok
-        | ok a1 =>
-          cases jf2 : fromJson? (α := β) r2 with
-          | error => simp [h1, h2, jf1, jf2] at ok
-          | ok a2 =>
-            simp [h1, h2, jf1, jf2] at ok
-            obtain ⟨rfl, rfl⟩ := ok
-            simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, pure, Except.pure,
-              Except.toOption, Option.getD, h1, h2, jf1, jf2]
+      Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept,
+      Hydra.Config.field, Hydra.Config.fieldWith, Hydra.Config.Validate.ofExcept,
+      Hydra.Config.Validate.mapErrors, Functor.map, Hydra.Config.Validate.map,
+      Seq.seq, Hydra.Config.Validate.seq, Hydra.Config.Validate.fail] at ok
+    rcases h1 : fields[k1]? with _ | r1 <;> rcases h2 : fields[k2]? with _ | r2 <;> simp [h1, h2] at ok
+    · cases jf2 : fromJson? (α := β) r2 <;> simp [jf2] at ok
+    · cases jf1 : fromJson? (α := α) r1 <;> simp [jf1] at ok
+    · cases jf1 : fromJson? (α := α) r1 <;> cases jf2 : fromJson? (α := β) r2 <;> simp [jf1, jf2] at ok
+      obtain ⟨rfl, rfl⟩ := ok
+      simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, pure, Except.pure,
+        Except.toOption, Option.getD, h1, h2, jf1, jf2]
 
 -- Invert the exact result returned for stdout. The operator owns the
 -- mounted files. Neither interrupted command nor negative readback
@@ -150,16 +119,15 @@ private theorem handoff_ok {c : HostConfig} {psql expected holder confirm s t re
   | some prior =>
     rw [mounted] at callback
     obtain ⟨text, p, read, rest⟩ := EIO.bind_ok callback
-    obtain ⟨intent, i, json, rest⟩ := EIO.bind_ok rest
-    obtain ⟨⟨fromTerm, target⟩, j, fieldsOk, rest⟩ := EIO.bind_ok rest
+    obtain ⟨intent, _, json, rest⟩ := EIO.bind_ok rest
+    obtain ⟨⟨fromTerm, target⟩, _, fieldsOk, rest⟩ := EIO.bind_ok rest
     obtain ⟨decoded, rfl⟩ := IO.ofExcept_ok json
     obtain ⟨decodedFields, rfl⟩ := IO.ofExcept_ok fieldsOk
     obtain ⟨predecessor, successor⟩ := decoded_pair decodedFields
     by_cases valid : (fromTerm == prior && target == holder) = true
     · simp only [valid, ↓reduceIte] at rest
       obtain ⟨same, target_eq⟩ := Bool.and_eq_true_iff.mp valid
-      obtain rfl := sameTerm same
-      obtain rfl := LawfulBEq.eq_of_beq target_eq
+      obtain rfl := sameTerm same; obtain rfl := LawfulBEq.eq_of_beq target_eq
       let tx := (c.postgres.connection psql).transaction
       let check : IO (Option Bool × String) := do
         unless ← Lease.confirmed tx c.fleet fromTerm target do
@@ -175,11 +143,9 @@ private theorem handoff_ok {c : HostConfig} {psql expected holder confirm s t re
         · exact ⟨p, rfl, rest⟩
       obtain ⟨q, issued, confirmed⟩ := ordered
       unfold check at confirmed
-      obtain ⟨yes, w, positive, reply⟩ := EIO.bind_ok confirmed
-      cases yes
+      obtain ⟨_ | _, w, positive, reply⟩ := EIO.bind_ok confirmed
       · apply Triple.of_ok reply; vcgen
-      obtain ⟨eqPair, rfl⟩ := EIO.pure_ok reply
-      cases eqPair
+      obtain ⟨⟨⟩, rfl⟩ := EIO.pure_ok reply
       exact ⟨h, a, b, d, v, u, fromTerm, text, p, intent, q, w, e, checkedFile, file, lock,
         comparison, comparison.version.1, comparison.version.2.2.trans installed,
         rfl, read, decoded, predecessor, successor, issued, Lease.positive.mp positive, rfl,
@@ -238,6 +204,5 @@ private theorem hostTurn_stopped {c : HostConfig} {psql nixStore expected s t}
     have stop : effect = some false := by simpa [live] using branch
     rw [stop] at applied
     exact ⟨stop, applied.stopped (live := actor) live⟩
-
 
 end Hydra.Controller.SchedulerPostgresHost

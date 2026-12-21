@@ -19,8 +19,7 @@ public import HydraSystemLaws.Queue.BuildIngress.Binding
 public import HydraTransport.Grpc.Gzip
 public import HydraTransport.Grpc.Replay
 public import HydraTransportLaws.Grpc.Gzip
-public import HydraTransportLaws.Grpc.Replay
-public import HydraTransportLaws.Grpc.Reply
+public import HydraTransportLaws.Grpc.Unary
 import all HydraQueue.DurableQueue.RequestRange
 import all HydraQueueRpc.BuildIngress.Correlation
 import all HydraQueueRpc.BuildIngress.Receive

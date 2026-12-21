@@ -5,11 +5,10 @@ import Init.Internal.Order.While
 import HydraFoundationProof.WP
 public import HydraEvaluationRpc.Grpc.Client
 public import HydraEvaluationLaws.ReportRanges.Reader
-public import HydraEvaluationLaws.Remote.PageHistory
+public import HydraEvaluationLaws.Remote.Poll
 import all HydraEvaluationRpc.Grpc.Client
-import all HydraEvaluationLaws.ReportRanges.Refinement
 import all HydraEvaluationLaws.ReportRanges.Reader
-import all HydraEvaluationLaws.Remote.PageHistory
+import all HydraEvaluationLaws.Remote.Poll
 import all HydraEvaluation.JournalAuthority.Wire
 import all HydraEvaluationApi.JournalAuthority
 import all HydraAuthority.AuthorityPromotion

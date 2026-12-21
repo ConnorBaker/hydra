@@ -7,7 +7,7 @@ public import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
-public import HydraTransportLaws.Grpc.Callback
+public import HydraTransportLaws.Grpc.Unary
 import all HydraCompletionApi.Reserved
 import all HydraSessions.AuthorityCall
 import all HydraWorkerRpc.Grpc

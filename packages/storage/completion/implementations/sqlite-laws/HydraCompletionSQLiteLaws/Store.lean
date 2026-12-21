@@ -17,7 +17,6 @@ import all HydraCompletionSQLite.Store
 import all HydraCompletionSQLite.PromotionRoute
 public import HydraFoundationProof.WP
 public import HydraCompletionSqlLaws.Codec
-public import HydraCompletionSqlLaws.RouteObservation
 public import HydraSqlSQLiteLaws.Client
 
 namespace Hydra.Completion.PromotionRoute.SQLite

@@ -77,12 +77,10 @@ public def Inventory.validate (inventory : Inventory) (plan : Plan) : Except Str
 public theorem Inventory.plan_valid (inventory : Inventory) (plan : Plan)
     (planned : inventory.plan = .ok plan) : inventory.validate plan = .ok () := by
   cases observed : inventory.snapshot with
-  | error message =>
-    simp [Inventory.plan, observed, Bind.bind, Except.bind] at planned
+  | error _ => simp [Inventory.plan, observed, Bind.bind, Except.bind] at planned
   | ok snapshot =>
     cases selected : snapshot.plan with
-    | error message =>
-      simp [Inventory.plan, observed, selected, Bind.bind, Except.bind] at planned
+    | error _ => simp [Inventory.plan, observed, selected, Bind.bind, Except.bind] at planned
     | ok placement =>
       have same : ⟨inventory.context, inventory.geometry, placement⟩ = plan := by
         simpa [Inventory.plan, observed, selected, Bind.bind, Except.bind, pure, Except.pure] using planned
@@ -100,24 +98,20 @@ public theorem Inventory.validate_offer (inventory : Inventory) (plan : Plan)
           ∃ offer ∈ offers, offer.context = inventory.context ∧ offer.alternative = selection.alternative := by
   by_cases context : plan.context = inventory.context <;>
     simp [Inventory.validate, context, throw, Bind.bind, Except.bind] at accepted
-  by_cases partition : plan.geometry = inventory.geometry <;>
-    simp [partition] at accepted
+  by_cases partition : plan.geometry = inventory.geometry <;> simp [partition] at accepted
   cases observed : inventory.snapshot with
-  | error error => simp [observed] at accepted
+  | error _ => simp [observed] at accepted
   | ok snapshot =>
     simp only [observed] at accepted
     have schema : inventory.offers.size = inventory.geometry.count ∧
         snapshot = ⟨inventory.snapshotId, inventory.resources, inventory.requests⟩ := by
       unfold Inventory.snapshot at observed
-      split at observed
-      · contradiction
-      split at observed
-      · contradiction
-      next sized =>
-        exact ⟨not_not.mp sized, (Except.ok.inj observed).symm⟩
+      split at observed; · contradiction
+      split at observed; · contradiction
+      exact ⟨not_not.mp ‹_›, (Except.ok.inj observed).symm⟩
     rw [schema.2] at accepted
-    obtain ⟨_, _, original⟩ := Hydra.Scheduler.Snapshot.validate_selections _ _ accepted
-    obtain ⟨request, supplied, sameId, kind, chosen⟩ := original selection member
+    obtain ⟨request, supplied, sameId, kind, chosen⟩ :=
+      (Hydra.Scheduler.Snapshot.validate_selections _ _ accepted).2.2 selection member
     simp only [Inventory.requests, Array.toList_map, List.mem_map] at supplied
     obtain ⟨⟨offers, index⟩, indexed, rfl⟩ := supplied
     obtain ⟨_, indexBound, exactInventory⟩ := Array.mem_zipIdx (Array.mem_toList_iff.mp indexed)

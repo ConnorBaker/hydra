@@ -20,7 +20,6 @@ import HydraDeliverySQLite.NamedDelivery.Direct
 import HydraDeliveryApi.NamedDelivery.Core
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDeliveryRpcLaws.NamedDelivery.Grpc
-import HydraDeliveryRpcLaws.NamedDelivery.Archive
 import HydraSystemLaws.Delivery.NamedDelivery.Grpc
 import HydraDeliveryFiles.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
@@ -34,7 +33,7 @@ import HydraDeliverySQLite.NamedDelivery.Worker
 import HydraDeliveryNix.NamedRetention
 import HydraDelivery.RetainedPublication
 import HydraDeliveryNix.RetainedPublication.Nix
-import HydraEvaluationLaws.Execution.JobPublication.Retained
+import HydraEvaluationLaws.Execution.JobPublication
 import HydraSystemLaws.Store.DestinationReader
 import HydraStore.DerivationFootprint
 import HydraStore.DerivationReplica

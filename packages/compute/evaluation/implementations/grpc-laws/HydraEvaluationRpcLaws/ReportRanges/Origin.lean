@@ -1,8 +1,8 @@
 module
 
-public import HydraEvaluationLaws.ReportRanges.Refinement
+public import HydraEvaluationLaws.ReportRanges.Reader
 public import HydraEvaluationRpcLaws.ReportRanges.Serving
-import all HydraEvaluationLaws.ReportRanges.Refinement
+import all HydraEvaluationLaws.ReportRanges.Reader
 import all HydraEvaluationRpcLaws.ReportRanges.Serving
 import all HydraEvaluationRpc.Grpc.Client
 import all HydraIngestion.Remote

@@ -40,8 +40,7 @@ public theorem execute_iff (step : A → Call → Reply × A) (spec : B → Arg 
   · intro square x cs; induction cs generalizing x with
     | nil => simp [execute, List.mapM_nil]; rfl
     | cons c cs ih => rw [List.map_cons, execute_cons, execute_cons, ← square, Prod.map_snd, ← ih]; rfl
-  · intro allCalls x c; have h := allCalls x [c]
-    simp only [List.map_cons, List.map_nil, execute_cons] at h
+  · intro allCalls x c; have h := allCalls x [c]; simp only [List.map_cons, List.map_nil, execute_cons] at h
     have pair := congrArg Prod.snd h
     exact Prod.ext (List.cons.inj (congrArg Prod.fst h)).1 pair
 
@@ -70,13 +69,11 @@ A contract history includes its initial input, unabridged trace and endpoint. -/
 
 /-- Preserve the original trace before publishing the joint observation.
 One admitted history explains every cut and every projection of a cut. -/
-public theorem Match.joint (m : Match impl spec R) (initial : Input → B)
-    (u : Input) {x t : A} (start : R x (initial u)) {labels : List (Option Event)}
-    (run : impl.MTr x labels t) (publish : Event → Option Public) :
+public theorem Match.joint (m : Match impl spec R) (initial : Input → B) (u : Input) {x t : A}
+    (start : R x (initial u)) {labels : List (Option Event)} (run : impl.MTr x labels t) (publish : Event → Option Public) :
     let visible := (labels.filterMap id).filterMap publish
     ∃ h ∈ admitted spec initial, h.1 = u ∧ h.2.1 = labels ∧ R t h.2.2 ∧
-      ∀ p, p <+: visible →
-        (↑((h.2.1.filterMap id).filterMap publish) : Stream'.Seq Public).take p.length = p := by
+      ∀ p, p <+: visible → (↑((h.2.1.filterMap id).filterMap publish) : Stream'.Seq Public).take p.length = p := by
   intro visible; obtain ⟨z, tr, rel⟩ := m.simulation.sim_trace start labels t run
   refine ⟨(u, labels, z), tr, rfl, rfl, rel, fun p hp => ?_⟩
   have take (n : Nat) (xs : List Public) : (xs : Stream'.Seq Public).take n = xs.take n := by
@@ -85,28 +82,23 @@ public theorem Match.joint (m : Match impl spec R) (initial : Input → B)
 
 /-- A service contract for any family can publish a joint view of the
 shared labels. Instantiate the service denotation with the permitted runs. -/
-public theorem Match.service (m : Match impl spec R) (initial : Input → B)
-    (u : Input) {x : A} (start : R x (initial u))
-    {Family : Type*} {View : Family → Type*} (publish : ∀ f, Event → Option (View f)) :
-    Service.Refines (admitted spec initial) Prod.fst
-      (fun f h => (h.2.1.filterMap id).filterMap (publish f)) u
+public theorem Match.service (m : Match impl spec R) (initial : Input → B) (u : Input) {x : A}
+    (start : R x (initial u)) {Family : Type*} {View : Family → Type*} (publish : ∀ f, Event → Option (View f)) :
+    Service.Refines (admitted spec initial) Prod.fst (fun f h => (h.2.1.filterMap id).filterMap (publish f)) u
       (fun f => List.filterMap (publish f) '' observations impl x) := by
-  rintro f _ ⟨trace, ⟨t, observed⟩, rfl⟩
-  obtain ⟨labels, rfl, run⟩ := (observes_iff_erases _ _ _ _).mp observed
+  rintro f _ ⟨trace, ⟨t, observed⟩, rfl⟩; obtain ⟨labels, rfl, run⟩ := (observes_iff_erases _ _ _ _).mp observed
   obtain ⟨h, legal, same, _, _, cuts⟩ := m.joint initial u start run (publish f)
   exact (Service.mem_prefixes_iff _ _ _ _ _).mpr ⟨h, legal, same, cuts⟩
 
 /-- A single coherent infinite explanation, built from the current pair
 of states and each next transition. It may be forever private. -/
-public theorem Match.omega (m : Match impl spec R) {xs : ωSequence A}
-    {labels : ωSequence (Option Event)} {y : B} (start : R (xs 0) y)
-    (run : impl.OmegaExecution xs labels) :
-    ∃ ys, ys 0 = y ∧ spec.OmegaExecution ys labels ∧ ∀ i, R (xs i) (ys i) := by
+public theorem Match.omega (m : Match impl spec R) {xs : ωSequence A} {labels : ωSequence (Option Event)}
+    {y : B} (start : R (xs 0) y) (run : impl.OmegaExecution xs labels) :
+    ∃ ys, ys 0 = y ∧ spec.OmegaExecution ys labels ∧ ∀ i, R (xs i) (ys i) :=
   let path : ∀ i, {b // R (xs i) b} := Nat.rec ⟨y, start⟩ fun i b =>
-    let next := m.advance b.property (labels i) (xs (i+1)) (run i)
-    ⟨next.val, next.property.2⟩
-  exact ⟨⟨fun i => (path i).val⟩, rfl, fun i =>
-    (m.advance (path i).property (labels i) (xs (i+1)) (run i)).property.1, fun i => (path i).property⟩
+    let next := m.advance b.property (labels i) (xs (i+1)) (run i); ⟨next.val, next.property.2⟩
+  ⟨⟨fun i => (path i).val⟩, rfl, fun i => (m.advance (path i).property (labels i) (xs (i+1)) (run i)).property.1,
+    fun i => (path i).property⟩
 
 /-- Progress of one outstanding obligation. The rank is measured on
 contract states. An opportunity concerns this obligation, not arbitrary
@@ -129,10 +121,10 @@ public theorem Match.terminal (m : Match impl spec R)
     ∃ a, some a ∈ labels ∧ answer a := by
   induction run generalizing y with
   | refl => exact (progress.enabled start waiting stopped).elim
-  | @stepL x e t es z first rest ih =>
+  | @stepL _ e t _ _ first _ ih =>
     by_cases hit : ∃ a, e = some a ∧ answer a
     · obtain ⟨a, rfl, yes⟩ := hit; exact ⟨a, List.mem_cons_self, yes⟩
-    obtain ⟨b, move, rel⟩ := m.advance start e t first
+    obtain ⟨_, move, rel⟩ := m.advance start e t first
     obtain ⟨a, member, yes⟩ := ih rel (progress.miss start waiting first move rel hit).1 stopped
     exact ⟨a, List.mem_cons_of_mem _ member, yes⟩
 
@@ -149,8 +141,7 @@ public theorem Match.recurring (m : Match impl spec R)
   classical
   obtain ⟨ys, rfl, steps, related⟩ := m.omega start run; by_contra absent
   have misses : ∀ i, ¬ ∃ a, labels i = some a ∧ answer a := fun i h => absent ⟨i, h⟩
-  have held (i : Nat) : pending (ys i) := by
-    induction i with | zero => exact waiting | succ i ih => exact (progress.miss (related i) ih (run i) (steps i) (related _) (misses i)).1
+  have held (i : Nat) : pending (ys i) := by induction i with | zero => exact waiting | succ i ih => exact (progress.miss (related i) ih (run i) (steps i) (related _) (misses i)).1
   have bound := fun i => (progress.miss (related i) (held i) (run i) (steps i) (related _) (misses i)).2
   have anti : Antitone (fun i => rank (ys i)) := antitone_nat_of_succ_le fun i => (bound i).1
   have existsRank : ∃ r, ∃ i, rank (ys i) = r := ⟨_, 0, rfl⟩
@@ -160,9 +151,9 @@ public theorem Match.recurring (m : Match impl spec R)
 open CompletionContext Completion Persistence
 
 private theorem writes_step (rows : List (Key × Observation)) (call : Call) :
-    (writes.apply rows call).map id latest = step (latest rows) call := by
-  obtain ⟨reply, next⟩ := writes_correct Set.univ rows call (Set.mem_univ _)
-  exact Prod.ext reply (funext fun q => next (Set.mem_univ q))
+    (writes.apply rows call).map id latest = step (latest rows) call :=
+  let ⟨reply, next⟩ := writes_correct Set.univ rows call (Set.mem_univ _)
+  Prod.ext reply (funext fun q => next (Set.mem_univ q))
 
 /-- The newest-first representation interprets whole serial executions
 including conflicting resolutions and reads of absent keys. -/
@@ -180,12 +171,10 @@ public def writes_match (loss : Bool) :
     cases e with
     | none => exact tr
     | some event =>
-      obtain ⟨c, result⟩ := event
-      obtain ⟨owned, ⟨lost, rfl⟩ | ⟨sent, rfl⟩⟩ := tr
+      obtain ⟨c, _⟩ := event; obtain ⟨owned, ⟨lost, rfl⟩ | ⟨sent, rfl⟩⟩ := tr
       · exact ⟨owned, .inl ⟨lost, rfl⟩⟩
       · have eq := writes_step rows c
-        exact ⟨owned, .inr ⟨sent.imp (fun h => h.trans (congrArg some (congrArg Prod.fst eq))) (fun h => ⟨rfl, h.2⟩),
-          congrArg Prod.snd eq⟩⟩
+        exact ⟨owned, .inr ⟨sent.imp (·.trans (congrArg (some ∘ Prod.fst) eq)) (fun h => ⟨rfl, h.2⟩), congrArg Prod.snd eq⟩⟩
 
 /-- Three identical poststates cannot reveal whether a refusal was
 delivered, a reply went missing or only a private step occurred. -/
@@ -211,21 +200,17 @@ public theorem retries_without_service (h : History) (k : Key) (pending : h.read
 
 /-- Terminal reflection is needed only to conclude maximality on the
 contract side. Joint finite observations alone require a prefix. -/
-public theorem Match.maximal (m : Match impl spec R) {x t : A} {y : B}
-    (start : R x y) {labels : List (Option Event)} (run : impl.MTr x labels t)
-    (stopped : impl.IsTerminal t)
+public theorem Match.maximal (m : Match impl spec R) {x t : A} {y : B} (start : R x y)
+    {labels : List (Option Event)} (run : impl.MTr x labels t) (stopped : impl.IsTerminal t)
     (reflect : ∀ a b, R a b → impl.IsTerminal a → spec.IsTerminal b) :
-    ∃ z, spec.MTr y labels z ∧ R t z ∧ spec.IsTerminal z := by
-  obtain ⟨z, tr, rel⟩ := m.simulation.sim_trace start labels t run
-  exact ⟨z, tr, rel, reflect t z rel stopped⟩
+    ∃ z, spec.MTr y labels z ∧ R t z ∧ spec.IsTerminal z :=
+  let ⟨z, tr, rel⟩ := m.simulation.sim_trace start labels t run; ⟨z, tr, rel, reflect t z rel stopped⟩
 
 /-- A hidden commit can enable a previously impossible observation.
 Replacing every private transition with a self-loop cannot simulate it. -/
-public theorem hidden_commit {x t v : A} {y : B} {e : Event}
-    (commit : impl.Tr x none t) (read : impl.Tr t (some e) v)
-    (idle : ∀ z, spec.Tr y none z → z = y)
-    (impossible : ∀ z, ¬ spec.Tr y (some e) z)
-    (start : R x y) : ¬ Nonempty (Match impl spec R) := by
+public theorem hidden_commit {x t v : A} {y : B} {e : Event} (commit : impl.Tr x none t)
+    (read : impl.Tr t (some e) v) (idle : ∀ z, spec.Tr y none z → z = y)
+    (impossible : ∀ z, ¬ spec.Tr y (some e) z) (start : R x y) : ¬ Nonempty (Match impl spec R) := by
   rintro ⟨m⟩; obtain ⟨z, move, rel⟩ := m.advance start none t commit
   cases idle z move; exact impossible _ (m.advance rel (some e) v read).property.1
 
@@ -241,15 +226,12 @@ public theorem countdown_response {xs : ωSequence Nat} {labels : ωSequence (Op
     (scheduled : ∀ n, ∃ i ≥ n, (labels i).isSome) :
     ∃ i, labels i = some true := by
   let m : Match countdown countdown Eq := ⟨fun eq _ t tr => ⟨t, eq ▸ tr, rfl⟩⟩
-  have rule : Response countdown countdown Eq (fun _ => True) id (fun _ label _ => label.isSome) (· = true) := by
-    constructor
-    · exact fun {x} _ _ _ stop => stop (some (decide (x = 0))) (x - 1) (.inr ⟨rfl, rfl⟩)
-    · rintro x y label t z rfl _ tr _ rfl miss
-      rcases tr with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+  have rule : Response countdown countdown Eq (fun _ => True) id (fun _ label _ => label.isSome) (· = true) :=
+    ⟨fun {x} _ _ _ stop => stop (some (decide (x = 0))) (x - 1) (.inr ⟨rfl, rfl⟩), by
+      rintro x _ _ _ _ rfl _ (⟨rfl, rfl⟩ | ⟨rfl, rfl⟩) _ rfl miss
       · exact ⟨trivial, le_rfl, by simp⟩
-      · exact ⟨trivial, Nat.sub_le _ _, fun _ => Nat.sub_lt (Nat.pos_of_ne_zero fun z => miss ⟨true, by simp [z], rfl⟩) (by decide)⟩
-  obtain ⟨i, _, seen, rfl⟩ := m.recurring rule rfl trivial run (fun _ => scheduled)
-  exact ⟨i, seen⟩
+      · exact ⟨trivial, Nat.sub_le _ _, fun _ => Nat.sub_lt (Nat.pos_of_ne_zero fun z => miss ⟨true, by simp [z], rfl⟩) (by decide)⟩⟩
+  obtain ⟨i, _, seen, rfl⟩ := m.recurring rule rfl trivial run (fun _ => scheduled); exact ⟨i, seen⟩
 
 /-- The same machine may idle forever, even at zero debt. Omitting all
 implementation transitions would instead permit finite deadlock there. -/

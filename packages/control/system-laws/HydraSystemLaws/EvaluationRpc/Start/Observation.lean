@@ -1,6 +1,5 @@
 module
 
-public import HydraTransportLaws.Grpc.Reply
 public import HydraTransportLaws.Grpc.Unary
 public import HydraEvaluationRpc.Grpc.Start
 public import HydraFoundationProof.WP

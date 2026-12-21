@@ -43,7 +43,7 @@ import HydraAuthorityLaws.Execution.GrantAuthorization.Recovery
 import HydraAuthorityLaws.Execution.InvocationHistory
 import HydraAuthority.InvocationNamespace
 import HydraAuthorityLaws.InvocationNamespace
-import HydraEvaluationLaws.Execution.JobPublication.Substitution
+import HydraEvaluationLaws.Execution.JobPublication.Reads
 import HydraAuthorityLaws.Execution.ObservationKeys
 import HydraCompletionLaws.Execution.Persistence
 import HydraAuthorityLaws.Execution.ScopedCompletionObservations

@@ -1,6 +1,6 @@
 module
 
-public import HydraEvaluationLaws.Execution.StandingRelease
+public import HydraEvaluationLaws.Execution.PublishedRelease
 public import HydraRegistryLaws.Execution.RealizationRegistration
 public import Mathlib.Order.Bounds.Defs
 import all HydraStoreApi.AdmissibleRealization
@@ -9,7 +9,7 @@ import all HydraStoreApi.Evaluation
 import all HydraAuthorityLaws.StandingDemand
 import all HydraAuthorityLaws.Execution.Release
 import all HydraRegistryLaws.Execution.RealizationRegistration
-import all HydraEvaluationLaws.Execution.StandingRelease
+import all HydraEvaluationLaws.Execution.PublishedRelease
 
 /-! A completed release scan with one named output per registered job.
 The registry observation, history, policy and destination are fixed across

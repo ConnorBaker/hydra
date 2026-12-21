@@ -21,7 +21,7 @@ import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Placem
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
 public import HydraQueuePostgresLaws.RegistrationAdmission
-public import HydraCompletionPostgresLaws.ResourceReserved.Decision
+public import HydraCompletionPostgresLaws.Store
 
 namespace Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation
 

@@ -24,7 +24,7 @@ import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 public import HydraQueuePostgresLaws.NamedEvaluationConsumer
 public import HydraQueuePostgresLaws.RegistrationAdmission
-public import HydraCompletionPostgresLaws.ResourceReserved.Decision
+public import HydraCompletionPostgresLaws.Store
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres
 

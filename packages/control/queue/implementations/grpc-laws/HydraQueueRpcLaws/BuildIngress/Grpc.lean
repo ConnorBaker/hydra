@@ -10,12 +10,9 @@ public import HydraQueueRpc.BuildIngress.Wire
 public import HydraSessions.AuthorityCall.Reply
 public import HydraTransport.Grpc
 public import HydraTransport.Grpc.Routes
-public import HydraTransportLaws.Grpc.Reply
-public import HydraTransportLaws.Grpc.Routes
 public import HydraTransportLaws.Grpc.Unary
 import HydraTransport.Grpc.Varint
-import HydraTransportLaws.Grpc.Varint
-import HydraTransportLaws.Proto.Size
+import HydraTransportLaws.Grpc.Gzip
 import HydraTransportLaws.Proto.Strict
 import Proto
 public import HydraQueueLaws.BuildIngress

@@ -4,13 +4,12 @@ import all Lean.Data.Json.Basic
 import Std.Data.TreeMap.Raw.Lemmas
 public import HydraDelivery.NamedDelivery.Publication
 public import HydraDeliveryNix.NamedDelivery.Publication.Managed
-public import HydraDeliveryNixLaws.NamedDelivery.Publication.Managed
+public import HydraDeliveryNixLaws.NamedDelivery.Listener
 public import HydraDeliveryFiles.NamedDelivery.Acknowledgement
 public import HydraDeliveryFiles.NamedDelivery.Files
 public import HydraDeliveryFiles.NamedDelivery.Publication.Subscriber
 public import HydraDeliverySQLite.NamedDelivery.Worker
 public import HydraSystemLaws.Delivery.NamedReceipt.Receiver
-public import HydraDeliveryLaws.NamedDelivery.Confirmation
 public import HydraDeliveryLaws.Protocol.NamedDelivery
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraDeliverySession.Protocol.NamedDelivery

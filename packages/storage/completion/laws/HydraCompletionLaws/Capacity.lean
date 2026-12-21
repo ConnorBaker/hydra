@@ -39,10 +39,7 @@ public theorem withinCapacity_insert_iff_headroom [DecidableEq Allocation]
       ∀ resource, (charge allocation resource : ℤ) ≤
         (limit resource : ℤ) - load charge held resource := by
   simp only [withinCapacity, load, Finset.sum_insert fresh]
-  apply forall_congr'
-  intro resource
-  rw [le_sub_iff_add_le]
-  norm_cast
+  exact forall_congr' fun resource => by rw [le_sub_iff_add_le]; norm_cast
 
 /-- Independent added loads can be checked against the same held baseline.
 The baseline is counted once, and the new allocation identities are fresh. -/
@@ -57,8 +54,8 @@ public theorem withinCapacity_union_iff_of_disjoint_support_over_baseline
     withinCapacity limit charge (held ∪ left ∪ right) ↔
       withinCapacity limit charge (held ∪ left) ∧ withinCapacity limit charge (held ∪ right) := by
   have rightSeparate : Disjoint (held ∪ left) right := Finset.disjoint_union_left.mpr ⟨heldRight, separate⟩
-  refine ⟨fun joint => ⟨fun r => ?_, fun r => ?_⟩, fun ⟨fitsLeft, fitsRight⟩ r => ?_⟩
-  · exact le_self_add.trans ((load_union charge rightSeparate r).symm ▸ joint r)
+  refine ⟨fun joint => ⟨fun r => le_self_add.trans ((load_union charge rightSeparate r).symm ▸ joint r), fun r => ?_⟩,
+    fun ⟨fitsLeft, fitsRight⟩ r => ?_⟩
   · have bound := joint r
     rw [load_union charge rightSeparate, load_union charge heldLeft, add_right_comm, ← load_union charge heldRight] at bound
     exact le_self_add.trans bound
@@ -75,29 +72,20 @@ public theorem withinCapacity_union_iff_of_disjoint_support [AddCommMonoid Quant
     [Preorder Quantity] [CanonicallyOrderedAdd Quantity] [DecidableEq Allocation]
     (limit : Resource → Quantity) (charge : Allocation → Resource → Quantity)
     {left right : Finset Allocation} (distinct : Disjoint left right)
-    (independent : Disjoint (Function.support (load charge left))
-      (Function.support (load charge right))) :
-    withinCapacity limit charge (left ∪ right) ↔
-      withinCapacity limit charge left ∧ withinCapacity limit charge right := by
-  simpa only [Finset.empty_union] using
-    withinCapacity_union_iff_of_disjoint_support_over_baseline limit charge ∅ left right
-      (by simp) (by simp) distinct independent
+    (independent : Disjoint (Function.support (load charge left)) (Function.support (load charge right))) :
+    withinCapacity limit charge (left ∪ right) ↔ withinCapacity limit charge left ∧ withinCapacity limit charge right := by
+  simpa only [Finset.empty_union] using withinCapacity_union_iff_of_disjoint_support_over_baseline limit charge ∅ left right (by simp) (by simp) distinct independent
 
 /-- Two allocations have the same individual peaks in both arrangements.
 The staggered arrangement fits and the simultaneous arrangement overloads a slot. -/
 public theorem same_peak_different_fit :
-    let charge (aligned work slot : Bool) : ℕ :=
-      if (if aligned then false else work) = slot then 1 else 0
+    let charge (aligned work slot : Bool) : ℕ := if (if aligned then false else work) = slot then 1 else 0
     let limit (_ : Bool) : ℕ := 1
-    (∀ aligned work, (∃ slot, charge aligned work slot = 1) ∧
-      (∀ slot, charge aligned work slot ≤ 1)) ∧
-      withinCapacity limit (charge false) {false, true} ∧
-      ¬ withinCapacity limit (charge true) {false, true} := by
-  dsimp
-  refine ⟨fun aligned work => ⟨⟨if aligned then false else work, by simp⟩,
+    (∀ aligned work, (∃ slot, charge aligned work slot = 1) ∧ (∀ slot, charge aligned work slot ≤ 1)) ∧
+      withinCapacity limit (charge false) {false, true} ∧ ¬ withinCapacity limit (charge true) {false, true} := by
+  dsimp; exact ⟨fun aligned work => ⟨⟨if aligned then false else work, by simp⟩,
       fun slot => by cases aligned <;> cases work <;> cases slot <;> decide⟩,
-    fun slot => by cases slot <;> decide,
-    fun fits => by have bound := fits false; simp [load] at bound⟩
+    fun slot => by cases slot <;> decide, fun fits => by have bound := fits false; simp [load] at bound⟩
 
 /-- Placements on different machines can share a quota counted in an
 additional resource dimension. Both fit individually and overload it together. -/
@@ -105,12 +93,10 @@ public theorem disjoint_machines_share_quota :
     let machineCharge (work machine : Bool) : ℕ := if work = machine then 1 else 0
     let machineAndQuotaCharge (work : Bool) (resource : Fin 3) : ℕ :=
       if resource.val = 2 ∨ resource.val = (if work then 1 else 0) then 1 else 0
-    withinCapacity (fun _ => 1) machineCharge {false, true} ∧
-      withinCapacity (fun _ => 1) machineAndQuotaCharge {false} ∧
-      withinCapacity (fun _ => 1) machineAndQuotaCharge {true} ∧
-      ¬ withinCapacity (fun _ => 1) machineAndQuotaCharge {false, true} := by
+    withinCapacity (fun _ => 1) machineCharge {false, true} ∧ withinCapacity (fun _ => 1) machineAndQuotaCharge {false} ∧
+      withinCapacity (fun _ => 1) machineAndQuotaCharge {true} ∧ ¬ withinCapacity (fun _ => 1) machineAndQuotaCharge {false, true} := by
   intro machineCharge machineAndQuotaCharge
-  refine ⟨(checkWithinCapacity_eq_true_iff _ machineCharge _).mp (by decide),
+  exact ⟨(checkWithinCapacity_eq_true_iff _ machineCharge _).mp (by decide),
     (checkWithinCapacity_eq_true_iff _ machineAndQuotaCharge _).mp (by decide),
     (checkWithinCapacity_eq_true_iff _ machineAndQuotaCharge _).mp (by decide),
     fun fits => by have bound := fits (2 : Fin 3); simp [load, machineAndQuotaCharge] at bound⟩

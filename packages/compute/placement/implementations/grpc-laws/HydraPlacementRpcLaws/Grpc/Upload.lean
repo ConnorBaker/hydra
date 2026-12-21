@@ -3,7 +3,7 @@ module
 public import HydraPlacementRpc.Grpc.Upload
 public import HydraPlacementRpcLaws.Grpc
 public import HydraPlacementRpcLaws.Grpc.Unary
-public import HydraTransportLaws.Grpc.Routes
+public import HydraTransportLaws.Grpc.Unary
 public import HydraPlacementRpcLaws.Grpc.Upload.Response
 public import HydraPlacementRpcLaws.Grpc.Upload.Lifetime
 public import HydraPlacementRpcLaws.Grpc.Upload.Read
@@ -14,7 +14,7 @@ public import HydraFoundationProof.WP
 public import HydraFoundationProof.Mutex
 import HydraFoundation.Hex
 import HydraFoundationProof.Hex
-import HydraTransportLaws.Proto.Size
+import HydraTransportLaws.Proto.Strict
 import Std.Data.HashMap.Lemmas
 import all HydraPlacement.Snapshot
 import all HydraPlacement.Upload
@@ -40,7 +40,7 @@ import all HydraPlacementRpcLaws.Grpc.Upload.Response
 import all HydraPlacementRpcLaws.Grpc.Upload.History
 import all HydraTransport.Grpc
 import all HydraTransport.Grpc.Routes
-import all HydraTransportLaws.Grpc.Routes
+import all HydraTransportLaws.Grpc.Unary
 import all Grpc.Health
 import all HydraSessions.RequestReply
 import all Grpc.Server

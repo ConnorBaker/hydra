@@ -25,10 +25,6 @@ name = "hydra-lib-delivery-nix"
 path = "../nix"
 
 [[require]]
-name = "hydra-lib-delivery-session"
-path = "../../session"
-
-[[require]]
 name = "hydra-lib-foundation-proof"
 path = "../../../../foundation/proof"
 

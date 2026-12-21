@@ -50,16 +50,12 @@ public theorem fromHistory_eq_some_iff
   | some membership =>
     obtain ⟨observedSource, observedJob⟩ := membership
     by_cases same : (observedSource, observedJob) = (source, job)
-    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj same
-      simp [fromHistory, found]
-    · constructor
-      · intro cited
-        by_cases accepted : eligible observedJob request = true
-        · simp only [fromHistory, found, ite_eq_left accepted] at cited
-          exact (same (congrArg (fun entry => (entry.source, entry.job)) (Option.some.inj cited))).elim
-        · simp [fromHistory, found, accepted] at cited
-      · rintro ⟨binding, _⟩
-        exact (same (Option.some.inj binding)).elim
+    · obtain ⟨rfl, rfl⟩ := Prod.mk.inj same; simp [fromHistory, found]
+    · refine ⟨fun cited => ?_, fun ⟨binding, _⟩ => (same (Option.some.inj binding)).elim⟩
+      by_cases accepted : eligible observedJob request = true
+      · simp only [fromHistory, found, ite_eq_left accepted] at cited
+        exact (same (congrArg (fun entry => (entry.source, entry.job)) (Option.some.inj cited))).elim
+      · simp [fromHistory, found, accepted] at cited
 
 /-- Recording further accepted reports or a terminal observation leaves an
 already justified citation available under the same selection policy. -/
