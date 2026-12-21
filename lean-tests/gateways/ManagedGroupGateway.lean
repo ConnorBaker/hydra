@@ -12,9 +12,7 @@ import HydraWeb.Jobsets.Durable
 import Std.Async
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
-import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Observation
 import HydraQueuePostgresLaws.NamedRealizationConsumer
-import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
 
 /-! Read the fresh installation in ManagedGroupInstallation.lean through
 a separate role without writer privileges. The fixture writer supplies

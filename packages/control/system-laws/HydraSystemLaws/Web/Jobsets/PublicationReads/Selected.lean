@@ -1,13 +1,13 @@
 module
 
 public import HydraWeb.Jobsets.SelectedPublication
-public import HydraWebGatewayLaws.Jobsets.SelectedPublication
+public import HydraWebGatewayLaws.Jobsets.NamedPublication
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
-public import HydraWebGatewayLaws.Jobsets.PublicationReads.History
+public import HydraWebGatewayLaws.Jobsets.ReadObservation
 public import HydraWeb.Jobsets.NamedResult
 public import HydraWebGatewayLaws.Http.Historical
 public import HydraWebGatewayLaws.Http.StdHttpBridge
-public import HydraWebGatewayLaws.Jobsets.NamedResult.Runtime
+public import HydraWebGatewayLaws.Jobsets.NamedQueue
 public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 public import HydraWebGatewayLaws.Jobsets.Remote
@@ -18,11 +18,10 @@ import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.Remote.Execution
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 import all HydraWebGatewayLaws.Http.Endpoint
-import all HydraWebGatewayLaws.Jobsets.NativeAttribution.History
 import all Std.Http.Data.Body.Full
 import all HydraStore.Retention
 import HydraStoreNixLaws.Retention
-import HydraWebGatewayLaws.Jobsets.Verdict
+import HydraWebGatewayLaws.Jobsets.SharedResult
 import all HydraEvaluationLaws.Execution.JobPublication
 
 /-! Relate the reserved gateway's displayed paths to the joint receiving

@@ -16,9 +16,8 @@ import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc
-import HydraQueuePostgresLaws.HeldRound
+import HydraQueuePostgresLaws.JointRealizationConsumer
 import HydraQueuePostgresLaws.NamedRealizationConsumer
-import HydraQueuePostgresLaws.NamedRealizationConsumer.Execution
 import HydraQueuePostgresLaws.RegistrationAdmission
 
 /-! The operator provisions independent registration, reservation and

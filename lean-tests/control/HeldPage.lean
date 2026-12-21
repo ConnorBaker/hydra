@@ -3,7 +3,7 @@ import HydraCompletionPostgres.ResourceReserved.HeldPage
 import HydraCompletionSQLite.ResourceReserved
 import HydraQueuePostgres.HeldRound
 import HydraQueueSQLite.DurableQueue.HeldRound
-import HydraQueuePostgresLaws.HeldRound
+import HydraQueuePostgresLaws.JointRealizationConsumer
 import HydraQueueSQLiteLaws.DurableQueue.HeldRound
 
 open Hydra.Controller.DurableQueue

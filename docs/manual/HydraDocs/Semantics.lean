@@ -81,6 +81,7 @@ import HydraDocs.Diagrams.Identity
 import VersoBlueprint
 import VersoManual
 import HydraQueuePostgresLaws.NamedEvaluationConsumer
+import HydraQueuePostgresLaws.RegistrationAdmission
 
 open Verso.Genre Manual
 open Informal

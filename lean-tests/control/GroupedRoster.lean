@@ -3,7 +3,6 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Roster.Group
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraRegistryPostgres.RealizationRegistration
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Roster
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open NamedEvaluationMaterialization.Postgres PostgresAdmission.Identity

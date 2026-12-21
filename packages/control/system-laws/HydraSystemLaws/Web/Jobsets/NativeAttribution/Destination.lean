@@ -1,8 +1,6 @@
 module
 
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution
-public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Open
-public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Inventory
 public import HydraSystemLaws.Delivery.NativePublication
 public import HydraRegistryRealizationApi.RealizationRegistration
 public import HydraWeb.Jobsets.Remote

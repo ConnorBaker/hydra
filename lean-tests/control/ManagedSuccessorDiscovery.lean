@@ -2,7 +2,6 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Discovery
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Evaluator

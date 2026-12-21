@@ -30,33 +30,23 @@ public theorem Profile.estimateInput_binding {profile : Profile} {executable : S
       profile.inputArtifact? = .ok (some artifact) ∧
       profile.prepareInput (some route) = .ok (route.stage profile.source artifact) ∧
       route.estimate profile.source artifact s = .ok (some bytes) t := by
+  unfold estimateInput at ok
   cases launch : profile.launchBinding executable with
-  | error _ =>
-    simp only [estimateInput, launch] at ok
-    exact absurd ok (fun h => Hydra.WP.Triple.of_ok h (by vcgen; contradiction))
+  | error _ => simp only [launch] at ok; exact absurd ok (fun h => Triple.of_ok h (by vcgen; contradiction))
   | ok result =>
-    obtain ⟨alt, binding⟩ := result
-    simp only [estimateInput, launch] at ok
-    split at ok
-    case isFalse => exact absurd ok (fun h => Hydra.WP.Triple.of_ok h (by vcgen; contradiction))
-    rename_i eq
-    simp only [Bool.and_eq_true, beq_iff_eq] at eq
-    obtain ⟨rfl, key⟩ := eq
+    obtain ⟨alt, binding⟩ := result; simp only [launch] at ok
+    split at ok; swap; · exact absurd ok (fun h => Triple.of_ok h (by vcgen; contradiction))
+    obtain ⟨rfl, key⟩ := Bool.and_eq_true _ _ |>.mp ‹_› |>.imp beq_iff_eq.mp beq_iff_eq.mp
     cases found : profile.inputArtifact? with
-    | error _ =>
-      rw [found] at ok
-      exact absurd ok (fun h => Hydra.WP.Triple.of_ok h (by vcgen; contradiction))
+    | error _ => rw [found] at ok; exact absurd ok (fun h => Triple.of_ok h (by vcgen; contradiction))
     | ok value =>
       cases value with
-      | none =>
-        rw [found] at ok
-        exact absurd ok (fun h => Hydra.WP.Triple.of_ok h (by vcgen; contradiction))
+      | none => rw [found] at ok; exact absurd ok (fun h => Triple.of_ok h (by vcgen; contradiction))
       | some artifact =>
         simp only [found] at ok
         have valid := (InputStaging.Route.estimate_observed ok).1
         refine ⟨_, _, rfl, rfl, ?_, ok⟩
-        simp [prepareInput, found, valid, key, Bind.bind, Except.bind]
-        rfl
+        simp [prepareInput, found, valid, key, Bind.bind, Except.bind]; rfl
 
 end
 

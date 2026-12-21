@@ -3,7 +3,7 @@ import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationApi.Prelaunch
 import HydraEvaluationSQLite.Journal
 import HydraWeb.Jobsets.IetsDurableEvaluator
-import HydraWebGatewayLaws.Jobsets.IetsDurableEvaluator
+import HydraWebGatewayLaws.Jobsets.ShardReattachment
 
 open Hydra.Controller Hydra.Web.Jobsets
 open Hydra.Evaluator.Journal (Attempt Reader)

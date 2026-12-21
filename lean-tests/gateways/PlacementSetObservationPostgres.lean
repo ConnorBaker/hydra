@@ -7,7 +7,6 @@ import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 import HydraQueuePostgresLaws.NamedRealizationConsumer
-import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
 
 open Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open NamedEvaluationMaterialization RealizationHandoff PostgresAdmission PostgresAdmission.Identity

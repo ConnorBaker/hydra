@@ -27,31 +27,23 @@ public theorem checkedReading_iff {incarnation line : String} {expectedStart : N
         0 < expectedStart ∧ expectedStart ≤ now ∧ 0 < base.numer ∧ 0 < base.denom ∧
         r = ⟨incarnation, now * base.numer / (base.denom * 1000),
           some ((user + system) * base.numer / (base.denom * 1000)), none, some footprint⟩ := by
-  unfold checkedReading
+  unfold checkedReading reading
   split
   · rename_i valid
     simp only [valid.1, valid.2, true_and]
-    unfold reading
     cases parsed : (line.trimAscii.toString.splitOn " ").mapM String.toNat? with
     | none => simp
     | some fields =>
       simp
       split
-      · rename_i start now user system footprint numer denom
-        simp [guard]
+      · simp [guard]
         split
         · rename_i h
           obtain ⟨⟨⟨⟨⟨⟨pos, rfl⟩, later⟩, num⟩, den⟩, rfl⟩, rfl⟩ := h
           simp [pos, later, num, den, eq_comm, and_assoc]
-        · change none = some r ↔ _
-          simp
-          grind
-      · rename_i invalid
-        simp
-        grind
-  · rename_i invalid
-    simp
-    grind
+        · change none = some r ↔ _; simp; grind
+      · simp; grind
+  · simp; grind
 
 /-- With a common timebase and nondecreasing combined tick counts, the
 difference of the converted counters is the converted increase plus the
@@ -96,41 +88,25 @@ public theorem source_read_iff {cfg : IO.Process.StdioConfig} {helper : System.F
           .ok result v ∧
         child.tryWait v = .ok none t ∧ result.exitCode = 0 ∧
         reading meter.incarnation expectedStart base result.stdout = some r := by
-  intro meter
-  refine Triple.iff_ok ?_
-  dsimp only [meter]
-  unfold source checkedReading
-  vcgen
+  intro meter; refine Triple.iff_ok ?_; dsimp only [meter]; unfold source checkedReading; vcgen
   · rename_i s0 u s1 hpre hguard s2 hout after s3 hpost
     simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hguard
     rcases hguard with ⟨habs, rfl⟩
     constructor
-    · rintro ⟨hif, rfl⟩
-      split at hif
-      · rename_i hcond
-        exact ⟨habs, s1, s2, result, hpre, hout, hcond.2 ▸ hpost, hcond.1, hif⟩
+    · rintro ⟨hif, rfl⟩; split at hif
+      · rename_i hcond; exact ⟨habs, s1, s2, result, hpre, hout, hcond.2 ▸ hpost, hcond.1, hif⟩
       · cases hif
-    · rintro ⟨_, u', v', res', hpre', hout', hpost', hcode, hread⟩
-      rw [hpre'] at hpre
-      obtain ⟨_, rfl⟩ := EST.Out.ok.inj hpre
-      rw [hout'] at hout
-      obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hout
-      rw [hpost'] at hpost
-      obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj hpost
+    · rintro ⟨_, _, _, _, hpre', hout', hpost', hcode, hread⟩
+      rw [hpre'] at hpre; cases hpre; rw [hout'] at hout; cases hout; rw [hpost'] at hpost; cases hpost
       simpa [hcode] using hread
-  · rintro ⟨_, u', v', res', hpre', hout', hpost', _⟩
-    simp_all
-  · rintro ⟨_, u', v', res', hpre', hout', _⟩
-    simp_all
+  · rintro ⟨_, _, _, _, hpre', hout', hpost', _⟩; simp_all
+  · rintro ⟨_, _, _, _, hpre', hout', _⟩; simp_all
   · rename_i s0 u s1 hpre hguard
     simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hguard
     constructor
     · rintro ⟨hno, _⟩; cases hno
-    · rintro ⟨habs, u', v', res', hpre', _⟩
-      rw [hpre'] at hpre; cases hpre
-      exact absurd rfl (fun h => hguard ⟨habs, h⟩)
-  · rintro ⟨_, u', v', res', hpre', _⟩
-    simp_all
+    · rintro ⟨habs, _, _, _, hpre', _⟩; rw [hpre'] at hpre; cases hpre; exact absurd rfl (fun h => hguard ⟨habs, h⟩)
+  · rintro ⟨_, _, _, _, hpre', _⟩; simp_all
 
 /-- An exit reported on the first poll ends the read at that poll's state. -/
 public theorem source_read_exited {cfg : IO.Process.StdioConfig} (helper : System.FilePath)

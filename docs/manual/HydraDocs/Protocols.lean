@@ -56,10 +56,7 @@ import HydraJobsetLaws.Protocol.JobsetGateway.Handler
 import HydraJobsetSession.Protocol.JobsetGateway.Service
 import HydraWebLocal.Http
 import HydraWebGatewayLaws.Http.Endpoint
-import HydraWebGatewayLaws.Http.AttemptLogs
-import HydraWebGatewayLaws.Http.Connection
 import HydraWebGatewayLaws.Http.Pipeline
-import HydraWebGatewayLaws.Http.Response
 import HydraWebGatewayLaws.Http.Historical
 import HydraWebGatewayLaws.Jobsets.NotificationRecovery
 import HydraRegistryLaws.Protocol.JobsetRegistration

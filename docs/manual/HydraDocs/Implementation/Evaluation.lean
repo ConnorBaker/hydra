@@ -63,10 +63,7 @@ import HydraNixApi.Outputs
 import HydraNixApi.DerivationJson
 import HydraEvaluationNixCache.DerivationPublication
 import HydraEvaluationNixCache.DerivationPublication.Repair
-import HydraEvaluationNixCacheLaws.DerivationPublication.Repair
-import HydraEvaluationNixCacheLaws.IetsInventoryProfile.Manifest
-import HydraEvaluationNixCacheLaws.IetsJournal
-import HydraWebGatewayLaws.Jobsets.ShardConfig
+import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import HydraStoreNixLaws.ArtifactTransfer
 import HydraEvaluationPostgresLaws.Protected.Reads
 import HydraNixLaws.Iets
@@ -127,15 +124,12 @@ import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.ShardConfig
 import HydraWeb.Jobsets.Sharded
 import HydraWeb.Jobsets.Remote
-import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import VersoBlueprint
 import VersoManual
 import HydraEvaluationNixCacheLaws.InputStaging
 import HydraEvaluationNixCacheLaws.Profiles
 import HydraQueuePostgresLaws.NamedEvaluationConsumer
-import HydraQueuePostgresLaws.NamedEvaluationConsumer.Retry
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-import HydraWebGatewayLaws.Jobsets.IetsDurableEvaluator
 import HydraWebGatewayLaws.Jobsets.Remote
 
 open Verso.Genre Manual

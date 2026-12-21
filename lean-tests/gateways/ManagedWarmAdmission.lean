@@ -16,7 +16,6 @@ import HydraQueueLaws.Directory.ExecutorDirectory
 import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.RegistrationAdmission
-import HydraQueuePostgresLaws.RegistrationAdmission.ManagedWarm
 
 open Lean (Json toJson)
 open Hydra Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue

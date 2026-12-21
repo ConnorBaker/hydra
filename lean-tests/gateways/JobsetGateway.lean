@@ -8,7 +8,7 @@ import HydraWeb.Jobsets.Remote
 import HydraWebLocal.Jobsets.Timing
 import HydraWeb.Jobsets.Gateway
 import HydraWebLocal.Http
-import HydraWebGatewayLaws.Http.Connection
+import HydraWebGatewayLaws.Http.Pipeline
 import HydraWebGatewayLaws.Jobsets.NamedQueue
 import HydraWebGatewayLaws.Jobsets.Remote
 import HydraWebLocalLaws.Jobsets

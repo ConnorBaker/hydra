@@ -8,7 +8,6 @@ import all HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 
 namespace Hydra.Controller.JobsetRunRegistry.ColocatedSQLite
 
-
 open Hydra.WP
 local notation "Result" => EST.Out IO.Error IO.RealWorld
 
@@ -39,60 +38,35 @@ public def Routed {α : Type} (clients : Array Grpc.ByteRegistry) (preferred : I
     (IO.userError "no attached trigger registry listener is configured") p.state out
 
 private theorem across_routed {α : Type} (clients : Array Grpc.ByteRegistry)
-    (preferred : IO.Ref Nat) (invoke : Grpc.ByteRegistry → IO α)
-    (s : World) :
+    (preferred : IO.Ref Nat) (invoke : Grpc.ByteRegistry → IO α) (s : World) :
     Routed clients preferred invoke s (across clients preferred invoke s) := by
   let p := (preferred.get : BaseIO Nat) s
-  have read (f : Nat → IO α) : ((preferred.get : IO Nat) >>= f) s = f p.val p.state :=
-    EIO.bind_of_ok f (ST.Ref.get_IO_eq_ok.mpr rfl)
   unfold Routed across
-  rw [read]
+  rw [EIO.bind_of_ok _ (ST.Ref.get_IO_eq_ok.mpr rfl)]
   dsimp only
   rw [Std.Legacy.Range.forIn_eq_forIn_range']
   simp only [Std.Legacy.Range.size, Nat.sub_zero, Nat.add_sub_cancel, Nat.div_one, List.range_eq_range']
   by_cases nonempty : 0 < clients.size
   case neg =>
-    rw [Nat.eq_zero_of_not_pos nonempty]
-    rw [List.range'_zero, List.forIn_nil]
-    simp only [pure_bind]
-    rw [EIO.throw_eq]
-    exact .exhausted
+    rw [Nat.eq_zero_of_not_pos nonempty, List.range'_zero, List.forIn_nil]
+    simp only [pure_bind, EIO.throw_eq]; exact .exhausted
   generalize List.range' 0 clients.size = offsets
   generalize IO.userError "no attached trigger registry listener is configured" = initial
   generalize p.state = u
   induction offsets generalizing initial u with
-  | nil =>
-    rw [List.forIn_nil]
-    simp only [pure_bind]
-    rw [EIO.throw_eq]
-    exact .exhausted
+  | nil => rw [List.forIn_nil]; simp only [pure_bind, EIO.throw_eq]; exact .exhausted
   | cons i tail ih =>
     rw [List.forIn_cons]
     have bound := Nat.mod_lt (p.val + i) nonempty
     have slot := Array.getElem?_eq_getElem (xs := clients) bound
-    rw [slot]
-    dsimp only
-    have lifted {β} (k : Except IO.Error α → IO β) (client : Grpc.ByteRegistry) :
-        (liftM (invoke client).toBaseIO >>= k) u =
-        match invoke client u with
-        | .ok value t => k (.ok value) t
-        | .error err t => k (.error err) t := by
-      rw [EIO.bind_of_ok k (EIO.lift_BaseIO_eq _ u), EIO.toBaseIO_eq]
-      cases invoke client u <;> rfl
-    rw [bind_assoc, bind_assoc, lifted]
+    rw [slot]; dsimp only; rw [bind_assoc, bind_assoc, EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ u), EIO.toBaseIO_eq]
     cases attempt : invoke clients[(p.val + i) % clients.size] u with
-    | error e t =>
-      dsimp only
-      simp only [pure_bind]
-      exact .retry slot attempt (ih e t)
+    | error e t => simp only [pure_bind]; exact .retry slot attempt (ih e t)
     | ok value t =>
-      dsimp only
       have hset : (preferred.set ((p.val + i) % clients.size) : IO Unit) t =
           .ok () ((preferred.set ((p.val + i) % clients.size) : BaseIO Unit) t).state := by
         rw [ST.Ref.set_IO_eq, BaseIO.toIO_eq]
-      rw [bind_assoc, EIO.bind_of_ok _ hset]
-      simp only [pure_bind]
-      rw [EIO.pure_eq]
+      rw [bind_assoc, EIO.bind_of_ok _ hset]; simp only [pure_bind]; rw [EIO.pure_eq]
       exact .answered slot attempt
 
 variable {α : Type} {cs : Array Grpc.ByteRegistry} {p : IO.Ref Nat} {op : Grpc.ByteRegistry → IO α}
@@ -105,12 +79,12 @@ public theorem Attempts.deterministic (left : Attempts cs p op i xs e s z)
   | exhausted => cases right; rfl
   | retry first lost _ ih =>
     cases right with
-    | retry second lost' rest => cases Option.some.inj (first.symm.trans second); cases lost.symm.trans lost'; exact ih rest
-    | answered second ok => cases Option.some.inj (first.symm.trans second); cases lost.symm.trans ok
+    | retry second lost' rest => cases first.symm.trans second; cases lost.symm.trans lost'; exact ih rest
+    | answered second ok => cases first.symm.trans second; cases lost.symm.trans ok
   | answered first ok =>
     cases right with
-    | retry second lost _ => cases Option.some.inj (first.symm.trans second); cases ok.symm.trans lost
-    | answered second ok' => cases Option.some.inj (first.symm.trans second); cases ok.symm.trans ok'; rfl
+    | retry second lost _ => cases first.symm.trans second; cases ok.symm.trans lost
+    | answered second ok' => cases first.symm.trans second; cases ok.symm.trans ok'; rfl
 
 private theorem across_iff {α : Type} {clients : Array Grpc.ByteRegistry} {preferred : IO.Ref Nat}
     {invoke : Grpc.ByteRegistry → IO α} {s : World} {out : Result α} :
@@ -150,11 +124,9 @@ public theorem Route.opened {route : Route} {history : History} {registry : Grpc
     (opened : route.open history s = .ok registry t) :
     ∃ endpoints preferred, Attached route history registry s t endpoints preferred := by
   unfold Route.open at opened
-  split at opened
-  case isFalse => exact (EIO.throw_bind_ok_absurd opened).elim
+  split at opened; case isFalse => exact (EIO.throw_bind_ok_absurd opened).elim
   rename_i configured
-  split at opened
-  case isFalse => exact (EIO.throw_bind_ok_absurd opened).elim
+  split at opened; case isFalse => exact (EIO.throw_bind_ok_absurd opened).elim
   rename_i named
   obtain ⟨endpoints, u, prepared, more⟩ := EIO.bind_ok opened
   open Hydra.WP Std.WP in
@@ -175,9 +147,7 @@ public theorem Attempts.selected {α : Type} {clients : Array Grpc.ByteRegistry}
   induction attempts with
   | exhausted => cases eq
   | retry _ _ _ ih => exact ih eq
-  | answered slot answer =>
-    cases eq
-    exact ⟨_, _, _, _, slot, answer, rfl⟩
+  | answered slot answer => cases eq; exact ⟨_, _, _, _, slot, answer, rfl⟩
 
 /-- Even an empty page came from a native client at a configured
 slot using the original attachment and the caller's exact cursor.
@@ -190,8 +160,8 @@ public theorem Attached.selected_page {route : Route} {history : History} {regis
     ∃ index endpoint u v, endpoints[index]? = some endpoint ∧
       (Grpc.client history.authority (pure endpoint)).page scope after limit u = .ok rows v ∧
       ((preferred.set index : BaseIO Unit) v).state = b := by
-  have routed := (attached.page scope after limit a _).mp returned
-  obtain ⟨index, client, u, v, slot, called, final⟩ := Attempts.selected routed
+  obtain ⟨index, client, u, v, slot, called, final⟩ :=
+    Attempts.selected ((attached.page scope after limit a _).mp returned)
   rw [native, Array.getElem?_map, Option.map_eq_some_iff] at slot
   obtain ⟨ep, found, rfl⟩ := slot
   exact ⟨index, ep, u, v, found, called, final⟩

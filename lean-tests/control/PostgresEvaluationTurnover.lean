@@ -9,7 +9,6 @@ import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
 import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor.Retirement
 import HydraQueuePostgresLaws.NamedEvaluationConsumer
-import HydraQueuePostgresLaws.NamedEvaluationConsumer.Retry
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue Hydra.Evaluator RemoteEvaluationWork
 open PostgresAdmission.Identity NamedEvaluationConsumer NamedEvaluationConsumer.Postgres

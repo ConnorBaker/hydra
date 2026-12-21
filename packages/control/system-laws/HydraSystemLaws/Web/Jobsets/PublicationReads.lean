@@ -2,8 +2,8 @@ module
 
 public import HydraWeb.Jobsets.Verdict
 public import HydraWeb.Jobsets.PublicationPaths
-public import HydraWebGatewayLaws.Jobsets.Verdict
-public import HydraWebGatewayLaws.Jobsets.PublicationPaths
+public import HydraWebGatewayLaws.Jobsets.SharedResult
+public import HydraWebGatewayLaws.Jobsets.NamedPublication
 public import HydraNixApi.Report
 public import HydraEvaluationLaws.Execution.JobPublication.Reads
 public import HydraEvaluationLaws.Execution.PublishedRelease

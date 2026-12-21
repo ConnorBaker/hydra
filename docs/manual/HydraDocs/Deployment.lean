@@ -24,7 +24,6 @@ import HydraDocs.Deployment.Autoscaling
 import VersoBlueprint
 import VersoManual
 import HydraQueuePostgresLaws.NamedRealizationConsumer
-import HydraQueuePostgresLaws.NamedRealizationConsumer.Execution
 import HydraCompletionPostgresLaws.Promotion
 import HydraCompletionPostgresLaws.Store
 import HydraCompletionSqlLaws.Codec

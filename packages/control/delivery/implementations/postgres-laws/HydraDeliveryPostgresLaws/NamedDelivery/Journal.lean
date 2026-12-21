@@ -17,9 +17,7 @@ import HydraDeliveryNixLaws.NamedDelivery.Listener
 public import HydraDeliveryFilesLaws.NamedDelivery.Command
 public import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Reconcile
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
-public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Observation
 
 namespace Hydra.Controller.NamedDelivery.Postgres
 

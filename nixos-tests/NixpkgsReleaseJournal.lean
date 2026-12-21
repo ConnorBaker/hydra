@@ -12,7 +12,7 @@ import HydraEvaluationNixCache.IetsJournal
 import HydraIngestion.Remote
 import HydraEvaluationSQLite.Journal
 import Lean.Data.Json
-import HydraWebGatewayLaws.Jobsets.NativeWorker
+import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import HydraCompletionSQLiteLaws.Store
 
 open Lean Hydra.Controller Hydra.Evaluator

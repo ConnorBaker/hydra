@@ -35,8 +35,8 @@ public theorem accepts_iff (allowMemoryOnly : Bool) (first last : PhaseSampler.R
           (allowMemoryOnly = true ∧ (first.cpuUsec = none ∨ last.cpuUsec = none) ∧
             last.memoryBytes.isSome = true)) := by
   cases h : first.cpuUsec <;> cases k : last.cpuUsec <;>
-    simp [accepts, PhaseSampler.interval, h, k, guard, failure]
-  all_goals split <;> simp_all <;> grind
+    simp [accepts, PhaseSampler.interval, h, k, guard, failure] <;>
+    split <;> simp_all <;> grind
 
 private theorem endpoints {s t : World} {source : SystemdTelemetry.Attachment}
     {worker : String} {bootId : IO String} {wait : IO Unit} {allow : Bool} {pair : Baseline.Pair}
@@ -69,16 +69,13 @@ public theorem Pin.collected {s t : World} {pin : Pin} {systemctl mount : System
       ∃ a b c d, source.read a = .ok (some pair.first) b ∧ wait b = .ok () c ∧
         source.read c = .ok (some pair.last) d := by
   have ⟨source, u, opened, matched, sampled, same⟩ : ∃ source u,
-      SystemdTelemetry.attachPinned systemctl mount unit pin.expected.incarnation
-        (some pin.stat) s = .ok (some source) u ∧
+      SystemdTelemetry.attachPinned systemctl mount unit pin.expected.incarnation (some pin.stat) s = .ok (some source) u ∧
       source.epoch.isSome = true ∧
-      SystemdBaseline.collect source worker (IO.FS.readFile "/proc/sys/kernel/random/boot_id")
-        wait allow u = .ok pair t ∧
+      SystemdBaseline.collect source worker (IO.FS.readFile "/proc/sys/kernel/random/boot_id") wait allow u = .ok pair t ∧
       pair.meter = pin.expected ∧ pair.first.incarnation = pin.expected.incarnation := by
     apply Triple.of_ok ok; unfold Pin.collect; vcgen <;> grind
   obtain ⟨scope, invocation, owner, valid, reads⟩ := endpoints sampled
-  have continuous := ((accepts_iff ..).mp valid).1
-  exact ⟨same.1, owner, same.2, continuous.symm.trans same.2, valid,
+  exact ⟨same.1, owner, same.2, ((accepts_iff ..).mp valid).1.symm.trans same.2, valid,
     _, _, opened, matched, scope, invocation,
     fun _ path other => SystemdTelemetry.Attachment.epoch_eq path
       (scope.symm.trans ((congrArg (·.scope) same.1).trans other.symm)),

@@ -8,7 +8,6 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraSqlPostgres.Service
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
-import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Observation
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Evaluator Std.Async Std.Net

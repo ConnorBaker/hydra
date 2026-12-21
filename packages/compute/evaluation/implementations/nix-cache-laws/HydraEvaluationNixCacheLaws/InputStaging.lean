@@ -28,8 +28,7 @@ public theorem Route.estimate_observed {route : Route} {source : String} {artifa
     obtain ⟨a, b⟩ := Bool.and_eq_true_iff.mp valid
     exact ⟨by cases e : route.validate <;> simp_all [Except.isOk, Except.toBool],
       by cases e : artifact.validate source <;> simp_all [Except.isOk, Except.toBool], ok⟩
-  · exfalso
-    exact Hydra.WP.Triple.of_ok ok (by vcgen; contradiction)
+  · exact absurd ok (fun h => Triple.of_ok h (by vcgen; contradiction))
 
 end
 

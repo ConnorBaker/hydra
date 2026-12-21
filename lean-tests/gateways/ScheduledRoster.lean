@@ -6,7 +6,6 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Roster
 
 open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Evaluator RemoteEvaluationWork Std.Async Std.Net

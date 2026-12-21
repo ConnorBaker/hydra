@@ -9,9 +9,7 @@ import all HydraQueuePostgres.Cursor
 
 namespace Hydra.Controller.DurableQueue.PostgresCursor
 
-open Hydra.Completion Hydra.Completion.ResourceReservedPostgres
-
-open Hydra.WP Std.WP
+open Hydra.Completion Hydra.Completion.ResourceReservedPostgres Hydra.WP Std.WP
 
 local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
@@ -25,30 +23,18 @@ public theorem observed {cursor : WindowCursor} (ok : observe tx s u = .ok curso
     ∃ sql reply revision, statement s = .ok sql ∧ tx sql true u = .ok reply v ∧
       snapshot s reply = .ok (revision, cursor.after) ∧
       cursor.advance = advance tx s revision cursor.after := by
-  apply Triple.of_ok ok
-  unfold observe
-  vcgen
-  grind
+  apply Triple.of_ok ok; unfold observe; vcgen; grind
 
 /-- Each returned Boolean requires its corresponding transaction reply. -/
 public theorem advanced {revision before next won}
     (ok : advance tx s revision before next u = .ok won v) :
     ∃ sql, update s revision before next = .ok sql ∧
       tx sql false u = .ok (if won then "advanced" else "lost") v := by
-  apply Triple.of_ok ok
-  unfold advance
-  vcgen
-  rename_i hwon hv
-  cases hwon
-  cases hv
+  apply Triple.of_ok ok; unfold advance; vcgen
+  rename_i hwon hv; cases hwon; cases hv
   rename_i sql hform reply hans hsent
   refine ⟨sql, hform, ?_⟩
-  unfold answer at hans
-  split at hans
-  · cases hans; simp_all
-  · split at hans
-    · cases hans; simp_all
-    · contradiction
+  unfold answer at hans; split at hans <;> [simp_all; (split at hans <;> simp_all)]
 
 end
 

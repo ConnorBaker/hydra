@@ -9,6 +9,17 @@ import HydraWorkerServerLaws.Grpc
 public import HydraWorkerServerLaws.Grpc.Joint
 public import HydraQueueLaws.JointRealizationConsumer
 public import HydraWorkerLaws.WorkerDispatch.Grant
+public import HydraQueuePostgres.HeldRound
+public import HydraQueuePostgres.HeldRound.Cursor
+public import HydraQueuePostgres.Cursor
+public import HydraQueue.DurableQueue.HeldRound
+public import HydraCompletionPostgres.ResourceReserved.HeldPage
+public import HydraSqlApi.Identifier
+import all HydraCompletionPostgres.ResourceReserved
+import all HydraQueuePostgres.HeldRound
+import all HydraQueuePostgres.HeldRound.Cursor
+public import HydraQueueLaws.DurableQueue.HeldRound
+public import HydraQueuePostgresLaws.Cursor
 import all HydraQueue.JointRealizationConsumer
 import all HydraWorkerServer.Grpc.Joint
 import all HydraNixExecution.NixExecutionBoundary.NamedExecution
@@ -28,7 +39,6 @@ open Hydra.Agent.Grpc.Joint (Installed)
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Controller.WorkerDispatch (Grant)
 open AuthorityCall (Value initial serviceLts)
-
 open Std.Do Hydra.WP
 
 set_option experimental.vcgen true
@@ -79,8 +89,7 @@ public theorem Exchange.served {cmd reply}
     ∃ w a b, link s t ⟨c.route, g.handle, cmd⟩ w a b ∧
       w.perform ⟨c.route, g.handle, cmd⟩ a = .ok reply b := by
   obtain ⟨_, w, a, b, paired, both⟩ := exchange
-  have exact := JointObservation.exchange_iff.mp (both (.request ⟨c.route, g.handle, cmd⟩))
-  exact ⟨w, a, b, paired, exact.2.2.2.1⟩
+  exact ⟨w, a, b, paired, (JointObservation.exchange_iff.mp (both (.request ⟨c.route, g.handle, cmd⟩))).2.2.2.1⟩
 
 /-- A projected read reaches the worker's own committed-history check.
 The caller has a separate ledger read. Equal returned bytes alone cannot
@@ -117,9 +126,8 @@ public def Commit (c : Scheduler) (link : Link) (g : Grant) (r : ByteArray) (s t
 
 public theorem Paired.commit (pair : Paired c link) (done : c.Committed g r s t) :
     Commit c link g r s t := by
-  rcases done with terminal | ⟨a, b, d, e, pending, held, visible, ready, accepted⟩
-  · exact .inl terminal
-  · exact .inr ⟨a, b, d, e, pending, held, visible, pair.exchange ready, pair.exchange accepted⟩
+  rcases done with terminal | ⟨a, b, d, e, pending, held, visible, ready, accepted⟩ <;>
+    [exact .inl terminal; exact .inr ⟨a, b, d, e, pending, held, visible, pair.exchange ready, pair.exchange accepted⟩]
 
 /-- The final call and the local release observation are distinct. The
 saved successor is checked before the worker is asked to settle. -/
@@ -139,9 +147,8 @@ public theorem settled {call : Proposal} (pair : Paired c link)
   obtain ⟨g, _, _, _, verified, recovered, committed, a, b, d, e, read, history, held, retained,
     f, i, j, k, l, released, save, saved, before, reply, after, absent⟩ := Client.visit_settled ok
   obtain ⟨assignment, lookup, same⟩ := (WorkerDispatch.recover_iff ..).mp recovered
-  exact ⟨g, _, _, a, b, d, e, f, i, j, k, l, released, ⟨_, assignment, verified, lookup, same⟩,
-    pair.commit committed, read, pair.exchange history, held, pair.exchange retained,
-    save, saved, before, pair.exchange reply, after, absent⟩
+  exact ⟨g, _, _, a, b, d, e, f, i, j, k, l, released, ⟨_, assignment, verified, lookup, same⟩, pair.commit committed,
+    read, pair.exchange history, held, pair.exchange retained, save, saved, before, pair.exchange reply, after, absent⟩
 
 /-- Historical success projects a read after either commit prefix. There
 is no subsequent retain or settle exchange in this visit. -/
@@ -153,8 +160,8 @@ public theorem historical {call : Proposal} (pair : Paired c link)
       Exchange c link g .read (.historical r) a b ∧ c.held g b = .ok false d ∧
       c.saved g.handle r d = .ok (some successor) t ∧
       c.retained ⟨c.route, g.handle, .retain r⟩ r successor = true := by
-  obtain ⟨g, _, _, _, verified, recovered, committed, a, b, d, read, history, _, absent, saved,
-    valid⟩ := Client.visit_historical ok
+  obtain ⟨g, _, _, _, verified, recovered, committed, a, b, d, read, history, _, absent, saved, valid⟩ :=
+    Client.visit_historical ok
   obtain ⟨assignment, lookup, same⟩ := (WorkerDispatch.recover_iff ..).mp recovered
   exact ⟨g, _, _, a, b, d, ⟨_, assignment, verified, lookup, same⟩, pair.commit committed, read,
     pair.exchange history, absent, saved, valid⟩
@@ -217,10 +224,8 @@ public theorem hidden_commit {call : Proposal} {u a b d e : World}
     ∃ w x y, link e t q w x y ∧ Cut w q x x ∧ Cut w q x y ∧ c.route = w.route ∧
       ∃ z terminal, w.session.complete g.handle r z = .ok (some terminal) y ∧
         r = terminal.reference := by
-  obtain ⟨w, x, y, linked, served⟩ := applied
-  obtain ⟨before, after⟩ := cuts served
-  obtain ⟨same, _, _, _, _, z, _, terminal, _, _, _, _, complete, exact⟩ :=
-    Installed.accepted served
+  obtain ⟨w, x, y, linked, served⟩ := applied; obtain ⟨before, after⟩ := cuts served
+  obtain ⟨same, _, _, _, _, z, _, terminal, _, _, _, _, complete, exact⟩ := Installed.accepted served
   exact ⟨visit_missing original first claimant pending held dispatch ready missing,
     pair.exchange ready, w, x, y, linked, before, after, same, z, terminal, complete, exact⟩
 
@@ -237,11 +242,24 @@ public theorem recovered {call : Proposal} {u : World} {next : Scheduler} {a d e
     next.authority.read call.key d = .ok (.terminal (.succeeded r)) e := by
   obtain ⟨_, _, _, _, prior⟩ := first; obtain ⟨_, _, _, _, current⟩ := second
   have same : h.handle = g.handle := by rw [current, prior] at assignment ⊢; simp_all
-  obtain ⟨k, recorded⟩ := recorded
-  have key : h.handle.key = call.key := by rw [current]
-  rcases branch with known | ⟨_, _, _, _, pending, _⟩
-  · rw [key, recorded] at known; cases known; exact ⟨same, rfl, recorded⟩
-  · rw [key, recorded] at pending; cases pending
+  obtain ⟨k, recorded⟩ := recorded; have key : h.handle.key = call.key := by rw [current]
+  rcases branch with known | ⟨_, _, _, _, pending, _⟩ <;> rw [key, recorded] at *
+  · cases known; exact ⟨same, rfl, recorded⟩
+  · cases pending
+
+private theorem replay_prefix {call : Proposal} {u : World} {next : Scheduler} {a d e : World}
+    {h : Grant} {actual : ByteArray}
+    (first : Winner c call g s u) (winner : Winner next call h a d)
+    (branch : Commit next link h actual d e)
+    (kept : ∀ h d, Winner next call h a d →
+      h.handle.dispatch.assignment = g.handle.dispatch.assignment ∧
+      ∃ e, next.authority.read call.key d = .ok (.terminal (.succeeded r)) e) :
+    h.handle = g.handle ∧ actual = r ∧
+    next.authority.read call.key d = .ok (.terminal (.succeeded r)) e ∧ h.handle.key = call.key := by
+  obtain ⟨assignment, rec⟩ := kept h d winner
+  obtain ⟨same, rfl, known⟩ := recovered first winner branch assignment rec
+  obtain ⟨_, _, _, _, current⟩ := winner
+  exact ⟨same, rfl, known, by rw [current]⟩
 
 /-- A retry can use a replacement client. Keep the original winning
 assignment and exact decision at its first authority read. The later
@@ -262,10 +280,9 @@ public theorem replay {call : Proposal} {u : World} {next : Scheduler} {a b : Wo
       next.held h i = .ok false j ∧ next.saved h.handle r j = .ok (some successor) b ∧
       next.retained ⟨next.route, h.handle, .retain r⟩ r successor = true := by
   obtain ⟨h, d, e, f, i, j, winner, branch, read, exchange, absent, saved, valid⟩ := historical pair ok
-  obtain ⟨assignment, recorded⟩ := kept h d winner
-  obtain ⟨same, rfl, known⟩ := recovered first winner branch assignment recorded
-  have key : h.handle.key = call.key := by obtain ⟨_, _, _, _, current⟩ := winner; rw [current]
-  rw [key] at read; exact ⟨rfl, h, d, e, f, i, j, winner, same, known, read, exchange, by rw [scope, same], absent, saved, valid⟩
+  obtain ⟨same, rfl, known, key⟩ := replay_prefix first winner branch kept
+  rw [key] at read
+  exact ⟨rfl, h, d, e, f, i, j, winner, same, known, read, exchange, by rw [scope, same], absent, saved, valid⟩
 
 /-- A held retry reaches the same historical read and then conducts
 fresh handoff and settlement exchanges. The identity of any earlier
@@ -291,10 +308,7 @@ public theorem held_replay {call : Proposal} {u : World} {next : Scheduler} {a b
       next.authority.read call.key o = .ok (.terminal (.succeeded r)) p ∧ next.held h p = .ok false b := by
   obtain ⟨h, d, e, f, i, j, k, l, m, n, o, p, released, winner, branch, read, exchange, held,
     retained, save, saved, before, reply, after, absent⟩ := settled pair ok
-  obtain ⟨assignment, recorded⟩ := kept h d winner
-  obtain ⟨same, rfl, known⟩ := recovered first winner branch assignment recorded
-  have key : h.handle.key = call.key := by obtain ⟨_, _, _, _, current⟩ := winner; rw [current]
-  rw [key] at read before after
+  obtain ⟨same, rfl, known, key⟩ := replay_prefix first winner branch kept; rw [key] at read before after
   exact ⟨rfl, h, d, e, f, i, j, k, l, m, n, o, p, released, winner, same, known, read, exchange,
     by rw [scope, same], held, retained, save, saved, before, reply, after, absent⟩
 
@@ -321,3 +335,117 @@ public theorem distinct_read {other : ByteArray} (different : r ≠ other)
   rintro ⟨_, _, read, changed⟩; rw [read] at changed; cases changed; exact different rfl
 
 end Hydra.Controller.JointRealizationConsumer.Projection
+
+namespace Hydra.Controller.DurableQueue.HeldRound.Postgres
+
+open Hydra.Completion Hydra.Completion.ResourceReservedPostgres
+open Hydra.Completion.ResourceReservation (Limit)
+open Hydra.WP Std.WP
+
+/-- A page has the provider's exact order, comparison inputs, assignments
+and continuation, even if its final grant has since settled. -/
+public theorem read_ok (tx : Hydra.Sql.Postgres.Transaction) (role : Role) (pin : LedgerLineage)
+    (pool : String) (limits : Array Limit) (after : Option HeldPage.Cursor) (batch : Nat)
+    {s t rows cursor} (ok : read tx role pin pool limits after batch s = .ok (rows, cursor) t) :
+    ∃ originals, HeldPage.read tx pin pool limits role.first role.last after batch .ordinary s =
+      .ok (originals, cursor) t ∧ rows = originals.toArray.map (grant role pin) := by
+  apply Triple.of_ok ok; unfold read; set_option experimental.vcgen true in vcgen; grind
+
+namespace Cursor
+
+local notation "Tx" => Hydra.Sql.Postgres.Transaction
+
+variable {tx : Tx} {s : Scope} {u v : World}
+
+/-- The returned action compares exactly the read revision and marker. -/
+public theorem observed {cursor : WindowCursor} (ok : observe tx s u = .ok cursor v) :
+    ∃ sql reply revision, statement s = .ok sql ∧ tx sql true u = .ok reply v ∧
+      snapshot s reply = .ok (revision, cursor.after) ∧
+      cursor.advance = advance tx s revision cursor.after :=
+  PostgresCursor.observed (s := s.cursor) ok
+
+/-- Each returned Boolean requires its corresponding transaction reply. -/
+public theorem advanced {revision before next won}
+    (ok : advance tx s revision before next u = .ok won v) :
+    ∃ sql, update s revision before next = .ok sql ∧
+      tx sql false u = .ok (if won then "advanced" else "lost") v :=
+  PostgresCursor.advanced (s := s.cursor) ok
+
+/-- A dropped transaction reply is an error, including after commit. -/
+public theorem interrupted {revision before next sql err}
+    (formed : update s revision before next = .ok sql)
+    (failed : tx sql false u = .error err v) :
+    advance tx s revision before next u = .error err v :=
+  PostgresCursor.interrupted (s := s.cursor) formed failed
+
+section
+set_option experimental.vcgen true
+
+/-- The selected page uses the mode-pinned reader and the same bound
+on the last returned position. -/
+public theorem page_ok {high after batch rows marker}
+    (ok : page tx s high after batch u = .ok (rows, marker) v) :
+    high ≤ s.role.last ∧ ∃ original cursor,
+      HeldPage.read tx s.pin s.pool s.limits s.role.first high after batch s.mode u =
+        .ok (original, cursor) v ∧
+      rows = original.toArray.map (grant s.role s.pin) ∧
+      marker = cursor.map (fun c => token s c.position high) := by
+  apply Triple.of_ok ok; unfold page; vcgen
+  · grind
+  · rename_i hread heq hv; cases heq; cases hv; exact ⟨_, _, hread, rfl, rfl⟩
+
+/-- A nonempty resumed suffix returns directly, without reading a fresh
+maximum, including after the previous position ceases to be held. -/
+public theorem retained {batch text cursor rows marker}
+    (size : 0 < batch ∧ batch ≤ 1024) (saved : decode s text = .ok cursor)
+    (suffix : page tx s cursor.window.maximum (some cursor) batch u = .ok (rows, marker) v)
+    (present : rows.isEmpty = false) :
+    read tx s batch (some text) u = .ok (rows, marker) v := by
+  apply Triple.ok_of; unfold read
+  simp only [size.1, size.2, decide_true, Bool.true_and, ↓reduceIte]; vcgen <;> grind
+
+/-- A failed suffix cannot initiate a new round. -/
+public theorem failed_suffix {batch text cursor err}
+    (size : 0 < batch ∧ batch ≤ 1024) (saved : decode s text = .ok cursor)
+    (suffix : page tx s cursor.window.maximum (some cursor) batch u = .error err v) :
+    read tx s batch (some text) u = .error err v := by
+  unfold read; simp only [size.1, size.2, decide_true, Bool.true_and, ↓reduceIte]
+  erw [EIO.bind_of_ok _ (IO.ofExcept_ok_iff.mpr ⟨saved, rfl⟩), EIO.bind_of_error _ suffix]
+
+/-- Reopening retains this observer and the scoped suffix reader. -/
+public theorem opened {batch source}
+    (ok : openSource tx s batch u = .ok source v) :
+    source.observe = observe tx s ∧ source.read = read tx s batch ∧
+      ∃ initial, observe tx s u = .ok initial v := by
+  apply Triple.of_ok ok; unfold openSource; vcgen
+  all_goals subst_vars; first | rfl | exact ⟨_, by assumption⟩
+
+end
+
+/-- A marker-bearing consideration uses the observed predecessor in its
+acknowledged comparison. The read and write can be separated by visits
+and competing transactions. An empty round does not call the writer. -/
+public theorem considered {batch source visit verify once start stop}
+    (installed : openSource tx s batch u = .ok source v)
+    (ok : run source visit verify once start = .ok () stop) :
+    ∃ query reply revision before a rows marker b failed c d,
+      statement s = .ok query ∧ tx query true start = .ok reply a ∧
+      snapshot s reply = .ok (revision, before) ∧
+      read tx s batch before a = .ok (rows, marker) b ∧
+      consider visit rows b = .ok failed c ∧ verify c = .ok () d ∧
+      match marker with
+      | none => d = stop
+      | some next => ∃ (sql : String) (won : Bool), update s revision before next = .ok sql ∧
+          tx sql false d = .ok (if won then "advanced" else "lost") stop := by
+  obtain ⟨observer, reader, _⟩ := opened installed
+  obtain ⟨cursor, a, rows, marker, b, failed, c, d, seen, got, joined, checked, _, moved⟩ := run_ok source visit verify once ok
+  rw [observer] at seen; rw [reader] at got
+  obtain ⟨query, reply, revision, formed, sent, parsed, callback⟩ := observed seen
+  refine ⟨query, reply, revision, cursor.after, a, rows, marker, b, failed, c, d, formed, sent, parsed, got, joined, checked, ?_⟩
+  cases marker with
+  | none => exact moved
+  | some next => obtain ⟨won, result⟩ := moved; rw [callback] at result; obtain ⟨sql, h, ack⟩ := advanced result; exact ⟨sql, won, h, ack⟩
+
+end Cursor
+
+end Hydra.Controller.DurableQueue.HeldRound.Postgres

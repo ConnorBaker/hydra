@@ -1,9 +1,8 @@
 module
 
 public import HydraWeb.Jobsets.Remote
-public import HydraWebGatewayLaws.Jobsets.IetsDurableEvaluator
+public import HydraWebGatewayLaws.Jobsets.ShardReattachment
 public import HydraWebGatewayLaws.Jobsets.NamedQueue
-public import HydraWebGatewayLaws.Jobsets.NativeWorker
 public import HydraWebGatewayLaws.Jobsets.Notifications
 public import HydraCompletionPostgresLaws.Store
 import all HydraWeb.Jobsets.Remote.Stores

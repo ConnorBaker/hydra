@@ -255,7 +255,7 @@ The manual groups claims by the question they answer. The source tree groups cod
 * * Implementation — How does {bpref "grpc-snapshot-planner"}[gRPC carry the proposal]?
   * `implementations/grpc/` · `HydraPlacementRpc.Grpc`
 * * Conformance — Does {bpref "unary-placement-client"}[client success imply an accepted trace]?
-  * `implementations/grpc-laws/` · `HydraPlacementRpcLaws.Grpc.Unary`
+  * `implementations/grpc-laws/` · `HydraPlacementRpcLaws.Grpc`
 :::
 
 For example, the Lake package `hydra-lib-placement-rpc` exposes `Hydra.Scheduler.Grpc.nativeServer` through `HydraPlacementRpc.Grpc`. The entry point `services/scheduler/HydraSchedulerMain.lean` supplies first fit. `services/scheduler-highs/HydraSchedulerHighsMain.lean` supplies the {bpref "highs-snapshot-advice"}[HiGHS planner] from `implementations/highs/` to the same server. The {ref "admission-interface"}[grant authority] decides whether to reserve capacity.

@@ -1,8 +1,8 @@
 module
 
 public import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination
-public import HydraWebGatewayLaws.Jobsets.NativeAttribution.History
-public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Inventory
+public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
+public import HydraWebGatewayLaws.Jobsets.NativeAttribution
 public import HydraSystemLaws.Delivery.NativePublication
 public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.Remote

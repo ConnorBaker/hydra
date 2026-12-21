@@ -21,11 +21,8 @@ import all HydraDeliveryPostgres.NamedDelivery.Managed.PlacementSet
 import all HydraDeliveryPostgres.NamedDelivery.Managed.GroupIssue
 import all HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization
-public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Reconcile
 public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
-public import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Observation
 public import HydraQueuePostgresLaws.NamedRealizationConsumer
-public import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
 
 namespace Hydra.Controller.NamedDelivery.Postgres.Managed
 

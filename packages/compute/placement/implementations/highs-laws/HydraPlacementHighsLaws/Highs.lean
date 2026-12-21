@@ -28,10 +28,8 @@ private theorem columnValues_prefix {offers selected : Array Snapshot.Selection}
   cases ok
   refine ⟨objective, report, heading, body, rfl, eq_of_beq count, eq_of_beq header, ?_⟩
   split at start
-  · rename_i bound gap tail
-    split at start
-    · rename_i diagnostics
-      exact .inr ⟨bound, gap, by rw [start], Bool.and_eq_true _ _ |>.mp diagnostics⟩
+  · split at start
+    · exact .inr ⟨_, _, by rw [start], Bool.and_eq_true _ _ |>.mp ‹_›⟩
     · exact .inl start
   · exact .inl start
 
@@ -62,10 +60,8 @@ public theorem candidate_primal {s : Snapshot} {raw : String} {termination : Ter
     split at ok <;> try contradiction
     rename_i answer passed
     cases ok
-    obtain ⟨objective, report, heading, body, rfl, count, columns, layout⟩ :=
-      columnValues_prefix found
-    unfold checked at passed
-    dsimp only at passed
+    obtain ⟨_, _, _, _, rfl, count, columns, layout⟩ := columnValues_prefix found
+    unfold checked at passed; dsimp only at passed
     split at passed <;> cases passed
-    refine ⟨status, objective, report, heading, body, header, count, ?_, layout⟩
+    refine ⟨status, _, _, _, _, header, count, ?_, layout⟩
     simpa [Highs.columns, Array.size_flatMap] using columns

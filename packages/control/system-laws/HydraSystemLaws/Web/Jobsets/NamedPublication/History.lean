@@ -10,7 +10,6 @@ public import HydraSystemLaws.Delivery.NamedDelivery.Publication
 public import HydraSystemLaws.Delivery.NamedDelivery.Grpc
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraQueueSQLiteLaws.NamedEvaluationConsumer.Service
-public import HydraWebGatewayLaws.Jobsets.NativeAttribution.History
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 public import HydraWebGatewayLaws.Jobsets.ScheduledRead
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
@@ -26,9 +25,7 @@ import all HydraWeb.Jobsets.Verdict
 import all HydraWeb.Jobsets.Durable
 import all HydraJobsetApi.Service.Types
 import all Std.Http.Data.Body.Full
-import all HydraWebGatewayLaws.Http.ReadRecovery
 import all HydraWebGatewayLaws.Http.Endpoint
-import all HydraWebGatewayLaws.Jobsets.NativeAttribution.History
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 import all HydraWebGatewayLaws.Jobsets.ScheduledRead
 import all HydraAdmission.EvaluationEnrollment.Selection

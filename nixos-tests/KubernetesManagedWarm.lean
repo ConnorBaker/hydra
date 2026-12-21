@@ -12,7 +12,7 @@ import HydraQueue.DurableQueue.RequestRange
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraAdmission.EvaluationEnrollment
-import HydraQueuePostgresLaws.HeldRound
+import HydraQueuePostgresLaws.JointRealizationConsumer
 import HydraQueuePostgresLaws.NamedEvaluationConsumer
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedRealizationConsumer

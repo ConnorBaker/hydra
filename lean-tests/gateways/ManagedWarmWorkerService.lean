@@ -31,7 +31,6 @@ import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 import HydraElasticityPostgresLaws.Managed.Registration
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedRealizationConsumer
-import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
 import HydraQueuePostgresLaws.RegistrationAdmission
 
 /-! Drive the packaged warm worker and its detached entry over gRPC and

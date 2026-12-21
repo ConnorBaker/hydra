@@ -14,7 +14,7 @@ import HydraMetering.PhaseRecording
 import HydraMeteringLinux.SystemdTelemetry
 import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraMeteringLinuxLaws.SystemdTelemetry
-import HydraWebGatewayLaws.Jobsets.IetsDurableEvaluator
+import HydraWebGatewayLaws.Jobsets.ShardReattachment
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Web.Jobsets
