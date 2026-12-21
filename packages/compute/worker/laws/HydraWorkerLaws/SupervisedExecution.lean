@@ -1,7 +1,7 @@
 module
 
 public import HydraWorker.ExecutionAuthority.Core
-public import HydraAuthorityLaws.Execution.RoutedQuiescence
+public import HydraAuthorityLaws.ExecutionAdmission
 public import HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraFoundationProof.WP
 import all HydraWorker.ExecutionAuthority.Core

@@ -12,7 +12,7 @@ public import HydraFoundationProof.WP
 import HydraWorkerServerLaws.Grpc
 import all HydraNixExecution.NixExecutionBoundary.NamedExecution
 import all HydraAuthority.WorkerRecovery
-import all HydraAuthorityLaws.Execution.RoutedQuiescence
+import all HydraAuthorityLaws.ExecutionAdmission
 
 /-! Guarded success for named demand and joint multi-listener fence laws. -/
 

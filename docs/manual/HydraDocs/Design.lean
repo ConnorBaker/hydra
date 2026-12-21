@@ -7,12 +7,12 @@ import HydraFoundationProof.Demand
 import HydraStoreApi.Evaluation
 import HydraMetering.EvaluationCost
 import HydraMeteringLaws.EvaluationCost
-import HydraAuthorityLaws.JobsetObservation
+import HydraAuthorityLaws.Execution.Release
 import HydraStoreLaws.Execution.JointExecution
-import HydraAuthorityLaws.Execution.ObservationKeys
+import HydraAuthorityLaws.Execution.BackendSubstitution
 import HydraStoreApi.Publication
 import HydraAuthorityLaws.Execution.Service
-import HydraAuthorityLaws.StandingDemand
+import HydraAuthorityLaws.Execution.RequestResolution
 import HydraDocs.Diagrams.Shared
 import HydraDocs.Publishing.Formula
 import VersoBlueprint

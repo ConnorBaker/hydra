@@ -2,7 +2,7 @@ module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraAdmission.RemoteEvaluationWork.Quiescence
-public import HydraAuthorityLaws.Execution.RequestResolution.Retirement
+public import HydraAuthorityLaws.Execution.ExecutionAuthority
 public import HydraEvaluation.IetsInventoryProfile
 public import HydraEvaluation.ManagedIets.Descriptor
 public import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
@@ -12,7 +12,7 @@ import all HydraAdmission.RemoteEvaluationWork
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import all HydraAdmission.RemoteEvaluationWork.Quiescence
 import all HydraAuthorityLaws.Execution.RequestResolution
-import all HydraAuthorityLaws.Execution.RequestResolution.Retirement
+import all HydraAuthorityLaws.Execution.ExecutionAuthority
 import all HydraEvaluation.IetsInventoryProfile
 import all HydraEvaluation.IetsJournal.Reader
 import all HydraEvaluationApi.ExecutionEvidence

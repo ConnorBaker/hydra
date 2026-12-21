@@ -1,6 +1,6 @@
 module
 
-public import HydraAuthorityLaws.Configuration
+public import HydraAuthorityLaws.ExecutionAdmission
 public import HydraEvaluationSession.Protocol.EvaluationStart
 public import HydraEvaluationSession.Protocol.EvaluationSweeps
 public import HydraEvaluationLaws.Prelaunch

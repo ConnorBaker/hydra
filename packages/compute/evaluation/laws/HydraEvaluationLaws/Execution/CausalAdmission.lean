@@ -1,10 +1,10 @@
 module
 
-public import HydraAuthorityLaws.Execution.PrefixService
+public import HydraAuthorityLaws.Execution.SchedulerProgress
 public import HydraAuthorityLaws.Execution.GrantAuthorization
 public import HydraEvaluationLaws.MembershipHistory
 public import HydraEvaluationLaws.ReportReordering
-import all HydraAuthorityLaws.Execution.PrefixService
+import all HydraAuthorityLaws.Execution.SchedulerProgress
 import all HydraAuthorityLaws.Execution.GrantAuthorization
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.Capacity
@@ -12,7 +12,6 @@ import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.Reservation
 import all HydraCompletionApi.ReservedGrant
 import all HydraAuthority.GrantProposal
-import all HydraAuthorityLaws.Execution.SchedulerProgress
 import all HydraIngestion.EvaluationIngestion
 import all HydraEvaluationLaws.MembershipHistory
 import all HydraEvaluationLaws.ReportReordering

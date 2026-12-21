@@ -6,7 +6,7 @@ import HydraCompletionSQLite.Reserved
 import Std.Sync.Mutex
 import HydraTransport.Grpc.Connection
 import HydraPlacementRpcLaws.Grpc
-import HydraAdmissionLaws.PreparedGrant
+import HydraAdmissionLaws.LiveAdmission
 
 open Hydra.Transport.Grpc (UnaryChannel)
 

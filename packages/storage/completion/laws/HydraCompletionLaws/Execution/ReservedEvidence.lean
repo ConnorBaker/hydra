@@ -3,7 +3,7 @@ module
 public import HydraCompletionApi.EvidencedCompletion
 public import HydraCompletionApi.ReservedGrant
 import all HydraCompletionApi.AuthorizedCompletion
-import HydraAuthorityLaws.Execution.AuthorizedCompletion
+import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.EvidencedCompletion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.ReservedGrant

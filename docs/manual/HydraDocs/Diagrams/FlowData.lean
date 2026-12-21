@@ -4,7 +4,7 @@ import HydraEvaluationLaws.Execution.CausalAdmission
 import HydraCompletionApi.GrantRecovery
 import HydraAuthorityLaws.Execution.GrantRecovery
 import HydraEvaluationLaws.Execution.JobPublication
-import HydraAuthorityLaws.StandingDemand
+import HydraAuthorityLaws.Execution.RequestResolution
 import HydraSystemLaws.Execution.Denotation
 
 /-! How to read the evidence for one selected job. The order of the

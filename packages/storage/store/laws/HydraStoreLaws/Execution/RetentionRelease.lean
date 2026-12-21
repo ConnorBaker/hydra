@@ -1,6 +1,6 @@
 module
 
-public import HydraAuthorityLaws.Execution.StandingPolicy
+public import HydraAuthorityLaws.Execution.RequestResolution
 public import HydraCompletionApi.ManagedRetention
 public import HydraStoreApi.Availability
 public import HydraStoreApi.Publication

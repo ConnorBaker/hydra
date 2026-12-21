@@ -17,7 +17,7 @@ meta import HydraAdmission.Recoverable
 meta import HydraAdmissionSQLite.GrantProposalJournal
 meta import HydraEvaluationNixCache.IetsJournal
 meta import HydraEvaluationSQLite.Journal
-public import HydraAdmissionLaws.AdmissionLoop
+public import HydraAdmissionLaws.LiveAdmission
 
 open Hydra Hydra.Completion
 

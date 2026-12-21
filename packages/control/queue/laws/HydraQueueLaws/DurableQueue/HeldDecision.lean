@@ -5,7 +5,6 @@ public import HydraSemantics.KeysetScan
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
 public import HydraAuthorityLaws.Execution.GrantRecovery
-public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 
 /-! Held pages and service of a remembered dispatch. The time index
 counts winning scan calls. The supplied cuts and projected rows must

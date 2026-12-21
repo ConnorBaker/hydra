@@ -1,4 +1,4 @@
-import HydraAdmissionLaws.SharedSubscribers
+import HydraAdmissionLaws.LiveAdmission
 import HydraEvaluationLaws.Execution.JobPublication.Reads
 import HydraSystemLaws.Store.PublicationRefinement.Joint
 import HydraSystemLaws.Web.Jobsets.NativeAttribution.Destination
@@ -13,16 +13,15 @@ import HydraRegistryShardSQLite.Delegation
 import HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement
 import HydraSystemLaws.Execution.Denotation
 import HydraEvaluationLaws.Execution.CausalAdmission
-import HydraAuthorityLaws.CompletionFailover
-import HydraAuthorityLaws.CompletionJournal
-import HydraAuthorityLaws.DispatchDiscovery
+import HydraAuthorityLaws.Execution.BackendSubstitution
+import HydraAuthorityLaws.Execution.GrantRecovery
+import HydraAuthorityLaws.Execution.Service
 import HydraAuthorityLaws.Execution.ConcurrentGrants
 import HydraIngestion.EvaluationFailover
 import HydraEvaluationLaws.Execution.ShardReportIdentity
 import HydraAuthorityLaws.Execution.ExecutionAuthority
-import HydraAuthorityLaws.Execution.ExecutionSettlement
 import HydraAuthorityLaws.Execution.GrantAuthorization
-import HydraAuthorityLaws.JobsetRun
+import HydraAuthorityLaws.Execution.RequestResolution
 import HydraStoreLaws.Execution.JointExecution
 import HydraPlacementLaws.Execution.PlacementAuthority
 import HydraEvaluationLaws.Prelaunch
@@ -35,8 +34,6 @@ import HydraEvaluationLaws.Execution.PublishedRelease
 import HydraStoreLaws.Realization
 import HydraRegistryLaws.Execution.ReleasePolicy
 import HydraRegistryLaws.Execution.ReleaseValidator
-import HydraAuthorityLaws.Execution.RequestResolution.Refinement
-import HydraAuthorityLaws.Execution.RequestResolution.Retirement
 import HydraNixExecutionLaws.NixExecutionBoundary.Service
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
@@ -48,11 +45,9 @@ import HydraFoundationProof.Demand
 import HydraSemantics.TwoStageLedger
 import HydraSemantics.KeysetScan
 import HydraCompletionLaws.Capacity
-import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import HydraAuthorityLaws.ExecutionAdmission
 import HydraRegistryLaws.Execution.RealizationRegistration
 import HydraCompletionLaws.Execution.ReservedEvidence
-import HydraAuthorityLaws.Execution.SuccessfulDispatch
 import HydraEvaluationLaws.ReportReordering
 import HydraEvaluationLaws.Execution.SharedAdmission
 import HydraAuthorityLaws.Execution.StandingObligation
@@ -72,7 +67,6 @@ import HydraPlacement.BudgetSelection
 import HydraPlacementLaws.BudgetSelection
 import HydraSystemLaws.Placement.Pause
 import HydraMeteringLaws.PhaseAccounting
-import HydraAuthorityLaws.Configuration
 import HydraDocs.Diagrams.Identity
 import VersoBlueprint
 import VersoManual

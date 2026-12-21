@@ -5,7 +5,7 @@ public import HydraSemantics.FencedCell
 public import Mathlib.Data.List.Perm.Basic
 public import HydraSystemLaws.Execution.Promotion.PartitionFence
 import all HydraCompletionPromotion.Coordinator
-import all HydraAuthorityLaws.AuthorityHandoff
+import all HydraAuthorityLaws.Execution.GrantAuthorization
 import all HydraCompletionLaws.PromotionRoute
 import all HydraSystemLaws.Execution.Promotion.PartitionFence
 import Mathlib.Data.List.Infix

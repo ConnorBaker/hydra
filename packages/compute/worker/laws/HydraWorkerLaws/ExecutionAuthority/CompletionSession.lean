@@ -5,7 +5,6 @@ public import HydraWorker.ExecutionAuthority.CompletionHistory
 public import HydraAuthoritySession.Execution.Protocol.CompletionSession
 public import HydraCompletionApi.Execution
 public import HydraAuthorityLaws.Execution.GrantRecovery
-public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 public import HydraWorkerLaws.ExecutionAuthority.Observation
 public import HydraWorkerLaws.Protocol.NamedAuthority
 public import HydraFoundationProof.WP

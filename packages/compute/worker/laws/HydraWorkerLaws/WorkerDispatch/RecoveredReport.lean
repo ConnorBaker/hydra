@@ -6,9 +6,8 @@ public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 public import HydraCompletionApi.ResourceReservation
 public import HydraCompletionApi.ReservedEvidence
-public import HydraAuthorityLaws.Execution.ExecutionSettlement
+public import HydraAuthorityLaws.Execution.ExecutionAuthority
 public import HydraAuthorityLaws.Execution.GrantRecovery
-public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 public import HydraFoundationProof.WP
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraCompletionApi.Reserved

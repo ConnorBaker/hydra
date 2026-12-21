@@ -5,7 +5,7 @@ public import HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraAuthorityLaws.Execution.ExecutionAuthority
 public import HydraFoundationProof.WP
 import all HydraWorkerLaws.SupervisedExecution
-import all HydraAuthorityLaws.Execution.RoutedQuiescence
+import all HydraAuthorityLaws.ExecutionAdmission
 import all HydraAuthority.WorkerRecovery
 import all HydraAuthority.WorkerExecution
 import all HydraCompletionApi.Capacity

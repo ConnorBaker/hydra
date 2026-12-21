@@ -4,7 +4,7 @@ public import HydraQueue.NamedEvaluationConsumer
 public import HydraQueue.NamedEvaluationConsumer.JoinedRetry
 public import HydraQueue.NamedEvaluationConsumer.JoinedRetry.Apply
 public import HydraAdmission.RemoteEvaluationWork.Quiescence
-public import HydraAuthorityLaws.Execution.RequestResolution.Retirement
+public import HydraAuthorityLaws.Execution.ExecutionAuthority
 public import HydraFoundation.Config
 public import HydraNixApi.ExecutionPolicy
 public import Cslib.Foundations.Control.Monad.IsMonadHom

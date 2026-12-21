@@ -8,7 +8,7 @@ public import HydraAdmission.AdmissionLoop
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraWorker.LaunchDescriptor.Core
 public import HydraFoundationProof.WP
-public import HydraAdmissionLaws.AdmissionLoop
+public import HydraAdmissionLaws.LiveAdmission
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 import all HydraNixExecution.LaunchScope

@@ -2,7 +2,7 @@ module
 
 public import HydraAdmission.LiveAdmission.Placement
 public import HydraAdmissionLaws.LiveAdmission
-public import HydraAuthorityLaws.Execution.SuccessfulDispatch
+public import HydraAuthorityLaws.Execution.ExecutionAuthority
 public import HydraCompletionApi.AuthorizedCompletion
 public import HydraFoundation.Hex
 public import HydraFoundationProof.WP
@@ -14,7 +14,7 @@ public import HydraQueueRpcLaws.BuildIngress
 public import HydraQueueSQLite.BuildIngress
 public import HydraRegistryLaws.Protocol.ReportMaterialization
 public import HydraWorker.ExecutionAuthority.CompletionHistory
-import all HydraAuthorityLaws.Execution.SuccessfulDispatch
+import all HydraAuthorityLaws.Execution.ExecutionAuthority
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionSQLite.ResourceReserved

@@ -1,10 +1,10 @@
 module
 
 public import HydraAuthorityLaws.Execution.Release
-public import HydraAuthorityLaws.StandingDemand
+public import HydraAuthorityLaws.Execution.RequestResolution
 public import HydraEvaluationLaws.Execution.JobPublication
 import all HydraAuthorityLaws.Execution.Release
-import all HydraAuthorityLaws.StandingDemand
+import all HydraAuthorityLaws.Execution.RequestResolution
 import all HydraEvaluationLaws.Execution.JobPublication
 import all HydraEvaluationLaws.MembershipHistory
 import all HydraStoreApi.AddressedClosure

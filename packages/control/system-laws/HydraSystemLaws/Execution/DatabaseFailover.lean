@@ -3,9 +3,9 @@ module
 public import HydraCompletionLaws.Execution.Persistence
 public import HydraCompletionLaws.PromotionRoute
 import all HydraCompletionLaws.Execution.Persistence
-import all HydraAuthorityLaws.Execution.InvocationHistory
+import all HydraAuthorityLaws.Execution.ConcurrentGrants
 import all HydraCompletionApi.Completion
-import all HydraAuthorityLaws.AuthorityHandoff
+import all HydraAuthorityLaws.Execution.GrantAuthorization
 import all HydraAuthority.AuthorityPromotion
 import HydraSemantics.FencedCell
 

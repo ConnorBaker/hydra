@@ -1,8 +1,8 @@
 module
 
-public import HydraAuthorityLaws.AuthorityHandoff
+public import HydraAuthorityLaws.Execution.GrantAuthorization
 public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
-import all HydraAuthorityLaws.AuthorityHandoff
+import all HydraAuthorityLaws.Execution.GrantAuthorization
 import all HydraCompletionApi.EvidencedCompletion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion

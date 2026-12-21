@@ -4,7 +4,7 @@ public import HydraEvaluationLaws.Execution.ShardAuthority
 public import HydraIngestion.EvaluationFailover
 public import HydraAuthorityLaws.Execution.GrantAuthorization
 public import HydraAuthority.InvocationNamespace
-public import HydraAuthorityLaws.StandingDemand
+public import HydraAuthorityLaws.Execution.RequestResolution
 public import HydraAuthority.WorkerRecovery
 public import HydraAuthority.AuthorityPromotion
 public import Mathlib.Logic.Relation
@@ -18,7 +18,7 @@ import all HydraCompletionApi.Reservation
 import all HydraAuthority.WorkerExecution
 import all HydraIngestion.ReportDelivery
 import all HydraIngestion.ReportStream
-import all HydraAuthorityLaws.StandingDemand
+import all HydraAuthorityLaws.Execution.RequestResolution
 
 /-!
 # Citations from replacement shards

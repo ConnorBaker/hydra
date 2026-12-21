@@ -176,9 +176,7 @@ import HydraPlanningSystemdLaws.SystemdBaseline
 import HydraWorkerLaws.ExecutionAuthority.Observation
 import HydraWorkerLaws.Protocol.NamedAuthority
 import HydraWorkerServerLaws.Grpc
-import HydraAdmissionLaws.AdmissionLoop
 import HydraAdmissionLaws.LiveAdmission
-import HydraAdmissionLaws.SweepWake
 import HydraElasticityLaws.WarmPool.Host
 import HydraElasticityPostgresLaws.Managed.Registration
 import HydraElasticitySystemdLaws.WarmPool

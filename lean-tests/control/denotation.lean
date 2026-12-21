@@ -18,15 +18,12 @@ import HydraPlacementApi.Snapshot.Basic
 import HydraAdmission.AdmissionLoop
 import HydraQueueRpcLaws.BuildIngress
 import HydraRegistryLaws.ReconciliationTrace
-import HydraRegistryLaws.ReconciliationTrace
 import HydraSystemLaws.Execution.Denotation
 import Cslib.Languages.Mech.Choreography.Basic
-import HydraPlacement.Placement
 import Std.Sync.Mutex
 meta import HydraRegistryLaws.ReconciliationTrace
-meta import HydraRegistryLaws.ReconciliationTrace
 meta import HydraPlacement.Placement
-public import HydraAdmissionLaws.AdmissionLoop
+import HydraAdmissionLaws.LiveAdmission
 
 open Hydra
 

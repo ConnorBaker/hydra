@@ -1,6 +1,6 @@
 module
 
-public import HydraAuthorityLaws.Execution.RequestResolution.Refinement
+public import HydraAuthorityLaws.Execution.RequestResolution
 public import HydraWebLocalLaws.Jobsets.DirectProfile
 public import HydraWebGatewayLaws.Jobsets.SharedResult
 public import HydraWeb.Jobsets.Remote

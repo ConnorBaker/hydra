@@ -18,7 +18,6 @@ import all HydraWorker.NamedAuthority
 import all HydraWorker.NamedAuthority.Completion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
-import HydraAuthorityLaws.Execution.AuthorizedCompletion
 import all HydraCompletionApi.Completion
 import all HydraCompletionApi.Reserved
 import all HydraCompletionLaws.Execution.Persistence

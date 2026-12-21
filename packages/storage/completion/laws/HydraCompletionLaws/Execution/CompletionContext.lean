@@ -4,7 +4,6 @@ public import HydraCompletionApi.Store
 public import HydraAuthorityLaws.Execution.BackendSubstitution
 public import HydraCompletionLaws.Execution.Persistence
 import all HydraAuthorityLaws.Execution.BackendSubstitution
-import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
 import all HydraCompletionLaws.Execution.Persistence
 import all HydraCompletionApi.Completion

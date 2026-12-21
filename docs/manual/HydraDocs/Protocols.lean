@@ -1,6 +1,6 @@
 import HydraWorkerSession.Protocol.WorkerControl.Joint
 import HydraDeliveryLaws.Protocol.NamedDelivery
-import HydraAdmissionLaws.ReservationGrantTrace
+import HydraAdmissionLaws.LiveAdmission
 import Cslib.Languages.Mech.Choreography.Basic
 import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
@@ -32,7 +32,7 @@ import HydraEvaluationLaws.Execution.CausalAdmission
 import HydraAuthoritySession.Execution.Protocol.CompletionRecovery
 import HydraCompletionLaws.Execution.Persistence
 import HydraAuthoritySession.Execution.Protocol.CompletionSession
-import HydraAuthorityLaws.Execution.SuccessfulDispatch
+import HydraAuthorityLaws.Execution.ExecutionAuthority
 import HydraSessions.Dialogue
 import HydraSessions.Discovery
 import HydraSessions.DiscoveryProjection

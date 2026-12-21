@@ -1,11 +1,11 @@
 module
 
 public import HydraCompletionLaws.RecoverableRows
-public import HydraAuthorityLaws.AuthorityHandoff
+public import HydraAuthorityLaws.Execution.GrantAuthorization
 public import HydraAuthority.CompletionJournal
-import all HydraAuthorityLaws.AuthorityHandoff
+import all HydraAuthorityLaws.Execution.GrantAuthorization
 import all HydraAuthority.CompletionJournal
-import HydraAuthorityLaws.CompletionJournal
+import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionLaws.RecoverableRows

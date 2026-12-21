@@ -4,7 +4,7 @@ public import HydraWeb.Jobsets.ShardConfig
 public import HydraWeb.Jobsets.IetsDurableEvaluator
 public import HydraWeb.Jobsets.NativeWorker
 public import HydraEvaluationLaws.Remote.Poll
-public import HydraAuthorityLaws.Execution.AuthorizedCompletion
+public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraAdmissionLaws.LiveAdmission

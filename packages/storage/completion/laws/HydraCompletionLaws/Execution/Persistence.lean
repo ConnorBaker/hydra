@@ -1,17 +1,15 @@
 module
 
-public import HydraAuthorityLaws.Execution.InvocationHistory
+public import HydraAuthorityLaws.Execution.ConcurrentGrants
 public import HydraCompletionLaws.RecoverableRows
 public import HydraAuthoritySession.Execution.Protocol.CompletionRecovery
-import HydraAuthorityLaws.Execution.AuthorizedCompletion
+import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionLaws.RecoverableRows
 import all HydraAuthority.CompletionJournal
-import HydraAuthorityLaws.CompletionJournal
 import all HydraCompletionApi.GrantRecovery
 import all HydraAuthority.AuthorityPromotion
 import all HydraCompletionApi.Completion
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
-import all HydraAuthorityLaws.Execution.InvocationHistory
 
 /-!
 # Persistence of caller observations

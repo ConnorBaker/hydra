@@ -3,7 +3,7 @@ import HydraCompletionSQLite.History
 import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.Store
 import HydraCompletionLaws.Execution.CompletionContext
-import HydraAdmissionLaws.Registry.DecisionRecovery.Guarded
+import HydraAdmissionLaws.Registry.DecisionRecovery
 import HydraCompletionPostgresLaws.Store
 import HydraCompletionSQLiteLaws.Store
 import HydraFoundationProof.WP

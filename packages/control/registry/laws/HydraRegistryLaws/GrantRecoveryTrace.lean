@@ -1,19 +1,15 @@
 module
-import HydraAdmissionLaws.ReservationGrantTrace
 public import HydraAdmission.LiveAdmission
 public import HydraAdmissionLaws.LiveAdmission
-public import HydraAdmissionLaws.PreparedGrant
-public import HydraAuthorityLaws.CompletionJournal
-public import HydraAuthorityLaws.Execution.ConcurrentGrants
 public import HydraAuthorityLaws.Execution.GrantRecovery
-public import HydraAuthorityLaws.Execution.InvocationHistory
+public import HydraAuthorityLaws.Execution.ConcurrentGrants
 public import HydraAuthoritySession.Protocol.ReservationGrant
 public import HydraFoundationProof.WP
 import all HydraAdmission.LiveAdmission
 import all HydraAdmission.PreparedGrant
 import all HydraAdmission.ReservationGrantTrace
 import all HydraAuthority.CompletionJournal
-import all HydraAuthorityLaws.Execution.InvocationHistory
+import all HydraAuthorityLaws.Execution.ConcurrentGrants
 import all HydraAuthoritySession.Protocol.ReservationGrant
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery

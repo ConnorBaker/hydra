@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.SharedSubscribers
-public import HydraAdmissionLaws.SharedSubscribers
+public import HydraAdmissionLaws.LiveAdmission
 public import HydraAdmissionSQLite.SubscriberController
 public import HydraAdmissionSQLite.Subscribers
 public import HydraAuthority.SharedAdmission

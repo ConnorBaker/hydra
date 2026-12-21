@@ -6,7 +6,7 @@ public import HydraWebGatewayLaws.Jobsets.SQLiteLoopback
 public import HydraWebGatewayLaws.Jobsets.ReadObservation
 public import HydraRegistryRpcLaws.JobsetRunRegistry.History
 public import HydraRegistryStorageLaws.JobsetTransfer
-public import HydraAuthorityLaws.Execution.ExecutionSettlement
+public import HydraAuthorityLaws.Execution.ExecutionAuthority
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import all HydraWeb.Jobsets.EvaluationAdmission
 

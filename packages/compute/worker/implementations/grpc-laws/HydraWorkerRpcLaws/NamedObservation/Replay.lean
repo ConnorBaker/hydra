@@ -1,7 +1,7 @@
 module
 
 public import HydraWorkerRpc.NamedObservation
-public import HydraAuthorityLaws.Execution.SuccessfulDispatch
+public import HydraAuthorityLaws.Execution.ExecutionAuthority
 import all HydraWorkerRpc.NamedObservation
 
 namespace Hydra.Agent.NamedObservation

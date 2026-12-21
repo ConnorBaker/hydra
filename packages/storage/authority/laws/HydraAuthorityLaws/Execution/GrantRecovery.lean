@@ -1,20 +1,194 @@
 module
 
+public import HydraCompletionApi.AuthorizedCompletion
 public import HydraCompletionApi.GrantRecovery
+public import HydraAuthority.CompletionJournal
+public import HydraSemantics.FencedCell
 public import HydraSemantics.WithReceipts
 public import HydraSemantics.TwoStageLedger
 public import Mathlib.Logic.Relation
-import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
+import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.Completion
+import all HydraAuthority.CompletionJournal
 
 /-!
-# Recoverable grant laws
+# Recoverable grant and authorized completion laws
 
-Receipt-preservation, step-transition, recovery, and superseded-attempt laws for
-recoverable assignment grants, expressed via `WithReceipts.Hom` and
-`TwoStageLedger.Journal`.
+Authority replacement, replay, step-transition, recovery, journal failover, and
+superseded-attempt laws for authorized completion and recoverable grants.
 -/
+
+namespace Hydra.Completion.Authorized.State
+
+/-- The empty state denotes the empty completion history. -/
+public theorem history_empty : empty.history = History.empty :=
+  funext fun _ => rfl
+
+/-- The first terminal commit requires precisely the pending assignment's authority. -/
+public theorem resolve_commits_iff (state : State) (key : Key) (assignment : Assignment)
+    (outcome : Outcome) :
+    (state.resolve key assignment outcome).1 = .committed ↔
+      state key = .pending (some assignment) := by
+  cases atKey : state key with
+  | unknown => simp [resolve, atKey]
+  | pending current =>
+    by_cases eq : some assignment = current <;> simp [resolve, atKey, eq, Ne.symm]
+  | terminal assigned recorded =>
+    by_cases eq : assignment = assigned <;> by_cases same : outcome = recorded <;>
+      simp [resolve, atKey, eq, same]
+
+/-- A recorded decision recognizes exact replay and detects changed outcomes. -/
+public theorem resolve_recorded (state : State) (key : Key) (assignment : Assignment)
+    (recorded outcome : Outcome) (terminal : state key = .terminal assignment recorded) :
+    state.resolve key assignment outcome =
+      (if outcome = recorded then .alreadyCommitted else .conflict, state) := by
+  simp [resolve, terminal]
+
+/-- After a replacement, the previous assignment cannot commit a first outcome. -/
+public theorem stale_after_replacement (state : State) (key : Key) (assignment : Assignment)
+    (current : state key = .pending (some assignment)) (outcome : Outcome) :
+    let replacement := (state.assign key (some assignment)).2
+    replacement.resolve key assignment outcome = (.stale, replacement) := by
+  simp [resolve, (assign_successor state key assignment current).2]
+
+/-- Projecting away authority too early allows the superseded attempt to commit.
+The race applies to a known pending assignment even without any publication. -/
+public theorem unguarded_history_after_takeover (state : State) (key : Key) (assignment : Assignment)
+    (current : state key = .pending (some assignment)) (outcome : Outcome) :
+    let replacement := (state.assign key (some assignment)).2
+    (replacement.history.resolve key outcome).1 = .committed ∧
+      replacement.resolve key assignment outcome = (.stale, replacement) :=
+  ⟨(History.resolve_commits _ key outcome (by
+    simp [history, History.read, (assign_successor state key assignment current).2, Entry.observe])).1,
+    stale_after_replacement state key assignment current outcome⟩
+
+open Hydra.Semantics
+
+/-- Reservation, assignment, and resolution are the transitions of this state. -/
+public inductive Step : State → State → Prop where
+  | reserve (state : State) (key : Key) : Step state (state.reserve key)
+  | assign (state : State) (key : Key) (expected : Option Assignment) :
+    Step state (state.assign key expected).2
+  | resolve (state : State) (key : Key) (assignment : Assignment) (outcome : Outcome) :
+    Step state (state.resolve key assignment outcome).2
+
+public theorem Step.assignmentCount_le {before after : State} (step : Step before after)
+    (key : Key) : assignmentCount before key ≤ assignmentCount after key := by
+  cases step with
+  | reserve target =>
+    cases atKey : before target <;> by_cases same : key = target <;>
+      simp [State.reserve, atKey, same, assignmentCount, Entry.assignment, Function.update_of_ne]
+  | assign target expected =>
+    unfold State.assign; split
+    · rename_i current _; split
+      · by_cases same : key = target
+        · subst target; cases current <;> simp [assignmentCount, ‹_›, Entry.assignment]
+        · simp [assignmentCount, Function.update_of_ne same]
+      · exact Nat.le_refl _
+    · exact Nat.le_refl _
+  | resolve target assignment outcome =>
+    cases atKey : before target <;> simp [State.resolve, atKey]
+    · split
+      · rename_i cur h; subst cur
+        by_cases same : key = target <;>
+          simp [assignmentCount, atKey, same, Function.update_of_ne, Entry.assignment]
+      · exact Nat.le_refl _
+    · split <;> exact Nat.le_refl _
+
+/-- Assignment authority for one generation embeds into `FencedHom` via `assignmentCount`. -/
+@[expose] public def assignmentHom (key : Key) : FencedCell.FencedHom State where
+  epoch s := assignmentCount s key
+  step := Step
+  mono step := step.assignmentCount_le key
+
+/-- Every finite authority history preserves or advances the assignment count of each generation. -/
+public theorem assignmentCount_le_of_steps {before after : State}
+    (steps : Relation.ReflTransGen Step before after) (key : Key) :
+    assignmentCount before key ≤ assignmentCount after key :=
+  (assignmentHom key).epoch_le_of_steps steps
+
+/-- A superseded assignment stays stale through every later finite history for
+the same generation, including when the later assignment has committed. -/
+public theorem stale_through_steps {before after : State}
+    (steps : Relation.ReflTransGen Step before after) (key : Key) {previous current : Assignment}
+    (assigned : (before key).assignment = some current) (superseded : previous < current)
+    (outcome : Outcome) : after.resolve key previous outcome = (.stale, after) := by
+  have bound := (assignmentHom key).lt_of_handoff
+    (show previous.succ < assignmentCount before key by simp [assignmentCount, assigned, Nat.succ_lt_succ superseded]) steps
+  cases recorded : (after key).assignment with
+  | none => simp [assignmentHom, assignmentCount, recorded] at bound
+  | some latest =>
+    simp only [assignmentHom, assignmentCount, recorded] at bound
+    exact resolve_stale after key previous outcome (fun unk => by simp [unk, Entry.assignment] at recorded)
+      (by simpa [recorded] using Nat.ne_of_lt (Nat.lt_of_succ_lt_succ bound))
+
+/-- Every finite authority history preserves all caller-observable terminal decisions. -/
+public theorem decisions_subset_steps {before after : State}
+    (steps : Relation.ReflTransGen Step before after) :
+    before.history.decisions ⊆ after.history.decisions := by
+  induction steps with
+  | refl => exact Set.Subset.rfl
+  | @tail b _ prev step ih =>
+    refine ih.trans ?_
+    cases step with
+    | reserve key => rw [history_reserve]; exact History.decisions_subset_reserve _ key
+    | assign => rw [history_assign]
+    | resolve key assignment outcome =>
+      have h := congrArg Prod.snd (resolve_history b key assignment outcome)
+      dsimp only at h; split at h <;> rw [h]
+      exact History.decisions_subset_resolve _ key outcome
+
+/-- Project terminal decisions to a `WithReceipts.Map`. -/
+@[expose] public def receipts (state : State) : WithReceipts.Map Key Assignment Outcome :=
+  fun key => match state key with
+    | .terminal assignment outcome => some ⟨assignment, outcome⟩
+    | _ => none
+
+private theorem receipts_update {s : State} {key : Key} (target : Key) {rec entry}
+    (h : receipts s key = some rec) (nt : ∀ a o, s target ≠ .terminal a o) :
+    receipts (Function.update s target entry) key = some rec := by
+  have diff : key ≠ target := by
+    rintro rfl
+    cases atK : s key <;> simp [receipts, atK] at h
+    exact nt _ _ atK
+  simpa [receipts, Function.update_of_ne diff] using h
+
+/-- The authorized completion state machine preserves every recorded terminal receipt. -/
+@[expose] public def receiptsHom : WithReceipts.Hom State Key Assignment Outcome where
+  records := receipts
+  step := Step
+  preserves {before after} step key rec h := by
+    cases step with
+    | reserve target =>
+      cases atTarget : before target <;> simp [reserve, atTarget] at h ⊢ <;>
+        first | exact h | exact receipts_update target h (by simp [atTarget])
+    | assign target expected =>
+      cases atTarget : before target <;> simp [assign, atTarget] at h ⊢ <;>
+        first | exact h | (split <;> first | exact h | exact receipts_update target h (by simp [atTarget]))
+    | resolve target assignment outcome =>
+      cases atTarget : before target <;> simp [resolve, atTarget] at h ⊢ <;>
+        first | exact h |
+          (split <;> (try split) <;> first | exact h | exact receipts_update target h (by simp [atTarget]))
+
+/-- Every finite history preserves all previously committed terminal receipts. -/
+public theorem receipts_preserves_steps {before after : State}
+    (steps : Relation.ReflTransGen Step before after) :
+    WithReceipts.Preserves before.receipts after.receipts :=
+  receiptsHom.preserves_steps steps
+
+/-- A recorded terminal assignment and outcome survive any finite sequence of steps. -/
+public theorem terminal_survives_steps {before after : State}
+    (steps : Relation.ReflTransGen Step before after) {key : Key}
+    {assignment : Assignment} {outcome : Outcome}
+    (recorded : before key = .terminal assignment outcome) :
+    after key = .terminal assignment outcome := by
+  have h' := receiptsHom.record_survives_steps steps (show before.receipts key = some ⟨assignment, outcome⟩ by simp [receipts, recorded])
+  change after.receipts key = some ⟨assignment, outcome⟩ at h'
+  cases atKey : after key <;> simp [receipts, atKey] at h'
+  obtain ⟨rfl, rfl⟩ := h'; rfl
+
+end Hydra.Completion.Authorized.State
 
 namespace Hydra.Completion.GrantRecovery.State
 
@@ -46,21 +220,15 @@ public theorem pending_dispatch_occurred (state : State OperationId Claimant Des
     (dispatch : Dispatch OperationId Claimant Descriptor)
     (pending : state.pendingDispatch key = some dispatch) :
     (key, dispatch.operation) ∈ state.occurrences := by
-  unfold pendingDispatch at pending
-  split at pending <;> try contradiction
-  split at pending <;> try contradiction
-  cases pending
-  rename_i assignment operation record entry current _
-  unfold currentRecord at current
-  cases hlatest : state.latest key with
-  | none => simp [hlatest] at current
-  | some op =>
-    cases hrec : state.records (key, op) with
-    | none => simp [hlatest, hrec] at current
-    | some r =>
-      simp [hlatest, hrec] at current
-      obtain ⟨rfl, rfl⟩ := current
-      exact ⟨r.request, assignment, by cases r; simp_all⟩
+  unfold pendingDispatch currentRecord at pending
+  rcases hauth : state.authority key with _ | cur | _ <;> simp [hauth] at pending
+  cases cur with
+  | none => simp at pending
+  | some assignment =>
+    rcases hlatest : state.latest key with _ | op <;> simp [hlatest] at pending
+    rcases hrec : state.records (key, op) with _ | ⟨req, rec⟩ <;> simp [hrec] at pending
+    cases rec <;> simp at pending
+    obtain ⟨_, rfl⟩ := pending; exact ⟨req, _, hrec⟩
 
 /-- A currently eligible dispatch is a candidate exactly while its occurrence
 awaits acknowledgement. Authority is checked again at the effect. -/
@@ -72,10 +240,7 @@ public theorem pending_dispatch_candidate_iff (state : State OperationId Claiman
       (key, dispatch.operation) ∉ journal.acknowledged := by
   have occurred := pending_dispatch_occurred state key dispatch pending
   have eligible : (key, dispatch.operation) ∈ state.eligibleDispatches := ⟨dispatch, pending, rfl⟩
-  change ((key, dispatch.operation) ∈ state.eligibleDispatches ∧
-    (key, dispatch.operation) ∈ journal.occurred ∧
-    (key, dispatch.operation) ∉ journal.acknowledged) ↔ _
-  simp [eligible, known, occurred]
+  simp [TwoStageLedger.Journal.candidates, TwoStageLedger.Journal.pending, eligible, known, occurred]
 
 section Steps
 
@@ -94,29 +259,45 @@ public inductive Step : State OperationId Claimant Descriptor → State Operatio
       (claimant : Claimant) (assignment : Assignment) (outcome : Outcome) :
     Step state (state.resolve key claimant assignment outcome).2
 
+/-- A finite history projects to a finite authority history, omitting steps
+whose effect is only to read or reject a recorded operation. -/
+public theorem authority_steps {before after : State OperationId Claimant Descriptor}
+    (steps : Relation.ReflTransGen Step before after) :
+    Relation.ReflTransGen Authorized.State.Step before.authority after.authority := by
+  induction steps with
+  | refl => exact .refl
+  | tail _ step ih =>
+    refine ih.trans ?_
+    cases step with
+    | reserve key => exact .single (.reserve _ key)
+    | grant key _ request =>
+      unfold State.grant; split
+      · exact .single (.assign _ key request.expected)
+      · exact .refl
+    | resolve key _ assignment outcome =>
+      unfold State.resolve; split
+      · exact .refl
+      · split
+        · exact .single (.resolve _ key assignment outcome)
+        · exact .refl
+
 /-- Finite-step receipt preservation witness for recoverable grant states. -/
 @[expose] public def receiptsHom :
     WithReceipts.Hom (State OperationId Claimant Descriptor) (Key × OperationId)
       (Request Claimant Descriptor) Receipt where
   records := State.records
   step := Step
-  preserves {before after} step := by
-    intro op record recorded
+  preserves {before after} step op record recorded := by
     cases step with
     | reserve => exact recorded
     | grant key operation request =>
-      unfold State.grant
-      split
+      unfold State.grant; split
       · rename_i fresh
-        have independent : op ≠ (key, operation) := by
-          intro same
-          rw [same, fresh] at recorded
-          contradiction
-        simpa [State.remember, WithReceipts.updateKey, independent] using recorded
+        simpa [State.remember, WithReceipts.updateKey, show op ≠ (key, operation) from
+          fun same => by rw [same, fresh] at recorded; contradiction] using recorded
       · exact recorded
-    | resolve key claimant assignment outcome =>
-      unfold State.resolve
-      split
+    | resolve =>
+      unfold State.resolve; split
       · exact recorded
       · split <;> exact recorded
 
@@ -136,10 +317,7 @@ public theorem lookupGrantReceipt_survives_steps {before after : State Operation
     after.lookupGrantReceipt key operation request = some result := by
   cases stored : before.records (key, operation) with
   | none => simp [lookupGrantReceipt, stored] at observed
-  | some record =>
-    unfold lookupGrantReceipt at observed ⊢
-    rw [records_survive_steps steps stored, ← stored]
-    exact observed
+  | some _ => simpa [lookupGrantReceipt, records_survive_steps steps stored, stored] using observed
 
 public theorem authority_resolve_assignment (authority : Authorized.State) (key other : Key)
     (assignment : Assignment) (outcome : Outcome) :
@@ -148,18 +326,16 @@ public theorem authority_resolve_assignment (authority : Authorized.State) (key 
   | unknown => simp [Authorized.State.resolve, atKey]
   | pending current =>
     by_cases authorized : some assignment = current
-    · subst current; by_cases same : other = key <;>
+    · subst authorized; by_cases same : other = key <;>
         simp [Authorized.State.resolve, atKey, same, Function.update_of_ne, Authorized.Entry.assignment]
     · simp [Authorized.State.resolve, atKey, authorized]
-  | terminal assigned recorded =>
+  | terminal assigned _ =>
     by_cases same : assignment = assigned <;> simp [Authorized.State.resolve, atKey, same]
 
 public theorem authority_reserve_assignment (authority : Authorized.State) (key other : Key) :
     ((authority.reserve key) other).assignment = (authority other).assignment := by
-  cases atKey : authority key with
-  | unknown => by_cases same : other = key <;>
-      simp [Authorized.State.reserve, atKey, same, Function.update_of_ne, Authorized.Entry.assignment]
-  | pending | terminal => simp [Authorized.State.reserve, atKey]
+  cases atKey : authority key <;> by_cases same : other = key <;>
+    simp [Authorized.State.reserve, atKey, same, Function.update_of_ne, Authorized.Entry.assignment]
 
 /-- Every assigned generation has a recoverable operation record for that assignment,
 including after the generation becomes terminal. -/
@@ -169,57 +345,78 @@ including after the generation becomes terminal. -/
       state.latest key = some operation ∧
         state.records (key, operation) = some ⟨request, .granted assignment⟩
 
-private theorem recoverable_grant (before : State OperationId Claimant Descriptor)
-    (recoverable : before.Recoverable) (key : Key) (operation : OperationId)
-    (request : Request Claimant Descriptor) : (before.grant key operation request).2.Recoverable := by
-  cases existing : before.records (key, operation) with
-  | some _ => simpa [grant, existing] using recoverable
-  | none =>
-    intro other assignment assigned
-    have keep := receiptsHom.preserves (Step.grant before key operation request)
-    have entry := authority_assign_entry before.authority key other request.expected
-    by_cases same : other = key
-    · subst other
-      cases decision : (before.authority.assign key request.expected).1 with
-      | none =>
-        simp [decision] at entry
-        obtain ⟨op, req, latest, rec⟩ := recoverable key assignment (by simpa [grant, existing, remember, entry] using assigned)
-        exact ⟨op, req, by simp [grant, existing, remember, decision, latest], keep _ _ rec⟩
-      | some granted =>
-        simp [decision] at entry
-        have sameAssignment : granted = assignment := by
-          simpa [grant, existing, remember, entry, Authorized.Entry.assignment] using assigned
-        subst assignment
-        exact ⟨operation, request, by simp [grant, existing, remember, decision],
-          by simp [grant, existing, remember, decision, WithReceipts.updateKey]⟩
-    · simp [same] at entry
-      obtain ⟨op, req, latest, rec⟩ := recoverable other assignment (by simpa [grant, existing, remember, entry] using assigned)
-      refine ⟨op, req, ?_, keep _ _ rec⟩
-      cases decision : (before.authority.assign key request.expected).1 <;>
-        simp [grant, existing, remember, decision, same, latest]
+private def Linked (state : State OperationId Claimant Descriptor) : Prop :=
+  ∀ key assignment, (state.authority key).assignment = some assignment ↔
+    ∃ operation request,
+      state.latest key = some operation ∧
+        state.records (key, operation) = some ⟨request, .granted assignment⟩
 
-private theorem Step.recoverable {before after : State OperationId Claimant Descriptor}
-    (step : Step before after) (recoverable : before.Recoverable) : after.Recoverable := by
+private theorem Step.linked {before after : State OperationId Claimant Descriptor}
+    (step : Step before after) (h : before.Linked) : after.Linked := by
   cases step with
-  | reserve => exact fun k a h => recoverable k a (by simpa [State.reserve, authority_reserve_assignment] using h)
-  | grant key op req => exact recoverable_grant before recoverable key op req
+  | reserve => exact fun k a => by simpa [State.reserve, authority_reserve_assignment] using h k a
   | resolve =>
-    unfold State.resolve
-    split
-    · exact recoverable
+    intro k a; unfold State.resolve; split
+    · exact h k a
     · split
-      · exact fun k a h => recoverable k a (by simpa [authority_resolve_assignment] using h)
-      · exact recoverable
+      · simpa [authority_resolve_assignment] using h k a
+      · exact h k a
+  | grant target fresh request =>
+    cases existing : before.records (target, fresh) with
+    | some _ => simpa [State.grant, existing] using h
+    | none =>
+      intro other assignment
+      have keep := receiptsHom.preserves (Step.grant before target fresh request)
+      have entry := authority_assign_entry before.authority target other request.expected
+      cases decision : (before.authority.assign target request.expected).1 with
+      | none =>
+        simp only [State.grant, existing, State.remember, Prod.map, id_eq, entry, decision,
+          Option.elim_none, Option.isSome_none, Bool.false_eq_true, ↓reduceIte, ite_self]
+        refine ⟨fun assigned => ?_, fun ⟨op, req, latest, rec⟩ => ?_⟩
+        · obtain ⟨op, req, latest, rec⟩ := (h other assignment).mp assigned
+          exact ⟨op, req, latest, by simpa [receiptsHom, State.grant, existing, State.remember, decision] using keep _ _ rec⟩
+        · by_cases eq : (other, op) = (target, fresh)
+          · obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq; simp [WithReceipts.updateKey] at rec
+          · simp [WithReceipts.updateKey, eq] at rec
+            exact (h other assignment).mpr ⟨op, req, latest, rec⟩
+      | some granted =>
+        by_cases same : other = target
+        · subst other
+          simp only [State.grant, existing, State.remember, Prod.map, id_eq, entry, decision,
+            Authorized.Entry.assignment, ↓reduceIte, Option.isSome_some]
+          refine ⟨fun assigned => ?_, fun ⟨op, req, latest, rec⟩ => ?_⟩
+          · have : granted = assignment := by simpa using assigned
+            subst assignment
+            exact ⟨fresh, request, by simp, by simp [WithReceipts.updateKey]⟩
+          · simp at latest; subst op; simp [WithReceipts.updateKey] at rec; exact congrArg some rec.2
+        · simp only [State.grant, existing, State.remember, Prod.map, id_eq, entry, decision, same,
+            ↓reduceIte, Option.isSome_some]
+          refine ⟨fun assigned => ?_, fun ⟨op, req, latest, rec⟩ => ?_⟩
+          · obtain ⟨op, req, latest, rec⟩ := (h other assignment).mp assigned
+            exact ⟨op, req, by simp [latest],
+              by simpa [receiptsHom, State.grant, existing, State.remember, decision] using keep _ _ rec⟩
+          · simp [WithReceipts.updateKey, same] at rec
+            exact (h other assignment).mpr ⟨op, req, latest, rec⟩
 
-omit [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor] in
-private theorem recoverable_empty : (empty : State OperationId Claimant Descriptor).Recoverable := by
-  intro _ _ h; simp [empty, Authorized.State.empty, Authorized.Entry.assignment] at h
+private theorem linked_of_steps {state : State OperationId Claimant Descriptor}
+    (steps : Relation.ReflTransGen Step empty state) : state.Linked := by
+  induction steps with
+  | refl => intro _ _; simp [empty, Authorized.State.empty, Authorized.Entry.assignment]
+  | tail _ step ih => exact step.linked ih
 
 public theorem recoverable_of_steps {state : State OperationId Claimant Descriptor}
-    (steps : Relation.ReflTransGen Step empty state) : state.Recoverable := by
-  induction steps with
-  | refl => exact recoverable_empty
-  | tail _ step ih => exact step.recoverable ih
+    (steps : Relation.ReflTransGen Step empty state) : state.Recoverable :=
+  fun key assignment => (linked_of_steps steps key assignment).mp
+
+/-- The latest grant recovers precisely the current assignment, including
+after resolution. An earlier grant by the same claimant need not agree. -/
+public theorem assigned_iff {Op Worker Work : Type*}
+    [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
+    {s : State Op Worker Work}
+    (steps : Relation.ReflTransGen State.Step .empty s) (k : Key) (a : Assignment) :
+    (s.authority k).assignment = some a ↔ ∃ op req,
+      s.latest k = some op ∧ s.records (k, op) = some ⟨req, .granted a⟩ :=
+  linked_of_steps steps k a
 
 /-- After any finite history from empty, a current pending assignment has a
 dispatch derived from its original operation receipt. -/
@@ -233,39 +430,6 @@ public theorem pending_dispatch_of_steps {state : State OperationId Claimant Des
     simp [pending, Authorized.Entry.assignment])
   exact ⟨operation, request, recorded, by simp [pendingDispatch, pending, currentRecord, latest, recorded]⟩
 
-private theorem Step.assignment_le {before after : State OperationId Claimant Descriptor}
-    (step : Step before after) (key : Key) :
-    Authorized.State.assignmentCount before.authority key ≤
-      Authorized.State.assignmentCount after.authority key := by
-  cases step with
-  | reserve => simp [State.reserve, Authorized.State.assignmentCount, authority_reserve_assignment]
-  | grant target _ request =>
-    unfold State.grant; split
-    · simp only [State.remember]
-      have entry := authority_assign_entry before.authority target key request.expected
-      by_cases same : key = target
-      · subst target
-        cases atKey : before.authority key with
-        | unknown | terminal => simp [Authorized.State.assign, atKey]
-        | pending current =>
-          by_cases eq : request.expected = current
-          · cases current <;> simp [Authorized.State.assignmentCount, Authorized.State.assign, atKey, eq, Authorized.Entry.assignment]
-          · simp [Authorized.State.assign, atKey, eq]
-      · simp [Authorized.State.assignmentCount, entry, same]
-    · exact Nat.le_refl _
-  | resolve =>
-    unfold State.resolve; split
-    · exact Nat.le_refl _
-    · split <;> simp [Authorized.State.assignmentCount, authority_resolve_assignment]
-
-private theorem assignmentCount_le_of_steps {before after : State OperationId Claimant Descriptor}
-    (steps : Relation.ReflTransGen Step before after) (key : Key) :
-    Authorized.State.assignmentCount before.authority key ≤
-      Authorized.State.assignmentCount after.authority key := by
-  induction steps with
-  | refl => exact Nat.le_refl _
-  | tail _ step ih => exact Nat.le_trans ih (step.assignment_le key)
-
 /-- A superseded worker can recover its original successful receipt without
 regaining the ability to commit a terminal decision. -/
 public theorem replay_superseded {before after : State OperationId Claimant Descriptor}
@@ -276,20 +440,89 @@ public theorem replay_superseded {before after : State OperationId Claimant Desc
     after.grant key operation request = (.recorded (.granted old), after) ∧
     after.resolve key request.claimant old outcome = (.stale, after) := by
   refine ⟨replay after key operation request (.granted old) (records_survive_steps steps recorded), ?_⟩
-  have bound := assignmentCount_le_of_steps steps key
-  unfold Authorized.State.assignmentCount at bound
-  rw [assigned] at bound
-  cases h : (after.authority key).assignment with
-  | none => simp [h] at bound
-  | some latest =>
-    simp only [h] at bound
-    have older : old < latest := Nat.lt_of_lt_of_le superseded (Nat.le_of_succ_le_succ bound)
-    have stale := Authorized.State.resolve_stale after.authority key old outcome
-      (fun unk => by simp [unk, Authorized.Entry.assignment] at h) (by simp [h, Nat.ne_of_lt older])
-    cases entry : after.authority key with
-    | unknown => simp [entry, Authorized.Entry.assignment] at h
-    | pending _ | terminal _ _ => simp only [resolve, entry]; split <;> simp [stale]
+  have stale := Authorized.State.stale_through_steps (authority_steps steps) key assigned superseded outcome
+  cases entry : after.authority key with
+  | unknown => have h := congrArg Prod.fst stale; simp [Authorized.State.resolve, entry] at h
+  | pending _ | terminal _ _ => simp only [resolve, entry]; split <;> simp [stale]
 
 end Steps
 
 end Hydra.Completion.GrantRecovery.State
+
+namespace Hydra.Completion.Journal
+
+open Authorized (Assignment)
+open GrantRecovery (Receipt Request State)
+
+variable {OperationId Claimant Descriptor : Type*}
+variable [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
+
+public theorem Command.step (state : State OperationId Claimant Descriptor)
+    (command : Command OperationId Claimant Descriptor) : State.Step state (command.run state).2 := by
+  cases command <;> constructor
+
+public theorem steps_of_replay (state : State OperationId Claimant Descriptor)
+    (commands : List (Command OperationId Claimant Descriptor)) :
+    Relation.ReflTransGen State.Step state (replayFrom state commands) := by
+  induction commands generalizing state with
+  | nil => exact .refl
+  | cons head _ ih => exact .head (head.step state) (ih _)
+
+/-- The suffix extends the history recovered from the prefix by legal steps. -/
+public theorem steps_of_append (earlier later : Journal OperationId Claimant Descriptor) :
+    Relation.ReflTransGen State.Step earlier.recover (recover (earlier ++ later)) := by
+  simpa only [recover, replayFrom_append] using steps_of_replay earlier.recover later
+
+/-- Recovery yields the original descriptor for every current pending assignment. -/
+public theorem pending_dispatch_of_recover (journal : Journal OperationId Claimant Descriptor)
+    (key : Key) (assignment : Assignment)
+    (pending : journal.recover.authority key = .pending (some assignment)) :
+    ∃ (operation : OperationId) (request : Request Claimant Descriptor),
+      journal.recover.records (key, operation) = some ⟨request, .granted assignment⟩ ∧
+      journal.recover.pendingDispatch key =
+        some ⟨operation, request.claimant, assignment, request.descriptor⟩ :=
+  State.pending_dispatch_of_steps (steps_of_replay .empty journal) key assignment pending
+
+/-- A query for the same grant returns its original receipt after recovery and
+any extension of the committed journal. This includes refused comparisons. -/
+public theorem replay_grant_of_append (earlier later : Journal OperationId Claimant Descriptor)
+    (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) (receipt : Receipt)
+    (recorded : earlier.recover.records (key, operation) = some ⟨request, receipt⟩) :
+    (recover (earlier ++ later)).grant key operation request =
+      (.recorded receipt, recover (earlier ++ later)) :=
+  State.replay _ key operation request receipt
+    (State.records_survive_steps (steps_of_append earlier later) recorded)
+
+/-- Replaying a superseded grant after restart recovers the received assignment
+but leaves a resolution under that assignment stale. -/
+public theorem replay_superseded_of_append (earlier later : Journal OperationId Claimant Descriptor)
+    (key : Key) (operation : OperationId) (request : Request Claimant Descriptor) (outcome : Outcome)
+    {old newer : Assignment}
+    (recorded : earlier.recover.records (key, operation) = some ⟨request, .granted old⟩)
+    (assigned : (earlier.recover.authority key).assignment = some newer) (superseded : old < newer) :
+    let state := recover (earlier ++ later)
+    state.grant key operation request = (.recorded (.granted old), state) ∧
+    state.resolve key request.claimant old outcome = (.stale, state) :=
+  State.replay_superseded (steps_of_append earlier later) key operation request outcome
+    recorded assigned superseded
+
+/-- Forgetting a refused comparison preserves the pending view but changes its retry reply. -/
+public theorem forgetting_refusals_changes_retry :
+    let key : Key := ⟨0, 0⟩
+    let request : Request Unit Unit := ⟨(), none, ()⟩
+    let retry : Command Unit Unit Unit := .grant key () request
+    let retained : Journal Unit Unit Unit := [retry, .reserve key]
+    let omitted : Journal Unit Unit Unit := [.reserve key]
+    retained.recover.authority key = .pending none ∧
+      omitted.recover.authority key = .pending none ∧
+      retained.recover.pendingDispatch key = none ∧
+      omitted.recover.pendingDispatch key = none ∧
+      (retained.commit retry).1 = .grant (.recorded .rejected) ∧
+      (omitted.commit retry).1 = .grant (.recorded (.granted 0)) := by
+  refine ⟨?_, ?_, rfl, rfl, ?_, ?_⟩ <;>
+    simp [commit, recover, replayFrom, Command.run, GrantRecovery.State.grant,
+      GrantRecovery.State.remember, GrantRecovery.State.reserve, GrantRecovery.State.empty,
+      GrantRecovery.Record.classify, Authorized.State.assign, Authorized.State.reserve,
+      Authorized.State.empty, Semantics.WithReceipts.updateKey, Function.update_self]
+
+end Hydra.Completion.Journal

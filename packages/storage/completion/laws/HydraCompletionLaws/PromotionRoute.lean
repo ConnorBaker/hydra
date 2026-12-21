@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletionPromotion.Coordinator
-public import HydraAuthorityLaws.AuthorityHandoff
+public import HydraAuthorityLaws.Execution.GrantAuthorization
 public import HydraSemantics.FencedCell
 public import HydraCompletionPromotion.Route
 public import HydraFoundationProof.WP
@@ -9,7 +9,7 @@ import Mathlib.Logic.Function.Basic
 import Mathlib.Logic.Relation
 import Mathlib.Tactic.ClearExcept
 import all HydraCompletionPromotion.Coordinator
-import all HydraAuthorityLaws.AuthorityHandoff
+import all HydraAuthorityLaws.Execution.GrantAuthorization
 
 /-!
 # Interpreting a fenced promotion

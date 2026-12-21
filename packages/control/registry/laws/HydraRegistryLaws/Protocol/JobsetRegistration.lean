@@ -4,10 +4,9 @@ public import HydraRegistryApi.JobsetRunRegistry
 public import HydraSessions.AuthorityCall
 public import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
 public import HydraRegistry.JobsetRunRegistry.Allocation
-public import HydraAuthorityLaws.Execution.InvocationHistory
+public import HydraAuthorityLaws.Execution.ConcurrentGrants
 import all HydraRegistry.JobsetRunRegistry.Allocation
 import all HydraAuthority.AuthorityPromotion
-import all HydraAuthorityLaws.Execution.InvocationHistory
 import all HydraAuthorityLaws.Execution.ConcurrentGrants
 import all HydraSessions.AuthorityCall
 import HydraSemantics.WithReceipts

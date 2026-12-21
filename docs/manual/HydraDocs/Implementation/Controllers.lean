@@ -143,7 +143,7 @@ import HydraWeb.Jobsets.SelectedPublication
 import HydraWebLocal.Jobsets.OutputPath
 import VersoBlueprint
 import VersoManual
-import HydraAdmissionLaws.PreparedGrant
+import HydraAdmissionLaws.LiveAdmission
 import HydraDeliveryPostgresLaws.NamedDelivery.Journal
 import HydraDeliveryPostgresLaws.NamedDelivery.Managed
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor

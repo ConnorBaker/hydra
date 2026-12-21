@@ -8,7 +8,7 @@ import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraAdmissionLaws.PreparedGrant
+import HydraAdmissionLaws.LiveAdmission
 
 open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Completion Hydra.Controller Hydra.Evaluator

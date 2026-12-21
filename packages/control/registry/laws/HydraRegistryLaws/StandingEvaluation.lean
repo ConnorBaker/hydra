@@ -2,8 +2,8 @@ module
 
 public import HydraRegistry.EvaluationWork
 public import HydraRegistry.JobsetRunRegistry
-public import HydraAuthorityLaws.StandingDemand
-import all HydraAuthorityLaws.StandingDemand
+public import HydraAuthorityLaws.Execution.RequestResolution
+import all HydraAuthorityLaws.Execution.RequestResolution
 
 /-! Recover accepted evaluation triggers and check whether a resolved input
 can answer outstanding requests in a configured jobset.

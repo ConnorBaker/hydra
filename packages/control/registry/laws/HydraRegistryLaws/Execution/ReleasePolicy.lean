@@ -6,7 +6,7 @@ public import Mathlib.Order.Bounds.Defs
 import all HydraStoreApi.AdmissibleRealization
 import all HydraStoreApi.Realization
 import all HydraStoreApi.Evaluation
-import all HydraAuthorityLaws.StandingDemand
+import all HydraAuthorityLaws.Execution.RequestResolution
 import all HydraAuthorityLaws.Execution.Release
 import all HydraRegistryLaws.Execution.RealizationRegistration
 import all HydraEvaluationLaws.Execution.PublishedRelease

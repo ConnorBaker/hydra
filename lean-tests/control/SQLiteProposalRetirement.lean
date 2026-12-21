@@ -1,4 +1,4 @@
-import HydraAdmissionLaws.ReservationGrantTrace
+import HydraAdmissionLaws.LiveAdmission
 import HydraCompletionSQLite.Reserved.Retirement
 import HydraAdmission.ReservationGrantTrace
 import HydraAdmissionSQLite.GrantProposalJournal

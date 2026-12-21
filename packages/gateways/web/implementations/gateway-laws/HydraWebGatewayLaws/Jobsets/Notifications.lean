@@ -2,9 +2,9 @@ module
 
 public import HydraWeb.Jobsets.Notifications
 public import HydraWeb.Jobsets.NotificationBinding
-public import HydraAdmissionLaws.SweepWake
-public import HydraAuthorityLaws.AuthorityHandoff
-public import HydraAuthorityLaws.Execution.AuthorizedCompletion
+public import HydraAdmissionLaws.LiveAdmission
+public import HydraAuthorityLaws.Execution.GrantAuthorization
+public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraCompletionSQLiteLaws.Store
 public import HydraFoundationProof.WP
 public import HydraNotificationsLaws.Notifications
@@ -14,7 +14,7 @@ public import Mathlib.Order.Filter.AtTopBot.Basic
 import all HydraWeb.Jobsets.Notifications
 import all HydraWeb.Jobsets.NotificationSource
 import all HydraWeb.Jobsets.NotificationBinding
-import all HydraAuthorityLaws.AuthorityHandoff
+import all HydraAuthorityLaws.Execution.GrantAuthorization
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.Completion
 import all HydraNotifications.Notifications.Subscribers
