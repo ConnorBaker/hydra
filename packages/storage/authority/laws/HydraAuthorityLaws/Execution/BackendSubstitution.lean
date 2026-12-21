@@ -221,22 +221,6 @@ public def ports (left : LTS X (Option A)) (right : LTS Y (Option B)) :
     LTS (Y × X) (Option (A ⊕ B)) :=
   connect (listen A right) left
 
-/-- Every proposed port history has a legal explanation.
-The two explanations may come from different specification runs. -/
-@[expose] public def Portwise (actual legal : Set (List (A ⊕ B))) : Prop :=
-  List.filterMap Sum.getLeft? '' actual ⊆ List.filterMap Sum.getLeft? '' legal ∧
-  List.filterMap Sum.getRight? '' actual ⊆ List.filterMap Sum.getRight? '' legal
-
-open Completion
-
-/-- One generation, no other writers. The left event means a successful
-commit. The right event means reading that success. -/
-public def completionPorts (key : Key) : LTS History (Option (Unit ⊕ Unit)) where
-  Tr before event after := match event with
-    | none => False
-    | some (.inl _) => before.resolve key .succeeded = (.committed, after)
-    | some (.inr _) => before.read key = .terminal .succeeded ∧ after = before
-
 end Ports
 
 section Keys

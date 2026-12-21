@@ -95,17 +95,6 @@ public structure Linked (r : Accepted) (a : Issued) (h : Control.DispatchHandle)
 variable {r : Accepted} {a : Issued} {h : Control.DispatchHandle} {work : LaunchDescriptor.Expected}
   {approved : BuildIngress.Identity → BuildIngress.Build → Control.DispatchHandle → Prop}
 
-/-- The completion leg uses exactly the evidence admitted by the
-request. Abstention makes no further call after the final observation. -/
-public def Responds (r : Accepted) (a : Issued)
-    (approved : BuildIngress.Identity → BuildIngress.Build → Control.DispatchHandle → Prop)
-    (client : Client) (snapshot : Control.Snapshot) (reply : Option Control.CompletionReply)
-    (s t : World) : Prop :=
-  match reply with
-  | none => r.propose (reuse approved) a (report snapshot) = none ∧ s = t
-  | some result => ∃ e, r.propose (reuse approved) a (report snapshot) = some (.succeeded e) ∧
-      Sent client a.provenance (.complete e) (.completion result) s t
-
 /-- A local diagnostic or a missing local response offers no decision.
 The neutral authority state is unchanged regardless of previous evidence. -/
 public theorem inconclusive {snapshot : Control.Snapshot}

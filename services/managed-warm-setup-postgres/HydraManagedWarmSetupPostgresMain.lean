@@ -363,19 +363,62 @@ private def attachGroup (psql path : System.FilePath) : IO Unit := do
   finishEvaluatorProvision source ledger e routes
   IO.println (setupResult c true fleet e d true election).compress
 
-private def usage := "usage: hydra-managed-warm-setup-postgres [--attach-group] CONFIG"
+private structure ExpandRosterConfig where
+  postgres : ServiceTarget
+  history : String
+  wireHistory : String
+  scope : String
+  pool : String
+  resourceLimits : Array ResourceReservation.Limit
+  claimants : Array UInt64
+  deriving Lean.FromJson
+
+private def parseClaimant (raw : String) : Except String UInt64 := do
+  let trimmed := raw.trimAscii.toString
+  let some n := trimmed.toNat? | throw s!"invalid claimant id: {raw}"
+  if h : n < UInt64.size then
+    return UInt64.ofNatLT n h
+  else
+    throw s!"claimant id out of UInt64 range: {raw}"
+
+private def parseClaimantsCsv (csv : String) : Except String (Array UInt64) := do
+  if csv.trimAscii.isEmpty then throw "expected nonempty comma-separated claimant ids"
+  let mut ids := #[]
+  for part in csv.splitOn "," do
+    ids := ids.push (← parseClaimant part)
+  if ids.isEmpty then throw "expected nonempty comma-separated claimant ids"
+  return ids
+
+private def runExpandRoster (psql path : System.FilePath) (claimantsCsv : String) : IO Unit := do
+  let raw ← Hydra.Cli.parseJsonFile path
+  let _ ← IO.ofExcept raw.getObj?
+  let cfg : ExpandRosterConfig ← IO.ofExcept (Lean.fromJson? raw)
+  let additions ← IO.ofExcept (parseClaimantsCsv claimantsCsv)
+  let tx := (cfg.postgres.connection psql).primaryTransaction
+  let fleet : WarmPool.Postgres.Config :=
+    ⟨cfg.history, cfg.wireHistory, cfg.pool, cfg.resourceLimits, cfg.scope, cfg.claimants⟩
+  let updated ← WarmPool.Postgres.Managed.expandRoster tx fleet additions
+  IO.println (raw.setObjVal! "claimants" (toJson updated.claimants)).compress
+
+private def usage :=
+  "usage: hydra-managed-warm-setup-postgres [--attach-group] CONFIG | --expand-roster CONFIG CLAIMANTS_CSV"
 
 private inductive SetupCommand where
   | setup (psql path : System.FilePath)
   | attachGroup (psql path : System.FilePath)
+  | expandRoster (psql path : System.FilePath) (claimantsCsv : String)
 
 private def parseArgs : List String → Except String SetupCommand
   | [psql, "--attach-group", path] => .ok (.attachGroup psql path)
-  | [psql, path] => .ok (.setup psql path)
+  | [psql, "--expand-roster", path, claimantsCsv] => .ok (.expandRoster psql path claimantsCsv)
+  | [psql, path] =>
+    if path == "--attach-group" || path == "--expand-roster" then Hydra.Cli.failUsage usage
+    else .ok (.setup psql path)
   | _ => Hydra.Cli.failUsage usage
 
 private def execute : SetupCommand → IO Unit
   | .attachGroup psql path => attachGroup psql path
+  | .expandRoster psql path claimantsCsv => runExpandRoster psql path claimantsCsv
   | .setup psql path => do
     let raw ← Hydra.Cli.parseJsonFile path
     let c : Setup ← IO.ofExcept (Lean.fromJson? raw)

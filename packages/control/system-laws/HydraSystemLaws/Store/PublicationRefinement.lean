@@ -580,68 +580,6 @@ public theorem ReleaseAuthority.release_recorded {authority : ReleaseAuthority} 
   · obtain ⟨_, _, retired, done2⟩ := EIO.bind_ok hret; obtain ⟨_, rfl⟩ := EIO.pure_ok done2
     exact ⟨_, s, _, _, _, _, _, _, _, ‹Registry.checkHandle _ _ _ = _›, ‹IO.FS.Handle.mk _ _ _ = _›, ‹IO.FS.Handle.lock _ _ _ = _›, ‹readBinding _ _ _ = _›, ‹Binding.handle _ = _›, selector, namespaceEq, idle_iff.mp useCheck, .inl checked, (EIO.bind_of_ok _ retired).trans (EIO.pure_eq _ _), ‹IO.FS.Handle.unlock _ _ = _›⟩
 
-/-- The release transaction inspected the exact attachment under its lock. -/
-public def AttachedAtRelease (authority : ReleaseAuthority) (handle : Handle)
-    (attachment : String) (s : World) : Prop :=
-  let registry := authority.registry
-  ∃ lock start u v w binding,
-    registry.checkHandle handle s = .ok () start ∧
-    IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
-    lock.lock true u = .ok () v ∧ readForHandle registry handle v = .ok (some binding) w ∧
-    binding.attachment? = some attachment
-
-/-- The exclusive lock on the protected registry was unavailable. -/
-public def RegistryBusy (authority : ReleaseAuthority) (key : String) (s t : World) : Prop :=
-  ∃ lock start u, requireKey key s = .ok () start ∧
-    IO.FS.Handle.mk (authority.registry.directory / ".lock") .append start = .ok lock u ∧
-    lock.tryLock true u = .ok false t
-
-/-- The nonblocking release acquired the lock, checked the attached
-binding and retired its roots before unlocking. -/
-public def AttachedCleanup (authority : ReleaseAuthority) (key attachment : String) (s t : World) : Prop :=
-  let registry := authority.registry
-  ∃ lock start u v w x binding,
-    requireKey key s = .ok () start ∧ IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
-    lock.tryLock true u = .ok true v ∧ readBinding registry key v = .ok (some binding) w ∧ binding.attachment? = some attachment ∧
-    binding.selector = registry.client.store ∧ binding.storeDir = registry.storeDir.toString ∧
-    retireRoots registry binding.handle binding w = .ok true x ∧ (∃ z, Idle registry key w z) ∧ lock.unlock x = .ok () t
-
-/-- The registry read a matching binding and the marker under its lock.
-The unlock immediately followed the marker read. -/
-public def ReadReleased (registry : Registry) (reference : ByteArray) (s t : World) : Prop :=
-  ∃ handle lock start u v w x y binding,
-    IO.ofExcept (Handle.decodeReference reference) s = .ok handle start ∧
-    registry.checkHandle handle start = .ok () u ∧
-    IO.FS.Handle.mk (registry.directory / ".lock") .append u = .ok lock v ∧
-    lock.lock true v = .ok () w ∧
-    readForHandle registry handle w = .ok (some binding) x ∧
-    released registry handle.key x = .ok true y ∧
-    lock.unlock y = .ok () t
-
-/-- A decoded binding under the worker lock has a different store selector.
-The trace requires the read to succeed and the lock to be released
-immediately afterward. Other binding fields may also conflict. -/
-public def SelectorConflict (authority : ReleaseAuthority) (handle : Handle) (s t : World) : Prop :=
-  let registry := authority.registry
-  ∃ lock start u v w raw json, ∃ binding : Binding,
-    registry.checkHandle handle s = .ok () start ∧ IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
-    lock.lock true u = .ok () v ∧ absentOr (IO.FS.readFile (registry.bindingPath handle.key)) v = .ok (some raw) w ∧
-    Lean.Json.parse raw = .ok json ∧ (∀ value, json.getObjVal? "attachment" = .ok value → ∃ text, value.getStr? = .ok text) ∧
-    Lean.fromJson? json = .ok binding ∧ binding.selector ≠ registry.client.store ∧ lock.unlock w = .ok () t
-
-/-- The binding read inside this lock interval found no exact match.
-Unlock follows that read directly, without a tombstone or root operation. -/
-public def UnmatchedRelease (authority : ReleaseAuthority) (handle : Handle)
-    (s t : World) : Prop :=
-  let registry := authority.registry
-  ∃ lock start u v w current,
-    registry.checkHandle handle s = .ok () start ∧
-    IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
-    lock.lock true u = .ok () v ∧
-    readBinding registry handle.key v = .ok current w ∧
-    (∀ binding, current = some binding → binding.handle ≠ handle) ∧
-    lock.unlock w = .ok () t
-
 end
 
 end Hydra.Store.Retention

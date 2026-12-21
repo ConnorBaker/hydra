@@ -34,7 +34,7 @@ def bindingDescriptor (managed : Bool) (nixEvalJobs : Option String)
 def binding (profile : Profiles.Profile) (workerIets : String) : IO ByteArray := do
   return (← IO.ofExcept (profile.launchBinding workerIets)).2
 
-private def retainedProfile (run : DurableReceipt) : IO (Profiles.Profile × String) := do
+@[expose] def retainedProfile (run : DurableReceipt) : IO (Profiles.Profile × String) := do
   let some raw := String.fromUTF8? run.binding.producer.journalSource
     | throw (IO.userError "invalid retained evaluator profile binding")
   let json ← IO.ofExcept (Json.parse raw)
@@ -59,7 +59,7 @@ def outcome (provider : String) : IetsJournal.TerminalOutcome → EvaluationOutc
   | .commandFailed exit message => .failed s!"{provider} exited with code {exit}: {message}"
 
 /-- Interpret a journal page with the retained provider name. -/
-def journal (provider : String) (raw : Reader ByteArray ByteArray ByteArray) :
+@[expose] def journal (provider : String) (raw : Reader ByteArray ByteArray ByteArray) :
     Reader ByteArray (Iets.Report × String) EvaluationOutcome :=
   let source := IetsJournal.reader raw
   ⟨fun attempt start limit => do
@@ -74,14 +74,14 @@ def journal (provider : String) (raw : Reader ByteArray ByteArray ByteArray) :
 /-- Ordinary runs name their journal in the registered binding. Scheduled
 alternatives leave that name unset until a grant selects a protected journal.
 An explicit retained authority must still agree with the grant. -/
-def accepts (authority : String) (granted retained : Option String) : Bool :=
+@[expose] def accepts (authority : String) (granted retained : Option String) : Bool :=
   match granted with
   | none => retained == some authority
   | some winner => winner == authority && match retained with
     | none => JournalAuthority.valid authority
     | some original => original == authority
 
-def journalResolver (authority : String) (endpoint : Grpc.Endpoint)
+@[expose] def journalResolver (authority : String) (endpoint : Grpc.Endpoint)
     (pool : Option EvaluationAdmission.Pool) (granted : Option String) (reconstructionBytes : Nat)
     (encodeWork : Iets.Job → String → ByteArray) : DurableEvaluator.Resolver ByteArray where
   available := fun run =>
@@ -123,16 +123,84 @@ def journalResolver (authority : String) (endpoint : Grpc.Endpoint)
     return DurableEvaluator.session run evaluator
 
 /-- Start and recover a directly registered evaluator. -/
-def resolver (authority : String) (endpoint : Grpc.Endpoint) (pool : Option EvaluationAdmission.Pool)
+@[expose] def resolver (authority : String) (endpoint : Grpc.Endpoint) (pool : Option EvaluationAdmission.Pool)
     (encodeWork : Iets.Job → String → ByteArray) (reconstructionBytes : Nat := Grpc.maxReportBytes) :
     DurableEvaluator.Resolver ByteArray :=
   journalResolver authority endpoint pool none reconstructionBytes encodeWork
 
 /-- Observe the selected evaluator without changing the registered receipt
 or granting the browser a Start path. The caller supplies the exact grant. -/
-def observer (authority : String) (endpoint : Grpc.Endpoint) (winner : String)
+@[expose] def observer (authority : String) (endpoint : Grpc.Endpoint) (winner : String)
     (encodeWork : Iets.Job → String → ByteArray) (reconstructionBytes : Nat := Grpc.maxReportBytes) :
     DurableEvaluator.Resolver ByteArray :=
   journalResolver authority endpoint none (some winner) reconstructionBytes encodeWork
+
+/-- Successor assignments (`assignment > 0`) transfer evaluation to a distinct
+valid journal authority rather than the original registration's journal. -/
+@[expose] public def acceptsSuccessor (authority : String) (granted retained : Option String) : Bool :=
+  match granted with
+  | none => false
+  | some winner => winner == authority && match retained with
+    | none => JournalAuthority.valid authority
+    | some original => JournalAuthority.valid authority && original != authority
+
+@[expose] public def journalResolverAt (authority : String) (endpoint : Grpc.Endpoint)
+    (pool : Option EvaluationAdmission.Pool) (granted : Option String)
+    (attempt : Option Journal.Attempt) (expectedSource : Option ByteArray) (successor : Bool)
+    (reconstructionBytes : Nat) (encodeWork : Iets.Job → String → ByteArray) :
+    DurableEvaluator.Resolver ByteArray where
+  available := fun run =>
+    let retained := run.binding.producer
+    retained.shards.isNone &&
+      (if successor then acceptsSuccessor authority granted retained.authority
+       else accepts authority granted retained.authority) &&
+      retained.operation.isSome
+  connect := fun run => do
+    let retained := run.binding.producer
+    unless retained.shards.isNone &&
+        (if successor then acceptsSuccessor authority granted retained.authority
+         else accepts authority granted retained.authority) do
+      throw (IO.userError "The retained evaluator authority is unavailable")
+    let some operation := retained.operation
+      | throw (IO.userError "The retained run has no evaluator operation token")
+    let (profile, executable) ← retainedProfile run
+    let (alternate, source) ← IO.ofExcept (profile.launchBinding executable)
+    unless source == retained.journalSource &&
+        profile.evaluationArgs.push profile.source == run.binding.arguments do
+      throw (IO.userError "The retained run does not match its original evaluator profile")
+    let provider := if alternate.isSome then "nix-eval-jobs" else "Iets"
+    let route ← EvaluationAdmission.endpointFor authority endpoint reconstructionBytes
+    let reserved ← pool.mapM fun pool => pool.forRun authority endpoint run reconstructionBytes
+    let evaluator : DurableEvaluator (Iets.Report × String) Iets.Job Iets.Diagnostic Iets.Job ByteArray := {
+      source := expectedSource.getD retained.reportSource
+      reader := journal provider route.reader
+      interpret := fun (report, _) => (report.name, report.result)
+      observeJob := ReportMaterialization.observeJob
+      outputs := fun job => job.outputs.map Prod.fst
+      evidence := fun report selection => encodeWork report.job selection
+      start := do
+        if granted.isSome then throw (IO.userError "the scheduled gateway cannot start an evaluator")
+        let started ← match reserved with
+          | some producer => producer.start
+          | none => route.start ⟨run.attempt, profile.key⟩ retained.journalSource operation
+        unless started.isOk do throw (IO.userError "No matching evaluation start was confirmed")
+      checkOpen := do
+        if let some producer := reserved then producer.checkOpen
+      confirmTerminal := do
+        if let some producer := reserved then
+          unless ← producer.observeTerminal do throw (IO.userError "The evaluator terminal marker remains unconfirmed")
+    }
+    return match attempt with
+      | none => DurableEvaluator.session run evaluator
+      | some target => DurableEvaluator.sessionAt run target evaluator
+
+/-- Observe the selected evaluator at an optional successor attempt and source
+without changing the registered receipt or granting the browser a Start path. -/
+@[expose] public def observerAt (authority : String) (endpoint : Grpc.Endpoint) (winner : String)
+    (attempt : Option Journal.Attempt) (expectedSource : Option ByteArray) (successor : Bool)
+    (encodeWork : Iets.Job → String → ByteArray) (reconstructionBytes : Nat := Grpc.maxReportBytes) :
+    DurableEvaluator.Resolver ByteArray :=
+  journalResolverAt authority endpoint none (some winner) attempt expectedSource successor
+    reconstructionBytes encodeWork
 
 end Hydra.Web.Jobsets.IetsDurableEvaluator

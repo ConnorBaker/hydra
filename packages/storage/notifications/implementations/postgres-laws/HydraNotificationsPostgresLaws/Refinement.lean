@@ -281,13 +281,6 @@ public theorem LostAcknowledge.committed
     Represents after (state.acknowledge row.id row.binding receipt).2 :=
   h.effect.symm ▸ (h.represents.acknowledge h.key h.destination h.payload h.evidence row receipt).2
 
-/-- The database aborted this transaction. Equality concerns the cuts
-immediately bracketing its own effect. Peer commits have separate cuts.
-An error alone establishes neither abortion nor commitment. -/
-public def Aborted (history : History) (scope : String) (raw after : Raw) (op : Mutation)
-    (error : IO.Error) (s t : World) : Prop :=
-  after = raw ∧ history.run (op.sql scope) s = .error error t
-
 /-- After the first receipt committed without a reply, a replacement
 starting at the retained table can only replay that receipt or refuse a
 different one. The first receipt is still present in either case. -/

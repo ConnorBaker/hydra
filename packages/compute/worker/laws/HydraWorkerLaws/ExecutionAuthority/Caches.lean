@@ -160,23 +160,6 @@ public theorem unanswered {p : Phase} {rest : List Event}
   exact ⟨by simp [unanswered], Event.handoff ran fresh, fun n =>
     no_second_start (projection (fun _ => False) (Continuous.take tail n)).1⟩
 
-/-- Read continuity for an active interval. Exclude replacement insertions
-and require that later locked Start reads preserve the presence or absence
-of the task from the initial write. This is narrower than task identity and
-makes no claim about completion, managed results or physical liveness. -/
-@[expose] public def RetainsAction (worker : Worker UInt64 UInt64 String Output Decision)
-    (o : Origin) (present : Bool) (events : List Event) : Prop :=
-  ∀ e ∈ events, match e.action with
-    | .start .. => worker.StartAction o.2 e.input present
-    | .bind inserted _ => inserted = false
-    | .observe _ => True
-
-/-- Exact local responses, independent of which ones reached the caller.
-A phase read can include historical evidence or no result at all. -/
-@[expose] public def ActiveReplies (present : Bool) (events : List Event) : Prop :=
-  ∀ e ∈ events, e.action = .observe .active ∨ e.action = .bind false .active ∨
-    e.action = .start .active (if present then .existing else .unavailable)
-
 open Hydra.Agent.Recovery (Permission)
 
 /-- The claim needs accounting even after retirement disables new work. -/

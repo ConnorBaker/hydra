@@ -390,20 +390,6 @@ public theorem charged_rebind {idle : Option Idle}
     previous, decoded, eligible, hwrite, (refresh created hot hwrite).2,
     got, docs, parsed, changed.1, changed.2, ready, active, hreopen⟩
 
-/-- The read cache survives to the idle close, and nonce allocation succeeds.
-This premise identifies the cache by the provider's allocation, independently
-of the outcome of the subsequent command. -/
-public def ZeroCache (allocated consumed issued : World) (version revision : String)
-    (activation : Option String) (generation : Nat) : Prop :=
-  ∀ (last : IO.Ref (Option Observation)) r,
-    (do IO.mkRef none : IO (IO.Ref (Option Observation))) allocated = .ok last r →
-    ∃ before u bytes,
-      (do last.swap none : IO (Option Observation)) consumed = .ok (some before) u ∧
-      before.view.version = version ∧ before.activation = activation ∧
-      before.generation = generation ∧ IO.getRandomBytes 16 u = .ok bytes issued ∧
-      revision = (if activation.isSome then "active-" ++ Hydra.Hex.encode bytes
-                  else Hydra.Hex.encode bytes)
-
 /-- Command and reply at the process boundary for a conditional scale-down. -/
 public def zeroReply (exe : System.FilePath) (args : Array String) (target : Target)
     (version revision : String) : IO Json := do
@@ -416,24 +402,6 @@ public def zeroReply (exe : System.FilePath) (args : Array String) (target : Tar
   unless result.exitCode == 0 do
     throw (IO.userError s!"Kubernetes command failed with exit code {result.exitCode}")
   IO.ofExcept (Json.parse result.stdout)
-
-/-- Exact conditional scale-down, including the reply checks. No template
-or activation label appears in the merge patch. -/
-public def sendZero (exe : System.FilePath) (args : Array String) (config : Config)
-    (history scope : String) (target : Target) (version revision : String)
-    (activation : Option String) (generation : Nat) : IO Unit := do
-  let json ← zeroReply exe args target version revision
-  let ack ← IO.ofExcept (inspect config history scope target json (some revision))
-  unless ack.view.version != version && ack.view.desired == false && ack.activation == activation &&
-      ack.generation ≥ generation do
-    throw (IO.userError "unconfirmed worker Deployment change")
-  pure ()
-
-/-- The client and its options are those of the configured provider. -/
-public def ConfiguredClient (config : Config) (exe : System.FilePath) (args : Array String) : Prop :=
-  config.client = .ok (exe, args)
-
-variable {revision : String} {activation : Option String} {generation : Nat} {x : World}
 
 end Rebind
 

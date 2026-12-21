@@ -331,6 +331,12 @@ structure Gateway where
   enroll : DurableService → DurableService
   /-- Select the journal and its cited reports using the same granted assignment. -/
   evaluation : DurableReceipt → IO (Option (EvaluationGrant × Array (SelectedIntent × Key)))
+  /-- Optional attempt override for successor assignments (`assignment > 0`).
+  Assignment-zero runs leave this as `none` and use `receipt.attempt`. -/
+  evaluationAttempt : DurableReceipt → IO (Option Evaluator.Journal.Attempt) := fun _ => pure none
+  /-- Optional expected report source override for successor assignments (`assignment > 0`).
+  Assignment-zero runs leave this as `none` and use `receipt.binding.producer.reportSource`. -/
+  evaluationSource : DurableReceipt → IO (Option ByteArray) := fun _ => pure none
   /-- Keep the winning assignment and outcome together in the authority's entry.
   The optional message describes launch progress while a decision is pending. -/
   progress : Key → IO (Authorized.Entry × Option String)
@@ -666,9 +672,16 @@ def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
   let some lineage := store.authority.lineage | throw (IO.userError "missing named queue lineage")
   IO.ofExcept (config.checkLoads lineage.identity identity)
   let cursor ← Std.Mutex.new 0
-  return (⟨enroll config, evaluation, progress store.authority launches, results, activityRoute,
-    readResources sqlite config lineage identity, readRouteChecks config lineage.identity identity cursor,
-    readRouteHolds sqlite config lineage identity, readRouteLoads sqlite config lineage identity⟩, lineage, identity)
+  return ({
+    enroll := enroll config
+    evaluation
+    progress := progress store.authority launches
+    results
+    activityRoute
+    resources := readResources sqlite config lineage identity
+    routeChecks := readRouteChecks config lineage.identity identity cursor
+    routeHolds := readRouteHolds sqlite config lineage identity
+    routeLoads := readRouteLoads sqlite config lineage identity }, lineage, identity)
 
 /-- Open the scheduled observations without a batched reader. -/
 def openSQLite (sqlite database : System.FilePath) (config : Config)

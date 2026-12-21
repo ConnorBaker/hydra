@@ -194,15 +194,6 @@ public theorem client_page {authority : ByteArray} {endpoint : IO Endpoint} {res
   obtain ⟨rfl, unique, size⟩ := checked; apply Triple.of_ok read; unfold observed call; vcgen <;> simp_all
   exact ⟨_, ⟨_, ‹_›⟩, fun f => by simp [ObservedRows, ‹decodeReply authority scope _ = Except.ok _›]⟩
 
-/-- The unary adapter decoded a replay for this invocation. Correlating
-that reply with one server response needs separate transport evidence. -/
-public def DecodedReplay (authority : ByteArray) (endpoint : IO Endpoint)
-    (resolve : AddressResolver)
-    (scope trigger submission candidate : ByteArray) (run : Run ByteArray ByteArray)
-    (s t : World) : Prop :=
-  call authority endpoint resolve scope (.register trigger submission candidate) s =
-    .ok (.replayed, #[(trigger, run)]) t
-
 private theorem ensure_iff_of_call {authority : ByteArray} {endpoint : IO Endpoint}
     {resolve : AddressResolver} {scope trigger submission candidate : ByteArray}
     {s t : World} {answer result : Registration ByteArray ByteArray}

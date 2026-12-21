@@ -1,6 +1,7 @@
 module
 
 import HydraAdmission.EvaluationEnrollment
+import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import HydraCompletionPostgres.ResourceReserved
 import HydraNixExecution.NativeResult
 import HydraQueueNix.NamedPlacement.Offer
@@ -228,8 +229,8 @@ private def observeArtifact (receiver : HydraWebGateway.NamedPublication.Receive
 private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.Trigger)
     (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id)
     (target : Option Evaluator.JournalAuthority.Id) :
-    IO (Option (NamedQueue.EvaluationGrant × Option
-      (Successor.Observation.Producer × RealizationHandoff.SelectedIntent × Key))) := OptionT.run do
+    IO (Option (NamedQueue.EvaluationGrant × Option (Evaluator.Journal.Attempt × ByteArray) ×
+      Option (Successor.Observation.Producer × RealizationHandoff.SelectedIntent × Key))) := OptionT.run do
   let render := NamedPlacement.encodeOffer link.destination.config.limits
   if let some peer := target then
     let e := link.evaluator
@@ -239,13 +240,17 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
     let view ← OptionT.lift <| ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
     let winner ← OptionT.mk (pure view.winner)
     if winner.row.assignment == 1 then
+      let work ← OptionT.lift <| IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret winner.row.call.request.descriptor)
+      unless work.authority == peer.val && work.attempt.invocation == trigger.run.attempt.invocation &&
+          trigger.run.attempt.number < work.attempt.number do
+        OptionT.lift <| throw (IO.userError "unexpected grouped successor descriptor")
       let result ← OptionT.lift <| Successor.Observation.inspectGroup link render trigger.scope
         trigger.token placement id peer
       let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner.row.call.operation, 1⟩
-      let some (g, child) := result | return (grant, none)
-      unless g.operation == grant.operation do
+      let some (g, child) := result | return (grant, some (work.attempt, work.source), none)
+      unless g.operation == grant.operation && g.attempt == work.attempt && g.source == work.source do
         OptionT.lift <| throw (IO.userError "changed successor operation")
-      return (grant, child.map (g, ·))
+      return (grant, some (work.attempt, work.source), child.map (g, ·))
     unless winner.row.assignment == 0 do
       OptionT.lift <| throw (IO.userError "unsupported evaluator assignment")
   let (g, child) ← OptionT.mk <| ScheduledObservation.inspectGroup link render trigger.scope
@@ -253,7 +258,7 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
   let work ← OptionT.lift <| IO.ofExcept g.work
   let original : Successor.Observation.Producer :=
     ⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩
-  return (⟨g.authority, g.call.operation, g.assignment⟩, child.map (original, ·))
+  return (⟨g.authority, g.call.operation, g.assignment⟩, none, child.map (original, ·))
 
 private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id)
@@ -267,11 +272,20 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     evaluation := fun _ => pure none
     progress := fun _ => throw (IO.userError "missing grouped realization")
     results := fun _ _ => throw (IO.userError "missing grouped realization") }
-  let some (grant, child) ← groupedHistory link trigger placement id target | return (empty, none)
+  let some (grant, producer, child) ← groupedHistory link trigger placement id target | return (empty, none)
   let evaluation := fun rows receipt => do
     unless receipt == run do throw (IO.userError "changed grouped registration")
     return some (grant, rows)
-  let some (g, item, key) := child | return ({empty with evaluation := evaluation #[]}, none)
+  let evaluationAttempt := fun receipt => do
+    unless receipt == run do throw (IO.userError "changed grouped registration")
+    return producer.map Prod.fst
+  let evaluationSource := fun receipt => do
+    unless receipt == run do throw (IO.userError "changed grouped registration")
+    return producer.map Prod.snd
+  let some (g, item, key) := child | return ({ empty with
+    evaluation := evaluation #[]
+    evaluationAttempt
+    evaluationSource }, none)
   let (drv, outputs) ← IO.ofExcept (citation run g item)
   -- Keep the original item for enrollment and receipt recovery. Only the
   -- accounting projection substitutes the cited report's work evidence.
@@ -307,6 +321,8 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
         observeArtifact endpoint scope.artifact scope.query deadline }
   let gateway : NamedQueue.Gateway := { empty with
     evaluation := evaluation #[(projected, key)]
+    evaluationAttempt
+    evaluationSource
     progress := fun k => do
       unless k == key do throw (IO.userError "changed grouped realization")
       return (o.entry, diagnostic)
@@ -358,11 +374,15 @@ def readQueue (value : Json) : IO (Config × Bool) := do
   let holds ← IO.ofExcept (fromJson? (options.getD "readRouteHolds" (toJson false)))
   return (← IO.ofExcept (fromJson? value), holds)
 
+structure ManagedSuccessor where
+  id : Evaluator.JournalAuthority.Id
+  route : Option Jobsets.RemoteEvaluator := none
+
 /-- Validate local inputs eagerly. The returned action rechecks the
 protected transfer policy before serving any command for this jobset. -/
 def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRouteHolds : Bool)
     (publication : Option HydraWebGateway.NamedPublication.Receiver) (grouped := false)
-    (target : Option Evaluator.JournalAuthority.Id := none) : IO (IO Hydra.Jobset.Service) := do
+    (target : Option ManagedSuccessor := none) : IO (IO Hydra.Jobset.Service) := do
   let .postgres (some psql) (some writable) none := remote.registry
     | throw (IO.userError "managedWarmQueue needs an explicit PostgreSQL client and trigger service")
   let #[job] := jobs | throw (IO.userError "expected one managed jobset")
@@ -374,7 +394,11 @@ def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRout
       throw (IO.userError "expected one dedicated managed group without holds and with only journal-backed publication")
   else unless c.rule.placements.size == 1 do throw (IO.userError "expected one managed placement")
   let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
-  if target.any (·.val == authority.val) then throw (IO.userError "expected a distinct successor authority")
+  if target.any (·.id.val == authority.val) then throw (IO.userError "expected a distinct successor authority")
+  if let some extra := target.bind (·.route) then
+    unless extra.authority != authority.val && Hydra.Transport.Grpc.validClientHost extra.host &&
+        0 < extra.port && extra.port < UInt16.size do
+      throw (IO.userError "invalid managed successor evaluator route")
   unless profile.profile == c.rule.profile && remote.evaluator.any (·.authority == authority.val) &&
       job.selections == #[⟨c.rule.name, c.rule.output⟩] && Agent.ReservationScope.valid c.scope &&
       Agent.ReservationScope.valid c.wireHistory && c.evaluator.ledgerHistory != c.destination.ledgerHistory do
@@ -404,7 +428,8 @@ def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRout
           ⟨c.wireHistory, c.scope⟩, c.rule⟩
       ScheduledObservation.verifyGroup link
       return ← openScheduledGatewayFor jobs remote registry (enrollPlacement c.evaluationPlacement)
-        (groupedQueue link registry.lookup c.evaluationPlacement authority target publication)
+        (groupedQueue link registry.lookup c.evaluationPlacement authority (target.map (·.id)) publication)
+        (extraRoutes := (target.bind (·.route)).toList.toArray)
     let #[worker] := c.rule.placements | throw (IO.userError "expected one managed placement")
     let reader : ScheduledObservation.Reader := ⟨e, d, authority, c.evaluationPlacement.claimant,
       ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule, NamedPlacement.encodeOffer d.config.limits⟩
@@ -423,10 +448,10 @@ structure Member where
   readRouteHolds : Bool
   publication : Option HydraWebGateway.NamedPublication.Receiver
   grouped : Bool := false
-  successor : Option Evaluator.JournalAuthority.Id := none
+  successor : Option ManagedSuccessor := none
 
 def parseManagedSuccessor (fields : Hydra.Config.JsonObj) :
-    Hydra.Config.Validate String (Option Evaluator.JournalAuthority.Id) :=
+    Hydra.Config.Validate String (Option ManagedSuccessor) :=
   match fields.get? "managedSuccessor" with
   | none => .ok none
   | some peer =>
@@ -440,7 +465,31 @@ def parseManagedSuccessor (fields : Hydra.Config.JsonObj) :
           (fun _ => "unexpected managedSuccessor field")
         let authCheck := (Hydra.Config.field (α := String) options "authority").andThen fun authority =>
           Hydra.Config.Validate.ofExcept (Evaluator.JournalAuthority.parse authority)
-        (fieldCheck *> authCheck).map some
+        let routeCheck :=
+          (fun host port maxConc deadline recon => (host, port, maxConc, deadline, recon)) <$>
+            Hydra.Config.optField (α := String) options "host" <*>
+            Hydra.Config.optField (α := Nat) options "port" <*>
+            Hydra.Config.optField (α := Nat) options "maxConcurrent" <*>
+            Hydra.Config.optField (α := Nat) options "deadlineMs" <*>
+            Hydra.Config.optField (α := Nat) options "reportReconstructionBytes"
+        (fieldCheck *> Prod.mk <$> authCheck <*> routeCheck).andThen
+          fun (id, (host?, port?, maxConc?, deadline?, recon?)) =>
+            let checks :=
+              Hydra.Config.Validate.guard (maxConc?.all fun mc => 0 < mc && mc ≤ 256)
+                "invalid managedSuccessor maxConcurrent" *>
+              Hydra.Config.Validate.guard (deadline?.all (0 < ·))
+                "invalid managedSuccessor deadlineMs" *>
+              Hydra.Config.Validate.guard (recon?.all fun bytes => 0 < bytes && bytes < UInt32.size)
+                "invalid managedSuccessor reportReconstructionBytes"
+            let builtRoute := match host?, port? with
+              | none, none => .ok none
+              | some host, some port =>
+                Hydra.Config.Validate.ensure
+                  (Hydra.Transport.Grpc.validClientHost host && 0 < port && port < UInt16.size)
+                  "invalid managedSuccessor host or port"
+                  (some ⟨id.val, host, port, none⟩)
+              | _, _ => .fail "managedSuccessor route requires both host and port"
+            (checks *> builtRoute).map fun route => some ⟨id, route⟩
 
 def journalBackedPub (pub : Option Json) : Bool :=
   pub.all fun p => p == .null ||
@@ -559,7 +608,7 @@ private inductive Gateway where
   | managed (jobs : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig)
       (config : HydraWebGateway.ManagedWarm.Config) (readRouteHolds grouped : Bool)
       (publication : Option HydraWebGateway.NamedPublication.Receiver)
-      (target : Option Hydra.Evaluator.JournalAuthority.Id)
+      (target : Option HydraWebGateway.ManagedWarm.ManagedSuccessor)
   | direct (config : Jobsets.Config) (remote : Option Jobsets.RemoteConfig)
   | scheduled (jobsets : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig) (fallbackIets : Option String)
       (publication : Option HydraWebGateway.NamedPublication.Receiver)

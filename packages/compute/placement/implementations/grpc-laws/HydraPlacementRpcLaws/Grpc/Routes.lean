@@ -257,16 +257,6 @@ set_option experimental.vcgen true
 
 end
 
-variable {call : ByteArray → IO (Except String _root_.Grpc.CallResult)} {server : Server}
-
-/-- The caller must obtain this status code from this exact invocation
-of the configured Plan method. No equality of diagnostic strings is assumed. -/
-public def StatusPaired (server : Server) (call : ByteArray → IO (Except String _root_.Grpc.CallResult))
-    (input : ByteArray) (before after u v : World) : Prop :=
-  ∀ reply, call input before = .ok (.ok reply) after → (reply.status.code == .ok) = false →
-    ∃ bytes issued, Routes.Ran server "/hydra.scheduler.v1.Scheduler/Plan" #[input] bytes issued u v ∧
-      issued.code = reply.status.code
-
 section
 set_option experimental.vcgen true
 

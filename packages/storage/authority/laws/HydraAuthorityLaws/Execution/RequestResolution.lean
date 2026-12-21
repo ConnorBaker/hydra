@@ -106,14 +106,6 @@ public theorem work_removed_iff (supports : SetRel Request Work) (active withdra
   rw [Set.mem_sdiff, mem_image_iff_reasons, mem_image_iff_reasons, reasons_withdraw,
     Set.not_nonempty_iff_eq_empty, Set.sdiff_eq_empty]
 
-variable {Id Key Provenance Name Job Diagnostic : Type*}
-
-/-- Accepted requests that still need evidence determine the standing work
-obligations at this observation. -/
-public abbrev outstandingWork (supports : SetRel Request Work) (permitted : Request → Set (Id × Key))
-    (accepted : Set Request) (observed : Set (Evaluation.Result Id Key Provenance Name Job Diagnostic)) : Set Work :=
-  supports.image (StandingDemand.outstanding permitted accepted observed)
-
 end Hydra.StandingPolicy
 
 namespace Hydra.RequestResolution

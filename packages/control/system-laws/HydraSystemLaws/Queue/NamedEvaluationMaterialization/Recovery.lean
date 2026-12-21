@@ -145,12 +145,6 @@ public theorem Pass.recovery
   exact earlier.compare (pass.requests effect (lookup.agrees opened read bounds)).1
     source linear later common
 
-/-- The named adapter forwards this request to the parent registry at the same IO state. -/
-public def Forwarded (registry : Writer) (grant : RecordedGrant) (work : Descriptor)
-    (item : Item (Except String ByteArray)) (bytes : ByteArray) (t : World) : Prop :=
-  (attributedRegistry registry (parent grant) work.attempt).ensure item t =
-    registry.ensure (rekey grant item bytes) t
-
 /-- Apply the authority law one call at a time. A hidden receipt is
 allowed only for the parent invocation which actually raised an error.
 For a refusal the represented state stops at the last positive reply. -/

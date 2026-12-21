@@ -73,6 +73,10 @@ name = "hydra-lib-transport"
 path = "../../packages/substrates/protocol/implementations/grpc"
 
 [[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../packages/compute/worker/api-recovery"
+
+[[require]]
 name = "hydra-lib-worker-rpc"
 path = "../../packages/compute/worker/implementations/grpc"
 [[lean_exe]]

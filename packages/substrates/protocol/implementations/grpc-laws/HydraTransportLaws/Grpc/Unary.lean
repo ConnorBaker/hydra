@@ -235,16 +235,6 @@ return `UNAVAILABLE`, `.error` statuses with code `.ok` are sanitized to
     | .ok (.ok resp) =>
       return (spec.encode resp, .ok)
 
-/-- Convenience wrapper building a `UnaryHandlerSpec` from a non-failing
-handler `Req → IO Resp`. -/
-@[expose] public def UnaryHandlerSpec.ofIO {Req Resp : Type}
-    (decode : ByteArray → Except String Req)
-    (action : Req → IO Resp)
-    (encode : Resp → ByteArray) : UnaryHandlerSpec Req Resp where
-  decode := decode
-  action := fun req => Except.ok <$> action req
-  encode := encode
-
 /-- Exact causes of a non-OK response emitted by `UnaryHandlerSpec.handler`. -/
 public inductive UnaryHandlerSpec.Refusal {Req Resp : Type}
     (spec : UnaryHandlerSpec Req Resp) (input : ByteArray) (u v : Token) :

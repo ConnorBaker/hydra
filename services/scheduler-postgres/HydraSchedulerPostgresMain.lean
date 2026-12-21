@@ -11,6 +11,7 @@ import HydraElasticity.WarmPool
 import HydraElasticity.WarmPool.Host
 import HydraElasticitySystemd.WarmPool
 import HydraElasticitySchedulerPostgres.WarmPool.PostgresHost
+import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 import HydraFoundation.Cli
 import HydraFoundation.Distinct
 import HydraElasticityPostgres.Managed
@@ -33,6 +34,7 @@ import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.WorkerDispatch.Grpc
+import HydraWorkerRecovery.TerminationEvidence
 import Std.Async.Signal
 import Std.Async.Timer
 
@@ -510,10 +512,23 @@ private def replanUnusedGroupM (triggerId : String) (targetClaimant : UInt64)
     | .retiredUnused => IO.println "retired-unused"
     | .replanned who op assign => printReplanned who op assign
 
+private inductive LostEvidenceSpec where
+  | podDefault
+  | host (provider instanceId proof : String)
+  | raw (evidence : String)
+
 private def replanLostGroupM (triggerId : String) (targetClaimant : UInt64)
-    (vanishedText : String) (fallback : Option UInt64) : ReaderT GroupEnv IO Unit := fun env => do
+    (vanishedText : String) (spec : LostEvidenceSpec) (fallback : Option UInt64) :
+    ReaderT GroupEnv IO Unit := fun env => do
   let vanishedActor ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse vanishedText)
-  let evidence := s!"pod-terminated:{vanishedActor.text}"
+  let ev ← IO.ofExcept <| match spec with
+    | .podDefault => .ok (Hydra.Agent.TerminationEvidence.podTerminated vanishedActor)
+    | .host provider inst proof =>
+      Hydra.Agent.TerminationEvidence.parseFor vanishedActor
+        s!"host-terminated:{provider}:{inst}:{vanishedActor.text}:{proof}"
+    | .raw rawEvidence =>
+      Hydra.Agent.TerminationEvidence.parseFor vanishedActor rawEvidence
+  let evidence := ev.render
   runGroupReplan env false triggerId fun tx cfg rule hist scope item key admissible fleet => do
     let openPool (claimant : UInt64) := do
       let pool ← WarmPool.Postgres.Managed.reopen tx fleet claimant
@@ -527,15 +542,17 @@ private def replanLostGroupM (triggerId : String) (targetClaimant : UInt64)
     | .replanned who op assign => printReplanned who op assign
 
 private def usage :=
-  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] | replan-lost-managed-warm-group CONFIG TRIGGER_ID CLAIMANT VANISHED_ACTOR [FALLBACK_CLAIMANT] | schedule-managed-warm CONFIG [--once] | " ++
+  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] | replan-lost-managed-warm-group CONFIG TRIGGER_ID CLAIMANT VANISHED_ACTOR [FALLBACK_CLAIMANT] [--host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW] | schedule-managed-warm CONFIG [--once] | " ++
   "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
   "advertise-managed-warm-group CONFIG [--once] | " ++
-  "(install-managed-host | inspect-managed-host) CONFIG | reconcile-managed-host CONFIG VERSION --once | " ++
+  "(install-managed-host | inspect-managed-host | inspect-managed-host-group) CONFIG | (reconcile-managed-host-group CONFIG --once) | reconcile-managed-host CONFIG VERSION --once | " ++
   "(transfer-managed-host | confirm-managed-host) CONFIG VERSION NEXT_HOLDER"
 
 private inductive SchedulerPostgresCommand where
   | installHost (file : System.FilePath)
   | inspectHost (file : System.FilePath)
+  | inspectHostGroup (psql : String) (file : System.FilePath)
+  | reconcileHostGroup (psql : String) (file : System.FilePath)
   | transferHost (psql file expected holder : String) (confirm : Bool)
   | reconcileHost (psql nixStore file expected : String)
   | advertiseWarm (psql file : System.FilePath) (once : Bool)
@@ -548,12 +565,28 @@ private inductive SchedulerPostgresCommand where
   | scheduleWarm (psql nix nixStore file : System.FilePath) (once : Bool)
   | executeRealizations (psql nix nixStore file : System.FilePath)
   | replanUnused (psql file triggerId : String) (claimant : UInt64) (fallback : Option UInt64)
-  | replanLost (psql file triggerId : String) (claimant : UInt64) (actor : String) (fallback : Option UInt64)
+  | replanLost (psql file triggerId : String) (claimant : UInt64) (actor : String)
+      (spec : LostEvidenceSpec) (fallback : Option UInt64)
 
 private def parseClaimant (label text : String) : Except String UInt64 :=
   match text.toNat? with
   | some n => .ok n.toUInt64
   | none => .error s!"invalid {label} claimant"
+
+private def parseLostTail : List String → Except String (LostEvidenceSpec × Option UInt64)
+  | [] => .ok (.podDefault, none)
+  | ["--host-termination", provider, inst, proof] => .ok (.host provider inst proof, none)
+  | ["--host-termination", provider, inst, proof, fb] =>
+    (.host provider inst proof, ·) <$> (some <$> parseClaimant "fallback" fb)
+  | [fb, "--host-termination", provider, inst, proof] =>
+    (.host provider inst proof, ·) <$> (some <$> parseClaimant "fallback" fb)
+  | ["--termination-evidence", raw] => .ok (.raw raw, none)
+  | ["--termination-evidence", raw, fb] =>
+    (.raw raw, ·) <$> (some <$> parseClaimant "fallback" fb)
+  | [fb, "--termination-evidence", raw] =>
+    (.raw raw, ·) <$> (some <$> parseClaimant "fallback" fb)
+  | [fb] => (.podDefault, ·) <$> (some <$> parseClaimant "fallback" fb)
+  | _ => Hydra.Cli.failUsage usage
 
 private def parseArgs : List String → Except String SchedulerPostgresCommand
   | psql :: nix :: nixStore :: cmd :: rest =>
@@ -565,6 +598,8 @@ private def parseArgs : List String → Except String SchedulerPostgresCommand
     match cmd, rest with
     | "install-managed-host", [file] => .ok (.installHost file)
     | "inspect-managed-host", [file] => .ok (.inspectHost file)
+    | "inspect-managed-host-group", [file] => .ok (.inspectHostGroup psql file)
+    | "reconcile-managed-host-group", [file, "--once"] => .ok (.reconcileHostGroup psql file)
     | "transfer-managed-host", [file, expected, holder] =>
       .ok (.transferHost psql file expected holder false)
     | "confirm-managed-host", [file, expected, holder] =>
@@ -586,7 +621,11 @@ private def parseArgs : List String → Except String SchedulerPostgresCommand
     | "replan-unused-managed-warm-group", file :: t :: c :: tail =>
       .replanUnused psql file t <$> parseClaimant "target" c <*> optFallback tail
     | "replan-lost-managed-warm-group", file :: t :: c :: a :: tail =>
-      (.replanLost psql file t · a ·) <$> parseClaimant "target" c <*> optFallback tail
+      let parsed := do
+        let claimant ← parseClaimant "target" c
+        let (spec, fb) ← parseLostTail tail
+        return .replanLost psql file t claimant a spec fb
+      parsed
     | _, _ => Hydra.Cli.failUsage usage
   | _ => Hydra.Cli.failUsage usage
 
@@ -596,6 +635,10 @@ private def runMode (label : String) (interval : Option Nat) (once : Bool) (pass
 private def execute : SchedulerPostgresCommand → IO Unit
   | .installHost file => do WarmPool.Systemd.install (← HostConfig.read file).actuator
   | .inspectHost file => do IO.println (← WarmPool.Systemd.inspect (← HostConfig.read file).actuator)
+  | .inspectHostGroup psql file => do
+    IO.println (← SchedulerPostgresHost.Group.inspectGroup psql (← Hydra.Cli.readJsonFile file))
+  | .reconcileHostGroup psql file => do
+    IO.println (← SchedulerPostgresHost.Group.runGroupElection psql (← Hydra.Cli.readJsonFile file))
   | .transferHost psql file expected holder confirm => do
     IO.println (← handoff (← HostConfig.read file) psql expected holder confirm)
   | .reconcileHost psql nixStore file expected => do
@@ -641,9 +684,9 @@ private def execute : SchedulerPostgresCommand → IO Unit
   | .replanUnused psql file triggerId who fb => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
     (replanUnusedGroupM triggerId who fb).run ⟨c, psql⟩
-  | .replanLost psql file triggerId who actor fb => do
+  | .replanLost psql file triggerId who actor spec fb => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
-    (replanLostGroupM triggerId who actor fb).run ⟨c, psql⟩
+    (replanLostGroupM triggerId who actor spec fb).run ⟨c, psql⟩
 
 public def main : List String → IO UInt32 :=
   Hydra.Cli.dispatchWrappedAt 3 usage parseArgs (fun cmd => execute cmd *> pure 0)

@@ -9,7 +9,7 @@ import HydraSqlApi.Reply
 public import HydraWorker.NamedAuthority
 import HydraWorker.ReservationScope.Core
 import HydraWorkerRecovery.WorkerInstance
-import HydraFoundation.Distinct
+public import HydraFoundation.Distinct
 import Std.Sync.Mutex
 
 /-!
@@ -60,6 +60,21 @@ private structure Binding extends Fleet where
 
 private def hexSql (hex : String) : String := s!"decode('{hex}', 'hex')"
 
+/-- Validate and merge new logical claimants into an existing nonempty distinct
+roster, rejecting empty inputs, duplicates, and overlaps. -/
+@[expose] public def expandClaimants (existing additions : Array UInt64) :
+    Except String (Array UInt64) :=
+  if existing.isEmpty then .error "existing warm pool roster cannot be empty"
+  else if additions.isEmpty then .error "claimant additions cannot be empty"
+  else if !existing.allDistinct then .error "existing warm pool roster contains duplicates"
+  else if !additions.allDistinct then .error "claimant additions contain duplicates"
+  else if additions.any (existing.contains ·) then .error "claimant additions overlap existing roster"
+  else .ok ((existing ++ additions).qsort (· < ·))
+
+private def rosterSql (claimants : Array UInt64) : String :=
+  let roster := String.intercalate "," ((claimants.qsort (· < ·)).toList.map toString)
+  s!"ARRAY[{roster}]::numeric[]"
+
 private def checkClaimant (c : Config) (claimant : UInt64)
     (msg : String := "worker outside configured fleet") : IO Unit := do
   unless c.claimants.contains claimant do throw (IO.userError msg)
@@ -68,9 +83,8 @@ private def fleet (c : Config) : IO Fleet := do
   unless Agent.ReservationScope.valid c.wireHistory && Agent.ReservationScope.valid c.scope &&
       !c.claimants.isEmpty && c.claimants.allDistinct do
     throw (IO.userError "invalid PostgreSQL warm pool identity, scope or roster")
-  let roster := String.intercalate "," ((c.claimants.qsort (· < ·)).toList.map toString)
   return {
-    roster := s!"ARRAY[{roster}]::numeric[]"
+    roster := rosterSql c.claimants
     wireHistory := hexSql c.wireHistory
     scope := hexSql c.scope
   }

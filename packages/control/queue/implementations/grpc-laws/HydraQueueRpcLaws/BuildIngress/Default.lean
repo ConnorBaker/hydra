@@ -271,8 +271,6 @@ public theorem Received.callback (got : Received client method input limit) (fra
   · exact classify (decode := submission) (operation := service.submit) (encode := encodeReceipt) framed (by decide +kernel) rfl called actual
   · exact classify (decode := query) (operation := service.observe) (encode := observation) framed (by decide +kernel) rfl called actual
 
-private def statusBytes (code : Grpc.StatusCode) := Grpc.Metadata.ascii (toString code.toUInt32)
-
 /-- A decoded application answer identifies the actual compressor input
 and decoder output for the same bytes, without assuming either call succeeds
 in advance or assuming the two messages agree. -/

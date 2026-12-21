@@ -335,12 +335,6 @@ private theorem marker_read {registry : Registry} {key : String} {present : Bool
     else ∃ name code detail, (registry.tombstone key).symlinkMetadata s = .error (.noFileOrDirectory name code detail) t := by
   cases present <;> (apply Triple.of_ok ok; unfold released; set_option experimental.vcgen true in vcgen <;> simp_all)
 
-/-- The filesystem calls that witness a previously recorded marker or
-publication of the marker by same-directory rename. -/
-public def MarkerCall (path : System.FilePath) : Prop :=
-  (∃ s t data, path.symlinkMetadata s = .ok data t) ∨
-    (∃ s t, IO.FS.rename (System.FilePath.mk (path.toString ++ ".new")) path s = .ok () t)
-
 private theorem resumed {registry : Registry} {tag : String} {current : Retained} {hdl : Handle}
     (decoded : Handle.decodeReference reference = .ok hdl)
     (ok : registry.resumeReference reference tag none s = .ok (.retained current) t) :

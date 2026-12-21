@@ -13,18 +13,6 @@ namespace Hydra.Controller.ExecutorDirectory
 
 open Hydra.Semantics
 
-/-- Accepted changes for a fixed role never decrease its revision, embedding into `FencedHom`. -/
-@[expose] public def Snapshot.revisionHom (Route : Type) (role : Role) :
-    FencedCell.FencedHom (Snapshot Route) where
-  epoch s := s.revision role
-  step x y := ∃ changed revision change, x.apply changed revision change = some y
-  mono := by
-    rintro x y ⟨changed, _, _, accepted⟩
-    by_cases h : changed = role
-    · subst changed; obtain ⟨old, new⟩ := Snapshot.revision_apply accepted
-      rw [old, new]; exact Nat.le_succ _
-    · rw [((Snapshot.lookup_apply accepted).2.2 role h).2]
-
 /-- Every serialized history of accepted changes satisfies the observation
 law for each role separately. Changes to other roles can be interleaved. -/
 public theorem Snapshot.advances {Route : Type} {s t : Snapshot Route}

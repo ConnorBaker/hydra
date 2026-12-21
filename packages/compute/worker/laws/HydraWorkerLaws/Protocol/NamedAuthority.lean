@@ -5,7 +5,6 @@ public import HydraWorker.NamedAuthority.Worker
 public import HydraWorker.ExecutionAuthority.Completion
 public import HydraWorkerLaws.ExecutionAuthority.Observation
 public import HydraWorkerLaws.ExecutionAuthority.Launch
-public import HydraWorkerLaws.ExecutionAuthority.Caches
 public import HydraSessions.AuthorityCall
 public import HydraFoundationProof.WP
 public import HydraFoundationProof.Mutex
@@ -17,7 +16,6 @@ import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Observation
 import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorkerLaws.ExecutionAuthority.Settlement
-import all HydraWorkerLaws.ExecutionAuthority.Caches
 import all HydraSessions.AuthorityCall
 
 /-!
@@ -209,12 +207,6 @@ variable {worker : Worker UInt64 UInt64 String Output} {h : DispatchHandle}
 section
 set_option experimental.vcgen true
 
-/-- Verification succeeded under the mutex. The locked read had no
-entry at this request generation and assignment. -/
-public def Uncached (worker : Worker UInt64 UInt64 String Output) (h : DispatchHandle) (s b : World) : Prop :=
-  ∃ a rows, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
-    ((Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, b⟩ ∧ findEntry rows h = none
-
 /-- In contrast to a fresh worker, this worker already has the exact
 dispatch in its cache at the locked read. -/
 public def Cached (worker : Worker UInt64 UInt64 String Output) (h : DispatchHandle) (s : World) (phase : Phase) : Prop :=
@@ -253,22 +245,4 @@ public theorem SettlementWrite.quiescent {t} (write : SettlementWrite worker h s
 end
 end
 end Hydra.Protocol.NamedAuthority
-
-namespace Hydra.Protocol.NamedAuthority.Unused
-open Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionAuthority.Caches
-open Hydra.Agent.Recovery (Permission)
-open Hydra.Agent.NamedAuthority
-open Hydra.Agent.Control (DispatchHandle)
-open Hydra.WorkerExecution (Phase StartResult)
-open Hydra.WP
-
-variable {Output Decision ι : Type} {workers : ι → Worker UInt64 UInt64 String Output Decision}
-  {events : ι → Event} {o : WorkerControl.Scoped.Origin} {n : Nat}
-
-/-- The second retention law. A retirement of an unused permission
-survives every subsequent effect, including the release of the hold. -/
-public def RetainsUnused (permission : Nat → Permission) : Prop :=
-  ∀ k, permission k = .retiredUnused → permission (k + 1) = .retiredUnused
-
-end Hydra.Protocol.NamedAuthority.Unused
 

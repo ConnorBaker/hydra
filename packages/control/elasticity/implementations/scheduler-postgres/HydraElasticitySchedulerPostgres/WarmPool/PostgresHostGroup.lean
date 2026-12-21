@@ -1,0 +1,307 @@
+module
+
+public import HydraCompletionApi.ResourceReservation.Json
+public import HydraDirectoryPostgres.ExecutorDirectory
+public import HydraElasticity.WarmPool
+public import HydraElasticity.WarmPool.Storage
+public import HydraElasticityPostgres.Managed
+public import HydraFoundation.Distinct
+public import HydraSqlPostgres.Service
+public import HydraTransport.Grpc
+public import HydraWorkerRpc.Grpc.RouteCheck
+public import Lean.Data.Json
+
+/-!
+Elected multi-host NixOS/EC2 lifecycle controller for a PostgreSQL-backed
+managed warm pool (`PostgresHostGroup`).
+
+One elected scaler coordinates a fixed roster of remote realization hosts over
+authenticated `RouteCheck` probes, the shared `WarmPool` launch gate, and the
+PostgreSQL `ExecutorDirectory`. Held slots are never closed, directory entries
+that already match the admitted serving instance are not redundantly refreshed,
+and contested or superseded elections return an explicit non-elected status
+without mutating any slot.
+-/
+
+namespace Hydra.Controller.SchedulerPostgresHost.Group
+
+open Hydra.Agent (WorkerInstance)
+open Hydra.Completion
+open Hydra.Controller
+open Lean (FromJson Json ToJson toJson)
+
+/-- Configuration for one host member in a managed warm fleet. -/
+public structure HostMember where
+  claimant : UInt64
+  host : String
+  port : Nat
+  timeoutMs : Option Nat := none
+  drainRequested : Bool := false
+  deriving FromJson, ToJson, DecidableEq, Repr
+
+/-- Deployment configuration for an elected multi-host warm pool controller. -/
+public structure GroupHostConfig where
+  postgres : Hydra.Sql.Postgres.ServiceTarget
+  history : String
+  wireHistory : String
+  scope : String
+  pool : String
+  resourceLimits : Array ResourceReservation.Limit
+  claimants : Array UInt64
+  members : Array HostMember
+  quietMs : Nat := 1000
+  allowDrain : Bool := true
+  allowReopen : Bool := true
+  deriving FromJson
+
+/-- Project the shared PostgreSQL warm-fleet binding from group configuration. -/
+@[expose] public def GroupHostConfig.toWarmFleet (c : GroupHostConfig) :
+    WarmPool.Postgres.Config :=
+  ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+
+/-- Validate group configuration before contacting PostgreSQL or any worker host. -/
+@[expose] public def GroupHostConfig.validate (c : GroupHostConfig) : Except String Unit :=
+  if c.members.isEmpty then
+    .error "group host configuration requires at least one member"
+  else if c.claimants.isEmpty then
+    .error "group host configuration requires at least one claimant"
+  else if !c.claimants.allDistinct then
+    .error "group host configuration requires distinct claimants"
+  else if !c.members.allDistinctBy (·.claimant) then
+    .error "group host configuration requires distinct member claimants"
+  else if c.quietMs == 0 then
+    .error "expected a positive quiet interval"
+  else if !c.members.all (fun m =>
+      Hydra.Transport.Grpc.validClientHost m.host && 0 < m.port && m.port < UInt16.size) then
+    .error "expected valid member host and port"
+  else if !c.members.all (fun m => c.claimants.contains m.claimant) then
+    .error "group host member claimant is outside configured claimants"
+  else
+    .ok ()
+
+/-- Pure reconciliation decision for a single group host member. -/
+public inductive MemberAction where
+  | keepServing
+  | advertise
+  | reopen
+  | closeIdle
+  | keepHeld
+  | waitClosed
+  deriving DecidableEq, Repr
+
+/-- Stable label for JSON reporting of a `MemberAction`. -/
+@[expose] public def MemberAction.label : MemberAction → String
+  | .keepServing => "keepServing"
+  | .advertise => "advertise"
+  | .reopen => "reopen"
+  | .closeIdle => "closeIdle"
+  | .keepHeld => "keepHeld"
+  | .waitClosed => "waitClosed"
+
+/-- Decide the lifecycle action for one host member from its policy flags,
+launch-gate observation, live `RouteCheck` instance probe, and directory match.
+Held slots are never closed; unreachable unheld slots are only closed on an
+explicit permitted drain request. -/
+@[expose] public def decideMemberAction (allowReopen allowDrain drainRequested : Bool)
+    (admitted : Option WorkerInstance) (held : Bool) (live : Option WorkerInstance)
+    (directoryMatches : Bool) : MemberAction :=
+  if held then
+    match admitted, live with
+    | some a, some actor =>
+      if a == actor && !directoryMatches then .advertise else .keepHeld
+    | _, _ => .keepHeld
+  else if drainRequested then
+    if admitted.isSome && allowDrain then .closeIdle else .waitClosed
+  else
+    match live with
+    | some actor =>
+      match admitted with
+      | some a =>
+        if a == actor then
+          if directoryMatches then .keepServing else .advertise
+        else if allowReopen then .reopen else .waitClosed
+      | none =>
+        if allowReopen then .reopen else .waitClosed
+    | none =>
+      if admitted.isSome then .keepHeld else .waitClosed
+
+private def directoryMatchesEntry
+    (entry : Option (ExecutorDirectory.Entry ExecutorDirectory.Address))
+    (admitted : Option WorkerInstance)
+    (address : ExecutorDirectory.Address) : Bool :=
+  match entry, admitted with
+  | some e, some a => !e.draining && e.route == address && e.worker == a
+  | _, _ => false
+
+private def directoryRefreshable
+    (revision : Nat)
+    (entry : Option (ExecutorDirectory.Entry ExecutorDirectory.Address))
+    (address : ExecutorDirectory.Address) : Bool :=
+  match entry with
+  | none => revision == 0
+  | some e => !e.draining && e.route == address
+
+private def optWorkerJson : Option WorkerInstance → Json
+  | some w => Json.str w.text
+  | none => Json.null
+
+private def memberEndpoint (m : HostMember) : Hydra.Transport.Grpc.Endpoint :=
+  ⟨m.host, m.port.toUInt16, m.timeoutMs.getD 5000⟩
+
+private def probeMember
+    (endpoint : Hydra.Transport.Grpc.Endpoint)
+    (route : Hydra.Agent.NamedAuthority.Route)
+    (admitted : Option WorkerInstance)
+    (directoryWorker : Option WorkerInstance) : IO (Option WorkerInstance × Bool) := do
+  if let some a := admitted then
+    if ← Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route a then
+      return (some a, true)
+  if let some w := directoryWorker then
+    if some w != admitted then
+      if ← Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route w then
+        return (some w, true)
+  let routeReachable ← Hydra.Agent.Grpc.RouteCheck.client endpoint route
+  return (none, routeReachable)
+
+private def memberFields (m : HostMember) (demand : WarmPool.Demand)
+    (live : Option WorkerInstance) (routeReachable : Bool)
+    (revision : Nat) (entry : Option (ExecutorDirectory.Entry ExecutorDirectory.Address))
+    (directoryMatches : Bool) (action : MemberAction) : List (String × Json) :=
+  [ ("claimant", toJson m.claimant)
+  , ("host", toJson m.host)
+  , ("port", toJson m.port)
+  , ("drainRequested", toJson m.drainRequested)
+  , ("held", toJson demand.charged)
+  , ("generation", toJson demand.generation)
+  , ("admitted", optWorkerJson demand.admitted)
+  , ("live", optWorkerJson live)
+  , ("routeReachable", toJson routeReachable)
+  , ("directoryRevision", toJson revision)
+  , ("directoryWorker", optWorkerJson (entry.map (·.worker)))
+  , ("directoryDraining", toJson (entry.map (·.draining) |>.getD false))
+  , ("directoryMatches", toJson directoryMatches)
+  , ("action", toJson action.label)
+  ]
+
+/-- Read-only inspection of the managed warm fleet, directory snapshot, and
+worker `RouteCheck` probes without writing PostgreSQL or advancing the epoch. -/
+public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Json := do
+  IO.ofExcept cfg.validate
+  let tx := (cfg.postgres.connection psql).transaction
+  let fleet := cfg.toWarmFleet
+  let observations ← WarmPool.Postgres.Managed.inspect tx fleet
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", cfg.wireHistory, cfg.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let snapshot ← directory.read
+  let sortedMembers := cfg.members.qsort (fun a b => a.claimant < b.claimant)
+  let mut memberReports : Array Json := #[]
+  for m in sortedMembers do
+    let some (_, _, demand) := observations.find? (fun obs => obs.1 == m.claimant)
+      | throw (IO.userError s!"missing warm pool observation for claimant {m.claimant}")
+    let role := ExecutorDirectory.Role.realization m.claimant
+    let address : ExecutorDirectory.Address := ⟨m.host, m.port⟩
+    let entry := snapshot.lookup role
+    let revision := snapshot.revision role
+    let (live, routeReachable) ← probeMember (memberEndpoint m) (fleet.route m.claimant)
+      demand.admitted (entry.map (·.worker))
+    let directoryMatches := directoryMatchesEntry entry demand.admitted address
+    let action := decideMemberAction cfg.allowReopen cfg.allowDrain m.drainRequested
+      demand.admitted demand.charged live directoryMatches
+    memberReports := memberReports.push (Json.mkObj
+      (memberFields m demand live routeReachable revision entry directoryMatches action))
+  let observedEpoch := observations[0]? |>.map (·.2.1)
+  return Json.mkObj
+    [ ("status", Json.str "ok")
+    , ("mode", Json.str "inspect")
+    , ("pool", Json.str cfg.pool)
+    , ("history", Json.str cfg.history)
+    , ("wireHistory", Json.str cfg.wireHistory)
+    , ("scope", Json.str cfg.scope)
+    , ("epoch", match observedEpoch with | some e => toJson e | none => Json.null)
+    , ("members", Json.arr memberReports)
+    ]
+
+/-- Reconcile every configured host member in claimant order using an already
+acquired `WarmPool.Scaler` handle. -/
+public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : GroupHostConfig)
+    (scaler : WarmPool.Scaler) : IO Json := do
+  IO.ofExcept cfg.validate
+  scaler.checkUsable
+  let fleet := cfg.toWarmFleet
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", cfg.wireHistory, cfg.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let snapshot ← directory.read
+  let sortedMembers := cfg.members.qsort (fun a b => a.claimant < b.claimant)
+  let mut memberReports : Array Json := #[]
+  for m in sortedMembers do
+    let role := ExecutorDirectory.Role.realization m.claimant
+    let address : ExecutorDirectory.Address := ⟨m.host, m.port⟩
+    let demand ← scaler.ledger.observe m.claimant
+    let entry := snapshot.lookup role
+    let revision := snapshot.revision role
+    let (live, routeReachable) ← probeMember (memberEndpoint m) (fleet.route m.claimant)
+      demand.admitted (entry.map (·.worker))
+    let directoryMatches := directoryMatchesEntry entry demand.admitted address
+    let action := decideMemberAction cfg.allowReopen cfg.allowDrain m.drainRequested
+      demand.admitted demand.charged live directoryMatches
+    let mut extra : List (String × Json) := []
+    match action with
+    | .keepServing | .keepHeld | .waitClosed => pure ()
+    | .advertise =>
+      let some actor := demand.admitted
+        | throw (IO.userError "cannot advertise without an admitted worker instance")
+      if directoryRefreshable revision entry address then
+        unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address do
+          throw (IO.userError "managed directory comparison failed")
+        extra := [("directoryUpdated", toJson true)]
+      else
+        extra := [("directoryUpdated", toJson false)]
+    | .reopen =>
+      let some actor := live
+        | throw (IO.userError "cannot reopen without a confirmed live worker instance")
+      scaler.ledger.reopen m.claimant actor
+      if directoryRefreshable revision entry address && entry.all (·.worker != actor) then
+        unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address do
+          throw (IO.userError "managed directory comparison failed")
+        extra := [("reopened", toJson true), ("directoryUpdated", toJson true)]
+      else
+        extra := [("reopened", toJson true), ("directoryUpdated", toJson false)]
+    | .closeIdle =>
+      let closed ←
+        if !demand.charged && cfg.allowDrain && m.drainRequested then
+          scaler.ledger.closeIdle m.claimant demand.generation
+        else
+          pure false
+      extra := [("closed", toJson closed)]
+    scaler.completed m.claimant
+    memberReports := memberReports.push (Json.mkObj
+      (memberFields m demand live routeReachable revision entry directoryMatches action ++ extra))
+  scaler.checkUsable
+  return Json.mkObj
+    [ ("status", Json.str "reconciled")
+    , ("elected", toJson true)
+    , ("epoch", toJson scaler.epoch)
+    , ("pool", Json.str cfg.pool)
+    , ("history", Json.str cfg.history)
+    , ("wireHistory", Json.str cfg.wireHistory)
+    , ("scope", Json.str cfg.scope)
+    , ("members", Json.arr memberReports)
+    ]
+
+/-- Run one elected group reconciliation round. Returns an explicit non-elected
+JSON status without mutating any slot if election fails or is superseded. -/
+public def runGroupElection (psql : System.FilePath) (cfg : GroupHostConfig) : IO Json := do
+  IO.ofExcept cfg.validate
+  let tx := (cfg.postgres.connection psql).transaction
+  let fleet := cfg.toWarmFleet
+  let some scaler ← WarmPool.Postgres.Managed.Election.acquire tx fleet cfg.quietMs
+    | return Json.mkObj
+        [ ("status", Json.str "not_elected")
+        , ("elected", toJson false)
+        , ("reason", Json.str "contested_or_superseded")
+        , ("pool", Json.str cfg.pool)
+        , ("history", Json.str cfg.history)
+        ]
+  reconcileGroupWith tx cfg scaler
+
+end Hydra.Controller.SchedulerPostgresHost.Group

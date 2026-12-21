@@ -775,13 +775,21 @@ def RemoteService.setAccounting (service : RemoteService) (run : DurableReceipt)
     let snapshot := ⟨none, run, source, marker, ordered⟩
     set (recorded.insert run.scope ⟨(snapshot, .checked .accounted), cache.elim [] AccountingCache.historical⟩)
 
-private def checkReportAccounting (session : DurableEvaluator.Session ByteArray)
+private def checkReportAccounting (grant : Option NamedQueue.EvaluationGrant)
+    (session : DurableEvaluator.Session ByteArray)
     (marker : Terminal EvaluationOutcome) (retained : Array (SelectedIntent × Key)) : IO Accounting := do
   -- Replay the same acceptance and selection policy against a read-only snapshot of the registry.
+  let successor := grant.any (·.assignment > 0)
   let registry : IntentRegistry := {
     observe := pure retained
     ensure := fun intent => do
-      let some (previous, key) := retained.find? (fun entry => decide (entry.1.origin = intent.origin))
+      let some (previous, key) := retained.find? (fun entry =>
+        if successor then
+          entry.1.origin.attempt == session.receipt.attempt &&
+            entry.1.origin.name == intent.origin.name &&
+            entry.1.origin.selection == intent.origin.selection
+        else
+          decide (entry.1.origin = intent.origin))
         | throw (IO.userError "A selected report is awaiting its durable realization registration")
       if previous.ordinal == intent.ordinal && previous.evidence.data == intent.evidence.data then
         return .registered key
@@ -834,7 +842,7 @@ def readAccounting (accounts : Std.Mutex (Std.HashMap Scope AccountingCache))
   if newer.isNone then
     if ← recovery.isActive receipt.attempt then return pending
   let task ← BaseIO.asTask (prio := .dedicated) do
-    let checked ← (checkReportAccounting session marker retained).toBaseIO
+    let checked ← (checkReportAccounting grant session marker retained).toBaseIO
     match checked with
     | .ok result => return result
     | .error cause => return .pending (some s!"Cannot account for the evaluator reports: {cause}") true
@@ -1134,6 +1142,30 @@ grant recovery and report citation checks have both succeeded. -/
     return (session, ← session.observe)).toBaseIO
   return some (grant, rows, result)
 
+/-- A scheduled read that also resolves an optional successor attempt and source
+for assignment-positive grants without altering ordinary assignment-zero reads. -/
+@[expose] public def RemoteEvaluator.inspectAttempt (routes : Array RemoteEvaluator)
+    (assignment : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key))))
+    (attempt : DurableReceipt → IO (Option Journal.Attempt))
+    (run : DurableReceipt) (reconstructionBytes : Nat := Grpc.maxReportBytes)
+    (producerSource : DurableReceipt → IO (Option ByteArray) := fun _ => pure none) :
+    IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationRead)) := do
+  let some (grant, rows) ← assignment run | return none
+  let targetAttempt ← attempt run
+  let targetSource ← producerSource run
+  let resolver := DurableEvaluator.Resolver.combine <| routes.map fun (route : RemoteEvaluator) =>
+    if targetAttempt.isNone && targetSource.isNone && grant.assignment == 0 then
+      IetsDurableEvaluator.observer route.authority route.endpoint grant.authority
+        (fun job _ => WorkEvidence.encode job.drvPath job.outputs) reconstructionBytes
+    else
+      IetsDurableEvaluator.observerAt route.authority route.endpoint grant.authority
+        targetAttempt targetSource (grant.assignment > 0)
+        (fun job _ => WorkEvidence.encode job.drvPath job.outputs) reconstructionBytes
+  let result ← (do
+    let session ← resolver.openAt run targetSource
+    return (session, ← session.observe)).toBaseIO
+  return some (grant, rows, result)
+
 @[expose] public def classifyEvaluation (result : EvaluationRead) :
     EvaluationStatus × Option (Terminal EvaluationOutcome × DurableEvaluator.Session ByteArray) :=
   match result with
@@ -1324,6 +1356,20 @@ publication supplies its own path independently of historical success. -/
     (observed : Option RunObservation) (receipt : DurableReceipt) :
     IO (DurableService.Displayed receipt) := do
   let found ← RemoteEvaluator.inspect routes scheduled.evaluation receipt reconstructionBytes
+  let (grant, selected, evaluation, marker) ← pure (classifyScheduled found)
+  let started ← IO.monoMsNow
+  let pending ← selected.mapM fun (intent, key) =>
+    scheduledBuild scheduled observer started intent key (grant.map (receipt, ·))
+  finishRun accounts recovery receipt grant evaluation marker observed selected pending observer
+
+@[expose, reducible] def readScheduledRunAttempt (routes : Array RemoteEvaluator)
+    (reconstructionBytes : Nat) (scheduled : NamedQueue.Gateway)
+    (observer : Option NamedPublication.Observer)
+    (accounts : Std.Mutex (Std.HashMap Scope AccountingCache)) (recovery : Recovery)
+    (observed : Option RunObservation) (receipt : DurableReceipt) :
+    IO (DurableService.Displayed receipt) := do
+  let found ← RemoteEvaluator.inspectAttempt routes scheduled.evaluation
+    scheduled.evaluationAttempt receipt reconstructionBytes scheduled.evaluationSource
   let (grant, selected, evaluation, marker) ← pure (classifyScheduled found)
   let started ← IO.monoMsNow
   let pending ← selected.mapM fun (intent, key) =>
@@ -1640,8 +1686,16 @@ def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
     (enroll : DurableService → DurableService)
     (forRun : DurableReceipt → IO (NamedQueue.Gateway × Option NamedPublication.Observer))
     (resources : IO (Option (Array PoolResource)) := pure none)
-    (holdReader : Option (UInt64 × IO (Array (UInt64 × Nat))) := none) : IO Hydra.Jobset.Service := do
+    (holdReader : Option (UInt64 × IO (Array (UInt64 × Nat))) := none)
+    (extraRoutes : Array RemoteEvaluator := #[]) : IO Hydra.Jobset.Service := do
   let route ← validateScheduledGateway jobsets remote
+  let mut authorities : Std.HashSet String := ({} : Std.HashSet String).insert route.authority
+  for extra in extraRoutes do
+    require (validEvaluatorRoute extra && JournalAuthority.valid extra.authority &&
+        !authorities.contains extra.authority)
+      "invalid or duplicate scheduled successor evaluator route"
+    authorities := authorities.insert extra.authority
+  let allRoutes := #[route] ++ extraRoutes
   let resolve := fun job => do
     let profile ← configuredProfile remote job
     return (profile.key, ← profileBinding profile route none)
@@ -1656,8 +1710,8 @@ def openScheduledGatewayFor (jobsets : Array Jobset) (remote : RemoteConfig)
   let accounts ← Std.Mutex.new ({} : Std.HashMap Scope AccountingCache)
   let readRun (historical : Bool) : (r : DurableReceipt) → IO (DurableService.Displayed r) := fun r => do
     let (scheduled, mounted) ← forRun r
-    readScheduledRun #[route] remote.reconstructionBytes scheduled (if historical then mounted else none)
-      accounts recovery none r
+    readScheduledRunAttempt allRoutes remote.reconstructionBytes scheduled
+      (if historical then mounted else none) accounts recovery none r
   let readHolds : IO (Option (Array RouteHold)) := OptionT.run do
     let (claimant, read) ← OptionT.mk (pure holdReader)
     let counts ← OptionT.lift read.toBaseIO

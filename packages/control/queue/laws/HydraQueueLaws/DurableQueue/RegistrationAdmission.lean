@@ -38,9 +38,6 @@ public inductive CursorEvent (α : Type) where
   | finish
   deriving DecidableEq, Repr
 
-/-- Pure execution trace for cursor pagination. -/
-public abbrev CursorTrace (α : Type) := List (CursorEvent α)
-
 /-! ### Held rounds -/
 
 namespace HeldRound

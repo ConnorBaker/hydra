@@ -228,21 +228,6 @@ the guarded resolve call, in strict sequential order. -/
     publish handle bundle receipt captured v = .ok () w ∧
     worker.Guard handle (.succeeded receipt.encode) result w t
 
-/-- Either an exact historical replay from the reservation authority, or a
-fresh proposal that completed durable publication before entering the guard. -/
-@[expose] public def PublishedSource (worker : Native)
-    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
-    {mode : NativeResult.DescriptorMode} (publish : PublicationGate mode)
-    (handle : DispatchHandle) (echo : Evidence) (result : Authorized.ResolveResult)
-    (s t : World) : Prop :=
-  ∃ receipt : NativeResult.Receipt handle mode, receipt.result.evidence = echo ∧
-    ((result = .alreadyCommitted ∧
-      read handle.key s = .ok (.terminal (.succeeded receipt.encode)) t ∧
-      NativeResult.read handle receipt.encode mode = some receipt) ∨
-    ∃ history u, read handle.key s = .ok history u ∧
-      (history = .unknown ∨ history = .pending ∨ history = .terminal .cancelled) ∧
-      PublishedFresh worker nix publish handle echo receipt result u t)
-
 end Hydra.Agent.Grpc.Completion
 
 namespace Hydra.Agent.Grpc
@@ -376,16 +361,6 @@ public theorem interpreted_completion {worker : Native}
   · exact replay_branch ‹_› ‹_› rfl positive
   · obtain ⟨_, same, _, fresh⟩ := Completion.fresh_proposal_in ‹_›
     exact ⟨_, same, .inr ⟨_, _, ‹_›, obs_branch ‹_› ‹_›, fresh⟩⟩
-
-/-- The interpreter returned a guard status through the published-completion
-callback installed by . -/
-public def InterpretedPublishedCompletion (worker : Native)
-    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
-    {mode : NativeResult.DescriptorMode} (publish : Completion.PublicationGate mode)
-    (handle : DispatchHandle) (echo : Evidence) (result : Authorized.ResolveResult)
-    (s t : World) : Prop :=
-  interpret worker (fun h e => completePublished worker read nix publish h e)
-    ⟨handle, .complete echo⟩ s = .ok (.completion (.decided result)) t
 
 end Hydra.Agent.Grpc.Completion
 

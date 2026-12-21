@@ -8,8 +8,6 @@ public import HydraPlacementRpcLaws.Grpc.Upload.History
 public import HydraPlacementLaws.Protocol.PlacementUpload
 public import HydraFoundationProof.WP
 public import HydraFoundationProof.Mutex
-import HydraFoundation.Hex
-import HydraFoundationProof.Hex
 import HydraTransportLaws.Proto.Strict
 import Std.Data.HashMap.Lemmas
 import all HydraPlacement.Snapshot
@@ -618,21 +616,6 @@ public theorem recovery_iff {first last : World} {extent : Nat}
       read ran valid.2.1 (codec retained ran valid) (served_matched served) (fun empty => by simpa [Delivery.encodeRows] using zero empty)).1.symm ▸ ran
 
 /-! ### Generation allocation uniqueness and Release semantics -/
-
-/-- Handle bytes belong to a successful issue at some registration. -/
-public def Drawn (token : String) (raw : ByteArray) : Prop :=
-  token = Hydra.Hex.encode raw ∧ ∃ table first final, issue table first = .ok (.ok raw) final
-
-section
-set_option experimental.vcgen true
-open scoped Hydra.WP
-
-/-- Mutex helpers for registration and table proofs. -/
-public noncomputable def mutexRef {α : Type} (m : Std.Mutex α) : IO.Ref α := Hydra.WP.Mutex.ref m
-public noncomputable def mutexLock {α : Type} (m : Std.Mutex α) : BaseIO Unit := m.mutex.lock
-public noncomputable def mutexUnlock {α : Type} (m : Std.Mutex α) : BaseIO Unit := m.mutex.unlock
-
-end
 
 /-- A live successor advances strictly without wraparound. -/
 public theorem advances {n m : UInt64} (next : successor n = some m) : m.toNat = n.toNat + 1 := by

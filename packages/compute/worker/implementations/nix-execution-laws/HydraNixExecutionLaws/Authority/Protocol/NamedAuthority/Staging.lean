@@ -203,15 +203,6 @@ public theorem retained_start {Decision : Type} {owner : InputRetention}
   simp only [selected, IO.ofExcept_ok_eq, pure_bind, dynamic] at ready; (apply Triple.of_ok ready; vcgen); subst_vars
   exact ⟨_, _, a, b, _, _, _, _, u, v, _, _, _, _, _, probe, ‹_›, ‹_›, ‹_›, ‹_›, ‹_›, pending, claim, handoff⟩
 
-/-- Retirement excluded the occurrence permanently, or this same retired
-claim already carries the worker's positive physical disposition. -/
-public def InputClosed (journal : Journal UInt64 UInt64 String) (h : DispatchHandle)
-    (id : ExecutionIdentity) (s t : World) : Prop :=
-  journal.read h.key h.dispatch s = .ok .retiredUnused t ∨
-  ∃ a managed permission, journal.read h.key h.dispatch s = .ok .retiredClaimed a ∧
-    journal.managed = some managed ∧ managed.read h.key h.dispatch a = .ok (some permission) t ∧
-    permission.identity = id ∧ (permission.quiescence = some "whole-action-joined" ∨ permission.quiescence = some "prevented-before-launch")
-
 open Hydra.Store.DerivationReplica
 open Hydra.Store.PublicationEvidence (Coherent)
 

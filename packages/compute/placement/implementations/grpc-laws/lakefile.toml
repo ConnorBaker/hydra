@@ -5,10 +5,6 @@ name = "hydra-lib-placement-rpc-laws"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-foundation"
-path = "../../../../foundation/core"
-
-[[require]]
 name = "hydra-lib-foundation-proof"
 path = "../../../../foundation/proof"
 

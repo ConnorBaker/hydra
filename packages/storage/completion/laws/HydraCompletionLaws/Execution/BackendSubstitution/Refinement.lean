@@ -1,10 +1,7 @@
 module
 
-public import HydraCompletionLaws.Execution.CompletionContext
 public import HydraAuthorityLaws.Execution.Service
 public import Cslib.Foundations.Semantics.LTS.OmegaExecution
-import all HydraCompletionApi.Completion
-import all HydraCompletionLaws.Execution.Persistence
 import all HydraAuthorityLaws.Execution.BackendSubstitution
 
 /-! Local proof obligations for backend refinement. A joint label can
@@ -148,28 +145,6 @@ public theorem Match.recurring (m : Match impl spec R)
   obtain ⟨n, least⟩ := Nat.find_spec existsRank; obtain ⟨i, later, chance⟩ := fair misses n
   exact Nat.find_min existsRank (((bound i).2 chance).trans_le ((anti later).trans_eq least)) ⟨i+1, rfl⟩
 
-open CompletionContext Completion Persistence
-
-private theorem writes_step (rows : List (Key × Observation)) (call : Call) :
-    (writes.apply rows call).map id latest = step (latest rows) call :=
-  let ⟨reply, next⟩ := writes_correct Set.univ rows call (Set.mem_univ _)
-  Prod.ext reply (funext fun q => next (Set.mem_univ q))
-
-/-- The chosen abstract successor is the view of the actual successor.
-Even when no reply arrives, a committed update survives into the next call. -/
-public def writes_match (loss : Bool) :
-    Match (attempts writes Set.univ loss) (attempts direct Set.univ true)
-      (fun rows h => latest rows = h) where
-  advance := by
-    intro rows h same e next tr; refine ⟨latest next, ?_, rfl⟩; subst h
-    cases e with
-    | none => exact tr
-    | some event =>
-      obtain ⟨c, _⟩ := event; obtain ⟨owned, ⟨lost, rfl⟩ | ⟨sent, rfl⟩⟩ := tr
-      · exact ⟨owned, .inl ⟨lost, rfl⟩⟩
-      · have eq := writes_step rows c
-        exact ⟨owned, .inr ⟨sent.imp (·.trans (congrArg (some ∘ Prod.fst) eq)) (fun h => ⟨rfl, h.2⟩), congrArg Prod.snd eq⟩⟩
-
 /-- Terminal reflection is needed only to conclude maximality on the
 contract side. Joint finite observations alone require a prefix. -/
 public theorem Match.maximal (m : Match impl spec R) {x t : A} {y : B} (start : R x y)
@@ -185,10 +160,5 @@ public theorem hidden_commit {x t v : A} {y : B} {e : Event} (commit : impl.Tr x
     (impossible : ∀ z, ¬ spec.Tr y (some e) z) (start : R x y) : ¬ Nonempty (Match impl spec R) := by
   rintro ⟨m⟩; obtain ⟨z, move, rel⟩ := m.advance start none t commit
   cases idle z move; exact impossible _ (m.advance rel (some e) v read).property.1
-
-/-- A scheduled turn performs one unit of preparation or answers once
-preparation is complete. A private step leaves the remaining work alone. -/
-@[expose] public def countdown : LTS Nat (Option Bool) where
-  Tr x e t := (e = none ∧ t = x) ∨ (e = some (decide (x = 0)) ∧ t = x - 1)
 
 end Hydra.BackendSubstitution.Refinement

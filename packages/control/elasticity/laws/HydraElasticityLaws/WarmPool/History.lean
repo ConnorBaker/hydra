@@ -180,9 +180,6 @@ public theorem replaced (s : World) :
     EIO.bind_of_ok _ (EIO.pure_eq ..)]
   exact EIO.bind_of_error _ (EIO.throw_eq ..)
 
-/-- Epoch two has closed this gate at cut one. It opens at five. -/
-@[expose] public def exampleGate (i : Nat) : Cell Bool := ⟨2, decide (5 ≤ i)⟩
-
 end Hydra.Controller.WarmPool.History
 
 namespace Hydra.Controller.WarmPool.Incarnation

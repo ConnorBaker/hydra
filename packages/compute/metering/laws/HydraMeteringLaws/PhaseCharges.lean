@@ -118,10 +118,6 @@ the two-segment window below. -/
     (r : Allocation Owner) : Owner →₀ Nat :=
   r.share ↾₀ owners
 
-/-- Finite-support view of `charges prior next owner`, supported on the two segment offsets. -/
-@[expose] public def finCharges (prior next : Allocation Owner) (owner : Owner) : Nat →₀ Nat :=
-  (charges prior next owner) ↾₀ {prior.recording.offsetUsec, next.recording.offsetUsec}
-
 /-- Two allocations agree on all listed owners iff their finite-support share views are equal. -/
 public theorem finShare_eq_iff [DecidableEq Owner] {owners : Finset Owner}
     {a b : Allocation Owner} :

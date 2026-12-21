@@ -223,23 +223,6 @@ public def SubmittedBy (config : Json) (scope : Scope) (service : Service)
       ((bytes = attempted ∧ Ensured db id attempted (.registered key) mid b) ∨
        ∃ cut, Ensured db id attempted .conflict mid cut ∧ Indexed db id build key bytes cut b))
 
-private def Disagrees (db : SQLite.Backend) (id : Identity) (build : Build) (a b : World) : Prop :=
-  ∃ saved key json, SQLite.lookup db id a = .ok (some (saved, key, json)) b ∧ saved ≠ build
-
-/-- One exact SQLite refusal trace. A lookup takes precedence over the
-current approval list. Only a miss can reach the allocator and an allocator
-conflict requires a second, successful lookup before returning conflict. -/
-public def RefusedBy (config : Json) (scope : Scope) (service : Service)
-    (id : Identity) (build : Build) (result : Result) (a b : World) : Prop :=
-  ∃ db targets, Configured config scope service db targets ∧
-    ((result = .conflict ∧ Disagrees db id build a b) ∨
-     ∃ mid, SQLite.lookup db id a = .ok none mid ∧
-       ((result = .rejected ∧ targets.find? (·.1 == build) = none ∧ mid = b) ∨
-        ∃ bytes, targets.find? (·.1 == build) = some (build, bytes) ∧
-          ((result = .exhausted ∧ Ensured db id bytes .exhausted mid b) ∨
-           (result = .conflict ∧ ∃ cut, Ensured db id bytes .conflict mid cut ∧
-             Disagrees db id build cut b))))
-
 private theorem submit_ok {result : Result}
     (called : SQLite.submit db targets id build a = .ok result b) :
     (∃ saved k json, SQLite.lookup db id a = .ok (some (saved, k, json)) b ∧

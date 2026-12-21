@@ -218,32 +218,6 @@ public theorem Effects.unanswered
   obtain ⟨_, reply, x, y, _, _, _, classified, failed⟩ := Worker.complete_attempt call
   exact ⟨reply, x, y, classified, interrupted installed assigned (failed authority uses)⟩
 
-local notation "Cut" => CompletionHistory.Ledger
-local notation "Steps" => Relation.ReflTransGen CompletionHistory.Step
-
-/-- Adapter premise for this particular unanswered attempt. Attribute
-the dispatch, failed resolve and subsequent replacement read to one
-protected history. The writer independently establishes that this very
-resolve committed, even though its callback returned an error. -/
-public def CommittedCut (pool replacement : Pool) (h : DispatchHandle) (bytes : ByteArray)
-    (cause : IO.Error) (answer : Evidenced.Observation ByteArray)
-    (t e f : World) (after : Cut) : Prop :=
-  ∀ a b u, pool.store.dispatch h.key a = .ok (some h.dispatch) b →
-    pool.store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) u =
-      .error cause t →
-    replacement.store.read h.key e = .ok answer f →
-    ∃ first before : Cut, first.authority.pendingDispatch h.key = some h.dispatch ∧
-      Steps first before ∧
-      (before.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes)).1 =
-        .committed ∧
-      Steps (before.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes)).2 after ∧
-      after.read h.key = answer
-
-variable {next : Supervisor route Output} {replacement : Pool} {successor : WorkerInstance}
-    {reopened : ScopedPool route} {nextBoundary : ManagedExecution UInt64 UInt64 String Output}
-    {nextRelease : DispatchHandle → IO Bool} {after : Cut} {e f l m : World}
-    {answer : Evidenced.Observation ByteArray}
-
 end Completion
 
 end Hydra.Controller.WarmPool.Postgres.Managed

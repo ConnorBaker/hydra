@@ -91,19 +91,6 @@ public theorem register_unique (scope : Scope) (service : Service) :
     "/hydra.adhoc.v1.BuildIngress/Submit", "/hydra.adhoc.v1.BuildIngress/Observe"].Nodup
   decide
 
-/-- Typed `UnaryHandlerSpec` capturing the decoded, scope-checked execution of `handle`. -/
-public def ingressSpec (scope : Scope) (decode : Array Field → Except String α)
-    (operation : Identity → α → IO β) (encode : ByteArray → β → IO ByteArray)
-    (input : ByteArray) :
-    UnaryHandlerSpec (Identity × α) ByteArray where
-  decode := decodeRequest decode
-  action := fun (id, command) => do
-    if id.toScope == scope then
-      Except.ok <$> (operation id command >>= encode (echo input))
-    else
-      return .error { code := .failedPrecondition, message := "different build ingress scope" }
-  encode := id
-
 variable {scope : Scope} {service : Service} {messages : Array ByteArray}
   {payload : ByteArray} {status : Grpc.Status} {a b : World}
   {decode : Array Field → Except String α} {operation : Identity → α → IO β}

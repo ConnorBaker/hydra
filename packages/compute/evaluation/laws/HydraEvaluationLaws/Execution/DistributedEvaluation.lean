@@ -295,13 +295,6 @@ public theorem lookup_absent_iff (scope observed : Index → Set Name)
     reported_eqOn_union scope observed reports exactReports covered
   rw [member, Option.isSome_iff_ne_none, not_not]
 
-/-- A common reference must agree on the full report binding on each scope.
-It must certify coverage wherever the scope has no report. -/
-public def AgreesWith (reports : Name → Option (Except Diagnostic Job))
-    (scope : Index → Set Name) (reference : Discovery Name Job Diagnostic) : Prop :=
-  ∀ index, Set.EqOn reports reference.report (scope index) ∧
-    scope index ∩ {name | reports name = none} ⊆ reference.coverage
-
 /-- Two overlapping scopes certify the same omission. One also lists a
 job, and the retained diagnostic lies outside both. The common reference
 covers just the omission. -/

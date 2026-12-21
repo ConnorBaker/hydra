@@ -487,12 +487,6 @@ public def finish : Except Error Retirement → IO Unit
   | .ok (.settlement (.settled _)) | .ok (.unconfirmed (some _)) => pure ()
   | _ => throw (IO.userError "unconfirmed realization retirement")
 
-/-- The continuation is the actual checked client at the same activation
-as the next visit's store and launch journal. -/
-public def continueAt {id : Identity} (ledger : Ledger id) (transport : ScopedTransport)
-    (grant : Grant) : IO Unit := do
-  finish (← (checkedClient id ledger.verify transport).retire grant)
-
 variable {id : Identity} {ledger : Ledger id} {transport : ScopedTransport}
   {row : RecordedGrant} {before issued cut last : LedgerState}
   {worker : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle}

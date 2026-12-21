@@ -37,28 +37,6 @@ end Hydra.Controller.SharedRealization
 namespace Hydra.Web.Jobsets.SharedResult
 open Hydra.Controller.SharedRealization Hydra.WP
 
-private def resolveReceipt (lease : Lease) {admission : Admission}
-    (observed : ObservedRealization admission) : IO Hydra.Completion.Authorized.ResolveResult :=
-  let receipt : Receipt := ⟨Binding.forDispatch lease.key lease.dispatch,
-    observed.bundle.client.store, observed.result.path, observed.result.worker⟩
-  lease.pool.store.resolve lease.key lease.dispatch.claimant lease.dispatch.assignment
-    (.succeeded (Lean.toJson receipt).compress.toUTF8)
-/-- The authority reported a commit or replay for the checked receipt.
-Release of that exact assignment then returned either Boolean. -/
-public def CompletionCalls (lease : Lease) {admission : Admission}
-    (observed : ObservedRealization admission) (s t : World) : Prop :=
-  ∃ observation u changed,
-    resolveReceipt lease observed s = .ok observation u ∧
-    (observation = .committed ∨ observation = .alreadyCommitted) ∧
-    lease.pool.store.release lease.key lease.dispatch.assignment u = .ok changed t
-/-- Resolve raised an error, or reported a commit and the exact release raised it. -/
-public def CompletionCallError (lease : Lease) {admission : Admission}
-    (observed : ObservedRealization admission) (s t : World) (err : IO.Error) : Prop :=
-  resolveReceipt lease observed s = .error err t ∨
-    ∃ observation u, resolveReceipt lease observed s = .ok observation u ∧
-      (observation = .committed ∨ observation = .alreadyCommitted) ∧
-      lease.pool.store.release lease.key lease.dispatch.assignment u = .error err t
-
 open Hydra.Completion Hydra.Controller
 local notation "Dispatch" => GrantRecovery.Dispatch UInt64 UInt64 String
 variable {pool : Pool} {key : Key} {expected : PublicationDispatch.Description}
@@ -96,12 +74,6 @@ public def Settled (pool : Pool) (key : Key) (dispatch : Dispatch)
       .ok answer u ∧
     (answer = .committed ∨ answer = .alreadyCommitted) ∧
     pool.store.release key dispatch.assignment u = .ok changed t
-/-- The direct gateway replays only a failure or a bound success.
-An uncertain, pending or cancelled result supplies no recovery evidence. -/
-public def Replayable (key : Key) (dispatch : Dispatch) : Evidenced.Decision ByteArray → Prop
-  | .succeeded bytes => ∃ result, Matches key dispatch bytes result
-  | .failed => True
-  | .cancelled => False
 end Hydra.Web.Jobsets.SharedResult
 
 namespace Hydra.Web.Jobsets.DecisionStatus

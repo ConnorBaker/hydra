@@ -486,14 +486,6 @@ public theorem ordinary_page
     obtain ⟨obs, he, htermEq, rfl⟩ := hobs; cases htermEq
     refine ⟨p.reports, marker.outcome, obs, ?_, rows, he, rfl⟩; rw [first]; cases p; cases term; rfl
 
-/-- For one assigned attempt, every successful raw page comes from a
-served snapshot at the cut. Pages may be shorter than requested. -/
-@[expose] public def ServedPages (state : Hydra.AuthorityPromotion.State Entry)
-    (raw : Journal.Reader ByteArray ByteArray ByteArray) (attempt : Journal.Attempt) : Prop :=
-  ∀ start limit (s t : World) page, raw.readPage attempt start limit s = .ok (.page page) t →
-    ∃ snap, Served state attempt snap ∧ page.source = snap.source ∧
-      page.reports.toList.map (·.report) <+: snap.rows.drop start ∧ page.terminal = snap.terminal
-
 /-- Bytes actually read by an ordinary resumed pass, in order. The same
 store acknowledgments link the raw calls to the decoded pages. -/
 public inductive ByteSuffix (store : Store) (request : Request)

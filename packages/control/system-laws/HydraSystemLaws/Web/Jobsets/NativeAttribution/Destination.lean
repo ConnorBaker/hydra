@@ -172,22 +172,6 @@ public theorem published
   obtain ⟨a, b, c⟩ := result.receipt.known_output decodedDesc
   exact ⟨a.trans (drvEq.trans drv.symm), b.trans nameEq,
     (request.agrees_iff path).mpr fun literal mem => (c literal (outputEq.trans mem)).symm.trans pathEq.symm⟩
-/-- Fixed-profile gateway display linking a reported path to the historical
-grant assignment, launch descriptor and profile agreement. -/
-public abbrev FixedDisplay (pool : Pool) (store : ReservedStore) (intent : SelectedIntent)
-    (key : Key) (build : Build) (path : String) (s t : World)
-    (assignment : Authorized.Assignment) (descriptor : String) (d e : World) : Prop :=
-  build.status = .succeeded ∧ build.worker = some (Pool.config pool).name ∧
-  ∃ profile ∈ (Pool.config pool).profiles, ∃ evidence,
-    WorkEvidence.decode intent s = .ok evidence d ∧
-    store.authority key d = .ok (.terminal assignment .succeeded) e ∧
-    store.lookupGrantReceipt key 0 ⟨0, none, descriptor⟩ e =
-      .ok (some (.recorded (.granted assignment))) t ∧
-    LaunchDescriptor.encode (Profile.expected profile (Pool.tools pool)) = .ok descriptor ∧
-    build.selection = ⟨intent.origin.name, intent.origin.selection⟩ ∧
-    build.derivationPath = evidence.derivationPath ∧ profile.derivationPath = build.derivationPath ∧
-    profile.outputName = build.selection.output ∧ profile.outputPath = path ∧
-    OutputPath.agrees evidence.outputs build.selection.output path = true
 private theorem recheck {store pub result u}
     (evidenced : Pool.store pool = .inr store)
     (installed : Pool.publication pool = some pub)
@@ -378,48 +362,12 @@ public def linked (inserted : LinkEvidence) : LinkEvidence := fun original resul
   original.accepted result ref y stop ∨
     (inserted original result ref y stop ∧
       ∃ cause, original.replied result ref y (.error cause stop))
-/-- Relate a replay read to the exact command that inserted this link.
-Only a replay needs history. The provider identifies the original write. -/
-public def InsertionHistory (inserted : LinkEvidence) (journal : NativePublication.Journal)
-    (target : Destination) (result : Completed) (s : World) : Prop :=
-  ∀ ref v, journal.read result s = .ok (some ref) v →
-  ∃ original start y stop, Issued original target result ref start y ∧
-    inserted original result ref y stop ∧
-    (NativePublication.publish original target result start = .ok true stop ∨
-      ∃ cause, NativePublication.publish original target result start = .error cause stop)
-local notation "View" => DestinationObservation Artifact String
 /-- Follow the protected steps of the native receipt to the receiving observation. -/
 public abbrev ProtectedUntil := Hydra.Store.PublicationRefinement.Joint.ProtectedUntil
 /-- The native handoff uses the shared registration preservation law. -/
 public theorem ProtectedUntil.present {receipt first last}
     (steps : ProtectedUntil receipt first last) (initial : Present receipt first) :
     Present receipt last := Hydra.Store.PublicationRefinement.Joint.ProtectedUntil.present steps initial
-/-- The ordinary gateway and registration codec round trip this particular
-positive job. Sharded evidence has a different envelope. -/
-public def OrdinaryCodec (job : Iets.Job) : Prop :=
-  ∃ text json, String.fromUTF8? (WorkEvidence.encode job.drvPath job.outputs) = some text ∧
-    Json.parse text = .ok json ∧ (json.getObjVal? "parent").isOk = false ∧
-    fromJson? json = .ok (⟨job.drvPath, job.outputs, none⟩ : WorkEvidence)
-/-- An exact worker receipt, the gateway's displayed fields and a single
-receiving observation. The terminal bytes and live store evidence are
-separate, even on a replay of the same assignment. -/
-public def AtDestination (x : Sample) (job : Iets.Job) (route : DynamicScope)
-    (pool : Pool) (build : Jobset.Build) (info : Jobset.Publication) (path : String) : Prop :=
-  build.selection = ⟨x.name, x.output⟩ ∧ build.status = .succeeded ∧
-  build.derivationPath = job.drvPath ∧ x.receipt.result.derivationPath = job.drvPath ∧
-  x.receipt.result.outputName = x.output ∧ x.receipt.result.path = path ∧
-  Outputs.agrees job.outputs x.output path = true ∧
-  ∃ pub result current expected store s t u registry tag b,
-    Pool.publication pool = some pub ∧ info = ⟨(Publication.destination pub).name, true, none⟩ ∧
-    Pool.store pool = .inr store ∧ store.read x.handle.key s = .ok (.terminal (.succeeded x.bytes)) t ∧
-    result.handle = x.handle ∧ result.receipt.result = x.receipt.result ∧
-    LaunchDescriptor.decode x.handle.dispatch.descriptor = .ok (.exact expected) ∧
-    expected.profile = route.key ∧ expected.originStore = some route.originStore ∧
-    expected.targetStore = some route.targetStore ∧
-    NativePublication.observe (Publication.journal pub) (Publication.destination pub) result u =
-      .ok (some current) b ∧
-    ∃ final, Receiving (Publication.destination pub) result x.receipt.result.artifact
-      current.retained registry tag final
 open ReportMaterialization
 open RemoteEvaluationWork (Descriptor)
 local notation "Event" => Iets.Report × String

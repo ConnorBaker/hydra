@@ -6,6 +6,9 @@ import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Core
 import HydraWorkerLaws.ExecutionAuthority.Launch
 import HydraWorkerLaws.ExecutionAuthority.Settlement
+import HydraWorkerLaws.TerminationEvidence
+import HydraElasticityPostgresLaws.Managed.RosterExpansion
+import HydraElasticitySchedulerPostgresLaws.WarmPool.PostgresHostGroup
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc
 import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
@@ -243,7 +246,11 @@ Managed recovery (`ManagedExecution`, `ManagedJournal`) atomically binds each co
 The {bpref "worker-retirement-calls"}[accepted Start] reaches task handoff even when the reply is lost. The {bpref "managed-nix-lifetime"}[completed executor path] orders a successful admission read before the manager call. Derive the {bpref "managed-worker-recovery"}[history] from actual effects. Prove the protected association existed before use. A retained record alone cannot date its creation. Require one serialized authority across aliases. Copies with identical pins can each issue independently. Establish registration at issue and justify the route through use. A directory update can leave earlier work running at a replaced endpoint.
 :::
 
-:::theorem "postgres-worker-launch-refinement" (parent := "worker-control-implementation") (uses := "managed-worker-recovery, managed-nix-lifetime, postgres-named-grant-decision, fenced-route-refinement, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "worker-termination-evidence" (parent := "worker-control-implementation") (uses := "managed-worker-recovery") (lean := "Hydra.Agent.TerminationEvidence.parse_render, Hydra.Agent.TerminationEvidence.render_injective, Hydra.Agent.TerminationEvidence.parseFor_boundActor, Hydra.Agent.TerminationEvidence.parse_rejects_nonTermination")
+Typed termination evidence (`Hydra.Agent.TerminationEvidence`) restricts automatic replacement of vanished workers to explicit Pod- or host-termination proofs bound to the expected `WorkerInstance`, with injective bijective wire serialization (`parse_render`, `render_injective`, `parseFor_boundActor`). Timeout, health-check, readiness, liveness, and unreachable tokens fail validation (`parse_rejects_nonTermination`) before consulting or mutating PostgreSQL launch state.
+:::
+
+:::theorem "postgres-worker-launch-refinement" (parent := "worker-control-implementation") (uses := "managed-worker-recovery, managed-nix-lifetime, postgres-named-grant-decision, fenced-route-refinement, worker-execution-refinement, worker-termination-evidence") (tags := "open-obligation")
 *Open obligation.* Relate grants, claims, occurrences and settlements to one authoritative PostgreSQL history. Across writer changes require a common fence, preserved applied prefix and exclusion of consumed permissions despite partial replies. Relate the {bpref "postgres-named-grant-decision"}[decision and comparison read] to that same history. Permission to launch requires the separate claim. Fixed-writer tests assume retained storage and trusted evidence.
 :::
 
@@ -316,7 +323,11 @@ Fresh Start on an advertised profile roots the staged derivation inputs in the l
 Baseline export accepts only matching cgroup epochs with advancing elapsed time and nondecreasing CPU counters (`SystemdBaseline.accepts_iff`). Fleet pressure partitions workers into balanced lanes (`lanes_balanced`), triggers an uncharged standby only when a relay-published baseline pair (`Relay.publication`) meets duration, rate, age and watermark bounds against active source demand (`Pressure.accepted_iff`), and prevents replay of consumed intervals via the retained elapsed watermark.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, warm-pool-turns, managed-warm-worker-service, managed-warm-input-retention, warm-pool-pressure-evidence, warm-pool-inspection-match, warm-pool-fleet-turn, named-authority-exchange, worker-execution-refinement, host-capacity-intent") (tags := "open-obligation")
+:::theorem "warm-pool-roster-and-host-group" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, managed-warm-worker-service") (lean := "Hydra.Controller.WarmPool.Postgres.expandClaimants_mem_left, Hydra.Controller.WarmPool.Postgres.expandClaimants_rejects_overlap, Hydra.Controller.SchedulerPostgresHost.Group.held_never_closed, Hydra.Controller.SchedulerPostgresHost.Group.duplicate_member_claimants_rejected")
+Online logical-slot expansion (`WarmPool.Postgres.expandClaimants` and `WarmPool.Postgres.Managed.expandRoster`) rejects overlapping, duplicate, or empty claimant additions (`expandClaimants_rejects_overlap`) and preserves all existing fleet members (`expandClaimants_mem_left`) and admitted holders while bumping the warm fleet epoch. The elected multi-host lifecycle controller (`PostgresHostGroup`) rejects duplicate member claimants (`duplicate_member_claimants_rejected`) and never closes a currently held claimant (`held_never_closed`), updating idle or closed gates only under an active elected epoch.
+:::
+
+:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, warm-pool-turns, managed-warm-worker-service, managed-warm-input-retention, warm-pool-pressure-evidence, warm-pool-inspection-match, warm-pool-fleet-turn, named-authority-exchange, worker-execution-refinement, host-capacity-intent, warm-pool-roster-and-host-group") (tags := "open-obligation")
 *Open obligation.* Identify inspected histories and prove read-only observation. Derive ordered histories from {bpref "warm-pool-turns"}[projected turns], SQLite enrollments, claims and provider writes across uncertainty and restart. Charge all pending permissions and attempts. Justify version, readiness and template transitions. Restrict deletion to intended old instances. Bind permission issue through use to the current worker and SQL history. Establish the {bpref "warm-pool-turns"}[retained gate and matching claim] at handoff. Cover delayed calls reaching old listeners and competing claims between {bpref "named-authority-exchange"}[replacement] permission and dispatch reads. Attribute and preserve imported or reused inputs. Account for repeated staging by superseded Pods and daemon work surviving worker loss.
 
 For Deployment takeover, match each ledger and epoch to the same complete roster. Establish that every writer follows this protocol, that neither history rolls back and that Kubernetes compares the pinned UID and version at commit. Show how each installation acknowledgment witnesses the change in the comparison theorem.

@@ -350,34 +350,4 @@ public theorem reserved_get {front : Jobset.Service} {service : RemoteService} {
       have yes := eq ▸ (ordered i h (by rwa [← sizes])).2; rw [(q.displayed r path).2.2.1] at yes; contradiction⟩
 end Http
 
-section Trigger
-open Hydra.Controller Hydra.Evaluator DurableEvaluator IetsDurableEvaluator DurableService NativeAttribution Hydra.Web.Http.ReadRecovery Std.WP
-open Hydra.Web.Http.Observation (browser_start)
-
-variable {service : RemoteService} {run : DurableReceipt} {s t : World}
-
-/-- The initial IO state of the session call after opening a direct
-resolver and allocating both local arrays and the consumption flag. -/
-public def sessionStart (d : World) : World :=
-  let tasks := IO.mkRef (#[] : Array (Task (Except IO.Error Bool))) d
-  let confirmed := IO.mkRef (#[] : Array (RealizationHandoff.SelectedIntent × Completion.Key)) tasks.state
-  (Std.Mutex.new true confirmed.state).state
-
-open Lean (toJson)
-open Std.Http (URI Header)
-open Std.Async (ContextAsync EAsync)
-open Hydra.Web.Http.Observation (handleRequest registered_reply)
-open Hydra.Web.Jobsets.NativeAttribution (singleton)
-open Hydra.Store.PublicationEvidence
-local notation "Port" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
-local notation "Log" => Hydra.AuthorityPromotion.State (ByteArray × JobsetRunRegistry.Run ByteArray ByteArray)
-local notation "View" => Hydra.Protocol.JobsetRegistryRead.Snapshot ByteArray ByteArray ByteArray ByteArray
-local notation "Issued" => Hydra.Protocol.JobsetRegistration.Service.Command (ByteArray × ByteArray)
-  ByteArray ByteArray → Journal.Attempt → Prop
-
-/-- Primary and retained evaluator routes in gateway order. -/
-public def directRoutes (remote : RemoteConfig) :=
-  remote.evaluator.toList.toArray ++ remote.retainedEvaluators
-
-end Trigger
 end Hydra.Web.Jobsets.Publication

@@ -179,23 +179,4 @@ public structure Timeline where
   /-- The protected order continues through writer changes. -/
   ordered : ∀ i j, i ≤ j → Steps (state i) (state j)
 
-variable {timeline : Timeline}
-
-/-- Each definitive poll reads one state of the same protected history
-during its own time interval. The server may change between polls. -/
-public def ReadsFrom (w : Waiter) (time : Nat) (timeline : Timeline) (key : Key) : Prop :=
-  ∀ start finish answer, time < start → w.issued start → w.reply start = some (finish, answer) →
-    ∃ (reader : ReservedStore) (s t : World) (i : Nat) (observation : Hydra.Completion.Observation),
-      start ≤ i ∧ i ≤ finish ∧ reader.read key s = .ok observation t ∧
-      (timeline.state i).authority.read key = observation ∧ answer = .observed observation
-
-/-- A live controller observes the authority and then advances any grant
-through the supplied client. The adapter must authenticate its route.
-The service may refuse attachment or report an already active worker. -/
-public def ResponsiveVisit (store : ReservedStore) (client : Client) (key : Key)
-    (accept : Control.Evidence → IO Bool) (start : World) : Prop :=
-  ∃ answer mid, store.dispatch key start = .ok answer mid ∧
-    ∀ grant, current store key start = .ok (some grant) mid →
-      ∃ progress finish, client.advance grant accept mid = .ok (.ok progress) finish
-
 end Hydra.Agent.ExecutionAuthority.CompletionExchange

@@ -21,10 +21,6 @@ set_option experimental.vcgen true
 
 variable {c : Config} {s t : World} {α : Type} {result : α}
 
-/-- The initial file check precedes opening the permanent lock. -/
-public def LockChecked (c : Config) (s t : World) : Prop :=
-  regular (System.FilePath.mk (c.journal.toString ++ ".lock")) s = .ok true t
-
 /-- The observed version is compared and confirmed before any caller IO.
 The owner changes while the worker lifetime and revision stay fixed. -/
 public def Comparison (c : Config) (expected : String) (v : Version)

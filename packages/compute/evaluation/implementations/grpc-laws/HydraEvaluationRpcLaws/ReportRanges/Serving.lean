@@ -163,12 +163,6 @@ public inductive BlobRefusal {Header Seal : Type} (notFound : String) (op : IO (
   /-- The reader reported no slice at the requested position. -/ | absent (observed : op before = .ok .absent after) : BlobRefusal notFound op before after { code := .notFound, message := notFound }
   /-- The reader declined the slice under its reconstruction budget. -/ | tooLarge (observed : op before = .ok .tooLarge after) : BlobRefusal notFound op before after (.resourceExhausted "blob range exceeds budget")
   /-- The reader threw an IO exception. -/ | failed (e : IO.Error) (observed : op before = .error e after) : BlobRefusal notFound op before after (.unavailable "blob range read failed")
-/-- Expected server status for a blob query when the handler is absent or refuses. -/
-@[expose] public def BlobFailure (handlers : BlobHandlers) (attempt : Journal.Attempt) (offset serverBudget : Nat) (before after : World) : BlobQuery → _root_.Grpc.Status → Prop
-  | .report o, rpc => (handlers.report? = none ∧ before = after ∧ rpc = { code := .unimplemented, message := "report chunks unsupported" }) ∨ ∃ r, handlers.report? = some r ∧ BlobRefusal "the exact report range is not retained" (r attempt o offset maxChunkBytes maxMetadataBytes) before after rpc
-  | .terminal c, rpc => (handlers.terminal? = none ∧ before = after ∧ rpc = { code := .unimplemented, message := "terminal chunks unsupported" }) ∨ ∃ r, handlers.terminal? = some r ∧ BlobRefusal "no retained terminal at this report count" (r attempt c offset maxChunkBytes serverBudget) before after rpc
-  | .record o f, rpc => (handlers.record? = none ∧ before = after ∧ rpc = { code := .unimplemented, message := "record chunks unsupported" }) ∨ ∃ r, handlers.record? = some r ∧ BlobRefusal "no retained record at this position" (r attempt o f offset maxChunkBytes serverBudget) before after rpc
-  | .openSource n, rpc => (handlers.openSource? = none ∧ before = after ∧ rpc = { code := .unimplemented, message := "open source chunks unsupported" }) ∨ ∃ r, handlers.openSource? = some r ∧ BlobRefusal "no open source at this ordinal" (r attempt n offset maxChunkBytes serverBudget) before after rpc
 private theorem callBlobM_run_eq {endpoint : Endpoint} {deadline : Nat} {authority : Option JournalAuthority.Id} {attempt : Journal.Attempt} {query : BlobQuery} {offset budget : Nat} :
     (callBlobM attempt query offset budget).run ⟨endpoint, deadline, authority⟩ =
       (callRead endpoint deadline .blob authority (encodeBlobRequest attempt query offset maxChunkBytes) >>=
@@ -330,14 +324,6 @@ public theorem associated {serverBudget offset : Nat} {server : JournalAuthority
     (decoded : Decoded endpoint deadline id attempt count offset clientBudget s t echo c) :
     server = id ∧ c.header.sourceSize + c.header.outcomeSize ≤ clientBudget ∧ c.header.sourceSize + c.header.outcomeSize ≤ serverBudget ∧ ∃ a b, Returns (reader attempt count offset maxChunkBytes serverBudget) a (.chunk c) b := by
   obtain ⟨same, vc, vs, _, _, a, b, hterm, hpay, invoked⟩ := Qualified.associated_blob (paired.2 offset) decoded; cases hpay; rw [paired.1] at hterm; cases hterm; exact ⟨same, fits vc, fits vs, a, b, invoked⟩
-private def termRead (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count clientBudget : Nat) (refused : _root_.Grpc.Status) (offset : Nat) (ext : Option Nat × Option Journal.TerminalChunk) :
-    IO (Except (Sum ReadError _root_.Grpc.Status) (ReportRanges.Fragment × (Option Nat × Option Journal.TerminalChunk))) := do
-  match ← (callBlobM attempt (.terminal count) offset clientBudget).run ⟨endpoint, deadline, some id⟩ with
-  | .error (.status rpc) => if offset == 0 && rpc.code == .notFound then return .error (.inr rpc) else return .error (.inl (.status (if offset == 0 && rpc.code == .unimplemented then refused else rpc)))
-  | .error failure => return .error (.inl failure) | .ok (echo, .terminal c) => if ext.1.any (· != c.header.sourceSize) then return .error (.inl (.invalidReply "terminal split changed")) else return .ok (frag echo c, (some c.header.sourceSize, some c))
-  | .ok _ => return .error (.inl (.invalidReply "unexpected blob payload kind"))
-private def termFinish (attempt : Journal.Attempt) (count : Nat) (ext : Option Nat × Option Journal.TerminalChunk) (sess : State id attempt count) (f : ReportRanges.Fragment) :
-    Except (Sum ReadError _root_.Grpc.Status) (Option (Option String × BytesResult)) := match ext.2 with | some c => .ok ((terminalPage? attempt count c sess.bytes).map (f.echo, ·)) | none => .ok none
 /-- A chain of qualified terminal calls ending in a unary error at a positive byte offset. -/
 public inductive Interrupted (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count budget : Nat) (failure : ReadError) (t : World) : State id attempt count → Option Nat → World → Nat → Prop where
   /-- The exact request at the retained offset fails on the qualified route. -/ | stop {prior : State id attempt count} {boundary s} (later : prior.bytes.size ≠ 0) (small : (encodeBlobRequest attempt (.terminal count) prior.bytes.size maxChunkBytes).size ≤ maxRequestBytes)

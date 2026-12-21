@@ -411,19 +411,4 @@ public theorem submit_registered_iff {p n : String} {bytes : ByteArray} {id : Na
 
 end Requests
 
-private def selectRun? (p n : String) (index : Nat) (runs : Array Jobset.RunHandle) : Option Command := do
-  let handle ← runs[index]?
-  let epoch ← handle.epoch
-  guard (!epoch.trimAscii.isEmpty)
-  return .run p n epoch handle.id
-
-/-- Follow one position of a delivered history or page. The position is
-local to this response. Only a handle with a nonblank epoch supplies a
-second command. -/
-public def followRun? (index : Nat) : Value → Option Command
-  | .result (.history p n) (.observed (some history)) => selectRun? p n index history.val.runs
-  | .result (.historyPage p n _ _) (.observed ⟨.page page, _⟩) => selectRun? p n index page.runs
-  | .result (.jobPage p n _ _ _) (.observed ⟨.page page, _⟩) => selectRun? p n index page.history.runs
-  | _ => none
-
 end Hydra.Web.Http.Observation

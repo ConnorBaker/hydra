@@ -165,8 +165,6 @@ end Withdrawals
 
 section SubscriberReplay
 
-variable [DecidableEq P]
-
 /-- At a fixed cut of recorded occurrences, distinguish an authenticated
 withdrawal attempt from a verified receipt for one particular occurrence. -/
 public inductive Change (P O : Type) where
@@ -174,27 +172,6 @@ public inductive Change (P O : Type) where
   | withdraw (key : Key) (principal : P)
   /-- Present evidence of the required effect for this generation and occurrence. -/
   | acknowledge (key : Key) (occurrence : O)
-
-/-- Withdrawal changes demand but supplies no receipt. Only a known
-occurrence can enter the delivery journal's acknowledgements. -/
-@[expose] public def applyChange
-    (state : Ledger P O I W D × TwoStageLedger.Journal (Key × O)) (change : Change P O) :
-    Ledger P O I W D × TwoStageLedger.Journal (Key × O) :=
-  match change with
-  | .withdraw key principal => (state.1.withdraw key principal, state.2)
-  | .acknowledge key occurrence => (state.1, state.2.acknowledge {(key, occurrence)})
-
-variable (journal : TwoStageLedger.Journal (Key × O)) (changes : List (Change P O))
-    (a : Subscriber P O) (member : a ∈ ledger.members)
-    (known : (a.key, a.occurrence) ∈ journal.occurred)
-
-/-- Every registered generation was withdrawn by its owner or paid for
-its own occurrence, either previously or in this replay. -/
-public def Discharged : Prop :=
-  ∀ m ∈ ledger.members, m.key ∈ ledger.withdrawn ∨ .withdraw m.key m.owner ∈ changes ∨
-    (m.key, m.occurrence) ∈ journal.acknowledged ∨ .acknowledge m.key m.occurrence ∈ changes
-
-variable [DecidableEq I] [DecidableEq W] [DecidableEq D]
 
 end SubscriberReplay
 

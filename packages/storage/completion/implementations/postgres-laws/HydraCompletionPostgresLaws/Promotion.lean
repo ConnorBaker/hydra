@@ -89,16 +89,6 @@ public theorem ReadCut.protected_read {cut : ReadCut} {plan : Plan} {statement :
       exact ⟨rfl, rfl, rfl, ⟨rfl, advanced⟩, result, row, bound, hbatch, fields, parsed, pos⟩
   · exfalso; apply Triple.of_ok captured; vcgen
 
-/-- Fields of the same successful candidate read, with the writer gate
-checked and the physical timeline and flush position parsed. -/
-public def ReadWriter (plan : Plan) (s t : World)
-    (timeline flushed : Nat) (history : String) : Prop :=
-  ∃ candidate, observe plan s = .ok candidate t ∧
-    candidate.systemId = toString plan.systemId ∧ candidate.inRecovery = false ∧
-    (candidate.gate >>= Gate.parseState) = some .activated ∧
-    (candidate.timeline >>= hex) = some timeline ∧ candidate.history = some history ∧
-    (candidate.flushed >>= lsn?) = some flushed
-
 end
 
 end Hydra.Completion.Postgres.Promotion

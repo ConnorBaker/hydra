@@ -362,16 +362,6 @@ public inductive NotifyOp (Id Destination Payload Receipt : Type) : Type → Typ
   deliver occ := Cslib.FreeM.lift (.deliver occ)
   verify occ receipt := Cslib.FreeM.lift (.verify occ receipt)
 
-/-- Free-monad syntax tree of `attemptM`. -/
-@[expose] public def attemptFree (row : Row) :
-    Cslib.FreeM (NotifyOp Id Destination Payload Receipt) AttemptResult :=
-  attemptM (freeStore Id Destination Payload Receipt) (freeReceiver Id Destination Payload Receipt) row
-
-/-- Free-monad syntax tree of `reconcileM`. -/
-@[expose] public def reconcileFree (hints : List Id) :
-    Cslib.FreeM (NotifyOp Id Destination Payload Receipt) (List (Id × AttemptResult)) :=
-  reconcileM (freeStore Id Destination Payload Receipt) (freeReceiver Id Destination Payload Receipt) hints
-
 section
 omit [BEq Id] [DecidableEq Destination] [DecidableEq Payload]
 

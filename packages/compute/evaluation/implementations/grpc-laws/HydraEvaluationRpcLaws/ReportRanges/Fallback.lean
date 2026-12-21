@@ -242,11 +242,6 @@ public theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
   exact selected_ok (result := result) (authority := authority)
     (recovered valid budget trace (.inl ⟨_, rfl, pulled⟩))
 
-/-- The journal reader preserves transport errors and describes other read failures. -/
-public def readerError : ReadError → IO.Error
-  | .transport cause => cause
-  | other => IO.userError other.message
-
 open ReportRanges.History
 open Remote.PageHistory (Snapshot Applied)
 

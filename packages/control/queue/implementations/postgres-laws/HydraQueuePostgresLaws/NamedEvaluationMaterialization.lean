@@ -572,25 +572,6 @@ public def Result (l : ManagedWarm.Link) (render : Render) (trigger : Scheduled.
     if sent then ∃ item child, Transferred l render grant route item child u t
     else Awaiting l grant route u t
 
-/-- When a seal is visible the managed gate checks the count and
-continuity of the marker. Unless it observes the exact intent, it also
-requires a successful outcome, an empty inventory and no earlier answer
-for this name at the protected frontier. The selected ordinal may precede
-the last report. -/
-public def SealedAdmission (l : ManagedWarm.Link) (grant : Grant) (item : SelectedIntent)
-    (page : Page) (marker : Journal.Terminal IetsJournal.TerminalOutcome)
-    (before : Option Position) (s t : World) : Prop :=
-    page.terminal = some marker ∧ page.start < marker.reportCount ∧
-    ∃ work p u rows v w, grant.work = .ok work ∧
-      position l.tx l.policy grant s = .ok p u ∧
-      (p.terminal = none ∨ p.terminal = some marker) ∧
-      ManagedWarm.inventory l work v = .ok rows w ∧
-      ((p.next ≠ page.start ∧ u = v ∧ rows.any (fun pair => decide (pair.1 = item)) = true) ∨
-        (p.next = page.start ∧ ManagedWarm.earlier l grant work p u = .ok none v ∧
-          w = t ∧ before = some p ∧
-          (rows.any (fun pair => decide (pair.1 = item)) = true ∨
-            (rows = #[] ∧ marker.outcome = .completed))))
-
 section Group
 
 open ManagedWarm (GroupLink)

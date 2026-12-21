@@ -477,12 +477,6 @@ public theorem false_prior (event : Event) (selected : demand limits rules grant
     (restore (initial grant work) ⟨0, event⟩, []) ⟨1, event⟩ >>= pure = some _
   simp [appendRow, sel, Except.toOption, Runtime.requests]
 
-/-- Registration opening uses the supplied reservation identity when
-validating the queue and constructing the registry transaction guard. -/
-public def SourceOpened (sqlite ledger path : System.FilePath) (pool : String) (limits : Array Limit)
-    (maximum : UInt64) (lineage : Hydra.Completion.LedgerLineage) (s t : World) : Prop :=
-  ∃ source, openSource sqlite ledger path pool limits maximum lineage false s = .ok source t
-
 section Prior
 
 open Hydra.Completion

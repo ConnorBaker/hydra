@@ -37,6 +37,10 @@ name = "hydra-lib-worker"
 path = "../core"
 
 [[require]]
+name = "hydra-lib-worker-recovery"
+path = "../api-recovery"
+
+[[require]]
 name = "hydra-lib-worker-session"
 path = "../session"
 

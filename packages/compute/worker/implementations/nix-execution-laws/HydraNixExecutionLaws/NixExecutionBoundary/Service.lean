@@ -8,7 +8,6 @@ public import HydraWorker.ExecutionAuthority.Completion
 public import HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraWorkerLaws.ExecutionAuthority.Observation
 public import HydraWorkerLaws.RemoteExecution
-public import HydraAuthorityLaws.Execution.RequestResolution
 public import HydraFoundationProof.WP
 import all HydraNixExecution.NixExecutionBoundary.Core
 import all HydraNixExecution.NixExecutionBoundary.Admitted
@@ -19,8 +18,6 @@ import all HydraManagedBuild.NixExecutionBoundary.Build
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Settlement
-import all HydraAuthorityLaws.Execution.RequestResolution
-
 /-! Execution boundary service, retirement quiescence, process lifetime,
 admitted handoff, and failure policy laws. -/
 
@@ -359,11 +356,6 @@ public theorem manager_reply {manager : ProcessManager} {config : ExecutionConfi
   cases mode <;> cases link <;> simp [buildArguments, buildHelper?]
 private def handed [FromJson Ledger] (json : Json) (handoff : Handoff Ledger) : Prop :=
   (fromJson? json = .ok handoff) ∨ ∃ rooted : ProtectedHandoff Ledger, fromJson? json = .ok rooted ∧ rooted.handoff = handoff
-/-- Bind the service request to the configuration and complete dispatch
-decoded at entry, including the protected output variant. -/
-public def ServiceInput (request : String) (config : Configuration) (scope : String) (binding : Binding) : Prop :=
-  ∃ json handoff, Json.parse request = .ok json ∧ handed json handoff ∧
-    handoff.configuration = config ∧ handoff.scope = scope ∧ binding = ⟨handoff.handle.key, handoff.handle.dispatch⟩
 /-- The filesystem operation at the end of a successful detached execution.
 The transcript in this version-two record carries the very report returned
 to the caller. Preservation and replay require a protected directory. -/
@@ -438,13 +430,6 @@ public theorem BuildEntry.rooted {config : ExecutionConfig Ledger} {mode root u 
   | some _ =>
     obtain ⟨_, _, reserved, done⟩ := EIO.bind_ok link; obtain ⟨hdone, rfl⟩ := EIO.pure_ok done; cases hdone
     exact ⟨selected, request, captured, d, r, won, observed, same, reserved⟩
-/-- A physical interpretation of this decision link at a linearization
-cut. The deployment identifies the target even if the two clients see
-different paths. `occupied` describes the shared namespace just before
-and just after the atomic operation. -/
-public def LinkEffect {Slot : Type} (occupied : Nat → Slot → Prop) (resolve : System.FilePath → Slot)
-    (cut : Nat) (dir : Boundary) (grant : Binding) (path : System.FilePath) (k : World) : Prop :=
-  Linked dir grant path k → ¬occupied cut (resolve path) ∧ occupied (cut + 1) (resolve path)
 private def ClaimedJoinUsing [FromJson Ledger] (request : String) (config : ExecutionConfig Ledger)
     (dir : Boundary) (binding : Binding) (report : String) (rooted : Bool) (b t : World)
     (ops : LedgerOperations Ledger) (entry : Boundary → Binding → System.FilePath → World → Prop := Linked) : Prop :=
@@ -664,14 +649,6 @@ public theorem ManagerReply.authorized {config : Configuration} {installable : S
   refine ⟨⟨a, b, child, link, call, result⟩, ⟨x, y, prefixPath, step, issue, later⟩, same, ?_⟩
   rw [← same]; exact ⟨issue.recorded, allowed, used⟩
 end
-/-- Connect the detached request to its protected payload, worker instance
-and exact occurrence. -/
-public def AdmittedInput (request payload : String) (worker : WorkerInstance)
-    (occurrence : Recovery.ExecutionIdentity) (route : LaunchLedger) : Prop :=
-  ∃ (json : Json) (input : AdmittedHandoff LaunchLedger),
-    Json.parse request = .ok json ∧ fromJson? json = .ok input ∧ WorkerInstance.parse input.workerInstance = .ok worker ∧
-    payload = (toJson input.execution).compress ∧ occurrence = input.execution.handoff.identity ∧
-    input.execution.handoff.configuration.launches = route
 /-- A positive managed read belongs to the requested instance, route and
 execution. It carries no observation of local quiescence. -/
 public def AdmittedRead (remote : RemoteReader) (endpoint : AdmissionEndpoint)
@@ -796,7 +773,7 @@ end
 end Hydra.Agent.NixExecutionBoundary
 namespace Hydra.Agent.ExecutionAuthority.Worker
 open Hydra.Agent.NixExecutionBoundary Hydra.Agent.ExecutionBoundary
-open Hydra.Agent.Recovery Hydra.Agent.Control Hydra.RequestResolution Hydra.WP Std.WP
+open Hydra.Agent.Recovery Hydra.Agent.Control Hydra.WP Std.WP
 open scoped Hydra.WP
 local notation "Adapter" => ManagedExecution UInt64 UInt64 String Store.Realization.Bundle
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
@@ -829,20 +806,4 @@ public structure JoinedExit where
   selection : NixSelection
   /-- The status in the retained joined-command record. -/
   code : Nat
-variable {Principal : Type}
-local notation "Accepted" => Request Principal NixSelection Nat
-local notation "Issued" => Attempt UInt64 (DispatchHandle × ExecutionIdentity) Nat
-/-- The failure side of the accepted policy. Original approval and
-trustworthy evidence of this command's exit are independent. Neither
-follows from the worker's terminal option. Preserve the success rule. -/
-public def joinedPolicy (success : Accepted → Issued → Evidence → Prop)
-    (approved : Accepted → DispatchHandle → ExecutionIdentity → Prop)
-    (authentic : JoinedExit → Prop) (definitive : Accepted → Nat → Prop) :
-    Policy Principal NixSelection UInt64 (DispatchHandle × ExecutionIdentity) Nat Evidence JoinedExit where
-  acceptsOutput := success
-  establishesFailure request attempt exit :=
-    attempt.key = exit.handle.key ∧ attempt.claimant = exit.handle.dispatch.claimant ∧
-    attempt.assignment = exit.handle.dispatch.assignment ∧ attempt.provenance = (exit.handle, exit.identity) ∧
-    request.intent = exit.selection ∧ approved request exit.handle exit.identity ∧
-    authentic exit ∧ exit.code ≠ 0 ∧ exit.code < UInt32.size ∧ definitive request exit.code
 end Hydra.Agent.ExecutionAuthority.Worker

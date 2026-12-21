@@ -298,9 +298,6 @@ public theorem no_regrant {s t u : State Context} (a : Attempt)
     (after : Relation.ReflTransGen (Step p) t u) : a ∉ u.reservation.held :=
   settled_after p after a (lt_of_lt_of_le (by simp [epoch, issued]) (steps_epoch p before _)) gone
 
-private def unitPolicy : Policy Unit Unit Unit Unit Unit :=
-  ⟨fun _ => ((), ()), fun _ => (), fun _ _ _ => True, fun _ _ _ => True, fun _ _ _ => True, fun _ _ => 1, fun _ _ => 1⟩
-
 end Hydra.ExecutionAuthority
 
 namespace Hydra.RequestResolution.Request

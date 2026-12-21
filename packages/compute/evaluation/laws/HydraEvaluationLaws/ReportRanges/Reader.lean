@@ -702,16 +702,6 @@ public theorem protected_page (covered : source :: rows <+: start.protectedLog)
       ∀ marker, terminal = some marker → r.ordinal < marker.reportCount :=
   trace.exact_page (fun f mem => served_supplies covered stored (served f mem)) done
 
-/-- This range agrees with the supplied sealed snapshot at its advertised
-offset. The snapshot's complete report list determines the count. The
-provider must independently justify that this list and outcome are the
-actual seal of the requested attempt. Compatibility alone is insufficient. -/
-@[expose] public def SealedRange (start : State ByteArray) (r : Request)
-    (source : ByteArray) (rows : List ByteArray) (outcome : ByteArray) (f : Fragment) : Prop :=
-  ∃ finish epoch, Relation.ReflTransGen State.Step start finish ∧
-    finish.CanServe epoch (source :: rows) ∧
-    readChunk r source rows (some ⟨rows.length, outcome⟩) f.chunk.offset = some f.chunk
-
 /-- Transport premise for this position. The client and journal have
 separate IO states. Each decoded success has a matching handler return
 at the same offset and bound. This does not prove physical call identity

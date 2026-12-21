@@ -427,11 +427,6 @@ private noncomputable def withConnState (st : State) (machine := machineOf st)
 /-- The handler is idle before the selected final response is applied. -/
 public noncomputable def idle (st : State) : State := withConnState st (handler := StdHttpBridge.ConnHandlerState.idle)
 
-/-- State after applying the response head and draining its first chunk. -/
-public noncomputable def drainedState (st : State) (r : Response Body.Full) : State :=
-  withConnState st (machine := (sent (machineOf st) r).sendData #[Chunk.ofByteArray (StdHttpBridge.bodyData r.body)])
-    (respStream := some r.body)
-
 /-- Ordinary connection state immediately after a protocol step. -/
 public noncomputable def stepped (st : State) : State := withConnState st (machine := (machineOf st).step.1)
 

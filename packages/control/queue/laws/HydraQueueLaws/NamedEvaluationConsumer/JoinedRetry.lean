@@ -123,16 +123,6 @@ public inductive TraceEvent where
 /-- Pure execution trace for `JoinedRetry.runM`. -/
 public abbrev Trace := List TraceEvent
 
-/-- Pure `StateT Trace Id` instance for `JoinedRetry.runM`. -/
-@[expose] public def traceApplyOps {authorityId : String} (confirm : Option (Descriptor × Authorized.Assignment))
-    (receipt : Option GrantRecovery.Result) (authority : Authorized.Entry)
-    (ev : Option Seal) (quiescent unused transfer : Bool) : Apply.Ops (StateT Trace Id) authorityId where
-  inspect := {
-    confirm := fun tr => (confirm, tr ++ [.confirm]), lookupReceipt := fun _ tr => (receipt, tr ++ [.lookupReceipt])
-    authority := fun _ tr => (authority, tr ++ [.authority]), observeSeal := fun _ _ tr => (ev, tr ++ [.observeSeal])
-    quiescent := fun _ tr => (quiescent, tr ++ [.quiescent]), unused := fun _ tr => (unused, tr ++ [.unused]) }
-  transfer := fun _ _ _ tr => (transfer, tr ++ [.transfer])
-
 end JoinedRetry
 
 end Hydra.Controller.NamedEvaluationConsumer

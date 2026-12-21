@@ -227,19 +227,6 @@ public structure ClaimHistory.Reflects (history : ClaimHistory)
   /-- The observed read returns the permission at the indicated cut. -/
   read : ∀ z y p x, worker.AtSample h s z y →
     journal.read h.key h.dispatch y = .ok (some p) x → history.row j = some p
-/-- The first locked read of this private attachment sees its initialized
-row after worker verification. This requires fresh and isolated storage. -/
-public def FreshAttachment (serving : Worker UInt64 UInt64 String Bundle) (h : DispatchHandle) : Prop :=
-  ∀ (entries : Std.Mutex (Array (Entry UInt64 UInt64 String Bundle))) d u x,
-    (Std.Mutex.new #[⟨h, .quiescent, none⟩] : IO _) d = .ok entries u → serving.verify u = .ok () x →
-    (((Hydra.WP.Mutex.ref entries).get : BaseIO _) (entries.mutex.lock x).state).val = #[⟨h, .quiescent, none⟩]
-/-- The fallback verifies its worker before the winner lookup and samples
-a new private attachment between the two managed permission reads. -/
-public def FallbackSample (serving : Worker UInt64 UInt64 String Bundle)
-    (h : DispatchHandle) (s v z y : World) : Prop :=
-  serving.verify s = .ok () v ∧ ∃ entries u point,
-    (Std.Mutex.new #[⟨h, .quiescent, none⟩] : IO _) z = .ok entries u ∧
-    ({ serving with entries } : Worker UInt64 UInt64 String Bundle).AtSample h u point y
 end
 section
 variable {worker : Native} {h : DispatchHandle} {echo : Evidence} {s t : World}

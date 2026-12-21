@@ -737,13 +737,6 @@ public theorem ReceiptReplay.covered {xs : Rows} {items : Array SQLite.Receipt}
         due_congr (fun row asked _ => lookup.agrees opened read bounds row asked)],
       by simp [oldBytes, eq], seen.imp_right fun ⟨observed, w, read, covered⟩ => ⟨_, _, _, read, covered⟩⟩
 
-/-- An error from the guarded write or its validation is ambiguous about
-the durable page. It may occur before SQLite executes any statement. -/
-public def WriteError (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
-    (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
-    (s t : World) (cause : IO.Error) : Prop :=
-  ∃ evidence, SQLite.writePage sqlite ledger scope grant before rows terminal evidence s = .error cause t
-
 end Readback
 
 section ReceiptOrigin

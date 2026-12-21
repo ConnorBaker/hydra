@@ -364,13 +364,6 @@ public theorem Attachment.miss {phase} (installed : worker.Attachment h s t true
   obtain ⟨a, rows, b, _, ok, got, _, fresh⟩ := installed; refine ⟨b, a, rows, ok, got, ?_⟩
   cases found : findEntry rows h <;> simp_all
 
-/-- Phase of the entry actually read under the settlement lock. -/
-public def SettleRead (worker : Worker UInt64 UInt64 String Output Decision)
-    (h : DispatchHandle) (x u : World) (phase : Phase) : Prop :=
-  ∃ a rows i row, worker.verify (worker.entries.mutex.lock x).state = .ok () a ∧
-    ((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) a = ⟨rows, u⟩ ∧
-    findExact rows h = some (i, row) ∧ row.phase = phase
-
 private theorem mapM_append_singleton {α β : Type} {f : α → IO β} {xs : List α} {ys : List β}
     {x : α} {y : β} {s u v : World}
     (hxs : xs.mapM f s = .ok ys u) (hx : f x u = .ok y v) :
@@ -445,11 +438,6 @@ private theorem row (policy : plain.terminalFailure = some (claimant, .failed))
        exact ⟨p, _, _, _, _, read.1, read.2, ‹_›, ‹_›, ‹_›, by first | exact .inl rfl | exact .inr rfl⟩)
 
 end
-
-/-- The managed journal and execution boundary selected by this worker. -/
-public def ManagedSource (worker : Worker UInt64 UInt64 String Output)
-    (journal : ManagedJournal UInt64 UInt64 String) (boundary : ManagedExecution UInt64 UInt64 String Output) : Prop :=
-  worker.managed = some (journal, boundary)
 
 private theorem page_binding {Decision : Type} {current : Worker UInt64 UInt64 String Output Decision}
     {after next : Option ManagedCursor} {limit : Nat} {results}

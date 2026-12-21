@@ -398,29 +398,6 @@ public theorem openCall_install (opened : openCall order registry origin a = .ok
     (Joint.recordedView_eq ((sameObservation_iff ..).mpr fun p => by rw [result.metadata_eq p]; exact (sameObservation_iff ..).mp same p)).symm, fun worker receiver source registered trusted => ?_⟩
   rw [rows] at trusted; exact named_receipt_transfer result source (Joint.verified_rows same registered trusted)
 
-open Availability
-
-/-- A receiving capture checks every recorded path. Its final registrations
-and verification must admit a common interpretation. The collection test
-varies availability alone, keeping resolution and references fixed. -/
-@[expose] public def VerifiedGraph (registry : Retention.Registry) {claim : Claim} (result : Confirmed claim) : Prop :=
-  ∃ x u v w stdout before live,
-    capture registry.nix registry.client ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
-      #[claim.root] (some result.retained.original) x = .ok result.retained.observation w ∧
-    Query registry.nix registry.client ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
-      #[claim.root] before x u ∧ sameObservation before result.retained.observation.table = true ∧
-    Command registry.nix registry.client #["store", "verify", "--stdin"]
-      (some (String.intercalate "\n" (claim.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
-    Query registry.nix registry.client ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
-      #[claim.root] live v w ∧ sameObservation result.retained.observation.table live = true ∧
-    ∀ receiver : JobPublication.DestinationObservation Artifact String,
-      (∀ path row, live[path]? = some row → receiver.resolve path = some (row.artifact path) ∧ receiver.references (row.artifact path) = {p | p ∈ row.references}) →
-      (∀ path ∈ claim.table.toList.map Prod.fst, ∀ artifact, receiver.resolve path = some artifact → artifact ∈ receiver.accepted) →
-      let recorded := recordedView claim.table; let reachable := referenceClosure recorded.resolved.refersTo {claim.root}
-      referenceClosure receiver.resolved.refersTo {claim.root} = reachable ∧ reachable ⊆ receiver.accepted ∧
-        Set.EqOn (fun x => receiver.resolve x.path) some reachable ∧ Set.EqOn receiver.references recorded.references reachable ∧
-        ∀ lost : Set Artifact, usable receiver.resolved.refersTo (receiver.accepted \ lost) {claim.root} ↔ Disjoint reachable lost
-
 end
 
 end Hydra.Store.NamedReceipt.Receiver

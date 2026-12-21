@@ -87,31 +87,6 @@ public theorem confirmed_call {expected : Option String} {call : Call} {publish 
   obtain ⟨action, nonce, ⟨echo, outcome⟩, u, routed, actual, accepted, _⟩ := send_origin step
   cases accepted; rw [order] at actual; rw [pin] at routed; exact ⟨action, nonce, echo, u, exchange_iff.mp actual, _, routed⟩
 
-open Store.PublicationRefinement.Joint in
-/-- Shared worker-read, dispatch-selection, and assembled-order witness. -/
-public abbrev WorkerDispatchWin {id : NamedRealizationConsumer.Identity} (job : List String)
-    (output source : String) (c : Citation) (w : Winner) (target : Target) (receipt : Json) (o : Order)
-    (sqlite database : System.FilePath) (claimant : UInt64) (ledger : NamedRealizationConsumer.Ledger id)
-    (boundary : Agent.ExecutionAuthority.ManagedExecution UInt64 UInt64 String Store.Realization.Bundle)
-    (worker : Store.Retention.Registry) : Prop :=
-  c.job = job ∧ c.output = output ∧ c.history = id.history ∧ c.scope = id.scope ∧ w.offer ∈ c.offers ∧
-  ∃ lineage dispatch identity built u v z,
-    ledger.store.authority.lineage = some lineage ∧
-    Completion.ResourceReservedSQLite.successfulDispatch sqlite database lineage id.scope ⟨c.request, c.generation⟩ u = .ok (some dispatch) v ∧
-    NamedRetention.selection ledger boundary worker ⟨⟨c.request, c.generation⟩, dispatch.operation, ⟨claimant, none, dispatch.descriptor⟩⟩ v =
-      .ok (identity, dispatch.assignment, built) z ∧
-    dispatch.claimant = claimant ∧ built.outputName = output ∧ built.outputPath = w.path ∧
-    o = ⟨target.receiver, target.directory, id.history, id.scope, toString c.request, toString c.generation,
-      toString dispatch.operation, toString dispatch.assignment, toString claimant, dispatch.descriptor, source, receipt⟩
-
-open Store.PublicationRefinement.Joint in
-/-- Retained worker observation decoded at `source` for an issued selection. -/
-public abbrev WorkerRetainedWin {id : NamedRealizationConsumer.Identity} (c : Citation) (w : Winner)
-    (source : String) (worker : Store.Retention.Registry) (current : Store.Retention.Retained) (tag : String) (x : World) (held : Claim) : Prop :=
-  current.handle.reference = source.toUTF8 ∧ current.handle.key = NamedRetention.retentionKey id ⟨c.request, c.generation⟩ ∧
-  current.observation.roots.map (·.path) = #[w.path] ∧ VerifiedRead worker tag current x ∧
-  encode current = .ok w.retained ∧ decode w.retained source = .ok held ∧ held.root.path = w.path
-
 /-- The restarted sender read an order comparing equal to this one and a
 specific prior report from the protected state. File provenance is external. -/
 public def ReadConfirmation (o : Order) (route : Option Command.DirectRoute) (state : System.FilePath) (report : Json) (s t : World) : Prop :=
@@ -335,12 +310,6 @@ public def Attempted (config : Sender) (nix : System.FilePath) (client : Nix.Cli
           cmd := publisher, args := #["push", claim.root.path]
           env := #[("NIX_REMOTE", some client.store), ("PATH", some bin.toString)] } : IO IO.Process.Output)
             a = .ok pushed b ∧ exit = .cache pushed.exitCode) v t))
-
-variable {config : Sender} {nix nixStore : System.FilePath} {order : Order} {s t : World}
-
-/-- Successful publication in the production worker's local store. -/
-public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Order) (s t : World) : Prop :=
-  ∃ exit, Attempted config nix ⟨nixStore, "local"⟩ order exit s t ∧ (exit = .direct ∨ exit = .cache 0)
 
 end Hydra.Controller.NamedDelivery.Command
 

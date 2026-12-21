@@ -118,12 +118,6 @@ contraction history. Retain epochs even while the gate is closed. -/
 @[expose] public def gates (rows : Nat → Cell (Option WorkerInstance)) :
     History.Gate := fun n => ⟨(rows n).epoch, (rows n).observation.isSome⟩
 
-/-- On a valid active row, a stale command changes zero rows even if its
-requested Pod already matches. The reply distinguishes this case. -/
-@[expose] public def guardedUpdate (row : Cell (Option WorkerInstance)) (owner : Nat)
-    (uid : WorkerInstance) : Cell (Option WorkerInstance) × String :=
-  if owner = row.epoch then (⟨row.epoch, some uid⟩, "1") else (row, "0")
-
 variable {uid : WorkerInstance} {prior : Nat}
     {rows : Nat → Cell (Option WorkerInstance)} {versions : Nat → String}
     {read close install before ready commit : Nat}

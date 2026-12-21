@@ -125,13 +125,6 @@ public inductive TraceEvent (α : Type) where
 /-- Pure execution trace for `Reconciliation.runM`. -/
 public abbrev Trace (α : Type) := List (TraceEvent α)
 
-/-- Pure `StateT Trace Id` instance recording each reconciliation callback. -/
-@[expose] public def traceOps {α : Type} (discover : Option α) (ordinary : Bool) (selected active accept : α → Bool) :
-    Ops (StateT (Trace α) Id) α where
-  discover := fun tr => (discover, tr ++ [.discover]); ordinary := fun tr => (ordinary, tr ++ [.ordinary])
-  selected := fun d tr => (selected d, tr ++ [.selected d]); active := active
-  accept := fun d tr => (accept d, tr ++ [.accept d]); repair := fun d tr => ((), tr ++ [.repair d])
-
 end Hydra.Controller.NamedEvaluationMaterialization.Successor.Reconciliation
 
 /-! ### Visit and poll laws -/

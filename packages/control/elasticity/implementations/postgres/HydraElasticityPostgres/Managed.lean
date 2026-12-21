@@ -116,6 +116,46 @@ for both read-only inspection and plain-fleet enrollment. -/
 public def storage (tx : Transaction) (c : Config) : Storage :=
   ⟨openScaler tx c, inspect tx c⟩
 
+/-- Atomically add new logical worker claimants to an existing plain managed warm
+pool while preserving existing admitted workers, holds, grants, and launches,
+initializing the new claimants with closed gates and advancing the scaler epoch. -/
+public def expandRoster (tx : Transaction) (c : Config) (additions : Array UInt64) : IO Config := do
+  let newClaimants ← IO.ofExcept (expandClaimants c.claimants additions)
+  let bOld ← bind c .managedWarm
+  let updated : Config := { c with claimants := newClaimants }
+  let bNew ← bind updated .managedWarm
+  let addRoster := rosterSql additions
+  let sql := s!"{guardFleet bOld none}
+    DO $expand$ BEGIN
+      IF NOT ({plain}) THEN
+        RAISE EXCEPTION 'managed roster expansion requires a plain fleet';
+      END IF;
+      IF {held s!"ANY({addRoster})"} THEN
+        RAISE EXCEPTION 'new warm claimant has a hold';
+      END IF;
+      IF EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_workers WHERE claimant = ANY({addRoster})) THEN
+        RAISE EXCEPTION 'new warm claimant already exists';
+      END IF;
+      INSERT INTO hydra_resource_reserved.warm_workers (claimant) SELECT unnest({addRoster});
+      IF EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'hydra_resource_reserved.warm_fleet'::regclass
+          AND attname = 'pulse' AND NOT attisdropped) THEN
+        EXECUTE 'UPDATE hydra_resource_reserved.warm_fleet SET claimants = $1, epoch = epoch + 1, pulse = pulse + 1'
+          USING {bNew.toFleet.roster};
+      ELSE
+        EXECUTE 'UPDATE hydra_resource_reserved.warm_fleet SET claimants = $1, epoch = epoch + 1'
+          USING {bNew.toFleet.roster};
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_fleet f
+          JOIN hydra_resource_reserved.pool p USING (singleton, lineage, binding)
+          WHERE {fleetMatch bNew.toFleet}) THEN
+        RAISE EXCEPTION 'unconfirmed warm fleet roster expansion';
+      END IF;
+    END $expand$;
+    SELECT 'expanded'"
+  unless (← tx sql false) == "expanded" do
+    throw (IO.userError "unconfirmed warm fleet roster expansion")
+  return updated
+
 private abbrev Contract := GrantRecovery.Dispatch UInt64 UInt64 String
 
 /-- Supervisor ports for one fixed, authenticated worker listener.

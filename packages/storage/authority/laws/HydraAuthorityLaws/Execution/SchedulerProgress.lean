@@ -244,12 +244,6 @@ a policy commitment beyond causality. -/
 public def Policy.Prompt (policy : Policy) : Prop :=
   ∀ observations tick, (observations tick).enabled = true → (observations tick).visited = true → policy.choose observations tick = true
 
-public def eager : Policy :=
-  ⟨fun observations tick => (observations tick).enabled, fun _ _ tick same => congrArg Observation.enabled (same tick le_rfl)⟩
-
-public def waitForSeal : Policy :=
-  ⟨fun observations tick => (observations tick).finished, fun _ _ tick same => congrArg Observation.finished (same tick le_rfl)⟩
-
 section
 variable {Operation Claimant Descriptor : Type*} [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
 local notation "Caller" => GrantProposal.State Operation Claimant Descriptor
@@ -261,25 +255,6 @@ public def PreparesBy (policy : Policy) (observations : ωSequence Observation) 
   ∀ tick, caller tick = .unprepared → caller (tick + 1) =
     if (observations tick).enabled && (observations tick).visited && policy.choose observations tick
     then (GrantProposal.State.unprepared).advance (.prepare call) else .unprepared
-
-end
-
-section
-variable {Allocation Context Operation Claimant Claim Work Resource Quantity : Type*}
-  [DecidableEq Allocation] [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Claim] [DecidableEq Work]
-  [Fintype Resource] [AddCommMonoid Quantity] [LE Quantity] [DecidableLE Quantity]
-local notation "S" => State Allocation Context Operation Claimant Claim Work
-local notation "Call" => GrantProposal.Call Operation Claimant (ReservedGrant.Placement Allocation Claim Work)
-
-/-- After the preparation visit, the exact call has a fresh key, retries
-follow the focused protocol and the still unrecorded call remains ready
-through a serviced contact. A later observed contact suffices for replay. -/
-public def RetryWindow (limit : Context → Resource → Quantity) (charge : Context → Allocation → Resource → Quantity)
-    (authorize eligible : Reservation.State Allocation Context → Reservation.Proposal Allocation (Completion.Key × Claimant × Claim) → Prop)
-    [DecidableRel authorize] [DecidableRel eligible] (states : ωSequence S) (contacts : ωSequence Contact) (call : Call) : Prop :=
-  (states 0).record call = none ∧ Follows limit charge authorize eligible states contacts call ∧
-    ∃ service response, service < response ∧ contacts service ≠ .unavailable ∧ contacts response = .observed ∧
-      ∀ tick ≤ service, (states tick).record call = none → Ready limit charge authorize eligible (states tick) call
 
 end
 

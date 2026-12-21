@@ -199,19 +199,6 @@ public theorem Owner.command_checked {reply : Control.Reply}
     rw [again] at sent; dsimp only at sent; rw [equal, ← BaseIO.toIO_eq_ok] at sent
     exact ⟨⟨x, checked, challenge⟩, equal, same, exactHandle, u, v, view, verified, read, pending, winner, receipt, charged, sent⟩
 
-open Hydra.Protocol.WorkerControl
-open ExecutionAuthority (Worker)
-
-variable {grant : WorkerDispatch.Grant} {c : World}
-
-/-- Label each round by its own origin. -/
-public def PendingExchange (verified : Scoped.Origin → Prop) (first second : Scoped.Origin) : Prop :=
-  ∃ finish, Exchange.network.MTr
-    (Exchange.initial verified first first .pending [.bind, .observe])
-    (Exchange.labels first .pending [(.bind, .pending)] ++
-      Exchange.labels second .pending [(.observe, .pending)]) finish ∧
-    Exchange.completed first .pending finish
-
 end ManagedWarm
 
 section Execution

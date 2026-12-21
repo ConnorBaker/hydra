@@ -429,16 +429,6 @@ public theorem realization
 
 end Realization
 
-/-- A fair scan can reach a target within one further revision from
-every starting point while all eligible advances miss the target. -/
-public def Misses (ts : LTS Nat Unit) (w : Watch Nat) (hit : Nat → Prop) : Prop :=
-  w.Fair hit ts ⟨fun i => i⟩ ⟨fun _ => ()⟩ ∧
-  (∀ n, ∃ d ≤ 1, hit (n+d)) ∧
-  (∃ᶠ i in atTop, w.next (i+1) = w.next i + 1 ∧ w.eligible (w.next i)) ∧
-  (∃ᶠ i in atTop, w.next (i+1) = w.next i + 1 ∧ hit (w.next i)) ∧
-  (∀ i, ¬ w.Visit hit i (i+1)) ∧
-  (∀ start, ¬ Keeps w.eligible hit start 1)
-
 end Hydra.Controller.HeldService
 
 namespace Hydra.Controller.HeldService.Admission

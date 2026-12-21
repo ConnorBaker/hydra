@@ -198,38 +198,6 @@ public theorem assigned_seal
   · cases ‹some _ = some (grant, found, _)›; exact ⟨_, ‹_›, served eligible ‹_› ‹_›⟩
   all_goals first | cases ‹none = some _› | cases ‹some _ = some (grant, found, _)›
 
-open NamedEvaluationMaterialization.Checkpoint (Grant)
-open Lean (toJson Json fromJson?)
-
-local notation "Raw" => JobsetRunRegistry.Run ByteArray ByteArray
-local notation "Lookup" => ByteArray → ByteArray → IO (Option Raw)
-variable {Trigger : Type}
-local notation "Inspect" => Trigger → IO (Option (Grant × Option (SelectedIntent × RemoteEvaluationWork.GrantCall)))
-
-private def registration (lookup : Lookup) (trigger : String → ByteArray → Raw → Trigger) (receipt : DurableReceipt) :
-    IO (Trigger × Json) := do
-  let scope := (toJson receipt.scope).compress; let token := receipt.triggerId.toUTF8
-  let some run ← lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
-  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
-  let raw ← IO.ofExcept (Json.parse text); let binding : LaunchBinding ← IO.ofExcept (fromJson? raw)
-  unless run.attempt == receipt.attempt && run.request == receipt.request &&
-      binding == receipt.binding && binding.producer.historyEpoch.isSome do
-    throw (IO.userError "changed scheduled registration")
-  return (trigger scope token run, raw)
-
-/-- The single-child callback, parameterized by the original registration
-lookup and the inspection of its protected histories. The installed
-adapter must supply these operations, including the full raw binding. -/
-public def firstAssignment (lookup : Lookup) (trigger : String → ByteArray → Raw → Trigger)
-    (inspect : Inspect) (receipt : DurableReceipt) :
-    IO (Option (NamedQueue.EvaluationGrant × Array (RealizationHandoff.SelectedIntent × Key))) := do
-  let (trigger, _) ← registration lookup trigger receipt
-  let some (g, child) ← inspect trigger | return none
-  let grant : NamedQueue.EvaluationGrant := ⟨g.authority, g.call.operation, g.assignment⟩
-  let some (intent, call) := child | return some (grant, #[])
-  let (drv, outputs) ← IO.ofExcept (NamedQueue.citedReport receipt grant.authority grant.operation grant.assignment intent)
-  return some (grant, #[({intent with evidence := WorkEvidence.encode drv outputs}, call.key)])
-
 /-- A sealed observation of a roster run or protected fixed journal follows the lookup sequence,
 then calls the report reader for that grant and pulls from its sole route. -/
 public theorem protected_sealed

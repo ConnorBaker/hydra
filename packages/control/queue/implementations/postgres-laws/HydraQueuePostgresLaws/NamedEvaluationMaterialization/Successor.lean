@@ -346,13 +346,6 @@ public theorem accepted {l : Link} {render : Render} {i : Intent} {id : JournalA
     (ok : accept l render i route row s = .ok true t) :
     Accepted l render i route row s t := acceptedUsing ok
 
-/-- The same prefix, suffix, attribution and commit checks run against
-the installed group with all ordered placements validated. -/
-public def AcceptedGroup (l : GroupLink) (render : Render) (i : Intent) {id : JournalAuthority.Id}
-    (route : Protected ε id) (row : Row l i route.claimant) (s t : World) : Prop :=
-    ∃ link a, verifiedGroup l s = .ok link a ∧
-      AcceptedUsing link (ManagedWarm.validateGroup link) render i route ⟨row.call, row.assignment⟩ a t
-
 /-- Parsing a ticket recomputes the attribution and recovers the same
 canonical bytes. The stored citation alone cannot authorize a different job. -/
 public theorem decoded {l : Transfer grouped} {render trigger g bytes result}
@@ -683,20 +676,6 @@ public theorem inspectedAnyGroup_observed {l render scope token placement origin
     exact ⟨link, _, _, config, route, rule, observed⟩
   · rcases ga with ⟨link, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rule, route, config, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, observed⟩
     exact ⟨link, _, _, config, route, rule, observed⟩
-
-/-- A winning grant with assignment strictly beyond zero or one after
-verifying the grouped link, trigger and enrolled proposal. -/
-public def HigherAssignment (l : GroupLink) (scope : String) (token : ByteArray)
-    (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id)
-    (s t : World) : Prop :=
-  ∃ link a trigger b call expected c view winner,
-    verifiedGroup l s = .ok link a ∧
-    Reconcile.triggerAt link.evaluator scope token placement a = .ok trigger b ∧
-    Scheduled.proposalAt link trigger original placement.claimant b = .ok (call, expected) c ∧
-    ResourceReservedPostgres.Decision.read (reader link) link.evaluator.config.pin
-      link.evaluator.config.pool link.evaluator.config.limits call .ordinary c = .ok view t ∧
-    view.winner = some winner ∧
-    winner.row.assignment ≠ 0 ∧ winner.row.assignment ≠ 1
 
 end Group
 end Observation

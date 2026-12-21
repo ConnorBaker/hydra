@@ -314,25 +314,5 @@ public theorem sampled
 
 end
 
-open Hydra.Usage.PhaseAccounting
-
-variable {Launch : Type} [DecidableEq Launch] {meter : Usage.SystemdTelemetry.Attachment}
-    {epoch : String} {admitted : Launch}
-    {histories : List (PhaseTelemetry.Target → Option Reading → Option Launch)}
-
-/-- Audit a returned sample against an independent historical meter and
-possible producer histories. Query each history for the marker with `none`
-and each full endpoint with `some`. Missing provenance rejects the audit.
-A missing metric inside an attributed reading remains unavailable. -/
-public def auditAttachment (seg : Segment) (rows : List Reading) (meter : Usage.SystemdTelemetry.Attachment)
-    (epoch : String) (admitted : Launch)
-    (histories : List (PhaseTelemetry.Target → Option Reading → Option Launch)) : Bool :=
-  decide (meter.unit = commandUnit seg.target.execution.id ∧
-    meter.invocation = seg.target.incarnation ∧ meter.scope = seg.target.scope ∧
-    meter.epoch = some epoch) &&
-    !histories.isEmpty && histories.all fun origin =>
-      decide (origin seg.target none = some admitted) &&
-        rows.all fun r => decide (origin seg.target (some r) = some admitted)
-
 end ExitClaim
 end Hydra.Evaluator.ManagedIets

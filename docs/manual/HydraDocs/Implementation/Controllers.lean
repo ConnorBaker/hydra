@@ -1,4 +1,5 @@
 import HydraWebGatewayLaws.Jobsets.NamedQueue
+import HydraWebGatewayLaws.Jobsets.SuccessorEvaluation
 import HydraSystemLaws.Web.Jobsets.NamedPublication.History
 import HydraWebGatewayLaws.Jobsets.ScopedRegistration
 import HydraDirect.Controller
@@ -220,7 +221,7 @@ Protect an owner's prefix across scopes under a checked allocation and `scopeOwn
 For scoped evaluation admission (`Scoped.replay`) and scheduled enrollment (`protected_first`), a replacement's lookup recovers the original registration receipt and reconstructs the exact grant request and held evaluator assignment without resolving a new producer, routing Start calls to the matching journal authority, attempt, profile and binding.
 :::
 
-:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "native-registration-transfer, managed-warm-scheduled-publication, remote-jobset-registration-recovery, journal-invocation-namespace, durable-jobset-evaluator-adapter") (tags := "open-obligation")
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "native-registration-transfer, managed-warm-scheduled-publication, remote-jobset-registration-recovery, journal-invocation-namespace, durable-jobset-evaluator-adapter, scheduled-successor-evaluation") (tags := "open-obligation")
 *Open obligation.* Establish that every deployed route preserves the original allocator, invocation and authority through admission, launch and retry. Pair the scheduled calls and observations with their physical registration, grant, Start and read occurrences, including across competing writers. Require exclusive writer history, faithful routing and decoding, and a protected registration prefix after promotion. Distinguish a recovered invocation from a new allocation when replies are lost.
 :::
 
@@ -236,6 +237,10 @@ The queue also exposes `ProposalFile` observations of the last planner batch (`s
 The evaluator selector picks a journal, operation and assignment iff exactly one offer holds a matching grant and all other offers are absent or refused (`selectGrant_some`). On the gateway, `winner_iff` links sealed observations to the matching roster route and ordinal-zero journal session; catalog views, route holds and metered route loads preserve roster order under their pinned ledger lineages.
 
 For builds, `reportedPath` preserves literal evaluator paths (`/...`), while `NamedResult.Query.displayed` substitutes the worker's `outputPath` (retained or live-probed under `NamedObservation.replay`) iff generation, assignment, derivation and output match. The durable display verdict (`displayRun_succeeded_iff`) reports success iff report accounting is complete, evaluation and every build succeeded, and the builds match the registered selections up to order with multiplicity.
+:::
+
+:::theorem "scheduled-successor-evaluation" (parent := "jobset-web-implementation") (uses := "web-named-queue, scheduled-evaluator-selection") (lean := "Hydra.Web.Jobsets.SuccessorEvaluation.acceptsSuccessor_distinct_valid, Hydra.Web.Jobsets.SuccessorEvaluation.acceptsSuccessor_rejects_same, Hydra.Web.Jobsets.SuccessorEvaluation.observerAt_available_successor, Hydra.Web.Jobsets.SuccessorEvaluation.inspectAttempt_routes_successor")
+When an evaluator succession transfers execution to an assignment-one replacement journal authority, `IetsDurableEvaluator.acceptsSuccessor` accepts only a distinct valid authority matching the winning grant (`acceptsSuccessor_distinct_valid`, `acceptsSuccessor_rejects_same`). `IetsDurableEvaluator.observerAt` and `RemoteEvaluator.inspectAttempt` attach a read-only `DurableEvaluator.sessionAt` pinned to the successor's resolved journal attempt and report source (`observerAt_available_successor`, `inspectAttempt_routes_successor`), enabling terminal evaluation status resolution on replacement evaluators without reopening Start.
 :::
 
 ### Which output path can the gateway display?
