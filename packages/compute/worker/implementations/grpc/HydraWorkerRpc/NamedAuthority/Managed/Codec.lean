@@ -11,7 +11,7 @@ public section
 
 namespace Hydra.Agent.NamedAuthority.Managed
 
-open Hydra.Agent.Grpc (decodeHandle encodeHandle maxDescriptorBytes maxIdentityBytes nonEmptyBounded)
+open Hydra.Agent.Grpc (decodeHandle decodeRepeatedBytes encodeHandle encodeRepeatedBytes maxIdentityBytes nonEmptyBounded validDescriptor)
 open Hydra.Transport.Proto.Strict (canonicalNat canonicalUInt64)
 open hydra_authority_v1 (ManagedRequest ManagedReply ManagedRow ManagedOffer)
 
@@ -116,7 +116,7 @@ private def identityPart (s : String) : Except String String :=
   nonEmptyBounded maxIdentityBytes "managed identity or evidence" s
 
 private def descriptor (s : String) : Except String String := do
-  unless !s.trimAscii.isEmpty && s.utf8ByteSize ≤ maxDescriptorBytes do
+  unless validDescriptor s do
     throw "invalid managed descriptor"
   return s
 
@@ -193,10 +193,6 @@ def decodeRequest (route : Route) (bytes : ByteArray) : Except String Command :=
     else .error "noncanonical managed request or wrong route"
   | .error e => .error e
 
-private def rows (entries : Array α) (encode : α → ByteArray) : ByteArray :=
-  entries.foldl (init := ByteArray.empty) fun acc entry =>
-    Proto.Wire.encodeBytes acc 1 (encode entry)
-
 def encodeReply (request : ByteArray) (result : Result) : ByteArray :=
   let w : ManagedReply := { echo := request }
   ManagedReply.encode <| match result with
@@ -210,7 +206,7 @@ def encodeReply (request : ByteArray) (result : Result) : ByteArray :=
   | .quiet ok => { w with outcome := 7, accepted := ok }
   | .retire ok => { w with outcome := 8, accepted := ok }
   | .scan entries =>
-    { w with outcome := 9, rows := rows entries fun (d, o) => ManagedRow.encode ⟨d.encode, o⟩ }
+    { w with outcome := 9, rows := encodeRepeatedBytes entries fun (d, o) => ManagedRow.encode ⟨d.encode, o⟩ }
   | .winner .absent => { w with outcome := 10 }
   | .winner (.dispatch op a d) =>
     { w with outcome := 11, operation := toString op, assignment := toString a, descriptor := d }
@@ -221,10 +217,7 @@ def encodeReply (request : ByteArray) (result : Result) : ByteArray :=
   | .winner (.approved a held offers registration) =>
     { w with
       outcome := 13, assignment := toString a, held, registration
-      offers := rows offers fun (op, c, d) => ManagedOffer.encode ⟨toString op, toString c, d⟩ }
-
-private def entries (bytes : ByteArray) : Except String (Array ByteArray) := do
-  return Proto.Wire.fieldBytesMany (← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)) 1
+      offers := encodeRepeatedBytes offers fun (op, c, d) => ManagedOffer.encode ⟨toString op, toString c, d⟩ }
 
 private def parseReply (route : Route) (bytes : ByteArray) : Except String Result := do
   unless bytes.size ≤ maxReply do throw "oversized managed reply"
@@ -239,7 +232,7 @@ private def parseReply (route : Route) (bytes : ByteArray) : Except String Resul
   | 7 => return .quiet w.accepted
   | 8 => return .retire w.accepted
   | 9 =>
-    let encoded ← entries w.rows
+    let encoded ← decodeRepeatedBytes w.rows
     unless encoded.size ≤ 32 do throw "oversized managed page"
     let page ← encoded.mapM fun row => do
       let entry ← ManagedRow.decode row
@@ -252,7 +245,7 @@ private def parseReply (route : Route) (bytes : ByteArray) : Except String Resul
       (← identityPart w.boundary) (← identityPart w.occurrence) (← identityPart w.evidence))
   | 13 =>
     if w.registration.isEmpty then throw "missing managed registration"
-    let offers ← (← entries w.offers).mapM fun row => do
+    let offers ← (← decodeRepeatedBytes w.offers).mapM fun row => do
       let entry ← ManagedOffer.decode row
       return (← number entry.operation, ← number entry.claimant, ← descriptor entry.descriptor)
     return .winner (.approved (← assignment w.assignment) w.held offers w.registration)

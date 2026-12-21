@@ -1,6 +1,6 @@
 module
 
-public import HydraMeteringLaws.ProfileCharge
+public import HydraMeteringLaws.PhaseAccounting
 public import HydraMeteringLaws.PhaseCharges
 import all HydraMetering.PhaseSampler
 import all HydraMetering.PhaseProfile

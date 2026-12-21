@@ -35,8 +35,7 @@ private def resolveTag : Authorized.ResolveResult → UInt8
 
 private theorem last_tag (q : ByteArray) (r : Authorized.ResolveResult) :
     (encodeReply q (.resolve r)).data.back? = some (resolveTag r) := by
-  have tag : (results.findIdx (· == Reply.resolve r) + 1).toUInt32 = (resolveTag r).toUInt32 := by
-    cases r <;> decide +kernel
+  have tag : (results.findIdx (· == Reply.resolve r) + 1).toUInt32 = (resolveTag r).toUInt32 := by cases r <;> decide +kernel
   have small : (resolveTag r).toUInt32.toUInt64 < 128 := by cases r <;> decide
   have nz : ((resolveTag r).toUInt32 != 0) = true := by cases r <;> decide
   have same : (resolveTag r).toUInt32.toUInt64.toUInt8 = resolveTag r := by cases r <;> rfl
@@ -48,8 +47,7 @@ The authority may have emitted any of the five resolution receipts. -/
 public theorem resolve_injective {q : ByteArray} {a b : Authorized.ResolveResult}
     (same : encodeReply q (.resolve a) = encodeReply q (.resolve b)) : a = b := by
   have tags := congrArg (fun bytes : ByteArray => bytes.data.back?) same
-  rw [last_tag, last_tag] at tags
-  cases a <;> cases b <;> first | rfl | contradiction
+  rw [last_tag, last_tag] at tags; cases a <;> cases b <;> first | rfl | contradiction
 
 /-- Lookup and singleton invocation at the direct authority listener. -/
 public def invoke (call : Call) (q : ByteArray) : IO (ByteArray × _root_.Grpc.Status) :=
@@ -60,8 +58,7 @@ public def invoke (call : Call) (q : ByteArray) : IO (ByteArray × _root_.Grpc.S
 
 private theorem invoke_eq_oneRequest (call : Call) (q : ByteArray) :
     invoke call q = Transport.Grpc.oneRequest (handle call) #[q] := by
-  unfold invoke register
-  dsimp only
+  unfold invoke register; dsimp only
   have hpath : s!"/{service}/{method}" = "/hydra.authority.v1.NamedAuthority/Invoke" := rfl
   have hm : ({ _root_.Grpc.Server.empty with maxMsgSize := maxRequest } : _root_.Grpc.Server).methods = #[] :=
     Transport.Grpc.Routes.empty_methods
@@ -94,8 +91,7 @@ public theorem client_received {cmd : Command} {reply : Reply}
     (ok : client endpoint route cmd s = .ok reply t) :
     ∃ q bytes, Received endpoint route cmd s t q bytes ∧ decodeReply q bytes = .ok reply := by
   set_option experimental.vcgen true in
-  (apply Triple.of_ok (P := id (∃ q bytes, Received endpoint route cmd s t q bytes ∧ decodeReply q bytes = .ok reply)) ok
-   unfold client; vcgen)
+  (change id _; apply Triple.of_ok ok; unfold client; vcgen)
   dsimp only [id]; cases ‹(_, _) = (route, cmd)›; subst_vars
   have hsent := ‹unaryEndpoint.callBodyBefore endpoint _ _ Transport.Grpc.systemResolve _ = _›
   rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at hsent
@@ -116,24 +112,14 @@ returned bytes. Both session roles observe the same resolution receipt. -/
 public theorem Paired.resolve (paired : Paired endpoint route (.resolve h decision) s t callback x y)
     (returned : client endpoint route (.resolve h decision) s = .ok (.resolve result) t) :
     Delivered callback x y (route, .resolve h decision) (.resolve result) := by
-  obtain ⟨request, body, seen, accepted⟩ := client_received returned
-  obtain ⟨status, called, ok⟩ := paired request body seen
-  obtain ⟨_, _, _, _, _, _, decoded, _, _⟩ := seen
-  obtain ⟨_, _, _, _, canonical⟩ := decodeReply_exact accepted
+  obtain ⟨request, body, seen, accepted⟩ := client_received returned; obtain ⟨status, called, ok⟩ := paired request body seen
+  obtain ⟨_, _, _, _, _, _, decoded, _, _⟩ := seen; obtain ⟨_, _, _, _, canonical⟩ := decodeReply_exact accepted
   rw [invoke_eq_oneRequest, Transport.Grpc.oneRequest_singleton] at called
-  apply Triple.of_ok (P := id (Delivered callback x y (route, .resolve h decision) (.resolve result))) called
-  unfold handle
-  rw [decoded]
-  dsimp only
-  vcgen
+  change id _; apply Triple.of_ok called; unfold handle; rw [decoded]; dsimp only; vcgen
   all_goals dsimp only [id]
-  all_goals simp only [Prod.mk.injEq] at *
-  all_goals try (obtain ⟨rfl, rfl⟩ := ‹_ = body ∧ _ = status›; cases ok; done)
-  obtain ⟨rfl, rfl⟩ := ‹_ = body ∧ _ = status›
-  cases ‹NamedAuthority.Reply› <;> try contradiction
-  cases resolve_injective canonical
-  subst_vars
-  exact exchange_iff.mpr ⟨‹_›, rfl⟩
+  all_goals try (obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_ : ByteArray × _root_.Grpc.Status) = (body, status)›; cases ok; done)
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj ‹(_ : ByteArray × _root_.Grpc.Status) = (body, status)›; cases ‹NamedAuthority.Reply› <;> try contradiction
+  cases resolve_injective canonical; subst_vars; exact exchange_iff.mpr ⟨‹_›, rfl⟩
 
 end
 
@@ -173,8 +159,7 @@ public theorem proposal
     ∃ u v p, observe x = .ok (route.history, some route.scope) u ∧
       direct.journal.read h.key h.dispatch u = .ok p v ∧ (p = .claimed ∨ p = .retiredClaimed) ∧
       ledger.resolve h.key h.dispatch.claimant h.dispatch.assignment decision v = .ok result y := by
-  obtain ⟨u, guard⟩ := complete_resolve uses completed
-  have delivered := (paired u guard).resolve guard
+  obtain ⟨u, guard⟩ := complete_resolve uses completed; have delivered := (paired u guard).resolve guard
   exact ⟨delivered, ⟨u, exchange_iff.mpr ⟨guard, rfl⟩⟩, (served_resolve delivered).2⟩
 
 local notation "Steps" => Relation.ReflTransGen GrantRecovery.State.Step

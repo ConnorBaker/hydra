@@ -20,18 +20,12 @@ set_option experimental.vcgen true
 
 private theorem checked {b : Bool} {msg : String}
     (h : check b msg s = .ok () t) : b = true ∧ s = t := by
-  apply Triple.of_ok h
-  unfold check
-  vcgen
-  all_goals subst_vars
-  all_goals try grind
+  apply Triple.of_ok h; unfold check; vcgen; all_goals subst_vars; all_goals try grind
 
 private theorem updated {rev change}
     (h : update o rev change s = .ok () t) :
     o.directory.update o.id (.realization o.who) rev change s = .ok true t := by
-  apply Triple.of_ok h
-  unfold update check
-  vcgen <;> grind
+  apply Triple.of_ok h; unfold update check; vcgen <;> grind
 
 /-- A missing registration needs no edit. An already draining registration
 needs only withdrawal at its original revision. -/

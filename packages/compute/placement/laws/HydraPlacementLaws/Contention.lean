@@ -45,23 +45,19 @@ private theorem conflict {s : Snapshot} (loads : Loads s) (seen : Std.HashSet St
       exact ⟨q, List.mem_cons_of_mem _ hq, chosen⟩
     | some b =>
       let next := addLoad s loads ⟨r.id, r.kind, b⟩
-      by_cases room : ∀ i : Fin s.resources.size,
-          next[i.val] + cost s i a ≤ s.resources[i.val].limit
-      · have apart : target.id ∉ seen.insert r.id := by
-          simp [Std.HashSet.mem_insert, fresh, unique r (by simp)]
-        simp only [h] at miss
-        obtain ⟨q, hq, chosen⟩ := ih _ _ _ apart tail room miss
+      by_cases room : ∀ i : Fin s.resources.size, next[i.val] + cost s i a ≤ s.resources[i.val].limit
+      · simp only [h] at miss
+        obtain ⟨q, hq, chosen⟩ := ih _ _ _ (by simp [Std.HashSet.mem_insert, fresh, unique r (by simp)]) tail room miss
         exact ⟨q, List.mem_cons_of_mem _ hq, chosen⟩
       obtain ⟨i, failed⟩ := not_forall.mp room
       have bound := List.find?_some h
       simp only [canPlace, decide_eq_true_eq] at bound
-      specialize bound i
-      specialize fits i
+      specialize bound i; specialize fits i
       change loads[i.val] + cost s i b ≤ s.resources[i.val].limit at bound
       simp only [next, addLoad, Vector.getElem_ofFn] at failed
       change ¬ loads[i.val] + cost s i b + cost s i a ≤ s.resources[i.val].limit at failed
-      refine ⟨r, by simp, b, List.mem_of_find?_eq_some h, ?_, i, by omega, by omega⟩
-      exact persists _ _ _ _ _ (Array.mem_push.mpr (.inr rfl))
+      exact ⟨r, by simp, b, List.mem_of_find?_eq_some h,
+        persists _ _ _ _ _ (Array.mem_push.mpr (.inr rfl)), i, by omega, by omega⟩
 
 /-- The actual first-fit plan spends a resource on an earlier request
 that an individually affordable target alternative also needs. This does
@@ -183,20 +179,12 @@ public theorem alone_of_exhausts {s : Snapshot} {p : Plan}
   rw [eq] at pos bound
   simp only [List.map_append, List.sum_append, List.map_cons, List.sum_cons] at bound
   change s.resources[i.val].limit ≤ s.resources[i.val].held + charge pick at full
-  apply Array.toList_inj.mp
-  rw [eq]
-  cases before with
-  | cons x xs =>
-    have := pos x (by simp)
-    simp only [List.map_cons, List.sum_cons] at bound
-    omega
-  | nil =>
-    cases after with
-    | cons x xs =>
-      have := pos x (by simp)
-      simp only [List.map_cons, List.sum_cons] at bound
-      omega
-    | nil => rfl
+  apply Array.toList_inj.mp; rw [eq]
+  rcases before with _ | ⟨x, xs⟩
+  · rcases after with _ | ⟨x, xs⟩
+    · rfl
+    · have := pos x (by simp); simp only [List.map_cons, List.sum_cons] at bound; omega
+  · have := pos x (by simp); simp only [List.map_cons, List.sum_cons] at bound; omega
 
 /-- A feasible pair rules out every maximum-count reply selecting an
 offer that exhausts a shared resource, even at the head of the batch. -/
@@ -251,27 +239,18 @@ public theorem starves (t : Nat) :
   refine ⟨by simp [schedule, Step], ?_, by simp [schedule, Page.visits], ?_, planned, ?_⟩
   · intro _ _
     rw [show slot (n := 0) 0 t = t by simp [slot]]
-    refine ⟨valid t, [⟨seq t, kind, #[unitOffer]⟩], [], rfl, by simp [schedule, distinct t], ?_⟩
-    intro i
-    have z : i.val = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt)
-    simp [schedule, peak, cost, pair, z, unitOffer]
-  · intro u _ _
-    refine ⟨unitOffer, by simp [schedule], ?_⟩
-    intro i
-    have z : i.val = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt)
-    simp [cost, pair, z, unitOffer]
+    exact ⟨valid t, [⟨seq t, kind, #[unitOffer]⟩], [], rfl, by simp [schedule, distinct t],
+      fun i => by simp [schedule, peak, cost, pair, show i.val = 0 from Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt), unitOffer]⟩
+  · exact fun u _ _ => ⟨unitOffer, by simp [schedule], fun i => by simp [cost, pair, show i.val = 0 from Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt), unitOffer]⟩
   · simp [Selected, planned, Watch.request, schedule, Ne.symm (distinct t)]
 
 /-- With fresh predecessors every turn, no one ID recurs in the plans. -/
 public theorem rotating (fresh : Function.Injective seq) (id : String) :
     ∀ᶠ t in atTop, ∀ plan, (pair kind (seq t)).plan = .ok plan →
       ∀ pick ∈ plan.selected, pick.requestId ≠ id := by
-  have eq (t : Nat) := (starves kind seq distinct valid t).2.2.2.2.1
-  simp only [eq, Except.ok.injEq]
-  simp
+  simp only [(starves kind seq distinct valid _).2.2.2.2.1, Except.ok.injEq]; simp
   by_cases seen : ∃ t, seq t = id
-  · obtain ⟨a, ha⟩ := seen
-    exact ⟨a+1, fun b le h => Nat.ne_of_lt le (fresh (ha.trans h.symm))⟩
+  · obtain ⟨a, ha⟩ := seen; exact ⟨a+1, fun b le h => Nat.ne_of_lt le (fresh (ha.trans h.symm))⟩
   · exact ⟨0, fun b _ h => seen ⟨b, h⟩⟩
 
 end Contention

@@ -64,12 +64,10 @@ public theorem bind_uncached {p : Recovery.Permission}
         else ∃ t, worker.bind h s = .ok .unavailable t
     | .retiredUnused => ∃ t, worker.bind h s = .ok .bound t ∧ worker.Attachment h s t true .quiescent
     | .claimed | .retiredClaimed | .unknown => ∃ t, worker.bind h s = .ok .unavailable t := by
-  obtain ⟨journal, ordinary⟩ := uses
-  obtain ⟨a, rows, checked, read, miss⟩ := fresh
+  obtain ⟨journal, ordinary⟩ := uses; obtain ⟨a, rows, checked, read, miss⟩ := fresh
   unfold Worker.UsesExecutionAt at authority
   have verified : (liftM worker.verify : Std.AtomicT _ IO Unit) (Mutex.ref worker.entries)
-      (worker.entries.mutex.lock s).state = .ok () a := by
-    rw [AtomicT.lift_EIO_eq]; exact checked
+      (worker.entries.mutex.lock s).state = .ok () a := by rw [AtomicT.lift_EIO_eq]; exact checked
   have perm :
       (Option.mapM (fun j => liftM (j.read h.key h.dispatch)) (some (route.journal call source)) :
         Std.AtomicT _ IO (Option Recovery.Permission)) (Mutex.ref worker.entries) b = .ok (some p) c :=
@@ -78,14 +76,11 @@ public theorem bind_uncached {p : Recovery.Permission}
     AtomicT.bind_of_ok _ (AtomicT.get_EIO_of_mk read), miss, journal, ordinary, authority,
     AtomicT.bind_of_ok _ perm]
   cases p with
-  | unknown | claimed | retiredClaimed =>
-    simp only [AtomicT.pure_bind_eq]
-    exact ⟨_, by rw [AtomicT.pure_eq]⟩
+  | unknown | claimed | retiredClaimed => simp only [AtomicT.pure_bind_eq]; exact ⟨_, by rw [AtomicT.pure_eq]⟩
   | retiredUnused =>
     simp only [AtomicT.pure_bind_eq, AtomicT.bind_of_ok _ (AtomicT.set_EIO_eq _ _ _)]
     refine ⟨_, by rw [AtomicT.pure_eq], a, rows, b, _, checked, read, rfl, ?_⟩
-    rw [miss]
-    exact ⟨rfl, .inr (.inr rfl), c, AtomicT.set_EIO_eq _ _ _⟩
+    rw [miss]; exact ⟨rfl, .inr (.inr rfl), c, AtomicT.set_EIO_eq _ _ _⟩
   | unrecorded =>
     intro current d heard
     have result : (liftM ((route.execution call h).dispatch h.key) : Std.AtomicT _ IO _)
@@ -96,8 +91,7 @@ public theorem bind_uncached {p : Recovery.Permission}
     · exact ⟨_, by rw [AtomicT.pure_eq]⟩
     · simp only [AtomicT.bind_of_ok _ (AtomicT.set_EIO_eq _ _ _)]
       refine ⟨_, by rw [AtomicT.pure_eq], a, rows, b, _, checked, read, rfl, ?_⟩
-      rw [miss]
-      exact ⟨rfl, .inl rfl, d, AtomicT.set_EIO_eq _ _ _⟩
+      rw [miss]; exact ⟨rfl, .inl rfl, d, AtomicT.set_EIO_eq _ _ _⟩
 
 /-- In contrast to a fresh worker, this worker already has the exact
 dispatch in its cache at the locked read. -/
@@ -112,18 +106,12 @@ permission read or a current-dispatch observation. -/
 public theorem bind_cached {phase : Phase} (cached : Cached worker h s phase) :
     ∃ t, worker.bind h s = .ok .bound t ∧ worker.Attachment h s t false phase := by
   obtain ⟨a, rows, b, i, row, checked, read, found, same, phase⟩ := cached
-  refine ⟨(worker.entries.mutex.unlock b).state, ?_, a, rows, b, b, checked, read, rfl, ?_⟩
-  · apply Triple.ok_of
-    unfold Worker.bind
-    vcgen
+  refine ⟨(worker.entries.mutex.unlock b).state, ?_, a, rows, b, b, checked, read, rfl, by rw [found]; exact ⟨rfl, same, phase, rfl⟩⟩
+  · apply Triple.ok_of; unfold Worker.bind; vcgen
     all_goals
-      have hchk : worker.verify _ = .ok () _ := ‹_›
-      cases checked.symm.trans hchk
-      have hread : ((Mutex.ref worker.entries).get : BaseIO _) _ = _ := ‹_›
-      cases read.symm.trans hread
+      cases checked.symm.trans (‹worker.verify _ = .ok () _›)
+      cases read.symm.trans (‹((Mutex.ref worker.entries).get : BaseIO _) _ = _›)
       simp_all
-  · rw [found]
-    exact ⟨rfl, same, phase, rfl⟩
 
 /-- A direct worker settles through this named authority without a managed
 terminal sweep. Launch and completion credentials alone leave release unspecified. -/
@@ -190,26 +178,20 @@ public theorem settle_cases {t result}
     (result = false ∧ Cached worker h s .settled) ∨
     ∃ b c, Delivered call b c (route, .release h) (.release result) ∧
       SettlementWrite worker h s b c t := by
-  apply Triple.of_ok ok
-  unfold Worker.settle
-  vcgen
+  apply Triple.of_ok ok; unfold Worker.settle; vcgen
   all_goals try contradiction
   all_goals simp only [Settlement.settled.injEq, uses.2, reduceCtorEq] at *
   all_goals subst_vars
   · exact .inl ⟨rfl, cached_exact ‹_› ‹_› ‹_› ‹_›⟩
-  · have hrel : worker.release h _ = .ok released _ := ‹_›
-    rw [uses.1] at hrel; unfold Route.release at hrel
+  · have hrel : worker.release h _ = .ok released _ := ‹_›; rw [uses.1] at hrel; unfold Route.release at hrel
     obtain ⟨reply, _, ran, ret⟩ := EIO.bind_ok hrel
     cases reply <;> try exact False.elim (EIO.throw_ok_absurd ret)
     obtain ⟨heq, rfl⟩ := EIO.pure_ok ret; cases heq
-    have hfound : findExact _ h = some (_, _) := ‹_›
-    have hquiet : _ = Phase.quiescent := ‹_›
+    have hfound : findExact _ h = some (_, _) := ‹_›; have hquiet : _ = Phase.quiescent := ‹_›
     have hset : (ST.Ref.set (Mutex.ref worker.entries) _ : BaseIO Unit) _ = .mk () _ := ‹_›
-    refine .inr ⟨_, _, exchange_iff.mpr ⟨ran, rfl⟩, _, _, _, _, _, ‹_›, ‹_›, hfound, hquiet,
-      Worker.post_exact hfound _ rfl, ?_, rfl⟩
-    rw [AtomicT.set_EIO_eq, Array.set!_eq_setIfInBounds]
-    dsimp +zetaDelta only [Phase.advance] at hset; rw [hquiet] at hset
-    exact congrArg (EST.Out.ok () ∘ ST.Out.state) hset
+    refine .inr ⟨_, _, exchange_iff.mpr ⟨ran, rfl⟩, _, _, _, _, _, ‹_›, ‹_›, hfound, hquiet, Worker.post_exact hfound _ rfl, ?_, rfl⟩
+    rw [AtomicT.set_EIO_eq, Array.set!_eq_setIfInBounds]; dsimp +zetaDelta only [Phase.advance] at hset
+    rw [hquiet] at hset; exact congrArg (EST.Out.ok () ∘ ST.Out.state) hset
 
 end
 

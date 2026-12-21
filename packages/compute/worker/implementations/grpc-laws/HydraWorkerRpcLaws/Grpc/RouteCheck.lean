@@ -48,35 +48,34 @@ public def Answers (pinned : Option String) (authority : RouteAuthority) (s t : 
     (request reply : ByteArray) : Prop :=
   ∃ status, handle pinned authority request s = .ok (reply, status) t ∧ status.code = .ok
 
+section
+set_option experimental.vcgen true
+
+private theorem handleAuthorized_ok {pinned authority route q body} {s t : World}
+    (h : (handleAuthorized pinned authority route q).run s = .ok (some body) t) :
+    pinned = some route.history ∧ authority.claimant = route.claimant ∧
+    authority.read s = .ok (route.history, some route.scope) t ∧ body = receipt q := by
+  change id _; apply Triple.of_OptionT_some h; unfold handleAuthorized; vcgen
+  all_goals try (exfalso; exact OptionT.fail_EIO_some_absurd ‹_›)
+  repeat cases ‹Unit›
+  simp only [OptionT.guard_some_iff, OptionT.lift_some_iff, EIO.lift_BaseIO_eq] at *
+  subst_vars; rename_i hmatch hpin hread
+  simp only [EST.Out.ok.injEq] at hread; rw [← hpin.2] at hread
+  cases hbase : EIO.toBaseIO authority.read s; rw [hbase] at hread
+  obtain ⟨pin, claimant, hpair⟩ := matchesRoute_iff.mp hmatch.1; cases hpair
+  exact ⟨pin, claimant, hmatch.2 ▸ EIO.toBaseIO_eq_ok.mp (hbase ▸ congrArg₂ ST.Out.mk hread.1 hread.2), rfl⟩
+
 private theorem observed (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
     (answer : Answers pinned authority s t q bytes) :
     q.size ≤ 256 ∧ pinned = some route.history ∧ authority.claimant = route.claimant ∧
     authority.read s = .ok (route.history, some route.scope) t ∧ bytes = receipt q := by
-  obtain ⟨status, handled, ok⟩ := answer
-  unfold handle at handled
-  split at handled
+  obtain ⟨_, handled, ok⟩ := answer; unfold handle at handled; split at handled
   case isFalse => cases (EIO.pure_ok handled).1; cases ok
-  refine ⟨by assumption, ?_⟩
-  rw [decoded] at handled
-  obtain ⟨res, _, hAuth, rest⟩ := EIO.bind_ok handled
-  cases res with
-  | none => cases (EIO.pure_ok rest).1; cases ok
-  | some body =>
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok rest
-    cases heq
-    unfold handleAuthorized at hAuth
-    obtain ⟨_, _, g1, hAuth⟩ := OptionT.bind_some hAuth
-    obtain ⟨_, rfl⟩ := OptionT.guard_some g1
-    obtain ⟨out, _, hRaw, rest0⟩ := OptionT.bind_some hAuth
-    cases out with
-    | error => cases (EIO.pure_ok rest0).1
-    | ok state =>
-      obtain ⟨_, _, g2, rest1⟩ := OptionT.bind_some rest0
-      obtain ⟨valid, rfl⟩ := OptionT.guard_some g2
-      obtain ⟨pin, claimant, rfl⟩ := matchesRoute_iff.mp valid
-      obtain ⟨heq1, rfl⟩ := EIO.pure_ok rest1
-      cases heq1
-      exact ⟨pin, claimant, EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok (OptionT.lift_some hRaw)), rfl⟩
+  rw [decoded] at handled; obtain ⟨_ | _, _, hAuth, rest⟩ := EIO.bind_ok handled
+  · cases (EIO.pure_ok rest).1; cases ok
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok rest; cases heq; exact ⟨by assumption, handleAuthorized_ok hAuth⟩
+
+end
 
 variable {old : Value ByteArray ByteArray}
   {events : List (RequestReply.Event ByteArray ByteArray)}
@@ -91,9 +90,8 @@ public theorem projected_read (decoded : NamedAuthority.Grpc.decodeRequest q = .
     pinned = some route.history ∧ authority.claimant = route.claimant ∧
     authority.read s = .ok (route.history, some route.scope) t ∧ bytes = receipt q := by
   obtain ⟨rfl, accepted⟩ := RequestReply.accepted_trace caller
-  obtain ⟨reply, trace⟩ := AuthorityCall.projected_iff.mp service
-  obtain ⟨eq, answer⟩ := RequestReply.accepted_trace trace
-  cases eq
+  obtain ⟨_, trace⟩ := AuthorityCall.projected_iff.mp service
+  obtain ⟨eq, answer⟩ := RequestReply.accepted_trace trace; cases eq
   exact ⟨rfl, accepted, (observed decoded answer).2⟩
 
 /-- A still valid echo can be replayed locally after the worker loses
@@ -108,16 +106,10 @@ public theorem stale_echo (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (
     (RequestReply.caller q (fun request reply => accepts request reply = true)).MTr
       .ready trace (.accepted bytes) ∧
     ¬ paired (pure (history, some route.scope)) ∧ ¬ paired (throw failure) := by
-  have caller := RequestReply.response_trace
-    (accepts := fun request reply => accepts request reply = true) accepted
-  refine ⟨caller, ?_, ?_⟩
-  · intro service
-    have read := (projected_read decoded caller service).2.2.2.2.1
-    obtain ⟨heq, _⟩ := EIO.pure_ok read
-    cases heq
-    exact different rfl
-  · intro service
-    exact False.elim (EIO.throw_ok_absurd (projected_read decoded caller service).2.2.2.2.1)
+  have caller := RequestReply.response_trace (accepts := fun r b => accepts r b = true) accepted
+  refine ⟨caller, fun service => ?_, fun service => EIO.throw_ok_absurd (projected_read decoded caller service).2.2.2.2.1⟩
+  obtain ⟨heq, _⟩ := EIO.pure_ok (projected_read decoded caller service).2.2.2.2.1
+  cases heq; exact different rfl
 
 /-- A matching read can realize the accepted trace from any service cell. -/
 public theorem matching_read (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
@@ -126,23 +118,16 @@ public theorem matching_read (decoded : NamedAuthority.Grpc.decodeRequest q = .o
     (read : authority.read s = .ok (route.history, some route.scope) t)
     (old : Value ByteArray ByteArray) :
     Projected (Answers (some route.history) authority s t) q old [.request q, .response bytes] := by
-  simp only [accepts, Bool.and_eq_true, beq_iff_eq] at accepted
-  obtain rfl := accepted.1.2
-  apply AuthorityCall.projected_iff.mpr
-  refine ⟨_, RequestReply.response_trace ⟨.ok, ?_, rfl⟩⟩
-  unfold handle
-  split
-  case isFalse => exact absurd small (by assumption)
-  simp only [decoded]
-  rw [EIO.bind_of_ok _ (x := (handleAuthorized (some route.history) authority route q).run) (a := some (receipt q)) ?_]
+  simp only [accepts, Bool.and_eq_true, beq_iff_eq] at accepted; obtain rfl := accepted.1.2
+  refine AuthorityCall.projected_iff.mpr ⟨_, RequestReply.response_trace ⟨.ok, ?_, rfl⟩⟩
+  unfold handle; rw [ite_eq_left (by exact small), decoded]; dsimp only
+  rw [EIO.bind_of_ok _ (a := some (receipt q)) ?_]
   · exact EIO.pure_eq _ t
-  unfold handleAuthorized
-  refine OptionT.bind_some_iff.mpr ⟨(), s, OptionT.guard_some_iff.mpr ⟨by simp [claimant], rfl⟩, ?_⟩
-  refine OptionT.bind_some_iff.mpr ⟨.ok (route.history, some route.scope), t,
-    OptionT.lift_some_iff.mpr (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr read]), ?_⟩
-  refine OptionT.bind_some_iff.mpr ⟨(), t,
-    OptionT.guard_some_iff.mpr ⟨matchesRoute_iff.mpr ⟨rfl, claimant, rfl⟩, rfl⟩, ?_⟩
-  exact OptionT.pure_some_iff.mpr ⟨rfl, rfl⟩
+  refine OptionT.bind_some_iff.mpr ⟨(), s, OptionT.guard_some_iff.mpr ⟨by simp [claimant], rfl⟩,
+    OptionT.bind_some_iff.mpr ⟨.ok (route.history, some route.scope), t,
+      OptionT.lift_some_iff.mpr (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr read]),
+      OptionT.bind_some_iff.mpr ⟨(), t, OptionT.guard_some_iff.mpr ⟨matchesRoute_iff.mpr ⟨rfl, claimant, rfl⟩, rfl⟩,
+        OptionT.pure_some_iff.mpr ⟨rfl, rfl⟩⟩⟩⟩
 
 private theorem runBoolCheck_ok {action : OptionT IO Unit}
     (ok : runBoolCheck action s = .ok true t) :
@@ -150,48 +135,38 @@ private theorem runBoolCheck_ok {action : OptionT IO Unit}
   unfold runBoolCheck at ok
   have hwp := (Spec.tryCatch_MonadExcept_EIO (action.run >>= fun r => pure r.isSome) (fun _ => pure false)
     (fun r v => r = true → v = t → action.run s = .ok (some ()) t) (fun _ _ => True)).le_wp s (by
-      rw [EIO.wp_apply_eq]
-      cases ha : action.run s with
+      rw [EIO.wp_apply_eq]; cases ha : action.run s with
       | error => rw [EIO.bind_of_error _ ha]; simp [EIO.wp_apply_eq, EIO.pure_eq]
       | ok res => cases res <;> simp [EIO.bind_of_ok _ ha, EIO.pure_eq])
-  rw [EIO.wp_apply_eq, ok] at hwp
-  exact hwp rfl rfl
+  rw [EIO.wp_apply_eq, ok] at hwp; exact hwp rfl rfl
 
-private theorem verify_call_ok {q : ByteArray} {route : NamedAuthority.Route}
-    {endpoint : Transport.Grpc.Endpoint} {deadline : Nat} {label : String}
-    {maxBytes : Nat} {request : ByteArray} {accept : ByteArray → Bool} {v t : World}
-    (run : (do
-      let .ok (decoded, .verify) := NamedAuthority.Grpc.decodeRequest q | failure
-      guard (decoded = route)
-      let bytes ← OptionT.lift (callUnary endpoint deadline label maxBytes request)
-      guard (accept bytes)
-      let now ← OptionT.lift (liftM IO.monoMsNow : IO Nat)
-      guard (now < deadline) : OptionT IO Unit).run v = .ok (some ()) t) :
+section
+set_option experimental.vcgen true
+
+private theorem checkChallenge_ok {endpoint : Transport.Grpc.Endpoint} {deadline : Nat}
+    {route : NamedAuthority.Route} {label : String} {limit : Nat}
+    {plain request : ByteArray} {accept : ByteArray → Bool} {v t : World}
+    (run : (checkChallenge endpoint deadline route label limit plain request accept).run v = .ok (some ()) t) :
     ∃ bytes w now,
-      NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify) ∧
+      NamedAuthority.Grpc.decodeRequest plain = .ok (route, .verify) ∧
       (endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some 32768)
         fun connection => do
           let response ← Transport.Grpc.boundedUnaryResponse connection 32768
             service method endpoint.authority request
-          Transport.Grpc.unaryBody label maxBytes response) v = .ok bytes w ∧
+          Transport.Grpc.unaryBody label limit response) v = .ok bytes w ∧
       accept bytes = true ∧ (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline := by
-  cases checked : NamedAuthority.Grpc.decodeRequest q with
-  | error => rw [checked] at run; cases (EIO.pure_ok run).1
+  change id _; apply Triple.of_OptionT_some run; unfold checkChallenge callUnary
+  rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq]
+  cases hdec : NamedAuthority.Grpc.decodeRequest plain with
+  | error => dsimp only; vcgen; simp_all [OptionT.run_failure, EIO.pure_ok_iff]
   | ok pair =>
-    obtain ⟨decoded, command⟩ := pair
-    cases command <;> rw [checked] at run
-    · obtain ⟨_, _, g1, run⟩ := OptionT.bind_some run
-      obtain ⟨rfl, rfl⟩ := OptionT.guard_some g1
-      obtain ⟨bytes, w, hSent, run⟩ := OptionT.bind_some run
-      have sent := OptionT.lift_some hSent
-      unfold callUnary at sent
-      rw [Transport.Grpc.UnaryEndpoint.callBodyBefore_eq] at sent
-      obtain ⟨_, _, g2, run⟩ := OptionT.bind_some run
-      obtain ⟨accepted, rfl⟩ := OptionT.guard_some g2
-      obtain ⟨now, _, hClock, run⟩ := OptionT.bind_some run
-      obtain ⟨timely, rfl⟩ := OptionT.guard_some run
-      exact ⟨bytes, w, now, rfl, sent, accepted, OptionT.lift_some hClock, timely⟩
-    all_goals cases (EIO.pure_ok run).1
+    obtain ⟨decoded, cmd⟩ := pair; cases cmd <;> dsimp only
+    · vcgen
+      · repeat cases ‹Unit›
+        simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
+        obtain ⟨rfl, rfl⟩ := ‹decoded = route ∧ _›; obtain ⟨hacc, rfl⟩ := ‹accept _ = true ∧ _›
+        obtain ⟨htim, rfl⟩ := ‹_ < deadline ∧ _›; exact ⟨_, _, _, rfl, ‹_›, hacc, ‹_›, htim⟩
+    all_goals vcgen; exact (OptionT.fail_EIO_some_absurd ‹_›).elim
 
 /-- A positive check retained this challenge throughout the call and
 accepted its exact response before the deadline. The draw need not be
@@ -211,12 +186,12 @@ public theorem client_trace {endpoint : Transport.Grpc.Endpoint}
       (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline ∧
       (RequestReply.caller request (fun q b => accepts q b = true)).MTr
         .ready [.request request, .response bytes] (.accepted bytes) := by
-  unfold client at ok
-  obtain ⟨deadline, u, hStart, run⟩ := OptionT.bind_some (runBoolCheck_ok ok)
-  obtain ⟨nonce, v, hDraw, run⟩ := OptionT.bind_some run
-  obtain ⟨bytes, w, now, checked, sent, accepted, clock, timely⟩ := verify_call_ok (run := run)
-  exact ⟨_, _, _, _, _, _, _, OptionT.lift_some hStart, OptionT.lift_some hDraw,
-    checked, sent, clock, timely, RequestReply.response_trace accepted⟩
+  apply Triple.of_OptionT_some (runBoolCheck_ok ok); vcgen; repeat cases ‹Unit›
+  simp only [OptionT.lift_some_iff] at *; subst_vars
+  obtain ⟨bytes, w, now, checked, sent, accepted, clock, timely⟩ := checkChallenge_ok ‹_›
+  exact ⟨_, _, _, _, _, _, _, ‹_›, ‹_›, checked, sent, clock, timely, RequestReply.response_trace accepted⟩
+
+end
 
 /-- Given the caller's trace, the precise additional conditions for a
 synchronous explanation by this worker. The read concerns the worker's
@@ -242,15 +217,16 @@ public theorem changed_challenge (different : other ≠ q)
     (caller : (RequestReply.caller q (fun request reply => accepts request reply = true)).MTr
       .ready events (.accepted bytes)) :
     ¬ (RequestReply.caller other (fun request reply => accepts request reply = true)).MTr
-      .ready [.request other, .response bytes] (.accepted bytes) := by
-  intro retry
-  exact different (accepted_unique (RequestReply.accepted_trace retry).2
-    (RequestReply.accepted_trace caller).2)
+      .ready [.request other, .response bytes] (.accepted bytes) := fun retry =>
+  different (accepted_unique (RequestReply.accepted_trace retry).2 (RequestReply.accepted_trace caller).2)
 
 /-- The registered instance-aware service, including the original route-only requests. -/
 public def InstanceAnswers (pinned : Option String) (authority : RouteAuthority)
     (actor : WorkerInstance) (s t : World) (request reply : ByteArray) : Prop :=
   ∃ status, handleInstance pinned authority actor request s = .ok (reply, status) t ∧ status.code = .ok
+
+section
+set_option experimental.vcgen true
 
 /-- Only the paired worker projection identifies the actor on an extended check. -/
 public theorem instance_observed {expected actor : WorkerInstance} {plain : ByteArray}
@@ -262,20 +238,17 @@ public theorem instance_observed {expected actor : WorkerInstance} {plain : Byte
       authority.read s = .ok (route.history, some route.scope) t := by
   obtain ⟨_, trace⟩ := AuthorityCall.projected_iff.mp service
   obtain ⟨status, handled, ok⟩ := (RequestReply.accepted_trace trace).2
-  unfold handleInstance at handled
-  simp only [extended, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at handled
+  unfold handleInstance at handled; simp only [extended, Bool.and_false, Bool.false_eq_true, ↓reduceIte] at handled
   cases got : instanceCheck actor q <;> rw [got] at handled
   · cases (EIO.pure_ok handled).1; cases ok
-  obtain ⟨w, hw, want, _⟩ := instanceCheck_bound sent
-  obtain ⟨a, ha, actual, _⟩ := instanceCheck_bound got
+  obtain ⟨w, hw, want, _⟩ := instanceCheck_bound sent; obtain ⟨a, ha, actual, _⟩ := instanceCheck_bound got
   cases hw.symm.trans ha
-  have eq : expected = actor := by
-    have same := want.symm.trans actual; cases expected; cases actor; congr
+  have eq : expected = actor := by have := want.symm.trans actual; cases expected; cases actor; congr
   subst actor; rw [sent] at got; cases got
-  obtain ⟨⟨bytes, status'⟩, _, original, step⟩ := EIO.bind_ok handled
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok step; cases heq
-  obtain ⟨_, pin, claimant, read, _⟩ := observed decoded ⟨_, original, ok⟩
-  exact ⟨rfl, pin, claimant, read⟩
+  change id _; apply Triple.of_ok handled; vcgen
+  simp only [Prod.mk.injEq] at *; subst_vars; rename_i res _ _ hres
+  obtain ⟨_, pin, claimant, read, _⟩ := observed decoded ⟨_, ‹_›, hres.2 ▸ ok⟩
+  exact ⟨pin, claimant, read⟩
 
 /-- The positive caller projection supplies the exact extended request
 checked by the paired service law. -/
@@ -296,14 +269,13 @@ public theorem instance_trace {endpoint : Transport.Grpc.Endpoint} {expected : W
       (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline ∧
       (RequestReply.caller request (fun q b => b = receipt q)).MTr
         .ready [.request request, .response bytes] (.accepted bytes) := by
-  unfold clientInstance at ok
-  obtain ⟨deadline, u, hStart, run⟩ := OptionT.bind_some (runBoolCheck_ok ok)
-  obtain ⟨nonce, v, hDraw, run⟩ := OptionT.bind_some run
-  obtain ⟨_, _, g1, run⟩ := OptionT.bind_some run
-  obtain ⟨checked, rfl⟩ := OptionT.guard_some g1
-  obtain ⟨bytes, w, now, checkedPlain, sent, echo, clock, timely⟩ := verify_call_ok (run := run)
-  exact ⟨_, _, _, _, _, _, _, OptionT.lift_some hStart, OptionT.lift_some hDraw,
-    checked.1, checked.2, checkedPlain, sent, clock, timely,
+  apply Triple.of_OptionT_some (runBoolCheck_ok ok); vcgen; repeat cases ‹Unit›
+  simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
+  obtain ⟨bytes, w, now, checkedPlain, sent, echo, clock, timely⟩ := checkChallenge_ok ‹_›
+  obtain ⟨⟨hvalid, hinst⟩, rfl⟩ := ‹(validCheck _ = false ∧ _) ∧ _›
+  exact ⟨_, _, _, _, _, _, _, ‹_›, ‹_›, hvalid, hinst, checkedPlain, sent, clock, timely,
     RequestReply.response_trace (eq_of_beq echo)⟩
+
+end
 
 end Hydra.Agent.Grpc.RouteCheck

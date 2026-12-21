@@ -76,10 +76,8 @@ public theorem settlement_excludes_start (history : Shared workers o events)
     (unused : history.permission n = .retiredUnused)
     {i : ι} (ran : (events i).Ran (workers i) o) (p : Phase) :
     (events i).action ≠ .start p .started := by
-  intro fresh
-  obtain ⟨u, v, acquired, posted⟩ := Event.handoff ran fresh
-  exact (settlement_excludes_claim history kept unused _).1
-    (history.reflects i p u v fresh ran acquired posted).2
+  intro fresh; obtain ⟨u, v, acquired, posted⟩ := Event.handoff ran fresh
+  exact (settlement_excludes_claim history kept unused _).1 (history.reflects i p u v fresh ran acquired posted).2
 
 /-- Even if a cache still reads pending while capacity remains charged,
 its completed Start cannot report either a fresh or an existing launch. -/
@@ -92,10 +90,7 @@ public theorem pending_unavailable (history : Shared workers o events)
   cases reply with
   | unavailable => rfl
   | started => exact (settlement_excludes_start history kept unused ran _ pending).elim
-  | existing =>
-    obtain ⟨_, _, result⟩ := ran
-    rw [pending] at result
-    exact (Worker.pending_not_existing result.2 _ result.1).elim
+  | existing => obtain ⟨_, _, result⟩ := ran; rw [pending] at result; exact (Worker.pending_not_existing result.2 _ result.1).elim
 
 /-- Classify the launch record read by the named worker service for a release, including
 a replay. Controller-local SQLite settlement needs its own correspondence.
@@ -118,8 +113,7 @@ public theorem release_cases {route submitted : Route} {handle : DispatchHandle}
       ledger.release handle.key handle.dispatch.assignment v = .ok released t ∧
       (consumed (history.permission k) ∨
         (history.permission k = .retiredUnused ∧ ∀ j, ¬ consumed (history.permission j))) := by
-  obtain ⟨matched, scope, claimant, u, v, p, observed, read, allowed, release⟩ :=
-    served_release delivered
+  obtain ⟨matched, scope, claimant, u, v, p, observed, read, allowed, release⟩ := served_release delivered
   obtain ⟨k, rfl⟩ := reflects u v p observed read
   refine ⟨matched, scope, claimant, u, v, k, observed, read, release, ?_⟩
   rcases allowed with used | retired | unused
@@ -133,14 +127,8 @@ the second law even if every subsequent read retains that acquisition. -/
 public theorem split_history :
     ∃ p : Nat → Permission, (∀ k, consumed (p k) → consumed (p (k + 1))) ∧
       p 0 = .retiredUnused ∧ p 1 = .unrecorded ∧ p 2 = .claimed ∧ ¬ RetainsUnused p := by
-  refine ⟨fun k => match k with
-    | 0 => .retiredUnused
-    | 1 => .unrecorded
-    | _ => .claimed, ?_, rfl, rfl, rfl, fun kept => by cases kept 0 rfl⟩
-  intro k
-  match k with
-  | 0 | 1 => simp [consumed]
-  | _ + 2 => exact fun _ => .inl rfl
+  refine ⟨fun | 0 => .retiredUnused | 1 => .unrecorded | _ => .claimed, ?_, rfl, rfl, rfl, fun kept => by cases kept 0 rfl⟩
+  intro k; match k with | 0 | 1 => simp [consumed] | _ + 2 => exact fun _ => .inl rfl
 
 /-- Keeping every unused retirement cannot repair a forgotten claim.
 A worker may still hold a fresh reply from before that retirement. -/
@@ -148,16 +136,8 @@ public theorem forgotten_claim :
     ∃ p : Nat → Permission, RetainsUnused p ∧
       p 0 = .unrecorded ∧ p 1 = .claimed ∧ p 2 = .retiredUnused ∧
       ¬ (∀ k, consumed (p k) → consumed (p (k + 1))) := by
-  refine ⟨fun k => match k with
-    | 0 => .unrecorded
-    | 1 => .claimed
-    | _ => .retiredUnused, ?_, rfl, rfl, rfl, ?_⟩
-  · intro k
-    match k with
-    | 0 | 1 => simp
-    | _ + 2 => exact fun _ => rfl
-  · intro keeps
-    have used := keeps 1 (.inl rfl)
-    simp [consumed] at used
+  refine ⟨fun | 0 => .unrecorded | 1 => .claimed | _ => .retiredUnused, ?_, rfl, rfl, rfl,
+    fun keeps => by have used := keeps 1 (.inl rfl); simp [consumed] at used⟩
+  intro k; match k with | 0 | 1 => simp | _ + 2 => exact fun _ => rfl
 
 end Hydra.Protocol.NamedAuthority.Unused

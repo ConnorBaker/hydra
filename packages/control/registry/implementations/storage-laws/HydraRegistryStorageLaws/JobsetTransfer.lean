@@ -22,7 +22,7 @@ namespace Hydra.Controller.PostgresJobsetRunRegistry.Transfer
 open JobsetRunRegistry JobsetRunRegistrySql
 open Hydra.Protocol.JobsetRegistration
 open Hydra.Protocol.JobsetRegistration.AllocationHistory
-open Hydra.WP
+open Hydra.WP Std.WP
 
 local notation "Port" => Registry ByteArray ByteArray ByteArray ByteArray
 local notation "Stored" => Run ByteArray ByteArray
@@ -125,6 +125,25 @@ private theorem decode {answer : String} (sql : Decision pin prior cmd answer) :
       rw [parseRegistration, sql]
       simp [register, Service.perform, Authority.perform, registry, h, same]
 
+section
+set_option experimental.vcgen true
+
+private theorem recoverAssigned_ok (opened : recoverAssigned execute pin s = .ok port t) :
+    let checked : Hydra.Sql.Postgres.Transaction := fun sql readOnly =>
+      execute (checkAllocation (blob pin.binding) ++ sql) readOnly
+    port.ensure = ensure execute (blob pin.binding) ∧
+    port.lookup = lookup checked ∧ port.page = page checked := by
+  have hport : port = {
+      ensure := ensure execute (blob pin.binding)
+      lookup := lookup fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
+      latest := latest fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
+      inventory := inventory fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
+      pageCeiling := some ⟨maxPageSize, by decide⟩
+      page := page fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
+    } := by
+    apply Triple.of_ok opened; unfold recoverAssigned openConfigured; vcgen; subst_vars; rfl
+  subst hport; exact ⟨rfl, rfl, rfl⟩
+
 /-- The actual installed write action yields the order comparison needed
 by the listener. A failed transaction produces no definitive reply here. -/
 public theorem compared (opened : recoverAssigned execute pin s = .ok port t)
@@ -133,18 +152,11 @@ public theorem compared (opened : recoverAssigned execute pin s = .ok port t)
     ∀ reply finish, port.ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate u =
       .ok reply finish → (register pin.allocation (recover pin.allocation prior) cmd).1 = reply := by
   intro reply finish returned
-  unfold recoverAssigned openConfigured at opened
-  dsimp only at opened
-  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
-  split at opened
-  · obtain ⟨ho, _⟩ := EIO.pure_ok opened
-    cases ho
-    simp only [ensure] at returned
-    obtain ⟨answer, w, transaction, decoded⟩ := EIO.bind_ok returned
-    rw [decode (provider _ _ transaction)] at decoded
-    exact (EIO.pure_ok decoded).1
-  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
-    exact False.elim (EIO.throw_ok_absurd ht)
+  rw [(recoverAssigned_ok opened).1] at returned
+  apply Triple.of_ok returned; simp only [ensure]; vcgen; subst_vars
+  rename_i answer w transaction _ _ decoded
+  rw [decode (provider _ _ transaction)] at decoded
+  exact (EIO.pure_ok decoded).1
 
 /-- The installed point read recovers the row or absence from that prefix. -/
 public theorem applied (opened : recoverAssigned execute pin s = .ok port t)
@@ -153,47 +165,27 @@ public theorem applied (opened : recoverAssigned execute pin s = .ok port t)
     ∀ result, port.lookup scope trigger u = .ok result v →
       result = (recover pin.allocation prior).history (scope, trigger) := by
   intro result returned
-  unfold recoverAssigned openConfigured at opened
-  dsimp only at opened
-  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
-  split at opened
-  · obtain ⟨ho, _⟩ := EIO.pure_ok opened
-    cases ho
-    simp only [lookup] at returned
-    obtain ⟨answer, w, transaction, decoded⟩ := EIO.bind_ok returned
-    have sql := provider _ _ transaction
-    unfold Point at sql
-    cases h : (recover pin.allocation prior).history (scope, trigger) with
-    | none =>
-      rw [h] at sql
-      change answer = "" at sql
-      subst answer
-      simp only [parseLookup, show "".isEmpty = true from rfl, ↓reduceIte] at decoded
-      exact (EIO.pure_ok decoded).1.symm
-    | some r =>
-      rw [h] at sql
-      obtain ⟨positive, fields⟩ := sql
-      simp only [parseLookup, positive, Bool.false_eq_true, ↓reduceIte, parse fields (initial h),
-        pure_bind] at decoded
-      exact (EIO.pure_ok decoded).1.symm
-  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
-    exact False.elim (EIO.throw_ok_absurd ht)
+  rw [(recoverAssigned_ok opened).2.1] at returned
+  apply Triple.of_ok returned; simp only [lookup]; vcgen; subst_vars
+  rename_i answer w transaction _ _ decoded
+  have sql := provider _ _ transaction
+  unfold Point at sql
+  cases h : (recover pin.allocation prior).history (scope, trigger) with
+  | none =>
+    rw [h] at sql; change answer = "" at sql; subst answer
+    simp only [parseLookup, show "".isEmpty = true from rfl, ↓reduceIte] at decoded
+    exact (EIO.pure_ok decoded).1.symm
+  | some r =>
+    rw [h] at sql; obtain ⟨positive, fields⟩ := sql
+    simp only [parseLookup, positive, Bool.false_eq_true, ↓reduceIte, parse fields (initial h), pure_bind] at decoded
+    exact (EIO.pure_ok decoded).1.symm
 
 /-- An interrupted read, including failure of the assignment check,
 propagates its error. It cannot supply the empty result used for absence. -/
 public theorem interrupted {err : IO.Error} (opened : recoverAssigned execute pin s = .ok port t)
     (failed : execute (read pin scope trigger) true u = .error err v) :
     port.lookup scope trigger u = .error err v := by
-  unfold recoverAssigned openConfigured at opened
-  dsimp only at opened
-  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
-  split at opened
-  · obtain ⟨ho, _⟩ := EIO.pure_ok opened
-    cases ho
-    simp only [lookup]
-    exact EIO.bind_of_error _ failed
-  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
-    exact False.elim (EIO.throw_ok_absurd ht)
+  rw [(recoverAssigned_ok opened).2.1]; simp only [lookup]; exact EIO.bind_of_error _ failed
 
 open Hydra.Protocol.JobsetRegistryRead
 
@@ -237,21 +229,13 @@ private theorem decodePage {answer : String} (sql : PageFields pin prior scope a
   have decoded := decodeLines sql (by
     rintro ⟨trigger, run⟩ member
     exact initial (mem_rows.mp (List.mem_filter.mp (List.mem_of_mem_take member)).1))
-  unfold parseInventory
-  split
-  · rename_i empty
-    unfold PageFields at sql
-    rw [ite_eq_left empty] at sql
-    have h := sql.length_eq
-    have absent := List.length_eq_zero_iff.mp h.symm
-    rw [observe]
-    change _ = pure (_root_.Hydra.Semantics.KeysetScan.page invocation after.toNat (min limit maxPageSize)
-      (rows pin.allocation prior scope)).toArray
-    rw [absent]
-  · rename_i nonempty
-    rw [ite_eq_right nonempty] at decoded
-    rw [List.mapM_toArray, decoded, map_pure]
-    rfl
+  unfold parseInventory; split
+  · rename_i empty; unfold PageFields at sql; rw [ite_eq_left empty] at sql
+    have absent := List.length_eq_zero_iff.mp sql.length_eq.symm
+    rw [observe]; change _ = pure (_root_.Hydra.Semantics.KeysetScan.page invocation after.toNat (min limit maxPageSize)
+      (rows pin.allocation prior scope)).toArray; rw [absent]
+  · rename_i nonempty; rw [ite_eq_right nonempty] at decoded
+    rw [List.mapM_toArray, decoded, map_pure]; rfl
 
 /-- Recovering the assigned listener installs this exact read action.
 Only a zero width or the end of the signed SQL namespace bypasses the check. -/
@@ -260,16 +244,7 @@ public theorem page_action (opened : recoverAssigned execute pin s = .ok port t)
     port.page scope after limit =
       if limit = 0 ∨ 9223372036854775807 ≤ after then pure #[]
       else execute (pageQuery pin scope after limit) true >>= parseInventory := by
-  unfold recoverAssigned openConfigured at opened
-  dsimp only at opened
-  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
-  split at opened
-  · obtain ⟨ho, _⟩ := EIO.pure_ok opened
-    cases ho
-    simp only [page, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]
-    rfl
-  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
-    exact False.elim (EIO.throw_ok_absurd ht)
+  rw [(recoverAssigned_ok opened).2.2]; simp only [page, Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq]; rfl
 
 /-- Successful reads yield the exact capped page at the applied prefix.
 No provider observation is needed past the largest possible invocation. -/
@@ -281,10 +256,9 @@ public theorem page_applied (opened : recoverAssigned execute pin s = .ok port t
       result = observe (snapshot pin.allocation prior) (.page scope after (min limit maxPageSize)) := by
   intro result returned
   rw [page_action opened] at returned
-  split at returned
-  · rename_i skip
-    obtain ⟨hr, _⟩ := EIO.pure_ok returned
-    rw [← hr]
+  apply Triple.of_ok returned; vcgen
+  · subst_vars
+    have skip : limit = 0 ∨ 9223372036854775807 ≤ after := by assumption
     rw [observe, _root_.Hydra.Semantics.KeysetScan.page]
     rcases skip with rfl | high
     · simp
@@ -292,29 +266,27 @@ public theorem page_applied (opened : recoverAssigned execute pin s = .ok port t
       apply List.filter_eq_nil_iff.mpr
       rintro ⟨key, run⟩ mem
       have bound := (in_assignment (mem_rows.mp mem)).2.trans (signed_ceiling pin.allocation)
-      have upper : 9223372036854775807 ≤ after.toNat := high
-      exact fun h => (not_lt_of_ge (bound.trans upper)) (of_decide_eq_true h)
+      exact fun h => (not_lt_of_ge (bound.trans (high : 9223372036854775807 ≤ after.toNat))) (of_decide_eq_true h)
     change #[] = ((_root_.Hydra.Semantics.KeysetScan.pending invocation after.toNat (rows pin.allocation prior scope)).take _).toArray
-    rw [none]
-    simp
-  · rename_i active
-    obtain ⟨answer, w, transaction, decoded⟩ := EIO.bind_ok returned
+    rw [none]; simp
+  · subst_vars
+    rename_i active answer w transaction _ _ decoded
     have width : 0 < limit := Nat.pos_of_ne_zero (fun h => active (.inl h))
     have room : after < 9223372036854775807 := Nat.lt_of_not_ge (fun h => active (.inr h))
     rw [decodePage (provider width room _ _ transaction)] at decoded
     exact (EIO.pure_ok decoded).1.symm
+
+end
 
 /-- A failed read or failed assignment check cannot report exhaustion. -/
 public theorem page_interrupted {err : IO.Error} (opened : recoverAssigned execute pin s = .ok port t)
     (positive : 0 < limit) (within : after < 9223372036854775807)
     (failed : execute (pageQuery pin scope after limit) true u = .error err v) :
     port.page scope after limit u = .error err v := by
-  rw [page_action opened]
-  split
-  · rename_i skip
-    rcases skip with h | h
-    · exact False.elim (Nat.ne_of_gt positive h)
-    · exact False.elim (Nat.not_le_of_gt within h)
+  rw [page_action opened]; split
+  · rcases (by assumption : limit = 0 ∨ 9223372036854775807 ≤ after) with h | h
+    · exact (Nat.ne_of_gt positive h).elim
+    · exact (Nat.not_le_of_gt within h).elim
   exact EIO.bind_of_error _ failed
 
 end Hydra.Controller.PostgresJobsetRunRegistry.Transfer

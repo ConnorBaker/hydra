@@ -57,8 +57,7 @@ public theorem fresh_grant_of_valid_choice
     (assigned : (state.completion.authority.assign call.key call.request.expected).1 = some assignment) :
     (state.reserveGrant limit charge authorized eligible call.key call.operation call.request).1 =
       .grant (.recorded (.granted assignment)) := by
-  have admissible := valid.feasible
-  cases admissible with
+  cases valid.feasible with
   | cons allowed _ =>
     exact (state.fresh_grant_iff limit charge authorized eligible call.key call.operation
       call.request assignment fresh).mpr ⟨allowed, assigned⟩
@@ -104,11 +103,8 @@ public theorem competing_grant_refused_of_overload
     apply Bool.eq_false_iff.mpr
     intro accepted
     have added := state.reservation.reserve_state_of_success limit charge authorized eligible _ retained
-    have sameReservation := reservation.trans added.symm
-    have cannot := state.reservation.reserve_cannot_both_succeed limit charge authorized eligible
-      (State.reservationProposal first.key first.request) (State.reservationProposal second.key second.request)
-      overloaded
-    exact cannot ⟨retained, sameReservation ▸ accepted⟩
+    exact state.reservation.reserve_cannot_both_succeed limit charge authorized eligible _ _ overloaded
+      ⟨retained, (reservation.trans added.symm) ▸ accepted⟩
   exact ⟨next.reservation_refusal_unchanged limit charge authorized eligible
     second.key second.operation second.request unrecorded refused, dispatch,
     (next.completion.lookupGrantReceipt_eq_none_iff second.key second.operation second.request).mpr unrecorded⟩
@@ -152,15 +148,12 @@ public theorem independent_last_slot_plans :
       before.reservation ⟨[((call side).key, proposal side)], ⟨{side}, ()⟩⟩ := by
     intro side
     have permitted : before.reservation.admissible limit charge allowed allowed (proposal side) := by
-      cases side
-      · simpa [Reservation.State.admissible, before, proposal, call, State.reservationProposal,
-          limit, charge, allowed] using falseFits
-      · simpa [Reservation.State.admissible, before, proposal, call, State.reservationProposal,
-          limit, charge, allowed] using trueFits
+      cases side <;>
+        simpa [Reservation.State.admissible, before, proposal, call, State.reservationProposal,
+          limit, charge, allowed] using ‹_›
     refine ⟨.cons permitted (.nil _), by simp, ?_⟩
     intro choice member
-    have only : choice = ((call side).key, proposal side) := List.mem_singleton.mp member
-    cases only
+    obtain rfl := List.mem_singleton.mp member
     exact ⟨⟨(call side).key, [proposal side]⟩, List.mem_cons_self, rfl, List.mem_cons_self⟩
   refine ⟨valid, ?_⟩
   intro winner first second won refused
@@ -169,9 +162,8 @@ public theorem independent_last_slot_plans :
     cases winner <;>
       simp [first, call, before, GrantRecovery.State.reserve, GrantRecovery.State.empty,
         Authorized.State.reserve, Authorized.State.empty, Authorized.State.assign, Function.update]
-  have committed : won.1 = .grant (.recorded (.granted 0)) :=
-    fresh_grant_of_valid_choice limit charge allowed allowed before first (offers winner) _ 0
-      (valid winner) (fresh winner) assignment
+  have committed := fresh_grant_of_valid_choice limit charge allowed allowed before first (offers winner) _ 0
+    (valid winner) (fresh winner) assignment
   have distinct : (second.key, second.operation) ≠ (first.key, first.operation) := by
     cases winner <;> decide
   have overloaded : ¬ Capacity.withinCapacity (limit before.reservation.context)
@@ -185,9 +177,8 @@ public theorem independent_last_slot_plans :
     first second 0 distinct (fresh winner) (fresh (!winner)) committed overloaded
   have held := ((before.fresh_grant_iff limit charge allowed allowed first.key first.operation first.request
     0 (fresh winner)).mp committed).1
-  have reserved := (before.reservation.reserve_succeeds_iff limit charge allowed allowed _).mpr held
   have replay := before.retry_after_comparison limit charge allowed allowed first.key first.operation
-    first.request (fresh winner) reserved
+    first.request (fresh winner) ((before.reservation.reserve_succeeds_iff limit charge allowed allowed _).mpr held)
   refine ⟨committed, denied, noReceipt, congrArg some replay, ?_⟩
   change ((GrantProposal.State.pending second).advance
     (.response second (some refused.1))).retry = some second

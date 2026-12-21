@@ -41,29 +41,25 @@ public theorem issued_of_record (steps : ReflTransGen Step empty state)
   | @tail before after path step ih =>
     cases prior : before.records (key, op) with
     | some old =>
-      have kept := records_survive_steps (.single step) prior
-      obtain ⟨earlier, lead, exactRecord, issued, middle⟩ := ih (prior.trans (kept.symm.trans record))
+      obtain ⟨earlier, lead, exactRecord, issued, middle⟩ := ih (prior.trans ((records_survive_steps (.single step) prior).symm.trans record))
       exact ⟨earlier, lead, exactRecord, issued, middle.tail step⟩
     | none =>
       refine ⟨after, path.tail step, record, ?_, .refl⟩
       cases step with
       | reserve k => exact absurd record (by simp [reserve, prior])
       | resolve k who assignment outcome =>
-        unfold resolve at record
-        split at record
-        · simp [prior] at record
-        · split at record <;> simp [prior] at record
+        unfold resolve at record; split at record; · simp [prior] at record
+        split at record <;> simp [prior] at record
       | grant k operation request =>
         by_cases same : (key, op) = (k, operation)
         · cases Prod.mk.inj same with
-          | intro keyEq opEq =>
+          | intro _ _ =>
             subst k operation
             have stored := before.fresh_grant_record key op request prior
             cases granted : (before.authority.assign key request.expected).1 with
             | none => simp [granted, record] at stored
             | some assignment =>
-              simp [granted, record] at stored
-              obtain ⟨rfl, rfl⟩ := stored
+              simp [granted, record] at stored; obtain ⟨rfl, rfl⟩ := stored
               exact before.fresh_grant_dispatch key op _ _ prior granted
         · unfold grant at record
           split at record <;> simp [remember, Semantics.WithReceipts.updateKey, same, prior] at record
@@ -78,9 +74,7 @@ private theorem record_of_lookup
   split at classified
   · contradiction
   · split at classified
-    · rename_i equal
-      cases classified
-      exact equal ▸ found
+    · rename_i equal; cases classified; exact equal ▸ found
     · contradiction
 
 end Hydra.Completion.GrantRecovery.State
@@ -132,8 +126,7 @@ private theorem committed_iff {h : Hydra.Agent.Control.DispatchHandle}
   constructor
   · rintro rfl
     obtain ⟨dispatch, found, same⟩ := report.pending_dispatch
-    have equal : dispatch.assignment = h.dispatch.assignment :=
-      congrArg (fun id => id.2.2) same
+    have equal : dispatch.assignment = h.dispatch.assignment := congrArg (fun id => id.2.2) same
     have latest := CompletionHistory.same_latest steps (k := h.key) (by
       simp [assignmentCount, State.pending_dispatch_authority _ _ issued,
         State.pending_dispatch_authority _ _ found, Authorized.Entry.assignment, equal])
@@ -142,13 +135,10 @@ private theorem committed_iff {h : Hydra.Agent.Control.DispatchHandle}
       latest.trans op, expected, State.records_survive_steps steps stored⟩
   · intro found
     have pending := t.pending_dispatch_authority _ found
-    rcases Worker.Report.after_dispatch issued steps report with
-      ⟨_, _, newer, older⟩ | ⟨committed, _⟩ | ⟨_, terminal, _⟩
-    · simp [pending, Authorized.Entry.assignment] at newer
-      exact False.elim (Nat.lt_irrefl _ (newer ▸ older))
+    rcases Worker.Report.after_dispatch issued steps report with ⟨_, _, newer, older⟩ | ⟨committed, _⟩ | ⟨_, terminal, _⟩
+    · simp [pending, Authorized.Entry.assignment] at newer; exact False.elim (Nat.lt_irrefl _ (newer ▸ older))
     · exact committed
-    · rw [pending] at terminal
-      contradiction
+    · rw [pending] at terminal; contradiction
 
 /-- A report on a recovered grant can commit exactly while this same
 dispatch is pending at the guard. Staleness instead means that assignment
@@ -192,16 +182,10 @@ public theorem same_guard_different_dispatch :
   intro k pending before other h
   have reserve : ReflTransGen State.Step State.empty pending := .single (.reserve _ _)
   refine ⟨reserve.tail (.grant _ k 10 ⟨21, none, "first"⟩),
-    reserve.tail (.grant _ k 11 ⟨21, none, "second"⟩), rfl, rfl, rfl, ?_, rfl, ?_⟩
-  · intro eq
-    have bad : (11 : UInt64) = 10 := congrArg GrantRecovery.Dispatch.operation (Option.some.inj eq)
-    contradiction
-  · intro steps
-    have recorded : before.records (k, 10) = some ⟨⟨21, none, "first"⟩, .granted 0⟩ := rfl
-    have kept := State.records_survive_steps steps recorded
-    have absent : other.records (k, 10) = none := rfl
-    rw [absent] at kept
-    contradiction
+    reserve.tail (.grant _ k 11 ⟨21, none, "second"⟩), rfl, rfl, rfl, fun eq => ?_, rfl, fun steps => ?_⟩
+  · cases Option.some.inj eq
+  · have kept := State.records_survive_steps steps (rfl : before.records (k, 10) = some ⟨⟨21, none, "first"⟩, .granted 0⟩)
+    rw [show other.records (k, 10) = none from rfl] at kept; contradiction
 
 end Hydra.Controller.WorkerDispatch
 
@@ -273,10 +257,6 @@ public theorem same_receipt_after_takeover (bytes : ByteArray) :
   intro k request initial original successor later
   refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, ?_⟩
   · rw [original.resolve_replay k 2 0 (.succeeded bytes) rfl rfl]
-  · intro same
-    change some (Hydra.Protocol.CompletionSession.Phase.completed
-      (⟨k, ⟨13, 2, 0, "compile"⟩⟩ : Control.DispatchHandle) (Evidenced.Decision.succeeded bytes)) =
-      some (.completed ⟨k, ⟨14, 2, 1, "compile"⟩⟩ (.succeeded bytes)) at same
-    cases same
+  · intro same; cases same
 
 end Hydra.Agent.ExecutionAuthority.CompletionHistory

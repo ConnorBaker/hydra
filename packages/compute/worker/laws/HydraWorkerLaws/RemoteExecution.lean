@@ -60,9 +60,7 @@ public theorem lost_start [DecidableEq Operation] [DecidableEq Claimant] [Decida
       ((events (after new)).foldl Phase.advance (next (after new))).start.1 ≠ .started ∧
       attempt (before old) = attempt (after new) := by
   simp only [← same, pending, Function.update_self]
-  refine ⟨rfl, ?_, Phase.no_second_start .pending _ rfl, trivial⟩
-  intro h
-  cases h
+  exact ⟨rfl, Phase.noConfusion, Phase.no_second_start .pending _ rfl, trivial⟩
 
 /-- Each independent run, including any exercisable launch, needs its own
 allocation. Adapters must size it for all delegated work. Multiple
@@ -80,17 +78,11 @@ public theorem charged {Physical Resource Context Principal Worker Work : Type*}
     Capacity.withinCapacity (p.limit t.reservation.context)
       (fun r => p.charge (attempt (bind r))) runs := by
   have holds := (Hydra.ExecutionAuthority.safe_history p steps initial).2
-  refine ⟨fun r hr => (holds _).mpr (Phase.outstanding_holds (covers r hr)), ?_⟩
-  have fit := Hydra.ExecutionAuthority.outstanding_capacity p steps initial
-    (runs.image (attempt ∘ bind)) (by
-      intro a ha
-      obtain ⟨r, hr, rfl⟩ := Finset.mem_image.mp ha
-      exact covers r (included hr))
-  intro resource
-  specialize fit resource
+  refine ⟨fun r hr => (holds _).mpr (Phase.outstanding_holds (covers r hr)), fun resource => ?_⟩
+  have fit := Hydra.ExecutionAuthority.outstanding_capacity p steps initial (runs.image (attempt ∘ bind))
+    (fun a ha => let ⟨r, hr, h⟩ := Finset.mem_image.mp ha; h ▸ covers r (included hr)) resource
   unfold Capacity.load at fit ⊢
-  rw [Finset.sum_image (distinct.mono included)] at fit
-  exact fit
+  rwa [Finset.sum_image (distinct.mono included)] at fit
 
 /-- Physical views of one bound run. A route can control a user task, an
 in-flight permission, a descendant or a delegated executor. Scopes can
@@ -121,8 +113,7 @@ public theorem History.covers (h : History Route Work) {cut : Nat} (freeze : h.F
     induction t, later using Nat.le_induction with
     | base => exact Set.Subset.rfl
     | succ i hi ih => exact (freeze i hi).trans (Set.union_subset ih Set.Subset.rfl)
-  intro w hw
-  obtain ⟨r, member, controls⟩ := h.tracked t w hw
+  intro w hw; obtain ⟨r, member, controls⟩ := h.tracked t w hw
   exact Set.mem_iUnion.mpr ⟨⟨r, included member⟩, controls⟩
 
 variable [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
@@ -142,24 +133,8 @@ public theorem calls_of_quiesce {executor : Executor Operation Claimant Descript
     {b : Run} {s t : World} {q : Recovery.Quiescence}
     (ok : executor.managed.quiesce b.identity b.handle s = .ok (some q) t) :
     ∃ closed joined, Calls executor b s t closed joined ∧ check b closed joined = some q := by
-  unfold Executor.managed at ok
-  dsimp only at ok
-  split at ok
-  · rename_i same
-    obtain ⟨answer, u, close, cont⟩ := EIO.bind_ok ok
-    cases answer with
-    | none => cases (EIO.pure_ok cont).1
-    | some closed =>
-      dsimp only at cont
-      split at cont
-      · obtain ⟨reply, v, join, done⟩ := EIO.bind_ok cont
-        cases reply with
-        | none => cases (EIO.pure_ok done).1
-        | some joined =>
-          obtain ⟨checked, rfl⟩ := EIO.pure_ok done
-          exact ⟨closed, joined, ⟨same, u, close, join⟩, checked⟩
-      · cases (EIO.pure_ok cont).1
-  · cases (EIO.pure_ok ok).1
+  obtain ⟨same, closed, u, joined, close, join, accepted⟩ := Executor.observed ok
+  exact ⟨closed, joined, ⟨same, u, close, join⟩, accepted⟩
 
 /-- Interpretation of a fence and join pair. The roster closes by the
 receipt cut. Each listed authority is observed empty under a local fence.
@@ -245,8 +220,7 @@ public theorem reattached_quiet {Decision Read : Type}
     (∃ i j k, worker.SettleRead h x i .quiescent ∧ worker.SettlementGate h i j ∧
       ledger.release h.key h.dispatch.assignment j = .ok released k) ∧
     ∀ effect ≥ cut, ((history ⟨boundary.identity h, h⟩).actual effect).outstanding = ∅ := by
-  obtain ⟨_, ⟨kind, u, status, choice⟩, callback⟩ :=
-    route.reattached releases cold bound settled kept
+  obtain ⟨_, ⟨kind, u, status, choice⟩, callback⟩ := route.reattached releases cold bound settled kept
   have retained : (kind = .claimed ∨ kind = .retiredClaimed) ∧ ∃ ref v,
       journal.read h.key h.dispatch u = .ok (some ⟨boundary.identity h, some ref⟩) v := by
     cases kind with
@@ -254,19 +228,14 @@ public theorem reattached_quiet {Decision Read : Type}
     | unknown => contradiction
     | unrecorded => cases choice
     | claimed | retiredClaimed =>
-      refine ⟨by simp, ?_⟩
       obtain ⟨⟨identity, quiet⟩, v, found, same, phase⟩ := choice
       cases quiet with
       | none => cases phase
-      | some ref =>
-        change identity = boundary.identity h at same
-        subst identity
-        exact ⟨ref, v, found⟩
+      | some ref => change identity = boundary.identity h at same; subst identity; exact ⟨by simp, ref, v, found⟩
   obtain ⟨claimed, ref, v, found⟩ := retained
   obtain ⟨a, c, d, same, observed, written⟩ := prior kind u v ref status claimed found
   exact ⟨⟨kind, u, v, ref, a, c, d, status, claimed, same, found, observed, written⟩, callback,
-    (managed_quiet (b := ⟨boundary.identity h, h⟩) observed history cut
-      (meaning u v ref a c d same)).2⟩
+    (managed_quiet (b := ⟨boundary.identity h, h⟩) observed history cut (meaning u v ref a c d same)).2⟩
 
 private def late : History Bool Bool where
   actual t :=
@@ -288,16 +257,11 @@ public theorem late_authority :
     (∀ r ∈ late.routes 0, NoNewOutstanding late.actual (late.scope r) 0) ∧
     true ∈ (late.actual 1).permissions ∧ true ∈ (late.actual 2).live ∧
     ¬ late.Drain 0 := by
-  refine ⟨late, rfl, rfl, by simp [late, Inventory.outstanding], ?_, Set.mem_singleton _, Set.mem_singleton _, ?_⟩
-  · intro r member t _ w current
-    have eq : r = false := member
-    have same : w = r := current.1
-    have newer := current.2
-    cases t <;> simp [late, Inventory.outstanding, eq, same] at newer
-  · intro drained
-    have lost := History.quiet drained 1 (by decide)
-    exact Set.notMem_empty true (lost ▸
-      (show true ∈ (late.actual 1).outstanding from Or.inr (Set.mem_singleton _)))
+  refine ⟨late, rfl, rfl, by simp [late, Inventory.outstanding], fun r member t _ w current => ?_,
+    Set.mem_singleton _, Set.mem_singleton _, fun drained => Set.notMem_empty true
+      (History.quiet drained 1 (by decide) ▸ (show true ∈ (late.actual 1).outstanding from Or.inr (Set.mem_singleton _)))⟩
+  have eq : r = false := member; have same : w = r := current.1; have newer := current.2
+  cases t <;> simp [late, Inventory.outstanding, eq, same] at newer
 
 /-- Reusing an occurrence and a join reference across different grants
 can erase the difference even though crossing the original evidence fails.

@@ -5,7 +5,7 @@ public import HydraDeliveryNix.Store.NamedReceipt.Receiver
 import all HydraDelivery.NamedDelivery
 import all HydraDeliveryFiles.NamedDelivery.Command
 import all HydraDeliveryNix.Store.NamedReceipt.Receiver
-import all HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
+import all HydraStoreNixLaws.NamedReceipt
 import HydraStoreNixLaws.NamedReceipt
 public import HydraFoundationProof.WP
 public import HydraDeliveryFilesLaws.NamedDelivery.Command

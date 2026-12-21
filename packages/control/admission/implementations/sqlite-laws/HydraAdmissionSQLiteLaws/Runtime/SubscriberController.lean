@@ -3,7 +3,8 @@ module
 public import HydraAdmission.SharedSubscribers
 public import HydraAdmissionLaws.SharedSubscribers
 public import HydraAdmissionSQLite.SubscriberController
-public import HydraAdmissionSQLiteLaws.Runtime.Subscribers
+public import HydraAdmissionSQLite.Subscribers
+public import HydraAuthority.SharedAdmission
 import all HydraAdmissionSQLite.SubscriberController
 import all HydraAdmissionSQLite.Subscribers
 import HydraCompletionSQLite.History
@@ -14,56 +15,56 @@ public import HydraFoundationProof.WP
 import all HydraAdmissionSQLite.SharedRealization
 import all HydraAdmission.SharedRealization
 
-/-! Proofs for the typed controller over the direct evidenced SQLite pool. -/
+/-! Proofs for closed one-shot groups and the typed controller over the
+direct evidenced SQLite pool. -/
+
+namespace Hydra.Controller.SharedRealization
+
+open Hydra.Completion Hydra.SharedAdmission
+
+namespace Group
+
+public theorem mayIssue_iff (ledger : Ledger String String UInt64 UInt64 String)
+    (receipts : List (Key × String)) (issued : Bool) :
+    mayIssue ledger receipts issued ↔ issued = false ∧
+      ∃ reason, reason ∈ ledger.reasons receipts := by
+  simp [mayIssue, List.eq_nil_iff_forall_not_mem]
+
+/-- With fixed membership, growing withdrawals and exact receipts cannot
+turn an empty check into a later issue. This justifies the separate release
+of an unused claim after a successful empty check. -/
+public theorem empty_prevents_issue
+    (before after : Ledger String String UInt64 UInt64 String)
+    (paid later : List (Key × String)) (issued : Bool)
+    (fixed : after.members = before.members) (gone : before.withdrawn ⊆ after.withdrawn)
+    (retained : paid ⊆ later) (empty : before.reasons paid = []) :
+    ¬ mayIssue after later issued := by
+  rw [mayIssue_iff]
+  rintro ⟨_, reason, live⟩
+  have earlier : reason ∈ before.reasons paid := by
+    simp only [Ledger.reasons, List.mem_filter, decide_eq_true_eq, fixed] at live ⊢
+    exact ⟨live.1, fun h => live.2.1 (gone h), fun h => live.2.2 (retained h)⟩
+  simp [empty] at earlier
+
+end Group
+
+end Hydra.Controller.SharedRealization
 
 namespace Hydra.Controller.SharedSubscribers
 
 open Completion SharedRealization
 open Hydra.WP Std.WP
 
-private theorem unless_ok {ε α : Type} {c : Prop} [Decidable c] {x : EIO ε α} {a b : α}
-    {s t : World} (ne : a ≠ b) (h : (if c then x else pure a) s = .ok b t) :
-    c ∧ x s = .ok b t := by
-  by_cases hc : c <;> simp only [hc, ↓reduceIte] at h
-  · exact ⟨hc, h⟩
-  · exact absurd (EIO.pure_ok h).1 ne
-
-private theorem unless_some {ε α : Type} {c : Prop} [Decidable c] {x : EIO ε (Option α)}
-    {v : α} {s t : World} (h : (if c then x else pure none) s = .ok (some v) t) :
-    c ∧ x s = .ok (some v) t :=
-  unless_ok (by simp) h
-
-private theorem unless_true {ε : Type} {c : Prop} [Decidable c] {x : EIO ε Bool}
-    {s t : World} (h : (if c then x else pure false) s = .ok true t) :
-    c ∧ x s = .ok true t :=
-  unless_ok (by decide) h
-
-private theorem unless_throw_ok {ε α : Type} {c : Prop} [Decidable c] {e : ε}
-    {x : EIO ε α} {f : Unit → EIO ε α} {a : α} {s t : World}
-    (h : (if c then x else throw e >>= f) s = .ok a t) :
-    c ∧ x s = .ok a t := by
-  by_cases hc : c <;> simp only [hc, ↓reduceIte] at h
-  · exact ⟨hc, h⟩
-  · exact (EIO.throw_bind_ok_absurd h).elim
-
-private theorem query_applied_ok {q : IO String} {s t : World}
-    (h : (q >>= fun reply => pure (reply == "applied")) s = .ok true t) :
-    q s = .ok "applied" t := by
-  obtain ⟨reply, _, hq, done⟩ := EIO.bind_ok h
-  obtain ⟨yes, rfl⟩ := EIO.pure_ok done
-  rwa [eq_of_beq yes] at hq
+section
+set_option experimental.vcgen true
 
 private theorem reclaimClaimed_ok
     {pool : Pool (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)}
     {key dispatch lease s u}
     (h : pool.reclaimClaimed key dispatch s = .ok (some lease) u) :
     lease.key = key ∧ lease.dispatch = dispatch := by
-  unfold Pool.reclaimClaimed at h
-  obtain ⟨_, _, _, rest⟩ := EIO.bind_ok h
-  obtain ⟨_, rest⟩ := unless_some rest
-  obtain ⟨claim, _, _, rest⟩ := EIO.bind_ok rest
-  cases claim <;> simp only at rest <;> obtain ⟨eq, _⟩ := EIO.pure_ok rest <;> cases eq
-  exact ⟨rfl, rfl⟩
+  unfold Pool.reclaimClaimed at h; apply Triple.of_ok h; vcgen <;> simp_all
+  all_goals (rename_i heq _; cases heq; rfl)
 
 variable {Credential Receipt Evidence : Type}
 
@@ -111,25 +112,25 @@ public theorem withdrawHeld_success {requested : Scope} {credential : Credential
       (∃ member ∈ requested.members, member.key = key ∧ member.owner = owner) ∧
       controller.HeldEdit attempt key owner old s t ∧
       remaining = old.filter fun r => decide (r.1 ≠ key) := by
-  unfold withdrawHeld at ok
-  cases authorized : authorizeHeld controller.policy controller.scope requested credential key attempt with
-  | none => rw [authorized] at ok; dsimp only at ok; cases (EIO.pure_ok ok).1
-  | some owner =>
-  rw [authorized] at ok; dsimp only at ok
-  obtain ⟨matchesScope, ok⟩ := unless_some ok
-  obtain ⟨state, u, read, rest⟩ := EIO.bind_ok ok
-  obtain ⟨issued, rest⟩ := unless_some rest
-  obtain ⟨reply, _, applied, rest⟩ := EIO.bind_ok rest
-  obtain ⟨rfl, rest⟩ := unless_some rest
-  obtain ⟨hrem, rfl⟩ := EIO.pure_ok rest
-  cases hrem
-  obtain ⟨bound, same, auth, member⟩ := (authorizeHeld_iff ..).mp authorized
-  refine ⟨by rw [same]; exact bound, owner,
-    (state.ledger controller.group.roster).reasons state.receipts, ⟨same, auth⟩,
-    by rw [same]; exact member,
-    ⟨state, u, matchesScope.1, matchesScope.2.1, matchesScope.2.2, read, issued, rfl, rfl, issued, applied⟩, ?_⟩
-  rw [removed]
-  exact (held_reasons _ _ authorized (state.ledger controller.group.roster) state.receipts matchesScope.1).2
+  have ⟨owner, authorized, matchesScope, state, u, read, issued, applied, hrem⟩ :
+      ∃ owner, authorizeHeld controller.policy controller.scope requested credential key attempt = some owner ∧
+        (controller.group.roster.members = controller.scope.members ∧
+         controller.group.roster.execution = controller.scope.call ∧
+         controller.group.pool.store.lineage.map (·.identity) = some attempt.history) ∧
+        ∃ state u, controller.group.read s = .ok state u ∧ state.issued = true ∧
+          controller.group.query (heldEdit controller.group attempt state
+            (remove controller.group state key owner)) u = .ok "applied" t ∧
+          remaining = ((remove controller.group state key owner).ledger controller.group.roster).reasons
+            (remove controller.group state key owner).receipts := by
+    unfold withdrawHeld at ok; apply Triple.of_ok ok; vcgen
+    all_goals try cases (by assumption : none = some remaining)
+    subst_vars; cases (by assumption : some _ = some remaining)
+    exact ⟨_, by assumption, by assumption, _, _, by assumption, by assumption, by assumption, rfl⟩
+  subst hrem; obtain ⟨bound, same, auth, member⟩ := (authorizeHeld_iff ..).mp authorized
+  refine ⟨by rw [same]; exact bound, owner, (state.ledger controller.group.roster).reasons state.receipts,
+    ⟨same, auth⟩, by rw [same]; exact member,
+    ⟨state, u, matchesScope.1, matchesScope.2.1, matchesScope.2.2, read, issued, rfl, rfl, issued, applied⟩,
+    by rw [removed]; exact (held_reasons _ _ authorized (state.ledger controller.group.roster) state.receipts matchesScope.1).2⟩
 
 open Hydra.Protocol
 
@@ -200,20 +201,15 @@ public def Applied (group : Group) (before after : Cut) : Prop :=
 private theorem edit_success {group : Group} {change : Snapshot → Snapshot × α}
     {reply : α} {s t : World} (ok : group.edit change s = .ok reply t) :
     ∃ old, Applied group (cut group old) (cut group (change old).1) ∧ (change old).2 = reply := by
-  obtain ⟨⟨reply, source⟩, _, _, final⟩ := EIO.bind_ok ok
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok final
+  unfold Group.edit at ok
+  have source : ∃ x y, group.tryEdit change x = .ok (some reply) y := by
+    apply Triple.of_ok ok; vcgen; subst_vars
+    exact (by assumption : { val : α // ∃ s t, group.tryEdit change s = .ok (some val) t }).property
   obtain ⟨x, y, step⟩ := source
-  obtain ⟨old, u, read, write⟩ := EIO.bind_ok step
-  obtain ⟨answer, _, applied, done⟩ := EIO.bind_ok write
-  split at done
-  · rename_i yes
-    obtain ⟨h, rfl⟩ := EIO.pure_ok done
-    cases h
-    exact ⟨old, ⟨_, _, _, _, _, read, by rw [applied, eq_of_beq yes], rfl, rfl⟩, rfl⟩
-  · split at done <;> dsimp only at done <;>
-      (try rw [EIO.pure_eq] at done) <;>
-      (try rw [EIO.bind_of_error _ (EIO.throw_eq _ _)] at done) <;>
-      cases done
+  apply Triple.of_ok step; unfold Group.tryEdit; vcgen
+  · rename_i heq _; cases heq; simp only [beq_iff_eq] at *; subst_vars
+    exact ⟨_, ⟨_, _, _, _, _, by assumption, by assumption, rfl, rfl⟩, rfl⟩
+  · simp_all
 
 /-- The installed controller refers to the members of its authenticated scope. -/
 public def Aligned : Prop :=
@@ -236,43 +232,28 @@ public theorem opened_authorized {sqlite database name slots policy executor sco
     ∃ principal, policy.authenticate ⟨scope, credential, .register⟩ = some principal ∧
       policy.admit scope principal ∧ policy.interruptUnused scope := by
   unfold openControllerSQLite at ok
-  cases h : authorize policy scope ⟨scope, credential, .register⟩ with
-  | none => rw [h] at ok; dsimp only at ok; cases (EIO.pure_ok ok).1
-  | some _ =>
-  rw [h] at ok; dsimp only at ok
-  obtain ⟨group, _, bound, done⟩ := EIO.bind_ok ok
-  obtain ⟨hgrp, rfl⟩ := EIO.pure_ok done
-  cases hgrp
-  unfold openGroupSQLite at bound
-  let call : Submission := ⟨scope.call.key, 0, ⟨0, none, scope.call.request.descriptor⟩⟩
-  cases registered : SharedAdmission.Ledger.register call (scope.members.map (·, scope.call)) with
-  | none => erw [registered] at bound; dsimp only at bound; exact (EIO.throw_ok_absurd bound).elim
-  | some roster =>
-  erw [registered] at bound
-  have terms : roster.members = scope.members ∧ roster.execution = scope.call := by
-    unfold SharedAdmission.Ledger.register at registered
-    dsimp only at registered
-    split at registered <;> cases registered
-    rename_i valid
-    obtain ⟨member, mem⟩ := List.exists_mem_of_ne_nil scope.members fun empty => valid.2.1 (by simp [empty])
-    have admitted := List.all_eq_true.mp valid.2.2.2.2 (member, scope.call)
-      (List.mem_map.mpr ⟨member, mem, rfl⟩)
-    exact ⟨by simp [Function.comp_def], (of_decide_eq_true admitted).symm⟩
-  dsimp only at bound
-  repeat' obtain ⟨_, _, _, bound⟩ := EIO.bind_ok bound
-  rename_i pool _ _
-  cases pin : pool.store.lineage with
-  | none => rw [pin] at bound; dsimp only at bound; exact (EIO.throw_ok_absurd bound).elim
-  | some _ =>
-  rw [pin] at bound; dsimp only at bound
-  obtain ⟨history, bound⟩ := unless_throw_ok bound
-  obtain ⟨_, _, _, bound⟩ := EIO.bind_ok bound
-  obtain ⟨_, bound⟩ := unless_throw_ok bound
-  obtain ⟨hb, rfl⟩ := EIO.pure_ok bound
-  cases hb
-  simp only [Option.all_some, beq_iff_eq] at history
-  exact ⟨⟨terms.1, rfl, rfl, terms.2, by change pool.store.lineage.map _ = _; rw [pin, history]; rfl⟩,
-    _, (register_iff ..).mp h⟩
+  have ⟨principal, authorized, grp, bound, hctrl⟩ : ∃ principal,
+      authorize policy scope ⟨scope, credential, .register⟩ = some principal ∧
+      ∃ grp, openGroupSQLite sqlite database name slots scope.call.key scope.call.request.descriptor
+        (scope.members.map (·, scope.call)) (some scope.history) s = .ok grp t ∧
+      controller = ⟨policy, executor, scope, grp⟩ := by
+    apply Triple.of_ok ok; vcgen <;> simp_all
+  subst hctrl
+  have ⟨p, r, q, c, hgrp, registered, pin, hpin, history⟩ : ∃ p r q c,
+      grp = SharedRealization.Group.mk p r q c ∧
+      SharedAdmission.Ledger.register
+        (⟨scope.call.key, 0, ⟨0, none, scope.call.request.descriptor⟩⟩ : Submission)
+        (scope.members.map (·, scope.call)) = some r ∧
+      ∃ pin, p.store.lineage = some pin ∧ scope.history = pin.identity := by
+    apply Triple.of_ok bound; unfold openGroupSQLite; vcgen; subst_vars
+    exact ⟨_, _, _, _, rfl, by assumption, _, by assumption, by simp_all [Option.all_some, beq_iff_eq]⟩
+  subst hgrp; unfold SharedAdmission.Ledger.register at registered; dsimp only at registered
+  split at registered <;> cases registered; rename_i valid
+  obtain ⟨member, mem⟩ := List.exists_mem_of_ne_nil scope.members fun empty => valid.2.1 (by simp [empty])
+  exact ⟨⟨by unfold Aligned; simp [Function.comp_def], rfl, rfl,
+      (of_decide_eq_true (List.all_eq_true.mp valid.2.2.2.2 (member, scope.call) (List.mem_map.mpr ⟨member, mem, rfl⟩))).symm,
+      by change p.store.lineage.map _ = _; rw [hpin, history]; rfl⟩,
+    _, (register_iff ..).mp authorized⟩
 
 /-- Opening an authenticated controller fixes the exact member order. -/
 public theorem opened {sqlite database name slots policy executor scope credential s t}
@@ -336,28 +317,18 @@ public def Issued (pending : Group.Pending) (before : Cut)
 public theorem issue_success {pending : Group.Pending} {lease} {s t : World}
     (ok : pending.issue s = .ok (some lease) t) :
     ∃ before, Issued pending before lease := by
-  unfold Group.Pending.issue at ok
-  obtain ⟨reclaimed, u, observed, rest⟩ := EIO.bind_ok ok
-  cases reclaimed with
-  | none => simp only [] at rest; cases (EIO.pure_ok rest).1
-  | some candidate =>
-  dsimp only at rest
-  obtain ⟨issued, _, edited, done⟩ := EIO.bind_ok rest
-  cases issued
-  · simp only [Bool.false_eq_true, ↓reduceIte] at done
-    obtain ⟨_, _, _, impossible⟩ := EIO.bind_ok done
-    cases (EIO.pure_ok impossible).1
-  simp only [↓reduceIte] at done
-  obtain ⟨hl, rfl⟩ := EIO.pure_ok done
-  cases hl
+  have ⟨u, observed, edited⟩ : ∃ u, pending.group.pool.reclaimClaimed
+      pending.group.roster.execution.key pending.group.dispatch s = .ok (some lease) u ∧
+      pending.group.edit (fun state =>
+        if Group.mayIssue (state.ledger pending.group.roster) state.receipts state.issued then
+          ({state with issued := true}, true)
+        else (state, false)) u = .ok true t := by
+    unfold Group.Pending.issue at ok; apply Triple.of_ok ok; vcgen <;> simp_all
   obtain ⟨hk, hd⟩ := reclaimClaimed_ok observed
   have claimedOk : pending.group.claimed s = .ok true u := by
-    unfold Group.claimed
-    exact (EIO.bind_of_ok _ observed).trans (EIO.pure_eq _ u)
+    unfold Group.claimed; exact (EIO.bind_of_ok _ observed).trans (EIO.pure_eq _ u)
   obtain ⟨old, applied, issued⟩ := edit_success edited
-  split at issued <;> cases issued
-  rename_i check
-  rw [ite_eq_left check] at applied
+  split at issued <;> cases issued; rename_i check; rw [ite_eq_left check] at applied
   obtain ⟨fresh, live⟩ := (Group.mayIssue_iff ..).mp check
   exact ⟨cut pending.group old, applied, fresh, live, hk, hd, _, _, claimedOk⟩
 
@@ -399,13 +370,8 @@ public def Settled (group : Group) (decision : Evidenced.Decision ByteArray) (ch
 private theorem settled {group : Group} {decision : Evidenced.Decision ByteArray} {s t : World}
     (ok : group.pool.complete group.roster.execution.key group.dispatch decision s = .ok true t) :
     ∃ changed, Settled group decision changed s t := by
-  unfold Pool.complete at ok
-  obtain ⟨result, u, resolve, done⟩ := EIO.bind_ok ok
-  obtain ⟨yes, done⟩ := unless_true done
-  obtain ⟨_, _, release, last⟩ := EIO.bind_ok done
-  obtain ⟨changed, released⟩ := EIO.discard_ok release
-  obtain ⟨_, rfl⟩ := EIO.pure_ok last
-  exact ⟨changed, _, _, resolve, yes, released⟩
+  unfold Pool.complete at ok; apply Triple.of_ok ok; vcgen; subst_vars
+  exact ⟨_, _, _, by assumption, by assumption, by assumption⟩
 
 private theorem recovered {group : Group} {s t : World}
     {inspect : GrantRecovery.Dispatch UInt64 UInt64 String → IO (Option (Evidenced.Decision ByteArray))}
@@ -413,18 +379,8 @@ private theorem recovered {group : Group} {s t : World}
       inspect s = .ok true t) :
     ∃ dispatch decision u v, inspect dispatch u = .ok (some decision) v ∧
       group.pool.complete group.roster.execution.key dispatch decision v = .ok true t := by
-  unfold Pool.recoverCompleted at ok
-  obtain ⟨grant, _, _, more⟩ := EIO.bind_ok ok
-  rcases grant with _ | ⟨⟨_|_⟩|_|_⟩ <;> dsimp only at more <;>
-    try (first | cases (EIO.pure_ok more).1 | exact (EIO.throw_ok_absurd more).elim)
-  obtain ⟨permission, _, _, more⟩ := EIO.bind_ok more
-  cases permission <;> dsimp only at more <;>
-    try cases (EIO.pure_ok more).1
-  all_goals
-    obtain ⟨reply, _, inspected, done⟩ := EIO.bind_ok more
-    cases reply with
-    | none => dsimp only at done; cases (EIO.pure_ok done).1
-    | some _ => exact ⟨_, _, _, _, inspected, done⟩
+  unfold Pool.recoverCompleted at ok; apply Triple.of_ok ok; vcgen <;> simp_all
+  all_goals exact ⟨_, _, _, _, by assumption, by assumption⟩
 
 private theorem recovered_unused {group : Group} {s t : World}
     (ok : group.pool.recoverCompleted group.roster.execution.key group.roster.execution.request.descriptor
@@ -432,11 +388,8 @@ private theorem recovered_unused {group : Group} {s t : World}
       s = .ok true t) :
     ∃ v changed, Settled group .cancelled changed v t := by
   obtain ⟨dispatch, _, _, _, inspected, done⟩ := recovered ok
-  obtain ⟨eq, _⟩ := EIO.pure_ok inspected
-  split at eq <;> cases eq
-  rename_i exactDispatch
-  rw [eq_of_beq exactDispatch] at done
-  exact ⟨_, settled done⟩
+  obtain ⟨eq, _⟩ := EIO.pure_ok inspected; split at eq <;> cases eq
+  rename_i exactDispatch; rw [eq_of_beq exactDispatch] at done; exact ⟨_, settled done⟩
 
 /-- A guarded issue compares a live, unissued snapshot against the exact
 held grant and installs the offer without invoking the executor. -/
@@ -449,16 +402,11 @@ public def Offered (s t : World) : Prop :=
 
 public theorem offer_success {s t} (ok : controller.offer s = .ok true t) :
     controller.Offered s t := by
-  unfold offer at ok
-  obtain ⟨pending, u, prepared, rest⟩ := EIO.bind_ok ok
-  cases pending with
-  | none => dsimp only at rest; cases (EIO.pure_ok rest).1
-  | some _ =>
-  dsimp only at rest
-  obtain ⟨state, v, read, rest⟩ := EIO.bind_ok rest
-  obtain ⟨allowed, rest⟩ := unless_true rest
-  obtain ⟨fresh, live⟩ := (Group.mayIssue_iff ..).mp allowed
-  exact ⟨_, u, state, v, prepared, read, fresh, live, query_applied_ok rest⟩
+  unfold offer at ok; apply Triple.of_ok ok; vcgen
+  simp only [beq_iff_eq] at *; subst_vars
+  refine ⟨_, _, _, _, by assumption, by assumption, ?_, ?_, by assumption⟩
+  · exact ((Group.mayIssue_iff ..).mp (by assumption)).1
+  · exact ((Group.mayIssue_iff ..).mp (by assumption)).2
 
 /-- The same history-pinned comparison used by held withdrawals accepts
 the offered state and writes only the chosen handoff. The exact query
@@ -477,19 +425,12 @@ public def Chosen (attempt : Attempt) (winner : Handoff) (s t : World) : Prop :=
 private theorem compete_success {attempt winner s t}
     (ok : controller.compete attempt winner s = .ok true t) :
     controller.Chosen attempt winner s t := by
-  unfold compete at ok
-  obtain ⟨exactAttempt, ok⟩ := unless_true ok
-  obtain ⟨state, u, read, rest⟩ := EIO.bind_ok ok
-  obtain ⟨issued, rest⟩ := unless_true rest
-  cases prior : state.handoff? with
-  | none => rw [prior] at rest; dsimp only at rest; cases (EIO.pure_ok rest).1
-  | some original =>
-  rw [prior] at rest; dsimp only at rest
-  split at rest
-  swap; · cases (EIO.pure_ok rest).1
-  rename_i chosen
-  obtain ⟨rfl, allowed⟩ := (Handoff.choose_iff ..).mp chosen
-  exact ⟨exactAttempt, state, u, read, issued, prior, by simpa using allowed, query_applied_ok rest⟩
+  unfold compete at ok; apply Triple.of_ok ok; vcgen
+  simp only [beq_iff_eq] at *; subst_vars
+  rename_i state u hread hissued original hhand _ hchosen hquery
+  obtain ⟨rfl, allowed⟩ := (Handoff.choose_iff ..).mp hchosen
+  exact ⟨rfl, state, u, hread, hissued, hhand,
+    by simpa [Bool.not_eq_true', Bool.not_eq_false] using allowed, hquery⟩
 
 /-- A successful prevention is the guarded write alone. It cannot
 acknowledge an existing producer or release the reservation. -/
@@ -520,28 +461,17 @@ public def StartError (attempt : Attempt) (s t : World) (e : IO.Error) : Prop :=
 public theorem beginOffered_error {attempt s t e}
     (failed : controller.beginOffered attempt s = .error e t) :
     controller.StartError attempt s t e := by
-  unfold beginOffered at failed
-  rcases EIO.bind_error failed with edit | ⟨won, u, edit, rest⟩
-  · exact .inl edit
-  cases won with
-  | false => simp only [Bool.false_eq_true, ↓reduceIte] at rest; exact (EIO.pure_error_absurd rest).elim
-  | true =>
-  simp only [↓reduceIte] at rest
-  rcases EIO.bind_error rest with err | ⟨_, _, _, impossible⟩
-  · exact .inr ⟨u, controller.compete_success edit, err⟩
-  exact (EIO.pure_error_absurd impossible).elim
+  unfold beginOffered at failed; apply Triple.of_error failed; vcgen
+  · subst_vars; exact .inr ⟨_, controller.compete_success (by assumption), by assumption⟩
+  · subst_vars; exact .inl (by assumption)
 
 /-- A positive producer reply requires both the exact creating edit and
 the matching executor call, in that order. -/
 public theorem beginOffered_success {attempt s t}
     (ok : controller.beginOffered attempt s = .ok true t) :
     controller.Started attempt s t := by
-  unfold beginOffered at ok
-  obtain ⟨won, u, edit, rest⟩ := EIO.bind_ok ok
-  obtain ⟨rfl, rest⟩ := unless_true rest
-  obtain ⟨_, _, started, done⟩ := EIO.bind_ok rest
-  obtain ⟨_, rfl⟩ := EIO.pure_ok done
-  exact ⟨u, controller.compete_success edit, started⟩
+  unfold beginOffered at ok; apply Triple.of_ok ok; vcgen
+  subst_vars; exact ⟨_, controller.compete_success (by assumption), by assumption⟩
 
 /-- Durable prevention before resolution, followed by the exact release. -/
 public def PreventedSettlement (s t : World) : Prop :=
@@ -556,11 +486,10 @@ The last release can be a replay. -/
 public theorem recoverPrevented_success {s t}
     (ok : controller.recoverPrevented s = .ok true t) :
     controller.PreventedSettlement s t := by
-  unfold recoverPrevented at ok
-  obtain ⟨state, u, read, rest⟩ := EIO.bind_ok ok
-  obtain ⟨checked, rest⟩ := unless_true rest
-  obtain ⟨v, changed, done⟩ := recovered_unused (group := controller.group) rest
-  exact ⟨state, u, v, changed, read, checked.1, checked.2.1, checked.2.2, done⟩
+  unfold recoverPrevented at ok; apply Triple.of_ok ok; vcgen; subst_vars
+  obtain ⟨v, changed, done⟩ := recovered_unused (group := controller.group) (by assumption)
+  refine ⟨_, _, v, changed, by assumption, ?_, ?_, ?_, done⟩
+  all_goals simp_all
 
 /-- A successful unused cancellation starts from unissued work with
 no live demand and calls the resolver before the exact slot release. -/
@@ -568,20 +497,12 @@ public theorem cancelUnused_success {group : Group} {s t : World}
     (ok : group.cancelUnused s = .ok true t) :
     ∃ before u v changed, ReadCut group before s u ∧ before.issued = false ∧
       before.reasons = [] ∧ Settled group .cancelled changed v t := by
-  unfold Group.cancelUnused at ok
-  obtain ⟨state, u, read, rest⟩ := EIO.bind_ok ok
-  split at rest
-  · cases (EIO.pure_ok rest).1
-  · rename_i guard
-    simp at guard
-    obtain ⟨_, _, _, after⟩ := EIO.bind_ok rest
-    have settled : ∃ v changed, Settled group .cancelled changed v t := by
-      split at after
-      · obtain ⟨_, _, _, complete⟩ := EIO.bind_ok after
-        exact recovered_unused complete
-      · exact recovered_unused after
-    obtain ⟨v, change, result⟩ := settled
-    exact ⟨cut group state, u, v, change, ⟨_, read, rfl⟩, guard.1, guard.2, result⟩
+  unfold Group.cancelUnused at ok; apply Triple.of_ok ok; vcgen
+  all_goals
+    subst_vars
+    obtain ⟨v, changed, result⟩ := recovered_unused (group := group) (by assumption)
+    refine ⟨_, _, v, changed, ⟨_, by assumption, rfl⟩, ?_, ?_, result⟩
+    all_goals simp_all [cut, Cut.reasons]
 
 /-- If issuance and owner withdrawal both succeed and that edit leaves
 no live reason, their order on a protected history is forced. Every
@@ -629,16 +550,31 @@ executor. It must inspect the exact grant before settlement and release. -/
 public theorem reconcile_success {s t : World} (ok : controller.reconcile s = .ok true t) :
     controller.Reconciled s t := by
   unfold reconcile Group.recoverCompleted at ok
-  obtain ⟨state, x, read, rest⟩ := EIO.bind_ok ok
-  obtain ⟨checked, rest⟩ := unless_true rest
-  have issued := (Bool.and_eq_true _ _).mp checked |>.1
-  obtain ⟨dispatch, decision, u, v, inspected, done⟩ := recovered rest
-  obtain ⟨exactDispatch, inspected⟩ := unless_some inspected
-  have same : dispatch = controller.group.dispatch := eq_of_beq exactDispatch
+  have ⟨state, x, read, issued, hrec⟩ : ∃ state x,
+      controller.group.read s = .ok state x ∧ state.issued = true ∧
+      controller.group.pool.recoverCompleted controller.group.roster.execution.key
+        controller.group.roster.execution.request.descriptor
+        (fun observed => do
+          unless observed == ⟨controller.group.roster.execution.operation,
+            controller.group.roster.execution.request.claimant, 0,
+            controller.group.roster.execution.request.descriptor⟩ do return none
+          let attempt := Attempt.mk controller.scope.history controller.group.roster.execution.key observed
+          return controller.executor.decision attempt (← controller.executor.inspect attempt)) x = .ok true t := by
+    apply Triple.of_ok ok; vcgen; subst_vars; simp only [Bool.and_eq_true] at *
+    exact ⟨_, _, by assumption, by simp_all, by assumption⟩
+  obtain ⟨dispatch, decision, u, v, inspected, done⟩ := recovered hrec
+  have same : dispatch = controller.group.dispatch := by apply Triple.of_ok inspected; vcgen <;> simp_all; rfl
   subst dispatch
-  obtain ⟨reply, _, observed, final⟩ := EIO.bind_ok inspected
-  obtain ⟨checked, rfl⟩ := EIO.pure_ok final
-  obtain ⟨evidence, rfl, stopped, accepted⟩ := (Executor.decision_iff ..).mp checked
+  have ⟨evidence, observed, stopped, accepted⟩ : ∃ evidence,
+      controller.executor.inspect ⟨controller.scope.history, controller.group.roster.execution.key,
+        controller.group.dispatch⟩ u = .ok (some evidence) v ∧
+      controller.executor.quiescent ⟨controller.scope.history, controller.group.roster.execution.key,
+        controller.group.dispatch⟩ evidence ∧
+      controller.executor.accept ⟨controller.scope.history, controller.group.roster.execution.key,
+        controller.group.dispatch⟩ evidence = some decision := by
+    apply Triple.of_ok inspected; vcgen <;> simp_all
+    obtain ⟨evidence, rfl, stopped, accepted⟩ := (Executor.decision_iff ..).mp (by assumption)
+    exact ⟨evidence, by assumption, stopped, accepted⟩
   obtain ⟨changed, resolved⟩ := settled done
   exact ⟨cut controller.group state, x, _, evidence, decision, u, _, changed, ⟨_, read, rfl⟩,
     issued, ⟨rfl, observed, stopped, accepted⟩, resolved⟩
@@ -662,10 +598,7 @@ public theorem withdrawal_step {before after : Cut} {key : Key} {owner : String}
     (ledger : after.ledger = before.ledger.withdraw key owner)
     (paid : after.paid = before.paid) (issued : after.issued = before.issued) :
     before.Step after := by
-  cases after
-  simp only at ledger paid issued
-  subst_vars
-  exact .withdraw before key owner
+  cases after; simp only at ledger paid issued; subst_vars; exact .withdraw before key owner
 
 /-- A held withdrawal installs the same owner edit as ordinary withdrawal. -/
 public theorem HeldEdit.step {controller : Service Credential Receipt Evidence}
@@ -699,22 +632,14 @@ public theorem receipt_step {requested : Scope} {credential : Credential}
   unfold request at ok
   obtain ⟨principal, authorized, applied⟩ := (submit_success_iff ..).mp ok
   refine ⟨⟨principal, (acknowledge_iff ..).mp authorized⟩, ?_⟩
-  obtain ⟨reply, _, recorded, done⟩ := EIO.bind_ok applied
-  cases reply
-  · simp only [Bool.false_eq_true, ↓reduceIte] at done
-    exact (EIO.throw_ok_absurd done).elim
-  simp only [↓reduceIte] at done
-  obtain ⟨_, rfl⟩ := EIO.pure_ok done
+  have recorded : controller.group.acknowledge key token s = .ok true t := by
+    apply Triple.of_ok applied; vcgen; simp_all
   unfold Group.acknowledge at recorded
   obtain ⟨state, edit, result⟩ := edit_success recorded
-  split at result <;> cases result
-  rename_i yes
-  rw [ite_eq_left yes] at edit
+  split at result <;> cases result; rename_i yes; rw [ite_eq_left yes] at edit
   by_cases known : (idOf key, token) ∈ state.paid
-  · rw [List.insert_of_mem known] at edit
-    exact ⟨_, _, edit, .inl rfl, .refl⟩
-  · rw [List.insert_of_not_mem known] at edit
-    exact ⟨_, _, edit, .inr rfl, .single (.receipt _ key token)⟩
+  · rw [List.insert_of_mem known] at edit; exact ⟨_, _, edit, .inl rfl, .refl⟩
+  · rw [List.insert_of_not_mem known] at edit; exact ⟨_, _, edit, .inr rfl, .single (.receipt _ key token)⟩
 
 /-- A returned lease uses the same issue guard as the journal step. -/
 public theorem Issued.step {pending : Group.Pending} {before lease}
@@ -745,10 +670,8 @@ public theorem Cut.unused_through {before after : Cut}
       refine extend ?_ ?_ ?_ prior.paid unissued <;> dsimp only [SharedAdmission.Ledger.withdraw] <;>
         split <;> first | exact prior.same | exact prior.fixed | exact prior.withdrawn |
           exact List.subset_cons_of_subset _ prior.withdrawn
-    | receipt key token =>
-      exact extend prior.same prior.fixed prior.withdrawn (List.subset_cons_of_subset _ prior.paid) unissued
-    | issue allowed =>
-      exact (Group.empty_prevents_issue _ _ _ _ _ prior.fixed prior.withdrawn prior.paid empty allowed).elim
+    | receipt key token => exact extend prior.same prior.fixed prior.withdrawn (List.subset_cons_of_subset _ prior.paid) unissued
+    | issue allowed => exact (Group.empty_prevents_issue _ _ _ _ _ prior.fixed prior.withdrawn prior.paid empty allowed).elim
 
 /-- Follow the successful cancellation from its journal read to the
 resolver and release. Supply the serialized edits through the effect,
@@ -782,11 +705,8 @@ public theorem Chosen.begin_live {controller : Service Credential Receipt Eviden
   rcases decision with ⟨_, live⟩ | ⟨impossible, _⟩
   · obtain ⟨reason, mem⟩ := List.exists_mem_of_ne_nil _ live
     refine ⟨cut controller.group state, u, reason, ⟨_, read, rfl⟩, issued, mem, fun earlier prior => ?_⟩
-    change reason ∈ (cut controller.group state).reasons at mem
-    simp only [Cut.reasons, SharedAdmission.Ledger.reasons, List.mem_filter,
-      decide_eq_true_eq, prior.fixed] at mem
-    simp only [Cut.reasons, SharedAdmission.Ledger.reasons, List.mem_filter, decide_eq_true_eq]
-    exact ⟨mem.1, fun h => mem.2.1 (prior.withdrawn h), fun h => mem.2.2 (prior.paid h)⟩
+    simp only [Cut.reasons, SharedAdmission.Ledger.reasons, List.mem_filter, decide_eq_true_eq] at mem ⊢
+    exact ⟨prior.fixed ▸ mem.1, fun h => mem.2.1 (prior.withdrawn h), fun h => mem.2.2 (prior.paid h)⟩
   · cases impossible
 
 /-- The cancellation resolver and slot release use the same dispatch
@@ -821,5 +741,7 @@ public theorem cancelled_authorized {sqlite database name slots policy executor 
       (congrArg (·.members) same), kept⟩
 
 end Service
+
+end
 
 end Hydra.Controller.SharedSubscribers

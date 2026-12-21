@@ -21,37 +21,22 @@ open Hydra.Evaluator
 open Hydra.Evaluator.ReportRanges (World Returns)
 open Hydra.Evaluator.PostgresJournal (Protected parseOrdinal parseHex)
 open Hydra.Evaluator.PostgresJournal.Protected (checkRequest runRangeQuery frontierQuery openSourceChunks terminalChunks)
+open Hydra.WP hiding World
+open Std.WP
 
 section
-
-private theorem parseOrdinal_ok {s : String} {n : Nat} {a b : World} (ok : parseOrdinal s a = .ok n b) : s.toNat? = some n ∧ a = b := by
-  unfold parseOrdinal at ok; cases h : s.toNat? <;> rw [h] at ok
-  · exact False.elim (Hydra.WP.EIO.throw_ok_absurd ok)
-  · obtain ⟨hn, rfl⟩ := Hydra.WP.EIO.pure_ok ok; exact ⟨congrArg some hn, rfl⟩
-
-private theorem parseHex_ok {s : String} {bytes : ByteArray} {a b : World} (ok : parseHex s a = .ok bytes b) : Hydra.Sql.decodeBlob s = some bytes ∧ a = b := by
-  unfold parseHex Hydra.Sql.decodeBlobIO at ok; cases h : Hydra.Sql.decodeBlob s <;> rw [h] at ok
-  · exact False.elim (Hydra.WP.EIO.throw_ok_absurd ok)
-  · obtain ⟨hb, rfl⟩ := Hydra.WP.EIO.pure_ok ok; exact ⟨congrArg some hb, rfl⟩
+set_option experimental.vcgen true
 
 private theorem runRangeQuery_ok {Header Seal : Type} {id : JournalAuthority.Id} {h : Protected id} {offset limit : Nat} {query : String}
     {decode : List String → IO (Journal.BlobChunkResult Header Seal)} {u v : World} {c : Journal.BlobChunk Header Seal}
     (ok : Returns (runRangeQuery h offset limit query decode) u (.chunk c) v) :
     Returns (checkRequest offset limit) u () u ∧ ∃ text w, h.read query u = .ok text w ∧
       text.splitOn ":" ≠ ["absent"] ∧ text.splitOn ":" ≠ ["large"] ∧ Returns (decode (text.splitOn ":")) w (.chunk c) v := by
-  unfold Returns runRangeQuery checkRequest at ok; obtain ⟨_, m, hChk, rest⟩ := Hydra.WP.EIO.bind_ok ok
-  by_cases hcond : 0 < limit ∧ offset + limit < 9223372036854775807
-  · simp [hcond] at hChk; obtain ⟨_, rfl⟩ := Hydra.WP.EIO.pure_ok hChk; obtain ⟨answer, w, hRead, hMatch⟩ := Hydra.WP.EIO.bind_ok rest
-    have chkOk : Returns (checkRequest offset limit) u () u := by unfold Returns checkRequest; simp [hcond]; exact Hydra.WP.EIO.pure_eq () u
-    rcases hfields : answer.splitOn ":" with _ | ⟨x, _ | _⟩ <;> rw [hfields] at hMatch
-    · exact ⟨chkOk, answer, w, hRead, by simp [hfields], by simp [hfields], by unfold Returns; rw [hfields]; exact hMatch⟩
-    · by_cases hx1 : x = "absent"
-      · subst x; simp at hMatch; cases (Hydra.WP.EIO.pure_ok hMatch).1
-      · by_cases hx2 : x = "large"
-        · subst x; simp at hMatch; cases (Hydra.WP.EIO.pure_ok hMatch).1
-        · simp [hx1, hx2] at hMatch; exact ⟨chkOk, answer, w, hRead, by simp [hfields, hx1], by simp [hfields, hx2], by unfold Returns; rw [hfields]; exact hMatch⟩
-    · exact ⟨chkOk, answer, w, hRead, by simp [hfields], by simp [hfields], by unfold Returns; rw [hfields]; simpa using hMatch⟩
-  · simp [hcond] at hChk; exact False.elim (Hydra.WP.EIO.throw_ok_absurd hChk)
+  have chkOk : 0 < limit ∧ offset + limit < 9223372036854775807 → Returns (checkRequest offset limit) u () u := fun hc => by
+    apply Triple.ok_of; unfold checkRequest; vcgen; simp_all
+  apply Triple.of_ok ok; unfold runRangeQuery checkRequest; vcgen; all_goals try grind
+  · exact chkOk (by have hc := ‹(decide (0 < limit) && decide (offset + limit < 9223372036854775807)) = true›; simpa [Bool.and_eq_true, decide_eq_true_eq] using hc)
+  · exact ⟨_, _, ‹_›, by simp_all, by simp_all, by rw [‹answer.splitOn ":" = _›]; cases ‹_ = Journal.BlobChunkResult.chunk c›; cases ‹_ = v›; exact ‹_›⟩
 
 namespace Hydra.Evaluator.Grpc.TerminalRange.Postgres
 open PageWire
@@ -70,15 +55,11 @@ public theorem slices {id : JournalAuthority.Id} {h : Protected id} {attempt : J
   rcases rows offset serverBudget a text w hRead with hA | hL | ⟨s, o, tok, pay, _, eqFields, hs, ho, _, hpay⟩
   · exact absurd hA neA
   · exact absurd hL neL
-  · rw [eqFields] at hDec; dsimp only at hDec
-    obtain ⟨n1, _, hS, r1⟩ := Hydra.WP.EIO.bind_ok hDec; obtain ⟨hN1, rfl⟩ := parseOrdinal_ok hS
-    obtain ⟨n2, _, hO, r2⟩ := Hydra.WP.EIO.bind_ok r1; obtain ⟨hN2, rfl⟩ := parseOrdinal_ok hO
-    obtain ⟨snap, _, hT, r3⟩ := Hydra.WP.EIO.bind_ok r2; obtain ⟨_, rfl⟩ := parseHex_ok hT
-    obtain ⟨bytes, _, hP, r4⟩ := Hydra.WP.EIO.bind_ok r3; obtain ⟨hBytes, rfl⟩ := parseHex_ok hP
-    split at r4
-    · obtain ⟨hc, rfl⟩ := Hydra.WP.EIO.pure_ok r4; cases hc
-      exact ⟨Option.some.inj (hN1.symm.trans hs), Option.some.inj (hN2.symm.trans ho), Option.some.inj (hBytes.symm.trans hpay)⟩
-    · obtain ⟨_, _, hThrow, _⟩ := Hydra.WP.EIO.bind_ok r4; exact False.elim (Hydra.WP.EIO.throw_ok_absurd hThrow)
+  · rw [eqFields] at hDec; apply Triple.of_ok hDec; dsimp only; unfold parseOrdinal parseHex Hydra.Sql.decodeBlobIO; vcgen
+    all_goals cases ‹Journal.BlobChunkResult.chunk _ = Journal.BlobChunkResult.chunk c›
+    · exact Option.some.inj ((‹s.toNat? = some _›).symm.trans hs)
+    · exact Option.some.inj ((‹o.toNat? = some _›).symm.trans ho)
+    · exact Option.some.inj ((‹Hydra.Sql.decodeBlob pay = some _›).symm.trans hpay)
 
 /-- A qualified PostgreSQL terminal pull returns the retained sealed page under the original deadline. -/
 public theorem readPage {endpoint : Endpoint} {deadline count clientBudget serverBudget limit : Nat} {attempt : Journal.Attempt}
@@ -124,21 +105,17 @@ public theorem observed {server : JournalAuthority.Id} {h : Protected server} {a
   · exact False.elim (Hydra.WP.EIO.throw_ok_absurd hDec)
   · exact False.elim (Hydra.WP.EIO.throw_ok_absurd hDec)
   · exact False.elim (Hydra.WP.EIO.throw_ok_absurd hDec)
-  · dsimp only at hDec
-    obtain ⟨n1, _, hS, r1⟩ := Hydra.WP.EIO.bind_ok hDec; obtain ⟨hN1, rfl⟩ := parseOrdinal_ok hS
-    obtain ⟨snap, _, hT, r2⟩ := Hydra.WP.EIO.bind_ok r1; obtain ⟨_, rfl⟩ := parseHex_ok hT
-    obtain ⟨bytes, w3, hP, r3⟩ := Hydra.WP.EIO.bind_ok r2
-    split at r3
-    · rename_i hguard; obtain ⟨hc, rfl⟩ := Hydra.WP.EIO.pure_ok r3; cases hc
+  · apply Triple.of_ok hDec; dsimp only; unfold parseOrdinal parseHex Hydra.Sql.decodeBlobIO; vcgen
+    · cases ‹Journal.BlobChunkResult.chunk _ = Journal.BlobChunkResult.chunk c›
+      have hfits := ‹(_ && _ && Hydra.Evaluator.PostgresJournal.Protected.fits _ offset maxChunkBytes _) = true›
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hfits
+      have hsz := ‹s.toNat? = some _›
       obtain ⟨binding, reports, served, count, cap, sizeEq, content⟩ := row a text w s tok pay hChk hRead eqFields
-      have eqSz : n1 = binding.size := Option.some.inj (hN1.symm.trans sizeEq)
-      have eqBytes := content w bytes w3 hP
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at hguard
-      have hfits : Hydra.Evaluator.PostgresJournal.Protected.fits n1 offset maxChunkBytes bytes = true := hguard.2
+      have eqSz := Option.some.inj (hsz.symm.trans sizeEq)
+      have eqBytes := content w _ w (by unfold Returns parseHex Hydra.Sql.decodeBlobIO; rw [‹Hydra.Sql.decodeBlob pay = some _›]; exact EIO.pure_eq _ w)
       unfold Hydra.Evaluator.PostgresJournal.Protected.fits at hfits; simp only [decide_eq_true_eq] at hfits
-      have hle : offset ≤ 1073741823 := Nat.le_trans (eqSz ▸ hfits.1) cap; have wire : maxChunkBytes ≤ 1073741823 := by decide
+      have hle : offset ≤ 1073741823 := Nat.le_trans (eqSz ▸ hfits.2.1) cap; have wire : maxChunkBytes ≤ 1073741823 := by decide
       exact ⟨binding, reports, served, count, eqSz, by rw [eqBytes, Nat.min_eq_left hle, Nat.min_eq_left wire]⟩
-    · obtain ⟨_, _, hThrow, _⟩ := Hydra.WP.EIO.bind_ok r3; exact False.elim (Hydra.WP.EIO.throw_ok_absurd hThrow)
   · exact False.elim (Hydra.WP.EIO.throw_ok_absurd hDec)
 
 /-- A protected Begin fixes the source of every successful reply, independently of the snapshot token. -/
@@ -182,7 +159,8 @@ public theorem readPage {endpoint : Endpoint} {deadline ordinal clientBudget ser
   obtain ⟨fixed, prior, closed⟩ := writes.prefix served; change binding = source at fixed; subst binding
   have unsealed : outcome = none := by cases eq : outcome with | none => rfl | some val => cases (closed val eq).2
   refine ⟨same, cf, sf, unsealed, ⟨reports, served, prior, count⟩, ?_⟩
-  rw [hEcho, page] at openOk; exact Fallback.terminal_linked valid started exhausted missing code (TerminalRange.first_status small termUnary (by simp [nf]; exact openOk))
+  rw [hEcho, page] at openOk
+  exact Fallback.terminal_linked valid started exhausted missing code (TerminalRange.first_status small termUnary (by rw [ite_eq_left (by rw [nf]; decide)]; exact openOk))
 
 end Hydra.Evaluator.Grpc.OpenSource.Postgres
 end

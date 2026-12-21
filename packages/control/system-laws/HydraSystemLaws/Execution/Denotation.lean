@@ -57,14 +57,14 @@ public import HydraEvaluationLaws.MembershipHistory
 public import HydraAuthorityLaws.Execution.ObservationKeys
 public import HydraCompletionLaws.Execution.Persistence
 public import HydraSystemLaws.Execution.DatabaseFailover
-public import HydraMeteringLaws.PhaseEnvelope
+public import HydraMeteringLaws.EvaluationCost
 public import HydraPlacement.Model
 public import HydraPlacementLaws.Execution.PlacementAuthority
 public import HydraAuthorityLaws.Execution.PrefixService
 public import HydraEvaluationLaws.Prelaunch
 public import HydraAuthority.PreparedPlacement
 public import HydraAuthority.ProposalRetirement
-public import HydraMeteringLaws.ProviderUsage
+public import HydraMeteringLaws.UsageWindow
 public import HydraStoreApi.Publication
 public import HydraStoreLaws.Execution.PublicationCompletion
 public import HydraStoreLaws.Execution.PublicationRetention
@@ -98,9 +98,6 @@ public import HydraAuthorityLaws.Execution.StandingObligation
 public import HydraAuthorityLaws.Execution.StandingPolicy
 public import HydraEvaluationLaws.Execution.StandingRelease
 public import HydraStoreLaws.Execution.StoreObservation
-public import HydraMeteringLaws.UsageHistory
-public import HydraMeteringLaws.UsageRefresh
-public import HydraMeteringLaws.UsageWindow
 public import HydraAuthority.WorkerExecution
 public import HydraAuthority.WorkerRecovery
 

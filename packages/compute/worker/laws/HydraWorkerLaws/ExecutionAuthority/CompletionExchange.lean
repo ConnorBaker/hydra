@@ -63,21 +63,19 @@ public theorem failed_proposal {h : DispatchHandle} {err : IO.Error}
   refine ⟨seen, reply, u, v, obs, found, classified, ?_⟩
   have called := guard _ uses
   simp only [Route.execution, and_self, ↓reduceIte] at called
-  rcases EIO.bind_error called with error | ⟨answer, _, sent, rejected⟩
-  · exact ⟨(error_cut (q := (route, .resolve h decision)) error).1, .inl error⟩
-  · have mismatch : Command.accepts (.resolve h decision) answer = false ∧
-        call route (.resolve h decision) v = .ok answer d := by
-      cases answer with
-      | resolve _ => exact False.elim (EIO.pure_error_absurd rejected)
-      | _ =>
-        obtain ⟨_, hw⟩ := EIO.throw_error_iff.mp rejected
-        subst hw
-        exact ⟨rfl, sent⟩
-    refine ⟨?_, .inr ⟨answer, mismatch.2, mismatch.1⟩⟩
-    intro t reply delivered
-    obtain ⟨returned, accepted⟩ := exchange_iff.mp delivered
-    cases sent.symm.trans returned
-    exact Bool.false_ne_true (mismatch.1.symm.trans accepted)
+  change id _
+  apply Triple.of_error called
+  set_option experimental.vcgen true in vcgen
+  · subst_vars
+    cases ‹Reply› with
+    | resolve _ => simp_all
+    | _ =>
+      have hsent : call route (Command.resolve h decision) v = .ok _ _ := ‹_›
+      refine ⟨fun _ _ dec => ?_, .inr ⟨_, hsent, rfl⟩⟩
+      obtain ⟨returned, accepted⟩ := exchange_iff.mp dec
+      cases hsent.symm.trans returned
+      simp [Command.accepts] at accepted
+  · subst_vars; exact ⟨(error_cut (q := (route, .resolve h decision)) ‹_›).1, .inl ‹_›⟩
 
 /-- The full request at the named authority. Neither the caller's IO
 tokens nor the route string alone identify the effect in the ledger.
@@ -154,17 +152,14 @@ public theorem committed
     before.authority h.key = .pending (some h.dispatch.assignment) ∧
       after.authority h.key = .terminal h.dispatch.assignment decision := by
   unfold GrantRecovery.State.resolve at effect
-  split at effect
-  · cases effect
-  split at effect
-  case isFalse => cases effect
+  split at effect; · cases effect
+  split at effect; case isFalse => cases effect
   have active := (Authorized.State.resolve_commits_iff before.authority h.key
     h.dispatch.assignment decision).mp (congrArg Prod.fst effect)
-  refine ⟨active, ?_⟩
-  rw [← show ({ before with authority :=
-    (before.authority.resolve h.key h.dispatch.assignment decision).2 } : Ledger) =
-    after from congrArg Prod.snd effect]
-  simp [Authorized.State.resolve, active]
+  have eq : ({ before with authority :=
+      (before.authority.resolve h.key h.dispatch.assignment decision).2 } : Ledger) = after :=
+    congrArg Prod.snd effect
+  exact ⟨active, by rw [← eq]; simp [Authorized.State.resolve, active]⟩
 
 /-- Interpret a server-side return even if transport drops its receipt.
 A claimed journal entry and the guard effect must belong to this route's
@@ -192,15 +187,12 @@ public theorem hidden_commit
     cut.pendingDispatch h.key = none ∧
     ∀ other, cut.resolve h.key h.dispatch.claimant h.dispatch.assignment other =
       (if other = decision then .alreadyCommitted else .conflict, cut) := by
-  have pairedServer : Delivered (serve route observe server direct) x y
-      (route, .resolve h decision) (.resolve .committed) := exchange_iff.mpr ⟨served, rfl⟩
-  obtain ⟨_, scope, who, i, v, p, pinned, read, held, applied⟩ := served_resolve pairedServer
+  obtain ⟨_, scope, who, i, v, p, pinned, read, held, applied⟩ :=
+    served_resolve (exchange_iff.mpr ⟨served, rfl⟩)
   have installed := effect i v p pinned read held applied
   have facts := committed (h := h) installed
-  have issued := GrantRecovery.State.issued_of_record reachable stored
-  obtain ⟨s, _, _, original, path⟩ := issued
-  have exactHandle : s.pendingDispatch h.key = some h.dispatch := by
-    rw [identity]; exact original
+  obtain ⟨s, _, _, original, path⟩ := GrantRecovery.State.issued_of_record reachable stored
+  have exactHandle : s.pendingDispatch h.key = some h.dispatch := identity ▸ original
   have update : Steps before after := by
     rw [← show (before.resolve h.key h.dispatch.claimant h.dispatch.assignment decision).2 =
       after from congrArg Prod.snd installed]
@@ -208,17 +200,15 @@ public theorem hidden_commit
   have final := (Worker.Report.keep facts.2 later).1
   have winner := Worker.Report.original exactHandle (path.trans (update.trans later))
     (by simp [final, Authorized.Entry.assignment])
-  refine ⟨who, scope, ?_, cut.lookupGrantReceipt_recorded _ _ _ _
-    (GrantRecovery.State.records_survive_steps (update.trans later) stored), final, ?_, ?_⟩
-  · obtain ⟨pending, latest, expected, record⟩ := GrantRecovery.State.pending_iff_record.mp exactHandle
-    have same := CompletionHistory.same_latest path (k := h.key) (by
-      simp [Authorized.State.assignmentCount, pending, facts.1])
-    exact GrantRecovery.State.pending_iff_record.mpr ⟨facts.1, same.trans latest, expected,
-      GrantRecovery.State.records_survive_steps path record⟩
-  · simp [GrantRecovery.State.pendingDispatch, final]
-  · intro other
-    unfold Worker.Report.winner at winner
-    simp [GrantRecovery.State.resolve, final, winner, Authorized.State.resolve]
+  obtain ⟨pending, latest, expected, record⟩ := GrantRecovery.State.pending_iff_record.mp exactHandle
+  have same := CompletionHistory.same_latest path (k := h.key)
+    (by simp [Authorized.State.assignmentCount, pending, facts.1])
+  refine ⟨who, scope, GrantRecovery.State.pending_iff_record.mpr ⟨facts.1, same.trans latest, expected,
+    GrantRecovery.State.records_survive_steps path record⟩, cut.lookupGrantReceipt_recorded _ _ _ _
+    (GrantRecovery.State.records_survive_steps (update.trans later) stored), final,
+    by simp [GrantRecovery.State.pendingDispatch, final], fun other => ?_⟩
+  unfold Worker.Report.winner at winner
+  simp [GrantRecovery.State.resolve, final, winner, Authorized.State.resolve]
 
 open Hydra.Protocol.CompletionRecovery
 
@@ -251,18 +241,11 @@ public theorem recover_after_cut {first last : Ledger}
   have equal : last.authority.history.read h.key = .terminal decision := by
     simp [History.read, Authorized.State.history, atRead, Authorized.Entry.observe]
   have value : answer = .terminal decision := observed.symm.trans equal
-  refine ⟨?_, by rwa [← value], ?_⟩
-  · refine ⟨Hydra.Controller.WorkerDispatch.observed h, ?_, ?_⟩
-    · apply (recover_iff ..).mpr
-      refine ⟨h.dispatch.assignment, ?_, ?_⟩
-      · rwa [← retained, reflects]
-      · exact ((observed_eq ..).mp rfl).trans identity
-    · exact (observed_eq ..).mp rfl
-  · intro wake
-    obtain ⟨final, trace, cell, done⟩ := readTrace last.authority.history h.key wake
-    rw [equal] at trace cell
-    rw [value]
-    exact ⟨final, trace, cell, done⟩
+  refine ⟨⟨Hydra.Controller.WorkerDispatch.observed h, (recover_iff ..).mpr ⟨h.dispatch.assignment,
+    by rwa [← retained, reflects], ((observed_eq ..).mp rfl).trans identity⟩, (observed_eq ..).mp rfl⟩,
+    by rwa [← value], fun wake => ?_⟩
+  obtain ⟨final, trace, cell, done⟩ := readTrace last.authority.history h.key wake
+  rw [equal] at trace cell; rw [value]; exact ⟨final, trace, cell, done⟩
 
 /-- A shared order of observations, allowing arbitrarily many intervening
 ledger steps and cuts at which the decision projection does not change. -/
@@ -290,8 +273,7 @@ private theorem poll_answer {w : Waiter} {time start finish : Nat} {key : Key}
     answer = .observed (.terminal decision) := by
   obtain ⟨_, _, _, i, _, since, _, _, read, rfl⟩ := linked start finish answer later issued got
   have kept := (Worker.Report.keep terminal (timeline.ordered time i (later.le.trans since))).1
-  rw [← read]
-  simp [Authorized.State.read, Authorized.State.history, History.read, kept, Authorized.Entry.observe]
+  simp [← read, Authorized.State.read, Authorized.State.history, History.read, kept, Authorized.Entry.observe]
 
 /-- With a retrying reader and a responsive service, even a hidden
 commit eventually reaches the reader. Hints may be absent or repeated.
@@ -310,12 +292,12 @@ public theorem eventual_response {w : Waiter} {time : Nat} {key : Key}
   obtain ⟨connected, later⟩ := max_le_iff.mp large
   by_cases prior : ∃ finish < n, ∃ outcome, w.Received time finish outcome
   · obtain ⟨finish, _, _, start, after, sent, ordered, got⟩ := prior
-    have correct := poll_answer terminal linked after sent got
-    exact ⟨finish, start, after, sent, ordered, got.trans (congrArg (fun r => some (finish, r)) correct)⟩
+    exact ⟨finish, start, after, sent, ordered, got.trans (congrArg (fun r => some (finish, r))
+      (poll_answer terminal linked after sent got))⟩
   · have sent := poll n later (.inl ready) prior
     obtain ⟨finish, ordered, _, got⟩ := service n sent (live n connected)
-    have correct := poll_answer terminal linked later sent got
-    exact ⟨finish, n, later, sent, ordered, got.trans (congrArg (fun r => some (finish, r)) correct)⟩
+    exact ⟨finish, n, later, sent, ordered, got.trans (congrArg (fun r => some (finish, r))
+      (poll_answer terminal linked later sent got))⟩
 
 /-- A live controller observes the authority and then advances any grant
 through the supplied client. The adapter must authenticate its route.
@@ -346,26 +328,20 @@ public theorem eventual_dispatch
       ∃ grant mid result stop, current (stores n) h.key (start n) = .ok (some grant) mid ∧
         grant.handle = h ∧ Sent (clients n) h .bind (.binding result) mid stop := by
   intro bound
-  obtain ⟨a, up⟩ := live
-  obtain ⟨b, pending⟩ := stable
+  obtain ⟨a, up⟩ := live; obtain ⟨b, pending⟩ := stable
   obtain ⟨n, large, visit⟩ := retry (max bound (max a b))
-  obtain ⟨later, rest⟩ := max_le_iff.mp large
-  obtain ⟨connected, still⟩ := max_le_iff.mp rest
+  obtain ⟨later, rest⟩ := max_le_iff.mp large; obtain ⟨connected, still⟩ := max_le_iff.mp rest
   obtain ⟨dispatch, charged⟩ := pending n still
   obtain ⟨reply, mid, lookup, advance⟩ := service n visit (up n connected)
   have same := reflects n visit reply mid lookup
-  simp [dispatch, Option.filter, charged] at same
-  subst reply
+  simp [dispatch, Option.filter, charged] at same; subst reply
   let grant := Hydra.Controller.WorkerDispatch.observed h
   have handle : grant.handle = h := (observed_eq ..).mp rfl
-  have now := (current_iff (s := start n) (t := mid) (stores n) h.key grant).mpr
-    ⟨h.dispatch, lookup, handle⟩
-  obtain ⟨progress, finish, done⟩ := advance grant now
+  have now := (current_iff (s := start n) (t := mid) (stores n) h.key grant).mpr ⟨h.dispatch, lookup, handle⟩
+  obtain ⟨_, finish, done⟩ := advance grant now
   unfold Client.advance at done
   obtain ⟨result, stop, first, _⟩ := ExceptT.bind_ok done
-  have sent := Hydra.Controller.WorkerDispatch.bound first
-  rw [handle] at sent
-  exact ⟨n, later, visit, grant, mid, result, stop, now, handle, sent⟩
+  exact ⟨n, later, visit, grant, mid, result, stop, now, handle, handle ▸ Hydra.Controller.WorkerDispatch.bound first⟩
 
 /-- A live lookup retry recovers the original handle after takeover
 or settlement without requiring current dispatch permission. -/
@@ -385,13 +361,11 @@ public theorem eventual_grant {stores : Nat → ReservedStore} {start : Nat → 
     ∀ bound, ∃ n ≥ bound, issued n ∧
       ∃ g finish, recover (stores n) proposal (start n) = .ok (.granted g) finish ∧ g.handle = h := by
   intro bound
-  obtain ⟨a, up⟩ := live
-  obtain ⟨n, large, visit⟩ := retry (max bound (max a time))
-  obtain ⟨later, rest⟩ := max_le_iff.mp large
-  obtain ⟨connected, since⟩ := max_le_iff.mp rest
+  obtain ⟨a, up⟩ := live; obtain ⟨n, large, visit⟩ := retry (max bound (max a time))
+  obtain ⟨later, rest⟩ := max_le_iff.mp large; obtain ⟨connected, since⟩ := max_le_iff.mp rest
   obtain ⟨i, _, finish, called, found, reflects⟩ := service n visit (up n connected)
-  have path := timeline.ordered time i (since.trans called)
-  have retained := GrantRecovery.State.lookupGrantReceipt_survives_steps path _ _ _ grant
+  have retained := GrantRecovery.State.lookupGrantReceipt_survives_steps
+    (timeline.ordered time i (since.trans called)) _ _ _ grant
   refine ⟨n, later, visit, Hydra.Controller.WorkerDispatch.observed h, finish, ?_, (observed_eq ..).mp rfl⟩
   exact (recover_iff ..).mpr ⟨h.dispatch.assignment, by rwa [← retained, reflects],
     ((observed_eq ..).mp rfl).trans identity⟩
@@ -403,15 +377,11 @@ public theorem no_new_decision
       (receipt, after))
     (other : receipt ≠ .committed) : after = before := by
   unfold GrantRecovery.State.resolve at effect
-  split at effect
-  · exact (congrArg Prod.snd effect).symm
-  split at effect
-  case isFalse => exact (congrArg Prod.snd effect).symm
+  split at effect; · exact (congrArg Prod.snd effect).symm
+  split at effect; case isFalse => exact (congrArg Prod.snd effect).symm
   simp only [Authorized.State.resolve] at effect
-  split at effect
-  all_goals
-    try split_ifs at effect
-    all_goals first | exact (congrArg Prod.snd effect).symm | exact (other (congrArg Prod.fst effect).symm).elim
+  split at effect <;> (try split_ifs at effect) <;>
+    first | exact (congrArg Prod.snd effect).symm | exact (other (congrArg Prod.fst effect).symm).elim
 
 /-- The old grant remains recoverable while a replacement is pending
 and again after it resolves. A stale receipt alone cannot distinguish

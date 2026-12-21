@@ -55,9 +55,10 @@ public theorem unobserved {response : _root_.Grpc.CallResult}
   unfold Refusal.RoundTrip at codec
   obtain ⟨⟨code, _, _⟩, _, _, _⟩ := response
   cases (status : code = .unavailable)
-  simp only [viaGrpc, BaseIO.bind_eq, EIO.toBaseIO_eq, Agent.Grpc.callVia, codec, ↓reduceIte]
-  rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr called])]
-  dsimp only; rw [ite_eq_right (by decide), EIO.pure_eq]; exact BaseIO.pure_eq _ _
+  apply Triple.BaseIO_of
+  unfold viaGrpc Agent.Grpc.callVia; dsimp only; rw [codec]; dsimp only
+  set_option experimental.vcgen true in vcgen <;> simp_all [Hydra.Controller.WorkerDispatch.failure]
+  all_goals exact absurd (by assumption : (_root_.Grpc.StatusCode.unavailable == _root_.Grpc.StatusCode.ok) = true) (by decide)
 
 /-- Before dispatch, neither the mounted handler nor recorder runs. -/
 public theorem before (server : _root_.Grpc.Server) (record : H2.StreamResponse → IO Unit)
@@ -92,11 +93,15 @@ public theorem after {server : _root_.Grpc.Server} {stream : UInt32} {wire : Byt
       l.runIn mode (encodeRequest ⟨h, .complete e⟩ scope) entered = .ok (body, status) exited ∧
       status.code = .ok ∧
       Accepts scope (.completion (.decided .committed)) ⟨h, .complete e⟩ body := by
-  unfold peer at served; simp only [↓reduceIte] at served
-  obtain ⟨res, u, ran, rest⟩ := EIO.bind_ok served
-  obtain ⟨_, _, recorded, ret⟩ := EIO.bind_ok rest
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok ret; cases heq
-  obtain ⟨ok, matchCodec⟩ := checked res u ran recorded
+  change id _
+  apply Triple.of_ok served
+  unfold peer
+  set_option experimental.vcgen true in vcgen
+  subst_vars
+  cases ‹Unit›
+  have ran : server.handlerFor none false stream headers wire true false s = .ok _ _ := ‹_›
+  have hrec : record _ _ = .ok () _ := ‹_›
+  obtain ⟨ok, matchCodec⟩ := checked _ _ ran hrec
   obtain ⟨_, output, status, entered, exited, _, _, decoded, original, good, encoded, _⟩ := mounted.callback path ran ok
   obtain ⟨rfl, recognized⟩ := matchCodec _ _ _ _ _ _ _ decoded original good encoded
   exact ⟨rfl, entered, exited, output, status, original, good, recognized⟩
@@ -162,7 +167,6 @@ public theorem recovered {store : Authority} {g : Grant}
     Paired.recovered_retry recovered reachable reflects uses codec first nonempty pinnedStore samePin rfl paired received aligned
   have checked := (answered_iff.mp (projected (.request ⟨g.handle, .complete e⟩))).2
   exact ⟨unobserved codec called unavailable, notPaired, lookupAgain, receipt, v, u, guard, done, read,
-    .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩
-      (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response reply ⟨received, checked.2⟩, rfl⟩ .refl)))⟩
+    caller_retry_witness ⟨received, checked.2⟩⟩
 
 end Hydra.Controller.WorkerDispatch.Client.Completion.Unavailable

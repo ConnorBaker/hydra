@@ -59,9 +59,7 @@ private def decodeRow (bytes : ByteArray) : Option Store.Realization.Activity :=
 /-- The explicit observed flag distinguishes an empty trace from absence.
 The generated nested message uses the library's repeated-field codec. -/
 def encodeReply (q : Query) (rows : Rows) : ByteArray :=
-  let items := rows.foldl (init := ByteArray.empty) fun acc row =>
-    Proto.Wire.encodeBytes acc 1 (encodeRow row)
-  ActivityReply.encode ⟨encodeRequest q, items, true⟩
+  ActivityReply.encode ⟨encodeRequest q, encodeRepeatedBytes rows encodeRow, true⟩
 
 /-- Check the wire budget before retaining an observation. Every valid
 scope has the same 64-byte width. The sizing value never leaves this check. -/
@@ -75,8 +73,7 @@ def candidate (bytes : ByteArray) : Option (Query × Rows) := do
   let wire ← (ActivityReply.decode bytes).toOption
   guard wire.observed
   let actual ← decodeRequest wire.query
-  let fields ← (Proto.Wire.decodeFields (Bytes.Slice.ofByteArray wire.rows)).toOption
-  let entries := Proto.Wire.fieldBytesMany fields 1
+  let entries ← (decodeRepeatedBytes wire.rows).toOption
   guard (entries.size ≤ 4096)
   let rows ← entries.mapM decodeRow
   guard (encodeReply actual rows == bytes)

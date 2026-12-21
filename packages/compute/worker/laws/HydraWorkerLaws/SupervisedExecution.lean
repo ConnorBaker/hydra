@@ -83,10 +83,8 @@ public theorem check_exact {expected : Binding Operation Claimant Descriptor}
     {receipt : Quiescence} (accepted : check expected closed joined = some receipt) :
     closed.binding = expected ∧ joined.binding = expected ∧ joined.fence = closed.reference ∧
       receipt = ⟨expected.identity, joined.reference⟩ := by
-  unfold check at accepted
-  split at accepted
-  · rename_i exactBinding
-    exact ⟨exactBinding.1, exactBinding.2.1, exactBinding.2.2.1, (Option.some.inj accepted).symm⟩
+  unfold check at accepted; split at accepted
+  · rename_i exactBinding; exact ⟨exactBinding.1, exactBinding.2.1, exactBinding.2.2.1, (Option.some.inj accepted).symm⟩
   · contradiction
 
 /-- Under the provider's interpretation of the matched observations, the
@@ -103,10 +101,8 @@ public theorem checked_quiet_at_effect {Physical : Type*}
       (history observedAt).outstanding = ∅)
     (later : observedAt ≤ effect) : (history effect).outstanding = ∅ := by
   obtain ⟨exactFence, exactJoin, sameFence, _⟩ := check_exact accepted
-  have quiet : Set.univ ∩ (history observedAt).outstanding = ∅ := by
-    simp [drained exactJoin sameFence]
-  simpa using Hydra.WorkerRecovery.RoutedQuiescence.quiet_persists
-    history Set.univ (fenced exactFence) quiet later
+  simpa using Hydra.WorkerRecovery.RoutedQuiescence.quiet_persists history Set.univ (fenced exactFence)
+    (by simp [drained exactJoin sameFence]) later
 
 /-- Use the executor with the existing durable managed worker. A transport
 failure leaves quiescence unconfirmed. An acknowledged fence without a
@@ -144,23 +140,9 @@ public theorem Executor.observed {executor : Executor Operation Claimant Descrip
     (ok : executor.managed.quiesce identity handle a = .ok (some receipt) b) :
     identity = executor.managed.identity handle ∧
       executor.Observed ⟨identity, handle⟩ receipt a b := by
-  simp only [managed] at ok
-  split at ok
-  case isFalse => cases (EIO.pure_ok ok).1
-  rename_i same
-  obtain ⟨seen, u, closed, rest⟩ := EIO.bind_ok ok
-  cases seen with
-  | none => cases (EIO.pure_ok rest).1
-  | some fence =>
-    dsimp only at rest
-    split at rest
-    case isFalse => cases (EIO.pure_ok rest).1
-    obtain ⟨reply, v, joined, last⟩ := EIO.bind_ok rest
-    cases reply with
-    | none => cases (EIO.pure_ok last).1
-    | some drain =>
-      obtain ⟨accepted, rfl⟩ := EIO.pure_ok last
-      exact ⟨same, fence, u, drain, closed, joined, accepted⟩
+  change id _; apply Triple.of_ok ok; simp only [Executor.managed]
+  set_option experimental.vcgen true in vcgen <;> simp_all
+  exact ⟨rfl, _, _, _, ‹_›, ‹_›, ‹_›⟩
 
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Agent.Recovery (Journal ManagedJournal)
@@ -202,7 +184,6 @@ public theorem Executor.confirmed {Decision : Type}
   refine ⟨v, phase, read, .inr ⟨permission, u, found, same.trans identity, ?_⟩⟩
   rcases result with retained | ⟨absent, a, receipt, b, c, retired, checked, exactId, written⟩
   · exact .inl retained
-  rw [supervised] at checked
-  exact .inr ⟨absent, a, receipt, b, c, retired, (observed checked).2, exactId, written⟩
+  rw [supervised] at checked; exact .inr ⟨absent, a, receipt, b, c, retired, (observed checked).2, exactId, written⟩
 
 end Hydra.Agent.SupervisedExecution

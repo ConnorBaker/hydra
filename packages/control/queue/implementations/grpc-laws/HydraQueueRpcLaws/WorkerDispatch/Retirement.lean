@@ -31,14 +31,15 @@ variable {h : DispatchHandle} {client : Client} {grant : Grant} {worker : Native
     {read : Key → IO (Evidenced.Observation ByteArray)} {nix : System.FilePath}
 
 
+section
+set_option experimental.vcgen true
+
 private theorem interpreted_reply_ok {α : Type} {x : IO α} {f : α → Reply} {a : α} {s t : World}
     (inj : Function.Injective f) (ok : (x >>= fun y => pure (f y)) s = .ok (f a) t) :
     x s = .ok a t := by
-  obtain ⟨_, _, called, ret⟩ := EIO.bind_ok ok
-  rw [EIO.pure_eq] at ret
-  obtain ⟨hf, rfl⟩ := EST.Out.ok.inj ret
-  cases inj hf
-  exact called
+  apply Triple.of_ok ok; vcgen; cases inj ‹_›; simp_all
+
+end
 
 /-- The native interpreter uses the same settlement call for this grant,
 preserving both worker IO boundaries. -/
@@ -114,14 +115,8 @@ variable {named : Named} {winner : Winner} {scope : String}
 private theorem ordinary_managed_ok {cmd : Command} {reply : Reply} (notObs : cmd ≠ .observe)
     (ok : Hydra.Agent.Grpc.managedControl named winner scope ⟨h, cmd⟩ s = .ok reply t) :
     Hydra.Agent.Grpc.ordinaryControl named ⟨h, cmd⟩ s = .ok reply t := by
-  unfold Hydra.Agent.Grpc.managedControl at ok
-  obtain ⟨_, _, served, ret⟩ := EIO.bind_ok ok
-  cases cmd <;> try (exfalso; exact notObs rfl)
-  all_goals
-    dsimp only at ret
-    rw [EIO.pure_eq] at ret
-    cases ret
-    exact served
+  set_option experimental.vcgen true in
+  exact Triple.of_ok ok (by unfold Hydra.Agent.Grpc.managedControl; cases cmd <;> vcgen <;> simp_all)
 
 private theorem confirm_managed {phase}
     (ok : Hydra.Agent.Grpc.managedControl named winner scope ⟨h, .confirmQuiescence⟩ s =

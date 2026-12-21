@@ -22,6 +22,9 @@ open Hydra.WP Std.WP
 
 variable {s t : World} {cache : Cache}
 
+section
+set_option experimental.vcgen true
+
 /-- A successful lookup returns the first exact dispatch and evidence
 match. An earlier match shadows every later one, even an empty trace. -/
 public theorem lookup_iff {h : DispatchHandle} {e : Evidence} {rows : Array Store.Realization.Activity} :
@@ -31,23 +34,21 @@ public theorem lookup_iff {h : DispatchHandle} {e : Evidence} {rows : Array Stor
   unfold Cache.lookup
   constructor
   · intro run
-    obtain ⟨entries, u, snap, returned⟩ := EIO.bind_ok run
-    obtain ⟨found, rfl⟩ := EIO.pure_ok returned
-    unfold ActivityCache.find at found
-    obtain ⟨⟨handle, evidence, result⟩, first, rfl⟩ := Option.map_eq_some_iff.mp found
-    obtain ⟨same, pre, post, rfl, earlier⟩ := List.find?_eq_some_iff_append.mp first
-    simp only [decide_eq_true_eq] at same
-    obtain ⟨rfl, rfl⟩ := same
-    exact ⟨pre, post, snap, by simpa only [Bool.not_eq_true', decide_eq_false_iff_not] using earlier⟩
+    apply Triple.of_ok run; vcgen; subst_vars
+    unfold ActivityCache.find at *
+    obtain ⟨⟨handle, evidence, result⟩, first, heq⟩ :=
+      Option.map_eq_some_iff.mp (by assumption : Option.map _ _ = some rows)
+    cases heq; obtain ⟨same, pre, post, rfl, earlier⟩ := List.find?_eq_some_iff_append.mp first
+    obtain ⟨rfl, rfl⟩ := decide_eq_true_eq.mp same
+    exact ⟨pre, post, ‹_›, by simpa only [Bool.not_eq_true', decide_eq_false_iff_not] using earlier⟩
   · rintro ⟨pre, post, snap, earlier⟩
-    rw [EIO.bind_of_ok _ snap]
-    have found : ActivityCache.find (pre ++ ⟨h, e, rows⟩ :: post) h e = some rows := by
-      unfold ActivityCache.find
-      refine Option.map_eq_some_iff.mpr ⟨⟨h, e, rows⟩, ?_, rfl⟩
-      exact List.find?_eq_some_iff_append.mpr
-        ⟨by simp, pre, post, rfl, by simpa only [Bool.not_eq_true', decide_eq_false_iff_not] using earlier⟩
-    rw [found]
-    exact EIO.pure_eq (some rows) t
+    apply Triple.ok_of
+    have found : ActivityCache.find (pre ++ ⟨h, e, rows⟩ :: post) h e = some rows :=
+      Option.map_eq_some_iff.mpr ⟨⟨h, e, rows⟩, List.find?_eq_some_iff_append.mpr
+        ⟨by simp, pre, post, rfl, by simpa only [Bool.not_eq_true', decide_eq_false_iff_not] using earlier⟩, rfl⟩
+    vcgen <;> simp_all
+
+end
 
 variable {q : Query} {rows : Rows} {bytes : ByteArray}
 
@@ -70,6 +71,9 @@ private theorem nonempty_scope {request : ByteArray} (ok : decodeRequest request
   intro h
   simp [ReservationScope.valid, h] at valid
 
+section
+set_option experimental.vcgen true
+
 private theorem client_ok {endpoint : Transport.Grpc.Endpoint} {deadline : Nat}
     (ok : client endpoint deadline q s = .ok (some rows) t) :
     ∃ before u reply v after,
@@ -77,21 +81,19 @@ private theorem client_ok {endpoint : Transport.Grpc.Endpoint} {deadline : Nat}
       fetch endpoint deadline (encodeRequest q) u = .ok reply v ∧
       candidate reply = some (q, rows) ∧
       (liftM IO.monoMsNow : IO Nat) v = .ok after t ∧ after < deadline := by
-  unfold client read at ok
-  obtain ⟨before, u, hFirst, ok⟩ := OptionT.bind_some ok
-  obtain ⟨_, _, g1, ok⟩ := OptionT.bind_some ok
-  obtain ⟨early, rfl⟩ := OptionT.guard_some g1
-  obtain ⟨answer, v, delivered, ok⟩ := OptionT.bind_some ok
-  obtain ⟨after, _, hLast, ok⟩ := OptionT.bind_some ok
-  obtain ⟨_, _, g2, ok⟩ := OptionT.bind_some ok
-  obtain ⟨timely, rfl⟩ := OptionT.guard_some g2
-  cases Option.some.inj (EIO.pure_ok ok).1; cases (EIO.pure_ok ok).2
-  obtain ⟨_ | reply, _, hRaw, heard⟩ := OptionT.bind_some delivered
+  unfold client read at ok; change id _; apply Triple.of_OptionT_some ok; vcgen
+  repeat cases ‹Unit›
+  simp only [OptionT.guard_some_iff, OptionT.lift_some_iff] at *; subst_vars
+  rename_i hread _ _ _ clk1 clk2 hlast hfirst
+  obtain ⟨hf1, hf2⟩ := hfirst; obtain ⟨hl1, hl2⟩ := hlast; cases hf2; cases hl2
+  dsimp only [OptionT.mk, OptionT.run] at hread
+  obtain ⟨_ | reply, _, hRaw, heard⟩ := OptionT.bind_some hread
   · cases (OptionT.pure_some heard).1
   obtain ⟨accepted, rfl⟩ := OptionT.pure_some heard
-  exact ⟨_, _, _, _, _, OptionT.lift_some hFirst, early,
-    EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok (OptionT.lift_some hRaw)),
-    decode_iff.mp accepted, OptionT.lift_some hLast, timely⟩
+  exact ⟨_, _, reply, _, _, clk1, hf1, EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok (OptionT.lift_some hRaw)),
+    decode_iff.mp accepted, clk2, hl1⟩
+
+end
 
 variable {identity : Option String} {authority : RouteAuthority} {allowed : String → Bool}
 
@@ -102,6 +104,34 @@ public def Answers (identity : Option String) (authority : RouteAuthority) (allo
     authority.claimant = q.handle.dispatch.claimant ∧ allowed q.handle.dispatch.descriptor = true ∧
     cache.lookup q.handle q.evidence u = .ok (some rows) t
 
+section
+set_option experimental.vcgen true
+
+private theorem handleAuthorized_ok {identity authority allowed q body} (cache : Cache) {s t : World}
+    (h : (handleAuthorized identity authority allowed cache.lookup q).run s = .ok (some body) t) :
+    ∃ history activation u items,
+      identity = some history ∧ authority.read s = .ok (history, activation) u ∧
+      ReservationScope.permitsWorker identity (some history) activation authority.claimant
+        q.handle.dispatch.claimant q.scope = true ∧
+      allowed q.handle.dispatch.descriptor = true ∧
+      cache.lookup q.handle q.evidence u = .ok (some items) t ∧
+      body = encodeReply q items ∧
+      items.all (fun row => row.provider.isNone && row.status.isNone &&
+        row.elapsedMs.isNone && row.observedElapsedMs.isNone && !row.subject.isEmpty) = true := by
+  change id _; apply Triple.of_OptionT_some h; unfold handleAuthorized; vcgen
+  all_goals try (exfalso; exact OptionT.fail_EIO_some_absurd ‹_›)
+  repeat cases ‹Unit›
+  simp only [OptionT.guard_some_iff, OptionT.lift_some_iff, EIO.lift_BaseIO_eq] at *
+  subst_vars; rename_i hlim henc hperm hraw hcall
+  simp only [EST.Out.ok.injEq] at hraw hcall; rw [← hperm.2] at hcall
+  cases hb1 : EIO.toBaseIO authority.read s; rw [hb1] at hraw
+  cases hb2 : EIO.toBaseIO (cache.lookup q.handle q.evidence) _; rw [hb2] at hcall
+  have hval := Bool.and_eq_true_iff.mp hperm.1
+  exact ⟨_, _, _, _, (ReservationScope.permitsWorker_iff.mp hval.1).1,
+    EIO.toBaseIO_eq_ok.mp (hb1 ▸ congrArg₂ ST.Out.mk hraw.1 hraw.2), hval.1, hval.2,
+    hlim.2 ▸ henc.2 ▸ EIO.toBaseIO_eq_ok.mp (hb2 ▸ congrArg₂ ST.Out.mk hcall.1 hcall.2),
+    rfl, (Bool.and_eq_true_iff.mp henc.1).2⟩
+
 private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
     (handled : handle identity authority allowed cache.lookup request s = .ok (bytes, status) t)
     (ok : status.code = .ok) :
@@ -109,45 +139,21 @@ private theorem handler_ok {request : ByteArray} {status : _root_.Grpc.Status}
       bytes = encodeReply q items ∧
       items.all (fun row => row.provider.isNone && row.status.isNone &&
         row.elapsedMs.isNone && row.observedElapsedMs.isNone && !row.subject.isEmpty) = true := by
-  unfold handle at handled
-  cases decoded : decodeRequest request <;> rw [decoded] at handled
+  unfold handle at handled; cases decoded : decodeRequest request <;> rw [decoded] at handled
   case none => cases (EIO.pure_ok handled).1; cases ok
-  rename_i q
-  obtain ⟨res, _, hAuth, rest⟩ := EIO.bind_ok handled
-  cases res with
-  | none => cases (EIO.pure_ok rest).1; cases ok
-  | some body =>
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok rest
-    cases heq
-    unfold handleAuthorized at hAuth
-    obtain ⟨out, _, hRaw, rest0⟩ := OptionT.bind_some hAuth
-    cases out with
-    | error => cases (OptionT.pure_some rest0).1
-    | ok state =>
-      obtain ⟨history, activation⟩ := state
-      obtain ⟨_, _, g1, rest1⟩ := OptionT.bind_some rest0
-      obtain ⟨valid, rfl⟩ := OptionT.guard_some g1
-      obtain ⟨permit, profile⟩ := Bool.and_eq_true_iff.mp valid
-      obtain ⟨pin, access⟩ := ReservationScope.permitsWorker_iff.mp permit
-      cases activation with
-      | none => exact absurd (by simpa [ReservationScope.permits] using access) (nonempty_scope decoded)
-      | some scope =>
-        obtain ⟨rfl, claimant⟩ := ReservationScope.permits_scoped_iff.mp access
-        obtain ⟨answer, _, hCall, tail⟩ := OptionT.bind_some rest1
-        cases answer with
-        | error => cases (OptionT.pure_some tail).1
-        | ok found =>
-          cases found with
-          | none => cases (EIO.pure_ok tail).1
-          | some items =>
-            obtain ⟨_, _, g2, tail⟩ := OptionT.bind_some tail
-            obtain ⟨encodable, rfl⟩ := OptionT.guard_some g2
-            obtain ⟨_, _, g3, tail⟩ := OptionT.bind_some tail
-            obtain ⟨_, rfl⟩ := OptionT.guard_some g3
-            obtain ⟨heq1, rfl⟩ := EIO.pure_ok tail
-            exact ⟨q, items, ⟨_, _, pin, EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok (OptionT.lift_some hRaw)),
-              claimant, profile, EIO.toBaseIO_eq_ok.mp (EIO.lift_BaseIO_ok (OptionT.lift_some hCall))⟩,
-              (Option.some.inj heq1).symm, (Bool.and_eq_true_iff.mp encodable).2⟩
+  rename_i q; obtain ⟨_ | body, _, hAuth, rest⟩ := EIO.bind_ok handled
+  · cases (EIO.pure_ok rest).1; cases ok
+  obtain ⟨heq, rfl⟩ := EIO.pure_ok rest; cases heq
+  obtain ⟨history, activation, u, items, pin, hraw, permit, profile, hcall, rfl, valid⟩ :=
+    handleAuthorized_ok cache hAuth
+  have access := (ReservationScope.permitsWorker_iff.mp permit).2
+  cases activation with
+  | none => exact absurd (by simpa [ReservationScope.permits] using access) (nonempty_scope decoded)
+  | some _ =>
+    obtain ⟨rfl, claimant⟩ := ReservationScope.permits_scoped_iff.mp access
+    exact ⟨q, items, ⟨_, _, pin, hraw, claimant, profile, hcall⟩, rfl, valid⟩
+
+end
 
 /-- The reply codec preserves the fields carried by the protocol on a
 successful decode. Unsupported metadata is excluded by the handler. -/
@@ -194,12 +200,11 @@ public theorem delivered_iff {heard : Query} :
         candidate bytes = some (q, rows) := by
   classical
   constructor
-  · intro ok
-    obtain ⟨_, _, same, answer, checked⟩ := JointObservation.exchange_iff.mp (ok (.request q))
+  · intro ok; obtain ⟨_, _, same, answer, checked⟩ := JointObservation.exchange_iff.mp (ok (.request q))
     exact ⟨same, answer, decode_iff.mp (of_decide_eq_true checked)⟩
   · rintro ⟨rfl, answer, checked⟩ old
-    exact JointObservation.exchange_iff.mpr ⟨rfl, rfl, rfl, answer, by
-      unfold checks; exact decide_eq_true (decode_iff.mpr checked)⟩
+    exact JointObservation.exchange_iff.mpr ⟨rfl, rfl, rfl, answer,
+      by unfold checks; exact decide_eq_true (decode_iff.mpr checked)⟩
 
 /-- An optional list actually accepted within the deadline has a projected
 exchange for that very list at the paired worker. -/
@@ -216,7 +221,6 @@ public theorem attributed {endpoint : Transport.Grpc.Endpoint} {deadline : Nat}
   obtain ⟨_, handled, status⟩ := paired _ _ _ _ reply first call last
   obtain ⟨sent, items, answer, rfl, valid⟩ := handler_ok handled status
   obtain ⟨rfl, rfl⟩ := codec sent items valid accepted
-  exact ⟨_, _, _, _, _, first, early, call, last, timely,
-    delivered_iff.mpr ⟨rfl, answer, accepted⟩⟩
+  exact ⟨_, _, _, _, _, first, early, call, last, timely, delivered_iff.mpr ⟨rfl, answer, accepted⟩⟩
 
 end Hydra.Agent.Grpc.Activities.Exchange

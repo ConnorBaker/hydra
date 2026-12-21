@@ -65,26 +65,11 @@ private theorem loop {β : Type} {l : Lean.Loop} {body : Unit → β → IO (For
 
 variable {reconstructionBytes : Nat} {result : BytesResult} {echo : Option String}
 
-private theorem readerT_exceptT_bind_read {ρ ε α : Type} (env : ρ) (k : ρ → ReaderT ρ (ExceptT ε IO) α) :
-    ReaderT.run (do let e ← read; k e) env = ReaderT.run (k env) env :=
-  pure_bind (m := IO) (α := Except ε ρ) (β := Except ε α) (Except.ok env)
-    (ExceptT.bindCont (ε := ε) (m := IO) (α := ρ) (β := α) fun e =>
-      ExceptT.run (ε := ε) (m := IO) (α := α) (ReaderT.run (k e) env))
-
-private theorem readM_lift_bind {α β : Type} (act : IO α) (k : α → ReadM β) (env : ReadEnv) :
-    ((liftM (m := IO) act : ReadM α) >>= k).run env =
-      ExceptT.mk (ε := ReadError) (m := IO) (α := β)
-        (act >>= fun a => ExceptT.run (ε := ReadError) (m := IO) (α := β) (ReaderT.run (k a) env)) :=
-  have h1 : Functor.map (f := IO) (Except.ok (ε := ReadError)) act =
-      act >>= fun a => Pure.pure (f := IO) (Except.ok a) :=
-    map_eq_pure_bind Except.ok act
-  have h2 : (act >>= fun a => Pure.pure (f := IO) (Except.ok a)) >>=
-      ExceptT.bindCont (ε := ReadError) (m := IO) (α := α) (β := β)
-        (fun a => ExceptT.run (ε := ReadError) (m := IO) (α := β) (ReaderT.run (k a) env)) =
-      act >>= fun a => ExceptT.run (ε := ReadError) (m := IO) (α := β) (ReaderT.run (k a) env) := by
-    rw [bind_assoc]
-    simp only [pure_bind, ExceptT.bindCont]
-  Eq.trans (congrArg (· >>= _) h1) h2
+private theorem readM_lift_bind {ρ ε α β : Type} (act : IO α) (k : α → ReaderT ρ (ExceptT ε IO) β) (env : ρ) :
+    ((liftM (m := IO) act : ReaderT ρ (ExceptT ε IO) α) >>= k).run env =
+      ExceptT.mk (ε := ε) (m := IO) (α := β) (act >>= fun a => ExceptT.run (ReaderT.run (k a) env)) := by
+  change ((ExceptT.lift act : ExceptT ε IO α) >>= fun a => (k a).run env).run = _
+  rw [Hydra.WP.ExceptT.run_bind]; change (Except.ok <$> act >>= _) = _; rw [map_eq_pure_bind, bind_assoc]; simp only [pure_bind, ExceptT.run]; rfl
 
 private theorem recovered {reply : Except ReadError (Option String × BytesResult)}
     (valid : 0 < limit ∧ limit ≤ maxPageReports)
@@ -111,11 +96,11 @@ private theorem recovered {reply : Except ReadError (Option String × BytesResul
     rw [Hydra.WP.EIO.bind_of_ok _ read]; simp only [eq, ↓reduceIte, lt_self_iff_false]
     rcases pull with ⟨val, rfl, reports⟩ | ⟨w, status, refused, route⟩
     · refine (Hydra.WP.EIO.bind_of_ok _ ?_).trans (Hydra.WP.Triple.ok_of (by vcgen))
-      unfold readPageFallbackM; rw [readerT_exceptT_bind_read, readM_lift_bind]
+      unfold readPageFallbackM; rw [Hydra.WP.ReaderT.run_read_bind, readM_lift_bind]
       refine (Hydra.WP.EIO.bind_of_ok _ reports).trans ?_
       change Pure.pure (f := IO) (Except.ok val) v = .ok (Except.ok val) v; exact Hydra.WP.Triple.ok_of (by vcgen)
     refine (Hydra.WP.EIO.bind_of_ok _ ?_).trans (Hydra.WP.Triple.ok_of (by vcgen))
-    unfold readPageFallbackM; rw [readerT_exceptT_bind_read, readM_lift_bind]
+    unfold readPageFallbackM; rw [Hydra.WP.ReaderT.run_read_bind, readM_lift_bind]
     refine (Hydra.WP.EIO.bind_of_ok _ refused).trans ?_
     rcases route with ⟨code, records⟩ | ⟨code, terminal⟩
     · simp only [code, beq_self_eq_true, Bool.true_and, ↓reduceIte]; exact records
@@ -172,6 +157,70 @@ private theorem selected_ok
     rw [JournalAuthority.Box.get_wrap]; apply Hydra.WP.Triple.ok_of; unfold readOrThrow; vcgen
     all_goals (rw [accepted] at *; simp_all)
 
+private theorem run_const_mk {ρ ε α : Type} (env : ρ) (act : IO (Except ε α)) :
+    (ReaderT.run (fun _ : ρ => ExceptT.mk act) env).run = act := rfl
+
+private theorem pullM_congr {ε : Type} {r : ReportRanges.Request} {fuel : Nat}
+    {f g : Nat → IO (Except ε ReportRanges.Fragment)} {err : String → ε}
+    (h : f = g) : ReportRanges.pullM r fuel f err = ReportRanges.pullM r fuel g err := h ▸ rfl
+
+private theorem bind_congr_fst {m : Type → Type} [Bind m] {α β : Type} {x y : m α} {k : α → m β}
+    (h : x = y) : (x >>= k) = (y >>= k) := h ▸ rfl
+
+private theorem retry_congr {authority : Option JournalAuthority.Id}
+    {f g : Nat → IO (Except ReadError ReportRanges.Fragment)} {offset : Nat}
+    (h : f = g) : retryRange authority f offset = retryRange authority g offset := h ▸ rfl
+
+private theorem client_callback_eq (endpoint : Endpoint) (deadline : Nat) (attempt : Journal.Attempt) (start : Nat)
+    (authority : Option JournalAuthority.Id) (reconstructionBytes : Nat) :
+    (fun off =>
+      (do
+        let (echo, payload) ← callBlobM attempt (.report start) off reconstructionBytes
+        let .report chunk := payload | throw (ReadError.invalidReply "unexpected blob payload kind")
+        return ⟨echo, chunk⟩ : ReadM ReportRanges.Fragment).run ⟨endpoint, deadline, authority⟩) =
+    (fun off =>
+      ExceptT.run ((callBlobM attempt (.report start) off reconstructionBytes).run ⟨endpoint, deadline, authority⟩) >>=
+        ExceptT.bindCont (ε := ReadError) (m := IO) (β := ReportRanges.Fragment) fun p =>
+          match p.2 with
+          | .report chunk => (pure ⟨p.1, chunk⟩ : ExceptT ReadError IO ReportRanges.Fragment)
+          | _ => throw (ReadError.invalidReply "unexpected blob payload kind")) := by
+  funext off
+  change ExceptT.run (ReaderT.run _ _) = _
+  rw [Hydra.WP.ReaderT.run_bind, Hydra.WP.ExceptT.run_bind]
+  refine congrArg (Bind.bind (ExceptT.run ((callBlobM attempt (.report start) off reconstructionBytes).run
+    ⟨endpoint, deadline, authority⟩))) ?_
+  funext x
+  cases x with
+  | error => rfl
+  | ok p => dsimp only [ExceptT.bindCont]; cases p.2 <;> rfl
+
+private theorem readRanges_eq_pullM (endpoint : Endpoint) (deadline : Nat) (attempt : Journal.Attempt) (start : Nat)
+    (authority : Option JournalAuthority.Id) (reconstructionBytes : Nat) :
+    readRanges endpoint deadline attempt start authority reconstructionBytes =
+      ReportRanges.pullM (request authority attempt start) (fuel reconstructionBytes)
+        (fun offset => Except.mapError (fun e => (offset, e)) <$>
+          retryRange authority (fun off =>
+            ExceptT.run ((callBlobM attempt (.report start) off reconstructionBytes).run ⟨endpoint, deadline, authority⟩) >>=
+              ExceptT.bindCont (ε := ReadError) (m := IO) (β := ReportRanges.Fragment) fun p =>
+                match p.2 with
+                | .report chunk => (pure ⟨p.1, chunk⟩ : ExceptT ReadError IO ReportRanges.Fragment)
+                | _ => throw (ReadError.invalidReply "unexpected blob payload kind")) offset)
+        (fun msg => (0, ReadError.invalidReply msg)) := by
+  unfold readRanges readRangesM; rw [Hydra.WP.ReaderT.run_read_bind]
+  conv_lhs => dsimp only []; rw [run_const_mk]
+  unfold request fuel
+  apply pullM_congr
+  funext offset; rw [map_eq_pure_bind]
+  apply bind_congr_fst; apply retry_congr; funext off
+  change ExceptT.run (ReaderT.run _ _) = _
+  rw [Hydra.WP.ReaderT.run_bind, Hydra.WP.ExceptT.run_bind]
+  refine congrArg (Bind.bind (ExceptT.run ((callBlobM attempt (.report start) off reconstructionBytes).run
+    ⟨endpoint, deadline, authority⟩))) ?_
+  funext x
+  cases x with
+  | error => rfl
+  | ok p => dsimp only [ExceptT.bindCont]; cases p.2 <;> rfl
+
 /-- The actual page reader returns the reconstructed result. For a
 qualified route, acceptance of the echo follows from the pull itself. -/
 public theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
@@ -182,13 +231,15 @@ public theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
       (retryRange authority read) ReadError.invalidReply) u (.ok (echo, result)) v) :
     (selected endpoint authority reconstructionBytes).readPage attempt start limit s = .ok result v := by
   obtain ⟨_, _, _, _, _, _, _, identity, _⟩ := ReportRanges.pull_trace pull
-  rw [identity] at pull; unfold UsesClient at client; subst read
+  rw [identity] at pull; unfold UsesClient at client
+  rw [client, client_callback_eq endpoint deadline attempt start authority reconstructionBytes] at pull
   have pulled : Returns (readRanges endpoint deadline attempt start authority reconstructionBytes) u
       (.ok ((request authority attempt start).authority, result)) v := by
-    change (ExceptT.run ((readRangesM attempt start reconstructionBytes).run ⟨endpoint, deadline, authority⟩)) u = _
-    unfold readRangesM; rw [readerT_exceptT_bind_read]; dsimp only [ReaderT.run, ExceptT.run, ExceptT.mk, request]
-    exact ReportRanges.pull_mapError (fun offset (e : ReadError) => (offset, e))
+    have hp := ReportRanges.pull_mapError (fun offset (e : ReadError) => (offset, e))
       (fun msg => (0, ReadError.invalidReply msg)) pull
+    unfold Returns at hp ⊢
+    rw [readRanges_eq_pullM endpoint deadline attempt start authority reconstructionBytes]
+    exact hp
   exact selected_ok (result := result) (authority := authority)
     (recovered valid budget trace (.inl ⟨_, rfl, pulled⟩))
 
@@ -266,14 +317,15 @@ public theorem outcome_interrupted {id : JournalAuthority.Id} {w x y : World}
       .error (match failure with | .transport cause => cause | other => IO.userError other.message) v := by
   have records : Returns (readRecord endpoint deadline attempt start (some id) reconstructionBytes status)
       w (.error failure) v := by
-    unfold readRecord readRecordM; rw [readerT_exceptT_bind_read]
-    dsimp only [ReaderT.run, ExceptT.run, liftReadIO, ExceptT.mk]
-    refine (Hydra.WP.EIO.bind_of_ok _ binding).trans ?_
-    refine (Hydra.WP.EIO.bind_of_ok _ row).trans ?_
+    have hl : ∀ {α β : Type} (act : IO (Except ReadError α)) (k : α → ReadM β) (env : ReadEnv),
+        (liftReadIO act >>= k).run env = act >>= ExceptT.bindCont fun x => (k x).run env := fun _ _ _ => rfl
+    unfold Returns readRecord readRecordM; rw [Hydra.WP.ReaderT.run_read_bind]; dsimp only
+    rw [hl]; refine (Hydra.WP.EIO.bind_of_ok _ binding).trans ?_; dsimp only [ExceptT.bindCont]
+    rw [hl]; refine (Hydra.WP.EIO.bind_of_ok _ row).trans ?_
     have absent : first.initial.isNone = false := by simpa using sealed
-    simp only [absent, Bool.false_eq_true, ↓reduceIte]
-    refine (Hydra.WP.EIO.bind_of_ok _ cut).trans ?_
-    dsimp only [ExceptT.bindCont]; exact Hydra.WP.Triple.ok_of (by vcgen)
+    simp only [absent, Bool.false_eq_true, ↓reduceIte]; dsimp only [ExceptT.bindCont]
+    rw [hl]; refine (Hydra.WP.EIO.bind_of_ok _ cut).trans ?_
+    simp [ExceptT.bindCont]; exact Hydra.WP.EIO.pure_eq _ _
   have returned := selected_error (recovered valid budget trace (.inr ⟨w, status, refused, .inl ⟨code, records⟩⟩))
   cases failure <;> exact returned
 

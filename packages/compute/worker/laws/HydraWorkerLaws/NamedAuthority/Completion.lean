@@ -57,11 +57,10 @@ public theorem complete_resolve {classify : Except IO.Error Output → IO (Optio
     ∃ u, call route (.resolve h decision) u = .ok (.resolve receipt) t := by
   obtain ⟨_, _, _, u, _, _, _, _, guard⟩ := Worker.complete_proposed completed
   have called := guard.call_at uses
-  simp only [Route.execution, and_self, ↓reduceIte] at called
-  obtain ⟨reply, _, ran, ret⟩ := EIO.bind_ok called
-  cases reply <;> try exact absurd (EIO.throw_ok_absurd ret) False.elim
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
-  cases heq
-  exact ⟨_, ran⟩
+  change id _
+  apply Triple.of_ok called
+  simp only [Route.execution, and_self, ↓reduceIte]
+  set_option experimental.vcgen true in (vcgen; simp_all)
+  exact ⟨_, ‹_›⟩
 
 end Hydra.Agent.NamedAuthority

@@ -52,29 +52,20 @@ private theorem inv_spec {PlannerError : Type}
       | some compare => offers.snapshot.validate incumbent = .ok () ∧
           ∃ advice t', compare offers incumbent u = .ok advice t' ∧
           advice.result.1 = plan := by
-  unfold invoke at invoked
-  obtain ⟨ans, u, hreq, hrest⟩ := Hydra.WP.ExceptT.bind_ok invoked
-  have hplan := Hydra.WP.ExceptT.lift_ok_iff.mp hreq
-  cases ans with
-  | error =>
-    obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok hrest
-    cases (EIO.pure_ok (show (pure (Except.error _) : IO _) u = _ from hthrow)).1
-  | ok val =>
-    obtain ⟨incumbent, _, hval, hrest⟩ := Hydra.WP.ExceptT.bind_ok hrest
-    obtain ⟨hinc, rfl⟩ := EIO.pure_ok hval
-    cases hinc
-    cases refiner with
-    | none => obtain ⟨hpair, _⟩ := EIO.pure_ok hrest; cases hpair; exact ⟨_, u, hplan, rfl⟩
-    | some compare =>
-      dsimp only at hrest
-      cases hcheck : offers.snapshot.validate _ <;> rw [hcheck] at hrest
-      · obtain ⟨_, _, hthrow, _⟩ := Hydra.WP.ExceptT.bind_ok hrest
-        cases (EIO.pure_ok (show (pure (Except.error _) : IO _) u = _ from hthrow)).1
-      · dsimp only at hrest
-        obtain ⟨advice, t', hcmp, hret⟩ := Hydra.WP.ExceptT.bind_ok hrest
-        obtain ⟨hres, _⟩ := EIO.pure_ok hret
-        exact ⟨_, u, hplan, hcheck, advice, t', Hydra.WP.ExceptT.lift_ok_iff.mp hcmp,
-          congrArg Prod.fst (Except.ok.inj hres)⟩
+  apply Triple.of_ExceptT_ok invoked
+  unfold invoke
+  vcgen
+  all_goals subst_vars
+  · refine ⟨_, _, ExceptT.lift_ok_iff.mp ‹(ExceptT.lift (planner offers.snapshot)).run _ = _›, ?_,
+      _, _, ‹_ = EST.Out.ok _ _›, congrArg Prod.fst ‹_ = (plan, effect)›⟩
+    cases hv : offers.snapshot.validate _ with
+    | ok => rfl
+    | error e => exact absurd hv (‹∀ reason : String, _ = Except.error reason → False› e)
+  · cases ‹(_, none) = (plan, effect)›
+    have hp := ExceptT.lift_ok_iff.mp ‹(ExceptT.lift (planner offers.snapshot)).run _ = _›
+    cases ‹Option (OfferedRefinement OperationId Claimant Descriptor)›
+    · exact ⟨_, _, hp, rfl⟩
+    · exact absurd rfl (‹∀ c : OfferedRefinement _ _ _, some _ = some c → False› _)
 
 /-- Each hard offer in reply order retained its original local call. -/
 @[expose] public def Bound (offers : Offers OperationId Claimant Descriptor) (result : Snapshot.Plan)
@@ -147,23 +138,20 @@ public theorem candidates_bound {watch : Option (Observer OperationId Claimant D
         recover offers (.ok reply) = .ok calls := by
       apply Triple.of_BaseIO hcand
       unfold candidates
-      cases watch with
-      | none =>
-        simp only [Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
-        vcgen
-        · exact ⟨_, _, by assumption, by assumption⟩
-        · simp_all [Except.mapError, Except.bind, Bind.bind, Except.map]
-      | some observer =>
-        simp only [Option.isSome_some, ↓reduceIte]
-        vcgen
-        · cases hm : IO.monoMsNow s with
-          | mk _ u =>
-            dsimp only [first]
-            rw [hm]
-            dsimp only
-            simp_all only [ST.Out.mk.injEq]
-            exact ⟨_, _, by assumption, by assumption⟩
-        · simp_all [Except.mapError, Except.bind, Bind.bind, Except.map]
+      clear ok
+      vcgen
+      all_goals subst_vars
+      all_goals
+        try
+          dsimp only [reply, interpreted, Bind.bind, Except.bind, Except.mapError, Except.map] at *
+          cases ‹_ = Except.ok calls›
+      all_goals
+        dsimp only [first]
+        split <;> first
+          | contradiction
+          | ((try rw [‹IO.monoMsNow _ = _›]);
+             exact ⟨_, _, ‹invoke offers planner refiner _ = EST.Out.ok _ _›,
+               by simpa [recover, Except.mapError, Except.bind, Bind.bind, Except.map] using ‹_ = Except.ok calls›⟩)
     obtain ⟨reply, t, invoked, got⟩ := hstep
     cases reply with
     | error =>

@@ -31,7 +31,7 @@ import all HydraDeliveryFiles.NamedDelivery.Files
 import all HydraDelivery.NamedDelivery.Issue
 import all HydraDelivery.NamedDelivery
 import all HydraStoreApi.NamedReceipt.Report
-import all HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
+import all HydraStoreNixLaws.NamedReceipt
 import all HydraStore.NamedReceipt
 import all HydraDeliveryNix.Store.NamedReceipt.Receiver
 import all HydraDeliveryRpc.NamedDelivery.Grpc

@@ -2,14 +2,15 @@ module
 
 public import HydraNixApi.Nix.Path
 public import HydraStore.ArtifactTransfer
+public import HydraStore.VerifiedTransfer
 public import HydraStoreLaws.Availability
-public import HydraStoreNixLaws.PublicationEvidence.Capture
+public import HydraStoreNixLaws.PublicationEvidence
 import all HydraStore.ArtifactTransfer
 import all HydraNix.Nix
 public import HydraFoundationProof.WP
 
-/-! Relate the receipt for an independently identified artifact to the
-two Nix observations and the copy request between them. -/
+/-! Relate the receipt for an independently identified artifact or verified output
+transfer to the two Nix observations and the copy request between them. -/
 
 namespace Hydra.Store.VerifiedTransfer
 
@@ -35,6 +36,28 @@ public theorem ArtifactReceipt.usable {root : Artifact} (receipt : ArtifactRecei
   have sameRoots : {artifact | artifact ∈ receipt.destination.roots} = ({root} : Set Artifact) := by
     ext artifact; simp [receipt.destinationRoots]
   exact sameRoots ▸ receipt.destination.usable coherent
+
+private def Receipt.artifact {bundle : Realization.Bundle} {name : String} {root : Artifact}
+    (receipt : Receipt bundle name root) : ArtifactReceipt root :=
+  ⟨receipt.origin, receipt.destination, receipt.originRoots, receipt.destinationRoots, receipt.exactMetadata⟩
+
+/-- The completed transfer preserves the origin metadata binding at every
+address in the confirmed destination table. -/
+public theorem Receipt.metadata_eq {bundle : Realization.Bundle} {name : String}
+    {root : Artifact} (receipt : Receipt bundle name root) (address : String) :
+    receipt.origin.table[address]? = receipt.destination.table[address]? :=
+  receipt.artifact.metadata_eq address
+
+/-- The named output has a usable exact closure in a destination view that
+coherently interprets the post-transfer observation. Retention adds a
+separate guarantee at later observations. -/
+public theorem Receipt.confirms {bundle : Realization.Bundle} {name : String}
+    {root : Artifact} (receipt : Receipt bundle name root)
+    {declared : Artifact → Set String} {resolution : String → Option Artifact}
+    {accepted : Set Artifact} (coherent : Coherent receipt.destination.table declared resolution accepted) :
+    bundle.output? name = some root.path ∧
+      AddressedClosure.usable declared resolution accepted {root} :=
+  ⟨receipt.reported, receipt.artifact.usable coherent⟩
 
 section
 set_option experimental.vcgen true
@@ -99,7 +122,8 @@ public theorem copyArtifact_copy_error {captured : PublicationEvidence.Receipt} 
     copyArtifact nix origin originScope destination destinationScope root expected s = .error error t := by
   unfold copyArtifact transferCaptured
   rw [ite_eq_left (beq_iff_eq.mpr same)]; dsimp only
-  rw [EIO.bind_of_ok _ first]; simp only [matched, ↓reduceIte]
+  rw [EIO.bind_of_ok _ first]
+  simp only [matched, ↓reduceIte]
   exact EIO.bind_of_error _ failed
 
 end Hydra.Store.VerifiedTransfer
@@ -149,16 +173,14 @@ public theorem closures_eq_iff {α : Type*} (left right : α → α → Prop) :
     (∀ roots, referenceClosure left roots = referenceClosure right roots) ↔
       left ≤ Relation.ReflTransGen right ∧ right ≤ Relation.ReflTransGen left := by
   have forward {r p : α → α → Prop} (h : ∀ roots, referenceClosure r roots = referenceClosure p roots) :
-      r ≤ Relation.ReflTransGen p := by
-    intro x y step
-    have reaches : y ∈ referenceClosure p {x} := h {x} ▸ (mem_referenceClosure ..).mpr ⟨x, rfl, .single step⟩
-    obtain ⟨z, same, path⟩ := (mem_referenceClosure ..).mp reaches
+      r ≤ Relation.ReflTransGen p := fun x y step => by
+    obtain ⟨_, same, path⟩ := (mem_referenceClosure ..).mp
+      (h {x} ▸ (mem_referenceClosure ..).mpr ⟨x, rfl, .single step⟩)
     exact (Set.mem_singleton_iff.mp same) ▸ path
   have back {r p : α → α → Prop} (h : r ≤ Relation.ReflTransGen p) (roots : Set α) :
-      referenceClosure r roots ⊆ referenceClosure p roots := by
-    intro y reaches
-    obtain ⟨x, root, path⟩ := (mem_referenceClosure ..).mp reaches
-    exact (mem_referenceClosure ..).mpr ⟨x, root, Relation.ReflTransGen.lift' (p := p) id h x y path⟩
+      referenceClosure r roots ⊆ referenceClosure p roots := fun _ reaches =>
+    let ⟨x, root, path⟩ := (mem_referenceClosure ..).mp reaches
+    (mem_referenceClosure ..).mpr ⟨x, root, Relation.ReflTransGen.lift' (p := p) id h _ _ path⟩
   exact ⟨fun h => ⟨forward h, forward (fun roots => (h roots).symm)⟩,
     fun h roots => Set.Subset.antisymm (back h.1 roots) (back h.2 roots)⟩
 
@@ -168,7 +190,7 @@ public theorem closure_of_rows {α : Type*} {rows edge : α → α → Prop} {ro
     (checked : ∀ x ∈ referenceClosure rows roots, ∀ y, rows x y ↔ edge x y) :
     referenceClosure rows roots = referenceClosure edge roots := by
   apply Set.Subset.antisymm
-  · intro y member
+  · intro _ member
     obtain ⟨x, included, path⟩ := (mem_referenceClosure ..).mp member
     refine (mem_referenceClosure ..).mpr ⟨x, included, ?_⟩
     clear member
@@ -176,11 +198,10 @@ public theorem closure_of_rows {α : Type*} {rows edge : α → α → Prop} {ro
     | refl => exact .refl
     | @tail parent _ prior step ih =>
       exact ih.tail ((checked parent ((mem_referenceClosure ..).mpr ⟨x, included, prior⟩) _).mp step)
-  · apply (usable_iff ..).mp
-    refine (usable_iff_exists_closed_subset ..).mpr ⟨_, fun x hx => (mem_referenceClosure ..).mpr ⟨x, hx, .refl⟩,
-      Set.Subset.rfl, fun x y hx step => ?_⟩
+  · refine (usable_iff ..).mp ((usable_iff_exists_closed_subset ..).mpr
+      ⟨_, fun x hx => (mem_referenceClosure ..).mpr ⟨x, hx, .refl⟩, Set.Subset.rfl, fun _ y hx step => ?_⟩)
     obtain ⟨root, member, path⟩ := (mem_referenceClosure ..).mp hx
-    exact (mem_referenceClosure ..).mpr ⟨root, member, path.tail ((checked x hx y).mpr step)⟩
+    exact (mem_referenceClosure ..).mpr ⟨root, member, path.tail ((checked _ hx y).mpr step)⟩
 
 /-- The direct answers on a single store view. Restrict calls to the
 lexical store roots accepted by the path parser. The deployment identifies

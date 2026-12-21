@@ -9,8 +9,7 @@ public import HydraPlacementRpcLaws.Grpc.Upload.Lifetime
 public import HydraPlacementRpcLaws.Grpc.Upload.Read
 public import HydraPlacementRpcLaws.Grpc.Upload.Delivery
 public import HydraPlacementRpcLaws.Grpc.Upload.History
-public import HydraPlacementLaws.Protocol.PlacementUpload.Global
-public import HydraPlacementLaws.Protocol.PlacementUpload.Session
+public import HydraPlacementLaws.Protocol.PlacementUpload
 public import HydraFoundationProof.WP
 public import HydraFoundationProof.Mutex
 import HydraFoundation.Hex
@@ -19,8 +18,7 @@ import HydraTransportLaws.Proto.Size
 import Std.Data.HashMap.Lemmas
 import all HydraPlacement.Snapshot
 import all HydraPlacement.Upload
-import all HydraPlacementLaws.Protocol.PlacementUpload.Session
-import all HydraPlacementLaws.Protocol.PlacementUpload.Global
+import all HydraPlacementLaws.Protocol.PlacementUpload
 import all HydraPlacementRpc.Envelope
 import all HydraPlacementRpc.Grpc
 import all HydraPlacementRpc.RemotePlanner

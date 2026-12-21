@@ -109,8 +109,7 @@ public theorem start_claim {route : Route} {source : ClaimSource} {handle : Disp
     ∃ u v, Delivered call u v (route, source.command handle) (.claim .acquired) ∧
       worker.Handoff handle s u v t := by
   obtain ⟨journal, ordinary⟩ := uses
-  obtain ⟨u, v, acquired, post⟩ :=
-    Worker.start_handoff ok (by simp [Worker.Journaled, journal])
+  obtain ⟨u, v, acquired, post⟩ := Worker.start_handoff ok (by simp [Worker.Journaled, journal])
   simp [Worker.Acquired, ordinary, journal] at acquired
   exact ⟨u, v, (claim_iff route handle _ source).mp acquired, post⟩
 
@@ -167,13 +166,10 @@ public theorem served_claim {route submitted : Route} {observe : IO (String × O
       (match source with
        | .direct => direct.journal.claim handle.key handle.dispatch
        | .bound i => direct.claimAt i handle.key handle.dispatch) u = .ok result t := by
-  have ok := (exchange_iff.mp delivered).1
-  cases source <;> (
-    apply Triple.of_ok ok
-    unfold serve ClaimSource.command Command.handle?
-    vcgen
-    all_goals simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.claim.injEq] at *
-    all_goals grind)
+  cases source <;>
+    { apply Triple.of_ok (exchange_iff.mp delivered).1; unfold serve ClaimSource.command Command.handle?; vcgen
+      all_goals simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.claim.injEq] at *
+      all_goals grind }
 
 variable {route submitted : Route} {observe : IO (String × Option String)}
   {ledger : ReservedStore} {direct : Agent.Recovery.DirectJournal} {handle : DispatchHandle}
@@ -189,11 +185,8 @@ public theorem served_resolve {decision : Outcome} {result : Authorized.ResolveR
       (p = .claimed ∨ p = .retiredClaimed) ∧
       ledger.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision v =
         .ok result t := by
-  apply Triple.of_ok (exchange_iff.mp delivered).1
-  unfold serve Command.handle? checkAttempt
-  vcgen
-  all_goals simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.resolve.injEq] at *
-  all_goals grind
+  apply Triple.of_ok (exchange_iff.mp delivered).1; unfold serve Command.handle? checkAttempt; vcgen
+  all_goals (simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.resolve.injEq] at *; grind)
 
 /-- A release can also follow unused retirement. For a used permission,
 whole-attempt quiescence remains the caller's responsibility. -/
@@ -205,11 +198,8 @@ public theorem served_release {result : Bool}
       direct.journal.read handle.key handle.dispatch u = .ok p v ∧
       (p = .claimed ∨ p = .retiredClaimed ∨ p = .retiredUnused) ∧
       ledger.release handle.key handle.dispatch.assignment v = .ok result t := by
-  apply Triple.of_ok (exchange_iff.mp delivered).1
-  unfold serve Command.handle? checkAttempt
-  vcgen
-  all_goals simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.release.injEq] at *
-  all_goals grind
+  apply Triple.of_ok (exchange_iff.mp delivered).1; unfold serve Command.handle? checkAttempt; vcgen
+  all_goals (simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Reply.release.injEq] at *; grind)
 
 end
 

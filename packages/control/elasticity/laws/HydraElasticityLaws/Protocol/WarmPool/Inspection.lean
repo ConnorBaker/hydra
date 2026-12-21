@@ -1,10 +1,10 @@
 module
 
 public import HydraElasticity.WarmPool.Inspection
-public import HydraElasticityLaws.WarmPool.Pressure.Verified
+public import HydraElasticityLaws.WarmPool.Pressure
 public import HydraElasticitySession.Protocol.WarmPool
 import all HydraElasticity.WarmPool.Inspection
-import all HydraElasticityLaws.WarmPool.Pressure.Verified
+import all HydraElasticityLaws.WarmPool.Pressure
 import all HydraElasticity.WarmPool
 public import HydraFoundationProof.WP
 public import HydraElasticityLaws.Protocol.WarmPool
@@ -41,19 +41,8 @@ private theorem observed :
     observe read worker d s = match read worker.claimant s with
       | .ok view u => EST.Out.ok (some (view, matched d view)) u
       | .error _ u => EST.Out.ok none u := by
-  cases h : read worker.claimant s with
-  | ok view u =>
-    apply Triple.ok_of
-    unfold observe
-    vcgen
-    all_goals (rename_i h'; rw [h] at h'; cases h')
-    all_goals rfl
-  | error err u =>
-    apply Triple.ok_of
-    unfold observe
-    vcgen
-    all_goals (rename_i h'; rw [h] at h'; cases h')
-    rfl
+  cases h : read worker.claimant s <;>
+    (apply Triple.ok_of; unfold observe; vcgen <;> simp_all)
 
 end
 
@@ -83,13 +72,8 @@ public theorem provider_trace (ok : observe read worker d s = .ok (some (v, yes)
       (∃ final, network.MTr ⟨endpoint messages, store⟩ events final ∧
         ∀ role, final.net role = .nil) ↔ events = messages.map Message.label := by
   obtain ⟨called, compared⟩ := observed_iff.mp ok
-  refine ⟨called, compared, ?_⟩
-  intro store events messages
-  constructor
-  · rintro ⟨_, run, done⟩
-    exact completed_trace run done
-  · rintro rfl
-    exact trace messages store
+  exact ⟨called, compared, fun store events =>
+    ⟨fun ⟨_, run, done⟩ => completed_trace run done, fun h => h ▸ trace _ store⟩⟩
 
 /-- Under identical demand and view inputs, agreement plus an effective
 warm floor or charge characterizes the running branch. The controller

@@ -1,61 +1,27 @@
 module
 
 public import HydraPlanningLaws.Forecast.Locality.Grouped.Minimum
-public import HydraQueueNixLaws.Planning.WorkerLocality.Grouped.Cost
+public import HydraPlacementLaws.Planning.Binding
+public import HydraQueueNixLaws.Planning.WorkerLocality.Grouped
+public import HydraQueueNixLaws.Planning.WorkerLocality.Roster.Selection
 public import HydraQueueNix.Planning.WorkerLocality.Roster
+public import HydraFoundationProof.WP
 import all HydraQueue.Planning.WorkerLocality.Roster
 import all HydraQueueNix.Planning.WorkerLocality.Roster
+import all HydraQueueNix.Planning.WorkerLocality.Roster.Refine
 import all HydraQueueNix.Planning.WorkerLocality
+import all HydraQueueNixLaws.Planning.WorkerLocality.Roster.Selection
 import all HydraPlanningLaws.Forecast.Locality.Grouped.Minimum
 import HydraPlanning.PhaseAdvice
-public import HydraFoundationProof.WP
+
+/-! Roster observation compatibility, timed readers, and bounded window execution laws. -/
 
 namespace Hydra.Controller.Planning.WorkerLocality.Roster
 
-open Hydra.Scheduler Locality.Grouped Snapshot
+open Hydra.Scheduler Hydra.Completion Locality.Grouped Snapshot
 open Hydra.Controller.DurableQueue.RealizationEligibility (Policy)
 open Hydra.Controller.Planning.WorkerLocality.Grouped (destination)
 open Hydra.WP Std.WP
-
-/-- Every accepted row is for this exact read and these ordered proposals. -/
-public theorem accepted {q : Request} (r : Accepted q) :
-    r.val.map Reply.item = q.items ∧ ∀ row ∈ r.val, row.scope = q.scope := by
-  have h := r.property
-  simp only [matchesRequest, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem,
-    decide_eq_true_eq] at h
-  exact ⟨h.1.1.2, h.1.2⟩
-
-variable {config : Config} {policy : Policy} {offers : Capture} {inc : Plan}
-  {invocation cut : String} {q : Request}
-
-/-- Preserve every captured coordinate including the resolved grant,
-provisioned scope and the hard snapshot of these offers. -/
-public theorem captured (made : request? config policy offers inc invocation cut = some q)
-    (r : Accepted q) :
-    q.scope = ⟨offers.snapshot, invocation, cut⟩ ∧
-    ∀ row ∈ r.val, row.scope = q.scope ∧ ∃ t : Target offers policy,
-      row.item = item t ∧ destination offers t.choice =
-        (row.item.grant.request.claimant, row.item.root) := by
-  obtain ⟨order, scope⟩ := accepted r
-  simp [request?, Option.bind_eq_some_iff] at made
-  obtain ⟨_, _, _, batch, _, _, rfl⟩ := made
-  refine ⟨rfl, ?_⟩
-  intro row hr
-  have mem : row.item ∈ batch.map item := by
-    rw [← show r.val.map Reply.item = batch.map item from order]
-    exact Array.mem_map.mpr ⟨row, hr, rfl⟩
-  obtain ⟨t, _, eq⟩ := Array.mem_map.mp mem
-  refine ⟨scope row hr, t, eq.symm, ?_⟩
-  rw [← eq, Grouped.destination_target, t.claimant]
-  rfl
-
-/-- The provider's physical premise. Each reply reports the complete
-missing set at one common observation and its exact NAR lengths. -/
-public def Agrees (r : Accepted q) (i : Inventory) : Prop :=
-  ∀ row ∈ r.val,
-    (row.missing.toList.map Prod.fst).toFinset =
-      i.missing row.item.grant.request.claimant row.item.root ∧
-    ∀ pair ∈ row.missing, pair.2 = i.size pair.1
 
 /-- Exactly when finite requirements per root and registration sets per
 receiver explain the reported gaps. The witnesses need not be the actual
@@ -73,95 +39,28 @@ public theorem compatible_iff (rows : Array Reply) :
     let seen := (rows.toList.flatMap names).toFinset
     let paths (f : Reply → Bool) := ((rows.toList.filter f).flatMap names).toFinset
     refine ⟨fun root => paths (·.item.root == root),
-      fun k => seen \ paths (·.item.grant.request.claimant == k), ?_⟩
-    intro row hr
+      fun k => seen \ paths (·.item.grant.request.claimant == k), fun row hr => ?_⟩
     ext p
     change p ∈ (names row).toFinset ↔ _
     simp only [paths, seen, List.mem_toFinset, List.mem_flatMap, List.mem_filter,
       Array.mem_toList_iff, beq_iff_eq, Finset.mem_sdiff]
-    constructor
-    · intro hp
-      exact ⟨⟨row, ⟨hr, rfl⟩, hp⟩, fun bad => bad.2 ⟨row, ⟨hr, rfl⟩, hp⟩⟩
-    · rintro ⟨⟨source, ⟨hs, same⟩, hp⟩, absent⟩
-      obtain ⟨other, ⟨ho, store⟩, missing⟩ := of_not_not fun no => absent ⟨⟨source, hs, hp⟩, no⟩
-      exact consistent row hr source hs same p hp ⟨other, ho, p, missing, store, rfl⟩
-  · rintro ⟨required, registered, agrees⟩ row hr source hs same p hp
-      ⟨other, ho, _, missing, store, rfl⟩
+    refine ⟨fun hp => ⟨⟨row, ⟨hr, rfl⟩, hp⟩, fun bad => bad.2 ⟨row, ⟨hr, rfl⟩, hp⟩⟩, ?_⟩
+    rintro ⟨⟨source, ⟨hs, same⟩, hp⟩, absent⟩
+    obtain ⟨other, ⟨ho, store⟩, missing⟩ := of_not_not fun no => absent ⟨⟨source, hs, hp⟩, no⟩
+    exact consistent row hr source hs same p hp ⟨other, ho, p, missing, store, rfl⟩
+  · rintro ⟨required, registered, agrees⟩ row hr source hs same p hp ⟨other, ho, _, missing, store, rfl⟩
     have mem (r : Reply) (h : r ∈ rows) (path : String) :
         path ∈ names r ↔ path ∈ required r.item.root ∧
           path ∉ registered r.item.grant.request.claimant := by
-      rw [← Finset.mem_sdiff, ← agrees r h, List.mem_toFinset]
-      rfl
+      rw [← Finset.mem_sdiff, ← agrees r h, List.mem_toFinset]; rfl
     rw [mem row hr, ← same, ← store]
     exact ⟨((mem source hs _).mp hp).1, ((mem other ho _).mp missing).2⟩
 
-private def paths (r : Accepted q) (k : UInt64) (root : String) : Option (Finset String) :=
-  (r.val.find? fun row =>
-    row.item.grant.request.claimant == k && row.item.root == root).map fun row =>
-      (row.missing.toList.map Prod.fst).toFinset
-
-private def size (r : Accepted q) (p : String) : Option Nat :=
-  ((r.val.flatMap Reply.missing).find? (·.1 == p)).map Prod.snd
-
-/-- Lower the checked rows to the bounded reference. Only a measured
-empty missing set can supply a zero-cost root. -/
-public def observation (offers : Capture) (r : Accepted q) : Locality.Grouped.Observation where
-  snapshotId := q.scope.snapshot.id
-  destination := destination offers
-  inventory := ⟨fun k root => (paths r k root).getD ∅, fun p => (size r p).getD 0⟩
-  measured k root := (paths r k root).isSome
-
-variable {r : Accepted q} {i : Inventory}
-
-private theorem paths_eq (h : Agrees r i) {k root ps} (hp : paths r k root = some ps) :
-    ps = i.missing k root := by
-  obtain ⟨row, found, rfl⟩ := Option.map_eq_some_iff.mp hp
-  have eq := Array.find?_some found
-  simp only [Bool.and_eq_true, beq_iff_eq] at eq
-  rw [← eq.1, ← eq.2]
-  exact (h row (Array.mem_of_find?_eq_some found)).1
-
-private theorem size_eq (h : Agrees r i) {p n} (e : size r p = some n) :
-    n = i.size p := by
-  obtain ⟨pair, found, rfl⟩ := Option.map_eq_some_iff.mp e
-  obtain ⟨row, hr, hm⟩ := Array.mem_flatMap.mp (Array.mem_of_find?_eq_some found)
-  have selected := Array.find?_some found
-  have eq : pair.1 = p := beq_iff_eq.mp selected
-  rw [← eq]
-  exact (h row hr).2 pair hm
-
-private theorem cost (h : Agrees r i) {p : Plan}
-    (hc : (observation offers r).covers p = true) :
-    (observation offers r).inventory.cost (destination offers) p =
-      i.cost (destination offers) p := by
-  simp only [Locality.Grouped.Observation.covers, observation, Array.all_eq_true_iff_forall_mem,
-    Bool.and_eq_true] at hc
-  have root (x : UInt64 × String)
-      (hx : x ∈ (p.selected.toList.map (destination offers)).toFinset) :
-      (observation offers r).inventory.missing x.1 x.2 = i.missing x.1 x.2 ∧
-      ∀ a ∈ i.missing x.1 x.2, (observation offers r).inventory.size a = i.size a := by
-    obtain ⟨s, hs, rfl⟩ := List.mem_map.mp (List.mem_toFinset.mp hx)
-    have hh := hc s (by simpa using hs)
-    obtain ⟨ps, hp⟩ := Option.isSome_iff_exists.mp hh.1.2
-    have eq := paths_eq h hp
-    constructor
-    · simp [observation, hp, eq]
-    · intro a ha
-      have pos := ((of_decide_eq_true hh.2) a (by simpa [hp, eq] using ha)).2
-      cases e : size r a with
-      | none => simp [e] at pos
-      | some n => simpa [observation, e] using size_eq h e
-  apply Finset.sum_congr
-  · apply Finset.biUnion_congr rfl
-    intro x hx
-    rw [(root x hx).1]
-  · intro x hx
-    obtain ⟨t, ht, hx⟩ := Finset.mem_biUnion.mp hx
-    obtain ⟨a, ha, rfl⟩ := Finset.mem_image.mp hx
-    exact (root t ht).2 a ha
-
 section
 set_option experimental.vcgen true
+
+variable {config : Config} {policy : Policy} {offers : Capture} {inc : Plan}
+  {invocation cut : String} {q : Request} {r : Accepted q}
 
 /-- A successful read came from this exact provider invocation in the
 given monotonic comparison window. A missing reply cannot supply rows. -/
@@ -223,7 +122,9 @@ end
 read. With a single inventory explaining every returned row, the winner
 passes the unchanged hard proposal check and reports the least joint cost
 for this ordered work. The caller still controls ties and admission. -/
-public theorem minimum_checked {answer : Minimum} {budget : Nat}
+public theorem minimum_checked {config : Config} {policy : Policy} {offers : Capture} {inc : Plan}
+    {invocation cut : String} {q : Request} {r : Accepted q} {i : Inventory}
+    {answer : Minimum} {budget : Nat}
     (made : request? config policy offers inc invocation cut = some q)
     (h : Agrees r i)
     (ok : minimum offers.snapshot (inc.selected.toList.map Selection.requestId)
@@ -242,5 +143,197 @@ public theorem minimum_checked {answer : Minimum} {budget : Nat}
   · intro p hp
     rw [← cost h (least p hp).1]
     exact (least p hp).2
+
+section Window
+
+variable {clock : IO Nat} {config : Config} {policy : Policy} {budget : Nat}
+  {acquire : Acquire} {lineage : Option LedgerLineage} {pool : String}
+  {planner : Snapshot → IO (Except String Plan)} {offers : Capture}
+  {inc result : Plan} {s t : World} {window : Window}
+
+/-- The provider returned the complete rows of this capture, in order.
+The last check inside the window succeeds after pricing. -/
+public def Priced (clock : IO Nat) (config : Config) (policy : Policy)
+    (offers : Capture) (inc result : Plan) (budget : Nat) (window : Window)
+    (opened deadline priced : Nat) (s t : World) : Prop :=
+  ∃ q, ∃ rows : Accepted q, ∃ before measured a b c d,
+    request? config policy offers inc window.invocation window.cut = some q ∧
+    clock s = .ok before a ∧ window.provider q deadline a = .ok (some rows.val) b ∧
+    clock b = .ok measured c ∧ selectPlan rows inc config.maxOffers budget = some result ∧
+    clock c = .ok priced d ∧ window.current d = .ok true t ∧
+    opened ≤ before ∧ before ≤ measured ∧ measured ≤ priced ∧ priced < deadline
+
+private theorem priced_ok {groups : Choices} {opened deadline priced : Nat}
+    (built : choices offers.snapshot inc config.maxOffers budget = some groups)
+    (done : priceWindow clock config policy offers inc groups window opened deadline s =
+      .ok (some (result, priced)) t) :
+    Priced clock config policy offers inc result budget window opened deadline priced s t := by
+  apply Triple.of_ok done
+  unfold priceWindow
+  set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  all_goals try grind
+  · rename_i q hMade u rows measured winner hChosen c hTick hFin _ hEq hRead hCur
+    cases hEq
+    obtain ⟨before, a, b, first, provided, last, lo, order, _⟩ := readTimed_some hRead
+    have same := congrArg Scope.snapshot (captured hMade rows).1
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hFin
+    refine ⟨q, rows, before, measured, a, b, u, c, hMade, first, provided, last, ?_,
+      hTick, hCur, lo, order, hFin⟩
+    unfold selectPlan
+    rw [show q.scope.snapshot = offers.snapshot from same, built]
+    exact hChosen
+
+/-- Cleanup is invoked on the state left by the body, including refusal
+and error. A cleanup error takes precedence over the body result. -/
+public theorem Window.use_eq {α : Type} (w : Window) (body : IO α) (s : World) :
+    w.use body s = match body s with
+      | .ok a u => match w.release u with
+        | .ok _ v => .ok a v
+        | .error e v => .error e v
+      | .error e u => match w.release u with
+        | .ok _ v => .error e v
+        | .error other v => .error other v := by
+  unfold Window.use
+  set_option experimental.vcgen true in
+  cases hb : body s <;> cases hr : w.release _ <;> dsimp only <;> rw [hr] <;>
+    first
+    | exact EIO.tryFinally_ok_of hb hr
+    | exact EIO.tryFinally_error_of hb hr
+    | (apply Triple.error_of; vcgen <;> simp_all)
+
+/-- A comparison that passed both ledger checks, released its acquired
+window and was still timely at the final clock reading. -/
+public def Compared (clock : IO Nat) (config : Config) (policy : Policy)
+    (budget : Nat) (acquire : Acquire) (authority : LedgerLineage)
+    (offers : Capture) (inc result : Plan) (s t : World) : Prop :=
+  ∃ start opened window priced closed a b c d e f g,
+    let deadline := start + config.timeoutMs
+    clock s = .ok start a ∧ authority.verify a = .ok () b ∧
+    inc.selected.size ≤ config.maxOffers ∧
+    preflight offers.snapshot inc config.maxOffers budget ∧
+    clock b = .ok opened c ∧ acquire deadline c = .ok (some window) d ∧
+    Priced clock config policy offers inc result budget window opened deadline priced d e ∧
+    window.release e = .ok () f ∧ authority.verify f = .ok () g ∧ clock g = .ok closed t ∧
+    start ≤ opened ∧ priced ≤ closed ∧ closed < deadline
+
+private theorem compared_ok {authority : LedgerLineage}
+    {advice : PhaseAdvice.Advice offers.snapshot inc}
+    (ok : compareWindow clock config policy budget acquire authority offers inc s = .ok advice t)
+    (changed : advice.result.1 ≠ inc) :
+    Compared clock config policy budget acquire authority offers inc advice.result.1 s t := by
+  have nonempty : inc.selected.isEmpty = false := by
+    by_contra! h
+    exact changed (by simp [PhaseAdvice.Advice.result, h])
+  apply Triple.of_ok ok
+  unfold compareWindow
+  set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  all_goals try exact False.elim (changed PhaseAdvice.Advice.unavailable_plan)
+  rename_i a hTick _ b hPin hLimit groups hBuilt c hBefore hTimely
+    d w f plan priced' _ g hVer _ hLast hFin hAcq hUse
+  obtain ⟨e, selected, released⟩ := EIO.tryFinally_ok hUse
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hTimely hFin
+  rw [PhaseAdvice.Advice.direct_result plan nonempty] at changed ⊢
+  split at changed <;> rename_i accepted
+  · rw [ite_eq_left accepted]
+    exact ⟨start, opened, w, priced', closed, a, b, c, d, e, f, g, hTick, hPin, hLimit,
+      by simp [preflight, hBuilt], hBefore, hAcq, priced_ok hBuilt selected,
+      released, hVer, hLast, hTimely.1, hFin⟩
+  · exact False.elim (changed rfl)
+
+private theorem selected_least {q : Request} (rows : Accepted q) {limit : Nat}
+    (unique : (q.scope.snapshot.requests.toList.map Snapshot.Request.id).Nodup)
+    (valid : q.scope.snapshot.validate inc = .ok ())
+    (selected : selectPlan rows inc limit budget = some result)
+    (value : Plan → Nat)
+    (prices : ∀ p, Eligible q.scope.snapshot (inc.selected.toList.map Selection.requestId) p →
+      planCost rows p = some (value p)) :
+    Eligible q.scope.snapshot (inc.selected.toList.map Selection.requestId) result ∧
+    (value result = value inc → result = inc) ∧
+    ∀ p, Eligible q.scope.snapshot (inc.selected.toList.map Selection.requestId) p →
+      value result ≤ value p := by
+  let work := inc.selected.toList.map Selection.requestId
+  have start : Eligible q.scope.snapshot work inc := ⟨rfl, valid⟩
+  have priced : ∀ p, Eligible q.scope.snapshot work p → price rows p = some (value p) := prices
+  obtain ⟨r, eq, ok, _, tie, optimal⟩ := sweep_minimum rows work value priced
+    (stream q.scope.snapshot work) (ordered _ _) inc start
+  unfold selectPlan at selected
+  obtain ⟨groups, built, chosen⟩ := Option.bind_eq_some_iff.mp selected
+  rw [groups_exact _ _ _ _ unique _ built, choose_eq, priced inc start] at chosen
+  change (do let best ← sweep rows (stream q.scope.snapshot work) (inc, value inc)
+             pure best.1) = some result at chosen
+  rw [eq] at chosen; cases chosen
+  refine ⟨ok, tie, fun p eligible => ?_⟩
+  obtain ⟨xs, mem, same⟩ := complete _ _ _ eligible
+  have bound := optimal xs mem
+  rw [same] at bound
+  exact bound eligible.2
+
+/-- The actual response determines an optimum for every common inventory
+explaining its rows. No separate reference run is needed. -/
+public theorem Priced.least {opened deadline priced : Nat}
+    (observed : Priced clock config policy offers inc result budget window opened deadline priced s t)
+    (unique : (offers.snapshot.requests.toList.map Snapshot.Request.id).Nodup)
+    (valid : offers.snapshot.validate inc = .ok ()) (changed : result ≠ inc) :
+    ∃ q, ∃ rows : Accepted q, ∃ before measured a b c,
+      request? config policy offers inc window.invocation window.cut = some q ∧
+      clock s = .ok before a ∧ window.provider q deadline a = .ok (some rows.val) b ∧
+      clock b = .ok measured c ∧ opened ≤ before ∧ before ≤ measured ∧ measured ≤ priced ∧
+      ∀ i, Agrees rows i →
+        let value := i.cost (destination offers)
+        planCost rows result = some (value result) ∧ value result < value inc ∧
+        ∀ p, Eligible offers.snapshot (inc.selected.toList.map Selection.requestId) p →
+          value result ≤ value p := by
+  obtain ⟨q, rows, before, measured, a, b, c, _, made, first, read, last, selected, _, _,
+    lo, orderedTime, hi, _⟩ := observed
+  refine ⟨q, rows, before, measured, a, b, c, made, first, read, last, lo, orderedTime, hi, ?_⟩
+  intro i h value
+  have hard : q.scope.snapshot = offers.snapshot := congrArg Scope.snapshot (captured made rows).1
+  have prices : ∀ p, Eligible offers.snapshot (inc.selected.toList.map Selection.requestId) p →
+      planCost rows p = some (value p) := fun _ hp => eligible_price made h unique hp
+  have best := selected_least rows (by rwa [hard]) (by rwa [hard]) selected value (by rwa [hard])
+  rw [hard] at best
+  exact ⟨prices result best.1, lt_of_le_of_ne (best.2.2 inc ⟨rfl, valid⟩)
+    (fun tie => changed (best.2.1 tie)), best.2.2⟩
+
+/-- Failure of the provider, recheck, cleanup or either ledger verification
+cannot explain a change of the incumbent. -/
+public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot inc}
+    (ok : refine clock config policy budget acquire lineage pool planner offers inc s = .ok advice t)
+    (changed : advice.result.1 ≠ inc) :
+    ∃ authority, lineage = some authority ∧
+      Compared clock config policy budget acquire authority offers inc advice.result.1 s t := by
+  apply Triple.of_ok ok
+  unfold refine attempt
+  set_option experimental.vcgen true in vcgen
+  all_goals subst_vars
+  all_goals try (exfalso; apply changed; simp_all [PhaseAdvice.Advice.result]; done)
+  exact ⟨_, rfl, compared_ok (by assumption) changed⟩
+
+/-- At the queue boundary every proposal retains its captured call. If the
+ordered placement differs, it came from one checked and released window. -/
+public theorem candidates_trace {watch : Option (Observer UInt64 UInt64 String String)}
+    {calls : Array (Hydra.GrantProposal.Call UInt64 UInt64 String)}
+    (ok : (candidates offers planner watch
+      (some (refine clock config policy budget acquire lineage pool planner)) s).val = .ok calls) :
+    let first := if watch.isSome then (IO.monoMsNow s).state else s
+    ∃ incumbent result u,
+      planner offers.snapshot first = .ok (.ok incumbent) u ∧
+      offers.snapshot.validate incumbent = .ok () ∧ offers.snapshot.validate result = .ok () ∧
+      Planning.Bound offers result calls ∧
+      (result = incumbent ∨ result ≠ incumbent ∧ ∃ authority t, lineage = some authority ∧
+        Compared clock config policy budget acquire authority offers incumbent result u t) := by
+  intro first
+  obtain ⟨incumbent, result, u, solved, valid, hard, bound, _, advice, _, compared, samePlan⟩ :=
+    candidates_bound ok
+  refine ⟨incumbent, result, u, solved, valid, hard, bound, ?_⟩
+  rw [← samePlan]
+  by_cases same : advice.result.1 = incumbent
+  · exact .inl same
+  obtain ⟨authority, pin, trace⟩ := refine_changed compared same
+  exact .inr ⟨same, authority, _, pin, trace⟩
+
+end Window
 
 end Hydra.Controller.Planning.WorkerLocality.Roster

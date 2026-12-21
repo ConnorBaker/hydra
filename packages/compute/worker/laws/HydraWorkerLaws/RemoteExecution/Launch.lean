@@ -78,57 +78,45 @@ variable {p bind journal registered} {s t u : Cut Context Physical} {r q : Physi
 
 public theorem Aligned.covers (ok : Aligned bind journal s) :
     ∀ r ∈ s.actual.outstanding, (s.ledger.phase (attempt (bind r))).outstanding := by
-  rintro r (h|h)
-  · exact Or.inl (ok.running r h)
-  · exact Or.inr (ok.pending r h)
+  rintro r (h | h) <;> [exact Or.inl (ok.running r h); exact Or.inr (ok.pending r h)]
 
 private theorem Move.classify (m : Move p bind journal registered s t)
     (h : r ∈ t.actual.outstanding) :
     r ∈ s.actual.outstanding ∨ Issued p bind journal registered s t r := by
-  obtain active|pending := h
+  obtain active | pending := h
   · by_cases old : r ∈ s.actual.live
     · exact .inl (.inl old)
     · exact .inl (.inr (m.start r active old).1)
   · by_cases old : r ∈ s.actual.permissions
     · exact .inl (.inr old)
-    · obtain ⟨_, fresh⟩ := m.issue
-      exact .inr (fresh r pending old).2
+    · exact .inr (m.issue.choose_spec r pending old).2
 
 private theorem Issued.separate (issued : Issued p bind journal registered s t r)
     (ok : Aligned bind journal s) (old : q ∈ s.actual.outstanding) :
     attempt (bind r) ≠ attempt (bind q) := by
   intro same
   have held : s.ledger.phase (attempt (bind r)) = .held := issued.allowed.1
-  rw [same] at held
   have h := ok.covers q old
-  simp [held, Phase.outstanding, Phase.live] at h
+  simp [← same, held, Phase.outstanding, Phase.live] at h
 
 /-- A new permission cannot collide with an earlier charge, even when
 the old route is being replaced in the same transition. -/
 public theorem Move.aligned (m : Move p bind journal registered s t)
     (ok : Aligned bind journal s) : Aligned bind journal t := by
-  constructor
-  · intro r hr q hq same
-    rcases m.classify hr with a|a <;> rcases m.classify hq with b|b
+  refine ⟨fun r hr q hq same => ?_, fun r hr => ?_, fun r hr => ?_, fun r hr => ?_⟩
+  · rcases m.classify hr with a | a <;> rcases m.classify hq with b | b
     · exact ok.distinct a b same
     · exact (b.separate ok a same.symm).elim
     · exact (a.separate ok b same).elim
     · obtain ⟨_, one⟩ := m.issue
       exact Option.some.inj ((one r a.right a.fresh).1.symm.trans (one q b.right b.fresh).1)
-  · intro r hr
-    rcases m.classify hr with a|a
-    · exact ok.bound r a
-    · exact a.recorded
-  · intro r hr
-    by_cases old : r ∈ s.actual.permissions
+  · rcases m.classify hr with a | a <;> [exact ok.bound r a; exact a.recorded]
+  · by_cases old : r ∈ s.actual.permissions
     · exact m.pending r old hr
-    · obtain ⟨_, one⟩ := m.issue
-      exact (one r hr old).2.pending
-  · intro r hr
-    by_cases old : r ∈ s.actual.live
+    · exact (m.issue.choose_spec r hr old).2.pending
+  · by_cases old : r ∈ s.actual.live
     · exact m.running r old hr
-    · rw [(m.start r hr old).2]
-      trivial
+    · rw [(m.start r hr old).2]; trivial
 
 variable (path : Relation.ReflTransGen (Move p bind journal registered) s t)
     (empty : s.actual.outstanding = ∅)
@@ -156,21 +144,15 @@ public theorem before_start (move : Move p bind journal registered t u)
     Guard p t.ledger (attempt (bind r)) .start ∧ r ∉ u.actual.permissions := by
   obtain ⟨right, active⟩ := move.start r started first
   have pending := (aligned path empty).1.pending r right
-  refine ⟨?_, Hydra.ExecutionAuthority.start_guarded p move.step _
-    (by simp [pending]) active, fun retained => ?_⟩
-  · clear pending started first active move
-    induction path with
-    | refl =>
-      have member : r ∈ s.actual.outstanding := .inr right
-      simp [empty] at member
-    | @tail a b prior m ih =>
-      by_cases old : r ∈ a.actual.permissions
-      · obtain ⟨a, b, prefixPath, issue, recorded, post⟩ := ih old
-        exact ⟨a, b, prefixPath, issue, recorded, post.tail m⟩
-      · obtain ⟨_, one⟩ := m.issue
-        exact ⟨_, _, prior, m, (one r right old).2, .refl⟩
-  · have remains := move.pending r right retained
-    simp [active] at remains
+  refine ⟨?_, Hydra.ExecutionAuthority.start_guarded p move.step _ (by simp [pending]) active,
+    fun retained => by have := move.pending r right retained; simp [active] at this⟩
+  clear pending started first active move
+  induction path with
+  | refl => have m : r ∈ s.actual.outstanding := .inr right; simp [empty] at m
+  | @tail a b prior m ih =>
+    by_cases old : r ∈ a.actual.permissions
+    · obtain ⟨a, b, p1, i1, rec1, p2⟩ := ih old; exact ⟨a, b, p1, i1, rec1, p2.tail m⟩
+    · exact ⟨_, _, prior, m, (m.issue.choose_spec r right old).2, .refl⟩
 
 /-- Count any finite collection of independent runs or permissions once
 each, regardless of agreement on names, descriptors or logical work. -/

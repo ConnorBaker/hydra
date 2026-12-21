@@ -12,7 +12,7 @@ open Hydra.Completion (Key)
 open Hydra.Evaluator.Journal (Attempt)
 open Hydra.Controller.RegistrationSql
 open Hydra.Controller.RealizationHandoff (Registry)
-open Hydra.WP
+open Hydra.WP Std.WP
 
 local notation "Port" => Registry Attempt (List String) String ByteArray
 variable {s t u v : World} {initial last : UInt64} {port : Port}
@@ -44,37 +44,28 @@ public theorem sqlite_read {exe db : System.FilePath}
       IO.Process.output (sqliteClient exe path) (some sqliteInput) u = .ok out w ∧
       out.exitCode = 0 ∧ out.stderr.trimAscii.isEmpty = true ∧
       decodeInventory sqliteKey out.stdout.trimAscii.toString w = .ok rows v := by
-  unfold SQLiteRealizationRegistration.openRegistration Hydra.Sql.SQLite.absoluteDatabasePath at opened
-  dsimp only at opened
-  split at opened
-  case isTrue =>
-    obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
-    exact False.elim (EIO.throw_ok_absurd ht)
-  split at opened
-  case' isTrue abs => rw [ite_eq_left abs]
-  case' isFalse abs => rw [ite_eq_right abs]
-  all_goals
-    obtain ⟨path, z, dir, opened⟩ := EIO.bind_ok opened
-    obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
-    split at opened
-    case isFalse =>
-      obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
-      exact False.elim (EIO.throw_ok_absurd ht)
-    obtain ⟨ho, rfl⟩ := EIO.pure_ok opened
-    cases ho
-    obtain ⟨answer, w, query, decode⟩ := EIO.bind_ok read
-    unfold SQLiteRealizationRegistration.query Hydra.Sql.SQLite.queryStrict
-      Hydra.Sql.SQLite.runStrictInput at query
-    obtain ⟨out, _, call, ok⟩ := EIO.bind_ok query
-    change IO.Process.output (sqliteClient exe path) (some sqliteInput) u = .ok out _ at call
-    split at ok
-    case isFalse =>
-      obtain ⟨_, _, ht, _⟩ := EIO.bind_ok ok
-      exact False.elim (EIO.throw_ok_absurd ht)
-    rename_i good
-    obtain ⟨hok, rfl⟩ := EIO.pure_ok ok
-    cases hok
-    simp only [Bool.and_eq_true, beq_iff_eq] at good
-    exact ⟨path, z, out, _, dir, call, good.1, good.2, decode⟩
+  have ⟨path, z, hpath, hport⟩ : ∃ path z,
+      Hydra.Sql.SQLite.absoluteDatabasePath db s = .ok path z ∧
+      port = {
+        ensure := SQLiteRealizationRegistration.ensure exe path ""
+        observe := SQLiteRealizationRegistration.readRows exe path " ORDER BY request_id;"
+      } := by
+    apply Triple.of_ok opened
+    unfold SQLiteRealizationRegistration.openRegistration
+    set_option experimental.vcgen true in
+    vcgen
+    subst_vars
+    exact ⟨_, _, by assumption, rfl⟩
+  subst hport
+  apply Triple.of_ok read
+  simp only [SQLiteRealizationRegistration.readRows, SQLiteRealizationRegistration.query,
+    Hydra.Sql.SQLite.queryStrict, Hydra.Sql.SQLite.runStrictInput,
+    SQLiteRealizationRegistration.selectionRows, SQLiteRealizationRegistration.selectionColumns,
+    SQLiteRealizationRegistration.decodeSelections, sqliteKey, sqliteInput]
+  set_option experimental.vcgen true in
+  vcgen
+  subst_vars
+  unfold Hydra.Sql.SQLite.absoluteDatabasePath at hpath
+  exact ⟨path, z, _, _, hpath, by assumption, by simp_all, by simp_all, by assumption⟩
 
 end Hydra.Controller.RealizationInventory

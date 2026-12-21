@@ -3,7 +3,7 @@ module
 public import HydraStore.MutablePublication
 public import HydraSemantics.FencedCell
 public import HydraSystemLaws.Store.NamedReceipt.Guard
-public import HydraStoreNixLaws.PublicationEvidence.Capture
+public import HydraStoreNixLaws.PublicationEvidence
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
 import all HydraStore.MutablePublication
 import all HydraStore.Retention

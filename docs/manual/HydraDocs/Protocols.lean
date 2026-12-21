@@ -78,11 +78,10 @@ import HydraDeliveryLaws.NamedDelivery.Confirmation
 import HydraDeliverySession.Protocol.NamedDelivery
 import HydraEvaluationSession.Protocol.PagedReportDelivery
 import HydraPlacementSession.Protocol.Placement
-import HydraPlacementLaws.Protocol.Placement.Scope
+import HydraPlacementLaws.Protocol.Placement
 import HydraPlacementSession.Protocol.Placement.Service
 import HydraPlacementSession.Protocol.PlacementUpload
-import HydraPlacementLaws.Protocol.PlacementUpload.Global
-import HydraPlacementLaws.Protocol.PlacementUpload.Session
+import HydraPlacementLaws.Protocol.PlacementUpload
 import HydraSessions.Progress
 import HydraEvaluationSession.Protocol.RangeSession
 import HydraEvaluationSession.Protocol.RangeSession.Global
@@ -93,7 +92,7 @@ import HydraSessions.ReceiptHandoff.Retention
 import HydraSessions.RequestReply
 import HydraAuthoritySession.Protocol.ReservationGrant
 import HydraEvaluationLaws.Protocol.ShardDelegation
-import HydraElasticityLaws.WarmPool.PressureTrace
+import HydraElasticityLaws.WarmPool.Pressure
 import HydraElasticitySession.Protocol.WarmPool
 import HydraElasticityLaws.Protocol.WarmPool.Fleet
 import HydraElasticityLaws.Protocol.WarmPool.Inspection

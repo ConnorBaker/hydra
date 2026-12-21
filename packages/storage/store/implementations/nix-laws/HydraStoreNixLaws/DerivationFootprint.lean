@@ -1,7 +1,7 @@
 module
 
 public import HydraStore.DerivationFootprint
-public import HydraStoreNixLaws.Closure
+public import HydraStoreNixLaws.Retention
 import all HydraStore.DerivationFootprint
 public import HydraFoundationProof.WP
 import Std.Data.TreeMap.Lemmas
@@ -83,72 +83,81 @@ public theorem missing_paths {expected actual : Table} {bytes : Nat}
     exact (sizes path m (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp src)
       (Option.isNone_iff_eq_none.mp dst)).symm
 
-private abbrev OptReader (ρ α : Type) := OptionT (ReaderT ρ IO) α
+section
+open Lean.Order
 
-private theorem optReader_bind_ok {ρ α β : Type} {x : OptReader ρ α} {f : α → OptReader ρ β}
-    {r : ρ} {b : β} {s t : World} (h : ((x >>= f).run.run r) s = .ok (some b) t) :
-    ∃ a u, (x.run.run r) s = .ok (some a) u ∧ ((f a).run.run r) u = .ok (some b) t := by
-  rw [Hydra.WP.OptionT.run_bind, Hydra.WP.ReaderT.run_bind] at h
-  obtain ⟨o, u, hx, hf⟩ := EIO.bind_ok h
-  cases o with
-  | none => cases (EIO.pure_ok hf).1
-  | some a => exact ⟨a, u, hx, hf⟩
+@[spec]
+private theorem spec_guard_OptionT {ρ ε : Type} {p : Prop} [Decidable p]
+    (post : Unit → ρ → World → Prop) (eposts : (Unit → ρ → World → Prop) × (ε → World → Prop)) :
+    Triple (guard p : OptionT (ReaderT ρ (EIO ε)) Unit)
+      (fun r s => (p → post () r s) ∧ (¬p → eposts.1 () r s)) post eposts := by
+  refine Triple.intro fun r s ⟨hp, hnp⟩ => ?_
+  by_cases h : p <;> simp only [guard, h, ↓reduceIte, WP.wp, WP.trans, PredTrans.pushOptionT,
+    PredTrans.apply_mk, pure, OptionT.pure, failure, OptionT.fail, OptionT.mk, OptionT.run]
+  · rw [show (ReaderT.pure (some ()) : ReaderT ρ (EIO ε) (Option Unit)).run r s = .ok (some ()) s
+      from EIO.pure_eq _ _]
+    exact hp h
+  · rw [show (ReaderT.pure none : ReaderT ρ (EIO ε) (Option Unit)).run r s = .ok none s
+      from EIO.pure_eq _ _]
+    exact hnp h
 
-private theorem optReader_guard_ok {ρ : Type} {p : Prop} [Decidable p] {r : ρ} {s t : World}
-    (h : ((guard p : OptReader ρ Unit).run.run r) s = .ok (some ()) t) : p ∧ s = t := by
-  by_cases hp : p
-  · simp only [guard, hp, ↓reduceIte, Hydra.WP.OptionT.run_pure, Hydra.WP.ReaderT.run_pure] at h
-    exact ⟨hp, (EIO.pure_ok h).2⟩
-  · simp only [guard, hp, ↓reduceIte, Hydra.WP.OptionT.run_failure, Hydra.WP.ReaderT.run_pure] at h
-    cases (EIO.pure_ok h).1
+@[spec]
+private theorem spec_failure_OptionT {m : Type → Type} {Pred EPosts : Type} [Monad m]
+    [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts] {α : Type}
+    (post : α → Pred) (eposts : (Unit → Pred) × EPosts) :
+    Triple (failure : OptionT m α) (eposts.1 ()) post eposts := by
+  refine Triple.intro ?_
+  simp only [failure, OptionT.fail, OptionT.mk, WP.wp, WP.trans, PredTrans.pushOptionT,
+    PredTrans.apply_mk, OptionT.run]
+  exact WPMonad.pure_le_wp_pure none (pushOption post eposts.1) eposts.2
 
-private theorem optReader_lift_io_ok {ρ α : Type} {x : IO α} {r : ρ} {a : α} {s t : World}
-    (h : ((liftM (m := IO) x : OptReader ρ α).run.run r) s = .ok (some a) t) : x s = .ok a t := by
-  rw [Hydra.WP.OptionT.readerT_monadLift_io_run] at h
-  obtain ⟨b, u, hx, hp⟩ := EIO.bind_ok h
-  obtain ⟨hsome, rfl⟩ := EIO.pure_ok hp
-  cases hsome
-  exact hx
+@[spec]
+private theorem spec_monadLift_OptReader {ρ α : Type} (x : IO α)
+    (post : α → ρ → World → Prop) (eposts : (Unit → ρ → World → Prop) × (IO.Error → World → Prop)) :
+    Triple (MonadLiftT.monadLift x : OptionT (ReaderT ρ IO) α)
+      (fun r s => wp x (fun a s' => post a r s') eposts.2 s) post eposts := by
+  refine Triple.intro fun r s h => ?_
+  simp only [WP.wp, WP.trans, PredTrans.pushOptionT, PredTrans.apply_mk] at h ⊢
+  rw [Hydra.WP.OptionT.readerT_monadLift_io_run, EIO.bind_eq]
+  cases hxs : x s <;> rw [hxs] at h
+  · dsimp only; rw [EIO.pure_eq]; exact h
+  · exact h
+
+private theorem Triple.of_OptReader_some {ρ ε α : Type} {x : OptionT (ReaderT ρ (EIO ε)) α}
+    {r : ρ} {a : α} {s t : World} {P : Prop}
+    (h : (x.run.run r) s = .ok (some a) t)
+    (ht : Triple x (fun u v => u = r ∧ v = s)
+      (fun res _ v => res = a → v = t → P) (fun _ _ _ => True, fun _ _ => True)) :
+    P := by
+  have hwp := ht.le_wp r s ⟨rfl, rfl⟩
+  simp only [WP.wp, WP.trans, PredTrans.pushOptionT, PredTrans.apply_mk] at hwp
+  rw [h] at hwp; exact hwp rfl rfl
+
+set_option experimental.vcgen true
 
 private theorem measureM_some {valid accept} {nix dir : System.FilePath} {source target : Nix.Client}
     {drvs : Array String} {deadline : Nat} {s t : World}
-    {rows : List (String × Metadata)} {actual : Table} {bytes : Nat}
+    {rows₀ : List (String × Metadata)} {actual₀ : Table} {bytes₀ : Nat}
     (h : ((measureM drvs valid accept deadline).run.run ⟨nix, source, target, dir⟩) s =
-      .ok (some (rows, actual, bytes)) t) :
+      .ok (some (rows₀, actual₀, bytes₀)) t) :
     ∃ expected a b finish,
       closure nix source dir drvs deadline s = .ok expected a ∧ accept expected = true ∧
-      query nix target dir (expected.toList.map Prod.fst).toArray true deadline a = .ok actual b ∧
-      (∀ row ∈ actual.toList, ∀ ref ∈ row.2.references, actual.contains ref = true) ∧
-      missing actual expected.toList = some bytes ∧ bytes < UInt64.size ∧
+      query nix target dir (expected.toList.map Prod.fst).toArray true deadline a = .ok actual₀ b ∧
+      (∀ row ∈ actual₀.toList, ∀ ref ∈ row.2.references, actual₀.contains ref = true) ∧
+      missing actual₀ expected.toList = some bytes₀ ∧ bytes₀ < UInt64.size ∧
       (liftM IO.monoMsNow : IO Nat) b = .ok finish t ∧ finish < deadline := by
-  unfold measureM at h
-  rw [Hydra.WP.OptionT.readerT_read_bind] at h
-  obtain ⟨_, s1, hg1, h⟩ := optReader_bind_ok h
-  obtain ⟨_, rfl⟩ := optReader_guard_ok hg1
-  obtain ⟨expected, a, hClos, h⟩ := optReader_bind_ok h
-  replace hClos := optReader_lift_io_ok hClos
-  obtain ⟨_, s2, hg2, h⟩ := optReader_bind_ok h
-  obtain ⟨hAcc, rfl⟩ := optReader_guard_ok hg2
-  obtain ⟨act, b, hQry, h⟩ := optReader_bind_ok h
-  replace hQry := optReader_lift_io_ok hQry
-  obtain ⟨_, s3, hg3, h⟩ := optReader_bind_ok h
-  obtain ⟨hClosed, rfl⟩ := optReader_guard_ok hg3
-  cases hMiss : missing act expected.toList with
-  | none =>
-    simp only [hMiss, Hydra.WP.OptionT.run_failure, Hydra.WP.ReaderT.run_pure] at h
-    cases (EIO.pure_ok h).1
-  | some n =>
-    simp only [hMiss] at h
-    obtain ⟨finish, s4, hg4, h⟩ := optReader_bind_ok h
-    have hNow2 := optReader_lift_io_ok (x := (liftM IO.monoMsNow : IO Nat)) hg4
-    obtain ⟨_, s5, hg5, h⟩ := optReader_bind_ok h
-    obtain ⟨hLim, rfl⟩ := optReader_guard_ok hg5
-    rw [Hydra.WP.OptionT.run_pure, Hydra.WP.ReaderT.run_pure] at h
-    obtain ⟨hEq, rfl⟩ := EIO.pure_ok h
-    cases hEq
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hLim
-    simp only [List.all_eq_true, Array.all_eq_true_iff_forall_mem] at hClosed
-    exact ⟨expected, a, b, finish, hClos, hAcc, hQry, hClosed, hMiss, hLim.1, hNow2, hLim.2⟩
+  apply Triple.of_OptReader_some h
+  unfold measureM
+  vcgen
+  subst_vars
+  rename_i _ _ _ a hClos hAcc b hQry hClosed bytes' hMiss finish t' hNow hLim hEq;
+  simp only [Prod.mk.injEq, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
+    Array.all_eq_true_iff_forall_mem] at *
+  obtain ⟨_, rfl, rfl⟩ := hEq
+  exact ⟨expected, a, b, finish, hClos, hAcc, hQry, hClosed, hMiss, hLim.1,
+    BaseIO.toEIO_eq_ok.mpr hNow, hLim.2⟩
+
+end
 
 /-- Source closure traversal followed by the target query on those addresses
 with missing registrations permitted only at the target. -/
@@ -176,11 +185,9 @@ private theorem caught {x : Trial (Option Nat)} {s t : World} {n : Nat}
     cases e <;> (obtain ⟨rfl, rfl⟩ := EIO.pure_ok hp; exact ⟨_, r, rfl⟩)
   · exfalso
     rename_i hthrow _ h2
-    change (pure (Except.error (none : Option Nat)) : IO _) _ = _ at hthrow
-    obtain ⟨heq, _⟩ := EIO.pure_ok hthrow
-    subst heq
-    obtain ⟨hnone, _⟩ := EIO.pure_ok h2
-    cases hnone
+    have hthrow' : (pure (Except.error (none : Option Nat)) : IO _) _ = _ := hthrow
+    obtain ⟨heq, _⟩ := EIO.pure_ok hthrow'
+    subst heq; cases (EIO.pure_ok h2).1
 
 private theorem estimateChecked_trace {valid accept} {nix dir : System.FilePath} {source target : Nix.Client}
     {drvs : Array String} {s t : World} {bytes : Nat}

@@ -25,11 +25,24 @@ def maxDispatchBytes : Nat := 32768
 /-- Maximum UTF-8 byte size for managed execution identity or evidence text. -/
 def maxIdentityBytes : Nat := 4096
 
+/-- Validate a non-empty trimmed launch descriptor within `maxDescriptorBytes`. -/
+def validDescriptor (value : String) : Bool :=
+  !value.trimAscii.isEmpty && value.utf8ByteSize ≤ maxDescriptorBytes
+
 /-- Validate a non-empty UTF-8 string field within `maxBytes`. -/
 def nonEmptyBounded (maxBytes : Nat) (label value : String) : Except String String := do
   unless !value.isEmpty && value.utf8ByteSize ≤ maxBytes do
     throw s!"invalid {label}"
   return value
+
+/-- Encode an array of items as repeated length-delimited field 1 entries. -/
+def encodeRepeatedBytes {α : Type _} (entries : Array α) (encode : α → ByteArray) : ByteArray :=
+  entries.foldl (init := ByteArray.empty) fun acc entry =>
+    Proto.Wire.encodeBytes acc 1 (encode entry)
+
+/-- Decode repeated length-delimited field 1 entries from raw protobuf bytes. -/
+def decodeRepeatedBytes (bytes : ByteArray) : Except String (Array ByteArray) := do
+  return Proto.Wire.fieldBytesMany (← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes)) 1
 
 /-- Encode a dispatch shared by worker control, authority, and activity protocols. -/
 def encodeHandle (handle : DispatchHandle) : ByteArray :=
@@ -41,7 +54,7 @@ def encodeHandle (handle : DispatchHandle) : ByteArray :=
 def decodeHandle (bytes : ByteArray) : Except String DispatchHandle := do
   Strict.checkPrefixRequired bytes 6 (Array.replicate 6 .text) (some maxDispatchBytes) "worker control"
   let wire ← HeldDispatch.decode bytes
-  unless !wire.profile.trimAscii.isEmpty && wire.profile.utf8ByteSize ≤ maxDescriptorBytes do
+  unless validDescriptor wire.profile do
     throw "invalid worker dispatch descriptor size"
   return ⟨⟨← Strict.canonicalUInt64 wire.request "worker identifier",
       ← Strict.canonicalUInt64 wire.generation "worker identifier"⟩,

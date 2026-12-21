@@ -90,11 +90,8 @@ public def verify (s : State Pool) (seen : Member Pool Host) :
 public theorem verify_exact {s : State Pool} {seen : Member Pool Host} {accepted}
     (ok : s.verify seen = some accepted) : accepted.val = seen ∧
       seen.authorization = s.intent ∧ s.status = .acknowledged ∧ 0 < s.intent.desired := by
-  unfold verify at ok
-  split at ok
-  · rename_i valid
-    cases ok
-    exact ⟨rfl, valid⟩
+  unfold verify at ok; split at ok
+  · rename_i valid; cases ok; exact ⟨rfl, valid⟩
   · contradiction
 
 /-- Even an authentic report cannot qualify during an outstanding intent. -/
@@ -127,11 +124,8 @@ public inductive Step : State Pool → State Pool → Prop where
 private theorem replaced {before after : State Pool} {ticket : Intent Pool} {desired : Nat}
     (ok : before.replace ticket desired = some after) :
     after.intent.revision = before.intent.revision + 1 := by
-  unfold replace at ok
-  split at ok
-  · rename_i same
-    cases ok
-    rw [same]
+  unfold replace at ok; split at ok
+  · rename_i same; cases ok; rw [same]
   · contradiction
 
 /-- Acknowledgments preserve the full intent. A change strictly advances the
@@ -144,21 +138,15 @@ public theorem history {before after : State Pool} (steps : Relation.ReflTransGe
   | tail _ step ih =>
     cases step with
     | replace ok =>
-      right
-      rw [replaced ok]
-      apply Nat.lt_succ_of_le
+      right; rw [replaced ok]; apply Nat.lt_succ_of_le
       rcases ih with ⟨same, _⟩ | advanced
       · simp [same]
       · exact Nat.le_of_lt advanced
     | acknowledge ok =>
-      unfold acknowledge at ok
-      split at ok
+      unfold acknowledge at ok; split at ok
       · cases ok
         rcases ih with ⟨same, stable⟩ | advanced
-        · refine .inl ⟨same, fun confirmed => ?_⟩
-          rw [stable confirmed]
-          cases before
-          simp_all
+        · exact .inl ⟨same, fun confirmed => by rw [stable confirmed]; cases before; simp_all⟩
         · exact .inr advanced
       · contradiction
 
@@ -171,10 +159,7 @@ public theorem recheck {before after : State Pool} {seen : Member Pool Host} {ac
   obtain ⟨exactMember, authorized, confirmed, _⟩ := verify_exact ok
   rcases history steps with ⟨_, stable⟩ | advanced
   · exact .inl ⟨stable confirmed, exactMember⟩
-  · have stale : before.intent ≠ after.intent := by
-      intro same
-      rw [same] at advanced
-      exact Nat.lt_irrefl _ advanced
+  · have stale : before.intent ≠ after.intent := fun same => (Nat.lt_irrefl _ (same ▸ advanced))
     exact .inr ⟨advanced, by simp [verify, exactMember, authorized, stale]⟩
 
 /-- Superseding even an outstanding intent rejects a late receipt or
@@ -189,10 +174,7 @@ public theorem superseded {before next after : State Pool} {ticket : Intent Pool
     · simp [same]
     · exact Nat.le_of_lt advanced
   rw [replaced changed] at advance
-  have stale : after.intent ≠ before.intent := by
-    intro same
-    rw [same] at advance
-    exact Nat.not_succ_le_self _ advance
+  have stale : after.intent ≠ before.intent := fun same => Nat.not_succ_le_self _ (same ▸ advance)
   simp [acknowledge, verify, stale, Ne.symm stale]
 
 end State

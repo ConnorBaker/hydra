@@ -239,7 +239,7 @@ public theorem Site.Read.applied {site : Site a} {view : List Command} {scope tr
   obtain ⟨u, v, exchange, provider⟩ := paired
   obtain ⟨_, sent, _⟩ := exchange.transferred
   have allowed := (GrpcObservation.Scoped.lookup (plan := site.owners)
-    (backend := site.backend) exchange.valid sent).1
+    (backend := site.backend) exchange.admitted sent).1
   obtain ⟨answer, act, observed⟩ := exchange.client
   unfold handler at act
   rw [(GrpcObservation.Scoped.delegated allowed site.backend).2.1] at act

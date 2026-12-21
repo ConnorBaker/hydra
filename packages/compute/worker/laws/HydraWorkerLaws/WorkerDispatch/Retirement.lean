@@ -61,9 +61,8 @@ public theorem retire_iff {result : Settlement} :
       Sent client grant.handle .settle (.settlement result) u t := by
   refine ⟨retire_sent, ?_⟩
   rintro ⟨u, ⟨b,r,revoked,confirmed,initiated,revoke,confirm,good⟩,settle⟩
-  have bound : Succeeds (Client.bind client grant) .bound s b := by
-    unfold Client.bind
-    exact followed (call_of_sent initiated) (by exact EIO.pure_eq _ _)
+  have bound : Succeeds (Client.bind client grant) .bound s b :=
+    followed (call_of_sent initiated) (by exact EIO.pure_eq _ _)
   unfold Client.retire
   refine followed bound (followed (call_of_sent revoke) (followed (call_of_sent confirm) ?_))
   rcases good with rfl | rfl <;> exact followed (call_of_sent settle) (by exact EIO.pure_eq _ _)

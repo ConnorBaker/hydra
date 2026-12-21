@@ -44,39 +44,7 @@ open Authorized.State (assignmentCount assignmentCount_le_of_steps)
 private theorem same_latest {p q : GrantRecovery.State UInt64 UInt64 String}
     (steps : Relation.ReflTransGen GrantRecovery.State.Step p q)
     (same : assignmentCount p.authority k = assignmentCount q.authority k) :
-    q.latest k = p.latest k := by
-  induction steps with
-  | refl => rfl
-  | @tail before after prior step ih =>
-    have le := assignmentCount_le_of_steps (GrantRecovery.State.authority_steps prior) k
-    have ge := assignmentCount_le_of_steps (GrantRecovery.State.authority_steps
-      (Relation.ReflTransGen.single step)) k
-    have eq := Nat.le_antisymm le (ge.trans_eq same.symm)
-    rw [← ih eq]
-    have equal := eq.symm.trans same
-    cases step with
-    | reserve => rfl
-    | resolve => unfold GrantRecovery.State.resolve; split <;> (try split) <;> rfl
-    | grant target op req =>
-      unfold GrantRecovery.State.grant at equal ⊢
-      split <;> try rfl
-      rename_i fresh
-      simp only [fresh, Prod.map, id_eq, GrantRecovery.State.remember] at equal ⊢
-      split
-      · rename_i accepted
-        by_cases key : k = target
-        · subst target
-          cases entry : before.authority k <;>
-            simp [Authorized.State.assign, entry] at accepted
-          rename_i current
-          split at accepted
-          · rename_i expected
-            cases current <;>
-              simp [assignmentCount, Authorized.State.assign, entry, expected, Authorized.Entry.assignment]
-                at equal
-          · contradiction
-        · exact ite_eq_right key
-      · rfl
+    q.latest k = p.latest k := Worker.Report.same_latest steps same
 
 private theorem accepted
     (positive : (s.resolve k who a (.succeeded bytes)).1 = .committed ∨

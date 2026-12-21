@@ -5,7 +5,6 @@ public import HydraSystemLaws.Store.NamedReceipt.Guard
 public import HydraStoreNixLaws.NamedReceipt
 public import HydraStoreNixLaws.Retention
 public import HydraSystemLaws.Store.PublicationRefinement.Joint
-import HydraStoreNixLaws.NamedReceipt.Probe
 import all HydraDeliveryNix.Store.NamedReceipt.Receiver
 import all HydraSystemLaws.Store.NamedReceipt.Guard
 import all HydraStore.NamedReceipt

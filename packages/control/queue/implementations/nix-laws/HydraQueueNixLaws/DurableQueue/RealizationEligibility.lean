@@ -1,29 +1,33 @@
 module
 
+public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueueNix.DurableQueue.RealizationEligibility
 public import HydraQueueNix.DurableQueue.RealizationEligibility.Config
-import all HydraQueueNix.DurableQueue.RealizationEligibility.Config
 public import HydraQueueNix.DurableQueue.RealizationEligibility.Registration
-import all HydraQueueNix.DurableQueue.RealizationEligibility.Registration
 public import HydraAdmission.AdmissionLoop
 public import HydraWorker.LaunchDescriptor.NamedCapacity
-import all HydraWorker.LaunchDescriptor.NamedCapacity
-import all HydraWorker.LaunchDescriptor.Core
-import all HydraCompletionApi.ResourceReservation.Json
-import all Batteries.Data.Except
+public import HydraWorker.LaunchDescriptor.Core
 public import HydraFoundationProof.WP
-import all HydraQueueNix.DurableQueue.RealizationEligibility
 public import HydraAdmissionLaws.AdmissionLoop
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
 public import HydraNixExecutionLaws.LaunchScope
+import all HydraNixExecution.LaunchScope
+import all HydraQueueNix.DurableQueue.RealizationEligibility
+import all HydraQueueNix.DurableQueue.RealizationEligibility.Config
+import all HydraQueueNix.DurableQueue.RealizationEligibility.Registration
+import all HydraWorker.LaunchDescriptor.NamedCapacity
+import all HydraWorker.LaunchDescriptor.Core
+import HydraCompletionApi.ResourceReservation.Json
+import Batteries.Data.Except
+
+/-! Laws for realization eligibility selection, resolver checks, and policy rechecks. -/
 
 namespace Hydra.Controller.DurableQueue.RealizationEligibility
 
 open Hydra.Agent
-
 open Lean (Json)
-
 open Hydra.GrantProposal (Call)
+open RealizationEnrollment (Citation)
 open Hydra.WP Std.WP
 
 public theorem same_selection {descriptor work : String} {actual expected : LaunchDescriptor.Expected}
@@ -32,19 +36,16 @@ public theorem same_selection {descriptor work : String} {actual expected : Laun
     (resolved : LaunchScope.resolve scope work = .ok ⟨actual, launch⟩) : actual = expected := by
   have decoded := LaunchScope.resolve_exact resolved
   unfold LaunchDescriptor.NamedCapacity.interpret at binding
-  cases h : Hydra.Completion.ResourceReservation.Binding.decode descriptor with
-  | error => simp [h, Bind.bind, Except.bind] at binding
-  | ok grant =>
-    cases g : LaunchDescriptor.decode grant.work with
-    | error => simp [h, g, Bind.bind, Except.bind] at binding
-    | ok value =>
-      cases value with
-      | legacy => simp [h, g, Bind.bind, Except.bind] at binding
-      | exact retained =>
-        simp [h, g, Bind.bind, Except.bind, Pure.pure, Except.pure] at binding
-        obtain ⟨rfl, rfl⟩ := binding
-        rw [g] at decoded
-        exact (LaunchDescriptor.Descriptor.exact.inj (Except.ok.inj decoded)).symm
+  cases h : Hydra.Completion.ResourceReservation.Binding.decode descriptor <;>
+    simp [h, Bind.bind, Except.bind] at binding
+  rename_i grant
+  cases g : LaunchDescriptor.decode grant.work <;>
+    simp [g] at binding
+  rename_i value
+  cases value <;> simp [Pure.pure, Except.pure] at binding
+  obtain ⟨rfl, rfl⟩ := binding
+  rw [g] at decoded
+  exact (LaunchDescriptor.Descriptor.exact.inj (Except.ok.inj decoded)).symm
 
 private theorem withheld_false (call : Call UInt64 UInt64 String) (s : World) :
     (withheld call s).val = false := by
@@ -90,5 +91,69 @@ public theorem Managed.granted {m : Managed} {port : RegistrationAdmission.Port}
   obtain ⟨selected, found, prepared, observed⟩ :=
     (m.policy.allows_iff (call := call) (first := 0) (by simp [UInt64.lt_iff_toNat_lt]) u v).mp allowed
   exact ⟨u, v, selected, prepared, checked, found, observed, grant⟩
+
+section
+set_option experimental.vcgen true
+
+/-- Successful observations at the two policy boundaries. The offered work and
+the grant recheck use the same route, selection and metadata source. The two
+observations need not return the same graph, or describe a later store view. -/
+public theorem Policy.rechecked (policy : Policy) {first : UInt64}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
+    (realization : ¬call.key.request < first)
+    {batch : Hydra.GrantProposal.Call UInt64 UInt64 String → IO Bool}
+    {s t u v w z : World} (opened : policy.forOffers first s = .ok batch t)
+    (offered : batch call u = .ok true v) (authorized : policy.allows first call w = .ok true z) :
+    ∃ (reader : Resolver) (initial : Selection (policy.withResolver reader) call)
+      (final : Selection policy call),
+      (policy.withResolver reader).select call = .ok initial ∧
+      policy.select call = .ok final ∧
+      initial.expected = final.expected ∧ initial.scope = final.scope ∧ initial.source = final.source ∧
+      (∃ prepared, reader initial.launch initial.source u = .ok prepared v) ∧
+      ∃ prepared, policy.resolve final.launch final.source w = .ok prepared z := by
+  have ⟨reader, hBatch⟩ : ∃ reader, batch = (policy.withResolver reader).allows first := by
+    apply Triple.of_ok opened
+    unfold Policy.forOffers
+    vcgen
+    subst_vars
+    exact ⟨_, rfl⟩
+  subst hBatch
+  obtain ⟨a, selected, seen⟩ := ((policy.withResolver reader).allows_iff realization u v).mp offered
+  obtain ⟨b, confirmed, observed⟩ := (policy.allows_iff realization w z).mp authorized
+  have same := (Prod.mk.inj (Except.ok.inj (a.decoded.symm.trans b.decoded))).2
+  have atOffer := a.matched
+  change policy.scopes[(call.request.claimant, a.expected.profile)]? = _ at atOffer
+  rw [same, b.matched] at atOffer
+  exact ⟨reader, a, b, selected, confirmed, same,
+    (Prod.mk.inj (Option.some.inj atOffer.symm)).1,
+    (Prod.mk.inj (Option.some.inj atOffer.symm)).2, seen, observed⟩
+
+end
+
+/-- For a cited registration, the exact-offer check followed by a successful
+system check selects the same work named by that citation. The caller must
+supply the registration of the actual key and authenticate its evidence. -/
+public theorem Policy.cited {first : UInt64} (policy : Policy)
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {s t : World}
+    {intent : RealizationHandoff.SelectedIntent} {report : Citation}
+    {offers : Array (LiveAdmission.Placement UInt64 UInt64 String)}
+    (realization : ¬call.key.request < first)
+    (enrolled : hasExactOffer (RealizationEnrollment.filter intent (some report) offers) call = true)
+    (authorized : policy.allows first call s = .ok true t) :
+    ∃ selected : Selection policy call, policy.select call = .ok selected ∧
+      (∃ prepared, policy.resolve selected.launch selected.source s = .ok prepared t) ∧
+      selected.expected.outputName = intent.origin.selection ∧
+      selected.expected.derivationPath = report.derivation ∧
+      selected.scope.origin.store = report.originStore ∧
+      report.outputs.filter (·.1 == intent.origin.selection) =
+        #[(intent.origin.selection, selected.expected.outputPath)] := by
+  obtain ⟨_, _, _, _, decoded, _, _, selection, output, derivation, origin, paths⟩ :=
+    (RealizationEnrollment.exact_offer_iff _ _ _ _).mp enrolled
+  obtain ⟨selected, found, checked⟩ := (policy.allows_iff realization s t).mp authorized
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj (decoded.symm.trans selected.decoded))
+  have name := output.symm.trans selection
+  refine ⟨selected, found, checked, name, derivation.symm,
+    Option.some.inj (selected.launch.route.2.1.symm.trans origin), ?_⟩
+  rwa [← name]
 
 end Hydra.Controller.DurableQueue.RealizationEligibility

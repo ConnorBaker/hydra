@@ -6,22 +6,31 @@ public import HydraNixExecution.NativeResult
 public import HydraNixExecutionLaws.NativeResult
 public import HydraNixLaws.Realization
 public import HydraWorkerLaws.WorkerDispatch.Observation
+public import HydraWorkerLaws.WorkerDispatch.RecoveredReport
+public import HydraWorkerLaws.ExecutionAuthority.Completion
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraWorker.LaunchDescriptor.Core
 public import HydraAuthorityLaws.Execution.RequestResolution
+public import HydraFoundationProof.WP
+public import HydraQueueLaws.BuildIngress
 import all HydraAuthorityLaws.Execution.RequestResolution
 import all HydraQueue.NamedRealizationConsumer
 import all HydraWorker.WorkerDispatch
-public import HydraFoundationProof.WP
-public import HydraQueueLaws.BuildIngress
+import all HydraWorker.ExecutionAuthority.Core
+import all HydraWorker.ExecutionAuthority.Completion
+import all HydraWorkerLaws.ExecutionAuthority.Report
+import all Init.Control.Except
 
-/-! The named worker's output comparison on a recovered result and the
-separate question of whether an execution met a requested start bound. -/
+/-! The named worker's output comparison on a recovered result, active completion
+proposals, and the separate question of whether an execution met a requested start bound. -/
 
-namespace Hydra.Controller.NamedRealizationConsumer.Replay
+namespace Hydra.Controller.NamedRealizationConsumer
+
+open Hydra.WP Std.WP
+
+namespace Replay
 
 open Hydra.Agent Hydra.RequestResolution Hydra.Controller.WorkerDispatch
-open Hydra.WP Std.WP
 
 /-- The exact pure comparison passed to the worker dispatch client. -/
 public def matchesOutput (work : LaunchDescriptor.Expected) (e : Control.Evidence) : Bool :=
@@ -65,10 +74,9 @@ public theorem start_not_determined (work : LaunchDescriptor.Expected) (e : Cont
       ¬ ((classify work e ↔ request.admits policy attempt (.success e)) ∧
         (classify work e ↔ request.admits policy {attempt with startedAt := earlier} (.success e))) := by
   intro request attempt policy
-  refine ⟨?_, ?_⟩
-  · simp [request, policy, attempt, Request.admits, Request.fresh, matchOutput]
-  intro earlier old classify
-  simp at old
+  refine ⟨by simp [request, policy, attempt, Request.admits, Request.fresh, matchOutput], ?_⟩
+  rintro earlier old classify
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at old
   rcases old with rfl | rfl <;> simp [request, policy, attempt, Request.admits, Request.fresh, matchOutput]
 
 /-- Tie the named expectation to the selected work and logical store.
@@ -193,13 +201,10 @@ public theorem completion_iff_approved {client : Client} {grant : Grant}
       (r.propose (reuse approved) a (report snapshot) = some (.succeeded e) ↔
         approved r.principal r.intent grant.handle) := by
   obtain ⟨_, _, _, _, _, _, emitted⟩ := advance_observed returned
-  unfold Proposal at emitted
-  split at emitted
-  · rename_i e observed
-    obtain ⟨v, accepted, sent⟩ := emitted
+  unfold Proposal at emitted; split at emitted
+  · rename_i e observed; obtain ⟨v, accepted, sent⟩ := emitted
     obtain ⟨yes, rfl⟩ := EIO.pure_ok accepted
-    refine ⟨e, _, observed, (matches_iff link.selection e).mp yes, sent, ?_⟩
-    simp [link.proposes, observed, yes]
+    exact ⟨e, _, observed, (matches_iff link.selection e).mp yes, sent, by simp [link.proposes, observed, yes]⟩
   · cases emitted.1
 
 /-- A local diagnostic or a missing local response offers no decision.
@@ -236,8 +241,7 @@ public theorem label_not_determined {other : Accepted} {second : Issued}
         ¬ ((classify work e ↔ r.propose policy a observation = some (.succeeded e)) ∧
           (classify work e ↔ other.propose policy second observation = some (.succeeded e))) := by
   intro policy observation
-  have yes : r.propose policy a observation = some (.succeeded e) := by
-    simp [policy, observation, first.proposes, matched]
+  have yes : r.propose policy a observation = some (.succeeded e) := by simp [policy, observation, first.proposes, matched]
   have no : other.propose policy second observation = none := by
     simp [policy, observation, Option.eq_none_iff_forall_not_mem, Option.mem_def, later.proposes, different]
   exact ⟨yes, no, by simp [yes, no]⟩
@@ -280,4 +284,62 @@ public theorem native_proposal {client : Client} {grant : Grant}
   · rw [Bundle.selectOutput_declaration chosen]
     exact entry
 
-end Hydra.Controller.NamedRealizationConsumer.Replay
+end Replay
+
+namespace Service
+
+open Hydra.Agent Hydra.Completion WorkerDispatch
+open ExecutionAuthority (Worker)
+open Hydra.Agent.ExecutionAuthority.Worker.Report
+open Relation
+
+local notation "Native" => Worker UInt64 UInt64 String Hydra.Store.Realization.Bundle
+local notation "State" => GrantRecovery.State UInt64 UInt64 String
+
+variable {worker : Native} {h : Control.DispatchHandle} {e : Control.Evidence}
+    {r : Authorized.ResolveResult} {s t u v : World}
+
+/-- A matching result at the worker and a returned guard answer suffice
+for the ordinary handler to propose success. -/
+public theorem propose {observed : ExecutionAuthority.Observation Hydra.Store.Realization.Bundle}
+    {bundle : Hydra.Store.Realization.Bundle}
+    (observedAt : worker.observe h s = .ok (some observed) u)
+    (localResult : observed.reply = some (.ok bundle))
+    (matched : NativeResult.evidenceOf bundle = some e)
+    (guard : worker.Guard h .succeeded r u t) :
+    worker.complete h (fun result => pure <|
+      if result.toOption.bind NativeResult.evidenceOf = some e then some .succeeded else none) s =
+        .ok (.proposed .succeeded (.ok r)) t := by
+  obtain ⟨authority, installed, resolved⟩ := guard
+  unfold Worker.UsesExecutionAt at installed
+  unfold Worker.complete
+  erw [EIO.bind_eq, observedAt]
+  simp only [localResult, installed, Except.toOption, Option.bind, matched, ↓reduceIte]
+  rw [EIO.bind_of_ok _ (EIO.pure_eq _ u)]; dsimp only
+  rw [EIO.bind_of_ok _ (EIO.lift_BaseIO_eq _ u), EIO.pure_eq, EIO.toBaseIO_eq_ok.mpr resolved]
+
+/-- The controller advances directly from the active observation to the
+matching completion request without attempting another start. -/
+public theorem active {client : Client} {grant : Grant} {work : LaunchDescriptor.Expected}
+    (bound : Sent client grant.handle .bind (.binding .bound) s u)
+    (seen : Sent client grant.handle .observe
+      (.observation (some ⟨.active, some (.ok e)⟩)) u v)
+    (policy : Replay.matchesOutput work e = true)
+    (completed : Sent client grant.handle (.complete e) (.completion (.decided r)) v t) :
+    client.advance grant (pure <| Replay.matchesOutput work ·) s =
+      .ok (.ok (.observed (some ⟨.active, some (.ok e)⟩) none (some (.decided r)))) t := by
+  rw [advance_observed_iff]
+  refine ⟨by simp [Control.Snapshot.replyFitsPhase], u, u, v, bound, ⟨by simp, rfl⟩, seen,
+    v, by simpa [policy] using EIO.pure_eq true v, completed⟩
+
+/-- A committed report pins the terminal generation in every extension. -/
+public theorem terminal {first last : State}
+    (committed : worker.Report h .succeeded .committed first)
+    (steps : ReflTransGen GrantRecovery.State.Step
+      (first.resolve h.key h.dispatch.claimant h.dispatch.assignment .succeeded).2 last) :
+    last.authority h.key = .terminal h.dispatch.assignment .succeeded :=
+  (retained committed steps).1
+
+end Service
+
+end Hydra.Controller.NamedRealizationConsumer

@@ -60,7 +60,7 @@ import HydraNixExecutionLaws.NixExecutionBoundary.Core
 import HydraNixLaws.Direct
 import HydraStoreNixLaws.DerivationReplica
 import HydraElasticityRpcLaws.Planning.Baseline.Grpc
-import HydraElasticityLaws.WarmPool.Fleet
+import HydraElasticityLaws.Protocol.WarmPool.Fleet
 import HydraNixExecutionLaws.NixExecutionBoundary.Retirement
 import HydraNixExecutionLaws.NixExecutionBoundary.InputRetention
 import HydraWorkerLaws.ExecutionAuthority.ReportCut
@@ -152,10 +152,8 @@ import HydraElasticityScheduler.WarmPool.Command
 import HydraElasticity.WarmPool.Fleet
 import HydraElasticityLaws.WarmPool.History
 import HydraElasticityLaws.WarmPool.Contraction
-import HydraElasticityLaws.WarmPool.Incarnation
 import HydraElasticity.WarmPool.Host
 import HydraElasticity.WarmPool.Lifecycle
-import HydraElasticityLaws.WarmPool.Lifecycle
 import HydraSemantics.FencedCell
 import HydraElasticitySystemd.WarmPool
 import HydraElasticity.WarmPool.Inspection
@@ -168,7 +166,7 @@ import HydraElasticityKubernetesLaws.WarmPool.Readiness
 import HydraElasticity.WarmPool.Pressure
 import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor
 import HydraSystemLaws.WarmPool.Postgres.Start
-import HydraElasticityLaws.WarmPool.Pressure.Verified
+import HydraElasticityLaws.WarmPool.Pressure
 import HydraElasticityPostgres.WarmPool
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Election
@@ -179,7 +177,7 @@ import HydraElasticityPostgres.Managed.Registration
 import HydraWorkerRecovery.Recovery.Admission
 import HydraElasticitySQLite.WarmPool
 import HydraElasticitySQLite.WarmPool.Inspection
-import HydraElasticityLaws.WarmPool.Verified
+import HydraElasticityLaws.Protocol.WarmPool
 import HydraWorker.WorkerDispatch
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueueLaws.WorkerDispatch.GrantStart
@@ -188,7 +186,6 @@ import HydraQueueRpcLaws.WorkerDispatch.Retirement
 import HydraSystemLaws.Queue.NamedRealizationConsumer.TerminalRetirement
 import HydraWorkerLaws.WorkerDispatch.Interval
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
-import HydraQueueRpcLaws.WorkerDispatch.GrpcObservation
 import HydraWorkerLaws.WorkerDispatch.Observation
 import HydraPlacementRpc.Grpc
 import HydraPlacementLaws.Visits
@@ -198,7 +195,7 @@ import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
 import HydraWorkerRpcLaws.Grpc.Revoke
 import HydraWorkerRpcLaws.Grpc.Routes
 import HydraPlacementLaws.Contention
-import HydraQueueNixLaws.DurableQueue.EligibilityCheck
+import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 import HydraSystemLaws.Queue.DurableQueue.EligibilityLaunch
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Start
 import HydraQueueSQLiteLaws.DurableQueue.RegistrationService
@@ -228,7 +225,6 @@ import HydraElasticityPostgresLaws.Managed.Intake.Lease
 import HydraElasticityPostgresLaws.Managed.Registration
 import HydraElasticitySystemdLaws.WarmPool
 import HydraQueueLaws.DurableQueue.RegistrationAdmission
-import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 import HydraQueuePostgresLaws.Enrollment
 import HydraQueuePostgresLaws.HeldRound
 import HydraQueuePostgresLaws.NamedEvaluationConsumer

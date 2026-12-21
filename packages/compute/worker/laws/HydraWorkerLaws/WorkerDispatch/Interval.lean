@@ -27,61 +27,40 @@ public theorem pending_iff_record :
       s.latest k = some d.operation ∧ ∃ expected, s.records (k, d.operation) =
         some ⟨⟨d.claimant, expected, d.descriptor⟩, .granted d.assignment⟩ := by
   constructor
-  · intro current
-    unfold pendingDispatch at current
-    split at current
-    · rename_i a op record auth latest
-      split at current
-      · rename_i win
-        cases current
-        refine ⟨auth, ?_⟩
-        unfold currentRecord at latest
-        split at latest
-        · contradiction
-        · rename_i h
-          simp at latest
-          obtain ⟨found, rfl⟩ := latest
-          exact ⟨h, record.request.expected, by simp [found, ← win]⟩
-      · contradiction
-    · contradiction
-  · rintro ⟨pending, latest, expected, stored⟩
-    simp [pendingDispatch, currentRecord, pending, latest, stored]
+  · intro current; unfold pendingDispatch at current
+    split at current; swap; contradiction
+    rename_i a op record auth latest; split at current; swap; contradiction
+    rename_i win; cases current; refine ⟨auth, ?_⟩; unfold currentRecord at latest
+    split at latest; contradiction
+    rename_i h; simp at latest; obtain ⟨found, rfl⟩ := latest; exact ⟨h, record.request.expected, by simp [found, ← win]⟩
+  · rintro ⟨pending, latest, _, stored⟩; simp [pendingDispatch, currentRecord, pending, latest, stored]
 
 private theorem current_before (step : Step s t)
     (known : s.records (k, d.operation) = some r)
     (current : t.pendingDispatch k = some d) : s.pendingDispatch k = some d := by
   obtain ⟨pending, latest, expected, win⟩ := pending_iff_record.mp current
-  have saved := records_survive_steps (.single step) known
   suffices s.authority k = .pending (some d.assignment) ∧ s.latest k = some d.operation from
-    pending_iff_record.mpr ⟨this.1, this.2, expected, known.trans (saved.symm.trans win)⟩
+    pending_iff_record.mpr ⟨this.1, this.2, expected, known.trans ((records_survive_steps (.single step) known).symm.trans win)⟩
   cases step with
   | reserve key =>
     refine ⟨?_, latest⟩
-    cases h : s.authority key with
-    | unknown =>
-      by_cases eq : k = key
-      · subst key
-        simp [State.reserve, Authorized.State.reserve, h] at pending
+    cases h : s.authority key
+    · by_cases eq : k = key
+      · subst key; simp [State.reserve, Authorized.State.reserve, h] at pending
       · simpa [State.reserve, Authorized.State.reserve, h, eq] using pending
-    | _ => simpa [State.reserve, Authorized.State.reserve, h] using pending
+    all_goals simpa [State.reserve, Authorized.State.reserve, h] using pending
   | resolve key claimant assignment outcome =>
     unfold State.resolve at pending latest
     refine ⟨?_, by split at latest; exact latest; split at latest <;> exact latest⟩
-    split at pending
-    · exact pending
-    · split at pending
-      ·
-        simp only [Prod.map, Authorized.State.resolve] at pending
-        split at pending
-        · exact pending
-        · split at pending
-          · by_cases same : k = key
-            · subst key
-              simp at pending
-            · simpa [same] using pending
-          · exact pending
-        · split at pending <;> exact pending
-      · exact pending
+    split at pending; · exact pending
+    split at pending; swap; exact pending
+    simp only [Prod.map, Authorized.State.resolve] at pending
+    split at pending; · exact pending
+    · split at pending; swap; exact pending
+      by_cases same : k = key
+      · subst key; simp at pending
+      · simpa [same] using pending
+    · split at pending <;> exact pending
   | grant key op request =>
     cases h : s.records (key, op) with
     | some _ => simpa [grant, h] using And.intro pending latest
@@ -92,9 +71,7 @@ private theorem current_before (step : Step s t)
       · subst key
         cases issued : (s.authority.assign k request.expected).1 with
         | none => simpa [issued] using And.intro pending latest
-        | some a =>
-          simp [issued] at latest
-          simp [← latest, h] at known
+        | some _ => simp [issued] at latest; simp [← latest, h] at known
       · simpa [same, ite_apply] using And.intro pending latest
 
 /-- Once this operation has a record, a later current dispatch for it
@@ -149,27 +126,24 @@ public theorem recovered_interval (store : ResourceReservation.Store)
     winner = g.handle.dispatch ∧
     middle.pendingDispatch g.handle.key = some g.handle.dispatch ∧
     (g.handle.key, g.handle.dispatch.assignment) ∈ y.reservation.held := by
-  obtain ⟨assignment, receipt, handle⟩ := (recover_iff ..).mp recovered
+  obtain ⟨_, receipt, handle⟩ := (recover_iff ..).mp recovered
   obtain ⟨current, held⟩ := runnable _ dispatch
   have known : first.records (g.handle.key, g.handle.dispatch.operation) ≠ none := by
-    rw [handle]
-    intro missing
-    have absent := (first.lookupGrantReceipt_eq_none_iff call.key call.operation call.request).mpr missing
-    cases absent.symm.trans (lookup _ receipt)
+    rw [handle]; intro missing
+    cases ((first.lookupGrantReceipt_eq_none_iff ..).mpr missing).symm.trans (lookup _ receipt)
   obtain ⟨_, stored⟩ := Option.ne_none_iff_exists'.mp known
   have atRead := GrantRecovery.State.pending_of_later later
     (GrantRecovery.State.records_survive_steps earlier stored) current
   have atStart := GrantRecovery.State.pending_of_later earlier stored atRead
-  refine ⟨?_, atRead, ?_⟩
-  · obtain ⟨_, latest, expected, record⟩ := GrantRecovery.State.pending_iff_record.mp atRead
-    obtain ⟨op, _, win⟩ := joined _ read
-    rw [Option.some.inj (op.symm.trans latest), record] at win
-    cases winner
-    simp_all only [Option.some.injEq, Semantics.WithReceipts.Record.mk.injEq,
-      GrantRecovery.Request.mk.injEq, GrantRecovery.Receipt.granted.injEq]
-  · by_contra gone
+  refine ⟨?_, atRead, by
+    by_contra gone
     apply no_regrant p (g.handle.key, g.handle.dispatch.assignment) _ before gone after held
-    exact same.trans (by rw [first.pending_dispatch_authority _ atStart]; rfl)
+    exact same.trans (by rw [first.pending_dispatch_authority _ atStart]; rfl)⟩
+  obtain ⟨_, latest, _, record⟩ := GrantRecovery.State.pending_iff_record.mp atRead
+  obtain ⟨op, _, win⟩ := joined _ read
+  rw [Option.some.inj (op.symm.trans latest), record] at win; cases winner
+  simp_all only [Option.some.injEq, Semantics.WithReceipts.Record.mk.injEq,
+    GrantRecovery.Request.mk.injEq, GrantRecovery.Receipt.granted.injEq]
 
 /-- Without alignment, a grant ledger can already show the dispatch
 while the execution history is still one grant behind. The hold at the
@@ -191,13 +165,8 @@ public theorem lagging_assignment :
       (early.authority k).assignment ≠ (granted.authority k).assignment ∧
       attempt ∉ early.reservation.held ∧ attempt ∈ late.reservation.held := by
   intro k request d pending granted policy early attempt late
-  refine ⟨rfl, rfl, ⟨?_, ?_⟩, .grant _ _ _ rfl ?_, by decide +revert,
-    by simp [early], Finset.mem_insert_self ..⟩
-  · intro r
-    simp [early, Capacity.load, policy]
-  · intro a
-    simp [early, WorkerExecution.Phase.holds]
-  · apply (Admissible.iff ..).mpr
-    exact ⟨by simp [early], trivial, trivial, by intro r; simp [early, Capacity.load, policy]⟩
+  refine ⟨rfl, rfl, ⟨fun r => by simp [early, Capacity.load, policy], fun a => by simp [early, WorkerExecution.Phase.holds]⟩,
+    .grant _ _ _ rfl ((Admissible.iff ..).mpr ⟨by simp [early], trivial, trivial, fun r => by simp [early, Capacity.load, policy]⟩),
+    by decide +revert, by simp [early], Finset.mem_insert_self ..⟩
 
 end Hydra.Controller.WorkerDispatch

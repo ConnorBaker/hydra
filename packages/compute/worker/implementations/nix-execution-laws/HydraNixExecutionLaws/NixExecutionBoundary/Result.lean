@@ -4,7 +4,7 @@ public import HydraNixExecution.NixExecutionBoundary.Result
 public import HydraNixExecutionLaws.NativeResult
 public import HydraNixLaws.Direct
 public import HydraNixLaws.Realization
-public import HydraStoreNixLaws.RealizationObservations
+public import HydraStoreNixLaws.RealizationRefinement
 import all HydraNixExecution.NixExecutionBoundary.Result
 
 namespace Hydra.Agent.NixExecutionBoundary.Result

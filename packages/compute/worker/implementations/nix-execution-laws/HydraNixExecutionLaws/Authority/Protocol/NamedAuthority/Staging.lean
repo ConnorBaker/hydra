@@ -5,7 +5,7 @@ public import HydraNixExecution.LaunchScope.InputRetention.Managed
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraNixExecution.NamedAuthority
 public import HydraWorkerLaws.Protocol.NamedAuthority
-public import HydraStoreNixLaws.DerivationReplica.Advertised
+public import HydraStoreNixLaws.DerivationReplica
 public import HydraStoreNixLaws.RealizationRefinement.Invocation
 import all HydraNixExecution.LaunchScope
 import all HydraNixExecution.NamedAuthority

@@ -48,9 +48,8 @@ private theorem call_ok {request : Agent.Grpc.Request}
     decodeRequest (encodeRequest request scope) = .ok (request, scope) ∧
     ∃ result, call serviceName methodName (encodeRequest request scope) s = .ok result t ∧
       result.status.code = .ok ∧ Accepts scope reply request result.message := by
-  apply Triple.of_ok (P := id (decodeRequest (encodeRequest request scope) = .ok (request, scope) ∧
-      ∃ result, call serviceName methodName (encodeRequest request scope) s = .ok result t ∧
-        result.status.code = .ok ∧ Accepts scope reply request result.message)) run
+  change id _
+  apply Triple.of_ok run
   unfold Agent.Grpc.callVia
   vcgen
   all_goals dsimp only [id]

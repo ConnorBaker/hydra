@@ -1,16 +1,14 @@
 module
 
 public import HydraMetering.PhaseRecording
-public import HydraMeteringLaws.ProfileCharge
-public import HydraMeteringLaws.UsageHistory
-public import HydraMeteringLaws.ProviderUsage
+public import HydraMeteringLaws.PhaseAccounting
+public import HydraMeteringLaws.UsageWindow
 public import Cslib.Foundations.Data.FinFun.Basic
 public import Cslib.Foundations.Data.FinFun.Update
 public import Mathlib.Algebra.BigOperators.WithTop
 public import Mathlib.Order.Interval.Finset.Nat
-import all HydraMeteringLaws.ProviderUsage
-import all HydraMeteringLaws.ProfileCharge
-import all HydraMeteringLaws.UsageHistory
+import all HydraMeteringLaws.PhaseAccounting
+import all HydraMeteringLaws.UsageWindow
 
 /-! Resume one elapsed CPU stream against the last accepted recording.
 The caller fixes the source, the reference event and the owner roster. -/
@@ -104,7 +102,7 @@ public theorem resume_iff :
   · rename_i valid
     simp only [valid.1, valid.2, true_and]
     split
-    · rw [‹next.recording = _ ∧ _›.1]; have := valid.1.2.2.2.2.1; grind
+    · rename_i same; rw [same.1]; have := valid.1.2.2.2.2.1; grind
     · split <;> grind
   · grind
 
@@ -196,26 +194,20 @@ private theorem Applied.index (h : Applied src ref owners first offers rows last
   | @step _ rs prior offered current _ accepted ih =>
     obtain ⟨mem, bounded, book, exactAt⟩ := ih
     rw [← List.cons_append]
-    refine ⟨by simp, ?_, ?_⟩
-    · intro r hr
-      obtain ⟨_, matched, _, same | ⟨adjacent, rfl⟩⟩ := resume_iff.mp accepted
+    obtain ⟨_, matched, _, same | ⟨adjacent, rfl⟩⟩ := resume_iff.mp accepted
+    · refine ⟨by simp, fun r hr => ?_, book, fun r hr => exactAt r ?_⟩
       · rw [same.2.2] at hr ⊢
         exact bounded r ((List.mem_append.mp hr).elim id fun m => List.mem_singleton.mp m ▸ mem)
-      rcases List.mem_append.mp hr with old | new
-      · exact ⟨(bounded r old).1, (bounded r old).2.trans (adjacent.le.trans matched.positive.le)⟩
-      · obtain rfl := List.mem_singleton.mp new
-        exact ⟨matched, le_rfl⟩
-    · obtain ⟨_, _, _, same | ⟨adjacent, rfl⟩⟩ := resume_iff.mp accepted
-      · rw [same.2.2]
-        refine ⟨book, fun r hr => exactAt r ?_⟩
+      · rw [same.2.2] at hr
         exact (List.mem_append.mp hr).elim id fun m => List.mem_singleton.mp m ▸ mem
-      refine ⟨Function.update book current.recording.offsetUsec current, fun r hr => ?_⟩
-      rcases List.mem_append.mp hr with old | new
-      · have lt := (bounded r old).1.positive.trans_le ((bounded r old).2.trans adjacent.le)
-        rw [Function.update_of_ne lt.ne]
-        exact exactAt r old
-      · obtain rfl := List.mem_singleton.mp new
-        exact Function.update_self ..
+    · refine ⟨by simp, fun r hr => ?_, Function.update book current.recording.offsetUsec current, fun r hr => ?_⟩
+      · rcases List.mem_append.mp hr with old | new
+        · exact ⟨(bounded r old).1, (bounded r old).2.trans (adjacent.le.trans matched.positive.le)⟩
+        · obtain rfl := List.mem_singleton.mp new; exact ⟨matched, le_rfl⟩
+      · rcases List.mem_append.mp hr with old | new
+        · rw [Function.update_of_ne ((bounded r old).1.positive.trans_le ((bounded r old).2.trans adjacent.le)).ne]
+          exact exactAt r old
+        · obtain rfl := List.mem_singleton.mp new; exact Function.update_self ..
 
 private theorem Applied.partition (h : Applied src ref owners first offers rows last)
     (book : Nat → Allocation Owner)
@@ -280,19 +272,12 @@ public theorem Applied.reconstruct (h : Applied src ref owners first offers rows
   have init : first.initial = rebuild id bill first.batch := by
     simp [initial, rebuild, batch, charges, bill, bound first List.mem_cons_self]
   have state : cache = rebuild id bill ⟨0, keys⟩ := by
-    unfold cache
-    rw [init, ingest_exact, batches]
-    simp [keys, batch]
-  have totals (o) : cache.totals o = ∑ k ∈ keys, bill o k := by
-    simp [state, rebuild]
+    unfold cache; rw [init, ingest_exact, batches]; simp [keys, batch]
+  have totals (o) : cache.totals o = ∑ k ∈ keys, bill o k := by simp [state, rebuild]
   refine ⟨bound, h.partition book bound, by simp [state, rebuild], fun o _ => totals o,
-    fun k => ∑ o ∈ owners, bill o k, ?_, ?_⟩
-  · intro k hk
-    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp (List.mem_toFinset.mp hk)
-    simp only [bill, bound r hr]
-    exact (valid r hr).1.2.2.2.2.2
-  · simp only [totals]
-    exact Finset.sum_comm
+    fun k => ∑ o ∈ owners, bill o k, fun k hk => ?_, by simp only [totals]; exact Finset.sum_comm⟩
+  obtain ⟨r, hr, rfl⟩ := List.mem_map.mp (List.mem_toFinset.mp hk)
+  simp only [bill, bound r hr]; exact (valid r hr).1.2.2.2.2.2
 
 private theorem same_incarnation {a z : Reading} {tail : List Reading} {points : List Point}
     (chain : PhaseAccounting.Chain a tail points z) : a.incarnation = z.incarnation := by
@@ -610,19 +595,13 @@ public theorem omit_zero {id : String} (present : id ∈ members)
       (w.charge i (scope i) (recording i)).isSome) :
     (w.total members scope recording).isSome ∧
     w.total members scope (fun i => if i = id then none else recording i) = none := by
-  have measured : ∀ i ∈ members, (w.charge i (scope i) (recording i)).isSome := by
-    intro i hi
+  have measured : ∀ i ∈ members, (w.charge i (scope i) (recording i)).isSome := fun i hi => by
     by_cases same : i = id
     · simp [same, zero]
-    exact complete i hi same
-  refine ⟨?_, ?_⟩
-  · simp [total]
-    exact ⟨⟨id, present⟩, measured⟩
-  unfold total
-  dsimp only
-  split
-  · rename_i valid
-    simpa [charge] using valid.2 id present
+    · exact complete i hi same
+  refine ⟨by simp [total]; exact ⟨⟨id, present⟩, measured⟩, ?_⟩
+  unfold total; dsimp only; split
+  · rename_i valid; simpa [charge] using valid.2 id present
   · rfl
 
 /-- `WithTop Nat` view of a single member's CPU charge (`⊤` when absent). -/
@@ -640,13 +619,11 @@ An empty roster or any missing member yields `⊤`. -/
 
 private theorem chargeTop_eq_coe_iff {id : String} {s : Scope} {rec : Option Recording} {m : Nat} :
     w.chargeTop id s rec = (m : WithTop Nat) ↔ w.charge id s rec = some m := by
-  unfold chargeTop
-  cases h : w.charge id s rec <;> simp
+  cases h : w.charge id s rec <;> simp [chargeTop, h]
 
 private theorem chargeTop_eq_top_iff {id : String} {s : Scope} {rec : Option Recording} :
     w.chargeTop id s rec = ⊤ ↔ w.charge id s rec = none := by
-  unfold chargeTop
-  cases h : w.charge id s rec <;> simp
+  cases h : w.charge id s rec <;> simp [chargeTop, h]
 
 /-- `total` returns `some n` iff `totalTop` equals `(n : WithTop Nat)`. -/
 public theorem total_eq_some_iff_totalTop :
@@ -665,11 +642,8 @@ public theorem total_eq_some_iff_totalTop :
           (WithTop.sum_ne_top.mp (by rw [hsum]; exact WithTop.coe_ne_top) id hi))
       refine ⟨fun id => (w.charge id (scope id) (recording id)).getD 0,
         fun id hi => by obtain ⟨u, hu⟩ := hex id hi; simp [hu], ?_⟩
-      have hcoe : ∑ id ∈ members, w.chargeTop id (scope id) (recording id) =
-          ((∑ id ∈ members, (w.charge id (scope id) (recording id)).getD 0 : Nat) : WithTop Nat) :=
-        (Finset.sum_congr rfl fun id hi => by obtain ⟨u, hu⟩ := hex id hi; simp [chargeTop, hu]).trans
-          (WithTop.coe_sum members _).symm
-      exact WithTop.coe_inj.mp (hcoe.symm.trans hsum)
+      exact WithTop.coe_inj.mp (((Finset.sum_congr rfl fun id hi => by
+        obtain ⟨u, hu⟩ := hex id hi; simp [chargeTop, hu]).trans (WithTop.coe_sum members _).symm).symm.trans hsum)
   · rename_i empty; simp [empty]
 
 /-- `totalTop` equals `⊤` iff the roster is empty or some member is unmeasured. -/
@@ -679,10 +653,8 @@ public theorem totalTop_eq_top_iff :
   unfold totalTop
   split
   · rename_i nonempty
-    rw [WithTop.sum_eq_top]
-    simp [nonempty.ne_empty, chargeTop_eq_top_iff]
-  · rename_i empty
-    simp [Finset.not_nonempty_iff_eq_empty.mp empty]
+    rw [WithTop.sum_eq_top]; simp [nonempty.ne_empty, chargeTop_eq_top_iff]
+  · rename_i empty; simp [Finset.not_nonempty_iff_eq_empty.mp empty]
 
 /-- `WithTop Nat` version of `reconcile`. -/
 public theorem reconcile_top {Atom : Type*} [DecidableEq Atom]
@@ -694,9 +666,8 @@ public theorem reconcile_top {Atom : Type*} [DecidableEq Atom]
         value = ∑ a ∈ population id, cost a) :
     w.totalTop members scope recording = (n : WithTop Nat) ↔ members.Nonempty ∧
       (∀ id ∈ members, (w.charge id (scope id) (recording id)).isSome) ∧
-      (∑ a ∈ physical, cost a) = n := by
-  rw [← total_eq_some_iff_totalTop]
-  exact reconcile partition cost faithful
+      (∑ a ∈ physical, cost a) = n :=
+  total_eq_some_iff_totalTop.symm.trans (reconcile partition cost faithful)
 
 /-- An observed zero cannot be dropped when all other charges survive (`WithTop Nat` view). -/
 public theorem omit_zero_top {id : String} (present : id ∈ members)
@@ -705,14 +676,9 @@ public theorem omit_zero_top {id : String} (present : id ∈ members)
       (w.charge i (scope i) (recording i)).isSome) :
     w.totalTop members scope recording ≠ ⊤ ∧
     w.totalTop members scope (fun i => if i = id then none else recording i) = ⊤ := by
-  obtain ⟨someTotal, _⟩ := omit_zero present zero complete
-  obtain ⟨totalVal, htot⟩ := Option.isSome_iff_exists.mp someTotal
-  refine ⟨?_, ?_⟩
-  · rw [total_eq_some_iff_totalTop.mp htot]
-    exact WithTop.coe_ne_top
-  · apply totalTop_eq_top_iff.mpr
-    right
-    exact ⟨id, present, by simp [charge]⟩
+  obtain ⟨v, htot⟩ := Option.isSome_iff_exists.mp (omit_zero present zero complete).1
+  exact ⟨by rw [total_eq_some_iff_totalTop.mp htot]; exact WithTop.coe_ne_top,
+    totalTop_eq_top_iff.mpr (.inr ⟨id, present, by simp [charge]⟩)⟩
 
 end CpuWindow
 end Hydra.Usage.PhaseRecording

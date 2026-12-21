@@ -2,7 +2,7 @@ module
 
 import HydraWorkerSession.Protocol.WorkerControl.Joint
 public import HydraSessions.JointObservation
-public import HydraStoreNixLaws.PublicationEvidence.Capture
+public import HydraStoreNixLaws.PublicationEvidence
 public import HydraSystemLaws.Store.PublicationRefinement
 public import HydraFoundationProof.WP
 public import HydraStore.Retention

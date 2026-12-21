@@ -91,9 +91,7 @@ private theorem below_peak {s : Snapshot} (i : Fin s.resources.size)
   | nil => contradiction
   | cons x xs ih =>
     rw [List.foldr_cons]
-    rcases List.mem_cons.mp present with h | h
-    · exact h ▸ le_max_left _ _
-    · exact le_trans (ih h) (le_max_right _ _)
+    exact (List.mem_cons.mp present).elim (· ▸ le_max_left _ _) fun h => (ih h).trans (le_max_right _ _)
 
 private theorem persists {s : Snapshot} (loads : Loads s) (seen : Std.HashSet String)
     (out : Array Selection) (rest : List Request) (x : Selection) (found : x ∈ out) :
@@ -121,38 +119,24 @@ private theorem reaches {s : Snapshot} (loads : Loads s) (seen : Std.HashSet Str
     simp only [List.nil_append, scan, ite_eq_right fresh]
     cases h : pick s loads target with
     | none =>
-      have denied := List.find?_eq_none.mp h a eligible
-      apply False.elim
-      apply denied
-      rw [canPlace, decide_eq_true_eq]
-      simpa [cost, charge, limit] using budget
-    | some b =>
-      exact ⟨b, List.mem_of_find?_eq_some h, persists _ _ _ _ _ (Array.mem_push.mpr (.inr rfl))⟩
+      exact False.elim (List.find?_eq_none.mp h a eligible (by rw [canPlace, decide_eq_true_eq]; simpa [cost, charge, limit] using budget))
+    | some b => exact ⟨b, List.mem_of_find?_eq_some h, persists _ _ _ _ _ (Array.mem_push.mpr (.inr rfl))⟩
   | cons r rs ih =>
-    have tail : ∀ b ∈ rs, b.id ≠ target.id :=
-      fun b hb => unique b (List.mem_cons_of_mem _ hb)
-    have skip : ∀ i : Fin s.resources.size, loads[i.val] +
-        (rs.map (peak s i)).sum + cost s i a ≤ s.resources[i.val].limit := by
-      intro i
-      have := budget i
-      rw [List.map_cons, List.sum_cons] at this
-      omega
-    rw [List.cons_append, scan]
-    split
+    have tail : ∀ b ∈ rs, b.id ≠ target.id := fun b hb => unique b (List.mem_cons_of_mem _ hb)
+    have skip : ∀ i : Fin s.resources.size,
+        loads[i.val] + (rs.map (peak s i)).sum + cost s i a ≤ s.resources[i.val].limit := fun i => by
+      have := budget i; rw [List.map_cons, List.sum_cons] at this; omega
+    rw [List.cons_append, scan]; split
     · exact ih _ _ _ fresh tail skip
     · cases h : pick s loads r with
       | none => exact ih _ _ _ fresh tail skip
       | some b =>
-        have apart : target.id ∉ seen.insert r.id := by
-          simp [Std.HashSet.mem_insert, fresh, unique r (by simp)]
-        apply ih _ _ _ apart tail
-        intro i
+        refine ih _ _ _ (by simp [Std.HashSet.mem_insert, fresh, unique r (by simp)]) tail fun i => ?_
         have prior := below_peak (s := s) i (r := r) (a := b) (List.mem_of_find?_eq_some h)
         have := budget i
         rw [List.map_cons, List.sum_cons] at this
         simp only [addLoad, Vector.getElem_ofFn]
-        change loads[i.val] + cost s i b + _ + _ ≤ _
-        omega
+        change loads[i.val] + cost s i b + _ + _ ≤ _; omega
 
 /-- One currently eligible alternative fits in addition to the baseline
 and a per-dimension allowance for competing requests. -/
@@ -184,16 +168,9 @@ public theorem selected {s : Snapshot} {target : Request}
   obtain ⟨checked, pre, post, order, unique, ceil⟩ := listed
   obtain ⟨a, eligible, budget⟩ := room
   rw [Selected, plan_eq_fast]
-  unfold planFast
-  simp only [(validate_iff s _).mp checked |>.1, Bind.bind, Except.bind, Pure.pure, Except.pure]
-  refine ⟨_, rfl, ?_⟩
-  rw [order]
-  apply reaches _ _ _ _ _ _ (by simp) unique a eligible
-  intro i
-  simp only [Vector.getElem_ofFn]
-  specialize ceil i
-  specialize budget i
-  omega
+  simp only [planFast, ((validate_iff s _).mp checked).1, Bind.bind, Except.bind, Pure.pure, Except.pure, order]
+  exact ⟨_, rfl, reaches _ _ _ _ _ _ (by simp) unique a eligible fun i => by
+    simp only [Vector.getElem_ofFn]; have := ceil i; have := budget i; omega⟩
 
 /-- With n+1 stable sources and the time origin at source zero, the global
 cursor revision of the t-th successful visit to this source. -/
@@ -290,20 +267,17 @@ private theorem empty_plan (kind : Kind) (valid : Checked kind) (t : Nat) :
   rw [plan_eq_fast]
   by_cases even : t%2 = 0
   · rw [show batch kind t = batch kind 0 by simp [batch, even]]
-    have checked := ((validate_iff _ _).mp valid.1).1
-    simp only [planFast, checked, Bind.bind, Except.bind, Pure.pure, Except.pure]
+    simp only [planFast, ((validate_iff _ _).mp valid.1).1, Bind.bind, Except.bind, Pure.pure, Except.pure]
     simp [batch, scan, pick, row, canPlace, limit, charge, unitOffer]
   · rw [show batch kind t = batch kind 1 by simp [batch, even]]
-    have checked := ((validate_iff _ _).mp valid.2).1
-    simp only [planFast, checked, Bind.bind, Except.bind, Pure.pure, Except.pure]
+    simp only [planFast, ((validate_iff _ _).mp valid.2).1, Bind.bind, Except.bind, Pure.pure, Except.pure]
     simp [batch, scan]
 
 private theorem spare (kind : Kind) :
-    Room (batch kind 1) #[unitOffer] (fun _ => 0) := by
-  refine ⟨unitOffer, by simp, fun i => ?_⟩
-  have zero : i.val = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt)
-  unfold cost
-  simp [batch, zero, unitOffer]
+    Room (batch kind 1) #[unitOffer] (fun _ => 0) :=
+  ⟨unitOffer, by simp, fun i => by
+    have zero : i.val = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt)
+    simp [cost, batch, zero, unitOffer]⟩
 
 /-- Even eligible offers on every turn, actual regular visits and recurring
 spare capacity do not imply a single selection. The watched row is in every
@@ -315,31 +289,19 @@ public theorem misaligned (kind : Kind) (checked : Checked kind) :
       (∃ᶠ t in atTop, (target.page t).visits target.rank) ∧
       (∃ᶠ t in atTop, Room (stream (slot (n := 0) 0 t)) (target.offers t) (target.allowance t)) ∧
       (∀ t, (stream t).plan = .ok ⟨(stream t).id, #[]⟩) := by
-  refine ⟨batch kind, alternating kind, rfl, fun _ => by simp [alternating], ?_, ?_, ?_, ?_⟩
-  · intro t
-    constructor
-    · simp only [Step, alternating]
-      rcases Nat.mod_two_eq_zero_or_one t with h | h <;> simp [h] <;> omega
+  refine ⟨batch kind, alternating kind, rfl, fun _ => by simp [alternating], ?_, ?_, ?_, empty_plan kind checked⟩
+  · intro t; constructor
+    · simp only [Step, alternating]; rcases Nat.mod_two_eq_zero_or_one t with h | h <;> simp [h] <;> omega
     · intro hit _
       simp only [Page.visits, alternating] at hit
       have even : t%2 = 0 := by omega
-      simp only [Listed, alternating, slot, Fin.val_zero, Nat.zero_add, Nat.mul_one, Nat.add_zero]
-      have eq : batch kind t = batch kind 0 := by simp [batch, even]
-      rw [eq]
+      simp only [Listed, alternating, slot, Fin.val_zero, Nat.zero_add, Nat.mul_one, Nat.add_zero,
+        show batch kind t = batch kind 0 by simp [batch, even]]
       exact ⟨checked.1, [], [], rfl, by simp, by simp⟩
-  · apply frequently_atTop.mpr
-    intro n
-    exact ⟨2*n, by omega, by simp [alternating, Page.visits]⟩
-  · apply frequently_atTop.mpr
-    intro n
-    refine ⟨2*n+1, by omega, ?_⟩
-    have eq : batch kind (2*n+1) = batch kind 1 := by
-      have : (2*n+1)%2 ≠ 0 := by omega
-      simp [batch]
-    change Room (batch kind ((2*n+1) * 1 + 0)) #[unitOffer] (fun _ => 0)
-    rw [Nat.mul_one, Nat.add_zero]
-    rw [eq]
-    exact spare kind
-  · exact empty_plan kind checked
+  · exact frequently_atTop.mpr fun n => ⟨2*n, by omega, by simp [alternating, Page.visits]⟩
+  · exact frequently_atTop.mpr fun n => ⟨2*n+1, by omega, by
+      change Room (batch kind ((2*n+1) * 1 + 0)) #[unitOffer] (fun _ => 0)
+      rw [Nat.mul_one, Nat.add_zero, show batch kind (2*n+1) = batch kind 1 by simp [batch]]
+      exact spare kind⟩
 
 end Hydra.Scheduler.Visits

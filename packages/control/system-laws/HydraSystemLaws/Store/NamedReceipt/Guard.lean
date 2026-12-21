@@ -1,11 +1,11 @@
 module
 
 public import HydraStore.Retention
-public import HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
-public import HydraStoreNixLaws.PublicationEvidence.Capture
+public import HydraStoreNixLaws.NamedReceipt
+public import HydraStoreNixLaws.PublicationEvidence
 public import HydraSystemLaws.Store.PublicationRefinement
 public import HydraFoundationProof.WP
-import all HydraStoreNixLaws.Runtime.NamedReceipt.Handoff
+import all HydraStoreNixLaws.NamedReceipt
 import all HydraSystemLaws.Store.PublicationRefinement
 import all HydraSessions.ReceiptHandoff
 import all HydraStore.NamedReceipt

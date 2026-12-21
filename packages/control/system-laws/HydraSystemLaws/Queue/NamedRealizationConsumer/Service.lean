@@ -1,7 +1,7 @@
 module
 
 public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
-public import HydraQueueNixLaws.NamedRealizationConsumer.Active
+public import HydraQueueNixLaws.NamedRealizationConsumer.Replay
 public import HydraSystemLaws.Queue.NamedRealizationConsumer.Poll
 public import HydraQueueSQLiteLaws.NamedRealizationConsumer
 public import HydraWorkerServer.Grpc

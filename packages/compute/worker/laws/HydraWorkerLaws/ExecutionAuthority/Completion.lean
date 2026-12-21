@@ -67,29 +67,19 @@ public theorem complete_attempt
           match (generalizing := false) result with
           | .ok receipt => .ok receipt t
           | .error err => .error err t := by
-  unfold complete at called
-  obtain ⟨seen, u, obs, rest⟩ := EIO.bind_ok called
-  cases seen with
-  | none => cases (EIO.pure_ok rest).1
-  | some observed =>
-    simp only at rest
-    cases reply : observed.reply with
-    | none => rw [reply] at rest; cases (EIO.pure_ok rest).1
-    | some localReply =>
-      rw [reply] at rest
-      obtain ⟨classified, v, policy, finish⟩ := EIO.bind_ok rest
-      cases classified with
-      | none => cases (EIO.pure_ok finish).1
-      | some outcome =>
-        obtain ⟨got, w, guard, ret⟩ := EIO.bind_ok finish
-        obtain ⟨heq, rfl⟩ := EIO.pure_ok ret
-        cases heq
-        refine ⟨observed, localReply, u, v, obs, observe_cache obs, reply, policy, ?_⟩
-        intro authority uses
-        rw [← show worker.execution handle = authority from uses]
-        cases result with
-        | ok receipt => exact EIO.lift_toBaseIO_ok guard
-        | error err => exact EIO.toBaseIO_eq_error.mp (EIO.lift_BaseIO_ok guard)
+  change id _
+  apply Triple.of_ok called
+  unfold complete
+  set_option experimental.vcgen true in vcgen
+  all_goals try contradiction
+  all_goals
+    subst_vars
+    cases ‹CompletionResult.proposed _ _ = _›
+    refine ⟨_, _, _, _, ‹worker.observe _ _ = _›, observe_cache ‹worker.observe _ _ = _›,
+      (by assumption : Observation.reply _ = some _), ‹classify _ _ = .ok (some _) _›,
+      fun authority uses => ?_⟩
+    rw [← show worker.execution handle = authority from uses]
+    exact ‹(worker.execution _).resolve _ _ _ _ _ = _›
 
 /-- Invert a proposal carrying a returned guard receipt. The local reply
 may be an error if the classifier accepts one. The observed phase belongs

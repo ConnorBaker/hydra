@@ -102,24 +102,16 @@ public theorem served {body : ByteArray} {status : Status}
     Declined guard pinned allowed route q scope body status s t := by
   unfold RoundTrip at codec
   simp only [serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl, serve_register] at run
-  apply Triple.of_ok (P := id (Declined guard pinned allowed route q scope body status s t)) run
-  rw [codec]
-  dsimp only
-  vcgen
-  all_goals dsimp only [id]
-  all_goals simp only [Prod.mk.injEq] at *
-  all_goals obtain ⟨rfl, rfl⟩ := ‹_ = body ∧ _ = status›
-  all_goals subst_vars
-  all_goals cases guard <;> cases code
-  all_goals first
-    | refine ⟨pinned, none, rfl, ⟨rfl, rfl, rfl⟩, ?_, fun other => ?_⟩
-    | refine ⟨some _, _, rfl, ⟨_, rfl, ‹_›⟩, ?_, fun other => ?_⟩
+  change id _; apply Triple.of_ok run; rw [codec]; dsimp only; vcgen
+  all_goals dsimp only [id]; simp only [Prod.mk.injEq] at *
+  all_goals obtain ⟨rfl, rfl⟩ := (by assumption : _ = body ∧ _ = status); subst_vars; cases guard <;> cases code
+  all_goals first | refine ⟨pinned, none, rfl, ⟨rfl, rfl, rfl⟩, ?_, fun other => ?_⟩
+                  | refine ⟨some _, _, rfl, ⟨_, rfl, ‹_›⟩, ?_, fun other => ?_⟩
   all_goals first
     | (simp_all [Guard.declined]; done)
     | (simp_all [serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl, serve_register]; done)
     | (simp_all [serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl, serve_register]
-       rw [EIO.bind_of_ok _ (by
-         rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr ‹_ = EST.Out.ok (_ : String × Option String) _›])]
+       rw [EIO.bind_of_ok _ (by rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq_ok.mpr ‹_ = EST.Out.ok (_ : String × Option String) _›])]
        simp_all [EIO.pure_eq])
 
 private theorem classified {err : Agent.Grpc.Error}
@@ -127,8 +119,7 @@ private theorem classified {err : Agent.Grpc.Error}
     ∃ status : Status, err = .status status ∧ status.code = guard.code := by
   cases err with
   | status status =>
-    refine ⟨_, rfl, ?_⟩
-    simp only [Hydra.Controller.WorkerDispatch.failure] at eq
+    refine ⟨_, rfl, ?_⟩; simp only [Hydra.Controller.WorkerDispatch.failure] at eq
     cases guard <;> cases h : status.code <;> rw [h] at eq <;> first | rfl | cases eq
   | _ => cases guard <;> cases eq
 
@@ -141,25 +132,16 @@ public theorem refused
     RoundTrip q scope ∧
     ∃ result, call serviceName methodName (encodeRequest q scope) s = .ok result t ∧
       result.status.code = guard.code := by
-  apply Triple.of_BaseIO (P := id (RoundTrip q scope ∧
-      ∃ result, call serviceName methodName (encodeRequest q scope) s = .ok result t ∧
-        result.status.code = guard.code)) run
-  unfold viaGrpc Agent.Grpc.callVia
-  vcgen
-  all_goals dsimp only [id]
-  all_goals simp only [Except.mapError, Except.error.injEq] at *
-  all_goals try {
-    cases hdec : decodeReply { handle := q.handle, command := q.command } (‹_root_.Grpc.CallResult›).message scope
-    · simp [hdec] at *
-      obtain ⟨_, hc, _⟩ := classified ‹Hydra.Controller.WorkerDispatch.failure _ = guard.refusal›
-      cases hc
-    · simp [hdec] at *
-  }
+  change id _; apply Triple.of_BaseIO run; unfold viaGrpc Agent.Grpc.callVia; vcgen
+  all_goals dsimp only [id]; simp only [Except.mapError, Except.error.injEq] at *
+  all_goals try
+    (cases hdec : decodeReply { handle := q.handle, command := q.command } (‹_root_.Grpc.CallResult›).message scope
+     · simp [hdec] at *; obtain ⟨_, hc, _⟩ := classified ‹Hydra.Controller.WorkerDispatch.failure _ = guard.refusal›; cases hc
+     · simp [hdec] at *)
   all_goals
     obtain ⟨status, hstatus, code⟩ := classified ‹Hydra.Controller.WorkerDispatch.failure _ = guard.refusal›
     try (cases hstatus; done)
-  cases hstatus; subst_vars
-  exact ⟨by unfold RoundTrip; rw [‹decodeRequest _ = .ok _›]; congr 1, _, ‹_›, code⟩
+  cases hstatus; subst_vars; exact ⟨by unfold RoundTrip; rw [‹decodeRequest _ = .ok _›]; congr 1, _, ‹_›, code⟩
 
 end
 
@@ -200,15 +182,11 @@ public theorem paired_refusal {i : Invocation}
   obtain ⟨codec, result, called, code⟩ := refused (q := q) (guard := guard) run
   have pairedStatus :
       Transport.Grpc.PairedUnaryStatus (call serviceName methodName)
-        (serve i.pinned i.allowed i.route i.handle) (encodeRequest q scope) s t i.initial i.final := by
-    intro res hres _
-    obtain ⟨body, status, ran, same⟩ := paired res hres
-    rw [Transport.Grpc.oneRequest_singleton]
-    exact ⟨body, status, ran, same⟩
-  obtain ⟨body, status, ran, same⟩ := pairedStatus.refusal called (by
-    rw [code]; cases guard <;> simp [Guard.code])
-  exact ⟨result, body, status, called, code, same.trans code,
-    served codec ran (same.trans code)⟩
+        (serve i.pinned i.allowed i.route i.handle) (encodeRequest q scope) s t i.initial i.final :=
+    fun res hres _ => let ⟨body, status, ran, same⟩ := paired res hres
+      ⟨body, status, by rw [Transport.Grpc.oneRequest_singleton]; exact ran, same⟩
+  obtain ⟨body, status, ran, same⟩ := pairedStatus.refusal called (by rw [code]; cases guard <;> simp [Guard.code])
+  exact ⟨result, body, status, called, code, same.trans code, served codec ran (same.trans code)⟩
 
 section
 set_option experimental.vcgen true
@@ -227,29 +205,19 @@ public theorem scoped_ok {pinned : Option String} {handle : String → Request �
       pinned = some history ∧ authority.claimant = q.handle.dispatch.claimant ∧
       allowed q.handle.dispatch.descriptor = true ∧
       handle scope q u = .ok reply t ∧ checkedReply q reply scope = .ok body := by
-  unfold RoundTrip at codec
-  obtain ⟨f, found, ran⟩ := ran
+  unfold RoundTrip at codec; obtain ⟨_, found, ran⟩ := ran
   have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
-  simp only [Agent.Grpc.registerScopedControl] at found
-  rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at found
-  cases Option.some.inj found
-  rw [Transport.Grpc.oneRequest_singleton] at ran
-  apply Triple.of_ok (P := id (∃ u reply history, authority.read s = .ok (history, some scope) u ∧
-      pinned = some history ∧ authority.claimant = q.handle.dispatch.claimant ∧
-      allowed q.handle.dispatch.descriptor = true ∧
-      handle scope q u = .ok reply t ∧ checkedReply q reply scope = .ok body)) ran
-  rw [codec]
-  dsimp only
-  vcgen
-  all_goals dsimp only [id]
-  all_goals simp only [Prod.mk.injEq] at *
-  all_goals obtain ⟨rfl, rfl⟩ := ‹_ = body ∧ _ = status›
+  simp only [Agent.Grpc.registerScopedControl] at found; rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at found
+  cases Option.some.inj found; rw [Transport.Grpc.oneRequest_singleton] at ran
+  change id _; apply Triple.of_ok ran; rw [codec]; dsimp only; vcgen
+  all_goals dsimp only [id]; simp only [Prod.mk.injEq] at *
+  all_goals obtain ⟨rfl, rfl⟩ := (by assumption : _ = body ∧ _ = status)
   all_goals try (cases good; done)
   subst_vars
   obtain ⟨pin, checked⟩ := Agent.ReservationScope.permitsWorker_iff.mp ‹Agent.ReservationScope.permitsWorker _ _ _ _ _ _ = true›
   cases ‹Option String› with
   | none => simp [Agent.ReservationScope.permits, active] at checked
-  | some enabled =>
+  | some _ =>
     obtain ⟨rfl, claimant⟩ := Agent.ReservationScope.permits_scoped_iff.mp checked
     exact ⟨_, _, _, ‹_›, pin, claimant, ‹_›, ‹_›, ‹_›⟩
 

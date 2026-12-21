@@ -1,8 +1,8 @@
 module
 
 public import HydraElasticityFilesLaws.Elasticity.Planning.Baseline.Relay.Publication
-public import HydraElasticityLaws.WarmPool.PressureTrace
-import all HydraElasticityLaws.WarmPool.PressureTrace
+public import HydraElasticityLaws.WarmPool.Pressure
+import all HydraElasticityLaws.WarmPool.Pressure
 public import HydraElasticityFiles.WarmPool.Pressure
 import all HydraElasticity.WarmPool.Pressure.Observe
 public import HydraFoundationProof.WP

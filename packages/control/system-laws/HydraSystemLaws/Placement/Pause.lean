@@ -1,6 +1,6 @@
 module
 
-public import HydraMeteringLaws.ProfileCharge
+public import HydraMeteringLaws.PhaseAccounting
 public import HydraSystemLaws.Placement.RecordingForecast.Rate
 public import HydraWorkerSession.Protocol.WorkerControl
 public import Mathlib.Order.Interval.Finset.Nat

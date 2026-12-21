@@ -4,16 +4,14 @@ public import HydraMetering.PhaseAccounting
 public import HydraMetering.PhaseSampler
 public import HydraMetering.EvaluationCost
 public import Mathlib.Data.List.Chain
+public import HydraFoundationProof.WP
 import all HydraMetering.PhaseSampler
 import all HydraMetering.PhaseAccounting
-public import HydraFoundationProof.WP
 import HydraMeteringLaws.EvaluationCost
 
 namespace Hydra.Usage.PhaseAccounting
 
-open PhaseSampler PhaseProfile
-
-open Hydra.WP Std.WP
+open PhaseSampler PhaseProfile Hydra.WP Std.WP
 
 section
 set_option experimental.vcgen true
@@ -32,8 +30,7 @@ public theorem collect_first_unavailable (source : Source) (limit : Nat) (wait :
     apply Triple.ok_of
     unfold Source.readBound
     vcgen
-    all_goals
-      rcases lost with absent | ⟨e, failed⟩ | ⟨r, changed, ne⟩ <;> grind
+    all_goals rcases lost with absent | ⟨e, failed⟩ | ⟨r, changed, ne⟩ <;> grind
   simp only [collect, beq_iff_eq, Nat.ne_of_gt positive, ↓reduceIte, valid]
   rw [EIO.bind_of_ok _ bound]
   exact Triple.ok_of (Triple.pure _ fun _ h => by subst h; exact ⟨rfl, rfl⟩)
@@ -58,13 +55,12 @@ public theorem checked {p : Point} (step : interval first next = some p) :
   simp [interval, guard] at step
   split at step
   · next h =>
-      obtain ⟨same, later⟩ := h
-      simp only [Option.bind_some, Option.some.injEq] at step
-      subst p
-      refine ⟨same, later, Nat.add_sub_of_le later.le, ?_⟩
-      intro n
-      cases first.cpuUsec <;> cases next.cpuUsec <;> simp
-      split <;> simp <;> omega
+    obtain ⟨same, later⟩ := h
+    simp only [Option.bind_some, Option.some.injEq] at step
+    subst p
+    refine ⟨same, later, Nat.add_sub_of_le later.le, fun n => ?_⟩
+    cases first.cpuUsec <;> cases next.cpuUsec <;> simp
+    split <;> simp <;> omega
   · contradiction
 
 /-- Elapsed time in the declared clock telescopes even across CPU gaps. -/
@@ -89,16 +85,14 @@ public theorem exists_chain_iff (a : Reading) (rest : List Reading) :
     (∃ ps z, Chain a rest ps z) ↔
       (a :: rest).IsChain (fun x y => x.incarnation = y.incarnation ∧ x.clockUsec < y.clockUsec) := by
   constructor
-  · rintro ⟨_, _, chain⟩
-    exact chain.comparable
+  · rintro ⟨_, _, chain⟩; exact chain.comparable
   · induction rest generalizing a with
     | nil => exact fun _ => ⟨[], a, .nil _⟩
     | cons b rest ih =>
       intro ordered
       obtain ⟨⟨same, later⟩, valid⟩ := List.isChain_cons_cons.mp ordered
       obtain ⟨ps, z, suffix⟩ := ih b valid
-      have produced : ∃ point, interval a b = some point := by
-        simp [interval, same, later, guard]
+      have produced : ∃ point, interval a b = some point := by simp [interval, same, later, guard]
       obtain ⟨point, step⟩ := produced
       exact ⟨point :: ps, z, .cons step suffix⟩
 
@@ -139,11 +133,11 @@ private theorem Chain.charges_exact (chain : Chain first tail points last)
     · rintro ⟨⟨⟨initial, x, ha, hb⟩, valid⟩, final⟩
       have eq := Option.some.inj (ha.symm.trans available)
       subst initial
-      have reported := ((checked step).2.2.2 x).mpr ⟨start, available, hb⟩
       obtain ⟨y, hy⟩ := suffix.counter_order valid hb
       have eq := Option.some.inj (hy.symm.trans final)
       rw [Nat.add_assoc] at eq
-      exact ⟨x, y, reported, (ih hb).mpr ⟨valid, hy⟩, Nat.add_left_cancel eq⟩
+      exact ⟨x, y, ((checked step).2.2.2 x).mpr ⟨start, available, hb⟩,
+        (ih hb).mpr ⟨valid, hy⟩, Nat.add_left_cancel eq⟩
 
 /-- Exactly the nonempty series with an unbroken sequence of known,
 nondecreasing counters admit a total. The total is their endpoint increase. -/
@@ -223,8 +217,8 @@ public theorem gap_not_zero :
     cpuTotal [point (some 0)] = some 0 ∧
     cpuTotal [point (some 0), point (some 2)] = some 2 ∧
     cpuTotal [point none, point none] = none ∧
-    cpuTotal [point none, point (some 3)] = none := by
-  exact ⟨.cons rfl (.cons rfl (.nil _)), .cons rfl (.cons rfl (.nil _)),
+    cpuTotal [point none, point (some 3)] = none :=
+  ⟨.cons rfl (.cons rfl (.nil _)), .cons rfl (.cons rfl (.nil _)),
     .cons rfl (.cons rfl (.nil _)), rfl, rfl, rfl, rfl⟩
 
 /-- Matching timestamps alone cannot justify an append. A segment ending
@@ -248,3 +242,55 @@ public theorem unequal_boundary :
   omega
 
 end Hydra.Usage.PhaseAccounting
+
+/-! Read one CPU increment for a provider operation from a retained profile.
+The policy requires an exact metadata match. Attribution and population
+coverage still depend on evidence from the provider. -/
+
+namespace Hydra.Usage.PhaseProfile
+
+open PhaseAccounting PhaseSampler
+
+/-- A single retained segment supplies a CPU charge only under the requested
+scope, clock, occurrence, worker and operation. A delivery key must also
+distinguish separate segments of the same occurrence. -/
+public def RetainedProfile.cpuFor (profile : RetainedProfile) (scope : Scope) (clock : Clock)
+    (execution : Execution) (kind : Kind) (worker workKey : String) : Option Nat :=
+  match profile.validate with
+  | .error _ => none
+  | .ok _ =>
+    if profile.scope = some scope ∧ profile.clock = some clock ∧
+        profile.execution = execution ∧ profile.kind = kind ∧
+        profile.citation.worker = worker ∧ profile.citation.key = workKey then
+      cpuTotal profile.points.toList
+    else none
+
+/-- For points produced by consecutive sampler readings, the accepted CPU
+charge equals the endpoint increase in a nonempty, unbroken counter chain.
+Checking metadata cannot establish physical attribution or a shared epoch. -/
+public theorem RetainedProfile.cpuFor_eq_some_iff (profile : RetainedProfile)
+    (scope : Scope) (clock : Clock) (execution : Execution) (kind : Kind) (worker workKey : String)
+    {first last : Reading} {tail : List Reading}
+    (chain : Chain first tail profile.points.toList last) (used : Nat) :
+    profile.cpuFor scope clock execution kind worker workKey = some used ↔
+      profile.validate = .ok () ∧ profile.scope = some scope ∧ profile.clock = some clock ∧
+      profile.execution = execution ∧ profile.kind = kind ∧
+      profile.citation.worker = worker ∧ profile.citation.key = workKey ∧
+      profile.points.toList ≠ [] ∧ (first :: tail).IsChain Advances ∧
+      ∃ start, first.cpuUsec = some start ∧ last.cpuUsec = some (start + used) := by
+  cases valid : profile.validate with
+  | error => simp [cpuFor, valid]
+  | ok =>
+    simp only [cpuFor, valid]
+    split <;> simp_all [chain.cpu_exact]
+
+/-- A recording for the original physical occurrence cannot pay for
+its retry, even under the same work key, attempt name and clock. -/
+public theorem RetainedProfile.retry_mismatch (profile : RetainedProfile)
+    (scope : Scope) (clock : Clock) (retry : Execution) (kind : Kind) (worker workKey : String)
+    (fresh : retry.occurrence ≠ profile.execution.occurrence) :
+    profile.cpuFor scope clock retry kind worker workKey = none := by
+  have different : profile.execution ≠ retry := fun h => fresh (congrArg Execution.occurrence h.symm)
+  cases valid : profile.validate <;> simp [cpuFor, valid, different]
+
+end Hydra.Usage.PhaseProfile

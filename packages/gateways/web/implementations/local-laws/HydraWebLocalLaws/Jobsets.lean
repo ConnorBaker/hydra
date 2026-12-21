@@ -2,7 +2,7 @@ module
 
 public import HydraWebLocal.Jobsets
 public import HydraStore.RealizationObservations
-public import HydraStoreNixLaws.RealizationObservations
+public import HydraStoreNixLaws.RealizationRefinement
 public import HydraJobsetApi.AttemptLogs
 public import HydraNix.Direct
 public import HydraDirect.Controller
@@ -132,7 +132,6 @@ public theorem catalog_continue (owners later : Array Nat) (before : Option Nat)
       ∀ id, 0 < id → id ≤ high - limit → (owners ++ later)[id - 1]? = owners[id - 1]? := by
   have bounded : catalogUpper owners before ≤ owners.size := by
     cases before <;> simp [catalogUpper]
-    omega
   refine ⟨by omega, by omega, ?_, ?_⟩
   · change min _ (_ + 1 - 1) = _
     rw [Nat.add_sub_cancel, Array.size_append, Nat.min_eq_right (by omega)]

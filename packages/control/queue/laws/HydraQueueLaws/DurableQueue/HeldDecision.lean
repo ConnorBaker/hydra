@@ -2,7 +2,6 @@ module
 
 public import HydraPlacementLaws.Admission.Dispatch
 public import HydraSemantics.KeysetScan
-import HydraPlacementLaws.Admission.FramedPolling
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
 public import HydraAuthorityLaws.Execution.GrantRecovery

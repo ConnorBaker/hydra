@@ -1,12 +1,11 @@
 module
 
 public import HydraQueueSQLiteLaws.DurableQueue.ReportGrant
-public import HydraQueueNixLaws.DurableQueue.EligibilityCheck
+public import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 public import HydraSystemLaws.Queue.Planning.WorkerLocality.Alignment
 import all HydraQueue.DurableQueue.RequestRange
 import all HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope
-public import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 public import HydraNixExecutionLaws.LaunchScope
 public import HydraFoundationProof.WP
 

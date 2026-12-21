@@ -2,14 +2,14 @@ module
 
 public import HydraElasticity.Planning.Baseline.Relay.Core
 public import HydraElasticityFilesLaws.Elasticity.Planning.Baseline.Relay.Publication
-public import HydraElasticityLaws.WarmPool.Pressure.Verified
+public import HydraElasticityLaws.WarmPool.Pressure
 public import HydraElasticityRpc.Planning.Baseline.Grpc
 public import HydraElasticityRpcLaws.Planning.Baseline.Grpc
 public import HydraSessions.AuthorityCall
 public import HydraFoundationProof.WP
 import HydraTransportLaws.Grpc.Unary
 import all HydraElasticity.Planning.Baseline.Relay.Core
-import all HydraElasticityLaws.WarmPool.Pressure.Verified
+import all HydraElasticityLaws.WarmPool.Pressure
 import all HydraElasticityRpc.Planning.Baseline.Grpc
 
 /-!

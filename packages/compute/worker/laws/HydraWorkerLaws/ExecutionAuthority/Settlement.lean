@@ -171,16 +171,11 @@ public theorem RetirementRoute.restored
     (cold : worker.BindMiss h s b) (bound : worker.bind h s = .ok .bound t) :
     ∃ phase, worker.Attachment h s t true phase ∧ Restore h launches journal boundary b phase := by
   obtain ⟨a, rows, verified, fetched, miss⟩ := cold
-  apply Triple.of_ok (P := id (∃ phase, worker.Attachment h s t true phase ∧
-      Restore h launches journal boundary b phase)) bound
-  unfold bind
-  vcgen
+  change id _; apply Triple.of_ok bound; unfold bind; vcgen
   all_goals try contradiction
   all_goals
-    have hchk : worker.verify _ = .ok () _ := ‹_›
-    cases verified.symm.trans hchk
-    have hread : ((Mutex.ref worker.entries).get : BaseIO _) _ = _ := ‹_›
-    cases fetched.symm.trans hread
+    have hchk : worker.verify _ = .ok () _ := ‹_›; cases verified.symm.trans hchk
+    have hread : ((Mutex.ref worker.entries).get : BaseIO _) _ = _ := ‹_›; cases fetched.symm.trans hread
     try (rw [miss] at *; contradiction)
   all_goals
     simp only [route.1, route.2, Option.map_eq_some_iff, Option.some.injEq, Prod.mk.injEq] at *
@@ -193,24 +188,22 @@ public theorem RetirementRoute.restored
     obtain ⟨_, hreq, hread⟩ := AtomicT.some_mapM_lift_EIO_ok (x := launches.read h.key h.dispatch) hr
     cases hreq
   all_goals
-    have href := congrArg
-      (fun x : ST.Out IO.RealWorld Unit => (EST.Out.ok () x.state : EST.Out IO.Error IO.RealWorld Unit))
+    have href := congrArg (fun x : ST.Out IO.RealWorld Unit =>
+      (EST.Out.ok () x.state : EST.Out IO.Error IO.RealWorld Unit))
       ‹ST.Ref.set (m := BaseIO) (Mutex.ref worker.entries) _ _ = _›
   · exact ⟨_, ⟨a, rows, b, _, verified, fetched, rfl,
-        by rw [miss]; exact ⟨rfl, .inr (.inr rfl), _, by rw [AtomicT.set_EIO_eq]; exact href⟩⟩,
-      _, _, hread, rfl⟩
+      by rw [miss]; exact ⟨rfl, .inr (.inr rfl), _, by rw [AtomicT.set_EIO_eq]; exact href⟩⟩, _, _, hread, rfl⟩
   · have heq := ‹(if current = some h.dispatch then some Phase.pending else none) = some _›
     by_cases hc : current = some h.dispatch
     · simp only [hc, ↓reduceIte] at heq; cases heq
       exact ⟨_, ⟨a, rows, b, _, verified, fetched, rfl,
-          by rw [miss]; exact ⟨rfl, .inl rfl, _, by rw [AtomicT.set_EIO_eq]; exact href⟩⟩,
-        _, _, hread, rfl⟩
+        by rw [miss]; exact ⟨rfl, .inl rfl, _, by rw [AtomicT.set_EIO_eq]; exact href⟩⟩, _, _, hread, rfl⟩
     · simp only [hc, ↓reduceIte] at heq; cases heq
   all_goals
-    have hmp := ‹managedPermission journal boundary h _ = .ok (some _) _›
-    have facts := permission_read (journal := journal) (boundary := boundary) (handle := h) hmp
+    have facts := permission_read (journal := journal) (boundary := boundary) (handle := h)
+      ‹managedPermission journal boundary h _ = .ok (some _) _›
     exact ⟨_, ⟨a, rows, b, _, verified, fetched, rfl,
-        by rw [miss]; exact ⟨rfl, .inr (by split <;> simp), _, by rw [AtomicT.set_EIO_eq]; exact href⟩⟩,
+      by rw [miss]; exact ⟨rfl, .inr (by split <;> simp), _, by rw [AtomicT.set_EIO_eq]; exact href⟩⟩,
       _, _, hread, _, _, facts.1, facts.2, rfl⟩
 
 end

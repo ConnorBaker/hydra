@@ -82,29 +82,22 @@ public theorem Fits.least_closure {prerequisites : Task → Option (Finset Task)
   intro reached
   let core := plan.filter reached
   have included (other : Finset Task) (contains : required ⊆ other)
-      (closed : Closed prerequisites other) {task} (path : reached task) : task ∈ other := by
-    obtain ⟨root, member, chain⟩ := path
-    exact closed.mem_of_prerequisite_chain (contains member) chain
+      (closed : Closed prerequisites other) {task} (path : reached task) : task ∈ other :=
+    closed.mem_of_prerequisite_chain (contains path.choose_spec.1) path.choose_spec.2
   have exactCore (task) : task ∈ core ↔ reached task :=
-    ⟨fun h => (Finset.mem_filter.mp h).2,
-      fun path => Finset.mem_filter.mpr ⟨included plan fits.1 fits.2.1 path, path⟩⟩
-  have least (other : Finset Task) (contains : required ⊆ other)
-      (closed : Closed prerequisites other) :
-      core ⊆ other ∧ estimatedWork estimate core ≤ estimatedWork estimate other := by
+    ⟨fun h => (Finset.mem_filter.mp h).2, fun path => Finset.mem_filter.mpr ⟨included plan fits.1 fits.2.1 path, path⟩⟩
+  have least (other : Finset Task) (contains : required ⊆ other) (closed : Closed prerequisites other) :
+      core ⊆ other ∧ estimatedWork estimate core ≤ estimatedWork estimate other :=
     have sub : core ⊆ other := fun task h => included other contains closed ((exactCore task).mp h)
-    exact ⟨sub, Finset.sum_le_sum_of_subset sub⟩
-  refine ⟨core, exactCore, ⟨?_, ?_, (least plan fits.1 fits.2.1).2.trans fits.2.2⟩, least⟩
-  · exact fun task h => (exactCore task).mpr ⟨task, h, .refl⟩
+    ⟨sub, Finset.sum_le_sum_of_subset sub⟩
+  refine ⟨core, exactCore, ⟨fun task h => (exactCore task).mpr ⟨task, h, .refl⟩, ?_,
+    (least plan fits.1 fits.2.1).2.trans fits.2.2⟩, least⟩
   intro task member
   have known := fits.2.1 task (Finset.mem_filter.mp member).1
   obtain ⟨root, requiredRoot, chain⟩ := (exactCore task).mp member
   cases row : prerequisites task with
-  | none =>
-    rw [row] at known
-    exact known
-  | some needs =>
-    exact fun dependency h => (exactCore dependency).mpr
-      ⟨root, requiredRoot, chain.tail ⟨needs, row, h⟩⟩
+  | none => rw [row] at known; exact known
+  | some needs => exact fun dependency h => (exactCore dependency).mpr ⟨root, requiredRoot, chain.tail ⟨needs, row, h⟩⟩
 
 /-- Two required tasks share a one-unit prerequisite. Their joint plan costs
 three units, although each separate plan costs two. Omitting the prerequisite

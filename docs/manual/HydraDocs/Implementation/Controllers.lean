@@ -36,9 +36,7 @@ import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
-import HydraRegistryRpcLaws.JobsetRunRegistry.Latest
 import HydraRegistryRpcLaws.JobsetRunRegistry.History
-import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import HydraRegistryRpcLaws.JobsetRunRegistry.Page
 import HydraSystemLaws.Delivery.NamedDelivery.Publication
 import HydraDeliveryNix.NativePublication
@@ -63,7 +61,6 @@ import HydraSystemLaws.Queue.BuildIngress.Binding
 import HydraQueueRpcLaws.BuildIngress.Default
 import HydraQueueRpcLaws.BuildIngress.Grpc
 import HydraQueueRpcLaws.BuildIngress.Served
-import HydraQueueRpcLaws.BuildIngress.Receive
 import HydraQueueLaws.NamedEvaluationConsumer.Direct
 import HydraWeb.Jobsets.Notifications
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -92,7 +89,7 @@ import HydraDirectLaws.Scheduler
 import HydraStore.Retention
 import HydraStoreNixLaws.Retention
 import HydraStore.VerifiedTransfer
-import HydraStoreNixLaws.VerifiedTransfer
+import HydraStoreNixLaws.ArtifactTransfer
 import HydraTransport.Grpc
 import HydraTransport.Grpc.Replay
 import HydraTransportLaws.Grpc.Replay
@@ -177,10 +174,7 @@ import VersoBlueprint
 import VersoManual
 import HydraAdmissionLaws.PreparedGrant
 import HydraDeliveryPostgresLaws.NamedDelivery.Journal
-import HydraDeliveryPostgresLaws.NamedDelivery.Journal.Group
 import HydraDeliveryPostgresLaws.NamedDelivery.Managed
-import HydraDeliveryPostgresLaws.NamedDelivery.Managed.GroupIssue
-import HydraDeliveryPostgresLaws.NamedDelivery.Managed.PlacementSet
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor
 import HydraQueuePostgresLaws.NamedEvaluationMaterialization.Successor.Observation

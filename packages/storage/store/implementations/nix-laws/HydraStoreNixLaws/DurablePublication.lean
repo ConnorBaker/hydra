@@ -60,21 +60,14 @@ public theorem publish_checked {nix : System.FilePath} {originClient : Nix.Clien
   vcgen
   all_goals subst_vars
   all_goals try grind
-  · cases hRead : target.policy.readSelector with
-    | error e =>
-      exfalso
-      have ⟨w, h⟩ : ∃ w, (do let r ← target.policy.readSelector; let w ← target.policy.writeSelector target.signingKey; pure (r, w)) = Except.ok (readSel, w) :=
-        ⟨_, by assumption⟩
-      simp [hRead, bind, Except.bind] at h
-    | ok r =>
-      have ⟨w, h⟩ : ∃ w, (do let r ← target.policy.readSelector; let w ← target.policy.writeSelector target.signingKey; pure (r, w)) = Except.ok (readSel, w) :=
-        ⟨_, by assumption⟩
-      simp only [hRead, bind, Except.bind] at h
-      cases hWrite : target.policy.writeSelector target.signingKey with
-      | error e => simp [hWrite] at h
-      | ok w' =>
-        simp only [hWrite, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-        exact congrArg Except.ok h.1
+  · have ⟨w, h⟩ : ∃ w, (do
+        let r ← target.policy.readSelector
+        let w ← target.policy.writeSelector target.signingKey
+        pure (r, w)) = Except.ok (readSel, w) := ⟨_, by assumption⟩
+    cases hRead : target.policy.readSelector <;> simp [hRead, bind, Except.bind] at h
+    cases hWrite : target.policy.writeSelector target.signingKey <;>
+      simp [hWrite, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact congrArg Except.ok h.1
   · exact PublishedReceipt.closureSha256_eq _
 
 /-- A successful cold recovery from a binary cache checked the recorded root
@@ -95,24 +88,11 @@ public theorem recover_checked {nix : System.FilePath} {cache destination : Nix.
     PublicationEvidence.captureWithVerifyOptions PublicationEvidence.verifyCapturedWith
   vcgen
   all_goals try grind
-  · rename_i hrec _ _ _ _ coherent
-    have hUsable := received.usable coherent
+  all_goals
+    rename_i hrec _ _ _ _ coherent
     have sameSet : {r | r ∈ received.roots} = ({root} : Set Artifact) := by
-      apply Set.ext
-      intro a
-      change a ∈ received.roots ↔ a ∈ ({root} : Set Artifact)
-      subst hrec
-      simp
-    exact sameSet ▸ hUsable
-  · rename_i hrec _ _ _ _ coherent
-    have hUsable := received.usable coherent
-    have sameSet : {r | r ∈ received.roots} = ({root} : Set Artifact) := by
-      apply Set.ext
-      intro a
-      change a ∈ received.roots ↔ a ∈ ({root} : Set Artifact)
-      subst hrec
-      simp
-    exact sameSet ▸ hUsable
+      ext a; subst hrec; simp
+    exact sameSet ▸ received.usable coherent
 
 end
 

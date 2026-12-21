@@ -127,12 +127,10 @@ private theorem selected {receipt : NativeResult.Receipt h} {descriptor : String
     (same : h.dispatch.descriptor = descriptor) (echo : receipt.result.evidence = e) :
     Selected descriptor e receipt.result := by
   subst descriptor e
-  have valid := receipt.accepted
-  unfold NativeResult.accepts at valid
+  have valid := receipt.accepted; unfold NativeResult.accepts at valid
   cases decoded : LaunchDescriptor.decode h.dispatch.descriptor with
   | error => simp [decoded, Except.toOption] at valid
-  | ok value =>
-    cases value with
+  | ok value => cases value with
     | legacy => simp [decoded, Except.toOption] at valid
     | exact expected =>
       simp only [decoded, Except.toOption, Bool.and_eq_true, beq_iff_eq] at valid
@@ -195,8 +193,7 @@ public theorem after_recovery {store : ReservedEvidenceStore UInt64 UInt64 Strin
   obtain ⟨_, _, _, handed⟩ := ExecutionAuthority.Worker.start_handoff launched journal
   obtain ⟨e, b, o, r, clientCalls⟩ := calls ok
   obtain ⟨i, j, k, m, n, z, bindPair, observePair, completePair, continuity⟩ := linked e b o r clientCalls
-  have trace := clientCalls
-  obtain ⟨localReply, bound, observed, _, sent⟩ := clientCalls
+  have trace := clientCalls; obtain ⟨localReply, bound, observed, _, sent⟩ := clientCalls
   obtain ⟨v, bindRoute, bind⟩ := bindPair.interpreted (received bound) live
   obtain ⟨w, observeRoute, observe⟩ := observePair.interpreted (received observed) live
   obtain ⟨q, completeRoute, complete⟩ := completePair.interpreted (received sent) live
@@ -209,14 +206,10 @@ public theorem after_recovery {store : ReservedEvidenceStore UInt64 UInt64 Strin
   rcases action with _ | (_ | bundle)
   · simp [localReply] at evidence
   · simp [localReply] at evidence
-  · obtain ⟨_, named, echoed⟩ := evidence
-    rw [localReply] at echoed; cases echoed
+  · obtain ⟨_, named, echoed⟩ := evidence; rw [localReply] at echoed; cases echoed
     obtain ⟨active, origin⟩ := ExecutionAuthority.Worker.start_origin launched journal keep read
-    obtain rfl := active rfl
-    obtain ⟨drv, outputs⟩ := NativeResult.evidenceOf_exact named
-    have checked := initial
-    obtain ⟨_, _, _, claimant, descriptor⟩ := initial
-    rw [handle] at claimant descriptor
+    obtain rfl := active rfl; obtain ⟨drv, outputs⟩ := NativeResult.evidenceOf_exact named
+    have checked := initial; obtain ⟨_, _, _, claimant, descriptor⟩ := initial; rw [handle] at claimant descriptor
     have progTrace : Trace (verified (lineage.identity, grant.handle)) .pending
         [.start, .bind, .observe, .complete e] .active :=
       .cons (.started .pending) (.cons (.rebound .active (by decide))
@@ -299,20 +292,16 @@ public theorem Ordered.linked
     (first : Started l h scope x y) (live : scope.isEmpty = false)
     (journal : l.worker.Journaled) :
     Linked l call h scope e receipt.encode x y s b o r t := by
-  obtain ⟨⟨_, _, committed, suffix⟩, image, _, _, i, j, k, m, n, z, _, _, bind, observe, complete,
+  obtain ⟨⟨_, _, committed, suffix⟩, _, _, _, i, j, k, m, n, z, _, _, bind, observe, complete,
     post, bindAt, observeAt, decision⟩ := ordered
-  refine ⟨i, j, k, m, n, z, bind, observe, complete, ?_⟩
-  intro u v w q startRoute bindRoute observeRoute completeRoute
-  obtain ⟨a, startPin, start⟩ := started first live
-  obtain ⟨_, read, _⟩ := startPin
-  have ⟨_, other, _⟩ := startRoute
-  cases (EST.Out.ok.inj (read.symm.trans other)).2
-  have write := post u startRoute
-  have sample := observeAt w observeRoute
-  obtain ⟨endRead, answer⟩ := decision q completeRoute
+  refine ⟨i, j, k, m, n, z, bind, observe, complete, fun u v w q startR bindR obsR compR => ?_⟩
+  obtain ⟨a, startPin, start⟩ := started first live; obtain ⟨_, read, _⟩ := startPin
+  have ⟨_, other, _⟩ := startR; cases (EST.Out.ok.inj (read.symm.trans other)).2
+  have write := post u startR; have sample := observeAt w obsR
+  obtain ⟨endRead, answer⟩ := decision q compR
   rw [retained suffix (positive_read (.inl committed))] at answer
   exact ⟨write.carries sample, fun _ _ _ attached seen =>
-    (write.rebound start journal (bindAt v bindRoute) attached).2.trans
+    (write.rebound start journal (bindAt v bindR) attached).2.trans
       (write.observed start journal sample seen).symm, endRead, answer⟩
 
 private theorem Probe.step {visit : Invocation} {image : Image} {u : World}
@@ -331,14 +320,10 @@ private theorem Probe.step {visit : Invocation} {image : Image} {u : World}
   rcases kind with ⟨rfl, rfl, input⟩ | ⟨rfl, ⟨seen, rfl⟩, input⟩
   · obtain ⟨_, _, attached⟩ := ExecutionAuthority.Worker.bind_attachment actual.bind
     obtain ⟨rfl, rfl⟩ := write.rebound start journal (input v auth) attached
-    have ran : Caches.Event.Ran l.worker (history, h) ⟨.bind false .active, heard, v, b⟩ :=
-      ⟨pin, journal, actual.bind, attached, by decide⟩
-    exact ⟨Caches.Event.step ran _, by simp⟩
+    exact ⟨Caches.Event.step (o := (history, h)) (e := ⟨.bind false .active, heard, v, b⟩) ⟨pin, journal, actual.bind, attached, by decide⟩ _, by simp⟩
   · obtain ⟨localRow, read, eq, _⟩ := Agent.Grpc.interpreted_observation actual.observation
     have active := write.observed start journal (input v auth) read
-    have ran : Caches.Event.Ran l.worker (history, h) ⟨.observe .active, heard, v, b⟩ :=
-      ⟨pin, journal, localRow, read, active⟩
-    exact ⟨Caches.Event.step ran _, by simpa using eq.symm.trans active⟩
+    exact ⟨Caches.Event.step (o := (history, h)) (e := ⟨.observe .active, heard, v, b⟩) ⟨pin, journal, localRow, read, active⟩ _, by simpa using eq.symm.trans active⟩
 
 private theorem checked {cmd : Command} {reply : Reply} {i j : World}
     (pair : Paired l call ⟨h, cmd⟩ scope a b i j)
@@ -374,25 +359,22 @@ private theorem liftSteps {path : Scoped.Route} {state : Scoped.State}
     (∃ final, (Scoped.session stable verified).MTr state (deliveries path (launch :: rest)) final ∧
       final path.target = .active) ∧
     Trace (verified path.target) .pending ((launch :: rest).map Invocation.command) .active := by
-  have aligned : Scoped.Aligned stable :=
-    (Scoped.aligned_iff_stable (accept := stable) (fun _ ok => ok.1)).mpr (fun _ ok => ok.2)
-  have same := aligned path guard
+  have same := (Scoped.aligned_iff_stable (accept := stable) (fun _ ok => ok.1)).mpr (fun _ ok => ok.2) path guard
   let first : Scoped.Delivery := ⟨path, launch.command, .pending, .active⟩
   let visit := fun v : Invocation => (⟨path, v.command, .active, .active⟩ : Scoped.Delivery)
   have loop (current : Scoped.State) (atCache : current path.cache = .active) :
       (Scoped.session stable verified).MTr current (rest.map visit) current := by
     induction rest with
     | nil => exact .refl
-    | cons v vs ih =>
+    | cons v _ ih =>
       refine .stepL ⟨guard, atCache, later v (by simp), ?_⟩ (ih (fun w hw => later w (by simp [hw])))
-      funext origin; simp only [visit, Scoped.Delivery.apply]; split
-      · subst origin; exact atCache
-      · rfl
+      funext o; simp only [visit, Scoped.Delivery.apply]; split <;> simp_all
   have active : first.apply state path.cache = .active := by simp [first, Scoped.Delivery.apply]
   have run : (Scoped.session stable verified).MTr state (deliveries path (launch :: rest)) (first.apply state) :=
     .stepL ⟨guard, pending, start, rfl⟩ (loop _ active)
-  have last : first.apply state path.target = .active := by rw [← same]; exact active
-  have trace := Scoped.project_trace aligned path.target run
+  have last : first.apply state path.target = .active := same ▸ active
+  have trace := Scoped.project_trace ((Scoped.aligned_iff_stable (accept := stable)
+    (fun _ ok => ok.1)).mpr (fun _ ok => ok.2)) path.target run
   rw [show state path.target = .pending from same ▸ pending, last] at trace
   exact ⟨⟨_, run, last⟩, by simpa [deliveries, Scoped.Delivery.commandFor, List.filterMap_map, Function.comp_def] using trace⟩
 
@@ -421,14 +403,12 @@ public theorem Ordered.scoped
     bind, observe, complete, post, bindAt, observeAt, decision⟩ := ordered
   obtain ⟨_, bound, observed, _, sent⟩ := client
   obtain ⟨u, auth, start⟩ := started first live
-  have guard : stable path :=
-    ⟨ReservationScope.permitsWorker_iff.mpr
-      ⟨rfl, ReservationScope.permits_scoped_iff.mpr ⟨rfl, auth.choose_spec.2.2.1⟩⟩, unchanged⟩
+  have guard : stable path := ⟨ReservationScope.permitsWorker_iff.mpr
+    ⟨rfl, ReservationScope.permits_scoped_iff.mpr ⟨rfl, auth.choose_spec.2.2.1⟩⟩, unchanged⟩
   obtain ⟨q, allowed, actual⟩ := complete.interpreted (received sent) live
   obtain ⟨endRead, answer⟩ := decision q allowed
   rw [retained suffix (positive_read (.inl committed))] at answer
   obtain ⟨reply, _⟩ := (Completion.interpreted_terminal answer).mp actual
-  have already := (replay positive (Control.Reply.completion.inj reply.symm)).1
   let launch : Invocation := ⟨.start, .start .started, x, y, heard⟩
   let attach : Invocation := ⟨.bind, .binding .bound, i, j, true⟩
   let sample : Invocation := ⟨.observe, .observation (some snap), k, m, true⟩
@@ -438,27 +418,22 @@ public theorem Ordered.scoped
     · exact probes _ earlier
     simp only [List.mem_cons, List.not_mem_nil, or_false] at final
     rcases final with rfl | rfl
-    · have checkedBind := checked bind bound
-      exact ⟨checkedBind.1, checkedBind.2, .inl ⟨rfl, rfl, bindAt⟩⟩
-    · have checkedObserve := checked observe observed
-      exact ⟨checkedObserve.1, checkedObserve.2, .inr ⟨rfl, ⟨snap, rfl⟩, observeAt⟩⟩
+    · have c := checked bind bound; exact ⟨c.1, c.2, .inl ⟨rfl, rfl, bindAt⟩⟩
+    · have c := checked observe observed; exact ⟨c.1, c.2, .inr ⟨rfl, ⟨snap, rfl⟩, observeAt⟩⟩
   have middleSteps (v) (mem : v ∈ retries ++ [attach, sample]) :=
     (all v mem).step live journal pin (post u auth) start (verified path.cache)
   obtain ⟨_, _, _, handoff⟩ := ExecutionAuthority.Worker.start_handoff start journal
-  have ran : Caches.Event.Ran l.worker (history, h) ⟨.start .pending .started, heard, u, y⟩ :=
-    ⟨pin, journal, start, handoff.pending⟩
   rw [show log = launch :: ((retries ++ [attach, sample]) ++ [last]) from
     hlog.trans (by simp [launch, attach, sample, last])]
-  refine ⟨already, ?_, liftSteps guard pending (Caches.Event.step ran _) ?_⟩
-  · intro v mem
-    simp only [List.mem_cons] at mem
+  refine ⟨(replay positive (Control.Reply.completion.inj reply.symm)).1, ?_,
+    liftSteps guard pending (Caches.Event.step (o := (history, h)) (e := ⟨.start .pending .started, heard, u, y⟩) ⟨pin, journal, start, handoff.pending⟩ _) ?_⟩
+  · intro v mem; simp only [List.mem_cons] at mem
     rcases mem with rfl | mem
     · exact ⟨⟨u, route pin auth⟩, by simp [launch]⟩
     rcases List.mem_append.mp mem with mid | final
     · exact ⟨(middleSteps v mid).1, (middleSteps v mid).2.2⟩
     · cases List.mem_singleton.mp final; exact ⟨⟨q, route pin allowed⟩, by simp [last]⟩
-  · intro v mem
-    rcases List.mem_append.mp mem with mid | final
+  · intro v mem; rcases List.mem_append.mp mem with mid | final
     · exact (middleSteps v mid).2.1
     · cases List.mem_singleton.mp final; exact .completed .active e
 

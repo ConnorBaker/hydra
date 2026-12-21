@@ -44,32 +44,42 @@ private theorem guarded (observed : worker.Report h d r s) :
   obtain ⟨_, _, _, _, _, _, _, _, guard⟩ := complete_proposed called
   exact interpret _ (guard.call_at installed)
 
+open Authorized.State (assignmentCount assignmentCount_le_of_steps)
+
+private theorem same_latest {p q : Ledger}
+    (steps : Relation.ReflTransGen State.Step p q)
+    (same : assignmentCount p.authority k = assignmentCount q.authority k) :
+    q.latest k = p.latest k := by
+  induction steps with
+  | refl => rfl
+  | @tail before after prior step ih =>
+    have eq := Nat.le_antisymm (assignmentCount_le_of_steps (GrantRecovery.State.authority_steps prior) k)
+      ((assignmentCount_le_of_steps (GrantRecovery.State.authority_steps (.single step)) k).trans_eq same.symm)
+    rw [← ih eq]
+    have equal := eq.symm.trans same
+    cases step with
+    | reserve => rfl
+    | resolve => unfold State.resolve; split <;> (try split) <;> rfl
+    | grant target op req =>
+      unfold State.grant at equal ⊢; split <;> try rfl
+      rename_i fresh
+      simp only [fresh, Prod.map, id_eq, State.remember] at equal ⊢
+      split
+      · rename_i accepted
+        by_cases key : k = target
+        · subst target; cases entry : before.authority k <;> simp [Authorized.State.assign, entry] at accepted
+          rename_i current; split at accepted
+          · rename_i expected
+            cases current <;> simp [assignmentCount, Authorized.State.assign, entry, expected, Authorized.Entry.assignment] at equal
+          · contradiction
+        · exact ite_eq_right key
+      · rfl
+
 public theorem keep {k : Key} {a : Authorized.Assignment}
     (terminal : s.authority k = .terminal a d) (steps : Relation.ReflTransGen State.Step s t) :
     t.authority k = .terminal a d ∧ t.latest k = s.latest k := by
-  induction steps with
-  | refl => exact ⟨terminal, rfl⟩
-  | @tail mid _ _ step ih =>
-    obtain ⟨atKey, latest⟩ := ih
-    cases step with
-    | reserve key =>
-      by_cases eq : k = key
-      · subst key; simp [State.reserve, Authorized.State.reserve, atKey, latest]
-      · cases found : mid.authority key <;> simp [State.reserve, Authorized.State.reserve, found, atKey, latest, eq]
-    | grant key op request =>
-      unfold State.grant; split
-      · by_cases eq : k = key
-        · subst key; simp [GrantRecovery.State.remember, Authorized.State.assign, atKey, latest]
-        · simp only [Prod.map_snd, id_eq, GrantRecovery.State.remember]
-          refine ⟨by rw [GrantRecovery.State.authority_assign_entry]; simp [eq, atKey], ?_⟩
-          split <;> simp [eq, latest]
-      · exact ⟨atKey, latest⟩
-    | resolve key who assignment result =>
-      have unchanged : (mid.authority.resolve key assignment result).2 k = .terminal a d := by
-        by_cases eq : k = key
-        · subst key; simp [Authorized.State.resolve, atKey]; split <;> exact atKey
-        · unfold Authorized.State.resolve; split <;> (try split) <;> simp [atKey, Function.update_of_ne eq]
-      unfold State.resolve; split <;> (try split) <;> simp [unchanged, atKey, latest]
+  have kept := Authorized.State.terminal_survives_steps (State.authority_steps steps) terminal
+  exact ⟨kept, same_latest steps (by simp [assignmentCount, terminal, kept, Authorized.Entry.assignment])⟩
 
 private def winner (s : Ledger) (h : DispatchHandle) : Prop :=
   (s.currentRecord h.key).map (fun (_, row) => (row.request.claimant, row.receipt)) =
@@ -110,16 +120,12 @@ private theorem retained (first : worker.Report h d .committed s)
   obtain ⟨last, latest⟩ := keep terminal steps
   refine ⟨last, ?_⟩
   unfold winner GrantRecovery.State.currentRecord at bound ⊢
-  rw [latest]
-  split at bound
+  rw [latest]; split at bound
   · contradiction
-  · rename_i operation _
-    cases stored : (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2.records
-        (h.key, operation) with
+  · rename_i op _
+    cases stored : (s.resolve h.key h.dispatch.claimant h.dispatch.assignment d).2.records (h.key, op) with
     | none => simp [stored] at bound
-    | some row =>
-      rw [State.records_survive_steps steps stored]
-      rwa [stored] at bound
+    | some _ => rw [State.records_survive_steps steps stored]; rwa [stored] at bound
 
 /-- The guard checks these three fields. The dispatch operation and descriptor
 must be checked before the report reaches this interface. -/
@@ -135,10 +141,7 @@ public theorem pending_dispatch (first : worker.Report h d .committed s) :
   unfold winner at won
   cases current : s.currentRecord h.key with
   | none => simp [current] at won
-  | some pair =>
-    obtain ⟨op, row⟩ := pair
-    simp [current] at won
-    simp [State.pendingDispatch, before, current, identity, won.1, won.2]
+  | some pair => simp [current] at won; simp [State.pendingDispatch, before, current, identity, won.1, won.2]
 
 /-- Once a successor assignment has been observed, an older worker report
 must be stale, even if the successor has since committed the same outcome. -/
@@ -147,13 +150,11 @@ public theorem superseded {assignment : Authorized.Assignment}
     (observed : (s.authority h.key).assignment = some assignment)
     (older : h.dispatch.assignment < assignment) :
     r = .stale ∧ t.resolve h.key h.dispatch.claimant h.dispatch.assignment d = (.stale, t) := by
-  have stale := Authorized.State.stale_through_steps
-    (State.authority_steps steps) _ observed older d
+  have stale := Authorized.State.stale_through_steps (State.authority_steps steps) _ observed older d
   rw [← later.guarded]
   cases known : t.authority h.key with
   | unknown => simp [Authorized.State.resolve, known] at stale
-  | _ =>
-    simp [State.resolve, known, stale]
+  | _ => simp [State.resolve, known, stale]
 
 /-- A successful first call fixes the assignment and outcome through all
 later reservations, grants and reports. A subsequent call cannot commit again.
@@ -170,8 +171,7 @@ public theorem retry (first : worker.Report h d .committed s)
     else .stale := by
   obtain ⟨last, bound⟩ := first.retained steps
   refine ⟨last, ?_⟩
-  unfold winner at bound
-  rw [← later.guarded]
+  unfold winner at bound; rw [← later.guarded]
   by_cases claimant : g.dispatch.claimant = h.dispatch.claimant <;>
     by_cases assignment : g.dispatch.assignment = h.dispatch.assignment <;>
     simp [identity, same, State.resolve, last, bound, Authorized.State.resolve, claimant, assignment,
@@ -190,17 +190,13 @@ public theorem session (first : worker.Report h d .committed s)
       ¬ Path (.completed (identity h) d) (.completed (identity g) e) := by
   obtain ⟨dispatch, issued, matched⟩ := first.pending_dispatch
   obtain ⟨recorded, _, receipt⟩ := first.retry later same steps
-  refine ⟨?_, ?_, dispatch, issued, ?_, terminal_has_no_path _ _ _⟩
-  · simp [Authorized.State.read, Authorized.State.history, History.read, recorded, Authorized.Entry.observe]
-  · simp [State.pendingDispatch, recorded]
+  refine ⟨by simp [Authorized.State.read, Authorized.State.history, History.read, recorded, Authorized.Entry.observe],
+    by simp [State.pendingDispatch, recorded], dispatch, issued, ?_, terminal_has_no_path _ _ _⟩
   rw [matched, receipt]
   constructor
-  · intro accepted
-    split_ifs at accepted
-    rename_i agreed equal
+  · intro accepted; split_ifs at accepted; rename_i agreed equal
     exact ⟨by rw [agreed]; exact ⟨.complete ..⟩, equal⟩
-  · rintro ⟨⟨msg⟩, rfl⟩
-    simp [completion_keeps_identity msg]
+  · rintro ⟨⟨msg⟩, rfl⟩; simp [completion_keeps_identity msg]
 
 /-- A guard identity does not identify the operation or descriptor, even
 when comparing with a pending dispatch in a reachable history. -/

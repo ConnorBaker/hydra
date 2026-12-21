@@ -65,39 +65,6 @@ public def project : Option Seal :=
       orderedOutputs m.selection inspect direct cursor.received.toList⟩
   else none
 
-private structure CheckedWitness {S J R O : Type} [DecidableEq S] [DecidableEq J] [DecidableEq O]
-    (m : Manifest) (p : Preview S J) (inspect : R → Path × Option J)
-    (direct : J → String → Option (String × String)) (success : O)
-    (cursor : Remote.Cursor S R O) (s : Seal) : Prop where
-  done : cursor.outcome = some success
-  attempt : (cursor.attempt.invocation.toNat, cursor.attempt.number.toNat) = p.attempt.2
-  source : (m.candidates.lookup p.attempt).map Prod.fst = some p.source
-  binding : cursor.source = p.binding
-  distinct : (names m).Nodup
-  preview : (p.jobs.map Prod.fst).Nodup
-  covers : ∀ n, n ∈ names m ↔ n ∈ p.jobs.map Prod.fst
-  unique : ((inventory m inspect cursor.received.toList).map Prod.fst).Nodup
-  jobs : ∀ n j, (n, j) ∈ inventory m inspect cursor.received.toList ↔
-    (n, j) ∈ p.jobs.map fun (name, job) => (name, some job)
-  cut : s.cut = p.cut
-  sAttempt : s.attempt = p.attempt
-  sSource : s.source = p.source
-  count : s.count = cursor.received.size
-  reports : s.reports = cursor.received.toList.map (citation m inspect direct)
-
-private theorem projectCheckedWitness {s : Seal}
-    (ok : project m p inspect direct success cursor = some s) :
-    CheckedWitness m p inspect direct success cursor s := by
-  unfold project at ok
-  split at ok
-  · rename_i checks
-    obtain ⟨done, attempt, source, compared⟩ := checks
-    obtain ⟨binding, distinct, preview, unique, covers, jobs⟩ := (matchesInventory_iff ..).mp compared
-    cases ok
-    exact ⟨done, attempt, source, binding, distinct, by simpa [Function.comp_def] using preview,
-      by simpa [Function.comp_def] using covers, unique, jobs, rfl, rfl, rfl, rfl, rfl⟩
-  · cases ok
-
 /-- A projected seal matches the manifest and independent preview, retaining
 every position of the successful cursor, including unselected reports. -/
 public theorem project_checked {s : Seal}
@@ -112,9 +79,15 @@ public theorem project_checked {s : Seal}
       (n, j) ∈ p.jobs.map fun (name, job) => (name, some job)) ∧
     s.cut = p.cut ∧ s.attempt = p.attempt ∧ s.source = p.source ∧
     s.count = cursor.received.size ∧ s.reports = cursor.received.toList.map (citation m inspect direct) := by
-  have w := projectCheckedWitness m p inspect direct success cursor ok
-  exact ⟨w.done, w.attempt, w.source, w.binding, w.distinct, w.preview, w.covers,
-    w.unique, w.jobs, w.cut, w.sAttempt, w.sSource, w.count, w.reports⟩
+  unfold project at ok
+  split at ok
+  · rename_i checks
+    obtain ⟨done, attempt, source, compared⟩ := checks
+    obtain ⟨binding, distinct, preview, unique, covers, jobs⟩ := (matchesInventory_iff ..).mp compared
+    cases ok
+    exact ⟨done, attempt, source, binding, distinct, by simpa [Function.comp_def] using preview,
+      by simpa [Function.comp_def] using covers, unique, jobs, rfl, rfl, rfl, rfl, rfl⟩
+  · cases ok
 
 /-- Each report returned by polling occupies its original ordinal in the
 projection. The successful terminal declares the entire retained length,
@@ -124,9 +97,10 @@ public theorem project_positions [DecidableEq R] {s : Seal} {start u rows v}
     (ok : project m p inspect direct success cursor = some s) :
     cursor.terminal = some ⟨s.count, success⟩ ∧ s.count = s.reports.length ∧
     ∀ row ∈ rows, s.reports[row.ordinal]? = some (citation m inspect direct row.report) := by
-  have w := projectCheckedWitness m p inspect direct success cursor ok
-  obtain ⟨marker, _, indexed⟩ := (calls.complete_iff w.done cursor.received.toList).mp rfl
-  rw [w.count, w.reports]
+  obtain ⟨done, _, _, _, _, _, _, _, _, _, _, _, count, reports⟩ :=
+    project_checked m p inspect direct success cursor ok
+  obtain ⟨marker, _, indexed⟩ := (calls.complete_iff done cursor.received.toList).mp rfl
+  rw [count, reports]
   exact ⟨by simpa using marker, by simp, fun row mem => by simp [indexed row mem, citation]⟩
 
 /-- The existing family check now asks about each original cursor position.
@@ -141,9 +115,10 @@ public theorem project_citations_iff {s : Seal}
         cursor.received.toList[row.2.job.ordinal]? = some report ∧
         citation m inspect direct report =
           some (row.1, row.2.job.derivation, row.2.job.output, row.2.artifact) := by
-  have w := projectCheckedWitness m p inspect direct success cursor ok
+  obtain ⟨_, _, _, _, _, _, _, _, _, cut, sAttempt, sSource, count, reports⟩ :=
+    project_checked m p inspect direct success cursor ok
   rw [citations_iff]
-  simp [Cited, fixed, w.cut, w.sAttempt, w.sSource, w.count, w.reports,
+  simp [Cited, fixed, cut, sAttempt, sSource, count, reports,
     List.getElem?_map, Option.map_eq_some_iff]
 
 namespace Replay
@@ -214,6 +189,9 @@ public def readFull (full : Inventory J) (m : Manifest) (p : Preview ByteArray J
 variable {run : JobsetRunRegistry.Run Submission ByteArray} {handle : JournalAuthority.Reader id}
     {state : State} {limit fuel : Nat} {s t : World}
 
+section
+set_option experimental.vcgen true
+
 private theorem pull_step {id : JournalAuthority.Id} {handle : JournalAuthority.Reader id}
     {limit : Nat} {cursor last : Raw} {n : Nat} {s t : World}
     (openC : cursor.outcome = none)
@@ -221,9 +199,7 @@ private theorem pull_step {id : JournalAuthority.Id} {handle : JournalAuthority.
     ∃ page u, Remote.poll handle.reader cursor limit s = .ok (.ok page) u ∧
       pull handle limit page.cursor n u = .ok (some last) t := by
   simp only [pull, openC, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at read
-  apply Triple.of_ok read
-  set_option experimental.vcgen true in
-  vcgen <;> simp_all
+  apply Triple.of_ok read; vcgen <;> simp_all
 
 private theorem pulled {cursor last : Raw} {rows : List (Journal.ReportAt ByteArray)} {initial : World}
     (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
@@ -233,21 +209,10 @@ private theorem pulled {cursor last : Raw} {rows : List (Journal.ReportAt ByteAr
     (read : pull handle limit cursor fuel s = .ok (some last) t) :
     ∃ allRows, Reads state (.initial run.attempt run.binding) initial allRows last t := by
   induction fuel generalizing cursor rows s with
-  | zero =>
-    rw [pull] at read
-    apply Triple.of_ok read
-    set_option experimental.vcgen true in
-    vcgen
-    simp_all
-    exact ⟨_, prior⟩
+  | zero => rw [pull] at read; apply Triple.of_ok read; vcgen; simp_all; exact ⟨_, prior⟩
   | succ fuel ih =>
     by_cases openC : cursor.outcome.isSome
-    · rw [pull, ite_eq_left openC] at read
-      apply Triple.of_ok read
-      set_option experimental.vcgen true in
-      vcgen
-      simp_all
-      exact ⟨_, prior⟩
+    · rw [pull, ite_eq_left openC] at read; apply Triple.of_ok read; vcgen; simp_all; exact ⟨_, prior⟩
     · have openNone : cursor.outcome = none := by simpa using openC
       obtain ⟨page, u, poll, next⟩ := pull_step openNone read
       obtain ⟨_, raw, _, _, _, _, step⟩ := Remote.Poll.observed openNone poll
@@ -264,12 +229,8 @@ private theorem firstBinding {raw : Raw} {success : ByteArray}
     ProtectedReplay state (.initial run.attempt run.binding) [] := by
   cases fuel with
   | zero =>
-    rw [pull] at read
-    apply Triple.of_ok read
-    set_option experimental.vcgen true in
-    vcgen
-    cases ‹some _ = some _›
-    cases done
+    rw [pull] at read; apply Triple.of_ok read; vcgen
+    rename_i hraw _; cases hraw; simp [Remote.Cursor.initial, Remote.Cursor.outcome, Remote.Cursor.completedMarker] at done
   | succ n =>
     obtain ⟨page, u, poll, _⟩ := pull_step rfl read
     obtain ⟨_, first, got, good, _⟩ := Remote.Poll.observed rfl poll
@@ -290,10 +251,7 @@ private theorem readWith_ok {check : List ByteArray → Bool} {m : Manifest} {p 
       check raw.received.toList = true ∧
       project m p (fun bytes => (decode bytes).getD ([], none)) direct success raw = some answer ∧
       u = t := by
-  unfold readWith at read
-  apply Triple.of_ok read
-  set_option experimental.vcgen true in
-  vcgen <;> simp_all
+  unfold readWith at read; apply Triple.of_ok read; vcgen <;> simp_all
 
 private theorem readWith_mono {c₁ c₂ : List ByteArray → Bool} {m : Manifest} {p : Preview ByteArray J}
     {decode : ByteArray → Option (Path × Option J)} {direct : J → String → Option (String × String)}
@@ -306,8 +264,7 @@ private theorem readWith_mono {c₁ c₂ : List ByteArray → Bool} {m : Manifes
     readWith c₂ m p decode direct success encode run producer epoch handle limit fuel s =
       .ok (some answer) t := by
   obtain ⟨raw, u, cut, owner, pin, poll, valid, exactRows, projected, rfl⟩ := readWith_ok read
-  simp only [readWith, cut, owner, pin, and_self, ↓reduceIte]
-  erw [EIO.bind_of_ok _ poll]
+  simp only [readWith, cut, owner, pin, and_self, ↓reduceIte]; erw [EIO.bind_of_ok _ poll]
   simp [valid, imp _ exactRows, projected, EIO.pure_eq]
 
 private theorem checked (check : List ByteArray → Bool) {p : Preview ByteArray J}
@@ -330,28 +287,24 @@ private theorem checked (check : List ByteArray → Bool) {p : Preview ByteArray
       (inventory m (fun bytes => (decode bytes).getD ([], none)) snap.rows) ∧
     answer.reports = snap.rows.map (citation m (fun bytes => (decode bytes).getD ([], none)) direct) := by
   obtain ⟨raw, _, cut, owner, pin, poll, valid, exactRows, projected, rfl⟩ := readWith_ok read
-  have cw := projectCheckedWitness m p _ direct success raw projected
+  obtain ⟨done, key, source, binding, distinct, preview, covers, unique, jobs,
+    cutEq, sAttempt, sSource, count, reports⟩ := project_checked m p _ direct success raw projected
   obtain ⟨rows, calls⟩ := pulled storage .start rfl poll
   obtain ⟨trace, identity, original, protectedRows, marker⟩ :=
-    calls.replay (firstBinding storage poll cw.done) (by simp [CoveredMarker, Remote.Cursor.initial])
+    calls.replay (firstBinding storage poll done) (by simp [CoveredMarker, Remote.Cursor.initial])
   have applied : Served state run.attempt snap := ⟨state, epoch, .refl, served⟩
-  have done := cw.done
-  have seen : raw.terminal.isSome := by
-    cases eq : raw.terminal <;> simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, eq] at done ⊢
+  have seen : raw.terminal.isSome := by cases eq : raw.terminal <;> simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, eq] at done ⊢
   obtain ⟨allRows, terminal⟩ := replay_complete trace protectedRows done (marker seen) applied
-  have key := cw.attempt
-  change raw.attempt = run.attempt at identity
-  rw [identity] at key
-  rw [cw.sAttempt, cw.sSource, cw.count, cw.reports, allRows]
-  refine ⟨allRows ▸ exactRows, rfl, cw.cut.trans cut, served.1, Prod.ext owner key.symm, cw.source, pin,
-    cw.binding.symm.trans original, (replay_prefix trace protectedRows applied).1, terminal,
+  change raw.attempt = run.attempt at identity; rw [identity] at key; rw [sAttempt, sSource, count, reports, allRows]
+  refine ⟨allRows ▸ exactRows, rfl, cutEq.trans cut, served.1, Prod.ext owner key.symm, source, pin,
+    binding.symm.trans original, (replay_prefix trace protectedRows applied).1, terminal,
     by rw [← allRows]; simp, fun row mem => ?_, ?_, rfl⟩
   · rw [← allRows] at mem; obtain ⟨i, inside, rfl⟩ := Array.mem_iff_getElem.mp (Array.mem_toList_iff.mp mem)
     exact Array.all_eq_true.mp valid i inside
   · rw [← allRows, matchesInventory_iff]
-    exact ⟨(replay_prefix trace protectedRows applied).1.trans (cw.binding.symm.trans original).symm,
-      cw.distinct, by simpa [Function.comp_def] using cw.preview, cw.unique,
-      by simpa [Function.comp_def] using cw.covers, cw.jobs⟩
+    exact ⟨(replay_prefix trace protectedRows applied).1.trans (binding.symm.trans original).symm,
+      distinct, by simpa [Function.comp_def] using preview, unique,
+      by simpa [Function.comp_def] using covers, jobs⟩
 
 public theorem complete {p : Preview ByteArray J} {decode : ByteArray → Option (Path × Option J)}
     {success : ByteArray} {encode : Source → ByteArray} {producer : String} {epoch : Nat}
@@ -393,8 +346,7 @@ public theorem full_inventory {full : Inventory J} {p : Preview ByteArray J}
   constructor
   · intro member; obtain ⟨bytes, inside, eq⟩ := mem.mpr ⟨(n, j), member, rfl, rfl⟩
     obtain ⟨i, pos⟩ := List.mem_iff_getElem?.mp inside
-    refine ⟨i, bytes, by simp [List.getElem?_map, pos, eq], pos, ?_⟩
-    cases h : decode bytes <;> simp_all
+    exact ⟨i, bytes, by simp [List.getElem?_map, pos, eq], pos, by cases h : decode bytes <;> simp_all⟩
   · rintro ⟨i, bytes, _, pos, parsed⟩
     obtain ⟨⟨a, b⟩, inside, rfl, rfl⟩ := mem.mp ⟨bytes, List.mem_of_getElem? pos, by simp [parsed]⟩; exact inside
 
@@ -450,37 +402,27 @@ public theorem accepted_positions [DecidableEq Submission]
         decode bytes = some (n, some j) ∧
         answer.reports[full.order.idxOf n]? =
           some (citation m (fun b => (decode b).getD ([], none)) direct bytes) := by
-  have same := Option.some.inj (delivered.symm.trans
-    (protected_retry stored covered steps current run.binding).1)
+  have same := Option.some.inj (delivered.symm.trans (protected_retry stored covered steps current run.binding).1)
   subst run
-  unfold readAccepted at read
-  rcases accepted : restore original.request with _ | ⟨source, selected, jobs⟩ <;> rw [accepted] at read
-  · apply Triple.of_ok read
-    set_option experimental.vcgen true in
-    vcgen; all_goals simp_all
-  · simp only at read
-    split at read
-    · rename_i compare
-      obtain ⟨rfl, rfl, perm⟩ := compare
-      have read' := read
-      obtain ⟨_, unique, required, order, indexed, allJobs⟩ := full_inventory m direct storage served read
-      obtain ⟨_, fromPreview, _, _, attempt, _, encoded, _, binding, outcome, _, _, _, reports⟩ :=
-        checked m direct (full.agrees decode) storage served read
-      rw [fromPreview] at encoded
-      refine ⟨rfl, read', attempt, fromPreview, encoded, binding, outcome, jobs, rfl, perm, unique, required,
-        order.trans (perm.map Prod.fst).symm, fun n j => ?_⟩
-      rw [perm.mem_iff, allJobs]
-      constructor
-      · rintro ⟨i, bytes, found, pos, parsed⟩
-        obtain ⟨bound, eq⟩ := List.getElem?_eq_some_iff.mp found
-        have index : full.order.idxOf n = i := by rw [← eq, unique.idxOf_getElem i bound]
-        rw [index]
-        exact ⟨bytes, pos, parsed, by rw [reports, List.getElem?_map, pos]; rfl⟩
-      · rintro ⟨bytes, pos, parsed, _⟩
-        exact ⟨_, bytes, indexed _ _ _ _ pos parsed, pos, parsed⟩
-    · apply Triple.of_ok read
-      set_option experimental.vcgen true in
-      vcgen; all_goals simp_all
+  have ⟨jobs, accepted, perm, read'⟩ : ∃ jobs, restore original.request = some (p.source, m.selection, jobs) ∧
+      jobs.Perm full.jobs ∧ readFull full m p decode direct success encode original producer epoch handle limit fuel s = .ok (some answer) t := by
+    apply Triple.of_ok read; unfold readAccepted; vcgen <;> simp_all
+  obtain ⟨_, unique, required, order, indexed, allJobs⟩ := full_inventory m direct storage served read'
+  obtain ⟨_, fromPreview, _, _, attempt, _, encoded, _, binding, outcome, _, _, _, reports⟩ :=
+    checked m direct (full.agrees decode) storage served read'
+  rw [fromPreview] at encoded
+  refine ⟨rfl, read', attempt, fromPreview, encoded, binding, outcome, jobs, accepted, perm, unique, required,
+    order.trans (perm.map Prod.fst).symm, fun n j => ?_⟩
+  rw [perm.mem_iff, allJobs]
+  constructor
+  · rintro ⟨i, bytes, found, pos, parsed⟩
+    obtain ⟨bound, eq⟩ := List.getElem?_eq_some_iff.mp found
+    have index : full.order.idxOf n = i := by rw [← eq, unique.idxOf_getElem i bound]
+    rw [index]; exact ⟨bytes, pos, parsed, by rw [reports, List.getElem?_map, pos]; rfl⟩
+  · rintro ⟨bytes, pos, parsed, _⟩
+    exact ⟨_, bytes, indexed _ _ _ _ pos parsed, pos, parsed⟩
+
+end
 
 /-- Link the winning receipt list to the actual bounded read that supplied
 its lookup. Recover the registered source and the original raw report at
@@ -514,17 +456,10 @@ public theorem winner {p : Preview ByteArray J} {decode : ByteArray → Option (
   have pos := receipts row member; rw [reports, List.getElem?_map] at pos
   obtain ⟨bytes, atRow, result⟩ := Option.map_eq_some_iff.mp pos
   simp only [citation, citeOutput] at result
-  cases parsed : decode bytes with
-  | none => simp [parsed] at result
-  | some pair =>
-    rcases pair with ⟨name, _ | j⟩
-    · simp [parsed] at result
-    · cases found : m.selection.lookup name with
-      | none => simp [parsed, found] at result
-      | some output => cases supplied : direct j output with
-        | none => simp [parsed, found, supplied] at result
-        | some pair => obtain ⟨drv, art⟩ := pair; simp [parsed, found, supplied] at result
-                       obtain ⟨rfl, rfl, rfl, rfl⟩ := result; exact ⟨bytes, j, atRow, parsed, found, supplied⟩
+  rcases parsed : decode bytes with _ | ⟨name, _ | j⟩ <;> simp [parsed] at result
+  rcases found : m.selection.lookup name with _ | output <;> simp [found] at result
+  rcases supplied : direct j output with _ | ⟨drv, art⟩ <;> simp [supplied] at result
+  obtain ⟨rfl, rfl, rfl, rfl⟩ := result; exact ⟨bytes, j, atRow, parsed, found, supplied⟩
 
 public theorem full_winner {full : Inventory J} {p : Preview ByteArray J} {decode : ByteArray → Option (Path × Option J)}
     {success : ByteArray} {encode : Source → ByteArray} {producer : String} {epoch : Nat}
@@ -553,9 +488,9 @@ private theorem preview_job {J : Type} [DecidableEq J] {m : Manifest} {p : Previ
     (atRow : snap.rows[index]? = some bytes) (decoded : decode bytes = some (name, some job))
     (selected : m.selection.lookup name = some output) : p.jobs.lookup name = some job := by
   obtain ⟨_, _, distinct, _, _, same⟩ := (matchesInventory_iff ..).mp agree
-  have kept : name ∈ names m := by obtain ⟨_, _, eq, _⟩ := List.lookup_eq_some_iff.mp selected; simp [names, eq]
+  obtain ⟨_, _, eq, _⟩ := List.lookup_eq_some_iff.mp selected
   have hit := (same name (some job)).mp (List.mem_filter.mpr
-    ⟨List.mem_map.mpr ⟨bytes, List.mem_of_getElem? atRow, by simp [decoded]⟩, by simpa using kept⟩)
+    ⟨List.mem_map.mpr ⟨bytes, List.mem_of_getElem? atRow, by simp [decoded]⟩, by simp [names, eq]⟩)
   exact Assembly.lookup_member (by simpa [Function.comp_def] using distinct) (by simpa using hit)
 
 public theorem delivered {J M Submission : Type} [DecidableEq J] [DecidableEq M]

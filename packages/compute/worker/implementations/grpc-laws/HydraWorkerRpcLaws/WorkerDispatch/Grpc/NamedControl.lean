@@ -90,9 +90,7 @@ public theorem Listener.installed (l : Listener) (probes check : Bool) (scope : 
       | none => checked
       | some fetch => Agent.Grpc.Activities.register checked l.worker.ledgerIdentity l.route l.allowed fetch
     l.Installed table := by
-  intro control checked table bytes
-  unfold table checked control
-  rw [register_scoped, register_scoped]
+  intro control checked table bytes; unfold table checked control; rw [register_scoped, register_scoped]
   cases probes <;> cases check <;> cases read <;> rfl
 
 variable {l : Listener} {q : Request} {scope : String} {a b s t : World}
@@ -111,8 +109,7 @@ private theorem invoked {body : ByteArray} {status : _root_.Grpc.Status}
     (good : status.code = .ok) :
     ∃ u reply, Permitted l q scope s u ∧ l.control scope q u = .ok reply t ∧
       checkedReply q reply scope = .ok body := by
-  rw [register_scoped] at ran
-  unfold atControl Agent.Grpc.registerScopedControl at ran
+  rw [register_scoped] at ran; unfold atControl Agent.Grpc.registerScopedControl at ran
   have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
   rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at ran
   obtain ⟨u, reply, history, seen, pin, claimant, allowed, applied, encoded⟩ :=
@@ -162,10 +159,9 @@ private theorem ordinary_step {cmd : Agent.Control.Command} {α : Type}
     (received : (ScopedTransport.viaGrpc call).send scope h cmd a = ⟨.ok reply, b⟩) :
     ∃ u res, Permitted l ⟨h, cmd⟩ scope s u ∧ step u = .ok res t ∧ wrap res = reply := by
   obtain ⟨u, permit, action, _⟩ := pair.control installed active received
-  rw [nonobserve other, eq, map_eq_pure_bind] at action
-  obtain ⟨res, _, ran, hp⟩ := EIO.bind_ok action
-  obtain ⟨hrep, rfl⟩ := EIO.pure_ok hp
-  exact ⟨u, res, permit, ran, hrep⟩
+  rw [nonobserve other, eq] at action; change id _; apply Triple.of_ok (P := id _) action
+  set_option experimental.vcgen true in vcgen
+  rename_i res _ hstep hwrap heq; subst heq; exact ⟨u, res, permit, hstep, hwrap⟩
 
 variable {h : DispatchHandle}
 
@@ -175,10 +171,8 @@ public theorem Paired.bind (pair : Paired server call ⟨h, .bind⟩ scope a b s
     (received : (ScopedTransport.viaGrpc call).send scope h .bind a = ⟨.ok (.binding result), b⟩) :
     ∃ u, Permitted l ⟨h, .bind⟩ scope s u ∧ l.worker.bind h u = .ok result t ∧
       (result = .bound → ∃ inserted phase, l.worker.Attachment h u t inserted phase) := by
-  obtain ⟨u, res, permit, bound, hrep⟩ :=
-    ordinary_step pair installed active (by simp) rfl received
-  cases hrep
-  exact ⟨u, permit, bound, fun eq => Worker.bind_attachment (eq ▸ bound)⟩
+  obtain ⟨u, res, permit, bound, hrep⟩ := ordinary_step pair installed active (by simp) rfl received
+  cases hrep; exact ⟨u, permit, bound, fun eq => Worker.bind_attachment (eq ▸ bound)⟩
 
 /-- A served Start belongs to that worker's dispatch. Fresh success on a
 journaled worker also records the acquisition and handoff boundaries. -/
@@ -188,10 +182,8 @@ public theorem Paired.start (pair : Paired server call ⟨h, .start⟩ scope a b
     ∃ u, Permitted l ⟨h, .start⟩ scope s u ∧ l.worker.start h u = .ok result t ∧
       (result = .started → l.worker.Journaled → ∃ acquired submitted,
         l.worker.Acquired h acquired submitted ∧ l.worker.Handoff h u acquired submitted t) := by
-  obtain ⟨u, res, permit, started, hrep⟩ :=
-    ordinary_step pair installed active (by simp) rfl received
-  cases hrep
-  exact ⟨u, permit, started, fun eq journal => Worker.start_handoff (eq ▸ started) journal⟩
+  obtain ⟨u, res, permit, started, hrep⟩ := ordinary_step pair installed active (by simp) rfl received
+  cases hrep; exact ⟨u, permit, started, fun eq journal => Worker.start_handoff (eq ▸ started) journal⟩
 
 /-- An attributed snapshot comes from the existing cache entry, or from
 a retired managed result after a clean miss. A cache hit can itself recover
@@ -208,28 +200,25 @@ public theorem Paired.observe (pair : Paired server call ⟨h, .observe⟩ scope
           l.worker.RetiredRead (winner scope) h value v t ∧
           value.reply = some (.ok bundle) ∧ NativeResult.evidenceOf bundle = some evidence ∧
           snap = ⟨value.phase, some (.ok evidence)⟩) := by
-  obtain ⟨u, permit, action, _⟩ := pair.control installed active received
-  refine ⟨u, permit, ?_⟩
+  obtain ⟨u, permit, action, _⟩ := pair.control installed active received; refine ⟨u, permit, ?_⟩
   have cached (actual : Agent.Grpc.ordinaryControl l.worker ⟨h, .observe⟩ u =
       .ok (.observation (some snap)) t) : Agent.Grpc.Interpreted l.worker h snap u t ∧
-      ∃ rows, l.worker.CacheRead u rows ∧ (h, snap.phase) ∈ rows := by
-    have interpreted : Agent.Grpc.Interpreted l.worker h snap u t := ⟨_, actual⟩
-    obtain ⟨value, observed, eq, _⟩ := Agent.Grpc.interpreted_observation interpreted
-    exact ⟨interpreted, eq ▸ Worker.observe_cache observed⟩
+      ∃ rows, l.worker.CacheRead u rows ∧ (h, snap.phase) ∈ rows :=
+    let ⟨value, observed, eq, _⟩ := Agent.Grpc.interpreted_observation ⟨_, actual⟩
+    ⟨⟨_, actual⟩, eq ▸ Worker.observe_cache observed⟩
   cases mode : l.winner with
   | none => exact .inl (cached (by simpa [Listener.control, mode] using action))
   | some winner =>
     have served : Agent.Grpc.managedControl l.worker winner scope ⟨h, .observe⟩ u =
         .ok (.observation (some snap)) t := by simpa [Listener.control, mode] using action
-    have unfolded := served; unfold Agent.Grpc.managedControl at unfolded
-    obtain ⟨initial, v, first, done⟩ := EIO.bind_ok unfolded
-    cases initial <;> try exact False.elim (by cases (EIO.pure_ok done).1)
-    case observation seen =>
-      cases seen with
-      | some _ => obtain ⟨heq, rfl⟩ := EIO.pure_ok done; cases heq; exact .inl (cached first)
-      | none =>
-        obtain ⟨value, bundle, evidence, got, result, check, eq⟩ := Agent.Grpc.managed_after_miss first served
-        exact .inr ⟨winner, v, value, bundle, evidence, rfl, first, (Worker.observeRetired_source got).1, result, check, eq⟩
+    change id _; apply Triple.of_ok served; unfold Agent.Grpc.managedControl
+    set_option experimental.vcgen true in vcgen
+    all_goals subst_vars
+    all_goals try (exfalso; cases ‹Reply.observation _ = Reply.observation _›; done)
+    all_goals try (exfalso; cases ‹_ = Reply.observation _›; done)
+    · obtain ⟨value, bundle, evidence, got, result, check, eq⟩ := Agent.Grpc.managed_after_miss ‹_› served
+      exact .inr ⟨winner, _, value, bundle, evidence, rfl, ‹_›, (Worker.observeRetired_source got).1, result, check, eq⟩
+    · exact .inl (cached ‹_›)
 
 /-- An attributed settlement reply requires that exact worker call. The
 settlement law must still justify any release and physical quiescence. -/
@@ -238,10 +227,8 @@ public theorem Paired.settle (pair : Paired server call ⟨h, .settle⟩ scope a
     (received : (ScopedTransport.viaGrpc call).send scope h .settle a =
       ⟨.ok (.settlement result), b⟩) :
     ∃ u, Permitted l ⟨h, .settle⟩ scope s u ∧ l.worker.settle h u = .ok result t := by
-  obtain ⟨u, res, permit, settled, hrep⟩ :=
-    ordinary_step pair installed active (by simp) rfl received
-  cases hrep
-  exact ⟨u, permit, settled⟩
+  obtain ⟨u, res, permit, settled, hrep⟩ := ordinary_step pair installed active (by simp) rfl received
+  cases hrep; exact ⟨u, permit, settled⟩
 
 /-- The client-side protocol alone allows a transport with no worker
 invocation to supply a plausible succession of retirement replies. -/
@@ -259,9 +246,7 @@ public theorem settlement_without_pairing (grant : Grant) (scope : String) (s : 
   have call_ok : ∀ (c : Command) (r : Reply) (u : World),
       (liftM (pure (.ok r) : BaseIO (Except Hydra.Agent.Control.Failure Reply)) >>= fun __do_lift =>
         (pure (Except.mapError (Error.command c) __do_lift) : IO (Except Error Reply))) u =
-      .ok (.ok r) u := fun _ _ u => by
-    rw [EIO.bind_of_ok _ ((EIO.lift_BaseIO_eq (pure _) u).trans (by rw [BaseIO.pure_eq]))]
-    exact EIO.pure_eq _ _
+      .ok (.ok r) u := fun _ _ _ => by simp [EIO.bind_eq, EIO.pure_eq, EIO.lift_BaseIO_eq, BaseIO.pure_eq]
   dsimp only [Client.retire, Client.bind, Client.call]
   rw [ExceptT.run_bind, EIO.bind_of_ok _ (by
     rw [ExceptT.run_bind, EIO.bind_of_ok _ (by rw [ExceptT.run_mk]; exact call_ok _ _ _)]

@@ -20,14 +20,9 @@ public theorem InterpretedCommand.revoke
     {handle : DispatchHandle} {s t : World} {result}
     (call : InterpretedCommand worker read nix handle .revoke (.phase result) s t) :
     worker.revoke handle s = .ok result t := by
-  unfold InterpretedCommand interpret at call
-  dsimp only at call
+  unfold InterpretedCommand at call
   apply Triple.of_ok call
-  refine Triple.map Reply.phase (worker.revoke handle) ?_
-  refine Triple.intro fun u hu => ?_
-  rw [EIO.wp_apply_eq]
-  cases hrev : worker.revoke handle u with
-  | ok r v => subst hu; intro heq hv; cases heq; subst hv; exact hrev
-  | error => trivial
+  unfold interpret
+  set_option experimental.vcgen true in (vcgen; simp_all)
 
 end Hydra.Agent.Grpc

@@ -102,20 +102,17 @@ public theorem Covered.ready {scope : Scope R}
     (fresh : scope.completion.records (c.key, c.operation) = none)
     (current : scope.completion.authority c.key = .pending none) : Ready scope c := by
   obtain ⟨unused, allowed, compatible, usable, present, budget⟩ := cover
-  refine ⟨fresh, current, unused, allowed, compatible, usable, present, ?_⟩
-  intro r
+  refine ⟨fresh, current, unused, allowed, compatible, usable, present, fun r => ?_⟩
   obtain ⟨i, limit, demand, load⟩ := budget r
   have fits := s.validate_capacity p valid i
   let price := fun y : Selection => Visits.cost s i y.alternative
-  change s.resources[i.val].held + (p.selected.toList.map price).sum ≤
-    s.resources[i.val].limit at fits
+  change s.resources[i.val].held + (p.selected.toList.map price).sum ≤ s.resources[i.val].limit at fits
   rw [((List.perm_cons_erase (Array.mem_def.mp chosen)).map price).sum_eq,
     List.map_cons, List.sum_cons] at fits
   rw [Capacity.load, Finset.sum_insert unused]
   change scope.reservation.context.charge (c.key, 0) r +
     Capacity.load scope.reservation.context.charge scope.reservation.held r ≤ _
-  dsimp only [price] at fits
-  omega
+  dsimp only [price] at fits; omega
 
 variable [Fintype R]
 
@@ -164,14 +161,12 @@ public theorem Retry.first_grant {states : ωSequence (Focus R)} {contacts : ωS
     exact missing ⟨u, le_rfl, sent, (Bool.and_eq_true_iff.mp ((enabled_iff ..).mpr ready)).2⟩
   obtain ⟨t, le, found⟩ := opportunity
   have w : Window states contacts c 0 (resume + service + response) :=
-    ⟨retry.fresh, retry.steps, ⟨t, Nat.zero_le _, by omega, found⟩,
-      fun k _ bound _ => retry.current k bound⟩
+    ⟨retry.fresh, retry.steps, ⟨t, Nat.zero_le _, by omega, found⟩, fun k _ bound _ => retry.current k bound⟩
   obtain ⟨first, low, high, reached, earlier, admitted, accepted, known⟩ := w.outcome retry.pending
   obtain ⟨pending, fresh⟩ := wait_until retry.steps retry.pending retry.fresh low high earlier
-  have firstLe : first ≤ t := le_of_not_gt (fun lt => earlier t (Nat.zero_le _) lt found)
   obtain ⟨last, lower, upper, heard⟩ := retry.heard
-  exact ⟨first, by omega, reached.1, pending, fresh, admitted,
-    known.mpr ⟨last, by omega, upper, heard⟩, accepted.1⟩
+  have firstLe : first ≤ t := le_of_not_gt fun lt => earlier t (Nat.zero_le _) lt found
+  exact ⟨first, by omega, reached.1, pending, fresh, admitted, known.mpr ⟨last, by omega, upper, heard⟩, accepted.1⟩
 
 /-- Project the admission and eventual receipt without retaining the state
 immediately before the first successful submission. -/
@@ -217,57 +212,61 @@ public theorem paged_recovery {n : Nat} {i : Fin (n+1)} {snapshots : Nat → Sna
         (states (resume + service + response + 1)).caller = .settled c.call (.granted 0) ∧
         (states (resume + service + response + 1)).record c.call = some ⟨c.call.request, .granted 0⟩ := by
   classical
-  have hit := Visits.bounded (pages := w.page) (k := w.rank) start
-    (fun t lo hi => (turns t lo hi).1)
-  let t := Nat.find hit
+  have hit := Visits.bounded (pages := w.page) (k := w.rank) start (fun t lo hi => (turns t lo hi).1)
   obtain ⟨lo, hi, seen⟩ := Nat.find_spec hit
-  have first : ∀ u, start ≤ u → u < t → ¬(w.page u).visits w.rank :=
+  have first : ∀ u, start ≤ u → u < Nat.find hit → ¬(w.page u).visits w.rank :=
     fun u lower earlier found => Nat.find_min hit earlier ⟨lower, by omega, found⟩
-  have fits := room t lo hi
-  have listed := (turns t lo hi).2 seen (List.ne_nil_of_mem fits.choose_spec.1)
-  obtain ⟨plan, planned, a, offered, chosen⟩ := Visits.selected listed fits
+  have fits := room (Nat.find hit) lo hi
+  obtain ⟨plan, planned, a, offered, chosen⟩ :=
+    Visits.selected ((turns (Nat.find hit) lo hi).2 seen (List.ne_nil_of_mem fits.choose_spec.1)) fits
   change Selection.mk w.id w.kind a ∈ plan.selected at chosen
   rw [kind] at chosen
-  obtain ⟨generation, exactWork, retry⟩ :=
-    prepare t lo hi seen first plan planned a offered chosen
-  exact ⟨t, lo, hi, seen, first, plan, planned, a, offered, chosen, generation, exactWork,
+  obtain ⟨generation, exactWork, retry⟩ := prepare (Nat.find hit) lo hi seen first plan planned a offered chosen
+  exact ⟨Nat.find hit, lo, hi, seen, first, plan, planned, a, offered, chosen, generation, exactWork,
     retry.pending, retry.outcome planned chosen⟩
 
-#guard ((Snapshot.mk "s" #[⟨"pool", 1, 0⟩] #[⟨"a", .realization, #[⟨"7", "1", #[1]⟩]⟩]).validate
-  ⟨"s", #[]⟩).toOption.isSome
+/-! Shared one-slot budget setup used by `stale_budget` and `separated_capacity`. -/
+namespace OneSlot
+
+@[expose] public def job : Job := ⟨"drv", [("out", none)]⟩
+@[expose] public def reports : Reports := ((.initial ⟨1, 2, 3⟩ : Reports).offer ["a"] (.ok job)).2
+@[expose] public def candidate : Candidate := ⟨⟨1, 0⟩, 7, 1, ⟨4, (1, 2, 3), ["a"], job, "out"⟩⟩
+@[expose] public def alt : Snapshot.Alternative := ⟨"7", "1", #[1]⟩
+@[expose] public def snapshot : Snapshot := ⟨"s", #[⟨"pool", 1, 0⟩], #[⟨"a", .realization, #[alt]⟩]⟩
+@[expose] public def selection : Snapshot.Selection := ⟨"a", .realization, alt⟩
+@[expose] public def plan : Snapshot.Plan := ⟨"s", #[selection]⟩
+@[expose] public def context : Context Unit :=
+  ⟨fun _ => reports, fun _ _ _ => true, fun _ _ => true, fun _ _ => true, fun _ => 1, fun _ _ => 1⟩
+@[expose] public def free : Focus Unit :=
+  ⟨⟨⟨∅, context⟩, GrantRecovery.State.empty.reserve candidate.key⟩, .pending candidate.call⟩
+@[expose] public def busy : Focus Unit :=
+  { free with authority.reservation.held := {(⟨0, 0⟩, 0)} }
+
+end OneSlot
+
+#guard (OneSlot.snapshot.validate ⟨"s", #[]⟩).toOption.isSome
 
 /-- A different allocation takes the sole unit after a valid first-fit
 selection on a schema-checked snapshot. An observed refusal leaves the call
 pending. The new hold exceeds the allowance for the rest of this plan. -/
 public theorem stale_budget :
-    let job : Job := ⟨"drv", [("out", none)]⟩
-    let seed : Reports := .initial ⟨1, 2, 3⟩
-    let reports := (seed.offer ["a"] (.ok job)).2
-    let c : Candidate := ⟨⟨1, 0⟩, 7, 1, ⟨4, (1, 2, 3), ["a"], job, "out"⟩⟩
-    let a : Alternative := ⟨"7", "1", #[1]⟩
-    let s : Snapshot := ⟨"s", #[⟨"pool", 1, 0⟩], #[⟨"a", .realization, #[a]⟩]⟩
-    let x : Selection := ⟨"a", .realization, a⟩
-    let p : Plan := ⟨"s", #[x]⟩
-    let context : Context Unit := ⟨fun _ => reports, fun _ _ _ => true,
-      fun _ _ => true, fun _ _ => true, fun _ => 1, fun _ _ => 1⟩
-    let free : Focus Unit :=
-      ⟨⟨⟨∅, context⟩, GrantRecovery.State.empty.reserve c.key⟩, .pending c.call⟩
-    let busy := { free with authority.reservation.held := {(⟨0, 0⟩, 0)} }
-    s.validate ⟨"s", #[]⟩ = .ok () →
-    s.plan = .ok p ∧ x ∈ p.selected ∧ Ready free.authority c ∧
-      s.resources[0].held + ((p.selected.toList.erase x).map fun y =>
-        Visits.cost s ⟨0, by decide⟩ y.alternative).sum <
-          Capacity.load context.charge busy.authority.reservation.held () ∧
-      (submit busy.authority c).1 = .reservationRefused ∧
-      cycle Context.limit Context.charge authorize eligible busy .observed = busy := by
-  intro job seed reports c a s x p context free busy checked
-  refine ⟨?_, by simp [p], (enabled_iff ..).mp (by decide +revert), ?_, ?_, ?_⟩
+    OneSlot.snapshot.validate ⟨"s", #[]⟩ = .ok () →
+    OneSlot.snapshot.plan = .ok OneSlot.plan ∧ OneSlot.selection ∈ OneSlot.plan.selected ∧
+      Ready OneSlot.free.authority OneSlot.candidate ∧
+      OneSlot.snapshot.resources[0].held + ((OneSlot.plan.selected.toList.erase OneSlot.selection).map fun y =>
+        Visits.cost OneSlot.snapshot ⟨0, by decide⟩ y.alternative).sum <
+          Capacity.load OneSlot.context.charge OneSlot.busy.authority.reservation.held () ∧
+      (submit OneSlot.busy.authority OneSlot.candidate).1 = .reservationRefused ∧
+      cycle Context.limit Context.charge authorize eligible OneSlot.busy .observed = OneSlot.busy := by
+  intro checked
+  have ready : Ready OneSlot.free.authority OneSlot.candidate := (enabled_iff ..).mp (by
+    dsimp only [OneSlot.free, OneSlot.context, OneSlot.candidate, OneSlot.reports, OneSlot.job]; decide +revert)
+  refine ⟨?_, by simp [OneSlot.plan], ready, ?_, ?_, ?_⟩
   · rw [Snapshot.plan_eq_fast]
-    have schema := ((validate_iff _ _).mp checked).1
-    simp only [planFast, schema, Bind.bind, Except.bind, Pure.pure, Except.pure]
-    simp [s, p, x, scan, pick, canPlace, limit, charge, a]
-  · simp [s, p, x, Capacity.load, busy, context]
-  · rfl
-  · rfl
+    simp only [planFast, ((validate_iff _ _).mp checked).1, Bind.bind, Except.bind, Pure.pure, Except.pure]
+    simp [OneSlot.snapshot, OneSlot.plan, OneSlot.selection, scan, pick, canPlace, limit, charge, OneSlot.alt]
+  · simp [OneSlot.snapshot, OneSlot.plan, OneSlot.selection, Capacity.load, OneSlot.busy, OneSlot.free, OneSlot.context]
+  · simp [OneSlot.busy, OneSlot.free, OneSlot.context, OneSlot.candidate, OneSlot.reports, OneSlot.job]; rfl
+  · simp [OneSlot.busy, OneSlot.free, OneSlot.context, OneSlot.candidate, OneSlot.reports, OneSlot.job]; rfl
 
 end Hydra.CausalAdmission

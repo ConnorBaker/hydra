@@ -11,7 +11,7 @@ open Hydra.Completion (Key)
 open Hydra.Evaluator.Journal (Attempt)
 open Hydra.Controller.RegistrationSql
 open Hydra.Controller.RealizationHandoff (Registry)
-open Hydra.WP
+open Hydra.WP Std.WP
 
 local notation "Port" => Registry Attempt (List String) String ByteArray
 variable {s t u v : World} {initial last : UInt64} {port : Port}
@@ -26,20 +26,22 @@ public theorem postgres_read {execute : Hydra.Sql.Postgres.Transaction}
       encode(selection, 'hex'), ':', ordinal, ':', encode(evidence, 'hex'), ':', request_id)
     FROM hydra_realization_registration.bindings ORDER BY request_id;" true u = .ok answer w ∧
       decodeInventory decodeUInt64 answer w = .ok rows v := by
-  unfold PostgresRealizationRegistration.openWith at opened
-  dsimp only at opened
-  split at opened
-  case isFalse =>
-    obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
-    exact False.elim (EIO.throw_ok_absurd ht)
-  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
-  split at opened
-  case isFalse =>
-    obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
-    exact False.elim (EIO.throw_ok_absurd ht)
-  obtain ⟨ho, rfl⟩ := EIO.pure_ok opened
-  cases ho
-  simpa only [PostgresRealizationRegistration.selections, String.reduceAppend] using
-    EIO.bind_ok read
+  have hport : port = {
+      ensure := PostgresRealizationRegistration.ensureUsing execute
+      observe := PostgresRealizationRegistration.observe execute
+    } := by
+    apply Triple.of_ok opened
+    unfold PostgresRealizationRegistration.openWith
+    set_option experimental.vcgen true in
+    vcgen
+    subst_vars; rfl
+  subst hport
+  apply Triple.of_ok read
+  simp only [PostgresRealizationRegistration.observe, PostgresRealizationRegistration.selections,
+    String.reduceAppend]
+  set_option experimental.vcgen true in
+  vcgen
+  subst_vars
+  exact ⟨_, _, by assumption, by assumption⟩
 
 end Hydra.Controller.RealizationInventory

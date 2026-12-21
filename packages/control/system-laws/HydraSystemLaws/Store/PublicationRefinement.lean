@@ -6,15 +6,14 @@ public import HydraStore.PublicationSelection
 public import HydraStore.NamedReceipt
 public import HydraStore.Retention
 public import HydraStoreNixLaws.RealizationRefinement
-public import HydraStoreNixLaws.RealizationObservations
-public import HydraStoreNixLaws.RealizationRefinement.GeneratedInvocation
+public import HydraStoreNixLaws.RealizationRefinement.Invocation
 public import HydraStoreNixLaws.NamedReceipt
 public import HydraStoreNixLaws.Retention
 public import HydraStoreLaws.Capabilities
 public import HydraStoreLaws.Execution.PublicationCompletion
 public import HydraFoundationProof.WP
 import HydraNixLaws.Realization
-import all HydraStoreNixLaws.RealizationRefinement.GeneratedInvocation
+import all HydraStoreNixLaws.RealizationRefinement.Invocation
 import all HydraEvaluationLaws.Execution.JobPublication
 import all HydraStore.PublicationSelection
 import all HydraStore.PublicationEvidence

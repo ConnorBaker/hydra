@@ -10,43 +10,35 @@ open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Agent.Recovery (ManagedJournal ManagedBinding ManagedCursor)
 open Hydra.WP Std.WP
 
-private structure MappedWitness {α β : Type} (f : α → IO β) (xs : List α) (ys : List β)
-    (s t : World) (y : β) where
-  x : α
-  mem : x ∈ xs
-  a : World
-  b : World
-  call : f x a = .ok y b
-  left : List α
-  right : List α
-  prior : List β
-  later : List β
-  xs_eq : xs = left ++ x :: right
-  ys_eq : ys = prior ++ y :: later
-  first : left.mapM f s = .ok prior a
-  last : right.mapM f b = .ok later t
+private theorem mapM_append_singleton {α β : Type} {f : α → IO β} {xs : List α} {ys : List β}
+    {x : α} {y : β} {s u v : World}
+    (hxs : xs.mapM f s = .ok ys u) (hx : f x u = .ok y v) :
+    (xs ++ [x]).mapM f s = .ok (ys ++ [y]) v := by
+  rw [List.mapM_append, EIO.bind_of_ok _ hxs, List.mapM_cons, bind_assoc,
+    EIO.bind_of_ok _ hx, List.mapM_nil, pure_bind, pure_bind, EIO.pure_eq]
 
-private theorem mapped {α β : Type} {f : α → IO β} {xs : List α} {ys : List β}
+private theorem mapped_mem {α β : Type} {f : α → IO β} {xs : List α} {ys : List β}
     {s t : World} {y : β} (run : xs.mapM f s = .ok ys t) (mem : y ∈ ys) :
-    Nonempty (MappedWitness f xs ys s t y) := by
-  induction xs generalizing s ys with
-  | nil =>
-    rw [List.mapM_nil] at run
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok run
-    contradiction
-  | cons x xs ih =>
-    rw [List.mapM_cons] at run
-    obtain ⟨z, u, called, rest⟩ := EIO.bind_ok run
-    obtain ⟨zs, v, tail, done⟩ := EIO.bind_ok rest
-    obtain ⟨rfl, rfl⟩ := EIO.pure_ok done
-    rcases List.mem_cons.mp mem with rfl | later
-    · exact ⟨⟨x, by simp, s, u, called, [], xs, [], zs, rfl, rfl,
-        by rw [List.mapM_nil]; exact EIO.pure_eq _ _, tail⟩⟩
-    · obtain ⟨w⟩ := ih tail later
-      refine ⟨⟨w.x, List.mem_cons_of_mem _ w.mem, w.a, w.b, w.call, x :: w.left, w.right,
-        z :: w.prior, w.later, by simp [w.xs_eq], by simp [w.ys_eq], ?_, w.last⟩⟩
-      rw [List.mapM_cons, EIO.bind_of_ok _ called, EIO.bind_of_ok _ w.first]
-      exact EIO.pure_eq _ _
+    ∃ x ∈ xs, ∃ a b left right prior later,
+      f x a = .ok y b ∧ xs = left ++ x :: right ∧ ys = prior ++ y :: later ∧
+      left.mapM f s = .ok prior a ∧ right.mapM f b = .ok later t := by
+  let inv : Std.WP.Invariant α (List β) (World → Prop) := fun pref _ acc u =>
+    pref.mapM f s = .ok acc u ∧ ∀ z ∈ acc, ∃ x a b left right prior later,
+      f x a = .ok z b ∧ pref = left ++ x :: right ∧ acc = prior ++ z :: later ∧
+      left.mapM f s = .ok prior a ∧ right.mapM f b = .ok later u
+  have ht : Triple (xs.mapM f) (inv [] xs []) (fun ys => inv xs [] ys) (fun _ _ => True) := by
+    refine Spec.list_mapM inv fun pref cur _ _ acc => Triple.intro fun u hinv => ?_
+    rw [EIO.wp_apply_eq]; cases hf : f cur u with
+    | error => trivial
+    | ok z v =>
+      refine ⟨mapM_append_singleton hinv.1 hf, fun w hw => ?_⟩
+      rcases List.mem_append.mp hw with old | fresh
+      · obtain ⟨x, a, b, l, r, p, lat, hfx, rfl, rfl, hl, hr⟩ := hinv.2 w old
+        exact ⟨x, a, b, l, r ++ [cur], p, lat ++ [z], hfx, by simp, by simp, hl, mapM_append_singleton hr hf⟩
+      · cases List.mem_singleton.mp fresh; exact ⟨cur, u, v, pref, [], acc, [], hf, rfl, rfl, hinv.1, by simp [EIO.pure_eq]⟩
+  have hres := ht.le_wp s ⟨by simp [EIO.pure_eq], fun _ h => by cases h⟩
+  rw [EIO.wp_apply_eq, run] at hres; obtain ⟨x, a, b, l, r, p, lat, hfx, hxs, hys, hl, hr⟩ := hres.2 y mem
+  exact ⟨x, hxs ▸ by simp, a, b, l, r, p, lat, hfx, hxs, hys, hl, hr⟩
 
 variable {Output : Type} {worker : Worker UInt64 UInt64 String Output}
     {journal : ManagedJournal UInt64 UInt64 String}
@@ -88,28 +80,20 @@ private theorem row (policy : worker.terminalFailure = some (claimant, .failed))
     (run : worker.recoverBinding journal boundary binding true s =
       .ok (h, .ok (.settled released)) t) :
     worker.TerminalRow journal boundary binding h claimant released s t := by
-  apply Triple.of_ok run
-  unfold recoverBinding
-  simp only [policy]
-  vcgen
-  all_goals simp only [Prod.mk.injEq, Except.ok.injEq, Option.isSome_some,
-    reduceCtorEq, not_true_eq_false, and_false] at *
-  all_goals obtain ⟨rfl, hset⟩ := ‹_ = h ∧ _›
+  apply Triple.of_ok run; unfold recoverBinding; simp only [policy]; vcgen
+  all_goals simp only [Prod.mk.injEq, Except.ok.injEq, Option.isSome_some, reduceCtorEq, not_true_eq_false, and_false] at *
+  all_goals obtain ⟨rfl, hset⟩ := (‹_› : _ = h ∧ _)
   all_goals cases hset
   all_goals subst_vars
   all_goals
     refine ⟨rfl, ‹_›, rfl, _, _, _, _, ‹_›, ?_, ‹_›, ‹_›⟩
     first
     | rw [ite_eq_right ‹_›]
-    | (rw [ite_eq_left rfl]
-       obtain ⟨p, got⟩ := Option.isSome_iff_exists.mp ‹_›
-       have hmp : managedPermission journal boundary ⟨binding.key, binding.dispatch⟩ _ =
-           EST.Out.ok _ _ := ‹_›
-       rw [got] at hmp
-       have read := permission_read hmp
-       first
-       | exact ⟨p, _, _, _, .committed, read.1, read.2, ‹_›, ‹_›, ‹_›, .inl rfl⟩
-       | exact ⟨p, _, _, _, .alreadyCommitted, read.1, read.2, ‹_›, ‹_›, ‹_›, .inr rfl⟩)
+    | (rw [ite_eq_left rfl]; obtain ⟨p, got⟩ := Option.isSome_iff_exists.mp ‹_›
+       have hmp : managedPermission journal boundary ⟨binding.key, binding.dispatch⟩ _ = EST.Out.ok _ _ := ‹_›
+       rw [got] at hmp; have read := permission_read hmp
+       first | exact ⟨p, _, _, _, .committed, read.1, read.2, ‹_›, ‹_›, ‹_›, .inl rfl⟩
+             | exact ⟨p, _, _, _, .alreadyCommitted, read.1, read.2, ‹_›, ‹_›, ‹_›, .inr rfl⟩)
 
 end
 
@@ -133,25 +117,20 @@ private theorem page_binding {Decision : Type}
           results.toList = prior ++ (h, .ok (.settled released)) :: later ∧
           left.mapM (fun row => current.recoverBinding journal boundary row true) u = .ok prior a ∧
           right.mapM (fun row => current.recoverBinding journal boundary row true) b = .ok later t := by
-  unfold reconcileManagedPage at run
-  cases managed : current.managed <;> rw [managed] at run
-  case none =>
-    obtain ⟨heq, rfl⟩ := EIO.pure_ok run
-    cases heq
-    simp at settled
-  rename_i pair
-  obtain ⟨journal, boundary⟩ := pair
-  obtain ⟨bindings, u, listed, rest⟩ := EIO.bind_ok run
-  obtain ⟨outcomes, v, visited, done⟩ := EIO.bind_ok rest
-  obtain ⟨heq, rfl⟩ := EIO.pure_ok done
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
-  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp] at visited
-  obtain ⟨answers, w, scan, found⟩ := EIO.bind_ok visited
-  obtain ⟨rfl, rfl⟩ := EIO.pure_ok found
-  obtain ⟨mw⟩ := mapped scan (by simpa using settled)
-  exact ⟨journal, boundary, bindings, u, rfl, listed, mw.x, by simpa using mw.mem,
-    mw.a, mw.b, by simpa using mw.call, mw.left, mw.right, mw.prior, mw.later,
-    mw.xs_eq, mw.ys_eq, mw.first, mw.last⟩
+  change id _; apply Triple.of_ok run; unfold reconcileManagedPage
+  set_option experimental.vcgen true in vcgen
+  case inv1 =>
+    rename_i journal boundary _ u _
+    exact fun pref _ acc v =>
+      pref.mapM (fun row => current.recoverBinding journal boundary row true) u = .ok acc.toList v
+  · simp [EIO.pure_eq]
+  · subst_vars; obtain ⟨_, hres⟩ := Prod.mk.inj ‹(next, _) = (_, results)›; cases hres; rename_i _ hscan _
+    obtain ⟨x, mem, a, b, left, right, prior, later, call, hxs, hys, hl, hr⟩ :=
+      mapped_mem hscan (by simpa using settled)
+    exact ⟨_, _, _, _, ‹current.managed = some _›, ‹_›, x, by simpa using mem, a, b,
+      by simpa using call, left, right, prior, later, hxs, hys, hl, hr⟩
+  · simpa using mapM_append_singleton ‹_› ‹_›
+  · obtain ⟨_, hres⟩ := Prod.mk.inj ‹(none, #[]) = (_, results)›; rw [← hres] at settled; simp at settled
 
 /-- Extract the actual inventory and matching handler for one returned
 settlement. The dispatch test is local to that handler, before retirement.
@@ -164,9 +143,8 @@ public theorem terminal_page {after next : Option ManagedCursor} {limit : Nat} {
     ∃ journal boundary bindings u, worker.ManagedSource journal boundary ∧
       journal.unsettled boundary.scope { after, limit := some limit } s = .ok bindings u ∧
       ∃ binding ∈ bindings, ∃ a b, (worker.withTerminalJoinedFailure claimant).TerminalRow
-        journal boundary binding h claimant released a b := by
-  obtain ⟨journal, boundary, bindings, u, managed, listed, binding, member, a, b, called, _⟩ :=
-    page_binding run settled
-  exact ⟨journal, boundary, bindings, u, managed, listed, binding, member, a, b, row rfl called⟩
+        journal boundary binding h claimant released a b :=
+  let ⟨journal, boundary, bindings, u, managed, listed, binding, member, a, b, called, _⟩ := page_binding run settled
+  ⟨journal, boundary, bindings, u, managed, listed, binding, member, a, b, row rfl called⟩
 
 end Hydra.Agent.ExecutionAuthority.Worker

@@ -81,7 +81,7 @@ private theorem reconcile_row (policy : worker.terminalFailure = none) (rel : wo
   vcgen
   all_goals simp only [Prod.mk.injEq, Except.ok.injEq, Option.isSome_none,
     reduceCtorEq, Bool.false_eq_true, Bool.not_eq_true, and_false] at *
-  all_goals obtain ⟨rfl, hset⟩ := ‹_ = h ∧ _›
+  all_goals obtain ⟨rfl, hset⟩ := (‹_› : _ = h ∧ _)
   all_goals cases hset
   all_goals subst_vars
   all_goals obtain ⟨u, v, call, a, p, b, c, rows, tail⟩ := finish policy rfl ‹_›

@@ -13,7 +13,7 @@ namespace Hydra.Controller.PostgresJobsetRunRegistry
 open JobsetRunRegistry JobsetRunRegistrySql
 open Hydra.Protocol.JobsetRegistration.Promotion
 open Hydra.Evaluator.Journal (Attempt)
-open Hydra.WP
+open Hydra.WP Std.WP
 
 local notation "Port" => Registry ByteArray ByteArray ByteArray ByteArray
 local notation "Stored" => Run ByteArray ByteArray
@@ -38,16 +38,15 @@ public theorem ensure_returned_iff
     port.ensure scope trigger submission candidate u = .ok result v ↔
       ∃ answer w, execute (registrationQuery scope trigger submission candidate) false u =
         .ok answer w ∧ parseRegistration answer w = .ok result v := by
-  unfold openWith openConfigured at opened
-  dsimp only at opened
-  obtain ⟨_, _, _, opened⟩ := EIO.bind_ok opened
-  split at opened
-  · obtain ⟨ho, rfl⟩ := EIO.pure_ok opened
-    cases ho
-    simp only [ensure, registrationQuery, Option.map, Option.getD]
-    exact EIO.bind_ok_iff
-  · obtain ⟨_, _, ht, _⟩ := EIO.bind_ok opened
-    exact False.elim (EIO.throw_ok_absurd ht)
+  have hensure : port.ensure = ensure execute "NULL" := by
+    apply Triple.of_ok opened
+    unfold openWith openConfigured
+    set_option experimental.vcgen true in
+    vcgen
+    subst_vars; rfl
+  rw [hensure]
+  simp only [ensure, registrationQuery]
+  exact EIO.bind_ok_iff
 
 /-- The three SQL fields omit the attempt number. Their correspondence
 to the selected row is a provider premise. -/

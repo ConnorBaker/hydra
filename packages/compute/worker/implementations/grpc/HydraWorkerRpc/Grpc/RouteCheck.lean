@@ -69,11 +69,12 @@ private def runBoolCheck (action : OptionT IO Unit) : IO Bool :=
   tryCatch (do return (← action.run).isSome) (fun _ => pure false)
 
 private def checkChallenge (endpoint : Hydra.Transport.Grpc.Endpoint) (deadline : Nat)
-    (route : NamedAuthority.Route) (request : ByteArray) : OptionT IO Unit := do
-  let .ok (decoded, .verify) := NamedAuthority.Grpc.decodeRequest request | failure
+    (route : NamedAuthority.Route) (label : String) (limit : Nat)
+    (plain request : ByteArray) (accept : ByteArray → Bool) : OptionT IO Unit := do
+  let .ok (decoded, .verify) := NamedAuthority.Grpc.decodeRequest plain | failure
   guard (decoded = route)
-  let bytes ← OptionT.lift (callUnary endpoint deadline "worker route" maxMessage request)
-  guard (accepts request bytes)
+  let bytes ← OptionT.lift (callUnary endpoint deadline label limit request)
+  guard (accept bytes)
   guard ((← OptionT.lift IO.monoMsNow) < deadline)
 
 /-- Use a fresh challenge for each physical call. A missing, malformed or
@@ -82,7 +83,8 @@ def client (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuthority.Ro
   runBoolCheck do
     let deadline ← OptionT.lift endpoint.deadline
     let nonce ← OptionT.lift (IO.getRandomBytes 32)
-    checkChallenge endpoint deadline route (NamedAuthority.Grpc.encodeRequest nonce route .verify)
+    let request := NamedAuthority.Grpc.encodeRequest nonce route .verify
+    checkChallenge endpoint deadline route "worker route" maxMessage request request (accepts request)
 
 open hydra_authority_v1 (AuthorityRequest)
 
@@ -137,10 +139,6 @@ def clientInstance (endpoint : Hydra.Transport.Grpc.Endpoint) (route : NamedAuth
     let request := instanceRequest nonce route actor
     let plain := NamedAuthority.Grpc.encodeRequest nonce route .verify
     guard (validCheck request = false ∧ instanceCheck actor request = some plain)
-    let .ok (decoded, .verify) := NamedAuthority.Grpc.decodeRequest plain | failure
-    guard (decoded = route)
-    let bytes ← OptionT.lift (callUnary endpoint deadline "worker instance" instanceLimit request)
-    guard (bytes == receipt request)
-    guard ((← OptionT.lift IO.monoMsNow) < deadline)
+    checkChallenge endpoint deadline route "worker instance" instanceLimit plain request (· == receipt request)
 
 end Hydra.Agent.Grpc.RouteCheck

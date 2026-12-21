@@ -1,17 +1,26 @@
 module
 
 public import HydraStore.RealizationObservations
-public import HydraStoreNixLaws.RealizationObservations
 public import HydraNixLaws.Realization
 public import HydraStoreLaws.Execution.RealizationAcceptance
+import HydraStoreNixLaws.PublicationEvidence
 import all HydraStore.RealizationObservations
 import Std.Data.HashMap.Lemmas
 import Std.Data.HashSet.Lemmas
+
+/-! Laws for named-store realization observations and generated-derivation refinement. -/
 
 namespace Hydra.Store.Realization
 
 open Hydra.Evaluator.DerivationJson
 open Hydra.Realization (Interpretation)
+
+/-- A bundle supplies a named output exactly through its own derivation. -/
+public theorem Bundle.interpretation_output_iff (bundle : Bundle) (derivation name path : String) :
+    bundle.interpretation.output derivation name = some path ↔
+      derivation = bundle.derivationPath ∧ bundle.output? name = some path := by
+  simp only [Hydra.Realization.Interpretation.output_eq, Bundle.interpretation]
+  by_cases same : derivation = bundle.derivationPath <;> simp [same]
 
 /-- Executable contract for a caller combining separate worker selections
 against a single terminal report. Current jobset reads observe a receiving
@@ -47,7 +56,7 @@ public theorem Bundle.checkDemand_iff {terminal : Bundle} {names : List String} 
     intro worker included
     obtain ⟨exe, store, dir, drv, selected, siblings⟩ := checks worker included
     exact ⟨congrArg₂ Nix.Client.mk exe store, dir, drv, selected,
-      fun name path seen asked => (siblings name path seen).resolve_left (not_not.mpr (List.contains_iff_mem.mpr asked))⟩
+      fun name path seen asked => (siblings name path seen).resolve_left (by simp [asked])⟩
   · rintro ⟨checks, covered⟩
     refine ⟨?_, covered⟩
     intro worker included
@@ -57,10 +66,6 @@ public theorem Bundle.checkDemand_iff {terminal : Bundle} {names : List String} 
     by_cases asked : name ∈ names
     · exact .inr (siblings name path seen asked)
     · exact .inl (fun present => asked (List.contains_iff_mem.mp present))
-
-private theorem except_bind_ok {ε α β : Type} {x : Except ε α} {f : α → Except ε β} {b : β}
-    (h : (x >>= f) = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
-  cases x <;> simp_all [Bind.bind, Except.bind]
 
 private theorem addPath_lookup
     {derivation : String} {paths next : PathTable} {named : String × String}
@@ -190,24 +195,20 @@ private theorem observeChain_sound
     obtain ⟨later, laterDerivations, terminal, client, storeDir, tail⟩ :=
       recurse accepted (Observations.accept_supplies merged)
     have retains := (Hydra.Realization.Interpretation.extends_iff _ _).mp later
-    have old := (Hydra.Realization.Interpretation.extends_iff _ _).mp
-      (Observations.accept_extends merged)
-    have knownProducer := (Hydra.Realization.Interpretation.extends_iff _ _).mp hasCurrent
-    have headOutput : current.interpretation.output current.derivationPath report.outputName =
-        some child.derivationPath :=
-      (current.interpretation_output_iff _ _ _).mpr
-        ⟨rfl, Bundle.generatedDerivation_output (observeGeneratedBuild_sound observed).1⟩
-    have outputInResult := retains _ _ _ (old _ _ _ (knownProducer _ _ _ headOutput))
-    have childInResult := laterDerivations child.derivationPath
-      ((Observations.accept_derivation_iff merged child.derivationPath).mpr (.inr rfl))
+    have old := (Hydra.Realization.Interpretation.extends_iff _ _).mp (Observations.accept_extends merged)
+    have headOutput := ((Hydra.Realization.Interpretation.extends_iff _ _).mp hasCurrent) _ _ _
+      ((current.interpretation_output_iff _ _ _).mpr
+        ⟨rfl, Bundle.generatedDerivation_output (observeGeneratedBuild_sound observed).1⟩)
     have scope := Observations.accept_scope merged
-    refine ⟨?_, ?_, terminal, client.trans scope.1, storeDir.trans scope.2.1, ?_⟩
-    · exact (Hydra.Realization.Interpretation.extends_iff _ _).mpr
-        fun drv name path seen => retains drv name path (old drv name path seen)
-    · exact fun path previously => laterDerivations path
-        ((Observations.accept_derivation_iff merged path).mpr (.inl previously))
-    · simpa only [List.map_cons, Hydra.Realization.Interpretation.resolveChain_cons,
-        outputInResult, Option.bind_some, childInResult] using tail
+    refine ⟨(Hydra.Realization.Interpretation.extends_iff _ _).mpr fun drv name path seen =>
+        retains drv name path (old drv name path seen),
+      fun path previously => laterDerivations path
+        ((Observations.accept_derivation_iff merged path).mpr (.inl previously)),
+      terminal, client.trans scope.1, storeDir.trans scope.2.1, ?_⟩
+    simpa only [List.map_cons, Hydra.Realization.Interpretation.resolveChain_cons,
+      retains _ _ _ (old _ _ _ headOutput), Option.bind_some,
+      laterDerivations child.derivationPath
+        ((Observations.accept_derivation_iff merged child.derivationPath).mpr (.inr rfl))] using tail
 
 /-- Successful chain validation binds the root and terminal outputs to
 one checked path interpretation, with the root's store scope, and resolves
@@ -267,11 +268,8 @@ public theorem Bundle.accepted_output_iff (policy : Policy Record) (input : I) (
     (fun _ => path) ∈ admissibleResults (allowed policy input root)
       asDrv root [] {name} {e} ↔ Accepts policy input root e := by
   apply accepted_singleton
-  refine ⟨root, Interpretation.resolveChain_nil .., ?_⟩
-  rintro ⟨n, hn⟩
-  rw [Set.mem_singleton_iff] at hn
-  rw [same]
-  exact hn.symm ▸ read
+  refine ⟨root, Interpretation.resolveChain_nil .., fun ⟨n, hn⟩ => ?_⟩
+  cases Set.mem_singleton_iff.mp hn; rw [same]; exact read
 
 /-- A checked chain and one terminal report supply the whole answer. Acceptance
 still tests the record for this input and root, even for an empty selection. -/

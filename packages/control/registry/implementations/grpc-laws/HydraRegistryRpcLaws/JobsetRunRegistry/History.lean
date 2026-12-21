@@ -1,14 +1,12 @@
 module
 
-public import HydraRegistryRpcLaws.JobsetRunRegistry.Latest
-public import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
+public import HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
 public import HydraRegistryRpcLaws.JobsetRunRegistry.Page
 public import HydraRegistryLaws.Protocol.JobsetRegistration.Traversal
 import all HydraRegistryLaws.Protocol.JobsetRegistration.Traversal
 import all HydraRegistryRpc.JobsetRunRegistry.Grpc
+import all HydraRegistryRpcLaws.JobsetRunRegistry.Grpc
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
-import all HydraRegistryRpcLaws.JobsetRunRegistry.Latest
-import all HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Page
 import HydraSemantics.KeysetScan
 public import HydraFoundationProof.WP

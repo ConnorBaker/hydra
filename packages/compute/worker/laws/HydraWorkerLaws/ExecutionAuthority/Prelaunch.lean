@@ -57,16 +57,13 @@ public theorem Probed.failed {error : IO.Error}
     (probe : worker.Probed h s a b) (bad : check h b = .error error t) :
     (worker.withLaunchCheck check).start h s = .error error t := by
   obtain ⟨z, verified, initial, current⟩ := probe
-  have hver : (worker.withLaunchCheck check).verify = worker.verify := rfl
-  rw [← hver] at verified
+  have hver : (worker.withLaunchCheck check).verify s = .ok () z := verified
+  have hchk : (worker.withLaunchCheck check).checkFreshLaunch h z = .error error t := by
+    simp only [checkFreshLaunch, withLaunchCheck, EIO.bind_of_ok _ initial, ↓reduceIte,
+      EIO.bind_of_ok _ current]
+    exact bad
+  apply Triple.error_of
   unfold start
-  rw [EIO.bind_of_ok _ verified]
-  dsimp only [checkFreshLaunch, withLaunchCheck]
-  refine EIO.bind_of_error _ ?_
-  rw [EIO.bind_of_ok _ initial]
-  simp only [↓reduceIte]
-  rw [EIO.bind_of_ok _ current]
-  simp only [↓reduceIte]
-  simpa using bad
+  set_option experimental.vcgen true in vcgen <;> simp_all [withLaunchCheck]
 
 end Hydra.Agent.ExecutionAuthority.Worker

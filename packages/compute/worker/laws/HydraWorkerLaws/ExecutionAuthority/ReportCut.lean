@@ -91,8 +91,8 @@ public theorem after_hidden_commit {u : Ledger} {e : Outcome}
     (later : worker.Report h d r t) :
     r = if d = e then .alreadyCommitted else .conflict := by
   have last := (keep (committed_authority committed).2.2.1 after).1
-  have steps := (before.tail (.resolve u h.key h.dispatch.claimant h.dispatch.assignment e)).trans after
-  rcases after_dispatch issued steps later with ⟨_, a, assigned, older⟩ | ⟨_, pending⟩ | ⟨_, entry, answer⟩
+  rcases after_dispatch issued ((before.tail (.resolve u h.key h.dispatch.claimant h.dispatch.assignment e)).trans after) later
+    with ⟨_, _, assigned, older⟩ | ⟨_, pending⟩ | ⟨_, entry, answer⟩
   · simp [last, Authorized.Entry.assignment] at assigned; exact False.elim (Nat.lt_irrefl _ (assigned ▸ older))
   · rw [last] at pending; contradiction
   · rw [last] at entry; cases entry; exact answer
@@ -131,7 +131,6 @@ public theorem split_history :
     (grant 21).pendingDispatch h.key = some h.dispatch ∧
       (grant 22).authority h.key = .pending (some h.dispatch.assignment) ∧
       (grant 22).resolve h.key h.dispatch.claimant h.dispatch.assignment .succeeded =
-        (.stale, grant 22) := by
-  exact ⟨rfl, rfl, rfl⟩
+        (.stale, grant 22) := ⟨rfl, rfl, rfl⟩
 
 end Hydra.Agent.ExecutionAuthority.Worker.Report

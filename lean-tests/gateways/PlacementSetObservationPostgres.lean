@@ -6,7 +6,6 @@ import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation.Result
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraDeliveryPostgresLaws.NamedDelivery.Managed
-import HydraDeliveryPostgresLaws.NamedDelivery.Managed.PlacementSet
 import HydraQueuePostgresLaws.NamedRealizationConsumer
 import HydraQueuePostgresLaws.NamedRealizationConsumer.ManagedObservation
 

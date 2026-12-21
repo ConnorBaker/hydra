@@ -1,6 +1,6 @@
 module
 
-public import HydraElasticityLaws.WarmPool.Incarnation
+public import HydraElasticityLaws.WarmPool.History
 public import HydraElasticityKubernetes.WarmPool
 import Std.Data.String.ToNat
 

@@ -3,7 +3,7 @@ module
 public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 import all HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress
 public import HydraQueueLaws.DurableQueue.HeldDecision
-public import HydraPlacementLaws.Admission.FramedPolling
+public import HydraPlacementLaws.Admission.Dispatch
 public import HydraQueueSQLite.NamedRealizationConsumer
 import all HydraCompletionSQLite.ResourceReserved
 import all HydraCompletionApi.GrantRecovery

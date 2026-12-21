@@ -51,14 +51,11 @@ public def StartRead (worker : Worker UInt64 UInt64 String Output Decision)
 private theorem stable_find {α β : Type} (xs : Array α) (key : α → β) (p : β → Bool) (i : Nat)
     (old replacement : α) (hit : xs[i]? = some old) (same : key old = key replacement) :
     (xs.set! i replacement).findIdx? (p ∘ key) = xs.findIdx? (p ∘ key) := by
-  rw [← Array.findIdx?_map, ← Array.findIdx?_map]
-  congr 1
-  apply Array.ext_getElem?
-  intro j
+  rw [← Array.findIdx?_map, ← Array.findIdx?_map]; congr 1
+  apply Array.ext_getElem?; intro j
   rw [Array.set!_eq_setIfInBounds, Array.getElem?_map, Array.getElem?_map, Array.getElem?_setIfInBounds]
   by_cases e : i = j
-  · subst j
-    rw [hit, ite_eq_left rfl, ite_eq_left (Array.getElem?_eq_some_iff.mp hit).choose]
+  · subst j; rw [hit, ite_eq_left rfl, ite_eq_left (Array.getElem?_eq_some_iff.mp hit).choose]
     exact congrArg some same.symm
   · simp [e]
 private theorem post_exact {Output : Type} {entries : Array (Entry UInt64 UInt64 String Output)}
@@ -69,12 +66,10 @@ private theorem post_exact {Output : Type} {entries : Array (Entry UInt64 UInt64
   simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.filter_eq_some_iff,
     Option.pure_def, Option.some.injEq, Prod.mk.injEq, decide_eq_true_eq] at found ⊢
   obtain ⟨⟨_, prior, _, got, rfl, rfl⟩, exactHandle⟩ := found
-  refine ⟨⟨_, ?_, _, ?_, rfl, rfl⟩, same.symm.trans exactHandle⟩
-  · exact (stable_find entries Entry.handle (fun handle =>
-      handle.key == h.key && handle.dispatch.assignment == h.dispatch.assignment)
-      _ _ _ got same).trans prior
-  · rw [Array.set!_eq_setIfInBounds, Array.getElem?_setIfInBounds,
-        ite_eq_left rfl, ite_eq_left (Array.getElem?_eq_some_iff.mp got).choose]
+  refine ⟨⟨_, (stable_find entries Entry.handle (fun r => r.key == h.key && r.dispatch.assignment == h.dispatch.assignment) _ _ _ got same).trans prior,
+    _, ?_, rfl, rfl⟩, same.symm.trans exactHandle⟩
+  rw [Array.set!_eq_setIfInBounds, Array.getElem?_setIfInBounds, ite_eq_left rfl,
+    ite_eq_left (Array.getElem?_eq_some_iff.mp got).choose]
 
 /-- The worker submitted its exact action to the task runtime, installed
 the action and active phase and unlocked its cache. The task itself may be
@@ -111,16 +106,13 @@ public theorem start_handoff
     (ok : worker.start handle s = .ok .started t)
     (journ : worker.Journaled) :
     ∃ u v, worker.Acquired handle u v ∧ worker.Handoff handle s u v t := by
-  apply Triple.of_ok (P := id (∃ u v, worker.Acquired handle u v ∧ worker.Handoff handle s u v t)) ok
-  unfold start
-  vcgen
+  change id _; apply Triple.of_ok ok; unfold start; vcgen
   all_goals dsimp only [id]
   all_goals try contradiction
   all_goals try {
     subst_vars
-    have hcontra := ‹∀ (j : Recovery.Journal UInt64 UInt64 String), worker.launches = some j → False›
     obtain ⟨j, hj⟩ := Option.isSome_iff_exists.mp (by simpa [Journaled] using journ)
-    exact False.elim (hcontra j hj)
+    exact False.elim (‹∀ (j : Recovery.Journal UInt64 UInt64 String), worker.launches = some j → False› j hj)
   }
   all_goals try {
     have hpend : (‹Entry UInt64 UInt64 String Output›).phase = .pending := by
@@ -135,15 +127,12 @@ public theorem start_handoff
       congrArg (fun x : ST.Out IO.RealWorld (Task (Except IO.Error Output)) => x.val)
         ‹(worker.execute handle).asTask Task.Priority.dedicated _ = _›,
       post_exact (row := ‹Entry UInt64 UInt64 String Output›) ‹_› _ rfl, by
-        simp only [Phase.start, hpend] at *
-        rw [Array.set!_eq_setIfInBounds]
+        simp only [Phase.start, hpend] at *; rw [Array.set!_eq_setIfInBounds]
         simp only [‹(worker.execute handle).asTask Task.Priority.dedicated _ = _›]
-        exact set_EIO_of_ref (ε := IO.Error) (by assumption),
-      rfl⟩
+        exact set_EIO_of_ref (ε := IO.Error) (by assumption), rfl⟩
   · unfold Acquired; rw [‹worker.managed = some _›]
     exact ‹Recovery.ManagedJournal.claim _ _ _ _ _ = .ok .acquired _›
-  · unfold Acquired
-    cases hm : worker.managed
+  · unfold Acquired; cases hm : worker.managed
     · exact ⟨_, ‹worker.launches = some _›, ‹Recovery.Journal.claim _ _ _ _ = .ok .acquired _›⟩
     · exact absurd hm (‹∀ j b, worker.managed = some (j, b) → False› _ _)
 
@@ -174,9 +163,7 @@ three possible initial phases. The statement does not require a delivered
 response or rule out a second worker with a different cache. -/
 public theorem bind_attachment (ok : worker.bind handle s = .ok .bound t) :
     ∃ inserted p, worker.Attachment handle s t inserted p := by
-  apply Triple.of_ok (P := id (∃ inserted p, worker.Attachment handle s t inserted p)) ok
-  unfold bind
-  vcgen
+  change id _; apply Triple.of_ok ok; unfold bind; vcgen
   all_goals dsimp only [id]
   all_goals try contradiction
   all_goals subst_vars
@@ -191,8 +178,9 @@ public theorem bind_attachment (ok : worker.bind handle s = .ok .bound t) :
       refine ⟨rfl, ?_, _, set_EIO_of_ref (ε := IO.Error)
         ‹ST.Ref.set (m := BaseIO) (Mutex.ref worker.entries) _ _ = _›⟩
       first
-      | (cases ‹Option Recovery.ManagedPermission› <;> simp_all; split_ifs at * <;> simp_all)
-      | (split_ifs at *; simp_all)
+      | { cases ‹Option Recovery.ManagedPermission› <;> simp_all [Option.map]
+          split_ifs at * <;> simp_all }
+      | { split_ifs at *; simp_all }
       | simp⟩
   }
 
@@ -291,8 +279,8 @@ set_option experimental.vcgen true
 unavailability after a cache miss. A miss is outside the attached session. -/
 public theorem start_read {result} (ok : worker.start handle s = .ok result t) :
     (∃ p, worker.StartRead handle s p) ∨ (worker.Missing handle s ∧ result = .unavailable) := by
-  apply Triple.of_ok (P := id ((∃ p, worker.StartRead handle s p) ∨
-      (worker.Missing handle s ∧ result = .unavailable))) ok
+  change id _
+  apply Triple.of_ok ok
   unfold start
   vcgen
   all_goals subst_vars
@@ -306,7 +294,8 @@ even if a different worker has already consumed the same grant. -/
 public theorem pending_not_existing (seen : worker.StartRead handle s .pending)
     (t : World) : worker.start handle s ≠ .ok .existing t := by
   intro ok
-  apply Triple.of_ok (P := id False) ok
+  change id _
+  apply Triple.of_ok ok
   unfold start
   vcgen
   all_goals dsimp only [id]
@@ -330,7 +319,8 @@ public theorem active_retry {present : Bool} {result : StartResult}
     (ok : worker.start handle s = .ok result t)
     (seen : worker.StartRead handle s .active) (kept : worker.StartAction handle s present) :
     result = if present then .existing else .unavailable := by
-  apply Triple.of_ok (P := id (result = if present then .existing else .unavailable)) ok
+  change id _
+  apply Triple.of_ok ok
   unfold start
   vcgen
   all_goals

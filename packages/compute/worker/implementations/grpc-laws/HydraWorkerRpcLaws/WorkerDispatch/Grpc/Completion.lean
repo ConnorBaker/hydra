@@ -100,8 +100,7 @@ public theorem invoked (nonempty : scope.isEmpty = false)
     ∃ u reply, Permitted l scope q.handle s u ∧
       Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t mode ∧
       checkedReply q reply scope = .ok body := by
-  rw [installed] at ran
-  unfold Refusal.serve Agent.Grpc.registerControl Agent.Grpc.registerScopedControl at ran
+  rw [installed] at ran; unfold Refusal.serve Agent.Grpc.registerControl Agent.Grpc.registerScopedControl at ran
   have hpath : s!"/{serviceName}/{methodName}" = "/hydra.worker.v1.RealizationWorker/Control" := rfl
   rw [← hpath, Transport.Grpc.Routes.lookup_registerUnary_empty] at ran
   obtain ⟨u, reply, id, read, pin, same, allowed, handled, encoded⟩ :=
@@ -131,11 +130,9 @@ public theorem emitted_interpreted {reply : Reply} (nonempty : scope.isEmpty = f
     (ok : status.code = .ok) (checked : Accepts scope reply q body) :
     ∃ u, Permitted l scope q.handle s u ∧
       Agent.Grpc.InterpretedCommand l.worker l.read l.nix q.handle q.command reply u t mode := by
-  obtain ⟨u, actual, permitted, interpreted, encoded⟩ := invoked nonempty codec ran ok
-  have decoded := (checked_reply encoded).2
-  unfold Accepts at decoded checked
-  cases Except.ok.inj (checked.symm.trans decoded)
-  exact ⟨u, permitted, interpreted⟩
+  obtain ⟨u, _, permitted, interpreted, encoded⟩ := invoked nonempty codec ran ok
+  have decoded := (checked_reply encoded).2; unfold Accepts at decoded checked
+  cases Except.ok.inj (checked.symm.trans decoded); exact ⟨u, permitted, interpreted⟩
 
 /-- Every positive response can be attributed to an actual interpreter
 call and its receipt source, including a concurrent replay in the guard. -/
@@ -208,8 +205,7 @@ public theorem Paired.scheduler {endpoint : Transport.Grpc.Endpoint} {reply : Re
   obtain ⟨response, called, good, checked, _⟩ :=
     viaGrpc_answered (call := ScopedTransport.endpointCall endpoint) (scope := scope)
       (handle := q.handle) (command := q.command) received
-  obtain ⟨status, ran, same⟩ := paired response called
-  obtain ⟨deadline, mid, clock, used⟩ := EIO.bind_ok called
+  obtain ⟨status, ran, same⟩ := paired response called; obtain ⟨deadline, mid, clock, used⟩ := EIO.bind_ok called
   exact ⟨deadline, mid, response, status, u, clock, used, ran, same.trans good, good,
     checked, fun _ => answered_iff.mpr ⟨rfl, checked⟩, allowed, interpreted⟩
 
@@ -236,8 +232,7 @@ public theorem start_retry {retry : Listener} {x y : World} {answer : WorkerExec
   obtain ⟨acquired, submitted, permission, handoff⟩ := ExecutionAuthority.Worker.start_handoff command.start journal
   obtain ⟨v, later, retried⟩ := paired.interpreted received nonempty
   have originalAllowed := allowed; have retryAllowed := later
-  obtain ⟨id, original, pin, _⟩ := allowed
-  obtain ⟨other, read, pinned, _⟩ := later
+  obtain ⟨id, original, pin, _⟩ := allowed; obtain ⟨other, read, pinned, _⟩ := later
   cases Option.some.inj (pin.symm.trans (samePin.trans pinned))
   exact ⟨id, u, v, acquired, submitted, originalAllowed, retryAllowed,
     original, read, permission, handoff, retried.start, fun _ => ExecutionAuthority.Worker.active_retry retried.start⟩
@@ -294,8 +289,7 @@ public theorem Emitted.published (served : Emitted l h e scope .committed s t)
   · cases prior.1
   obtain ⟨_, _, decided, suffix⟩ := ordered u history v receipt permitted effect read captured
   exact ⟨receipt, eq, ⟨u, history, v, permitted, effect, read, captured⟩,
-    ordered u history v receipt permitted effect read captured,
-    retained suffix (positive_read (.inl decided))⟩
+    ordered u history v receipt permitted effect read captured, retained suffix (positive_read (.inl decided))⟩
 
 /-- A successful retry after a committed cut is a historical read of
 the same canonical bytes. The worker cache and listener may have changed.
@@ -326,22 +320,17 @@ public theorem historical {retry : Listener} {x y : World}
       replay.result.evidence = e ∧ replay.encode = receipt.encode := by
   obtain ⟨receipt, issued⟩ := original.published nonempty (viaGrpc_request received) ordered
   obtain ⟨v, permitted, command, replay, echo, branch⟩ := (paired.emitted received).source nonempty (viaGrpc_request received) positive
-  obtain ⟨w, observed⟩ := atRead v permitted
-  rw [issued.2.2.2] at observed
+  obtain ⟨w, observed⟩ := atRead v permitted; rw [issued.2.2.2] at observed
   rcases branch with ⟨rfl, read, decoded⟩ | ⟨_, _, read, before, _⟩
-  · have bytes := Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj
-      (EST.Out.ok.inj (read.symm.trans observed)).1)
+  · have bytes := Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj (EST.Out.ok.inj (read.symm.trans observed)).1)
     rw [bytes] at read decoded
     obtain ⟨u, _, _, ⟨id, first, pin, _⟩, _⟩ := issued.2.1
-    have idPermitted := permitted
-    obtain ⟨other, second, later, _⟩ := idPermitted
+    have idPermitted := permitted; obtain ⟨other, second, later, _⟩ := idPermitted
     cases Option.some.inj (pin.symm.trans (samePin.trans later))
-    obtain ⟨response, called, ok, checked, _⟩ := viaGrpc_answered received
-    obtain ⟨status, served, code⟩ := paired response called
+    obtain ⟨response, called, ok, checked, _⟩ := viaGrpc_answered received; obtain ⟨status, served, code⟩ := paired response called
     exact ⟨rfl, receipt, replay, u, v, id, response, status, called, served, ok, code.trans ok,
       checked, issued, first, second, permitted, command, read, decoded, echo, bytes⟩
-  · rw [observed] at read; cases read
-    rcases before with impossible | impossible | impossible <;> cases impossible
+  · rw [observed] at read; cases read; rcases before with imp | imp | imp <;> cases imp
 
 /-- Interpret a retained successful decision for one exact dispatch and
 submitted evidence. An unrecognised receipt has no attributable result. -/
@@ -359,30 +348,29 @@ public theorem interpreted_terminal {u v : World} {bytes : ByteArray} {reply : R
     (read : l.read h.key u = .ok (.terminal (.succeeded bytes)) v) :
     Agent.Grpc.InterpretedCommand l.worker l.read l.nix h (.complete e) reply u t mode ↔
       reply = .completion (terminalReply h e bytes mode) ∧ t = v := by
-  unfold Agent.Grpc.InterpretedCommand interpret completeEvidenced terminalReply; dsimp only
-  cases decoded : NativeResult.read h bytes mode <;>
-    (rw [map_eq_pure_bind, EIO.bind_of_ok _ (by rw [EIO.bind_of_ok _ read]; dsimp only; rw [decoded]; exact EIO.pure_eq _ v)]
-     exact ⟨fun eq => let ⟨heq, ht⟩ := EIO.pure_ok eq; ⟨by cases heq; rfl, ht.symm⟩,
-       fun pair => by rw [pair.1, pair.2]; exact EIO.pure_eq _ v⟩)
+  unfold Agent.Grpc.InterpretedCommand interpret completeEvidenced at *; constructor
+  · intro run; change id _; apply Triple.of_ok run
+    set_option experimental.vcgen true in vcgen <;> simp_all [terminalReply]
+    cases ‹Option (NativeResult.Receipt h mode)› <;> simp_all
+  · rintro ⟨rfl, rfl⟩; apply Triple.ok_of
+    cases hdec : NativeResult.read h bytes mode <;>
+      set_option experimental.vcgen true in (vcgen <;> simp_all [terminalReply]; cases ‹Option (NativeResult.Receipt h mode)› <;> simp_all)
 
 /-- Historical replay identifies a valid receipt for this exact handle
 and the same submitted evidence, in both directions. -/
 public theorem terminal_replay_iff {bytes : ByteArray} :
     terminalReply h e bytes mode = .decided .alreadyCommitted ↔
       ∃ receipt, NativeResult.read h bytes mode = some receipt ∧ receipt.result.evidence = e := by
-  unfold terminalReply
-  cases decoded : NativeResult.read h bytes mode with
+  unfold terminalReply; cases decoded : NativeResult.read h bytes mode with
   | none => simp
-  | some receipt =>
-    by_cases sameEvidence : receipt.result.evidence = e <;> simp [sameEvidence]
+  | some receipt => by_cases sameEvidence : receipt.result.evidence = e <;> simp [sameEvidence]
 
 /-- A receipt checked for one exact handle cannot support a completed
 historical read at any other handle, even if its artifact still matches. -/
 public theorem terminal_other_dispatch {other : DispatchHandle} {bytes : ByteArray}
     {receipt : NativeResult.Receipt h mode} (decoded : NativeResult.read h bytes mode = some receipt)
     (different : h ≠ other) : terminalReply other e bytes mode = .unknown := by
-  unfold terminalReply
-  cases checked : NativeResult.read other bytes mode with
+  unfold terminalReply; cases checked : NativeResult.read other bytes mode with
   | none => rfl
   | some _ => exact (different (Agent.Grpc.Completion.read_unique decoded checked).1).elim
 
@@ -402,8 +390,7 @@ public theorem Paired.terminal_projection {bytes : ByteArray} {reply : Reply}
         request = ⟨h, .complete e⟩ ∧ response = .completion (terminalReply h e bytes mode))
         ⟨h, .complete e⟩ old [reply] reply := by
   obtain ⟨u, permitted, run⟩ := paired.interpreted received nonempty
-  obtain ⟨v, read⟩ := terminal u permitted
-  obtain ⟨answer, rfl⟩ := (interpreted_terminal read).mp run
+  obtain ⟨v, read⟩ := terminal u permitted; obtain ⟨answer, rfl⟩ := (interpreted_terminal read).mp run
   exact ⟨⟨u, permitted, read⟩, fun _ => answered_iff.mpr ⟨rfl, rfl, answer⟩⟩
 
 local notation "EvidenceLedger" => EvidenceStore UInt64 UInt64 String ByteArray
@@ -424,10 +411,8 @@ public theorem GuardAnswer.unique {other : DispatchHandle} {changed : Authorized
     (first : GuardAnswer store h e bytes v t ⟨h, .complete e⟩ (.completion (.decided result)))
     (second : GuardAnswer store h e bytes v t ⟨other, .complete e⟩ (.completion (.decided changed))) :
     other = h ∧ changed = result := by
-  obtain ⟨_, _, eq, called⟩ := first
-  obtain ⟨same, _, eq', called'⟩ := second
-  cases same; cases eq; cases eq'
-  exact ⟨rfl, (EST.Out.ok.inj (called'.symm.trans called)).1⟩
+  obtain ⟨_, _, eq, called⟩ := first; obtain ⟨same, _, eq', called'⟩ := second
+  cases same; cases eq; cases eq'; exact ⟨rfl, (EST.Out.ok.inj (called'.symm.trans called)).1⟩
 
 /-- The installed listener read pending before proposing. A concurrent
 winner may still make this guard a replay. Place the returned dispatch,
@@ -458,13 +443,11 @@ public theorem Paired.guarded_session {i j x y : World} {answer : Evidenced.Obse
         (.completed h (Evidenced.Decision.succeeded receipt.encode)) ∧
       cut.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded receipt.encode) =
         (.alreadyCommitted, cut) := by
-  obtain ⟨u, permitted, invoked⟩ := paired.interpreted received nonempty
-  obtain ⟨w, initial⟩ := pending u permitted
+  obtain ⟨u, permitted, invoked⟩ := paired.interpreted received nonempty; obtain ⟨w, initial⟩ := pending u permitted
   obtain ⟨receipt, echo, historical | ⟨_, _, before, _, fresh⟩⟩ := Agent.Grpc.interpreted_completion invoked positive
   · rw [initial] at historical; cases historical.2.1
   rw [initial] at before; cases before
-  have captured := fresh; obtain ⟨_, _, _, v, _, _, _, _, guard⟩ := fresh
-  have resolved := guard.call_at uses
+  have captured := fresh; obtain ⟨_, _, _, v, _, _, _, _, guard⟩ := fresh; have resolved := guard.call_at uses
   obtain ⟨_, _, issued, prior, status, suffix, projection⟩ := aligned receipt v guard dispatch resolved read
   obtain ⟨phase, recorded, retry⟩ := confirmed issued prior (status.symm ▸ positive) suffix
   exact ⟨receipt, u, w, v, permitted, initial, echo, captured, guard,

@@ -6,9 +6,8 @@ import all HydraElasticitySession.Protocol.WarmPool
 import all HydraAuthority.WorkerExecution
 import HydraSemantics.FencedCell
 import all HydraElasticity.WarmPool
-import all HydraElasticityLaws.WarmPool.Verified
+import all HydraElasticityLaws.Protocol.WarmPool
 public import HydraFoundationProof.WP
-public import HydraElasticityLaws.Protocol.WarmPool
 
 /-! One claimant, one ordered history. Gate publications, enrollment and
 worker events have their own commit points even when callers lose replies.
@@ -111,19 +110,15 @@ public theorem openings (moves : ∀ i < commit, GateMove gate version close i) 
   cases moves i hi with
   | unchanged same => simp [same, off] at on
   | enroll owner installed => simp [installed, Cell.install, off] at on
-  | shut owner closed =>
-    rw [closed] at on
-    unfold Cell.publish at on
-    split at on <;> simp [off] at on
+  | shut owner closed => rw [closed] at on; unfold Cell.publish at on; split at on <;> simp [off] at on
   | reopen owner before ready view fresh inst pair seen issued serial first second command pub =>
-    unfold request at command
-    split at command
+    unfold request at command; split at command
     · rename_i sent
-      have changed := bne_iff_ne.mp (Bool.and_eq_true_iff.mp sent).2
-      refine ⟨before, ready, owner, pair, seen, by rwa [← first, ← second], ?_, order close i lo hi.le, pub⟩
-      intro earlier
-      exact lt_of_le_of_ne (issued.trans (order _ _ earlier.le (lo.trans hi.le)))
-        (fun same => earlier.not_ge (serial lo same))
+      refine ⟨before, ready, owner, pair, seen,
+        by rw [← first, ← second]; exact bne_iff_ne.mp (Bool.and_eq_true_iff.mp sent).2,
+        fun earlier => lt_of_le_of_ne (issued.trans (order _ _ earlier.le (lo.trans hi.le)))
+          (fun same => earlier.not_ge (serial lo same)),
+        order close i lo hi.le, pub⟩
     · contradiction
 
 /-- Projection of a single assignment. A grant takes the slot even when
@@ -235,27 +230,10 @@ public theorem submitted (ok : reconcile ledger provider grace clock worker sinc
     .ok (idle, .scaledDown) t) :
     ∃ d view w, Closing ledger provider grace clock worker since s w d view ∧
       provider.set worker.claimant view.version false w = .ok () t := by
-  obtain ⟨d, now, view, u, c, v, w, observe, tick, inspect, closed, written, _⟩ :=
-    scaledDown_trace ok
-  refine ⟨d, view, w, ⟨u, now, c, v, observe, tick, inspect, ?_⟩, written⟩
-  unfold reconcile at ok
-  erw [EIO.bind_of_ok _ observe, EIO.bind_of_ok _ tick, EIO.bind_of_ok _ inspect] at ok
-  split at ok
-  · split at ok
-    · rw [EIO.pure_eq] at ok
-      split at ok <;> cases ok
-    · have := activate_result ok
-      simp at this
-  · rename_i free
-    split at ok
-    · rw [EIO.pure_eq] at ok
-      cases ok
-    · rename_i warm
-      dsimp only at ok
-      split at ok
-      · exact ⟨free, warm, by assumption, closed⟩
-      · rw [EIO.pure_eq] at ok
-        cases ok
+  obtain ⟨d, now, view, u, c, v, w, observe, tick, inspect, closed, written, floor, free, warm, elapsed⟩ :=
+    contracted ok
+  exact ⟨d, view, w, ⟨u, now, c, v, observe, tick, inspect, by simp [floor, free], warm, elapsed, closed⟩,
+    written⟩
 
 /-- Stop exactly at the provider effect. A lost response uses the same
 guarded request and the provider's error reaches the caller. -/
@@ -342,11 +320,8 @@ public theorem unsynchronized :
     SlotMove false none false (some .held) true ∧
     SlotMove (closed.publish 2 true).observation (some .held) true (some .pending) true ∧
     SlotMove true (some .pending) true (some .active) true ∧
-    (Phase.pending.observeStart false).2.live := by
-  refine ⟨?_, rfl, rfl, rfl, .grant, .worker .held true .begin (fun _ => rfl) (by simp),
+    (Phase.pending.observeStart false).2.live :=
+  ⟨noABA_two "a" "b" (by decide), rfl, rfl, rfl, .grant, .worker .held true .begin (fun _ => rfl) (by simp),
     .worker .pending true .start (by simp) (by simp), trivial⟩
-  intro i j k lo hi eq
-  dsimp only at eq ⊢
-  split_ifs at * <;> first | rfl | contradiction | omega
 
 end Hydra.Controller.WarmPool.Contraction

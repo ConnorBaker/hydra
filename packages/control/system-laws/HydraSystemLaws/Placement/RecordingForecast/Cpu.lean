@@ -2,17 +2,15 @@ module
 
 public import HydraSystemLaws.Placement.RecordingForecast.Rate
 public import HydraSystemLaws.Placement.RecordingForecast.Selection
-public import HydraMeteringLaws.ProfileCharge
+public import HydraMeteringLaws.PhaseAccounting
 public import Mathlib.Algebra.Order.BigOperators.Group.Finset
 import Mathlib.Algebra.BigOperators.Ring.Finset
 import all HydraPlanning.PhaseTelemetry.Metric
 import all HydraMetering.PhaseAccounting
 import all HydraMetering.PhaseAlignment
 import all HydraMetering.PhaseRecording
-import all HydraMeteringLaws.ProfileCharge
-import all HydraSystemLaws.Placement.RecordingForecast.Rate
-public import HydraMeteringLaws.PhaseAccounting
 import all HydraMeteringLaws.PhaseAccounting
+import all HydraSystemLaws.Placement.RecordingForecast.Rate
 
 /-! Compare an entire measured CPU increment with the planner's local
 series, before eliminating unsupported dimensions. The grid tiles exactly
