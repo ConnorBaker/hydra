@@ -148,4 +148,12 @@ def readJsonFile {α : Type} [FromJson α] (path : System.FilePath)
     (errorPrefix : String := "") : IO α :=
   readJsonWith path fromJson? errorPrefix
 
+/-- Read and validate a JSON object file whose keys belong to `allowed`. -/
+def readStrictJsonObject (path : System.FilePath) (allowed : Array String)
+    (formatKey : String → String := fun key => s!"unexpected field '{key}'")
+    (errorPrefix : String := "") : IO Json :=
+  readJsonWith path (fun json =>
+    Hydra.Config.decodeObj json (fun obj =>
+      Hydra.Config.checkFields obj allowed formatKey *> .ok json)) errorPrefix
+
 end Hydra.Cli

@@ -1,4 +1,4 @@
-import HydraWeb.Jobsets.Scoped
+import HydraWeb.Jobsets.Remote
 import HydraWebLocal.Http
 
 open Hydra.Jobset Hydra.Web.Jobsets.Scoped

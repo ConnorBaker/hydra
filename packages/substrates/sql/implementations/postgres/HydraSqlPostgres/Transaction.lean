@@ -91,6 +91,20 @@ public def commandTransaction (client : IO.Process.SpawnArgs) : Transaction := f
   ]
   Sql.runConfigured { client with args } (rejectStderr := true)
 
+/-- Wrap a read-only SQL callback so accidental write calls fail before reaching `read`. -/
+public def readOnlyTx (message : String) (read : String → IO String) : Transaction :=
+  fun sql readOnly => do
+    unless readOnly do throw (IO.userError message)
+    read sql
+
+/-- SQL `DO` guard asserting that the PostgreSQL session is a writable primary. -/
+public def primaryWriteGuard (message : String := "expected a writable primary") : String :=
+  s!"DO $writer$ BEGIN
+  IF pg_is_in_recovery() OR current_setting('default_transaction_read_only') <> 'off' THEN
+    RAISE EXCEPTION '{message}';
+  END IF;
+END $writer$;"
+
 end Hydra.Sql.Postgres
 
 -- Compatibility for callers using the original completion namespace.

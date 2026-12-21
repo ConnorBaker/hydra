@@ -22,10 +22,8 @@ import HydraDeliveryNixLaws.NamedDelivery.Listener
 import HydraWebLocalLaws.Jobsets
 import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.NativeWorker
-import all HydraWeb.Jobsets.SelectedPublication
+import all HydraWeb.Jobsets.Publication
 import all HydraWeb.Jobsets.NativeAdmission
-import all HydraWeb.Jobsets.NativeFamily
-import all HydraWeb.Jobsets.Remote.Gateway
 import all HydraAdmission.LiveAdmission
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution
 import all HydraWebGatewayLaws.Http.Endpoint

@@ -159,7 +159,7 @@ import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 import HydraSystemLaws.Queue.DurableQueue.EligibilityLaunch
 import HydraQueueLaws.Registry.RealizationInventory
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
-import HydraWeb.Jobsets.NamedResult
+import HydraWeb.Jobsets.NamedQueue
 import VersoBlueprint
 import VersoManual
 import HydraPlacementRpcLaws.Grpc

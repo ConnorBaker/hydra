@@ -1,6 +1,6 @@
 import HydraNotificationsJson.BuildDecisions
 import HydraWeb.Jobsets.Remote
-import HydraWeb.Jobsets.PostgresNotifications
+import HydraWeb.Jobsets.Notifications
 import HydraWeb.Jobsets.PostgresMode
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration

@@ -2,7 +2,7 @@ module
 
 public import HydraAdmission.LiveAdmission
 public import HydraFoundation.Hex
-public import HydraWebLocal.Jobsets.OutputPath
+public import HydraWebLocal.Jobsets
 public import HydraWorkerRecoverySQLite.Recovery
 public import HydraWorkerRecoveryPostgres.Service
 public import HydraWorkerRecoveryPostgres.Evidence
@@ -12,7 +12,6 @@ public import HydraDeliverySQLite.NativePublication
 public import HydraDeliveryPostgres.NativePublication
 public import HydraWorkerRpc.WorkerDispatch.Grpc
 public import HydraTransport.Grpc
-public import HydraWebLocal.Jobsets
 public import HydraWeb.Jobsets.EvaluationAdmission
 public import HydraWeb.Jobsets.PostgresMode
 public import HydraWeb.Jobsets.SQLiteMode

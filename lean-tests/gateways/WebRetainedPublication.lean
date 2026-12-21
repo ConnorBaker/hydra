@@ -1,5 +1,5 @@
 import Batteries.Tactic.OpenPrivate
-import HydraWeb.Jobsets.SelectedPublication
+import HydraWeb.Jobsets.Publication
 import HydraWeb.Jobsets.Remote
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLocal.Http

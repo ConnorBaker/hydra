@@ -46,6 +46,11 @@ private def openRegistry (config : Config) (bootstrap : Bool) : IO (JobsetRunReg
   let authority := match assignment with
     | some a => if policy.isSome then a.binding else config.authority.toUTF8
     | none => config.authority.toUTF8
+  let selectRegistry (plain : IO JobsetRunRegistry.Grpc.ByteRegistry)
+      (recover openAssigned : JobsetRunRegistry.Assignment → IO JobsetRunRegistry.Grpc.ByteRegistry) :=
+    match assignment with
+    | none => plain
+    | some assigned => if policy.isSome && !bootstrap then recover assigned else openAssigned assigned
   match config.backend, config.database, config.postgres with
   | "sqlite", some database, none =>
     unless database.isAbsolute do throw (IO.userError "expected an absolute SQLite trigger registry path")
@@ -53,59 +58,48 @@ private def openRegistry (config : Config) (bootstrap : Bool) : IO (JobsetRunReg
     if config.colocatedGateway.getD false then
       let history ← JobsetRunRegistry.ColocatedSQLite.openRegistry executable database config.authority
       return (history.registry, history.authority)
-    let registry ← match assignment with
-      | none => SQLiteJobsetRunRegistry.openRegistry executable database
-      | some assigned =>
-        if policy.isSome && !bootstrap then SQLiteJobsetRunRegistry.recoverAssigned executable database assigned
-        else SQLiteJobsetRunRegistry.openAssigned executable database assigned
+    let registry ← selectRegistry
+      (SQLiteJobsetRunRegistry.openRegistry executable database)
+      (SQLiteJobsetRunRegistry.recoverAssigned executable database)
+      (SQLiteJobsetRunRegistry.openAssigned executable database)
     return (registry, authority)
   | "postgres", none, some target =>
     if config.colocatedGateway.getD false then throw (IO.userError "the colocated gateway binding requires SQLite")
     let executable ← tool config.executable "HYDRA_TRIGGER_REGISTRY_PSQL"
     let execute := (target.connection executable).transaction
-    let registry ← match assignment with
-      | none => PostgresJobsetRunRegistry.openWith execute
-      | some assigned =>
-        if policy.isSome && !bootstrap then PostgresJobsetRunRegistry.recoverAssigned execute assigned
-        else PostgresJobsetRunRegistry.openAssigned execute assigned
+    let registry ← selectRegistry
+      (PostgresJobsetRunRegistry.openWith execute)
+      (PostgresJobsetRunRegistry.recoverAssigned execute)
+      (PostgresJobsetRunRegistry.openAssigned execute)
     return (registry, authority)
   | _, _, _ => throw (IO.userError "expected a SQLite database or one explicit PostgreSQL service")
 
 private def serve (file bind : String) (bootstrap := false) : IO Unit := do
-  let (host, number) ← if bind.startsWith "[" then do
-      let [host, number] := (bind.drop 1).toString.splitOn "]:" | throw (IO.userError usage)
-      unless (Std.Net.IPv6Addr.ofString host).isSome do throw (IO.userError usage)
-      pure (host, number)
-    else do
-      let [host, number] := bind.splitOn ":" | throw (IO.userError usage)
-      unless (Std.Net.IPv4Addr.ofString host).isSome do throw (IO.userError usage)
-      pure (host, number)
-  let some port := number.toNat? | throw (IO.userError "expected a decimal port")
-  unless 0 < port && port < UInt16.size do throw (IO.userError "expected a port in 1 through 65535")
-  let config : Config ← Hydra.Cli.readJsonWith file fun json => Hydra.Config.decodeObj json fun fields =>
+  let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort bind)
+  let validHost := if bind.startsWith "[" then (Std.Net.IPv6Addr.ofString host).isSome
+    else (Std.Net.IPv4Addr.ofString host).isSome
+  unless validHost do throw (IO.userError usage)
+  let config : Config ← Hydra.Cli.readJsonWith file fun json =>
     -- A misspelled or null assignment must not silently start an unbounded allocator.
-    let unknownFields := fields.foldl (init := .ok ()) fun acc field _ =>
-      if #["authority", "backend", "executable", "database", "postgres", "colocatedGateway",
-          "invocationRanges", "admissionPolicy"].contains field then acc
-      else acc *> .fail s!"unknown trigger registry setting {field}"
-    -- Default only an omitted key. An explicit null still fails String decoding.
-    let configCheck := (Hydra.Config.fieldD fields "backend" "sqlite").andThen fun backend =>
-      Hydra.Config.Validate.ofExcept (fromJson? (α := Config)
-        (.obj (fields.insertIfNew "backend" (toJson backend))))
-    (unknownFields *> configCheck).andThen fun parsed =>
-      let policyCheck := match fields.get? "admissionPolicy" with
-        | none => .ok ()
-        | some policy =>
-          if parsed.admissionPolicy.isNone then .fail "expected a registration admission policy"
-          else match policy.getObj? with
-            | .error err => .fail err
-            | .ok pFields => pFields.foldl (init := .ok ()) fun acc field _ =>
-              if #["ledger", "quota"].contains field then acc
-              else acc *> .fail s!"unknown trigger admission policy setting {field}"
-      let rangesCheck := Hydra.Config.Validate.guard
-        (!fields.contains "invocationRanges" || parsed.invocationRanges.isSome)
-        "expected a nonempty invocationRanges array"
-      policyCheck *> rangesCheck *> .ok parsed
+    Hydra.Config.decodeStrictObj json
+      #["authority", "backend", "executable", "database", "postgres", "colocatedGateway",
+        "invocationRanges", "admissionPolicy"]
+      (formatKey := fun field => s!"unknown trigger registry setting {field}") fun fields =>
+        -- Default only an omitted key. An explicit null still fails String decoding.
+        let configCheck := (Hydra.Config.fieldD fields "backend" "sqlite").andThen fun backend =>
+          Hydra.Config.Validate.ofExcept (fromJson? (α := Config)
+            (.obj (fields.insertIfNew "backend" (toJson backend))))
+        configCheck.andThen fun parsed =>
+          let policyCheck := match fields.get? "admissionPolicy" with
+            | none => .ok ()
+            | some policy =>
+              if parsed.admissionPolicy.isNone then .fail "expected a registration admission policy"
+              else Hydra.Config.onlyFieldsJson policy #["ledger", "quota"]
+                (fun field => s!"unknown trigger admission policy setting {field}") *> .ok ()
+          let rangesCheck := Hydra.Config.Validate.guard
+            (!fields.contains "invocationRanges" || parsed.invocationRanges.isSome)
+            "expected a nonempty invocationRanges array"
+          policyCheck *> rangesCheck *> .ok parsed
   unless !config.authority.trimAscii.isEmpty && config.authority.utf8ByteSize ≤ 1024 do
     throw (IO.userError "expected a nonempty logical trigger registry authority of at most 1024 UTF-8 bytes")
   if config.colocatedGateway.getD false && !JobsetRunRegistry.ColocatedSQLite.localAddress host then
@@ -124,7 +118,7 @@ private def serve (file bind : String) (bootstrap := false) : IO Unit := do
   if bootstrap then return
   let listener := JobsetRunRegistry.Grpc.register (Grpc.Health.register Grpc.Server.empty)
     authority registry
-  JobsetRunRegistry.Grpc.serveH2c listener { host, port := port.toUInt16 }
+  JobsetRunRegistry.Grpc.serveH2c listener { host, port }
 
 private def parseArgs : List String → Except String (String × String × Bool)
   | ["--initialize", config] => .ok (config, "127.0.0.1:50080", true)

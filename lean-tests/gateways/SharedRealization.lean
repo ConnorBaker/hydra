@@ -7,7 +7,7 @@ import HydraWorkerRecoverySQLite.Recovery
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.Store
-import HydraWeb.Jobsets.SharedResult
+import HydraWeb.Jobsets.Publication
 import HydraWeb.Jobsets.SQLiteMode
 import HydraCompletionSQLiteLaws.Store
 

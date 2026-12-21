@@ -7,20 +7,12 @@ public import HydraJobsetApi.AttemptLogs
 public import HydraNix.Direct
 public import HydraDirect.Controller
 public import HydraDirect.JobsetDispatch
-public import HydraWebLocal.Jobsets.Definition
-public import HydraWebLocal.Jobsets.Inventory
-public import HydraWebLocal.Jobsets.LocalHistory
-public import HydraWebLocal.Jobsets.OutputPath
-public import HydraWebLocal.Jobsets.Timing
 public import HydraPlacementRpc.RemotePlanner
 public import HydraNix.Nix.Log
 public import Std.Sync.Mutex
 public import HydraFoundationProof.WP
 import all HydraWebLocal.Jobsets
-import all HydraWebLocal.Jobsets.Inventory
-import all HydraWebLocal.Jobsets.LocalHistory
-import all HydraWebLocal.Jobsets.OutputPath
-import all HydraWebLocal.Jobsets.Timing
+import all HydraWebLocal.Jobsets.Definition
 import all HydraJobsetApi.Service.Types
 
 namespace Hydra.Web.Jobsets.OutputPath

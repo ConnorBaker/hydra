@@ -143,17 +143,64 @@ def decodeArray {α : Type} (json : Json) (decode : Json → Validate String α)
   | .ok items => Validate.traverse decode items
   | .error err => .fail err
 
+/-- Accumulate `formatKey key` for each key in `obj` that is not in `allowed`
+or (when `allowNull` is `false`) has a `null` value. -/
+def checkFields (obj : JsonObj) (allowed : Array String)
+    (formatKey : String → String := fun key => s!"unexpected field '{key}'")
+    (allowNull : Bool := true) : Validate String Unit :=
+  let unexpected := obj.foldl (init := #[]) fun acc key value =>
+    if allowed.contains key && (allowNull || value != .null) then acc else acc.push (formatKey key)
+  if unexpected.isEmpty then .ok () else .error unexpected
+
 /-- Accumulate an error for each key in `obj` not present in `allowed`. -/
 def rejectUnknownFields (obj : JsonObj) (allowed : Array String) : Validate String Unit :=
-  let unexpected := obj.foldl (init := #[]) fun acc key _ =>
-    if allowed.contains key then acc else acc.push s!"unexpected field '{key}'"
-  if unexpected.isEmpty then .ok () else .error unexpected
+  checkFields obj allowed
 
 /-- Parse a JSON value as an object and run an error-accumulating validator. -/
 def decodeObj {α : Type} (json : Json) (decode : JsonObj → Validate String α)
     (sep : String := "; ") : Except String α := do
   let obj ← json.getObj?
   (decode obj).toExceptString sep
+
+/-- Require `json` to be an object whose keys satisfy `checkFields`. -/
+def onlyFieldsJson (json : Json) (allowed : Array String)
+    (formatKey : String → String := fun key => s!"unexpected field '{key}'")
+    (allowNull : Bool := true) : Validate String JsonObj :=
+  match json.getObj? with
+  | .ok obj => checkFields obj allowed formatKey allowNull *> .ok obj
+  | .error err => .fail err
+
+/-- Parse `json` as an object, validate keys with `checkFields`, and run `decode`. -/
+def decodeStrictObj {α : Type} (json : Json) (allowed : Array String)
+    (decode : JsonObj → Validate String α)
+    (formatKey : String → String := fun key => s!"unexpected field '{key}'")
+    (allowNull : Bool := true) (sep : String := "; ") : Except String α :=
+  decodeObj json (fun obj => checkFields obj allowed formatKey allowNull *> decode obj) sep
+
+/-- Parse a canonical decimal TCP port in `1..65535`. -/
+def parsePort (portText : String) (label : String := "address") : Except String UInt16 := do
+  let some port := portText.toNat? | throw s!"invalid {label} port"
+  unless toString port == portText && 0 < port && port < UInt16.size do
+    throw s!"invalid {label} port"
+  return port.toUInt16
+
+/-- Parse `host:port` or `[ipv6]:port` with non-control host and canonical port in `1..65535`. -/
+def parseHostPort (raw : String) (label : String := "address") : Except String (String × UInt16) := do
+  let (host, portText) ←
+    if raw.startsWith "[" then
+      match raw.splitOn "]:" with
+      | [bracketed, p] =>
+        match bracketed.dropPrefix? "[" with
+        | some rest => pure (rest.copy, p)
+        | none => throw s!"invalid {label}"
+      | _ => throw s!"invalid {label}"
+    else
+      match raw.splitOn ":" with
+      | [h, p] => pure (h, p)
+      | _ => throw s!"invalid {label}"
+  if host.isEmpty || host.toList.any (fun c => c.toNat ≤ 32 || c.toNat == 127) then
+    throw s!"invalid {label} host"
+  return (host, ← parsePort portText label)
 
 /-- Effectful configuration reader with typed failure. -/
 abbrev ConfigT (cfg : Type u) (ε : Type u) (m : Type u → Type v) :=

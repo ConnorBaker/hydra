@@ -20,7 +20,6 @@ public import HydraWebGatewayLaws.Jobsets.Remote
 import all HydraWeb.Jobsets.Remote
 import all HydraWeb.Jobsets.NamedQueue
 import all HydraWeb.Jobsets.NamedPublication
-import all HydraWeb.Jobsets.NamedResult
 import all HydraWeb.Jobsets.Durable
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 import all HydraWebGatewayLaws.Jobsets.ScheduledRead

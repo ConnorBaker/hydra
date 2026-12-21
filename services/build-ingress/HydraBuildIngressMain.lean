@@ -15,10 +15,10 @@ private def usage := "usage: hydra-build-ingress CONFIG 127.0.0.1:PORT"
 
 private def parseArgs : List String → Except String (String × UInt16)
   | [file, bind] => do
-    let ["127.0.0.1", port] := bind.splitOn ":" | Hydra.Cli.failUsage usage
-    let some n := port.toNat? | Hydra.Cli.failUsage usage
-    unless 0 < n && n < UInt16.size do Hydra.Cli.failUsage usage
-    return (file, n.toUInt16)
+    if bind.startsWith "[" then Hydra.Cli.failUsage usage
+    let ("127.0.0.1", port) ← (Hydra.Config.parseHostPort bind).mapError (fun _ => usage)
+      | Hydra.Cli.failUsage usage
+    return (file, port)
   | _ => Hydra.Cli.failUsage usage
 
 public def main : List String → IO Unit :=

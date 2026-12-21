@@ -49,41 +49,35 @@ private structure Config where
 private def Config.fleet (config : Config) : Controller.WarmPool.Postgres.Config :=
   ⟨config.history, config.wireHistory, config.pool, config.resourceLimits, config.scope, config.claimants⟩
 
-private def allowWorkerFields (fields : Hydra.Config.JsonObj) (allowed : Array String)
-    (errPrefix : String) : Hydra.Config.Validate String Unit :=
-  fields.foldl (init := .ok ()) fun acc key _ =>
-    if allowed.contains key then acc else acc *> .fail s!"{errPrefix} {key}"
-
 private def Config.read (path : System.FilePath) : IO Config :=
-  Hydra.Cli.readJsonWith path fun json => Hydra.Config.decodeObj json fun fields =>
-    let allowed := #["postgres", "history", "wireHistory", "scope", "pool", "resourceLimits",
-      "claimants", "claimant", "host", "port", "directory", "launchScopes", "advertisedDerivationCaches",
-      "importAdvertisedSignatures", "publicationCache"]
-    let topCheck := allowWorkerFields fields allowed "unexpected managed warm worker field"
-    let scopesCheck := Hydra.Config.fieldWith fields "launchScopes" fun arr =>
-      Hydra.Config.decodeArray arr fun scope =>
-        match scope.getObj? with
-        | .ok scopeObj => allowWorkerFields scopeObj #["key", "systems"]
-            "unexpected managed warm launch scope field"
-        | .error err => .fail err
-    -- Older supervisors reject this top-level field. Omission keeps the
-    -- prepositioned input policy, while an explicit null is invalid.
-    let pubCheck := Hydra.Config.Validate.guard (fields.get? "publicationCache" != some .null)
-      "publicationCache cannot be null; omit it to disable durable cache publication"
-    let sigCheck := match fields.get? "importAdvertisedSignatures" with
-      | none | some (.bool _) => .ok ()
-      | some _ => .fail "importAdvertisedSignatures must be a boolean"
-    let configured := fields.insertIfNew "advertisedDerivationCaches" (.mkObj [])
-    let configured := configured.insertIfNew "importAdvertisedSignatures" false
-    let decode := Hydra.Config.Validate.ofExcept (Lean.fromJson? (α := Config) (.obj configured))
-    (topCheck *> scopesCheck *> pubCheck *> sigCheck *> decode).andThen fun config =>
-      if config.importAdvertisedSignatures then
-        match config.advertisedDerivationCaches.getObj? with
-        | .ok caches =>
-          Hydra.Config.Validate.ensure (!caches.isEmpty)
-            "importAdvertisedSignatures requires at least one advertisedDerivationCaches entry" config
-        | .error err => .fail err
-      else .ok config
+  let allowed := #["postgres", "history", "wireHistory", "scope", "pool", "resourceLimits",
+    "claimants", "claimant", "host", "port", "directory", "launchScopes", "advertisedDerivationCaches",
+    "importAdvertisedSignatures", "publicationCache"]
+  Hydra.Cli.readJsonWith path fun json =>
+    Hydra.Config.decodeStrictObj json allowed (fun fields =>
+      let scopesCheck := Hydra.Config.fieldWith fields "launchScopes" fun arr =>
+        Hydra.Config.decodeArray arr
+          (Hydra.Config.onlyFieldsJson · #["key", "systems"]
+            (s!"unexpected managed warm launch scope field {·}"))
+      -- Older supervisors reject this top-level field. Omission keeps the
+      -- prepositioned input policy, while an explicit null is invalid.
+      let pubCheck := Hydra.Config.Validate.guard (fields.get? "publicationCache" != some .null)
+        "publicationCache cannot be null; omit it to disable durable cache publication"
+      let sigCheck := match fields.get? "importAdvertisedSignatures" with
+        | none | some (.bool _) => .ok ()
+        | some _ => .fail "importAdvertisedSignatures must be a boolean"
+      let configured := (fields.insertIfNew "advertisedDerivationCaches" (.mkObj [])).insertIfNew
+        "importAdvertisedSignatures" false
+      let decode := Hydra.Config.Validate.ofExcept (Lean.fromJson? (α := Config) (.obj configured))
+      (scopesCheck *> pubCheck *> sigCheck *> decode).andThen fun config =>
+        if config.importAdvertisedSignatures then
+          match config.advertisedDerivationCaches.getObj? with
+          | .ok caches =>
+            Hydra.Config.Validate.ensure (!caches.isEmpty)
+              "importAdvertisedSignatures requires at least one advertisedDerivationCaches entry" config
+          | .error err => .fail err
+        else .ok config)
+      (s!"unexpected managed warm worker field {·}")
 
 private def Config.scopes (config : Config) (nixStore : System.FilePath) :
     IO (Std.HashMap String ProvisionedScope) := do
@@ -191,13 +185,11 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
       cmd := tools.manager.toString, args := #["check"], inheritEnv := false }
     unless probe.exitCode == 0 && probe.stdout == "local-descendants-v1\n" do
       throw (IO.userError s!"managed warm local process manager unavailable: {probe.stderr}")
-  let publicationTarget ← match config.publicationCache with
-    | none => pure none
-    | some pubJson => do
-      let target ← IO.ofExcept (Store.DurablePublication.Target.fromJsonStrict pubJson)
-      -- Fail closed at startup if the signing key is missing, unreadable, or invalid.
-      discard <| target.publicKey tools.nix
-      pure (some target)
+  let publicationTarget ← config.publicationCache.mapM fun pubJson => do
+    let target ← IO.ofExcept (Store.DurablePublication.Target.fromJsonStrict pubJson)
+    -- Fail closed at startup if the signing key is missing, unreadable, or invalid.
+    discard <| target.publicKey tools.nix
+    return target
   let scopes ← config.scopes tools.nixStore
   let work := fun descriptor => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret descriptor
   let select := selectWork {} scopes work

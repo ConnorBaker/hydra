@@ -5,8 +5,7 @@ import HydraNix.Nix.Log
 import HydraWebLocal.Jobsets
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.Remote
-import HydraWebLocal.Jobsets.Timing
-import HydraWeb.Jobsets.Gateway
+import HydraWeb.Jobsets.Durable
 import HydraWebLocal.Http
 import HydraWebGatewayLaws.Http.Pipeline
 import HydraWebGatewayLaws.Jobsets.NamedQueue

@@ -45,6 +45,11 @@ private def errorResponse (status : Status) (message : String) (allow : Option S
     (code : Option String := none) : ContextAsync (Response Body.Full) :=
   jsonResponse status (errorJson message code) allow
 
+private abbrev failedPair : Status × Json := (.internalServerError, errorJson "gateway request failed")
+private abbrev unknownJobsetPair : Status × Json := (.notFound, errorJson "unknown jobset" (some "unknown_jobset"))
+private def unknownJobset := jsonResponse unknownJobsetPair.1 unknownJobsetPair.2
+private def unsupportedMediaType := errorResponse .unsupportedMediaType "expected an application/json body"
+
 def unavailable : ContextAsync (Response Body.Full) :=
   errorResponse .internalServerError "gateway request failed"
 
@@ -71,7 +76,7 @@ private def restart (service : Jobset.Service) (project name : String) (identity
   let .observed answer ← dispatch service (.restart project name token parent)
     | throw (← unavailable)
   match answer with
-  | .unknown => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | .unknown => unknownJobset
   | .disabled => errorResponse .conflict "jobset is disabled" (code := some "jobset_disabled")
   | .conflict =>
     errorResponse .conflict "restart conflicts with the retained request or available placements"
@@ -116,7 +121,7 @@ def decode (bytes : ByteArray) : Except Json (Bool × Option String) := do
 
 /-- HTTP status and JSON payload for the returned trigger result. -/
 def reply : Jobset.TriggerResult → Status × Json
-  | .unknown => (.notFound, errorJson "unknown jobset" (some "unknown_jobset"))
+  | .unknown => unknownJobsetPair
   | .disabled => (.conflict, errorJson "jobset is disabled" (some "jobset_disabled"))
   | .identityRequired =>
     (.badRequest, errorJson "a triggerId is required for durable registration" (some "trigger_id_required"))
@@ -139,7 +144,7 @@ def submit (service : Jobset.Service) (project name : String) (bytes : ByteArray
   | .error problem => return (.badRequest, problem)
   | .ok (force, identity) =>
     let .observed answer ← dispatch service (.trigger project name force identity)
-      | return (.internalServerError, errorJson "gateway request failed")
+      | return failedPair
     return reply answer
 
 /-- The ordinary POST continuation once the complete request body arrives. -/
@@ -153,7 +158,7 @@ end Trigger
 private def trigger (service : Jobset.Service) (project name : String) (linked : Bool)
     (request : Request Body.Stream) : ContextAsync (Response Body.Full) := do
   unless hasJsonBody request do
-    return ← errorResponse .unsupportedMediaType "expected an application/json body"
+    return ← unsupportedMediaType
   let body ← request.body.readAll (α := ByteArray)
   if linked then
     match decodeBody body with
@@ -166,14 +171,22 @@ private def decimal? (segment : String) : Option Nat := do
   guard (toString value == segment)
   return value
 
+private def pageLimit? (width : String) : Option Nat := do
+  let limit ← if width == "default" then some Jobset.maxHistoryPageSize else decimal? width
+  guard (0 < limit && limit ≤ Jobset.maxHistoryPageSize)
+  return limit
+
+private def pageReply [ToJson α] : Option (Option α) → ContextAsync (Response Body.Full)
+  | none => unknownJobset
+  | some none => errorResponse .notFound "history cursor expired" (code := some "expired_history")
+  | some (some page) => jsonResponse .ok (toJson page)
+
 private def historyPage (service : Jobset.Service) (p n width : String)
     (resume : Option (String × String × Option String)) (encodedJob : Option String := none) :
     ContextAsync (Response Body.Full) := runResponse do
   let failInvalid {α : Type} : ExceptT (Response Body.Full) ContextAsync α := do
     throw (← errorResponse .badRequest "invalid history page request" (code := some "invalid_page"))
-  let some limit := if width == "default" then some Jobset.maxHistoryPageSize else decimal? width
-    | failInvalid
-  unless 0 < limit && limit ≤ Jobset.maxHistoryPageSize do failInvalid
+  let some limit := pageLimit? width | failInvalid
   let cursor ← match resume with
     | none => pure none
     | some (position, bound, epoch) =>
@@ -181,31 +194,23 @@ private def historyPage (service : Jobset.Service) (p n width : String)
       let some id := decimal? bound | failInvalid
       unless 0 < after && after < id && !epoch.any (·.trimAscii.isEmpty) do failInvalid
       pure (some (⟨after, ⟨epoch, id⟩⟩ : Jobset.HistoryCursor))
-  let unknown := errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
-  let expired := errorResponse .notFound "history cursor expired" (code := some "expired_history")
   if let some encoded := encodedJob then
     let invalidJob := errorResponse .badRequest "expected a nonempty array of nonempty job segments"
       (code := some "invalid_job")
     let .ok job := Json.parse encoded >>= fromJson? (α := List String) | throw (← invalidJob)
     unless Jobset.validJob job do throw (← invalidJob)
     let .observed answer ← dispatch service (.jobPage p n job cursor limit) | throw (← unavailable)
-    return ← match answer.val with
-      | .unknown => unknown
-      | .expired => expired
-      | .page page => jsonResponse .ok (toJson page)
+    return ← pageReply (match answer.val with | .unknown => none | .expired => some none | .page page => some (some page))
   let .observed answer ← dispatch service (.historyPage p n cursor limit) | throw (← unavailable)
-  match answer.val with
-  | .unknown => unknown
-  | .expired => expired
-  | .page page => jsonResponse .ok (toJson page)
+  pageReply (match answer.val with | .unknown => none | .expired => some none | .page page => some (some page))
 
 def withLogFlag (enabled : Bool) (detail : Json) : Json :=
   if enabled then detail.setObjVal! "logsEnabled" true else detail
 
 /-- Status and body for the checked detail, including mounted capabilities. -/
 def detailReply {project name : String} : Result (.read project name) → Status × Json
-  | .unavailable => (.internalServerError, errorJson "gateway request failed")
-  | .observed none => (.notFound, errorJson "unknown jobset" (some "unknown_jobset"))
+  | .unavailable => failedPair
+  | .observed none => unknownJobsetPair
   | .observed (some (jobset, caps)) =>
     let detail := withLogFlag caps.logsEnabled (toJson jobset.val)
     let detail := if caps.restartEnabled then detail.setObjVal! "restartEnabled" (toJson true) else detail
@@ -220,7 +225,7 @@ def Historical.read (service : Jobset.Service) (project name epoch id : String) 
   if epoch.trimAscii.isEmpty || toString runId != id then
     return (.badRequest, errorJson "expected a nonblank epoch and canonical run ID" (some "invalid_run"))
   let .observed answer ← dispatch service (.run project name epoch runId)
-    | return (.internalServerError, errorJson "gateway request failed")
+    | return failedPair
   match answer with
   | some detail => return (.ok, withLogFlag detail.2 (toJson detail.1.val))
   | none => return (.notFound, errorJson "unknown run" (some "unknown_run"))
@@ -248,7 +253,7 @@ def Historical.inputs (service : Jobset.Service) (project name epoch id encoded 
   let some key := inputKey? project name epoch id encoded
     | return (.badRequest, errorJson "invalid input request" (some "invalid_inputs"))
   let .observed answer ← dispatch service (.run key.project key.name key.epoch key.id)
-    | return (.internalServerError, errorJson "gateway request failed")
+    | return failedPair
   let some (detail, _) := answer
     | return (.notFound, errorJson "unknown run" (some "unknown_run"))
   match detail.val.inputs key with
@@ -271,7 +276,7 @@ def Historical.logKey? (project name epoch id encoded : String) (activity : Opti
 
 /-- Only a checked derivation log can produce a successful v1 response. -/
 def logReply {key : Jobset.LogKey} : Result (.log key) → Status × Json
-  | .unavailable => (.internalServerError, errorJson "gateway request failed")
+  | .unavailable => failedPair
   | .observed none => (.notFound, errorJson "unknown log" (some "unknown_log"))
   | .observed (some log) => (.ok, toJson log.val)
 
@@ -288,15 +293,14 @@ private def catalog (service : Jobset.Service) (width : String) (resume : Option
     ContextAsync (Response Body.Full) := runResponse do
   let failInvalid {α : Type} : ExceptT (Response Body.Full) ContextAsync α := do
     throw (← errorResponse .badRequest "invalid catalog request" (code := some "invalid_catalog"))
-  let some limit := if width == "default" then some Jobset.maxHistoryPageSize else decimal? width
-    | failInvalid
+  let some limit := pageLimit? width | failInvalid
   let before ← match resume with
     | none => pure none
     | some (position, scope) =>
       let some id := decimal? position | failInvalid
       pure (some (⟨scope, id⟩ : Jobset.CatalogCursor))
   let query : Jobset.CatalogQuery := ⟨before, limit⟩
-  unless query.valid && limit ≤ Jobset.maxHistoryPageSize do failInvalid
+  unless query.valid do failInvalid
   let .observed answer ← dispatch service (.catalog query) | throw (← unavailable)
   match answer.val with
   | .unsupported => errorResponse .notImplemented "catalog unavailable here" (code := some "unsupported_catalog")
@@ -317,7 +321,7 @@ def decode (bytes : ByteArray) : Option Jobset.LogBinding := do
 def reply : Observation → Status × Json
   | .unsupported => (.notImplemented, errorJson "attempt logs unavailable here" (some "unsupported_attempt_logs"))
   | .missing => (.notFound, errorJson "unknown attempt log" (some "unknown_attempt_log"))
-  | .unavailable => (.internalServerError, errorJson "gateway request failed")
+  | .unavailable => failedPair
   | .found log => (.ok, toJson log)
 
 /-- The continuation for a complete JSON request. No derivation lookup
@@ -333,14 +337,14 @@ def respond (reader : Option Reader) (bytes : ByteArray) : ContextAsync (Respons
 
 def request (reader : Option Reader) (req : Request Body.Stream) : ContextAsync (Response Body.Full) := do
   unless hasJsonBody req do
-    return ← errorResponse .unsupportedMediaType "expected an application/json body"
+    return ← unsupportedMediaType
   respond reader (← req.body.readAll (α := ByteArray))
 
 /-- Read the retained command result independently of any stream bytes. -/
 def resultRequest (reader : Option Reader) (req : Request Body.Stream) :
     ContextAsync (Response Body.Full) := do
   unless hasJsonBody req do
-    return ← errorResponse .unsupportedMediaType "expected an application/json body"
+    return ← unsupportedMediaType
   let some binding := decode (← req.body.readAll (α := ByteArray))
     | return ← errorResponse .badRequest "invalid attempt binding" (code := some "invalid_attempt_binding")
   let some lookup := reader.bind (·.result?)
@@ -420,6 +424,33 @@ private def probeAny (probes : Array (IO (Task Bool))) (budgetMs : Nat) :
     Std.Async.sleep (.ofNat (min 10 remaining))
   readiness false
 
+private def jobsetMethod? : List String → Option Method
+  | ["trigger"] | ["restart"] => some .post
+  | [] | ["runs"] | ["runs", _, _]
+  | ["inputs", _, _, _] | ["logs", _, _, _] | ["logs", _, _, _, _]
+  | ["jobs", _, "page", _, "first"] | ["jobs", _, "page", _, _, _] | ["jobs", _, "page", _, _, _, _]
+  | ["runs", "page", _, "first"] | ["runs", "page", _, _, _] | ["runs", "page", _, _, _, _] => some .get
+  | _ => none
+
+private def expectedAllow? (parts : Array String) : Option String :=
+  match parts.toList with
+  | ["api", "v2", "jobsets", "attempt-logs"] => some "GET, POST"
+  | ["api", "v2", "jobsets", _, _, "attempt-logs", _, _, _, _] => some "GET"
+  | ["api", "v2", "jobsets", "attempt-result"] => some "POST"
+  | ["api", "v1", "ready"]
+  | ["api", "v1", "catalog", "page", _, "first"]
+  | ["api", "v1", "catalog", "page", _, _, _]
+  | ["api", "v1", "operations"] | ["api", "v1", "steps"]
+  | ["api", "v1", "jobsets"] => some "GET"
+  | "api" :: "v1" :: "jobsets" :: _ :: _ :: tail =>
+    (jobsetMethod? tail).map fun | .get => "GET" | .post => "POST" | _ => ""
+  | _ => none
+
+private def dispatchField (service : Jobset.Service) (c : Jobset.Command) (field : String)
+    [ToJson (Hydra.Protocol.JobsetGateway.Reply c)] : ContextAsync (Response Body.Full) := do
+  let .observed value ← dispatch service c | unavailable
+  jsonResponse .ok (Json.mkObj [(field, toJson value)])
+
 private def route (service : Jobset.Service) (request : Request Body.Stream)
     (attempts : Option Jobset.AttemptLogs.Reader := none) :
     ContextAsync (Response Body.Full) := do
@@ -431,15 +462,9 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
   | #["api", "v2", "jobsets", "attempt-logs"], .get =>
     jsonResponse .ok (Json.mkObj [("enabled", toJson attempts.isSome)])
   | #["api", "v2", "jobsets", "attempt-logs"], .post => Attempt.request attempts request
-  | #["api", "v2", "jobsets", "attempt-logs"], _ =>
-    errorResponse .methodNotAllowed "expected GET or POST" (some "GET, POST")
   | #["api", "v2", "jobsets", p, n, "attempt-logs", epoch, id, selection, step], .get =>
     Attempt.bindingsRequest attempts p n epoch id selection step
-  | #["api", "v2", "jobsets", _, _, "attempt-logs", _, _, _, _], _ =>
-    errorResponse .methodNotAllowed "expected GET" (some "GET")
   | #["api", "v2", "jobsets", "attempt-result"], .post => Attempt.resultRequest attempts request
-  | #["api", "v2", "jobsets", "attempt-result"], _ =>
-    errorResponse .methodNotAllowed "expected POST" (some "POST")
   | #["api", "v1", "catalog", "page", width, "first"], .get =>
     catalog service width none
   | #["api", "v1", "catalog", "page", width, before, scope], .get =>
@@ -447,16 +472,9 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
   | #["api", "v1", "ready"], .get =>
     let .observed _ ← dispatch service .list | readiness false
     readiness true
-  | #["api", "v1", "ready"], _ => errorResponse .methodNotAllowed "expected GET" (some "GET")
-  | #["api", "v1", "operations"], .get =>
-    let .observed status ← dispatch service .operations | unavailable
-    jsonResponse .ok (Json.mkObj [("operations", toJson status)])
-  | #["api", "v1", "steps"], .get =>
-    let .observed steps ← dispatch service .steps | unavailable
-    jsonResponse .ok (Json.mkObj [("steps", toJson steps)])
-  | #["api", "v1", "jobsets"], .get =>
-    let .observed summaries ← dispatch service .list | unavailable
-    jsonResponse .ok (Json.mkObj [("jobsets", toJson summaries)])
+  | #["api", "v1", "operations"], .get => dispatchField service .operations "operations"
+  | #["api", "v1", "steps"], .get => dispatchField service .steps "steps"
+  | #["api", "v1", "jobsets"], .get => dispatchField service .list "jobsets"
   | #["api", "v1", "jobsets", project, name], .get =>
     let answer ← EAsync.lift (dispatch service (.read project name))
     let (status, payload) := detailReply answer
@@ -465,7 +483,7 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
     let .observed answer ← dispatch service (.history project name) | unavailable
     match answer with
     | some history => jsonResponse .ok (toJson history.val)
-    | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+    | none => unknownJobset
   | #["api", "v1", "jobsets", p, n, "jobs", job, "page", width, "first"], .get =>
     historyPage service p n width none (some job)
   | #["api", "v1", "jobsets", p, n, "jobs", job, "page", width, after, bound], .get =>
@@ -494,26 +512,10 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
     trigger service project name false request
   | #["api", "v1", "jobsets", project, name, "restart"], .post =>
     trigger service project name true request
-  | #["api", "v1", "catalog", "page", _, "first"], _
-  | #["api", "v1", "catalog", "page", _, _, _], _
-  | #["api", "v1", "operations"], _ | #["api", "v1", "steps"], _
-  | #["api", "v1", "jobsets"], _ | #["api", "v1", "jobsets", _, _], _
-  | #["api", "v1", "jobsets", _, _, "inputs", _, _, _], _
-  | #["api", "v1", "jobsets", _, _, "logs", _, _, _], _
-  | #["api", "v1", "jobsets", _, _, "logs", _, _, _, _], _
-  | #["api", "v1", "jobsets", _, _, "runs"], _
-  | #["api", "v1", "jobsets", _, _, "runs", _, _], _
-  | #["api", "v1", "jobsets", _, _, "jobs", _, "page", _, "first"], _
-  | #["api", "v1", "jobsets", _, _, "jobs", _, "page", _, _, _], _
-  | #["api", "v1", "jobsets", _, _, "jobs", _, "page", _, _, _, _], _
-  | #["api", "v1", "jobsets", _, _, "runs", "page", _, "first"], _
-  | #["api", "v1", "jobsets", _, _, "runs", "page", _, _, _], _
-  | #["api", "v1", "jobsets", _, _, "runs", "page", _, _, _, _], _ =>
-    errorResponse .methodNotAllowed "expected GET" (some "GET")
-  | #["api", "v1", "jobsets", _, _, "restart"], _
-  | #["api", "v1", "jobsets", _, _, "trigger"], _ =>
-    errorResponse .methodNotAllowed "expected POST" (some "POST")
-  | _, _ => errorResponse .notFound "unknown route"
+  | parts, _ =>
+    match expectedAllow? parts with
+    | some allow => errorResponse .methodNotAllowed s!"expected {allow}" (some allow)
+    | none => errorResponse .notFound "unknown route"
 
 private def routePortfolio (service : Jobset.Service) (routes : Routes) (request : Request Body.Stream) :
     ContextAsync (Response Body.Full) := do
@@ -525,16 +527,10 @@ private def routePortfolio (service : Jobset.Service) (routes : Routes) (request
   let "api" :: "v1" :: "jobsets" :: p :: n :: tail := parts.toList | return ← route service request
   let extra := tail == ["ready"] || tail == ["operations"]
   if extra && method != .get then return ← errorResponse .methodNotAllowed "expected GET" (some "GET")
-  let scopedMethod : Bool := match tail with
-    | ["trigger"] | ["restart"] => method == .post
-    | [] | ["ready"] | ["operations"] | ["runs"] | ["runs", _, _]
-    | ["inputs", _, _, _] | ["logs", _, _, _] | ["logs", _, _, _, _]
-    | ["jobs", _, "page", _, "first"] | ["jobs", _, "page", _, _, _] | ["jobs", _, "page", _, _, _, _]
-    | ["runs", "page", _, "first"] | ["runs", "page", _, _, _] | ["runs", "page", _, _, _, _] => method == .get
-    | _ => false
+  let scopedMethod := extra || jobsetMethod? tail == some method
   unless scopedMethod do return ← route service request
   let some (_, _, acquire, probe) := routes.lanes.find? (fun lane => lane.1 == p && lane.2.1 == n)
-    | return ← errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+    | return ← unknownJobset
   if tail == ["ready"] then return ← probeAny #[probe] routes.budgetMs
   let .ok lane ← acquire.toBaseIO
     | return ← errorResponse .serviceUnavailable "jobset unavailable"

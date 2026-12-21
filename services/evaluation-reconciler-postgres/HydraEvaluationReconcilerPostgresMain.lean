@@ -80,20 +80,9 @@ private structure Instruction where
   stderr : String
   deriving FromJson
 
-private def readObject (file : System.FilePath) (fields : Array String) : IO Json :=
-  Hydra.Cli.readJsonWith file fun json => Hydra.Config.decodeObj json fun object =>
-    let check := object.foldl (init := .ok ()) fun acc key _ =>
-      if fields.contains key then acc else acc *> .fail "unrecognized evaluator retry field"
-    check *> .ok json
-
-private def readConfig (file : System.FilePath) : IO Config :=
-  readObject file #["evaluator", "scope", "authority", "claimant", "host", "port", "deadlineMs",
-    "reportReconstructionBytes", "joinDirectory"] >>= fun json => IO.ofExcept (fromJson? json)
-
-private def readInstruction (file : System.FilePath) : IO Instruction :=
-  readObject file #["action", "ledgerHistory", "request", "generation", "operation", "claimant",
-    "descriptor", "assignment", "nextAttempt", "nextOperation", "nextToken", "unit", "reportCount", "exitCode", "stderr"] >>=
-    fun json => IO.ofExcept (fromJson? json)
+private def readStrict {α : Type} [FromJson α] (file : System.FilePath) (fields : Array String) : IO α := do
+  let json ← Hydra.Cli.readStrictJsonObject file fields (fun _ => "unrecognized evaluator retry field")
+  IO.ofExcept (fromJson? json)
 
 private def Instruction.intent (command : Instruction) (config : Config) (action : Action) :
     Except String JoinedRetry.Intent := do
@@ -156,8 +145,11 @@ private def retainedM (intent : JoinedRetry.Intent) : ReaderT RetryEnv IO (Retry
   return saved
 
 def run (psql : System.FilePath) (file request : System.FilePath) (action : Action) : IO Unit := do
-  let config ← readConfig file
-  let instruction ← readInstruction request
+  let config : Config ← readStrict file #["evaluator", "scope", "authority", "claimant", "host",
+    "port", "deadlineMs", "reportReconstructionBytes", "joinDirectory"]
+  let instruction : Instruction ← readStrict request #["action", "ledgerHistory", "request", "generation",
+    "operation", "claimant", "descriptor", "assignment", "nextAttempt", "nextOperation", "nextToken", "unit",
+    "reportCount", "exitCode", "stderr"]
   let intent ← IO.ofExcept (instruction.intent config action)
   let id ← IO.ofExcept (JournalAuthority.parse config.authority)
   unless !config.scope.trimAscii.isEmpty && config.joinDirectory.isAbsolute do
@@ -291,15 +283,9 @@ private def endpoint (json : Json) (original : Evaluator.JournalAuthority.Id) :
     IO (Destination × Evaluator.JournalAuthority.Id × Evaluator.Grpc.Endpoint × Nat) := do
   let destination : Destination ← IO.ofExcept <| Hydra.Config.decodeObj json fun obj =>
     Hydra.Config.fieldWith obj "managedSuccessor" fun settings =>
-      match settings.getObj? with
-      | .error err => .fail err
-      | .ok fields =>
-        let allowed := #["authority", "host", "port", "deadlineMs",
-          "reportReconstructionBytes", "maxConcurrent"]
-        let check := fields.foldl (init := .ok ()) fun acc key _ =>
-          if allowed.contains key then acc
-          else acc *> .fail "unexpected managed successor route field"
-        check *> Hydra.Config.Validate.ofExcept (fromJson? (α := Destination) settings)
+      Hydra.Config.onlyFieldsJson settings #["authority", "host", "port", "deadlineMs",
+        "reportReconstructionBytes", "maxConcurrent"] (fun _ => "unexpected managed successor route field") *>
+      Hydra.Config.Validate.ofExcept (fromJson? settings)
   unless destination.authority != original.val && 0 < destination.maxConcurrent &&
       destination.maxConcurrent ≤ 256 do throw (IO.userError "invalid managed successor configuration")
   let id ← IO.ofExcept (Evaluator.JournalAuthority.parse destination.authority)
@@ -308,8 +294,7 @@ private def endpoint (json : Json) (original : Evaluator.JournalAuthority.Id) :
 
 private def polling (json : Json) (original : Evaluator.JournalAuthority.Id) :
     IO (Option (Evaluator.JournalAuthority.Id × Bool × Evaluator.Grpc.Endpoint × Nat)) := OptionT.run do
-  let mode ← OptionT.mk <| IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
-    .ok (fields.get? "managedSuccessorPolling")
+  let mode ← OptionT.mk <| IO.ofExcept <| (·.get? "managedSuccessorPolling") <$> json.getObj?
   let repair ← OptionT.lift <| match mode with
     | .str "visit" => pure false
     | .str "visit-and-repair" => pure true
@@ -379,7 +364,7 @@ private def run (cfg : Config) (json : Json) (action : Action) (link : ManagedWa
     | false, _ => throw (IO.userError "expected grouped recovery")
     | true, group =>
       let some d ← Successor.discover group scope placement original id token.toUTF8
-        | return ← IO.println "missing"
+        | IO.println "missing"
       let render := NamedPlacement.encodeOffer group.destination.config.limits
       -- Check the selection tables before contacting a producer. A ticket
       -- hint alone cannot authorize delivery or stand in for acceptance.
@@ -391,7 +376,8 @@ private def run (cfg : Config) (json : Json) (action : Action) (link : ManagedWa
       | .repair =>
         unless selected do
           unless d.active do throw (IO.userError "inactive grouped successor")
-          return ← IO.println "pending"
+          IO.println "pending"
+          return
         let (_, key) ← Successor.Selection.repairGroup group render d.intent id placement.claimant
         IO.println s!"repaired {key.request} {key.generation}"
   | .resumeGroup token =>
@@ -467,7 +453,7 @@ private def runVisit (json : Json) (action : Visit) (verify : IO Unit)
     (runOnce : IO (Option Roster.Result)) (exact : ByteArray → IO Bool) : IO Unit := do
   let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
   let scan : IO Unit := do
-    let some result ← runOnce | return ← IO.println "empty"
+    let some result ← runOnce | IO.println "empty"
     let status := if result.advanced then "advanced" else "superseded"
     IO.println s!"invocation {result.invocation} {status}"
     match result.outcome with
@@ -476,23 +462,9 @@ private def runVisit (json : Json) (action : Visit) (verify : IO Unit)
   match action with
   | .scan => scan
   | .poll =>
-    let interval : Option Nat ← IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
-      match fields.get? "interval" with
-      | none => .ok none
-      | some v => some <$> Hydra.Config.Validate.ofExcept (fromJson? v)
-    pollRoster verify (interval.getD 1000) scan
+    let interval ← IO.ofExcept <| Hydra.Config.decodeObj json (Hydra.Config.fieldD · "interval" 1000)
+    pollRoster verify interval scan
   | .exact token => report (← exact token.toUTF8)
-
-private def checkGroupedFields (fields : Hydra.Config.JsonObj) (names : Array String) :
-    Hydra.Config.Validate String Unit :=
-  fields.foldl (init := .ok ()) fun acc key _ =>
-    if names.contains key then acc else acc *> .fail s!"unsupported grouped field: {key}"
-
-private def checkGroupedJson (json : Json) (names : Array String) :
-    Hydra.Config.Validate String Unit :=
-  match json.getObj? with
-  | .ok fields => checkGroupedFields fields names
-  | .error err => .fail err
 
 private def groupedConfig (command : _root_.Command) (json : Json) (c : ScheduledConfig.Config) : Except String Bool :=
   Hydra.Config.decodeObj json fun obj =>
@@ -502,6 +474,7 @@ private def groupedConfig (command : _root_.Command) (json : Json) (c : Schedule
       (Hydra.Config.Validate.ofExcept (fromJson? (α := Bool) value)).andThen fun isGrouped =>
         if !isGrouped then .ok false
         else
+          let unsupported := (s!"unsupported grouped field: {·}")
           let extraCheck : Hydra.Config.Validate String (Array String) := match command with
             | .successors _ => .ok #["managedSuccessor"]
             | .install | .visit .scan | .visit .poll =>
@@ -512,10 +485,10 @@ private def groupedConfig (command : _root_.Command) (json : Json) (c : Schedule
               | _ => .fail "invalid grouped successor polling mode"
             | _ => .ok #[]
           extraCheck.andThen fun extra =>
-            let topFields := checkGroupedFields obj (extra ++ #["project", "jobset", "host", "port",
+            let topFields := Hydra.Config.checkFields obj (extra ++ #["project", "jobset", "host", "port",
               "deadlineMs", "reportReconstructionBytes", "interval", "trustDirectSuccess",
               "managedWarmQueue", "groupedManaged", "scalerElection", "controlledIntake",
-              "reserveWhileCold"])
+              "reserveWhileCold"]) unsupported
             let compatCheck := #["controlledIntake", "reserveWhileCold", "scalerElection"].foldl
               (init := .ok ()) fun acc key =>
                 match obj.get? key with
@@ -528,19 +501,21 @@ private def groupedConfig (command : _root_.Command) (json : Json) (c : Schedule
               match queueJson.getObj? with
               | .error err => .fail err
               | .ok queue =>
-                let qFields := checkGroupedFields queue #["evaluator", "destination", "scope",
-                  "wireHistory", "evaluationPlacement", "rule"]
-                let histCheck := fun key =>
+                let qFields := Hydra.Config.checkFields queue #["evaluator", "destination", "scope",
+                  "wireHistory", "evaluationPlacement", "rule"] unsupported
+                let histCheck (key : String) :=
                   let extraHist := if key == "evaluator" then #["invocationRange"] else #[]
                   Hydra.Config.fieldWith queue key fun histJson =>
                     match histJson.getObj? with
                     | .error err => .fail err
                     | .ok hist =>
-                      checkGroupedFields hist (extraHist ++ #["registry", "ledger",
+                      Hydra.Config.checkFields hist (extraHist ++ #["registry", "ledger",
                         "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool",
-                        "resourceLimits"]) *>
-                      Hydra.Config.fieldWith hist "registry" (checkGroupedJson · #["service", "serviceFile"]) *>
-                      Hydra.Config.fieldWith hist "ledger" (checkGroupedJson · #["service", "serviceFile"])
+                        "resourceLimits"]) unsupported *>
+                      Hydra.Config.fieldWith hist "registry"
+                        (Hydra.Config.onlyFieldsJson · #["service", "serviceFile"] unsupported) *>
+                      Hydra.Config.fieldWith hist "ledger"
+                        (Hydra.Config.onlyFieldsJson · #["service", "serviceFile"] unsupported)
                 let canonCheck :=
                   ((fun r p => c.rule.placements.size > 1 &&
                       toJson c.destination.registry == toJson c.destination.ledger &&
@@ -567,7 +542,10 @@ private inductive ReconcilerCommand where
   | retry (psql config request : System.FilePath) (action : EvaluationRetry.Action)
   | reconcile (psql path : String) (command : _root_.Command)
 
-private def parseArgs : List String → Except String ReconcilerCommand
+private def parseArgs (args : List String) : Except String ReconcilerCommand :=
+  let withToken (psql path token : String) (mk : String → _root_.Command) : Except String ReconcilerCommand :=
+    if token.isEmpty then .error "missing scheduled trigger" else .ok (.reconcile psql path (mk token))
+  match args with
   | [psql, "--retry-evaluation", config, request] => .ok (.retry psql config request .retry)
   | [psql, "--visit-retry-successor", config, request] => .ok (.retry psql config request .visit)
   | [psql, "--cancel-retry-successor", config, request] => .ok (.retry psql config request .cancel)
@@ -576,24 +554,18 @@ private def parseArgs : List String → Except String ReconcilerCommand
   | [psql, "--install-managed-successors", path] =>
     .ok (.reconcile psql path (Command.successors .install))
   | [psql, "--select-grouped-successor", path, token] =>
-    if token.isEmpty then .error "missing scheduled trigger"
-    else .ok (.reconcile psql path (Command.successors (.delivery .select token)))
+    withToken psql path token (Command.successors <| .delivery .select ·)
   | [psql, "--repair-grouped-successor", path, token] =>
-    if token.isEmpty then .error "missing scheduled trigger"
-    else .ok (.reconcile psql path (Command.successors (.delivery .repair token)))
+    withToken psql path token (Command.successors <| .delivery .repair ·)
   | [psql, "--resume-grouped-successor", path, token] =>
-    if token.isEmpty then .error "missing scheduled trigger"
-    else .ok (.reconcile psql path (Command.successors (.resumeGroup token)))
+    withToken psql path token (Command.successors <| .resumeGroup ·)
   | [psql, "--reserve-managed-successors", path, requests] =>
     .ok (.reconcile psql path (Command.successors (.reserve requests)))
   | [psql, "--visit-managed-successors", path, requests] =>
     .ok (.reconcile psql path (Command.successors (.visit requests)))
   | [psql, "--auto-route-successor", path, token] =>
-    if token.isEmpty then .error "missing scheduled trigger"
-    else .ok (.reconcile psql path (Command.successors (.autoRoute token)))
-  | [psql, "--recover-selection", path, token] =>
-    if token.isEmpty then .error "missing scheduled trigger"
-    else .ok (.reconcile psql path (Command.recover token))
+    withToken psql path token (Command.successors <| .autoRoute ·)
+  | [psql, "--recover-selection", path, token] => withToken psql path token Command.recover
   | [psql, "--install-roster", path] => .ok (.reconcile psql path Command.install)
   | [psql, "--poll-roster", path] => .ok (.reconcile psql path (Command.visit .poll))
   | [psql, "--visit-roster", path] => .ok (.reconcile psql path (Command.visit .scan))
@@ -602,8 +574,7 @@ private def parseArgs : List String → Except String ReconcilerCommand
         "--reserve-managed-successors", "--visit-managed-successors", "--auto-route-successor", "--recover-selection",
         "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
       Hydra.Cli.failUsage usage
-    else if token.isEmpty then .error "missing scheduled trigger"
-    else .ok (.reconcile psql path (Command.visit (.exact token)))
+    else withToken psql path token (Command.visit <| .exact ·)
   | _ => Hydra.Cli.failUsage usage
 
 private structure ReconcileEnv where
@@ -632,15 +603,16 @@ private def reconcileGrouped (command : _root_.Command) : ReaderT ReconcileEnv I
     let (_, target, peer, limit) ← ManagedSuccessors.endpoint env.json env.id
     let policy : Successor.GroupPoll.Config := ⟨roster, target, pollMode == "auto-select-group"⟩
     match command with
-    | .install => return ← Successor.GroupPoll.install policy
+    | .install => Successor.GroupPoll.install policy
     | .visit action =>
       let original ← env.route
       let replacement := Protected.grpc target c.evaluationPlacement.claimant peer limit
       let scan := Successor.GroupPoll.runOnce policy env.render original replacement
         Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent env.trust)
-      return ← runVisit env.json action (Successor.GroupPoll.reopen policy) scan
+      runVisit env.json action (Successor.GroupPoll.reopen policy) scan
         (fun _ => throw (IO.userError "group successor selection requires the installed roster"))
     | _ => throw (IO.userError "unsupported grouped successor command")
+  else
   match command with
   | .successors action => ManagedSuccessors.run env.cfg env.json action link env.scope env.id
   | .recover token =>
@@ -676,7 +648,7 @@ private def reconcileSingle (command : _root_.Command) : ReaderT ReconcileEnv IO
     let visit := fun bytes => Reconcile.visit link env.render env.scope bytes
       c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent env.trust)
     let turn := fun token => do
-      let some (target, _, endpoint, limit) := successor | return ← visit token
+      let some (target, _, endpoint, limit) := successor | visit token
       let replacement := Protected.grpc target c.evaluationPlacement.claimant endpoint limit
       match ← Successor.poll roster env.render env.id replacement token with
       | .ordinary => visit token

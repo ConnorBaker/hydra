@@ -1,15 +1,16 @@
 module
 
 public import HydraJobsetApi.Service
+public import HydraNixApi.Outputs
 public import HydraStoreApi.Evaluation
 import Std.Data.HashSet.Basic
 
-/-! Configured jobset targets and selections shared by the local executor
-and the durable registry gateway. -/
+/-! Configured jobset targets, output selections, pagination, and output-path
+helpers shared between the local jobset service and durable web gateways. -/
 
 namespace Hydra.Web.Jobsets
 
-open Lean Hydra.Jobset
+open Lean Hydra.Evaluator Hydra.Jobset
 
 /-- A trusted operator's resolved target, evaluator options, and output selections. -/
 public structure Jobset where
@@ -68,8 +69,7 @@ public abbrev Invocation := Evaluation.InputObservation Nat String (Array String
 separates process lifetimes from durable registrations. Uniqueness across
 independent openings or registrations relies on fresh random bytes. -/
 public def freshEpoch (durable : Bool) : IO String := do
-  let bytes ← IO.getRandomBytes 16
-  let number := bytes.foldl (init := 0) fun n byte => n * 256 + byte.toNat
+  let number := (← IO.getRandomBytes 16).foldl (init := 0) fun n byte => n * 256 + byte.toNat
   return (if durable then "2" else "1") ++ toString number
 
 /-- Set the continuation from the last displayed invocation. The reader
@@ -81,5 +81,35 @@ public def historySlice (project name : String) (cursor : Option HistoryCursor)
   let page : HistoryPage := ⟨project, name, runs, cursor.elim 0 (·.after), some through, more⟩
   unless page.valid cursor limit do throw (IO.userError "inconsistent history page")
   return .page page
+
+private def order (s : Selection) := s.output :: s.name
+private def before (a b : Selection) := decide (order a ≤ order b)
+
+/-- Compare the original output selections with the displayed builds. The
+comparison ignores arrival order and keeps segment boundaries and multiplicity. -/
+public def exactSelections (selections : Array Selection) (builds : Array Build) : Bool :=
+  decide ((builds.toList.map Build.selection).mergeSort before = selections.toList.mergeSort before)
+
+namespace OutputPath
+
+/-- One declaration of the requested output, with agreement on any literal path. -/
+public def agrees (outputs : Array (String × Option String)) (name path : String) : Bool :=
+  Hydra.Evaluator.Outputs.agrees outputs name path
+
+/-- Only expose a currently retained root consistent with the registered
+selection and any surviving local realization of the same work. Neither
+the report nor the local result can replace a missing current observation. -/
+public def checkRetained (outputs : Array (String × Option String)) (name : String)
+    (realized : Option String) (observed : Publication × Option String) :
+    Publication × Option String :=
+  if !observed.1.retained then (observed.1, none)
+  else if observed.2.any (fun path => agrees outputs name path && realized.all (· == path)) then
+    observed
+  else
+    ({ observed.1 with
+        retained := false
+        message := some "Cannot match the retained root to the selected output" }, none)
+
+end OutputPath
 
 end Hydra.Web.Jobsets

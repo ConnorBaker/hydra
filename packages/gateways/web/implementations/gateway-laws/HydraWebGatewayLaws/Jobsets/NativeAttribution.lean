@@ -17,9 +17,9 @@ public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraRegistryLaws.Execution.RealizationRegistration
 import all HydraRegistryRealizationApi.Types
 import all HydraEvaluationApi.Journal
-import all HydraWeb.Jobsets.NativeFamily
+import all HydraWeb.Jobsets.NativeAdmission
 import all HydraWeb.Jobsets.NativeWorker
-import all HydraWeb.Jobsets.Verdict
+import all HydraWeb.Jobsets.DurableEvaluator
 import all HydraWebGatewayLaws.Jobsets.InvocationAllocation
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 

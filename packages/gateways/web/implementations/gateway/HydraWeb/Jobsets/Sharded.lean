@@ -245,6 +245,11 @@ def auditPartition (sqlite database : System.FilePath) (run : DurableReceipt)
   let config ← configuration run none budget (some live) reconstructionBytes
   OptionT.mk (config.auditExisting sqlite database)
 
+private def assignedResult (msg : String) :
+    SQLite.Result → IO SQLite.Assignment
+  | .recorded (.assigned assignment) | .replayed (.assigned assignment) => pure assignment
+  | _ => throw (IO.userError msg)
+
 -- The commissioning address is part of the operation. A replay with a
 -- different address cannot turn a relocation into permission to start there.
 private def reassign (service : IetsRun.Service Grpc.Start.Error)
@@ -264,9 +269,8 @@ private def reassign (service : IetsRun.Service Grpc.Start.Error)
   else if entry.epoch != request.expectedEpoch + 1 then
     throw (IO.userError "replacement does not match the current shard epoch")
   let operation := "web-shard.replace." ++ (toJson request).compress
-  match ← Replacement.claim service operation id request.expectedEpoch ⟨target.authority, target.originStore, target.profile⟩ with
-  | .recorded (.assigned assignment) | .replayed (.assigned assignment) => return assignment
-  | _ => throw (IO.userError "the replacement shard assignment could not be confirmed")
+  assignedResult "the replacement shard assignment could not be confirmed"
+    (← Replacement.claim service operation id request.expectedEpoch ⟨target.authority, target.originStore, target.profile⟩)
 
 private def provision (service : IetsRun.Service Grpc.Start.Error) (run : DurableReceipt)
     (requests : Array ShardConfig.Reassignment) :
@@ -277,9 +281,8 @@ private def provision (service : IetsRun.Service Grpc.Start.Error) (run : Durabl
     let obligation := scope geometry chunk
     let some worker := plan.workers[chunk.val]? | throw (IO.userError "retained shard placement is incomplete")
     let supplied : IetsRun.Worker := ⟨worker.authority, producerAttempt run geometry chunk, worker.originStore, worker.profile⟩
-    let initial ← match ← service.claim ("web-shard.claim." ++ obligation.id) obligation.id 0 supplied with
-    | .recorded (.assigned assignment) | .replayed (.assigned assignment) => pure assignment
-    | _ => throw (IO.userError "the retained shard assignment could not be confirmed")
+    let initial ← assignedResult "the retained shard assignment could not be confirmed"
+      (← service.claim ("web-shard.claim." ++ obligation.id) obligation.id 0 supplied)
     let some request := requests.find? (·.chunk == chunk.val) | return initial
     reassign service chunk request
 

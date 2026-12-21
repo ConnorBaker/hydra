@@ -5,12 +5,10 @@ public import HydraWebGatewayLaws.Jobsets.ShardReattachment
 public import HydraWebGatewayLaws.Jobsets.NamedQueue
 public import HydraWebGatewayLaws.Jobsets.Notifications
 public import HydraCompletionPostgresLaws.Store
-import all HydraWeb.Jobsets.Remote.Stores
-import all HydraWeb.Jobsets.Remote.Gateway
-import all HydraWeb.Jobsets.Remote.Inspect
-import all HydraWeb.Jobsets.SelectedPublication
+import all HydraWeb.Jobsets.Remote
+import all HydraWeb.Jobsets.Publication
 import all HydraWeb.Jobsets.NamedQueue
-import all HydraWeb.Jobsets.Verdict
+import all HydraWeb.Jobsets.DurableEvaluator
 
 
 namespace Hydra.Web.Jobsets

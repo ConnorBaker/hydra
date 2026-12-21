@@ -1,6 +1,6 @@
 module
 
-public import HydraWeb.Jobsets.IndependentRegistry
+public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.InvocationAllocation
 public import HydraWebGatewayLaws.Jobsets.SQLiteLoopback
 public import HydraWebGatewayLaws.Jobsets.ReadObservation

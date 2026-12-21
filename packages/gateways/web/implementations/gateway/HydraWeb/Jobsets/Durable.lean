@@ -1,20 +1,128 @@
 module
 
 public import HydraWebLocal.Jobsets.Definition
-public import HydraWeb.Jobsets.Scope
-public import HydraWeb.Jobsets.ShardConfig
+public import HydraWeb.Jobsets.NotificationSource
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraEvaluationApi.Profiles.Binding
+public import HydraEvaluation.IetsGeometry
 public import HydraFoundation.Config
+import Std.Net.Addr
+import Std.Http.Data.URI.Basic
+import Std.Sync.Mutex
 
-/-! Registration of an exact jobset trigger and observation of its evaluator
-journal. A registration identifies an obligation that a scheduler can recover.
-Executing that obligation requires current producer authority. -/
+/-! Registration of an exact jobset trigger, its static Iets shard plan,
+caller-facing service adaptation, and process-local recovery sweeps. -/
 
 namespace Hydra.Web.Jobsets
 
 open Lean Hydra.Controller Hydra.Jobset Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt)
+
+namespace ShardConfig
+
+/-- Trusted address and origin for the fixed worker at one chunk index. -/
+public structure Worker where
+  /-- Stable name of the exact journal served by this endpoint. -/
+  authority : String
+  /-- IPv4 address of the trusted evaluator. -/
+  host : String
+  /-- Native evaluator gRPC port. -/
+  port : Nat
+  /-- Store holding the producer's reported derivations. -/
+  originStore : String
+  /-- Preconfigured Iets profile for this chunk. -/
+  profile : String
+  deriving FromJson, ToJson, DecidableEq
+
+/-- Static placements in chunk order and their shared input attestations. -/
+public structure Plan where
+  /-- Exact snapshot identity attested by the operator in all origins. -/
+  snapshot : String
+  /-- Binding to the effective evaluator environment on all workers. -/
+  context : String
+  /-- Absolute executable expected by each worker profile. -/
+  iets : String
+  /-- Prefix depth used by the pinned Iets routing algorithm. -/
+  depth : Nat
+  /-- Maximum concurrent shard readers for this run. -/
+  parallelism : Nat
+  /-- One assigned endpoint and profile per chunk. -/
+  workers : Array Worker
+  /-- Enable mixed inventory capture with this maximum number of rows per producer. -/
+  inventoryRowLimit : Option Nat := none
+  deriving FromJson, DecidableEq
+
+/-- Preserve the exact retained shape of a plan that uses ordinary reports. -/
+public instance : ToJson Plan := ⟨fun plan => Json.mkObj <| [
+  ("snapshot", toJson plan.snapshot), ("context", toJson plan.context), ("iets", toJson plan.iets),
+  ("depth", toJson plan.depth), ("parallelism", toJson plan.parallelism), ("workers", toJson plan.workers)
+] ++ (plan.inventoryRowLimit.map fun limit => ("inventoryRowLimit", toJson limit)).toList⟩
+
+/-- A live operator authorization for one assignment transition. Keep the
+commissioned endpoint in the request when relocating its listener. -/
+public structure Reassignment where
+  /-- Registry invocation of the accepted parent. -/
+  invocation : Nat
+  /-- Zero-based index in the retained partition. -/
+  chunk : Nat
+  /-- Current positive assignment epoch, compared before advancing. -/
+  expectedEpoch : Nat
+  /-- Current journal authority for the named chunk and epoch. -/
+  previous : String
+  /-- Protected journal and its commissioned address for the new attempt. -/
+  target : Worker
+  deriving FromJson, ToJson
+
+/-- Opt in a configured jobset to a static plan. -/
+public structure Policy where
+  project : String
+  jobset : String
+  plan : Plan
+  /-- Explicit changes to pending runs, separate from the retained plan. -/
+  replacements : Option (Array Reassignment) := none
+  deriving FromJson
+
+/-- Validate the Iets partition and the configured reader bound. -/
+public def Plan.geometry (plan : Plan) : Except String ShardPlanner.Geometry := do
+  if plan.depth ≥ UInt32.size then throw "the Iets chunk depth must fit UInt32"
+  unless 0 < plan.parallelism && plan.parallelism ≤ plan.workers.size do
+    throw "shard parallelism must be positive and no greater than the worker inventory"
+  ShardPlanner.geometry 64 plan.workers.size plan.depth.toUInt32
+
+/-- Refuse invalid fixed profile keys or ambiguous endpoint aliases. -/
+public def Plan.validate (plan : Plan) : Except String Unit := do
+  discard plan.geometry
+  unless !plan.snapshot.trimAscii.isEmpty && !plan.context.trimAscii.isEmpty &&
+      (System.FilePath.mk plan.iets).isAbsolute do
+    throw "sharded jobsets require snapshot and context identities and an absolute Iets executable"
+  let mut previous : Array Worker := #[]
+  for worker in plan.workers do
+    unless !worker.authority.trimAscii.isEmpty && !worker.originStore.trimAscii.isEmpty &&
+        (!worker.host.contains '\x00' &&
+          ((Std.Net.IPv4Addr.ofString worker.host).isSome ||
+            (Std.Http.URI.DomainName.ofString? worker.host).isSome)) &&
+        0 < worker.port && worker.port < UInt16.size &&
+        Profiles.validKey worker.profile do
+      throw "invalid sharded evaluator endpoint, origin store, or profile"
+    for prior in previous do
+      if prior.authority == worker.authority then
+        unless prior.host == worker.host && prior.port == worker.port && prior.originStore == worker.originStore do
+          throw "one shard journal authority must have one endpoint and origin store"
+        if prior.profile == worker.profile then throw "chunk profiles must be distinct within one journal authority"
+      else if prior.host == worker.host && prior.port == worker.port then
+        throw "one shard evaluator endpoint may not designate multiple journal authorities"
+    previous := previous.push worker
+
+private def sameProducer (retained candidate : Worker) : Bool :=
+  candidate.authority == retained.authority && candidate.profile == retained.profile &&
+    candidate.originStore == retained.originStore
+
+/-- Resolve the current listener for the exact retained producer. Worker
+indices, addresses, and reader limits are routing policy for this lookup. -/
+public def Plan.resolve (live : Plan) (retained : Worker) : Option Worker :=
+  live.workers.find? (sameProducer retained)
+
+end ShardConfig
 
 /-- The trusted worker profile and immutable binding retained at registration. -/
 public structure ProducerBinding where
@@ -45,15 +153,13 @@ public instance : ToJson ProducerBinding := ⟨fun binding => Json.mkObj <| [
 
 public instance : FromJson ProducerBinding where
   fromJson? json := Hydra.Config.decodeObj json fun fields =>
-    let journalSource := Hydra.Config.fieldWith fields "journalSource" fun raw =>
+    let decodeBytes (raw : Json) (byteErr : String) : Hydra.Config.Validate String ByteArray :=
       (Hydra.Config.Validate.ofExcept (fromJson? (α := Array Nat) raw)).andThen fun bytes =>
-        Hydra.Config.Validate.ensure (bytes.all (· < 256))
-          "invalid byte in the retained evaluation source" ⟨bytes.map UInt8.ofNat⟩
+        Hydra.Config.Validate.ensure (bytes.all (· < 256)) byteErr ⟨bytes.map UInt8.ofNat⟩
+    let journalSource := Hydra.Config.fieldWith fields "journalSource" fun raw =>
+      decodeBytes raw "invalid byte in the retained evaluation source"
     let operation := Hydra.Config.optFieldWith fields "operation" fun raw =>
-      (Hydra.Config.Validate.ofExcept (fromJson? (α := Array Nat) raw)).andThen fun token =>
-        let decoded : ByteArray := ⟨token.map UInt8.ofNat⟩
-        Hydra.Config.Validate.guard (token.all (· < 256))
-          "invalid byte in the retained evaluation operation" *>
+      (decodeBytes raw "invalid byte in the retained evaluation operation").andThen fun decoded =>
         Hydra.Config.Validate.ensure (Profiles.validOperation decoded)
           "invalid retained evaluation operation token" decoded
     let historyEpoch := Hydra.Config.optFieldWith fields "historyEpoch" fun raw =>
@@ -290,5 +396,289 @@ public def DurableService.restart (service : DurableService)
   | .replayed run => restarted scope token request run true
   | .conflict => return .conflict
   | .exhausted => return .exhausted
+
+/-! Adapt durable registration to the caller-facing jobset service and read details. -/
+
+namespace DurableService
+
+/-- A receipt checked against all fields of the decoded trigger. The registry
+must still attest that its unlabelled run belongs to this scope and token. -/
+public abbrev Matched (scope : Scope) (token : String) (force : Bool) :=
+  { r : DurableReceipt // r.scope = scope ∧ r.triggerId = token ∧ r.force = force }
+
+/-- Check the retained request before sending the receipt to recovery. -/
+@[expose] public def check (scope : Scope) (token : String) (force : Bool) (r : DurableReceipt) :
+    Option (Matched scope token force) :=
+  if h : r.scope = scope ∧ r.triggerId = token ∧ r.force = force then some ⟨r, h⟩ else none
+
+/-- Register the original token and force request before waking recovery.
+The reply describes registration, regardless of the wake's Boolean result. -/
+public def trigger (service : DurableService) (reconcile : DurableReceipt → BaseIO Bool)
+    (project name : String) (force : Bool) (token : Option String) : IO TriggerResult := do
+  let some token := token.filter (fun value => !value.trimAscii.isEmpty)
+    | return .identityRequired
+  match ← service.register (project, name) token force with
+  | .unknownJobset => return .unknown
+  | .disabled => return .disabled
+  | .conflict => return .triggerConflict
+  | .exhausted => return .exhausted
+  | .accepted receipt replayed =>
+    let some matched := check (project, name) token force receipt
+      | throw (IO.userError "jobset registration differs from trigger")
+    discard <| reconcile matched.val
+    return .registered matched.val.attempt.invocation.toNat replayed
+
+/-- The command interface used by the remote gateway. -/
+@[expose] public def gateway (service : DurableService) (list : IO (Array Summary))
+    (read : String → String → IO (Option Detail)) (reconcile : DurableReceipt → BaseIO Bool) : Service :=
+  { list, read, trigger := service.trigger reconcile }
+
+/-- Progress can evolve while the invocation and registered source stay fixed. -/
+public abbrev Displayed (receipt : DurableReceipt) :=
+  {run : Hydra.Jobset.Run // run.id = receipt.attempt.invocation.toNat ∧
+    run.source = receipt.binding.source}
+
+/-- Show the current jobset settings alongside the last registered run.
+Its source can differ from the source in the current configuration. -/
+public def readDetail (service : DurableService) (jobsets : Array Jobset)
+    (readRun : (receipt : DurableReceipt) → IO (Displayed receipt))
+    (project name : String) : IO (Option Hydra.Jobset.Detail) := do
+  let some jobset := jobsets.find? (fun jobset => (jobset.project, jobset.name) == (project, name))
+    | return none
+  let latest ← service.latest (project, name)
+  let shown ← latest.mapM fun receipt => return (← readRun receipt).val
+  return some ⟨project, name, jobset.enabled, jobset.source, jobset.selections, shown,
+    latest.bind (·.binding.producer.historyEpoch)⟩
+
+/-- List registrations at one registry observation, without contacting the
+workers or assuming the inventory is ordered. Older rows can lack links. -/
+public def history (service : DurableService) (jobsets : Array Jobset)
+    (project name : String) : IO (Option Hydra.Jobset.History) := do
+  unless jobsets.any (fun job => (job.project, job.name) == (project, name)) do return none
+  let rows ← service.inventory (project, name)
+  let handles := rows.map fun r =>
+    (⟨r.binding.producer.historyEpoch, r.attempt.invocation.toNat⟩ : Hydra.Jobset.RunHandle)
+  return some ⟨project, name, handles.qsort (·.id < ·.id)⟩
+
+/-- Only the registered request identifies a restart parent. No adjacent
+history row or current jobset configuration can supply this link. -/
+public def restartParent (receipt : DurableReceipt) : Option Hydra.Jobset.RunHandle :=
+  receipt.restart.map fun request => ⟨some request.epoch, request.runId⟩
+
+/-- Seek the requested invocation at its strict predecessor. A gap, a stale
+link or a registration with no public epoch must never select the next row.
+Observe only the matching receipt, using its original selection. -/
+public def readHistory (service : DurableService) (jobsets : Array Jobset)
+    (readRun : (receipt : DurableReceipt) → IO (Displayed receipt))
+    (project name epoch : String) (id : Nat) : IO (Option Hydra.Jobset.RunDetail) := do
+  unless jobsets.any (fun job => (job.project, job.name) == (project, name)) do return none
+  unless 0 < id && id < UInt64.size do return none
+  let rows ← service.inventoryPage (project, name) (id - 1).toUInt64 1
+  let some receipt := rows[0]? | return none
+  unless receipt.attempt.invocation.toNat == id && receipt.binding.producer.historyEpoch == some epoch do
+    return none
+  let shown ← readRun receipt
+  return some ⟨project, name, epoch, receipt.binding.selections, shown.val, restartParent receipt⟩
+
+/-- The public identity recovered from a committed registration. -/
+public def handle (r : DurableReceipt) : RunHandle :=
+  ⟨r.binding.producer.historyEpoch, r.attempt.invocation.toNat⟩
+
+/-- Pin the initial latest registration. On continuation, seek to that
+same registration and check the complete handle before reading a new
+page. The registry must preserve earlier rows between these observations. -/
+private def readPage (service : DurableService) (project name : String)
+    (cursor : Option HistoryCursor) (limit : Nat) : IO (HistoryResult × Array DurableReceipt) := do
+  let scope := (project, name)
+  let through ← match cursor with
+    | none => do pure ((← service.latest scope).map handle)
+    | some c => do
+      unless 0 < c.after && c.after < c.through.id && c.through.id < UInt64.size do return (.expired, #[])
+      let rows ← service.inventoryPage scope (c.through.id - 1).toUInt64 1
+      pure ((rows[0]?.map handle).filter (· == c.through))
+  let some bound := through
+    | return (if cursor.isSome then .expired else .page ⟨project, name, #[], 0, none, none⟩, #[])
+  let after := cursor.elim 0 (·.after)
+  let rows ← service.inventoryPage scope after.toUInt64 limit
+  let retained := (rows.toList.takeWhile fun r => r.attempt.invocation.toNat ≤ bound.id)
+  return (← historySlice project name cursor limit bound (retained.map handle).toArray, retained.toArray)
+
+/-- Return just the public handles selected by the registry page. -/
+public def historyPage (service : DurableService) (jobsets : Array Jobset)
+    (project name : String) (cursor : Option HistoryCursor) (limit : Nat) : IO HistoryResult := do
+  unless 0 < limit && limit ≤ maxHistoryPageSize do throw (IO.userError "invalid history page width")
+  unless jobsets.any (fun job => (job.project, job.name) == (project, name)) do return .unknown
+  return (← service.readPage project name cursor limit).1
+
+/-- Project the selections from the very receipts used for paging. Registration
+alone provides no run or build status. Follow a run link to observe progress. -/
+public def jobPage (service : DurableService) (jobsets : Array Jobset)
+    (project name : String) (job : List String) (cursor : Option HistoryCursor)
+    (limit : Nat) : IO JobResult := do
+  unless validJob job do throw (IO.userError "invalid job name")
+  unless 0 < limit && limit ≤ maxHistoryPageSize do throw (IO.userError "invalid history page width")
+  let some target := jobsets.find? (fun j => (j.project, j.name) == (project, name))
+    | return .unknown
+  let (result, retained) ← service.readPage project name cursor limit
+  match result with
+  | .unknown => return .unknown
+  | .expired => return .expired
+  | .page page =>
+    let rows : Array JobRun := retained.map fun r =>
+      ⟨handle r, outputsFor r.binding.selections job, none⟩
+    return .page ⟨job, outputsFor target.selections job, page, rows⟩
+
+end DurableService
+
+/-! Process-local recovery sweeps for retained registrations. -/
+
+private abbrev AttemptKey := UInt64 × UInt64
+
+private def recoveryAttemptKey (attempt : Attempt) : AttemptKey :=
+  (attempt.invocation, attempt.number)
+
+private structure RecoveryState where
+  closed : Bool := false
+  tasks : Std.HashMap AttemptKey (Task Bool) := {}
+  completed : Array AttemptKey := #[]
+
+private def activeLimit : Nat := 4
+private def sweepLimit : Nat := 8
+private def completionLimit : Nat := 256
+
+private def RecoveryState.reap (state : RecoveryState) : BaseIO RecoveryState := do
+  let mut tasks := state.tasks
+  let mut completed := state.completed
+  for (key, task) in state.tasks.toArray do
+    if ← IO.hasFinished task then
+      tasks := tasks.erase key
+      if ← IO.wait task then completed := completed.push key
+  return { state with tasks, completed := completed.extract (completed.size - completionLimit) completed.size }
+
+/-- A gateway's active and completed reconciliations for retained attempts. -/
+public structure Recovery where
+  private mk ::
+  private state : Std.Mutex RecoveryState
+
+/-- A replacement gateway starts with an empty local task inventory. -/
+public def Recovery.create : BaseIO Recovery := do
+  return ⟨← Std.Mutex.new {}⟩
+
+/-- Reconcile an exact receipt at most once concurrently in this process.
+Completion means the report prefix was accounted for, including any confirmed
+realization registrations. A failed observation remains eligible for retry.
+Automatic recovery can use a slot that fresh trigger nudges leave available.
+`false` asks the caller to revisit this receipt after capacity becomes available. -/
+public def Recovery.schedule (recovery : Recovery) (run : DurableReceipt)
+    (coordinate : DurableReceipt → BaseIO Bool) (automatic : Bool := false) : BaseIO Bool :=
+  recovery.state.atomically do
+  if (← get).closed then return false
+  let state ← (← get).reap
+  set state
+  let key := recoveryAttemptKey run.attempt
+  if state.tasks.contains key || state.completed.contains key then return true
+  let limit := if automatic then activeLimit else activeLimit - 1
+  if state.tasks.size ≥ limit then return false
+  let task ← BaseIO.asTask (prio := .dedicated) do
+    if ← IO.checkCanceled then return false
+    coordinate run
+  set { state with tasks := state.tasks.insert key task }
+  return true
+
+/-- A current reconciliation can account for the sealed prefix before a
+separate read needs to replay it. -/
+public def Recovery.isActive (recovery : Recovery) (attempt : Attempt) : BaseIO Bool :=
+  recovery.state.atomically do
+    let some task := (← get).tasks[recoveryAttemptKey attempt]? | return false
+    return !(← IO.hasFinished task)
+
+private def Recovery.close (recovery : Recovery) : BaseIO Unit := do
+  let tasks ← recovery.state.atomically do
+    let state ← get
+    set ({ closed := true } : RecoveryState)
+    return state.tasks.valuesArray
+  for task in tasks do
+    unless ← IO.hasFinished task do IO.cancel task
+
+private structure SweepWindow where
+  after : UInt64
+  through : DurableReceipt
+
+/-- Check the entire part we could submit before offering any row.
+A short page can stop below the cut. Reaching or passing its invocation
+requires the original decoded receipt at that position. -/
+private def SweepWindow.allows (window : SweepWindow) (runs : Array DurableReceipt) : Bool := Id.run do
+  let mut after := window.after
+  for run in runs do
+    let current := run.attempt.invocation
+    if current ≤ after then return false
+    if window.through.attempt.invocation ≤ current then return run == window.through
+    after := current
+  return !runs.isEmpty
+
+private def SweepWindow.accept (window : SweepWindow) (receipt : DurableReceipt) : Option SweepWindow :=
+  let after := receipt.attempt.invocation
+  if receipt == window.through then none else some { window with after }
+
+private inductive SweepResult where
+  | advanced (cursor : Option SweepWindow)
+  | failed (cursor : SweepWindow) (cause : IO.Error)
+  | deferred (cursor : SweepWindow) (receipt : DurableReceipt)
+
+private def scanScope (service : DurableService) (scope : Scope) (cursor : Option SweepWindow)
+    (submit : DurableReceipt → BaseIO Bool) : IO SweepResult := do
+  let window ← match cursor with
+    | some window => pure (some window)
+    | none => pure ((← service.latest scope).map fun last => ⟨0, last⟩)
+  let some window := window | return .advanced none
+  let runs ← match ← (service.inventoryPage scope window.after sweepLimit).toBaseIO with
+    | .error cause => return .failed window cause
+    | .ok runs => pure runs
+  unless window.allows runs do
+    return .failed window (IO.userError "registry page contradicts the recovery cursor or latest receipt")
+  let mut current := window
+  for run in runs do
+    if ← IO.checkCanceled then break
+    unless ← submit run do return .deferred current run
+    let some advanced := current.accept run | return .advanced none
+    current := advanced
+  return .advanced (some current)
+
+/-- Read bounded pages in rotating scopes. Each traversal stops at the latest
+invocation seen when it began, so continuous registration cannot keep it from
+revisiting older receipts. A capacity refusal keeps that exact receipt ahead
+of fresh automatic submissions. Acceptance advances its cursor and resumes
+rotation. A failed read leaves its cursor unchanged. Closing the gateway
+stops scheduling and requests cancellation of outstanding local tasks.
+Durable work remains available to its replacement. -/
+public def Recovery.withPolling (recovery : Recovery) (scopes : Array Scope)
+    (service : DurableService) (submit : DurableReceipt → BaseIO Bool)
+    (use : IO α) : IO α := do
+  let poll ← BaseIO.asTask (prio := .dedicated) do
+    if scopes.isEmpty then return
+    let mut scopeIndex := 0
+    let mut cursors : Array (Option SweepWindow) := scopes.map fun _ => none
+    let mut deferred : Option (SweepWindow × DurableReceipt) := none
+    while !(← IO.checkCanceled) do
+      let some scope := scopes[scopeIndex]? | return
+      if let some (window, receipt) := deferred then
+        if ← submit receipt then
+          cursors := cursors.setIfInBounds scopeIndex (window.accept receipt)
+          deferred := none
+      else
+        let report := fun (cause : IO.Error) => do
+          discard <| (IO.eprintln s!"hydra-web-gateway: cannot recover jobset {scope.1}/{scope.2}: {cause}").toBaseIO
+        match ← (scanScope service scope (cursors[scopeIndex]?.join) submit).toBaseIO with
+        | .ok (.advanced cursor) => cursors := cursors.setIfInBounds scopeIndex cursor
+        | .ok (.deferred window receipt) => deferred := some (window, receipt)
+        | .ok (.failed window cause) =>
+          cursors := cursors.setIfInBounds scopeIndex (some window)
+          report cause
+        | .error cause => report cause
+      if deferred.isNone then scopeIndex := (scopeIndex + 1) % scopes.size
+      IO.sleep 2000
+  try use finally
+    recovery.close
+    IO.cancel poll
 
 end Hydra.Web.Jobsets

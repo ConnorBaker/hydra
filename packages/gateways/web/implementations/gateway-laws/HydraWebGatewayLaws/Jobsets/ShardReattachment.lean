@@ -1,6 +1,6 @@
 module
 public import HydraWeb.Jobsets.Sharded
-public import HydraWeb.Jobsets.ShardConfig
+public import HydraWeb.Jobsets.Durable
 public import HydraWeb.Jobsets.IetsDurableEvaluator
 public import HydraWeb.Jobsets.NativeWorker
 public import HydraEvaluationLaws.Remote.Poll
@@ -11,7 +11,7 @@ public import HydraAdmissionLaws.LiveAdmission
 public import HydraWebLocalLaws.Jobsets
 public import HydraFoundationProof.WP
 import all HydraWeb.Jobsets.Sharded
-import all HydraWeb.Jobsets.ShardConfig
+import all HydraWeb.Jobsets.Durable
 import all HydraWeb.Jobsets.IetsDurableEvaluator
 import all HydraWeb.Jobsets.DurableEvaluator
 import all HydraWeb.Jobsets.NativeWorker

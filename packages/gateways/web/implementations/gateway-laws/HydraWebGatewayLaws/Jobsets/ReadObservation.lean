@@ -1,7 +1,6 @@
 module
 
-public import HydraWeb.Jobsets.Gateway
-public import HydraWeb.Jobsets.ReadDetail
+public import HydraWeb.Jobsets.Durable
 public import HydraFoundationProof.WP
 public import HydraRegistryLaws.Protocol.JobsetRegistryRead
 public import HydraQueueLaws.Registry.RealizationInventory
@@ -10,9 +9,7 @@ import all HydraJobsetApi.Service.Types
 import all HydraRegistryApi.JobsetRunRegistry
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 import all HydraWeb.Jobsets.Durable
-import all HydraWeb.Jobsets.Gateway
-import all HydraWeb.Jobsets.ReadDetail
-import all HydraWeb.Jobsets.Verdict
+import all HydraWeb.Jobsets.DurableEvaluator
 
 /-! Gateway registration, read-detail/history observations, and historical
 reads in the direct reserved publication branch. -/

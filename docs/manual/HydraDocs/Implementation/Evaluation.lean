@@ -112,7 +112,6 @@ import HydraWeb.Jobsets.DurableEvaluator
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWeb.Jobsets.PostgresMode
-import HydraWeb.Jobsets.ShardConfig
 import HydraWeb.Jobsets.Sharded
 import HydraWeb.Jobsets.Remote
 import VersoBlueprint

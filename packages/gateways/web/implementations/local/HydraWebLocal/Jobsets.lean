@@ -1,17 +1,18 @@
 module
 
 public import HydraJobsetApi.AttemptLogs
+public import HydraJobsetApi.Service
 public import HydraNix.Direct
+public import HydraNixApi.Outputs
 public import HydraDirect.Controller
 public import HydraDirect.JobsetDispatch
-public import HydraWebLocal.Jobsets.Definition
-public import HydraWebLocal.Jobsets.Inventory
-public import HydraWebLocal.Jobsets.LocalHistory
-public import HydraWebLocal.Jobsets.OutputPath
 public import HydraPlacementRpc.RemotePlanner
+public import HydraStoreApi.Evaluation
+public import HydraWebLocal.Jobsets.Definition
+public import Std.Data.TreeMap
 import HydraNix.Nix.Log
-import HydraWebLocal.Jobsets.Timing
 import Std.Sync.Mutex
+import Std.Time.DateTime.Timestamp
 
 /-!
 A process-local service for operator-configured jobsets. An invocation has one
@@ -28,6 +29,69 @@ open Hydra.Evaluator
 open Hydra.Jobset
 
 open Hydra.Controller.JobsetDispatch (Failure Planner Pool Worker)
+
+private def bytesToNat (bytes : ByteArray) : Nat :=
+  bytes.foldl (init := 0) fun n byte => n * 256 + byte.toNat
+
+/-- Two successive clock reads at a local observation boundary. Only
+the wall reading is meaningful outside this process. -/
+public structure Stamp where
+  /-- Unix epoch milliseconds, absent if the wall clock could not be read. -/
+  wall : Option Int
+  /-- Monotonic milliseconds in the local service. -/
+  tick : Nat
+
+/-- A failed timestamp read must not change the result of the operation. -/
+public def Stamp.now : BaseIO Stamp := do
+  let wall ← Std.Time.Timestamp.now.toBaseIO
+  return ⟨wall.toOption.map (fun t => t.toMillisecondsSinceUnixEpoch.val), ← IO.monoMsNow⟩
+
+/-- Expose only an available wall reading. -/
+public def Stamp.start (s : Stamp) : Option Timing :=
+  s.wall.map Timing.started
+
+/-- Close a sample only when both wall observations are available. A
+regressing monotonic clock makes the duration unknown. -/
+public def Stamp.finish (s e : Stamp) : Option Timing :=
+  match s.wall, e.wall with
+  | some a, some b =>
+    some (.finished a b (if s.tick ≤ e.tick then some (e.tick - s.tick) else none))
+  | _, _ => s.start
+
+/-- Observations retained for one jobset in one local service lifetime. -/
+public structure LocalHistory where
+  /-- Earlier invocations, indexed by their service-assigned number. -/
+  previous : Std.TreeMap Nat Run := {}
+  /-- The only invocation still eligible for progress updates. -/
+  latest : Option Run := none
+
+namespace LocalHistory
+
+/-- Read an invocation within this history. -/
+public def lookup (h : LocalHistory) (id : Nat) : Option Run :=
+  h.latest.filter (·.id == id) <|> h.previous[id]?
+
+/-- The progress exposed in a local listing. -/
+public def summary (h : LocalHistory) (epoch : String) : Option Latest :=
+  h.latest.map fun run => .observed run.id epoch run.summary
+
+/-- Return an immediate trigger reply, or proceed to a fresh launch. -/
+public def reply (h : LocalHistory) (enabled force : Bool) : Option TriggerResult :=
+  if enabled || force then
+    h.latest.bind fun run =>
+      if run.status == .running then some (.accepted run.id true) else none
+  else some .disabled
+
+/-- Retain the preceding observation when installing the new invocation. -/
+public def start (h : LocalHistory) (run : Run) : LocalHistory :=
+  ⟨h.latest.elim h.previous fun old => h.previous.insert old.id old, some run⟩
+
+/-- Progress and finalization change only the latest observation and keep
+its assigned identity. -/
+public def update (h : LocalHistory) (f : Run → Run) : LocalHistory :=
+  { h with latest := h.latest.map fun run => { f run with id := run.id } }
+
+end LocalHistory
 
 /-- The explicit evaluator, realization tools, and shared store used by this service. -/
 public structure Tools where
@@ -237,15 +301,16 @@ public def Config.runtime (config : Config) (processes : Option Iets.Processes :
     dispatchFrom := some fun origin => pool.dispatch tools.nix ⟨tools.nixStore, origin⟩ tools.storeDir
     workerName := fun bundle => (workers.find? (·.store == bundle.client.store)).map (·.name) }
 
+private def LocalService.entries (service : LocalService) : IO (Array Entry) :=
+  service.state.atomically do return (← get).entries
+
 private def LocalService.list (service : LocalService) : IO (Array Summary) := do
-  let entries ← service.state.atomically do return (← get).entries
-  return entries.map fun entry =>
+  return (← service.entries).map fun entry =>
     ⟨entry.jobset.project, entry.jobset.name, entry.jobset.enabled,
       entry.summary service.epoch⟩
 
 private def LocalService.steps (service : LocalService) : IO (Array StepSummary) := do
-  let entries ← service.state.atomically do return (← get).entries
-  return entries.map fun entry => StepSummary.ofLatest entry.jobset.project entry.jobset.name
+  return (← service.entries).map fun entry => StepSummary.ofLatest entry.jobset.project entry.jobset.name
     entry.jobset.enabled service.epoch entry.latest
 
 /-- Number of IDs visible below an optional exclusive bound in the direct
@@ -287,17 +352,18 @@ private def LocalService.catalog (service : LocalService) (query : CatalogQuery)
   let next : Option CatalogCursor := if count < upper then some ⟨scope, upper - count + 1⟩ else none
   return .page ⟨.direct, scope, runs, next⟩
 
-private def LocalService.read (service : LocalService) (project name : String) : IO (Option Detail) :=
+private def LocalService.snapshot (service : LocalService) (project name : String) : IO (Option Entry) :=
   service.state.atomically do
-    let entry ← pure ((← get).entries.find? (fun entry => entry.jobset.project == project && entry.jobset.name == name))
-    return entry.map fun entry =>
-      ⟨entry.jobset.project, entry.jobset.name, entry.jobset.enabled, entry.jobset.source,
-        entry.jobset.selections, entry.latest, entry.latest.map fun _ => service.epoch⟩
+    return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
+
+private def LocalService.read (service : LocalService) (project name : String) : IO (Option Detail) := do
+  return (← service.snapshot project name).map fun entry =>
+    ⟨entry.jobset.project, entry.jobset.name, entry.jobset.enabled, entry.jobset.source,
+      entry.jobset.selections, entry.latest, entry.latest.map fun _ => service.epoch⟩
 
 private def LocalService.history (service : LocalService) (project name : String) :
     IO (Option History) := OptionT.run do
-  let entry ← OptionT.mk <| service.state.atomically do
-    return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
+  let entry ← OptionT.mk <| service.snapshot project name
   let handle := fun (run : Run) => (⟨some service.epoch, run.id⟩ : RunHandle)
   let runs := entry.previous.toArray.map fun (_, run) => handle run
   return ⟨project, name, entry.latest.elim runs fun last => runs.push (handle last)⟩
@@ -321,10 +387,6 @@ private def Entry.historyPage (entry : Entry) (epoch : String)
     if runs.size == limit then break
   if runs.size < limit && last.id == bound.id then runs := runs.push bound
   historySlice project name cursor limit bound runs
-
-private def LocalService.snapshot (service : LocalService) (project name : String) : IO (Option Entry) :=
-  service.state.atomically do
-    return (← get).entries.find? (fun e => (e.jobset.project, e.jobset.name) == (project, name))
 
 private def LocalService.historyPage (service : LocalService) (project name : String)
     (cursor : Option HistoryCursor) (limit : Nat) : IO HistoryResult := do
@@ -402,8 +464,7 @@ private def LocalService.capture (service : LocalService) : BaseIO (Option Captu
   let .ok bytes ← OptionT.lift <| (IO.getRandomBytes 32).toBaseIO
     | OptionT.lift archiveWarning
       failure
-  let n := bytes.foldl (init := 0) fun n byte => n * 256 + byte.toNat
-  return ⟨tools, sink, toString n, ← OptionT.lift <| IO.mkRef none⟩
+  return ⟨tools, sink, toString (bytesToNat bytes), ← OptionT.lift <| IO.mkRef none⟩
 
 private def Capture.dispatch (c : Capture) (progress : Option Store.Realization.Progress) :
     AdmissionDispatch :=

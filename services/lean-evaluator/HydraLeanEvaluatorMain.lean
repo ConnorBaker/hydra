@@ -54,12 +54,11 @@ private def tool (configured : Option String) (envName : String) : IO String := 
   return path
 
 private def address (value : String) : IO (String × UInt16) := do
-  let [host, portText] := value.splitOn ":" | throw (IO.userError "expected IPv4 HOST:PORT")
-  let some _ := Std.Net.IPv4Addr.ofString host | throw (IO.userError "expected an IPv4 bind address")
-  let some port := portText.toNat? | throw (IO.userError "expected a decimal port")
-  unless 0 < port && port < UInt16.size do
-    throw (IO.userError "expected a port in 1 through 65535")
-  return (host, port.toUInt16)
+  if value.startsWith "[" then throw (IO.userError "expected IPv4 HOST:PORT")
+  let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort value)
+  unless (Std.Net.IPv4Addr.ofString host).isSome do
+    throw (IO.userError "expected an IPv4 bind address")
+  return (host, port)
 
 private def reportCapture (attempt : Journal.Attempt) (result : Profiles.CaptureResult) : BaseIO Unit := do
   let detail ← match result with
@@ -78,8 +77,7 @@ private inductive Backend where
   | postgres (psql : System.FilePath) (target : PostgresJournal.Config)
 
 private def readConfig (file : String) : IO (Config × Backend) := do
-  let json ← Hydra.Cli.parseJsonFile file
-  let decoded ← IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
+  let decoded ← Hydra.Cli.readJsonWith file fun json => Hydra.Config.decodeObj json fun fields =>
     (Hydra.Config.Validate.ofExcept (fromJson? (α := Config) json)).andThen fun config =>
       if fields.contains "postgresJournal" then
         if fields.contains "sqlite" || fields.contains "journal" then
@@ -112,17 +110,15 @@ private def readConfig (file : String) : IO (Config × Backend) := do
   | (config, .inr (path, explicit)) =>
     return (config, .sqlite (← tool explicit "HYDRA_EVALUATOR_SQLITE") path)
 
-private def protectedIdentity (config : Config) : IO JournalAuthority.Id := do
-  let some raw := config.prelaunchAuthority
-    | throw (IO.userError "PostgreSQL evaluation requires a provisioned prelaunchAuthority")
-  IO.ofExcept (JournalAuthority.parse raw)
+private def parseAuthority (raw : Option String) (missingMsg : String) : IO JournalAuthority.Id := do
+  let some text := raw | throw (IO.userError missingMsg)
+  IO.ofExcept (JournalAuthority.parse text)
 
 private def estimateInput (file key : String) : IO Unit := do
   let (config, .sqlite sqlite path) ← readConfig file
     | throw (IO.userError "this command requires a local SQLite journal")
-  let some authority := config.prelaunchAuthority
-    | throw (IO.userError "evaluation input estimate requires a provisioned prelaunchAuthority")
-  let id ← IO.ofExcept (JournalAuthority.parse authority)
+  let id ← parseAuthority config.prelaunchAuthority
+    "evaluation input estimate requires a provisioned prelaunchAuthority"
   let iets ← tool config.iets "HYDRA_EVALUATOR_IETS"
   let observation ← InputQuote.measure sqlite path id config.profiles
     (config.inputStaging.getD #[]) iets key
@@ -140,7 +136,8 @@ private def provision (file : String) : IO Unit := do
 private def advanceEpoch (file : String) : IO Unit := do
   let (config, .postgres psql target) ← readConfig file
     | throw (IO.userError "advancing an epoch requires postgresJournal")
-  let id ← protectedIdentity config
+  let id ← parseAuthority config.prelaunchAuthority
+    "PostgreSQL evaluation requires a provisioned prelaunchAuthority"
   IO.println (← PostgresJournal.advance psql target id config.reportAdmissionBytes)
 
 private def managedProfile (config : Config) (setting key : String) : IO Profiles.Profile := do
@@ -159,16 +156,44 @@ private def publicationProfile (config : Config) (publication : DerivationPublic
 private def repair (file citation : String) : IO Unit := do
   let (config, .sqlite sqlite path) ← readConfig file
     | throw (IO.userError "this command requires a local SQLite journal")
-  let some authority := config.prelaunchAuthority
-    | throw (IO.userError "publication repair requires a provisioned prelaunchAuthority")
+  let id ← parseAuthority config.prelaunchAuthority
+    "publication repair requires a provisioned prelaunchAuthority"
   let some publication := config.derivationPublication
     | throw (IO.userError "publication repair requires derivationPublication")
   let profile ← publicationProfile config publication
   let iets ← tool config.iets "HYDRA_EVALUATOR_IETS"
-  let id ← IO.ofExcept (JournalAuthority.parse authority)
   let reader ← SQLiteJournal.openReader sqlite path id
   let executable := (← IO.ofExcept profile.nixEvalJobs).getD iets
   DerivationPublication.Repair.runFile publication executable profile reader citation
+
+private def managedExec (settings : ManagedConfig) : IO ManagedIets.Configuration := do
+  let systemdRun ← tool settings.systemdRun "HYDRA_EVALUATOR_SYSTEMD_RUN"
+  let execution : ManagedIets.Configuration := ⟨settings.directory, ⟨systemdRun⟩, ← IO.appPath⟩
+  execution.validate
+  return execution
+
+private def serveEvaluator (host : String) (port : UInt16) (config : Config) (iets : String)
+    (journal : Journal.Store ByteArray ByteArray ByteArray) (managedIets : Option Profiles.ManagedStart)
+    (readBounded : Nat → Journal.Attempt → Nat → Nat → IO (Option (Journal.ReadResult ByteArray ByteArray ByteArray)))
+    (chunks : Hydra.Evaluator.Grpc.BlobHandlers) (authority : Option JournalAuthority.Id)
+    (serverBytes : Nat) (prelaunch : Option (JournalAuthority.Id × Journal.Prelaunch ByteArray ByteArray))
+    (startup : Option (IO Unit) := none) : IO Unit := do
+  let worker ← Profiles.openService journal iets config.profiles reportCapture
+    (controlledScratch := config.controlledScratch) (managedIets := managedIets)
+    (inputStaging := config.inputStaging.getD #[])
+  let server := Hydra.Evaluator.Grpc.registerBounded (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
+    readBounded (authority := authority)
+  let server := Hydra.Evaluator.Grpc.registerBlobChunks server chunks
+    (authority := authority) (reconstructionBytes := serverBytes)
+  let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch
+  let listen := H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
+  let some sweep := startup | listen
+  let task ← IO.asTask (prio := .dedicated) do
+    try sweep catch cause => IO.eprintln s!"startup publication sweep interrupted: {cause}"
+  try listen
+  finally
+    IO.cancel task
+    discard (IO.wait task)
 
 private def serveLocal (host : String) (port : UInt16) (config : Config) (iets : String)
     (sqlite path : System.FilePath) : IO Unit := do
@@ -201,33 +226,17 @@ private def serveLocal (host : String) (port : UInt16) (config : Config) (iets :
   let prelaunch := prelaunch.map fun (id, reject) =>
     (id, SQLiteJournal.prelaunchWithAdmission config.reportAdmissionBytes reject)
   let managedIets ← config.managedIets.mapM fun settings => do
-    let systemdRun ← tool settings.systemdRun "HYDRA_EVALUATOR_SYSTEMD_RUN"
-    let authority : ManagedIets.Detached.Authority :=
-      ⟨⟨settings.directory, ⟨systemdRun⟩, ← IO.appPath⟩, sqlite, path⟩
-    authority.validate
+    let authority : ManagedIets.Detached.Authority := ⟨← managedExec settings, sqlite, path⟩
     pure (authority.start (publication := config.derivationPublication)
       (reportAdmissionBytes := config.reportAdmissionBytes)
       (journalAuthority := identity) (telemetry := settings.telemetry) (inputStaging := config.inputStaging.getD #[]))
-  let worker ← Profiles.openService journal iets config.profiles reportCapture
-    (controlledScratch := config.controlledScratch) (managedIets := managedIets)
-    (inputStaging := config.inputStaging.getD #[])
-  let server := Hydra.Evaluator.Grpc.registerBounded (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
-    (SQLiteJournal.readBounded sqlite path identity) (authority := identity)
-  let server := Hydra.Evaluator.Grpc.registerBlobChunks server
+  serveEvaluator host port config iets journal managedIets
+    (SQLiteJournal.readBounded sqlite path identity)
     { report? := some chunks
       terminal? := some (SQLiteJournal.terminalChunks sqlite path identity)
       record? := some (SQLiteJournal.recordChunks sqlite path identity)
       openSource? := some (SQLiteJournal.openSourceChunks sqlite path identity) }
-    (authority := identity) (reconstructionBytes := serverBytes)
-  let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch
-  let listen := H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
-  let some sweep := startup | listen
-  let task ← IO.asTask (prio := .dedicated) do
-    try sweep catch cause => IO.eprintln s!"startup publication sweep interrupted: {cause}"
-  try listen
-  finally
-    IO.cancel task
-    discard (IO.wait task)
+    identity serverBytes prelaunch startup
 
 -- The systemd owner reopens exactly this service and epoch. Credentials
 -- stay in the protected service file outside of the handoff.
@@ -247,28 +256,20 @@ private def capturePostgres (file : String) : IO Unit := do
 private def servePostgres (host : String) (port : UInt16) (config : Config) (iets : String)
     (psql : System.FilePath) (target : PostgresJournal.Config) : IO Unit := do
   discard <| config.derivationPublication.mapM (publicationProfile config)
-  let id ← protectedIdentity config
+  let id ← parseAuthority config.prelaunchAuthority
+    "PostgreSQL evaluation requires a provisioned prelaunchAuthority"
   let serverBytes := config.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes
   let h ← PostgresJournal.openProtected psql target id serverBytes config.reportAdmissionBytes
   let managedIets ← config.managedIets.mapM fun settings => do
-    let systemdRun ← tool settings.systemdRun "HYDRA_EVALUATOR_SYSTEMD_RUN"
-    let execution : ManagedIets.Configuration := ⟨settings.directory, ⟨systemdRun⟩, ← IO.appPath⟩
-    execution.validate
+    let execution ← managedExec settings
     let locator : CaptureLocator := ⟨psql, target, serverBytes⟩
     return ManagedIets.Detached.startProtected execution locator id h.readBeginSource
       (publication := config.derivationPublication)
       (inputStaging := config.inputStaging.getD #[]) (reportAdmissionBytes := config.reportAdmissionBytes)
-  let worker ← Profiles.openService h.store iets config.profiles reportCapture (managedIets := managedIets)
-    (controlledScratch := config.controlledScratch) (inputStaging := config.inputStaging.getD #[])
-  let server := Hydra.Evaluator.Grpc.registerBounded (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
-    h.readBounded (some id)
-  let server := Hydra.Evaluator.Grpc.registerBlobChunks server
-    { report? := some h.reportChunks
-      terminal? := some h.terminalChunks
-      record? := some h.recordChunks
-      openSource? := some h.openSourceChunks } (some id) serverBytes
-  let server := Hydra.Evaluator.Grpc.Start.register server worker (some (id, h.prelaunch))
-  H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
+  serveEvaluator host port config iets h.store managedIets h.readBounded
+    { report? := some h.reportChunks, terminal? := some h.terminalChunks
+      record? := some h.recordChunks, openSource? := some h.openSourceChunks }
+    (some id) serverBytes (some (id, h.prelaunch))
 
 private def serve (file bind : String) (requirePostgres := false) : IO Unit := do
   let (host, port) ← address bind

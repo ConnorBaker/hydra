@@ -13,9 +13,8 @@ import all HydraEvaluationSession.Protocol.EvaluationPages
 import all HydraJobsetApi.Service.Types
 import all HydraRegistry.EvaluationWork
 import all HydraWeb.Jobsets.Durable
-import all HydraWeb.Jobsets.Verdict
-import all HydraWeb.Jobsets.NamedQueue
 import all HydraWeb.Jobsets.DurableEvaluator
+import all HydraWeb.Jobsets.NamedQueue
 import all HydraWeb.Jobsets.EvaluationAdmission
 
 /-! Trace a scheduled seal from the original grant requests to the protected

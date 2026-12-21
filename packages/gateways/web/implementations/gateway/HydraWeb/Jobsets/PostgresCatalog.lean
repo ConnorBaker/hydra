@@ -126,6 +126,9 @@ private def producer (run : DurableReceipt) : IO String := do
     retained.profile retained.journalSource operation)
   return work.encode
 
+private def observeWork (key : Key) (entry : Authorized.Entry) (grant : Option String) : IO Work :=
+  grant.elim (pure (CatalogSql.work key entry)) (CatalogSql.observe key entry)
+
 private def build (worker : NativeWorker.Pool) (run : DurableReceipt)
     (encoded answer descriptor : String) (grant : Option String) : IO CatalogBuild := do
   let #[(intent, key)] ← RegistrationSql.decodeInventory RegistrationSql.decodeUInt64 encoded
@@ -135,8 +138,7 @@ private def build (worker : NativeWorker.Pool) (run : DurableReceipt)
   let entry ← check answer descriptor do
     let evidence ← WorkEvidence.decode intent
     IO.ofExcept (worker.descriptor ⟨evidence.derivationPath, evidence.outputs⟩ selection.output)
-  let observed ← grant.elim (pure (CatalogSql.work key entry)) (CatalogSql.observe key entry)
-  return ⟨selection, some intent.ordinal, observed⟩
+  return ⟨selection, some intent.ordinal, ← observeWork key entry grant⟩
 
 /-- Read only through the transaction runner that opened the native worker.
 The same configured scopes and service token must be retained across calls.
@@ -172,9 +174,7 @@ def read (execute : Postgres.Transaction) (worker : NativeWorker.Pool)
       let (run, _) ← CatalogSql.parseRun scope encoded
       let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
       let entry ← check answer descriptor (producer run)
-      let observed ← if evaluation.isSome then
-        grant.elim (pure (CatalogSql.work key entry)) (CatalogSql.observe key entry)
-        else pure {}
+      let observed ← if evaluation.isSome then observeWork key entry grant else pure {}
       runs := runs.push ⟨scope.1, scope.2, ⟨run.binding.producer.historyEpoch, key.request.toNat⟩,
         some key.generation.toNat, observed, #[]⟩
       current := some run

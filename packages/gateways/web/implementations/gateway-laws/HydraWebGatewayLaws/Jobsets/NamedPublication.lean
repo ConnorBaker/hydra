@@ -1,17 +1,13 @@
 module
 public import HydraWeb.Jobsets.NamedPublication
 public import HydraWeb.Jobsets.Publication
-public import HydraWeb.Jobsets.PublicationPaths
-public import HydraWeb.Jobsets.SelectedPublication
-public import HydraWeb.Jobsets.NamedCatalog
+public import HydraWeb.Jobsets.NamedQueue
 public import HydraWeb.Jobsets.CatalogSql
 public import HydraWebLocalLaws.Jobsets
 import HydraFoundationProof.WP
 import all HydraWeb.Jobsets.NamedPublication
 import all HydraWeb.Jobsets.Publication
-import all HydraWeb.Jobsets.PublicationPaths
-import all HydraWeb.Jobsets.SelectedPublication
-import all HydraWeb.Jobsets.NamedCatalog
+import all HydraWeb.Jobsets.NamedQueue
 import all HydraWeb.Jobsets.CatalogSql
 
 namespace Hydra.Web.Jobsets.NamedPublication

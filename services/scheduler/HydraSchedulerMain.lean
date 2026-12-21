@@ -84,14 +84,11 @@ private def openRemotePlanner : OpenRemotePlanner := fun remote windowBytes => d
       return advice
 
 private def serve (address : String) (options : List String) : IO UInt32 := do
-  let [host, portText] := address.splitOn ":" | throw (IO.userError "expected HOST:PORT")
-  let some port := portText.toNat? | throw (IO.userError "expected a decimal port")
-  if host.trimAscii.isEmpty || port == 0 || port >= 65536 then
-    throw (IO.userError "expected a host and a port in 1 through 65535")
+  let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort address)
   let (limits, remainder) ← IO.ofExcept (Limits.parseOptions options)
   let planner := Hydra.Scheduler.Grpc.firstFitPlanner
   let server := Hydra.Scheduler.Grpc.nativeServer planner limits
-  let config : H2.ServerConfig := { host, port := port.toUInt16 }
+  let config : H2.ServerConfig := { host, port }
   match remainder with
     | [] => Hydra.Scheduler.Grpc.serveH2c server config limits
     | ["--upload-bytes", value] => do
@@ -169,32 +166,29 @@ private inductive SchedulerCommand where
   | executeRealizations (file : String) (once : Bool)
   | serve (address : String) (options : List String)
 
+private def subcommands : Array String :=
+  #["directory", "named-pins", "warm-pool", "reconcile", "execute-evaluations",
+    "replace-evaluation", "retry-evaluation", "execute-realizations"]
+
 private def parseArgs : List String → Except String SchedulerCommand
   | ["directory", file, "refresh-kubernetes", pool, owner] => .ok (.directoryK8s file pool owner)
   | "directory" :: file :: args => .ok (.directory file args)
-  | "directory" :: _ => Hydra.Cli.failUsage usage
   | ["named-pins", file] => .ok (.namedPins file)
-  | "named-pins" :: _ => Hydra.Cli.failUsage usage
   | ["warm-pool", file] => .ok (.warmPool file false false)
   | ["warm-pool", file, "--once"] => .ok (.warmPool file true false)
   | ["warm-pool", file, "--inspect"] => .ok (.warmPool file false true)
-  | "warm-pool" :: _ => Hydra.Cli.failUsage usage
   | ["reconcile", file, "--joint", "--once"] => .ok (.jointVisit file true)
-  | ["reconcile", file] => .ok (.reconcile file false)
-  | ["reconcile", file, "--once"] => .ok (.reconcile file true)
-  | "reconcile" :: _ => Hydra.Cli.failUsage usage
-  | ["execute-evaluations", file] => .ok (.executeEvaluations file false)
-  | ["execute-evaluations", file, "--once"] => .ok (.executeEvaluations file true)
-  | "execute-evaluations" :: _ => Hydra.Cli.failUsage usage
+  | "reconcile" :: file :: rest => .reconcile file <$> Hydra.Cli.parseOptionalFlag usage "--once" rest
+  | "execute-evaluations" :: file :: rest =>
+    .executeEvaluations file <$> Hydra.Cli.parseOptionalFlag usage "--once" rest
   | ["replace-evaluation", file, request] => .ok (.replaceEvaluation file request)
-  | "replace-evaluation" :: _ => Hydra.Cli.failUsage usage
   | ["retry-evaluation", file, request] => .ok (.retryEvaluation file request)
-  | "retry-evaluation" :: _ => Hydra.Cli.failUsage usage
   | ["execute-realizations", file, "--joint", "--once"] => .ok (.jointVisit file false)
-  | ["execute-realizations", file] => .ok (.executeRealizations file false)
-  | ["execute-realizations", file, "--once"] => .ok (.executeRealizations file true)
-  | "execute-realizations" :: _ => Hydra.Cli.failUsage usage
-  | address :: options => .ok (.serve address options)
+  | "execute-realizations" :: file :: rest =>
+    .executeRealizations file <$> Hydra.Cli.parseOptionalFlag usage "--once" rest
+  | address :: options =>
+    if subcommands.contains address then Hydra.Cli.failUsage usage
+    else .ok (.serve address options)
   | _ => Hydra.Cli.failUsage usage
 
 private def execute : SchedulerCommand → IO UInt32

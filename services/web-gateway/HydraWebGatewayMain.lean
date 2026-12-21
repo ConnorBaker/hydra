@@ -15,7 +15,6 @@ import HydraWebLocal.Command
 import HydraWeb.Jobsets.Notifications
 import HydraWeb.Jobsets.NamedPublication
 import HydraWeb.Jobsets.Remote
-import HydraWeb.Jobsets.Scoped
 import HydraPlacementRpc.Grpc
 import HydraNotificationsSQLite.SQLite
 import HydraNotificationsPostgres.Postgres
@@ -27,11 +26,6 @@ import HydraFoundation.Cli
 import HydraFoundation.Distinct
 
 open Lean Hydra.Web Std.Async
-
-private def readOnlyTx (msg : String) (read : String → IO String) :
-    Hydra.Sql.Postgres.Transaction := fun sql ro => do
-  unless ro do throw (IO.userError msg)
-  read sql
 
 namespace HydraWebGateway.NamedPublication
 
@@ -98,6 +92,11 @@ def openConfig (json : Json) (managed : Option Jobsets.RemoteConfig) : IO Receiv
     unless expected.all (fun root => Publication.Managed.permits root request.order) do
       throw (IO.userError "wrong named publication artifact")
     Grpc.client ⟨config.host, config.port.toUInt16, remaining⟩ config.maxBytes request
+  let timedReader := fun (lookup : Expected → Nat → Publication.Query → IO (Option Publication.Entry))
+      (expected : Expected) (remaining : Nat) (query : Publication.Query) => do
+    if remaining == 0 then return .unavailable
+    let deadline := (← IO.monoMsNow) + min remaining config.deadlineMs
+    Publication.reader (lookup expected deadline) (indexedCall (client expected) deadline) query
   let reader : Expected → Nat → Publication.Reader ←
       match config.acknowledgements, config.archive, config.journal with
   | some acks, none, none =>
@@ -114,10 +113,7 @@ def openConfig (json : Json) (managed : Option Jobsets.RemoteConfig) : IO Receiv
     unless validHostPortBytes archive.host archive.port archive.maxBytes do
       throw (IO.userError "invalid named publication archive endpoint")
     let lookup := Archive.lookup ⟨archive.host, archive.port.toUInt16, config.deadlineMs⟩ archive.maxBytes
-    pure fun expected remaining query => do
-      if remaining == 0 then return .unavailable
-      let deadline := (← IO.monoMsNow) + min remaining config.deadlineMs
-      Publication.reader (lookup deadline) (indexedCall (client expected) deadline) query
+    pure (timedReader fun _ => lookup)
   | none, none, some journal =>
     let some remote := managed | throw (IO.userError "publication journal requires managedWarmQueue")
     let .postgres (some psql) _ _ := remote.registry
@@ -128,13 +124,11 @@ def openConfig (json : Json) (managed : Option Jobsets.RemoteConfig) : IO Receiv
     service.validate
     pure fun expected remaining query => do
       let some root := expected | return .unavailable
-      if remaining == 0 then return .unavailable
-      let deadline := (← IO.monoMsNow) + min remaining config.deadlineMs
-      let shared : Postgres.Journal :=
-        ⟨readOnlyTx "publication journal requires a read-only query" (service.readUntil deadline),
-          journal.identity⟩
-      Publication.reader (shared.lookup journal.directory root)
-        (indexedCall (client expected) deadline) query
+      timedReader (fun _ deadline =>
+        let shared : Postgres.Journal :=
+          ⟨Hydra.Sql.Postgres.readOnlyTx "publication journal requires a read-only query"
+            (service.readUntil deadline), journal.identity⟩
+        shared.lookup journal.directory root) expected remaining query
   | _, _, _ => throw (IO.userError "choose exactly one named publication source")
   return ⟨config.receiver, config.deadlineMs, reader, config.journal.map (·.directory)⟩
 
@@ -146,7 +140,7 @@ open Hydra Hydra.Controller Hydra.Completion Hydra.Web.Jobsets
 open Hydra.Controller.DurableQueue
 open Hydra.Controller.NamedEvaluationMaterialization.Postgres
 open Hydra.Controller.NamedRealizationConsumer.Postgres
-open Hydra.Sql.Postgres (ServiceTarget Transaction)
+open Hydra.Sql.Postgres (ServiceTarget Transaction readOnlyTx)
 
 abbrev Config := ScheduledConfig.Config
 
@@ -190,10 +184,18 @@ private def selected (reader : ScheduledObservation.Reader) (key : Key) :
   let offer ← Early.validateOffer r.config reader.rule item
   return (item, ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩)
 
+private def readNamedResult (handle : Agent.NativeResult.Dispatch) (bytes : ByteArray) :
+    Option (Agent.NativeResult.Receipt handle .named) :=
+  Agent.NativeResult.read handle bytes .named
+
+private def enrollPlacement (placement : EvaluationEnrollment.Placement) (service : DurableService) :
+    DurableService :=
+  service.withField "evaluationPlacement" (toJson placement) fun json =>
+    discard (EvaluationEnrollment.Schedule.decode json)
+
 private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (placement : EvaluationEnrollment.Placement) : NamedQueue.Gateway where
-  enroll service := service.withField "evaluationPlacement" (toJson placement) fun json =>
-    discard (EvaluationEnrollment.Schedule.decode json)
+  enroll := enrollPlacement placement
   evaluation := evaluation reader lookup
   progress key := do
     let (item, call) ← selected reader key
@@ -203,7 +205,7 @@ private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
     let (item, call) ← selected reader q.key
     unless item.origin.name == q.selection.name && item.origin.selection == q.selection.output do
       throw (IO.userError "changed scheduled output")
-    let some receipt ← ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)
+    let some receipt ← ManagedObservation.readResult readNamedResult
         reader.results item call q.assignment | return none
     return NamedResult.recorded q (ManagedObservation.dispatch call q.assignment) receipt.result.evidence none
 
@@ -273,7 +275,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
   let (drv, outputs) ← IO.ofExcept (citation run g item)
   -- Keep the original item for enrollment and receipt recovery. Only the
   -- accounting projection substitutes the cited report's work evidence.
-  let ⟨o, result⟩ ← ManagedObservation.readPlacementResult (fun h b => Agent.NativeResult.read h b .named)
+  let ⟨o, result⟩ ← ManagedObservation.readPlacementResult readNamedResult
     (d.writer · true) d.config link.route.history link.route.scope link.rule item key
   let projected := {item with evidence := WorkEvidence.encode drv outputs}
   let refused := (Array.ofFn o.views).any (·.receipt == some (.recorded .rejected))
@@ -331,7 +333,7 @@ private def observe (reader : ScheduledObservation.Reader) (lookup : Lookup)
   let (drv, outputs) ← OptionT.lift <| IO.ofExcept (citation run g item)
   guard (drv == q.derivationPath && outputs == q.outputs &&
     intent = {item with evidence := WorkEvidence.encode drv outputs})
-  let original ← OptionT.mk <| ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)
+  let original ← OptionT.mk <| ManagedObservation.readResult readNamedResult
     reader.results item call q.assignment
   guard (original.result.evidence == result.evidence)
   let query ← OptionT.lift <| IO.ofExcept (NamedDelivery.Publication.Managed.query
@@ -401,10 +403,7 @@ def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRout
         ⟨⟨readOnly e.source, readOnly e.ledger, e.config⟩, ⟨readOnly d.ledger, readOnly d.ledger, d.config⟩,
           ⟨c.wireHistory, c.scope⟩, c.rule⟩
       ScheduledObservation.verifyGroup link
-      let enroll := fun (service : DurableService) =>
-        service.withField "evaluationPlacement" (toJson c.evaluationPlacement) fun json =>
-          discard (EvaluationEnrollment.Schedule.decode json)
-      return ← openScheduledGatewayFor jobs remote registry enroll
+      return ← openScheduledGatewayFor jobs remote registry (enrollPlacement c.evaluationPlacement)
         (groupedQueue link registry.lookup c.evaluationPlacement authority target publication)
     let #[worker] := c.rule.placements | throw (IO.userError "expected one managed placement")
     let reader : ScheduledObservation.Reader := ⟨e, d, authority, c.evaluationPlacement.claimant,
@@ -436,10 +435,9 @@ def parseManagedSuccessor (fields : Hydra.Config.JsonObj) :
       else match peer.getObj? with
       | .error err => .fail err
       | .ok options =>
-        let allowed := #["authority", "host", "port", "maxConcurrent",
-          "deadlineMs", "reportReconstructionBytes"]
-        let fieldCheck := options.foldl (init := .ok ()) fun acc k _ =>
-          if allowed.contains k then acc else acc *> .fail "unexpected managedSuccessor field"
+        let fieldCheck := Hydra.Config.checkFields options
+          #["authority", "host", "port", "maxConcurrent", "deadlineMs", "reportReconstructionBytes"]
+          (fun _ => "unexpected managedSuccessor field")
         let authCheck := (Hydra.Config.field (α := String) options "authority").andThen fun authority =>
           Hydra.Config.Validate.ofExcept (Evaluator.JournalAuthority.parse authority)
         (fieldCheck *> authCheck).map some
@@ -450,30 +448,29 @@ def journalBackedPub (pub : Option Json) : Bool :=
 
 def Member.read (json : Json) : IO Member := do
   let (project, jobset, remote, queueJson, namedPub, grouped, successor) ←
-    IO.ofExcept <| Hydra.Config.decodeObj json fun top =>
-      let topCheck := top.foldl (init := .ok ()) fun acc key _ =>
-        if ["project", "jobset", "remote", "groupedManaged", "reserveWhileCold",
-            "managedSuccessor"].contains key then acc
-        else acc *> .fail "unexpected managed jobset route field"
-      let reserveCheck := Hydra.Config.fieldD top "reserveWhileCold" false
-      let remoteCheck := Hydra.Config.fieldWith top "remote" fun value =>
-        match value.getObj? with
-        | .error err => .fail err
-        | .ok fields =>
-          let remoteAllowed := fields.foldl (init := .ok ()) fun acc key _ =>
-            if ["registry", "profiles", "evaluator", "managedWarmQueue",
-                "namedPublication", "reportReconstructionBytes"].contains key then acc
-            else acc *> .fail "expected one exclusive managed PostgreSQL route per jobset"
-          (fun r q => (r, q, fields.get? "namedPublication")) <$>
-            (remoteAllowed *> Hydra.Config.Validate.ofExcept (fromJson? (α := RemoteConfig) value)) <*>
-            Hydra.Config.field (α := Json) fields "managedWarmQueue"
-      topCheck *> reserveCheck *>
-        ((fun p j (r, q, np) g s => (p, j, r, q, np, g, s)) <$>
-          Hydra.Config.field top "project" <*>
-          Hydra.Config.field top "jobset" <*>
-          remoteCheck <*>
-          Hydra.Config.fieldD top "groupedManaged" false <*>
-          parseManagedSuccessor top)
+    IO.ofExcept <| Hydra.Config.decodeStrictObj json
+      #["project", "jobset", "remote", "groupedManaged", "reserveWhileCold", "managedSuccessor"]
+      (fun top =>
+        let reserveCheck := Hydra.Config.fieldD top "reserveWhileCold" false
+        let remoteCheck := Hydra.Config.fieldWith top "remote" fun value =>
+          match value.getObj? with
+          | .error err => .fail err
+          | .ok fields =>
+            let remoteAllowed := Hydra.Config.checkFields fields
+              #["registry", "profiles", "evaluator", "managedWarmQueue",
+                "namedPublication", "reportReconstructionBytes"]
+              (fun _ => "expected one exclusive managed PostgreSQL route per jobset")
+            (fun r q => (r, q, fields.get? "namedPublication")) <$>
+              (remoteAllowed *> Hydra.Config.Validate.ofExcept (fromJson? (α := RemoteConfig) value)) <*>
+              Hydra.Config.field (α := Json) fields "managedWarmQueue"
+        reserveCheck *>
+          ((fun p j (r, q, np) g s => (p, j, r, q, np, g, s)) <$>
+            Hydra.Config.field top "project" <*>
+            Hydra.Config.field top "jobset" <*>
+            remoteCheck <*>
+            Hydra.Config.fieldD top "groupedManaged" false <*>
+            parseManagedSuccessor top))
+      (fun _ => "unexpected managed jobset route field")
   let (config, holds) ← readQueue queueJson
   if grouped then
     let pubOk := journalBackedPub namedPub
@@ -600,10 +597,10 @@ private def readConfig (config : Json) : IO Gateway := do
       unless options.toList.all (fun (k, _) => k == "managedWarmQueues" || k == "readinessBudgetMs") &&
           !hasExclusiveConflict && !hasLocalBuildLogs do
         throw (IO.userError "managedWarmQueues requires exclusive scheduler control and per-jobset routes")
-      let (budget, jobsets) ← IO.ofExcept <| Hydra.Config.decodeObj config fun top =>
-        (fun b j => (b, j)) <$>
+      let (budget, jobsets) ← IO.ofExcept <| Hydra.Config.Validate.toExceptString <|
+        Prod.mk <$>
           Hydra.Config.fieldD options "readinessBudgetMs" 300 <*>
-          Hydra.Config.field (α := Array Jobsets.Jobset) top "jobsets"
+          Hydra.Config.field (α := Array Jobsets.Jobset) fields "jobsets"
       let members ← (← IO.ofExcept routes.getArr?).mapM HydraWebGateway.ManagedWarm.Member.read
       let group ← HydraWebGateway.ManagedWarm.openPortfolio jobsets members
       return .portfolio group (← Http.Routes.create group.members budget)
@@ -621,7 +618,8 @@ private def readConfig (config : Json) : IO Gateway := do
   if let some route := remote then
     if hasLocalBuildLogs then
       throw (IO.userError "localBuildLogs requires a local gateway without remote")
-    let jobsets ← IO.ofExcept <| Hydra.Config.decodeObj config (Hydra.Config.field (α := Array Jobsets.Jobset) · "jobsets")
+    let jobsets ← IO.ofExcept <| Hydra.Config.Validate.toExceptString <|
+      Hydra.Config.field (α := Array Jobsets.Jobset) fields "jobsets"
     if let some value := remoteObj?.bind (·.get? "managedWarmQueue") then
       unless !hasExclusiveConflict && route.namedQueue.isNone do
         throw (IO.userError "managedWarmQueue requires exclusive scheduler control")

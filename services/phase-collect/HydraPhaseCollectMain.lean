@@ -40,13 +40,20 @@ private structure Population where
   systemctl : Option System.FilePath
   deriving FromJson
 
+private def decodePin {α : Type} [FromJson α] (fields : Hydra.Config.JsonObj)
+    (allowed : Array String) (label : String) : Hydra.Config.Validate String (Option α) :=
+  match fields.get? "pin" with
+  | none => .ok none
+  | some value =>
+    some <$> (Hydra.Config.onlyFieldsJson value allowed (fun key => s!"unexpected {label} pin field {key}") *>
+      Hydra.Config.Validate.ofExcept (fromJson? value))
+
 private def openSampler (file : String) (allowMemoryOnly : Bool := false) : IO (IO Baseline.Pair) := do
-  let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  let fields ← IO.ofExcept raw.getObj?
-  for (key, _) in fields do
-    unless ["worker", "unit", "intervalMs", "systemctl", "pin"].contains key do
-      throw (IO.userError s!"unexpected population field {key}")
-  let config : Population ← IO.ofExcept (fromJson? raw)
+  let (config, pin?) ← Hydra.Cli.readJsonWith file fun raw =>
+    Hydra.Config.decodeStrictObj raw #["worker", "unit", "intervalMs", "systemctl", "pin"]
+      (formatKey := fun key => s!"unexpected population field {key}") fun fields =>
+        (·, ·) <$> Hydra.Config.Validate.ofExcept (fromJson? (α := Population) raw) <*>
+          decodePin (α := SystemdBaseline.Pin) fields #["stat", "expected"] "population"
   unless config.intervalMs > 0 && config.intervalMs < UInt32.size do
     throw (IO.userError "configure a positive 32-bit intervalMs")
   let systemctl ← manager config.systemctl
@@ -55,11 +62,7 @@ private def openSampler (file : String) (allowMemoryOnly : Bool := false) : IO (
       !config.unit.any (fun c => ['\x00', '/', '*', '?', '['].contains c) do
     throw (IO.userError "configure a worker, one exact systemd unit and an absolute manager path")
   let interval := config.intervalMs.toUInt32
-  if let some value := fields.get? "pin" then
-    for (key, _) in ← IO.ofExcept value.getObj? do
-      unless ["stat", "expected"].contains key do
-        throw (IO.userError s!"unexpected population pin field {key}")
-    let pin : SystemdBaseline.Pin ← IO.ofExcept (fromJson? value)
+  if let some pin := pin? then
     unless pin.stat.isAbsolute && !pin.stat.toString.contains '\x00' &&
         pin.expected.worker == config.worker do
       throw (IO.userError "configure an absolute stat and a matching worker for the pinned meter")
@@ -77,25 +80,20 @@ private def baseline (file : String) (allowMemoryOnly : Bool := false) : IO UInt
   return 0
 
 private def serveBaseline (file address : String) : IO UInt32 := do
-  let [host, port] := address.splitOn ":" | throw (IO.userError "expected IPv4:PORT")
-  let some number := port.toNat? | throw (IO.userError "expected a decimal port")
-  unless (Std.Net.IPv4Addr.ofString host).isSome && 0 < number && number < 65536 do
+  if address.startsWith "[" then throw (IO.userError "expected IPv4:PORT")
+  let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort address)
+  unless (Std.Net.IPv4Addr.ofString host).isSome do
     throw (IO.userError "expected numeric IPv4 address and port in 1 through 65535")
   let sample ← openSampler file
-  Baseline.Producer.withLatest sample 1000 (Baseline.Grpc.serve host number.toUInt16)
+  Baseline.Producer.withLatest sample 1000 (Baseline.Grpc.serve host port)
   return 0
 
 private def run (file : String) (recording : Bool) : IO UInt32 := do
-  let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  let config : Config ← IO.ofExcept (fromJson? raw)
-  let rawFields ← IO.ofExcept raw.getObj?
-  let pin ← if let some value := rawFields.get? "pin" then do
-    unless recording do throw (IO.userError "a realization pin requires --recording")
-    for (key, _) in ← IO.ofExcept value.getObj? do
-      unless ["stat", "invocation", "scope", "launchUsec"].contains key do
-        throw (IO.userError s!"unexpected realization pin field {key}")
-    pure (some (← IO.ofExcept (fromJson? (α := Pin) value)))
-  else pure none
+  let (config, pin) ← Hydra.Cli.readJsonWith file fun raw =>
+    Hydra.Config.decodeObj raw fun fields =>
+      (·, ·) <$> Hydra.Config.Validate.ofExcept (fromJson? (α := Config) raw) <*>
+        if fields.contains "pin" && !recording then .fail "a realization pin requires --recording"
+        else decodePin (α := Pin) fields #["stat", "invocation", "scope", "launchUsec"] "realization"
   unless config.intervalMs > 0 && config.intervalMs < UInt32.size && config.intervals > 0 do
     throw (IO.userError "configure positive telemetry intervals and a 32-bit intervalMs")
   let systemctl ← manager config.systemctl

@@ -1,7 +1,7 @@
 module
-public import HydraWeb.Jobsets.SharedResult
-public import HydraWeb.Jobsets.Verdict
-public import HydraWeb.Jobsets.Scoped
+public import HydraWeb.Jobsets.Publication
+public import HydraWeb.Jobsets.DurableEvaluator
+public import HydraWeb.Jobsets.Remote
 public import HydraWebGatewayLaws.Jobsets.Remote
 public import HydraEvaluationLaws.Execution.SharedAdmission
 public import HydraWebLocalLaws.Jobsets
@@ -13,11 +13,9 @@ import all HydraAuthority.WorkerExecution
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraDirect.JobsetDispatch
 import all HydraJobsetApi.Service.Types
-import all HydraWeb.Jobsets.Remote.Execution
-import all HydraWeb.Jobsets.Scoped
-import all HydraWeb.Jobsets.SelectedPublication
-import all HydraWeb.Jobsets.SharedResult
-import all HydraWeb.Jobsets.Verdict
+import all HydraWeb.Jobsets.Remote
+import all HydraWeb.Jobsets.Publication
+import all HydraWeb.Jobsets.DurableEvaluator
 import all HydraWebGatewayLaws.Jobsets.Remote
 
 /-! Calls made by the shared gateway when recording a checked realization,

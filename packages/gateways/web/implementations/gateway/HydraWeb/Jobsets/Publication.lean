@@ -1,18 +1,48 @@
 module
 
-import HydraDeliveryNix.ManagedPublication
 public import HydraWebLocal.Jobsets
+public import HydraNixApi.Report
 public import HydraDelivery.PublicationDispatch
 public import HydraDeliveryNix.RetainedPublication.Nix
 public import HydraAdmission.SharedRealization
 public import HydraCompletionSQLite.Evidence
+import HydraDeliveryNix.ManagedPublication
 import HydraDelivery.ManagedPublication
 import HydraStore.VerifiedTransfer
+import HydraFoundation.Distinct
 
-/-! The SQLite jobset gateway can require a verified receiving closure and
-persist its retention reference with the success decision. -/
+/-! Publication destinations, joint selection reads, and shared-result
+completion receipts for SQLite jobset gateways. -/
 
-namespace Hydra.Web.Jobsets.Publication
+namespace Hydra.Web.Jobsets.PublicationReads
+
+open Hydra.Jobset Hydra.Evaluator
+
+/-- Check each displayed realization path for this job against the same
+terminal bundle. A missing path or a reported path alone cannot pass. -/
+public def matchesBundle (name : List String) (job : Iets.Job)
+    (terminal : String → Option String) (builds : Array Build) : Bool :=
+  (builds.toList.filter (·.selection.name == name)).all fun b =>
+    b.derivationPath == job.drvPath &&
+    b.outputPath == terminal b.selection.output &&
+    b.outputPath.any (OutputPath.agrees job.outputs b.selection.output)
+
+end Hydra.Web.Jobsets.PublicationReads
+
+namespace Hydra.Web.Jobsets
+
+open Hydra.Jobset Hydra.Evaluator
+
+/-- Historical completion and any local activity determine build status
+independently of current availability. -/
+public def directStatus (history : Hydra.Completion.Observation) (active : Bool) : Status :=
+  match history with
+  | .terminal .succeeded => .succeeded
+  | .terminal .failed => .failed
+  | .terminal .cancelled => .cancelled
+  | _ => if active then .running else .pending
+
+namespace Publication
 
 open Lean Hydra.Completion Hydra.Controller
 open Hydra.Store
@@ -270,4 +300,254 @@ public def Gateway.read (gateway : Gateway) (key : Key) :
     IO (Completion.Observation × Option (Hydra.Jobset.Publication × Option String)) :=
   gateway.destination.read gateway.completion.history.read key
 
-end Hydra.Web.Jobsets.Publication
+/-! Joint publication reads for the reserved SQLite gateway. The trigger
+registry supplies the attempt's original selections and the immutable
+report-to-request association. The completion ledger supplies the winner.
+Only the receiving registry can attest to current retention. -/
+
+/-- One selection recovered from the attempt's registration. Local evidence
+can rule out a path but cannot replace the destination observation. -/
+public structure Request where
+  key : Key
+  work : PublicationDispatch.Description
+  outputs : Array (String × Option String)
+  active : Bool := false
+  cached : Option (Except String Realized) := none
+
+public abbrev EvidencedPool := SharedRealization.Pool
+  (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)
+
+private def Request.selection (request : Request) : Selection :=
+  ⟨request.work.name, request.work.output⟩
+
+private def Request.history (request : Request) (destination : String)
+    (status : Observation) : Build :=
+  let publication := match status with
+    | .terminal .succeeded => some (⟨destination, false,
+        some "Cannot confirm retention of all selected outputs"⟩ : Hydra.Jobset.Publication)
+    | _ => none
+  { selection := request.selection, status := directStatus status request.active
+    derivationPath := request.work.derivationPath, publication
+    worker := (request.cached.bind Except.toOption).bind (·.worker)
+    message := request.cached.bind fun value => match value with
+      | .error cause => some cause
+      | .ok _ => none }
+
+-- Keep one citation for each segmented job name. Require agreement with
+-- every request, including its ordinal, origin and any literal restriction.
+private def consistent (requests : Array Request) : Bool := Id.run do
+  let mut jobs : Std.HashMap (List String) Request := {}
+  let mut selections : Std.HashSet (List String × String) := {}
+  for r in requests do
+    let key := (r.work.name, r.work.output)
+    if selections.contains key then return false
+    selections := selections.insert key
+    unless r.outputs.filter (·.1 == r.work.output) == #[(r.work.output, r.work.reportedPath)] do
+      return false
+    match jobs[r.work.name]? with
+    | none => jobs := jobs.insert r.work.name r
+    | some other =>
+      unless r.work.origin == other.work.origin && r.work.ordinal == other.work.ordinal &&
+          r.work.derivationPath == other.work.derivationPath && r.outputs == other.outputs do
+        return false
+  return true
+
+private def matchesCapture (requests : Array Request) (roots : Array PublicationEvidence.Artifact)
+    (builds : Array Build) : Bool :=
+  let paths := Std.HashMap.ofArray ((requests.zip roots).map fun (r, root) =>
+    ((r.work.name, r.work.output), root.path))
+  let jobs := Std.HashMap.ofArray (requests.map fun r =>
+    (r.work.name, (⟨r.work.derivationPath, r.outputs⟩ : Iets.Job)))
+  jobs.toArray.all fun (name, job) =>
+    PublicationReads.matchesBundle name job (fun output => paths[(name, output)]?) builds
+
+/-- The names are bound by the winning grants, in the same order as the
+retention handles and the capture roots. This destination mapping does not
+establish that one Nix build at the origin produced all the outputs. -/
+public def display (destination : String) (requests : Array Request) (history : Array Build)
+    (receipt : PublicationEvidence.Receipt) : Option (Array Build) :=
+  let builds := Array.zipWith (fun build root => { build with
+    outputPath := some root.path
+    publication := some ⟨destination, true, none⟩ }) history receipt.roots
+  if receipt.roots.size = requests.size ∧ history.size = requests.size ∧
+      receipt.scope.destination = destination ∧ consistent requests = true ∧
+      ((requests.zip builds).all fun (request, build) =>
+        request.selection == build.selection && build.status == .succeeded &&
+          (request.cached.bind Except.toOption).all (fun r => some r.path == build.outputPath)) = true ∧
+      matchesCapture requests receipt.roots builds = true then some builds
+  else none
+
+/-- Check every reported path against one mapping for each segmented job
+name, including overlaps on outputs that were not selected for transfer. -/
+public def compatiblePaths (paths : Array ((List String × String) × String)) : Bool :=
+  let all := Std.HashMap.ofArray paths
+  paths.all fun (name, path) => all[name]? == some path
+
+private def Destination.captureWinners (destination : Destination) (pool : EvidencedPool)
+    (rows : Array (Request × Evidenced.Observation ByteArray)) :
+    IO (Option PublicationEvidence.Receipt) := do
+  let mut references := #[]
+  let mut grants := #[]
+  for (request, status) in rows do
+    let .terminal (.succeeded reference) := status | return none
+    let some winner ← pool.terminalDispatch request.key request.work.encode | return none
+    unless request.work.matches winner.descriptor do return none
+    references := references.push (request.key, reference)
+    grants := grants.push (request, winner)
+  let some (capture, origins) ← destination.captureSelectedOrigins references | return none
+  unless grants.size == capture.roots.size && grants.size == origins.size do return none
+  let mut paths := #[]
+  for (request, winner) in grants, root in capture.roots, origin in origins do
+    -- A legacy binding still contributes its selected receiving path.
+    let name := request.work.name
+    paths := paths.push ((name, request.work.output), root.path)
+    if let some source := origin then
+      unless source.supports request.key winner request.work.output root do return none
+      for (output, path) in source.outputs do
+        paths := paths.push ((name, output), path)
+  return if compatiblePaths paths then some capture else none
+
+/-- Read the historical decision of each registered request. Only disclose
+paths when the entire original inventory has winning grants for those reports
+and a joint receiving observation. Every available build report must agree
+with its winning dispatch, selected artifact and overlapping paths. Legacy
+bindings provide destination evidence only. A failed read cannot change
+historical success. This requires an immutable registration and completion
+history in one protected SQLite authority. In particular, the caller must
+supply the registered key for this attempt. The same descriptor can be
+issued to another invocation. -/
+public def Destination.readSelected (destination : Destination) (pool : EvidencedPool)
+    (selections : Array Selection) (requests : Array Request) : IO (Array Build) := do
+  let rows ← requests.mapM fun request => do return (request, ← pool.read request.key)
+  let history := rows.map fun (request, status) => request.history destination.name status.status
+  unless exactSelections selections history do return history
+  let .ok (some receipt) ← (destination.captureWinners pool rows).toBaseIO | return history
+  return (display destination.name requests history receipt).getD history
+
+end Publication
+
+/-! Commit historical realization evidence with the terminal decision in the
+direct shared mode. The receipt identifies the store that supplied the checked
+result. A current retention check belongs to a publication backend. -/
+
+namespace SharedResult
+
+open Lean Hydra.Completion Hydra.Controller
+open Hydra.Completion.GrantRecovery (Dispatch)
+
+public abbrev Pool := SharedRealization.Pool (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)
+public abbrev Lease := SharedRealization.Lease (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)
+
+private structure Binding where
+  request : UInt64
+  generation : UInt64
+  operation : UInt64
+  claimant : UInt64
+  assignment : Authorized.Assignment
+  descriptor : String
+  deriving DecidableEq, FromJson, ToJson
+
+private def Binding.forDispatch (key : Key) (dispatch : Dispatch UInt64 UInt64 String) : Binding :=
+  ⟨key.request, key.generation, dispatch.operation, dispatch.claimant, dispatch.assignment, dispatch.descriptor⟩
+
+private structure Receipt where
+  binding : Binding
+  workerStore : String
+  outputPath : String
+  worker : Option String
+  deriving FromJson, ToJson
+
+private def Receipt.read (key : Key) (dispatch : Dispatch UInt64 UInt64 String) (bytes : ByteArray) :
+    Option Realized := do
+  let raw ← String.fromUTF8? bytes
+  let receipt : Receipt ← (Json.parse raw >>= fromJson?).toOption
+  guard (receipt.binding == Binding.forDispatch key dispatch)
+  return ⟨receipt.outputPath, receipt.worker⟩
+
+/-- Only the union of advertised systems affects a pre-launch refusal.
+Worker order, duplicate advertisements, capacities and placement can vary. -/
+public def support (workers : Array JobsetDispatch.Worker) : List String :=
+  ((workers.toList.flatMap fun w => w.systems.toList).distinct).mergeSort (· ≤ ·)
+
+private structure Policy where
+  directSharedEvidence : Nat
+  originStore : String
+  storeDir : String
+  supportedSystems : Option (List String)
+  deriving DecidableEq, FromJson, ToJson
+
+private def decodeJsonBytes [FromJson α] (bytes : ByteArray) : Option α := do
+  let text ← String.fromUTF8? bytes
+  (Json.parse text >>= fromJson?).toOption
+
+private def Policy.read (bytes : ByteArray) : Option Policy :=
+  decodeJsonBytes bytes
+
+/-- Pin the refusal policy together with the original store selection.
+No pool and a configured pool have distinct encodings. Version one omitted
+support and cannot authorize new decisions under this policy. -/
+public def binding (config : Config) : Except String ByteArray := do
+  let policy : Policy := ⟨2, config.tools.store, config.tools.storeDir.toString, config.workers.map support⟩
+  let bytes := (toJson policy).compress.toUTF8
+  unless Policy.read bytes = some policy do throw "invalid direct shared policy encoding"
+  return bytes
+
+private structure ReservedPolicy where
+  reservedPublication : Nat
+  destination : String
+  direct : String
+  deriving FromJson, ToJson
+
+public def ReservedPolicy.read (bytes : ByteArray) : Option (Nat × ByteArray × ByteArray) := do
+  let policy : ReservedPolicy ← decodeJsonBytes bytes
+  return (policy.reservedPublication, policy.destination.toUTF8, policy.direct.toUTF8)
+
+/-- Incorporate the exact destination and the same direct refusal policy as a
+shared result. Legacy destination bytes alone do not specify that policy. -/
+public def reservedBinding (config : Config) (destination : ByteArray) : Except String ByteArray := do
+  let direct ← binding config
+  let some target := String.fromUTF8? destination | throw "invalid publication destination encoding"
+  let some source := String.fromUTF8? direct | throw "invalid direct shared policy encoding"
+  let policy : ReservedPolicy := ⟨1, target, source⟩
+  let bytes := (toJson policy).compress.toUTF8
+  unless ReservedPolicy.read bytes = some (1, destination, direct) do
+    throw "invalid reserved publication policy encoding"
+  return bytes
+
+/-- Commit the selected path and actual worker scope from a checked result
+together with the terminal success of this exact held grant. -/
+public def complete (lease : Lease) (origin : String) (ordinal : Nat) (admission : Admission)
+    (observed : ObservedRealization admission) : IO Bool := do
+  let expected := Publication.describe origin ordinal admission
+  unless expected.encode == lease.dispatch.descriptor do
+    throw (IO.userError "the realized result belongs to different reserved work")
+  let receipt : Receipt := ⟨Binding.forDispatch lease.key lease.dispatch, observed.bundle.client.store,
+    observed.result.path, observed.result.worker⟩
+  lease.complete (.succeeded (toJson receipt).compress.toUTF8)
+
+/-- Read historical status and its original worker and output observation.
+Replay requires the exact winning grant and receipt binding. -/
+public def observe (pool : Pool) (key : Key) (expected : PublicationDispatch.Description) :
+    IO (Observation × Option Realized) := do
+  let history ← pool.read key
+  let status := history.status
+  let .terminal (.succeeded receipt) := history | return (status, none)
+  let some dispatch ← pool.terminalDispatch key expected.encode | return (status, none)
+  return (status, Receipt.read key dispatch receipt)
+
+/-- Reconcile a lost terminal or release reply from the exact committed
+decision. An ongoing call without its terminal receipt supplies no evidence
+for releasing a held slot. -/
+public def recover (pool : Pool) (key : Key) (expected : PublicationDispatch.Description) : IO Bool :=
+  pool.recoverCompleted key expected.encode fun dispatch => do
+    let some winner ← pool.terminalDispatch key expected.encode | return none
+    unless winner == dispatch do return none
+    match ← pool.read key with
+    | .terminal (.succeeded receipt) =>
+      return if (Receipt.read key dispatch receipt).isSome then some (.succeeded receipt) else none
+    | .terminal .failed => return some .failed
+    | _ => return none
+
+end SharedResult
+
+end Hydra.Web.Jobsets

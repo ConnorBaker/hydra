@@ -429,7 +429,7 @@ The deployment supplies that order and protects each history on restart. -/
 
 namespace Backend
 
-open Filter Hydra.Controller.Notifications Recovery Hydra.Semantics
+open Filter Hydra.Controller.Notifications _root_.Hydra.Web.Jobsets.BuildNotifications.Subscription.Recovery Hydra.Semantics
 open BuildDecisions JournalJson
 open BuildDecisions.V1 (outboxScope inboxScope)
 open scoped Hydra.Controller.Notifications.OccurrenceJson
@@ -842,7 +842,7 @@ namespace Interleaving
 open Hydra.Controller.Notifications BuildDecisions JournalJson Hydra.Semantics
 open BuildDecisions.V1 (outboxScope inboxScope)
 open scoped Hydra.Controller.Notifications.OccurrenceJson
-open Backend Recovery Hydra.BackendSubstitution.Refinement
+open Backend _root_.Hydra.Web.Jobsets.BuildNotifications.Subscription.Recovery Hydra.BackendSubstitution.Refinement
 open Hydra.WP
 
 local notation "History" => State (Event × Subscriber) Subscriber Payload Row
@@ -1098,7 +1098,7 @@ namespace Retry
 open Hydra.Controller.Notifications BuildDecisions JournalJson
 open BuildDecisions.V1 (outboxScope inboxScope)
 open scoped Hydra.Controller.Notifications.OccurrenceJson
-open Backend Recovery Interleaving Hydra.Semantics
+open Backend _root_.Hydra.Web.Jobsets.BuildNotifications.Subscription.Recovery Interleaving Hydra.Semantics
 open Hydra.WP
 
 local notation "Between" => Relation.ReflTransGen Commit

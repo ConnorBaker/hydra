@@ -2,11 +2,11 @@ module
 
 public import HydraPlacement.Snapshot
 public import HydraWebLocal.Jobsets
-public import HydraWeb.Jobsets.Gateway
+public import HydraWeb.Jobsets.Durable
 public import HydraDirect.JobsetDispatch
 public import HydraFoundationProof.WP
 public import HydraWebLocalLaws.Jobsets
-import all HydraWeb.Jobsets.Gateway
+import all HydraWeb.Jobsets.Durable
 import all HydraWebLocal.Jobsets
 import all HydraDirect.JobsetDispatch
 

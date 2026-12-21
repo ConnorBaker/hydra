@@ -1,32 +1,234 @@
 module
 
+public import HydraJobsetApi.Service
+public import HydraWorkerRpc.Grpc.Activities
 public import HydraWorkerRpc.Grpc.RouteCheck
 public import HydraWorkerRpc.NamedObservation
+public import HydraWorker.LaunchDescriptor.NamedCapacity
+public import HydraWorkerRpc.WorkerDispatch.Grpc
+public import HydraNixApi.DerivationEvidence
+public import HydraPlanning.Planning.Baseline.Json
+public import HydraElasticity.WarmPool.Pressure
+public import HydraElasticityFiles.WarmPool.Pressure
+public import HydraQueue.NamedRealizationConsumer.Route
+public import HydraQueue.DurableQueue.RequestRange
+public import HydraQueue.DurableQueue.EnrollmentPlacements
+public import HydraQueueSQLite.DurableQueue.Capacity
+public import HydraQueueSQLite.DurableQueue.Identity
+public import HydraQueueSQLite.DurableQueue.ProposalFile
+public import HydraQueueSQLite.NamedRealizationConsumer
 public import HydraWorkerRecoverySQLite.Recovery
 public import HydraWorkerRecoverySQLite.Recovery.DirectObservation
 public import HydraWorkerRecoverySQLite.ReservationScope
 public import HydraCompletionSQLite.ResourceReserved
-public import HydraQueue.DurableQueue.RequestRange
-public import HydraQueueSQLite.DurableQueue.Capacity
-public import HydraQueueSQLite.DurableQueue.Identity
 public import HydraAdmission.EvaluationEnrollment
 public import HydraAdmission.EvaluationEnrollment.Selection
 public import HydraAdmissionSQLite.GrantProposalJournal
 public import HydraRegistryRealizationApi.RealizationRegistration
+public import HydraRegistryStorage.RealizationRegistration
 public import HydraRegistrySQLite.RealizationRegistration
+public import HydraSqlApi.Batch
+public import HydraSqlSQLite.Client
 public import HydraWeb.Jobsets.Durable
 public import HydraWeb.Jobsets.SQLiteMode
-public import HydraWeb.Jobsets.NamedResult
-public import HydraWeb.Jobsets.RouteLoad
-public import HydraQueueSQLite.NamedRealizationConsumer
+public import HydraWeb.Jobsets.CatalogSql
 public import HydraTransport.Grpc
-import HydraSqlApi.Batch
+public import Std.Time
 import HydraFoundation.Config
 
-/-! In scheduled mode the gateway registers a trigger, reads the original
-attributed evaluator journal and observes realization decisions. The queue
-consumers alone initiate evaluation, register positive reports and execute
-charged work. A launch claim records possible execution, never success. -/
+/-! Read-only result observation, route load monitoring, scheduled queue
+coordination, and descending SQLite catalog reads for scheduled jobsets. -/
+
+section
+@[expose] public section
+
+namespace Hydra.Web.Jobsets.NamedResult
+
+open Hydra.Jobset Hydra.Agent Hydra.Agent.Control Hydra.Completion
+
+open Hydra.Controller.WorkerDispatch
+
+/-- The checked citation plus the successful assignment of this generation. -/
+structure Query where
+  /-- The realization request and generation registered for this selection. -/
+  key : Key
+  /-- The assignment that won the successful terminal decision. -/
+  assignment : Authorized.Assignment
+  /-- The segmented job name and output selected for this invocation. -/
+  selection : Selection
+  /-- The derivation in the cited evaluator report. -/
+  derivationPath : String
+  /-- The reported output names and any paths known at evaluation time. -/
+  outputs : Array (String × Option String)
+
+/-- Require the unique selected report entry and the exact path restriction
+of the original named grant. A floating entry allows a worker to resolve
+the path within the selected store namespace. -/
+def agrees (q : Query) (h : DispatchHandle) (ev : Evidence) : Bool :=
+  match LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor with
+  | .error _ => false
+  | .ok (_, work) => match work.storeDir with
+    | none => false
+    | some dir =>
+      decide (q.key = h.key) && q.assignment == h.dispatch.assignment &&
+        q.derivationPath == work.derivationPath && q.selection.output == work.outputName &&
+        q.outputs.filter (·.1 == work.outputName) == #[(work.outputName, work.outputPath)] &&
+        ev.derivationPath == work.derivationPath && ev.outputName == work.outputName &&
+        work.outputPath.all (· == ev.outputPath) && work.originStore.isSome && work.targetStore.isSome &&
+        (Evaluator.DerivationEvidence.request dir
+          ⟨ev.derivationPath, #[(ev.outputName, some ev.outputPath)]⟩ ev.outputName).isOk
+
+/-- Evidence from one exact assignment. No retention or live-store claim. -/
+structure Result (q : Query) where
+  /-- The original dispatch supplied to the worker observation. -/
+  handle : DispatchHandle
+  /-- The named result returned by the worker for this dispatch. -/
+  evidence : Evidence
+  /-- The result agrees with the assignment, grant and selected report entry. -/
+  accepted : agrees q handle evidence = true
+  /-- Optional diagnostics for the same dispatch and observed result. -/
+  activities : Option Agent.Grpc.Activities.Rows := none
+  /-- The result came from the protected observation history. -/
+  recorded : Bool := false
+
+/-- A missing observation does not change completion or the cited report. -/
+abbrev Reader := (q : Query) → IO (Option (Result q))
+
+/-- Preserve the successful report and add a worker result only when observed. -/
+def Query.build (q : Query) (result : Option (Result q)) : Build :=
+  let build := Build.scheduled q.selection .succeeded q.derivationPath q.outputs none
+  match result with
+  | none => build
+  | some r => { build with
+      outputPath := some r.evidence.outputPath
+      activities := r.activities
+      worker := some s!"claimant {r.handle.dispatch.claimant}"
+      message := some "Worker-observed result. Current availability and retention are unverified." }
+
+/-- The live probe requires a positive worker observation. -/
+def probe (q : Query) (scope : String) (h : DispatchHandle) (transport : ScopedTransport) :
+    IO (Option (Result q)) := do
+  match ← (transport.send scope h .observe).toIO with
+  | .ok (.observation (some snap)) =>
+    unless snap.replyFitsPhase do return none
+    match snap.localReply with
+    | some (.ok ev) =>
+      if accepted : agrees q h ev = true then return some ⟨h, ev, accepted, none, false⟩
+      else return none
+    | _ => return none
+  | _ => return none
+
+/-- Ask about an already confirmed result without repeating the worker
+control request. A failed read leaves the original observation intact. -/
+def Result.withActivities {q : Query} (r : Result q) (scope : String)
+    (route : Transport.Grpc.Endpoint) (deadline : Nat) : BaseIO (Result q) := do
+  if r.recorded then return r
+  let query := Agent.Grpc.Activities.Query.mk scope r.handle r.evidence
+  let reply ← (Agent.Grpc.Activities.client route deadline query).toBaseIO
+  return match reply with
+    | .ok (some rows) => { r with activities := some rows }
+    | _ => r
+
+/-- The retained path must pass the same citation check as a fresh observation.
+Preserve the trace exactly as disclosed, including absence. -/
+def recorded (q : Query) (h : DispatchHandle) (ev : Evidence)
+    (rows : Option Agent.Grpc.Activities.Rows) : Option (Result q) :=
+  if accepted : agrees q h ev then some ⟨h, ev, accepted, rows, true⟩ else none
+
+end Hydra.Web.Jobsets.NamedResult
+
+namespace Hydra.Web.Jobsets.RouteLoad
+
+open Lean Hydra.Jobset Hydra.Controller Hydra.Controller.Planning Hydra.Controller.WarmPool
+
+/-- Private mapping supplied independently of the collector and its samples. -/
+structure Source where
+  route : NamedRealizationConsumer.Route
+  population : String
+  meter : Baseline.FilePolicy
+  deriving FromJson
+
+/-- The roster and the meter assignments belong to one activated worker ledger. -/
+structure Manifest where
+  history : String
+  scope : String
+  sources : Array Source
+  deriving FromJson
+
+def address (route : NamedRealizationConsumer.Route) :=
+  (route.claimant, route.host, route.port)
+
+def Manifest.validate (manifest : Manifest) (routes : Array NamedRealizationConsumer.Route)
+    (history scope : String) : Except String Unit := do
+  unless manifest.history == history && manifest.scope == scope &&
+      manifest.sources.map (address ·.route) == routes.map address do
+    throw "route loads require the pinned history, scope and ordered scheduler endpoints"
+  for source in manifest.sources do
+    let file := source.meter
+    unless !source.population.trimAscii.isEmpty && file.sample.isAbsolute &&
+        !file.sample.toString.contains '\x00' && Pressure.identified file.expected &&
+        file.maxAgeUsec > 0 && file.persistUsec > 0 do
+      throw "route loads require a public population, absolute path, identified meter and time budgets"
+
+def memory (pair : Baseline.Pair) : Option LoadMemory := do
+  let bytes ← pair.last.memoryBytes
+  match ← pair.meter.scope.memoryBasis with
+  | .charged => return .charged bytes
+  | .physicalFootprint => return .physicalFootprint bytes
+
+/-- CPU is mandatory for this display. A missing gauge remains absent. -/
+def classify (cut : Nat) (policy : Baseline.Policy) (pair : Baseline.Pair) : LoadSample :=
+  let elapsed := pair.last.clockUsec - pair.first.clockUsec
+  let delay := (cut - pair.lastAtMs) * 1000
+  if pair.meter = policy.expected ∧ Pressure.identified pair.meter = true ∧
+      pair.first.incarnation = pair.meter.incarnation ∧ pair.last.incarnation = pair.meter.incarnation ∧
+      pair.first.clockUsec < pair.last.clockUsec ∧ pair.lastAtMs ≤ cut then
+    match pair.first.cpuUsec, pair.last.cpuUsec, Pressure.rate pair with
+    | some a, some b, some rate =>
+      if a ≤ b then
+        if elapsed + delay ≤ policy.maxAgeUsec ∧ delay ≤ policy.persistUsec then
+          .recent pair.lastAtMs elapsed (b - a) rate (memory pair)
+        else .stale pair.lastAtMs
+      else .rejected
+    | _, _, _ => .rejected
+  else .rejected
+
+def row (source : Source) (pair : Option Baseline.Pair) (cut : Option Nat) : RouteLoad :=
+  let policy := source.meter.toPolicy
+  let domain : LoadDomain := match policy.expected.scope.domain with
+    | .process => .process
+    | .ownedProcesses => .ownedProcesses
+    | .resourceGroup => .resourceGroup
+  let sample := match pair, cut with
+    | some p, some t => classify t policy p
+    | _, _ => .unavailable
+  ⟨source.route.claimant, source.population, domain, cut, sample⟩
+
+def project (sources : Array Source) (samples : Array (Option Baseline.Pair)) (cut : Option Nat) :=
+  sources.mapIdx fun i source => row source (samples[i]?.join) cut
+
+def utcMs : IO (Option Nat) := do
+  let .ok stamp ← Std.Time.Timestamp.now.toBaseIO | return none
+  let .ofNat ms := stamp.toMillisecondsSinceUnixEpoch.val | return none
+  return some ms
+
+abbrev Reader := Source → IO (Option Baseline.Pair)
+
+/-- Keep individual read failures local, including missing files. -/
+def sample (read : Reader) (source : Source) : IO (Option Baseline.Pair) := do
+  try read source catch _ => return none
+
+/-- Verify the worker activation after reading the independent samples.
+On lost activation or missing time, publish no measurements for this read. -/
+def observe (sources : Array Source) (read : Reader) (verify : IO Unit)
+    (clock : IO (Option Nat)) : IO (Array RouteLoad) := do
+  let samples ← sources.mapM (sample read)
+  let cut ← try verify; clock catch _ => pure none
+  return project sources samples cut
+
+end Hydra.Web.Jobsets.RouteLoad
+
+end
 
 public section
 
@@ -475,3 +677,236 @@ def openSQLite (sqlite database : System.FilePath) (config : Config)
   return (← openSQLiteWithIdentity sqlite database config registry encode).1
 
 end Hydra.Web.Jobsets.NamedQueue
+
+/-! Read a page of configured registrations and their intents, then consult
+the named ledger for just that page. These are two separate observations.
+Neither reading can authorize or initiate execution. -/
+
+namespace Hydra.Web.Jobsets.NamedCatalog
+
+open Lean Hydra.Controller Hydra.Completion Hydra.Jobset EvaluationEnrollment
+open RealizationHandoff (SelectedIntent)
+
+private structure Enrollment where
+  run : DurableReceipt
+  roster : Array GrantOffer
+  intents : Array (SelectedIntent × Key)
+
+private def Enrollment.key (e : Enrollment) : Key :=
+  ⟨e.run.attempt.invocation, e.run.attempt.number⟩
+
+private def invalid := IO.userError "inconsistent SQLite catalog observation"
+
+-- Use configured scope bytes to select the page before joining intents.
+-- Read one extra invocation to decide whether to issue a continuation.
+private def pageQuery (scopes : Array ByteArray) (before : Option Nat) (limit : Nat) : String :=
+  let values := scopes.mapIdx fun i scope =>
+    s!"({i}, X'{RegistrationSql.encodeHex scope}')"
+  let configured := if values.isEmpty then "SELECT 0, NULL WHERE 0"
+    else "VALUES " ++ String.intercalate "," values.toList
+  let upper := before.elim "" fun n => s!"WHERE invocation < {n}"
+  s!"WITH configured(idx, scope) AS ({configured}), page AS (
+    SELECT idx, invocation, trigger, submission, binding FROM configured
+    CROSS JOIN hydra_jobset_runs INDEXED BY hydra_jobset_runs_scope_order USING (scope)
+    {upper} ORDER BY invocation DESC LIMIT {limit + 1})"
+
+private def runRows := "
+    SELECT idx || '|' || lower(hex(trigger)) || ':' || invocation || ':' ||
+      lower(hex(submission)) || ':' || lower(hex(binding))
+      FROM page ORDER BY invocation DESC;"
+
+private def decodePage (limit : Nat) (rows : List String)
+    (decode : Nat → String → IO α) : IO (Array α × Bool) := do
+  let runs ← (rows.take limit).toArray.mapM fun row => do
+    let [idx, encoded] := row.splitOn "|" | throw invalid
+    let some i := idx.toNat? | throw invalid
+    decode i encoded
+  return (runs, rows.length > limit)
+
+/-- Read configured registrations in descending invocation order, retaining
+the scope index for each receipt decoder. The caller bounds the page size. -/
+private def registryPage (sqlite database : System.FilePath) (scopes : Array ByteArray)
+    (before : Option Nat) (limit : Nat) (decode : Nat → String → IO α) :
+    IO (Array α × Bool) := do
+  let page := pageQuery scopes before limit
+  let text ← Hydra.Sql.readOnlySQLite sqlite database s!"
+    BEGIN;
+    SELECT NOT EXISTS (SELECT 1 FROM hydra_jobset_allocation);
+    {page}
+    {runRows}
+    COMMIT;"
+  let "1" :: rows := text.splitOn "\n" | throw invalid
+  decodePage limit rows decode
+
+/-- Read the configured page and its original intents in one snapshot.
+Check the ledger pin before decoding any registration. The caller bounds the
+page size and compares the returned binding at the separate ledger read. -/
+def scheduledPage (sqlite database : System.FilePath) (identity : String)
+    (scopes : Array ByteArray) (before : Option Nat) (limit : Nat)
+    (decode : Nat → String → IO α) :
+    IO (Array α × Bool × Array (SelectedIntent × Hydra.Completion.Key) × String) := do
+  unless identity.utf8ByteSize == 64 && (Hydra.Sql.decodeBlob identity).isSome do
+    throw invalid
+  let page := pageQuery scopes before limit
+  let text ← Hydra.Sql.SQLite.query sqlite database s!"
+    BEGIN;
+    SELECT COALESCE((SELECT lower(hex(evaluation)) || ':' || lower(hex(realization))
+      FROM hydra_queue_registration_identity WHERE singleton = 1
+      AND NOT EXISTS (SELECT 1 FROM hydra_jobset_allocation)
+      AND EXISTS (SELECT 1 FROM hydra_queue_ledger_pin WHERE singleton = 1 AND identity = X'{identity}')), 'missing');
+    {page}
+    {runRows}
+    SELECT '-';
+    {page}
+    {SQLiteRealizationRegistration.selectionColumns}
+      FROM (SELECT CAST(invocation AS TEXT) AS wanted FROM page ORDER BY page.invocation DESC LIMIT {limit})
+      CROSS JOIN hydra_realization_intents ON invocation = wanted
+        AND attempt_number = '0' ORDER BY request_id;
+    COMMIT;"
+  let binding :: rows := text.splitOn "\n" | throw invalid
+  if binding == "missing" then throw invalid
+  let (runs, rest) := rows.span (· != "-")
+  let "-" :: intentRows := rest | throw invalid
+  let intents ← SQLiteRealizationRegistration.decodeSelections (String.intercalate "\n" intentRows)
+  let (entries, more) ← decodePage limit runs decode
+  return (entries, more, intents, binding)
+
+private def registration (scopes : Array Scope) (idx : Nat) (row : String) :
+    IO (DurableReceipt × ByteArray) := do
+  let some scope := scopes[idx]? | throw invalid
+  CatalogSql.parseRun scope row
+
+private def enrollments (sqlite database : System.FilePath) (config : NamedQueue.Config)
+    (identity : String) (scopes : Array Scope) (before : Option Nat) (limit : Nat) :
+    IO (Array Enrollment × Bool × String) := do
+  let (runs, more, intents, binding) ← scheduledPage sqlite database
+    identity (scopes.map fun s => (toJson s).compress.toUTF8) before limit (registration scopes)
+  let entries ← runs.mapM fun (run, raw) => do
+    let roster ← IO.ofExcept (NamedQueue.decodeOffers config raw run.attempt)
+    return (⟨run, roster, intents.filter (·.1.origin.attempt == run.attempt)⟩ : Enrollment)
+  return (entries, more, binding)
+
+private def assignment : Authorized.Entry → Option Nat
+  | .unknown => none
+  | .pending current => current
+  | .terminal n _ => some n
+
+/-- Attribute the evaluation decision only to the original enrolled grant.
+A successor may hold the same key with a different assignment. -/
+def correlated (entry : Authorized.Entry) (reads : List GrantRead) :
+    Except String (Option SelectedGrant) :=
+  match selectGrant reads with
+  | .error err => .error err
+  | .ok grant =>
+    if grant.map (·.2.2) == assignment entry then .ok grant
+    else .error "scheduled evaluator assignment changed"
+
+/-- Attach only the batch token and checked ordinal to an already visible
+winning route. Registration, grant and proposal are independent observations. -/
+private def annotate (batch : Option ProposalBatch.Batch) (scope : ProposalBatch.Scope)
+    (evaluation : Bool) (key : Key) (work : Work)
+    (enrolled : GrantObservation → IO Bool) : IO Work := do
+  let some batch := batch | return work
+  let some grant := work.grant | return work
+  let row : ProposalBatch.Row :=
+    ⟨evaluation, key.request, key.generation, grant.operation, grant.claimant⟩
+  let some index := batch.index? scope row | return work
+  unless (← (enrolled grant).toBaseIO).toOption == some true do return work
+  return { work with proposal := some ⟨batch.token, index + 1⟩ }
+
+/-- Reindex within one already filtered catalog page. Retain the order of
+matching proposals without publishing how many other jobs came before them. -/
+def visiblePositions (runs : Array CatalogRun) : Array CatalogRun :=
+  let positions := runs.flatMap fun run =>
+    (#[run.evaluation] ++ run.builds.map (·.work)).filterMap fun work =>
+      work.proposal.map (·.position)
+  let update := fun (work : Work) =>
+    { work with proposal := work.proposal.map fun p =>
+      { p with position := 1 + (positions.filter (· < p.position)).size } }
+  runs.map fun run =>
+    { run with
+      evaluation := update run.evaluation
+      builds := run.builds.map fun build => { build with work := update build.work } }
+
+private def ledger (readGrants : Bool) (sqlite : System.FilePath) (config : NamedQueue.Config)
+    (reader : Option ProposalBatch.Reader) (lineage : LedgerLineage)
+    (identity binding : String) (entries : Array Enrollment) : IO (Array CatalogRun) := do
+  let mut requests := #[]
+  for e in entries do
+    requests := requests.push (e.key, e.roster)
+    for (_, key) in e.intents do
+      requests := requests.push (key, #[])
+  let mut rest ← ResourceReservedSQLite.decisionPage sqlite config.ledger lineage identity binding requests
+    (if readGrants then some CatalogSql.observe else none)
+  let scope : ProposalBatch.Scope := ⟨lineage.identity, identity, config.pool⟩
+  let batch ← match readGrants, reader with
+    | true, some read => do pure (← (read scope).toBaseIO).toOption.join
+    | _, _ => pure none
+  let mut runs := #[]
+  for e in entries do
+    let (key, entry, winner, reads) :: xs := rest | throw invalid
+    unless key == e.key do throw invalid
+    let evaluation ← annotate batch scope true key (winner.getD (CatalogSql.work key entry)) fun g =>
+      pure (e.roster.any fun (_, op, call) => op == g.operation && call.claimant == g.claimant)
+    rest := xs
+    let grant ← IO.ofExcept (correlated entry reads)
+    let mut builds := #[]
+    for (intent, key) in e.intents do
+      let some (authority, op, n) := grant | throw invalid
+      discard <| IO.ofExcept (NamedQueue.citedReport e.run authority op n intent)
+      let (actual, decision, winner, []) :: xs := rest | throw invalid
+      unless actual == key do throw invalid
+      let work ← annotate batch scope false key (winner.getD (CatalogSql.work key decision)) fun g => do
+        let offers ← DurableQueue.placements (.named config.resourceLimits) intent.evidence (intent := some intent)
+        return offers.any (fun offer => offer.operation == g.operation && offer.claimant == g.claimant)
+      rest := xs
+      builds := builds.push {
+        selection := ⟨intent.origin.name, intent.origin.selection⟩,
+        ordinal := some intent.ordinal, work : CatalogBuild }
+    runs := runs.push {
+      project := e.run.scope.1, name := e.run.scope.2,
+      handle := DurableService.handle e.run, attempt := some e.run.attempt.number.toNat,
+      evaluation, builds : CatalogRun }
+  unless rest.isEmpty do throw invalid
+  return if batch.isSome then visiblePositions runs else runs
+
+private def checkedPage (source : CatalogSource) (token : String) (q : CatalogQuery)
+    (runs : Array CatalogRun) (more : Bool) : IO CatalogResult := do
+  let next : Option CatalogCursor := if more then runs.back?.map fun run => ⟨token, run.handle.id⟩ else none
+  let page : Catalog := ⟨source, token, runs, next⟩
+  unless page.valid q do throw invalid
+  return .page page
+
+private def validateCatalogQuery (targets : Array Jobset) (token : String) (q : CatalogQuery)
+    (extraOk : Bool := true) : IO (Option (Array Scope)) := do
+  unless q.valid && q.limit ≤ maxHistoryPageSize && extraOk do throw invalid
+  if q.before.any (fun c => c.scope != token || c.id > 9223372036854775807) then return none
+  return some (targets.map fun job => (job.project, job.name))
+
+/-- The ordinary remote SQLite registry supplies registrations only.
+Consult no evaluator, completion service or worker. -/
+def readRegistry (sqlite database : System.FilePath) (targets : Array Jobset)
+    (token : String) (q : CatalogQuery) : IO CatalogResult := do
+  let some scopes ← validateCatalogQuery targets token q | return .expired
+  let (rows, more) ← registryPage sqlite database
+    (scopes.map fun s => (toJson s).compress.toUTF8) (q.before.map (·.id)) q.limit (registration scopes)
+  let runs := rows.map fun (run, _) =>
+    { project := run.scope.1, name := run.scope.2, handle := DurableService.handle run,
+             attempt := some run.attempt.number.toNat, evaluation := {}, builds := #[] : CatalogRun }
+  checkedPage .registry token q runs more
+
+/-- Page in descending admission order. The caller supplies the identities
+from the same open gateway, its fixed visible targets and its lifetime token.
+The grant lookup follows the registration cut and can observe later progress. -/
+def read (sqlite database : System.FilePath) (config : NamedQueue.Config)
+    (lineage : LedgerLineage) (identity : String) (targets : Array Jobset)
+    (token : String) (q : CatalogQuery) (readGrants := false) : IO CatalogResult := do
+  let some scopes ← validateCatalogQuery targets token q (Agent.ReservationScope.valid identity)
+    | return .expired
+  let (entries, more, binding) ← enrollments sqlite database config identity scopes
+    (q.before.map (·.id)) q.limit
+  let reader := config.proposalDirectory.map DurableQueue.ProposalFile.reader
+  let runs ← ledger readGrants sqlite config reader lineage identity binding entries
+  checkedPage .scheduled token q runs more
+
+end Hydra.Web.Jobsets.NamedCatalog

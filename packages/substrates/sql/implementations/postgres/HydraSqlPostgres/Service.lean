@@ -67,6 +67,12 @@ process carries only the explicit service configuration. -/
 public def Service.transaction (service : Service) : Postgres.Transaction := fun command readOnly => do
   Postgres.transactionOn (← service.client) command readOnly
 
+/-- Supply a fixed-writer transaction runner that guards every query with
+`primaryWriteGuard` so replica or read-only sessions fail cleanly. -/
+public def Service.primaryTransaction (service : Service)
+    (message : String := "expected a writable primary") : Postgres.Transaction :=
+  fun sql readOnly => service.transaction (primaryWriteGuard message ++ "\n" ++ sql) readOnly
+
 /-- Read from the configured service before the absolute `IO.monoMsNow`
 deadline. The caller supplies trusted read-only adapter SQL. -/
 public def Service.readUntil (service : Service) (deadline : Nat) (sql : String) : IO String := do

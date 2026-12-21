@@ -1,10 +1,14 @@
 module
 
-public import HydraWeb.Jobsets.Scope
 public import HydraJobsetApi.Service
 public import HydraRegistryRealizationApi.RealizationRegistration
 
-namespace Hydra.Web.Jobsets.BuildNotifications
+namespace Hydra.Web.Jobsets
+
+/-- A project and jobset in one configured control scope. -/
+public abbrev Scope := String × String
+
+namespace BuildNotifications
 
 open Hydra.Controller
 
@@ -50,4 +54,5 @@ public def Source.project (source : Source) (scopes : Array Scope)
     throw (IO.userError "build decision does not match original jobset attempt and selection")
   return some ⟨source.history, run.scope, intent.origin, key, outcome⟩
 
-end Hydra.Web.Jobsets.BuildNotifications
+end BuildNotifications
+end Hydra.Web.Jobsets

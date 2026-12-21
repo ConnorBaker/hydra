@@ -58,29 +58,20 @@ private structure ReconcileConfig where
   deriving FromJson
 
 private def ReconcileConfig.read (json : Json) : IO ReconcileConfig := do
-  let c : ReconcileConfig ← IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
-    let allowed := #["registry", "evaluationOrigin", "realizationOrigin", "evaluationScopes",
-      "ledger", "ledgerHistory", "pool", "resourceLimits", "admissionBatch"]
-    let check := fields.foldl (init := .ok ()) fun acc key _ =>
-      if allowed.contains key then acc else acc *> .fail s!"unsupported reconcile field: {key}"
-    check *> Hydra.Config.Validate.ofExcept (fromJson? (α := ReconcileConfig) json)
+  let allowed := #["registry", "evaluationOrigin", "realizationOrigin", "evaluationScopes",
+    "ledger", "ledgerHistory", "pool", "resourceLimits", "admissionBatch"]
+  let c : ReconcileConfig ← IO.ofExcept <| Hydra.Config.decodeStrictObj json allowed
+    (fun _ => Hydra.Config.Validate.ofExcept (fromJson? json))
+    (s!"unsupported reconcile field: {·}")
   unless 0 < c.admissionBatch && c.admissionBatch ≤ 256 do
     throw (IO.userError "expected admissionBatch in 1 through 256")
   return c
 
 -- Observation transactions are READ ONLY even on the primary. Check the
 -- selected server in the same session, including for an empty source page.
-private def fixedWriter (service : Hydra.Sql.Postgres.Service) : Postgres.Transaction :=
-  fun sql ro => service.transaction ("DO $writer$ BEGIN
-    IF pg_is_in_recovery() OR current_setting('default_transaction_read_only') <> 'off' THEN
-      RAISE EXCEPTION 'expected a writable primary';
-    END IF;
-  END $writer$;
-  " ++ sql) ro
-
 private def reconcile (c : ReconcileConfig) (psql : System.FilePath) : IO Unit := do
-  let source := fixedWriter (c.registry.connection psql)
-  let writer := fixedWriter (c.ledger.connection psql)
+  let source := (c.registry.connection psql).primaryTransaction
+  let writer := (c.ledger.connection psql).primaryTransaction
   let store ← ResourceReservedPostgres.reopen writer c.pool c.resourceLimits c.ledgerHistory
   let some pin := store.authority.lineage | throw (IO.userError "missing named history")
   let roster : DurableQueue.PostgresAdmission.Identity.Config :=
@@ -114,6 +105,9 @@ private structure Config where
   realizationBatch : Nat
   deriving FromJson
 
+private def routeEndpoint (r : Route) : Hydra.Transport.Grpc.Endpoint :=
+  ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
+
 private def Config.endpoint (c : Config) : Except String Hydra.Transport.Grpc.Endpoint := do
   let r := c.route
   unless r.valid && Hydra.Transport.Grpc.validClientHost r.host do
@@ -124,7 +118,7 @@ private def Config.endpoint (c : Config) : Except String Hydra.Transport.Grpc.En
     throw "expected a dedicated worker, managed pool, profile and eligible systems"
   unless 0 < c.realizationBatch && c.realizationBatch ≤ 1024 do
     throw "expected realizationBatch in 1 through 1024"
-  return ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
+  return routeEndpoint r
 
 private def Config.policy (c : Config) (nix nixStore : System.FilePath) : Execution.Policy where
   prepare handle := do
@@ -189,24 +183,20 @@ private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore 
 
 private def advertiseRoute (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config) (r : Route) :
     IO (Option Hydra.Agent.WorkerInstance) :=
-  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
   WarmPool.Postgres.Managed.advertise tx fleet r.claimant ⟨r.host, r.port⟩
-    (Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint (fleet.route r.claimant))
+    (Hydra.Agent.Grpc.RouteCheck.clientInstance (routeEndpoint r) (fleet.route r.claimant))
 
 -- The instance comes from the protected gate. The serving listener must
 -- confirm that particular instance before the directory can change.
 private def advertiseWarm (psql file : System.FilePath) (once : Bool) : IO Unit := do
   let json ← Hydra.Cli.parseJsonFile file
   let (c, controlled, interval) ← IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
-    let controlledCheck := match fields.get? "controlledIntake" with
-      | none => .ok none
-      | some v => some <$> Hydra.Config.Validate.ofExcept (fromJson? (α := Bool) v)
     (fun c controlled interval => (c, controlled, interval)) <$>
       Hydra.Config.Validate.ofExcept (fromJson? (α := WarmConfig) json) <*>
-      controlledCheck <*>
+      Hydra.Config.fieldD fields "controlledIntake" false <*>
       Hydra.Config.fieldD fields "interval" 1000
   c.validate
-  if c.controllerTerm.isSome || controlled.getD false then
+  if c.controllerTerm.isSome || controlled then
     throw (IO.userError "managed refresh requires the intake owner")
   unless 0 < interval && interval < UInt32.size do throw (IO.userError "invalid advertisement interval")
   let r := c.route
@@ -233,15 +223,6 @@ private structure GroupConfig where
   remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
   deriving FromJson
 
-private def checkGroupFields (json : Json) (allowed : Array String) (errPrefix : String) :
-    Hydra.Config.Validate String Unit :=
-  match json.getObj? with
-  | .error err => .fail err
-  | .ok fields =>
-    fields.foldl (init := .ok ()) fun acc k v =>
-      if allowed.contains k && v != .null then acc
-      else acc *> .fail s!"{errPrefix}: {k}"
-
 private def validateGroupQueue (claimants : Array UInt64)
     (q : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config) : Except String Unit := do
   let d := q.destination
@@ -262,25 +243,25 @@ private def validGroupHeader (groupedManaged : Bool) (interval : Option Nat) (ad
   routes.size > 1 && routes.all (fun r => r.valid && Hydra.Transport.Grpc.validClientHost r.host)
 
 private def GroupConfig.read (raw : Json) : Except String GroupConfig :=
+  let only := fun j allowed =>
+    Hydra.Config.onlyFieldsJson j allowed (s!"unsupported managed group field: {·}") (allowNull := false)
   Hydra.Config.decodeObj raw fun fields =>
-    let topFields := checkGroupFields raw #["groupedManaged", "reserveWhileCold", "project",
+    let topFields := only raw #["groupedManaged", "reserveWhileCold", "project",
       "jobset", "host", "port", "scalerElection", "managedWarmQueue", "routes",
-      "admissionBatch", "realizationBatch", "interval", "remotePlanner"] "unsupported managed group field"
+      "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
     let queueCheck := Hydra.Config.fieldWith fields "managedWarmQueue" fun queueJson =>
       match queueJson.getObj? with
       | .error err => .fail err
       | .ok queue =>
-        checkGroupFields queueJson #["evaluator", "destination", "wireHistory", "scope",
-          "evaluationPlacement", "rule"] "unsupported managed group field" *>
-        Hydra.Config.fieldWith queue "evaluator" (checkGroupFields · #["registry", "ledger",
+        only queueJson #["evaluator", "destination", "wireHistory", "scope",
+          "evaluationPlacement", "rule"] *>
+        Hydra.Config.fieldWith queue "evaluator" (only · #["registry", "ledger",
           "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool", "resourceLimits",
-          "invocationRange"] "unsupported managed group field") *>
-        Hydra.Config.fieldWith queue "destination" (checkGroupFields · #["registry", "ledger",
-          "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool", "resourceLimits"]
-          "unsupported managed group field")
-    let routesCheck := Hydra.Config.fieldWith fields "routes" fun arr =>
-      Hydra.Config.decodeArray arr (checkGroupFields · #["claimant", "host", "port", "timeoutMs"]
-        "unsupported managed group field")
+          "invocationRange"]) *>
+        Hydra.Config.fieldWith queue "destination" (only · #["registry", "ledger",
+          "evaluationOrigin", "realizationOrigin", "ledgerHistory", "pool", "resourceLimits"])
+    let routesCheck := Hydra.Config.fieldWith fields "routes"
+      (Hydra.Config.decodeArray · (only · #["claimant", "host", "port", "timeoutMs"]))
     ((Hydra.Config.Validate.ofExcept (fromJson? (α := GroupConfig) raw)) <*
         topFields <* queueCheck <* routesCheck).andThen fun c =>
       let validTop := !c.project.isEmpty && !c.jobset.isEmpty &&
@@ -307,11 +288,10 @@ private structure SharedGroupConfig where
   deriving FromJson
 
 private def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfig := do
-  let c ← Hydra.Config.decodeObj raw fun _ =>
-    (Hydra.Config.Validate.ofExcept (fromJson? (α := SharedGroupConfig) raw)) <*
-      checkGroupFields raw #["groupedManaged", "reserveWhileCold", "lanes", "routes",
-        "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
-        "unsupported shared managed group field"
+  let c ← Hydra.Config.decodeStrictObj raw #["groupedManaged", "reserveWhileCold", "lanes", "routes",
+    "admissionBatch", "realizationBatch", "interval", "remotePlanner"]
+    (fun _ => Hydra.Config.Validate.ofExcept (fromJson? (α := SharedGroupConfig) raw))
+    (s!"unsupported shared managed group field: {·}") (allowNull := false)
   unless c.lanes.size ≥ 2 &&
       validGroupHeader c.groupedManaged c.interval c.admissionBatch c.routes do
     throw "invalid shared grouped managed configuration"
@@ -348,7 +328,7 @@ private def groupOwner (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Co
   let directory ← ExecutorDirectory.Postgres.openWith tx id
   let launch : Hydra.Agent.LaunchScope.Scope :=
     ⟨profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
-  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
+  let endpoint := routeEndpoint r
   let route := fleet.route r.claimant
   let serving : IO (Option Hydra.Agent.WorkerInstance) := do
     let gate ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
@@ -391,12 +371,12 @@ private def openGroupContext (env : GroupEnv) (guarded : Bool) :
   let d ← q.destination.open env.psql #[] .managedWarm
   let tx : Postgres.Transaction :=
     if guarded then
-      let writer := fixedWriter (q.destination.ledger.connection env.psql)
+      let writer := (q.destination.ledger.connection env.psql).primaryTransaction
       fun sql ro => writer (WarmPool.Postgres.Managed.plainGuard ++ sql) ro
     else (q.destination.ledger.connection env.psql).transaction
-  let roWrap (read : String → IO String) : Postgres.Transaction := fun sql ro => do
-    if !guarded && !ro then throw (IO.userError "write during claimed-loss replanning observation")
-    read sql
+  let roWrap (read : String → IO String) : Postgres.Transaction :=
+    if guarded then fun sql _ => read sql
+    else Hydra.Sql.Postgres.readOnlyTx "write during claimed-loss replanning observation" read
   let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
     ⟨⟨roWrap e.source, roWrap e.ledger, e.config⟩, ⟨tx, tx, d.config⟩,
       ⟨q.wireHistory, q.scope⟩, q.rule⟩
@@ -449,7 +429,7 @@ private def runGroupFleet (psql nixStore : System.FilePath)
   let some firstLane := lanes[0]? | throw (IO.userError "missing group lane")
   let fq := firstLane.managedWarmQueue
   let dHist ← fq.destination.open psql #[] .managedWarm
-  let writer := fixedWriter (fq.destination.ledger.connection psql)
+  let writer := (fq.destination.ledger.connection psql).primaryTransaction
   let tx : Postgres.Transaction := fun sql ro => writer (WarmPool.Postgres.Managed.plainGuard ++ sql) ro
   let claimants := routes.map (·.claimant)
   let fleet : WarmPool.Postgres.Config :=
@@ -480,8 +460,8 @@ private def runGroupFleet (psql nixStore : System.FilePath)
     let adviser ← remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
     g.admit admissionBatch (fun snapshot => do
       if let some request := adviser then
-        unless snapshot.requests.isEmpty do return ← request snapshot
-      return snapshot.plan) (fun events => do
+        if !snapshot.requests.isEmpty then request snapshot else return snapshot.plan
+      else return snapshot.plan) (fun events => do
         for event in events do
           if let some cause := event.unavailable then throw cause))
     fun _ => g.visitPage realizationBatch
@@ -576,63 +556,64 @@ private def parseClaimant (label text : String) : Except String UInt64 :=
   | none => .error s!"invalid {label} claimant"
 
 private def parseArgs : List String → Except String SchedulerPostgresCommand
-  | [_, _, _, "install-managed-host", file] => .ok (.installHost file)
-  | [_, _, _, "inspect-managed-host", file] => .ok (.inspectHost file)
-  | [psql, _, _, "transfer-managed-host", file, expected, holder] => .ok (.transferHost psql file expected holder false)
-  | [psql, _, _, "confirm-managed-host", file, expected, holder] => .ok (.transferHost psql file expected holder true)
-  | [psql, _, nixStore, "reconcile-managed-host", file, expected, "--once"] => .ok (.reconcileHost psql nixStore file expected)
-  | [psql, _, _, "advertise-managed-warm", file] => .ok (.advertiseWarm psql file false)
-  | [psql, _, _, "advertise-managed-warm", file, "--once"] => .ok (.advertiseWarm psql file true)
-  | [psql, _, _, "refresh-managed-warm", file, revision, actor] => .ok (.refreshWarm psql file revision actor)
-  | [psql, _, _, "reconcile", file, "--once"] => .ok (.reconcile psql file)
-  | [psql, _, nixStore, "visit-managed-warm", file, "--once"] => .ok (.visitWarm psql nixStore file)
-  | [psql, _, _, "advertise-managed-warm-group", file] => .ok (.advertiseGroup psql file false)
-  | [psql, _, _, "advertise-managed-warm-group", file, "--once"] => .ok (.advertiseGroup psql file true)
-  | [psql, _, nixStore, "schedule-managed-warm-group", file] => .ok (.scheduleGroup psql nixStore file false)
-  | [psql, _, nixStore, "schedule-managed-warm-group", file, "--once"] => .ok (.scheduleGroup psql nixStore file true)
-  | [psql, _, nixStore, "schedule-managed-warm-shared-group", file] => .ok (.scheduleSharedGroup psql nixStore file false)
-  | [psql, _, nixStore, "schedule-managed-warm-shared-group", file, "--once"] => .ok (.scheduleSharedGroup psql nixStore file true)
-  | [psql, nix, nixStore, "schedule-managed-warm", file] => .ok (.scheduleWarm psql nix nixStore file false)
-  | [psql, nix, nixStore, "schedule-managed-warm", file, "--once"] => .ok (.scheduleWarm psql nix nixStore file true)
-  | [psql, nix, nixStore, "execute-realizations", file, "--once"] => .ok (.executeRealizations psql nix nixStore file)
-  | [psql, _, _, "replan-unused-managed-warm-group", file, t, c] =>
-    (.replanUnused psql file t · none) <$> parseClaimant "target" c
-  | [psql, _, _, "replan-unused-managed-warm-group", file, t, c, fb] =>
-    .replanUnused psql file t <$> parseClaimant "target" c <*> (some <$> parseClaimant "fallback" fb)
-  | [psql, _, _, "replan-lost-managed-warm-group", file, t, c, a] =>
-    (.replanLost psql file t · a none) <$> parseClaimant "target" c
-  | [psql, _, _, "replan-lost-managed-warm-group", file, t, c, a, fb] =>
-    (.replanLost psql file t · a ·) <$> parseClaimant "target" c <*> (some <$> parseClaimant "fallback" fb)
+  | psql :: nix :: nixStore :: cmd :: rest =>
+    let optOnce (tail : List String) := Hydra.Cli.parseOptionalFlag usage "--once" tail
+    let optFallback : List String → Except String (Option UInt64)
+      | [] => .ok none
+      | [fb] => some <$> parseClaimant "fallback" fb
+      | _ => Hydra.Cli.failUsage usage
+    match cmd, rest with
+    | "install-managed-host", [file] => .ok (.installHost file)
+    | "inspect-managed-host", [file] => .ok (.inspectHost file)
+    | "transfer-managed-host", [file, expected, holder] =>
+      .ok (.transferHost psql file expected holder false)
+    | "confirm-managed-host", [file, expected, holder] =>
+      .ok (.transferHost psql file expected holder true)
+    | "reconcile-managed-host", [file, expected, "--once"] =>
+      .ok (.reconcileHost psql nixStore file expected)
+    | "advertise-managed-warm", file :: tail => (.advertiseWarm psql file ·) <$> optOnce tail
+    | "refresh-managed-warm", [file, revision, actor] => .ok (.refreshWarm psql file revision actor)
+    | "reconcile", [file, "--once"] => .ok (.reconcile psql file)
+    | "visit-managed-warm", [file, "--once"] => .ok (.visitWarm psql nixStore file)
+    | "advertise-managed-warm-group", file :: tail => (.advertiseGroup psql file ·) <$> optOnce tail
+    | "schedule-managed-warm-group", file :: tail =>
+      (.scheduleGroup psql nixStore file ·) <$> optOnce tail
+    | "schedule-managed-warm-shared-group", file :: tail =>
+      (.scheduleSharedGroup psql nixStore file ·) <$> optOnce tail
+    | "schedule-managed-warm", file :: tail =>
+      (.scheduleWarm psql nix nixStore file ·) <$> optOnce tail
+    | "execute-realizations", [file, "--once"] => .ok (.executeRealizations psql nix nixStore file)
+    | "replan-unused-managed-warm-group", file :: t :: c :: tail =>
+      .replanUnused psql file t <$> parseClaimant "target" c <*> optFallback tail
+    | "replan-lost-managed-warm-group", file :: t :: c :: a :: tail =>
+      (.replanLost psql file t · a ·) <$> parseClaimant "target" c <*> optFallback tail
+    | _, _ => Hydra.Cli.failUsage usage
   | _ => Hydra.Cli.failUsage usage
 
-private def runMode (label : String) (interval : Option Nat) (once : Bool) (pass : IO Unit) : IO UInt32 := do
+private def runMode (label : String) (interval : Option Nat) (once : Bool) (pass : IO Unit) : IO Unit :=
   if once then pass else poll label (interval.getD 1000) pass
-  return 0
 
-private def execute : SchedulerPostgresCommand → IO UInt32
-  | .installHost file => do WarmPool.Systemd.install (← HostConfig.read file).actuator; return 0
-  | .inspectHost file => do IO.println (← WarmPool.Systemd.inspect (← HostConfig.read file).actuator); return 0
+private def execute : SchedulerPostgresCommand → IO Unit
+  | .installHost file => do WarmPool.Systemd.install (← HostConfig.read file).actuator
+  | .inspectHost file => do IO.println (← WarmPool.Systemd.inspect (← HostConfig.read file).actuator)
   | .transferHost psql file expected holder confirm => do
-    IO.println (← handoff (← HostConfig.read file) psql expected holder confirm); return 0
+    IO.println (← handoff (← HostConfig.read file) psql expected holder confirm)
   | .reconcileHost psql nixStore file expected => do
-    IO.println (← hostTurn (← HostConfig.read file) psql nixStore expected); return 0
-  | .advertiseWarm psql file once => advertiseWarm psql file once *> pure 0
+    IO.println (← hostTurn (← HostConfig.read file) psql nixStore expected)
+  | .advertiseWarm psql file once => advertiseWarm psql file once
   | .refreshWarm psql file revision actor => do
     refreshWarm psql (← Hydra.Cli.parseJsonFile file) revision actor
     IO.println "confirmed"
-    return 0
   | .reconcile psql file => do
     reconcile (← ReconcileConfig.read (← Hydra.Cli.parseJsonFile file)) psql
-    return 0
   | .visitWarm psql nixStore file => do
     let config : WarmConfig ← Hydra.Cli.readJsonFile file
     ManagedWarm.validateInventoryBatch config.realizationBatch
     runWarm config psql nixStore none
-    return 0
   | .advertiseGroup psql file once => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
     let env : GroupEnv := ⟨c, psql⟩
-    if once then (advertiseGroupM true).run env *> pure 0
+    if once then (advertiseGroupM true).run env
     else runMode "managed group advertisement" c.interval false ((advertiseGroupM false).run env)
   | .scheduleGroup psql nixStore file once => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
@@ -653,24 +634,16 @@ private def execute : SchedulerPostgresCommand → IO UInt32
       if config.mode == .cold then IO.println "managed warm admission pass finished"
       else IO.println "managed warm admission and held visit finished"
     else
-      let interval ← IO.ofExcept <| Hydra.Config.decodeObj json fun fields =>
-        match fields.get? "interval" with
-        | none => .ok none
-        | some v => some <$> Hydra.Config.Validate.ofExcept (fromJson? (α := Nat) v)
-      pollWarm c config psql nixStore (interval.getD 1000)
-    return 0
+      let interval ← IO.ofExcept <| Hydra.Config.decodeObj json (Hydra.Config.fieldD · "interval" 1000)
+      pollWarm c config psql nixStore interval
   | .executeRealizations psql nix nixStore file => do
-    let config : Config ← Hydra.Cli.readJsonFile file
-    run config psql nix nixStore
-    return 0
+    run (← Hydra.Cli.readJsonFile file) psql nix nixStore
   | .replanUnused psql file triggerId who fb => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
     (replanUnusedGroupM triggerId who fb).run ⟨c, psql⟩
-    return 0
   | .replanLost psql file triggerId who actor fb => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
     (replanLostGroupM triggerId who actor fb).run ⟨c, psql⟩
-    return 0
 
 public def main : List String → IO UInt32 :=
-  Hydra.Cli.dispatchWrappedAt 3 usage parseArgs execute
+  Hydra.Cli.dispatchWrappedAt 3 usage parseArgs (fun cmd => execute cmd *> pure 0)

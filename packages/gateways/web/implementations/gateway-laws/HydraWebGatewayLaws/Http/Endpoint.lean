@@ -10,7 +10,6 @@ import all HydraJobsetSession.Protocol.JobsetGateway
 import all HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 import all HydraWeb.Jobsets.Durable
-import all HydraWeb.Jobsets.Gateway
 import all HydraWebGatewayLaws.Jobsets.ReadObservation
 import all HydraWebLocal.Http
 import all Lean.Data.Json.Basic

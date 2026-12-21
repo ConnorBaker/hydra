@@ -10,7 +10,6 @@ import all HydraWebGatewayLaws.Http.Historical
 import all HydraWebGatewayLaws.Jobsets.ReadObservation
 import all HydraWebGatewayLaws.Jobsets.ScheduledRead
 import all HydraWebLocal.Http
-import all HydraWeb.Jobsets.Gateway
 import all HydraWeb.Jobsets.Durable
 import all HydraWeb.Jobsets.IetsDurableEvaluator
 import all HydraWeb.Jobsets.DurableEvaluator

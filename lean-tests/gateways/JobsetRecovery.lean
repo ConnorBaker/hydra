@@ -1,9 +1,9 @@
 import HydraQueueSQLite.DurableQueue
 import HydraCompletionSQLite.Store
-import HydraWeb.Jobsets.NamedCatalog
+import HydraWeb.Jobsets.NamedQueue
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraWeb.Jobsets.Recovery
+import HydraWeb.Jobsets.Durable
 import HydraCompletionSQLiteLaws.Store
 
 open Hydra.Controller Hydra.Web.Jobsets Hydra.Evaluator.Journal

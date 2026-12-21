@@ -34,11 +34,10 @@ private def Config.fleet (config : Config) : Hydra.Controller.WarmPool.Postgres.
   claimants := config.claimants
 
 private def Config.read (path : System.FilePath) : IO Config :=
-  Hydra.Cli.readJsonWith path fun json => Hydra.Config.decodeObj json fun obj =>
-    let allowed := #["postgres", "history", "wireHistory", "scope", "pool",
+  Hydra.Cli.readJsonWith path fun json => Hydra.Config.decodeStrictObj json
+    #["postgres", "history", "wireHistory", "scope", "pool",
       "resourceLimits", "claimants", "claimant", "host", "port"]
-    Hydra.Config.rejectUnknownFields obj allowed *>
-      Hydra.Config.Validate.ofExcept (Lean.fromJson? json)
+    fun _ => Hydra.Config.Validate.ofExcept (Lean.fromJson? json)
 
 private def serve (psql path : System.FilePath) : IO Unit := do
   let config ← Config.read path

@@ -25,30 +25,22 @@ private structure Binding where
   resourceLimits : Array Hydra.Completion.ResourceReservation.Limit
   deriving FromJson
 
-private def allowFields (fields : Hydra.Config.JsonObj) (allowed : Array String) :
-    Hydra.Config.Validate String Unit :=
-  fields.foldl (init := .ok ()) fun acc key _ =>
-    if allowed.contains key then acc
-    else acc *> .fail s!"unsupported PostgreSQL warm pool field: {key}"
+private def unsupportedField (key : String) : String :=
+  s!"unsupported PostgreSQL warm pool field: {key}"
 
 private def parse (json : Json) : Except String (Binding × Settings × Option Nat) :=
-  Hydra.Config.decodeObj json fun fields =>
-    let topCheck := allowFields fields #["postgres", "history", "wireHistory", "scope", "pool",
-      "resourceLimits", "parallelism", "intervalMs", "graceMs", "kubernetes", "workers",
-      "pressure", "electionQuietMs"]
-    let pgCheck := Hydra.Config.fieldWith fields "postgres" fun pg =>
-      match pg.getObj? with
-      | .ok pgObj => allowFields pgObj #["service", "serviceFile"]
-      | .error err => .fail err
+  Hydra.Config.decodeStrictObj json
+    #["postgres", "history", "wireHistory", "scope", "pool", "resourceLimits",
+      "parallelism", "intervalMs", "graceMs", "kubernetes", "workers", "pressure",
+      "electionQuietMs"] (formatKey := unsupportedField) fun fields =>
+    let pgCheck := Hydra.Config.fieldWith fields "postgres"
+      (Hydra.Config.onlyFieldsJson · #["service", "serviceFile"] unsupportedField)
     let limitsCheck := Hydra.Config.fieldWith fields "resourceLimits" fun arr =>
-      Hydra.Config.decodeArray arr fun limit =>
-        match limit.getObj? with
-        | .ok limitObj => allowFields limitObj #["name", "maximum"]
-        | .error err => .fail err
+      Hydra.Config.decodeArray arr (Hydra.Config.onlyFieldsJson · #["name", "maximum"] unsupportedField)
     let quietVal := match fields.get? "electionQuietMs" with
       | none => .ok none
       | some raw => some <$> Hydra.Config.Validate.ofExcept (fromJson? (α := Nat) raw)
-    (topCheck *> pgCheck *> limitsCheck *>
+    (pgCheck *> limitsCheck *>
       ((fun settings quiet binding => (binding, settings, quiet)) <$>
         Hydra.Config.Validate.ofExcept (parseSettings json) <*>
         quietVal <*>
@@ -68,12 +60,7 @@ private def run (psql file : System.FilePath) (once inspect : Bool) : IO UInt32 
   let service := binding.postgres.connection psql
   -- Inspection must reach the same writable service too. The operator
   -- retains the writer lineage and excludes rollback and split brain.
-  let tx : Hydra.Sql.Postgres.Transaction := fun sql ro => service.transaction
-    ("DO $writer$ BEGIN
-      IF pg_is_in_recovery() OR current_setting('default_transaction_read_only') <> 'off' THEN
-        RAISE EXCEPTION 'expected a writable primary';
-      END IF;
-    END $writer$;" ++ sql) ro
+  let tx := service.primaryTransaction
   let fleet : Postgres.Config := ⟨binding.history, binding.wireHistory, binding.pool,
     binding.resourceLimits, binding.scope, settings.workers.map (·.claimant)⟩
   let storage := Postgres.Managed.storage tx fleet
