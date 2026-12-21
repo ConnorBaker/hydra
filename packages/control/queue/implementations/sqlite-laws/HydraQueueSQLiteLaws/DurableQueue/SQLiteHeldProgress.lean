@@ -11,7 +11,6 @@ public import HydraFoundationProof.WP
 import all HydraCompletionSQLite.ResourceReserved
 import all HydraCompletionApi.GrantRecovery
 import HydraSqlApi.Identifier
-import HydraSemantics.KeysetScan
 import Mathlib.Data.Fintype.Prod
 import Mathlib.Data.Fintype.OfMap
 import Mathlib.Data.Finset.Image

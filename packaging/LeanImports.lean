@@ -181,7 +181,7 @@ private def checkArchitecture (key : String) (pkg : Package) (dep : Option Packa
     if srcArch.isRuntime && imp.module.getRoot == `Cslib then
       throw (IO.userError s!"{key}: runtime package {pkg.dir} ({srcArch.leaf}) cannot import {imp.module}")
     if srcArch.isRuntime && imp.importAll &&
-        (imp.module.getRoot == `Init || imp.module.getRoot == `Std) then
+        (imp.module.getRoot == `Init || imp.module.getRoot == `Std || imp.module.getRoot == `Lean) then
       throw (IO.userError s!"{key}: runtime package {pkg.dir} ({srcArch.leaf}) cannot `import all` {imp.module}")
   | some dst =>
     let dstArch ← classifyPackage dst
@@ -274,7 +274,24 @@ private def row (root : FilePath) (ws : Workspace) (files : Sources)
   let mut paths := #[]
   let mut external := #[]
   let mut requires := #[]
+  let mut seen : Array Import := #[]
+  let mut pubImports : NameSet := ∅
+  let mut plainImports : NameSet := ∅
   for imp in Elab.headerToImports header do
+    if seen.any (fun prev =>
+        prev.module == imp.module && prev.importAll == imp.importAll &&
+        prev.isExported == imp.isExported && prev.isMeta == imp.isMeta) then
+      throw (IO.userError s!"{key}: duplicate import {imp.module}")
+    seen := seen.push imp
+    if !imp.importAll && !imp.isMeta then
+      if imp.isExported then
+        if plainImports.contains imp.module then
+          throw (IO.userError s!"{key}: redundant import {imp.module} alongside public import")
+        pubImports := pubImports.insert imp.module
+      else
+        if pubImports.contains imp.module then
+          throw (IO.userError s!"{key}: redundant import {imp.module} alongside public import")
+        plainImports := plainImports.insert imp.module
     if let some path ← localFile ws imp.module then
       let some (actual, provider) := files.get? path | throw (IO.userError s!"{key}: missing import {path}")
       unless actual == imp.module do throw (IO.userError s!"{key}: ambiguous import {path}")

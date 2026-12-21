@@ -514,7 +514,9 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
     trigger service project name true request
   | parts, _ =>
     match expectedAllow? parts with
-    | some allow => errorResponse .methodNotAllowed s!"expected {allow}" (some allow)
+    | some allow =>
+      let msg := if allow == "GET, POST" then "expected GET or POST" else s!"expected {allow}"
+      errorResponse .methodNotAllowed msg (some allow)
     | none => errorResponse .notFound "unknown route"
 
 private def routePortfolio (service : Jobset.Service) (routes : Routes) (request : Request Body.Stream) :

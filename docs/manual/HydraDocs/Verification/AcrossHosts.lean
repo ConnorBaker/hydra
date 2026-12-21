@@ -31,7 +31,7 @@ The {bpref "producer-derivation-publication"}[producer] publishes the selected d
   * HTTP jobset reads work. Startup fails if neither the remote route nor fallback settings supply the Iets executable.
 :::
 
-Both gated capacity VMs passed at `cf2e4cad`. In the independent-slot run, the unavailable export left both grants charged and no build had started. The same admitted build imported the closure and joined while the evaluation journal was still open. In the shared-slot run, the open journal and a reconciliation pass left only the evaluator charged, with no realization launch record or build invocation. Once the producer sealed and evaluation settled, the same request acquired the slot and finished. The ungated fixtures measure physical launch separately.
+Both gated capacity VMs passed. In the independent-slot run, the unavailable export left both grants charged and no build had started. The same admitted build imported the closure and joined while the evaluation journal was still open. In the shared-slot run, the open journal and a reconciliation pass left only the evaluator charged, with no realization launch record or build invocation. Once the producer sealed and evaluation settled, the same request acquired the slot and finished. The ungated fixtures measure physical launch separately.
 
 ## Building a Nixpkgs release job before the seal
 
@@ -39,7 +39,7 @@ Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-release`. A s
 
 Before submission the controller signs its preinstalled shell and `stdenv` closures, deletes the signing key and verifies the toolchain under the worker’s configured keys. Fourteen setup scripts already in the image also belong to the selected derivation’s closure.
 
-At Hydra revision `398b50e6`, stock Nix and the first journal report agreed on the derivation and `out` path of `hello.x86_64-linux` from Nixpkgs `cb426f0cdcff`. The worker initially lacked both paths. After an HTTP 404 the same grant staged the signed 778-path derivation closure. The resulting executable printed `Hello, world!`
+Stock Nix and the first journal report agreed on the derivation and `out` path of `hello.x86_64-linux` from Nixpkgs commit `cb426f0cdcff`. The worker initially lacked both paths. After an HTTP 404 the same grant staged the signed 778-path derivation closure. The resulting executable printed `Hello, world!`
 
 The managed build joined and released its charge. A subsequent journal read still showed one report and no terminal outcome, with the evaluation grant held. Only then did the driver unblock the sibling. The journal sealed, both charges cleared and replaying the form token left one run and one build invocation.
 
@@ -56,8 +56,8 @@ In both trials early commands for build operation 29 went unconfirmed. The same 
 
 :::table +header
 * * Observation
-  * Hydra `cfe6ada8`
-  * Hydra `19063d00`
+  * Trial 1
+  * Trial 2
 * * Nix reported the initially absent output valid
   * 69.504406–69.650893
   * 127.543437–127.740982
@@ -72,18 +72,15 @@ In both trials early commands for build operation 29 went unconfirmed. The same 
   * 140.747914–140.783799
 :::
 
-At `19063d00` a separate read after the validity probe and before the join probe also found the journal open at 6,050 reports (127.771899–127.804902 s). In both trials the worker finished before the journal sealed. The samples do not establish when Iets stopped computing or how much time this ordering saved. The check requires functional success regardless of the observed order.
+In Trial 2, a separate read after the validity probe and before the join probe also found the journal open at 6,050 reports (127.771899–127.804902 s). In both trials the worker finished before the journal sealed. The samples do not establish when Iets stopped computing or how much time this ordering saved. The check requires functional success regardless of the observed order.
 
-Both trials selected the same derivation and output path. Producer and worker agreed on the 778 paths in the derivation closure. The worker verified those paths and the output, whose executable printed `Hello, world!` The controller copied all 8,204 reports. The producer and controller SHA-256 digests over the ordered query rows (ordinal and hex-encoded report) matched within each trial. They differed across trials.
+Both trials selected the same derivation and output path. Producer and worker agreed on the 778 paths in the derivation closure. The worker verified those paths and the output, whose executable printed `Hello, world!` The controller copied all 8,204 reports. The producer and controller SHA-256 digests over the ordered query rows (ordinal and hex-encoded report) matched within each trial, though they differed across trials.
 
-* `cfe6ada8` produced `bedd2d328ecd9268f811d06174a74d9e9e0335982fe172e15c804b3835f3f7ca`.
-* `19063d00` produced `2bb540fe1ff2feb58c970be1d760d3f774026dd0968fba8033769654ecda7932`.
-
-At `8c3e722f` the driver observed the worker’s join record at 49.273475–49.311362 s. A subsequent read found the producer still open at 5,886 reports. The first seal observation was 66.428174–66.440056 s at 8,204 reports. This run verified the same output. After replaying the same form token, the latest run was still run 1. Its producer and controller digest was `81bd182499f3fc7f5184881cf19600ec95ab36dd52677be42683ee1979b74f1b`.
+In a subsequent trial, the driver observed the worker’s join record at 49.273475–49.311362 s. A subsequent read found the producer still open at 5,886 reports. The first seal observation was 66.428174–66.440056 s at 8,204 reports. This run verified the same output. After replaying the same form token, the latest run was still run 1, and its producer and controller digests again matched.
 
 In two separate local Iets runs of the same projection, 183 of 8,204 JSON records differed only in `stats.wallMs` or `stats.allocBytes`. The production report decoder returned identical ordered reports. The cause of the VM digest differences remains unknown.
 
-With single-transfer staging at `ae9ba070`, the VM selected the same derivation and output. The producer served exactly one successful GET for each of the 778 distinct archives, compared with 1,542 successful GETs for those same archives at `19063d00`. These are request counts. The driver observed the worker's join record before reading the journal open at 5,948 reports. The later seal covered all 8,204 reports. The {ref "worker-locality-checks"}[locality fixture] separately checks a missing source archive while the worker already has the bytes.
+With single-transfer staging, the VM selected the same derivation and output. The producer served exactly one successful GET for each of the 778 distinct archives, compared with 1,542 successful GETs for those same archives in Trial 2. These are request counts. The driver observed the worker's join record before reading the journal open at 5,948 reports. The later seal covered all 8,204 reports. The {ref "worker-locality-checks"}[locality fixture] separately checks a missing source archive while the worker already has the bytes.
 
 In each trial evaluation operation 17 and build operation 29 succeeded and released their charges. Replaying the form token returned the original run 1 with one successful build and the expected reported path. The gateway had no worker result route.
 
@@ -119,7 +116,7 @@ Requires explicit restart and surviving origin, journal and key. Periodic repair
   * Success and evaluator path survive. Worker path disappears. Final replay leaves one intent and one launch record.
 :::
 
-At `f45e9787` retry could mask a committed registration with a rejected first reply. Preparing queue metadata before registration permits a full binding check on fresh acceptance. A separate regression covered waiting for the seal despite completed Nix output.
+An earlier regression allowed a retry to mask a committed registration with a rejected first reply. Preparing queue metadata before registration permits a full binding check on fresh acceptance. A separate regression covered waiting for the seal despite completed Nix output.
 
 A local copy of the detail branch used typed completions with and without a reported path. Only success requested an observation. Replacing winning assignment 17 with zero failed the check. This reader returned no result. The HTTP case requires a live worker observation.
 
@@ -208,20 +205,9 @@ Independent reconciliation, evaluation and realization loops sleep 50 ms after e
 
 Four `scheduled-evaluator-live` records use the preceding guest clock and polling bounds, adding intent and quiescence file windows. `openAfterDispatch` and `openAfterJoin` mean a fresh journal read after the Nix wrapper marker or join file respectively found no seal. A false flag leaves earlier overlap possible.
 
-:::table +header
-* * Revision
-  * Iets open after marker
-* * `e83923ed`
-  * Both trials
-* * `1aede85e`
-  * First only. Marker and seal windows overlapped in the second.
-* * `38786519`
-  * Neither. All four provider trials sealed before the marker even with one tick of marker uncertainty each way.
-* * `01765811`
-  * Neither. In all four trials the intent window ended before the seal window began. Each Nix build marker (`offsetMs.build`) followed its seal window even with one tick of marker uncertainty.
-:::
+In initial runs, Iets could remain open after the Nix wrapper marker (or overlap between the marker and seal windows). Once intent and seal ordering were enforced, in all four provider trials the intent window ended before the seal window began, and each Nix build marker (`offsetMs.build`) followed its seal window even with one tick of marker uncertainty.
 
-No `nix-eval-jobs` trial observed an open journal after the marker. Neither provider observed one after join. At `38786519` the longest interval in each submission → report → intent → marker → join sequence was intent to marker. Bounds spanned 1.63–1.74 seconds including scheduling and managed helper startup. The post-pass sleep sets no upper bound. The marker precedes Nix. Either overlap outcome passes. These checks establish neither simultaneous CPU use, physical builder start nor provider ranking.
+No `nix-eval-jobs` trial observed an open journal after the marker. Neither provider observed one after join. In a sealed-before-marker run, the longest interval in each submission → report → intent → marker → join sequence was intent to marker. Bounds spanned 1.63–1.74 seconds including scheduling and managed helper startup. The post-pass sleep sets no upper bound. The marker precedes Nix. Either overlap outcome passes. These checks establish neither simultaneous CPU use, physical builder start nor provider ranking.
 
 # Transferring scheduled work between hosts
 %%%
@@ -309,7 +295,7 @@ These observations order execution relative to seal. They give no physical start
 
 Settlement is required. Overlap, CPU and memory use and relative performance remain unconstrained.
 
-At `01765811`, evaluation and realization reservations overlapped in all four provider and revision combinations. All eight selected builds had `builderOrder` equal to `after-seal`. Both receivers verified the selected closures offline after worker shutdown.
+In a full live trial, evaluation and realization reservations overlapped in all four provider and revision combinations. All eight selected builds had `builderOrder` equal to `after-seal`. Both receivers verified the selected closures offline after worker shutdown.
 
 ### Compare queue wake policies
 %%%
@@ -323,7 +309,7 @@ Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-comparison-wa
 * Flush the controller disk and crash the controller VM. Keep the producer and input replica online. After a new kernel boot, verify the closure again under the original settings. Compare the SQLite registration, request, grant descriptor, ledger identity, charge and service settings with the originals. Restart the gateway and worker and observe the same pending run at the Perl URL before starting the live drivers. Elapsed samples include the reboot.
 * Finish the original request before replay. Submit the second revision through the same ingress and read both exact historical results. A mismatched epoch with the original invocation must return 404. Compare reports, realized paths and closures across the two policies for each revision. Verify the selected closures at the separate receivers after worker shutdown.
 
-At `c26b7257`, the VM test passed in 346.81 seconds. Both controllers recovered the original pending grant for request 1, generation 0, operation 17, with one evaluation unit still held. Replaying the first trigger after the second revision left run 2 current. Both historical reads matched the original results in each deployment, and both crossed requests returned 404.
+The VM test passed in 346.81 seconds. Both controllers recovered the original pending grant for request 1, generation 0, operation 17, with one evaluation unit still held. Replaying the first trigger after the second revision left run 2 current. Both historical reads matched the original results in each deployment, and both crossed requests returned 404.
 
 The driver observed overlapping reservations in all four runs. All eight selected builds had `builderOrder` equal to `after-seal` and released their grants. Both receivers verified the matching selected closures after worker shutdown and garbage collection.
 
@@ -457,13 +443,13 @@ Keep the second evaluator guest available with its evaluator and cache services 
 * Start a new invocation of the same managed worker service against its original SQLite ledger. Leave both listeners down and direct retained observations disabled. Require both historical worker paths to return without publication.
 * Reopen only the first receiver with its original order and trust key. Require the {bpref "scheduled-publication-observation"}[historical display] to regain exactly the first receiving claim. Compare both ACKs, their protected associations, the receiver record and the worker and gateway configurations before and after recovery. The publisher must still have exactly two calls.
 
-*Both revisions through Perl.* The Niks3 VM passed at `05e36f51` with the cold-store activity checks enabled. Capture the responses consumed by the mounted Perl client. For each revision require the form token to reach the gateway twice, with a durable acceptance followed by replay of the same run ID. The first browser redirect is dropped after registration. The replacement gateway must recover it from the original history.
+*Both revisions through Perl.* The Niks3 VM passed with the cold-store activity checks enabled. Capture the responses consumed by the mounted Perl client. For each revision require the form token to reach the gateway twice, with a durable acceptance followed by replay of the same run ID. The first browser redirect is dropped after registration. The replacement gateway must recover it from the original history.
 
 After worker replacement, follow the same segmented job on both runs. Compare the protected registration and report citation to the original SQLite rows, the order to the managed launch and the received closure to the independent direct build. Each listener serves one order. Provision the second order before manual installation, then reopen it and obtain confirmation with niks3 offline. For each run check the JSON from the very GET rendered by Perl against its epoch, invocation and source. Identify the HTML row by the encoded selection link and require its worker, output and destination. The sibling must stay a worker observation.
 
 On the first run, replace only the report in a separate ACK copy with the Iets receiver’s genuine confirmation for the same job, output and closure under a different trigger and ledger. Require the read-only sender check to reject the receiving reference. Both worker results must remain visible without publication. Restore the original confirmation and require publication again on the same live route. Compare the launch logs, grants, attempts, reports and publisher count across these reads. The two histories are independent and the fixture makes no simultaneous observation across revisions.
 
-At `e3fb2334`, a replacement reported neither worker result despite successful evaluation and retained artifacts. Its sweep visited unsettled bindings and observation required a local entry. The {bpref "managed-retired-observation"}[managed fallback] now checks a scoped winner and protected quiescence evidence after a cache miss. That evidence records past work. Only the separate receiver check can restore a receiving claim.
+Previously, a replacement reported neither worker result despite successful evaluation and retained artifacts. Its sweep visited unsettled bindings and observation required a local entry. The {bpref "managed-retired-observation"}[managed fallback] now checks a scoped winner and protected quiescence evidence after a cache miss. That evidence records past work. Only the separate receiver check can restore a receiving claim.
 
 ## Compare direct delivery with the same four cached selections
 %%%
@@ -478,13 +464,13 @@ For each original worker reference and receipt, issue a new order bound to the d
 
 Stop both channel processes and the import daemon. After shutting down the controller and checking the cache receiver, run the same {ref "scheduled-receiver-checks"}[offline collection and root loss checks] on the direct guest. The two receiving stores must independently retain each selection through collection and preserve the sibling after losing one root. The {ref "check-delivery-routes"}[stream interruptions and handoff cuts] use separate isolated stores.
 
-This VM passed at `fd4f936f` in 392.32 seconds on x86-64 Linux. The four selected output paths, NAR identities and references agreed across the two receivers. The `delivery-channel` and `delivery-routes` checks passed at the same revision. Continuous availability across authority loss remains a separate obligation.
+This VM passed in 392.32 seconds on x86-64 Linux. The four selected output paths, NAR identities and references agreed across the two receivers. The `delivery-channel` and `delivery-routes` checks also passed. Continuous availability across authority loss remains a separate obligation.
 
-At `ef30db152` the `scheduled-jobset-comparison-delivery` test passed on x86-64 Linux in 600.76 seconds (Nix store path hash `63a2rfs5v14x6m4yq0wam99701i3i0p3`). From 597.57 to 599.57 seconds the `nix-eval-jobs` receiver exercised the packaged {bpref "named-family-command"}[family command] after sender shutdown. It refused a different key, an acknowledgment paired with another job’s issuance and a selection mixing both jobs. The approved policy retained only the sibling job’s selected `dev` output. After the driver unlinked the original member root and ran garbage collection, the family root alone protected that output. The old member check failed. A fresh worker process reported `existing` and returned the same family reference, root and closure with a new observation tag.
+In a subsequent run with family retention enabled, `scheduled-jobset-comparison-delivery` passed on x86-64 Linux in 600.76 seconds. From 597.57 to 599.57 seconds the `nix-eval-jobs` receiver exercised the packaged {bpref "named-family-command"}[family command] after sender shutdown. It refused a different key, an acknowledgment paired with another job’s issuance and a selection mixing both jobs. The approved policy retained only the sibling job’s selected `dev` output. After the driver unlinked the original member root and ran garbage collection, the family root alone protected that output. The old member check failed. A fresh worker process reported `existing` and returned the same family reference, root and closure with a new observation tag.
 
 ## Which headless request published the selected output?
 
-At `9ad10f01` the Niks3 comparison passed the {ref "remote-managed-headless"}[managed remote case] and the separate foreground refusal below. The CI client used Python gRPC and the public ingress schema without a Nix plugin. The controller held the only queue files. A separate executor staged the signed derivation and input. The selected `dev`, unselected `out`, input and derivation were initially absent there and at the receiver. Output substitution was disabled.
+The Niks3 comparison passed the {ref "remote-managed-headless"}[managed remote case] and the separate foreground refusal below. The CI client used Python gRPC and the public ingress schema without a Nix plugin. The controller held the only queue files. A separate executor staged the signed derivation and input. The selected `dev`, unselected `out`, input and derivation were initially absent there and at the receiver. Output substitution was disabled.
 
 * *Registration and admission.* Reject a caller-supplied destination. Discard the successful Submit reply at the client. After ingress replacement recover the key through Observe, replay Submit and check the held grant. Replay again after release and after worker and authority process replacement. A fresh scheduler pass must leave one Nix build invocation for this request.
 * *Attribution.* Check the managed decision and joined report, then hand the provisional root to the exact retention key. Independently submit a second token for the same derivation and output. Its own selected closure matches, but its receipt and reference fail issuance for the first request. A changed receiver also fails. Retry correct issuance after deleting the export and require identical bytes.
@@ -494,7 +480,7 @@ The operator invoked retention, issuance and delivery. The public ingress report
 
 ## What survives a foreground worker shutdown?
 
-The Niks3 VM passed at `30093048`. The sole eligible foreground executor lacked the derivation, the selected input and both outputs. It checked the signed cache closure and built `dev` locally under the named authority’s grant. While the worker was live, replay and another consumer step left one Nix build and one builder start.
+The Niks3 VM passed. The sole eligible foreground executor lacked the derivation, the selected input and both outputs. It checked the signed cache closure and built `dev` locally under the named authority’s grant. While the worker was live, replay and another consumer step left one Nix build and one builder start.
 
 After the worker, authority listener, planner and cache stopped, restarted ingress recovered the same successful assignment and released charge from the surviving SQLite histories. This is a status observation. Issuance refused the grant because it lacked a retired managed claim.
 
@@ -527,7 +513,7 @@ tag := "check-shard-recovery"
   * Recover the exact sealed page with disk retained. After journal removal, the same call reports absence and the typed checkpoint still has an open obligation. A new right attempt agrees with the whole run and preserves the first citation.
 :::
 
-At `a9a0fdaf` all eight VM cases passed. The SQLite driver checked the exact five checkpoint entries before replacement and eight afterward, including the first citations and final frontier. It submits observations obtained from the evaluators to the typed authority. This checks the configured trace. The separate `ShardRestart.lean` check used the same packaged interpreter and SQLite. An attempt omitted from the roster was refused, and the checkpoint stayed empty.
+All eight VM cases passed. The SQLite driver checked the exact five checkpoint entries before replacement and eight afterward, including the first citations and final frontier. It submits observations obtained from the evaluators to the typed authority. This checks the configured trace. The separate `ShardRestart.lean` check used the same packaged interpreter and SQLite. An attempt omitted from the roster was refused, and the checkpoint stayed empty.
 
 {bpref "distributed-evaluator-refinement"}[General correspondence] also requires scope and coverage evidence. Separate pinned probes found disagreements from changed relative argument files, ancestor errors in another partition and aggregate constituents across shards.
 

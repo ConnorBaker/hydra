@@ -32,6 +32,36 @@ def main (args : List String) : IO Unit := do
     (Connection.open "/nonexistent/hydra_pg_service.conf" "hydra_nonexistent")
     "expected open on nonexistent service config to fail"
 
+  -- Validate local pg_service.conf INI parser failures and verify PGSERVICEFILE stays untouched.
+  let envBefore ← IO.getEnv "PGSERVICEFILE"
+  let pid ← IO.Process.getPID
+  let now ← IO.monoMsNow
+  let tmpDir : System.FilePath := s!".lake/tmp/pg-ffi-test-{pid}-{now}"
+  IO.FS.createDirAll tmpDir
+  let serviceFile := tmpDir / "pg_service.conf"
+  try
+    IO.FS.writeFile serviceFile "[broken\nhost=127.0.0.1\n"
+    requireFailure (Connection.open serviceFile "hydra")
+      "expected malformed section header in pg_service.conf to fail"
+
+    IO.FS.writeFile serviceFile "[other]\nhost=127.0.0.1\n"
+    requireFailure (Connection.open serviceFile "hydra")
+      "expected missing requested section in pg_service.conf to fail"
+
+    IO.FS.writeFile serviceFile "[hydra]\nbadkey_without_equals\n"
+    requireFailure (Connection.open serviceFile "hydra")
+      "expected malformed entry without '=' in pg_service.conf to fail"
+
+    let nulBytes := "[hydra]\nhost=127.0.0.1\n".toUTF8 ++ ByteArray.mk #[0] ++ "\n".toUTF8
+    IO.FS.writeBinFile serviceFile nulBytes
+    requireFailure (Connection.open serviceFile "hydra")
+      "expected embedded NUL inside pg_service.conf to fail"
+  finally
+    try IO.FS.removeFile serviceFile catch _ => pure ()
+    try IO.FS.removeDir tmpDir catch _ => pure ()
+  let envAfter ← IO.getEnv "PGSERVICEFILE"
+  require (envBefore == envAfter) "expected Connection.open not to modify PGSERVICEFILE"
+
   -- When invoked with `<service-file> <service-name>`, exercise live persistent connections.
   match args with
   | [serviceFile, serviceName] =>

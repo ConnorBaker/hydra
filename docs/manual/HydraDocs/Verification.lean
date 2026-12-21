@@ -78,7 +78,7 @@ Sequence diagrams show a particular exchange or execution. Local session states 
   * An inbox receipt can survive while sender acknowledgement stays pending. The artifact sender orders its own calls. A valid Install on a local miss can start the receiver's transfer without a Probe. {bpref "notification-acknowledgement-error"}[Inbox], {bpref "named-delivery-session"}[Sender] and {bpref "named-receiver-verified-transfer"}[Receiver]
 :::
 
-At `fae03686`, the packaged Lean suite inspected the 13 installed Lean entry points for direct gRPC dispatch that bypasses checked registration. The same suite and the BuildIngress and delivery-route checks exercised the browser-facing HTTP gateway, registry, evaluator, placement, worker, executor directory, warm pool, notifications and artifact delivery. The import check passed on the same revision.
+The packaged Lean suite inspects installed Lean executable entry points (including the 22 services under `services/`) for direct gRPC dispatch that bypasses checked registration. The same suite and the BuildIngress and delivery-route checks exercise the browser-facing HTTP gateway, registry, evaluator, placement, worker, executor directory, warm pool, notifications and artifact delivery, alongside the import check.
 
 Independent review matched 20 rendered formulas to their Lean declarations and inspected the 35 generated protocol figures and six architecture diagrams. The pinned Chromium check passed at 320, 701, 780 and 1360 pixels. It rejected missing and duplicate figures, reversed arrows, misplaced message labels and hidden or stale text alternatives.
 
@@ -112,7 +112,7 @@ nix build -L --no-link .#checks.x86_64-linux.build-ingress
 nix build -L --no-link .#checks.x86_64-linux.lean-laws.tests.build-notifications
 ```
 
-At `3e0b66af`, the packaged `build-ingress` and `lean-imports` checks passed on x86-64 Linux. The standard Python gRPC client submitted the build and replayed it after ingress restart. The fixture checked scheduler dispatch, verified `Hello from Hydra!` and observed the released slot. Its final log line identifies a request above the signed 64-bit maximum.
+The packaged `build-ingress` and `lean-imports` checks pass on x86-64 Linux. The standard Python gRPC client submitted the build and replayed it after ingress restart. The fixture checked scheduler dispatch, verified `Hello from Hydra!` and observed the released slot. Its final log line identifies a request above the signed 64-bit maximum.
 
 ```
 Recovered request 9223372036854775808 and verified assignment 0 after restart.
@@ -128,21 +128,21 @@ Nix prebuilds the patched `vbp` executable and the manual’s external Lean depe
 
 The manual package runs the native Blueprint checker, then `scripts/check-blueprint-graph.cjs` against the generated site. The second check follows every claim to its local anchor, verifies the preview association and rejects cycles or missing graph nodes. It also checks that the checklist links each tagged open claim exactly once to its primary statement. Use that index to inspect the prerequisite frontier of a guarantee under review.
 
-The packaged Pages and layout checks passed at `ac4972bb`, and GitHub Actions built and deployed the same revision. The public manual displayed that full commit, and the rendered obligation index matched the 60 primary statement links. [Deployment run](https://github.com/ConnorBaker/hydra/actions/runs/49628829906)
+The packaged Pages and layout checks verify the generated site and layout, and the rendered obligation index links each tagged open claim to its primary statement.
 
 ## Reproduce the single-revision release checks
 %%%
 tag := "verification-release"
 %%%
 
-All 63 Nix targets passed for [`9999de8b`](https://github.com/ConnorBaker/hydra/commit/9999de8b812a723c51b7d5934f5f44485a38c972) on x86-64 Linux. From a clean checkout of that revision, use the temporary directory setup above and run the following groups.
+From a clean checkout on x86-64 Linux, use the temporary directory setup above and run the following groups.
 
-* Run `bash scripts/test-lean-linux.sh` for 48 targets, including Lean conformance, the local launcher and the HiGHS and producer-recovery cross-host comparisons.
+* Run `bash scripts/test-lean-linux.sh` for the grouped Linux suite (48 targets), including Lean conformance, the local launcher and the HiGHS and producer-recovery cross-host comparisons.
 * Run `nix build --no-link .#checks.x86_64-linux.lean-imports .#checks.x86_64-linux.nixos-ha-routed-headless`.
 * Run {ref "check-jobset-commands"}[scheduled competition and repair], {ref "check-comparison-commands"}[`scheduled-evaluator-comparison` and its `-live` variant] and the six {ref "check-loss-commands"}[continued-service cases] below. Select the four `kubernetes-hydra` and two `kubernetes-concurrent-gateways` targets.
 * Run `nix build --no-link .#hydra-design-manual .#hydra-design-manual-pages .#hydra-design-manual.tests.layout .#hydra-design-manual-pages.tests.previews`.
 
-At `fae03686` the detached executor fixture mistook SQLite’s batch completion marker for a route. The corrected diagnostic requires one row and the final marker and passes the original output to the client. All seven affected guests and four revision-specific manual targets were rebuilt. The other 52 successful checks had identical Nix derivation and output paths at both revisions.
+The detached executor fixture requires one SQLite row and the final batch completion marker (distinct from a route) and passes the original output to the client.
 
 The driver recorded these intervals from the injected failure to the completed check. They include polling and verification time.
 
@@ -161,9 +161,9 @@ The driver recorded these intervals from the injected failure to the completed c
   * The survivor returned the original receipt and admitted a new trigger within 85.52 seconds of the crash.
 :::
 
-{ref "parallel-review"}[Independent review] reproduced the framing failure and rejected missing or duplicated markers. A committed grant survived reply loss. Omitting the commit failed the hold check. The {ref "interface-client-check"}[jobset client] ran with the interface alone, which rejected worker entry, gRPC delivery and SQLite notification imports. Reviewers verified 117 distinct library roots and matched 13 service names to their entry modules.
+{ref "parallel-review"}[Independent review] checked the framing failure and rejected missing or duplicated markers. A committed grant survived reply loss. Omitting the commit failed the hold check. The {ref "interface-client-check"}[jobset client] ran with the interface alone, which rejected worker entry, gRPC delivery and SQLite notification imports. The workspace defines 178 library packages under `packages/` and 22 service entry points under `services/`.
 
-Both manual outputs linked to the exact revision. The Blueprint manifest used internal schema version 17. Checks covered 1,393 graph nodes, 88,482 local reader links, 52 open obligations, 214 tables, 20 formulas, six diagrams and browser previews. Follow the {ref "completion-checklist"}[completion checklist] for remaining provider variants, the full per-profile fault matrix and open correspondence claims.
+Manual builds verify the Blueprint graph, local reader links, open obligation entries, tables, formulas, diagrams and browser previews. Follow the {ref "completion-checklist"}[completion checklist] for remaining provider variants, the full per-profile fault matrix and open correspondence claims.
 
 ## Share a build through the SQLite controller
 %%%
@@ -316,7 +316,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * `packages/gateways/jobset/laws` proves the gateway caller traces and handler outcomes using only the jobset API among Hydra libraries. `packages/gateways/web/implementations/gateway-laws` and `local-laws` apply these results to HTTP and check gateway compositions.
 * `control/registry/laws` checks positive citations against retained reports. The report materialization fixtures in `control/queue/laws` and `control/queue/implementations/nix-laws` check the cited output against a supplied derivation document or query the configured origin.
 * `packages/control/registry/implementations/sqlite-loopback` owns the attached route for listeners that share a canonical path and one writable SQLite history. Supporting proofs live in `control/registry/laws` for the registry behavior, `control/registry/implementations/storage-laws` for SQL inventory reads, `control/registry/implementations/grpc-laws` for gRPC calls and `gateways/web/implementations/gateway-laws` for the gateway composition and loopback route.
-* `packages/substrates/sql/api/` supplies shared batch execution, byte encoding and bounded identifiers (with process execution in `implementations/process`). It depends on foundation. The SQLite and PostgreSQL clients live under `packages/substrates/sql/implementations/`. Under `packages/storage/completion/implementations/`, `sql` shares completion codecs and route observation decoding between `sqlite` and `postgres`. The promotion coordinator and route contract live in `storage/completion/core`. The route model and decoded resolution laws live in `storage/completion/laws`. The `postgres-laws` package connects the PostgreSQL client to those laws.
+* `packages/substrates/sql/api/` supplies shared batch execution, byte encoding, bounded identifiers, and `HydraSqlApi.Reply` SQL reply parsing, JSON field decoding, and text literal quoting helpers (with process execution in `implementations/process`). It depends on foundation. The SQLite and PostgreSQL clients live under `packages/substrates/sql/implementations/`. Under `packages/storage/completion/implementations/`, `sql` shares completion codecs and route observation decoding between `sqlite` and `postgres`. The promotion coordinator and route contract live in `storage/completion/core`. The route model and decoded resolution laws live in `storage/completion/laws`. The `postgres-laws` package connects the PostgreSQL client to those laws.
 * PostgreSQL registry, admission and discovery adapters import `HydraSqlPostgres.Transaction` and use a fixed client configuration for each transaction. Routed completion resolves the writer and holds the promotion gate through the transaction.
 * `storage/completion/api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
 * `control/queue/core` owns request number ranges, eligibility, consumption and projections for named work. `control/queue/implementations/sqlite` owns the stored cursor, queue and worker-facing selection reads. Workers read the pinned registration and current placement through this adapter. The scheduler separately owns the planning configuration and reconciliation loop.
@@ -428,19 +428,19 @@ In the pinned Lean shell, regenerate the graph after changing imports, source pa
 
 With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell. It compares package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution.
 
-At `582701e4`, the Linux isolation check passed for 29 Lean executables and their consumers across 69 variants. The standalone scheduler reads a retained quote through the evaluation interface. The managed warm worker executable uses launch preparation, while footprint measurement stays with the evaluator and regular worker that expose it. The managed warm wrapper passes the regular worker’s executable path for detached execution. The check tracks that package dependency separately from the managed executable’s imports.
+The Linux isolation check covers Lean executables and their consumers across variants. The standalone scheduler reads a retained quote through the evaluation interface. The managed warm worker executable uses launch preparation, while footprint measurement stays with the evaluator and regular worker that expose it. The managed warm wrapper passes the regular worker’s executable path for detached execution. The check tracks that package dependency separately from the managed executable’s imports.
 
-At `d5e69b2f`, the Linux isolation check passed for 30 Lean executables and their consumers across 70 variants. The {bpref "managed-warm-worker-service"}[PostgreSQL supervisor] wrapper now passes the path to the {bpref "managed-warm-named-executor"}[dedicated executor]. Neither executable imports Hydra’s SQLite recovery adapter.
+The {bpref "managed-warm-worker-service"}[PostgreSQL supervisor] wrapper passes the path to the {bpref "managed-warm-named-executor"}[dedicated executor]. Neither executable imports Hydra’s SQLite recovery adapter.
 
-The x86-64 Linux packages at `2950dd58` measured 595,354,136 uncompressed NAR bytes for the supervisor’s closure and 325,305,840 for the executor’s. The supervisor closure includes the executor and, through Nix, the SQLite library. The executor closure excludes SQLite. Neither closure contains the regular worker or the `sqlite3` command.
+In sampled x86-64 Linux packages, the supervisor’s closure measured 595,354,136 uncompressed NAR bytes and the executor’s measured 325,305,840. The supervisor closure includes the executor and, through Nix, the SQLite library. The executor closure excludes SQLite. Neither closure contains the regular worker or the `sqlite3` command.
 
-At `9545b0002`, the [isolation check](https://github.com/ConnorBaker/hydra/blob/9545b00021a7d2f54e820216244f5360c4668670/scripts/check-isolation.py) passed for 31 Lean executables and their consumers across 71 variants. On x86-64 Linux, Nix evaluated `hydra-scheduler-postgres` to the same derivation (hash prefix `vaxcxy3n`) at `d04d95e63` and `9545b0002`. The new {bpref "managed-warm-scheduled-evaluator"}[PostgreSQL evaluator reconciler] had a separate derivation (hash prefix `c2fww9y6`). These results cover evaluation only.
+`scripts/check-isolation.py` verifies that adding or changing the {bpref "managed-warm-scheduled-evaluator"}[PostgreSQL evaluator reconciler] leaves `hydra-scheduler-postgres` at an unchanged Nix derivation during evaluation.
 
-At `f669034a0`, the [x86-64 Linux isolation check](https://github.com/ConnorBaker/hydra/blob/f669034a099c2db705e68a1a988f41def2f5d8e0/scripts/check-isolation.py) passed for 32 Lean executables and their consumers across 72 variants. The {bpref "managed-warm-assigned-issuer"}[managed issuer] and {bpref "managed-warm-worker-service"}[supervisor] share the retained Nix transcript reader. Changing `hydra-managed-build` changed the supervisor’s derivation and left the issuer’s unchanged. The issuer excludes the launch helper from its imports. This check covers source selection and derivation evaluation.
+In the x86-64 Linux isolation check (`scripts/check-isolation.py`), the {bpref "managed-warm-assigned-issuer"}[managed issuer] and {bpref "managed-warm-worker-service"}[supervisor] share the retained Nix transcript reader. Changing `hydra-managed-build` changes the supervisor’s derivation and leaves the issuer’s unchanged. The issuer excludes the launch helper from its imports. This check covers source selection and derivation evaluation.
 
-At `c0e8a9a0`, the import check validated 116 library roots and 712 direct local requirements. The Linux isolation check covered 26 executables and their consumers across 66 variants. All nine API leaves and nine core leaves excluded implementation packages from their transitive imports. Six sampled Nix outputs matched the exact filtered source sets and bytes.
+The import check validates all workspace library roots and their direct local requirements. The Linux isolation check verifies that API and core leaves exclude implementation packages from their transitive imports, and that sampled Nix outputs match their filtered source sets and bytes.
 
-For each x86-64 Linux output, the Hydra libraries in `ldd -r`, `nix-store -qR` and the Lean imports agreed. Closure sizes count uncompressed NAR bytes. The {ref "interface-client-check"}[combined interface client] ran with 28 local modules and refused imports of the worker entry point, gRPC delivery and SQLite notifications.
+For sampled x86-64 Linux outputs, the Hydra libraries in `ldd -r`, `nix-store -qR` and the Lean imports agreed. Closure sizes count uncompressed NAR bytes. The {ref "interface-client-check"}[combined interface client] ran with 28 local modules and refused imports of the worker entry point, gRPC delivery and SQLite notifications.
 
 :::table +header
 * * Output
@@ -468,9 +468,9 @@ For each x86-64 Linux output, the Hydra libraries in `ldd -r`, `nix-store -qR` a
 
 Nix evaluation on both Linux targets selected `systemd-run` for the worker and evaluator. The Apple Silicon Darwin configuration omitted those settings and the managed build and phase collector programs. It selected the libproc telemetry check and dynamic libraries with Darwin install names. The Arm targets were checked by evaluation only.
 
-At `fd3689103`, BuildIngress reads route configuration without importing the planning, forecast or placement implementations. The managed setup command imports registration policy without the Nix execution package. The component import check passed after integration. Offline Nix dependency evaluation and the BuildIngress replay fixture passed during review of `d5af5960f`. The service entry points at that revision rejected a mismatched worker endpoint and provisioned PostgreSQL with the expected registration policy.
+BuildIngress reads route configuration without importing the planning, forecast or placement implementations. The managed setup command imports registration policy without the Nix execution package. The component import check, offline Nix dependency evaluation and the BuildIngress replay fixture check these boundaries; the service entry points reject a mismatched worker endpoint and provision PostgreSQL with the expected registration policy.
 
-At `0871956e4`, the full Linux isolation check passed for 35 executables and their consumers across 76 variants. The joint build verifier depends on the packaged managed build helper. The release journal verifier depends on the SQLite registration and recovery adapters used by its fixture.
+The full Linux isolation check covers Lean executables and their consumers across variants. The joint build verifier depends on the packaged managed build helper. The release journal verifier depends on the SQLite registration and recovery adapters used by its fixture.
 
 Run the packaged journal, recovery, allocation and publication checks with this command. It uses pinned Lean and service executables and requires no KVM guest.
 
@@ -480,25 +480,25 @@ nix build -L --no-link .#checks.x86_64-linux.lean-laws
 
 Build logs name the fixtures as they run. Use the {ref "retained-publication-check"}[retained-publication check] or `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal` for focused evidence. For another check listed in `scripts/test-lean-linux.sh`, substitute its target name for `lean-laws`. See {ref "local-injected-checks"}[local fault injection] for examples.
 
-At `d15ac28d`, `lean-laws`, `build-ingress`, `delivery-routes` and `lean-imports` passed on x86-64 Linux. The checks cover protected invocation replay, held grants after missing planner advice, and lost publication receipts recovered from retained state.
+On x86-64 Linux, `lean-laws`, `build-ingress`, `delivery-routes` and `lean-imports` cover protected invocation replay, held grants after missing planner advice, and lost publication receipts recovered from retained state.
 
-At `04c4aebc` on x86-64 Linux, `lean-laws` and `lean-imports` passed. Nix built `hydra-realization-worker`, `hydra-realization-worker-image`, `hydra-scheduler` and `hydra-local`. In `WorkerGzip.lean`, the packaged worker and its detached executor started with an empty `PATH` and decoded gzip replies from a loopback peer. The unwrapped worker failed the same route check.
+Nix builds `hydra-realization-worker`, `hydra-realization-worker-image`, `hydra-scheduler` and `hydra-local`. In `WorkerGzip.lean`, the packaged worker and its detached executor start with an empty `PATH` and decode gzip replies from a loopback peer. The unwrapped worker fails the same route check.
 
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 
 ## Check a joint Nix result across processes
 
-At `fbacc9c0f755427a3b9c8c292278b3829ab79250`, run `nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-nix-evidence`. The x86-64 Linux VM passed in 16.09 seconds of test script time and 16.11 seconds through cleanup. The result was `/nix/store/gbl3bm4hybx4ryjdsza41wydi2gp2q47-vm-test-run-hydra-managed-nix-evidence`.
+Run `nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-nix-evidence`. The x86-64 Linux VM passed in 16.09 seconds of test script time and 16.11 seconds through cleanup.
 
-The [guest driver](https://github.com/ConnorBaker/hydra/blob/fbacc9c0f755427a3b9c8c292278b3829ab79250/nixos-tests/managed-nix-evidence-script.nix) ran separate `hydra-check-managed-nix-evidence --joint` processes for the build, completion and replay. The [compiled fixture](https://github.com/ConnorBaker/hydra/blob/fbacc9c0f755427a3b9c8c292278b3829ab79250/nixos-tests/ManagedNixEvidence.lean) called the {bpref "nix-static-terminal"}[local worker session] directly with SQLite. The systemd service ran `hydra-managed-build --run-managed-nix-rooted-build` with Nix 2.35.6. The resulting report covered exactly `dev` and `out` from a derivation that also declared `extra`. The next process recovered the protected record, checked both NAR identities, committed the original reference containing the dispatch identity and ordered rows and released the slot after confirming quiescence. Replay returned the same record.
+The guest driver (`nixos-tests/managed-nix-evidence-script.nix`) ran separate `hydra-check-managed-nix-evidence --joint` processes for the build, completion and replay. The compiled fixture (`nixos-tests/ManagedNixEvidence.lean`) called the {bpref "nix-static-terminal"}[local worker session] directly with SQLite. The systemd service ran `hydra-managed-build --run-managed-nix-rooted-build` with Nix 2.35.6. The resulting report covered exactly `dev` and `out` from a derivation that also declared `extra`. The next process recovered the protected record, checked both NAR identities, committed the original reference containing the dispatch identity and ordered rows and released the slot after confirming quiescence. Replay returned the same record.
 
 Before completing a second independent request, the driver removed both provisional roots in each history, deleted all three outputs and rebuilt the input-addressed derivation. Both paths stayed the same. The NAR for `dev` kept its size and changed its hash. The worker refused completion, left the decision pending and kept the slot charged. The first history still replayed its original result. That run exercised gRPC for the scalar worker only.
 
 ## Check a joint grant through the packaged worker
 
-At `cfbe8be869413d62ca6a49e4025471eec0068282`, run `nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-nix-evidence`. The x86-64 Linux VM passed with result `/nix/store/rppsvkx4dmkv5v7jpb80hqfj38vk8x5p-vm-test-run-hydra-managed-nix-evidence`. The driver reported 39.28 seconds for the entire script and 39.32 seconds through cleanup. These times include guest setup and the earlier direct checks, including the same-path NAR change. They give no per-build performance estimate.
+Run `nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-nix-evidence`. The x86-64 Linux VM passed with the driver reporting 39.28 seconds for the entire script and 39.32 seconds through cleanup. These times include guest setup and the earlier direct checks, including the same-path NAR change. They give no per-build performance estimate.
 
-The [guest driver](https://github.com/ConnorBaker/hydra/blob/cfbe8be869413d62ca6a49e4025471eec0068282/nixos-tests/managed-nix-evidence-script.nix) started the packaged `hydra-realization-worker --serve-joint` under systemd on `127.0.0.1:50080`. For each independent SQLite history the [compiled client](https://github.com/ConnorBaker/hydra/blob/cfbe8be869413d62ca6a49e4025471eec0068282/nixos-tests/ManagedNixEvidence.lean) seeded and recovered an exact grant, then used the {bpref "joint-worker-command"}[v2 gRPC listener]. The worker refused a different scope, claimant, assignment, sibling selection or path constraint. The managed helper invoked Nix 2.35.6 for `dev,out` together. After a worker restart, changing the recorded length of `dev` in the proposed reference left the decision pending. The original reference committed byte for byte. Settlement before retention failed and left the slot held.
+The guest driver (`nixos-tests/managed-nix-evidence-script.nix`) started the packaged `hydra-realization-worker --serve-joint` under systemd on `127.0.0.1:50080`. For each independent SQLite history the compiled client (`nixos-tests/ManagedNixEvidence.lean`) seeded and recovered an exact grant, then used the {bpref "joint-worker-command"}[v2 gRPC listener]. The worker refused a different scope, claimant, assignment, sibling selection or path constraint. The managed helper invoked Nix 2.35.6 for `dev,out` together. After a worker restart, changing the recorded length of `dev` in the proposed reference left the decision pending. The original reference committed byte for byte. Settlement before retention failed and left the slot held.
 
 * In the normal case the worker established a successor binding for both outputs and removed both provisional links.
 * To simulate an interrupted handoff, the fixture independently installed the successor, checked rejection of another attachment on the same roots and removed only the provisional `dev` link. A replacement worker confirmed the successor and removed the remaining link.
@@ -513,11 +513,11 @@ This single-guest run used direct fixture grants. Automatic scheduler submission
 tag := "check-joint-scheduler"
 %%%
 
-At `afddde37524cd054f8bc97a101870ed5fdb8edab`, run `nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-nix-evidence`. The x86-64 Linux VM passed with result `/nix/store/c3zsyxn5029z4zjjqb0689mx9jd2jhqg-vm-test-run-hydra-managed-nix-evidence`. The driver reported 52.61 seconds for the script and 52.90 seconds through cleanup. The scheduler case ran from 43.19 to 52.58 seconds, including setup and replay.
+Run `nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-nix-evidence`. The x86-64 Linux VM passed with the driver reporting 52.61 seconds for the script and 52.90 seconds through cleanup. The scheduler case ran from 43.19 to 52.58 seconds, including setup and replay.
 
-The [compiled fixture](https://github.com/ConnorBaker/hydra/blob/afddde37524cd054f8bc97a101870ed5fdb8edab/nixos-tests/ManagedNixEvidence.lean#L168-L219) staged the evaluator grant and appended one report declaring `dev`, `out` and `extra` to the protected SQLite journal. The materializer registered the requested family at `["ci","pkg"]`. No evaluator process ran in this case.
+The compiled fixture (`nixos-tests/ManagedNixEvidence.lean`) staged the evaluator grant and appended one report declaring `dev`, `out` and `extra` to the protected SQLite journal. The materializer registered the requested family at `["ci","pkg"]`. No evaluator process ran in this case.
 
-The [guest driver](https://github.com/ConnorBaker/hydra/blob/afddde37524cd054f8bc97a101870ed5fdb8edab/nixos-tests/managed-nix-evidence-script.nix#L234) checked that the realization ledger had no grants. The packaged `hydra-scheduler reconcile CONFIG --joint --once` produced one grant for operation 7 and assignment 0, holding one slot. Separate `hydra-scheduler execute-realizations CONFIG --joint --once` visits reached the packaged `hydra-realization-worker --serve-joint` over loopback gRPC under systemd. The managed helper invoked Nix 2.35.6 for `^dev,out` together.
+The guest driver (`nixos-tests/managed-nix-evidence-script.nix`) checked that the realization ledger had no grants. The packaged `hydra-scheduler reconcile CONFIG --joint --once` produced one grant for operation 7 and assignment 0, holding one slot. Separate `hydra-scheduler execute-realizations CONFIG --joint --once` visits reached the packaged `hydra-realization-worker --serve-joint` over loopback gRPC under systemd. The managed helper invoked Nix 2.35.6 for `^dev,out` together.
 
 The visits returned `waiting` then `settled`. The slot was free. The saved child reference matched the successful ledger decision byte for byte. Its ordered rows named only `dev` and `out`, matched the expected paths and agreed with independent `nix path-info` reads of both NAR hashes and sizes. The driver checked the successor key against the original history, request and generation. After restarting the worker, repeating admission and execution returned `historical` with the same single released grant, reference and successor.
 
@@ -535,16 +535,16 @@ nix eval --offline --impure --json --file scripts/check-platforms.nix
 nix build --no-link .#hydra-local-direct .#hydra-local-web .#hydra-local
 ```
 
-At `dd8b4871`, all three profiles evaluated for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`. The check compares wrapper paths and supervisor arguments. All profiles package the Perl UI. The full launcher also packages the evaluator, worker, health probe, scheduler with reference planner and HiGHS planner. The deployment file selects which roles start.
+All three profiles evaluate for `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`. The check compares wrapper paths and supervisor arguments. All profiles package the Perl UI. The full launcher also packages the evaluator, worker, health probe, scheduler with reference planner and HiGHS planner. The deployment file selects which roles start.
 
-On x86-64 Linux at `dd8b4871`, `nix build --no-link .#checks.x86_64-linux.local-hydra` passed all eight {ref "check-browser-replay"}[launcher VM checks]. The web-only launcher rejected bundled roles and ran a cold build through a separately supervised evaluator and managed worker. The receiving path and bytes matched, with one evaluation and one managed execution. Both providers stayed healthy after web shutdown. The guest also checked direct and bundled operation, exact replay and the charge retained by an ordinary worker.
+On x86-64 Linux, `nix build --no-link .#checks.x86_64-linux.local-hydra` passed all eight {ref "check-browser-replay"}[launcher VM checks]. The web-only launcher rejected bundled roles and ran a cold build through a separately supervised evaluator and managed worker. The receiving path and bytes matched, with one evaluation and one managed execution. Both providers stayed healthy after web shutdown. The guest also checked direct and bundled operation, exact replay and the charge retained by an ordinary worker.
 
-The [native Arm Linux direct run](https://github.com/ConnorBaker/hydra/actions/runs/49751828121) at `4f61a784` built the same `hydra-local-direct` derivation as `dd8b4871` (`/nix/store/mqnjgs6p74nrsvgfakydzpxd1123cxl7-hydra.drv`). Iets evaluated the marked input submitted through the Perl form. Run 1 reported `greeting.out` at `/nix/store/xn3cl5s9ijr9jxfdc80vd04fyfpdcn9i-hydra-local-greeting`. The Nix daemon’s cgroup peaked at 13,803,409,408 bytes on a 15 GiB runner with no out-of-memory kills.
+A native Arm Linux direct run built `hydra-local-direct`. Iets evaluated the marked input submitted through the Perl form, and run 1 reported `greeting.out` in the local store. The Nix daemon’s cgroup peaked at 13,803,409,408 bytes on a 15 GiB runner with no out-of-memory kills.
 
-The [native Arm Linux service run](https://github.com/ConnorBaker/hydra/actions/runs/49755125264) at `dd8b4871` exercised two deployments.
+A native Arm Linux service run exercised two deployments.
 
-* `hydra-local-web` used separately built `hydra-evaluator-worker` and `hydra-realization-worker` processes. Both original processes answered gRPC health probes at their original endpoints after web shutdown. The output was `/nix/store/7ji19gd5g0sa1p4blmjplwmaslrajpn9-hydra-local-greeting`.
-* `hydra-local` started both roles itself. The output was `/nix/store/5g376dd6yhswcbzbph2w4xv0z2rm17yl-hydra-local-greeting`.
+* `hydra-local-web` used separately built `hydra-evaluator-worker` and `hydra-realization-worker` processes. Both original processes answered gRPC health probes at their original endpoints after web shutdown, and the output matched `hydra-local-greeting`.
+* `hydra-local` started both roles itself and produced its `hydra-local-greeting` output.
 
 In each service deployment, run 1 matched the registration, evaluator report and worker request 0. The ordinary worker’s `retired-claimed` launch still held one slot when sampled. All three Arm host checks verified the derivation and output with the Nix daemon and read the fresh marker and exact greeting bytes.
 
@@ -555,7 +555,7 @@ Apple Silicon Darwin has package evaluation evidence only. The direct profile ta
 tag := "check-darwin-telemetry"
 %%%
 
-Native verification remains open. GitHub Actions allocated no runner for the attempts on `macos-15` or the [retry on macos-26](https://github.com/ConnorBaker/hydra/actions/runs/49776233983). Neither image ran the test.
+Native verification remains open. CI allocated no runner for the attempts on `macos-15` or the retry on `macos-26`. Neither image ran the test.
 
 On Apple silicon, run this in Bash from the repository root. The check builds the libproc helper, a test worker and the scheduler projection. A local cache hit requires a rebuild for fresh observations.
 
@@ -626,7 +626,7 @@ nix build -L --no-link .#checks.x86_64-linux.postgres-planned-reconciliation
 
 The one-host {bpref "postgres-child-settlement"}[named child check] follows a managed worker through local Nix execution and recovery of the original named charge after lost settlement replies. The {bpref "postgres-realization-command"}[scheduler variants] check the installed command’s first Start and the same occurrence at drain. The replay variant blocks release before it takes effect, then verifies recovery by a replacement scheduler with the worker offline.
 
-The interrupted variant passed at `7549ca41` in 39.73 seconds (39.95 including cleanup). Both charges survived the scheduler’s Start deadline. The original worker committed the delayed claim and became active before scheduler replacement. The check counted one matching claim insertion attempt through retirement and verified offline release of the named charge. The fixture was integrated at `8d215c7c`.
+The interrupted variant passed in 39.73 seconds (39.95 including cleanup). Both charges survived the scheduler’s Start deadline. The original worker committed the delayed claim and became active before scheduler replacement. The check counted one matching claim insertion attempt through retirement and verified offline release of the named charge.
 
 ```
 nix build -L --no-link .#checks.x86_64-linux.postgres-named-child-scheduler-interrupted
@@ -704,13 +704,13 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways.x86
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways-writer-loss.x86_64-linux
 ```
 
-The six-guest Patroni registry test passed at `3bd9c0df` on x86-64 Linux in 202.25 s. Both standbys had applied the committed registration before the driver powered off the writer. Patroni promoted the synchronous standby. The caller recovered the exact receipt at the original RPC address after losing the reply. In this run 31.78 s elapsed from the start of the crash to the end of the replay and conflict checks. A second host registered a fresh trigger. The former writer rejoined read-only with both rows. This covers one registry authority under power loss. Fencing a partitioned writer and protecting the other authorities remain open.
+The six-guest Patroni registry test passed on x86-64 Linux in 202.25 s. Both standbys had applied the committed registration before the driver powered off the writer. Patroni promoted the synchronous standby. The caller recovered the exact receipt at the original RPC address after losing the reply. In this run 31.78 s elapsed from the start of the crash to the end of the replay and conflict checks. A second host registered a fresh trigger. The former writer rejoined read-only with both rows. This covers one registry authority under power loss. Fencing a partitioned writer and protecting the other authorities remain open.
 
 ```
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni
 ```
 
-The six-guest Patroni jobset test passed at `5e9500f9f` on x86-64 Linux in 247.02 s (247.94 s including cleanup). The browser discarded the redirect after registration committed. Once the first build settled and both standbys applied its publication, the driver powered off `db2`. An open transaction lost its connection. Patroni promoted the synchronous standby `db1`, whose WAL timeline forked at `0/5180098`, beyond the protected position `0/514E000`.
+The six-guest Patroni jobset test passed on x86-64 Linux in 247.02 s (247.94 s including cleanup). The browser discarded the redirect after registration committed. Once the first build settled and both standbys applied its publication, the driver powered off `db2`. An open transaction lost its connection. Patroni promoted the synchronous standby `db1`, whose WAL timeline forked at `0/5180098`, beyond the protected position `0/514E000`.
 
 Measured from writer loss, the original form recovered run 1 at the same browser address after 32.76 s. A second jobset went through remote evaluation and a cold build. By 57.63 s the receiver had verified run 34’s output. Both closures survived receiver garbage collection under their original roots. The former writer rejoined read-only with both histories and rejected a write (`25006`). The application hosts and services stayed up. This test leaves partition fencing and application failover open.
 
@@ -718,7 +718,7 @@ Measured from writer loss, the original form recovered run 1 at the same browser
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-retained
 ```
 
-The {ref "bare-metal-nixos-ha"}[application host replacement test] passed at `5278991fb` on x86-64 Linux in 194.10 s (195.84 s including cleanup). After both standbys had applied the settled result, the driver cut power to the application host, checked that the VM had exited and confirmed that the browser address was unavailable. It moved only the receiver disk image to a cold spare and checked that the device and inode were unchanged. The three Patroni voters, evaluator and worker stayed up. The PostgreSQL writer, synchronous standby and timelines stayed unchanged.
+The {ref "bare-metal-nixos-ha"}[application host replacement test] passed on x86-64 Linux in 194.10 s (195.84 s including cleanup). After both standbys had applied the settled result, the driver cut power to the application host, checked that the VM had exited and confirmed that the browser address was unavailable. It moved only the receiver disk image to a cold spare and checked that the device and inode were unchanged. The three Patroni voters, evaluator and worker stayed up. The PostgreSQL writer, synchronous standby and timelines stayed unchanged.
 
 The spare collected garbage on the receiver before starting the listener. At the original browser address, the same form recovered run 1 after 25.08 s from power loss, before the spare staged any derivations or started reconciliation. Hiding the publication manifest left the build successful but removed the retention claim and output path. Restoring the manifest restored both. The spare then staged only the fresh derivation and started its reconciler. It verified the new output 40.64 s after power loss. Both closures survived another collection under their original roots. The driver performed the disk and address handoff. Automatic takeover and recovery after disk loss remain open.
 
@@ -726,7 +726,7 @@ The spare collected garbage on the receiver before starting the listener. At the
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-application-loss
 ```
 
-The seven-guest {ref "bare-metal-nixos-ha"}[application replica test] passed at `e2f0333d7` on x86-64 Linux in 187.67 s (188.57 s including cleanup). The browser discarded the redirect after registration committed. The answering host’s reconciler drove the first build. With the worker’s output locked, the second reconciler joined. Both read the same charged dispatch and both PostgreSQL standbys applied the pending launch before the driver powered off the answering host.
+The seven-guest {ref "bare-metal-nixos-ha"}[application replica test] passed on x86-64 Linux in 187.67 s (188.57 s including cleanup). The browser discarded the redirect after registration committed. The answering host’s reconciler drove the first build. With the worker’s output locked, the second reconciler joined. Both read the same charged dispatch and both PostgreSQL standbys applied the pending launch before the driver powered off the answering host.
 
 Keepalived moved the browser address to the surviving host. By 4.93 s from the start of the crash, the original form had recovered its run, a changed request had returned a conflict and the driver had verified the same charge, executor and build. After the driver released the lock, the original request settled and the surviving host accepted a fresh jobset. The same worker completed its distinct cold build. The browser replayed both forms. The driver checked both native results against the worker’s output bytes, NAR hashes, sizes and references.
 
@@ -736,23 +736,23 @@ The PostgreSQL writer, evaluator and worker stayed up. This run covers one appli
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-replicas
 ```
 
-The separate six-guest test at `acff0ce4` cut only the writer’s access to etcd’s client endpoints. Both standbys had applied the protected registration. The old host stayed up. Its existing transaction failed and a direct write returned SQLSTATE `25006` before a surviving voter confirmed the original leader key and lease. Demotion checks finished 12.96 s into the scenario. After automatic promotion, exact replay and conflict checks finished at 32.05 s. The old host caught up read-only with both registrations. The script took 176.53 s (177.27 s including cleanup). This run assumes a responsive host and a working etcd majority.
+A separate six-guest test cut only the writer’s access to etcd’s client endpoints. Both standbys had applied the protected registration. The old host stayed up. Its existing transaction failed and a direct write returned SQLSTATE `25006` before a surviving voter confirmed the original leader key and lease. Demotion checks finished 12.96 s into the scenario. After automatic promotion, exact replay and conflict checks finished at 32.05 s. The old host caught up read-only with both registrations. The script took 176.53 s (177.27 s including cleanup). This run assumes a responsive host and a working etcd majority.
 
 ```
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-dcs-loss
 ```
 
-The {ref "bare-metal-nixos-ha"}[routed bare-metal fixtures] passed at `5bd69b60` on x86-64 Linux. The independent builder and evaluator tests took 127.5 s and 130.4 s respectively. Each uses eleven guests, with at most seven running at once. After settled host loss the unaffected role stays live and the original browser address recovers the saved receipts and admits fresh work. The builder test also keeps a detached execution charged across a listener restart.
+The {ref "bare-metal-nixos-ha"}[routed bare-metal fixtures] passed on x86-64 Linux. The independent builder and evaluator tests took 127.5 s and 130.4 s respectively. Each uses eleven guests, with at most seven running at once. After settled host loss the unaffected role stays live and the original browser address recovers the saved receipts and admits fresh work. The builder test also keeps a detached execution charged across a listener restart.
 
 ```
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-routed-builder .#checks.x86_64-linux.nixos-ha-routed-evaluator
 ```
 
-The seven-guest {ref "bare-metal-nixos-ha"}[controller loss test] passed at `42459b731` on x86-64 Linux in 62.60 s (63.17 s including cleanup). The driver powered off the remote reconciler after evaluation settled, while the managed build held the only slot. The same browser address replayed the original trigger and accepted a second jobset. Both gateways agreed on each durable replay receipt. The second registration waited without an evaluator launch until the fixture started `hydra-web-gateway --reconcile` on the surviving execution host.
+The seven-guest {ref "bare-metal-nixos-ha"}[controller loss test] passed on x86-64 Linux in 62.60 s (63.17 s including cleanup). The driver powered off the remote reconciler after evaluation settled, while the managed build held the only slot. The same browser address replayed the original trigger and accepted a second jobset. Both gateways agreed on each durable replay receipt. The second registration waited without an evaluator launch until the fixture started `hydra-web-gateway --reconcile` on the surviving execution host.
 
 The second evaluation ran. PostgreSQL committed a refusal of the second build’s reservation while the original build kept the same process, start time and launch occurrence. The second build reused the slot only after the first launch retired with whole-action join evidence. Both runs succeeded. The gateway could report pending while checking retained evaluator reports. The test retried that observation alone. A third, previously authorized jobset produced its first output. The earlier receipts and results still matched, with three evaluation launches and three build invocations in total.
 
-The frontend and database service identities matched before and after the crash. Both PostgreSQL pairs retained their original roles. Automatic controller replacement and recovery during simultaneous authority loss remain open. The result was `/nix/store/k8rhlanwayxcxaqx268h60dq40lss41h-vm-test-run-hydra-nixos-ha-routed-controller-loss`.
+The frontend and database service identities matched before and after the crash. Both PostgreSQL pairs retained their original roles. Automatic controller replacement and recovery during simultaneous authority loss remain open.
 
 ```
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-routed-controller-loss

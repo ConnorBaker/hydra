@@ -21,6 +21,7 @@ import HydraFoundationProof.Distinct
 import all HydraQueuePostgres.Enrollment
 import all HydraQueuePostgres.RegistrationPage
 public import HydraQueueLaws.DurableQueue.RegistrationAdmission
+public import HydraQueueLaws.DurableQueue.RealizationEnrollment
 public import HydraQueuePostgresLaws.Cursor
 
 open Hydra.Completion Hydra.WP Std.WP

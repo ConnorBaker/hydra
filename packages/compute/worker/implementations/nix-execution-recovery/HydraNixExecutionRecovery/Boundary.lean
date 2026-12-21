@@ -2,7 +2,7 @@ module
 
 public import HydraNixExecution.NixExecutionBoundary.Core
 public import HydraWorkerRecoveryPostgres.Service
-public import HydraWorkerRecoveryPostgres.SQLiteRoute
+public import HydraNixExecutionRecovery.SQLiteRoute
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoverySQLite.Recovery
 import HydraCompletionSQLite.History

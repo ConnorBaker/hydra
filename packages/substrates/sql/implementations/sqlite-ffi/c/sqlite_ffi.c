@@ -323,7 +323,7 @@ lean_obj_res hydra_sqlite_open(b_lean_obj_arg path_obj, uint8_t create, uint8_t 
   }
   if (require_delete_mode) {
     out.len = 0;
-    const char *jm_sql = read_only ? "PRAGMA journal_mode;" : "PRAGMA journal_mode = DELETE;";
+    const char *jm_sql = (create && !read_only) ? "PRAGMA journal_mode = DELETE;" : "PRAGMA journal_mode;";
     if (!run_simple_query(db, jm_sql, &out, &err_msg)) {
       lean_obj_res err = mk_user_error(err_msg);
       free(err_msg);

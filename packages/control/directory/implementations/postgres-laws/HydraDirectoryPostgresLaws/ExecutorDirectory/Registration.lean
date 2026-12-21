@@ -6,7 +6,7 @@ import all Lean.Data.Json.Basic
 import all Lean.Data.Json.FromToJson.Basic
 public import HydraDirectorySession.Protocol.ExecutorRegistration
 public import HydraDirectoryScheduler.ExecutorDirectory.Command
-public import HydraDirectoryScheduler.ExecutorDirectory.Admission
+public import HydraDirectoryScheduler.ExecutorDirectory.Admission.Config
 public import HydraDirectoryPostgres.ExecutorDirectory.Refresh
 public import HydraDirectoryPostgres.ExecutorDirectory
 import all HydraDirectoryScheduler.ExecutorDirectory.Command

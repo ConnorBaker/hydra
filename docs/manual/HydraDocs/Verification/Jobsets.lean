@@ -29,7 +29,7 @@ open Informal
 tag := "check-scoped-registry-handoff"
 %%%
 
-The five-guest {bpref "independent-registry-scope"}[scoped registry] check passed at `c7cad537`. The script took 48.95 s before cleanup.
+The five-guest {bpref "independent-registry-scope"}[scoped registry] check passed on x86-64 Linux. The script took 48.95 s before cleanup.
 
 ```
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-scoped-registry
@@ -162,7 +162,7 @@ The {bpref "web-native-worker-realization"}[native worker route] can recover an 
   * Kill the gateway between exact release and child settlement. Replacement resumes both parents with one launch and charged slot per handoff. Substituting successor source bytes in a separate grant test releases neither hold.
 :::
 
-Four evaluation-pool cases passed on pinned PostgreSQL 17 without evaluator processes.
+Four evaluation-pool cases passed on pinned PostgreSQL without evaluator processes.
 
 * Concurrent compatible gateways provision one policy. Ordinary and pooled startup select one mode. Failed bootstrap rolls back both policies and pool schema. Existing trigger history blocks quota activation.
 * After loss of a committed grant reply, a fresh adapter recovers attempt, journal authority and operation. The rival still waits for the only slot.
@@ -218,9 +218,9 @@ Four evaluation-pool cases passed on pinned PostgreSQL 17 without evaluator proc
 tag := "managed-iets-recording-check"
 %%%
 
-At `283bb597c`, `checks.x86_64-linux.managed-iets-evaluator` passed. While the fixture withheld the committed begin reply, the guest saved the attempt and exact source bytes from the sole SQLite row. All three reads of the live {bpref "managed-evaluation-sample-source"}[start marker] matched that source. The row still matched when the recording appeared. The command exit receipt and joined failure seal carried the same bytes. The full script took 86.64 seconds and cleanup finished at 87.68 seconds.
+`checks.x86_64-linux.managed-iets-evaluator` passed. While the fixture withheld the committed begin reply, the guest saved the attempt and exact source bytes from the sole SQLite row. All three reads of the live {bpref "managed-evaluation-sample-source"}[start marker] matched that source. The row still matched when the recording appeared. The command exit receipt and joined failure seal carried the same bytes. The full script took 86.64 seconds and cleanup finished at 87.68 seconds.
 
-At `43e26acc6`, the extended check passed on x86-64 Linux. It audited 24 CPU increments totaling 175,964 microseconds across listener replacement, and rejected a changed epoch, missing observations or samples and a changed source. The audit subtest took 45.18 seconds. The full script took 162.90 seconds and cleanup finished at 163.45 seconds.
+In a subsequent extended check on x86-64 Linux, the audit covered 24 CPU increments totaling 175,964 microseconds across listener replacement, and rejected a changed epoch, missing observations or samples and a changed source. The audit subtest took 45.18 seconds. The full script took 162.90 seconds and cleanup finished at 163.45 seconds.
 
 The VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on a provisioned journal. The fixture makes pinned Iets wait before and after a burst of hashing. The launcher starts a detached descendant.
 
@@ -266,7 +266,7 @@ The projection assumes hypothetical limits and zero held loads outside the memor
 tag := "native-joint-history-check"
 %%%
 
-At `682e5c068`, `checks.x86_64-linux.lean-laws.tests.retained-publication` passed with the packaged web gateway, native evaluator and worker. In `NativeWorkerGateway.py --published` a scripted report named one derivation with unknown paths for `out` and `dev`. The fixture matched each result to its own winning dispatch and checked both outputs at one receiving store. A fresh gateway’s {bpref "native-joint-history"}[historical read] returned the exact paths in the requested order, `dev` then `out`. The trace showed both roots together in recursive `path-info` calls before and after `store verify`.
+`checks.x86_64-linux.lean-laws.tests.retained-publication` passed with the packaged web gateway, native evaluator and worker. In `NativeWorkerGateway.py --published` a scripted report named one derivation with unknown paths for `out` and `dev`. The fixture matched each result to its own winning dispatch and checked both outputs at one receiving store. A fresh gateway’s {bpref "native-joint-history"}[historical read] returned the exact paths in the requested order, `dev` then `out`. The trace showed both roots together in recursive `path-info` calls before and after `store verify`.
 
 The fixture failed only the combined query, removed a dependency of `dev`, substituted the dispatch binding of `out` into the `dev` receipt and removed the indirect root of `dev` in separate checks. Each read withheld both paths and kept both successful outcomes. After the fixture restored the receipt, both paths were visible again. The original receipts and two launch claims survived the checks. Reads caused no additional worker builds.
 
@@ -417,20 +417,20 @@ The opt-in `local-scheduled-hydra` VM runs the {ref "local-hydra-deployment"}[la
   * Bundle stops again. Run and settlement survive. Both planner switches follow settlement.
 :::
 
-At `a8ba10310` the VM script passed in 66.59 s (67.19 s through cleanup). {bpref "scheduled-route-observation"}[Route checks] default to off. The checkout example discloses the scheduler’s roster, enables gateway checks and lets the worker answer. After the scheduled greeting settled, one `/machines` JSON read showed claimant `19`, one evaluator profile and both pool slots free. A separate read returned `answered` for `19` at 50.92 s elapsed. This checks a route reply without measuring host load or testing the Machine status HTML.
+The VM script passed in 66.59 s (67.19 s through cleanup). {bpref "scheduled-route-observation"}[Route checks] default to off. The checkout example discloses the scheduler’s roster, enables gateway checks and lets the worker answer. After the scheduled greeting settled, one `/machines` JSON read showed claimant `19`, one evaluator profile and both pool slots free. A separate read returned `answered` for `19` at 50.92 s elapsed. This checks a route reply without measuring host load or testing the Machine status HTML.
 
 The example took 13.54 s and the restart check took 14.34 s. Before and after restart the same build link returned identical JSON and showed claimant `19` in HTML. The VM checked the route only before restart.
 
-At `89b3f556c` the VM script passed in 101.66 s (102.20 s through cleanup). In the HiGHS greeting example, `/status?history=1` JSON matched both released grants by request, generation, operation, claimant and assignment. Exactly one row carried a {bpref "scheduled-proposal-view"}[proposal]. Its batch token, position one, operation and claimant agreed with the HTML scheduling cell. After restarting the example without submitting work, the JSON still showed both successful rows and the same grants. Neither row carried a proposal.
+In the HiGHS greeting example, the VM script passed in 101.66 s (102.20 s through cleanup). `/status?history=1` JSON matched both released grants by request, generation, operation, claimant and assignment. Exactly one row carried a {bpref "scheduled-proposal-view"}[proposal]. Its batch token, position one, operation and claimant agreed with the HTML scheduling cell. After restarting the example without submitting work, the JSON still showed both successful rows and the same grants. Neither row carried a proposal.
 
 ## Restart before evaluator dispatch
 %%%
 tag := "alpine-scheduled-replay"
 %%%
 
-At `9a08c8d9`, a fresh account (UID 2142) ran the {ref "local-scheduled-comparison"}[scheduled greeting] in Alpine 3.22.2 x86-64 userspace on a NixOS host kernel. Only loopback was available. An empty home and private Nix state had no host daemon socket. The account ran a trusted Nix 2.35.6 daemon with sandboxing and substitution off. The test registered the pinned input and application closures before launch. This covers neither installation from scratch nor native Darwin execution.
+A fresh account (UID 2142) ran the {ref "local-scheduled-comparison"}[scheduled greeting] in Alpine 3.22.2 x86-64 userspace on a NixOS host kernel. Only loopback was available. An empty home and private Nix state had no host daemon socket. The account ran a trusted Nix 2.35.6 daemon with sandboxing and substitution off. The test registered the pinned input and application closures before launch. This covers neither installation from scratch nor native Darwin execution.
 
-At `17092426`, QEMU booted the same Alpine minirootfs with a fixture init and Nixpkgs Linux 6.18.66. A per-boot nonce and a boot ID distinct from the host identified the guest. It had two CPUs, 3 GiB of RAM, `vm.overcommit_memory=1`, loopback only and the same fresh-account and offline store setup. The seed excluded the greeting. The restart below preserved the accepted Iets binding. The fresh trigger used `nix-eval-jobs` and matched both the derivation and output paths. This tests a separate kernel boot. An installed Alpine system with its distribution kernel and services remains untested.
+In a separate kernel test, QEMU booted the same Alpine minirootfs with a fixture init and Nixpkgs Linux 6.18.66. A per-boot nonce and a boot ID distinct from the host identified the guest. It had two CPUs, 3 GiB of RAM, `vm.overcommit_memory=1`, loopback only and the same fresh-account and offline store setup. The seed excluded the greeting. The restart below preserved the accepted Iets binding. The fresh trigger used `nix-eval-jobs` and matched both the derivation and output paths. This tests a separate kernel boot. An installed Alpine system with its distribution kernel and services remains untested.
 
 A separately booted NixOS guest repeated the test at the same revision with an empty home for UID 2142. The system Nix 2.35.6 daemon reported the account as untrusted. Sandboxing was enabled and substitution disabled. The store contained the pinned inputs and applications but lacked the greeting. Both providers matched the Alpine derivation, output and greeting bytes. The account owned the scheduler and jobset state. This example uses Nix’s built-in `buildenv` builder.
 

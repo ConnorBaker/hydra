@@ -3,8 +3,9 @@ module
 public import Init.System.IO
 
 /-! Persistent libpq C FFI connection adapter.
-Connects using an explicit `PGSERVICEFILE`, `service=<name>`, and
-`connect_timeout=5`, without logging credentials or service file contents. -/
+Parses an explicit `pg_service.conf` directly and connects via
+`PQconnectdbParams` for the named service with `connect_timeout=5`, without
+mutating `PGSERVICEFILE` or logging credentials or service file contents. -/
 
 namespace Hydra.Sql.PostgresFfi
 
@@ -30,8 +31,8 @@ private opaque openRaw (serviceFile : @& System.FilePath) (service : @& String)
 
 namespace Connection
 
-/-- Open a persistent `libpq` connection using `PGSERVICEFILE` + `service=<name>`
-and `connect_timeout` (default 5 seconds). -/
+/-- Open a persistent `libpq` connection by parsing `serviceFile` for `service`
+and passing `PQconnectdbParams` with `connect_timeout` (default 5 seconds). -/
 public def «open» (serviceFile : System.FilePath) (service : String)
     (connectTimeoutSec : UInt32 := 5) : IO Connection := do
   validateService serviceFile service

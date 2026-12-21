@@ -71,7 +71,10 @@ public def Service.transaction (service : Service) : Postgres.Transaction := fun
 `primaryWriteGuard` so replica or read-only sessions fail cleanly. -/
 public def Service.primaryTransaction (service : Service)
     (message : String := "expected a writable primary") : Postgres.Transaction :=
-  fun sql readOnly => service.transaction (primaryWriteGuard message ++ "\n" ++ sql) readOnly
+  fun sql readOnly => do
+    if message.contains '\x00' then
+      throw (IO.userError "PostgreSQL guard message contains NUL byte")
+    service.transaction (primaryWriteGuard message ++ "\n" ++ sql) readOnly
 
 /-- Read from the configured service before the absolute `IO.monoMsNow`
 deadline. The caller supplies trusted read-only adapter SQL. -/

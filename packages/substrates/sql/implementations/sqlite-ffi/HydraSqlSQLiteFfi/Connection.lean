@@ -84,23 +84,41 @@ public def withConnection {α : Type} (path : System.FilePath)
   finally
     conn.close
 
-/-- Run `act` inside a `BEGIN;` (when `readOnly`) or `BEGIN IMMEDIATE;` transaction.
-Commits on normal return and rolls back any active transaction on exception. -/
-public def withTransaction {α : Type} (conn : Connection)
-    (act : Connection → IO α) (readOnly : Bool := false) : IO α := do
-  let beginSql := if readOnly then "BEGIN;" else "BEGIN IMMEDIATE;"
-  conn.exec beginSql
-  try
-    let value ← act conn
-    conn.exec "COMMIT;"
-    return value
-  catch err =>
+/-- Run `act` with `PRAGMA query_only = ON;` enabled when `readOnly` is true,
+restoring `PRAGMA query_only = OFF;` on exit. -/
+public def withQueryOnly {α : Type} (conn : Connection) (readOnly : Bool)
+    (act : IO α) : IO α := do
+  if !readOnly then
+    act
+  else
+    conn.exec "PRAGMA query_only = ON;"
     try
-      if ← conn.inTransaction then
-        conn.exec "ROLLBACK;"
-    catch _ =>
-      pure ()
-    throw err
+      act
+    finally
+      try
+        conn.exec "PRAGMA query_only = OFF;"
+      catch _ =>
+        pure ()
+
+/-- Run `act` inside a `BEGIN;` (when `readOnly`) or `BEGIN IMMEDIATE;` transaction.
+Enforces `PRAGMA query_only = ON;` when `readOnly`, commits on normal return,
+and rolls back any active transaction on exception. -/
+public def withTransaction {α : Type} (conn : Connection)
+    (act : Connection → IO α) (readOnly : Bool := false) : IO α :=
+  conn.withQueryOnly readOnly do
+    let beginSql := if readOnly then "BEGIN;" else "BEGIN IMMEDIATE;"
+    conn.exec beginSql
+    try
+      let value ← act conn
+      conn.exec "COMMIT;"
+      return value
+    catch err =>
+      try
+        if ← conn.inTransaction then
+          conn.exec "ROLLBACK;"
+      catch _ =>
+        pure ()
+      throw err
 
 /-- Execute a SQL batch inside a transaction and verify `COMMIT` completes
 before returning the collected rows. -/

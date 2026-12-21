@@ -1,4 +1,5 @@
 import HydraSqlSQLiteFfi.Connection
+import HydraSqlSQLiteFfi.Persistent
 
 open Hydra.Sql.SQLiteFfi
 
@@ -132,5 +133,27 @@ def main : IO Unit := do
       require (label == "committed") s!"expected committed row in read-only handle, got {label}"
       requireFailure (ro.exec "INSERT INTO parents (id, label) VALUES (4, 'nope');")
         "expected write on read-only connection to fail"
+
+    -- PersistentClient preserves query_only enforcement on readOnly transactions
+    -- (restoring write access afterwards) and avoids double-BEGIN on explicit transactions.
+    PersistentClient.withClient { path := db, create := false } fun client => do
+      requireFailure
+        (client.transaction "INSERT INTO parents (id, label) VALUES (4, 'ro');" true)
+        "expected readOnly PersistentClient transaction write to fail"
+      let explicitRow ← client.transaction
+        "BEGIN IMMEDIATE; INSERT INTO parents (id, label) VALUES (5, 'explicit'); SELECT id FROM parents WHERE id = 5; COMMIT;"
+        false
+      require (explicitRow == "5")
+        s!"expected explicit BEGIN/COMMIT batch via PersistentClient.transaction to succeed, got {explicitRow}"
+
+  -- Existing WAL-mode databases must be rejected when requireDeleteMode := true and create := false.
+  withTempDb fun walDb => do
+    Connection.withConnection walDb (create := true) (requireDeleteMode := false) fun conn => do
+      let mode ← conn.queryLines "PRAGMA journal_mode = WAL;"
+      require (mode == "wal") s!"expected wal journal_mode setup, got {mode}"
+    requireFailure (Connection.open walDb (create := false) (readOnly := true) (requireDeleteMode := true))
+      "expected read-only open of WAL database with requireDeleteMode to fail"
+    requireFailure (Connection.open walDb (create := false) (readOnly := false) (requireDeleteMode := true))
+      "expected writable open of WAL database without create and with requireDeleteMode to fail"
 
     IO.println "SqlFfi: all persistent sqlite-ffi tests passed"

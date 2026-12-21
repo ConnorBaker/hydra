@@ -1051,22 +1051,30 @@ def RemoteService.coordinateSingle (service : RemoteService) (run : DurableRecei
   let tasks ← IO.mkRef (#[] : Array (Task (Except IO.Error Bool)))
   let confirmed ← IO.mkRef (#[] : Array (SelectedIntent × Key))
   let consuming ← Std.Mutex.new true
-  let consumed ← (do
-    let consumed ← session.coordinate service.stores.intents 32 { maxIdlePolls := 1200, wait := IO.sleep 250 }
-      fun intent key => do
-        confirmed.modify (·.push (intent, key))
-        let task ← IO.asTask (prio := .dedicated) (service.advanceWhileOpen run intent key consuming)
-        tasks.modify (·.push task)
-    match consumed with
-    | .ok marker => service.setAccounting run session.source marker (← confirmed.get)
-    | .error (.materialization (.conflictingReport ordinal name)) =>
-      let message := reportConflictMessage ordinal name
-      service.note run fun observed => { observed with reportConflict := some message }
-      throw (IO.userError message)
-    | .error (.polling cause) => throw (IO.userError s!"Cannot recover the original evaluator journal: {repr cause}")
-    | .error _ => throw (IO.userError "The retained report prefix could not be consumed completely")).toBaseIO
-  consuming.atomically (set false)
-  awaitBuilds (← tasks.get) consumed
+  let consumed ← try
+      (do
+        let consumed ← session.coordinate service.stores.intents 32 { maxIdlePolls := 1200, wait := IO.sleep 250 }
+          fun intent key => do
+            confirmed.modify (·.push (intent, key))
+            let task ← IO.asTask (prio := .dedicated) (service.advanceWhileOpen run intent key consuming)
+            tasks.modify (·.push task)
+        match consumed with
+        | .ok marker => service.setAccounting run session.source marker (← confirmed.get)
+        | .error (.materialization (.conflictingReport ordinal name)) =>
+          let message := reportConflictMessage ordinal name
+          service.note run fun observed => { observed with reportConflict := some message }
+          throw (IO.userError message)
+        | .error (.polling cause) => throw (IO.userError s!"Cannot recover the original evaluator journal: {repr cause}")
+        | .error _ => throw (IO.userError "The retained report prefix could not be consumed completely")).toBaseIO
+    finally
+      consuming.atomically (set false)
+  let spawned ← tasks.get
+  try
+    awaitBuilds spawned consumed
+  catch err =>
+    for task in spawned do
+      unless ← IO.hasFinished task do IO.cancel task
+    throw err
 
 private def RemoteService.coordinate (service : RemoteService) (run : DurableReceipt) : IO Bool := do
   if run.binding.producer.shards.isNone then return ← service.coordinateSingle run

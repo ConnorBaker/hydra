@@ -82,6 +82,9 @@ private def execute : DirectCommand → IO Unit
     withArchiveReader archive file AttemptLogs.parseBinding fun reader binding =>
       toJson <$> reader.readAttemptLog binding
   | .serveAttemptLogs archive args => do
+    if args.length == 1 && (args.head?.any Hydra.Cli.isHelpFlag) then
+      IO.println usage
+      return
     let pin ← archiveConfig archive
     let reader ← SQLite.AttemptLogs.reader pin
     let sink ← SQLite.AttemptLogs.sink pin

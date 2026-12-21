@@ -1,7 +1,7 @@
 module
 
 public import HydraWorkerRpc.Grpc.Joint
-public import HydraWorkerRecoverySQLite.ReservationScope
+public import HydraWorker.ReservationScope.Core
 public import HydraNixExecution.NixExecutionBoundary.NamedExecution
 public import HydraStore.Retention
 

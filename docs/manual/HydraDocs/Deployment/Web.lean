@@ -315,7 +315,7 @@ nix run .#hydra -- ./examples/evaluator-comparison/deployment.json
 
 Trigger [Iets](http://127.0.0.1:3001/jobset/compare/iets) and [nix-eval-jobs](http://127.0.0.1:3001/jobset/compare/nix-eval-jobs) once each. Both `greeting` paths should contain `greeting.txt` with `Hello from Hydra!`. Ctrl+C stops the bundle.
 
-* Gateway and evaluator listen on loopback ports 8090 and 50061. Keep `examples/evaluator-comparison/../local/jobs.nix` stable. Retain `gateway.sqlite` and `evaluator.sqlite` in `_out/evaluator-comparison`. Restart preserves bindings but can lose the observed output path. Retrigger to compare again.
+* Gateway and evaluator listen on loopback ports 8090 and 50061. Keep `examples/local/jobs.nix` stable. Retain `gateway.sqlite` and `evaluator.sqlite` in `_out/evaluator-comparison`. Restart preserves bindings but can lose the observed output path. Retrigger to compare again.
 * Both use the same options and daemon, so reuse is possible. Moving databases leaves source and store dependencies behind. Check {ref "evaluator-comparison-check"}[timings] and {ref "scheduled-cross-host-checks"}[independent stores] separately. Agreement on one output leaves coverage open.
 
 ## Comparing both evaluators through the queue
@@ -479,7 +479,7 @@ The {ref "check-launcher-profiles"}[launcher checks] cover eight x86-64 Linux VM
 nix eval --offline --impure --json --file scripts/check-platforms.nix
 ```
 
-This evaluates the {ref "check-launcher-profiles"}[three launcher profiles] and production derivations for both Linux targets and Apple Silicon Darwin. It checks role order, worker and evaluator tool paths and the dependencies of six shared libraries. Only Linux supplies `systemd-run` through those wrappers and includes `hydra-managed-build` and `hydra-phase-collect` in production. At `1e930500`, the Darwin evaluator still imports the Linux telemetry adapter. The evaluator and worker accept explicit `systemdRun` paths. Supplying a path cannot establish Linux supervision or cgroup semantics on Darwin. Selecting the meter at executable assembly remains open. That change must handle configured telemetry explicitly.
+This evaluates the {ref "check-launcher-profiles"}[three launcher profiles] and production derivations for both Linux targets and Apple Silicon Darwin. It checks role order, worker and evaluator tool paths and the dependencies of six shared libraries. Only Linux supplies `systemd-run` through those wrappers and includes `hydra-managed-build` and `hydra-phase-collect` in production. Note that the Darwin evaluator still imports the Linux telemetry adapter. The evaluator and worker accept explicit `systemdRun` paths. Supplying a path cannot establish Linux supervision or cgroup semantics on Darwin. Selecting the meter at executable assembly remains open. That change must handle configured telemetry explicitly.
 
 Cross-compilation on Linux produced arm64 Mach-O binaries for the two {bpref "macos-process-meter"}[process meter] helpers. Checking the meter on a live process requires an Apple silicon host.
 

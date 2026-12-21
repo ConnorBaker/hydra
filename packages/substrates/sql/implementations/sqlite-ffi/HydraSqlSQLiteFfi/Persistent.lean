@@ -160,10 +160,28 @@ public def withTransaction {α : Type} (client : PersistentClient)
       cleanupAfter conn
       throw err
 
-/-- Execute a SQL batch inside a transaction and return trimmed rows after `COMMIT`. -/
+private def hasExplicitTransaction (sql : String) : Bool :=
+  let noComments := (sql.splitOn "\n").foldl (init := "") fun acc raw =>
+    let line := raw.trimAscii.copy
+    if line.isEmpty || line.startsWith "--" then acc else acc ++ "\n" ++ line
+  let rec loop : List String → Bool
+    | [] => false
+    | raw :: rest =>
+      let s := raw.trimAscii.copy.toLower
+      if s.isEmpty || s.startsWith "pragma " || s.startsWith "pragma\t" then loop rest
+      else s == "begin" || s.startsWith "begin " || s.startsWith "begin\t" || s.startsWith "begin\n" || s.startsWith "begin\r"
+  loop (noComments.splitOn ";")
+
+/-- Execute a SQL batch inside a transaction and return trimmed rows after `COMMIT`.
+If `sql` already starts with an explicit `BEGIN` transaction block (after optional
+leading comments/`PRAGMA`s), execute it directly inside `withQueryOnly readOnly`
+without wrapping a second `BEGIN`. -/
 public def queryLinesInTransaction (client : PersistentClient) (sql : String)
     (readOnly : Bool := false) : IO String :=
-  client.withTransaction (readOnly := readOnly) fun c => c.queryLines sql
+  if hasExplicitTransaction sql then
+    client.runBatch fun c => c.withQueryOnly readOnly (c.queryLines sql)
+  else
+    client.withTransaction (readOnly := readOnly) fun c => c.queryLines sql
 
 /-- Execute a SQL batch with `errorPrefix` context on failure, matching `Hydra.Sql.SQLite.queryStrict`. -/
 public def queryStrict (client : PersistentClient) (sql errorPrefix : String) : IO String := do

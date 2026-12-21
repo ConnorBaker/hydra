@@ -38,7 +38,7 @@ Dispatch progress and promotion remain open.
 tag := "check-promotion"
 %%%
 
-`completion-failover` passed on three guests with PostgreSQL 17 and the freshly compiled Lean verifier.
+`completion-failover` passed on three guests with PostgreSQL and the freshly compiled Lean verifier.
 
 1. Pause standby replay and stop its receiver. The controller’s evaluation journal seal waits in `SyncRep` without reply. Resuming reception permits acknowledgement before replay.
 2. Hold back the successful `psql` reply to a completion resolve. A second client observes the terminal decision, the pending sibling generation and the unknown unrelated request. Kill the resolver before it receives the reply. Confirm that the standby has received the writer’s flushed WAL while replay remains paused.
@@ -106,7 +106,7 @@ For managed coordinators, compare the default pair and three replicas spread acr
 Offline K3s installs local `hydra-backend`. Browser tests supply its Service addresses to `hydra-web`. Require `deployed` and Helm ownership of live resources in each release’s namespace.
 
 * `kubernetes-managed-builders` installs only builder endpoints. A Pod probes both {bpref "kubernetes-managed-builder-endpoints"}[Services]. A native client presents preassigned grants to wrong then correct workers on separate guests with independent SQLite authorities. Wrong routes refuse. With pinned matching binaries and production wrapper, each worker staged signed derivations from a third guest, ran `nix build` once and produced output only locally. Charges survived Nix exit until gated descendants drained and exact join and slot release were recorded.
-* `kubernetes-host-directory` passed at `55cd03e3` on two K3s guests. The static EndpointSlice stayed ready while the worker was stopped and the route probe failed. The replacement answered through the same Service. Host checks confirmed a new systemd `InvocationID` and the original execution directory. The PostgreSQL directory still showed the drained predecessor. It rejected a stale revision and the host IP, then retained the replacement at revision 3 across a database restart. Without a named SQLite grant, both `BIND` and `START` returned `UNAVAILABLE` before and after registration. The fixture exercises directory replacement with one fixed host worker.
+* `kubernetes-host-directory` passed on two K3s guests. The static EndpointSlice stayed ready while the worker was stopped and the route probe failed. The replacement answered through the same Service. Host checks confirmed a new systemd `InvocationID` and the original execution directory. The PostgreSQL directory still showed the drained predecessor. It rejected a stale revision and the host IP, then retained the replacement at revision 3 across a database restart. Without a named SQLite grant, both `BIND` and `START` returned `UNAVAILABLE` before and after registration. The fixture exercises directory replacement with one fixed host worker.
 * `kubernetes-postgres-component` observed two streaming replicas, one synchronous acknowledgement required, and matching Lease, writer Service and SQL primary on three KVM guests. After power loss another member recovered the receipt and committed a second. The former host replayed both as standby and refused a write with SQLSTATE `25006`. Partition exclusion needs separate evidence.
 
 ## Lose the writer while a descendant holds capacity
@@ -125,16 +125,16 @@ Each of the following three scenarios uses four guests.
 4. Replay both tokens before and after read-only rejoin. Each token returns its original ID. The latest run stays pending without an `outputPath`. The worker remains stopped with one invocation. The standby retains both registrations and the original settlement.
 5. Delete the shared output, retain the valid derivation and restart without substitution or remote builds. The new charge survives output creation until descendant join. Replay returns both IDs and latest success. Both databases show two settlements and released holds. This worker ran twice.
 
-All five steps passed at `4eaaa5a6` on the four-guest fixture. The NixOS driver recorded 644.65 seconds through cleanup. Both requests reached the same output path through independently recorded occurrences.
+All five steps passed on the four-guest fixture. The NixOS driver recorded 644.65 seconds through cleanup. Both requests reached the same output path through independently recorded occurrences.
 
-At `450c8dca`, the extended run passed in 646.16 seconds through cleanup. With the worker still stopped, both checks bracketing the historical reads found the shared output absent and invalid in the worker store. The original run returned its successful result, worker and historical output path. The newer run was pending. It showed the selection and derivation with no reported worker or output path. Neither reply reported a publication. After restoring worker capacity, the fresh run rebuilt the same path under its own occurrence. The historical route accepted each exact issuance and refused crossed epochs after standby rejoin.
+In the extended run (646.16 seconds through cleanup), with the worker still stopped, both checks bracketing the historical reads found the shared output absent and invalid in the worker store. The original run returned its successful result, worker and historical output path. The newer run was pending. It showed the selection and derivation with no reported worker or output path. Neither reply reported a publication. After restoring worker capacity, the fresh run rebuilt the same path under its own occurrence. The historical route accepted each exact issuance and refused crossed epochs after standby rejoin.
 
 ## Lose the evaluator or active builder
 %%%
 tag := "check-split-evaluators"
 %%%
 
-* `kubernetes-hydra-evaluator-loss` submits via `curl` from a surviving server through another without a local Envoy replica at selection. Crash the evaluator with one closed and one open journal. After reboot, compare every report and binding on retained disk and replace gateways. Require a reachable evaluator. The completed journal stays closed and the interrupted journal stays open. Submit fresh work on the recovered evaluator, verify its own report and a cold remote rebuild, then compare both earlier journals byte for byte. The fixture verifies the rebuilt local worker output and exact released grant. It passed at `e25e3cd1`.
+* `kubernetes-hydra-evaluator-loss` submits via `curl` from a surviving server through another without a local Envoy replica at selection. Crash the evaluator with one closed and one open journal. After reboot, compare every report and binding on retained disk and replace gateways. Require a reachable evaluator. The completed journal stays closed and the interrupted journal stays open. Submit fresh work on the recovered evaluator, verify its own report and a cold remote rebuild, then compare both earlier journals byte for byte. The fixture verifies the rebuilt local worker output and exact released grant.
 * `kubernetes-hydra-builder-loss` assigns one jobset to each evaluator on `kube2` and `kube4` through separate Helm namespaces. With both builders holding slots on `kube1` and `kube3`, require both producers running, distinct operations and exactly one matching attempt per local SQLite journal. Compare each PostgreSQL registration with its evaluator’s report before and after frontend replacement.
 * Finish one jobset. Sync disk and power off the other builder after output verification but before descendant join. The builder hosts a standby, so readiness may lapse. The first agreement of current and target primary, Lease and sole ready endpoint must identify the original primary pod and node.
 * During worker loss the other jobset’s success must reappear by the test deadline. A fresh gateway may initially return pending during report checks. The affected evaluation seals while its run stays pending without a reported path. This status check reads the latest run, even when replay recovers an older ID.
@@ -143,7 +143,7 @@ tag := "check-split-evaluators"
 
 ## Lose the original signed input cache
 
-`kubernetes-hydra-source-loss` passed at `36859f4d0` on four K3s guests in 433.64 seconds (435.77 through cleanup). The driver copied the signed cache from `kube4` to `kube2` without its signing key. It checked both mirrored derivation closures against the originals and verified that each worker lacked its derivation, text input and output. Only the original HTTP cache stopped. The evaluator container and PostgreSQL writer stayed in place.
+`kubernetes-hydra-source-loss` passed on four K3s guests in 433.64 seconds (435.77 through cleanup). The driver copied the signed cache from `kube4` to `kube2` without its signing key. It checked both mirrored derivation closures against the originals and verified that each worker lacked its derivation, text input and output. Only the original HTTP cache stopped. The evaluator container and PostgreSQL writer stayed in place.
 
 Measured from the stop command, copies from the offline origin and the mirror missing one text input failed in isolated stores. Restoring the missing cache entry took the elapsed time to 0.705 seconds. The driver explicitly staged both cold workers from the mirror before submission. The closures and web routes were ready at 19.520 seconds. This checks a configured mirror. Automatic source selection remains open.
 
@@ -156,7 +156,7 @@ tag := "check-concurrent-gateways"
 
 Both tests start four guests sequentially, checking readiness and required images before starting the next guest. Frontends serve concurrently. Allow separate 150-second waits for two pod names and Running, then 120 seconds per rollout. Route and post-cut deadlines remain unchanged.
 
-At `38786519` the `kubernetes-concurrent-gateways` rollout timed out before submission. Replacement reached Running around 118 seconds. Both pods showed one of two containers ready, cause unknown. Simulation with Running at 118 seconds and readiness at 128 and 130 passed only the revised sequence. Stalling startup or either rollout still failed.
+Earlier `kubernetes-concurrent-gateways` rollouts timed out before submission when replacement reached Running around 118 seconds and both pods showed one of two containers ready (cause unknown). Simulation with Running at 118 seconds and readiness at 128 and 130 passed only the revised sequence. Stalling startup or either rollout still failed.
 
 Opt-in `kubernetes-concurrent-gateways` uses one jobset, one PostgreSQL writer and frontends on distinct nodes.
 
@@ -166,7 +166,7 @@ Opt-in `kubernetes-concurrent-gateways` uses one jobset, one PostgreSQL writer a
 
 ## Lose both the replying frontend and the writer
 
-`kubernetes-concurrent-gateways-writer-loss` requires renewing kubelet Leases and Ready frontend nodes before rollout. Same-disk restart assumes archived images remain available. A previous single-controller configuration on `kube2` returned HTTP 503 after warm frontend removal despite surviving proxies and ready replacement endpoints. The combined writer, frontend and managed-worker daemon failure sequence passed in the four-guest K3s VM at `e25e3cd1`.
+`kubernetes-concurrent-gateways-writer-loss` requires renewing kubelet Leases and Ready frontend nodes before rollout. Same-disk restart assumes archived images remain available. A previous single-controller configuration on `kube2` returned HTTP 503 after warm frontend removal despite surviving proxies and ready replacement endpoints. The combined writer, frontend and managed-worker daemon failure sequence passed in the four-guest K3s VM.
 
 * *Promotion.* Elect the controller on the writer host and add a peer on `kube4`. Remove answering frontend. Require fresh controller Lease renewal before writer power loss. Keep the original reply unread through promotion. Before replay read committed rows directly from the new primary and verify the original hold and single invocation.
 * *Leadership.* Original peer takes over the same Lease UID with increased transition count. Require later renewal after cold replay and again after final settlement and replay. Only these two nodes host controllers. Automatic replacement and proxy endpoint propagation mechanisms remain unchecked.
@@ -175,7 +175,7 @@ Opt-in `kubernetes-concurrent-gateways` uses one jobset, one PostgreSQL writer a
 * *Historical success.* Verify first output after Nix exit. Delete it unrooted during descendant hold and confirm absence with valid derivation. Join still records success. Same worker rebuilds under a distinct occurrence. Bytes exist during hold while browser shows no path.
 * *Identity.* After joins require both settlements on promoted writer and second build successful in browser during open evaluation. Check both citations against journal before and after second seal. Replays preserve respective IDs, latest success and exactly two invocations.
 
-The four-guest `kubernetes-concurrent-gateways-cold-replay` variant passed at `0b8d2744`. After promotion, replace the surviving frontend before the first retry. While neither route has a ready frontend, compare the six PostgreSQL tables with their original rows and verify the same builder descendant. Require a new Pod and containers on the same host, with both local state markers absent. Retry the original token through the unchanged ingress. The new gateway must return the original run ID and retain the claimed execution. Continue through a second frontend replacement and the worker recovery checks above. This exercises direct PostgreSQL reservations. The {ref "warm-jobset-checks"}[warm worker test] uses a separate SQLite queue.
+The four-guest `kubernetes-concurrent-gateways-cold-replay` variant also passed. After promotion, replace the surviving frontend before the first retry. While neither route has a ready frontend, compare the six PostgreSQL tables with their original rows and verify the same builder descendant. Require a new Pod and containers on the same host, with both local state markers absent. Retry the original token through the unchanged ingress. The new gateway must return the original run ID and retain the claimed execution. Continue through a second frontend replacement and the worker recovery checks above. This exercises direct PostgreSQL reservations. The {ref "warm-jobset-checks"}[warm worker test] uses a separate SQLite queue.
 
 ## What does each observation establish?
 %%%
@@ -264,7 +264,7 @@ The trusted driver presents the old UID. A UID neither authenticates workers nor
 tag := "check-postgres-cold-jobset"
 %%%
 
-Run the one-guest K3s check on x86-64 Linux. It passed at `97c94a75d` with PostgreSQL 17.12, packaged Iets and HiGHS, and stock Nix in a privileged Pod with its own store.
+Run the one-guest K3s check on x86-64 Linux. It passed with PostgreSQL, packaged Iets and HiGHS, and stock Nix in a privileged Pod with its own store.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset.x86_64-linux
@@ -275,9 +275,9 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset.x8
 3. Require no directory entry while cold. Admit the Pod, then {bpref "managed-warm-automatic-advertisement"}[advertise its Service route] without passing a UID. Compare the published instance with the admitted Pod and require an unchanged second observation. Run the stock Nix build and compare the {bpref "named-native-evidenced-result"}[receipt] with the verified artifact path, NAR hash and size. The evaluator journal remains open and charged after {bpref "worker-control-verified-settlement"}[worker settlement].
 4. Wait for zero replicas. Restart the gateway at the original address, replay the trigger and read the {bpref "postgres-scheduled-history-observation"}[historical build result]. Require identical retained receipt bytes, preserve the original run and reject changed trigger input. Unblock Iets and reconcile its terminal result before releasing evaluator capacity.
 
-The guest uses prepositioned build inputs, one-shot route observations and one database writer. The prior passing revision used an operator refresh. The integrated observer run remains pending. Replay establishes the historical result. Remote input staging, retained publication and failover need separate evidence.
+The guest uses prepositioned build inputs, one-shot route observations and one database writer. An earlier passing run used an operator refresh; the integrated observer run remains pending. Replay establishes the historical result. Remote input staging, retained publication and failover need separate evidence.
 
-The opt-in Linux workflow runs the grouped and private-cache cases individually. On the design branch, start the pushed tip’s subject with `[run-warm-grouped]` or `[run-warm-private-cache]` followed by a space. The job checks KVM access and requires the selected guest subtest and full script to finish in the same run. [Workflow definition](https://github.com/ConnorBaker/hydra/blob/a13d181221ac90e15774e82ad3bddb48a5089857/.github/workflows/managed-warm-linux.yml)
+The opt-in Linux workflow (`.github/workflows/managed-warm-linux.yml`) runs the grouped and private-cache cases individually when the commit subject starts with `[run-warm-grouped]` or `[run-warm-private-cache]` followed by a space. The job checks KVM access and requires the selected guest subtest and full script to finish in the same run.
 
 ### Choose between two live worker roles
 %%%
@@ -308,11 +308,11 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset-el
 
 This two-guest variant keeps the PostgreSQL writer, gateway and stock worker live. While the worker waits on its FIFO, a test client parks the active Helm scaler’s next PostgreSQL progress update before submission. Check the captured epoch and progress counter, then delete that scaler Pod. The original standby must take the next epoch and advance the progress counter again while the replacement is pending. Replay the exact command through the surviving Pod with the same service profile. Require PostgreSQL to reject the old epoch. The same worker instance, container, Bash process, grant and launch must survive. A synthetic scale-to-zero request uses server-side dry runs to check the old Deployment version before and after takeover. A live hold prevents the scaler itself from requesting zero.
 
-The driver checks the first receipt against the Pod’s NAR metadata, waits for contraction, then submits a new trigger selecting a distinct derivation. It requires a second cold grant and a fresh Pod through the retained Service, verifies the second receipt and replays both runs without another scaler election. The run against this branch remains pending.
+The driver checks the first receipt against the Pod’s NAR metadata, waits for contraction, then submits a new trigger selecting a distinct derivation. It requires a second cold grant and a fresh Pod through the retained Service, verifies the second receipt and replays both runs without another scaler election. A fresh two-guest run remains pending.
 
-The earlier variant passed at `41b3f3ae4`. The surviving scaler acquired epoch 2 while the replacement Pod was pending. The worker Pod and its original build process stayed live. Kubernetes rejected a server-side dry run with the old Deployment resource version. The guest verified both build receipts, replayed both triggers and returned the fleet to zero. Cleanup finished in 259.86 seconds. The local result is `/nix/store/wfi3n64zwfs4bx72m9z63j6b7ihcl80g-vm-test-run-hydra-kubernetes-warm-postgres-jobset-election`. Database failure and lost build process recovery are separate checks.
+An earlier variant passed. The surviving scaler acquired epoch 2 while the replacement Pod was pending. The worker Pod and its original build process stayed live. Kubernetes rejected a server-side dry run with the old Deployment resource version. The guest verified both build receipts, replayed both triggers and returned the fleet to zero. Cleanup finished in 259.86 seconds. Database failure and lost build process recovery are separate checks.
 
-The companion K3s fixture at `c9e4cddba` replayed the parked PostgreSQL request through the original surviving scaler after it took epoch 2. The server refused the stale write. Both build receipts and a fresh cold run passed. Cleanup finished in 260.66 seconds. The Kubernetes check remained a server-side dry run. [Companion election result](https://github.com/ConnorBaker/hydra/blob/66fff5abd2ed1e6e300770f355e2bcc2ddb9e931/docs/manual/HydraDocs/Verification/Completion.lean#L290-L292)
+The companion K3s fixture replayed the parked PostgreSQL request through the original surviving scaler after it took epoch 2. The server refused the stale write. Both build receipts and a fresh cold run passed. Cleanup finished in 260.66 seconds. The Kubernetes check remained a server-side dry run.
 
 ### Promote the managed writer during a stock Pod build
 %%%
@@ -323,11 +323,11 @@ tag := "check-postgres-cold-jobset-promotion"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset-promotion.x86_64-linux
 ```
 
-At `41b3f3ae4`, the three-guest run stopped at the initial connection profile check before issuing a build. The check expected only the primary’s IPv4 address. Its assertion omitted the returned row. A local PostgreSQL check reproduced the mismatch with IPv6 and verified that the corrected check accepts either declared address of the expected primary while matching the exact role and read-only mode. The corrected run on this branch is pending.
+An earlier three-guest run stopped at the initial connection profile check before issuing a build. The check expected only the primary’s IPv4 address. Its assertion omitted the returned row. A local PostgreSQL check reproduced the mismatch with IPv6 and verified that the corrected check accepts either declared address of the expected primary while matching the exact role and read-only mode. The updated three-guest run remains pending.
 
-A separate two-guest fixture passed at `53814227c`. After fencing the old writer, the same Pod and libpq profile reached the promoted writer and the exact occurrence settled once. Fresh work completed through the same ingress after a gateway restart. [Writer promotion evidence](https://github.com/ConnorBaker/hydra/blob/c877bf76afa41b94d30fb43bb9991a6b49da5fb0/docs/manual/HydraDocs/Verification/Completion.lean#L297-L299)
+A separate two-guest fixture passed. After fencing the old writer, the same Pod and libpq profile reached the promoted writer and the exact occurrence settled once. Fresh work completed through the same ingress after a gateway restart.
 
-The corrected three-guest companion test passed at `2f3ef1e3c`. The operator fenced the old writer and then promoted the synchronous standby. Both client profiles verified the new address, role and read-only mode. The original gateway, Pod and build process stayed live. The original occurrence settled once and a fresh cold build completed through the same ingress. Cleanup finished in 337.48 seconds. [Companion writer promotion result](https://github.com/ConnorBaker/hydra/blob/66fff5abd2ed1e6e300770f355e2bcc2ddb9e931/docs/manual/HydraDocs/Verification/Completion.lean#L303-L310)
+A corrected three-guest companion test passed. The operator fenced the old writer and then promoted the synchronous standby. Both client profiles verified the new address, role and read-only mode. The original gateway, Pod and build process stayed live. The original occurrence settled once and a fresh cold build completed through the same ingress. Cleanup finished in 337.48 seconds.
 
 Keep the {ref "check-postgres-cold-jobset"}[cold jobset] gateway, evaluator, scaler and stock worker on the K3s guest. Put only the managed database on a dedicated PostgreSQL writer with a synchronous standby. Route the gateway reader to the primary while keeping its transactions read-only.
 
@@ -354,13 +354,13 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory.x86_64-l
 6. Submit another request while B is cold and drained. Require zero grants for that request even after a stale registration retry. Register from the current directory revision, then require a fresh Pod and the request’s first grant.
 7. Delete B after claim and wait for the observer to refresh the route. The scaler admits the replacement UID. The replacement refuses the old binding. Fresh work completes on A while B’s original grant, launch and charge stay unchanged.
 
-The full sequence passed at `a9c316ce`. Helm installs the workers. The test serializes admission and operator edits and assumes correct Service routing. In-flight admission during drain and automatic cross-host recovery remain open.
+The full sequence passed. Helm installs the workers. The test serializes admission and operator edits and assumes correct Service routing. In-flight admission during drain and automatic cross-host recovery remain open.
 
-The `kubernetes-warm-directory-stale-downscale` variant passed at `683e7da13`. The script finished in 277.04 seconds and cleanup ended at 277.68 seconds. It produced `/nix/store/23ldgz7r8fld2gvvd6c4mpjksc4r0qsy-vm-test-run-hydra-kubernetes-warm-directory-stale-downscale`.
+The `kubernetes-warm-directory-stale-downscale` variant passed. The script finished in 277.04 seconds and cleanup ended at 277.68 seconds.
 
 After the scaler closed B’s gate, the driver captured its patch requesting zero replicas and stopped the scaler before delivery. Even after a fresh grant, Kubernetes accepted the patch in a server-side dry run. The replacement scaler advanced the Deployment’s scale revision and `resourceVersion` and readmitted the same Pod. Once B claimed the build, Kubernetes rejected the exact captured patch with `Conflict`. The same Pod UID, container, claim and charge persisted beyond the idle grace period. B contracted once after settlement and later woke for fresh work. This checks a delayed request that reached Kubernetes after readmission. A deletion Kubernetes has already accepted requires a separate check.
 
-At `11dd6295d`, `kubernetes-warm-directory-terminating-pod` passed after Kubernetes accepted deletion of B’s Pod during a claimed build. A preStop delay kept the old container running while its successor became the Service’s sole Ready endpoint. Two scaler passes separated by the idle grace period left the old UID admitted. The old worker reported `ACTIVE` and the successor returned `UNAVAILABLE` for both `BIND` and `START` on that assignment. During the overlap the driver matched the host boot, Nix daemon invocation, builder PID and start time, output and FIFO. After the old Pod disappeared the gate admitted the successor. A completed fresh work and the driver verified its output while B’s original claim and charge remained unchanged. The test leaves the old builder’s fate after Pod removal unknown. The script took 376.57 seconds and cleanup finished at 378.32 seconds. The result was `/nix/store/bx110l6si54kpxr86xqzmqpj07lfkvv1-vm-test-run-hydra-kubernetes-warm-directory-terminating-pod`.
+`kubernetes-warm-directory-terminating-pod` passed after Kubernetes accepted deletion of B’s Pod during a claimed build. A preStop delay kept the old container running while its successor became the Service’s sole Ready endpoint. Two scaler passes separated by the idle grace period left the old UID admitted. The old worker reported `ACTIVE` and the successor returned `UNAVAILABLE` for both `BIND` and `START` on that assignment. During the overlap the driver matched the host boot, Nix daemon invocation, builder PID and start time, output and FIFO. After the old Pod disappeared the gate admitted the successor. A completed fresh work and the driver verified its output while B’s original claim and charge remained unchanged. The test leaves the old builder’s fate after Pod removal unknown. The script took 376.57 seconds and cleanup finished at 378.32 seconds.
 
 ## Withdraw a worker after draining its active build
 %%%
@@ -371,7 +371,7 @@ tag := "check-helm-worker-withdrawal"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory-withdrawal.x86_64-linux
 ```
 
-The three-guest test passed at `a8ba10310` on x86-64 Linux. The PostgreSQL {bpref "executor-directory"}[directory] controlled eligibility. The SQLite ledger held the grants and launch permissions. Both timings below start just before the driver requested the drain.
+The three-guest test passed on x86-64 Linux. The PostgreSQL {bpref "executor-directory"}[directory] controlled eligibility. The SQLite ledger held the grants and launch permissions. Both timings below start just before the driver requested the drain.
 
 1. With A occupied, the driver used revision 8 to drain B. Two scaler passes separated by the 20-second idle grace period preserved the drain at revision 9. The driver matched the charged claim, admitted Pod UID, container and host Nix builder across both passes. B reported `ACTIVE` through its Service at both checks.
 2. The driver released the builder’s FIFO, verified B’s output and checked that the observed PID and start time no longer identified a running builder on the same boot and Nix daemon invocation. The original launch was `retired-claimed` and its slot was free. The driver then withdrew B’s still reachable route. At 22.47 seconds the directory showed revision 10 and no entry.
@@ -380,7 +380,7 @@ The three-guest test passed at `a8ba10310` on x86-64 Linux. The PostgreSQL {bpre
 
 The direct worker used `trustDirectSuccess`. The driver ordered withdrawal after settlement. The directory command itself neither establishes quiescence nor releases capacity. This run leaves automatic removal of unreachable workers and managed process-tree recovery open.
 
-The script took 269.33 seconds and cleanup finished at 270.01 seconds. The result was `/nix/store/q473j579ghaaasyfww3k2j2sfp3mwsqq-vm-test-run-hydra-kubernetes-warm-directory-withdrawal`.
+The script took 269.33 seconds and cleanup finished at 270.01 seconds.
 
 ## Replay completion with the standalone warm executor
 %%%
@@ -391,13 +391,13 @@ tag := "check-standalone-warm-executor"
 nix build -L --no-link .#checks.x86_64-linux.managed-warm-worker-stock
 ```
 
-The {bpref "managed-warm-worker-service"}[managed worker] used `hydra-realization-worker` for detached execution at `1265ae34`. At `076c505bf`, the check passed in one x86-64 NixOS guest with PostgreSQL 17.12 and stock Nix 2.35.6. The worker package supplied `/nix/store/f2r4w5pgxkk4kw61w65xkqxiy4iqzimw-hydra-managed-warm-executor`. Its wrapper ran the dedicated native executor under systemd.
+The {bpref "managed-warm-worker-service"}[managed worker] uses `hydra-realization-worker` for detached execution. The check passed in one x86-64 NixOS guest with PostgreSQL and stock Nix 2.35.6. The worker package supplied `hydra-managed-warm-executor`. Its wrapper ran the dedicated native executor under systemd.
 
 The driver observed the original charge during the build and again after the local join, before Complete. After release the ledger retained the same join evidence. The driver checked the receipt against Nix’s NAR metadata and checked the output bytes. A new supervisor on the same host retried Complete without Bind or Start. It received `alreadyCommitted` and a conflict for a changed output name. The receipt bytes and both transient units’ journal cursor lists stayed unchanged.
 
-The script took 15.76 seconds. Cleanup finished at 15.95 seconds. The result was `/nix/store/pd98f3pcaasfmhhngkrvvydis6z7m7cl-vm-test-run-hydra-managed-warm-worker-stock`.
+The script took 15.76 seconds. Cleanup finished at 15.95 seconds.
 
-At `b73d6386`, the {bpref "managed-warm-writer-handoff-check"}[managed warm handoff] passed on three x86-64 NixOS guests with PostgreSQL 17.12 and stock Nix. The client decoded and discarded the first successful Start reply. The driver crashed the writer after the paused standby received the claim’s WAL. The fixture’s guard refused promotion until replay applied the exact consumption for the held grant. The original supervisor, executor and build stayed live. The promoted writer returned `alreadyClaimed` and refused premature admission of another actor. Retrying Start returned `existing`. The driver matched the original local join to the retained quiescence evidence, verified the output bytes and the receipt’s NAR metadata, and observed release of the hold. A cold supervisor on the same host got `unavailable` on Start and replayed the exact completion receipt. Both managed units’ journal cursors stayed unchanged on that visit. The script took 34.51 seconds and cleanup finished at 34.82 seconds. The result was `/nix/store/a66wyg8zqa59xbsaid0050qzb027cc42-vm-test-run-hydra-managed-warm-worker-promotion`.
+The {bpref "managed-warm-writer-handoff-check"}[managed warm handoff] passed on three x86-64 NixOS guests with PostgreSQL and stock Nix. The client decoded and discarded the first successful Start reply. The driver crashed the writer after the paused standby received the claim’s WAL. The fixture’s guard refused promotion until replay applied the exact consumption for the held grant. The original supervisor, executor and build stayed live. The promoted writer returned `alreadyClaimed` and refused premature admission of another actor. Retrying Start returned `existing`. The driver matched the original local join to the retained quiescence evidence, verified the output bytes and the receipt’s NAR metadata, and observed release of the hold. A cold supervisor on the same host got `unavailable` on Start and replayed the exact completion receipt. Both managed units’ journal cursors stayed unchanged on that visit. The script took 34.51 seconds and cleanup finished at 34.82 seconds.
 
 ## Build and replay with the scoped local executor
 %%%
@@ -408,11 +408,11 @@ tag := "check-scoped-warm-executor"
 nix build -L --no-link .#checks.x86_64-linux.managed-warm-worker-local-stock
 ```
 
-At `7b3ae237f`, one x86-64 NixOS guest used PostgreSQL 17.12 and Nix 2.35.6 with the Nix daemon stopped. The driver observed the scoped executor, its subreaper, the packaged build helper and the local Nix process. The sandboxed builder ran under an unprivileged `nixbld` user in a separate mount namespace.
+One x86-64 NixOS guest used PostgreSQL and Nix 2.35.6 with the Nix daemon stopped. The driver observed the scoped executor, its subreaper, the packaged build helper and the local Nix process. The sandboxed builder ran under an unprivileged `nixbld` user in a separate mount namespace.
 
 A closed gate refused Start. After opening it, repeated Start returned the existing occurrence while the original charge remained held. The manager joined the build. The driver verified the output bytes and NAR metadata and checked the committed receipt. A new supervisor replayed it without binding or launching again. Changed evidence conflicted.
 
-The script took 31.58 seconds and cleanup finished at 31.77 seconds. The result was `/nix/store/fyiz4ys24x0ali7ji52353a04rzqxlhw-vm-test-run-hydra-managed-warm-worker-local-stock`. Manager interruption, container execution and host loss require separate runs.
+The script took 31.58 seconds and cleanup finished at 31.77 seconds. Manager interruption, container execution and host loss require separate runs.
 
 ## Route a managed host worker through a Helm Service
 %%%
@@ -423,7 +423,7 @@ tag := "check-helm-managed-host"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-host.x86_64-linux
 ```
 
-At `5b17fd65` the two-guest test finished its script in 76.61 seconds. It produced `/nix/store/y0h6avdnrx52wgdrj2i55b1v2cg14al6-vm-test-run-hydra-kubernetes-managed-warm-host`.
+The two-guest test finished its script in 76.61 seconds.
 
 1. Helm installs a selectorless Service and one EndpointSlice for a NixOS systemd listener. The second guest probes the configured claimant through the ClusterIP and checks refusal for a different claimant. The driver matches the listener PID and invocation identity to the configured host unit.
 2. A named PostgreSQL grant already exists. Registration makes the route eligible. The closed launch gate refuses Start and leaves launch unrecorded. The fixture opens the gate, starts stock Nix and observes the charged execution and build units. A retry returns the existing start.
@@ -432,23 +432,23 @@ At `5b17fd65` the two-guest test finished its script in 76.61 seconds. It produc
 
 The same host and PostgreSQL writer serve both invocations. The fixture provisions the directory, grant and gate separately and calls the worker directly. It covers same-host supervisor replacement. Scheduler selection, replicated authority and cross-host execution recovery require separate checks.
 
-At `c8e5cc022`, the four-guest `kubernetes-managed-warm-host-writer-loss` test passed. The client discarded the successful Start reply. With the stock Nix build blocked and its charge held, the driver powered off `kube2`, host of the CloudNativePG writer. By 104.82 seconds after power loss the driver had matched the grant, consumed launch, worker identity and directory entry on the promoted `hydra-db-2`. The worker on `kube1` reached that writer through the original database Service.
+The four-guest `kubernetes-managed-warm-host-writer-loss` test passed. The client discarded the successful Start reply. With the stock Nix build blocked and its charge held, the driver powered off `kube2`, host of the CloudNativePG writer. By 104.82 seconds after power loss the driver had matched the grant, consumed launch, worker identity and directory entry on the promoted `hydra-db-2`. The worker on `kube1` reached that writer through the original database Service.
 
-The Helm worker Service and EndpointSlice kept their identities. Retrying Start returned `existing` with the original supervisor, executor and build still live. After the build resumed, the client confirmed settlement, output bytes and NAR metadata before draining the supervisor. Its replacement on the same host refused Start and replayed the exact completion without new activity in either execution unit’s journal. This direct worker check leaves gateway failover, scheduler recovery and worker host loss open. The script took 528.84 seconds and cleanup finished at 530.52 seconds. The result was `/nix/store/86f6p6s2px6vy6cf5c4mfgwdv77ksqi6-vm-test-run-hydra-kubernetes-managed-warm-host-writer-loss`.
+The Helm worker Service and EndpointSlice kept their identities. Retrying Start returned `existing` with the original supervisor, executor and build still live. After the build resumed, the client confirmed settlement, output bytes and NAR metadata before draining the supervisor. Its replacement on the same host refused Start and replayed the exact completion without new activity in either execution unit’s journal. This direct worker check leaves gateway failover, scheduler recovery and worker host loss open. The script took 528.84 seconds and cleanup finished at 530.52 seconds.
 
-At `79a01ddea`, the two-guest `kubernetes-managed-warm-scheduled` test passed. The driver saved one trigger ID before submission to the Helm gateway. It checked replay, rejected a conflicting force choice and confirmed that an unknown token admitted no work. A separate reconciler transferred the first live report for that trigger. The scheduler sent the selected `ci.job` output to claimant 19 through the worker Service. The gateway showed the stock Nix result while the evaluator still waited at the seal. A replacement gateway Pod returned the same result for the original run before the driver released the evaluator. Direct success retained its charge until the reconciler explicitly trusted that producer. Replay preserved the receipt, one grant per ledger and one managed launch. The evaluator and worker shared a host and Nix store. One PostgreSQL writer served all three databases. The script took 104.72 seconds and cleanup finished at 105.38 seconds. The result was `/nix/store/3fafszdpphb839grrf5p7j68k4hd3pc1-vm-test-run-hydra-kubernetes-managed-warm-scheduled`.
+The two-guest `kubernetes-managed-warm-scheduled` test passed. The driver saved one trigger ID before submission to the Helm gateway. It checked replay, rejected a conflicting force choice and confirmed that an unknown token admitted no work. A separate reconciler transferred the first live report for that trigger. The scheduler sent the selected `ci.job` output to claimant 19 through the worker Service. The gateway showed the stock Nix result while the evaluator still waited at the seal. A replacement gateway Pod returned the same result for the original run before the driver released the evaluator. Direct success retained its charge until the reconciler explicitly trusted that producer. Replay preserved the receipt, one grant per ledger and one managed launch. The evaluator and worker shared a host and Nix store. One PostgreSQL writer served all three databases. The script took 104.72 seconds and cleanup finished at 105.38 seconds.
 
-At `a127dc571`, `kubernetes-managed-warm-publication` passed with the direct evaluator and builder sharing one store and the receiver on the other guest, including a sender lock check using pinned Coreutils that hid only the publication until unlock (119.33 seconds for the script, 120.06 including cleanup, `/nix/store/zg5kqyisx74gn55c6zsb24mbci68aw5q-vm-test-run-hydra-kubernetes-managed-warm-publication`).
+`kubernetes-managed-warm-publication` passed with the direct evaluator and builder sharing one store and the receiver on the other guest, including a sender lock check using pinned Coreutils that hid only the publication until unlock (119.33 seconds for the script, 120.06 including cleanup).
 
-At `fde1dca76`, the two-guest `kubernetes-managed-warm-archive` test passed. The first publication gateway mounted the sender’s records read-only on `kube1`. After delivery and garbage collection on both stores, the driver stopped the delivery channels. Helm moved the gateway to `kube2` behind the same Service, without the sender volume. The replacement read the original issuance and acknowledgement through a separately authenticated {bpref "named-publication-archive"}[archive RPC] on `kube1` and checked retention with the local receiver on `kube2`.
+The two-guest `kubernetes-managed-warm-archive` test passed. The first publication gateway mounted the sender’s records read-only on `kube1`. After delivery and garbage collection on both stores, the driver stopped the delivery channels. Helm moved the gateway to `kube2` behind the same Service, without the sender volume. The replacement read the original issuance and acknowledgement through a separately authenticated {bpref "named-publication-archive"}[archive RPC] on `kube1` and checked retention with the local receiver on `kube2`.
 
-A busy sender lock and a stopped archive each hid publication without a receiver call. With only the receiver stopped, the proxy recorded new archive response bytes and a receiver connection attempt. The build stayed successful throughout. Each recovery restored publication for the same receiving reference and closure. Replay preserved the original receipt and the single managed launch. One PostgreSQL writer served all three databases. The script took 146.40 seconds and cleanup finished at 147.00 seconds. The result was `/nix/store/4i9zw48dnjy5s9kbc8kcy6av718q6fnp-vm-test-run-hydra-kubernetes-managed-warm-archive`.
+A busy sender lock and a stopped archive each hid publication without a receiver call. With only the receiver stopped, the proxy recorded new archive response bytes and a receiver connection attempt. The build stayed successful throughout. Each recovery restored publication for the same receiving reference and closure. Replay preserved the original receipt and the single managed launch. One PostgreSQL writer served all three databases. The script took 146.40 seconds and cleanup finished at 147.00 seconds.
 
-At `14a076f9c`, `kubernetes-managed-warm-transfer` passed with managed Iets, the stock Nix builder and the receiver on three guests with distinct stores. The builder and receiver initially lacked the selected derivation, its generated input and the output. Before the scheduler started, hiding the cache caused the operator’s staging step to fail with HTTP 404. There was no realization grant or launch. On retry the builder fetched only the derivation and input archives from the signed cache. The driver checked the staged closure against the evaluator’s metadata and the declared output against the original selection. It stopped the cache before scheduling. The build settled and a replacement gateway Pod on `kube2` showed the same result while evaluation was still open.
+`kubernetes-managed-warm-transfer` passed with managed Iets, the stock Nix builder and the receiver on three guests with distinct stores. The builder and receiver initially lacked the selected derivation, its generated input and the output. Before the scheduler started, hiding the cache caused the operator’s staging step to fail with HTTP 404. There was no realization grant or launch. On retry the builder fetched only the derivation and input archives from the signed cache. The driver checked the staged closure against the evaluator’s metadata and the declared output against the original selection. It stopped the cache before scheduling. The build settled and a replacement gateway Pod on `kube2` showed the same result while evaluation was still open.
 
-A separate issuer on the builder checked the original worker’s identity and wrote the delivery order before source garbage collection. A Helm upgrade placed the publication gateway on `kube1` with a read-only claim pinned to that sender node. After delivery and garbage collection on both builder and receiver, the driver checked both retained closures and recovered the same receiving reference. A busy sender lock and a stopped receiver each hid the publication while the build stayed successful. The publication returned after unlock, survived gateway Pod replacement on `kube1` and returned again after receiver restart. One PostgreSQL writer hosted all three databases on the receiver guest. This run leaves cross-host gateway recovery and managed replica failover open. The script took 165.64 seconds and cleanup finished at 166.89 seconds. The result was `/nix/store/idh60c5z4n53cr9bkfh7bvbg1nbfiqah-vm-test-run-hydra-kubernetes-managed-warm-transfer`.
+A separate issuer on the builder checked the original worker’s identity and wrote the delivery order before source garbage collection. A Helm upgrade placed the publication gateway on `kube1` with a read-only claim pinned to that sender node. After delivery and garbage collection on both builder and receiver, the driver checked both retained closures and recovered the same receiving reference. A busy sender lock and a stopped receiver each hid the publication while the build stayed successful. The publication returned after unlock, survived gateway Pod replacement on `kube1` and returned again after receiver restart. One PostgreSQL writer hosted all three databases on the receiver guest. This run leaves cross-host gateway recovery and managed replica failover open. The script took 165.64 seconds and cleanup finished at 166.89 seconds.
 
-At `3857dc1c2`, `kubernetes-managed-warm-advertised` passed with managed Iets, the stock Nix worker and the receiver on separate guests and stores. The worker staged inputs during Start. Three scheduler passes failed in turn with the derivation advertisement hidden, the derivation archive missing and the already copied input’s advertisement removed. After each failure the evaluator and the same pending realization assignment retained their charges. There was no launch claim, local handoff or executor or build unit start. After restoration the worker completed the original assignment once. The signed cache served one successful archive body each for the derivation and generated input across all attempts. A replacement gateway showed the same result before evaluation sealed. Garbage collection ran on the builder after issuance and on both builder and receiver after delivery. Both output closures and the receiving reference survived. This run used one PostgreSQL writer and did not exercise collection during staging. The script took 157.85 seconds and cleanup finished at 158.80 seconds. The result was `/nix/store/pp67clg0clzf4fqcjjayajginlg882cd-vm-test-run-hydra-kubernetes-managed-warm-advertised`.
+`kubernetes-managed-warm-advertised` passed with managed Iets, the stock Nix worker and the receiver on separate guests and stores. The worker staged inputs during Start. Three scheduler passes failed in turn with the derivation advertisement hidden, the derivation archive missing and the already copied input’s advertisement removed. After each failure the evaluator and the same pending realization assignment retained their charges. There was no launch claim, local handoff or executor or build unit start. After restoration the worker completed the original assignment once. The signed cache served one successful archive body each for the derivation and generated input across all attempts. A replacement gateway showed the same result before evaluation sealed. Garbage collection ran on the builder after issuance and on both builder and receiver after delivery. Both output closures and the receiving reference survived. This run used one PostgreSQL writer and did not exercise collection during staging. The script took 157.85 seconds and cleanup finished at 158.80 seconds.
 
 ## Lose the writer while a worker stages inputs
 %%%
@@ -459,14 +459,14 @@ tag := "check-helm-managed-staging-promotion"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-advertised-writer-loss.x86_64-linux
 ```
 
-The six-guest test passed at `20b73be44` on x86-64 Linux. The {ref "check-helm-managed-host"}[live build test] at `c8e5cc022` lost its writer after the worker claimed the launch. This run lost the writer before the worker claimed the realization. Managed Iets had reported the selected output and was still waiting to seal.
+The six-guest test passed on x86-64 Linux. While the {ref "check-helm-managed-host"}[live build test] lost its writer after the worker claimed the launch, this run lost the writer before the worker claimed the realization. Managed Iets had reported the selected output and was still waiting to seal.
 
 1. The worker copied the generated input from the signed cache while the derivation archive was missing. The driver restored that archive and hid the input’s advertisement. Even with the input valid locally, the worker could not claim the launch. Both the evaluation and realization grants stayed charged.
 2. Between scheduler and reconciler visits the driver crashed `kube3`, which hosted `hydra-db-1`. CloudNativePG promoted `hydra-db-2`. The driver checked a new write through the original database Service and matched both ledger histories, requests, grants and charges on the successor. The worker identity, directory entry and report binding also matched, as did the registration and held cursors. Within 83 seconds of the crash the same gateway Pod had replayed the trigger and the driver had verified the original registration.
 3. The missing advertisement still blocked a claim after promotion. The driver found no launch row or local decision. Neither the executor nor the build unit had started. After restoration, claimant 19 completed operation 81 on the original assignment. The driver checked one launch, one start of each managed unit, the retired claim and the released slot. The cache served one successful archive body each for the input and derivation across all attempts.
 4. A replacement gateway recovered the result before the evaluator sealed. After delivery and garbage collection on both stores, the receiver returned the same reference and closure. A busy sender lock or an unavailable receiver hid publication while the build remained successful.
 
-The evaluator journal and worker storage survived. The gateway replacement followed settlement. This run leaves simultaneous gateway loss and recovery from journal loss open. The script took 455.53 seconds and cleanup finished at 458.91 seconds. The result was `/nix/store/x61lfkdx0ca5vaagllb063mpbjx6yik8-vm-test-run-hydra-kubernetes-managed-warm-advertised-writer-loss`.
+The evaluator journal and worker storage survived. The gateway replacement followed settlement. This run leaves simultaneous gateway loss and recovery from journal loss open. The script took 455.53 seconds and cleanup finished at 458.91 seconds.
 
 ## Remove the managed gateway that acknowledged a trigger
 %%%
@@ -477,7 +477,7 @@ tag := "check-helm-managed-gateways"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-gateways.x86_64-linux
 ```
 
-The six-guest test passed at `807924190` on x86-64 Linux. Helm placed two Ready gateway Pods on `kube2` and `kube5` behind one Service. Both used the same Secret, source registry, evaluator ledger and managed destination. CloudNativePG kept the same writer. Managed Iets ran on the separate origin guest, the stock Nix worker on `kube1` and the receiving store on `kube2`.
+The six-guest test passed on x86-64 Linux. Helm placed two Ready gateway Pods on `kube2` and `kube5` behind one Service. Both used the same Secret, source registry, evaluator ledger and managed destination. CloudNativePG kept the same writer. Managed Iets ran on the separate origin guest, the stock Nix worker on `kube1` and the receiving store on `kube2`.
 
 1. The first POST through the Service returned HTTP 202 for run 1. A test trigger recorded the registry insert’s token, invocation and database client address in the same transaction. That address matched the Pod on `kube5`. Only its proxy trace contained the token and HTTP 202.
 2. After settlement, delivery and garbage collection on both stores, the driver stopped the delivery channels. Each Pod separately replayed the same trigger and confirmed the original publication through the sender archive and receiver. Neither Pod mounted the sender’s files.
@@ -486,7 +486,7 @@ The six-guest test passed at `807924190` on x86-64 Linux. Helm placed two Ready 
 
 Both times start before the removal sequence’s initial checks. The driver removed a gateway after acknowledgement and settlement. It kept the hosts running and retried requests sequentially. Lost replies, simultaneous duplicate submissions and combined writer loss require separate evidence.
 
-The script took 593.88 seconds and cleanup finished at 596.26 seconds. The result was `/nix/store/nny80293q3a4r9jn798i3k1r491q2mxs-vm-test-run-hydra-kubernetes-managed-warm-gateways`.
+The script took 593.88 seconds and cleanup finished at 596.26 seconds.
 
 ## Replay a publication after losing the sender host
 %%%
@@ -620,9 +620,9 @@ The first two jobsets share a source and offer both evaluators. Verify local HTT
 6. Once B reaches zero, verify the history is unchanged. A still supplies a worker observation. B retains success and `reportedPath` with `worker` and `outputPath` both `null`. HTML attributes the path to the evaluator.
 7. Submit the third form with a distinct source. Offer both evaluators with A first and allow only A to realize. Require execution of the third build and six settled grants. Replay all three tokens and require unchanged runs, intents, requests, grants, charges, launches and journals.
 
-The full seven-step sequence passed in the three-guest VM at `568058ec`. The test trusts synchronous returns and uses configured alternatives and committed grants. It excludes pressure activation and cross-host derivation transfer. Equal paths cannot establish publication.
+The full seven-step sequence passed in the three-guest VM. The test trusts synchronous returns and uses configured alternatives and committed grants. It excludes pressure activation and cross-host derivation transfer. Equal paths cannot establish publication.
 
-The named queue recovered after a forced stop of its only writer host at `75dc23a5`. The three-guest test produced `/nix/store/49sx96by7ad3xkd866bbqb54518fqgfj-vm-test-run-hydra-kubernetes-warm-jobset-queue-reboot`. From that revision, allow 10 GiB of guest memory and three 20 GiB disks.
+The named queue also recovered after a forced stop of its only writer host in the three-guest test. Allow 10 GiB of guest memory and three 20 GiB disks.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset-queue-reboot.x86_64-linux
@@ -632,7 +632,7 @@ After step 1 the driver crashed `kube2` with A’s build claimed and the evaluat
 
 The driver restored only the configuration, checked the scope pins, restarted the named authorities and matched A’s original Pod and Service endpoint. Replaying the first browser token through the new gateway and retrying realization preserved the same grant, charge, claim and builder. Steps 2 through 7 passed. The replacement scaler kept B running beyond idle grace and contracted it after settlement. A built fresh work and replay of all three tokens preserved the six settled grants.
 
-At `6394042a` the queue also recovered on a different host. The result was `/nix/store/g04c208imcdpl3q5v53pad30dgh8gzhn-vm-test-run-hydra-kubernetes-warm-jobset-queue-relocation`. Allow four 20 GiB root disks and one 512 MiB data disk. Three of the four guests run at once, using 12 GiB of guest memory.
+The queue also recovered on a different host. Allow four 20 GiB root disks and one 512 MiB data disk. Three of the four guests run at once, using 12 GiB of guest memory.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset-queue-relocation.x86_64-linux
@@ -644,7 +644,7 @@ The driver forced the crash at 108.32 seconds and completed the host exit and su
 
 Both tests require exclusive access to the retained disk and include an outage. Disk loss, automatic relocation and coordination between concurrent writers remain open.
 
-The separate directory writer test passed at `b1c46942`. Allow 16 GiB of guest memory and four 20 GiB virtual disks.
+The separate directory writer test passed. Allow 16 GiB of guest memory and four 20 GiB virtual disks.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset-writer-loss.x86_64-linux
@@ -691,7 +691,7 @@ Retain original logs. SHA-256 matches each record to `transfer.json` without aut
 
 ## Reading the comparison
 
-`thirdLocalityMinusReference` gives signed job-three differences. No sign is required. Probes and retries can outweigh archive savings. In one opt-in pair (runtime `2f038c46`, drivers matching `d2c0d2ea`), locality moved job three from A to B without grouped probes.
+`thirdLocalityMinusReference` gives signed job-three differences. No sign is required. Probes and retries can outweigh archive savings. In one opt-in pair, locality moved job three from A to B without grouped probes.
 
 :::table +header
 * * Body bytes
@@ -711,7 +711,7 @@ Retain original logs. SHA-256 matches each record to `transfer.json` without aut
   * 2,261 (+489)
 :::
 
-Both arms at `01765811` reproduced these counts and the same output. The selected offer’s missing uncompressed NAR estimate fell from 1,112 bytes to 984 bytes.
+Both arms reproduced these counts and the same output. The selected offer’s missing uncompressed NAR estimate fell from 1,112 bytes to 984 bytes.
 
 `http` gives response counts and bytes in A, B order. `initial` includes first two jobs, deliberate 404 and retry. `planning` spans the third grant and a second reconciliation without advice. `execution` covers dispatch through result. `third` combines planning and execution across workers.
 
@@ -762,6 +762,6 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-pod-overhead.x86_64-lin
 
 One offline K3s guest (two virtual CPUs, 4 GiB) uses a preloaded image and one host daemon. Compare a resident Python worker receiving FIFO requests with a fresh bare Pod via `k3s kubectl create`. Both call `nix-store` on distinct pre-instantiated Bash derivations. Check initial absence, build marker, correct bytes and store validity.
 
-After one warm-up each, eight serial pairs alternate order. On `c6d1754d` median submission-to-receipt times were 206.3 ms resident and 1541.0 ms fresh. Median paired excess from submission to `nix-store` invocation was 1297.8 ms.
+After one warm-up each, eight serial pairs alternate order. In one sample run, median submission-to-receipt times were 206.3 ms resident and 1541.0 ms fresh. Median paired excess from submission to `nix-store` invocation was 1297.8 ms.
 
 Submission may overlap execution. Timing includes the different clients, return and polling. It excludes resident startup, later status and cleanup. The experiment omits Job controllers, Hydra scheduling, image pulls, cross-host transfer and isolated builder startup. Samples give no general threshold.

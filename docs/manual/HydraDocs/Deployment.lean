@@ -150,7 +150,7 @@ Fence other writers and give `hydra-managed-warm-setup-postgres` three distinct 
 
 Preserve the execution directory, actuator journal and lock across controller replacement. On withdrawal, the {bpref "managed-warm-host-turn"}[host controller] suspends new grants and continues visiting charged work. Only an idle turn may withdraw the route and stop the worker.
 
-At `c9629be5c`, `check.sh` passed on PostgreSQL 17 and 18 with the interpreted installer. It checks refusal of database aliases and reuse after partial setup, and rejection of crossed pins by the renderer. The packaged installer and the [lifecycle extension](https://github.com/ConnorBaker/hydra/blob/c9629be5cc90dcd63428a6fb7b5d8ced2215758b/nixos-tests/kubernetes-managed-warm-lifecycle.py) to the {ref "check-helm-managed-gateways"}[six-guest gateway test] await verification.
+`check.sh` passed on PostgreSQL with the interpreted installer. It checks refusal of database aliases and reuse after partial setup, and rejection of crossed pins by the renderer. The packaged installer and the lifecycle extension (`nixos-tests/kubernetes-managed-warm-lifecycle.py`) to the {ref "check-helm-managed-gateways"}[six-guest gateway test] await verification.
 
 For portable placement, replace `managedWarmGateway.hostnames` in `gateways.yaml` with `managedWarmGateway.replicas` set to at least two. Set `managedWarmGateway.imagePullPolicy` for your registry. The chart requires a distinct host for each replica. Set `managedWarmGateway.spreadZones` to prefer separate zones. Each gateway reads the same protected histories behind one Service. A Pod waits if every eligible host already has a replica. The chart checks exercise the rendered placement and rollout policy. A cluster failover run is separate.
 
@@ -589,7 +589,7 @@ The receipt grants slot zero. Bind uses the configured activation, original key 
 :::proof "postgres-pending-bind"
 Recover the receipt and project the handle, then follow the visit through preparation. The failed Bind ends this advance before Observe or Start. The enclosing round may still update its cursor.
 
-In `NamedReconcile.lean`, discard the committed grant reply, restart PostgreSQL and reconcile before the first worker send. A single-row scan stops after reserving the worker slot. The next scan loses a successful Bind reply. Another scan reaches a fresh listener, binds the same handle, observes pending work and receives a refusal for Start sent with a different activation. Both holds and the original charge remain, with no launch recorded. At `046a7367c`, both phases passed on PostgreSQL 17.12 with the scheduler interpreted from that revision and a packaged worker. This finite check assumes protected histories and a local test route. It leaves scan fairness, authenticated delivery and physical execution open.
+In `NamedReconcile.lean`, discard the committed grant reply, restart PostgreSQL and reconcile before the first worker send. A single-row scan stops after reserving the worker slot. The next scan loses a successful Bind reply. Another scan reaches a fresh listener, binds the same handle, observes pending work and receives a refusal for Start sent with a different activation. Both holds and the original charge remain, with no launch recorded. Both phases passed on PostgreSQL with the interpreted scheduler and a packaged worker. This finite check assumes protected histories and a local test route. It leaves scan fairness, authenticated delivery and physical execution open.
 :::
 
 :::theorem "postgres-recovered-start" (parent := "deployment-refinement") (uses := "postgres-pending-bind") (lean := "Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.pending_started, Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.recovered_settlement")
@@ -601,9 +601,9 @@ If another execution visit for this job returns a closed result, it settles the 
 :::proof "postgres-recovered-start"
 Compose the four scoped replies and the Start check using the worker client's checked advance. A pending visit stops after that advance. For a later successful settlement, both recoveries project the same call. Read back the worker decision, receipt, retired claim and released slot before using the named success and release checks.
 
-In the `01db64242` version of `NamedReconcile.lean`, after the foreign activation refusal the held scan reaches another installed worker listener with the original activation. A controlled `build --no-link` command waits while the test matches the live claim to the filesystem admission and checks both holds. Settlement fails before the join. After the worker commits its reply, a rejecting receipt policy still leaves the named grant pending and charged. Subsequent scans verify the accepted receipt, the same joined occurrence, both releases and one build entry through replay.
+In `NamedReconcile.lean`, after the foreign activation refusal the held scan reaches another installed worker listener with the original activation. A controlled `build --no-link` command waits while the test matches the live claim to the filesystem admission and checks both holds. Settlement fails before the join. After the worker commits its reply, a rejecting receipt policy still leaves the named grant pending and charged. Subsequent scans verify the accepted receipt, the same joined occurrence, both releases and one build entry through replay.
 
-The `01db64242` fixture passed on PostgreSQL 17.12 with the packaged scheduler from `1e8aa68f8` and a packaged worker. The worker uses loopback gRPC with simulated Nix and service management. Continuous charging, physical isolation, real Nix results and eventual service require independent evidence.
+The fixture passed on PostgreSQL with the packaged scheduler and a packaged worker. The worker uses loopback gRPC with simulated Nix and service management. Continuous charging, physical isolation, real Nix results and eventual service require independent evidence.
 :::
 
 :::theorem "postgres-interrupted-start" (parent := "deployment-refinement") (uses := "postgres-recovered-start") (lean := "Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.Bound, Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.Watching, Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.ObservedActive, Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.Bound.lost_start, Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.Bound.watching, Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.Bound.interrupted")
@@ -756,7 +756,7 @@ Keep the {bpref "headless-jobset-reconciliation"}[Lean pollers] in `examples/man
 tag := "managed-cloud-profile"
 %%%
 
-Run the packaged gateway and evaluator against local PostgreSQL 18, HAProxy and nginx from the checkout root.
+Run the packaged gateway and evaluator against local PostgreSQL, HAProxy and nginx from the checkout root.
 
 ```
 mkdir -p .lake/tmp
@@ -764,8 +764,8 @@ export TMPDIR="$PWD/.lake/tmp"
 nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-cloud-profile
 ```
 
-At `5966a2dd`, the client discarded a trigger reply after nginx logged HTTP 202. The supervisor refused promotion while the writer was live and again while the standby had received but not applied the commit. The listener returned 503 during the gateway outage. After handoff, the replacement gateway replayed run 1 through the same listener with the original database row intact. Changing `force` on the same trigger returned 409. The observed 0.763 seconds from first gateway shutdown to replay measures one local run.
+In this fixture, the client discarded a trigger reply after nginx logged HTTP 202. The supervisor refused promotion while the writer was live and again while the standby had received but not applied the commit. The listener returned 503 during the gateway outage. After handoff, the replacement gateway replayed run 1 through the same listener with the original database row intact. Changing `force` on the same trigger returned 409. The observed 0.763 seconds from first gateway shutdown to replay measures one local run.
 
-At `813f4c61`, the check killed the sole poller with `SIGKILL` after the first scripted report, while both slots were charged. The gateway replayed the same trigger receipt and the evaluator sealed the report with no poller running. Both grants remained unchanged. Without a wake-up, the replacement poller released only the evaluation slot. The unavailable worker’s original build grant stayed pending and unconsumed.
+In another check, killing the sole poller with `SIGKILL` after the first scripted report left both slots charged. The gateway replayed the same trigger receipt and the evaluator sealed the report with no poller running. Both grants remained unchanged. Without a wake-up, the replacement poller released only the evaluation slot. The unavailable worker’s original build grant stayed pending and unconsumed.
 
 Two pollers overlapped for a fresh request and the survivor handled a third. Each invocation produced one scripted evaluation report and released its evaluation slot. The same build slot stayed charged throughout. Hosted ingress and {bpref "database-failover-refinement"}[managed writer failover], live message delivery and worker settlement remain unverified.

@@ -373,6 +373,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     check_lean --run ${./control/GrpcRegistrations.lean} "$root"
   done
   PATH=${pkgs.gzip}/bin check_lean --run ${./substrates/GrpcReceiveBudget.lean}
+  check_lean --run ${./foundation/PlausibleProperties.lean}
+  check_lean --run ${./substrates/SqlHelpers.lean}
   check_lean --run ${./substrates/SqlFfi.lean}
   check_lean --run ${./substrates/PostgresFfi.lean}
   check_lean --run ${./compute/WorkerRouteCheck.lean}

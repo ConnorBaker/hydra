@@ -12,7 +12,6 @@ import all HydraRegistryApi.JobsetRunRegistry
 import all HydraSessions.AuthorityCall
 import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraAuthority.AuthorityPromotion
-import HydraSemantics.KeysetScan
 import Mathlib.Logic.Function.Basic
 
 /-! A caller reads an already selected logical registry. Each successful

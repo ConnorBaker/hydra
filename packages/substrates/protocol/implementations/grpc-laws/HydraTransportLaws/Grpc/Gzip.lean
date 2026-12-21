@@ -7,7 +7,6 @@ public import Grpc.Client
 import all Grpc.Client
 import Grpc.Message
 import HydraFoundationProof.WP
-import Std.Tactic.BVDecide
 import all HydraTransport.Grpc
 import all HydraTransport.Grpc.Gzip
 import all HydraTransport.Grpc.Varint
@@ -35,10 +34,29 @@ open Hydra.WP hiding World
 
 local notation "World" => ST.Internal.Void IO.RealWorld
 
+private theorem umod256_getLsbD (x : BitVec 32) (j : Nat) :
+    (x % 256#32).getLsbD j = (decide (j < 8) && x.getLsbD j) := by
+  simp only [BitVec.getLsbD, BitVec.toNat_umod, BitVec.toNat_ofNat]
+  rw [show (256 % 2 ^ 32 : Nat) = 2 ^ 8 from rfl, Nat.testBit_mod_two_pow]
+
 private theorem joinLength (n : UInt32) :
     (((n >>> 24).toUInt8.toUInt32 <<< 24) ||| ((n >>> 16).toUInt8.toUInt32 <<< 16) |||
      ((n >>> 8).toUInt8.toUInt32 <<< 8) ||| n.toUInt8.toUInt32) = n := by
-  bv_decide
+  apply UInt32.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [UInt32.toBitVec_or, UInt32.toBitVec_shiftLeft, UInt32.toBitVec_shiftRight]
+  simp only [umod256_getLsbD, BitVec.getLsbD_ushiftRight, hi, decide_true, Bool.true_and]
+  have : (i < 8) ∨ (8 ≤ i ∧ i < 16) ∨ (16 ≤ i ∧ i < 24) ∨ (24 ≤ i ∧ i < 32) := by omega
+  rcases this with h | ⟨h1, _⟩ | ⟨h1, _⟩ | ⟨h1, _⟩
+  · simp [h, show ¬(24 ≤ i) by omega, show ¬(16 ≤ i) by omega]
+  · simp [show ¬(i < 8) by omega, show ¬(24 ≤ i) by omega, show ¬(16 ≤ i) by omega,
+      show i - 8 < 8 by omega, Nat.add_sub_cancel' h1]
+  · simp [show ¬(i < 8) by omega, show ¬(i < 16) by omega, show ¬(24 ≤ i) by omega,
+      show i - 16 < 8 by omega, show ¬(i - 8 < 8) by omega, Nat.add_sub_cancel' h1]
+  · simp [show ¬(i < 8) by omega, show ¬(i < 16) by omega, show ¬(i < 24) by omega,
+      show i - 24 < 8 by omega, show ¬(i - 16 < 8) by omega, show ¬(i - 8 < 8) by omega,
+      Nat.add_sub_cancel' h1]
 
 private theorem headByte {hdr body : ByteArray} {i : Nat} (hi : i < hdr.size) :
     (hdr ++ body).get! i = hdr[i] := by

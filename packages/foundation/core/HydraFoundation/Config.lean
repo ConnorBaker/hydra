@@ -191,14 +191,20 @@ def parseHostPort (raw : String) (label : String := "address") : Except String (
       match raw.splitOn "]:" with
       | [bracketed, p] =>
         match bracketed.dropPrefix? "[" with
-        | some rest => pure (rest.copy, p)
+        | some rest =>
+          let h := rest.copy
+          if h.isEmpty || !h.contains ':' || h.contains '[' || h.contains ']' then
+            throw s!"invalid {label} host"
+          pure (h, p)
         | none => throw s!"invalid {label}"
       | _ => throw s!"invalid {label}"
     else
       match raw.splitOn ":" with
-      | [h, p] => pure (h, p)
+      | [h, p] =>
+        if h.contains '[' || h.contains ']' then throw s!"invalid {label} host"
+        pure (h, p)
       | _ => throw s!"invalid {label}"
-  if host.isEmpty || host.toList.any (fun c => c.toNat ≤ 32 || c.toNat == 127) then
+  if host.isEmpty || host.toList.any (fun c => c.toNat ≤ 32 || (127 ≤ c.toNat && c.toNat ≤ 159)) then
     throw s!"invalid {label} host"
   return (host, ← parsePort portText label)
 

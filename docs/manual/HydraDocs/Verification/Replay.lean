@@ -53,7 +53,7 @@ The evaluator uses stored gzip and the controller Nix-pinned gzip. To prevent th
 
 *Retention assumption.* A scripted peer splices two diagnostics with identical source, length and seal. The client accepts valid Iets bytes matching neither original. Reconstruction requires the authority to {bpref "retained-report-chunk-reconstruction"}[preserve each ordinal’s bytes].
 
-The full `EvaluatorReportChunks.lean` source fixture from `af07392ae` passed with the pinned Lean interpreter and SQLite 3.54.1. It recovered a 16,777,267-byte diagnostic over 17 authorized ranges. The {bpref "replacement-report-prefix-comparison"}[replacement comparison] used two protected journals. After removing the predecessor database, it read the successor’s matching three-report prefix over h2c and left its extra report unread.
+The full `EvaluatorReportChunks.lean` source fixture passed with the pinned Lean interpreter and SQLite 3.54.1. It recovered a 16,777,267-byte diagnostic over 17 authorized ranges. The {bpref "replacement-report-prefix-comparison"}[replacement comparison] used two protected journals. After removing the predecessor database, it read the successor’s matching three-report prefix over h2c and left its extra report unread.
 
 # Drain a backlog after evaluator release
 %%%

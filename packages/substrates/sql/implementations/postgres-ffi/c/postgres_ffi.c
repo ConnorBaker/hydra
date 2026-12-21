@@ -17,7 +17,13 @@ typedef struct {
 
 static pthread_once_t g_pg_class_once = PTHREAD_ONCE_INIT;
 static lean_external_class *g_pg_conn_class = NULL;
-static pthread_mutex_t g_pg_env_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void wipe_and_free(char *buf, size_t len) {
+  if (!buf) return;
+  volatile char *p = (volatile char *)buf;
+  for (size_t i = 0; i < len; ++i) p[i] = 0;
+  free(buf);
+}
 
 static void pg_conn_finalize(void *p) {
   hydra_pg_conn *c = (hydra_pg_conn *)p;
@@ -137,31 +143,162 @@ lean_obj_res hydra_pg_open(b_lean_obj_arg service_file_obj, b_lean_obj_arg servi
   char timeout_buf[32];
   snprintf(timeout_buf, sizeof(timeout_buf), "%u", (unsigned)connect_timeout_sec);
 
-  const char *keywords[3] = { "service", "connect_timeout", NULL };
-  const char *values[3] = { service, timeout_buf, NULL };
-
-  /* libpq accepts servicefile only via PGSERVICEFILE (no PQconnectdbParams keyword).
-   * g_pg_env_lock serializes hydra_pg_open calls; callers must not invoke open
-   * concurrently with other threads reading or modifying process-wide environ. */
-  pthread_mutex_lock(&g_pg_env_lock);
-  const char *prev_env = getenv("PGSERVICEFILE");
-  char *saved_env = prev_env ? strdup(prev_env) : NULL;
-  if (prev_env && !saved_env) {
-    pthread_mutex_unlock(&g_pg_env_lock);
-    return mk_user_error("out of memory saving PGSERVICEFILE");
+  FILE *f = fopen(service_file, "r");
+  if (!f) {
+    return mk_user_error("failed to open PostgreSQL service configuration file");
   }
-  int env_ok = (setenv("PGSERVICEFILE", service_file, 1) == 0);
-  PGconn *conn = env_ok ? PQconnectdbParams(keywords, values, 0) : NULL;
-  if (saved_env) {
-    setenv("PGSERVICEFILE", saved_env, 1);
-    free(saved_env);
-  } else {
-    unsetenv("PGSERVICEFILE");
-  }
-  pthread_mutex_unlock(&g_pg_env_lock);
 
-  if (!env_ok) {
-    return mk_user_error("failed to configure PGSERVICEFILE for PostgreSQL connection");
+  size_t count = 0;
+  size_t cap = 16;
+  char **keys = (char **)calloc(cap, sizeof(char *));
+  char **vals = (char **)calloc(cap, sizeof(char *));
+  if (!keys || !vals) {
+    free(keys);
+    free(vals);
+    fclose(f);
+    return mk_user_error("out of memory reading PostgreSQL service configuration");
+  }
+
+  char *line = NULL;
+  size_t line_cap = 0;
+  ssize_t nread;
+  int in_section = 0;
+  int found_section = 0;
+  int has_timeout = 0;
+  const char *parse_err = NULL;
+  size_t service_len = strlen(service);
+
+  while ((nread = getline(&line, &line_cap, f)) != -1) {
+    if (memchr(line, '\0', (size_t)nread) != NULL) {
+      parse_err = "PostgreSQL service configuration contains embedded NUL byte";
+      break;
+    }
+    size_t start = 0;
+    size_t end = (size_t)nread;
+    while (start < end && is_ascii_ws(line[start])) start++;
+    while (end > start && is_ascii_ws(line[end - 1])) end--;
+    if (start == end || line[start] == '#') continue;
+
+    if (line[start] == '[') {
+      if (line[end - 1] != ']') {
+        parse_err = "malformed section header in PostgreSQL service configuration";
+        break;
+      }
+      if (in_section) break;
+      size_t hdr_len = (end - 1) - (start + 1);
+      if (hdr_len == service_len && memcmp(line + start + 1, service, hdr_len) == 0) {
+        in_section = 1;
+        found_section = 1;
+      }
+      continue;
+    }
+
+    if (!in_section) continue;
+
+    char *eq = (char *)memchr(line + start, '=', end - start);
+    if (!eq) {
+      parse_err = "malformed entry in PostgreSQL service configuration";
+      break;
+    }
+    size_t k_end = (size_t)(eq - line);
+    while (k_end > start && is_ascii_ws(line[k_end - 1])) k_end--;
+    if (k_end == start) {
+      parse_err = "empty key in PostgreSQL service configuration";
+      break;
+    }
+    for (size_t j = start; j < k_end; ++j) {
+      if (is_ascii_ws(line[j])) {
+        parse_err = "invalid whitespace in PostgreSQL service key";
+        break;
+      }
+    }
+    if (parse_err) break;
+
+    size_t v_start = (size_t)(eq - line) + 1;
+    while (v_start < end && is_ascii_ws(line[v_start])) v_start++;
+
+    size_t k_len = k_end - start;
+    size_t v_len = end - v_start;
+    char *k_dup = (char *)malloc(k_len + 1);
+    char *v_dup = (char *)malloc(v_len + 1);
+    if (!k_dup || !v_dup) {
+      free(k_dup);
+      wipe_and_free(v_dup, v_len);
+      parse_err = "out of memory parsing PostgreSQL service configuration";
+      break;
+    }
+    memcpy(k_dup, line + start, k_len);
+    k_dup[k_len] = '\0';
+    memcpy(v_dup, line + v_start, v_len);
+    v_dup[v_len] = '\0';
+
+    if (strcmp(k_dup, "service") == 0) {
+      free(k_dup);
+      wipe_and_free(v_dup, v_len);
+      continue;
+    }
+    if (strcmp(k_dup, "connect_timeout") == 0) {
+      has_timeout = 1;
+      free(k_dup);
+      wipe_and_free(v_dup, v_len);
+      continue;
+    }
+
+    if (count + 2 >= cap) {
+      size_t ncap = cap * 2;
+      char **nkeys = (char **)realloc(keys, ncap * sizeof(char *));
+      char **nvals = (char **)realloc(vals, ncap * sizeof(char *));
+      if (!nkeys || !nvals) {
+        if (nkeys) keys = nkeys;
+        if (nvals) vals = nvals;
+        free(k_dup);
+        wipe_and_free(v_dup, v_len);
+        parse_err = "out of memory resizing PostgreSQL parameters";
+        break;
+      }
+      keys = nkeys;
+      vals = nvals;
+      cap = ncap;
+    }
+    keys[count] = k_dup;
+    vals[count] = v_dup;
+    count++;
+  }
+
+  if (line) wipe_and_free(line, line_cap);
+  fclose(f);
+
+  if (!parse_err && !found_section) {
+    parse_err = "PostgreSQL connection failed for configured libpq service";
+  }
+
+  PGconn *conn = NULL;
+  if (!parse_err) {
+    (void)has_timeout;
+    keys[count] = strdup("connect_timeout");
+    vals[count] = strdup(timeout_buf);
+    if (!keys[count] || !vals[count]) {
+      free(keys[count]);
+      free(vals[count]);
+      parse_err = "out of memory appending PostgreSQL connect_timeout";
+    } else {
+      count++;
+      keys[count] = NULL;
+      vals[count] = NULL;
+      conn = PQconnectdbParams((const char * const *)keys, (const char * const *)vals, 0);
+    }
+  }
+
+  for (size_t i = 0; i < count; ++i) {
+    free(keys[i]);
+    if (vals[i]) wipe_and_free(vals[i], strlen(vals[i]));
+  }
+  free(keys);
+  free(vals);
+
+  if (parse_err) {
+    if (conn) PQfinish(conn);
+    return mk_user_error(parse_err);
   }
   if (!conn) {
     return mk_user_error("PostgreSQL connection allocation failed");

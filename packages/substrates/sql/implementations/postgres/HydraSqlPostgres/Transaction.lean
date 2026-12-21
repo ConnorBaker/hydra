@@ -99,9 +99,10 @@ public def readOnlyTx (message : String) (read : String → IO String) : Transac
 
 /-- SQL `DO` guard asserting that the PostgreSQL session is a writable primary. -/
 public def primaryWriteGuard (message : String := "expected a writable primary") : String :=
+  let safe := (message.replace "\x00" "").replace "'" "''"
   s!"DO $writer$ BEGIN
   IF pg_is_in_recovery() OR current_setting('default_transaction_read_only') <> 'off' THEN
-    RAISE EXCEPTION '{message}';
+    RAISE EXCEPTION '{safe}';
   END IF;
 END $writer$;"
 

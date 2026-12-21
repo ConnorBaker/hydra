@@ -14,9 +14,10 @@ namespace Hydra.Sql
 @[expose] public def nonEmptyLines (reply : String) : List String :=
   (reply.splitOn "\n").filter (!·.isEmpty)
 
-/-- Parse a decimal natural number from a SQL reply field or raise `message`. -/
+/-- Parse a canonical decimal natural number from a SQL reply field or raise `message`. -/
 @[expose] public def parseNatIO (message digits : String) : IO Nat := do
   let some value := digits.toNat? | throw (IO.userError message)
+  unless toString value == digits do throw (IO.userError message)
   return value
 
 /-- Parse an optional decimal natural number field (`""` yields `none`). -/
@@ -46,13 +47,12 @@ namespace Hydra.Sql
   | [line] => parse line
   | _ => throw (IO.userError message)
 
-/-- Parse an optional single non-empty line reply (`""` yields `none`). -/
+/-- Parse an optional single-line reply (`""` yields `none`, rejecting embedded newlines). -/
 @[expose] public def parseOptionalLine (reply : String) (parse : String → IO α)
     (message : String := "unexpected multi-line reply from SQL adapter") : IO (Option α) :=
-  match nonEmptyLines reply with
-  | [] => pure none
-  | [line] => some <$> parse line
-  | _ => throw (IO.userError message)
+  if reply.isEmpty then pure none
+  else if reply.contains '\n' then throw (IO.userError message)
+  else some <$> parse reply
 
 /-- Parse every non-empty line of a SQL reply into an array. -/
 @[expose] public def parseLines (reply : String) (parse : String → IO α) : IO (Array α) :=
@@ -65,6 +65,12 @@ namespace Hydra.Sql
 /-- Wrap `text` as a single-quoted SQL text literal with escaped single quotes. -/
 @[expose] public def sqlTextLiteral (text : String) : String :=
   s!"'{sqlQuote text}'"
+
+/-- Wrap `text` as a single-quoted SQL text literal with escaped single quotes,
+rejecting embedded NUL bytes. -/
+@[expose] public def sqlTextLiteral? (text : String) : Except String String :=
+  if text.contains '\x00' then .error "SQL text literal contains NUL byte"
+  else .ok (sqlTextLiteral text)
 
 /-- Format an optional string as either `NULL` or a quoted SQL text literal. -/
 @[expose] public def sqlOptTextLiteral (text : Option String) : String :=

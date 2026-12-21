@@ -590,6 +590,7 @@ private def checkAttemptEndpoint (curl : System.FilePath) : IO Unit := do
         result a 501 (Json.mkObj [("error", toJson "attempt results unavailable here"),
           ("code", toJson "unsupported_attempt_result")])
       v2 #[] 200 (Json.mkObj [("enabled", toJson active)])
+      v2 #["--request", "DELETE"] 405 (Json.mkObj [("error", toJson "expected GET or POST")])
       request s!"v1/jobsets/p/n/logs/71/{key.id}/{selection}/{step}" #[] 200 (toJson current)
       v2 #["--data", "{}"] 415 (Json.mkObj [("error", toJson "expected an application/json body")])
       let invalid := Json.mkObj [("error", toJson "invalid attempt binding"),

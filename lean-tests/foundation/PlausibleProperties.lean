@@ -3,6 +3,7 @@ import Lean.Data.Json
 import HydraFoundation.Hex
 import HydraFoundation.Distinct
 import HydraFoundation.Config
+import HydraFoundation.Cli
 
 /-! Randomized `Plausible` property checks for `HydraFoundation` core primitives:
 hex encoding/decoding, linear-time distinctness/deduplication, and error-accumulating
@@ -29,6 +30,12 @@ private instance {ε α : Type} [Repr ε] [Repr α] : Repr (Except ε α) where
   reprPrec
     | .ok a, n => Repr.addAppParen ("Except.ok " ++ reprArg a) n
     | .error e, n => Repr.addAppParen ("Except.error " ++ reprArg e) n
+
+private instance {ε α : Type} [BEq ε] [BEq α] : BEq (Except ε α) where
+  beq
+    | .ok a, .ok b => a == b
+    | .error e1, .error e2 => e1 == e2
+    | _, _ => false
 
 private instance {ε α : Type} [Plausible.Arbitrary ε] [Plausible.Arbitrary α] :
     Plausible.Arbitrary (Except ε α) where
@@ -144,3 +151,67 @@ public def main : IO Unit := do
     (∀ d : Bool,
       (!(Hydra.Config.decodeObj (Lean.Json.mkObj [("flag", Lean.Json.null)]) (fun fields =>
         Hydra.Config.fieldD fields "flag" d)).isOk) == true)
+
+  -- HydraFoundation.Config port, host:port, strict fields, and Hydra.Cli
+  checkProp "parsePort_canonical_iff_valid_range"
+    (∀ n : Nat,
+      (Hydra.Config.parsePort (toString n)).isOk == (0 < n && n < UInt16.size))
+
+  let require (cond : Bool) (msg : String) : IO Unit :=
+    unless cond do throw (IO.userError s!"FAIL: {msg}")
+  let requireErr {α : Type} (r : Except String α) (msg : String) : IO Unit :=
+    match r with
+    | .ok _ => throw (IO.userError s!"FAIL (expected error): {msg}")
+    | .error _ => pure ()
+
+  for badPort in ["0", "65536", "0080", "01", "+80", "-1", "abc", ""] do
+    requireErr (Hydra.Config.parsePort badPort) s!"parsePort {repr badPort}"
+  for (raw, expectedHost, expectedPort) in
+      [("127.0.0.1:8080", "127.0.0.1", (8080 : UInt16)),
+       ("example.com:443", "example.com", (443 : UInt16)),
+       ("[::1]:8080", "::1", (8080 : UInt16)),
+       ("[2001:db8::1]:1", "2001:db8::1", (1 : UInt16))] do
+    require (Hydra.Config.parseHostPort raw == .ok (expectedHost, expectedPort))
+      s!"parseHostPort accepted valid {repr raw}"
+  for badHp in [
+      "[localhost]:8080", "[::1]]:8080", "[[::1]:8080", "foo[bar]:8080",
+      "foo]bar:8080", "::1:8080", ":8080", "127.0.0.1:", "127.0.0.1:0080",
+      "host\x00:8080", "host\n:8080", "host\x7f:8080",
+      s!"host{Char.ofNat 133}:8080", s!"host{Char.ofNat 159}:8080"] do
+    requireErr (Hydra.Config.parseHostPort badHp) s!"parseHostPort {repr badHp}"
+
+  let allowed := #["a", "b"]
+  let withNull := Lean.Json.mkObj [("a", .null), ("b", Lean.toJson (1 : Nat))]
+  require (Hydra.Config.decodeObj withNull (Hydra.Config.checkFields · allowed (allowNull := true))).isOk
+    "checkFields allowNull := true"
+  requireErr (Hydra.Config.decodeObj withNull (Hydra.Config.checkFields · allowed (allowNull := false)))
+    "checkFields allowNull := false"
+  requireErr (Hydra.Config.decodeObj withNull (fun o => Hydra.Config.onlyFieldsJson (.obj o) #["a"]))
+    "onlyFieldsJson rejects unknown key"
+  requireErr (Hydra.Config.decodeStrictObj (.arr #[]) allowed (fun _ => .ok ()))
+    "decodeStrictObj rejects non-object"
+  require (Hydra.Config.decodeStrictObj (Lean.Json.mkObj [("a", Lean.toJson (1 : Nat))]) allowed
+      (fun _ => .ok ()) == .ok ())
+    "decodeStrictObj accepts allowed object"
+
+  let pid ← IO.Process.getPID
+  let now ← IO.monoMsNow
+  let tmpDir : System.FilePath := s!".lake/tmp/plausible-cli-test-{pid}-{now}"
+  IO.FS.createDirAll tmpDir
+  let cfgPath := tmpDir / "config.json"
+  try
+    IO.FS.writeFile cfgPath "{\"a\": 1}"
+    let parsed ← Hydra.Cli.readStrictJsonObject cfgPath allowed
+    require (parsed == Lean.Json.mkObj [("a", Lean.toJson (1 : Nat))]) "readStrictJsonObject valid"
+    IO.FS.writeFile cfgPath "[]"
+    match ← (Hydra.Cli.readStrictJsonObject cfgPath allowed).toBaseIO with
+    | .error _ => pure ()
+    | .ok _ => throw (IO.userError "FAIL: readStrictJsonObject should reject non-object")
+    IO.FS.writeFile cfgPath "{\"extra\": 1}"
+    match ← (Hydra.Cli.readStrictJsonObject cfgPath allowed).toBaseIO with
+    | .error _ => pure ()
+    | .ok _ => throw (IO.userError "FAIL: readStrictJsonObject should reject unknown key")
+  finally
+    try IO.FS.removeFile cfgPath catch _ => pure ()
+    try IO.FS.removeDir tmpDir catch _ => pure ()
+  IO.println "PASS: config_host_port_strict_fields_and_cli"

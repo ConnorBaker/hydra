@@ -75,7 +75,7 @@ def listen (usage : String) (readConfig : Json → IO α)
   | [file] => start file 8089
   | [file, portText] => do
     let some port := portText.toNat? | throw (IO.userError "expected a decimal port")
-    unless 0 < port && port < UInt16.size do
+    unless toString port == portText && 0 < port && port < UInt16.size do
       throw (IO.userError "expected a port in 1 through 65535")
     start file port.toUInt16
   | _ => throw (IO.userError usage)

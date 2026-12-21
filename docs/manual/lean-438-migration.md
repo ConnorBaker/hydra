@@ -1,7 +1,7 @@
 # Hydra Lean `v4.38.0-rc1` / `v4.38.0-rc2` & `mathlib4@v4.38.0-rc1` Migration Guide
 
 **Scope & Baseline:**
-- Hydra currently targets the toolchain pinned in `lean-toolchain` (`v4.37.1`) and `lean-beam` (`packaging/lean/beam.nix`), evaluating a future upgrade to **`leanprover/lean4@v4.38.0-rc1`** (`4b0b4e96`, 2026-12-17) / **`v4.38.0-rc2`** (`f0762daa`, 2026-12-19, adding `#17275`, `#17288`, `#17299` over `rc1`) and **`mathlib4@v4.38.0-rc1`**.
+- Hydra currently targets the toolchain pinned in `lean-toolchain` (`v4.37.1`) and `lean-beam` (`packaging/lean/beam.nix`), evaluating a future upgrade to **`leanprover/lean4@v4.38.0-rc1`** (2026-12-17) / **`v4.38.0-rc2`** (2026-12-19, adding `#17275`, `#17288`, `#17299` over `rc1`) and **`mathlib4@v4.38.0-rc1`**.
 - `lakefile.toml` and `packaging/lean/workspace.nix` set `warningAsError = true` globally across all `packages/` and `services/`. **Any deprecation warning is a build failure.**
 
 ---
@@ -62,17 +62,17 @@ Inspection of `src/Std/WP/{Basic,Conjunctive,Monad/Basic,Monad/Conjunctive,Tripl
 2. **`#16640` (`wp_monotone*` -> `wp_mono*`):** **0** direct references in Hydra.
 3. **`#16587` (`vcgen` hypothesis simplification):**
    `#16587` splits conjunction hypotheses `a ∧ b` into separate hypotheses and substitutes equalities `x = t` eagerly.
-   - `packages/control/queue/laws/HydraQueueLaws/JointRealizationConsumer.lean` (lines `83, 123, 133, 165` use `‹_›` placeholders, already hardened against atomic `‹accepts ... = true›` splitting) and `HydraQueuePostgresLaws/NamedRealizationConsumer/Execution.lean` use `vcgen`; `0` `‹[^›]*∧[^›]*›` conjunct backtick patterns remain across `packages/`, `services/`, `docs/`, and `lean-tests/` (`BuildDecisions.lean` was also cleaned in Wave 6). Re-verify once `WP.lean` and `Mutex.lean` are migrated.
+   - `packages/control/queue/laws/HydraQueueLaws/JointRealizationConsumer.lean` (lines `83, 123, 133, 165` use `‹_›` placeholders, already hardened against atomic `‹accepts ... = true›` splitting) and `HydraQueuePostgresLaws/NamedRealizationConsumer.lean` use `vcgen`; `0` `‹[^›]*∧[^›]*›` conjunct backtick patterns remain across `packages/`, `services/`, `docs/`, and `lean-tests/` (`BuildDecisions.lean` was also cleaned in Wave 6). Re-verify once `WP.lean` and `Mutex.lean` are migrated.
 
 ### 1.4 `#16701` & `#17208`: Graceful `libuv` Shutdown, `IO.Process.exit`, and `IO.Error.isCanceled`
 In `v4.38.0`, returning from `main` or calling `IO.Process.exit` (which gains `gracePeriodMs : UInt32 := 2000`) waits up to 2s for pending TCP/UDP writes and TCP shutdowns, then cancels remaining pending libuv operations with an error satisfying `IO.Error.isCanceled` before finalizing `task_manager`:
-- **`HydraWebLocal/Command.lean:64`:** Can evaluate replacing `IO.Process.forceExit 0` once tested against `RemoteService.withAdmission`'s `2000ms` cancel loop (`packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Remote/Gateway.lean:376-386`).
+- **`HydraWebLocal/Command.lean:64`:** Can evaluate replacing `IO.Process.forceExit 0` once tested against `RemoteService.withAdmission`'s `2000ms` cancel loop (`packages/gateways/web/implementations/gateway/HydraWeb/Jobsets/Remote.lean:1729-1740`).
 - **`HydraTransport/Grpc.lean:58-78` & `lean-grpc/H2/Server.lean:272-288`:** Guard `!cause.isCanceled` in accept loops so graceful shutdown does not log spurious `conn error:` messages. (`HydraWorkerMain.lean` background `reconciliation` cleanup has already been aligned to `IO.cancel` + `discard (IO.wait ...)`.)
 - **`docs/manual/HydraDocs/Publishing/OpenObligations.lean:24`:** Migrate `Verso.Output.Html` → `Lean.Data.Html` when bumping to `v4.38`/`Verso` (not yet in `v4.37.1`).
 - **`AsyncTlsLoopback.lean:136`:** Pass `(gracePeriodMs := 0)` if instantaneous test exit is desired.
 
 ### 1.5 Other `v4.38.0` Breaking Changes Audit
-- **`#16693` (`native_decide` opt-in `trustEvalAsAxioms`):** **0** occurrences in Hydra proper (`bv_decide` opted out). **Breaks** `.lake/packages/VersoBlueprint/src/VersoBlueprint/Lib/HtmlId.lean:14` (`hexDigits_size`) and `.lake/packages/lean-grpc/Proofs/*` (~48 proofs, excluded from Hydra's `prebuilt.nix` production closure).
+- **`#16693` (`native_decide` opt-in `trustEvalAsAxioms`):** **0** occurrences in Hydra proper (`bv_decide` has also been removed from `HydraTransportLaws`). **Breaks** `.lake/packages/VersoBlueprint/src/VersoBlueprint/Lib/HtmlId.lean:14` (`hexDigits_size`) and `.lake/packages/lean-grpc/Proofs/*` (~48 proofs, excluded from Hydra's `prebuilt.nix` production closure).
 - **`#16917` (`Literal.byteArrayVal`):** Breaks exhaustive `match` on `Lean.Literal` in `VersoBlueprint/Docstring/Canonical.lean:111-112` and `Validation/Semantic.lean:44-45`.
 - **`#16966` (`Lean.IR.Expr.{fap,pap}` new `mod : Name` field):** Broke older `lean_vir` revisions (`v4.37.0-rc1`) at 5 sites; **now fixed upstream on `leanprover/lean-vir` `main`** (wildcard patterns in `ExportSurfaceGraph.lean`, `Vir/Infoview/Package.lean`, `Vir/Compiler/IRDependencies.lean`, `Vir/GeneratePackage/Emit.lean`, arity dispatch in `Vir/GeneratePackage/Inputs.lean`, plus `#347` for Lean 4.38 `object.cpp` / libuv headers). `packaging/lean/{build,interface}.nix` already copy `*.ir*`.
 - **Clean surfaces (0 hits):** `#17114`, `#16933`, `#16606`, `#16720`, `#17130`/`#17131`/`#17101`, `#16577`, `#17106`/`#17176`/`#16595`/`#16637`.
@@ -82,7 +82,7 @@ In `v4.38.0`, returning from `main` or calling `IO.Process.exit` (which gains `g
 ## 2. `mathlib4` Diff Impact (`v4.37.1` → `v4.38.0-rc1`)
 
 1. **`ScottContinuous` → `UpperScottContinuous` (`mathlib4#45802`):** Already landed in `mathlib4@v4.37.1`; `HydraSemantics/FiniteSupport.lean` and `docs/history/HydraV2.lean` have already been updated.
-2. **`public import` → private `import` pruning (`mathlib4#46228`, `c47f9ad9`):**
+2. **`public import` → private `import` pruning (`mathlib4#46228`):**
    Nine imported Mathlib modules pruned transitive `public import`s: `Mathlib.Data.List.Chain`, `Mathlib.Data.Set.Operations`, `Mathlib.Data.Set.Prod`, `Mathlib.Data.Fintype.Basic`, `Mathlib.Data.Nat.Pairing`, `Mathlib.Algebra.Order.Ring.Int`, `Mathlib.Algebra.Order.BigOperators.Group.Finset`, `Mathlib.Algebra.BigOperators.Group.List.Basic`, and `Mathlib.Topology.Constructions`. Any proof relying transitively on dropped modules will need direct `import`s + `packaging/LeanImports.lean --update-imports`.
 3. **Clean checks (0 hits):** `Nat.strong_induction_on` (`#41540` — `ShardAuthority/Refinement.lean:386` already uses `| ind n ih =>`), `#46375`, `#46673`, `#46544`, `#46828`, `#46547`, `#45861`.
 

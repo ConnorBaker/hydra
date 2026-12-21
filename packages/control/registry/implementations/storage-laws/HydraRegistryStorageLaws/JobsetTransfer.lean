@@ -6,7 +6,6 @@ public import HydraRegistryStorage.JobsetRunRegistry
 public import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
 import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
-import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraRegistryPostgres.JobsetRunRegistry
 import all HydraRegistryStorage.JobsetRunRegistry
 public import HydraFoundationProof.WP

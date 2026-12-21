@@ -672,6 +672,29 @@ public def sessionStart (d : World) : World :=
   let confirmed := IO.mkRef (#[] : Array (RealizationHandoff.SelectedIntent × Completion.Key)) tasks.state
   (Std.Mutex.new true confirmed.state).state
 
+private theorem tryCatch_bind_throw_ok {ε α β : Type} {x : EIO ε α} {cleanup : ε → EIO ε β}
+    {a : α} {s t : World}
+    (h : tryCatch x (fun err => cleanup err >>= fun _ => throw err) s = .ok a t) :
+    x s = .ok a t := by
+  have hwp := (Spec.tryCatch_MonadExcept_EIO x (fun err => cleanup err >>= fun _ => throw err)
+    (fun r v => r = a → v = t → x s = .ok a t) (fun _ _ => True)).le_wp s ?_
+  · rw [EIO.wp_apply_eq] at hwp
+    change match tryCatch x (fun err => cleanup err >>= fun _ => throw err) s with
+      | .ok r v => r = a → v = t → x s = .ok a t
+      | .error _ _ => True at hwp
+    rw [h] at hwp
+    exact hwp rfl rfl
+  · rw [EIO.wp_apply_eq]
+    cases hxs : x s with
+    | ok r v => intro hr hv; subst hr hv; exact rfl
+    | error err u =>
+      dsimp only
+      refine EIO.instWPMonad.bind_le_wp_bind (cleanup err) (fun _ => throw err) _ _ u ?_
+      rw [EIO.wp_apply_eq]
+      cases cleanup err u with
+      | ok _ v => exact (Spec.throw_EIO err _ _).le_wp v trivial
+      | error _ _ => trivial
+
 /-- Even when some realizations are unsettled, a successful controller
 return requires the direct session to have returned a marker. -/
 public theorem coordinated {complete}
@@ -683,9 +706,10 @@ public theorem coordinated {complete}
   unfold Hydra.Web.Jobsets.RemoteService.coordinateSingle at done
   obtain ⟨attached, d, connected, done⟩ := EIO.bind_ok done
   obtain ⟨_, _, a1, done⟩ := EIO.bind_ok done; obtain ⟨_, _, a2, done⟩ := EIO.bind_ok done
-  obtain ⟨_, u, a3, done⟩ := EIO.bind_ok done; obtain ⟨_, _, checked, done⟩ := EIO.bind_ok done
-  obtain ⟨_, _, _, done⟩ := EIO.bind_ok done; obtain ⟨_, _, _, done⟩ := EIO.bind_ok done
-  obtain rfl := awaited done
+  obtain ⟨_, u, a3, done⟩ := EIO.bind_ok done; obtain ⟨consumed, _, tried, done⟩ := EIO.bind_ok done
+  obtain ⟨_, _, _, done⟩ := EIO.bind_ok done
+  obtain ⟨_, checked, _⟩ := EIO.tryFinally_ok tried
+  obtain rfl := awaited (tryCatch_bind_throw_ok done)
   obtain ⟨answer, w, action, rest⟩ := EIO.bind_ok (EIO.lift_toBaseIO_ok checked)
   have hStart : sessionStart d = u := by
     simp only [sessionStart, EIO.lift_BaseIO_ok a1, EIO.lift_BaseIO_ok a2, EIO.lift_BaseIO_ok a3]
