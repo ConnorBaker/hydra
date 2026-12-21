@@ -27,7 +27,7 @@ public def role : Role → String × String
   | .evaluation => ("Evaluation", "job-membership")
   | .scheduling => ("Planner", "causal-policy")
   | .grant => ("Grant authority", "causal-admission-safety")
-  | .realization => ("Worker", "grant-authorized-start")
+  | .realization => ("Worker", "worker-start-replay")
   | .history => ("Job history", "membership-history")
   | .publication => ("Cited publication", "attributed-job-publication")
   | .destination => ("Destination", "addressed-closure-certificate")

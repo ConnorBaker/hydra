@@ -89,17 +89,17 @@ On the worker control wire, `HeldDispatch.profile` carries the complete launch d
 
 Scopes can coexist with profiles. Preserve physical store bindings across replacement. A version 1 grant descriptor fixes scope, both selectors, store directory, derivation, output name and any known `outputPath`. A new derivation needs a new grant.
 
-{bpref "fresh-scoped-worker-start"}[Scoped admission] checks the origin graph, selected output and required system before consuming permission. On missing or ineligible inputs retry or retire the grant. Require checked worker evidence for success. The {bpref "web-dynamic-worker-realization"}[evidenced SQLite route] can recover a previously unknown path. Managed builds require prepared local stores under either policy.
+{bpref "grpc-worker-control"}[Scoped admission] checks the origin graph, selected output and required system before consuming permission. On missing or ineligible inputs retry or retire the grant. Require checked worker evidence for success. The {bpref "web-native-worker-realization"}[evidenced SQLite route] can recover a previously unknown path. Managed builds require prepared local stores under either policy.
 
 ## Protect launch permissions across restarts
 
 *Process-local permissions.* With durable launches off, keep each fixed assignment on one process through settlement. Two caches can launch twice or revoke and release another process’s active hold. A restart loses the cache. Keep uncertain work charged.
 
-*Replicas or restarts.* Enable `ledger.durableLaunches = true` on every worker before the first grant, including fixed SQLite routes. For upgrades, drain untracked work and fence old launchers. Preserve the {bpref "durable-worker-launch-permission"}[journal], reservation history and profiles. Consumed permits remain charged across replacement. Lost contact cannot establish quiescence of daemons or external builders.
+*Replicas or restarts.* Enable `ledger.durableLaunches = true` on every worker before the first grant, including fixed SQLite routes. For upgrades, drain untracked work and fence old launchers. Preserve the {bpref "managed-worker-recovery"}[journal], reservation history and profiles. Consumed permits remain charged across replacement. Lost contact cannot establish quiescence of daemons or external builders.
 
 *Stale observations.* B can bind before A starts and still report pending after A commits success and loses its reply. B cannot repeat the launch or release A’s hold from that entry. Query A or bind a fresh managed worker to the same boundary. See {bpref "controller-worker-trace-refinement"}[worker histories].
 
-*SQLite continuity.* Each reservation namespace gets a random identity on lineage table creation. An empty table blocks reopening. An independently initialized database fails the {bpref "worker-ledger-continuity"}[open handle’s identity check] even with identical grants. Copies retain identity. Preserve the whole database and exclude writable copies and stale writers.
+*SQLite continuity.* Each reservation namespace gets a random identity on lineage table creation. An empty table blocks reopening. An independently initialized database fails the {bpref "grpc-worker-control"}[open handle’s identity check] even with identical grants. Copies retain identity. Preserve the whole database and exclude writable copies and stale writers.
 
 Use pinned SQLite wherever a process opens the database, including detached executors with local SQLite access. Before substitution run `python3 lean-tests/substrates/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment. Require rollback of prior writes in a failing batch passed by argument and on one stdin line. An error exit alone is insufficient. The runtime omits this probe.
 
@@ -111,9 +111,9 @@ Use pinned SQLite wherever a process opens the database, including detached exec
 * Set `managedNix.directory` to that path and `ledger.durableLaunches` to true. The app pins local Nix and `systemd-run`. Override `managedNix.systemdRun` only by absolute path.
 * Set both selectors to `local`. Prepare derivations and inputs in `/nix/store` before admission unless using staging.
 
-Preserve profiles, journal and host-local boundary together. Every worker and delayed executor needs one {bpref "managed-nix-retirement"}[decision history]. Path aliases can share it. Copied identities can allow prevention in one directory and execution in another. Fence old routes before moving.
+Preserve profiles, journal and host-local boundary together. Every worker and delayed executor needs one {bpref "managed-nix-lifetime"}[decision history]. Path aliases can share it. Copied identities can allow prevention in one directory and execution in another. Fence old routes before moving.
 
-For floating content-addressed outputs enable `"ca-derivations"` for evaluation, transfer and inspection on both hosts (NixOS `nix.settings.experimental-features`). The {bpref "managed-nix-floating-selection"}[helper] enables `nix-command ca-derivations` only for an inspected floating declaration, otherwise `nix-command`. An unknown path alone cannot identify a floating declaration. Keep the evaluator report intact. The joined build result supplies the path.
+For floating content-addressed outputs enable `"ca-derivations"` for evaluation, transfer and inspection on both hosts (NixOS `nix.settings.experimental-features`). The {bpref "managed-nix-lifetime"}[helper] enables `nix-command ca-derivations` only for an inspected floating declaration, otherwise `nix-command`. An unknown path alone cannot identify a floating declaration. Keep the evaluator report intact. The joined build result supplies the path.
 
 For GC protection through {ref "named-retention-deployment"}[handover], drain old workers and upgrade detached helpers with them. Only managed `named-sqlite` supports this option. Set a private persistent absolute registry before launch.
 
@@ -143,15 +143,15 @@ Before claiming, the worker observes the cached derivation, copies its closure, 
 tag := "postgres-managed-pod-deployment"
 %%%
 
-Run `hydra-managed-warm-worker-postgres-pod CONFIG` in an image with its own writable, initialized Nix store, stock Linux Nix, and a configured `nixbld` group. Keep its companion executables and Nix settings in the image. Prepare the exact derivation and closure in that store. The {bpref "managed-warm-local-build"}[local process manager] joins the build and all descendants. Keep all execution in the Pod’s private process namespace and exclude daemon sockets, external builders, and mounts that delegate process custody.
+Run `hydra-managed-warm-worker-postgres-pod CONFIG` in an image with its own writable, initialized Nix store, stock Linux Nix, and a configured `nixbld` group. Keep its companion executables and Nix settings in the image. Prepare the exact derivation and closure in that store. The {bpref "managed-warm-worker-service"}[local process manager] joins the build and all descendants. Keep all execution in the Pod’s private process namespace and exclude daemon sockets, external builders, and mounts that delegate process custody.
 
 Set `HYDRA_WORKER_INSTANCE` from Downward API `metadata.uid`. Give `CONFIG.directory` a private, precreated parent on `emptyDir`. The launcher creates the execution directory for that UID exactly once. A failed supervisor requires Pod replacement. The volume survives a container restart and is removed when the Pod is deleted. Preserve original boundary records before deletion when possible. Missing local evidence leaves an unsettled charge in place.
 
-Use the {bpref "postgres-warm-scaler-command"}[PostgreSQL scaler] with the same retained fleet and claimant. For an independently supervised plain fleet, use {bpref "managed-warm-automatic-advertisement"}[automatic advertisement] to check the admitted UID at the fixed Service address. For {bpref "managed-warm-directory-refresh"}[operator refresh], first confirm that the exact Pod is the sole ready endpoint and supply its UID and the observed directory revision. A ready socket supplies no launch authority. Preserve the {bpref "managed-warm-pod-worker"}[original occurrence and charge] until the protected worker confirms settlement or unused retirement.
+Use the {bpref "warm-pool-controller"}[PostgreSQL scaler] with the same retained fleet and claimant. For an independently supervised plain fleet, use {bpref "managed-warm-input-retention"}[automatic advertisement] to check the admitted UID at the fixed Service address. For {bpref "managed-warm-input-retention"}[operator refresh], first confirm that the exact Pod is the sole ready endpoint and supply its UID and the observed directory revision. A ready socket supplies no launch authority. Preserve the {bpref "managed-warm-worker-service"}[original occurrence and charge] until the protected worker confirms settlement or unused retirement.
 
 Build the stock Linux OCI archive with `nix build .#hydra-managed-warm-worker-postgres-pod-image`. That image registers its preloaded runtime closure (such as `bash` and `glibc`) in `/nix/var/nix/db/db.sqlite` without binary-cache signatures. When enabling `advertisedDerivationCaches` with `require-sigs = true`, either set `"importAdvertisedSignatures": true` in the worker configuration (which imports signatures from the profile's advertised cache only for preloaded closure members whose local metadata matches the signed advertisement before staging) or import preloaded tool signatures with `nix --store local store copy-sigs`. To bootstrap with Helm, render `managedWarmWorkers`, extract `workers.yaml` from each bootstrap ConfigMap and create its worker objects once. Record the created Deployment UIDs for the scaler, which owns replica changes after bootstrap. See the chart instructions (`deploy/helm/hydra/README.md`, section *Bootstrap managed PostgreSQL worker pods*) and example values (`deploy/helm/hydra/examples/managed-warm-workers.yaml`).
 
-The Helm render and Lean decoder checks cover the generated manifests and worker settings. The {bpref "managed-warm-pod-worker"}[stock Pod check] exercises UID-bound launch and settlement with the installed worker.
+The Helm render and Lean decoder checks cover the generated manifests and worker settings. The {bpref "managed-warm-worker-service"}[stock Pod check] exercises UID-bound launch and settlement with the installed worker.
 
 ## Serve one static named selection per grant
 
@@ -165,7 +165,7 @@ Provision a dedicated evidenced SQLite pool through the owning controller, inclu
 
 The controller grants the canonical descriptor from `NamedDemand.encode` using its existing reservation authority. Recover that exact call with `WorkerDispatch.recover`. Use `Grpc.Joint.client` and `Port.call` with the pinned route and destination policy. Poll `advance` until ready. Preserve the returned selection for `commit`, `retain` and `settle`. After a lost completion response use `read` for historical evidence. Keep the successor binding protected through settlement and for the full promised lifetime. Release belongs to a separately authorized owner. Missing replies, refused actions or missing protection can require operator recovery. Never recreate the ledger or reuse an occurrence to resolve uncertainty.
 
-The {bpref "joint-scheduler-visit"}[opt-in scheduler visit] drives these commands for one protected enrollment. The gateway and ordinary scalar scheduler retain their existing behavior. The installed exercise in `ManagedNixEvidence.lean` covers both direct grants and a staged evaluator report followed by scheduler admission.
+The {bpref "registered-worker-start"}[opt-in scheduler visit] drives these commands for one protected enrollment. The gateway and ordinary scalar scheduler retain their existing behavior. The installed exercise in `ManagedNixEvidence.lean` covers both direct grants and a staged evaluator report followed by scheduler admission.
 
 ## Connect the worker ledger and recover held work
 
@@ -176,7 +176,7 @@ Omitting `ledger.backend` selects SQLite. Use `ledger.database` only for SQLite.
   * Connection
 * * SQLite
   * Absolute `ledger.database`.
-* * {bpref "postgres-managed-worker-launches"}[Fixed PostgreSQL]
+* * {bpref "managed-worker-recovery"}[Fixed PostgreSQL]
   * `ledger.backend = "postgres"`, `ledger.postgres.service` and absolute `ledger.postgres.serviceFile`. Specify writer host, port, database, role and transport.
 :::
 
@@ -188,11 +188,11 @@ Both processes select the service explicitly. Preserve the binding during outsta
 
 The worker control protocol calls the settled phase `RETIRED`. At that point the reservation has been released. An attempt in `STOPPING` or `QUIESCENT` also blocks new starts. Neither phase confirms release. A lost release reply can leave the local phase at `QUIESCENT`.
 
-From startup the worker {bpref "scoped-worker-recovery-sweep"}[scans held work in bounded pages].
+From startup the worker {bpref "managed-worker-recovery"}[scans held work in bounded pages].
 
 * Active or uncertain attempts stay charged. Retired, superseded or resolved holds require authority and exact quiescence evidence for release.
-* A replacement can report a {bpref "managed-nix-result-recovery"}[checked successful transcript]. Older records in a bound directory may supply only quiescence.
-* {bpref "managed-nix-joined-failure"}[Joined Nix failures] can retire and release capacity with the generation still pending. Host loss and current artifact availability require separate checks.
+* A replacement can report a {bpref "managed-local-nix-execution"}[checked successful transcript]. Older records in a bound directory may supply only quiescence.
+* {bpref "managed-local-nix-execution"}[Joined Nix failures] can retire and release capacity with the generation still pending. Host loss and current artifact availability require separate checks.
 
 `realization-worker-grpc` exercises cross-guest control, signed gRPC store inputs, local daemon realization and completion replay. Started work stays held without whole-attempt quiescence. Loopback tests race starts, reject altered completion evidence and settle an unstarted revocation.
 
@@ -204,11 +204,11 @@ Single-evaluator routes require a fresh registry, `remote.reservations` and `rem
 
 * SQLite participants share a protected database, pool and slot limit. For fixed PostgreSQL configure `remote.registry.backend = "postgres"`, `remote.registry.postgres.service` and `remote.registry.postgres.serviceFile`. Gateways agree on registration database, worker route, pool and quota. Worker and detached executor target that database and pool through libpq. Require durable launches and managed execution for PostgreSQL.
 
-* {bpref "web-dynamic-worker-realization"}[Dynamic SQLite, checked historical receipt]. Replace `remote.realizationWorker.profiles` with `dynamicScope` containing `key`, `originStore` matching `tools.store`, `targetStore` and `systems`. Match `launchScopes` on the worker and `storeDir` to `tools.storeDir`. Omit worker profiles. Enable `ledger.durableLaunches` and `ledger.evidencedResults`. Preserve endpoint and scope on restart. The gateway activates the evidenced authority before worker calls.
+* {bpref "web-native-worker-realization"}[Dynamic SQLite, checked historical receipt]. Replace `remote.realizationWorker.profiles` with `dynamicScope` containing `key`, `originStore` matching `tools.store`, `targetStore` and `systems`. Match `launchScopes` on the worker and `storeDir` to `tools.storeDir`. Omit worker profiles. Enable `ledger.durableLaunches` and `ledger.evidencedResults`. Preserve endpoint and scope on restart. The gateway activates the evidenced authority before worker calls.
 
-* {bpref "web-fixed-postgres-evidence"}[Dynamic fixed PostgreSQL, checked historical receipt]. Use the same dynamic scope on the gateway and worker with both execution stores set to `local` under `/nix/store`. Select the same named libpq writer, pool and quota. Enable `ledger.durableLaunches` and `ledger.evidencedResults` with `managedNix`. Start from a fresh managed history and preserve the worker's execution directory across replacement. The gateway activates the route before dispatch.
+* {bpref "web-native-worker-realization"}[Dynamic fixed PostgreSQL, checked historical receipt]. Use the same dynamic scope on the gateway and worker with both execution stores set to `local` under `/nix/store`. Select the same named libpq writer, pool and quota. Enable `ledger.durableLaunches` and `ledger.evidencedResults` with `managedNix`. Start from a fresh managed history and preserve the worker's execution directory across replacement. The gateway activates the route before dispatch.
 
-For {bpref "native-retained-publication"}[automatic publication] on either dynamic backend, set `remote.realizationWorker.publication` before admission. Keep `remote.reservations` and omit `remote.publication`. Give the gateway access to `sourceStore` (worker target) and preserve the closure until delivery. Include `destination` label, local receiving `store`, absolute protected GC `rootDirectory` and distinct unsigned 64-bit `authority` per registry sharing that directory. The {ref "managed-publication-checks"}[test] uses two stores on one host.
+For {bpref "web-native-worker-realization"}[automatic publication] on either dynamic backend, set `remote.realizationWorker.publication` before admission. Keep `remote.reservations` and omit `remote.publication`. Give the gateway access to `sourceStore` (worker target) and preserve the closure until delivery. Include `destination` label, local receiving `store`, absolute protected GC `rootDirectory` and distinct unsigned 64-bit `authority` per registry sharing that directory. The {ref "managed-publication-checks"}[test] uses two stores on one host.
 
 For gateway replacement in either dynamic configuration, preserve the registry, reservation history, evaluator journal and destination roots. The gateway may still need to publish a committed worker result. It checks retention before displaying the path.
 
@@ -216,7 +216,7 @@ Registration pins completion policy and worker configuration. Service paths and 
 
 For SQLite endpoint changes set `remote.realizationWorker.movableEndpoint` and `ledger.durableLaunches` to `true`. Preserve ledger, profiles and execution boundary. To migrate an address-bound registry, upgrade the worker, then restart the gateway with `previousEndpoint` holding the former `host` and `port`. Migration compares the full prior policy. Exact retries preserve scope and grants. After success remove `previousEndpoint` and use the current IPv4 address and port.
 
-The {bpref "movable-native-worker-endpoint"}[scoped route] rejects changed ledgers or claimants before launch. Moving execution requires boundary recovery or transfer. PostgreSQL and fleets retain their own routing policies.
+The {bpref "web-native-worker-realization"}[scoped route] rejects changed ledgers or claimants before launch. Moving execution requires boundary recovery or transfer. PostgreSQL and fleets retain their own routing policies.
 
 ## Routed PostgreSQL gateway and worker
 %%%
@@ -269,14 +269,14 @@ Match plan scope and writer names. Services select named instances with applicat
 * Registration and worker state wait for the new gate. A detached executor retries pending routes for up to 60 s after claim consumption. Failure to recover the exact claim keeps the hold charged.
 * Preserve the evaluator journal and worker-local execution boundary. See {bpref "postgres-worker-launch-refinement"}[open correspondence obligations].
 
-Choose the {bpref "web-routed-worker-realization"}[status-only route] with fixed profiles, or the {bpref "web-routed-postgres-evidence"}[evidenced route] with `dynamicScope`, `ledger.evidencedResults`, and local managed Nix. Both use one evaluator per run. Use a separate fresh evidenced pool and preserve the activation, destination policy and execution directory through promotion. The routed evidence fixture promotes the active PostgreSQL writer during a charged build and checks the same result and receiving-store retention afterwards.
+Choose the {bpref "web-native-worker-realization"}[status-only route] with fixed profiles, or the {bpref "web-native-worker-realization"}[evidenced route] with `dynamicScope`, `ledger.evidencedResults`, and local managed Nix. Both use one evaluator per run. Use a separate fresh evidenced pool and preserve the activation, destination policy and execution directory through promotion. The routed evidence fixture promotes the active PostgreSQL writer during a charged build and checks the same result and receiving-store retention afterwards.
 
 # Running a named worker on another host
 %%%
 tag := "named-authority-deployment"
 %%%
 
-Place one listener per claimant beside the initialized {ref "named-queue-deployment"}[scheduled queue]. Scheduler and gateway retain local file access. The direct worker uses protobuf/gRPC for {bpref "named-direct-authority"}[launch] and {bpref "named-direct-completion"}[completion]. Externally authenticate both ends of cleartext HTTP/2. Allow only the claimant’s trusted worker. Disable replay and response caching.
+Place one listener per claimant beside the initialized {ref "named-queue-deployment"}[scheduled queue]. Scheduler and gateway retain local file access. The direct worker uses protobuf/gRPC for {bpref "headless-named-realization-consumer"}[launch] and {bpref "registered-worker-start"}[completion]. Externally authenticate both ends of cleartext HTTP/2. Allow only the claimant’s trusted worker. Disable replay and response caching.
 
 After `reconcile --once`, read history and scope on the ledger host using the queue configuration. This checks pool, limits, registration binding and any retained source pin without initialization or enrollment. Protect both file paths throughout. SQLite can create WAL sidecars.
 
@@ -314,7 +314,7 @@ Run `nix run .#hydra-realization-worker -- --serve-named-authority ./authority.j
 
 Run `nix run .#hydra-realization-worker -- ./worker.json 192.0.2.2:50070`. Route claimant `"19"` here in `realizationWorkers` and any `resultWorkers`.
 
-The worker’s `namedAuthority.timeoutMs` defaults to 10000 ms per call. The scheduler’s `realizationWorkers[].timeoutMs` and the gateway’s `resultWorkers[].timeoutMs` each default to 5000 ms. All {bpref "scheduled-worker-result"}[worker result lookups] for one detail request share a one-second budget. A lost claim reply can leave an unstarted build charged. Timeout gives no permission to relaunch.
+The worker’s `namedAuthority.timeoutMs` defaults to 10000 ms per call. The scheduler’s `realizationWorkers[].timeoutMs` and the gateway’s `resultWorkers[].timeoutMs` each default to 5000 ms. All {bpref "scheduled-evaluator-selection"}[worker result lookups] for one detail request share a one-second budget. A lost claim reply can leave an unstarted build charged. Timeout gives no permission to relaunch.
 
 * `namedAuthority.trustDirectSuccess` defaults to false. Success can leave capacity charged indefinitely. Enable only if success covers the {ref "queue-settlement-deployment"}[whole attempt], including descendants and delegated builds.
 * For direct execution omit `ledger` and `managedNix`. Drain and fence before changing modes. Direct authority cannot adopt active managed work.
@@ -326,7 +326,7 @@ tag := "remote-managed-headless"
 
 Use a trusted CI client with `services/build-ingress/build_ingress.proto` on the controller’s loopback listener. Run `nix run .#hydra-build-ingress -- /var/lib/hydra/ingress.json 127.0.0.1:50115`. Approve a fixed derivation, input manifest digest, store directory, single output, known expected path, source, policy and exact placements. The client omits `destination`. It needs no Nix plugin. See `examples/headless/README.md` for the registration and issuance files.
 
-1. *Controller.* Add these top-level fields to the authority configuration above and start the same authority command. Keep registration and ledger files here. This listener serves both common checks and {bpref "managed-authority-receipt"}[`ManagedAuthority.Invoke`]. Restrict it to the trusted executor and detached helper.
+1. *Controller.* Add these top-level fields to the authority configuration above and start the same authority command. Keep registration and ledger files here. This listener serves both common checks and {bpref "registered-worker-start"}[`ManagedAuthority.Invoke`]. Restrict it to the trusted executor and detached helper.
 
 ```
 "managedIngress": "/var/lib/hydra/ingress.json",
@@ -349,9 +349,9 @@ nix run .#hydra-realization-worker -- --issue-direct ./worker.json /var/lib/hydr
 
 Add `"derivationCache":"https://cache.example.org/ci/"` for the {ref "producer-cache-deployment"}[evaluator cache] to the launch scope only. Direct `namedAuthority` accepts the same cache URLs as managed staging. Omit for prepositioned inputs. Match both selectors across selection and placement using `local`, `local?root=/absolute/path`, `daemon` or `daemon?real=/absolute/path`. Match logical store directories. Configure client and receiving store trust.
 
-While assigned, the worker can fetch inputs before claiming. It {bpref "nix-advertised-staging-trace"}[checks advertised metadata], verifies the entire receiving closure including reused paths, and checks output and system. Ensure the cache serves the intended closure and preserve inputs through execution.
+While assigned, the worker can fetch inputs before claiming. It {bpref "nix-cited-publication-bridge"}[checks advertised metadata], verifies the entire receiving closure including reused paths, and checks output and system. Ensure the cache serves the intended closure and preserve inputs through execution.
 
-Missing input archives can block staging despite a readable derivation. Repair the cache, allow for negative caching and retry `execute-realizations` on the same held grant. Partial imports can remain. Fetches can repeat or precede a failed {bpref "named-instance-claim"}[instance check]. Transfer grants no build permission.
+Missing input archives can block staging despite a readable derivation. Repair the cache, allow for negative caching and retry `execute-realizations` on the same held grant. Partial imports can remain. Fetches can repeat or precede a failed {bpref "named-authority-exchange"}[instance check]. Transfer grants no build permission.
 
 # Getting the output of a named build
 %%%
@@ -366,23 +366,23 @@ Lean jobset pages report outputs without legacy product downloads, channels or l
 * * {bpref "headless-named-realization-consumer"}[Named queue]
   * Checked result in worker store. Upload and retention require separate actions.
 * * Scheduled page
-  * Evaluator `reportedPath` and optional {bpref "scheduled-worker-result"}[worker `outputPath`] via `resultWorkers`. Neither proves availability.
+  * Evaluator `reportedPath` and optional {bpref "scheduled-evaluator-selection"}[worker `outputPath`] via `resultWorkers`. Neither proves availability.
 * * {ref "named-retention-deployment"}[`--retain-named`]
   * Worker root and receipt after managed `named-sqlite` success, retirement and quiescence. Unavailable in the direct greeting.
 * * Remote copy
   * {ref "named-receipt-deployment"}[`--receive-named`] after upload or {ref "named-delivery-deployment"}[`--deliver-named`] for coordinated push and verification.
 :::
 
-The {bpref "native-retained-publication"}[dynamic SQLite gateway] separately supports automatic publication.
+The {bpref "web-native-worker-realization"}[dynamic SQLite gateway] separately supports automatic publication.
 
-Page rows can reflect different reads. For a multi-output release require a {bpref "named-output-set-transfer"}[joint destination observation] of the selection.
+Page rows can reflect different reads. For a multi-output release require a {bpref "retained-selection-transfer"}[joint destination observation] of the selection.
 
 # Retaining a named result locally
 %%%
 tag := "named-retention-deployment"
 %%%
 
-Require managed `named-sqlite` success, retirement and quiescence. For {ref "remote-managed-headless"}[remote execution] use the configured authority in place of local database access. For a colocated worker run {bpref "named-worker-retention"}[local retention] under the worker account with its original `managedNix`, durable launches, absolute `ledger.database`, boundary, store and trust settings. All callers and retries share one absolute registry per boundary. Match `managedNix.retentionDirectory` when protected.
+Require managed `named-sqlite` success, retirement and quiescence. For {ref "remote-managed-headless"}[remote execution] use the configured authority in place of local database access. For a colocated worker run {bpref "nix-retention-registry"}[local retention] under the worker account with its original `managedNix`, durable launches, absolute `ledger.database`, boundary, store and trust settings. All callers and retries share one absolute registry per boundary. Match `managedNix.retentionDirectory` when protected.
 
 `grant.json` requires exactly six strings. Supply winning `request`, `generation`, `operation` and `assignment` in decimal. For `history` and `scope` read `lower(hex(identity))` at `singleton = 1` in the trusted ledger’s `hydra_resource_reserved_lineage` and `hydra_resource_worker_scope` respectively.
 
@@ -401,7 +401,7 @@ nix run .#hydra-realization-worker -- --retain-named ./worker.json /var/lib/hydr
 * * Protection
   * Collection and recovery
 * * Configured
-  * Protection starts when Nix registers a provisional GC root during the build. Preserve execution directory and links even on uncertainty. {bpref "named-output-handover"}[Handover] verifies the replacement registry root before removing the link.
+  * Protection starts when Nix registers a provisional GC root during the build. Preserve execution directory and links even on uncertainty. {bpref "nix-retention-registry"}[Handover] verifies the replacement registry root before removing the link.
 * * Interrupted
   * Both roots may remain. Once the provisional link is gone, retry requires the exact active retention.
 * * Omitted
@@ -423,7 +423,7 @@ jq -er '.reference' retained.json > worker.reference
 
 Authenticate `retained.json` including tag, single root and complete closure. Supply `worker.reference` independently from the trusted job record. Publish the closure to a binary cache. Trust its signer for input-addressed paths. Neither the binding reference nor cache trust authenticates the job’s receipt.
 
-The one-shot {bpref "named-receipt-recovery"}[receiver] needs no worker service or ledger. Permit local imports and indirect roots. Use an absolute private persistent registry outside recursively scanned root directories. Supply an HTTP, HTTPS or file URL without query or fragment.
+The one-shot {bpref "nix-retention-registry"}[receiver] needs no worker service or ledger. Permit local imports and indirect roots. Use an absolute private persistent registry outside recursively scanned root directories. Supply an HTTP, HTTPS or file URL without query or fragment.
 
 ```
 registry=/var/lib/hydra/received
@@ -440,7 +440,7 @@ Retry uncertain replies with identical inputs and intact registry history. Lost 
 * * Binding
   * `--receive-named`
 * * New or pending
-  * Compare advertised closure with worker evidence, check Nix trust and fetch missing paths. Verify {bpref "named-receipt-transfer"}[hash, size and direct references] locally for every path, including reused ones, before retention.
+  * Compare advertised closure with worker evidence, check Nix trust and fetch missing paths. Verify {bpref "retained-selection-transfer"}[hash, size and direct references] locally for every path, including reused ones, before retention.
 * * Active
   * Recover without cache access.
 * * Missing root
@@ -459,7 +459,7 @@ nix run .#hydra-realization-worker -- --observe-received \
   "$registry" retained.json "$workerRef" "$destinationRef"
 ```
 
-This verifies current registration and closure without restoring roots. For the {bpref "saved-receipt-recheck"}[saved report check], replace the receiving reference with the complete report.
+This verifies current registration and closure without restoring roots. For the {bpref "named-sender-delivery"}[saved report check], replace the receiving reference with the complete report.
 
 ```
 nix run .#hydra-realization-worker -- --recheck-received \
@@ -473,13 +473,13 @@ Recheck validates the report against worker evidence and registry directory, the
 tag := "named-delivery-deployment"
 %%%
 
-Choose {ref "named-receipt-deployment"}[manual import] or one {bpref "named-delivery-command"}[worker delivery] order per key before import. The listener rejects an existing binding without its own delivery record.
+Choose {ref "named-receipt-deployment"}[manual import] or one {bpref "nix-retention-registry"}[worker delivery] order per key before import. The listener rejects an existing binding without its own delivery record.
 
 ## Provision one order
 
 * Protect {ref "named-retention-deployment"}[worker registry], root and bytes through confirmation. Both hosts need local `/nix/store` and persistent registries with locking and atomic rename. Permit receiving imports and indirect roots.
 * For cache delivery, trust the signed niks3 cache’s public key at the receiver. Install the publisher by absolute path on the worker with store read access and exclusive upload credentials. The package supplies Nix. Wrappers must locate other helpers.
-* Protect cleartext gRPC against interception and authenticate both peers externally. The {bpref "named-delivery-echo"}[echo] correlates replies. Receiver name and directory cannot authenticate hosts.
+* Protect cleartext gRPC against interception and authenticate both peers externally. The {bpref "named-sender-delivery"}[echo] correlates replies. Receiver name and directory cannot authenticate hosts.
 
 ## Issuing an order for a scheduled job
 %%%
@@ -499,7 +499,7 @@ Run `--issue-named` on the original managed `named-sqlite` worker with local acc
   * Registered attempt zero, one evaluation grant, ordinary reports only.
 * * Build
   * Generation zero. Exclude replacement grants with predecessors.
-* * {bpref "named-delivery-registration"}[Job citation]
+* * {bpref "nix-retention-registry"}[Job citation]
   * Positive first answer listing the output once. If registered before checkpoint, retry after checkpoint. Evaluation can remain open.
 :::
 
@@ -533,9 +533,9 @@ nix run .#hydra-realization-worker -- --issue-named ./worker.json /var/lib/hydra
   "$d/issue.json" "$d/retained.json" "$d/order.json"
 ```
 
-The {bpref "named-delivery-worker-read"}[worker] recovers the winner even after capacity release and checks retired launch evidence and current retention. The {bpref "named-delivery-attribution"}[order] takes operation and assignment from the ledger. Worker results supply floating paths.
+The {bpref "named-sender-delivery"}[worker] recovers the winner even after capacity release and checks retired launch evidence and current retention. The {bpref "named-sender-delivery"}[order] takes operation and assignment from the ledger. Worker results supply floating paths.
 
-The issuer saves the {bpref "named-delivery-issuance"}[record] `order.json.issuance` before export. Protect it against loss and rollback. After an interrupted export or lost reply, resume without `issue.json` or `retained.json`.
+The issuer saves the {bpref "nix-retention-registry"}[record] `order.json.issuance` before export. Protect it against loss and rollback. After an interrupted export or lost reply, resume without `issue.json` or `retained.json`.
 
 ```
 d=/var/lib/hydra/send-1
@@ -609,7 +609,7 @@ Protect the binding between these local endpoints, peer identities, physical sto
 
 Reserve one unused canonical absolute acknowledgement path per occurrence and receiver. Keep it and its `.lock`, `.new`, `.publication` and `.publication.new` companions disjoint from every other file, including through filesystem aliases. Reserve those names for existing ACKs too. Use a filesystem supporting shared and exclusive locks and atomic rename. Stop older writers before upgrading.
 
-For a new {bpref "named-delivery-issuance"}[issuance], keep `order.json.issuance` beside the export. The {bpref "named-publication-index"}[sender] copies this protected event before the first pending ACK. It contains the registered launch and worker observation. Restrict access to trusted readers. An existing ACK without this association stays unindexed. Never attach an event manually or reuse the ACK for another occurrence.
+For a new {bpref "nix-retention-registry"}[issuance], keep `order.json.issuance` beside the export. The {bpref "nix-retention-registry"}[sender] copies this protected event before the first pending ACK. It contains the registered launch and worker observation. Restrict access to trusted readers. An existing ACK without this association stays unindexed. Never attach an event manually or reuse the ACK for another occurrence.
 
 ```
 d=/var/lib/hydra/send-1
@@ -618,7 +618,7 @@ export NIKS3_AUTH_TOKEN_FILE=/run/credentials/niks3-token
 nix run .#hydra-realization-worker -- --deliver-named "$d/sender.json" "$d/order.json" "$d/ack.json"
 ```
 
-The {bpref "named-delivery-controller"}[controller] saves the order and probes. Only a {bpref "named-receiver-probe"}[matching installation request] triggers live source verification. The cache route uses `NIX_REMOTE=local` and `niks3 push` before the receiver imports missing paths. The direct route runs `nix copy` for the selected root under the source registry lock. Both routes require the receiver to verify the complete closure including reused paths and retain it. Success prints the {bpref "named-delivery-confirmation"}[confirmed report].
+The {bpref "nix-retention-registry"}[controller] saves the order and probes. Only a {bpref "named-sender-delivery"}[matching installation request] triggers live source verification. The cache route uses `NIX_REMOTE=local` and `niks3 push` before the receiver imports missing paths. The direct route runs `nix copy` for the selected root under the source registry lock. Both routes require the receiver to verify the complete closure including reused paths and retain it. Success prints the {bpref "replay-unacknowledged-delivery"}[confirmed report].
 
 ## Recover and recheck
 
@@ -652,7 +652,7 @@ Use canonical absolute paths. Keep all states and their `.lock`, `.new`, `.publi
 
 The JSON summary counts new confirmations (`confirmed`), checked historical records (`skipped`) and `unresolved` entries. Any unresolved entry gives exit 1. Invalid inventory aborts before attempts. A skip supplies no fresh observation. Use `--check-named-delivery` with the original order file for a fresh observation. A pass limits attempts to one per entry. A blocking publisher can delay later entries.
 
-The {ref "scheduled-niks3-checks"}[integration test] uses a timer to invoke this {bpref "named-delivery-reconciliation"}[recovery pass] outside the web gateway and queue.
+The {ref "scheduled-niks3-checks"}[integration test] uses a timer to invoke this {bpref "nix-retention-registry"}[recovery pass] outside the web gateway and queue.
 
 # Pausing a competing local build
 %%%
@@ -686,7 +686,7 @@ Keep `/run/hydra-cpu` private to root. Never fabricate or edit records. Drain wo
 * * Freeze
   * Open controls, recheck identities and require sample age under 500 ms. Spend one opportunity per registration, then recheck freshness. Expiry can consume the opportunity.
 * * Thaw
-  * Two-second monotonic deadline to request thaw. The {bpref "paused-resumption"}[physical bound] also requires bounded response.
+  * Two-second monotonic deadline to request thaw. The {bpref "worker-execution-refinement"}[physical bound] also requires bounded response.
 :::
 
 Keep the watchdog alive, independently scheduled and able to reach the kernel. Failure or blocking can leave work suspended. Hold capacity through whole-attempt quiescence. To disable, stop arbitration, verify thaw of original invocations and restore the ordinary runner for future builds.

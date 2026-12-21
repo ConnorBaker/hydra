@@ -189,6 +189,9 @@ function checkObligationIndex() {
       if (assessment?.requiredComplete !== true || assessment.proofRoleComplete !== true || !proved) {
         throw Error(`Theorem ${preview.authoredLabel} needs checked Lean evidence or an open-obligation tag`);
       }
+      if (decls.length > 4) {
+        throw Error(`Theorem ${preview.authoredLabel} pins ${decls.length} declarations (maximum 4 allowed)`);
+      }
     }
   }
   if (expected.size === 0) {

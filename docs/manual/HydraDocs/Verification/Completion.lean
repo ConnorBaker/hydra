@@ -14,7 +14,7 @@ open Informal
   * Required observation
 * * Decision recovery
   * A fresh process reads the decision, distinguishes identical and conflicting retries and isolates generations.
-* * {bpref "postgres-guarded-completion"}[PostgreSQL serialization]
+* * {bpref "sql-completion-adapters"}[PostgreSQL serialization]
   * Two controllers visibly queue on a locked request row. Both exit successfully. Exact receipts show one grant for equal expectations, a stale report after replacement or a refused replacement after resolution. Restart recovers the winner.
 * * Lost {bpref "recoverable-completion-store"}[grant reply]
   * Before retry, a fresh process reads the exact pending dispatch and work descriptor. After competing replacements, the dispatch and both classes of receipt match the Lean grant model.
@@ -22,11 +22,11 @@ open Informal
   * Earlier refusals replay. Historical grants leave replacements current. Stale claimants or assignments cannot resolve. Winning decisions replay within their generation.
 :::
 
-Replacement races use {bpref "postgres-recoverable-grants"}[queued PostgreSQL controllers] or {bpref "sqlite-recoverable-grants"}[SQLite tasks sharing one file]. General {bpref "assignment-grant-recovery"}[grant recovery] still requires correspondence for all covered histories and storage failures.
+Replacement races use {bpref "sql-completion-adapters"}[queued PostgreSQL controllers] or {bpref "sql-completion-adapters"}[SQLite tasks sharing one file]. General {bpref "assignment-grant-recovery"}[grant recovery] still requires correspondence for all covered histories and storage failures.
 
 # Discovering work after controller loss
 
-{bpref "current-grant-discovery-interface"}[Discovery] uses the same crash point on isolated ledgers. A fresh observer receives only connection settings on another PostgreSQL controller guest or the same SQLite guest.
+{bpref "recoverable-completion-store"}[Discovery] uses the same crash point on isolated ledgers. A fresh observer receives only connection settings on another PostgreSQL controller guest or the same SQLite guest.
 
 * Ledger scope returns two live generations of one request and one of another, once each in any order. Request scope excludes the other request. Both exclude terminal and ungranted generations.
 * Dispatches match current assignments and descriptors including non-ASCII text and NUL. Replaying a superseded receipt preserves scoped keys and dispatches.
@@ -50,7 +50,7 @@ The check covers one writer failure, an observed decision whose resolver lost th
 
 ## Change the active SQL route
 
-The private {bpref "postgres-routed-launch-authority"}[routed launch] pair assumes an effective cooperative fence and a supplied execution identity.
+The private {bpref "managed-worker-recovery"}[routed launch] pair assumes an effective cooperative fence and a supplied execution identity.
 
 * A second scope prevents {bpref "postgres-dedicated-gate"}[direct provisioning]. After the binding check, remove the unused fixture alias and dedicate the one active scope twice. In another database on the same cluster, reject an unlogged gate table. After restoring logging, retain a legacy close with a same-name index on the scope column. Even with its cutoff applied, direct recovery refuses that marker.
 * After closure both manager provisioning and the older insert statement fail to add a scope. The restarted successor still refuses the extra scope after release. The separate route authority fixture starts the switch with an older open singleton and checks that close installs the index.
@@ -59,11 +59,11 @@ The private {bpref "postgres-routed-launch-authority"}[routed launch] pair assum
 * Disconnecting the coordinator before close or after cutoff receipt with replay paused leaves routing pending. Targeted recovery showing the close without the cutoff transaction still blocks physical promotion.
 * After replay, foreign operation, scope, writer, epoch or source timeline fails. Interrupt the coordinator after promotion before staging, then after staging before publication. Restart the promoted database each time and retry the retained cutoff without the old management path. Changed cutoff fails. The candidate stays closed until receipt release.
 * After the base backup, grant the adjacent generation with the same operation, claimant and work. Discard the accepted reply. Submit the same proposal under another operation while a slot remains, observe its rejection and replace the first assignment before close.
-* Grant a third generation after the backup, observe dispatch and discard its committed success reply before closing the writer. On the promoted writer check {bpref "routed-dispatch-retry"}[dispatch and resolution retry] through two handles. Dispatch is absent, the retry reports prior commitment and the grant replays. Both calls fail through the cached old route.
-* The applied successor recovers trigger, realization binding, grant receipt and consumed claim. Success commits for the original generation while all four slots remain charged. Fresh work cannot enter and its quota refusal leaves no receipt. At full capacity, read the {bpref "postgres-replay-after-close"}[losing comparison] before retry. The same proposal replays rejection and a changed descriptor conflicts. The adjacent generation replays the unanswered receipt without replacing its winner. Only the winner appears for dispatch. Retiring and releasing that unused winner removes dispatch availability while the predecessor stays charged.
+* Grant a third generation after the backup, observe dispatch and discard its committed success reply before closing the writer. On the promoted writer check {bpref "completion-context-substitution"}[dispatch and resolution retry] through two handles. Dispatch is absent, the retry reports prior commitment and the grant replays. Both calls fail through the cached old route.
+* The applied successor recovers trigger, realization binding, grant receipt and consumed claim. Success commits for the original generation while all four slots remain charged. Fresh work cannot enter and its quota refusal leaves no receipt. At full capacity, read the {bpref "sql-completion-refinement"}[losing comparison] before retry. The same proposal replays rejection and a changed descriptor conflicts. The adjacent generation replays the unanswered receipt without replacing its winner. Only the winner appears for dispatch. Retiring and releasing that unused winner removes dispatch availability while the predecessor stays charged.
 * Independent old-route SQL still reads pending. The cached gate rejects completion, claim, receipt, dispatch and hold reads as well as a grant retry. The old gate still refuses guarded transactions after old-writer restart.
 
-The {bpref "completion-writer-restart"}[serial audit] compares the 13 basic completion calls and 12 deliveries with the transaction returns. It records starts before issuing SQL, brackets each operation with table reads and uses the return observation as its logical point. It checks the directory, system identifier, writer role and unchanged sibling rows. A separate negative control exchanges calls or reply times while preserving the replayed tables.
+The {bpref "authority-handoff-history"}[serial audit] compares the 13 basic completion calls and 12 deliveries with the transaction returns. It records starts before issuing SQL, brackets each operation with table reads and uses the return observation as its logical point. It checks the directory, system identifier, writer role and unchanged sibling rows. A separate negative control exchanges calls or reply times while preserving the replayed tables.
 
 The cooperative fixture reads the whole table after close and after release before new work. The promotion receipt supplies the fence and applied positions. The harness retains the successor’s flushed position and rows after the last write, restarts that server and checks coverage and the full table again. This interpretation assumes sole control of the directories and sockets, continuous WAL lineage, no competing basic operations and an intact event record. It covers the admitted basic calls. The guarded refusals and pool operations have separate checks.
 
@@ -79,8 +79,8 @@ The private harness uses pinned PostgreSQL, SQLite and Lean.
 3. The supervisor commits a restart hold and stops the designated process. Fresh supervision denies restart. Cached commit fails.
 4. Receipt of WAL alone fails promotion. After replay, reject a mismatched pinned timeline, an omitted sibling database, a changed candidate and a lowered cutoff. Check that the candidate remains on standby.
 5. Exit the supervisor callback after saving the preparation. A confirmation probe leaves the standby and route pending. Pause the first claimant. Exit its replacement after committing the second generation. Resume the first process and check that its stale generation cannot send.
-6. Take the {bpref "shared-writer-command-claim"}[third generation] and commit consumption. While the candidate is still on standby, reject takeover and repeated consumption. Send the command and exit after PostgreSQL promotes the candidate, before recording success. Promote an isolated sibling with the same parent timeline and protected rows. Reject its process identity and a changed replay position. A fresh Lean coordinator also refuses a crossed incarnation pin.
-7. Recover {bpref "shared-writer-confirmation"}[writer confirmation] on the designated process. Check its role, direct fork, flush coverage and exact protected snapshot. Lose the publication reply. A separate Lean process recovers the receipt.
+6. Take the {bpref "authority-handoff-history"}[third generation] and commit consumption. While the candidate is still on standby, reject takeover and repeated consumption. Send the command and exit after PostgreSQL promotes the candidate, before recording success. Promote an isolated sibling with the same parent timeline and protected rows. Reject its process identity and a changed replay position. A fresh Lean coordinator also refuses a crossed incarnation pin.
+7. Recover {bpref "authority-handoff-history"}[writer confirmation] on the designated process. Check its role, direct fork, flush coverage and exact protected snapshot. Lose the publication reply. A separate Lean process recovers the receipt.
 8. Check both databases against the retained snapshot before activation and after publication. On the promoted writer, hold the pool until two replacement sessions wait on its lock. One wins and one records a refusal. Reject a stale resolution and launch claims with a stale assignment, losing operation or changed descriptor. Check the exact launch identity and both outstanding charges. Fill the remaining slot and require a capacity refusal without a receipt.
 9. Cancel the original assignment in the sibling database. The first remains pending. Restart PostgreSQL and use fresh Lean clients to check historical receipts, the launch identity, slot charges and the sibling decision.
 
@@ -101,11 +101,11 @@ tag := "kubernetes-failure-checks"
 
 `nix build -L --no-link .#checks.x86_64-linux.helm-chart` lints and packages the {ref "kubernetes-helm-deployment"}[Hydra chart] without a cluster. Render backend with and without evaluator, primary with stopped replacement and two active frontends. Check that a complete `evaluatorRoute` overrides only its lane. Reject incomplete routes, empty release, duplicate builders and shared frontend hostname.
 
-For managed coordinators, compare the default pair and three replicas spread across zones. Omitting `advertisePlainRoute` and setting it to false must render identical resources. Enabling it adds exactly one {bpref "managed-warm-automatic-advertisement"}[plain route observer] per Pod using the scheduler executable and the same read-only settings. Reject string and numeric flags. The offline check covers the Pod specification. The controlled host fixture below leaves the observer disabled.
+For managed coordinators, compare the default pair and three replicas spread across zones. Omitting `advertisePlainRoute` and setting it to false must render identical resources. Enabling it adds exactly one {bpref "managed-warm-input-retention"}[plain route observer] per Pod using the scheduler executable and the same read-only settings. Reject string and numeric flags. The offline check covers the Pod specification. The controlled host fixture below leaves the observer disabled.
 
 Offline K3s installs local `hydra-backend`. Browser tests supply its Service addresses to `hydra-web`. Require `deployed` and Helm ownership of live resources in each release’s namespace.
 
-* `kubernetes-managed-builders` installs only builder endpoints. A Pod probes both {bpref "kubernetes-managed-builder-endpoints"}[Services]. A native client presents preassigned grants to wrong then correct workers on separate guests with independent SQLite authorities. Wrong routes refuse. With pinned matching binaries and production wrapper, each worker staged signed derivations from a third guest, ran `nix build` once and produced output only locally. Charges survived Nix exit until gated descendants drained and exact join and slot release were recorded.
+* `kubernetes-managed-builders` installs only builder endpoints. A Pod probes both {bpref "managed-local-nix-execution"}[Services]. A native client presents preassigned grants to wrong then correct workers on separate guests with independent SQLite authorities. Wrong routes refuse. With pinned matching binaries and production wrapper, each worker staged signed derivations from a third guest, ran `nix build` once and produced output only locally. Charges survived Nix exit until gated descendants drained and exact join and slot release were recorded.
 * `kubernetes-host-directory` passed on two K3s guests. The static EndpointSlice stayed ready while the worker was stopped and the route probe failed. The replacement answered through the same Service. Host checks confirmed a new systemd `InvocationID` and the original execution directory. The PostgreSQL directory still showed the drained predecessor. It rejected a stale revision and the host IP, then retained the replacement at revision 3 across a database restart. Without a named SQLite grant, both `BIND` and `START` returned `UNAVAILABLE` before and after registration. The fixture exercises directory replacement with one fixed host worker.
 * `kubernetes-postgres-component` observed two streaming replicas, one synchronous acknowledgement required, and matching Lease, writer Service and SQL primary on three KVM guests. After power loss another member recovered the receipt and committed a second. The former host replayed both as standby and refused a write with SQLSTATE `25006`. Partition exclusion needs separate evidence.
 
@@ -204,7 +204,7 @@ Readiness permits a probe. Correlate independent reads and ingress responses by 
   * Routed worker preserves consumed launch and settles after join.
   * Match request, generation, assignment and occurrence. Check hold, bytes and settlement separately. Replay duplicates neither launch nor hold.
 * * Origin loss
-  * {bpref "nix-verified-derivation-replica"}[Replica] rejects corrupt closures. Packaged managed worker uses prepared local inputs.
+  * {bpref "nix-cited-publication-bridge"}[Replica] rejects corrupt closures. Packaged managed worker uses prepared local inputs.
   * Stage replica with retained pre-loss witness. Preserve report citation and check receiving closure before launch. Producer recovery requires separate evidence.
 :::
 
@@ -215,7 +215,7 @@ A focused K3s run preloaded pinned Iets and Hydra’s native evaluator with stoc
 tag := "warm-worker-checks"
 %%%
 
-`WarmPool.lean` uses real {bpref "warm-worker-launch-gate"}[SQLite gates], protected history, controlled time, simulated replicas and in-process gRPC.
+`WarmPool.lean` uses real {bpref "warm-pool-controller"}[SQLite gates], protected history, controlled time, simulated replicas and in-process gRPC.
 
 * Granting and releasing between idle reads invalidates the idle interval. A lone superseded grant sustains demand. Reactivation at one after a lost zero reply invalidates the delayed write.
 * Replace scaler on idle open gate with unchanged count. Old close fails. The replacement closes the gate and loses the replica reply. A third enrollment with a queued grant blocks the previous scaler’s reads and reopen attempts. The closed gate blocks launch. Fresh activation fences the late write and preserves the charged assignment.
@@ -230,7 +230,7 @@ tag := "warm-worker-checks"
 * After A’s conditional write and Ready observation, withhold the SQLite gate update. The scaler exits unsuccessfully with A still charged and the gate closed. Redirecting the command to a copy of that ledger admits the observed Pod UID. On the original ledger a new scaler advances the enrollment and admits a different UID. Replaying the withheld command changes zero rows. Check the unchanged SQLite `PRAGMA data_version`, enrollment, gate, grant and charge, with zero launches.
 * On an isolated copy after the lost contraction reply and scaler shutdown, leave A charged and configure B without baseline or pressure demand. Run the packaged scaler with `--once` for B alone. B stays cold. Grant B the last CPU unit and check that another grant is refused. Each restart advances only B’s enrollment. Incomplete drain, deletion and a stale Pod leave B’s gate closed. A matching Ready observation admits the new UID and the next pass reports `running`.
 * Send serialized claims to the named authority’s gRPC handler in process on that same copy. Before admission both UIDs are refused. After admission the delayed old request still fails, the admitted UID acquires once and a retry reports the existing claim. Check both holds and the single launch permission. This exercises neither network delivery nor worker execution.
-* {bpref "warm-pool-lanes"}[Polling]. Reject zero or JSON null `parallelism` before enrollment. Even at 99, `--once` visits B then C serially. With continuous B, C, A and limit two, block B’s first Deployment read. C stays silent. Charged A activates from zero and reports `running` twice, excluding a pass barrier.
+* {bpref "warm-pool-pressure-evidence"}[Polling]. Reject zero or JSON null `parallelism` before enrollment. Even at 99, `--once` visits B then C serially. With continuous B, C, A and limit two, block B’s first Deployment read. C stays silent. Charged A activates from zero and reports `running` twice, excluding a pass barrier.
 * `--inspect` during blockage. Reject unenrolled claimant before provider reads. Distinguish Ready standbys from A’s matching admission. Later reject C’s mismatched Deployment UID, retain ledger fields, flag A’s replacement mismatch and exit unsuccessfully. Distinguish missing from qualifying B pressure. Check calls and SQLite `PRAGMA data_version` for writes.
 * Resume B. Require B then C `waiting` and same order `scaledDown`, no within-lane overlap, original scaler epoch, A’s admitted instance, original grant and charge and zero launches.
 
@@ -270,10 +270,10 @@ Run the one-guest K3s check on x86-64 Linux. It passed with PostgreSQL, packaged
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset.x86_64-linux
 ```
 
-1. Submit a trigger at the gateway. Retain an {bpref "open-report-citation"}[Iets report] under the original invocation while the evaluator journal is open and charged.
-2. With the {bpref "unary-placement-client"}[planner] unreachable, require an unchanged admission cursor, no grant and zero worker replicas. Start HiGHS and require one {bpref "managed-warm-registration-admission"}[cold grant]. Stop HiGHS before visiting the held grant.
-3. Require no directory entry while cold. Admit the Pod, then {bpref "managed-warm-automatic-advertisement"}[advertise its Service route] without passing a UID. Compare the published instance with the admitted Pod and require an unchanged second observation. Run the stock Nix build and compare the {bpref "named-native-evidenced-result"}[receipt] with the verified artifact path, NAR hash and size. The evaluator journal remains open and charged after {bpref "worker-control-verified-settlement"}[worker settlement].
-4. Wait for zero replicas. Restart the gateway at the original address, replay the trigger and read the {bpref "postgres-scheduled-history-observation"}[historical build result]. Require identical retained receipt bytes, preserve the original run and reject changed trigger input. Unblock Iets and reconcile its terminal result before releasing evaluator capacity.
+1. Submit a trigger at the gateway. Retain an {bpref "open-report-membership"}[Iets report] under the original invocation while the evaluator journal is open and charged.
+2. With the {bpref "placement-upload-page-origins"}[planner] unreachable, require an unchanged admission cursor, no grant and zero worker replicas. Start HiGHS and require one {bpref "managed-warm-input-retention"}[cold grant]. Stop HiGHS before visiting the held grant.
+3. Require no directory entry while cold. Admit the Pod, then {bpref "managed-warm-input-retention"}[advertise its Service route] without passing a UID. Compare the published instance with the admitted Pod and require an unchanged second observation. Run the stock Nix build and compare the {bpref "worker-native-completion"}[receipt] with the verified artifact path, NAR hash and size. The evaluator journal remains open and charged after {bpref "worker-control-live-without-quiescence"}[worker settlement].
+4. Wait for zero replicas. Restart the gateway at the original address, replay the trigger and read the {bpref "postgres-first-report-admission"}[historical build result]. Require identical retained receipt bytes, preserve the original run and reject changed trigger input. Unblock Iets and reconcile its terminal result before releasing evaluator capacity.
 
 The guest uses prepositioned build inputs, one-shot route observations and one database writer. An earlier passing run used an operator refresh; the integrated observer run remains pending. Replay establishes the historical result. Remote input staging, retained publication and failover need separate evidence.
 
@@ -290,9 +290,9 @@ The one-guest Linux run is pending. It uses one PostgreSQL writer for the Iets j
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-postgres-jobset-grouped.x86_64-linux
 ```
 
-1. Enroll both placements for one open {bpref "open-report-citation"}[report]. Check that two reachable listeners with closed gates yield no grant. Start one {bpref "managed-group-route-observers"}[grouped observer], admit the second actor and wait for its first directory revision. Start a peer on the same configuration. Require one HiGHS selection, one charge and a real stock Nix build under that actor. Refuse idle closure during the build.
+1. Enroll both placements for one open {bpref "open-report-membership"}[report]. Check that two reachable listeners with closed gates yield no grant. Start one {bpref "managed-warm-worker-service"}[grouped observer], admit the second actor and wait for its first directory revision. Start a peer on the same configuration. Require one HiGHS selection, one charge and a real stock Nix build under that actor. Refuse idle closure during the build.
 2. Pause scheduling and set the Pod gate to a different UID. Require both observers to log a failed instance check and leave the Pod unpublished. Close that gate, stop the first observer and check the same charged launch and build FIFO.
-3. Check the joined occurrence, {bpref "named-native-evidenced-result"}[NAR receipt] and charge release. Issue a local order and preserve its retention root. Replace the supervisor on the same execution directory and admit the new instance. Require the surviving observer to publish revision two without restarting. Delete only the exported order. Reject the replacement identity and reissue identical bytes using the retired identity. Restart the gateway and replay the saved trigger while the evaluator remains charged.
+3. Check the joined occurrence, {bpref "worker-native-completion"}[NAR receipt] and charge release. Issue a local order and preserve its retention root. Replace the supervisor on the same execution directory and admit the new instance. Require the surviving observer to publish revision two without restarting. Delete only the exported order. Reject the replacement identity and reissue identical bytes using the retired identity. Restart the gateway and replay the saved trigger while the evaluator remains charged.
 4. Seal the evaluation and release its grant. Close the second gate while its listener stays up. Admit the Pod, wait for the same observer to publish its first revision and require a fresh report, distinct derivation and second receipt. Check that each output exists only in its intended store and that the original trigger still replays.
 
 The observers run the packaged scheduler under systemd on one guest with loopback access to the host worker. Helm placement and node failure require separate tests. The test operator serializes gate changes and checks the Pod UID and supervisor invocation. Build inputs are prepositioned. Supervisor replacement preserves the original store and journal. Disk loss, remote delivery, automatic scaling and provider fencing require separate evidence.
@@ -348,7 +348,7 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory.x86_64-l
 
 1. Keep A busy. Require the queue to defer the next request until B’s Service is enrolled. Enroll B at zero replicas. Check that refresh returns `unavailable` and the next grant wakes B.
 2. Stop the scaler. Start the NixOS observer timer on the ledger host. Check B’s Pod UID, replace the Pod and wait for the observer to record the new UID. Require `START` through the same Service to return application `UNAVAILABLE` while the launch gate still names the old Pod.
-3. Stop the observer, drain B and restart the observer. Check that it reports `disabled` and {bpref "executor-drain-readback"}[preserves the drain]. Restart the scaler and require the replacement to launch the already granted build.
+3. Stop the observer, drain B and restart the observer. Check that it reports `disabled` and {bpref "fixed-executor-admission"}[preserves the drain]. Restart the scaler and require the replacement to launch the already granted build.
 4. Stop the scaler before releasing B to prevent scale-down. Keep A busy. B now has free capacity, but the next request must stay pending until the same Pod and Service are registered again. Require that request to run once on B.
 5. Drain B while its second launch holds capacity. Restart the scaler and verify the same Pod stays up while charged. Settle the launch and require one contraction, with no remaining Pod, endpoint or charge for B.
 6. Submit another request while B is cold and drained. Require zero grants for that request even after a stale registration retry. Register from the current directory revision, then require a fresh Pod and the request’s first grant.
@@ -397,7 +397,7 @@ The driver observed the original charge during the build and again after the loc
 
 The script took 15.76 seconds. Cleanup finished at 15.95 seconds.
 
-The {bpref "managed-warm-writer-handoff-check"}[managed warm handoff] passed on three x86-64 NixOS guests with PostgreSQL and stock Nix. The client decoded and discarded the first successful Start reply. The driver crashed the writer after the paused standby received the claim’s WAL. The fixture’s guard refused promotion until replay applied the exact consumption for the held grant. The original supervisor, executor and build stayed live. The promoted writer returned `alreadyClaimed` and refused premature admission of another actor. Retrying Start returned `existing`. The driver matched the original local join to the retained quiescence evidence, verified the output bytes and the receipt’s NAR metadata, and observed release of the hold. A cold supervisor on the same host got `unavailable` on Start and replayed the exact completion receipt. Both managed units’ journal cursors stayed unchanged on that visit. The script took 34.51 seconds and cleanup finished at 34.82 seconds.
+The {bpref "managed-warm-worker-service"}[managed warm handoff] passed on three x86-64 NixOS guests with PostgreSQL and stock Nix. The client decoded and discarded the first successful Start reply. The driver crashed the writer after the paused standby received the claim’s WAL. The fixture’s guard refused promotion until replay applied the exact consumption for the held grant. The original supervisor, executor and build stayed live. The promoted writer returned `alreadyClaimed` and refused premature admission of another actor. Retrying Start returned `existing`. The driver matched the original local join to the retained quiescence evidence, verified the output bytes and the receipt’s NAR metadata, and observed release of the hold. A cold supervisor on the same host got `unavailable` on Start and replayed the exact completion receipt. Both managed units’ journal cursors stayed unchanged on that visit. The script took 34.51 seconds and cleanup finished at 34.82 seconds.
 
 ## Build and replay with the scoped local executor
 %%%
@@ -440,7 +440,7 @@ The two-guest `kubernetes-managed-warm-scheduled` test passed. The driver saved 
 
 `kubernetes-managed-warm-publication` passed with the direct evaluator and builder sharing one store and the receiver on the other guest, including a sender lock check using pinned Coreutils that hid only the publication until unlock (119.33 seconds for the script, 120.06 including cleanup).
 
-The two-guest `kubernetes-managed-warm-archive` test passed. The first publication gateway mounted the sender’s records read-only on `kube1`. After delivery and garbage collection on both stores, the driver stopped the delivery channels. Helm moved the gateway to `kube2` behind the same Service, without the sender volume. The replacement read the original issuance and acknowledgement through a separately authenticated {bpref "named-publication-archive"}[archive RPC] on `kube1` and checked retention with the local receiver on `kube2`.
+The two-guest `kubernetes-managed-warm-archive` test passed. The first publication gateway mounted the sender’s records read-only on `kube1`. After delivery and garbage collection on both stores, the driver stopped the delivery channels. Helm moved the gateway to `kube2` behind the same Service, without the sender volume. The replacement read the original issuance and acknowledgement through a separately authenticated {bpref "named-sender-delivery"}[archive RPC] on `kube1` and checked retention with the local receiver on `kube2`.
 
 A busy sender lock and a stopped archive each hid publication without a receiver call. With only the receiver stopped, the proxy recorded new archive response bytes and a receiver connection attempt. The build stayed successful throughout. Each recovery restored publication for the same receiving reference and closure. Replay preserved the original receipt and the single managed launch. One PostgreSQL writer served all three databases. The script took 146.40 seconds and cleanup finished at 147.00 seconds.
 
@@ -497,7 +497,7 @@ tag := "check-helm-managed-gateways-journal"
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-gateways-journal.x86_64-linux
 ```
 
-This six-guest variant is pending a guest run. It uses the {bpref "managed-publication-journal"}[publication journal] in the managed database and the PostgreSQL evaluator journal. The issuer reserves the original order before delivery. Even after delivery neither gateway may report a publication until the receiver confirms the pending entry. Both gateways get read access to the journal and a route to the receiver. Neither gets an archive route or a sender volume.
+This six-guest variant is pending a guest run. It uses the {bpref "named-sender-delivery"}[publication journal] in the managed database and the PostgreSQL evaluator journal. The issuer reserves the original order before delivery. Even after delivery neither gateway may report a publication until the receiver confirms the pending entry. Both gateways get read access to the journal and a route to the receiver. Neither gets an archive route or a sender volume.
 
 Power off the builder and sender on `kube1` after confirmation. Require the same database writer, quorum and evaluator route through the surviving ingress. Collect the receiving store again and replay through the Service and both original Pods. Check the original registration, released grants, single launch, exact confirmation and verified receiving closure. Stop the receiver and require fresh calls from both Pods to hide publication while retaining the successful result. Restart it against the same store and require the original publication to return.
 
@@ -650,7 +650,7 @@ The separate directory writer test passed. Allow 16 GiB of guest memory and four
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset-writer-loss.x86_64-linux
 ```
 
-CloudNativePG replicates the {bpref "postgres-executor-directory"}[executor directory]. Place both evaluator and worker pairs on the two standby hosts. Crash the writer host while A holds its first build. Compare the three enrolled routes directly on the old writer before loss and on the promoted writer after recovery. Require unchanged grants, launches and journals. Withhold B’s grant until explicit enrollment through the original writer Service, then finish the remaining steps through replay of all three tokens. The browser, SQLite registrations, named queue and grant ledger stay on `kube2`.
+CloudNativePG replicates the {bpref "direct-gateway-placement"}[executor directory]. Place both evaluator and worker pairs on the two standby hosts. Crash the writer host while A holds its first build. Compare the three enrolled routes directly on the old writer before loss and on the promoted writer after recovery. Require unchanged grants, launches and journals. Withhold B’s grant until explicit enrollment through the original writer Service, then finish the remaining steps through replay of all three tokens. The browser, SQLite registrations, named queue and grant ledger stay on `kube2`.
 
 # Comparing worker placement and cache traffic
 %%%
@@ -747,7 +747,7 @@ All three forms offer A then B. Switch publication profiles between jobs on one 
 
 Guests sign preinstalled Bash locally and discard private keys. Strip content-address assertions from private metadata copies for each derivation and text input. Require rejection without trust and acceptance with publisher key alone. Served content addresses may suffice independently.
 
-{bpref "named-staged-start"}[Staging] assumes stable stores, truthful metadata and trusted routes. Trust synchronous completion. Compare only while both workers answer. The {ref "worker-locality-checks"}[two-store check] also distinguishes equal path counts of unequal size.
+{bpref "named-authority-exchange"}[Staging] assumes stable stores, truthful metadata and trusted routes. Trust synchronous completion. Compare only while both workers answer. The {ref "worker-locality-checks"}[two-store check] also distinguishes equal path counts of unequal size.
 
 # Timing a fresh Pod per request
 %%%

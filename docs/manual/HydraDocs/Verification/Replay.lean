@@ -10,7 +10,7 @@ open Informal
 tag := "check-journal-replay"
 %%%
 
-`evaluator-journal` passed two scenarios on separate NixOS guests with a {bpref "grpc-evaluation-journal-page"}[native Lean client and server] and a {bpref "sqlite-evaluation-journal"}[SQLite journal].
+`evaluator-journal` passed two scenarios on separate NixOS guests with a {bpref "grpc-evaluation-journal-page"}[native Lean client and server] and a {bpref "durable-jobset-evaluator-adapter"}[SQLite journal].
 
 :::table +header
 * * Scenario
@@ -38,22 +38,22 @@ tag := "check-report-ranges"
 * * One oversized report or an empty sealed journal with oversized source metadata, page-only peer
   * `RESOURCE_EXHAUSTED`
 * * Valid diagnostic JSON above 4 MiB in SQLite (`EvaluatorReportChunks.lean`)
-  * A page-only peer returns `RESOURCE_EXHAUSTED`. Five {bpref "grpc-evaluation-report-chunks"}[range reads] restore exact bytes, ordinal, source and seal. Paging resumes at the next ordinal.
+  * A page-only peer returns `RESOURCE_EXHAUSTED`. Five {bpref "grpc-evaluation-journal-page"}[range reads] restore exact bytes, ordinal, source and seal. Paging resumes at the next ordinal.
 * * Seal a zero-report journal whose open page filled the 4 MiB frame.
-  * A peer serving report ranges alone returns `NOT_FOUND`. {bpref "grpc-evaluation-terminal-ranges"}[Terminal ranges] recover the original source and seal.
+  * A peer serving report ranges alone returns `NOT_FOUND`. {bpref "grpc-evaluation-journal-page"}[Terminal ranges] recover the original source and seal.
 * * Interrupt a 4 MiB outcome while a report remains unread.
-  * A fresh {bpref "grpc-evaluation-record-ranges"}[component read] restarts at source byte zero and recovers that row and seal. Sealing during a separate 4 MiB source read leaves the returned page open.
+  * A fresh {bpref "grpc-evaluation-journal-page"}[component read] restarts at source byte zero and recovers that row and seal. Sealing during a separate 4 MiB source read leaves the returned page open.
 :::
 
 The evaluator uses stored gzip and the controller Nix-pinned gzip. To prevent the observed pipe deadlock, the dependency patch uses Lean’s `IO.Process.binOutput` to drain stdout and stderr while writing input.
 
 * The pure session distinguishes complete empty reports from unfinished reads. It rejects repeated prefixes, empty nonprogressing suffixes and changed authorities or ordinals.
 * The gRPC client rejects changed source or length, a missing suffix and loss or alteration of an initial seal. A qualified report read retries an unavailable suffix once at the same byte offset. A fresh pull starts at zero. An initially open observation stays open if later ranges agree on a seal. Contradictory later counts fail the pull.
-* The {bpref "attributed-shard-first-page"}[shard reader] gets one job on an open page. The loopback worker serves the seal only after the callback runs. Omitting the operation from Start fails the journal precondition.
+* The {bpref "sqlite-static-shard-recovery"}[shard reader] gets one job on an open page. The loopback worker serves the seal only after the callback runs. Omitting the operation from Start fails the journal precondition.
 
-*Retention assumption.* A scripted peer splices two diagnostics with identical source, length and seal. The client accepts valid Iets bytes matching neither original. Reconstruction requires the authority to {bpref "retained-report-chunk-reconstruction"}[preserve each ordinal’s bytes].
+*Retention assumption.* A scripted peer splices two diagnostics with identical source, length and seal. The client accepts valid Iets bytes matching neither original. Reconstruction requires the authority to {bpref "qualified-acknowledged-range"}[preserve each ordinal’s bytes].
 
-The full `EvaluatorReportChunks.lean` source fixture passed with the pinned Lean interpreter and SQLite 3.54.1. It recovered a 16,777,267-byte diagnostic over 17 authorized ranges. The {bpref "replacement-report-prefix-comparison"}[replacement comparison] used two protected journals. After removing the predecessor database, it read the successor’s matching three-report prefix over h2c and left its extra report unread.
+The full `EvaluatorReportChunks.lean` source fixture passed with the pinned Lean interpreter and SQLite 3.54.1. It recovered a 16,777,267-byte diagnostic over 17 authorized ranges. The {bpref "qualified-acknowledged-range"}[replacement comparison] used two protected journals. After removing the predecessor database, it read the successor’s matching three-report prefix over h2c and left its extra report unread.
 
 # Drain a backlog after evaluator release
 %%%
@@ -88,12 +88,12 @@ Stock Nix independently evaluated the seven configured selectors, `ivm` on `x86_
 * * Local peer (`lean-laws`)
   * Client or server observation
 * * Read the HTTP/2 preface but withhold SETTINGS.
-  * The report client reaches its {bpref "grpc-evaluator-deadlines"}[deadline] and closes the socket.
+  * The report client reaches its {bpref "managed-start-recovery"}[deadline] and closes the socket.
 * * Record Start and delay the reply past timeout.
   * After reply release, exact retry on a fresh connection recovers the existing admission.
 * * `EvaluatorGrpcDeadline.lean` sends uncompressed `Start`, `StartAtAuthority` and `Prelaunch` replies in over 200 fragments each, awaiting a PING acknowledgement per fragment.
   * The client recovers the scripted existing admission and occupied prelaunch decision.
-* * Send two valid messages for distinct attempts to unary {bpref "legacy-start-trace"}[Start], then one on the same connection.
+* * Send two valid messages for distinct attempts to unary {bpref "managed-start-recovery"}[Start], then one on the same connection.
   * The server rejects the pair before any managed callback and invokes it once for the single request.
 * * Return conflicting admissions with successful RPC status.
   * The client rejects the pair. A single reply omits the binding and still requires evidence of the matching invocation.
@@ -103,17 +103,17 @@ These framing checks use no producer or persistent journal.
 
 # Checking journal identity
 
-`lean-laws` checks {bpref "journal-authority-binding"}[journal identity] at elaboration and runtime.
+`lean-laws` checks {bpref "durable-jobset-evaluator-adapter"}[journal identity] at elaboration and runtime.
 
 :::table +header
 * * Boundary
   * Check
 * * `JournalAuthorityTypes.lean`
-  * {bpref "authority-indexed-evaluator"}[Types] permit endpoint changes within one authority. They reject cross-authority readers, Start, Prelaunch, receipts and publication citations, and replacement through an ordinary endpoint. No database or network runs.
+  * {bpref "headless-named-evaluation-consumer"}[Types] permit endpoint changes within one authority. They reject cross-authority readers, Start, Prelaunch, receipts and publication citations, and replacement through an ordinary endpoint. No database or network runs.
 * * `JournalAuthority.lean`
   * An open handle rejects a different SQLite history at its path. After writer death with an uncommitted insert on disk, read-only repair refuses access until writable rollback. Page reads, chunks and reopening each recover the earlier commit.
 * * `EvaluationPrelaunch.py`
-  * {bpref "protected-evaluator-rpcs"}[Protected Start] leaves misdirected journals untouched.
+  * {bpref "headless-named-evaluation-consumer"}[Protected Start] leaves misdirected journals untouched.
 * * Two distinct journals share executable and profile. The alternate protected listener and an ordinary listener both produce successful terminals matching attempt and attributed source.
   * Neither rerouting nor disabling protection releases the blocked original’s charge.
 :::
@@ -130,14 +130,14 @@ An ordinary zero-report terminal can match cancellation byte for byte. In `Durab
 :::table +header
 * * Race or failure
   * Required observation
-* * First producer binding versus unused-attempt seal in {bpref "prelaunch-journals"}[SQLite and PostgreSQL]
+* * First producer binding versus unused-attempt seal in {bpref "headless-named-evaluation-consumer"}[SQLite and PostgreSQL]
   * Recover either winner across lost replies and restarts. Check rollback and conflicting bindings.
 * * PostgreSQL promotion with standby replay paused and winning replies discarded
   * Distinguish log receipt from application. Exclude the old journal role, stop the writer and verify replay through the protected position before promotion. Both decisions survive. Exclusion persists after restart.
-* * {bpref "prelaunch-dispatch"}[Headless scheduler] delays an authorized Start, installs a successor and loses the successful seal reply.
+* * {bpref "headless-named-evaluation-consumer"}[Headless scheduler] delays an authorized Start, installs a successor and loses the successful seal reply.
   * After evaluator restart recover the seal, release only the old grant and prevent delayed launch.
 * * `EvaluationPrelaunch.py` stops the listener after the seal commits and before the scheduler receives a reply.
-  * Use {bpref "retained-prelaunch-readback"}[retained receipt recovery] to release only the superseded hold before restarting the listener. Preserve the newer charge. An identical ordinary marker keeps its charge.
+  * Use {bpref "headless-named-evaluation-consumer"}[retained receipt recovery] to release only the superseded hold before restarting the listener. Preserve the newer charge. An identical ordinary marker keeps its charge.
 * * Scheduler creates the seal itself.
   * An identical ordinary marker and a successor sharing the old attempt each retain their charge. A winning Start launches once on the original listener and needs separate release evidence.
 :::
@@ -151,7 +151,7 @@ This test fences a shared database role and changes endpoints explicitly. It che
 `EvaluationRecovery.py` starts one charged headless grant, kills the listener after report commit and keeps the producer blocked. Restart and exact Start retry preserve the open prefix without relaunch.
 
 :::table +header
-* * Same-journal {bpref "evaluation-replacement-command"}[replacement] condition
+* * Same-journal {bpref "headless-named-evaluation-consumer"}[replacement] condition
   * Result
 * * Before begin, unreachable listener, changed predecessor or reused attempt, operation or token
   * Refuse replacement.

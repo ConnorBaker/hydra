@@ -35,8 +35,8 @@ The Lean {bpref "evaluation-reuse"}[citation model] distinguishes reuse of compa
 
 ## Reported, missing or unknown
 
-* *Positive.* Upstream Hydra [collects](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-evaluator/src/nix_eval_jobs.rs#L466-L489) before [ingestion](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-evaluator/src/ingest.rs). Pinned Iets can [register](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/jobs/instantiate.rs) and [emit](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/jobs/emit.rs) jobs early. Overwriting an admitted binding breaks the {bpref "report-lookup-stability"}[stability law] that supports early builds.
-* *Absent.* A [parser](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-evaluator/src/nix_eval_jobs.rs#L465-L482) may drop malformed records. An Iets chunk may miss another chunk’s ancestor failure. Even preserving jobs and coverage sets can {bpref "known-discovery-observation-stability"}[invalidate an earlier absence]. For partitioned discovery, absence requires {bpref "durable-shard-runtime-refinement"}[shard results] covering the original scope and effective context.
+* *Positive.* Upstream Hydra [collects](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-evaluator/src/nix_eval_jobs.rs#L466-L489) before [ingestion](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-evaluator/src/ingest.rs). Pinned Iets can [register](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/jobs/instantiate.rs) and [emit](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/jobs/emit.rs) jobs early. Overwriting an admitted binding breaks the {bpref "accepted-report-prefix"}[stability law] that supports early builds.
+* *Absent.* A [parser](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-evaluator/src/nix_eval_jobs.rs#L465-L482) may drop malformed records. An Iets chunk may miss another chunk’s ancestor failure. Even preserving jobs and coverage sets can {bpref "evaluation-reuse"}[invalidate an earlier absence]. For partitioned discovery, absence requires {bpref "durable-shard-runtime-refinement"}[shard results] covering the original scope and effective context.
 * *Historical.* After [repointing a build](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-evaluator/src/queries.rs#L318-L344), its current derivation can differ from the reported one. The {bpref "membership-history"}[history law] preserves the discovery.
 
 # Who can start or stop work?
@@ -46,7 +46,7 @@ The Lean {bpref "evaluation-reuse"}[citation model] distinguishes reuse of compa
 Upstream combines [graph admission](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/mod.rs#L2776-L2933) with [worker capacity](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/machine.rs#L788-L810). Lean separates three checks.
 
 * *Identity.* The {bpref "validated-placement-candidates"}[controller] derives the plan and call map from common offers. An unrelated map can dispatch the wrong generation.
-* *Feasibility.* Two pools can offer the last slot. The {bpref "live-first-grant-admission"}[grant authority] rechecks {bpref "authority-and-capacity"}[shared capacity]. The {bpref "scoped-capacity-composition"}[capacity law] combines disjoint loads against one baseline. {bpref "capacity-projection-counterexamples"}[Separate peaks] hide overlap or shared quotas.
+* *Feasibility.* Two pools can offer the last slot. The {bpref "durable-queue-admission"}[grant authority] rechecks {bpref "authority-and-capacity"}[shared capacity]. The {bpref "scoped-capacity-composition"}[capacity law] combines disjoint loads against one baseline. {bpref "capacity-projection-counterexamples"}[Separate peaks] hide overlap or shared quotas.
 * *Policy.* Planners can omit feasible work. Concurrent {bpref "configuration-edit-composition"}[configuration changes] may remove a worker while raising its limit. Specify delegated settings and whether omission deletes or preserves each one.
 
 ## Withdrawal and physical execution
@@ -70,14 +70,14 @@ Lean cancellation during polling signals readers to stop. The launcher fixture c
   * Necessary check
   * Counterexample
 * * Compatible outputs
-  * Fix one realization or establish the {bpref "independent-output-queries"}[exact criterion for independent queries].
+  * Fix one realization or establish the {bpref "dynamic-output-lookup"}[exact criterion for independent queries].
   * Independent reads can yield {bpref "mixed-output-counterexample"}[a pair no build produced]. Three realizations supplying different pairs cover every pair without covering the triple.
 * * Installable outputs
-  * Apply the {bpref "usable-root-adjunction"}[closure test] to the complete reference graph.
-  * Even {bpref "root-presence-insufficient"}[all roots can exist] while a dependency is missing.
+  * Apply the {bpref "reference-closure"}[closure test] to the complete reference graph.
+  * Even {bpref "reference-closure"}[all roots can exist] while a dependency is missing.
 * * Simultaneous availability
-  * The {bpref "reference-closure-union"}[union law] fixes one receiving observation.
-  * Losing one output before acquiring another defeats {bpref "named-output-set-transfer"}[joint availability] despite two positive replies.
+  * The {bpref "reference-closure"}[union law] fixes one receiving observation.
+  * Losing one output before acquiring another defeats {bpref "retained-selection-transfer"}[joint availability] despite two positive replies.
 :::
 
 For [generated derivations](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/crates/db/src/connection/resolve.rs), {bpref "compose-output-lookups"}[dependent lookup] follows answers within the same witness. Interpreting Nix reports remains a {bpref "nix-realization-refinement"}[provider obligation].
@@ -106,8 +106,8 @@ Replica login requires recovery of the upstream [web session](https://github.com
 
 # Which checks compose?
 
-* *Evidence.* The {bpref "applicative-evidence-composition"}[applicative law] combines fixed demands in one context. Use {bpref "compose-finite-evidence"}[bind] for dependent demands. Requiring every natural-number fact is monotone without finite support. The {bpref "finite-support-characterization"}[continuity criterion] characterizes finite support.
-* *Order.* Mathlib’s `List.traverse_append` preserves order. Swapping failures may change the first `Except` diagnostic. Successive {bpref "report-action-trace-composition"}[delivery histories] compose through the intermediate state, including early markers. {bpref "compatible-report-reordering"}[Reordering] requires compatibility. Offer order affects a {bpref "placement-feasibility-composition"}[greedy plan]. A {bpref "stale-placement-race"}[last-slot race] requires revalidation.
+* *Evidence.* The {bpref "applicative-evidence-composition"}[applicative law] combines fixed demands in one context. Use {bpref "finite-support-characterization"}[bind] for dependent demands. Requiring every natural-number fact is monotone without finite support. The {bpref "finite-support-characterization"}[continuity criterion] characterizes finite support.
+* *Order.* Mathlib’s `List.traverse_append` preserves order. Swapping failures may change the first `Except` diagnostic. Successive {bpref "report-inbox-exact-retention"}[delivery histories] compose through the intermediate state, including early markers. {bpref "report-inbox-exact-retention"}[Reordering] requires compatibility. Offer order affects a {bpref "placement-feasibility"}[greedy plan]. A {bpref "snapshot-placement-validation"}[last-slot race] requires revalidation.
 * *Progress.* Deadlock after a request can preserve {bpref "trace-equivalence-allows-deadlock"}[finite traces] because successful exchanges share that prefix. Beyond {ref "protocols"}[projections], progress requires a {bpref "causal-policy"}[policy] covering maximal executions under explicit fairness and failure assumptions.
 
 # Package boundaries under substitution
@@ -120,7 +120,7 @@ Read the operation and its callers before moving a dependency. Import counts loc
 * * The evaluator
   * Keep attributed jobs, diagnostics, and coverage comparable. Jobset consumers need those observations. Iets process management and shard ownership rules belong with that provider.
 * * The planner
-  * Planners may choose different feasible offers. Validate the plan and recover grant calls from the same snapshot. The {bpref "live-first-grant-admission"}[caller] checks eligibility. The authority checks capacity and the expected assignment at reservation. Replays must preserve existing grants.
+  * Planners may choose different feasible offers. Validate the plan and recover grant calls from the same snapshot. The {bpref "durable-queue-admission"}[caller] checks eligibility. The authority checks capacity and the expected assignment at reservation. Replays must preserve existing grants.
 * * The completion authority
   * Preserve the exact winning assignment and receipt across restart. Keep reservation and discovery ports above the PostgreSQL and SQLite adapters. Provider-specific proofs state the writer and transaction assumptions.
 * * The destination

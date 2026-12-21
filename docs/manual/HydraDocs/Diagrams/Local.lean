@@ -16,13 +16,13 @@ def diagram : Flow.Graph :=
     (fun
       | .site => ⟨"Perl UI · 3002", "jobset-web-gateway", 548, 32, 156⟩
       | .gateway => ⟨"Lean gateway · 8091", "web-named-queue", 300, 32, 196⟩
-      | .queue => ⟨"Registry and ledger", "sqlite-named-capacity-ledger", 325, 132, 220⟩
+      | .queue => ⟨"Registry and ledger", "postgres-named-capacity-ledger", 325, 132, 220⟩
       | .evaluations => ⟨"Evaluation loop", "headless-named-evaluation-consumer", 125, 232, 166⟩
       | .reconcile => ⟨"Reconcile + plan", "durable-queue-admission", 325, 232, 176⟩
       | .realizations => ⟨"Build loop", "headless-named-realization-consumer", 525, 232, 166⟩
-      | .evaluator => ⟨"Evaluator · 50062", "grpc-evaluation-start", 125, 332, 182⟩
+      | .evaluator => ⟨"Evaluator · 50062", "managed-start-recovery", 125, 332, 182⟩
       | .worker => ⟨"Worker · 50072", "grpc-worker-control", 525, 332, 182⟩
-      | .journal => ⟨"evaluator.sqlite", "sqlite-evaluation-journal", 125, 432, 176⟩
+      | .journal => ⟨"evaluator.sqlite", "durable-jobset-evaluator-adapter", 125, 432, 176⟩
       | .store => ⟨"Nix daemon and store", "nix-realization-agent", 383, 432, 218⟩)
     (fun
       | .submit => (.site, .gateway, ⟨"HTTP", 434, 32, .left, .right, [], 0, 0⟩)

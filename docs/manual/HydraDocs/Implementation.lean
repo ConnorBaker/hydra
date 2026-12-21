@@ -27,7 +27,7 @@ The default {ref "local-hydra-deployment"}[`hydra` app] can start several roles 
   * Exchange and implementation
   * Flake app or host
 * * {bpref "jobset-service-interface"}[Jobsets]
-  * {ref "jobset-gateway-protocol"}[Triggers and history] through the {bpref "direct-jobset-profile"}[direct] or {bpref "jobset-web-gateway"}[general gateway]
+  * {ref "jobset-gateway-protocol"}[Triggers and history] through the {bpref "http-gateway-dispatch"}[direct] or {bpref "jobset-web-gateway"}[general gateway]
   * {ref "local-hydra-deployment"}[`hydra-local-direct` or `hydra-local-web`]
 * * {bpref "scoped-jobset-registration"}[Invocation]
   * {bpref "native-trigger-registry"}[Registry listener] and {bpref "protected-registration-read"}[retry]
@@ -63,11 +63,11 @@ The default {ref "local-hydra-deployment"}[`hydra` app] can start several roles 
   * {ref "receipt-handoff"}[Receipt exchange] for a {ref "named-result-handoff"}[named result]
   * {ref "named-delivery-deployment"}[Receiver for one retained output]
 * * {ref "delivery-interfaces"}[Notifications]
-  * {bpref "notification-reconciliation-runner"}[Reconciliation] with {bpref "sqlite-notification-journal"}[SQLite inboxes]
+  * {bpref "build-decision-notification-projection"}[Reconciliation] with {bpref "build-decision-notification-projection"}[SQLite inboxes]
   * {ref "lean-web-deployment"}[`hydra-web`] with {bpref "build-decision-notification-projection"}[unscheduled SQLite jobsets]
 :::
 
-An {bpref "notification-inbox-replay"}[inbox receipt] confirms admission only. The {ref "transport-implementations"}[transport catalog] separates service calls from {ref "transport-artifacts"}[artifact transfers].
+An {bpref "notification-subscriber-recovery"}[inbox receipt] confirms admission only. The {ref "transport-implementations"}[transport catalog] separates service calls from {ref "transport-artifacts"}[artifact transfers].
 
 To change the available workers, the {ref "warm-worker-deployment"}[pool controller] uses a separate {ref "worker-scaling-protocol"}[activation protocol] through {ref "pool-scaling-adapters"}[provider adapters].
 

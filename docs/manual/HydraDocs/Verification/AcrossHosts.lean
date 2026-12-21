@@ -16,7 +16,7 @@ tag := "scheduled-web-checks"
 
 `scheduled-jobset` submits the Perl form via `curl`. One KVM guest hosts the gateway, scheduler, SQLite authority and managed Nix worker. The other runs managed `iets` after admission. A blocked sibling holds discovery open.
 
-The {bpref "producer-derivation-publication"}[producer] publishes the selected derivation closure after its first report. In the base and shared-slot cases, check each signed path and producer verification before HTTP exposure. Each preinstalled shell is trusted. Only the worker imports into its cold store.
+The {bpref "producer-publication-before-append"}[producer] publishes the selected derivation closure after its first report. In the base and shared-slot cases, check each signed path and producer verification before HTTP exposure. Each preinstalled shell is trusted. Only the worker imports into its cold store.
 
 :::table +header
 * * Scenario
@@ -90,7 +90,7 @@ In each trial evaluation operation 17 and build operation 29 succeeded and relea
 
 1. Withhold the signing key. The first report commits despite an unconfirmed export in the log. After API restart, HTTP 404 leaves both grants charged and the build launch unused.
 2. Restore the key. Each invalid `--repair-publication` request leaves no `.narinfo` entries. Cases cover wrong authority, missing ordinal, changed operation token and unprotected configuration.
-3. Enable `repairPublicationOnStartup` and restart the API. The {bpref "producer-publication-sweep"}[scan] must verify and populate the cache without changing the journal, citation, grants or charges. No build starts.
+3. Enable `repairPublicationOnStartup` and restart the API. The {bpref "producer-publication-before-append"}[scan] must verify and populate the cache without changing the journal, citation, grants or charges. No build starts.
 4. Verify the warm export on two exact manual retries. The worker imports and builds before discovery closes.
 
 Requires explicit restart and surviving origin, journal and key. Periodic repair and evaluator host loss remain open.
@@ -109,7 +109,7 @@ Requires explicit restart and surviving origin, journal and key. Periodic repair
 * * Ordinary native worker
   * Revisit the pending intent before the seal. One launch succeeds. Without whole-attempt quiescence evidence the retired claim stays charged after the seal.
 * * Trusted claimant 19
-  * Neither reported nor worker path while pending. After success the {bpref "scheduled-worker-result"}[worker path] appears before the seal and after settlement.
+  * Neither reported nor worker path while pending. After success the {bpref "scheduled-evaluator-selection"}[worker path] appears before the seal and after settlement.
 * * Output deletion
   * The cached observation survives.
 * * Disabled route, claimant 18 only, stopped worker or restart without cache
@@ -160,7 +160,7 @@ These fixtures cover neither separate builder transfer nor general evaluator equ
 In `scheduled-evaluator-comparison` a third guest adds a fresh comment to each revision and creates an importing expression. The origin store supplies the reference path, NAR hash and size independently of HTTP. Tools, paths and placement are fixed.
 
 :::table +header
-* * {bpref "evaluator-input-staging"}[Input staging]
+* * {bpref "durable-jobset-evaluator-adapter"}[Input staging]
   * Required observation on each provider
 * * Expected size increased by one byte
   * Root check fails. Both paths remain absent.
@@ -243,7 +243,7 @@ Both names select `dev`. The two segments `early`, `job` use floating content ad
 * * Field
   * Evidence
 * * `reportedPath`
-  * {bpref "scheduled-report-path"}[Admitted report], successful build and exactly one matching absolute output path. Null while pending and for floating outputs even after retention.
+  * {bpref "scheduled-evaluator-selection"}[Admitted report], successful build and exactly one matching absolute output path. Null while pending and for floating outputs even after retention.
 * * `outputPath`
   * Observed worker `dev`, including the floating result. No `resultWorkers` in the shared-slot case. Other variants query local claimant 19. One second covers optional calls per detail request, excluding database and page latency.
 * * `publication`
@@ -326,7 +326,7 @@ Each controller recovers its own disk. Switching a live journal, surviving a tor
 
 ### Protection and independent comparison
 
-Set `managedNix.retentionDirectory` to an absolute path for {bpref "named-output-handover"}[output protection]. Disable `keep-derivations` and `keep-outputs`.
+Set `managedNix.retentionDirectory` to an absolute path for {bpref "nix-retention-registry"}[output protection]. Disable `keep-derivations` and `keep-outputs`.
 
 :::table +header
 * * Check
@@ -369,11 +369,11 @@ In each comparison shut down each provider’s evaluator before receiver startup
   * Collection removes an unrooted control. Before retry, verify offline against worker and direct builds by path, NAR hash, size and references. Derivations and unselected outputs stay absent.
 :::
 
-The {bpref "named-receipt-recovery"}[operator] runs `--receive-named` outside the browser workflow. The {ref "scheduled-niks3-checks"}[first niks3 selection] instead uses gRPC coordination and Nix cache retrieval.
+The {bpref "nix-retention-registry"}[operator] runs `--receive-named` outside the browser workflow. The {ref "scheduled-niks3-checks"}[first niks3 selection] instead uses gRPC coordination and Nix cache retrieval.
 
 * `--observe-received` rejects swapped destination references and altered prerequisite sizes.
-* `--recheck-received` compares the {bpref "saved-receipt-recheck"}[saved report] with original worker evidence. Reject a sibling report or changed prerequisite size even with the correct reference.
-* On valid input both return the same receiving reference with a changed tag. Removing one receiving root preserves verifiable bytes. Both must refuse active retention without restoring the link or changing the binding. {bpref "named-receipt-transfer"}[Receiving evidence] concerns the current observation. Tags alone cannot authenticate earlier reports.
+* `--recheck-received` compares the {bpref "named-sender-delivery"}[saved report] with original worker evidence. Reject a sibling report or changed prerequisite size even with the correct reference.
+* On valid input both return the same receiving reference with a changed tag. Removing one receiving root preserves verifiable bytes. Both must refuse active retention without restoring the link or changing the binding. {bpref "retained-selection-transfer"}[Receiving evidence] concerns the current observation. Tags alone cannot authenticate earlier reports.
 * After this root loss, collect again offline. The selected output and its private input disappear. Both commands must still refuse active retention. Verify the sibling’s closure including the shared prerequisite and both later selections before rechecking their saved reports.
 
 ## Publishing selected outputs through niks3
@@ -432,16 +432,16 @@ Expand the inventory to include the original order and a copy with a wrong assig
 
 The timer reports the supplied inventory. Discovery of all orders and current availability after a saved confirmation require separate evidence.
 
-*Historical receiving observation.* The second controller uses the {bpref "named-publication-index-read"}[protected ACKs] from this timer scenario. The fixture deliberately restores a pending ACK to test recovery. Production deployments must preserve the first confirmation against rollback.
+*Historical receiving observation.* The second controller uses the {bpref "named-sender-delivery"}[protected ACKs] from this timer scenario. The fixture deliberately restores a pending ACK to test recovery. Production deployments must preserve the first confirmation against rollback.
 
 Keep the second evaluator guest available with its evaluator and cache services stopped during issuance. Reopen the evaluator on its original journal. Keep the original managed worker through collection and check that its service invocation stays the same. Configure the gateway with both first-run ACKs and only the first selection’s trusted listener. Use the original epoch and invocation to check the historical JSON and HTML.
 
 * With only the sibling confirmed, both paths remain worker observations. The sibling’s listener serves a different order.
-* After the timer confirms the selected order, require {bpref "named-publication-read"}[current retention] only for its output. The other job has the same dotted spelling.
+* After the timer confirms the selected order, require {bpref "named-sender-delivery"}[current retention] only for its output. The other job has the same dotted spelling.
 * Stop both listeners. Both worker results must remain visible without a receiving claim. The latest run and the recorded grants, launches, reports and build log must remain unchanged.
 * Stop the worker. Both the latest and original runs must still succeed with their evaluator literals, without worker paths or publication.
 * Start a new invocation of the same managed worker service against its original SQLite ledger. Leave both listeners down and direct retained observations disabled. Require both historical worker paths to return without publication.
-* Reopen only the first receiver with its original order and trust key. Require the {bpref "scheduled-publication-observation"}[historical display] to regain exactly the first receiving claim. Compare both ACKs, their protected associations, the receiver record and the worker and gateway configurations before and after recovery. The publisher must still have exactly two calls.
+* Reopen only the first receiver with its original order and trust key. Require the {bpref "managed-warm-scheduled-publication"}[historical display] to regain exactly the first receiving claim. Compare both ACKs, their protected associations, the receiver record and the worker and gateway configurations before and after recovery. The publisher must still have exactly two calls.
 
 *Both revisions through Perl.* The Niks3 VM passed with the cold-store activity checks enabled. Capture the responses consumed by the mounted Perl client. For each revision require the form token to reach the gateway twice, with a durable acceptance followed by replay of the same run ID. The first browser redirect is dropped after registration. The replacement gateway must recover it from the original history.
 
@@ -449,7 +449,7 @@ After worker replacement, follow the same segmented job on both runs. Compare th
 
 On the first run, replace only the report in a separate ACK copy with the Iets receiver’s genuine confirmation for the same job, output and closure under a different trigger and ledger. Require the read-only sender check to reject the receiving reference. Both worker results must remain visible without publication. Restore the original confirmation and require publication again on the same live route. Compare the launch logs, grants, attempts, reports and publisher count across these reads. The two histories are independent and the fixture makes no simultaneous observation across revisions.
 
-Previously, a replacement reported neither worker result despite successful evaluation and retained artifacts. Its sweep visited unsettled bindings and observation required a local entry. The {bpref "managed-retired-observation"}[managed fallback] now checks a scoped winner and protected quiescence evidence after a cache miss. That evidence records past work. Only the separate receiver check can restore a receiving claim.
+Previously, a replacement reported neither worker result despite successful evaluation and retained artifacts. Its sweep visited unsettled bindings and observation required a local entry. The {bpref "worker-cache-start"}[managed fallback] now checks a scoped winner and protected quiescence evidence after a cache miss. That evidence records past work. Only the separate receiver check can restore a receiving claim.
 
 ## Compare direct delivery with the same four cached selections
 %%%
@@ -466,7 +466,7 @@ Stop both channel processes and the import daemon. After shutting down the contr
 
 This VM passed in 392.32 seconds on x86-64 Linux. The four selected output paths, NAR identities and references agreed across the two receivers. The `delivery-channel` and `delivery-routes` checks also passed. Continuous availability across authority loss remains a separate obligation.
 
-In a subsequent run with family retention enabled, `scheduled-jobset-comparison-delivery` passed on x86-64 Linux in 600.76 seconds. From 597.57 to 599.57 seconds the `nix-eval-jobs` receiver exercised the packaged {bpref "named-family-command"}[family command] after sender shutdown. It refused a different key, an acknowledgment paired with another job’s issuance and a selection mixing both jobs. The approved policy retained only the sibling job’s selected `dev` output. After the driver unlinked the original member root and ran garbage collection, the family root alone protected that output. The old member check failed. A fresh worker process reported `existing` and returned the same family reference, root and closure with a new observation tag.
+In a subsequent run with family retention enabled, `scheduled-jobset-comparison-delivery` passed on x86-64 Linux in 600.76 seconds. From 597.57 to 599.57 seconds the `nix-eval-jobs` receiver exercised the packaged {bpref "retained-selection-transfer"}[family command] after sender shutdown. It refused a different key, an acknowledgment paired with another job’s issuance and a selection mixing both jobs. The approved policy retained only the sibling job’s selected `dev` output. After the driver unlinked the original member root and ran garbage collection, the family root alone protected that output. The old member check failed. A fresh worker process reported `existing` and returned the same family reference, root and closure with a new observation tag.
 
 ## Which headless request published the selected output?
 
@@ -486,8 +486,8 @@ After the worker, authority listener, planner and cache stopped, restarted ingre
 
 ## Checking the delivery adapter in isolation
 
-* `lean-tests/gateways/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-delivery-worker-read"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention. With a synthetic citation and two grants for one closure, recovery must reject a changed invocation and fail once the original hold ends.
-* `lean-tests/gateways/NamedDeliveryGrpc.lean` in `lean-laws` needs no listener or store. With artifact and nonce fixed, the {bpref "named-delivery-echo"}[decoder] rejects an old confirmation after reassignment. Oversized replies fail after simulated installation. A fresh probe succeeds without publication and a read pinned to the recovered reference gives a fresh observation.
+* `lean-tests/gateways/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-sender-delivery"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention. With a synthetic citation and two grants for one closure, recovery must reject a changed invocation and fail once the original hold ends.
+* `lean-tests/gateways/NamedDeliveryGrpc.lean` in `lean-laws` needs no listener or store. With artifact and nonce fixed, the {bpref "named-sender-delivery"}[decoder] rejects an old confirmation after reassignment. Oversized replies fail after simulated installation. A fresh probe succeeds without publication and a read pinned to the recovered reference gives a fresh observation.
 
 For regeneration, build `protocGenLean4Grpc` from pinned `lean-grpc`. Set `PROTOC` to the Nix-provided protobuf compiler and run `bash packages/control/delivery/implementations/grpc/HydraDeliveryRpc/NamedDelivery/regenerate.sh` from the repository root. The script adapts the final namespace terminator to Lean.
 
@@ -520,9 +520,9 @@ All eight VM cases passed. The SQLite driver checked the exact five checkpoint e
 ## Recover a partial inventory
 
 * `iets-inventory-journal` runs the patched collector unsplit and on both slices. Opt-in output adds one inventory per observed branch while preserving job and diagnostic rows.
-* {bpref "iets-live-inventory-capture"}[Direct Lean capture] checks SQLite visibility before terminal append. Replay preserves bytes, ordinals, Unicode names and partition ownership. Changed command or authority conflicts. Row exhaustion leaves the prefix open.
-* {bpref "iets-mixed-profile-admission"}[Mixed evaluator] loses the first Start reply. Retry after the leading inventory settles the original SQLite grant with both physical rows ordered. Foreign operations and managed terminal envelopes leave the charge held.
-* Reopening the controller against the {bpref "iets-mixed-inventory-journal"}[same journal] preserves the positive ordinal and refuses closure on contradictory inventory. This driver check needs neither VM nor Nix daemon.
+* {bpref "iets-partition-report-tree"}[Direct Lean capture] checks SQLite visibility before terminal append. Replay preserves bytes, ordinals, Unicode names and partition ownership. Changed command or authority conflicts. Row exhaustion leaves the prefix open.
+* {bpref "iets-partition-report-tree"}[Mixed evaluator] loses the first Start reply. Retry after the leading inventory settles the original SQLite grant with both physical rows ordered. Foreign operations and managed terminal envelopes leave the charge held.
+* Reopening the controller against the {bpref "iets-partition-report-tree"}[same journal] preserves the positive ordinal and refuses closure on contradictory inventory. This driver check needs neither VM nor Nix daemon.
 * Mock readers skip idle wait on stop during an empty page. Coordinator cancellation covers running and queued readers. Queued readers never start. Remote authority and in-flight deadlines remain separate.
 
 ## Resume the gateway at a new listener
@@ -542,14 +542,14 @@ All eight VM cases passed. The SQLite driver checked the exact five checkpoint e
 
 Both `sharded-jobset-gateway` and `sharded-inventory-gateway` change ports during an open parent. An empty replacement journal with the exact profile records zero attempts as the peer settles. A second replacement has a copy of every report and the same attempt and terminal count. Change one operation byte in its source. After observing reads of the changed journal, check that the historical HTTP run is pending, the left scope remains open and the parent has no seal. The first successful build keeps its output path. Reattaching the original SQLite journal preserves the original registration bytes, realization key and canonical report and seals without relaunch. Mixed mode retains a shared evaluator grant. Fresh triggers use the new route.
 
-A separate run in `sharded-jobset-gateway` leaves the original left journal offline. With ordinary unreserved evaluation and the right scope settled, use {bpref "web-shard-replacement"}[explicit reassignment] to replace the left authority at epoch one. The new protected journal must finish attempt three under the original invocation, operation, profile and artifact origin. Check the second assignment epoch and the exact source of that attempt. Stop both evaluators and reopen the gateway. The historical run still succeeds. Replaying the trigger preserves the first realization key, report bytes and worker path. This test depends on the surviving gateway registry and origin store.
+A separate run in `sharded-jobset-gateway` leaves the original left journal offline. With ordinary unreserved evaluation and the right scope settled, use {bpref "web-shard-orchestration"}[explicit reassignment] to replace the left authority at epoch one. The new protected journal must finish attempt three under the original invocation, operation, profile and artifact origin. Check the second assignment epoch and the exact source of that attempt. Stop both evaluators and reopen the gateway. The historical run still succeeds. Replaying the trigger preserves the first realization key, report bytes and worker path. This test depends on the surviving gateway registry and origin store.
 
 * Independent Lean processes and SQLite connections recover the exact shard frontier. Race two claims. Replacement during certificate verification fences old settlement.
 * Kill the SQLite writer immediately before commit with the early intent already registered. A concurrent reader and reopened process see the original obligation and early realization key. Exact retry installs both successors and receipt together.
 
 ## Replace one producer without accepting a late report
 
-The {bpref "numbered-iets-replacement"}[numbered replacement] check uses separate Lean processes and SQLite producer journals.
+The {bpref "sqlite-static-shard-recovery"}[numbered replacement] check uses separate Lean processes and SQLite producer journals.
 
 * Reassignment after verification blocks admission of the old report. A compatible successor preserves the first realization key and origin. Returning to the original worker requires a third distinct journal attempt.
 * The old journal still accepts appends. Its reservation stays charged through parent seal. While both slots remain occupied a third reservation fails. With all evaluator routes unavailable the controller recovers the seal and first report receipt.

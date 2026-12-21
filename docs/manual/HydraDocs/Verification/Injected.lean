@@ -15,7 +15,7 @@ The fixtures vary one or more dependencies. {ref "check-registry-fork"}[Registry
 :::table +header
 * * Fixture
   * Required observation
-* * {bpref "controller-with-evaluator"}[Controller] with alternate typed evaluator
+* * {bpref "single-job-controller"}[Controller] with alternate typed evaluator
   * Accepted work starts before finish. Duplicate dispatch is suppressed. Reports and diagnostics survive late failure. Evaluation and work outcomes remain distinct.
 * * `lean-tests/gateways/DurableEvaluator.lean` with SQLite trigger and typed {bpref "durable-jobset-evaluator-adapter"}[provider]
   * Register realization before seal. Equal logical reports and unselected reports add nothing. Late failure preserves the first request. Reopen registry and session to recover its exact key without producer restart. A different source binding cannot supply status.
@@ -28,16 +28,16 @@ The fixtures vary one or more dependencies. {ref "check-registry-fork"}[Registry
 tag := "check-registry-fork"
 %%%
 
-In `lean-laws`, `lean-tests/gateways/RealizationHandoff.lean` tests {bpref "realization-registration-recovery"}[registration recovery]. Losing a wakeup and registration reply preserves citation and generation. Model realization succeeds before evaluation closes and survives its failure.
+In `lean-laws`, `lean-tests/gateways/RealizationHandoff.lean` tests {bpref "named-report-checkpoint"}[registration recovery]. Losing a wakeup and registration reply preserves citation and generation. Model realization succeeds before evaluation closes and survives its failure.
 
 `RealizationRegistryRecovery.lean` runs one ordered registration history against SQLite and PostgreSQL with the same Lean model as an oracle. Drop a reply after the first commit and register the next citation. After PostgreSQL restarts immediately and SQLite reopens in a fresh process, require the exact inventory before replay. Exact retries preserve both keys, changed ordinals or evidence conflict, and exhaustion refuses fresh origins.
 
 `lean-tests/control/ReportMaterialization.lean` recovers exact keys after reply loss, notifies dispatch and advances the cursor once. Earlier receipts remain notified when a contradiction moves across a page boundary. Both page sizes reject accounting. Later reports may reorder output entries. Changing a path or replacing a retained record at its ordinal fails. The materializer also accepts a typed journal without Iets records.
 
-* {bpref "ordered-runtime-lost-reply"}[Interrupted selection]. Interrupt row zero's second selection immediately before or after in-memory commit. Both runs return the same error, only the `out` receipt and the original checkpoint. Neither reaches selection three or the contradictory next row.
-* {bpref "ordered-runtime-resumed"}[Resumption]. With fresh allocation disabled both replay `out`. Only the committed case replays `debug`. The retry theorem relates a successful step to the interrupted prefix given repeated rows and preserved registry bindings.
+* {bpref "ordered-runtime-retry"}[Interrupted selection]. Interrupt row zero's second selection immediately before or after in-memory commit. Both runs return the same error, only the `out` receipt and the original checkpoint. Neither reaches selection three or the contradictory next row.
+* {bpref "ordered-runtime-retry"}[Resumption]. With fresh allocation disabled both replay `out`. Only the committed case replays `debug`. The retry theorem relates a successful step to the interrupted prefix given repeated rows and preserved registry bindings.
 
-`RegistryFork.lean` tests the history premise of {bpref "ordered-runtime-hidden-receipt"}[lost receipt recovery]. Snapshot SQLite after two `out` receipts at request 3. Commit `debug` at 4 and drop its reply. Before each retry, `Inventory.confirm` looks for `debug` at 4, generation 0.
+`RegistryFork.lean` tests the history premise of {bpref "ordered-runtime-retry"}[lost receipt recovery]. Snapshot SQLite after two `out` receipts at request 3. Commit `debug` at 4 and drop its reply. Before each retry, `Inventory.confirm` looks for `debug` at 4, generation 0.
 
 :::table +header
 * * History
@@ -54,9 +54,9 @@ In `lean-laws`, `lean-tests/gateways/RealizationHandoff.lean` tests {bpref "real
   * `debug` at 5
 :::
 
-The {bpref "ordered-runtime-inventory"}[continuity check] detects rollback and divergence against committed inventory before retry, even with equal high-water marks of 4 in the divergent case. Comparing committed and final inventories alone misses rollback. At the last `UInt64` key, one binding succeeds, a duplicate row fails and a different intent exhausts allocation.
+The {bpref "ordered-runtime-retry"}[continuity check] detects rollback and divergence against committed inventory before retry, even with equal high-water marks of 4 in the divergent case. Comparing committed and final inventories alone misses rollback. At the last `UInt64` key, one binding succeeds, a duplicate row fails and a different intent exhausts allocation.
 
-The {bpref "ordered-runtime-page"}[page check] in `ReportMaterialization.lean` selects one output twice at cursor 1. Interrupting page notification after both receipt callbacks returns checkpoint 1.
+The {bpref "ordered-runtime-retry"}[page check] in `ReportMaterialization.lean` selects one output twice at cursor 1. Interrupting page notification after both receipt callbacks returns checkpoint 1.
 
 * Original registry. {bpref "ordered-runtime-retry"}[Retry] delivers the same intent and key twice more without allocation.
 * Empty replacements. One allocates a different key, one reuses the number. Allocation cursor and stored bindings distinguish the histories.
@@ -66,9 +66,9 @@ The {bpref "ordered-runtime-page"}[page check] in `ReportMaterialization.lean` s
 
 * Evidenced completion. Drop the reply after committing a success reference in pinned SQLite. An independent process recovers exact bytes. Competing evidence and replacement races must yield legal decisions.
 * Live admission. Separate work classes share one slot pool. Recover an uncertain grant, recheck capacity after a competitor takes the last slot and retry the exact prepared operation.
-* {bpref "retained-publication-runner"}[Retained publication]. Lost preparation and completion replies reopen the original binding without repeating work. A private Nix store tests transitive GC protection, release, late root installation and stale-reference rejection after registry replacement. Each authority keeps fixed store and trust settings.
+* {bpref "recoverable-generation-runner"}[Retained publication]. Lost preparation and completion replies reopen the original binding without repeating work. A private Nix store tests transitive GC protection, release, late root installation and stale-reference rejection after registry replacement. Each authority keeps fixed store and trust settings.
 
-Two Lean processes test the {bpref "gateway-retained-publication"}[gateway adapter] with injected checked reports, pinned SQLite and separate private Nix stores.
+Two Lean processes test the {bpref "web-native-worker-realization"}[gateway adapter] with injected checked reports, pinned SQLite and separate private Nix stores.
 
 :::table +header
 * * Policy or interface
@@ -83,7 +83,7 @@ Two Lean processes test the {bpref "gateway-retained-publication"}[gateway adapt
   * Show success, exact path and verified retention. Unlink indirect root while bytes remain readable. Keep historical success and named destination, hide path and report unconfirmed retention.
 :::
 
-`gateway-publication.t` checks the Perl template. A {bpref "direct-output-observation"}[recorded path] can outlive the output. The template names the destination separately from the worker and keeps the {bpref "retained-output-path"}[retention check] separate from diagnostics. The page does not test the reader’s access to the files or establish a {bpref "captured-display-reads"}[joint observation] across outputs.
+`gateway-publication.t` checks the Perl template. A {bpref "native-http-historical-publication"}[recorded path] can outlive the output. The template names the destination separately from the worker and keeps the {bpref "native-http-historical-publication"}[retention check] separate from diagnostics. The page does not test the reader’s access to the files or establish a {bpref "native-http-historical-publication"}[joint observation] across outputs.
 
 ## Retain a published output after gateway replacement
 %%%
@@ -94,7 +94,7 @@ tag := "retained-publication-check"
 nix build -L --no-link .#checks.x86_64-linux.lean-laws.tests.retained-publication
 ```
 
-This Linux check runs the same `NativeWorkerGateway.py --published` cases as `lean-laws`. Both exercise the {bpref "web-dynamic-worker-realization"}[native worker route] with the packaged gateway, evaluator and worker, local SQLite and private Nix stores. The {ref "native-joint-history-check"}[two-output case] checks both paths together at one receiver.
+This Linux check runs the same `NativeWorkerGateway.py --published` cases as `lean-laws`. Both exercise the {bpref "web-native-worker-realization"}[native worker route] with the packaged gateway, evaluator and worker, local SQLite and private Nix stores. The {ref "native-joint-history-check"}[two-output case] checks both paths together at one receiver.
 
 The single-output case submits one job at a time with one evaluator slot and gates the synthetic producer after one report. At producer entry and immediately before each Nix build, the scripts record the sole pending grant holding a slot. The worker grant must also have a claimed launch. Compare those records with the registered operation, journal source, report, selected derivation and output, terminal receipt and original grant. Check that each evaluator slot is released. These samples rely on serialized submissions.
 
@@ -107,9 +107,9 @@ The single-output case submits one job at a time with one evaluator slot and gat
 
 # Change retention authorities and routes
 
-* {bpref "sqlite-retention-authority"}[Managed retention]. Attempt retirement before and after grant replacement, race hold admission against retirement and reopen a durable hold. Delayed completion, confirmation and hold cannot cross the fence.
-* {bpref "managed-nix-publication"}[Private Nix store]. Lose staging reply before root installation and replay preparation. Active hold and independent root protect against collection. Recover lost release reply, release separate root and observe collection. Historical success retains the original reference.
-* Route authorities. Compare every reply and an independent reader's snapshot against the Lean ledger for {bpref "sqlite-promotion-route"}[SQLite] and {bpref "postgres-route-authority"}[PostgreSQL] over 18 generated histories of 20 commands each. Vary epoch and watermark sizes and reuse writer addresses across epochs.
+* {bpref "nix-retention-registry"}[Managed retention]. Attempt retirement before and after grant replacement, race hold admission against retirement and reopen a durable hold. Delayed completion, confirmation and hold cannot cross the fence.
+* {bpref "nix-retention-registry"}[Private Nix store]. Lose staging reply before root installation and replay preparation. Active hold and independent root protect against collection. Recover lost release reply, release separate root and observe collection. Historical success retains the original reference.
+* Route authorities. Compare every reply and an independent reader's snapshot against the Lean ledger for {bpref "sqlite-promotion-route-refinement"}[SQLite] and {bpref "postgres-route-authority"}[PostgreSQL] over 18 generated histories of 20 commands each. Vary epoch and watermark sizes and reuse writer addresses across epochs.
 
 Route controls include long scope and operation identities, a receipt transaction exceeding command argument limits, process restarts with pending and published operations, competing reservations and competing installations with different valid evidence for one request. Both the {bpref "sqlite-promotion-route-refinement"}[SQLite proof] and the {bpref "postgres-route-provider-refinement"}[PostgreSQL proof] require faithful transactions and one retained history.
 
@@ -123,7 +123,7 @@ Four private PostgreSQL processes test the promotion CLI with the external provi
 4. A changed submission conflicts. An exact retry with a new candidate returns the original binding. Changed ordinal or evidence conflicts, and the original intent replays at exhaustion. Another jobset with the same trigger gets a higher invocation from this PostgreSQL sequence but cannot reuse the realization key. The detached client recovers its consumed launch. A writable cluster with the same database name at the retired route endpoint fails the system identity check.
 5. Restart the former data writer. Independent SQL sees one trigger there and two on the successor. The epoch gate refuses the stale writer. A fresh routed lookup recovers the second invocation.
 
-This case checks {bpref "invoked-registration-history"}[protected replay] for one controlled handoff. The driver controls both promotions. The {bpref "postgres-route-provider-refinement"}[route proof] requires the protected prefix and writer exclusion that the driver supplies. General {bpref "native-trigger-registry-refinement"}[handler and history correspondence] remains open.
+This case checks {bpref "protected-registration-read"}[protected replay] for one controlled handoff. The driver controls both promotions. The {bpref "postgres-route-provider-refinement"}[route proof] requires the protected prefix and writer exclusion that the driver supplies. General {bpref "native-trigger-registry-refinement"}[handler and history correspondence] remains open.
 
 The five-guest `postgres-external-route-gateway` test loses the route primary *before* route publication. The route and data clusters each have a primary and a standby. Two gateways and a managed worker share the fifth guest.
 
@@ -135,7 +135,7 @@ The five-guest `postgres-external-route-gateway` test loses the route primary *b
 
 The test driver controls the crashes, reboot and promotions. The route primary stays down. The companion `postgres-external-evidenced-worker-gateway` test loses it *after* route publication and checks the retained result. Neither test establishes automatic fencing, progress during a route outage or redundant ingress.
 
-On a private PostgreSQL primary and standby, the {bpref "promotion-coordinator-guard"}[Lean coordinator] waits for replay through the fenced final watermark, recovers lost activation and route installation replies and rejects stale application reads and writes after primary restart. The fixture controls physical replication and fences one application role with persistent access rules.
+On a private PostgreSQL primary and standby, the {bpref "protected-authority-promotion-history"}[Lean coordinator] waits for replay through the fenced final watermark, recovers lost activation and route installation replies and rejects stale application reads and writes after primary restart. The fixture controls physical replication and fences one application role with persistent access rules.
 
 # Reconcile a missed notification
 %%%
@@ -155,11 +155,11 @@ In `NotificationInbox.lean`, two {bpref "notification-subscriber-recovery"}[subs
   * No retry. Require one admission per inbox and both sender receipts.
 :::
 
-Two independent {bpref "notification-publisher-identity"}[publishers] use local event 5 with separate sender journals and one shared inbox. For each publisher, interrupt the acknowledgement write and retry without wake-ups. Both record receipts for one inbox admission. Pairing the publishing authority with its local event gives two admissions.
+Two independent {bpref "delivery-record-refinement"}[publishers] use local event 5 with separate sender journals and one shared inbox. For each publisher, interrupt the acknowledgement write and retry without wake-ups. Both record receipts for one inbox admission. Pairing the publishing authority with its local event gives two admissions.
 
 Two independent sender and subscriber histories run the same build decisions. Polling alone and reordered duplicate hints give different admission orders. In each history lose one delivery reply after admission and one acknowledgement reply after commitment. On reopening, both have the same exact pending decision and durable receipts. Reconcile the pending decision and admit a fresh invocation without hints. This compares retained inbox admissions and leaves later subscriber effects to their own contract.
 
-A second pair lets the first sender acknowledgement commit, loses its reply and blocks the next write. Both occurrences report the same error in both runs. Repeated hints reverse which receipt survives, although both inbox deposits succeeded. Reopen the pinned histories and retry only the remaining occurrence, once with no hints and once with stale hints. Both runs recover the same exact sender receipts without duplicate admission, as in {bpref "notification-replay-remaining"}[replay of the remaining inventory]. The fixture injects occurrence IDs directly into reconciliation. The gateway supplies no IDs. Its optional file hints only shorten the wait between passes.
+A second pair lets the first sender acknowledgement commit, loses its reply and blocks the next write. Both occurrences report the same error in both runs. Repeated hints reverse which receipt survives, although both inbox deposits succeeded. Reopen the pinned histories and retry only the remaining occurrence, once with no hints and once with stale hints. Both runs recover the same exact sender receipts without duplicate admission, as in {bpref "notification-backend-refinement"}[replay of the remaining inventory]. The fixture injects occurrence IDs directly into reconciliation. The gateway supplies no IDs. Its optional file hints only shorten the wait between passes.
 
 Capability checks reject incomplete generated selections and preserve checked selection across failed destination observation. Publication proof fixtures reject incompatible provenance and mixed destination snapshots.
 
@@ -170,7 +170,7 @@ tag := "check-notification-providers"
 
 `NotificationProviders.lean` pairs a SQLite sender with a PostgreSQL inbox and a PostgreSQL sender with a SQLite inbox. In each pairing the fixture simulates reply loss after one inbox admission and a different sender acknowledgement. After an immediate PostgreSQL restart, reopen both journals by identity and retry only the sender's remaining occurrence. Check both sender receipts and the inbox's original consumer receipt. Reject a changed destination, payload, receipt or PostgreSQL history identity. Admit a fresh occurrence to the inbox with no hints.
 
-For the {bpref "notification-peer-settlement"}[interrupted command], use a SQLite inbox with each sender provider. A test executable pauses one worker before sending the SQLite insert or after the real client exits successfully with `recorded`. Before any peer write, read the inbox independently and check that the sender still owes the exact occurrence. Run the peer sweep while the first worker remains blocked. Check that only the unsent case produces a fresh deposit and that both peers record a fresh sender acknowledgement. Release the first worker and require the same exit status 75 in both cases.
+For the {bpref "notification-subscriber-recovery"}[interrupted command], use a SQLite inbox with each sender provider. A test executable pauses one worker before sending the SQLite insert or after the real client exits successfully with `recorded`. Before any peer write, read the inbox independently and check that the sender still owes the exact occurrence. Run the peer sweep while the first worker remains blocked. Check that only the unsent case produces a fresh deposit and that both peers record a fresh sender acknowledgement. Release the first worker and require the same exit status 75 in both cases.
 
 Use distinct subscriber generations for these controls. Save a separate consumer receipt. Reopen by identity after the PostgreSQL restart. The sweep must find an empty sender queue. Deliver the original occurrence directly and require replay with the exact returned row. Substituting the consumer receipt as the payload must conflict. Check both receipts and the inbox queue again. The fixture logs the underlying deposit replies. The proof assumes the correspondence of those calls with the protected histories.
 
@@ -180,7 +180,7 @@ For the first verified admission, the sender fails before writing. For the secon
 
 Repeat the first event for a second subscriber generation. Lose the confirming inbox lookup reply after admission, let the consumer finish, then restart. For four sweeps alternate between a verified replay followed by sender failure and an inbox failure with a ready sender. Each sweep must leave the exact sender occurrence pending and the consumer receipt intact. Then pause a worker at the verified submission. A replacement reopens both journals, verifies the replay and records the sender receipt. The paused worker resumes and gets a replay. Check the retained sender and inbox entries and an empty subsequent sweep.
 
-For another event, deliberately violate the {bpref "build-decision-service"}[service law] assumption on competing writers. After verification, let a writer submit the first event as the second event’s receipt. The correct submission conflicts. The inbox still verifies the second event, its sender inventory is empty and the exact retention check fails. A separate reconciliation with duplicate stale hints also returns no attempts. A wake can prompt a sweep, but only a pending inventory entry supplies work.
+For another event, deliberately violate the {bpref "notification-backend-refinement"}[service law] assumption on competing writers. After verification, let a writer submit the first event as the second event’s receipt. The correct submission conflicts. The inbox still verifies the second event, its sender inventory is empty and the exact retention check fails. A separate reconciliation with duplicate stale hints also returns no attempts. A wake can prompt a sweep, but only a pending inventory entry supplies work.
 
 Redirect one endpoint of an earlier pairing to the corresponding journal in another pairing, keeping the original identity. The gateway must refuse even when that journal holds the same decisions. Check both sender and inbox redirection before and after restart.
 
@@ -244,8 +244,8 @@ The fixture controls every writer on one host. It retains the evaluator, store a
 # Verify inputs and resume a gated evaluation
 
 * Verified transfer. Pinned Nix copies a signed closure into an empty store. Another destination has the same selected path and root NAR but different dependency bytes. Copy may preserve those bytes. Checking exact origin identities rejects that closure.
-* Linux `lean-laws` {bpref "nix-verified-derivation-replica"}[replica]. Record an attributed stock Nix job and verify its signed derivation closure. Move the primary directory away and block reopening before staging. Replay preserves attempt, binding, ordinal and name. Before copying, reject corrupt dependency bytes despite unchanged replica registration. Reject corruption already registered at destination. A clean worker verifies the closure from a healthy replica and realizes the selection while the primary stays unavailable.
-* {bpref "nix-durable-derivation-origin"}[SQLite origin]. One `hydra-run` process records the primary's checked closure and admission. After primary loss, other processes reject missing witness, changed invocation with identical derivation and output, and registry reassignment to a replica. Exact recording retry preserves the witness. A cold worker rejects corruption and realizes through a healthy replica with metadata and admission byte-identical. Roots are isolated on one host. Deployment supplies durability and GC protection.
+* Linux `lean-laws` {bpref "nix-cited-publication-bridge"}[replica]. Record an attributed stock Nix job and verify its signed derivation closure. Move the primary directory away and block reopening before staging. Replay preserves attempt, binding, ordinal and name. Before copying, reject corrupt dependency bytes despite unchanged replica registration. Reject corruption already registered at destination. A clean worker verifies the closure from a healthy replica and realizes the selection while the primary stays unavailable.
+* {bpref "nix-exact-publication-selection"}[SQLite origin]. One `hydra-run` process records the primary's checked closure and admission. After primary loss, other processes reject missing witness, changed invocation with identical derivation and output, and registry reassignment to a replica. Exact recording retry preserves the witness. A cold worker rejects corruption and realizes through a healthy replica with metadata and admission byte-identical. Roots are isolated on one host. Deployment supplies durability and GC protection.
 * Gated journal. `nixos-tests/lean-denotation.lean` exposes the first committed report while the producer waits. Open retry starts no second producer. Drop the committed SQLite seal receipt. A reopened reader recovers the exact seal.
 * Independent completion decision. The injected authority rejects superseded proposals and stale classified failures. Replacement resolves with a fresh attempt. The caller may abstain. A current failure can commit despite an uncertain runner receipt.
 

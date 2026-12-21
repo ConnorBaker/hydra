@@ -15,7 +15,7 @@ The Lean adapters, standalone packages and upstream comparisons cover different 
 
 ## Hydra with pinned Iets
 
-An accepted {bpref "job-membership"}[positive report] can support admission before seal. Absence requires {bpref "absence-requires-coverage"}[coverage]. The `evaluation-shards` and `sharded-jobset-gateway` {ref "verification"}[fixtures] exercise the {bpref "evaluation-shard-session"}[shard exchange] and {bpref "sqlite-shard-frontier"}[durable frontier].
+An accepted {bpref "job-membership"}[positive report] can support admission before seal. Absence requires {bpref "absence-requires-coverage"}[coverage]. The `evaluation-shards` and `sharded-jobset-gateway` {ref "verification"}[fixtures] exercise the {bpref "evaluation-shard-session"}[shard exchange] and {bpref "sqlite-static-shard-recovery"}[durable frontier].
 
 `iets eval-jobs --chunks M --chunk N --chunk-depth D` assigns names by depth-`D` prefix, shorter leaves by full name. Reports retain full names. Workers can repeat navigation above the boundary. Each host needs a usable snapshot and derivation registration. [Iets options](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/commands.md#L586-L625) · [Chunk admission](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/src/jobs/mod.rs#L290-L320)
 
@@ -42,7 +42,7 @@ The {bpref "durable-shard-runtime-refinement"}[general correspondence] requires 
 
 ## Advice in Hydra
 
-Lean {bpref "scheduler-admission-reporting"}[decision reports] bind proposals and retained grants to operations. {bpref "phase-forecast-feed"}[Phase advice] can relocate baseline work. {bpref "worker-locality-grouped-cost"}[Locality] requires the joint footprint per store, beyond Rust Hydra’s aggregate transfer gauges. {bpref "metered-recording-cut"}[Paired samples] compare a common decision point with execution identity, scope and resolution. Comparable fleet-wide collection remains open.
+Lean {bpref "durable-queue-admission"}[decision reports] bind proposals and retained grants to operations. {bpref "queue-recording-forecast"}[Phase advice] can relocate baseline work. {bpref "worker-locality-roster-execution"}[Locality] requires the joint footprint per store, beyond Rust Hydra’s aggregate transfer gauges. {bpref "queue-recording-forecast"}[Paired samples] compare a common decision point with execution identity, scope and resolution. Comparable fleet-wide collection remains open.
 
 ## What the source data measures
 
@@ -89,12 +89,12 @@ Sustained runnable demand can authorize a pause even without full CPU use by the
 * * Isolated stock Nix
   * Content-addressed derivation and source via HTTP cache, plugins disabled
   * References agree across stores. Cache and destination derivation documents match. Truncated source NAR prevents derivation registration.
-* * {bpref "nix-verified-derivation-replica"}[verified replica adapter]
+* * {bpref "nix-cited-publication-bridge"}[verified replica adapter]
   * Isolated host stores, origin witness in test process, original attributed report replayed after origin shutdown
   * Replica and worker reject corrupted dependency bytes. A healthy replica enables realization of the selected output.
 :::
 
-Workers with local daemons can read authorized sources without plugins. Deployment must preserve the prior witness and usable replicas. The {bpref "named-receipt-handoff"}[receiving exchange] and {bpref "named-output-set-transfer"}[condition for combining outputs] require one receiving observation. Later use needs {bpref "store-retention-versus-closure"}[retention evidence] surviving covered failures.
+Workers with local daemons can read authorized sources without plugins. Deployment must preserve the prior witness and usable replicas. The {bpref "named-sender-delivery"}[receiving exchange] and {bpref "retained-selection-transfer"}[condition for combining outputs] require one receiving observation. Later use needs {bpref "store-retention-versus-closure"}[retention evidence] surviving covered failures.
 
 ## Whole NARs in Rust Hydra
 
@@ -105,7 +105,7 @@ Workers with local daemons can read authorized sources without plugins. Deployme
 Reusing Rust `daemon-client-utils` and `store-transfer` in Lean requires additional controls.
 
 * *Bounds.* The [codec](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/crates/store-transfer/src/export.rs) streams zstd NARs in metadata order. Either header or prerequisite reply can exceed the [50 MiB message limit](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/server/grpc.rs) before payload. Bound manifest bytes and outstanding frames. Apply export backpressure.
-* *Trust.* A [trusted daemon client](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/builder-module.nix) requests [import](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/crates/store-transfer/src/import.rs) without signature checks. Beyond paths and counts, the {bpref "nix-verified-output-transfer"}[verified transfer contract] needs complete framing and independent destination checks of addresses, NAR identities and references.
+* *Trust.* A [trusted daemon client](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/nixos-modules/builder-module.nix) requests [import](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/crates/store-transfer/src/import.rs) without signature checks. Beyond paths and counts, the {bpref "nix-cited-publication-bridge"}[verified transfer contract] needs complete framing and independent destination checks of addresses, NAR identities and references.
 * *Retry.* The [pinned Lean gRPC handlers](https://github.com/RileyBetts/lean-grpc/blob/2e7712ae2f43a26a03790b573e2d788616cef655/Grpc/Server.lean) buffer streams in arrays. A proposed direct adapter could persist closure and offset across bounded calls. Slow receivers test buffering limits.
 
 ## Reusing chunks across revisions
@@ -118,7 +118,7 @@ Standalone `hydra-nar-transfer` extracts the MIT-licensed NAR serializer and fil
 * `restore` verifies frames and checks an independent SHA-256 digest and byte count before publication.
 * *Nix fixture.* Bytes match `nix-store --dump` for a large file, executable and symlink. Renaming reuses body chunks. Missing, corrupt or reordered data and wrong whole identity prevent publication.
 
-The caller transports frames. The {bpref "nix-publication-capture"}[store authority] supplies registration, trust and closure observations.
+The caller transports frames. The {bpref "nix-exact-publication-selection"}[store authority] supplies registration, trust and closure observations.
 
 On x86-64 Linux, `nix build --no-link .#checks.x86_64-linux.tribuchet-transfer` compares two producers with one Hydra receiver. The second producer uses the pinned Tribuchet serializer and chunker in Hydra’s `pack` command. Both use Hydra’s manifest and locked dependencies. Each starts with an empty receiver cache. A copy process exits after one frame and half the next. Fresh receiver processes reject incomplete, missing and substituted frames and a wrong whole digest. After repair and removal of the sender’s frames, both restores and their replays matched all 1,049,080 bytes of the independent Nix dump. The check allows different chunk boundaries. It covers local file transfer only. Daemon import, worker execution and report acknowledgement require separate tests.
 
@@ -145,7 +145,7 @@ Shifting a large file reduced payload but increased CPU time. The [payload bench
 On [tunnel loss](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/main.rs#L51-L57), Rust Hydra’s builder asks each active [Tokio task](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-builder/src/state.rs#L75-L85) to abort. The queue runner [marks interrupted steps aborted](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/mod.rs#L593-L608) for retry. The Lean {bpref "worker-control-session"}[worker session] separates results from drainage. Release on the {bpref "managed-worker-recovery"}[managed path] requires a durable grant-to-occurrence link and evidence excluding surviving processes and delayed starts.
 
 * *Tribuchet.* The [Trace generator](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/semantics/property.rs#L13-L69) covers disconnects, replay, contradictory replies and hub restart. A pure model takes placement and recovery choices as inputs. The [Runtime mirror](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/shadow.rs#L1-L8) logs reply discrepancies but omits some connection observations.
-* *Hydra.* `lean-tests/control/SQLiteProposalRetirement.lean` tests all six orders of two submissions and a retirement, keeping all replies or dropping one of the three. After each step it reopens the ledger and compares dispatch, capacity and retained proposals with the {bpref "exact-prepared-proposal-retirement"}[reservation and retirement model]. Hiding committed retirement breaks agreement.
+* *Hydra.* `lean-tests/control/SQLiteProposalRetirement.lean` tests all six orders of two submissions and a retirement, keeping all replies or dropping one of the three. After each step it reopens the ledger and compares dispatch, capacity and retained proposals with the {bpref "bounded-prepared-grant-progress"}[reservation and retirement model]. Hiding committed retirement breaks agreement.
 
 ## Tribuchet as an alternative executor
 

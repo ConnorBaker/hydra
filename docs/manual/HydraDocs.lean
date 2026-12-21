@@ -33,7 +33,7 @@ The {ref "design"}[denotational design] specifies the allowed observations. Ever
 
 {flow_chart HydraDocs.JobsetFlow.diagram "Evidence for one selected output. Arrows show what each role contributes. The planner can propose a build while evaluation continues."}
 
-The grant authority can accept or refuse a proposal. The {bpref "grant-authorized-start"}[worker’s start rule] checks the live grant. For {bpref "proposal-attribution"}[cited publication], the citation must match the reported job. The output must satisfy policy and be usable with its references at the destination.
+The grant authority can accept or refuse a proposal. The {bpref "worker-start-replay"}[worker’s start rule] checks the live grant. For {bpref "proposal-attribution"}[cited publication], the citation must match the reported job. The output must satisfy policy and be usable with its references at the destination.
 
 When the {bpref "current-dispatch-recovery"}[dispatch journal] tracks exactly the successful grants, a controller can identify current assignments still awaiting acknowledgement. The gateway’s optional {bpref "build-decision-notification-projection"}[build notifications] report terminal decisions.
 
@@ -89,7 +89,7 @@ See the {ref "system-architecture"}[deployment diagrams] for one host, remote ev
   * {bpref "dispatch-obligation"}[Obligations]
   * {ref "delivery-interfaces"}[Delivery]
   * {bpref "delivery-record-refinement"}[Acknowledgement]
-  * {bpref "notification-reconciliation-runner"}[Reconciliation]
+  * {bpref "build-decision-notification-projection"}[Reconciliation]
 :::
 
 {ref "design-measurements"}[Measurements] inform placement. {ref "design-accounting"}[Accounting] assigns costs to actual work.
@@ -156,7 +156,7 @@ tag := "blueprint-index"
 %%%
 
 * *Blueprint Summary* lists definitions, checked theorems and open claims. A proof plan records an argument still to be checked.
-* *Dependency Graph* draws an arrow from a prerequisite to a claim that uses it. Select *Discovery report delivery* under *View* for the four claims behind the {bpref "early-marker-with-report-gap"}[missing report counterexample].
+* *Dependency Graph* draws an arrow from a prerequisite to a claim that uses it. Select *Discovery report delivery* under *View* for the four claims behind the {bpref "report-delivery-refinement"}[missing report counterexample].
 * *Full Graph* includes dependencies across groups. A single group shows only internal edges. *Group View* summarizes status across members. Two groups may use each other’s results even when the individual claims have an acyclic dependency order.
 
 {blueprint_graph (direction := LR) (pack := true)}

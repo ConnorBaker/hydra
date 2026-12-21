@@ -39,7 +39,7 @@ The two-guest `evaluator-start` VM checks independent protobuf starts and replay
 
 ## Supervise a managed evaluation
 
-{bpref "managed-local-evaluator-join"}[Managed evaluation] applies to single producers.
+{bpref "detached-managed-evaluator-capture"}[Managed evaluation] applies to single producers.
 
 * Linux systemd with transient service privileges. Private persistent `managedIets.directory`, trusted executable and access to the configured journal from the transient service. Override pinned `systemd-run` with absolute `managedIets.systemdRun` if necessary.
 * Worker `bindingDescriptor` set to `{"managedExecution":"systemd-cgroup-v2"}`. Gateway `remote.profiles` entry with `managedExecution: true`.
@@ -79,7 +79,7 @@ Before changing producer, finish pending commands and captures with original hel
 tag := "evaluator-input-staging-deployment"
 %%%
 
-{bpref "evaluator-input-staging"}[Single-producer staging] copies a Nix source closure before launch. Drain old launches and upgrade every participating gateway, listener and helper first. Older Iets listeners can accept the descriptor without staging.
+{bpref "durable-jobset-evaluator-adapter"}[Single-producer staging] copies a Nix source closure before launch. Drain old launches and upgrade every participating gateway, listener and helper first. Older Iets listeners can accept the descriptor without staging.
 
 Match jobset source and profile `source` exactly at `/nix/store/<hash>-<name>`. Use ASCII letters, digits and `+-._?=` only. Quote `?` in shell paths. Exclude subpaths, flake references and branch inventories.
 
@@ -121,7 +121,7 @@ Keep the cache available through staging. Retain the daemon’s copy through eva
 tag := "journal-provisioning"
 %%%
 
-Provision {bpref "journal-authority-binding"}[journal identity] before guarded recovery, publication repair or managed telemetry. Supply `profiles`. For SQLite use an unused absolute `journal` path in a protected directory. For PostgreSQL use the shared service settings below. Initially omit `prelaunchAuthority`.
+Provision {bpref "durable-jobset-evaluator-adapter"}[journal identity] before guarded recovery, publication repair or managed telemetry. Supply `profiles`. For SQLite use an unused absolute `journal` path in a protected directory. For PostgreSQL use the shared service settings below. Initially omit `prelaunchAuthority`.
 
 ```
 nix run .#hydra-evaluator-worker -- --provision-journal ./evaluator.json
@@ -129,7 +129,7 @@ nix run .#hydra-evaluator-worker -- --provision-journal ./evaluator.json
 
 Save the printed journal identity (`hydra-journal-v1:` and 64 lowercase hex digits) as `evaluator.json` field `prelaunchAuthority`. Match evaluator authority in registrations, routes and selection rules. On the matching `evaluators` entry in `queue.json` set `authority` to this identity and `enablePrelaunch` to `true`. Start normally.
 
-The `prelaunchAuthority` field pins the journal for `StartAtAuthority`, `Prelaunch`, qualified page and chunk reads, and publication repair. The {bpref "protected-evaluator-rpcs"}[protected route] never falls back to legacy calls on mismatch or old peers. Legacy reads lack recovery identity evidence. Ordinary `Start` requires a separate unprotected listener. SQLite can run without protection. PostgreSQL requires it.
+The `prelaunchAuthority` field pins the journal for `StartAtAuthority`, `Prelaunch`, qualified page and chunk reads, and publication repair. The {bpref "headless-named-evaluation-consumer"}[protected route] never falls back to legacy calls on mismatch or old peers. Legacy reads lack recovery identity evidence. Ordinary `Start` requires a separate unprotected listener. SQLite can run without protection. PostgreSQL requires it.
 
 Restrict access to trusted controllers. Identity cannot authenticate callers. Prelaunch can seal matching profiles without presenting scheduler grants. Fence old writers and preserve one history across moves. Stale backups carry the same identity.
 
@@ -137,7 +137,7 @@ Provisioning refuses existing journals. Inspect remnants of failed provisioning.
 
 ### Share a PostgreSQL journal across evaluator peers
 
-Use the {bpref "postgres-protected-evaluation-journal"}[protected PostgreSQL journal] with an exclusive database schema and the same service name and absolute service file path on every peer. Omit both `journal` and `sqlite`. The wrapped launcher supplies psql. For an unwrapped executable set the absolute `psql` path or `HYDRA_EVALUATOR_PSQL`.
+Use the {bpref "durable-jobset-evaluator-adapter"}[protected PostgreSQL journal] with an exclusive database schema and the same service name and absolute service file path on every peer. Omit both `journal` and `sqlite`. The wrapped launcher supplies psql. For an unwrapped executable set the absolute `psql` path or `HYDRA_EVALUATOR_PSQL`.
 
 ```
 {
@@ -169,9 +169,9 @@ When provisioning fresh scheduled work with `hydra-managed-warm-setup-postgres`,
 
 Explicit successor authorization requires a different protected journal and enough spare capacity in every charged dimension. The predecessor may still be running and keeps its full charge. Other work can consume that capacity first. A larger limit grants no permission to start a replacement.
 
-For {bpref "managed-group-successor-prefix"}[grouped prefix recovery], keep the original grouped roster configuration intact. In a separate protected copy add only `managedSuccessor`, using the same authority, endpoint and concurrency fields as for one placement. Keep the full ordered worker rule. Run `--install-managed-successors CONFIG` once on the evaluator ledger. Use `--reserve-managed-successors CONFIG REQUESTS` for explicit authorization and `--visit-managed-successors CONFIG REQUESTS` for the corresponding visit manifest. After losing the manifest, use `--resume-grouped-successor CONFIG TRIGGER` with the exact registered token. A missing transfer prints `missing`, a short open prefix prints `deferred` and agreement prints `matched`. Inactive, inconsistent and unconfirmed visits fail. For explicit continuation, install the selection table with `--install-managed-successor-selection CONFIG`. Use `--select-grouped-successor CONFIG TRIGGER` to accept the replacement’s report and `--repair-grouped-successor CONFIG TRIGGER` to recover the accepted child, including offline. The {bpref "managed-group-successor-command"}[operator commands] use the same protected receipt and registered token.
+For {bpref "managed-warm-selection-recovery"}[grouped prefix recovery], keep the original grouped roster configuration intact. In a separate protected copy add only `managedSuccessor`, using the same authority, endpoint and concurrency fields as for one placement. Keep the full ordered worker rule. Run `--install-managed-successors CONFIG` once on the evaluator ledger. Use `--reserve-managed-successors CONFIG REQUESTS` for explicit authorization and `--visit-managed-successors CONFIG REQUESTS` for the corresponding visit manifest. After losing the manifest, use `--resume-grouped-successor CONFIG TRIGGER` with the exact registered token. A missing transfer prints `missing`, a short open prefix prints `deferred` and agreement prints `matched`. Inactive, inconsistent and unconfirmed visits fail. For explicit continuation, install the selection table with `--install-managed-successor-selection CONFIG`. Use `--select-grouped-successor CONFIG TRIGGER` to accept the replacement’s report and `--repair-grouped-successor CONFIG TRIGGER` to recover the accepted child, including offline. The {bpref "managed-warm-selection-recovery"}[operator commands] use the same protected receipt and registered token.
 
-For a fresh {bpref "managed-group-successor-polling"}[grouped roster with automatic delivery], install the transfer table and run `--install-managed-successor-selection CONFIG` on the operator copy. Make a separate polling copy and add `"managedSuccessorPolling":"select-group"`. Use this copy for `--install-roster`, `--visit-roster` and `--poll-roster` only. An existing version-one cursor cannot be reused or reset by this installation. Preserve the replacement authority and use the operator copy for explicit reservations against that same authority. A coordinator can then resume delivery without the reservation file. Listener failure alone never authorizes a replacement.
+For a fresh {bpref "managed-warm-selection-recovery"}[grouped roster with automatic delivery], install the transfer table and run `--install-managed-successor-selection CONFIG` on the operator copy. Make a separate polling copy and add `"managedSuccessorPolling":"select-group"`. Use this copy for `--install-roster`, `--visit-roster` and `--poll-roster` only. An existing version-one cursor cannot be reused or reset by this installation. Preserve the replacement authority and use the operator copy for explicit reservations against that same authority. A coordinator can then resume delivery without the reservation file. Listener failure alone never authorizes a replacement.
 
 Control old producer access separately. Advancing the old PostgreSQL journal epoch fences new operations through stale handles. It cannot retract an in-flight read or Start, stop existing processes or revoke credentials for another listener using the current epoch. Keep both grants charged until settlement is independently justified.
 
@@ -220,7 +220,7 @@ Optional `managedIets.telemetry` samples one profile on Linux systemd with cgrou
   * Absolute evaluator paths. Local state and recording directories must support hard links. Missing recording directory can lose samples while evaluation proceeds.
 * * Detached service
   * Same system manager and cgroup mount. Stalled queries delay service exit. Supply a trusted timeout wrapper for `systemctl` if needed.
-* * {bpref "managed-evaluation-phase-observer"}[Observer]
+* * {bpref "queue-recording-forecast"}[Observer]
   * Attach after reported spawn on fresh start. Check systemd invocation ID and cgroup path around each reading. Record elapsed intervals, CPU and sampled charged memory for helper and descendants.
 * * Exclusions
   * Separate daemon, capture service and runnable demand. Handoff supplies settings outside the journal binding. Listener restart and Start replay cannot recover samples.
@@ -256,7 +256,7 @@ Optional top-level `derivationPublication` alongside `managedIets` stages deriva
 
 Use absolute Nix, a protected local cache and signing key outside the served tree. Set `signer` to the key name. Configure trust on both hosts and serve at `launchScopes[].derivationCache`. A signer name alone cannot authenticate metadata.
 
-* SQLite uses {bpref "producer-derivation-publication"}[publication after confirmation]. A confirmed append or exact replay of a selected positive can trigger export. Failure logs and capture continues. A lost append reply can skip export even though the report committed. Leave `publishBeforeAppend` off.
+* SQLite uses {bpref "producer-publication-before-append"}[publication after confirmation]. A confirmed append or exact replay of a selected positive can trigger export. Failure logs and capture continues. A lost append reply can skip export even though the report committed. Leave `publishBeforeAppend` off.
 * PostgreSQL requires both `derivationPublication` and top-level `"publishBeforeAppend": true` for {bpref "producer-publication-before-append"}[publication before append]. Omit both to disable export. The detached owner checks the selected positive against the derivation and verifies the signed copy before offering that report. Diagnostics and other names pass through. A failed export leaves the attempt open at the earlier prefix. Repeating Start for the same binding returns the existing attempt without retrying export. A conflict or epoch change can leave a signed copy with no accepted report.
 
 Use protected host settings for `originStore`, Nix and the signing key. For replacement after producer loss, put `cacheDirectory` on independent persistent storage and preserve access to the same cache through the replacement route. Retain every needed closure through transfer. Verify signatures and contents at the receiver. A signed copy alone grants no launch permission and says nothing about build output availability.
@@ -265,7 +265,7 @@ The detached owner receives policy at handoff. Journal identity and source bindi
 
 ## Repairing a missed export
 
-Run {bpref "producer-publication-repair"}[repair] on the evaluator with original {ref "journal-provisioning"}[protected journal], managed profile, executable, inputs, `managedIets` and `derivationPublication`. Extract the citation with `jq` from retained intent evidence in `intent.json`.
+Run {bpref "producer-publication-before-append"}[repair] on the evaluator with original {ref "journal-provisioning"}[protected journal], managed profile, executable, inputs, `managedIets` and `derivationPublication`. Extract the citation with `jq` from retained intent evidence in `intent.json`.
 
 ```
 jq '.headlessReport | {authority, invocation, attempt, ordinal, binding, name, output, derivation, outputs}' intent.json > citation.json
@@ -289,17 +289,17 @@ Use exactly the extracted fields. Exclude scheduler operation, assignment and st
 
 Repair checks the cited positive in an open or sealed journal against one matching managed profile. It exports once under current policy and verifies even warm caches. Retry the same citation after failure or lost reply. Restore missing origin or damaged cache separately. The check covers this transfer alone. It creates no grant or producer.
 
-Enable `"repairPublicationOnStartup": true` in `evaluator.json` with provisioned `prelaunchAuthority` and managed publication. Each {bpref "producer-publication-sweep"}[startup scan] reapplies current policy even to published reports or on listener bind failure. Preserve original profile, executable and store mapping. Require append-only history without `VACUUM` during scans.
+Enable `"repairPublicationOnStartup": true` in `evaluator.json` with provisioned `prelaunchAuthority` and managed publication. Each {bpref "producer-publication-before-append"}[startup scan] reapplies current policy even to published reports or on listener bind failure. Preserve original profile, executable and store mapping. Require append-only history without `VACUUM` during scans.
 
 Stop at the initial maximum report row ID or inventory error. Failed exports leave later reports eligible. For interruption, failures or later appends, repair explicitly or restart the evaluator. Replaying Start skips the scan.
 
 ## Read large retained reports
 
-For {bpref "qualified-range-serving"}[qualified report chunks], keep each response paired with its exact request through retries. Two different byte limits can produce the same final fragment. Serve every offset from the same protected journal history, even when a listener changes. Matching authority labels alone do not establish continuity.
+For {bpref "qualified-acknowledged-range"}[qualified report chunks], keep each response paired with its exact request through retries. Two different byte limits can produce the same final fragment. Serve every offset from the same protected journal history, even when a listener changes. Matching authority labels alone do not establish continuity.
 
-Set `reportReconstructionBytes` on the evaluator and on the scheduler’s evaluator route to allow {bpref "grpc-evaluation-report-chunks"}[larger range reads]. For the PostgreSQL reconciler, set `reportReconstructionBytes` at the top level of each {bpref "managed-warm-scheduled-evaluator"}[exact or roster visit configuration] and each {bpref "postgres-evaluator-retry-command"}[dedicated retry deployment file]. In the gateway, set `remote.reportReconstructionBytes` for direct, scheduled and sharded evaluation reads. Each defaults to 16 MiB. If the evaluator sets `reportAdmissionBytes`, cover that {bpref "grpc-evaluation-record-admission"}[admission budget] on the server and every required reader. All ranges for one page share the original read deadline, which is 10 seconds for the gateway. The reader assembles a complete report in memory, so account for concurrent reads and repeated source and outcome metadata.
+Set `reportReconstructionBytes` on the evaluator and on the scheduler’s evaluator route to allow {bpref "grpc-evaluation-journal-page"}[larger range reads]. For the PostgreSQL reconciler, set `reportReconstructionBytes` at the top level of each {bpref "managed-warm-scheduled-gateway"}[exact or roster visit configuration] and each {bpref "postgres-evaluation-turnover"}[dedicated retry deployment file]. In the gateway, set `remote.reportReconstructionBytes` for direct, scheduled and sharded evaluation reads. Each defaults to 16 MiB. If the evaluator sets `reportAdmissionBytes`, cover that {bpref "qualified-acknowledged-range"}[admission budget] on the server and every required reader. All ranges for one page share the original read deadline, which is 10 seconds for the gateway. The reader assembles a complete report in memory, so account for concurrent reads and repeated source and outcome metadata.
 
-The setting bounds one reconstructed report and separately the combined source and outcome. At the {bpref "grpc-evaluation-terminal-ranges"}[sealed end] both peers need terminal range support for oversized replies. At the {bpref "grpc-evaluation-open-source-ranges"}[open end] an oversized empty page needs source ranges on both peers. The same budget applies to the source alone. With unread reports, {bpref "grpc-evaluation-record-ranges"}[component ranges] let newer peers read metadata too large to repeat on every report chunk. SQLite hashes the record on every component request. Allow for this work within the deadline. After interruption retry the same ordinal. A new read begins at byte zero.
+The setting bounds one reconstructed report and separately the combined source and outcome. At the {bpref "grpc-evaluation-journal-page"}[sealed end] both peers need terminal range support for oversized replies. At the {bpref "grpc-evaluation-journal-page"}[open end] an oversized empty page needs source ranges on both peers. The same budget applies to the source alone. With unread reports, {bpref "grpc-evaluation-journal-page"}[component ranges] let newer peers read metadata too large to repeat on every report chunk. SQLite hashes the record on every component request. Allow for this work within the deadline. After interruption retry the same ordinal. A new read begins at byte zero.
 
 # Trigger registry listener
 
@@ -312,7 +312,7 @@ To include only one client, run `nix run .#hydra-trigger-registry-sqlite` or `ni
 
 Listener changes require identical authority, scope, trigger and durable history. Fence writer changes and verify committed history. The standalone client shares one deadline across DNS resolution, connection and RPC. Numeric addresses also work. Only failed connections permit the next resolved address. Retry uncertain operations unchanged against the original history.
 
-For {bpref "web-native-trigger-registration"}[gateway registration], set `"colocatedGateway": true` on SQLite listeners sharing authority and protected database. Bind distinct ports on `127.0.0.1`. Add `remote.triggerRegistry` with matching authority.
+For {bpref "native-trigger-registry"}[gateway registration], set `"colocatedGateway": true` on SQLite listeners sharing authority and protected database. Bind distinct ports on `127.0.0.1`. Add `remote.triggerRegistry` with matching authority.
 
 ```
 "triggerRegistry": {
@@ -327,7 +327,7 @@ For {bpref "web-native-trigger-registration"}[gateway registration], set `"coloc
 
 ## Independent registration for a direct pool
 
-For {bpref "independent-registry-policy"}[independent registration], use SQLite for the gateway’s `remote.registry` and configure `remote.evaluationAdmission`. Give each standalone SQLite or PostgreSQL listener its own registration database. Gateways sharing admission must use the same protected SQLite ledger. Omit `triggerRegistry`, notifications, shards, named queues, headless reconciliation and native realization workers.
+For {bpref "native-trigger-registry"}[independent registration], use SQLite for the gateway’s `remote.registry` and configure `remote.evaluationAdmission`. Give each standalone SQLite or PostgreSQL listener its own registration database. Gateways sharing admission must use the same protected SQLite ledger. Omit `triggerRegistry`, notifications, shards, named queues, headless reconciliation and native realization workers.
 
 To enforce fixed registration ownership, add the same optional `scopeOwners` array to every `remote.independentRegistry` before first startup. Each project and jobset pair must occur exactly once and name an authority in `invocationRanges`. Configure each gateway with jobsets belonging to its selected owner. Each serving owner needs at least one scope.
 
@@ -353,7 +353,7 @@ Never run initialization to repair a missing history. Restore the protected pref
 
 ## Assigning invocation ranges
 
-Standalone SQLite or PostgreSQL registries sharing a journal can use {bpref "registry-invocation-ranges"}[disjoint ranges]. Before first registration configure identical `invocationRanges` in every `registry.json`. Top-level `authority` selects a registry owner independently of journal identity.
+Standalone SQLite or PostgreSQL registries sharing a journal can use {bpref "native-trigger-registry"}[disjoint ranges]. Before first registration configure identical `invocationRanges` in every `registry.json`. Top-level `authority` selects a registry owner independently of journal identity.
 
 ```
 "invocationRanges": [
@@ -398,11 +398,11 @@ In {ref "named-queue-deployment"}[scheduled mode] the scheduler verifies journal
 * SQLite can cover active and retained authorities and fixed shards.
 * PostgreSQL requires explicit registry service or routed native worker configuration. It binds evaluation and completion policies before serving, with separate evaluation and realization quotas.
 
-{bpref "shared-gateway-evaluation"}[Waiting evaluations] retry. Release requires verified journal evidence of prevention, successful direct producer exit or exact managed cgroup receipt according to route. Refusal alone or missing execution evidence leaves capacity charged.
+{bpref "detached-managed-evaluator-capture"}[Waiting evaluations] retry. Release requires verified journal evidence of prevention, successful direct producer exit or exact managed cgroup receipt according to route. Refusal alone or missing execution evidence leaves capacity charged.
 
-*Realization quota.* Configure `remote.reservations` such as `{"pool":"realization","slots":2}` on unused SQLite. Gateways on one host share protected database, pool and quota. The combined quota must fit every worker call limit. {bpref "shared-gateway-realization"}[Release] follows checked synchronous response or pre-dispatch rejection. Unavailable replies leave pending calls charged.
+*Realization quota.* Configure `remote.reservations` such as `{"pool":"realization","slots":2}` on unused SQLite. Gateways on one host share protected database, pool and quota. The combined quota must fit every worker call limit. {bpref "web-native-worker-realization"}[Release] follows checked synchronous response or pre-dispatch rejection. Unavailable replies leave pending calls charged.
 
-Direct shared success stores the {bpref "shared-gateway-historical-realizations"}[worker and selected path] for replacement display. Current availability requires store observation or retained publication.
+Direct shared success stores the {bpref "web-native-worker-realization"}[worker and selected path] for replacement display. Current availability requires store observation or retained publication.
 
 ## Publish results and protect the registry
 
@@ -424,13 +424,13 @@ Gateways share destination binding and completion policy. Configure `remote.rese
 
 The site shows recorded success and any producer label. With both reservations and publication configured, the gateway exposes current paths only after checking retention for the entire registered selection. A pending output or lost root withholds all current paths for that run and preserves the recorded decisions. Without reservations, the gateway checks retention for each output.
 
-Preserve registry and roots across restarts. The {bpref "gateway-retained-publication"}[gateway] registers roots without offering release. Coordinate automated reclamation and database promotion separately.
+Preserve registry and roots across restarts. The {bpref "web-native-worker-realization"}[gateway] registers roots without offering release. Coordinate automated reclamation and database promotion separately.
 
 The three-guest `remote-jobset-gateway` VM checks browser submission, output and dependency usability before evaluator closure, and exact trigger replay after gateway replacement with one evaluator launch.
 
 # Splitting one evaluation across hosts
 
-The {bpref "remote-evaluation-chunks"}[Lean shard driver] uses native Start and page calls on fixed Iets chunks. Provision the same immutable logical Nix path, input closure and compatible pinned tools. Assign authority, origin store, profile and child attempt. Use `ParallelEvaluation.profileFor` to match parent, snapshot, context and geometry.
+The {bpref "sqlite-static-shard-recovery"}[Lean shard driver] uses native Start and page calls on fixed Iets chunks. Provision the same immutable logical Nix path, input closure and compatible pinned tools. Assign authority, origin store, profile and child attempt. Use `ParallelEvaluation.profileFor` to match parent, snapshot, context and geometry.
 
 Require pure evaluation without IFD. The driver restricts options including aggregate rewriting. Establish that staged source, environment and origin implement the declared context. Callbacks may run concurrently with other readers. Replay preserves citation. Make effects replay-safe. Complete reads account for journal positions alone.
 
@@ -441,9 +441,9 @@ Require pure evaluation without IFD. The driver restricts options including aggr
   * Array of `project`, `jobset` and `plan` policies. Share a SQLite registry. Only ordinary jobsets need `remote.evaluator` and `remote.profiles`.
 * * `plan`
   * `snapshot`, `context`, absolute `iets`, numeric `depth` and `parallelism`. Supply `workers` in chunk order with `authority`, `host`, `port`, `originStore` and `profile`.
-* * {bpref "shared-shard-evaluator-admission"}[Capacity]
+* * {bpref "detached-managed-evaluator-capture"}[Capacity]
   * `parallelism` bounds reader tasks per traversal. `remote.evaluationAdmission` limits producers across gateways. Children release independently of siblings and parent closure.
-* * {bpref "iets-shard-replay-budget"}[Closure]
+* * {bpref "sqlite-static-shard-recovery"}[Closure]
   * `remote.shardReplayReports` bounds replay per settled child. For ordinary journals each pass defaults to 100,000 rows. Resume from retained ordinal after reconciliation or restart. Zero blocks nonempty journals.
 * * Mixed capture
   * Whole-journal budget bounded by retained inventory limit. Pending details give progress or excess row count.
@@ -453,7 +453,7 @@ Change replay budget or reader parallelism across restarts while preserving run 
 
 Match jobset source and user options. Append `--pure-eval`, `--option allow-import-from-derivation false`, `--max-jobs 0`, then `--chunks COUNT`, `--chunk INDEX` and `--chunk-depth DEPTH`. Fix `bindingDescriptor` across triggers at `version` 2 with UTF-8 byte arrays for `snapshot` and `context` plus `authority`, `originStore`, `chunk`, `count` and `depth`. Start binds each trigger operation to child journals. Preserve namespaces, source, effective context and origins.
 
-For {bpref "web-shard-listener-reattachment"}[reattachment], reopen the original journal, update `host` and `port` in active `remote.shards` and restart the gateway. Preserve `authority`, `originStore` and `profile`. Require original attempt and binding. Empty replacement journals leave runs pending. Keep any remaining Start route attached to the same journal.
+For {bpref "web-shard-orchestration"}[reattachment], reopen the original journal, update `host` and `port` in active `remote.shards` and restart the gateway. Preserve `authority`, `originStore` and `profile`. Require original attempt and binding. Empty replacement journals leave runs pending. Keep any remaining Start route attached to the same journal.
 
 ## Upgrade a retained SQLite shard registry
 %%%
@@ -464,7 +464,7 @@ Before upgrading, stop all writers and seal checkers using earlier binaries. Run
 
 ## Replacing a lost shard journal
 
-Use {bpref "web-shard-replacement"}[explicit replacement] only for open assignments with ordinary reports and no evaluator admission pool. Provision a different protected journal, reserve the invocation there and configure the original chunk profile with its new `bindingDescriptor.authority`. Preserve source, arguments, partition, origin store and effective context. Provide capacity for overlapping processes and control obsolete Start routes independently.
+Use {bpref "web-shard-orchestration"}[explicit replacement] only for open assignments with ordinary reports and no evaluator admission pool. Provision a different protected journal, reserve the invocation there and configure the original chunk profile with its new `bindingDescriptor.authority`. Preserve source, arguments, partition, origin store and effective context. Provide capacity for overlapping processes and control obsolete Start routes independently.
 
 For example, to replace chunk zero of invocation 17 at epoch 1, set `plan.workers[0]` to the new worker. Beside `plan` set `replacements` to an array containing one object. Give it `invocation` 17, `chunk` 0, `expectedEpoch` 1, `previous` equal to the old authority and `target` equal to the full new worker object. With two chunks the new attempt number is 3. Restart the gateway on the original registry. The live plan also governs new triggers.
 
@@ -472,7 +472,7 @@ Keep one current request per replaced chunk until parent closure. Replay it unch
 
 ## Mixed report and inventory rows
 
-For {bpref "web-mixed-shard-orchestration"}[mixed capture] run `nix build --no-link --print-out-paths .#iets-with-branch-inventory` on Linux. Set top-level evaluator and gateway shard plan `iets` to the same absolute packaged `bin/iets`.
+For {bpref "web-shard-orchestration"}[mixed capture] run `nix build --no-link --print-out-paths .#iets-with-branch-inventory` on Linux. Set top-level evaluator and gateway shard plan `iets` to the same absolute packaged `bin/iets`.
 
 Use direct profiles only. Set positive `inventoryRowLimit` per producer. Add `"branchInventory": {"version": 1, "rowLimit": N}` with matching count to the unchanged version 2 descriptor. Stop arguments after `--max-jobs 0`. The launcher appends `--emit-branch-inventory` and chunk options. Count inventory, reports and diagnostics together.
 
@@ -488,7 +488,7 @@ At finite request seal check inventories for contradictions. Each name still nee
 
 * Closure. Account for every promised occurrence, for example by invocation and ordinal over the final range. Preserve each acknowledged prefix through covered failures. A terminal can precede the sole report for `b`. Keep `b` unknown and accept the late report under its original authority. Absence requires coverage. Process exit cannot establish delivery.
 
-:::theorem "named-open-range-recovery" (parent := "deployment-refinement") (uses := "named-report-range-receipt, qualified-acknowledged-range, named-report-ledger, named-report-append-retry") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenVisit.calls, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenVisit.retry, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenVisit.repeat, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenRun.history, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenRun.frontier, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenRun.selected, Hydra.Controller.NamedEvaluationMaterialization.Visit.refused_page, Hydra.Controller.NamedEvaluationMaterialization.Visit.Ready.rejected, Hydra.Controller.NamedEvaluationMaterialization.Visit.Ready.acknowledged")
+:::theorem "named-open-range-recovery" (parent := "deployment-refinement") (uses := "qualified-acknowledged-range, sqlite-report-admission") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenVisit.calls, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenRun.history, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenRun.selected, Hydra.Controller.NamedEvaluationMaterialization.Visit.Ready.acknowledged")
 Follow one named evaluation grant through any finite sequence of unmarked single-report pages. Each visit checks the enrollment, ordinary Iets profile, route and assignment, then reads the current SQLite position. Pair each fresh poll with an open relay from the descriptor’s producer attempt and source and a successful page admission. A pending retry must match the earlier relay and can proceed without another producer call. Require a common authenticated stream with protected bytes through the requested ordinal. Later rows need not yet exist. The grant supplies the parent identity for registration. The deployment must justify the producer’s association with that parent.
 
 For completed registration loops, supply the prior query contract, one ordered registry history and the actual outcome of each checkpoint write, including writes with lost replies. A published checkpoint advances the cursor by one. Retrying an unpublished page returns the same evidence and keys in order. At a fresh ordinal, a repeated name reaching a successful loop adds no registration. Assume each reopened cursor reflects the published writes. The recovered prefix then has exactly the ordered requests of a single scan. A first answer supplying a selected output retains its original ordinal, parent key and evidence even while the stream remains open.
@@ -496,14 +496,14 @@ For completed registration loops, supply the prior query contract, one ordered r
 A reply with the wrong attempt, source or starting ordinal fails at the scheduler poll. Other pages outside the session’s acceptance conditions cannot yield a successful poll. An acknowledged append after a completed loop yields a normal scheduler return.
 :::
 
-:::proof "named-open-range-recovery" (uses := "named-report-visit, named-sqlite-replay")
-Recover each page from its qualified relay and the absolute byte position. Replay the prior-name lookup over the durable prefix. Append only published visits to the saved receipts, retaining every positive registration in the registry history. Compare retries in their common continuation. For a first selected output this supplies the registry calls and membership used by {bpref "registered-direct-launch"}[direct launch]. That step still requires an actual grant, worker checks and Start. An unmarked page alone cannot establish the producer’s state at Start.
+:::proof "named-open-range-recovery" (uses := "named-report-visit, sqlite-report-admission")
+Recover each page from its qualified relay and the absolute byte position. Replay the prior-name lookup over the durable prefix. Append only published visits to the saved receipts, retaining every positive registration in the registry history. Compare retries in their common continuation. For a first selected output this supplies the registry calls and membership used by {bpref "registered-worker-start"}[direct launch]. That step still requires an actual grant, worker checks and Start. An unmarked page alone cannot establish the producer’s state at Start.
 
 The SQLite fixture reopens the scheduler’s report sweep between pulls. It rejects stale, future, foreign, conflicting and misnumbered pages. Only the evaluator endpoint is scripted.
 :::
 
-:::theorem "named-report-checkpoint-membership" (parent := "deployment-refinement") (uses := "named-report-history, named-report-receipt-origin, sqlite-report-admission") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.History.polled_origin, Hydra.Controller.NamedEvaluationMaterialization.Visit.History.admitted_origin, Hydra.Controller.NamedEvaluationMaterialization.Visit.History.saved_iff")
-Consider one {bpref "named-report-history"}[authenticated history] with arbitrary page boundaries. Take any positive registration in that history, including one with a lost reply whose registry effect is known. The exact intent and key occur among the receipts of committed pages if and only if the checkpoint has passed the cited ordinal. The registry replays that key even when the checkpoint still excludes the row. Neither conclusion requires a seal or another successful read.
+:::theorem "named-report-checkpoint-membership" (parent := "deployment-refinement") (uses := "sqlite-report-admission") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.History.polled_origin, Hydra.Controller.NamedEvaluationMaterialization.Visit.History.admitted_origin, Hydra.Controller.NamedEvaluationMaterialization.Visit.History.saved_iff")
+Consider one {bpref "sqlite-report-admission"}[authenticated history] with arbitrary page boundaries. Take any positive registration in that history, including one with a lost reply whose registry effect is known. The exact intent and key occur among the receipts of committed pages if and only if the checkpoint has passed the cited ordinal. The registry replays that key even when the checkpoint still excludes the row. Neither conclusion requires a seal or another successful read.
 
 The cited registration pass starts at the final state of the poll that returned the first answer. The checked evidence links the cited ordinal either to an admitted live page or to the exact prefix of a retained pending page, including its marker. Its job and selected output supplied the original evidence. This depends on the assignment, authenticated prefix for every poll, prior-name lookup and registry and checkpoint outcomes. It establishes no ordering of unobserved rows or availability of later pages.
 :::
@@ -514,10 +514,10 @@ Find the registration in the ordered calls of a visit. The actual read and the p
 In `RegistrationPages.lean`, one page contains `x`, `x`, `y`. The first checkpoint fails after the three registrations for `x.dev`, `x.out` and `y.out`. Reopening one row at a time from the retained page commits both occurrences of `x` and then `y` without contacting the scripted producer. Before `y` is committed, the prior-name query returns the first `x` and no `y`. Range readback distinguishes the two `x` rows by a trailing space. All three registrations keep their original keys, ordinals and evidence. In a separate SQLite run, the three-row page carries a seal counting four rows. After the first append fails and the producer is replaced, the three admitted rows replay one at a time with the same marker. The unseen fourth predecessor row is refused even with that marker.
 :::
 
-:::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement, open-report-membership, managed-restart-producer, named-report-checkpoint-membership") (tags := "open-obligation")
-*Open obligation.* The {bpref "managed-restart-producer"}[restart law] recovers one acknowledged line under the {bpref "qualified-range-serving"}[range serving conditions]. The {bpref "open-report-membership"}[open pass] establishes positive membership and registration on successful single-row pages. Establish the {bpref "named-report-checkpoint-membership"}[checkpoint membership] premises for reordered, replayed and interrupted physical deliveries from the assigned producer. Fresh reports and seals require current invocation authority at first admission. After replacement, completing previously accepted bytes can add a child key and advance the checkpoint within that admission. Justify abstract close from delivery accounting and independent coverage. Prove dispatch from known reports while open and derivation closure usability at the consuming store.
+:::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement, open-report-membership, qualified-acknowledged-range, named-report-checkpoint-membership") (tags := "open-obligation")
+*Open obligation.* The {bpref "qualified-acknowledged-range"}[restart law] recovers one acknowledged line under the {bpref "qualified-acknowledged-range"}[range serving conditions]. The {bpref "open-report-membership"}[open pass] establishes positive membership and registration on successful single-row pages. Establish the {bpref "named-report-checkpoint-membership"}[checkpoint membership] premises for reordered, replayed and interrupted physical deliveries from the assigned producer. Fresh reports and seals require current invocation authority at first admission. After replacement, completing previously accepted bytes can add a child key and advance the checkpoint within that admission. Justify abstract close from delivery accounting and independent coverage. Prove dispatch from known reports while open and derivation closure usability at the consuming store.
 :::
 
-:::proof "remote-discovery-refinement" (uses := "evaluation-replacement-reports, sqlite-report-admission, postgres-first-report-admission, managed-warm-selection-recovery, accepted-report-preservation, named-open-range-recovery, protected-report-inbox")
-The {bpref "protected-report-inbox"}[delivery accounting] covers reordered and repeated arrivals from protected polls when each arrival is attributed to its call. Apply this accounting and the {bpref "named-open-range-recovery"}[consecutive open pages] result to interrupted registration loops. Establish call attribution and how receipt of an ordinal leads to its checkpoint effect. Relate the {bpref "sqlite-report-admission"}[SQLite] and {bpref "postgres-first-report-admission"}[PostgreSQL] checks to the {bpref "evaluation-replacement-reports"}[replacement policy]. Verify producer authority and continuity of admitted bytes through the {bpref "managed-warm-selection-recovery"}[explicit repair] and ordinary materialization paths. Establish stable identities and coverage certificates. Show how registered work reaches admission and dispatch. The `iets` case also requires {bpref "iets-derivation-correspondence"}[derivation correspondence].
+:::proof "remote-discovery-refinement" (uses := "evaluation-replacement-reports, sqlite-report-admission, postgres-first-report-admission, managed-warm-selection-recovery, accepted-report-preservation, named-open-range-recovery, qualified-acknowledged-range")
+The {bpref "qualified-acknowledged-range"}[delivery accounting] covers reordered and repeated arrivals from protected polls when each arrival is attributed to its call. Apply this accounting and the {bpref "named-open-range-recovery"}[consecutive open pages] result to interrupted registration loops. Establish call attribution and how receipt of an ordinal leads to its checkpoint effect. Relate the {bpref "sqlite-report-admission"}[SQLite] and {bpref "postgres-first-report-admission"}[PostgreSQL] checks to the {bpref "evaluation-replacement-reports"}[replacement policy]. Verify producer authority and continuity of admitted bytes through the {bpref "managed-warm-selection-recovery"}[explicit repair] and ordinary materialization paths. Establish stable identities and coverage certificates. Show how registered work reaches admission and dispatch. The `iets` case also requires {bpref "iets-derivation-correspondence"}[derivation correspondence].
 :::

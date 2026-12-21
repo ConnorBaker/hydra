@@ -65,17 +65,17 @@ Sequence diagrams show a particular exchange or execution. Local session states 
 * * Installed responsibility
   * Checked boundary and remaining premise
 * * Browser and trigger registry
-  * Confirm the restarted child's exact scoped parent. Recover the original binding on exact submission replay. Page recovery across writers requires the applied prefix to cover the saved upper cursor. {bpref "jobset-command-http-body"}[Command], {bpref "jobset-restart-child"}[Restart] and {bpref "native-registry-owner-reads"}[Page]
+  * Confirm the restarted child's exact scoped parent. Recover the original binding on exact submission replay. Page recovery across writers requires the applied prefix to cover the saved upper cursor. {bpref "jobset-gateway-checked-reply"}[Command], {bpref "jobset-gateway-checked-reply"}[Restart] and {bpref "native-registration-transfer"}[Page]
 * * Evaluator
-  * Use the same journal authority for protected Start and subsequent reads. The range caller checks that authority, the source and the requested report ordinal. Reassembly needs the actual invocation and coherent retained data. {bpref "qualified-range-serving"}[Range serving]
+  * Use the same journal authority for protected Start and subsequent reads. The range caller checks that authority, the source and the requested report ordinal. Reassembly needs the actual invocation and coherent retained data. {bpref "qualified-acknowledged-range"}[Range serving]
 * * Planner and grant authority
-  * Validate the reply against the original snapshot. Retry an uncertain grant with the same proposal and authority handle. Even an empty plan can validate, so admission and service need independent evidence. {bpref "snapshot-placement-service"}[Planning] and {bpref "reserved-grant-runtime-trace"}[Grant]
+  * Validate the reply against the original snapshot. Retry an uncertain grant with the same proposal and authority handle. Even an empty plan can validate, so admission and service need independent evidence. {bpref "snapshot-placement-service"}[Planning] and {bpref "reserved-grant-cut-replay"}[Grant]
 * * Worker control
-  * Pair a successful scoped Observe with the ordinary named worker. Check its route and independently pinned history identifier in the same ledger domain. Physical quiescence needs separate evidence. {bpref "named-worker-ordinary-observation"}[Observation] and {bpref "worker-retirement-calls"}[Retirement]
+  * Pair a successful scoped Observe with the ordinary named worker. Check its route and independently pinned history identifier in the same ledger domain. Physical quiescence needs separate evidence. {bpref "registered-worker-start"}[Observation] and {bpref "worker-retirement-calls"}[Retirement]
 * * Executor directory and warm pool
-  * Check directory identity and revision on each edit. Require a successful idle gate closure before scaling down. Reopening checks a changed provider version and the instance from the second eligible observation. {bpref "executor-registration-effect"}[Directory], {bpref "warm-pool-zero-commit"}[Scale down] and {bpref "warm-pool-charged-rebind"}[Reopen]
+  * Check directory identity and revision on each edit. Require a successful idle gate closure before scaling down. Reopening checks a changed provider version and the instance from the second eligible observation. {bpref "executor-registration"}[Directory], {bpref "warm-pool-turns"}[Scale down] and {bpref "warm-pool-turns"}[Reopen]
 * * Notification and artifact delivery
-  * An inbox receipt can survive while sender acknowledgement stays pending. The artifact sender orders its own calls. A valid Install on a local miss can start the receiver's transfer without a Probe. {bpref "notification-acknowledgement-error"}[Inbox], {bpref "named-delivery-session"}[Sender] and {bpref "named-receiver-verified-transfer"}[Receiver]
+  * An inbox receipt can survive while sender acknowledgement stays pending. The artifact sender orders its own calls. A valid Install on a local miss can start the receiver's transfer without a Probe. {bpref "delivery-record-refinement"}[Inbox], {bpref "named-delivery-session"}[Sender] and {bpref "named-sender-delivery"}[Receiver]
 :::
 
 The packaged Lean suite inspects installed Lean executable entry points (including the 22 services under `services/`) for direct gRPC dispatch that bypasses checked registration. The same suite and the BuildIngress and delivery-route checks exercise the browser-facing HTTP gateway, registry, evaluator, placement, worker, executor directory, warm pool, notifications and artifact delivery, alongside the import check.
@@ -174,7 +174,7 @@ Import `HydraAdmissionSQLite.SubscriberController`, `HydraAdmissionSQLite.Shared
 
 Keep the returned `Service` inside the supervisor. Forward authenticated withdrawal and acknowledgement requests through `request`. Use `advance` to issue or reconcile work, `result` for the accepted decision and `subscribers` for remaining reasons and receipts. The policy authenticates commands and verifies delivery separately. The executor must establish quiescence for the exact attempt, including any delayed starts, before settlement. An uncertain start can require independent investigation.
 
-The direct `SharedRealization.lean` check passed with SQLite and a local Nix store. After a tentative claim, another process withdrew one reason. The remaining subscriber preserved one build. The first receipt survived process replacement before any replay, and retrying it left the sibling unpaid. A further replacement recovered both receipts. This check uses fixture credentials and delivery evidence. It exercises the {bpref "shared-subscriber-commands"}[typed controller]. Gateway withdrawal and the broader {bpref "shared-work-cancellation"}[cancellation obligation] remain open.
+The direct `SharedRealization.lean` check passed with SQLite and a local Nix store. After a tentative claim, another process withdrew one reason. The remaining subscriber preserved one build. The first receipt survived process replacement before any replay, and retrying it left the sibling unpaid. A further replacement recovered both receipts. This check uses fixture credentials and delivery evidence. It exercises the {bpref "closed-shared-admission"}[typed controller]. Gateway withdrawal and the broader {bpref "shared-work-cancellation"}[cancellation obligation] remain open.
 
 A second run uses a fresh store. The builder signals that execution has started and waits. A separate controller process withdraws the first reason, reopens the service and advances without execution evidence. It must see the sibling still waiting, no receipts, a pending result and the original slot held before letting the builder finish. The launching process survives and supplies the final quiescence evidence. This run does not simulate losing the executor.
 
@@ -250,15 +250,15 @@ The manual groups claims by the question they answer. The source tree groups cod
   * `core/` · `HydraPlacement.Model`
 * * Interface — What {bpref "placement-snapshot-interface"}[snapshot and plan] can a caller exchange?
   * `api/` · `HydraPlacementApi.Snapshot.Basic`
-* * Protocol — When can the {bpref "snapshot-placement-exchange"}[caller accept a reply]?
+* * Protocol — When can the {bpref "snapshot-placement-service"}[caller accept a reply]?
   * `session/` · `HydraPlacementSession.Protocol.Placement`
 * * Implementation — How does {bpref "grpc-snapshot-planner"}[gRPC carry the proposal]?
   * `implementations/grpc/` · `HydraPlacementRpc.Grpc`
-* * Conformance — Does {bpref "unary-placement-client"}[client success imply an accepted trace]?
+* * Conformance — Does {bpref "placement-upload-page-origins"}[client success imply an accepted trace]?
   * `implementations/grpc-laws/` · `HydraPlacementRpcLaws.Grpc`
 :::
 
-For example, the Lake package `hydra-lib-placement-rpc` exposes `Hydra.Scheduler.Grpc.nativeServer` through `HydraPlacementRpc.Grpc`. The entry point `services/scheduler/HydraSchedulerMain.lean` supplies first fit. `services/scheduler-highs/HydraSchedulerHighsMain.lean` supplies the {bpref "highs-snapshot-advice"}[HiGHS planner] from `implementations/highs/` to the same server. The {ref "admission-interface"}[grant authority] decides whether to reserve capacity.
+For example, the Lake package `hydra-lib-placement-rpc` exposes `Hydra.Scheduler.Grpc.nativeServer` through `HydraPlacementRpc.Grpc`. The entry point `services/scheduler/HydraSchedulerMain.lean` supplies first fit. `services/scheduler-highs/HydraSchedulerHighsMain.lean` supplies the {bpref "direct-gateway-placement"}[HiGHS planner] from `implementations/highs/` to the same server. The {ref "admission-interface"}[grant authority] decides whether to reserve capacity.
 
 ### Find a source directory
 
@@ -407,7 +407,7 @@ Build the membership contract, registration protocol, in-memory directory and ad
 
 Build the directory and elasticity integrations separately with `nix build --no-link .#hydra-lib-elasticity-runtime .#hydra-lib-directory-postgres .#hydra-lib-elasticity-kubernetes .#hydra-lib-directory-scheduler .#hydra-lib-elasticity-scheduler`. The named queue runtime checks the role and configured destination against a snapshot. The Kubernetes observer can refresh an enrolled worker through either storage provider. The scheduler commands select PostgreSQL and read the queue pins from SQLite. Refresh leaves scaling and launch authorization to the warm pool and worker.
 
-Build the {bpref "direct-jobset-profile"}[direct gateway] alone with `nix build -L --no-link .#hydra-direct-gateway-unwrapped`. If your Lean code relied on transitive imports, add the modules it needs explicitly.
+Build the {bpref "http-gateway-dispatch"}[direct gateway] alone with `nix build -L --no-link .#hydra-direct-gateway-unwrapped`. If your Lean code relied on transitive imports, add the modules it needs explicitly.
 
 :::table +header
 * * Direct gateway imports
@@ -415,7 +415,7 @@ Build the {bpref "direct-jobset-profile"}[direct gateway] alone with `nix build 
 * * `HydraNix.Direct` for selected builds
   * `HydraNixExecution.Agent` for replica staging
 * * `HydraPlacementApi.Snapshot.Basic` for indexed planning and validation
-  * `HydraPlacement.Snapshot` for the reference model and the {bpref "snapshot-planner-equivalence"}[planner] and {bpref "snapshot-validation-equivalence"}[validator] proofs
+  * `HydraPlacement.Snapshot` for the reference model and the {bpref "validated-placement-candidates"}[planner] and {bpref "validated-placement-candidates"}[validator] proofs
 * * `HydraJobsetApi.Protocol.JobsetGateway.Core` for checked replies
   * `HydraJobsetLaws.Protocol.JobsetGateway.Handler` for {bpref "jobset-gateway-substitution"}[caller trace proofs]
 :::
@@ -430,13 +430,13 @@ With flake inputs cached, run `python3 scripts/check-isolation.py` in the same s
 
 The Linux isolation check covers Lean executables and their consumers across variants. The standalone scheduler reads a retained quote through the evaluation interface. The managed warm worker executable uses launch preparation, while footprint measurement stays with the evaluator and regular worker that expose it. The managed warm wrapper passes the regular worker’s executable path for detached execution. The check tracks that package dependency separately from the managed executable’s imports.
 
-The {bpref "managed-warm-worker-service"}[PostgreSQL supervisor] wrapper passes the path to the {bpref "managed-warm-named-executor"}[dedicated executor]. Neither executable imports Hydra’s SQLite recovery adapter.
+The {bpref "managed-warm-worker-service"}[PostgreSQL supervisor] wrapper passes the path to the {bpref "managed-nix-lifetime"}[dedicated executor]. Neither executable imports Hydra’s SQLite recovery adapter.
 
 In sampled x86-64 Linux packages, the supervisor’s closure measured 595,354,136 uncompressed NAR bytes and the executor’s measured 325,305,840. The supervisor closure includes the executor and, through Nix, the SQLite library. The executor closure excludes SQLite. Neither closure contains the regular worker or the `sqlite3` command.
 
-`scripts/check-isolation.py` verifies that adding or changing the {bpref "managed-warm-scheduled-evaluator"}[PostgreSQL evaluator reconciler] leaves `hydra-scheduler-postgres` at an unchanged Nix derivation during evaluation.
+`scripts/check-isolation.py` verifies that adding or changing the {bpref "managed-warm-scheduled-gateway"}[PostgreSQL evaluator reconciler] leaves `hydra-scheduler-postgres` at an unchanged Nix derivation during evaluation.
 
-In the x86-64 Linux isolation check (`scripts/check-isolation.py`), the {bpref "managed-warm-assigned-issuer"}[managed issuer] and {bpref "managed-warm-worker-service"}[supervisor] share the retained Nix transcript reader. Changing `hydra-managed-build` changes the supervisor’s derivation and leaves the issuer’s unchanged. The issuer excludes the launch helper from its imports. This check covers source selection and derivation evaluation.
+In the x86-64 Linux isolation check (`scripts/check-isolation.py`), the {bpref "managed-warm-scheduled-publication"}[managed issuer] and {bpref "managed-warm-worker-service"}[supervisor] share the retained Nix transcript reader. Changing `hydra-managed-build` changes the supervisor’s derivation and leaves the issuer’s unchanged. The issuer excludes the launch helper from its imports. This check covers source selection and derivation evaluation.
 
 The import check validates all workspace library roots and their direct local requirements. The Linux isolation check verifies that API and core leaves exclude implementation packages from their transitive imports, and that sampled Nix outputs match their filtered source sets and bytes.
 
@@ -521,7 +521,7 @@ The guest driver (`nixos-tests/managed-nix-evidence-script.nix`) checked that th
 
 The visits returned `waiting` then `settled`. The slot was free. The saved child reference matched the successful ledger decision byte for byte. Its ordered rows named only `dev` and `out`, matched the expected paths and agreed with independent `nix path-info` reads of both NAR hashes and sizes. The driver checked the successor key against the original history, request and generation. After restarting the worker, repeating admission and execution returned `historical` with the same single released grant, reference and successor.
 
-This {bpref "joint-scheduler-visit"}[scheduler visit] used one explicit enrollment in one guest. Existing outputs could be reused. These timings give no cold-build estimate. Live evaluation, automatic discovery, cross-host execution, leader failover and continuing artifact protection remain separate obligations.
+This {bpref "registered-worker-start"}[scheduler visit] used one explicit enrollment in one guest. Existing outputs could be reused. These timings give no cold-build estimate. Live evaluation, automatic discovery, cross-host execution, leader failover and continuing artifact protection remain separate obligations.
 
 ## Check local launcher profiles
 %%%
@@ -589,7 +589,7 @@ lake build @hydra-lib-metering-laws
 lake env lean -DwarningAsError=true --run lean-tests/compute/DarwinPopulation.lean --log .lake/telemetry.log
 ```
 
-The {bpref "meter-population-cpu"}[CPU comparison] accepts the parent alone and requires the two-member total to remain unavailable. A measured zero counts as a reading. Each provider must establish its own roster, common event and disjoint coverage. The {bpref "macos-realization-telemetry"}[open obligation] includes binding a launch to the admitted execution and retiring the meter across retries. The fixture establishes neither delegated coverage nor permission to release capacity.
+The {bpref "recording-settled-cpu"}[CPU comparison] accepts the parent alone and requires the two-member total to remain unavailable. A measured zero counts as a reading. Each provider must establish its own roster, common event and disjoint coverage. The {bpref "macos-realization-telemetry"}[open obligation] includes binding a launch to the admitted execution and retiring the meter across retries. The fixture establishes neither delegated coverage nor permission to release capacity.
 
 ## Choose an opt-in run
 
@@ -624,7 +624,7 @@ nix build -L --no-link .#checks.x86_64-linux.postgres-headless-reconciliation
 nix build -L --no-link .#checks.x86_64-linux.postgres-planned-reconciliation
 ```
 
-The one-host {bpref "postgres-child-settlement"}[named child check] follows a managed worker through local Nix execution and recovery of the original named charge after lost settlement replies. The {bpref "postgres-realization-command"}[scheduler variants] check the installed command’s first Start and the same occurrence at drain. The replay variant blocks release before it takes effect, then verifies recovery by a replacement scheduler with the worker offline.
+The one-host {bpref "registered-worker-start"}[named child check] follows a managed worker through local Nix execution and recovery of the original named charge after lost settlement replies. The {bpref "headless-named-realization-consumer"}[scheduler variants] check the installed command’s first Start and the same occurrence at drain. The replay variant blocks release before it takes effect, then verifies recovery by a replacement scheduler with the worker offline.
 
 The interrupted variant passed in 39.73 seconds (39.95 including cleanup). Both charges survived the scheduler’s Start deadline. The original worker committed the delayed claim and became active before scheduler replacement. The check counted one matching claim insertion attempt through retirement and verified offline release of the named charge.
 

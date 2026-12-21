@@ -19,11 +19,11 @@ def box : Role → Flow.Box
   | .browser => ⟨"Browser", "http-gateway-dispatch", 94, 30, 154⟩
   | .proxies => ⟨"2 Envoy proxies", "replicated-jobset-service", 325, 30, 180⟩
   | .controllers => ⟨"2 controllers", "replicated-jobset-service", 556, 30, 154⟩
-  | .evaluator => ⟨"Evaluator", "grpc-evaluation-start", 94, 132, 154⟩
+  | .evaluator => ⟨"Evaluator", "managed-start-recovery", 94, 132, 154⟩
   | .web => ⟨"2 web Pods", "jobset-web-gateway", 325, 132, 180⟩
-  | .builders => ⟨"2 builders", "kubernetes-managed-builder-endpoints", 556, 132, 154⟩
-  | .journal => ⟨"SQLite journal", "sqlite-evaluation-journal", 94, 234, 154⟩
-  | .service => ⟨"Writer Service", "postgres-managed-worker-launches", 325, 234, 180⟩
+  | .builders => ⟨"2 builders", "managed-local-nix-execution", 556, 132, 154⟩
+  | .journal => ⟨"SQLite journal", "durable-jobset-evaluator-adapter", 94, 234, 154⟩
+  | .service => ⟨"Writer Service", "managed-worker-recovery", 325, 234, 180⟩
   | .writer => ⟨"PostgreSQL writer", "shared-writer-deployment-refinement", 325, 338, 180⟩
   | .left => ⟨"Standby 1", "database-failover-refinement", 94, 338, 154⟩
   | .right => ⟨"Standby 2", "database-failover-refinement", 556, 338, 154⟩

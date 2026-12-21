@@ -44,20 +44,20 @@ In the HiGHS case of `ManagedWarmWorkerService.lean`, the first scheduler commit
   * Whole ready requests, up to the client request limit
 :::
 
-Set client {bpref "scheduler-payload-envelopes"}[payload limits] in `remotePlanner` and server limits with `--request-bytes N` and `--reply-bytes N`. Either endpoint can reject an exchange. The RPC deadline does not bound registry reads, grant transactions or local forecast reads. Reading a forecast between calls can exhaust the time left for comparison.
+Set client {bpref "grpc-snapshot-planner"}[payload limits] in `remotePlanner` and server limits with `--request-bytes N` and `--reply-bytes N`. Either endpoint can reject an exchange. The RPC deadline does not bound registry reads, grant transactions or local forecast reads. Reading a forecast between calls can exhaust the time left for comparison.
 
 * *First call fails.* Fresh offers wait. `--once` fails. A continuous queue checks durable receipts and retries on later wakes.
-* *Comparison fails.* Keep the first validated plan. The comparison reuses the {bpref "remote-planning-windows"}[window] and remaining time. Additional resources and charges must fit the window too.
-* *Request exceeds the window.* Report it and leave it waiting. If no request fits, the scheduler skips the RPC. With {bpref "bounded-registration-pages"}[registration paging], oversized rows still count toward the considered prefix.
-* *Cursor updates.* Without paging, the first valid reply per sweep triggers one attempt to advance the {bpref "durable-window-cursor"}[cursor], even if the plan is empty. A concurrent update can win the revision check. Keep the ledger and evaluation scopes across restarts. Later scans reconsider ready work if a process exited between consideration and grant.
+* *Comparison fails.* Keep the first validated plan. The comparison reuses the {bpref "remote-queue-placement"}[window] and remaining time. Additional resources and charges must fit the window too.
+* *Request exceeds the window.* Report it and leave it waiting. If no request fits, the scheduler skips the RPC. With {bpref "remote-queue-placement"}[registration paging], oversized rows still count toward the considered prefix.
+* *Cursor updates.* Without paging, the first valid reply per sweep triggers one attempt to advance the {bpref "remote-queue-placement"}[cursor], even if the plan is empty. A concurrent update can win the revision check. Keep the ledger and evaluation scopes across restarts. Later scans reconsider ready work if a process exited between consideration and grant.
 
 ## Upload a snapshot from a separate client
 
-`nix run .#hydra-scheduler -- 127.0.0.1:50080 --upload-bytes 33554432` enables {bpref "native-placement-upload"}[positional upload] alongside `Plan`. Use `Hydra.Scheduler.Grpc.Upload.planBefore` or `scheduler_upload.proto`. The solver materializes one complete snapshot after close. The headless queue still plans windows independently and can choose differently.
+`nix run .#hydra-scheduler -- 127.0.0.1:50080 --upload-bytes 33554432` enables {bpref "grpc-snapshot-planner"}[positional upload] alongside `Plan`. Use `Hydra.Scheduler.Grpc.Upload.planBefore` or `scheduler_upload.proto`. The solver materializes one complete snapshot after close. The headless queue still plans windows independently and can choose differently.
 
 * *Size.* Each header, complete request and individual selection must fit its RPC envelope. The upload limit bounds accumulated serialized input and stored result entries. `Hydra.Scheduler.Grpc.Upload.planWithReadBudgetBefore` sends the caller’s reply ceiling on Read, so a listener that supports the hint can return smaller pages. The caller enforces its ceiling with either listener. Generated stub callers construct `UploadRead`. Its first two fields match the earlier `UploadPosition` wire request.
 * *Lifetime.* The server retains eight uploads by default. Route a handle to one process. Idle input or output can expire after one minute. Release earlier when finished.
-* *Replay.* On the {bpref "placement-upload-lifetime"}[same retained handle], retry an exact `Append` only before sealing. An exact `Finish` retry returns unavailable during planning and replays the stored result or error after completion. Restart loses all sessions. A lost `Begin` reply can leave an active upload. Starting another requires a free slot.
+* *Replay.* On the {bpref "placement-upload-page-origins"}[same retained handle], retry an exact `Append` only before sealing. An exact `Finish` retry returns unavailable during planning and replays the stored result or error after completion. Restart loses all sessions. A lost `Begin` reply can leave an active upload. Starting another requires a free slot.
 
 # HiGHS placement service
 %%%
@@ -68,7 +68,7 @@ tag := "highs-placement-deployment"
 
 * `--time-limit-ms` defaults to 1,000 ms on one solver thread. Budget another second for writing results before outer termination, plus transport time.
 * `--request-bytes` and `--reply-bytes` independently bound messages. Match the queue limits.
-* The {bpref "highs-snapshot-advice"}[adapter] logs the snapshot ID, reported termination and selection count when present. A report of `Optimal` does not certify a {bpref "maximum-cardinality-advice"}[maximum count]. Timeout can yield a checked incumbent or no advice. The queue retains reservation and dispatch.
+* The {bpref "direct-gateway-placement"}[adapter] logs the snapshot ID, reported termination and selection count when present. A report of `Optimal` does not certify a {bpref "validated-placement-candidates"}[maximum count]. Timeout can yield a checked incumbent or no advice. The queue retains reservation and dispatch.
 
 # Choosing scheduling inputs
 %%%
@@ -133,7 +133,7 @@ Upgrade scheduler and generator together. Omit unused fields. Explicit `null` an
 
 # Forecasts from evaluation and realization phases
 
-The {bpref "phase-forecast-feed"}[feed] selects a unique profile by work kind and exact citation. In bare arrays, missing `kind` on a profile or offer defaults to `realization`. Explicit `null` and unknown kinds fail decoding. Upgrade all `hydra-phase-forecast` generators and regenerate evaluation forecasts. Older versions ignored `kind`.
+The {bpref "queue-recording-forecast"}[feed] selects a unique profile by work kind and exact citation. In bare arrays, missing `kind` on a profile or offer defaults to `realization`. Explicit `null` and unknown kinds fail decoding. Upgrade all `hydra-phase-forecast` generators and regenerate evaluation forecasts. Older versions ignored `kind`.
 
 `profiles.json` identifies the historical invocation and physical start. A forecast can target another invocation.
 
@@ -211,7 +211,7 @@ The result is `[250,750,1048576,2097152]` in series order, two slots each. For a
 
 Refresh on changes to offers or background load. The queue checks actual grants separately.
 
-* *Evaluation.* Use {ref "managed-evaluation-telemetry"}[managed Iets telemetry] or attach {bpref "evaluation-phase-source"}[`Hydra.Evaluator.PhaseTelemetry.source`] to `Hydra.Usage.PhaseSampler.collect`. Bind the meter to the journal authority, invocation, attempt, physical start, incarnation, population and clock. Totals, peaks and report times cannot reconstruct intervals.
+* *Evaluation.* Use {ref "managed-evaluation-telemetry"}[managed Iets telemetry] or attach {bpref "queue-recording-forecast"}[`Hydra.Evaluator.PhaseTelemetry.source`] to `Hydra.Usage.PhaseSampler.collect`. Bind the meter to the journal authority, invocation, attempt, physical start, incarnation, population and clock. Totals, peaks and report times cannot reconstruct intervals.
 * *Realization.* Append bare `hydra-phase-collect` profiles without `--recording`. Set `"kind":"realization"` on matching offers.
 * *[Tribuchet archive](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/hub/record.rs#L61-L74).* Realizations only. Replace `profiles` with `database` and use the `running` clock. The archive omits measurement scope. Declare independently known population and memory basis per offer in `archiveMeasurement` using the series `measurement` shape. The importer records a caller assumption.
 
@@ -297,8 +297,8 @@ In `queue.json`, `recordingForecast` names a protected {bpref "queue-recording-f
 
 * *Queue.* Add `domain`, `ledger` and `pool`. For a named queue use `hydra_resource_reserved`, the {ref "named-authority-deployment"}[history identity] and configured pool. In `queue.json` the same `ledger` key denotes a path.
 * *Window.* Keep `history`, `recordings`, exact `snapshotId` and exclusive `validUntilMs`. For every `alternative` of each selected `request` add the first grant’s decimal strings `operation` and `claimant`, plus the exact `descriptor` including capacity binding.
-* *Coverage.* Choose `"coverage":"complete"` to keep the first plan when any required slot is missing. Even a {bpref "recording-first-slot"}[one-microsecond delay] can exclude slot zero. Widening the slot leaves that gap. The default `"common"` can compare later fully covered slots if the remaining grid is nonempty. Preserve both offsets and leave missing readings unknown.
-* *Time.* Fixed comparisons retain `grid` and `cutMs`. For a {bpref "metered-recording-cut"}[queue-time measurement] replace both with `baseline` below and omit `originMs` and all `held` values. Standalone `hydra-phase-forecast` requires a supplied grid.
+* *Coverage.* Choose `"coverage":"complete"` to keep the first plan when any required slot is missing. Even a {bpref "recording-settled-cpu"}[one-microsecond delay] can exclude slot zero. Widening the slot leaves that gap. The default `"common"` can compare later fully covered slots if the remaining grid is nonempty. Preserve both offsets and leave missing readings unknown.
+* *Time.* Fixed comparisons retain `grid` and `cutMs`. For a {bpref "queue-recording-forecast"}[queue-time measurement] replace both with `baseline` below and omit `originMs` and all `held` values. Standalone `hydra-phase-forecast` requires a supplied grid.
 
 ```
 "baseline": {
@@ -332,7 +332,7 @@ Here 25000 µs of CPU over 100000 µs gives 250 milli-threads. At a cut 100 ms a
 
 # Collect a Linux realization profile
 
-`nix run .#hydra-phase-collect -- collector.json > build-profiles.json` runs the {bpref "managed-realization-cgroup-telemetry"}[collector] separately on the worker host during an active managed build. It checks admission and systemd incarnation and stops at the interval count or source loss.
+`nix run .#hydra-phase-collect -- collector.json > build-profiles.json` runs the {bpref "queue-recording-forecast"}[collector] separately on the worker host during an active managed build. It checks admission and systemd incarnation and stops at the interval count or source loss.
 
 ```
 {
@@ -365,7 +365,7 @@ nix run .#hydra-phase-collect -- --recording ./collector.json > build-recording.
 * `launch` is the managed service’s main process start, before Nix. Recorded `offsetUsec` measures delay to the first reading. Earlier demand stays unknown. Bare arrays lack this timing.
 * Set `"recordings":["build-recording.json"]`, `"kind":"realization"` and `"reference":"launch"`. Copy citation and execution. Match worker and work key. Update cutoff and validity. Predict service start relative to grid origin while preserving the recorded delay.
 
-For a {bpref "pinned-realization-recording"}[complete CPU window] on Linux, add a top-level `pin` to the recording configuration. Capture these values independently for the admitted build service and protect them across retries.
+For a {bpref "recording-settled-cpu"}[complete CPU window] on Linux, add a top-level `pin` to the recording configuration. Capture these values independently for the admitted build service and protect them across retries.
 
 * Set `stat` to the absolute GNU stat executable. Copy `invocation` from systemd’s `InvocationID` and the number `launchUsec` from `ExecMainStartTimestampMonotonic`.
 * Give `scope` the fields `provider` = `linux-cgroup-v2`, `domain` = `resourceGroup`, `memoryBasis` = `charged` and `identity` = `GROUP/@BOOT:DEVICE:INODE`. Use the relative `ControlGroup` without its leading slash, the Linux boot ID and the decimal device and inode from `stat -L -c %d:%i` on that cgroup directory.
@@ -416,7 +416,7 @@ Set `"workerLocality":{"maxOffers":8,"timeoutMs":5000}` beside `realizationEligi
 
 Upgrade every scheduler before setting `"workerLocality":{"maxOffers":8,"timeoutMs":5000,"accounting":"perStore"}`. Older versions may ignore `accounting`.
 
-Each comparison starts with single-offer `Observe` calls. The same pin enables {bpref "worker-footprint-group"}[`ObserveGroup`] on compatible workers.
+Each comparison starts with single-offer `Observe` calls. The same pin enables {bpref "worker-locality-roster-execution"}[`ObserveGroup`] on compatible workers.
 
 * One canonical `GroupRequest`, at most 32 KiB and 2–256 proposals in `batch.members`.
 * One claimant, store scope and fresh 32-byte challenge. Require distinct `(request, generation)` pairs. Derivations may repeat. All proposals must resolve to one launch profile before metadata reads.
@@ -427,8 +427,8 @@ Each comparison starts with single-offer `Observe` calls. The same pin enables {
 `nix run .#hydra-scheduler -- reconcile ./queue.json` compares eligible alternatives after validating the first plan.
 
 1. Skip comparison for selections containing evaluations, no choice, more than `maxOffers` alternatives in total or an existing hard resource named `transferBytes`. Unknown required estimates preserve the first plan. Eligibility failures independently withhold placements or trigger replanning.
-2. Under `perStore` a strict per-offer improvement triggers the {bpref "worker-locality-grouped"}[group check] for changed destinations in both plans. Keep one profile per destination. Reuse singleton scores. Groups require readings even for identical derivations.
-3. Keep the first plan on group overflow, failed calls or no strict combined decrease. Older workers can still serve single offers. The {bpref "worker-locality-grouped-cost"}[whole-plan decrease] assumes accurate counts at distinct, stable stores. A subset winning grants can lose the saving. Registrations can change before launch.
+2. Under `perStore` a strict per-offer improvement triggers the {bpref "queue-worker-locality"}[group check] for changed destinations in both plans. Keep one profile per destination. Reuse singleton scores. Groups require readings even for identical derivations.
+3. Keep the first plan on group overflow, failed calls or no strict combined decrease. Older workers can still serve single offers. The {bpref "worker-locality-roster-execution"}[whole-plan decrease] assumes accurate counts at distinct, stable stores. A subset winning grants can lose the saving. Registrations can change before launch.
 
 :::table +header
 * * Budget
@@ -441,4 +441,4 @@ Each comparison starts with single-offer `Observe` calls. The same pin enables {
   * Two seconds for 256 distinct paths at most, up to 16 source batches including roots and one local batch. Limit JSON to 1 MiB per command. Cleanup can take longer.
 :::
 
-Set `reportAuthority` for `phaseAdvice` in the {bpref "scheduler-admission-reporting"}[planning report]. Check grant receipts separately. `execute-realizations` follows the committed assignment. The worker stages and verifies inputs. Measure {ref "worker-locality-checks"}[input reuse] separately from {ref "warm-transfer-checks"}[cache traffic]. Metadata can cost more than an avoided archive.
+Set `reportAuthority` for `phaseAdvice` in the {bpref "durable-queue-admission"}[planning report]. Check grant receipts separately. `execute-realizations` follows the committed assignment. The worker stages and verifies inputs. Measure {ref "worker-locality-checks"}[input reuse] separately from {ref "warm-transfer-checks"}[cache traffic]. Metadata can cost more than an avoided archive.

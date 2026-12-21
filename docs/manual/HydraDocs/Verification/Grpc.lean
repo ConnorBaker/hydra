@@ -14,7 +14,7 @@ open Informal
   * Recovery check
 * * In memory
   * Reconnect to the running server. Identical retries return the recorded result. Conflicts leave it intact.
-* * {bpref "postgres-recoverable-grants"}[PostgreSQL] on a third guest
+* * {bpref "sql-completion-adapters"}[PostgreSQL] on a third guest
   * Kill the server between grant commit and reply. Its replacement on the same port recovers the descriptor from the same writer. Exact retry returns the original receipt. Changed arguments or claimant fail.
 :::
 

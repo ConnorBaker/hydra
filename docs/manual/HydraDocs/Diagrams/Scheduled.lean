@@ -31,14 +31,14 @@ def box : Role → Flow.Box
   | .site => ⟨"Perl web UI", "jobset-web-gateway", 325, 28, 146⟩
   | .gateway => ⟨"Jobset gateway", "web-named-queue", 325, 112, 174⟩
   | .registry => ⟨"Run registry", "typed-gateway-registration", 130, 192, 166⟩
-  | .ledger => ⟨"Grant ledger", "sqlite-named-capacity-ledger", 520, 192, 172⟩
+  | .ledger => ⟨"Grant ledger", "postgres-named-capacity-ledger", 520, 192, 172⟩
   | .scheduler => ⟨"hydra-scheduler", "durable-queue-admission", 325, 276, 166⟩
-  | .planner => ⟨"Inline planner", "finite-placement-validation", 325, 376, 148⟩
-  | .authorities => ⟨"Worker authorities", "named-direct-authority", 520, 276, 182⟩
-  | .evaluators => ⟨"Evaluators + Iets", "grpc-evaluation-start", 130, 376, 174⟩
+  | .planner => ⟨"Inline planner", "placement-feasibility", 325, 376, 148⟩
+  | .authorities => ⟨"Worker authorities", "headless-named-realization-consumer", 520, 276, 182⟩
+  | .evaluators => ⟨"Evaluators + Iets", "managed-start-recovery", 130, 376, 174⟩
   | .workers => ⟨"Build workers", "grpc-worker-control", 520, 376, 168⟩
-  | .journals => ⟨"Report journals", "sqlite-evaluation-journal", 130, 480, 172⟩
-  | .stores => ⟨"Nix daemons + stores", "nix-derivation-handoff", 406, 480, 206⟩
+  | .journals => ⟨"Report journals", "durable-jobset-evaluator-adapter", 130, 480, 172⟩
+  | .stores => ⟨"Nix daemons + stores", "nix-exact-publication-selection", 406, 480, 206⟩
 
 inductive Call where
   | jobset | enroll | status | inspect | probe | requests | grant | plan

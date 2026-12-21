@@ -22,7 +22,7 @@ open Informal
   * {ref "check-worker-recovery"}[Launch recovery], {ref "check-managed-settlement"}[managed settlement] and {ref "check-cpu-arbitration"}[pausing competing builds]
 :::
 
-The {bpref "bounded-dispatch-reconciliation"}[bounded reconciliation] `#eval` in `lean-tests/control/denotation.lean` passed with pinned Lean. One pass uses injected discovery, in-memory grants and caller-supplied work and evidence checks. It looks up each generation once, preserving first occurrence order. Two workers overlap at concurrency two. The third fills the first vacancy while worker one remains gated.
+The {bpref "recoverable-generation-runner"}[bounded reconciliation] `#eval` in `lean-tests/control/denotation.lean` passed with pinned Lean. One pass uses injected discovery, in-memory grants and caller-supplied work and evidence checks. It looks up each generation once, preserving first occurrence order. Two workers overlap at concurrency two. The third fills the first vacancy while worker one remains gated.
 
 :::table +header
 * * Generation
@@ -57,13 +57,13 @@ tag := "check-grant-retry"
   * On SQLite and PostgreSQL, race identical resolutions and lose the commit reply. Require one exact replay. Reopen after PostgreSQL restart and check the decision, superseded assignment, changed outcome and independent adjacent generation.
 * * Competing grants
   * On both stores, race two operations with the same claimant, expectation and work. Save the winner independently. After restart, a changed request under the losing operation must conflict before any exact retry could recreate a missing refusal. Check both original receipts and the terminal decision.
-* * {bpref "guarded-resolution-retry"}[Recovery and copied histories]
+* * {bpref "sql-completion-refinement"}[Recovery and copied histories]
   * Copy a closed SQLite ledger after reservation and grant two operations in opposite orders. Both histories commit and replay the same command. The same grant operation wins on one copy and stays rejected on the other. On both providers check stale claimant and assignment before comparing a changed decision.
 * * SQLite resolution rollback
   * Suppress a matching update or replace the decision, winner or reserved success reference. Require an error and the original pending dispatch or evidenced request. Retry without the trigger and retain the reservation.
 * * `SQLiteLineage.lean`
   * Two files contain identical grants. Replacement invalidates reads, decisions, releases and retirement through old unit, named capacity, scoped and evidenced reservation handles.
-* * {bpref "worker-ledger-continuity"}[Ledger switch] during quiescence
+* * {bpref "grpc-worker-control"}[Ledger switch] during quiescence
   * After one evaluator seal, switch to a different operation and journal with identical key, assignment and claimant. The second request stays pending and charged. Restoring the first file allows original settlement.
 :::
 
@@ -90,13 +90,13 @@ The three-guest `reserved-grants` run passed with both pinned SQL engines and th
 
 Two independent Lean sweeps started both callbacks on one held assignment. Accounting bounds recorded holds. Linking each physical start to a hold requires execution admission.
 
-The {bpref "postgres-managed-worker-launches"}[PostgreSQL launch fixture] races independent clients for one held grant. Lose the acquired permission reply and restart the writer immediately. A fresh Lean process recovers the occurrence and settles using the fixture’s supplied quiescence evidence. Delayed claims cannot reopen unused retirement. Another grant cannot reuse the occurrence. Unrelated capacity stays charged. Promoted-writer correspondence remains open.
+The {bpref "managed-worker-recovery"}[PostgreSQL launch fixture] races independent clients for one held grant. Lose the acquired permission reply and restart the writer immediately. A fresh Lean process recovers the occurrence and settles using the fixture’s supplied quiescence evidence. Delayed claims cannot reopen unused retirement. Another grant cannot reuse the occurrence. Unrelated capacity stays charged. Promoted-writer correspondence remains open.
 
-The same fixture exercises the {bpref "postgres-evidenced-launch-authority"}[managed evidence pool]. A grant in a separate status history supplies no permission there. Exact terminal bytes survive restart while capacity stays held. A matching retired occurrence with fixture-supplied quiescence permits release. Wrong occurrence, mode, missing journal or disabled settlement trigger cause refusal.
+The same fixture exercises the {bpref "web-native-worker-realization"}[managed evidence pool]. A grant in a separate status history supplies no permission there. Exact terminal bytes survive restart while capacity stays held. A matching retired occurrence with fixture-supplied quiescence permits release. Wrong occurrence, mode, missing journal or disabled settlement trigger cause refusal.
 
-The `postgres-evidenced-worker-gateway` VM exercises the {bpref "web-fixed-postgres-evidence"}[fixed managed gateway]. It replaces a worker and gateway during one real build, checks that the held slot survives until the detached executor joins, and checks the recovered receipt, exact settlement and receiving closure after restart. PostgreSQL remains the same writer throughout this scenario.
+The `postgres-evidenced-worker-gateway` VM exercises the {bpref "web-native-worker-realization"}[fixed managed gateway]. It replaces a worker and gateway during one real build, checks that the held slot survives until the detached executor joins, and checks the recovered receipt, exact settlement and receiving closure after restart. PostgreSQL remains the same writer throughout this scenario.
 
-The four-guest `nixos-ha-routed-retained` check passed with separate PostgreSQL {bpref "web-routed-postgres-evidence"}[route and data authorities] and no promotion. The data guest hosts a passive listener, a separately started reconciler and the protected receiving store. Registration and replay create no evaluation or build grants while reconciliation is stopped. The evaluator and managed worker each run on their own guest. The fixture stages the derivation at the controller. The worker fetches it from the evaluator's signed cache.
+The four-guest `nixos-ha-routed-retained` check passed with separate PostgreSQL {bpref "web-native-worker-realization"}[route and data authorities] and no promotion. The data guest hosts a passive listener, a separately started reconciler and the protected receiving store. Registration and replay create no evaluation or build grants while reconciliation is stopped. The evaluator and managed worker each run on their own guest. The fixture stages the derivation at the controller. The worker fetches it from the evaluator's signed cache.
 
 The check follows report zero for `ci.job` from the bound SQLite attempt through the registered `out` selection to the winning grant, joined launch and native receipt. Both holds clear. The receiver obtains the output and its one dependency from the worker's signed cache. Their bytes, NAR hashes, sizes and references match the worker's copies. With the reconciler, worker and both caches stopped, receiver garbage collection and listener restart preserve the build view, receipt and original root. Removing just that root hides the path while the closure remains present and the recorded success and publication link stay unchanged.
 
@@ -114,12 +114,12 @@ The configured worker uses native gRPC and SCRAM PostgreSQL. Despite conflicting
 * * Recovery fixture
   * Required outcome
 * * `SQLiteProposalRetirement.lean`
-  * Lost commit reply leaves a hold. {bpref "reserved-grant-runtime-trace"}[Identical retry] at the same store recovers assignment zero. Confirmation offers no retry.
+  * Lost commit reply leaves a hold. {bpref "reserved-grant-cut-replay"}[Identical retry] at the same store recovers assignment zero. Confirmation offers no retry.
 * * Executable admission
   * Omitting a prepared scope permits independent ready work. Matching fresh withdrawal prevents preparation. A mismatched retained payload leaves the call pending.
 * * Withdrawal and restart
   * Exact withdrawal fences the operation and permits another alongside the competing hold. Empty policy restores fence and dispatch. Malformed policy or omitted initialized mode blocks startup.
-* * `lean-laws` {bpref "sqlite-reserved-evidence"}[joint authority]
+* * `lean-laws` {bpref "shared-evidenced-realization-lease"}[joint authority]
   * Three processes reopen one ledger. Committed success retains its reference despite reply loss and stale replacement attempts. Completion retains the charge. Separate cases release superseded work and race for the last slot.
 :::
 
@@ -158,7 +158,7 @@ nix build -L --no-link .#checks.x86_64-linux.nixos-ha-browser-journal-spare
 * * `NamedRealization.py`
   * Real Nix build across scheduler restarts. Changed scope or missing charge blocks fresh claims. Direct completion can retain capacity by default. Explicit whole-attempt success trust permits another full assignment. Managed joins must include descendants.
 * * `NamedAuthorityGrpc.lean`
-  * All 21 {bpref "named-authority-receipt"}[reply tags]. Invocation, scope or history drift invalidates replies. Throwing after permission consumption returns `UNAVAILABLE` without receipt. Retry reports `alreadyClaimed` for both claim forms.
+  * All 21 {bpref "registered-worker-start"}[reply tags]. Invocation, scope or history drift invalidates replies. Throwing after permission consumption returns `UNAVAILABLE` without receipt. Retry reports `alreadyClaimed` for both claim forms.
 * * Bound gRPC request
   * Repeat all three claim outcomes. Changing only `Pod-A` to `pod-A` breaks the echo. Reject missing, invalid, repeated or misplaced instance fields before calling the authority.
 * * `NamedAuthority.lean`
@@ -192,7 +192,7 @@ Simulated replacement assumes truthful identity and starts no builder. Authentic
 * * No grant
   * No worker needed.
 * * Held grant, archives offline
-  * {bpref "named-staged-start"}[Preflight] fails. Assignment unchanged, no recorded permission, action or output.
+  * {bpref "named-authority-exchange"}[Preflight] fails. Assignment unchanged, no recorded permission, action or output.
 * * Restore archives, change instance, repeat on same store
   * Replacement acts once. Expected bytes, original grant and operation settled.
 * * Second grant, permission consumed directly without action, then instance changed
@@ -213,18 +213,18 @@ Linux `NamedRealization.py` uses direct workers with reservation gRPC routes onl
 * * Separate ledger, cut authority reply after claim commit
   * Live and fresh worker retries leave work pending and charged. Zero Nix builds.
 * * Cut worker Start reply
-  * Two fresh schedulers {bpref "worker-cache-uncertain-start"}[rebind the same active grant] on the original worker while the builder waits.
+  * Two fresh schedulers {bpref "worker-advance-projection"}[rebind the same active grant] on the original worker while the builder waits.
 :::
 
 The remote case passed on x86-64 Linux with the native worker and `LEAN_NUM_THREADS=1` in each scheduler, worker and authority process. The relay releases both route checks together. Previously, one Bind blocked on the cache lock while the lock holder needed the same task pool to finish an authority call. The scheduler reported an unconfirmed command. With the worker handling each completed request on a dedicated task, both retries returned and the original grant settled after one Nix build. This test covers the direct worker. It establishes no general scheduling guarantee.
 
-The {bpref "managed-nix-joined-failure"}[managed failure policy] uses supplied command records, a file-backed worker and real SQLite. Uncertain or unrelated observations cannot decide. Enabled policy recovers the same failure after resolution reply loss. Release still requires quiescence. Controls cover prior revocation and default policy. OS correspondence remains open.
+The {bpref "managed-local-nix-execution"}[managed failure policy] uses supplied command records, a file-backed worker and real SQLite. Uncertain or unrelated observations cannot decide. Enabled policy recovers the same failure after resolution reply loss. Release still requires quiescence. Controls cover prior revocation and default policy. OS correspondence remains open.
 
 In `NamedFailure.lean` two ledgers record identical grants and claims. The second worker rejects the first execution directory. The detached reader rejects the foreign claim. Losing the directory binding prevents a running worker from joining. The other request stays pending and charged.
 
 ## Retain the selected closure across collection
 
-`NamedRetention.lean` tests {bpref "named-worker-retention"}[retention] with a named SQLite grant, managed journal, two private Nix stores and synthetic joined `dev` result. No builder runs.
+`NamedRetention.lean` tests {bpref "nix-retention-registry"}[retention] with a named SQLite grant, managed journal, two private Nix stores and synthetic joined `dev` result. No builder runs.
 
 :::table +header
 * * Source state
@@ -241,7 +241,7 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
   * Retry requires active binding. Wrong key or released binding blocks cleanup callback.
 :::
 
-{bpref "nix-publication-recovery"}[Publication recovery] simulates reply loss within one process. Cross-host crash recovery of this adapter remains open. The {ref "scheduled-niks3-checks"}[named receiver check] exercises a separate delivery path.
+{bpref "named-sender-delivery"}[Publication recovery] simulates reply loss within one process. Cross-host crash recovery of this adapter remains open. The {ref "scheduled-niks3-checks"}[named receiver check] exercises a separate delivery path.
 
 :::table +header
 * * Receiving store
@@ -263,15 +263,15 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
 tag := "check-delivery-routes"
 %%%
 
-Run `nix build --no-link .#checks.x86_64-linux.delivery-routes`. Two comparisons use independent worker stores so each can collect its source. Within each comparison, `DeliveryRoutes.py` supplies one worker receipt and one signed cache advertisement. It serves the original NARs over loopback HTTP. For the file cache, `hydra-nar-transfer` packs the same two trees and restores each NAR against the worker’s digest and size. A wrong digest leaves no output. Stock Nix checks both signed cache routes. The direct route uses the {bpref "named-delivery-push"}[sender’s publication adapter] with the isolated worker store and a Unix socket for a stock Nix daemon. The listener checks pre-staged paths. Each comparison uses HTTP as a control at the same configured receiver location before switching to the file cache or direct route. Across comparisons, compare the selected roots and complete closure tables byte for byte after sorting JSON keys. Each worker has its own retention identity. All routes use stock Nix for import and registration with plugins disabled and no SSH store.
+Run `nix build --no-link .#checks.x86_64-linux.delivery-routes`. Two comparisons use independent worker stores so each can collect its source. Within each comparison, `DeliveryRoutes.py` supplies one worker receipt and one signed cache advertisement. It serves the original NARs over loopback HTTP. For the file cache, `hydra-nar-transfer` packs the same two trees and restores each NAR against the worker’s digest and size. A wrong digest leaves no output. Stock Nix checks both signed cache routes. The direct route uses the {bpref "named-sender-delivery"}[sender’s publication adapter] with the isolated worker store and a Unix socket for a stock Nix daemon. The listener checks pre-staged paths. Each comparison uses HTTP as a control at the same configured receiver location before switching to the file cache or direct route. Across comparisons, compare the selected roots and complete closure tables byte for byte after sorting JSON keys. Each worker has its own retention identity. All routes use stock Nix for import and registration with plugins disabled and no SSH store.
 
 A `hydra-nar-transfer` fixture packs two related NARs into 1,049,124 bytes of unique compressed frames, compared with 2,097,889 bytes packed separately. A corrupted shared frame prevents both restores. Repairing the frame uses 58,527 bytes and restores both against the stock Nix dumps. These counts measure frame files.
 
-`DeliveryRoutes.lean` supplies fixture registration and grant readers to the issuer and reads the actual worker registry on each matching replay. Changing one segment `a.b` to two segments `a`, `b` produces the same order. The protected issuance rejects the substitution. It also rejects a changed assignment for the same offer. Detaching the worker root blocks reissue while both paths remain valid. The successful run compares the companion record, exported order and receiving order. The {bpref "issued-delivery-reads"}[proof for both endpoints] separately treats the SQLite worker reader.
+`DeliveryRoutes.lean` supplies fixture registration and grant readers to the issuer and reads the actual worker registry on each matching replay. Changing one segment `a.b` to two segments `a`, `b` produces the same order. The protected issuance rejects the substitution. It also rejects a changed assignment for the same offer. Detaching the worker root blocks reissue while both paths remain valid. The successful run compares the companion record, exported order and receiving order. The {bpref "named-sender-delivery"}[proof for both endpoints] separately treats the SQLite worker reader.
 
 The fixture runs the {bpref "named-delivery-session"}[same session] through the provisioned receiver. The caches are populated beforehand, so the publisher callback counts requests. For cache and injected dependency copies the fixture holds the selected source binding. A second exclusive lock attempt fails at the source and succeeds at the receiver before those copies. Each run starts with both paths absent from a fresh receiving store at the same configured location. A changed operation receives a refusal before publication. On the direct and file cache routes, inject a transfer callback that copies the dependency from the configured store and exits before copying the root. The sender record stays pending and the receiving store has only the dependency, with no managed link. Collect both stores. Require an empty receiver and a complete worker closure before continuing. The {ref "stock-delivery-checks"}[guest checks] separately cut the archive streams within a path. The {ref "scheduled-niks3-checks"}[niks3 test] interrupts a publisher after upload.
 
-A transfer returning without importing, an untrusted advertisement and a missing root archive each cause an error and leave no binding. The cache copies import the dependency before failing on the root. The direct route first copies only the dependency and returns success. The {bpref "named-receiver-graph"}[receiver] still refuses to confirm the missing root. Both cache retries start with the dependency present.
+A transfer returning without importing, an untrusted advertisement and a missing root archive each cause an error and leave no binding. The cache copies import the dependency before failing on the root. The direct route first copies only the dependency and returns success. The {bpref "named-sender-delivery"}[receiver] still refuses to confirm the missing root. Both cache retries start with the dependency present.
 
 *Direct daemon.* Point the configured socket at the wrong backing store. The guarded copy succeeds there, yet the intended receiver still lacks the root. Require an unchanged pending ACK and no binding. Stop the daemon, collect the intended store and check that both paths are absent. Start its daemon at the same socket and copy the complete closure. Stop that daemon before recovery. This exercises the configured sender and receiver operations with local callbacks and an explicit test store root.
 
@@ -279,15 +279,15 @@ Reject mixed sender or listener settings and a socket with store options. Changi
 
 After retry, compare the {bpref "retained-selection-transfer"}[receiving observation] with the worker’s root, NAR identities and complete references. Check destination, selector and store directory. Each route preserves its own receiving reference across collection. With the managed link detached and both paths still valid, the saved reference fails a fresh observation. Restoring the link permits observation again. Both receivers withhold publication for the HTTP sender’s saved state despite identical data. Handoff rejects the route change on the direct trial and the changed receiving reference on the file cache trial. Both reject a report mixing the current reference with a sibling’s closure.
 
-On both routes lose the first successful installation reply. Retry with the receiving link detached and check that the pending record survives. Restore the link and run {bpref "named-delivery-reconciliation"}[reconciliation] with an empty inventory. All three counts are zero. No probe occurs and the sender record stays byte for byte pending. List that order and require exactly one probe and a fresh confirmation of the original pin. Repeat the pass and require one skip and no probe. The fixture supplies the inventory and opens the local receiver before each pass. Complete discovery remains an operator obligation.
+On both routes lose the first successful installation reply. Retry with the receiving link detached and check that the pending record survives. Restore the link and run {bpref "nix-retention-registry"}[reconciliation] with an empty inventory. All three counts are zero. No probe occurs and the sender record stays byte for byte pending. List that order and require exactly one probe and a fresh confirmation of the original pin. Repeat the pass and require one skip and no probe. The fixture supplies the inventory and opens the local receiver before each pass. Complete discovery remains an operator obligation.
 
-On each route a new sender process also replays the saved pin through the local {bpref "named-delivery-unary-observation"}[unary payload handler]. Changing only the receiver name yields a correlated refusal. With the original order and a detached root the handler returns `unavailable` with no payload. Restoring the link recovers the same reference, root and closure without changing the sender record. This check runs the protobuf codecs and handler in process. It assumes the local callback connection and does not exercise HTTP/2.
+On each route a new sender process also replays the saved pin through the local {bpref "named-sender-delivery"}[unary payload handler]. Changing only the receiver name yields a correlated refusal. With the original order and a detached root the handler returns `unavailable` with no payload. Restoring the link recovers the same reference, root and closure without changing the sender record. This check runs the protobuf codecs and handler in process. It assumes the local callback connection and does not exercise HTTP/2.
 
-On the direct and file cache routes, restart the sender with both stores holding the same closure. Supply the receiver’s store selector to the source release authority while keeping the worker handle and registry fixed. Check the {bpref "retention-release-selector"}[registry conflict], unchanged worker records and sender file, both worker links and absence of a release marker.
+On the direct and file cache routes, restart the sender with both stores holding the same closure. Supply the receiver’s store selector to the source release authority while keeping the worker handle and registry fixed. Check the {bpref "named-sender-delivery"}[registry conflict], unchanged worker records and sender file, both worker links and absence of a release marker.
 
-Restore the worker selector. The fixture authorizes release of this one source using the protected issuance and sender history. Exit after the {bpref "named-delivery-source-handoff"}[guarded handoff] succeeds and before sending the caller a report. Check the marker and retired directory.
+Restore the worker selector. The fixture authorizes release of this one source using the protected issuance and sender history. Exit after the {bpref "named-sender-delivery"}[guarded handoff] succeeds and before sending the caller a report. Check the marker and retired directory.
 
-With all preparers stopped, remove only that empty directory to reproduce the state between unlink and reservation. Both observation and resume must report `released`. Detach the receiver root and require handoff to fail without repairing the source reservation. Restore the link, collect the receiver store and check the same reference and full closure. The {bpref "retention-release-replay"}[retry] must recreate the reservation. Another retry must preserve it. Compare the saved sender record, protected association and receiving record byte for byte. Only the selected source key has a marker.
+With all preparers stopped, remove only that empty directory to reproduce the state between unlink and reservation. Both observation and resume must report `released`. Detach the receiver root and require handoff to fail without repairing the source reservation. Restore the link, collect the receiver store and check the same reference and full closure. The {bpref "named-sender-delivery"}[retry] must recreate the reservation. Another retry must preserve it. Compare the saved sender record, protected association and receiving record byte for byte. Only the selected source key has a marker.
 
 After collection the worker store reports the root invalid and its file is absent. The sibling retains the dependency. Detaching and restoring the sibling link changes its own observation.
 
@@ -310,7 +310,7 @@ Repeat all three channel refusals with `--check-named-delivery` against the conf
 
 The {ref "check-delivery-routes"}[`delivery-routes` check] also runs the following stream cuts with Nix plugins disabled. On the pinned test data the daemon relay forwarded 110 of 176 NAR bytes before interrupting the upload. The HTTP server sent 92 of 184 compressed archive bytes before interrupting the download. Each retry transferred the complete body. The {ref "scheduled-direct-checks"}[two-revision comparison] separately interrupts the sender after a successful niks3 upload.
 
-`NamedDelivery.py` and `NamedDelivery.lean` count loopback cache archive response bytes for {bpref "named-receipt-recovery"}[receipt delivery]. Counts exclude metadata, headers and retries outside the fixture. The direct receiver exercises the same advertisement and copy operations as the {bpref "named-cache-installation"}[configured cache receiver]. This test invokes `NamedReceipt.receive` directly and omits the order protocol.
+`NamedDelivery.py` and `NamedDelivery.lean` count loopback cache archive response bytes for {bpref "nix-retention-registry"}[receipt delivery]. Counts exclude metadata, headers and retries outside the fixture. The direct receiver exercises the same advertisement and copy operations as the {bpref "named-sender-delivery"}[configured cache receiver]. This test invokes `NamedReceipt.receive` directly and omits the order protocol.
 
 :::table +header
 * * Receiver
@@ -333,7 +333,7 @@ The {ref "check-delivery-routes"}[`delivery-routes` check] also runs the followi
   * Original reference, fresh tag.
 :::
 
-For {bpref "native-retained-publication"}[historical publication], `NativePublication.lean` runs the same placement and worker code against SQLite and PostgreSQL. With one free slot, first fit skips a two-slot offer and selects the one-slot call. A direct in-process worker binds the exact dispatch. Repeated start reports the existing launch. Nix builds a content-addressed environment in a private store, resolving the output path at realization. The fixture discards the completion reply and checks the recovered receipt byte for byte within each authority.
+For {bpref "web-native-worker-realization"}[historical publication], `NativePublication.lean` runs the same placement and worker code against SQLite and PostgreSQL. With one free slot, first fit skips a two-slot offer and selects the one-slot call. A direct in-process worker binds the exact dispatch. Repeated start reports the existing launch. Nix builds a content-addressed environment in a private store, resolving the output path at realization. The fixture discards the completion reply and checks the recovered receipt byte for byte within each authority.
 
 After an interrupted publication and removal of the source store from its original path, compare the request, generation, operation, claimant, assignment, derivation, output name and path. Both receivers must retain the same two paths, NAR hashes, sizes and references. The local store selectors differ. This comparison covers one realization across two authorities. It does not exercise a managed worker restart or the full scheduled jobset.
 
@@ -344,7 +344,7 @@ The SQLite fixture adds these checks.
 * Prefix the recorded reference with a space. Current observation and replay both fail. Restore the reference and remove the root. Bytes remain, current retention disappears.
 * Reject replay with changed destination, authority, store selector, namespace or root directory, absent or altered binding, or malformed reference. Exact replay recovers history without reinstalling the root.
 
-The {bpref "postgres-native-publication"}[PostgreSQL adapter] runs a separate four-process check. A status-only success at the same key leaves the evidenced pool empty. Recover the committed receipt, reject changed evidence, claimant, ledger and destination, and interrupt publication after the copy. With the source offline, commit the prepared reference and verify its closure. Removing the root invalidates current availability while the slot stays held. A closed writer gate rejects reads, resolution replay and release. Missing policy or pool rows cannot authorize rebinding.
+The {bpref "web-native-worker-realization"}[PostgreSQL adapter] runs a separate four-process check. A status-only success at the same key leaves the evidenced pool empty. Recover the committed receipt, reject changed evidence, claimant, ledger and destination, and interrupt publication after the copy. With the source offline, commit the prepared reference and verify its closure. Removing the root invalidates current availability while the slot stays held. A closed writer gate rejects reads, resolution replay and release. Missing policy or pool rows cannot authorize rebinding.
 
 Lean prevents reusing a current observation for another completion or destination. Deployment must protect ledger and registry and preserve origin dependencies through transfer. The one-slot fixture requires explicit settlement before reuse. Unmanaged HTTP leaves both charges held.
 
@@ -356,7 +356,7 @@ tag := "check-load"
 `lean-laws` tests two forecasts with quiet periods before bursts. Simultaneous bursts exceed CPU and memory limits. Staggering passes exact validation for the supplied snapshot.
 
 :::table +header
-* * {bpref "phase-forecast-feed"}[Phase feed]
+* * {bpref "queue-recording-forecast"}[Phase feed]
   * Placement and validity
 * * Committed Tribuchet archive profiles with explicit assumptions
   * Generated JSON changes durable queue placement under CPU and memory estimates. Missing quantities or mismatched worker or work kind preserve baseline.
@@ -372,15 +372,15 @@ Accuracy on live workloads remains open.
 
 ## Attribute a sample to a managed build
 
-The {bpref "managed-realization-cgroup-telemetry"}[realization collector] uses file-backed admission and deterministic systemd observations. Reject wrong grants. Distinguish zero, unavailable gauges and CPU counter reset. Reinvocation at the same path ends observation without changing action result or boundary quiescence.
+The {bpref "queue-recording-forecast"}[realization collector] uses file-backed admission and deterministic systemd observations. Reject wrong grants. Distinguish zero, unavailable gauges and CPU counter reset. Reinvocation at the same path ends observation without changing action result or boundary quiescence.
 
-The {bpref "linux-phase-meter"}[Linux meter] uses simulated `systemctl` and fixture files. Invocation mismatch or ambiguous properties block attachment. Path or invocation changes across a reading invalidate it even with a larger counter at the same path.
+The {bpref "queue-recording-forecast"}[Linux meter] uses simulated `systemctl` and fixture files. Invocation mismatch or ambiguous properties block attachment. Path or invocation changes across a reading invalidate it even with a larger counter at the same path.
 
 :::table +header
 * * Collector
   * Recording requirements
 * * `RealizationTelemetry.lean`
-  * Default `hydra-phase-collect` returns profile array. With `--recording`, missing, zero, future or duplicate service start time or changed invocation fails without output. The {bpref "pinned-realization-recording"}[pinned variant] rejects a replaced directory even on retry with the new counter already present.
+  * Default `hydra-phase-collect` returns profile array. With `--recording`, missing, zero, future or duplicate service start time or changed invocation fails without output. The {bpref "recording-settled-cpu"}[pinned variant] rejects a replaced directory even on retry with the new counter already present.
 * * Identity and time
   * Admitted occurrence, unit and `launch` reference to service main process. Monotonic readings around the command bracket the interval.
 * * `managed-nix-worker` VM
@@ -393,7 +393,7 @@ With hypothetical idle baseline, exact alignment in `hydra-phase-forecast` prese
 
 Fake owned-process providers test the {bpref "phase-measurement-source"}[common sampler]. Preserve identity, clock, memory basis, zero and unavailable readings. Stop at replacement. Equal bases yield matching forecasts. Distinguish footprint from charged memory, owned processes from one process, running from elapsed time. macOS execution remains open.
 
-`PhaseSampler.lean` tests a seven-microsecond {bpref "elapsed-phase-recording"}[elapsed offset]. Running clocks or readings before the reference event yield no recording. Zero CPU differs from missing CPU.
+`PhaseSampler.lean` tests a seven-microsecond {bpref "queue-recording-forecast"}[elapsed offset]. Running clocks or readings before the reference event yield no recording. Zero CPU differs from missing CPU.
 
 :::table +header
 * * Synthetic `RecordingForecast.lean` inputs
@@ -425,7 +425,7 @@ Both planners chose A on the hard snapshot in the local run with HiGHS 1.16.0. A
 
 These checks use a fixed decision clock and stop before admission. They measure placement decisions with synthetic load. They give no evidence of execution time saved or actual forecast accuracy.
 
-Two 100-microsecond slots illustrate {bpref "recorded-cpu-slots"}[CPU rates]. Spread 100 microseconds of CPU over 200 microseconds to obtain 500 milli-threads per slot. Split at the boundary with all CPU in the first half to obtain 1,000 then zero. A single 300-microsecond interval yields 334 in both after rounding up. Averages cannot bound shorter bursts.
+Two 100-microsecond slots illustrate {bpref "recording-settled-cpu"}[CPU rates]. Spread 100 microseconds of CPU over 200 microseconds to obtain 500 milli-threads per slot. Split at the boundary with all CPU in the first half to obtain 1,000 then zero. A single 300-microsecond interval yields 334 in both after rounding up. Averages cannot bound shorter bursts.
 
 ## Compare process readings with charged load
 
@@ -435,11 +435,11 @@ CPU includes launcher time within the interval and all Iets threads, excluding c
 
 A gated command on one PID and start tick records a CPU prefix and exactly fills a forecast slot. Extending that slot by one microsecond leaves the selection intact and reports missing coverage. Resuming the same command advances CPU beyond the recorded prefix. Forecast coverage and correctly charged observed CPU can coexist with outstanding physical work.
 
-The same sampler starts its next segment from the saved boundary reading. Reopen both recordings from separate files. Give the entire measured CPU increase to one owner. The {bpref "resumed-phase-charges"}[in-memory cache] must retain exactly two offsets and the endpoint increase after redelivery. Replay the successor alone on a grid aligned to its full duration with zero held load. Only its slot survives common filtering, at the rounded interval rate.
+The same sampler starts its next segment from the saved boundary reading. Reopen both recordings from separate files. Give the entire measured CPU increase to one owner. The {bpref "recording-settled-cpu"}[in-memory cache] must retain exactly two offsets and the endpoint increase after redelivery. Replay the successor alone on a grid aligned to its full duration with zero held load. Only its slot survives common filtering, at the rounded interval rate.
 
 Two controls change the successor’s initial CPU counter while retaining the citation, clock and process identity. Omitting the counter yields neither an accepted charge nor a forecast slot. Substituting the final counter yields a plausible zero on first delivery and understates the owner total. The genuine cursor rejects that changed retry. Shifting both counters equally preserves the recorded increment. These controls show why the caller must authenticate the common reading for {bpref "usage-conservation"}[conservation]. They provide no durable cursor or evidence about pause time.
 
-Two live Bash processes alternate bounded loops. Measure both each turn. Set each advisory limit to historical CPU rate plus measured busy rate minus one milli-thread. Three SQLite trials reuse these limits, Iets histories and a {bpref "metered-recording-cut"}[metered baseline]. Check effect, operation, descriptor and single hard hold.
+Two live Bash processes alternate bounded loops. Measure both each turn. Set each advisory limit to historical CPU rate plus measured busy rate minus one milli-thread. Three SQLite trials reuse these limits, Iets histories and a {bpref "queue-recording-forecast"}[metered baseline]. Check effect, operation, descriptor and single hard hold.
 
 :::table +header
 * * Load
@@ -452,7 +452,7 @@ Two live Bash processes alternate bounded loops. Measure both each turn. Set eac
   * Retain A.
 :::
 
-Two more trials inject the reference planner through the remote planner interface without opening a connection. Both replay the same Iets histories and A-busy readings. Check both snapshots, including the aligned CPU slot and the {bpref "recorded-cpu-slots"}[rounded rates]. With A one milli-thread over budget only B fits. Raising A’s limit by one makes both fit, and first fit retains A. The reported offer and SQLite grant agree on the operation. Only the original slot is charged.
+Two more trials inject the reference planner through the remote planner interface without opening a connection. Both replay the same Iets histories and A-busy readings. Check both snapshots, including the aligned CPU slot and the {bpref "recording-settled-cpu"}[rounded rates]. With A one milli-thread over budget only B fits. Raising A’s limit by one makes both fit, and first fit retains A. The reported offer and SQLite grant agree on the operation. Only the original slot is charged.
 
 Replay the over-budget CPU projection against a separate SQLite ledger with one slot per worker and one shared slot. First fit and HiGHS select B. Before submission, another grant consumes only the shared slot. The authority refuses B without recording a receipt or charging either worker. Recheck the same selection under the refreshed snapshot identifier. It now fails validation, and both planners return a checked empty plan. After the competing charge settles, the same proposal obtains B and the shared slot.
 
@@ -467,12 +467,12 @@ The packaged `lean-laws` check passed. `RecordingForecast.lean` ran 13 matched c
 
 Rates need not persist through planning. Relative speed and safe physical capacity remain unknown.
 
-`HeldLoad.lean` supplies two simulated meters on separate clocks. {bpref "held-load-projection"}[Existing load] of 334 milli-threads plus 667 exceeds 1,000. The reference planner switches to the free worker unless observation is missing, prediction ends a microsecond early or the hard slot is occupied.
+`HeldLoad.lean` supplies two simulated meters on separate clocks. {bpref "recording-settled-cpu"}[Existing load] of 334 milli-threads plus 667 exceeds 1,000. The reference planner switches to the free worker unless observation is missing, prediction ends a microsecond early or the hard slot is occupied.
 
 `MeasuredAdmission.lean` uses synthetic histories and meters on two handles to one SQLite ledger. It checks planner calls, effect and exact proposal before submission.
 
 :::table +header
-* * {bpref "scoped-load-observation"}[Observation] with identical snapshots
+* * {bpref "queue-recording-forecast"}[Observation] with identical snapshots
   * Result
 * * Fresh reply, replay on second handle, fresh reply
   * B, A with `unavailable`, B. Idle readings retain A.
@@ -563,13 +563,13 @@ The pinned HTTP/2 client could time out after 200 receive attempts with time and
   * Single evaluation fits either worker. Before reply, synthetic CPU estimates exclude the first choice regardless of tie. Check SQLite records the other worker’s original operation, claimant, descriptor and one held slot. Stop at grant.
 :::
 
-On `x86_64-linux`, the aggregate built `hydra-direct-gateway` and passed the `lean-laws` and `managed-warm-worker-service` checks. In the latter check with PostgreSQL, the {bpref "managed-warm-scheduler-command"}[managed scheduler] ran first fit and loopback gRPC HiGHS in separate databases. An unavailable planner, a mismatched snapshot ID and a request limit one byte too small left the fresh ledger without proposals, reservations, holds or cursor advances. At the exact protobuf request size HiGHS selected one realization. In both runs the grant and single charge survived a stale worker refusing Start. A subsequent scheduling pass started that grant on the current worker. Later `visit-managed-warm` calls checked activity and completion. Each run checked one launch, release and byte-identical receipt replay after replacement using simulated Nix and systemd commands.
+On `x86_64-linux`, the aggregate built `hydra-direct-gateway` and passed the `lean-laws` and `managed-warm-worker-service` checks. In the latter check with PostgreSQL, the {bpref "managed-warm-worker-service"}[managed scheduler] ran first fit and loopback gRPC HiGHS in separate databases. An unavailable planner, a mismatched snapshot ID and a request limit one byte too small left the fresh ledger without proposals, reservations, holds or cursor advances. At the exact protobuf request size HiGHS selected one realization. In both runs the grant and single charge survived a stale worker refusing Start. A subsequent scheduling pass started that grant on the current worker. Later `visit-managed-warm` calls checked activity and completion. Each run checked one launch, release and byte-identical receipt replay after replacement using simulated Nix and systemd commands.
 
 `hydra-scheduler reconcile` with {bpref "remote-queue-placement"}[external planning] changes realization worker relative to inline policy. Invalid batch worker, extra unary reply, refused connection or stalled HTTP/2 handshake leaves new work ungranted. Original receipt and charge recover despite unavailable plan.
 
 With fixed protobuf plan, reject wrong media type, absent or duplicate HTTP status and duplicate content type or success trailers. Accept parameterized gRPC media type. Preserve non-success gRPC status.
 
-`lean-tests/gateways/Locality.lean` tests {bpref "queue-locality-forecast"}[locality] at admission for inline and in-process pinned HiGHS planning on the named SQLite queue. Synthetic transfer costs penalize the first choice regardless of ties. Preserve chosen worker’s exact grant inputs and hard CPU demand. Missing, duplicate, stale or mismatched estimates, excess CPU demand or failed second solve keep original placement. Competing forecast files block grants.
+`lean-tests/gateways/Locality.lean` tests {bpref "queue-worker-locality"}[locality] at admission for inline and in-process pinned HiGHS planning on the named SQLite queue. Synthetic transfer costs penalize the first choice regardless of ties. Preserve chosen worker’s exact grant inputs and hard CPU demand. Missing, duplicate, stale or mismatched estimates, excess CPU demand or failed second solve keep original placement. Competing forecast files block grants.
 
 ## Bound queue reads and recover the next page
 
@@ -603,9 +603,9 @@ In `lean-laws`, `DurableQueue.lean` runs `hydra-scheduler reconcile queue.json -
   * Reduce server request, server reply or client reply limit separately to block oversized grant. With 400,000-byte window and limits at both endpoints, recover exact original grant.
 :::
 
-{bpref "bounded-registration-pages"}[Registration paging] rotates independent processes through two evaluation scopes and the realization registry. Recover pending proposals outside the page and observe later registrations. SQLite wrapper rejects unbounded reads. Under continuous appends a newer operation previously won returning capacity. Fixing the upper bound per pass revisits older deferred work given append-only histories, successful cursor advances and writers respecting the bound. When only one of two offers fits the remote byte budget, send the numeric prefix first. A later process resumes at the unsent offer.
+{bpref "remote-queue-placement"}[Registration paging] rotates independent processes through two evaluation scopes and the realization registry. Recover pending proposals outside the page and observe later registrations. SQLite wrapper rejects unbounded reads. Under continuous appends a newer operation previously won returning capacity. Fixing the upper bound per pass revisits older deferred work given append-only histories, successful cursor advances and writers respecting the bound. When only one of two offers fits the remote byte budget, send the numeric prefix first. A later process resumes at the unsent offer.
 
-Three instrumented SQLite passes control registration modification time. A change during empty scan lets the {bpref "registration-wake"}[hint] skip one delay. Timed scan still finds work without hints. Unrelated changes authorize nothing.
+Three instrumented SQLite passes control registration modification time. A change during empty scan lets the {bpref "remote-queue-placement"}[hint] skip one delay. Timed scan still finds work without hints. Unrelated changes authorize nothing.
 
 ### Return capacity around a page visit
 %%%
@@ -619,7 +619,7 @@ The cursor crosses the oldest realization on turns one, three and seven of that 
 * Release just before the turn. The oldest realization gets assignment zero, a matching journal entry and grant receipt, and the only hold.
 * Release just after the turn. The slot ends free and the oldest realization still has no preparation, reservation or dispatch.
 
-These finite histories illustrate the {bpref "missed-page-budget"}[need for capacity on a visit]. The fixture resolves and releases grants directly under one local authority. Worker start and progress through concurrent writer loss require separate evidence.
+These finite histories illustrate the {bpref "sqlite-held-service"}[need for capacity on a visit]. The fixture resolves and releases grants directly under one local authority. Worker start and progress through concurrent writer loss require separate evidence.
 
 ## Upload and validate a placement snapshot
 
@@ -628,18 +628,18 @@ These finite histories illustrate the {bpref "missed-page-budget"}[need for capa
 :::table +header
 * * Loopback `PlacementUpload.lean`
   * Invariant
-* * {bpref "native-placement-upload"}[Snapshot and result] larger than default message
+* * {bpref "grpc-snapshot-planner"}[Snapshot and result] larger than default message
   * Check exact input, complete plan, session limit, two-message unary request and release. Gaps, changed page replay and early or wrong close never call planner. Correct close replay returns result without another call.
 * * Simulated lost `Finish` reply with explicit transition times
   * Idle receiving and completed sessions expire. Running solve survives, refuses release and returns `UNAVAILABLE` on repeated `Finish`. Completion renews interval. Replaying retained solver failure refreshes it. Reject second completion. No client disconnect.
-* * Decoded pages at {bpref "placement-upload-reader"}[result reader]
+* * Decoded pages at {bpref "placement-upload-page-origins"}[result reader]
   * Preserve returned order even if it reverses the reference plan. Reject changed IDs, incorrect or noncanonical positions or totals, empty or overflowing pages, short prefix, repeated requests and individually feasible choices exceeding aggregate capacity.
 :::
 
-A peer can declare zero where reference planning selected two. Empty remains feasible. {bpref "placement-upload-finish"}[Finish] relates count to retained result only with matching response delivery and faithful decoding. Release acknowledgement can also encode zero.
+A peer can declare zero where reference planning selected two. Empty remains feasible. {bpref "placement-upload-page-origins"}[Finish] relates count to retained result only with matching response delivery and faithful decoding. Release acknowledgement can also encode zero.
 
-* Independent {bpref "snapshot-validation-equivalence"}[validation] accepts 2,048 reverse-order selections. Reject extra held unit, same request with different offer and changes to kind, machine or charge.
-* Second loopback server takes 2,048 alternating evaluation and realization requests plus zero-charge final work. Under held load {bpref "snapshot-planner-equivalence"}[first fit] chooses first offer 2,046 times, one fallback, skips one and includes final work. Duplicate ID yields identical local and upload-client errors without another planner call.
+* Independent {bpref "validated-placement-candidates"}[validation] accepts 2,048 reverse-order selections. Reject extra held unit, same request with different offer and changes to kind, machine or charge.
+* Second loopback server takes 2,048 alternating evaluation and realization requests plus zero-charge final work. Under held load {bpref "validated-placement-candidates"}[first fit] chooses first offer 2,046 times, one fallback, skips one and includes final work. Duplicate ID yields identical local and upload-client errors without another planner call.
 * Independent generated protobuf client and opt-in scheduler CLI returned 96 exact placements in bounded pages for a 4,722,955-byte snapshot with default 256 KiB envelopes.
 
 ## Admit a proposal against current capacity
@@ -653,15 +653,15 @@ A peer can declare zero where reference planning selected two. Empty remains fea
   * Reopened pending journal recovers prior commit. Failed pending inventory blocks new submissions. Wake and release permit exact retry. Policy deferral preserves arguments without grant.
 * * {bpref "durable-queue-admission"}[Headless queue]
   * Abort preparation or receipt retention after grant and on recovery. Each unavailable pass reports failure and exits unsuccessfully. Committed grant remains visible in ledger and output. Next successful pass restores dispatch.
-* * {bpref "headless-named-capacity-admission"}[Named capacity]
+* * {bpref "durable-queue-admission"}[Named capacity]
   * Separate queue processes place on different workers sharing one I/O limit. Both remote planners see free capacity. One grant remains charged through restart and settlement repair. Loser retains proposal until exact release permits acquisition.
-* * {bpref "sqlite-named-capacity-ledger"}[SQLite] and {bpref "postgres-named-capacity-ledger"}[PostgreSQL] reservation stores
+* * {bpref "postgres-named-capacity-ledger"}[SQLite] and {bpref "postgres-named-capacity-ledger"}[PostgreSQL] reservation stores
   * Race for one shared unit. Retain predecessor charges through takeover. Check maximum signed quantity, explicit zero versus omission and a settled winner observed through its predecessor.
 * * PostgreSQL storage controls
   * Suppress the charge insert and require rollback of the comparison. Redirect a live handle to an identically configured pool and require refusal. After immediate writer restart recover the original grant, rejected comparison and exact load.
 :::
 
-The {bpref "scheduler-admission-reporting"}[structured report] uses decimal strings for unsigned IDs above signed range. Another scheduler session recovers exact operation and assignment after aborted receipt retention. Empty proposal is valid. First plan failing local validation gives `invalidPlan`. Returned planner error gives `plannerError`, thrown exception `plannerUnavailable`. Remote adapters can reject malformed input before returning plans. Reports omit protected input and raw errors. Observer returns even on simulated diagnostic write failure.
+The {bpref "durable-queue-admission"}[structured report] uses decimal strings for unsigned IDs above signed range. Another scheduler session recovers exact operation and assignment after aborted receipt retention. Empty proposal is valid. First plan failing local validation gives `invalidPlan`. Returned planner error gives `plannerError`, thrown exception `plannerUnavailable`. Remote adapters can reject malformed input before returning plans. Reports omit protected input and raw errors. Observer returns even on simulated diagnostic write failure.
 
 ## Compare planned costs with live measurements
 %%%
@@ -672,7 +672,7 @@ The {ref "check-placement-commands"}[measurement command] runs the guest checks 
 
 :::table +header
 * * Batch effect in `PhaseAdvice.lean`
-  * {bpref "phase-advice-effect"}[Comparison]
+  * {bpref "validated-placement-candidates"}[Comparison]
 * * `unavailable`
   * No usable comparison reaches checker.
 * * `declined`
@@ -723,7 +723,7 @@ tag := "worker-locality-checks"
 
 Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for {ref "worker-locality-deployment"}[worker locality]. Regenerate bindings with pinned `protoc`, built `protocGenLean4Grpc` and `bash packages/compute/worker/implementations/grpc/HydraWorkerRpc/Grpc/Footprint/regenerate.sh`.
 
-`PhaseAdvice.lean` gives two requests identical four synthetic scores under different input sharing patterns. {bpref "placement-transfer-estimate"}[Comparison] moves only request two from A to B both times. Counting missing paths once per destination raises bytes by 896 with sharing and lowers them by 128 without. No Nix or HTTP.
+`PhaseAdvice.lean` gives two requests identical four synthetic scores under different input sharing patterns. {bpref "worker-locality-roster-execution"}[Comparison] moves only request two from A to B both times. Counting missing paths once per destination raises bytes by 896 with sharing and lowers them by 128 without. No Nix or HTTP.
 
 `WorkerFootprint.lean` checks the unary handler and provisioned observer. Reject omitted count or valid zero replayed from another invocation of the same proposal. `WorkerFootprintNix.py` checks exact scripted `path-info` commands for direct daemon and managed local target. Two cache queries discover derivation and input before one destination query.
 
@@ -732,7 +732,7 @@ Run `nix build -L --no-link .#checks.x86_64-linux.lean-laws` for {ref "worker-lo
   * Missing bytes
 * * Single root
   * 128 empty, 37 missing derivation only, zero with both registered.
-* * {bpref "worker-footprint-group"}[Group] of 37- and 41-byte derivations sharing 91-byte input
+* * {bpref "worker-locality-roster-execution"}[Group] of 37- and 41-byte derivations sharing 91-byte input
   * 169 empty, 78 missing derivations only, zero with all registered. Two proposals for first alone give 128 empty.
 * * Absent source input, omitted target row, registered derivation without reference or size mismatch
   * No estimate. No live store or traffic inference.
@@ -805,7 +805,7 @@ Two-job trials derive missing paths from origin closures and initial registratio
 * * Additive split, second on B
   * 4064 bytes
   * 4064 bytes
-* * {bpref "worker-locality-accounting"}[`perStore`]
+* * {bpref "queue-worker-locality"}[`perStore`]
   * Both on A
   * Split
 :::
@@ -849,7 +849,7 @@ Three-guest `worker-admission` passed with one native Lean gRPC worker process a
 
 Worker restart and external builds outliving their client need separate evidence. `worker-recovery` kills the supervisor during a Nix daemon build. New native gRPC worker on the same SQLite pool refuses Bind and Start on consumed permit. A separate durably retired unused permission recovers and releases. Opening the gate yields output but charge persists pending quiescence. Previous worker settled prematurely during the live build.
 
-The same VM interrupts the packaged scheduler after an unused retirement commits. Successive scheduler processes each release one old hold, first with the claimant missing from the roster and then with an unreachable route. A claimed predecessor and the current assignment remain charged. Two recovered units admit a fresh grant. See {bpref "named-sqlite-unused-settlement"}[SQLite settlement].
+The same VM interrupts the packaged scheduler after an unused retirement commits. Successive scheduler processes each release one old hold, first with the claimant missing from the roster and then with an unreachable route. A claimed predecessor and the current assignment remain charged. Two recovered units admit a fresh grant. See {bpref "headless-named-realization-consumer"}[SQLite settlement].
 
 ## Recover a launch or retirement after restart
 
@@ -858,7 +858,7 @@ The same VM interrupts the packaged scheduler after an unused retirement commits
   * Recovery invariant
 * * `lean-laws` {bpref "managed-worker-recovery"}[managed worker], four Lean processes
   * Consume permit, reopen with exact boundary evidence, replay retained confirmation and release. Conflicting identity cannot consume second grant. Foreign occurrence cannot release original hold. Superseded recovery preserves replacement charge.
-* * {bpref "scoped-worker-recovery-sweep"}[Sweep], three fresh processes without handles
+* * {bpref "managed-worker-recovery"}[Sweep], three fresh processes without handles
   * Find scoped retired and resolved work. Preserve current unretired claim. Skip failed superseded observation, settle it next process. Exclude released, ordinary, unused and foreign claims.
 * * Bounded sweep
   * Pass failed observation, settle later entries and wrap. Two workers race retry. Exactly one releases original hold. Current unretired grant stays charged.
@@ -873,7 +873,7 @@ tag := "check-paired-held-visits"
 
 In the first nine visits, `NamedRealizationScope.lean` accepts five jobset triggers through the SQLite registry, registers one realization directly for each attempt and runs named admission. Start with holds A and B. Add C, D and E before calls two, four and seven respectively. Reopen the realization consumer for each one-row pass. Check the worker scope, full handle, Bind and Observe, then the saved tuple and upper request bound. A stale revision cannot overwrite the first saved page.
 
-* With cursor updates, the visits are `A B | A B C | A B C D`. The three cuts end at B, C and D. The controlled transport answers Observe on even calls. Calls three and six begin {bpref "sqlite-held-pairs"}[matching prefixes] for A and C. Both miss service in the second round and receive an active observation in the third.
+* With cursor updates, the visits are `A B | A B C | A B C D`. The three cuts end at B, C and D. The controlled transport answers Observe on even calls. Calls three and six begin {bpref "sqlite-held-service"}[matching prefixes] for A and C. Both miss service in the second round and receive an active observation in the third.
 * Suppress updates after the first marker. Every later comparison reports a loss without a competing winner. The remaining eight visits in this first segment all concern B. Four return a successful observation.
 
 At turn nine both traces hold five pending grants. Add F before turn ten. Then retain a controlled result for A and admit G. The advancing consumer visits B through F before returning to A on turn sixteen. It submits the exact report and the SQLite authority commits. When the marker stays at A, the consumer keeps visiting B and A stays pending. Register H and check both histories through turn eighteen. Both keep seven charges. B through G stay pending, H has no dispatch, and A’s launch stays claimed. The controlled worker reports active during retirement. The fixture checks finite polling, decision and charge retention with controlled replies.
@@ -889,7 +889,7 @@ At turn nine both traces hold five pending grants. Add F before turn ten. Then r
   * Controlled transport, identical dispatches in separate histories, one resolved. Reject crossed journal, changed assignment or path swap after scope read. Match scope at Bind and Observe. Changing after Bind blocks Observe and local retirement. Original binding retires unused permission only in terminal history.
 * * {bpref "shared-work-cancellation"}[Cancellation] across jobset scopes in `NamedRealizationScope.lean`
   * Replay the same trigger in each scope. Identical realization offers receive separate grants and charges. Named admission rejects a unit-mode withdrawal. Cancel one key directly at the authority. Both charges remain until the held sweep retires the unused launch and releases just its charge. Only the sibling receives Bind and Observe. Its local error leaves it pending, claimed and charged. This tests independent grants. Sharing a launch and authorizing subscriber withdrawal remain open.
-* * {bpref "controller-worker-dispatch"}[Native controller]
+* * {bpref "grpc-worker-control"}[Native controller]
   * Distinct loopback channels. Drop validated Start, completion and settlement replies. Reopen SQLite ledger and caller journal. Recover grant and replay completion and settlement with one launch. Controlled local result without separate trusted quiescence leaves charge and sends no settlement.
 * * `WorkerDispatch.lean`
   * Revoke unused permission while identical dispatch runs elsewhere. Path swap during release blocks both scopes and cached observation. Restoring original permits one release. Second stays active and charged.
@@ -897,8 +897,8 @@ At turn nine both traces hold five pending grants. Add F before turn ten. Then r
 
 Three local workers share SQLite ledger, scope and launch journal with separate caches. B and C bind before A starts. Controller discards A’s successful Start reply, recovers exact grant and retries through B over loopback.
 
-* B reports pending and refuses consumed grant. A commits {bpref "worker-guarded-completion"}[success] in ledger. B’s {bpref "worker-cache-observation"}[Observe] remains pending. One execution, permission consumed, retirement release unconfirmed, direct settlement busy and charge retained.
-* In {bpref "worker-pending-retirement"}[managed retirement], B remains pending despite `retiredClaimed`. Record exact join before releasing on settlement. Pending C cannot start retired work. With no callback evidence, C recovers retained evidence and settles without duplicate release. Synthetic action and join cannot measure OS quiescence.
+* B reports pending and refuses consumed grant. A commits {bpref "worker-native-completion"}[success] in ledger. B’s {bpref "worker-cache-start"}[Observe] remains pending. One execution, permission consumed, retirement release unconfirmed, direct settlement busy and charge retained.
+* In {bpref "managed-worker-recovery-traces"}[managed retirement], B remains pending despite `retiredClaimed`. Record exact join before releasing on settlement. Pending C cannot start retired work. With no callback evidence, C recovers retained evidence and settles without duplicate release. Synthetic action and join cannot measure OS quiescence.
 
 `WorkerCompletionEcho.lean` injects each protobuf completion status with and without reservation scope. Require exact derivation, output name and path. Changed claimant or scope, absent evidence or status overflow prevents confirmation. Accept 32768 bytes, reject one more. Codec disagreement can obscure committed decisions. Match versions and reconcile original command.
 
@@ -907,7 +907,7 @@ Three local workers share SQLite ledger, scope and launch journal with separate 
 {bpref "web-native-worker-realization"}[Native web dispatch] passed with pinned Lean, SQLite and Nix. HTTP trigger journals fixed evaluator report. An unanswered worker handshake leaves one charge without launch claim. Reject direct-mode replica on same registry. Matching alias with different prepared derivation rejects descriptor before claim or build.
 
 :::table +header
-* * {bpref "movable-native-worker-endpoint"}[Route migration]
+* * {bpref "web-native-worker-realization"}[Route migration]
   * Result
 * * Port change alone or changed worker name
   * Address-bound registry refuses port change. Renaming preserves old policy.
@@ -919,13 +919,13 @@ Three local workers share SQLite ledger, scope and launch journal with separate 
   * Fresh gateway at actual worker address recovers original attempt. One Nix build, selected bytes and historical result through later gateway. No whole-attempt evidence, slot charged.
 :::
 
-{bpref "web-dynamic-worker-realization"}[Dynamic worker] uses HTTP, native gRPC, SQLite and private Nix store. Two unrelated derivations under one scope have unknown output paths. Cut completion reply after guarded commit, kill gateway, stop worker and delete first output. Fresh gateway reports historical path. After second build verify both grants, learned paths, NAR hashes, sizes and one invocation per grant.
+{bpref "web-native-worker-realization"}[Dynamic worker] uses HTTP, native gRPC, SQLite and private Nix store. Two unrelated derivations under one scope have unknown output paths. Cut completion reply after guarded commit, kill gateway, stop worker and delete first output. Fresh gateway reports historical path. After second build verify both grants, learned paths, NAR hashes, sizes and one invocation per grant.
 
-{bpref "native-web-retirement-authority"}[Native retirement] replaces SQLite assignment as original successful output arrives. Earlier gateway submitted stale proposal. New gateway rechecks grant and sends only retirement on reopening. Separate injected worker quiescence permits old release while successor stays pending and charged. Successor terminal decision yields no original output path.
+{bpref "native-http-historical-publication"}[Native retirement] replaces SQLite assignment as original successful output arrives. Earlier gateway submitted stale proposal. New gateway rechecks grant and sends only retirement on reopening. Separate injected worker quiescence permits old release while successor stays pending and charged. Successor terminal decision yields no original output path.
 
 ## Recover a managed delivery after a lost reply
 
-On `x86_64-linux`, the `hydra-managed-warm-issuer-postgres` package built and `managed-warm-worker-service` passed with PostgreSQL and Nix 2.35.6. The `managed-http` fixture used the same {bpref "managed-warm-assigned-issuer"}[issuer executable] with a wrapper selecting an isolated source store. The build and systemd commands were simulated.
+On `x86_64-linux`, the `hydra-managed-warm-issuer-postgres` package built and `managed-warm-worker-service` passed with PostgreSQL and Nix 2.35.6. The `managed-http` fixture used the same {bpref "managed-warm-scheduled-publication"}[issuer executable] with a wrapper selecting an isolated source store. The build and systemd commands were simulated.
 
 HTTP Force produced one managed launch. GET showed the named result before the evaluator sealed its report. With the trigger writer unavailable, a replacement gateway recovered the original invocation and output and refused a fresh trigger. The issuer rejected a different worker instance, a changed NAR hash and a missing provisional root before handover.
 
@@ -936,11 +936,11 @@ After source garbage collection, the sender copied both paths once to a second l
 tag := "check-managed-settlement"
 %%%
 
-Linux kills a controller after an independent executor starts a gated action and delegated process, both directly owned. The replacement {bpref "supervised-executor-settlement"}[executor adapter] retains the hold during manager outage and after primary join alone. Reject foreign fence, different work under same occurrence name and join citing another fence. After both join recover checked result, commit completion and confirm quiescence separately before exact settlement.
+Linux kills a controller after an independent executor starts a gated action and delegated process, both directly owned. The replacement {bpref "managed-worker-recovery"}[executor adapter] retains the hold during manager outage and after primary join alone. Reject foreign fence, different work under same occurrence name and join citing another fence. After both join recover checked result, commit completion and confirm quiescence separately before exact settlement.
 
 A copied terminal record with or without result gives neither result nor quiescence for another admission. Bind new records to grant and boundary. Exact legacy admissions recover original evidence. Failed executor provides no quiescence.
 
-`ExecutionBoundary.lean` tests {bpref "managed-nix-retirement"}[retirement] without Nix or systemd. Two pending caches share one SQLite journal. One claim succeeds, second worker records prevention and both confirm quiescence with the hold charged. Resume a callback delayed after permission check.
+`ExecutionBoundary.lean` tests {bpref "managed-nix-lifetime"}[retirement] without Nix or systemd. Two pending caches share one SQLite journal. One claim succeeds, second worker records prevention and both confirm quiescence with the hold charged. Resume a callback delayed after permission check.
 
 :::table +header
 * * Boundary
@@ -953,7 +953,7 @@ A copied terminal record with or without result gives neither result nor quiesce
   * Original and replacement workers confirm quiescence. The delayed callback enters despite the matching ledger and execution identity.
 :::
 
-With the decision in place, a changed work descriptor under the same occurrence cannot enter or borrow retirement evidence. A different generation can enter its own slot. The {bpref "managed-nix-decision-fence"}[fence] requires protection of the actual decision name.
+With the decision in place, a changed work descriptor under the same occurrence cannot enter or borrow retirement evidence. A different generation can enter its own slot. The {bpref "managed-nix-lifetime"}[fence] requires protection of the actual decision name.
 
 The fixture also claims then cancels a current assignment. A controlled delayed callback enters before the decision fence records retirement. Recovery reports it busy and keeps the charge. Late completion conflicts. Joining the callback enables settlement of the exact hold. The fixture exercises a controlled callback and SQLite admission state.
 
@@ -970,9 +970,9 @@ The {ref "kubernetes-failure-checks"}[Kubernetes checks] cover two workers, sepa
   * Expected outcome
 * * `managed-nix-evidence`
   * Output visible before cgroup closes. Completion awaits descendant. Exact evidenced decision survives committing supervisor loss.
-* * {bpref "managed-nix-result-recovery"}[Supervisor killed before gateway sees result]
+* * {bpref "managed-local-nix-execution"}[Supervisor killed before gateway sees result]
   * Original detached cgroup, one build. Readable artifact remains charged until final exit. Replacement recovers checked result. Gateway records success and recovers slot. Earlier worker recorded join without recoverable result.
-* * {bpref "managed-nix-joined-failure"}[Sandbox builder error]
+* * {bpref "managed-local-nix-execution"}[Sandbox builder error]
   * Descendant retains slot beyond Nix exit and replacement. Join permits retirement and release. Original generation stays pending, launch replay refused, slot reusable. Injected manager launch error lacks terminal evidence and retains charge through replacement.
 :::
 
@@ -1061,9 +1061,9 @@ Both gateways must recover the trigger receipt. The worker must finish the origi
 
 *Route controls.* Reject mixed configurations and attempts to reopen a routed launch pool with a fixed connection.
 
-*{bpref "postgres-gateway-evaluation"}[Shared evaluator quota].* On the successor, check that the same evaluation request still has a released slot grant. Reject a gateway without a quota. Both gateways must return the original trigger receipt. Check the log for a single Iets launch.
+*{bpref "detached-managed-evaluator-capture"}[Shared evaluator quota].* On the successor, check that the same evaluation request still has a released slot grant. Reject a gateway without a quota. Both gateways must return the original trigger receipt. Check the log for a single Iets launch.
 
-`postgres-routed-worker-first-read` tests {bpref "routed-worker-pre-entry-retry"}[pre-admission recovery] with the same incremental toolchain. Release executor during promotion and withhold route through one-minute observation budget. Systemd restarts same unit with new main PID without second submission. Claim remains held without local admission. After publication, restarted executor reads original claim and enters one sandboxed build. Successor settles that occurrence after whole-attempt evidence.
+`postgres-routed-worker-first-read` tests {bpref "managed-local-nix-execution"}[pre-admission recovery] with the same incremental toolchain. Release executor during promotion and withhold route through one-minute observation budget. Systemd restarts same unit with new main PID without second submission. Claim remains held without local admission. After publication, restarted executor reads original claim and enters one sandboxed build. Successor settles that occurrence after whole-attempt evidence.
 
 ## Compare planned publication across registries
 %%%
@@ -1074,7 +1074,7 @@ tag := "check-native-publication-providers"
 
 The fixture compares the derivation, named output, grant, execution receipt and receiving closure across the two runs. Both guests replay the original trigger, retire the original hold after worker recovery and hide the path when the receiving root is removed. Each retains its own writable registry and completion history throughout.
 
-After settlement and controller shutdown, deliberately corrupt the generation and then the assignment inside the success reference, one field per trial. Change both persisted copies together. Leave the actual grant, receiving reference, live root and output unchanged. The historical gateway JSON and Perl page must still report recorded success but withhold the worker and output path. Restore the original bytes after each trial and require the verified publication to reappear before testing root loss. This tests {bpref "native-historical-reuse-policy"}[reference attribution] under controlled corruption. It assumes the grant authority itself stays intact.
+After settlement and controller shutdown, deliberately corrupt the generation and then the assignment inside the success reference, one field per trial. Change both persisted copies together. Leave the actual grant, receiving reference, live root and output unchanged. The historical gateway JSON and Perl page must still report recorded success but withhold the worker and output path. Restore the original bytes after each trial and require the verified publication to reappear before testing root loss. This tests {bpref "native-http-historical-publication"}[reference attribution] under controlled corruption. It assumes the grant authority itself stays intact.
 
 ## Recover managed publication after writer replacement
 %%%
@@ -1094,7 +1094,7 @@ Run `nix build -L --no-link .#checks.x86_64-linux.paired-native-publication-hand
 
 Both checks passed on x86-64 Linux. The managed VM test finished in 71.77 seconds. Both guests recovered the original execution receipt and served both verified publications through Perl after the fresh request. The {ref "check-notification-handoff"}[ordinary gateway comparison] recovered the pending sender receipt and accepted revision two in all three source and inbox configurations. Only the separate test consumer recorded the delayed sibling’s effect.
 
-This test exercises a controlled transfer on each isolated guest. It assumes exclusive access and retention of the selected history. The {bpref "terminal-read-handoff"}[protected read] requires a writer exclusion mechanism in a deployment with concurrent clients. Automatic fencing and route promotion remain separate obligations.
+This test exercises a controlled transfer on each isolated guest. It assumes exclusive access and retention of the selected history. The {bpref "authority-handoff-history"}[protected read] requires a writer exclusion mechanism in a deployment with concurrent clients. Automatic fencing and route promotion remain separate obligations.
 
 ## Check eligibility before submission
 
@@ -1102,11 +1102,11 @@ This test exercises a controlled transfer on each isolated guest. It assumes exc
 * * Fixture in `lean-laws`
   * Check
 * * `LaunchScope.lean`, private Nix store
-  * Input-addressed work stays standard even with missing expected path. {bpref "managed-nix-floating-selection"}[Floating declaration] preserves `^dev` in floating mode without inventing path. Undeclared output fails.
+  * Input-addressed work stays standard even with missing expected path. {bpref "managed-nix-lifetime"}[Floating declaration] preserves `^dev` in floating mode without inventing path. Undeclared output fails.
 * * Two workers with different {bpref "named-realization-eligibility"}[systems]
   * Compatible second worker gets exact grant. Metadata loss before submission prevents proposal and charge. Incompatible policy preserves pending preparation. Once committed recover charge without resolver.
 * * `lean-tests/control/EligibilityReads.py`
-  * Sixteen SQLite registrations, two eligible placements each, one free slot. Scripted Nix counts one {bpref "batch-derivation-reads"}[derivation read] per batch and one fresh read for sole submission. Vary metadata source, store directory, derivation, output, declared path and system. Retry malformed or absent replies.
+  * Sixteen SQLite registrations, two eligible placements each, one free slot. Scripted Nix counts one {bpref "named-realization-eligibility"}[derivation read] per batch and one fresh read for sole submission. Vary metadata source, store directory, derivation, output, declared path and system. Retry malformed or absent replies.
 * * Change system before submission
   * Defer first proposal and grant other worker after replanning. Losing observation leaves neither journal entry nor grant. Later sweep in same scheduler sees changed system.
 :::

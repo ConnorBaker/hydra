@@ -41,7 +41,7 @@ tag := "hydra-vocabulary"
 * * {deftech}[evaluator attempt]
   * An invocation ID and attempt number in the {bpref "durable-evaluation-journal"}[journal]. Replacing a lost producer uses a new attempt number. An attempt can be recorded before any process starts.
 * * {deftech}[prelaunch receipt]
-  * Result of a {bpref "prelaunch-receipt"}[request to prevent launch]. Creation or exact replay confirms the attempt was bound before ordinary `Begin`. A preparation failure can produce the {bpref "prelaunch-omissions"}[same journal marker].
+  * Result of a {bpref "headless-named-evaluation-consumer"}[request to prevent launch]. Creation or exact replay confirms the attempt was bound before ordinary `Begin`. A preparation failure can produce the {bpref "prelaunch-winner"}[same journal marker].
 :::
 
 ## Authorization and execution
@@ -60,7 +60,7 @@ tag := "hydra-vocabulary"
 * * {deftech}[dispatch]
   * Work paired with a recorded claimant and assignment. Launch requires {bpref "current-dispatch-recovery"}[current authority] and, for a reservation, a live hold.
 * * {deftech}[attempt]
-  * One physical execution. A {bpref "unit-capacity-for-physical-attempts"}[retry] can cause another attempt for the same assignment, with {bpref "usage-conservation"}[separate cost].
+  * One physical execution. A {bpref "settlement-covers-pending-starts"}[retry] can cause another attempt for the same assignment, with {bpref "usage-conservation"}[separate cost].
 :::
 
 ## Artifacts

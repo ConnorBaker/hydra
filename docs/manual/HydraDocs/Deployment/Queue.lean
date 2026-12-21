@@ -40,7 +40,7 @@ nix run .#hydra-headless-example
 `examples/headless/` evaluates with Nix. `Register.lean` enrolls the derivation. Planner, authority and worker use loopback gRPC. The driver trusts foreground completion to cover all charged work, checks output and a free slot after retry, then removes the store and SQLite files on normal exit. Remote workers need input access and a delivery route.
 
 * *Single output.* See `nix run .#hydra-run -- --help`. Pass trusted Iets reports, source attribution and selection to `hydra-run schedule`. Pipe its JSON to `hydra-run agent NIX NIX-STORE STORE STORE-DIR` with the derivation present. Require `work.realization.status` equal to `realized`. Null work can exit zero.
-* *Enrollment.* Open the {bpref "sql-realization-registry"}[registry] with `SQLiteRealizationRegistration.openRegistration`. Call `ensure` with a unique intent, placement descriptors and demands. Retry the exact intent. See `lean-tests/gateways/LaunchScope.lean`. Provision inputs and {ref "named-authority-deployment"}[direct workers]. Run `reconcile` and `execute-realizations` separately.
+* *Enrollment.* Open the {bpref "named-report-checkpoint"}[registry] with `SQLiteRealizationRegistration.openRegistration`. Call `ensure` with a unique intent, placement descriptors and demands. Retry the exact intent. See `lean-tests/gateways/LaunchScope.lean`. Provision inputs and {ref "named-authority-deployment"}[direct workers]. Run `reconcile` and `execute-realizations` separately.
 * *HTTP trigger.* Restrict the {ref "local-scheduled-comparison"}[loopback gateway] to authorized clients. HTTP 202 confirms registration. Reuse token and body only for retries.
 
 ```
@@ -60,7 +60,7 @@ tag := "reconciliation-deployment"
 
 `nix run .#hydra-scheduler -- reconcile ./queue.json` serves one {bpref "durable-queue-admission"}[admission scope]. Nix supplies SQLite. Append `--once` for one pass.
 
-Continuous polling can {bpref "registration-wake-bound"}[skip one wait] on a registration file modification time change with `"wakeOnRegistrationChange": true`. Use local storage with bounded metadata reads. The default, single passes and identical registration and ledger path strings disable this check. Changes can coalesce or go unseen. Keep polling and separate execution loops. Two consecutive waits cannot be skipped in one run.
+Continuous polling can {bpref "sqlite-held-service"}[skip one wait] on a registration file modification time change with `"wakeOnRegistrationChange": true`. Use local storage with bounded metadata reads. The default, single passes and identical registration and ledger path strings disable this check. Changes can coalesce or go unseen. Keep polling and separate execution loops. Two consecutive waits cannot be skipped in one run.
 
 ```
 {
@@ -92,7 +92,7 @@ The example sets a {ref "prepared-forecast-deployment"}[forecast file]. Omit `fo
 
 Unit-slot workers share the logical grant ledger and interpret retained descriptors. Live eligibility and revocation require separate authority.
 
-Enable {bpref "retiring-live-admission"}[retirement-aware admission] with `"withdrawals": []`. Keep this field on all schedulers at every restart. An empty array preserves prior fences. The trusted startup policy can include `{"request":"17","generation":"0","operation":"41","claimant":"21","descriptor":"original"}`. Use canonical decimal strings and the original descriptor verbatim.
+Enable {bpref "durable-queue-admission"}[retirement-aware admission] with `"withdrawals": []`. Keep this field on all schedulers at every restart. An empty array preserves prior fences. The trusted startup policy can include `{"request":"17","generation":"0","operation":"41","claimant":"21","descriptor":"original"}`. Use canonical decimal strings and the original descriptor verbatim.
 
 * Omitting a scope defers work. A matching record vetoes fresh preparation.
 * Withdrawing an exact prepared first grant requires ledger confirmation. An earlier winning grant retains its dispatch and settlement.
@@ -105,7 +105,7 @@ Scheduled web evaluation requires positive demand. A realization can hold a gran
 
 ## Bound scans and preserve the registration history
 
-* *Scan.* Omit `registrationPageSize` for full mixed enrollment or set 1–256 for {bpref "bounded-registration-pages"}[paged reads] with local or remote planning. With paging, each sweep visits one evaluation scope or the realization registry, so a single pass can leave capacity unused. Budget row bytes and pending proposal recovery separately.
+* *Scan.* Omit `registrationPageSize` for full mixed enrollment or set 1–256 for {bpref "remote-queue-placement"}[paged reads] with local or remote planning. With paging, each sweep visits one evaluation scope or the realization registry, so a single pass can leave capacity unused. Budget row bytes and pending proposal recovery separately.
 * *Continued arrivals.* Choose paging for regular turns across sources. Full enrollment lets the planner compare both classes together. Under first fit, earlier evaluation scopes can take every available slot. Without paging, newer requests can fill successive remote windows ahead of an older request.
 * *Round.* With paging, the ledger retains the turn and per-source cursor. An indexed final key per source defers new appends to the next round. Wire truncation preserves the unsent tail for requests that fit individually. Older rows get another turn under advancing scans, append-only enrollment and a common writer protocol. Grants still require eligibility, capacity and authority progress.
 * *Restart.* Preserve scopes, ledger and one writable registration history. First use pins both registration role identities. Move them with the history. Use a fresh ledger for independent histories. Migrate requests and preparations predating the binding explicitly.
@@ -133,7 +133,7 @@ Use two protected libpq services on fixed writable primaries. Supply absolute se
 }
 ```
 
-* *Installation.* Follow the {bpref "postgres-registration-source-identity"}[source and ledger binding] in `lean-tests/control/NamedReconcile.lean`. Initialize both empty registries and the ordinary pool. Use `PostgresAdmission.Identity.freshOrigin` and preserve the identifiers outside the services. Call `provisionSource`, `provisionLedger`, `provisionCaller` and `provisionEnrollment` in order. A trusted principal must `retain` each original registration, placement and worker before the issuer can prepare the corresponding call.
+* *Installation.* Follow the {bpref "postgres-first-report-admission"}[source and ledger binding] in `lean-tests/control/NamedReconcile.lean`. Initialize both empty registries and the ordinary pool. Use `PostgresAdmission.Identity.freshOrigin` and preserve the identifiers outside the services. Call `provisionSource`, `provisionLedger`, `provisionCaller` and `provisionEnrollment` in order. A trusted principal must `retain` each original registration, placement and worker before the issuer can prepare the corresponding call.
 * *Scope.* Match the original pool, limits and complete evaluation roster. An empty roster visits realizations only. Set `admissionBatch` from 1 through 256. Each pass recovers pending proposals independently of its fresh registration page. Keep both histories authenticated, unforked and stable through every effect. A copied history can carry the same identifiers.
 * *Results.* Read the {ref "scheduler-reports-deployment"}[admission events] on stdout. A policy deferral reports `deferred`. A recorded assignment reports `grantReceipt` with stage `submission` or `recovery`. Neither a zero exit code nor a receipt establishes execution. After an uncertain result, repeat the pass against the original histories. Preserve the journal even if the page has advanced.
 
@@ -142,7 +142,7 @@ Use two protected libpq services on fixed writable primaries. Supply absolute se
 tag := "managed-jobset-portfolio"
 %%%
 
-Use one gateway for several {bpref "scoped-scheduled-jobsets"}[independently scheduled jobsets]. Provision each jobset as in `deploy/helm/hydra/README.md`. Use distinct evaluator authorities, registration origins, ledger histories and worker wire histories. Separate databases on the same PostgreSQL server are sufficient. Keep each reconciler and scheduler on its original protected histories. Claimant IDs, trigger tokens and invocation numbers can repeat across jobsets.
+Use one gateway for several {bpref "web-named-queue"}[independently scheduled jobsets]. Provision each jobset as in `deploy/helm/hydra/README.md`. Use distinct evaluator authorities, registration origins, ledger histories and worker wire histories. Separate databases on the same PostgreSQL server are sufficient. Keep each reconciler and scheduler on its original protected histories. Claimant IDs, trigger tokens and invocation numbers can repeat across jobsets.
 
 Put each jobset’s `registry`, `profiles`, `evaluator` and `managedWarmQueue` under its own inner `remote`. Include any `namedPublication` or `reportReconstructionBytes` there. To combine two single-jobset configurations, run
 
@@ -241,10 +241,10 @@ Enable `realizationEligibility` on every named issuer. Older binaries can ignore
   * Scope and failure
 * * Metadata
   * Use absolute scheduler tool paths. `metadataStore` supplies a trusted `nix derivation show` view. Omission or null selects the origin on the scheduler host. For private origins use an exact replica. `local` can differ across hosts.
-* * {bpref "batch-derivation-reads"}[Batch reuse]
+* * {bpref "named-realization-eligibility"}[Batch reuse]
   * Pin source and physical store for the batch. Cache up to 256 documents and 8 MiB of original UTF-8 JSON. Larger documents still undergo validation.
 * * Budget
-  * {bpref "bounded-registration-pages"}[Page size] bounds new rows. Budget alternatives, replay, bytes and latency separately. Checks precede capacity planning and the `workerLocality` deadline. Even a small `workerLocality.maxOffers` cannot prevent a stalled lookup blocking the loop.
+  * {bpref "remote-queue-placement"}[Page size] bounds new rows. Budget alternatives, replay, bytes and latency separately. Checks precede capacity planning and the `workerLocality` deadline. Even a small `workerLocality.maxOffers` cannot prevent a stalled lookup blocking the loop.
 * * {bpref "named-realization-eligibility"}[Eligibility]
   * Query failure or unsupported system withholds the offer. The check stages nothing. Workers still prepare inputs. A grant fixes the worker.
 :::
@@ -254,7 +254,7 @@ Enable `realizationEligibility` on every named issuer. Older binaries can ignore
 tag := "executor-operator"
 %%%
 
-Before accepting work, use the {bpref "executor-directory-command"}[operator command] to control which configured routes can receive grants. Initialize the empty named queue with `nix run .#hydra-scheduler -- reconcile ./queue.json --once`. Add `"executorDirectory":{"psql":"/absolute/path/to/psql"}` to the queue file. Configure a dedicated PostgreSQL writer in libpq for the operator and scheduler. For the builder above, register its current instance as follows.
+Before accepting work, use the {bpref "direct-gateway-placement"}[operator command] to control which configured routes can receive grants. Initialize the empty named queue with `nix run .#hydra-scheduler -- reconcile ./queue.json --once`. Add `"executorDirectory":{"psql":"/absolute/path/to/psql"}` to the queue file. Configure a dedicated PostgreSQL writer in libpq for the operator and scheduler. For the builder above, register its current instance as follows.
 
 ```
 umask 077
@@ -269,9 +269,9 @@ For the evaluator, use `hydra_directory show evaluation 7 east > evaluator.json`
 
 ## Show the winning worker’s output
 
-After success the {bpref "scheduled-report-path"}[gateway] shows `reportedPath` only for a unique matching evaluator entry whose path begins with `/`. Floating outputs can show only the derivation. By default `outputPath` and `publication` stay empty.
+After success the {bpref "scheduled-evaluator-selection"}[gateway] shows `reportedPath` only for a unique matching evaluator entry whose path begins with `/`. Floating outputs can show only the derivation. By default `outputPath` and `publication` stay empty.
 
-For {bpref "scheduled-worker-result"}[worker observations], copy `realizationWorkers` into `remote.namedQueue.resultWorkers` alongside evaluator placement.
+For {bpref "scheduled-evaluator-selection"}[worker observations], copy `realizationWorkers` into `remote.namedQueue.resultWorkers` alongside evaluator placement.
 
 ```
 "resultWorkers": [{"claimant":"19","host":"127.0.0.1","port":50070,"timeoutMs":500}]
@@ -299,7 +299,7 @@ nix run .#hydra-scheduler -- execute-evaluations ./queue.json
 nix run .#hydra-scheduler -- execute-realizations ./queue.json
 ```
 
-The evaluation and realization consumers revisit {bpref "held-grant-rounds"}[held grants] in separate rounds. Set `evaluationBatch` and `realizationBatch` to 1–32 each (default 8). Both route types accept `timeoutMs`. A grant behind the cursor or above the round’s upper request ID waits for a later round.
+The evaluation and realization consumers revisit {bpref "headless-named-realization-consumer"}[held grants] in separate rounds. Set `evaluationBatch` and `realizationBatch` to 1–32 each (default 8). Both route types accept `timeoutMs`. A grant behind the cursor or above the round’s upper request ID waits for a later round.
 
 With `materialization` configured, the {bpref "headless-named-evaluation-consumer"}[evaluation consumer] scans initial grants with unfinished {bpref "named-report-checkpoint"}[report processing], even after release. Each visit reads at most `materialization.reportPage` reports (1–256, default 32). The consumer first {bpref "sqlite-report-admission"}[accepts the page] in the reservation ledger, then registers selected outputs and advances the checkpoint. A smaller page limit splits a saved page across visits. A larger limit still stops at its end. Keep journals through consumption.
 
@@ -313,7 +313,7 @@ Upgrading from v1 restarts the affected scans. Existing grants, report offsets a
 
 ## Register one family of outputs
 
-For a dedicated headless SQLite queue, `execute-evaluations` can register one {bpref "joint-report-registration"}[joint selection] per job. Pin the registration source to the named ledger before enrollment. Use one protected evaluator through `evaluationPlacement` with ordinary Iets reports and a prepared local derivation. The caller supplies the same selection object in the original enrollment’s `selections` and the queue’s `materialization.selections`. For example, replace the placeholder with the provisioned journal identity.
+For a dedicated headless SQLite queue, `execute-evaluations` can register one {bpref "registered-worker-start"}[joint selection] per job. Pin the registration source to the named ledger before enrollment. Use one protected evaluator through `evaluationPlacement` with ordinary Iets reports and a prepared local derivation. The caller supplies the same selection object in the original enrollment’s `selections` and the queue’s `materialization.selections`. For example, replace the placeholder with the provisioned journal identity.
 
 ```
 {"joint":[{"authority":"JOURNAL_ID","profile":"ci","name":["ci","pkg"],"outputs":["dev","out"]}]}
@@ -321,7 +321,7 @@ For a dedicated headless SQLite queue, `execute-evaluations` can register one {b
 
 Use distinct names in increasing order. Configure the policy before the first sweep and keep it fixed. A missing member prevents registration of the family. The scalar array format remains available on ordinary queues. Keep dedicated policies separate. The scalar scheduler reserves `jointReport` and selection strings such as `^joint:["dev","out"]` for families. Check existing opaque identifiers before upgrading.
 
-Without a target the policy above stops at registration. The opt-in {bpref "joint-scheduler-visit"}[scheduler visit] requires a dedicated, already activated evidenced SQLite unit pool and a `--serve-joint` worker. Keep that pool separate from the named evaluator ledger, all scalar jobs and any other allocator. Verify the worker's exact allowed descriptor, store and registry before admitting work. An unserviceable grant can hold its slot indefinitely.
+Without a target the policy above stops at registration. The opt-in {bpref "registered-worker-start"}[scheduler visit] requires a dedicated, already activated evidenced SQLite unit pool and a `--serve-joint` worker. Keep that pool separate from the named evaluator ledger, all scalar jobs and any other allocator. Verify the worker's exact allowed descriptor, store and registry before admitting work. An unserviceable grant can hold its slot indefinitely.
 
 Before enrollment add a `target` object alongside `joint` in both copies of the selection policy. Copy `history`, `scope`, `boundary`, `claimant` and `destination` from the protected worker configuration. Set `directory` to its canonical `retentionDirectory`, and `operation` to a stable decimal string identifying the first proposal. This policy fixes one target for the queue. A fresh unit ledger binds to the original source on the first admission. Preserve its bindings and never substitute a new history for an uncertain command.
 
@@ -358,7 +358,7 @@ Both roles charge one unit. Two units permit overlap. One forces realization to 
 
 With terminal failure enabled, recovery can fail the claimant’s current assignment on a retained nonzero exit of the exact command, including infrastructure failures. Timeout, silence or quiescence alone cannot justify failure. Uncertainty preserves the charge. RPC timeout does not bound recovery.
 
-The named SQLite realization consumer can {bpref "named-sqlite-unused-settlement"}[release a superseded or terminal unused hold] while its old worker route is offline. Keep the launch journal and reservation ledger in one protected history. Current work still needs a configured route. A claim, a lost history or a different scope supplies no unused evidence.
+The named SQLite realization consumer can {bpref "headless-named-realization-consumer"}[release a superseded or terminal unused hold] while its old worker route is offline. Keep the launch journal and reservation ledger in one protected history. Current work still needs a configured route. A claim, a lost history or a different scope supplies no unused evidence.
 
 ## Offering a choice of evaluator journals
 %%%
@@ -370,19 +370,19 @@ One trigger selects one provider. Alternatives choose a journal for that provide
 * *Placement.* Replace `remote.namedQueue.evaluationPlacement` with nonempty `evaluationPlacements`. Add `authority` to each entry. Require distinct {ref "journal-provisioning"}[journal identities], worker labels and operations. Give each positive demand fitting the pool. Independent limits permit spillover.
 * *Routing.* List each endpoint once across `remote.evaluator` and `remote.retainedEvaluators`. Match authority, host, port and claimant in queue `evaluators`. Set `enablePrelaunch` to `true`. Match profile, executable, arguments and stable source on every evaluator.
 * *Rollout.* First use pins `materialization.selections`. Include every eligible authority and profile before the first sweep. Merely adding a route cannot extend policy. For builder choice, list compatible `placements` per rule and route claimants in `realizationWorkers`. Share one protected ledger directly or via {ref "named-authority-deployment"}[claimant authorities]. See the {ref "named-competition-check"}[placement check].
-* *Replay.* Registration fixes ordered roster, profile, operation token and selections. The page stays pending until the {bpref "scheduled-evaluator-selection"}[original grant] selects the {bpref "scheduled-journal-route"}[journal]. Preserve routes, profiles and histories even after release. New preferences cannot move accepted runs.
+* *Replay.* Registration fixes ordered roster, profile, operation token and selections. The page stays pending until the {bpref "scheduled-evaluator-selection"}[original grant] selects the {bpref "scheduled-evaluator-selection"}[journal]. Preserve routes, profiles and histories even after release. New preferences cannot move accepted runs.
 
 # Scheduler reports
 %%%
 tag := "scheduler-reports-deployment"
 %%%
 
-Set `reportAuthority` to a stable nonempty label shared across one ledger. {bpref "scheduler-admission-reporting"}[Versioned JSON Lines] replace compact stdout grants. Diagnostics stay on stderr. Events omit descriptors, claimant IDs and errors.
+Set `reportAuthority` to a stable nonempty label shared across one ledger. {bpref "durable-queue-admission"}[Versioned JSON Lines] replace compact stdout grants. Diagnostics stay on stderr. Events omit descriptors, claimant IDs and errors.
 
 * Join on `authority`, `pool`, `request`, `generation` and `operation`. Each process labels session, sweeps and planning batches.
-* Choose at most one of `forecast`, `recordingForecast`, {bpref "queue-locality-forecast"}[`localityForecast`], {ref "worker-locality-deployment"}[`workerLocality`] or a Lean {bpref "scoped-load-observation"}[live comparison]. Local `mode` is `forecastConfigured` with a comparison and `inline` without. External planning always reports `remote`.
+* Choose at most one of `forecast`, `recordingForecast`, {bpref "queue-worker-locality"}[`localityForecast`], {ref "worker-locality-deployment"}[`workerLocality`] or a Lean {bpref "queue-recording-forecast"}[live comparison]. Local `mode` is `forecastConfigured` with a comparison and `inline` without. External planning always reports `remote`.
 
-Version 1 `planning` events report {bpref "phase-advice-effect"}[`phaseAdvice`] for a configured comparison with `status` equal to `proposed` and nonempty `selections`. Failed planning or binding omits it.
+Version 1 `planning` events report {bpref "validated-placement-candidates"}[`phaseAdvice`] for a configured comparison with `status` equal to `proposed` and nonempty `selections`. Failed planning or binding omits it.
 
 :::table +header
 * * Batch result
@@ -411,15 +411,15 @@ Identify the current grant and its owning journal before recovery.
 Use a {ref "journal-provisioning"}[protected journal] and headless named queue with authorized supersession. Browser runs follow only the original grant and its citations.
 
 * One allocator reserves distinct attempts across keys and replacements. Separate authorities require disjoint journals. Controllers share one protected ledger with immutable receipts and strictly increasing assignments. Preserve profile, executable, token, journal binding, outcome and receipt provenance. Fence former writers before replacing authorities.
-* Run `nix run .#hydra-scheduler -- execute-evaluations ./queue.json` continuously or repeat with `--once`. The {bpref "prelaunch-dispatch"}[consumer] checks the original grant and route. For absence or a reserved cancellation marker the ledger checks together that the old assignment is held and another operation won a later assignment for this request and generation. Reject a shared journal attempt.
-* Atomic binding and sealing competes with delayed Start. Retry lost replies at the same journal. Release requires a created or replayed {bpref "prelaunch-receipt"}[receipt], matching zero-report terminal without a producer join and ledger rejection of the stale assignment.
-* For offline receipt recovery, set `prelaunchJournal` on a protected route with `enablePrelaunch`. Use an absolute path to the same authoritative local SQLite journal. The scheduler can {bpref "retained-prelaunch-readback"}[observe an already committed receipt] even if the listener is down. A missing receipt leaves recovery on the protected RPC path.
+* Run `nix run .#hydra-scheduler -- execute-evaluations ./queue.json` continuously or repeat with `--once`. The {bpref "headless-named-evaluation-consumer"}[consumer] checks the original grant and route. For absence or a reserved cancellation marker the ledger checks together that the old assignment is held and another operation won a later assignment for this request and generation. Reject a shared journal attempt.
+* Atomic binding and sealing competes with delayed Start. Retry lost replies at the same journal. Release requires a created or replayed {bpref "headless-named-evaluation-consumer"}[receipt], matching zero-report terminal without a producer join and ledger rejection of the stale assignment.
+* For offline receipt recovery, set `prelaunchJournal` on a protected route with `enablePrelaunch`. Use an absolute path to the same authoritative local SQLite journal. The scheduler can {bpref "headless-named-evaluation-consumer"}[observe an already committed receipt] even if the listener is down. A missing receipt leaves recovery on the protected RPC path.
 
 Ordinary begin can win without launching. Preparation failure can leave the marker without a receipt. A hold can persist indefinitely. Running producers need independent quiescence evidence.
 
 ## Replacing an interrupted headless evaluation
 
-{bpref "evaluation-replacement-command"}[Replacement] requires a current charged grant and authorization for another producer. Budget both full demands and charge every bounded resource positively.
+{bpref "headless-named-evaluation-consumer"}[Replacement] requires a current charged grant and authorization for another producer. Budget both full demands and charge every bounded resource positively.
 
 Use the initialized `execute-evaluations` queue, linked absolute `registrations` path and {ref "journal-provisioning"}[protected route]. Browser-pinned registries and enrollments with `evaluationPlacement`, `evaluationPlacements` or `selections` are ineligible even without report sweeping.
 
@@ -440,11 +440,11 @@ Repeat the second command to advance bounded pages through Start and settlement.
 
 ## Retrying a sealed managed failure
 
-Use {bpref "joined-evaluation-retry-command"}[explicit retry] only when authorized to leave this request pending after the exact failed occurrence. Authenticate the protected journal and verify the manager drained all work. The operator supplies the decision. No exit code selects retry automatically. Coordinate the one-shot consumers before the seal if the retry must win. A committed failure or a released charge prevents transfer.
+Use {bpref "postgres-evaluation-turnover"}[explicit retry] only when authorized to leave this request pending after the exact failed occurrence. Authenticate the protected journal and verify the manager drained all work. The operator supplies the decision. No exit code selects retry automatically. Coordinate the one-shot consumers before the seal if the retry must win. A committed failure or a released charge prevents transfer.
 
 Save a protected `retry.json` on the linked headless SQLite queue. Set `ledgerIdentity` to the original `history` from `named-pins`. In `replacement` nest the complete replacement object above with `nextAttempt` on the same journal. Copy `unit`, `reportCount`, `exitCode` and `stderr` from the joined command seal to the top level. Keep counts and codes numeric. Reserve the higher attempt, new operation and fresh token exclusively before submitting.
 
-An empty journal slot can already have an owner. The {bpref "joined-evaluation-retry-owners"}[comparison] checks committed grants and pending proposals on this ledger, including other claimants. Coordinate identities with every other writer before and after transfer. Release preserves the historical claim on the attempt and token.
+An empty journal slot can already have an owner. The {bpref "postgres-evaluation-turnover"}[comparison] checks committed grants and pending proposals on this ledger, including other claimants. Coordinate identities with every other writer before and after transfer. Release preserves the historical claim on the attempt and token.
 
 ```
 nix run .#hydra-scheduler -- retry-evaluation ./queue.json ./retry.json

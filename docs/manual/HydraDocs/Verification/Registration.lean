@@ -24,7 +24,7 @@ The result assumes the configured authority and stores. A two-guest probe also e
 
 # Repeating a missed publication
 
-`PublicationRepair.lean` checks {bpref "producer-publication-repair"}[repair] against a protected origin and cache.
+`PublicationRepair.lean` checks {bpref "producer-publication-before-append"}[repair] against a protected origin and cache.
 
 :::table +header
 * * Case

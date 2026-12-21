@@ -231,7 +231,7 @@ Verify UIDs and addresses against the release. Supply exactly one absolute execu
 tag := "warm-worker-refresh"
 %%%
 
-Optionally enable the {bpref "executor-directory-command"}[PostgreSQL directory] in `routed.json`. Follow the {ref "executor-operator"}[enrollment steps] with `routed.json` and its configured addresses before admission. For a worker that has never started, supply a distinct initial instance label such as `cold-20` at registration. Keep its Service enrolled so that a grant can wake it. With the same PostgreSQL connection settings, run one {bpref "kubernetes-directory-command"}[observation] for B.
+Optionally enable the {bpref "direct-gateway-placement"}[PostgreSQL directory] in `routed.json`. Follow the {ref "executor-operator"}[enrollment steps] with `routed.json` and its configured addresses before admission. For a worker that has never started, supply a distinct initial instance label such as `cold-20` at registration. Keep its Service enrolled so that a grant can wake it. With the same PostgreSQL connection settings, run one {bpref "direct-gateway-placement"}[observation] for B.
 
 ```
 nix run .#hydra-scheduler -- directory ./routed.json refresh-kubernetes ./pool.json 20
@@ -240,7 +240,7 @@ nix run .#hydra-scheduler -- directory ./routed.json refresh-kubernetes ./pool.j
 * `ready` reports an observed Pod UID and the configured address. It cannot establish continued readiness or verify Service routing.
 * `unavailable` leaves enrollment intact. `disabled` means the role is absent or draining. After an error or conflict inspect the role and repeat the whole observation.
 
-For periodic refresh on NixOS, import `nixos-modules/worker-observer.nix` on the ledger host once per claimant. See `deploy/helm/hydra/README.md` for the timer settings. In one continuous directory history, only explicit registration can {bpref "executor-drain-readback"}[reopen a drained role]. A request that passed the route check before the drain can still reach admission.
+For periodic refresh on NixOS, import `nixos-modules/worker-observer.nix` on the ledger host once per claimant. See `deploy/helm/hydra/README.md` for the timer settings. In one continuous directory history, only explicit registration can {bpref "fixed-executor-admission"}[reopen a drained role]. A request that passed the route check before the drain can still reach admission.
 
 Keep the queue activation and Service binding stable. Serialize observations per claimant. Before handoff, stop the timer and service and prevent the previous observer from restarting. The queue, directory and cluster have no joint transaction. The scaler still controls the launch gate.
 
@@ -283,7 +283,7 @@ jq --arg a "$store_a" --arg b "$store_b" '
 tag := "start-scaler-deployment"
 %%%
 
-Run one continuous scaler on the ledger host with exclusive control of replicas and {bpref "warm-worker-launch-gate"}[launch gates].
+Run one continuous scaler on the ledger host with exclusive control of replicas and {bpref "warm-pool-controller"}[launch gates].
 
 :::table +header
 * * Boundary
@@ -308,8 +308,8 @@ nix run .#hydra-scheduler -- warm-pool ./pool.json
 
 New gates start closed. Existing gates survive restart. Before admission with the original baselines require `activated` or `running` for `"19"` and `cold` for `"20"`.
 
-* *Continuous.* Consecutive roster groups form {bpref "warm-pool-lanes"}[lanes], at most one per worker. Each visits workers in order then sleeps `intervalMs` independently. A failed turn discards that worker’s idle evidence and retries next pass. A blocked call delays its lane. Shared SQLite, API or output can stall all lanes. Drain streams, track JSON by claimant, keep SQLite constraints enabled and retain released assignments.
-* *`--once`.* One serial pass regardless of parallelism. Any failed turn fails the pass. Repeated starts lose {bpref "warm-pool-idle"}[idle time]. Enrollment precedes provider reads and can displace a live scaler even on a stale UID error. Use {ref "warm-worker-inspection"}[inspection] and logs for status.
+* *Continuous.* Consecutive roster groups form {bpref "warm-pool-pressure-evidence"}[lanes], at most one per worker. Each visits workers in order then sleeps `intervalMs` independently. A failed turn discards that worker’s idle evidence and retries next pass. A blocked call delays its lane. Shared SQLite, API or output can stall all lanes. Drain streams, track JSON by claimant, keep SQLite constraints enabled and retain released assignments.
+* *`--once`.* One serial pass regardless of parallelism. Any failed turn fails the pass. Repeated starts lose {bpref "warm-pool-turns"}[idle time]. Enrollment precedes provider reads and can displace a live scaler even on a stale UID error. Use {ref "warm-worker-inspection"}[inspection] and logs for status.
 
 ## Check readiness and admission
 
@@ -321,7 +321,7 @@ New gates start closed. Existing gates survive restart. Before admission with th
 * * Zero to one
   * Require current zero counts and an empty Pod list before the write.
 * * Ready Deployment
-  * Verify a {bpref "kubernetes-activation-readiness"}[Running, Ready Pod] even at startup without an activation label. Each ready observation, including steady service, lists Pods and ReplicaSets in one command with separate API reads.
+  * Verify a {bpref "warm-pool-turns"}[Running, Ready Pod] even at startup without an activation label. Each ready observation, including steady service, lists Pods and ReplicaSets in one command with separate API reads.
 * * Different Ready Pod under demand
   * Conditionally write and bind the UID from a fresh read. The prior UID remains eligible until gate closure or committed rebinding. Container restart preserves Pod UID.
 * * Footprint reply
@@ -332,7 +332,7 @@ Run the {ref "queue-loops-deployment"}[three scheduler loops] under separate sup
 
 A grant for `"20"` can activate B. Keep `execute-realizations` retrying the held assignment through endpoint absence. After settlement and idle grace B can return to zero.
 
-The {bpref "warm-pool-commit-safety"}[version check] protects the replica update. The {bpref "kubernetes-warm-worker-scaling"}[adapter] assumes ordered reads and conditional writes. Before changes pause admission, drain attempts, stop the scaler and fence old workers. Preserve templates, configuration, authority routes and outstanding bindings including legacy `daemon` descriptors. The {ref "warm-worker-checks"}[loss scenario] retains the charge when the prior daemon build may still run.
+The {bpref "warm-pool-turns"}[version check] protects the replica update. The {bpref "warm-pool-controller"}[adapter] assumes ordered reads and conditional writes. Before changes pause admission, drain attempts, stop the scaler and fence old workers. Preserve templates, configuration, authority routes and outstanding bindings including legacy `daemon` descriptors. The {ref "warm-worker-checks"}[loss scenario] retains the charge when the prior daemon build may still run.
 
 # Inspecting the warm pool
 %%%
@@ -345,7 +345,7 @@ Inspect an enrolled pool on the ledger host, even while scaling. Supply absolute
 nix run .#hydra-scheduler -- warm-pool ./pool.json --inspect
 ```
 
-{bpref "warm-pool-inspection"}[Inspection] leaves enrollment, gates and replicas unchanged. It emits one JSON line per `claimant` and `name`, serially in configuration order. A blocked provider delays later rows even with parallel polling.
+{bpref "warm-pool-controller"}[Inspection] leaves enrollment, gates and replicas unchanged. It emits one JSON line per `claimant` and `name`, serially in configuration order. A blocked provider delays later rows even with parallel polling.
 
 :::table +header
 * * Field
@@ -375,9 +375,9 @@ tag := "worker-loss-deployment"
 
 * *Fence.* Protect Service routes, fence partitioned listeners and prevent Pod name reuse until all [delayed deletions](https://github.com/kubernetes/kubernetes/blob/v1.36.6/pkg/controller/controller_utils.go#L566-L573) resolve. After rebinding, old-UID claims fail. Earlier dispatches may reach the new Pod. Prior permissions survive.
 * *Retry.* Ungranted requests have no dispatch. Keep `execute-realizations` scanning `routed.json` against the original protected ledger and authority. Repeat failed `--once` sweeps. The consumer recovers request, generation, operation, claimant, assignment and descriptor including demand. Preserve launch profile, store and cache across scaler admission of the replacement.
-* *Claim.* An empty worker cache can {bpref "named-replacement-bind"}[bind] while permission remains unused. Permission and dispatch reads can race another claim. Preparation may repeat. Submission requires a fresh successful claim. A direct replacement cannot recover a consumed permission. Keep uncertainty charged. RPC failure and missing inputs establish neither unused permission nor daemon termination.
+* *Claim.* An empty worker cache can {bpref "named-authority-exchange"}[bind] while permission remains unused. Permission and dispatch reads can race another claim. Preparation may repeat. Submission requires a fresh successful claim. A direct replacement cannot recover a consumed permission. Keep uncertainty charged. RPC failure and missing inputs establish neither unused permission nor daemon termination.
 
-The {ref "warm-jobset-checks"}[browser test] fixes placement and submission order with the derivation provisioned independently on each eligible host. A cold worker inherits host inventory without scheduler discovery. Route `resultWorkers` to matching Services for {bpref "scheduled-worker-result"}[observations]. After contraction the evaluator report can outlive worker availability.
+The {ref "warm-jobset-checks"}[browser test] fixes placement and submission order with the derivation provisioned independently on each eligible host. A cold worker inherits host inventory without scheduler discovery. Route `resultWorkers` to matching Services for {bpref "scheduled-evaluator-selection"}[observations]. After contraction the evaluator report can outlive worker availability.
 
 # Replacing a scaler
 %%%
@@ -427,7 +427,7 @@ Enrollment supersedes earlier gate commands only for listed claimants and can co
 tag := "warm-pressure-deployment"
 %%%
 
-In `pool.json` this optional rule {bpref "warm-pool-pressure-command"}[prewarms] claimant `"20"` on source `"19"` charge and CPU pressure. List only compatible nonbaseline standbys, one rule each. Pressure targets only listed workers. Grants can wake any worker.
+In `pool.json` this optional rule {bpref "warm-pool-pressure-evidence"}[prewarms] claimant `"20"` on source `"19"` charge and CPU pressure. List only compatible nonbaseline standbys, one rule each. Pressure targets only listed workers. Grants can wake any worker.
 
 ```
 "pressure": [{
@@ -444,7 +444,7 @@ In `pool.json` this optional rule {bpref "warm-pool-pressure-command"}[prewarms]
 }]
 ```
 
-* *Source.* Bind `expected.worker` to the Deployment name and boot and invocation IDs to the {bpref "systemd-baseline-export"}[meter]. Here require ≥1 second, rounded-up mean ≥800 milli-threads and first reading age ≤5 seconds and last reading age ≤3 seconds at decision. Charge is checked separately. CPU attribution stops at the allocation.
+* *Source.* Bind `expected.worker` to the Deployment name and boot and invocation IDs to the {bpref "warm-pool-pressure-evidence"}[meter]. Here require ≥1 second, rounded-up mean ≥800 milli-threads and first reading age ≤5 seconds and last reading age ≤3 seconds at decision. Charge is checked separately. CPU attribution stops at the allocation.
 * *Freshness.* Run `nix run .#hydra-scheduler -- warm-pool ./pool.json` continuously. Atomically replace a protected regular file (≤64 KiB) with each pair. Synchronize clocks and keep UTC nondecreasing across restarts. Require `lastAtMs` strictly after scaler startup, usually excluding existing pairs from `--once`.
 * *Replay.* Each standby consumes a compatible valid rate’s elapsed endpoint even below threshold or without charge. Overlapping intervals must advance it. Standbys sharing a source can use one interval but checks may see different samples and charges.
 * *Logs.* Each successful turn emits one JSON line. With a rule, match `pressure.source` and numeric `pressure.cpuMilli` to the relay by meter, incarnation and `pressure.clockUsec` (elapsed end in microseconds). Equal rates can recur. Zero, low, unavailable, missing, stale or repeated readings yield `null` rate without `clockUsec`. Without a rule there is no pressure field.
@@ -464,7 +464,7 @@ For one-shot {ref "recording-forecast-deployment"}[placement forecasts], append 
 
 Pin the source worker name and meter independently. Start socket-activated services first. Set `clockId` from `/proc/sys/kernel/random/boot_id`. Read `systemctl show -p InvocationID -p ControlGroup -- nix-daemon.service` for nonzero `incarnation` and cgroup. Set `scope` fields `provider` to `linux-cgroup-v2`, `identity` to the cgroup without leading slash, `domain` to `resourceGroup` and `memoryBasis` to `charged`. Recheck after restart or reboot.
 
-To detect directory replacement with unchanged unit labels, add a {bpref "systemd-baseline-export"}[pin] to the collector configuration for `--baseline` or `--serve-baseline`. Set `pin.stat` to an absolute GNU `stat` executable and `pin.expected` to the independently provisioned meter above. Append `/@BOOT_ID:DEVICE:INODE` to its `scope.identity` using the same boot UUID as `clockId` and the decimal pair from `stat -L --format=%d:%i -- "/sys/fs/cgroup$ControlGroup"`. Use that exact expected meter in the forecast or pressure policy and relay.
+To detect directory replacement with unchanged unit labels, add a {bpref "warm-pool-pressure-evidence"}[pin] to the collector configuration for `--baseline` or `--serve-baseline`. Set `pin.stat` to an absolute GNU `stat` executable and `pin.expected` to the independently provisioned meter above. Append `/@BOOT_ID:DEVICE:INODE` to its `scope.identity` using the same boot UUID as `clockId` and the decimal pair from `stat -L --format=%d:%i -- "/sys/fs/cgroup$ControlGroup"`. Use that exact expected meter in the forecast or pressure policy and relay.
 
 Each interval opens the counters anew and retains their handles across the wait. An unavailable epoch or changed pin fails collection even with memory fallback. Provision a new pin and update readers when the meter changes. An old pair can still satisfy the old policy until it expires.
 
@@ -473,15 +473,15 @@ Each interval opens the counters anew and retains their handles across the wait.
 tag := "baseline-delivery"
 %%%
 
-Supervise two Linux processes outside the chart. Neither needs Kubernetes credentials. Bind the {bpref "baseline-sampling-task"}[sampler] on private IPv4 with local unit access.
+Supervise two Linux processes outside the chart. Neither needs Kubernetes credentials. Bind the {bpref "warm-pool-pressure-evidence"}[sampler] on private IPv4 with local unit access.
 
 ```
 nix run .#hydra-phase-collect -- --serve-baseline /etc/hydra/primary.json 10.0.0.12:20075
 ```
 
-Restrict cleartext gRPC to the relay and protect confidentiality and peer identity. The {bpref "baseline-latest-exchange"}[reader] gets the latest complete interval without unit selection or collection control. Allow wait plus collection time. Failure clears the reading and retries after one second. Bound manager calls separately. Blocking can retain stale readings and delay shutdown.
+Restrict cleartext gRPC to the relay and protect confidentiality and peer identity. The {bpref "warm-pool-pressure-evidence"}[reader] gets the latest complete interval without unit selection or collection control. Allow wait plus collection time. Failure clears the reading and retries after one second. Bound manager calls separately. Blocking can retain stale readings and delay shutdown.
 
-On the ledger host verify the meter and copy the first rule’s policy into the {bpref "baseline-file-relay"}[relay configuration]. Use the relay and scaler account.
+On the ledger host verify the meter and copy the first rule’s policy into the {bpref "warm-pool-pressure-evidence"}[relay configuration]. Use the relay and scaler account.
 
 ```
 umask 077
@@ -492,7 +492,7 @@ nix run .#hydra-phase-collect -- --relay-baseline ./relay.json
 
 * *Polling.* Positive 32-bit millisecond settings give a two-second deadline and 500 ms wait after each poll. Fit sampling through scaler polling within age limits. JSON reports `published` and, on replacement, `cpuMilli`, `lastAtMs`, `clockUsec` and `intervalUsec`. With `--once` only replacement exits zero.
 * *Files.* Check directory ownership and permissions. Require private access, atomic same-directory rename and one writer per destination without aliases. Reserve `.hydra-` plus exactly 32 hexadecimal digits, ignoring case. Each attempt requests 16 random bytes. Concurrent staging names must differ. Stop all directory writers before inspecting abandoned files.
-* *Recovery.* Failed source polls and {bpref "baseline-relay-replay"}[repeats] preserve the file. Fresh unconsumed readings remain usable once. Prevent rollback across restarts. Rename alone cannot guarantee crash durability. Malformed or foreign files block publication. On boot or invocation change stop relay and scaler, verify identity independently and restart both with updated pins and a fresh path.
+* *Recovery.* Failed source polls and {bpref "warm-pool-pressure-evidence"}[repeats] preserve the file. Fresh unconsumed readings remain usable once. Prevent rollback across restarts. Rename alone cannot guarantee crash durability. Malformed or foreign files block publication. On boot or invocation change stop relay and scaler, verify identity independently and restart both with updated pins and a fresh path.
 
 ## Publishing from a one-shot collector instead
 
@@ -520,19 +520,19 @@ tag := "eks-worker-design"
 
 The AWS design still needs {ref "completion-checklist"}[hosted acceptance]. Keep one public origin behind an [Application Load Balancer](https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html) and dispatch privately to the selected worker.
 
-In the [AWS examples repository](https://github.com/ConnorBaker/hydra-examples), `nixos-ha` and `managed-ec2` run replicated PostgreSQL or RDS with fixed evaluator and builder hosts, while `eks-fleet` pairs RDS PostgreSQL, stateless replicated coordinators with HiGHS and mutual in-flight evaluator successors, the elected PostgreSQL scaler, and stock worker Pods. The {bpref "postgres-warm-scaler-command"}[standalone PostgreSQL scaler] serves a separate managed pool and {bpref "postgres-warm-scaler"}[refuses controlled intake]. Its fixture uses PostgreSQL and simulates Kubernetes.
+In the [AWS examples repository](https://github.com/ConnorBaker/hydra-examples), `nixos-ha` and `managed-ec2` run replicated PostgreSQL or RDS with fixed evaluator and builder hosts, while `eks-fleet` pairs RDS PostgreSQL, stateless replicated coordinators with HiGHS and mutual in-flight evaluator successors, the elected PostgreSQL scaler, and stock worker Pods. The {bpref "warm-pool-controller"}[standalone PostgreSQL scaler] serves a separate managed pool and {bpref "warm-pool-controller"}[refuses controlled intake]. Its fixture uses PostgreSQL and simulates Kubernetes.
 
 ## Which requests can a successor fence?
 
 * *EKS workloads.* Hydra requests worker replicas. [Cluster Autoscaler](https://docs.aws.amazon.com/eks/latest/best-practices/cas.html) can add nodes for unschedulable Pods. The base chart’s hostname pin excludes a replacement with a different name. A pool selector broadens placement but grants no authority.
-  * Stop unfenced writers and retries before migration. The opt-in {bpref "warm-pool-deployment-takeover"}[Deployment fence] requires each writer to read the pinned Deployment before checking its ledger epoch and to patch conditionally on UID and version. The successor changes the version on each target. An old request can still commit on an untouched target. Complete {bpref "warm-pool-deployment-install"}[roster installation] before releasing writers.
-* *EC2 host counts.* Outside Kubernetes, [SetDesiredCapacity](https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_SetDesiredCapacity.html) accepts a count without an expected version and can trigger termination. A delayed call can undo a successor’s change even after the {bpref "warm-pool-actuator-owner-history"}[actuator] refuses new reservations from the old owner. Serialize requests by holder term and exact {bpref "host-capacity-intent"}[pool history, revision and target]. Retain the first receipt and reconcile or fence outstanding calls before takeover.
+  * Stop unfenced writers and retries before migration. The opt-in {bpref "warm-pool-turns"}[Deployment fence] requires each writer to read the pinned Deployment before checking its ledger epoch and to patch conditionally on UID and version. The successor changes the version on each target. An old request can still commit on an untouched target. Complete {bpref "warm-pool-controller"}[roster installation] before releasing writers.
+* *EC2 host counts.* Outside Kubernetes, [SetDesiredCapacity](https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_SetDesiredCapacity.html) accepts a count without an expected version and can trigger termination. A delayed call can undo a successor’s change even after the {bpref "warm-pool-turns"}[actuator] refuses new reservations from the old owner. Serialize requests by holder term and exact {bpref "host-capacity-intent"}[pool history, revision and target]. Retain the first receipt and reconcile or fence outstanding calls before takeover.
 
-The fixed host supports readback after a lost {bpref "managed-warm-holder-transfer"}[term transfer] reply. Automatic coordinator election remains open. Require each receiver to confirm the successor before advertising ownership.
+The fixed host supports readback after a lost {bpref "managed-warm-worker-service"}[term transfer] reply. Automatic coordinator election remains open. Require each receiver to confirm the successor before advertising ownership.
 
 ## When can a host run work?
 
-Provision trusted Nix hosts and preserve {ref "remote-evaluator-deployment"}[evaluator journals] across replacement. The EC2 adapter remains open. An accepted target can still have no hosts. [Cloud Map’s discovery revision](https://docs.aws.amazon.com/cloud-map/latest/api/API_DiscoverInstancesRevision.html) tracks registration changes and omits health changes. Verify the instance’s group and incarnation, then the executor’s distinct lifetime, trusted endpoint, store and launch scope. Recheck {bpref "superseded-host-capacity"}[membership authorization] at {ref "executor-directory-interface"}[registration]. Require a protected grant and {bpref "warm-worker-launch-gate"}[launch permission]. Charge delegated host work even outside Pod limits.
+Provision trusted Nix hosts and preserve {ref "remote-evaluator-deployment"}[evaluator journals] across replacement. The EC2 adapter remains open. An accepted target can still have no hosts. [Cloud Map’s discovery revision](https://docs.aws.amazon.com/cloud-map/latest/api/API_DiscoverInstancesRevision.html) tracks registration changes and omits health changes. Verify the instance’s group and incarnation, then the executor’s distinct lifetime, trusted endpoint, store and launch scope. Recheck {bpref "host-capacity-intent"}[membership authorization] at {ref "executor-directory-interface"}[registration]. Require a protected grant and {bpref "warm-pool-controller"}[launch permission]. Charge delegated host work even outside Pod limits.
 
 If a host never joins, recover its reservation. Reuse it only for the bound claimant, store and launch scope. Fence and retire unused permission before granting a replacement. A late registration must never revive it. If the {bpref "grpc-placement-session-refinement"}[planner endpoint] changes, recover committed assignments from the ledger and send a fresh snapshot to the replacement for new work.
 

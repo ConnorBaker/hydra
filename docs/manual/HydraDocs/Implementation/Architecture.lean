@@ -52,13 +52,13 @@ htmlSplit := .never
 
 A worker can evaluate, build or do both. Operators configure which workers can serve each request. A connection alone never enrolls a new worker. The direct gateway can use a local store or a configured backend. In the scheduled queue, three decisions determine where work runs.
 
-* *Placement.* Evaluation enrollment and build policy supply alternatives for their respective phases. The planner can propose one of them. The {bpref "named-realization-eligibility-adapter"}[optional eligibility check] compares a build’s required system with the configured worker. Only the grant authority can commit capacity.
-* *Routing.* Named consumers read routes at startup. They poll for {bpref "current-grant-discovery-interface"}[granted work] and check authority before launch. The {bpref "headless-named-realization-consumer"}[named build consumer] can resolve a hostname on each gRPC call. Its evaluation counterpart accepts IPv4 or `localhost`. A missing route can leave work waiting with capacity still charged.
+* *Placement.* Evaluation enrollment and build policy supply alternatives for their respective phases. The planner can propose one of them. The {bpref "named-realization-eligibility"}[optional eligibility check] compares a build’s required system with the configured worker. Only the grant authority can commit capacity.
+* *Routing.* Named consumers read routes at startup. They poll for {bpref "recoverable-completion-store"}[granted work] and check authority before launch. The {bpref "headless-named-realization-consumer"}[named build consumer] can resolve a hostname on each gRPC call. Its evaluation counterpart accepts IPv4 or `localhost`. A missing route can leave work waiting with capacity still charged.
 * *Replacement.* A Kubernetes Service can route to a new Pod for an existing worker. The optional {ref "warm-worker-deployment"}[scaler] checks readiness and binds the Pod UID before the first claim. In the {ref "warm-worker-checks"}[replacement test], a new Pod can claim an unused grant after admission. Replacing the Pod alone leaves an unresolved claim charged.
 
-An optional {bpref "executor-directory"}[directory] records an address and a worker lifetime for each enrolled role. The {bpref "executor-registration"}[registration protocol] compares the last observed revision, even when the address is unchanged. A {bpref "kubernetes-executor-refresh"}[Kubernetes observer] can refresh an enrolled builder’s Pod identity.
+An optional {bpref "executor-directory"}[directory] records an address and a worker lifetime for each enrolled role. The {bpref "executor-registration"}[registration protocol] compares the last observed revision, even when the address is unchanged. A {bpref "fixed-executor-admission"}[Kubernetes observer] can refresh an enrolled builder’s Pod identity.
 
-In the named queue, an {ref "executor-operator"}[operator] can enroll {bpref "fixed-executor-admission"}[configured endpoints] in a {bpref "postgres-executor-directory"}[shared directory]. The scheduler {bpref "named-executor-routes"}[filters offers] and rechecks the route before submission. Changing the directory leaves running consumers on their configured routes.
+In the named queue, an {ref "executor-operator"}[operator] can enroll {bpref "fixed-executor-admission"}[configured endpoints] in a {bpref "direct-gateway-placement"}[shared directory]. The scheduler {bpref "fixed-executor-admission"}[filters offers] and rechecks the route before submission. Changing the directory leaves running consumers on their configured routes.
 
 # One host
 %%%
@@ -113,7 +113,7 @@ In the {ref "scheduled-host-competition"}[three-host check], the controller runs
 
 The gateway registers triggers and reads results. The test runs three scheduler commands. For the first jobset, `reconcile` uses the inline planner shown above. For the second, it asks a HiGHS service on the controller for placements over gRPC. It submits each selection to the ledger. `execute-evaluations` and `execute-realizations` drive the remote services over gRPC. Each worker calls its authority on the controller to claim work and report completion.
 
-The first jobset evaluates on A and builds on B. The second reverses the roles. Both evaluators create the same derivation locally before either build starts. The outputs stay on the workers. The test stops A’s worker. The second run still shows success, but its {bpref "scheduled-worker-result"}[worker result] disappears even though B holds the same path.
+The first jobset evaluates on A and builds on B. The second reverses the roles. Both evaluators create the same derivation locally before either build starts. The outputs stay on the workers. The test stops A’s worker. The second run still shows success, but its {bpref "scheduled-evaluator-selection"}[worker result] disappears even though B holds the same path.
 
 # Replicated gateways and databases
 %%%
@@ -121,7 +121,7 @@ tag := "replicated-system-map"
 htmlSplit := .never
 %%%
 
-Three K3s servers each host a PostgreSQL instance. The writer streams its write-ahead log (WAL) to two standbys and waits for one acknowledgement. Each standby host also runs a web Pod serving both jobsets and a {bpref "kubernetes-managed-builder-endpoints"}[managed builder] dedicated to one. Each jobset has its own database. Both share one evaluator and its SQLite journal on the fourth guest.
+Three K3s servers each host a PostgreSQL instance. The writer streams its write-ahead log (WAL) to two standbys and waits for one acknowledgement. Each standby host also runs a web Pod serving both jobsets and a {bpref "managed-local-nix-execution"}[managed builder] dedicated to one. Each jobset has its own database. Both share one evaluator and its SQLite journal on the fourth guest.
 
 {flow_chart HydraDocs.Replicated.diagram "Control and replication paths before the replying frontend and the PostgreSQL writer go offline."}
 

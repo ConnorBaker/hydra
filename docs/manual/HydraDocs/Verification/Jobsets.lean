@@ -9,7 +9,7 @@ open Informal
 
 # Allocating invocations across registries
 
-{bpref "registry-invocation-ranges"}[Disjoint ranges] require a shared allocation plan and exclusive histories. A registry cannot detect conflicting plans elsewhere.
+{bpref "native-trigger-registry"}[Disjoint ranges] require a shared allocation plan and exclusive histories. A registry cannot detect conflicting plans elsewhere.
 
 :::table +header
 * * Case
@@ -17,7 +17,7 @@ open Informal
 * * `InvocationRanges.lean` registers the same local trigger near the signed 64-bit limit at two `hydra-trigger-registry` listeners with separate SQLite files.
   * One evaluator journal accepts two fresh bindings. After inclusive exhaustion, restart and assignment reordering, exact retry retains its receipt. Changed input conflicts and new triggers remain exhausted.
 * * `InvocationRanges.lean` also registers distinct project and jobset scopes under two owners. Both use one fixed admission pool and one protected evaluator running an empty producer.
-  * Check each {bpref "direct-evaluation-grant-recovery"}[grant request] against its attempt, source and operation. Restart the listeners, disable gateway resolution and observe both original terminals. A writable allocator copy can reuse the first terminal for another scope with identical launch parameters. Changing the operation fails both the grant check and Start.
+  * Check each {bpref "native-registration-transfer"}[grant request] against its attempt, source and operation. Restart the listeners, disable gateway resolution and observe both original terminals. A writable allocator copy can reuse the first terminal for another scope with identical launch parameters. Changing the operation fails both the grant check and Start.
 * * SQLite ownership and reader access
   * Reject overlap, duplicate owners and changed peer ranges. Exactly one racing owner binds the database. The scheduler can read but cannot allocate.
 * * `PostgresInvocationRanges.lean` tests SQLite and PostgreSQL separately.
@@ -29,7 +29,7 @@ open Informal
 tag := "check-scoped-registry-handoff"
 %%%
 
-The five-guest {bpref "independent-registry-scope"}[scoped registry] check passed on x86-64 Linux. The script took 48.95 s before cleanup.
+The five-guest {bpref "native-registration-transfer"}[scoped registry] check passed on x86-64 Linux. The script took 48.95 s before cleanup.
 
 ```
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-scoped-registry
@@ -87,7 +87,7 @@ The callback check covers one process and establishes no scheduling progress.
 * * `local-hydra` runs the {ref "local-hydra-deployment"}[bundle] with warm binaries from pinned Lean.
   * Independent gRPC health probes reach the standalone evaluator and bundled evaluator and worker. The form produces an Iets report and a managed local Nix build.
 * * The same guest runs `hydra-local-direct` on `examples/local/deployment.json`.
-  * The `local/hello` form yields a derivation and greeting checked against the local daemon. The {bpref "direct-jobset-profile"}[direct profile] must reject both the service configuration and a misspelled `remote` key before announcing the UI or creating either database.
+  * The `local/hello` form yields a derivation and greeting checked against the local daemon. The {bpref "http-gateway-dispatch"}[direct profile] must reject both the service configuration and a misspelled `remote` key before announcing the UI or creating either database.
 * * Competing launcher, shutdown and restart
   * The second launcher cannot acquire the directory. Shutdown empties the service cgroup and closes ports. Replay recovers worker and artifact path with one evaluation attempt and one worker execution.
 * * Ordinary worker, fresh ledger, web launcher killed
@@ -148,17 +148,17 @@ The {bpref "web-native-worker-realization"}[native worker route] can recover an 
 :::table +header
 * * Admission boundary
   * Failure and required observation
-* * Linux {bpref "shared-gateway-evaluation"}[gateway quota], separate processes and one gated native evaluator
+* * Linux {bpref "detached-managed-evaluator-capture"}[gateway quota], separate processes and one gated native evaluator
   * Another gateway registers while the only slot is held. Replacement sees the hold. Reconciliation admits the waiter after exit, with one launch per run. Reject quota changes on the used registry.
 * * Lost grant and Start replies
   * Read a report before exit. Reject a foreign terminal. Settling the superseded attempt leaves its successor charged.
-* * {bpref "named-capacity-evaluator-dispatch"}[Named evaluator], fresh attempt and independent callers
+* * {bpref "headless-named-evaluation-consumer"}[Named evaluator], fresh attempt and independent callers
   * Both CPU and shared charges survive lost replies. Changed descriptor demand blocks launch and settlement. One launch reports before exit. Seal without quiescence retains both charges. Exact release admits the waiter with its own CPU charge.
 * * Packaged {bpref "headless-named-evaluation-consumer"}[headless scheduler]
   * An unreachable evaluator consumes one scan entry. Another CLI starts the next evaluation and reads a positive report before exit. Later passes replay Start and ignore the realization.
 * * Headless release failure
   * Seal retains capacity until trusted direct exit. Failed release preserves success and hold. The next scan releases only the recovered terminal grant’s allocation.
-* * {bpref "shared-shard-evaluator-admission"}[Shard quota], two provisioned native endpoints and retained jobsets sharing one slot
+* * {bpref "detached-managed-evaluator-capture"}[Shard quota], two provisioned native endpoints and retained jobsets sharing one slot
   * Kill the gateway between exact release and child settlement. Replacement resumes both parents with one launch and charged slot per handoff. Substituting successor source bytes in a separate grant test releases neither hold.
 :::
 
@@ -177,7 +177,7 @@ Four evaluation-pool cases passed on pinned PostgreSQL without evaluator process
 * * `ManagedEvalJobs.lean` substitutes scripts for systemd and both providers. {bpref "detached-managed-evaluator-capture"}[Detached helpers] write SQLite.
   * The managed `nix-eval-jobs` script evaluates with stock Nix. Check job name and signed derivation cache entry. Changing default Iets preserves admission without relaunch. Changing provider or arguments conflicts.
 * * Fresh Iets attempt with the same script
-  * {bpref "managed-provider-arguments"}[Arguments] include `eval-jobs`. The journal separates exit 23 from the scripted manager join.
+  * {bpref "detached-managed-evaluator-capture"}[Arguments] include `eval-jobs`. The journal separates exit 23 from the scripted manager join.
 * * `JobsetRecovery.lean`
   * A 31-byte operation token leaves the scope empty. A valid registration can reuse the trigger.
 * * `TriggerRegistryGateway.py` in `evaluator-comparison`, offline execution endpoints
@@ -199,7 +199,7 @@ Four evaluation-pool cases passed on pinned PostgreSQL without evaluator process
   * Observation
 * * Quota wrapper exits with a known error. An owned descendant waits on separate streams.
   * The gateway reports the exact failure and the next trigger waits.
-* * `managed-iets-evaluator` VM, {bpref "managed-local-evaluator-join"}[managed local execution] through the web gateway
+* * `managed-iets-evaluator` VM, {bpref "detached-managed-evaluator-capture"}[managed local execution] through the web gateway
   * A daemon derivation is readable while Iets holds the only slot. Killing the launcher leaves Iets blocked on separate streams in the same cgroup. Recording launcher exit permits no admission until the group drains.
 * * Lose the manager reply after complete delivery.
   * Logical terminal and physical hold both persist.
@@ -218,15 +218,15 @@ Four evaluation-pool cases passed on pinned PostgreSQL without evaluator process
 tag := "managed-iets-recording-check"
 %%%
 
-`checks.x86_64-linux.managed-iets-evaluator` passed. While the fixture withheld the committed begin reply, the guest saved the attempt and exact source bytes from the sole SQLite row. All three reads of the live {bpref "managed-evaluation-sample-source"}[start marker] matched that source. The row still matched when the recording appeared. The command exit receipt and joined failure seal carried the same bytes. The full script took 86.64 seconds and cleanup finished at 87.68 seconds.
+`checks.x86_64-linux.managed-iets-evaluator` passed. While the fixture withheld the committed begin reply, the guest saved the attempt and exact source bytes from the sole SQLite row. All three reads of the live {bpref "recording-settled-cpu"}[start marker] matched that source. The row still matched when the recording appeared. The command exit receipt and joined failure seal carried the same bytes. The full script took 86.64 seconds and cleanup finished at 87.68 seconds.
 
 In a subsequent extended check on x86-64 Linux, the audit covered 24 CPU increments totaling 175,964 microseconds across listener replacement, and rejected a changed epoch, missing observations or samples and a changed source. The audit subtest took 45.18 seconds. The full script took 162.90 seconds and cleanup finished at 163.45 seconds.
 
-The VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on a provisioned journal. The fixture makes pinned Iets wait before and after a burst of hashing. The launcher starts a detached descendant.
+The VM enables the {bpref "queue-recording-forecast"}[observer] on a provisioned journal. The fixture makes pinned Iets wait before and after a burst of hashing. The launcher starts a detached descendant.
 
 The extended check retains the boot ID and the device and inode reported by `stat` with the command’s meter binding. While the first report is already streaming and the grant remains charged, save the marker and binding before killing the listener. Require the recording still to be absent. The manager wrapper reads `usage_usec` from a separate file descriptor under the command directory, timestamps the read on the monotonic clock and compares the open directory with the path. Check the initial attachment and all 50 surrounding observations against the command unit, invocation, path and epoch.
 
-After checking the forecast, `ManagedIetsUsage.lean` attaches through the real manager without adding to the wrapper log. It runs the {bpref "managed-cpu-series"}[per-reading audit] against the three retained files and the original journal source. The interval bounds come from the recording, so this checks its measured prefix. Usage outside the prefix remains unknown.
+After checking the forecast, `ManagedIetsUsage.lean` attaches through the real manager without adding to the wrapper log. It runs the {bpref "recording-settled-cpu"}[per-reading audit] against the three retained files and the original journal source. The interval bounds come from the recording, so this checks its measured prefix. Usage outside the prefix remains unknown.
 
 :::table +header
 * * Measurement
@@ -250,14 +250,14 @@ After checking the forecast, `ManagedIetsUsage.lean` attaches through the real m
 * * Exclude both partial edges and omit one interior memory baseline.
   * 99 full CPU slots each take the largest overlapping rounded-up interval average. Memory covers 98 slots. CPU remains available at the gap.
 * * Omit the longest interval’s CPU increment in a separate copy with the same citation and execution.
-  * Listing both files makes {bpref "recording-selection"}[selection] ambiguous. With the copy alone, exactly the overlapping CPU slots disappear. Memory charges stay unchanged.
+  * Listing both files makes {bpref "recording-settled-cpu"}[selection] ambiguous. With the copy alone, exactly the overlapping CPU slots disappear. Memory charges stay unchanged.
 * * Replace the missing increment with zero in the same copy.
   * Fully contained slots now carry zero CPU. Boundary slots still include the rates of other overlapping intervals.
 * * Change historical occurrence, workload key or reference event independently.
   * No usable forecast. Projection leaves the recording unchanged.
 :::
 
-The {bpref "managed-evaluation-phase-replay"}[observer] checks the original recording before publication. The citation identifies an occurrence under the history owner’s conventions. It does not authenticate the file’s contents. The test changes the copy between reads and leaves the producer’s file untouched.
+The {bpref "recording-settled-cpu"}[observer] checks the original recording before publication. The citation identifies an occurrence under the history owner’s conventions. It does not authenticate the file’s contents. The test changes the copy between reads and leaves the producer’s file untouched.
 
 The projection assumes hypothetical limits and zero held loads outside the memory gap. It exercises neither automatic history selection nor a later grant. {bpref "managed-evaluation-phase-attachment"}[General attribution] and {bpref "recording-forecast-correspondence"}[future demand correspondence] remain open. Samples establish neither producer restart continuity nor physical release.
 
@@ -266,7 +266,7 @@ The projection assumes hypothetical limits and zero held loads outside the memor
 tag := "native-joint-history-check"
 %%%
 
-`checks.x86_64-linux.lean-laws.tests.retained-publication` passed with the packaged web gateway, native evaluator and worker. In `NativeWorkerGateway.py --published` a scripted report named one derivation with unknown paths for `out` and `dev`. The fixture matched each result to its own winning dispatch and checked both outputs at one receiving store. A fresh gateway’s {bpref "native-joint-history"}[historical read] returned the exact paths in the requested order, `dev` then `out`. The trace showed both roots together in recursive `path-info` calls before and after `store verify`.
+`checks.x86_64-linux.lean-laws.tests.retained-publication` passed with the packaged web gateway, native evaluator and worker. In `NativeWorkerGateway.py --published` a scripted report named one derivation with unknown paths for `out` and `dev`. The fixture matched each result to its own winning dispatch and checked both outputs at one receiving store. A fresh gateway’s {bpref "native-http-historical-publication"}[historical read] returned the exact paths in the requested order, `dev` then `out`. The trace showed both roots together in recursive `path-info` calls before and after `store verify`.
 
 The fixture failed only the combined query, removed a dependency of `dev`, substituted the dispatch binding of `out` into the `dev` receipt and removed the indirect root of `dev` in separate checks. Each read withheld both paths and kept both successful outcomes. After the fixture restored the receipt, both paths were visible again. The original receipts and two launch claims survived the checks. Reads caused no additional worker builds.
 
@@ -285,7 +285,7 @@ Iets and the direct worker share a store. The receiving store trusts the worker 
 * * Keep the worker proxy closed. Kill the gateway after the first citation and grant commit. Open the proxy and restart the gateway.
   * At interruption, the operation and profile match the open journal. No worker launch or output exists. The replacement uses the same citation and grant to build the reported derivation’s `out`.
 * * Withhold the worker’s reply after it records success. Kill the gateway before publication. Stop the worker but keep its store available.
-  * The receiving store initially lacks the output and its dependency. The replacement {bpref "native-retained-publication"}[publishes the closure] and records the retention reference.
+  * The receiving store initially lacks the output and its dependency. The replacement {bpref "web-native-worker-realization"}[publishes the closure] and records the retention reference.
 * * Kill the gateway after publication commits but before querying status. Delete the source output, then restart the gateway.
   * While Iets waits, the reopened UI displays the retained path on the exact run page. The publication record and retention reference match the run’s winning worker result. NAR hashes, sizes and references match the original closure. Both files are readable.
 * * Release Iets and replay the trigger after success.
@@ -294,7 +294,7 @@ Iets and the direct worker share a store. The receiving store trusts the worker 
   * A fresh gateway reports success with `retained` false and the reopened UI hides the path. Output bytes remain readable. The success receipt and publication reference persist.
 :::
 
-The reserved SQLite {bpref "reserved-selection-publication"}[selection check] also runs in `lean-laws`. It publishes two registered jobs with the same store path through separate grants. Removing either root independently leaves the other output verifiable in isolation. The HTTP view preserves both success decisions and withholds both current paths. The fixture also rejects a foreign grant, a changed citation, an incomplete selection and a mismatched destination.
+The reserved SQLite {bpref "web-native-worker-realization"}[selection check] also runs in `lean-laws`. It publishes two registered jobs with the same store path through separate grants. Removing either root independently leaves the other output verifiable in isolation. The HTTP view preserves both success decisions and withholds both current paths. The fixture also rejects a foreign grant, a changed citation, an incomplete selection and a mismatched destination.
 
 ## Replace an evaluator after journal loss
 
@@ -330,7 +330,7 @@ Replay the replacement and check both grant descriptors. Distinct final derivati
   * Required observation
 * * Two {bpref "native-trigger-registry"}[native listeners] race a binary trigger against shared SQLite, then one PostgreSQL writer. Kill one after another commit before reply.
   * The survivor accepts a fresh trigger in the same scope before retry. Replay returns the original request, binding and attempt. The fresh run remains latest. Check exact receipts in ordered one-entry pages and unordered inventory. Reject changed submissions, foreign authority, oversized request and extra unary frame.
-* * {bpref "web-native-trigger-registration"}[HTTP gateway] registers through two listeners with evaluator unavailable. Remove one, then both.
+* * {bpref "native-trigger-registry"}[HTTP gateway] registers through two listeners with evaluator unavailable. Remove one, then both.
   * The second replays the receipt. With both down fresh registration fails.
 * * Restore one and replace the gateway.
   * Recovery starts the original evaluation without resubmission. Retry preserves receipt and a fresh trigger takes the next invocation.
@@ -417,11 +417,11 @@ The opt-in `local-scheduled-hydra` VM runs the {ref "local-hydra-deployment"}[la
   * Bundle stops again. Run and settlement survive. Both planner switches follow settlement.
 :::
 
-The VM script passed in 66.59 s (67.19 s through cleanup). {bpref "scheduled-route-observation"}[Route checks] default to off. The checkout example discloses the scheduler’s roster, enables gateway checks and lets the worker answer. After the scheduled greeting settled, one `/machines` JSON read showed claimant `19`, one evaluator profile and both pool slots free. A separate read returned `answered` for `19` at 50.92 s elapsed. This checks a route reply without measuring host load or testing the Machine status HTML.
+The VM script passed in 66.59 s (67.19 s through cleanup). {bpref "web-named-queue"}[Route checks] default to off. The checkout example discloses the scheduler’s roster, enables gateway checks and lets the worker answer. After the scheduled greeting settled, one `/machines` JSON read showed claimant `19`, one evaluator profile and both pool slots free. A separate read returned `answered` for `19` at 50.92 s elapsed. This checks a route reply without measuring host load or testing the Machine status HTML.
 
 The example took 13.54 s and the restart check took 14.34 s. Before and after restart the same build link returned identical JSON and showed claimant `19` in HTML. The VM checked the route only before restart.
 
-In the HiGHS greeting example, the VM script passed in 101.66 s (102.20 s through cleanup). `/status?history=1` JSON matched both released grants by request, generation, operation, claimant and assignment. Exactly one row carried a {bpref "scheduled-proposal-view"}[proposal]. Its batch token, position one, operation and claimant agreed with the HTML scheduling cell. After restarting the example without submitting work, the JSON still showed both successful rows and the same grants. Neither row carried a proposal.
+In the HiGHS greeting example, the VM script passed in 101.66 s (102.20 s through cleanup). `/status?history=1` JSON matched both released grants by request, generation, operation, claimant and assignment. Exactly one row carried a {bpref "web-named-queue"}[proposal]. Its batch token, position one, operation and claimant agreed with the HTML scheduling cell. After restarting the example without submitting work, the JSON still showed both successful rows and the same grants. Neither row carried a proposal.
 
 ## Restart before evaluator dispatch
 %%%

@@ -1,6 +1,4 @@
 import HydraWorkerRpcLaws.Grpc.Routes
-import HydraWorkerRpc.WorkerDispatch.Grpc
-import HydraPlacementRpc.Grpc
 import HydraTransportLaws.Grpc.Unary
 import VersoBlueprint
 import VersoManual
@@ -57,43 +55,29 @@ tag := "native-unary-transport"
 Service transport
 :::
 
-:::definition "native-grpc-endpoints" (parent := "service-transport") (lean := "Hydra.Transport.Grpc.AddressResolver, Hydra.Transport.Grpc.systemResolve, Hydra.Transport.Grpc.Endpoint.authority, Hydra.Transport.Grpc.Endpoint.deadline, Hydra.Transport.Grpc.Endpoint.withConnectionBefore, Hydra.Transport.Grpc.Endpoint.callBefore, Hydra.Transport.Grpc.boundedUnaryResponse, Hydra.Transport.Grpc.listenH2c")
+:::definition "native-grpc-endpoints" (parent := "service-transport") (lean := "Hydra.Transport.Grpc.AddressResolver, Hydra.Transport.Grpc.Endpoint.callBefore, Hydra.Transport.Grpc.listenH2c, Hydra.Transport.Grpc.UnaryChannel, Hydra.Transport.Grpc.UnaryChannel.call")
 Clients that open their own connections use literal IPs or system DNS, preserving the host and bracketing IPv6 in HTTP authority. One monotonic deadline covers resolution, TCP attempts, HTTP/2 handshake and call. TCP failure permits another address. After connection the client runs at most one action, closes on exit and leaves ambiguous replay to callers.
 
-Trigger registry, evaluator journal reads and protected writes, scheduler and worker control share a fragmented unary receive loop. Its step budget allows one per wire byte plus a completion check. `Endpoint.callBefore` sets an 8 MiB receive budget including handshake, HTTP/2 framing and control traffic. Callers of `Endpoint.withConnectionBefore` choose whether to set a wire limit. A {bpref "unary-reused-connection"}[caller-owned channel] uses the library’s receive loop.
+Trigger registry, evaluator journal reads and protected writes, scheduler and worker control share a fragmented unary receive loop whose step budget allows one per wire byte plus a completion check. `Endpoint.callBefore` sets an 8 MiB receive budget including handshake, HTTP/2 framing and control traffic; callers of `Endpoint.withConnectionBefore` choose whether to set a wire limit. Worker (`Hydra.Agent.Grpc.callOn`, `Hydra.Controller.WorkerDispatch.Client.onChannel`) and planner (`Hydra.Scheduler.Grpc.planOn`) callers can also reuse an h2c `UnaryChannel` one call at a time, supplying the HTTP authority and checking the whole response before selecting a payload.
 
 Listeners bind numeric IPv4 or IPv6 addresses subject to application restrictions. All routes must preserve the intended authority and history.
 :::
 
-:::theorem "unary-request-cardinality" (parent := "service-transport") (uses := "native-grpc-endpoints, unary-request-session") (lean := "Hydra.Transport.Grpc.oneRequest_session, Hydra.Transport.Grpc.oneRequest_singleton, Hydra.Transport.Grpc.oneRequest_rejected, Hydra.Transport.Grpc.oneRequest_ok")
-The adapter submits the complete batch of decoded messages to the {bpref "unary-request-session"}[session receiver]. A sole message, even an empty payload, gives the original handler action with all its effects and errors. Zero or multiple messages return invalid argument without calling the application handler.
+:::theorem "unary-reply-observation" (parent := "service-transport") (uses := "native-grpc-endpoints, unary-caller-projection") (lean := "Hydra.Transport.Grpc.oneRequest_session, Hydra.Transport.Grpc.unaryBody_decoded, Hydra.Transport.Grpc.unaryResult_session, Hydra.Transport.Grpc.unaryResult_answered")
+On the server side, the adapter submits the complete batch of decoded messages to the {bpref "unary-caller-projection"}[session receiver]. A sole message, even an empty payload, gives the original handler action with all its effects and errors, whereas zero or multiple messages return invalid argument without calling the handler (using buffered dispatch at half-close rather than substituting empty bytes).
+
+On the client side, if the adapter returns OK, one decoder call on the full data buffer returns the exact payload with no remainder at the adapter’s IO boundaries under the supplied size limit, while a returned failure status requires absent data (distinguishing an empty message from absence). For an OK result, a projected exchange explains that payload exactly when the chosen relation permits it for the request; framing, routing and attribution to the actual service remain transport assumptions.
 :::
 
-The pinned unary dispatcher substitutes empty bytes for an absent message and drops later messages. Hydra uses buffered dispatch at half-close to preserve the distinction. The {bpref "native-registration-handler"}[registry] installs this adapter on Register. Correct routing and complete frame decoding remain transport obligations.
+:::theorem "grpc-method-lookup" (parent := "service-transport") (uses := "unary-reply-observation, worker-scoped-trace") (lean := "Hydra.Transport.Grpc.Routes.Unique.resolves, Hydra.Transport.Grpc.Routes.shadow, Hydra.Agent.Grpc.Routes.direct_checked, Hydra.Agent.Grpc.Routes.checked_exchange")
+The pinned server selects the first matching `/service/method` path: distinct paths resolve each registered handler to its own path, whereas service `A/B` with method `C` shadows service `A` with method `B/C` if registered first. Health, optional footprint probes, ordinary or evidenced worker control, and optional activity reader routes have distinct paths in the checked compositions.
 
-:::theorem "unary-reply-observation" (parent := "service-transport") (uses := "native-grpc-endpoints, unary-reply-session") (lean := "Hydra.Transport.Grpc.unaryBody_decoded, Hydra.Transport.Grpc.unaryResult_session, Hydra.Transport.Grpc.unaryResult_answered")
-If the adapter returns OK, one decoder call on the full data buffer returns the exact payload with no remainder. This holds at the adapter’s IO boundaries with the supplied size limit. A returned failure status requires absent data. One empty message differs from absence.
+For a direct named worker with ordinary control, {bpref "grpc-worker-control"}[`WorkerRoute.Check`] is installed after Control and before the optional activity reader, preserving distinct paths and resolving to the worker’s pinned history and configured authority:
 
-For an OK result, a projected exchange explains that payload exactly when the chosen relation permits it for the request. The decoder’s framing contract and attribution to the actual service remain assumptions.
+* A positive native check supplies the verified challenge and an accepted reply before the caller’s deadline.
+* When the registered Check handler returns those bytes with OK status on a batch consisting solely of that challenge, the same events project from a completed service exchange matching the worker’s pin, claimant, history and scope.
+* Matching bytes alone cannot rule out challenge replay, attribute the read to the current invocation, or establish worker acceptance.
 :::
-
-:::definition "unary-reused-connection" (parent := "service-transport") (uses := "unary-reply-observation") (lean := "Hydra.Transport.Grpc.UnaryChannel, Hydra.Transport.Grpc.UnaryChannel.call, Hydra.Agent.Grpc.callOn, Hydra.Controller.WorkerDispatch.Client.onChannel, Hydra.Scheduler.Grpc.planOn")
-Worker and planner callers can reuse an h2c connection one call at a time. The caller supplies the HTTP authority and owns the connection. Each call checks the whole response before selecting a payload.
-:::
-
-:::theorem "grpc-method-lookup" (parent := "service-transport") (uses := "unary-request-cardinality") (lean := "Hydra.Transport.Grpc.Routes.Unique.resolves, Hydra.Transport.Grpc.Routes.shadow, Hydra.Agent.Grpc.Routes.ordinary, Hydra.Agent.Grpc.Routes.evidenced, Hydra.Agent.Grpc.Routes.activities")
-The pinned server selects the first matching `/service/method` path. With distinct paths, lookup returns each registered handler at its own path. Service `A/B` with method `C` shadows service `A` with method `B/C` if registered first.
-
-Health, optional footprint probes and either worker control variant have distinct paths in the checked compositions. Each enabled probe resolves to its own guarded callback. Adding the optional activity reader preserves ordinary control lookup and resolves the new path to the scoped handler.
-:::
-
-:::theorem "worker-check-lookup" (parent := "service-transport") (uses := "grpc-method-lookup, worker-route-check-exchange") (lean := "Hydra.Agent.Grpc.Routes.direct_checked, Hydra.Agent.Grpc.Routes.checked_exchange")
-For a direct named worker with ordinary control, install {bpref "worker-route-response"}[`WorkerRoute.Check`] after Control and before the optional activity reader. With or without the footprint probes, the paths remain distinct. Check resolves to the worker’s pinned history and configured authority. Control retains its handler.
-
-A positive native check supplies the verified challenge and an accepted reply before the caller’s deadline. Suppose the registered Check handler returns those bytes with OK status and its first request message is that challenge. Its batch then consists of exactly that message. The same events project from a completed service exchange. The worker’s pin and claimant match the requested route and its authority read reports the requested history and scope.
-:::
-
-The listener must install this table and supply the request path. A receipt can recur if the same challenge is replayed. Matching bytes alone cannot attribute the read to the current invocation or establish that the worker can accept work.
 
 # Receipts and artifact bytes
 %%%
@@ -102,6 +86,6 @@ tag := "transport-artifacts"
 
 Nix can stage {ref "evaluator-input-staging-deployment"}[evaluator inputs] and fetch {ref "producer-cache-deployment"}[derivation closures] from a configured cache.
 
-For {ref "named-delivery-deployment"}[retained outputs], {bpref "named-delivery-echo"}[`Reconcile`] carries the order, worker receipt and reply. When the receiver needs the closure, the sender publishes it to a separate cache. The {ref "scheduled-niks3-checks"}[niks3 example] uses an S3-compatible backend. The receiver checks the closure and records {ref "named-receipt-deployment"}[local retention].
+For {ref "named-delivery-deployment"}[retained outputs], {bpref "named-sender-delivery"}[`Reconcile`] carries the order, worker receipt and reply. When the receiver needs the closure, the sender publishes it to a separate cache. The {ref "scheduled-niks3-checks"}[niks3 example] uses an S3-compatible backend. The receiver checks the closure and records {ref "named-receipt-deployment"}[local retention].
 
 The standalone `hydra-nar-transfer` tool packs and verifies NAR chunks. Its caller moves the files. See {ref "legacy-store-transfers"}[Rust Hydra transfers] separately.
