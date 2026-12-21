@@ -24,6 +24,13 @@ open Hydra.AuthorityPromotion (State)
 open ReportRanges ReportRanges.History
 open Remote.PageHistory (Snapshot Applied)
 
+public theorem admit_of_le {α : Type} {cap bytes : Nat} (action : IO α) (h : bytes ≤ cap) :
+    admit cap bytes action = action := by simp [admit, h]
+
+public theorem refuse {α : Type} {cap bytes : Nat} (action : IO α) (h : cap < bytes) :
+    admit cap bytes action = throw (IO.userError "evaluation record exceeds the configured admission budget") :=
+  by simp [admit, Nat.not_le.mpr h]
+
 /-- The journal's hexadecimal field decoder yields these bytes. -/
 public def Blob (encoded : String) (bytes : ByteArray) : Prop :=
   parseHex encoded = pure bytes
@@ -70,17 +77,14 @@ private theorem decode {snap : Snapshot} {report : ByteArray} {offset : Nat}
         report.extract offset (offset + r.limit)⟩) := by
   unfold Blob at src data
   have width : (report.extract offset (offset + r.limit)).size = min r.limit (report.size - offset) := by
-    rw [ByteArray.size_extract]
-    omega
+    rw [ByteArray.size_extract]; omega
   unfold TerminalFields at sealFields
   split at sealFields
-  · rename_i openRow
-    subst ending
+  · rename_i openRow; subst ending
     simp [pure_bind, rangeReply, parseOrdinal, Snapshot.terminal, openRow, src, len, data, width, inside]
-  · rename_i outcome closed
-    obtain ⟨count, encoded, rfl, n, payload⟩ := sealFields
-    unfold Blob at payload
-    simp [pure_bind, rangeReply, parseOrdinal, Snapshot.terminal, closed, src, len, data, width, inside, n, payload]
+  · obtain ⟨count, encoded, rfl, n, payload⟩ := sealFields; unfold Blob at payload
+    simp [pure_bind, rangeReply, parseOrdinal, Snapshot.terminal, ‹snap.outcome = _›,
+      src, len, data, width, inside, n, payload]
 
 private theorem runRangeQuery_ok {Header Seal : Type}
     {executable database : System.FilePath} {authority : Option JournalAuthority.Id}
@@ -96,15 +100,13 @@ private theorem runRangeQuery_ok {Header Seal : Type}
         Returns (decode (text.splitOn ":")) w (.chunk c) v := by
   unfold runRangeQuery at ok; dsimp only at ok
   split at ok
-  · rename_i within
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at within
+  · rename_i within; simp only [Bool.and_eq_true, decide_eq_true_eq] at within
     obtain ⟨text, w, selected, received⟩ := returns_bind ok
     refine ⟨within.1, within.2, text, w, selected, ?_, ?_, ?_, ?_⟩
     all_goals first
       | (intro h; rw [h] at received; cases (returns_pure received).1)
       | (split at received <;> first | cases (returns_pure received).1 | exact received)
-  · obtain ⟨_, _, thrown, _⟩ := returns_bind ok
-    exact absurd thrown returns_throw
+  · obtain ⟨_, _, thrown, _⟩ := returns_bind ok; exact absurd thrown returns_throw
 
 private theorem reads_at (rows : RangeRows executable database authority r metadata start journal) :
     Reads r (reportChunksAt executable database authority) metadata start journal := by
@@ -128,11 +130,9 @@ public theorem protected_reads {id : JournalAuthority.Id} {handle : Protected id
     (rows : RangeRows executable database (some id) ⟨some id.val, attempt, ordinal, limit⟩ metadata start journal) :
     Reads ⟨some id.val, attempt, ordinal, limit⟩ handle.reportChunks metadata start journal := by
   unfold openProtected at opened
-  obtain ⟨ops, _, _, packed⟩ := returns_bind opened
+  obtain ⟨_, _, _, packed⟩ := returns_bind opened
   obtain ⟨rfl, _⟩ := returns_pure packed
-  unfold Protected.reportChunks
-  rw [(operationsBox id).get_wrap]
-  exact reads_at rows
+  unfold Protected.reportChunks; rw [(operationsBox id).get_wrap]; exact reads_at rows
 
 /-- The ordinary local handler has the same range contract. -/
 public theorem local_reads
@@ -186,25 +186,22 @@ public theorem protected_open_slice {source : ByteArray} {offset : Nat}
     c.header.sourceSize = source.size ∧ c.bytes = source.extract offset (offset + limit) := by
   obtain ⟨pos, within, text, w, selected, ne1, ne2, _, received⟩ := runRangeQuery_ok ok
   rcases rows offset _ pos within ⟨u, w, text, selected, rfl⟩ with missing | tooBig |
-    ⟨⟨actual, reports, outcome⟩, size, tag, payload, authentic, ⟨finish, epoch, steps, applied⟩,
+    ⟨⟨actual, reports, outcome⟩, size, tag, payload, authentic, ⟨_, _, steps, applied⟩,
      count, opened, fields, len, data⟩
   · exact absurd missing ne1
   · exact absurd tooBig ne2
   · obtain ⟨tail, eq⟩ := covered.trans (State.served_prefix_of_steps steps applied)
     change source :: tail = actual :: reports at eq
     obtain ⟨rfl, rfl⟩ := List.cons.inj eq
-    change outcome = none at opened
-    subst outcome
+    change outcome = none at opened; subst outcome
     refine ⟨⟨tail, authentic, count⟩, ?_⟩
-    unfold Blob at data
-    rw [fields] at received
+    unfold Blob at data; rw [fields] at received
     simp only [parseOrdinal, len, pure_bind] at received
     obtain ⟨_, _, _, received⟩ := returns_bind received
     simp only [pure_bind, data] at received
     split at received
     · cases (returns_pure received).1; exact ⟨rfl, rfl⟩
-    · obtain ⟨_, _, thrown, _⟩ := returns_bind received
-      exact absurd thrown returns_throw
+    · obtain ⟨_, _, thrown, _⟩ := returns_bind received; exact absurd thrown returns_throw
 
 /-- A component SELECT under the requested authority, including the selected
 column, report position, byte interval and reconstruction budget. -/
@@ -268,27 +265,20 @@ public theorem record_slice {field : Journal.RecordField} {offset : Nat}
   · exact absurd missing ne1
   · exact absurd tooBig ne2
   · refine ⟨snap, report, value, authentic, stored, chosen, ?_⟩
-    unfold Blob at data label
-    rw [fields] at received
-    unfold RecordEnding at tail
+    unfold Blob at data label; rw [fields] at received; unfold RecordEnding at tail
     cases sealed : snap.outcome
     case' none =>
-      rw [sealed] at tail
-      change ending = ["open"] at tail
-      subst ending
+      rw [sealed] at tail; change ending = ["open"] at tail; subst ending
       simp only [parseOrdinal, src, len, label, data, pure_bind] at received
     case' some y =>
-      rw [sealed] at tail
-      obtain ⟨count, size, digest, rfl, n, total, hash⟩ := tail
+      rw [sealed] at tail; obtain ⟨count, size, digest, rfl, n, total, hash⟩ := tail
       unfold Blob at hash
       simp only [parseOrdinal, src, len, label, data, n, total, hash, pure_bind] at received
     all_goals
       repeat' split at received
-      all_goals
-        first
+      all_goals first
         | cases (returns_pure received).1; rfl
-        | obtain ⟨_, _, thrown, _⟩ := returns_bind received
-          exact absurd thrown returns_throw
+        | (obtain ⟨_, _, thrown, _⟩ := returns_bind received; exact absurd thrown returns_throw)
         | exact absurd received returns_throw
 
 end Hydra.Evaluator.SQLiteJournal

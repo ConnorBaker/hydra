@@ -18,7 +18,7 @@ import all HydraQueue.Directory.ExecutorDirectory
 import all HydraElasticityScheduler.WarmPool.Config
 import all HydraDirectoryPostgresLaws.ExecutorDirectory.Registration
 import all HydraDirectorySession.Protocol.ExecutorRegistration
-public import HydraDirectoryLaws.Protocol.ExecutorRegistration
+public import HydraDirectoryLaws.ExecutorDirectory
 public import HydraQueueLaws.Directory.ExecutorDirectory
 
 /-! Follow one directory refresh from queue and pool selection through
@@ -42,14 +42,8 @@ private theorem selected {pool ledger : System.FilePath} {history scope : String
     {claimant : UInt64} {cluster : Config} {target : Target}
     (read : WarmPool.readTarget pool ledger history scope claimant s = .ok (cluster, target) t) :
     target.claimant = claimant := by
-  apply Triple.of_ok read
-  unfold WarmPool.readTarget
-  vcgen
-  subst_vars
-  rename_i h eq
-  cases eq
-  have ok := Array.find?_some h
-  exact eq_of_beq ok
+  apply Triple.of_ok read; unfold WarmPool.readTarget; vcgen; subst_vars
+  rename_i h eq; cases eq; have ok := Array.find?_some h; exact eq_of_beq ok
 
 end
 
@@ -105,9 +99,7 @@ public theorem run_observed {queue pool : System.FilePath} {owner : String}
     (done : runFile queue pool owner s = .ok 0 t) :
     ∃ i : Invocation, ∃ result a b, i.Selected queue pool owner s a ∧
       i.observe a = .ok result b ∧ Printed result b t := by
-  apply Triple.of_ok done
-  unfold runFile
-  vcgen
+  apply Triple.of_ok done; unfold runFile; vcgen
   all_goals
     subst_vars
     have h_rt := ‹WarmPool.readTarget pool config.ledger id.history id.scope claimant _ = _›
@@ -116,8 +108,7 @@ public theorem run_observed {queue pool : System.FilePath} {owner : String}
     have h_lst := ‹fixed[role]? = some _›
     have h_obs := ‹refresh cluster id target (checked directory role _) _ = _›
     have h_fj : fromJson? json = .ok config := by assumption
-    dsimp only [role] at h_lst h_obs
-    rw [← same] at h_rt h_cl h_lst h_obs
+    dsimp only [role] at h_lst h_obs; rw [← same] at h_rt h_cl h_lst h_obs
     exact ⟨⟨id, cluster, target, fixed, _, directory⟩, _, _, _,
       ⟨_, json, _, config, _, _, _, h_cl, ‹IO.FS.readFile _ _ = _›, ‹Json.parse _ = _›,
         ‹Admission.psql _ = _›, ‹Admission.roster _ = _›, h_lst, h_fj,
@@ -134,10 +125,7 @@ private theorem original {directory : Provider Address} {expected : Address}
     (read : (checked directory role expected).read s = .ok snapshot t) :
     directory.read s = .ok snapshot t ∧
       ∀ entry, snapshot.lookup role = some entry → entry.route = expected := by
-  apply Triple.of_ok read
-  simp only [checked]
-  vcgen
-  all_goals grind
+  apply Triple.of_ok read; simp only [checked]; vcgen; all_goals grind
 
 end
 
@@ -165,17 +153,14 @@ public theorem Invocation.ready {i : Invocation} {worker : WorkerInstance} {rout
     enabled, address, opened, reads, decoded, serving, eligible, confirmed⟩ := refresh_ready ok
   obtain ⟨read, same⟩ := original first
   have expected := address.symm.trans (same entry lookup)
-  refine ⟨expected, initial, entry, p, view, x, y, z,
-    deployment, revision, list, read, pinned, lookup, enabled, address, opened, reads, decoded,
-    serving, eligible, ?_, ?_⟩
+  refine ⟨expected, initial, entry, p, view, x, y, z, deployment, revision, list, read, pinned,
+    lookup, enabled, address, opened, reads, decoded, serving, eligible, ?_, fun changed => ?_⟩
   · rcases confirmed with ⟨unchanged, current, again, scope, rev⟩ | replaced
     · exact .inl ⟨unchanged, current, (original again).1, scope, rev⟩
     · exact .inr replaced
-  · intro changed
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, fixed, _⟩ := setup
+  · obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, fixed, _⟩ := setup
     obtain ⟨_, ack⟩ := confirmed.resolve_left (fun r => changed r.1)
-    rw [address] at ack
-    rw [← expected] at fixed
+    rw [address] at ack; rw [← expected] at fixed
     simp only [submit, listed, fixed, decide_true, ite_true]
     exact ack
 

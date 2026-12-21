@@ -4,7 +4,7 @@ import HydraNotificationsJson.Occurrence
 import HydraNotificationsSQLite.BuildDecisions
 import HydraNotifications.Notifications.Subscribers
 import HydraNotificationsLaws.Notifications.Subscribers
-import HydraNotificationsSQLiteLaws.BuildDecisions
+import HydraNotificationsSQLiteLaws.Recovery
 
 open Hydra.Controller.Notifications
 

@@ -4,7 +4,7 @@ public import HydraWeb.Jobsets.Notifications
 import all HydraWeb.Jobsets.Notifications
 public import HydraAdmissionLaws.SweepWake
 public import HydraCompletionSQLiteLaws.Store
-public import HydraNotificationsSQLiteLaws.BuildDecisions
+public import HydraNotificationsSQLiteLaws.Recovery
 
 namespace Hydra.Web.Jobsets.BuildNotifications
 

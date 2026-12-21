@@ -9,7 +9,7 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraWorker.LaunchDescriptor.Core
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.ResourceReserved
-import HydraDirectoryLaws.Protocol.ExecutorRegistration
+import HydraDirectoryLaws.ExecutorDirectory
 
 open Hydra.Controller Hydra.Controller.ExecutorDirectory
 open Hydra.Completion Hydra.Agent

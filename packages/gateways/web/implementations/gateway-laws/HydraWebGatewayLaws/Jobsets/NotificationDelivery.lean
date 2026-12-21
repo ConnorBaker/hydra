@@ -1,12 +1,12 @@
 module
 
 public import HydraWebGatewayLaws.Jobsets.Notifications
-public import HydraNotificationsLaws.Notifications.Refinement
-public import HydraNotificationsLaws.Notifications.BuildDecisions
+public import HydraNotificationsLaws.Notifications
+public import HydraNotificationsLaws.Notifications.Subscribers
 public import Mathlib.Order.Filter.AtTopBot.Basic
 import all HydraWeb.Jobsets.Notifications
 import all HydraNotifications.Notifications.Subscribers
-import all HydraNotificationsLaws.Notifications.Refinement
+import all HydraNotificationsLaws.Notifications
 
 /-! A gateway delivery pass reopens the sender and this subscriber's
 inbox, counts returned passes across replacement, and constrains receipts

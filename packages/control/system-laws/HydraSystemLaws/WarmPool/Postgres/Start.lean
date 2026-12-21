@@ -49,9 +49,8 @@ public theorem Effects.interrupted_start {why captured} {h : DispatchHandle}
   rw [installed] at started
   obtain ⟨_, x, y, z, dispatched, preflight⟩ := effects.freshDispatch started
   obtain ⟨p, q, assigned, acquired, posted⟩ := effects.started check h u t started
-  refine ⟨cuts, u, x, y, z, p, q, assigned, allowed, dispatched, preflight, acquired, posted, ?_⟩
-  intro replacement retained journal permission m n
-  exact retained assigned _ p q journal permission m n acquired
+  refine ⟨cuts, u, x, y, z, p, q, assigned, allowed, dispatched, preflight, acquired, posted,
+    fun replacement retained journal permission m n => retained assigned _ p q journal permission m n acquired⟩
 
 /-- Recover the original proposal on each side of the masked Start.
 A retained winning receipt preserves the whole grant. The protected

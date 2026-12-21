@@ -27,7 +27,6 @@ import VersoBlueprint
 import VersoManual
 import HydraCompletionPostgresLaws.ResourceReserved.Decision
 import HydraCompletionPostgresLaws.Store
-import HydraCompletionSQLiteLaws.PromotionRoute
 import HydraCompletionSQLiteLaws.Store
 
 open Verso.Genre Manual

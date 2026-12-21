@@ -72,34 +72,17 @@ public def close (state : Acknowledgements) (request : Request) : Option Cut × 
 private theorem authorize_effect {before after : Acknowledgements} {scope : String}
     {writer : Route} {position : Position} (authorized : before.authorize scope writer position = (true, after)) :
     after.watermark = position ∧ position.Covers before.watermark := by
-  unfold authorize at authorized
-  split at authorized
-  · rename_i allowed
-    have same : { before with watermark := position } = after := congrArg Prod.snd authorized
-    exact ⟨by rw [← same], allowed.2.2.2⟩
-  · simp at authorized
+  unfold authorize at authorized; split at authorized
+  · rename_i h; cases authorized; exact ⟨rfl, h.2.2.2⟩
+  · cases authorized
 
 private theorem close_effect {before after : Acknowledgements} {operation : Request} {cut : Cut}
     (closed : before.close operation = (some cut, after)) :
     cut = ⟨operation, before.watermark⟩ ∧ after.watermark = before.watermark ∧
       after.closedBy = some operation := by
-  cases stored : before.closedBy with
-  | none =>
-    simp only [close, stored] at closed
-    split at closed
-    · simp only [Prod.mk.injEq, Option.some.injEq] at closed
-      obtain ⟨rfl, rfl⟩ := closed
-      exact ⟨rfl, rfl, rfl⟩
-    · simp at closed
-  | some original =>
-    simp only [close, stored] at closed
-    split at closed
-    · rename_i exactOperation
-      subst original
-      simp only [Prod.mk.injEq, Option.some.injEq] at closed
-      obtain ⟨rfl, rfl⟩ := closed
-      exact ⟨rfl, rfl, stored⟩
-    · simp at closed
+  cases stored : before.closedBy <;> simp only [close, stored] at closed <;> split at closed <;> cases closed
+  · exact ⟨rfl, rfl, rfl⟩
+  · subst_vars; exact ⟨rfl, rfl, stored⟩
 
 /-- After a successful close, exact retry returns the first cut, and new
 authorizations are refused even if they use the same still-running writer. -/
@@ -123,12 +106,8 @@ public inductive Step : Acknowledgements → Acknowledgements → Prop where
 private theorem Step.preserves {before after : Acknowledgements} (step : Step before after) :
     after.watermark.Covers before.watermark := by
   cases step with
-  | authorize _ _ _ authorized =>
-    obtain ⟨watermark, covers⟩ := authorize_effect authorized
-    exact watermark.symm ▸ covers
-  | close _ _ closed =>
-    rw [(close_effect closed).2.1]
-    exact ⟨rfl, Nat.le_refl _⟩
+  | authorize _ _ _ h => exact (authorize_effect h).1.symm ▸ (authorize_effect h).2
+  | close _ _ h => rw [(close_effect h).2.1]; exact ⟨rfl, Nat.le_refl _⟩
 
 private theorem preserves {before after : Acknowledgements} (history : Relation.ReflTransGen Step before after) :
     after.watermark.Covers before.watermark := by
@@ -169,12 +148,11 @@ public theorem check_sound {request : Request} {cut : Cut} {excluded : Option Ex
     (accepted : check request cut excluded = some fence) :
     cut.request = request ∧ excluded = some ⟨request⟩ ∧ fence = ⟨request, cut.watermark⟩ ∧
       fence.watermark.Covers request.watermark := by
-  unfold check at accepted
-  split at accepted
+  unfold check at accepted; split at accepted
   · rename_i joined
     have exactFence := (Option.some.inj accepted).symm
     exact ⟨joined.1.2.1, joined.2, exactFence, exactFence.symm ▸ joined.1.2.2⟩
-  · simp at accepted
+  · contradiction
 
 /-- The exclusive supervisor for one physical incarnation. A stop observation
 covers every backend, including work already admitted. A paused process or a
@@ -219,14 +197,12 @@ public theorem permanent {request : Request} {cut : Cut} {fence : Fence} {s late
       later.confirm request = some ⟨request⟩ := by
   induction history with
   | refl =>
-    have confirmed := (check_sound accepted).2.1
-    simp only [confirm] at confirmed
+    have confirmed := (check_sound accepted).2.1; simp only [confirm] at confirmed
     split at confirmed
-    · rename_i h
-      exact ⟨h.1, h.2.1, h.2.2, by simp [confirm, h]⟩
+    · rename_i h; exact ⟨h.1, h.2.1, h.2.2, by simp [confirm, h]⟩
     · contradiction
   | tail _ step ih =>
-    obtain ⟨writer, held, stopped, confirmed⟩ := ih
+    obtain ⟨writer, held, stopped, _⟩ := ih
     cases step with
     | hold _ _ free | launch free => simp [held] at free
     | commit live => simp [stopped] at live

@@ -4,6 +4,7 @@ public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservat
 public import HydraSystemLaws.Profiles.ManagedObservation
 public import HydraRegistryLaws.Protocol.EvaluationRecovery
 public import HydraEvaluationLaws.Prelaunch
+public import HydraEvaluationLaws.Protocol.EvaluationStartEdit
 public import HydraFoundationProof.WP
 import all HydraEvaluationSession.Protocol.EvaluationStart
 import all HydraAdmission.RemoteEvaluationWork.Descriptor
@@ -19,6 +20,7 @@ open Hydra.Evaluator Hydra.Protocol
 open Hydra.Protocol.EvaluationRecovery (Profile request)
 open Hydra.Completion.ResourceReservation (Store)
 open Hydra.Evaluation.Prelaunch (Winner Extends)
+open Hydra.Configuration (Edit)
 open Hydra.WP
 
 /-- The producer and a prelaunch stop both retain the attributed binding. -/
@@ -108,14 +110,10 @@ public theorem Invocation.Handled.observed (handled : i.Handled work answer)
     (routed : work.authority = id.val) :
     observation id i work (request work) (.accepted (admission answer)) := by
   have selected : inventory id i.service (request work).profile = some work.profileBinding.toUTF8 := by
-    simp [inventory, request, routed, handled.decision.2.1]
-    rfl
-  have permits : (request work).permits work.profileBinding.toUTF8 := by
-    intro expected eq
-    exact Option.some.inj eq
+    simp [inventory, request, routed, handled.decision.2.1]; rfl
   obtain ⟨after, before⟩ := recorded handled
   cases answer <;> unfold observation <;>
-    refine ⟨_, selected, permits, ?_, ?_⟩ <;>
+    refine ⟨_, selected, fun _ eq => Option.some.inj eq, ?_, ?_⟩ <;>
     simp [view, request, after, before, Descriptor.source] at *
 
 /-- A second exact success following a retained first success is replay,
@@ -130,9 +128,7 @@ public theorem Invocation.Handled.existing {first : Invocation} {hidden : Profil
   | some winner =>
     have prior := kept _ h
     cases answer
-    · have missing := (recorded again).2
-      rw [prior] at missing
-      cases winner <;> cases missing
+    · have missing := (recorded again).2; rw [prior] at missing; cases winner <;> cases missing
     · rfl
 
 /-- The two client calls can use different endpoints and ledger readers.
@@ -202,26 +198,19 @@ public theorem accepted {call : GrantCall} {client : Call e id}
   cases response with
   | error => cases same
   | ok receipt =>
-    have matched := paired n receipt sent
-    cases same
+    have matched := paired n receipt sent; cases same
     have obs := matched.observed sent.1
-    exact ⟨n, receipt, sent, rfl, matched, obs,
-      EvaluationStart.exchange_trace _ _ (.request _) _ obs⟩
+    exact ⟨n, receipt, sent, rfl, matched, obs, EvaluationStart.exchange_trace _ _ (.request _) _ obs⟩
 
 /-- Rechecking the designated successor after a lost successful begin.
 The transport must distinguish fresh physical calls. A failure returned
 by an adapter does not by itself establish a remote begin. -/
-public theorem recovered {p : EvaluationRecovery.Plan} {one two : Call e p.authority}
-    {first last : Invocation} {failure : e}
-    (original : begin one.store (.bound one.route) p.proposal one.initial =
-      .ok (.error (.start failure)) one.final)
-    (retry : begin two.store (.bound two.route) p.proposal two.initial =
-      .ok (.ok answer) two.final)
+public theorem recovered {p : EvaluationRecovery.Plan} {one two : Call e p.authority} {first last : Invocation} {failure : e}
+    (original : begin one.store (.bound one.route) p.proposal one.initial = .ok (.error (.start failure)) one.final)
+    (retry : begin two.store (.bound two.route) p.proposal two.initial = .ok (.ok answer) two.final)
     (winner : WinnerNumber p one) (stable : WinnerNumber p two)
-    (lost : ∀ n, Sent one.store one.route p.proposal p.next n (.error failure)
-      one.initial one.final → ∃ hidden, first.Handled p.next hidden)
-    (paired : ∀ n receipt, Sent two.store two.route p.proposal p.next n (.ok receipt)
-      two.initial two.final → last.Handled p.next receipt.value)
+    (lost : ∀ n, Sent one.store one.route p.proposal p.next n (.error failure) one.initial one.final → ∃ hidden, first.Handled p.next hidden)
+    (paired : ∀ n receipt, Sent two.store two.route p.proposal p.next n (.ok receipt) two.initial two.final → last.Handled p.next receipt.value)
     (retained : Extends (first.after p.next) last.prior) :
     answer = .existing ∧ Exchange p.authority last p.next answer ∧
     (EvaluationRecovery.session p (observations one two last p.next)).MTr .ready
@@ -232,29 +221,44 @@ public theorem recovered {p : EvaluationRecovery.Plan} {one two : Call e p.autho
   cases response with
   | ok => cases same
   | error reason =>
-    have exactFailure : reason = failure := Except.error.inj same
-    subst reason
+    cases Except.error.inj same
     obtain ⟨_, hidden⟩ := lost n sent
     obtain ⟨m, receipt, again, visible, seen, obs, exchange⟩ :=
       accepted (client := two) p.replacement retry paired
-    have old : one.receipt p.proposal (.recorded (.granted n)) := by
-      obtain ⟨u, _, lookup, _⟩ := sent.2.2
-      exact ⟨u, lookup⟩
-    have current : two.receipt p.proposal (.recorded (.granted m)) := by
-      obtain ⟨u, _, lookup, _⟩ := again.2.2
-      exact ⟨u, lookup⟩
-    have fixed := winner n old
-    have kept := stable m current
-    subst n
-    subst m
+    obtain ⟨u, _, lookup, _⟩ := sent.2.2
+    obtain ⟨v, _, lookup', _⟩ := again.2.2
+    have old : one.receipt p.proposal (.recorded (.granted n)) := ⟨u, lookup⟩
+    have current : two.receipt p.proposal (.recorded (.granted m)) := ⟨v, lookup'⟩
+    cases winner n old; cases stable m current
     have replay := Invocation.Handled.existing hidden seen retained
-    clear visible
-    subst answer
-    refine ⟨rfl, exchange, .stepL ⟨.submit, rfl⟩ ?_⟩
-    refine .stepL ⟨.granted ⟨_, rfl, old⟩, rfl⟩ ?_
-    refine .stepL ⟨.start (.inl ⟨rfl, _, sent⟩), rfl⟩ (.stepL ⟨.cut 0, rfl⟩ ?_)
-    refine .stepL ⟨.retry 0 (.inr ⟨rfl, _, again⟩), rfl⟩ ?_
-    exact .stepL ⟨.confirm 1 (.forStart (request p.next) 1 .existing)
-      ⟨rfl, rfl, rfl, rfl, rfl⟩ ⟨rfl, obs⟩, rfl⟩ .refl
+    clear visible; subst answer
+    exact ⟨rfl, exchange, .stepL ⟨.submit, rfl⟩ (.stepL ⟨.granted ⟨_, rfl, old⟩, rfl⟩
+      (.stepL ⟨.start (.inl ⟨rfl, _, sent⟩), rfl⟩ (.stepL ⟨.cut 0, rfl⟩
+        (.stepL ⟨.retry 0 (.inr ⟨rfl, _, again⟩), rfl⟩
+          (.stepL ⟨.confirm 1 (.forStart (request p.next) 1 .existing)
+            ⟨rfl, rfl, rfl, rfl, rfl⟩ ⟨rfl, obs⟩, rfl⟩ .refl)))))⟩
+
+/-- Compare the same interpreted Start against another service for this authority.
+The observation fixes one attempt. Delivery requires separate evidence. -/
+public theorem edit_after_queued_start {id : JournalAuthority.Id} {work : Descriptor} {e : Type} {call : GrantCall}
+    {client : Call e id} {i : Invocation} {answer : Profiles.Admission} (decoded : interpret call.request.descriptor = .ok work)
+    (ran : begin client.store (.bound client.route) call client.initial = .ok (.ok answer) client.final)
+    (paired : ∀ n receipt, Sent client.store client.route call work n (.ok receipt) client.initial client.final → i.Handled work receipt.value)
+    (changed : Profiles.Service) :
+    let old := inventory id i.service; let current := inventory id changed
+    let before := view work.attempt i.prior; let after := view work.attempt (i.after work)
+    let replace : Edit ((EvaluationRecovery.Profile → Option ByteArray) × (Journal.Attempt → Option ByteArray)) :=
+      ⟨fun _ => True, fun x => (current, x.2)⟩
+    let confirm : Edit ((EvaluationRecovery.Profile → Option ByteArray) × (Journal.Attempt → Option ByteArray)) :=
+      ⟨fun x => EvaluationStart.observesWith Profiles.journalBinding x.1 x.2 after (request work) (.accepted (admission answer)),
+       fun x => (x.1, after)⟩
+    Configuration.apply [replace, confirm] (old, before) = Configuration.apply [confirm, replace] (old, before) ↔
+      changed.profileBinding? work.profile = .ok (some work.profileBinding.toUTF8) := by
+  obtain ⟨_, _, sent, _, _, obs, _⟩ := accepted decoded ran paired
+  refine (EvaluationStart.change_commutes_iff Profiles.journalBinding
+      (inventory id i.service) (inventory id changed) _ _ (request work)
+      (expected := work.profileBinding.toUTF8) rfl _ obs).trans ?_
+  simp [inventory, request, sent.1]
+  cases changed.profileBinding? work.profile <;> simp [Except.toOption, Option.join]
 
 end Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart

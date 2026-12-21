@@ -2,18 +2,211 @@ module
 
 public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
 public import HydraQueueNixLaws.NamedRealizationConsumer.Replay
-public import HydraSystemLaws.Queue.NamedRealizationConsumer.Poll
 public import HydraQueueSQLiteLaws.NamedRealizationConsumer
 public import HydraWorkerServer.Grpc
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraWorkerServerLaws.Grpc
 public import HydraFoundationProof.WP
 public import HydraAuthorityLaws.Execution.GrantRecovery
+public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
+import all HydraQueueSQLiteLaws.NamedRealizationConsumer
+import all HydraQueueNixLaws.NamedRealizationConsumer.Replay
+import all HydraQueue.NamedRealizationConsumer
+import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
+import all HydraWorker.ReservationScope.Core
+import all HydraFoundation.Hex
+
+namespace Hydra.Controller.NamedRealizationConsumer
+
+section PollStart
+open Hydra.Agent Hydra.Completion WorkerDispatch
+open Hydra.WP Std.WP
+
+/-- The SQLite task body for one row, with its unused-release callback. -/
+public def poll {id : Identity} (ledger : Ledger id) (exe db : System.FilePath)
+    (tr : Option ScopedTransport) (release : Control.DispatchHandle → IO Unit)
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) (assignment : Authorized.Assignment) :
+    IO Unit :=
+  advanceWith ledger (verifySQLite id exe db) tr (some release) call assignment
+
+private theorem poll_observed {id : Identity} {ledger : Ledger id} {exe db : System.FilePath}
+    {tr : ScopedTransport} {client : Client} {grant : Grant}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {assignment : Authorized.Assignment}
+    {work : LaunchDescriptor.Expected} {payload : String}
+    {snapshot : Control.Snapshot} {started decision}
+    {a b c d e f g : World}
+    (via : Projected.SQLiteClient ledger exe db tr client)
+    (entry : verifySQLite id exe db a = .ok () b)
+    (recovered : recover ledger.store.authority call b = .ok (.granted grant) c)
+    (same : grant.handle.dispatch.assignment = assignment)
+    (charged : ledger.store.winnerWhileHeld grant.handle.key grant.handle.dispatch c =
+      .ok (some grant.handle.dispatch) d)
+    (verified : verifySQLite id exe db d = .ok () e)
+    (descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor =
+      .ok (payload, work))
+    (current : ledger.store.authority.dispatch grant.handle.key e = .ok (some grant.handle.dispatch) f)
+    (advanced : client.advance grant (pure <| Replay.matchesOutput work ·) f =
+      .ok (.ok (.observed (some snapshot) started decision)) g)
+    (release : Control.DispatchHandle → IO Unit) :
+    poll ledger exe db (some tr) release call assignment a =
+      (ledger.store.authority.dispatch grant.handle.key >>= fun next =>
+        if next = some grant.handle.dispatch then
+          if started == some .unavailable || snapshot.localReply.isSome then
+            throw (IO.userError "realization unavailable or without an accepted decision")
+          else pure ()
+        else
+          client.retire grant >>= fun
+          | .ok (.settlement (.settled _)) | .ok (.unconfirmed (some _)) => pure ()
+          | _ => throw (IO.userError "unconfirmed realization retirement")) g := by
+  unfold Projected.SQLiteClient at via; unfold Replay.matchesOutput at advanced; unfold poll advanceWith
+  erw [EIO.bind_of_ok _ entry, EIO.bind_of_ok _ recovered]; simp only [same, beq_self_eq_true, ↓reduceIte]
+  erw [EIO.bind_of_ok _ charged]; dsimp only; erw [EIO.bind_of_ok _ verified]; rw [descriptor, IO.ofExcept_ok_eq]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq (payload, work) e), EIO.bind_of_ok _ current]; simp only [↓reduceIte, ← via.2.2]
+  erw [EIO.bind_of_ok _ (EIO.pure_eq client f), EIO.bind_of_ok _ advanced]
+  refine congrArg (· g) (congrArg (ledger.store.authority.dispatch grant.handle.key >>= ·) (funext fun next => ?_))
+  split
+  · simp only [Option.isNone_some, Option.bind_some, Bool.or_false]
+    split <;> [exact funext fun w => (EIO.bind_throw_eq _ _ w).trans (EIO.throw_eq _ w).symm; rfl]
+  · rw [pure_bind]; rfl
+
+/-- After the active local reply, a successful return requires a second
+dispatch read and a retirement response on the same checked client. -/
+public theorem poll_ok_iff {id : Identity} {ledger : Ledger id} {exe db : System.FilePath}
+    {tr : ScopedTransport} {client : Client} {grant : Grant}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
+    {assignment : Authorized.Assignment}
+    {work : LaunchDescriptor.Expected} {payload : String} {output : Control.Evidence}
+    {a b c d e f g t : World}
+    (via : Projected.SQLiteClient ledger exe db tr client)
+    (entry : verifySQLite id exe db a = .ok () b)
+    (recovered : recover ledger.store.authority call b = .ok (.granted grant) c)
+    (same : grant.handle.dispatch.assignment = assignment)
+    (charged : ledger.store.winnerWhileHeld grant.handle.key grant.handle.dispatch c =
+      .ok (some grant.handle.dispatch) d)
+    (verified : verifySQLite id exe db d = .ok () e)
+    (descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor =
+      .ok (payload, work))
+    (current : ledger.store.authority.dispatch grant.handle.key e = .ok (some grant.handle.dispatch) f)
+    (active : client.advance grant (pure <| Replay.matchesOutput work ·) f =
+      .ok (.ok (.observed (some ⟨.active, some (.ok output)⟩) none (some (.decided .committed)))) g)
+    (release : Control.DispatchHandle → IO Unit) :
+    poll ledger exe db (some tr) release call assignment a = .ok () t ↔
+      ∃ next u, ledger.store.authority.dispatch grant.handle.key g = .ok next u ∧
+      next ≠ some grant.handle.dispatch ∧
+      ((∃ flag, client.retire grant u = .ok (.ok (.settlement (.settled flag))) t) ∨
+       (∃ phase, client.retire grant u = .ok (.ok (.unconfirmed (some phase))) t)) := by
+  rw [poll_observed via entry recovered same charged verified descriptor current active release, EIO.bind_ok_iff]
+  refine exists_congr fun next => exists_congr fun u => and_congr_right fun _ => ?_
+  split; · simp_all [EIO.throw_eq]
+  · rename_i diff; simp only [diff, ne_eq, not_false_eq_true, true_and]; erw [EIO.bind_eq]
+    cases client.retire grant u with
+    | error => simp
+    | ok result z => rcases result with _ | (_ | r | p) <;> simp [EIO.throw_eq] <;>
+        [cases r <;> simp [EIO.throw_eq, EIO.pure_eq]; cases p <;> simp [EIO.throw_eq, EIO.pure_eq]]
+
+/-- A fresh Start with a still-current dispatch and no local reply returns
+normally from the SQLite row task. Its reads and worker advance use the
+state returned by the preceding action. -/
+public theorem poll_started {id : Identity} {ledger : Ledger id} {sqlite database : System.FilePath}
+    {tr : ScopedTransport} {client : Client} {grant : Grant}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {assignment : Authorized.Assignment}
+    {work : LaunchDescriptor.Expected} {payload : String} {snapshot : Control.Snapshot}
+    {a b c d e f g t : World}
+    (via : Projected.SQLiteClient ledger sqlite database tr client)
+    (entry : verifySQLite id sqlite database a = .ok () b)
+    (recovered : recover ledger.store.authority call b = .ok (.granted grant) c)
+    (same : grant.handle.dispatch.assignment = assignment)
+    (charged : ledger.store.winnerWhileHeld grant.handle.key grant.handle.dispatch c =
+      .ok (some grant.handle.dispatch) d)
+    (verified : verifySQLite id sqlite database d = .ok () e)
+    (descriptor : LaunchDescriptor.NamedCapacity.interpret grant.handle.dispatch.descriptor =
+      .ok (payload, work))
+    (current : ledger.store.authority.dispatch grant.handle.key e = .ok (some grant.handle.dispatch) f)
+    (advanced : client.advance grant (pure <| Replay.matchesOutput work ·) f =
+      .ok (.ok (.observed (some snapshot) (some .started) none)) g)
+    (later : ledger.store.authority.dispatch grant.handle.key g = .ok (some grant.handle.dispatch) t)
+    (unreported : snapshot.localReply = none)
+    (release : Control.DispatchHandle → IO Unit) :
+    poll ledger sqlite database (some tr) release call assignment a = .ok () t := by
+  rw [poll_observed via entry recovered same charged verified descriptor current advanced release, EIO.bind_of_ok _ later]
+  simp [unreported, EIO.pure_eq]
+
+section Start
+open WorkerDispatch.Client.NamedControl (Listener Paired)
+
+/-- Extract the checked pending observation and the exact Start invocation.
+Delivery must pair that invocation with the installed worker callback. -/
+public theorem recovered_start
+    {id : Identity} {ledger : Ledger id} {sqlite database : System.FilePath}
+    {tr : ScopedTransport} {client : Client} {grant : Grant}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {assignment : Authorized.Assignment}
+    {config : Config} {connect : Route → ScopedTransport} {clients : Std.HashMap UInt64 ScopedTransport}
+    {rpc : String → String → ByteArray → IO _root_.Grpc.CallResult}
+    {listener : Listener} {server : _root_.Grpc.Server}
+    {snapshot : Control.Snapshot} {accept : Control.Evidence → IO Bool}
+    {completion : Option Control.CompletionReply} {a b s t : World}
+    (opened : config.clients connect = .ok clients)
+    (picked : clients[call.request.claimant]? = some tr)
+    (receipt : recover ledger.store.authority call a = .ok (.granted grant) b)
+    (same : grant.handle.dispatch.assignment = assignment)
+    (via : Projected.SQLiteClient ledger sqlite database tr client)
+    (advanced : client.advance grant accept s =
+      .ok (.ok (.observed (some snapshot) (some .started) completion)) t)
+    (native : tr = ScopedTransport.viaGrpc rpc)
+    (installed : listener.Installed server)
+    (sameHistory : ∀ x y h, listener.route.read x = .ok (h, some id.scope) y → h = id.history)
+    (paired : ∀ u v, (tr.send id.scope grant.handle .start).toIO u = .ok (.ok (.start .started)) v →
+      ∃ x y, Paired server rpc ⟨grant.handle, .start⟩ id.scope u v x y) :
+    ∃ route ∈ config.realizationWorkers, ∃ (first : Control.Snapshot) (bound before sent checked : World),
+      route.claimant = call.request.claimant ∧ tr = connect route ∧
+      ledger.store.authority.lookupGrantReceipt call.key call.operation call.request a =
+        .ok (some (.recorded (.granted assignment))) b ∧
+      grant.handle = ⟨call.key, ⟨call.operation, route.claimant, assignment, call.request.descriptor⟩⟩ ∧
+      Sent client grant.handle .bind (.binding .bound) s bound ∧ first.phase = .pending ∧
+      first.replyFitsPhase = true ∧
+      Sent client grant.handle .observe (.observation (some first)) bound before ∧
+      ReservationScope.valid id.scope ∧
+      Projected.pinnedRead id sqlite database before = .ok (id.history, some id.scope) checked ∧
+      ((connect route).send id.scope grant.handle .start).toIO checked = .ok (.ok (.start .started)) sent ∧
+      ∃ x y u, Paired server rpc ⟨grant.handle, .start⟩ id.scope checked sent x y ∧
+        listener.route.read x = .ok (id.history, some id.scope) u ∧
+        listener.worker.ledgerIdentity = some id.history ∧
+        listener.route.claimant = route.claimant ∧
+        listener.allowed grant.handle.dispatch.descriptor = true ∧
+        listener.worker.start grant.handle u = .ok .started y ∧
+        (listener.worker.Journaled → ∃ acquired submitted,
+          listener.worker.Acquired grant.handle acquired submitted ∧
+          listener.worker.Handoff grant.handle u acquired submitted y) := by
+  obtain ⟨_, bound, sent, _, binding, ⟨first, readAt, pending, fits, observed, start⟩, _, _⟩ := advance_observed_iff.mp advanced
+  obtain ⟨route, member, n, checked, exactRoute, transport, lookup, handle, valid, pinned, delivered⟩ :=
+    Projected.sqlite_recovered_send opened picked receipt via start
+  obtain rfl : n = assignment := by simpa [handle] using same
+  have received := transport ▸ delivered
+  obtain ⟨x, y, pair⟩ := paired checked sent received; rw [native] at received
+  have active : id.scope.isEmpty = false := String.isEmpty_eq_false_iff.mpr fun empty => by rw [empty] at valid; contradiction
+  obtain ⟨u, ⟨history, routeRead, pin, claimant, allowed⟩, started, handoff⟩ := pair.start installed active (BaseIO.toIO_eq_ok.mp received)
+  have samePin := sameHistory x u history routeRead
+  exact ⟨route, member, first, bound, readAt, sent, checked, exactRoute, transport, lookup, handle, binding, pending, fits,
+    observed, valid, pinned, delivered, x, y, u, pair, samePin ▸ routeRead, samePin ▸ pin, by simpa [handle] using claimant, allowed, started, handoff rfl⟩
+
+/-- Local checks in two distinct histories can permit the same claimant
+under the same scope. The deployment must bind the listener to the
+scheduler's original history. -/
+public theorem scope_does_not_fix_history :
+    let scope := String.ofList (List.replicate 64 'a')
+    ReservationScope.valid scope = true ∧
+    ReservationScope.permitsWorker (some "left") (some "left") (some scope) 7 7 scope = true ∧
+    ReservationScope.permitsWorker (some "right") (some "right") (some scope) 7 7 scope = true ∧
+    ("left" : String) ≠ "right" := by decide
+
+end Start
+end PollStart
+end Hydra.Controller.NamedRealizationConsumer
 
 namespace Hydra.Controller.NamedRealizationConsumer.Service
 
 open Cslib Filter Hydra.Agent Hydra.Completion WorkerDispatch Relation
-open ExecutionAuthority (Worker)
+open Hydra.Agent.ExecutionAuthority (Worker)
 open Hydra.Completion.ResourceReservedSQLite
 open Hydra.CausalAdmission Hydra.WP
 
@@ -173,32 +366,21 @@ public theorem Visit.confirmed {cut : State} (v : Visit s clients row)
       last.authority row.call.key = .terminal row.assignment .succeeded ∧
       last.grant row.call.key row.call.operation row.call.request = (.recorded (.granted row.assignment), last) := by
   obtain ⟨obs, bundle, read, localResult, evidence⟩ := v.echo
-  have result := propose read localResult evidence
-    (show v.worker.Guard v.grant.handle .succeeded v.result v.guardAt v.replied from
-      ⟨v.authority, v.installed, v.answered⟩)
-  have report : v.worker.Report v.grant.handle .succeeded v.result cut :=
-    ⟨_, _, _, _, result, v.installed, fun _ _ => atCut.guard⟩
+  have result := propose read localResult evidence ⟨v.authority, v.installed, v.answered⟩
+  have report : v.worker.Report v.grant.handle .succeeded v.result cut := ⟨_, _, _, _, result, v.installed, fun _ _ => atCut.guard⟩
   have commit := ((recovered_report v.recovered atCut.reflects reachable atCut.intervening report).2.1).mpr atCut.pending
   rw [commit] at result report
-  have server := Grpc.ordinary_decided result
-  have sent := v.paired _ server
+  have server := Grpc.ordinary_decided result; have sent := v.paired _ server
   have client := active v.bound v.observed v.accepted sent
   obtain ⟨route, mem, a, u, claim, picked, lookup, h, valid, pinned, delivered⟩ :=
     Projected.sqlite_recovered_send opened v.picked v.recovered v.via sent
-  have exactAssignment : a = row.assignment := by simpa [h] using v.assignment
-  subst a
-  rw [claim] at h
-  change v.grant.handle = handle row at h
-  constructor
-  · refine ⟨commit, h, lookup, h ▸ report, ?_, client, route, mem, u, claim, picked, valid, pinned, ?_⟩
-    · rwa [← h]
-    · rwa [← h]
-  · intro last path
-    have kept := terminal report (atCut.later.trans path)
-    rw [h] at kept
-    have replay := (recovered_issue v.recovered atCut.reflects reachable).2 last
-      (atCut.intervening.trans ((ReflTransGen.single (.resolve _ _ _ _ _)).trans (atCut.later.trans path)))
-    exact ⟨kept, by rwa [v.assignment] at replay⟩
+  obtain rfl : a = row.assignment := by simpa [h] using v.assignment
+  rw [claim] at h; change v.grant.handle = handle row at h
+  refine ⟨⟨commit, h, lookup, h ▸ report, by rwa [← h], client, route, mem, u, claim, picked, valid, pinned, by rwa [← h]⟩, fun last path => ?_⟩
+  have kept := terminal report (atCut.later.trans path); rw [h] at kept
+  have replay := (recovered_issue v.recovered atCut.reflects reachable).2 last
+    (atCut.intervening.trans ((ReflTransGen.single (.resolve _ _ _ _ _)).trans (atCut.later.trans path)))
+  exact ⟨kept, by rwa [v.assignment] at replay⟩
 
 /-- The task through its second dispatch read. A served commit fixes the
 client reply. The checked client's subsequent retirement can still return
@@ -212,11 +394,8 @@ public theorem Visit.return_iff {cut : State} (v : Visit s clients row)
       ((∃ flag, v.client.retire v.grant u = .ok (.ok (.settlement (.settled flag))) t) ∨
        (∃ phase, v.client.retire v.grant u = .ok (.ok (.unconfirmed (some phase))) t)) := by
   obtain ⟨_, same, _, _, _, active, _⟩ := confirmed
-  have task := poll_ok_iff (t := t) v.via v.verifiedAtEntry v.recovered v.assignment v.charged
-    v.verified v.descriptor v.current active release
-  rw [v.picked]
-  rw [same] at task
-  exact task
+  have task := poll_ok_iff (t := t) v.via v.verifiedAtEntry v.recovered v.assignment v.charged v.verified v.descriptor v.current active release
+  rw [v.picked]; rw [same] at task; exact task
 
 /-- A still-current second read raises even if the ordinary completion
 exchange returned a commit. No correspondence is assumed for this read. -/
@@ -226,14 +405,9 @@ public theorem Visit.still_current {cut : State} (v : Visit s clients row)
       .ok (some (handle row).dispatch) u) :
     ∃ err endAt, poll v.ledger s.exe s.config.ledger clients[row.call.request.claimant]? release
       row.call row.assignment v.start = .error err endAt := by
-  cases run : poll v.ledger s.exe s.config.ledger clients[row.call.request.claimant]? release
-      row.call row.assignment v.start with
+  cases run : poll v.ledger s.exe s.config.ledger clients[row.call.request.claimant]? release row.call row.assignment v.start with
   | error => exact ⟨_, _, rfl⟩
-  | ok _ t =>
-    obtain ⟨next, _, read, changed, _⟩ := (v.return_iff confirmed release t).mp run
-    rw [current] at read
-    cases read
-    exact (changed rfl).elim
+  | ok _ t => obtain ⟨next, _, read, changed, _⟩ := (v.return_iff confirmed release t).mp run; rw [current] at read; cases read; exact (changed rfl).elim
 
 /-- If the second read reflects the sampled successor, the commit has
 removed the pending dispatch. The remaining test concerns only the
@@ -251,19 +425,10 @@ public theorem Visit.after_commit {cut : State} (v : Visit s clients row)
       (∃ flag, v.client.retire v.grant u = .ok (.ok (.settlement (.settled flag))) t) ∨
       (∃ phase, v.client.retire v.grant u = .ok (.ok (.unconfirmed (some phase))) t)) := by
   obtain ⟨confirmed, kept⟩ := v.confirmed atCut opened reachable
-  have closed := (kept after .refl).1
   have absent : after.pendingDispatch row.call.key = none := by
     cases pending : after.pendingDispatch row.call.key with
-    | none => rfl
-    | some d =>
-      have openKey := after.pending_dispatch_authority _ pending
-      rw [closed] at openKey
-      contradiction
+    | none => rfl | some d => have openKey := after.pending_dispatch_authority _ pending; rw [(kept after .refl).1] at openKey; contradiction
   exact ⟨absent, by rw [v.return_iff confirmed]; simp [read, absent]⟩
-
-section
-open Hydra.WP Std.WP
-end
 
 /-- A client can claim a commit without changing the pending assignment.
 No interpretation of that reply as a served visit can leave the same
@@ -277,22 +442,14 @@ public theorem callback_only {grant : Grant} {work : LaunchDescriptor.Expected} 
     (∃ client : Client, client.advance grant (pure <| Replay.matchesOutput work ·) t =
       .ok (.ok (.observed (some ⟨.active, some (.ok e)⟩) none (some (.decided .committed)))) t) ∧
     ¬ ∃ (v : Visit s clients row) (cut : State), v.grant = grant ∧ v.AtCut before cut before := by
-  let client : Client := ⟨fun h command => pure <| .ok <|
-    if h = handle row then match command with
-      | .bind => .binding .bound
-      | .observe => .observation (some ⟨.active, some (.ok e)⟩)
-      | .complete _ => .completion (.decided .committed)
-      | _ => .observation none
-    else .observation none⟩
+  let client : Client := ⟨fun h command => pure <| .ok <| if h = handle row then match command with
+    | .bind => .binding .bound | .observe => .observation (some ⟨.active, some (.ok e)⟩)
+    | .complete _ => .completion (.decided .committed) | _ => .observation none else .observation none⟩
   constructor
   · refine ⟨client, active (u := t) (v := t) ?_ ?_ policy ?_⟩ <;> rw [same] <;>
-      simp only [Sent, client, BaseIO.toIO_eq_ok, ite_true] <;>
-      exact BaseIO.pure_eq _ t
-  · rintro ⟨v, cut, _, placed⟩
-    have closed := ((v.confirmed placed opened reachable).2 before .refl).1
-    have openKey := before.pending_dispatch_authority _ pending
-    rw [closed] at openKey
-    contradiction
+      simp only [Sent, client, BaseIO.toIO_eq_ok, ite_true] <;> exact BaseIO.pure_eq _ t
+  · rintro ⟨v, cut, _, placed⟩; have openKey := before.pending_dispatch_authority _ pending
+    rw [((v.confirmed placed opened reachable).2 before .refl).1] at openKey; contradiction
 
 variable [LinearOrder K] {run : Nat → State} {available : ωSequence Bool}
 
@@ -327,23 +484,16 @@ public theorem recorded {interpret : String → Option Work} {c : Candidate}
         (run j).grant row.call.key row.call.operation row.call.request =
           (.recorded (.granted row.assignment), run j) := by
   have later {i j : Nat} (le : i ≤ j) : Path (run i) (run j) := by
-    induction j, le using Nat.le_induction with
-    | base => exact .refl
-    | succ n _ ih => exact ih.trans (order n)
+    induction j, le using Nat.le_induction with | base => exact .refl | succ n _ ih => exact ih.trans (order n)
   have progress : ∃ i v, visits i v := by
     by_contra absent
     have always (i : Nat) : (run i).pendingDispatch row.call.key = some (handle row).dispatch := by
-      induction i with
-      | zero => exact pending
-      | succ n ih => exact stable n ih (fun visit => absent ⟨n, visit⟩)
+      induction i with | zero => exact pending | succ n ih => exact stable n ih (fun visit => absent ⟨n, visit⟩)
     obtain ⟨alt, pairs⟩ := opportunities always
-    have authentic : s.Authentic row := ⟨run, stored, order, faithful⟩
-    have hits := Scan.recurring_pairs authentic opened routed selected alt pairs
-    obtain ⟨i, ⟨read, mem, contact⟩, serve⟩ := (hits.and_eventually service).exists
-    have ready : available i = true := (Bool.and_eq_true_iff.mp contact).2
-    exact absent ⟨i, serve (always i) read mem ready⟩
-  obtain ⟨i, v, visit⟩ := progress
-  obtain ⟨read, mem, ready, cut, placed⟩ := attributed i v visit
+    obtain ⟨i, ⟨read, mem, contact⟩, serve⟩ :=
+      ((Scan.recurring_pairs ⟨run, stored, order, faithful⟩ opened routed selected alt pairs).and_eventually service).exists
+    exact absent ⟨i, serve (always i) read mem (Bool.and_eq_true_iff.mp contact).2⟩
+  obtain ⟨i, v, visit⟩ := progress; obtain ⟨read, mem, ready, cut, placed⟩ := attributed i v visit
   obtain ⟨confirmed, keep⟩ := v.confirmed placed opened (initial.trans (later (Nat.zero_le i)))
   exact ⟨i, read, mem, ready, v, cut, visit, placed, confirmed, fun _ lt => keep _ (later lt)⟩
 

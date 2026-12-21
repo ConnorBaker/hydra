@@ -29,8 +29,7 @@ public theorem advances {policy : Policy} {previous pair : Pair} {cutMs : Nat}
     (accepted : Relay.accepts policy (some previous) pair cutMs = true) :
     previous.meter = pair.meter ∧ previous.last.clockUsec < pair.last.clockUsec ∧
       previous.lastAtMs ≤ pair.lastAtMs := by
-  unfold Relay.accepts at accepted
-  split at accepted
+  unfold Relay.accepts at accepted; split at accepted
   · contradiction
   simp only [Option.all, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at accepted
   exact ⟨accepted.2.2.1.1, accepted.2.2.1.2, accepted.2.2.2⟩
@@ -66,27 +65,16 @@ public theorem handle_ok (ok : handle latest request s = .ok (response, .ok) t) 
     obtain ⟨value, u, read, rest⟩ := EIO.bind_ok ok
     rw [EIO.lift_BaseIO_eq, EIO.toBaseIO_eq] at read
     cases result : latest s with
-    | error =>
-      rw [result] at read
-      cases read
-      obtain ⟨hEq, _⟩ := EIO.pure_ok rest
-      cases (Prod.mk.inj hEq).2
+    | error => rw [result] at read; cases read; obtain ⟨hEq, _⟩ := EIO.pure_ok rest; cases (Prod.mk.inj hEq).2
     | ok option =>
-      rw [result] at read
-      cases read
+      rw [result] at read; cases read
       cases option with
-      | none =>
-        obtain ⟨hEq, _⟩ := EIO.pure_ok rest
-        cases (Prod.mk.inj hEq).2
+      | none => obtain ⟨hEq, _⟩ := EIO.pure_ok rest; cases (Prod.mk.inj hEq).2
       | some pair =>
-        dsimp only at rest
-        split at rest
-        · rename_i checked
-          obtain ⟨hEq, rfl⟩ := EIO.pure_ok rest
-          cases (Prod.mk.inj hEq).1
-          exact ⟨nonce, pair, rfl, decodeRequest_exact h, rfl, rfl, checked⟩
-        · obtain ⟨hEq, _⟩ := EIO.pure_ok rest
-          cases (Prod.mk.inj hEq).2
+        dsimp only at rest; split at rest
+        · obtain ⟨hEq, rfl⟩ := EIO.pure_ok rest; cases (Prod.mk.inj hEq).1
+          exact ⟨nonce, pair, rfl, decodeRequest_exact h, rfl, rfl, by assumption⟩
+        · obtain ⟨hEq, _⟩ := EIO.pure_ok rest; cases (Prod.mk.inj hEq).2
 
 /-- Logical messages contain the request and response bodies. The
 association of a response with a request is explicit in the choreography. -/
@@ -145,13 +133,9 @@ public theorem repeated_read {rule : Pressure.Rule} {worker : Worker} {source : 
     ∀ next cut, (Pressure.evaluate rule worker next pair cut
       (Pressure.evaluate rule worker source pair cutMs seen).1).2 = none := by
   obtain ⟨nonce, _, challenge, _, read, _, decoded⟩ := handle_ok ok
-  cases unchanged.symm.trans read
-  obtain ⟨forgot, retained⟩ := Pressure.replay signal
-  refine ⟨⟨nonce, challenge, decoded⟩, eligible signal, forgot, ?_, retained⟩
-  intro policy cut
-  apply Bool.eq_false_iff.mpr
-  intro accepted
-  exact Nat.lt_irrefl _ (advances accepted).2.1
+  cases unchanged.symm.trans read; obtain ⟨forgot, retained⟩ := Pressure.replay signal
+  exact ⟨⟨nonce, challenge, decoded⟩, eligible signal, forgot,
+    fun _ _ => Bool.eq_false_iff.mpr fun accepted => Nat.lt_irrefl _ (advances accepted).2.1, retained⟩
 
 variable {endpoint : Hydra.Transport.Grpc.Endpoint} {pair : Pair}
 
@@ -211,8 +195,7 @@ public theorem read_trace {related : Correlation} (paired : Paired endpoint late
   obtain ⟨limit, w, nonce, a, bytes, b, after, start, draw, sent, clock, early, decoded⟩ := read_ok ok
   obtain ⟨u, v, link, served⟩ := paired _ _ _ _ _ sent
   obtain ⟨other, measured, request, _, sample, encoded, checked⟩ := handle_ok served
-  obtain ⟨rfl, width⟩ := same_nonce request decoded
-  cases decoded.symm.trans checked
+  obtain ⟨rfl, width⟩ := same_nonce request decoded; cases decoded.symm.trans checked
   exact ⟨limit, w, nonce, a, bytes, b, after, u, v, start, draw, width, sent, clock, early,
     link, served, sample, encoded, AuthorityCall.delivered_iff.mpr served⟩
 
@@ -236,12 +219,9 @@ public theorem old_reply (ok : handle latest request s = .ok (response, .ok) t) 
       ∀ (later : IO (Option Pair)) u v, later u ≠ .ok (some measured) v →
         handle later request u ≠ .ok (response, .ok) v := by
   obtain ⟨nonce, measured, challenge, _, sample, _, accepted⟩ := handle_ok ok
-  refine ⟨nonce, measured, challenge, accepted, sample, ?_⟩
-  intro later u v changed current
+  refine ⟨nonce, measured, challenge, accepted, sample, fun later u v changed current => ?_⟩
   obtain ⟨_, _, challenge', _, sample', _, accepted'⟩ := handle_ok current
-  cases challenge.symm.trans challenge'
-  cases accepted.symm.trans accepted'
-  exact changed sample'
+  cases challenge.symm.trans challenge'; cases accepted.symm.trans accepted'; exact changed sample'
 
 /-- The relay's successful publication with its configured gRPC reader
 uses exactly this paired poll between the retained read and policy checks. -/

@@ -1,5 +1,5 @@
 import HydraWorkerRpc.Grpc
-import HydraNotificationsJsonLaws.Journal
+import HydraNotificationsJsonLaws.Recovery
 import HydraWebGatewayLaws.Jobsets.NamedResult
 import HydraWebGatewayLaws.Jobsets.NamedPublication
 import HydraSystemLaws.Web.Jobsets.NamedPublication.History
@@ -51,8 +51,7 @@ import HydraDeliveryPostgres.NativePublication
 import HydraDeliverySQLite.NativePublication
 import HydraNotifications.Notifications
 import HydraNotificationsLaws.Notifications
-import HydraNotificationsLaws.Notifications.BuildDecisions
-import HydraNotificationsLaws.Notifications.Refinement
+import HydraNotificationsLaws.Notifications.Subscribers
 import HydraNotificationsPostgres.Postgres
 import HydraNotificationsSQLite.SQLite
 import HydraNotificationsSQLite.BuildDecisions
@@ -188,7 +187,7 @@ import HydraWebGatewayLaws.Jobsets.NamedResult.Runtime
 import HydraWebGatewayLaws.Jobsets.NativeWorker
 import HydraWebGatewayLaws.Jobsets.Notifications
 import HydraWebGatewayLaws.Jobsets.Remote
-import HydraNotificationsSQLiteLaws.BuildDecisions
+import HydraNotificationsSQLiteLaws.Recovery
 
 open Verso.Genre Manual
 open Informal

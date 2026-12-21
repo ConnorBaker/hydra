@@ -18,7 +18,7 @@ import HydraSessions.ReceiptHandoff
 import HydraSessions.AuthorityCall
 import HydraElasticitySession.Protocol.WarmPool
 import HydraWorkerSession.Protocol.WorkerControl.Exchange
-public import HydraDirectoryLaws.Protocol.ExecutorRegistration
+public import HydraDirectoryLaws.ExecutorDirectory
 public import HydraElasticityLaws.Protocol.WarmPool
 
 /-! Communication arrows computed from the finite CSLib choreographies in the manual. -/

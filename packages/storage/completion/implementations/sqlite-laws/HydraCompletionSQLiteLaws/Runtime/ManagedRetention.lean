@@ -63,69 +63,46 @@ private def referenceLiteral (reference : ByteArray) : IO String := do
   if reference.size > 16384 then throw (IO.userError "SQLite retention reference exceeds 16384 bytes")
   return s!"X'{Sql.encodeBlob reference}'"
 
+private def tx (execute : String → IO String) (body : String) : IO String :=
+  execute s!"BEGIN IMMEDIATE; {body} COMMIT;"
+
 private def stage (execute : String → IO String) (key : Key)
-    (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) (reference : ByteArray) :
-    IO Staging := do
+    (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) (reference : ByteArray) : IO Staging := do
   let literal ← referenceLiteral reference
   let descriptor ← Sql.encodeDispatchDescriptor dispatch.descriptor
   let matchingGrant := s!"{keyCondition key "g."} AND g.operation = '{dispatch.operation}'
-      AND g.claimant = '{dispatch.claimant}' AND g.assignment = '{dispatch.assignment}'
-      AND g.descriptor = X'{descriptor}'"
-  let answer ← execute s!"
-    BEGIN IMMEDIATE;
-    INSERT INTO {tablePrefix}_references (reference, request_id, generation, operation)
-    SELECT {literal}, g.request_id, g.generation, g.operation
-      FROM {tablePrefix}_grants AS g WHERE {matchingGrant}
+      AND g.claimant = '{dispatch.claimant}' AND g.assignment = '{dispatch.assignment}' AND g.descriptor = X'{descriptor}'"
+  let answer ← tx execute s!"INSERT INTO {tablePrefix}_references (reference, request_id, generation, operation)
+    SELECT {literal}, g.request_id, g.generation, g.operation FROM {tablePrefix}_grants AS g WHERE {matchingGrant}
       ON CONFLICT DO NOTHING;
-    SELECT COALESCE((
-      SELECT CASE WHEN p.closed = 0 THEN 'staged' ELSE 'closed' END
-      FROM {tablePrefix}_references AS p
-      JOIN {tablePrefix}_grants AS g USING (request_id, generation, operation)
-      WHERE p.reference = {literal} AND {matchingGrant}
-    ), 'conflict');
-    COMMIT;"
+    SELECT COALESCE((SELECT CASE WHEN p.closed = 0 THEN 'staged' ELSE 'closed' END
+      FROM {tablePrefix}_references AS p JOIN {tablePrefix}_grants AS g USING (request_id, generation, operation)
+      WHERE p.reference = {literal} AND {matchingGrant}), 'conflict');"
   replyOr "staging" [("staged", .staged), ("closed", .closed), ("conflict", .conflict)] answer
 
 private def confirm (execute : String → IO String) (reference : ByteArray) : IO Bool := do
   let literal ← referenceLiteral reference
-  let answer ← execute s!"
-    BEGIN IMMEDIATE;
-    UPDATE {tablePrefix}_references SET confirmed = 1 WHERE reference = {literal} AND closed = 0;
-    SELECT changes();
-    COMMIT;"
+  let answer ← tx execute s!"UPDATE {tablePrefix}_references SET confirmed = 1 WHERE reference = {literal} AND closed = 0; SELECT changes();"
   replyOr "confirmation" [("1", true), ("0", false)] answer
 
-private def acquire (execute : String → IO String) (reference : ByteArray) (id : HoldId) :
-    IO Holding := do
+private def acquire (execute : String → IO String) (reference : ByteArray) (id : HoldId) : IO Holding := do
   let literal ← referenceLiteral reference
-  let answer ← execute s!"
-    BEGIN IMMEDIATE;
-    INSERT INTO {tablePrefix}_holds (reference, consumer, operation, active)
+  let answer ← tx execute s!"INSERT INTO {tablePrefix}_holds (reference, consumer, operation, active)
     SELECT p.reference, '{id.consumer}', '{id.operation}', 1
-      FROM {tablePrefix}_references AS p
-      JOIN {tablePrefix}_requests AS r USING (request_id, generation)
+      FROM {tablePrefix}_references AS p JOIN {tablePrefix}_requests AS r USING (request_id, generation)
       WHERE p.reference = {literal} AND p.closed = 0
-        AND r.state = 'succeeded' AND r.winning_operation = p.operation
-        AND r.success_reference = p.reference
+        AND r.state = 'succeeded' AND r.winning_operation = p.operation AND r.success_reference = p.reference
       ON CONFLICT (reference, consumer, operation) DO NOTHING;
-    SELECT COALESCE((
-      SELECT CASE WHEN active = 1 THEN 'held' ELSE 'ended' END FROM {tablePrefix}_holds
-      WHERE reference = {literal} AND consumer = '{id.consumer}' AND operation = '{id.operation}'
-    ), 'unavailable');
-    COMMIT;"
+    SELECT COALESCE((SELECT CASE WHEN active = 1 THEN 'held' ELSE 'ended' END FROM {tablePrefix}_holds
+      WHERE reference = {literal} AND consumer = '{id.consumer}' AND operation = '{id.operation}'), 'unavailable');"
   replyOr "hold" [("held", .held), ("ended", .ended), ("unavailable", .unavailable)] answer
 
-private def endUse (execute : String → IO String) (reference : ByteArray) (id : HoldId) :
-    IO Bool := do
+private def endUse (execute : String → IO String) (reference : ByteArray) (id : HoldId) : IO Bool := do
   let literal ← referenceLiteral reference
-  let answer ← execute s!"
-    BEGIN IMMEDIATE;
-    INSERT INTO {tablePrefix}_holds (reference, consumer, operation, active)
-    SELECT reference, '{id.consumer}', '{id.operation}', 0
-      FROM {tablePrefix}_references WHERE reference = {literal}
+  let answer ← tx execute s!"INSERT INTO {tablePrefix}_holds (reference, consumer, operation, active)
+    SELECT reference, '{id.consumer}', '{id.operation}', 0 FROM {tablePrefix}_references WHERE reference = {literal}
       ON CONFLICT (reference, consumer, operation) DO UPDATE SET active = 0;
-    SELECT EXISTS (SELECT 1 FROM {tablePrefix}_references WHERE reference = {literal});
-    COMMIT;"
+    SELECT EXISTS (SELECT 1 FROM {tablePrefix}_references WHERE reference = {literal});"
   replyOr "end-use" [("1", true), ("0", false)] answer
 
 private def decodeId (raw : String) : IO UInt64 := do
@@ -133,32 +110,22 @@ private def decodeId (raw : String) : IO UInt64 := do
   unless value < UInt64.size do throw (IO.userError "invalid SQLite retention owner")
   return value.toUInt64
 
-private def retire (execute : String → IO String) (reference : ByteArray) :
-    IO (Retirement UInt64) := do
+private def retire (execute : String → IO String) (reference : ByteArray) : IO (Retirement UInt64) := do
   let literal ← referenceLiteral reference
-  let answer ← execute s!"
-    BEGIN IMMEDIATE;
-    UPDATE {tablePrefix}_references AS p SET closed = 1
+  let answer ← tx execute s!"UPDATE {tablePrefix}_references AS p SET closed = 1
     WHERE p.reference = {literal} AND p.closed = 0 AND NOT EXISTS (
       SELECT 1 FROM {tablePrefix}_requests AS r
-      WHERE (r.request_id, r.generation, r.winning_operation) =
-        (p.request_id, p.generation, p.operation)
-        AND r.state = 'pending'
-    );
-    SELECT COALESCE((
-      SELECT CASE WHEN p.closed = 0 THEN 'pending'
-        WHEN EXISTS (SELECT 1 FROM {tablePrefix}_holds h WHERE h.reference = p.reference AND h.active = 1)
-          THEN 'held'
-        ELSE p.request_id || ':' || p.generation || ':' || p.operation END
-      FROM {tablePrefix}_references AS p WHERE p.reference = {literal}
-    ), 'unknown');
-    COMMIT;"
+      WHERE (r.request_id, r.generation, r.winning_operation) = (p.request_id, p.generation, p.operation)
+        AND r.state = 'pending');
+    SELECT COALESCE((SELECT CASE WHEN p.closed = 0 THEN 'pending'
+      WHEN EXISTS (SELECT 1 FROM {tablePrefix}_holds h WHERE h.reference = p.reference AND h.active = 1) THEN 'held'
+      ELSE p.request_id || ':' || p.generation || ':' || p.operation END
+      FROM {tablePrefix}_references AS p WHERE p.reference = {literal}), 'unknown');"
   match answer.splitOn ":" with
   | ["unknown"] => return .unknown
   | ["pending"] => return .completionPending
   | ["held"] => return .consumersActive
-  | [request, generation, operation] =>
-    return .ready ⟨⟨← decodeId request, ← decodeId generation⟩, ← decodeId operation⟩
+  | [request, generation, operation] => return .ready ⟨⟨← decodeId request, ← decodeId generation⟩, ← decodeId operation⟩
   | _ => throw (IO.userError "invalid SQLite retention retirement reply")
 
 /-- Build the retention authority from a transactional executor for the fixed schema. -/
@@ -271,8 +238,7 @@ public theorem capture_exact {members : List Identity} {owner : Owner UInt64}
   rcases members with _ | ⟨first, rest⟩
   · cases saved
   · simp only [capture, guard, pure, Option.bind_eq_bind, Option.bind] at saved
-    split_ifs at saved with h
-    cases saved
+    split_ifs at saved with h; cases saved
     obtain ⟨valid, unique⟩ := Bool.and_eq_true_iff.mp h
     exact ⟨rfl, of_decide_eq_true unique, List.all_eq_true.mp valid, rfl, rfl⟩
 
@@ -283,9 +249,7 @@ private def reopenMembers (sqlite : System.FilePath) (locate : Identity → Opti
   | [] => pure []
   | id :: ids => do
     let some path := locate id | throw (IO.userError "missing retention roster route")
-    let member ← reopenStore sqlite path id
-    let rest ← reopenMembers sqlite locate ids
-    return member :: rest
+    return (← reopenStore sqlite path id) :: (← reopenMembers sqlite locate ids)
 
 /-- Reopen the entire saved roster before fencing its first member.
 Location changes require the same saved identities. A blocked retirement
@@ -328,8 +292,7 @@ public theorem reclaim_calls {plan : ReleasePlan} {backend : Releaser UInt64 Byt
     {result : Retirement UInt64} (done : plan.reclaim sqlite locate backend s = .ok result t) :
     ∃ first others mid, Reopened sqlite locate (plan.first :: plan.others) (first :: others) s mid ∧
       reclaimTogether first others backend plan.owner plan.reference mid = .ok result t := by
-  apply Triple.of_ok done; unfold reclaim; vcgen
-  subst_vars; exact ⟨_, _, _, reopened ‹_›, ‹_›⟩
+  apply Triple.of_ok done; unfold reclaim; vcgen; subst_vars; exact ⟨_, _, _, reopened ‹_›, ‹_›⟩
 
 private theorem Reopened.execute {ids : List Identity} {members : List Member}
     (checked : Reopened sqlite locate ids members s t) :
@@ -352,8 +315,7 @@ public theorem reclaim_after_reopen {plan : ReleasePlan} {first : Member} {other
     (backend : Releaser UInt64 ByteArray) :
     plan.reclaim sqlite locate backend s =
       reclaimTogether first others backend plan.owner plan.reference t := by
-  unfold reclaim
-  rw [EIO.bind_of_ok _ checked.execute]
+  unfold reclaim; rw [EIO.bind_of_ok _ checked.execute]
 
 end
 

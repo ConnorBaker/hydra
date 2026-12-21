@@ -1,6 +1,6 @@
 import HydraCompletionSql.PromotionJson
 import HydraCompletionSQLite.PromotionRoute
-import HydraCompletionSQLiteLaws.PromotionRoute
+import HydraCompletionSQLiteLaws.Store
 
 open Lean (FromJson Json fromJson? toJson)
 open Hydra.Completion.Promotion

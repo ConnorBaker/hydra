@@ -1,4 +1,4 @@
-import HydraSystemLaws.Execution.DatabaseFailover.Restart
+import HydraSystemLaws.Execution.DatabaseFailover
 
 open Hydra.Completion Hydra.Persistence Hydra.Persistence.Failover
 

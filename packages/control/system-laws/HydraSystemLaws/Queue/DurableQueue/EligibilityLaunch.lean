@@ -43,8 +43,7 @@ public theorem checked_path {scope : Scope} {expected : LaunchDescriptor.Expecte
     {path basename : String} (known : expected.outputPath = some path)
     (literal : checked.observed.observation.declaration.path? = some basename) :
     path = (scope.storeDir / basename).toString := by
-  have reported := checked.launch.request.reported
-  simp [job] at reported
+  have reported := checked.launch.request.reported; simp [job] at reported
   exact checked.observed.observation.literal_path_eq (reported.trans known) literal
 
 open Hydra.Controller.Planning.WorkerLocality
@@ -64,14 +63,10 @@ public theorem measured_route {offers : Capture} {earlier : RealizationEligibili
     probe.storeDir = receiver.storeDir ∧
     Store.DerivationFootprint.estimate nix cache probe.target probe.storeDir
       selected.expected.derivationPath s = .ok (some bytes) t := by
-  have same := (Prod.mk.inj (Except.ok.inj
-    (target.selection.decoded.symm.trans selected.decoded))).2
-  obtain ⟨_, _, _, direct, estimate⟩ := measured.direct
-  obtain ⟨_, _, ⟨seen, _⟩, _⟩ := measured
-  rw [same] at seen estimate
+  have same := (Prod.mk.inj (Except.ok.inj (target.selection.decoded.symm.trans selected.decoded))).2
+  obtain ⟨_, _, _, direct, estimate⟩ := measured.direct; obtain ⟨_, _, ⟨seen, _⟩, _⟩ := measured; rw [same] at seen estimate
   obtain ⟨origin, destination, directory, _⟩ := seen.same_work launch
-  exact ⟨same, direct.symm.trans origin, origin.symm.trans (direct.trans destination),
-    directory, estimate⟩
+  exact ⟨same, direct.symm.trans origin, origin.symm.trans (direct.trans destination), directory, estimate⟩
 
 /-- Pair the assigned handle with the observed Start. Neither a prior
 footprint probe nor stable store contents are required. -/
@@ -134,26 +129,17 @@ public theorem Submitted.staged {trace : ReservationGrantTrace.Run call} {assign
   obtain ⟨_, r, p, q, _, _, _, _, _, _, _, _, _, _, _, read, _, _, _, _, exactOffer, allowed, _⟩ :=
     sent.receipt won realization calls member beginning sound history codec
   have range : ¬call.key.request < firstRealization := by
-    simp [isEvaluationRequest, UInt64.le_iff_toNat_le] at realization
-    rw [UInt64.lt_iff_toNat_lt]
+    simp [isEvaluationRequest, UInt64.le_iff_toNat_le] at realization; rw [UInt64.lt_iff_toNat_lt]
     have bound : firstRealization.toNat = lastEvaluation.toNat + 1 := by decide
     omega
-  obtain ⟨selected, found, ⟨metadata, authorized⟩, name, drv, origin, output⟩ :=
-    policy.cited range exactOffer allowed
-  have decoded : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
-      .ok selected.work := by
-    rw [assigned]
-    dsimp only
-    rw [selected.decoded]
-    rfl
-  obtain ⟨a, b, c, u, v, _, launch, receipt, prepared, j, probe, current, resolved,
-    copied, ready, pending, acquired, posted⟩ :=
+  obtain ⟨selected, found, ⟨metadata, authorized⟩, name, drv, origin, output⟩ := policy.cited range exactOffer allowed
+  have decoded : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) = .ok selected.work := by simp [assigned, selected.decoded]
+  obtain ⟨a, b, c, u, v, _, launch, receipt, prepared, j, probe, current, resolved, copied, ready, pending, acquired, posted⟩ :=
     staged_task created checked decoded (dynamic selected found) started
   obtain rfl := RealizationEligibility.same_selection selected.decoded resolved
   obtain ⟨source, target, dir, _⟩ := launch.same_work selected.launch
-  exact ⟨selected, metadata, r, p, q, a, b, c, u, v, launch, receipt, prepared, j,
-    found, read, authorized, metadata.eligible, name, drv, output, source.trans origin,
-    target, dir, probe, current, resolved, copied, receipt.reported.trans drv,
+  exact ⟨selected, metadata, r, p, q, a, b, c, u, v, launch, receipt, prepared, j, found, read, authorized, metadata.eligible,
+    name, drv, output, source.trans origin, target, dir, probe, current, resolved, copied, receipt.reported.trans drv,
     receipt.none_missing, ready, prepared.eligible, pending, acquired, posted⟩
 
 end Hydra.Controller.DurableQueue.ReportGrant

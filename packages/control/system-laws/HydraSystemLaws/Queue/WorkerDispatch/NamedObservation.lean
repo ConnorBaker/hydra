@@ -37,12 +37,10 @@ public theorem ordinary_observation
     ∃ u, Permitted listener ⟨h, .observe⟩ id.scope s u ∧
       Matched listener.worker id h snapshot id.scope listener.route.claimant u t := by
   obtain ⟨u, permit, live | retired⟩ := pair.observe installed active received
-  · have authorized : listener.route.claimant = h.dispatch.claimant := by
-      obtain ⟨_, _, _, claimant, _⟩ := permit
-      exact claimant
+  · have ⟨_, _, _, claimant, _⟩ := permit
     obtain ⟨seen, ran, phase, _⟩ := Hydra.Agent.Grpc.interpreted_observation live.1
     exact ⟨u, permit, ReservationScope.permitsWorker_iff.mpr
-      ⟨pinned, ReservationScope.permits_scoped_iff.mpr ⟨rfl, authorized⟩⟩, seen, ran, phase⟩
+      ⟨pinned, ReservationScope.permits_scoped_iff.mpr ⟨rfl, claimant⟩⟩, seen, ran, phase⟩
   · obtain ⟨_, _, _, _, _, winner, _⟩ := retired
     simp [ordinary] at winner
 
@@ -61,11 +59,9 @@ private theorem match_response
       .ok (.ok (.observation (some snapshot))) b) :
     ∃ u t, ObservationLink listener server call id h a b u t ∧
       Matched listener.worker id h snapshot id.scope listener.route.claimant u t := by
-  let checked := (ScopedTransport.viaGrpc call).send id.scope h .observe
-  have received : checked a = ⟨.ok (.observation (some snapshot)), b⟩ :=
-    Hydra.WP.BaseIO.toIO_eq_ok.mp sent
   obtain ⟨s, t, pair⟩ := delivered
-  obtain ⟨u, permit, matched⟩ := ordinary_observation pair installed active received pinned ordinary
+  obtain ⟨u, permit, matched⟩ := ordinary_observation pair installed active
+    (Hydra.WP.BaseIO.toIO_eq_ok.mp sent) pinned ordinary
   exact ⟨u, t, ⟨s, pair, permit⟩, matched⟩
 
 variable {ledger : Ledger id} {client : Client} {grant : Grant} {accept started completion}

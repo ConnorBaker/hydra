@@ -7,6 +7,7 @@ public import HydraAdmission.RemoteEvaluationWork.Descriptor
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity.InputQuote
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraEvaluationApi.InputQuote
+public import HydraFoundationProof.WP
 import all HydraSystemLaws.Placement.Planning.RecordingFile.Trace
 import all HydraPlanningFiles.Planning.LocalityFile
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity.InputQuote
@@ -14,7 +15,6 @@ import all HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import all HydraPlanning.Locality
 import all HydraPlanning.Planning.LocalityFile
 import all HydraPlanning.PhaseAdvice
-public import HydraFoundationProof.WP
 import all Init.Data.Stream
 
 /-! Interpret the protected locality file read by the scheduler. The live
@@ -22,16 +22,13 @@ worker RPC uses a separate path restricted to realization requests. -/
 
 namespace Hydra.Controller.Planning.LocalityFile
 
-open Hydra.Scheduler Hydra.Completion Lean
-open Hydra.WP Std.WP
+open Hydra.Scheduler Hydra.Completion Lean Hydra.WP Std.WP
 
 local notation "Capture" => Offers UInt64 UInt64 String
 
 private theorem success {α β : Type} {x : Except String α} {f : α → Except String β} {b : β}
     (done : (x >>= f) = .ok b) : ∃ a, x = .ok a ∧ f a = .ok b := by
-  cases x with
-  | error => cases done
-  | ok a => exact ⟨_, rfl, done⟩
+  cases x with | error => cases done | ok a => exact ⟨_, rfl, done⟩
 
 /-- The named queue requires a matching logical authority,
 profile and launch binding. Physical store identity remains external. -/
@@ -47,12 +44,9 @@ public theorem evaluation_quote {descriptor : String} {value : Json} {cost : Inp
   unfold RemoteEvaluationWork.NamedCapacity.inputCost at accepted
   obtain ⟨work, interpreted, accepted⟩ := success accepted
   unfold RemoteEvaluationWork.NamedCapacity.interpret at interpreted
-  obtain ⟨named, decoded, parsed⟩ := success interpreted
-  obtain ⟨quote, quoted, accepted⟩ := success accepted
+  obtain ⟨named, decoded, parsed⟩ := success interpreted; obtain ⟨quote, quoted, accepted⟩ := success accepted
   split at accepted
-  · rename_i fields
-    cases accepted
-    simp only [Bool.and_eq_true, beq_iff_eq] at fields
+  · rename_i fields; cases accepted; simp only [Bool.and_eq_true, beq_iff_eq] at fields
     exact ⟨_, _, _, decoded, parsed, quoted, fields.1.1.1, fields.1.1.2, fields.1.2, fields.2, rfl⟩
   · cases accepted
 
@@ -82,13 +76,10 @@ public theorem Price.named {origin ready descriptor row kind bytes fields value}
       quote.authority = work.authority ∧ quote.profile = work.profile ∧
       quote.profileBinding = work.profileBinding ∧ origin ≤ quote.startedMs ∧
       quote.startedMs ≤ quote.finishedMs ∧ quote.finishedMs ≤ ready ∧ bytes = quote.transferBytes := by
-  obtain ⟨obj, parsed, cases⟩ := price
-  cases (Except.ok.inj (parsed.symm.trans object))
+  obtain ⟨obj, parsed, cases⟩ := price; cases Except.ok.inj (parsed.symm.trans object)
   rcases cases with ⟨_, missing, _⟩ | ⟨_, _, _, read, exclusive, reader, eval, ok, low, ordered, high, eq⟩
-  · rw [missing] at typed
-    contradiction
-  cases (Option.some.inj (read.symm.trans typed))
-  cases reader
+  · rw [missing] at typed; contradiction
+  cases Option.some.inj (read.symm.trans typed); cases reader
   obtain ⟨_, _, _, decoded, named, quote, requires, journal, profile, binding, rfl⟩ := evaluation_quote ok
   exact ⟨eval, exclusive, _, _, _, decoded, named, quote, requires, journal, profile, binding, low, ordered, high, eq⟩
 
@@ -116,30 +107,20 @@ private theorem collect {calls : List RecordingFile.Expected} {init out : State}
         fromJson? row = .ok call ∧ key = (call.request, call.alternative) ∧
         fromJson? row = .ok cost ∧ Price input origin out.1 call.descriptor row cost.kind bytes := by
   induction calls generalizing init with
-  | nil =>
-    rw [List.forIn_nil] at done
-    cases done
-    exact ⟨le_rfl, fun _ _ _ hit => .inl hit⟩
+  | nil => rw [List.forIn_nil] at done; cases done; exact ⟨le_rfl, fun _ _ _ hit => .inl hit⟩
   | cons call calls ih =>
-    obtain ⟨row, rest, front, eq⟩ := RecordingFile.uncons init.2.2 (by
-      intro empty; rw [empty, List.mapM_nil] at decoded; cases decoded)
+    obtain ⟨row, rest, front, eq⟩ := RecordingFile.uncons init.2.2
+      (fun empty => by rw [empty, List.mapM_nil] at decoded; cases decoded)
     rw [eq, List.mapM_cons] at decoded
-    obtain ⟨item, parsed, decoded⟩ := success decoded
-    obtain ⟨tail, more, decoded⟩ := success decoded
-    cases decoded
-    rw [List.forIn_cons] at done
-    obtain ⟨next, first, done⟩ := success done
+    obtain ⟨item, parsed, decoded⟩ := success decoded; obtain ⟨tail, more, decoded⟩ := success decoded; cases decoded
+    rw [List.forIn_cons] at done; obtain ⟨next, first, done⟩ := success done
     obtain ⟨ready, cost, bytes, le, found, price, rfl⟩ := each _ _ _ _ _ front first
     obtain ⟨later, fromTail⟩ := ih (init := (_, _, rest)) more done
-    refine ⟨le.trans later, ?_⟩
-    intro key c b hit
+    refine ⟨le.trans later, fun key c b hit => ?_⟩
     rcases fromTail _ _ _ hit with old | ⟨other, member, r, belongs, info⟩
-    · dsimp only at old
-      rw [Std.HashMap.getElem?_insert] at old
+    · dsimp only at old; rw [Std.HashMap.getElem?_insert] at old
       split at old
-      · rename_i same
-        cases old
-        exact .inr ⟨_, .head _, row, by simp [eq], parsed, (eq_of_beq same).symm, found, price.later later⟩
+      · rename_i same; cases old; exact .inr ⟨_, .head _, row, by simp [eq], parsed, (eq_of_beq same).symm, found, price.later later⟩
       · exact .inl old
     · exact .inr ⟨other, .tail _ member, r, by simp [eq, belongs], info⟩
 
@@ -148,8 +129,7 @@ private theorem cost_fields {row : Json} {cost : Cost} (ok : fromJson? row = .ok
     row.getObjValAs? Hydra.Usage.PhaseProfile.Kind "kind" = .ok cost.kind := by
   change instFromJsonCost.fromJson _ = _ at ok
   unfold instFromJsonCost.fromJson at ok
-  cases m : row.getObjValAs? String "machine" <;> rw [m] at ok
-  · cases ok
+  cases m : row.getObjValAs? String "machine" <;> rw [m] at ok; · cases ok
   cases k : row.getObjValAs? Hydra.Usage.PhaseProfile.Kind "kind" <;> rw [k] at ok <;> cases ok
   exact ⟨rfl, rfl⟩
 
@@ -188,26 +168,18 @@ private theorem read_spec
       validity = { guard with originMs := some ready } ∧ origin ≤ ready ∧
       ∀ choice bytes, estimate choice = some bytes → Listed input offers rows origin ready choice bytes := by
   unfold read at readOk
-  obtain ⟨guard, parsed, readOk⟩ := success readOk
-  obtain ⟨rows, listed, readOk⟩ := success readOk
-  obtain ⟨calls, mapped, readOk⟩ := success readOk
-  obtain ⟨domain, named, readOk⟩ := success readOk
-  obtain ⟨ledger, identity, readOk⟩ := success readOk
-  obtain ⟨key, configured, readOk⟩ := success readOk
+  obtain ⟨guard, parsed, readOk⟩ := success readOk; obtain ⟨rows, listed, readOk⟩ := success readOk
+  obtain ⟨calls, mapped, readOk⟩ := success readOk; obtain ⟨domain, named, readOk⟩ := success readOk
+  obtain ⟨ledger, identity, readOk⟩ := success readOk; obtain ⟨key, configured, readOk⟩ := success readOk
   dsimp only at readOk
-  split at readOk
-  case isFalse => cases readOk
+  split at readOk; case isFalse => cases readOk
   rename_i matched
   simp only [Bool.and_eq_true, beq_iff_eq, Option.isSome_iff_exists, and_assoc] at matched
   obtain ⟨hd, hl, hp, snapshot, ⟨stop, expires⟩, bound⟩ := matched
-  rw [hd] at named
-  rw [hl] at identity
-  rw [hp] at configured
-  split at readOk
-  case h_2 => cases readOk
+  rw [hd] at named; rw [hl] at identity; rw [hp] at configured
+  split at readOk; case h_2 => cases readOk
   rename_i origin start
-  obtain ⟨state, loop, result⟩ := success readOk
-  cases result
+  obtain ⟨state, loop, result⟩ := success readOk; cases result
   rw [Array.mapM_eq_mapM_toList] at mapped
   cases decoded : rows.toList.mapM (fromJson? (α := RecordingFile.Expected)) <;> rw [decoded] at mapped
   · cases mapped
@@ -216,49 +188,35 @@ private theorem read_spec
   have stream : (Std.ToStream.toStream rows : Subarray Json).toList = rows.toList := by
     simp [Std.ToStream.toStream, Std.Rii.Sliceable.mkSlice, Subarray.toList_eq_drop_take]
   have collected := collect (input := input) (origin := origin) (by rw [stream]; exact decoded) loop
-  have priced := collected (by
-    intro call a row rest next front step
-    rw [front] at step
-    dsimp only at step
-    split at step
-    case isTrue => cases step
-    obtain ⟨cost, parsedCost, step⟩ := success step
-    obtain ⟨fields, obj, step⟩ := success step
+  have priced := collected fun call a row rest next front step => by
+    rw [front] at step; dsimp only at step
+    split at step; case isTrue => cases step
+    obtain ⟨cost, parsedCost, step⟩ := success step; obtain ⟨fields, obj, step⟩ := success step
     split at step
     · rename_i value ev tr
-      obtain ⟨bytes, explicit, returned⟩ := success step
-      cases returned
+      obtain ⟨bytes, explicit, returned⟩ := success step; cases returned
       exact ⟨_, _, _, le_rfl, parsedCost, ⟨_, obj, .inl ⟨_, ev, tr, explicit⟩⟩, rfl⟩
     · rename_i value ev tr
-      split at step
-      case h_2 => cases step
-      split at step
-      case isFalse => cases step
+      split at step; case h_2 => cases step
+      split at step; case isFalse => cases step
       rename_i evaluation
       obtain ⟨observed, resolved, step⟩ := success step
-      split at step
-      case isFalse => cases step
-      rename_i ordered
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at ordered
-      cases step
+      split at step; case isFalse => cases step
+      rename_i ordered; simp only [Bool.and_eq_true, decide_eq_true_eq] at ordered; cases step
       exact ⟨_, _, _, le_max_left _ _, parsedCost, ⟨_, obj, .inr ⟨_, _, _, ev, tr, rfl,
         sameKind evaluation, resolved, ordered.1, ordered.2, le_max_right _ _, rfl⟩⟩, rfl⟩
-    · cases step)
+    · cases step
   refine ⟨_, _, _, _, _, parsed, snapshot, start, expires, named, identity, configured, listed, rfl, priced.1, ?_⟩
   intro choice bytes hit
   simp only [bind, Option.bind_eq_some_iff] at hit
-  obtain ⟨⟨cost, amount⟩, found, hit⟩ := hit
-  obtain ⟨_, accepted, eq⟩ := hit
-  cases eq
-  simp at accepted
+  obtain ⟨⟨cost, amount⟩, found, _, accepted, eq⟩ := hit; cases eq; simp at accepted
   rcases priced.2 _ _ _ found with old | ⟨call, mem, row, belongs, decodedCall, eq, decodedCost, price⟩
   · simp at old
   rw [stream] at belongs
   obtain ⟨grant, capture, fresh, operation, claimant, descriptor⟩ :=
     (RecordingFile.matchesCalls_iff _ _).mp bound call (by simpa using mem)
   obtain ⟨machine, kind⟩ := cost_fields decodedCost
-  rw [accepted.1] at machine
-  rw [sameKind accepted.2] at kind price
+  rw [accepted.1] at machine; rw [sameKind accepted.2] at kind price
   exact ⟨row, by simpa using belongs, call, grant, decodedCall, (congrArg Prod.fst eq).symm,
     (congrArg Prod.snd eq).symm, capture, fresh, operation, claimant, descriptor, machine, kind, price⟩
 
@@ -274,30 +232,19 @@ private theorem accepted {grid : PhaseAdvice.Forecast}
     (changed : (Locality.prefer estimate (.compared comparison ⟨grid, prepared⟩ reply.toOption)).result.1 ≠ incumbent) :
     ∃ plan, reply = .ok plan ∧ projected.validate plan = .ok () := by
   have same : comparison.incumbent = incumbent := by
-    unfold PhaseAdvice.prepare at prepared
-    split at prepared <;> cases prepared
-    rfl
+    unfold PhaseAdvice.prepare at prepared; split at prepared <;> cases prepared; rfl
   suffices keep : PhaseAdvice.finish comparison reply.toOption ≠ comparison.incumbent by
     cases reply with
     | error => exact False.elim (keep (PhaseAdvice.finish_none comparison))
     | ok plan =>
       cases valid : projected.validate plan with
-      | error message =>
-        exact False.elim (keep (PhaseAdvice.finish_rejected comparison projected plan message sent valid))
+      | error message => exact False.elim (keep (PhaseAdvice.finish_rejected comparison projected plan message sent valid))
       | ok => exact ⟨plan, rfl, valid⟩
-  intro rejected
-  apply changed
-  unfold Locality.prefer
-  dsimp only
-  have eq : (PhaseAdvice.Advice.compared comparison ⟨grid, prepared⟩ reply.toOption).result.1 =
-      incumbent := by
-    unfold PhaseAdvice.Advice.result
-    split
-    · rfl
-    · exact rejected.trans same
+  intro rejected; apply changed; unfold Locality.prefer; dsimp only
+  have eq : (PhaseAdvice.Advice.compared comparison ⟨grid, prepared⟩ reply.toOption).result.1 = incumbent := by
+    unfold PhaseAdvice.Advice.result; split <;> [rfl; exact rejected.trans same]
   split
-  · rename_i reported
-    exact False.elim ((PhaseAdvice.Advice.changed_iff _).mp reported eq)
+  · rename_i reported; exact False.elim ((PhaseAdvice.Advice.changed_iff _).mp reported eq)
   · exact eq
 
 /-- The checked UTC window encloses the second planner call. The file
@@ -337,48 +284,35 @@ public theorem changed_manifest
     (changed : advice.result.1 ≠ incumbent) :
     ∃ authority, lineage = some authority ∧
       Compared input clock file authority pool planner offers incumbent advice.result.1 s t := by
-  have unavailable : advice ≠ .unavailable := by
-    rintro rfl
-    exact changed PhaseAdvice.Advice.unavailable_plan
+  have unavailable : advice ≠ .unavailable := fun h => changed (h ▸ PhaseAdvice.Advice.unavailable_plan)
   generalize action : refineWithInput input clock file lineage pool planner offers incumbent = io at run
-  unfold refineWithInput at action
-  dsimp only at action
+  unfold refineWithInput at action; dsimp only at action
   split at action
   · subst io; cases (EIO.pure_ok run).1; exact absurd (by simp [PhaseAdvice.Advice.result]) changed
-  split at action
-  swap
-  · subst io; cases (EIO.pure_ok run).1; contradiction
-  rename_i authority
-  subst io
+  split at action; swap; · subst io; cases (EIO.pure_ok run).1; contradiction
+  rename_i authority; subst io
   obtain ⟨_, _, attempted, finished⟩ := EIO.bind_ok run
-  obtain ⟨result, body, done⟩ := RecordingFile.caught attempted finished unavailable
-  cases done
+  obtain ⟨result, body, done⟩ := RecordingFile.caught attempted finished unavailable; cases done
   apply Triple.of_ok body
   set_option experimental.vcgen true in vcgen <;> subst_vars
-  all_goals
-    first
-    | (rename_i hret
-       have ht := hret
+  all_goals first
+    | (rename_i hret; have ht := hret
        change (pure (Except.error (Locality.prefer _ _)) : IO (Except (PhaseAdvice.Advice offers.snapshot incumbent) (PhaseAdvice.Advice offers.snapshot incumbent))) _ = _ at ht
        obtain ⟨rfl, rfl⟩ := EIO.pure_ok ht
-       have hmanifest := ‹read input _ authority pool offers = Except.ok (_, _)›
+       obtain ⟨guard, origin, ready, stop, rows, parsed, snapshot, since, expiry, domain, identity, scope,
+         listed, rfl, earlier, priced⟩ := read_spec ‹read input _ authority pool offers = Except.ok (_, _)›
+       have hfin := ‹(decide (_ ≤ _) && ForecastGuard.accepts _ offers.snapshot.id _) = true›
+       simp only [Bool.and_eq_true, decide_eq_true_eq] at hfin
+       obtain ⟨_, _, same, first, _⟩ := (ForecastGuard.accepts_expiring_iff { guard with originMs := some ready } _ _ _ expiry).mp ‹ForecastGuard.accepts _ offers.snapshot.id _ = true›
+       obtain ⟨_, _, _, _, late⟩ := (ForecastGuard.accepts_expiring_iff { guard with originMs := some ready } _ _ _ expiry).mp hfin.2
+       cases same
        have hbuilt := ‹Locality.forecast _ incumbent = some _›
        have hcomp := ‹PhaseAdvice.prepare offers.snapshot incumbent _ = Except.ok _›
        have hproj := ‹PhaseAdvice.Comparison.projection _ = some _›
-       have hstart := ‹ForecastGuard.accepts _ offers.snapshot.id _ = true›
-       have hfin := ‹(decide (_ ≤ _) && ForecastGuard.accepts _ offers.snapshot.id _) = true›
-       obtain ⟨guard, origin, ready, stop, rows, parsed, snapshot, since, expiry, domain, identity, scope,
-         listed, rfl, earlier, priced⟩ := read_spec hmanifest
-       simp only [Bool.and_eq_true, decide_eq_true_eq] at hfin
-       obtain ⟨_, _, same, first, _⟩ := (ForecastGuard.accepts_expiring_iff { guard with originMs := some ready } _ _ _ expiry).mp hstart
-       obtain ⟨_, _, _, _, late⟩ := (ForecastGuard.accepts_expiring_iff { guard with originMs := some ready } _ _ _ expiry).mp hfin.2
-       cases same
        obtain ⟨plan, rfl, admissible⟩ := accepted hcomp hproj changed
-       obtain ⟨order, hard, cheaper⟩ := Locality.prefer_spec _
-         (.compared _ ⟨_, hcomp⟩ (some plan)) valid
+       obtain ⟨order, hard, cheaper⟩ := Locality.prefer_spec _ (.compared _ ⟨_, hcomp⟩ (some plan)) valid
        obtain ⟨old, new, was, now, less⟩ := cheaper changed
-       obtain ⟨xs, prior, rfl⟩ := Locality.total_sum was
-       obtain ⟨ys, next, rfl⟩ := Locality.total_sum now
+       obtain ⟨xs, prior, rfl⟩ := Locality.total_sum was; obtain ⟨ys, next, rfl⟩ := Locality.total_sum now
        exact ⟨authority, rfl, _, _, rows, guard, origin, ready, _, _, stop, _, _, _, _, plan,
          _, _, _, _, _, by assumption, by assumption, by assumption, parsed, snapshot, since, expiry,
          domain, identity, scope, listed, priced, fun _ => Locality.coverage hbuilt hcomp hproj,
@@ -386,7 +320,6 @@ public theorem changed_manifest
          first, hfin.1, late, admissible, rfl, order, hard, xs, ys, prior, next, less⟩)
     | (have h := ‹(throw PhaseAdvice.Advice.unavailable : ExceptT (PhaseAdvice.Advice offers.snapshot incumbent) IO (PhaseAdvice.Advice offers.snapshot incumbent)) _ = _›
        change (pure (Except.error PhaseAdvice.Advice.unavailable) : IO (Except (PhaseAdvice.Advice offers.snapshot incumbent) (PhaseAdvice.Advice offers.snapshot incumbent))) _ = _ at h
-       cases (EIO.pure_ok h).1
-       exact (unavailable rfl).elim)
+       cases (EIO.pure_ok h).1; exact (unavailable rfl).elim)
 
 end Hydra.Controller.Planning.LocalityFile

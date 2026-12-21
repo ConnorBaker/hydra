@@ -5,7 +5,7 @@ import HydraCompletionSql.PromotionJson
 import HydraSystemLaws.Execution.Promotion.PartitionFence
 import HydraCompletionSQLite.PromotionRoute
 import Lean.Data.Json
-import HydraCompletionSQLiteLaws.PromotionRoute
+import HydraCompletionSQLiteLaws.Store
 
 open Lean (FromJson fromJson? toJson Json)
 open Hydra.Completion.Promotion

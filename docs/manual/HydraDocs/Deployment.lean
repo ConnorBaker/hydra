@@ -5,16 +5,12 @@ import HydraEvaluationLaws.Execution.AuthorityPromotion
 import HydraSystemLaws.Store.MutablePublication
 import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Service
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
-import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch.Progress
 import HydraQueuePostgres.NamedRealizationConsumer.Execution
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraSystemLaws.Execution.DatabaseFailover
-import HydraSystemLaws.Execution.DatabaseFailover.Restart
 import HydraSystemLaws.Execution.Promotion.PartitionFence
 import HydraSystemLaws.Execution.Promotion.SharedWriter
-import HydraSystemLaws.Execution.Promotion.SharedWriter.Supervisor
-import HydraSystemLaws.Execution.Promotion.SharedWriter.Replay
 import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 import HydraCompletionLaws.TerminalHandoff

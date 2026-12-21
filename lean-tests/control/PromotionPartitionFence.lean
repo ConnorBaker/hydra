@@ -1,4 +1,4 @@
-import HydraSystemLaws.Execution.Promotion.SharedWriter.Supervisor
+import HydraSystemLaws.Execution.Promotion.SharedWriter
 import HydraSystemLaws.Execution.Promotion.PartitionFence
 
 open Hydra.Completion.Promotion

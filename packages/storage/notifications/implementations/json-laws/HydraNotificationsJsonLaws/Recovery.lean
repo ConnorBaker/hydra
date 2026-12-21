@@ -4,6 +4,7 @@ public import HydraNotificationsJson.Recovery
 public import Batteries.Data.List.Basic
 public import HydraFoundation.Hex
 public import HydraNotificationsJson.Journal
+public import HydraNotifications.Notifications
 import all HydraNotificationsJson.Journal
 import all HydraNotifications.Notifications
 public import HydraNotificationsLaws.Notifications
@@ -12,14 +13,61 @@ import HydraFoundationProof.WP
 
 namespace Hydra.Controller.Notifications.JournalJson
 
-open Lean (ToJson FromJson)
+open Lean (FromJson ToJson toJson fromJson? Json)
 open Hydra.WP Std.WP Hydra.Semantics
+
+section Journal
+variable {Destination Payload Receipt : Type}
+  [ToJson Destination] [FromJson Destination]
+  [ToJson Payload] [FromJson Payload]
+  [ToJson Receipt] [FromJson Receipt]
+
+private def Uniform {α : Type} (f : IO.Error → IO α) : Prop :=
+  (∃ result, ∀ e, f e = pure result) ∨ (∀ e, f e = throw e)
+
+private theorem throw_bind_io {α β : Type} (e : IO.Error) (f : α → IO β) :
+    (throw e >>= f) = (throw e : IO β) :=
+  funext fun s => (EIO.bind_throw_eq e f s).trans (EIO.throw_eq e s).symm
+
+private theorem Uniform.bind {α β : Type} {f : IO.Error → IO α} {g : IO.Error → α → IO β}
+    (first : Uniform f) (next : ∀ a, Uniform fun e => g e a) :
+    Uniform fun e => f e >>= g e := by
+  rcases first with ⟨a, ok⟩ | error
+  · rcases next a with ⟨b, good⟩ | bad
+    · exact .inl ⟨b, fun e => by simp only [ok, pure_bind]; exact good e⟩
+    · exact .inr fun e => by simp only [ok, pure_bind]; exact bad e
+  · exact .inr fun e => by simp only [error, throw_bind_io]
+
+private theorem fields {α : Type} [FromJson α] [ToJson α] (field : String) :
+    Uniform (α := α) fun e => decode e field := by
+  unfold decode
+  repeat' first | split | exact .inl ⟨_, fun _ => rfl⟩ | exact .inr fun _ => rfl | exact .inr fun _ => throw_bind_io _ _
+
+/-- The raw answer and the field codecs determine one typed observation
+for every adapter, or every adapter raises its own designated error.
+Neither case performs further IO. -/
+public theorem lookup_result (answer : String) :
+    (∃ result : Option (Entry Destination Payload Receipt), ∀ e, lookup e answer = pure result) ∨
+    (∀ e, lookup e answer = (throw e : IO (Option (Entry Destination Payload Receipt)))) := by
+  change Uniform fun e => lookup (Destination := Destination) (Payload := Payload) (Receipt := Receipt) e answer
+  unfold lookup; split
+  · exact .inl ⟨none, fun _ => rfl⟩
+  rcases answer.splitOn ":" with _ | ⟨d, _ | ⟨p, _ | ⟨r, _ | _⟩⟩⟩ <;> try exact .inr fun _ => rfl
+  dsimp only; split
+  · exact Uniform.bind (.inl ⟨none, fun _ => rfl⟩) fun _ =>
+      Uniform.bind (fields d) fun _ => Uniform.bind (fields p) fun _ => .inl ⟨_, fun _ => rfl⟩
+  · refine Uniform.bind ?_ fun _ =>
+      Uniform.bind (fields d) fun _ => Uniform.bind (fields p) fun _ => .inl ⟨_, fun _ => rfl⟩
+    rcases fields (α := Receipt) r with ⟨receipt, ok⟩ | bad
+    · exact .inl ⟨some receipt, fun e => by simp only [ok, map_pure]⟩
+    · exact .inr fun e => by simp only [bad, map_eq_pure_bind, throw_bind_io]
+
+end Journal
 
 variable {I D P R : Type}
   [ToJson I] [FromJson I] [ToJson D] [FromJson D]
   [ToJson P] [FromJson P] [ToJson R] [FromJson R]
-
-variable {raw : Raw} {state : State I D P R}
+  {raw : Raw} {state : State I D P R}
 
 section
 set_option experimental.vcgen true
@@ -28,14 +76,12 @@ set_option experimental.vcgen true
 public theorem Canonical.injective {α : Type} [ToJson α] [FromJson α] (h : Canonical α) :
     Function.Injective (encode (α := α)) := by
   intro a b eq
-  have same : (pure a : IO α) = pure b := by
-    rw [← h a (.userError ""), ← h b (.userError ""), eq]
+  have same : (pure a : IO α) = pure b := by rw [← h a (.userError ""), ← h b (.userError ""), eq]
   obtain ⟨w⟩ := (inferInstance : Nonempty World)
   have ok := congrFun same w
   have ha : (pure a : IO α) w = .ok a w := by apply Triple.ok_of; vcgen
   have hb : (pure b : IO α) w = .ok b w := by apply Triple.ok_of; vcgen
-  rw [ha, hb] at ok
-  exact (EST.Out.ok.inj ok).1
+  rw [ha, hb] at ok; exact (EST.Out.ok.inj ok).1
 
 end
 
@@ -44,34 +90,26 @@ public theorem encodeScope_injective
     (hex : ∀ s : String, Hex.decode (Hex.encode s.toUTF8) = some s.toUTF8) :
     Function.Injective encodeScope := by
   intro a b eq
-  have bytes := congrArg Hex.decode eq
-  unfold encodeScope at bytes
-  rw [hex, hex] at bytes
+  have bytes := congrArg Hex.decode eq; unfold encodeScope at bytes; rw [hex, hex] at bytes
   exact String.toByteArray_inj.mp (Option.some.inj bytes)
 
 private theorem binding_injective (dest : Canonical D) (payload : Canonical P) :
     Function.Injective (encodeBinding (D := D) (P := P)) := by
-  rintro ⟨d, p⟩ ⟨d', p'⟩ eq
-  obtain ⟨hd, hp⟩ := Binding.mk.inj eq
+  rintro ⟨d, p⟩ ⟨d', p'⟩ eq; obtain ⟨hd, hp⟩ := Binding.mk.inj eq
   exact (Binding.mk.injEq ..).mpr ⟨dest.injective hd, payload.injective hp⟩
 
 omit [FromJson I] in
-
 /-- Reopening the same raw history with unchanged codecs fixes every entry. -/
 public theorem Represents.unique (rep : Represents raw state) {other : State I D P R}
     (rep' : Represents raw other) (dest : Canonical D) (payload : Canonical P)
     (receipt : Canonical R) : state = other := by
   funext id
-  have eq := (rep.atKey id).symm.trans (rep'.atKey id)
   have inj : Function.Injective (encodeEntry (D := D) (P := P) (R := R)) := by
-    rintro ⟨b, r⟩ ⟨b', r'⟩ same
-    obtain ⟨hb, hr⟩ := TwoStageLedger.Keyed.Entry.mk.inj same
-    exact (TwoStageLedger.Keyed.Entry.mk.injEq ..).mpr
-      ⟨binding_injective dest payload hb, Option.map_injective receipt.injective hr⟩
-  exact Option.map_injective inj eq
+    rintro ⟨b, r⟩ ⟨b', r'⟩ same; obtain ⟨hb, hr⟩ := TwoStageLedger.Keyed.Entry.mk.inj same
+    exact (TwoStageLedger.Keyed.Entry.mk.injEq ..).mpr ⟨binding_injective dest payload hb, Option.map_injective receipt.injective hr⟩
+  exact Option.map_injective inj ((rep.atKey id).symm.trans (rep'.atKey id))
 
 omit [FromJson I] in
-
 /-- The shared lookup decoder returns the original entry including its receipt. -/
 public theorem Represents.lookup (rep : Represents raw state)
     (dest : Canonical D) (payload : Canonical P) (receipt : Canonical R)
@@ -80,47 +118,40 @@ public theorem Represents.lookup (rep : Represents raw state)
     JournalJson.lookup invalid answer = pure (state id) := by
   rw [rep.atKey] at frame
   cases found : state id with
-  | none =>
-    simp only [found, Option.map_none, LookupAnswer] at frame
-    simp only [JournalJson.lookup, frame, beq_self_eq_true, ↓reduceIte]
+  | none => simp only [found, Option.map_none, LookupAnswer] at frame; simp [JournalJson.lookup, frame]
   | some entry =>
     obtain ⟨b, r⟩ := entry
     simp only [found, Option.map_some, LookupAnswer, encodeEntry, encodeBinding] at frame
     obtain ⟨present, fields, marker⟩ := frame
     simp only [JournalJson.lookup, beq_iff_eq, present, ↓reduceIte, fields]
     cases r with
-    | none =>
-      simp only [Option.map_none, Option.getD_none, ↓reduceIte,
-        dest b.destination invalid, payload b.payload invalid, pure_bind]
-    | some r =>
-      have ne := marker (encode r) rfl
-      simp only [Option.map_some, Option.getD_some, ne, ↓reduceIte,
-        dest b.destination invalid, payload b.payload invalid, receipt r invalid,
-        map_pure, pure_bind]
+    | none => simp [dest b.destination invalid, payload b.payload invalid]
+    | some r => simp [marker (encode r) rfl, dest b.destination invalid, payload b.payload invalid, receipt r invalid]
 
 section Writes
 
 variable [DecidableEq I]
 omit [FromJson D] [FromJson P] [FromJson R] in
-
 private theorem Represents.update (rep : Represents raw state) (key : Canonical I)
     (id : I) (entry : Entry D P R) :
     Represents (Function.update raw (encode id) (some (encodeEntry entry)))
       (Function.update state id (some entry)) where
   atKey other := by
     by_cases eq : other = id
-    · subst other
-      simp
+    · subst other; simp
     · rw [Function.update_of_ne eq, Function.update_of_ne (key.injective.ne eq), rep.atKey]
   covered other e found := by
     by_cases eq : other = encode id
     · exact ⟨id, eq.symm⟩
-    rw [Function.update_of_ne eq] at found
-    exact rep.covered _ _ found
+    · rw [Function.update_of_ne eq] at found; exact rep.covered _ _ found
+
+private theorem updateEntry_eq_update {α β γ : Type} [DecidableEq α]
+    (f : TwoStageLedger.Keyed.State α β γ) (k : α) (v : Option (TwoStageLedger.Keyed.Entry β γ)) :
+    TwoStageLedger.Keyed.updateEntry f k v = Function.update f k v := by
+  funext x; by_cases hx : x = k <;> simp [TwoStageLedger.Keyed.updateEntry, Function.update, hx]
 
 variable [DecidableEq D] [DecidableEq P]
 omit [FromJson R] in
-
 /-- Comparing encoded bindings yields the same insert, replay or conflict. -/
 public theorem Represents.record (rep : Represents raw state)
     (key : Canonical I) (dest : Canonical D) (payload : Canonical P)
@@ -131,18 +162,10 @@ public theorem Represents.record (rep : Represents raw state)
   simp only [TwoStageLedger.Keyed.State.record, encodeRow, rep.atKey]
   cases state row.id with
   | none =>
-    simp only [Option.map_none]
-    have hup : TwoStageLedger.Keyed.updateEntry raw (encode row.id) (some ⟨encodeBinding row.binding, none⟩) =
-        Function.update raw (encode row.id) (some (encodeEntry (R := R) ⟨row.binding, none⟩)) := by
-      funext k; by_cases hk : k = encode row.id <;> simp [TwoStageLedger.Keyed.updateEntry, Function.update, hk, encodeEntry]
-    have hup2 : TwoStageLedger.Keyed.updateEntry state row.id (some ⟨row.binding, none⟩) =
-        Function.update state row.id (some ⟨row.binding, none⟩) := by
-      funext k; by_cases hk : k = row.id <;> simp [TwoStageLedger.Keyed.updateEntry, Function.update, hk]
-    rw [hup, hup2]
-    exact ⟨trivial, rep.update key row.id ⟨row.binding, none⟩⟩
+    simp only [Option.map_none, updateEntry_eq_update]
+    exact ⟨trivial, by simpa [encodeEntry] using rep.update key row.id ⟨row.binding, none⟩⟩
   | some entry =>
-    simp only [Option.map_some, encodeEntry, (binding_injective dest payload).eq_iff]
-    exact ⟨trivial, rep⟩
+    simp only [Option.map_some, encodeEntry, (binding_injective dest payload).eq_iff]; exact ⟨trivial, rep⟩
 
 variable [DecidableEq R]
 
@@ -161,21 +184,12 @@ public theorem Represents.acknowledge (rep : Represents raw state)
   | some entry =>
     obtain ⟨b, r⟩ := entry
     simp only [Option.map_some, encodeEntry, ne_eq, (binding_injective dest payload).eq_iff]
-    split
-    · exact ⟨rfl, rep⟩
+    split; · exact ⟨rfl, rep⟩
     cases r with
     | none =>
-      have hup : TwoStageLedger.Keyed.updateEntry raw (encode row.id) (some ⟨encodeBinding b, some (encode receipt)⟩) =
-          Function.update raw (encode row.id) (some (encodeEntry ⟨b, some receipt⟩)) := by
-        funext k; by_cases hk : k = encode row.id <;> simp [TwoStageLedger.Keyed.updateEntry, Function.update, hk, encodeEntry]
-      have hup2 : TwoStageLedger.Keyed.updateEntry state row.id (some ⟨b, some receipt⟩) =
-          Function.update state row.id (some ⟨b, some receipt⟩) := by
-        funext k; by_cases hk : k = row.id <;> simp [TwoStageLedger.Keyed.updateEntry, Function.update, hk]
-      rw [hup, hup2]
-      exact ⟨rfl, rep.update key row.id ⟨b, some receipt⟩⟩
-    | some prior =>
-      simp only [Option.map_some, evidence.injective.eq_iff]
-      exact ⟨trivial, rep⟩
+      simp only [updateEntry_eq_update]
+      exact ⟨rfl, by simpa [encodeEntry] using rep.update key row.id ⟨b, some receipt⟩⟩
+    | some prior => simp only [Option.map_some, evidence.injective.eq_iff]; exact ⟨trivial, rep⟩
 
 end Writes
 
@@ -190,7 +204,6 @@ private theorem Represents.pending_row (rep : Represents raw state) (r : RawRow)
   exact ⟨⟨id, e.binding⟩, (Occurrence.mk.injEq ..).mpr ⟨eq, (TwoStageLedger.Keyed.Entry.mk.inj he).1⟩⟩
 
 omit [FromJson R] in
-
 private theorem Represents.decode_lines (rep : Represents raw state)
     (key : Canonical I) (dest : Canonical D) (payload : Canonical P)
     (invalid : IO.Error) {separator : String}
@@ -208,15 +221,13 @@ private theorem Represents.decode_lines (rep : Represents raw state)
   | @cons r line rs ls frame _ ih =>
     obtain ⟨row, rfl⟩ := rep.pending_row r (sound r (by simp))
     obtain ⟨tail, mapped, decoded⟩ := ih fun x hx => sound x (List.mem_cons_of_mem _ hx)
-    refine ⟨row :: tail, by rw [List.map_cons, mapped], ?_⟩
-    intro acc
+    refine ⟨row :: tail, by rw [List.map_cons, mapped], fun acc => ?_⟩
     rw [List.mapM.loop]
-    simp only [decoded, List.reverse_cons, List.append_assoc, List.singleton_append]
-    simp only [frame, encodeRow, encodeBinding, key row.id invalid,
+    simp only [decoded, List.reverse_cons, List.append_assoc, List.singleton_append,
+      frame, encodeRow, encodeBinding, key row.id invalid,
       dest row.binding.destination invalid, payload row.binding.payload invalid, pure_bind]
 
 omit [FromJson R] in
-
 /-- Decoding preserves the order supplied by the query along with exact
 membership and key uniqueness. No particular database ordering is assumed. -/
 public theorem Represents.pending_ordered (rep : Represents raw state)
@@ -232,33 +243,23 @@ public theorem Represents.pending_ordered (rep : Represents raw state)
       JournalJson.pending invalid separator answer = pure typed ∧
       (∀ r, r ∈ typed ↔ (r.id, r.binding) ∈ (TwoStageLedger.Keyed.State.journal state).pending) ∧
       (typed.map Occurrence.id).Nodup ∧ typed.map encodeRow = rows := by
-  obtain ⟨typed, mapped, decoded⟩ := rep.decode_lines key dest payload invalid
-    (fun r => (complete r).mp) fields
-  refine ⟨typed, ?_, ?_, ?_, mapped⟩
-  · simp only [JournalJson.pending, header, beq_self_eq_true, ↓reduceIte]
-    exact decoded []
-  · intro row
-    have inj : Function.Injective (encodeRow (I := I) (D := D) (P := P)) := by
-      intro r r' eq
+  obtain ⟨typed, mapped, decoded⟩ := rep.decode_lines key dest payload invalid (fun r => (complete r).mp) fields
+  refine ⟨typed, by simp only [JournalJson.pending, header, beq_self_eq_true, ↓reduceIte]; exact decoded [],
+    fun row => ?_, ?_, mapped⟩
+  · have inj : Function.Injective (encodeRow (I := I) (D := D) (P := P)) := fun r r' eq => by
       obtain ⟨a, b⟩ := Occurrence.mk.inj eq
       exact (Occurrence.mk.injEq ..).mpr ⟨key.injective a, binding_injective dest payload b⟩
-    have mem : encodeRow row ∈ typed.map encodeRow ↔ row ∈ typed := by
-      simp [List.mem_map, inj.eq_iff]
-    rw [← mem, mapped, complete, TwoStageLedger.Keyed.State.mem_pending_iff,
-      TwoStageLedger.Keyed.State.mem_pending_iff]
+    have mem : encodeRow row ∈ typed.map encodeRow ↔ row ∈ typed := by simp [List.mem_map, inj.eq_iff]
+    rw [← mem, mapped, complete, TwoStageLedger.Keyed.State.mem_pending_iff, TwoStageLedger.Keyed.State.mem_pending_iff]
     simp only [encodeRow, rep.atKey]
     cases state row.id with
     | none => simp
-    | some entry =>
-      obtain ⟨b, r⟩ := entry
-      cases r <;> simp [encodeEntry, (binding_injective dest payload).eq_iff]
+    | some entry => obtain ⟨b, r⟩ := entry; cases r <;> simp [encodeEntry, (binding_injective dest payload).eq_iff]
   · rw [← mapped, List.map_map, List.nodup_iff_pairwise_ne, List.pairwise_map] at once
     rw [List.nodup_iff_pairwise_ne, List.pairwise_map]
-    apply List.Pairwise.imp _ once
-    exact fun ne eq => ne (congrArg encode eq)
+    exact List.Pairwise.imp (fun ne eq => ne (congrArg encode eq)) once
 
 omit [FromJson R] in
-
 /-- Recover the complete, duplicate-free inventory required by a sweep. -/
 public theorem Represents.pending (rep : Represents raw state)
     (key : Canonical I) (dest : Canonical D) (payload : Canonical P)
@@ -269,10 +270,8 @@ public theorem Represents.pending (rep : Represents raw state)
       (∀ r, r ∈ rows ↔ (r.id, r.binding) ∈ (TwoStageLedger.Keyed.State.journal state).pending) ∧
       (rows.map Occurrence.id).Nodup := by
   obtain ⟨rows, _, complete, once, header, fields⟩ := frame.snapshot
-  have complete' : ∀ r : RawRow, r ∈ rows ↔ (r.id, r.binding) ∈ (TwoStageLedger.Keyed.State.journal raw).pending :=
-    fun r => (complete r).trans (TwoStageLedger.Keyed.State.mem_pending_iff raw r.id r.binding).symm
-  obtain ⟨typed, decoded, exactRows, distinct, _⟩ :=
-    rep.pending_ordered key dest payload invalid complete' once header fields
+  obtain ⟨typed, decoded, exactRows, distinct, _⟩ := rep.pending_ordered key dest payload invalid
+    (fun r => (complete r).trans (TwoStageLedger.Keyed.State.mem_pending_iff raw r.id r.binding).symm) once header fields
   exact ⟨typed, decoded, exactRows, distinct⟩
 
 /-- Filtering and projection of the scan preserve key uniqueness and
@@ -282,20 +281,16 @@ public theorem selected_inventory {entries : Entries}
     (unique : (entries.map Prod.fst).Nodup) :
     (∀ r, r ∈ selected entries ↔ (r.id, r.binding) ∈ (TwoStageLedger.Keyed.State.journal raw).pending) ∧
     ((selected entries).map Occurrence.id).Nodup := by
-  constructor
-  · rintro ⟨k, b⟩
-    rw [TwoStageLedger.Keyed.State.mem_pending_iff, selected, List.mem_map]
+  refine ⟨fun ⟨k, b⟩ => ?_, ?_⟩
+  · rw [TwoStageLedger.Keyed.State.mem_pending_iff, selected, List.mem_map]
     constructor
     · rintro ⟨⟨id, ⟨binding, receipt⟩⟩, good, eq⟩
       obtain ⟨hit, null⟩ := List.mem_filter.mp good
-      cases eq
-      cases receipt
+      cases eq; cases receipt
       · exact (scan _ _).mp hit
       · contradiction
-    · intro hit
-      exact ⟨(k, ⟨b, none⟩), List.mem_filter.mpr ⟨(scan _ _).mpr hit, rfl⟩, rfl⟩
-  · rw [selected, List.map_map]
-    exact unique.sublist (List.filter_sublist.map Prod.fst)
+    · exact fun hit => ⟨(k, ⟨b, none⟩), List.mem_filter.mpr ⟨(scan _ _).mpr hit, rfl⟩, rfl⟩
+  · rw [selected, List.map_map]; exact unique.sublist (List.filter_sublist.map Prod.fst)
 
 /-- Applying the null filter to a primary-key scan and faithfully framing
 its projected rows supplies the raw inventory needed by the decoder. -/
@@ -306,9 +301,9 @@ public theorem PendingAnswer.of_table {entries : Entries} {lines : List String}
     (count : answer.splitOn "\n" = toString lines.length :: lines)
     (fields : List.Forall₂ (fun r (line : String) => line.splitOn separator =
       [r.id, r.binding.destination, r.binding.payload]) (selected entries) lines) :
-    PendingAnswer raw separator answer := by
-  obtain ⟨all, once⟩ := selected_inventory scan unique
-  exact ⟨_, lines, fun r => (all r).trans (TwoStageLedger.Keyed.State.mem_pending_iff raw r.id r.binding),
+    PendingAnswer raw separator answer :=
+  let ⟨all, once⟩ := selected_inventory scan unique
+  ⟨_, lines, fun r => (all r).trans (TwoStageLedger.Keyed.State.mem_pending_iff raw r.id r.binding),
     once, count, fields⟩
 
 /-- The composite primary key supplies unique IDs after restricting to one
@@ -319,18 +314,13 @@ public theorem scopedEntries_scan {rows : TableRows} {table : String → Raw}
     (unique : (rows.map Prod.fst).Nodup) :
     (∀ k e, (k, e) ∈ scopedEntries rows scope ↔ table (encodeScope scope) k = some e) ∧
     ((scopedEntries rows scope).map Prod.fst).Nodup := by
-  constructor
-  · intro k e
-    simp [scopedEntries, scan]
-  · let keep := fun p : (String × String) × Entry String String String =>
-      p.1.1 == encodeScope scope
-    have keys := unique.sublist ((List.filter_sublist (p := keep)).map Prod.fst)
-    rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at keys
-    rw [scopedEntries, List.map_map, List.nodup_iff_pairwise_ne, List.pairwise_map]
-    apply List.Pairwise.imp_of_mem _ keys
-    intro a b ha hb ne eq
-    have sa := beq_iff_eq.mp (List.mem_filter.mp ha).2
-    have sb := beq_iff_eq.mp (List.mem_filter.mp hb).2
-    exact ne (Prod.ext (sa.trans sb.symm) eq)
+  refine ⟨fun k e => by simp [scopedEntries, scan], ?_⟩
+  have keys := unique.sublist ((List.filter_sublist (p := fun p : (String × String) × Entry String String String =>
+    p.1.1 == encodeScope scope)).map Prod.fst)
+  rw [List.nodup_iff_pairwise_ne, List.pairwise_map] at keys
+  rw [scopedEntries, List.map_map, List.nodup_iff_pairwise_ne, List.pairwise_map]
+  apply List.Pairwise.imp_of_mem _ keys
+  intro a b ha hb ne eq
+  exact ne (Prod.ext ((beq_iff_eq.mp (List.mem_filter.mp ha).2).trans (beq_iff_eq.mp (List.mem_filter.mp hb).2).symm) eq)
 
 end Hydra.Controller.Notifications.JournalJson

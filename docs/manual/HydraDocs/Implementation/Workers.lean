@@ -183,13 +183,13 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueueLaws.WorkerDispatch.GrantStart
 import HydraQueueRpcLaws.WorkerDispatch.GrpcHistory
 import HydraQueueRpcLaws.WorkerDispatch.Retirement
-import HydraSystemLaws.Queue.NamedRealizationConsumer.TerminalRetirement
+import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
 import HydraWorkerLaws.WorkerDispatch.Interval
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.WorkerDispatch.Observation
 import HydraPlacementRpc.Grpc
 import HydraPlacementLaws.Visits
-import HydraSystemLaws.Placement.Pause.Watchdog
+import HydraSystemLaws.Placement.Pause
 import HydraStore.DerivationReplica
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
 import HydraWorkerRpcLaws.Grpc.Revoke
@@ -197,7 +197,6 @@ import HydraWorkerRpcLaws.Grpc.Routes
 import HydraPlacementLaws.Contention
 import HydraQueueNixLaws.DurableQueue.RealizationEligibility
 import HydraSystemLaws.Queue.DurableQueue.EligibilityLaunch
-import HydraSystemLaws.Queue.NamedRealizationConsumer.Start
 import HydraQueueSQLiteLaws.DurableQueue.RegistrationService
 import HydraQueueSQLiteLaws.DurableQueue.RegistrationService.Retry
 import HydraQueueLaws.DurableQueue.ReportAssociation

@@ -7,7 +7,7 @@ import all HydraElasticityPostgres.Managed
 import all HydraElasticityPostgres.WarmPool
 import HydraFoundationProof.WP
 import all HydraElasticityPostgres.Managed.Registration
-public import HydraDirectoryPostgresLaws.ExecutorDirectory.Refresh
+public import HydraDirectoryPostgresLaws.ExecutorDirectory.Registration
 
 namespace Hydra.Controller.WarmPool.Postgres.Managed
 

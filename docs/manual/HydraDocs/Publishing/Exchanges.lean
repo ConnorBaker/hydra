@@ -46,7 +46,7 @@ import HydraWorkerSession.Protocol.WorkerControl.Exchange
 import HydraWorkerSession.Protocol.WorkerControl.Joint
 import HydraWorkerSession.Protocol.WorkerControl.Scoped
 import VersoBlueprint.PreviewManifest
-import HydraDirectoryLaws.Protocol.ExecutorRegistration
+import HydraDirectoryLaws.ExecutorDirectory
 import HydraElasticityLaws.Protocol.WarmPool
 
 namespace HydraDocs.Publishing.Exchanges

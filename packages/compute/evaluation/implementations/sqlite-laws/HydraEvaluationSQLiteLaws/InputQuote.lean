@@ -41,36 +41,26 @@ public theorem measure_trace {sqlite journal : System.FilePath} {id : JournalAut
       Clock d q.finishedMs t := by
   unfold measure at ok
   generalize hp : profiles.filter (·.key == key) = ps at ok
-  rcases ps with ⟨_ | ⟨profile, _ | ⟨p, ps⟩⟩⟩
-  · exact absurd ok returns_throw
-  case cons.cons => exact absurd ok returns_throw
+  rcases ps with ⟨_ | ⟨profile, _ | ⟨p, ps⟩⟩⟩ <;> try exact absurd ok returns_throw
   generalize hr : routes.filter (·.profile == key) = rs at ok
-  rcases rs with ⟨_ | ⟨route, _ | ⟨r, rs⟩⟩⟩
-  · exact absurd ok returns_throw
-  case cons.cons => exact absurd ok returns_throw
+  rcases rs with ⟨_ | ⟨route, _ | ⟨r, rs⟩⟩⟩ <;> try exact absurd ok returns_throw
   obtain ⟨⟨alt, binding⟩, _, launched, ok⟩ := returns_bind ok
-  change Returns (IO.ofExcept (profile.launchBinding executable)) _ _ _ at launched
-  obtain ⟨launch, rfl⟩ := returns_ofExcept launched
-  dsimp only at ok
-  split at ok
+  obtain ⟨launch, rfl⟩ := returns_ofExcept (by exact launched : Returns (IO.ofExcept _) _ _ _)
+  dsimp only at ok; split at ok
   case h_2 => exact absurd ok returns_throw
   rename_i text utf
   obtain ⟨started, a, start, ok⟩ := returns_bind ok
   obtain ⟨⟨⟩, b, first, ok⟩ := returns_bind ok
-  obtain ⟨value, c, estimated, ok⟩ := returns_bind ok
-  obtain _ | bytes := value
+  obtain ⟨_ | bytes, c, estimated, ok⟩ := returns_bind ok
   · exact absurd ok returns_throw
   obtain ⟨⟨⟩, d, second, ok⟩ := returns_bind ok
   obtain ⟨finished, _, finish, ok⟩ := returns_bind ok
   split at ok
-  · rename_i ordered
-    obtain ⟨rfl, rfl⟩ := returns_pure ok
-    change Returns (profile.estimateInput executable binding route) _ _ _ at estimated
-    obtain ⟨_, artifact, launch', input, stage, measured⟩ :=
-      Profiles.Profile.estimateInput_binding estimated
+  · rename_i ordered; obtain ⟨rfl, rfl⟩ := returns_pure ok
+    obtain ⟨_, artifact, launch', input, stage, measured⟩ := Profiles.Profile.estimateInput_binding
+      (by exact estimated : Returns (profile.estimateInput executable binding route) _ _ _)
     exact ⟨profile, route, _, binding, artifact, a, b, c, d, rfl, rfl, rfl, rfl, launch',
       utf, input, stage, ordered, start, first, measured, second, finish⟩
-  · obtain ⟨_, _, thrown, _⟩ := returns_bind ok
-    exact absurd thrown returns_throw
+  · obtain ⟨_, _, thrown, _⟩ := returns_bind ok; exact absurd thrown returns_throw
 
 end Hydra.Evaluator.InputQuote

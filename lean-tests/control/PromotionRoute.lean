@@ -2,9 +2,9 @@ import HydraCompletionSql.PromotionJson
 import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
-import HydraSystemLaws.Execution.Promotion.SharedWriter.Supervisor
+import HydraSystemLaws.Execution.Promotion.SharedWriter
 import HydraCompletionPostgresLaws.PromotionRoute
-import HydraCompletionSQLiteLaws.PromotionRoute
+import HydraCompletionSQLiteLaws.Store
 
 open Hydra.Completion.Promotion
 open Hydra.Completion.PromotionRoute (State Store View)

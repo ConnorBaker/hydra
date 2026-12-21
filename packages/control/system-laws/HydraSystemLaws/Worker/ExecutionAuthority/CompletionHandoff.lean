@@ -54,16 +54,17 @@ public theorem served_after_handoff
   rw [recorded] at suffix
   obtain ⟨a, b, c⟩ := confirmed (h := h) pending
     (State.steps_of_prefix valid previous ((List.prefix_append _ _).trans next)) positive suffix
-  have le := (AuthorityPromotion.State.preserves_of_steps (State.refines
-    ((protectedByCut.head (.append writer e₂ [entry] admitted)).trans after))).1
-  have prior := (AuthorityPromotion.State.preserves_of_steps (State.refines before)).1
-  change first.authority.writer.epoch ≤ _ at prior
-  have start : e₁ ≤ e₂ := allowed.1.2 ▸ admitted.2 ▸ prior
-  have finish : e₂ ≤ e₃ := admitted.2 ▸ observed.1.2 ▸ le
+  have start : e₁ ≤ e₂ := by
+    have := (AuthorityPromotion.State.preserves_of_steps (State.refines before)).1
+    exact allowed.1.2 ▸ admitted.2 ▸ this
+  have finish : e₂ ≤ e₃ := by
+    have := (AuthorityPromotion.State.preserves_of_steps (State.refines
+      ((protectedByCut.head (.append writer e₂ [entry] admitted)).trans after))).1
+    exact admitted.2 ▸ observed.1.2 ▸ this
   exact ⟨a, b, c, start, finish,
-    fun lt stale => (Nat.ne_of_lt lt) (stale.2.trans admitted.2.symm),
-    fun lt stale => (Nat.ne_of_lt lt) (stale.2.trans observed.1.2.symm),
-    fun lt stale => (Nat.ne_of_lt lt) (stale.2.trans observed.1.2.symm)⟩
+    fun lt stale => Nat.ne_of_lt lt (stale.2.trans admitted.2.symm),
+    fun lt stale => Nat.ne_of_lt lt (stale.2.trans observed.1.2.symm),
+    fun lt stale => Nat.ne_of_lt lt (stale.2.trans observed.1.2.symm)⟩
 
 /-- One entry beyond a pending checkpoint commits locally. If no reply
 protected that entry, a legal handoff can omit it and still serve pending.
@@ -85,11 +86,9 @@ public theorem uncovered_resolution (bytes : ByteArray) :
       reader.CanAuthorize 2 [] ∧ (view []).read key = .pending ∧ ¬ reader.CanUse 1 := by
   intro key initial pending result view writer committed reader
   have admitted : writer.CanUse 1 := ⟨by decide, rfl⟩
-  have cut : committed.authority.CanServe 1 [] := ⟨rfl, List.prefix_rfl, List.nil_prefix⟩
-  refine ⟨⟨admitted, rfl, List.prefix_rfl, List.prefix_rfl⟩, rfl, .append writer 1 [()] admitted, rfl, rfl, ?_,
-    ⟨⟨by decide, rfl⟩, rfl, List.prefix_rfl, List.prefix_rfl⟩, rfl, fun use => ?_⟩
-  · exact (.single (.close committed rfl [] cut) : Relation.ReflTransGen State.Step _ _).tail
-      (.publish _ rfl ⟨2, []⟩ ⟨(by decide : 1 < 2), List.prefix_rfl⟩)
-  · exact (by decide : (1 : Nat) ≠ 2) use.2
+  refine ⟨⟨admitted, rfl, List.prefix_rfl, List.prefix_rfl⟩, rfl, .append writer 1 [()] admitted, rfl, rfl,
+    .tail (.single (.close committed rfl [] ⟨rfl, List.prefix_rfl, List.nil_prefix⟩))
+      (.publish _ rfl ⟨2, []⟩ ⟨by decide, List.prefix_rfl⟩),
+    ⟨⟨by decide, rfl⟩, rfl, List.prefix_rfl, List.prefix_rfl⟩, rfl, fun use => (by decide : (1 : Nat) ≠ 2) use.2⟩
 
 end Hydra.Agent.ExecutionAuthority.CompletionHistory

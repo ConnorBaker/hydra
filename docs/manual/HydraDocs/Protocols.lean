@@ -14,7 +14,7 @@ import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.CompletionRecovery
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Unavailable
 import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.Visit
-import HydraNotificationsLaws.Notifications.Subscribers.Recovery
+import HydraNotificationsLaws.Notifications.Subscribers
 import HydraRegistryLaws.ReconciliationTrace
 import HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import HydraQueueLaws.Registry.ReportMaterialization.Runtime
@@ -106,7 +106,7 @@ import HydraSessions.AuthorityCall.Reply
 import HydraEvaluationLaws.Protocol.EvaluationStartEdit
 import VersoBlueprint
 import VersoManual
-import HydraDirectoryLaws.Protocol.ExecutorRegistration
+import HydraDirectoryLaws.ExecutorDirectory
 
 open Verso.Genre Manual
 open Informal

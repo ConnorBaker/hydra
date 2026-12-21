@@ -1,4 +1,4 @@
-import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Telemetry.Usage
+import HydraEvaluationLinuxLaws.Runtime.ManagedIets.Telemetry.Report
 
 /-! Audit one still-streaming evaluation using the observer's retained
 files and the guest's independent reads around each sampler call. -/

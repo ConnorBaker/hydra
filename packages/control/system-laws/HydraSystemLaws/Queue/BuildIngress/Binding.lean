@@ -16,20 +16,15 @@ public import HydraRegistryLaws.Protocol.ReportMaterialization
 public import HydraWorker.ExecutionAuthority.CompletionHistory
 import all HydraAuthorityLaws.Execution.SuccessfulDispatch
 import all HydraCompletionApi.AuthorizedCompletion
-import all HydraCompletionApi.Completion
-import all HydraCompletionApi.EvidencedCompletion
 import all HydraCompletionApi.GrantRecovery
-import all HydraCompletionSQLite.History
 import all HydraCompletionSQLite.ResourceReserved
 import all HydraQueue.BuildIngress
-import all HydraQueue.DurableQueue.Capacity.Placements
 import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueueRpcLaws.BuildIngress
 import all HydraQueueSQLite.BuildIngress
 import all HydraQueueSQLite.BuildIngress.Read
 import all HydraRegistryLaws.Protocol.ReportMaterialization
-import all HydraRegistrySQLite.RealizationRegistration
 import all HydraSqlApi.Batch
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraWorkerLaws.WorkerDispatch.RecoveredReport
@@ -63,12 +58,9 @@ private def Configured (config : Json) (scope : Scope) (service : Service)
 
 private theorem selected (configured : SQLite.openService config u = .ok (scope, service) v) :
     ∃ db targets, Configured config scope service db targets := by
-  unfold SQLite.openService at configured
-  apply Triple.of_ok configured
+  unfold SQLite.openService at configured; apply Triple.of_ok configured
   set_option experimental.vcgen true in vcgen
-  rename_i hpair _
-  rcases Prod.mk.inj hpair with ⟨hscope, rfl⟩
-  exact ⟨_, _, hscope, rfl, by assumption⟩
+  rename_i hpair _; rcases Prod.mk.inj hpair with ⟨hscope, rfl⟩; exact ⟨_, _, hscope, rfl, by assumption⟩
 
 /-- A local realization with a canonically represented SHA-256 manifest. -/
 public def LocalBuild (build : Build) : Prop :=
@@ -77,8 +69,7 @@ public def LocalBuild (build : Build) : Prop :=
 
 private theorem local_target {target : SQLite.Target} {limits bytes}
     (checked : SQLite.evidence limits target = .ok bytes) : LocalBuild target.build := by
-  unfold SQLite.evidence at checked
-  dsimp only at checked
+  unfold SQLite.evidence at checked; dsimp only at checked
   cases parsed : Sql.decodeBlob target.build.inputManifestSha256 <;> rw [parsed] at checked
   · cases checked
   · simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at checked
@@ -92,9 +83,8 @@ private def Stored (db : SQLite.Backend) (build : Build) (json : Json)
     SQLite.evidence db.limits target = .ok bytes ∧
     ∃ text, String.fromUTF8? bytes = some text ∧ Json.parse text = .ok json
 
-private theorem stored_lookup {db : SQLite.Backend} {id : Identity} {build : Build} {key json}
-    (read : SQLite.lookup db id a = .ok (some (build, key, json)) b) :
-    ∃ bytes, Stored db build json bytes := by
+private theorem stored_lookup {build : Build} {key json}
+    (read : SQLite.lookup db id a = .ok (some (build, key, json)) b) : ∃ bytes, Stored db build json bytes := by
   delta SQLite.lookup at read
   split at read; case isFalse => exact (EIO.throw_bind_ok_absurd read).elim
   obtain ⟨_, _, _, read⟩ := EIO.bind_ok read; dsimp only at read
@@ -107,14 +97,12 @@ private theorem stored_lookup {db : SQLite.Backend} {id : Identity} {build : Bui
   split at read; case isFalse => exact (EIO.throw_bind_ok_absurd read).elim
   generalize utf : String.fromUTF8? intent.evidence = text at read
   cases text; · exact (EIO.throw_ok_absurd read).elim
-  obtain ⟨_, _, jsonRead, read⟩ := EIO.bind_ok read
-  obtain ⟨target, _, parsed, read⟩ := EIO.bind_ok read
+  obtain ⟨_, _, jsonRead, read⟩ := EIO.bind_ok read; obtain ⟨target, _, parsed, read⟩ := EIO.bind_ok read
   obtain ⟨bytes, _, evidence, read⟩ := EIO.bind_ok read
   split at read; case isFalse => exact (EIO.throw_bind_ok_absurd read).elim
   cases (EIO.pure_ok read).1
   exact ⟨intent.evidence, target, rfl, (IO.ofExcept_ok parsed).1,
-    eq_of_beq (by assumption : (bytes == intent.evidence) = true) ▸ (IO.ofExcept_ok evidence).1,
-    _, utf, (IO.ofExcept_ok jsonRead).1⟩
+    eq_of_beq (by assumption : (bytes == intent.evidence) = true) ▸ (IO.ofExcept_ok evidence).1, _, utf, (IO.ofExcept_ok jsonRead).1⟩
 
 private def requestFor (p : Offer) : Input := ((), p.operation, ⟨p.claimant, none, p.descriptor⟩)
 
@@ -126,55 +114,43 @@ private theorem read_operations {f : Input → List String × Array Output → I
     seen.toList.map (fun x => x.2.1) =
       rows.toList.map (fun x => x.2.1) ++ xs.map (fun x => x.2.1) := by
   induction xs generalizing lines rows s with
-  | nil => rw [List.forIn_nil] at loop; obtain ⟨heq, _⟩ := EIO.pure_ok loop; simp [(Prod.mk.inj heq).2]
+  | nil => rw [List.forIn_nil] at loop; exact by have h := (EIO.pure_ok loop).1; simp [(Prod.mk.inj h).2]
   | cons x xs ih =>
-    rw [List.forIn_cons] at loop
-    obtain ⟨out, _, one, more⟩ := EIO.bind_ok loop
-    obtain ⟨_, _, rfl⟩ := step _ _ _ _ _ _ one
-    simpa using ih more
+    rw [List.forIn_cons] at loop; obtain ⟨out, _, one, more⟩ := EIO.bind_ok loop
+    obtain ⟨_, _, rfl⟩ := step _ _ _ _ _ _ one; simpa using ih more
 
-private theorem singleton_page {offers : Array Offer} {sqlite database : System.FilePath}
-    {lineage : LedgerLineage} {identity binding : String}
-    {key k : Key} {requests : Array Input} {s t : World}
+private theorem singleton_page {offers : Array Offer} {sqlite database : System.FilePath} {lineage : LedgerLineage}
+    {identity binding : String} {key k : Key} {requests : Array Input} {s t : World}
     {entry : Authorized.Entry} {g : Option Grant} {reads : List Output}
     (ok : ResourceReservedSQLite.decisionPage sqlite database lineage identity binding
       #[(key, requests)] (some (SQLite.winner offers)) s = .ok [(k, entry, some g, reads)] t) :
     k = key ∧ (∃ row a b, SQLite.winner offers key entry row a = .ok g b) ∧
       reads.map (fun x => x.2.1) = requests.toList.map (fun x => x.2.1) := by
   unfold ResourceReservedSQLite.decisionPage at ok; dsimp only at ok
-  split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
-  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok
-  obtain ⟨reply, _, _, ok⟩ := EIO.bind_ok ok
+  split at ok <;> try exact (EIO.throw_bind_ok_absurd ok).elim
+  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok; obtain ⟨reply, _, _, ok⟩ := EIO.bind_ok ok
   generalize reply.splitOn "\n" = lines at ok
   rcases lines with _ | ⟨_, lines⟩; · exact (EIO.throw_ok_absurd ok).elim
-  dsimp only at ok; split at ok; case isFalse => exact (EIO.throw_bind_ok_absurd ok).elim
+  dsimp only at ok; split at ok <;> try exact (EIO.throw_bind_ok_absurd ok).elim
   obtain ⟨res, _, loop, done⟩ := EIO.bind_ok ok
-  rw [← Array.forIn_toList, List.forIn_cons] at loop
-  obtain ⟨_, _, one, more⟩ := EIO.bind_ok loop
+  rw [← Array.forIn_toList, List.forIn_cons] at loop; obtain ⟨_, _, one, more⟩ := EIO.bind_ok loop
   rcases lines with _ | ⟨_, _ | ⟨row, lines⟩⟩
   · exact (EIO.throw_bind_ok_absurd one).elim
   · obtain ⟨e, _, _, read⟩ := EIO.bind_ok one; exact (EIO.throw_bind_ok_absurd read).elim
-  obtain ⟨e, _, _, read⟩ := EIO.bind_ok one
-  obtain ⟨decoded, _, win, read⟩ := EIO.bind_ok read
+  obtain ⟨e, _, _, read⟩ := EIO.bind_ok one; obtain ⟨decoded, _, win, read⟩ := EIO.bind_ok read
   obtain ⟨⟨rest, seen⟩, _, readsLoop, final⟩ := EIO.bind_ok read
-  cases (EIO.pure_ok final).1; dsimp only at more; rw [List.forIn_nil] at more
-  cases (EIO.pure_ok more).1; dsimp only at done
-  split at done; case isFalse => exact (EIO.throw_bind_ok_absurd done).elim
-  cases (EIO.pure_ok done).1
-  refine ⟨rfl, ⟨row, _, _, win⟩, ?_⟩
-  rw [← Array.forIn_toList] at readsLoop
-  simpa using read_operations (by
-    rintro ⟨⟨⟩, op, req⟩ (_ | ⟨hd, tl⟩) rows s t out ok
-    · exact (EIO.throw_bind_ok_absurd ok).elim
-    · apply Triple.of_ok ok; set_option experimental.vcgen true in vcgen; subst_vars; exact ⟨tl, _, rfl⟩) readsLoop
+  cases (EIO.pure_ok final).1; dsimp only at more; rw [List.forIn_nil] at more; cases (EIO.pure_ok more).1
+  dsimp only at done; split at done <;> try exact (EIO.throw_bind_ok_absurd done).elim
+  cases (EIO.pure_ok done).1; rw [← Array.forIn_toList] at readsLoop
+  refine ⟨rfl, ⟨row, _, _, win⟩, by simpa using read_operations (fun ⟨⟨⟩, _, _⟩ lines rows s t out ok => by
+    rcases lines with _ | ⟨hd, tl⟩ <;> [exact (EIO.throw_bind_ok_absurd ok).elim;
+      (apply Triple.of_ok ok; set_option experimental.vcgen true in vcgen; subst_vars; exact ⟨tl, _, rfl⟩)]) readsLoop⟩
 
 private theorem matching_receipt {g : Grant} {reads : List Output}
-    (found : reads.any (fun (_, op, r) =>
-      op == g.operation && r == some (.recorded (.granted g.assignment)))) :
+    (found : reads.any (fun (_, op, r) => op == g.operation && r == some (.recorded (.granted g.assignment)))) :
     ((), g.operation, some (.recorded (.granted g.assignment))) ∈ reads := by
   obtain ⟨⟨⟨⟩, op, r⟩, mem, h⟩ := List.any_eq_true.mp found
-  simp only [Bool.and_eq_true, beq_iff_eq] at h
-  simpa [h.1, h.2] using mem
+  simp only [Bool.and_eq_true, beq_iff_eq] at h; simpa [h.1, h.2] using mem
 
 /-- Master inversion of `SQLite.observe`: handles expected-key checking,
 lookup, placement decoding, and the `decisionPage` transaction once. -/
@@ -193,21 +169,16 @@ private theorem SQLite.observe_ok {q : Query} {result : Observation}
           entry.observe = decision ∧
           ∀ grant, g = some grant →
             ((), grant.operation, some (GrantRecovery.Result.recorded (.granted grant.assignment))) ∈ reads := by
-  unfold SQLite.observe at read
-  apply Triple.of_ok read
+  unfold SQLite.observe at read; apply Triple.of_ok read
   set_option experimental.vcgen true in vcgen <;> subst_vars <;>
     try (first | contradiction | exact ⟨rfl, by cases hq : q.expected <;> simp_all⟩)
-  · cases ‹Observation.registered _ _ _ _ = Observation.registered _ _ _ _›
-    rename_i hpage
-    have ⟨rfl, _⟩ := singleton_page hpage
-    exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption,
-      rfl, fun _ eq => by cases eq; exact matching_receipt (by assumption)⟩
-  · cases ‹Observation.registered _ _ _ _ = Observation.registered _ _ _ _›
-    rename_i hpage
-    have ⟨rfl, _⟩ := singleton_page hpage
-    have : _ = none := Option.eq_none_iff_forall_ne_some.mpr (by assumption)
-    subst this
-    exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, rfl, by simp⟩
+  all_goals
+    cases ‹Observation.registered _ _ _ _ = Observation.registered _ _ _ _›
+    rename_i hpage; have ⟨rfl, _⟩ := singleton_page hpage
+    first
+    | exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, rfl, fun _ eq => by cases eq; exact matching_receipt (by assumption)⟩
+    | (have : _ = none := Option.eq_none_iff_forall_ne_some.mpr (by assumption); subst this
+       exact ⟨_, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, rfl, by simp⟩)
 
 /-- The configured SQLite read supplies the expected-key check for the
 projected response. This proves neither persistent history nor delivery. -/
@@ -215,21 +186,16 @@ public theorem observe_answered {q : Query} {result : Observation}
     (configured : SQLite.openService config u = .ok (scope, service) v)
     (called : Invoked scope service.observe q.id q.expected result a b) (old) :
     Answered (ObservedAt scope service a b) q old [(q, result)] (q, result) := by
-  obtain ⟨db, _, _, rfl, _⟩ := selected configured
-  exact answered_iff.mpr ⟨rfl, (SQLite.observe_ok called.2).1, called⟩
+  obtain ⟨_, _, _, rfl, _⟩ := selected configured; exact answered_iff.mpr ⟨rfl, (SQLite.observe_ok called.2).1, called⟩
 
 /-- Registration reads use the stored target after checking its evidence,
 even when the current approval list has changed. -/
-public theorem registered_local {id : Identity} {expected : Option Key}
-    {key : Key} {build : Build} {decision grant}
+public theorem registered_local {expected : Option Key} {decision grant}
     (configured : SQLite.openService config u = .ok (scope, service) v)
-    (called : Invoked scope service.observe id expected
-      (.registered key build decision grant) a b) : LocalBuild build := by
-  obtain ⟨db, _, _, rfl, _⟩ := selected configured
-  obtain ⟨_, _, _, _, _, _, _, _, lookup, _⟩ :=
-    (SQLite.observe_ok (q := ⟨id, expected⟩) called.2).2 key build decision grant rfl
-  obtain ⟨_, target, rfl, _, ok, _⟩ := stored_lookup lookup
-  exact local_target ok
+    (called : Invoked scope service.observe id expected (.registered key build decision grant) a b) : LocalBuild build := by
+  obtain ⟨_, _, _, rfl, _⟩ := selected configured
+  obtain ⟨_, _, _, _, _, _, _, _, lookup, _⟩ := (SQLite.observe_ok (q := ⟨id, expected⟩) called.2).2 key build decision grant rfl
+  obtain ⟨_, _, rfl, _, ok, _⟩ := stored_lookup lookup; exact local_target ok
 
 /-- The direct origin retains the full scoped token. The policy evidence is
 the frozen target, including its selected placement offers. -/
@@ -276,11 +242,9 @@ public def RefusedBy (config : Json) (scope : Scope) (service : Service)
              Disagrees db id build cut b))))
 
 private theorem replay_refused {result : Result} {saved : Build}
-    (negative : ∀ k, result ≠ .registered k)
-    (returned : replay saved build key = result) :
+    (negative : ∀ k, result ≠ .registered k) (returned : replay saved build key = result) :
     result = .conflict ∧ saved ≠ build := by
-  unfold replay at returned
-  split at returned
+  unfold replay at returned; split at returned
   · exact (negative key returned.symm).elim
   · exact ⟨returned.symm, by assumption⟩
 
@@ -296,25 +260,15 @@ private theorem submit_ok {result : Result}
           (∃ cut saved k json, Ensured db id bytes .conflict mid cut ∧
             SQLite.lookup db id cut = .ok (some (saved, k, json)) b ∧
             replay saved build k = result))) := by
-  unfold SQLite.submit at called
-  apply Triple.of_ok called
-  set_option experimental.vcgen true in vcgen <;> subst_vars
+  unfold SQLite.submit at called; apply Triple.of_ok called; set_option experimental.vcgen true in vcgen <;> subst_vars
   · exact .inl ⟨_, _, _, by assumption, rfl⟩
-  all_goals
-    have hnone3 : ∀ {α β γ : Type} {o : Option (α × β × γ)}, (∀ a b c, o = some (a, b, c) → False) → o = none :=
-      fun h => Option.eq_none_iff_forall_ne_some.mpr fun ⟨a, b, c⟩ => h a b c
-  · rename_i hno _ _ hfind _ _ hlook hens
-    rw [hnone3 hno] at hlook; have hbeq := Array.find?_some hfind; have := eq_of_beq hbeq; subst this
-    exact .inr ⟨_, hlook, .inr ⟨_, hfind, .inr (.inl ⟨_, rfl, hens⟩)⟩⟩
-  · rename_i hno _ _ hfind _ hlook hens
-    rw [hnone3 hno] at hlook; have hbeq := Array.find?_some hfind; have := eq_of_beq hbeq; subst this
-    exact .inr ⟨_, hlook, .inr ⟨_, hfind, .inl ⟨rfl, hens⟩⟩⟩
-  · rename_i hno _ _ hfind _ _ _ _ _ hlook hens hlook2
-    rw [hnone3 hno] at hlook; have hbeq := Array.find?_some hfind; have := eq_of_beq hbeq; subst this
-    exact .inr ⟨_, hlook, .inr ⟨_, hfind, .inr (.inr ⟨_, _, _, _, hens, hlook2, rfl⟩)⟩⟩
-  · rename_i hno hlook hnoFind
-    rw [hnone3 hno] at hlook
-    exact .inr ⟨_, hlook, .inl ⟨Option.eq_none_iff_forall_ne_some.mpr fun ⟨a, b⟩ => hnoFind a b, rfl, rfl⟩⟩
+  all_goals have h3 : ∀ {o : Option (Build × Key × Json)}, (∀ a b c, o = some (a, b, c) → False) → o = none :=
+    fun h => Option.eq_none_iff_forall_ne_some.mpr fun ⟨a, b, c⟩ => h a b c
+  · rename_i hno _ _ hf _ _ hl he; rw [h3 hno] at hl; have hb := Array.find?_some hf; cases eq_of_beq hb; exact .inr ⟨_, hl, .inr ⟨_, hf, .inr (.inl ⟨_, rfl, he⟩)⟩⟩
+  · rename_i hno _ _ hf _ hl he; rw [h3 hno] at hl; have hb := Array.find?_some hf; cases eq_of_beq hb; exact .inr ⟨_, hl, .inr ⟨_, hf, .inl ⟨rfl, he⟩⟩⟩
+  · rename_i hno _ _ hf _ _ _ _ _ hl he hl2; rw [h3 hno] at hl; have hb := Array.find?_some hf; cases eq_of_beq hb
+    exact .inr ⟨_, hl, .inr ⟨_, hf, .inr (.inr ⟨_, _, _, _, he, hl2, rfl⟩)⟩⟩
+  · rename_i hno hl hnf; rw [h3 hno] at hl; exact .inr ⟨_, hl, .inl ⟨Option.eq_none_iff_forall_ne_some.mpr fun ⟨a, b⟩ => hnf a b, rfl, rfl⟩⟩
 
 /-- The three non-registration answers characterize precisely these
 stepwise reads and comparisons. No cross-call snapshot is assumed. -/
@@ -323,29 +277,22 @@ public theorem refusal_iff {result : Result}
     (negative : ∀ k, result ≠ .registered k) :
     service.submit id build a = .ok result b ↔ RefusedBy config scope service id build result a b := by
   constructor
-  · intro called
-    obtain ⟨db, targets, opened⟩ := selected configured; rw [opened.2.1] at called
-    refine ⟨db, targets, opened, ?_⟩
+  · intro called; obtain ⟨db, targets, opened⟩ := selected configured; rw [opened.2.1] at called; refine ⟨db, targets, opened, ?_⟩
     rcases submit_ok called with ⟨saved, k, json, looked, returned⟩ |
       ⟨mid, looked, ⟨missing, rfl, rfl⟩ | ⟨bytes, picked, ⟨rfl, issued⟩ | ⟨k, rfl, _⟩ |
         ⟨cut, saved, k, json, issued, read, returned⟩⟩⟩
-    · exact .inl ⟨(replay_refused negative returned).1, saved, k, json, looked, (replay_refused negative returned).2⟩
+    · have ⟨rfl, ne⟩ := replay_refused negative returned; exact .inl ⟨rfl, saved, k, json, looked, ne⟩
     · exact .inr ⟨mid, looked, .inl ⟨rfl, missing, rfl⟩⟩
     · exact .inr ⟨mid, looked, .inr ⟨bytes, picked, .inl ⟨rfl, issued⟩⟩⟩
     · exact (negative k rfl).elim
-    · exact .inr ⟨mid, looked, .inr ⟨bytes, picked, .inr ⟨(replay_refused negative returned).1,
-        cut, issued, saved, k, json, read, (replay_refused negative returned).2⟩⟩⟩
-  · rintro ⟨db, targets, opened, trace⟩
-    rw [opened.2.1]; change SQLite.submit db targets id build a = _; unfold SQLite.submit
-    rcases trace with ⟨rfl, saved, k, json, read, different⟩ | ⟨mid, miss, choices⟩
-    · rw [EIO.bind_of_ok _ read]; simp [replay, different, EIO.pure_eq]
-    refine (EIO.bind_of_ok _ miss).trans ?_
-    rcases choices with ⟨rfl, missing, rfl⟩ | ⟨bytes, picked, attempts⟩
-    · rw [missing]; exact EIO.pure_eq _ mid
-    rw [picked]; dsimp only
-    rcases attempts with ⟨rfl, issued⟩ | ⟨rfl, cut, issued, saved, k, json, read, different⟩
-    · exact (EIO.bind_of_ok _ issued).trans (EIO.pure_eq _ b)
-    · exact (EIO.bind_of_ok _ issued).trans ((EIO.bind_of_ok _ read).trans (by simp [replay, different, EIO.pure_eq]))
+    · have ⟨rfl, ne⟩ := replay_refused negative returned; exact .inr ⟨mid, looked, .inr ⟨bytes, picked, .inr ⟨rfl, cut, issued, saved, k, json, read, ne⟩⟩⟩
+  · rintro ⟨db, targets, opened, ⟨rfl, saved, k, json, read, different⟩ | ⟨mid, miss, choices⟩⟩
+    · rw [opened.2.1]; change SQLite.submit db targets id build a = _; unfold SQLite.submit; rw [EIO.bind_of_ok _ read]; simp [replay, different, EIO.pure_eq]
+    · rw [opened.2.1]; change SQLite.submit db targets id build a = _; unfold SQLite.submit; refine (EIO.bind_of_ok _ miss).trans ?_
+      rcases choices with ⟨rfl, missing, rfl⟩ | ⟨bytes, picked, ⟨rfl, issued⟩ | ⟨rfl, cut, issued, saved, k, json, read, different⟩⟩
+      · rw [missing]; exact EIO.pure_eq _ mid
+      · rw [picked]; exact (EIO.bind_of_ok _ issued).trans (EIO.pure_eq _ b)
+      · rw [picked]; exact (EIO.bind_of_ok _ issued).trans ((EIO.bind_of_ok _ read).trans (by simp [replay, different, EIO.pure_eq]))
 
 /-- A registered Observe starts with the checked lookup of this build
 and key. Its later decision and grant come from a separate read. -/
@@ -359,30 +306,19 @@ private theorem Indexed.frozen {bytes : ByteArray}
   obtain ⟨json, _, target, rfl, parsed, _, text, utf, read⟩ := hit
   simp [SQLite.frozenBuild?, utf, read, Except.toOption, parsed]
 
-private theorem Configured.frozen {bytes : ByteArray}
-    (opened : Configured config scope service db targets)
-    (selected : targets.find? (·.1 == build) = some (build, bytes)) :
-    SQLite.frozenBuild? bytes = some build := by
+private theorem Configured.frozen {bytes : ByteArray} (opened : Configured config scope service db targets)
+    (selected : targets.find? (·.1 == build) = some (build, bytes)) : SQLite.frozenBuild? bytes = some build := by
   have decoded := opened.2.2
-  cases h : config.getObjValAs? (Array Json) "targets" with
-  | error => rw [h] at decoded; cases decoded
-  | ok items =>
-    rw [h] at decoded; dsimp only [Bind.bind, Except.bind] at decoded; rw [Array.mapM_eq_mapM_toList] at decoded
-    cases done : items.toList.mapM (SQLite.readTarget db.limits) with
-    | error => rw [done] at decoded; cases decoded
-    | ok xs =>
-      rw [done] at decoded; cases decoded
-      have mem : (build, bytes) ∈ xs := List.mem_toArray.mp (Array.mem_of_find?_eq_some selected)
-      obtain ⟨item, accepted⟩ : ∃ item, SQLite.readTarget db.limits item = .ok (build, bytes) := by
-        have pairs := List.mapM_eq_ok_iff_forall₂.mp done; clear opened done selected
-        generalize items.toList = l at pairs
-        induction pairs with
-        | nil => cases mem
-        | cons first _ ih => rcases List.mem_cons.mp mem with rfl | rest <;> [exact ⟨_, first⟩; exact ih rest]
-      unfold SQLite.readTarget at accepted
-      cases p : SQLite.prepareTarget db.limits item <;> rw [p] at accepted <;> dsimp only [Bind.bind, Except.bind] at accepted
-      · cases accepted
-      · split at accepted <;> [cases accepted; cases accepted]; assumption
+  cases h : config.getObjValAs? (Array Json) "targets" <;> simp only [h, Bind.bind, Except.bind] at decoded
+  · cases decoded
+  rename_i items; rw [Array.mapM_eq_mapM_toList] at decoded
+  cases done : items.toList.mapM (SQLite.readTarget db.limits) <;> simp only [done] at decoded; · cases decoded
+  cases decoded; have mem : (build, bytes) ∈ _ := List.mem_toArray.mp (Array.mem_of_find?_eq_some selected)
+  obtain ⟨item, accepted⟩ : ∃ item, SQLite.readTarget db.limits item = .ok (build, bytes) := by
+    have pairs := List.mapM_eq_ok_iff_forall₂.mp done; clear opened done selected; generalize items.toList = l at pairs
+    induction pairs with | nil => cases mem | cons first _ ih => rcases List.mem_cons.mp mem with rfl | rest <;> [exact ⟨_, first⟩; exact ih rest]
+  unfold SQLite.readTarget at accepted; cases p : SQLite.prepareTarget db.limits item <;> simp only [p, Bind.bind, Except.bind] at accepted; · cases accepted
+  split at accepted <;> [cases accepted; cases accepted]; assumption
 
 /-- Shared evidence identifies the exact submitted build, even for an initial
 miss, a replay or a second lookup after another writer won the race. -/
@@ -391,14 +327,9 @@ public theorem SubmittedBy.same_build {bytes : ByteArray} {next : Json}
     (submitted : SubmittedBy config scope service id build key bytes a b)
     (observed : ObservedBy next scope' other id found key bytes c) :
     found = build := by
-  obtain ⟨_, _, _, _, read⟩ := observed
-  apply Option.some.inj
-  rw [← read.frozen]
-  obtain ⟨_, _, opened, trace⟩ := submitted
-  rcases trace with hit | ⟨_, _, _, selected, ⟨rfl, _⟩ | conflict⟩
-  · exact hit.frozen
-  · exact opened.frozen selected
-  · exact conflict.choose_spec.2.frozen
+  obtain ⟨_, _, _, _, read⟩ := observed; apply Option.some.inj; rw [← read.frozen]
+  obtain ⟨_, _, opened, hit | ⟨_, _, _, selected, ⟨rfl, _⟩ | conflict⟩⟩ := submitted
+  exacts [hit.frozen, opened.frozen selected, conflict.choose_spec.2.frozen]
 
 /-- A registered Submit comes from precisely the requested build. A
 successful ensure need not have allocated a fresh identifier. -/
@@ -406,21 +337,15 @@ public theorem submit_origin
     (configured : SQLite.openService config u = .ok (scope, service) v)
     (invoked : Invoked scope service.submit id build (.registered key) a b) :
     ∃ bytes, SubmittedBy config scope service id build key bytes a b := by
-  obtain ⟨db, targets, opened⟩ := selected configured
-  have called := invoked.2
-  rw [opened.2.1] at called
-  rcases submit_ok called with ⟨saved, k, json, looked, returned⟩ |
-    ⟨mid, looked, ⟨_, h, _⟩ | ⟨bytes, picked, ⟨h, _⟩ | ⟨k, h, issued⟩ |
-      ⟨cut, saved, k, json, issued, read, returned⟩⟩⟩
-  · obtain ⟨rfl, rfl⟩ := (replay_registered_iff ..).mp returned
-    obtain ⟨bytes, stored⟩ := stored_lookup looked
-    exact ⟨bytes, db, targets, opened, .inl ⟨json, looked, stored⟩⟩
+  obtain ⟨db, targets, opened⟩ := selected configured; rw [opened.2.1] at invoked
+  rcases submit_ok invoked.2 with ⟨_, _, json, looked, returned⟩ |
+    ⟨mid, looked, ⟨_, h, _⟩ | ⟨bytes, picked, ⟨h, _⟩ | ⟨_, h, issued⟩ | ⟨cut, _, _, json, issued, read, returned⟩⟩⟩
+  · obtain ⟨rfl, rfl⟩ := (replay_registered_iff ..).mp returned; exact ⟨_, db, targets, opened, .inl ⟨json, looked, (stored_lookup looked).choose_spec⟩⟩
   · cases h
   · cases h
   · cases h; exact ⟨bytes, db, targets, opened, .inr ⟨mid, bytes, looked, picked, .inl ⟨rfl, issued⟩⟩⟩
   · obtain ⟨rfl, rfl⟩ := (replay_registered_iff ..).mp returned
-    obtain ⟨frozen, stored⟩ := stored_lookup read
-    exact ⟨frozen, db, targets, opened, .inr ⟨mid, bytes, looked, picked, .inr ⟨cut, issued, json, read, stored⟩⟩⟩
+    exact ⟨_, db, targets, opened, .inr ⟨mid, bytes, looked, picked, .inr ⟨cut, issued, json, read, (stored_lookup read).choose_spec⟩⟩⟩
 
 /-- A registered read honors the expected key and returns the indexed
 binding. The saved build need not still appear among the approved targets. -/
@@ -431,22 +356,17 @@ public theorem observe_origin {expected : Option Key} {decision grant}
     (∀ k, expected = some k → k = key) ∧
       ∃ bytes, ObservedBy config scope service id build key bytes a := by
   obtain ⟨db, targets, opened⟩ := selected configured
-  have read := invoked.2
-  rw [opened.2.1] at read
-  have obs := SQLite.observe_ok (q := ⟨id, expected⟩) read
+  have obs := SQLite.observe_ok (q := ⟨id, expected⟩) (opened.2.1 ▸ invoked.2)
   obtain ⟨mid, _, _, _, _, _, _, _, lookup, _⟩ := obs.2 key build decision grant rfl
-  obtain ⟨bytes, stored⟩ := stored_lookup lookup
-  exact ⟨obs.1.2, bytes, db, targets, mid, opened, _, lookup, stored⟩
+  exact ⟨obs.1.2, _, db, targets, mid, opened, _, lookup, (stored_lookup lookup).choose_spec⟩
 
-open RealizationInventory
-open ReportMaterialization
+open RealizationInventory ReportMaterialization
 open DurableQueue (firstRealization lastRealization)
 
 /-- Equal origins retain all three scope fields and the caller token. -/
 public theorem direct_origin {other : Identity} {bytes more : ByteArray}
     (same : (directIntent id bytes).origin = (directIntent other more).origin) : id = other := by
-  rcases id with ⟨⟨_, _, _⟩, _⟩; rcases other with ⟨⟨_, _, _⟩, _⟩
-  simp_all [directIntent]
+  rcases id with ⟨⟨_, _, _⟩, _⟩; rcases other with ⟨⟨_, _, _⟩, _⟩; simp_all [directIntent]
 
 /-- Within a single protected history, a second registered transition
 for this identity cannot change either the winning placement bytes or the key. -/
@@ -478,15 +398,10 @@ public theorem confirmation (id : Identity) (bytes : ByteArray) (key : Key) :
   intro registry before after s t ok
   obtain ⟨read, continued, present, start, next, prior, old, checked, replay⟩ := Inventory.confirm_result ok
   let last := lastRealization.toNat + 1
-  refine ⟨read, continued, present, ⟨start, prior ++ [(last, directIntent id bytes)], old, ?_,
-    prior, last, next, [], rfl, replay⟩, fun more other member => ?_⟩
-  · unfold Runtime.history at replay ⊢
-    rw [List.foldl_append, List.foldl_cons, List.foldl_nil]
-    dsimp only [last]; rw [replay]; exact checked
-  · have first := (Inventory.check_exact checked _ _).mpr present
-    have second := (Inventory.check_exact checked _ _).mpr member
-    unfold Hydra.Protocol.ReportMaterialization.recorded at first second
-    simpa [directIntent] using first.symm.trans second
+  refine ⟨read, continued, present, ⟨start, prior ++ [(last, directIntent id bytes)], old, ?_, prior, last, next, [], rfl, replay⟩, fun more other member => ?_⟩
+  · unfold Runtime.history at replay ⊢; rw [List.foldl_append, List.foldl_cons, List.foldl_nil]; dsimp only [last]; rwa [replay]
+  · have h1 := (Inventory.check_exact checked _ _).mpr present; have h2 := (Inventory.check_exact checked _ _).mpr member
+    unfold Hydra.Protocol.ReportMaterialization.recorded at h1 h2; simpa [directIntent] using h1.symm.trans h2
 
 /-- One complete ordered image at a SQLite transaction boundary. The
 inventory checker replays allocations in the configured unsigned range. -/
@@ -527,10 +442,8 @@ public theorem Snapshot.Extends.keeps {early late : Snapshot} (later : early.Ext
     {bytes : ByteArray} (seen : recorded early.model (directIntent id bytes) key) :
     recorded late.model (directIntent id bytes) key := by
   obtain ⟨_, _, _, left, right, _, suffix⟩ := Inventory.continues_history later
-  cases Option.some.inj (early.checked.symm.trans left)
-  cases Option.some.inj (late.checked.symm.trans right)
-  rw [← suffix]
-  exact Runtime.history_keeps _ _ _ _ seen
+  cases Option.some.inj (early.checked.symm.trans left); cases Option.some.inj (late.checked.symm.trans right)
+  exact suffix ▸ Runtime.history_keeps _ _ _ _ seen
 
 /-- Map the local transaction boundaries of this application call to
 images on one protected history. The SQL contract concerns individual
@@ -558,20 +471,15 @@ public theorem SubmittedBy.retained {bytes : ByteArray} {cut : World → Snapsho
     (submitted : SubmittedBy config scope service id build key bytes a b)
     (sql : Transactions config scope service id cut) :
     (cut a).Extends (cut b) ∧ recorded (cut b).model (directIntent id bytes) key := by
-  obtain ⟨db, targets, configured, trace⟩ := submitted
-  obtain ⟨miss, read, write⟩ := sql db targets configured
+  obtain ⟨db, targets, configured, trace⟩ := submitted; obtain ⟨miss, read, write⟩ := sql db targets configured
   rcases trace with hit | ⟨mid, attempted, absent, allowed, ⟨rfl, called⟩ | ⟨_, raced, hit⟩⟩
   · obtain ⟨seen, prior, later, present⟩ := read _ _ _ _ _ hit
     exact ⟨prior.trans later, later.keeps ((Inventory.check_exact seen.checked _ _).mpr present)⟩
-  · obtain ⟨before, after, prior, committed, step, later⟩ := write _ _ _ _ _ allowed called
-    have kept := (Runtime.hidden_receipt (initial := before.model) [] committed []).2
-    obtain ⟨_, first, returned, _⟩ := miss _ _ absent
-    exact ⟨(first.trans returned).trans (prior.trans (step.trans later)), later.keeps kept⟩
-  · obtain ⟨_, _, prior, _, step, later⟩ := write _ _ _ _ _ allowed raced
-    obtain ⟨_, first, returned, _⟩ := miss _ _ absent
+  · obtain ⟨before, after, prior, committed, step, later⟩ := write _ _ _ _ _ allowed called; obtain ⟨_, first, returned, _⟩ := miss _ _ absent
+    exact ⟨(first.trans returned).trans (prior.trans (step.trans later)), later.keeps (Runtime.hidden_receipt (initial := before.model) [] committed []).2⟩
+  · obtain ⟨_, _, prior, _, step, later⟩ := write _ _ _ _ _ allowed raced; obtain ⟨_, first, returned, _⟩ := miss _ _ absent
     obtain ⟨seen, next, last, present⟩ := read _ _ _ _ _ hit
-    exact ⟨((first.trans returned).trans (prior.trans step)).trans (later.trans (next.trans last)),
-      last.keeps ((Inventory.check_exact seen.checked _ _).mpr present)⟩
+    exact ⟨((first.trans returned).trans (prior.trans step)).trans (later.trans (next.trans last)), last.keeps ((Inventory.check_exact seen.checked _ _).mpr present)⟩
 
 /-- An indexed winner may have been admitted on a different listener.
 A miss followed by a successful ensure uses exactly this listener's
@@ -598,8 +506,7 @@ public theorem SubmittedBy.source {bytes : ByteArray} {allows : Key → Identity
     (submitted : SubmittedBy config scope service id build key bytes a b)
     (permit : MayRegister allows config scope service id a b) :
     RegistrationSource allows config scope service id build key bytes a b := by
-  obtain ⟨db, targets, opened, trace⟩ := submitted
-  refine ⟨db, targets, opened, ?_⟩
+  obtain ⟨db, targets, opened, trace⟩ := submitted; refine ⟨db, targets, opened, ?_⟩
   rcases trace with hit | ⟨mid, attempted, absent, selected, ⟨rfl, called⟩ | ⟨_, _, read⟩⟩
   · exact .inl ⟨a, hit⟩
   · exact .inr ⟨permit _ _ _ _ _ opened absent called, selected, mid, absent, called⟩
@@ -611,8 +518,7 @@ public theorem ObservedBy.retained {bytes : ByteArray} {cut : World → Snapshot
     (sql : Transactions config scope service id cut) :
     ∃ mid, (cut a).Extends (cut mid) ∧
       recorded (cut mid).model (directIntent id bytes) key := by
-  obtain ⟨db, targets, mid, configured, hit⟩ := observed
-  obtain ⟨seen, prior, later, found⟩ := (sql db targets configured).2.1 _ _ _ _ _ hit
+  obtain ⟨db, targets, mid, configured, hit⟩ := observed; obtain ⟨seen, prior, later, found⟩ := (sql db targets configured).2.1 _ _ _ _ _ hit
   exact ⟨mid, prior.trans later, later.keeps ((Inventory.check_exact seen.checked _ _).mpr found)⟩
 
 /-- After a hidden commit, replacements must continue the same checked
@@ -623,11 +529,9 @@ public theorem Snapshot.confirmed {allows : Key → Identity → Json → Prop}
     (earlier : recorded early.model (directIntent id bytes) key)
     (later : early.Extends late) :
     late.model.Valid ∧ Approved allows id bytes key ∧
-      ∀ upper, late.model.ensure upper (directIntent id bytes) = (.registered key, late.model) := by
+      ∀ upper, late.model.ensure upper (directIntent id bytes) = (.registered key, late.model) :=
   have kept := later.keeps earlier
-  exact ⟨(Inventory.check_valid late.checked).2.1,
-    protectedRows _ _ _ ((Inventory.check_exact late.checked _ _).mp kept),
-    fun upper => late.model.ensure_replay upper _ _ kept⟩
+  ⟨(Inventory.check_valid late.checked).2.1, protectedRows _ _ _ ((Inventory.check_exact late.checked _ _).mp kept), fun upper => late.model.ensure_replay upper _ _ kept⟩
 
 section Grant
 
@@ -637,35 +541,23 @@ private theorem winner_fields {offers : Array Offer} {key : Key} {entry : Author
       ∃ op who, row.splitOn ":" = [op, who, toString g.assignment, if g.chargeHeld then "1" else "0"] ∧
         RegistrationSql.decodeUInt64 op s = .ok g.operation t ∧
         ∀ p ∈ offers, p.operation = g.operation → who = toString p.claimant := by
-  unfold SQLite.winner at ok
-  apply Triple.of_ok ok
-  set_option experimental.vcgen true in vcgen <;> subst_vars
-  · contradiction
-  · contradiction
+  unfold SQLite.winner at ok; apply Triple.of_ok ok
+  set_option experimental.vcgen true in vcgen <;> subst_vars <;> try contradiction
   · rename_i hpair; cases hpair; assumption
-  · rename_i hsplit _ _ hvalid _ hdec hmatch hpair
-    cases hpair
+  · rename_i hsplit _ _ hvalid _ hdec hmatch hpair; cases hpair
     simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hvalid
     obtain ⟨rfl, rfl | rfl⟩ := hvalid
-    all_goals
-      refine ⟨_, _, by simpa using hsplit, hdec, fun p mem eq => ?_⟩
-      obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp mem
-      simpa [eq] using Array.all_eq_true.mp hmatch i hi
+    all_goals refine ⟨_, _, by simpa using hsplit, hdec, fun p mem eq => ?_⟩; obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp mem; simpa [eq] using Array.all_eq_true.mp hmatch i hi
 
 private theorem at_offer {g : Grant} {reads : List Output} {offers : Array Offer}
-    (aligned : reads.map (fun x => x.2.1) =
-      (offers.map requestFor).toList.map (fun x => x.2.1))
+    (aligned : reads.map (fun x => x.2.1) = (offers.map requestFor).toList.map (fun x => x.2.1))
     (hit : ((), g.operation, some (.recorded (.granted g.assignment))) ∈ reads) :
     ∃ p ∈ offers, p.operation = g.operation ∧ ∃ i : Nat, offers[i]? = some p ∧
       reads[i]? = some ((), g.operation, some (GrantRecovery.Result.recorded (.granted g.assignment))) := by
   obtain ⟨i, hi, same⟩ := List.mem_iff_getElem.mp hit
-  have eq := congrArg (·[i]?) aligned
-  simp [List.getElem?_eq_getElem hi, same] at eq
-  cases ho : offers[i]? with
-  | none => simp [ho] at eq
-  | some p =>
-    exact ⟨p, Array.mem_of_getElem? ho, by simpa [ho, requestFor] using eq,
-      i, ho, (List.getElem?_eq_getElem hi).trans (congrArg some same)⟩
+  have eq := congrArg (·[i]?) aligned; simp [List.getElem?_eq_getElem hi, same] at eq
+  cases ho : offers[i]? <;> simp [ho] at eq
+  exact ⟨_, Array.mem_of_getElem? ho, by simpa [requestFor] using eq, i, ho, (List.getElem?_eq_getElem hi).trans (congrArg some same)⟩
 
 /-- The frozen placements and their complete decision page in one Observe call. -/
 public def DecisionPage (config : Json) (scope : Scope) (service : Service)
@@ -717,13 +609,10 @@ public theorem Compared.claimant {config scope service id build key bytes entry 
     ∃ offers reads, GrantPage config scope service id build key bytes entry g offers reads a b ∧
       p ∈ offers ∧ WinnerRead offers key entry g p := by
   obtain ⟨offers, reads, i, page, indexed, _⟩ := comparison
-  have mem := Array.mem_of_getElem? indexed
-  have ⟨_, _, _, _, _, _, _, _, _, _, _, _, ran⟩ := page
-  refine ⟨offers, reads, page, mem, (singleton_page ran).2.1, ?_⟩
-  intro row s t checked
+  have mem := Array.mem_of_getElem? indexed; have ⟨_, _, _, _, _, _, _, _, _, _, _, _, ran⟩ := page
+  refine ⟨offers, reads, page, mem, (singleton_page ran).2.1, fun row s t checked => ?_⟩
   obtain ⟨_, op, _, parts, decoded, matchesClaimant⟩ := winner_fields checked
-  rw [matchesClaimant p mem operation] at parts
-  exact ⟨op, parts, decoded⟩
+  rw [matchesClaimant p mem operation] at parts; exact ⟨op, parts, decoded⟩
 
 /-- Every registered observation, including an unassigned one, reads the
 decision and all indexed comparisons in one decisionPage transaction. -/
@@ -737,14 +626,10 @@ public theorem decision_read {config scope service id expected key build decisio
       ∀ grant, g = some grant →
         ((), grant.operation, some (GrantRecovery.Result.recorded (.granted grant.assignment))) ∈ reads := by
   obtain ⟨db, targets, opened⟩ := selected configured
-  have read := invoked.2
-  rw [opened.2.1] at read
-  obtain ⟨mid, json, offers, evaluation, realization, suffix, entry, reads,
-    hlook, hdec, hsrc, hpage, hobs, hgrant⟩ :=
-    (SQLite.observe_ok (q := ⟨id, expected⟩) read).2 key build decision g rfl
-  have ⟨bytes, stored⟩ := stored_lookup hlook
-  exact ⟨bytes, entry, offers, reads, ⟨db, targets, mid, json, evaluation, realization, suffix,
-    opened, hlook, stored, hdec, hsrc, hpage⟩, hobs, hgrant⟩
+  obtain ⟨mid, json, offers, evaluation, realization, suffix, entry, reads, hlook, hdec, hsrc, hpage, hobs, hgrant⟩ :=
+    (SQLite.observe_ok (q := ⟨id, expected⟩) (opened.2.1 ▸ invoked.2)).2 key build decision g rfl
+  exact ⟨_, entry, offers, reads, ⟨db, targets, mid, json, evaluation, realization, suffix,
+    opened, hlook, (stored_lookup hlook).choose_spec, hdec, hsrc, hpage⟩, hobs, hgrant⟩
 
 /-- A checked grant comes from the assignment of the returned entry. The
 matching receipt is at the position of the named offer in the saved target. -/
@@ -758,10 +643,8 @@ public theorem grant_read {config scope service id expected key build decision g
   obtain ⟨bytes, entry, offers, reads, page, decisionEq, hit⟩ := decision_read configured invoked
   have ⟨db, targets, mid, json, _, _, _, opened, lookup, stored, _, _, ran⟩ := page
   obtain ⟨_, ⟨_, _, _, accepted⟩, aligned⟩ := singleton_page ran
-  obtain ⟨assignment, _⟩ := winner_fields accepted
   obtain ⟨p, _, opSame, i, ip, ir⟩ := at_offer (offers := offers) aligned (hit g rfl)
-  exact ⟨bytes, entry, p, ⟨db, targets, mid, opened, json, lookup, stored⟩,
-    ⟨offers, reads, i, page, ip, ir⟩, opSame, assignment, decisionEq⟩
+  exact ⟨bytes, entry, p, ⟨db, targets, mid, opened, json, lookup, stored⟩, ⟨offers, reads, i, page, ip, ir⟩, opSame, (winner_fields accepted).1, decisionEq⟩
 
 /-- The authority and all indexed receipt reads reflect one cut of one ledger.
 No assumption about its latest operation or about artifact availability. -/
@@ -832,26 +715,17 @@ public theorem DecisionPage.exact {config scope service id key build bytes entry
       ((), p.operation, cut.ledger.lookupGrantReceipt key p.operation ⟨p.claimant, none, p.descriptor⟩) := by
   obtain ⟨db, targets, _, _, _, _, _, opened, _, _, _, source, run⟩ := page
   obtain ⟨authority, charged, scalar⟩ := rows db targets _ _ _ _ _ _ _ _ opened source run
-  obtain ⟨_, _, aligned⟩ := singleton_page run
   refine ⟨authority, charged, List.ext_getElem? fun i => ?_⟩
-  have eq := congrArg (·[i]?) aligned
+  have eq := congrArg (·[i]?) (singleton_page run).2.2
   simp only [List.getElem?_map, Array.getElem?_toList, Array.getElem?_map] at eq ⊢
-  cases p : offers[i]? with
-  | none => cases r : reads[i]? <;> simp only [p, r] at eq <;> first | rfl | contradiction
-  | some offer =>
-    cases r : reads[i]? with
-    | none => simp only [p, r] at eq; contradiction
-    | some row =>
-      obtain ⟨⟨⟩, op, result⟩ := row
-      simp only [p, r] at eq; cases Option.some.inj eq; rw [scalar i _ _ _ p r]
-      simp only [GrantRecovery.State.lookupGrantReceipt, compare_record, Option.map_some]
+  cases p : offers[i]? <;> cases r : reads[i]? <;> simp only [p, r] at eq <;> try (first | rfl | contradiction)
+  rename_i row; obtain ⟨⟨⟩, op, result⟩ := row; cases Option.some.inj eq; rw [scalar i _ _ _ p r]
+  simp only [GrantRecovery.State.lookupGrantReceipt, compare_record, Option.map_some]
 
 public theorem PageRows.reflects {config scope service id key cut b}
     (rows : PageRows config scope service id key cut b) (build bytes a) :
-    Reflects config scope service id build key bytes cut.ledger a b := by
-  intro entry g offers reads page
-  obtain ⟨authority, _, exactReads⟩ := DecisionPage.exact page rows
-  exact ⟨authority, exactReads⟩
+    Reflects config scope service id build key bytes cut.ledger a b := fun _ _ _ _ page =>
+  let ⟨authority, _, exactReads⟩ := DecisionPage.exact page rows; ⟨authority, exactReads⟩
 
 /-- The retained request, the issued dispatch and the selection for all later reads. -/
 @[expose] public def SuccessfulOffer (ledger : Ledger) (key : Key) (g : Grant) (p : Offer) : Prop :=
@@ -869,9 +743,9 @@ open GrantRecovery.State in
 private theorem latest_pending {s : Ledger} {key : Key} {d : GrantRecovery.Dispatch UInt64 UInt64 String}
     (found : s.pendingDispatch key = some d) : s.latest key = some d.operation := by
   unfold pendingDispatch at found; split at found <;> try contradiction
-  rename_i n op record entry original; split at found <;> try contradiction
+  rename_i _ _ _ _ original; split at found <;> try contradiction
   cases found; unfold currentRecord at original; split at original <;> try contradiction
-  rename_i operation first; simp at original; exact original.2 ▸ first
+  simp at original; exact original.2 ▸ ‹_›
 
 open GrantRecovery.State in
 /-- A replacement grant increases the assignment. Hence a retained receipt
@@ -886,20 +760,17 @@ public theorem Compared.successful {config scope service id build key bytes entr
     (reachable : Relation.ReflTransGen GrantRecovery.State.Step .empty ledger) :
     SuccessfulOffer ledger key g offer := by
   unfold SuccessfulOffer; intro req d
-  obtain ⟨offers, reads, i, page, atOffer, atRead⟩ := comparison
-  obtain ⟨state, rows⟩ := faithful _ _ _ _ page
+  obtain ⟨offers, reads, i, page, atOffer, atRead⟩ := comparison; obtain ⟨state, rows⟩ := faithful _ _ _ _ page
   have hit : ledger.lookupGrantReceipt key g.operation req = some (.recorded (.granted g.assignment)) := by
     rw [rows, List.getElem?_map, Array.getElem?_toList, atOffer] at atRead; simpa [operation, req] using atRead
-  have record := record_of_lookup hit
-  obtain ⟨earlier, prior, _, found, steps⟩ := issued_of_record reachable record
-  refine ⟨record, ⟨earlier, prior, found, steps⟩, ?_⟩
+  have record := record_of_lookup hit; obtain ⟨earlier, prior, _, found, steps⟩ := issued_of_record reachable record
   have won : ledger.authority key = .terminal g.assignment .succeeded := by rw [state]; cases entry <;> cases success; cases assigned; rfl
   obtain ⟨n, now, change⟩ := assignment_change steps (by rw [earlier.pending_dispatch_authority key found]; rfl)
   rw [won] at now; cases Option.some.inj now
-  have latest := (change.resolve_left (Nat.lt_irrefl _)).2.trans (latest_pending found)
-  have chosen : ledger.successfulDispatch key = some d := by simp [successfulDispatch, won, currentRecord, latest, record, req, d]
+  have chosen : ledger.successfulDispatch key = some d := by
+    simp [successfulDispatch, won, currentRecord, (change.resolve_left (Nat.lt_irrefl _)).2.trans (latest_pending found), record, req, d]
   obtain ⟨_, _, _, fixed⟩ := successful_of_steps reachable won
-  exact fun later path => (fixed later path).trans ((fixed ledger .refl).symm.trans chosen)
+  exact ⟨record, ⟨earlier, prior, found, steps⟩, fun later path => (fixed later path).trans ((fixed ledger .refl).symm.trans chosen)⟩
 
 end Grant
 

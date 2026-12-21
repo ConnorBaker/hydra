@@ -1,4 +1,4 @@
-import HydraSystemLaws.Execution.DatabaseFailover.Restart
+import HydraSystemLaws.Execution.DatabaseFailover
 import HydraNixExecutionRecovery.Boundary
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
@@ -8,7 +8,7 @@ import HydraRegistryPostgres.RealizationRegistration
 import HydraWeb.Jobsets.PostgresMode
 import HydraCompletionPostgresLaws.Promotion
 import HydraCompletionPostgresLaws.Store
-import HydraCompletionSQLiteLaws.PromotionRoute
+import HydraCompletionSQLiteLaws.Store
 
 open Lean (Json fromJson? toJson)
 open Hydra.Agent Hydra.Agent.RecoveryPostgres Hydra.Completion Hydra.Controller

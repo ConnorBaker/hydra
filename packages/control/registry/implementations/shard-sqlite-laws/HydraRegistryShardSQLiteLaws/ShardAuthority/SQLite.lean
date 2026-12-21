@@ -19,8 +19,7 @@ attempt for a protected first citation. -/
 
 namespace Hydra.Controller.ShardAuthority.SQLite
 
-open Delegation.Joint
-open Hydra.WP
+open Delegation.Joint Hydra.WP
 open scoped Hydra.WP
 set_option experimental.vcgen true
 
@@ -51,14 +50,11 @@ public theorem static_registration {verify : CheckSettlement} {report : Option C
   cases normalized : initialPartition scopes with
   | none => apply False.elim <| Triple.of_ok called ?_; unfold ensurePartition; simp [normalized]; vcgen; grind
   | some canonical =>
-    have hsnap : ∃ mid view, (snapshotM parent.id).run ⟨exe, path, none⟩ mid = .ok (some view) v ∧
-        view.matchesInitial parent canonical = true := by
+    have hview : ∃ mid view, (snapshotM parent.id).run ⟨exe, path, none⟩ mid = .ok (some view) v ∧ view.matchesInitial parent canonical = true := by
       apply Triple.of_ok called; unfold ensurePartition; simp only [normalized]; vcgen <;> simp_all; exact ⟨_, _, ‹_›, ‹_›⟩
-    obtain ⟨mid, view, hview, hmatch⟩ := hsnap
-    obtain ⟨same, peers⟩ := (Ledger.Snapshot.matchesInitial_iff normalized).mp hmatch
+    obtain ⟨mid, view, hv, hm⟩ := hview; obtain ⟨same, peers⟩ := (Ledger.Snapshot.matchesInitial_iff normalized).mp hm
     obtain ⟨perm, unique, nonempty⟩ := initialPartition_exact normalized
-    exact ⟨mid, view, hsnap ▸ hview, same, peers, (perm.map _).nodup_iff.mp unique,
-      fun empty => nonempty ((perm.trans (by rw [empty])).eq_nil)⟩
+    exact ⟨mid, view, hsnap ▸ hv, same, peers, (perm.map _).nodup_iff.mp unique, fun empty => nonempty ((perm.trans (by rw [empty])).eq_nil)⟩
 
 /-- Even an exact retry through the installed port must name an eligible
 worker on this parent and this particular obligation. -/
@@ -135,23 +131,16 @@ public theorem static_history {parent : Parent} {scopes : Array Obligation} {vie
   cases normalized : initialPartition scopes with
   | none => apply False.elim <| Triple.of_ok heard ?_; unfold readStaticCheckpoint; simp [normalized]; vcgen
   | some canonical =>
-    have accepted : view.frontier.matchesInitial parent canonical ∧
-        distinctKeys {} view.history.toList = true ∧ fenced {} view.history.toList = true ∧
-        view.canonical.all (fun r => decide (r.parent = parent)) = true ∧
-        view.history.all (fun
-          | .command .. => true
-          | .report submitted first => decide (submitted.parent = parent ∧ first.parent = parent)) = true := by
+    have accepted : view.frontier.matchesInitial parent canonical ∧ distinctKeys {} view.history.toList = true ∧
+        fenced {} view.history.toList = true ∧ view.canonical.all (fun r => decide (r.parent = parent)) = true ∧
+        view.history.all (fun | .command .. => true | .report submitted first => decide (submitted.parent = parent ∧ first.parent = parent)) = true := by
       apply Triple.of_ok heard; unfold readStaticCheckpoint; simp only [normalized]; vcgen; all_goals grind
-    obtain ⟨binding, keys, guard, _, rows⟩ := accepted
-    obtain ⟨same, peers⟩ := (Ledger.Snapshot.matchesInitial_iff normalized).mp binding
-    refine ⟨same, peers, fun before op cmd reply after order prior answer mem => by
-      rw [order] at keys; exact (distinct_before keys).2 _ mem rfl, fun before r first after order => ?_⟩
+    obtain ⟨binding, keys, guard, _, rows⟩ := accepted; obtain ⟨same, peers⟩ := (Ledger.Snapshot.matchesInitial_iff normalized).mp binding
+    refine ⟨same, peers, fun before op cmd reply after order _ _ mem => by rw [order] at keys; exact (distinct_before keys).2 _ mem rfl, fun before r first after order => ?_⟩
     rw [order] at keys guard
-    have parents := (Array.all_eq_true_iff_forall_mem.mp rows) _
-      (Array.mem_toList_iff.mp (order ▸ List.mem_append_right _ List.mem_cons_self))
+    have parents := (Array.all_eq_true_iff_forall_mem.mp rows) _ (Array.mem_toList_iff.mp (order ▸ List.mem_append_right _ List.mem_cons_self))
     simp only [decide_eq_true_eq] at parents
-    exact ⟨parents.1, parents.2, fenced_before guard, fun _ _ mem =>
-      address_ne_of_receiptKey ((distinct_before keys).2 _ mem)⟩
+    exact ⟨parents.1, parents.2, fenced_before guard, fun _ _ mem => address_ne_of_receiptKey ((distinct_before keys).2 _ mem)⟩
 
 private theorem authorized_before {c : Delegation.Config} {log before after : List Ledger.Committed}
     {base : ReportRefinement.Frontier} (empty : ∀ id, base.records id = none)
@@ -170,22 +159,15 @@ private theorem authorized_before {c : Delegation.Config} {log before after : Li
   | append_singleton prior row ih =>
     simp only [List.append_assoc, List.singleton_append] at order
     simp only [List.foldl_append, List.foldl_cons, List.foldl_nil] at held; rw [snoc_from]
-    cases row with
-    | report => exact ih order held
-    | command op cmd reply =>
-      refine command_authority (command_unused_from empty (unique _ _ _ _ _ order))
-        (commands _ _ _ _ _ order) ?_
-      cases cmd <;> cases reply <;> first
-        | exact ih order held
-        | (simp only [updateAssignment, Std.HashMap.getElem?_insert, Std.HashMap.getElem?_erase, beq_iff_eq] at held
-           split at held <;> simp_all)
+    cases row with | report => exact ih order held | command op cmd reply => ?_
+    refine command_authority (command_unused_from empty (unique _ _ _ _ _ order)) (commands _ _ _ _ _ order) ?_
+    cases cmd <;> cases reply <;> first | exact ih order held | (simp only [updateAssignment, Std.HashMap.getElem?_insert, Std.HashMap.getElem?_erase, beq_iff_eq] at held; split at held <;> simp_all)
 
 /-- The retained initial peers and the request present the same starting
 frontier even if the caller enumerated the peers in a different order. -/
 public theorem static_frontier {view : Checkpoint} {parent : Parent} {scopes : Array Obligation}
     (heard : readStaticCheckpoint exe db parent scopes s = .ok view t) :
-    (scopes.toList.map Ledger.Obligation.id).Nodup ∧
-      peerFrontier view.frontier.peers = peerFrontier scopes := by
+    (scopes.toList.map Ledger.Obligation.id).Nodup ∧ peerFrontier view.frontier.peers = peerFrontier scopes := by
   cases normalized : initialPartition scopes with
   | none => apply False.elim <| Triple.of_ok heard ?_; unfold readStaticCheckpoint; simp [normalized]; vcgen
   | some canonical =>
@@ -272,9 +254,7 @@ end Hydra.Controller.ShardAuthority.SQLite
 
 namespace Hydra.Controller.ShardAuthority.Materialize
 
-open Hydra.Evaluator
-open Delegation Delegation.Joint
-open Hydra.WP Std.WP
+open Hydra.Evaluator Delegation Delegation.Joint Hydra.WP Std.WP
 set_option experimental.vcgen true
 
 local notation "Row" => Ledger.Committed
@@ -284,8 +264,7 @@ private theorem visited {α β : Type} {f : α → IO β} {xs : Array α} {ys : 
     ∃ y ∈ ys, ∃ u v, f x u = .ok y v := by
   obtain ⟨before, after, split⟩ := List.mem_iff_append.mp (Array.mem_toList_iff.mpr mem)
   rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp, split, List.mapM_append, List.mapM_cons] at done
-  generalize before.mapM f = goBefore at done
-  generalize after.mapM f = goAfter at done
+  generalize before.mapM f = goBefore at done; generalize after.mapM f = goAfter at done
   apply Triple.of_ok done; vcgen; grind
 
 variable {attempt : Journal.Attempt} {canonical : Ledger.Report}
@@ -303,22 +282,14 @@ private theorem selected {s t : World} {item : Materialized}
     item.canonical = canonical ∧ ∃ registrations reply u v, item.registrations = .ok registrations ∧
       (citation attempt canonical selection, reply) ∈ registrations ∧
       (registry.ensure (citation attempt canonical selection)).toBaseIO u = ⟨reply, v⟩ := by
-  have make : intentFor attempt canonical =
-      fun value => (pure (citation attempt canonical value) : Except String SelectedIntent) := by
-    funext value; simp [intentFor, parent, citation]
+  have make : intentFor attempt canonical = fun value => (pure (citation attempt canonical value) : Except String SelectedIntent) := by funext value; simp [intentFor, parent, citation]
   unfold register at done; simp only [decoded, make, Array.mapM_pure] at done
-  rw [show (do let job ← Except.ok job; pure ((select canonical.name job).map (citation attempt canonical)) :
-    Except String _) = .ok _ from rfl] at done
-  dsimp only at done
-  generalize hm : (Array.mapM (fun intent => do return (intent, ← (registry.ensure intent).toBaseIO))
-    ((select canonical.name job).map (citation attempt canonical)) : IO _) = act at done
-  have hmap : ∃ xs, act s = .ok xs t ∧ item = ⟨canonical, .ok xs⟩ := by
-    apply Triple.of_ok done; vcgen; subst_vars; exact ⟨_, ‹_›, rfl⟩
+  rw [show (do let job ← Except.ok job; pure ((select canonical.name job).map (citation attempt canonical)) : Except String _) = .ok _ from rfl] at done; dsimp only at done
+  generalize hm : (Array.mapM (fun intent => do return (intent, ← (registry.ensure intent).toBaseIO)) ((select canonical.name job).map (citation attempt canonical)) : IO _) = act at done
+  have hmap : ∃ xs, act s = .ok xs t ∧ item = ⟨canonical, .ok xs⟩ := by apply Triple.of_ok done; vcgen; subst_vars; exact ⟨_, ‹_›, rfl⟩
   obtain ⟨xs, mapped, rfl⟩ := hmap; rw [← hm] at mapped
   obtain ⟨⟨_, reply⟩, found, u, w, called⟩ := visited (Array.mem_map.mpr ⟨selection, required, rfl⟩) mapped
-  apply Triple.of_ok called; vcgen
-  · cases ‹(_, _) = (_, reply)›; exact ⟨_, _, u, _, rfl, found, EIO.toBaseIO_eq_ok.mpr ‹_›⟩
-  · cases ‹(_, _) = (_, reply)›; exact ⟨_, _, u, _, rfl, found, EIO.toBaseIO_eq_error.mpr ‹_›⟩
+  apply Triple.of_ok called; vcgen <;> cases ‹(_, _) = (_, reply)› <;> exact ⟨_, _, u, _, rfl, found, by first | exact EIO.toBaseIO_eq_ok.mpr ‹_› | exact EIO.toBaseIO_eq_error.mpr ‹_›⟩
 
 /-- Reconciliation includes the result of the actual registration call
 for this report and selection. Even a successful outer IO action can
@@ -341,9 +312,7 @@ public theorem reconcile_selected {rows : Array Ledger.Report}
     Attempted registry attempt canonical selection items := by
   unfold reconcile at done; generalize hg : Array.mapM (register registry attempt select) = go at done
   have hmap : go rows u = .ok items t := by
-    apply Triple.of_ok done; vcgen
-    · cases read.symm.trans (by assumption : authority.reports _ _ = _); simp_all
-    · cases ‹_ = some _›
+    apply Triple.of_ok done; vcgen <;> [ (cases read.symm.trans (by assumption : authority.reports _ _ = _); simp_all); cases ‹_ = some _› ]
   rw [← hg] at hmap; obtain ⟨item, found, _, _, call⟩ := visited included hmap
   exact ⟨item, found, selected parent decoded required call⟩
 

@@ -50,10 +50,8 @@ public theorem Pin.collect_cpu {pin : Pin} {ctl root : System.FilePath} {target 
   have ⟨ref, _, kind, _, _, invocation, worker, key, execution, _, _, present⟩ := complete
   obtain ⟨chain, reads, final, start, used, low, high, steps, charge, total⟩ := run.cpu present
   refine ⟨complete, attached, u, first, tail, last, start, used, opened, scope, run, reads, final,
-    chain.elapsed, steps, low, high, ?_, ?_, fun _ _ split => split_total total split⟩
-  · rw [← scope]
-    exact charge
-  intro sel history cut chosen
+    chain.elapsed, steps, low, high, scope ▸ charge, fun sel history cut chosen => ?_,
+    fun _ _ split => split_total total split⟩
   obtain ⟨_, citation, runId, name, work, task, event, _⟩ :=
     (PhaseRecording.Selection.check_ok_iff ..).mp (PhaseRecording.select_ok_iff.mp chosen).2
   rw [← citation, ← event, ← runId, ← task, ← name, ← work, kind, execution, worker, key, ← scope]

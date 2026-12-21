@@ -6,7 +6,7 @@ import all HydraElasticityKubernetes.Directory.ExecutorDirectory
 import all HydraQueue.Directory.ExecutorDirectory
 import all HydraDirectorySession.Protocol.ExecutorRegistration
 public import HydraFoundationProof.WP
-public import HydraDirectoryLaws.Protocol.ExecutorRegistration
+public import HydraDirectoryLaws.ExecutorDirectory
 public import HydraQueueLaws.Directory.ExecutorDirectory
 
 /-! A drain constrains later observations of the same role. It does

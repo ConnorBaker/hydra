@@ -51,59 +51,42 @@ variable {scope : SQLite.Scope} {sqlite ledger : System.FilePath} {journal : SQL
 
 private theorem Linear.prepend {ps : Pairs} {gap : List (Nat × Item ByteArray)}
     (steps : Linear (Runtime.history state gap) ps final) : Linear state ps final := by
-  generalize eq : Runtime.history state gap = start at steps
-  cases steps with
-  | gap _ calls =>
-    subst start; simpa only [Runtime.history, List.foldl_append] using Linear.gap state (gap ++ calls)
+  generalize eq : Runtime.history state gap = start at steps; cases steps with
+  | gap _ calls => subst start; simpa only [Runtime.history, List.foldl_append] using Linear.gap state (gap ++ calls)
   | call before positive later =>
-    subst start
-    exact .call (gap ++ before) (by simpa only [Runtime.history, List.foldl_append] using positive) later
+    subst start; exact .call (gap ++ before) (by simpa only [Runtime.history, List.foldl_append] using positive) later
 
 private theorem Linear.append {ps qs : Pairs} (first : Linear state ps final)
     (second : Linear final qs current) : Linear state (ps ++ qs) current := by
-  induction first with
-  | gap _ _ => exact second.prepend
-  | call before positive _ ih => exact .call before positive (ih second)
+  induction first with | gap => exact second.prepend | call before positive _ ih => exact .call before positive (ih second)
 
 /-- The deployed named consumer uses the pure callback. For each actual
 positive parent reply the registry supplies its own transition, possibly
 with intervening client operations. The callback adds no state change. -/
-public theorem linear_rounds {rep : World → Model → Prop}
-    (rounds : Runtime.Rounds registry (fun _ _ => pure ()) s pairs t)
+public theorem linear_rounds {rep : World → Model → Prop} (rounds : Runtime.Rounds registry (fun _ _ => pure ()) s pairs t)
     (initial : rep s state)
-    (positive : ∀ a b start item key, rep a start →
-      registry.ensure item a = .ok (.registered key) b →
+    (positive : ∀ a b start item key, rep a start → registry.ensure item a = .ok (.registered key) b →
       ∃ finish, Linear start [(item, key)] finish ∧ rep b finish) :
     ∃ finish, Linear state pairs finish ∧ rep t finish := by
   induction rounds with
   | nil => exact ⟨state, .gap state [], initial⟩
   | push _ registered callback ih =>
-    obtain rfl := (EIO.pure_ok callback).2
-    obtain ⟨_, earlier, represented⟩ := ih
-    obtain ⟨_, step, later⟩ := positive _ _ _ _ _ represented registered
-    exact ⟨_, earlier.append step, later⟩
+    obtain rfl := (EIO.pure_ok callback).2; obtain ⟨_, earlier, represented⟩ := ih
+    obtain ⟨_, step, later⟩ := positive _ _ _ _ _ represented registered; exact ⟨_, earlier.append step, later⟩
 
-private theorem receipt_prefix {ps qs : Pairs}
-    (order : ps.map Prod.fst <+: qs.map Prod.fst)
-    (first : ∀ p ∈ ps, recorded current p.1 p.2)
-    (second : ∀ p ∈ qs, recorded current p.1 p.2) : ps <+: qs := by
-  obtain ⟨_, split⟩ := order
-  obtain ⟨head, tail, eq, same, _⟩ := List.map_eq_append_iff.mp split.symm
-  have exactHead := Runtime.same_pairs current head ps same
-    (fun p h => second p (eq ▸ List.mem_append_left tail h)) first
-  exact ⟨tail, by rw [eq, exactHead]⟩
+private theorem receipt_prefix {ps qs : Pairs} (order : ps.map Prod.fst <+: qs.map Prod.fst)
+    (first : ∀ p ∈ ps, recorded current p.1 p.2) (second : ∀ p ∈ qs, recorded current p.1 p.2) : ps <+: qs := by
+  obtain ⟨head, tail, eq, same, _⟩ := List.map_eq_append_iff.mp order.choose_spec.symm
+  exact ⟨tail, eq ▸ congrArg (· ++ tail) (Runtime.same_pairs current head ps same
+    (fun p h => second p (eq ▸ List.mem_append_left tail h)) first).symm⟩
 
-private theorem shorter {α : Type} {a b c : List α} (x : a <+: c) (y : b <+: c)
-    (le : a.length ≤ b.length) : a <+: b := by
-  apply List.prefix_iff_eq_take.mpr
-  exact (List.prefix_iff_eq_take.mp x).trans (by
-    conv => rhs; rw [List.prefix_iff_eq_take.mp y, List.take_take, Nat.min_eq_left le])
+private theorem shorter {α : Type} {a b c : List α} (x : a <+: c) (y : b <+: c) (le : a.length ≤ b.length) : a <+: b :=
+  List.prefix_iff_eq_take.mpr ((List.prefix_iff_eq_take.mp x).trans (by
+    conv => rhs; rw [List.prefix_iff_eq_take.mp y, List.take_take, Nat.min_eq_left le]))
 
 private theorem selected_prefix {a b : List Row} (part : a <+: b) :
     requests limits rules grant work a <+: requests limits rules grant work b := by
-  obtain ⟨_, rfl⟩ := part
-  rw [requests_append]
-  exact List.prefix_append _ _
+  obtain ⟨_, rfl⟩ := part; rw [requests_append]; exact List.prefix_append _ _
 
 /-- What another consumer can recover from a partial page, even when a
 later conflicting row makes that whole page impossible to commit. The
@@ -130,22 +113,18 @@ public theorem History.compare
     Recovery limits rules grant work (xs ++ page.reports.toList) ys
       (saved ++ (pairs ++ hidden)) receipts := by
   have old := earlier.recovered; have new := later.recovered
-  have within : (saved ++ (pairs ++ hidden)).map Prod.fst <+:
-      Visit.requests limits rules grant work (xs ++ page.reports.toList) := by
+  have within : (saved ++ (pairs ++ hidden)).map Prod.fst <+: Visit.requests limits rules grant work (xs ++ page.reports.toList) := by
     obtain ⟨suffix, eq⟩ := order; rw [List.map_append, old.exactRequests, requests_append]
     exact ⟨suffix, by rw [← eq, List.append_assoc]⟩
-  have keys : (saved ++ (pairs ++ hidden)).map Prod.fst <+: receipts.map Prod.fst →
-      saved ++ (pairs ++ hidden) <+: receipts := fun order => by
-    apply receipt_prefix (current := Runtime.history current right) order
-    · intro pair mem; rw [← common]; apply Runtime.history_keeps final left
-      rcases List.mem_append.mp mem with prior | fresh
-      · exact linear.retained.1 _ _ (old.retained _ (old.returned _ prior)).1
-      · exact linear.retained.2 _ fresh
-    · exact fun p mem => Runtime.history_keeps current right _ _ (new.retained _ (new.returned _ mem)).1
-  refine ⟨⟨List.IsPrefix.length_le, fun enough => keys ?_⟩, within, fun enough => ?_⟩
-  · exact shorter (within.trans (selected_prefix source)) (new.exactRequests ▸ selected_prefix new.prefixRows) (by simpa using enough)
-  · have rows := shorter source new.prefixRows enough
-    exact ⟨rows, keys (new.exactRequests ▸ within.trans (selected_prefix rows))⟩
+  have keys (ord : (saved ++ (pairs ++ hidden)).map Prod.fst <+: receipts.map Prod.fst) : saved ++ (pairs ++ hidden) <+: receipts :=
+    receipt_prefix (current := Runtime.history current right) ord (fun pair mem => by
+      rw [← common]; apply Runtime.history_keeps final left
+      exact (List.mem_append.mp mem).elim (fun p => linear.retained.1 _ _ (old.retained _ (old.returned _ p)).1) (linear.retained.2 _))
+      (fun p mem => Runtime.history_keeps current right _ _ (new.retained _ (new.returned _ mem)).1)
+  refine ⟨⟨List.IsPrefix.length_le, fun enough => keys (shorter (within.trans (selected_prefix source))
+    (new.exactRequests ▸ selected_prefix new.prefixRows) (by simpa using enough))⟩, within, fun enough =>
+    let rows := shorter source new.prefixRows enough
+    ⟨rows, keys (new.exactRequests ▸ within.trans (selected_prefix rows))⟩⟩
 
 /-- The contributing writer can differ from the client which failed. For
 any authenticated read frontier, having enough receipts suffices if the
@@ -202,10 +181,10 @@ public theorem at_call {first : List Row} {earlier rest : List (Item (Except Str
       change ((work.attempt.invocation == work.attempt.invocation) && (work.attempt.number == work.attempt.number)) = true; simp
     simp only [Forwarded, attributedRegistry, producer, sameAttempt, ↓reduceIte, built, IO.ofExcept_ok_eq, pure_bind]; rfl
   · change pairs.map Prod.fst = earlier.filterMap (submit grant) at same
-    rw [← pinned] at lookup; rw [← due_congr (fun r mem _ => lookup.agrees opened read bounds r mem)]
-    obtain ⟨tail, eq⟩ := through; have order := classified.exact; rw [List.toList_toArray] at order
+    rw [← pinned] at lookup
+    obtain ⟨_, eq⟩ := classified_split through classified (lookup.agrees opened read bounds)
     have submitted : submit grant item = some (rekey grant item bytes) := by simp [submit, built, Except.toOption]
-    rw [← eq, due_append, ← order, List.filterMap_append, List.filterMap_append, same, List.filterMap_cons, submitted]; simp
+    rw [eq, ← same, List.filterMap_cons, submitted]; simp
 
 /-- A selected visit reaches a failed registration or a failed checkpoint
 submission. Its guards refer to the exact enrolled grant, confirmed work,
@@ -238,19 +217,15 @@ public theorem failed_visit {ε : Type} {registrations : RegistrationSource}
         (if complete then AppendResult journal grant before page.reports page.terminal v (.error cause t)
           else v = t) := by
   obtain ⟨_, raw, _, valid, same⟩ := poll_fresh_raw poll
-  have identity : page.attempt = work.attempt ∧ page.source = work.source ∧ page.start = before.next :=
+  have id : page.attempt = work.attempt ∧ page.source = work.source ∧ page.start = before.next :=
     same ▸ ⟨valid.sameAttempt, valid.sameSource, valid.sameStart⟩
-  rcases stop with ⟨_, rejected, rfl⟩ | ⟨_, failed⟩ | ⟨v, submitted⟩
+  rcases stop with ⟨_, rejected, rfl⟩ | ⟨_, failed⟩ | ⟨v, _, _, _, loop, rfl, error⟩
   · obtain ⟨pairs, pass⟩ := rejected.pass
-    exact ⟨rejected.aborts parsed matched checked active route confirmed mode position poll read bounds,
-      identity.1, identity.2.1, identity.2.2, t, false, pairs, none, pass, rfl⟩
+    exact ⟨rejected.aborts parsed matched checked active route confirmed mode position poll read bounds, id.1, id.2.1, id.2.2, t, false, pairs, none, pass, rfl⟩
   · obtain ⟨pairs, lost, pass⟩ := failed.pass
-    exact ⟨failed.aborts parsed matched checked active route confirmed mode position poll read bounds,
-      identity.1, identity.2.1, identity.2.2, t, false, pairs, lost, pass, rfl⟩
-  · obtain ⟨_, _, _, loop, rfl, error⟩ := submitted
-    obtain ⟨pairs, pass⟩ := Registered.pass ⟨_, _, loop⟩
-    exact ⟨Registered.aborts ⟨_, _, _, loop, rfl, error⟩ proceed parsed matched checked active route confirmed mode position poll read bounds,
-      identity.1, identity.2.1, identity.2.2, v, true, pairs, none, pass, _, error⟩
+    exact ⟨failed.aborts parsed matched checked active route confirmed mode position poll read bounds, id.1, id.2.1, id.2.2, t, false, pairs, lost, pass, rfl⟩
+  · obtain ⟨pairs, pass⟩ := Registered.pass ⟨_, _, loop⟩
+    exact ⟨Registered.aborts ⟨_, _, _, loop, rfl, error⟩ proceed parsed matched checked active route confirmed mode position poll read bounds, id.1, id.2.1, id.2.2, v, true, pairs, none, pass, _, error⟩
 
 /-- Apply the authority law one call at a time. A hidden receipt is
 allowed only for the parent invocation which actually raised an error.
@@ -280,28 +255,21 @@ bound and retained seal. The explanation of that observed checkpoint
 can use a different writer, later suffix or page partition. -/
 public theorem Pass.readback {r z : World} {reopened : SQLite.Journal}
     (pass : Pass registry limits rules grant work prior page.reports s t complete pairs lost)
-    (effect : Hidden lost hidden)
-    (earlier : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)
-    (opened : Opened sqlite ledger journal)
-    (pinned : journal.scope = scope)
+    (effect : Hidden lost hidden) (earlier : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)
+    (opened : Opened sqlite ledger journal) (pinned : journal.scope = scope)
     (lookup : Lookup sqlite ledger scope grant xs before.next page.reports u)
-    (read : journal.prior grant page.reports u = .ok prior s)
-    (bounds : ∀ row ∈ prior, row.ordinal < before.next)
-    (source : xs ++ page.reports.toList <+: stream)
-    (linear : Linear state (pairs ++ hidden) final)
+    (read : journal.prior grant page.reports u = .ok prior s) (bounds : ∀ row ∈ prior, row.ordinal < before.next)
+    (source : xs ++ page.reports.toList <+: stream) (linear : Linear state (pairs ++ hidden) final)
     (later : History sqlite ledger scope limits rules grant work stream outcome ys after current more receipts)
     (common : Runtime.history final left = Runtime.history current right)
-    (handle : Opened sqlite ledger reopened)
-    (same : reopened.scope = scope)
+    (handle : Opened sqlite ledger reopened) (same : reopened.scope = scope)
     (matched : reopened.readback grant before page.reports page.terminal r = .ok (some after) z) :
     Recorded sqlite ledger scope grant before page.reports page.terminal r z after ∧
       xs ++ page.reports.toList <+: ys ∧ saved ++ (pairs ++ hidden) <+: receipts ∧
-      (∀ m, page.terminal = some m → after.terminal = some m) ∧
-      ∀ p ∈ saved ++ (pairs ++ hidden), recorded current p.1 p.2 := by
+      (∀ m, page.terminal = some m → after.terminal = some m) ∧ ∀ p ∈ saved ++ (pairs ++ hidden), recorded current p.1 p.2 := by
   have recovery := pass.recovery effect earlier opened pinned lookup read bounds source linear later common
   have observed := handle.recorded matched
-  obtain ⟨rows, order⟩ := recovery.covered (by
-    simpa [earlier.recovered.frontier, later.recovered.frontier] using observed.covers)
+  obtain ⟨rows, order⟩ := recovery.covered (by simpa [earlier.recovered.frontier, later.recovered.frontier] using observed.covers)
   exact ⟨same ▸ observed, rows, order, observed.retains, fun p mem =>
     (later.recovered.retained p (later.recovered.returned _ (order.subset mem))).1⟩
 
@@ -313,8 +281,7 @@ registry operations. Other clients can interleave with this consumer. -/
 private theorem AtCut.keeps {base : Model} {calls : List (Nat × Item ByteArray)}
     (cut : AtCut base calls state) : Runtime.Keeps state (Runtime.history base calls) := by
   obtain ⟨prefixOps, ⟨tail, rfl⟩, rfl⟩ := cut
-  simp only [Runtime.history, List.foldl_append]
-  exact Runtime.history_keeps _ tail
+  simpa only [Runtime.history, List.foldl_append] using Runtime.history_keeps _ tail
 
 /-- A crash at a classifiable request needs no attributed registry effect.
 If the retained page later covers that request, the contributing writer
@@ -353,34 +320,29 @@ public theorem History.interrupted_call {first : List Row}
         (∀ upper, current.ensure upper request = (.registered key, current)) ∧
         (∀ m k, AtCut base calls m → recorded m request k → k = key) ∧
         ∃ (writer : Writer) (a b : World), writer.ensure request a = .ok (.registered key) b := by
-  let request := rekey grant item bytes
-  obtain ⟨ps, rounds, count, forwarded, order⟩ :=
-    at_call through classified confirmed producer built opened pinned lookup read bounds
+  obtain ⟨ps, rounds, count, forwarded, order⟩ := at_call through classified confirmed producer built opened pinned lookup read bounds
   obtain ⟨finish, linear, reached⟩ := linear_rounds rounds initial positive
   have retained := (stopped _ reached).keeps
-  have rows := shorter source later.recovered.prefixRows (by
-    simpa [old.recovered.frontier, later.recovered.frontier] using (handle.recorded matched).covers)
-  have selected : (saved ++ ps).map Prod.fst ++ [request] <+: receipts.map Prod.fst := by
+  have rows := shorter source later.recovered.prefixRows (by simpa [old.recovered.frontier, later.recovered.frontier] using (handle.recorded matched).covers)
+  have selected : (saved ++ ps).map Prod.fst ++ [rekey grant item bytes] <+: receipts.map Prod.fst := by
     rw [List.map_append, old.recovered.exactRequests, List.append_assoc, later.recovered.exactRequests]
     refine List.IsPrefix.trans ?_ (selected_prefix rows)
     rw [requests_append]; obtain ⟨tail, split⟩ := order; exact ⟨tail, by rw [← split, List.append_assoc]⟩
   obtain ⟨⟨i, key⟩, member, eq⟩ := List.mem_map.mp (selected.subset (List.mem_append_right _ (List.mem_singleton_self _)))
-  change i = request at eq; subst i
+  change i = rekey grant item bytes at eq; subst i
   have binding := (later.recovered.retained _ (later.recovered.returned _ member)).1
   have present := observed.keeps _ _ binding
-  refine ⟨same ▸ handle.recorded matched, forwarded, rows, ps, key, rounds, count, ?_,
-    fun upper => current.ensure_replay upper _ _ binding, ?_, ?_⟩
-  · apply receipt_prefix (current := Runtime.history base calls) (by simpa using selected)
-    · intro p mem; rcases List.mem_append.mp mem with first | last
-      · apply retained; rcases List.mem_append.mp first with previous | new
-        · exact linear.retained.1 _ _ (old.recovered.retained _ (old.recovered.returned _ previous)).1
-        · exact linear.retained.2 _ new
-      · cases List.mem_singleton.mp last; exact present
-    · exact fun p mem => observed.keeps _ _ (later.recovered.retained _ (later.recovered.returned _ mem)).1
-  · intro m k cut known; have other := cut.keeps _ _ known; unfold recorded at present other
-    cases other.symm.trans present; rfl
-  · obtain ⟨_, writer, _, _, _, _, _, a, b, _, _, _, _, _, _, reply, _⟩ := later.receipt member
-    exact ⟨writer, a, b, reply⟩
+  obtain ⟨_, writer, _, _, _, _, _, a, b, _, _, _, _, _, _, reply, _⟩ := later.receipt member
+  refine ⟨same ▸ handle.recorded matched, forwarded, rows, ps, key, rounds, count,
+    receipt_prefix (by simpa using selected) (fun p mem => (List.mem_append.mp mem).elim
+      (fun first => retained _ _ ((List.mem_append.mp first).elim
+        (fun previous => linear.retained.1 _ _ (old.recovered.retained _ (old.recovered.returned _ previous)).1)
+        (linear.retained.2 _)))
+      (fun last => by cases List.mem_singleton.mp last; exact present))
+      fun p mem => observed.keeps _ _ (later.recovered.retained _ (later.recovered.returned _ mem)).1,
+    fun upper => current.ensure_replay upper _ _ binding,
+    fun m k cut known => by unfold recorded at present; cases (cut.keeps _ _ known).symm.trans present; rfl,
+    ⟨writer, a, b, reply⟩⟩
 
 end Recovery
 
@@ -416,13 +378,12 @@ public theorem relay_fresh
   obtain ⟨witness, result, poll, rows, _, _, terminal⟩ :=
     (show Streaming.OpenPull start source authority endpoint.reader cursor s t by unfold Streaming.OpenPull; rw [next]; exact pull).poll
       covered (by rw [next]; exact stored) parsed unsealed
-  refine ⟨witness, ?_⟩
   have incomplete : cursor.outcome = none := by simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, cursor, unsealed]
   simp only [Remote.poll, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte, incomplete, Option.isSome_none] at poll
-  apply Triple.of_ok poll; set_option experimental.vcgen true in vcgen
+  refine ⟨witness, ?_⟩; apply Triple.of_ok poll; set_option experimental.vcgen true in vcgen
   · simp_all
-  · rename_i cause u hpoll_eq _ hpage hEq hu; rw [hpage, hu] at hpoll_eq; cases hEq
-    obtain ⟨_, input, _, valid, rfl⟩ := poll_fresh_raw (pos := ⟨cursor.next, cursor.terminal⟩) (by simpa [cursor] using hpoll_eq)
+  · rename_i _ _ hpoll_eq _ hpage hEq hu; rw [hpage, hu] at hpoll_eq; cases hEq
+    obtain ⟨_, _, _, valid, rfl⟩ := poll_fresh_raw (pos := ⟨cursor.next, cursor.terminal⟩) (by simpa [cursor] using hpoll_eq)
     rw [← next]; convert hpoll_eq using 1; simp only at rows terminal
     simp [openPage, rows, terminal, valid.sameAttempt, valid.sameSource, valid.sameStart]
 
@@ -435,30 +396,20 @@ public def CheckedPage (journal : SQLite.Journal) (grant : RecordedGrant) (work 
 recovering an accepted prefix or by successfully admitting the same live
 reply. The storage meaning of those callbacks is an adapter obligation. -/
 public theorem required_admission {page : Batch} {limit : Nat} {terminal : SQLite.Seal}
-    (read : (admittedReader journal grant work before endpoint.reader).readPage
-      work.attempt before.next limit s = .ok (.page page) t)
+    (read : (admittedReader journal grant work before endpoint.reader).readPage work.attempt before.next limit s = .ok (.page page) t)
     (exactStart : page.start = before.next)
-    (valid : Remote.validatePage work.attempt work.source before.next before.terminal page limit =
-      .ok terminal)
+    (valid : Remote.validatePage work.attempt work.source before.next before.terminal page limit = .ok terminal)
     (active : (page.reports.isEmpty && terminal.isNone) = false) :
-    (∃ rows, journal.pending grant before s = .ok (some (rows, page.terminal)) t ∧
-      page.reports = rows.take limit) ∨
+    (∃ rows, journal.pending grant before s = .ok (some (rows, page.terminal)) t ∧ page.reports = rows.take limit) ∨
     (∃ x y z, journal.pending grant before s = .ok none x ∧
       (IetsJournal.reader endpoint.reader).readPage work.attempt before.next limit x = .ok (.page page) y ∧
-      CheckedPage journal grant work before page.reports y z ∧
-      journal.accept grant before page.reports terminal z = .ok () t) := by
-  dsimp only [CheckedPage]
-  apply Triple.of_ok read; unfold admittedReader
+      CheckedPage journal grant work before page.reports y z ∧ journal.accept grant before page.reports terminal z = .ok () t) := by
+  dsimp only [CheckedPage]; apply Triple.of_ok read; unfold admittedReader
   set_option experimental.vcgen true in vcgen
-  · simp_all
-    grind
-  all_goals revert active
-  all_goals simp_all
-  all_goals first
-    | grind
-    | (cases ‹Option (Array Row × SQLite.Seal)› with
-      | none => simp
-      | some p => exact absurd rfl (‹∀ rows terminal, _ ≠ some (rows, terminal)› p.1 p.2))
+  · simp_all; grind
+  all_goals (revert active; simp_all)
+  all_goals first | grind | cases ‹Option (Array Row × SQLite.Seal)› with
+    | none => simp | some p => exact absurd rfl (‹∀ rows terminal, _ ≠ some (rows, terminal)› p.1 p.2)
 
 /-- The raw reader reply and its normalized marker, with the actual
 admission calls. A pending answer may be wider than this visit. Its
@@ -486,31 +437,25 @@ a marker supplied by the producer on this read. -/
 public theorem poll_admission {page input : Batch} {limit : Nat}
     (polled : Remote.pollFresh (admittedReader journal grant work before endpoint.reader)
       work.attempt work.source before.next before.terminal limit s = .ok (.ok page) t)
-    (read : (admittedReader journal grant work before endpoint.reader).readPage
-      work.attempt before.next limit s = .ok (.page input) t)
+    (read : (admittedReader journal grant work before endpoint.reader).readPage work.attempt before.next limit s = .ok (.page input) t)
     (active : (page.reports.isEmpty && page.terminal.isNone) = false) :
     PollAdmission endpoint journal grant work before limit s t input page := by
-  refine ⟨polled, read, ?_⟩
   obtain ⟨exactStart, marker, valid, rfl⟩ : input.start = before.next ∧
       ∃ marker, Remote.validatePage work.attempt work.source before.next before.terminal input limit = .ok marker ∧
         page = {input with terminal := marker} := by
-    apply Triple.of_ok polled; unfold Remote.pollFresh
-    set_option experimental.vcgen true in vcgen <;> simp_all [bind, Except.bind]
+    apply Triple.of_ok polled; unfold Remote.pollFresh; set_option experimental.vcgen true in vcgen <;> simp_all [bind, Except.bind]
     cases valid : Remote.validatePage work.attempt work.source before.next before.terminal input limit with
     | error => simp_all
     | ok marker =>
-      simp_all [pure, Except.pure]
-      cases marker <;> simp_all
+      simp_all [pure, Except.pure]; cases marker <;> simp_all
       have h := ‹(if _ then _ else _) = Except.ok page›; split at h <;> cases h; rfl
-  refine ⟨exactStart, rfl, valid, ?_⟩
+  refine ⟨polled, read, exactStart, rfl, valid, ?_⟩
   rcases required_admission (endpoint := endpoint) read exactStart valid active with ⟨rows, pending, prefixRows⟩ | live
   · refine .inl ⟨rows, pending, prefixRows, ?_⟩
-    dsimp only; rw [prefixRows]; simp
-    by_cases h : limit ≤ rows.size
+    dsimp only; rw [prefixRows]; simp; by_cases h : limit ≤ rows.size
     · rw [Nat.min_eq_left h, Array.extract_append_extract]; simp [Nat.max_eq_right h]
-    · have le : rows.size ≤ limit := by omega
-      simp [Nat.min_eq_right le]; apply Array.toList_inj.mp
-      simp [List.take_of_length_le (show rows.toList.length ≤ limit by simpa)]
+    · simp [Nat.min_eq_right (Nat.le_of_not_le h)]
+      exact Array.toList_inj.mp (by simp [List.take_of_length_le (show rows.toList.length ≤ limit by simp; omega)])
   · exact .inr live
 
 /-- Even a key learned through a hidden effect has a specific admission
@@ -526,19 +471,17 @@ public theorem History.admitted_origin {scope : SQLite.Scope} {stream : List Row
       Opened sqlite ledger journal ∧ journal.scope = scope ∧
       PollAdmission endpoint journal grant work before limit s t input page ∧
       CitedPass journal limits rules grant work page.reports t intent key ∧
-      input.reports.toList[index]? = some row ∧
-      stream[intent.ordinal]? = some row ∧ intent.ordinal = before.next + index ∧
+      input.reports.toList[index]? = some row ∧ stream[intent.ordinal]? = some row ∧ intent.ordinal = before.next + index ∧
       (∃ earlier later, stream = earlier ++ row :: later ∧ earlier.length = intent.ordinal ∧
         intent.origin.name ∉ earlier.map (·.report.1.name)) ∧
       SuppliesIntent limits rules grant work row intent := by
   obtain ⟨ε, endpoint, journal, before, limit, s, t, page, input, row, index, poll, read,
     atInput, atStream, ordinal, _, first, opened, pinned, calls, supplied⟩ := history.polled_origin positive
+  obtain ⟨_, _, observed, _, same⟩ := poll_fresh_raw poll
   have active : (page.reports.isEmpty && page.terminal.isNone) = false := by
-    obtain ⟨_, other, observed, _, same⟩ := poll_fresh_raw poll
-    rw [read] at observed; cases observed
-    have bound := (List.getElem?_eq_some_iff.mp atInput).choose
+    rw [read] at observed; cases observed; have bound := (List.getElem?_eq_some_iff.mp atInput).choose
     simp [same, Array.isEmpty, show input.reports.size ≠ 0 by simp at bound; omega]
-  exact ⟨ε, endpoint, journal, before, limit, s, t, page, input, row, index, opened, pinned,
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, opened, pinned,
     poll_admission (endpoint := endpoint) poll read active, calls, atInput, atStream, ordinal, first, supplied⟩
 
 /-- The relay can occur during this visit or before an interruption. The
@@ -560,10 +503,8 @@ public theorem Admission.poll {x y : World}
     Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal 1 s = .ok (.ok (openPage work before.next event)) t := by
   obtain ⟨n, marker⟩ := before; change marker = none at unsealed; subst marker
-  have rawRead : (IetsJournal.reader endpoint.reader).readPage work.attempt n 1 x =
-      .ok (.page (openPage work n event)) y := by
-    obtain ⟨_, page, read, _, same⟩ := poll_fresh_raw (pos := ⟨n, none⟩) rawPoll
-    exact (same ▸ read)
+  have rawRead : (IetsJournal.reader endpoint.reader).readPage work.attempt n 1 x = .ok (.page (openPage work n event)) y := by
+    obtain ⟨_, page, read, _, same⟩ := poll_fresh_raw (pos := ⟨n, none⟩) rawPoll; exact same ▸ read
   have valid : Remote.validatePage work.attempt work.source n none (openPage work n event) 1 = .ok none := by
     simp [Remote.validatePage, openPage, bind, Except.bind]; rfl
   have read : (admittedReader journal grant work ⟨n, none⟩ endpoint.reader).readPage work.attempt n 1 s =
@@ -572,8 +513,7 @@ public theorem Admission.poll {x y : World}
     rcases admitted with ⟨unread, z, checked, saved⟩ | replay <;>
       (set_option experimental.vcgen true in vcgen <;> simp_all [CheckedPage, openPage] <;> grind)
   apply Triple.ok_of; unfold Remote.pollFresh
-  set_option experimental.vcgen true in vcgen
-  all_goals simp_all [openPage, bind, Except.bind, pure, Except.pure]
+  set_option experimental.vcgen true in vcgen <;> simp_all [openPage, bind, Except.bind, pure, Except.pure]
 
 variable {registrations : RegistrationSource} {store : Store} {resolve : String → Option (Endpoint ε)}
     {config : Config} {a b c : World}
@@ -598,11 +538,10 @@ public theorem appended_open
   obtain ⟨w, rs, p, parsed, policy, sel, branch⟩ := returned done
   cases Except.ok.inj (parsed.symm.trans decoded); rw [← matched] at policy; subst rs
   unfold Checked at sel checked; obtain rfl := (EST.Out.ok.inj (sel.symm.trans checked)).2
-  rcases branch with ⟨empty, _⟩ | ⟨_, reader, q, routed, confirmation, _, observed⟩
+  rcases branch with ⟨empty, _⟩ | ⟨_, reader, q, routed, confirmation, _, pos, x, result, y, atPos, got, alternatives⟩
   · simp [active] at empty
   obtain rfl := Option.some.inj (routed.symm.trans route)
   obtain rfl := (EST.Out.ok.inj (confirmation.symm.trans confirmed)).2
-  obtain ⟨pos, x, result, y, atPos, got, alternatives⟩ := observed
   obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj (atPos.symm.trans position)
   rw [width] at got; obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj (got.symm.trans poll)
   rcases alternatives with ⟨bad, _⟩ | ⟨page, same, idle | ⟨_, advanced⟩⟩
@@ -668,15 +607,10 @@ public theorem selected_open
       AppendResult journal grant before rows none y (.ok () t) ∧
       recorded (Runtime.history base calls) ⟨⟨parent grant, rule.name, rule.output⟩, before.next, bytes⟩ key := by
   obtain ⟨prior, x, y, read, calls, append⟩ := done.replayed opened lookup
-  have selected := (mem_selectedOutputs_iff rules rule.name job rule.output).mpr ⟨⟨rule, chosen, rfl, rfl⟩, path, output⟩
-  let item : Item (Except String ByteArray) :=
-    ⟨⟨work.attempt, rule.name, rule.output⟩, before.next, build limits rules grant
-      ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩, before.next, rule.name, job⟩ rule.output⟩
-  have present : item ∈ due limits rules grant work (xs.map (·.report.1.name)) [⟨before.next, ⟨rule.name, .ok job⟩, line⟩] := by
-    simp only [due, demand, fresh, ↓reduceIte, List.append_nil]
-    exact List.mem_map.mpr ⟨rule.output, Array.mem_toList_iff.mpr selected, rfl⟩
+  have present := due_selected limits grant work (xs := [⟨before.next, ⟨rule.name, .ok job⟩, line⟩])
+    (names := xs.map (·.report.1.name)) (earlier := []) (rest := []) rfl (by simpa using fresh) chosen output
   obtain ⟨front, rest, bytes, key, i, j, eq, earlier, built, receipt⟩ := at_output calls present
-  obtain ⟨history, tail, upper, next, atCall, transition⟩ := compared prior x front item rest bytes key i j read eq earlier built receipt
+  obtain ⟨history, tail, upper, next, atCall, transition⟩ := compared prior x front _ rest bytes key i j read eq earlier built receipt
   refine ⟨prior, x, y, bytes, key, i, j, read, calls, built, receipt, append, ?_⟩
   rw [atCall]; have retained := (Runtime.hidden_receipt history transition tail).2
   unfold Runtime.history at transition retained ⊢; simp only [List.foldl_append, List.foldl_cons, transition]; exact retained
@@ -700,8 +634,7 @@ private theorem extended
   obtain ⟨e, decoded, entry⟩ := aligned _ _ stored
   obtain rfl := Except.ok.inj (decoded.symm.trans parsed)
   obtain ⟨bound, atIndex⟩ := List.getElem?_eq_some_iff.mp entry
-  apply shorter _ later (by simpa [frontier] using covers)
-  apply List.prefix_iff_eq_take.mpr
+  refine shorter (List.prefix_iff_eq_take.mpr ?_) later (by simpa [frontier] using covers)
   rw [List.length_append, List.length_singleton, frontier, List.take_succ_eq_append_getElem bound,
     atIndex, ← frontier, ← List.prefix_iff_eq_take.mp old]
 
@@ -795,10 +728,9 @@ public theorem protected_retry
         (.registered key, Runtime.history base view) := by
   have keep := covered.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served)
   have retained := AtCut.keeps (base := base) (calls := view) ⟨calls, keep, rfl⟩ request key binding
-  have replay := fun n => (Runtime.history base view).ensure_replay n request key retained
+  have replay (n) := (Runtime.history base view).ensure_replay n request key retained
   obtain ⟨upper, same⟩ := adapter answer retry
-  rw [replay] at same
-  exact ⟨same.symm, replay⟩
+  rw [replay] at same; exact ⟨same.symm, replay⟩
 
 end RangeRecovery
 
@@ -879,10 +811,8 @@ public theorem OpenVisit.retry {next : Model} {other : Event} {again : Pairs}
     event = other ∧ pairs = again := by
   obtain ⟨⟨_, h, first⟩, order, _, recorded⟩ := failed.calls
   obtain ⟨⟨_, h', second⟩, order', held, recorded'⟩ := retried.calls
-  obtain rfl := Option.some.inj (h.symm.trans h')
-  obtain rfl := Except.ok.inj (first.symm.trans second)
-  exact ⟨rfl, Runtime.same_pairs next pairs again (order.trans order'.symm)
-    (fun p mem => held _ _ (recorded p mem)) recorded'⟩
+  obtain rfl := Option.some.inj (h.symm.trans h'); obtain rfl := Except.ok.inj (first.symm.trans second)
+  exact ⟨rfl, Runtime.same_pairs next pairs again (order.trans order'.symm) (fun p mem => held _ _ (recorded p mem)) recorded'⟩
 
 /-- A later occurrence of an occupied name receives no registrations.
 The successful loop premise excludes a conflicting answer. -/
@@ -925,9 +855,9 @@ public theorem OpenRun.history
       (attempts.flatMap Prod.snd) (savedCalls attempts) := by
   induction run with
   | start initial => exact .start initial
-  | @step xs state final event pairs commit attempts _ visit ih =>
+  | @step xs _ _ _ _ commit _ _ visit ih =>
     cases visit with
-    | @issued ε endpoint journal registry start report prior a b c s t x y opened pinned _ pos pull admitted
+    | @issued ε endpoint _ _ _ report _ _ _ _ _ _ _ _ opened pinned _ pos pull admitted
         covered stored parsed lookup read bounds passed linear write =>
       have localRow : (raw.take (xs.length + 1))[xs.length]? = some report := by
         rw [List.getElem?_take_of_lt (Nat.lt_succ_self _), stored]
@@ -956,15 +886,11 @@ public theorem OpenRun.frontier
 the actual sequence of registry calls containing it. These are the
 occurrences that can be followed into submission and checked Start.
 No worker availability or Start is inferred here. -/
-public theorem OpenRun.selected
-    (run : OpenRun sqlite ledger scope limits rules grant work source raw xs state attempts)
-    (aligned : Aligned raw stream)
-    {rule : Rule} {job : Iets.Job} {path : Option String} {line earlier rest ordinal}
+public theorem OpenRun.selected (run : OpenRun sqlite ledger scope limits rules grant work source raw xs state attempts)
+    (aligned : Aligned raw stream) {rule : Rule} {job : Iets.Job} {path : Option String} {line earlier rest ordinal}
     (found : xs = earlier ++ ⟨ordinal, ⟨rule.name, .ok job⟩, line⟩ :: rest)
-    (fresh : rule.name ∉ earlier.map (·.report.1.name))
-    (chosen : rule ∈ rules) (output : (rule.output, path) ∈ job.outputs) :
-    ordinal = earlier.length ∧
-    ∃ bytes key,
+    (fresh : rule.name ∉ earlier.map (·.report.1.name)) (chosen : rule ∈ rules) (output : (rule.output, path) ∈ job.outputs) :
+    ordinal = earlier.length ∧ ∃ bytes key,
       let item : Item ByteArray := ⟨⟨parent grant, rule.name, rule.output⟩, ordinal, bytes⟩
       build limits rules grant ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩,
         ordinal, rule.name, job⟩ rule.output = .ok bytes ∧
@@ -974,42 +900,32 @@ public theorem OpenRun.selected
         Opened sqlite ledger journal ∧ journal.scope = scope ∧
         Registered registry limits rules grant work prior page.reports s t ∧
         Runtime.Rounds registry (fun _ _ => pure ()) s calls t ∧ (item, key) ∈ calls ∧
-        registry.ensure item u = .ok (.registered key) v ∧
-        CheckpointWrite journal grant before page t true true := by
+        registry.ensure item u = .ok (.registered key) v ∧ CheckpointWrite journal grant before page t true true := by
   have history := run.history (outcome := .completed) aligned
   obtain ⟨bytes, key, built, member, binding⟩ := history.first found fresh chosen output
-  refine ⟨?_, bytes, key, built, member, binding,
-    fun bound => state.ensure_replay bound _ _ binding, history.receipt member⟩
-  have atRow := congrArg (fun rows => rows[earlier.length]?) history.recovered.ordinals
-  simp [found] at atRow; omega
+  have atRow := congrArg (·[earlier.length]?) history.recovered.ordinals; simp [found] at atRow
+  exact ⟨by omega, bytes, key, built, member, binding, fun bound => state.ensure_replay bound _ _ binding, history.receipt member⟩
 
 /-- Mismatched identities, gaps and stale pages cannot be mistaken for
 successful fresh polls. This also covers an old page sent again after
 the durable cursor advanced, even if every byte still matches. -/
-public theorem refused_page {ε : Type} {endpoint : Endpoint ε}
-    {before : SQLite.Position} {limit : Nat} {page : Batch} {s t : World}
-    (read : (IetsJournal.reader endpoint.reader).readPage work.attempt before.next limit s =
-      .ok (.page page) t)
+public theorem refused_page {ε : Type} {endpoint : Endpoint ε} {before : SQLite.Position} {limit : Nat} {page : Batch} {s t : World}
+    (read : (IetsJournal.reader endpoint.reader).readPage work.attempt before.next limit s = .ok (.page page) t)
     (invalid : ¬ Accepts ⟨work.attempt, work.source, before.next, before.terminal⟩ limit page) :
     ∀ result u, Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
       before.next before.terminal limit s ≠ .ok (.ok result) u := by
-  intro result u ok
-  obtain ⟨_, raw, polled, valid, _⟩ := poll_fresh_raw ok
-  rw [read] at polled; cases polled; exact invalid valid
+  intro result u ok; obtain ⟨_, raw, polled, valid, _⟩ := poll_fresh_raw ok; rw [read] at polled; cases polled; exact invalid valid
 
-variable {ε : Type} {registrations : RegistrationSource} {store : Store}
-    {resolve : String → Option (Endpoint ε)} {endpoint : Endpoint ε} {config : Config}
-    {journal : SQLite.Journal} {registry : Writer} {entry a b c : World}
-    {before : SQLite.Position} {page : Batch}
+variable {ε : Type} {registrations : RegistrationSource} {store : Store} {resolve : String → Option (Endpoint ε)}
+    {endpoint : Endpoint ε} {config : Config} {journal : SQLite.Journal} {registry : Writer}
+    {entry a b c : World} {before : SQLite.Position} {page : Batch}
 
 /-- When an old or future page arrives after reopening, or an answer
 names another producer or source, the scheduler fails at the poll.
 The exception carries the poll's return token. -/
-public theorem Ready.rejected
-    (ready : Ready sqlite registrations store resolve endpoint config rules grant work entry a)
+public theorem Ready.rejected (ready : Ready sqlite registrations store resolve endpoint config rules grant work entry a)
     (position : journal.position grant a = .ok before b)
-    (read : (admittedReader journal grant work before endpoint.reader).readPage work.attempt before.next 1 b =
-      .ok (.page page) c)
+    (read : (admittedReader journal grant work before endpoint.reader).readPage work.attempt before.next 1 b = .ok (.page page) c)
     (wrong : page.start ≠ before.next ∨ page.attempt ≠ work.attempt ∨ page.source ≠ work.source) :
     ∃ reason, Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal 1 b = .ok (.error reason) c ∧
@@ -1024,8 +940,7 @@ public theorem Ready.rejected
             before.next before.terminal 1 b = .ok (.error reason) c := by
         apply Triple.ok_of; unfold Remote.pollFresh; set_option experimental.vcgen true in vcgen <;> simp_all [bind, Except.bind]
       by_cases att : page.attempt = work.attempt
-      · have bad : page.source ≠ work.source := (wrong.resolve_left (not_not.mpr same)).resolve_left (not_not.mpr att)
-        exact ⟨.wrongSource, by decide, step (by simp [Remote.validatePage, att, bad]; rfl)⟩
+      · exact ⟨.wrongSource, by decide, step (by simp [Remote.validatePage, att, (wrong.resolve_left (not_not.mpr same)).resolve_left (not_not.mpr att)]; rfl)⟩
       · exact ⟨.wrongAttempt, by decide, step (by simp [Remote.validatePage, att]; rfl)⟩
     · refine ⟨.wrongStart before.next page.start, by simp, Triple.ok_of ?_⟩
       unfold Remote.pollFresh; set_option experimental.vcgen true in vcgen <;> simp_all
@@ -1046,15 +961,13 @@ public theorem Ready.acknowledged {s t u : World} {prior : SQLite.Rows}
     (polled : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal 1 b = .ok (.ok page) c)
     (proceed : (page.reports.isEmpty && page.terminal.isNone) = false)
-    (read : journal.prior grant page.reports c = .ok prior s)
-    (bounds : ∀ row ∈ prior, row.ordinal < before.next)
+    (read : journal.prior grant page.reports c = .ok prior s) (bounds : ∀ row ∈ prior, row.ordinal < before.next)
     (done : Submitted sqlite registrations journal registry limits rules grant work prior before page s t (.ok () u)) :
     Returned sqlite registrations store resolve journal registry limits config grant entry u := by
   obtain ⟨parsed, matched, active, width, route, mode, check, checked, confirmed⟩ := ready
   obtain ⟨_, table, items, registered, rfl, wrote⟩ := done
   refine ⟨!page.reports.isEmpty && page.terminal.all (before.next + page.reports.size < ·.reportCount), ?_⟩
-  unfold Checked at checked; unfold advance advanceUsing
-  apply Triple.ok_of
+  unfold Checked at checked; unfold advance advanceUsing; apply Triple.ok_of
   set_option experimental.vcgen true in vcgen
   · exact fun pref _ b st => b = pref.foldl restore (initial grant work) ∧ st = s
   all_goals revert bounds

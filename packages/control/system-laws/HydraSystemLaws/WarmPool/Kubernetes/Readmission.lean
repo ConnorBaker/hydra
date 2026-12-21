@@ -45,12 +45,10 @@ public theorem guarded_reopen {who : UInt64} {uid : WorkerInstance}
     (openedGate : ledger.reopen who uid call = .ok () done) :
     ∃ prior, GuardedReopen sqlite database lineage scope roster who uid start opened call done prior := by
   unfold SQLite.openLedger at installed
-  change (SQLite.openScaler sqlite database lineage scope roster >>= fun scaler =>
-    pure scaler.ledger : IO Ledger) start = .ok ledger opened at installed
+  change (SQLite.openScaler sqlite database lineage scope roster >>= fun scaler => pure scaler.ledger : IO Ledger) start = .ok ledger opened at installed
   obtain ⟨scaler, _, inst, projected⟩ := EIO.bind_ok installed
   obtain ⟨rfl, rfl⟩ := EIO.pure_ok projected
-  unfold SQLite.openScaler at inst
-  dsimp +zetaHave only at inst
+  unfold SQLite.openScaler at inst; dsimp +zetaHave only at inst
   split at inst
   · obtain ⟨path, a, absolute, h1⟩ := EIO.bind_ok inst
     obtain ⟨⟨⟩, b, gates, h2⟩ := EIO.bind_ok h1
@@ -58,28 +56,18 @@ public theorem guarded_reopen {who : UInt64} {uid : WorkerInstance}
     cases parsed : raw.toNat? with
     | none => rw [parsed] at h3; exact (EIO.throw_ok_absurd h3).elim
     | some prior =>
-      rw [parsed] at h3
-      obtain ⟨ok, t, enrolled, h4⟩ := EIO.bind_ok h3
+      rw [parsed] at h3; obtain ⟨ok, _, enrolled, h4⟩ := EIO.bind_ok h3
       split at h4
-      · rename_i success
-        have := beq_iff_eq.mp success
-        subst ok
-        obtain ⟨rfl, rfl⟩ := EIO.pure_ok h4
-        obtain ⟨reply, u, query, h5⟩ := EIO.bind_ok openedGate
+      · cases beq_iff_eq.mp ‹_›; obtain ⟨rfl, rfl⟩ := EIO.pure_ok h4
+        obtain ⟨reply, _, query, h5⟩ := EIO.bind_ok openedGate
         split at h5
-        · rename_i updated
-          have := beq_iff_eq.mp updated
-          subst reply
-          obtain ⟨_, rfl⟩ := EIO.pure_ok h5
+        · cases beq_iff_eq.mp ‹_›; obtain ⟨_, rfl⟩ := EIO.pure_ok h5
           split at query
-          · exact ⟨prior, by assumption, path, a, b, raw, c, absolute, gates, prev, parsed, enrolled, query⟩
-          · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok query
-            exact (EIO.throw_ok_absurd bad).elim
+          · exact ⟨prior, ‹_›, path, a, b, raw, c, absolute, gates, prev, parsed, enrolled, query⟩
+          · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok query; exact (EIO.throw_ok_absurd bad).elim
         · exact (EIO.throw_ok_absurd h5).elim
-      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h4
-        exact (EIO.throw_ok_absurd bad).elim
-  · obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok inst
-    exact (EIO.throw_ok_absurd thrown).elim
+      · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok h4; exact (EIO.throw_ok_absurd bad).elim
+  · obtain ⟨_, _, thrown, _⟩ := EIO.bind_ok inst; exact (EIO.throw_ok_absurd thrown).elim
 
 open Hydra.Protocol.WarmPool (endpoint Message network)
 open Contraction (GateMove)
@@ -112,26 +100,18 @@ UID is the one from the second inventory. The first may differ. -/
 
 /-- Extract the conditional hot reissue, fresh eligible Pod and the
 epoch-guarded update of that very Pod from a successful installed turn. -/
-public theorem readmission {i : WorkerInstance}
-    (installed : SQLite.openLedger sqlite database lineage scope roster start = .ok ledger opened)
-    (created : provider config history scope target a = .ok p b)
-    (demand : ledger.observe worker.claimant s = .ok d u)
-    (tick : clock u = .ok now v) (read : p.observe worker.claimant v = .ok first w)
-    (charged : d.charged = true) (serving : first.serving = some i)
-    (different : d.admitted ≠ some i)
-    (hot : HotCache a w first.version)
+public theorem readmission {i : WorkerInstance} (installed : SQLite.openLedger sqlite database lineage scope roster start = .ok ledger opened)
+    (created : provider config history scope target a = .ok p b) (demand : ledger.observe worker.claimant s = .ok d u)
+    (tick : clock u = .ok now v) (read : p.observe worker.claimant v = .ok first w) (charged : d.charged = true)
+    (serving : first.serving = some i) (different : d.admitted ≠ some i) (hot : HotCache a w first.version)
     (ok : reconcile ledger p grace clock worker since s = .ok (idle, .activated) t) :
-    ∃ fresh uid call prior,
-      Readmission config history scope target sqlite database lineage roster worker d first fresh uid
-        start opened a b v w call t prior := by
+    ∃ fresh uid call prior, Readmission config history scope target sqlite database lineage roster worker d first fresh uid
+      start opened a b v w call t prior := by
   obtain ⟨key, initial, revision, list, x, fresh, y, doc, rev, pods, uid, reads, firstDoc, eligible, _, issued, _,
-      docs, parsed, desired, changed, ready, active, reopened⟩ :=
-    charged_rebind created demand tick read charged serving different hot ok
+      docs, parsed, desired, changed, ready, active, reopened⟩ := charged_rebind created demand tick read charged serving different hot ok
   obtain ⟨prior, applied⟩ := guarded_reopen installed reopened
-  exact ⟨fresh, uid, y, prior, key, charged,
-    ⟨initial, list, revision, i, reads, firstDoc, eligible, serving, different⟩,
-    ⟨x, issued, doc, pods, rev, docs, parsed, ready⟩,
-    desired, changed, active, applied, Protocol.WarmPool.trace _⟩
+  exact ⟨fresh, uid, y, prior, key, charged, ⟨initial, list, revision, i, reads, firstDoc, eligible, serving, different⟩,
+    ⟨x, issued, doc, pods, rev, docs, parsed, ready⟩, desired, changed, active, applied, Protocol.WarmPool.trace _⟩
 
 /-- Project the named SQLite binding to the open bit used by the
 contraction history. Retain epochs even while the gate is closed. -/
@@ -152,53 +132,39 @@ variable {uid : WorkerInstance} {prior : Nat}
 row history. The grant can precede the reissue. The provider history must
 describe the same Deployment UID for both clients. A comparison after the
 second read cannot accept the old zero, even before the new gate commits. -/
-public theorem Readmission.refines
-    {other : Config} {old : Provider} {oldLedger : Ledger} {oldDemand : Demand} {oldView : View}
-    {oldClock : IO Nat} {oldSince : Option Idle} {oldGrace : Nat}
-    {a₀ b₀ s₀ w₀ x₀ : World} {revision : String} {activation : Option String} {generation : Nat}
+public theorem Readmission.refines {other : Config} {old : Provider} {oldLedger : Ledger} {oldDemand : Demand} {oldView : View}
+    {oldClock : IO Nat} {oldSince : Option Idle} {oldGrace : Nat} {a₀ b₀ s₀ w₀ x₀ : World}
+    {revision : String} {activation : Option String} {generation : Nat}
     (new : Readmission config history scope target sqlite database lineage roster worker d first fresh
-      uid start opened a b v w call t prior)
-    (created : provider other history scope target a₀ = .ok old b₀)
+      uid start opened a b v w call t prior) (created : provider other history scope target a₀ = .ok old b₀)
     (turn : Contraction.Closing oldLedger old oldGrace oldClock worker oldSince s₀ w₀ oldDemand oldView)
     (cached : ZeroCache a₀ w₀ x₀ oldView.version revision activation generation)
     (ordered : read ≤ close ∧ close ≤ install ∧ install < before ∧ before ≤ ready ∧ ready ≤ commit)
     (seen : versions read = oldView.version) (initial : versions before = first.version)
-    (last : versions ready = fresh.version) (unique : History.NoABA versions)
-    (epochs : Monotone fun n => (rows n).epoch)
-    (counter : (rows install).epoch ≤ prior)
-    (enrolled : rows (install + 1) = ⟨prior + 1, (rows install).observation⟩)
+    (last : versions ready = fresh.version) (unique : History.NoABA versions) (epochs : Monotone fun n => (rows n).epoch)
+    (counter : (rows install).epoch ≤ prior) (enrolled : rows (install + 1) = ⟨prior + 1, (rows install).observation⟩)
     (published : guardedUpdate (rows commit) (prior + 1) uid = (rows (commit + 1), "1")) :
-    GateMove (gates rows) versions close install ∧
-    GateMove (gates rows) versions close commit ∧
-    (rows (commit + 1)).observation = some uid ∧
-    (rows (commit + 1)).epoch = prior + 1 ∧
+    GateMove (gates rows) versions close install ∧ GateMove (gates rows) versions close commit ∧
+    (rows (commit + 1)).observation = some uid ∧ (rows (commit + 1)).epoch = prior + 1 ∧
     ∃ exe args, ConfiguredClient other exe args ∧
       reconcile oldLedger old oldGrace oldClock worker oldSince s₀ =
-        (sendZero exe args other history scope target oldView.version revision activation generation
-          >>= fun _ => pure (none, Action.scaledDown) : IO _) x₀ ∧
+        (sendZero exe args other history scope target oldView.version revision activation generation >>= fun _ => pure (none, Action.scaledDown) : IO _) x₀ ∧
       ∀ delivery ≥ ready, oldView.version ≠ versions delivery := by
-  obtain ⟨key, _, _, _, desired, changed, serving, _, _⟩ := new
-  obtain ⟨rc, ci, ib, br, rp⟩ := ordered
-  have owner : prior + 1 ≤ (gates rows before).epoch := by
-    have step := epochs (show install + 1 ≤ before from ib)
-    simp only [enrolled] at step
-    exact step
+  obtain ⟨key, _, _, _, desired, changed, serving, _, _⟩ := new; obtain ⟨rc, ci, ib, br, rp⟩ := ordered
+  have owner : prior + 1 ≤ (gates rows before).epoch := by simpa [gates, enrolled] using epochs (show install + 1 ≤ before from ib)
   have current : prior + 1 = (rows commit).epoch := by
-    unfold guardedUpdate at published
-    split at published
+    unfold guardedUpdate at published; split at published
     · assumption
     · exact absurd (congrArg Prod.snd published) (show ("0" : String) ≠ "1" by decide)
-  have result : rows (commit + 1) = ⟨prior + 1, some uid⟩ := by
-    simpa [guardedUpdate, current] using (congrArg Prod.fst published.symm)
-  refine ⟨.enroll (prior + 1) ?_, .reopen (prior + 1) before ready first fresh uid br rp owner
-    (fun _ _ => ci.trans ib.le) initial.symm last.symm ?_ ?_, by rw [result], by rw [result], ?_⟩
+  have result : rows (commit + 1) = ⟨prior + 1, some uid⟩ := by simpa [guardedUpdate, current] using (congrArg Prod.fst published.symm)
+  refine ⟨.enroll (prior + 1) ?_, .reopen (prior + 1) before ready first fresh uid br rp owner (fun _ _ => ci.trans ib.le) initial.symm last.symm ?_ ?_,
+    by rw [result], by rw [result], ?_⟩
   · simp [gates, enrolled, Cell.install, Nat.max_eq_right (Nat.le_succ_of_le counter)]
   · simp [Contraction.request, desired, changed, serving]
   · simp [gates, result, Cell.publish, current]
   obtain ⟨exe, args, configured, exactCall⟩ := closing_zero created key turn cached
-  have apart := (Contraction.separated_iff versions).mpr unique before ready br
-    (by rw [initial, last]; exact Ne.symm changed)
-  exact ⟨exe, args, configured, exactCall, (turn.fenced seen (by omega) apart).2⟩
+  exact ⟨exe, args, configured, exactCall, (turn.fenced seen (by omega)
+    ((Contraction.separated_iff versions).mpr unique before ready br (by rw [initial, last]; exact Ne.symm changed))).2⟩
 
 /-- A fresh grant behind a closed gate need not invalidate the old zero.
 The matched comparison can precede a later authorized opening. -/

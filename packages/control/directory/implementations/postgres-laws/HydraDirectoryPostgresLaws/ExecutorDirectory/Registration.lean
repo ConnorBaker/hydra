@@ -7,16 +7,39 @@ import all Lean.Data.Json.FromToJson.Basic
 public import HydraDirectorySession.Protocol.ExecutorRegistration
 public import HydraDirectoryScheduler.ExecutorDirectory.Command
 public import HydraDirectoryScheduler.ExecutorDirectory.Admission
+public import HydraDirectoryPostgres.ExecutorDirectory.Refresh
+public import HydraDirectoryPostgres.ExecutorDirectory
 import all HydraDirectoryScheduler.ExecutorDirectory.Command
 import all HydraDirectoryPostgres.ExecutorDirectory
+import all HydraDirectoryPostgres.ExecutorDirectory.Refresh
 import all HydraQueue.Directory.ExecutorDirectory
 import all HydraDirectorySession.Protocol.ExecutorRegistration
-public import HydraDirectoryLaws.Protocol.ExecutorRegistration
+public import HydraDirectoryLaws.ExecutorDirectory
 public import HydraQueueLaws.Directory.ExecutorDirectory
 
-/-! From a successful scheduler directory registration to the exact
-role comparison. The operator and the writer must be trusted independently.
-A configured route is neither a serving lease nor a capacity grant. -/
+/-! From a successful scheduler directory registration and postgres refresh
+to the exact role comparison. -/
+
+namespace Hydra.Controller.ExecutorDirectory.Postgres
+
+open Hydra.Sql.Postgres (Transaction)
+open Hydra.Agent (WorkerInstance)
+open Hydra.WP Std.WP
+
+section
+set_option experimental.vcgen true
+
+/-- A positive comparison obtained the affirmative writer response to this
+exact role, revision, instance and endpoint statement. -/
+public theorem refreshed {execute id claimant expected worker address s t}
+    (ok : refresh execute id claimant expected worker address s = .ok true t) :
+    ∃ sql u, refreshStatement id claimant expected worker address s = .ok sql u ∧
+      execute sql false u = .ok "t" t := by
+  apply Triple.of_ok ok; unfold refresh; vcgen; grind
+
+end
+
+end Hydra.Controller.ExecutorDirectory.Postgres
 
 namespace Hydra.Controller.ExecutorDirectory.Command
 
@@ -29,8 +52,6 @@ open Hydra.WP Std.WP
 section
 set_option experimental.vcgen true
 
-/-- The information consumed by the operator before updating the role. -/
-
 private theorem parsed {queue : Json} {role : Role} {instanceName host port : String}
     {command : Change Address}
     (ok : parseChange queue role ["register", instanceName, host, port] = .ok command) :
@@ -39,15 +60,14 @@ private theorem parsed {queue : Json} {role : Role} {instanceName host port : St
       Admission.roster queue = .ok fixed ∧ fixed[role]? = some (⟨host, n⟩ : Address) ∧
       command = .register worker ⟨host, n⟩ := by
   simp only [parseChange] at ok
-  cases w : WorkerInstance.parse instanceName <;> rw [w] at ok <;> [cases ok; skip]
-  cases p : number port <;> rw [p] at ok <;> [cases ok; skip]
-  cases r : Admission.roster queue <;> rw [r] at ok <;> [cases ok; skip]
-  simp only [Bind.bind, Except.bind] at ok
-  split at ok
-  · next matchesAddress =>
-    cases ok
-    exact ⟨_, _, _, rfl, rfl, rfl, eq_of_beq matchesAddress, rfl⟩
+  cases hW : WorkerInstance.parse instanceName <;> simp only [hW, Bind.bind, Except.bind] at ok
   · cases ok
+  cases hP : number port <;> simp only [hP] at ok
+  · cases ok
+  cases hR : Admission.roster queue <;> simp only [hR] at ok
+  · cases ok
+  split at ok <;> cases ok
+  exact ⟨_, _, _, rfl, rfl, rfl, eq_of_beq ‹_›, rfl⟩
 
 /-- The information consumed by the operator before updating the role. -/
 public structure Registration where
@@ -79,24 +99,18 @@ private theorem role_field_ok {doc : Json} {raw : List String}
     doc.getObjValAs? (List String) "role" = .ok raw := by
   unfold Hydra.Config.decodeObj at ok
   cases doc with
-  | null | bool _ | num _ | str _ | arr _ =>
-    simp [Json.getObj?, Bind.bind, Except.bind] at ok
+  | null | bool _ | num _ | str _ | arr _ => simp [Json.getObj?, Bind.bind, Except.bind] at ok
   | obj fields =>
     simp only [Json.getObj?, pure, Except.pure, Bind.bind, Except.bind,
-      Hydra.Config.Validate.toExceptString,
-      Hydra.Config.Validate.toExcept, Hydra.Config.field, Hydra.Config.fieldWith,
-      Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors,
+      Hydra.Config.Validate.toExceptString, Hydra.Config.Validate.toExcept, Hydra.Config.field,
+      Hydra.Config.fieldWith, Hydra.Config.Validate.ofExcept, Hydra.Config.Validate.mapErrors,
       Hydra.Config.Validate.fail] at ok
-    cases hGet : fields.get? "role" with
-    | none => simp [hGet] at ok
-    | some val =>
-      cases hJson : fromJson? (α := List String) val with
-      | error => simp [hGet, hJson] at ok
-      | ok res =>
-        simp [hGet, hJson] at ok
-        subst ok
-        simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, pure, Except.pure,
-          Except.toOption, Option.getD, hGet, hJson]
+    cases hGet : fields.get? "role" <;> simp [hGet] at ok
+    rename_i val
+    cases hJson : fromJson? (α := List String) val <;> simp [hJson] at ok
+    subst ok
+    simp [Json.getObjValAs?, Json.getObjValD, Json.getObjVal?, pure, Except.pure,
+      Except.toOption, Option.getD, hGet, hJson]
 
 private theorem submitted
     (done : change queue provider path ["register", instanceName, host, port] s = .ok () t) :
@@ -104,17 +118,13 @@ private theorem submitted
       submit (fun _ => true) provider r.request x = .ok true y ∧
       IO.println (Json.mkObj [("revision", Lean.toJson (toString (r.request.expected + 1)))]).compress y =
         .ok () t := by
-  apply Triple.of_ok done
-  unfold change
-  vcgen
-  subst_vars
+  apply Triple.of_ok done; unfold change; vcgen; subst_vars
   cases hRaw : Hydra.Config.decodeObj ‹Json› (Hydra.Config.field (α := List String) · "role") with
   | error => simp [hRaw, Bind.bind, Except.bind] at *
   | ok raw =>
     have roleOk : (‹Json›.getObjValAs? (List String) "role" >>= parseRole) = .ok ‹Role› := by
       have hRole := ‹(Hydra.Config.decodeObj _ _ >>= parseRole) = .ok _›
-      rw [role_field_ok hRaw]
-      simpa [Bind.bind, Except.bind, hRaw] using hRole
+      rw [role_field_ok hRaw]; simpa [Bind.bind, Except.bind, hRaw] using hRole
     obtain ⟨worker, n, fixed, workerOk, nOk, roster, allowed, rfl⟩ := parsed ‹parseChange _ _ _ = _›
     exact ⟨⟨_, _, worker, ⟨host, n⟩, fixed⟩, _, _,
       ⟨_, _, ‹readJson _ _ = _›, roleOk, workerOk, nOk, rfl, roster, allowed,
@@ -125,14 +135,8 @@ private theorem pin_matches {psql : System.FilePath} {id : Identity} {r : Regist
     (opened : Postgres.openProvider psql id s = .ok provider t)
     (ack : submit (fun _ => true) provider r.request x = .ok true y) :
     r.current.identity = id := by
-  apply Triple.of_ok opened
-  unfold Postgres.openProvider Postgres.openWith
-  vcgen
-  subst_vars
-  apply Triple.of_ok ack
-  simp only [submit, ite_true]
-  vcgen
-  simp_all [Registration.request]
+  apply Triple.of_ok opened; unfold Postgres.openProvider Postgres.openWith; vcgen; subst_vars
+  apply Triple.of_ok ack; simp only [submit, ite_true]; vcgen; simp_all [Registration.request]
 
 /-- Link the queue configuration and pin read to this exact provider. -/
 public def Opened (file : System.FilePath) (queue : Json) (provider : Provider Address)
@@ -149,16 +153,11 @@ public theorem register_submitted {file : System.FilePath}
       submit (fun _ => true) provider r.request b = .ok true c ∧
       IO.println (Json.mkObj [("revision", Lean.toJson (toString (r.request.expected + 1)))]).compress c =
         .ok () t := by
-  apply Triple.of_ok done
-  unfold runFile
-  vcgen
-  all_goals try grind
+  apply Triple.of_ok done; unfold runFile; vcgen; all_goals try grind
   simp only [List.cons.injEq, true_and, and_true] at *
-  rcases ‹path.toString = _ ∧ _› with ⟨hpath, rfl, rfl, rfl⟩
-  subst_vars
-  have hpath' : System.FilePath.mk path.toString = path := by cases path; rfl
+  rcases ‹path.toString = _ ∧ _› with ⟨hpath, rfl, rfl, rfl⟩; subst_vars
   have ch := ‹change _ _ _ _ _ = _›
-  rw [hpath'] at ch
+  rw [show System.FilePath.mk path.toString = path by cases path; rfl] at ch
   obtain ⟨r, b, c, checkedRoute, updated, written⟩ := submitted (path := path) ch
   have same := pin_matches ‹Postgres.openProvider _ _ _ = _› updated
   have hpin := ‹DurableQueue.Pins.read _ _ = _›
@@ -194,20 +193,13 @@ public theorem Registration.projected
     ∀ call : Call UInt64 UInt64 String, Role.ofCall call = some r.role →
       after.routes r.current.identity (Admission.approves r.fixed) call = true := by
   obtain ⟨_, _, _, _, _, _, _, _, route, _, _⟩ := checked
-  have ok : listed r.fixed r.request = true := by
-    simp only [listed, request, route, decide_true]
   have submittedWithPolicy : submit (listed r.fixed) provider r.request b = .ok true c := by
-    simp only [submit, ok, ite_true]
-    exact ack
+    simpa [submit, listed, request, route] using ack
   obtain ⟨_, scope, stable, current, rev, row, _⟩ := submit_effect submittedWithPolicy atomic
-  have installed : after.lookup r.role = some ⟨r.worker, r.address, false⟩ :=
-    (Option.some.inj row).symm
-  refine ⟨?_, current, stable.trans scope, rev, installed, ?_⟩
-  · intro old
-    exact submit_projected old submittedWithPolicy (fun _ returned => (atomic true returned).1)
-  · intro call resolved
-    exact (Admission.approved_iff ..).mpr
-      ⟨stable.trans scope, r.role, _, resolved, installed, rfl, route⟩
+  have installed : after.lookup r.role = some ⟨r.worker, r.address, false⟩ := (Option.some.inj row).symm
+  exact ⟨fun old => submit_projected old submittedWithPolicy (fun _ returned => (atomic true returned).1),
+    current, stable.trans scope, rev, installed,
+    fun call resolved => (Admission.approved_iff ..).mpr ⟨stable.trans scope, r.role, _, resolved, installed, rfl, route⟩⟩
 
 /-- Only continuity from the comparison read to the writer's pre-state
 identifies which previous worker or absence the operator replaced. -/
@@ -215,9 +207,8 @@ public theorem Registration.prior
     (ack : submit (fun _ => true) provider r.request b = .ok true c)
     (atomic : AtomicAt provider r.request b c before after)
     (continuous : (r.current.observation r.role).Advances (before.observation r.role)) :
-    before.lookup r.role = r.current.lookup r.role := by
-  have rev := (submit_effect ack atomic).2.2.2.1
-  exact (continuous.2.resolve_right (Nat.not_lt_of_ge (Nat.le_of_eq rev))).2
+    before.lookup r.role = r.current.lookup r.role :=
+  (continuous.2.resolve_right (Nat.not_lt_of_ge (Nat.le_of_eq (submit_effect ack atomic).2.2.2.1))).2
 
 end
 

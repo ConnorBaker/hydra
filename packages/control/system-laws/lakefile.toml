@@ -277,10 +277,6 @@ name = "hydra-lib-registry-realization-api"
 path = "../registry/api-realizations"
 
 [[require]]
-name = "hydra-lib-registry-sqlite"
-path = "../registry/implementations/storage-sqlite"
-
-[[require]]
 name = "hydra-lib-semantics"
 path = "../../foundation/semantics"
 

@@ -1,7 +1,7 @@
 import HydraCompletionSQLite.History
 import HydraCompletionSQLite.ResourceReserved
 import HydraQueue.NamedRealizationConsumer
-import HydraSystemLaws.Queue.NamedRealizationConsumer.CompletionCut
+import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
 

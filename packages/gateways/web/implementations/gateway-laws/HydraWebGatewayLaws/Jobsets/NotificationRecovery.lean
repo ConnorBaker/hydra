@@ -1,7 +1,7 @@
 module
 
 public import HydraWebGatewayLaws.Jobsets.NotificationDelivery
-public import HydraNotificationsLaws.Notifications.Subscribers.Recovery
+public import HydraNotificationsLaws.Notifications.Subscribers
 public import HydraNotificationsPostgresLaws.Refinement
 public import HydraNotificationsSQLiteLaws.Recovery
 public import HydraCompletionLaws.Execution.BackendSubstitution.Refinement

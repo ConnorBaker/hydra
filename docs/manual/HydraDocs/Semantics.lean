@@ -66,8 +66,6 @@ import HydraPlacementLaws.Admission
 import HydraPlacementLaws.Admission.Dispatch
 import HydraQueueLaws.DurableQueue.HeldDecision
 import HydraSystemLaws.Queue.DurableQueue.HeldService
-import HydraSystemLaws.Queue.DurableQueue.HeldService.Admission
-import HydraSystemLaws.Queue.DurableQueue.HeldService.Survivor
 import HydraQueueNixLaws.NamedRealizationConsumer.Replay
 import HydraPlacement.Placement
 import HydraPlacement.Placement.Validation
