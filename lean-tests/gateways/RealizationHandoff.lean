@@ -1,7 +1,7 @@
 import HydraDirect.Controller
 import HydraEvaluationLaws.RealizationHandoff
 import HydraRegistry.RealizationHandoff
-import HydraRegistryLaws.Reconcile
+import HydraRegistryLaws.ReconciliationTrace
 import Std.Sync.Mutex
 
 /- Run with `lake env lean --run lean-tests/gateways/RealizationHandoff.lean`.

@@ -6,7 +6,7 @@ public import HydraWorker.WorkerDispatch.Grant
 public import HydraWorkerLaws.Protocol.NamedAuthority
 public import HydraAuthorityLaws.Execution.ExecutionSettlement
 import all HydraWorker.WorkerDispatch.Grant
-import all HydraWorkerLaws.WorkerDispatch.Interval
+import all HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraAuthorityLaws.AuthorityHandoff
 import all HydraAuthority.AuthorityPromotion
@@ -21,8 +21,8 @@ import all HydraCompletionApi.GrantRecovery
 public import HydraAuthorityLaws.Execution.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 public import HydraFoundationProof.WP
-public import HydraWorkerLaws.WorkerDispatch.Grant
-import all HydraWorkerLaws.WorkerDispatch.Grant
+public import HydraWorkerLaws.WorkerDispatch.Observation
+import all HydraWorkerLaws.WorkerDispatch.Observation
 
 namespace Hydra.Controller.WorkerDispatch
 

@@ -11,7 +11,7 @@ import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Unavailable
 import HydraWorkerServer.Grpc
-import HydraWorkerLaws.WorkerDispatch.Grant
+import HydraWorkerLaws.WorkerDispatch.Observation
 import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
 import HydraWorkerServerLaws.Grpc
 

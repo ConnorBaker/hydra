@@ -18,15 +18,11 @@ import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Completion
 import HydraWorker.ExecutionAuthority.CompletionHistory
 import HydraWorker.ExecutionAuthority.Core
-import HydraWorkerLaws.ExecutionAuthority.Deferred
+import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorkerLaws.ExecutionAuthority.Launch
 import HydraWorker.ExecutionAuthority.Observation
-import HydraWorkerLaws.ExecutionAuthority.Origin
-import HydraWorkerLaws.ExecutionAuthority.Prelaunch
-import HydraWorkerLaws.ExecutionAuthority.Reconciliation
-import HydraWorkerLaws.ExecutionAuthority.Retirement
 import HydraWorkerLaws.ExecutionAuthority.Settlement
-import HydraWorkerLaws.ExecutionAuthority.Terminal
+import HydraWorkerLaws.ExecutionAuthority.Settlement
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc
 import HydraWorkerServer.Grpc.Completion
@@ -63,7 +59,7 @@ import HydraElasticityRpcLaws.Planning.Baseline.Grpc
 import HydraElasticityLaws.Protocol.WarmPool.Fleet
 import HydraNixExecutionLaws.NixExecutionBoundary.Retirement
 import HydraNixExecutionLaws.NixExecutionBoundary.InputRetention
-import HydraWorkerLaws.ExecutionAuthority.ReportCut
+import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraNixExecutionLaws.NixExecutionBoundary.Joined
 import HydraNixExecutionLaws.NixExecutionBoundary.Positive
 import HydraNixExecutionLaws.NixExecutionBoundary.Replay
@@ -76,7 +72,6 @@ import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoveryPostgres.Service
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerLaws.RemoteExecution
-import HydraWorkerLaws.RemoteExecution.Launch
 import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorker.ReservationScope.Core
@@ -180,7 +175,7 @@ import HydraQueueLaws.WorkerDispatch.GrantStart
 import HydraQueueRpcLaws.WorkerDispatch.GrpcHistory
 import HydraQueueRpcLaws.WorkerDispatch.Retirement
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
-import HydraWorkerLaws.WorkerDispatch.Interval
+import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.WorkerDispatch.Observation
 import HydraPlacementRpc.Grpc
@@ -203,9 +198,9 @@ import VersoBlueprint
 import VersoManual
 import HydraPlacementRpcLaws.Grpc
 import HydraPlanningSystemdLaws.SystemdBaseline
-import HydraWorkerLaws.ExecutionAuthority.Completion
 import HydraWorkerLaws.ExecutionAuthority.Observation
-import HydraWorkerLaws.NamedAuthority.Completion
+import HydraWorkerLaws.ExecutionAuthority.Observation
+import HydraWorkerLaws.Protocol.NamedAuthority
 import HydraWorkerRpcLaws.NamedAuthority.ManagedAdmission
 import HydraNixExecutionLaws.NamedAuthority
 import HydraWorkerServerLaws.Grpc

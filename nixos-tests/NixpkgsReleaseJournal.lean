@@ -3,8 +3,8 @@ import HydraCompletionSQLite.Store
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraRegistryLaws.StandingEvaluation.Release.Journal
-import HydraRegistryLaws.Execution.ReleaseValidator.Joint
+import HydraRegistryLaws.StandingEvaluation.Release
+import HydraRegistryLaws.Execution.ReleaseValidator
 import Grpc
 import HydraRegistryLaws.StandingEvaluation
 import HydraEvaluationRpc.Grpc.Client

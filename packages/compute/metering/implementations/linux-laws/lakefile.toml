@@ -9,10 +9,6 @@ name = "hydra-lib-foundation-proof"
 path = "../../../../foundation/proof"
 
 [[require]]
-name = "hydra-lib-metering"
-path = "../../core"
-
-[[require]]
 name = "hydra-lib-metering-linux"
 path = "../linux"
 

@@ -1,21 +1,23 @@
 module
 
 public import HydraWorkerLaws.ExecutionAuthority.Launch
+public import HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraWorkerSession.Protocol.WorkerControl.Exchange
+public import HydraFoundationProof.WP
 import all HydraAuthority.WorkerExecution
 
 /-! A phase belongs to one worker cache. A launch claim belongs to the
 shared reservation history. Completed handlers remain in both accounts
-when their replies are lost. Calls interrupted inside a handler need
-separate evidence of any durable effects. -/
+when their replies are lost. A managed Revoke can report pending even though
+another worker has already consumed this permission; track the retirement at
+the journal, independently of which replies reached the controller. -/
 
 namespace Hydra.Agent.ExecutionAuthority.Caches
-
 open Hydra.Protocol.WorkerControl
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.WorkerExecution (Phase StartResult)
 open Scoped (Origin)
-
+open Hydra.WP
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- A completed local action, including the phase actually sampled or installed. -/
@@ -55,7 +57,6 @@ consumed or retired authority starts in the recovered phase. -/
 @[expose] public def Action.after : Action → Phase
   | .start _ .started => .active
   | .bind _ p | .start p _ | .observe p => p
-
 
 variable {Output Decision : Type}
   {worker : Worker UInt64 UInt64 String Output Decision} {o : Origin} {e : Event}
@@ -104,8 +105,7 @@ those absent from the controller's reply stream. -/
 
 private theorem realize {p : Phase} {events : List Event}
     (verified : Origin → Prop) (history : Continuous worker o p events) :
-    ∃ finish, Exchange.network.MTr
-        (Exchange.initial verified o o p ((log events).map Prod.fst))
+    ∃ finish, Exchange.network.MTr (Exchange.initial verified o o p ((log events).map Prod.fst))
         (Exchange.labels o p (log events)) finish ∧
       Exchange.completed o (((log events).map Prod.snd).getLastD p) finish := by
   have chain : ((Command.observe, p) :: log events).IsChain fun a b => Step (verified o) a.2 b.1 b.2 := by
@@ -128,9 +128,8 @@ public theorem projection {p : Phase} {events : List Event}
     ∃ finish, Exchange.network.MTr (Exchange.initial verified o o p commands)
       (Exchange.labels o p entries) finish ∧ Exchange.completed o final finish := by
   obtain ⟨finish, run, done⟩ := realize verified history
-  refine ⟨?_, finish, run, done⟩
   obtain ⟨_, trace, ⟨_, _, eq, _⟩, _⟩ := Exchange.sound (o := o) (p := p) (cs := (log events).map Prod.fst) run done.1
-  obtain ⟨_, _, last, _⟩ := done; rw [last] at eq; cases eq; exact trace
+  have ⟨_, _, last, _⟩ := done; rw [last] at eq; cases eq; exact ⟨trace, finish, run, done⟩
 
 /-- The input to every prefix is justified by the same cache continuity. -/
 public theorem Continuous.take {p : Phase} {events : List Event}
@@ -138,7 +137,7 @@ public theorem Continuous.take {p : Phase} {events : List Event}
     Continuous worker o p (events.take n) := by
   induction events generalizing p n with
   | nil => simpa using history
-  | cons _ _ ih => cases n with | zero => exact True.intro | succ n => exact ⟨history.1, history.2.1, ih history.2.2 n⟩
+  | cons _ _ ih => cases n with | zero => trivial | succ n => exact ⟨history.1, history.2.1, ih history.2.2 n⟩
 
 /-- A completed fresh Start exhibits its actual claim and handoff even if
 the caller heard nothing. -/
@@ -161,20 +160,22 @@ public theorem unanswered {p : Phase} {rest : List Event}
   exact ⟨by simp [unanswered], Event.handoff ran fresh, fun n =>
     no_second_start (projection (fun _ => False) (Continuous.take tail n)).1⟩
 
+private theorem constant_phase (head : Event) (h : head.action.command = .observe ∨ ∃ r, head.action = .bind false r) :
+    head.action.after = head.action.before := by
+  rcases h with obs | ⟨_, h⟩
+  · cases ha : head.action <;> simp_all [Action.command, Action.after, Action.before]
+  · simp [h, Action.after, Action.before]
+
 private theorem next_read {p q : Phase} {middle suffix : List Event} {read : Event}
     (history : Continuous worker o p (middle ++ read :: suffix))
     (unchanged : ∀ a ∈ middle, a.action.command = .observe ∨ ∃ r, a.action = .bind false r)
     (observed : read.action = .observe q) : q = p ∧ read.Ran worker o := by
-  induction middle with
-  | nil => have same := history.2.1; rw [observed] at same; exact ⟨same, history.1⟩
+  induction middle generalizing p with
+  | nil => exact ⟨by simpa [observed, Action.before] using history.2.1, history.1⟩
   | cons head _ ih =>
     obtain ⟨_, before, tail⟩ := history
-    have after : head.action.after = head.action.before := by
-      rcases unchanged head (by simp) with obs | ⟨_, bound⟩
-      · cases h : head.action <;> rw [h] at obs <;> first | rfl | cases obs
-      · rw [bound]; rfl
-    rw [← after] at before; rw [before] at tail
-    exact ih tail (fun a h => unchanged a (List.mem_cons_of_mem _ h))
+    rw [constant_phase head (unchanged head (by simp)), before] at tail
+    exact ih tail fun a h => unchanged a (List.mem_cons_of_mem _ h)
 
 /-- The controller lost the reply to a completed Start at pending. If only
 observations and exact rebinds intervene at that cache, a delivered active
@@ -191,10 +192,9 @@ public theorem uncertain_start {middle suffix : List Event} {read : Event}
     ((p = .active ∧ result = .started ∧
       ∃ u v, worker.Acquired o.2 u v ∧ worker.Handoff o.2 e.input u v e.output) ∨
       (p = .pending ∧ result = .unavailable)) := by
-  obtain ⟨ran, _, tail⟩ := history
-  obtain ⟨phase, _, _, observation⟩ := next_read tail unchanged observed
+  obtain ⟨ran, _, tail⟩ := history; obtain ⟨phase, _, _, observation⟩ := next_read tail unchanged observed
   rw [attempt] at phase; rw [observed] at observation
-  refine ⟨(by rintro rfl; rw [lost] at heard; contradiction), observation, ?_⟩
+  refine ⟨by rintro rfl; simp [lost] at heard, observation, ?_⟩
   cases result with
   | started => exact .inl ⟨phase, rfl, Event.handoff ran attempt⟩
   | unavailable => exact .inr ⟨phase, rfl⟩
@@ -233,8 +233,7 @@ private theorem active_replies {events : List Event} {present : Bool}
   induction events with
   | nil => simp [ActiveReplies]
   | cons head _ ih =>
-    obtain ⟨⟨_, _, ran⟩, before, tail⟩ := history
-    have read := kept head (by simp)
+    obtain ⟨⟨_, _, ran⟩, before, tail⟩ := history; have read := kept head (by simp)
     have first : head.action = .observe .active ∨ head.action = .bind false .active ∨
         head.action = .start .active (if present then .existing else .unavailable) := by
       cases h : head.action <;> rw [h] at ran before read
@@ -244,8 +243,7 @@ private theorem active_replies {events : List Event} {present : Bool}
     have after : head.action.after = .active := by
       rcases first with h | h | h <;> rw [h] <;> try rfl
       by_cases hp : present = true <;> simp [hp, Action.after]
-    intro e mem
-    rcases List.mem_cons.mp mem with rfl | later
+    intro e mem; rcases List.mem_cons.mp mem with rfl | later
     · exact first
     · exact ih (after ▸ tail) (fun e h => kept e (List.mem_cons_of_mem _ h)) e later
 
@@ -259,8 +257,7 @@ public theorem unanswered_retries {rest : List Event}
     e ∉ (e :: rest).filter (·.delivered) ∧
     (∃ u v, worker.Acquired o.2 u v ∧ worker.Handoff o.2 e.input u v e.output) ∧
     ActiveReplies true rest := by
-  obtain ⟨ran, _, tail⟩ := history
-  rw [fresh] at tail
+  obtain ⟨ran, _, tail⟩ := history; rw [fresh] at tail
   exact ⟨by simp [lost], Event.handoff ran fresh, active_replies tail kept⟩
 
 /-- Inserting an active binding from recovery writes no local task.
@@ -270,8 +267,7 @@ public theorem restored_retries {rest : List Event}
     (restored : e.action = .bind true .active)
     (kept : RetainsAction worker o false rest) :
     worker.Attachment o.2 e.input e.output true .active ∧ ActiveReplies false rest := by
-  obtain ⟨⟨_, _, ran⟩, _, tail⟩ := history
-  rw [restored] at ran tail
+  obtain ⟨⟨_, _, ran⟩, _, tail⟩ := history; rw [restored] at ran tail
   exact ⟨ran.2.1, active_replies tail kept⟩
 
 open Hydra.Agent.Recovery (Permission)
@@ -312,13 +308,10 @@ public theorem Shared.excludes {n : Nat} (history : Shared workers o events)
     (used : consumed (history.permission n)) (later : n ≤ history.position i)
     (ran : (events i).Ran (workers i) o) (p : Phase) :
     (events i).action ≠ .start p .started := by
-  intro fresh
-  obtain ⟨u, v, acquired, posted⟩ := Event.handoff ran fresh
+  intro fresh; obtain ⟨u, v, acquired, posted⟩ := Event.handoff ran fresh
   have still : ∀ k, n ≤ k → consumed (history.permission k) := fun k h => by
     induction h with | refl => exact used | step _ ih => exact history.retains _ ih
-  have impossible := still _ later
-  rw [(history.reflects i p u v fresh ran acquired posted).1] at impossible
-  rcases impossible with bad | bad <;> contradiction
+  rcases (history.reflects i p u v fresh ran acquired posted).1 ▸ still _ later with h | h <;> cases h
 
 /-- Across different caches, even if both saw pending and neither caller
 heard the result, at most one invocation can report a fresh launch. This
@@ -341,11 +334,67 @@ on that stale entry must say unavailable. -/
 public theorem Shared.stale_pending {n : Nat} (history : Shared workers o events)
     (used : consumed (history.permission n)) (later : n ≤ history.position i)
     (ran : (events i).Ran (workers i) o) {reply : StartResult}
-    (pending : (events i).action = .start .pending reply) :
-    reply = .unavailable := by
+    (pending : (events i).action = .start .pending reply) : reply = .unavailable := by
   cases reply with
   | unavailable => rfl
   | started => exact (history.excludes used later ran .pending pending).elim
   | existing => obtain ⟨_, _, r⟩ := ran; rw [pending] at r; exact (Worker.pending_not_existing r.2 _ r.1).elim
+variable {s t : World} {cut : Nat}
 
+/-- The journal effect of this particular deferred Revoke is reflected at
+the cut immediately before retirement in the Start permission history.
+Matching ledger names and equal IO tokens cannot establish this premise. -/
+public def Shared.ReflectsRetirement (history : Shared workers o events)
+    (worker : Worker UInt64 UInt64 String Output Decision)
+    (launches : Recovery.Journal UInt64 UInt64 String) (s t : World) (cut : Nat) : Prop :=
+  worker.ledgerIdentity = some o.1 → worker.DeferredRevoke o.2 s t →
+  ∀ u v, launches.retire o.2.key o.2.dispatch u = .ok .claimed v →
+    consumed (history.permission cut)
+
+/-- Exact local actions while the cache remains stale. -/
+@[expose] public def StaleReply (event : Event) : Prop :=
+  event.action = .bind false .pending ∨
+  event.action = .start .pending .unavailable ∨
+  event.action = .observe .pending
+
+private theorem stale_suffix (history : Shared workers o events)
+    (used : consumed (history.permission cut)) {calls : List ι}
+    (later : ∀ i ∈ calls, cut ≤ history.position i)
+    (here : ∀ i ∈ calls, workers i = worker)
+    (continuous : Continuous worker o .pending (calls.map events)) :
+    ∀ i ∈ calls, StaleReply (events i) := by
+  induction calls with
+  | nil => simp
+  | cons i rest ih =>
+    obtain ⟨ran, before, tail⟩ := continuous
+    have first : StaleReply (events i) := by
+      unfold StaleReply; cases action : (events i).action <;> rw [action] at before
+      · cases ‹Bool› <;> cases ‹Phase› <;> first | exact .inl rfl | cases before
+      · obtain rfl := (before : _ = Phase.pending); rw [← here i (by simp)] at ran
+        exact .inr (.inl (congrArg _ (history.stale_pending used (later i (by simp)) ran action)))
+      · exact .inr (.inr (congrArg Action.observe before))
+    have after : (events i).action.after = .pending := by rcases first with h | h | h <;> rw [h] <;> rfl
+    intro j mem; rcases List.mem_cons.mp mem with rfl | mem
+    · exact first
+    · exact ih (fun k h => later k (List.mem_cons_of_mem _ h))
+        (fun k h => here k (List.mem_cons_of_mem _ h)) (after ▸ tail) j mem
+
+/-- The exact managed retirement found a claim. Every reflected fresh Start here
+must have acquired its permission before the retirement cut, even
+if its handoff or reply came later. On this cache a continuous suffix of
+Bind, Start and Observe events at or after the cut has only stale replies.
+No assertion about physical quiescence or the claim's executor follows. -/
+public theorem Shared.after_pending_revoke (history : Shared workers o events)
+    {launches journal boundary} (route : worker.RetirementRoute launches journal boundary)
+    (pin : worker.ledgerIdentity = some o.1) (revoked : worker.revoke o.2 s = .ok (some .pending) t)
+    (same : history.ReflectsRetirement worker launches s t cut) :
+    worker.DeferredRevoke o.2 s t ∧ (∃ u v, launches.retire o.2.key o.2.dispatch u = .ok .claimed v) ∧
+    (∀ i p, (events i).Ran (workers i) o → (events i).action = .start p .started → history.position i < cut) ∧
+    ∀ calls : List ι, (∀ i ∈ calls, cut ≤ history.position i) → (∀ i ∈ calls, workers i = worker) →
+      Continuous worker o .pending (calls.map events) → ∀ i ∈ calls, StaleReply (events i) := by
+  have deferred := Worker.revoke_pending revoked
+  obtain ⟨u, v, retired⟩ := deferred.claimed route
+  have used := same pin deferred u v retired
+  exact ⟨deferred, ⟨u, v, retired⟩, fun i p ran fresh => Nat.lt_of_not_ge fun later =>
+    history.excludes used later ran p fresh, fun _ => stale_suffix history used⟩
 end Hydra.Agent.ExecutionAuthority.Caches

@@ -12,8 +12,8 @@ public import HydraSystemLaws.Store.PublicationRefinement.Joint
 public import HydraQueueSQLiteLaws.NamedEvaluationConsumer.Service
 public import HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser
 public import HydraWebGatewayLaws.Jobsets.ScheduledRead
-public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
-public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
+public import HydraRegistryLaws.Protocol.JobsetRegistration
+public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Remote
@@ -31,7 +31,7 @@ import all HydraWebGatewayLaws.Jobsets.ScheduledRead
 import all HydraAdmission.EvaluationEnrollment.Selection
 import all HydraAdmission.RemoteEvaluationWork
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
-import all HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
+import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraEvaluationApi.Journal
 import all HydraSystemLaws.Delivery.NamedDelivery.Publication
 import all HydraSystemLaws.Delivery.NamedDelivery.Grpc

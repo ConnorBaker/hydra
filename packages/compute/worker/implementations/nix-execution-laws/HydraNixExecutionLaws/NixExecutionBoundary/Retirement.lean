@@ -2,11 +2,11 @@ module
 
 public import HydraNixExecution.ExecutionAuthority
 public import HydraNixExecutionLaws.NixExecutionBoundary.Core
-public import HydraWorkerLaws.ExecutionAuthority.Retirement
+public import HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraNixExecutionRecovery.Boundary
 public import HydraWorkerLaws.RemoteExecution
 public import HydraFoundationProof.WP
-import all HydraWorkerLaws.ExecutionAuthority.Retirement
+import all HydraWorkerLaws.ExecutionAuthority.Settlement
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorkerFilesystem.ExecutionBoundary
 import all HydraNixExecutionRecovery.Boundary

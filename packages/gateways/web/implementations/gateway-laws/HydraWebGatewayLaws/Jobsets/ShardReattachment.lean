@@ -6,7 +6,7 @@ public import HydraWeb.Jobsets.NativeWorker
 public import HydraEvaluationLaws.Remote.Poll
 public import HydraAuthorityLaws.Execution.AuthorizedCompletion
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
-public import HydraWorkerLaws.WorkerDispatch.Grant
+public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraAdmissionLaws.LiveAdmission
 public import HydraWebLocalLaws.Jobsets
 public import HydraFoundationProof.WP

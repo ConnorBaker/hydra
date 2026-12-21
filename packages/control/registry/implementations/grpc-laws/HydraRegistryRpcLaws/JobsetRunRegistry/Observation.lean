@@ -1,16 +1,14 @@
 module
 
 public import HydraRegistryRpc.JobsetRunRegistry.Grpc
-public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
+public import HydraRegistryLaws.Protocol.JobsetRegistration
 public import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
-public import HydraRegistryLaws.Protocol.JobsetRegistryRead.Projection
+public import HydraRegistryLaws.Protocol.JobsetRegistryRead
 public import Grpc.Health
 public import HydraRegistryRpcLaws.JobsetRunRegistry.Grpc
 import all HydraRegistryRpc.JobsetRunRegistry.Grpc
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Grpc
 import all HydraRegistryLaws.Protocol.JobsetRegistration
-import all HydraRegistryLaws.Protocol.JobsetRegistration.Service
-import all HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 import HydraSemantics.KeysetScan
 import all Grpc.Health

@@ -1,6 +1,6 @@
 module
 
-public import HydraWorkerLaws.ExecutionAuthority.Prelaunch
+public import HydraWorkerLaws.ExecutionAuthority.Launch
 public import HydraNixExecution.LaunchScope.InputRetention.Managed
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraNixExecution.NamedAuthority
@@ -13,11 +13,11 @@ import all HydraNixExecution.ExecutionAuthority
 public import HydraFoundationProof.WP
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
-import all HydraWorkerLaws.ExecutionAuthority.Prelaunch
+import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraNixExecution.LaunchScope.Preparation
 import all HydraNixExecution.LaunchScope.InputRetention.Managed
 import all HydraWorker.NamedAuthority.Worker
-public import HydraWorkerLaws.ExecutionAuthority.Completion
+public import HydraWorkerLaws.ExecutionAuthority.Observation
 public import HydraNixExecutionLaws.NamedAuthority
 public import HydraNixExecutionLaws.LaunchScope
 

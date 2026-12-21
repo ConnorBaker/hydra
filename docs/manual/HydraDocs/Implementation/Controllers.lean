@@ -65,7 +65,7 @@ import HydraRegistryStorageLaws.JobsetReplay
 import HydraRegistryStorageLaws.JobsetTransfer
 import HydraAdmission.PreparedGrant
 import HydraDelivery.PublicationDispatch
-import HydraRegistryLaws.Reconcile
+import HydraRegistryLaws.ReconciliationTrace
 import HydraAdmission.Recoverable
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraDelivery.RetainedPublication
@@ -77,9 +77,9 @@ import HydraJobsetApi.ActivityObservation
 import HydraJobsetApi.AttemptLogs
 import HydraJobsetSQLite.AttemptLogs
 import HydraJobsetApi.Service
-import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
+import HydraRegistryLaws.Protocol.JobsetRegistration
 import HydraQueueLaws.Registry.Protocol.JobsetRegistration.Realization
-import HydraRegistryLaws.Protocol.JobsetRegistration.Traversal
+import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
 import HydraDirect.Scheduler
 import HydraStore.Retention
 import HydraStoreNixLaws.Retention

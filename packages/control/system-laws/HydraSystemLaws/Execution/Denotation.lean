@@ -72,7 +72,6 @@ public import HydraRegistryLaws.Execution.RealizationRegistration
 public import HydraAuthorityLaws.Execution.Release
 public import HydraRegistryLaws.Execution.ReleasePolicy
 public import HydraRegistryLaws.Execution.ReleaseValidator
-public import HydraRegistryLaws.Execution.ReleaseValidator.Joint
 public import HydraEvaluationLaws.ReportReordering
 public import HydraAuthorityLaws.Execution.RequestResolution
 public import HydraCompletionApi.Reservation

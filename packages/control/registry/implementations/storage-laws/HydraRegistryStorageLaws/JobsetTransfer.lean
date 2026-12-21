@@ -1,13 +1,12 @@
 module
 
-public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
+public import HydraRegistryLaws.Protocol.JobsetRegistration
 public import HydraRegistryPostgres.JobsetRunRegistry
 public import HydraRegistryStorage.JobsetRunRegistry
-public import HydraRegistryLaws.Protocol.JobsetRegistration.Traversal
-import all HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
-import all HydraRegistryLaws.Protocol.JobsetRegistration.Traversal
+public import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
 import all HydraRegistryLaws.Protocol.JobsetRegistration
-import all HydraRegistryLaws.Protocol.JobsetRegistration.Service
+import all HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
+import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraRegistryPostgres.JobsetRunRegistry
 import all HydraRegistryStorage.JobsetRunRegistry
 public import HydraFoundationProof.WP

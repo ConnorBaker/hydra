@@ -30,7 +30,7 @@ import HydraSystemLaws.Queue.NamedEvaluationMaterialization.Recovery
 import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
 import HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import HydraQueueLaws.Registry.ReportMaterialization.Runtime
-import HydraRegistryLaws.ReportMaterializationRefinement
+import HydraRegistryLaws.Protocol.ReportMaterialization
 import HydraRegistryLaws.StandingEvaluation
 import HydraWorker.WorkerDispatch
 import HydraSemantics.BackendContract

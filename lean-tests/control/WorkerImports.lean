@@ -2,14 +2,14 @@ import Lean.Meta.Basic
 import HydraWorkerSession.Protocol.WorkerControl.Exchange
 import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorker.ExecutionAuthority.Completion
-import HydraWorkerLaws.ExecutionAuthority.Origin
-import HydraWorkerLaws.ExecutionAuthority.Retirement
+import HydraWorkerLaws.ExecutionAuthority.Launch
+import HydraWorkerLaws.ExecutionAuthority.Settlement
 import HydraWorker.NamedAuthority.Completion
 import HydraWorkerLaws.SupervisedExecution
 import HydraQueue.NamedRealizationConsumer
 import HydraQueueLaws.WorkerDispatch.Projected
-import HydraWorkerLaws.ExecutionAuthority.Completion
-import HydraWorkerLaws.NamedAuthority.Completion
+import HydraWorkerLaws.ExecutionAuthority.Observation
+import HydraWorkerLaws.Protocol.NamedAuthority
 
 /- Check the full closure, including private dependencies. The session,
 worker and observation proofs share launch and journal interfaces. A

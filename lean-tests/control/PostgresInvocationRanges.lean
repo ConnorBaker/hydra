@@ -1,4 +1,4 @@
-import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
+import HydraRegistryLaws.Protocol.JobsetRegistration
 import HydraRegistryRpcLaws.JobsetRunRegistry.History
 import HydraRegistryStorageLaws.JobsetTransfer
 import HydraRegistryPostgres.JobsetRunRegistry

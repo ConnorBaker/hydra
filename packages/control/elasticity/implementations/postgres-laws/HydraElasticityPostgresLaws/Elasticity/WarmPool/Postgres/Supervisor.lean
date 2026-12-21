@@ -1,15 +1,15 @@
 module
 
 public import HydraElasticityPostgres.Managed.Worker
-public import HydraWorkerLaws.ExecutionAuthority.Retirement
 public import HydraWorkerLaws.ExecutionAuthority.Settlement
-public import HydraWorkerLaws.ExecutionAuthority.Prelaunch
+public import HydraWorkerLaws.ExecutionAuthority.Settlement
+public import HydraWorkerLaws.ExecutionAuthority.Launch
 public import HydraWorker.ExecutionAuthority.Completion
 public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 public import HydraWorker.WorkerDispatch.Grant
 public import HydraFoundationProof.WP
-public import HydraWorkerLaws.ExecutionAuthority.Completion
-public import HydraWorkerLaws.WorkerDispatch.Grant
+public import HydraWorkerLaws.ExecutionAuthority.Observation
+public import HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraElasticityPostgres.Managed.Worker
 import all HydraElasticityPostgres.Managed
 import all HydraWorkerLaws.ExecutionAuthority.Launch
@@ -18,7 +18,6 @@ import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraCompletionApi.EvidencedCompletion
-import all HydraWorkerLaws.ExecutionAuthority.Prelaunch
 
 /-! Opening, execution, settlement, and unanswered-completion laws for
 Postgres-backed managed warm-pool supervisors. -/

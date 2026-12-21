@@ -2,8 +2,7 @@ module
 
 public import HydraFoundationProof.WP
 public import HydraQueue.ReportMaterialization.Core
-public import HydraRegistryLaws.ReportMaterializationRefinement
-public import HydraRegistryLaws.Protocol.ReportMaterialization.Ordered
+public import HydraRegistryLaws.Protocol.ReportMaterialization
 import all HydraRegistryLaws.Execution.RealizationRegistration
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 

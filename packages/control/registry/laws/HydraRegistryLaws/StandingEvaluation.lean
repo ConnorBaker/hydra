@@ -10,72 +10,50 @@ can answer outstanding requests in a configured jobset.
 -/
 
 namespace Hydra.Controller.StandingEvaluation
-
 open Hydra.Evaluation (InputObservation)
 open Hydra.Evaluator.Journal (Attempt)
-
 variable {Request TriggerId Id InputKey Provenance Specification : Type}
 
 /-- Compare the completed scan with a separately supplied inventory at its
 recorded binding. Require one row per selected name, in any scan order.
 The caller supplies the evidence that both observations are authoritative. -/
-public def matchesInventory {Binding Name Job : Type}
-    [DecidableEq Binding] [DecidableEq Name] [DecidableEq Job]
-    (expected actual : Binding) (selected : List Name) (offered observed : List (Name × Job)) :
-    Bool :=
-  decide (actual = expected ∧ selected.Nodup ∧ (observed.map Prod.fst).Perm selected ∧
-    observed.Perm offered)
+public def matchesInventory {Binding Name Job : Type} [DecidableEq Binding] [DecidableEq Name] [DecidableEq Job]
+    (expected actual : Binding) (selected : List Name) (offered observed : List (Name × Job)) : Bool :=
+  decide (actual = expected ∧ selected.Nodup ∧ (observed.map Prod.fst).Perm selected ∧ observed.Perm offered)
 
 /-- An accepted comparison preserves complete jobs, including their names.
 Both inputs represent every selected name once, independent of row order. -/
-public theorem matchesInventory_iff {Binding Name Job : Type}
-    [DecidableEq Binding] [DecidableEq Name] [DecidableEq Job]
+public theorem matchesInventory_iff {Binding Name Job : Type} [DecidableEq Binding] [DecidableEq Name] [DecidableEq Job]
     (expected actual : Binding) (selected : List Name) (offered observed : List (Name × Job)) :
     matchesInventory expected actual selected offered observed = true ↔
-      actual = expected ∧ selected.Nodup ∧ (offered.map Prod.fst).Nodup ∧
-      (observed.map Prod.fst).Nodup ∧
-      (∀ name, name ∈ selected ↔ name ∈ offered.map Prod.fst) ∧
-      (∀ name job, (name, job) ∈ observed ↔ (name, job) ∈ offered) := by
+      actual = expected ∧ selected.Nodup ∧ (offered.map Prod.fst).Nodup ∧ (observed.map Prod.fst).Nodup ∧
+      (∀ name, name ∈ selected ↔ name ∈ offered.map Prod.fst) ∧ (∀ name job, (name, job) ∈ observed ↔ (name, job) ∈ offered) := by
   rw [matchesInventory, decide_eq_true_eq]
-  constructor
-  · rintro ⟨bound, unique, names, rows⟩
-    have scan := names.symm.nodup unique
-    have offeredNames := rows.map Prod.fst
-    exact ⟨bound, unique, offeredNames.nodup scan, scan,
-      fun _ => (names.symm.trans offeredNames).mem_iff, fun _ _ => rows.mem_iff⟩
-  · rintro ⟨bound, unique, inventory, scan, names, jobs⟩
-    have distinct (rows : List (Name × Job)) (h : (rows.map Prod.fst).Nodup) :
-        rows.Nodup := by
-      rw [List.Nodup, List.pairwise_map] at h
-      exact h.imp fun different same => different (congrArg Prod.fst same)
-    have rows := (List.perm_ext_iff_of_nodup (distinct _ scan) (distinct _ inventory)).mpr
-      (fun (name, job) => jobs name job)
-    exact ⟨bound, unique, (rows.map Prod.fst).trans
-      ((List.perm_ext_iff_of_nodup unique inventory).mpr names).symm, rows⟩
+  refine ⟨fun ⟨bound, unique, names, rows⟩ => ?_, fun ⟨bound, unique, inventory, scan, names, jobs⟩ => ?_⟩
+  · have scan := names.symm.nodup unique; have offeredNames := rows.map Prod.fst
+    exact ⟨bound, unique, offeredNames.nodup scan, scan, fun _ => (names.symm.trans offeredNames).mem_iff, fun _ _ => rows.mem_iff⟩
+  · have distinct (rows : List (Name × Job)) (h : (rows.map Prod.fst).Nodup) : rows.Nodup :=
+      (List.pairwise_map.mp h).imp fun different same => different (congrArg Prod.fst same)
+    have rows := (List.perm_ext_iff_of_nodup (distinct _ scan) (distinct _ inventory)).mpr fun (n, j) => jobs n j
+    exact ⟨bound, unique, (rows.map Prod.fst).trans ((List.perm_ext_iff_of_nodup unique inventory).mpr names).symm, rows⟩
 
 /-- Compare two independently verified finite observations for one direct
 output. The binding identifies the requested occurrence and the receiving
 cut. Compare complete rows, including their direct references, and require
 every referenced address in the receiving observation. Neither table can
 authenticate its own contents or prove the completeness of a reference list. -/
-public def matchesCopy {Binding Address Metadata : Type}
-    [DecidableEq Binding] [DecidableEq Address] [DecidableEq Metadata]
-    (expected actual : Binding) (root : Address)
-    (origin received : List (Address × Metadata × List Address)) : Bool :=
+public def matchesCopy {Binding Address Metadata : Type} [DecidableEq Binding] [DecidableEq Address] [DecidableEq Metadata]
+    (expected actual : Binding) (root : Address) (origin received : List (Address × Metadata × List Address)) : Bool :=
   let paths := received.map Prod.fst
-  matchesInventory expected actual paths origin received &&
-    decide (root ∈ paths ∧ ∀ row ∈ received, row.2.2 ⊆ paths)
+  matchesInventory expected actual paths origin received && decide (root ∈ paths ∧ ∀ row ∈ received, row.2.2 ⊆ paths)
 
 section
-
 variable {Report Job Name Output Derivation Reference : Type} [BEq Name]
 
 /-- Project a reported job to the one output fixed by the independent
 selection. Unselected jobs, diagnostics and unavailable outputs leave holes. -/
-public def citeOutput (selection : List (Name × Output))
-    (inspect : Report → Name × Option Job)
-    (direct : Job → Output → Option (Derivation × Reference))
-    (row : Report) : Option (Name × Derivation × Output × Reference) := do
+public def citeOutput (selection : List (Name × Output)) (inspect : Report → Name × Option Job)
+    (direct : Job → Output → Option (Derivation × Reference)) (row : Report) : Option (Name × Derivation × Output × Reference) := do
   let (name, some job) := inspect row | none
   let output ← selection.lookup name
   let (drv, reference) ← direct job output
@@ -83,11 +61,9 @@ public def citeOutput (selection : List (Name × Output))
 
 /-- Preserve every original report position, independently of selection
 and preview order. An output reference here only describes a declaration. -/
-@[expose] public def orderedOutputs (selection : List (Name × Output))
-    (inspect : Report → Name × Option Job)
+@[expose] public def orderedOutputs (selection : List (Name × Output)) (inspect : Report → Name × Option Job)
     (direct : Job → Output → Option (Derivation × Reference)) (rows : List Report) :=
   rows.map (citeOutput selection inspect direct)
-
 end
 
 /-- A finite committed view of a configured scope. The qualified sources
@@ -117,25 +93,15 @@ public theorem Snapshot.outstanding_refines {Name Job Diagnostic : Type}
   ext request
   simp only [Set.mem_ofPred_eq, Snapshot.outstanding, List.mem_filter, beq_iff_eq,
     List.any_eq_false, StandingDemand.outstanding, StandingDemand.discharged, Set.mem_sdiff]
-  constructor
-  · rintro ⟨accepted, noSource⟩
-    refine ⟨accepted, ?_⟩
-    rintro ⟨result, qualified, allowed⟩
-    exact noSource _ ((exactSources _).mpr ⟨result, qualified, rfl⟩) allowed
-  · rintro ⟨accepted, noResult⟩
-    refine ⟨accepted, ?_⟩
-    intro pair qualified allowed
-    obtain ⟨result, admitted, sameSource⟩ := (exactSources pair).mp qualified
-    exact noResult ⟨result, admitted, sameSource.symm ▸ allowed⟩
+  exact ⟨fun ⟨acc, noSrc⟩ => ⟨acc, fun ⟨res, qual, alw⟩ => noSrc _ ((exactSources _).mpr ⟨res, qual, rfl⟩) alw⟩,
+    fun ⟨acc, noRes⟩ => ⟨acc, fun pair qual alw => let ⟨res, adm, same⟩ := (exactSources pair).mp qual; noRes ⟨res, adm, same ▸ alw⟩⟩⟩
 
 /-- Admit an observation in the configured scope whose occurrence meets the
 caller's recheck cutoff. -/
-public def recheck (meetsCutoff : Id → Bool) (pair : Id × InputKey) : Bool :=
-  meetsCutoff pair.1
+public def recheck (meetsCutoff : Id → Bool) (pair : Id × InputKey) : Bool := meetsCutoff pair.1
 
 /-- Also require the exact effective input key pinned by the accepted request. -/
-public def everyRevision [DecidableEq InputKey] (meetsCutoff : Id → Bool) (pinned : InputKey)
-    (pair : Id × InputKey) : Bool :=
+public def everyRevision [DecidableEq InputKey] (meetsCutoff : Id → Bool) (pinned : InputKey) (pair : Id × InputKey) : Bool :=
   recheck meetsCutoff pair && decide (pair.2 = pinned)
 
 /-- Original committed input attribution and the effective evaluator specification. -/
@@ -150,16 +116,13 @@ is advisory because triggering evidence and accepted work can advance after
 the snapshot. The resolution supplied by the caller is already pinned. -/
 public def plan (snapshot : Snapshot Request Id InputKey) (permits : Request → Id × InputKey → Bool)
     (input : ResolvedInput Id InputKey Provenance Specification) : List Request :=
-  (snapshot.outstanding permits).filter fun request =>
-    permits request (input.source.id, input.source.effectiveInputs)
-
+  (snapshot.outstanding permits).filter fun request => permits request (input.source.id, input.source.effectiveInputs)
 /-- A candidate plan contains exactly the outstanding requests that permit
 the original input's source pair. -/
-public theorem mem_plan (snapshot : Snapshot Request Id InputKey)
-    (permits : Request → Id × InputKey → Bool) (input : ResolvedInput Id InputKey Provenance Specification)
-    (request : Request) :
-    request ∈ plan snapshot permits input ↔ request ∈ snapshot.outstanding permits ∧
-      permits request (input.source.id, input.source.effectiveInputs) = true :=
+public theorem mem_plan (snapshot : Snapshot Request Id InputKey) (permits : Request → Id × InputKey → Bool)
+    (input : ResolvedInput Id InputKey Provenance Specification) (request : Request) :
+    request ∈ plan snapshot permits input ↔
+      request ∈ snapshot.outstanding permits ∧ permits request (input.source.id, input.source.effectiveInputs) = true :=
   List.mem_filter
 
 /-- The result of recording a standing trigger with its immutable request. -/

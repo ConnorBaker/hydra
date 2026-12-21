@@ -5,7 +5,7 @@ public import HydraNixExecutionLaws.NativeResult
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 public import HydraWorkerLaws.ExecutionAuthority.Caches
 public import HydraWorkerLaws.ExecutionAuthority.CompletionExchange
-public import HydraWorkerLaws.ExecutionAuthority.Origin
+public import HydraWorkerLaws.ExecutionAuthority.Launch
 public import HydraFoundationProof.WP
 import all HydraAuthority.WorkerExecution
 import all HydraWorkerRpc.Grpc

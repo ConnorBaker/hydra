@@ -4,8 +4,8 @@ public import HydraNixExecutionRecovery.Boundary
 public import HydraNixExecution.NixExecutionBoundary.Result
 import HydraNixExecutionLaws.NativeResult
 import HydraNixExecutionLaws.NixExecutionBoundary.Core
-public import HydraWorkerLaws.ExecutionAuthority.Origin
-public import HydraWorkerLaws.ExecutionAuthority.Retirement
+public import HydraWorkerLaws.ExecutionAuthority.Launch
+public import HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraWorkerServer.Grpc.Completion
 public import HydraFoundationProof.WP
 import HydraFoundationProof.Mutex
@@ -14,8 +14,8 @@ import all HydraNixExecution.NixExecutionBoundary.Core
 import all HydraNixExecution.NixExecutionBoundary.Result
 import all HydraWorkerFilesystem.ExecutionBoundary
 import all HydraWorker.ExecutionAuthority.Core
-import all HydraWorkerLaws.ExecutionAuthority.Origin
-import all HydraWorkerLaws.ExecutionAuthority.Retirement
+import all HydraWorkerLaws.ExecutionAuthority.Launch
+import all HydraWorkerLaws.ExecutionAuthority.Settlement
 import all HydraWorker.ExecutionAuthority.Observation
 public import HydraWorkerLaws.ExecutionAuthority.Observation
 public import HydraWorkerServerLaws.Grpc.Completion

@@ -1,8 +1,8 @@
 module
 
 public import HydraRegistryLaws.Execution.RealizationRegistration
-public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
-public import HydraWorkerLaws.ExecutionAuthority.Report
+public import HydraRegistryLaws.Protocol.JobsetRegistration
+public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 public import HydraNixExecutionLaws.NativeResult
 public import HydraWorkerServerLaws.Grpc
 public import HydraWebGatewayLaws.Jobsets.ReadObservation

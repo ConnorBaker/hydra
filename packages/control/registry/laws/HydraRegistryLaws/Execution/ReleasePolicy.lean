@@ -16,7 +16,6 @@ The registry observation, history, policy and destination are fixed across
 both batches. Compare ranks only after checking the actual witness family. -/
 
 namespace Hydra.Release
-
 open Evaluation JobPublication
 
 /-- A constituent receipt retains the registration key and interpretation
@@ -76,12 +75,9 @@ public structure Policy (Attempt Name Id Key Provenance Job Diagnostic Evidence 
   joint : Attempt → (selected.toFinset → Constituent Job Derivation Output Artifact) → Prop
 
 namespace Policy
-
-variable {Attempt Name Id Key Provenance Job Diagnostic Evidence Fact
-    Derivation Output Artifact Address Rank : Type*} [DecidableEq Name]
-    (p : Policy Attempt Name Id Key Provenance Job Diagnostic Evidence Fact
-      Derivation Output Artifact Address Rank)
-
+variable {Attempt Name Id Key Provenance Job Diagnostic Evidence Fact Derivation Output Artifact Address Rank : Type*}
+  [DecidableEq Name] (p : Policy Attempt Name Id Key Provenance Job Diagnostic Evidence Fact
+    Derivation Output Artifact Address Rank)
 local notation "Receipt" => Constituent Job Derivation Output Artifact
 local notation "Run" => Result Id Key Provenance Name Job Diagnostic
 local notation "Family" => p.selected.toFinset → Receipt
@@ -134,119 +130,73 @@ public def qualifies (a : Attempt) (r : Run) (chosen : Family) : Prop :=
 
 /-- Checking the merged receipt view is equivalent to checking a permutation
 of the independent inventory and one coherent, jointly usable family. -/
-public theorem accepts_iff (a : Attempt) (r : Run) (chosen : Family) :
-    p.accepts a r chosen ↔ p.qualifies a r chosen := by
+public theorem accepts_iff (a : Attempt) (r : Run) (chosen : Family) : p.accepts a r chosen ↔ p.qualifies a r chosen := by
   simp only [accepts, qualifies, scan_names_iff, View.eligible, View.blocked, View.merge,
-    batch, Set.mem_ofPred_eq, Set.mem_union, Set.notMem_empty, or_self,
-    true_and, usable_iUnion]
+    batch, Set.mem_ofPred_eq, Set.mem_union, Set.notMem_empty, or_self, true_and, usable_iUnion]
   grind
-
 variable {p} {a : Attempt} {r : Result Id Key Provenance Name Job Diagnostic}
     {chosen : p.selected.toFinset → Constituent Job Derivation Output Artifact}
-
 /-- An accepted scan names the retained result at its registered source. -/
 public theorem recorded (yes : p.accepts a r chosen) : p.history a = some r := yes.1.2.1
-
 /-- The observed attempt, provenance and discovery have to match the
 registered attempt's expected source and retained result before projection. -/
-public theorem exact_scan (yes : p.accepts a r chosen) :
-    (p.scan a).1 = (a, r) ∧ r.source = (p.expected a).1 ∧ a ∈ p.completed :=
+public theorem exact_scan (yes : p.accepts a r chosen) : (p.scan a).1 = (a, r) ∧ r.source = (p.expected a).1 ∧ a ∈ p.completed :=
   ⟨yes.1.2.2.2.1, yes.1.2.2.1, yes.1.2.2.2.2.1⟩
-
 /-- Even with the right generation, a receipt is rejected if its chosen
 interpretation lacks the requested output or supplies another artifact. -/
 public theorem wrong_artifact (n : p.selected.toFinset)
-    (wrong : (chosen n).interpretation.output (chosen n).terminal (p.output n.val) ≠
-      some (chosen n).artifact) : ¬ p.accepts a r chosen := by
-  intro yes
-  have supplied := (((p.accepts_iff _ _ _).mp yes).2.2.2.2.1 n).2
-  exact wrong supplied.2.2.2.2
-
+    (wrong : (chosen n).interpretation.output (chosen n).terminal (p.output n.val) ≠ some (chosen n).artifact) :
+    ¬ p.accepts a r chosen := fun yes =>
+  wrong (((p.accepts_iff _ _ _).mp yes).2.2.2.2.1 n).2.2.2.2.2
 /-- The actual chosen artifacts form an eligible selection for the original
 publication semantics at this attempt, with the same admitted interpretations. -/
 public theorem publishes (yes : p.accepts a r chosen) :
     (fun (n : p.selected.toFinset) (_ : ↥({p.output n.val} : Set Output)) => (chosen n).artifact) ∈
       (published p.history a r (↑p.selected.toFinset) p.fatal p.allowed p.root
-        p.asDerivation p.chain (fun n => {p.output n}) p.destination p.facts
-        (recorded yes)).eligible p.selected.toFinset := by
+        p.asDerivation p.chain (fun n => {p.output n}) p.destination p.facts (recorded yes)).eligible p.selected.toFinset := by
   obtain ⟨_, _, _, good, members, usable, _⟩ := (p.accepts_iff _ _ _).mp yes
-  rw [mem_published_iff]
-  refine ⟨rfl, good, ?_, ?_⟩
-  · intro n
-    obtain ⟨present, _, allowed, resolved, output⟩ := (members n).2
-    refine ⟨(chosen n).job, present, (chosen n).interpretation, allowed,
-      (chosen n).terminal, resolved, ?_⟩
-    rintro ⟨o, ho⟩
-    have eq := Set.mem_singleton_iff.mp ho
-    subst o
-    exact output
+  rw [mem_published_iff]; refine ⟨rfl, good, fun n => ?_, ?_⟩
+  · obtain ⟨present, _, allowed, resolved, output⟩ := (members n).2
+    exact ⟨(chosen n).job, present, (chosen n).interpretation, allowed, (chosen n).terminal, resolved,
+      fun ⟨o, ho⟩ => Set.mem_singleton_iff.mp ho ▸ output⟩
   · rw [usable_iUnion] at usable ⊢
-    intro n
-    have : Nonempty (↥({p.output n.val} : Set Output)) := ⟨⟨_, rfl⟩⟩
-    simpa only [Set.range_const] using usable n
-
+    exact fun n => have : Nonempty (↥({p.output n.val} : Set Output)) := ⟨⟨_, rfl⟩⟩; by
+      simpa only [Set.range_const] using usable n
 /-- Any permitted accepted attempt discharges a standing publication
 request. Other attempts may have higher rank. -/
 public theorem discharges {Request : Type*} (permitted : Request → Set (Id × Key))
     {accepted : Set Request} {request : Request} (yes : p.accepts a r chosen)
     (permits : ((p.expected a).1.id, (p.expected a).1.effectiveInputs) ∈ permitted request) :
-    request ∉ StandingDemand.outstanding permitted accepted
-      (StandingDemand.publishedResults p.history (↑p.selected.toFinset) p.fatal
-        p.allowed p.root p.asDerivation p.chain (fun n => {p.output n})
-        p.destination p.facts p.selected.toFinset) := by
-  intro pending
-  apply pending.2
-  refine ⟨r, ⟨a, yes.1.2.1, (View.display_succeeded_iff _ _).mpr ⟨_, publishes yes⟩⟩, ?_⟩
-  rwa [yes.1.2.2.1]
-
+    request ∉ StandingDemand.outstanding permitted accepted (StandingDemand.publishedResults p.history
+        (↑p.selected.toFinset) p.fatal p.allowed p.root p.asDerivation p.chain (fun n => {p.output n})
+        p.destination p.facts p.selected.toFinset) := fun pending =>
+  pending.2 ⟨r, ⟨a, yes.1.2.1, (View.display_succeeded_iff _ _).mpr ⟨_, publishes yes⟩⟩, yes.1.2.2.1 ▸ permits⟩
 /-- A missing selected job cannot be hidden by omitting its receipt too. -/
-public theorem omitted (n : Name) (required : n ∈ p.selected) (missing : n ∉ (p.scan a).2) :
-    ¬ p.accepts a r chosen := by
-  intro yes
-  exact missing (((p.accepts_iff _ _ _).mp yes).2.2.1.mem_iff.mpr required)
-
+public theorem omitted (n : Name) (required : n ∈ p.selected) (missing : n ∉ (p.scan a).2) : ¬ p.accepts a r chosen :=
+  fun yes => missing (((p.accepts_iff _ _ _).mp yes).2.2.1.mem_iff.mpr required)
 /-- A receipt key registered for a different output, job or attempt
 cannot stand in for a required selection in either batch. -/
-public theorem crossed (n : p.selected.toFinset)
-    {origin : Realization.Registration.Origin Attempt Name Output}
-    {binding : Realization.Registration.Binding Evidence}
-    (registered : p.registry.bindings origin = some binding)
-    (same : binding.key = (chosen n).key)
-    (wrong : origin ≠ ⟨a, n.val, p.output n.val⟩) :
-    ¬ p.accepts a r chosen := by
-  intro yes
-  have supplied := (((p.accepts_iff _ _ _).mp yes).2.2.2.2.1 n).2
-  exact wrong (yes.1.1.2 _ _ _ _ registered supplied.2.1 same)
-
+public theorem crossed (n : p.selected.toFinset) {origin : Realization.Registration.Origin Attempt Name Output}
+    {binding : Realization.Registration.Binding Evidence} (registered : p.registry.bindings origin = some binding)
+    (same : binding.key = (chosen n).key) (wrong : origin ≠ ⟨a, n.val, p.output n.val⟩) : ¬ p.accepts a r chosen :=
+  fun yes => wrong (yes.1.1.2 _ _ _ _ registered (((p.accepts_iff _ _ _).mp yes).2.2.2.2.1 n).2.2.1 same)
 /-- A closure failure at the common destination rules out this family,
 regardless of successes at separate destinations. -/
-public theorem unavailable
-    (missing : ¬ AddressedClosure.usable p.destination.references p.destination.resolve
-      p.destination.accepted (⋃ n, {(chosen n).artifact})) :
-    ¬ p.accepts a r chosen :=
+public theorem unavailable (missing : ¬ AddressedClosure.usable p.destination.references p.destination.resolve
+      p.destination.accepted (⋃ n, {(chosen n).artifact})) : ¬ p.accepts a r chosen :=
   fun yes => missing ((p.accepts_iff _ _ _).mp yes).2.2.2.2.2.1
-
 variable (p) [Preorder Rank]
-
 /-- Compare only candidates with an accepted family at this same observation. -/
 public def current (a : Attempt) (r : Run) (chosen : Family) : Prop :=
-  p.accepts a r chosen ∧
-  ∀ b s family, p.accepts b s family → (p.expected b).2 ≤ (p.expected a).2
-
+  p.accepts a r chosen ∧ ∀ b s family, p.accepts b s family → (p.expected b).2 ≤ (p.expected a).2
 /-- All ties at the greatest jointly qualifying rank survive. A higher
 rank with only incompatible receipts does not suppress a lower release. -/
 public theorem current_iff (a : Attempt) (r : Run) (chosen : Family) :
     p.current a r chosen ↔ p.qualifies a r chosen ∧
-      IsGreatest {rank | ∃ b s family, p.qualifies b s family ∧ (p.expected b).2 = rank}
-        (p.expected a).2 := by
+      IsGreatest {rank | ∃ b s family, p.qualifies b s family ∧ (p.expected b).2 = rank} (p.expected a).2 := by
   simp only [current, accepts_iff]
-  constructor
-  · rintro ⟨ok, best⟩
-    refine ⟨ok, ⟨a, r, chosen, ok, rfl⟩, ?_⟩
-    rintro _ ⟨b, s, family, qualified, rfl⟩
-    exact best b s family qualified
-  · rintro ⟨ok, _, upper⟩
-    exact ⟨ok, fun b s family qualified => upper ⟨b, s, family, qualified, rfl⟩⟩
+  exact ⟨fun ⟨ok, best⟩ => ⟨ok, ⟨a, r, chosen, ok, rfl⟩, fun _ ⟨b, s, f, q, e⟩ => e ▸ best b s f q⟩,
+    fun ⟨ok, _, upper⟩ => ⟨ok, fun b s f q => upper ⟨b, s, f, q, rfl⟩⟩⟩
 
 /-- Two possibly incomplete deliveries. The version identifies the complete
 policy observation, including the admitted roster and ranks, retained
@@ -282,89 +232,58 @@ output paths or the existence of some family at that attempt. -/
 public def Visible (family : Family) := ∀ n, family n ∈ d.left ∪ d.right
 
 variable {p d} {version : Version}
-
 omit [Preorder Rank] in
 /-- Partial delivery preserves precisely the reference families whose
 entire receipt assignment is available, even for generated outputs. -/
-public theorem Compatible.accepts_iff (h : p.Compatible d version)
-    (a : Attempt) (r : Run) (family : Family) :
+public theorem Compatible.accepts_iff (h : p.Compatible d version) (a : Attempt) (r : Run) (family : Family) :
     (p.delivered d).accepts a r family ↔ p.accepts a r family ∧ p.Visible d family := by
-  constructor
-  · intro yes
-    have obs := yes
-    obtain ⟨bound, scan, eligible, joint⟩ := yes
-    have supported := (View.merge_supportedBy_iff ..).mpr (h.2.2 a r bound)
-    have heard := supported.eligible_iff p.selected.toFinset (chosen := family) eligible
-    have clear : ¬ ((p.batch a r p.left).merge (p.batch a r p.right)).blocked
-        p.selected.toFinset := eligible.2.1
-    refine ⟨⟨bound, scan, heard.mpr clear, joint⟩, fun n => ?_⟩
-    exact ((((p.delivered d).accepts_iff ..).mp obs).2.2.2.2.1 n).1
-  · rintro ⟨yes, seen⟩
-    obtain ⟨bound, distinct, perm, clean, members, usable, joint⟩ := (p.accepts_iff ..).mp yes
-    exact ((p.delivered d).accepts_iff ..).mpr
-      ⟨bound, distinct, perm, clean, fun n => ⟨seen n, (members n).2⟩, usable, joint⟩
-
+  refine ⟨fun obs => ?_, fun ⟨yes, seen⟩ => ?_⟩
+  · have yes := obs; obtain ⟨bound, scan, eligible, joint⟩ := obs
+    have heard := ((View.merge_supportedBy_iff ..).mpr (h.2.2 a r bound)).eligible_iff
+      p.selected.toFinset (chosen := family) eligible
+    exact ⟨⟨bound, scan, heard.mpr eligible.2.1, joint⟩, fun n => ((((p.delivered d).accepts_iff ..).mp yes).2.2.2.2.1 n).1⟩
+  · obtain ⟨bound, distinct, perm, clean, members, usable, joint⟩ := (p.accepts_iff ..).mp yes
+    exact ((p.delivered d).accepts_iff ..).mpr ⟨bound, distinct, perm, clean, fun n => ⟨seen n, (members n).2⟩, usable, joint⟩
 omit [Preorder Rank] in
 /-- Full family equivalence requires covering even witnesses that never win. -/
 public theorem Compatible.complete_iff (h : p.Compatible d version) :
     (∀ a r family, (p.delivered d).accepts a r family ↔ p.accepts a r family) ↔
-    (∀ a r family, p.accepts a r family → p.Visible d family) := by
-  constructor
-  · exact fun same a r family yes => ((h.accepts_iff ..).mp ((same a r family).mpr yes)).2
-  · intro all a r family
-    exact ⟨fun ok => ((h.accepts_iff ..).mp ok).1,
-      fun ok => (h.accepts_iff ..).mpr ⟨ok, all a r family ok⟩⟩
-
+    (∀ a r family, p.accepts a r family → p.Visible d family) :=
+  ⟨fun same a r family yes => ((h.accepts_iff ..).mp ((same a r family).mpr yes)).2,
+   fun all a r family => ⟨fun ok => ((h.accepts_iff ..).mp ok).1, fun ok => (h.accepts_iff ..).mpr ⟨ok, all a r family ok⟩⟩⟩
 omit [Preorder Rank] in
 /-- Recover the same attempt, source, retained result and accepted
 publication of the original artifact family under the reference policy. -/
-public theorem Compatible.published (h : p.Compatible d version)
-    (yes : (p.delivered d).accepts a r chosen) :
+public theorem Compatible.published (h : p.Compatible d version) (yes : (p.delivered d).accepts a r chosen) :
     d.first = version ∧ d.second = version ∧ (p.scan a).1 = (a, r) ∧
     r.source = (p.expected a).1 ∧ a ∈ p.completed ∧
     ∃ recorded : p.history a = some r,
-      (fun (n : p.selected.toFinset) (_ : ↥({p.output n.val} : Set Output)) =>
-        (chosen n).artifact) ∈
-        (published p.history a r (↑p.selected.toFinset) p.fatal p.allowed
-          p.root p.asDerivation p.chain (fun n => {p.output n}) p.destination p.facts
-          recorded).eligible p.selected.toFinset := by
-  have original := ((h.accepts_iff ..).mp yes).1
-  obtain ⟨scan, source, completed⟩ := exact_scan original
+      (fun (n : p.selected.toFinset) (_ : ↥({p.output n.val} : Set Output)) => (chosen n).artifact) ∈
+        (published p.history a r (↑p.selected.toFinset) p.fatal p.allowed p.root p.asDerivation p.chain
+          (fun n => {p.output n}) p.destination p.facts recorded).eligible p.selected.toFinset := by
+  have original := ((h.accepts_iff ..).mp yes).1; obtain ⟨scan, source, completed⟩ := exact_scan original
   exact ⟨h.1, h.2.1, scan, source, completed, recorded original, publishes original⟩
-
 /-- A delivered winner is current at the reference exactly when every
 omitted admissible family ranks at most as high. Incomparable ranks matter. -/
-public theorem Compatible.current_iff (h : p.Compatible d version)
-    (winner : (p.delivered d).current a r chosen) :
-    p.current a r chosen ↔
-    ∀ b s family, p.accepts b s family → ¬ p.Visible d family →
-      (p.expected b).2 ≤ (p.expected a).2 := by
-  refine ⟨fun best b s family yes _ => best.2 b s family yes,
-    fun missing => ⟨((h.accepts_iff ..).mp winner.1).1, ?_⟩⟩
-  intro b s family yes
-  by_cases seen : p.Visible d family
-  · exact winner.2 b s family ((h.accepts_iff ..).mpr ⟨yes, seen⟩)
-  · exact missing b s family yes seen
-
+public theorem Compatible.current_iff (h : p.Compatible d version) (winner : (p.delivered d).current a r chosen) :
+    p.current a r chosen ↔ ∀ b s family, p.accepts b s family → ¬ p.Visible d family → (p.expected b).2 ≤ (p.expected a).2 :=
+  ⟨fun best b s family yes _ => best.2 b s family yes,
+   fun missing => ⟨((h.accepts_iff ..).mp winner.1).1, fun b s family yes => by
+     by_cases seen : p.Visible d family
+     · exact winner.2 b s family ((h.accepts_iff ..).mpr ⟨yes, seen⟩)
+     · exact missing b s family yes seen⟩⟩
 /-- If a greatest reference family exists, preserving the exact set of
 winners requires and suffices to deliver every tie. Lower witnesses can
 still matter to standing requests. -/
-public theorem Compatible.ties_iff (h : p.Compatible d version)
-    (existsBest : ∃ a r family, p.current a r family) :
+public theorem Compatible.ties_iff (h : p.Compatible d version) (existsBest : ∃ a r family, p.current a r family) :
     (∀ a r family, (p.delivered d).current a r family ↔ p.current a r family) ↔
     ∀ a r family, p.current a r family → p.Visible d family := by
-  refine ⟨fun same a r family best =>
-    ((h.accepts_iff ..).mp (((same a r family).mpr best).1)).2, ?_⟩
-  intro all
-  have keep : ∀ a r family, p.current a r family → (p.delivered d).current a r family := by
-    intro a r family best
-    refine ⟨(h.accepts_iff ..).mpr ⟨best.1, all a r family best⟩, ?_⟩
-    exact fun b s f ok => best.2 b s f (((h.accepts_iff ..).mp ok).1)
+  refine ⟨fun same a r family best => ((h.accepts_iff ..).mp (((same a r family).mpr best).1)).2, fun all => ?_⟩
+  have keep a r family (best : p.current a r family) : (p.delivered d).current a r family :=
+    ⟨(h.accepts_iff ..).mpr ⟨best.1, all a r family best⟩, fun b s f ok => best.2 b s f (((h.accepts_iff ..).mp ok).1)⟩
   obtain ⟨b, s, f, best⟩ := existsBest
-  intro a r family
-  refine ⟨fun winner => (h.current_iff winner).mpr ?_, keep a r family⟩
-  intro u v g ok _
-  exact le_trans (best.2 u v g ok) (winner.2 b s f (keep b s f best).1)
+  exact fun a r family => ⟨fun winner => (h.current_iff winner).mpr fun u v g ok _ =>
+    le_trans (best.2 u v g ok) (winner.2 b s f (keep b s f best).1), keep a r family⟩
 
 end Policy
 end Hydra.Release

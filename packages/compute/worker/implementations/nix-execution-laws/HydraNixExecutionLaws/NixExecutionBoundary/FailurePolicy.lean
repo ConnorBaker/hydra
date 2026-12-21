@@ -4,10 +4,10 @@ public import HydraNixExecutionLaws.NixExecutionBoundary.Joined
 public import HydraAuthorityLaws.Execution.RequestResolution
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
-import all HydraWorkerLaws.ExecutionAuthority.Terminal
+import all HydraWorkerLaws.ExecutionAuthority.Settlement
 import all HydraAuthorityLaws.Execution.RequestResolution
 public import HydraFoundationProof.WP
-public import HydraWorkerLaws.ExecutionAuthority.Completion
+public import HydraWorkerLaws.ExecutionAuthority.Observation
 
 /-! The managed worker's terminal option counts a retained joined exit as
 failure. The accepted request must independently authorize that decision. -/

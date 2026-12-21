@@ -7,7 +7,7 @@ public import HydraNixExecutionLaws.NativeResult
 public import HydraNixLaws.Realization
 public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraWorkerLaws.WorkerDispatch.RecoveredReport
-public import HydraWorkerLaws.ExecutionAuthority.Completion
+public import HydraWorkerLaws.ExecutionAuthority.Observation
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraWorker.LaunchDescriptor.Core
 public import HydraAuthorityLaws.Execution.RequestResolution
@@ -18,7 +18,7 @@ import all HydraQueue.NamedRealizationConsumer
 import all HydraWorker.WorkerDispatch
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
-import all HydraWorkerLaws.ExecutionAuthority.Report
+import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all Init.Control.Except
 
 /-! The named worker's output comparison on a recovered result, active completion

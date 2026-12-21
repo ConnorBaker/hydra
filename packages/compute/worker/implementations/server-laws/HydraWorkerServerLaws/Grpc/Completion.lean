@@ -8,7 +8,7 @@ public import HydraFoundationProof.WP
 import all HydraNixExecution.NativeResult
 import all HydraStore.PublicationEvidence
 import all HydraWorkerServer.Grpc.Completion
-public import HydraWorkerLaws.ExecutionAuthority.Completion
+public import HydraWorkerLaws.ExecutionAuthority.Observation
 
 namespace Hydra.Agent.Grpc.Completion
 

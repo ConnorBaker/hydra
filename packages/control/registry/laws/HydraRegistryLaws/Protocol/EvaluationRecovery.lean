@@ -21,8 +21,7 @@ an admission proves physical quiescence of either producer.
 
 namespace Hydra.Protocol.EvaluationRecovery
 
-open Cslib
-open Hydra.Evaluator
+open Cslib Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork (Descriptor GrantCall)
 open Hydra.Controller.RemoteEvaluationWork.NamedCapacity (interpret)
 open Hydra.Controller.NamedEvaluationConsumer (validReplacement)
@@ -40,8 +39,7 @@ public structure Profile where
 
 /-- The protected Start inputs carried by a retained evaluator descriptor. -/
 @[expose] public def request (work : Descriptor) : EvaluationStart.Request Profile ByteArray :=
-  ⟨work.attempt, ⟨work.authority, work.profile, work.profileBinding.toUTF8⟩,
-    some work.profileBinding.toUTF8, some work.operation⟩
+  ⟨work.attempt, ⟨work.authority, work.profile, work.profileBinding.toUTF8⟩, some work.profileBinding.toUTF8, some work.operation⟩
 
 /-- Even an explicitly redirected attempt preserves the invocation and
 profile inputs. The Start names exactly the designated authority. Freshness
@@ -54,8 +52,7 @@ public theorem validReplacement_at {old next : Descriptor} {operation nextOperat
     next.operation ≠ old.operation ∧ nextOperation ≠ operation ∧ next.requiresAuthority = true := by
   simp only [validReplacement, Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at valid
   obtain ⟨⟨⟨⟨⟨⟨⟨inv, higher⟩, token⟩, op⟩, name⟩, binding⟩, target⟩, protectedRoute⟩ := valid
-  refine ⟨?_, inv.symm, higher, token.symm, op.symm, protectedRoute⟩
-  simp only [request, target, name, binding]
+  exact ⟨by simp only [request, target, name, binding], inv.symm, higher, token.symm, op.symm, protectedRoute⟩
 
 /-- The command's comparison and identity checks. Permission to replace,
 capacity, globally fresh identities and journal reads are separate premises. -/
@@ -117,8 +114,7 @@ public inductive Phase where
   | confirmed (call : Nat) (admission : EvaluationStart.Admission)
 
 /-- The command accepts only the next assignment after the designated one. -/
-@[expose] public def Plan.answer (p : Plan) : Hydra.Completion.GrantRecovery.Result :=
-  .recorded (.granted (p.predecessor + 1))
+@[expose] public def Plan.answer (p : Plan) : Hydra.Completion.GrantRecovery.Result := .recorded (.granted (p.predecessor + 1))
 
 /-- Both recovery loops retain the successor descriptor. -/
 public inductive Message (p : Plan) (o : Observation) : Phase → Phase → Type where
@@ -153,14 +149,10 @@ variable {p : Plan} {o : Observation} {s t : Phase} {events : List Event}
 
 /-- The observable action of a controller transition. -/
 @[expose] public def Message.event : Message p o s t → Event
-  | .submit | .retryGrant => .inl (.call p.proposal)
-  | .grantCut => .inl (.transportCut p.proposal)
-  | .granted _ => .inl (.response p.proposal (.grant p.answer))
-  | .start _ => .inr (.submit 0)
-  | .cut call => .inr (.cut call)
-  | .retry call _ => .inr (.submit (call + 1))
-  | .discard _ reply _ => .inr (.discard reply)
-  | .confirm _ reply .. => .inr (.confirm reply)
+  | .submit | .retryGrant => .inl (.call p.proposal) | .grantCut => .inl (.transportCut p.proposal)
+  | .granted _ => .inl (.response p.proposal (.grant p.answer)) | .start _ => .inr (.submit 0)
+  | .cut call => .inr (.cut call) | .retry call _ => .inr (.submit (call + 1))
+  | .discard _ reply _ => .inr (.discard reply) | .confirm _ reply .. => .inr (.confirm reply)
 
 /-- Finite traces of the handoff and both retry loops. -/
 @[expose] public def session (p : Plan) (o : Observation) : LTS Phase Event :=
@@ -168,17 +160,13 @@ variable {p : Plan} {o : Observation} {s t : Phase} {events : List Event}
 
 /-- The operator stops changing state once the receipt has arrived. -/
 @[expose] public def Phase.planner (p : Plan) : Phase → ReservationGrant.Phase GrantCall
-  | .ready => .ready p.proposal
-  | .awaiting => .awaiting p.proposal
-  | .uncertain => .uncertain p.proposal
-  | _ => .answered p.proposal p.answer
+  | .ready => .ready p.proposal | .awaiting => .awaiting p.proposal
+  | .uncertain => .uncertain p.proposal | _ => .answered p.proposal p.answer
 
 /-- The consumer remains ready until the first dispatch check. -/
 @[expose] public def Phase.consumer : Phase → AsyncEvaluationStart.State
-  | .pending call => .pending call
-  | .retrying call => .uncertain call
-  | .confirmed call admission => .complete call admission
-  | _ => .ready
+  | .pending call => .pending call | .retrying call => .uncertain call
+  | .confirmed call admission => .complete call admission | _ => .ready
 
 /-- Erasing the other participant gives genuine planner and asynchronous
 Start traces, including the respective cuts and retries. -/
@@ -191,15 +179,11 @@ public theorem project_trace (trace : (session p o).MTr s events t) :
   | stepL first _ ih =>
     obtain ⟨m, rfl⟩ := first
     cases m with
-    | submit => exact ⟨.stepL ⟨.request _, rfl⟩ ih.1, ih.2⟩
-    | grantCut => exact ⟨.stepL ⟨.transportCut _, rfl⟩ ih.1, ih.2⟩
-    | retryGrant => exact ⟨.stepL ⟨.retryUncertain _, rfl⟩ ih.1, ih.2⟩
-    | granted heard => exact ⟨.stepL ⟨.reply _ _ heard, rfl⟩ ih.1, ih.2⟩
-    | start _ => exact ⟨ih.1, .stepL AsyncEvaluationStart.Step.submit ih.2⟩
-    | cut call => exact ⟨ih.1, .stepL (AsyncEvaluationStart.Step.cut call) ih.2⟩
-    | retry call _ => exact ⟨ih.1, .stepL (AsyncEvaluationStart.Step.retry call) ih.2⟩
-    | discard _ _ wrong => exact ⟨ih.1, .stepL (AsyncEvaluationStart.Step.discard (fun h => wrong h.1)) ih.2⟩
-    | confirm _ _ corr heard => exact ⟨ih.1, .stepL (AsyncEvaluationStart.Step.confirm corr heard) ih.2⟩
+    | submit => exact ⟨.stepL ⟨.request _, rfl⟩ ih.1, ih.2⟩ | grantCut => exact ⟨.stepL ⟨.transportCut _, rfl⟩ ih.1, ih.2⟩
+    | retryGrant => exact ⟨.stepL ⟨.retryUncertain _, rfl⟩ ih.1, ih.2⟩ | granted heard => exact ⟨.stepL ⟨.reply _ _ heard, rfl⟩ ih.1, ih.2⟩
+    | start _ => exact ⟨ih.1, .stepL .submit ih.2⟩ | cut call => exact ⟨ih.1, .stepL (.cut call) ih.2⟩
+    | retry call _ => exact ⟨ih.1, .stepL (.retry call) ih.2⟩ | discard _ _ wrong => exact ⟨ih.1, .stepL (.discard fun h => wrong h.1) ih.2⟩
+    | confirm _ _ corr heard => exact ⟨ih.1, .stepL (.confirm corr heard) ih.2⟩
 
 /-- Every Start, including a retry, has a strictly earlier grant observation
 in the controller prefix and an independent dispatch check for this call.
@@ -214,10 +198,7 @@ public theorem submission_requires_grant {before after : List Event} {call : Nat
   obtain ⟨_, ⟨message, label⟩, _⟩ := LTS.MTr.cons_iff.mp rest
   have projected := (project_trace prior).1
   cases message <;> simp [Message.event] at label
-  · subst call
-    exact ⟨projected, (ReservationGrant.answered_observed projected).2, by assumption⟩
-  · subst call
-    exact ⟨projected, (ReservationGrant.answered_observed projected).2, by assumption⟩
+  all_goals (subst call; exact ⟨projected, (ReservationGrant.answered_observed projected).2, by assumption⟩)
 
 /-- A confirmed response in the handoff echoes the authorized predecessor's
 authority and profile, yet names the higher attempt and the new operation.
@@ -230,27 +211,18 @@ public theorem confirmed_successor (trace : (session p o).MTr s events t)
     reply.operation ≠ some p.old.operation ∧
     reply.matches reply.call (request p.next) ∧
     o.begin reply.call (request p.next) (.accepted reply.admission) := by
-  have heard := AsyncEvaluationStart.trace_confirmation_matches (project_trace trace).2
-    (envelope := reply) (List.mem_filterMap.mpr ⟨_, confirmed, rfl⟩)
+  have heard := AsyncEvaluationStart.trace_confirmation_matches (project_trace trace).2 (envelope := reply) (List.mem_filterMap.mpr ⟨_, confirmed, rfl⟩)
   obtain ⟨profile, inv, higher, token, _⟩ := validReplacement_at p.valid
-  refine ⟨?_, ?_, ?_, ?_, heard⟩
-  · rw [heard.1.2.2.2.1]
-    exact profile
-  · rw [heard.1.2.2.1]
-    exact inv
-  · rw [heard.1.2.2.1]
-    exact higher
-  · rw [heard.1.2.2.2.2]
-    exact fun same => token (Option.some.inj same)
+  exact ⟨heard.1.2.2.2.1.trans profile, heard.1.2.2.1 ▸ inv, heard.1.2.2.1 ▸ higher,
+    fun same => token (Option.some.inj (heard.1.2.2.2.2.symm.trans same)), heard⟩
 
 /-- A protected adapter attributing a confirmed echo to a validated identity
 must name exactly the original journal. Physical attribution remains trusted. -/
 public theorem confirmed_route (trace : (session p o).MTr s events t)
     {reply : AsyncEvaluationStart.Envelope Profile} (confirmed : .inr (.confirm reply) ∈ events)
     (id : JournalAuthority.Id) (attributed : reply.profile.authority = id.val) :
-    id = p.authority := by
-  have same := congrArg Profile.authority (confirmed_successor trace confirmed).1
-  exact Subtype.ext (attributed.symm.trans (same.trans p.routed))
+    id = p.authority :=
+  Subtype.ext (attributed.symm.trans ((congrArg Profile.authority (confirmed_successor trace confirmed).1).trans p.routed))
 
 /-- If the profile key forgot the logical authority, the wrong responder
 could pass every remaining correlation check on a live call. In the protected
@@ -267,13 +239,9 @@ public theorem wrong_authority (p : Plan) (o : Observation) (call : Nat)
     (session p o).Tr (.pending call) (.inr (.discard reply)) (.pending call) ∧
     ∀ {s t events}, (session p o).MTr s events t → .inr (.confirm reply) ∉ events := by
   intro target wrong reply erase
-  have mismatch : reply.profile ≠ target.profile :=
-    fun same => different (congrArg Profile.authority same)
-  refine ⟨⟨rfl, rfl, rfl, rfl, rfl⟩,
-    ⟨.discard call reply (fun corr => mismatch corr.2.2.2.1), rfl⟩, ?_⟩
-  intro s t events trace seen
-  obtain ⟨_, _, _, _, correlated, _⟩ := confirmed_successor trace seen
-  exact mismatch correlated.2.2.2.1
+  have mismatch : reply.profile ≠ target.profile := fun same => different (congrArg Profile.authority same)
+  exact ⟨⟨rfl, rfl, rfl, rfl, rfl⟩, ⟨.discard call reply (fun corr => mismatch corr.2.2.2.1), rfl⟩,
+    fun trace seen => mismatch (confirmed_successor trace seen).2.2.2.2.1.2.2.2.1⟩
 
 /-- Both responses may be lost. A retired admission cannot confirm the retry,
 which can instead discover that the successor was already bound. -/
@@ -286,12 +254,9 @@ public theorem recover_after_cuts (grant : o.grant p.proposal (.grant p.answer))
        .inl (.response p.proposal (.grant p.answer)), .inr (.submit 0), .inr (.cut 0),
        .inr (.submit 1), .inr (.discard (.forStart (request p.next) 0 .admitted)),
        .inr (.confirm (.forStart (request p.next) 1 .existing))]
-      (.confirmed 1 .existing) := by
-  refine .stepL ⟨.submit, rfl⟩ (.stepL ⟨.grantCut, rfl⟩ (.stepL ⟨.retryGrant, rfl⟩ ?_))
-  refine .stepL ⟨.granted grant, rfl⟩ (.stepL ⟨.start first, rfl⟩ (.stepL ⟨.cut 0, rfl⟩ ?_))
-  refine .stepL ⟨.retry 0 again, rfl⟩ ?_
-  refine .stepL ⟨.discard 1 (.forStart (request p.next) 0 .admitted) (fun h => Nat.zero_ne_one h.1), rfl⟩ ?_
-  exact .stepL ⟨.confirm 1 (.forStart (request p.next) 1 .existing)
-    ⟨rfl, rfl, rfl, rfl, rfl⟩ existing, rfl⟩ .refl
+      (.confirmed 1 .existing) :=
+  .stepL ⟨.submit, rfl⟩ (.stepL ⟨.grantCut, rfl⟩ (.stepL ⟨.retryGrant, rfl⟩ (.stepL ⟨.granted grant, rfl⟩ (.stepL ⟨.start first, rfl⟩
+    (.stepL ⟨.cut 0, rfl⟩ (.stepL ⟨.retry 0 again, rfl⟩ (.stepL ⟨.discard 1 (.forStart (request p.next) 0 .admitted) (fun h => Nat.zero_ne_one h.1), rfl⟩
+      (.stepL ⟨.confirm 1 (.forStart (request p.next) 1 .existing) ⟨rfl, rfl, rfl, rfl, rfl⟩ existing, rfl⟩ .refl))))))))
 
 end Hydra.Protocol.EvaluationRecovery

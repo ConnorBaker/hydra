@@ -38,7 +38,6 @@ import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
 import HydraSystemLaws.RemoteEvaluationWork.NamedCapacity.Restart
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
-import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueue.ReportMaterialization
 import HydraQueue.ReportMaterialization.Core
@@ -67,7 +66,6 @@ import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import HydraStoreNixLaws.ArtifactTransfer
 import HydraEvaluationPostgresLaws.Protected.Reads
 import HydraNixLaws.Iets
-import HydraNixLaws.IetsContext
 import HydraEvaluationSQLite.DerivationPublication.Repair
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Endpoint

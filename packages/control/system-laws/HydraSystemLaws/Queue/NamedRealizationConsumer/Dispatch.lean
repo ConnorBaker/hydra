@@ -8,15 +8,15 @@ public import HydraCompletionApi.ReservedGrant
 public import HydraQueueSQLiteLaws.DurableQueue.SQLiteHeldProgress.Cold
 public import HydraFoundationProof.WP
 public import HydraAuthorityLaws.Execution.GrantRecovery
-public import HydraWorkerLaws.WorkerDispatch.Grant
 public import HydraWorkerLaws.WorkerDispatch.Observation
-public import HydraWorkerLaws.ExecutionAuthority.Report
+public import HydraWorkerLaws.WorkerDispatch.Observation
+public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 public import HydraQueueNixLaws.NamedRealizationConsumer.Replay
 public import HydraWorkerLaws.WorkerDispatch.Retirement
 import all HydraSystemLaws.Queue.NamedRealizationConsumer.Service
 import all HydraSystemLaws.Queue.DurableQueue.HeldService
-import all HydraWorkerLaws.WorkerDispatch.Grant
+import all HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraCompletionApi.ReservedGrant
 import all HydraCompletionApi.Reservation
 import all HydraCompletionApi.GrantRecovery
@@ -29,7 +29,7 @@ import all HydraQueueLaws.WorkerDispatch.Projected
 import all HydraWorker.WorkerDispatch.Grant
 import all HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraWorker.WorkerDispatch
-import all HydraWorkerLaws.ExecutionAuthority.Report
+import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 import all HydraWorkerServer.Grpc
 import all Init.Control.Except

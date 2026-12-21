@@ -1,16 +1,78 @@
 module
 
-public import HydraRegistryLaws.Reconcile
+public import HydraAdmission.Recoverable
+public import HydraAuthority.Discovery
 public import HydraAuthoritySession.Execution.Protocol.Reconciliation
 import all HydraAuthoritySession.Execution.Protocol.Reconciliation
+import Init.Data.Array.QSort
+import Std.Data.HashSet.Basic
 import Std.Sync.Mutex
 
 /-!
-Observe reconciliation at the callable inventory, dispatch, worker, and
-guarded resolution boundaries. A trace records the operations invoked and
-the replies received by this run. A per-generation projection checks the
-order and payload of those observations against the indexed protocol.
+Reconcile one inventory of generations with durable dispatches, and observe
+reconciliation at the callable inventory, dispatch, worker, and guarded
+resolution boundaries. A trace records the operations invoked and the replies
+received by this run. A per-generation projection checks the order and payload
+of those observations against the indexed protocol.
 -/
+
+namespace Hydra.Controller.Reconcile
+
+open Hydra.Completion
+open Hydra.Completion.GrantRecovery (Dispatch)
+
+/-- A failure before any generation is dispatched in this sweep. -/
+public inductive SweepError where
+  /-- A sweep requires a positive worker limit. -/
+  | invalidConcurrency
+  /-- The discovery call failed before any generation was attempted. -/
+  | discoveryFailed (cause : IO.Error)
+
+private def uniqueKeys (keys : Array Key) : Array Key :=
+  letI : Hashable Key := ⟨fun key => hash (key.request, key.generation)⟩
+  (keys.foldl (fun (acc : Std.HashSet Key × Array Key) key =>
+    let (present, seen) := acc.1.containsThenInsert key; (seen, if present then acc.2 else acc.2.push key)) (∅, #[])).2
+
+/-- Read a supplied inventory once and look up each listed generation through the
+execution capability. The inventory can describe a particular eligibility
+scope, such as current assignments holding capacity. Results follow the order
+of the first occurrence of each key. An empty inventory succeeds, and a zero
+concurrency limit is rejected before the read. Individual results include
+lookup and worker failures.
+
+The limit bounds concurrent attempts within this call, which waits for all its
+attempts to finish. Assignment authority, capacity settlement, and replay
+safety at an external destination still apply to each attempt. -/
+public def runWith {OperationId Claimant Descriptor Evidence : Type}
+    (observe : IO (Array Key)) (execution : Execution OperationId Claimant Descriptor)
+    (maxConcurrent : Nat)
+    (work : Key → Dispatch OperationId Claimant Descriptor → IO (Option Evidence))
+    (accept : Key → Dispatch OperationId Claimant Descriptor → Evidence → IO Bool) :
+    BaseIO (Except SweepError (Array (Key × Recoverable.Result (Dispatch OperationId Claimant Descriptor) Evidence))) := do
+  if maxConcurrent == 0 then return .error .invalidConcurrency
+  let keys ← match ← observe.toBaseIO with
+    | .error cause => return .error (.discoveryFailed cause) | .ok keys => pure (uniqueKeys keys)
+  let next ← Std.Mutex.new 0
+  let workers ← (List.range (min maxConcurrent keys.size)).mapM fun _ => BaseIO.asTask (prio := .dedicated) do
+    let mut results := #[]
+    repeat
+      let index ← next.atomically (modifyGet fun index => (index, index + 1))
+      let some key := keys[index]? | break
+      results := results.push (index, key, ← Recoverable.runWith execution key work accept)
+    return results
+  let results ← workers.foldlM (fun results worker => return results ++ (← IO.wait worker)) #[]
+  return .ok ((results.qsort (fun left right => left.1 < right.1)).map Prod.snd)
+
+/-- Sweep the ordinary recoverable completion store using its discovery handle. -/
+public def run {OperationId Claimant Descriptor Evidence : Type}
+    (discovery : DispatchDiscovery) (store : RecoverableStore OperationId Claimant Descriptor)
+    (maxConcurrent : Nat)
+    (work : Key → Dispatch OperationId Claimant Descriptor → IO (Option Evidence))
+    (accept : Key → Dispatch OperationId Claimant Descriptor → Evidence → IO Bool) :
+    BaseIO (Except SweepError (Array (Key × Recoverable.Result (Dispatch OperationId Claimant Descriptor) Evidence))) :=
+  runWith discovery.observe store.execution maxConcurrent work accept
+
+end Hydra.Controller.Reconcile
 
 namespace Hydra.Controller.ReconciliationTrace
 
@@ -58,45 +120,27 @@ public def run {OperationId Claimant Descriptor Evidence : Type}
     (accept : Key → Dispatch OperationId Claimant Descriptor → Evidence → IO Bool) :
     BaseIO (Run OperationId Claimant Descriptor Evidence) := do
   let log ← Std.Mutex.new (#[] : Array (Observation OperationId Claimant Descriptor))
-  let record (event : Observation OperationId Claimant Descriptor) : BaseIO Unit :=
-    log.atomically (modify (·.push event))
-  let observedDiscovery : DispatchDiscovery := ⟨do
-    record .keysRequested
-    let result ← discovery.observe.toBaseIO
-    record (.keysReturned result)
-    EIO.ofExcept result⟩
-  let observedStore := {
-    store with
-    dispatch := fun key => do
-      record (.dispatchRequested key)
-      let result ← (store.dispatch key).toBaseIO
-      record (.dispatchReturned key result)
-      EIO.ofExcept result
-    resolve := fun key claimant assignment outcome => do
-      record (.resolutionRequested key claimant assignment outcome)
-      let result ← (store.resolve key claimant assignment outcome).toBaseIO
-      record (.resolutionReturned key result)
-      EIO.ofExcept result
-  }
-  let observedWork (key : Key) (dispatch : Dispatch OperationId Claimant Descriptor) :
-      IO (Option Evidence) := do
-    record (.workStarted key dispatch)
-    work key dispatch
-  let observedAccept (key : Key) (dispatch : Dispatch OperationId Claimant Descriptor)
-      (evidence : Evidence) : IO Bool := do
-    let accepted ← accept key dispatch evidence
-    if accepted then record (.evidenceAccepted key dispatch)
+  let record (event : Observation OperationId Claimant Descriptor) : BaseIO Unit := log.atomically (modify (·.push event))
+  let wrap {α : Type} (req : Observation OperationId Claimant Descriptor)
+      (resp : Except IO.Error α → Observation OperationId Claimant Descriptor) (act : IO α) : IO α := do
+    record req; let r ← act.toBaseIO; record (resp r); EIO.ofExcept r
+  let observedDiscovery : DispatchDiscovery := ⟨wrap .keysRequested .keysReturned discovery.observe⟩
+  let observedStore := { store with
+    dispatch := fun key => wrap (.dispatchRequested key) (.dispatchReturned key) (store.dispatch key)
+    resolve := fun key claimant assignment outcome =>
+      wrap (.resolutionRequested key claimant assignment outcome) (.resolutionReturned key) (store.resolve key claimant assignment outcome) }
+  let observedWork key dispatch := do record (.workStarted key dispatch); work key dispatch
+  let observedAccept key dispatch evidence := do
+    let accepted ← accept key dispatch evidence; if accepted then record (.evidenceAccepted key dispatch)
     return accepted
-  let result ← Reconcile.run observedDiscovery observedStore maxConcurrent observedWork observedAccept
-  return ⟨result, ← log.atomically get⟩
+  return ⟨← Reconcile.run observedDiscovery observedStore maxConcurrent observedWork observedAccept, ← log.atomically get⟩
 
 variable {OperationId Claimant Descriptor : Type}
 
 private def Observation.key? : Observation OperationId Claimant Descriptor → Option Key
   | .keysRequested | .keysReturned _ => none
   | .dispatchRequested key | .dispatchReturned key _
-  | .workStarted key _ | .evidenceAccepted key _
-  | .resolutionRequested key _ _ _ | .resolutionReturned key _ => some key
+  | .workStarted key _ | .evidenceAccepted key _ | .resolutionRequested key _ _ _ | .resolutionReturned key _ => some key
 
 /-- A nonempty local path indexed by its last phase and the exact payloads
 of its messages. A failed call adds a transition without adding a reply. -/
@@ -113,9 +157,7 @@ public theorem Recorded.submission {key : Key} {dispatch : Dispatch OperationId 
     {outcome : Outcome} {payloads} (recorded : Recorded (.resolving key dispatch outcome) payloads) :
     ∃ prior, Recorded (.reported key dispatch outcome) prior ∧
       payloads = prior ++ [.resolve key dispatch.claimant dispatch.assignment outcome] := by
-  cases recorded with
-  | single message => cases message
-  | tail prior message => cases message; exact ⟨_, prior, rfl⟩
+  cases recorded with | single m => cases m | tail prior m => cases m; exact ⟨_, prior, rfl⟩
 
 /-- A resolved transcript ends with its own receipt after the exact proposal. -/
 public theorem Recorded.resolved {key : Key} {dispatch : Dispatch OperationId Claimant Descriptor}
@@ -123,9 +165,7 @@ public theorem Recorded.resolved {key : Key} {dispatch : Dispatch OperationId Cl
     (recorded : Recorded (.resolved key dispatch outcome receipt) payloads) :
     ∃ prior, Recorded (.resolving key dispatch outcome) prior ∧
       payloads = prior ++ [.receipt key receipt] := by
-  cases recorded with
-  | single message => cases message
-  | tail prior message => cases message; exact ⟨_, prior, rfl⟩
+  cases recorded with | single m => cases m | tail prior m => cases m; exact ⟨_, prior, rfl⟩
 
 /-- A lost reply leaves precisely the transcript through submission. -/
 public theorem Recorded.uncertain {key : Key} {dispatch : Dispatch OperationId Claimant Descriptor}
@@ -133,10 +173,8 @@ public theorem Recorded.uncertain {key : Key} {dispatch : Dispatch OperationId C
     (recorded : Recorded (.resolutionUncertain key dispatch outcome) payloads) :
     Recorded (.resolving key dispatch outcome) payloads := by
   cases recorded with
-  | single message => cases message
-  | tail prior message =>
-    cases message
-    simpa [Message.payload] using prior
+  | single m => cases m
+  | tail prior m => cases m; simpa [Message.payload] using prior
 
 /-- A phase and transcript justified by one local path. -/
 public structure Witness (OperationId Claimant Descriptor : Type) where
@@ -151,20 +189,15 @@ public structure Witness (OperationId Claimant Descriptor : Type) where
 /-- Forget the recorded payloads to recover the typed session path. -/
 public theorem Witness.path (witness : Witness OperationId Claimant Descriptor) :
     Path .ready witness.phase := by
-  obtain ⟨phase, payloads, recorded⟩ := witness
-  induction recorded with
-  | single message => exact .single ⟨message⟩
-  | tail _ message prior => exact .tail prior ⟨message⟩
+  obtain ⟨_, _, recorded⟩ := witness
+  induction recorded with | single m => exact .single ⟨m⟩ | tail _ m prior => exact .tail prior ⟨m⟩
 
 /-- The first communication requests the inventory, even if the read fails. -/
 public theorem Witness.starts (witness : Witness OperationId Claimant Descriptor) :
     ∃ rest, witness.payloads = .requestKeys :: rest := by
-  obtain ⟨phase, payloads, recorded⟩ := witness
+  obtain ⟨_, _, recorded⟩ := witness
   induction recorded with
-  | single message => cases message; exact ⟨[], rfl⟩
-  | tail _ message prior =>
-    obtain ⟨rest, rfl⟩ := prior
-    exact ⟨rest ++ message.payload.toList, rfl⟩
+  | single m => cases m; exact ⟨[], rfl⟩ | tail _ m prior => obtain ⟨rest, rfl⟩ := prior; exact ⟨rest ++ m.payload.toList, rfl⟩
 
 private def start : Witness OperationId Claimant Descriptor :=
   ⟨.awaitingKeys, Message.requestKeys.payload.toList, .single .requestKeys⟩
@@ -190,11 +223,8 @@ empty inventory reaches the listed phase with an empty list. -/
 public def normalizeScope (observations : Array (Observation OperationId Claimant Descriptor)) :
     Option (Witness OperationId Claimant Descriptor) :=
   match observations.toList.filter (fun event => event.key?.isNone) with
-  | [.keysRequested, .keysReturned (.ok keys)] =>
-    some (start.advance (.keys keys.toList))
-  | [.keysRequested, .keysReturned (.error _)] =>
-    some (start.advance .scopeReadFailed)
-  | _ => none
+  | [.keysRequested, .keysReturned (.ok keys)] => some (start.advance (.keys keys.toList))
+  | [.keysRequested, .keysReturned (.error _)] => some (start.advance .scopeReadFailed) | _ => none
 
 /-- Check one generation's recorded operations against the protocol. Inventory
 and dispatch failures finish at the read-failure phase. A worker that stops
@@ -205,33 +235,22 @@ yield an uncertain phase. -/
 public def normalize [DecidableEq OperationId] [DecidableEq Claimant] [DecidableEq Descriptor]
     (observations : Array (Observation OperationId Claimant Descriptor)) (key : Key) :
     Option (Witness OperationId Claimant Descriptor) := do
-  let events := observations.toList.filter fun event =>
-    event.key?.elim true fun candidate => decide (candidate = key)
-  match events with
-  | [.keysRequested, .keysReturned (.error _)] =>
-    return start.advance .scopeReadFailed
-  | .keysRequested :: .keysReturned (.ok keys) :: .dispatchRequested _ ::
-      .dispatchReturned _ dispatchResult :: rest =>
-    let listed ←
-      letI : BEq Key := instBEqOfDecidableEq
+  match observations.toList.filter fun e => e.key?.elim true (decide <| · = key) with
+  | [.keysRequested, .keysReturned (.error _)] => return start.advance .scopeReadFailed
+  | .keysRequested :: .keysReturned (.ok keys) :: .dispatchRequested _ :: .dispatchReturned _ dispatchResult :: rest =>
+    let listed ← letI : BEq Key := instBEqOfDecidableEq
       if found : key ∈ keys.toList then some (PLift.up found) else none
-    let lookup : Witness OperationId Claimant Descriptor :=
-      (start.advance (.keys keys.toList)).advance (.chooseKey key listed.down)
+    let lookup := (start.advance (.keys keys.toList)).advance (.chooseKey key listed.down)
     match dispatchResult, rest with
-    | .error _, [] => return lookup.advance (.dispatchReadFailed key)
-    | .ok none, [] => return lookup.advance (.noDispatch key)
+    | .error _, [] => return lookup.advance (.dispatchReadFailed key) | .ok none, [] => return lookup.advance (.noDispatch key)
     | .ok (some dispatch), .workStarted _ started :: workEvents =>
       guard (decide (started = dispatch))
-      let assigned := (lookup.advance (.dispatch key dispatch)).advance
-        (.assignWork key dispatch (.assign (key, dispatch.assignment)))
+      let assigned := (lookup.advance (.dispatch key dispatch)).advance (.assignWork key dispatch (.assign (key, dispatch.assignment)))
       match workEvents with
       | [] => return assigned
-      | [.evidenceAccepted _ accepted, .resolutionRequested _ claimant assignment outcome,
-          .resolutionReturned _ resolution] =>
-        guard (decide (accepted = dispatch ∧ claimant = dispatch.claimant ∧
-          assignment = dispatch.assignment ∧ outcome = .succeeded))
-        let proposed := (assigned.advance (.workerReport key dispatch outcome
-          (.complete (key, dispatch.assignment) outcome))).advance
+      | [.evidenceAccepted _ accepted, .resolutionRequested _ claimant assignment outcome, .resolutionReturned _ resolution] =>
+        guard (decide (accepted = dispatch ∧ claimant = dispatch.claimant ∧ assignment = dispatch.assignment ∧ outcome = .succeeded))
+        let proposed := (assigned.advance (.workerReport key dispatch outcome (.complete (key, dispatch.assignment) outcome))).advance
           (.resolutionRequested key dispatch outcome)
         match resolution with
         | .ok receipt => return proposed.advance (.resolutionReply key dispatch outcome receipt)

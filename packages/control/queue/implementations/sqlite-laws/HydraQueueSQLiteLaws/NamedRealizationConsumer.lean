@@ -12,7 +12,7 @@ public import HydraQueueSQLite.DurableQueue.HeldRound
 public import Std.Data.HashMap
 public import HydraQueueSQLiteLaws.DurableQueue.HeldRound
 public import HydraQueueLaws.WorkerDispatch.Projected
-public import HydraWorkerLaws.WorkerDispatch.Grant
+public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraFoundationProof.WP
 import all HydraWorkerRecoverySQLite.ReservationScope
 import all HydraQueue.NamedRealizationConsumer

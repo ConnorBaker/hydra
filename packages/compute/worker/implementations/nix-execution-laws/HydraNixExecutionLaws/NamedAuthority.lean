@@ -4,7 +4,7 @@ public import HydraNixExecution.NamedAuthority
 public import HydraNixExecution.ExecutionAuthority
 public import HydraWorker.NamedAuthority.Completion
 import all HydraNixExecution.NamedAuthority
-public import HydraWorkerLaws.NamedAuthority.Completion
+public import HydraWorkerLaws.Protocol.NamedAuthority
 public import HydraFoundationProof.WP
 
 namespace Hydra.Agent.NamedAuthority

@@ -24,7 +24,7 @@ import HydraJobsetSession.Protocol.JobsetGateway.Service
 import HydraPlacementSession.Protocol.Placement
 import HydraPlacementSession.Protocol.Placement.Service
 import HydraPlacementSession.Protocol.PlacementUpload
-import HydraRegistryLaws.Protocol.JobsetRegistryRead.Projection
+import HydraRegistryLaws.Protocol.JobsetRegistryRead
 import HydraSessions.AuthorityCall
 import HydraSessions.AuthorityCall.Projection
 import HydraSessions.AuthorityCall.Reply

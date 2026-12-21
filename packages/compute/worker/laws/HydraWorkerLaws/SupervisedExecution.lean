@@ -2,7 +2,7 @@ module
 
 public import HydraWorker.ExecutionAuthority.Core
 public import HydraAuthorityLaws.Execution.RoutedQuiescence
-public import HydraWorkerLaws.ExecutionAuthority.Retirement
+public import HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraFoundationProof.WP
 import all HydraWorker.ExecutionAuthority.Core
 
@@ -12,10 +12,8 @@ observation joins all work authorized by that permission, including any
 delegated work. No local process state is used to infer either fact. -/
 
 namespace Hydra.Agent.SupervisedExecution
-
-open Hydra.Agent.ExecutionAuthority
+open Hydra.Agent.ExecutionAuthority Hydra.WP Std.WP
 open Hydra.Agent.Recovery (ExecutionIdentity Quiescence)
-open Hydra.WP Std.WP
 
 /-- The executor's immutable association with a particular held dispatch.
 The configured boundary names the physical authority across reconnects. -/
@@ -45,7 +43,6 @@ public structure Join (Operation Claimant Descriptor : Type) where
   reference : String
 
 variable {Operation Claimant Descriptor Output : Type}
-
 /-- The configured, trusted executor operations. A cut can obscure the effect
 of closing a launch or leave a read unavailable. The provider preserves and
 authenticates the exact receipts across its supported recovery events. -/
@@ -62,9 +59,7 @@ public structure Executor (Operation Claimant Descriptor Output : Type) where
   observeJoin : Binding Operation Claimant Descriptor → String → IO (Option (Join Operation Claimant Descriptor))
 
 variable [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
-
-private def validReference (value : String) : Bool :=
-  !value.isEmpty && value.utf8ByteSize ≤ 4096
+private def validReference (value : String) : Bool := !value.isEmpty && value.utf8ByteSize ≤ 4096
 
 /-- Accept a retained drain reference only against the fence and complete
 binding that are being retired. The journal retains this exact reference. -/
@@ -153,37 +148,30 @@ journal accepted the exact newly observed evidence. -/
 @[expose] public def Executor.Evidence (executor : Executor UInt64 UInt64 String Output)
     (handle : DispatchHandle) (launches : Journal UInt64 UInt64 String)
     (journal : ManagedJournal UInt64 UInt64 String) (v : World) : Prop :=
-  ∃ permission u,
-    journal.read handle.key handle.dispatch v = .ok (some permission) u ∧
+  ∃ permission u, journal.read handle.key handle.dispatch v = .ok (some permission) u ∧
     permission.identity = executor.managed.identity handle ∧
     (permission.quiescence.isSome ∨
-      (permission.quiescence = none ∧
-        ∃ a receipt b c,
+      (permission.quiescence = none ∧ ∃ a receipt b c,
           launches.retire handle.key handle.dispatch u = .ok .claimed a ∧
           executor.Observed ⟨permission.identity, handle⟩ receipt a b ∧
-          receipt.identity = permission.identity ∧
-          journal.recordQuiet handle.key handle.dispatch receipt b = .ok true c))
+          receipt.identity = permission.identity ∧ journal.recordQuiet handle.key handle.dispatch receipt b = .ok true c))
 
 /-- Distinguish a cached phase, retained journal evidence and freshly
 matched supervisor calls. Only the last branch requires the supervisor to
 be available. Result recovery may use an independent callback. -/
 public theorem Executor.confirmed {Decision : Type}
-    {executor : Executor UInt64 UInt64 String Output}
-    {worker : Worker UInt64 UInt64 String Output Decision}
-    {boundary : ManagedExecution UInt64 UInt64 String Output}
-    {handle : DispatchHandle} {launches journal} {s t : World}
+    {executor : Executor UInt64 UInt64 String Output} {worker : Worker UInt64 UInt64 String Output Decision}
+    {boundary : ManagedExecution UInt64 UInt64 String Output} {handle : DispatchHandle} {launches journal} {s t : World}
     (route : worker.RetirementRoute launches journal boundary)
     (identity : boundary.identity handle = executor.managed.identity handle)
     (supervised : boundary.quiesce = executor.managed.quiesce)
     (ok : worker.confirmQuiescence handle s = .ok (some .quiescent) t) :
     ∃ v phase, worker.ConfirmationRead handle s v phase ∧
       (phase = .quiescent ∨ executor.Evidence handle launches journal v) := by
-  obtain ⟨v, phase, read, cached | quiet⟩ := route.confirmed ok
+  obtain ⟨v, phase, read, cached | ⟨permission, u, found, same, result⟩⟩ := route.confirmed ok
   · exact ⟨v, phase, read, .inl cached⟩
-  obtain ⟨permission, u, found, same, result⟩ := quiet
   refine ⟨v, phase, read, .inr ⟨permission, u, found, same.trans identity, ?_⟩⟩
   rcases result with retained | ⟨absent, a, receipt, b, c, retired, checked, exactId, written⟩
   · exact .inl retained
   rw [supervised] at checked; exact .inr ⟨absent, a, receipt, b, c, retired, (observed checked).2, exactId, written⟩
-
 end Hydra.Agent.SupervisedExecution

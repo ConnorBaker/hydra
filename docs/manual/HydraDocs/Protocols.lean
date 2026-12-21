@@ -8,7 +8,6 @@ import HydraSystemLaws.Worker.ExecutionAuthority.CompletionHandoff
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraElasticityPostgresLaws.Elasticity.WarmPool.Postgres.Supervisor
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
-import HydraWorkerLaws.ExecutionAuthority.Report
 import HydraWorkerRpcLaws.Grpc.RouteCheck
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.CompletionRecovery
@@ -61,14 +60,9 @@ import HydraWebGatewayLaws.Http.Historical
 import HydraWebGatewayLaws.Jobsets.NotificationRecovery
 import HydraRegistryLaws.Protocol.JobsetRegistration
 import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
-import HydraRegistryLaws.Protocol.JobsetRegistration.Service
 import HydraRegistryLaws.Protocol.JobsetRegistryRead
-import HydraRegistryLaws.Protocol.JobsetRegistryRead.Projection
-import HydraRegistryLaws.Protocol.JobsetRegistryRead.Registration
 import HydraWorkerLaws.Protocol.NamedAuthority
 import HydraPlacementRpcLaws.Grpc.Upload
-import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
-import HydraWorkerLaws.Protocol.NamedAuthority.Unused
 import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
 import HydraDeliverySession.Protocol.NamedDelivery
 import HydraEvaluationSession.Protocol.PagedReportDelivery
@@ -81,7 +75,6 @@ import HydraSessions.Progress
 import HydraEvaluationSession.Protocol.RangeSession
 import HydraEvaluationSession.Protocol.RangeSession.Global
 import HydraRegistryLaws.Protocol.ReportMaterialization
-import HydraRegistryLaws.Protocol.ReportMaterialization.Ordered
 import HydraSessions.ReceiptHandoff
 import HydraSessions.ReceiptHandoff.Retention
 import HydraSessions.RequestReply

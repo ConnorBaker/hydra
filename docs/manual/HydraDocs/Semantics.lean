@@ -35,12 +35,11 @@ import HydraEvaluationLaws.Execution.PublishedRelease
 import HydraStoreLaws.Execution.RealizationAcceptance
 import HydraRegistryLaws.Execution.ReleasePolicy
 import HydraRegistryLaws.Execution.ReleaseValidator
-import HydraRegistryLaws.Execution.ReleaseValidator.Joint
 import HydraAuthorityLaws.Execution.RequestResolution.Refinement
 import HydraAuthorityLaws.Execution.RequestResolution.Retirement
 import HydraNixExecutionLaws.NixExecutionBoundary.FailurePolicy
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
-import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.OneShotPolicy
+import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueue.NamedEvaluationMaterialization.Successor.Selection
 import HydraStoreApi.AdmissibleRealization
@@ -71,7 +70,6 @@ import HydraPlacement.Placement.Validation
 import HydraPlacement.Snapshot
 import HydraPlacementLaws.Visits
 import HydraRegistryLaws.StandingEvaluation.Release
-import HydraRegistryLaws.StandingEvaluation.Release.Journal
 import HydraPlacement.BudgetSelection
 import HydraPlacementLaws.BudgetSelection
 import HydraSystemLaws.Placement.Pause

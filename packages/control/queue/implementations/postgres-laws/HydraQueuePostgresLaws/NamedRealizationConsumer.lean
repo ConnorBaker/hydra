@@ -44,7 +44,6 @@ import all HydraWorkerSession.Protocol.WorkerControl.Exchange
 import all HydraQueue.NamedRealizationConsumer
 public import HydraQueuePostgresLaws.JointRealizationConsumer
 public import HydraCompletionPostgresLaws.Store
-public import HydraWorkerLaws.WorkerDispatch.Grant
 public import HydraWorkerLaws.ExecutionAuthority.Observation
 
 namespace Hydra.Controller.NamedRealizationConsumer.Postgres

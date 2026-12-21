@@ -1,7 +1,7 @@
 module
 
 public import HydraNixExecutionLaws.NixExecutionBoundary.Service
-public import HydraWorkerLaws.RemoteExecution.Launch
+public import HydraWorkerLaws.RemoteExecution
 import all HydraNixExecutionLaws.NixExecutionBoundary.Service
 import all HydraNixExecutionLaws.NixExecutionBoundary.Retirement
 import all HydraWorkerFilesystem.ExecutionBoundary

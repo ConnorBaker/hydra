@@ -4,7 +4,7 @@ public import HydraDeliveryNix.NamedRetention
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
 public import HydraNixExecution.NativeResult
 public import HydraSystemLaws.Store.NamedReceipt.Guard
-public import HydraWorkerLaws.WorkerDispatch.Grant
+public import HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraDeliveryNix.NamedRetention
 import all HydraSystemLaws.Store.NamedReceipt.Guard
 public import HydraFoundationProof.WP

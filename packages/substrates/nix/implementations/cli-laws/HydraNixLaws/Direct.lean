@@ -3,8 +3,9 @@ module
 public import HydraNix.Direct
 public import HydraNixLaws.Realization
 import all HydraNix.Direct
+import all HydraNix.NixActivities
 
-/-! Replay soundness laws for direct Nix derivation and realization observations. -/
+/-! Replay soundness laws for direct Nix derivation, realization, and activity observations. -/
 
 namespace Hydra.Agent
 
@@ -19,11 +20,11 @@ public theorem ObservedDerivation.same_entry {client : Nix.Client} {dir : System
     (x : ObservedDerivation client left) (y : ObservedDerivation client right)
     (reply : x.json = y.json) (path : left.basename = right.basename) :
     x.observation.derivation = y.observation.derivation := by
-  have parsed := x.parsed
-  rw [reply, y.parsed] at parsed
-  have found : x.document.find? left.basename = y.document.find? right.basename := by
-    rw [Except.ok.inj parsed, path]
-  exact Option.some.inj (x.observation.documents.symm.trans (found.trans y.observation.documents))
+  have doc := Except.ok.inj ((reply ▸ x.parsed).symm.trans y.parsed)
+  exact Option.some.inj (x.observation.documents.symm.trans (doc.symm ▸ path ▸ y.observation.documents))
+
+private theorem except_bind_iff {ε α β} {x : Except ε α} {f : α → Except ε β} {b : β} :
+    (x >>= f) = .ok b ↔ ∃ a, x = .ok a ∧ f a = .ok b := by cases x <;> simp [Bind.bind, Except.bind]
 
 private theorem interpretSelected_sound {client : Nix.Client} {dir : System.FilePath}
     {doc : DerivationJson.Document} {job : Iets.Job} {output build : String}
@@ -32,25 +33,14 @@ private theorem interpretSelected_sound {client : Nix.Client} {dir : System.File
     ∃ bundle path, Realization.observeBuild client dir doc job.drvPath build = .ok bundle ∧
       bundle.selectOutput? output = some (path, selected) ∧
       ∀ expected ∈ literal, expected = path := by
-  cases observed : Realization.observeBuild client dir doc job.drvPath build with
-  | error cause => simp [interpretSelected, observed, Bind.bind, Except.bind] at ok
-  | ok bundle =>
-    cases read : bundle.selectOutput? output with
-    | none => simp [interpretSelected, observed, read, Bind.bind, Except.bind, throw] at ok
-    | some pair =>
-      obtain ⟨path, result⟩ := pair
-      refine ⟨bundle, path, rfl, ?_⟩
-      cases literal with
-      | none =>
-        simp [interpretSelected, observed, read, Bind.bind, Except.bind, pure, Except.pure] at ok
-        subst result
-        simp [read]
-      | some expected =>
-        by_cases equal : path = expected
-        · simp [interpretSelected, observed, read, equal, Bind.bind, Except.bind, pure, Except.pure] at ok
-          subst result
-          simp [read, equal]
-        · simp [interpretSelected, observed, read, equal, Bind.bind, Except.bind, throw] at ok
+  obtain ⟨bundle, observed, hsel⟩ := except_bind_iff.mp (by simpa [interpretSelected] using ok)
+  split at hsel <;> simp [throw] at hsel
+  rename_i observedPath result chosen
+  refine ⟨bundle, observedPath, observed, ?_⟩
+  cases literal <;> simp [pure, Except.pure] at hsel
+  · subst result; simp [chosen]
+  · rename_i expected; split at hsel <;> simp at hsel
+    subst result; simp [*]
 
 /-- Replaying the document and report selects one output in the requested store.
 The admitted job declares that name once and any literal path agrees. -/
@@ -59,14 +49,24 @@ public theorem interpretRealization_sound {client : Nix.Client} {dir : System.Fi
     (ok : interpretRealization client dir job output derivation report = .ok selected) :
     selected.derivationPath = job.drvPath ∧ selected.client = client ∧ selected.storeDir = dir ∧
       ∃ path, selected.outputs = #[(output, path)] ∧ Outputs.agrees job.outputs output path = true := by
-  cases request : DerivationEvidence.request dir job output with
-  | error cause => simp [interpretRealization, request, Bind.bind, Except.bind] at ok
-  | ok req =>
-    cases read : interpretDerivation client req derivation with
-    | error cause => simp [interpretRealization, request, read, Bind.bind, Except.bind] at ok
-    | ok obs =>
-      simp only [interpretRealization, request, read, Bind.bind, Except.bind] at ok
-      obtain ⟨_, path, observed, chosen, expected⟩ := interpretSelected_sound ok
-      obtain ⟨drv, c, d⟩ := Realization.observeBuild_scope observed
-      obtain ⟨_, out, drv', c', d'⟩ := Realization.Bundle.selectOutput_sound chosen
-      exact ⟨drv'.trans drv, c'.trans c, d'.trans d, path, out, (req.agrees_iff path).mpr expected⟩
+  simp only [interpretRealization, except_bind_iff] at ok
+  obtain ⟨req, hreq, obs, _, hsel⟩ := ok
+  obtain ⟨_, path, observed, chosen, expected⟩ := interpretSelected_sound hsel
+  obtain ⟨drv, c, d⟩ := Realization.observeBuild_scope observed
+  obtain ⟨_, out, drv', c', d'⟩ := Realization.Bundle.selectOutput_sound chosen
+  exact ⟨drv'.trans drv, c'.trans c, d'.trans d, path, out, (req.agrees_iff path).mpr expected⟩
+
+namespace NixActivities
+
+/-- A repeated derivation, even with reused activity IDs and equal bytes,
+cannot answer for a distinct invocation. -/
+public theorem Transcript.read_iff (capture : Transcript) (expected : Target) (id ordinal : Nat)
+    (text : String) :
+    capture.read? expected id ordinal = some text ↔
+      capture.target = expected ∧ capture.activityId = id ∧ capture.ordinal = ordinal ∧
+      capture.text = text := by
+  simp [read?, and_assoc]
+
+end NixActivities
+
+end Hydra.Agent

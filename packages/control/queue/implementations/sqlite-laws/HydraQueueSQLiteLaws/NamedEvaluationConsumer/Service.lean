@@ -6,7 +6,7 @@ import all HydraEvaluationSession.Protocol.EvaluationStart
 public import HydraAdmission.RemoteEvaluationWork.Quiescence
 public import HydraEvaluation.IetsInventoryProfile
 public import HydraQueueSQLite.NamedEvaluationConsumer
-public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
+public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 import all HydraQueueSQLite.NamedEvaluationConsumer
 import all HydraQueue.NamedEvaluationConsumer
 import all HydraCompletionSQLite.ResourceReserved

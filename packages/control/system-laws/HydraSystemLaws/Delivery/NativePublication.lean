@@ -7,7 +7,7 @@ import all HydraStore.Retention
 import all HydraDeliveryNix.NativePublication
 public import HydraFoundationProof.WP
 
-import HydraWorkerLaws.WorkerDispatch.Grant
+import HydraWorkerLaws.WorkerDispatch.Observation
 
 namespace Hydra.Controller.NativePublication
 

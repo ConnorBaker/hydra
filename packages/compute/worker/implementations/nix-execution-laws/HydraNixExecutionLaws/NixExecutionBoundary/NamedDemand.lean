@@ -6,7 +6,7 @@ public import HydraNixExecutionLaws.NixExecutionBoundary.Service
 public import HydraWorker.ExecutionAuthority.Completion
 public import HydraFoundationProof.WP
 import all HydraNixExecution.NixExecutionBoundary.NamedExecution
-public import HydraWorkerLaws.ExecutionAuthority.Completion
+public import HydraWorkerLaws.ExecutionAuthority.Observation
 
 /-! The guarded success checks the protected terminal record, performs an
 independent live capture, and reads back exactly the proposed bytes. -/

@@ -9,7 +9,7 @@ public import HydraSessions.Discovery
 import HydraRegistryLaws.Protocol.EvaluationRecovery
 import HydraDirectorySession.Protocol.ExecutorRegistration
 import HydraJobsetSession.Protocol.JobsetGateway
-import HydraRegistryLaws.Protocol.JobsetRegistration.Service
+import HydraRegistryLaws.Protocol.JobsetRegistration
 import HydraRegistryLaws.Protocol.JobsetRegistryRead
 import HydraSessions.JointObservation
 import HydraWorkerLaws.Protocol.NamedAuthority

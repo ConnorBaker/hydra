@@ -2,7 +2,7 @@ module
 
 public import HydraNixApi.Report
 public import HydraQueue.NamedEvaluationMaterialization.Selection
-public import HydraRegistryLaws.ReportMaterializationRefinement
+public import HydraRegistryLaws.Protocol.ReportMaterialization
 public import HydraQueue.ReportMaterialization
 public import HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraQueue.NamedEvaluationMaterialization.Selection

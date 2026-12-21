@@ -1,6 +1,6 @@
 module
 
-public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
+public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 public import HydraSystemLaws.Profiles.ManagedObservation
 public import HydraRegistryLaws.Protocol.EvaluationRecovery
 public import HydraEvaluationLaws.Prelaunch

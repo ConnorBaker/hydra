@@ -2,8 +2,8 @@ module
 
 public import HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
 public import HydraRegistryRpcLaws.JobsetRunRegistry.Page
-public import HydraRegistryLaws.Protocol.JobsetRegistration.Traversal
-import all HydraRegistryLaws.Protocol.JobsetRegistration.Traversal
+public import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
+import all HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
 import all HydraRegistryRpc.JobsetRunRegistry.Grpc
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Grpc
 import all HydraRegistryRpcLaws.JobsetRunRegistry.Inventory

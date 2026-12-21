@@ -6,7 +6,7 @@ public import HydraWorkerServer.Grpc
 public import HydraWorkerRpc.WorkerDispatch.Grpc
 public import HydraQueueLaws.WorkerDispatch.Projected
 public import HydraWorkerRpcLaws.WorkerDispatch.Grpc
-public import HydraWorkerLaws.ExecutionAuthority.Origin
+public import HydraWorkerLaws.ExecutionAuthority.Launch
 public import HydraWorkerServerLaws.Grpc
 import all HydraWorkerServerLaws.Grpc
 import all HydraAuthority.WorkerExecution

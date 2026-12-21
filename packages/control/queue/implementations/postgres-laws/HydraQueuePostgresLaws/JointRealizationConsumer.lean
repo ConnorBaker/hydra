@@ -8,7 +8,7 @@ public import HydraSessions.JointObservation
 import HydraWorkerServerLaws.Grpc
 public import HydraWorkerServerLaws.Grpc.Joint
 public import HydraQueueLaws.JointRealizationConsumer
-public import HydraWorkerLaws.WorkerDispatch.Grant
+public import HydraWorkerLaws.WorkerDispatch.Observation
 public import HydraQueuePostgres.HeldRound
 public import HydraQueuePostgres.HeldRound.Cursor
 public import HydraQueuePostgres.Cursor
@@ -24,7 +24,7 @@ import all HydraQueue.JointRealizationConsumer
 import all HydraWorkerServer.Grpc.Joint
 import all HydraNixExecution.NixExecutionBoundary.NamedExecution
 import all HydraWorkerSession.Protocol.WorkerControl.Joint
-import all HydraWorkerLaws.WorkerDispatch.Grant
+import all HydraWorkerLaws.WorkerDispatch.Observation
 import all HydraWorkerServerLaws.Grpc.Joint
 import all HydraQueueLaws.JointRealizationConsumer
 

@@ -1,12 +1,11 @@
 module
 
-public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
+public import HydraRegistryLaws.Protocol.JobsetRegistration
 public import HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import all HydraQueueLaws.Registry.ReportMaterialization.Recovery
 import all HydraQueueLaws.Registry.ReportMaterialization.Runtime
 import all HydraAuthority.AuthorityPromotion
-import all HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
-import all HydraRegistryLaws.Protocol.JobsetRegistration.Service
+import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraRegistryLaws.Protocol.ReportMaterialization
 import all HydraRegistryLaws.Execution.RealizationRegistration

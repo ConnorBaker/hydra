@@ -10,7 +10,7 @@ import HydraElasticityPostgres.WarmPool
 import HydraElasticityRuntime.WarmPool.Command
 import HydraCompletionApi.ResourceReservation.Json
 import HydraWorkerFilesystem.ExecutionBoundary
-import HydraWorkerLaws.WorkerDispatch.Grant
+import HydraWorkerLaws.WorkerDispatch.Observation
 import HydraElasticityPostgresLaws.Managed.Registration
 
 open Hydra.Completion

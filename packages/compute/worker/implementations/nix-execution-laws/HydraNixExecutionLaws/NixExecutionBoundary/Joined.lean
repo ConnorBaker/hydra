@@ -2,16 +2,16 @@ module
 
 public import HydraNixExecutionRecovery.Boundary
 import HydraNixExecutionLaws.NixExecutionBoundary.Core
-public import HydraWorkerLaws.ExecutionAuthority.Terminal
+public import HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraWorker.ExecutionAuthority.Completion
 import all HydraWorker.ExecutionAuthority.Completion
-import all HydraWorkerLaws.ExecutionAuthority.Terminal
+import all HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraFoundationProof.WP
 import all HydraWorkerFilesystem.ExecutionBoundary
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraNixExecutionRecovery.Boundary
 import all HydraNixExecution.NixExecutionBoundary.Core
-public import HydraWorkerLaws.ExecutionAuthority.Completion
+public import HydraWorkerLaws.ExecutionAuthority.Observation
 
 namespace Hydra.Agent.NixExecutionBoundary
 

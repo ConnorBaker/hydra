@@ -3,8 +3,8 @@ module
 public import HydraWeb.Jobsets.Sharded
 public import HydraWebGatewayLaws.Jobsets.ReadObservation
 public import HydraEvaluationLaws.Execution.ShardAuthority
-public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
-public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
+public import HydraRegistryLaws.Protocol.JobsetRegistration
+public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 public import HydraAdmission.EvaluationEnrollment.Selection
 import all HydraEvaluation.ShardAuthority.Replacement
 import all HydraEvaluationApi.JournalAuthority
