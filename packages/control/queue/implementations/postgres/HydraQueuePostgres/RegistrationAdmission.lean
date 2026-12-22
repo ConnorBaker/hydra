@@ -160,6 +160,16 @@ public def decode (s : Scope) (call : Call) (text : String) : Except String Expe
   unless call.request.expected.isNone && encode s call item == text do throw "mismatched proposal enrollment"
   return item
 
+/-- Re-encode an immutable enrollment evidence record from `oldScope` to
+`newScope` during a fenced group expansion, preserving exact canonical field
+order and verifying the source scope key. -/
+public def reencodeScope (oldScope newScope : Scope) (text : String) : Except String String := do
+  let row : Record ← PostgresSql.parseJsonAs text
+  unless row.scope == Sql.encodeBlob oldScope.key do
+    if row.scope == Sql.encodeBlob newScope.key then return text
+    throw "mismatched source scope in proposal enrollment"
+  return (toJson {row with scope := Sql.encodeBlob newScope.key}).compress
+
 private def name (s : Scope) := PostgresSql.sqlText (journalName s)
 private def locked (s : Scope) :=
   s!"DO $scope$ BEGIN PERFORM FROM hydra_grant_proposals.scopes WHERE name = {name s} FOR UPDATE;

@@ -56,4 +56,20 @@ public def readRetiredPlacement (tx : Tx) (c : Identity.Config) (history scope :
   let (actor, quiet) ← retired pool (dispatch call a)
   return some ⟨group, result, actor, quiet⟩
 
+/-- Variant of `readRetiredPlacement` accepting an explicit current fleet roster
+so pre-expansion realizations remain publishable and recoverable after a fenced
+shared group expansion. -/
+public def readRetiredPlacementWithRoster (tx : Tx) (c : Identity.Config) (history scope : String)
+    (r : Rule) (item : SelectedIntent) (key : Key) (fleetClaimants : Array UInt64) :
+    IO (Option (RetiredPlacement r c.limits item key)) := do
+  let ⟨group, some result⟩ ← readPlacementResultWithRoster (fun h b => NativeResult.read h b .named)
+      (fun sql => tx sql true) c history scope r item key fleetClaimants | return none
+  let call := result.grant.row.call
+  let a := result.grant.row.assignment
+  let fleet : WarmPool.Postgres.Config :=
+    ⟨c.pin.identity, history, c.pool, c.limits, scope, fleetClaimants⟩
+  let pool ← WarmPool.Postgres.Managed.reopen tx fleet call.request.claimant
+  let (actor, quiet) ← retired pool (dispatch call a)
+  return some ⟨group, result, actor, quiet⟩
+
 end Hydra.Controller.NamedDelivery.Postgres.Managed

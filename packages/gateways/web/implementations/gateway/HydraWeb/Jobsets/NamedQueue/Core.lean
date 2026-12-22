@@ -333,6 +333,10 @@ structure Gateway where
   /-- Optional expected report source override for successor assignments (`assignment > 0`).
   Assignment-zero runs leave this as `none` and use `receipt.binding.producer.reportSource`. -/
   evaluationSource : DurableReceipt → IO (Option ByteArray) := fun _ => pure none
+  /-- Optional authoritative settled evaluation decision read strictly from the
+  evaluator ledger when live evaluator gRPC observation fails. Must never infer
+  evaluation completion from a completed child realization. -/
+  settledEvaluation : DurableReceipt → IO (Option EvaluationStatus) := fun _ => pure none
   /-- Keep the winning assignment and outcome together in the authority's entry.
   The optional message describes launch progress while a decision is pending. -/
   progress : Key → IO (Authorized.Entry × Option String)

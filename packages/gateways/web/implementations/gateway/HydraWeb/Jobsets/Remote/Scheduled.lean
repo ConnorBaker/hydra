@@ -282,7 +282,21 @@ publication supplies its own path independently of historical success. -/
   let started ← IO.monoMsNow
   let pending ← selected.mapM fun (intent, key) =>
     scheduledBuild scheduled observer started intent key (grant.map (receipt, ·))
-  finishRun accounts recovery receipt grant evaluation marker observed selected pending observer
+  let fallback? ← match found with
+    | some (_, _, .error _) => scheduled.settledEvaluation receipt
+    | _ => pure none
+  match fallback? with
+  | some settledStatus =>
+    let deadline := (← IO.monoMsNow) + 1000
+    let builds ← pending.mapM fun row => row.finish deadline
+    let builds ← match observer with
+      | none => pure builds
+      | some o => NamedPublication.enrich o.deadlineMs pending builds
+    return displayRun receipt settledStatus builds
+      (.pending (some "Evaluator journal offline; terminal status read from evaluator ledger"))
+      (observed.bind (·.message))
+  | none =>
+    finishRun accounts recovery receipt grant evaluation marker observed selected pending observer
 
 @[expose, reducible] def readUnscheduledPending (service : RemoteService)
     (observed : Option RunObservation) (receipt : DurableReceipt)

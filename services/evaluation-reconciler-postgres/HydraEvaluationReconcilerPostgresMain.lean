@@ -9,9 +9,11 @@ import HydraFoundation.Cli
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.Reconciler.Config
 import HydraQueuePostgres.Reconciler.Runtime
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Settlement
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorker.ReservationScope.Core
+import HydraWorkerRecovery.TerminationEvidence
 import Std.Async.Signal
 import Std.Async.Timer
 
@@ -114,6 +116,7 @@ private def pollRoster (verify : IO Unit) (interval : Nat) (scan : IO Unit) : IO
         if (← Selectable.tryOne stop).isSome then return
         try scan
         catch cause => IO.eprintln s!"hydra-evaluation-reconciler-postgres: roster visit: {cause}"
+        if (← Selectable.tryOne stop).isSome then return
         let delay ← Selector.sleep (.ofNat interval)
         if ← Selectable.one (stop.push (.case delay fun () => pure false)) then return
       : Async Unit).block
@@ -130,6 +133,8 @@ private def usage := String.intercalate "\n" [
   "       hydra-evaluation-reconciler-postgres (--select-grouped-successor | --repair-grouped-successor) CONFIG TRIGGER",
   "       hydra-evaluation-reconciler-postgres (--reserve-managed-successors | --visit-managed-successors) CONFIG REQUESTS",
   "       hydra-evaluation-reconciler-postgres --auto-route-successor CONFIG TRIGGER",
+  "       hydra-evaluation-reconciler-postgres --settle-grouped-successor CONFIG TRIGGER",
+  "       hydra-evaluation-reconciler-postgres --retire-grouped-predecessor CONFIG TRIGGER (--predecessor-quiescent | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)",
   "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
 
 private inductive ReconcilerCommand where
@@ -159,13 +164,22 @@ private def parseArgs (args : List String) : Except String ReconcilerCommand :=
     .ok (.reconcile psql path (.successors (.visit requests)))
   | [psql, "--auto-route-successor", path, token] =>
     withToken psql path token (.successors <| .autoRoute ·)
+  | [psql, "--settle-grouped-successor", path, token] =>
+    withToken psql path token (.successors <| .settleGroup ·)
+  | [psql, "--retire-grouped-predecessor", path, token, "--predecessor-quiescent"] =>
+    withToken psql path token (.successors <| .retirePredecessor · .journalQuiescent)
+  | [psql, "--retire-grouped-predecessor", path, token, "--host-termination", provider, inst, proof] =>
+    withToken psql path token (.successors <| .retirePredecessor · (.host provider inst proof))
+  | [psql, "--retire-grouped-predecessor", path, token, "--termination-evidence", raw] =>
+    withToken psql path token (.successors <| .retirePredecessor · (.raw raw))
   | [psql, "--recover-selection", path, token] => withToken psql path token .recover
   | [psql, "--install-roster", path] => .ok (.reconcile psql path .install)
   | [psql, "--poll-roster", path] => .ok (.reconcile psql path (.visit .poll))
   | [psql, "--visit-roster", path] => .ok (.reconcile psql path (.visit .scan))
   | [psql, path, token] =>
     if ["--resume-grouped-successor", "--select-grouped-successor", "--repair-grouped-successor",
-        "--reserve-managed-successors", "--visit-managed-successors", "--auto-route-successor", "--recover-selection",
+        "--reserve-managed-successors", "--visit-managed-successors", "--auto-route-successor",
+        "--settle-grouped-successor", "--retire-grouped-predecessor", "--recover-selection",
         "--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
       Hydra.Cli.failUsage usage
     else withToken psql path token (.visit <| .exact ·)
@@ -199,10 +213,65 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
   let c := env.cfg.managedWarmQueue
   let link : ManagedWarm.GroupLink := ⟨env.e, env.d, ⟨c.wireHistory, c.scope⟩, c.rule⟩
   let roster : Roster.Group.Config := ⟨link, env.scope, c.evaluationPlacement, env.trust⟩
+  -- Settlement and predecessor retirement work regardless of managedSuccessorPolling.
+  match command with
+  | .successors (.settleGroup token) =>
+    let (_, target, peer, limit) ← successorEndpoint env.json env.id
+    let replacement := Protected.grpc target c.evaluationPlacement.claimant peer limit
+    match ← Successor.Settlement.settleSuccessorGroup link env.render env.scope
+        c.evaluationPlacement (original := env.id) (target := target) replacement
+        IetsInventoryProfile.executionDecoder
+        (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8 with
+    | .open =>
+      IO.println (Json.mkObj [("status", "open")]).compress
+    | .awaitingQuiescence =>
+      IO.println (Json.mkObj [("status", "awaiting-quiescence")]).compress
+    | .settled key op decision released =>
+      IO.println (Json.mkObj [
+        ("status", "settled"),
+        ("request", toJson (toString key.request)),
+        ("generation", toJson (toString key.generation)),
+        ("operation", toJson (toString op)),
+        ("decision", toJson (reprStr decision)),
+        ("released", toJson released)
+      ]).compress
+    return
+  | .successors (.retirePredecessor token spec) =>
+    let (_, target, _, _) ← successorEndpoint env.json env.id
+    let (source?, ev) ← match spec with
+      | .journalQuiescent =>
+        pure (some (← env.route), Successor.Settlement.PredecessorEvidence.journalQuiescent)
+      | .host provider inst proof =>
+        let suffix := ((env.id.val.drop 17).take 32).toString
+        let actorId := if suffix.isEmpty then "eval-predecessor" else s!"eval-{suffix}"
+        let parsed ← IO.ofExcept (Hydra.Agent.TerminationEvidence.parse
+          s!"host-terminated:{provider}:{inst}:{actorId}:{proof}")
+        pure (none, Successor.Settlement.PredecessorEvidence.termination parsed)
+      | .raw rawEvidence =>
+        let parsed ← IO.ofExcept (Hydra.Agent.TerminationEvidence.parse rawEvidence)
+        pure (none, Successor.Settlement.PredecessorEvidence.termination parsed)
+    let res ← Successor.Settlement.retirePredecessorGroup link env.scope c.evaluationPlacement
+      (original := env.id) (target := target) source? IetsInventoryProfile.executionDecoder
+      (fun s => RemoteEvaluationWork.Seal.quiescent s env.trust) token.toUTF8 ev
+    IO.println (Json.mkObj [
+      ("status", "retired"),
+      ("request", toJson (toString res.key.request)),
+      ("generation", toJson (toString res.key.generation)),
+      ("operation", toJson (toString res.predecessor)),
+      ("mode", toJson res.mode),
+      ("released", toJson res.released)
+    ]).compress
+    return
+  | _ => pure ()
   if let some pollMode ← IO.ofExcept (Hydra.Config.decodeObj env.json
       (Hydra.Config.optField (α := String) · "managedSuccessorPolling")) then
+    unless pollMode == "select-group" || pollMode == "auto-select-group" ||
+        pollMode == "auto-select-and-settle-group" do
+      throw (IO.userError s!"unsupported managedSuccessorPolling mode: {pollMode}")
     let (_, target, peer, limit) ← successorEndpoint env.json env.id
-    let policy : Successor.GroupPoll.Config := ⟨roster, target, pollMode == "auto-select-group"⟩
+    let autoRoute := pollMode == "auto-select-group" || pollMode == "auto-select-and-settle-group"
+    let autoSettle := pollMode == "auto-select-and-settle-group"
+    let policy : Successor.GroupPoll.Config := ⟨roster, target, autoRoute, autoSettle⟩
     match command with
     | .install => Successor.GroupPoll.install policy
     | .visit action =>
@@ -294,4 +363,5 @@ private def execute : ReconcilerCommand → IO Unit
   | .reconcile psql path command => reconcile psql path command
 
 public def main : List String → IO Unit :=
-  Hydra.Cli.dispatchWrappedUnitAt 1 usage parseArgs execute
+  Hydra.Cli.dispatchWrappedUnitAt 1 usage parseArgs fun cmd =>
+    try execute cmd finally Hydra.Sql.Postgres.closePool

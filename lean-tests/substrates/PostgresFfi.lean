@@ -15,12 +15,20 @@ private def requireFailure {α : Type} (action : IO α) (message : String) : IO 
   | .error _ => pure ()
 
 def main (args : List String) : IO Unit := do
-  -- Subprocess entry point for testing ambient PGSERVICE neutralization.
+  -- Subprocess entry point for testing ambient PGSERVICE neutralization and TLS.
   match args with
   | ["--pgservice-check", svcFile, svcName] =>
     Connection.withConnection svcFile svcName fun conn => do
       let v ← conn.queryLines "SELECT 'ok';"
       require (v == "ok") s!"unexpected PGSERVICE check result: {v}"
+    return
+  | ["--tls-check", svcFile, svcName] =>
+    try
+      let ssl ← Pool.pooledTransaction svcFile svcName false
+        "SELECT ssl::text FROM pg_stat_ssl WHERE pid = pg_backend_pid();" true
+      require (ssl == "true") s!"expected TLS PostgreSQL session, got {repr ssl}"
+    finally
+      Pool.closeAll
     return
   | _ => pure ()
 
@@ -166,6 +174,8 @@ def main (args : List String) : IO Unit := do
       -- Unparameterized transaction and readOnlyQuery support multi-SELECT batches.
       let txMulti ← conn.transaction "SELECT 'tx1'; SELECT 'tx2';" (readOnly := true)
       require (txMulti == "tx1\ntx2") s!"unexpected transaction multi-SELECT result: {txMulti}"
+      let curQ ← conn.transaction "DO $g$ BEGIN PERFORM 1; END $g$; SELECT current_query();" (readOnly := true)
+      require (curQ == "SELECT current_query()") s!"expected per-statement current_query(), got {curQ}"
       let roMulti ← conn.readOnlyQuery "SELECT 'ro1'; SELECT 'ro2';"
       require (roMulti == "ro1\nro2") s!"unexpected readOnlyQuery multi-SELECT result: {roMulti}"
 

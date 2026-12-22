@@ -193,5 +193,9 @@ def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
         ("operation", toJson (toString r.successor.operation)),
         ("frontier", toJson r.retained.reports.size)
       ]).compress
+  | .settleGroup _ =>
+    throw (IO.userError "grouped successor settlement requires the reconciler settlement entrypoint")
+  | .retirePredecessor .. =>
+    throw (IO.userError "grouped predecessor retirement requires the reconciler settlement entrypoint")
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconciler

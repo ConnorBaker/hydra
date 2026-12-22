@@ -8,6 +8,7 @@ import HydraSqlPostgres.Service
 import HydraQueuePostgres.RegistrationAdmission
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
+import HydraQueuePostgres.NamedEvaluationMaterialization.GroupExpansion
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueue.NamedEvaluationMaterialization.PlacementSet
 import HydraElasticityPostgres.Managed
@@ -400,25 +401,37 @@ private def runExpandRoster (psql path : System.FilePath) (claimantsCsv : String
   let updated ← WarmPool.Postgres.Managed.expandRoster tx fleet additions
   IO.println (raw.setObjVal! "claimants" (toJson updated.claimants)).compress
 
+private def runExpandGroup (psql path : System.FilePath) : IO Unit := do
+  let raw ← Hydra.Cli.parseJsonFile path
+  let cfg : NamedEvaluationMaterialization.Postgres.GroupExpansion.Config ←
+    IO.ofExcept (Lean.fromJson? raw)
+  let updated ← NamedEvaluationMaterialization.Postgres.GroupExpansion.expandGroup psql cfg
+    (fun lim r => NamedPlacement.validate lim r.storeDir r.originStore r.output r.placements)
+  IO.println updated.compress
+
 private def usage :=
-  "usage: hydra-managed-warm-setup-postgres [--attach-group] CONFIG | --expand-roster CONFIG CLAIMANTS_CSV"
+  "usage: hydra-managed-warm-setup-postgres [--attach-group] CONFIG | --expand-roster CONFIG CLAIMANTS_CSV | --expand-group CONFIG"
 
 private inductive SetupCommand where
   | setup (psql path : System.FilePath)
   | attachGroup (psql path : System.FilePath)
   | expandRoster (psql path : System.FilePath) (claimantsCsv : String)
+  | expandGroup (psql path : System.FilePath)
 
 private def parseArgs : List String → Except String SetupCommand
   | [psql, "--attach-group", path] => .ok (.attachGroup psql path)
   | [psql, "--expand-roster", path, claimantsCsv] => .ok (.expandRoster psql path claimantsCsv)
+  | [psql, "--expand-group", path] => .ok (.expandGroup psql path)
   | [psql, path] =>
-    if path == "--attach-group" || path == "--expand-roster" then Hydra.Cli.failUsage usage
+    if path == "--attach-group" || path == "--expand-roster" || path == "--expand-group" then
+      Hydra.Cli.failUsage usage
     else .ok (.setup psql path)
   | _ => Hydra.Cli.failUsage usage
 
 private def execute : SetupCommand → IO Unit
   | .attachGroup psql path => attachGroup psql path
   | .expandRoster psql path claimantsCsv => runExpandRoster psql path claimantsCsv
+  | .expandGroup psql path => runExpandGroup psql path
   | .setup psql path => do
     let raw ← Hydra.Cli.parseJsonFile path
     let c : Setup ← IO.ofExcept (Lean.fromJson? raw)

@@ -67,4 +67,42 @@ public def issueGroup (link : ManagedWarm.GroupLink) (render : Render)
     selected.registration launch
     directory worker destination file
 
+/-- Historical-aware variant of `issueGroup` supporting pre-expansion
+realizations after a fenced shared group expansion. -/
+public def issueGroupWithHistory (link : ManagedWarm.GroupLink)
+    (mkRender : Array ResourceReservation.Limit → Render)
+    (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id)
+    (project jobset token : String) (claimants : Array UInt64) (claimant : UInt64)
+    (assigned : WorkerInstance) (resolve : String → String → IO ExecutionAuthority.NixSelection)
+    (directory : System.FilePath) (worker : Retention.Registry) (destination : Issue.Target)
+    (file : System.FilePath) : IO Unit := do
+  let scope := (toJson (project, jobset)).compress
+  let trigger ← Reconcile.groupTrigger link scope token.toUTF8 placement
+  let some text := String.fromUTF8? trigger.run.binding | throw (IO.userError "invalid scheduled binding")
+  let registration ← IO.ofExcept (Json.parse text)
+  let some (_, some (item, key)) ← Successor.Observation.inspectAnyGroupWithHistory
+      link mkRender scope token.toUTF8 placement id
+    | throw (IO.userError "missing grouped realization")
+  let d := link.destination.config
+  let (effRule, _, _) ← GroupExpansion.resolveRuleForItem
+    (link.evaluator.source · true) (link.destination.writer · true)
+    (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule d.limits item
+  let fleetClaimants := link.rule.placements.map (·.claimant)
+  let some r ← readRetiredPlacementWithRoster link.destination.writer d
+      link.route.history link.route.scope effRule item key fleetClaimants
+    | throw (IO.userError "missing successful grouped placement")
+  let index := r.result.index
+  let call := r.result.grant.row.call
+  let assignment := r.result.grant.row.assignment
+  unless fleetClaimants == claimants && call.request.claimant == claimant && r.actor == assigned do
+    throw (IO.userError "different grouped worker assignment")
+  let q ← IO.ofExcept (placementQuery link.evaluator.config.origin.evaluation project jobset token
+    destination.receiver link.route.history link.route.scope registration r.result)
+  let launch := resolve effRule.placements[index].profile
+  discard <| launch call.request.descriptor
+  let original : Original := ⟨item, call, assignment, r.result.evidence, r.actor, r.quiet⟩
+  exportOriginal original q (placementOffer r.group index) d.pin.domain d.pin.verify
+    registration launch
+    directory worker destination file
+
 end Hydra.Controller.NamedDelivery.Postgres.Managed

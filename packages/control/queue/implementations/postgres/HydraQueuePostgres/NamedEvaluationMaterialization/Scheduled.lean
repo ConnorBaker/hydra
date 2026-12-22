@@ -320,6 +320,34 @@ public def observeLive (r : Reader) (trigger : Scheduled.Trigger) :
       if pending2 then
         throw (IO.userError "inconsistent pending scheduled selection")
       checkFinished snapshot2
+  else if rows.isEmpty && !pending &&
+      (← IO.ofExcept (ManagedWarm.resume r.link work snapshot)) != snapshot.position.next then
+    -- A concurrent transfer may have inserted the child and cleared pending between reads.
+    let rows2 ← r.children trigger
+    let (_, snapshot2) ← selectionStatus r.tx r.link.policy g
+    match rows2.toList with
+    | [] =>
+      unless (← IO.ofExcept (ManagedWarm.resume r.link work snapshot2)) == snapshot2.position.next do
+        throw (IO.userError "missing committed scheduled registration")
+      return some (g, none)
+    | [(item, key)] =>
+      let page ← IO.ofExcept (ManagedWarm.lastPage work snapshot2)
+      unless (← IO.ofExcept (ManagedWarm.classify r.link r.render g page)) = item do
+        throw (IO.userError "changed scheduled child attribution")
+      let offer ← Early.validateOffer r.destination.config r.rule item
+      let call := ManagedWarm.proposal key offer
+      let orig := ManagedObservation.originalCall call
+      let enrolled ← PostgresAdmission.Identity.observeEnrollment r.destination.bound.source
+        r.destination.bound.writer r.destination.config .managedWarm orig
+      if enrolled.isNone then
+        let view ← ResourceReservedPostgres.Decision.read r.results.ledger r.destination.config.pin
+          r.destination.config.pool r.destination.config.limits orig .managedWarm
+        unless view.winner.isNone do
+          throw (IO.userError "scheduled realization granted without enrollment")
+        return some (g, none)
+      let _ ← ManagedObservation.progress r.results item call
+      return some (g, some (item, call))
+    | _ => throw (IO.userError "ambiguous scheduled realization")
   else
     checkFinished snapshot
 
@@ -350,7 +378,7 @@ public structure History where
   resourceLimits : Array ResourceReservation.Limit
   admissionPolicy : Option RegistrationAdmission.ManagedPolicy := none
   invocationRange : Option RangePin := none
-  deriving FromJson
+  deriving FromJson, ToJson
 
 public structure Config where
   evaluator : History
@@ -359,7 +387,7 @@ public structure Config where
   scope : String
   evaluationPlacement : EvaluationEnrollment.Placement
   rule : NamedEvaluationMaterialization.Rule
-  deriving FromJson
+  deriving FromJson, ToJson
 
 public def History.open (h : History) (psql : System.FilePath) (scopes : Array String)
     (mode : ResourceReservedPostgres.Mode) : IO ScheduledObservation.History := do

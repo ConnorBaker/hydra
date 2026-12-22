@@ -3,6 +3,7 @@ module
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Settlement
 public import HydraQueue.NamedEvaluationMaterialization.Successor.VisitM
 public import HydraQueue.NamedEvaluationMaterialization.Successor.Reconciliation
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
@@ -69,6 +70,9 @@ public structure Config where
   /-- Automatically reserve an in-flight assignment-1 successor when the
   original evaluator is unreachable after committing prefix reports. -/
   autoRoute : Bool := false
+  /-- Automatically settle a delivered assignment-1 successor once it seals
+  and is quiescent, independently of assignment-0 predecessor retirement. -/
+  autoSettle : Bool := false
 
 private def verify (c : Config) : IO Unit := do
   Roster.Group.verify c.group
@@ -133,7 +137,11 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
       selected := fun d => ticket l true d.receipt
       active := Discovery.active
       accept := selectGroup l render replacement
-      repair := fun d => discard <| Selection.repairGroup l render d.intent target replacement.claimant }
+      repair := fun d => do
+        discard <| Selection.repairGroup l render d.intent target replacement.claimant
+        if c.autoSettle then
+          discard <| Settlement.settleSuccessorGroup l render g.scope g.placement
+            (original := original) (target := target) replacement decode quiescent token }
     if !c.autoRoute then runReconcile
     else try runReconcile catch originalErr =>
       match ← AutoRoute.reserveInFlight l g.scope g.placement original replacement token with

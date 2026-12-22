@@ -38,10 +38,20 @@ public def install (l : Transfer grouped) : IO Unit := do
       request_id numeric(20,0), generation numeric(20,0), child numeric(20,0) NOT NULL,
       PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation) REFERENCES {table}.successor_selection (request_id, generation));
+    CREATE TABLE IF NOT EXISTS {table}.predecessor_retirements (
+      request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
+      predecessor numeric(20,0) NOT NULL, successor numeric(20,0) NOT NULL,
+      mode text NOT NULL CHECK (mode IN ('journal-fenced', 'journal-quiescent', 'external-termination')),
+      evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
+      PRIMARY KEY (request_id, generation),
+      FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
     CREATE TRIGGER retain_selection BEFORE UPDATE OR DELETE OR TRUNCATE
       ON {table}.successor_selection FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
     CREATE TRIGGER retain_delivery BEFORE UPDATE OR DELETE OR TRUNCATE
       ON {table}.successor_delivery FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
+    DROP TRIGGER IF EXISTS retain_predecessor_retirement ON {table}.predecessor_retirements;
+    CREATE TRIGGER retain_predecessor_retirement BEFORE UPDATE OR DELETE OR TRUNCATE
+      ON {table}.predecessor_retirements FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
     SELECT 'installed'" "installed" "unconfirmed successor selection installation"
 
 private structure SavedPage where

@@ -267,6 +267,22 @@ public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
     | none => pure .conflict
     | some submit => submit p n token r
 
+/-- Format safe server-side command context for diagnostic logs without
+emitting secrets, trigger tokens, request bodies, or raw SQL. -/
+public def describeCommand : Command → String
+  | .list => "list"
+  | .operations => "operations"
+  | .steps => "steps"
+  | .catalog query => s!"catalog limit={query.limit}"
+  | .log key => s!"log {key.project}/{key.name} epoch={key.epoch} id={key.id}"
+  | .read p n => s!"read {p}/{n}"
+  | .history p n => s!"history {p}/{n}"
+  | .historyPage p n _ limit => s!"historyPage {p}/{n} limit={limit}"
+  | .jobPage p n _ _ limit => s!"jobPage {p}/{n} limit={limit}"
+  | .run p n epoch id => s!"run {p}/{n} epoch={epoch} id={id}"
+  | .trigger p n force _ => s!"trigger {p}/{n} force={force}"
+  | .restart p n _ r => s!"restart {p}/{n} parent={r.epoch}/{r.runId}"
+
 /-- Check the service result before delivery. A reporting failure after a
 service exception leaves the response unavailable. -/
 public def handle (service : Service) (report : IO.Error → IO Unit) (c : Command) :

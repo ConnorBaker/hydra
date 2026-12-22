@@ -568,6 +568,7 @@
           import ./packaging/lean/checks.nix {
             inherit pkgs;
             inherit (leanFor.${system}) leanToolchain workspace;
+            leanRuntime = packages.${system}.hydra-lean-runtime;
             interface = packages.${system}.hydra-lean-jobset-interface;
           }
         )

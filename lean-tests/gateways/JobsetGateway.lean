@@ -691,7 +691,7 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       | throw (IO.userError "unsupported steps looked like an empty scope")
     let .observed #[] ← Hydra.Web.Http.dispatch { service with steps := pure #[] } .steps
       | throw (IO.userError "empty steps scope treated as unavailable")
-  unless (← diagnostics.get).data == "Hydra jobset gateway: step observations unavailable\n".toUTF8 do
+  unless (← diagnostics.get).data == "Hydra jobset gateway [steps]: step observations unavailable\n".toUTF8 do
     throw (IO.userError "expected one shared jobset gateway diagnostic for the failed command")
   let status : Hydra.Jobset.Operations := {
     mode := .scheduled

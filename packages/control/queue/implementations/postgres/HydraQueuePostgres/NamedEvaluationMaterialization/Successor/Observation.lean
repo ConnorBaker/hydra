@@ -2,6 +2,7 @@ module
 
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+public import HydraQueuePostgres.NamedEvaluationMaterialization.GroupExpansion
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Selection
 import all HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
@@ -110,9 +111,22 @@ public def inspectLive (r : Reader) (trigger : Scheduled.Trigger) :
     let view ← OptionT.lift (ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits call)
     let winner ← OptionT.mk (pure view.winner)
     if winner.row.assignment = 0 then
-      let (g, child) ← OptionT.mk (ScheduledObservation.observeLive r trigger)
-      let work ← OptionT.lift (IO.ofExcept g.work)
-      return (⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩, child)
+      match ← (ScheduledObservation.observeLive r trigger).toBaseIO with
+      | .ok (some (g, child)) =>
+        let work ← OptionT.lift (IO.ofExcept g.work)
+        return (⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩, child)
+      | .ok none => failure
+      | .error err =>
+        -- Re-read once in case an assignment 0 -> 1 takeover committed concurrently.
+        let view2 ← OptionT.lift (ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits call)
+        let winner2 ← OptionT.mk (pure view2.winner)
+        if winner2.row.assignment = 1 then
+          let saved ← OptionT.lift (PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call)
+          unless view2.receipt = some (.recorded (.granted 0)) ∧ saved = some original do
+            OptionT.lift (throw (IO.userError "unexpected scheduled replacement"))
+          OptionT.mk (fromTicket r trigger ⟨call, 0, r.authority.val⟩ winner2.row.call)
+        else
+          OptionT.lift (throw err)
     else
       let saved ← OptionT.lift (PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call)
       unless winner.row.assignment = 1 ∧ view.receipt = some (.recorded (.granted 0)) ∧ saved = some original do
@@ -190,6 +204,99 @@ public def inspectAnyGroup (l : GroupLink) (render : Render) (scope : String) (t
       let work ← OptionT.lift (IO.ofExcept (NamedCapacity.interpret winner.row.call.request.descriptor))
       let target ← OptionT.lift (IO.ofExcept (JournalAuthority.parse work.authority))
       OptionT.mk (inspectGroup l render scope token placement original target)
+    else
+      OptionT.lift (throw (IO.userError "unconfirmed grouped evaluator grant"))
+
+/-- Variant of `inspectGroup` that resolves pre-expansion realizations through
+`report_policy_history` and `group_migrations` and verifies them against the
+expanded fleet roster. -/
+public def inspectGroupWithHistory (l : GroupLink)
+    (mkRender : Array ResourceReservation.Limit → Render)
+    (scope : String) (token : ByteArray)
+    (placement : EvaluationEnrollment.Placement) (original target : JournalAuthority.Id) :
+    IO (Option (Producer × Option (SelectedIntent × Key))) :=
+  OptionT.run do
+    let link ← OptionT.lift (verifiedGroup l)
+    let e := link.evaluator
+    let dest := link.destination
+    let trigger ← OptionT.lift (Reconcile.triggerAt e scope token placement)
+    let (call, expected) ← OptionT.lift (Scheduled.proposalAt link trigger original placement.claimant)
+    let c := e.config
+    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read (reader link) c.pin c.pool c.limits call)
+    let some winner := view.winner | OptionT.lift <| throw (IO.userError "missing grouped evaluator grant")
+    let saved ← OptionT.lift (PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call)
+    unless winner.row.assignment = 1 ∧ view.receipt = some (.recorded (.granted 0)) ∧ saved = some expected do
+      OptionT.lift (throw (IO.userError "expected authorized grouped successor"))
+    let g : Grant := ⟨call, 0, original.val⟩
+    let bytes ← OptionT.mk (groupTicket link trigger original target g winner.row.call)
+    let fleetClaimants := link.rule.placements.map (·.claimant)
+    let currentRender := mkRender dest.config.limits
+    match ← (observeDelivered (reader link) link currentRender trigger g winner.row.call bytes (some target)
+      fun item key => do
+        let effRule ← GroupExpansion.resolveRuleForItem (e.source · true) (dest.writer · true)
+          (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule dest.config.limits item
+        let _ ← ManagedObservation.observeWithRoster (dest.writer · true) dest.config link.route.history
+          link.route.scope effRule.1 item key fleetClaimants
+        return key).toBaseIO with
+    | .ok res => return res
+    | .error currentErr =>
+      -- Check if the ticket was minted under a verified pre-expansion policy.
+      let mut curPolicyHex := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)
+      let mut found? : Option (Producer × Option (SelectedIntent × Key)) := none
+      let hasMig ← OptionT.lift <| dest.writer s!"SELECT to_regclass('{table}.group_migrations') IS NOT NULL" true
+      if hasMig != "t" then OptionT.lift (throw currentErr)
+      let hasPolHist ← OptionT.lift <| e.source s!"SELECT to_regclass('{table}.report_policy_history') IS NOT NULL" true
+      if hasPolHist != "t" then OptionT.lift (throw currentErr)
+      for _ in [:8] do
+        let reply ← OptionT.lift <| dest.writer s!"SELECT COALESCE((SELECT entry::text FROM {table}.group_migrations m,
+          jsonb_array_elements(m.lane_policies) AS entry
+          WHERE entry->>'newPolicy' = convert_from({PostgresSql.sqlText curPolicyHex}, 'UTF8')
+          ORDER BY m.id DESC LIMIT 1), 'null')" true
+        if reply == "null" || reply.isEmpty then break
+        let hist : GroupExpansion.HistoricalPolicy ← OptionT.lift <|
+          IO.ofExcept (Lean.Json.parse reply >>= Lean.fromJson?)
+        unless (Hydra.Sql.decodeBlob hist.oldPolicy).isSome do break
+        let histOk ← OptionT.lift <| e.source s!"SELECT COALESCE((SELECT 'ok' FROM {table}.report_policy_history
+          WHERE policy = decode('{hist.oldPolicy}', 'hex')), 'no')" true
+        unless histOk == "ok" do break
+        let histLink : GroupLink := {link with
+          destination := {dest with config := {dest.config with limits := hist.oldLimits}}
+          rule := hist.oldRule}
+        match ← (observeDelivered (reader link) histLink (mkRender hist.oldLimits) trigger g winner.row.call bytes (some target)
+          fun item key => do
+            let _ ← ManagedObservation.observeWithRoster (dest.writer · true) dest.config link.route.history
+              link.route.scope hist.oldRule item key fleetClaimants
+            return key).toBaseIO with
+        | .ok res => found? := some res; break
+        | .error _ => curPolicyHex := hist.oldPolicy
+      match found? with
+      | some res => return res
+      | none => OptionT.lift (throw currentErr)
+
+/-- Variant of `inspectAnyGroup` that resolves pre-expansion realizations through
+`report_policy_history` and `group_migrations` and verifies them against the
+expanded fleet roster. -/
+public def inspectAnyGroupWithHistory (l : GroupLink)
+    (mkRender : Array ResourceReservation.Limit → Render)
+    (scope : String) (token : ByteArray)
+    (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id) :
+    IO (Option (Producer × Option (SelectedIntent × Key))) :=
+  OptionT.run do
+    let link ← OptionT.lift (verifiedGroup l)
+    let e := link.evaluator
+    let trigger ← OptionT.lift (Reconcile.triggerAt e scope token placement)
+    let (call, _) ← OptionT.lift (Scheduled.proposalAt link trigger original placement.claimant)
+    let c := e.config
+    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read (reader link) c.pin c.pool c.limits call)
+    let winner ← OptionT.mk (pure view.winner)
+    if winner.row.assignment = 0 then
+      let (g, child) ← OptionT.mk (ScheduledObservation.inspectGroupWithHistory l mkRender scope token placement original)
+      let work ← OptionT.lift (IO.ofExcept g.work)
+      return (⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩, child)
+    else if winner.row.assignment = 1 then
+      let work ← OptionT.lift (IO.ofExcept (NamedCapacity.interpret winner.row.call.request.descriptor))
+      let target ← OptionT.lift (IO.ofExcept (JournalAuthority.parse work.authority))
+      OptionT.mk (inspectGroupWithHistory l mkRender scope token placement original target)
     else
       OptionT.lift (throw (IO.userError "unconfirmed grouped evaluator grant"))
 

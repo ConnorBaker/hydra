@@ -868,9 +868,10 @@ root   = "NixStoreObservations"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name   = "hydra-check-completion-history"
-root   = "CompletionHistory"
-srcDir = "nixos-tests"
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+name         = "hydra-check-completion-history"
+root         = "CompletionHistory"
+srcDir       = "nixos-tests"
 
 [[lean_exe]]
 moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]

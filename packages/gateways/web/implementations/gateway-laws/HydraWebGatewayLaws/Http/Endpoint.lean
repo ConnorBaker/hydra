@@ -36,8 +36,8 @@ A service exception yields unavailability even if reporting it fails. -/
 public theorem dispatch_outcome (service : Service) (c : Command) (s : Token) :
     dispatch service c s = match operation service c s with
       | .ok raw u => .ok (checkReply (detailCapabilities service) c raw) u
-      | .error cause u => .ok .unavailable ((reportFailure cause).toBaseIO u).state :=
-  handle_outcome service reportFailure c s
+      | .error cause u => .ok .unavailable ((reportCommandFailure c cause).toBaseIO u).state :=
+  handle_outcome service (reportCommandFailure c) c s
 
 /-- Any observed reply comes directly from a successful service invocation
 passing the response checker in the same initial and final states. -/
@@ -341,8 +341,12 @@ public theorem status_replacement_iff {c : Command} (status : c = .operations âˆ
 initial state has the same one-call trace language, allowing reply loss.
 Only the error reporter varies. -/
 public theorem callerTraces_eq (service : Service) (s : Token) (report : IO.Error â†’ IO Unit) :
-    callerTraces (replies service report s) = callerTraces (dispatched service s) :=
-  congrArg callerTraces (replies_eq service report reportFailure s)
+    callerTraces (replies service report s) = callerTraces (dispatched service s) := by
+  have heq : replies service report s = dispatched service s := by
+    funext c answer; apply propext; unfold replies dispatched
+    simp only [dispatch_outcome, handle_outcome, operation]
+    cases invoke service c s <;> simp
+  exact congrArg callerTraces heq
 
 section Requests
 

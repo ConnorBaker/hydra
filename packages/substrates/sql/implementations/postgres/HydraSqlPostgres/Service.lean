@@ -106,4 +106,9 @@ public def Service.readUntil (service : Service) (deadline : Nat) (sql : String)
   else
     readUntilOn (← service.client) deadline sql
 
+/-- Close and evict all cached persistent `libpq` connections opened by this
+process so pollers release database sessions cleanly on shutdown. -/
+public def closePool : IO Unit :=
+  Hydra.Sql.PostgresFfi.Pool.closeAll
+
 end Hydra.Sql.Postgres

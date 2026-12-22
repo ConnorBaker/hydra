@@ -354,3 +354,60 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "fallback 20 failed to claim assignment 1")
   verifySettled 20 h5b fifth key5 1 "lost-pod-recovered-assignment-1".toUTF8
   IO.println "Vanished claimed Pod retired with external quiescence, unblocked activationGuard, replanned assignment 1 onto fallback, and settled"
+
+  -- H11: conditional unused retirement (--if-unclaimed, --require-replacement)
+  -- and post-join replanning (replanQuiesced).
+  closeIdle 19
+  closeIdle 20
+  gate.reopen 19 original
+  gate.reopen 20 original
+  let (sixth, key6) ← register 6
+  let (seventh, key7) ← register 7
+  pass coldGroup
+  pass coldGroup
+  let some (_, w6) := (← seen sixth key6).winner | throw (IO.userError "missing sixth grant")
+  let some (_, w7) := (← seen seventh key7).winner | throw (IO.userError "missing seventh grant")
+  check (w6.held && w7.held && w6.row.call.request.claimant != w7.row.call.request.claimant)
+    "expected sixth and seventh held on distinct claimants"
+  let c6 := w6.row.call.request.claimant
+  let c7 := w7.row.call.request.claimant
+  -- 1. --require-replacement against occupied fallback returns .fallbackOccupied with zero mutations.
+  let occRes ← PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
+    tx c fleet.wireHistory fleet.scope rule sixth key6 c6 (some c7) (fun _ => pure true) openPool
+    (ifUnclaimed := true) (requireReplacement := true)
+  check (occRes == .fallbackOccupied) s!"expected fallbackOccupied, got {repr occRes}"
+  let some (_, w6After) := (← seen sixth key6).winner | throw (IO.userError "sixth lost winner")
+  check (w6After.held && w6After.row.assignment == 0 && w6After.row.call.request.claimant == c6)
+    "fallbackOccupied mutated original hold"
+  let l6Count ← tx s!"SELECT count(*) FROM hydra_resource_reserved.launches WHERE request_id = {key6.request} AND generation = {key6.generation}" true
+  check (l6Count == "0") "fallbackOccupied unexpectedly wrote launches row"
+  -- 2. --if-unclaimed when worker already claimed returns .claimed WITHOUT fencing launches.state.
+  let h6 := dispatch w6.row.call 0
+  let p6 ← Managed.reopen tx fleet c6
+  let .acquired ← p6.claimAt (fleet.route c6) original h6.key h6.dispatch ⟨"group", "h11-claim"⟩
+    | throw (IO.userError "failed to claim sixth grant")
+  let ifUnclaimedRes ← PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
+    tx c fleet.wireHistory fleet.scope rule sixth key6 c6 (some c7) (fun _ => pure true) openPool
+    (ifUnclaimed := true) (requireReplacement := false)
+  check (ifUnclaimedRes == .claimed) s!"expected claimed from ifUnclaimed, got {repr ifUnclaimedRes}"
+  let l6State ← tx s!"SELECT state FROM hydra_resource_reserved.launches WHERE request_id = {key6.request} AND generation = {key6.generation} AND assignment = 0" true
+  check (l6State == "claimed") s!"ifUnclaimed fenced launch row to {l6State}"
+  -- 3. Post-join state: retired-claimed + whole-action-joined + held = false + request pending.
+  -- replanQuiesced grants replacement assignment 1 onto free fallback!
+  discard <| p6.journal.retire h6.key h6.dispatch
+  let some m6 := p6.journal.managed | throw (IO.userError "missing managed journal for h11")
+  let some perm6 ← m6.read h6.key h6.dispatch | throw (IO.userError "missing claim for h11")
+  check (← m6.recordQuiet h6.key h6.dispatch ⟨perm6.identity, "whole-action-joined"⟩)
+    "failed to record whole-action-joined for h11"
+  check (← p6.store.release h6.key 0) "failed to release quieted h11 slot"
+  -- Free c7 first so fallback has capacity.
+  settleHeld (dispatch w7.row.call 0) c7
+  closeIdle c7
+  gate.reopen c7 original
+  let rqRes ← PostgresAdmission.ManagedWarm.Replan.replanQuiesced
+    tx c fleet.wireHistory fleet.scope rule sixth key6 c6 c7 (fun _ => pure true) openPool
+  match rqRes with
+  | .replanned who _ assign =>
+    check (who == c7 && assign == 1) s!"unexpected replanQuiesced target: {who}@{assign}"
+  | other => throw (IO.userError s!"expected replanned from replanQuiesced, got {repr other}")
+  IO.println "H11 conditional unused retirement (--if-unclaimed, --require-replacement) and post-join replanQuiesced verified"

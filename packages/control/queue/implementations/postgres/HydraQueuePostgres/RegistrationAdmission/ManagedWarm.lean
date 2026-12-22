@@ -2,6 +2,7 @@ module
 
 public import HydraQueuePostgres.RegistrationAdmission
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+public import HydraQueuePostgres.NamedEvaluationMaterialization.GroupExpansion
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
@@ -326,6 +327,160 @@ public def visitPage (g : Group) (batch : Nat) : IO Unit := do
   let page ← HeldRound.Postgres.Cursor.openSource g.writer g.cursor batch
   HeldRound.run page g.visit g.config.pin.verify true
 
+/-- Historical-aware variant of `authenticateTransfer` supporting pre-expansion
+realizations after a fenced shared group expansion. -/
+public def authenticateTransferWithHistory (link : Postgres.ManagedWarm.GroupLink)
+    (mkRender : Array ResourceReservation.Limit → Render) (scope : String)
+    (placement : EvaluationEnrollment.Placement) (item : SelectedIntent) (key : Key) : IO Unit := do
+  let (e, n) := (link.evaluator, item.origin.attempt.invocation)
+  unless n > 0 do throw (IO.userError "invalid grouped invocation")
+  let [(token, run)] := (← PostgresJobsetRunRegistry.pageThroughUsing
+      (Identity.read e.source e.config) scope.toUTF8 (n - 1) n 1 e.config.allocation).toList
+    | throw (IO.userError "missing grouped trigger")
+  unless run.attempt = item.origin.attempt do throw (IO.userError "changed grouped attempt")
+  let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse link.rule.authority)
+  let some (_, some (expected, address)) ←
+      NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectAnyGroupWithHistory
+        link mkRender scope token placement id
+    | throw (IO.userError "missing grouped transfer")
+  unless expected = item ∧ address = key do throw (IO.userError "changed grouped transfer")
+
+/-- Select the configured lane and effective pre/post-expansion rule for `item`
+using parallel `(policyBytes, evaluatorRead)` entries aligned with `g.lanes`. -/
+public def resolveLaneWithHistory (g : Group)
+    (laneMeta : Array (ByteArray × (String → IO String)))
+    (item : SelectedIntent) : IO (Lane × Rule) := do
+  let itemHex ← IO.ofExcept (policyHex item)
+  let dRead := (g.writer · true)
+  let mut matched : Array (Lane × Rule) := #[]
+  for idx in [:g.lanes.size] do
+    let some lane := g.lanes[idx]? | continue
+    let some (polBytes, eRead) := laneMeta[idx]? | continue
+    let curHex := Hydra.Sql.encodeBlob polBytes
+    if itemHex == curHex then
+      matched := matched.push (lane, lane.rule)
+    else
+      match ← (NamedEvaluationMaterialization.Postgres.GroupExpansion.resolveRuleForItem
+          eRead dRead curHex lane.rule g.config.limits item).toBaseIO with
+      | .ok (effRule, _, _) => matched := matched.push (lane, effRule)
+      | .error _ => pure ()
+  match matched.toList with
+  | [pair] => return pair
+  | [] => throw (IO.userError "realization belongs to an unconfigured jobset lane")
+  | _ => throw (IO.userError "ambiguous jobset lane policy")
+
+private def comparisonWithHistory (g : Group)
+    (laneMeta : Array (ByteArray × (String → IO String))) (call : Decision.Call) :
+    IO (Option Decision.View) := do
+  let (c, s) := (g.config, Identity.scope g.writer g.writer g.config .managedWarm)
+  let some expected ← Enrollment.recover (Identity.ledger g.writer s) s (ManagedObservation.originalCall call)
+    | return none
+  let .realization item := expected.entry | throw (IO.userError "expected a realization")
+  let (lane, effRule) ← g.resolveLaneWithHistory laneMeta item
+  lane.authenticate item call.key
+  let o ← ManagedObservation.observeWithRoster (g.writer · true) c g.history g.scope effRule item call.key g.claimants
+  let some i := Fin.find? (n := effRule.placements.size) (fun i => decide ((o.inputs i).call.operation = call.operation))
+    | throw (IO.userError "unknown placement")
+  unless (o.inputs i).id == expected.id && (o.inputs i).worker == expected.worker do
+    throw (IO.userError "changed managed alternative")
+  return some (o.views i)
+
+/-- Historical-aware eligibility check for post-expansion admission. -/
+public def eligibleWithHistory (g : Group)
+    (laneMeta : Array (ByteArray × (String → IO String))) (call : Decision.Call) : IO Bool := do
+  if call.request.expected.isSome || isEvaluationRequest call.key.request then return false
+  let some view ← g.comparisonWithHistory laneMeta call | return false
+  unless view.winner.isNone && view.receipt.isNone do return false
+  let owner ← g.ownerFor call
+  let .ok (_, work) := Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor | return false
+  unless owner.supports work do return false
+  match g.admissible with | none => owner.challenge | some check => check owner.claimant
+
+/-- Historical-aware batch-local offer filter for post-expansion admission. -/
+public def eligibleOffersWithHistory (g : Group)
+    (laneMeta : Array (ByteArray × (String → IO String))) : IO (Decision.Call → IO Bool) := do
+  let probeTasks ← g.owners.mapM fun owner =>
+    IO.asTask (prio := .dedicated) do
+      match g.admissible with
+      | none => owner.challenge
+      | some check => check owner.claimant
+  let probeResults ← probeTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error Bool)))
+  let mut routeReady : Std.HashMap UInt64 (Except IO.Error Bool) := {}
+  for (owner, result) in g.owners.zip probeResults do
+    routeReady := routeReady.insert owner.claimant result
+  let cache ← Std.Mutex.new ({} : Std.HashMap (UInt64 × UInt64) (Std.HashMap UInt64 (Decision.Call × Decision.View)))
+  let (c, s) := (g.config, Identity.scope g.writer g.writer g.config .managedWarm)
+  return fun call => do
+    if call.request.expected.isSome || isEvaluationRequest call.key.request then return false
+    let keyPair := (call.key.request, call.key.generation)
+    let view? ← cache.atomically do
+      let map ← get
+      if let some byOp := map[keyPair]? then
+        let some (expectedCall, view) := byOp[call.operation]?
+          | throw (IO.userError "unknown placement")
+        if ManagedObservation.originalCall call != expectedCall then return none
+        return some view
+      let some expected ← Enrollment.recover (Identity.ledger g.writer s) s (ManagedObservation.originalCall call)
+        | return none
+      let .realization item := expected.entry | throw (IO.userError "expected a realization")
+      let (lane, effRule) ← g.resolveLaneWithHistory laneMeta item
+      lane.authenticate item call.key
+      let o ← ManagedObservation.observeWithRoster (g.writer · true) c g.history g.scope effRule item call.key g.claimants
+      let mut byOp : Std.HashMap UInt64 (Decision.Call × Decision.View) := {}
+      for i in List.finRange effRule.placements.size do
+        let inp := o.inputs i
+        byOp := byOp.insert inp.call.operation (inp.call, o.views i)
+      set (map.insert keyPair byOp)
+      let some i := Fin.find? (n := effRule.placements.size) (fun i => decide ((o.inputs i).call.operation = call.operation))
+        | throw (IO.userError "unknown placement")
+      unless (o.inputs i).id == expected.id && (o.inputs i).worker == expected.worker do
+        throw (IO.userError "changed managed alternative")
+      return some (o.views i)
+    let some view := view? | return false
+    unless view.winner.isNone && view.receipt.isNone do return false
+    let owner ← g.ownerFor call
+    let .ok (_, work) := Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor | return false
+    unless owner.supports work do return false
+    match routeReady[owner.claimant]? with
+    | some (.ok ready) => return ready
+    | some (.error err) => throw err
+    | none => return false
+
+/-- Historical-aware variant of `admit` that supports pre-expansion realizations
+alongside newly expanded triggers. -/
+public def admitWithHistory (g : Group) (laneMeta : Array (ByteArray × (String → IO String)))
+    (limit : Nat)
+    (planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan))
+    (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit) : IO Unit := do
+  unless 0 < limit && limit ≤ 256 do throw (IO.userError "invalid admission batch")
+  let label := if g.lanes.size > 1 then "managed-shared-group" else "managed-group"
+  let elig : RegistrationAdmission.Eligibility :=
+    ⟨g.eligibleOffersWithHistory laneMeta, g.eligibleWithHistory laneMeta, none⟩
+  let .stopped ← runAttached g.writer g.writer g.config g.attach (g.port limit)
+      (pure fun _ => true) label planner observe (some elig)
+    | throw (IO.userError s!"interrupted {label} admission")
+
+/-- Historical-aware variant of `visitPage` allowing pre-expansion held grants
+to settle and release cleanly under the expanded fleet roster. -/
+public def visitPageWithHistory (g : Group) (laneMeta : Array (ByteArray × (String → IO String)))
+    (batch : Nat) : IO Unit := do
+  for lane in g.lanes do lane.verifyPolicy
+  let page ← HeldRound.Postgres.Cursor.openSource g.writer g.cursor batch
+  let checkCurrent (row : HeldPage.Row) : IO Unit := do
+    let some v ← g.comparisonWithHistory laneMeta row.call | throw (IO.userError "missing held enrollment")
+    unless v.entry == .pending (some row.assignment) && decide (v.winner = some ⟨row, true⟩) do
+      throw (IO.userError "changed held placement")
+  HeldRound.run page (fun grant => do
+    let owner ← g.ownerFor grant.call
+    let window := HeldPage.window g.config.pin g.config.pool g.config.limits firstRealization lastRealization .managedWarm
+    let row : HeldPage.Row := ⟨grant.call, grant.assignment, ← IO.ofExcept (chargeVector window.limits grant.call.request.descriptor)⟩
+    checkCurrent row
+    if let some isDormant := g.deferCold then
+      if let .pending ← owner.store.read row.call.key then if ← isDormant owner.claimant then return
+    let checked := {owner with verify := fun held => checkCurrent held *> owner.verify held}
+    discard <| NamedRealizationConsumer.Postgres.ManagedWarm.visit checked g.config.pin row)
+    g.config.pin.verify true
+
 end Group
 
 namespace Replan
@@ -368,8 +523,11 @@ private def retireTarget {α : Type} (writer : Tx) (config : Identity.Config) (h
     (fallback : Option UInt64) (admissible : UInt64 → IO Bool)
     (releaseErr : String) (retired : α)
     (replanned : UInt64 → UInt64 → Authorized.Assignment → α)
-    (retire : Dispatch → IO (Except α Store)) : IO α := do
-  let o ← ManagedObservation.observe (writer · true) config history scope rule item key
+    (retire : Dispatch → IO (Except α Store))
+    (fleetClaimants : Option (Array UInt64) := none) : IO α := do
+  let o ← match fleetClaimants with
+    | none => ManagedObservation.observe (writer · true) config history scope rule item key
+    | some roster => ManagedObservation.observeWithRoster (writer · true) config history scope rule item key roster
   let some (winIdx, grant) := o.winner | throw (IO.userError "no active grant to retire")
   let a := grant.row.assignment
   unless o.entry == .pending (some a) && grant.held &&
@@ -423,9 +581,11 @@ alternative in `rule`) if `admissible fallback` succeeds and capacity is free. -
 public def retireAndReplan (writer : Tx) (config : Identity.Config) (history scope : String)
     (rule : Rule) (item : SelectedIntent) (key : Key) (targetClaimant : UInt64)
     (fallback : Option UInt64) (admissible : UInt64 → IO Bool)
-    (openPool : UInt64 → IO (Journal × Store)) : IO Outcome :=
+    (openPool : UInt64 → IO (Journal × Store))
+    (fleetClaimants : Option (Array UInt64) := none) : IO Outcome :=
   retireTarget writer config history scope rule item key targetClaimant fallback admissible
-    "failed to release retired-unused slot" .retiredUnused .replanned (retireUnused key targetClaimant openPool)
+    "failed to release retired-unused slot" .retiredUnused .replanned
+    (retireUnused key targetClaimant openPool) fleetClaimants
 
 /-- Atomically retire a claimed held assignment on `targetClaimant` after
 confirming its recorded `Actor` matches `vanishedActor` (external attestation
@@ -436,13 +596,223 @@ public def retireClaimedAndReplan {Actor : Type} [BEq Actor]
     (rule : Rule) (item : SelectedIntent) (key : Key) (targetClaimant : UInt64)
     (vanishedActor : Actor) (evidence : String)
     (fallback : Option UInt64) (admissible : UInt64 → IO Bool)
-    (openPool : UInt64 → IO (Journal × Store × (Key → Dispatch → Recovery.ExecutionIdentity → IO (Option Actor)))) :
+    (openPool : UInt64 → IO (Journal × Store × (Key → Dispatch → Recovery.ExecutionIdentity → IO (Option Actor))))
+    (fleetClaimants : Option (Array UInt64) := none) :
     IO ClaimedLossOutcome := do
   unless !evidence.isEmpty && evidence.toUTF8.size ≤ 4096 do
     throw (IO.userError "invalid external quiescence evidence")
   retireTarget writer config history scope rule item key targetClaimant fallback admissible
     "failed to release retired-claimed slot" .retiredClaimed .replanned
-    (retireClaimed key targetClaimant vanishedActor evidence openPool)
+    (retireClaimed key targetClaimant vanishedActor evidence openPool) fleetClaimants
+
+/-- Result of conditional unused retirement (`--if-unclaimed` and/or
+`--require-replacement`). Unlike legacy `retireAndReplan`, `claimed` never
+modifies an existing launch row, and `fallbackUnavailable`/`fallbackOccupied`
+perform zero database writes. -/
+public inductive ConditionalOutcome where
+  /-- A worker already claimed the assignment; left completely untouched (not fenced). -/
+  | claimed
+  /-- The unused assignment was fenced (`retired-unused`) and released, without
+  issuing a replacement grant. -/
+  | retiredUnused
+  /-- The requested fallback route is currently unavailable/disabled; zero writes performed. -/
+  | fallbackUnavailable
+  /-- The requested fallback route lacks capacity or operation is occupied; zero writes performed. -/
+  | fallbackOccupied
+  /-- The unused (or previously quiesced) assignment transitioned atomically to
+  replacement `assignment` on `claimant` under enrolled operation `operation`. -/
+  | replanned (claimant : UInt64) (operation : UInt64) (assignment : Authorized.Assignment)
+  deriving DecidableEq, Repr
+
+/-- Retire an unused held assignment with optional atomic non-fencing
+(`ifUnclaimed`) and atomic replacement-or-no-change (`requireReplacement`)
+guarantees. -/
+public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (history scope : String)
+    (rule : Rule) (item : SelectedIntent) (key : Key) (targetClaimant : UInt64)
+    (fallback : Option UInt64) (admissible : UInt64 → IO Bool)
+    (openPool : UInt64 → IO (Journal × Store))
+    (ifUnclaimed : Bool := false) (requireReplacement : Bool := false)
+    (fleetClaimants : Option (Array UInt64) := none) : IO ConditionalOutcome := do
+  if !ifUnclaimed && !requireReplacement then
+    match ← retireAndReplan writer config history scope rule item key targetClaimant fallback admissible openPool fleetClaimants with
+    | .claimed => return .claimed
+    | .retiredUnused => return .retiredUnused
+    | .replanned who op assign => return .replanned who op assign
+  let o ← match fleetClaimants with
+    | none => ManagedObservation.observe (writer · true) config history scope rule item key
+    | some roster => ManagedObservation.observeWithRoster (writer · true) config history scope rule item key roster
+  let some (winIdx, grant) := o.winner | throw (IO.userError "no active grant to retire")
+  let a := grant.row.assignment
+  unless o.entry == .pending (some a) && grant.held &&
+      grant.row.call.request.claimant == targetClaimant do
+    throw (IO.userError "grant is not a pending held assignment on the target claimant")
+  let targetOp := grant.row.call.operation
+  let targetDesc ← Sql.encodeDispatchDescriptor grant.row.call.request.descriptor
+  let table := ResourceReservedPostgres.table
+  let parent := PostgresSql.parentKey key
+  if requireReplacement then
+    let some nextClaimant := fallback
+      | throw (IO.userError "--require-replacement requires a fallback claimant")
+    let some nextIdx := Fin.find? (n := rule.placements.size) (fun j =>
+        decide (j ≠ winIdx ∧ (o.inputs j).call.request.claimant = nextClaimant))
+      | throw (IO.userError "fallback claimant is not another enrolled alternative")
+    unless ← admissible nextClaimant do return .fallbackUnavailable
+    let nextInput := (o.inputs nextIdx).call
+    let limits ← ResourceReservedPostgres.ordered config.pool config.limits
+    let demand ← IO.ofExcept (ResourceReservedPostgres.charges limits nextInput.request.descriptor)
+    let quota := ResourceReservedPostgres.vector (limits.map fun l => toString l.maximum)
+    let nextDesc ← Sql.encodeDispatchDescriptor nextInput.request.descriptor
+    let nextAssign := a + 1
+    let fenceBranch := if ifUnclaimed then
+        "RETURN;"
+      else
+        s!"UPDATE {table}.launches SET state = 'retired-claimed'
+          WHERE {parent} AND assignment = {a} AND state = 'claimed';"
+    let sql := s!"{ResourceReservedPostgres.lock}
+      DO $replan_atomic$
+      DECLARE
+        lstate text;
+        demand bigint[] := {demand};
+        quota bigint[] := {quota};
+        res text;
+      BEGIN
+        PERFORM set_config('hydra.replan_outcome', 'error', true);
+        PERFORM 1 FROM {table}.recoverable_requests
+          WHERE {parent} AND state = 'pending' AND winning_operation = {targetOp} FOR UPDATE;
+        IF NOT FOUND THEN RAISE EXCEPTION 'grant is not a pending held assignment on the target claimant'; END IF;
+        PERFORM 1 FROM {table}.slot_grants
+          WHERE {parent} AND operation = {targetOp} AND held FOR UPDATE;
+        IF NOT FOUND THEN RAISE EXCEPTION 'grant is not a pending held assignment on the target claimant'; END IF;
+        PERFORM 1 FROM {table}.recoverable_grants
+          WHERE {parent} AND operation = {targetOp} AND claimant = {targetClaimant}
+            AND assignment = {a} AND descriptor = decode('{targetDesc}', 'hex');
+        IF NOT FOUND THEN RAISE EXCEPTION 'target grant descriptor mismatch'; END IF;
+        SELECT state INTO lstate FROM {table}.launches WHERE {parent} AND assignment = {a} FOR UPDATE;
+        IF lstate = 'claimed' OR lstate = 'retired-claimed' THEN
+          PERFORM set_config('hydra.replan_outcome', 'claimed', true);
+          {fenceBranch}
+          RETURN;
+        END IF;
+        IF lstate IS NOT NULL AND lstate <> 'retired-unused' THEN
+          RAISE EXCEPTION 'unexpected launch state during unused retirement';
+        END IF;
+        -- Check fallback eligibility and capacity (excluding the target slot's own hold) BEFORE mutating.
+        IF EXISTS (SELECT 1 FROM {table}.recoverable_grants WHERE {parent} AND operation = {nextInput.operation}) THEN
+          PERFORM set_config('hydra.replan_outcome', 'fallback-occupied', true);
+          RETURN;
+        END IF;
+        IF EXISTS (SELECT 1 FROM generate_subscripts(quota, 1) AS i
+            WHERE demand[i] > quota[i] - (
+              SELECT COALESCE(sum(s.charges[i]), 0) FROM {table}.slot_grants s
+              WHERE s.held AND NOT (s.request_id = {key.request} AND s.generation = {key.generation} AND s.operation = {targetOp})
+            )) THEN
+          PERFORM set_config('hydra.replan_outcome', 'fallback-occupied', true);
+          RETURN;
+        END IF;
+        INSERT INTO {table}.launches (request_id, generation, assignment, state)
+          VALUES ({key.request}, {key.generation}, {a}, 'retired-unused')
+          ON CONFLICT (request_id, generation, assignment) DO NOTHING;
+        UPDATE {table}.slot_grants SET held = false
+          WHERE {parent} AND operation = {targetOp} AND held;
+        IF NOT FOUND THEN RAISE EXCEPTION 'failed to release retired-unused slot'; END IF;
+        res := {table}.record_grant_request({key.request}, {key.generation}, {nextInput.operation},
+          {nextClaimant}, '{a}', decode('{nextDesc}', 'hex'));
+        IF res IS DISTINCT FROM '{nextAssign}' THEN
+          RAISE EXCEPTION 'unexpected replacement assignment result: %', res;
+        END IF;
+        INSERT INTO {table}.slot_grants (request_id, generation, operation, held, charges)
+          VALUES ({key.request}, {key.generation}, {nextInput.operation}, true, demand);
+        PERFORM set_config('hydra.replan_outcome', 'replanned', true);
+      END $replan_atomic$;
+      SELECT current_setting('hydra.replan_outcome');"
+    match ← writer sql false with
+    | "claimed" => return .claimed
+    | "fallback-occupied" => return .fallbackOccupied
+    | "replanned" => return .replanned nextClaimant nextInput.operation nextAssign
+    | other => throw (IO.userError s!"unexpected atomic replan outcome: {other}")
+  else
+    -- ifUnclaimed = true, requireReplacement = false: never fence a claimed launch!
+    let sql := s!"{ResourceReservedPostgres.lock}
+      DO $retire_if_unclaimed$
+      DECLARE lstate text;
+      BEGIN
+        PERFORM 1 FROM {table}.recoverable_requests
+          WHERE {parent} AND state = 'pending' AND winning_operation = {targetOp} FOR UPDATE;
+        IF NOT FOUND THEN RAISE EXCEPTION 'grant is not a pending held assignment on the target claimant'; END IF;
+        PERFORM 1 FROM {table}.slot_grants
+          WHERE {parent} AND operation = {targetOp} AND held FOR UPDATE;
+        IF NOT FOUND THEN RAISE EXCEPTION 'grant is not a pending held assignment on the target claimant'; END IF;
+        PERFORM 1 FROM {table}.recoverable_grants
+          WHERE {parent} AND operation = {targetOp} AND claimant = {targetClaimant}
+            AND assignment = {a} AND descriptor = decode('{targetDesc}', 'hex');
+        IF NOT FOUND THEN RAISE EXCEPTION 'target grant descriptor mismatch'; END IF;
+        INSERT INTO {table}.launches (request_id, generation, assignment, state)
+          VALUES ({key.request}, {key.generation}, {a}, 'retired-unused')
+          ON CONFLICT (request_id, generation, assignment) DO NOTHING;
+        SELECT state INTO lstate FROM {table}.launches WHERE {parent} AND assignment = {a};
+        IF lstate = 'retired-unused' THEN
+          UPDATE {table}.slot_grants SET held = false
+            WHERE {parent} AND operation = {targetOp} AND held;
+          IF NOT FOUND THEN RAISE EXCEPTION 'failed to release retired-unused slot'; END IF;
+        END IF;
+        PERFORM set_config('hydra.retire_state', COALESCE(lstate, 'unknown'), true);
+      END $retire_if_unclaimed$;
+      SELECT current_setting('hydra.retire_state');"
+    match ← writer sql false with
+    | "claimed" | "retired-claimed" => return .claimed
+    | "retired-unused" =>
+      let (_, store) ← openPool targetClaimant
+      let some nextClaimant := fallback | return .retiredUnused
+      let some nextIdx := Fin.find? (n := rule.placements.size) (fun j =>
+          decide (j ≠ winIdx ∧ (o.inputs j).call.request.claimant = nextClaimant))
+        | throw (IO.userError "fallback claimant is not another enrolled alternative")
+      unless ← admissible nextClaimant do return .retiredUnused
+      let nextInput := (o.inputs nextIdx).call
+      match ← store.grant key nextInput.operation {nextInput.request with expected := some a} with
+      | .grant (.recorded (.granted nextAssign)) =>
+        unless nextAssign == a + 1 do throw (IO.userError "unexpected replacement assignment number")
+        return .replanned nextClaimant nextInput.operation nextAssign
+      | _ => return .retiredUnused
+    | other => throw (IO.userError s!"unexpected conditional retire state: {other}")
+
+/-- Replan a pending request whose winning assignment was ALREADY durably
+quiesced and released (for example, `retired-claimed` with non-null
+`quiet_evidence` and `held = false`, or `retired-unused` with `held = false`).
+Never manufactures quiet evidence and refuses any held or unquieted grant. -/
+public def replanQuiesced (writer : Tx) (config : Identity.Config) (history scope : String)
+    (rule : Rule) (item : SelectedIntent) (key : Key) (targetClaimant fallbackClaimant : UInt64)
+    (admissible : UInt64 → IO Bool) (openPool : UInt64 → IO (Journal × Store))
+    (fleetClaimants : Option (Array UInt64) := none) :
+    IO ConditionalOutcome := do
+  let o ← match fleetClaimants with
+    | none => ManagedObservation.observe (writer · true) config history scope rule item key
+    | some roster => ManagedObservation.observeWithRoster (writer · true) config history scope rule item key roster
+  let some (winIdx, grant) := o.winner | throw (IO.userError "no active grant to replan")
+  let a := grant.row.assignment
+  unless o.entry == .pending (some a) && !grant.held &&
+      grant.row.call.request.claimant == targetClaimant do
+    throw (IO.userError "grant is not a pending released assignment on the target claimant")
+  let table := ResourceReservedPostgres.table
+  let parent := PostgresSql.parentKey key
+  let closed ← writer s!"SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM {table}.launches
+      WHERE {parent} AND assignment = {a}
+        AND (state = 'retired-unused' OR (state = 'retired-claimed' AND quiet_evidence IS NOT NULL)))
+    THEN 'closed' ELSE 'open' END" true
+  unless closed == "closed" do
+    throw (IO.userError "released assignment lacks authoritative launch closure evidence")
+  let some nextIdx := Fin.find? (n := rule.placements.size) (fun j =>
+      decide (j ≠ winIdx ∧ (o.inputs j).call.request.claimant = fallbackClaimant))
+    | throw (IO.userError "fallback claimant is not another enrolled alternative")
+  unless ← admissible fallbackClaimant do return .fallbackUnavailable
+  let nextInput := (o.inputs nextIdx).call
+  let (_, store) ← openPool targetClaimant
+  match ← store.grant key nextInput.operation {nextInput.request with expected := some a} with
+  | .grant (.recorded (.granted nextAssign)) =>
+    unless nextAssign == a + 1 do throw (IO.userError "unexpected replacement assignment number")
+    return .replanned fallbackClaimant nextInput.operation nextAssign
+  | .reservationRefused => return .fallbackOccupied
+  | .grant _ => return .fallbackOccupied
 
 end Replan
 end Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm

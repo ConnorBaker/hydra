@@ -108,6 +108,11 @@ inductive SuccessorDelivery where
   | select
   | repair
 
+inductive PredecessorEvidenceSpec where
+  | journalQuiescent
+  | host (provider instanceId proof : String)
+  | raw (evidence : String)
+
 inductive SuccessorAction where
   | delivery (action : SuccessorDelivery) (token : String)
   | resumeGroup (token : String)
@@ -116,6 +121,8 @@ inductive SuccessorAction where
   | reserve (file : System.FilePath)
   | visit (file : System.FilePath)
   | autoRoute (token : String)
+  | settleGroup (token : String)
+  | retirePredecessor (token : String) (evidence : PredecessorEvidenceSpec)
 
 structure SuccessorDestination extends Route where
   authority : String
@@ -223,7 +230,8 @@ def groupedConfig (command : Command) (json : Json) (c : ScheduledConfig.Config)
             | .install | .visit .scan | .visit .poll =>
               match obj.get? "managedSuccessorPolling" with
               | none => .ok #[]
-              | some (.str "select-group") | some (.str "auto-select-group") =>
+              | some (.str "select-group") | some (.str "auto-select-group")
+              | some (.str "auto-select-and-settle-group") =>
                 .ok #["managedSuccessorPolling", "managedSuccessor"]
               | _ => .fail "invalid grouped successor polling mode"
             | _ => .ok #[]

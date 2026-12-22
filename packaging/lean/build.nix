@@ -20,6 +20,7 @@ in
   cFiles ? [ ],
   cFlags ? [ ],
   extraLinkFlags ? [ ],
+  usesOpenSsl ? false,
   meta ? { },
   ...
 }@args:
@@ -66,8 +67,9 @@ let
       [ "${leanToolchain}/lib/lean" ];
   ssl = lib.getLib pkgs.openssl;
   grpc = lib.any (family: family.name == "grpc") families || lib.any (dep: dep.grpc) deps;
+  openssl = usesOpenSsl || grpc || lib.any (dep: dep.openssl or false) deps;
   linkFlags =
-    lib.optionals (!isLibrary && grpc) (
+    lib.optionals (!isLibrary && openssl) (
       lib.optional isLinux "-Wl,--push-state,--no-as-needed"
       ++ [
         "-L${ssl}/lib"
@@ -108,6 +110,7 @@ let
         "cFiles"
         "cFlags"
         "extraLinkFlags"
+        "usesOpenSsl"
         "meta"
       ])
       // {
@@ -193,13 +196,19 @@ let
                find . -type f \( -name '*.olean*' -o -name '*.ilean' -o -name '*.ir*' \) \
                  ! -name '*.hash' -exec cp --parents -t "$modules/lib/lean" -- {} +)
             '';
-        postFixup = lib.optionalString (isLinux && !isLibrary) ''
-          program="$out/bin/${name}"
-          interpreter="${pkgs.stdenv.cc.bintools.dynamicLinker}"
-          [[ "$(patchelf --print-interpreter "$program")" == "$interpreter" ]]
-          loaded=$(env -i "$interpreter" --inhibit-cache --list "$program")
-          [[ "$loaded" == *"libleanshared.so => ${leanShared}/lib/libleanshared.so "* ]]
-        '';
+        postFixup = lib.optionalString (isLinux && !isLibrary) (
+          ''
+            program="$out/bin/${name}"
+            interpreter="${pkgs.stdenv.cc.bintools.dynamicLinker}"
+            [[ "$(patchelf --print-interpreter "$program")" == "$interpreter" ]]
+            loaded=$(env -i "$interpreter" --inhibit-cache --list "$program")
+            [[ "$loaded" == *"libleanshared.so => ${leanShared}/lib/libleanshared.so "* ]]
+          ''
+          + lib.optionalString openssl ''
+            [[ "$loaded" == *"libcrypto.so.3 => ${ssl}/lib/libcrypto.so.3 "* ]]
+            [[ "$loaded" == *"libssl.so.3 => ${ssl}/lib/libssl.so.3 "* ]]
+          ''
+        );
         meta = {
           platforms = [ pkgs.stdenv.hostPlatform.system ];
         }
@@ -213,7 +222,7 @@ let
           hasNative = cFiles != [ ] || lib.any (dep: dep.hasNative or false) deps;
         }
         // lib.optionalAttrs isLibrary {
-          inherit linked grpc;
+          inherit linked grpc openssl;
           library = "${drv.runtime}/lib/${sharedName}";
         };
       }

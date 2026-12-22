@@ -584,6 +584,47 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/deadline.conf"
     check_lean --run ${./substrates/PostgresReadDeadline.lean} "$pg_bin/psql" "$TMPDIR/deadline.conf" ${deadlineClient}
     check_lean --run ${./substrates/PostgresFfi.lean} "$TMPDIR/deadline.conf" deadline ${./substrates/PostgresFfi.lean} ${leanLibrary}/bin/hydra-lean
+    echo "Checking verified TLS (sslmode=verify-full + SCRAM) on hydra-lean and scaler"
+    (
+      tls_dir="$TMPDIR/pg-tls"
+      export PGDATA="$tls_dir/data" PGHOST="$tls_dir/pgsock" PGPORT=55439 PGUSER=hydra_tls PGDATABASE=postgres
+      tls_pw='hydraTlsTest!42'
+      mkdir -p -m 0700 "$tls_dir" "$PGHOST"
+      ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s "$pg_bin/initdb" \
+        --no-locale --encoding=UTF8 --auth-local=trust --auth-host=scram-sha-256 --username="$PGUSER" >/dev/null
+      ${pkgs.openssl}/bin/openssl req -x509 -newkey rsa:2048 -nodes \
+        -keyout "$PGDATA/server.key" -out "$PGDATA/server.crt" \
+        -subj /CN=localhost -addext 'subjectAltName=IP:127.0.0.1' -days 2 2>/dev/null
+      chmod 0600 "$PGDATA/server.key"
+      printf "listen_addresses = '127.0.0.1'\nunix_socket_directories = '%s'\nport = %s\nssl = on\npassword_encryption = scram-sha-256\n" \
+        "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
+      ${pkgs.gnused}/bin/sed -i '1i hostnossl all all 127.0.0.1/32 reject' "$PGDATA/pg_hba.conf"
+      trap '${pkgs.coreutils}/bin/timeout --kill-after=5s 25s "$pg_bin/pg_ctl" -w -m immediate stop || true' EXIT
+      if ! ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" -w -l "$tls_dir/postgres.log" start; then
+        cat "$tls_dir/postgres.log" >&2 || true
+        exit 1
+      fi
+      "$pg_bin/psql" -v ON_ERROR_STOP=1 <<< "ALTER ROLE hydra_tls WITH PASSWORD '$tls_pw';" >/dev/null
+      printf '[tls_managed]\nhost=127.0.0.1\nport=%s\ndbname=postgres\nuser=hydra_tls\npassword=%s\nsslmode=verify-full\nsslrootcert=%s/server.crt\n' \
+        "$PGPORT" "$tls_pw" "$PGDATA" > "$tls_dir/pg_service.conf"
+      chmod 0400 "$tls_dir/pg_service.conf"
+      check_lean --run ${./substrates/PostgresFfi.lean} --tls-check "$tls_dir/pg_service.conf" tls_managed
+      printf '{\n  "postgres": { "serviceFile": "%s/pg_service.conf", "service": "tls_managed" },\n  "history": "0123456789abcdef0123456789abcdef",\n  "wireHistory": "0000000000000000000000000000000000000000000000000000000000000001",\n  "scope": "0000000000000000000000000000000000000000000000000000000000000002",\n  "pool": "warm",\n  "resourceLimits": [{ "name": "cpu", "maximum": 1 }],\n  "parallelism": 1,\n  "intervalMs": 1000,\n  "graceMs": 1000,\n  "kubernetes": { "kubectl": "${pkgs.coreutils}/bin/false", "kubeconfig": "%s/kubeconfig", "namespace": "default" },\n  "workers": [{ "name": "w1", "uid": "uid-1", "claimant": "1", "baseline": true }]\n}\n' \
+        "$tls_dir" "$tls_dir" > "$tls_dir/scaler.json"
+      set +e
+      scaler_out=$(${pkgs.coreutils}/bin/timeout --kill-after=5s 20s ${pkgs.lib.getExe programs.hydra-managed-warm-scaler-postgres} "$pg_bin/psql" "$tls_dir/scaler.json" --inspect 2>&1)
+      scaler_rc=$?
+      set -e
+      if [[ "$scaler_rc" -eq 0 || "$scaler_rc" -gt 125 ]]; then
+        echo "unexpected scaler TLS exit code $scaler_rc: $scaler_out" >&2
+        exit 1
+      fi
+      if [[ "$scaler_out" != *"hydra_resource_reserved"* && "$scaler_out" != *"SQLSTATE 42P01"* && "$scaler_out" != *"missing"* ]]; then
+        echo "unexpected scaler TLS diagnostic (rc=$scaler_rc): $scaler_out" >&2
+        exit 1
+      fi
+      echo "Verified TLS check passed on hydra-lean and hydra-managed-warm-scaler-postgres (rc=$scaler_rc)"
+    )
     "$pg_bin/createdb" notifications
     mkdir "$TMPDIR/notifications"
     printf '[notifications]\nhost=%s\nport=%s\nuser=%s\ndbname=notifications\n' \
@@ -714,6 +755,14 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=managed_admission_rpc PATH=${pkgs.gzip}/bin check_lean --run ${./control/ManagedAdmissionGrpc.lean} "$pg_bin/psql"
     "$pg_bin/createdb" managed_group_admission
     PGDATABASE=managed_group_admission check_lean --run ${./control/ManagedWarmGroup.lean} "$pg_bin/psql"
+    check_lean --run ${./control/GroupHostConfigDoc.lean} ${../docs/manual/HydraDocs/Deployment/Autoscaling.lean}
+    check_lean --run ${./gateways/ScheduledOfflineFallback.lean}
+    for exp_db in exp_managed exp_eval_a exp_eval_b; do
+      "$pg_bin/createdb" "$exp_db"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=%s\nuser=%s\n' \
+        "$exp_db" "$PGHOST" "$PGPORT" "$exp_db" "$PGUSER" >> "$TMPDIR/expansion-services.conf"
+    done
+    check_lean --run ${./control/GroupExpansion.lean} "$pg_bin/psql" "$TMPDIR/expansion-services.conf" "$TMPDIR/expansion"
     "$pg_bin/createdb" managed_warm_entry
     PGDATABASE=managed_warm_entry HYDRA_WARM_ENTRY_DIR="$TMPDIR/warm-entry" PATH=${pkgs.gzip}/bin \
       check_lean --run ${./gateways/ManagedWarmEntry.lean} "$pg_bin/psql" ${pkgs.lib.getExe packagedWorker} \

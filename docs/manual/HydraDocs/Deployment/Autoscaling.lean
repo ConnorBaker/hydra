@@ -539,9 +539,9 @@ Minimal configuration (omitted `drainRequested` defaults to `false`, `quietMs` t
     "serviceFile": "/etc/hydra/pg_service.conf",
     "service": "hydra-managed"
   },
-  "history": "<64-lowercase-hex-history-pin>",
-  "wireHistory": "<64-lowercase-hex-wire-history-pin>",
-  "scope": "<64-lowercase-hex-scope-pin>",
+  "history": "000102030405060708090a0b0c0d0e0f",
+  "wireHistory": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+  "scope": "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
   "pool": "warm-hosts",
   "resourceLimits": [{ "name": "cpu", "maximum": 1 }],
   "claimants": ["19"],
@@ -550,7 +550,7 @@ Minimal configuration (omitted `drainRequested` defaults to `false`, `quietMs` t
       "claimant": "19",
       "host": "192.0.2.10",
       "port": 50070,
-      "expectedWorker": "<worker-instance-id>"
+      "expectedWorker": "worker-19-boot-1"
     }
   ]
 }
@@ -585,7 +585,23 @@ Minimal configuration (omitted `drainRequested` defaults to `false`, `quietMs` t
 
 *Drained diskless replacement (`directoryRevision` `1 -> 2`).* Set `drainRequested: true` on the member and run `reconcile-managed-host-group` until `held` is `false` and `admitted` is `null` (wait for any held work to settle; held slots block closing and replacement). Replace the diskless worker host, update `expectedWorker` (or omit it for `register-managed-host-group`), set `drainRequested: false`, and run `register-managed-host-group CONFIG CLAIMANT INVOCATION --once`. The controller challenges the replacement, reopens the gate, and updates the directory entry, advancing `directoryRevision` from `1` to `2`.
 
-*Grouped scheduler shutdown and I/O bounds.* `schedule-managed-warm-group` and `schedule-managed-warm-shared-group` run serial passes under `SIGINT`/`SIGTERM` signal waiters, exiting immediately during the inter-pass wait or as soon as an in-flight pass returns. With stock `psql`, SQL runs in-process over pooled `libpq` connections without spawning child `psql` processes (so neither process-only nor control-group `SIGTERM` leaves late child clients), with bounded connection establishment (`connect_timeout = 5` s), TCP keepalives (`keepalives_idle = 5` s, `keepalives_interval = 2` s, `keepalives_count = 3`), and `tcp_user_timeout = 15000` ms so blackholed or rebooting database peers fail within 15 seconds while healthy servers acknowledging packets remain unaffected. Worker `RouteCheck`/dispatch (`timeoutMs` default `5000` ms) and `RemotePlanner` (`timeoutMs` default `10000` ms, at most `60000` ms) calls are likewise deadline-bounded. Stopping or killing a scheduler rolls back any uncommitted PostgreSQL transaction, retains committed slot charges in the ledger, and is never treated as evidence of worker death.
+*Grouped scheduler shutdown and I/O bounds.* `schedule-managed-warm-group` and `schedule-managed-warm-shared-group` run serial passes under `SIGINT`/`SIGTERM` signal waiters, exiting immediately during the inter-pass wait or as soon as an in-flight pass returns, and calling `Hydra.Sql.Postgres.closePool` in a `finally` block so pooled `libpq` sessions terminate cleanly (compatible with systemd `KillMode=mixed` as well as process-only `SIGTERM`). With stock `psql`, SQL runs in-process over pooled `libpq` connections without spawning child `psql` processes, with bounded connection establishment (`connect_timeout = 5` s; stalled TLS handshakes report `"PostgreSQL connection failed for configured libpq service: timeout expired"`), TCP keepalives (`keepalives_idle = 5` s, `keepalives_interval = 2` s, `keepalives_count = 3`), and `tcp_user_timeout = 15000` ms so blackholed or rebooting database peers fail within 15 seconds while healthy servers acknowledging packets remain unaffected. Worker `RouteCheck`/dispatch (`timeoutMs` default `5000` ms) and `RemotePlanner` (`timeoutMs` default `10000` ms, at most `60000` ms) calls are likewise deadline-bounded. Stopping or killing a scheduler rolls back any uncommitted PostgreSQL transaction, retains committed slot charges in the ledger, and is never treated as evidence of worker death.
+
+*Optimistic contention diagnostics.* When multiple grouped schedulers race over pending demand, post-reservation rechecks (`guardGrant`) can refuse the losing controller without creating duplicate grants. Poller logs classify these retries via `RegistrationAdmission.isOptimisticContention` as `optimistic contention (retrying next pass)` while preserving the pending state for the next pass.
+
+*Grouped successor settlement and predecessor retirement.* After an assignment-1 evaluation successor delivers its selected child, terminal child completion and parent evaluation settlement remain separate obligations. Backward-compatible polling modes (`"select-group"` and `"auto-select-group"`) leave predecessor settlement explicit; operators or automation can settle and retire independently via `hydra-evaluation-reconciler-postgres`:
+
+* `--settle-grouped-successor CONFIG TOKEN` — settles a completed, delivered assignment-1 evaluation and releases only assignment 1's hold, preserving the frozen predecessor prefix, ticket, and child. Idempotent on replay and never releases on RPC timeout.
+* `--retire-grouped-predecessor CONFIG TOKEN (--predecessor-quiescent | --host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW)` — records immutable evidence in `hydra_resource_reserved.predecessor_retirements` and releases assignment 0's hold only after authoritative journal quiescence/fence verification or explicit external termination attestation. A positive terminal successor journal or RPC timeout is never accepted as predecessor death evidence.
+* `"managedSuccessorPolling": "auto-select-and-settle-group"` — opt-in polling mode that automatically settles a delivered assignment-1 successor once it seals and is quiescent, independently of assignment-0 predecessor retirement.
+
+*Growing a shared execution group.* Narrow `WarmPool.Postgres.Managed.expandRoster` (and `hydra-managed-warm-setup-postgres --expand-roster CONFIG CLAIMANTS_CSV`) grows only `warm_fleet.claimants`, `warm_workers`, and `epoch`. To expand a shared grouped pool end to end without breaking live lane verification or pre-expansion holds, run `hydra-managed-warm-setup-postgres --expand-group CONFIG`. It coordinates destination binding, non-decreasing resource limits, fleet roster, `held_cursor`, `registration_cursor`, re-encoded `proposal_enrollment` caller scopes, each lane's `report_policy` (retaining prior policies in `report_policy_history`), and optional `trigger_cursor`, recording progress in `group_migrations` so interrupted transitions resume idempotently and stale old-roster schedulers fail closed. Pre-expansion realizations remain observable, settleable, publishable, and cold-recoverable under the expanded fleet roster.
+
+*Assignment inspection, conditional unused retirement, and post-join replanning.* Legacy unflagged `replan-unused-managed-warm-group` intentionally fences a racing `claimed` launch as `retired-claimed` and returns `claimed` to prevent late sandbox execution when an operator declares a slot unused. To avoid unintended fencing or partial release, use:
+
+* `inspect-assignment-managed-warm-group CONFIG TRIGGER_ID` — read-only bracketed JSON snapshot of assignments, hold flags, launch state, actor identity, and quiescence evidence (zero database mutations).
+* `replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] [--if-unclaimed] [--require-replacement]` — `--if-unclaimed` returns `claimed` without modifying a launch that won the claim race; `--require-replacement` checks fallback admissibility and capacity atomically before releasing the target hold, returning `fallback-occupied` or `fallback-unavailable` with zero writes when no replacement can be granted.
+* `replan-quiesced-managed-warm-group CONFIG TRIGGER_ID CLAIMANT FALLBACK_CLAIMANT` — replans a pending request whose winning assignment is already released (`held = false`) with authoritative launch closure (`retired-unused` or `retired-claimed` with non-null `quiet_evidence`), never manufacturing quiet evidence.
 
 In the [AWS examples repository](https://github.com/ConnorBaker/hydra-examples), `nixos-ha` and `managed-ec2` run replicated PostgreSQL or RDS with fixed evaluator and builder hosts, while `eks-fleet` pairs RDS PostgreSQL, stateless replicated coordinators with HiGHS and mutual in-flight evaluator successors, the elected PostgreSQL scaler, and stock worker Pods. The {bpref "warm-pool-controller"}[standalone PostgreSQL scaler] serves a separate managed pool and {bpref "warm-pool-controller"}[refuses controlled intake]. Its fixture uses PostgreSQL and simulates Kubernetes.
 

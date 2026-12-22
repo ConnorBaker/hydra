@@ -100,10 +100,83 @@ private def enrollPlacement (placement : EvaluationEnrollment.Placement) (servic
   service.withField "evaluationPlacement" (toJson placement) fun json =>
     discard (EvaluationEnrollment.Schedule.decode json)
 
+private def ledgerSettledEvaluation (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
+    (render : NamedEvaluationMaterialization.Render) (trigger : Scheduled.Trigger)
+    (id : Evaluator.JournalAuthority.Id) (claimant : UInt64) (hasChild : Bool) :
+    IO (Option Hydra.Jobset.EvaluationStatus) := do
+  let (call, _) ← Scheduled.proposalAt link trigger id claimant
+  let c := e.config
+  let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
+  let view ← ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
+  let some winner := view.winner | return none
+  let parent := PostgresSql.parentKey call.key
+  let table := ResourceReservedPostgres.table
+  if winner.row.assignment == 0 then
+    match view.entry with
+    | .terminal 0 .failed => return some ⟨.failed, none⟩
+    | .terminal 0 .succeeded =>
+      if hasChild then return some ⟨.succeeded, none⟩
+      let sealedOk ← tx s!"SELECT EXISTS (
+        SELECT 1 FROM {table}.report_cursor
+        WHERE {parent} AND operation = {call.operation}
+          AND total IS NOT NULL AND frontier = total
+          AND outcome = {PostgresSql.sqlBytes (Evaluator.IetsJournal.encodeTerminal .completed)})" true
+      if sealedOk == "t" then return some ⟨.succeeded, none⟩
+      return none
+    | _ => return none
+  else if winner.row.assignment == 1 then
+    match view.entry with
+    | .terminal 1 .failed => return some ⟨.failed, none⟩
+    | .terminal 1 .succeeded =>
+      let delivered ← tx s!"SELECT EXISTS (
+        SELECT 1 FROM {table}.successor_selection s
+        JOIN {table}.successor_delivery d USING (request_id, generation)
+        WHERE s.request_id = {call.key.request} AND s.generation = {call.key.generation})" true
+      if delivered == "t" then return some ⟨.succeeded, none⟩
+      return none
+    | .pending (some 1) =>
+      -- Check if the immutable successor_selection ticket itself already recorded
+      -- a completed terminal seal and delivery receipt (before H8 parent settlement).
+      let raw ← tx s!"SELECT COALESCE((
+        SELECT encode(s.ticket, 'hex') FROM {table}.successor_selection s
+        JOIN {table}.successor_delivery d USING (request_id, generation)
+        WHERE s.request_id = {call.key.request} AND s.generation = {call.key.generation}), 'none')" true
+      if raw == "none" then return none
+      let some bytes := Sql.decodeBlob raw | return none
+      let .ok decoded := Successor.Selection.decode link render trigger ⟨call, 0, id.val⟩ bytes
+        | return none
+      match decoded.suffix.terminal with
+      | some m =>
+        if decide (m.outcome = .completed) then return some ⟨.succeeded, none⟩
+        else return none
+      | none => return none
+    | _ => return none
+  else
+    return none
+
 private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (placement : EvaluationEnrollment.Placement) : NamedQueue.Gateway where
   enroll := enrollPlacement placement
   evaluation := evaluation reader lookup
+  settledEvaluation := fun receipt => do
+    let action : IO (Option Hydra.Jobset.EvaluationStatus) := do
+      let (trigger, _) ← registration lookup receipt
+      let e := reader.evaluator
+      let d := reader.destination
+      let ro := readOnlyTx "write during settled evaluation observation"
+      let eLedger : ManagedWarm.Ledger := ⟨ro e.source, ro e.ledger, e.config⟩
+      let dLedger : ManagedWarm.Ledger := ⟨ro d.source, ro d.ledger, d.config⟩
+      let link : ManagedWarm.Link := ⟨eLedger, dLedger, reader.route, reader.rule⟩
+      let hasChild ← do
+        match ← Successor.Observation.inspectLive reader trigger with
+        | some (_, some _) => pure true
+        | _ => pure false
+      ledgerSettledEvaluation eLedger link reader.render trigger reader.authority reader.claimant hasChild
+    match ← action.toBaseIO with
+    | .ok status => return status
+    | .error err =>
+      IO.eprintln s!"Hydra web gateway: settledEvaluation lookup failed: {err}"
+      return none
   progress key := do
     let (item, call) ← selected reader key
     let view ← ManagedObservation.progress reader.results item call
@@ -140,7 +213,7 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
       unless work.authority == peer.val && work.attempt.invocation == trigger.run.attempt.invocation &&
           trigger.run.attempt.number < work.attempt.number do
         OptionT.lift <| throw (IO.userError "unexpected grouped successor descriptor")
-      let result ← OptionT.lift <| Successor.Observation.inspectGroup link render trigger.scope
+      let result ← OptionT.lift <| Successor.Observation.inspectGroupWithHistory link NamedPlacement.encodeOffer trigger.scope
         trigger.token placement id peer
       let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner.row.call.operation, 1⟩
       let some (g, child) := result | return (grant, some (work.attempt, work.source), none)
@@ -149,12 +222,35 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
       return (grant, some (work.attempt, work.source), child.map (g, ·))
     unless winner.row.assignment == 0 do
       OptionT.lift <| throw (IO.userError "unsupported evaluator assignment")
-  let (g, child) ← OptionT.mk <| ScheduledObservation.observeGroupLive link render trigger.scope
-    trigger.token placement id
-  let work ← OptionT.lift <| IO.ofExcept g.work
-  let original : Successor.Observation.Producer :=
-    ⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩
-  return (⟨g.authority, g.call.operation, g.assignment⟩, none, child.map (original, ·))
+  match ← (ScheduledObservation.observeGroupLive link render trigger.scope
+      trigger.token placement id (some NamedPlacement.encodeOffer)).toBaseIO with
+  | .ok (some (g, child)) =>
+    let work ← OptionT.lift <| IO.ofExcept g.work
+    let original : Successor.Observation.Producer :=
+      ⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩
+    return (⟨g.authority, g.call.operation, g.assignment⟩, none, child.map (original, ·))
+  | .ok none => failure
+  | .error err =>
+    if let some peer := target then
+      let e := link.evaluator
+      let c := e.config
+      let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
+      let (call, _) ← OptionT.lift <| Scheduled.proposalAt link trigger id placement.claimant
+      let view2 ← OptionT.lift <| ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
+      let some winner2 := view2.winner | OptionT.lift (throw err)
+      if winner2.row.assignment == 1 then
+        let work ← OptionT.lift <| IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret winner2.row.call.request.descriptor)
+        unless work.authority == peer.val && work.attempt.invocation == trigger.run.attempt.invocation &&
+            trigger.run.attempt.number < work.attempt.number do
+          OptionT.lift <| throw (IO.userError "unexpected grouped successor descriptor")
+        let result ← OptionT.lift <| Successor.Observation.inspectGroupWithHistory link NamedPlacement.encodeOffer trigger.scope
+          trigger.token placement id peer
+        let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner2.row.call.operation, 1⟩
+        let some (g, child) := result | return (grant, some (work.attempt, work.source), none)
+        unless g.operation == grant.operation && g.attempt == work.attempt && g.source == work.source do
+          OptionT.lift <| throw (IO.userError "changed successor operation")
+        return (grant, some (work.attempt, work.source), child.map (g, ·))
+    OptionT.lift (throw err)
 
 private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id)
@@ -181,10 +277,23 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
   let some (g, item, key) := child | return ({ empty with
     evaluation := evaluation #[]
     evaluationAttempt
-    evaluationSource }, none)
+    evaluationSource
+    settledEvaluation := fun receipt => do
+      unless receipt == run do return none
+      let render := NamedPlacement.encodeOffer link.destination.config.limits
+      let res ← (ledgerSettledEvaluation link.evaluator link render trigger id placement.claimant false).toBaseIO
+      match res with
+      | .ok status => return status
+      | .error err =>
+        IO.eprintln s!"Hydra web gateway: grouped settledEvaluation lookup failed: {err}"
+        return none }, none)
   let (drv, outputs) ← IO.ofExcept (citation run g item)
-  let ⟨o, result⟩ ← ManagedObservation.readPlacementResult readNamedResult
-    (d.writer · true) d.config link.route.history link.route.scope link.rule item key
+  let (effRule, _, _) ← GroupExpansion.resolveRuleForItem
+    (link.evaluator.source · true) (d.writer · true)
+    (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule d.config.limits item
+  let ⟨o, result⟩ ← ManagedObservation.readPlacementResultWithRoster readNamedResult
+    (d.writer · true) d.config link.route.history link.route.scope effRule item key
+    (link.rule.placements.map (·.claimant))
   let projected := {item with evidence := WorkEvidence.encode drv outputs}
   let refused := (Array.ofFn o.views).any (·.receipt == some (.recorded .rejected))
   let diagnostic := if refused then match o.entry with
@@ -211,10 +320,20 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
           run.scope.1 run.scope.2 run.triggerId link.route.history link.route.scope
           ⟨endpoint.name, directory⟩ raw r | return none
         observeArtifact endpoint scope.artifact scope.query deadline }
+  let settledEval := fun (receipt : DurableReceipt) => do
+    unless receipt == run do return none
+    let render := NamedPlacement.encodeOffer link.destination.config.limits
+    let res ← (ledgerSettledEvaluation link.evaluator link render trigger id placement.claimant child.isSome).toBaseIO
+    match res with
+    | .ok status => return status
+    | .error err =>
+      IO.eprintln s!"Hydra web gateway: grouped settledEvaluation lookup failed: {err}"
+      return none
   let gateway : NamedQueue.Gateway := { empty with
     evaluation := evaluation #[(projected, key)]
     evaluationAttempt
     evaluationSource
+    settledEvaluation := settledEval
     progress := fun k => do
       unless k == key do throw (IO.userError "changed grouped realization")
       return (o.entry, diagnostic)

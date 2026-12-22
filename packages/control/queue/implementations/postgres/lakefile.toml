@@ -52,6 +52,10 @@ path = "../../../../substrates/sql/implementations/postgres"
 name = "hydra-lib-worker"
 path = "../../../../compute/worker/core"
 
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../../../compute/worker/api-recovery"
+
 [[lean_lib]]
 globs = [ "HydraQueuePostgres.+" ]
 name = "HydraQueuePostgres"

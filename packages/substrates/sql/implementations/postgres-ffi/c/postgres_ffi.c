@@ -599,7 +599,9 @@ static lean_obj_res hydra_pg_open_impl(b_lean_obj_arg service_file_obj, b_lean_o
     const char *raw = PQerrorMessage(conn);
     const char *reason = (raw && strstr(raw, "session is read-only") != NULL)
       ? "PostgreSQL connection failed for configured libpq service: session is read-only"
-      : "PostgreSQL connection failed for configured libpq service";
+      : (raw && strstr(raw, "timeout expired") != NULL)
+        ? "PostgreSQL connection failed for configured libpq service: timeout expired"
+        : "PostgreSQL connection failed for configured libpq service";
     PQfinish(conn);
     return mk_user_error(reason);
   }
@@ -1015,6 +1017,195 @@ static lean_obj_res run_pg_binary_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg s
   return out;
 }
 
+static int is_pg_ident_start(unsigned char ch) {
+  return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_' || ch >= 0x80;
+}
+
+static int is_pg_ident_cont(unsigned char ch) {
+  return is_pg_ident_start(ch) || (ch >= '0' && ch <= '9') || ch == '$';
+}
+
+static int is_pg_dollar_tag_cont(unsigned char ch) {
+  return is_pg_ident_start(ch) || (ch >= '0' && ch <= '9');
+}
+
+static int is_pg_space(unsigned char ch) {
+  return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\f' || ch == '\v';
+}
+
+static void free_sql_stmts(char **stmts, size_t count) {
+  if (!stmts) return;
+  for (size_t i = 0; i < count; ++i) free(stmts[i]);
+  free(stmts);
+}
+
+static int push_sql_stmt(char ***stmts, size_t *count, size_t *cap,
+                         const char *start, const char *end) {
+  while (start < end && is_pg_space((unsigned char)*start)) ++start;
+  while (end > start && is_pg_space((unsigned char)end[-1])) --end;
+  size_t len = (size_t)(end - start);
+  if (len == 0) return 1;
+  if (*count == *cap) {
+    size_t ncap = (*cap == 0) ? 4 : (*cap * 2);
+    char **grown = (char **)realloc(*stmts, ncap * sizeof(char *));
+    if (!grown) return 0;
+    *stmts = grown;
+    *cap = ncap;
+  }
+  char *copy = (char *)malloc(len + 1);
+  if (!copy) return 0;
+  memcpy(copy, start, len);
+  copy[len] = '\0';
+  (*stmts)[(*count)++] = copy;
+  return 1;
+}
+
+static int split_top_level_sql(const char *sql, char ***out_stmts, size_t *out_count) {
+  *out_stmts = NULL;
+  *out_count = 0;
+  char **stmts = NULL;
+  size_t count = 0;
+  size_t cap = 0;
+  const char *p = sql;
+  const char *seg_start = p;
+  int has_token = 0;
+
+  while (*p != '\0') {
+    unsigned char ch = (unsigned char)*p;
+    if (is_pg_space(ch)) {
+      ++p;
+      continue;
+    }
+    if (ch == '-' && p[1] == '-') {
+      p += 2;
+      while (*p != '\0' && *p != '\n') ++p;
+      continue;
+    }
+    if (ch == '/' && p[1] == '*') {
+      p += 2;
+      int depth = 1;
+      while (*p != '\0' && depth > 0) {
+        if (p[0] == '/' && p[1] == '*') {
+          ++depth;
+          p += 2;
+        } else if (p[0] == '*' && p[1] == '/') {
+          --depth;
+          p += 2;
+        } else {
+          ++p;
+        }
+      }
+      continue;
+    }
+    if (ch == ';') {
+      if (has_token) {
+        if (!push_sql_stmt(&stmts, &count, &cap, seg_start, p)) {
+          free_sql_stmts(stmts, count);
+          return 0;
+        }
+      }
+      ++p;
+      seg_start = p;
+      has_token = 0;
+      continue;
+    }
+    has_token = 1;
+    if (ch == '\'') {
+      ++p;
+      while (*p != '\0') {
+        if (*p == '\'') {
+          if (p[1] == '\'') {
+            p += 2;
+          } else {
+            ++p;
+            break;
+          }
+        } else {
+          ++p;
+        }
+      }
+      continue;
+    }
+    if (ch == '"') {
+      ++p;
+      while (*p != '\0') {
+        if (*p == '"') {
+          if (p[1] == '"') {
+            p += 2;
+          } else {
+            ++p;
+            break;
+          }
+        } else {
+          ++p;
+        }
+      }
+      continue;
+    }
+    if (is_pg_ident_start(ch)) {
+      const char *id_start = p;
+      ++p;
+      while (is_pg_ident_cont((unsigned char)*p)) ++p;
+      if ((size_t)(p - id_start) == 1 && (*id_start == 'E' || *id_start == 'e') && *p == '\'') {
+        ++p;
+        while (*p != '\0') {
+          if (*p == '\\' && p[1] != '\0') {
+            p += 2;
+          } else if (*p == '\'') {
+            if (p[1] == '\'') {
+              p += 2;
+            } else {
+              ++p;
+              break;
+            }
+          } else {
+            ++p;
+          }
+        }
+      }
+      continue;
+    }
+    if (ch == '$') {
+      const char *tag_start = p;
+      const char *q = p + 1;
+      if (*q == '$') {
+        /* empty tag: $$ — q already points at the closing '$' of the delimiter */
+      } else if (is_pg_ident_start((unsigned char)*q)) {
+        ++q;
+        while (is_pg_dollar_tag_cont((unsigned char)*q)) ++q;
+      } else {
+        ++p;
+        continue;
+      }
+      if (*q == '$') {
+        size_t tag_len = (size_t)((q + 1) - tag_start);
+        p = q + 1;
+        while (*p != '\0') {
+          if (*p == '$' && strncmp(p, tag_start, tag_len) == 0) {
+            p += tag_len;
+            break;
+          }
+          ++p;
+        }
+        continue;
+      }
+      ++p;
+      continue;
+    }
+    ++p;
+  }
+
+  if (has_token) {
+    if (!push_sql_stmt(&stmts, &count, &cap, seg_start, p)) {
+      free_sql_stmts(stmts, count);
+      return 0;
+    }
+  }
+  *out_stmts = stmts;
+  *out_count = count;
+  return 1;
+}
+
 static lean_obj_res run_pg_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
                                 b_lean_obj_arg params_obj, int collect_rows) {
   if (cstr_has_embedded_nul(sql_obj)) {
@@ -1087,9 +1278,21 @@ static lean_obj_res run_pg_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
     return out;
   }
 
-  if (!PQsendQuery(c->conn, sql)) {
-    pthread_mutex_unlock(&c->mu);
-    return mk_user_error("PostgreSQL query send failed");
+  char **stmts = NULL;
+  size_t stmt_count = 0;
+  int use_split = 0;
+  if (PQtransactionStatus(c->conn) == PQTRANS_INTRANS) {
+    if (!split_top_level_sql(sql, &stmts, &stmt_count)) {
+      pthread_mutex_unlock(&c->mu);
+      return mk_user_error("out of memory splitting PostgreSQL statements");
+    }
+    if (stmt_count > 1) {
+      use_split = 1;
+    } else {
+      free_sql_stmts(stmts, stmt_count);
+      stmts = NULL;
+      stmt_count = 0;
+    }
   }
 
   str_buf out = { NULL, 0, 0 };
@@ -1098,30 +1301,40 @@ static lean_obj_res run_pg_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
   lean_obj_res err_obj = NULL;
   PGresult *res = NULL;
 
-  /* Always drain PQgetResult to NULL before unlocking or returning an error
-   * so PGconn never remains in busy state for subsequent statements. */
-  while ((res = PQgetResult(c->conn)) != NULL) {
-    seen_result = 1;
-    if (err_obj != NULL) {
-      PQclear(res);
-      continue;
+  size_t total_stmts = use_split ? stmt_count : 1;
+  for (size_t i = 0; i < total_stmts; ++i) {
+    const char *cur_sql = use_split ? stmts[i] : sql;
+    if (!PQsendQuery(c->conn, cur_sql)) {
+      err_obj = mk_user_error("PostgreSQL query send failed");
+      break;
     }
-    ExecStatusType status = PQresultStatus(res);
-    if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
-      err_obj = mk_pg_result_error("PostgreSQL query failed", res);
-      PQclear(res);
-      continue;
-    }
-    if (collect_rows && status == PGRES_TUPLES_OK) {
-      if (!append_pg_tuples(res, &out, &any_row)) {
-        err_obj = mk_user_error("out of memory formatting PostgreSQL rows");
+    /* Always drain PQgetResult to NULL before unlocking or returning an error
+     * so PGconn never remains in busy state for subsequent statements. */
+    while ((res = PQgetResult(c->conn)) != NULL) {
+      seen_result = 1;
+      if (err_obj != NULL) {
+        PQclear(res);
+        continue;
       }
+      ExecStatusType status = PQresultStatus(res);
+      if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
+        err_obj = mk_pg_result_error("PostgreSQL query failed", res);
+        PQclear(res);
+        continue;
+      }
+      if (collect_rows && status == PGRES_TUPLES_OK) {
+        if (!append_pg_tuples(res, &out, &any_row)) {
+          err_obj = mk_user_error("out of memory formatting PostgreSQL rows");
+        }
+      }
+      PQclear(res);
     }
-    PQclear(res);
+    if (err_obj != NULL) break;
   }
 
   int warning = c->saw_warning;
   pthread_mutex_unlock(&c->mu);
+  free_sql_stmts(stmts, stmt_count);
 
   if (err_obj != NULL) {
     free(out.data);

@@ -50,12 +50,22 @@ let
       # Exclusion of the old writer remains a separate provider obligation.
       applied = pkgs.writeShellScript "hydra-registry-replay" ''
         set -eu
-        result=$(${pg}/bin/psql -XAtq -h /var/lib/patroni -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
-        SELECT pg_is_in_recovery() AND NOT pg_is_wal_replay_paused()
-               AND pg_last_wal_replay_lsn() >= pg_last_wal_receive_lsn();
+        sample=$(${pg}/bin/psql -XAtq -F '|' -h /var/lib/patroni -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+        SELECT pg_is_in_recovery(),
+               pg_is_wal_replay_paused(),
+               COALESCE(pg_last_wal_replay_lsn()::text, 'NULL'),
+               COALESCE(pg_last_wal_receive_lsn()::text, 'NULL'),
+               pg_is_in_recovery() AND NOT pg_is_wal_replay_paused()
+                 AND pg_last_wal_replay_lsn() >= pg_last_wal_receive_lsn();
         SQL
         )
-        test "$result" = t
+        IFS='|' read -r in_recovery wal_replay_paused replay_lsn receive_lsn ok <<< "$sample"
+        if [ "$ok" = t ]; then
+          exit 0
+        fi
+        printf 'hydra-registry-replay refused promotion: in_recovery=%s wal_replay_paused=%s replay_lsn=%s receive_lsn=%s\n' \
+          "$in_recovery" "$wal_replay_paused" "$replay_lsn" "$receive_lsn" >&2
+        exit 1
       '';
     in
     {

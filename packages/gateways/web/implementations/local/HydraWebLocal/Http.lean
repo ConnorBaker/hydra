@@ -21,8 +21,11 @@ def reportFailure (cause : IO.Error) : IO Unit :=
 /-- Call the service once with the decoded command and check its reply before
 serialization. Unavailability leaves a trigger's effect uncertain. The caller
 is responsible for authorization before submitting a command. -/
+def reportCommandFailure (command : Jobset.Command) (cause : IO.Error) : IO Unit :=
+  IO.eprintln s!"Hydra jobset gateway [{Hydra.Protocol.JobsetGateway.describeCommand command}]: {cause}"
+
 def dispatch (service : Jobset.Service) (command : Jobset.Command) : IO (Result command) :=
-  handle service reportFailure command
+  handle service (reportCommandFailure command) command
 
 def maxRequestBytes : Nat := 4096
 

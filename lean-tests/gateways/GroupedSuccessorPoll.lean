@@ -185,6 +185,10 @@ def main (args : List String) : IO Unit := do
       check (interrupted && (← attempts) == "1" && (← tickets) == "1" && (← children) == "0")
         "missing accepted ticket before registration"
       discard <| managed.transaction "DROP TRIGGER blocked ON hydra_realization_registration.bindings" false
+      -- Seal attempt 1 ("ready") while its live producer is still running so H8 can later settle it.
+      IO.FS.writeFile release "complete"
+      waitFor (sql "successor" "SELECT count(*) FROM hydra_evaluation_journal.attempts WHERE outcome IS NOT NULL") "1"
+      IO.FS.removeFile release
     let store ← ResourceReservedPostgres.reopen writer.transaction c.evaluator.pool
       c.evaluator.resourceLimits c.evaluator.ledgerHistory
     let .committed ← store.authority.resolve ⟨invocation, 0⟩ placement.claimant 1 .cancelled
@@ -253,6 +257,14 @@ def main (args : List String) : IO Unit := do
       let idem ← command #["--auto-route-successor", path, "auto"]
       check (idem.trimAscii.toString == "existing")
         s!"expected idempotent existing from --auto-route-successor, got {repr idem}"
+      -- H8 pre-check: an unsealed successor MUST report {"status":"open"} and retain both holds.
+      let openJson ← IO.ofExcept (Json.parse (← command #["--settle-grouped-successor", path, "auto"]))
+      check ((openJson.getObjValAs? String "status").toOption == some "open")
+        s!"expected open status for unsealed auto, got {openJson.compress}"
+      -- Seal attempt 2 ("auto") while its live producer is still running so H8 can settle it after offline checks.
+      IO.FS.writeFile release "complete"
+      waitFor (sql "successor" "SELECT count(*) FROM hydra_evaluation_journal.attempts WHERE outcome IS NOT NULL") "2"
+      IO.FS.removeFile release
     -- Verify read-only grouped transfer inspection & authentication for both
     -- assignment-0 ("ordinary") and assignment-1 ("ready", "auto") with both evaluators offline.
     let scope := (toJson ("demo", "ci")).compress
@@ -299,7 +311,61 @@ def main (args : List String) : IO Unit := do
       let .error _ ← (PostgresAdmission.ManagedWarm.Group.authenticateTransfer link render scope
           c.evaluationPlacement badItem badKey).toBaseIO
         | throw (IO.userError "authenticateTransfer accepted tampered grouped transfer")
+    -- H8: Fenced grouped successor settlement & predecessor retirement!
+    -- 1. Negative control: --retire-grouped-predecessor --predecessor-quiescent against
+    --    an offline/unreachable predecessor MUST refuse and leave holds intact.
+    let savedDeliveries ← delivery
+    let autoHeld := sql "ledger" s!"SELECT count(*) FROM hydra_resource_reserved.slot_grants
+      WHERE request_id = {itemAuto.origin.attempt.invocation} AND held"
+    check ((← autoHeld) == "2") "expected 2 held grants on auto trigger before H8 settlement"
+    refuse #["--retire-grouped-predecessor", path, "auto", "--predecessor-quiescent"]
+    check ((← autoHeld) == "2") "unreachable predecessor retirement released a hold"
+    -- 2. Settle assignment-1 successor on "auto" with the sealed successor journal online;
+    --    only assignment-1's hold releases while assignment-0 predecessor stays held!
+    withProducer evaluator next do
+      let settleJson ← IO.ofExcept (Json.parse (← command #["--settle-grouped-successor", path, "auto"]))
+      check ((settleJson.getObjValAs? String "status").toOption == some "settled")
+        s!"expected settled status for auto, got {settleJson.compress}"
+      -- Idempotent replay of settlement
+      let settleAgain ← IO.ofExcept (Json.parse (← command #["--settle-grouped-successor", path, "auto"]))
+      check ((settleAgain.getObjValAs? String "status").toOption == some "settled" &&
+          (settleAgain.getObjValAs? Bool "released").toOption == some false)
+        s!"expected idempotent already-settled replay, got {settleAgain.compress}"
+    check ((← autoHeld) == "1") "expected assignment 1 released and assignment 0 still held"
+    -- 3. Retire assignment-0 predecessor with explicit external termination evidence.
+    let retJson ← IO.ofExcept (Json.parse (← command #["--retire-grouped-predecessor", path, "auto",
+      "--host-termination", "aws", "i-0123456789abcdef0", "proof-auto"]))
+    check ((retJson.getObjValAs? String "status").toOption == some "retired" &&
+        (retJson.getObjValAs? String "mode").toOption == some "external-termination" &&
+        (retJson.getObjValAs? Bool "released").toOption == some true)
+      s!"unexpected predecessor retirement reply: {retJson.compress}"
+    check ((← autoHeld) == "0") "expected both holds released after H8 settlement + retirement"
+    -- Idempotent replay with same evidence succeeds with released=false.
+    let retAgain ← IO.ofExcept (Json.parse (← command #["--retire-grouped-predecessor", path, "auto",
+      "--host-termination", "aws", "i-0123456789abcdef0", "proof-auto"]))
+    check ((retAgain.getObjValAs? Bool "released").toOption == some false)
+      s!"expected idempotent retirement replay, got {retAgain.compress}"
+    -- Conflicting evidence is refused!
+    refuse #["--retire-grouped-predecessor", path, "auto",
+      "--host-termination", "aws", "i-0123456789abcdef0", "proof-conflict"]
+    -- Frozen ticket, child count, and delivery remain intact!
+    check ((← children) == "3" && (← tickets) == "2" && (← delivery) == savedDeliveries)
+      "H8 settlement/retirement altered ticket, child count, or delivery"
+    -- 4. Returning sealed predecessor on "ready" retires cleanly via --predecessor-quiescent.
+    let readyHeld := sql "ledger" s!"SELECT count(*) FROM hydra_resource_reserved.slot_grants
+      WHERE request_id = {itemReady.origin.attempt.invocation} AND held"
+    withProducer evaluator next do
+      let sReady ← IO.ofExcept (Json.parse (← command #["--settle-grouped-successor", path, "ready"]))
+      check ((sReady.getObjValAs? String "status").toOption == some "settled")
+        s!"expected settled status for ready, got {sReady.compress}"
+    withProducer evaluator old do
+      let rReady ← IO.ofExcept (Json.parse (← command #["--retire-grouped-predecessor", path, "ready",
+        "--predecessor-quiescent"]))
+      check ((rReady.getObjValAs? String "status").toOption == some "retired" &&
+          (rReady.getObjValAs? String "mode").toOption == some "journal-quiescent")
+        s!"unexpected journal-quiescent retirement reply: {rReady.compress}"
+    check ((← readyHeld) == "0") "expected ready holds released after settlement + journal-quiescent retirement"
   finally
     IO.FS.writeFile release "done"
-  IO.println "Grouped roster repaired an accepted transfer offline, served the next original trigger, and auto-routed an in-flight failure to its successor"
+  IO.println "Grouped roster repaired an accepted transfer offline, served the next original trigger, auto-routed an in-flight failure to its successor, and settled/retired both H8 holds"
 

@@ -68,6 +68,12 @@ def guardGrant (check : Call → IO Bool) (store : ReservedStore UInt64 UInt64 S
         throw (IO.userError "registration authorization changed after reservation")
       store.grant key operation request }
 
+/-- Classify the post-reservation optimistic contention error emitted by
+`guardGrant` when another controller claimed or changed the request between
+preparation and grant. -/
+def isOptimisticContention (err : IO.Error) : Bool :=
+  (err.toString.splitOn "registration authorization changed after reservation").length > 1
+
 def Port.guardedUsing (port : Port) (store : ReservedStore UInt64 UInt64 String Decision Read) :
     ReservedStore UInt64 UInt64 String Decision Read :=
   guardGrant port.check store

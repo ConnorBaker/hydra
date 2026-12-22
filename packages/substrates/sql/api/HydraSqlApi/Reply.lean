@@ -34,7 +34,7 @@ namespace Hydra.Sql
 @[expose] public def decodeJsonArr (message row : String) : IO (Array Lean.Json) :=
   match Lean.Json.parse row >>= Lean.Json.getArr? with
   | .ok fields => pure fields
-  | .error _ => throw (IO.userError message)
+  | .error _ => throw (IO.userError s!"{message} (bytes={row.utf8ByteSize})")
 
 /-- Decode a string-encoded `UInt64` identifier from a JSON value. -/
 @[expose] public def decodeJsonUInt64 (json : Lean.Json) : IO UInt64 := do
