@@ -567,17 +567,30 @@ private instance : Server.Handler Gateway where
       discard (reportFailure error).toBaseIO
       unavailable
 
+-- Isolate single-jobset listeners on dedicated tasks just like portfolio routes,
+-- without changing the definitional behavior of `Gateway.mk` / `Gateway.withAttempts`
+-- used by the HTTP law theorems.
+private structure Isolated where
+  inner : Gateway
+
+private instance : Server.Handler Isolated where
+  ResponseBody := Body.Full
+  onRequest wrapped request := isolated (Server.Handler.onRequest wrapped.inner request)
+
 /-- Listen for the lifetime of the callback. The web application supplies operator
 authorization before invoking jobset actions on this loopback endpoint. -/
 def withServer (service : Jobset.Service) (port : UInt16) (use : Server → IO α)
     (attempts : Option Jobset.AttemptLogs.Reader := none) (routes : Option Routes := none) : IO α := do
   let address := Std.Net.IPv4Addr.ofParts 127 0 0 1
-  let gateway ← match routes, attempts with
-    | none, _ => pure (attempts.elim (Gateway.mk service) (Gateway.withAttempts service))
-    | some r, none => pure (Gateway.portfolio service r)
+  let server ← match routes, attempts with
+    | none, _ =>
+      let gateway := attempts.elim (Gateway.mk service) (Gateway.withAttempts service)
+      (Server.serve (.v4 ⟨address, port⟩) (Isolated.mk gateway)
+        { maxBodySize := maxRequestBytes }).block
+    | some r, none =>
+      (Server.serve (.v4 ⟨address, port⟩) (Gateway.portfolio service r)
+        { maxBodySize := maxRequestBytes }).block
     | some _, some _ => throw (IO.userError "a portfolio cannot share an attempt log reader")
-  let server ← (Server.serve (.v4 ⟨address, port⟩) gateway
-    { maxBodySize := maxRequestBytes }).block
   try
     IO.println s!"Hydra jobset gateway listening on 127.0.0.1:{port}"
     (← IO.getStdout).flush

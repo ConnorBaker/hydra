@@ -100,14 +100,24 @@ private def enrollPlacement (placement : EvaluationEnrollment.Placement) (servic
   service.withField "evaluationPlacement" (toJson placement) fun json =>
     discard (EvaluationEnrollment.Schedule.decode json)
 
-private def ledgerSettledEvaluation (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
-    (render : NamedEvaluationMaterialization.Render) (trigger : Scheduled.Trigger)
-    (id : Evaluator.JournalAuthority.Id) (claimant : UInt64) (hasChild : Bool) :
-    IO (Option Hydra.Jobset.EvaluationStatus) := do
+private abbrev DecisionSnapshot := ResourceReservedPostgres.Decision.Call × ResourceReservedPostgres.Decision.View
+
+private def fetchDecision (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
+    (trigger : Scheduled.Trigger) (id : Evaluator.JournalAuthority.Id) (claimant : UInt64) :
+    IO DecisionSnapshot := do
   let (call, _) ← Scheduled.proposalAt link trigger id claimant
   let c := e.config
   let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
   let view ← ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
+  return (call, view)
+
+private def ledgerSettledEvaluationOf (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
+    (render : NamedEvaluationMaterialization.Render) (trigger : Scheduled.Trigger)
+    (id : Evaluator.JournalAuthority.Id) (hasChild : Bool)
+    (call : ResourceReservedPostgres.Decision.Call) (view : ResourceReservedPostgres.Decision.View) :
+    IO (Option Hydra.Jobset.EvaluationStatus) := do
+  let c := e.config
+  let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
   let some winner := view.winner | return none
   let parent := PostgresSql.parentKey call.key
   let table := ResourceReservedPostgres.table
@@ -154,6 +164,16 @@ private def ledgerSettledEvaluation (e : ManagedWarm.Ledger) (link : ManagedWarm
   else
     return none
 
+private def ledgerSettledEvaluation (e : ManagedWarm.Ledger) (link : ManagedWarm.Transfer grouped)
+    (render : NamedEvaluationMaterialization.Render) (trigger : Scheduled.Trigger)
+    (id : Evaluator.JournalAuthority.Id) (claimant : UInt64) (hasChild : Bool)
+    (cached : Option DecisionSnapshot := none) :
+    IO (Option Hydra.Jobset.EvaluationStatus) := do
+  let (call, view) ← match cached with
+    | some pair => pure pair
+    | none => fetchDecision e link trigger id claimant
+  ledgerSettledEvaluationOf e link render trigger id hasChild call view
+
 private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (placement : EvaluationEnrollment.Placement) : NamedQueue.Gateway where
   enroll := enrollPlacement placement
@@ -195,18 +215,18 @@ private abbrev readOnly := readOnlyTx "write during grouped observation"
 
 -- The preliminary read chooses a verifier only. Each verifier rechecks
 -- its own winner and the complete history. Never retry on the other path.
+-- Populate `decisionCache` with the latest `(call, view)` so `settledEvaluation`
+-- does not re-query `proposalAt` / `Decision.read` on the same request.
 private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.Trigger)
     (placement : EvaluationEnrollment.Placement) (id : Evaluator.JournalAuthority.Id)
-    (target : Option Evaluator.JournalAuthority.Id) :
+    (target : Option Evaluator.JournalAuthority.Id)
+    (decisionCache : IO.Ref (Option DecisionSnapshot)) :
     IO (Option (NamedQueue.EvaluationGrant × Option (Evaluator.Journal.Attempt × ByteArray) ×
       Option (Successor.Observation.Producer × RealizationHandoff.SelectedIntent × Key))) := OptionT.run do
   let render := NamedPlacement.encodeOffer link.destination.config.limits
   if let some peer := target then
-    let e := link.evaluator
-    let c := e.config
-    let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
-    let (call, _) ← OptionT.lift <| Scheduled.proposalAt link trigger id placement.claimant
-    let view ← OptionT.lift <| ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
+    let (call, view) ← OptionT.lift <| fetchDecision link.evaluator link trigger id placement.claimant
+    OptionT.lift <| decisionCache.set (some (call, view))
     let winner ← OptionT.mk (pure view.winner)
     if winner.row.assignment == 1 then
       let work ← OptionT.lift <| IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret winner.row.call.request.descriptor)
@@ -235,8 +255,12 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
       let e := link.evaluator
       let c := e.config
       let tx := PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer c)
-      let (call, _) ← OptionT.lift <| Scheduled.proposalAt link trigger id placement.claimant
+      let call ← OptionT.lift do
+        match ← decisionCache.get with
+        | some (savedCall, _) => pure savedCall
+        | none => (·.1) <$> Scheduled.proposalAt link trigger id placement.claimant
       let view2 ← OptionT.lift <| ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
+      OptionT.lift <| decisionCache.set (some (call, view2))
       let some winner2 := view2.winner | OptionT.lift (throw err)
       if winner2.row.assignment == 1 then
         let work ← OptionT.lift <| IO.ofExcept (RemoteEvaluationWork.NamedCapacity.interpret winner2.row.call.request.descriptor)
@@ -264,7 +288,25 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     evaluation := fun _ => pure none
     progress := fun _ => throw (IO.userError "missing grouped realization")
     results := fun _ _ => throw (IO.userError "missing grouped realization") }
-  let some (grant, producer, child) ← groupedHistory link trigger placement id target | return (empty, none)
+  let decisionCache ← IO.mkRef (none : Option DecisionSnapshot)
+  let some (grant, producer, child) ← groupedHistory link trigger placement id target decisionCache
+    | return (empty, none)
+  let settledEval (hasChild : Bool) (receipt : DurableReceipt) : IO (Option Hydra.Jobset.EvaluationStatus) := do
+    unless receipt == run do return none
+    let render := NamedPlacement.encodeOffer link.destination.config.limits
+    let res ← (do
+      let pair ← match ← decisionCache.get with
+        | some saved => pure saved
+        | none =>
+          let fresh ← fetchDecision link.evaluator link trigger id placement.claimant
+          decisionCache.set (some fresh)
+          pure fresh
+      ledgerSettledEvaluationOf link.evaluator link render trigger id hasChild pair.1 pair.2).toBaseIO
+    match res with
+    | .ok status => return status
+    | .error err =>
+      IO.eprintln s!"Hydra web gateway: grouped settledEvaluation lookup failed: {err}"
+      return none
   let evaluation := fun rows receipt => do
     unless receipt == run do throw (IO.userError "changed grouped registration")
     return some (grant, rows)
@@ -278,15 +320,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     evaluation := evaluation #[]
     evaluationAttempt
     evaluationSource
-    settledEvaluation := fun receipt => do
-      unless receipt == run do return none
-      let render := NamedPlacement.encodeOffer link.destination.config.limits
-      let res ← (ledgerSettledEvaluation link.evaluator link render trigger id placement.claimant false).toBaseIO
-      match res with
-      | .ok status => return status
-      | .error err =>
-        IO.eprintln s!"Hydra web gateway: grouped settledEvaluation lookup failed: {err}"
-        return none }, none)
+    settledEvaluation := settledEval false }, none)
   let (drv, outputs) ← IO.ofExcept (citation run g item)
   let (effRule, _, _) ← GroupExpansion.resolveRuleForItem
     (link.evaluator.source · true) (d.writer · true)
@@ -305,7 +339,6 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     q.key == key && o.entry.assignment == some q.assignment && q.selection.name == item.origin.name &&
       q.selection.output == item.origin.selection && q.derivationPath == drv && q.outputs == outputs
   let mounted : Option Hydra.Web.Jobsets.NamedPublication.Observer := do
-    guard (g.assignment == 0)
     let endpoint ← receiver
     let directory ← endpoint.journalDirectory
     let r ← result
@@ -320,20 +353,11 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
           run.scope.1 run.scope.2 run.triggerId link.route.history link.route.scope
           ⟨endpoint.name, directory⟩ raw r | return none
         observeArtifact endpoint scope.artifact scope.query deadline }
-  let settledEval := fun (receipt : DurableReceipt) => do
-    unless receipt == run do return none
-    let render := NamedPlacement.encodeOffer link.destination.config.limits
-    let res ← (ledgerSettledEvaluation link.evaluator link render trigger id placement.claimant child.isSome).toBaseIO
-    match res with
-    | .ok status => return status
-    | .error err =>
-      IO.eprintln s!"Hydra web gateway: grouped settledEvaluation lookup failed: {err}"
-      return none
   let gateway : NamedQueue.Gateway := { empty with
     evaluation := evaluation #[(projected, key)]
     evaluationAttempt
     evaluationSource
-    settledEvaluation := settledEval
+    settledEvaluation := settledEval child.isSome
     progress := fun k => do
       unless k == key do throw (IO.userError "changed grouped realization")
       return (o.entry, diagnostic)
@@ -391,7 +415,7 @@ def prepare (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) (readRout
   let #[job] := jobs | throw (IO.userError "expected one managed jobset")
   let #[profile] := remote.profiles | throw (IO.userError "expected one managed profile")
   if grouped then
-    unless !readRouteHolds && publication.all (·.journalDirectory.isSome) && c.rule.placements.size > 1 &&
+    unless !readRouteHolds && publication.all (·.journalDirectory.isSome) && !c.rule.placements.isEmpty &&
         c.evaluator.admissionPolicy.isNone && c.destination.admissionPolicy.isNone &&
         toJson c.destination.registry == toJson c.destination.ledger do
       throw (IO.userError "expected one dedicated managed group without holds and with only journal-backed publication")
@@ -707,5 +731,9 @@ private def execute : GatewayCommand → IO Unit
       | .portfolio _ routes => some routes
       | _ => none)
 
-public def main : List String → IO Unit :=
-  Hydra.Cli.dispatchUnit usage parseArgs execute
+public def main (args : List String) : IO Unit :=
+  try
+    Hydra.Cli.dispatchUnit usage parseArgs execute args
+  finally
+    -- Wave 2: also call Hydra.Sql.SQLite.closePool once available.
+    Hydra.Sql.Postgres.closePool

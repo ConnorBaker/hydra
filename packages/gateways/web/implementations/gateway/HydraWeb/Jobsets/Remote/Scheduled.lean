@@ -22,8 +22,15 @@ open Hydra.Controller.RealizationHandoff (SelectedIntent)
 
 /-! Read-only run, build, evaluation, and registration inspection. -/
 
+private def mapParallel (items : Array α) (f : α → IO β) : IO (Array β) := do
+  if items.size <= 1 then
+    return ← items.mapM f
+  let tasks ← items.mapM fun item => IO.asTask (prio := .dedicated) (f item)
+  let results ← tasks.mapM fun task => pure task.get
+  results.mapM IO.ofExcept
+
 def listRegistrations (durable : DurableService) (targets : Array Jobset) : IO (Array Summary) :=
-  targets.mapM fun jobset => do
+  mapParallel targets fun jobset => do
     let latest ← durable.latest (jobset.project, jobset.name)
     -- Listing registrations must not start detail reads against evaluators or workers.
     return ⟨jobset.project, jobset.name, jobset.enabled, latest.map fun r =>

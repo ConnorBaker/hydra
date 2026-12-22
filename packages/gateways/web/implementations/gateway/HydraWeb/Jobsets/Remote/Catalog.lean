@@ -158,12 +158,19 @@ private def call (portfolio : Portfolio) (p n : String) (cmd : Command) (unknown
     | throw (IO.userError s!"[{describeCommand cmd}] kind=correlation_rejected reason={describeCheckFailure cmd answer}")
   return answer
 
+private def mapParallel (items : Array α) (f : α → IO β) : IO (Array β) := do
+  if items.size <= 1 then
+    return ← items.mapM f
+  let tasks ← items.mapM fun item => IO.asTask (prio := .dedicated) (f item)
+  let results ← tasks.mapM fun task => pure task.get
+  results.mapM IO.ofExcept
+
 /-- Combine scheduled jobsets. A scoped request invokes only the selected
 service, once, outside the opener lock. Aggregates require every row.
 The common view has no shared catalog, restart or log capability. -/
 public def Portfolio.service (portfolio : Portfolio) : Service where
-  list := portfolio.lanes.mapM Lane.summary
-  steps := portfolio.lanes.mapM fun lane => do
+  list := mapParallel portfolio.lanes Lane.summary
+  steps := mapParallel portfolio.lanes fun lane => do
     single lane (fun row => (row.project, row.name)) (← (← lane.acquire).steps)
   operations := aggregate portfolio.lanes
   read p n := call portfolio p n (.read p n) none
