@@ -121,11 +121,20 @@ in
     { pkgs, ... }:
     {
       imports = [ common.serverConfig ];
-      services.hydra-dev.extraConfig = ''
-        <gitea_authorization>
-        root=d7f16a3412e01a43a414535b16007c6931d3a9c7
-        </gitea_authorization>
-      '';
+      # A token, so not in `settings`, which the module refuses for secrets.
+      # `mode` makes this a copy only Hydra's users can read rather than a
+      # symlink into the store. The text is still in the store here, which is
+      # fine for a test; a real deployment would put the file there some other
+      # way.
+      environment.etc."hydra/gitea-secrets.json" = {
+        text = builtins.toJSON {
+          gitea_authorization.root = "d7f16a3412e01a43a414535b16007c6931d3a9c7";
+        };
+        mode = "0440";
+        user = "hydra";
+        group = "hydra";
+      };
+      services.hydra-dev.includes = [ "/etc/hydra/gitea-secrets.json" ];
       nixpkgs.config.permittedInsecurePackages = [ "gitea-1.19.4" ];
       services.gitea = {
         enable = true;
@@ -190,6 +199,16 @@ in
         'curl -Lf -s http://localhost:3000/build/1 -H "Accept: application/json" '
         + '|  jq .buildstatus | xargs test 0 -eq'
     )
+
+    # The queue runner roots outputs where hydra-update-gc-roots tidies them.
+    build = json.loads(server.succeed(
+        'curl -Lf -s http://localhost:3000/build/1 -H "Accept: application/json"'
+    ))
+    root = build["buildoutputs"]["out"]["path"].rsplit("/", 1)[-1]
+    # The runner adds the root just after it marks the build finished.
+    server.wait_until_succeeds(f"test -L /nix/var/nix/gcroots/hydra/{root}", timeout=60)
+    server.succeed("systemctl start --wait hydra-update-gc-roots.service")
+    server.succeed(f"test -e /nix/var/nix/gcroots/hydra/{root}")
 
     statuses_cmd = (
         'curl -Lf -s "http://localhost:3001/api/v1/repos/root/repo/statuses/$(cd /tmp/repo && git show | head -n1 | awk "{print \\$2}")" '

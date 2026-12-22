@@ -10,6 +10,7 @@
   releaseVersion,
 
   hydra-perl,
+  hydra-static,
   perl,
   makeWrapper,
 
@@ -20,8 +21,11 @@
 }:
 
 let
-  # Shown in the web app's footer.
+  # Shown in the web app's footer and static asset root.
   webFooter = release: [
+    "--set"
+    "HYDRA_STATIC_ROOT"
+    "${hydra-static}/share/hydra"
     "--set"
     "HYDRA_RELEASE"
     release
@@ -114,6 +118,7 @@ let
 
   hydraScripts = [
     "hydra-backfill-ids"
+    "hydra-config"
     "hydra-create-user"
     "hydra-init"
     "hydra-s3-backup-collect-garbage"

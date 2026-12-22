@@ -16,13 +16,13 @@
   };
 
   inputs.nix = {
-    url = "github:NixOS/nix/2.35-maintenance";
+    url = "github:NixOS/nix/2.36-maintenance";
     # We want to control the deps precisely
     flake = false;
   };
 
   inputs.nix-eval-jobs = {
-    url = "github:NixOS/nix-eval-jobs/v2.35.4";
+    url = "github:NixOS/nix-eval-jobs/v2.36.0";
     # We want to control the deps precisely
     flake = false;
   };
@@ -101,22 +101,27 @@
         packageSetsFor
         ;
 
-      packageSetsForSystem = forEachSystem (system: packageSetsFor nixpkgs.legacyPackages.${system});
+      packageSetsForSystem = forEachSystem (
+        system:
+        packageSetsFor {
+          pkgs = nixpkgs.legacyPackages.${system};
+        }
+      );
 
       packageSetsForCross = forEachLinuxSystem (
         system:
         forEachCrossSystem (
           crossSystem:
-          packageSetsFor (
-            import nixpkgs {
+          packageSetsFor {
+            pkgs = import nixpkgs {
               localSystem = {
                 inherit system;
               };
               crossSystem = {
                 config = crossSystem;
               };
-            }
-          )
+            };
+          }
         )
       );
 
@@ -164,7 +169,7 @@
       overlays.default =
         final: prev:
         let
-          packageSets = packageSetsFor final;
+          packageSets = packageSetsFor { pkgs = final; };
         in
         {
           craneLib = crane.mkLib final;
@@ -173,12 +178,13 @@
           inherit (packageSets) hydraComponents;
           inherit (final.hydraComponents)
             hydra-perl
+            hydra-static
             hydra
             hydra-notify
             hydra-evaluator-helpers
             hydra-tests
             hydra-manual
-            hydra-linters
+            hydra-perl-linters
             hydra-queue-runner
             hydra-builder
             hydra-ad-hoc
@@ -193,7 +199,7 @@
 
         manual = forEachSystem (system: packages.${system}.hydra-manual);
 
-        linters = forEachSystem (system: packages.${system}.hydra-linters);
+        linters = forEachSystem (system: packages.${system}.hydra-perl-linters);
 
         queueRunner = forEachSystem (system: packages.${system}.hydra-queue-runner);
 
@@ -267,6 +273,9 @@
           nar-transfer = packages.${system}.hydra-nar-transfer.tests.integration;
           dbix-up-to-date = pkgs.callPackage ./subprojects/hydra/sql/check-dbix-up-to-date.nix {
             inherit (packages.${system}) hydra;
+          };
+          perlcritic = pkgs.callPackage ./packaging/check-perlcritic.nix {
+            inherit (packages.${system}) hydra-perl-linters;
           };
           formatter = (treefmtEval system).config.build.check self;
           dependency-diagram = pkgs.callPackage ./scripts/check-dependency-diagram.nix {
@@ -1014,12 +1023,13 @@
             inherit (self.packages.${system})
               nix-perl
               hydra-perl
+              hydra-static
               hydra
               hydra-notify
               hydra-evaluator-helpers
               hydra-tests
               hydra-manual
-              hydra-linters
+              hydra-perl-linters
               hydra-queue-runner
               hydra-builder
               hydra-evaluator
@@ -1055,9 +1065,11 @@
             networking.hostName = "hydra";
 
             services.hydra-dev.enable = true;
-            services.hydra-dev.hydraURL = "http://hydra.example.org";
-            services.hydra-dev.notificationSender = "admin@hydra.example.org";
-            services.hydra-dev.useSubstitutes = true;
+            services.hydra-dev.settings = {
+              base_uri = "http://hydra.example.org";
+              notification_sender = "admin@hydra.example.org";
+              use-substitutes = true;
+            };
 
             services.hydra-queue-runner-dev.enable = true;
 

@@ -22,6 +22,7 @@ exe_path = [
 if meson.is_subproject()
   hydra_source_root = meson.global_source_root()
   hydra_home = hydra_source_root / 'subprojects' / 'hydra'
+  hydra_static_root = hydra_source_root / 'subprojects' / 'hydra-static'
   hydra_perl5lib = hydra_home / 'lib'
   exe_path += hydra_home / 'script'
 
@@ -48,6 +49,7 @@ else
   hydra_fetch_input = find_program('hydra-fetch-input')
 
   hydra_home = get_option('hydra_home')
+  hydra_static_root = get_option('hydra_static_root')
   hydra_perl5lib = hydra_home / 'lib'
 
   exe_path += fs.parent(hydra_queue_runner.full_path())
@@ -61,6 +63,7 @@ endif
 testenv = environment(
   {
     'HYDRA_HOME': hydra_home,
+    'HYDRA_STATIC_ROOT': hydra_static_root,
     'PGHOST': '/tmp',
     'PYTHONPATH': '',
 
@@ -84,9 +87,31 @@ foreach p : exe_path
   testenv.prepend('PATH', p)
 endforeach
 
+# Through the shared `scripts/yath-job-count.pl`, which runs as many tests at
+# once as there are cores. As it is outside this subproject, it is given by
+# path rather than `files()`.
+yath_job_count = meson.current_source_dir() / '..' / '..' / 'scripts' / 'yath-job-count.pl'
+yath = find_program('yath')
+
+# Run from this directory, so that `-D` finds `lib`, and test paths given with
+# `--test-args`, which replace the default search, are relative to it.
 test('testsuite',
   perl,
-  args: ['-I', meson.current_source_dir() / 'lib', '-w', files('test.pl')],
+  args: [
+    yath_job_count,
+    yath, '-D', 'test',
+    # Quiet, but verbose about a test that fails.
+    '--qvf',
+    '--event-timeout', '240',
+    # Tests can be flaky in CI due to timing, resource contention, etc.
+    # Individual tests can still override with `# HARNESS-RETRY N`.
+    #
+    # TODO Clean this up. E.g. make hydra more robust, make CI builders bigger
+    # if needed, separate resource issues from real bugs and only retry on the
+    # former.
+    '--retry', '2',
+    '--default-search', './',
+  ],
   env: testenv,
   workdir: meson.current_source_dir(),
   depends: dev_depends,

@@ -371,8 +371,8 @@ sub _history_reply {
 # Compare canonical decimal IDs without rounding large URL parameters or
 # stringifying the original JSON numbers returned to the caller.
 sub compare_ids {
-    my ($a, $b) = @_;
-    return length($a) <=> length($b) || $a cmp $b;
+    my ($left, $right) = @_;
+    return length($left) <=> length($right) || $left cmp $right;
 }
 
 sub _handle {
@@ -869,20 +869,20 @@ sub _scheduled_list {
 # precision through validation, HTML rendering and JSON forwarding.
 sub _valid_route_load {
     my ($row, $id) = @_;
-    return unless _record($row, qw(claimant population domain cutMs sample))
+    return undef unless _record($row, qw(claimant population domain cutMs sample))
         && _uint64_string($row->{claimant}) && $row->{claimant} eq $id
         && _string($row->{population}) && $row->{population} =~ /[^\t\n\r ]/
         && _string($row->{domain}) && $row->{domain} =~ /\A(?:process|ownedProcesses|resourceGroup)\z/
         && (!defined $row->{cutMs} || _decimal_string($row->{cutMs}));
     my $sample = $row->{sample};
-    return unless ref $sample eq 'HASH' && _string($sample->{status});
+    return undef unless ref $sample eq 'HASH' && _string($sample->{status});
     return _record($sample, 'status') if $sample->{status} eq 'unavailable';
-    return unless defined $row->{cutMs};
+    return undef unless defined $row->{cutMs};
     return _record($sample, 'status') if $sample->{status} eq 'rejected';
-    return unless _decimal_string($sample->{lastAtMs})
+    return undef unless _decimal_string($sample->{lastAtMs})
         && compare_ids($sample->{lastAtMs}, $row->{cutMs}) <= 0;
     return _record($sample, qw(status lastAtMs)) if $sample->{status} eq 'stale';
-    return unless $sample->{status} eq 'recent'
+    return undef unless $sample->{status} eq 'recent'
         && _record($sample, qw(status lastAtMs elapsedUsec cpuUsec cpuMilli memory))
         && _decimal_string($sample->{elapsedUsec}) && $sample->{elapsedUsec} ne '0'
         && _decimal_string($sample->{cpuUsec}) && _decimal_string($sample->{cpuMilli});

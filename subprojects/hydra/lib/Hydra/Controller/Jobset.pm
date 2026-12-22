@@ -8,6 +8,8 @@ use Hydra::Helper::Nix;
 use Hydra::Helper::CatalystUtils;
 use Hydra::Helper::JobsetGateway;
 use Hydra::Helper::JobsetComparison qw(compare_runs);
+use Hydra::Helper::RequestParams qw(requestParams Flag Integer matching oneOf positiveInteger record mapOf);
+use Types::Standard qw(Str);
 use Hydra::Config;
 use JSON::MaybeXS ();
 use JSON::PP ();
@@ -77,7 +79,7 @@ sub jobsetChain :Chained('/') :PathPart('jobset') :CaptureArgs(2) {
         $c->detach;
     }
 
-    $c->stash->{params}->{name} //= $jobsetName;
+    $c->stash->{jobsetName} = $jobsetName;
 }
 
 
@@ -154,7 +156,7 @@ sub _historyHandle {
 sub _gatewayCompare {
     my ($self, $c, $query) = @_;
     badRequest($c, 'Choose two runs without a page cursor.')
-        if exists $query->{cursor} || exists $query->{keep};
+        if defined $query->{cursor} || defined $query->{keep};
     my @pair = map { _historyHandle($c, $query->{$_}) } qw(base target);
     badRequest($c, 'Choose two different runs.') if $query->{base} eq $query->{target};
 
@@ -216,19 +218,24 @@ sub gateway_runs :Chained('jobsetChain') :PathPart('runs') :Args(0) {
     my ($self, $c) = @_;
     my $stash = $c->stash;
     my $name = $stash->{gatewayJobsetName};
-    my $query = $c->req->query_parameters;
+    my $query = requestParams($c, {
+        base => Str,
+        target => Str,
+        cursor => Str,
+        keep => Str,
+    }, from => $c->req->query_parameters);
     $self->_gatewayView($c);
-    return $self->_gatewayCompare($c, $query) if exists $query->{base} || exists $query->{target};
+    return $self->_gatewayCompare($c, $query) if defined $query->{base} || defined $query->{target};
 
     my ($cursor, $kept);
-    if (exists $query->{cursor}) {
+    if (defined $query->{cursor}) {
         $cursor = $self->gatewayHistoryCursor($c, $query->{cursor});
-        if (exists $query->{keep}) {
+        if (defined $query->{keep}) {
             $kept = _historyHandle($c, $query->{keep});
             badRequest($c, 'Choose a run from an earlier page.')
                 unless Hydra::Helper::JobsetGateway::compare_ids($kept->{id}, $cursor->{after}) <= 0;
         }
-    } elsif (exists $query->{keep}) {
+    } elsif (defined $query->{keep}) {
         badRequest($c, 'Choose a run before continuing to the next page.');
     }
 
@@ -391,7 +398,7 @@ sub gateway_inputs :Chained('gateway_build_key') :PathPart('inputs') :Args(0) {
     my ($self, $c) = @_;
     my $missing = 'Declared inputs are unavailable for this build.';
     notFound($c, $missing) unless _inputsEnabled();
-    badRequest($c, 'An input link takes no query parameters.') if keys %{$c->req->query_parameters};
+    badRequest($c, 'An input link takes no query parameters.') if length($c->req->uri->query // '');
     my $build = $self->_gatewayBuild($c);
     notFound($c, $missing) unless _hasResult($build);
     my $stash = $c->stash;
@@ -472,7 +479,7 @@ sub _gatewayAttempt {
     my ($self, $c, $selector, $read) = @_;
     my $missing = 'This archived attempt observation is unavailable.';
     notFound($c, $missing) unless _attemptLogsEnabled() && $selector =~ /\A[0-9a-f]{64}\z/;
-    badRequest($c, 'An attempt link takes no query parameters.') if keys %{$c->req->query_parameters};
+    badRequest($c, 'An attempt link takes no query parameters.') if length($c->req->uri->query // '');
     my $step = $self->_gatewayStep($c);
     notFound($c, $missing) unless $step->{kind} eq 'build' && $step->{subject} =~ /\S/;
     my $stash = $c->stash;
@@ -525,7 +532,7 @@ sub gateway_step_log :Chained('gateway_step_number') :PathPart('log') :Args(1) {
 
 sub _gatewayLog {
     my ($self, $c, $step) = @_;
-    badRequest($c, 'A log link takes no query parameters.') if keys %{$c->req->query_parameters};
+    badRequest($c, 'A log link takes no query parameters.') if length($c->req->uri->query // '');
     my $stash = $c->stash;
     my $log = $self->gatewayRequest($c, sub {
         $_[0]->read_build_log(@{$stash->{gatewayJobsetName}}, @{$stash->{gatewayBuildKey}}, $step)
@@ -579,16 +586,24 @@ sub jobset_POST {
         error($c, "This method is unavailable for the jobset.", 405);
     }
 
-    my $body = $c->req->body_parameters;
-    my $query = $c->req->query_parameters;
+    my $body = requestParams($c, {
+        triggerId => Str,
+        restart => Str,
+        restartId => Str,
+    }, from => $c->req->body_parameters);
+    my $query = requestParams($c, {
+        restart => Str,
+        restartId => Str,
+    }, from => $c->req->query_parameters);
+    my $hasQuery = length($c->req->uri->query // '');
     my $triggerId = $body->{triggerId};
     my $parent;
     # Never turn an incomplete restart into an ordinary evaluation.
-    if (exists $body->{restart} || exists $body->{restartId}
-        || exists $query->{restart} || exists $query->{restartId}) {
+    if (defined $body->{restart} || defined $body->{restartId}
+        || defined $query->{restart} || defined $query->{restartId}) {
         $parent = _historyHandle($c, $body->{restart});
         badRequest($c, 'Use the restart form on the jobset or run page.')
-            unless !keys %$query && keys %$body == 2 && defined $body->{restartId}
+            unless !$hasQuery && !defined $triggerId && defined $body->{restartId}
             && Hydra::Helper::JobsetGateway::valid_restart_parent($parent);
         $triggerId = $body->{restartId};
     }
@@ -692,7 +707,11 @@ sub jobs_tab : Chained('jobsetChain') PathPart('jobs-tab') Args(0) {
     my ($self, $c) = @_;
     $c->stash->{template} = 'jobset-jobs-tab.tt';
 
-    $c->stash->{filter} = $c->request->params->{filter} // "";
+    my $p = requestParams($c, {
+        filter => Str,
+        showInactive => Flag,
+    });
+    $c->stash->{filter} = $p->{filter} // "";
     my $filter = "%" . $c->stash->{filter} . "%";
 
     my ($evals, $builds) = searchBuildsAndEvalsForJobset(
@@ -701,7 +720,7 @@ sub jobs_tab : Chained('jobsetChain') PathPart('jobs-tab') Args(0) {
         10000
     );
 
-    if ($c->request->params->{showInactive}) {
+    if ($p->{showInactive}) {
         $c->stash->{showInactive} = 1;
         foreach my $job ($c->stash->{jobset}->jobs->search({ name => { ilike => $filter } })) {
             next if defined $builds->{$job->name};
@@ -749,24 +768,11 @@ sub edit : Chained('jobsetChain') PathPart Args(0) {
     requireProjectOwner($c, $c->stash->{project});
 
     $c->stash->{template} = 'edit-jobset.tt';
-    $c->stash->{edit} = !defined $c->stash->{params}->{cloneJobset};
-    $c->stash->{cloneJobset} = defined $c->stash->{params}->{cloneJobset};
+    my $cloneJobset = requestParams($c, { cloneJobset => Str })->{cloneJobset};
+    $c->stash->{edit} = !defined $cloneJobset;
+    $c->stash->{cloneJobset} = defined $cloneJobset;
     $c->stash->{totalShares} = getTotalShares($c->model('DB')->schema);
     $c->stash->{buildEmailNotification} = buildEmailNotificationEnabled($c->config);
-}
-
-
-sub nixExprPathFromParams {
-    my ($c) = @_;
-
-    # The Nix expression path must be relative and can't contain ".." elements.
-    my $nixExprPath = trim $c->stash->{params}->{"nixexprpath"};
-    error($c, "Invalid Nix expression path ‘$nixExprPath’.") if $nixExprPath !~ /^$relPathRE$/;
-
-    my $nixExprInput = trim $c->stash->{params}->{"nixexprinput"};
-    error($c, "Invalid Nix expression input name ‘$nixExprInput’.") unless $nixExprInput =~ /^[[:alpha:]][\w-]*$/;
-
-    return ($nixExprPath, $nixExprInput);
 }
 
 
@@ -807,36 +813,97 @@ sub knownInputTypes {
 sub updateJobset {
     my ($c, $jobset) = @_;
 
+    # The input types depend on the plugins.
+    my $types = knownInputTypes($c);
+    my $inputType = oneOf([ sort keys %{$c->stash->{inputTypes}} ],
+        sub { "Invalid input type ‘" . ($_ // "") . "’; valid types: $types." });
+
+    # Which of these a jobset needs depends on its type, so they are optional
+    # here, and required again below, according to the type.
+    my %typeSpecific = (
+        # Must be relative, and can't contain ".." elements.
+        nixexprpath => sub { matching($relPathRE, sub { "Invalid Nix expression path ‘$_’." }, @_) },
+        nixexprinput => sub { matching(qr/[[:alpha:]][\w-]*/, sub { "Invalid Nix expression input name ‘$_’." }, @_) },
+        flake => sub { matching(qr/[a-zA-Z].*/s, sub { "Invalid flake URI ‘$_’." }, @_) },
+    );
+
+    my $p = requestParams($c, {
+        name => matching($jobsetNameRE, sub { "Invalid jobset identifier ‘$_’." }),
+        description => Str,
+        type => oneOf([0, 1], "Invalid jobset type."),
+        nixexprpath => $typeSpecific{nixexprpath}->(),
+        nixexprinput => $typeSpecific{nixexprinput}->(),
+        flake => $typeSpecific{flake}->(),
+        enabled => oneOf([0, 1, 2, 3], sub { "Invalid jobset state ‘$_’." }),
+        schedulingshares => positiveInteger("The number of scheduling shares must be positive."),
+        checkinterval => Integer,
+        keepnr => Integer,
+        enable_dynamic_run_command => Flag,
+        enableemail => Flag,
+        emailoverride => Str,
+        visible => Flag,
+        inputs => mapOf(
+            matching(qr/[[:alpha:]][\w-]*/, sub { "Invalid input name ‘$_’." }),
+            record(
+                required => {
+                    type => $inputType,
+                },
+                optional => {
+                    value => Str,
+                    emailresponsible => Flag,
+                },
+            ),
+        ),
+    }, defaults => {
+        name => $c->stash->{jobsetName},
+        type => 0,
+        enabled => 0,
+        schedulingshares => 1,
+        checkinterval => 0,
+        keepnr => 0,
+    }, ignore => [
+        # Read-only, in what a GET returns.
+        "project",
+        "errormsg",
+        "errortime",
+        "fetcherrormsg",
+        "lastcheckedtime",
+        "starttime",
+        "triggertime",
+    ]);
+
     my $oldName = $jobset->name;
-    my $jobsetName = $c->stash->{params}->{name};
-    error($c, "Invalid jobset identifier ‘$jobsetName’.") if $jobsetName !~ /^$jobsetNameRE$/;
+    my $jobsetName = $p->{name};
 
     error($c, "Cannot rename jobset to ‘$jobsetName’ since that identifier is already taken.")
         if $jobsetName ne $oldName && defined $c->stash->{project}->jobsets->find({ name => $jobsetName });
 
-    my $type = int($c->stash->{params}->{"type"} // 0);
+    my $type = $p->{type};
 
-    my ($nixExprPath, $nixExprInput);
-    my $flake;
+    # By the type of jobset, the columns it sets, from its fields checked
+    # again, now as required.
+    my %typeColumns = (
+        # A Nix expression.
+        0 => sub {
+            my $q = requestParams($c, {
+                nixexprpath => $typeSpecific{nixexprpath}->(required => 1),
+                nixexprinput => $typeSpecific{nixexprinput}->(required => 1),
+            }, from => $p, quiet => 1);
+            return (nixexprpath => $q->{nixexprpath}, nixexprinput => $q->{nixexprinput});
+        },
+        # A flake.
+        1 => sub {
+            my $q = requestParams($c, {
+                flake => $typeSpecific{flake}->(required => 1),
+            }, from => $p, quiet => 1);
+            return (flake => $q->{flake});
+        },
+    );
 
-    if ($type == 0) {
-        ($nixExprPath, $nixExprInput) = nixExprPathFromParams $c;
-    } elsif ($type == 1) {
-        $flake = trim($c->stash->{params}->{"flake"});
-        error($c, "Invalid flake URI ‘$flake’.") if $flake !~ /^[a-zA-Z]/;
-    } else {
-        error($c, "Invalid jobset type.");
-    }
+    my $enabled = $p->{enabled};
+    my $checkinterval = $p->{checkinterval};
 
-    my $enabled = int($c->stash->{params}->{enabled});
-    die if $enabled < 0 || $enabled > 3;
-
-    my $shares = int($c->stash->{params}->{schedulingshares} // 1);
-    error($c, "The number of scheduling shares must be positive.") if $shares <= 0;
-
-    my $checkinterval = int(trim($c->stash->{params}->{checkinterval}));
-
-    my $enable_dynamic_run_command = $c->stash->{params}->{enable_dynamic_run_command} ? 1 : 0;
+    my $enable_dynamic_run_command = $p->{enable_dynamic_run_command};
     if ($enable_dynamic_run_command
         && !($c->config->{dynamicruncommand}->{enable}
             && $jobset->project->enable_dynamic_run_command))
@@ -846,20 +913,22 @@ sub updateJobset {
 
     $jobset->update(
         { name => $jobsetName
-        , description => trim($c->stash->{params}->{"description"})
-        , nixexprpath => $nixExprPath
-        , nixexprinput => $nixExprInput
+        , description => trim($p->{description})
         , enabled => $enabled
-        , enableemail => $c->stash->{params}->{enableemail} ? 1 : 0
+        , enableemail => $p->{enableemail}
         , enable_dynamic_run_command => $enable_dynamic_run_command
-        , emailoverride => trim($c->stash->{params}->{emailoverride}) || ""
-        , hidden => $c->stash->{params}->{visible} ? 0 : 1
-        , keepnr => int(trim($c->stash->{params}->{keepnr} // "0"))
+        , emailoverride => trim($p->{emailoverride}) || ""
+        , hidden => $p->{visible} ? 0 : 1
+        , keepnr => $p->{keepnr}
         , checkinterval => $checkinterval
         , triggertime => ($enabled && $checkinterval > 0) ? $jobset->triggertime // time() : undef
-        , schedulingshares => $shares
+        , schedulingshares => $p->{schedulingshares}
         , type => $type
-        , flake => $flake
+        # Clear the columns of every type, then set this type's.
+        , nixexprpath => undef
+        , nixexprinput => undef
+        , flake => undef
+        , $typeColumns{$type}->()
         });
 
     $jobset->project->jobsetrenames->search({ from_ => $jobsetName })->delete;
@@ -870,15 +939,11 @@ sub updateJobset {
     $jobset->jobsetinputs->delete;
 
     if ($type == 0) {
-        foreach my $name (keys %{$c->stash->{params}->{inputs}}) {
-            my $inputData = $c->stash->{params}->{inputs}->{$name};
+        foreach my $name (keys %{$p->{inputs} // {}}) {
+            my $inputData = $p->{inputs}->{$name};
             my $type = $inputData->{type};
             my $value = $inputData->{value};
-            my $emailresponsible = $inputData->{emailresponsible} ? 1 : 0;
-            my $types = knownInputTypes($c);
-
-            badRequest($c, "Invalid input name ‘$name’.") unless $name =~ /^[[:alpha:]][\w-]*$/;
-            badRequest($c, "Invalid input type ‘$type’; valid types: $types.") unless defined $c->stash->{inputTypes}->{$type};
+            my $emailresponsible = $inputData->{emailresponsible} // 0;
 
             my $input = $jobset->jobsetinputs->create(
                 { name => $name,
@@ -911,7 +976,7 @@ sub evals_GET {
 
     $c->stash->{template} = 'evals.tt';
 
-    my $page = int($c->req->param('page') || "1") || 1;
+    my $page = int(requestParams($c, { page => Str })->{page} || "1") || 1;
 
     my $resultsPerPage = 20;
 
@@ -946,7 +1011,13 @@ sub errors_GET {
 
     $c->stash->{template} = 'eval-error.tt';
 
-    my $jobsetName = $c->stash->{params}->{name};
+    my $jobsetName = $c->stash->{jobsetName};
+    # Another jobset's name, as `?name=`, shows that jobset's errors instead.
+    my $otherName = requestParams($c, { name => Str })->{name};
+    if (defined $otherName && $otherName ne $jobsetName) {
+        $c->log->warn("Deprecated: ?name= on " . $c->req->path . "; use the other jobset's own errors page instead.");
+        $jobsetName = $otherName;
+    }
     $c->stash->{jobset} = $c->stash->{project}->jobsets->find(
         { name => $jobsetName },
         { '+columns' => { 'errormsg' => 'errormsg' } }

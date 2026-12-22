@@ -6,6 +6,8 @@ use warnings;
 use base 'Hydra::Base::Controller::ListBuilds';
 use Hydra::Helper::Nix;
 use Hydra::Helper::CatalystUtils;
+use Hydra::Helper::RequestParams qw(requestParams);
+use Types::Standard qw(Str);
 use JSON::MaybeXS;
 use Net::Prometheus;
 use Hydra::Helper::JobsetGateway;
@@ -141,9 +143,9 @@ sub _gatewayOverview {
     my $name = $stash->{gatewayJobsetName};
     my $segments = $stash->{gatewayJobSegments};
     my $jobsets = $c->controller('Jobset');
-    my $query = $c->req->query_parameters;
+    my $query = requestParams($c, { cursor => Str }, from => $c->req->query_parameters);
     my $cursor;
-    $cursor = $jobsets->gatewayHistoryCursor($c, $query->{cursor}) if exists $query->{cursor};
+    $cursor = $jobsets->gatewayHistoryCursor($c, $query->{cursor}) if defined $query->{cursor};
     my $page = $jobsets->gatewayRequest($c, sub { $_[0]->read_job_page(@$name, $segments, $cursor) });
     notFound($c, "This jobset doesn't exist.") unless defined $page;
     notFound($c, 'This history page has expired. Reopen the job from the jobset.')
@@ -302,7 +304,7 @@ sub star : Chained('job') PathPart('star') Args(0) {
         , jobset => $c->stash->{jobset}->name
         , job => $c->stash->{job}
         };
-    if ($c->request->params->{star} eq "1") {
+    if ((requestParams($c, { star => Str }, from => $c->request->params)->{star} // "") eq "1") {
         $c->user->starredjobs->update_or_create($args);
     } else {
         $c->user->starredjobs->find($args)->delete;

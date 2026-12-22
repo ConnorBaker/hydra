@@ -7,11 +7,10 @@ use Moose;
 use Hydra::Plugin;
 use Hydra::Helper::JobsetGateway ();
 use Hydra::Model::DB;
-use Hydra::Config qw(getLDAPConfigAmbient signinMethods);
+use Hydra::Config qw(getHydraConfig getLDAPConfigAmbient);
 use Hydra::Helper::OIDC qw(resolveOIDCConfig);
-use Catalyst::Runtime 5.70;
-use Catalyst qw/ConfigLoader
-                Static::Simple
+use Catalyst::Runtime '5.70';
+use Catalyst qw/Static::Simple
                 StackTrace
                 Authentication
                 Authorization::Roles
@@ -50,15 +49,16 @@ __PACKAGE__->config(
         },
         ldap => getLDAPConfigAmbient()->{'config'}
     },
-    'Plugin::ConfigLoader' => {
-        driver => {
-            'General' => \%Hydra::Config::configGeneralOpts
-        }
-    },
     'Plugin::PrometheusTiny' => {
         include_action_labels => 1,
     },
+    # The static files are their own package, `hydra-static`, rather than
+    # under `HYDRA_HOME`. `HYDRA_STATIC_ROOT` is the directory holding
+    # `static/`, as `/static` is served out of it.
     'Plugin::Static::Simple' => {
+        include_path => [
+            $ENV{HYDRA_STATIC_ROOT} // die "HYDRA_STATIC_ROOT is not set\n"
+        ],
         send_etag => 1,
         expires => 3600
     },
@@ -97,6 +97,9 @@ __PACKAGE__->config(
     },
 );
 
+# Load settings through `Hydra::Config`, as every other Hydra program does.
+__PACKAGE__->config(getHydraConfig());
+
 __PACKAGE__->apply_request_class_roles(qw/Catalyst::TraitFor::Request::ProxyBase/);
 
 my $plugins;
@@ -122,15 +125,6 @@ after setup_finalize => sub {
 after setup_finalize => sub {
     my $class = shift;
     $plugins = [Hydra::Plugin->instantiate(db => $class->model('DB'), config => $class->config)];
-};
-
-after setup_finalize => sub {
-    my $class = shift;
-    my $config = $class->config;
-    warn "hydra.conf sets `local_auth_enabled = 0', and no LDAP server, GitHub\n"
-        . "application or OIDC provider is configured, so there is no way to sign\n"
-        . "in. A private Hydra will be unreachable.\n"
-        unless @{signinMethods($config, "")};
 };
 
 __PACKAGE__->setup();

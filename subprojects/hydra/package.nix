@@ -15,7 +15,6 @@
   ninja,
   nukeReferences,
 
-  unzip,
   perl,
 }:
 
@@ -50,6 +49,8 @@ let
     CatalystViewTT
     CatalystXRoleApplicator
     CatalystXScriptServerStarman
+    ConfigAny
+    ConfigGeneral
     CryptJWT
     CryptPassphrase
     CryptPassphraseArgon2
@@ -150,7 +151,6 @@ stdenv.mkDerivation (finalAttrs: {
     ninja
     nukeReferences
     perl
-    unzip
   ]
   ++ lib.optionals (!serverOnly) perlDeps;
 
@@ -167,7 +167,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   dontStrip = true;
 
-  meta.description = "Hydra's Perl code and web assets, unwrapped, on ${stdenv.system}";
+  meta.description = "Hydra's Perl code and templates, unwrapped, on ${stdenv.system}";
   passthru = {
     inherit perlDeps gatewayExcluded;
     gatewayPerlDeps = lib.subtractLists gatewayExcluded perlDeps;

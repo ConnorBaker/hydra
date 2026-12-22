@@ -5,14 +5,20 @@ use warnings;
 use feature qw(fc unicode_strings);
 use Hydra::Helper::CatalystUtils;
 
+use Hydra::Helper::RequestParams qw(requestParams);
+use Types::Standard qw(Str);
+
 sub search {
     my ($c) = @_;
-    my $params = $c->req->query_parameters;
+    my $params = requestParams($c, {
+        query => Str,
+        page => Str,
+    }, from => $c->req->query_parameters);
     my $query = $params->{query};
-    badRequest($c, 'Enter a single search term.') if ref $query || !length(trim($query));
+    badRequest($c, 'Enter a single search term.') if !defined $query || !length(trim($query));
     $query = trim($query);
     my $page = $params->{page} // 1;
-    badRequest($c, 'Invalid search page.') unless !ref $page && $page =~ /\A[1-9][0-9]{0,8}\z/;
+    badRequest($c, 'Invalid search page.') unless $page =~ /\A[1-9][0-9]{0,8}\z/;
     my $term = fc $query;
     my $matches = sub { defined $_[0] && index(fc($_[0]), $term) >= 0 };
 

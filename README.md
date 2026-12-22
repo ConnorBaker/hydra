@@ -17,6 +17,19 @@ From the [Lean shell](./AGENTS.md), run `python3 -m http.server --bind 127.0.0.1
 
 ## Goals
 
+```nix
+{
+  services.hydra = {
+    enable = true;
+    settings = {
+      base_uri = "http://localhost:3000";
+      notification_sender = "hydra@localhost";
+      use-substitutes = true;
+    };
+  };
+}
+```
+
 - Compare evaluators on identical inputs and start eligible builds from early reports.
 - Change placement, storage or delivery while preserving the caller's contract. Use the same contracts to guide changes in upstream Rust.
 - Support local SQLite deployments on NixOS and other Nix platforms, and replicas that can recover work without a designated head node. Include a self-hosted HA deployment using NixOS services on bare metal.
@@ -100,6 +113,50 @@ The [Helm guide](./deploy/helm/hydra/README.md#example-setups) pairs each setup 
 
 See [AGENTS.md](./AGENTS.md) for the pinned Lean environment and checks. Individual library targets live under `packages/` and are checked together via [LeanImports.lean](./packaging/LeanImports.lean).
 The [upstream Hydra manual](https://nixos.org/hydra/manual/) and [JSON API schema](./hydra-api.yaml) describe the original implementation.
+
+Then, you can run the Perl tests and perlcritic together with:
+
+```
+$ nix develop
+$ meson test -C build
+```
+
+You can run a single Perl test, given relative to `subprojects/hydra-tests`, with:
+
+```
+$ nix develop
+$ cd build
+$ meson test --test-args=Hydra/Event.t hydra-tests:testsuite
+```
+
+And run just perlcritic with:
+
+```
+$ nix develop
+$ cd build
+$ meson test run-perl-linters:perlcritic
+```
+
+And run the Rust tests with:
+
+```
+$ nix develop
+$ cargo test
+```
+
+### JSON API
+
+You can also interface with Hydra through a JSON API.
+The API is defined in [hydra-api.yaml](./hydra-api.yaml) and you can test and explore via the [swagger editor](https://editor.swagger.io/?url=https://raw.githubusercontent.com/NixOS/hydra/master/hydra-api.yaml)
+
+## Additional Resources
+
+- [Hydra User's Guide](https://nixos.org/hydra/manual/)
+- [Hydra on the NixOS Wiki](https://wiki.nixos.org/wiki/Hydra)
+- [hydra-cli](https://github.com/nlewo/hydra-cli)
+- [Peter Simons - Hydra: Setting up your own build farm (NixOS)](https://www.youtube.com/watch?v=RXV0Y5Bn-QQ)
+
+## License
 
 Hydra is licensed under [GPL-3.0](./COPYING).
 Icons are provided by [EmojiOne](http://emojione.com).

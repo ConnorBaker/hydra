@@ -2,12 +2,13 @@
   pkgs,
   nix-perl,
   hydra-perl,
+  hydra-static,
   hydra,
   hydra-notify,
   hydra-evaluator-helpers,
   hydra-tests,
   hydra-manual,
-  hydra-linters,
+  hydra-perl-linters,
   hydra-queue-runner,
   hydra-builder,
   hydra-ad-hoc,
@@ -61,12 +62,13 @@ let
   components = [
     nix-perl
     hydra-perl
+    hydra-static
     hydra
     hydra-notify
     hydra-evaluator-helpers
     hydra-tests
     hydra-manual
-    hydra-linters
+    hydra-perl-linters
     hydra-queue-runner
     hydra-builder
     hydra-ad-hoc

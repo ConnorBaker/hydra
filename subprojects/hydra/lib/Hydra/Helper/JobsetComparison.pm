@@ -48,14 +48,14 @@ sub compare_runs {
     for my $selection (@{$base->{selections}}, @{$target->{selections}}) {
         my $key = _key($selection);
         next if $seen{$key}++;
-        my $a = $left->{$key} // { state => 'not_selected' };
-        my $b = $right->{$key} // { state => 'not_selected' };
-        my $row = { selection => $selection, base => $a, target => $b };
-        if ($a->{state} eq 'reported' && $b->{state} eq 'reported') {
-            $row->{statusComparison} = $a->{status} eq $b->{status} ? 'same' : 'changed';
-            if (length $a->{derivationPath} && length $b->{derivationPath}) {
+        my $baseEntry = $left->{$key} // { state => 'not_selected' };
+        my $targetEntry = $right->{$key} // { state => 'not_selected' };
+        my $row = { selection => $selection, base => $baseEntry, target => $targetEntry };
+        if ($baseEntry->{state} eq 'reported' && $targetEntry->{state} eq 'reported') {
+            $row->{statusComparison} = $baseEntry->{status} eq $targetEntry->{status} ? 'same' : 'changed';
+            if (length $baseEntry->{derivationPath} && length $targetEntry->{derivationPath}) {
                 $row->{derivationComparison} =
-                    $a->{derivationPath} eq $b->{derivationPath} ? 'same' : 'changed';
+                    $baseEntry->{derivationPath} eq $targetEntry->{derivationPath} ? 'same' : 'changed';
             }
         }
         push @rows, $row;

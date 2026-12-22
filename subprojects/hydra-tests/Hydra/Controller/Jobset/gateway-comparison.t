@@ -37,7 +37,7 @@ local *Hydra::Helper::JobsetGateway::_request = sub {
     } else {
         return HTTP::Response->new(404, '', [], '{"code":"unknown_run"}')
             if $missing || $path !~ m{\A/(?:10/0|10/1|20/2|70/37)\z};
-        my (undef, $epoch, $id) = split '/', $path;
+        my (undef, $epoch, $id) = split m{/}, $path;
         $reply->{epoch} = $epoch;
         $reply->{selections} = [$selection];
         $reply->{run} = {

@@ -23,7 +23,8 @@ use LWP::UserAgent;
 use List::Util qw[min max];
 use List::SomeUtils qw{any};
 use Net::Prometheus;
-use Types::Standard qw/StrMatch/;
+use Types::Standard qw/StrMatch Str/;
+use Hydra::Helper::RequestParams qw(requestParams);
 use WWW::Form::UrlEncoded::PP qw();
 
 use constant NARINFO_REGEX => qr{^([a-z0-9]{32})\.narinfo$};
@@ -66,24 +67,6 @@ sub noLoginNeeded {
 }
 
 
-# The request parameters that may hold objects, and how deeply nested, and
-# the ones that may be lists, for checkRequestParams in `begin`. Everything
-# else must be a plain value.
-my %nestedParams = (
-    declarative => 1,  # PUT /project/<name>: { file, type, value }
-    inputs => 2,       # PUT /jobset/<project>/<name>: { <input> => { type, value, ... } }
-);
-my %listParams = (
-    roles => 1,        # PUT /user/<name>: one checkbox per role
-);
-# A JSON body may also hold the lists that GET returns, so that a client can
-# send back what it read. No handler reads these.
-my %bodyListParams = (
-    %listParams,
-    jobsets => 1,      # GET /project/<name>
-    userroles => 1,    # GET /current-user
-);
-
 sub checkPostOrigin {
     my ($c) = @_;
     return unless $c->req->method eq 'POST';
@@ -102,13 +85,13 @@ sub _gatewayBookmark {
     my $action = $c->action->reverse;
     my %views = (queue => 'queue', evals => 'evals', all => 'builds',
                  'project/all' => 'builds', 'jobset/all' => 'builds');
-    return unless exists $views{$action} || $action eq 'jobset/evals' || $action eq 'queue_summary';
-    return unless $req->method eq 'GET' || $req->method eq 'HEAD';
-    return if @{$req->arguments} || keys %{$req->query_parameters};
+    return undef unless exists $views{$action} || $action eq 'jobset/evals' || $action eq 'queue_summary';
+    return undef unless $req->method eq 'GET' || $req->method eq 'HEAD';
+    return undef if @{$req->arguments} || length($req->uri->query // '');
     my $format = HTTP::Negotiate::choose([
         ['html', 1, 'text/html'], ['json', 1, 'application/json'], ['json', 1, 'text/x-json'],
     ], $req->headers);
-    return unless defined $format && $format eq 'html';
+    return undef unless defined $format && $format eq 'html';
     return 1 if $action eq 'queue_summary';
 
     my @names = @{$req->captures};
@@ -124,8 +107,6 @@ sub _gatewayBookmark {
     $c->response->redirect($uri);
     $c->detach;
 }
-
-
 sub begin :Private {
     my ($self, $c, @args) = @_;
 
@@ -220,20 +201,8 @@ sub begin :Private {
     # XSRF protection: require POST requests to have the same origin.
     checkPostOrigin($c) unless $isWebhook;
 
+    # Handlers read the result through `requestParams`, which checks it.
     $c->forward('deserialize');
-
-    my $data = $isWebhook ? undef : $c->request->data;
-    badRequest($c, "The request body must be a JSON object.") if defined $data && ref $data ne 'HASH';
-    my $fromBody = $data && %$data;
-    $c->stash->{params} = $fromBody ? $data : $c->request->params;
-
-    # Refuse anything but plain values before a handler can pass them to a
-    # query or to trim(), except where the tables above allow more. Handlers
-    # also read $c->request->params directly, so when a JSON body took its
-    # place in the stash, the query string and form fields are checked too.
-    my $err = checkRequestParams($c->stash->{params}, \%nestedParams, $fromBody ? \%bodyListParams : \%listParams);
-    $err //= checkRequestParams($c->request->params, \%nestedParams, \%listParams) if $fromBody;
-    badRequest($c, $err) if defined $err;
 
     # Set the Vary header to "Accept" to ensure that browsers don't
     # mix up HTML and JSON responses.
@@ -326,7 +295,7 @@ sub _gatewayCatalog {
         badRequest($c, 'Invalid run history scope.')
             if defined $name && !Hydra::Helper::JobsetGateway::valid_route_name($name);
     }
-    my $before = $c->req->query_parameters->{before};
+    my $before = requestParams($c, { before => Str }, from => $c->req->query_parameters)->{before};
     my $cursor;
     if (defined $before) {
         badRequest($c, 'Invalid run history cursor.') unless !ref $before && $before =~ /\A([0-9]+)-([0-9]+)\z/;
@@ -396,19 +365,26 @@ sub _gatewayCatalog {
 
 sub _gatewayStatus {
     my ($self, $c) = @_;
-    my $query = $c->req->query_parameters;
+    my $query = requestParams($c, {
+        view => Str,
+        project => Str,
+        jobset => Str,
+        history => Str,
+        before => Str,
+        state => Str,
+    }, from => $c->req->query_parameters);
     my $view = $query->{view} // 'all';
     my %titles = (all => 'Jobset status', queue => 'Queue', running => 'Running builds',
                   evals => 'Latest evaluations', builds => 'Latest builds');
-    badRequest($c, 'Unknown status view.') unless !ref $view && exists $titles{$view};
+    badRequest($c, 'Unknown status view.') unless exists $titles{$view};
     my ($project, $jobset) = @$query{qw(project jobset)};
     badRequest($c, 'Choose a project before filtering builds by jobset.')
-        if ref $project || ref $jobset || (defined $jobset && !defined $project)
+        if (defined $jobset && !defined $project)
             || (defined $project && $view ne 'builds');
 
     my $history = $query->{history};
     badRequest($c, 'Invalid run history request.')
-        if (defined $history && (ref $history || $history ne '1')) || (!$history && exists $query->{before});
+        if (defined $history && $history ne '1') || (!$history && defined $query->{before});
     my @states = qw(running pending failed cancelled unconfirmed succeeded);
     push @states, qw(unavailable idle) if !$history && $view eq 'all';
     push @states, qw(unavailable) if $history;
@@ -897,7 +873,7 @@ sub evals :Local Args(0) {
 
     $c->stash->{template} = 'evals.tt';
 
-    my $page = int($c->req->param('page') || "1") || 1;
+    my $page = int(requestParams($c, { page => Str }, from => $c->req->params)->{page} || "1") || 1;
 
     my $resultsPerPage = 20;
 
@@ -925,7 +901,7 @@ sub steps :Local Args(0) {
 
     $c->stash->{template} = 'steps.tt';
 
-    my $page = int($c->req->param('page') || "1") || 1;
+    my $page = int(requestParams($c, { page => Str }, from => $c->req->params)->{page} || "1") || 1;
 
     my $resultsPerPage = 20;
 
@@ -954,13 +930,17 @@ sub search :Local Args(0) {
     return Hydra::Helper::JobsetSearch::search($c) if $c->stash->{jobsetGatewayOnly};
     $c->stash->{template} = 'search.tt';
 
-    my $query = trim $c->request->params->{"query"};
+    my $p = requestParams($c, {
+        query => Str,
+        limit => Str,
+    }, from => $c->request->params);
+    my $query = trim $p->{query};
 
     error($c, "Query is empty.") if $query eq "";
     error($c, "Invalid character in query.")
         unless $query =~ /^[a-zA-Z0-9_\-\/.]+$/;
 
-    my $limit = int(trim ($c->request->params->{"limit"} || "10"));
+    my $limit = int(trim ($p->{limit} || "10"));
     $c->stash->{limit} = min(50, max(1, $limit));
 
     $c->model('DB')->schema->txn_do(sub {
@@ -1028,7 +1008,7 @@ sub log :Local :Args(1) {
     # store directory involved either way.
     $drvPath = eval { Nix::StorePath->new($drvPath) } // notFound($c, "Not a valid store path.");
 
-    my $tail = $c->request->params->{"tail"};
+    my $tail = requestParams($c, { tail => Str }, from => $c->request->params)->{tail};
 
     die if defined $tail && $tail !~ /^[0-9]+$/;
 
@@ -1052,7 +1032,7 @@ sub log :Local :Args(1) {
 sub runcommandlog :Local :Args(1) {
     my ($self, $c, $uuid) = @_;
 
-    my $tail = $c->request->params->{"tail"};
+    my $tail = requestParams($c, { tail => Str }, from => $c->request->params)->{tail};
 
     die if defined $tail && $tail !~ /^[0-9]+$/;
 

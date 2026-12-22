@@ -4,6 +4,7 @@
   version,
 
   hydra-perl,
+  hydra-static,
   hydra,
   hydra-notify,
   hydra-evaluator-helpers,
@@ -102,6 +103,7 @@ stdenv.mkDerivation (finalAttrs: {
     root = ../..;
     fileset = lib.fileset.unions [
       ../../subprojects/hydra-tests
+      ../../scripts/yath-job-count.pl
       ../../version.txt
     ];
   };
@@ -175,6 +177,7 @@ stdenv.mkDerivation (finalAttrs: {
   mesonBuildType = "release";
   mesonFlags = [
     "-Dhydra_home=${hydra-perl}/libexec/hydra"
+    "-Dhydra_static_root=${hydra-static}/share/hydra"
   ];
 
   doCheck = true;
