@@ -24,6 +24,6 @@ generic capture operation commits each report and handles uncertain writes. -/
 public def capture {Source : Type} (store : Store Source ByteArray ByteArray) (attempt : Attempt)
     (source : Source) (executable : String) (args : Array String) (controlled : Option IetsContext.Launch := none) :
     BaseIO (Except Capture.Error (Capture.Result (Except Iets.RunError Unit))) :=
-  Capture.runBatched store attempt source (Iets.backend executable args (controlled := controlled)) encodeReport observeTerminal
+  Capture.run store attempt source (Iets.backend executable args (controlled := controlled)) encodeReport observeTerminal
 
 end Hydra.Evaluator.IetsJournal

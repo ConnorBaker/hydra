@@ -38,6 +38,6 @@ public def capture {geometry : Geometry} (store : Store ByteArray ByteArray Byte
     append := fun attempt ordinal bytes => do
       discard (IO.ofExcept (decode invocation bytes))
       store.append attempt ordinal bytes }
-  Capture.runStreamBatched checked invocation.producer.attempt invocation.producer.binding run id IetsJournal.observeTerminal
+  Capture.runStream checked invocation.producer.attempt invocation.producer.binding run id IetsJournal.observeTerminal
 
 end Hydra.Evaluator.IetsInventoryJournal

@@ -153,7 +153,7 @@ public def Service.start (service : Service) (request : Request)
           | some executable => NixEvalJobs.backend executable arguments
           | none => Iets.backend service.executable arguments (controlled := controlled)
         let encoder := if deterministic then IetsJournal.encodeDeterministicReport else IetsJournal.encodeReport
-        Capture.runBatched journal request.attempt binding { backend with run := fun emit => do
+        Capture.run journal request.attempt binding { backend with run := fun emit => do
           if let some stage := prepare then
             try stage catch cause => return .error (.prelaunchRejected cause)
           backend.run emit } encoder IetsJournal.observeTerminal
