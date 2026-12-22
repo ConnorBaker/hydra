@@ -311,7 +311,7 @@ private theorem count {α : Type} (xss : List (List α)) :
   | cons _ _ ih => simp [List.sections, List.length_flatMap, List.map_const', ih, Nat.mul_comm]
 
 /-- The preflight product is exactly the number of assignments that would be enumerated. -/
-public theorem plans_length (s : Snapshot) (work : List String) :
+private theorem plans_length (s : Snapshot) (work : List String) :
     (plans s work).length = assignments s work := by
   unfold plans assignments; rw [List.length_map, count]
 

@@ -228,7 +228,7 @@ private theorem scan_first (a : Allocation) (scope : Scope) (log : List Input) :
   induction log using List.reverseRecOn with
   | nil => rfl
   | append_singleton _ _ ih => simp only [scan, recover, List.foldl_append, List.foldl_cons, List.foldl_nil] at ih ⊢; rw [ih]
-public theorem rows_append (a : Allocation) (log : List Input) (cmd : Input) (scope : Scope) :
+private theorem rows_append (a : Allocation) (log : List Input) (cmd : Input) (scope : Scope) :
     rows a (log ++ [cmd]) scope = if cmd.call.address.1 = scope then
       record (rows a log scope) cmd.call.address.2 (register a (recover a log) cmd).1 else rows a log scope := by
   rw [← scan_first a scope log]; simp [rows, scan]

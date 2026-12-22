@@ -232,7 +232,7 @@ public inductive CheckpointWrite (journal : SQLite.Journal) (grant : RecordedGra
 
 /-- The real poll validates absolute ordinals and retains an early
 marker even if a later raw page omits it. -/
-public theorem poll_continuity {pos : SQLite.Position}
+private theorem poll_continuity {pos : SQLite.Position}
     (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
         pos.next pos.terminal limit s = .ok (.ok page) t) :
     page.reports.toList.map (·.ordinal) = List.range' pos.next page.reports.size ∧
@@ -487,7 +487,7 @@ competing successor. The Bool describes the physical transaction. -/
 /-- From an unfinished frontier an active real poll cannot produce an
 indistinguishable successor. With an early marker and unread positions,
 the reader must supply at least one report. -/
-public theorem advanced_frontier {limit : Nat}
+private theorem advanced_frontier {limit : Nat}
     (polled : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal limit s = .ok (.ok page) t)
     (unfinished : ∀ m, before.terminal = some m → before.next < m.reportCount)
@@ -810,7 +810,7 @@ public theorem Registered.origins (phase : Registered registry limits rules gran
 An authenticated prefix must cover this raw response under the original
 grant and producer. Prior answers must account for relevant names in that
 prefix. No checkpoint has to acknowledge this page. -/
-public theorem ReceiptOrigin.at_poll {intent : SelectedIntent} {prefixRows : List Row}
+private theorem ReceiptOrigin.at_poll {intent : SelectedIntent} {prefixRows : List Row}
     (origin : ReceiptOrigin limits rules grant work (names : List (List String)) page.reports.toList intent)
     (polled : Remote.pollFresh (admittedReader journal grant work pos endpoint.reader) work.attempt work.source
       pos.next pos.terminal limit s = .ok (.ok page) t) (frontier : prefixRows.length = pos.next)

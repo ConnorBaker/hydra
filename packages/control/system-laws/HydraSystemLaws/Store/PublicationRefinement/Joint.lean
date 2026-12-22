@@ -167,7 +167,7 @@ public def SelectedBindings (registry : Retention.Registry) (handles : Array Ret
     .ok (some (roots, attachments, table)) t
 
 /-- The same registry lock encloses the capture and synchronous consumer. -/
-public theorem selected_observation {act : Receipt → Array (Option String) → IO α} {answer : α}
+private theorem selected_observation {act : Receipt → Array (Option String) → IO α} {answer : α}
     (observed : registry.withSelectedObservation handles tag act s = .ok (some answer) t) :
     handles.isEmpty = false ∧
       ∃ lock opened held before received used expected receipt attachments,
@@ -195,7 +195,7 @@ public theorem selected_capture
 
 /-- A row of the retained table has a live counterpart with the same exact
 artifact and reference set. Order and repeated references may differ. -/
-public theorem live_row {table live : Table} (same : sameObservation table live = true)
+private theorem live_row {table live : Table} (same : sameObservation table live = true)
     {path : String} {row : Metadata} (found : table[path]? = some row) :
     ∃ current, live[path]? = some current ∧ current.artifact path = row.artifact path ∧
       ∀ address, address ∈ current.references ↔ address ∈ row.references := by
@@ -519,7 +519,7 @@ public theorem Present.transfer (present : Present receipt view) :
 /-- With the recorded graph present, acceptance of the exact closure
 is sufficient for an address-total transfer in the actual receiving view.
 An unresolved reference cannot disappear by dropping unsuccessful lookups. -/
-public theorem Present.transfer_iff (present : Present receipt view) :
+private theorem Present.transfer_iff (present : Present receipt view) :
     Transfer (recordedView receipt.table) view {a | a ∈ receipt.roots} ↔
       required receipt ⊆ view.accepted :=
   ⟨fun t => t.exact.2.2, fun accepted =>
@@ -641,7 +641,7 @@ variable {context : ReadContext} {destination : String} {roots : Finset Artifact
 
 /-- Invert a successful joint read through its capture and audit under
 the same directory lock. -/
-public theorem destinationReader_result
+private theorem destinationReader_result
     (ok : destinationReader.read context destination roots s = .ok (.ok answer) t) :
     let receipt := answer.view.revision
     context.registry.destination = destination ∧

@@ -38,7 +38,7 @@ variable {token : String} {snapshot : Snapshot} {extent : Nat} {pages : List Pag
 
 /-- One iteration per declared selection suffices for every contiguous
 trace. The client can stop at the extent without an extra Read. -/
-public theorem Contiguous.within_budget {id : String} {offset : Nat}
+private theorem Contiguous.within_budget {id : String} {offset : Nat}
     (aligned : Contiguous token id extent offset pages) : offset + pages.length ≤ extent := by
   induction pages generalizing offset with
   | nil => change offset = extent at aligned; simp [aligned]
@@ -46,7 +46,7 @@ public theorem Contiguous.within_budget {id : String} {offset : Nat}
 
 /-- A successful native step with any delayed decoder is represented by a
 decoded page with exactly the same effect on the accumulator. -/
-public theorem push_decoded {selected next : Rows} {range : UploadAck} {decode : Unit → Except String Rows}
+private theorem push_decoded {selected next : Rows} {range : UploadAck} {decode : Unit → Except String Rows}
     (ok : push token snapshot extent selected range decode = .ok next) :
     ∃ rows, decode () = .ok rows ∧
       push token snapshot extent selected range (fun _ => .ok rows) = .ok next := by
@@ -56,7 +56,7 @@ public theorem push_decoded {selected next : Rows} {range : UploadAck} {decode :
   | ok rows => exact ⟨rows, rfl, by simpa only [push, decoded] using ok⟩
 
 /-- Each accepted decoded page advances by exactly the returned rows. -/
-public theorem push_exact {selected next : Rows} {page : Page}
+private theorem push_exact {selected next : Rows} {page : Page}
     (ok : push token snapshot extent selected page.range (fun _ => .ok page.rows) = .ok next) :
     page.range = ⟨token, snapshot.id, toString selected.size, toString extent⟩ ∧
       0 < page.rows.size ∧ next = selected ++ page.rows := by
@@ -124,7 +124,7 @@ private theorem suffix {offset : Nat} {retained : Snapshot.Plan}
 
 /-- With a truthful extent and faithful slices, acceptance recovers the
 retained plan even if it is empty. Validation alone permits omissions. -/
-public theorem retained_eq {retained : Snapshot.Plan}
+private theorem retained_eq {retained : Snapshot.Plan}
     (ok : reconstruct token snapshot retained.selected.size pages = .ok plan)
     (same : retained.snapshotId = snapshot.id) (faithful : Slices retained pages) :
     plan = retained := by
@@ -436,7 +436,7 @@ private theorem gather_prefix (rows : Array ByteArray) (overhead limit offset : 
 
 /-- Every packed payload is a contiguous prefix of the remaining encoded
 rows, even when the next row cannot fit. -/
-public theorem pack_prefix (rows : Array ByteArray) (offset overhead limit : Nat) :
+private theorem pack_prefix (rows : Array ByteArray) (offset overhead limit : Nat) :
     ∃ n ≤ rows.size - offset, pack rows offset overhead limit =
       ((rows.toList.drop offset).take n).foldl (· ++ ·) ByteArray.empty :=
   gather_prefix rows overhead limit offset ByteArray.empty _

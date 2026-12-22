@@ -59,7 +59,7 @@ private theorem anchor_token {s t : World} {a : String} {key : Key × UInt64}
 a successful call first tries the retained suffix. An empty suffix causes a
 separate upper-bound read and a fresh page. Both paths return the last
 anchor paired with the bound actually used, or no marker on an empty page. -/
-public theorem held_step {after anchor : String} {cut : UInt64} {limit : Nat}
+private theorem held_step {after anchor : String} {cut : UInt64} {limit : Nat}
     {s t : World} {rows : Array HeldGrant} {next : Option String}
     (upper : ∀ v q w, heldPage exe db cut (some anchor) limit lo pin s = .ok #[] v →
       heldUpper exe db pin hi v = .ok q w → ∃ r, q = some r ∧ lo ≤ r)
@@ -214,7 +214,7 @@ open Controller.DurableQueue
 
 /-- A successful held read without a saved marker may have no maximum
 in range. In that case it returns neither rows nor a marker. -/
-public theorem held_initial {exe db : System.FilePath} {pin : Option LedgerLineage}
+private theorem held_initial {exe db : System.FilePath} {pin : Option LedgerLineage}
     {lo hi : UInt64} {limit : Nat} {s t : World} {rows : Array HeldGrant} {next : Option String}
     (ok : heldRound exe db hi none limit lo pin s = .ok (rows, next) t) :
     ∃ v q, heldUpper exe db pin hi s = .ok q v ∧
@@ -602,7 +602,7 @@ public theorem Scan.Wins.paired {gap : Nat} {other : Finset K}
 
 /-- One way to obtain complementary service. Count winning reads, starting
 with either phase. An odd offset changes the phase at every position. -/
-public theorem alternating_pair {gap : Nat} (odd : gap % 2 = 1)
+private theorem alternating_pair {gap : Nat} (odd : gap % 2 = 1)
     (alternates : ∀ t, available (t+1) = !available t) (start d : Nat) :
     available (start+d) = true ∨ available (start+gap+d) = true := by
   have flip : ∀ n, available (start+d+(2*n+1)) = !available (start+d) :=

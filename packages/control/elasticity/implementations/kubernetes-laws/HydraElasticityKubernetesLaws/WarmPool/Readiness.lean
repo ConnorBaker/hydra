@@ -114,7 +114,7 @@ private theorem checked {activation : Option String} {list : Json}
       field_getObjVal fs, decodeObj_field_ok phaseEq, readyEq⟩
 
 /-- Serving requires a selected Pod in the supplied inventory. -/
-public theorem decode_serving {history scope : String} {deployment : Json} {revision : Option String}
+private theorem decode_serving {history scope : String} {deployment : Json} {revision : Option String}
     {resources : Option Json} {view : View}
     (ok : decode config history scope target deployment revision resources = .ok view)
     (live : view.serving = some i) :
@@ -389,19 +389,6 @@ public theorem charged_rebind {idle : Option Idle}
   exact ⟨doc, rev, list, _, _, _, next, revision, pods, _,
     previous, decoded, eligible, hwrite, (refresh created hot hwrite).2,
     got, docs, parsed, changed.1, changed.2, ready, active, hreopen⟩
-
-/-- Command and reply at the process boundary for a conditional scale-down. -/
-public def zeroReply (exe : System.FilePath) (args : Array String) (target : Target)
-    (version revision : String) : IO Json := do
-  let body := Json.mkObj [
-    ("metadata", Json.mkObj [("uid", toJson target.uid), ("resourceVersion", toJson version),
-      ("labels", Json.mkObj [("hydra.io/scale-revision", toJson revision)])]),
-    ("spec", Json.mkObj [("replicas", toJson (0 : Nat))])]
-  let command := #["patch", "deployment/" ++ target.name, "--type=merge", "-p", body.compress]
-  let result ← IO.Process.output { cmd := exe.toString, args := args ++ command ++ #["-o", "json"] }
-  unless result.exitCode == 0 do
-    throw (IO.userError s!"Kubernetes command failed with exit code {result.exitCode}")
-  IO.ofExcept (Json.parse result.stdout)
 
 end Rebind
 

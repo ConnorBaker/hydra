@@ -116,7 +116,7 @@ private theorem planHandler
     exact Hydra.Transport.Grpc.Routes.Unique.resolves uniq (mem_registerUnaryList_base _ _ baseMem)
 
 /-- Enabling uploads on the listener leaves the native Plan handler in place. -/
-public theorem plan_route
+private theorem plan_route
     (registered : server = nativeServer planner limits ∨
       ∃ policy u v, Upload.register (nativeServer planner limits) policy limits planner u = .ok server v) :
     Ran server "/hydra.scheduler.v1.Scheduler/Plan" messages payload status a b ↔

@@ -85,7 +85,7 @@ Pairing this invocation with a caller remains a transport assumption. -/
   Hydra.Transport.Grpc.Routes.Ran (register scope service) path messages payload status a b
 
 /-- Every route registered by `BuildIngress.register` (health, `Submit`, `Observe`) is distinct. -/
-public theorem register_unique (scope : Scope) (service : Service) :
+private theorem register_unique (scope : Scope) (service : Service) :
     Unique (register scope service) := by
   change ["/grpc.health.v1.Health/Check",
     "/hydra.adhoc.v1.BuildIngress/Submit", "/hydra.adhoc.v1.BuildIngress/Observe"].Nodup
@@ -117,7 +117,7 @@ private theorem handle_exec {input : ByteArray} (got : handle scope decode opera
 
 /-- An OK invocation of `oneRequest (handle ...)` witnesses a bounded singleton input,
 successful request decoding, scoped `Invoked`, and reply encoding via `UnaryHandlerSpec.handler_ok`. -/
-public theorem handle_ok (ran : oneRequest (handle scope decode operation encode) messages a = .ok (payload, status) b) (good : status.code = .ok) :
+private theorem handle_ok (ran : oneRequest (handle scope decode operation encode) messages a = .ok (payload, status) b) (good : status.code = .ok) :
     ∃ input id command result mid, messages = #[input] ∧ input.size ≤ maxRequestBytes ∧
       decodeRequest decode input = .ok (id, command) ∧ Invoked scope operation id command result a mid ∧ encode (echo input) result mid = .ok payload b := by
   obtain ⟨input, rfl, ok⟩ := oneRequest_ok ran good

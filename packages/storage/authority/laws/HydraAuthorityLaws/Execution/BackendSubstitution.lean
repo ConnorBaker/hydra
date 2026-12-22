@@ -57,7 +57,7 @@ variable [DecidableEq Operation] [DecidableEq Claimant] [DecidableEq Descriptor]
 /-- Two observations through the active authority in one history see an
 extension of the earlier completion state. This applies to an earlier read
 that exposed a terminal decision despite the resolver losing its own reply. -/
-public theorem completion_observations_survive
+private theorem completion_observations_survive
     {before after : State (Journal.Command Operation Claimant Descriptor)}
     {oldEpoch servedEpoch : Nat} {oldSnapshot servedSnapshot : Journal Operation Claimant Descriptor}
     (oldRead : before.CanServe oldEpoch oldSnapshot)
@@ -122,7 +122,7 @@ public def querySnapshot (admitted : Set Query) (answer : Query → Reply) :
     | some (query, reply) => query ∈ admitted ∧ reply = answer query
 
 /-- A single reply exposes both admission and the exact answer to its query. -/
-public theorem querySnapshot_singleton {admitted : Set Query} {answer : Query → Reply}
+private theorem querySnapshot_singleton {admitted : Set Query} {answer : Query → Reply}
     (query : Query) (reply : Reply) :
     [(query, reply)] ∈ observations (querySnapshot admitted answer) () ↔
       query ∈ admitted ∧ reply = answer query := by
@@ -131,7 +131,7 @@ public theorem querySnapshot_singleton {admitted : Set Query} {answer : Query �
   obtain ⟨_, _, _, queried, _⟩ := (visible_step_iff _ () next _).mp step; exact queried
 
 /-- Agreement on admitted observations gives the same read-only interface. -/
-public theorem querySnapshot_eq {admitted : Set Query} {before after : Query → Reply}
+private theorem querySnapshot_eq {admitted : Set Query} {before after : Query → Reply}
     (agree : Set.EqOn before after admitted) :
     querySnapshot admitted before = querySnapshot admitted after := by
   apply LTS.ext; funext _ action _
@@ -153,7 +153,7 @@ public theorem querySnapshot_observations_eq_iff {beforeReady afterReady : Set Q
 /-- Replace a snapshot in an arbitrary finite read context. The scope is
 checked against each query's key. Both snapshots must offer the same covered
 queries, and their answers must agree on those queries. -/
-public theorem scoped_queries_substitute (key : Query → Key) (scope : Set Key)
+private theorem scoped_queries_substitute (key : Query → Key) (scope : Set Key)
     (beforeReady afterReady : Set Query) (before after : Query → Reply)
     (availability : (key ⁻¹' scope ∩ beforeReady) = (key ⁻¹' scope ∩ afterReady))
     (agree : ∀ query, key query ∈ scope → query ∈ beforeReady → before query = after query)

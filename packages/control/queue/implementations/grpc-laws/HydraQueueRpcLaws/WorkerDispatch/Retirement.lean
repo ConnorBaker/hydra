@@ -43,7 +43,7 @@ end
 
 /-- The native interpreter uses the same settlement call for this grant,
 preserving both worker IO boundaries. -/
-public theorem interpreted_settlement
+private theorem interpreted_settlement
     (ok : Hydra.Agent.Grpc.InterpretedCommand worker read nix h .settle (.settlement (.settled released)) s t) :
     worker.settle h s = .ok (.settled released) t :=
   interpreted_reply_ok (fun _ _ h => by cases h; rfl) ok

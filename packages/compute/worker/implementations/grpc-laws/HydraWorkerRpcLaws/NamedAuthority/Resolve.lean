@@ -49,7 +49,7 @@ namespace Hydra.Agent.NamedAuthority.Managed
 open hydra_worker_v1 (HeldDispatch)
 open hydra_authority_v1 (ManagedRequest ManagedReply ManagedRow ManagedOffer)
 open Hydra.Protocol.AuthorityCall
-public theorem decodeRequest_exact {route : Route} {bytes : ByteArray} {command : Command}
+private theorem decodeRequest_exact {route : Route} {bytes : ByteArray} {command : Command}
     (h : decodeRequest route bytes = .ok command) : ∃ nonce, nonce.size = 32 ∧ bytes = encodeRequest nonce route command := by
   unfold decodeRequest at h; repeat' (split at h <;> try contradiction)
   cases h; exact ⟨_, by assumption⟩
@@ -81,7 +81,7 @@ private theorem last_tag (q : ByteArray) (r : Authorized.ResolveResult) :
 
 /-- Last-byte discrimination is enough even for conflict, stale and unknown.
 The authority may have emitted any of the five resolution receipts. -/
-public theorem resolve_injective {q : ByteArray} {a b : Authorized.ResolveResult}
+private theorem resolve_injective {q : ByteArray} {a b : Authorized.ResolveResult}
     (same : encodeReply q (.resolve a) = encodeReply q (.resolve b)) : a = b := by
   have tags := congrArg (fun bytes : ByteArray => bytes.data.back?) same
   rw [last_tag, last_tag] at tags; cases a <;> cases b <;> first | rfl | contradiction

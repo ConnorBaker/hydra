@@ -89,7 +89,7 @@ private theorem record_of_ne
     simp [record, accepts, Function.update_of_ne different]
 
 /-- Recording any result preserves lookup at another invocation. -/
-public theorem lookup_record_of_ne
+private theorem lookup_record_of_ne
     (history : MembershipHistory Invocation Id Key Provenance Name Job Diagnostic)
     {invocation other : Invocation} (result : Result Id Key Provenance Name Job Diagnostic)
     (name : Name) (different : other ≠ invocation) :
@@ -108,7 +108,7 @@ public theorem accepts_offer_of_recorded
   exact ⟨state.offer_preserves_result_source name answer, state.offer_extendsReports name answer⟩
 
 /-- A previously observed membership retains its job and original provenance. -/
-public theorem lookup_record_preserved
+private theorem lookup_record_preserved
     (history : MembershipHistory Invocation Id Key Provenance Name Job Diagnostic)
     (invocation : Invocation) (result : Result Id Key Provenance Name Job Diagnostic)
     {other : Invocation} {name : Name} {source : InputObservation Id Key Provenance} {job : Job}

@@ -43,7 +43,7 @@ public def Input.initial (row : Input) : Dispatch :=
 include ok in
 /-- Exactly the selected index can commit at this pending comparison. The
 guard compares claimant and assignment. Distinct claimants are essential. -/
-public theorem resolve_initial {cut : Ledger} {i : Fin rule.placements.size}
+private theorem resolve_initial {cut : Ledger} {i : Fin rule.placements.size}
     (selected : cut.pendingDispatch key = some (group i).initial) (j : Fin rule.placements.size) (outcome : Outcome) :
     (cut.resolve key (group j).call.request.claimant 0 outcome).1 = if j = i then .committed else .stale := by
   have pending := cut.pending_dispatch_authority key selected

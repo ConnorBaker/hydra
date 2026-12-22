@@ -280,7 +280,7 @@ public def Operation.command : Operation → Option (Journal.Command UInt64 UInt
 
 /-- The generation lock or single SQLite writer protects one comparison
 and the entire successor, including refusals and historical operations. -/
-public theorem execute_project (engine : Engine) {s : Ledger} (ok : Relation.ReflTransGen State.Step .empty s) (call : Operation) :
+private theorem execute_project (engine : Engine) {s : Ledger} (ok : Relation.ReflTransGen State.Step .empty s) (call : Operation) :
     execute engine (project s) call = (perform s call).map id project ∧ Relation.ReflTransGen State.Step .empty (perform s call).2 := by
   cases call with
   | read => exact ⟨rfl, ok⟩

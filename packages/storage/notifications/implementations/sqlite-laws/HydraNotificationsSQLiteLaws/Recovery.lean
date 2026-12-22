@@ -28,7 +28,7 @@ set_option experimental.vcgen true
 end
 
 /-- The conflict check for a repeated insert ignores a later receipt. -/
-public theorem effect_record (raw : Raw) (row : RawRow) :
+private theorem effect_record (raw : Raw) (row : RawRow) :
     effect raw row none = Prod.map tag id (raw.record row.id row.binding) := by
   cases found : raw row.id with
   | none => simp [effect, TwoStageLedger.Keyed.State.record, found, tag]
@@ -37,7 +37,7 @@ public theorem effect_record (raw : Raw) (row : RawRow) :
 
 /-- The update requires a matching binding and a null receipt. Replaying
 the first acknowledgement compares all three retained fields. -/
-public theorem effect_acknowledge (raw : Raw) (row : RawRow) (receipt : String) :
+private theorem effect_acknowledge (raw : Raw) (row : RawRow) (receipt : String) :
     effect raw row (some receipt) = Prod.map tag id (raw.acknowledge row.id row.binding receipt) := by
   cases found : raw row.id with
   | none => simp [effect, TwoStageLedger.Keyed.State.acknowledge, found, tag]

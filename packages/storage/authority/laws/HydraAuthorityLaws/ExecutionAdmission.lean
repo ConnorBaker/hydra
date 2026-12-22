@@ -22,7 +22,7 @@ variable {Attempt Allocation : Type*}
 
 /-- Starting one pending physical attempt preserves the outstanding identities
 used for capacity accounting. -/
-public theorem start_preserves_outstanding [DecidableEq Attempt]
+private theorem start_preserves_outstanding [DecidableEq Attempt]
     (active pending : Finset Attempt) (attempt : Attempt) (authorized : attempt ∈ pending) :
     insert attempt active ∪ pending.erase attempt = active ∪ pending := by
   ext c; by_cases h : c = attempt <;> simp [h, authorized]

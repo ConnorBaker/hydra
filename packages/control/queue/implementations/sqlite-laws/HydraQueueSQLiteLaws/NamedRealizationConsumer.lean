@@ -159,7 +159,7 @@ private theorem SQLiteClient.checked {id : Identity} {ledger : Ledger id} {tr : 
 
 /-- The joint SQLite check observes the exact route immediately before passing its token
 to the transport. This does not identify the remote peer. -/
-public theorem sqlite_observed_scope {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
+private theorem sqlite_observed_scope {id : Identity} (ledger : Ledger id) (tr : ScopedTransport) (h : DispatchHandle)
     (c : Command) (r : Reply) (s t : World) {client : Client} {sqlite database : System.FilePath}
     (via : SQLiteClient ledger sqlite database tr client) (call : Sent client h c r s t) :
     Hydra.Agent.ReservationScope.valid id.scope ∧

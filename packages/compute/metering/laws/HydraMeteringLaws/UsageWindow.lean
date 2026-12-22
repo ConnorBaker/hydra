@@ -63,7 +63,7 @@ public def refresh [Sub Cost] (prior next : Key → Cost) (old new revised : Fin
   cached - (∑ k ∈ old \ kept, prior k) + ∑ k ∈ new \ kept, next k
 
 /-- With no revisions the original membership-only update is recovered. -/
-public theorem refresh_empty [Sub Cost] (prior next : Key → Cost) (old new : Finset Key)
+private theorem refresh_empty [Sub Cost] (prior next : Key → Cost) (old new : Finset Key)
     (cached : Cost) :
     refresh prior next old new ∅ cached = advance prior next old new cached := by
   simp [refresh, advance]
@@ -88,7 +88,7 @@ public theorem refresh_iff (prior next : Key → Cost) (old new revised : Finset
 
 /-- For ordered subtraction, including natural costs, only the aggregate
 on the continuing keys must be stable to recover the new total exactly. -/
-public theorem advance_iff (prior next : Key → Cost) (old new : Finset Key) :
+private theorem advance_iff (prior next : Key → Cost) (old new : Finset Key) :
     advance prior next old new (∑ k ∈ old, prior k) = (∑ k ∈ new, next k) ↔
       (∑ k ∈ old ∩ new, prior k) = ∑ k ∈ old ∩ new, next k := by
   simpa [refresh_empty] using refresh_iff prior next old new ∅
@@ -241,7 +241,7 @@ public theorem ingest_exact (history : Batch Time Key) (batches : List (Batch Ti
 
 /-- Any serialization of the same batches yields the same retained keys
 and charges. This assumes each update sees its predecessor's full state. -/
-public theorem ingest_perm (history : Batch Time Key) {a b : List (Batch Time Key)}
+private theorem ingest_perm (history : Batch Time Key) {a b : List (Batch Time Key)}
     (perm : a.Perm b) :
     a.foldl (ingest stamp charge) (rebuild stamp charge history) =
       b.foldl (ingest stamp charge) (rebuild stamp charge history) := by

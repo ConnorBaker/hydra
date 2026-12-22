@@ -243,7 +243,7 @@ one row, at its original ordinal. -/
   events.zipIdx.flatMap fun (e, i) => firstRow attempt source rules make (events.take i) e
 
 /-- One more row cannot change an earlier citation. -/
-public theorem intents_append (events : List Event) (event : Event) :
+private theorem intents_append (events : List Event) (event : Event) :
     intents attempt source rules make (events ++ [event]) =
       intents attempt source rules make events ++ firstRow attempt source rules make events event := by
   simp only [intents, List.zipIdx_append, List.flatMap_append, List.zipIdx_singleton, List.flatMap_cons,
@@ -433,7 +433,7 @@ public theorem Run.applied
 /-- Each returned pair identifies the first row at its name, an actual
 matching rule and output, and the original evidence. A known output path
 is unnecessary. -/
-public theorem Exact.first_callback {item : Item Evidence} {key : Key}
+private theorem Exact.first_callback {item : Item Evidence} {key : Key}
     (result : Exact attempt source encode registry rules make note bytes events pairs state) (entry : (item,key) ∈ pairs) :
     (∃ u v w, registry.ensure item u = .ok (.registered key) v ∧ note item key v = .ok () w) ∧
     ∃ event : Event, state.cursor.received.toList[item.ordinal]? = some event ∧
@@ -623,7 +623,7 @@ private theorem take_eq {α : Type} {xs ys : List α} {i : Nat}
 the old source and bytes through the selected ordinal. The name, job and
 original line survive exactly when the replay cursor has passed that row.
 The two passes can use different routes, registries and callbacks. -/
-public theorem Run.replay_citation {retry : Snapshot → Prop} {route : Option String}
+private theorem Run.replay_citation {retry : Snapshot → Prop} {route : Option String}
     {other : Registry Attempt (List String) String Evidence} {callback : Item Evidence → Key → IO Unit}
     {notify : Progress ByteArray Id Input Provenance String Evidence → IO Unit} {rows : List ByteArray} {entries : List Event} {again : Pairs} {after : Local}
     (first : Run attempt source encode journal authority registry rules make note gate bytes events pairs state)

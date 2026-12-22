@@ -184,7 +184,7 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 
 /-- Successful authority calls carry a successful recheck at the exact
 world state preceding the underlying grant. -/
-public theorem guardGrant_checked {check : Call → IO Bool} {store : ReservedStore UInt64 UInt64 String Decision Read}
+private theorem guardGrant_checked {check : Call → IO Bool} {store : ReservedStore UInt64 UInt64 String Decision Read}
     {call : Call} {s t result}
     (ok : (guardGrant check store).grant call.key call.operation call.request s = .ok result t) :
     ∃ u, check call s = .ok true u ∧ store.grant call.key call.operation call.request u = .ok result t := by

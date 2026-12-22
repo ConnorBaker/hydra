@@ -328,7 +328,7 @@ private theorem verifyPage_readPage_eq :
 
 /-- Success is the original qualified read at exactly the same states,
 with all components compared before the cursor can merge any marker. -/
-public theorem verified_page {page : Page ByteArray ByteArray ByteArray} :
+private theorem verified_page {page : Page ByteArray ByteArray ByteArray} :
     (handle.verifyPage identify expected).reader.readPage attempt start limit s = .ok (.page page) t ↔
       handle.reader.readPage attempt start limit s = .ok (.page page) t ∧
       page.evidence identify = expected := by
@@ -416,7 +416,7 @@ public theorem Calls.positions (calls : Calls first initial rows last final) :
 
 /-- An independent journal explains the retained prefix exactly when it
 agrees with the resumed rows and every newly observed report at its ordinal. -/
-public theorem Calls.prefix_iff (calls : Calls first initial rows last final) (journal : List R) :
+private theorem Calls.prefix_iff (calls : Calls first initial rows last final) (journal : List R) :
     last.received.toList <+: journal ↔
       first.received.toList <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
   obtain ⟨appended, _, ordinals⟩ := calls.positions

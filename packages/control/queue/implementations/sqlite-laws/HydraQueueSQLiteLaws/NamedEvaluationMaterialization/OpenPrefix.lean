@@ -91,7 +91,7 @@ public noncomputable def pageIntents (rules : Array Rule) (evidence : Nat → Li
 
 /-- The policy-generated list is exact. In particular no prior or later
 duplicate contributes another registration, even when several outputs match. -/
-public theorem mem_pageIntents_iff (rules : Array Rule) (evidence : Nat → List String → Job → String → Evidence)
+private theorem mem_pageIntents_iff (rules : Array Rule) (evidence : Nat → List String → Job → String → Evidence)
     (before : AcceptedPrefix Id InputKey Provenance Outcome) (batch : ReportBatch Source Outcome Evidence) (intent : Item Evidence) :
     intent ∈ pageIntents rules evidence before batch ↔ Required rules evidence before batch intent := by
   classical
@@ -215,7 +215,7 @@ public theorem after_prefix (attempt : Attempt) (rows : Array (ReportAt Answer))
 
 /-- Pointwise selection at the frontier. Only earlier decisions have to
 succeed. The page need not end here, and no later decision is assumed. -/
-public theorem offers_after_prefix_iff (rules : Array Rule) (evidence : Citation → String → Evidence)
+private theorem offers_after_prefix_iff (rules : Array Rule) (evidence : Citation → String → Evidence)
     (attempt : Attempt) (rows : Array (ReportAt Answer)) (tables : Nat → Table) (initial : (tables 0).phase = .open) (i : Fin rows.size)
     (steps : ∀ j : Fin rows.size, j < i → ∃ selected,
       selectRow observeJob attempt (tables j.val) rows[j] = .ok (tables (j.val + 1), selected)) (intent : Item Evidence) :

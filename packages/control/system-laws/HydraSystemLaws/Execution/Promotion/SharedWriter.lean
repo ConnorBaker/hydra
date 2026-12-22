@@ -49,7 +49,7 @@ public def check (inventory : List Request) (evidence : List Ready) : Option (Pr
 
 /-- A checked batch contains evidence for the exact request of every affected
 scope. The full request includes its expected epoch, candidate and watermark. -/
-public theorem Prepared.readyFor {inventory : List Request} (prepared : Prepared inventory)
+private theorem Prepared.readyFor {inventory : List Request} (prepared : Prepared inventory)
     {request : Request} (affected : request ∈ inventory) :
     ∃ evidence ∈ prepared.evidence, evidence.request = request :=
   List.mem_map.mp (prepared.permutation.mem_iff.mpr affected)
@@ -57,7 +57,7 @@ public theorem Prepared.readyFor {inventory : List Request} (prepared : Prepared
 /-- If each retained cut denotes its closed scope and the applied observations
 denote covering prefixes, one activation has the journal precondition of
 every affected scope. This covers the scopes independently. -/
-public theorem Prepared.permits_all {inventory : List Request} (prepared : Prepared inventory)
+private theorem Prepared.permits_all {inventory : List Request} (prepared : Prepared inventory)
     (before : Request → AuthorityHandoff.State Entry) (journal : Request → Position → List Entry)
     (closed : ∀ evidence ∈ prepared.evidence, (before evidence.request).admission = .fenced)
     (oldEpoch : ∀ evidence ∈ prepared.evidence, (before evidence.request).authority.writer.epoch = evidence.request.expected.epoch)
@@ -211,7 +211,7 @@ public def confirm (pending : Request) (saved : Ready) (target actual : String)
 /-- Exact recovery requires the retained preparation and the same
 incarnation. Conversely a verified activation with those fields suffices
 without a second standby observation or a second promotion. -/
-public theorem confirm_iff {pending : Request} {saved : Ready} {target actual : String}
+private theorem confirm_iff {pending : Request} {saved : Ready} {target actual : String}
     {writer : Observation} {p : VerifiedPromotion} :
     confirm pending saved target actual writer = some p ↔
       pending = saved.request ∧ saved.replayed.role = .standby ∧
@@ -584,7 +584,7 @@ private theorem through_prefix {log : List (Batch Entry)}
       rw [empty]; exact List.nil_prefix
 
 /-- Position coverage yields an actual prefix in every projection. -/
-public theorem project_prefix {log : List (Batch Entry)}
+private theorem project_prefix {log : List (Batch Entry)}
     (ordered : log.Pairwise fun x y => x.stop < y.stop)
     (scope : String) {applied required : Position} (covers : applied.Covers required) :
     project log scope required <+: project log scope applied :=

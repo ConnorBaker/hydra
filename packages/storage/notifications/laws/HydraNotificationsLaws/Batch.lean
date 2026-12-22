@@ -71,26 +71,4 @@ public theorem acknowledgeBatch_append
     cases x
     simp [acknowledgeBatch, ih]
 
-/-- `recordBatch` preserves output length equal to input batch size. -/
-public theorem recordBatch_length
-    [DecidableEq Id] [DecidableEq Destination] [DecidableEq Payload]
-    (st : State Id Destination Payload Receipt)
-    (rows : List (Occurrence Id Destination Payload)) :
-    (recordBatch st rows).1.length = rows.length := by
-  induction rows generalizing st with
-  | nil => rfl
-  | cons r rs ih => simp [recordBatch, ih]
-
-/-- `acknowledgeBatch` preserves output length equal to input batch size. -/
-public theorem acknowledgeBatch_length
-    [DecidableEq Id] [DecidableEq Destination] [DecidableEq Payload] [DecidableEq Receipt]
-    (st : State Id Destination Payload Receipt)
-    (rows : List (Occurrence Id Destination Payload × Receipt)) :
-    (acknowledgeBatch st rows).1.length = rows.length := by
-  induction rows generalizing st with
-  | nil => rfl
-  | cons r rs ih =>
-    cases r
-    simp [acknowledgeBatch, ih]
-
 end Hydra.Controller.Notifications.Batch

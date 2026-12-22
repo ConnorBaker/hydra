@@ -66,7 +66,7 @@ private theorem matched {p : Projection geometry} {entry : Declared}
 /-- Every independently pinned declaration has its own positive report
 in this completed projection. Reading the pin fixes the rows without
 assuming injectivity of JSON serialization. -/
-public theorem check_members {rows : List Declared}
+private theorem check_members {rows : List Declared}
     (ok : check expected stock root pin wire sealed = some row)
     (earlier : entries pin = some rows) :
     ∃ p, sealed.project = .ok p ∧ p.reportAt [root] = some row ∧

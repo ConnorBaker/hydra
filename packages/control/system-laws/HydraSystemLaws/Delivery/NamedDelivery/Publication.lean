@@ -64,16 +64,6 @@ private theorem parse_order_report {raw : String} {stored : OrderRecord}
       repeat (split at * <;> simp_all [fromJson?])
       subst_vars; rfl
 
-@[spec]
-private theorem Spec.tryFinally_EIO {ε α β : Type} (x : EIO ε α) (cleanup : EIO ε β)
-    (post : α → World → Prop) (eposts : ε → World → Prop) :
-    Triple (tryFinally x cleanup)
-      (wp x (fun a s' => wp cleanup (fun _ s'' => post a s'') eposts s')
-        (fun e s' => wp cleanup (fun _ s'' => eposts e s'') eposts s'))
-      post eposts :=
-  Triple.intro fun s hs => (Spec.tryFinally x cleanup post eposts).le_wp s
-    ((Spec.tryFinally'_EIO x (fun _ => cleanup) (fun p => post p.1) eposts).le_wp s hs)
-
 private theorem withOrder_action {α : Type} {act : System.FilePath → Option String → IO α} {x : α}
     (h : withOrder order claim registry false act s = .ok x t) :
     ∃ path saved u v, ReadMarker order claim registry saved ∧ act path saved u = .ok x v := by
@@ -194,7 +184,7 @@ public theorem openCallWith_observe (opened : openCallWith order registry transf
 
 /-- The configured cache route checks the advertisement and trust before
 copying the selected path. A successful copy may reuse every local path. -/
-public theorem cacheTransfer_iff {nix : System.FilePath} {destination : Nix.Client}
+private theorem cacheTransfer_iff {nix : System.FilePath} {destination : Nix.Client}
     {scope : PublicationEvidence.Scope} {root : PublicationEvidence.Artifact}
     {expected : PublicationEvidence.Table} :
     cacheTransfer nix origin destination scope root expected s = .ok () t ↔
@@ -223,7 +213,7 @@ public def Installation (order : Order) (claim : Claim) (registry : Registry)
 /-- The transfer cannot supply the receipt for the receiving registry.
 Every newly staged candidate follows a successful transfer action and
 a fresh local capture against the provisioned worker's full table. -/
-public theorem openCallWith_install
+private theorem openCallWith_install
     (opened : openCallWith order registry transfer a = .ok call b)
     (action : q.action = .install)
     (accepted : call q s = .ok ⟨echoed, .confirmed report⟩ t) :
@@ -778,7 +768,7 @@ private theorem scheduled_rows {rows : List FamilyRow} {result : List (Publicati
 and both protected histories before the family lock. Its durable evidence
 contains the ordered publication entries, even when two occurrences
 export the same orders. -/
-public theorem retainScheduled_read {registry : Registry} {key tag : String}
+private theorem retainScheduled_read {registry : Registry} {key tag : String}
     {family : FamilySelection} {rows : List FamilyRow} {pin : Retained} {source : FamilySource}
     (ok : retainScheduled registry key family rows tag s = .ok (some (pin, source)) t) :
     (family.registration == .null) = false ∧ registry.destination = family.receiver ∧
@@ -851,7 +841,7 @@ public abbrev FamilyLoaded (nix file : System.FilePath) (client : Nix.Client) (k
 /-- A positive local command used the locked policy at the challenged key.
 Each checked row has its independently provisioned original event, order
 and ACK path. The output encodes the retained receipt from this invocation. -/
-public theorem runFamily_read {nix file : System.FilePath} {client : Nix.Client} {key : String} {report : Json}
+private theorem runFamily_read {nix file : System.FilePath} {client : Nix.Client} {key : String} {report : Json}
     (ok : runFamily nix client file key s = .ok report t) :
     ∃ policy a b registry release u v rows tag x y pin source,
       FamilyLoaded nix file client key policy a b registry release u v rows ∧

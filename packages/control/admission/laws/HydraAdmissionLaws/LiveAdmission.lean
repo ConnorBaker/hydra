@@ -290,7 +290,7 @@ end
 namespace Handoff
 open Evaluation.Prelaunch
 
-public theorem choose_iff (attempt : Attempt) (state : Handoff) (live permit : Bool) (proposal : Handoff) :
+private theorem choose_iff (attempt : Attempt) (state : Handoff) (live permit : Bool) (proposal : Handoff) :
     choose attempt state live permit proposal ↔ state = .offered ∧
       ((proposal = .begun ∧ live) ∨ (proposal = .prevented ∧ live = false ∧ permit)) := by
   cases state <;> cases proposal <;> simp [choose, binding, begin, prelaunch]

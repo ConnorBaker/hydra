@@ -70,30 +70,6 @@ public theorem publish_checked {nix : System.FilePath} {originClient : Nix.Clien
     exact congrArg Except.ok h.1
   · exact PublishedReceipt.closureSha256_eq _
 
-/-- A successful cold recovery from a binary cache checked the recorded root
-and optional closure digest against the remote advertisement, transferred the
-closure into the receiving store, and locally verified the exact closure. -/
-public theorem recover_checked {nix : System.FilePath} {cache destination : Nix.Client}
-    {scope : PublicationEvidence.Scope} {root : Artifact}
-    {expectedSha256 trustedKey : Option String} {received : Receipt} {s t : World}
-    (ok : recover nix cache destination scope root expectedSha256 trustedKey s = .ok received t) :
-    received.roots = #[root] ∧
-    expectedSha256.all (· == closureSha256 received.table) = true ∧
-    ∀ {declared : Artifact → Set String} {resolution : String → Option Artifact}
-      {accepted : Set Artifact},
-      PublicationEvidence.Coherent received.table declared resolution accepted →
-      AddressedClosure.usable declared resolution accepted {root} := by
-  apply Triple.of_ok ok
-  unfold recover verifyTrustOptions verifyTrustArgs
-    PublicationEvidence.captureWithVerifyOptions PublicationEvidence.verifyCapturedWith
-  vcgen
-  all_goals try grind
-  all_goals
-    rename_i hrec _ _ _ _ coherent
-    have sameSet : {r | r ∈ received.roots} = ({root} : Set Artifact) := by
-      ext a; subst hrec; simp
-    exact sameSet ▸ received.usable coherent
-
 end
 
 end Hydra.Store.DurablePublication

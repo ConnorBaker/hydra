@@ -60,7 +60,7 @@ private theorem Linear.append {ps qs : Pairs} (first : Linear state ps final)
 /-- The deployed named consumer uses the pure callback. For each actual
 positive parent reply the registry supplies its own transition, possibly
 with intervening client operations. The callback adds no state change. -/
-public theorem linear_rounds {rep : World → Model → Prop} (rounds : Runtime.Rounds registry (fun _ _ => pure ()) s pairs t)
+private theorem linear_rounds {rep : World → Model → Prop} (rounds : Runtime.Rounds registry (fun _ _ => pure ()) s pairs t)
     (initial : rep s state)
     (positive : ∀ a b start item key, rep a start → registry.ensure item a = .ok (.registered key) b →
       ∃ finish, Linear start [(item, key)] finish ∧ rep b finish) :
@@ -219,7 +219,7 @@ variable {xs : List Row}
 
 /-- OpenRelay gives the exact fresh poll used by the named scheduler.
 The prior history supplies the length of the already consumed prefix. -/
-public theorem relay_fresh
+private theorem relay_fresh
     (frontier : xs.length = before.next) (unsealed : before.terminal = none)
     (pull : ReportRanges.History.OpenRelay start source authority endpoint.reader work.attempt before.next s t)
     (covered : work.source :: raw <+: start.protectedLog)
@@ -252,7 +252,7 @@ public def CheckedPage (journal : SQLite.Journal) (grant : RecordedGrant) (work 
 /-- The actual admission reader can return a valid active page only by
 recovering an accepted prefix or by successfully admitting the same live
 reply. The storage meaning of those callbacks is an adapter obligation. -/
-public theorem required_admission {page : Batch} {limit : Nat} {terminal : SQLite.Seal}
+private theorem required_admission {page : Batch} {limit : Nat} {terminal : SQLite.Seal}
     (read : (admittedReader journal grant work before endpoint.reader).readPage work.attempt before.next limit s = .ok (.page page) t)
     (exactStart : page.start = before.next)
     (valid : Remote.validatePage work.attempt work.source before.next before.terminal page limit = .ok terminal)

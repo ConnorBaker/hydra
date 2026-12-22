@@ -72,22 +72,6 @@ variable {call : Call} {token : String} {snapshot : Snapshot} {limits : Limits}
 attribute [local spec high] Read.spec_run_ReaderT Read.spec_ofExcept_UploadM
 attribute [local spec low] Read.spec_call_UploadM
 
-@[local spec high]
-private theorem spec_ofExcept_ExceptT {α : Type} (e : Except PlanError α)
-    (post : α → World → Prop) (eposts : (PlanError → World → Prop) × (IO.Error → World → Prop)) :
-    Triple (MonadExcept.ofExcept e : ExceptT PlanError IO α)
-      (fun s => (∀ a, e = .ok a → post a s) ∧ (∀ err, e = .error err → eposts.1 err s)) post eposts := by
-  refine Triple.intro fun s ⟨hok, herr⟩ => (Spec.call_ExceptT _ post eposts).le_wp s ?_
-  cases e <;> exact ⟨fun _ _ h => by change (pure _ : EIO IO.Error _) s = _ at h; simp_all [EIO.pure_ok_iff],
-    fun _ _ h => by change (pure _ : EIO IO.Error _) s = _ at h; simp_all [EIO.pure_ok_iff],
-    fun _ _ h => (EIO.pure_error_absurd h).elim⟩
-
-private theorem of_exceptT_run {ε ε' α : Type} {x : ExceptT ε (EIO ε') α} {a : Except ε α} {s t : World} {P : Prop}
-    (h : x.run s = .ok a t) (ht : Triple x (· = s) (fun r u => .ok r = a → u = t → P)
-      (fun err u => .error err = a → u = t → P, fun _ _ => True)) : P := by
-  have hwp := (Spec.run_ExceptT x _ _).le_wp s (ht.le_wp s rfl); rw [Hydra.WP.EIO.wp_apply_eq, h] at hwp
-  cases a <;> exact hwp rfl rfl
-
 /-- One unary call and its decoded acknowledgment. -/
 public def Acknowledged (call : Call) (method : String) (bytes : ByteArray)
     (before : World) (wire : UploadAck) (after : World) : Prop :=
@@ -134,7 +118,7 @@ public theorem Appends.positive {inputs : List (List Snapshot.Request)}
   induction calls with | nil => simp | cons positive _ _ ih => simpa using And.intro positive ih
 
 /-- Every accepted result page advances by at least one selection. -/
-public theorem reads_positive {pages : List Response.Page} {extent offset : Nat}
+private theorem reads_positive {pages : List Response.Page} {extent offset : Nat}
     (aligned : Response.Contiguous token snapshot.id extent offset pages) :
     ∀ rows ∈ pages.map (·.rows.toList), 0 < rows.length := by
   induction pages generalizing offset with
@@ -181,7 +165,7 @@ private theorem send_trace {rows : List Snapshot.Request} {fuel envelope : Nat}
       · cases (pure_ok ok).1
 
 /-- The acknowledged request sequence assembles back to the offered snapshot. -/
-public theorem sendPages_trace
+private theorem sendPages_trace
     (ok : sendPages call limits token snapshot before = .ok (.ok ()) after) :
     ∃ pages, Appends call token snapshot 0 before pages after ∧
       Placement.Upload.assemble ⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩
@@ -260,16 +244,16 @@ section
 set_option experimental.vcgen true
 
 /-- An ordinary return stops before acquiring a handle or invokes cleanup after the exchange. -/
-public theorem run_return (ok : run endpoint deadline snapshot limits before = .ok outcome after) :
+private theorem run_return (ok : run endpoint deadline snapshot limits before = .ok outcome after) :
     Return endpoint deadline snapshot limits before outcome after := by
-  unfold run at ok; apply of_exceptT_run ok
+  unfold run at ok; apply Triple.of_ExceptT_run ok
   vcgen <;> cases h : snapshot.validate ⟨snapshot.id, #[]⟩ <;> simp_all +zetaDelta [Except.mapError, EIO.pure_eq] <;> subst_vars
   all_goals first
     | exact .invalid ‹_› | exact .failed ‹_› ‹_› | exact .rejected ‹_› (ack_ok ‹_›) ‹_›
     | exact .attempted (opened := ‹_›) ‹_› (by rw [acceptBegin_ok ‹_›]; exact ack_ok ‹_›) ‹_› ⟨_, _, _, by rw [Hydra.WP.EIO.lift_BaseIO_eq, ‹IO.monoMsNow _ = _›], ‹_›⟩
 
 /-- A successful caller has the entire input exchange, read loop, and cleanup attempt. -/
-public theorem run_success (ok : run endpoint deadline snapshot limits before = .ok (.ok plan) after) :
+private theorem run_success (ok : run endpoint deadline snapshot limits before = .ok (.ok plan) after) :
     snapshot.validate ⟨snapshot.id, #[]⟩ = .ok () ∧
     ∃ token extent startRead last,
       Submitted (endpoint deadline) snapshot before token extent startRead ∧
@@ -313,7 +297,7 @@ private theorem field_size (acc : ByteArray) (field : Nat) (bytes : ByteArray) :
     Proto.Wire.encodeKey, ByteArray.size_empty] at *; omega
 
 /-- Generated Append encoder omits an empty requests field; nonempty batches add `fieldBytes 3`. -/
-public theorem append_size (token : String) (offset : Nat) (packed : ByteArray) :
+private theorem append_size (token : String) (offset : Nat) (packed : ByteArray) :
     (UploadInputPage.encode ⟨token, toString offset, packed⟩).size =
       overhead token offset + (if packed.isEmpty then 0 else Grpc.fieldBytes 3 packed.size) := by
   simp only [overhead, UploadInputPage.encode, Nat.toString_eq_repr,
@@ -548,7 +532,7 @@ private theorem position_ok {pos : Nat} (ok : position (toString offset) = .ok p
   · cases ok
 
 /-- A successful lookup copies the finished entry at the requested offset and refreshes its timestamp. -/
-public theorem lookup_ok (ok : lookup ⟨token, toString offset⟩ now entries = .ok (view, next)) :
+private theorem lookup_ok (ok : lookup ⟨token, toString offset⟩ now entries = .ok (view, next)) :
     ∃ header touched rows,
       entries[token]? = some ⟨header, touched, .finished (.ok rows)⟩ ∧
       offset ≤ rows.size ∧ view = (header, rows, offset) ∧
@@ -560,7 +544,7 @@ public theorem lookup_ok (ok : lookup ⟨token, toString offset⟩ now entries =
 variable {completed idle : Nat} {range : UploadAck} {encoded payload : ByteArray} {limit : Nat}
 
 /-- Across any edits from one completion, a successful lookup after sweep sees the exact completed result. -/
-public theorem lookup_stable
+private theorem lookup_stable
     (history : ReflTransGen Step (some ⟨header, completed, .finished (.ok rows)⟩) entries[token]?)
     (ok : lookup ⟨token, toString offset⟩ now (Lifetime.sweep entries now idle) = .ok (view, next)) :
     view = (header, rows, offset) ∧ offset ≤ rows.size ∧
@@ -570,7 +554,7 @@ public theorem lookup_stable
   obtain ⟨same, equal⟩ := Lifetime.finished_stable steps; change h = header at same; subst h; cases equal; exact ⟨copied, bound, Std.HashMap.getElem?_insert_self⟩
 
 /-- Rendering the copy packs from the copied rows and is independent of later table edits. -/
-public theorem render_ok
+private theorem render_ok
     (ok : render token limit (header, rows, offset) = .ok (range, ⟨encoded, payload⟩)) :
     range = ack token header offset rows.size ∧ encoded = range.encode ∧
       ∃ overhead, payload = Delivery.pack rows offset overhead limit := by
@@ -590,7 +574,7 @@ public def Served (call : Call) (token : String) (snapshot : Snapshot) (start : 
       render token limit view = .ok (range, ⟨encoded, bytes⟩)
 
 /-- Successful Read handlers supply the byte and count witnesses for `Delivery.delivered`. -/
-public theorem served_matched {call : Call} {extent : Nat}
+private theorem served_matched {call : Call} {extent : Nat}
     (served : Served call token snapshot before extent ⟨header, completed, .finished (.ok rows)⟩) :
     Delivery.Matched call token snapshot before extent ⟨header, completed, .finished (.ok rows)⟩ := by
   intro prior world trace index bound cursor body last heard bytes reply decoded
@@ -600,7 +584,7 @@ public theorem served_matched {call : Call} {extent : Nat}
   exact ⟨_, rows, overhead, limit, .refl, rfl, fun _ => rfl, packed⟩
 
 /-- Recovery equals the solver's decision iff a declared zero count is truthful. -/
-public theorem recovery_iff {first last : World} {extent : Nat}
+private theorem recovery_iff {first last : World} {extent : Nat}
     (assembled : assemble header pages.toList = some snapshot)
     (solved : solve planner budget header pages first = .ok (.ok rows) last)
     (read : Read.readPlan call token snapshot extent before = .ok (.ok plan) after)
@@ -636,7 +620,7 @@ public inductive Reservations : Option UInt64 → List ByteArray → Prop where
       Reservations (some n) (handleBytes n suffix :: bytes)
 
 /-- A successful atomic edit runs its operation on the swept table. -/
-public theorem commit_ok {policy : Policy} {op : Edit α} {reply : α} {table : Entries}
+private theorem commit_ok {policy : Policy} {op : Edit α} {reply : α} {table : Entries}
     (ok : op.commit policy now table = (.ok reply, next)) :
     op.run policy now (Lifetime.sweep table now policy.idleMs) = .ok (reply, next) := by
   simp only [Edit.commit] at ok; split at ok <;> [cases ok; (cases ok; assumption)]
@@ -853,7 +837,7 @@ public inductive FinishReceipt (table : Registration) (policy : Policy) (planner
         solved b completedAt published)
 
 /-- Extract the registered table, request, Finish source, and encoded ack from an OK Finish. -/
-public theorem finish_receipt {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
+private theorem finish_receipt {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
     {u v : World} {messages : Array ByteArray} {payload : ByteArray} {status : Status}
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (ran : Ran server "/hydra.scheduler.v1.SnapshotUpload/Finish" messages payload status before after)
@@ -886,7 +870,7 @@ private theorem finished_close {policy : Policy} {initial before next : Entries}
   obtain ⟨_, hphase⟩ := Lifetime.finished_stable steps; cases hphase; simp [Lifetime.finish] at close; split at close <;> simp_all
 
 /-- Both successful and failed outcomes are replayed identically within one generation. -/
-public theorem retained_exact {policy : Policy} {initial before next : Entries}
+private theorem retained_exact {policy : Policy} {initial before next : Entries}
     {h : Header} {original result : Outcome} {text : String}
     (old : initial[token]? = some ⟨header, completed, .finished original⟩)
     (edits : ReflTransGen (Edit.Change policy token) initial before)
@@ -908,7 +892,7 @@ public theorem FinishReceipt.replay {table : Registration} {policy : Policy}
   | @computed _ _ _ _ _ _ _ closed _ _ => exact absurd (finished_close prior edits (commit_ok closed.2.1)).2 (by intro h; cases h)
 
 /-- A successful Release removes the decoded token at its commit. -/
-public theorem release_receipt {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
+private theorem release_receipt {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
     {u v : World} {messages : Array ByteArray} {payload : ByteArray} {status : Status}
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (ran : Ran server "/hydra.scheduler.v1.SnapshotUpload/Release" messages payload status before after)
@@ -946,13 +930,13 @@ private theorem step_absent {a : Option Entry} (history : ReflTransGen Step none
   induction history with | refl => rfl | tail _ step ih => rw [ih] at step; cases step
 
 /-- Once a token is absent from a table, no non-allocating `Edit.Change` history can resurrect it. -/
-public theorem absent_of_changes {policy : Policy} {table next : Entries}
+private theorem absent_of_changes {policy : Policy} {table next : Entries}
     (gone : table[token]? = none) (edits : ReflTransGen (Edit.Change policy token) table next) :
     next[token]? = none := by
   have h := Edit.history_steps edits; rw [gone] at h; exact step_absent h
 
 /-- Until reallocation, an absent token causes Finish, Read, and Release to return `NOT_FOUND`. -/
-public theorem missing_after_changes {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
+private theorem missing_after_changes {server : _root_.Grpc.Server} {policy : Policy} {limits : Limits}
     {u v : World} {table : Registration} {initial : Entries} {input : ByteArray}
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (allocated : (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v)

@@ -66,7 +66,7 @@ private theorem run_at (store : ReservedStore Op Worker Work) (call : Call Op Wo
   simp [hrun, Run.result, Run.retries, ReservationGrantTrace.data, Equiv.symm_apply_apply]; exact ⟨rfl, rfl⟩
 
 /-- The wrapper may report a cut even if it never called grant. -/
-public theorem cut_iff :
+private theorem cut_iff :
     (reserving a).grant c.key c.operation c.request u = .error e t ↔
       a.reserve c.key u = .error e t ∨
         ∃ v, a.reserve c.key u = .ok () v ∧ a.grant c.key c.operation c.request v = .error e t :=
@@ -86,7 +86,7 @@ public theorem interrupted (prepared : j.prepare c s = .ok .pending u)
 
 /-- An explicit in-process retry invokes the same wrapper, preserving its
 original store, proposal and error. It does not settle the caller journal. -/
-public theorem retry_at {s' t' : World} {answer : GrantRecovery.Result}
+private theorem retry_at {s' t' : World} {answer : GrantRecovery.Result}
     (cut : (reserving a).grant c.key c.operation c.request u = .error e t)
     (reply : (reserving a).grant c.key c.operation c.request s' = .ok (.grant answer) t') :
     let first := (ReservationGrantTrace.run (reserving a) c u).val
@@ -109,7 +109,7 @@ variable [DecidableEq Op] [DecidableEq Worker] [DecidableEq Work]
 
 /-- Reopening a pending preparation and reading an original comparison
 attempts local settlement exactly once, preserving even a settlement error. -/
-public theorem looked_up {receipt : Receipt}
+private theorem looked_up {receipt : Receipt}
     (pending : j.lookup c.key c.operation s = .ok (.pending c) u)
     (found : a.lookupGrantReceipt c.key c.operation c.request u =
       .ok (some (.recorded receipt)) v) :

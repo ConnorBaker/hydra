@@ -143,7 +143,7 @@ public theorem rejected {response : H2.Response}
 
 /-- Any receive failure, including an unrelated transport error, is
 passed through unchanged. This alone does not identify its source. -/
-public theorem client_error {cause : IO.Error} (received : receive authority endpoint resolve scope (Grpc.Command.page after limit) s = .error cause t) :
+private theorem client_error {cause : IO.Error} (received : receive authority endpoint resolve scope (Grpc.Command.page after limit) s = .error cause t) :
     (Grpc.client authority endpoint resolve).page scope after limit s = .error cause t := by
   unfold Grpc.client Grpc.observed call; dsimp only; exact EIO.bind_of_error _ (EIO.bind_of_error _ (EIO.bind_of_error _ received))
 

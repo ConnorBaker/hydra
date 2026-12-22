@@ -136,7 +136,7 @@ public theorem Trace.position (trace : Trace r fs s) {f : Fragment} (mem : f ∈
 
 /-- The first accepted fragment starts at byte zero. Its header survives
 every subsequent accepted transition. -/
-public theorem Trace.first_header {later : List Fragment} {first : Fragment}
+private theorem Trace.first_header {later : List Fragment} {first : Fragment}
     (trace : Trace r (later ++ [first]) s) :
     first.chunk.offset = 0 ∧
       s.header = some ⟨first.chunk.header.source, first.chunk.header.size, first.chunk.terminal⟩ := by
@@ -149,7 +149,7 @@ public theorem Trace.first_header {later : List Fragment} {first : Fragment}
 /-- Independently of byte provenance, a completed pull returns the input
 binding and seal from offset zero. Later markers cannot promote an open
 page to a sealed one. -/
-public theorem Trace.first_snapshot {later : List Fragment} {first : Fragment}
+private theorem Trace.first_snapshot {later : List Fragment} {first : Fragment}
     (trace : Trace r (later ++ [first]) s) (done : s.finish = some page) :
     page.source = first.chunk.header.source ∧ page.terminal = first.chunk.terminal := by
   obtain ⟨h, hdr, _, rfl⟩ := finish_spec done
@@ -182,7 +182,7 @@ public theorem Trace.prefix (trace : Trace r fs s)
 
 /-- A successful pull returns the requested ordinal exactly once and the
 full retained bytes, with any seal bounding that ordinal. -/
-public theorem Trace.exact_page (trace : Trace r fs s)
+private theorem Trace.exact_page (trace : Trace r fs s)
     (provider : ∀ f ∈ fs, Supplies r source report f) (done : s.finish = some page) :
     ∃ terminal, page = ⟨r.attempt, source, r.ordinal, #[⟨r.ordinal, report⟩], terminal⟩ ∧
       ∀ marker, terminal = some marker → r.ordinal < marker.reportCount := by
@@ -358,7 +358,7 @@ public inductive ReadOp (ε : Type) : Type → Type where
   pullM r fuel (fun offset => Cslib.FreeM.lift (ReadOp.read offset)) invalid
 
 /-- Any monad homomorphism commutes with `loopM`. -/
-public theorem map_loopM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
+private theorem map_loopM {m : Type → Type _} {n : Type → Type _} [Monad m] [Monad n]
     (f : ∀ {α}, m α → n α) (hf : Cslib.IsMonadHom m n f)
     (r : Request) (read : Nat → m (Except ε Fragment)) (invalid : String → ε)
     (fuel : Nat) (s : Session r) :
@@ -372,7 +372,7 @@ public theorem map_loopM {m : Type → Type _} {n : Type → Type _} [Monad m] [
     | ok => dsimp only; split <;> [exact hf.map_pure _; split <;> [exact hf.map_pure _; exact ih _]]
 
 /-- Interpreting `loopFree` into any lawful monad `m` agrees with `loopM`. -/
-public theorem liftM_loopFree {m : Type → Type _} [Monad m] [LawfulMonad m]
+private theorem liftM_loopFree {m : Type → Type _} [Monad m] [LawfulMonad m]
     (r : Request) (read : Nat → m (Except ε Fragment)) (invalid : String → ε)
     (fuel : Nat) (s : Session r) :
     (loopFree r invalid fuel s).liftM (ReadOp.interp read) = loopM r read invalid fuel s := by
@@ -382,7 +382,7 @@ public theorem liftM_loopFree {m : Type → Type _} [Monad m] [LawfulMonad m]
   congr 1; funext off; exact Cslib.FreeM.liftM_lift (m := m) (ReadOp.interp read) (ReadOp.read off)
 
 /-- Interpreting `pullFree` into any lawful monad `m` agrees with `pullM`. -/
-public theorem liftM_pullFree {m : Type → Type _} [Monad m] [LawfulMonad m]
+private theorem liftM_pullFree {m : Type → Type _} [Monad m] [LawfulMonad m]
     (r : Request) (fuel : Nat) (read : Nat → m (Except ε Fragment)) (invalid : String → ε) :
     (pullFree r fuel invalid).liftM (ReadOp.interp read) = pullM r fuel read invalid :=
   liftM_loopFree r read invalid fuel (.start r)
@@ -397,7 +397,7 @@ public theorem liftM_pullFree {m : Type → Type _} [Monad m] [LawfulMonad m]
 
 /-- Executing a `FreeM (ReadOp ε)` tree in `IO` via `ReadOp.interp read` returns
 `value` at `after` from `before` iff `ReturnsFold read prog before value after` holds. -/
-public theorem returns_liftM_iff {α : Type} (read : Nat → IO (Except ε Fragment))
+private theorem returns_liftM_iff {α : Type} (read : Nat → IO (Except ε Fragment))
     (prog : Cslib.FreeM (ReadOp ε) α) (before : World) (value : α) (after : World) :
       Returns (prog.liftM (ReadOp.interp read)) before value after ↔
         ReturnsFold read prog before value after := by
@@ -683,7 +683,7 @@ private theorem protected_row {start : State ByteArray} {r : Request} {source re
 
 /-- Protection through this ordinal suffices to discharge the common
 source and payload obligation for any later successful range. -/
-public theorem served_supplies (covered : source :: rows <+: start.protectedLog)
+private theorem served_supplies (covered : source :: rows <+: start.protectedLog)
     (stored : rows[r.ordinal]? = some report) {f : Fragment} (served : Served start r f) :
     Supplies r source report f := by
   obtain ⟨_, _, _, _, _, _, steps, applied, read⟩ := served
@@ -752,7 +752,7 @@ private theorem calls_delivered (wire : Delivered r read handler metadata)
 
 /-- Every accepted fragment has an explanation at its actual offset
 using one common snapshot for that call's metadata and bytes. -/
-public theorem observed_ranges (wire : Delivered r read handler metadata)
+private theorem observed_ranges (wire : Delivered r read handler metadata)
     (store : Reads r handler metadata start journal)
     (calls : Calls r read initial fs s after) :
     ∀ f ∈ fs, ∃ snap, journal snap ∧ Applied start snap ∧

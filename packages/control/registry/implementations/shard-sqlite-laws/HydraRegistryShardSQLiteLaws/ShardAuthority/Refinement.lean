@@ -34,7 +34,7 @@ open SQLite (Assignment Entry Parent)
 
 /-- The executable lookup presents exactly the report and coverage semantics
 of its observation. -/
-public theorem Observation.lookup_denotes (observation : Observation)
+private theorem Observation.lookup_denotes (observation : Observation)
     (member : Parent → String → List String → Bool) (name : List String) :
     observation.lookup member name = (observation.discovery member).lookup name := by
   classical
@@ -317,7 +317,7 @@ private theorem returned_fields {store : Store} {request : Request} {count : Nat
 
 /-- Pausing and verification both require a fresh first-page check,
 including when a retained cursor has already reached the terminal count. -/
-public theorem checkpoint_probe {Event Outcome : Type}
+private theorem checkpoint_probe {Event Outcome : Type}
     {store : Store} {request : Request} {pageLimit budget : Nat} {result : ReplayCheckpoint.Result}
     {resolve : JournalBinding.Identity → IO (Option (Journal.Reader ByteArray Event Outcome))}
     {marker : Outcome → Option String} {inspect : Event → Option (Option (List String × String))}
@@ -439,7 +439,7 @@ open Remote.PageHistory IetsJournal
 
 /-- A successful ordinary read with a terminal preserves the raw page's
 coordinates, order and count and decodes each row and the marker. -/
-public theorem ordinary_page
+private theorem ordinary_page
     {raw : Journal.Reader ByteArray ByteArray ByteArray} {chunk : Fin c.geometry.count} {origin : ParallelEvaluation.Attribution}
     {attempt : Journal.Attempt} {start limit : Nat} {page : Journal.Page ByteArray ParallelEvaluation.Row TerminalOutcome}
     {terminal : Journal.Terminal TerminalOutcome} (ordinary : c.input.inventoryRowLimit = none)
@@ -513,7 +513,7 @@ public inductive ByteSuffix (store : Store) (request : Request)
 /-- At the ordinary checkpoint call inside replayChecked, a sealed nonempty
 history protects the exact first JSONL record and the marker used to load
 the cursor. The deployment supplies protection and the raw probe association. -/
-public theorem checkpoint_report
+private theorem checkpoint_report
     {store : Store} {request : Request} {pageLimit budget : Nat} {result : ReplayCheckpoint.Result}
     {raw : Journal.Reader ByteArray ByteArray ByteArray} {chunk : Fin c.geometry.count} {origin : ParallelEvaluation.Attribution}
     {identity : JournalBinding.Identity} {state : Hydra.AuthorityPromotion.State Entry}
@@ -590,7 +590,7 @@ public inductive FrontierCalls (config : Config E) (store : Store) (manifest : M
 
 /-- The covered ordinary callback verifies the entire supplied frontier
 in order, before asking the configured certificate policy. -/
-public theorem covered_frontier {store : Store} {manifest : Manifest} {obs : Observation} {coverage : Sealing.Coverage}
+private theorem covered_frontier {store : Store} {manifest : Manifest} {obs : Observation} {coverage : Sealing.Coverage}
     (decision : CoveredDecision c store manifest obs coverage s t) :
     obs.frontier.parent = c.parent ∧ ∃ w, FrontierCalls c store manifest obs obs.frontier.entries.toList coverage.children.toList s w ∧
       c.certify obs w = .ok (some coverage.evidence) t := by

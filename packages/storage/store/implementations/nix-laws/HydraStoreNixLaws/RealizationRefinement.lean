@@ -135,7 +135,7 @@ public theorem Observations.accept_output_iff
 
 /-- Acceptance preserves every previous binding. A new report can therefore
 extend any chain already resolved from these observations. -/
-public theorem Observations.accept_extends
+private theorem Observations.accept_extends
     {state next : Observations} {bundle : Bundle} (accepted : state.accept bundle = .ok next) :
     state.interpretation.Extends next.interpretation := by
   rw [Hydra.Realization.Interpretation.extends_iff]
@@ -151,7 +151,7 @@ public theorem Observations.accept_scope
 
 /-- The accepted bundle adds its documented derivation. Other documented
 derivations remain available for interpreting generated paths. -/
-public theorem Observations.accept_derivation_iff
+private theorem Observations.accept_derivation_iff
     {state next : Observations} {bundle : Bundle} (accepted : state.accept bundle = .ok next)
     (path : String) :
     next.asDerivation path = some path ↔ state.asDerivation path = some path ∨ path = bundle.derivationPath := by
@@ -162,7 +162,7 @@ public theorem Observations.accept_derivation_iff
 
 /-- Every named output found in a successfully accepted bundle is supplied
 by the assembled interpretation. -/
-public theorem Observations.accept_supplies
+private theorem Observations.accept_supplies
     {state next : Observations} {bundle : Bundle} (accepted : state.accept bundle = .ok next) :
     bundle.interpretation.Extends next.interpretation := by
   rw [Hydra.Realization.Interpretation.extends_iff]

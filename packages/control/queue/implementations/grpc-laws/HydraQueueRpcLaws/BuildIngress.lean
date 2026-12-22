@@ -121,7 +121,7 @@ public def Recovers (request : Submission) (query : Query) (reply : Query × Obs
 
 /-- For a correlated registration under the saved identity, recovery accepts
 exactly the key an exact Submit replay against this binding would return. -/
-public theorem recovers_iff_replay {request : Submission} {query : Query} {echo : Query}
+private theorem recovers_iff_replay {request : Submission} {query : Query} {echo : Query}
     {stored : Build} {key found : Key} {decision grant}
     (same : query.id = request.id)
     (answered : Answered observed query (.request query)

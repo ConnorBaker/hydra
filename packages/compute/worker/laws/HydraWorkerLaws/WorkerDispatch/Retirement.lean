@@ -70,21 +70,6 @@ private theorem call_error {cmd : Command} {cause : Failure} {s t : World}
     exact ⟨rfl, BaseIO.toIO_eq_ok.mpr (EIO.lift_BaseIO_ok sent)⟩
   · cases (EIO.pure_ok lost).1
 
-/-- A command failure attributed to settlement was returned by this
-last send after the preceding calls. It does not identify any
-server effect. -/
-public theorem retire_cut {cause : Failure}
-    (cut : client.retire grant s = .ok (.error (.command .settle cause)) t) :
-    ∃ u, BeforeSettlement client grant.handle s u ∧
-      (client.send grant.handle .settle).toIO u = .ok (.error cause) t := by
-  unfold Client.retire at cut; apply Triple.of_ExceptT_error cut; unfold Client.bind; vcgen
-  all_goals subst_vars; try contradiction
-  all_goals first
-    | (obtain ⟨_, rfl⟩ := Option.isSome_iff_exists.mp ‹_›
-       exact ⟨_, ⟨_, _, _, _, call_ok ‹_›, call_ok ‹_›, call_ok ‹_›, by first | exact .inl rfl | exact .inr rfl⟩,
-         (call_error ‹_›).2⟩)
-    | exact False.elim (by cases (call_error ‹_›).1)
-
 end
 
 end Hydra.Controller.WorkerDispatch.GrpcHistory

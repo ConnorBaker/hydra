@@ -100,7 +100,7 @@ public theorem references_iff :
     client.references path s = .ok paths t ↔ Query client "--references" path paths s t :=
   query_iff _
 
-public theorem requisites_iff :
+private theorem requisites_iff :
     client.requisites path s = .ok paths t ↔ Query client "--requisites" path paths s t :=
   query_iff _
 
@@ -124,7 +124,7 @@ public theorem closures_eq_iff {α : Type*} (left right : α → α → Prop) :
 
 /-- An assembled graph need only agree with the store on the objects it
 reaches. Complete outgoing rows there exclude every omitted dependency. -/
-public theorem closure_of_rows {α : Type*} {rows edge : α → α → Prop} {roots : Set α}
+private theorem closure_of_rows {α : Type*} {rows edge : α → α → Prop} {roots : Set α}
     (checked : ∀ x ∈ referenceClosure rows roots, ∀ y, rows x y ↔ edge x y) :
     referenceClosure rows roots = referenceClosure edge roots := by
   apply Set.Subset.antisymm
@@ -274,7 +274,7 @@ set_option experimental.vcgen true
 
 /-- The actual recursive command and all outgoing rows for its answer
 use the receipt's store selector. -/
-public theorem auditQueries_calls
+private theorem auditQueries_calls
     (ok : receipt.auditQueries client root s = .ok paths t) :
     receipt.selector = client.store ∧ root ∈ receipt.roots ∧
     {x | x ∈ paths} = referenceClosure (fun x y => y ∈ referencesAt receipt.table x) {root.path} ∧

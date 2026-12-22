@@ -143,7 +143,7 @@ public def Snapshot.Registered (step : Snapshot Route → Snapshot Route → Pro
 live entry requires two witnesses. Some registration enabled the role
 from absence or drain. A registration installed the observed UID and
 address at this role's last revision. They may be different changes. -/
-public theorem Snapshot.enabled_origin
+private theorem Snapshot.enabled_origin
     (changes : ∀ {a b}, step a b → ∃ r n c, a.apply r n c = some b)
     (history : ReflTransGen step initial seen) (off : ¬ initial.Enabled role)
     (active : seen.lookup role = some ⟨worker, route, false⟩) :

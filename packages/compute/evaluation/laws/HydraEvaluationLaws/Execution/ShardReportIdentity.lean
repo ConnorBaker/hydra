@@ -120,14 +120,14 @@ public def admit (state : State Parent Name Producer Fact)
             Function.update state.receipts report.address (some ⟨report, report⟩)⟩)
 
 /-- An exact receipt replays without changing authority or observations. -/
-public theorem admit_exact_replay (state : State Parent Name Producer Fact)
+private theorem admit_exact_replay (state : State Parent Name Producer Fact)
     (report canonical : Report Parent Name Producer Fact) (authorized : Bool)
     (recorded : state.receipts report.address = some ⟨report, canonical⟩) :
     state.admit report authorized = (.accepted canonical, state) := by
   simp [admit, recorded]
 
 /-- A new physical event without current authority changes neither map. -/
-public theorem admit_unauthorized (state : State Parent Name Producer Fact)
+private theorem admit_unauthorized (state : State Parent Name Producer Fact)
     (report : Report Parent Name Producer Fact) (unseen : state.receipts report.address = none) :
     state.admit report false = (.unauthorized, state) := by
   simp [admit, unseen]
@@ -180,7 +180,7 @@ public theorem Extends.trans {first middle last : State Parent Name Producer Fac
     fun key value known => right.2 key value (left.2 key value known)⟩
 
 /-- Guarded admission only adds previously absent observations. -/
-public theorem admit_extends (state : State Parent Name Producer Fact)
+private theorem admit_extends (state : State Parent Name Producer Fact)
     (report : Report Parent Name Producer Fact) (authorized : Bool) :
     state.Extends (state.admit report authorized).2 := by
   unfold admit
@@ -189,7 +189,7 @@ public theorem admit_extends (state : State Parent Name Producer Fact)
 
 /-- Admission preserves the interpretation of both indexes and their common
 citation. In particular, a held receipt cannot point at a later replacement. -/
-public theorem admit_preserves_valid (state : State Parent Name Producer Fact)
+private theorem admit_preserves_valid (state : State Parent Name Producer Fact)
     (report : Report Parent Name Producer Fact) (authorized : Bool) (valid : state.Valid) :
     (state.admit report authorized).2.Valid := by
   have ext := state.admit_extends report authorized

@@ -134,13 +134,13 @@ public def install (state : State) (promotion : VerifiedPromotion) : Install × 
       else (.refused, state)
 
 /-- The returned pending reservation is exact and withholds routing. -/
-public theorem begin_pending {state : State} {request : Request}
+private theorem begin_pending {state : State} {request : Request}
     (reserved : (state.begin request).1 = .pending) :
     (state.begin request).2.view = .pending request := by grind [begin, view]
 
 /-- Exact historical operations recover their first receipt without changing
 the reservation or granting a route. -/
-public theorem begin_replay {state : State} {request : Request} {receipt : Receipt}
+private theorem begin_replay {state : State} {request : Request} {receipt : Receipt}
     (scope : request.scope = state.scope) (retained : state.receipt request.operation = some receipt)
     (exactRequest : receipt.request = request) :
     state.begin request = (.completed receipt, state) := by simp [begin, scope, retained, exactRequest]
@@ -220,7 +220,7 @@ public theorem history_preserves {before after : State}
 /-- A retained reservation can only stay pending or pass to the first
 publication of that same request. An unrelated later reservation may then
 withhold routing even while this request's historical receipt is available. -/
-public theorem reservation_survives {before after : State} {request : Request}
+private theorem reservation_survives {before after : State} {request : Request}
     (held : before.begin request = (.pending, before))
     (history : Relation.ReflTransGen Step before after) :
     after.begin request = (.pending, after) ∨
@@ -276,7 +276,7 @@ private theorem handoff_recovery {before closed after : AuthorityHandoff.State �
 /-- After the route service closes, a cached client loses admission. Every
 later authorized snapshot preserves all prior protected receipts and lets
 a coordinator retry an earlier pending request without changing state. -/
-public theorem route_service_recovery {before closed after : AuthorityHandoff.State Command}
+private theorem route_service_recovery {before closed after : AuthorityHandoff.State Command}
     {epoch laterEpoch : Nat} {log laterLog : List Command} (authorized : before.CanAuthorize epoch log)
     (drain : Relation.ReflTransGen AuthorityHandoff.State.Step (before.authorize epoch log authorized) closed)
     (fenced : closed.admission = .fenced) (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
@@ -395,7 +395,7 @@ section
 variable {s : State} {scope : String} {route : Route} {pos : Position}
 
 /-- A reachable joined snapshot always yields the corresponding routing view. -/
-public theorem observe_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s) :
+private theorem observe_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s) :
     (project s).observe = some s.view := by
   cases h : s.pending with
   | none => simp [Rows.observe, project, State.view, h]
@@ -439,7 +439,7 @@ public def Rows.install (r : Rows) (p : VerifiedPromotion) : Install × Rows :=
 
 /-- The decoded guarded reservation has the same reply and complete successor
 as the model, even during a different pending reservation. -/
-public theorem begin_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s) (q : Request) :
+private theorem begin_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s) (q : Request) :
     (project s).begin q = (s.begin q).map some project := by
   by_cases sc : q.scope = s.scope
   · cases saved : s.receipt q.operation with
@@ -459,7 +459,7 @@ public theorem begin_project (steps : Relation.ReflTransGen State.Step (.initial
 
 /-- The decoded companion update publishes the first evidence, preserving
 the whole operation table on every replay, conflict and refusal. -/
-public theorem install_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s) (p : VerifiedPromotion) :
+private theorem install_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s) (p : VerifiedPromotion) :
     (project s).install p = (s.install p).map id project := by
   by_cases sc : p.ready.request.scope = s.scope
   · cases saved : s.receipt p.ready.request.operation with
@@ -546,7 +546,7 @@ public def transaction (call : Call) (before : Binding Rows) : Option Reply × B
   | .install p => match before with
     | none => (some (.install .refused), none) | some (route, pos, rows) => (rows.install p).map (some ∘ Reply.install) (some ⟨route, pos, ·⟩)
 
-public theorem transaction_ledger (call : Call) (before : Binding State) (ok : Reachable call.scope before) :
+private theorem transaction_ledger (call : Call) (before : Binding State) (ok : Reachable call.scope before) :
     transaction call (encodeBinding before) = (ledger call before).map some encodeBinding ∧
       Reachable call.scope (ledger call before).2 := by
   rcases before with _ | ⟨initial, cut, s⟩

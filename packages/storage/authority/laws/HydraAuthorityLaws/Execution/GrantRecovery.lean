@@ -188,7 +188,7 @@ restrict these candidates to occurrences still awaiting acknowledgement. -/
   { id | ∃ dispatch, state.pendingDispatch id.1 = some dispatch ∧ dispatch.operation = id.2 }
 
 /-- Polling a successful current grant produces a durable occurrence identity. -/
-public theorem pending_dispatch_occurred (state : State OperationId Claimant Descriptor) (key : Key)
+private theorem pending_dispatch_occurred (state : State OperationId Claimant Descriptor) (key : Key)
     (dispatch : Dispatch OperationId Claimant Descriptor)
     (pending : state.pendingDispatch key = some dispatch) :
     (key, dispatch.operation) ∈ state.occurrences := by

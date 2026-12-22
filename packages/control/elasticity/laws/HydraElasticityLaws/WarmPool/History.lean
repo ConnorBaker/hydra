@@ -77,7 +77,7 @@ physical starts, revocation, completion and settlement. -/
 
 /-- A closed gate cannot turn a non-outstanding identity into pending,
 active or stopping work, even when a new grant is admitted. -/
-public theorem closed_step {prev next : Option Phase} (step : Step false prev next)
+private theorem closed_step {prev next : Option Phase} (step : Step false prev next)
     (quiet : ∀ p, prev = some p → ¬ p.outstanding) :
     ∀ p, next = some p → ¬ p.outstanding := by
   rcases step with rfl | ⟨rfl, rfl⟩ | ⟨p, e, rfl, rfl, permitted⟩
@@ -194,7 +194,7 @@ any exercise or retry at the execution boundary. -/
 /-- Trace any outstanding work back to an enabled issue after a quiet cut.
 A grant alone is insufficient. Delayed starts and revocations preserve
 this origin. -/
-public theorem issue_of_outstanding {gate : Gate} {phase : Nat → Option Phase}
+private theorem issue_of_outstanding {gate : Gate} {phase : Nat → Option Phase}
     {start last : Nat} (order : start ≤ last)
     (quiet : ∀ p, phase start = some p → ¬ p.outstanding)
     (steps : ∀ i, start ≤ i → i < last →
@@ -235,7 +235,7 @@ initial template by taking Tag to be an option. -/
 
 /-- After a zero write, every subsequent desired template is distinct
 from every pre-write template, including across retries and later zeros. -/
-public theorem fresh_after {wanted : Nat → Bool} {tag : Nat → Tag} {last commit : Nat}
+private theorem fresh_after {wanted : Nat → Bool} {tag : Nat → Tag} {last commit : Nat}
     (change : Rotates wanted tag last) (zero : wanted (commit + 1) = false) :
     ∀ i, commit < i → i ≤ last → wanted i = true → ∀ j, j ≤ commit → tag i ≠ tag j := by
   intro i lo

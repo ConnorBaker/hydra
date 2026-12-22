@@ -31,7 +31,7 @@ variable {config : Config} {policy : Policy} {offers : Capture} {inc : Plan}
 
 /-- A successful read came from this exact provider invocation in the
 given monotonic comparison window. A missing reply cannot supply rows. -/
-public theorem readTimed_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
+private theorem readTimed_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
     {s t : World} {after : Nat} (ok : readTimed clock provider q start deadline s = .ok (some (r, after)) t) :
     ∃ before a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
       clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline := by

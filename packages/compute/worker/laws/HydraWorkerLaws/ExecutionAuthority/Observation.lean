@@ -159,7 +159,7 @@ public theorem observeRetired_source
   rcases hrep : value.reply with _ | (_ | out) <;> simp [hrep, Except.toBool] at hrep_ok ⊢
 
 /-- Specialize a shared guard to one dispatch. -/
-public theorem UsesExecution.atHandle {authority : Execution UInt64 UInt64 String Decision}
+private theorem UsesExecution.atHandle {authority : Execution UInt64 UInt64 String Decision}
     (uses : worker.UsesExecution authority) (handle : DispatchHandle) : worker.UsesExecutionAt handle authority := uses handle
 
 /-- The actual call uses the key, claimant and assignment from this handle.

@@ -87,7 +87,7 @@ variable {route : Route} {call : Call} {nix : System.FilePath}
     {worker : Worker UInt64 UInt64 String Store.Realization.Bundle} {s t : World}
 
 /-- The Nix worker uses the configured direct claim source. -/
-public theorem openNix_uses_journal
+private theorem openNix_uses_journal
     (opened : openNix route call nix resolve trust source observe s = .ok worker t) :
     UsesJournal worker route call source := by
   unfold openNix at opened; exact openWorker_uses_journal opened
@@ -224,7 +224,7 @@ public def Returned (worker : WorkerB) (h : DispatchHandle) (x : World)
 
 /-- Relate the private action to the supplied operation on every return,
 including failures. This equation does not expose a worker launch method. -/
-public theorem Submitted.returned_iff {u v x : World} {action out}
+private theorem Submitted.returned_iff {u v x : World} {action out}
     (posted : Submitted worker h action s u v t) : Returned worker h x out ↔ action x = out := by
   unfold Returned; rw [posted.2]
 

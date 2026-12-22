@@ -51,7 +51,7 @@ private theorem committed {item : Item} {key : Key} (commit : state.ensure upper
     · rw [state.ensure_exhausted upper item h room] at commit; cases commit
 
 /-- Every successful call still has its exact binding after the entire prefix. -/
-public theorem Calls.recorded_all (calls : Calls upper start final receipts) : ∀ pair ∈ receipts, recorded final pair.1 pair.2 := by
+private theorem Calls.recorded_all (calls : Calls upper start final receipts) : ∀ pair ∈ receipts, recorded final pair.1 pair.2 := by
   induction calls with
   | nil => simp
   | @snoc state _ _ item _ _ commit ih =>
@@ -61,7 +61,7 @@ public theorem Calls.recorded_all (calls : Calls upper start final receipts) : �
 
 /-- Replay every committed occurrence from any registry still containing
 those bindings. This includes lost replies and failed callbacks. -/
-public theorem retry_of_recorded (state : Registry) (limit : Nat)
+private theorem retry_of_recorded (state : Registry) (limit : Nat)
     (kept : ∀ pair ∈ receipts, recorded state pair.1 pair.2) : Calls limit state state receipts := by
   induction receipts using List.reverseRecOn with
   | nil => exact .nil
@@ -173,7 +173,7 @@ variable (batch : Batch Source (Name × Except Diagnostic Job) Outcome Name Sele
 
 /-- Interruption, a source mismatch, or rejection anywhere on the page
 preserves the old checkpoint. Exact retry recovers the committed prefix. -/
-public theorem blocked_retry (run : Run upper start final batch.intents pass)
+private theorem blocked_retry (run : Run upper start final batch.intents pass)
     (stop : pass.exit ≠ .complete ∨ encode before.source ≠ batch.cursor.source ∨
       ∃ cause, acceptReports before batch.page.reports.toList = .error cause) (limit : Nat) :
     advance batch encode before run = none ∧
@@ -212,7 +212,7 @@ public theorem projected (run : Run upper start final batch.intents pass)
 failing the batch callback admits a successful exact retry. This assumes
 the same page, choices and evidence, and successful callback returns on
 retry. It makes no delivery or callback idempotence promise. -/
-public theorem retry_complete_iff (run : Run upper start final batch.intents pass) (after : Table) (limit : Nat) :
+private theorem retry_complete_iff (run : Run upper start final batch.intents pass) (after : Table) (limit : Nat) :
     (∃ replay : Run limit final final batch.intents ⟨pass.committed, .complete⟩,
       advance batch encode before replay = some (batch.next, after)) ↔
     pass.committed.map Prod.fst = batch.intents ∧ encode before.source = batch.cursor.source ∧
@@ -877,7 +877,7 @@ private theorem append_prefix {tail : List (ReportAt Event)} {z w : Table × Lis
 /-- The retried classifier starts with exactly the earlier requests,
 the unanswered occurrence and the remaining selections of its row.
 No successful fold on the old page suffix is needed. -/
-public theorem Unanswered.request_prefix
+private theorem Unanswered.request_prefix
     (lost : Unanswered interpret observe registry attempt select evidence onReceipt prior rows s t ordinal cause pairs item rest)
     {fresh : Array (ReportAt Event)} {next : Table} {items : List Item}
     (through : ∀ pre row tail, rows.toList = pre ++ row :: tail → row.ordinal = ordinal → pre ++ [row] <+: fresh.toList)
@@ -892,7 +892,7 @@ public theorem Unanswered.request_prefix
 /-- A successful registration under a continuing history either finds
 its exact binding or starts with this origin unbound. A conflict at
 the start would still be a conflict at the end. -/
-public theorem Keeps.binding_at_entry {before after : Model} {key : Key}
+private theorem Keeps.binding_at_entry {before after : Model} {key : Key}
     (kept : Keeps before after) (seen : recorded after item key) :
     before.bindings item.origin = none ∨ recorded before item key := by
   cases h : before.bindings item.origin with

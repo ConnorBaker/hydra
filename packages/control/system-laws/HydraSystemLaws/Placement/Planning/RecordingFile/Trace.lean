@@ -116,7 +116,7 @@ variable {mode : RecordingForecast.Coverage} {onRefusal : RecordingForecast.Refu
   {feed : RecordingForecast.Report}
 
 /-- Refusing a projection runs only the reporting continuation. -/
-public theorem coverage_refused {cause : RecordingForecast.Refusal}
+private theorem coverage_refused {cause : RecordingForecast.Refusal}
     (refused : feed.checkCoverage mode = .error cause) :
     compareCovered mode onRefusal clock authority planner snapshot incumbent feed acquired =
       (do onRefusal cause; return .unavailable) := by
@@ -124,7 +124,7 @@ public theorem coverage_refused {cause : RecordingForecast.Refusal}
 
 /-- An actual placement change requires the coverage chosen by the caller
 and comes from the ordinary checked comparison on this same report. -/
-public theorem coverage_of_change
+private theorem coverage_of_change
     (run : compareCovered mode onRefusal clock authority planner snapshot incumbent feed acquired s =
       .ok advice t)
     (changed : advice.result.1 ≠ incumbent) :

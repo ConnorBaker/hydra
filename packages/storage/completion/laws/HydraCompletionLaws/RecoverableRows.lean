@@ -85,7 +85,7 @@ private theorem winner_assignment (steps : Relation.ReflTransGen State.Step .emp
                exact ⟨op, _, rfl, by rw [grant, ← won.2]⟩
 
 /-- Projection preserves both the reply and the complete projected successor. -/
-public theorem resolve_project (steps : Relation.ReflTransGen State.Step .empty s) (k : Key) (who : Worker) (a : Assignment) (d : Outcome) :
+private theorem resolve_project (steps : Relation.ReflTransGen State.Step .empty s) (k : Key) (who : Worker) (a : Assignment) (d : Outcome) :
     (project s).resolve k who a d = (s.resolve k who a d).map id project := by
   have status : (project s).status k = (s.authority k).observe := rfl
   unfold Projection.resolve State.resolve; rw [← winner_eq, status]
@@ -119,7 +119,7 @@ public def Projection.sqliteResolve (r : Projection Op Worker Work) (k : Key) (w
 
 omit [DecidableEq Op] [DecidableEq Work] in
 /-- Both orders agree on every decoded view, even before proving reachability. -/
-public theorem resolve_orders_agree (r : Projection Op Worker Work) (k : Key) (who : Worker) (a : Assignment) (d : Outcome) :
+private theorem resolve_orders_agree (r : Projection Op Worker Work) (k : Key) (who : Worker) (a : Assignment) (d : Outcome) :
     r.sqliteResolve k who a d = r.postgresResolve k who a d := by
   cases h : r.status k <;> by_cases g : r.winner k = some (who, .granted a) <;> simp [Projection.sqliteResolve, Projection.postgresResolve, h, g]
 
@@ -165,7 +165,7 @@ private theorem grant_bound (steps : Relation.ReflTransGen State.Step .empty s)
 
 /-- Within one generation, even past receipts identify at most one operation
 and original request per assignment. Reachability rules out duplicate stamps across operations. -/
-public theorem grant_unique (steps : Relation.ReflTransGen State.Step .empty s)
+private theorem grant_unique (steps : Relation.ReflTransGen State.Step .empty s)
     (issued : s.records (k, op) = some ⟨req, .granted a⟩)
     (also : s.records (k, other) = some ⟨alt, .granted a⟩) :
     op = other ∧ req = alt := by
@@ -182,7 +182,7 @@ public theorem grant_unique (steps : Relation.ReflTransGen State.Step .empty s)
 /-- A first commit identifies the exact grant among all the generation's
 receipts. Through any legal suffix the winner and decision remain fixed,
 and exact grant replay does not restore dispatch eligibility. -/
-public theorem committed_grant (steps : Relation.ReflTransGen State.Step .empty s)
+private theorem committed_grant (steps : Relation.ReflTransGen State.Step .empty s)
     {who : Worker} {d : Outcome}
     (accepted : ((project s).resolve k who a d).1 = .committed)
     {t : State Op Worker Work}

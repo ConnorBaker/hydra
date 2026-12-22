@@ -67,7 +67,7 @@ public abbrev PendingConfirmation (worker : Worker UInt64 UInt64 String Output D
   worker.ConfirmationRead handle s v .pending
 
 /-- A confirmation returning a phase made an exact local read. -/
-public theorem confirmation_read {phase}
+private theorem confirmation_read {phase}
     (ok : worker.confirmQuiescence handle s = .ok (some phase) t) :
     ∃ v p, worker.ConfirmationRead handle s v p := by
   apply Triple.of_ok ok; unfold confirmQuiescence; vcgen

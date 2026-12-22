@@ -383,7 +383,7 @@ public structure ReleaseProbe (s : S) (released : Allocation) (call : Call) (ass
     authorized r p ∧ eligible r p
 
 /-- A fresh grant succeeds exactly when the release frees a slot. -/
-public theorem afterRelease_eq (s : S) (released : Allocation) (call : Call) (assignment : Authorized.Assignment)
+private theorem afterRelease_eq (s : S) (released : Allocation) (call : Call) (assignment : Authorized.Assignment)
     (probe : ReleaseProbe slots authorized eligible s released call assignment) :
     afterRelease slots authorized eligible s released call =
       if released ∈ s.reservation.held then .grant (.recorded (.granted assignment)) else .reservationRefused := by

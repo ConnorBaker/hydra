@@ -96,7 +96,7 @@ public theorem reason_iff :
   simp only [StandingPolicy.mem_reasons_iff, owing, TwoStageLedger.Journal.recover,
     TwoStageLedger.Journal.pending, Set.mem_ofPred_eq, Set.mem_sdiff, and_assoc]
 /-- Record or retry a selected batch. Previously accepted receipts survive. -/
-public theorem pending_record {batch : Set (Key × Occurrence)} :
+private theorem pending_record {batch : Set (Key × Occurrence)} :
     (key,c) ∈ (journal.record batch).recover.pending ↔
       ((key,c) ∈ journal.occurred ∨ (key,c) ∈ batch) ∧ (key,c) ∉ journal.acknowledged := Iff.rfl
 
@@ -156,7 +156,7 @@ public def liveReasons (policy : Policy Occurrence Work)
 
 /-- Fix the cut and allow interruption. A receipt batch permits retirement
 exactly when it covers every live reason. Unknown receipts have no effect. -/
-public theorem retire_after_ack_iff (receipts : Set (Key × Occurrence)) :
+private theorem retire_after_ack_iff (receipts : Set (Key × Occurrence)) :
     reconcile True (owing policy (journal.acknowledge receipts) now) active work .pending =
         .quiescent ↔ liveReasons policy journal now active work ⊆ receipts := by
   rw [reconcile_pending_iff, true_and, StandingPolicy.mem_image_iff_reasons]

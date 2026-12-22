@@ -121,7 +121,7 @@ public theorem exchange_iff : Delivered call s t q r ↔ call q.1 q.2 s = .ok r 
 
 /-- The worker's launch journal returns each claim outcome exactly when
 the corresponding response can be delivered for this dispatch and claim source. -/
-public theorem claim_iff (route : Route) (handle : DispatchHandle) (result : Agent.Recovery.Claim)
+private theorem claim_iff (route : Route) (handle : DispatchHandle) (result : Agent.Recovery.Claim)
     (source : ClaimSource := .direct) :
     (route.journal call source).claim handle.key handle.dispatch s = .ok result t ↔
       Delivered call s t (route, source.command handle) (.claim result) := by

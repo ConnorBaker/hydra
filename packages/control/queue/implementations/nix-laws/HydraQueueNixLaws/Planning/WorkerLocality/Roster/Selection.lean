@@ -421,7 +421,7 @@ private theorem selections
 
 /-- Any returned price counts exactly the distinct receiver and path pairs
 for the selected keys in this capture. This does not validate the plan. -/
-public theorem planCost_eq
+private theorem planCost_eq
     (made : request? config policy offers inc invocation cut = some q)
     (h : Agrees rows i) {p : Plan} {bytes : Nat}
     (ok : planCost rows p = some bytes) :

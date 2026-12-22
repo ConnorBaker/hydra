@@ -115,7 +115,7 @@ models an alternative that requires answers for all retained effects. -/
 
 /-- The ordinary policy gives exactly the scoped persistence contract
 at each prefix, with no fixed serialization across prefixes. -/
-public theorem legal_iff {x : A} {calls : List Entry} :
+private theorem legal_iff {x : A} {calls : List Entry} :
     Legal a x scope true calls ↔
       (∀ i ∈ calls, key i.call ∈ scope) ∧
       ∃ log, InvocationHistory.Explains a.apply x calls log :=
@@ -170,12 +170,6 @@ Record only a new reservation or a terminal change. -/
 private theorem latest_cons (rows : List (Key × Observation)) (k : Key) (o : Observation) :
     latest ((k,o) :: rows) = Function.update (latest rows) k o := by
   funext q; by_cases eq : q = k <;> simp [latest, eq, Ne.symm]
-
-public theorem writes_correct (scope : Set Key) : Correct writes scope := by
-  intro rows c _
-  suffices eq : ((writes.apply rows c).1, writes.view (writes.apply rows c).2) = step (writes.view rows) c from
-    ⟨congrArg Prod.fst eq, fun q _ => congrFun (congrArg Prod.snd eq) q⟩
-  cases c with | read => rfl | reserve k | resolve k _ => cases h : latest rows k <;> simp [step, writes, History.reserve, History.resolve, History.read, h, latest_cons]
 
 private def k : Key := ⟨9, 1⟩
 private def current := History.empty.reserve k

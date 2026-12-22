@@ -246,7 +246,7 @@ open ReportRanges.History
 open Remote.PageHistory (Snapshot Applied)
 
 /-- Every successful range used a successful read at that exact offset, optionally after one UNAVAILABLE. -/
-public theorem retry_success {offset : Nat} {f : ReportRanges.Fragment}
+private theorem retry_success {offset : Nat} {f : ReportRanges.Fragment}
     (ok : Returns (retryRange authority read offset) s (.ok f) u) :
     Returns (read offset) s (.ok f) u ∨
       ∃ status : _root_.Grpc.Status, authority.isSome ∧ 0 < offset ∧
@@ -255,7 +255,7 @@ public theorem retry_success {offset : Nat} {f : ReportRanges.Fragment}
   apply Hydra.WP.Triple.of_ok ok; unfold Returns retryRange; vcgen; all_goals grind
 
 /-- Delivery of each decoded success suffices even after a retry. -/
-public theorem retry_delivered {r : ReportRanges.Request}
+private theorem retry_delivered {r : ReportRanges.Request}
     {handler : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)} {metadata : Nat}
     (wire : Delivered r read handler metadata) : Delivered r (retryRange authority read) handler metadata := by
   intro offset before fragment after ok
@@ -300,7 +300,7 @@ public theorem applied {state : State Entry} {producer x y source written outcom
 
 /-- The qualified reader returns the protected report. For a single
 unmarked page the same native range calls witness the open relay. -/
-public theorem acknowledged_relay {state : State Entry} {id : JournalAuthority.Id}
+private theorem acknowledged_relay {state : State Entry} {id : JournalAuthority.Id}
     {producer x y source written outcome value metadata}
     {handler : Journal.BlobChunks (Journal.ReportHeader ByteArray) (Journal.Terminal ByteArray)}
     (writes : Writes state producer attempt source x written outcome y) (stored : written[start]? = some value)

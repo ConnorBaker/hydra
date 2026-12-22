@@ -45,21 +45,6 @@ public theorem checkedReading_iff {incarnation line : String} {expectedStart : N
       · simp; grind
   · simp; grind
 
-/-- With a common timebase and nondecreasing combined tick counts, the
-difference of the converted counters is the converted increase plus the
-carry from the two fractional microseconds. -/
-public theorem cpu_conversion (start stop numer denom : Nat) (ordered : start ≤ stop)
-    (positive : 0 < denom) :
-    let scale := denom * 1000
-    stop * numer / scale - start * numer / scale =
-      (stop - start) * numer / scale +
-        if scale ≤ start * numer % scale + (stop - start) * numer % scale then 1 else 0 := by
-  intro scale
-  have split : stop * numer = start * numer + (stop - start) * numer := by
-    rw [← Nat.add_mul, Nat.add_sub_of_le ordered]
-  rw [split, Nat.add_div (Nat.mul_pos positive (by decide : 0 < 1000)), Nat.add_assoc,
-    Nat.add_sub_cancel_left]
-
 /-- The adapter carries the caller's attribution and binds its process scope
 to the occurrence, PID and expected start supplied at attachment. -/
 public theorem source_metadata {cfg : IO.Process.StdioConfig} (helper : System.FilePath)

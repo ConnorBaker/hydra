@@ -668,7 +668,7 @@ private theorem ordered {order : List (Invocation (Call R) (Reply R))} {held : F
 
 /-- Inventory at the end of any transaction prefix. The order includes
 effective settlements even when their callers received no reply. -/
-public theorem still_held (order : List (Invocation (Call R) (Reply R))) (held : Finset Assignment) (n : Assignment) :
+private theorem still_held (order : List (Invocation (Call R) (Reply R))) (held : Finset Assignment) (n : Assignment) :
     n ∈ order.foldl (fun h i => (answer owner stamp accepted h i.call).2) held ↔
       n ∈ held ∧ ∀ i ∈ order, i.call ≠ .settle n := by
   induction order generalizing held with
