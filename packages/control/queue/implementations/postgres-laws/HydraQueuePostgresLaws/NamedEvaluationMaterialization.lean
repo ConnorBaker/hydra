@@ -687,7 +687,7 @@ public def GroupSelection (l : GroupLink) (render : Render) (scope : String) (to
 /-- Invert the actual read used after coordinator replacement. An old
 receipt alone does not identify the evaluator's current winner. -/
 public theorem inspectedGroup {l render scope token placement id g item key s t}
-    (ok : inspectGroup l render scope token placement id s = .ok (some (g, some (item, key))) t) :
+    (ok : inspectGroup l render scope token placement id none s = .ok (some (g, some (item, key))) t) :
     GroupSelection l render scope token placement id g item key s t := by
   have hobs :
       ∃ link a trigger b call original u view v x work rows y snapshot z page decision,
@@ -708,20 +708,21 @@ public theorem inspectedGroup {l render scope token placement id g item key s t}
         rows.toList = [(item, key)] ∧ ManagedWarm.lastPage work snapshot = .ok page ∧
         ManagedWarm.classify link render g page = .ok item ∧
         ManagedObservation.observe (link.destination.writer · true) link.destination.config
-          link.route.history link.route.scope link.rule item key z = .ok decision t := by
+          link.route.history link.route.scope link.rule item key none z = .ok decision t := by
     apply Triple.of_ok ok; unfold inspectGroup; vcgen; all_goals try (exfalso; grind)
-    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at *
-    rename_i hopt _ hcond
-    obtain ⟨hgeq, hpair⟩ := Prod.mk.inj (Option.some.inj hopt)
-    obtain ⟨hiteq, hceq⟩ := Prod.mk.inj (Option.some.inj hpair)
-    obtain ⟨rfl, rfl⟩ := hcond
+    simp only [Bool.not_eq_true', decide_eq_true_eq] at *
     obtain ⟨hrec, hmap, hsaved⟩ := (by assumption :
       _ = some (GrantRecovery.Result.recorded (GrantRecovery.Receipt.granted 0)) ∧
       Option.map (fun x : ResourceReservedPostgres.Decision.Grant => x.row.call) _ = some _ ∧ _ = some _)
-    subst hgeq hiteq hceq hsaved; subst_vars
-    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, rfl, by assumption, by assumption,
-      by assumption, by assumption, by grind, by assumption, hrec, hmap, by assumption, by assumption,
-      by assumption, by assumption, by assumption, by assumption, by assumption⟩
+    subst_vars
+    rename_i hopt
+    obtain ⟨hgeq, hpair⟩ := Prod.mk.inj (Option.some.inj hopt)
+    obtain ⟨hiteq, hceq⟩ := Prod.mk.inj (Option.some.inj hpair)
+    rw [← hgeq, ← hiteq, ← hceq]
+    refine ⟨link, _, trigger, _, call, original, _, view, _, _, work, rows, _, snapshot, _, page, _,
+      rfl, by assumption, by assumption, by assumption, by assumption, by grind, by assumption,
+      hrec, hmap, by assumption, by assumption, by assumption, by assumption, by assumption,
+      by assumption, by assumption⟩
   rcases hobs with ⟨link, a, trigger, b, call, original, u, view, v, x, work, rows, y, snapshot, z,
     page, decision, hg, checked, found, proposed, read, hwin, enrolled, hrec, hmap, valid, inventory,
     status, registered, lastPage, classification, observed⟩

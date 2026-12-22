@@ -464,9 +464,10 @@ def main (args : List String) : IO Unit := do
       config.setObjVal! "reserveWhileCold" "true", config.setObjVal! "groupedManaged" false,
       config.setObjVal! "realizationResourceLimits" (.arr #[]),
       config.setObjVal! "realizationResourceLimits" (.arr #[.mkObj [("name", "a"), ("maximum", 1)]]),
-      config.setObjVal! "groupedManaged" "true", config.setObjVal! "rule" (replace #[first]),
+      config.setObjVal! "groupedManaged" "true",
       config.setObjVal! "rule" (replace #[first, other, first]),
       config.setObjVal! "rule" (replace #[first, { other with claimant := 19 }]),
+      config.setObjVal! "rule" (replace #[]),
       config.setObjVal! "rule" (replace #[first, { other with demand := #[] }]),
       config.setObjVal! "managed" (toJson src)] do
     check ((← provision bad).exitCode != 0) "invalid or mixed group installed"
@@ -515,6 +516,7 @@ def main (args : List String) : IO Unit := do
   let crossed := "hydra-journal-v1:" ++ String.ofList (List.replicate 64 'd')
   let foreignRule := replace #[first, { other with operation := 95 }]
   for invalid in [singleton, receipt.setObjVal! "groupedManaged" false, receipt.setObjVal! "jobset" "other",
+      receipt.setObjVal! "managedSuccessorPolicy" (Json.mkObj [("repair", toJson false)]),
       receipt.setObjVal! "managedSuccessorPolling" "visit", changed "rule" (replace #[other, first]),
       changed "rule" (toJson {rule with authority := crossed}),
       changed "destination" (dest.setObjVal! "ledgerHistory" (toJson c.evaluator.ledgerHistory)),

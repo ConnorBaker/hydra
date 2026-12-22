@@ -54,10 +54,11 @@ public def port (tx : Tx) (s : Scope) (read : String → IO String) (limit : Nat
     unless item.served s do return false
     PostgresEnrollment.check (atKey read call) s.binding s.limits item.entry item.id item.worker call s.allocation
 
-private def scopedCommand (s : Scope) (retained install : Bool) (sql : String) : Except String String := do
+private def scopedCommand (s : Scope) (retained install readOnly : Bool) (sql : String) : Except String String := do
   let guard ← PostgresCursor.guardScope s.cursor
+  let lockClause := if install then " FOR UPDATE OF c" else if readOnly then "" else " FOR SHARE OF c"
   return s!"DO $roster$ BEGIN
-    PERFORM FROM {table}.registration_cursor c, {table}.pool p WHERE {guard} FOR {if install then "UPDATE" else "SHARE"} OF c;
+    PERFORM FROM {table}.registration_cursor c, {table}.pool p WHERE {guard}{lockClause};
     IF NOT FOUND THEN RAISE EXCEPTION 'missing or changed scheduler authorization'; END IF;
   END $roster$;
   DO $mode$ BEGIN
@@ -72,12 +73,13 @@ private def scopedCommand (s : Scope) (retained install : Bool) (sql : String) :
 
 /-- A scheduler with externally supplied expectations can use only a
 ledger that has not switched to retained enrollment. -/
-public def command (s : Scope) (sql : String) : Except String String :=
-  scopedCommand s false false sql
+public def command (s : Scope) (sql : String) (readOnly : Bool := false) : Except String String :=
+  scopedCommand s false false readOnly sql
 
-/-- Even observation transactions need write access for the row lock. -/
-public def ledger (tx : Tx) (s : Scope) : Tx := fun sql _ => do
-  tx (← IO.ofExcept (command s sql)) false
+/-- Guard a ledger transaction. Read-only observations omit `FOR SHARE` so
+they remain compatible with PostgreSQL `BEGIN ... READ ONLY`. -/
+public def ledger (tx : Tx) (s : Scope) : Tx := fun sql ro => do
+  tx (← IO.ofExcept (command s sql ro)) ro
 
 /-- One journal per exact roster and source authorization. This name
 must fit the caller journal's 16384-byte descriptor bound. -/
@@ -170,7 +172,7 @@ public def reencodeScope (oldScope newScope : Scope) (text : String) : Except St
     throw "mismatched source scope in proposal enrollment"
   return (toJson {row with scope := Sql.encodeBlob newScope.key}).compress
 
-private def name (s : Scope) := PostgresSql.sqlText (journalName s)
+private def name (s : Scope) := PostgresSql.sqlUtf8Bytes (journalName s)
 private def locked (s : Scope) :=
   s!"DO $scope$ BEGIN PERFORM FROM hydra_grant_proposals.scopes WHERE name = {name s} FOR UPDATE;
      IF NOT FOUND THEN RAISE EXCEPTION 'missing caller scope'; END IF; END $scope$;"
@@ -196,20 +198,20 @@ public def provision (tx : Tx) (s : Scope) : IO Unit := do
     CREATE TRIGGER retain_enrollment BEFORE UPDATE OR DELETE OR TRUNCATE
       ON {table}.proposal_enrollment FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_enrollment();
     SELECT 'installed'"
-  PostgresSql.checkReply (fun q ro => do tx (← IO.ofExcept (scopedCommand s false true q)) ro)
+  PostgresSql.checkReply (fun q ro => do tx (← IO.ofExcept (scopedCommand s false true false q)) ro)
     sql "installed" "unconfirmed enrollment installation"
 
-/-- Require retained enrollment on each transaction under the same lock
-used for the cursor and for installing this mode. -/
-public def ledger (tx : Tx) (s : Scope) : Tx := fun sql _ => do
-  tx (← IO.ofExcept (scopedCommand s true false sql)) false
+/-- Require retained enrollment on each transaction under the same scope guard.
+Read-only observations omit `FOR SHARE` for `BEGIN ... READ ONLY` compatibility. -/
+public def ledger (tx : Tx) (s : Scope) : Tx := fun sql ro => do
+  tx (← IO.ofExcept (scopedCommand s true false ro sql)) ro
 
 /-- Compare against the original evidence at one address. Use a separate
 statement after taking the caller lock to see concurrent commits. -/
 public def insert (s : Scope) (call : Call) (item : Expected) : Except String String := do
   let text := encode s call item
   unless (decode s call text).toOption = some item do throw "unrepresentable proposal enrollment"
-  let evidence := PostgresSql.sqlText text
+  let evidence := PostgresSql.sqlUtf8Bytes text
   return s!"{locked s}
     INSERT INTO {table}.proposal_enrollment (scope, request_id, generation, operation, evidence)
       SELECT {caller s}, {call.key.request}, {call.key.generation}, {call.operation}, {evidence}
@@ -476,7 +478,7 @@ private def value (s : Scope) (row : Input) : Except String String := do
   let item : Expected := ⟨.realization row.intent, row.id, row.worker⟩
   let text := encode s row.call item
   unless (← decode s row.call text) = item do throw "unrepresentable placement enrollment"
-  return s!"({row.call.operation}::numeric, {PostgresSql.sqlText text})"
+  return s!"({row.call.operation}::numeric, {PostgresSql.sqlUtf8Bytes text})"
 
 private def locks (s : Scope) := s!"{locked s}
   DO $locks$ BEGIN
@@ -488,9 +490,9 @@ private def parent (item : SelectedIntent) : String :=
   let a := item.origin.attempt; s!"invocation = {a.invocation} AND attempt = {a.number}"
 
 private def child (item : SelectedIntent) (key : Key) : String :=
-  let name := PostgresSql.sqlText (Lean.toJson item.origin.name).compress
+  let name := PostgresSql.sqlUtf8Bytes (Lean.toJson item.origin.name).compress
   s!"request_id = {key.request} AND {parent item} AND name = {name}
-      AND selection = {PostgresSql.sqlText item.origin.selection} AND ordinal = '{item.ordinal}' AND evidence = {PostgresSql.sqlBytes item.evidence}"
+      AND selection = {PostgresSql.sqlUtf8Bytes item.origin.selection} AND ordinal = '{item.ordinal}' AND evidence = {PostgresSql.sqlBytes item.evidence}"
 
 private def registered (item : SelectedIntent) (key : Key) : String :=
   s!"DO $child$ BEGIN

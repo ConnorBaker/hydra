@@ -57,7 +57,8 @@ private def verified (l : Transfer grouped) : IO (Transfer grouped) :=
   | true, link => verifiedGroup link
 
 /-- Install on the protected evaluator ledger before allowing explicit
-replacement. No historical reservation is upgraded by this migration. -/
+replacement. Provisions `predecessor_retirements` and its immutability
+trigger upfront alongside `report_successors`. -/
 public def install (l : Transfer grouped) : IO Unit := do
   discard <| verified l
   PostgresSql.checkReply l.tx s!"
@@ -70,6 +71,15 @@ public def install (l : Transfer grouped) : IO Unit := do
     BEGIN RAISE EXCEPTION 'immutable successor receipt'; END $keep$;
     CREATE TRIGGER retain_successor BEFORE UPDATE OR DELETE OR TRUNCATE
       ON {table}.report_successors FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
+    CREATE TABLE {table}.predecessor_retirements (
+      request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
+      predecessor numeric(20,0) NOT NULL, successor numeric(20,0) NOT NULL,
+      mode text NOT NULL CHECK (mode IN ('journal-fenced', 'journal-quiescent', 'external-termination')),
+      evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
+      PRIMARY KEY (request_id, generation),
+      FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
+    CREATE TRIGGER retain_predecessor_retirement BEFORE UPDATE OR DELETE OR TRUNCATE
+      ON {table}.predecessor_retirements FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
     SELECT 'installed'" "installed" "unconfirmed successor installation"
 
 private def candidate (i : Intent) (g : Grant) (target : JournalAuthority.Id) : Except String (Descriptor × GrantCall) := do
@@ -85,8 +95,14 @@ private def candidate (i : Intent) (g : Grant) (target : JournalAuthority.Id) : 
 public def checkpoint (l : Transfer grouped) : Scope := l.policy
 
 private def frozenPage (l : Transfer grouped) (i : Intent) (g : Grant) : IO Page := do
-  unless 0 < i.frontier && i.frontier ≤ 256 do throw (IO.userError "expected one nonempty prefix page")
+  unless i.frontier ≤ 256 do throw (IO.userError "expected a bounded prefix page")
   let work ← IO.ofExcept g.work
+  if i.frontier == 0 then
+    let sql ← IO.ofExcept (latestStatement (checkpoint l) g)
+    let saved ← IO.ofExcept (parse (← l.tx sql true))
+    unless saved.position = ⟨0, none⟩ && saved.rows.isEmpty do
+      throw (IO.userError "changed or sealed empty predecessor prefix")
+    return ⟨work.attempt, work.source, 0, #[], none⟩
   let sql ← IO.ofExcept (statement (checkpoint l) g 0 i.frontier)
   let saved ← IO.ofExcept (parse (← l.tx sql true))
   unless saved.position = ⟨i.frontier, none⟩ && saved.rows.length == i.frontier do
@@ -341,15 +357,15 @@ public def Discovery.active (d : Discovery) : Bool :=
 private def parseFrontier (sizeStr invalidMsg : String) (rangeMsg? : Option String := none) : IO Nat := do
   let frontier ← Hydra.Sql.parseNatIO invalidMsg sizeStr
   if let some msg := rangeMsg? then
-    unless 0 < frontier && frontier ≤ 256 do throw (IO.userError msg)
+    unless frontier ≤ 256 do throw (IO.userError msg)
   return frontier
 
 private def hint (l : Transfer grouped) (call : GrantCall) : IO (Option (Nat × UInt64 × String)) :=
   OptionT.run do
     let response ← OptionT.lift <| l.tx s!"SELECT CASE
         WHEN s.request_id IS NULL AND g.request_id IS NULL AND (r.winning_operation IS NULL OR r.winning_operation = {call.operation}) THEN 'ordinary'
-        WHEN s.predecessor = {call.operation} AND s.successor = g.operation AND c.frontier BETWEEN 1 AND 256
-          THEN concat(c.frontier, ':', s.successor, ':', encode(g.descriptor, 'hex')) ELSE 'incomplete' END
+        WHEN s.predecessor = {call.operation} AND s.successor = g.operation AND COALESCE(c.frontier, 0) BETWEEN 0 AND 256
+          THEN concat(COALESCE(c.frontier, 0), ':', s.successor, ':', encode(g.descriptor, 'hex')) ELSE 'incomplete' END
       FROM (VALUES ({call.key.request}::numeric, {call.key.generation}::numeric)) AS k(request_id,generation)
       LEFT JOIN {table}.report_successors s USING (request_id,generation) LEFT JOIN {table}.recoverable_requests r USING (request_id,generation)
       LEFT JOIN {table}.recoverable_grants g ON (g.request_id,g.generation,g.assignment) = (k.request_id,k.generation,1)
@@ -399,47 +415,54 @@ namespace AutoRoute
 public inductive Outcome where
   /-- A successor transfer was already recorded for this trigger. -/
   | existing (discovery : Discovery)
-  /-- The original evaluation is not an open in-flight prefix (`1 ≤ frontier ≤ 256`). -/
+  /-- The original evaluation is not an open in-flight prefix (`0 ≤ frontier ≤ 256`). -/
   | ineligible
   /-- Reserved a deterministic assignment-1 successor citing the retained prefix. -/
   | reserved (receipt : Receipt)
 
 private def openPrefix (l : Transfer grouped) (scope : String) (token : ByteArray)
-    (call : GrantCall) (target : JournalAuthority.Id) : IO (Option (Nat × ByteArray)) := OptionT.run do
-  guard (call.key.generation == 0 && call.operation.toNat + 1 < UInt64.size)
+    (call : GrantCall) (target : JournalAuthority.Id) : IO (Option (Nat × UInt64 × ByteArray)) := OptionT.run do
   let seed := (Lean.toJson ("auto-successor-v1", l.evaluator.config.pin.identity, scope,
     Sql.encodeBlob token, call.key.request, call.key.generation, call.operation, target.val)).compress
   let answer ← l.tx s!"SELECT CASE
-      WHEN r.state = 'pending' AND r.winning_operation = {call.operation} AND s.held AND c.frontier BETWEEN 1 AND 256
+      WHEN r.state = 'pending' AND r.winning_operation = {call.operation} AND s.held
+        AND COALESCE(c.frontier, 0) BETWEEN 0 AND 256
         AND c.total IS NULL AND c.outcome IS NULL AND c.pending IS NULL
         AND NOT EXISTS (SELECT 1 FROM {table}.report_rows rr WHERE rr.request_id = k.request_id
           AND rr.generation = k.generation AND rr.operation = k.operation
-          AND rr.name = {PostgresSql.sqlText (Lean.toJson l.rule.name).compress})
-      THEN concat(c.frontier, ':', encode(sha256({PostgresSql.sqlText seed} || c.frontier::text::bytea), 'hex'))
+          AND rr.name = {PostgresSql.sqlUtf8Bytes (Lean.toJson l.rule.name).compress})
+      THEN concat(COALESCE(c.frontier, 0), ':',
+        (SELECT COALESCE(max(g.operation), {call.operation}) + 1
+          FROM {table}.recoverable_grants g WHERE g.request_id = k.request_id AND g.generation = k.generation), ':',
+        encode(sha256({PostgresSql.sqlUtf8Bytes seed} || COALESCE(c.frontier, 0)::text::bytea), 'hex'))
       ELSE 'ineligible' END
     FROM (VALUES ({call.key.request}::numeric, {call.key.generation}::numeric, {call.operation}::numeric)) AS k(request_id, generation, operation)
     LEFT JOIN {table}.recoverable_requests r USING (request_id, generation)
     LEFT JOIN {table}.slot_grants s USING (request_id, generation, operation)
     LEFT JOIN {table}.report_cursor c USING (request_id, generation, operation)" true
   guard (answer != "ineligible")
-  let [sizeStr, tokHex] := answer.splitOn ":" | OptionT.lift <| throw (IO.userError "invalid open prefix observation")
+  let [sizeStr, nextOpStr, tokHex] := answer.splitOn ":"
+    | OptionT.lift <| throw (IO.userError "invalid open prefix observation")
   let frontier ← OptionT.lift (parseFrontier sizeStr "invalid open prefix frontier" (some "open prefix frontier out of range"))
+  let nextOp ← OptionT.lift (Hydra.Sql.decodeUInt64 nextOpStr)
   let tok ← OptionT.lift (Hydra.Sql.decodeBlobIO "invalid deterministic successor token" tokHex)
   unless tok.size == 32 do OptionT.lift <| throw (IO.userError "expected 32-byte deterministic successor token")
-  return (frontier, tok)
+  return (frontier, nextOp, tok)
 
 /-- Automatically reserve a deterministic assignment-1 successor for an
-in-flight evaluation whose original authority has vanished after committing
-at least one prefix report. Delegates directly to `Successor.reserveScheduled`. -/
+in-flight evaluation whose original authority has vanished (supporting
+`frontier == 0` as well as non-empty open prefixes). Allocates `nextOperation`
+dynamically from existing grant operations and delegates to
+`Successor.reserveScheduled`. -/
 public def reserveInFlight (l : Transfer grouped) (scope : String)
     (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id)
     {id : JournalAuthority.Id} (route : Protected ε id) (token : ByteArray) : IO Outcome := do
   if let some d ← discover l scope placement original id token then return .existing d
   let trigger ← checkedTrigger l scope token placement
   let (call, _) ← Scheduled.proposalAt l trigger original route.claimant
-  let some (frontier, nextToken) ← openPrefix l scope token call id | return .ineligible
+  let some (frontier, nextOp, nextToken) ← openPrefix l scope token call id | return .ineligible
   return .reserved (← reserveScheduled l scope placement original route
-    ⟨token, call.key.request, call.key.generation, call.operation, frontier, 1, call.operation + 1, nextToken⟩)
+    ⟨token, call.key.request, call.key.generation, call.operation, frontier, 1, nextOp, nextToken⟩)
 
 end AutoRoute
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor

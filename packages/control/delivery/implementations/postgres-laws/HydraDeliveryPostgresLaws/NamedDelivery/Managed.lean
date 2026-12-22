@@ -52,30 +52,35 @@ public theorem issueGroup_checked
     {link render placement id project jobset token claimants claimant assigned resolve
       directory worker destination file s t}
     (ok : issueGroup link render placement id project jobset token claimants claimant assigned
-      resolve directory worker destination file s = .ok () t) :
-    ∃ selected u q,
-      readGroup link render (toJson (project, jobset)).compress token.toUTF8 placement id s =
-        .ok selected u ∧
-      let r := selected.retired
+      resolve directory worker destination file none s = .ok () t) :
+    ∃ trigger a registration b p item key c r u q,
+      let scope := (toJson (project, jobset)).compress
       let i := r.result.index
       let call := r.result.grant.row.call
       let assignment := r.result.grant.row.assignment
       let pin := link.destination.config.pin
+      Reconcile.groupTrigger link scope token.toUTF8 placement s = .ok trigger a ∧
+      Successor.Observation.inspectAnyGroup link render scope token.toUTF8 placement id none b =
+        .ok (some (p, some (item, key))) c ∧
+      readRetiredPlacement link.destination.writer link.destination.config
+        link.route.history link.route.scope link.rule item key none c = .ok (some r) u ∧
       (originalFleet link.destination.config link.route.history link.route.scope r.group).claimants =
         claimants ∧ call.request.claimant = claimant ∧ r.actor = assigned ∧
       placementQuery link.evaluator.config.origin.evaluation project jobset token destination.receiver
-        link.route.history link.route.scope selected.registration r.result = .ok q ∧
+        link.route.history link.route.scope registration r.result = .ok q ∧
       ∃ work v, resolve link.rule.placements[i].profile call.request.descriptor u = .ok work v ∧
         ∃ retained w, NamedRetention.retainOriginal
           ⟨⟨pin.domain, q.citation.history, q.citation.scope⟩, call, assignment⟩ r.quiet
           (NixExecutionBoundary.readProtected directory (pin.domain, q.citation.history)
             (resolve link.rule.placements[i].profile))
           pin.verify worker directory r.result.evidence.result.artifact v = .ok retained w := by
-  unfold issueGroup at ok; apply Triple.of_ok ok; vcgen; subst_vars
-  rename_i hread hsame hquery _ _ hresolve _ hissue
+  unfold issueGroup at ok; apply Triple.of_ok ok; vcgen; dsimp only at *; subst_vars
+  have hsame := (by assumption : ((_ == _) && (_ == _) && (_ == _)) = true)
   simp only [Bool.and_eq_true, beq_iff_eq] at hsame
-  refine ⟨_, _, _, hread, hsame.1.1, hsame.1.2, hsame.2, hquery, _, _, hresolve, ?_⟩
-  apply Triple.of_ok hissue; unfold exportOriginal; vcgen; all_goals exact ⟨_, _, by assumption⟩
+  refine ⟨_, _, _, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption,
+    hsame.1.1, hsame.1.2, hsame.2, by assumption, _, _, by assumption, ?_⟩
+  apply Triple.of_ok (by assumption : exportOriginal _ _ _ _ _ _ _ _ _ _ _ _ = _); unfold exportOriginal; vcgen
+  all_goals exact ⟨_, _, by assumption⟩
 
 end
 

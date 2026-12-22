@@ -172,7 +172,7 @@ def validateSuccessorRequests (cfg : ReconcilerConfig) (destination : SuccessorD
     throw "empty or duplicate managed successor instruction"
   entries.mapM fun entry => do
     unless !entry.trigger.isEmpty && 0 < entry.request && entry.request ≤ DurableQueue.lastEvaluation &&
-        entry.generation == 0 && 0 < entry.frontier && entry.frontier ≤ 256 &&
+        entry.generation == 0 && entry.frontier ≤ 256 &&
         0 < entry.nextAttempt && entry.nextOperation != requests.operation &&
         entry.nextToken.size == 32 && entry.nextToken.all (· < 256) do
       throw "invalid managed successor instruction"
@@ -193,17 +193,46 @@ def decodeSuccessorEndpoint (validHost : String → Bool) (defaultMaxBytes : Nat
   let (host, port, deadline, budget) ← destination.toRoute.resolveEndpoint validHost defaultMaxBytes
   return (destination, id, host, port, deadline, budget)
 
+structure SuccessorPolicy where
+  repair : Bool := true
+  autoSelect : Bool := false
+  autoSettle : Bool := false
+  deriving DecidableEq
+
+instance : FromJson SuccessorPolicy where
+  fromJson? json := do
+    let obj ← json.getObj?
+    for (k, _) in obj.toList do
+      unless k == "repair" || k == "autoSelect" || k == "autoSettle" do
+        throw s!"unexpected managedSuccessorPolicy field: {k}"
+    let repair ← match obj.get? "repair" with
+      | none => pure true
+      | some v => fromJson? v
+    let autoSelect ← match obj.get? "autoSelect" with
+      | none => pure false
+      | some v => fromJson? v
+    let autoSettle ← match obj.get? "autoSettle" with
+      | none => pure false
+      | some v => fromJson? v
+    return ⟨repair, autoSelect, autoSettle⟩
+
+def decodeSuccessorPolicy (json : Json) : Except String (Option SuccessorPolicy) := do
+  let obj ← json.getObj?
+  if obj.contains "managedSuccessorPolling" then
+    throw "managedSuccessorPolling has been removed; use managedSuccessorPolicy: { repair, autoSelect, autoSettle }"
+  match obj.get? "managedSuccessorPolicy" with
+  | none => return none
+  | some value => return some (← fromJson? value)
+
 def decodeSuccessorPolling (validHost : String → Bool) (defaultMaxBytes : Nat)
     (json : Json) (original : JournalAuthority.Id) :
     IO (Option (JournalAuthority.Id × Bool × String × UInt16 × Nat × Nat)) := OptionT.run do
-  let mode ← OptionT.mk <| IO.ofExcept <| (·.get? "managedSuccessorPolling") <$> json.getObj?
-  let repair ← OptionT.lift <| match mode with
-    | .str "visit" => pure false
-    | .str "visit-and-repair" => pure true
-    | _ => throw (IO.userError "invalid managed successor polling mode")
+  let policy ← OptionT.mk <| IO.ofExcept (decodeSuccessorPolicy json)
+  if policy.autoSelect || policy.autoSettle then
+    OptionT.lift <| throw (IO.userError "autoSelect and autoSettle require groupedManaged")
   let (_, id, host, port, deadline, budget) ← OptionT.lift <|
     decodeSuccessorEndpoint validHost defaultMaxBytes json original
-  return (id, repair, host, port, deadline, budget)
+  return (id, policy.repair, host, port, deadline, budget)
 
 inductive Visit where
   | poll
@@ -225,15 +254,17 @@ def groupedConfig (command : Command) (json : Json) (c : ScheduledConfig.Config)
         if !isGrouped then .ok false
         else
           let unsupported := (s!"unsupported grouped field: {·}")
-          let extraCheck : Hydra.Config.Validate String (Array String) := match command with
+          let extraCheck : Hydra.Config.Validate String (Array String) :=
+            if obj.contains "managedSuccessorPolling" then
+              .fail "managedSuccessorPolling has been removed; use managedSuccessorPolicy: { repair, autoSelect, autoSettle }"
+            else match command with
             | .successors _ => .ok #["managedSuccessor"]
             | .install | .visit .scan | .visit .poll =>
-              match obj.get? "managedSuccessorPolling" with
+              match obj.get? "managedSuccessorPolicy" with
               | none => .ok #[]
-              | some (.str "select-group") | some (.str "auto-select-group")
-              | some (.str "auto-select-and-settle-group") =>
-                .ok #["managedSuccessorPolling", "managedSuccessor"]
-              | _ => .fail "invalid grouped successor polling mode"
+              | some v =>
+                (Hydra.Config.Validate.ofExcept (fromJson? (α := SuccessorPolicy) v)).andThen fun _ =>
+                  .ok #["managedSuccessorPolicy", "managedSuccessor"]
             | _ => .ok #[]
           extraCheck.andThen fun extra =>
             let topFields := Hydra.Config.checkFields obj (extra ++ #["project", "jobset", "host", "port",
@@ -268,7 +299,7 @@ def groupedConfig (command : Command) (json : Json) (c : ScheduledConfig.Config)
                       Hydra.Config.fieldWith hist "ledger"
                         (Hydra.Config.onlyFieldsJson · #["service", "serviceFile"] unsupported)
                 let canonCheck :=
-                  ((fun r p => c.rule.placements.size > 1 &&
+                  ((fun r p => 0 < c.rule.placements.size &&
                       toJson c.destination.registry == toJson c.destination.ledger &&
                       r == toJson c.rule && p == toJson c.evaluationPlacement) <$>
                     Hydra.Config.field (α := Json) queue "rule" <*>

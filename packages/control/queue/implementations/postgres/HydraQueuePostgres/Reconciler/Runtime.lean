@@ -124,6 +124,8 @@ def runVisitRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
   let visit := Successor.visitScheduled env.link env.scope env.placement env.original env.route
   let mut failed := false
   let width := env.destination.maxConcurrent
+  unless 0 < width do
+    throw (IO.userError "managedSuccessor.maxConcurrent must be positive")
   for index in [:(requests.size + width - 1) / width] do
     let offset := index * width
     let batch := requests.extract offset (offset + width)

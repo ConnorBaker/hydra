@@ -91,7 +91,7 @@ private def Scope.poolBinding (s : Scope) :=
 /-- Bind the same order as the common registration reader. -/
 public def Scope.identity (s : Scope) : Identity :=
   let auth := s.binding.expected
-  let stream := if s.policy.isSome then "managed-realization-v2" else "registration-v1"
+  let stream := "registration-v2"
   ⟨stream, s.pin.identity, Sql.encodeBlob s.poolBinding, s.scopes.qsort (· < ·),
    (firstRealization, lastRealization), auth.origin.evaluation, auth.origin.realization,
    auth.activation, s.binding.pinned, s.policy⟩

@@ -11,8 +11,12 @@ local notation "Tx" => Hydra.Sql.Postgres.Transaction
 
 /-- Format raw bytes as a PostgreSQL `decode('...', 'hex')` literal. -/
 public def sqlBytes (b : ByteArray) : String := s!"decode('{Sql.encodeBlob b}', 'hex')"
-/-- Format UTF-8 text as a PostgreSQL `decode('...', 'hex')` literal. -/
-public def sqlText (s : String) : String := sqlBytes s.toUTF8
+/-- Format UTF-8 bytes as a PostgreSQL `bytea` `decode('...', 'hex')` literal. -/
+public def sqlUtf8Bytes (s : String) : String := sqlBytes s.toUTF8
+/-- Format UTF-8 text as a PostgreSQL `text` expression via `convert_from(decode('...', 'hex'), 'UTF8')`. -/
+public def sqlUtf8Text (s : String) : String := s!"convert_from({sqlUtf8Bytes s}, 'UTF8')"
+/-- Temporary Wave-1 compatibility alias for `sqlUtf8Bytes`. -/
+public abbrev sqlText (s : String) : String := sqlUtf8Bytes s
 /-- Format a pre-encoded hex string as a PostgreSQL `decode('...', 'hex')` literal. -/
 public def sqlHex (h : String) : String := s!"decode('{h}', 'hex')"
 /-- Decode lowercase hexadecimal bytes or throw `msg`. -/
@@ -141,11 +145,11 @@ public def update (s : Scope) (revision : Nat) (before : Option String) (next : 
     Except String String := do
   let guard ← guardScope s
   s.validate next
-  let previous := before.elim "NULL" sqlText
+  let previous := before.elim "NULL" sqlUtf8Bytes
   return s!"WITH locked AS MATERIALIZED (
       SELECT c.id, c.revision, c.marker FROM {table}.{s.stream.relation} c, {table}.pool p
       WHERE {guard} FOR UPDATE OF c), moved AS (
-      UPDATE {table}.{s.stream.relation} c SET revision = c.revision + 1, marker = {sqlText next}
+      UPDATE {table}.{s.stream.relation} c SET revision = c.revision + 1, marker = {sqlUtf8Bytes next}
       FROM locked l WHERE c.id = l.id AND l.revision = {revision}
         AND l.marker IS NOT DISTINCT FROM {previous} RETURNING c.revision)
     SELECT CASE WHEN EXISTS (SELECT FROM moved) THEN 'advanced'

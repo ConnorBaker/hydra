@@ -24,7 +24,7 @@ SELECT pg_advisory_xact_lock(hashtext('hydra_grant_proposals.schema'));
 CREATE SCHEMA IF NOT EXISTS hydra_grant_proposals;
 CREATE TABLE IF NOT EXISTS hydra_grant_proposals.scopes (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  name bytea NOT NULL
+  name bytea NOT NULL UNIQUE
 );
 CREATE TABLE IF NOT EXISTS hydra_grant_proposals.calls (
   scope bigint NOT NULL REFERENCES hydra_grant_proposals.scopes,
@@ -37,9 +37,8 @@ CREATE TABLE IF NOT EXISTS hydra_grant_proposals.calls (
   receipt text COLLATE \"C\",
   PRIMARY KEY (scope, request_id, generation, operation)
 );
-INSERT INTO hydra_grant_proposals.scopes (name)
-  SELECT decode('{name}', 'hex') WHERE NOT EXISTS (
-    SELECT 1 FROM hydra_grant_proposals.scopes WHERE name = decode('{name}', 'hex'));
+INSERT INTO hydra_grant_proposals.scopes (name) VALUES (decode('{name}', 'hex'))
+  ON CONFLICT (name) DO NOTHING;
 SELECT id FROM hydra_grant_proposals.scopes WHERE name = decode('{name}', 'hex');"
 
 private def condition (scope : UInt64) (key : Key) (operation : UInt64) : String :=

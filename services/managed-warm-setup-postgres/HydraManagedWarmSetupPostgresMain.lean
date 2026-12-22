@@ -79,7 +79,7 @@ private def groupedSetup (c : Setup) (raw : Json) : Except String Bool := do
       ("rule", toJson c.rule)] do
     unless fields.get? key == some expected do throw s!"expected canonical {key}"
   discard <| NamedEvaluationMaterialization.PlacementSet.validate c.rule
-  unless c.rule.placements.size > 1 do throw "expected multiple grouped placements"
+  unless 0 < c.rule.placements.size do throw "expected at least one grouped placement"
   return true
 
 private def mode (c : Setup) (election grouped : Bool) : IO Mode := do
@@ -333,7 +333,7 @@ private def attachGroup (psql path : System.FilePath) : IO Unit := do
   ResourceReservedPostgres.validateLimits existing.pool destLimits
   let _ ← validate c true destLimits
   discard <| IO.ofExcept (NamedEvaluationMaterialization.PlacementSet.validate c.rule)
-  unless c.rule.placements.size > 1 do throw (IO.userError "expected multiple grouped placements")
+  unless 0 < c.rule.placements.size do throw (IO.userError "expected at least one grouped placement")
   let capacity ← evaluatorLimits c evalLimits
   let routes ← evaluatorRoutes c
   let tx (target : ServiceTarget) := (target.connection psql).transaction
@@ -364,43 +364,6 @@ private def attachGroup (psql path : System.FilePath) : IO Unit := do
   finishEvaluatorProvision source ledger e routes
   IO.println (setupResult c true fleet e d true election).compress
 
-private structure ExpandRosterConfig where
-  postgres : ServiceTarget
-  history : String
-  wireHistory : String
-  scope : String
-  pool : String
-  resourceLimits : Array ResourceReservation.Limit
-  claimants : Array UInt64
-  deriving Lean.FromJson
-
-private def parseClaimant (raw : String) : Except String UInt64 := do
-  let trimmed := raw.trimAscii.toString
-  let some n := trimmed.toNat? | throw s!"invalid claimant id: {raw}"
-  if h : n < UInt64.size then
-    return UInt64.ofNatLT n h
-  else
-    throw s!"claimant id out of UInt64 range: {raw}"
-
-private def parseClaimantsCsv (csv : String) : Except String (Array UInt64) := do
-  if csv.trimAscii.isEmpty then throw "expected nonempty comma-separated claimant ids"
-  let mut ids := #[]
-  for part in csv.splitOn "," do
-    ids := ids.push (← parseClaimant part)
-  if ids.isEmpty then throw "expected nonempty comma-separated claimant ids"
-  return ids
-
-private def runExpandRoster (psql path : System.FilePath) (claimantsCsv : String) : IO Unit := do
-  let raw ← Hydra.Cli.parseJsonFile path
-  let _ ← IO.ofExcept raw.getObj?
-  let cfg : ExpandRosterConfig ← IO.ofExcept (Lean.fromJson? raw)
-  let additions ← IO.ofExcept (parseClaimantsCsv claimantsCsv)
-  let tx := (cfg.postgres.connection psql).primaryTransaction
-  let fleet : WarmPool.Postgres.Config :=
-    ⟨cfg.history, cfg.wireHistory, cfg.pool, cfg.resourceLimits, cfg.scope, cfg.claimants⟩
-  let updated ← WarmPool.Postgres.Managed.expandRoster tx fleet additions
-  IO.println (raw.setObjVal! "claimants" (toJson updated.claimants)).compress
-
 private def runExpandGroup (psql path : System.FilePath) : IO Unit := do
   let raw ← Hydra.Cli.parseJsonFile path
   let cfg : NamedEvaluationMaterialization.Postgres.GroupExpansion.Config ←
@@ -410,27 +373,24 @@ private def runExpandGroup (psql path : System.FilePath) : IO Unit := do
   IO.println updated.compress
 
 private def usage :=
-  "usage: hydra-managed-warm-setup-postgres [--attach-group] CONFIG | --expand-roster CONFIG CLAIMANTS_CSV | --expand-group CONFIG"
+  "usage: hydra-managed-warm-setup-postgres [--attach-group] CONFIG | --expand-group CONFIG"
 
 private inductive SetupCommand where
   | setup (psql path : System.FilePath)
   | attachGroup (psql path : System.FilePath)
-  | expandRoster (psql path : System.FilePath) (claimantsCsv : String)
   | expandGroup (psql path : System.FilePath)
 
 private def parseArgs : List String → Except String SetupCommand
   | [psql, "--attach-group", path] => .ok (.attachGroup psql path)
-  | [psql, "--expand-roster", path, claimantsCsv] => .ok (.expandRoster psql path claimantsCsv)
   | [psql, "--expand-group", path] => .ok (.expandGroup psql path)
   | [psql, path] =>
-    if path == "--attach-group" || path == "--expand-roster" || path == "--expand-group" then
+    if path == "--attach-group" || path == "--expand-group" then
       Hydra.Cli.failUsage usage
     else .ok (.setup psql path)
   | _ => Hydra.Cli.failUsage usage
 
 private def execute : SetupCommand → IO Unit
   | .attachGroup psql path => attachGroup psql path
-  | .expandRoster psql path claimantsCsv => runExpandRoster psql path claimantsCsv
   | .expandGroup psql path => runExpandGroup psql path
   | .setup psql path => do
     let raw ← Hydra.Cli.parseJsonFile path
@@ -447,4 +407,5 @@ private def execute : SetupCommand → IO Unit
     IO.println pins.compress
 
 public def main : List String → IO Unit :=
-  Hydra.Cli.dispatchWrappedUnitAt 1 usage parseArgs execute
+  Hydra.Cli.dispatchWrappedUnitAt 1 usage parseArgs fun cmd =>
+    try execute cmd finally Hydra.Sql.Postgres.closePool

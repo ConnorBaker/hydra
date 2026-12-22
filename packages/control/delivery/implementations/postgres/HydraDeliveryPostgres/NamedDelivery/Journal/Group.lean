@@ -26,43 +26,30 @@ public def ofPlacement (origin project jobset token history scope : String)
   return ⟨q, target.directory, result.evidence.result.artifact⟩
 
 /-- Recover the grouped scope on one immutable history. These ordered reads
-require neither a live worker nor a transaction across the two ledgers. -/
+require neither a live worker nor a transaction across the two ledgers.
+When `mkRender` is supplied, resolves pre-expansion realizations through
+`report_policy_history` and `group_migrations` against the expanded fleet roster. -/
 public def scheduledGroup (link : ManagedWarm.GroupLink) (render : Render)
     (project jobset token : String) (placement : EvaluationEnrollment.Placement)
-    (id : Evaluator.JournalAuthority.Id) (target : Issue.Target) : IO Scope := do
+    (id : Evaluator.JournalAuthority.Id) (target : Issue.Target)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO Scope := do
   let scope := (toJson (project, jobset)).compress
   let trigger ← Reconcile.groupTrigger link scope token.toUTF8 placement
   let some text := String.fromUTF8? trigger.run.binding | throw (IO.userError "invalid scheduled binding")
   let registration ← IO.ofExcept (Json.parse text)
-  let some (_, some (item, key)) ← Successor.Observation.inspectAnyGroup link render scope token.toUTF8 placement id
+  let some (_, some (item, key)) ← Successor.Observation.inspectAnyGroup
+      link render scope token.toUTF8 placement id mkRender
     | throw (IO.userError "missing grouped realization")
   let d := link.destination
+  let (effRule, fleetClaimants) ← match mkRender with
+    | none => pure (link.rule, none)
+    | some _ =>
+      let (eff, _, _) ← GroupExpansion.resolveRuleForItem
+        (link.evaluator.source · true) (d.writer · true)
+        (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule d.config.limits item
+      pure (eff, some (link.rule.placements.map (·.claimant)))
   let ⟨_, some result⟩ ← readPlacementResult (fun h b => NativeResult.read h b .named)
-    (d.writer · true) d.config link.route.history link.route.scope link.rule item key
-    | throw (IO.userError "missing successful grouped placement")
-  IO.ofExcept (ofPlacement link.evaluator.config.origin.evaluation project jobset token
-    link.route.history link.route.scope target registration result)
-
-/-- Historical-aware variant of `scheduledGroup` supporting pre-expansion
-realizations after a fenced shared group expansion. -/
-public def scheduledGroupWithHistory (link : ManagedWarm.GroupLink)
-    (mkRender : Array ResourceReservation.Limit → Render)
-    (project jobset token : String) (placement : EvaluationEnrollment.Placement)
-    (id : Evaluator.JournalAuthority.Id) (target : Issue.Target) : IO Scope := do
-  let scope := (toJson (project, jobset)).compress
-  let trigger ← Reconcile.groupTrigger link scope token.toUTF8 placement
-  let some text := String.fromUTF8? trigger.run.binding | throw (IO.userError "invalid scheduled binding")
-  let registration ← IO.ofExcept (Json.parse text)
-  let some (_, some (item, key)) ← Successor.Observation.inspectAnyGroupWithHistory
-      link mkRender scope token.toUTF8 placement id
-    | throw (IO.userError "missing grouped realization")
-  let d := link.destination
-  let (effRule, _, _) ← GroupExpansion.resolveRuleForItem
-    (link.evaluator.source · true) (d.writer · true)
-    (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule d.config.limits item
-  let ⟨_, some result⟩ ← readPlacementResultWithRoster (fun h b => NativeResult.read h b .named)
-    (d.writer · true) d.config link.route.history link.route.scope effRule item key
-    (link.rule.placements.map (·.claimant))
+    (d.writer · true) d.config link.route.history link.route.scope effRule item key fleetClaimants
     | throw (IO.userError "missing successful grouped placement")
   IO.ofExcept (ofPlacement link.evaluator.config.origin.evaluation project jobset token
     link.route.history link.route.scope target registration result)

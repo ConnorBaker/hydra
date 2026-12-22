@@ -215,7 +215,7 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
   unless validPublicationPolicy token p.project p.jobset p.receiver p.directory c do
     throw (IO.userError "invalid shared publication policy")
   if grouped then
-    unless c.rule.placements.size > 1 && toJson c.destination.registry == toJson c.destination.ledger do
+    unless 0 < c.rule.placements.size && toJson c.destination.registry == toJson c.destination.ledger do
       throw (IO.userError "expected a grouped placement journal")
     let route := match action with
       | .recover .. => #["cache", "privateS3Cache"]
@@ -244,8 +244,8 @@ private def shared (psql file : System.FilePath) (token : String) (action : Acti
   let historyEnv : HistoryEnv := ⟨psql, c, p.project, p.jobset⟩
   let selected ← if grouped then do
     let (authority, _, _, link) ← (openReadOnlyGroupLinkM "write during grouped publication observation").run historyEnv
-    NamedDelivery.Postgres.Journal.scheduledGroupWithHistory link NamedPlacement.encodeOffer
-      p.project p.jobset token c.evaluationPlacement authority target
+    NamedDelivery.Postgres.Journal.scheduledGroup link (NamedPlacement.encodeOffer c.destination.resourceLimits)
+      p.project p.jobset token c.evaluationPlacement authority target (some NamedPlacement.encodeOffer)
   else do
     let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
     let reader ← (openReaderM offer.claimant).run historyEnv
@@ -283,7 +283,7 @@ private def resolveWork (w : Worker) (client : Store.Nix.Client) (key : String) 
 private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
     (policy : Policy) (w : Worker) (assigned : WorkerInstance) (token order : String) : IO Unit := do
   let c := policy.managedWarmQueue
-  unless c.rule.placements.size > 1 && w.claimants == c.rule.placements.map (·.claimant) &&
+  unless 0 < c.rule.placements.size && w.claimants == c.rule.placements.map (·.claimant) &&
       w.claimants.contains w.claimant && w.directory.isAbsolute &&
       toJson c.destination.registry == toJson c.destination.ledger && c.destination.admissionPolicy.isNone do
     throw (IO.userError "invalid grouped issuer roster")
@@ -294,9 +294,9 @@ private def issueGroup (psql nix : System.FilePath) (client : Store.Nix.Client)
       ⟨tx, tx, d.config⟩, ⟨c.wireHistory, c.scope⟩, c.rule⟩
   let resolve := fun key descriptor => do (← resolveWork w client key) descriptor
   let (worker, _) ← Store.Retention.openLocal nix client policy.registry "local" "/nix/store"
-  NamedDelivery.Postgres.Managed.issueGroupWithHistory link NamedPlacement.encodeOffer
+  NamedDelivery.Postgres.Managed.issueGroup link (NamedPlacement.encodeOffer c.destination.resourceLimits)
     c.evaluationPlacement authority policy.project policy.jobset token w.claimants w.claimant assigned
-    resolve w.directory worker policy.destination order
+    resolve w.directory worker policy.destination order (some NamedPlacement.encodeOffer)
 
 
 private def recoverPublished (psql nix nixStore file : System.FilePath) (token : String) : IO Unit := do
@@ -318,20 +318,21 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
   let scopeStr := (toJson (p.project, p.jobset)).compress
   let historyEnv : HistoryEnv := ⟨psql, c, p.project, p.jobset⟩
   let (req, gen, assignment, artifact, expectedSha256) ← if grouped then do
-    unless c.rule.placements.size > 1 && toJson c.destination.registry == toJson c.destination.ledger do
+    unless 0 < c.rule.placements.size && toJson c.destination.registry == toJson c.destination.ledger do
       throw (IO.userError "expected a grouped placement configuration")
     IO.ofExcept (Hydra.Config.decodeObj json (checkGroupQueue · c))
     let (authority, e, d, link) ← (openReadOnlyGroupLinkM "write during published recovery observation").run historyEnv
-    let some (_, some (item, key)) ← Successor.Observation.inspectAnyGroupWithHistory link
-        NamedPlacement.encodeOffer scopeStr token.toUTF8 c.evaluationPlacement authority
+    let some (_, some (item, key)) ← Successor.Observation.inspectAnyGroup link
+        (NamedPlacement.encodeOffer d.config.limits) scopeStr token.toUTF8 c.evaluationPlacement authority
+        (some NamedPlacement.encodeOffer)
       | throw (IO.userError "missing grouped realization")
     let (effRule, _, _) ← NamedEvaluationMaterialization.Postgres.GroupExpansion.resolveRuleForItem
       e.source d.ledger (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link))
       c.rule d.config.limits item
-    let ⟨_, some result⟩ ← NamedRealizationConsumer.Postgres.ManagedObservation.readPlacementResultWithRoster
+    let ⟨_, some result⟩ ← NamedRealizationConsumer.Postgres.ManagedObservation.readPlacementResult
         (fun h b => Agent.NativeResult.read h b .named)
         (Hydra.Sql.Postgres.readOnlyTx "write during published recovery observation" d.ledger · true)
-        d.config c.wireHistory c.scope effRule item key (c.rule.placements.map (·.claimant))
+        d.config c.wireHistory c.scope effRule item key (some (c.rule.placements.map (·.claimant)))
       | throw (IO.userError "missing successful grouped realization receipt")
     let row := result.grant.row
     pure (row.call.key.request, row.call.key.generation, row.assignment,
@@ -457,4 +458,5 @@ private def execute : IssuerCommand → IO Unit
       policy.project policy.jobset token c.evaluationPlacement order
 
 public def main : List String → IO Unit :=
-  Hydra.Cli.dispatchWrappedUnitAt 3 usage parseArgs execute
+  Hydra.Cli.dispatchWrappedUnitAt 3 usage parseArgs fun cmd =>
+    try execute cmd finally Hydra.Sql.Postgres.closePool

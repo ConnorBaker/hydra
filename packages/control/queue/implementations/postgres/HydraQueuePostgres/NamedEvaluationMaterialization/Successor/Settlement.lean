@@ -29,35 +29,9 @@ open ManagedWarm (GroupLink)
 open Lean (toJson Json)
 open ResourceReservedPostgres (table)
 
-/-- Idempotently install the immutable predecessor retirement table on an
-evaluator ledger that already supports `report_successors`. -/
-public def installRetirement (l : GroupLink) : IO Unit := do
-  let _ ← verifiedGroup l
-  PostgresSql.checkReply l.tx s!"
-    DO $install_retire$ BEGIN
-      IF to_regclass('{table}.predecessor_retirements') IS NULL THEN
-        CREATE TABLE {table}.predecessor_retirements (
-          request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
-          predecessor numeric(20,0) NOT NULL, successor numeric(20,0) NOT NULL,
-          mode text NOT NULL CHECK (mode IN ('journal-fenced', 'journal-quiescent', 'external-termination')),
-          evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
-          PRIMARY KEY (request_id, generation),
-          FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
-          WHERE tgname = 'retain_predecessor_retirement'
-            AND tgrelid = '{table}.predecessor_retirements'::regclass) THEN
-        CREATE TRIGGER retain_predecessor_retirement BEFORE UPDATE OR DELETE OR TRUNCATE
-          ON {table}.predecessor_retirements FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
-      END IF;
-    END $install_retire$;
-    SELECT 'installed'" "installed" "unconfirmed predecessor retirement installation"
-
 /-- Return whether the superseded assignment-0 predecessor for `key` has an
 immutable retirement record and its `slot_grants.held` flag is already false. -/
 public def isPredecessorRetired (l : GroupLink) (key : Key) : IO Bool := do
-  let existsTable ← l.tx s!"SELECT to_regclass('{table}.predecessor_retirements') IS NOT NULL" true
-  if existsTable != "t" then return false
   let answer ← l.tx s!"SELECT EXISTS (
     SELECT 1 FROM {table}.predecessor_retirements pr
     JOIN {table}.slot_grants s
@@ -98,7 +72,7 @@ public structure PredecessorResult where
   /-- True iff this call transitioned assignment-0's `slot_grants.held` from true to false. -/
   released : Bool
 
-private def verifyFrozenPrefix (l : GroupLink) (d : Discovery) : IO Unit := do
+private def verifyFrozenPrefix (l : GroupLink) (d : Discovery) (requireTicket : Bool := true) : IO Unit := do
   let rows := d.receipt.retained.reports.toList.map fun row =>
     s!"({row.ordinal}, {blob row.report.2.toUTF8}, {blob (toJson row.report.1.name).compress.toUTF8})"
   let parent := PostgresSql.parentKey d.receipt.original.call.key
@@ -106,20 +80,62 @@ private def verifyFrozenPrefix (l : GroupLink) (d : Discovery) : IO Unit := do
       AND NOT EXISTS (VALUES {String.intercalate "," rows} EXCEPT
         SELECT ordinal, report, name FROM {table}.report_rows
         WHERE {parent} AND operation = {d.receipt.original.call.operation})"
+  let ticketCheck := if requireTicket then s!"
+      AND EXISTS (SELECT 1 FROM {table}.successor_selection WHERE {parent})
+      AND EXISTS (SELECT 1 FROM {table}.successor_delivery WHERE {parent})" else ""
   PostgresSql.checkReply l.tx s!"SELECT 'ok'
     WHERE EXISTS (SELECT 1 FROM {table}.report_cursor
       WHERE {parent} AND operation = {d.receipt.original.call.operation}
         AND frontier = {d.intent.frontier} AND total IS NULL AND outcome IS NULL AND pending IS NULL)
       AND (SELECT count(*) FROM {table}.report_rows
-        WHERE {parent} AND operation = {d.receipt.original.call.operation}) = {d.intent.frontier}{valuesCheck}
-      AND EXISTS (SELECT 1 FROM {table}.successor_selection WHERE {parent})
-      AND EXISTS (SELECT 1 FROM {table}.successor_delivery WHERE {parent})"
+        WHERE {parent} AND operation = {d.receipt.original.call.operation}) = {d.intent.frontier}{valuesCheck}{ticketCheck}"
     "ok" "grouped successor frozen prefix, ticket, or delivery changed" true
+
+private def formatWorkError {ε : Type} : RemoteEvaluationWork.Error ε → String
+  | .invalidDescriptor msg => s!"invalid descriptor: {msg}"
+  | .wrongEndpoint => "wrong endpoint"
+  | .unconfirmedGrant => "unconfirmed grant"
+  | .notDispatched => "not dispatched"
+  | .start _ => "start transport failure"
+  | .journal cause => s!"journal error: {repr cause}"
+  | .prelaunch _ => "prelaunch transport failure"
+  | .sharedAttempt => "shared attempt"
+  | .unconfirmedSeal => "unconfirmed seal"
+
+private def successorUnmatchedOrFailed {target : JournalAuthority.Id}
+    (replacement : Protected ε target) (d : Discovery) (rule : NamedEvaluationMaterialization.Rule)
+    (decode : ExecutionDecoder) : IO Bool := do
+  let work ← IO.ofExcept (NamedCapacity.interpret d.receipt.successor.request.descriptor)
+  unless work.authority == target.val do
+    throw (IO.userError "grouped successor authority mismatch")
+  if exact : work.authority = target.val then
+    let seal? ← match ← observeSeal decode (.bound replacement exact) d.receipt.successor 1 with
+      | .ok r => pure r
+      | .error err => throw (IO.userError s!"grouped successor seal unreadable: {formatWorkError err}")
+    let some report := seal? | return false
+    match report.terminal.outcome with
+    | .commandFailed .. => return true
+    | .prelaunchRejected _ => return true
+    | .completed =>
+      let reader := IetsJournal.reader replacement.reader.reader
+      let mut offset := d.intent.frontier
+      while offset < report.terminal.reportCount do
+        let .ok page ← Remote.pollFresh reader work.attempt work.source offset (some report.terminal) 128
+          | throw (IO.userError "failed to inspect sealed successor reports")
+        if page.reports.isEmpty then break
+        if page.reports.any (fun row => row.report.1.name == rule.name) then return false
+        offset := offset + page.reports.size
+      return true
+  else
+    throw (IO.userError "grouped successor authority mismatch")
 
 /-- Settle a completed, delivered assignment-1 grouped successor evaluation
 while preserving the frozen predecessor prefix, selection ticket, and single
-delivered child. Never infers predecessor quiescence and never releases on an
-RPC timeout. Safe to repeat after settlement or after a lost release reply. -/
+delivered child. When no ticket was accepted (`absent`, not `orphan`), also
+allows settling if the replacement evaluator sealed `.commandFailed` or
+completed with 0 reports matching `link.rule` (and is quiescent), so failed
+or unmatched successors never strand capacity. Never infers predecessor
+quiescence and never releases on an RPC timeout. -/
 public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : String)
     (placement : EvaluationEnrollment.Placement)
     {original target : JournalAuthority.Id}
@@ -134,9 +150,19 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
     WHEN EXISTS (SELECT FROM {table}.successor_selection WHERE {parent}) THEN 'accepted'
     WHEN EXISTS (SELECT FROM {table}.successor_delivery WHERE {parent}) THEN 'orphan'
     ELSE 'absent' END" true
-  unless hasTicket == "accepted" do
-    throw (IO.userError "grouped successor selection ticket is required before settlement")
-  discard <| Selection.repairGroup link render d.intent target replacement.claimant
+  let requireTicket ← match hasTicket with
+    | "accepted" =>
+      discard <| Selection.repairGroup link render d.intent target replacement.claimant
+      pure true
+    | "absent" =>
+      let allow ← successorUnmatchedOrFailed replacement d link.rule decode
+      unless allow do
+        throw (IO.userError "grouped successor selection ticket is required before settlement")
+      pure false
+    | "orphan" =>
+      throw (IO.userError "grouped successor has orphan delivery without selection ticket")
+    | _ =>
+      throw (IO.userError "invalid grouped successor ticket observation")
   let c := link.evaluator.config
   let view ← ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits d.receipt.successor
   let some winner := view.winner | throw (IO.userError "missing grouped successor winner")
@@ -146,24 +172,22 @@ public def settleSuccessorGroup (l : GroupLink) (render : Render) (scope : Strin
   match view.entry with
   | .terminal 1 _ =>
     let released ← if winner.held then store.authority.release d.receipt.successor.key 1 else pure false
-    verifyFrozenPrefix link d
+    verifyFrozenPrefix link d requireTicket
     return .settled d.receipt.successor.key d.receipt.successor.operation .alreadyCommitted released
   | .pending (some 1) =>
     match ← NamedCapacity.settle decode store (.bound replacement) d.receipt.successor quiescent with
     | .ok .open => return .open
     | .ok (.awaitingQuiescence _) | .ok (.withheldDecision _) => return .awaitingQuiescence
     | .ok (.settled _ decision released) =>
-      verifyFrozenPrefix link d
+      verifyFrozenPrefix link d requireTicket
       return .settled d.receipt.successor.key d.receipt.successor.operation decision released
-    | .error _ =>
-      throw (IO.userError "grouped successor settlement refused")
+    | .error err =>
+      throw (IO.userError s!"grouped successor settlement refused: {formatWorkError err}")
   | _ =>
     throw (IO.userError "unexpected grouped successor decision state")
 
 private def readExistingRetirement (l : GroupLink) (key : Key) :
     IO (Option (String × ByteArray × Bool)) := OptionT.run do
-  let existsTable ← OptionT.lift <| l.tx s!"SELECT to_regclass('{table}.predecessor_retirements') IS NOT NULL" true
-  if existsTable != "t" then failure
   let answer ← OptionT.lift <| l.tx s!"SELECT COALESCE((
     SELECT concat(pr.mode, ':', encode(pr.evidence, 'hex'), ':', s.held::text)
     FROM {table}.predecessor_retirements pr
@@ -243,11 +267,11 @@ private def commitRetirement (l : GroupLink) (d : Discovery)
         RAISE EXCEPTION 'frozen predecessor prefix changed';
       END IF;
       INSERT INTO {table}.predecessor_retirements (request_id, generation, predecessor, successor, mode, evidence)
-        VALUES ({key.request}, {key.generation}, {pred}, {succ}, convert_from({PostgresSql.sqlText mode}, 'UTF8'), {evSql})
+        VALUES ({key.request}, {key.generation}, {pred}, {succ}, {PostgresSql.sqlUtf8Text mode}, {evSql})
         ON CONFLICT (request_id, generation) DO NOTHING;
       IF NOT EXISTS (SELECT 1 FROM {table}.predecessor_retirements
           WHERE {parent} AND predecessor = {pred} AND successor = {succ}
-            AND mode = convert_from({PostgresSql.sqlText mode}, 'UTF8') AND evidence = {evSql}) THEN
+            AND mode = {PostgresSql.sqlUtf8Text mode} AND evidence = {evSql}) THEN
         RAISE EXCEPTION 'conflicting predecessor retirement evidence';
       END IF;
     END $retire_pred$;
@@ -296,7 +320,6 @@ public def retirePredecessorGroup (l : GroupLink) (scope : String)
       let some route := source
         | throw (IO.userError "original evaluator route is required for journal-quiescent retirement")
       confirmJournalEvidence route d decode quiescent
-  installRetirement link
   let released ← commitRetirement link d mode evBytes
   return ⟨key, pred, mode, released⟩
 

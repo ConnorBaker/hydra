@@ -134,25 +134,22 @@ private structure Encoded where
   profile : String
   profileBinding : String
   operation : Array Nat
+  requiresAuthority : Bool
   deriving FromJson, ToJson
 
 /-- The exact string committed by the existing grant stores. -/
 def Descriptor.encode (descriptor : Descriptor) : String :=
-  let fields := toJson (⟨descriptor.attempt.invocation, descriptor.attempt.number, descriptor.authority,
-    descriptor.profile, descriptor.profileBinding, descriptor.operation.data.map UInt8.toNat⟩ : Encoded)
-  -- Preserve the original bytes for ordinary grants. Older canonical
-  -- decoders reject the extra field on any protected attempt.
-  if descriptor.requiresAuthority then (fields.setObjVal! "requiresAuthority" (toJson true)).compress
-  else fields.compress
+  (toJson (⟨descriptor.attempt.invocation, descriptor.attempt.number, descriptor.authority,
+    descriptor.profile, descriptor.profileBinding, descriptor.operation.data.map UInt8.toNat,
+    descriptor.requiresAuthority⟩ : Encoded)).compress
 
 /-- Interpret one canonical retained work descriptor. -/
 def Descriptor.decode (encoded : String) : Except String Descriptor := do
   let json ← Json.parse encoded
   let fields : Encoded ← fromJson? json
-  let requiresAuthority := (json.getObjValAs? Bool "requiresAuthority").toOption.getD false
   unless fields.operation.all (· < 256) do throw "invalid evaluation operation byte"
   let descriptor ← create ⟨fields.invocation, fields.attempt⟩ fields.authority fields.profile
-    fields.profileBinding.toUTF8 ⟨fields.operation.map UInt8.ofNat⟩ requiresAuthority
+    fields.profileBinding.toUTF8 ⟨fields.operation.map UInt8.ofNat⟩ fields.requiresAuthority
   unless descriptor.encode == encoded do throw "noncanonical evaluation work descriptor"
   return descriptor
 

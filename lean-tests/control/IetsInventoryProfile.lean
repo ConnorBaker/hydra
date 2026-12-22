@@ -31,10 +31,10 @@ private def checkpoint (encoded journal : String) :
   return ⟨⟨⟨attempt.invocation, 0⟩, 0, ⟨claimant, none, charged⟩⟩, 0, journal⟩
 
 private def checkRetained : IO Unit := do
-  -- Bytes emitted before the report classification was retained in memory.
+  -- Canonical encoding now includes requiresAuthority uniformly.
   let legacy := r#"{"attempt":"3","authority":"journal","invocation":"71","operation":["# ++
     "40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40,40" ++
-    r#"],"profile":"jobs","profileBinding":"legacy"}"#
+    r#"],"profile":"jobs","profileBinding":"legacy","requiresAuthority":false}"#
   let fields ← IO.ofExcept (Json.parse legacy)
   for text in #["legacy", "  {broken", "{}", "{  }", "opaque" ++ String.singleton (Char.ofNat 0)] do
     let encoded := (fields.setObjVal! "profileBinding" (toJson text)).compress
