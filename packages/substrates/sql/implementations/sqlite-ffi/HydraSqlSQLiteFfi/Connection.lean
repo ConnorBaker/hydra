@@ -65,6 +65,15 @@ public opaque execParams (conn : @& Connection) (sql : @& String)
 public opaque queryLinesParams (conn : @& Connection) (sql : @& String)
     (params : @& Array Param) : IO String
 
+/-- Execute a single parameterized SQL statement across `rows` under one connection
+lock, optionally bracketed by `beginSql` and `commitSql`. Returns trimmed
+`|`-delimited result rows matching `queryLinesParams`, and rolls back if an
+error occurs while a transaction is active. -/
+@[extern "hydra_sqlite_exec_batch_params"]
+public opaque execBatchParams (conn : @& Connection)
+    (beginSql : @& String) (stmtSql : @& String)
+    (rows : @& Array (Array Param)) (commitSql : @& String) : IO String
+
 /-- Check whether the connection currently has an active uncommitted transaction. -/
 @[extern "hydra_sqlite_in_transaction"]
 public opaque inTransaction (conn : @& Connection) : IO Bool

@@ -14,7 +14,7 @@ namespace Hydra.Completion.SQLite
 
 open SQLiteHistory
 
-open Hydra.Sql.SQLite (queryLines initializeStoreLines)
+open Hydra.Sql.SQLite (queryLines initializeStoreLines initializeStoreLinesPooled)
 
 /-- Bootstrap statement for the basic table. -/
 public def basicSchema : String := "
@@ -132,7 +132,7 @@ their protocol. Assignment stamps use canonical decimal text and descriptors
 can occupy up to 16384 UTF-8 bytes. The database retains receipts and queries
 pending dispatch by generation key. -/
 public def openRecoverableStore (executable database : System.FilePath) : IO RecoverableStore := do
-  let database ← initializeStoreLines executable database (recoverableSchema tablePrefix)
+  let database ← initializeStoreLinesPooled executable database (recoverableSchema tablePrefix)
   return {
     reserve := reserveRecoverable executable database tablePrefix
     grant := grantRecoverable executable database tablePrefix

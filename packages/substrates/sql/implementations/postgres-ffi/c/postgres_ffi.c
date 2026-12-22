@@ -21,6 +21,18 @@
 #define HYDRA_STAT_MTIME_NSEC(st) ((int64_t)(st).st_mtim.tv_nsec)
 #endif
 
+#define HYDRA_PG_STMT_CACHE_CAP 64
+
+typedef struct {
+  int occupied;
+  char name[16];
+  char *sql;
+  size_t sql_len;
+  int nparams;
+  Oid *oids;
+  uint64_t last_used;
+} hydra_pg_stmt_slot;
+
 typedef struct {
   pthread_mutex_t mu;
   PGconn *conn;
@@ -34,7 +46,27 @@ typedef struct {
   int64_t mtime_nsec;
   int64_t size;
   mode_t mode;
+  hydra_pg_stmt_slot stmt_cache[HYDRA_PG_STMT_CACHE_CAP];
+  uint64_t stmt_lru_tick;
 } hydra_pg_conn;
+
+static void clear_stmt_slot(hydra_pg_stmt_slot *slot) {
+  slot->occupied = 0;
+  free(slot->sql);
+  slot->sql = NULL;
+  slot->sql_len = 0;
+  slot->nparams = 0;
+  free(slot->oids);
+  slot->oids = NULL;
+  slot->last_used = 0;
+}
+
+static void clear_stmt_cache(hydra_pg_conn *c) {
+  for (int i = 0; i < HYDRA_PG_STMT_CACHE_CAP; ++i) {
+    clear_stmt_slot(&c->stmt_cache[i]);
+  }
+  c->stmt_lru_tick = 0;
+}
 
 static pthread_once_t g_pg_class_once = PTHREAD_ONCE_INIT;
 static lean_external_class *g_pg_conn_class = NULL;
@@ -53,6 +85,7 @@ static void pg_conn_finalize(void *p) {
     PQfinish(c->conn);
     c->conn = NULL;
   }
+  clear_stmt_cache(c);
   c->closed = 1;
   free(c->service_file);
   c->service_file = NULL;
@@ -290,11 +323,12 @@ static int build_isolated_conninfo(char **keys, char **vals, size_t count, str_b
   PQconninfoOption *opts = PQconndefaults();
   if (!opts) return 0;
   int ok = 1;
+  int saw_service = 0;
   for (PQconninfoOption *opt = opts; opt->keyword != NULL; ++opt) {
     if (opt->envvar == NULL) continue;
-    if (strcasecmp(opt->keyword, "service") == 0) continue;
     if (getenv(opt->envvar) == NULL) continue;
     if (has_pg_key_ci(keys, count, opt->keyword)) continue;
+    if (strcasecmp(opt->keyword, "service") == 0) saw_service = 1;
     const char *val = fallback_for_env_kw(opt->keyword, opt->compiled);
     if (!buf_append_quoted_conninfo_kv(ci, opt->keyword, val)) {
       ok = 0;
@@ -302,6 +336,12 @@ static int build_isolated_conninfo(char **keys, char **vals, size_t count, str_b
     }
   }
   PQconninfoFree(opts);
+  if (ok && !saw_service && getenv("PGSERVICE") != NULL &&
+      !has_pg_key_ci(keys, count, "service")) {
+    if (!buf_append_quoted_conninfo_kv(ci, "service", "")) {
+      ok = 0;
+    }
+  }
   return ok && ci->data != NULL;
 }
 
@@ -590,6 +630,9 @@ static lean_obj_res hydra_pg_open_impl(b_lean_obj_arg service_file_obj, b_lean_o
   c->conn = conn;
   c->closed = 0;
   c->saw_warning = 0;
+  for (int i = 0; i < HYDRA_PG_STMT_CACHE_CAP; ++i) {
+    snprintf(c->stmt_cache[i].name, sizeof(c->stmt_cache[i].name), "hydra_p%d", i);
+  }
   PQsetNoticeReceiver(conn, pg_notice_receiver, c);
   return lean_io_result_mk_ok(lean_alloc_external(pg_conn_class(), c));
 }
@@ -603,9 +646,10 @@ lean_obj_res hydra_pg_open(b_lean_obj_arg service_file_obj, b_lean_obj_arg servi
 lean_obj_res hydra_pg_open_timeout(b_lean_obj_arg service_file_obj, b_lean_obj_arg service_obj,
                                    uint32_t timeout_ms, lean_obj_arg w) {
   (void)w;
-  uint32_t sec = (timeout_ms + 999U) / 1000U;
-  if (sec < 1U) sec = 1U;
-  return hydra_pg_open_impl(service_file_obj, service_obj, sec, 1, timeout_ms);
+  uint64_t sec64 = ((uint64_t)timeout_ms + 999ULL) / 1000ULL;
+  if (sec64 < 1ULL) sec64 = 1ULL;
+  if (sec64 > (uint64_t)INT_MAX) sec64 = (uint64_t)INT_MAX;
+  return hydra_pg_open_impl(service_file_obj, service_obj, (uint32_t)sec64, 1, timeout_ms);
 }
 
 lean_obj_res hydra_pg_close(b_lean_obj_arg conn_obj, lean_obj_arg w) {
@@ -617,6 +661,7 @@ lean_obj_res hydra_pg_close(b_lean_obj_arg conn_obj, lean_obj_arg w) {
     c->conn = NULL;
     c->closed = 1;
   }
+  clear_stmt_cache(c);
   pthread_mutex_unlock(&c->mu);
   return lean_io_result_mk_ok(lean_box(0));
 }
@@ -661,6 +706,307 @@ static lean_obj_res format_pg_tuples(const PGresult *res) {
   lean_obj_res s = buf_to_trimmed_lean_string(&out);
   free(out.data);
   return lean_io_result_mk_ok(s);
+}
+
+static lean_obj_res format_pg_row_array(const PGresult *res) {
+  int nrows = PQntuples(res);
+  int ncols = PQnfields(res);
+  lean_obj_res arr = lean_alloc_array(0, (size_t)nrows);
+  str_buf row = { NULL, 0, 0 };
+  for (int r = 0; r < nrows; ++r) {
+    row.len = 0;
+    if (row.data) row.data[0] = '\0';
+    for (int col = 0; col < ncols; ++col) {
+      if (col > 0) {
+        if (!buf_append(&row, "|", 1)) {
+          free(row.data);
+          lean_dec_ref(arr);
+          return mk_user_error("out of memory formatting PostgreSQL rows");
+        }
+      }
+      if (!PQgetisnull(res, r, col)) {
+        const char *val = PQgetvalue(res, r, col);
+        int len = PQgetlength(res, r, col);
+        if (val && len > 0) {
+          if (!buf_append(&row, val, (size_t)len)) {
+            free(row.data);
+            lean_dec_ref(arr);
+            return mk_user_error("out of memory formatting PostgreSQL rows");
+          }
+        }
+      }
+    }
+    lean_obj_res s = (row.data && row.len > 0)
+      ? lean_mk_string_from_bytes(row.data, row.len)
+      : lean_mk_string("");
+    arr = lean_array_push(arr, s);
+  }
+  free(row.data);
+  return lean_io_result_mk_ok(arr);
+}
+
+static void free_binary_params(Oid *param_oids, const char **param_values,
+                               int *param_lengths, int *param_formats,
+                               char **owned_text, size_t nparams) {
+  if (owned_text) {
+    for (size_t i = 0; i < nparams; ++i) free(owned_text[i]);
+    free(owned_text);
+  }
+  free(param_oids);
+  free((void *)param_values);
+  free(param_lengths);
+  free(param_formats);
+}
+
+static lean_obj_res run_pg_binary_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
+                                       b_lean_obj_arg oids_obj, b_lean_obj_arg formats_obj,
+                                       b_lean_obj_arg values_obj,
+                                       int use_cache, int as_array) {
+  static const char k_empty_param[] = "";
+  if (cstr_has_embedded_nul(sql_obj)) {
+    return mk_user_error("PostgreSQL query contains embedded NUL byte");
+  }
+  const char *sql = lean_string_cstr(sql_obj);
+  size_t sql_len = lean_string_size(sql_obj) - 1;
+
+  size_t nparams = lean_array_size(values_obj);
+  if (nparams > (size_t)INT_MAX || nparams > ((size_t)-1) / 4) {
+    return mk_user_error("too many PostgreSQL parameters");
+  }
+  if (lean_sarray_size(oids_obj) != nparams * 4) {
+    return mk_user_error("invalid PostgreSQL parameter OID buffer length");
+  }
+  if (lean_sarray_size(formats_obj) != nparams) {
+    return mk_user_error("invalid PostgreSQL parameter format buffer length");
+  }
+
+  Oid *param_oids = NULL;
+  const char **param_values = NULL;
+  int *param_lengths = NULL;
+  int *param_formats = NULL;
+  char **owned_text = NULL;
+
+  if (nparams > 0) {
+    param_oids = (Oid *)calloc(nparams, sizeof(Oid));
+    param_values = (const char **)calloc(nparams, sizeof(const char *));
+    param_lengths = (int *)calloc(nparams, sizeof(int));
+    param_formats = (int *)calloc(nparams, sizeof(int));
+    owned_text = (char **)calloc(nparams, sizeof(char *));
+    if (!param_oids || !param_values || !param_lengths || !param_formats || !owned_text) {
+      free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+      return mk_user_error("out of memory allocating PostgreSQL parameters");
+    }
+    const uint8_t *ob = lean_sarray_cptr(oids_obj);
+    const uint8_t *fb = lean_sarray_cptr(formats_obj);
+    for (size_t i = 0; i < nparams; ++i) {
+      uint32_t oid = ((uint32_t)ob[i * 4] << 24) |
+                     ((uint32_t)ob[i * 4 + 1] << 16) |
+                     ((uint32_t)ob[i * 4 + 2] << 8) |
+                     (uint32_t)ob[i * 4 + 3];
+      param_oids[i] = (Oid)oid;
+      uint8_t fmt = fb[i];
+      if (fmt != 0 && fmt != 1) {
+        free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+        return mk_user_error("invalid PostgreSQL parameter format");
+      }
+      param_formats[i] = (int)fmt;
+      b_lean_obj_arg opt = lean_array_get_core(values_obj, i);
+      if (lean_is_scalar(opt)) {
+        param_values[i] = NULL;
+        param_lengths[i] = 0;
+      } else {
+        b_lean_obj_arg ba = lean_ctor_get(opt, 0);
+        size_t sz = lean_sarray_size(ba);
+        const uint8_t *ptr = lean_sarray_cptr(ba);
+        if (sz > (size_t)INT_MAX) {
+          free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+          return mk_user_error("PostgreSQL parameter exceeds maximum size");
+        }
+        if (fmt == 0) {
+          if (sz > 0 && memchr(ptr, '\0', sz) != NULL) {
+            free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+            return mk_user_error("PostgreSQL parameter contains embedded NUL byte");
+          }
+          char *copy = (char *)malloc(sz + 1);
+          if (!copy) {
+            free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+            return mk_user_error("out of memory copying PostgreSQL text parameter");
+          }
+          if (sz > 0) memcpy(copy, ptr, sz);
+          copy[sz] = '\0';
+          owned_text[i] = copy;
+          param_values[i] = copy;
+          param_lengths[i] = (int)sz;
+        } else {
+          param_values[i] = (sz == 0) ? k_empty_param : (const char *)ptr;
+          param_lengths[i] = (int)sz;
+        }
+      }
+    }
+  }
+
+  hydra_pg_conn *c = (hydra_pg_conn *)lean_get_external_data(conn_obj);
+  pthread_mutex_lock(&c->mu);
+  if (c->closed || !c->conn) {
+    pthread_mutex_unlock(&c->mu);
+    free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+    return mk_user_error("PostgreSQL connection is closed");
+  }
+  c->saw_warning = 0;
+
+  PGresult *res = NULL;
+  if (!use_cache) {
+    res = PQexecParams(c->conn, sql, (int)nparams, param_oids,
+                       param_values, param_lengths, param_formats, 0);
+  } else {
+    int slot_idx = -1;
+    int empty_idx = -1;
+    int lru_idx = 0;
+    uint64_t lru_tick = UINT64_MAX;
+    for (int i = 0; i < HYDRA_PG_STMT_CACHE_CAP; ++i) {
+      hydra_pg_stmt_slot *s = &c->stmt_cache[i];
+      if (!s->occupied) {
+        if (empty_idx < 0) empty_idx = i;
+        continue;
+      }
+      if (s->sql_len == sql_len && s->nparams == (int)nparams &&
+          memcmp(s->sql, sql, sql_len) == 0 &&
+          (nparams == 0 || memcmp(s->oids, param_oids, nparams * sizeof(Oid)) == 0)) {
+        slot_idx = i;
+        break;
+      }
+      if (s->last_used < lru_tick) {
+        lru_tick = s->last_used;
+        lru_idx = i;
+      }
+    }
+
+    if (slot_idx >= 0) {
+      hydra_pg_stmt_slot *s = &c->stmt_cache[slot_idx];
+      s->last_used = ++c->stmt_lru_tick;
+      res = PQexecPrepared(c->conn, s->name, (int)nparams,
+                           param_values, param_lengths, param_formats, 0);
+    } else {
+      PGTransactionStatusType tx = PQtransactionStatus(c->conn);
+      if (tx == PQTRANS_IDLE || tx == PQTRANS_INTRANS) {
+        int target_idx = (empty_idx >= 0) ? empty_idx : lru_idx;
+        hydra_pg_stmt_slot *s = &c->stmt_cache[target_idx];
+        char *sql_copy = (char *)malloc(sql_len + 1);
+        Oid *oids_copy = (nparams > 0) ? (Oid *)malloc(nparams * sizeof(Oid)) : NULL;
+        if (!sql_copy || (nparams > 0 && !oids_copy)) {
+          free(sql_copy);
+          free(oids_copy);
+          res = PQexecParams(c->conn, sql, (int)nparams, param_oids,
+                             param_values, param_lengths, param_formats, 0);
+        } else {
+          memcpy(sql_copy, sql, sql_len);
+          sql_copy[sql_len] = '\0';
+          if (nparams > 0) memcpy(oids_copy, param_oids, nparams * sizeof(Oid));
+
+          int evict_aborted_err = 0;
+          lean_obj_res evict_err = NULL;
+          if (s->occupied) {
+            char dealloc_sql[64];
+            snprintf(dealloc_sql, sizeof(dealloc_sql), "DEALLOCATE %s", s->name);
+            PGresult *dres = PQexec(c->conn, dealloc_sql);
+            if (!dres) {
+              clear_stmt_slot(s);
+            } else {
+              ExecStatusType dst = PQresultStatus(dres);
+              if (dst != PGRES_COMMAND_OK) {
+                const char *dsqlstate = PQresultErrorField(dres, PG_DIAG_SQLSTATE);
+                PGTransactionStatusType post_tx = PQtransactionStatus(c->conn);
+                if (post_tx == PQTRANS_INERROR) {
+                  evict_aborted_err = 1;
+                  evict_err = mk_pg_result_error("PostgreSQL prepared statement eviction failed", dres);
+                }
+                if (!dsqlstate || strcmp(dsqlstate, "26000") == 0 || post_tx == PQTRANS_IDLE) {
+                  clear_stmt_slot(s);
+                }
+              } else {
+                clear_stmt_slot(s);
+              }
+              PQclear(dres);
+            }
+          }
+
+          if (evict_aborted_err) {
+            free(sql_copy);
+            free(oids_copy);
+            pthread_mutex_unlock(&c->mu);
+            free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+            return evict_err;
+          }
+
+          if (s->occupied) {
+            free(sql_copy);
+            free(oids_copy);
+            res = PQexecParams(c->conn, sql, (int)nparams, param_oids,
+                               param_values, param_lengths, param_formats, 0);
+          } else {
+            PGresult *pres = PQprepare(c->conn, s->name, sql, (int)nparams, param_oids);
+            if (!pres) {
+              free(sql_copy);
+              free(oids_copy);
+              pthread_mutex_unlock(&c->mu);
+              free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+              return mk_user_error("PostgreSQL prepare returned null result");
+            }
+            ExecStatusType pst = PQresultStatus(pres);
+            if (pst != PGRES_COMMAND_OK) {
+              lean_obj_res perr = mk_pg_result_error("PostgreSQL prepare failed", pres);
+              PQclear(pres);
+              free(sql_copy);
+              free(oids_copy);
+              pthread_mutex_unlock(&c->mu);
+              free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+              return perr;
+            }
+            PQclear(pres);
+            s->occupied = 1;
+            s->sql = sql_copy;
+            s->sql_len = sql_len;
+            s->nparams = (int)nparams;
+            s->oids = oids_copy;
+            s->last_used = ++c->stmt_lru_tick;
+            res = PQexecPrepared(c->conn, s->name, (int)nparams,
+                                 param_values, param_lengths, param_formats, 0);
+          }
+        }
+      } else {
+        res = PQexecParams(c->conn, sql, (int)nparams, param_oids,
+                           param_values, param_lengths, param_formats, 0);
+      }
+    }
+  }
+
+  int warning = c->saw_warning;
+  pthread_mutex_unlock(&c->mu);
+  free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+
+  if (!res) {
+    return mk_user_error("PostgreSQL query returned null result");
+  }
+  ExecStatusType status = PQresultStatus(res);
+  if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) {
+    lean_obj_res err = mk_pg_result_error("PostgreSQL query failed", res);
+    PQclear(res);
+    return err;
+  }
+  if (warning) {
+    PQclear(res);
+    return mk_user_error("PostgreSQL reported an uncertain operation warning");
+  }
+  lean_obj_res out;
+  if (status == PGRES_TUPLES_OK) {
+    out = as_array ? format_pg_row_array(res) : format_pg_tuples(res);
+  } else {
+    out = as_array
+      ? lean_io_result_mk_ok(lean_alloc_array(0, 0))
+      : lean_io_result_mk_ok(lean_mk_string(""));
+  }
+  PQclear(res);
+  return out;
 }
 
 static lean_obj_res run_pg_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
@@ -814,6 +1160,27 @@ lean_obj_res hydra_pg_query_lines_params(b_lean_obj_arg conn_obj, b_lean_obj_arg
   return run_pg_impl(conn_obj, sql_obj, params_obj, 1);
 }
 
+lean_obj_res hydra_pg_query_lines_binary(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
+                                         b_lean_obj_arg oids_obj, b_lean_obj_arg formats_obj,
+                                         b_lean_obj_arg values_obj, lean_obj_arg w) {
+  (void)w;
+  return run_pg_binary_impl(conn_obj, sql_obj, oids_obj, formats_obj, values_obj, 0, 0);
+}
+
+lean_obj_res hydra_pg_query_lines_prepared(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
+                                           b_lean_obj_arg oids_obj, b_lean_obj_arg formats_obj,
+                                           b_lean_obj_arg values_obj, lean_obj_arg w) {
+  (void)w;
+  return run_pg_binary_impl(conn_obj, sql_obj, oids_obj, formats_obj, values_obj, 1, 0);
+}
+
+lean_obj_res hydra_pg_query_rows_prepared(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,
+                                          b_lean_obj_arg oids_obj, b_lean_obj_arg formats_obj,
+                                          b_lean_obj_arg values_obj, lean_obj_arg w) {
+  (void)w;
+  return run_pg_binary_impl(conn_obj, sql_obj, oids_obj, formats_obj, values_obj, 1, 1);
+}
+
 static int poll_pg_socket(int sock, short events, uint64_t deadline_ns) {
   for (;;) {
     uint64_t now = mono_ns();
@@ -841,6 +1208,7 @@ static void close_pg_conn_locked(hydra_pg_conn *c) {
     c->conn = NULL;
     c->closed = 1;
   }
+  clear_stmt_cache(c);
 }
 
 lean_obj_res hydra_pg_query_lines_timeout(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj,

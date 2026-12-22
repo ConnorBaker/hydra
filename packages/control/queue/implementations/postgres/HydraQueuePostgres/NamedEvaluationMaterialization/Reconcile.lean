@@ -47,7 +47,7 @@ public def runOnce (l : ManagedWarm.Link) (render : Render) (scope : String) (to
   let trigger : Scheduled.Trigger := ⟨scope, token, (← Scheduled.lookupPlacement e scope token placement).1⟩
   let some grant ← admitAndObserve l trigger route
     (NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config #[Endpoint.bound route] decode quiescent 8) | return false
-  return (← ManagedWarm.deliverIfReady l render grant route).isSome
+  return (← ManagedWarm.deliverIfReadyBatched l render grant route).isSome
 
 /-- Reconstruct only assignment zero. A newer winner is compatible
 with this receipt but confers no authority to consume further reports. -/
@@ -197,7 +197,7 @@ private def deliverGroup (l : GroupLink) (render : Render) (g : Grant) {id : Jou
     (route : Protected ε id) : IO Bool := do
   let e := l.evaluator
   let d := l.destination
-  let res ← deliverTransfer l render g route (Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route)
+  let res ← deliverTransferBatched l render g route (Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route)
     (validateGroup l) "unconfirmed managed group checkpoint" (fun item _ key => confirmGroup l item key)
     (afterConfirm := fun item key =>
       discard <| PostgresAdmission.Enrollment.retainRegistered d.writer d.config l.rule item key)

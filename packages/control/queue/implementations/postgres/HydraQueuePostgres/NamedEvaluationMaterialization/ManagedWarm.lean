@@ -3,6 +3,9 @@ module
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Early
 public import HydraWorker.NamedAuthority
 import HydraWorker.ReservationScope.Core
+import HydraQueuePostgres.Cursor
+import Std.Data.HashMap
+import Std.Data.HashSet
 
 /-! The evaluator owns the checkpoint. Only the warm destination registers
 and enrolls a child. Supply the route and live native pin from the same
@@ -250,6 +253,160 @@ public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : Journal
     (route : Protected ε id) : IO (Option (SelectedIntent × Call)) :=
   let d := l.destination
   deliverTransfer l render g route (prepare l g route) (Early.validateOffer d.config l.rule)
+    "unconfirmed managed first report" fun item offer key => do
+      let child := proposal key offer
+      PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child (expected item offer)
+      return (item, child)
+
+private def priorBatchStatement (scope : Scope) (g : Grant) (names : Array (List String)) : Except String String := do
+  let table := ResourceReservedPostgres.table
+  let identity ← PostgresSql.verifyLineage scope.lineage table "invalid report ledger"
+  let w := ResourceReservedPostgres.HeldPage.window scope.lineage scope.pool scope.limits 0 0 scope.mode
+  let _ ← g.work
+  let keyExpr := s!"{g.call.key.request}, {g.call.key.generation}, {g.call.operation}"
+  let atKeyExpr (q : String) := s!"({q}.request_id, {q}.generation, {q}.operation) = ({keyExpr})"
+  let guard := s!"EXISTS (SELECT 1 FROM {table}.pool p JOIN {table}.report_policy b
+      ON b.singleton AND b.lineage = p.lineage AND b.binding = p.binding
+      CROSS JOIN {table}.recoverable_grants g
+      WHERE p.singleton AND uuid_send(p.lineage) = {PostgresSql.sqlBytes identity} AND p.binding = {PostgresSql.sqlBytes w.binding}
+        AND b.policy = {PostgresSql.sqlBytes scope.policy} AND {atKeyExpr "g"}
+        AND g.claimant = {g.call.request.claimant} AND g.expected IS NULL
+        AND g.descriptor = {PostgresSql.sqlBytes g.call.request.descriptor.toUTF8} AND g.assignment = {g.assignment})"
+  let values := String.intercalate "," (names.toList.mapIdx fun i name =>
+    let encoded := PostgresSql.sqlBytes (Lean.toJson name).compress.toUTF8
+    s!"({i}, {encoded})")
+  return s!"WITH wanted(idx, name) AS (VALUES {values})
+    SELECT json_build_array(
+      json_build_array(coalesce(c.frontier::text,'0'), c.total::text, encode(c.outcome,'hex'), '[]'::json),
+      coalesce((SELECT json_agg(json_build_array(w.idx, r.ordinal::text, encode(r.report,'hex')) ORDER BY w.idx)
+        FROM wanted w
+        JOIN LATERAL (
+          SELECT i.ordinal, i.report FROM {table}.report_rows i
+          WHERE {atKeyExpr "i"} AND sha256(i.name) = sha256(w.name) AND i.name = w.name AND i.ordinal < c.frontier
+          ORDER BY i.ordinal LIMIT 1) r ON true), '[]'::json))
+    FROM (SELECT 1) singleton LEFT JOIN {table}.report_cursor c ON {atKeyExpr "c"} WHERE {guard}"
+
+private def priorBatch (l : Transfer grouped) (g : Grant) (p : Position) (names : Array (List String)) :
+    IO (Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String))) := do
+  if p.next == 0 || names.isEmpty then return {}
+  let sql ← IO.ofExcept (priorBatchStatement l.policy g names)
+  let #[cursorJson, rowsJson] ← Hydra.Sql.decodeJsonArr "missing prior report batch" (← l.tx sql true)
+    | throw (IO.userError "missing prior report batch")
+  let snapshot ← IO.ofExcept (parse cursorJson.compress)
+  unless snapshot.position = p do throw (IO.userError "changed report frontier")
+  let entries ← IO.ofExcept rowsJson.getArr?
+  let mut result : Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String)) := {}
+  for entry in entries do
+    let #[idxJson, ordinalJson, reportJson] ← IO.ofExcept entry.getArr?
+      | throw (IO.userError "invalid prior report entry")
+    let idx ← IO.ofExcept (Lean.fromJson? (α := Nat) idxJson)
+    let some name := names[idx]? | throw (IO.userError "crossed prior report index")
+    if result.contains name then throw (IO.userError "ambiguous prior report")
+    let ordinal ← IO.ofExcept (PostgresSql.parseCanonicalNat "invalid checkpoint ordinal"
+      "noncanonical checkpoint ordinal" (← IO.ofExcept (Lean.fromJson? ordinalJson)))
+    let bytes ← IO.ofExcept (PostgresSql.decodeHex "invalid report bytes" (← IO.ofExcept (Lean.fromJson? reportJson)))
+    let event ← IO.ofExcept (IetsJournal.decodeReport bytes)
+    unless ordinal < p.next && event.1.name == name do throw (IO.userError "crossed report index")
+    result := result.insert name (Journal.ReportAt.mk ordinal event)
+  return result
+
+private def compatibleBatch (g : Grant) (work : Descriptor)
+    (priors : Std.HashMap (List String) (Journal.ReportAt (Iets.Report × String)))
+    (rows : Array (Journal.ReportAt (Iets.Report × String))) : Except String Unit := do
+  let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
+      IetsJournal.TerminalOutcome := .initial ⟨g.call, work.source, work.authority⟩
+  let mut seeded : Std.HashSet (List String) := {}
+  for row in rows do
+    let name := row.report.1.name
+    if !seeded.contains name then
+      seeded := seeded.insert name
+      if let some first := priors[name]? then
+        let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
+          work.attempt table ⟨first.ordinal, first.report.1.name, first.report.1.result⟩
+          | throw "conflicting managed evaluation report"
+        table := next
+    let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
+      work.attempt table ⟨row.ordinal, row.report.1.name, row.report.1.result⟩
+      | throw "conflicting managed evaluation report"
+    table := next
+
+private def advancePrefix (l : Transfer grouped) (g : Grant) (work : Descriptor)
+    (before : Position) (page : Page) : IO Unit := do
+  unless !page.reports.isEmpty && page.reports.size ≤ 256 &&
+      page.reports.all (fun row => row.report.1.name != l.rule.name) &&
+      page.start == before.next && (← inventory l work).isEmpty do
+    throw (IO.userError "cannot skip a managed selection")
+  let mut seen : Std.HashSet (List String) := {}
+  let mut distinctNames : Array (List String) := #[]
+  for row in page.reports do
+    let name := row.report.1.name
+    unless seen.contains name do
+      seen := seen.insert name
+      distinctNames := distinctNames.push name
+  let priors ← priorBatch l g before distinctNames
+  IO.ofExcept (compatibleBatch g work priors page.reports)
+  preflight l.tx l.policy g true
+  append l.tx l.policy g ⟨before, page⟩
+  unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do
+    throw (IO.userError "unconfirmed managed prefix")
+
+private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Grant)
+    {id : JournalAuthority.Id} (route : Protected ε id) : IO (Option Page) := do
+  let pageLimit := 128
+  let snapshot ← IO.ofExcept (parse (← l.tx (← IO.ofExcept (latestStatement l.policy g)) true))
+  let mut before := snapshot.position
+  let mut start ← IO.ofExcept (resume l work snapshot)
+  repeat
+    let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
+        work.attempt work.source start before.terminal pageLimit
+      | throw (IO.userError "failed managed report lookup")
+    if page.reports.isEmpty && page.terminal.isNone && start == before.next then return none
+    if page.reports.isEmpty then throw (IO.userError "missing selected report")
+    match page.reports.findIdx? (fun row => row.report.1.name == l.rule.name) with
+    | some idx =>
+      let some selected := page.reports[idx]? | throw (IO.userError "missing selected report")
+      if idx > 0 then
+        let prefixPage : Page :=
+          ⟨page.attempt, page.source, page.start, page.reports.extract 0 idx, before.terminal⟩
+        advancePrefix l g work before prefixPage
+      return some ⟨page.attempt, page.source, selected.ordinal, #[selected], page.terminal⟩
+    | none =>
+      advancePrefix l g work before page
+      let nextPos : Position := ⟨before.next + page.reports.size, page.terminal⟩
+      if page.reports.size < pageLimit || nextPos.terminal.any (fun m => nextPos.next == m.reportCount) then
+        return none
+      before := nextPos
+      start := nextPos.next
+  return none
+
+private def deliverTransferBatched {Choice Out : Type} (l : Transfer grouped) (render : Render) (g : Grant)
+    {id : JournalAuthority.Id} (route : Protected ε id) (prepare : IO Descriptor)
+    (validate : SelectedIntent → IO Choice) (verifyMsg : String) (retain : SelectedIntent → Choice → Key → IO Out)
+    (afterConfirm : SelectedIntent → Key → IO Unit := fun _ _ => pure ()) :
+    IO (Option Out) :=
+  let d := l.destination
+  Delivery.deliverM {
+    prepare := prepare, poll := fun work => nextPageBatched l work g route
+    classify := fun page => IO.ofExcept (classify l render g page), validate := validate
+    originalPage := fun page item => originalPage l.tx l.policy g page item.evidence, ticket := appendFrom l g
+    accept := fun before page item => accept l.tx l.policy g before page item.evidence
+    confirm := fun item => do
+      let key ← Early.confirm d.source d.config item
+      afterConfirm item key
+      return key
+    finish := fun before page item => finish l.tx l.policy g before page item.evidence
+    verify := fun page => do
+      unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do throw (IO.userError verifyMsg)
+    retain := retain }
+
+/-- Batched fast-forward variant of `deliverIfReady`: skips contiguous leading
+prefixes of unselected rows (up to 128 reports per poll) in a single multi-row
+checkpoint append while passing any selected row through the exact single-row
+confirmation path. -/
+public def deliverIfReadyBatched (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
+    (route : Protected ε id) : IO (Option (SelectedIntent × Call)) :=
+  let d := l.destination
+  deliverTransferBatched l render g route (prepare l g route) (Early.validateOffer d.config l.rule)
     "unconfirmed managed first report" fun item offer key => do
       let child := proposal key offer
       PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child (expected item offer)

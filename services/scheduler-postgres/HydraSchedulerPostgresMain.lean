@@ -14,6 +14,7 @@ import HydraElasticitySchedulerPostgres.WarmPool.PostgresHost
 import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 import HydraFoundation.Cli
 import HydraFoundation.Distinct
+import HydraFoundation.Hex
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake
 import HydraNixExecution.LaunchScope
@@ -136,7 +137,7 @@ private def run (c : Config) (psql nix nixStore : System.FilePath) : IO Unit := 
   let writer := (c.ledger.connection psql).transaction
   let ordinary ← ResourceReservedPostgres.reopen writer c.pool c.resourceLimits c.ledgerHistory
   let some pin := ordinary.authority.lineage | throw (IO.userError "missing named history")
-  let authority := Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixed (c.workerLedger.connection psql).client
+  let authority := Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixedService (c.workerLedger.connection psql)
   let pool ← Postgres.Evidence.reopenManagedPool authority c.workerPool c.workerSlots.toUInt64 c.workerHistory
   let round : Round :=
     ⟨source, writer, ⟨pin, ⟨c.evaluationOrigin, c.realizationOrigin⟩, c.pool, c.resourceLimits,
@@ -328,37 +329,110 @@ private def findRoute (routes : Array Route) (claimant : UInt64) : IO Route := d
     | throw (IO.userError "unconfigured managed group route")
   return r
 
+private def decodeHexTextIO (message encoded : String) : IO String := do
+  let some value := (Hydra.Hex.decode encoded).bind String.fromUTF8?
+    | throw (IO.userError message)
+  return value
+
+private def queryGroupRouteStatus (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+    (r : Route) : IO (RouteState × Option Hydra.Agent.WorkerInstance) := do
+  unless fleet.claimants.contains r.claimant do
+    throw (IO.userError "worker outside managed fleet")
+  unless fleet.wireHistory.utf8ByteSize == 64 && (Hydra.Hex.decode fleet.wireHistory).isSome &&
+      fleet.scope.utf8ByteSize == 64 && (Hydra.Hex.decode fleet.scope).isSome &&
+      fleet.history.length == 32 && (Hydra.Hex.decode fleet.history).isSome &&
+      !fleet.claimants.isEmpty && fleet.claimants.allDistinct do
+    throw (IO.userError "invalid PostgreSQL warm pool identity, scope or roster")
+  let w : ResourceReservedPostgres.HeldPage.Window :=
+    ⟨fleet.history, fleet.pool, fleet.limits.qsort (fun a b => a.name < b.name), 0, 0, .managedWarm⟩
+  let roster := String.intercalate "," ((fleet.claimants.qsort (· < ·)).toList.map toString)
+  let bindHex := Hydra.Hex.encode w.binding
+  let sql := s!"SELECT concat_ws(':',
+      CASE WHEN EXISTS (
+        SELECT 1 FROM hydra_resource_reserved.pool p
+        JOIN hydra_resource_reserved.warm_fleet f USING (singleton, lineage, binding)
+        WHERE p.singleton AND uuid_send(p.lineage) = decode('{fleet.history}', 'hex')
+          AND p.binding = decode('{bindHex}', 'hex')
+          AND to_regclass('hydra_resource_reserved.launches') IS NOT NULL
+          AND f.wire_history = decode('{fleet.wireHistory}', 'hex')
+          AND f.scope = decode('{fleet.scope}', 'hex')
+          AND f.claimants = ARRAY[{roster}]::numeric[]
+          AND f.claimants = ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_workers ORDER BY claimant)
+      ) THEN '1' ELSE '0' END,
+      CASE WHEN EXISTS (
+        SELECT 1 FROM hydra_executor_directory.pin
+        WHERE history = decode('{fleet.wireHistory}', 'hex') AND activation = decode('{fleet.scope}', 'hex')
+      ) THEN '1' ELSE '0' END,
+      COALESCE(encode(w.instance, 'hex'), '-'),
+      COALESCE(d.revision::text, '0'),
+      COALESCE(encode(d.worker, 'hex'), ''),
+      COALESCE(encode(d.host, 'hex'), ''),
+      COALESCE(d.port::text, '0'),
+      COALESCE(d.draining::int::text, '0'))
+    FROM hydra_resource_reserved.warm_workers w
+    LEFT JOIN hydra_executor_directory.roles d
+      ON d.claimant = w.claimant AND d.journal = ''::bytea
+    WHERE w.claimant = {r.claimant}"
+  let reply ← tx sql true
+  let [fleetOk, pinOk, gateHex, revText, workerHex, hostHex, portText, drainText] := reply.splitOn ":"
+    | throw (IO.userError "missing or inconsistent managed route status")
+  unless fleetOk == "1" do
+    throw (IO.userError "missing, changed or superseded warm fleet")
+  unless pinOk == "1" do
+    throw (IO.userError "Wrong executor directory history or activation")
+  let gate ← if gateHex == "-" then pure none else do
+    let text ← decodeHexTextIO "invalid warm worker identity" gateHex
+    pure (some (← IO.ofExcept (Hydra.Agent.WorkerInstance.parse text)))
+  let some revision := revText.toNat? | throw (IO.userError "invalid executor directory revision")
+  let some port := portText.toNat? | throw (IO.userError "invalid executor directory port")
+  if workerHex.isEmpty then
+    unless port == 0 && hostHex.isEmpty && drainText == "0" do
+      throw (IO.userError "invalid executor directory row")
+    let state := if gate.isNone && revision == 0 then RouteState.dormant else RouteState.disabled
+    return (state, gate)
+  let worker ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse (← decodeHexTextIO "invalid executor directory worker" workerHex))
+  let host ← decodeHexTextIO "invalid executor directory host" hostHex
+  unless revision > 0 && !host.trimAscii.isEmpty && 0 < port && port < UInt16.size &&
+      (drainText == "1" || drainText == "0") do
+    throw (IO.userError "invalid executor directory row")
+  if drainText == "1" || host != r.host || port != r.port then
+    return (.disabled, gate)
+  match gate with
+  | none => return (.dormant, none)
+  | some actor =>
+    if worker == actor then return (.serving, some actor)
+    else return (.disabled, some actor)
+
 private def groupOwner (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+    (sharedPool : WarmPool.Postgres.Managed.Pool)
     (nixStore : System.FilePath) (profile : String) (r : Route) : IO ManagedWarm.Owner := do
-  let managed ← WarmPool.Postgres.Managed.reopen tx fleet r.claimant
-  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
-  let directory ← ExecutorDirectory.Postgres.openWith tx id
   let launch : Hydra.Agent.LaunchScope.Scope :=
     ⟨profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
   let endpoint := routeEndpoint r
   let route := fleet.route r.claimant
   let serving : IO (Option Hydra.Agent.WorkerInstance) := do
-    let gate ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
-    return if routeState id r gate (← directory.read) == .serving then gate else none
+    let (state, gate) ← queryGroupRouteStatus tx fleet r
+    return if state == .serving then gate else none
   let live : IO (Option Hydra.Agent.WorkerInstance) := OptionT.run do
     let actor ← OptionT.mk serving
     guard (← OptionT.lift <| Hydra.Agent.Grpc.RouteCheck.clientInstance endpoint route actor)
     guard ((← OptionT.lift serving) == some actor)
     return actor
   return {
-    writer := tx, pool := fleet.pool, limits := fleet.limits, store := managed.store
+    writer := tx, pool := fleet.pool, limits := fleet.limits, store := sharedPool.store
     claimant := r.claimant, scope := fleet.scope
     supports work := decide (Hydra.Agent.LaunchScope.acceptsRoute launch work)
     challenge := return (← live).isSome
     verify row := do
       let some actor ← live | throw (IO.userError "unconfirmed managed group actor")
       let h := ManagedObservation.dispatch row.call row.assignment
-      match ← managed.journal.read h.key h.dispatch with
+      match ← sharedPool.journal.read h.key h.dispatch with
       | .unrecorded => pure ()
       | .claimed =>
-        let some j := managed.journal.managed | throw (IO.userError "missing managed journal")
+        let some j := sharedPool.journal.managed | throw (IO.userError "missing managed journal")
         let some claim ← j.read h.key h.dispatch | throw (IO.userError "missing managed claim")
-        unless (← managed.readLaunchableAt route actor h.key h.dispatch claim.identity).isSome do
+        let claimantPool ← WarmPool.Postgres.Managed.reopen tx fleet r.claimant
+        unless (← claimantPool.readLaunchableAt route actor h.key h.dispatch claim.identity).isSome do
           throw (IO.userError "changed managed execution")
       | _ => throw (IO.userError "retired managed execution")
     transport := WorkerDispatch.ScopedTransport.viaGrpc (WorkerDispatch.ScopedTransport.endpointCall endpoint)
@@ -392,27 +466,59 @@ private def openGroupContext (env : GroupEnv) (guarded : Bool) :
       c.routes.map (·.claimant)⟩
   return (link, fleet)
 
--- Compare the complete installation before any publication. An unavailable
--- listener cannot suppress a later role. Each successful comparison stands
--- independently, even if another observer wins a concurrent directory write.
+-- Compare the complete installation before any publication. Read the directory
+-- and fleet observations once, probe only routes needing advertisement in
+-- parallel, and refresh each confirmed role independently.
 private def advertiseGroupM (once : Bool) : ReaderT GroupEnv IO Unit := fun env => do
   let (link, fleet) ← openGroupContext env true
   NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
+  let tx := link.destination.writer
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx id
+  let snapshot ← directory.read
+  let observations ← WarmPool.Postgres.Managed.inspect tx fleet
+  let mut candidates : Array (Route × Hydra.Agent.WorkerInstance × Nat × ExecutorDirectory.Address) := #[]
   let mut failures := #[]
   for r in env.config.routes do
-    match ← (advertiseRoute link.destination.writer fleet r).toBaseIO with
-    | .ok changed =>
-      if once || changed.isSome then
-        IO.println s!"claimant {r.claimant}: {if changed.isSome then "advertised" else "unchanged"}"
-    | .error err => failures := failures.push s!"claimant {r.claimant}: {err}"
+    let some (_, _, demand) := observations.find? (fun obs => obs.1 == r.claimant)
+      | failures := failures.push s!"claimant {r.claimant}: missing warm pool observation"
+        continue
+    let some actor := demand.admitted | continue
+    let role := ExecutorDirectory.Role.realization r.claimant
+    let address : ExecutorDirectory.Address := ⟨r.host, r.port⟩
+    let revision := snapshot.revision role
+    let needsAdv := match snapshot.lookup role with
+      | none => revision == 0
+      | some entry => !entry.draining && entry.route == address && entry.worker != actor
+    if needsAdv then
+      candidates := candidates.push (r, actor, revision, address)
+  let probeTasks ← candidates.mapM fun (r, actor, _, _) =>
+    IO.asTask (prio := .dedicated) <|
+      Hydra.Agent.Grpc.RouteCheck.clientInstance (routeEndpoint r) (fleet.route r.claimant) actor
+  let probeResults ← probeTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error Bool)))
+  let mut outcomes : Array (UInt64 × Except String Bool) := #[]
+  for ((r, actor, revision, address), probeResult) in candidates.zip probeResults do
+    match probeResult with
+    | .error err => outcomes := outcomes.push (r.claimant, .error s!"{err}")
+    | .ok false => outcomes := outcomes.push (r.claimant, .error "unconfirmed managed worker instance")
+    | .ok true =>
+      match ← (WarmPool.Postgres.Managed.refreshPlain tx fleet r.claimant revision actor address).toBaseIO with
+      | .ok true => outcomes := outcomes.push (r.claimant, .ok true)
+      | .ok false => outcomes := outcomes.push (r.claimant, .error "managed directory comparison failed")
+      | .error err => outcomes := outcomes.push (r.claimant, .error s!"{err}")
+  for r in env.config.routes do
+    if let some (_, outcome) := outcomes.find? (fun pair => pair.1 == r.claimant) then
+      match outcome with
+      | .ok true => IO.println s!"claimant {r.claimant}: advertised"
+      | .ok false => if once then IO.println s!"claimant {r.claimant}: unchanged"
+      | .error err => failures := failures.push s!"claimant {r.claimant}: {err}"
+    else if once && !failures.any (·.startsWith s!"claimant {r.claimant}: ") then
+      IO.println s!"claimant {r.claimant}: unchanged"
   unless failures.isEmpty do throw (IO.userError (String.intercalate "\n" failures.toList))
 
 private def groupRouteState (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
-    (r : Route) : IO RouteState := do
-  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
-  let directory ← ExecutorDirectory.Postgres.openWith tx id
-  let gate ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
-  return routeState id r gate (← directory.read)
+    (r : Route) : IO RouteState :=
+  (·.1) <$> queryGroupRouteStatus tx fleet r
 
 private def coldRoutePred (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (routes : Array Route) (target : RouteState) : UInt64 → IO Bool := fun claimant => do
@@ -442,7 +548,8 @@ private def runGroupFleet (psql nixStore : System.FilePath)
   let fleet : WarmPool.Postgres.Config :=
     ⟨dHist.config.pin.identity, fq.wireHistory, dHist.config.pool, dHist.config.limits, fq.scope, claimants⟩
   let some firstClaimant := claimants[0]? | throw (IO.userError "missing group claimant")
-  let owners ← (routes.zip fq.rule.placements).mapM fun (r, p) => groupOwner tx fleet nixStore p.profile r
+  let sharedPool ← WarmPool.Postgres.Managed.reopen tx fleet firstClaimant
+  let owners ← (routes.zip fq.rule.placements).mapM fun (r, p) => groupOwner tx fleet sharedPool nixStore p.profile r
   let builtLanes ← lanes.mapM fun l => do
     let q := l.managedWarmQueue
     let scope := (Lean.toJson (l.project, l.jobset)).compress

@@ -165,6 +165,14 @@ public def queryLinesParams (client : PersistentClient) (sql : String) (params :
     IO String :=
   client.runBatch fun c => c.queryLinesParams sql params
 
+/-- Execute a single parameterized SQL statement across `rows` inside one lock
+acquisition, optionally bracketed by `beginSql` and `commitSql`, returning
+trimmed `|`-delimited result rows. -/
+public def execBatchParams (client : PersistentClient)
+    (beginSql stmtSql : String) (rows : Array (Array Param)) (commitSql : String) :
+    IO String :=
+  client.runBatch fun c => c.execBatchParams beginSql stmtSql rows commitSql
+
 /-- Run `act` inside a serialized `BEGIN;` (when `readOnly`) or `BEGIN IMMEDIATE;` transaction. -/
 public def withTransaction {α : Type} (client : PersistentClient)
     (act : Connection → IO α) (readOnly : Bool := false) : IO α :=

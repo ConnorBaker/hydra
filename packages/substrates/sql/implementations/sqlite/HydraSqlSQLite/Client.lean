@@ -104,8 +104,13 @@ namespace Hydra.Sql
 
 /-- Run a read-only SQLite batch against an existing database. Ignore the
 user's startup file and reject warnings as well as unsuccessful exits. -/
-public def readOnlySQLite (sqlite file : System.FilePath) (sql : String) : IO String :=
-  Sql.runInput sqlite (SQLite.batchArgs file (readOnly := true)) sql (rejectStderr := true)
+public def readOnlySQLite (sqlite file : System.FilePath) (sql : String) : IO String := do
+  if ← SQLite.useFfi sqlite then
+    SQLiteFfi.Pool.pooledQueryLines file sql
+      (create := false) (readOnly := true) (busyMs := 5000)
+      (foreignKeys := false) (requireDeleteMode := false)
+  else
+    Sql.runInput sqlite (SQLite.batchArgs file (readOnly := true)) sql (rejectStderr := true)
 
 end Hydra.Sql
 
@@ -133,8 +138,13 @@ private def run (executable database : System.FilePath) (commands : Array String
 /-- Run one SQLite batch with the same connection settings for both input
 transports. Send large batches over standard input to fit OS argument limits. -/
 public def query (executable database : System.FilePath) (sql : String)
-    (create := false) : IO String :=
-  run executable database #[sql] create
+    (create := false) : IO String := do
+  if ← useFfi executable then
+    Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database sql
+      (create := create) (readOnly := false) (busyMs := 5000)
+      (foreignKeys := true) (requireDeleteMode := false)
+  else
+    run executable database #[sql] create
 
 /-- Force stdin even for short batches so that -bail stops before the next
 statement. Each statement must end on its own line. Require a final
@@ -184,10 +194,34 @@ public def initializeStore (executable database : System.FilePath) (schema : Str
     IO System.FilePath :=
   initializeUsing @query executable database schema
 
+/-- Execute a line-oriented SQLite batch with completion-marker verification
+via the persistent `libsqlite3` pool when `useFfi` permits it, otherwise fall
+back to `queryLines`. -/
+public def queryLinesPooled (executable database : System.FilePath) (sql : String)
+    (create := false) : IO String := do
+  if ← useFfi executable then
+    let marker := "hydra-batch-finished"
+    let output ← Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database
+      (sql ++ s!"\nSELECT '{marker}';\n")
+      (create := create) (readOnly := false) (busyMs := 5000)
+      (foreignKeys := true) (requireDeleteMode := false)
+    if output = marker then return ""
+    unless output.endsWith ("\n" ++ marker) do
+      throw (IO.userError "SQLite batch missing completion marker")
+    return (output.dropEnd (marker.length + 1)).toString.trimAscii.toString
+  else
+    queryLines executable database sql create
+
 /-- Apply a schema with each statement terminated on its own line. -/
 public def initializeStoreLines (executable database : System.FilePath) (schema : String) :
     IO System.FilePath :=
   initializeUsing @queryLines executable database schema
+
+/-- Apply a schema with each statement terminated on its own line via the
+persistent `libsqlite3` pool when `useFfi` permits it. -/
+public def initializeStoreLinesPooled (executable database : System.FilePath) (schema : String) :
+    IO System.FilePath :=
+  initializeUsing @queryLinesPooled executable database schema
 
 end Hydra.Sql.SQLite
 

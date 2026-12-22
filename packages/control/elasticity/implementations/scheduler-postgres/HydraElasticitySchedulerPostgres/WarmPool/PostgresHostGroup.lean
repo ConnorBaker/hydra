@@ -279,7 +279,8 @@ public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Js
   let directory ← ExecutorDirectory.Postgres.openWith tx id
   let snapshot ← directory.read
   let sortedMembers := cfg.members.qsort (fun a b => a.claimant < b.claimant)
-  let mut memberReports : Array Json := #[]
+  let mut prepared : Array (HostMember × WarmPool.Demand × ExecutorDirectory.Role ×
+      ExecutorDirectory.Address × Option (ExecutorDirectory.Entry ExecutorDirectory.Address) × Nat) := #[]
   for m in sortedMembers do
     let some (_, _, demand) := observations.find? (fun obs => obs.1 == m.claimant)
       | throw (IO.userError s!"missing warm pool observation for claimant {m.claimant}")
@@ -287,8 +288,15 @@ public def inspectGroup (psql : System.FilePath) (cfg : GroupHostConfig) : IO Js
     let address : ExecutorDirectory.Address := ⟨m.host, m.port⟩
     let entry := snapshot.lookup role
     let revision := snapshot.revision role
-    let (live, routeReachable) ← probeMember (memberEndpoint m) (fleet.route m.claimant)
-      m.expectedWorker demand.admitted (entry.map (·.worker))
+    prepared := prepared.push (m, demand, role, address, entry, revision)
+  let probeTasks ← prepared.mapM fun (m, demand, _, _, entry, _) =>
+    IO.asTask (prio := .dedicated) <|
+      probeMember (memberEndpoint m) (fleet.route m.claimant)
+        m.expectedWorker demand.admitted (entry.map (·.worker))
+  let probeResults ← probeTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error _)))
+  let mut memberReports : Array Json := #[]
+  for ((m, demand, _, address, entry, revision), probeResult) in prepared.zip probeResults do
+    let (live, routeReachable) ← IO.ofExcept probeResult
     let directoryMatches := directoryMatchesEntry entry demand.admitted address
     let action := decideMemberAction cfg.allowReopen cfg.allowDrain m.drainRequested
       demand.admitted demand.charged live directoryMatches
@@ -317,15 +325,23 @@ public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : Group
   let directory ← ExecutorDirectory.Postgres.openWith tx id
   let snapshot ← directory.read
   let sortedMembers := cfg.members.qsort (fun a b => a.claimant < b.claimant)
-  let mut memberReports : Array Json := #[]
+  let mut prepared : Array (HostMember × WarmPool.Demand × ExecutorDirectory.Role ×
+      ExecutorDirectory.Address × Option (ExecutorDirectory.Entry ExecutorDirectory.Address) × Nat) := #[]
   for m in sortedMembers do
     let role := ExecutorDirectory.Role.realization m.claimant
     let address : ExecutorDirectory.Address := ⟨m.host, m.port⟩
     let demand ← scaler.ledger.observe m.claimant
     let entry := snapshot.lookup role
     let revision := snapshot.revision role
-    let (live, routeReachable) ← probeMember (memberEndpoint m) (fleet.route m.claimant)
-      m.expectedWorker demand.admitted (entry.map (·.worker))
+    prepared := prepared.push (m, demand, role, address, entry, revision)
+  let probeTasks ← prepared.mapM fun (m, demand, _, _, entry, _) =>
+    IO.asTask (prio := .dedicated) <|
+      probeMember (memberEndpoint m) (fleet.route m.claimant)
+        m.expectedWorker demand.admitted (entry.map (·.worker))
+  let probeResults ← probeTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error _)))
+  let mut memberReports : Array Json := #[]
+  for ((m, demand, _, address, entry, revision), probeResult) in prepared.zip probeResults do
+    let (live, routeReachable) ← IO.ofExcept probeResult
     let directoryMatches := directoryMatchesEntry entry demand.admitted address
     let action := decideMemberAction cfg.allowReopen cfg.allowDrain m.drainRequested
       demand.admitted demand.charged live directoryMatches

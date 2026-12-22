@@ -146,7 +146,7 @@ private def applyPage [DecidableEq Event] [DecidableEq Job] [DecidableEq Diagnos
     (checkpoint : Checkpoint Event Job Diagnostic) (registry : Register Evidence) (limit : Nat)
     (onReceipt : OnReceipt Evidence := fun _ _ => pure ()) :
     IO (Except ReadError (AppliedPage Event Job Diagnostic Evidence)) := do
-  let progress ← ReportMaterialization.Core.step
+  let progress ← ReportMaterialization.Core.stepBatch
     evaluator.reader evaluator.interpret evaluator.observeJob registry checkpoint limit
     (fun report => run.selectedOutputs report.name (evaluator.outputs report.job))
     evaluator.evidence onReceipt

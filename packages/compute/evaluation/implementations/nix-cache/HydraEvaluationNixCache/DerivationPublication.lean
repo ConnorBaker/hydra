@@ -4,6 +4,7 @@ public import HydraEvaluation.IetsJournal.Reader
 public import HydraNixApi.DerivationEvidence
 import HydraFoundation.Config
 import HydraStore.PublicationEvidence
+import Std.Data.HashSet
 
 /-!
 # Export selected managed evaluator derivations
@@ -162,7 +163,41 @@ An export error propagates as an append failure, leaving capture unsealed. -/
 public def beforeAppend (config : Config) (cap : Option Nat)
     (store : Store ByteArray ByteArray ByteArray) : Store ByteArray ByteArray ByteArray :=
   { store with
-    appendBatch? := none
+    appendBatch? := some fun attempt start reports => do
+      let mut validReports : Array Iets.Report := #[]
+      let mut bad? : Option (Nat × IO.Error) := none
+      let mut idx := 0
+      for bytes in reports do
+        if cap.any (bytes.size > ·) then
+          bad? := some (idx, IO.userError "evaluation record exceeds the configured admission budget")
+          break
+        match IetsJournal.decodeReport bytes with
+        | .error err =>
+          bad? := some (idx, IO.userError err)
+          break
+        | .ok (report, _) =>
+          validReports := validReports.push report
+        idx := idx + 1
+      let mut published : Std.HashSet (String × List (String × Option String) × List String) := {}
+      for report in validReports do
+        if let .ok job := report.result then
+          let selected := config.selections.filter (·.name == report.name)
+          if !selected.isEmpty then
+            let key := (job.drvPath, job.outputs.toList, selected.toList.map (·.output))
+            if !published.contains key then
+              let .verified ← publish config report
+                | throw (IO.userError "required derivation publication skipped")
+              published := published.insert key
+      match bad? with
+      | some (badIdx, err) =>
+        if badIdx > 0 then
+          let res ← store.appendBatch attempt start (reports.extract 0 badIdx)
+          match res with
+          | .appended | .replayed => pure ()
+          | other => return other
+        throw err
+      | none =>
+        store.appendBatch attempt start reports
     append := fun attempt ordinal bytes => do
       if cap.any (bytes.size > ·) then
         throw (IO.userError "evaluation record exceeds the configured admission budget")
@@ -179,7 +214,33 @@ public def onAppend (config : Config) (profile : String)
     (store : Store ByteArray ByteArray ByteArray) : Store ByteArray ByteArray ByteArray :=
   if profile != config.profile then store else
   { store with
-    appendBatch? := none
+    appendBatch? := some fun attempt start reports => do
+      let result ← store.appendBatch attempt start reports
+      match result with
+      | .appended | .replayed =>
+        let mut seen : Std.HashSet (String × List (String × Option String) × List String) := {}
+        let mut idx := 0
+        for bytes in reports do
+          let ordinal := start + idx
+          let citation := s!"{attempt.invocation}/{attempt.number} report {ordinal}"
+          try
+            let (report, _) ← IO.ofExcept (IetsJournal.decodeReport bytes)
+            let key? := match report.result with
+              | .ok job =>
+                let selected : Array Selection := config.selections.filter (fun s => s.name == report.name)
+                if selected.isEmpty then none
+                else some (job.drvPath, job.outputs.toList, selected.toList.map (fun s => s.output))
+              | .error _ => none
+            if let some key := key? then
+              if !seen.contains key then
+                seen := seen.insert key
+                if (← publish config report) == Result.verified then
+                  discard (IO.eprintln s!"verified derivation publication for {citation}").toBaseIO
+          catch error =>
+            discard (IO.eprintln s!"unconfirmed derivation publication for {citation}: {error}").toBaseIO
+          idx := idx + 1
+      | _ => pure ()
+      return result
     append := fun attempt ordinal bytes => do
       let result ← store.append attempt ordinal bytes
       match result with

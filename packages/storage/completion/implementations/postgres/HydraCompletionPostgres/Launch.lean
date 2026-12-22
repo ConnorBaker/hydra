@@ -3,6 +3,7 @@ module
 public import HydraCompletionApi.LaunchRecovery
 public import HydraCompletionPostgres.Store
 public import HydraCompletionPostgres.PromotionRoute
+public import HydraSqlPostgres.Service
 import all HydraCompletionPostgres.Store
 import all HydraCompletionPostgres.Reserved
 import HydraCompletionSql.Codec
@@ -61,11 +62,28 @@ public def LaunchAuthority.fixed (client : IO IO.Process.SpawnArgs) : LaunchAuth
   LaunchAuthority.fixedWith fun statement readOnly => do
     Postgres.transactionOn (← client) statement readOnly
 
+/-- A fixed pool executes on its configured transaction runner. The same pool
+cannot reopen in routed mode. -/
+public def LaunchAuthority.fixedTransaction (tx : Postgres.Transaction) : LaunchAuthority :=
+  LaunchAuthority.fixedWith tx
+
+/-- A fixed pool executes on its configured libpq service, using the persistent
+in-process `libpq` pool when `useFfiClient` holds. -/
+public def LaunchAuthority.fixedService (s : Hydra.Sql.Postgres.Service) : LaunchAuthority :=
+  LaunchAuthority.fixedTransaction s.transaction
+
 /-- Bind this scope and check the selected writer in the same transaction as
 every launch operation. The locator supplies no client for a pending route. -/
 public def LaunchAuthority.routed (scope : String)
     (locate : IO (Option (Promotion.Route × IO.Process.SpawnArgs))) : LaunchAuthority :=
   launchAuthorityRepresentation.2 (.routed scope, Postgres.routedTransaction scope locate)
+
+/-- Bind this scope and check the selected writer in the same transaction as
+every launch operation using a transaction runner locator. The locator supplies
+no runner for a pending route. -/
+public def LaunchAuthority.routedWith (scope : String)
+    (locate : IO (Option (Promotion.Route × Postgres.Transaction))) : LaunchAuthority :=
+  launchAuthorityRepresentation.2 (.routed scope, Postgres.routedTransactionWith scope locate)
 
 /-- Bind a scope with an independently identified route database. The locator
 observes that database. Each application transaction checks the selected
@@ -78,6 +96,20 @@ public def LaunchAuthority.externalRoute (scope : String) (identity : PromotionR
         dataSystemId != identity.systemId do
       throw (IO.userError "route authority requires an identified PostgreSQL cluster independent of the data writer")
     Postgres.routedTransaction scope locate
+      (PromotionRoute.Postgres.systemIdentityStatement dataSystemId ++ "\n" ++ statement) readOnly)
+
+/-- Bind a scope with an independently identified route database using a
+transaction runner locator. The locator observes that database. Each
+application transaction checks the selected writer and the configured data
+cluster's identity. -/
+public def LaunchAuthority.externalRouteWith (scope : String) (identity : PromotionRoute.Postgres.Identity)
+    (dataSystemId : Nat) (locate : IO (Option (Promotion.Route × Postgres.Transaction))) :
+    LaunchAuthority :=
+  launchAuthorityRepresentation.2 (.externalRoute scope identity, fun statement readOnly => do
+    unless identity.valid && 0 < dataSystemId && dataSystemId < UInt64.size &&
+        dataSystemId != identity.systemId do
+      throw (IO.userError "route authority requires an identified PostgreSQL cluster independent of the data writer")
+    Postgres.routedTransactionWith scope locate
       (PromotionRoute.Postgres.systemIdentityStatement dataSystemId ++ "\n" ++ statement) readOnly)
 
 private def scope : Postgres.RecoverableNamespace := .reservedLaunch

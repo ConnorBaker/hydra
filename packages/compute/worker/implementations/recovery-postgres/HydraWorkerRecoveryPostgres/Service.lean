@@ -21,12 +21,12 @@ public abbrev Target := Hydra.Sql.Postgres.ServiceTarget
 from the worker's ambient PostgreSQL environment. -/
 public def openService (service : Service) (pool : String) (slots : UInt64) :
     IO (ReservedStore × Recovery.Journal UInt64 UInt64 String) :=
-  openWith (LaunchAuthority.fixed service.client) pool slots
+  openWith (LaunchAuthority.fixedService service) pool slots
 
 /-- Read the exact occurrence and pool binding from one committed fixed-writer
 snapshot. The detached executor does not initialize or modify the ledger. -/
 public def readClaim (service : Service) (pool : String) (slots : UInt64) (key : Key)
     (dispatch : Dispatch UInt64 UInt64 String) : IO (Option ManagedPermission) :=
-  readClaimWith (LaunchAuthority.fixed service.client) pool slots key dispatch
+  readClaimWith (LaunchAuthority.fixedService service) pool slots key dispatch
 
 end Hydra.Agent.RecoveryPostgres

@@ -16,6 +16,8 @@ import HydraFoundation.Distinct
 import HydraRegistryPostgres.JobsetRunRegistry
 import Lean.Data.Json
 import HydraQueuePostgres.Cursor
+import Std.Data.HashMap
+import Std.Sync.Mutex
 
 namespace Hydra.Controller.DurableQueue.PostgresAdmission.ManagedWarm
 
@@ -211,7 +213,60 @@ public def eligible (g : Group) (call : Decision.Call) : IO Bool := do
   unless owner.supports work do return false
   match g.admissible with | none => owner.challenge | some check => check owner.claimant
 
-public def eligibility (g : Group) : RegistrationAdmission.Eligibility := ⟨pure g.eligible, g.eligible, none⟩
+/-- Batch-local offer filter: probes route readiness concurrently across all
+`g.owners` once per planning batch, and memoizes `(Enrollment.recover,
+lane.authenticate, ManagedObservation.observe)` per work key across placements
+in that batch. Pre-prepare authorization and post-reserve `guardGrant` continue
+to call the uncached live `g.eligible`. -/
+public def eligibleOffers (g : Group) : IO (Decision.Call → IO Bool) := do
+  let probeTasks ← g.owners.mapM fun owner =>
+    IO.asTask (prio := .dedicated) do
+      match g.admissible with
+      | none => owner.challenge
+      | some check => check owner.claimant
+  let probeResults ← probeTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error Bool)))
+  let mut routeReady : Std.HashMap UInt64 (Except IO.Error Bool) := {}
+  for (owner, result) in g.owners.zip probeResults do
+    routeReady := routeReady.insert owner.claimant result
+  let cache ← Std.Mutex.new ({} : Std.HashMap (UInt64 × UInt64) (Std.HashMap UInt64 (Decision.Call × Decision.View)))
+  let (c, s) := (g.config, Identity.scope g.writer g.writer g.config .managedWarm)
+  return fun call => do
+    if call.request.expected.isSome || isEvaluationRequest call.key.request then return false
+    let keyPair := (call.key.request, call.key.generation)
+    let view? ← cache.atomically do
+      let map ← get
+      if let some byOp := map[keyPair]? then
+        let some (expectedCall, view) := byOp[call.operation]?
+          | throw (IO.userError "unknown placement")
+        if ManagedObservation.originalCall call != expectedCall then return none
+        return some view
+      let some expected ← Enrollment.recover (Identity.ledger g.writer s) s (ManagedObservation.originalCall call)
+        | return none
+      let .realization item := expected.entry | throw (IO.userError "expected a realization")
+      let lane ← IO.ofExcept (selectLane g.lanes item)
+      lane.authenticate item call.key
+      let o ← ManagedObservation.observe (g.writer · true) c g.history g.scope lane.rule item call.key
+      let mut byOp : Std.HashMap UInt64 (Decision.Call × Decision.View) := {}
+      for i in List.finRange lane.rule.placements.size do
+        let inp := o.inputs i
+        byOp := byOp.insert inp.call.operation (inp.call, o.views i)
+      set (map.insert keyPair byOp)
+      let some i := Fin.find? (n := lane.rule.placements.size) (fun i => decide ((o.inputs i).call.operation = call.operation))
+        | throw (IO.userError "unknown placement")
+      unless (o.inputs i).id == expected.id && (o.inputs i).worker == expected.worker do
+        throw (IO.userError "changed managed alternative")
+      return some (o.views i)
+    let some view := view? | return false
+    unless view.winner.isNone && view.receipt.isNone do return false
+    let owner ← g.ownerFor call
+    let .ok (_, work) := Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor | return false
+    unless owner.supports work do return false
+    match routeReady[owner.claimant]? with
+    | some (.ok ready) => return ready
+    | some (.error err) => throw err
+    | none => return false
+
+public def eligibility (g : Group) : RegistrationAdmission.Eligibility := ⟨g.eligibleOffers, g.eligible, none⟩
 public def port (g : Group) (limit : Nat) : RegistrationAdmission.Port :=
   let s := Identity.scope g.writer g.writer g.config .managedWarm
   Enrollment.port (Identity.ledger g.writer s) s (Identity.read g.writer g.config) limit
@@ -248,7 +303,10 @@ public def verify (g : Group) (batch : Nat) : IO Unit := do
   for lane in g.lanes do
     let _ ← IO.ofExcept (PlacementSet.validate lane.rule)
     unless lane.rule.placements.map (·.claimant) == g.claimants do throw (IO.userError "grouped lane claimants differ from fleet order")
-    lane.verifyPolicy
+  let verifyTasks ← g.lanes.mapM fun lane => IO.asTask (prio := .dedicated) lane.verifyPolicy
+  let verifyResults ← verifyTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error Unit)))
+  for result in verifyResults do
+    IO.ofExcept result
   discard <| HeldRound.Postgres.Cursor.openSource g.writer g.cursor batch
 
 /-- Recover pending proposals before considering fresh alternatives. -/

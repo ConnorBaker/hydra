@@ -15,6 +15,15 @@ private def requireFailure {α : Type} (action : IO α) (message : String) : IO 
   | .error _ => pure ()
 
 def main (args : List String) : IO Unit := do
+  -- Subprocess entry point for testing ambient PGSERVICE neutralization.
+  match args with
+  | ["--pgservice-check", svcFile, svcName] =>
+    Connection.withConnection svcFile svcName fun conn => do
+      let v ← conn.queryLines "SELECT 'ok';"
+      require (v == "ok") s!"unexpected PGSERVICE check result: {v}"
+    return
+  | _ => pure ()
+
   -- Reject relative service file paths and invalid or empty service names.
   requireFailure
     (validateService "relative/pg_service.conf" "hydra")
@@ -156,6 +165,60 @@ def main (args : List String) : IO Unit := do
       let roMulti ← conn.readOnlyQuery "SELECT 'ro1'; SELECT 'ro2';"
       require (roMulti == "ro1\nro2") s!"unexpected readOnlyQuery multi-SELECT result: {roMulti}"
 
+      -- Binary Param encodings: null, text, int8, bytea (with NUL bytes), textArray,
+      -- numericArray (including UInt64.max without truncation), and byteaArray.
+      let nulBytea := ByteArray.mk #[0x00, 0x01, 0x00, 0x7f, 0xff]
+      let emptyBytea := ByteArray.empty
+      let binScalar ← conn.queryLinesBinary
+        "SELECT coalesce($1::text, 'was_null'), $2, $3, encode($4, 'hex'), octet_length($5);"
+        #[.null 25, .text "hello-bin", .int8 (-42), .bytea nulBytea, .bytea emptyBytea]
+      require (binScalar == "was_null|hello-bin|-42|0001007fff|0")
+        s!"unexpected binary scalar round-trip: {binScalar}"
+
+      let textArr ← conn.queryLinesBinary
+        "SELECT cardinality($1::text[]), array_to_string($1::text[], ','), cardinality($2::text[]);"
+        #[.textArray #["alpha", "beta", ""], .textArray #[]]
+      require (textArr == "3|alpha,beta,|0")
+        s!"unexpected textArray round-trip: {textArr}"
+
+      let uint64MaxStr := "18446744073709551615"
+      let numArr ← conn.queryLinesBinary
+        "SELECT ($1::numeric[])[1]::text, ($1::numeric[])[2]::text, ($1::numeric[])[3]::text, cardinality($2::numeric[]);"
+        #[.numericArray #[uint64MaxStr, "-123.45", "0"], .numericArray #[]]
+      require (numArr == s!"{uint64MaxStr}|-123.45|0|0")
+        s!"unexpected numericArray round-trip: {numArr}"
+      requireFailure
+        (conn.queryLinesBinary "SELECT $1::numeric[];" #[.numericArray #["1,2}inject"]])
+        "expected malformed numericArray element to be rejected"
+
+      let binArr ← conn.queryLinesBinary
+        "SELECT encode(($1::bytea[])[1], 'hex'), encode(($1::bytea[])[2], 'hex'), cardinality($2::bytea[]);"
+        #[.byteaArray #[nulBytea, emptyBytea], .byteaArray #[]]
+      require (binArr == "0001007fff||0")
+        s!"unexpected byteaArray round-trip: {binArr}"
+
+      -- Prepared statement cache hit and >64 distinct query LRU eviction.
+      let prepHit1 ← conn.queryLinesPrepared "SELECT $1::int8 + 1;" #[.int8 41]
+      let prepHit2 ← conn.queryLinesPrepared "SELECT $1::int8 + 1;" #[.int8 99]
+      require (prepHit1 == "42" && prepHit2 == "100")
+        s!"unexpected prepared hit results: {prepHit1}, {prepHit2}"
+
+      for i in [:72] do
+        let sql := s!"SELECT {i} + $1::int8;"
+        let r ← conn.queryLinesPrepared sql #[.int8 10]
+        require (r == toString (i + 10))
+          s!"unexpected LRU eviction result for query {i}: {r}"
+      -- Re-execute evicted query 0 after >64 distinct queries.
+      let evictedRe ← conn.queryLinesPrepared "SELECT 0 + $1::int8;" #[.int8 10]
+      require (evictedRe == "10")
+        s!"unexpected re-execution result after LRU eviction: {evictedRe}"
+
+      -- queryRowsPrepared preserves empty row vs zero rows.
+      let zeroRows ← conn.queryRowsPrepared "SELECT 1 WHERE false;" #[]
+      require (zeroRows.isEmpty) s!"expected 0 rows, got {zeroRows.size}"
+      let oneEmptyRow ← conn.queryRowsPrepared "SELECT ''::text;" #[]
+      require (oneEmptyRow == #[""]) s!"expected single empty row, got {repr oneEmptyRow}"
+
       conn.close
       conn.close
       requireFailure (conn.queryLines "SELECT 1;") "expected closed connection query to fail"
@@ -165,6 +228,12 @@ def main (args : List String) : IO Unit := do
       let deadline := (← IO.monoMsNow) + 5000
       let pUntil ← client.readUntil deadline "SELECT 'u1'; SELECT 'u2';"
       require (pUntil == "u1\nu2") s!"unexpected persistent readUntil multi-SELECT result: {pUntil}"
+      let pPrep ← client.transactionPrepared (readOnly := true) fun q => do
+        let a ← q "SELECT $1::bytea;" #[.bytea (ByteArray.mk #[0x00, 0xab])]
+        let b ← q "SELECT $1::numeric[];" #[.numericArray #["18446744073709551615"]]
+        return (a, b)
+      require (pPrep.1 == #["\\x00ab"] && pPrep.2 == #["{18446744073709551615}"])
+        s!"unexpected transactionPrepared results: {repr pPrep}"
     let rawContents ← IO.FS.readFile serviceFile
     let baseDir := (System.FilePath.mk serviceFile).parent.getD (← IO.currentDir)
     let rotDir := baseDir / s!"pg-ffi-rot-{pid}-{now}"
@@ -176,6 +245,30 @@ def main (args : List String) : IO Unit := do
       IO.FS.writeFile rotConf rawContents
       let v1 ← Pool.pooledTransaction rotConf serviceName false "SELECT 'pool1';" true
       require (v1 == "pool1") s!"unexpected pooled result: {v1}"
+
+      -- Hostile PGSERVICE envvar must be neutralized by service='' override.
+      let selfExe ← IO.appPath
+      let svcOut ← IO.Process.output {
+        cmd := selfExe.toString
+        args := #["--pgservice-check", rotConf.toString, serviceName]
+        env := #[("PGSERVICE", some "nonexistent_hydra_service")]
+      }
+      require (svcOut.exitCode == 0)
+        s!"expected PGSERVICE neutralization check to succeed (exit {svcOut.exitCode}): {svcOut.stderr}"
+
+      -- 4-writer concurrent prepared transactions via IO.asTask.
+      let mut tasks : Array (Task (Except IO.Error (Array String))) := #[]
+      for i in [:4] do
+        let t ← IO.asTask (prio := .dedicated) <|
+          Pool.pooledTransactionPrepared rotConf serviceName (readOnly := false) fun q => do
+            let _ ← q "SELECT pg_sleep(0.05);" #[]
+            q "SELECT $1::int8;" #[.int8 (Int64.ofInt (Int.ofNat i))]
+        tasks := tasks.push t
+      for i in [:tasks.size] do
+        let res ← IO.ofExcept (← IO.wait tasks[i]!)
+        require (res == #[toString i])
+          s!"unexpected concurrent writer {i} result: {repr res}"
+
       IO.FS.rename rotConf rotOffline
       requireFailure (Pool.pooledTransaction rotConf serviceName false "SELECT 'hidden';" true)
         "expected pooledTransaction to fail when pg_service.conf is hidden"

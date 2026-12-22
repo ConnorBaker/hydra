@@ -23,7 +23,7 @@ open Lean (ToJson toJson)
 
 open Hydra.Completion.Promotion
 
-open Hydra.Sql.SQLite (initializeStoreLines queryLines)
+open Hydra.Sql.SQLite (initializeStoreLines queryLines queryLinesPooled)
 
 /-- Repeated provisioning observes the immutable initial binding. -/
 public abbrev Provision := PromotionRoute.Provision
@@ -70,7 +70,7 @@ private def provision (executable database : System.FilePath) (scope : String) (
   let key := blob scope
   let initial := jsonBlob route
   let watermark := jsonBlob position
-  let answer ← queryLines executable database s!"
+  let answer ← queryLinesPooled executable database s!"
     BEGIN IMMEDIATE;
     {guardTable}
     INSERT INTO promotion_guard SELECT 1 WHERE NOT EXISTS (
@@ -90,7 +90,7 @@ private def provision (executable database : System.FilePath) (scope : String) (
 /-- Read the committed route from an existing authority without provisioning
 or changing the registry. -/
 public def observe (executable database : System.FilePath) (scope : String) : IO View := do
-  let answer ← queryLines executable database s!"
+  let answer ← queryLinesPooled executable database s!"
     SELECT CASE
       WHEN route.pending_operation IS NULL
         THEN 'active:' || lower(hex(route.current_route)) || ':'
@@ -153,7 +153,7 @@ private def install (executable database : System.FilePath) (verified : Verified
   let proposed := jsonBlob receipt
   -- The operation fixes the request. Concurrent recovery attempts can supply
   -- different valid observations and all read the first committed receipt.
-  let answer ← queryLines executable database s!"BEGIN IMMEDIATE;
+  let answer ← queryLinesPooled executable database s!"BEGIN IMMEDIATE;
     {guardTable}
     INSERT INTO promotion_guard SELECT 1 FROM hydra_promotion_operations
     WHERE scope = {scope} AND operation = {operation} AND request = {original} AND receipt IS NULL

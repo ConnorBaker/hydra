@@ -17,6 +17,16 @@
 #define HYDRA_STAT_MTIME_NSEC(st) ((int64_t)(st).st_mtim.tv_nsec)
 #endif
 
+#define HYDRA_STMT_CACHE_CAP 64
+
+typedef struct {
+  char *sql;
+  size_t sql_len;
+  uint64_t sql_hash;
+  sqlite3_stmt *stmt;
+  uint64_t last_used;
+} cached_stmt;
+
 typedef struct {
   pthread_mutex_t mu;
   sqlite3 *db;
@@ -27,14 +37,34 @@ typedef struct {
   int64_t open_mtime_sec;
   int64_t open_mtime_nsec;
   int64_t open_size;
+  cached_stmt stmt_cache[HYDRA_STMT_CACHE_CAP];
+  size_t stmt_cache_count;
+  uint64_t stmt_cache_clock;
 } hydra_sqlite_conn;
 
 static pthread_once_t g_sqlite_class_once = PTHREAD_ONCE_INIT;
 static lean_external_class *g_sqlite_conn_class = NULL;
 
+static void stmt_cache_clear(hydra_sqlite_conn *c) {
+  if (!c) return;
+  for (size_t i = 0; i < HYDRA_STMT_CACHE_CAP; ++i) {
+    if (c->stmt_cache[i].stmt) {
+      sqlite3_finalize(c->stmt_cache[i].stmt);
+      c->stmt_cache[i].stmt = NULL;
+    }
+    free(c->stmt_cache[i].sql);
+    c->stmt_cache[i].sql = NULL;
+    c->stmt_cache[i].sql_len = 0;
+    c->stmt_cache[i].sql_hash = 0;
+    c->stmt_cache[i].last_used = 0;
+  }
+  c->stmt_cache_count = 0;
+}
+
 static void sqlite_conn_finalize(void *p) {
   hydra_sqlite_conn *c = (hydra_sqlite_conn *)p;
   if (!c) return;
+  stmt_cache_clear(c);
   if (c->db) {
     sqlite3_close_v2(c->db);
     c->db = NULL;
@@ -114,6 +144,152 @@ static int is_ascii_ws(char ch) {
   return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v' || ch == '\f';
 }
 
+static char ascii_lower(char ch) {
+  return (ch >= 'A' && ch <= 'Z') ? (char)(ch + ('a' - 'A')) : ch;
+}
+
+static int is_ascii_ident_char(char ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+         (ch >= '0' && ch <= '9') || ch == '_';
+}
+
+static int contains_ident_token_ci(const char *hay, size_t hay_len, const char *needle, size_t needle_len) {
+  if (needle_len == 0) return 1;
+  if (hay_len < needle_len) return 0;
+  size_t limit = hay_len - needle_len;
+  for (size_t i = 0; i <= limit; ++i) {
+    if (i > 0 && is_ascii_ident_char(hay[i - 1])) continue;
+    if (i + needle_len < hay_len && is_ascii_ident_char(hay[i + needle_len])) continue;
+    size_t j = 0;
+    while (j < needle_len && ascii_lower(hay[i + j]) == needle[j]) j++;
+    if (j == needle_len) return 1;
+  }
+  return 0;
+}
+
+static int is_keyword_eq(const char *tok, size_t tok_len, const char *kw) {
+  size_t kw_len = strlen(kw);
+  if (tok_len != kw_len) return 0;
+  for (size_t i = 0; i < kw_len; ++i) {
+    if (ascii_lower(tok[i]) != kw[i]) return 0;
+  }
+  return 1;
+}
+
+static const char *skip_ws_and_comments(const char *p) {
+  while (p && *p) {
+    if (is_ascii_ws(*p)) {
+      p++;
+    } else if (p[0] == '-' && p[1] == '-') {
+      p += 2;
+      while (*p && *p != '\n') p++;
+    } else if (p[0] == '/' && p[1] == '*') {
+      p += 2;
+      while (*p && !(p[0] == '*' && p[1] == '/')) p++;
+      if (!*p) return NULL;
+      p += 2;
+    } else {
+      break;
+    }
+  }
+  return p;
+}
+
+static int tail_is_empty_or_comments(const char *tail) {
+  if (!tail) return 1;
+  const char *p = skip_ws_and_comments(tail);
+  return (p != NULL && *p == '\0');
+}
+
+static uint64_t hash_sql(const char *sql, size_t len) {
+  uint64_t h = 14695981039346656037ULL;
+  for (size_t i = 0; i < len; ++i) {
+    h ^= (uint64_t)(unsigned char)sql[i];
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+static int is_sql_cacheable(const char *sql, size_t len) {
+  if (!sql || len == 0 || len > (size_t)INT_MAX) return 0;
+  if (contains_ident_token_ci(sql, len, "temp", 4) ||
+      contains_ident_token_ci(sql, len, "temporary", 9)) return 0;
+  const char *p = skip_ws_and_comments(sql);
+  if (!p || !*p) return 0;
+  const char *start = p;
+  while (*p && is_ascii_ident_char(*p)) p++;
+  size_t tok_len = (size_t)(p - start);
+  if (tok_len == 0) return 0;
+  if (is_keyword_eq(start, tok_len, "pragma") ||
+      is_keyword_eq(start, tok_len, "create") ||
+      is_keyword_eq(start, tok_len, "drop") ||
+      is_keyword_eq(start, tok_len, "alter") ||
+      is_keyword_eq(start, tok_len, "attach") ||
+      is_keyword_eq(start, tok_len, "detach") ||
+      is_keyword_eq(start, tok_len, "vacuum") ||
+      is_keyword_eq(start, tok_len, "reindex") ||
+      is_keyword_eq(start, tok_len, "analyze") ||
+      is_keyword_eq(start, tok_len, "explain")) {
+    return 0;
+  }
+  return 1;
+}
+
+static sqlite3_stmt *stmt_cache_lookup(hydra_sqlite_conn *c, const char *sql,
+                                       size_t len, uint64_t hash) {
+  for (size_t i = 0; i < HYDRA_STMT_CACHE_CAP; ++i) {
+    cached_stmt *e = &c->stmt_cache[i];
+    if (e->stmt && e->sql_hash == hash && e->sql_len == len &&
+        memcmp(e->sql, sql, len) == 0) {
+      e->last_used = ++c->stmt_cache_clock;
+      return e->stmt;
+    }
+  }
+  return NULL;
+}
+
+static int stmt_cache_put(hydra_sqlite_conn *c, const char *sql, size_t len,
+                          uint64_t hash, sqlite3_stmt *stmt) {
+  char *copy = (char *)malloc(len + 1);
+  if (!copy) return 0;
+  memcpy(copy, sql, len);
+  copy[len] = '\0';
+
+  size_t slot = HYDRA_STMT_CACHE_CAP;
+  for (size_t i = 0; i < HYDRA_STMT_CACHE_CAP; ++i) {
+    if (!c->stmt_cache[i].stmt) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot == HYDRA_STMT_CACHE_CAP) {
+    slot = 0;
+    uint64_t oldest = c->stmt_cache[0].last_used;
+    for (size_t i = 1; i < HYDRA_STMT_CACHE_CAP; ++i) {
+      if (c->stmt_cache[i].last_used < oldest) {
+        oldest = c->stmt_cache[i].last_used;
+        slot = i;
+      }
+    }
+  }
+
+  cached_stmt *e = &c->stmt_cache[slot];
+  if (e->stmt) {
+    sqlite3_finalize(e->stmt);
+    e->stmt = NULL;
+    free(e->sql);
+    e->sql = NULL;
+  } else {
+    c->stmt_cache_count++;
+  }
+  e->sql = copy;
+  e->sql_len = len;
+  e->sql_hash = hash;
+  e->stmt = stmt;
+  e->last_used = ++c->stmt_cache_clock;
+  return 1;
+}
+
 static lean_obj_res buf_to_trimmed_lean_string(const str_buf *b) {
   if (!b->data || b->len == 0) return lean_mk_string("");
   size_t start = 0;
@@ -173,10 +349,163 @@ static int bind_params(sqlite3 *db, sqlite3_stmt *stmt, b_lean_obj_arg params_ob
   return 1;
 }
 
-static int run_sql_impl(sqlite3 *db, const char *sql, b_lean_obj_arg params_obj,
-                        int collect_rows, str_buf *out, char **err_out) {
+static int step_stmt(sqlite3 *db, sqlite3_stmt *stmt, int collect_rows,
+                     int *any_row, str_buf *out, char **err_out) {
+  int ncols = sqlite3_column_count(stmt);
+  int rc;
+  while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+    if (!collect_rows) continue;
+    if (*any_row) {
+      if (!buf_append(out, "\n", 1)) {
+        *err_out = strdup("out of memory");
+        return 0;
+      }
+    }
+    *any_row = 1;
+    for (int c = 0; c < ncols; ++c) {
+      if (c > 0) {
+        if (!buf_append(out, "|", 1)) {
+          *err_out = strdup("out of memory");
+          return 0;
+        }
+      }
+      int ctype = sqlite3_column_type(stmt, c);
+      if (ctype == SQLITE_NULL) {
+        continue;
+      } else if (ctype == SQLITE_BLOB) {
+        const uint8_t *blob = (const uint8_t *)sqlite3_column_blob(stmt, c);
+        int blen = sqlite3_column_bytes(stmt, c);
+        if (!blob && sqlite3_errcode(db) == SQLITE_NOMEM) {
+          *err_out = strdup("out of memory");
+          return 0;
+        }
+        static const char hex[] = "0123456789abcdef";
+        for (int k = 0; k < blen; ++k) {
+          char pair[2] = { hex[(blob[k] >> 4) & 0xF], hex[blob[k] & 0xF] };
+          if (!buf_append(out, pair, 2)) {
+            *err_out = strdup("out of memory");
+            return 0;
+          }
+        }
+      } else {
+        const unsigned char *txt = sqlite3_column_text(stmt, c);
+        int tlen = sqlite3_column_bytes(stmt, c);
+        if (!txt && sqlite3_errcode(db) == SQLITE_NOMEM) {
+          *err_out = strdup("out of memory");
+          return 0;
+        }
+        if (txt && tlen > 0) {
+          if (!buf_append(out, (const char *)txt, (size_t)tlen)) {
+            *err_out = strdup("out of memory");
+            return 0;
+          }
+        }
+      }
+    }
+  }
+  if (rc != SQLITE_DONE) {
+    const char *msg = sqlite3_errmsg(db);
+    *err_out = strdup(msg ? msg : "sqlite3_step failed");
+    return 0;
+  }
+  return 1;
+}
+
+static int verify_no_extra_stmt(sqlite3 *db, const char *tail, char **err_out) {
+  const char *rem = tail;
+  while (rem && *rem) {
+    sqlite3_stmt *extra = NULL;
+    const char *next_rem = NULL;
+    int rc = sqlite3_prepare_v2(db, rem, -1, &extra, &next_rem);
+    if (rc != SQLITE_OK) {
+      const char *msg = sqlite3_errmsg(db);
+      *err_out = strdup(msg ? msg : "sqlite3_prepare_v2 failed");
+      return 0;
+    }
+    if (extra) {
+      sqlite3_finalize(extra);
+      *err_out = strdup("parameterized SQLite execution accepts a single SQL statement");
+      return 0;
+    }
+    rem = next_rem;
+  }
+  return 1;
+}
+
+static int acquire_single_stmt(hydra_sqlite_conn *c, const char *sql, size_t sql_len,
+                               sqlite3_stmt **stmt_out, int *cached_out, char **err_out) {
+  *stmt_out = NULL;
+  *cached_out = 0;
+
+  if (is_sql_cacheable(sql, sql_len)) {
+    uint64_t hash = hash_sql(sql, sql_len);
+    sqlite3_stmt *hit = stmt_cache_lookup(c, sql, sql_len, hash);
+    if (hit) {
+      *stmt_out = hit;
+      *cached_out = 1;
+      return 1;
+    }
+    sqlite3_stmt *stmt = NULL;
+    const char *tail = NULL;
+    int rc = sqlite3_prepare_v3(c->db, sql, (int)sql_len, SQLITE_PREPARE_PERSISTENT, &stmt, &tail);
+    if (rc != SQLITE_OK) {
+      const char *msg = sqlite3_errmsg(c->db);
+      *err_out = strdup(msg ? msg : "sqlite3_prepare_v3 failed");
+      return 0;
+    }
+    if (!stmt) {
+      *err_out = strdup("no SQL statement provided for parameterized execution");
+      return 0;
+    }
+    if (tail_is_empty_or_comments(tail)) {
+      *stmt_out = stmt;
+      *cached_out = stmt_cache_put(c, sql, sql_len, hash, stmt);
+      return 1;
+    }
+    if (!verify_no_extra_stmt(c->db, tail, err_out)) {
+      sqlite3_finalize(stmt);
+      return 0;
+    }
+    *stmt_out = stmt;
+    *cached_out = 0;
+    return 1;
+  }
+
   const char *tail = sql;
-  int stmt_count = 0;
+  sqlite3_stmt *found = NULL;
+  while (tail && *tail) {
+    sqlite3_stmt *stmt = NULL;
+    const char *next_tail = NULL;
+    int rc = sqlite3_prepare_v2(c->db, tail, -1, &stmt, &next_tail);
+    if (rc != SQLITE_OK) {
+      const char *msg = sqlite3_errmsg(c->db);
+      *err_out = strdup(msg ? msg : "sqlite3_prepare_v2 failed");
+      if (found) sqlite3_finalize(found);
+      return 0;
+    }
+    if (stmt) {
+      if (found) {
+        sqlite3_finalize(stmt);
+        sqlite3_finalize(found);
+        *err_out = strdup("parameterized SQLite execution accepts a single SQL statement");
+        return 0;
+      }
+      found = stmt;
+    }
+    tail = next_tail;
+  }
+  if (!found) {
+    *err_out = strdup("no SQL statement provided for parameterized execution");
+    return 0;
+  }
+  *stmt_out = found;
+  *cached_out = 0;
+  return 1;
+}
+
+static int run_sql_impl(sqlite3 *db, const char *sql, int collect_rows,
+                        str_buf *out, char **err_out) {
+  const char *tail = sql;
   int any_row = 0;
 
   while (tail && *tail) {
@@ -192,91 +521,37 @@ static int run_sql_impl(sqlite3 *db, const char *sql, b_lean_obj_arg params_obj,
       tail = next_tail;
       continue;
     }
-    stmt_count++;
-    if (params_obj != NULL && stmt_count > 1) {
-      sqlite3_finalize(stmt);
-      *err_out = strdup("parameterized SQLite execution accepts a single SQL statement");
-      return 0;
-    }
-    if (params_obj != NULL) {
-      if (lean_array_size(params_obj) > 0 || sqlite3_bind_parameter_count(stmt) > 0) {
-        if (!bind_params(db, stmt, params_obj, err_out)) {
-          sqlite3_finalize(stmt);
-          return 0;
-        }
-      }
-    }
-    int ncols = sqlite3_column_count(stmt);
-    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-      if (!collect_rows) continue;
-      if (any_row) {
-        if (!buf_append(out, "\n", 1)) {
-          sqlite3_finalize(stmt);
-          *err_out = strdup("out of memory");
-          return 0;
-        }
-      }
-      any_row = 1;
-      for (int c = 0; c < ncols; ++c) {
-        if (c > 0) {
-          if (!buf_append(out, "|", 1)) {
-            sqlite3_finalize(stmt);
-            *err_out = strdup("out of memory");
-            return 0;
-          }
-        }
-        int ctype = sqlite3_column_type(stmt, c);
-        if (ctype == SQLITE_NULL) {
-          continue;
-        } else if (ctype == SQLITE_BLOB) {
-          const uint8_t *blob = (const uint8_t *)sqlite3_column_blob(stmt, c);
-          int blen = sqlite3_column_bytes(stmt, c);
-          if (!blob && sqlite3_errcode(db) == SQLITE_NOMEM) {
-            sqlite3_finalize(stmt);
-            *err_out = strdup("out of memory");
-            return 0;
-          }
-          static const char hex[] = "0123456789abcdef";
-          for (int k = 0; k < blen; ++k) {
-            char pair[2] = { hex[(blob[k] >> 4) & 0xF], hex[blob[k] & 0xF] };
-            if (!buf_append(out, pair, 2)) {
-              sqlite3_finalize(stmt);
-              *err_out = strdup("out of memory");
-              return 0;
-            }
-          }
-        } else {
-          const unsigned char *txt = sqlite3_column_text(stmt, c);
-          int tlen = sqlite3_column_bytes(stmt, c);
-          if (!txt && sqlite3_errcode(db) == SQLITE_NOMEM) {
-            sqlite3_finalize(stmt);
-            *err_out = strdup("out of memory");
-            return 0;
-          }
-          if (txt && tlen > 0) {
-            if (!buf_append(out, (const char *)txt, (size_t)tlen)) {
-              sqlite3_finalize(stmt);
-              *err_out = strdup("out of memory");
-              return 0;
-            }
-          }
-        }
-      }
-    }
+    int ok = step_stmt(db, stmt, collect_rows, &any_row, out, err_out);
     sqlite3_finalize(stmt);
-    if (rc != SQLITE_DONE) {
-      const char *msg = sqlite3_errmsg(db);
-      *err_out = strdup(msg ? msg : "sqlite3_step failed");
-      return 0;
-    }
+    if (!ok) return 0;
     tail = next_tail;
   }
+  return 1;
+}
 
-  if (params_obj != NULL && stmt_count == 0) {
-    *err_out = strdup("no SQL statement provided for parameterized execution");
+static int run_params_sql_cached(hydra_sqlite_conn *c, const char *sql, size_t sql_len,
+                                 b_lean_obj_arg params_obj, int collect_rows,
+                                 str_buf *out, char **err_out) {
+  sqlite3_stmt *stmt = NULL;
+  int cached = 0;
+  if (!acquire_single_stmt(c, sql, sql_len, &stmt, &cached, err_out)) {
     return 0;
   }
-  return 1;
+  int ok = 1;
+  int any_row = 0;
+  if (lean_array_size(params_obj) > 0 || sqlite3_bind_parameter_count(stmt) > 0) {
+    ok = bind_params(c->db, stmt, params_obj, err_out);
+  }
+  if (ok) {
+    ok = step_stmt(c->db, stmt, collect_rows, &any_row, out, err_out);
+  }
+  if (cached) {
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+  } else {
+    sqlite3_finalize(stmt);
+  }
+  return ok;
 }
 
 /* Self-contained Keccak-f[1600] SHA-3 implementation (FIPS 202, 0x06 suffix)
@@ -432,7 +707,7 @@ static void clear_temp_objects(sqlite3 *db) {
 }
 
 static int run_simple_query(sqlite3 *db, const char *sql, str_buf *out, char **err_out) {
-  return run_sql_impl(db, sql, NULL, 1, out, err_out);
+  return run_sql_impl(db, sql, 1, out, err_out);
 }
 
 static void refresh_sqlite_stat_locked(hydra_sqlite_conn *c) {
@@ -557,6 +832,7 @@ lean_obj_res hydra_sqlite_close(b_lean_obj_arg conn_obj, lean_obj_arg w) {
   (void)w;
   hydra_sqlite_conn *c = (hydra_sqlite_conn *)lean_get_external_data(conn_obj);
   pthread_mutex_lock(&c->mu);
+  stmt_cache_clear(c);
   if (!c->closed && c->db) {
     sqlite3_close_v2(c->db);
     c->db = NULL;
@@ -579,7 +855,11 @@ static lean_obj_res run_conn_sql(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj
   }
   str_buf out = { NULL, 0, 0 };
   char *err_msg = NULL;
-  int ok = run_sql_impl(c->db, lean_string_cstr(sql_obj), params_obj, collect_rows, &out, &err_msg);
+  const char *sql = lean_string_cstr(sql_obj);
+  size_t sql_len = lean_string_size(sql_obj) - 1;
+  int ok = params_obj != NULL
+    ? run_params_sql_cached(c, sql, sql_len, params_obj, collect_rows, &out, &err_msg)
+    : run_sql_impl(c->db, sql, collect_rows, &out, &err_msg);
   if (sqlite3_get_autocommit(c->db)) {
     clear_temp_objects(c->db);
     sqlite3_db_release_memory(c->db);
@@ -621,6 +901,88 @@ lean_obj_res hydra_sqlite_query_lines_params(b_lean_obj_arg conn_obj, b_lean_obj
                                              b_lean_obj_arg params_obj, lean_obj_arg w) {
   (void)w;
   return run_conn_sql(conn_obj, sql_obj, params_obj, 1);
+}
+
+lean_obj_res hydra_sqlite_exec_batch_params(b_lean_obj_arg conn_obj,
+                                            b_lean_obj_arg begin_sql_obj,
+                                            b_lean_obj_arg stmt_sql_obj,
+                                            b_lean_obj_arg rows_obj,
+                                            b_lean_obj_arg commit_sql_obj,
+                                            lean_obj_arg w) {
+  (void)w;
+  if (cstr_has_embedded_nul(begin_sql_obj) ||
+      cstr_has_embedded_nul(stmt_sql_obj) ||
+      cstr_has_embedded_nul(commit_sql_obj)) {
+    return mk_user_error("SQLite query contains embedded NUL byte");
+  }
+  hydra_sqlite_conn *c = (hydra_sqlite_conn *)lean_get_external_data(conn_obj);
+  pthread_mutex_lock(&c->mu);
+  if (c->closed || !c->db) {
+    pthread_mutex_unlock(&c->mu);
+    return mk_user_error("SQLite connection is closed");
+  }
+
+  const char *begin_sql = lean_string_cstr(begin_sql_obj);
+  const char *stmt_sql = lean_string_cstr(stmt_sql_obj);
+  size_t stmt_sql_len = lean_string_size(stmt_sql_obj) - 1;
+  const char *commit_sql = lean_string_cstr(commit_sql_obj);
+  size_t nrows = lean_array_size(rows_obj);
+
+  str_buf out = { NULL, 0, 0 };
+  char *err_msg = NULL;
+  int ok = 1;
+  int any_row = 0;
+  sqlite3_stmt *stmt = NULL;
+  int cached = 0;
+
+  if (begin_sql[0] != '\0') {
+    ok = run_sql_impl(c->db, begin_sql, 0, &out, &err_msg);
+  }
+  if (ok) {
+    ok = acquire_single_stmt(c, stmt_sql, stmt_sql_len, &stmt, &cached, &err_msg);
+  }
+  if (ok) {
+    for (size_t i = 0; i < nrows; ++i) {
+      b_lean_obj_arg params_obj = lean_array_get_core(rows_obj, i);
+      if (lean_array_size(params_obj) > 0 || sqlite3_bind_parameter_count(stmt) > 0) {
+        ok = bind_params(c->db, stmt, params_obj, &err_msg);
+      }
+      if (ok) {
+        ok = step_stmt(c->db, stmt, 1, &any_row, &out, &err_msg);
+      }
+      sqlite3_reset(stmt);
+      sqlite3_clear_bindings(stmt);
+      if (!ok) break;
+    }
+    if (!cached) {
+      sqlite3_finalize(stmt);
+      stmt = NULL;
+    }
+  }
+  if (ok && commit_sql[0] != '\0') {
+    ok = run_sql_impl(c->db, commit_sql, 0, &out, &err_msg);
+  }
+  if (!ok && !sqlite3_get_autocommit(c->db)) {
+    char *rb_err = NULL;
+    sqlite3_exec(c->db, "ROLLBACK;", NULL, NULL, &rb_err);
+    sqlite3_free(rb_err);
+  }
+  if (sqlite3_get_autocommit(c->db)) {
+    clear_temp_objects(c->db);
+    sqlite3_db_release_memory(c->db);
+    refresh_sqlite_stat_locked(c);
+  }
+  pthread_mutex_unlock(&c->mu);
+
+  if (!ok) {
+    lean_obj_res err = mk_user_error(err_msg);
+    free(err_msg);
+    free(out.data);
+    return err;
+  }
+  lean_obj_res s = buf_to_trimmed_lean_string(&out);
+  free(out.data);
+  return lean_io_result_mk_ok(s);
 }
 
 lean_obj_res hydra_sqlite_in_transaction(b_lean_obj_arg conn_obj, lean_obj_arg w) {

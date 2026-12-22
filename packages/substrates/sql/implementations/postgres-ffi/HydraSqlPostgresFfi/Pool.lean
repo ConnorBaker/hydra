@@ -6,45 +6,53 @@ public import Std.Sync.Mutex
 
 /-! Process-wide connection cache for persistent `libpq` clients keyed by
 `(serviceFile, serviceName)`. Avoids per-transaction `psql` fork/exec and
-TCP/TLS reconnect overhead while keeping one serialized writer alongside a
-bounded round-robin pool of read-only clients so concurrent HTTP GET reads do
-not block behind one `PGconn`. New connections are opened outside the global
-cache mutex. -/
+TCP/TLS reconnect overhead while distributing writes across 4 lazy persistent
+writers and reads across 8 lazy persistent readers via round-robin selection.
+New connections are opened outside the global cache mutex. -/
 
 namespace Hydra.Sql.PostgresFfi.Pool
 
 private abbrev Key := String × String
 
 private structure PoolEntry where
-  writer : PersistentClient
+  writers : Array PersistentClient
+  nextWriter : Std.Mutex Nat
   readers : Array PersistentClient
   nextReader : Std.Mutex Nat
 
-private def defaultReaderCount : Nat := 3
+private def defaultWriterCount : Nat := 4
+private def defaultReaderCount : Nat := 8
 
 initialize cache : Std.Mutex (Std.HashMap Key PoolEntry) ←
   Std.Mutex.new {}
 
 private def closeEntry (entry : PoolEntry) : IO Unit := do
-  try entry.writer.close catch _ => pure ()
+  for writer in entry.writers do
+    try writer.close catch _ => pure ()
   for reader in entry.readers do
     try reader.close catch _ => pure ()
 
 private def openEntry (serviceFile : System.FilePath) (service : String)
     (connectTimeoutSec : UInt32) : IO PoolEntry := do
-  let writer ← PersistentClient.openLazy serviceFile service connectTimeoutSec
-  let opened ← IO.mkRef (#[] : Array PersistentClient)
+  let openedWriters ← IO.mkRef (#[] : Array PersistentClient)
+  let openedReaders ← IO.mkRef (#[] : Array PersistentClient)
   try
+    for _ in [:defaultWriterCount] do
+      let writer ← PersistentClient.openLazy serviceFile service connectTimeoutSec
+      openedWriters.modify (·.push writer)
     for _ in [:defaultReaderCount] do
       let reader ← PersistentClient.openLazy serviceFile service connectTimeoutSec
-      opened.modify (·.push reader)
-    let readers ← opened.get
+      openedReaders.modify (·.push reader)
+    let writers ← openedWriters.get
+    let readers ← openedReaders.get
+    let nextWriter ← Std.Mutex.new 0
     let nextReader ← Std.Mutex.new 0
-    return { writer, readers, nextReader }
+    return { writers, nextWriter, readers, nextReader }
   catch err =>
-    for reader in (← opened.get) do
+    for reader in (← openedReaders.get) do
       try reader.close catch _ => pure ()
-    try writer.close catch _ => pure ()
+    for writer in (← openedWriters.get) do
+      try writer.close catch _ => pure ()
     throw err
 
 private def getOrOpenEntry (serviceFile : System.FilePath) (service : String)
@@ -64,19 +72,29 @@ private def getOrOpenEntry (serviceFile : System.FilePath) (service : String)
     closeEntry dup
   return chosen
 
-private def pickClient (entry : PoolEntry) (readOnly : Bool) : IO PersistentClient := do
-  unless readOnly && !entry.readers.isEmpty do
-    return entry.writer
-  let idx ← entry.nextReader.atomically do
+private def pickFromPool (clients : Array PersistentClient) (nextIdx : Std.Mutex Nat)
+    (label : String) : IO PersistentClient := do
+  if clients.isEmpty then
+    throw (IO.userError s!"PostgreSQL {label} pool is empty")
+  let idx ← nextIdx.atomically do
     let current ← get
-    let idx := current % entry.readers.size
+    let idx := current % clients.size
     set (idx + 1)
     return idx
-  return entry.readers[idx]?.getD entry.writer
+  if h : idx < clients.size then
+    return clients[idx]
+  else
+    throw (IO.userError s!"PostgreSQL {label} pool index out of bounds")
+
+private def pickClient (entry : PoolEntry) (readOnly : Bool) : IO PersistentClient :=
+  if readOnly then
+    pickFromPool entry.readers entry.nextReader "reader"
+  else
+    pickFromPool entry.writers entry.nextWriter "writer"
 
 /-- Execute trusted adapter SQL through the cached persistent `libpq` client
 for `(serviceFile, service)`. Read-only transactions distribute across the
-entry's reader pool; writes serialize on its writer handle. When
+entry's reader pool; writes distribute across its writer pool. When
 `repeatableReadOnReadOnly` is true, read-only transactions run at
 `REPEATABLE READ READ ONLY`. -/
 public def pooledTransaction (serviceFile : System.FilePath) (service : String)
@@ -88,6 +106,20 @@ public def pooledTransaction (serviceFile : System.FilePath) (service : String)
       (readOnly := readOnly)
       (repeatableRead := readOnly && repeatableReadOnReadOnly)
       fun c => c.queryLines statement
+
+/-- Execute multiple typed prepared-statement queries inside one pooled
+transaction using the selected connection's 64-slot LRU prepared statement
+cache. Each query returns one `Array String` entry per result row. -/
+public def pooledTransactionPrepared {α : Type} (serviceFile : System.FilePath)
+    (service : String)
+    (run : (String → Array Param → IO (Array String)) → IO α)
+    (readOnly : Bool := false)
+    (repeatableReadOnReadOnly : Bool := false) : IO α := do
+  let entry ← getOrOpenEntry serviceFile service
+  let client ← pickClient entry readOnly
+  client.transactionPrepared run
+    (readOnly := readOnly)
+    (repeatableRead := readOnly && repeatableReadOnReadOnly)
 
 /-- Execute trusted read-only SQL before `deadline` (`IO.monoMsNow`) through
 the cached persistent `libpq` reader pool for `(serviceFile, service)`. -/

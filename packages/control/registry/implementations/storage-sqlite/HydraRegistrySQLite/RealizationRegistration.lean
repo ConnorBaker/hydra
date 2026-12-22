@@ -33,6 +33,11 @@ private def query (executable database : System.FilePath) (sql : String)
   Hydra.Sql.SQLite.queryStrict executable database sql
     "SQLite realization registry command failed" create
 
+private def queryPooled (executable database : System.FilePath) (sql : String)
+    (create := false) : IO String :=
+  Hydra.Sql.SQLite.queryStrictPooled executable database sql
+    "SQLite realization registry command failed" create
+
 -- Bias the full unsigned interval into SQLite's signed integer domain. The
 -- guarded allocator can advance without converting to a floating-point value.
 private def requestBias : Int := 9223372036854775808
@@ -67,7 +72,7 @@ public def ensure (executable database : System.FilePath) (guardSql : String)
       FROM hydra_realization_intents WHERE invocation = '{attempt.invocation}'
         AND attempt_number = '{attempt.number}' AND job_name = X'{name}' AND selection = X'{selection}'),
       (SELECT 'exhausted' FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 1)); COMMIT;"
-  decodeResult decodeRequest (← query executable database sql)
+  decodeResult decodeRequest (← queryPooled executable database sql)
 
 /-- Enroll a batch of intents inside a single `BEGIN IMMEDIATE ... COMMIT`
 transaction, returning one `Result` per input intent in positional order. -/
@@ -126,7 +131,7 @@ public def lastRequestUsing (execute : String → IO String) : IO (Option UInt64
 
 /-- The last committed key at this snapshot, without loading the intent's evidence. -/
 public def lastRequest (executable database : System.FilePath) : IO (Option UInt64) :=
-  lastRequestUsing (query executable database ·)
+  lastRequestUsing (queryPooled executable database ·)
 
 /-- Read an indexed page using the caller's SQLite snapshot checks. -/
 public def pageUsing (execute : String → IO String) (after : Option UInt64) (limit : Nat) :
@@ -138,20 +143,20 @@ public def pageUsing (execute : String → IO String) (after : Option UInt64) (l
 private signed representation preserves the ordering of the original IDs. -/
 public def page (executable database : System.FilePath) (after : Option UInt64) (limit : Nat) :
     IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
-  pageUsing (query executable database ·) after limit
+  pageUsing (queryPooled executable database ·) after limit
 
 /-- Observe the selected intents attributed to this evaluation attempt in
 registration order, independently of any admission or dispatch decisions. -/
 public def byAttempt (executable database : System.FilePath) (attempt : Hydra.Evaluator.Journal.Attempt) :
-    IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
-  readRows executable database s!"
-    WHERE invocation = '{attempt.invocation}' AND attempt_number = '{attempt.number}' ORDER BY request_id;"
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
+  decodeSelections (← queryPooled executable database (selectionRows ++ s!"
+    WHERE invocation = '{attempt.invocation}' AND attempt_number = '{attempt.number}' ORDER BY request_id;"))
 
 /-- Recover the exact original registration for an already prepared key. -/
 public def byKey (executable database : System.FilePath) (key : Hydra.Completion.Key) :
     IO (Option SelectedIntent) := do
   if key.generation != 0 then return none
-  let rows ← readRows executable database s!" WHERE request_id = {encodeRequest key.request};"
+  let rows ← decodeSelections (← queryPooled executable database (selectionRows ++ s!" WHERE request_id = {encodeRequest key.request};"))
   return rows[0]?.map Prod.fst
 
 /-- Open the registry with an inclusive request-ID interval and generation
@@ -182,7 +187,7 @@ public def openRegistration (executable database : System.FilePath)
       THEN 'ready' ELSE 'range-mismatch' END
     FROM hydra_realization_range WHERE singleton = 1;
     COMMIT;"
-  unless (← query executable database sql (create := true)) == "delete\nready" do
+  unless (← queryPooled executable database sql (create := true)) == "delete\nready" do
     throw (IO.userError "SQLite realization registry journal mode or request-ID interval changed")
   return {
     ensure := ensure executable database ""

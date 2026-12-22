@@ -820,20 +820,22 @@ private def checkReportAccounting (grant : Option NamedQueue.EvaluationGrant)
     (marker : Terminal EvaluationOutcome) (retained : Array (SelectedIntent × Key)) : IO Accounting := do
   -- Replay the same acceptance and selection policy against a read-only snapshot of the registry.
   let successor := grant.any (·.assignment > 0)
+  let checkOne (intent : SelectedIntent) : IO Hydra.Realization.Registration.Result := do
+    let some (previous, key) := retained.find? (fun entry =>
+      if successor then
+        entry.1.origin.attempt == session.receipt.attempt &&
+          entry.1.origin.name == intent.origin.name &&
+          entry.1.origin.selection == intent.origin.selection
+      else
+        decide (entry.1.origin = intent.origin))
+      | throw (IO.userError "A selected report is awaiting its durable realization registration")
+    if previous.ordinal == intent.ordinal && previous.evidence.data == intent.evidence.data then
+      return .registered key
+    return .conflict
   let registry : IntentRegistry := {
     observe := pure retained
-    ensure := fun intent => do
-      let some (previous, key) := retained.find? (fun entry =>
-        if successor then
-          entry.1.origin.attempt == session.receipt.attempt &&
-            entry.1.origin.name == intent.origin.name &&
-            entry.1.origin.selection == intent.origin.selection
-        else
-          decide (entry.1.origin = intent.origin))
-        | throw (IO.userError "A selected report is awaiting its durable realization registration")
-      if previous.ordinal == intent.ordinal && previous.evidence.data == intent.evidence.data then
-        return .registered key
-      return .conflict }
+    ensure := checkOne
+    ensureBatch? := some fun intents => intents.mapM checkOne }
   session.account registry 32 marker retained.size
 
 def readAccounting (accounts : Std.Mutex (Std.HashMap Scope AccountingCache))

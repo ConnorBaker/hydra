@@ -217,4 +217,132 @@ def main : IO Unit := do
     finally
       Pool.closeAll
 
+  -- Prepared-statement LRU cache hits, >64-query eviction, uncacheable SQL handling,
+  -- and transactional batch execution via pooledExecBatchParams / pooledQueryLinesParams.
+  withTempDb fun db => do
+    try
+      Connection.withConnection db (create := true) fun conn => do
+        conn.exec "
+          CREATE TABLE batch_items (
+            id INTEGER PRIMARY KEY,
+            label TEXT NOT NULL,
+            data BLOB
+          ) STRICT;
+        "
+        -- Repeated hits on the same cached parameterized statement.
+        for i in [:80] do
+          let r ← conn.queryLinesParams "SELECT ?, ?;" #[.int (Int64.ofInt i), .text s!"hit-{i}"]
+          require (r == s!"{i}|hit-{i}") s!"unexpected cache-hit result: {r}"
+
+        -- >64 distinct parameterized queries force LRU eviction (capacity = 64).
+        for i in [:80] do
+          let r ← conn.queryLinesParams s!"SELECT ?, {i}; -- distinct-{i}" #[.int (Int64.ofInt i)]
+          require (r == s!"{i}|{i}") s!"unexpected distinct query {i} result: {r}"
+
+        -- Re-run both evicted early entries (0..15) and still-cached recent entries (64..79).
+        for i in [:16] do
+          let r ← conn.queryLinesParams s!"SELECT ?, {i}; -- distinct-{i}" #[.int (Int64.ofInt (i + 100))]
+          require (r == s!"{i + 100}|{i}") s!"unexpected re-prepared evicted query {i}: {r}"
+        for offset in [:16] do
+          let i := offset + 64
+          let r ← conn.queryLinesParams s!"SELECT ?, {i}; -- distinct-{i}" #[.int (Int64.ofInt (i + 200))]
+          require (r == s!"{i + 200}|{i}") s!"unexpected cached recent query {i}: {r}"
+
+        -- Uncacheable SQL (PRAGMA / DDL / temp) and multi-statement rejection.
+        let uv ← conn.queryLinesParams "PRAGMA user_version;" #[]
+        require (uv == "0") s!"unexpected PRAGMA user_version: {uv}"
+        let tv ← conn.withTransaction fun tx => do
+          tx.execParams "CREATE TEMP TABLE scratch_temp (v TEXT);" #[]
+          tx.execParams "INSERT INTO temp.scratch_temp (v) VALUES (?);" #[.text "ok"]
+          tx.queryLinesParams "SELECT v FROM TEMP.scratch_temp;" #[]
+        require (tv == "ok") s!"unexpected TEMP query result: {tv}"
+        let extraSemi ← conn.queryLinesParams "SELECT ?; ;" #[.int 7]
+        require (extraSemi == "7") s!"unexpected trailing semicolon query result: {extraSemi}"
+        requireFailure
+          (conn.queryLinesParams "SELECT ?; SELECT ?;" #[.int 1, .int 2])
+          "expected multi-statement parameterized query to fail"
+
+        -- Empty batch via Connection.execBatchParams is a clean no-op transaction.
+        let emptyConnOut ← conn.execBatchParams
+          "BEGIN IMMEDIATE;"
+          "INSERT INTO batch_items (id, label, data) VALUES (?, ?, ?);"
+          #[]
+          "COMMIT;"
+        require (emptyConnOut == "") s!"expected empty output for empty batch, got {emptyConnOut}"
+
+        -- Parameterized query with embedded NUL bytes in BLOB via Connection.execBatchParams.
+        let nulBlob := ByteArray.mk #[0x00, 0x41, 0x00, 0xff, 0x00]
+        let retOut ← conn.execBatchParams
+          "BEGIN IMMEDIATE;"
+          "INSERT INTO batch_items (id, label, data) VALUES (?, ?, ?) RETURNING id, label, data;"
+          #[#[.int 1, .text "first", .blob nulBlob],
+            #[.int 2, .text "second", .null]]
+          "COMMIT;"
+        require (retOut == "1|first|004100ff00\n2|second|")
+          s!"unexpected batch RETURNING output: {retOut}"
+
+      -- Empty batch via Pool.pooledExecBatchParams.
+      let emptyPoolOut ← Pool.pooledExecBatchParams db
+        "BEGIN IMMEDIATE;"
+        "INSERT INTO batch_items (id, label, data) VALUES (?, ?, ?);"
+        #[]
+        "COMMIT;"
+      require (emptyPoolOut == "")
+        s!"expected empty output for pooled empty batch, got {emptyPoolOut}"
+
+      -- Valid pooled batch with embedded-NUL ByteArray blobs.
+      let blobA := ByteArray.mk #[0x00, 0x00, 0xde, 0xad, 0x00]
+      let blobB := ByteArray.mk #[0xbe, 0x00, 0xef]
+      let poolRet ← Pool.pooledExecBatchParams db
+        "BEGIN IMMEDIATE;"
+        "INSERT INTO batch_items (id, label, data) VALUES (?, ?, ?) RETURNING id, lower(hex(data));"
+        #[#[.int 10, .text "a", .blob blobA],
+          #[.int 11, .text "b", .blob blobB]]
+        "COMMIT;"
+      require (poolRet == "10|0000dead00\n11|be00ef")
+        s!"unexpected pooled batch RETURNING output: {poolRet}"
+
+      let checkBlob ← Pool.pooledQueryLinesParams db
+        "SELECT length(data), lower(hex(data)) FROM batch_items WHERE id = ?;"
+        #[.int 10] (readOnly := true)
+      require (checkBlob == "5|0000dead00")
+        s!"unexpected pooled blob round-trip: {checkBlob}"
+
+      -- Mid-batch PRIMARY KEY constraint violation must roll back the entire batch atomically.
+      requireFailure
+        (Pool.pooledExecBatchParams db
+          "BEGIN IMMEDIATE;"
+          "INSERT INTO batch_items (id, label, data) VALUES (?, ?, ?);"
+          #[#[.int 20, .text "should-rollback-1", .blob blobA],
+            #[.int 21, .text "should-rollback-2", .blob blobB],
+            #[.int 10, .text "duplicate-pk", .null],
+            #[.int 22, .text "never-reached", .null]]
+          "COMMIT;")
+        "expected mid-batch PK violation to fail"
+      let afterFailCount ← Pool.pooledQueryLinesParams db
+        "SELECT count(*) FROM batch_items WHERE id >= ?;"
+        #[.int 20] (readOnly := true)
+      require (afterFailCount == "0")
+        s!"expected atomic rollback leaving 0 rows >= 20, got {afterFailCount}"
+
+      -- Clean close, unlink, and reopen fresh DB at the same path.
+      Pool.closeAll
+      IO.FS.removeFile db
+      Connection.withConnection db (create := true) fun fresh => do
+        fresh.exec "CREATE TABLE reopened (id INTEGER PRIMARY KEY, b BLOB) STRICT;"
+      let reopenedOut ← Pool.pooledExecBatchParams db
+        "BEGIN IMMEDIATE;"
+        "INSERT INTO reopened (id, b) VALUES (?, ?) RETURNING id, b;"
+        #[#[.int 1, .blob (ByteArray.mk #[0x00, 0x7f, 0x00])]]
+        "COMMIT;"
+      require (reopenedOut == "1|007f00")
+        s!"unexpected reopened batch output: {reopenedOut}"
+      let reopenedCount ← Pool.pooledQueryLinesParams db
+        "SELECT count(*) FROM reopened WHERE id = ?;"
+        #[.int 1] (readOnly := true)
+      require (reopenedCount == "1")
+        s!"expected 1 row in reopened DB, got {reopenedCount}"
+    finally
+      Pool.closeAll
+
   IO.println "SqlFfi: all persistent sqlite-ffi tests passed"

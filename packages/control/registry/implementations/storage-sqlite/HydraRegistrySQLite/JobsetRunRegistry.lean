@@ -43,7 +43,8 @@ COMMIT;"#
 
 private def query (executable database : System.FilePath) (sql : String)
     (create := false) (readOnly := false) : IO String :=
-  Hydra.Sql.SQLite.queryStrict executable database sql "SQLite jobset run registry failed" create readOnly
+  Hydra.Sql.SQLite.queryStrictPooled executable database sql
+    "SQLite jobset run registry failed" create readOnly 5000 (foreignKeys := true)
 
 private def blob (value : ByteArray) : String := s!"X'{Hydra.Sql.encodeBlob value}'"
 
@@ -173,8 +174,9 @@ private def opened (executable database : System.FilePath) (access : Access) : B
 
 private def initializeDatabase (executable database : System.FilePath) : IO System.FilePath := do
   let database ← Hydra.Sql.SQLite.absoluteDatabasePath database
-  Hydra.Sql.SQLite.requireDeleteMode executable database schema
-    "SQLite jobset run registry failed" "SQLite jobset run registry requires DELETE journal mode" (create := true)
+  Hydra.Sql.SQLite.requireDeleteModePooled executable database schema
+    "SQLite jobset run registry failed" "SQLite jobset run registry requires DELETE journal mode"
+    (create := true) (foreignKeys := true)
   return database
 
 /-- Open a registry retained on a local filesystem with SQLite rollback

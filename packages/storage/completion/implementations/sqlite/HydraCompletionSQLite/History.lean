@@ -15,7 +15,7 @@ open Hydra.Sql.SQLite.Lineage (guarded validPrefix)
 
 -- Preserve the historical names for existing completion clients.
 export Hydra.Sql.SQLite (query absoluteDatabasePath initializeStore)
-open Hydra.Sql.SQLite (queryLines)
+open Hydra.Sql.SQLite (queryLinesPooled)
 
 public def keyCondition (key : Key) (qualifier := "") : String :=
   s!"{qualifier}request_id = '{key.request}' AND {qualifier}generation = '{key.generation}'"
@@ -71,7 +71,7 @@ public def pin (executable database : System.FilePath) (tablePrefix : String) : 
 /-- Provision with a post-commit marker, including when first enrolling
 an existing completion history. -/
 public def pinLines (executable database : System.FilePath) (tablePrefix : String) : IO LedgerLineage :=
-  pinUsing (fun exe path sql => queryLines exe path sql) executable database tablePrefix
+  pinUsing (fun exe path sql => queryLinesPooled exe path sql) executable database tablePrefix
 
 /-- Require the saved identity inside the transaction and a completion
 marker after the commit. Statements terminate on separate lines. -/
@@ -160,7 +160,7 @@ public def reserveCheckedUsing (execute : String → IO String) (tablePrefix : S
 
 public def reserveRecoverable (executable database : System.FilePath)
     (tablePrefix : String) (key : Key) : IO Unit :=
-  reserveCheckedUsing (fun sql => queryLines executable database sql) tablePrefix key
+  reserveCheckedUsing (fun sql => queryLinesPooled executable database sql) tablePrefix key
 
 private def insertGrant (tablePrefix : String) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String := Id.run do
@@ -213,7 +213,7 @@ public def grantRecoverableUsing (execute : String → IO String) (tablePrefix :
 public def grantRecoverable (executable database : System.FilePath) (tablePrefix : String)
     (key : Key) (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO GrantRecovery.Result :=
-  grantRecoverableUsing (fun sql => queryLines executable database sql) tablePrefix key operation request
+  grantRecoverableUsing (fun sql => queryLinesPooled executable database sql) tablePrefix key operation request
 
 /-- Record a first grant and hand off the attempt only on the fresh insertion
 that won it. A lost reply can leave a durable grant, whose observation alone
@@ -225,7 +225,7 @@ public def grantFresh (executable database : System.FilePath) (tablePrefix : Str
   let command := s!"{insertGrant tablePrefix key operation ⟨claimant, none, description⟩ descriptor}
     SELECT COALESCE((SELECT {dispatchProjection} FROM {tablePrefix}_grants
       WHERE EXISTS (SELECT 1 FROM fresh_grant) AND {keyCondition key} AND operation = '{operation}'), 'none'); COMMIT;"
-  Sql.parseDispatch (← queryLines executable database command)
+  Sql.parseDispatch (← queryLinesPooled executable database command)
 
 public def dispatchRecoverableUsing (execute : String → IO String)
     (tablePrefix : String) (key : Key) (filter := "") :
@@ -304,6 +304,6 @@ public def resolveRecoverable (executable database : System.FilePath)
     (tablePrefix : String) (key : Key)
     (claimant : UInt64) (assignment : Authorized.Assignment) (outcome : Outcome) :
     IO Authorized.ResolveResult :=
-  resolveRecoverableUsing (fun sql => queryLines executable database sql) tablePrefix key claimant assignment outcome
+  resolveRecoverableUsing (fun sql => queryLinesPooled executable database sql) tablePrefix key claimant assignment outcome
 
 end Hydra.Completion.SQLiteHistory

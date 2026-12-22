@@ -42,10 +42,11 @@ public def Target.validate (target : Target) : IO Unit := do
   for writer in target.writers do
     writer.service.validate
 
-private def Target.clientFor (target : Target) (route : Route) : IO IO.Process.SpawnArgs := do
+private def Target.transactionFor (target : Target) (route : Route) : IO Postgres.Transaction := do
   let some writer := target.writers.find? (·.writer == route.writer)
     | throw (IO.userError "PostgreSQL authority route has no matching service")
-  writer.service.client
+  writer.service.validate
+  return writer.service.transaction
 
 private def Target.guardData (target : Target) (execute : Postgres.Transaction) : Postgres.Transaction :=
   match target.provider with
@@ -53,22 +54,22 @@ private def Target.guardData (target : Target) (execute : Postgres.Transaction) 
   | .postgres _ _ dataSystemId => fun statement readOnly =>
     execute (PromotionRoute.Postgres.systemIdentityStatement dataSystemId ++ "\n" ++ statement) readOnly
 
-private def Target.locate (target : Target) : IO (Option (Route × IO.Process.SpawnArgs)) := do
+private def Target.locate (target : Target) : IO (Option (Route × Postgres.Transaction)) := do
   target.validate
   let .active route _ ← target.provider.observe target.scope | return none
-  return some (route, ← target.clientFor route)
+  return some (route, ← target.transactionFor route)
 
 private def Target.launchAuthority (target : Target)
-    (locate : IO (Option (Route × IO.Process.SpawnArgs))) : LaunchAuthority :=
+    (locate : IO (Option (Route × Postgres.Transaction))) : LaunchAuthority :=
   match target.provider with
-  | .sqlite .. => .routed target.scope locate
-  | .postgres _ identity dataSystemId => .externalRoute target.scope identity dataSystemId locate
+  | .sqlite .. => .routedWith target.scope locate
+  | .postgres _ identity dataSystemId => .externalRouteWith target.scope identity dataSystemId locate
 
 /-- Resolve the same authority for every application SQL transaction. A
 pending or missing route supplies no data connection, and every admitted
 external transaction also checks the configured data cluster identity. -/
 public def Target.transaction (target : Target) : Postgres.Transaction :=
-  target.guardData (Postgres.routedTransaction target.scope target.locate)
+  target.guardData (Postgres.routedTransactionWith target.scope target.locate)
 
 /-- Bind a managed completion pool and its launch journal to the durable
 scope and provider identity. -/
@@ -109,8 +110,8 @@ private def observeWriter (target : Target)
   | .pending .. => return .pending
   | .unknown => throw (IO.userError "PostgreSQL launch route is unknown")
   | .active route _ =>
-    let client ← target.clientFor route
-    let authority := target.launchAuthority (pure (some (route, client)))
+    let tx ← target.transactionFor route
+    let authority := target.launchAuthority (pure (some (route, tx)))
     return .published (← (read authority).toBaseIO)
 
 /-- Observe launch eligibility on the current route. While the promotion

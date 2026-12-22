@@ -35,7 +35,7 @@ public def provision (sqlite database : System.FilePath) : IO Config := do
   paths sqlite database
   if ← database.pathExists then throw (IO.userError "expected a fresh archive path")
   let authority := Sql.encodeBlob (← IO.getRandomBytes 32)
-  discard <| Sql.SQLite.initializeStoreLines sqlite database s!"
+  discard <| Sql.SQLite.initializeStoreLinesPooled sqlite database s!"
     BEGIN IMMEDIATE;
     CREATE TABLE attempt_history (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), authority BLOB NOT NULL) STRICT;
     INSERT INTO attempt_history VALUES (1, {blob authority});
@@ -72,7 +72,7 @@ private def append (c : Config) (b : LogBinding) (code : UInt32) (status : Statu
   let bytes := blob text
   -- A replay must find both matching rows. A partial archive cannot be
   -- repaired using the bytes supplied by a later call.
-  discard <| Sql.SQLite.queryLines c.sqlite c.database s!"
+  discard <| Sql.SQLite.queryLinesPooled c.sqlite c.database s!"
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE verified (ok INTEGER CHECK(ok=1));
     INSERT INTO verified SELECT {pin c};

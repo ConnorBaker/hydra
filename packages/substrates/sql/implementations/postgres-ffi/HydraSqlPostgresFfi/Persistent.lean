@@ -178,6 +178,15 @@ public def transactionParams (client : PersistentClient) (sql : String)
   client.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
     c.queryLinesParams sql params
 
+/-- Execute multiple typed prepared-statement queries inside one serialized
+persistent transaction using the connection's 64-slot LRU prepared statement
+cache. Each query returns one `Array String` entry per result row. -/
+public def transactionPrepared {α : Type} (client : PersistentClient)
+    (run : (String → Array Param → IO (Array String)) → IO α)
+    (readOnly : Bool := false) (repeatableRead : Bool := false) : IO α :=
+  client.withTransaction (readOnly := readOnly) (repeatableRead := repeatableRead) fun c =>
+    run (fun sql params => c.queryRowsPrepared sql params)
+
 /-- Execute a parameterized `READ ONLY` query with an optional local `statement_timeout`. -/
 public def readOnlyQuery (client : PersistentClient) (sql : String)
     (params : Array (Option String) := #[]) (timeoutMs : Nat := 0) : IO String :=

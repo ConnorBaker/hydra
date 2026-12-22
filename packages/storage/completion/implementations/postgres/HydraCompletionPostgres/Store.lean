@@ -227,6 +227,21 @@ public def routedTransaction (scope : String)
     {Gate.admissionStatement scope route}
     {statement}" false
 
+/-- Resolve the current writer transaction runner before each operation and
+hold its admission lock through the operation's commit. The locator supplies
+the explicit transaction runner (such as a pooled `libpq` service) and last
+observed epoch. A pending route supplies no runner. Even a read uses a
+read-write transaction to acquire the share lock. The trusted adapter supplies
+its SQL within that transaction and preserves the commit settings. -/
+public def routedTransactionWith (scope : String)
+    (locate : IO (Option (Promotion.Route × Transaction))) : Transaction := fun statement _ => do
+  let some (route, tx) ← locate
+    | throw (IO.userError "PostgreSQL authority has no active route")
+  tx
+    s!"SET LOCAL statement_timeout = '20s'; SET LOCAL lock_timeout = '10s';
+    {Gate.admissionStatement scope route}
+    {statement}" false
+
 private def defaultTransaction (executable : System.FilePath) : Transaction :=
   commandTransaction { cmd := executable.toString }
 

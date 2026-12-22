@@ -6,8 +6,10 @@ public import Std.Sync.Mutex
 
 /-! Process-wide connection cache for persistent `libsqlite3` clients keyed by
 `(canonicalPath, foreignKeys, readOnly, requireDeleteMode, busyMs)`. Detects replaced
-files via `(st_dev, st_ino)` checks so recreated databases at the same path
-transparently reopen without hitting an unlinked file descriptor. -/
+or overwritten files via `SQLITE_FCNTL_HAS_MOVED` and full
+`(st_dev, st_ino, mtime_sec, mtime_nsec, st_size)` checks so recreated or modified
+databases at the same path transparently reopen without hitting an unlinked file
+descriptor or stale cached pages. -/
 
 namespace Hydra.Sql.SQLiteFfi.Pool
 
@@ -88,6 +90,36 @@ public def pooledQueryStrict (database : System.FilePath) (sql errorPrefix : Str
       (busyMs := busyMs) (foreignKeys := foreignKeys) (requireDeleteMode := requireDeleteMode)
   catch err =>
     throw (IO.userError s!"{errorPrefix}\n{err}")
+
+/-- Execute a single parameterized SQL query through the cached persistent `libsqlite3` client.
+Preserves `synchronous = EXTRA`, `foreign_keys`, `busy_timeout`, and
+optional `DELETE` journal mode checks, and clears temp objects between batches. -/
+public def pooledQueryLinesParams (database : System.FilePath) (sql : String)
+    (params : Array Param)
+    (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
+    (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO String := do
+  let client ← getOrOpen database (create := create) (readOnly := readOnly)
+    (busyMs := busyMs) (foreignKeys := foreignKeys) (requireDeleteMode := requireDeleteMode)
+  try
+    client.queryLinesParams sql params
+  finally
+    if isInMemory database then
+      try client.close catch _ => pure ()
+
+/-- Execute a single parameterized SQL statement across `rows` through the cached
+persistent `libsqlite3` client under one lock acquisition, optionally bracketed by
+`beginSql` and `commitSql`. -/
+public def pooledExecBatchParams (database : System.FilePath)
+    (beginSql stmtSql : String) (rows : Array (Array Param)) (commitSql : String)
+    (create : Bool := false) (readOnly : Bool := false) (busyMs : UInt32 := 5000)
+    (foreignKeys : Bool := true) (requireDeleteMode : Bool := false) : IO String := do
+  let client ← getOrOpen database (create := create) (readOnly := readOnly)
+    (busyMs := busyMs) (foreignKeys := foreignKeys) (requireDeleteMode := requireDeleteMode)
+  try
+    client.execBatchParams beginSql stmtSql rows commitSql
+  finally
+    if isInMemory database then
+      try client.close catch _ => pure ()
 
 /-- Close and evict all cached persistent clients. -/
 public def closeAll : IO Unit := do
