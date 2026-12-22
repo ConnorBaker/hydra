@@ -82,7 +82,7 @@ public structure Seen (a : Allocation) (s : Cut) (x : Sample) : Prop where
   winner : s.worker.authority.authority x.handle.key = .terminal x.handle.dispatch.assignment .succeeded
   terminal : s.worker.read x.handle.key = .terminal (.succeeded x.bytes)
   decoded : NativeResult.read x.handle x.bytes = some x.receipt
-  descriptor : ∃ expected, LaunchDescriptor.decode x.handle.dispatch.descriptor = .ok (.exact expected) ∧
+  descriptor : ∃ expected, LaunchDescriptor.decode x.handle.dispatch.descriptor = .ok expected ∧
     expected.outputName = x.output
 
 public def updates (upper : Nat) (s t : Registry) : Prop := ∃ i : Intent, (s.ensure upper i).2 = t
@@ -441,17 +441,6 @@ public theorem Applied.operation {item : Intent} {key : Completion.Key} {first o
   obtain ⟨⟨_, _, got, _, source, _⟩, _⟩ := applied.positive issued
   rw [read] at got; cases got; rw [ProducerBinding.reportSource, original] at source
   exact (Profiles.journalBinding_attributed_eq valid otherValid (source.symm.trans attributed)).2
-
-/-- The grant lookup and one returned registration must both be represented
-in the cut. The lookup need not be a current dispatch. -/
-public structure Reflected (cut : Cut) (producer : Producer) (u v : World) (reg : Register)
-    (item : Intent) (key : Completion.Key) : Prop where
-  evaluator : ∀ call n, Producer.call producer = call →
-    (Producer.store producer).lookupGrantReceipt call.key call.operation call.request u =
-      .ok (some (.recorded (.granted n))) v →
-    cut.evaluations.records (call.key, call.operation) = some ⟨call.request, .granted n⟩
-  intent : (∃ i j, reg.ensure item i = .ok (.registered key) j) →
-    cut.intents.bindings item.origin = some ⟨item.ordinal, item.evidence, key⟩
 
 end Open
 

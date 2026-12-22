@@ -13,8 +13,7 @@ open Hydra.Completion.ResourceReservation (Binding)
 /-- Recover the original launch descriptor and its required exact selection. -/
 @[expose] public def interpret (descriptor : String) : Except String (String × Expected) := do
   let binding ← Binding.decode descriptor
-  let .exact expected ← decode binding.work
-    | throw "named realization requires an exact launch descriptor"
+  let expected ← decode binding.work
   return (binding.work, expected)
 
 end Hydra.Agent.LaunchDescriptor.NamedCapacity

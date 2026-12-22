@@ -36,7 +36,7 @@ open Hydra.Agent.ExecutionAuthority
 bound alias and only when every specified part of the request agrees. -/
 public theorem resolve_exact {lookup : String → Option NixSelection} {value : String}
     {expected : Expected} {selection : NixSelection}
-    (decoded : decode value = .ok (.exact expected)) (accepted : resolve lookup value = some selection) :
+    (decoded : decode value = .ok expected) (accepted : resolve lookup value = some selection) :
     lookup expected.profile = some selection ∧ expected.derivationPath = selection.job.drvPath ∧
       expected.outputName = selection.output ∧
       (∀ path, expected.storeDir = some path → path = selection.storeDir.toString) ∧
@@ -44,7 +44,7 @@ public theorem resolve_exact {lookup : String → Option NixSelection} {value : 
       (∀ store, expected.targetStore = some store → store = selection.target.store) ∧
       (∀ path, expected.outputPath = some path →
         (selection.job.outputs.find? (·.1 == expected.outputName)).bind Prod.snd = some path) := by
-  obtain ⟨found, agrees⟩ := Option.filter_eq_some_iff.mp (by simpa only [resolve, decoded, Except.toOption] using accepted)
+  obtain ⟨found, agrees⟩ := Option.filter_eq_some_iff.mp (by simpa only [resolve, decoded, Except.toOption, Option.bind_eq_bind, Option.bind_some] using accepted)
   simp only [Expected.matches, Bool.and_eq_true, Option.all_eq_true, beq_iff_eq, and_assoc] at agrees; exact ⟨found, agrees⟩
 
 end Hydra.Agent.LaunchDescriptor
@@ -58,10 +58,10 @@ open Hydra.Evaluator
 descriptor decodes to. -/
 public theorem resolve_exact {scope : Scope} {descriptor : String} {expected : Expected}
     {launch : Launch scope expected} (accepted : resolve scope descriptor = .ok ⟨expected, launch⟩) :
-    LaunchDescriptor.decode descriptor = .ok (.exact expected) := by
+    LaunchDescriptor.decode descriptor = .ok expected := by
   unfold resolve resolveExact at accepted
   cases decoded : LaunchDescriptor.decode descriptor <;> simp [decoded, Bind.bind, Except.bind] at accepted
-  rename_i v; cases v <;> simp at accepted; split at accepted <;> simp_all [Pure.pure, Except.pure]
+  split at accepted <;> simp_all [Pure.pure, Except.pure]
 
 /-- Even across different scope policies, accepting the same descriptor
 preserves the same store addresses, derivation, and selected output. The
@@ -122,7 +122,7 @@ and the origin passed the launch's system and output checks. -/
     (descriptor : String) (h : DispatchHandle) (b c : World) : Prop :=
   let pair := endpoints scope cache h
   ∃ expected, ∃ launch : Launch scope expected, ∃ receipt prepared z,
-    LaunchDescriptor.decode descriptor = .ok (.exact expected) ∧
+    LaunchDescriptor.decode descriptor = .ok expected ∧
     resolve scope descriptor = .ok ⟨expected, launch⟩ ∧
     Store.DerivationReplica.stageAdvertised nix pair.1 pair.2 launch.request b = .ok receipt z ∧
     launch.prepare nix z = .ok prepared c

@@ -41,11 +41,9 @@ public theorem same_selection {descriptor work : String} {actual expected : Laun
   rename_i grant
   cases g : LaunchDescriptor.decode grant.work <;>
     simp [g] at binding
-  rename_i value
-  cases value <;> simp [Pure.pure, Except.pure] at binding
   obtain ⟨rfl, rfl⟩ := binding
   rw [g] at decoded
-  exact (LaunchDescriptor.Descriptor.exact.inj (Except.ok.inj decoded)).symm
+  exact (Except.ok.inj decoded).symm
 
 private theorem withheld_false (call : Call UInt64 UInt64 String) (s : World) :
     (withheld call s).val = false := by

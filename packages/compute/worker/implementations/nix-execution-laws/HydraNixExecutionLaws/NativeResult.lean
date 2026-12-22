@@ -11,7 +11,7 @@ open Hydra.Protocol.WorkerControl (Evidence)
 and any known path in the exact grant. -/
 private theorem Receipt.selected_output {handle : Dispatch} {mode : DescriptorMode}
     (receipt : Receipt handle mode) {expected : LaunchDescriptor.Expected}
-    (decoded : mode.decode handle.dispatch.descriptor = .ok (.exact expected)) :
+    (decoded : mode.decode handle.dispatch.descriptor = .ok expected) :
     receipt.result.derivationPath = expected.derivationPath ∧
       receipt.result.outputName = expected.outputName ∧
       ∀ path, expected.outputPath = some path → receipt.result.path = path := by
@@ -26,7 +26,7 @@ private theorem Receipt.selected_output {handle : Dispatch} {mode : DescriptorMo
 /-- Extract the selection from a receipt in the exact descriptor mode. -/
 public theorem Receipt.known_output {handle : Dispatch} (receipt : Receipt handle)
     {expected : LaunchDescriptor.Expected}
-    (decoded : LaunchDescriptor.decode handle.dispatch.descriptor = .ok (.exact expected)) :
+    (decoded : LaunchDescriptor.decode handle.dispatch.descriptor = .ok expected) :
     receipt.result.derivationPath = expected.derivationPath ∧
       receipt.result.outputName = expected.outputName ∧
       ∀ path, expected.outputPath = some path → receipt.result.path = path :=

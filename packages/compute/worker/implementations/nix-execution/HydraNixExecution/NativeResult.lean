@@ -74,16 +74,16 @@ public inductive DescriptorMode where
   | named
 
 private abbrev DescriptorMode.decode (mode : DescriptorMode) (descriptor : String) :
-    Except String LaunchDescriptor.Descriptor :=
+    Except String LaunchDescriptor.Expected :=
   match mode with
   | .exact => LaunchDescriptor.decode descriptor
-  | .named => (LaunchDescriptor.NamedCapacity.interpret descriptor).map fun (_, expected) => .exact expected
+  | .named => (LaunchDescriptor.NamedCapacity.interpret descriptor).map Prod.snd
 
 /-- The observed name, store, and any previously known output path must
 agree with the entire routed launch retained by the reservation authority. -/
 public def accepts (handle : Dispatch) (result : Result) (mode : DescriptorMode := .exact) : Bool :=
   match (mode.decode handle.dispatch.descriptor).toOption with
-  | some (.exact expected) =>
+  | some expected =>
     expected.derivationPath == result.derivationPath && expected.outputName == result.outputName &&
       expected.targetStore == some result.targetStore && expected.storeDir == some result.storeDir &&
       expected.originStore.isSome && expected.outputPath.all (· == result.path) &&

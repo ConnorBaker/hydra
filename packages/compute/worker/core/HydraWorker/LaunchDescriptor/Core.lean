@@ -35,12 +35,6 @@ public structure Expected where
   targetStore : Option String := none
   deriving FromJson, ToJson
 
-/-- Both forms of a dispatch descriptor. New native Web grants carry an
-exact selection. Existing non-Web clients can still send a profile alias. -/
-public inductive Descriptor where
-  | legacy (profile : String)
-  | exact (expected : Expected)
-
 private def Expected.valid (expected : Expected) : Bool :=
   validProfile expected.profile && !expected.derivationPath.isEmpty && !expected.outputName.isEmpty &&
     [expected.outputPath, expected.storeDir, expected.originStore, expected.targetStore].all
@@ -53,16 +47,15 @@ public def encode (expected : Expected) : Except String String := do
     throw "invalid or oversized exact worker launch descriptor"
   return encoded
 
-/-- Decode the canonical versioned representation, or a legacy untagged
-profile. Malformed descriptors and unknown tagged versions are refused. -/
-public def decode (value : String) : Except String Descriptor := do
+/-- Decode the canonical versioned representation. Legacy untagged profiles,
+malformed descriptors, and unknown tagged versions are refused. -/
+public def decode (value : String) : Except String Expected := do
   if !value.startsWith family then
-    unless validProfile value do throw "invalid legacy worker profile"
-    return .legacy value
+    throw "named realization requires an exact launch descriptor"
   unless value.startsWith versionOne && value.utf8ByteSize ≤ 8192 do
     throw "unsupported or oversized worker launch descriptor"
   let expected : Expected ← (Json.parse (value.drop versionOne.length).toString).bind fromJson?
   unless (← encode expected) == value do throw "noncanonical worker launch descriptor"
-  return .exact expected
+  return expected
 
 end Hydra.Agent.LaunchDescriptor
