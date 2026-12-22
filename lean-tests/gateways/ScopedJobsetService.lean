@@ -116,6 +116,7 @@ def main (args : List String) : IO Unit := do
   let some seenA := portfolio.operations "a" "release" | throw (IO.userError "missing first route")
   let some seenB := portfolio.operations "b" "release" | throw (IO.userError "missing second route")
   unavailable first
+  check ((← opened.get) == #["a"]) "scoped registration opened another scope"
   unavailable composed.list
   unavailable composed.operations
   unavailable seenA
@@ -138,7 +139,9 @@ def main (args : List String) : IO Unit := do
     ops.realizationSlots.isNone && ops.realizationRoutes.isNone && ops.realizationChecks.isNone &&
     ops.realizationLoads.isNone && ops.realizationHolds.isNone && ops.resources.isNone && ops.topology.isNone)
     "invented a shared authority observation"
-  check ((← opened.get) == #["a", "a", "a", "a", "b", "a"]) "acquisition crossed scopes or reopened a service"
+  let openedLog ← opened.get
+  check (openedLog == #["a", "a", "b", "a", "a", "a"] || openedLog == #["a", "b", "a", "a", "a", "a"])
+    "acquisition crossed scopes or reopened a service"
   let wrong := service effects "b" 1
   let crossed ← compose #[{a with acquire := pure {wrong with history := fun _ _ => wrong.history "b" "release"}}, b]
   unavailable crossed.service.list

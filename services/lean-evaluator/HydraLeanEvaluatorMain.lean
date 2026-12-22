@@ -10,6 +10,7 @@ import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.InputQuote
 import HydraEvaluationSQLite.JournalAuthority
+import HydraSqlSQLite.Client
 import Grpc.Health
 
 open Lean Hydra.Evaluator
@@ -326,4 +327,6 @@ public def main (args : List String) : IO Unit := do
   let usageText := usage program
   Hydra.Cli.dispatchUnit usageText (parseArgs usageText) (fun cmd =>
     try execute cmd
-    finally Hydra.Sql.Postgres.closePool) args
+    finally
+      try Hydra.Sql.Postgres.closePool
+      finally Hydra.Sql.SQLite.closePool) args

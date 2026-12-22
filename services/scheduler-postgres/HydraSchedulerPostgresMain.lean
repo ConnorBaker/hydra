@@ -306,7 +306,7 @@ private def execute : SchedulerPostgresCommand → IO Unit
     (inspectAssignmentGroupM triggerId).run ⟨c, psql⟩
   | .replanUnused psql file triggerId who fb reqRepl => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
-    (replanUnusedGroupConditionalM triggerId who fb true reqRepl).run ⟨c, psql⟩
+    (replanUnusedGroupConditionalM triggerId who fb reqRepl).run ⟨c, psql⟩
   | .replanQuiesced psql file triggerId who fb => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
     (replanQuiescedGroupM triggerId who fb).run ⟨c, psql⟩

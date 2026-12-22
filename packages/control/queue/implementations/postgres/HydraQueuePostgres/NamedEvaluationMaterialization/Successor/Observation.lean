@@ -195,15 +195,14 @@ private def inspectGroupFetched (link : GroupLink) (render : Render)
           WITH RECURSIVE edges AS (
             SELECT entry->>'oldPolicy' AS old_pol, entry->>'newPolicy' AS new_pol, entry, m.id
             FROM {table}.group_migrations m, jsonb_array_elements(m.lane_policies) AS entry
-          ), walk(old_pol, entry, depth) AS (
-            SELECT e.old_pol, e.entry, 1
-            FROM edges e
-            WHERE e.new_pol = {curLit}
+          ), walk(old_pol, entry, depth, seen) AS (
+            SELECT e.old_pol, e.entry, 1, ARRAY[{curLit}, e.old_pol]
+            FROM (SELECT * FROM edges WHERE new_pol = {curLit} ORDER BY id DESC LIMIT 1) e
             UNION ALL
-            SELECT e.old_pol, e.entry, w.depth + 1
+            SELECT e.old_pol, e.entry, w.depth + 1, w.seen || e.old_pol
             FROM walk w
-            JOIN edges e ON e.new_pol = w.old_pol
-            WHERE w.depth < 64
+            JOIN LATERAL (SELECT * FROM edges WHERE new_pol = w.old_pol ORDER BY id DESC LIMIT 1) e ON true
+            WHERE w.depth < 64 AND NOT (e.old_pol = ANY(w.seen))
           )
           SELECT COALESCE((SELECT json_agg(entry ORDER BY depth)::text FROM walk), '[]')"
         let chainReply ← OptionT.lift <| dest.writer chainSql true
@@ -275,21 +274,5 @@ public def inspectAnyGroup (l : GroupLink) (render : Render) (scope : String) (t
       OptionT.mk (inspectGroupFetched link render mkRender trigger call expected view original target)
     else
       OptionT.lift (throw (IO.userError "unconfirmed grouped evaluator grant"))
-
-/-- Temporary Wave-1 forwarding alias for `inspectGroup`. -/
-public def inspectGroupWithHistory (l : GroupLink)
-    (mkRender : Array ResourceReservation.Limit → Render)
-    (scope : String) (token : ByteArray)
-    (placement : EvaluationEnrollment.Placement) (original target : JournalAuthority.Id) :
-    IO (Option (Producer × Option (SelectedIntent × Key))) :=
-  inspectGroup l (mkRender l.destination.config.limits) scope token placement original target (some mkRender)
-
-/-- Temporary Wave-1 forwarding alias for `inspectAnyGroup`. -/
-public def inspectAnyGroupWithHistory (l : GroupLink)
-    (mkRender : Array ResourceReservation.Limit → Render)
-    (scope : String) (token : ByteArray)
-    (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id) :
-    IO (Option (Producer × Option (SelectedIntent × Key))) :=
-  inspectAnyGroup l (mkRender l.destination.config.limits) scope token placement original (some mkRender)
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Observation

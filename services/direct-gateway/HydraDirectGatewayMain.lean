@@ -3,6 +3,7 @@ module
 import HydraFoundation.Cli
 import HydraJobsetApi.AttemptLogs
 import HydraJobsetSQLite.AttemptLogs
+import HydraSqlSQLite.Client
 import HydraWebLocal.Command
 
 open Lean Hydra.Web Hydra.Jobset
@@ -99,4 +100,6 @@ private def execute : DirectCommand → IO Unit
     Command.listen usage readConfig (fun config serve => Jobsets.withLocalService config serve) args
 
 public def main : List String → IO Unit :=
-  Hydra.Cli.dispatchUnit usage parseArgs execute
+  Hydra.Cli.dispatchUnit usage parseArgs fun cmd =>
+    try execute cmd
+    finally Hydra.Sql.SQLite.closePool

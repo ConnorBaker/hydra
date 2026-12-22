@@ -48,6 +48,6 @@ path = "../../packages/compute/worker/core"
 name = "hydra-lib-worker-recovery"
 path = "../../packages/compute/worker/api-recovery"
 [[lean_exe]]
-moreLinkArgs = [ "-l:libhydra_pg_ffi.a", "-lpq", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-evaluation-reconciler-postgres"
 root         = "HydraEvaluationReconcilerPostgresMain"

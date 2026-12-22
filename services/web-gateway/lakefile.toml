@@ -53,6 +53,10 @@ name = "hydra-lib-sql-postgres"
 path = "../../packages/substrates/sql/implementations/postgres"
 
 [[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../packages/substrates/sql/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-web"
 path = "../../packages/gateways/web/implementations/gateway"
 
@@ -64,6 +68,6 @@ path = "../../packages/gateways/web/implementations/local"
 name = "hydra-lib-worker"
 path = "../../packages/compute/worker/core"
 [[lean_exe]]
-moreLinkArgs = [ "-l:libhydra_pg_ffi.a", "-lpq", "-l:libhydra_sqlite_ffi.a", "-lsqlite3", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lhydra_sqlite_ffi", "-lsqlite3", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-web-gateway"
 root         = "HydraWebGatewayMain"

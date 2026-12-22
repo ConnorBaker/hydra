@@ -4,6 +4,7 @@ import HydraCompletionPostgres.Promotion
 import HydraCompletionRouting.Provider
 import HydraCompletionSql.RouteObservation
 import HydraFoundation.Cli
+import HydraSqlSQLite.Client
 
 open Lean (FromJson toJson)
 open Hydra.Completion.Promotion (Request run)
@@ -87,4 +88,6 @@ private def execute (cli : CliArgs) : IO UInt32 := do
 public def main : List String → IO UInt32 :=
   Hydra.Cli.run (Hydra.Cli.parseWrappedHelp fullUsage usage parseArgs) fun cli =>
     try execute cli
-    finally Hydra.Sql.Postgres.closePool
+    finally
+      try Hydra.Sql.Postgres.closePool
+      finally Hydra.Sql.SQLite.closePool

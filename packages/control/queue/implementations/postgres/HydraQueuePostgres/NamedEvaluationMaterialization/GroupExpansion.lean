@@ -19,10 +19,8 @@ import HydraQueuePostgres.Cursor
 /-!
 End-to-end fenced, resumable expansion of a shared grouped managed warm pool.
 
-Unlike narrow `WarmPool.Postgres.Managed.expandRoster` (which only grows
-`warm_fleet.claimants`, `warm_workers`, and `epoch`), `expandGroup` atomically
-updates the destination pool binding, resource limits, fleet roster, `held_cursor`,
-`registration_cursor`, caller scope, each lane's `report_policy` (preserving prior
+`expandGroup` atomically updates the destination pool binding, resource limits,
+fleet roster, `held_cursor`, `registration_cursor`, caller scope, each lane's `report_policy` (preserving prior
 policies in `report_policy_history`), and each lane's `trigger_cursor` (when
 installed), recording the transition in `group_migrations` so interrupted
 migrations can resume idempotently and pre-expansion realizations remain
@@ -386,16 +384,8 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
     END $check_new$;
     INSERT INTO {table}.warm_workers (claimant) SELECT unnest({addRoster}) ON CONFLICT (claimant) DO NOTHING;
     UPDATE {table}.pool SET binding = decode('{newBindHex}', 'hex') WHERE singleton;
-    DO $upd_fleet$ BEGIN
-      IF EXISTS (SELECT FROM pg_attribute WHERE attrelid = '{table}.warm_fleet'::regclass
-          AND attname = 'pulse' AND NOT attisdropped) THEN
-        EXECUTE 'UPDATE {table}.warm_fleet SET binding = $1, claimants = $2, epoch = epoch + 1, pulse = pulse + 1'
-          USING decode('{newBindHex}', 'hex'), {newRoster};
-      ELSE
-        EXECUTE 'UPDATE {table}.warm_fleet SET binding = $1, claimants = $2, epoch = epoch + 1'
-          USING decode('{newBindHex}', 'hex'), {newRoster};
-      END IF;
-    END $upd_fleet$;" else ""
+    UPDATE {table}.warm_fleet
+      SET binding = decode('{newBindHex}', 'hex'), claimants = {newRoster}, epoch = epoch + 1, pulse = pulse + 1;" else ""
   let applySql := s!"{poolUpdate}{heldUpdate}{regUpdate}
     INSERT INTO hydra_grant_proposals.scopes (name) VALUES ({PostgresSql.sqlUtf8Bytes newCaller})
       ON CONFLICT (name) DO NOTHING;
@@ -449,7 +439,9 @@ private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceRese
     DO $lock_eval$ BEGIN
       PERFORM 1 FROM {table}.pool WHERE singleton
         AND uuid_send(lineage) = decode('{lane.queue.evaluator.ledgerHistory}', 'hex') FOR UPDATE;
-      IF NOT FOUND THEN RAISE EXCEPTION 'missing evaluator pool for lane {lane.project}/{lane.jobset}'; END IF;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'missing evaluator pool for lane %/%', {PostgresSql.sqlUtf8Text lane.project}, {PostgresSql.sqlUtf8Text lane.jobset};
+      END IF;
     END $lock_eval$;
     INSERT INTO {table}.report_policy_history (policy, rule_json, destination_limits)
       VALUES (decode('{oldHex}', 'hex'), {PostgresSql.sqlBytes oldRuleBytes}, {PostgresSql.sqlBytes oldLimitsBytes})
@@ -458,7 +450,7 @@ private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceRese
       IF EXISTS (SELECT 1 FROM {table}.report_policy WHERE singleton AND policy = decode('{oldHex}', 'hex')) THEN
         UPDATE {table}.report_policy SET policy = decode('{newHex}', 'hex') WHERE singleton;
       ELSIF NOT EXISTS (SELECT 1 FROM {table}.report_policy WHERE singleton AND policy = decode('{newHex}', 'hex')) THEN
-        RAISE EXCEPTION 'unexpected report policy for lane {lane.project}/{lane.jobset}';
+        RAISE EXCEPTION 'unexpected report policy for lane %/%', {PostgresSql.sqlUtf8Text lane.project}, {PostgresSql.sqlUtf8Text lane.jobset};
       END IF;
     END $swap_policy$;
     SELECT CASE WHEN to_regclass('{table}.trigger_cursor') IS NULL THEN 'f' ELSE 't' END"

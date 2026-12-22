@@ -15,8 +15,6 @@ public def sqlBytes (b : ByteArray) : String := s!"decode('{Sql.encodeBlob b}', 
 public def sqlUtf8Bytes (s : String) : String := sqlBytes s.toUTF8
 /-- Format UTF-8 text as a PostgreSQL `text` expression via `convert_from(decode('...', 'hex'), 'UTF8')`. -/
 public def sqlUtf8Text (s : String) : String := s!"convert_from({sqlUtf8Bytes s}, 'UTF8')"
-/-- Temporary Wave-1 compatibility alias for `sqlUtf8Bytes`. -/
-public abbrev sqlText (s : String) : String := sqlUtf8Bytes s
 /-- Format a pre-encoded hex string as a PostgreSQL `decode('...', 'hex')` literal. -/
 public def sqlHex (h : String) : String := s!"decode('{h}', 'hex')"
 /-- Decode lowercase hexadecimal bytes or throw `msg`. -/

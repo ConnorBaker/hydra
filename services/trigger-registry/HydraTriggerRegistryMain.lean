@@ -3,6 +3,7 @@ module
 import HydraFoundation.Cli
 import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraSqlPostgres.Service
+import HydraSqlSQLite.Client
 import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -129,4 +130,6 @@ private def parseArgs : List String → Except String (String × String × Bool)
 public def main : List String → IO Unit :=
   Hydra.Cli.dispatchUnit usage parseArgs fun (config, bind, bootstrap) =>
     try serve config bind bootstrap
-    finally Hydra.Sql.Postgres.closePool
+    finally
+      try Hydra.Sql.Postgres.closePool
+      finally Hydra.Sql.SQLite.closePool

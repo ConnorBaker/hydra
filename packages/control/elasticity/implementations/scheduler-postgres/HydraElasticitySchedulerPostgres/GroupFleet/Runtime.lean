@@ -359,8 +359,10 @@ def runGroupFleet (psql nixStore : System.FilePath)
       rule := q.rule
       policyBytes := if lanes.size > 1 then some polBytes else none
       verifyPolicy := NamedEvaluationMaterialization.Postgres.ScheduledObservation.verifyGroup link
-      authenticate := DurableQueue.PostgresAdmission.ManagedWarm.Group.authenticateTransferWithHistory
-        link NamedPlacement.encodeOffer scope q.evaluationPlacement
+      authenticate := fun item key =>
+        DurableQueue.PostgresAdmission.ManagedWarm.Group.authenticateTransfer
+          link (NamedPlacement.encodeOffer dHist.config.limits) scope q.evaluationPlacement
+          item key (some NamedPlacement.encodeOffer)
     } : DurableQueue.PostgresAdmission.ManagedWarm.Lane)
     laneMeta := laneMeta.push (polBytes, e.source)
   let (attach, admissible, deferCold) := groupColdHooks tx fleet routes firstClaimant cold
@@ -370,13 +372,13 @@ def runGroupFleet (psql nixStore : System.FilePath)
   g.verify realizationBatch
   runBoth (do
     let adviser ← remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
-    g.admitWithHistory laneMeta admissionBatch (fun snapshot => do
+    g.admit admissionBatch (fun snapshot => do
       if let some request := adviser then
         if !snapshot.requests.isEmpty then request snapshot else return snapshot.plan
       else return snapshot.plan) (fun events => do
         for event in events do
-          if let some cause := event.unavailable then throw cause))
-    fun _ => g.visitPageWithHistory laneMeta realizationBatch
+          if let some cause := event.unavailable then throw cause) (some laneMeta))
+    fun _ => g.visitPage realizationBatch (some laneMeta)
 
 def replanSetup (link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink)
     (fleet : WarmPool.Postgres.Config) (tx : Postgres.Transaction)
@@ -385,8 +387,9 @@ def replanSetup (link : NamedEvaluationMaterialization.Postgres.ManagedWarm.Grou
   let q := c.managedWarmQueue
   let scope := (Lean.toJson (c.project, c.jobset)).compress
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse q.rule.authority)
-  let some (_, some (item, key)) ← NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectAnyGroupWithHistory
-      link NamedPlacement.encodeOffer scope triggerId.toUTF8 q.evaluationPlacement id
+  let some (_, some (item, key)) ← NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectAnyGroup
+      link (NamedPlacement.encodeOffer link.destination.config.limits) scope triggerId.toUTF8
+      q.evaluationPlacement id (some NamedPlacement.encodeOffer)
     | throw (IO.userError "missing grouped realization for trigger")
   let cold := c.reserveWhileCold.getD false
   let admissible : UInt64 → IO Bool := fun claimant => do
@@ -414,21 +417,8 @@ def runGroupReplan (env : GroupEnv) (guarded : Bool) (triggerId : String)
     q.rule link.destination.config.limits item
   act tx link.destination.config effRule q.wireHistory q.scope item key admissible fleet
 
-def replanUnusedGroupM (triggerId : String) (targetClaimant : UInt64)
-    (fallback : Option UInt64) : ReaderT GroupEnv IO Unit := fun env =>
-  runGroupReplan env true triggerId fun tx cfg rule hist scope item key admissible fleet => do
-    let openPool (claimant : UInt64) := do
-      let pool ← WarmPool.Postgres.Managed.reopen tx fleet claimant
-      return (pool.journal, pool.store)
-    match ← DurableQueue.PostgresAdmission.ManagedWarm.Replan.retireAndReplan
-        tx cfg hist scope rule item key targetClaimant fallback admissible openPool
-        (some fleet.claimants) with
-    | .claimed => IO.println "claimed"
-    | .retiredUnused => IO.println "retired-unused"
-    | .replanned who op assign => printReplanned who op assign
-
 def replanUnusedGroupConditionalM (triggerId : String) (targetClaimant : UInt64)
-    (fallback : Option UInt64) (ifUnclaimed requireReplacement : Bool) :
+    (fallback : Option UInt64) (requireReplacement : Bool) :
     ReaderT GroupEnv IO Unit := fun env =>
   runGroupReplan env true triggerId fun tx cfg rule hist scope item key admissible fleet => do
     let openPool (claimant : UInt64) := do
@@ -436,7 +426,7 @@ def replanUnusedGroupConditionalM (triggerId : String) (targetClaimant : UInt64)
       return (pool.journal, pool.store)
     match ← DurableQueue.PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
         tx cfg hist scope rule item key targetClaimant fallback admissible openPool
-        ifUnclaimed requireReplacement (some fleet.claimants) with
+        requireReplacement (some fleet.claimants) with
     | .claimed => IO.println "claimed"
     | .retiredUnused => IO.println "retired-unused"
     | .fallbackUnavailable => IO.println "fallback-unavailable"
@@ -468,16 +458,16 @@ def inspectAssignmentGroupM (triggerId : String) : ReaderT GroupEnv IO Unit := f
   let scope := (Lean.toJson (c.project, c.jobset)).compress
   let id ← IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse q.rule.authority)
   let readSource := fun () =>
-    NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectAnyGroupWithHistory
-      link NamedPlacement.encodeOffer scope triggerId.toUTF8
-      q.evaluationPlacement id
+    NamedEvaluationMaterialization.Postgres.Successor.Observation.inspectAnyGroup
+      link (NamedPlacement.encodeOffer link.destination.config.limits) scope triggerId.toUTF8
+      q.evaluationPlacement id (some NamedPlacement.encodeOffer)
   let some (_, some (itemBefore, keyBefore)) ← readSource ()
     | throw (IO.userError "missing grouped realization for trigger")
   let table := Hydra.Completion.ResourceReservedPostgres.table
   let sql := s!"SELECT json_build_object(
-      'project', convert_from({DurableQueue.PostgresSql.sqlText c.project}, 'UTF8'),
-      'jobset', convert_from({DurableQueue.PostgresSql.sqlText c.jobset}, 'UTF8'),
-      'trigger', convert_from({DurableQueue.PostgresSql.sqlText triggerId}, 'UTF8'),
+      'project', {DurableQueue.PostgresSql.sqlUtf8Text c.project},
+      'jobset', {DurableQueue.PostgresSql.sqlUtf8Text c.jobset},
+      'trigger', {DurableQueue.PostgresSql.sqlUtf8Text triggerId},
       'invocation', '{itemBefore.origin.attempt.invocation}',
       'request', r.request_id::text,
       'generation', r.generation::text,

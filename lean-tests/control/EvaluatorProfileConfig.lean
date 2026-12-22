@@ -19,7 +19,7 @@ run_meta do
 private def checkRetained : IO Unit := do
   let profile : Profile := ⟨"p", "./jobs.nix", #["--argstr", "α"], some (Json.mkObj [("chunk", 1)])⟩
   let binding := r#"{"bindingDescriptor":{"chunk":1},"evaluationArgs":["--argstr","α"],"executable":"/tool","profile":"p","source":"./jobs.nix"}"#.toUTF8
-  let work ← IO.ofExcept (Descriptor.decode r#"{"attempt":"4","authority":"ordinary","invocation":"31","operation":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"profile":"p","profileBinding":"{\"bindingDescriptor\":{\"chunk\":1},\"evaluationArgs\":[\"--argstr\",\"α\"],\"executable\":\"/tool\",\"profile\":\"p\",\"source\":\"./jobs.nix\"}"}"#)
+  let work ← IO.ofExcept (Descriptor.decode r#"{"attempt":"4","authority":"ordinary","invocation":"31","operation":[9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9,9],"profile":"p","profileBinding":"{\"bindingDescriptor\":{\"chunk\":1},\"evaluationArgs\":[\"--argstr\",\"α\"],\"executable\":\"/tool\",\"profile\":\"p\",\"source\":\"./jobs.nix\"}","requiresAuthority":false}"#)
   let token := ByteArray.mk (Array.replicate 32 9)
   let source := ByteArray.empty.push 0 ++ "hydra.jobset-operation.v1".toUTF8 ++ token ++ binding
   unless profile.binding "/tool" == binding && work.source == source &&

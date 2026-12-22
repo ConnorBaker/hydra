@@ -317,7 +317,7 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
             assert held[:6] == ("51", "0", "0", "0", None, "0") and held[7:] == (1, "pending", "0"), held
             assert json.loads(held[6]) == {
                 "invocation": "51", "attempt": "0", "authority": producer_info["authority"], "profile": "jobs",
-                "operation": list(operation), "profileBinding": profile.decode(),
+                "operation": list(operation), "profileBinding": profile.decode(), "requiresAuthority": False,
             }
             intact()
             changed = deepcopy(independent)
@@ -493,7 +493,7 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
         assert grant[:5] == ("1", "0", "0", "0", "0")
         assert json.loads(grant[5]) == {
             "invocation": "1", "attempt": "0", "authority": "fixture-evaluator", "profile": "jobs",
-            "operation": list(operation), "profileBinding": profile.decode(),
+            "operation": list(operation), "profileBinding": profile.decode(), "requiresAuthority": False,
         }
         assert one(directory / "evaluator.sqlite", "SELECT invocation, number, source, outcome "
                    "FROM hydra_eval_attempts") == (

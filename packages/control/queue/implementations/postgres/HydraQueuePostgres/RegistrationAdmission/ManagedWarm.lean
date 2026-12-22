@@ -273,34 +273,37 @@ public def eligibleOffers (g : Group)
   for (owner, result) in g.owners.zip probeResults do
     routeReady := routeReady.insert owner.claimant result
   let cache ← Std.Mutex.new ({} : Std.HashMap (UInt64 × UInt64)
-    (Task (Except IO.Error (Option (Std.HashMap UInt64 (Decision.Call × Decision.View))))))
+    (Task (Except IO.Error (Hydra.Controller.RealizationHandoff.SelectedIntent ×
+      Std.HashMap UInt64 (PlacementSet.Discovery.Input × Decision.View)))))
   let (c, s) := (g.config, Identity.scope g.writer g.writer g.config .managedWarm)
   return fun call => do
     if call.request.expected.isSome || isEvaluationRequest call.key.request then return false
+    let some expected ← Enrollment.recover (Identity.ledger g.writer s) s (ManagedObservation.originalCall call)
+      | return false
+    let .realization callItem := expected.entry | throw (IO.userError "expected a realization")
     let keyPair := (call.key.request, call.key.generation)
     let task ← cache.atomically do
       let map ← get
       if let some existing := map[keyPair]? then
         return existing
       let spawned ← IO.asTask (prio := .dedicated) do
-        let some expected ← Enrollment.recover (Identity.ledger g.writer s) s (ManagedObservation.originalCall call)
-          | return none
-        let .realization item := expected.entry | throw (IO.userError "expected a realization")
-        let (lane, effRule) ← g.resolveLane laneMeta item
-        lane.authenticate item call.key
+        let (lane, effRule) ← g.resolveLane laneMeta callItem
+        lane.authenticate callItem call.key
         let roster := laneMeta.map (fun _ => g.claimants)
-        let o ← ManagedObservation.observe (g.writer · true) c g.history g.scope effRule item call.key roster
-        let mut byOp : Std.HashMap UInt64 (Decision.Call × Decision.View) := {}
+        let o ← ManagedObservation.observe (g.writer · true) c g.history g.scope effRule callItem call.key roster
+        let mut byOp : Std.HashMap UInt64 (PlacementSet.Discovery.Input × Decision.View) := {}
         for i in List.finRange effRule.placements.size do
           let inp := o.inputs i
-          byOp := byOp.insert inp.call.operation (inp.call, o.views i)
-        return some byOp
+          byOp := byOp.insert inp.call.operation (inp, o.views i)
+        return (callItem, byOp)
       set (map.insert keyPair spawned)
       return spawned
-    let some byOp ← IO.ofExcept (← IO.wait task) | return false
-    let some (expectedCall, view) := byOp[call.operation]?
+    let (item, byOp) ← IO.ofExcept (← IO.wait task)
+    unless callItem == item do throw (IO.userError "changed managed realization")
+    let some (inp, view) := byOp[call.operation]?
       | throw (IO.userError "unknown placement")
-    if ManagedObservation.originalCall call != expectedCall then return false
+    if ManagedObservation.originalCall call != inp.call then return false
+    unless inp.id == expected.id && inp.worker == expected.worker do throw (IO.userError "changed managed alternative")
     unless view.winner.isNone && view.receipt.isNone do return false
     let owner ← g.ownerFor call
     let .ok (_, work) := Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor | return false
@@ -384,24 +387,6 @@ public def visitPage (g : Group) (batch : Nat)
   let page ← HeldRound.Postgres.Cursor.openSource g.writer g.cursor batch
   HeldRound.run page (g.visit · laneMeta) g.config.pin.verify true
 
-/-- Temporary Wave-1 forwarding alias for `authenticateTransfer`. -/
-public def authenticateTransferWithHistory (link : Postgres.ManagedWarm.GroupLink)
-    (mkRender : Array ResourceReservation.Limit → Render) (scope : String)
-    (placement : EvaluationEnrollment.Placement) (item : SelectedIntent) (key : Key) : IO Unit :=
-  authenticateTransfer link (mkRender link.destination.config.limits) scope placement item key (some mkRender)
-
-/-- Temporary Wave-1 forwarding alias for `admit`. -/
-public def admitWithHistory (g : Group) (laneMeta : Array (ByteArray × (String → IO String)))
-    (limit : Nat)
-    (planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan))
-    (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit) : IO Unit :=
-  g.admit limit planner observe (some laneMeta)
-
-/-- Temporary Wave-1 forwarding alias for `visitPage`. -/
-public def visitPageWithHistory (g : Group) (laneMeta : Array (ByteArray × (String → IO String)))
-    (batch : Nat) : IO Unit :=
-  g.visitPage batch (some laneMeta)
-
 end Group
 
 namespace Replan
@@ -427,7 +412,7 @@ public inductive Outcome where
 worker instance (e.g., a deleted/preempted Kubernetes Pod using an isolated
 local Nix store) and optionally replanning onto a fallback worker. -/
 public inductive ClaimedLossOutcome where
-  /-- The grant has not been claimed by any worker yet; use `retireAndReplan`. -/
+  /-- The grant has not been claimed by any worker yet; use `retireAndReplanConditional`. -/
   | unrecorded
   /-- The recorded launch belongs to a different worker instance; fail closed. -/
   | wrongActor
@@ -504,10 +489,9 @@ public def retireClaimedAndReplan {Actor : Type} [BEq Actor]
     "failed to release retired-claimed slot" .retiredClaimed .replanned
     (retireClaimed key targetClaimant vanishedActor evidence openPool) fleetClaimants
 
-/-- Result of conditional unused retirement (`--if-unclaimed` and/or
-`--require-replacement`). Unlike legacy `retireAndReplan`, `claimed` never
-modifies an existing launch row, and `fallbackUnavailable`/`fallbackOccupied`
-perform zero database writes. -/
+/-- Result of conditional unused retirement (optionally with
+`--require-replacement`). `claimed` never modifies an existing launch row, and
+`fallbackUnavailable`/`fallbackOccupied` perform zero database writes. -/
 public inductive ConditionalOutcome where
   /-- A worker already claimed the assignment; left completely untouched (not fenced). -/
   | claimed
@@ -539,13 +523,12 @@ private def pendingHeldLocksSql (parent : String) (targetOp targetClaimant : UIn
 
 /-- Retire an unused held assignment, unconditionally preserving `claimed`
 launches without fencing them. With `requireReplacement = true`, performs
-replacement or no-change atomically. The `ifUnclaimed` parameter is ignored
-and retained temporarily for Wave-1 compatibility. -/
+replacement or no-change atomically. -/
 public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (history scope : String)
     (rule : Rule) (item : SelectedIntent) (key : Key) (targetClaimant : UInt64)
     (fallback : Option UInt64) (admissible : UInt64 → IO Bool)
     (openPool : UInt64 → IO (Journal × Store))
-    (_ifUnclaimed : Bool := true) (requireReplacement : Bool := false)
+    (requireReplacement : Bool := false)
     (fleetClaimants : Option (Array UInt64) := none) : IO ConditionalOutcome := do
   let o ← ManagedObservation.observe (writer · true) config history scope rule item key fleetClaimants
   let some (winIdx, grant) := o.winner | throw (IO.userError "no active grant to retire")
@@ -657,21 +640,6 @@ public def retireAndReplanConditional (writer : Tx) (config : Identity.Config) (
         return .replanned nextClaimant nextInput.operation nextAssign
       | _ => return .retiredUnused
     | other => throw (IO.userError s!"unexpected conditional retire state: {other}")
-
-/-- Temporary Wave-1 compatibility forwarding alias for `GroupFleet/Runtime.lean`
-(Shard B). Forwards to `retireAndReplanConditional`, so claimed launches are
-never fenced. Remove in Wave 2 once Shard B migrates. -/
-public def retireAndReplan (writer : Tx) (config : Identity.Config) (history scope : String)
-    (rule : Rule) (item : SelectedIntent) (key : Key) (targetClaimant : UInt64)
-    (fallback : Option UInt64) (admissible : UInt64 → IO Bool)
-    (openPool : UInt64 → IO (Journal × Store))
-    (fleetClaimants : Option (Array UInt64) := none) : IO Outcome := do
-  match ← retireAndReplanConditional writer config history scope rule item key targetClaimant
-      fallback admissible openPool true false fleetClaimants with
-  | .claimed => return .claimed
-  | .retiredUnused => return .retiredUnused
-  | .replanned who op assign => return .replanned who op assign
-  | .fallbackUnavailable | .fallbackOccupied => return .retiredUnused
 
 /-- Replan a pending request whose winning assignment was ALREADY durably
 quiesced and released (for example, `retired-claimed` with non-null

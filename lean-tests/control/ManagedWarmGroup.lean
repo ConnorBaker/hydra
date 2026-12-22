@@ -374,24 +374,24 @@ def main (args : List String) : IO Unit := do
   -- 1. --require-replacement against occupied fallback returns .fallbackOccupied with zero mutations.
   let occRes ← PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
     tx c fleet.wireHistory fleet.scope rule sixth key6 c6 (some c7) (fun _ => pure true) openPool
-    (ifUnclaimed := true) (requireReplacement := true)
+    (requireReplacement := true)
   check (occRes == .fallbackOccupied) s!"expected fallbackOccupied, got {repr occRes}"
   let some (_, w6After) := (← seen sixth key6).winner | throw (IO.userError "sixth lost winner")
   check (w6After.held && w6After.row.assignment == 0 && w6After.row.call.request.claimant == c6)
     "fallbackOccupied mutated original hold"
   let l6Count ← tx s!"SELECT count(*) FROM hydra_resource_reserved.launches WHERE request_id = {key6.request} AND generation = {key6.generation}" true
   check (l6Count == "0") "fallbackOccupied unexpectedly wrote launches row"
-  -- 2. --if-unclaimed when worker already claimed returns .claimed WITHOUT fencing launches.state.
+  -- 2. Retiring when worker already claimed returns .claimed WITHOUT fencing launches.state.
   let h6 := dispatch w6.row.call 0
   let p6 ← Managed.reopen tx fleet c6
   let .acquired ← p6.claimAt (fleet.route c6) original h6.key h6.dispatch ⟨"group", "h11-claim"⟩
     | throw (IO.userError "failed to claim sixth grant")
-  let ifUnclaimedRes ← PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
+  let claimedUnfenced ← PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
     tx c fleet.wireHistory fleet.scope rule sixth key6 c6 (some c7) (fun _ => pure true) openPool
-    (ifUnclaimed := true) (requireReplacement := false)
-  check (ifUnclaimedRes == .claimed) s!"expected claimed from ifUnclaimed, got {repr ifUnclaimedRes}"
+    (requireReplacement := false)
+  check (claimedUnfenced == .claimed) s!"expected claimed without fencing, got {repr claimedUnfenced}"
   let l6State ← tx s!"SELECT state FROM hydra_resource_reserved.launches WHERE request_id = {key6.request} AND generation = {key6.generation} AND assignment = 0" true
-  check (l6State == "claimed") s!"ifUnclaimed fenced launch row to {l6State}"
+  check (l6State == "claimed") s!"retireAndReplanConditional fenced launch row to {l6State}"
   -- 3. Post-join state: retired-claimed + whole-action-joined + held = false + request pending.
   -- replanQuiesced grants replacement assignment 1 onto free fallback!
   discard <| p6.journal.retire h6.key h6.dispatch

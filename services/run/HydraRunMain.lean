@@ -3,6 +3,7 @@ module
 import HydraFoundation.Cli
 import HydraNixExecution.Agent
 import HydraDirect.Controller
+import HydraSqlSQLite.Client
 import HydraStoreReplicaSQLite.Registry
 
 open Lean
@@ -266,3 +267,5 @@ public def main (args : List String) : IO UInt32 := do
       reply (failure "usage" "invalid command arguments") 2
   catch cause =>
     reply (failure "input" (toString cause)) 2
+  finally
+    Hydra.Sql.SQLite.closePool

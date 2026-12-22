@@ -187,6 +187,7 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
   let b ← bind c .managedWarm
   let guard := guardFleet b none
   let guardRead := guardFleetRead b none
+  let lockedExecute : Transaction := fun sql _ => tx (guard ++ sql) false
   let execute : Transaction := fun sql ro =>
     if ro then tx (guardRead ++ sql) true else tx (guard ++ sql) false
   let lineage : LedgerLineage := ⟨"hydra_resource_reserved", c.history, discard (execute "SELECT 1" true)⟩
@@ -218,7 +219,7 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
       readLaunchableAt := fun submitted actor key d id => do
         checkRoute submitted d
         let occurrence ← exactIdentity id; let instanceId := bytes actor.text
-        let some observed ← readLaunchableIn .named execute key d s!"{occurrence} AND l.instance = {instanceId}
+        let some observed ← readLaunchableIn .named lockedExecute key d s!"{occurrence} AND l.instance = {instanceId}
           AND EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_workers w WHERE w.claimant = {claimant} AND w.instance = {instanceId})" | return none
         if exact : observed.identity = id then return some ⟨observed.identity, exact⟩
         throw (IO.userError "managed entry observation changed the execution occurrence")
@@ -326,7 +327,8 @@ private def install := "
     RETURN NEW;
   END $guard$;
   CREATE TRIGGER elected_epoch BEFORE UPDATE OF epoch ON hydra_resource_reserved.warm_fleet
-    FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.require_election();"
+    FOR EACH ROW EXECUTE FUNCTION hydra_resource_reserved.require_election();
+  UPDATE hydra_resource_reserved.warm_fleet SET elected = true;"
 
 /-- Install only on a fresh managed namespace. No in-place adoption
 of an existing scaler, controlled intake or leased host. -/
@@ -351,13 +353,13 @@ private def owner (tx : Transaction) (c : Config) (b : Binding) (epoch pulse : N
     let (waiting, previous) ← pending.get
     let rest := waiting.erase who
     if !rest.isEmpty then pending.set (rest, previous) else
-      let result ← tx s!"{guard} UPDATE hydra_resource_reserved.warm_fleet SET pulse = pulse + 1 WHERE pulse = {previous} RETURNING pulse" false
+      let result ← tx s!"{guard} UPDATE hydra_resource_reserved.warm_fleet SET pulse = pulse + 1 WHERE pulse = {previous} AND elected RETURNING pulse" false
       unless result == toString (previous + 1) do throw (IO.userError "unconfirmed scaler progress")
       pending.set (c.claimants, previous + 1)
   let scaler ← scalerAt tx c b epoch activationGuard (some completed)
   return { scaler with checkUsable := do
     scaler.checkUsable
-    unless (← tx (guard ++ "SELECT 1") false) == "1" do throw (IO.userError "unconfirmed scaler ownership") }
+    unless (← tx (guard ++ "SELECT 1 FROM hydra_resource_reserved.warm_fleet WHERE elected") false) == "1" do throw (IO.userError "unconfirmed scaler ownership") }
 
 /-- Observe a fresh pair, wait locally and try to replace just that pair.
 A competing election or one completed roster invalidates this attempt.
@@ -366,14 +368,20 @@ public def acquire (tx : Transaction) (c : Config) (quietMs : Nat) : IO (Option 
   unless quietMs > 0 do throw (IO.userError "expected a positive quiet interval")
   let b ← bind c .managedWarm
   let guard := guardFleet b none
-  let sample ← tx s!"{guard} SELECT epoch::text || ':' || pulse::text FROM hydra_resource_reserved.warm_fleet WHERE {plain}" false
+  let electedGuard := guard ++ s!"
+    DO $elected$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_fleet WHERE {plain} AND elected) THEN
+        RAISE EXCEPTION 'warm fleet lacks scaler election pulse trigger';
+      END IF;
+    END $elected$;"
+  let sample ← tx s!"{electedGuard} SELECT epoch::text || ':' || pulse::text FROM hydra_resource_reserved.warm_fleet WHERE {plain} AND elected" false
   let [e, p] := sample.splitOn ":" | throw (IO.userError "missing scaler observation")
   let epoch ← Sql.parseNatIO "invalid scaler epoch" e
   let pulse ← Sql.parseNatIO "invalid scaler progress" p
   pause quietMs
   let result ← tx s!"{guard} WITH won AS (
       UPDATE hydra_resource_reserved.warm_fleet SET epoch = epoch + 1, pulse = pulse + 1
-        WHERE epoch = {epoch} AND pulse = {pulse} AND {plain} RETURNING epoch)
+        WHERE epoch = {epoch} AND pulse = {pulse} AND {plain} AND elected RETURNING epoch)
     SELECT COALESCE((SELECT epoch::text FROM won), 'changed')" false
   if result == "changed" then return none
   unless result == toString (epoch + 1) do throw (IO.userError "unconfirmed scaler election")

@@ -254,18 +254,10 @@ public def readPlacementResult {Evidence : DispatchHandle → Type}
   | some ⟨(i, grant), pick⟩ =>
     if success : o.entry = .terminal grant.row.assignment .succeeded then
       let .terminal (.succeeded bytes) ← receipt (resultReader read c) k
-        | throw (IO.userError "missing managed terminal evidence")
+        | throw (IO.userError "missing successful placement receipt")
       let some result := decode (dispatch grant.row.call grant.row.assignment) bytes
         | throw (IO.userError "invalid managed terminal evidence")
       return ⟨o, some ⟨i, grant, pick, success, result⟩⟩
     else return ⟨o, none⟩
-
-/-- Temporary Wave-1 compatibility alias for `readPlacementResult`. -/
-public abbrev readPlacementResultWithRoster {Evidence : DispatchHandle → Type}
-    (decode : ∀ h, ByteArray → Option (Evidence h))
-    (read : String → IO String) (c : Identity.Config) (history scope : String)
-    (r : Rule) (expected : SelectedIntent) (k : Key) (fleetClaimants : Array UInt64) :
-    IO (Σ o : Observation r c.limits expected k, Option (PlacementResult Evidence o)) :=
-  readPlacementResult decode read c history scope r expected k (some fleetClaimants)
 
 end Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation

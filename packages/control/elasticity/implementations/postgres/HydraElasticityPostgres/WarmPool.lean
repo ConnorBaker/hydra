@@ -123,7 +123,8 @@ private def install (b : Fleet) := s!"
       wire_history bytea NOT NULL CHECK (octet_length(wire_history) = 32),
       scope bytea NOT NULL CHECK (octet_length(scope) = 32),
       claimants numeric[] NOT NULL, epoch bigint NOT NULL CHECK (epoch >= 0),
-      pulse bigint NOT NULL DEFAULT 0 CHECK (pulse >= 0));
+      pulse bigint NOT NULL DEFAULT 0 CHECK (pulse >= 0),
+      elected boolean NOT NULL DEFAULT false);
     CREATE TABLE hydra_resource_reserved.warm_workers (
       claimant numeric(20,0) PRIMARY KEY, instance bytea CHECK (octet_length(instance) BETWEEN 1 AND 128));
     DO $install$ BEGIN

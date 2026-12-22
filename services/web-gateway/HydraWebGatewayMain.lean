@@ -17,6 +17,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
+import HydraSqlSQLite.Client
 import HydraWeb.Jobsets.NamedPublication
 import HydraWeb.Jobsets.Remote
 import HydraWeb.Runtime.NamedPublication
@@ -233,8 +234,8 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
       unless work.authority == peer.val && work.attempt.invocation == trigger.run.attempt.invocation &&
           trigger.run.attempt.number < work.attempt.number do
         OptionT.lift <| throw (IO.userError "unexpected grouped successor descriptor")
-      let result ← OptionT.lift <| Successor.Observation.inspectGroupWithHistory link NamedPlacement.encodeOffer trigger.scope
-        trigger.token placement id peer
+      let result ← OptionT.lift <| Successor.Observation.inspectGroup link render trigger.scope
+        trigger.token placement id peer (some NamedPlacement.encodeOffer)
       let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner.row.call.operation, 1⟩
       let some (g, child) := result | return (grant, some (work.attempt, work.source), none)
       unless g.operation == grant.operation && g.attempt == work.attempt && g.source == work.source do
@@ -267,8 +268,8 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
         unless work.authority == peer.val && work.attempt.invocation == trigger.run.attempt.invocation &&
             trigger.run.attempt.number < work.attempt.number do
           OptionT.lift <| throw (IO.userError "unexpected grouped successor descriptor")
-        let result ← OptionT.lift <| Successor.Observation.inspectGroupWithHistory link NamedPlacement.encodeOffer trigger.scope
-          trigger.token placement id peer
+        let result ← OptionT.lift <| Successor.Observation.inspectGroup link render trigger.scope
+          trigger.token placement id peer (some NamedPlacement.encodeOffer)
         let grant : NamedQueue.EvaluationGrant := ⟨peer.val, winner2.row.call.operation, 1⟩
         let some (g, child) := result | return (grant, some (work.attempt, work.source), none)
         unless g.operation == grant.operation && g.attempt == work.attempt && g.source == work.source do
@@ -325,9 +326,9 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
   let (effRule, _, _) ← GroupExpansion.resolveRuleForItem
     (link.evaluator.source · true) (d.writer · true)
     (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule d.config.limits item
-  let ⟨o, result⟩ ← ManagedObservation.readPlacementResultWithRoster readNamedResult
+  let ⟨o, result⟩ ← ManagedObservation.readPlacementResult readNamedResult
     (d.writer · true) d.config link.route.history link.route.scope effRule item key
-    (link.rule.placements.map (·.claimant))
+    (some (link.rule.placements.map (·.claimant)))
   let projected := {item with evidence := WorkEvidence.encode drv outputs}
   let refused := (Array.ofFn o.views).any (·.receipt == some (.recorded .rejected))
   let diagnostic := if refused then match o.entry with
@@ -735,5 +736,5 @@ public def main (args : List String) : IO Unit :=
   try
     Hydra.Cli.dispatchUnit usage parseArgs execute args
   finally
-    -- Wave 2: also call Hydra.Sql.SQLite.closePool once available.
-    Hydra.Sql.Postgres.closePool
+    try Hydra.Sql.Postgres.closePool
+    finally Hydra.Sql.SQLite.closePool

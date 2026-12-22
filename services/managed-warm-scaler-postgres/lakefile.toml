@@ -30,4 +30,4 @@ path = "../../packages/substrates/sql/implementations/postgres"
 [[lean_exe]]
 name = "hydra-managed-warm-scaler-postgres"
 root = "HydraManagedWarmScalerPostgresMain"
-moreLinkArgs = [ "-l:libhydra_pg_ffi.a", "-lpq" ]
+moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq" ]

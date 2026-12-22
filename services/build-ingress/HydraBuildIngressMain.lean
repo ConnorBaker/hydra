@@ -3,6 +3,7 @@ module
 import HydraFoundation.Cli
 import HydraQueueSQLite.BuildIngress
 import HydraQueueRpc.BuildIngress
+import HydraSqlSQLite.Client
 
 open Hydra.Controller.BuildIngress
 
@@ -22,4 +23,6 @@ private def parseArgs : List String → Except String (String × UInt16)
   | _ => Hydra.Cli.failUsage usage
 
 public def main : List String → IO Unit :=
-  Hydra.Cli.dispatchUnit usage parseArgs fun (file, port) => listen file port
+  Hydra.Cli.dispatchUnit usage parseArgs fun (file, port) =>
+    try listen file port
+    finally Hydra.Sql.SQLite.closePool

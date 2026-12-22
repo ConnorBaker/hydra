@@ -52,6 +52,6 @@ path = "../../packages/substrates/protocol/implementations/grpc"
 name = "hydra-lib-worker-rpc"
 path = "../../packages/compute/worker/implementations/grpc"
 [[lean_exe]]
-moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-scheduler"
 root         = "HydraSchedulerMain"

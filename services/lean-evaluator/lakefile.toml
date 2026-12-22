@@ -29,10 +29,14 @@ name = "hydra-lib-foundation"
 path = "../../packages/foundation/core"
 
 [[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../packages/substrates/sql/implementations/sqlite"
+
+[[require]]
 git = "https://github.com/RileyBetts/lean-grpc.git"
 name = "lean-grpc"
 rev = "2e7712ae2f43a26a03790b573e2d788616cef655"
 [[lean_exe]]
-moreLinkArgs = [ "-l:libhydra_pg_ffi.a", "-lpq", "-l:libhydra_sqlite_ffi.a", "-lsqlite3", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq", "-lhydra_sqlite_ffi", "-lsqlite3", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-lean-evaluator"
 root         = "HydraLeanEvaluatorMain"

@@ -139,6 +139,7 @@ def selection(work, grant, run, intent, evaluator, profile, sealed, *, paired=Fa
     assert json.loads(evaluator["descriptor"]) == {
         "invocation": evaluator["request"], "attempt": "0", "authority": "journal",
         "profile": profile["profile"], "profileBinding": source.decode(), "operation": producer["operation"],
+        "requiresAuthority": False,
     }
     with closing(sqlite3.connect(work / "reports.sqlite")) as db:
         rows = db.execute("SELECT invocation,number,source,ordinal,report,outcome FROM hydra_eval_attempts "

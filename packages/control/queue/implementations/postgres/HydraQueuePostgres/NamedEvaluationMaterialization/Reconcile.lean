@@ -456,11 +456,4 @@ public def ScheduledObservation.observeGroupLive (l : GroupLink) (render : Rende
   else
     checkRows rows pending snapshot
 
-/-- Temporary Wave-1 forwarding alias for `ScheduledObservation.inspectGroup`. -/
-public def ScheduledObservation.inspectGroupWithHistory (l : GroupLink)
-    (mkRender : Array ResourceReservation.Limit → Render)
-    (scope : String) (token : ByteArray) (placement : EvaluationEnrollment.Placement)
-    (id : JournalAuthority.Id) : IO (Option (Grant × Option (SelectedIntent × Key))) :=
-  ScheduledObservation.inspectGroup l (mkRender l.destination.config.limits) scope token placement id (some mkRender)
-
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres

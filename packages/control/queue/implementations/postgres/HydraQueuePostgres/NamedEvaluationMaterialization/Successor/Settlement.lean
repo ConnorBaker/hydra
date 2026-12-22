@@ -117,12 +117,15 @@ private def successorUnmatchedOrFailed {target : JournalAuthority.Id}
     | .commandFailed .. => return true
     | .prelaunchRejected _ => return true
     | .completed =>
+      unless d.intent.frontier ≤ report.terminal.reportCount do
+        throw (IO.userError "grouped successor report count precedes frozen prefix")
       let reader := IetsJournal.reader replacement.reader.reader
       let mut offset := d.intent.frontier
       while offset < report.terminal.reportCount do
         let .ok page ← Remote.pollFresh reader work.attempt work.source offset (some report.terminal) 128
           | throw (IO.userError "failed to inspect sealed successor reports")
-        if page.reports.isEmpty then break
+        if page.reports.isEmpty then
+          throw (IO.userError "truncated page while inspecting sealed successor reports")
         if page.reports.any (fun row => row.report.1.name == rule.name) then return false
         offset := offset + page.reports.size
       return true

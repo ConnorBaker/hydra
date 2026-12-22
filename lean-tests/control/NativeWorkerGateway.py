@@ -702,6 +702,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         assert json.loads(grant[5]) == {
             "invocation": str(run_id), "attempt": "0", "authority": citation["authority"],
             "profile": "evaluation", "profileBinding": profile.decode(), "operation": citation["operation"],
+            "requiresAuthority": False,
         }, grant
         if not sealed:
             assert grant[6] == 1, grant
@@ -1048,7 +1049,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                                                    source=str(source), evaluationArgs=[])
                 assert json.loads(descriptor) == dict(invocation=str(run_id), attempt="0",
                     authority="fixture-evaluator", profile="evaluation", profileBinding=profile.decode(),
-                    operation=producer_binding["operation"])
+                    operation=producer_binding["operation"], requiresAuthority=False)
                 assert launch == dict(request=str(run_id), generation="0", operation="0", claimant="0",
                                       assignment=0, descriptor=descriptor.decode())
                 (report,), = journal.execute(
@@ -1405,7 +1406,7 @@ os.execv({nix!r}, [{nix!r}, *sys.argv[1:]])
                 assert json.loads(grant[5]) == {
                     "invocation": str(first_id), "attempt": "0", "authority": "fixture-evaluator",
                     "profile": "evaluation", "operation": producer_binding["operation"],
-                    "profileBinding": bytes(producer_binding["journalSource"]).decode(),
+                    "profileBinding": bytes(producer_binding["journalSource"]).decode(), "requiresAuthority": False,
                 }
                 proposal, = db.execute(
                     "SELECT p.scope, p.request_id || '/' || p.generation, p.operation, p.claimant, p.expected, "

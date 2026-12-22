@@ -15,7 +15,11 @@ path = "../../packages/control/queue/implementations/grpc"
 [[require]]
 name = "hydra-lib-queue-sqlite"
 path = "../../packages/control/queue/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../packages/substrates/sql/implementations/sqlite"
 [[lean_exe]]
-moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-build-ingress"
 root         = "HydraBuildIngressMain"

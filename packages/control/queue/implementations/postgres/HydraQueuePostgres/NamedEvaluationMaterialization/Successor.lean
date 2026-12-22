@@ -364,8 +364,8 @@ private def hint (l : Transfer grouped) (call : GrantCall) : IO (Option (Nat × 
   OptionT.run do
     let response ← OptionT.lift <| l.tx s!"SELECT CASE
         WHEN s.request_id IS NULL AND g.request_id IS NULL AND (r.winning_operation IS NULL OR r.winning_operation = {call.operation}) THEN 'ordinary'
-        WHEN s.predecessor = {call.operation} AND s.successor = g.operation AND COALESCE(c.frontier, 0) BETWEEN 0 AND 256
-          THEN concat(COALESCE(c.frontier, 0), ':', s.successor, ':', encode(g.descriptor, 'hex')) ELSE 'incomplete' END
+        WHEN s.predecessor = {call.operation} AND s.successor = g.operation AND c.frontier BETWEEN 0 AND 256
+          THEN concat(c.frontier, ':', s.successor, ':', encode(g.descriptor, 'hex')) ELSE 'incomplete' END
       FROM (VALUES ({call.key.request}::numeric, {call.key.generation}::numeric)) AS k(request_id,generation)
       LEFT JOIN {table}.report_successors s USING (request_id,generation) LEFT JOIN {table}.recoverable_requests r USING (request_id,generation)
       LEFT JOIN {table}.recoverable_grants g ON (g.request_id,g.generation,g.assignment) = (k.request_id,k.generation,1)

@@ -121,7 +121,7 @@ def evaluation_snapshot(query, held, work):
     assert json.loads(bytes.fromhex(grant["descriptor"][2:])) == {
         "invocation": str(run["invocation"]), "attempt": str(intent["attempt"]),
         "authority": producer["authority"], "profile": producer["profile"],
-        "operation": producer["operation"], "profileBinding": profile.decode(),
+        "operation": producer["operation"], "profileBinding": profile.decode(), "requiresAuthority": False,
     }
     with closing(sqlite3.connect((work / "reports.sqlite").as_uri() + "?mode=ro", uri=True)) as journal:
         (source, report, outcome), = journal.execute(

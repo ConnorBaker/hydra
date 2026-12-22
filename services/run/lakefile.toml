@@ -17,9 +17,13 @@ name = "hydra-lib-nix-execution"
 path = "../../packages/compute/worker/implementations/nix-execution"
 
 [[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../packages/substrates/sql/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-store-replica-sqlite"
 path = "../../packages/storage/store/implementations/replica-sqlite"
 [[lean_exe]]
-moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-run"
 root         = "HydraRunMain"
