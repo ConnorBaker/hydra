@@ -658,14 +658,14 @@ public def Observed (read : String → IO String) (c : Identity.Config) (history
   ∃ inputs, ∃ formed : d.inputs k = .ok inputs, ∃ a sql b text z views,
     PostgresEnrollment.lookup (Identity.read tx c) k none u = .ok (some (.realization expected)) a ∧
     PlacementSet.discover rule c.limits expected expected = .ok d ∧
-    statement c s w history scope expected k (Array.ofFn inputs) a = .ok sql b ∧
+    statement c s w history scope expected k (Array.ofFn inputs) none a = .ok sql b ∧
     read sql b = .ok text z ∧ parse (r := rule) w inputs text z = .ok views v ∧
     classify d inputs formed views = .ok o
 
 /-- Successful observation checked the supplied intent at the original
 key and classified one response containing all comparison indices. -/
 public theorem observedGroup {read c history scope rule expected k o u v}
-    (ok : observe read c history scope rule expected k u = .ok o v) :
+    (ok : observe read c history scope rule expected k none u = .ok o v) :
     Observed read c history scope rule expected k o u v := by
   unfold Observed; apply Triple.of_ok ok; unfold observe; vcgen; subst_vars
   rename_i d1 hdisc hin _ _ _ _ _ _ _ _ _ _ _ _ _; cases d1.exact

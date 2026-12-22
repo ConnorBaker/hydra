@@ -272,7 +272,7 @@ def main (args : List String) : IO Unit := do
     let p ← Managed.reopen tx fleet who
     return (p.journal, p.store)
   -- Disabled fallback refuses to grant replacement (only retires unused); here fallback 19 is admissible!
-  let replanned ← PostgresAdmission.ManagedWarm.Replan.retireAndReplan
+  let replanned ← PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
     tx c fleet.wireHistory fleet.scope rule spotItem spotKey 20 (some 19) (fun _ => pure true) openPool
   check (replanned == .replanned 19 81 1) s!"expected replanned to claimant 19 op 81 assignment 1, got {repr replanned}"
   -- Late Spot Pod trying to claim retired-unused assignment 0 MUST be refused!
@@ -294,7 +294,7 @@ def main (args : List String) : IO Unit := do
   let h1 := dispatch winGrant1.row.call 1
   let .acquired ← odPool.claimAt (fleet.route 19) original h1.key h1.dispatch ⟨"group", "od-repl"⟩
     | throw (IO.userError "failed to claim replacement assignment 1")
-  let claimedRes ← PostgresAdmission.ManagedWarm.Replan.retireAndReplan
+  let claimedRes ← PostgresAdmission.ManagedWarm.Replan.retireAndReplanConditional
     tx c fleet.wireHistory fleet.scope rule spotItem spotKey 19 (some 20) (fun _ => pure true) openPool
   check (claimedRes == .claimed) s!"replan touched already-claimed assignment 1: {repr claimedRes}"
   verifySettled 19 h1 spotItem spotKey 0 "repl-assignment-1".toUTF8

@@ -89,7 +89,8 @@ def main (args : List String) : IO Unit := do
   let endpoint := Json.mkObj [("authority", toJson next.authority.val), ("host", "127.0.0.1"),
     ("port", toJson next.port.toNat), ("maxConcurrent", toJson 1)]
   let operator := ordinary.setObjVal! "managedSuccessor" endpoint
-  let policy := operator.setObjVal! "managedSuccessorPolling" "select-group"
+  let policy := operator.setObjVal! "managedSuccessorPolicy"
+    (Json.mkObj [("repair", toJson true), ("autoSelect", toJson false), ("autoSettle", toJson false)])
   let path := (directory / "operator.json").toString
   let roster := (directory / "poll.json").toString
   let crossed := (directory / "crossed.json").toString
@@ -114,7 +115,9 @@ def main (args : List String) : IO Unit := do
   let changed := queue.setObjVal! "rule" (toJson {rule with placements := rule.placements.reverse})
   let moved := queue.setObjVal! "evaluationPlacement" (toJson {placement with operation := 8})
   for bad in [policy.setObjVal! "managedWarmQueue" moved, policy.setObjVal! "managedSuccessor" wrong, policy.setObjVal! "managedWarmQueue" changed,
-      policy.setObjVal! "trustDirectSuccess" false, operator, operator.setObjVal! "managedSuccessorPolling" "visit"] do
+      policy.setObjVal! "trustDirectSuccess" false, operator,
+      operator.setObjVal! "managedSuccessorPolicy" (toJson "visit"),
+      operator.setObjVal! "managedSuccessorPolling" (toJson "select-group")] do
     IO.FS.writeFile crossed bad.compress
     refuse #["--visit-roster", crossed]
   check ((← revision) == "0") "crossed config moved roster"
@@ -225,7 +228,8 @@ def main (args : List String) : IO Unit := do
     let autoRoster := (directory / "auto-roster.json").toString
     let rosterJson ← IO.ofExcept (Json.parse (← IO.FS.readFile roster))
     IO.FS.writeFile autoRoster
-      (rosterJson.setObjVal! "managedSuccessorPolling" (toJson "auto-select-group")).compress
+      (rosterJson.setObjVal! "managedSuccessorPolicy"
+        (Json.mkObj [("repair", toJson true), ("autoSelect", toJson true), ("autoSettle", toJson false)])).compress
     let autoScan := command #["--visit-roster", autoRoster]
     IO.FS.removeFile (directory / "release.nix.successor")
     withProducer evaluator old do

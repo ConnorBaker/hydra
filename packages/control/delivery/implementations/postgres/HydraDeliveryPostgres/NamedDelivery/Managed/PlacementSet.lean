@@ -43,31 +43,19 @@ public def originalFleet {r : Rule} {item : SelectedIntent} {key : Key}
 
 /-- Use the same PostgreSQL authority for the read-only result and
 the guarded retirement lookup. A success without the original retired
-claim and actor fails before any local worker state could be used. -/
+claim and actor fails before any local worker state could be used.
+When `fleetClaimants` is supplied, matches against the expanded fleet roster. -/
 public def readRetiredPlacement (tx : Tx) (c : Identity.Config) (history scope : String)
-    (r : Rule) (item : SelectedIntent) (key : Key) :
+    (r : Rule) (item : SelectedIntent) (key : Key)
+    (fleetClaimants : Option (Array UInt64) := none) :
     IO (Option (RetiredPlacement r c.limits item key)) := do
   let ⟨group, some result⟩ ← readPlacementResult (fun h b => NativeResult.read h b .named)
-      (fun sql => tx sql true) c history scope r item key | return none
-  let call := result.grant.row.call
-  let a := result.grant.row.assignment
-  let pool ← WarmPool.Postgres.Managed.reopen tx (originalFleet c history scope group)
-    call.request.claimant
-  let (actor, quiet) ← retired pool (dispatch call a)
-  return some ⟨group, result, actor, quiet⟩
-
-/-- Variant of `readRetiredPlacement` accepting an explicit current fleet roster
-so pre-expansion realizations remain publishable and recoverable after a fenced
-shared group expansion. -/
-public def readRetiredPlacementWithRoster (tx : Tx) (c : Identity.Config) (history scope : String)
-    (r : Rule) (item : SelectedIntent) (key : Key) (fleetClaimants : Array UInt64) :
-    IO (Option (RetiredPlacement r c.limits item key)) := do
-  let ⟨group, some result⟩ ← readPlacementResultWithRoster (fun h b => NativeResult.read h b .named)
       (fun sql => tx sql true) c history scope r item key fleetClaimants | return none
   let call := result.grant.row.call
   let a := result.grant.row.assignment
-  let fleet : WarmPool.Postgres.Config :=
-    ⟨c.pin.identity, history, c.pool, c.limits, scope, fleetClaimants⟩
+  let fleet := match fleetClaimants with
+    | none => originalFleet c history scope group
+    | some claimants => ⟨c.pin.identity, history, c.pool, c.limits, scope, claimants⟩
   let pool ← WarmPool.Postgres.Managed.reopen tx fleet call.request.claimant
   let (actor, quiet) ← retired pool (dispatch call a)
   return some ⟨group, result, actor, quiet⟩

@@ -53,16 +53,22 @@ public structure Original where
   /-- Quiescence recorded on retirement. -/
   quiet : Recovery.Quiescence
 
-/-- Authenticate the selection and assignment before reading any local
-execution state. Open the pool on the same guarded fleet as the reader. -/
+/-- Authenticate the selection and actual winning assignment before reading any
+local execution state. Open the pool on the same guarded fleet as the reader. -/
 public def original (reader : ScheduledObservation.Reader) (trigger : Scheduled.Trigger)
     (pool : WarmPool.Postgres.Managed.Pool) : IO Original := do
   let some (_, some (item, call)) ← Successor.Observation.inspect reader trigger
     | throw (IO.userError "missing scheduled managed realization")
+  let c := reader.destination.config
+  let view ← ResourceReservedPostgres.Decision.read reader.results.ledger c.pin c.pool c.limits call .managedWarm
+  let some winner := view.winner | throw (IO.userError "missing scheduled managed winner")
+  let proposal := winner.row.call
+  let assignment := winner.row.assignment
   let some receipt ← ManagedObservation.readResult (fun h b => NativeResult.read h b .named)
-      reader.results item call 0 | throw (IO.userError "missing successful managed terminal receipt")
-  let (actor, quiet) ← retired pool (ManagedObservation.dispatch call 0)
-  return ⟨item, call, 0, receipt, actor, quiet⟩
+      reader.results item proposal assignment
+    | throw (IO.userError "missing successful managed terminal receipt")
+  let (actor, quiet) ← retired pool (ManagedObservation.dispatch proposal assignment)
+  return ⟨item, proposal, assignment, receipt, actor, quiet⟩
 
 private def exportOriginal (o : Original) (q : Publication.Query) (offer : Issue.Offer)
     (domain : String) (verify : IO Unit) (registration : Json)

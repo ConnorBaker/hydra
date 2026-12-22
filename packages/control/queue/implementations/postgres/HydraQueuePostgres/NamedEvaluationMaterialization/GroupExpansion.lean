@@ -99,8 +99,14 @@ private def validateLimitsExpansion (oldRaw newRaw : Array ResourceReservation.L
       throw s!"resource limit '{o.name}' cannot shrink or change name during group expansion"
   return (oldL, newL)
 
+private def limitsStrictlyIncreased (oldL newL : Array ResourceReservation.Limit) : Bool :=
+  (List.range oldL.size).any fun i =>
+    match oldL[i]?, newL[i]? with
+    | some o, some n => o.maximum < n.maximum
+    | _, _ => false
+
 private def validateRuleExpansion (oldRule newRule : NamedEvaluationMaterialization.Rule)
-    (newLimits : Array ResourceReservation.Limit)
+    (newLimits : Array ResourceReservation.Limit) (limitsExpanded : Bool)
     (validatePlacement : Array ResourceReservation.Limit → NamedEvaluationMaterialization.Rule → Except String Unit) :
     Except String Unit := do
   unless oldRule.authority == newRule.authority &&
@@ -114,8 +120,8 @@ private def validateRuleExpansion (oldRule newRule : NamedEvaluationMaterializat
   validatePlacement newLimits newRule
   let oldClaimants := oldRule.placements.map (·.claimant)
   let newClaimants := newRule.placements.map (·.claimant)
-  unless oldClaimants.size < newClaimants.size do
-    throw "expanded rule must strictly add at least one new claimant"
+  unless oldClaimants.size < newClaimants.size || (oldClaimants.size == newClaimants.size && limitsExpanded) do
+    throw "expanded rule must strictly add at least one new claimant or strictly increase a resource limit"
   for p in oldRule.placements do
     unless newRule.placements.any (fun q => toJson p == toJson q) do
       throw s!"group expansion must preserve existing placement for claimant {p.claimant} unchanged"
@@ -155,7 +161,7 @@ private def evalIdentity (e : ScheduledConfig.History) (project jobset : String)
   let binding := (HeldPage.window ⟨"hydra_resource_reserved", e.ledgerHistory, pure ()⟩
     e.pool limits 0 0 .ordinary).binding
   let scopeStr := (toJson (project, jobset)).compress
-  let stream := if e.admissionPolicy.isSome then "managed-realization-v2" else "registration-v1"
+  let stream := "registration-v2"
   return {
     stream
     ledger := e.ledgerHistory
@@ -209,7 +215,7 @@ private def prepareLanes (cfg : Config)
       throw s!"lane {project}/{jobset} does not share the exact same pre-expansion destination fleet"
     unless entry.rule.placements.map (·.claimant) == newClaimants do
       throw s!"lane {project}/{jobset} expanded claimants must match the fleet roster order"
-    validateRuleExpansion q.rule entry.rule newLimits validatePlacement
+    validateRuleExpansion q.rule entry.rule newLimits (limitsStrictlyIncreased oldLimits newLimits) validatePlacement
     let evalId ← evalIdentity q.evaluator project jobset
     let oldPolicy := lanePolicyBytes evalId oldRegScope.identity wireHistory scope q.rule
     let newPolicy := lanePolicyBytes evalId newRegScope.identity wireHistory scope entry.rule
@@ -281,7 +287,7 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
     newCallerScope := newCaller
   }
   let policiesJson := (toJson policies).compress
-  -- Step 1: ensure migration journal table and lock pool.
+  -- Step 1: lock pool and record migration in upfront-provisioned group_migrations.
   let ensureSql := s!"
     DO $lock_pool$ BEGIN
       PERFORM 1 FROM {table}.pool WHERE singleton AND uuid_send(lineage) = decode('{dest.ledgerHistory}', 'hex') FOR UPDATE;
@@ -290,22 +296,11 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
         RAISE EXCEPTION 'group expansion requires a plain managed fleet (not intake/leased)';
       END IF;
     END $lock_pool$;
-    CREATE TABLE IF NOT EXISTS {table}.group_migrations (
-      id bigserial PRIMARY KEY,
-      from_binding bytea NOT NULL,
-      to_binding bytea NOT NULL,
-      from_claimants numeric[] NOT NULL,
-      to_claimants numeric[] NOT NULL,
-      old_caller_scope text NOT NULL,
-      new_caller_scope text NOT NULL,
-      lane_policies jsonb NOT NULL,
-      completed boolean NOT NULL DEFAULT false,
-      UNIQUE (to_binding, to_claimants));
     INSERT INTO {table}.group_migrations
       (from_binding, to_binding, from_claimants, to_claimants, old_caller_scope, new_caller_scope, lane_policies)
     VALUES (decode('{oldBindHex}', 'hex'), decode('{newBindHex}', 'hex'),
-      {oldRoster}, {newRoster}, convert_from({PostgresSql.sqlText oldCaller}, 'UTF8'), convert_from({PostgresSql.sqlText newCaller}, 'UTF8'),
-      convert_from(decode('{Sql.encodeBlob policiesJson.toUTF8}', 'hex'), 'UTF8')::jsonb)
+      {oldRoster}, {newRoster}, {PostgresSql.sqlUtf8Text oldCaller}, {PostgresSql.sqlUtf8Text newCaller},
+      {PostgresSql.sqlUtf8Text policiesJson}::jsonb)
     ON CONFLICT (to_binding, to_claimants) DO NOTHING;
     DO $check_mig$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM {table}.group_migrations
@@ -313,9 +308,9 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
           AND to_binding = decode('{newBindHex}', 'hex')
           AND from_claimants = {oldRoster}
           AND to_claimants = {newRoster}
-          AND old_caller_scope = convert_from({PostgresSql.sqlText oldCaller}, 'UTF8')
-          AND new_caller_scope = convert_from({PostgresSql.sqlText newCaller}, 'UTF8')
-          AND lane_policies = convert_from(decode('{Sql.encodeBlob policiesJson.toUTF8}', 'hex'), 'UTF8')::jsonb) THEN
+          AND old_caller_scope = {PostgresSql.sqlUtf8Text oldCaller}
+          AND new_caller_scope = {PostgresSql.sqlUtf8Text newCaller}
+          AND lane_policies = {PostgresSql.sqlUtf8Text policiesJson}::jsonb) THEN
         RAISE EXCEPTION 'conflicting group migration record';
       END IF;
     END $check_mig$;
@@ -355,10 +350,10 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
     throw (IO.userError "managed pool binding or roster conflicts with requested group expansion")
   let newHeldMarker ← if heldMHex.isEmpty then pure "NULL" else do
     let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid held_cursor marker" heldMHex)
-    pure (PostgresSql.sqlText (← IO.ofExcept (rewrapHeldMarker oldHeld newHeld text)))
+    pure (PostgresSql.sqlUtf8Bytes (← IO.ofExcept (rewrapHeldMarker oldHeld newHeld text)))
   let newRegMarker ← if regMHex.isEmpty then pure "NULL" else do
     let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid registration_cursor marker" regMHex)
-    pure (PostgresSql.sqlText (← IO.ofExcept (rewrapRegMarker oldReg newReg text)))
+    pure (PostgresSql.sqlUtf8Bytes (← IO.ofExcept (rewrapRegMarker oldReg newReg text)))
   let heldUpdate := if heldId.isEmpty then "" else s!"
     DO $upd_held$ BEGIN
       UPDATE {table}.held_cursor SET binding = decode('{newBindHex}', 'hex'),
@@ -401,17 +396,15 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
           USING decode('{newBindHex}', 'hex'), {newRoster};
       END IF;
     END $upd_fleet$;" else ""
-  let applySql := s!"DO $adv_lock$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('hydra_grant_proposals.schema')); END $adv_lock$;
-    {poolUpdate}{heldUpdate}{regUpdate}
-    INSERT INTO hydra_grant_proposals.scopes (name)
-      SELECT {PostgresSql.sqlText newCaller}
-      WHERE NOT EXISTS (SELECT 1 FROM hydra_grant_proposals.scopes WHERE name = {PostgresSql.sqlText newCaller});
+  let applySql := s!"{poolUpdate}{heldUpdate}{regUpdate}
+    INSERT INTO hydra_grant_proposals.scopes (name) VALUES ({PostgresSql.sqlUtf8Bytes newCaller})
+      ON CONFLICT (name) DO NOTHING;
     INSERT INTO hydra_grant_proposals.calls (scope, request_id, generation, operation, claimant, expected, descriptor, receipt)
-      SELECT (SELECT id FROM hydra_grant_proposals.scopes WHERE name = {PostgresSql.sqlText newCaller}),
+      SELECT (SELECT id FROM hydra_grant_proposals.scopes WHERE name = {PostgresSql.sqlUtf8Bytes newCaller}),
         c.request_id, c.generation, c.operation, c.claimant, c.expected, c.descriptor, c.receipt
       FROM hydra_grant_proposals.calls c
       JOIN hydra_grant_proposals.scopes s ON s.id = c.scope
-      WHERE s.name = {PostgresSql.sqlText oldCaller}
+      WHERE s.name = {PostgresSql.sqlUtf8Bytes oldCaller}
       ON CONFLICT DO NOTHING;
     SELECT COALESCE(json_agg(json_build_object(
       'requestId', e.request_id::text,
@@ -420,22 +413,30 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
       'evidenceHex', encode(e.evidence, 'hex'))), '[]'::json)
       FROM {table}.proposal_enrollment e
       JOIN hydra_grant_proposals.scopes s ON s.id = e.scope
-      WHERE s.name = {PostgresSql.sqlText oldCaller}"
+      WHERE s.name = {PostgresSql.sqlUtf8Bytes oldCaller}"
   let enrollReply ← tx applySql false
   let enrollRows : Array EnrollRow ←
     IO.ofExcept (PostgresSql.parseJsonAs enrollReply)
-  let mut insertStmts : Array String := #[]
+  let mut batch : Array Json := #[]
   for row in enrollRows do
     let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid proposal enrollment evidence" row.evidenceHex)
     let reencoded ← IO.ofExcept (PostgresAdmission.Enrollment.reencodeScope oldReg newReg text)
-    insertStmts := insertStmts.push s!"
+    batch := batch.push (Json.mkObj [
+      ("requestId", toJson row.requestId),
+      ("generation", toJson row.generation),
+      ("operation", toJson row.operation),
+      ("evidenceHex", toJson (Sql.encodeBlob reencoded.toUTF8))])
+  if !batch.isEmpty then
+    let batchJson := (Json.arr batch).compress
+    PostgresSql.checkReply tx s!"
       INSERT INTO {table}.proposal_enrollment (scope, request_id, generation, operation, evidence)
-      VALUES ((SELECT id FROM hydra_grant_proposals.scopes WHERE name = {PostgresSql.sqlText newCaller}),
-        {row.requestId}::numeric, {row.generation}::numeric, {row.operation}::numeric, {PostgresSql.sqlBytes reencoded.toUTF8})
-      ON CONFLICT DO NOTHING;"
-  if !insertStmts.isEmpty then
-    PostgresSql.checkReply tx (String.intercalate "\n" insertStmts.toList ++ "\nSELECT 'enrolled'")
-      "enrolled" "failed to copy re-encoded proposal enrollments"
+      SELECT (SELECT id FROM hydra_grant_proposals.scopes WHERE name = {PostgresSql.sqlUtf8Bytes newCaller}),
+        r.\"requestId\"::numeric, r.\"generation\"::numeric, r.\"operation\"::numeric,
+        decode(r.\"evidenceHex\", 'hex')
+      FROM jsonb_to_recordset({PostgresSql.sqlUtf8Text batchJson}::jsonb)
+        AS r(\"requestId\" text, \"generation\" text, \"operation\" text, \"evidenceHex\" text)
+      ON CONFLICT DO NOTHING;
+      SELECT 'enrolled'" "enrolled" "failed to copy re-encoded proposal enrollments"
 
 private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceReservation.Limit)
     (lane : ParsedLane) : IO Unit := do
@@ -450,19 +451,6 @@ private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceRese
         AND uuid_send(lineage) = decode('{lane.queue.evaluator.ledgerHistory}', 'hex') FOR UPDATE;
       IF NOT FOUND THEN RAISE EXCEPTION 'missing evaluator pool for lane {lane.project}/{lane.jobset}'; END IF;
     END $lock_eval$;
-    CREATE TABLE IF NOT EXISTS {table}.report_policy_history (
-      policy bytea PRIMARY KEY,
-      rule_json bytea NOT NULL,
-      destination_limits bytea NOT NULL);
-    DO $policy_hist_trig$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
-          WHERE tgname = 'retain_policy_history' AND tgrelid = '{table}.report_policy_history'::regclass) THEN
-        CREATE OR REPLACE FUNCTION {table}.retain_policy_history() RETURNS trigger LANGUAGE plpgsql AS $keep$
-        BEGIN RAISE EXCEPTION 'immutable report policy history'; END $keep$;
-        CREATE TRIGGER retain_policy_history BEFORE UPDATE OR DELETE OR TRUNCATE
-          ON {table}.report_policy_history FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_policy_history();
-      END IF;
-    END $policy_hist_trig$;
     INSERT INTO {table}.report_policy_history (policy, rule_json, destination_limits)
       VALUES (decode('{oldHex}', 'hex'), {PostgresSql.sqlBytes oldRuleBytes}, {PostgresSql.sqlBytes oldLimitsBytes})
       ON CONFLICT (policy) DO NOTHING;
@@ -494,11 +482,11 @@ private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceRese
         let markerText ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid trigger_cursor marker" row.markerHex)
         let (_, pos) : String × UInt64 × UInt64 ← IO.ofExcept (fromJson? (← IO.ofExcept (Json.parse markerText)))
         let updated := (toJson (newScopeText, pos)).compress
-        pure (PostgresSql.sqlText updated)
+        pure (PostgresSql.sqlUtf8Bytes updated)
       updates := updates.push s!"
         DO $upd_trig$ BEGIN
           UPDATE {table}.trigger_cursor SET
-            scope = {PostgresSql.sqlText newScopeText},
+            scope = {PostgresSql.sqlUtf8Bytes newScopeText},
             marker = CASE WHEN revision = 0 THEN NULL::bytea ELSE {newMarkerSql} END
           WHERE id = decode('{row.id}', 'hex') AND revision = {row.revision};
           IF NOT FOUND THEN RAISE EXCEPTION 'trigger_cursor advanced concurrently; retry group expansion'; END IF;
@@ -534,15 +522,13 @@ public def expandGroup (psql : System.FilePath) (cfg : Config)
   return Json.mkObj [("lanes", toJson updatedReceipts)]
 
 /-- Look up pre-expansion enrollment metadata recorded in `group_migrations`
-for a historical `oldPolicy` hex string. Returns `none` if no migration table
-exists or the policy is not a recorded predecessor. -/
+for a historical `oldPolicy` hex string. Returns `none` if the policy is not
+a recorded predecessor. -/
 public def lookupHistorical? (read : String → IO String) (policyHex : String) :
     IO (Option HistoricalPolicy) := do
-  let existsTable ← read s!"SELECT to_regclass('{table}.group_migrations') IS NOT NULL"
-  if existsTable != "t" then return none
   let sql := s!"SELECT COALESCE((SELECT entry::text FROM {table}.group_migrations m,
     jsonb_array_elements(m.lane_policies) AS entry
-    WHERE entry->>'oldPolicy' = convert_from({PostgresSql.sqlText policyHex}, 'UTF8')
+    WHERE entry->>'oldPolicy' = {PostgresSql.sqlUtf8Text policyHex}
     ORDER BY m.id DESC LIMIT 1), 'null')"
   let reply ← read sql
   if reply == "null" || reply.isEmpty then return none
@@ -557,42 +543,62 @@ public def extractPolicyHex (item : RealizationHandoff.SelectedIntent) : Except 
     | throw "missing managedEvaluation policy"
   first.getStr?
 
+/-- Attempt to resolve the effective `(rule, destinationLimits, policyHex)` for an
+enrolled realization item against one lane's current policy. Returns `none` if
+the item's policy is neither `currentPolicyHex` nor a verified historical
+predecessor reaching `currentPolicyHex`; propagates real DB/format errors. -/
+public def resolveRuleForItem? (eRead dRead : String → IO String)
+    (currentPolicyHex : String)
+    (currentRule : NamedEvaluationMaterialization.Rule)
+    (currentLimits : Array ResourceReservation.Limit)
+    (item : RealizationHandoff.SelectedIntent) :
+    IO (Option (NamedEvaluationMaterialization.Rule × Array ResourceReservation.Limit × String)) := do
+  let itemHex ← IO.ofExcept (extractPolicyHex item)
+  if itemHex == currentPolicyHex then
+    return some (currentRule, currentLimits, currentPolicyHex)
+  unless (Hydra.Sql.decodeBlob itemHex).isSome do
+    throw (IO.userError "invalid historical report policy hex")
+  let histOk ← eRead s!"SELECT COALESCE((SELECT 'ok' FROM {table}.report_policy_history
+    WHERE policy = decode('{itemHex}', 'hex')), 'no')"
+  unless histOk == "ok" do
+    return none
+  let itemLit := PostgresSql.sqlUtf8Text itemHex
+  let curLit := PostgresSql.sqlUtf8Text currentPolicyHex
+  let chainSql := s!"
+    WITH RECURSIVE edges AS (
+      SELECT entry->>'oldPolicy' AS old_pol, entry->>'newPolicy' AS new_pol, entry, m.id
+      FROM {table}.group_migrations m, jsonb_array_elements(m.lane_policies) AS entry
+    ), walk(new_pol, first_entry, depth) AS (
+      SELECT e.new_pol, e.entry, 1
+      FROM (SELECT * FROM edges WHERE old_pol = {itemLit} ORDER BY id DESC LIMIT 1) e
+      UNION ALL
+      SELECT e.new_pol, w.first_entry, w.depth + 1
+      FROM walk w
+      JOIN LATERAL (SELECT * FROM edges WHERE old_pol = w.new_pol ORDER BY id DESC LIMIT 1) e ON true
+      WHERE w.new_pol <> {curLit} AND w.depth < 64
+    )
+    SELECT COALESCE((SELECT first_entry::text FROM walk WHERE new_pol = {curLit} LIMIT 1), 'null')"
+  let reply ← dRead chainSql
+  if reply == "null" || reply.isEmpty then
+    return none
+  let first : HistoricalPolicy ← IO.ofExcept (Json.parse reply >>= fromJson?)
+  return some (first.oldRule, first.oldLimits, itemHex)
+
 /-- Resolve the effective `(rule, destinationLimits, policyHex)` for an enrolled
 realization item. When `item`'s embedded policy matches `currentPolicyHex`, it
 returns the current rule immediately with zero extra SQL queries. Otherwise it
 verifies `item`'s policy in the evaluator's immutable `report_policy_history`
-and walks up to 8 chained entries in the destination's `group_migrations` table
-to prove the old policy transitioned cleanly into `currentPolicyHex`. -/
+and walks `group_migrations` in a single recursive SQL query. -/
 public def resolveRuleForItem (eRead dRead : String → IO String)
     (currentPolicyHex : String)
     (currentRule : NamedEvaluationMaterialization.Rule)
     (currentLimits : Array ResourceReservation.Limit)
     (item : RealizationHandoff.SelectedIntent) :
     IO (NamedEvaluationMaterialization.Rule × Array ResourceReservation.Limit × String) := do
-  let itemHex ← IO.ofExcept (extractPolicyHex item)
-  if itemHex == currentPolicyHex then
-    return (currentRule, currentLimits, currentPolicyHex)
-  unless (Hydra.Sql.decodeBlob itemHex).isSome do
-    throw (IO.userError "invalid historical report policy hex")
-  let hasHist ← eRead s!"SELECT to_regclass('{table}.report_policy_history') IS NOT NULL"
-  unless hasHist == "t" do
-    throw (IO.userError "realization report policy is neither current nor in report_policy_history")
-  let histOk ← eRead s!"SELECT COALESCE((SELECT 'ok' FROM {table}.report_policy_history
-    WHERE policy = decode('{itemHex}', 'hex')), 'no')"
-  unless histOk == "ok" do
-    throw (IO.userError "realization report policy is neither current nor in report_policy_history")
-  let some first ← lookupHistorical? dRead itemHex
-    | throw (IO.userError "realization report policy missing from group_migrations")
-  let mut cursor := first.newPolicy
-  let mut found := cursor == currentPolicyHex
-  for _ in [:7] do
-    if found then break
-    let some next ← lookupHistorical? dRead cursor | break
-    cursor := next.newPolicy
-    if cursor == currentPolicyHex then found := true
-  unless found do
-    throw (IO.userError "historical report policy chain does not reach current group policy")
-  return (first.oldRule, first.oldLimits, itemHex)
+  match ← resolveRuleForItem? eRead dRead currentPolicyHex currentRule currentLimits item with
+  | some result => return result
+  | none =>
+    throw (IO.userError "realization report policy is neither current nor a verified predecessor of the group policy")
 
 /-- Verify that a committed report `page` classifies to `item` under either the
 current group policy or a verified historical predecessor recorded in

@@ -38,11 +38,11 @@ private def mkPolicyBytes (e : ScheduledConfig.History) (d : ScheduledConfig.His
   let dBind := (ResourceReservedPostgres.HeldPage.window
     ⟨"hydra_resource_reserved", d.ledgerHistory, pure ()⟩ d.pool dLimits 0 0 .managedWarm).binding
   let eId : PostgresRegistration.Cursor.Identity :=
-    ⟨"registration-v1", e.ledgerHistory, Sql.encodeBlob eBind,
+    ⟨"registration-v2", e.ledgerHistory, Sql.encodeBlob eBind,
      #[(toJson (project, jobset)).compress], (firstRealization, lastRealization),
      e.evaluationOrigin, e.realizationOrigin, none, false, none⟩
   let dId : PostgresRegistration.Cursor.Identity :=
-    ⟨"registration-v1", d.ledgerHistory, Sql.encodeBlob dBind,
+    ⟨"registration-v2", d.ledgerHistory, Sql.encodeBlob dBind,
      #[], (firstRealization, lastRealization),
      d.evaluationOrigin, d.realizationOrigin, none, false, none⟩
   (toJson ("managed-first-report-group-v2", eId, (dId, wireHistory, scope), r)).compress.toUTF8
@@ -171,8 +171,8 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "lookupHistorical? missed recorded pre-expansion policy")
   check (histPol.oldPolicy == Sql.encodeBlob oldPolA && histPol.newPolicy == curPolA)
     "lookupHistorical? returned mismatched policy entry"
-  let obs ← NamedRealizationConsumer.Postgres.ManagedObservation.observeWithRoster
-    (mTx · true) dCfgNew wireHistory scope effRule preItem preKey newClaimants
+  let obs ← NamedRealizationConsumer.Postgres.ManagedObservation.observe
+    (mTx · true) dCfgNew wireHistory scope effRule preItem preKey (some newClaimants)
   check (obs.winner.isNone) "unexpected winner on unscheduled pre-expansion child"
   -- Newly added claimant 23 is present in warm_workers and unheld.
   let workerCount ← mTx "SELECT count(*) FROM hydra_resource_reserved.warm_workers" true

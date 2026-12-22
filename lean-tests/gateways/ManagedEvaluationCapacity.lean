@@ -279,7 +279,8 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
     ("port", toJson next.port.toNat), ("maxConcurrent", toJson 1)]
   let ordinary := pins.setObjVal! "managedWarmQueue" bound
   let operator := ordinary.setObjVal! "managedSuccessor" endpoint
-  let client := if grouped then operator else operator.setObjVal! "managedSuccessorPolling" "visit"
+  let client := if grouped then operator else operator.setObjVal! "managedSuccessorPolicy"
+    (Json.mkObj [("repair", toJson false), ("autoSelect", toJson false), ("autoSettle", toJson false)])
   let regular := (directory / "ordinary.json").toString
   IO.FS.writeFile regular (if grouped then ordinary else client).compress
   let path := (directory / "coordinator.json").toString
@@ -362,7 +363,8 @@ private def run (overlap grouped : Bool) (psql services setup exe evaluator prod
       check ((← reserve).exitCode == 0) "exact reservation replay failed"
       if grouped then
         let alt := (directory / "crossed.json").toString
-        IO.FS.writeFile alt (client.setObjVal! "managedSuccessorPolling" "visit").compress
+        IO.FS.writeFile alt (client.setObjVal! "managedSuccessorPolicy"
+          (Json.mkObj [("repair", toJson false), ("autoSelect", toJson false), ("autoSettle", toJson false)])).compress
         for action in delivery do
           check ((← invoke #[action, alt, "ready"]).exitCode != 0) "mixed operator and polling configuration"
         let placements := rule.placements

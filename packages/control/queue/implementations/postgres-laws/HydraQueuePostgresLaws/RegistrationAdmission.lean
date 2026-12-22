@@ -46,10 +46,10 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 section Top
 
 /-- Each successful guarded transaction used the original roster
-statement on a writable ledger connection. -/
+statement, preserving the caller's read-only flag. -/
 public theorem executed {tx : Tx} {s : Scope} {sql ro a reply b}
     (ok : ledger tx s sql ro a = .ok reply b) :
-    ∃ guarded, command s sql = .ok guarded ∧ tx guarded false a = .ok reply b := by
+    ∃ guarded, command s sql ro = .ok guarded ∧ tx guarded ro a = .ok reply b := by
   apply Triple.of_ok ok; unfold ledger; vcgen; exact ⟨_, by assumption, by grind⟩
 
 /-- Even after reservation, the actual underlying grant result requires
@@ -338,10 +338,10 @@ public theorem Target.granted {target : Target} {source writer c limit}
 /-- The protected point read and the live group check precede each grant. -/
 public theorem Group.granted {g : Group} {call : Decision.Call} {limit a b result}
     {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
-    (ok : (((g.port limit).admission g.eligibility).guardedUsing store).grant
+    (ok : (((g.port limit).admission (g.eligibility none)).guardedUsing store).grant
         call.key call.operation call.request a = .ok result b) :
     ∃ u v, (g.port limit).check call a = .ok true u ∧
-      g.eligible call u = .ok true v ∧
+      g.eligible call none u = .ok true v ∧
       store.grant call.key call.operation call.request v = .ok result b :=
   RegistrationAdmission.Port.grantedEligible (call := call) ok
 
@@ -380,7 +380,7 @@ any winning assignment (including replacement assignments after unused retiremen
       row.call = ManagedObservation.callAt (o.inputs i).call row.assignment ∧
       ∀ j, (o.inputs j).call.operation = row.call.operation ↔ j = i
 
-private theorem winner (ok : g.current row s = .ok () t) : Winner g row s t := by
+private theorem winner (ok : g.current row none s = .ok () t) : Winner g row s t := by
   have hwin : ∃ item lane id' worker' u v,
       ∃ o : ManagedObservation.Observation lane.rule g.config.limits item row.call.key,
       ∃ i : Fin lane.rule.placements.size, ∃ view,
@@ -389,16 +389,17 @@ private theorem winner (ok : g.current row s = .ok () t) : Winner g row s t := b
         .ok (some ⟨.realization item, id', worker'⟩) u ∧
       selectLane g.lanes item = .ok lane ∧ lane.authenticate item row.call.key u = .ok () v ∧
       ManagedObservation.observe (g.writer · true) g.config g.history g.scope lane.rule
-        item row.call.key v = .ok o t ∧
+        item row.call.key none v = .ok o t ∧
       o.views i = view ∧ view.winner = some ⟨row, true⟩ ∧
       Fin.find? (n := lane.rule.placements.size)
         (fun i => decide ((o.inputs i).call.operation = row.call.operation)) = some i ∧
       id' = (o.inputs i).id ∧ worker' = (o.inputs i).worker := by
-    apply Triple.of_ok ok; unfold current comparison; vcgen; subst_vars
+    apply Triple.of_ok ok; unfold current comparison resolveLane; dsimp only; vcgen; subst_vars
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at *
-    rename_i expected item hexp hlane lane _ hauth _ hobs i hfind hrec h1 h2
+    rename_i expected item hexp _ _ _ _ _ _ _ _ _ h1 h2
     rcases expected with ⟨_, _, _⟩; dsimp only at hexp h1; subst hexp
-    exact ⟨_, _, _, _, _, _, _, _, _, hrec, hlane, hauth, hobs, rfl, h2.2, hfind, h1.1.symm, h1.2.symm⟩
+    exact ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption,
+      rfl, h2.2, by assumption, h1.1.symm, h1.2.symm⟩
   rcases hwin with ⟨item, lane, id', worker', u, v, o, i, view,
     recovered, hlane, authenticated, grouped, hview, hwon, found, hid, hworker⟩
   have wEq : o.winner.map Prod.snd = some ⟨row, true⟩ := by
@@ -419,14 +420,14 @@ open NamedEvaluationMaterialization.Postgres in
 transfer and recover the evaluator inspection for this very selection. -/
 public theorem transfer {link : Postgres.ManagedWarm.GroupLink} {render : Render}
     {scope : String} {placement : EvaluationEnrollment.Placement} {item : SelectedIntent} {key : Key}
-    (ok : authenticateTransfer link render scope placement item key s = .ok () t) :
+    (ok : authenticateTransfer link render scope placement item key none s = .ok () t) :
     ∃ token run u id v grant,
       PostgresJobsetRunRegistry.pageThroughUsing
         (Identity.read link.evaluator.source link.evaluator.config) scope.toUTF8
         (item.origin.attempt.invocation - 1) item.origin.attempt.invocation 1 link.evaluator.config.allocation s =
           .ok #[(token, run)] u ∧ run.attempt = item.origin.attempt ∧
       IO.ofExcept (Hydra.Evaluator.JournalAuthority.parse link.rule.authority) u = .ok id v ∧
-      Successor.Observation.inspectAnyGroup link render scope token placement id v =
+      Successor.Observation.inspectAnyGroup link render scope token placement id none v =
         .ok (some (grant, some (item, key))) t := by
   apply Triple.of_ok ok; unfold authenticateTransfer; vcgen; subst_vars
   rename_i arr u hpage token run hlist hrun hparse _ fst _ _ hmatch hinspect
@@ -453,13 +454,13 @@ and ends with the transport of its exact winning handle. -/
 /-- Connection does not authorize later commands. Each answered command
 requires its own original transfer, grouped decision and live verification. -/
 public theorem command_checked
-    (connected : (g.checkedOwner owner).connect g.config.pin row handle s = .ok client t)
+    (connected : (g.checkedOwner owner none).connect g.config.pin row handle s = .ok client t)
     (sent : WorkerDispatch.Sent client h cmd reply a b) :
     h = handle ∧ g.Delivered owner row h cmd reply a b := by
   obtain ⟨_, rfl, same, address, y, z, view, checked, decided, pending, won, recorded, held, out⟩ :=
     NamedRealizationConsumer.Postgres.ManagedWarm.Owner.command_checked connected sent
-  obtain ⟨x, current, accepted⟩ : ∃ x, g.current row a = .ok () x ∧ owner.verify row x = .ok () y := by
-    change (g.current row >>= fun _ => owner.verify row) a = .ok () y at checked
+  obtain ⟨x, current, accepted⟩ : ∃ x, g.current row none a = .ok () x ∧ owner.verify row x = .ok () y := by
+    change (g.current row none >>= fun _ => owner.verify row) a = .ok () y at checked
     apply Triple.of_ok checked; vcgen; subst_vars; exact ⟨_, ‹_›, ‹_›⟩
   change row.call.request.claimant = owner.claimant at same
   refine ⟨rfl, ?_, same, x, y, z, view, winner current, accepted, decided, pending, won, recorded, held, out⟩
@@ -472,11 +473,11 @@ uses its unique winning index and winning assignment in the full original group.
 public theorem Delivered.scheduled {link : Postgres.ManagedWarm.GroupLink} {render : Render}
     {scope : String} {placement : EvaluationEnrollment.Placement} {pb vp rule}
     (sent : g.Delivered owner row h cmd reply a b)
-    (installed : g.lanes = #[⟨rule, pb, vp, authenticateTransfer link render scope placement⟩]) :
+    (installed : g.lanes = #[⟨rule, pb, vp, fun it k => authenticateTransfer link render scope placement it k none⟩]) :
     ∃ token id grant item u v w,
     ∃ o : ManagedObservation.Observation rule g.config.limits item row.call.key,
     ∃ i : Fin rule.placements.size,
-      Successor.Observation.inspectAnyGroup link render scope token placement id u =
+      Successor.Observation.inspectAnyGroup link render scope token placement id none u =
         .ok (some (grant, some (item, row.call.key))) v ∧
       ManagedObservation.Observed (g.writer · true) g.config g.history g.scope rule
         item row.call.key o v w ∧
@@ -486,7 +487,7 @@ public theorem Delivered.scheduled {link : Postgres.ManagedWarm.GroupLink} {rend
       ∀ j, (o.inputs j).call.operation = h.dispatch.operation ↔ j = i := by
   obtain ⟨rfl, _, w, _, _, _, ⟨item, lane, _, v, o, i, _, hsel, auth, observed, won, intent, callAtEq, unique⟩, _⟩ := sent
   rw [installed] at hsel
-  obtain rfl : lane = ⟨rule, pb, vp, authenticateTransfer link render scope placement⟩ := by
+  obtain rfl : lane = ⟨rule, pb, vp, fun it k => authenticateTransfer link render scope placement it k none⟩ := by
     simp only [selectLane, pure, Except.pure] at hsel; exact (Except.ok.inj hsel).symm
   obtain ⟨token, _, _, id, u, grant, _, _, _, inspected⟩ := transfer auth
   refine ⟨token, id, grant, item, u, v, w, o, i, inspected, observed, won, intent, ?_, unique⟩

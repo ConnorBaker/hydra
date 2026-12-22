@@ -47,15 +47,41 @@ public def selectGroup (l : ManagedWarm.GroupLink) (render : Render) {id : Journ
   Selection.acceptGroup l render d.intent route ⟨d.receipt.successor, 1⟩
 
 /-- Route one registered token using the authority and repair policy pinned
-in this roster. Never create an evaluator grant or accept a new selection. -/
+in this roster. Never create an evaluator grant or accept a new selection.
+When `settle` is supplied, also settles a delivered assignment-1 successor
+and attempts optional journal-quiescent predecessor retirement. -/
 public def poll (c : Roster.Config) (render : Render) (original : JournalAuthority.Id)
-    {id : JournalAuthority.Id} (route : Protected ε id) (token : ByteArray) : IO Poll := do
+    {id : JournalAuthority.Id} (route : Protected ε id) (token : ByteArray)
+    (settle : Option (ExecutionDecoder × (Seal → IO Bool)) := none) : IO Poll := do
   let some (target, repair) := c.successor | throw (IO.userError "missing successor policy")
   unless target = id ∧ route.claimant = c.placement.claimant do throw (IO.userError "crossed successor route")
   NamedEvaluationMaterialization.Successor.pollM {
     discover := discover c.link c.scope c.placement original id token
     ticket := fun d => ticket c.link repair d.receipt
-    repair := fun d => discard <| Selection.repair c.link render d.intent id route.claimant
+    repair := fun d => do
+      discard <| Selection.repair c.link render d.intent id route.claimant
+      if let some (decode, quiescent) := settle then
+        let e := c.link.evaluator
+        let cfg := e.config
+        let store ← ResourceReservedPostgres.reopen c.link.tx cfg.pool cfg.limits cfg.pin.identity
+        let view ← ResourceReservedPostgres.Decision.read c.link.tx cfg.pin cfg.pool cfg.limits d.receipt.successor
+        if view.entry == .pending (some 1) then
+          match ← NamedCapacity.settle decode store (.bound route) d.receipt.successor quiescent with
+          | .ok _ => pure ()
+          | .error err =>
+            let msg := match err with
+              | .invalidDescriptor m => s!"invalid descriptor: {m}"
+              | .wrongEndpoint => "wrong endpoint"
+              | .unconfirmedGrant => "unconfirmed grant"
+              | .notDispatched => "not dispatched"
+              | .start _ => "start transport failure"
+              | .journal cause => s!"journal error: {repr cause}"
+              | .prelaunch _ => "prelaunch transport failure"
+              | .sharedAttempt => "shared attempt"
+              | .unconfirmedSeal => "unconfirmed seal"
+            throw (IO.userError s!"successor settlement refused: {msg}")
+        else if view.winner.any (fun w => w.row.assignment == 1 && w.held) then
+          discard <| store.authority.release d.receipt.successor.key 1
     active := Discovery.active
     visit := fun d => visitScheduled c.link c.scope c.placement original route d.request }
 
@@ -102,8 +128,27 @@ public def reopen (c : Config) : IO Unit := do
   verify c
   discard <| PostgresCursor.observe c.group.link.evaluator.writer (traversal c).cursor
 
+private def isOriginalUnreachable (err : IO.Error) : Bool :=
+  let lower := err.toString.map Char.toLower
+  !lower.contains "postgresql" && (
+    lower.contains "failed managed report lookup" ||
+    lower.contains "could not obtain the original evaluator start observation" ||
+    lower.contains "could not observe the exact granted evaluator terminal" ||
+    lower.contains "evaluator transport" ||
+    lower.contains "failed to connect" ||
+    lower.contains "connection refused" ||
+    lower.contains "connection reset" ||
+    lower.contains "deadline_exceeded" ||
+    lower.contains "unavailable" ||
+    lower.contains "econnrefused" ||
+    lower.contains "econnreset" ||
+    lower.contains "broken pipe" ||
+    lower.contains "timed out" ||
+    lower.contains "eof")
+
 private def originals (l : ManagedWarm.GroupLink) {id : JournalAuthority.Id}
-    (route : Protected ε id) (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) : IO Unit := do
+    (route : Protected ε id) (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
+    (sawUnreachable : Option (IO.Ref Bool) := none) : IO Unit := do
   let e := l.evaluator
   let c := e.config
   let routes := #[Endpoint.bound route]
@@ -117,11 +162,17 @@ private def originals (l : ManagedWarm.GroupLink) {id : JournalAuthority.Id}
     if row.assignment == 1 then return
     unless row.assignment == 0 do throw (IO.userError "unsupported grouped evaluator assignment")
     if (← hint l row.call).isSome then return
-    NamedEvaluationConsumer.Postgres.visit e.source e.writer c routes decode quiescent store row) verify true
+    try
+      NamedEvaluationConsumer.Postgres.visit e.source e.writer c routes decode quiescent store row
+    catch err =>
+      if let some flag := sawUnreachable then
+        if isOriginalUnreachable err then flag.set true
+      throw err) verify true
 
 /-- Visit one token from the authenticated window. No replacement is
-reserved here. An accepted selection can be recovered with both producers
-offline, including after an intervening terminal decision. -/
+reserved here unless `autoRoute` is enabled and the original evaluator
+transport is unreachable. An accepted selection can be recovered with both
+producers offline, including after an intervening terminal decision. -/
 public def runOnce (c : Config) (render : Render) {original target : JournalAuthority.Id}
     (source : Protected ε original) (replacement : Protected ε target)
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) : IO (Option Roster.Result) := do
@@ -129,11 +180,12 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
   unless original.val == l.rule.authority && target == c.target &&
       source.claimant == g.placement.claimant && replacement.claimant == g.placement.claimant do
     throw (IO.userError "crossed grouped evaluator route")
-  (traversal c).runOnce fun token =>
+  (traversal c).runOnce fun token => do
+    let sawUnreachable ← IO.mkRef false
     let runReconcile := Reconciliation.run {
       discover := discover l g.scope g.placement original target token
       ordinary := Reconcile.visitGroupUsing l render g.scope token g.placement source
-        (originals l source decode quiescent)
+        (originals l source decode quiescent (some sawUnreachable))
       selected := fun d => ticket l true d.receipt
       active := Discovery.active
       accept := selectGroup l render replacement
@@ -144,6 +196,8 @@ public def runOnce (c : Config) (render : Render) {original target : JournalAuth
             (original := original) (target := target) replacement decode quiescent token }
     if !c.autoRoute then runReconcile
     else try runReconcile catch originalErr =>
+      let unreachable := isOriginalUnreachable originalErr || (← sawUnreachable.get)
+      unless unreachable do throw originalErr
       match ← AutoRoute.reserveInFlight l g.scope g.placement original replacement token with
       | .ineligible => throw originalErr
       | .existing _ | .reserved _ => runReconcile

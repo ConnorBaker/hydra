@@ -55,7 +55,7 @@ private def collides (next : GrantCall) (work : Descriptor) (row : String) : IO 
 -- their journal. Row locks on old preparations would miss a fresh owner
 -- in another scope, so freeze that table while rechecking the exact image.
 private def unchanged (snapshot : String) : ResourceReservedPostgres.TurnoverGuard :=
-  ⟨"LOCK TABLE hydra_grant_proposals.calls IN SHARE MODE;", s!"convert_to(({inventory}), 'UTF8') = {PostgresSql.sqlText snapshot}"⟩
+  ⟨"LOCK TABLE hydra_grant_proposals.calls IN SHARE MODE;", s!"convert_to(({inventory}), 'UTF8') = {PostgresSql.sqlUtf8Bytes snapshot}"⟩
 
 /-- Check the original registration's retained abstention rule, explicit
 retry permission and empty materialization selection. Check for registered

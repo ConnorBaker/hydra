@@ -1844,11 +1844,15 @@ private def cacheRecovery (tools : ManagedTools) (directory : System.FilePath)
       let reject := fun profile (reason : String) => do
         let refused ← recover profile
         check (refused.exitCode != 0 && refused.stderr.contains reason)
-          s!"expected cache policy refusal: {reason}"
+          s!"expected cache policy refusal: {reason}: {refused.stderr}"
       for profile in [localOnly, cfg.setObjVal! "privateS3Cache" options,
           cfg.setObjVal! "privateS3Cache" .null, (privateCache options).setObjVal! "cache" .null] do
         reject profile "expected exactly one receiver cache policy"
-      reject ((privateCache options).setObjVal! "groupedManaged" true) "expected a grouped placement journal"
+      let queue ← IO.ofExcept (localOnly.getObjVal? "managedWarmQueue")
+      let dest ← IO.ofExcept (queue.getObjVal? "destination")
+      let mismatched := queue.setObjVal! "destination" (dest.setObjVal! "registry" (tools.service "other"))
+      reject (((privateCache options).setObjVal! "groupedManaged" true).setObjVal! "managedWarmQueue" mismatched)
+        "expected a grouped placement journal"
       reject (privateCache (options.setObjVal! "profile" "other")) "unexpected private S3 cache field"
       reject (privateCache (options.setObjVal! "bucket" "a..b")) "invalid provisioned S3 bucket"
       reject (privateCache (options.setObjVal! "region" "garage&scheme=http")) "invalid provisioned S3 region"
@@ -2430,9 +2434,11 @@ private def SuccessorTools.config (tools : SuccessorTools) (link : Link)
     ("evaluationPlacement", toJson placement), ("rule", toJson link.rule)]
   let replacement := Json.mkObj [("authority", toJson id.val), ("host", "127.0.0.1"),
     ("port", toJson port), ("maxConcurrent", toJson (2 : Nat))]
+  let repair := mode == "visit-and-repair"
   return Json.mkObj [("project", "project"), ("jobset", "scheduled"), ("managedWarmQueue", queue),
     ("host", "127.0.0.1"), ("port", toJson (← freePort).toNat), ("interval", toJson (60000 : Nat)),
-    ("managedSuccessor", replacement), ("managedSuccessorPolling", toJson mode)]
+    ("managedSuccessor", replacement),
+    ("managedSuccessorPolicy", Json.mkObj [("repair", toJson repair), ("autoSelect", toJson false), ("autoSettle", toJson false)])]
 
 private def SuccessorTools.command (tools : SuccessorTools) (file : System.FilePath)
     (config : Json) (flag : String) : IO IO.Process.Output := do
@@ -2454,16 +2460,17 @@ private def SuccessorTools.poll (tools : SuccessorTools) (directory : System.Fil
   let once := fun cfg => tools.command file cfg "--visit-roster"
   let ledger := (Hydra.Sql.Postgres.Service.mk tools.psql tools.services "ledger").transaction
   let revision := ledger "SELECT revision FROM hydra_resource_reserved.trigger_cursor" true
-  let other := if repair then "visit" else "visit-and-repair"
-  let mode := "managedSuccessorPolling"
+  let other := Json.mkObj [("repair", toJson (!repair)), ("autoSelect", toJson false), ("autoSettle", toJson false)]
+  let mode := "managedSuccessorPolicy"
   if !repair then
     let route ← IO.ofExcept (config.getObjVal? "managedSuccessor")
     let changed := route.setObjVal! "authority" (toJson ("hydra-journal-v1:" ++ Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)))
     for bad in #[config.setObjVal! mode .null, config.setObjVal! mode "automatic",
+        config.setObjVal! "managedSuccessorPolling" "visit",
         config.setObjVal! "managedSuccessor" changed, .obj ((← IO.ofExcept config.getObj?).erase mode)] do
       let refused ← once bad
       check (refused.exitCode != 0 && refused.stdout.isEmpty) "invalid mode advanced"
-  let mixed ← once (config.setObjVal! mode (toJson other))
+  let mixed ← once (config.setObjVal! mode other)
   check (mixed.exitCode != 0 && mixed.stdout.isEmpty && (← revision) == "0") "mixed roster mode"
   for n in [1, 2] do
     let result ← once config

@@ -164,7 +164,7 @@ namespace ManagedWarm
 private def boundGroup (l : GroupLink) : IO GroupLink := do
   let d := l.destination; let e := l.evaluator
   unless JournalAuthority.valid l.rule.authority && Profiles.validKey l.rule.profile &&
-      l.rule.placements.size > 1 && d.config.scopes.isEmpty && d.config.policy.isNone &&
+      0 < l.rule.placements.size && d.config.scopes.isEmpty && d.config.policy.isNone &&
       Agent.ReservationScope.valid l.route.scope && Agent.ReservationScope.valid l.route.history &&
       e.config.pin.identity != d.config.pin.identity do
     throw (IO.userError "expected a dedicated managed placement group")
@@ -181,9 +181,42 @@ private def boundGroup (l : GroupLink) : IO GroupLink := do
   link.target.binding.verify
   return link
 
-/-- Bind the whole rule and destination audience before accepting work. -/
+/-- Bind the whole rule and destination audience before accepting work.
+Provisions `group_migrations` on the destination and `report_policy_history`
+(with its immutability trigger) on the evaluator upfront. -/
 public def installGroup (l : GroupLink) : IO Unit := do
-  let link ← boundGroup l; link.destination.config.pin.verify; provision link.tx link.policy
+  let link ← boundGroup l
+  link.destination.config.pin.verify
+  let table := ResourceReservedPostgres.table
+  PostgresSql.checkReply link.destination.writer s!"
+    CREATE TABLE IF NOT EXISTS {table}.group_migrations (
+      id bigserial PRIMARY KEY,
+      from_binding bytea NOT NULL,
+      to_binding bytea NOT NULL,
+      from_claimants numeric[] NOT NULL,
+      to_claimants numeric[] NOT NULL,
+      old_caller_scope text NOT NULL,
+      new_caller_scope text NOT NULL,
+      lane_policies jsonb NOT NULL,
+      completed boolean NOT NULL DEFAULT false,
+      UNIQUE (to_binding, to_claimants));
+    SELECT 'installed'" "installed" "unconfirmed group_migrations installation"
+  provision link.tx link.policy
+  PostgresSql.checkReply link.tx s!"
+    CREATE TABLE IF NOT EXISTS {table}.report_policy_history (
+      policy bytea PRIMARY KEY,
+      rule_json bytea NOT NULL,
+      destination_limits bytea NOT NULL);
+    DO $policy_hist_trig$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+          WHERE tgname = 'retain_policy_history' AND tgrelid = '{table}.report_policy_history'::regclass) THEN
+        CREATE OR REPLACE FUNCTION {table}.retain_policy_history() RETURNS trigger LANGUAGE plpgsql AS $keep$
+        BEGIN RAISE EXCEPTION 'immutable report policy history'; END $keep$;
+        CREATE TRIGGER retain_policy_history BEFORE UPDATE OR DELETE OR TRUNCATE
+          ON {table}.report_policy_history FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_policy_history();
+      END IF;
+    END $policy_hist_trig$;
+    SELECT 'installed'" "installed" "unconfirmed report_policy_history installation"
 
 private def validateGroup (l : GroupLink) (item : SelectedIntent) : IO Unit :=
   discard <| IO.ofExcept (PlacementSet.discover l.rule l.destination.config.limits item item)
@@ -286,10 +319,15 @@ public def visitGroup (l : GroupLink) (render : Render) (scope : String) (token 
 end Reconcile
 
 /-- The gateway and issuer share this assignment-zero association. A
-registered child without a completed checkpoint and whole group fails. -/
+registered child without a completed checkpoint and whole group fails.
+When `mkRender` is supplied, pre-expansion historical realizations are
+resolved through `report_policy_history` and `group_migrations` and
+verified against the expanded fleet roster. -/
 public def ScheduledObservation.inspectGroup (l : GroupLink) (render : Render)
     (scope : String) (token : ByteArray) (placement : EvaluationEnrollment.Placement)
-    (id : JournalAuthority.Id) : IO (Option (Grant × Option (SelectedIntent × Key))) := do
+    (id : JournalAuthority.Id)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) :
+    IO (Option (Grant × Option (SelectedIntent × Key))) := do
   let link ← verifiedGroup l; let e := link.evaluator; let d := link.destination
   let trigger ← Reconcile.triggerAt e scope token placement
   let (call, original) ← Scheduled.proposalAt link trigger id placement.claimant
@@ -310,10 +348,18 @@ public def ScheduledObservation.inspectGroup (l : GroupLink) (render : Render)
     return some (g, none)
   let [(item, key)] := rows.toList | throw (IO.userError "ambiguous grouped registration")
   let page ← IO.ofExcept (ManagedWarm.lastPage work snapshot)
-  let expected ← IO.ofExcept (ManagedWarm.classify link render g page)
-  unless !pending && decide (expected = item) do throw (IO.userError "changed grouped report")
+  unless !pending do throw (IO.userError "changed grouped report")
+  let (effRule, fleetClaimants) ← match mkRender with
+    | none =>
+      let expected ← IO.ofExcept (ManagedWarm.classify link render g page)
+      unless decide (expected = item) do throw (IO.userError "changed grouped report")
+      pure (link.rule, none)
+    | some mk =>
+      let eff ← GroupExpansion.verifyItemClassification (e.source · true) (d.writer · true)
+        (ScheduledObservation.groupPolicyBytes link) link.rule d.config.limits mk g page item
+      pure (eff, some (link.rule.placements.map (·.claimant)))
   discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
-    link.route.history link.route.scope link.rule expected key
+    link.route.history link.route.scope effRule item key fleetClaimants
   return some (g, some (item, key))
 
 /-- Live read-only grouped observation for gateway historical GETs. Unlike
@@ -365,8 +411,8 @@ public def ScheduledObservation.observeGroupLive (l : GroupLink) (render : Rende
       return some (g, none)
     unless answer == "present" do
       throw (IO.userError "unconfirmed grouped enrollment")
-    discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observeWithRoster (d.writer · true) d.config
-      link.route.history link.route.scope effRule item key fleetClaimants
+    discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
+      link.route.history link.route.scope effRule item key (some fleetClaimants)
     return some (g, some (item, key))
   let checkRows (rows : Array (SelectedIntent × Key)) (pending : Bool) (snapshot : Snapshot) :
     IO (Option (Grant × Option (SelectedIntent × Key))) := do
@@ -410,38 +456,11 @@ public def ScheduledObservation.observeGroupLive (l : GroupLink) (render : Rende
   else
     checkRows rows pending snapshot
 
-/-- Variant of `inspectGroup` that resolves pre-expansion realizations through
-`report_policy_history` and `group_migrations` and verifies them against the
-expanded fleet roster. -/
+/-- Temporary Wave-1 forwarding alias for `ScheduledObservation.inspectGroup`. -/
 public def ScheduledObservation.inspectGroupWithHistory (l : GroupLink)
     (mkRender : Array ResourceReservation.Limit → Render)
     (scope : String) (token : ByteArray) (placement : EvaluationEnrollment.Placement)
-    (id : JournalAuthority.Id) : IO (Option (Grant × Option (SelectedIntent × Key))) := do
-  let link ← verifiedGroup l; let e := link.evaluator; let d := link.destination
-  let trigger ← Reconcile.triggerAt e scope token placement
-  let (call, original) ← Scheduled.proposalAt link trigger id placement.claimant
-  let c := e.config
-  let tx := PostgresAdmission.Identity.scopedLedger e.source e.writer c
-  let view ← ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
-  if view.winner.isNone then return none
-  let saved ← PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call
-  unless view.receipt = some (.recorded (.granted 0)) ∧ view.winner.map (·.row.call) = some call ∧ saved = some original do
-    throw (IO.userError "unconfirmed grouped evaluator grant")
-  let g : Grant := ⟨call, 0, id.val⟩
-  let work ← IO.ofExcept g.work
-  let rows ← ManagedWarm.inventory link work
-  let (pending, snapshot) ← selectionStatus tx link.policy g
-  if rows.isEmpty then
-    unless (← IO.ofExcept (ManagedWarm.resume link work snapshot)) == snapshot.position.next do
-      throw (IO.userError "missing committed group registration")
-    return some (g, none)
-  let [(item, key)] := rows.toList | throw (IO.userError "ambiguous grouped registration")
-  let page ← IO.ofExcept (ManagedWarm.lastPage work snapshot)
-  unless !pending do throw (IO.userError "changed grouped report")
-  let effRule ← GroupExpansion.verifyItemClassification (e.source · true) (d.writer · true)
-    (ScheduledObservation.groupPolicyBytes link) link.rule d.config.limits mkRender g page item
-  discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observeWithRoster (d.writer · true) d.config
-    link.route.history link.route.scope effRule item key (link.rule.placements.map (·.claimant))
-  return some (g, some (item, key))
+    (id : JournalAuthority.Id) : IO (Option (Grant × Option (SelectedIntent × Key))) :=
+  ScheduledObservation.inspectGroup l (mkRender l.destination.config.limits) scope token placement id (some mkRender)
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres

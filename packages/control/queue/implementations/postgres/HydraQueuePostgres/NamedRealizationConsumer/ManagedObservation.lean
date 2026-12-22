@@ -155,43 +155,18 @@ private def comparison (s : Scope) (w : HeldPage.Window) (index : Nat) (input : 
   let encoded ← Sql.encodeDispatchDescriptor call.request.descriptor
   let demand ← IO.ofExcept (charges w.limits call.request.descriptor)
   let original := Enrollment.encode s call ⟨.realization input.intent, input.id, input.worker⟩
-  return s!"({index}, {call.operation}::numeric, {PostgresSql.sqlText original}, {demand}, ({Decision.statement w call encoded})::text)"
+  return s!"({index}, {call.operation}::numeric, {PostgresSql.sqlUtf8Bytes original}, {demand}, ({Decision.statement w call encoded})::text)"
 
 private def statement (c : Identity.Config) (s : Scope) (w : HeldPage.Window)
-    (history scope : String) (expected : SelectedIntent) (k : Key) (inputs : Array Input) : IO String := do
-  unless Agent.ReservationScope.valid history && Agent.ReservationScope.valid scope do
-    throw (IO.userError "invalid managed fleet binding")
-  let guard ← IO.ofExcept (PostgresCursor.guardScope s.cursor)
-  let origins ← IO.ofExcept (Identity.triple c)
-  let values := String.intercalate "," (← inputs.mapIdxM (comparison s w)).toList
-  let address := PostgresSql.parentKey k
-  let claimants := (inputs.map (·.call.request.claimant)).qsort (· < ·)
-  let roster := String.intercalate "," (claimants.map toString).toList
-  return s!"WITH expected(idx, operation, evidence, charges, decision) AS (VALUES {values})
-    SELECT (SELECT json_agg(json_build_array(idx, decision) ORDER BY idx) FROM expected)
-    FROM {table}.pool p JOIN {table}.warm_fleet f USING (singleton, lineage, binding)
-    CROSS JOIN {table}.registration_cursor c
-    WHERE {guard} AND c.source_bound AND {PostgresSql.warmFleetMatch table history scope roster}
-      AND EXISTS (SELECT FROM hydra_jobset_run_registry.queue_origin WHERE singleton AND (evaluation, realization, ledger) = {origins})
-      AND EXISTS (SELECT FROM hydra_realization_registration.allocator WHERE singleton AND first_request = {firstRealization} AND last_request = {lastRealization})
-      AND EXISTS (SELECT FROM hydra_realization_registration.bindings WHERE {Enrollment.child expected k})
-      AND (SELECT count(*) FROM hydra_realization_registration.bindings WHERE {Enrollment.parent expected}) = 1
-      AND NOT EXISTS (SELECT FROM expected e FULL JOIN (SELECT operation, evidence FROM {table}.proposal_enrollment WHERE scope = {Enrollment.caller s} AND {address}) saved USING (operation) WHERE e.evidence IS DISTINCT FROM saved.evidence)
-      AND NOT EXISTS (SELECT FROM (SELECT operation FROM {table}.recoverable_grants WHERE {address}) g
-        FULL JOIN (SELECT operation, charges FROM {table}.slot_grants WHERE {address}) h USING (operation)
-        LEFT JOIN expected e USING (operation)
-        WHERE g.operation IS NULL OR h.operation IS NULL OR e.operation IS NULL OR e.charges IS DISTINCT FROM h.charges)"
-
-private def statementWithRoster (c : Identity.Config) (s : Scope) (w : HeldPage.Window)
     (history scope : String) (expected : SelectedIntent) (k : Key) (inputs : Array Input)
-    (fleetClaimants : Array UInt64) : IO String := do
+    (fleetClaimants : Option (Array UInt64) := none) : IO String := do
   unless Agent.ReservationScope.valid history && Agent.ReservationScope.valid scope do
     throw (IO.userError "invalid managed fleet binding")
   let guard ← IO.ofExcept (PostgresCursor.guardScope s.cursor)
   let origins ← IO.ofExcept (Identity.triple c)
   let values := String.intercalate "," (← inputs.mapIdxM (comparison s w)).toList
   let address := PostgresSql.parentKey k
-  let claimants := fleetClaimants.qsort (· < ·)
+  let claimants := (fleetClaimants.getD (inputs.map (·.call.request.claimant))).qsort (· < ·)
   let roster := String.intercalate "," (claimants.map toString).toList
   return s!"WITH expected(idx, operation, evidence, charges, decision) AS (VALUES {values})
     SELECT (SELECT json_agg(json_build_array(idx, decision) ORDER BY idx) FROM expected)
@@ -225,28 +200,10 @@ private def checkedInputs (d : PlacementSet.Discovery r limits item item) (k : K
 /-- Read-only observation of an already enrolled child. The first lookup
 recovers the full retained intent. The decision statement rechecks that
 same registration and every operation under the original protected pins.
-A missing or inconsistent group is an error, never a pending decision. -/
+When `fleetClaimants` is supplied, matches against the expanded fleet roster. -/
 public def observe (read : String → IO String) (c : Identity.Config) (history scope : String)
-    (rule : Rule) (expected : SelectedIntent) (k : Key) : IO (Observation rule c.limits expected k) := do
-  unless c.scopes.isEmpty && c.policy.isNone do throw (IO.userError "expected a dedicated managed destination")
-  let tx : Tx := fun sql _ => read sql
-  let some (.realization saved) ← PostgresEnrollment.lookup (Identity.read tx c) k
-    | throw (IO.userError "missing selected registration")
-  let d ← IO.ofExcept (PlacementSet.discover rule c.limits expected saved)
-  let d : PlacementSet.Discovery rule c.limits expected expected := d.exact ▸ d
-  let ⟨inputs, h⟩ ← IO.ofExcept (checkedInputs d k)
-  let s := Identity.scope tx tx c .managedWarm
-  let w := HeldPage.window c.pin c.pool c.limits k.request k.request .managedWarm
-  let sql ← statement c s w history scope expected k (Array.ofFn inputs)
-  let views ← parse (r := rule) w inputs (← read sql)
-  IO.ofExcept (classify d inputs h views)
-
-/-- Read-only observation of an already enrolled child against an expanded
-fleet roster (`fleetClaimants`), allowing pre-expansion realizations whose
-`rule.placements` is a strict prefix of the current fleet membership. -/
-public def observeWithRoster (read : String → IO String) (c : Identity.Config) (history scope : String)
     (rule : Rule) (expected : SelectedIntent) (k : Key)
-    (fleetClaimants : Array UInt64) : IO (Observation rule c.limits expected k) := do
+    (fleetClaimants : Option (Array UInt64) := none) : IO (Observation rule c.limits expected k) := do
   unless c.scopes.isEmpty && c.policy.isNone do throw (IO.userError "expected a dedicated managed destination")
   let tx : Tx := fun sql _ => read sql
   let some (.realization saved) ← PostgresEnrollment.lookup (Identity.read tx c) k
@@ -256,7 +213,7 @@ public def observeWithRoster (read : String → IO String) (c : Identity.Config)
   let ⟨inputs, h⟩ ← IO.ofExcept (checkedInputs d k)
   let s := Identity.scope tx tx c .managedWarm
   let w := HeldPage.window c.pin c.pool c.limits k.request k.request .managedWarm
-  let sql ← statementWithRoster c s w history scope expected k (Array.ofFn inputs) fleetClaimants
+  let sql ← statement c s w history scope expected k (Array.ofFn inputs) fleetClaimants
   let views ← parse (r := rule) w inputs (← read sql)
   IO.ofExcept (classify d inputs h views)
 
@@ -282,37 +239,33 @@ public def resultReader (read : String → IO String) (c : Identity.Config) : Re
   ⟨tx, tx, c⟩
 
 /-- Preserve unassigned, refused and unsuccessful comparisons. After an
-observed success, a missing or changed decision is an error. -/
+observed success, reads the terminal receipt directly without re-running
+enrollment or decision checks. When `fleetClaimants` is supplied, matches
+against the expanded fleet roster. -/
 public def readPlacementResult {Evidence : DispatchHandle → Type}
     (decode : ∀ h, ByteArray → Option (Evidence h))
     (read : String → IO String) (c : Identity.Config) (history scope : String)
-    (r : Rule) (expected : SelectedIntent) (k : Key) :
+    (r : Rule) (expected : SelectedIntent) (k : Key)
+    (fleetClaimants : Option (Array UInt64) := none) :
     IO (Σ o : Observation r c.limits expected k, Option (PlacementResult Evidence o)) := do
-  let o ← observe read c history scope r expected k
+  let o ← observe read c history scope r expected k fleetClaimants
   match o.winner.attach with
   | none => return ⟨o, none⟩
   | some ⟨(i, grant), pick⟩ =>
     if success : o.entry = .terminal grant.row.assignment .succeeded then
-      let some result ← readResult decode (resultReader read c) expected grant.row.call grant.row.assignment
-        | throw (IO.userError "missing successful placement receipt")
+      let .terminal (.succeeded bytes) ← receipt (resultReader read c) k
+        | throw (IO.userError "missing managed terminal evidence")
+      let some result := decode (dispatch grant.row.call grant.row.assignment) bytes
+        | throw (IO.userError "invalid managed terminal evidence")
       return ⟨o, some ⟨i, grant, pick, success, result⟩⟩
     else return ⟨o, none⟩
 
-/-- Variant of `readPlacementResult` accepting an explicit current fleet roster
-for reading pre-expansion historical realizations after group expansion. -/
-public def readPlacementResultWithRoster {Evidence : DispatchHandle → Type}
+/-- Temporary Wave-1 compatibility alias for `readPlacementResult`. -/
+public abbrev readPlacementResultWithRoster {Evidence : DispatchHandle → Type}
     (decode : ∀ h, ByteArray → Option (Evidence h))
     (read : String → IO String) (c : Identity.Config) (history scope : String)
     (r : Rule) (expected : SelectedIntent) (k : Key) (fleetClaimants : Array UInt64) :
-    IO (Σ o : Observation r c.limits expected k, Option (PlacementResult Evidence o)) := do
-  let o ← observeWithRoster read c history scope r expected k fleetClaimants
-  match o.winner.attach with
-  | none => return ⟨o, none⟩
-  | some ⟨(i, grant), pick⟩ =>
-    if success : o.entry = .terminal grant.row.assignment .succeeded then
-      let some result ← readResult decode (resultReader read c) expected grant.row.call grant.row.assignment
-        | throw (IO.userError "missing successful placement receipt")
-      return ⟨o, some ⟨i, grant, pick, success, result⟩⟩
-    else return ⟨o, none⟩
+    IO (Σ o : Observation r c.limits expected k, Option (PlacementResult Evidence o)) :=
+  readPlacementResult decode read c history scope r expected k (some fleetClaimants)
 
 end Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation

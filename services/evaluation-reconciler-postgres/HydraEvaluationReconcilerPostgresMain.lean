@@ -213,7 +213,7 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
   let c := env.cfg.managedWarmQueue
   let link : ManagedWarm.GroupLink := ⟨env.e, env.d, ⟨c.wireHistory, c.scope⟩, c.rule⟩
   let roster : Roster.Group.Config := ⟨link, env.scope, c.evaluationPlacement, env.trust⟩
-  -- Settlement and predecessor retirement work regardless of managedSuccessorPolling.
+  -- Settlement and predecessor retirement work regardless of managedSuccessorPolicy.
   match command with
   | .successors (.settleGroup token) =>
     let (_, target, peer, limit) ← successorEndpoint env.json env.id
@@ -263,15 +263,9 @@ private def reconcileGrouped (command : Reconciler.Command) : ReaderT ReconcileE
     ]).compress
     return
   | _ => pure ()
-  if let some pollMode ← IO.ofExcept (Hydra.Config.decodeObj env.json
-      (Hydra.Config.optField (α := String) · "managedSuccessorPolling")) then
-    unless pollMode == "select-group" || pollMode == "auto-select-group" ||
-        pollMode == "auto-select-and-settle-group" do
-      throw (IO.userError s!"unsupported managedSuccessorPolling mode: {pollMode}")
+  if let some succPolicy ← IO.ofExcept (decodeSuccessorPolicy env.json) then
     let (_, target, peer, limit) ← successorEndpoint env.json env.id
-    let autoRoute := pollMode == "auto-select-group" || pollMode == "auto-select-and-settle-group"
-    let autoSettle := pollMode == "auto-select-and-settle-group"
-    let policy : Successor.GroupPoll.Config := ⟨roster, target, autoRoute, autoSettle⟩
+    let policy : Successor.GroupPoll.Config := ⟨roster, target, succPolicy.autoSelect, succPolicy.autoSettle⟩
     match command with
     | .install => Successor.GroupPoll.install policy
     | .visit action =>

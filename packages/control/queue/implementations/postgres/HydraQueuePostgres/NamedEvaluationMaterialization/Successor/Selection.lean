@@ -38,20 +38,10 @@ public def install (l : Transfer grouped) : IO Unit := do
       request_id numeric(20,0), generation numeric(20,0), child numeric(20,0) NOT NULL,
       PRIMARY KEY (request_id, generation),
       FOREIGN KEY (request_id, generation) REFERENCES {table}.successor_selection (request_id, generation));
-    CREATE TABLE IF NOT EXISTS {table}.predecessor_retirements (
-      request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
-      predecessor numeric(20,0) NOT NULL, successor numeric(20,0) NOT NULL,
-      mode text NOT NULL CHECK (mode IN ('journal-fenced', 'journal-quiescent', 'external-termination')),
-      evidence bytea NOT NULL CHECK (octet_length(evidence) BETWEEN 1 AND 4096),
-      PRIMARY KEY (request_id, generation),
-      FOREIGN KEY (request_id, generation) REFERENCES {table}.report_successors (request_id, generation));
     CREATE TRIGGER retain_selection BEFORE UPDATE OR DELETE OR TRUNCATE
       ON {table}.successor_selection FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
     CREATE TRIGGER retain_delivery BEFORE UPDATE OR DELETE OR TRUNCATE
       ON {table}.successor_delivery FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
-    DROP TRIGGER IF EXISTS retain_predecessor_retirement ON {table}.predecessor_retirements;
-    CREATE TRIGGER retain_predecessor_retirement BEFORE UPDATE OR DELETE OR TRUNCATE
-      ON {table}.predecessor_retirements FOR EACH STATEMENT EXECUTE FUNCTION {table}.retain_successor();
     SELECT 'installed'" "installed" "unconfirmed successor selection installation"
 
 private structure SavedPage where
@@ -104,7 +94,10 @@ public def bound (l : Transfer grouped) (i : Intent) (r : Receipt) : Except Stri
   let guard ← exact l.policy g
   let rows := r.retained.reports.toList.map fun row =>
     s!"({row.ordinal}, {blob row.report.2.toUTF8}, {blob (toJson row.report.1.name).compress.toUTF8})"
-  unless 0 < i.frontier && i.frontier ≤ 256 && i.frontier == rows.length do throw "invalid successor prefix length"
+  unless i.frontier ≤ 256 && i.frontier == rows.length do throw "invalid successor prefix length"
+  let rowsCheck := if rows.isEmpty then "" else s!"
+    AND NOT EXISTS (VALUES {String.intercalate "," rows} EXCEPT
+      SELECT ordinal, report, name FROM {table}.report_rows WHERE {parent r} AND operation = {g.call.operation})"
   return s!"({guard}) AND EXISTS (SELECT FROM {table}.report_successors
       WHERE {parent r} AND predecessor = {g.call.operation} AND successor = {next.operation} AND evidence = {evidence l i r})
     AND EXISTS (SELECT FROM {table}.recoverable_grants
@@ -113,9 +106,7 @@ public def bound (l : Transfer grouped) (i : Intent) (r : Receipt) : Except Stri
     AND EXISTS (SELECT FROM {table}.report_cursor
       WHERE {parent r} AND operation = {g.call.operation} AND frontier = {i.frontier}
         AND total IS NULL AND outcome IS NULL AND pending IS NULL)
-    AND (SELECT count(*) FROM {table}.report_rows WHERE {parent r} AND operation = {g.call.operation}) = {i.frontier}
-    AND NOT EXISTS (VALUES {String.intercalate "," rows} EXCEPT
-      SELECT ordinal, report, name FROM {table}.report_rows WHERE {parent r} AND operation = {g.call.operation})"
+    AND (SELECT count(*) FROM {table}.report_rows WHERE {parent r} AND operation = {g.call.operation}) = {i.frontier}{rowsCheck}"
 
 private def commit (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray) : IO Unit := do
   let guard ← IO.ofExcept (bound l i r)
