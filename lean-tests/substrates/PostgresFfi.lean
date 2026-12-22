@@ -113,9 +113,13 @@ def main (args : List String) : IO Unit := do
     try IO.FS.removeFile stalledConf catch _ => pure ()
     try IO.FS.removeDir stalledDir catch _ => pure ()
 
-  -- When invoked with `<service-file> <service-name>`, exercise live persistent connections.
-  match args with
-  | [serviceFile, serviceName] =>
+  -- When invoked with `<service-file> <service-name> [script-path]`, exercise live persistent connections.
+  let liveArgs? : Option (String × String × Option String) :=
+    match args with
+    | [serviceFile, serviceName] => some (serviceFile, serviceName, none)
+    | [serviceFile, serviceName, scriptPath] => some (serviceFile, serviceName, some scriptPath)
+    | _ => none
+  if let some (serviceFile, serviceName, scriptPath?) := liveArgs? then
     Connection.withConnection serviceFile serviceName fun conn => do
       let one ← conn.queryLines "SELECT 1;"
       require (one == "1") s!"expected SELECT 1 to return 1, got {one}"
@@ -248,9 +252,12 @@ def main (args : List String) : IO Unit := do
 
       -- Hostile PGSERVICE envvar must be neutralized by service='' override.
       let selfExe ← IO.appPath
+      let subArgs := match scriptPath? with
+        | some scriptPath => #["-DwarningAsError=true", "--run", scriptPath, "--pgservice-check", rotConf.toString, serviceName]
+        | none => #["--pgservice-check", rotConf.toString, serviceName]
       let svcOut ← IO.Process.output {
         cmd := selfExe.toString
-        args := #["--pgservice-check", rotConf.toString, serviceName]
+        args := subArgs
         env := #[("PGSERVICE", some "nonexistent_hydra_service")]
       }
       require (svcOut.exitCode == 0)
@@ -286,6 +293,5 @@ def main (args : List String) : IO Unit := do
       for p in [rotConf, rotOffline, rotNext] do
         try IO.FS.removeFile p catch _ => pure ()
       try IO.FS.removeDir rotDir catch _ => pure ()
-  | _ => pure ()
 
   IO.println "PostgresFfi: all persistent postgres-ffi checks passed"

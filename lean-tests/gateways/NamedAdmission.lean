@@ -2250,9 +2250,10 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
         catch _ => return false
         finally socket.close) "shared publication receiver unavailable"
       let need ← resume
-      check (need.exitCode != 0 && need.stderr.contains "publication requires original uploader" &&
-        (← IO.FS.readFile (directory / "observations")) == probe && !(← (directory / "pushes").pathExists))
+      check (need.exitCode != 0 && need.stderr.contains "publication requires original uploader")
         s!"pending delivery installed without uploader: {need.stderr}"
+      check ((← IO.FS.readFile (directory / "observations")) == probe && !(← (directory / "pushes").pathExists))
+        "pending delivery probe mismatch or unexpected pushes"
       IO.FS.rename (directory / "observations") (directory / "pending-probe")
       let observe ← transfer tools directory receiverPort (successful runPath epoch true false)
       checkCompletion

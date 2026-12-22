@@ -6,19 +6,25 @@ public import Std.Sync.Mutex
 
 /-! Process-wide connection cache for persistent `libpq` clients keyed by
 `(serviceFile, serviceName)`. Avoids per-transaction `psql` fork/exec and
-TCP/TLS reconnect overhead while distributing writes across 4 lazy persistent
-writers and reads across 8 lazy persistent readers via round-robin selection.
-New connections are opened outside the global cache mutex. -/
+TCP/TLS reconnect overhead while reusing idle connections first (keeping
+prepared-statement caches warm and connection counts minimal when uncontended)
+and scaling up to 4 concurrent writers / 8 concurrent readers with overflow
+round-robin under contention. New connections are opened outside the global
+cache mutex. -/
 
 namespace Hydra.Sql.PostgresFfi.Pool
 
 private abbrev Key := String × String
 
+private structure SlotTracker where
+  active : Array Nat
+  nextOverflow : Nat := 0
+
 private structure PoolEntry where
   writers : Array PersistentClient
-  nextWriter : Std.Mutex Nat
+  writerTracker : Std.Mutex SlotTracker
   readers : Array PersistentClient
-  nextReader : Std.Mutex Nat
+  readerTracker : Std.Mutex SlotTracker
 
 private def defaultWriterCount : Nat := 4
 private def defaultReaderCount : Nat := 8
@@ -45,9 +51,9 @@ private def openEntry (serviceFile : System.FilePath) (service : String)
       openedReaders.modify (·.push reader)
     let writers ← openedWriters.get
     let readers ← openedReaders.get
-    let nextWriter ← Std.Mutex.new 0
-    let nextReader ← Std.Mutex.new 0
-    return { writers, nextWriter, readers, nextReader }
+    let writerTracker ← Std.Mutex.new { active := Array.replicate defaultWriterCount 0 }
+    let readerTracker ← Std.Mutex.new { active := Array.replicate defaultReaderCount 0 }
+    return { writers, writerTracker, readers, readerTracker }
   catch err =>
     for reader in (← openedReaders.get) do
       try reader.close catch _ => pure ()
@@ -72,40 +78,53 @@ private def getOrOpenEntry (serviceFile : System.FilePath) (service : String)
     closeEntry dup
   return chosen
 
-private def pickFromPool (clients : Array PersistentClient) (nextIdx : Std.Mutex Nat)
-    (label : String) : IO PersistentClient := do
+private def withPooledClient {α : Type} (clients : Array PersistentClient)
+    (tracker : Std.Mutex SlotTracker) (label : String)
+    (k : PersistentClient → IO α) : IO α := do
   if clients.isEmpty then
     throw (IO.userError s!"PostgreSQL {label} pool is empty")
-  let idx ← nextIdx.atomically do
-    let current ← get
-    let idx := current % clients.size
-    set (idx + 1)
+  let idx ← tracker.atomically do
+    let st ← get
+    let idle? := (List.range clients.size).find? fun i => st.active.getD i 0 == 0
+    let (idx, nextOverflow) := match idle? with
+      | some i => (i, st.nextOverflow)
+      | none => (st.nextOverflow % clients.size, st.nextOverflow + 1)
+    let updated := st.active.set! idx (st.active.getD idx 0 + 1)
+    set ({ active := updated, nextOverflow } : SlotTracker)
     return idx
-  if h : idx < clients.size then
-    return clients[idx]
+  let client ← if h : idx < clients.size then
+    pure clients[idx]
   else
+    tracker.atomically (modify fun st =>
+      { st with active := st.active.set! idx (st.active.getD idx 0 - 1) })
     throw (IO.userError s!"PostgreSQL {label} pool index out of bounds")
+  try
+    k client
+  finally
+    tracker.atomically (modify fun st =>
+      { st with active := st.active.set! idx (st.active.getD idx 0 - 1) })
 
-private def pickClient (entry : PoolEntry) (readOnly : Bool) : IO PersistentClient :=
+private def withClient {α : Type} (entry : PoolEntry) (readOnly : Bool)
+    (k : PersistentClient → IO α) : IO α :=
   if readOnly then
-    pickFromPool entry.readers entry.nextReader "reader"
+    withPooledClient entry.readers entry.readerTracker "reader" k
   else
-    pickFromPool entry.writers entry.nextWriter "writer"
+    withPooledClient entry.writers entry.writerTracker "writer" k
 
 /-- Execute trusted adapter SQL through the cached persistent `libpq` client
-for `(serviceFile, service)`. Read-only transactions distribute across the
-entry's reader pool; writes distribute across its writer pool. When
-`repeatableReadOnReadOnly` is true, read-only transactions run at
-`REPEATABLE READ READ ONLY`. -/
+for `(serviceFile, service)`. Read-only transactions use the reader pool; writes
+use the writer pool, reusing idle connections first and overflowing round-robin
+under contention. When `repeatableReadOnReadOnly` is true, read-only
+transactions run at `REPEATABLE READ READ ONLY`. -/
 public def pooledTransaction (serviceFile : System.FilePath) (service : String)
     (repeatableReadOnReadOnly : Bool := false) : Transaction :=
   fun statement readOnly => do
     let entry ← getOrOpenEntry serviceFile service
-    let client ← pickClient entry readOnly
-    client.withTransaction
-      (readOnly := readOnly)
-      (repeatableRead := readOnly && repeatableReadOnReadOnly)
-      fun c => c.queryLines statement
+    withClient entry readOnly fun client =>
+      client.withTransaction
+        (readOnly := readOnly)
+        (repeatableRead := readOnly && repeatableReadOnReadOnly)
+        fun c => c.queryLines statement
 
 /-- Execute multiple typed prepared-statement queries inside one pooled
 transaction using the selected connection's 64-slot LRU prepared statement
@@ -116,18 +135,18 @@ public def pooledTransactionPrepared {α : Type} (serviceFile : System.FilePath)
     (readOnly : Bool := false)
     (repeatableReadOnReadOnly : Bool := false) : IO α := do
   let entry ← getOrOpenEntry serviceFile service
-  let client ← pickClient entry readOnly
-  client.transactionPrepared run
-    (readOnly := readOnly)
-    (repeatableRead := readOnly && repeatableReadOnReadOnly)
+  withClient entry readOnly fun client =>
+    client.transactionPrepared run
+      (readOnly := readOnly)
+      (repeatableRead := readOnly && repeatableReadOnReadOnly)
 
 /-- Execute trusted read-only SQL before `deadline` (`IO.monoMsNow`) through
 the cached persistent `libpq` reader pool for `(serviceFile, service)`. -/
 public def pooledReadUntil (serviceFile : System.FilePath) (service : String)
     (deadline : Nat) (sql : String) : IO String := do
   let entry ← getOrOpenEntry serviceFile service
-  let client ← pickClient entry true
-  client.readUntil deadline sql
+  withClient entry true fun client =>
+    client.readUntil deadline sql
 
 /-- Close and evict all cached persistent clients. -/
 public def closeAll : IO Unit := do

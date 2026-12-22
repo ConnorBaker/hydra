@@ -583,7 +583,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     printf '[deadline]\nhost=%s\nport=%s\nuser=%s\ndbname=deadline\n' \
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/deadline.conf"
     check_lean --run ${./substrates/PostgresReadDeadline.lean} "$pg_bin/psql" "$TMPDIR/deadline.conf" ${deadlineClient}
-    check_lean --run ${./substrates/PostgresFfi.lean} "$TMPDIR/deadline.conf" deadline
+    check_lean --run ${./substrates/PostgresFfi.lean} "$TMPDIR/deadline.conf" deadline ${./substrates/PostgresFfi.lean}
     "$pg_bin/createdb" notifications
     mkdir "$TMPDIR/notifications"
     printf '[notifications]\nhost=%s\nport=%s\nuser=%s\ndbname=notifications\n' \
