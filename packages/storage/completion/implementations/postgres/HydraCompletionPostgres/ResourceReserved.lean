@@ -138,7 +138,15 @@ open ResourceReservation (Binding Limit Load)
 
 @[expose] public def capacity (execute : Postgres.Transaction) (limits : Array Limit) : IO (Array Load) := do
   let answer ← execute s!"
-    SELECT ({heldUnits}) FROM generate_series(1, {limits.size}) AS i ORDER BY i" true
+    WITH totals AS (
+      SELECT idx, sum(val) AS held
+      FROM {table}.slot_grants s, unnest(s.charges) WITH ORDINALITY AS c(val, idx)
+      WHERE s.held
+      GROUP BY idx)
+    SELECT COALESCE(t.held, 0)::text
+    FROM generate_series(1, {limits.size}) AS i
+    LEFT JOIN totals t ON t.idx = i
+    ORDER BY i" true
   let rows := if answer.isEmpty then #[] else (answer.splitOn "\n").toArray
   let invalid := "invalid PostgreSQL named capacity"
   unless rows.size == limits.size do throw (IO.userError invalid)
@@ -190,13 +198,13 @@ public def validateLimits (pool : String) (limits : Array Limit) : IO Unit :=
 
 @[expose] public def pinned (transaction : Postgres.Transaction) (binding id : String) (managed : Bool) :
     LedgerLineage × Postgres.Transaction :=
-  let execute : Postgres.Transaction := fun sql _ => transaction s!"DO $pin$ BEGIN
+  let execute : Postgres.Transaction := fun sql readOnly => transaction s!"DO $pin$ BEGIN
       IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding}
           AND (to_regclass('{table}.launches') IS NOT NULL) = {if managed then "TRUE" else "FALSE"}
           AND uuid_send(lineage) = decode('{id}', 'hex')) THEN
         RAISE EXCEPTION 'PostgreSQL named reservation history changed';
       END IF;
-    END $pin$; {sql}" false
+    END $pin$; {sql}" readOnly
   (⟨table, id, discard (execute "SELECT 1" true)⟩, execute)
 
 -- A managed history must start with both the evidence column and the

@@ -110,7 +110,7 @@ def validGroupScalarHeader (groupedManaged : Bool) (interval : Option Nat)
   0 < admissionBatch && admissionBatch ≤ 256
 
 def validGroupRoutes (routes : Array Route) : Bool :=
-  routes.size > 1 && routes.all (fun r => r.valid && Hydra.Transport.Grpc.validClientHost r.host)
+  !routes.isEmpty && routes.all (fun r => r.valid && Hydra.Transport.Grpc.validClientHost r.host)
 
 def validateGroupQueue (routes : Array Route)
     (q : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config) : Except String Unit := do

@@ -116,46 +116,6 @@ for both read-only inspection and plain-fleet enrollment. -/
 public def storage (tx : Transaction) (c : Config) : Storage :=
   ⟨openScaler tx c, inspect tx c⟩
 
-/-- Atomically add new logical worker claimants to an existing plain managed warm
-pool while preserving existing admitted workers, holds, grants, and launches,
-initializing the new claimants with closed gates and advancing the scaler epoch. -/
-public def expandRoster (tx : Transaction) (c : Config) (additions : Array UInt64) : IO Config := do
-  let newClaimants ← IO.ofExcept (expandClaimants c.claimants additions)
-  let bOld ← bind c .managedWarm
-  let updated : Config := { c with claimants := newClaimants }
-  let bNew ← bind updated .managedWarm
-  let addRoster := rosterSql additions
-  let sql := s!"{guardFleet bOld none}
-    DO $expand$ BEGIN
-      IF NOT ({plain}) THEN
-        RAISE EXCEPTION 'managed roster expansion requires a plain fleet';
-      END IF;
-      IF {held s!"ANY({addRoster})"} THEN
-        RAISE EXCEPTION 'new warm claimant has a hold';
-      END IF;
-      IF EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_workers WHERE claimant = ANY({addRoster})) THEN
-        RAISE EXCEPTION 'new warm claimant already exists';
-      END IF;
-      INSERT INTO hydra_resource_reserved.warm_workers (claimant) SELECT unnest({addRoster});
-      IF EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'hydra_resource_reserved.warm_fleet'::regclass
-          AND attname = 'pulse' AND NOT attisdropped) THEN
-        EXECUTE 'UPDATE hydra_resource_reserved.warm_fleet SET claimants = $1, epoch = epoch + 1, pulse = pulse + 1'
-          USING {bNew.toFleet.roster};
-      ELSE
-        EXECUTE 'UPDATE hydra_resource_reserved.warm_fleet SET claimants = $1, epoch = epoch + 1'
-          USING {bNew.toFleet.roster};
-      END IF;
-      IF NOT EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_fleet f
-          JOIN hydra_resource_reserved.pool p USING (singleton, lineage, binding)
-          WHERE {fleetMatch bNew.toFleet}) THEN
-        RAISE EXCEPTION 'unconfirmed warm fleet roster expansion';
-      END IF;
-    END $expand$;
-    SELECT 'expanded'"
-  unless (← tx sql false) == "expanded" do
-    throw (IO.userError "unconfirmed warm fleet roster expansion")
-  return updated
-
 private abbrev Contract := GrantRecovery.Dispatch UInt64 UInt64 String
 
 /-- Supervisor ports for one fixed, authenticated worker listener.
@@ -226,7 +186,9 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
   let limits ← ordered c.pool c.limits
   let b ← bind c .managedWarm
   let guard := guardFleet b none
-  let execute : Transaction := fun sql _ => tx (guard ++ sql) false
+  let guardRead := guardFleetRead b none
+  let execute : Transaction := fun sql ro =>
+    if ro then tx (guardRead ++ sql) true else tx (guard ++ sql) false
   let lineage : LedgerLineage := ⟨"hydra_resource_reserved", c.history, discard (execute "SELECT 1" true)⟩
   lineage.verify
   let checkRoute := fun (submitted : Agent.NamedAuthority.Route) (d : Contract) => do
@@ -235,7 +197,8 @@ private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
   return fun actor =>
     let fence := actor.elim "" (requireSupervisor claimant)
     let supervised : Transaction := fun sql readOnly =>
-      tx (guard ++ (if readOnly then "" else fence) ++ sql) false
+      if readOnly then tx (guardRead ++ sql) true
+      else tx (guard ++ fence ++ sql) false
     let pool : Launch.Pool := Launch.attachWith limits lineage supervised
     let store := pool.store
     let journal := pool.journal
@@ -357,7 +320,6 @@ namespace Election
 -- A plain scaler, including a binary predating this mode, advances only
 -- the epoch. Reject that write instead of letting it preempt the winner.
 private def install := "
-  ALTER TABLE hydra_resource_reserved.warm_fleet ADD COLUMN pulse bigint NOT NULL DEFAULT 0 CHECK (pulse >= 0);
   CREATE FUNCTION hydra_resource_reserved.require_election() RETURNS trigger LANGUAGE plpgsql AS $guard$
   BEGIN
     IF NEW.epoch <> OLD.epoch + 1 OR NEW.pulse <> OLD.pulse + 1 THEN RAISE EXCEPTION 'expected a managed scaler election'; END IF;

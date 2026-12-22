@@ -26,6 +26,7 @@ public import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 public import HydraSqlPostgres.Service
 public import HydraWorkerRpc.Grpc.RouteCheck
 public import HydraWorkerRpc.WorkerDispatch.Grpc
+public import Std.Data.HashMap.Basic
 
 /-! Runtime passes for PostgreSQL-backed reconciliation, realization dispatch,
 warm route advertisement, grouped managed fleets, and unused-grant replanning. -/
@@ -76,48 +77,9 @@ def advertiseRoute (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config
   WarmPool.Postgres.Managed.advertise tx fleet r.claimant ⟨r.host, r.port⟩
     (Hydra.Agent.Grpc.RouteCheck.clientInstance (routeEndpoint r) (fleet.route r.claimant))
 
-def queryGroupRouteStatus (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
-    (r : Route) : IO (RouteState × Option Hydra.Agent.WorkerInstance) := do
-  unless fleet.claimants.contains r.claimant do
-    throw (IO.userError "worker outside managed fleet")
-  unless fleet.wireHistory.utf8ByteSize == 64 && (Hydra.Hex.decode fleet.wireHistory).isSome &&
-      fleet.scope.utf8ByteSize == 64 && (Hydra.Hex.decode fleet.scope).isSome &&
-      fleet.history.length == 32 && (Hydra.Hex.decode fleet.history).isSome &&
-      !fleet.claimants.isEmpty && fleet.claimants.allDistinct do
-    throw (IO.userError "invalid PostgreSQL warm pool identity, scope or roster")
-  let w : ResourceReservedPostgres.HeldPage.Window :=
-    ⟨fleet.history, fleet.pool, fleet.limits.qsort (fun a b => a.name < b.name), 0, 0, .managedWarm⟩
-  let roster := String.intercalate "," ((fleet.claimants.qsort (· < ·)).toList.map toString)
-  let bindHex := Hydra.Hex.encode w.binding
-  let sql := s!"SELECT concat_ws(':',
-      CASE WHEN EXISTS (
-        SELECT 1 FROM hydra_resource_reserved.pool p
-        JOIN hydra_resource_reserved.warm_fleet f USING (singleton, lineage, binding)
-        WHERE p.singleton AND uuid_send(p.lineage) = decode('{fleet.history}', 'hex')
-          AND p.binding = decode('{bindHex}', 'hex')
-          AND to_regclass('hydra_resource_reserved.launches') IS NOT NULL
-          AND f.wire_history = decode('{fleet.wireHistory}', 'hex')
-          AND f.scope = decode('{fleet.scope}', 'hex')
-          AND f.claimants = ARRAY[{roster}]::numeric[]
-          AND f.claimants = ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_workers ORDER BY claimant)
-      ) THEN '1' ELSE '0' END,
-      CASE WHEN EXISTS (
-        SELECT 1 FROM hydra_executor_directory.pin
-        WHERE history = decode('{fleet.wireHistory}', 'hex') AND activation = decode('{fleet.scope}', 'hex')
-      ) THEN '1' ELSE '0' END,
-      COALESCE(encode(w.instance, 'hex'), '-'),
-      COALESCE(d.revision::text, '0'),
-      COALESCE(encode(d.worker, 'hex'), ''),
-      COALESCE(encode(d.host, 'hex'), ''),
-      COALESCE(d.port::text, '0'),
-      COALESCE(d.draining::int::text, '0'))
-    FROM hydra_resource_reserved.warm_workers w
-    LEFT JOIN hydra_executor_directory.roles d
-      ON d.claimant = w.claimant AND d.journal = ''::bytea
-    WHERE w.claimant = {r.claimant}"
-  let reply ← tx sql true
-  let [fleetOk, pinOk, gateHex, revText, workerHex, hostHex, portText, drainText] := reply.splitOn ":"
-    | throw (IO.userError "missing or inconsistent managed route status")
+def parseGroupRouteStatusRow (r : Route)
+    (fleetOk pinOk gateHex revText workerHex hostHex portText drainText : String) :
+    IO (RouteState × Option Hydra.Agent.WorkerInstance) := do
   unless fleetOk == "1" do
     throw (IO.userError "missing, changed or superseded warm fleet")
   unless pinOk == "1" do
@@ -145,6 +107,90 @@ def queryGroupRouteStatus (tx : Postgres.Transaction) (fleet : WarmPool.Postgres
     if worker == actor then return (.serving, some actor)
     else return (.disabled, some actor)
 
+/-- Read the warm-gate and executor-directory status for all supplied routes in
+one read-only PostgreSQL query. -/
+def queryGroupRouteStatuses (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+    (routes : Array Route) : IO (Std.HashMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance)) := do
+  if routes.isEmpty then return {}
+  unless fleet.wireHistory.utf8ByteSize == 64 && (Hydra.Hex.decode fleet.wireHistory).isSome &&
+      fleet.scope.utf8ByteSize == 64 && (Hydra.Hex.decode fleet.scope).isSome &&
+      fleet.history.length == 32 && (Hydra.Hex.decode fleet.history).isSome &&
+      !fleet.claimants.isEmpty && fleet.claimants.allDistinct do
+    throw (IO.userError "invalid PostgreSQL warm pool identity, scope or roster")
+  for r in routes do
+    unless fleet.claimants.contains r.claimant do
+      throw (IO.userError "worker outside managed fleet")
+  let w : ResourceReservedPostgres.HeldPage.Window :=
+    ⟨fleet.history, fleet.pool, fleet.limits.qsort (fun a b => a.name < b.name), 0, 0, .managedWarm⟩
+  let roster := String.intercalate "," ((fleet.claimants.qsort (· < ·)).toList.map toString)
+  let bindHex := Hydra.Hex.encode w.binding
+  let wanted := String.intercalate "," (routes.toList.map (fun r => toString r.claimant))
+  let sql := s!"WITH checks AS (
+      SELECT
+        EXISTS (
+          SELECT 1 FROM hydra_resource_reserved.pool p
+          JOIN hydra_resource_reserved.warm_fleet f USING (singleton, lineage, binding)
+          WHERE p.singleton AND uuid_send(p.lineage) = decode('{fleet.history}', 'hex')
+            AND p.binding = decode('{bindHex}', 'hex')
+            AND to_regclass('hydra_resource_reserved.launches') IS NOT NULL
+            AND f.wire_history = decode('{fleet.wireHistory}', 'hex')
+            AND f.scope = decode('{fleet.scope}', 'hex')
+            AND f.claimants = ARRAY[{roster}]::numeric[]
+            AND f.claimants = ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_workers ORDER BY claimant)
+        ) AS fleet_ok,
+        EXISTS (
+          SELECT 1 FROM hydra_executor_directory.pin
+          WHERE history = decode('{fleet.wireHistory}', 'hex') AND activation = decode('{fleet.scope}', 'hex')
+        ) AS pin_ok
+    )
+    SELECT concat_ws(':',
+        w.claimant::text,
+        CASE WHEN c.fleet_ok THEN '1' ELSE '0' END,
+        CASE WHEN c.pin_ok THEN '1' ELSE '0' END,
+        COALESCE(encode(w.instance, 'hex'), '-'),
+        COALESCE(d.revision::text, '0'),
+        COALESCE(encode(d.worker, 'hex'), ''),
+        COALESCE(encode(d.host, 'hex'), ''),
+        COALESCE(d.port::text, '0'),
+        COALESCE(d.draining::int::text, '0'))
+    FROM checks c
+    CROSS JOIN hydra_resource_reserved.warm_workers w
+    LEFT JOIN hydra_executor_directory.roles d
+      ON d.claimant = w.claimant AND d.journal = ''::bytea
+    WHERE w.claimant = ANY(ARRAY[{wanted}]::numeric[])
+    ORDER BY w.claimant"
+  let reply ← tx sql true
+  if reply.isEmpty then
+    throw (IO.userError "missing or inconsistent managed route status")
+  let routeByClaimant : Std.HashMap UInt64 Route :=
+    routes.foldl (fun m r => m.insert r.claimant r) {}
+  let mut result : Std.HashMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance) := {}
+  for row in reply.splitOn "\n" do
+    let [claimantText, fleetOk, pinOk, gateHex, revText, workerHex, hostHex, portText, drainText] :=
+        row.splitOn ":"
+      | throw (IO.userError "missing or inconsistent managed route status")
+    let some claimantNat := claimantText.toNat?
+      | throw (IO.userError "invalid managed route claimant")
+    if h : claimantNat < UInt64.size then
+      let claimant := UInt64.ofNatLT claimantNat h
+      let some r := routeByClaimant[claimant]?
+        | throw (IO.userError "unexpected managed route status row")
+      let parsed ← parseGroupRouteStatusRow r fleetOk pinOk gateHex revText workerHex hostHex portText drainText
+      result := result.insert claimant parsed
+    else
+      throw (IO.userError "invalid managed route claimant")
+  for r in routes do
+    unless result.contains r.claimant do
+      throw (IO.userError "missing or inconsistent managed route status")
+  return result
+
+def queryGroupRouteStatus (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+    (r : Route) : IO (RouteState × Option Hydra.Agent.WorkerInstance) := do
+  let statuses ← queryGroupRouteStatuses tx fleet #[r]
+  let some status := statuses[r.claimant]?
+    | throw (IO.userError "missing or inconsistent managed route status")
+  return status
+
 def groupOwner (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (sharedPool : WarmPool.Postgres.Managed.Pool)
     (nixStore : System.FilePath) (profile : String) (r : Route) : IO ManagedWarm.Owner := do
@@ -152,6 +198,7 @@ def groupOwner (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     ⟨profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
   let endpoint := routeEndpoint r
   let route := fleet.route r.claimant
+  let claimantPool ← WarmPool.Postgres.Managed.reopen tx fleet r.claimant
   let serving : IO (Option Hydra.Agent.WorkerInstance) := do
     let (state, gate) ← queryGroupRouteStatus tx fleet r
     return if state == .serving then gate else none
@@ -173,7 +220,6 @@ def groupOwner (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
       | .claimed =>
         let some j := sharedPool.journal.managed | throw (IO.userError "missing managed journal")
         let some claim ← j.read h.key h.dispatch | throw (IO.userError "missing managed claim")
-        let claimantPool ← WarmPool.Postgres.Managed.reopen tx fleet r.claimant
         unless (← claimantPool.readLaunchableAt route actor h.key h.dispatch claim.identity).isSome do
           throw (IO.userError "changed managed execution")
       | _ => throw (IO.userError "retired managed execution")
@@ -271,10 +317,17 @@ def groupColdHooks (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config
   let attach := fun guarded => do
     let pool ← WarmPool.Postgres.Managed.reopen guarded fleet firstClaimant
     return (pool.store, pool.capacity)
-  let admissible := if cold then some fun claimant => do
-    return !(← coldRoutePred tx fleet routes .disabled claimant)
+  let readState : UInt64 → IO RouteState := fun claimant => do
+    let statuses ← queryGroupRouteStatuses tx fleet routes
+    let some (state, _) := statuses[claimant]?
+      | throw (IO.userError "unconfigured managed group route")
+    return state
+  let admissible := if cold then some fun (claimant : UInt64) => do
+    return (← readState claimant) != RouteState.disabled
     else none
-  let deferCold := if cold then some (coldRoutePred tx fleet routes .dormant) else none
+  let deferCold := if cold then some fun (claimant : UInt64) => do
+    return (← readState claimant) == RouteState.dormant
+    else none
   (attach, admissible, deferCold)
 
 def runGroupFleet (psql nixStore : System.FilePath)
