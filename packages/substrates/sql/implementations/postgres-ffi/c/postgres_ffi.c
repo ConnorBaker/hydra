@@ -316,6 +316,12 @@ static const char *fallback_for_env_kw(const char *kw, const char *compiled) {
   return "";
 }
 
+__attribute__((constructor))
+static void hydra_pg_scrub_ambient_service_env(void) {
+  unsetenv("PGSERVICE");
+  unsetenv("PGSERVICEFILE");
+}
+
 static int build_isolated_conninfo(char **keys, char **vals, size_t count, str_buf *ci) {
   for (size_t i = 0; i < count; ++i) {
     if (!buf_append_quoted_conninfo_kv(ci, keys[i], vals[i])) return 0;
@@ -323,12 +329,11 @@ static int build_isolated_conninfo(char **keys, char **vals, size_t count, str_b
   PQconninfoOption *opts = PQconndefaults();
   if (!opts) return 0;
   int ok = 1;
-  int saw_service = 0;
   for (PQconninfoOption *opt = opts; opt->keyword != NULL; ++opt) {
     if (opt->envvar == NULL) continue;
+    if (strcasecmp(opt->keyword, "service") == 0) continue;
     if (getenv(opt->envvar) == NULL) continue;
     if (has_pg_key_ci(keys, count, opt->keyword)) continue;
-    if (strcasecmp(opt->keyword, "service") == 0) saw_service = 1;
     const char *val = fallback_for_env_kw(opt->keyword, opt->compiled);
     if (!buf_append_quoted_conninfo_kv(ci, opt->keyword, val)) {
       ok = 0;
@@ -336,12 +341,6 @@ static int build_isolated_conninfo(char **keys, char **vals, size_t count, str_b
     }
   }
   PQconninfoFree(opts);
-  if (ok && !saw_service && getenv("PGSERVICE") != NULL &&
-      !has_pg_key_ci(keys, count, "service")) {
-    if (!buf_append_quoted_conninfo_kv(ci, "service", "")) {
-      ok = 0;
-    }
-  }
   return ok && ci->data != NULL;
 }
 
@@ -349,6 +348,10 @@ static lean_obj_res hydra_pg_open_impl(b_lean_obj_arg service_file_obj, b_lean_o
                                        uint32_t connect_timeout_sec, int use_deadline_ms,
                                        uint32_t timeout_ms) {
   uint64_t deadline_ns = use_deadline_ms ? (mono_ns() + (uint64_t)timeout_ms * 1000000ULL) : 0;
+  const char *ambient_pgservice = getenv("PGSERVICE");
+  if (ambient_pgservice != NULL && ambient_pgservice[0] != '\0') {
+    return mk_user_error("ambient PGSERVICE environment variable is not permitted");
+  }
   if (cstr_has_embedded_nul(service_file_obj) || cstr_has_embedded_nul(service_obj)) {
     return mk_user_error("PostgreSQL service configuration contains embedded NUL byte");
   }
@@ -927,6 +930,9 @@ static lean_obj_res run_pg_binary_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg s
                 clear_stmt_slot(s);
               }
               PQclear(dres);
+            }
+            if (!evict_aborted_err) {
+              c->saw_warning = 0;
             }
           }
 
