@@ -37,7 +37,7 @@ local notation "Command" => Service.Command (ByteArray × ByteArray) ByteArray B
 /-- The request shared by opening a journal and checking an existing grant. -/
 @[expose] public def Producer.grant (p : Producer) : GrantCall := Producer.call p
 
-public theorem forRun_spec {pool : Pool} {authority endpoint run budget} {p : Producer} {s t : World}
+private theorem forRun_spec {pool : Pool} {authority endpoint run budget} {p : Producer} {s t : World}
     (prepared : pool.forRun authority endpoint run budget s = .ok p t) :
     run.binding.producer.authority = some authority ∧
     ∃ operation descriptor ep,

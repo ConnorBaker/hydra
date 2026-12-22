@@ -178,7 +178,7 @@ in the protected invocation page. For a direct unreserved evaluator whose
 initial journal read reports no binding, successful coordination required
 Start on the original profile and operation. The read and coordination begin
 in the same state. Delivery and scheduling are external obligations. -/
-public theorem registered_start {front : Jobset.Service} {initial replacement : DurableService}
+private theorem registered_start {front : Jobset.Service} {initial replacement : DurableService}
     {wake} {old current : Port} {p n token : String} {body : ByteArray}
     {force replayed : Bool} {id : Nat} {issued : Issued} {before : Log} {view : View}
     {a b c d u v w : Token} {rows : Array DurableReceipt}

@@ -185,7 +185,7 @@ public theorem assigned {result : EvaluationRead}
 
 /-- A sealed observation connects the original receipt and report source
 to the sole matching route starting at the assignment callback's return. -/
-public theorem assigned_seal
+private theorem assigned_seal
     (eligible : run.binding.producer.authority = none ∨ JournalAuthority.valid grant.authority)
     (ok : RemoteEvaluator.inspect routes assignment run reconstructionBytes s =
       .ok (some (grant, found, .ok (session, .ok (.sealed marker)))) t) :
@@ -200,7 +200,7 @@ public theorem assigned_seal
 
 /-- A sealed observation of a roster run or protected fixed journal follows the lookup sequence,
 then calls the report reader for that grant and pulls from its sole route. -/
-public theorem protected_sealed
+private theorem protected_sealed
     (eligible : run.binding.producer.authority = none ∨ JournalAuthority.valid grant.authority)
     (registered : NamedQueue.registeredOffers reg cfg run s = .ok roster u)
     (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run reconstructionBytes s =

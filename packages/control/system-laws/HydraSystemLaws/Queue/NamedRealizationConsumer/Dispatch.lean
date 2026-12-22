@@ -422,20 +422,6 @@ public def hideCommit (verify : BaseIO (Except IO.Error Unit)) (call : Call)
   | .ok (.completion (.decided .committed)) => return .error (.unobserved cause)
   | other => return other
 
-/-- This caller send checked the route, forwarded the exact command, and
-discarded the checked committed reply. Pairing still requires attribution
-to the installed callback for this request. -/
-public structure Dropped (client : Client) (listener : Listener) (handle : DispatchHandle)
-    (scope : String) (output : Evidence) (cause : IO.Error) (before : World) : Prop where
-  /-- The success of the preflight pins the next lower transport call. -/
-  exchange : ∃ (verify : BaseIO (Except IO.Error Unit)) (server : _root_.Grpc.Server)
-      (call : Call) (u v a b : World),
-    client.send handle (.complete output) = hideCommit verify call scope handle output cause ∧
-    verify before = ⟨.ok (), u⟩ ∧
-    listener.Installed server ∧ Paired server call ⟨handle, .complete output⟩ scope u v a b ∧
-    (ScopedTransport.viaGrpc call).send scope handle (.complete output) u =
-      ⟨.ok (.completion (.decided .committed)), v⟩
-
 /-- Interpret the actual resolve invocation as the comparison at this cut.
 The same protected history supplies the current full dispatch. -/
 public structure AtCut (worker : Native) (handle : DispatchHandle) (cut : Ledger) : Prop where

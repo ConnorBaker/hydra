@@ -18,7 +18,7 @@ public theorem tryCatch_ok_of_fallback_none {ε α : Type} {x : EIO ε (Option �
   apply Triple.of_ok h; vcgen <;> grind
 
 /-- Propagate a cleanup error out of `tryFinally` regardless of whether `x` succeeded or failed. -/
-public theorem tryFinally_cleanup_err {ε α β : Type} {x : EIO ε α} {cleanup : EIO ε β}
+private theorem tryFinally_cleanup_err {ε α β : Type} {x : EIO ε α} {cleanup : EIO ε β}
     {s u v : World} {e : ε}
     (hx : (∃ a, x s = .ok a u) ∨ (∃ e', x s = .error e' u)) (hc : cleanup u = .error e v) :
     tryFinally x cleanup s = .error e v := by

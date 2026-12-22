@@ -303,16 +303,6 @@ private theorem Applied.telescope (h : Applied src ref owners first offers rows 
     rw [adjacent, start] at total
     rw [finish, Option.some.inj total, Finset.sum_insert fresh, add_comm (used _), add_assoc]
 
-/-- Check a fixed cumulative allocation rule against independent CPU readings
-at the two offsets of this segment. The rule counts microseconds owed since
-the meter epoch. Check additions to reject decreases, even at zero cost. -/
-public def checksShares (owners : Finset Owner) (due : Owner → Nat → Nat)
-    (counter : Nat → Option Nat) (r : Allocation Owner) : Bool :=
-  match counter r.recording.offsetUsec, counter r.finish with
-  | some a, some b => decide (b = a + ∑ o ∈ owners, r.share o) &&
-      decide (∀ o ∈ owners, due o b = due o a + r.share o)
-  | _, _ => false
-
 end Allocation
 
 /-- A CPU comparison for one occurrence over a common elapsed interval.

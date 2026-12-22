@@ -25,7 +25,7 @@ import all HydraEvaluationLaws.Remote.Poll
 namespace Hydra.Web.Jobsets.ShardConfig
 /-- Relocation preserves the logical journal, selected profile, and the
 origin of any artifacts produced by that worker. -/
-public theorem Plan.resolve_preserves_producer {live : Plan} {retained current : Worker}
+private theorem Plan.resolve_preserves_producer {live : Plan} {retained current : Worker}
     (resolved : live.resolve retained = some current) :
     current.authority = retained.authority ∧ current.profile = retained.profile ∧
       current.originStore = retained.originStore := by

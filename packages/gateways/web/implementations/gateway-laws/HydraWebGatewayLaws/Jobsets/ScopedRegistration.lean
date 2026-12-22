@@ -53,7 +53,7 @@ public def PoolTrace (sqlite database : System.FilePath) (ranges : Array Invocat
 
 /-- Both SQLite operations receive the same checked scope, and the admitted
 identity comes from the returned store. No decoding of the JSON is needed. -/
-public theorem pool_trace {sqlite database ranges config authorities managed owners pool policy} {s t : World}
+private theorem pool_trace {sqlite database ranges config authorities managed owners pool policy} {s t : World}
     (opened : openIndependent sqlite database ranges config authorities managed owners s = .ok (pool, policy) t) :
     PoolTrace sqlite database ranges config authorities managed owners pool policy s t := by
   open Hydra.WP Std.WP in
