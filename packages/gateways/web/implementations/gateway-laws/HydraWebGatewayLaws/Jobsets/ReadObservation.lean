@@ -5,7 +5,8 @@ public import HydraFoundationProof.WP
 public import HydraRegistryLaws.Protocol.JobsetRegistryRead
 public import HydraQueueLaws.Registry.RealizationInventory
 public import HydraWebGatewayLaws.Jobsets.Remote
-import all HydraJobsetApi.Service.Types
+import all HydraJobsetApi.Service.Types.Core
+import all HydraJobsetApi.Service.Types.Activity
 import all HydraRegistryApi.JobsetRunRegistry
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 import all HydraWeb.Jobsets.Durable

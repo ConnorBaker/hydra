@@ -11,9 +11,10 @@ import all HydraRegistry.EvaluationWork
 import all HydraWeb.Jobsets.Durable
 import all HydraWeb.Jobsets.DurableEvaluator
 import all HydraWeb.Jobsets.IetsDurableEvaluator
-import all HydraWeb.Jobsets.NamedQueue
+import all HydraWeb.Jobsets.NamedQueue.Core
 import all HydraWeb.Jobsets.EvaluationAdmission
-import all HydraWeb.Jobsets.Remote
+import all HydraWeb.Jobsets.Remote.Config
+import all HydraWeb.Jobsets.Remote.Scheduled
 
 /-! Compatibility and routing laws for successor-attempt terminal evaluation
 observation across `IetsDurableEvaluator`, `DurableEvaluator`, and

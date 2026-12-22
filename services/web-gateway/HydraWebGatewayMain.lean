@@ -3,28 +3,26 @@ module
 import HydraAdmission.EvaluationEnrollment
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import HydraCompletionPostgres.ResourceReserved
-import HydraNixExecution.NativeResult
-import HydraQueueNix.NamedPlacement.Offer
-import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
-import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
-import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
-import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
-import HydraRegistryPostgres.RealizationRegistration
-import HydraSqlPostgres.Service
-import HydraWorker.ReservationScope.Core
-import HydraWebLocal.Command
-import HydraWeb.Jobsets.Notifications
-import HydraWeb.Jobsets.NamedPublication
-import HydraWeb.Jobsets.Remote
-import HydraPlacementRpc.Grpc
-import HydraNotificationsSQLite.SQLite
-import HydraNotificationsPostgres.Postgres
-import HydraDeliveryFiles.NamedDelivery.Acknowledgement
 import HydraDeliveryNix.NamedDelivery.Publication.Managed
 import HydraDeliveryPostgres.NamedDelivery.Journal.Group
 import HydraDeliveryRpc.NamedDelivery.Archive
 import HydraFoundation.Cli
 import HydraFoundation.Distinct
+import HydraNixExecution.NativeResult
+import HydraPlacementRpc.Grpc
+import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Observation
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
+import HydraRegistryPostgres.RealizationRegistration
+import HydraSqlPostgres.Service
+import HydraWeb.Jobsets.NamedPublication
+import HydraWeb.Jobsets.Remote
+import HydraWeb.Runtime.NamedPublication
+import HydraWeb.Runtime.Notifications
+import HydraWebLocal.Command
+import HydraWorker.ReservationScope.Core
 
 open Lean Hydra.Web Std.Async
 
@@ -32,106 +30,12 @@ namespace HydraWebGateway.NamedPublication
 
 open Hydra.Controller.NamedDelivery
 
-open Hydra.Web.Jobsets.NamedPublication (SelectionKey AckPaths indexedReader indexedCall)
-
-private structure Acknowledgement where
-  project : String
-  jobset : String
-  invocation : String
-  job : List String
-  output : String
-  path : String
-  deriving FromJson
-
-private def Acknowledgement.key (ack : Acknowledgement) : SelectionKey :=
-  (ack.project, ack.jobset, ack.invocation, ack.job, ack.output)
-
-private structure RemoteArchive where
-  host : String
-  port : Nat
-  maxBytes : Nat
-  deriving FromJson
-
-private structure SharedJournal where
-  postgres : Hydra.Sql.Postgres.ServiceTarget
-  identity : String
-  directory : String
-  deriving FromJson
-
-private structure Config where
-  receiver : String
-  host : String
-  port : Nat
-  deadlineMs : Nat
-  maxBytes : Nat
-  acknowledgements : Option (Array Acknowledgement)
-  archive : Option RemoteArchive
-  journal : Option SharedJournal
-  deriving FromJson
-
-private abbrev Expected := Option Hydra.Store.PublicationEvidence.Artifact
-
-structure Receiver where
-  name : String
-  deadlineMs : Nat
-  reader : Expected → Nat → Publication.Reader
-  journalDirectory : Option String
-
-private def validHostPortBytes (host : String) (port maxBytes : Nat) : Bool :=
-  !host.trimAscii.isEmpty && !host.contains '\x00' &&
-    0 < port && port < UInt16.size && 0 < maxBytes && maxBytes < UInt32.size
+abbrev Receiver := Hydra.Web.Runtime.NamedPublication.Receiver
 
 /-- Bind one authenticated receiver to exactly one source for its
-protected issuance records. All paths use the same attribution check
-before challenging the receiver with the remaining budget. -/
-def openConfig (json : Json) (managed : Option Jobsets.RemoteConfig) : IO Receiver := do
-  let config : Config ← IO.ofExcept (fromJson? json)
-  unless !config.receiver.trimAscii.isEmpty && !config.receiver.contains '\x00' &&
-      validHostPortBytes config.host config.port config.maxBytes && 0 < config.deadlineMs do
-    throw (IO.userError "invalid remote.namedPublication receiver or endpoint")
-  let client := fun (expected : Expected) (remaining : Nat) (request : Request) => do
-    unless expected.all (fun root => Publication.Managed.permits root request.order) do
-      throw (IO.userError "wrong named publication artifact")
-    Grpc.client ⟨config.host, config.port.toUInt16, remaining⟩ config.maxBytes request
-  let timedReader := fun (lookup : Expected → Nat → Publication.Query → IO (Option Publication.Entry))
-      (expected : Expected) (remaining : Nat) (query : Publication.Query) => do
-    if remaining == 0 then return .unavailable
-    let deadline := (← IO.monoMsNow) + min remaining config.deadlineMs
-    Publication.reader (lookup expected deadline) (indexedCall (client expected) deadline) query
-  let reader : Expected → Nat → Publication.Reader ←
-      match config.acknowledgements, config.archive, config.journal with
-  | some acks, none, none =>
-    Command.checkAckPaths (acks.map (·.path))
-    let mut paths : AckPaths := {}
-    for ack in acks do
-      unless ack.invocation.toNat?.any (fun n => n < UInt64.size && toString n == ack.invocation) do
-        throw (IO.userError "named publication acknowledgements require a canonical invocation")
-      if paths.contains ack.key then
-        throw (IO.userError "duplicate named publication selection")
-      paths := paths.insert ack.key (System.FilePath.mk ack.path)
-    pure fun expected => indexedReader paths config.deadlineMs (client expected)
-  | none, some archive, none =>
-    unless validHostPortBytes archive.host archive.port archive.maxBytes do
-      throw (IO.userError "invalid named publication archive endpoint")
-    let lookup := Archive.lookup ⟨archive.host, archive.port.toUInt16, config.deadlineMs⟩ archive.maxBytes
-    pure (timedReader fun _ => lookup)
-  | none, none, some journal =>
-    let some remote := managed | throw (IO.userError "publication journal requires managedWarmQueue")
-    let .postgres (some psql) _ _ := remote.registry
-      | throw (IO.userError "publication journal requires an explicit PostgreSQL client")
-    unless !journal.identity.trimAscii.isEmpty && journal.directory.startsWith "/" do
-      throw (IO.userError "invalid publication history or receiving directory")
-    let service := journal.postgres.connection psql
-    service.validate
-    pure fun expected remaining query => do
-      let some root := expected | return .unavailable
-      timedReader (fun _ deadline =>
-        let shared : Postgres.Journal :=
-          ⟨Hydra.Sql.Postgres.readOnlyTx "publication journal requires a read-only query"
-            (service.readUntil deadline), journal.identity⟩
-        shared.lookup journal.directory root) expected remaining query
-  | _, _, _ => throw (IO.userError "choose exactly one named publication source")
-  return ⟨config.receiver, config.deadlineMs, reader, config.journal.map (·.directory)⟩
+protected issuance records using the transport RPC and archive clients. -/
+def openConfig (json : Json) (managed : Option Jobsets.RemoteConfig) : IO Receiver :=
+  Hydra.Web.Runtime.NamedPublication.openConfigWith json managed Grpc.client Archive.lookup
 
 end HydraWebGateway.NamedPublication
 
@@ -141,7 +45,9 @@ open Hydra Hydra.Controller Hydra.Completion Hydra.Web.Jobsets
 open Hydra.Controller.DurableQueue
 open Hydra.Controller.NamedEvaluationMaterialization.Postgres
 open Hydra.Controller.NamedRealizationConsumer.Postgres
-open Hydra.Sql.Postgres (ServiceTarget Transaction readOnlyTx)
+open Hydra.Sql.Postgres (Transaction readOnlyTx)
+open Hydra.Web.Runtime.NamedPublication (ManagedSuccessor observeArtifact rejectNestedManagedKeys
+  journalBackedPub parseManagedSuccessor)
 
 abbrev Config := ScheduledConfig.Config
 
@@ -214,16 +120,6 @@ private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
 -- both destination checks run through the same read-only client.
 private abbrev readOnly := readOnlyTx "write during grouped observation"
 
-private def observeArtifact (receiver : HydraWebGateway.NamedPublication.Receiver)
-    (artifact : Hydra.Store.PublicationEvidence.Artifact)
-    (query : NamedDelivery.Publication.Query) (deadline : Nat) :
-    BaseIO (Option Hydra.Jobset.Publication) := do
-  let remaining := deadline - (← IO.monoMsNow)
-  if remaining == 0 then return none
-  let .observed root ← receiver.reader (some artifact) remaining query | return none
-  unless root == artifact do return none
-  return some ⟨receiver.name, true, none⟩
-
 -- The preliminary read chooses a verifier only. Each verifier rechecks
 -- its own winner and the complete history. Never retry on the other path.
 private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.Trigger)
@@ -287,8 +183,6 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     evaluationAttempt
     evaluationSource }, none)
   let (drv, outputs) ← IO.ofExcept (citation run g item)
-  -- Keep the original item for enrollment and receipt recovery. Only the
-  -- accounting projection substitutes the cited report's work evidence.
   let ⟨o, result⟩ ← ManagedObservation.readPlacementResult readNamedResult
     (d.writer · true) d.config link.route.history link.route.scope link.rule item key
   let projected := {item with evidence := WorkEvidence.encode drv outputs}
@@ -301,8 +195,6 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
   let matchesQuery := fun (q : NamedResult.Query) =>
     q.key == key && o.entry.assignment == some q.assignment && q.selection.name == item.origin.name &&
       q.selection.output == item.origin.selection && q.derivationPath == drv && q.outputs == outputs
-  -- Use the same original observation for the scope and the displayed
-  -- result. Only historical reads can invoke this optional receiver.
   let mounted : Option Hydra.Web.Jobsets.NamedPublication.Observer := do
     guard (g.assignment == 0)
     let endpoint ← receiver
@@ -364,19 +256,11 @@ private def observer (reader : ScheduledObservation.Reader) (lookup : Lookup)
     let action := observe reader lookup receiver run grant intent q result deadline
     return (← action.toBaseIO).toOption.join
 
-def rejectNestedManagedKeys (options : Hydra.Config.JsonObj) : IO Unit := do
-  if options.contains "managedSuccessor" then throw (IO.userError "set managedSuccessor at the top level")
-  if options.contains "groupedManaged" then throw (IO.userError "set groupedManaged at the top level")
-
 def readQueue (value : Json) : IO (Config × Bool) := do
   let options ← IO.ofExcept value.getObj?
   rejectNestedManagedKeys options
   let holds ← IO.ofExcept (fromJson? (options.getD "readRouteHolds" (toJson false)))
   return (← IO.ofExcept (fromJson? value), holds)
-
-structure ManagedSuccessor where
-  id : Evaluator.JournalAuthority.Id
-  route : Option Jobsets.RemoteEvaluator := none
 
 /-- Validate local inputs eagerly. The returned action rechecks the
 protected transfer policy before serving any command for this jobset. -/
@@ -449,51 +333,6 @@ structure Member where
   publication : Option HydraWebGateway.NamedPublication.Receiver
   grouped : Bool := false
   successor : Option ManagedSuccessor := none
-
-def parseManagedSuccessor (fields : Hydra.Config.JsonObj) :
-    Hydra.Config.Validate String (Option ManagedSuccessor) :=
-  match fields.get? "managedSuccessor" with
-  | none => .ok none
-  | some peer =>
-    (Hydra.Config.fieldD fields "groupedManaged" false).andThen fun grouped =>
-      if !grouped then .fail "managedSuccessor requires groupedManaged"
-      else match peer.getObj? with
-      | .error err => .fail err
-      | .ok options =>
-        let fieldCheck := Hydra.Config.checkFields options
-          #["authority", "host", "port", "maxConcurrent", "deadlineMs", "reportReconstructionBytes"]
-          (fun _ => "unexpected managedSuccessor field")
-        let authCheck := (Hydra.Config.field (α := String) options "authority").andThen fun authority =>
-          Hydra.Config.Validate.ofExcept (Evaluator.JournalAuthority.parse authority)
-        let routeCheck :=
-          (fun host port maxConc deadline recon => (host, port, maxConc, deadline, recon)) <$>
-            Hydra.Config.optField (α := String) options "host" <*>
-            Hydra.Config.optField (α := Nat) options "port" <*>
-            Hydra.Config.optField (α := Nat) options "maxConcurrent" <*>
-            Hydra.Config.optField (α := Nat) options "deadlineMs" <*>
-            Hydra.Config.optField (α := Nat) options "reportReconstructionBytes"
-        (fieldCheck *> Prod.mk <$> authCheck <*> routeCheck).andThen
-          fun (id, (host?, port?, maxConc?, deadline?, recon?)) =>
-            let checks :=
-              Hydra.Config.Validate.guard (maxConc?.all fun mc => 0 < mc && mc ≤ 256)
-                "invalid managedSuccessor maxConcurrent" *>
-              Hydra.Config.Validate.guard (deadline?.all (0 < ·))
-                "invalid managedSuccessor deadlineMs" *>
-              Hydra.Config.Validate.guard (recon?.all fun bytes => 0 < bytes && bytes < UInt32.size)
-                "invalid managedSuccessor reportReconstructionBytes"
-            let builtRoute := match host?, port? with
-              | none, none => .ok none
-              | some host, some port =>
-                Hydra.Config.Validate.ensure
-                  (Hydra.Transport.Grpc.validClientHost host && 0 < port && port < UInt16.size)
-                  "invalid managedSuccessor host or port"
-                  (some ⟨id.val, host, port, none⟩)
-              | _, _ => .fail "managedSuccessor route requires both host and port"
-            (checks *> builtRoute).map fun route => some ⟨id, route⟩
-
-def journalBackedPub (pub : Option Json) : Bool :=
-  pub.all fun p => p == .null ||
-    (Hydra.Config.decodeObj p (Hydra.Config.optField (α := Json) · "journal")).toOption.join.isSome
 
 def Member.read (json : Json) : IO Member := do
   let (project, jobset, remote, queueJson, namedPub, grouped, successor) ←
@@ -608,7 +447,7 @@ private inductive Gateway where
   | managed (jobs : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig)
       (config : HydraWebGateway.ManagedWarm.Config) (readRouteHolds grouped : Bool)
       (publication : Option HydraWebGateway.NamedPublication.Receiver)
-      (target : Option HydraWebGateway.ManagedWarm.ManagedSuccessor)
+      (target : Option Hydra.Web.Runtime.NamedPublication.ManagedSuccessor)
   | direct (config : Jobsets.Config) (remote : Option Jobsets.RemoteConfig)
   | scheduled (jobsets : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig) (fallbackIets : Option String)
       (publication : Option HydraWebGateway.NamedPublication.Receiver)
@@ -617,7 +456,7 @@ private def readConfig (config : Json) : IO Gateway := do
   let (fields, grouped, target) ← IO.ofExcept <| Hydra.Config.decodeObj config fun fields =>
     (fun g t => (fields, g, t)) <$>
       Hydra.Config.fieldD fields "groupedManaged" false <*>
-      HydraWebGateway.ManagedWarm.parseManagedSuccessor fields
+      Hydra.Web.Runtime.NamedPublication.parseManagedSuccessor fields
   let remoteJson? := fields.get? "remote"
   let remoteObj? ← remoteJson?.mapM (IO.ofExcept ∘ Json.getObj?)
   if grouped then
@@ -629,7 +468,7 @@ private def readConfig (config : Json) : IO Gateway := do
       Hydra.Config.fieldD top "reserveWhileCold" false *>
       Hydra.Config.fieldD top "controlledIntake" false
     unless options.contains "managedWarmQueue" && !options.contains "managedWarmQueues" &&
-        HydraWebGateway.ManagedWarm.journalBackedPub (options.get? "namedPublication") && !controlled do
+        Hydra.Web.Runtime.NamedPublication.journalBackedPub (options.get? "namedPublication") && !controlled do
       throw (IO.userError "groupedManaged requires one managedWarmQueue without controlled intake and with only journal-backed publication")
   for (keys, msg) in [
       (["managedWarmQueue", "managedWarmQueues"], "set managedWarmQueue or managedWarmQueues inside remote"),
@@ -641,7 +480,7 @@ private def readConfig (config : Json) : IO Gateway := do
   let hasExclusiveConflict := fields.contains "workers" || (fields.get? "realizationPlanner").any (· != .null)
   let hasLocalBuildLogs := (fields.get? "localBuildLogs").any (· != .bool false)
   if let some options := remoteObj? then
-    HydraWebGateway.ManagedWarm.rejectNestedManagedKeys options
+    Hydra.Web.Runtime.NamedPublication.rejectNestedManagedKeys options
     if let some routes := options.get? "managedWarmQueues" then
       unless options.toList.all (fun (k, _) => k == "managedWarmQueues" || k == "readinessBudgetMs") &&
           !hasExclusiveConflict && !hasLocalBuildLogs do
@@ -712,17 +551,6 @@ private def withService (gateway : Gateway) (serve : Jobsets.Service → IO Bool
   | .direct config (some remote) =>
     Jobsets.withRemoteService config remote serve
 
-private def provisionNotifications (database : System.FilePath) : IO Unit := do
-  unless database.isAbsolute do
-    throw (IO.userError "notification provisioning requires an absolute database path")
-  let some configured ← IO.getEnv "HYDRA_WEB_SQLITE"
-    | throw (IO.userError "set HYDRA_WEB_SQLITE to the absolute SQLite client path")
-  let executable := System.FilePath.mk configured
-  unless executable.isAbsolute do
-    throw (IO.userError "notification provisioning requires an absolute SQLite client path")
-  let history ← Hydra.Controller.Notifications.SQLite.provision executable database
-  IO.println history.identity
-
 private inductive GatewayCommand where
   | auditShardInventory (file project jobset trigger : String)
   | reconcile (file : String)
@@ -750,15 +578,11 @@ private def execute : GatewayCommand → IO Unit
       | throw (IO.userError "static shard report coverage unavailable")
     IO.println result.compress
   | .reconcile file => Command.run usage readConfig reconcile file
-  | .provisionNotifications database => provisionNotifications database
-  | .provisionPostgresNotifications serviceFile service => do
-    let writer ← Jobsets.BuildNotifications.postgresService ⟨service, serviceFile⟩
-    let history ← Hydra.Controller.Notifications.Postgres.provision writer
-    IO.println history.identity
-  | .provisionPostgresNotificationSource file => do
-    let remote ← Hydra.Cli.readJsonWith file fun config =>
-      Hydra.Config.decodeObj config (Hydra.Config.field (α := Jobsets.RemoteConfig) · "remote")
-    IO.println (← remote.provisionNotificationSource)
+  | .provisionNotifications database => Hydra.Web.Runtime.Notifications.provisionSQLite database
+  | .provisionPostgresNotifications serviceFile service =>
+    Hydra.Web.Runtime.Notifications.provisionPostgres serviceFile service
+  | .provisionPostgresNotificationSource file =>
+    Hydra.Web.Runtime.Notifications.provisionPostgresSource file
   | .listen args =>
     Command.listen usage readConfig withService args (routes := fun
       | .portfolio _ routes => some routes

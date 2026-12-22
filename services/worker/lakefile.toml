@@ -9,10 +9,6 @@ name = "hydra-lib-completion-postgres"
 path = "../../packages/storage/completion/implementations/postgres"
 
 [[require]]
-name = "hydra-lib-completion-sqlite"
-path = "../../packages/storage/completion/implementations/sqlite"
-
-[[require]]
 name = "hydra-lib-delivery-files"
 path = "../../packages/control/delivery/implementations/files"
 
@@ -49,24 +45,12 @@ name = "hydra-lib-transport"
 path = "../../packages/substrates/protocol/implementations/grpc"
 
 [[require]]
-name = "hydra-lib-worker"
-path = "../../packages/compute/worker/core"
-
-[[require]]
 name = "hydra-lib-worker-filesystem"
 path = "../../packages/compute/worker/implementations/filesystem"
 
 [[require]]
 name = "hydra-lib-worker-recovery"
 path = "../../packages/compute/worker/api-recovery"
-
-[[require]]
-name = "hydra-lib-worker-recovery-postgres"
-path = "../../packages/compute/worker/implementations/recovery-postgres"
-
-[[require]]
-name = "hydra-lib-worker-recovery-sqlite"
-path = "../../packages/compute/worker/implementations/recovery-sqlite"
 
 [[require]]
 name = "hydra-lib-worker-rpc"

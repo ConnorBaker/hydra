@@ -17,8 +17,10 @@ public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 public import HydraAuthorityLaws.Execution.GrantRecovery
 public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.Remote
-import all HydraWeb.Jobsets.Remote
-import all HydraWeb.Jobsets.NamedQueue
+import all HydraWeb.Jobsets.Remote.Destination
+import all HydraWeb.Jobsets.Remote.Journal
+import all HydraWeb.Jobsets.Remote.Scheduled
+import all HydraWeb.Jobsets.NamedQueue.Core
 import all HydraWeb.Jobsets.NamedPublication
 import all HydraWeb.Jobsets.Durable
 import all HydraWebGatewayLaws.Jobsets.NativeAttribution.Browser

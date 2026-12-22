@@ -13,10 +13,6 @@ name = "hydra-lib-completion-postgres"
 path = "../../packages/storage/completion/implementations/postgres"
 
 [[require]]
-name = "hydra-lib-delivery-files"
-path = "../../packages/control/delivery/implementations/files"
-
-[[require]]
 name = "hydra-lib-delivery-nix"
 path = "../../packages/control/delivery/implementations/nix"
 
@@ -35,14 +31,6 @@ path = "../../packages/foundation/core"
 [[require]]
 name = "hydra-lib-nix-execution"
 path = "../../packages/compute/worker/implementations/nix-execution"
-
-[[require]]
-name = "hydra-lib-notifications-postgres"
-path = "../../packages/storage/notifications/implementations/postgres"
-
-[[require]]
-name = "hydra-lib-notifications-sqlite"
-path = "../../packages/storage/notifications/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-placement-rpc"

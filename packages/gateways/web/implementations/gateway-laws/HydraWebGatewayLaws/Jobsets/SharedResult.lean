@@ -12,8 +12,10 @@ import all HydraAdmission.SharedRealization
 import all HydraAuthority.WorkerExecution
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraDirect.JobsetDispatch
-import all HydraJobsetApi.Service.Types
-import all HydraWeb.Jobsets.Remote
+import all HydraJobsetApi.Service.Types.Core
+import all HydraWeb.Jobsets.Remote.Destination
+import all HydraWeb.Jobsets.Remote.Journal
+import all HydraWeb.Jobsets.Remote.Scheduled
 import all HydraWeb.Jobsets.Publication
 import all HydraWeb.Jobsets.DurableEvaluator
 import all HydraWebGatewayLaws.Jobsets.Remote

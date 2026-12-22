@@ -7,7 +7,7 @@ public import HydraWebLocalLaws.Jobsets
 import HydraFoundationProof.WP
 import all HydraWeb.Jobsets.NamedPublication
 import all HydraWeb.Jobsets.Publication
-import all HydraWeb.Jobsets.NamedQueue
+import all HydraWeb.Jobsets.NamedQueue.Core
 import all HydraWeb.Jobsets.CatalogSql
 
 namespace Hydra.Web.Jobsets.NamedPublication

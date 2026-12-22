@@ -1,0 +1,197 @@
+module
+
+public import HydraFoundation.Config
+public import HydraQueuePostgres.Cursor
+public import HydraQueuePostgres.NamedEvaluationConsumer.Retry
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor
+public import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
+public import HydraQueuePostgres.Reconciler.Config
+public import HydraSqlPostgres.Service
+
+/-! Runtime helpers for PostgreSQL evaluation reconciliation, roster visits,
+joined retries, and managed successors. Transport endpoints, execution
+decoders, and signal polling loops are injected by the service entrypoint. -/
+
+@[expose] public section
+
+namespace Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconciler
+
+open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Evaluator RemoteEvaluationWork
+open NamedEvaluationConsumer NamedEvaluationConsumer.Postgres
+open NamedEvaluationMaterialization.Postgres
+
+def openLedger (psql : System.FilePath) (h : ScheduledConfig.History)
+    (scopes : Array String) (mode : ResourceReservedPostgres.Mode) :
+    IO ManagedWarm.Ledger := do
+  let observed ← h.open psql scopes mode
+  return ⟨(h.registry.connection psql).transaction, (h.ledger.connection psql).transaction, observed.config⟩
+
+def runVisit (json : Json) (action : Visit) (verify : IO Unit)
+    (pollRoster : IO Unit → Nat → IO Unit → IO Unit)
+    (runOnce : IO (Option Roster.Result)) (exact : ByteArray → IO Bool) : IO Unit := do
+  let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
+  let scan : IO Unit := do
+    let some result ← runOnce | IO.println "empty"
+    let status := if result.advanced then "advanced" else "superseded"
+    IO.println s!"invocation {result.invocation} {status}"
+    match result.outcome with
+    | .ok value => report value
+    | .error cause => throw (IO.userError s!"visit failed ({status}): {cause}")
+  match action with
+  | .scan => scan
+  | .poll =>
+    let interval ← IO.ofExcept <| Hydra.Config.decodeObj json (Hydra.Config.fieldD · "interval" 1000)
+    pollRoster verify interval scan
+  | .exact token => report (← exact token.toUTF8)
+
+structure RetryEnv (ε : Type) where
+  read : Hydra.Sql.Postgres.Transaction
+  writer : Hydra.Sql.Postgres.Transaction
+  ledgerConfig : DurableQueue.PostgresAdmission.Identity.Config
+  routes : Array (Endpoint ε)
+  joined : Seal → IO Bool
+  instruction : RetryInstruction
+
+def retainedM {ε : Type} (intent : JoinedRetry.Intent) :
+    ReaderT (RetryEnv ε) IO (Retry.Provenance intent) := fun env => do
+  let some saved ← Retry.recover env.read env.writer env.ledgerConfig intent
+    | throw (IO.userError "missing exact evaluator turnover receipt")
+  unless env.instruction.matches saved.failure.failure.val do
+    throw (IO.userError "retry instruction does not match the retained joined failure")
+  return saved
+
+def runRetryAction {ε : Type} {id : JournalAuthority.Id}
+    (action : RetryAction) (route : Protected ε id) (decode : ExecutionDecoder)
+    (intent : JoinedRetry.Intent) : ReaderT (RetryEnv ε) IO Unit := fun env => do
+  match action with
+  | .retry =>
+    match ← Retry.run env.read env.writer env.ledgerConfig route decode env.joined intent
+        (fun _ => env.instruction.matches) with
+    | .refused => throw (IO.userError "evaluator retry refused")
+    | .recorded assignment =>
+      discard <| (retainedM intent).run env
+      IO.println s!"recorded {assignment}"
+    | .transferred assignment => IO.println s!"transferred {assignment}"
+  | .visit =>
+    let saved ← (retainedM intent).run env
+    let ok ← Retry.Successor.visit env.read env.writer env.ledgerConfig env.routes decode env.joined intent
+      ⟨saved.successor, intent.assignment.succ⟩
+    unless ok do throw (IO.userError "evaluator successor visit refused")
+    IO.println "visited"
+  | .cancel =>
+    let saved ← (retainedM intent).run env
+    let permit := fun call assignment => pure (call == saved.successor && assignment == intent.assignment.succ)
+    match ← Retry.Successor.Retirement.cancel env.read env.writer env.ledgerConfig env.routes decode env.joined
+        permit intent ⟨saved.successor, intent.assignment.succ⟩ with
+    | .refused => throw (IO.userError "evaluator successor cancellation refused")
+    | .denied decision => throw (IO.userError s!"evaluator successor cancellation denied: {repr decision}")
+    | .retired _ _ released => IO.println (if released then "cancelled and released" else "cancelled")
+
+structure SuccessorEnv (ε : Type) (grouped : Bool) (id : JournalAuthority.Id) where
+  cfg : ReconcilerConfig
+  destination : SuccessorDestination
+  route : Protected ε id
+  link : ManagedWarm.Transfer grouped
+  scope : String
+  placement : EvaluationEnrollment.Placement
+  original : JournalAuthority.Id
+
+def readSuccessorRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
+    (file : System.FilePath) (name : String) :
+    ReaderT (SuccessorEnv ε grouped id) IO (Array Successor.Request) :=
+  fun env => do
+    IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= validateSuccessorRequests env.cfg env.destination name)
+
+def runReserveRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
+    (file : System.FilePath) : ReaderT (SuccessorEnv ε grouped id) IO Unit := fun env => do
+  -- Each grant compares the captured caller inventory. Process this
+  -- list in order so an earlier grant is visible to the next snapshot.
+  let requests ← readSuccessorRequests file "reserve-managed-successors" env
+  let mut failed := false
+  for request in requests do
+    let result ← (Successor.reserveScheduled env.link env.scope env.placement env.original env.route request).toBaseIO
+    let status := if result.isOk then "recorded" else "unconfirmed"
+    failed := failed || !result.isOk
+    IO.println s!"invocation {request.request} {status}"
+  if failed then throw (IO.userError "one or more managed successor reservations unconfirmed")
+
+def runVisitRequests {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
+    (file : System.FilePath) : ReaderT (SuccessorEnv ε grouped id) IO Unit := fun env => do
+  let requests ← readSuccessorRequests file "visit-managed-successors" env
+  let visit := Successor.visitScheduled env.link env.scope env.placement env.original env.route
+  let mut failed := false
+  let width := env.destination.maxConcurrent
+  for index in [:(requests.size + width - 1) / width] do
+    let offset := index * width
+    let batch := requests.extract offset (offset + width)
+    let tasks ← batch.mapM fun request => IO.asTask (prio := .dedicated) (visit request)
+    for (request, task) in batch.zip tasks do
+      let (status, ok) := match ← IO.wait task with
+        | .ok (.matched _) => ("matched", true)
+        | .ok .deferred => ("deferred", true)
+        | .ok .skipped => ("skipped", false)
+        | .ok (.rejected _) => ("rejected", false)
+        | .error _ => ("unconfirmed", false)
+      failed := failed || !ok
+      IO.println s!"invocation {request.request} {status}"
+  if failed then throw (IO.userError "one or more managed successor visits failed")
+
+def runSuccessorAction {ε : Type} {grouped : Bool} {id : JournalAuthority.Id}
+    (render : NamedEvaluationMaterialization.Render)
+    (action : SuccessorAction) (env : SuccessorEnv ε grouped id) : IO Unit := do
+  match action with
+  | .installSelection =>
+    Successor.Selection.install env.link
+    IO.println "installed"
+  | .delivery action token =>
+    match grouped, env.link with
+    | false, _ => throw (IO.userError "expected grouped recovery")
+    | true, group =>
+      let some d ← Successor.discover group env.scope env.placement env.original id token.toUTF8
+        | IO.println "missing"
+      -- Check the selection tables before contacting a producer. A ticket
+      -- hint alone cannot authorize delivery or stand in for acceptance.
+      let selected ← Successor.ticket group true d.receipt
+      match action with
+      | .select =>
+        let accepted ← Successor.selectGroup group render env.route d
+        IO.println (if accepted then "accepted" else "pending")
+      | .repair =>
+        unless selected do
+          unless d.active do throw (IO.userError "inactive grouped successor")
+          IO.println "pending"
+          return
+        let (_, key) ← Successor.Selection.repairGroup group render d.intent id env.placement.claimant
+        IO.println s!"repaired {key.request} {key.generation}"
+  | .resumeGroup token =>
+    match grouped, env.link with
+    | false, _ => throw (IO.userError "expected grouped recovery")
+    | true, group =>
+      match ← Successor.resumeGroup group env.scope env.placement env.original env.route token.toUTF8 with
+      | none => IO.println "missing"
+      | some (.matched _) => IO.println "matched"
+      | some .deferred => IO.println "deferred"
+      | some .skipped => throw (IO.userError "inactive grouped successor")
+      | some (.rejected _) => throw (IO.userError "grouped successor prefix rejected")
+  | .install =>
+    Successor.install env.link
+    IO.println "installed"
+  | .reserve file => (runReserveRequests file).run env
+  | .visit file => (runVisitRequests file).run env
+  | .autoRoute token =>
+    match ← Successor.AutoRoute.reserveInFlight env.link env.scope env.placement env.original env.route token.toUTF8 with
+    | .existing _ => IO.println "existing"
+    | .ineligible => IO.println "ineligible"
+    | .reserved r =>
+      IO.println (Json.mkObj [
+        ("status", "reserved"),
+        ("request", toJson (toString r.successor.key.request)),
+        ("generation", toJson (toString r.successor.key.generation)),
+        ("operation", toJson (toString r.successor.operation)),
+        ("frontier", toJson r.retained.reports.size)
+      ]).compress
+
+end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconciler

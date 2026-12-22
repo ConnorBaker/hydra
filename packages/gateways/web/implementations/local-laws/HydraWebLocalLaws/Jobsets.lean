@@ -13,7 +13,7 @@ public import Std.Sync.Mutex
 public import HydraFoundationProof.WP
 import all HydraWebLocal.Jobsets
 import all HydraWebLocal.Jobsets.Definition
-import all HydraJobsetApi.Service.Types
+import all HydraJobsetApi.Service.Types.Core
 
 namespace Hydra.Web.Jobsets.OutputPath
 

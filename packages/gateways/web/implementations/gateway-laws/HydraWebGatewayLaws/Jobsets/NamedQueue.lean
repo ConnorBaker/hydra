@@ -6,11 +6,11 @@ public import HydraWorkerServerLaws.Grpc
 public import HydraFoundationProof.WP
 public import HydraWebGatewayLaws.Jobsets.IOBridge
 import HydraNixExecutionLaws.NativeResult
-import all HydraJobsetApi.Service.Types
+import all HydraJobsetApi.Service.Types.Core
 import all HydraQueue.NamedRealizationConsumer.Route
 import all HydraQueueSQLite.NamedRealizationConsumer
 import all HydraWeb.Jobsets.Durable
-import all HydraWeb.Jobsets.NamedQueue
+import all HydraWeb.Jobsets.NamedQueue.Core
 import all HydraWeb.Jobsets.SQLiteMode
 
 namespace Hydra.Web.Jobsets.NamedResult
