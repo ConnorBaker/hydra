@@ -113,13 +113,13 @@ def main (args : List String) : IO Unit := do
     try IO.FS.removeFile stalledConf catch _ => pure ()
     try IO.FS.removeDir stalledDir catch _ => pure ()
 
-  -- When invoked with `<service-file> <service-name> [script-path]`, exercise live persistent connections.
-  let liveArgs? : Option (String × String × Option String) :=
+  -- When invoked with `<service-file> <service-name> [script-path runner]`, exercise live persistent connections.
+  let liveArgs? : Option (String × String × Option (String × String)) :=
     match args with
     | [serviceFile, serviceName] => some (serviceFile, serviceName, none)
-    | [serviceFile, serviceName, scriptPath] => some (serviceFile, serviceName, some scriptPath)
+    | [serviceFile, serviceName, scriptPath, runner] => some (serviceFile, serviceName, some (runner, scriptPath))
     | _ => none
-  if let some (serviceFile, serviceName, scriptPath?) := liveArgs? then
+  if let some (serviceFile, serviceName, scriptRunner?) := liveArgs? then
     Connection.withConnection serviceFile serviceName fun conn => do
       let one ← conn.queryLines "SELECT 1;"
       require (one == "1") s!"expected SELECT 1 to return 1, got {one}"
@@ -251,12 +251,13 @@ def main (args : List String) : IO Unit := do
       require (v1 == "pool1") s!"unexpected pooled result: {v1}"
 
       -- Hostile PGSERVICE envvar must be neutralized by service='' override.
-      let selfExe ← IO.appPath
-      let subArgs := match scriptPath? with
-        | some scriptPath => #["-DwarningAsError=true", "--run", scriptPath, "--pgservice-check", rotConf.toString, serviceName]
-        | none => #["--pgservice-check", rotConf.toString, serviceName]
+      let (cmd, subArgs) ← match scriptRunner? with
+        | some (runner, scriptPath) =>
+          pure (runner, #["-DwarningAsError=true", "--run", scriptPath, "--pgservice-check", rotConf.toString, serviceName])
+        | none =>
+          pure ((← IO.appPath).toString, #["--pgservice-check", rotConf.toString, serviceName])
       let svcOut ← IO.Process.output {
-        cmd := selfExe.toString
+        cmd
         args := subArgs
         env := #[("PGSERVICE", some "nonexistent_hydra_service")]
       }
