@@ -3,6 +3,7 @@ module
 public import HydraCompletionPromotion.Coordinator
 import HydraCompletionSql.RouteObservation
 import HydraSqlApi.Batch
+import HydraSqlPostgres.Service
 
 /-!
 # PostgreSQL authority gate
@@ -26,9 +27,60 @@ public structure Connection where
   /-- A database name or libpq connection string, preferably a service name. -/
   database : String
 
-/-- Execute one batch in one session and expose its result only after psql
-confirms every command. Connection, statement and lock failures are uncertain. -/
+private def parseServiceTarget? (database : String) : IO (Option (System.FilePath × String)) := do
+  unless database.startsWith "service=" do return none
+  let serviceName := (database.drop "service=".length).toString
+  unless !serviceName.isEmpty &&
+      serviceName.toList.all (fun c => c.isAlphanum || c == '_' || c == '-') do
+    return none
+  let some sf ← IO.getEnv "PGSERVICEFILE" | return none
+  let sfPath : System.FilePath := sf
+  unless sfPath.isAbsolute do return none
+  return some (sfPath, serviceName)
+
+private def splitExplicitTransactions (commands : Array String) : Option (Array (Array String)) := Id.run do
+  let mut txns : Array (Array String) := #[]
+  let mut current : Array String := #[]
+  let mut inTxn := false
+  for cmd in commands do
+    if !inTxn then
+      if cmd.startsWith "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;" then
+        inTxn := true
+        current := #[]
+      else
+        return none
+    else if cmd == "COMMIT" then
+      txns := txns.push current
+      current := #[]
+      inTxn := false
+    else if cmd.startsWith "BEGIN" || cmd == "COMMIT" || cmd == "ROLLBACK" then
+      return none
+    else
+      current := current.push cmd
+  if inTxn || txns.isEmpty then return none
+  return some txns
+
+/-- Execute one batch in one session and expose its result only after PostgreSQL
+confirms every command. Routes through the persistent `libpq` pool when
+`useFfiClient` holds and the target is a validated `service=` name with an
+absolute `PGSERVICEFILE`, falling back to `psql` subprocess invocation for
+custom client proxy scripts or plain conninfo strings. Connection, statement
+and lock failures are uncertain. -/
 public def Connection.batch (connection : Connection) (commands : Array String) : IO String := do
+  if ← Hydra.Sql.Postgres.useFfiClient connection.psql then
+    if let some (serviceFile, serviceName) ← parseServiceTarget? connection.database then
+      let prelude := "SET LOCAL statement_timeout = '20s'; SET LOCAL lock_timeout = '10s'"
+      if let some txns := splitExplicitTransactions commands then
+        let runTx := Hydra.Sql.Postgres.pooledTransaction serviceFile serviceName false
+        let mut last := ""
+        for body in txns do
+          let sql := String.intercalate ";\n" (prelude :: body.toList)
+          last ← runTx sql false
+        return last
+      else if !commands.any (fun c => c.startsWith "BEGIN" || c == "COMMIT" || c == "ROLLBACK") then
+        let runTx := Hydra.Sql.Postgres.pooledTransaction serviceFile serviceName false
+        let sql := String.intercalate ";\n" (prelude :: commands.toList)
+        return ← runTx sql false
   let args := #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only",
     "--set=ON_ERROR_STOP=1", "--dbname", connection.database, "--command",
     "SET client_min_messages = warning; SET statement_timeout = '20s'; SET lock_timeout = '10s'"]

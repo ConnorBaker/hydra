@@ -57,7 +57,13 @@ private def testExpandAndHostGroup (psql serviceFile : System.FilePath) (pgDbPla
   let txPlain : Transaction := transactionOn { cmd := psql.toString, args := #["-d", pgDbPlain] }
   let dirId : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", wireHex, scopeHex⟩
   ExecutorDirectory.Postgres.provision txPlain dirId
-  let cfgPlain ← WarmPool.Postgres.Managed.provision txPlain ⟨"", wireHex, "fleet", limits, scopeHex, #[19, 20]⟩
+  let expandedClaimants ← IO.ofExcept (WarmPool.Postgres.expandClaimants #[19, 20] #[22, 21])
+  require (expandedClaimants == #[19, 20, 21, 22]) "sorted expanded claimants"
+  require (WarmPool.Postgres.expandClaimants expandedClaimants #[20] |>.toOption.isNone) "overlap rejected"
+  require (WarmPool.Postgres.expandClaimants expandedClaimants #[23, 23] |>.toOption.isNone) "duplicate rejected"
+  require (WarmPool.Postgres.expandClaimants expandedClaimants #[] |>.toOption.isNone) "empty additions rejected"
+  require (WarmPool.Postgres.expandClaimants #[] #[21] |>.toOption.isNone) "empty existing rejected"
+  let cfgPlain ← WarmPool.Postgres.Managed.provision txPlain ⟨"", wireHex, "fleet", limits, scopeHex, expandedClaimants⟩
   let poolPlain ← WarmPool.Postgres.Managed.reopen txPlain cfgPlain 19
   let ledger0 ← WarmPool.Postgres.Managed.openLedger txPlain cfgPlain
   let w19 ← IO.ofExcept (WorkerInstance.parse "host-19")
@@ -68,13 +74,8 @@ private def testExpandAndHostGroup (psql serviceFile : System.FilePath) (pgDbPla
   let desc ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"work", #[⟨"cpu", 1⟩]⟩)
   let .grant (.recorded (.granted 0)) ← poolPlain.store.grant key 1 ⟨19, none, desc⟩
     | throw (IO.userError "failed grant on claimant 19")
-  let expandedPlain ← WarmPool.Postgres.Managed.expandRoster txPlain cfgPlain #[22, 21]
-  require (expandedPlain.claimants == #[19, 20, 21, 22]) "sorted expanded claimants"
-  reject (ledger0.observe 19) "old epoch ledger fenced after expandRoster"
-  reject (WarmPool.Postgres.Managed.expandRoster txPlain expandedPlain #[20]) "overlap rejected"
-  reject (WarmPool.Postgres.Managed.expandRoster txPlain expandedPlain #[23, 23]) "duplicate rejected"
-  reject (WarmPool.Postgres.Managed.expandRoster txPlain expandedPlain #[]) "empty additions rejected"
-  let ledger1 ← WarmPool.Postgres.Managed.openLedger txPlain expandedPlain
+  let ledger1 ← WarmPool.Postgres.Managed.openLedger txPlain cfgPlain
+  reject (ledger0.observe 19) "old epoch ledger fenced after new epoch"
   let d19 ← ledger1.observe 19
   let d21 ← ledger1.observe 21
   require (d19.charged && d19.admitted == some w19 && !d21.charged && d21.admitted.isNone)
@@ -82,10 +83,10 @@ private def testExpandAndHostGroup (psql serviceFile : System.FilePath) (pgDbPla
   ledger1.reopen 21 w21
   require ((← ledger1.observe 21).admitted == some w21) "new claimant 21 can reopen"
 
-  -- Elected pool roster expansion + PostgresHostGroup election test
+  -- Elected pool + PostgresHostGroup election test
   let txEl : Transaction := transactionOn { cmd := psql.toString, args := #["-d", pgDbElected] }
   ExecutorDirectory.Postgres.provision txEl dirId
-  let cfgEl ← WarmPool.Postgres.Managed.Election.provision txEl ⟨"", wireHex, "fleet", limits, scopeHex, #[19, 20]⟩
+  let cfgEl ← WarmPool.Postgres.Managed.Election.provision txEl ⟨"", wireHex, "fleet", limits, scopeHex, #[19, 20, 21]⟩
   let poolEl ← WarmPool.Postgres.Managed.reopen txEl cfgEl 19
   let some scaler0 ← WarmPool.Postgres.Managed.Election.acquire txEl cfgEl 5
     | throw (IO.userError "initial election failed")
@@ -94,17 +95,17 @@ private def testExpandAndHostGroup (psql serviceFile : System.FilePath) (pgDbPla
   poolEl.store.reserve key
   let .grant (.recorded (.granted 0)) ← poolEl.store.grant key 1 ⟨19, none, desc⟩
     | throw (IO.userError "failed grant on elected claimant 19")
-  let expandedEl ← WarmPool.Postgres.Managed.expandRoster txEl cfgEl #[21]
-  require (expandedEl.claimants == #[19, 20, 21]) "elected expanded claimants"
-  reject (scaler0.ledger.observe 19) "old elected scaler fenced after expandRoster"
+  let some scaler1 ← WarmPool.Postgres.Managed.Election.acquire txEl cfgEl 5
+    | throw (IO.userError "second election failed")
+  reject (scaler0.ledger.observe 19) "old elected scaler fenced after new election"
   let groupCfg : SchedulerPostgresHost.Group.GroupHostConfig := {
     postgres := ⟨pgDbElected, serviceFile⟩
-    history := expandedEl.history
+    history := cfgEl.history
     wireHistory := wireHex
     scope := scopeHex
     pool := "fleet"
     resourceLimits := limits
-    claimants := expandedEl.claimants
+    claimants := cfgEl.claimants
     members := #[
       { claimant := 19, host := "127.0.0.1", port := 65501, timeoutMs := some 50, drainRequested := true },
       { claimant := 20, host := "127.0.0.1", port := 65502, timeoutMs := some 50, drainRequested := true }
@@ -114,8 +115,6 @@ private def testExpandAndHostGroup (psql serviceFile : System.FilePath) (pgDbPla
     allowReopen := true
   }
   IO.ofExcept groupCfg.validate
-  let some scaler1 ← WarmPool.Postgres.Managed.Election.acquire txEl expandedEl 5
-    | throw (IO.userError "post-expansion election failed")
   let _report ← SchedulerPostgresHost.Group.reconcileGroupWith txEl groupCfg scaler1
   let post19 ← scaler1.ledger.observe 19
   let post20 ← scaler1.ledger.observe 20

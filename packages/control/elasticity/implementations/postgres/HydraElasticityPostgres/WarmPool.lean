@@ -122,13 +122,15 @@ private def install (b : Fleet) := s!"
       singleton boolean PRIMARY KEY CHECK (singleton), lineage uuid NOT NULL, binding bytea NOT NULL,
       wire_history bytea NOT NULL CHECK (octet_length(wire_history) = 32),
       scope bytea NOT NULL CHECK (octet_length(scope) = 32),
-      claimants numeric[] NOT NULL, epoch bigint NOT NULL CHECK (epoch >= 0));
+      claimants numeric[] NOT NULL, epoch bigint NOT NULL CHECK (epoch >= 0),
+      pulse bigint NOT NULL DEFAULT 0 CHECK (pulse >= 0));
     CREATE TABLE hydra_resource_reserved.warm_workers (
       claimant numeric(20,0) PRIMARY KEY, instance bytea CHECK (octet_length(instance) BETWEEN 1 AND 128));
     DO $install$ BEGIN
       IF {held s!"ANY({b.roster})"} THEN RAISE EXCEPTION 'new warm claimant has a hold'; END IF;
     END $install$;
     INSERT INTO hydra_resource_reserved.warm_fleet
+      (singleton, lineage, binding, wire_history, scope, claimants, epoch)
       SELECT singleton, lineage, binding, {b.wireHistory}, {b.scope}, {b.roster}, 0 FROM hydra_resource_reserved.pool;
     INSERT INTO hydra_resource_reserved.warm_workers (claimant) SELECT unnest({b.roster});
 "
@@ -148,13 +150,19 @@ private def guardFleet (b : Binding) (epoch : Option Nat) :=
   let owner := epoch.elim "true" fun n => s!"f.epoch = {n}"
   s!"{b.lock}
     DO $guard$ BEGIN
-      IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'hydra_resource_reserved.warm_fleet'::regclass
-          AND attname = 'wire_history' AND NOT attisdropped) THEN
-        RAISE EXCEPTION 'warm fleet lacks worker history, offline migration required';
-      END IF;
       IF NOT EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_fleet f
           JOIN hydra_resource_reserved.pool p USING (singleton, lineage, binding)
           WHERE {owner} AND {fleetMatch b.toFleet}) THEN
+        RAISE EXCEPTION 'missing, changed or superseded warm fleet';
+      END IF;
+    END $guard$;"
+
+private def guardFleetRead (b : Binding) (epoch : Option Nat := none) :=
+  let owner := epoch.elim "true" fun n => s!"f.epoch = {n}"
+  s!"DO $guard$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM hydra_resource_reserved.warm_fleet f
+          JOIN hydra_resource_reserved.pool p USING (singleton, lineage, binding)
+          WHERE {b.poolMatch} AND {owner} AND {fleetMatch b.toFleet}) THEN
         RAISE EXCEPTION 'missing, changed or superseded warm fleet';
       END IF;
     END $guard$;"

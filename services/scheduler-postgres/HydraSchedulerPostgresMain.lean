@@ -22,6 +22,18 @@ open Hydra.Controller.SchedulerPostgresHost
 open Hydra.Controller.SchedulerPostgresHost.GroupFleet
 open Lean (FromJson Json fromJson?)
 
+private def isContentionError (cause : IO.Error) : Bool :=
+  if DurableQueue.RegistrationAdmission.isOptimisticContention cause then
+    true
+  else
+    let msg := cause.toString
+    msg.contains "40001" ||
+    msg.contains "40P01" ||
+    msg.contains "could not serialize access" ||
+    msg.contains "deadlock detected" ||
+    msg.contains "managed directory comparison failed" ||
+    msg.contains "directory revision"
+
 -- Serial passes never accumulate timer ticks. Stop during the pause or
 -- after the in-flight pass has finished.
 open Std.Async in
@@ -40,7 +52,7 @@ private def poll (label : String) (interval : Nat) (pass : IO Unit) : IO Unit :=
         if (← Selectable.tryOne stop).isSome then return
         try pass
         catch cause =>
-          if DurableQueue.RegistrationAdmission.isOptimisticContention cause then
+          if isContentionError cause then
             IO.eprintln s!"hydra-scheduler-postgres: {label}: optimistic contention (retrying next pass): {cause}"
           else
             IO.eprintln s!"hydra-scheduler-postgres: {label}: {cause}"
@@ -119,7 +131,7 @@ private def replanLostGroupM (triggerId : String) (targetClaimant : UInt64)
     | .replanned who op assign => printReplanned who op assign
 
 private def usage :=
-  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | inspect-assignment-managed-warm-group CONFIG TRIGGER_ID | replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] [--if-unclaimed] [--require-replacement] | replan-quiesced-managed-warm-group CONFIG TRIGGER_ID CLAIMANT FALLBACK_CLAIMANT | replan-lost-managed-warm-group CONFIG TRIGGER_ID CLAIMANT VANISHED_ACTOR [FALLBACK_CLAIMANT] [--host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW] | schedule-managed-warm CONFIG [--once] | " ++
+  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | inspect-assignment-managed-warm-group CONFIG TRIGGER_ID | replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] [--require-replacement] | replan-quiesced-managed-warm-group CONFIG TRIGGER_ID CLAIMANT FALLBACK_CLAIMANT | replan-lost-managed-warm-group CONFIG TRIGGER_ID CLAIMANT VANISHED_ACTOR [FALLBACK_CLAIMANT] [--host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW] | schedule-managed-warm CONFIG [--once] | " ++
   "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
   "advertise-managed-warm-group CONFIG [--once] | " ++
   "(install-managed-host | inspect-managed-host | inspect-managed-host-group) CONFIG | (reconcile-managed-host-group CONFIG --once) | (register-managed-host-group CONFIG CLAIMANT INVOCATION [--no-advertise] [--once]) | reconcile-managed-host CONFIG VERSION --once | " ++
@@ -145,7 +157,7 @@ private inductive SchedulerPostgresCommand where
   | executeRealizations (psql nix nixStore file : System.FilePath)
   | inspectAssignment (psql file triggerId : String)
   | replanUnused (psql file triggerId : String) (claimant : UInt64) (fallback : Option UInt64)
-      (ifUnclaimed requireReplacement : Bool)
+      (requireReplacement : Bool)
   | replanQuiesced (psql file triggerId : String) (claimant fallback : UInt64)
   | replanLost (psql file triggerId : String) (claimant : UInt64) (actor : String)
       (spec : LostEvidenceSpec) (fallback : Option UInt64)
@@ -209,27 +221,19 @@ private def parseArgs : List String → Except String SchedulerPostgresCommand
     | "inspect-assignment-managed-warm-group", [file, t] =>
       .ok (.inspectAssignment psql file t)
     | "replan-unused-managed-warm-group", file :: t :: c :: tail =>
-      let rec parseUnusedTail : List String → Except String (Option UInt64 × Bool × Bool)
-        | [] => .ok (none, false, false)
-        | ["--if-unclaimed"] => .ok (none, true, false)
-        | ["--require-replacement"] => .ok (none, false, true)
-        | ["--if-unclaimed", "--require-replacement"]
-        | ["--require-replacement", "--if-unclaimed"] => .ok (none, true, true)
-        | fb :: rest => do
+      let parseUnusedTail : List String → Except String (Option UInt64 × Bool)
+        | [] => .ok (none, false)
+        | [fb] => do
           if fb.startsWith "--" then Hydra.Cli.failUsage usage
-          let claimant ← parseClaimant "fallback" fb
-          match rest with
-          | [] => .ok (some claimant, false, false)
-          | ["--if-unclaimed"] => .ok (some claimant, true, false)
-          | ["--require-replacement"] => .ok (some claimant, false, true)
-          | ["--if-unclaimed", "--require-replacement"]
-          | ["--require-replacement", "--if-unclaimed"] => .ok (some claimant, true, true)
-          | _ => Hydra.Cli.failUsage usage
+          return (some (← parseClaimant "fallback" fb), false)
+        | [fb, "--require-replacement"] => do
+          if fb.startsWith "--" then Hydra.Cli.failUsage usage
+          return (some (← parseClaimant "fallback" fb), true)
+        | _ => Hydra.Cli.failUsage usage
       do
         let target ← parseClaimant "target" c
-        let (fb, ifUnclaimed, reqRepl) ← parseUnusedTail tail
-        if reqRepl && fb.isNone then Hydra.Cli.failUsage usage
-        return .replanUnused psql file t target fb ifUnclaimed reqRepl
+        let (fb, reqRepl) ← parseUnusedTail tail
+        return .replanUnused psql file t target fb reqRepl
     | "replan-quiesced-managed-warm-group", [file, t, c, fb] =>
       .replanQuiesced psql file t <$> parseClaimant "target" c <*> parseClaimant "fallback" fb
     | "replan-lost-managed-warm-group", file :: t :: c :: a :: tail =>
@@ -300,12 +304,9 @@ private def execute : SchedulerPostgresCommand → IO Unit
   | .inspectAssignment psql file triggerId => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
     (inspectAssignmentGroupM triggerId).run ⟨c, psql⟩
-  | .replanUnused psql file triggerId who fb ifUnclaimed reqRepl => do
+  | .replanUnused psql file triggerId who fb reqRepl => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
-    if !ifUnclaimed && !reqRepl then
-      (replanUnusedGroupM triggerId who fb).run ⟨c, psql⟩
-    else
-      (replanUnusedGroupConditionalM triggerId who fb ifUnclaimed reqRepl).run ⟨c, psql⟩
+    (replanUnusedGroupConditionalM triggerId who fb true reqRepl).run ⟨c, psql⟩
   | .replanQuiesced psql file triggerId who fb => do
     let c ← Hydra.Cli.readJsonWith file GroupConfig.read
     (replanQuiescedGroupM triggerId who fb).run ⟨c, psql⟩
@@ -315,4 +316,14 @@ private def execute : SchedulerPostgresCommand → IO Unit
 
 public def main : List String → IO UInt32 :=
   Hydra.Cli.dispatchWrappedAt 3 usage parseArgs fun cmd =>
-    try execute cmd *> pure 0 finally Hydra.Sql.Postgres.closePool
+    try
+      execute cmd
+      pure 0
+    catch cause =>
+      if isContentionError cause then
+        IO.eprintln s!"hydra-scheduler-postgres: optimistic contention: {cause}"
+        pure 1
+      else
+        throw cause
+    finally
+      Hydra.Sql.Postgres.closePool

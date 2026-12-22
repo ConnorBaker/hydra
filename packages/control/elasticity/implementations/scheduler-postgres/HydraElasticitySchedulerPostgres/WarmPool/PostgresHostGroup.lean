@@ -340,44 +340,85 @@ public def reconcileGroupWith (tx : Hydra.Sql.Postgres.Transaction) (cfg : Group
         m.expectedWorker demand.admitted (entry.map (·.worker))
   let probeResults ← probeTasks.mapM (fun t => (IO.wait t : IO (Except IO.Error _)))
   let mut memberReports : Array Json := #[]
-  for ((m, demand, _, address, entry, revision), probeResult) in prepared.zip probeResults do
-    let (live, routeReachable) ← IO.ofExcept probeResult
-    let directoryMatches := directoryMatchesEntry entry demand.admitted address
-    let action := decideMemberAction cfg.allowReopen cfg.allowDrain m.drainRequested
-      demand.admitted demand.charged live directoryMatches
-    let mut extra : List (String × Json) := []
-    match action with
-    | .keepServing | .keepHeld | .waitClosed => pure ()
-    | .advertise =>
-      let some actor := demand.admitted
-        | throw (IO.userError "cannot advertise without an admitted worker instance")
-      if directoryRefreshable revision entry address then
-        unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address do
-          throw (IO.userError "managed directory comparison failed")
-        extra := [("directoryUpdated", toJson true)]
-      else
-        extra := [("directoryUpdated", toJson false)]
-    | .reopen =>
-      let some actor := live
-        | throw (IO.userError "cannot reopen without a confirmed live worker instance")
-      scaler.ledger.reopen m.claimant actor
-      if directoryRefreshable revision entry address && entry.all (·.worker != actor) then
-        unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address do
-          throw (IO.userError "managed directory comparison failed")
-        extra := [("reopened", toJson true), ("directoryUpdated", toJson true)]
-      else
-        extra := [("reopened", toJson true), ("directoryUpdated", toJson false)]
-    | .closeIdle =>
-      let closed ←
-        if !demand.charged && cfg.allowDrain && m.drainRequested then
-          scaler.ledger.closeIdle m.claimant demand.generation
+  let mut failures : Array String := #[]
+  let mut scalerDisabled := false
+  for ((m, demand, role, address, entry, revision), probeResult) in prepared.zip probeResults do
+    if scalerDisabled then
+      let msg := "skipped after scaler became unusable"
+      failures := failures.push s!"claimant {m.claimant}: {msg}"
+      memberReports := memberReports.push (Json.mkObj
+        [ ("claimant", toJson m.claimant)
+        , ("host", toJson m.host)
+        , ("port", toJson m.port)
+        , ("status", Json.str "error")
+        , ("error", Json.str msg)
+        ])
+      continue
+    try
+      let (live, routeReachable) ← IO.ofExcept probeResult
+      let directoryMatches := directoryMatchesEntry entry demand.admitted address
+      let action := decideMemberAction cfg.allowReopen cfg.allowDrain m.drainRequested
+        demand.admitted demand.charged live directoryMatches
+      let mut extra : List (String × Json) := []
+      let mut mutatedGate := false
+      let mut mutatedDir := false
+      match action with
+      | .keepServing | .keepHeld | .waitClosed => pure ()
+      | .advertise =>
+        let some actor := demand.admitted
+          | throw (IO.userError "cannot advertise without an admitted worker instance")
+        if directoryRefreshable revision entry address then
+          unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address do
+            throw (IO.userError "managed directory comparison failed")
+          mutatedDir := true
+          extra := [("directoryUpdated", toJson true)]
         else
-          pure false
-      extra := [("closed", toJson closed)]
-    scaler.completed m.claimant
-    memberReports := memberReports.push (Json.mkObj
-      (memberFields cfg.allowReopen cfg.allowDrain m demand live routeReachable revision entry address directoryMatches action ++ extra))
+          extra := [("directoryUpdated", toJson false)]
+      | .reopen =>
+        let some actor := live
+          | throw (IO.userError "cannot reopen without a confirmed live worker instance")
+        scaler.ledger.reopen m.claimant actor
+        mutatedGate := true
+        if directoryRefreshable revision entry address && entry.all (·.worker != actor) then
+          unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet m.claimant revision actor address do
+            throw (IO.userError "managed directory comparison failed")
+          mutatedDir := true
+          extra := [("reopened", toJson true), ("directoryUpdated", toJson true)]
+        else
+          extra := [("reopened", toJson true), ("directoryUpdated", toJson false)]
+      | .closeIdle =>
+        let closed ←
+          if !demand.charged && cfg.allowDrain && m.drainRequested then
+            scaler.ledger.closeIdle m.claimant demand.generation
+          else
+            pure false
+        mutatedGate := closed
+        extra := [("closed", toJson closed)]
+      scaler.completed m.claimant
+      let postDemand ← if mutatedGate then scaler.ledger.observe m.claimant else pure demand
+      let postSnapshot ← if mutatedDir then directory.read else pure snapshot
+      let postEntry := if mutatedDir then postSnapshot.lookup role else entry
+      let postRevision := if mutatedDir then postSnapshot.revision role else revision
+      let postDirectoryMatches := directoryMatchesEntry postEntry postDemand.admitted address
+      memberReports := memberReports.push (Json.mkObj
+        (memberFields cfg.allowReopen cfg.allowDrain m postDemand live routeReachable
+          postRevision postEntry address postDirectoryMatches action ++ extra))
+    catch err =>
+      failures := failures.push s!"claimant {m.claimant}: {err}"
+      memberReports := memberReports.push (Json.mkObj
+        [ ("claimant", toJson m.claimant)
+        , ("host", toJson m.host)
+        , ("port", toJson m.port)
+        , ("status", Json.str "error")
+        , ("error", Json.str (toString err))
+        ])
+      try
+        scaler.checkUsable
+      catch _ =>
+        scalerDisabled := true
   scaler.checkUsable
+  unless failures.isEmpty do
+    throw (IO.userError (String.intercalate "\n" failures.toList))
   return Json.mkObj
     [ ("status", Json.str "reconciled")
     , ("elected", toJson true)
@@ -408,8 +449,9 @@ public def runGroupElection (psql : System.FilePath) (cfg : GroupHostConfig) : I
 /-- Explicitly verify and admit one operator-supplied `WorkerInstance` for a
 configured group member under the managed scaler election. Fails closed if the
 live route does not confirm `actor`, if the slot is held, if `drainRequested` is
-set, if another `expectedWorker` is configured, or if a different invocation is
-still admitted on the gate. -/
+set, if another `expectedWorker` is configured, if reopening is disabled when
+the gate is closed or mismatched, or if the directory role cannot be refreshed
+when advertisement is requested. -/
 public def registerGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
     (claimant : UInt64) (actor : WorkerInstance) (advertiseDirectory : Bool := true) : IO Json := do
   IO.ofExcept cfg.validate
@@ -425,14 +467,13 @@ public def registerGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
   let tx := (cfg.postgres.connection psql).transaction
   let some scaler ← WarmPool.Postgres.Managed.Election.acquire tx fleet cfg.quietMs
     | throw (IO.userError "scaler election contested or superseded")
+  scaler.checkUsable
   let demand ← scaler.ledger.observe claimant
   if demand.charged then
     throw (IO.userError "cannot register worker on a held warm slot")
-  if demand.admitted.isSome && demand.admitted != some actor then
-    throw (IO.userError "expected a closed or matching idle gate before registration")
-  let reopened := demand.admitted.isNone
-  if reopened then
-    scaler.ledger.reopen claimant actor
+  let needsReopen := demand.admitted != some actor
+  if needsReopen && !cfg.allowReopen then
+    throw (IO.userError "cannot reopen or replace idle gate while allowReopen is disabled")
   let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", cfg.wireHistory, cfg.scope⟩
   let directory ← ExecutorDirectory.Postgres.openWith tx id
   let snapshot ← directory.read
@@ -440,13 +481,19 @@ public def registerGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
   let address : ExecutorDirectory.Address := ⟨m.host, m.port⟩
   let entry := snapshot.lookup role
   let revision := snapshot.revision role
-  let mut directoryUpdated := false
-  let mut nextRevision := revision
-  if advertiseDirectory && directoryRefreshable revision entry address && entry.all (·.worker != actor) then
+  let needsRefresh := advertiseDirectory && entry.all (·.worker != actor)
+  if needsRefresh && !directoryRefreshable revision entry address then
+    throw (IO.userError "executor directory role is draining or bound to a different route")
+  if needsReopen then
+    scaler.ledger.reopen claimant actor
+  if needsRefresh then
     unless ← WarmPool.Postgres.Managed.refreshPlain tx fleet claimant revision actor address do
       throw (IO.userError "managed directory comparison failed")
-    directoryUpdated := true
-    nextRevision := revision + 1
+  let postDemand ← if needsReopen then scaler.ledger.observe claimant else pure demand
+  let postSnapshot ← if needsRefresh then directory.read else pure snapshot
+  let postEntry := postSnapshot.lookup role
+  let postRevision := postSnapshot.revision role
+  let postDirectoryMatches := directoryMatchesEntry postEntry postDemand.admitted address
   scaler.checkUsable
   return Json.mkObj
     [ ("status", Json.str "registered")
@@ -455,10 +502,15 @@ public def registerGroupMember (psql : System.FilePath) (cfg : GroupHostConfig)
     , ("pool", Json.str cfg.pool)
     , ("history", Json.str cfg.history)
     , ("claimant", toJson claimant)
-    , ("admitted", Json.str actor.text)
-    , ("reopened", toJson reopened)
-    , ("directoryUpdated", toJson directoryUpdated)
-    , ("directoryRevision", toJson nextRevision)
+    , ("held", toJson postDemand.charged)
+    , ("generation", toJson postDemand.generation)
+    , ("admitted", optWorkerJson postDemand.admitted)
+    , ("reopened", toJson needsReopen)
+    , ("directoryUpdated", toJson needsRefresh)
+    , ("directoryRevision", toJson postRevision)
+    , ("directoryWorker", optWorkerJson (postEntry.map (·.worker)))
+    , ("directoryDraining", toJson (postEntry.map (·.draining) |>.getD false))
+    , ("directoryMatches", toJson postDirectoryMatches)
     ]
 
 end Hydra.Controller.SchedulerPostgresHost.Group

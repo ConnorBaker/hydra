@@ -156,8 +156,7 @@ private theorem validate_ok {c : GroupHostConfig} (ok : c.validate = .ok ()) :
   apply h5
   simp [hq]
 
-/-- Validated group configurations have pairwise distinct member claimants. -/
-public theorem validate_ok_members_nodup {c : GroupHostConfig} (ok : c.validate = .ok ()) :
+private theorem validate_ok_members_nodup {c : GroupHostConfig} (ok : c.validate = .ok ()) :
     (c.members.toList.map (·.claimant)).Nodup :=
   (allDistinctBy_eq_true_iff_nodup c.members (·.claimant)).mp (validate_ok ok).2.2.2.1
 
@@ -171,8 +170,7 @@ public theorem duplicate_member_claimants_rejected (c : GroupHostConfig)
     cases u
     exact absurd (validate_ok_members_nodup hv) hdup
 
-/-- Validated group configurations only reference configured claimants. -/
-public theorem validate_ok_claimants_known {c : GroupHostConfig} (ok : c.validate = .ok ()) :
+private theorem validate_ok_claimants_known {c : GroupHostConfig} (ok : c.validate = .ok ()) :
     ∀ m ∈ c.members, m.claimant ∈ c.claimants := by
   intro m hm
   have hall := (validate_ok ok).2.2.2.2.2.2
