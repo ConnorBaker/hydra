@@ -177,9 +177,11 @@ def main (args : List String) : IO Unit := do
   let command : IO.Process.SpawnArgs := {cmd := gateway, args := #[file.toString, toString port]}
   let replace := fun q => config.setObjVal! "remote" (remote.setObjVal! "managedWarmQueue" q)
   let reversed := {c.rule with placements := c.rule.placements.reverse}
+  let emptyPlacements := {c.rule with placements := #[]}
   for (bad, reason) in [
       (pin id.val, "expected a distinct successor authority"),
       (base.setObjVal! "groupedManaged" false, "expected one managed placement"),
+      (replace (queue.setObjVal! "rule" (toJson emptyPlacements)), "expected one dedicated managed group"),
       (replace (queue.setObjVal! "readRouteHolds" true), "expected one dedicated managed group"),
       (config.setObjVal! "remote" (remote.setObjVal! "namedPublication" (.mkObj [])),
         "groupedManaged requires one managedWarmQueue"),
