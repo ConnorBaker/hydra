@@ -74,7 +74,7 @@ public theorem mem_assemble_iff {invocation : Invocation} {source : InputObserva
 
 /-- Refinement of one reference observation checks the known answers of each
 fragment. The reference is shared across all fragments. -/
-public theorem assemble_refines_iff {invocation : Invocation}
+private theorem assemble_refines_iff {invocation : Invocation}
     {source : InputObservation Id Key Provenance}
     {admitted : Set (Fragment Invocation Id Key Provenance Name Job Diagnostic)}
     {reference : Name → Outcome Job Diagnostic} {scope : Set Name} :
@@ -128,7 +128,7 @@ public theorem assemble_restrictions {Shard : Type*} (invocation : Invocation)
 
 /-- The union of covered positives represents exact local membership on
 every scope when the observations agree on their covered overlaps. -/
-public theorem scoped_membership_union {Index : Sort*} {Child : Type*}
+private theorem scoped_membership_union {Index : Sort*} {Child : Type*}
     (scope observed : Index → Set Child)
     (agrees : ∀ first second,
       Set.EqOn (· ∈ observed first) (· ∈ observed second) (scope first ∩ scope second))
@@ -210,7 +210,7 @@ public def reported (scope observed : Index → Set Name) : Set Name :=
 
 /-- Local inventories agree with an exact report map throughout their union.
 Two inventories that describe this map must agree on covered overlaps. -/
-public theorem reported_eqOn_union (scope observed : Index → Set Name)
+private theorem reported_eqOn_union (scope observed : Index → Set Name)
     (reports : Name → Option (Except Diagnostic Job))
     (exactReports : ∀ index,
       Set.EqOn (· ∈ observed index) (fun name => (reports name).isSome = true) (scope index)) :

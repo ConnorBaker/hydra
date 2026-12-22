@@ -60,7 +60,7 @@ variable {pool : Pool} {key : Key} {job : Iets.Job} {output : String} {s t : Wor
 
 /-- Either a displayed path or a retained family member identifies the
 same completed winner, journal observation and exact live handle. -/
-public theorem inspected_member {reply : NativeWorker.Reply} {member : Option NativePublication.Member}
+private theorem inspected_member {reply : NativeWorker.Reply} {member : Option NativePublication.Member}
     (h : pool.inspect key job output s = .ok (reply, member) t)
     (positive : member.isSome = true ∨ ∃ info path, reply.2.2 = some (info, some path)) :
     ∃ store publication result u current,
@@ -273,7 +273,7 @@ public def AcceptedCapture (journal : NativePublication.Journal) (target : Desti
     evidence journal result current.retained.handle.reference y t
 /-- Only the capture branch supplies verification. A historical replay
 compares the root and reference without requiring current retention. -/
-public theorem publish_at_capture
+private theorem publish_at_capture
     (ok : NativePublication.publish journal target result s = .ok true t) :
     (∃ registry key ref v, target.targets result registry key ∧
       result.receipt.result.storeDir = registry.storeDir.toString ∧
@@ -555,7 +555,7 @@ private theorem commit_display_of_published
 agree on the full dispatch and native result. The round trip concerns
 only the receipt made by this call. The adapter still has to justify the
 projections and the origin of the supplied intent and key. -/
-public theorem advertised_commit
+private theorem advertised_commit
     {observed : Option RunObservation} {intent : SelectedIntent}
     {writer : Native} {reader : Reader} {cut : Ledger}
     {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b t : World}
@@ -630,7 +630,7 @@ public def ReplayDisplay (pool : Pool) (intent : SelectedIntent) (build : Build)
     CommitDisplay pool intent build path h echo bytes receipt pub result current s t
 /-- The retry and gateway may read different suffixes of the protected
 decision. Neither view supplies the other's receipt as a premise. -/
-public theorem advertised_replay
+private theorem advertised_replay
     {observed : Option RunObservation} {intent : SelectedIntent}
     {writer : Native} {reader : Reader} {cut : Ledger} {bytes : ByteArray}
     {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b t : World}
@@ -683,7 +683,7 @@ private theorem history_inventory {t a b c : World} {answer logs}
 direct worker gateway. An advertised path at a given position requires
 a receiving capture for that position's terminal receipt. The
 registration page must reflect a protected history in the same scope. -/
-public theorem trigger_retained {a b c t : World} {answer logs}
+private theorem trigger_retained {a b c t : World} {answer logs}
     (start : @Jobset.Service.trigger first = initial.trigger wake) (uses : initial.Uses old)
     (triggered : Http.dispatch first (.trigger p n force (some token)) s =
       .ok (.observed (.registered id replayed)) t)
@@ -717,7 +717,7 @@ If the inventory reflects a registration of that origin, the worker
 completion for its key determines the receipt and the receiving root.
 Only the completion projections order ledger transitions. The two
 caller observations can use different services and initial IO states. -/
-public theorem caller_commit {a b : World} {answer logs} {firstReport nextReport : IO.Error → IO Unit}
+private theorem caller_commit {a b : World} {answer logs} {firstReport nextReport : IO.Error → IO Unit}
     (start : @Jobset.Service.trigger first = initial.trigger wake) (uses : initial.Uses old)
     (triggered : [.request, .response (.observed (.registered id replayed))] ∈
       callerTraces (replies first firstReport s) (.trigger p n force (some token)))

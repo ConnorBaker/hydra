@@ -177,7 +177,7 @@ end
 
 /-- A recovered batch uses each public request generation at most once.
 Its ordered IDs may omit and reorder requests from the capture. -/
-public theorem candidates_subperm {watch : Option (Observer OperationId Claimant Descriptor PlannerError)}
+private theorem candidates_subperm {watch : Option (Observer OperationId Claimant Descriptor PlannerError)}
     {refiner : Option (OfferedRefinement OperationId Claimant Descriptor)}
     {calls : Array (Call OperationId Claimant Descriptor)}
     (ok : (candidates offers planner watch refiner s).val = .ok calls) :

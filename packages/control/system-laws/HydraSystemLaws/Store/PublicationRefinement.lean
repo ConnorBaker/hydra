@@ -24,7 +24,7 @@ open Capabilities PublicationEvidence JobPublication
 
 /-- An exact output requires both its reported path and its resolved NAR
 identity in the same origin table. -/
-public theorem exactView_output (observed : Realization.Observations) (origin : Table)
+private theorem exactView_output (observed : Realization.Observations) (origin : Table)
     (drv name : String) :
     (exactView observed origin).outputs.output drv name =
       (observed.interpretation.output drv name).bind (resolve origin) := by
@@ -33,7 +33,7 @@ public theorem exactView_output (observed : Realization.Observations) (origin : 
 
 /-- An exact selection's identity for each requested name is the one at its
 terminal report's path in the fixed origin table. -/
-public theorem Selected.output_origin {request : Request String String}
+private theorem Selected.output_origin {request : Request String String}
     {transcript : Realization.ChainObservation} {origin : Receipt}
     (selected : Selected request transcript origin) (name : request.names) :
     resolve origin.table (selected.result.output name).path = some (selected.result.output name) := by
@@ -121,7 +121,7 @@ variable {nix dir : System.FilePath} {source target : Nix.Client} {job : Hydra.E
 
 /-- A successful audit of a generated invocation checked the original
 demand against one query response from the same target selector. -/
-public theorem auditGenerated_calls
+private theorem auditGenerated_calls
     (run : Generated nix source target dir job name terminal s t result additional)
     (audit : auditGenerated nix result selected a = .ok rows b) :
     request.root = job.drvPath ∧ request.chain = [name] ∧
@@ -136,7 +136,7 @@ public theorem auditGenerated_calls
 
 /-- Recover the exact intermediate artifact and every named terminal
 artifact at the origin. The trace supplies addresses only. -/
-public theorem auditGenerated_bindings
+private theorem auditGenerated_bindings
     (run : Generated nix source target dir job name terminal s t result additional)
     (audit : auditGenerated nix result selected a = .ok rows b) :
     ∃ child, resolve origin.table selected.result.terminal = some child ∧

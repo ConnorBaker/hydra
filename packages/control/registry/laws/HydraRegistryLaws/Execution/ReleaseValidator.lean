@@ -238,7 +238,7 @@ public theorem accepted (a : Attempt) (ok : eligible m o a) :
   exact (found m o a ok n).1.elim (fun l => .inl ⟨⟨_, l, rfl⟩, each n⟩) (fun r => .inr ⟨⟨_, r, rfl⟩, each n⟩)
 /-- Search does not miss another admissible family. There is no additional
 cross-job constraint in this direct-output profile. -/
-public theorem eligible_of_accepts {a : Attempt} {r : Result String String String Path Job Unit}
+private theorem eligible_of_accepts {a : Attempt} {r : Result String String String Path Job Unit}
     {family : (policy m o).selected.toFinset → Constituent Job String String String}
     (yes : (policy m o).accepts a r family) : eligible m o a := by
   obtain ⟨scan, source, done⟩ := Policy.exact_scan yes

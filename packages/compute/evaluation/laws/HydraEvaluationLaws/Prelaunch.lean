@@ -23,7 +23,7 @@ public theorem begin_created_iff (before : Binding) (source : Source) :
     (begin before source).1 = .created ↔ before = none := by
   rcases before with _ | ⟨_ | _⟩ <;> simp [begin] <;> split <;> simp
 
-public theorem prelaunch_extends [DecidableEq Outcome] (before : Binding) (source : Source) (outcome : Outcome) :
+private theorem prelaunch_extends [DecidableEq Outcome] (before : Binding) (source : Source) (outcome : Outcome) :
     Extends before (prelaunch before source outcome).2 := by
   rintro winner rfl; cases winner <;> rfl
 
@@ -41,7 +41,7 @@ local notation "Command" => Id × Winner Source Outcome
 
 /-- A lost reply, retries, commands on other attempts and conflicts can all
 occur in the suffix. They preserve every previously bound winner. -/
-public theorem replay_extends (attempt : Id) {earlier later : List Command}
+private theorem replay_extends (attempt : Id) {earlier later : List Command}
     (extendsLog : earlier <+: later) : Extends (replay attempt earlier) (replay attempt later) := by
   obtain ⟨suffix, rfl⟩ := extendsLog
   intro winner bound

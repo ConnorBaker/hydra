@@ -84,19 +84,19 @@ public def citations (a : Attempt) (receipts : List (Path × Receipt)) : Option 
   return receipts.all fun (n, c) =>
     decide (s.reports[c.job.ordinal]? = some (some (n, c.job.derivation, c.job.output, c.artifact)))
 /-- A positive answer is exactly a simultaneous match against one seal. -/
-public theorem citations_iff (a : Attempt) (receipts : List (Path × Receipt)) :
+private theorem citations_iff (a : Attempt) (receipts : List (Path × Receipt)) :
     citations o cut read a receipts = some true ↔ Cited o cut read a receipts := by
   cases h : read a <;> simp [citations, Cited, h, guard]; split <;> simp_all [List.all_eq_true]
 /-- Check journal evidence together with the existing family constraint before ranking. -/
 public def confirmed : Joint.Check := fun a receipts => check a receipts && citations o cut read a receipts == some true
 /-- The extra guard neither substitutes a different family nor changes ordinary requirements. -/
-public theorem qualifies_iff (a : Attempt) (r) (chosen : Joint.Family m o) :
+private theorem qualifies_iff (a : Attempt) (r) (chosen : Joint.Family m o) :
     (Joint.constrained m o (confirmed o check cut read)).qualifies a r chosen ↔
     (Joint.constrained m o check).qualifies a r chosen ∧ Cited o cut read a (Joint.rows m o chosen) := by
   rw [← citations_iff]
   simp only [Joint.constrained, Hydra.Release.Policy.qualifies, confirmed, Bool.and_eq_true, beq_iff_eq]; tauto
 /-- Compare ranks only among the original qualifying families whose selected receipts are cited. -/
-public theorem mem_validate_iff (a : Attempt) (receipts : List (Path × Receipt)) :
+private theorem mem_validate_iff (a : Attempt) (receipts : List (Path × Receipt)) :
     (a, receipts) ∈ Joint.validate m o (confirmed o check cut read) ↔
     ∃ r chosen, (Joint.constrained m o check).qualifies a r chosen ∧ Joint.rows m o chosen = receipts ∧
       Cited o cut read a receipts ∧ ∀ b s family, (Joint.constrained m o check).qualifies b s family →
@@ -108,7 +108,7 @@ public theorem mem_validate_iff (a : Attempt) (receipts : List (Path × Receipt)
     exact ⟨r, chosen, ⟨(p.accepts_iff ..).mpr ((qualifies_iff ..).mpr ⟨yes, cited⟩),
       fun b s fam acc => let ⟨ok, seen⟩ := (qualifies_iff ..).mp ((p.accepts_iff ..).mp acc); best b s fam ok seen⟩, rfl⟩
 /-- Characterize standing demand against the original release semantics and independent journal. -/
-public theorem outstanding_iff (accepted : List Request) (permits : Request → String × String → Bool) (q : Request) :
+private theorem outstanding_iff (accepted : List Request) (permits : Request → String × String → Bool) (q : Request) :
     q ∈ (snapshot m o (confirmed o check cut read) accepted).outstanding permits ↔
     q ∈ accepted ∧ ¬ ∃ a r chosen, (Joint.constrained m o check).qualifies a r chosen ∧
       Cited o cut read a (Joint.rows m o chosen) ∧ permits q (r.source.id, r.source.effectiveInputs) = true := by
@@ -291,7 +291,7 @@ public theorem received (ok : validate m o check cut read revision input = some 
   change Receipt.mk (family n).key (family n).job (family n).artifact ∈ input.receipts
   rw [← eq]; exact (contains_iff ..).mp (all r mem)
 
-public theorem lookup_member {α β : Type} [BEq α] [LawfulBEq α] {xs : List (α × β)}
+private theorem lookup_member {α β : Type} [BEq α] [LawfulBEq α] {xs : List (α × β)}
     {key : α} {value : β} (unique : (xs.map Prod.fst).Nodup) (member : (key, value) ∈ xs) :
     xs.lookup key = some value := by
   induction xs with
@@ -306,7 +306,7 @@ public def Usable (d : Destination) (rows : List (Path × Receipt)) : Prop :=
   AddressedClosure.usable (fun x => {y | y ∈ (d.objects.lookup x).getD []}) some
     {x | x ∈ d.objects.map Prod.fst} {artifact | ∃ row ∈ rows, row.2.artifact = artifact}
 
-public theorem at_receiver {m : Manifest} {o : Observations} {check : Joint.Check}
+private theorem at_receiver {m : Manifest} {o : Observations} {check : Joint.Check}
     {cut revision : String × Nat} {input : Assembly} {lookup : Read}
     {entries : List (Attempt × List (Path × Receipt))} {a : Attempt} {rows : List (Path × Receipt)}
     (ok : validate m o check cut lookup revision input = some entries) (selected : (a, rows) ∈ entries) :
@@ -413,7 +413,7 @@ public def project : Option Seal :=
   else none
 /-- A projected seal matches the manifest and independent preview, retaining
 every position of the successful cursor, including unselected reports. -/
-public theorem project_checked {s : Seal} (ok : project m p inspect direct success cursor = some s) :
+private theorem project_checked {s : Seal} (ok : project m p inspect direct success cursor = some s) :
     cursor.outcome = some success ∧
     (cursor.attempt.invocation.toNat, cursor.attempt.number.toNat) = p.attempt.2 ∧
     (m.candidates.lookup p.attempt).map Prod.fst = some p.source ∧

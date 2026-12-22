@@ -285,7 +285,7 @@ public theorem audit_iff :
 
 /-- Summing the audited bills of a complete roster gives the independent
 outer counter change. No entitlement rule is needed for this aggregate. -/
-public theorem audit_total (ok : h.audit start steps src bounds spans = some state)
+private theorem audit_total (ok : h.audit start steps src bounds spans = some state)
     (roster : Finset Owner) (listed : ∀ k ∈ h.live state.1, h.owner state.1.revision k ∈ roster) :
     (∑ o ∈ roster, state.2 o) = bounds.hi - bounds.lo := by
   obtain ⟨run, _, checked, _, total⟩ := h.audit_iff.mp ok
@@ -296,7 +296,7 @@ public theorem audit_total (ok : h.audit start steps src bounds spans = some sta
 
 /-- An independent owner assignment to individual CPU microseconds fixes
 every audited bill if it agrees on each charged segment. -/
-public theorem audit_owner (ok : h.audit start steps src bounds spans = some state)
+private theorem audit_owner (ok : h.audit start steps src bounds spans = some state)
     (owner : Nat → Owner)
     (assigned : ∀ k ∈ h.live state.1, ∀ a ∈ (spans k).units,
       owner a = h.owner state.1.revision k) (o : Owner) :

@@ -25,7 +25,7 @@ namespace Hydra.Evaluator.ManagedIets
 
 /-- With the provider fixed by the receipt, equal command arguments recover
 the original configured options and input, including their order. -/
-public theorem Provider.argv_injective {provider : Provider} {a b : Array String} {x y : String}
+private theorem Provider.argv_injective {provider : Provider} {a b : Array String} {x y : String}
     (same : provider.argv a x = provider.argv b y) : a = b ∧ x = y := by
   unfold argv at same; have len := congrArg Array.size same; simp only [Array.size_append] at len
   obtain ⟨eq, source⟩ := Array.append_inj same (by simpa only [Array.size_append] using Nat.add_right_cancel len)
@@ -35,7 +35,7 @@ namespace Telemetry
 
 open Lean Hydra.Usage
 
-public theorem checked_binding {target : PhaseTelemetry.Target} {wire envelope recording readings}
+private theorem checked_binding {target : PhaseTelemetry.Target} {wire envelope recording readings}
     (ok : checked target wire envelope = some (recording, readings)) :
     readMarker target.execution wire = some (target.incarnation, target.startedUsec) ∧
     (envelope.getObjValAs? String "unit").toOption = some (commandUnit target.execution.id) ∧
@@ -525,7 +525,7 @@ private theorem beginAttempt_of_reply {src : ByteArray} {y : World} {prior : Lis
 answers from any nonempty prefix, the owner stops at acknowledgement and
 cleanup. The first source determines the response even if this owner was
 submitted before the winning transaction. -/
-public theorem Authority.after_binding
+private theorem Authority.after_binding
     (fileRead : c.Supplied id file wire attempt profile exe op s) (done : execute file s = .ok (got, result) t) :
     got = attempt ∧ ∃ w x h y,
       IO.FS.removeFile ⟨file⟩ w = .ok () x ∧ SQLiteJournal.openProtected c.sqlite c.database id x = .ok h y ∧

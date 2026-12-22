@@ -254,7 +254,7 @@ public def Submission.source (q : Submission) := Profiles.journalBinding q.bindi
 
 /-- A checked legacy admission requires a nonempty precondition and a valid token
 even before attributing the reply to a server invocation. -/
-public theorem accepted_input {q : Submission} {endpoint : Endpoint} {s t : World} {answer : Admission}
+private theorem accepted_input {q : Submission} {endpoint : Endpoint} {s t : World} {answer : Admission}
     (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok (.ok answer) t) :
     q.binding.isEmpty = false ∧ Profiles.validOperation q.operation := by
   unfold startAttributedOn at run
@@ -412,7 +412,7 @@ public theorem submission_codec {result}
 
 /-- Every nonlocal response or transport failure passed the client validation shared with
 Prelaunch, including the token width and the profile key in the binding. -/
-public theorem submitted_input {answer}
+private theorem submitted_input {answer}
     (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok answer t)
     (sent : ∀ message, answer ≠ .error (.invalidRequest message)) :
     (identity q).validate = .ok () ∧ Profiles.validOperation q.operation := by
@@ -428,7 +428,7 @@ public theorem submitted_input {answer}
 
 /-- A checked qualified admission passed the client validation shared with
 Prelaunch, including the token width and the profile key in the binding. -/
-public theorem accepted_input
+private theorem accepted_input
     (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t) :
     (identity q).validate = .ok () ∧ Profiles.validOperation q.operation :=
   submitted_input run (by intro _ h; cases h)

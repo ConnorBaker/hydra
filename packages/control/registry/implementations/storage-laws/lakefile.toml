@@ -9,10 +9,6 @@ name = "hydra-lib-foundation-proof"
 path = "../../../../foundation/proof"
 
 [[require]]
-name = "hydra-lib-queue-laws"
-path = "../../../queue/laws"
-
-[[require]]
 name = "hydra-lib-registry-laws"
 path = "../../laws"
 
@@ -21,20 +17,12 @@ name = "hydra-lib-registry-postgres"
 path = "../storage-postgres"
 
 [[require]]
-name = "hydra-lib-registry-sqlite"
-path = "../storage-sqlite"
-
-[[require]]
 name = "hydra-lib-registry-storage"
 path = "../storage-common"
 
 [[require]]
 name = "hydra-lib-semantics"
 path = "../../../../foundation/semantics"
-
-[[require]]
-name = "hydra-lib-sql-sqlite"
-path = "../../../../substrates/sql/implementations/sqlite"
 
 [[lean_lib]]
 globs = [ "HydraRegistryStorageLaws.+" ]

@@ -807,9 +807,10 @@ public theorem EIO.discard_ok_iff {ε α : Type} {x : EIO ε α} {s t : World} :
     change (Function.const α PUnit.unit <$> x) s = .ok () t
     rw [map_eq_pure_bind, EIO.bind_of_ok _ hx, EIO.pure_eq]⟩
 
-private theorem EIO.tryFinally_wp {ε α β : Type} (x : EIO ε α) (cleanup : EIO ε β)
+@[spec]
+public theorem Spec.tryFinally_EIO {ε α β : Type} (x : EIO ε α) (cleanup : EIO ε β)
     (post : α → World → Prop) (eposts : ε → World → Prop) :
-    Triple (tryFinally x cleanup)
+    Triple (_root_.tryFinally x cleanup)
       (wp x (fun a s' => wp cleanup (fun _ s'' => post a s'') eposts s')
         (fun e s' => wp cleanup (fun _ s'' => eposts e s'') eposts s'))
       post eposts :=
@@ -821,7 +822,7 @@ private theorem EIO.tryFinally_wp {ε α β : Type} (x : EIO ε α) (cleanup : E
 public theorem EIO.tryFinally_ok {ε α : Type} {x : EIO ε α} {cleanup : EIO ε Unit}
     {a : α} {s t : World} (h : tryFinally x cleanup s = .ok a t) :
     ∃ u, x s = .ok a u ∧ cleanup u = .ok () t := by
-  have hwp := (EIO.tryFinally_wp x cleanup
+  have hwp := (Spec.tryFinally_EIO x cleanup
     (fun r v => r = a → v = t → ∃ u, x s = .ok a u ∧ cleanup u = .ok () t)
     (fun _ _ => True)).le_wp s ?_
   · rw [EIO.wp_apply_eq, h] at hwp; exact hwp rfl rfl
@@ -840,7 +841,7 @@ public theorem EIO.tryFinally_ok_of {ε α β : Type} {x : EIO ε α} {cleanup :
     tryFinally x cleanup s = .ok a t := by
   refine Triple.ok_of (Triple.intro fun w hw => ?_)
   cases hw
-  refine (EIO.tryFinally_wp x cleanup (fun r v => r = a ∧ v = t) (fun _ _ => False)).le_wp s ?_
+  refine (Spec.tryFinally_EIO x cleanup (fun r v => r = a ∧ v = t) (fun _ _ => False)).le_wp s ?_
   rw [EIO.wp_apply_eq, hx]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
 
 /-- Construct a failing `tryFinally` in `EIO` when the main action fails and cleanup succeeds. -/
@@ -849,7 +850,7 @@ public theorem EIO.tryFinally_error_of {ε α β : Type} {x : EIO ε α} {cleanu
     tryFinally x cleanup s = .error e t := by
   refine Triple.error_of (Triple.intro fun w hw => ?_)
   cases hw
-  refine (EIO.tryFinally_wp x cleanup (fun _ _ => False) (fun err v => err = e ∧ v = t)).le_wp s ?_
+  refine (Spec.tryFinally_EIO x cleanup (fun _ _ => False) (fun err v => err = e ∧ v = t)).le_wp s ?_
   rw [EIO.wp_apply_eq, hx]; dsimp only; rw [EIO.wp_apply_eq, hc]; exact ⟨rfl, rfl⟩
 
 /-- Unfold `IO.ofExcept`. -/
@@ -1372,5 +1373,135 @@ public theorem Array.mapM_EIO_ok {ε α β : Type} {f : α → EIO ε β} {xs : 
     rw [← Array.toList_mapM, ← bind_pure_comp]
     exact EIO.bind_ok_iff.mpr ⟨ys, t, run, EIO.pure_eq _ _⟩
   exact List.mapM_EIO_ok R step mapped
+
+/-- WP spec for lifting an `Except` value into `ExceptT ε (EIO ε')`. -/
+@[spec]
+public theorem Spec.ofExcept_ExceptT {ε ε' α : Type} (e : Except ε α)
+    (post : α → World → Prop)
+    (eposts : (ε → World → Prop) × (ε' → World → Prop)) :
+    Triple (MonadExcept.ofExcept e : ExceptT ε (EIO ε') α)
+      (fun s => (∀ a, e = .ok a → post a s) ∧ (∀ err, e = .error err → eposts.1 err s))
+      post eposts := by
+  refine Triple.intro fun s ⟨hok, herr⟩ => (Spec.call_ExceptT _ post eposts).le_wp s ?_
+  cases e with
+  | ok a =>
+    exact ⟨fun _ _ h => by
+      change (pure (Except.ok a) : EIO ε' (Except ε α)) s = _ at h
+      simp only [EIO.pure_ok_iff, Except.ok.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact hok a rfl,
+    fun _ _ h => by
+      change (pure (Except.ok a) : EIO ε' (Except ε α)) s = _ at h
+      simp [EIO.pure_ok_iff] at h,
+    fun _ _ h => (EIO.pure_error_absurd h).elim⟩
+  | error err =>
+    exact ⟨fun _ _ h => by
+      change (pure (Except.error err) : EIO ε' (Except ε α)) s = _ at h
+      simp [EIO.pure_ok_iff] at h,
+    fun _ _ h => by
+      change (pure (Except.error err) : EIO ε' (Except ε α)) s = _ at h
+      simp only [EIO.pure_ok_iff, Except.error.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact herr err rfl,
+    fun _ _ h => (EIO.pure_error_absurd h).elim⟩
+
+/-- Backward outcome inversion for an `ExceptT` action returning `.ok a t`
+for any `Except` outcome `a`. -/
+public theorem Triple.of_ExceptT_run {ε ε' α : Type} {x : ExceptT ε (EIO ε') α}
+    {a : Except ε α} {s t : World} {P : Prop}
+    (h : x.run s = .ok a t)
+    (ht : Triple x (fun u => u = s)
+      (fun r u => .ok r = a → u = t → P)
+      (fun err u => .error err = a → u = t → P, fun _ _ => True)) :
+    P := by
+  have hwp := (Spec.run_ExceptT x _ _).le_wp s (ht.le_wp s rfl)
+  rw [EIO.wp_apply_eq, h] at hwp
+  cases a <;> exact hwp rfl rfl
+
+/-- Stateful invariant induction for `List.mapM` over `EIO`. -/
+public theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
+    {s t : World} (Inv : List α → List β → World → Prop)
+    (hstep : ∀ pref cur suff acc u y v,
+      xs = pref ++ cur :: suff →
+      Inv pref acc u →
+      f cur u = .ok y v →
+      Inv (pref ++ [cur]) (acc ++ [y]) v)
+    (hinit : Inv [] [] s)
+    (run : xs.mapM f s = .ok ys t) :
+    Inv xs ys t := by
+  have hloop : ∀ suff pref acc u,
+      xs = pref ++ suff →
+      Inv pref acc u →
+      List.mapM.loop f suff acc.reverse u = .ok ys t →
+      Inv xs ys t := by
+    intro suff
+    induction suff with
+    | nil =>
+      intro pref acc u hxs hinv hrun
+      rw [List.append_nil] at hxs
+      rw [hxs]
+      rw [List.mapM.loop, List.reverse_reverse] at hrun
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok hrun
+      exact hinv
+    | cons cur rest ih =>
+      intro pref acc u hxs hinv hrun
+      rw [List.mapM.loop] at hrun
+      obtain ⟨y, v, hf, htail⟩ := EIO.bind_ok hrun
+      have hinv' := hstep pref cur rest acc u y v hxs hinv hf
+      have hxs' : xs = (pref ++ [cur]) ++ rest := by simpa [List.append_assoc] using hxs
+      have hrev : y :: acc.reverse = (acc ++ [y]).reverse := by simp
+      rw [hrev] at htail
+      exact ih (pref ++ [cur]) (acc ++ [y]) v hxs' hinv' htail
+  simpa [List.mapM] using hloop xs [] [] s rfl hinit run
+
+/-- Stateful invariant induction for `Array.mapM` over `EIO`. -/
+public theorem Array.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : Array α} {ys : Array β}
+    {s t : World} (Inv : List α → List β → World → Prop)
+    (hstep : ∀ pref cur suff acc u y v,
+      xs.toList = pref ++ cur :: suff →
+      Inv pref acc u →
+      f cur u = .ok y v →
+      Inv (pref ++ [cur]) (acc ++ [y]) v)
+    (hinit : Inv [] [] s)
+    (run : xs.mapM f s = .ok ys t) :
+    Inv xs.toList ys.toList t := by
+  have mapped : xs.toList.mapM f s = .ok ys.toList t := by
+    rw [← Array.toList_mapM, ← bind_pure_comp]
+    exact EIO.bind_ok_iff.mpr ⟨ys, t, run, EIO.pure_eq _ _⟩
+  exact List.mapM_EIO_inv Inv hstep hinit mapped
+
+/-- Stateful invariant induction for `List.foldlM` over `EIO`. -/
+public theorem foldlM_EIO_inv {ε α β : Type} {f : β → α → EIO ε β} {xs : List α}
+    {init out : β} {s t : World} (Inv : List α → β → World → Prop)
+    (hstep : ∀ pref cur suff acc u acc' v,
+      xs = pref ++ cur :: suff →
+      Inv pref acc u →
+      f acc cur u = .ok acc' v →
+      Inv (pref ++ [cur]) acc' v)
+    (hinit : Inv [] init s)
+    (run : xs.foldlM f init s = .ok out t) :
+    Inv xs out t := by
+  have hloop : ∀ suff pref acc u,
+      xs = pref ++ suff →
+      Inv pref acc u →
+      suff.foldlM f acc u = .ok out t →
+      Inv xs out t := by
+    intro suff
+    induction suff with
+    | nil =>
+      intro pref acc u hxs hinv hrun
+      rw [List.append_nil] at hxs
+      rw [hxs]
+      simp only [List.foldlM_nil] at hrun
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok hrun
+      exact hinv
+    | cons cur rest ih =>
+      intro pref acc u hxs hinv hrun
+      rw [List.foldlM_cons] at hrun
+      obtain ⟨acc', v, hf, htail⟩ := EIO.bind_ok hrun
+      have hinv' := hstep pref cur rest acc u acc' v hxs hinv hf
+      have hxs' : xs = (pref ++ [cur]) ++ rest := by simpa [List.append_assoc] using hxs
+      exact ih (pref ++ [cur]) acc' v hxs' hinv' htail
+  exact hloop xs [] init s rfl hinit run
 
 end Hydra.WP

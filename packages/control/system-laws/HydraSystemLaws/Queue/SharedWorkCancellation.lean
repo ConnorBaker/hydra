@@ -74,27 +74,6 @@ end LedgerChecks
 section AdmissionAndRetirement
 
 open Hydra.CausalAdmission in
-/-- When an authenticated subscriber withdraws while a sibling remains live,
-the pending launch, original grant call, and competing holds all survive, and
-retrying admission against the granted scope replays the exact recorded receipt
-without creating duplicate work. -/
-public theorem sibling_survival_replays_grant
-    {P O R : Type} [DecidableEq P] [DecidableEq O] [Fintype R]
-    {group : Ledger P O Nat Nat (ReservedGrant.Placement Attempt Work Work)}
-    {receipts : List (Key × O)} {s : Scope R} {c : Candidate}
-    (bound : group.execution = c.call)
-    (a : Subscriber P O) (member : a ∈ group.members)
-    (b : Key × O) (other : b.1 ≠ a.key) (live : b ∈ group.reasons receipts)
-    (ready : Ready s c) :
-    let remaining := group.withdraw a.key a.owner
-    let granted := (submit s c).2
-    b ∈ remaining.reasons receipts ∧
-      remaining.check receipts true = (some c.call, .pending) ∧
-      remaining.compareGrant receipts s c = some (.grant (.recorded (.granted 0)), granted) ∧
-      granted.reservation.held = insert (c.key, 0) s.reservation.held ∧
-      remaining.compareGrant receipts granted c = some (.grant (.recorded (.granted 0)), granted) :=
-  survivor receipts group bound a member b other live ready
-
 /-- Safe retirement across recovery holds under every subset of surviving
 active subscribers and every batch of receipts iff the recovered live reasons
 cover every original live reason, preserving unpaid receipt-absence matching

@@ -78,7 +78,7 @@ private theorem deliver_ok {status : WriteResult} (deposit : inbox.record row s 
 /-- An acknowledgement result requires the exact sender binding, recipient
 admission or replay, a confirming read there, and submission of this row
 as evidence to the sender. The sender's reply can be a refusal. -/
-public theorem attempt_iff :
+private theorem attempt_iff :
     attempt sender (receiver inbox) row s = .ok (.acknowledgement reply) t ↔
       ∃ a b c status downstream,
         sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a ∧

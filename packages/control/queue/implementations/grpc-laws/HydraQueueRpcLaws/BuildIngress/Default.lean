@@ -54,7 +54,7 @@ open Std.Async in
 
 open Std.Async in
 /-- The owned caller appends a single challenge to the Hydra headers. -/
-public theorem tagged_start (conn : H2.ClientConn) (method auth : String) (input token : ByteArray) :
+private theorem tagged_start (conn : H2.ClientConn) (method auth : String) (input token : ByteArray) :
     startUnary conn "hydra.adhoc.v1.BuildIngress" method auth input
         #[Correlation.field token] = (do
       let body ← liftM (Grpc.Message.encodeIO input .identity)
@@ -123,7 +123,7 @@ public theorem submit_default {build : Build} {result : Result} (authority : Str
 
 /-- On this paired response, gzip preserves the typed Observe answer under
 the explicit codec round trip and the local provider's representation conditions. -/
-public theorem observe_default {expected : Option Hydra.Completion.Key} {result : Observation} (authority : String) (stream : UInt32) (frame : Framed data input s a)
+private theorem observe_default {expected : Option Hydra.Completion.Key} {result : Observation} (authority : String) (stream : UInt32) (frame : Framed data input s a)
     (parsed : decodeRequest query input = .ok (id, expected)) (called : Invoked scope service.observe id expected result a b)
     (supported : Observe.Representable result) (raw : observation (echo input) result b = .ok payload b)
     (encoded : Grpc.Compression.compressIO .gzip payload b = .ok body c) (fits : body.size < 2^32)

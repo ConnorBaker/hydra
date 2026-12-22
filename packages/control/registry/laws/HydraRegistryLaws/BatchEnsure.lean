@@ -59,14 +59,4 @@ public theorem ensureBatch_append {Origin Payload : Type} [DecidableEq Origin] [
     cases x
     simp [ensureBatch, ih]
 
-/-- `ensureBatch` returns exactly one result per input intent. -/
-public theorem ensureBatch_length {Origin Payload : Type} [DecidableEq Origin] [DecidableEq Payload]
-    (st : AllocState Origin Payload) (items : List (Origin × Payload)) :
-    (ensureBatch st items).1.length = items.length := by
-  induction items generalizing st with
-  | nil => rfl
-  | cons x xs ih =>
-    cases x
-    simp [ensureBatch, ih]
-
 end Hydra.Realization.Registration.Batch

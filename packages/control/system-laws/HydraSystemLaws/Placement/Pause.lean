@@ -139,7 +139,7 @@ public def Responsive (requests suspended : Set Nat) (lag : Nat) : Prop :=
 /-- Once the bounded opportunity ends and the response lag passes, an
 occurrence has resumed eligibility or ceased to be live. Neither outcome
 proves that every other occurrence and launch permission has drained. -/
-public theorem suspension_bound {opened budget lag : Nat} {clear : Option Nat}
+private theorem suspension_bound {opened budget lag : Nat} {clear : Option Nat}
     {requests suspended : Set Nat} (single : requests ⊆ requested opened budget clear)
     (response : Responsive requests suspended lag) :
     suspended ⊆ Set.Ico opened (min (opened + budget) (clear.getD (opened + budget)) + lag) := by
@@ -151,7 +151,7 @@ public theorem suspension_bound {opened budget lag : Nat} {clear : Option Nat}
 /-- After the cutoff, the bound occurrence is either absent from the live
 inventory or free from this suspension and still held. Absence alone does
 not establish quiescence of the whole attempt. -/
-public theorem resume_or_abandon {Attempt Occurrence : Type}
+private theorem resume_or_abandon {Attempt Occurrence : Type}
     {binding : Binding Attempt Occurrence} {required : Set Occurrence}
     {closed : Quiescence Attempt Occurrence → Prop}
     {after : State Attempt Occurrence} {labels}
@@ -175,7 +175,7 @@ public theorem resume_or_abandon {Attempt Occurrence : Type}
 /-- With an aligned count of suspended ticks, the single opportunity and
 the provider's response lag bound how much elapsed time can be excluded.
 The provider has to establish that count, independently of requested time. -/
-public theorem eligible_bound {profile : RetainedProfile} {first last : Reading}
+private theorem eligible_bound {profile : RetainedProfile} {first last : Reading}
     {completed : Reading → Option Nat} {paused eligible : Nat}
     (split : durations profile first last completed = some (paused, eligible))
     {opened budget lag : Nat} {clear : Option Nat} {requests suspended : Set Nat}

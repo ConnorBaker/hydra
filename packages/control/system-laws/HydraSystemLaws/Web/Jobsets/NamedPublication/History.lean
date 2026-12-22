@@ -100,7 +100,7 @@ variable {build : Build} {pub : Publication}
 /-- The page keeps every worker row in order. A change to a row requires
 its own successful callback between two checks against the page deadline.
 The checks constrain that callback only, even if other rows also change. -/
-public theorem enrich_rows {budget : Nat} {pending : Array Pending} {original builds : Array Build}
+private theorem enrich_rows {budget : Nat} {pending : Array Pending} {original builds : Array Build}
     (run : enrich budget pending original s = ⟨builds, t⟩) :
     builds.size = original.size ∧
     ∀ (i : Nat) row, builds[i]? = some row →
@@ -309,7 +309,7 @@ variable {s t : World} {cfg : NamedQueue.Config} {registry : Port} {raw : Raw}
 
 /-- A successful enrollment lookup cannot silently substitute a later
 invocation, even if its producer binding and request are identical. -/
-public theorem registered_enrollment {roster : Array GrantOffer} {u : World}
+private theorem registered_enrollment {roster : Array GrantOffer} {u : World}
     (hit : registry.lookup (scopeBytes run.scope) run.triggerId.toUTF8 s = .ok (some raw) u)
     (read : NamedQueue.registeredOffers registry cfg run s = .ok roster t) :
     raw.attempt = run.attempt ∧ NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧ t = u := by

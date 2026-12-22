@@ -485,7 +485,7 @@ public theorem successful_of_steps (reachable : Relation.ReflTransGen Step empty
 omit [DecidableEq O] [DecidableEq C] [DecidableEq D] in
 /-- A dispatch can answer a successful read only for its own winning
 assignment. This excludes all pending or negative outcomes. -/
-public theorem successful_authority {d : Dispatch O C D}
+private theorem successful_authority {d : Dispatch O C D}
     (chosen : s.successfulDispatch key = some d) :
     s.authority key = .terminal d.assignment .succeeded := by
   unfold successfulDispatch at chosen
@@ -554,7 +554,7 @@ public theorem resolve_success_iff {d : Dispatch O C D}
 
 /-- Once selected, the dispatch used by every later observation stays
 fixed. Only the optional evidence available for this grant can vary. -/
-public theorem observation_after {d : Dispatch O C D}
+private theorem observation_after {d : Dispatch O C D}
     (reachable : Relation.ReflTransGen Step empty s) (steps : Relation.ReflTransGen Step s t)
     (chosen : s.successfulDispatch key = some d)
     (read : Key → Dispatch O C D → Option α) : t.observation key read = read key d := by

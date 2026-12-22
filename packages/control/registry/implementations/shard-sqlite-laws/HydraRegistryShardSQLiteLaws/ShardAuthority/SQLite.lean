@@ -51,7 +51,7 @@ private theorem address_ne_of_receiptKey {r other : Ledger.Report} {a₁ a₂ : 
 check the submitting assignment at each position. A replacement may
 return the first producer's citation. Order completeness, command policy
 and the authenticity of the worker identities remain provider obligations. -/
-public theorem static_history {parent : Parent} {scopes : Array Obligation} {view : Checkpoint}
+private theorem static_history {parent : Parent} {scopes : Array Obligation} {view : Checkpoint}
     (heard : readStaticCheckpoint exe db parent scopes s = .ok view t) :
     view.frontier.parent = parent ∧ view.frontier.peers.toList.Perm scopes.toList ∧
     (∀ before op cmd reply after,
@@ -79,7 +79,7 @@ public theorem static_history {parent : Parent} {scopes : Array Obligation} {vie
 
 /-- The retained initial peers and the request present the same starting
 frontier even if the caller enumerated the peers in a different order. -/
-public theorem static_frontier {view : Checkpoint} {parent : Parent} {scopes : Array Obligation}
+private theorem static_frontier {view : Checkpoint} {parent : Parent} {scopes : Array Obligation}
     (heard : readStaticCheckpoint exe db parent scopes s = .ok view t) :
     (scopes.toList.map Ledger.Obligation.id).Nodup ∧ peerFrontier view.frontier.peers = peerFrontier scopes := by
   cases normalized : initialPartition scopes with
@@ -214,7 +214,7 @@ variable {authority : Ledger.Registry} {items : Array Materialized} {s t u : Wor
 
 /-- Follow both traversals in the controller, including unrelated reports
 and selections before and after the requested one. -/
-public theorem reconcile_selected {rows : Array Ledger.Report}
+private theorem reconcile_selected {rows : Array Ledger.Report}
     (parent : canonical.parent.id = parentId attempt) (decoded : Report.job canonical = .ok job)
     (required : selection ∈ select canonical.name job) (read : authority.reports (parentId attempt) s = .ok (some rows) u)
     (included : canonical ∈ rows) (done : reconcile authority registry select attempt s = .ok (some items) t) :

@@ -221,7 +221,7 @@ public theorem Shared.unique_start (history : Shared workers o events)
 /-- A pending cache cannot report the other worker's task as its own.
 After consumption, even an entirely unobserved one, a returned Start
 on that stale entry must say unavailable. -/
-public theorem Shared.stale_pending {n : Nat} (history : Shared workers o events)
+private theorem Shared.stale_pending {n : Nat} (history : Shared workers o events)
     (used : consumed (history.permission n)) (later : n ≤ history.position i)
     (ran : (events i).Ran (workers i) o) {reply : StartResult}
     (pending : (events i).action = .start .pending reply) : reply = .unavailable := by

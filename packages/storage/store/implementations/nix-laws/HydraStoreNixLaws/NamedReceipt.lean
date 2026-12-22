@@ -121,7 +121,7 @@ public theorem receive_returns {origin : Nix.Client}
   exact corresponds (checked_ok h)
 
 /-- Observation also returns exactly the independently selected reference. -/
-public theorem observe_returns {reference : String}
+private theorem observe_returns {reference : String}
     (h : observe claim registry reference s = .ok result t) :
     Corresponds (request claim registry (some reference.toUTF8)) (answer result) ∧
       result.retained.handle.reference = reference.toUTF8 := by

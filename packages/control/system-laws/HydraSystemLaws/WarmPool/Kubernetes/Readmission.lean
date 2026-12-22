@@ -40,7 +40,7 @@ variable {sqlite database : System.FilePath} {lineage : LedgerLineage} {scope : 
 
 /-- Read back the issuing epoch from the installed adapter, without
 assuming that an arbitrary successful ledger callback checked ownership. -/
-public theorem guarded_reopen {who : UInt64} {uid : WorkerInstance}
+private theorem guarded_reopen {who : UInt64} {uid : WorkerInstance}
     (installed : SQLite.openLedger sqlite database lineage scope roster start = .ok ledger opened)
     (openedGate : ledger.reopen who uid call = .ok () done) :
     ∃ prior, GuardedReopen sqlite database lineage scope roster who uid start opened call done prior := by

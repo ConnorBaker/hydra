@@ -41,7 +41,7 @@ public def Joined (session : Session) (h : DispatchHandle) (terminal : Terminal)
     Recorded session.directory (binding h) (toJson terminal).compress c d ∧
     terminal.owner = subject session.origin session.directory.name h ∧
     readReference (subject session.origin session.directory.name h) terminal.reference = some terminal.rows
-public theorem retained_joined (ok : session.retained h s = .ok (some terminal) t) :
+private theorem retained_joined (ok : session.retained h s = .ok (some terminal) t) :
     Joined session h terminal := by
   unfold Session.retained recover at ok; simp only [OptionT.mk, OptionT.run] at ok
   apply Triple.of_OptionT_some ok; vcgen; repeat cases ‹Unit›

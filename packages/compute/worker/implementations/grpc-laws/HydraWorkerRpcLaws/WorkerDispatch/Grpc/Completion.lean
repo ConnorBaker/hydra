@@ -129,7 +129,7 @@ public theorem checked_reply {reply : Reply} (ok : checkedReply q reply scope = 
     encodeReply q reply scope = .ok body ∧ Accepts scope reply q body := Client.checked_reply ok
 
 /-- Interpret any checked, OK server emission under a nonempty scope. -/
-public theorem emitted_interpreted {reply : Reply} (nonempty : scope.isEmpty = false)
+private theorem emitted_interpreted {reply : Reply} (nonempty : scope.isEmpty = false)
     (codec : Refusal.RoundTrip q scope) (ran : l.runIn mode (encodeRequest q scope) s = .ok (body, status) t)
     (ok : status.code = .ok) (checked : Accepts scope reply q body) :
     ∃ u, Permitted l scope q.handle s u ∧
@@ -289,7 +289,7 @@ public def terminalReply (h : DispatchHandle) (e : Evidence) (bytes : ByteArray)
 /-- At a successful terminal read, the interpreter finishes at the read's
 state. None of the fresh observation, capture or proposal runs, even when
 the final reply is a conflict or the receipt is unrecognised. -/
-public theorem interpreted_terminal {u v : World} {bytes : ByteArray} {reply : Reply}
+private theorem interpreted_terminal {u v : World} {bytes : ByteArray} {reply : Reply}
     (read : l.read h.key u = .ok (.terminal (.succeeded bytes)) v) :
     Agent.Grpc.InterpretedCommand l.worker l.read l.nix h (.complete e) reply u t mode ↔
       reply = .completion (terminalReply h e bytes mode) ∧ t = v := by
@@ -303,7 +303,7 @@ public theorem interpreted_terminal {u v : World} {bytes : ByteArray} {reply : R
 
 /-- Historical replay identifies a valid receipt for this exact handle
 and the same submitted evidence, in both directions. -/
-public theorem terminal_replay_iff {bytes : ByteArray} :
+private theorem terminal_replay_iff {bytes : ByteArray} :
     terminalReply h e bytes mode = .decided .alreadyCommitted ↔
       ∃ receipt, NativeResult.read h bytes mode = some receipt ∧ receipt.result.evidence = e := by
   unfold terminalReply; cases NativeResult.read h bytes mode with
@@ -405,7 +405,7 @@ public theorem Paired.recovered_retry {store : Authority} {g : Grant}
   rw [laterLookup] at obs; obtain ⟨_, _, handle⟩ := (recover_iff ..).mp recovered; exact (recover_iff ..).mpr ⟨_, obs, by rw [handle]⟩
 
 /-- Witness the four-step caller trace across a transport cut and retry. -/
-public theorem caller_retry_witness {Request Reply : Type _} {q : Request}
+private theorem caller_retry_witness {Request Reply : Type _} {q : Request}
     {accepts : Reply → Prop} {reply : Reply} (h : accepts reply) :
     (Hydra.Protocol.AuthorityCall.caller q accepts).MTr .ready [.call q, .cut q, .call q, .response q reply] (.answered reply) :=
   .stepL ⟨.request, rfl⟩ (.stepL ⟨.transportCut, rfl⟩ (.stepL ⟨.retry, rfl⟩ (.stepL ⟨.response reply h, rfl⟩ .refl)))

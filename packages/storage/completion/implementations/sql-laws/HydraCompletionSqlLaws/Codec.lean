@@ -52,7 +52,7 @@ private theorem read_receipt {encoded : String} {receipt : Receipt}
 /-- Both route adapters pass the transaction result to this decoder. The
 provider supplies the completed tag and an exact decoding of the retained
 receipt. The decoder still checks the full request and promotion evidence. -/
-public theorem begin_completed {answer encoded : String} {p : VerifiedPromotion}
+private theorem begin_completed {answer encoded : String} {p : VerifiedPromotion}
     (tag : answer.splitOn ":" = ["completed", encoded])
     (value : DecodesReceipt encoded p.receipt) :
     begin p.receipt.request answer = pure (.completed p.receipt) := by

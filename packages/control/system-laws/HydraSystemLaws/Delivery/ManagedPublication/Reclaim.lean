@@ -203,7 +203,7 @@ variable {Op Claimant Descriptor Ref : Type}
 
 /-- Returning ready from reclaim acknowledges both retirement and
 the release of precisely its owner and reference, in that order. -/
-public theorem reclaim_ready_iff :
+private theorem reclaim_ready_iff :
     reclaim authority backend ref s = .ok (.ready owner) t ↔
       ∃ u, authority.retire ref s = .ok (.ready owner) u ∧
         backend.release owner ref u = .ok () t := by
@@ -236,7 +236,7 @@ private theorem ReadyCalls.member (calls : ReadyCalls owner ref others s t) (mem
 /-- At one immutable reference, hold names reflect drain at every pair of
 admission and end cuts precisely when they distinguish the roster's uses.
 The roster includes uncertain uses that may end before acquisition. -/
-public theorem drain_iff_injOn {Use : Type*} (name : Use → HoldId) (roster : Set Use) :
+private theorem drain_iff_injOn {Use : Type*} (name : Use → HoldId) (roster : Set Use) :
     (∀ admitted ⊆ roster, ∀ ended ⊆ roster,
       name '' admitted \ name '' ended = ∅ ↔ admitted ⊆ ended) ↔ Set.InjOn name roster := by
   simp only [Set.sdiff_eq_empty]
@@ -270,7 +270,7 @@ variable {Claimant Descriptor : Type} {release : Store.Retention.ReleaseAuthorit
     {namespaceId : UInt64} {reference : ByteArray} {owner : Owner UInt64} {s t : World}
 
 /-- Validation accepts exactly the canonical handles for this dispatch. -/
-public theorem checkOwner_iff {handle : Store.Retention.Handle} :
+private theorem checkOwner_iff {handle : Store.Retention.Handle} :
     (∃ checked, checkOwner namespaceId owner reference = .ok checked ∧ checked.val = handle) ↔
       Store.Retention.Handle.decodeReference reference = .ok handle ∧ handle.reference = reference ∧
       handle.key = RetainedPublication.nixKey namespaceId owner.key owner.operation := by
@@ -296,7 +296,7 @@ private theorem nix_release_iff :
 /-- The managed Nix call acknowledges reclamation exactly when retirement
 identified this dispatch and the release authority acknowledged this
 decoded handle under its expected key. This is not a collection receipt. -/
-public theorem nix_reclaim_iff {authority : Authority UInt64 Claimant Descriptor ByteArray} :
+private theorem nix_reclaim_iff {authority : Authority UInt64 Claimant Descriptor ByteArray} :
     reclaim authority (nixReleaser release namespaceId) reference s = .ok (.ready owner) t ↔
       ∃ u handle, authority.retire reference s = .ok (.ready owner) u ∧
         Store.Retention.Handle.decodeReference reference = .ok handle ∧ handle.reference = reference ∧
@@ -312,7 +312,7 @@ under a different namespace used a distinct canonical reference and
 recorded release under a different registry key. The filesystem must
 preserve distinct names. This does not coordinate independent histories
 which reuse the same namespace. -/
-public theorem nix_reclaim_distinct_namespace
+private theorem nix_reclaim_distinct_namespace
     {authority : Authority UInt64 Claimant Descriptor ByteArray} {other : UInt64} {pin : ByteArray}
     (different : namespaceId ≠ other) (checked : Owned other owner pin)
     (ok : reclaim authority (nixReleaser release namespaceId) reference s = .ok (.ready owner) t) :

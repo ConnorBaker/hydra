@@ -83,7 +83,7 @@ public theorem matchesRoute_iff {route pinned allowed seen} :
       pinned = some route.history ∧ allowed = route.claimant ∧ seen = (route.history, some route.scope) := by
   simp [matchesRoute, and_assoc]
 
-public theorem instanceCheck_bound {actor request plain}
+private theorem instanceCheck_bound {actor request plain}
     (ok : instanceCheck actor request = some plain) :
     ∃ wire, AuthorityRequest.decode request = .ok wire ∧ wire.instance = actor.text ∧
       AuthorityRequest.encode wire = request ∧
@@ -138,7 +138,7 @@ variable {old : Value ByteArray ByteArray}
 
 /-- The caller's receipt check and the handler projection concern the same
 events. A matching echo alone supplies no evidence of a worker read. -/
-public theorem projected_read (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
+private theorem projected_read (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
     (caller : (RequestReply.caller q (fun request reply => accepts request reply = true)).MTr
       .ready events (.accepted bytes))
     (service : Projected (Answers pinned authority s t) q old events) :
@@ -151,7 +151,7 @@ public theorem projected_read (decoded : NamedAuthority.Grpc.decodeRequest q = .
   exact ⟨rfl, accepted, (observed decoded answer).2⟩
 
 /-- A matching read can realize the accepted trace from any service cell. -/
-public theorem matching_read (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
+private theorem matching_read (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
     (small : q.size ≤ 256) (accepted : accepts q bytes) (claimant : authority.claimant = route.claimant)
     (read : authority.read s = .ok (route.history, some route.scope) t) (old : Value ByteArray ByteArray) :
     Projected (Answers (some route.history) authority s t) q old [.request q, .response bytes] := by
@@ -203,7 +203,7 @@ private theorem checkChallenge_ok {endpoint : Transport.Grpc.Endpoint} {deadline
 /-- A positive check retained this challenge throughout the call and
 accepted its exact response before the deadline. The draw need not be
 unique, and the caller alone cannot establish who answered. -/
-public theorem client_trace {endpoint : Transport.Grpc.Endpoint} (ok : client endpoint route s = .ok true t) :
+private theorem client_trace {endpoint : Transport.Grpc.Endpoint} (ok : client endpoint route s = .ok true t) :
     ∃ deadline u nonce v bytes w now,
       let request := NamedAuthority.Grpc.encodeRequest nonce route .verify
       (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧ IO.getRandomBytes 32 u = .ok nonce v ∧
@@ -460,7 +460,7 @@ set_option experimental.vcgen true
 end
 variable {q : Query} {rows : Rows} {bytes : ByteArray}
 /-- The caller accepts precisely the candidate for this entire request. -/
-public theorem decode_iff : decodeReply q bytes = some rows ↔ candidate bytes = some (q, rows) := by
+private theorem decode_iff : decodeReply q bytes = some rows ↔ candidate bytes = some (q, rows) := by
   unfold decodeReply; cases candidate bytes with
   | none => simp
   | some pair => obtain ⟨other, _⟩ := pair; by_cases eq : other = q <;> simp [eq]

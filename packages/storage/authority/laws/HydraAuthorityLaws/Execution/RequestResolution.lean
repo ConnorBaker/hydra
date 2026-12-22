@@ -330,7 +330,7 @@ public theorem Restricts.trans (first : provider.Restricts rules middle interim)
 /-- One-sided restriction preserves every withdrawal, including refusal.
 This part of the request can therefore be substituted throughout a replay
 even though the provider may abstain on a completion. -/
-public theorem Restricts.withdraw_eq (h : provider.Restricts rules original policy) :
+private theorem Restricts.withdraw_eq (h : provider.Restricts rules original policy) :
     provider.withdraw = original.withdraw := by
   obtain ⟨key, owner, _⟩ := h; funext k p active
   have same : provider.authorizesWithdrawal k p ↔ original.authorizesWithdrawal k p := by

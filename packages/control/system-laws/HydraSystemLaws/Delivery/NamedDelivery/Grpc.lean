@@ -76,7 +76,7 @@ public theorem delivered_report {expected : Option String} {call : Call} {publis
 open Protocol.NamedDelivery in
 /-- The terminal confirmation came from the phase permitted by the
 existing pin, or from Probe or Install on an unconfirmed delivery. -/
-public theorem confirmed_call {expected : Option String} {call : Call} {publish : Publish} {s t : World} {json : Json}
+private theorem confirmed_call {expected : Option String} {call : Call} {publish : Publish} {s t : World} {json : Json}
     (done : deliver o expected call publish s = .ok json t) :
     ∃ action nonce echo u, call ⟨o, nonce, action⟩ u = .ok ⟨echo, .confirmed json⟩ t ∧ ∃ phase, Routed expected phase action := by
   obtain ⟨session, ack, _, rfl, order, pin, history⟩ := delivered done
@@ -161,7 +161,7 @@ public theorem Confirmation.reference {state route expected first report u v w r
 
 /-- Recover the first checked reference from the returned confirmation
 and the session’s requirement to respect an existing pin. -/
-public theorem Confirmation.first_reference {state route expected first report u v w ref}
+private theorem Confirmation.first_reference {state route expected first report u v w ref}
     (ack : Confirmation o state route expected first report u v w)
     (checked : o.checkReport report = .ok ref) (pinned : ∀ r, expected = some r → r = ref) :
     o.checkReport first = .ok ref := by
@@ -236,7 +236,7 @@ for one first export. Keep the writer and its files protected through use. -/
     Saved destination request registration winner order c d ∧ Command.save destination order d = .ok () e
 
 /-- Separate the initial write from a retry against a prior binding. -/
-public theorem first_export {destination request receipt readers} {s t : World}
+private theorem first_export {destination request receipt readers} {s t : World}
     (issued : run destination request receipt readers s = .ok () t) :
     ∃ a b present, Command.regular (destination.toString ++ ".direct") a = .ok present b ∧
       (present = false → ∃ q offers registration winner order, Export destination request receipt readers q offers registration winner order b) := by
@@ -638,7 +638,7 @@ open Store.NamedReceipt hiding observe
 verifies its receiving closure afresh, and requests release of just the
 authorized source under the receiving operation's shared use lock.
 The release can finish or repeat an earlier retirement. -/
-public theorem releaseSource_checked {j : Journal} {scope : Scope} {pin : ReleasePin}
+private theorem releaseSource_checked {j : Journal} {scope : Scope} {pin : ReleasePin}
     {receiver : Store.Retention.Registry} {authority : Store.Retention.ReleaseAuthority} {s t : World}
     (ok : j.releaseSource scope pin receiver authority s = .ok () t) :
     ∃ (state : State scope) (first : Json) (claim : Claim) (result : Confirmed claim) (a b c : World),

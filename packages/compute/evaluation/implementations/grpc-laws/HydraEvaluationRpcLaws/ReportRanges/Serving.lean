@@ -214,7 +214,7 @@ private theorem fits {offset budget : Nat} {c : BytesChunk} (valid : validateBlo
     throw, throwThe, MonadExceptOf.throw] at valid
   grind
 /-- Connect `Fallback.UsesClient` to a decoded report-chunk observation. -/
-public theorem decoded_of_callBlob {offset : Nat} {s t : World} {f : Fragment} (client : Fallback.UsesClient endpoint deadline (some id) attempt ordinal read clientBudget) (ok : Returns (read offset) s (.ok f) t) : Decoded endpoint deadline id attempt ordinal offset clientBudget s t f.echo f.chunk := by
+private theorem decoded_of_callBlob {offset : Nat} {s t : World} {f : Fragment} (client : Fallback.UsesClient endpoint deadline (some id) attempt ordinal read clientBudget) (ok : Returns (read offset) s (.ok f) t) : Decoded endpoint deadline id attempt ordinal offset clientBudget s t f.echo f.chunk := by
   rw [client] at ok; unfold Returns at ok; dsimp only at ok; rw [ReaderT.run_bind] at ok; change ExceptT.run (m := IO) _ s = _ at ok; rw [ExceptT.run_bind] at ok
   obtain ⟨_ | ⟨echo', pay⟩, _, hCall, hRest⟩ := EIO.bind_ok ok; · cases (EIO.pure_ok hRest).1
   cases pay with
@@ -434,7 +434,7 @@ private theorem compRead_ok {r : Route} {kind : Journal.RecordField} {refused : 
         | error => simp [hd, Except.mapError, Except.map] at hRest'; cases (EIO.pure_ok hRest').1
         | ok _ => simp [hd, Except.mapError, Except.map] at hRest'; obtain ⟨hp', rfl⟩ := EIO.pure_ok hRest'; cases hp'; exact ⟨c, ⟨bytes, echo', hRead, hd, hAdv, hSz, accepted⟩, rfl⟩
 /-- Extract the chronological `Component` trace from a successful `readComponent` pull. -/
-public theorem component_calls {r : Route} {kind : Journal.RecordField} {h k : RecordHeader} {a b : World} {refused : _root_.Grpc.Status} {bytes : ByteArray}
+private theorem component_calls {r : Route} {kind : Journal.RecordField} {h k : RecordHeader} {a b : World} {refused : _root_.Grpc.Status} {bytes : ByteArray}
     (ok : Returns (readComponent r.endpoint r.deadline r.attempt r.ordinal r.authority r.budget refused kind h) a (.ok (k, bytes)) b) : ∃ cs, Component r kind (.start _) h a cs k bytes b := by
   unfold Returns readComponent at ok; obtain ⟨fs, sess, ext, calls, _, ⟨_, _, eqfs, fin⟩, _⟩ := ReportRanges.pullBlobM_trace ok; dsimp only at fin
   split at fin; case isFalse => simp at fin

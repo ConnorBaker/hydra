@@ -17,7 +17,7 @@ variable {before after : History} {answer : PrelaunchResult} {request : Request}
 
 /-- Both positive observations and only those observations correspond to
 the exact unused-attempt seal in the history reached by the exchange. -/
-public theorem excluded_iff_stopped
+private theorem excluded_iff_stopped
     (trace : (network request).MTr (before, .ready) events (after, .answered answer)) :
     phase (.answered answer) = .excluded ↔
       after request.attempt = some (.stopped request.source encodedOutcome) := by

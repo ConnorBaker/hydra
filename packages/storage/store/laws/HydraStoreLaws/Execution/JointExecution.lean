@@ -47,7 +47,7 @@ public theorem run_append (p q : List (Effect C B)) : run (p ++ q) = run p ○ r
   | cons e p ih => simp only [List.cons_append, run, ih, SetRel.comp_assoc]
 
 /-- An effect anywhere in a plan needs its own prerequisites at that cut. -/
-public theorem at_use {p q : List (Effect C B)} {e : Effect C B} {a z : Frame C B} :
+private theorem at_use {p q : List (Effect C B)} {e : Effect C B} {a z : Frame C B} :
     (a,z) ∈ run (p ++ e :: q) ↔
       ∃ m next b, (a,m) ∈ run p ∧ e.requires m ∧ (next,b) ∈ e.outcomes m ∧
         ((next, m.2 ++ b.toList),z) ∈ run q := by
@@ -76,7 +76,7 @@ public def guarded (ready : Frame C B → Prop) (change : C → C) (emit : Optio
   ⟨ready, fun a => {(change a.1, emit)}⟩
 
 /-- Exact success condition for one deterministic effect followed by a plan. -/
-public theorem guarded_cons {ready : Frame C B → Prop} {change : C → C} {emit : Option B}
+private theorem guarded_cons {ready : Frame C B → Prop} {change : C → C} {emit : Option B}
     {p : List (Effect C B)} {a z : Frame C B} :
     (a,z) ∈ run (guarded ready change emit :: p) ↔
       ready a ∧ ((change a.1, a.2 ++ emit.toList), z) ∈ run p := by

@@ -96,7 +96,7 @@ private theorem admission_of_join {path grant bytes result}
   unfold Boundary.readJoined at ok; split at ok <;> simp_all [EIO.pure_eq]
 /-- A positive retirement re-reads the winning decision even if it attempted
 to install prevention. A missing decision or missing join cannot suffice. -/
-public theorem observed_of_retire (ok : dir.retire ⟨h.key, h.dispatch⟩ s = .ok (some q) t) :
+private theorem observed_of_retire (ok : dir.retire ⟨h.key, h.dispatch⟩ s = .ok (some q) t) :
     Observed dir h q := by
   (apply Triple.of_ok ok; unfold Boundary.retire; vcgen) <;>
     simp only [Option.some.injEq, reduceCtorEq] at * <;> subst_vars
@@ -112,7 +112,7 @@ public theorem observed_of_retire (ok : dir.retire ⟨h.key, h.dispatch⟩ s = .
         ‹_›, .inr ⟨admission_of_join ‹_›, ⟨res, _, ‹_›⟩, rfl⟩⟩)
 /-- The callback actually installed by the Linux worker consults the
 reopened directory at this binding. This holds in either retention mode. -/
-public theorem observed_of_open {config : Configuration} {resolve : String → IO NixSelection}
+private theorem observed_of_open {config : Configuration} {resolve : String → IO NixSelection}
     {protect : Bool} {adapter : Adapter} {a b : World} {id : ExecutionIdentity}
     (opened : openExecution config resolve protect a = .ok adapter b) (ok : adapter.quiesce id h s = .ok (some q) t) :
     ∃ dir u v, Boundary.reopen config.directory u = .ok dir v ∧ id = q.identity ∧ Observed dir h q := by
@@ -141,7 +141,7 @@ variable {Decision : Type} {worker : Worker UInt64 UInt64 String Store.Realizati
     {journal : Log} {launches : Launches} {adapter : Adapter} {v : World}
 /-- Only the replay branch needs a provenance law for a prior receipt.
 The live branch recovers issuance from the worker's own callback. -/
-public theorem observed_of_quiet {config : Configuration} {resolve : String → IO NixSelection}
+private theorem observed_of_quiet {config : Configuration} {resolve : String → IO NixSelection}
     {protect : Bool} {a b : World} (opened : openExecution config resolve protect a = .ok adapter b)
     (quiet : Worker.QuietRead h launches journal adapter v)
     (prior : ∀ ref u, journal.read h.key h.dispatch v = .ok (some ⟨adapter.identity h, some ref⟩) u → Issued h ⟨adapter.identity h, ref⟩) :
@@ -346,7 +346,7 @@ public theorem ManagerReply.child {config : ExecutionConfig Ledger} {unit instal
   obtain ⟨output, selected, run, zero, decoded, _⟩ := manager
   obtain ⟨a, b, action, paired, chosen, returned⟩ := supplies output run zero decoded
   cases selected ▸ chosen; obtain ⟨child, call, result⟩ := (buildCommand_child returned).2.2; exact ⟨a, b, child, paired, call, result⟩
-public theorem manager_reply {manager : ProcessManager} {config : ExecutionConfig Ledger}
+private theorem manager_reply {manager : ProcessManager} {config : ExecutionConfig Ledger}
     {identity : Recovery.ExecutionIdentity} {installable : String} {mode : BuildMode}
     {link : Option System.FilePath} {observed : CommandExit} {s t : World}
     (ok : config.joinBuild identity installable mode link manager s = .ok observed t) :
@@ -544,7 +544,7 @@ private theorem completed_admission_using [FromJson Ledger] [ToJson Ledger]
 
 /-- The configured detached provider is a specialization of the common
 admission and join path. -/
-public theorem completed_admission_with_reader {request report : String} {s t : World} {remote : RemoteReader}
+private theorem completed_admission_with_reader {request report : String} {s t : World} {remote : RemoteReader}
     (ok : executeWithReader request remote s = .ok (.completed report) t) :
     ∃ config scope binding installable mode, ∃ link : Option System.FilePath, ∃ observed u v a b, ∃ dir : Boundary,
       Boundary.reopen config.directory a = .ok dir b ∧ dir.name = scope ∧
@@ -755,7 +755,7 @@ private theorem decoded_failure {encoded : String} {protectedOutput : Bool} {fai
 and matches the work fields of the freshly resolved local selection. This
 identifies the read
 and its nonzero exit code without asserting truth of the stored record. -/
-public theorem joined_failure_of_open {config : Configuration} {resolve : String → IO NixSelection}
+private theorem joined_failure_of_open {config : Configuration} {resolve : String → IO NixSelection}
     {protect : Bool} {adapter : Adapter} {a b s t : World} {id : ExecutionIdentity} {h : DispatchHandle} {recover}
     (opened : openExecution config resolve protect a = .ok adapter b)
     (installed : adapter.recoverJoinedFailure = some recover) (ok : recover id h s = .ok true t) :

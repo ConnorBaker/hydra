@@ -77,7 +77,7 @@ public theorem read_unique {one two : NativeResult.Dispatch} {bytes : ByteArray}
 /-- A successful capture with closure checks the bundle's sole output against
 the echo, binds the receipt to that exact store observation, and commits to
 its full closure SHA-256 digest in both exact and named descriptor modes. -/
-public theorem capture_with_closure_in {bundle : Store.Realization.Bundle}
+private theorem capture_with_closure_in {bundle : Store.Realization.Bundle}
     {mode : NativeResult.DescriptorMode} {receipt : NativeResult.Receipt handle mode}
     {captured : Store.PublicationEvidence.Receipt}
     (checked : NativeResult.captureWithClosureIn mode nix handle echo bundle s =
@@ -110,7 +110,7 @@ private theorem capture_in_pair {bundle : Store.Realization.Bundle}
 /-- A successful capture checks the bundle's sole output against the
 echo and binds the receipt to that address. Physical store coherence
 and availability are separate obligations. -/
-public theorem capture_in_echo {bundle : Store.Realization.Bundle} {mode : NativeResult.DescriptorMode}
+private theorem capture_in_echo {bundle : Store.Realization.Bundle} {mode : NativeResult.DescriptorMode}
     {receipt : NativeResult.Receipt handle mode}
     (checked : NativeResult.captureIn mode nix handle echo bundle s = .ok (some receipt) t) :
     NativeResult.evidenceOf bundle = some echo ∧ receipt.result.evidence = echo :=
@@ -165,7 +165,7 @@ private theorem proposed_bundle
 
 /-- A proposal from the adapter's specific classifier has a successful
 capture for the submitted evidence. An arbitrary policy need not check it. -/
-public theorem fresh_proposal_in {decision : Evidenced.Decision ByteArray}
+private theorem fresh_proposal_in {decision : Evidenced.Decision ByteArray}
     {result : Authorized.ResolveResult} {mode : NativeResult.DescriptorMode}
     (returned : worker.complete handle (fun reply => do
       let .ok bundle := reply | return none

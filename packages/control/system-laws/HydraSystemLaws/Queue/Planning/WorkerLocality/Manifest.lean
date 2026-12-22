@@ -32,7 +32,7 @@ private theorem success {α β : Type} {x : Except String α} {f : α → Except
 
 /-- The named queue requires a matching logical authority,
 profile and launch binding. Physical store identity remains external. -/
-public theorem evaluation_quote {descriptor : String} {value : Json} {cost : InputCost}
+private theorem evaluation_quote {descriptor : String} {value : Json} {cost : InputCost}
     (accepted : RemoteEvaluationWork.NamedCapacity.inputCost descriptor value = .ok cost) :
     ∃ named work, ∃ (quote : Hydra.Evaluator.InputQuote),
       ResourceReservation.Binding.decode descriptor = .ok named ∧

@@ -487,7 +487,7 @@ set_option experimental.vcgen true
 
 /-- Decompose a `UnaryChannel.call` whose request fits the channel size limit
 into its pre-send stream checks, single async exchange, and response decoding. -/
-public theorem call_checked_of_fits
+private theorem call_checked_of_fits
     {channel : UnaryChannel} {service method : String} {request : ByteArray}
     {result : _root_.Grpc.CallResult} {before after : World}
     (call : channel.call service method request before = .ok result after)
@@ -675,7 +675,7 @@ private theorem unique_registerUnaryList_aux (base : Server)
 /-- Registering a list of `(service, method, handler)` entries with pairwise
 distinct rendered paths onto a server with no prior methods yields `Unique`
 routing and every entry resolves via `lookup`. -/
-public theorem unique_registerUnary_list_of_empty {base : Server} (empty : base.methods = #[])
+private theorem unique_registerUnary_list_of_empty {base : Server} (empty : base.methods = #[])
     (entries : List (String × String × _root_.Grpc.UnaryHandler))
     (distinct : (entries.map fun e => s!"/{e.1}/{e.2.1}").Nodup) :
     let server := registerUnaryList base entries

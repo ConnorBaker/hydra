@@ -150,7 +150,7 @@ public theorem distinct_iff (rows : Array (ByteArray × Run ByteArray ByteArray)
   simp [distinct, uniqueBy_iff]
 
 /-- A successful `checkBatch` preserves the row array and guarantees `distinct`. -/
-public theorem batch_ok {found rows : Array Entry}
+private theorem batch_ok {found rows : Array Entry}
     {s t : World} (ok : checkBatch found s = .ok rows t) :
     found = rows ∧ distinct rows = true := by
   apply Triple.of_ok ok; unfold checkBatch; vcgen <;> simp_all

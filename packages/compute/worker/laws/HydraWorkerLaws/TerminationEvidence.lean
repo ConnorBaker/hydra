@@ -30,7 +30,7 @@ private theorem not_colon_of_workerInstance (actor : WorkerInstance) :
 private theorem toString_self (s : String) : toString s = s := rfl
 
 /-- Rendering pod termination evidence splits into the exact 2-element colon sequence. -/
-public theorem render_split_pod (actor : WorkerInstance) :
+private theorem render_split_pod (actor : WorkerInstance) :
     ((TerminationEvidence.podTerminated actor).render.split ':').toList.map String.Slice.copy =
       ["pod-terminated", actor.text] := by
   unfold TerminationEvidence.render
@@ -44,7 +44,7 @@ public theorem render_split_pod (actor : WorkerInstance) :
   simp
 
 /-- Rendering host termination evidence splits into the exact 5-element colon sequence. -/
-public theorem render_split_host {provider instanceId proof : String} {actor : WorkerInstance}
+private theorem render_split_host {provider instanceId proof : String} {actor : WorkerInstance}
     (hp : validProvider provider = true) (hi : validInstanceId instanceId = true)
     (hpr : validProof proof = true) :
     ((TerminationEvidence.hostTerminated provider instanceId actor proof hp hi hpr).render.split ':').toList.map String.Slice.copy =
@@ -126,21 +126,15 @@ public theorem parseFor_boundActor {expected : WorkerInstance} {raw : String}
       exact beq_iff_eq.mp heq
     · simp at h
 
-/-- Parsing rendered evidence for its own bound actor succeeds with the original value. -/
-public theorem parseFor_render (ev : TerminationEvidence) :
-    TerminationEvidence.parseFor ev.boundActor ev.render = .ok ev := by
-  unfold TerminationEvidence.parseFor
-  simp [parse_render]
-
 /-- Empty strings are rejected as termination evidence. -/
-public theorem parse_empty :
+private theorem parse_empty :
     TerminationEvidence.parse "" = .error "empty termination evidence" := by
   have hempty : ("" : String).isEmpty = true := String.isEmpty_iff.mpr rfl
   simp [TerminationEvidence.parse, hempty]
 
 /-- Any string whose colon-separated head is neither `"pod-terminated"` nor
 `"host-terminated"` is rejected. -/
-public theorem parse_rejects_bad_prefix {raw : String}
+private theorem parse_rejects_bad_prefix {raw : String}
     (hnotPod : ((raw.split ':').toList.map String.Slice.copy).head? ≠ some "pod-terminated")
     (hnotHost : ((raw.split ':').toList.map String.Slice.copy).head? ≠ some "host-terminated") :
     ∃ err, TerminationEvidence.parse raw = .error err := by
@@ -156,7 +150,7 @@ public theorem parse_rejects_bad_prefix {raw : String}
 
 /-- Any `host-terminated` evidence carrying a liveness/timeout token in its
 provider, instance ID, or proof field is rejected. -/
-public theorem parse_rejects_host_nonTermination {raw provider instanceId actorText proof : String}
+private theorem parse_rejects_host_nonTermination {raw provider instanceId actorText proof : String}
     (hsplit : (raw.split ':').toList.map String.Slice.copy =
       ["host-terminated", provider, instanceId, actorText, proof])
     (hbad : isNonTerminationToken provider = true ∨

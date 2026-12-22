@@ -99,7 +99,7 @@ private def Exact (old new : Batch offers policy) (c : Change) : Prop :=
 /-- Each store omitted by the actual pricing loop retains its roots.
 The scores on both sides of every returned change cover exactly the
 selected roots at its store. No truth assumption on byte counts is used. -/
-public theorem costs_groups {batch : Array (Target offers policy)}
+private theorem costs_groups {batch : Array (Target offers policy)}
     {incumbent proposed : Snapshot.Plan} {cs : List Change}
     (ok : costs clock observe deadline last batch estimate incumbent proposed s =
       .ok (some (cut, cs)) t)

@@ -238,7 +238,7 @@ private theorem decodePage {answer : String} (sql : PageFields pin prior scope a
 
 /-- Recovering the assigned listener installs this exact read action.
 Only a zero width or the end of the signed SQL namespace bypasses the check. -/
-public theorem page_action (opened : recoverAssigned execute pin s = .ok port t)
+private theorem page_action (opened : recoverAssigned execute pin s = .ok port t)
     (scope : ByteArray) (after : UInt64) (limit : Nat) :
     port.page scope after limit =
       if limit = 0 ∨ 9223372036854775807 ≤ after then pure #[]

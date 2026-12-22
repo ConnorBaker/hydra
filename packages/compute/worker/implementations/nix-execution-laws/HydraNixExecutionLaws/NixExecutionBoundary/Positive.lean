@@ -129,7 +129,7 @@ private theorem recovered_join {dir : Boundary} {id : ExecutionIdentity}
 end
 
 /-- Positive read by the callback installed by openExecution. -/
-public theorem success_of_open {id : ExecutionIdentity} {recover}
+private theorem success_of_open {id : ExecutionIdentity} {recover}
     (opened : openExecution config resolve protect a = .ok adapter b)
     (installed : adapter.recoverResult = some recover) (ok : recover id h s = .ok (some bundle) t) :
     ∃ dir u origin w x selected payload,

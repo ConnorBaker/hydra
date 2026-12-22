@@ -36,7 +36,7 @@ variable {Fact Derivation Name Artifact : Type*}
 /-- An answer to a smaller selection is the restriction of a
 larger answer exactly when some admitted interpretation supplies the smaller
 answer and has defined outputs for all the larger selection's names. -/
-public theorem mem_restrict_admissibleResults_iff
+private theorem mem_restrict_admissibleResults_iff
     (allowed : Demand Fact (Interpretation Derivation Name Artifact)) (asDerivation : Artifact → Option Derivation)
     (root : Derivation) (chain : List Name) (facts : Set Fact) {smaller larger : Set Name}
     (included : smaller ⊆ larger) (answer : smaller → Artifact) :

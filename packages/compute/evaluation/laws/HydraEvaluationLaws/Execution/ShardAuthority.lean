@@ -517,7 +517,7 @@ open Hydra.Evaluator.Journal (Attempt)
 /-- Equality of allocated numbers fixes both the chunk and the predecessor
 epoch. In particular replacing an old worker with the same profile and
 authority uses a different journal key. -/
-public theorem attemptNumber_injective {count : Nat} {left right : Fin count} {e₁ e₂ : Nat}
+private theorem attemptNumber_injective {count : Nat} {left right : Fin count} {e₁ e₂ : Nat}
     (equal : attemptNumber left e₁ = attemptNumber right e₂) : left = right ∧ e₁ = e₂ := by
   have linear := Nat.succ.inj equal
   have chunk := congrArg (fun index => index % count) linear

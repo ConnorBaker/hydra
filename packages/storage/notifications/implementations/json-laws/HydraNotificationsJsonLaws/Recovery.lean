@@ -203,7 +203,7 @@ private theorem Represents.decode_lines (rep : Represents raw state)
 omit [FromJson R] in
 /-- Decoding preserves the order supplied by the query along with exact
 membership and key uniqueness. No particular database ordering is assumed. -/
-public theorem Represents.pending_ordered (rep : Represents raw state)
+private theorem Represents.pending_ordered (rep : Represents raw state)
     (key : Canonical I) (dest : Canonical D) (payload : Canonical P)
     (invalid : IO.Error) {separator answer : String}
     {rows : List RawRow} {lines : List String}
@@ -249,7 +249,7 @@ public theorem Represents.pending (rep : Represents raw state)
 
 /-- Filtering and projection of the scan preserve key uniqueness and
 cover the pending inventory of the selected scope. -/
-public theorem selected_inventory {entries : Entries}
+private theorem selected_inventory {entries : Entries}
     (scan : ∀ k e, (k, e) ∈ entries ↔ raw k = some e)
     (unique : (entries.map Prod.fst).Nodup) :
     (∀ r, r ∈ selected entries ↔ (r.id, r.binding) ∈ (TwoStageLedger.Keyed.State.journal raw).pending) ∧

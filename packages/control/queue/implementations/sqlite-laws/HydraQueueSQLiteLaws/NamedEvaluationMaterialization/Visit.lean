@@ -268,7 +268,7 @@ public theorem checked_iff_perm {ledger pool maximum batch round a b u requested
 /-- Invert the private visit at its input and output IO states. An empty
 policy finishes separately. A selected producer needs the matching route,
 confirmed descriptor and assignment before the consumer reads the journal. -/
-public theorem returned_submission (done : Returned sqlite registrations store resolve journal registry limits config grant s t) :
+private theorem returned_submission (done : Returned sqlite registrations store resolve journal registry limits config grant s t) :
     ∃ work rules u, NamedCapacity.interpret grant.call.request.descriptor = .ok work ∧
       rules = config.selections.filter (fun rule => rule.authority == work.authority && rule.profile == work.profile) ∧
       Checked sqlite registrations grant rules s u ∧
@@ -465,7 +465,7 @@ public theorem Confirmed.receipt {items : List Pending} {item : Pending} {produc
 /-- At frontier one an invented matching answer at ordinal zero passes
 the ordinal bound and suppresses all requests from this selected answer.
 An independent prefix without this name would require a registration. -/
-public theorem false_prior (event : Event) (selected : demand limits rules grant work [] ⟨1, event⟩ ≠ []) :
+private theorem false_prior (event : Event) (selected : demand limits rules grant work [] ⟨1, event⟩ ≠ []) :
     (∀ row ∈ (#[⟨0, event⟩] : SQLite.Rows), row.ordinal < 1) ∧
     Classified limits rules grant work #[⟨0, event⟩] #[⟨1, event⟩] [] ∧ due limits rules grant work [] [⟨1, event⟩] ≠ [] := by
   refine ⟨by simp, ⟨restore (initial grant work) ⟨0, event⟩, ?_⟩, by simpa [due]⟩
@@ -702,7 +702,7 @@ variable {ε : Type} {s u v t : World} {endpoint : Endpoint ε} {limit : Nat} {m
 /-- A successful poll carrying a new or retained seal cannot take the
 idle branch of the selected visit. With no rows left it appends the
 marker alone. With unread rows it supplies at least one of them. -/
-public theorem Observed.sealed_page (done : Observed endpoint journal registry limits rules grant work limit s t)
+private theorem Observed.sealed_page (done : Observed endpoint journal registry limits rules grant work limit s t)
     (start : journal.position grant s = .ok before u)
     (poll : Remote.pollFresh (admittedReader journal grant work before endpoint.reader) work.attempt work.source
       before.next before.terminal limit u = .ok (.ok page) v) (known : page.terminal = some marker) :

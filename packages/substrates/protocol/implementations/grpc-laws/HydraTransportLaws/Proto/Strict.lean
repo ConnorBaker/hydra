@@ -45,13 +45,13 @@ public theorem varint_mono {a b : ByteArray} {x y : UInt64}
 termination_by x.toNat
 
 /-- Appending a varint adds the standalone encoding size to the accumulator size. -/
-public theorem encodeVarint_size (acc : ByteArray) (v : UInt64) :
+private theorem encodeVarint_size (acc : ByteArray) (v : UInt64) :
     (encodeVarint acc v).size = acc.size + (encodeVarint ByteArray.empty v).size := by
   simpa [Hydra.Transport.Grpc.Varint.digits] using
     congrArg List.length (Hydra.Transport.Grpc.Varint.encoded acc v)
 
 /-- Appending a protobuf field key adds its standalone key size. -/
-public theorem encodeKey_size (acc : ByteArray) (field : Nat) (wt : WireType) :
+private theorem encodeKey_size (acc : ByteArray) (field : Nat) (wt : WireType) :
     (encodeKey acc field wt).size = acc.size + (encodeKey ByteArray.empty field wt).size :=
   encodeVarint_size acc _
 
@@ -78,7 +78,7 @@ private theorem digitChar_utf8Size (n : Nat) (h : n < 10) : n.digitChar.utf8Size
   match n with | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 => rfl | _ + 10 => omega
 
 /-- Every ASCII digit in `Nat.repr` occupies one UTF-8 byte. -/
-public theorem decimal_bytes (n : Nat) : n.repr.utf8ByteSize = n.repr.length := by
+private theorem decimal_bytes (n : Nat) : n.repr.utf8ByteSize = n.repr.length := by
   by_cases small : n < 10
   · rw [Nat.repr_of_lt small]; simpa using digitChar_utf8Size n small
   · rw [Nat.repr_of_ge (Nat.le_of_not_gt small)]

@@ -94,7 +94,7 @@ private theorem extract (body : ByteArray) :
   · exact ByteArray.extract_append_eq_right rfl rfl
 
 /-- The frame carries no trailing message. -/
-public theorem tail_empty (body : ByteArray) : (tailSlice body).isEmpty = true := by
+private theorem tail_empty (body : ByteArray) : (tailSlice body).isEmpty = true := by
   simp [tailSlice, Slice.isEmpty, Slice.size]
 
 private theorem rest (body : ByteArray) :

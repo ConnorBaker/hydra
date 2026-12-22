@@ -36,21 +36,6 @@ public structure EffectiveInputContext (g : Geometry) (expected : List Producer)
     let req := Iets.spawnArgs (launch p).executable (prepared p) (some (launch p))
     req.inheritEnv = false ∧ req.env = (launch p).environment ∧ req.cwd = some ⟨"/"⟩
 
-/-- Construct an `EffectiveInputContext` directly from `Iets.controlled_spawn`
-once all expected producers share one effective input binding. -/
-public def EffectiveInputContext.ofControlledSpawn {g : Geometry}
-    {expected : List Producer} {binding : ByteArray}
-    (launch : Producer → IetsContext.Launch)
-    (prepared : Producer → Array String)
-    (commonBinding : ∀ p ∈ expected, p.binding = binding) :
-    EffectiveInputContext g expected binding where
-  launch := launch
-  prepared := prepared
-  commonBinding := commonBinding
-  isolated := fun p _ => by
-    have h := Iets.controlled_spawn (launch p) (prepared p)
-    exact ⟨h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
-
 /-- First reported job or diagnostic across the checked partition projections. -/
 @[expose] public def combinedReport {g : Geometry} (views : List (Projection g))
     (name : List String) : Option (Except Iets.Diagnostic Iets.Job) :=

@@ -81,7 +81,7 @@ public def Accepted (state : S) (call : Call) (assignment : Authorized.Assignmen
 
 /-- A contact with the authority records the granted receipt when a pending
 unrecorded call fits and its assignment comparison succeeds. -/
-public theorem ready_cycle_accepts (state : S) (call : Call) (contact : Contact) (reachesAuthority : contact ≠ .unavailable)
+private theorem ready_cycle_accepts (state : S) (call : Call) (contact : Contact) (reachesAuthority : contact ≠ .unavailable)
     (pending : state.caller = .pending call) (fresh : state.record call = none) (ready : Ready limit charge authorize eligible state call) :
     ∃ assignment, Accepted (cycle limit charge authorize eligible state contact) call assignment := by
   obtain ⟨admissible, assignment, assigned⟩ := ready

@@ -55,13 +55,13 @@ private theorem foldl_last (xs : Array Entry) :
 
 /-- Local consideration records the last fetched key even when the
 snapshot contains no offers. An empty source records zero. -/
-public theorem local_eq (p : RegistrationPage) (s : Snapshot) :
+private theorem local_eq (p : RegistrationPage) (s : Snapshot) :
     advancePage p s false none = discard (p.cursor.advance (Lean.toJson (p.position.advance (last p.work.back?))).compress) := by
   simp [last, advancePage, ← Array.forIn_toList, foldl_last]
 
 /-- One local page attempts exactly the comparison on this encoded marker.
 The scheduler ignores the returned boolean. -/
-public theorem submit_eq (cursor : WindowCursor) (opened : PagePosition) (row : Option Entry) (snapshot : Snapshot) :
+private theorem submit_eq (cursor : WindowCursor) (opened : PagePosition) (row : Option Entry) (snapshot : Snapshot) :
     submit cursor opened row snapshot = discard (cursor.advance (Lean.toJson (opened.advance (last row))).compress) := by
   cases row <;> simp [submit, advancePage, last]
 

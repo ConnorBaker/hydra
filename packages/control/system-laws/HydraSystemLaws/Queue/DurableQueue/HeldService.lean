@@ -48,7 +48,7 @@ public def Submitted (visit : Grant role pin → IO Unit) (rows : Array (Grant r
 
 /-- Each grant value in a completed consideration has a matching submission, including when
 one of the visits reported an error. -/
-public theorem consider_submitted
+private theorem consider_submitted
     {visit : Grant role pin → IO Unit} {rows : Array (Grant role pin)} {s t failed}
     (done : consider visit rows s = .ok failed t)
     {row : Grant role pin} (member : row ∈ rows) :

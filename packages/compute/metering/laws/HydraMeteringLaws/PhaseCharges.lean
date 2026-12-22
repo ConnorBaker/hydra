@@ -92,7 +92,7 @@ public theorem Matches.identity (valid : Matches src ref owners r) :
 
 /-- A repeated offset requires identical data. A new offset starts at the
 previous end. Thus conflicting overlaps, gaps and share revisions fail. -/
-public theorem resume_iff :
+private theorem resume_iff :
     resume src ref owners prior next = some (r, delivery) ↔
       Matches src ref owners prior ∧ Matches src ref owners next ∧ delivery = r.batch ∧
       ((next.recording = prior.recording ∧ (∀ o ∈ owners, next.share o = prior.share o) ∧
@@ -119,19 +119,11 @@ the two-segment window below. -/
   r.share ↾₀ owners
 
 /-- Two allocations agree on all listed owners iff their finite-support share views are equal. -/
-public theorem finShare_eq_iff [DecidableEq Owner] {owners : Finset Owner}
+private theorem finShare_eq_iff [DecidableEq Owner] {owners : Finset Owner}
     {a b : Allocation Owner} :
     a.finShare owners = b.finShare owners ↔ ∀ o ∈ owners, a.share o = b.share o := by
   refine ⟨fun h o ho => ?_, fun h => FinFun.ext fun o => by by_cases ho : o ∈ owners <;> simp [finShare, FinFun.coe_eq_fn, FinFun.fromFun_fn, ho, h]⟩
   simpa [finShare, FinFun.coe_eq_fn, FinFun.fromFun_fn, ho] using FinFun.congrFinFun h o
-
-/-- `resume_iff` phrased using the finite-support `finShare` equality. -/
-public theorem resume_iff_finShare [DecidableEq Owner] :
-    resume src ref owners prior next = some (r, delivery) ↔
-      Matches src ref owners prior ∧ Matches src ref owners next ∧ delivery = r.batch ∧
-      ((next.recording = prior.recording ∧ next.finShare owners = prior.finShare owners ∧
-        r = prior) ∨ (prior.finish = next.recording.offsetUsec ∧ r = next)) := by
-  rw [resume_iff, finShare_eq_iff]
 
 /-- The cache reconstructed from the single retained allocation. -/
 @[expose] public def initial (prior : Allocation Owner) : UsageWindow.Cache Nat Nat Owner Nat :=
@@ -311,39 +303,6 @@ private theorem Applied.telescope (h : Applied src ref owners first offers rows 
     rw [adjacent, start] at total
     rw [finish, Option.some.inj total, Finset.sum_insert fresh, add_comm (used _), add_assoc]
 
-/-- Across any finite accepted history, reconcile the actual roster cache
-with an independently supplied counter on the source's elapsed clock.
-The provider attests the sampled chains, event time and endpoint values
-within one uninterrupted epoch, even if the collector was replaced. -/
-public theorem Applied.endpoint_bill (h : Applied src ref owners first offers rows last)
-    (event : Nat) (meter : String → Nat → Option Nat)
-    (sampled : ∀ r ∈ first :: rows, ∃ a tail z,
-      PhaseAccounting.Chain a tail r.recording.profile.points.toList z ∧
-      a.incarnation = r.recording.profile.citation.build ∧ a.clockUsec = event + r.recording.offsetUsec ∧
-      meter a.incarnation a.clockUsec = a.cpuUsec ∧ meter z.incarnation z.clockUsec = z.cpuUsec) :
-    ∃ book : Nat → Allocation Owner,
-      let bill := fun o k => (book k).share o
-      let cache := (rows.map batch).foldl (ingest id bill) first.initial
-      (∀ r ∈ first :: rows, book r.recording.offsetUsec = r) ∧
-      ∃ start, meter src.incarnation (event + first.recording.offsetUsec) = some start ∧
-        meter src.incarnation (event + last.finish) = some (start + ∑ o ∈ owners, cache.totals o) := by
-  obtain ⟨book, bound, _, _, _, used, measured, total⟩ := h.reconstruct
-  refine ⟨book, bound, ?_⟩
-  rw [total]
-  apply h.telescope (fun k => meter src.incarnation (event + k)) used
-  intro r hr
-  obtain ⟨a, tail, z, chain, cited, begins, left, right⟩ := sampled r hr
-  have source := cited.trans (h.index.2.1 r hr).1.2.2.2.1
-  rw [source] at left
-  rw [← same_incarnation chain, source] at right
-  have charge := measured _ (List.mem_toFinset.mpr (List.mem_map.mpr ⟨r, hr, rfl⟩))
-  rw [bound r hr] at charge
-  obtain ⟨_, _, _, _, _, _, _, _, _, n, initial, final⟩ :=
-    (RetainedProfile.cpuFor_eq_some_iff _ _ _ _ _ _ _ chain _).mp charge
-  refine ⟨n, ?_, ?_⟩
-  · rw [← begins, left, initial]
-  · rw [finish, ← Nat.add_assoc, ← begins, chain.elapsed, right, final]
-
 /-- Check a fixed cumulative allocation rule against independent CPU readings
 at the two offsets of this segment. The rule counts microseconds owed since
 the meter epoch. Check additions to reject decreases, even at zero cost. -/
@@ -353,121 +312,6 @@ public def checksShares (owners : Finset Owner) (due : Owner → Nat → Nat)
   | some a, some b => decide (b = a + ∑ o ∈ owners, r.share o) &&
       decide (∀ o ∈ owners, due o b = due o a + r.share o)
   | _, _ => false
-
-/-- After checking every retained allocation, the unexpired cache agrees
-with the counter increase and each listed owner's cumulative rule. Both
-depend only on the two outer readings, even with intermediate replays.
-The provider must authenticate the counter, epoch and policy. -/
-public theorem Applied.owner_bill (h : Applied src ref owners first offers rows last)
-    (due : Owner → Nat → Nat) (counter : Nat → Option Nat)
-    (checked : ∀ r ∈ first :: rows, checksShares owners due counter r) :
-    ∃ book : Nat → Allocation Owner,
-      let bill := fun o k => (book k).share o
-      let cache := (rows.map batch).foldl (ingest id bill) first.initial
-      (∀ r ∈ first :: rows, book r.recording.offsetUsec = r) ∧
-      ∃ a b, counter first.recording.offsetUsec = some a ∧ counter last.finish = some b ∧
-        b = a + (∑ o ∈ owners, cache.totals o) ∧
-        ∀ o ∈ owners, due o b = due o a + cache.totals o := by
-  obtain ⟨book, bound, _, _, totals, _⟩ := h.reconstruct
-  refine ⟨book, bound, ?_⟩
-  have segment (r) (hr : r ∈ first :: rows) :
-      ∃ a b, counter r.recording.offsetUsec = some a ∧ counter r.finish = some b ∧
-        b = a + (∑ o ∈ owners, r.share o) ∧
-        ∀ o ∈ owners, due o b = due o a + r.share o := by
-    have ok := checked r hr
-    unfold checksShares at ok
-    split at ok
-    · rename_i a b left right
-      exact ⟨a, b, left, right, by simpa using ok⟩
-    · contradiction
-  obtain ⟨a, left, right⟩ := h.telescope counter (fun k => ∑ o ∈ owners, (book k).share o)
-    (by
-      intro r hr
-      obtain ⟨n, b, firstRead, lastRead, amount, _⟩ := segment r hr
-      exact ⟨n, firstRead, by rw [bound r hr, lastRead, amount]⟩)
-  refine ⟨a, _, left, right, ?_, ?_⟩
-  · rw [Finset.sum_congr rfl totals, Finset.sum_comm]
-  · intro o ho
-    obtain ⟨n, start, stop⟩ := h.telescope (fun k => (counter k).map (due o))
-      (fun k => (book k).share o) (by
-        intro r hr
-        obtain ⟨x, y, l, u, _, shares⟩ := segment r hr
-        exact ⟨due o x, by simp [l], by simp [u, shares o ho, bound r hr]⟩)
-    rw [left, Option.map_some] at start
-    rw [right, Option.map_some] at stop
-    rw [totals o ho, Option.some.inj start]
-    exact Option.some.inj stop
-
-/-- On a nine-unit successor, rounding the first owner's half up locally
-gives five. Starting at counter 111 the same cumulative rule gives four.
-Both splits pass the ordinary resume guard against the same predecessor. -/
-public theorem reset_rounding {p q : Allocation Bool} (counter : Nat → Option Nat)
-    (priorOk : Matches src ref {true, false} p) (nextOk : Matches src ref {true, false} q)
-    (adjacent : p.finish = q.recording.offsetUsec)
-    (nine : (∑ o ∈ ({true, false} : Finset Bool), q.share o) = 9)
-    (left : counter q.recording.offsetUsec = some 111) (right : counter q.finish = some 120) :
-    let due := fun (o : Bool) (n : Nat) => if o then (n + 1) / 2 else n / 2
-    let reset := { q with share := fun o => if o then 5 else 4 }
-    let fixed := { q with share := fun o => if o then 4 else 5 }
-    resume src ref {true, false} p reset = some (reset, reset.batch) ∧
-    resume src ref {true, false} p fixed = some (fixed, fixed.batch) ∧
-    checksShares {true, false} due counter reset = false ∧
-    checksShares {true, false} due counter fixed = true := by
-  intro due reset fixed
-  have accept (r : Allocation Bool) (same : r.recording = q.recording)
-      (sum : (∑ o ∈ ({true, false} : Finset Bool), r.share o) = 9) :
-      resume src ref {true, false} p r = some (r, r.batch) := by
-    refine resume_iff.mpr ⟨priorOk, ?_, rfl, .inr ⟨same.symm ▸ adjacent, rfl⟩⟩
-    unfold Matches at nextOk ⊢
-    simp only [finish, same, nine, sum] at nextOk ⊢
-    exact nextOk
-  refine ⟨accept reset rfl (by simp [reset]), accept fixed rfl (by simp [fixed]), ?_⟩
-  unfold finish at right
-  simp [checksShares, reset, fixed, due, finish, left, right]
-
-/-- A later recording cannot skip a gap, even for a measured zero. -/
-public theorem resume_gap {prior next : Allocation Owner}
-    (gap : prior.finish < next.recording.offsetUsec) :
-    resume src ref owners prior next = none := by
-  cases applied : resume src ref owners prior next with
-  | none => rfl
-  | some p =>
-    obtain ⟨valid, _, _, same | ⟨continuous, _⟩⟩ := resume_iff.mp applied
-    · exact absurd gap (same.1 ▸ not_lt.mpr valid.positive.le)
-    · exact absurd gap continuous.not_lt
-
-/-- A changed split at the same recording can still follow a stale cursor.
-Advancing the cursor prevents both answers from entering one history. -/
-public theorem stale_split {prior left right : Allocation Owner}
-    (priorOk : Matches src ref owners prior)
-    (leftOk : Matches src ref owners left) (rightOk : Matches src ref owners right)
-    (adjacent : prior.finish = left.recording.offsetUsec)
-    (same : right.recording = left.recording)
-    (changed : ∃ o ∈ owners, right.share o ≠ left.share o) :
-    resume src ref owners prior left = some (left, left.batch) ∧
-    resume src ref owners prior right = some (right, right.batch) ∧
-    resume src ref owners left right = none := by
-  refine ⟨resume_iff.mpr ⟨priorOk, leftOk, rfl, .inr ⟨adjacent, rfl⟩⟩,
-    resume_iff.mpr ⟨priorOk, rightOk, rfl, .inr ⟨by rw [same, adjacent], rfl⟩⟩, ?_⟩
-  cases applied : resume src ref owners left right with
-  | none => rfl
-  | some p =>
-    obtain ⟨_, _, _, replay | ⟨continuous, _⟩⟩ := resume_iff.mp applied
-    · obtain ⟨o, member, different⟩ := changed; exact (different (replay.2.1 o member)).elim
-    · exact (leftOk.positive.ne (same ▸ continuous).symm).elim
-
-/-- A legacy profile without scope or a missing CPU measurement cannot
-supply an allocation, even when the requested shares all vanish. -/
-public theorem resume_unmeasured {prior next : Allocation Owner}
-    (missing : next.recording.profile.scope = none ∨
-      next.recording.profile.cpuFor src.scope src.clock src.execution src.kind
-        src.worker src.workKey = none) :
-    resume src ref owners prior next = none := by
-  cases applied : resume src ref owners prior next with
-  | none => rfl
-  | some p =>
-    have valid := (resume_iff.mp applied).2.1
-    rcases missing with absent | unknown <;> [rw [valid.identity.1] at absent; rw [valid.2.2.2.2.2] at unknown] <;> contradiction
 
 end Allocation
 
@@ -501,35 +345,6 @@ public def charge (w : CpuWindow) (id : String) (scope : Scope)
     r.offsetUsec = w.startUsec ∧ w.startUsec < w.endUsec ∧
     r.offsetUsec + (r.profile.points.toList.map Point.runningUsec).sum = w.endUsec)
   r.profile.cpuFor scope .elapsed w.execution w.kind w.worker w.workKey
-
-/-- For a sampler chain the window checks the actual retained span and every
-counter transition. A later counter cannot bridge a missing middle one.
-The provider binds the chain to the incarnation named by the citation. -/
-public theorem charge_iff {w : CpuWindow} {id : String} {scope : Scope} {r : Recording}
-    {first last : Reading} {tail : List Reading} {n : Nat}
-    (chain : PhaseAccounting.Chain first tail r.profile.points.toList last) :
-    w.charge id scope (some r) = some n ↔
-      (r.validate.isOk ∧ r.profile.citation.build = id ∧ r.reference = w.reference ∧
-        r.offsetUsec = w.startUsec ∧ w.startUsec < w.endUsec ∧
-        r.offsetUsec + last.clockUsec = w.endUsec + first.clockUsec) ∧
-      r.profile.validate = .ok () ∧ r.profile.scope = some scope ∧
-      r.profile.clock = some .elapsed ∧ r.profile.execution = w.execution ∧
-      r.profile.kind = w.kind ∧ r.profile.citation.worker = w.worker ∧
-      r.profile.citation.key = w.workKey ∧ r.profile.points.toList ≠ [] ∧
-      (first :: tail).IsChain PhaseAccounting.Advances ∧
-      ∃ start, first.cpuUsec = some start ∧ last.cpuUsec = some (start + n) := by
-  have span : r.offsetUsec + (r.profile.points.toList.map Point.runningUsec).sum = w.endUsec ↔
-      r.offsetUsec + last.clockUsec = w.endUsec + first.clockUsec := by
-    have := chain.elapsed
-    omega
-  rw [← RetainedProfile.cpuFor_eq_some_iff _ _ _ _ _ _ _ chain]
-  simp [charge, guard, span]
-  split
-  · rename_i h
-    rw [and_iff_right h]
-    rfl
-  · rename_i h
-    simp [h]
 
 /-- Sum each expected member once. Neither an empty roster nor a missing
 member supplies a measured zero. Different sampling cadences are allowed. -/
@@ -585,7 +400,7 @@ public theorem reconcile {Atom : Type*} [DecidableEq Atom]
 
 /-- An observed zero cannot be dropped when all other charges survive.
 The two calls differ only in the availability of this one recording. -/
-public theorem omit_zero {id : String} (present : id ∈ members)
+private theorem omit_zero {id : String} (present : id ∈ members)
     (zero : w.charge id (scope id) (recording id) = some 0)
     (complete : ∀ i ∈ members, i ≠ id →
       (w.charge i (scope i) (recording i)).isSome) :
@@ -622,7 +437,7 @@ private theorem chargeTop_eq_top_iff {id : String} {s : Scope} {rec : Option Rec
   cases h : w.charge id s rec <;> simp [chargeTop, h]
 
 /-- `total` returns `some n` iff `totalTop` equals `(n : WithTop Nat)`. -/
-public theorem total_eq_some_iff_totalTop :
+private theorem total_eq_some_iff_totalTop :
     w.total members scope recording = some n ↔
       w.totalTop members scope recording = (n : WithTop Nat) := by
   rw [total_iff]; unfold totalTop; split
@@ -643,7 +458,7 @@ public theorem total_eq_some_iff_totalTop :
   · rename_i empty; simp [empty]
 
 /-- `totalTop` equals `⊤` iff the roster is empty or some member is unmeasured. -/
-public theorem totalTop_eq_top_iff :
+private theorem totalTop_eq_top_iff :
     w.totalTop members scope recording = ⊤ ↔
       members = ∅ ∨ ∃ id ∈ members, w.charge id (scope id) (recording id) = none := by
   unfold totalTop
@@ -651,30 +466,6 @@ public theorem totalTop_eq_top_iff :
   · rename_i nonempty
     rw [WithTop.sum_eq_top]; simp [nonempty.ne_empty, chargeTop_eq_top_iff]
   · rename_i empty; simp [Finset.not_nonempty_iff_eq_empty.mp empty]
-
-/-- `WithTop Nat` version of `reconcile`. -/
-public theorem reconcile_top {Atom : Type*} [DecidableEq Atom]
-    {population : String → Finset Atom} {physical : Finset Atom}
-    (partition : UsageWindow.Partitions members population physical)
-    (cost : Atom → Nat)
-    (faithful : ∀ id ∈ members, ∀ value,
-      w.charge id (scope id) (recording id) = some value →
-        value = ∑ a ∈ population id, cost a) :
-    w.totalTop members scope recording = (n : WithTop Nat) ↔ members.Nonempty ∧
-      (∀ id ∈ members, (w.charge id (scope id) (recording id)).isSome) ∧
-      (∑ a ∈ physical, cost a) = n :=
-  total_eq_some_iff_totalTop.symm.trans (reconcile partition cost faithful)
-
-/-- An observed zero cannot be dropped when all other charges survive (`WithTop Nat` view). -/
-public theorem omit_zero_top {id : String} (present : id ∈ members)
-    (zero : w.charge id (scope id) (recording id) = some 0)
-    (complete : ∀ i ∈ members, i ≠ id →
-      (w.charge i (scope i) (recording i)).isSome) :
-    w.totalTop members scope recording ≠ ⊤ ∧
-    w.totalTop members scope (fun i => if i = id then none else recording i) = ⊤ := by
-  obtain ⟨v, htot⟩ := Option.isSome_iff_exists.mp (omit_zero present zero complete).1
-  exact ⟨by rw [total_eq_some_iff_totalTop.mp htot]; exact WithTop.coe_ne_top,
-    totalTop_eq_top_iff.mpr (.inr ⟨id, present, by simp [charge]⟩)⟩
 
 end CpuWindow
 end Hydra.Usage.PhaseRecording

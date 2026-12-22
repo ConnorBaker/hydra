@@ -197,7 +197,7 @@ delegation of a name just certified. -/
 /-- The finite checker supplies both the disjointness guard and the
 coverage equation. The adapter relates submitted rows to the successor
 map and interprets its own name and scope encoding. -/
-public theorem checked_partition {Name : Type} [DecidableEq Name] (names : String → List Name) (key : List String → Name)
+private theorem checked_partition {Name : Type} [DecidableEq Name] (names : String → List Name) (key : List String → Name)
     {original : Ledger.Obligation} {covered : String} {children : Array Ledger.Obligation} {next : Successors String String}
     (meaning : ∀ scope path, path ∈ c.policy.denote scope ↔ key path ∈ names scope)
     (rows : ∀ i a, next i = some a ↔ (⟨i, a⟩ : Ledger.Obligation) ∈ children.toList)
@@ -211,14 +211,6 @@ public theorem checked_partition {Name : Type} [DecidableEq Name] (names : Strin
   ext path; rw [meaning, ← same.mem_iff, List.mem_append, List.mem_flatMap, Set.mem_union, meaning]
   exact or_congr_right ⟨fun ⟨i, a, found, mem⟩ => ⟨_, (rows i a).mp found, (meaning a path).mp mem⟩,
     fun ⟨⟨i, a⟩, found, mem⟩ => ⟨i, a, (rows i a).mpr found, (meaning a path).mpr mem⟩⟩
-
-/-- It suffices that successor scopes route by the configured Iets geometry
-and that each named successor belongs to the uncertified remainder. -/
-public theorem by_owner {covered : String} {next : Successors String String} (geometry : Geometry) (key : Fin geometry.count → String)
-    (routes : ∀ i a, next i = some a → ∀ name ∈ c.policy.denote a, name ∉ c.policy.denote covered ∧ key (geometry.owner name) = i) :
-    Partition c covered next := by
-  intro i a left name inside; obtain ⟨outside, atLeft⟩ := routes i a left name inside
-  exact ⟨outside, fun j b right mem => atLeft.symm.trans (routes j b right _ mem).2⟩
 
 /-- The authority checks the configured worker and partition. The child
 does not choose the roster or interpret its own certificate. -/
@@ -463,7 +455,7 @@ public def children (rows : Array Ledger.Obligation) : Successors String String 
 
 /-- Distinct identifiers give an exact interpretation of the stored
 successor array, including the empty case. -/
-public theorem children_exact {rows : Array Ledger.Obligation}
+private theorem children_exact {rows : Array Ledger.Obligation}
     (distinct : (rows.toList.map (·.id)).Nodup) (i scope : String) :
     children rows i = some scope ↔ (⟨i, scope⟩ : Ledger.Obligation) ∈ rows.toList := by
   unfold children; constructor
@@ -485,21 +477,6 @@ public theorem peer_permutation {left right : Array Ledger.Obligation}
   have equal : children left = children right := funext fun id => Option.ext fun s => by
     rw [children_exact ((same.map Ledger.Obligation.id).nodup_iff.mpr distinct), children_exact distinct]; exact same.mem_iff
   simp [peerFrontier, equal]
-
-/-- Each peer's denotation routes to its own identifier. This excludes
-overlap, without any requirement that every requested name occurs. -/
-public theorem peer_valid {scopes : Array Ledger.Obligation}
-    (distinct : (scopes.toList.map Ledger.Obligation.id).Nodup) (owner : List String → String)
-    (routes : ∀ peer ∈ scopes, ∀ name ∈ c.policy.denote peer.scope, owner name = peer.id) :
-    Valid c (peerFrontier scopes) := by
-  refine ⟨(scopes.toList.map Ledger.Obligation.id).finite_toSet.subset fun i ⟨sc, hit⟩ =>
-      List.mem_map_of_mem (f := Ledger.Obligation.id) ((children_exact distinct i sc).mp hit),
-    fun _ _ f => let ⟨sc, h, _⟩ := Option.map_eq_some_iff.mp f; ⟨sc, h⟩,
-    fun _ _ f => by obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp f; simp [Obligation.waiting], fun i a f j b o name hx hy => ?_⟩
-  obtain ⟨x, left, rfl⟩ := Option.map_eq_some_iff.mp f; obtain ⟨y, right, rfl⟩ := Option.map_eq_some_iff.mp o
-  have rt {k z} (h : children scopes k = some z) (m : name ∈ c.policy.denote z) : owner name = k :=
-    routes ⟨k, z⟩ (Array.mem_toList_iff.mp ((children_exact distinct k z).mp h)) name m
-  exact (rt left hx).symm.trans (rt right hy)
 
 /-- The conserved initial domain is the union of peer meanings. -/
 public theorem peer_accounted (c : Config) (scopes : Array Ledger.Obligation) :
@@ -650,56 +627,9 @@ private theorem snoc_from (c : Config) (base : Frontier) (xs : List Row) (event 
 private theorem snoc (c : Config) (xs : List Row) (event : Row) :
     restore c (xs ++ [event]) = advance c (restore c xs) event := snoc_from c (initial c).1 xs event
 
-/-- A successful command changes authority only on its own shard. A settlement
-may introduce successors, but each such identifier must have been fresh. -/
-public theorem command_authority {op id : String} {cmd : Ledger.Command} {reply : Ledger.Receipt}
-    {a : Ledger.Assignment} (fresh : s.1.records op = none)
-    (effect : reply ≠ .refused → (s.1.perform c.policy op (action cmd)).1 = .recorded (result reply))
-    (held : match cmd, reply with
-      | .claim i .., .assigned b => if i = id then b = a else s.1.authorized id ⟨a.epoch, a.worker⟩
-      | .settle i .., .settled | .abandon i .., .abandoned => i ≠ id ∧ s.1.authorized id ⟨a.epoch, a.worker⟩
-      | _, _ => s.1.authorized id ⟨a.epoch, a.worker⟩) :
-    (advance c s (.command op cmd reply)).1.authorized id ⟨a.epoch, a.worker⟩ := by
-  by_cases refused : reply = .refused
-  · subst reply; cases cmd <;> exact held
-  have matched := effect refused
-  simp only [advance, ite_eq_right refused, State.perform, fresh, State.attempt] at matched ⊢
-  cases cmd <;> (
-    simp only [action] at matched ⊢
-    split at matched <;> try (cases reply <;> simp_all [result]; done)
-    split at matched <;> try (cases reply <;> simp_all [result]; done)
-    rename_i h_acc; cases reply <;> simp [result] at matched)
-  · simp only [h_acc, ↓reduceIte, State.replacement, State.authorized] at held ⊢
-    split at held
-    · subst_vars; simp [Obligation.holds, matched.1, matched.2]
-    · rename_i ne; rwa [Function.update_of_ne (Ne.symm ne)]
-  · obtain ⟨ne, old, live, current⟩ := held
-    have absent : ∀ {i ob as cov ev next}, s.1.canDelegate c.policy i ob as cov ev (children next) → children next id = none := fun hdel => by
-      cases h : children _ id with | none => rfl | some scope => exact absurd ((hdel.2.2.2.1 id scope h).2.1.symm.trans live) (by simp)
-    exact ⟨old, by simp [h_acc, State.delegated, State.delegatingFrontier, absent h_acc, Ne.symm ne, live], current⟩
-  · obtain ⟨ne, old, live, current⟩ := held; exact ⟨old, by simp [h_acc, State.abandoned, Ne.symm ne, live], current⟩
-
-/-- The report comparison needs authenticated evidence, name membership and
-the first citation in addition to a fresh address and current assignment. -/
-public theorem report_effect {r first : Ledger.Report}
-    (fresh : s.2.receipts (cite r).address = none)
-    (current : s.1.authorized r.shard ⟨r.assignment.epoch, r.assignment.worker⟩)
-    (parent : r.parent = c.parent) (input : c.boundInput (cite r))
-    (member : ∃ ob, s.1.frontier r.shard = some ob ∧ r.name ∈ c.policy.denote ob.scope)
-    (canonical : match s.2.canonical (cite r).logicalKey with
-      | none => r = first | some known => known = cite first ∧ known.fact = r.fact) :
-    (c.perform s r).1 = .accepted (cite first) := by
-  classical
-  have allowed : ShardReportAuthority.Authorized s.1 c.policy.denote c.parent c.boundInput (cite r) := ⟨parent, input, current, member⟩
-  have same : (cite r).parent = c.parent := parent
-  simp only [ReportRefinement.Contract.perform, ShardReportAuthority.admit, same, ↓reduceIte, decide_eq_true allowed]
-  split at canonical
-  · subst first; exact (s.2.admit_first (cite r) fresh ‹_›).1
-  · obtain ⟨rfl, agrees⟩ := canonical; exact (s.2.admit_compatible (cite r) (cite first) fresh ‹_› agrees).1
-
 /-- Restoring a prefix cannot install a record for a command ID that
 does not occur there, even if another operation was refused. -/
-public theorem command_unused_from (empty : ∀ id, base.records id = none) {op : String}
+private theorem command_unused_from (empty : ∀ id, base.records id = none) {op : String}
     (absent : ∀ cmd reply, Ledger.Committed.command op cmd reply ∉ log) :
     (restoreFrom c base log).1.records op = none := by
   induction log using List.reverseRecOn with
@@ -716,7 +646,7 @@ public theorem command_unused_from (empty : ∀ id, base.records id = none) {op 
 
 /-- Restoring a prefix can only install receipts at the submitted
 producer's address, independently of the returned canonical citation. -/
-public theorem report_unused_from {r : Ledger.Report}
+private theorem report_unused_from {r : Ledger.Report}
     (absent : ∀ submitted first, Ledger.Committed.report submitted first ∈ log → (cite r).address ≠ (cite submitted).address) :
     (restoreFrom c base log).2.receipts (cite r).address = none := by
   induction log using List.reverseRecOn with
@@ -731,19 +661,6 @@ public theorem report_unused_from {r : Ledger.Report}
       · unfold ShardReportIdentity.State.admit; split <;> split <;> try exact prior
         split <;> [split; skip] <;> simp [ne, prior]
       · exact prior
-
-/-- Restoring a prefix cannot install a record for a command ID that
-does not occur there, even if another operation was refused. -/
-public theorem command_unused {op : String} (absent : ∀ cmd reply, Ledger.Committed.command op cmd reply ∉ log) :
-    (restore c log).1.records op = none :=
-  command_unused_from (base := (initial c).1) (fun _ => rfl) absent
-
-/-- Restoring a prefix can only install receipts at the submitted
-producer's address, independently of the returned canonical citation. -/
-public theorem report_unused {r : Ledger.Report}
-    (absent : ∀ submitted first, Ledger.Committed.report submitted first ∈ log → (cite r).address ≠ (cite submitted).address) :
-    (restore c log).2.receipts (cite r).address = none :=
-  report_unused_from (base := (initial c).1) absent
 
 /-- Every entry for an operation recovers its submitted response in the
 later state. This includes failed partition checks. The concrete provider
