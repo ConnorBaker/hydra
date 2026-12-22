@@ -824,4 +824,52 @@ public theorem Checked.settled (checked : Checked pin c log) {op i covered evide
   have update := installed.2.2.2 child.id (State.settled_successor_was_fresh (restore c prior).1 c.policy op i ⟨a.epoch, a.worker⟩ covered evidence (children rows) fresh ok child.id child.scope hit).1
   rwa [hit] at update
 
+/-- Across restarts, lost replies, and authority promotions, a protected
+joint SQLite log bound to `pin` and `c`:
+1. preserves the prior prefix, conserves `c.policy.denote c.parent.root.scope`,
+   and recovers a valid `ShardReportIdentity.State`;
+2. is ready to seal `c.policy.denote c.parent.root.scope` iff every frontier
+   obligation has retired with no recorded failure;
+3. binds every committed report to an eligible roster member, its exact
+   `ShardReportAuthority.Authorized` cut, and idempotent replay;
+4. reuses the first realization registration key for any compatible
+   replacement citation while rejecting the replacement's own intent. -/
+public theorem runtime_discovery_refinement
+    {before after : Hydra.AuthorityPromotion.State Row} {epoch : Nat}
+    (bound : Bound policy pin c) (covered : prior <+: before.protectedLog)
+    (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)
+    (served : after.CanServe epoch log) (checked : Checked pin c log) :
+    let recovered := restore c log
+    (prior <+: log ∧ Progress c (restore c prior) recovered ∧
+      recovered.1.accounted c.policy.denote = c.policy.denote c.parent.root.scope ∧
+      recovered.2.Valid) ∧
+    (recovered.1.readyToSeal (c.policy.denote c.parent.root.scope) ↔
+      (∀ id, recovered.1.frontier id = none) ∧ recovered.1.failed = ∅) ∧
+    (∀ pre submitted canonical tail,
+      log = pre ++ .report submitted canonical :: tail →
+      (submitted.shard, submitted.assignment.worker) ∈ pin.members ∧
+      ShardReportAuthority.Authorized (restore c pre).1 c.policy.denote c.parent c.boundInput (ReportRefinement.cite submitted) ∧
+      recovered.2.canonical (ReportRefinement.cite submitted).logicalKey = some (ReportRefinement.cite canonical) ∧
+      c.perform recovered submitted = (.accepted (ReportRefinement.cite canonical), recovered)) ∧
+    (∀ (registry : Hydra.Realization.Registration.State Ledger.Parent (List String) String Citation)
+      (upper : Nat) (report canonical : Citation) (selection : String) (key : Hydra.Completion.Key),
+      recovered.2.receipts report.address = none →
+      recovered.2.canonical report.logicalKey = some canonical →
+      canonical.fact = report.fact →
+      canonical ≠ report →
+      registry.bindings (canonical.intent selection).origin = some ⟨canonical.ordinal, canonical, key⟩ →
+      (recovered.2.admit report true).1 = .accepted canonical ∧
+        registry.ensure upper (canonical.intent selection) = (.registered key, registry) ∧
+        registry.ensure upper (report.intent selection) = (.conflict, registry)) := by
+  intro recovered
+  obtain ⟨hpre, hprog, hacc, hvalid⟩ := protected_recovery bound covered steps served checked
+  refine ⟨⟨hpre, hprog, hacc, hvalid⟩,
+    State.readyToSeal_iff recovered.1 c.policy.denote (c.policy.denote c.parent.root.scope) hacc, ?_, ?_⟩
+  · intro pre submitted canonical tail place
+    obtain ⟨hmem, hauth, hcanon, _, _, hrep⟩ := checked.report bound place
+    exact ⟨hmem, hauth, hcanon, hrep⟩
+  · intro registry upper report canonical selection key hfresh hknown hfact hne hreg
+    exact recovered.2.compatible_reuses_registration registry upper report canonical selection key
+      hfresh hknown hfact hvalid hne hreg
+
 end Hydra.Controller.ShardAuthority.Delegation.Joint

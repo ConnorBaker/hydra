@@ -316,3 +316,52 @@ end
 
 end ExitClaim
 end Hydra.Evaluator.ManagedIets
+
+namespace Hydra.Evaluator.ManagedIets.Telemetry
+
+open Hydra.Usage Hydra.WP
+
+/-- A successful `reopenCpu` replays both retained files against the exact
+execution, reads the matching meter pin, checks `CpuTrace.Bound`, verifies
+per-reading `CpuBand.Contains` and chronological/counter ordering across the
+entire retained series, and returns the exact `PhaseAccounting.cpuTotal`. -/
+public theorem Segment.reopenCpu_audited
+    {seg : Segment} {commands : System.FilePath} {snap : Snapshot}
+    {attachment : Attachment} {meter : SystemdTelemetry.Attachment}
+    {source : ByteArray} {trace : CpuTrace} {s t : World} {total : Nat}
+    (ok : seg.reopenCpu commands snap attachment meter source trace s = .ok (some total) t) :
+    ∃ u r rs,
+      seg.reopen commands attachment.config.directory snap s = .ok (some (r, rs)) u ∧
+      seg.verify snap = some (r, rs) ∧
+      IO.FS.readFile (commands / s!"{seg.target.execution.id}.meter.json") u = .ok trace.pin t ∧
+      trace.Bound seg snap attachment meter source ∧
+      List.Forall₂ CpuBand.Contains trace.bands rs ∧
+      trace.bands.IsChain CpuBand.Before ∧
+      PhaseAccounting.cpuTotal r.profile.points.toList = some total := by
+  unfold reopenCpu at ok
+  obtain ⟨opt, u, hreopen, rest⟩ := EIO.bind_ok ok
+  cases opt with
+  | none => cases (EIO.pure_ok rest).1
+  | some pair =>
+    obtain ⟨r, rs⟩ := pair
+    obtain ⟨pin, w, hpin, tail⟩ := EIO.bind_ok rest
+    split at tail
+    · rename_i heq
+      subst pin
+      have ⟨haudit, rfl⟩ := EIO.pure_ok tail
+      unfold auditCpu at haudit
+      simp only [Bind.bind, Option.bind_eq_some_iff] at haudit
+      obtain ⟨_, hbound, ⟨r', rs'⟩, hver, _, hcheck, hcpu⟩ := haudit
+      simp only [guard] at hbound hcheck
+      split at hbound
+      · rename_i hB
+        split at hcheck
+        · rename_i hC
+          have hreopen_ver := (Segment.reopened hreopen).choose_spec.2.2
+          rw [hreopen_ver] at hver; cases Option.some.inj hver
+          exact ⟨u, r, rs, hreopen, hreopen_ver, hpin, hB, hC.1, hC.2, hcpu⟩
+        · cases hcheck
+      · cases hbound
+    · cases (EIO.pure_ok tail).1
+
+end Hydra.Evaluator.ManagedIets.Telemetry

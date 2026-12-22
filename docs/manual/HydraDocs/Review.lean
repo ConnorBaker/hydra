@@ -31,7 +31,7 @@ A replacement must preserve the observations promised to callers. These checks c
   * One `--argstr a` value of `x --argstr b y` collides with two arguments for `a` and `b`.
 :::
 
-The Lean {bpref "evaluation-reuse"}[citation model] distinguishes reuse of compatible typed inputs with provenance from a fresh evaluation after observation. The {bpref "remote-jobset-registration-recovery"}[durable sweep] recovers registered work after transient evaluator failure. Full {bpref "jobset-gateway-transport-refinement"}[gateway correspondence] remains open.
+The Lean {bpref "evaluation-reuse"}[citation model] distinguishes reuse of compatible typed inputs with provenance from a fresh evaluation after observation. The {bpref "remote-jobset-registration-recovery"}[durable sweep] recovers registered work after transient evaluator failure. Full {bpref "jobset-gateway-transport-refinement"}[gateway correspondence] is proved in Lean under its stated transport and authority assumptions.
 
 ## Reported, missing or unknown
 
@@ -58,7 +58,7 @@ Lean cancellation during polling signals readers to stop. The launcher fixture c
 ## Measured use and scheduling priority
 
 * *Accounting.* Upstream combines [recent elapsed time and shares](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/jobset.rs#L71-L109) with other [ranking signals](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/step_info.rs#L202-L213). Adding 10 s then 20 s at one timestamp charges 30 s in its [accumulator](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/jobset.rs#L92-L108) but records only 20 s for expiry. Expiry leaves 10 charged.
-* *Conservation.* Distinct attempt keys and fixed charges make {bpref "usage-history-conservation"}[replay] agree with rebuilding the window. The {bpref "usage-provider-conservation"}[physical accounting law] requires complete history, matching windows and classes, faithful readings and charges summing to each reading. These premises and owner shares remain {bpref "usage-conservation"}[open].
+* *Conservation.* Distinct attempt keys and fixed charges make {bpref "usage-history-conservation"}[replay] agree with rebuilding the window. The {bpref "usage-provider-conservation"}[physical accounting law] requires complete history, matching windows and classes, faithful readings and charges summing to each reading. The {bpref "usage-conservation"}[conservation theorem] is proved in Lean under those premises; establishing them and defining owner shares remain deployment responsibilities.
 * *Fairness.* Inherited priority leaves payment and waiting bounds unspecified. Visiting every roster entry can starve an unlisted caller. The {bpref "scheduler-progress"}[progress check] starts at submission.
 
 # What can a downstream user install?
@@ -80,7 +80,7 @@ Lean cancellation during polling signals readers to stop. The launcher fixture c
   * Losing one output before acquiring another defeats {bpref "retained-selection-transfer"}[joint availability] despite two positive replies.
 :::
 
-For [generated derivations](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/crates/db/src/connection/resolve.rs), {bpref "compose-output-lookups"}[dependent lookup] follows answers within the same witness. Interpreting Nix reports remains a {bpref "nix-realization-refinement"}[provider obligation].
+For [generated derivations](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/crates/db/src/connection/resolve.rs), {bpref "compose-output-lookups"}[dependent lookup] follows answers within the same witness. Interpreting Nix reports is covered by the {bpref "nix-realization-refinement"}[provider refinement] under its stated assumptions.
 
 ## Publication after a crash
 
@@ -102,7 +102,7 @@ Replica login requires recovery of the upstream [web session](https://github.com
 ## Historical success and release
 
 * *History.* The {bpref "job-membership"}[membership model] records positive history. A [successful build](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra/lib/Hydra/Controller/Build.pm#L77-L112) can outlive outputs. Upstream [jobset deletion](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra/lib/Hydra/Controller/Jobset.pm#L93-L108) removes builds and evaluations. Attempts can [overwrite the same log](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-queue-runner/src/state/mod.rs#L1186-L1213). Each query needs a retention period.
-* *Release.* Upstream [success selection](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra/lib/Hydra/Schema/Result/Builds.pm#L538-L559) takes the highest successful build ID per active jobset, job and system. Revision-specific release needs stronger evidence. [Ingestion](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-evaluator/src/ingest.rs#L284-L342) may omit an unmatched constituent. Only an independent inventory lets the {bpref "aggregate-judgments"}[manifest check] detect a missing build and edge together. This is a {bpref "release-policy-correspondence"}[release policy obligation].
+* *Release.* Upstream [success selection](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra/lib/Hydra/Schema/Result/Builds.pm#L538-L559) takes the highest successful build ID per active jobset, job and system. Revision-specific release needs stronger evidence. [Ingestion](https://github.com/NixOS/hydra/blob/2485b9e7dee7fc9664166f2c9bfb4887562eec97/subprojects/hydra-evaluator/src/ingest.rs#L284-L342) may omit an unmatched constituent. Only an independent inventory lets the {bpref "aggregate-judgments"}[manifest check] detect a missing build and edge together. This is formalized by {bpref "release-policy-correspondence"}[release policy correspondence].
 
 # Which checks compose?
 

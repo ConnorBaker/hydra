@@ -1054,3 +1054,70 @@ public theorem Update.delayed {Value : Type*} [DecidableEq Value]
   exact .inl (by simp [apply, ok])
 
 end Hydra.Fencing
+
+namespace Hydra.Store.PublicationRefinement.Joint
+
+open PublicationEvidence Retention JobPublication Availability
+open Hydra.WP
+
+/-- Joint refinement of the Nix artifact store adapter: under faithful
+direct-reference observations, accepted verified paths, and coherent origin
+at the initial cut, a successful retained destination read certifies exact
+root transfer; with per-transition root protection across cuts `0 .. last`,
+the recorded closure stays present at every cut and the interval promise
+holds if and only if no reachable artifact loses acceptance. -/
+public theorem nix_store_refinement
+    {context : ReadContext} {destination : String} {roots : Finset Artifact}
+    {answer : Capabilities.CertifiedView destination Receipt Artifact String roots}
+    {s t : World}
+    (ok : destinationReader.read context destination roots s = .ok (.ok answer) t)
+    {views : String → Nat → DestinationObservation Artifact String}
+    {last : Nat} {active : Nat → Set Artifact}
+    (protect : let atCut := views destination
+      ∀ i < last, Protected {a | a ∈ answer.view.revision.roots} (active i) (atCut i) (atCut (i + 1)))
+    {worker : DestinationObservation Artifact String} {origin : Receipt}
+    (originMatch : sameObservation answer.view.revision.table origin.table = true)
+    (source : Coherent origin.table worker.references worker.resolve worker.accepted) :
+    let receipt := answer.view.revision
+    let registry := context.registry
+    receipt.scope = ⟨destination, context.observation, registry.storeDir⟩ ∧
+    receipt.selector = registry.client.store ∧
+    ∃ u v w stdout live b audited during, ∃ lock : IO.FS.Handle,
+      Command registry.nix registry.client #["store", "verify", "--stdin"]
+        (some (String.intercalate "\n" (receipt.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
+      PublicationEvidence.Query registry.nix registry.client receipt.scope receipt.roots live v w ∧
+      sameObservation receipt.table live = true ∧
+      Nix.RequisiteCalls registry.client receipt.table receipt.roots.toList w b ∧
+      Nix.DirectCalls registry.client receipt.table receipt.table.keys b audited during ∧
+      lock.unlock audited = .ok () t ∧
+      ((∀ p row, live[p]? = some row → (views destination 0).resolve p = some (row.artifact p)) →
+       (∀ p ∈ receipt.table.toList.map Prod.fst, ∀ artifact,
+         (views destination 0).resolve p = some artifact → artifact ∈ (views destination 0).accepted) →
+       Nix.DirectObservation registry.client receipt.scope.storeDir
+         (Retention.outgoing (views destination 0)) during →
+       Transfer worker (views destination 0) (roots : Set Artifact) ∧
+       (∀ i ≤ last, Present receipt (views destination i)) ∧
+       ((promise receipt last).kept (fun dest i => (views dest i).resolved) ↔
+         ∀ i < last, ∀ a ∈ required receipt,
+           a ∈ (views destination i).accepted → a ∈ (views destination (i + 1)).accepted)) := by
+  intro receipt registry
+  obtain ⟨scope, selector, u, v, w, stdout, live, b, audited, during, lock,
+    verify, lastQuery, sameLive, recursive, direct, unlocked, interpret⟩ :=
+    destinationReader_transfer ok
+  have destEq : receipt.scope.destination = destination := congrArg Scope.destination scope
+  refine ⟨scope, selector, u, v, w, stdout, live, b, audited, during, lock,
+    verify, lastQuery, sameLive, recursive, direct, unlocked,
+    fun registered trusted faithful => ?_⟩
+  obtain ⟨coh, xfer⟩ := interpret (views destination 0) registered trusted faithful
+  have transfer0 := xfer worker origin originMatch source
+  have protect' : ∀ i < last,
+      Protected {a | a ∈ receipt.roots} (active i)
+        (views receipt.scope.destination i) (views receipt.scope.destination (i + 1)) := by
+    simpa only [destEq] using protect
+  have coh' : Coherent receipt.table (views receipt.scope.destination 0).references
+      (views receipt.scope.destination 0).resolve (views receipt.scope.destination 0).accepted := by
+    simpa only [destEq] using coh
+  obtain ⟨presentAll, keptIff⟩ := kept_iff (receipt := receipt) views last active coh' protect'
+  exact ⟨transfer0, by simpa only [destEq] using presentAll, by simpa only [destEq] using keptIff⟩
+
+end Hydra.Store.PublicationRefinement.Joint

@@ -496,3 +496,115 @@ open Hydra.Controller.WorkerDispatch (Succeeds call_ok bound pure_ok throw_not)
 variable {client : Client} {grant : Grant} {s t : World}
 
 end Hydra.Controller.NamedRealizationConsumer.TerminalRetirement
+
+namespace Hydra.Controller.NamedRealizationConsumer.Dispatch
+
+open Hydra.Agent Hydra.Completion WorkerDispatch Relation
+open Hydra.Completion.ResourceReservedSQLite
+open Hydra.WP Std.WP
+
+local notation "State" => GrantRecovery.State UInt64 UInt64 String
+local notation "Path" => ReflTransGen GrantRecovery.State.Step
+
+/-- From a fresh authoritative comparison `Issued row before after`, the
+grant receipt and pending dispatch survive across retries and replacements;
+a prepared `Ready` task yields a concrete `Dispatched` and `Attempt` exchange
+against the configured worker route (including error/lost replies), and any
+terminal `resolve` commit becomes permanently irrevocable and idempotent. -/
+public theorem Issued.eligibility_correspondence
+    {K : Type} {scan : Scan K} {connect : Route → ScopedTransport}
+    {clients : Std.HashMap UInt64 ScopedTransport}
+    {row : RecordedGrant} {before after sample : State}
+    (won : Issued row before after)
+    (path : Path after sample)
+    (opened : scan.config.clients connect = .ok clients)
+    (current : sample.pendingDispatch row.call.key = some (handle row).dispatch)
+    (v : Ready scan clients row sample)
+    (outcome : Outcome) :
+    (after.pendingDispatch row.call.key = some (handle row).dispatch ∧
+      sample.records (row.call.key, row.call.operation) =
+        some ⟨row.call.request, .granted row.assignment⟩ ∧
+      sample.grant row.call.key row.call.operation row.call.request =
+        (.recorded (.granted row.assignment), sample)) ∧
+    v.Dispatched connect ∧
+    v.Attempt connect ∧
+    (let committed := sample.resolve row.call.key row.call.request.claimant row.assignment outcome
+     committed.1 = .committed ∧ ∀ last, Path committed.2 last →
+       last.authority row.call.key = .terminal row.assignment outcome ∧
+       last.pendingDispatch row.call.key = none ∧
+       last.grant row.call.key row.call.operation row.call.request =
+         (.recorded (.granted row.assignment), last) ∧
+       last.resolve row.call.key row.call.request.claimant row.assignment outcome =
+         (.alreadyCommitted, last)) := by
+  have recovered := won.recover
+  have disp := won.dispatch path opened current v
+  exact ⟨⟨recovered.1, recovered.2 sample path⟩, disp, v.attempt disp, won.hidden path current outcome⟩
+
+/-- Joint dispatch and eventual service refinement: combines an atomic
+authoritative comparison (`Issued row before after`, whose pending dispatch and
+grant receipt survive across retries before and after first send), the
+authenticated receiver effect check (`Ready.Dispatched` and `Ready.Attempt`),
+irrevocable hidden-commit handling (`Issued.hidden`), and eventual confirmed
+service (`HeldService.realization`) under explicit authority availability,
+worker readiness, and fair retry assumptions. -/
+public theorem joint_transaction_and_eventual_dispatch
+    {S L : Type} {K : Type} [LinearOrder K]
+    {ts : Cslib.LTS S L} {states : Cslib.ωSequence S} {labels : Cslib.ωSequence L}
+    {w : HeldService.Watch S}
+    {scan : Scan K} {connect : Route → ScopedTransport}
+    {clients : Std.HashMap UInt64 ScopedTransport}
+    {row : RecordedGrant} {before after sample : State}
+    (won : Issued row before after)
+    (path : Path after sample)
+    (opened : scan.config.clients connect = .ok clients)
+    (current : sample.pendingDispatch row.call.key = some (handle row).dispatch)
+    (v : Ready scan clients row sample)
+    (outcome : Outcome)
+    (run : HeldService.Maximal ts states labels)
+    (fair : w.Fair (HeldService.realizationHit scan row) ts states labels)
+    (history : Nat → State)
+    (initial : Path GrantRecovery.State.empty (history 0))
+    (order : ∀ j, Path (history j) (history (j + 1)))
+    (stored : (history 0).records (row.call.key, row.call.operation) =
+      some ⟨row.call.request, .granted row.assignment⟩)
+    (faithful : ∀ i, ∀ g ∈ scan.rows i, (history i).records (g.call.key, g.call.operation) =
+      some ⟨g.call.request, .granted g.assignment⟩)
+    (window : ts.OmegaExecution states labels → (∀ i, w.pending (states i)) →
+      ∃ start ≥ w.next (states 0), ∃ cut, scan.Wins row start cut ∧
+        HeldService.Keeps w.eligible (HeldService.realizationHit scan row) start
+          (scan.delay row start cut))
+    (executed : Nat → Service.Visit scan clients row → Prop)
+    (serve : ∀ i, HeldService.Reached ts states labels (i + 1) →
+      w.Visit (HeldService.realizationHit scan row) (states i) (states (i + 1)) →
+        ∃ visit cut, executed i visit ∧
+          visit.AtCut (history (w.next (states i))) cut (history (w.next (states i) + 1))) :
+    (after.pendingDispatch row.call.key = some (handle row).dispatch ∧
+      sample.records (row.call.key, row.call.operation) =
+        some ⟨row.call.request, .granted row.assignment⟩ ∧
+      sample.grant row.call.key row.call.operation row.call.request =
+        (.recorded (.granted row.assignment), sample)) ∧
+    v.Dispatched connect ∧
+    v.Attempt connect ∧
+    (let committed := sample.resolve row.call.key row.call.request.claimant row.assignment outcome
+     committed.1 = .committed ∧ ∀ last, Path committed.2 last →
+       last.authority row.call.key = .terminal row.assignment outcome ∧
+       last.pendingDispatch row.call.key = none ∧
+       last.grant row.call.key row.call.operation row.call.request =
+         (.recorded (.granted row.assignment), last) ∧
+       last.resolve row.call.key row.call.request.claimant row.assignment outcome =
+         (.alreadyCommitted, last)) ∧
+    ∃ i, HeldService.Reached ts states labels (i + 1) ∧
+      w.Visit (HeldService.realizationHit scan row) (states i) (states (i + 1)) ∧
+      ∃ visit cut, executed i visit ∧
+        visit.AtCut (history (w.next (states i))) cut (history (w.next (states i) + 1)) ∧
+        visit.Confirmed cut connect ∧
+        ∀ last, Path (history (w.next (states i) + 1)) last →
+          last.authority row.call.key = .terminal row.assignment .succeeded ∧
+          last.grant row.call.key row.call.operation row.call.request =
+            (.recorded (.granted row.assignment), last) := by
+  refine ⟨⟨won.recover.1, won.recover.2 sample path⟩, won.dispatch path opened current v,
+    v.attempt (won.dispatch path opened current v), won.hidden path current outcome, ?_⟩
+  exact HeldService.realization run fair opened history initial order stored faithful
+    window executed serve
+
+end Hydra.Controller.NamedRealizationConsumer.Dispatch

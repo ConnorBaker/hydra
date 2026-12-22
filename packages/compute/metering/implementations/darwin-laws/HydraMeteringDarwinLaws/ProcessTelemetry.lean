@@ -121,4 +121,38 @@ public theorem source_read_exited {cfg : IO.Process.StdioConfig} (helper : Syste
 
 end
 
+/-- Compose metadata binding, bracketed live sampling, exact clock/counter
+conversion, and immediate retirement on child exit for the macOS process
+telemetry adapter. -/
+public theorem process_telemetry_refinement {cfg : IO.Process.StdioConfig}
+    (helper : System.FilePath) (child : IO.Process.Child cfg) (expectedStart : Nat)
+    (base : Timebase) (execution : Execution) (worker workKey : String)
+    {s t : World} {r : Reading} {code : UInt32} {line : String}
+    {exitCode : UInt32} {childExit : Option UInt32} :
+    let meter := source helper child expectedStart base execution worker workKey
+    let tag := s!"{execution.occurrence}:{child.pid}:{expectedStart}"
+    (meter.execution = execution ∧ meter.worker = worker ∧ meter.workKey = workKey ∧
+      meter.incarnation = tag ∧ meter.kind = .realization ∧ meter.clock = .elapsed ∧
+      meter.scope = ⟨"darwin-libproc-v0", tag, .process, some .physicalFootprint⟩) ∧
+    (meter.read s = .ok (some r) t ↔
+      helper.isAbsolute = true ∧ ∃ u v result,
+        child.tryWait s = .ok none u ∧
+        IO.Process.output { cmd := helper.toString, args := #[toString child.pid] } none u =
+          .ok result v ∧
+        child.tryWait v = .ok none t ∧ result.exitCode = 0 ∧
+        reading meter.incarnation expectedStart base result.stdout = some r) ∧
+    (checkedReading meter.incarnation expectedStart base exitCode childExit line = some r ↔
+      exitCode = 0 ∧ childExit = none ∧
+      ∃ now user system footprint : Nat,
+        (line.trimAscii.toString.splitOn " ").mapM String.toNat? =
+          some [expectedStart, now, user, system, footprint, base.numer, base.denom] ∧
+        0 < expectedStart ∧ expectedStart ≤ now ∧ 0 < base.numer ∧ 0 < base.denom ∧
+        r = ⟨meter.incarnation, now * base.numer / (base.denom * 1000),
+          some ((user + system) * base.numer / (base.denom * 1000)), none, some footprint⟩) ∧
+    (child.tryWait s = .ok (some code) t → meter.read s = .ok none t) :=
+  ⟨source_metadata helper child expectedStart base execution worker workKey,
+   source_read_iff,
+   checkedReading_iff,
+   source_read_exited helper child expectedStart base execution worker workKey⟩
+
 end Hydra.Usage.Darwin

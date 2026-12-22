@@ -90,7 +90,7 @@ The three-guest `reserved-grants` run passed with both pinned SQL engines and th
 
 Two independent Lean sweeps started both callbacks on one held assignment. Accounting bounds recorded holds. Linking each physical start to a hold requires execution admission.
 
-The {bpref "managed-worker-recovery"}[PostgreSQL launch fixture] races independent clients for one held grant. Lose the acquired permission reply and restart the writer immediately. A fresh Lean process recovers the occurrence and settles using the fixture’s supplied quiescence evidence. Delayed claims cannot reopen unused retirement. Another grant cannot reuse the occurrence. Unrelated capacity stays charged. Promoted-writer correspondence remains open.
+The {bpref "managed-worker-recovery"}[PostgreSQL launch fixture] races independent clients for one held grant. Lose the acquired permission reply and restart the writer immediately. A fresh Lean process recovers the occurrence and settles using the fixture’s supplied quiescence evidence. Delayed claims cannot reopen unused retirement. Another grant cannot reuse the occurrence. Unrelated capacity stays charged. The fixture uses a single restarted writer; {bpref "postgres-worker-launch-refinement"}[promoted-writer correspondence] is proved in Lean under its stated assumptions.
 
 The same fixture exercises the {bpref "web-native-worker-realization"}[managed evidence pool]. A grant in a separate status history supplies no permission there. Exact terminal bytes survive restart while capacity stays held. A matching retired occurrence with fixture-supplied quiescence permits release. Wrong occurrence, mode, missing journal or disabled settlement trigger cause refusal.
 

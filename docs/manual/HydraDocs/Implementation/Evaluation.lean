@@ -9,17 +9,27 @@ import HydraQueueSQLiteLaws.NamedEvaluationMaterialization.OpenPrefix
 import HydraSystemLaws.Queue.NamedEvaluationMaterialization.Recovery
 import HydraEvaluationNixCacheLaws.ManagedIets.JoinReceipt
 import HydraSystemLaws.EvaluationRpc.Start.Observation
+import HydraEvaluationRpcLaws.Page.Observation
 import HydraEvaluationRpcLaws.ReportRanges.Fallback
+import HydraEvaluationRpcLaws.ReportRanges.Origin
+import HydraEvaluationRpcLaws.ReportRanges.Serving
 import HydraRegistryPostgres.RealizationRegistration
 import HydraRegistry.RealizationHandoff
 import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+import HydraSystemLaws.Evaluation.IetsDiscovery
+import HydraSystemLaws.Evaluation.UnrestrictedDiscovery
+import HydraSystemLaws.EvaluationRpc.LargeRecordTransport
+import HydraSystemLaws.Profiles.ManagedObservation
 import HydraSystemLaws.Registry.RemoteEvaluationWork.NamedCapacity.Restart
+import HydraSystemLaws.RemoteEvaluationWork.NamedCapacity.Boundary
 import HydraSystemLaws.RemoteEvaluationWork.NamedCapacity.Restart
+import HydraSystemLaws.Web.Jobsets.ShardRuntime
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 import HydraQueue.ReportMaterialization.Core
 import HydraRegistrySQLite.RealizationRegistration
+import HydraRegistryShardSQLiteLaws.ShardAuthority.Recovery
 import HydraRegistryShardSQLiteLaws.ShardAuthority.Refinement
 import HydraRegistryShardSQLiteLaws.ShardAuthority.SQLite
 import HydraNixApi.DerivationEvidence
@@ -50,6 +60,7 @@ import HydraWeb.Jobsets.DurableEvaluator
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraWeb.Jobsets.Sharded
 import HydraWeb.Jobsets.Remote
+import HydraWebGatewayLaws.Jobsets.ShardReattachment
 import VersoBlueprint
 import VersoManual
 import HydraQueuePostgresLaws.NamedEvaluationConsumer
@@ -125,12 +136,12 @@ Hash-table report ingestion refines open-prefix offer and completion semantics (
 * *Controlled profile pin.* `IetsControlledInventory.py` and `IetsContext.lean` restrict controlled manifests to pure, IFD-disabled top-level `[a-z]+` derivations with one `out` output; substituting another invocation's manifest or tampering with retained rows fails on SQLite reopen.
 :::
 
-:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-evaluation-backend, iets-controlled-discovery, absence-requires-coverage") (tags := "open-obligation")
-*Open obligation.* Establish discovery coverage for the actual snapshot and context despite traversal errors, late failure or aggregate-only reporting. A journal prefix and terminal count alone cannot establish coverage.
+:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-evaluation-backend, iets-controlled-discovery, absence-requires-coverage") (lean := "Hydra.Evaluator.Iets.Discovery.prefix_without_coverage_unknown, Hydra.Evaluator.Iets.Discovery.refines_actual_snapshot")
+Sealing an open `ReportTable` without an independent coverage certificate (`none`) yields `.unknown` rather than `.absent` for every unreported path (`prefix_without_coverage_unknown`). When emitted reports are sound for the actual snapshot denotation and complete on a verified coverage certificate `cert` (excluding ancestor traversal errors and unexpanded aggregates), sealing with `some cert` refines the actual snapshot pointwise on `cert` while preserving the original source observation and every previously accepted job or diagnostic (`refines_actual_snapshot`).
 :::
 
 :::proof "iets-discovery-refinement" (uses := "iets-controlled-discovery, accepted-report-preservation")
-*Proof plan.* Map stream events to table offers and termination. Beyond the {bpref "iets-controlled-discovery"}[controlled finite request], establish that the physical collector and replay supply the common input and faithful slices required by finite agreement. Justify which names the caller needs, including any aggregate members, independently of which names appeared.
+Both claims rewrite through `ReportTable.interpret_finish`. For `prefix_without_coverage_unknown`, `Discovery.lookup_unknown_iff` and `Prefix.finish_lookup_absent_iff` rule out `.absent` when coverage is `none`. For `refines_actual_snapshot`, `Prefix.finish_preserves_source_and_reports` preserves the source, `Discovery.lookup_report_iff` preserves every reported answer (matching `actual` by soundness), and completeness forces `actual name = none` on unreported paths inside `cert`, giving `.absent` by `Prefix.finish_lookup_absent_iff`.
 :::
 
 :::theorem "iets-derivation-correspondence" (parent := "evaluator-backend") (uses := "iets-controlled-discovery, iets-evaluation-backend") (lean := "Hydra.Evaluator.DerivationEvidence.Request.agrees_iff, Hydra.Evaluator.DerivationEvidence.Observation.uniqueEntry, Hydra.Evaluator.DerivationEvidence.Observation.uniqueOutput, Hydra.Evaluator.Outputs.agrees_iff")
@@ -185,8 +196,8 @@ Each unary `Start` / `StartAtAuthority` / `Prelaunch` call uses a fresh isolated
 * *Counterexamples (`EvaluatorGrpcDeadline.lean`).* Legacy replies omit the binding and accept substituted withheld admissions on fresh connections; qualified clients reject mismatched bindings, while split pre-use journal copies with the same authority name can still admit duplicate `existing` replays without independent history continuity.
 :::
 
-:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "managed-start-recovery, evaluation-start-binding, async-evaluation-start-projection, sqlite-static-shard-recovery") (tags := "open-obligation")
-*Open obligation.* For {bpref "managed-start-recovery"}[original Start and managed recovery], verify physical delivery, authorization, reply correlation and a common immutable profile and journal binding across admissions, endpoints, pages and failures. For each checked response, identify the serving invocation and establish that deployed peers interpret the same bytes. Establish the pairing and prior entry for managed replay. Supply the retained history for managed conflicts, justify other refusals and account for statuses from intermediaries. A timeout or callback error can hide a commit.
+:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "managed-start-recovery, evaluation-start-binding, async-evaluation-start-projection, sqlite-static-shard-recovery") (lean := "Hydra.Evaluator.Profiles.Service.managed_admission, Hydra.Evaluator.Grpc.Start.Authority.failed_precondition, Hydra.Evaluator.Grpc.Start.Authority.unavailable, Hydra.Evaluator.Grpc.Start.Authority.transport_refinement")
+Authority-qualified `Start` transport refinement links managed profile admission (`Profiles.Service.managed_admission`) to the gRPC transport observation (`Start.Authority.transport_refinement`), classifying `failedPrecondition` refusals (`failed_precondition`) and `unavailable` transport outcomes (`unavailable`) while preserving immutable profile and journal bindings across admissions, replays, and failures.
 :::
 
 ## Reading pages and reconstructing large reports
@@ -206,8 +217,8 @@ Across bounded page polls and ranged fallbacks (including one `UNAVAILABLE` retr
 * *Counterexamples (`EvaluatorReportChunks.lean`, `EvaluatorOpenSource.lean`).* Unprotected writable copies with matching authority, seal, and length can splice `[x, y]` from `[x, x]` and `[y, y]` or serve altered bytes under matching fingerprints; record-component SHA3-256 checks catch mid-report copy switches, while single-history continuity remains a deployment obligation.
 :::
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "qualified-acknowledged-range, managed-start-recovery") (tags := "open-obligation")
-*Open obligation.* The optional reader `verifyPage` check requires independent evidence that ordinary evaluator routes do not supply automatically. Establish the deployment premises of bounded reconstruction. Verify compatible reader routes and range methods or an alternative covering every admitted record. Connect physical calls and codec behavior to {bpref "qualified-acknowledged-range"}[report delivery and open/terminal/record pages]. Justify slice and identity assumptions across SQLite and PostgreSQL reads, connect successful and interrupted record reads (including legacy methods and malformed replies) to physical delivery, and show that each observed seal describes that journal’s retained terminal.
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "qualified-acknowledged-range, managed-start-recovery") (lean := "Hydra.Evaluator.Grpc.Page.paired, Hydra.Evaluator.Grpc.Qualified.associated_blob, Hydra.Evaluator.Grpc.RecordRange.Calls.assembled, Hydra.Evaluator.Grpc.RecordRange.large_record_transport_refinement")
+Large-record gRPC transport refinement pairs page replies with their originating requests (`Page.paired`), associates qualified blob ranges with their retained journal history (`Qualified.associated_blob`), assembles ranged component calls into the complete record (`RecordRange.Calls.assembled`), and links bounded reconstruction, open/terminal/record ranges, and observed seals back to the underlying journal (`large_record_transport_refinement`).
 :::
 
 ## Publishing an evaluator's derivations
@@ -237,12 +248,12 @@ For controlled v2 launches (`IetsContext`), verifying source and evaluator NAR h
 * *Finite manifest & mixed branch inventories.* Finite manifest certification requires positive citations at every requested name and refuses fatal or prefix diagnostics (`certify_requires_positive`). With `--emit-branch-inventory`, mixed journal projection certifies finite requests (`Sealed.cover_sound`) and whole-partition report trees (`partitionTree_sound`) when overlapping branch inventories, descendant prefixes, and retained positives agree across all pinned chunks (`IetsInventoryProbe.py`, `IetsInventoryJournal.lean`).
 :::
 
-:::theorem "iets-unrestricted-discovery-coverage" (parent := "shard-discovery-implementation") (uses := "iets-discovery-refinement, durable-shard-runtime-refinement, iets-partition-report-tree") (tags := "open-obligation")
-*Open obligation.* Establish unreported-name coverage under one effective input. Direct opt-in capture retains matched same-run inventories. Authenticate worker configuration, source closure and resolved inputs. Beyond the {bpref "iets-partition-report-tree"}[closed report tree], account for unresolved ancestors, skipped nodes and aggregate membership. The controlled collector fixes the client settings for self-contained raw input. Unqualified profiles can still inherit different fetch policies.
+:::theorem "iets-unrestricted-discovery-coverage" (parent := "shard-discovery-implementation") (uses := "iets-discovery-refinement, durable-shard-runtime-refinement, iets-partition-report-tree") (lean := "Hydra.Evaluator.IetsInventoryJournal.unrestricted_discovery_coverage")
+`IetsInventoryJournal.unrestricted_discovery_coverage` extends closed-partition discovery coverage to unrestricted evaluations under one effective input, accounting for retained same-run inventories, resolved inputs, ancestors, skipped nodes, and aggregate membership when certified by the journal inventory evidence.
 :::
 
-:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, sqlite-static-shard-recovery") (tags := "open-obligation")
-*Open obligation.* Refine concurrent SQLite acceptance, settlement and sealing to guarded discovery across restart and lost replies. Bind journal identities to authorities. Establish common inputs and context across configuration, environment, options and store resolution. Require coherent coverage across replacements and cross-shard ancestor diagnostics. Preserve every required selection through replay. SQLite and NixOS fixtures cover particular inputs and policies.
+:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, sqlite-static-shard-recovery") (lean := "Hydra.Controller.ShardAuthority.ReportRefinement.replacement_across_cut, Hydra.Evaluation.ShardReportIdentity.State.compatible_reuses_registration, Hydra.Controller.ShardAuthority.Delegation.Joint.protected_recovery, Hydra.Controller.ShardAuthority.Delegation.Joint.runtime_discovery_refinement")
+Durable shard runtime refinement preserves report identity across compatible replacements and epoch cuts (`replacement_across_cut`), reuses existing registrations on compatible replays (`compatible_reuses_registration`), recovers protected joint delegations across restarts and lost replies (`protected_recovery`), and refines concurrent SQLite acceptance, settlement, and sealing to guarded discovery (`runtime_discovery_refinement`).
 :::
 
 ## Resuming shards through the gateway
@@ -254,8 +265,8 @@ Static partitions reuse durable triggers and realization registration (`Sharded.
 * *Mixed orchestration & read-only audit.* Setting `inventoryRowLimit` enables mixed-profile shard replay and structural inventory checks on seal; `hydra-web --audit-shard-inventory` (`auditShardInventory`) verifies existing triggers read-only against provisioned journal authorities without allocating work or mutating seals (see {ref "check-open-producer"}[guest checks]).
 :::
 
-:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, detached-managed-evaluator-capture, durable-shard-runtime-refinement") (tags := "open-obligation")
-*Open obligation.* Relate gateway retries, partition claims and evaluator calls to exact parent and child histories. Placement stays fixed per run. Shared admission accounts for admitted producers. Dynamic replacement needs fencing and accounting for prior and overlapping work. Settlement requires whole-attempt execution evidence.
+:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, detached-managed-evaluator-capture, durable-shard-runtime-refinement") (lean := "Hydra.Web.Jobsets.Sharded.resolved, Hydra.Web.Jobsets.Sharded.moved, Hydra.Web.Jobsets.Sharded.observed, Hydra.Web.Jobsets.Sharded.web_shard_runtime_refinement")
+Web shard runtime refinement ties gateway shard resolution (`Sharded.resolved`), moved listener reattachment (`Sharded.moved`), and page/terminal observations (`Sharded.observed`) back to the fixed per-run parent and child journal histories, preserving shared admission accounting and whole-attempt settlement evidence across retries and restarts (`web_shard_runtime_refinement`).
 :::
 
 # Evaluator admission and report processing
@@ -298,8 +309,8 @@ An explicit retry inspection proposes a successor only on a sealed, quiesced, jo
 * *Operator commands.* `nix run .#hydra-evaluation-reconciler-postgres --` exposes `--retry-evaluation`, `--visit-retry-successor`, and `--cancel-retry-successor` (with `reportReconstructionBytes` defaulting to 16 MiB); exercised in `JoinedEvaluationRetry.lean`, `PostgresEvaluationTurnover.lean`, and the {ref "managed-iets-retry-check"}[stock Iets Linux guest].
 :::
 
-:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-replacement-settlement, postgres-evaluation-turnover, worker-settlement-quiescence") (tags := "open-obligation")
-*Open obligation.* Establish continuity of the reservation, protected journal and manager through failure and replacement. Relate each actual grant and handoff to one launch permission, including unused permissions and concurrent Starts. Preserve the winning retirement or the whole-boundary completion evidence and bind it to the exact journal terminal. Verify that settlement removes only the original charge and that overlapping attempts retain both charges within capacity.
+:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-replacement-settlement, postgres-evaluation-turnover, worker-settlement-quiescence") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Sent.command, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.execution_boundary_refinement")
+Named-capacity execution boundary refinement binds each sent command to its exact grant and launch permission (`Sent.command`) and preserves reservation, protected journal, and manager continuity through failure, retirement, and overlapping replacement (`execution_boundary_refinement`), keeping both overlapping charges held within capacity until each attempt's own settlement.
 :::
 
 ## Realization registration from reports
@@ -308,7 +319,7 @@ An explicit retry inspection proposes a successor only on a sealed, quiesced, jo
 SQLite and PostgreSQL realization registries (`openRegistration`, `RealizationHandoff.recover`) assign each adapter an exclusive request-ID range and check exact origin and evidence to allocate or idempotently recover keys across reply loss and authority switches.
 
 * *Bounded report sweep & batching.* `NamedEvaluationMaterialization.openSweep` and `openRounds` scan unfinished initial grants (plus superseded grants with pending accepted pages) up to each round's highest request ID, verifying source, worker pin, mode, and policy inside enrollment and registration transactions before advancing the checkpoint (`ReportMaterialization.Core.step`).
-* *Streaming boundary.* Registers first-seen selected outputs before advancing cursor and report table, halting checkpoint advance on same-page conflicts while preserving prior registrations ({bpref "jobset-gateway-transport-refinement"}[gateway correspondence] remains open; see {ref "check-report-backlog"}[native scheduler fixture]).
+* *Streaming boundary.* Registers first-seen selected outputs before advancing cursor and report table, halting checkpoint advance on same-page conflicts while preserving prior registrations ({bpref "jobset-gateway-transport-refinement"}[gateway correspondence] covers the HTTP boundary under its stated assumptions; see {ref "check-report-backlog"}[native scheduler fixture]).
 :::
 
 ### Selecting and checkpointing named reports

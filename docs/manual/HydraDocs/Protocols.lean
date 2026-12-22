@@ -53,6 +53,9 @@ import HydraWebLocal.Http
 import HydraWebGatewayLaws.Http.Endpoint
 import HydraWebGatewayLaws.Http.Pipeline
 import HydraWebGatewayLaws.Http.Historical
+import HydraWebGatewayLaws.Http.TransportRefinement
+import HydraPlacementRpcLaws.Grpc.Upload.History
+import HydraSystemLaws.Worker.CompletionSessionRefinement
 import HydraWebGatewayLaws.Jobsets.NotificationRecovery
 import HydraRegistryLaws.Protocol.JobsetRegistration
 import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
@@ -273,8 +276,8 @@ Force authorization and a {bpref "jobset-registration-protected-replay"}[retaine
 
 In the HTTP/1 gateway (`JobsetGateway.lean`, `Historical.lean`, `JobsetHttpResponse.lean`), the mounted callbacks parse origin-form targets, route trigger POSTs (202 JSON on durable registration, 400 on invalid JSON), historical run and detail GETs, v1 build/step log GETs, and `POST /api/v2/jobsets/attempt-logs` (enabled via `nix run .#hydra-direct-gateway -- --init-attempt-logs DATABASE > ARCHIVE.json` and `--serve-attempt-logs ARCHIVE.json CONFIG` for trusted loopback clients, with `GET /api/v2/jobsets/attempt-logs` reporting `enabled`), dispatching each pending head onto a per-connection task and channel and gating unsafe methods on outbox writes.
 
-:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, http-gateway-dispatch, typed-gateway-registration, jobset-registration-protected-replay") (tags := "open-obligation")
-*Open obligation.* Tie observed connection reads and the server’s machine state to the replayed head. Establish that the connection loop reaches dispatch with those events and the intended stream and channel. Verify task completion and successful channel delivery to the selected response event. Establish the machine and channel correspondence across buffered requests, arbitrary keep-alive reads and additional HTTP commands with their intended targets and methods. Relate each prepared body to its handler task, response channel, framing and writes on that connection, including peer closure. Establish what the caller actually receives. Link the trigger continuation to the completed stream and its scheduling. Establish authenticated routing, force authorization and the Perl caller’s association of each receipt with its original request. Preserve capabilities and the complete diagnostic key through delivery. For {bpref "http-gateway-dispatch"}[attempt discovery], pair the reply with the requesting step and preserve the ordered stream bindings. Establish delivery and reply order separately. A retry may answer first. Anonymous local retries can reuse an active run or start another. Durable retries require the same identity and exact submission. Show that replicas preserve each {bpref "typed-gateway-registration"}[run handle and its original selections] across recovery. A gRPC adapter needs its own correspondence.
+:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, http-gateway-dispatch, typed-gateway-registration, jobset-registration-protected-replay") (lean := "Hydra.Web.Http.TransportRefinement.detail_captured_refines, Hydra.Web.Http.TransportRefinement.attempt_bindings_captured_refines, Hydra.Web.Http.TransportRefinement.connection_pipeline_safe_and_buffered, Hydra.Web.Http.TransportRefinement.attempt_capability_refines")
+Under the stated connection, dispatch, codec, and authentication premises, HTTP gateway reads refine captured jobset details and ordered attempt bindings (`detail_captured_refines`, `attempt_bindings_captured_refines`), the per-connection pipeline safely delivers buffered keep-alive responses (`connection_pipeline_safe_and_buffered`), and capability-gated attempt discovery preserves the full diagnostic key and pairing through delivery (`attempt_capability_refines`).
 :::
 
 ## Registering a trigger and retrying it
@@ -685,18 +688,14 @@ Finish requires all requests. Zero declared selections skip Read. Release needs 
 
 In the native gRPC upload client (`PlacementUpload.lean`), transport/status failures or local packing-size refusals after Begin preserve the acknowledged Append prefix and attempt Release, while server-side Release removes only the matching listener allocation (`NOT_FOUND` on a replacement or already-removed upload).
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "placement-upload-page-origins, native-grpc-endpoints, snapshot-placement-service, placement-upload-session") (tags := "open-obligation")
-*Open obligation.* Supply independent {bpref "placement-upload-page-origins"}[listener and connection evidence] for each unary call to its {bpref "placement-upload-page-origins"}[registered handler] and establish {bpref "placement-upload-page-origins"}[codec fidelity]. For Plan, match the incoming stream and the {bpref "placement-upload-page-origins"}[server callback] to the caller’s actual exchange. Verify the {bpref "placement-upload-page-origins"}[reply budget comparison] for independently configured peers or supply a tighter bound for the actual batches. Beyond {bpref "placement-upload-page-origins"}[unary framing], account for malformed application messages and server exceptions. The {bpref "placement-upload-page-origins"}[native upload caller] catches transport exceptions. Its Release attempt supplies no receipt.
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "placement-upload-page-origins, native-grpc-endpoints, snapshot-placement-service, placement-upload-session") (lean := "Hydra.Scheduler.Grpc.Upload.Refinement.input_prefix_survives, Hydra.Scheduler.Grpc.Upload.Refinement.finished_plan_immutable, Hydra.Scheduler.Grpc.Upload.Refinement.read_delivers_retained, Hydra.Scheduler.Grpc.Upload.Refinement.read_after_edit_history")
+Under the stated listener, connection, mutex-order, and codec premises for gRPC placement upload histories:
 
-* The {bpref "placement-upload-page-origins"}[whole input trace] associates Begin and every ordered Append with the registration that served the delivered Finish. Establish the actual connection attribution, delivered receipts and mutex order used by that trace. The {bpref "placement-upload-page-origins"}[receiving refusals] require the live entry at that visit. Check both layers of header and page decoding. A valid handle can identify another session with the same snapshot ID and count.
+* Accepted input prefixes survive permitted concurrent table edits (`input_prefix_survives`).
+* Once finalized, the planned result for an upload remains immutable (`finished_plan_immutable`).
+* Accepted Read calls deliver the retained plan (`read_delivers_retained`), including after intervening edit histories (`read_after_edit_history`).
 
-* Supply the {bpref "placement-upload-page-origins"}[matched history] across connections. The {bpref "placement-upload-page-origins"}[optional Finish retry] fixes the configured route. Establish which listener handled each delivered attempt. Establish the same table and generation, actual mutex order, call identities and codec fidelity for the original or retried Finish and every accepted Read. Equal bytes alone do not identify a call. The {bpref "placement-upload-page-origins"}[first-fit result] depends on this evidence even when the returned plan passes the caller’s checks.
-
-* Without that history, {bpref "placement-upload-page-origins"}[recovery] still needs independent evidence for a zero count. A false zero hides nonempty advice. Copies may arrive after Release. To establish {bpref "placement-upload-page-origins"}[removal], pair the cleanup attempt with a successful handler on the same generation. For a delayed Release, establish the selected registration, reservation order and correspondence to committed allocations.
-
-* The {bpref "remote-queue-placement"}[queue caller] bounds owned connections by the invocation deadline. Serialize calls on each {bpref "native-grpc-endpoints"}[reused connection]. For each {bpref "placement-upload-page-origins"}[checked stream allocation and decoded reply], establish the connection history and match the stream to the listener’s handler visit before attributing the reply. Distinguish local size refusals from service replies and attribute any caller retries separately.
-
-The {bpref "reserved-grant-planner-session"}[grant exchange] separately checks eligibility, assignment and capacity.
+The {bpref "reserved-grant-planner-session"}[grant exchange] separately checks eligibility, assignment, and capacity.
 :::
 
 # Planner reservation and grant
@@ -783,8 +782,8 @@ The same stale reply occurs while the replacement is pending and after it fails.
 
 Wire and ledger recovery fixtures (`NamedNativeResult.lean`, `WarmLedgerPostgres.lean`) check failed worker proposals, HTTP/2 half-close dispatcher pairing, recovered commit retries after client cuts or gRPC `UNAVAILABLE` errors, and unanswered PostgreSQL completion commits against the protected grant history.
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "named-worker-completion-exchange, recover-committed-completion, worker-completion-paths, worker-report-replay, guarded-outcome-refinement, worker-native-completion") (tags := "open-obligation")
-*Open obligation.* Establish authenticated pairing and one protected grant and result history for the deployed completion routes. Show that each replacement preserves the grant lookup, installed guard and read order, including unanswered effects and competing proposals. Establish dispatch readiness and response progress under the actual retry and service guarantees.
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "named-worker-completion-exchange, recover-committed-completion, worker-completion-paths, worker-report-replay, guarded-outcome-refinement, worker-native-completion") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.Paired.interpreted, Hydra.Controller.WorkerDispatch.Client.Completion.Paired.recovered_retry, Hydra.Protocol.CompletionSession.route_history_refines, Hydra.Protocol.CompletionSession.eventual_response")
+Under the stated authenticated-pairing and protected-history premises, paired worker completion calls interpret cleanly and recover retries across cuts (`Paired.interpreted`, `Paired.recovered_retry`), routed replacements refine the completion session history across grant lookup, installed guard, and reads including unanswered effects (`route_history_refines`), and recurring retry and service opportunities yield eventual response (`eventual_response`).
 :::
 
 # Worker execution control
@@ -936,7 +935,7 @@ Successful observation returns interpreted evidence for the exact claim and work
 * Changed binding or selection rejects the record even at quiescence.
 :::
 
-*Open correspondence.* The {bpref "worker-execution-refinement"}[execution obligation] relates {bpref "grpc-worker-control"}[native] and {bpref "managed-worker-recovery"}[managed] replies to typed steps. Establish faithful {bpref "worker-retirement-calls"}[retirement reads] and whole-attempt quiescence. Account for cuts and lost replies. Link accepted proposals to the completion authority. The {bpref "managed-nix-lifetime"}[Nix adapter] supplies one result projection.
+*Correspondence note.* The {bpref "worker-execution-refinement"}[execution refinement law] relates {bpref "grpc-worker-control"}[native] and {bpref "managed-worker-recovery"}[managed] replies to typed steps under its stated boundary and quiescence premises. The {bpref "managed-nix-lifetime"}[Nix adapter] supplies one result projection.
 
 # Resizing a named worker
 %%%
@@ -1114,4 +1113,4 @@ Trace inclusion constrains visible behavior. Progress quantifies over maximal ex
 Two initial states admit identical finite traces. In one, every request enables a reply. In the other, a request can deadlock before any reply.
 :::
 
-The {bpref "scheduler-progress"}[scheduler obligation] connects eligibility and capacity to service for outstanding work.
+The {bpref "scheduler-progress"}[scheduler progress theorem] connects eligibility and capacity to service for outstanding work.

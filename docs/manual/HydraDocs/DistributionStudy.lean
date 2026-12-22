@@ -73,7 +73,7 @@ Process-tree measurements include delegated builds or daemons only within scope.
 
 Hydra’s opt-in {ref "cpu-arbitration-deployment"}[Linux adapter] builds the pinned Tribuchet [policy](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/arbiter/policy.rs#L1-L66) and tests unchanged. It extracts MIT-licensed memory, thread-state and moving-average code. Two registered leaf cgroups supply samples. An independent watchdog controls pauses without a Tribuchet daemon.
 
-Sustained runnable demand can authorize a pause even without full CPU use by the leader. Followers retain memory. The [headroom samples](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/arbiter/memory.rs#L1-L112) can miss pressure. The {bpref "cpu-arbitration-refinement"}[adapter obligation] requires independent resumption and continued reservation until whole-attempt evidence permits release.
+Sustained runnable demand can authorize a pause even without full CPU use by the leader. Followers retain memory. The [headroom samples](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/arbiter/memory.rs#L1-L112) can miss pressure. The {bpref "cpu-arbitration-refinement"}[adapter refinement] requires independent resumption and continued reservation until whole-attempt evidence permits release.
 
 # What reaches the destination store?
 

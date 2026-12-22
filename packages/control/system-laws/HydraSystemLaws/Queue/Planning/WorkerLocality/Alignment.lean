@@ -265,3 +265,70 @@ public theorem Target.retained_inventory
   exact movements_balance planned trace
 
 end Hydra.Controller.Planning.WorkerLocality
+
+namespace Hydra.Controller.Planning.WorkerLocality
+
+open Hydra.Agent Hydra.Agent.LaunchScope Hydra.Agent.LaunchScope.Preparation
+open Hydra.Store
+open Hydra.Store.PublicationEvidence (Table sameMetadata)
+open Hydra.WP
+local notation "Profiles" => Std.HashMap String ProvisionedScope
+
+/-- Compose locality measurement, direct-store alignment, retained-input
+staging, registry capture, inventory movement balance, and pairwise closure
+registration balance across a fresh managed `Start`. -/
+public theorem correspondence
+    {offers : Capture} {policy : DurableQueue.RealizationEligibility.Policy}
+    {x : Target offers policy} {nix : System.FilePath} {scopes : Profiles}
+    {scope : LaunchScope.Scope} {cache : Store.Nix.Client} {bytes : Nat}
+    {s t start finish : World} {Decision : Type} {owner : InputRetention}
+    {initial : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
+    {journal claims} {h : Control.DispatchHandle} {assignment : Nat}
+    (quote : footprint nix scopes x.grant.val.request.descriptor s = .ok (some bytes) t)
+    (dynamic : scopeFor scopes x.selection.work = some ⟨scope, .direct cache⟩)
+    (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
+      assignment, x.grant.val.request.descriptor⟩⟩)
+    (route : initial.ManagedLaunch journal claims (owner.managed nix scopes))
+    (started : (initial.withLaunchCheck (owner.preflight nix scopes)).start h start = .ok .started finish)
+    {closure planTable entryTable : Table} {qBytes fBytes : Nat}
+    (planned : DerivationFootprint.missing planTable closure.toList = some qBytes)
+    (current : DerivationFootprint.missing entryTable closure.toList = some fBytes) :
+    let pair := endpoints scope cache h
+    (x.selection.scope.origin.store = scope.origin.store ∧
+      x.selection.scope.target.store = scope.target.store ∧
+      x.selection.scope.storeDir = scope.storeDir ∧
+      scope.origin.store = scope.target.store ∧
+      Store.DerivationFootprint.estimate nix cache scope.target scope.storeDir
+        x.selection.expected.derivationPath s = .ok (some bytes) t) ∧
+    (∃ quoted plan, ∃ launch : Launch scope x.selection.expected,
+     ∃ a b j k c d e f u v receipt registry authority pin prepared,
+       x.Inventory nix scope cache bytes s t quoted plan ∧
+       initial.Probed h start a b ∧
+       DerivationReplica.stageAdvertised nix pair.1 pair.2 launch.request b = .ok receipt c ∧
+       DerivationReplica.Observed nix pair.1 x.selection.expected.derivationPath receipt.advertised
+         #["store", "verify", "--no-contents", "--stdin"] b j ∧
+       cache.copyDerivationTo nix scope.origin x.selection.expected.derivationPath j = .ok () k ∧
+       DerivationReplica.Observed nix pair.2 x.selection.expected.derivationPath receipt.destination.table
+         #["store", "verify", "--stdin"] k c ∧
+       owner.registry nix scope c = .ok (registry, authority) d ∧
+       registry.ensure (owner.boundary.occurrence h) receipt.destination (some (owner.attachment h)) d =
+         .ok pin e ∧
+       (∃ p q, PublicationEvidence.capture registry.nix registry.client
+         ⟨registry.destination, receipt.destination.scope.observation, registry.storeDir⟩
+         pin.observation.roots (some pin.original) p = .ok pin.observation q) ∧
+       launch.prepare nix e = .ok prepared f ∧ initial.Rechecked h f u ∧
+       claims.claim h.key h.dispatch (owner.boundary.identity h) u = .ok .acquired v ∧
+       (initial.withLaunchCheck (owner.preflight nix scopes)).Handoff h start u v finish ∧
+       (sameMetadata quoted receipt.advertised = true →
+        sameMetadata receipt.destination.table pin.original = true →
+        ∀ cuts added lost, movements pin.observation.table plan cuts = some (added, lost) →
+          added = bytes + lost)) ∧
+    (fBytes = registered closure entryTable closure ∧
+      fBytes + registered closure planTable entryTable =
+        qBytes + registered closure entryTable planTable) := by
+  obtain ⟨worker, measured⟩ := Target.measured (x := x) quote
+  cases Option.some.inj (measured.1.symm.trans dynamic)
+  have inv := Target.retained_inventory quote dynamic assigned route started
+  exact ⟨measured.direct, inv.2, registration_balance planned current⟩
+
+end Hydra.Controller.Planning.WorkerLocality

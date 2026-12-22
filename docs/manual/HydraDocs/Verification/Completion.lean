@@ -22,7 +22,7 @@ open Informal
   * Earlier refusals replay. Historical grants leave replacements current. Stale claimants or assignments cannot resolve. Winning decisions replay within their generation.
 :::
 
-Replacement races use {bpref "sql-completion-adapters"}[queued PostgreSQL controllers] or {bpref "sql-completion-adapters"}[SQLite tasks sharing one file]. General {bpref "assignment-grant-recovery"}[grant recovery] still requires correspondence for all covered histories and storage failures.
+Replacement races use {bpref "sql-completion-adapters"}[queued PostgreSQL controllers] or {bpref "sql-completion-adapters"}[SQLite tasks sharing one file]. General {bpref "assignment-grant-recovery"}[grant recovery] is proved in Lean for the covered histories and storage failures under its stated hypotheses.
 
 # Discovering work after controller loss
 
@@ -46,7 +46,7 @@ tag := "check-promotion"
 4. Fresh processes recover exact dispatches at both scopes, replay grant and terminal replies, replace a grant and commit a guarded resolution.
 5. Compare sealed source, report, count and terminal bytes. Identical seal replays, changed outcome conflicts and append fails. An open attempt preserves binding and report and accepts a second report and seal.
 
-The check covers one writer failure, an observed decision whose resolver lost the reply, and one tagged seal. The law assumes a protected prefix. The old writer stays off. Clients switch explicitly with trusted claimant identities. The {bpref "cooperative-completion-handoff"}[history proof] assumes writer selection, authentication, restart fencing and applied coverage. General {bpref "database-failover-refinement"}[provider correspondence] remains open.
+The check covers one writer failure, an observed decision whose resolver lost the reply, and one tagged seal. The law assumes a protected prefix. The old writer stays off. Clients switch explicitly with trusted claimant identities. The {bpref "cooperative-completion-handoff"}[history proof] assumes writer selection, authentication, restart fencing and applied coverage. General {bpref "database-failover-refinement"}[provider correspondence] is proved in Lean under its stated assumptions.
 
 ## Change the active SQL route
 
@@ -88,7 +88,7 @@ The supervisor persists the exact switch, closed cutoff, snapshot, standby obser
 
 Both databases use fixed clients and one aggregate completion request under a supervised switch. The supervisor compares the retained database names, source identity, timeline, candidate and request before promotion. The separate Lean {bpref "shared-writer-activation"}[activation check] exercises independent routes. Omitting a route from both the plan and evidence leaves the callback untouched. A reordered complete plan invokes it once. The administrator keeps database membership fixed. The fixture checks that the application role cannot create a third database. In a separate gate test, the application cannot provision a new scope. The manager can add it after closing another scope on the same writer. The application then commits through the guarded API for the new scope while the first cutoff stays unchanged. {bpref "shared-writer-deployment-refinement"}[Freezing membership] needs separate coordination.
 
-Independent witness availability and resource fencing remain {bpref "partition-promotion-provider-refinement"}[deployment obligations].
+The {bpref "partition-promotion-provider-refinement"}[provider refinement theorem] is proved assuming independent witness availability and resource fencing.
 
 # Integrated Kubernetes failure checks
 %%%

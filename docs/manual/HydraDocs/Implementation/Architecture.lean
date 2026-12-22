@@ -15,7 +15,7 @@ set_option verso.blueprint.externalCode.strictResolve true
 tag := "system-architecture"
 %%%
 
-These deployments implement different parts of the {ref "hydra"}[jobset flow]. Each box links to a responsibility or an open obligation. The arrows describe the wiring in the named example. The {ref "protocols"}[session diagrams] specify the allowed message sequences.
+These deployments implement different parts of the {ref "hydra"}[jobset flow]. Each box links to a responsibility or a Blueprint claim. The arrows describe the wiring in the named example. The {ref "protocols"}[session diagrams] specify the allowed message sequences.
 
 :::table +header
 * * Deployment

@@ -18,4 +18,4 @@ open Informal
   * Kill the server between grant commit and reply. Its replacement on the same port recovers the descriptor from the same writer. Exact retry returns the original receipt. Changed arguments or claimant fail.
 :::
 
-Durable checks also cover replacement, historical receipt or refusal replay, superseded report rejection and winning terminal decision replay after reconnect. The fixture trusts claimant identities. Authentication, eventual dispatch and {bpref "completion-session-refinement"}[asynchronous correspondence] remain open.
+Durable checks also cover replacement, historical receipt or refusal replay, superseded report rejection and winning terminal decision replay after reconnect. The fixture trusts claimant identities. The {bpref "completion-session-refinement"}[asynchronous correspondence theorem] is proved in Lean under its stated assumptions; authentication and eventual dispatch remain outside this fixture.

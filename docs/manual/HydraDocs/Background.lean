@@ -99,7 +99,7 @@ tag := "legacy-store-transfers"
 tag := "candidate-nix-backends"
 %%%
 
-Evaluator, worker and caller may use three stores. Even a stable root address can resolve to different artifacts. Each handoff must establish selected identities and references together. See {bpref "resolved-store-observation"}[the destination model] and {bpref "job-output-to-store"}[the end-to-end obligation]. Packaged clients, supported paths and farm configuration appear under {ref "nix-grpc-store-deployment"}[nix-grpc-store].
+Evaluator, worker and caller may use three stores. Even a stable root address can resolve to different artifacts. Each handoff must establish selected identities and references together. See {bpref "resolved-store-observation"}[the destination model] and {bpref "job-output-to-store"}[the end-to-end theorem]. Packaged clients, supported paths and farm configuration appear under {ref "nix-grpc-store-deployment"}[nix-grpc-store].
 
 ## nix-tarmac and iets
 
@@ -118,7 +118,7 @@ Evaluator, worker and caller may use three stores. Even a stable root address ca
   * Worker-protocol store such as a local daemon. [Evaluation store options](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/commands.md#L602-L609)
 * * `iets plumbing build`
   * Native gRPC farm client for named outputs. [Existing derivations](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/plumbing.md#L198-L222)
-  * Compatible server and available input closure. Adapter correspondence remains open. [gRPC build sequence](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/builders.md#L229-L282)
+  * Compatible server and available input closure. Vendor gRPC adapter correspondence remains open. [gRPC build sequence](https://github.com/numtide/iets/blob/1e5aae36bbc046f0d4086df95aea6ef60da50c3a/docs/reference/builders.md#L229-L282)
 :::
 
 * *Tarmac.* The test starts with a derivation absent from the build store and checks build success. [Upstream fixture](https://github.com/Mic92/nix-tarmac/blob/c1ab570b5925b1bf6b682e508d5e649e9ffceff1/tests/e2e.sh#L80-L122)

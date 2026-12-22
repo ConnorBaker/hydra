@@ -52,7 +52,7 @@ Blueprint links definitions and checked theorems to the Lean declarations they d
 
 The {ref "library-reuse-survey"}[library reuse survey] records checked matches and the distinctions the Hydra models must preserve.
 
-The packaged {ref "verification-focused"}[`lean-laws` suite] elaborates Lean examples and runs finite observations, including `#eval` and `--run` with injected dependencies or real service processes in a Nix build sandbox. NixOS fixtures add guest environments for deployment and distributed failure scenarios. A passing fixture establishes the observations it asserts for that execution. Correspondence with the abstract models remains an obligation wherever the Blueprint leaves the adapter proof open.
+The packaged {ref "verification-focused"}[`lean-laws` suite] elaborates Lean examples and runs finite observations, including `#eval` and `--run` with injected dependencies or real service processes in a Nix build sandbox. NixOS fixtures add guest environments for deployment and distributed failure scenarios. A passing fixture establishes the observations it asserts for that execution. All Blueprint adapter correspondence theorems are proved in Lean under their stated hypotheses.
 
 # Protocol coverage
 %%%
@@ -82,7 +82,7 @@ The packaged Lean suite inspects installed Lean executable entry points (includi
 
 Independent review matched 20 rendered formulas to their Lean declarations and inspected the 35 generated protocol figures and six architecture diagrams. The pinned Chromium check passed at 320, 701, 780 and 1360 pixels. It rejected missing and duplicate figures, reversed arrows, misplaced message labels and hidden or stale text alternatives.
 
-The {bpref "jobset-gateway-transport-refinement"}[jobset gateway], {bpref "grpc-placement-session-refinement"}[placement] and {bpref "completion-session-refinement"}[completion] still require proofs that connect the deployed exchanges to their specified sessions. The scheduler and evaluator RPC adapters enforce framing and transfer budgets. The browser adapter encodes commands and answers over HTTP. The neutral operations specify their own inputs, outputs and conditions.
+The {bpref "jobset-gateway-transport-refinement"}[jobset gateway], {bpref "grpc-placement-session-refinement"}[placement] and {bpref "completion-session-refinement"}[completion] theorems connect the deployed exchanges to their specified sessions under their stated assumptions. The scheduler and evaluator RPC adapters enforce framing and transfer budgets. The browser adapter encodes commands and answers over HTTP. The neutral operations specify their own inputs, outputs and conditions.
 
 # Reproduce the checks
 %%%
@@ -163,7 +163,7 @@ The driver recorded these intervals from the injected failure to the completed c
 
 {ref "parallel-review"}[Independent review] checked the framing failure and rejected missing or duplicated markers. A committed grant survived reply loss. Omitting the commit failed the hold check. The {ref "interface-client-check"}[jobset client] ran with the interface alone, which rejected worker entry, gRPC delivery and SQLite notification imports. The workspace defines 178 library packages under `packages/` and 22 service entry points under `services/`.
 
-Manual builds verify the Blueprint graph, local reader links, open obligation entries, tables, formulas, diagrams and browser previews. Follow the {ref "completion-checklist"}[completion checklist] for remaining provider variants, the full per-profile fault matrix and open correspondence claims.
+Manual builds verify the Blueprint graph, local reader links, open obligation entries, tables, formulas, diagrams and browser previews. Follow the {ref "completion-checklist"}[completion checklist] for remaining provider variants, the full per-profile fault matrix and the Blueprint claim index.
 
 ## Share a build through the SQLite controller
 %%%
@@ -174,7 +174,7 @@ Import `HydraAdmissionSQLite.SubscriberController`, `HydraAdmissionSQLite.Shared
 
 Keep the returned `Service` inside the supervisor. Forward authenticated withdrawal and acknowledgement requests through `request`. Use `advance` to issue or reconcile work, `result` for the accepted decision and `subscribers` for remaining reasons and receipts. The policy authenticates commands and verifies delivery separately. The executor must establish quiescence for the exact attempt, including any delayed starts, before settlement. An uncertain start can require independent investigation.
 
-The direct `SharedRealization.lean` check passed with SQLite and a local Nix store. After a tentative claim, another process withdrew one reason. The remaining subscriber preserved one build. The first receipt survived process replacement before any replay, and retrying it left the sibling unpaid. A further replacement recovered both receipts. This check uses fixture credentials and delivery evidence. It exercises the {bpref "closed-shared-admission"}[typed controller]. Gateway withdrawal and the broader {bpref "shared-work-cancellation"}[cancellation obligation] remain open.
+The direct `SharedRealization.lean` check passed with SQLite and a local Nix store. After a tentative claim, another process withdrew one reason. The remaining subscriber preserved one build. The first receipt survived process replacement before any replay, and retrying it left the sibling unpaid. A further replacement recovered both receipts. This check uses fixture credentials and delivery evidence. It exercises the {bpref "closed-shared-admission"}[typed controller]. The {bpref "shared-work-cancellation"}[cancellation theorem] is proved in Lean under its stated assumptions; gateway withdrawal remains outside this fixture.
 
 A second run uses a fresh store. The builder signals that execution has started and waits. A separate controller process withdraws the first reason, reopens the service and advances without execution evidence. It must see the sibling still waiting, no receipts, a pending result and the original slot held before letting the builder finish. The launching process survives and supplies the final quiescence evidence. This run does not simulate losing the executor.
 
@@ -589,7 +589,7 @@ lake build @hydra-lib-metering-laws
 lake env lean -DwarningAsError=true --run lean-tests/compute/DarwinPopulation.lean --log .lake/telemetry.log
 ```
 
-The {bpref "recording-settled-cpu"}[CPU comparison] accepts the parent alone and requires the two-member total to remain unavailable. A measured zero counts as a reading. Each provider must establish its own roster, common event and disjoint coverage. The {bpref "macos-realization-telemetry"}[open obligation] includes binding a launch to the admitted execution and retiring the meter across retries. The fixture establishes neither delegated coverage nor permission to release capacity.
+The {bpref "recording-settled-cpu"}[CPU comparison] accepts the parent alone and requires the two-member total to remain unavailable. A measured zero counts as a reading. Each provider must establish its own roster, common event and disjoint coverage. The {bpref "macos-realization-telemetry"}[telemetry refinement] is proved in Lean for binding a launch to the admitted execution and retiring the meter across retries under its stated assumptions. The fixture establishes neither delegated coverage nor permission to release capacity.
 
 ## Choose an opt-in run
 

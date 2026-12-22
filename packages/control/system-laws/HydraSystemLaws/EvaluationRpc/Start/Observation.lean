@@ -811,3 +811,75 @@ public theorem ProtectedAdmission.replay {other : Grpc.Endpoint} {later : Submis
   simp [Authority.identity, Prelaunch.Request.mk.injEq] at same; simp [same]
 
 end Hydra.Controller.ParallelEvaluation
+
+namespace Hydra.Evaluator.Grpc.Start.Authority
+
+open Hydra.Evaluator.JournalAuthority
+open Legacy (Invocation Submission Entry)
+open Hydra.WP
+
+/-- Unified transport refinement for `StartAtAuthority` against an immutable
+managed `Profiles.Service`:
+- paired `OK` replies identify the selected authority, immutable profile
+  binding, valid operation token, managed handler invocation, and logical
+  `EvaluationStart` exchange (with `.existing` witnessing an occupied prior
+  entry);
+- paired `failedPrecondition` replies partition exhaustively into wrong
+  authority, profile binding drift (`RefusalTrace .bindingMismatch`), or
+  retained journal conflict (`RefusalTrace .bindingConflict` on negative
+  `begin`);
+- paired `notFound` replies witness an unavailable profile with unchanged
+  state;
+- paired `unavailable` replies attribute the IO error to the managed handler
+  without distinguishing pre-commit failure from hidden commit. -/
+public theorem transport_refinement
+    {id server : Id} {endpoint : Endpoint} {q : Submission} {i : Invocation}
+    {prior : Entry} {start : Profiles.ManagedStart} {s t : World}
+    (managed : i.worker.Managed q.request.profile start)
+    (faithful : i.Faithful q prior) :
+    (∀ receipt : Receipt id Profiles.Admission,
+      startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t →
+      Delivered i server id q endpoint s t →
+      let after := (Hydra.Evaluation.Prelaunch.begin prior q.source).2
+      server = id ∧ Profiles.validOperation q.operation ∧
+      i.worker.profileBinding? q.request.profile = .ok (some q.binding) ∧
+      (∃ (profile : Profiles.Profile) (exe : String), profile.binding exe = q.binding ∧
+        start q.request.attempt profile exe q.operation i.initial =
+          .ok (Profiles.Service.decision receipt.value) i.final) ∧
+      (receipt.value = .existing → prior ≠ none) ∧
+      Legacy.Exchange i q prior after (.accepted (Legacy.admission receipt.value))) ∧
+    (∀ status : _root_.Grpc.Status,
+      startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.error (.status status)) t →
+      StatusDelivered i server id q endpoint s t →
+      (status.code = .failedPrecondition →
+        (server ≠ id ∧ i.initial = i.final) ∨
+        (server = id ∧ ((∃ actual, i.worker.profileBinding? q.request.profile = .ok (some actual) ∧
+          actual ≠ q.binding ∧ i.initial = i.final ∧ ∀ initial, RefusalTrace i q initial .bindingMismatch) ∨
+        (i.worker.profileBinding? q.request.profile = .ok (some q.binding) ∧
+          i.applied q (.error .bindingConflict) ∧ ∀ initial,
+          (Hydra.Evaluation.Prelaunch.begin initial q.source).1 = .conflict →
+            RefusalTrace i q initial .bindingConflict)))) ∧
+      (status.code = .notFound →
+        server = id ∧ (i.worker.profileBinding? q.request.profile).toOption.join = none ∧
+        i.initial = i.final) ∧
+      (status.code = .unavailable →
+        server = id ∧ i.worker.profileBinding? q.request.profile = .ok (some q.binding) ∧
+        ∃ (profile : Profiles.Profile) (exe : String) (cause : IO.Error),
+          profile.binding exe = q.binding ∧
+          i.worker.start q.request (some q.binding) (some q.operation) i.initial = .error cause i.final ∧
+          start q.request.attempt profile exe q.operation i.initial = .error cause i.final)) := by
+  refine ⟨?_, ?_⟩
+  · intro receipt run paired
+    obtain ⟨hserver, happ, hbind, _, hexch⟩ := accepted run paired faithful
+    obtain ⟨hvalid, _, profile, exe, hprofBind, hcall⟩ := Profiles.Service.managed_admission managed happ
+    refine ⟨hserver, hvalid, hbind, ⟨profile, exe, hprofBind, hcall⟩, ?_, hexch⟩
+    intro hexist hnone
+    have hdec := faithful receipt.value happ
+    rw [hexist, hnone] at hdec
+    cases hdec
+  · intro status run paired
+    refine ⟨fun hfp => failed_precondition run hfp paired,
+      fun hnf => let ⟨hs, hu, hsame, _⟩ := refused run hnf paired; ⟨hs, hu, hsame⟩,
+      fun hun => unavailable run hun paired managed⟩
+
+end Hydra.Evaluator.Grpc.Start.Authority

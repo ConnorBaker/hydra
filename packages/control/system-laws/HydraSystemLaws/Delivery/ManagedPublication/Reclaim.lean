@@ -440,3 +440,75 @@ public theorem nix_reclaim_guard
   exact ⟨lock, start, u, v, w, x, y, z, a, binding, valid, opened, entered, read, bound, active, roots, table, registered, ⟨⟨y, hr⟩, action⟩, left⟩
 
 end Hydra.Controller.ManagedPublication
+
+namespace Hydra.Completion.ManagedRetention
+
+open Hydra.WP
+
+/-- Across an ordered roster of retirement authorities naming one reference
+and a surviving set of active retained holds at one coherent store view,
+every listed authority returning ready before physical release implies that
+every listed authority is fenced with all distinct admitted uses drained,
+the last authority in the plan witnesses `reclaim` returning `.ready owner`,
+and the surviving independent holds remain usable after removing `lost`
+if and only if `lost` misses the union of their recorded reachable closures. -/
+public theorem multi_history_collection_iff {Op Claimant Descriptor Ref : Type}
+    {Hold Use : Type*}
+    {authorities : List (Authority Op Claimant Descriptor Ref)}
+    {backend : Releaser Op Ref} {ref : Ref} {owner : Owner Op} {s u t : World}
+    {name : Authority Op Claimant Descriptor Ref → Use → HoldId}
+    {roster admitted ended : Authority Op Claimant Descriptor Ref → Set Use}
+    {fenced : Authority Op Claimant Descriptor Ref → Prop}
+    {pins : Hold → Hydra.Store.Retention.Retained} {active : Set Hold}
+    {view : Hydra.JobPublication.DestinationObservation Hydra.Store.PublicationEvidence.Artifact String}
+    (unique : ∀ a ∈ authorities, Set.InjOn (name a) (roster a))
+    (joins : ∀ a ∈ authorities, admitted a ⊆ roster a)
+    (ends : ∀ a ∈ authorities, ended a ⊆ roster a)
+    (cut : ∀ a ∈ authorities, ∀ x y, a.retire ref x = .ok (.ready owner) y →
+      fenced a ∧ name a '' admitted a \ name a '' ended a = ∅)
+    (coherent : ∀ i ∈ active, Hydra.Store.PublicationEvidence.Coherent (pins i).observation.table
+      view.references view.resolve view.accepted)
+    (lost : Set Hydra.Store.PublicationEvidence.Artifact)
+    (calls : ReadyCalls owner ref authorities s u)
+    (released : backend.release owner ref u = .ok () t) :
+    (∀ a ∈ authorities, fenced a ∧ admitted a ⊆ ended a) ∧
+    (∀ before last, authorities = before ++ [last] →
+      ∃ x, ReadyCalls owner ref before s x ∧ reclaim last backend ref x = .ok (.ready owner) t) ∧
+    (Hydra.Availability.usable view.resolved.refersTo (view.accepted \ lost)
+      (SetRel.image ({p | p.2 ∈ (pins p.1).observation.roots} :
+        SetRel Hold Hydra.Store.PublicationEvidence.Artifact) active) ↔
+      Disjoint (⋃ i ∈ active,
+        Hydra.Availability.referenceClosure
+          (Hydra.Store.PublicationRefinement.recordedView (pins i).original).resolved.refersTo
+          {x | x ∈ (pins i).observation.roots}) lost) := by
+  have hlast : ∀ (xs : List (Authority Op Claimant Descriptor Ref)) (s0 : World),
+      ReadyCalls owner ref xs s0 u → ∀ before last, xs = before ++ [last] →
+        ∃ x, ReadyCalls owner ref before s0 x ∧ last.retire ref x = .ok (.ready owner) u := by
+    intro xs
+    induction xs with
+    | nil => intro _ _ before last h; cases before <;> cases h
+    | cons a rest ih =>
+      intro s0 hc before last h
+      cases before with
+      | nil =>
+        simp only [List.nil_append, List.cons.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        obtain ⟨v, ret, eq⟩ := hc
+        cases eq
+        exact ⟨s0, rfl, ret⟩
+      | cons b bs =>
+        simp only [List.cons_append, List.cons.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        obtain ⟨v, ret, more⟩ := hc
+        obtain ⟨x, pre, tail⟩ := ih v more bs last rfl
+        exact ⟨x, ⟨v, ret, pre⟩, tail⟩
+  refine ⟨fun a mem => ?_, fun before last heq => ?_,
+    Hydra.Store.PublicationRefinement.retained_after_collection_iff pins active coherent lost⟩
+  · obtain ⟨_, _, x, y, _, _, retired, _⟩ := calls.member mem
+    obtain ⟨hf, hdrain⟩ := cut a mem x y retired
+    exact ⟨hf, ((drain_iff_injOn (name a) (roster a)).mpr (unique a mem)
+      (admitted a) (joins a mem) (ended a) (ends a mem)).mp hdrain⟩
+  · obtain ⟨x, pre, ret⟩ := hlast authorities s calls before last heq
+    exact ⟨x, pre, reclaim_ready_iff.mpr ⟨u, ret, released⟩⟩
+
+end Hydra.Completion.ManagedRetention

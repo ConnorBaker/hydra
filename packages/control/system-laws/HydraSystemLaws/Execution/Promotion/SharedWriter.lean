@@ -689,4 +689,21 @@ public theorem reordered :
     let b : Position := ⟨"cluster", 64⟩
     b.Covers a ∧ ¬ project log "a" a <+: project log "a" b := by decide
 
+/-- With an extensible gate, admitting a fresh scope on a live writer occurs
+outside any active switch, leaving already-fenced scopes' closed cutoffs
+untouched; once a switch is prepared and consumed, every mediated membership
+edit preserves the frozen inventory and blocks re-consumption. -/
+public theorem extensible_scope_admitted (d : Consumed s) (edits : List Plan)
+    {later : Cell Bool} (history : Relation.ReflTransGen Claim.Step d.cell later)
+    {freshScope : Request} (live : freshScope.scope ∉ s.binding.plan.routes.map Request.scope) :
+    s.binding.plan.Same (edits.foldl Plan.update d.observed.plan) ∧
+      freshScope.scope ∉ (edits.foldl Plan.update d.observed.plan).routes.map Request.scope ∧
+      (∀ e ∈ s.evidence, (d.cuts e.request.scope).Holds e) ∧
+      Claim.take later = none ∧
+      ∀ ticket seen cuts, ({s with cell := later} : Switch).consume ticket seen cuts = none := by
+  obtain ⟨same, locked, blocked⟩ := d.frozen edits history
+  refine ⟨same, ?_, d.reserved, locked, blocked⟩
+  intro member
+  exact live ((same.2.2.2.map Request.scope).mem_iff.mpr member)
+
 end Hydra.Completion.Promotion.SharedWriter

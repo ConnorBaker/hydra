@@ -267,7 +267,7 @@ Match plan scope and writer names. Services select named instances with applicat
 
 * Require a fresh routed registry and pool, managed durable launches and shared reservations. Pool bindings reject fixed connections and changed scopes or external authorities. Migrate local pools explicitly.
 * Registration and worker state wait for the new gate. A detached executor retries pending routes for up to 60 s after claim consumption. Failure to recover the exact claim keeps the hold charged.
-* Preserve the evaluator journal and worker-local execution boundary. See {bpref "postgres-worker-launch-refinement"}[open correspondence obligations].
+* Preserve the evaluator journal and worker-local execution boundary. See {bpref "postgres-worker-launch-refinement"}[the correspondence theorem].
 
 Choose the {bpref "web-native-worker-realization"}[status-only route] with fixed profiles, or the {bpref "web-native-worker-realization"}[evidenced route] with `dynamicScope`, `ledger.evidencedResults`, and local managed Nix. Both use one evaluator per run. Use a separate fresh evidenced pool and preserve the activation, destination policy and execution directory through promotion. The routed evidence fixture promotes the active PostgreSQL writer during a charged build and checks the same result and receiving-store retention afterwards.
 
@@ -603,7 +603,7 @@ On the worker run the corresponding process with the receiver’s identity, the 
 nix run .#hydra-delivery-channel -- send /run/hydra/tls receiver.example.org 192.0.2.30 5443 5444 50077 /run/hydra/receiver.sock
 ```
 
-Protect the binding between these local endpoints, peer identities, physical stores, registries and authorized order throughout recovery. The saved sender locators cannot detect a reconfigured proxy. The {ref "check-delivery-channel"}[channel test] exercises both profiles on loopback. Authenticated provisioning and history continuity remain {bpref "named-delivery-deployment-refinement"}[deployment obligations].
+Protect the binding between these local endpoints, peer identities, physical stores, registries and authorized order throughout recovery. The saved sender locators cannot detect a reconfigured proxy. The {ref "check-delivery-channel"}[channel test] exercises both profiles on loopback. The {bpref "named-delivery-deployment-refinement"}[deployment refinement theorem] is proved assuming authenticated provisioning and history continuity.
 
 ## Save the acknowledgement and deliver
 

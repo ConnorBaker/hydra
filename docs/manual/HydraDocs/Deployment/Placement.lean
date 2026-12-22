@@ -371,7 +371,7 @@ For a {bpref "recording-settled-cpu"}[complete CPU window] on Linux, add a top-l
 * Give `scope` the fields `provider` = `linux-cgroup-v2`, `domain` = `resourceGroup`, `memoryBasis` = `charged` and `identity` = `GROUP/@BOOT:DEVICE:INODE`. Use the relative `ControlGroup` without its leading slash, the Linux boot ID and the decimal device and inode from `stat -L -c %d:%i` on that cgroup directory.
 * Reuse the original pin after listener replacement. Do not regenerate it from the current path on retry. With a pin, any lost CPU interval or changed start invalidates the recording. Missing memory remains unknown. Bare profile mode rejects the pin. Without a pin the path-based reader can combine different counters if the directory changes under the same invocation.
 
-The {bpref "macos-realization-telemetry"}[macOS adapter] remains open. Independent profiles can use the same {bpref "phase-measurement-source"}[interface] by declaring process coverage, clock and memory basis. Mark unavailable quantities `null`.
+The {bpref "macos-realization-telemetry"}[macOS adapter refinement] is proved in Lean under its stated meter assumptions; native macOS verification remains pending CI runner availability. Independent profiles can use the same {bpref "phase-measurement-source"}[interface] by declaring process coverage, clock and memory basis. Mark unavailable quantities `null`.
 
 # Choosing a worker by missing input bytes
 %%%

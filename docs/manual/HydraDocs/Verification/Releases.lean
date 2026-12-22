@@ -501,7 +501,7 @@ Host `/proc/uptime` readings bracketed physical launch between the Nix wrapper a
 * With separate slots, all four runs had a Nix-valid output before a fresh journal read found one report and no seal.
 * With one shared slot, all four intents appeared before seal while evaluation alone held capacity. Every wrapper read the clock after the seal was visible. The first ledger read after gateway success still found each realization grant held.
 
-All eight launches retired and all 16 grants were released. These observations cover local queue execution and use one finite workload. The progress obligations for continuing arrivals and outages remain open.
+All eight launches retired and all 16 grants were released. These observations cover local queue execution and use one finite workload. The {bpref "scheduler-progress"}[scheduler progress theorem] is proved in Lean under its stated fairness and availability assumptions; continuing arrivals and outages remain outside this fixture.
 
 The opt-in `scheduled-evaluator-comparison-physical` and `scheduled-evaluator-comparison-physical-shared` checks reuse both guests and both revisions of the continuous comparison. The first grants separate evaluation and build slots. The second makes both operations require the same slot. Both trust direct evaluator success for release and retain managed builder admission. Each provider uses `--workers 1 --max-memory-size 1280`. The 128 unselected variants force eight million SHA-256 iterations in total.
 

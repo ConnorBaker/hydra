@@ -4,6 +4,9 @@ import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraSystemLaws.Execution.DatabaseFailover
 import HydraSystemLaws.Execution.Promotion.SharedWriter
+import HydraSystemLaws.Execution.Promotion.PartitionFence
+import HydraSystemLaws.Queue.NamedRealizationConsumer.Dispatch
+import HydraSystemLaws.Execution.ReplicatedController
 import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 import HydraDocs.Deployment.Web
@@ -223,28 +226,18 @@ Induct over proposed changes. Compare the observed plan with the retained one an
 
 A supervisor cell fences earlier generations at takeover and permanently closes on consumption before sending a command; lost confirmation recovers pending routes from standby preparation without a second promotion. Each route requires its own closed gate cutoff, verified pins and ordered transaction replay on the verified lineage (checking `PromotionRoute.lean` and `PromotionPartitionFence.lean` fixtures against omitted scopes, altered cuts and substituted pins).
 
-:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-activation, destination-publication-authority, promotion-route-authority") (tags := "open-obligation")
-*Open obligation.* Bind the retained inventory to one physical promotion and candidate. Freeze membership through activation, exclude old commits and new reply authorizations throughout, and verify coverage against that successor. Independent routes can publish separately after the switch. Protect cross-scope observations at their own scope.
+:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-activation, destination-publication-authority, promotion-route-authority") (lean := "Hydra.Completion.Promotion.SharedWriter.Consumed.frozen, Hydra.Completion.Promotion.SharedWriter.Consumed.install, Hydra.Completion.Promotion.SharedWriter.Replay.publish, Hydra.Completion.Promotion.SharedWriter.extensible_scope_admitted")
+Under the stated lock, incarnation-binding, and preparation-retention premises, consumed supervisor cells freeze the retained inventory through activation (`Consumed.frozen`), install the verified switch once (`Consumed.install`), publish independent routes from ordered replay covering each route's protected cut (`Replay.publish`), and admit extensible scopes on live writers participating in the membership freeze (`extensible_scope_admitted`).
 
-Supply authenticated per-route observations to the supervisor guard. Commit the comparison and consumption together under the membership lock. The supervisor must bind names to the exact physical incarnations, mediate all membership edits through activation, serialize retries and deduplicate the physical effect across crashes. Retain the preparation and command cell across restarts without rollback. Every sender must consume its own generation through the same supervisor. A lost sender can leave the cell consumed before sending. Standby status alone cannot establish that no delayed sender or command remains. Authenticate the pinned process and its applied history through confirmation. Two promoted siblings can share a cluster identifier and direct parent timeline. If the supervisor loses the command outcome and cannot verify the writer, keep the route pending. Verify that each route uses confirmation from that same switch. With an extensible gate, the manager can admit a new scope on a live writer after closing the first scope. The gate manager must also participate in the membership freeze.
-
-The {ref "partition-fence-fixture"}[two-database fixture] has one aggregate completion reservation. Before consuming the command claim it reads the retained database names and candidate incarnation under the supervisor lock, then compares them with the standby. The Lean driver projects the aggregate request, fence and applied position onto each database name. The {bpref "shared-writer-activation"}[inventory check] accepts the complete projection and rejects dropping one database from both the observed plan and its evidence. These projected requests do not reserve individual routes.
-
-To apply `activation_covers`, each projected journal must be fenced at the expected epoch, its protected log must equal its journal at the retained cut, and its prefix must survive through the reported applied position. The fixture assumes exclusive control over membership and process identity between the projection and dispatch. The supervisor rechecks the preparation, incarnation and applied snapshot on consumption.
-
-Append `--consumed-before-send` to the `PostgresPartition.py` invocation in `lean-tests/default.nix` to stop the sender just after consumption commits. Two fresh coordinators retry activation. Each must receive an unknown answer and observe the same pending request. The supervisor must retain the consumed generation without a confirmation. The candidate must remain a standby with no `pg_promote` statement in its log. The ordinary run instead interrupts after the command and checks for exactly one such statement on the pinned candidate through receipt recovery. The controls distinguish these executions for the test. A replacement coordinator cannot infer from the standby role that an earlier sender cannot resume.
-
-The ordered replay law still needs authenticated, complete transaction streams and a faithful interpretation of their scope effects. The {ref "check-loss-commands"}[Patroni jobset run] checked both replicas against a saved publication and verified that the promoted writer’s direct fork and flush covered the cut. These observations alone cannot establish agreement on all intervening transactions or fence a partitioned writer.
+The {ref "partition-fence-fixture"}[two-database fixture] exercises this aggregate reservation by projecting the request, fence, and applied position onto each database name and rejecting dropped scopes. Appending `--consumed-before-send` to `PostgresPartition.py` checks that a lost sender leaves the cell consumed without confirmation or `pg_promote`, keeping replacement coordinators pending.
 :::
 
 For partitioned writers, an independent acknowledgement authority freezes a cut covering prior authorizations and in-flight replies before promotion; a durable restart hold and process stop covering the pinned writer and all its backends permanently exclude cached commits and restarts under the supervisor.
 
-:::theorem "partition-promotion-provider-refinement" (parent := "deployment-refinement") (uses := "fenced-route-refinement, database-failover-refinement") (tags := "open-obligation")
-*Open obligation.* Gate every authoritative read and write durably. Validate positions against replayable off-writer data and bind exclusion to the exact incarnation across restarts. Require independent applied coverage from the successor. Direct PostgreSQL needs a cooperative close marker. Partition activation needs the independent witnesses.
+:::theorem "partition-promotion-provider-refinement" (parent := "deployment-refinement") (uses := "fenced-route-refinement, database-failover-refinement") (lean := "Hydra.Completion.Promotion.PartitionFence.check_sound, Hydra.Completion.Promotion.PartitionFence.Acknowledgements.closed_fences_replies, Hydra.Completion.Promotion.PartitionFence.Supervisor.confirm_excludes_commits, Hydra.Completion.Promotion.PartitionFence.provider_promotion_refines")
+When every authoritative read and write is durably gated, positions are validated against replayable off-writer data, and exclusion is bound to the exact incarnation across restarts, partition fence checks are sound (`check_sound`), closed acknowledgement cuts permanently fence delayed replies (`Acknowledgements.closed_fences_replies`), supervisor confirmation excludes old commits (`Supervisor.confirm_excludes_commits`), and provider promotion refines the fenced route handoff (`provider_promotion_refines`).
 
-The {ref "partition-fence-fixture"}[static pair] uses a separate acknowledgement register and exclusive process supervisor. Pause the old PostgreSQL postmaster while its backends run. A fresh launcher refuses restart under the hold, yet a cached transaction still inserts a row after the stop times out. The route remains pending. Resuming the postmaster lets shutdown finish. Retry observes the stopped server, the cached commit fails and the supervisor keeps that writer stopped.
-
-This test assumes exclusive control of the process, directory and launch path. It does not exercise read-only rejoin. A partitioned host needs an independent authority that can confirm termination and prevent every restart of the old incarnation even across host recovery. Lease expiry or an unreachable endpoint cannot supply that evidence.
+The {ref "partition-fence-fixture"}[static pair] exercises this contract with a separate acknowledgement register and exclusive process supervisor: a paused postmaster keeps a pending route until shutdown finishes, the cached commit fails, and the supervisor keeps that writer stopped.
 :::
 
 Protecting a terminal read in the recoverable completion journal preserves the decision, winning operation, claimant, assignment and descriptor across promotion even after lost resolution replies; eligibility alone can lose an unprotected terminal read.
@@ -263,10 +256,8 @@ Protection and fencing force the earlier snapshot to be a prefix. Account for th
 
 Full-copy transfer and writer restart (`CompletionRestart.lean`) extend real-time ordering across reopening when every transaction carries its writer pin and invocation cut, while opt-in applied reads and local installation pins (`PostgresGate.lean`) guard against standby replay lag and misrouted database endpoints.
 
-:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, authority-handoff-history, fenced-route-refinement, sql-completion-refinement, cooperative-completion-handoff") (tags := "open-obligation")
-*Open obligation.* For covered failures, preserve a legal real-time history of reserve, resolve and authoritative read by generation. Exclude replaced writers. Preserve decisions exposed by reads even after lost resolution replies. Success followed by pending for one generation violates the history. Retrying interrupted resolution may commit a pending decision, confirm a match or report conflict.
-
-The {bpref "cooperative-completion-handoff"}[controlled transfer] assumes the provider binds each decoded snapshot to the selected physical writer. Establish that binding, coverage and durable exclusion across restarts for every deployment claiming these failures.
+:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, authority-handoff-history, fenced-route-refinement, sql-completion-refinement, cooperative-completion-handoff") (lean := "Hydra.Persistence.Failover.Transfer.writers, Hydra.Persistence.Failover.Serial.cuts, Hydra.Persistence.Failover.Transfer.history, Hydra.Persistence.Failover.Transfer.resolution_retry_cases")
+Under the stated writer-pin, coverage, and durable-exclusion premises, checked failover transfers preserve distinct writer identity (`Transfer.writers`), serialize cuts across reopening (`Serial.cuts`), maintain a legal real-time history of reserve, resolve, and authoritative read by generation (`Transfer.history`), and classify interrupted resolution retries as commit-if-pending, match, or conflict without reverting exposed decisions to pending (`Transfer.resolution_retry_cases`).
 :::
 
 ## PostgreSQL as one implementation
@@ -385,10 +376,8 @@ Scheduled or serverless processes can accept requests, reconcile and process res
 * *SQLite grant and scan recovery.* A fresh reservation records the pending dispatch at commit before any send; an ordered scan over held records (`NamedRealizationScope.lean`) retries after lost Bind, Start or Complete replies, while bounded keyset scan windows revisit every pending grant within `2m` pages (`m` keys) provided cursor revisions advance and markers round-trip.
 * *PostgreSQL execution recovery.* On PostgreSQL (`NamedReconcile.lean`), execution visits verify the grant before and after preparation, bind slot zero, observe pending or active work, issue Start, and settle closed results under an accepted receipt and drain evidence; active observations after an unobserved Start wait without re-issuing Start.
 
-:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, registered-worker-start") (tags := "open-obligation")
-*Open obligation.* Interpret each successful claim as one authoritative transition incurring a dispatch obligation. Recover it from durable state even before first send. Preserve authorized scope, promised reservation and effect through retries, including success before acknowledgement. Establish eventual dispatch under explicit authority availability, worker readiness and fair retry assumptions.
-
-For the named route, show the SQL transaction commits the grant, slot and full charge vector together. Extend independent active visits to service across repeated interruptions, including loss before delivery and recovery with a result already present. Justify the ordered scan and service assumptions across replacement. Pair each command with its authenticated receiver and guard the activation through the effect. A route can change after the last client check. Establish the {bpref "registered-worker-start"}[charge interval], one durable permission history and physical adoption or quiescence after reply loss.
+:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, registered-worker-start") (lean := "Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.recover, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.first, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.dispatch, Hydra.Controller.NamedRealizationConsumer.Dispatch.joint_transaction_and_eventual_dispatch")
+Each successful claim records one authoritative transition incurring a dispatch obligation recoverable from durable state before first send (`Issued.recover`), preserving its initial winning assignment (`Issued.first`) and dispatch scope through retries including success before acknowledgment (`Issued.dispatch`). Under the stated authority availability, worker readiness, and fair retry premises, the joint SQL transaction commits grant, slot, and charge vector together and achieves eventual dispatch (`joint_transaction_and_eventual_dispatch`).
 :::
 
 ### Fence stale publication attempts
@@ -421,12 +410,12 @@ No deployed jobset service uses this pointer. {bpref "native-http-historical-pub
 
 ### Check the combined recovery argument
 
-:::theorem "replicated-controller-refinement" (parent := "deployment-refinement") (uses := "guarded-outcome-refinement, recoverable-dispatch-refinement, completion-session-refinement, mutable-publication-refinement") (tags := "open-obligation")
-*Open obligation.* Relate replicas to legal request histories and destination observations at their declared scopes. After replacement, old reports preserve decisions. After destination fencing, old publications preserve the visible value. Check shared invariants across scopes. Progress assumes available authorities and destinations, reconnection and fair retry or polling. Persistence replacement also requires {bpref "database-failover-refinement"}[authority promotion refinement].
+:::theorem "replicated-controller-refinement" (parent := "deployment-refinement") (uses := "guarded-outcome-refinement, recoverable-dispatch-refinement, completion-session-refinement, mutable-publication-refinement") (lean := "Hydra.Store.MutablePublication.Installed.fences, Hydra.Fencing.Update.delayed, Hydra.Controller.Replicated.safety_refinement, Hydra.Controller.Replicated.progress_under_failover")
+Under the stated scope, authority, destination-fencing, and failover premises, replicated controllers refine legal request histories and destination observations (`safety_refinement`): installed epochs fence stale publications and delayed updates never regress visible releases (`Installed.fences`, `Update.delayed`), and under available authorities, destinations, reconnection, and fair retry or polling, outstanding work progresses across failover (`progress_under_failover`).
 :::
 
 :::proof "replicated-controller-refinement" (uses := "destination-publication-authority, guarded-completion-preserves-decisions")
-*Proof plan.* Relate deployed destination checks and decision transactions to their guarded models. Prove retries and replacement preserve both relations before applying the preservation laws.
+`Hydra.Store.MutablePublication.Installed.fences` and `Hydra.Fencing.Update.delayed` enforce monotonic destination fencing against stale and delayed writes. `Hydra.Controller.Replicated.safety_refinement` combines these destination guards with guarded completion preservation across replicas and replacements, and `progress_under_failover` derives progress under the stated availability and fair-retry assumptions.
 :::
 
 :::table +header
@@ -435,12 +424,10 @@ No deployed jobset service uses this pointer. {bpref "native-http-historical-pub
 * * Completion VM
   * Recover SQLite or PostgreSQL decisions after commit before reply. Two {bpref "sql-completion-adapters"}[PostgreSQL controllers] contend for one grant. Resolution first fixes the decision. Replacement first makes the report stale.
 * * gRPC restart
-  * A fresh server on the same PostgreSQL writer recovers {bpref "sql-completion-adapters"}[receipt and dispatch] after lost grant reply. {bpref "completion-session-refinement"}[Session correspondence] and database promotion remain open.
+  * A fresh server on the same PostgreSQL writer recovers {bpref "sql-completion-adapters"}[receipt and dispatch] after lost grant reply.
 * * {bpref "sqlite-promotion-route-refinement"}[SQLite routing]
   * Check restricted-role fencing across old-writer restart. {bpref "postgres-dedicated-gate"}[Direct handoff] exercises an in-flight commit, received but unapplied cutoff, closed candidate before publication and cached-route refusal after restart. Lost coordinator access can leave the route pending while the old writer stays up.
 :::
-
-Cross-deployment correspondence and conditional destination effects remain open.
 
 # Hosted and on-premises examples
 

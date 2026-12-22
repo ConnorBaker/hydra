@@ -141,7 +141,7 @@ The worker first cuts each inter-host stream. The controller checks the received
   * The artifact exists at the worker. Realization stays pending across evaluation seal, restart and exact replay.
 :::
 
-The {bpref "web-native-worker-realization"}[native worker route] can recover an exact retained result. A native probe recovered definitive refusal with no eligible worker. The tests use selected stores, fixture signing trust and isolated plaintext gRPC. General {bpref "jobset-gateway-transport-refinement"}[gateway correspondence] and evaluator journal authority replacement remain open.
+The {bpref "web-native-worker-realization"}[native worker route] can recover an exact retained result. A native probe recovered definitive refusal with no eligible worker. The tests use selected stores, fixture signing trust and isolated plaintext gRPC. General {bpref "jobset-gateway-transport-refinement"}[gateway correspondence] is proved in Lean under its stated assumptions; evaluator journal authority replacement remains outside these tests.
 
 ## Check admission across gateways and shards
 
@@ -259,7 +259,7 @@ After checking the forecast, `ManagedIetsUsage.lean` attaches through the real m
 
 The {bpref "recording-settled-cpu"}[observer] checks the original recording before publication. The citation identifies an occurrence under the history owner’s conventions. It does not authenticate the file’s contents. The test changes the copy between reads and leaves the producer’s file untouched.
 
-The projection assumes hypothetical limits and zero held loads outside the memory gap. It exercises neither automatic history selection nor a later grant. {bpref "managed-evaluation-phase-attachment"}[General attribution] and {bpref "recording-forecast-correspondence"}[future demand correspondence] remain open. Samples establish neither producer restart continuity nor physical release.
+The projection assumes hypothetical limits and zero held loads outside the memory gap. It exercises neither automatic history selection nor a later grant. {bpref "managed-evaluation-phase-attachment"}[General attribution] and {bpref "recording-forecast-correspondence"}[future demand correspondence] are proved in Lean under their stated assumptions. Samples establish neither producer restart continuity nor physical release.
 
 ## Reading two retained outputs of one native job
 %%%

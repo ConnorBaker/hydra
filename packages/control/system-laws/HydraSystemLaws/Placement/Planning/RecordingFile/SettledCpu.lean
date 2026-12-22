@@ -699,3 +699,77 @@ public theorem checked {cfg : Config} {rows : Array Recording} {now acquired : N
 end Observation
 end SettledCpu
 end Hydra.Controller.Planning.RecordingFile
+
+namespace Hydra.Controller.Planning.RecordingFile.SettledCpu
+
+open Hydra.Scheduler Hydra.Scheduler.RecordingForecast Hydra.Completion Hydra.WP
+open Hydra.Usage.PhaseRecording (Recording)
+
+/-- Compose changed file-backed forecast replay (`changed_rates`) with
+post-run settled CPU auditing (`Observation.checked`): a changed placement
+traces back to verified manifest/recording/baseline reads and `RetainedRates`
+under the forecast guard, and any audited settled observation ties every
+alternative, matched execution run, distinct fresh epoch, and per-slot owner
+CPU bill to the planned resource capacity limits. -/
+public theorem forecast_correspondence
+    {I Key Owner Epoch : Type} [DecidableEq I] [DecidableEq Key]
+    [DecidableEq Owner] [DecidableEq Epoch]
+    {offers : Offers UInt64 UInt64 String} {inc : Snapshot.Plan}
+    {advice : PhaseAdvice.Advice offers.snapshot inc} {clock : IO Nat}
+    {file : System.FilePath} {lineage : Option LedgerLineage} {pool : String}
+    {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : World}
+    (run : refine clock file lineage pool planner offers inc s = .ok advice t)
+    (changed : advice.result.1 ≠ inc)
+    (obs : Observation I Key Owner Epoch)
+    (cfg : Config) (rows : Array Recording) (now acquired : Nat) :
+    (∃ authority text raw obj mode u v feed acq w comparison input before plan after x y z,
+      lineage = some authority ∧ authority.verify s = .ok () u ∧
+      IO.FS.readFile file u = .ok text v ∧ Lean.Json.parse text = .ok raw ∧ raw.getObj? = .ok obj ∧
+      Coverage.parse raw = .ok mode ∧ Generated clock raw feed acq v w ∧
+      feed.checkCoverage (mode.getD .common) = .ok () ∧
+      feed.report.forecastGuard.accepts offers.snapshot.id acq = true ∧
+      PhaseAdvice.prepare offers.snapshot inc
+        (feed.report.forecast offers.snapshot.id (some acq)) = .ok comparison ∧
+      comparison.projection = some input ∧
+      clock w = .ok before x ∧ acq ≤ before ∧
+      feed.report.forecastGuard.accepts offers.snapshot.id before = true ∧
+      planner input x = .ok (.ok plan) y ∧ input.validate plan = .ok () ∧
+      authority.verify y = .ok () z ∧ clock z = .ok after t ∧ before ≤ after ∧
+      feed.report.forecastGuard.accepts offers.snapshot.id after = true ∧
+      advice.result.1 = PhaseAdvice.finish comparison (some plan) ∧
+      if obj.contains "baseline" then
+        acq = feed.cutMs ∧
+        ∃ (paths : Array System.FilePath) (policies : Array Baseline.FilePolicy)
+            (gcfg : Config) (grows : Array Recording) (pairs : Array Baseline.Pair) (a b : World),
+          MeteredGrid raw paths policies pairs acq gcfg ∧
+          Reads paths.toList v grows.toList a ∧
+          Reads (policies.toList.map (·.sample)) a pairs.toList b ∧
+          clock b = .ok acq w ∧ project gcfg grows acq = .ok feed ∧
+          RetainedRates gcfg grows acq (mode.getD .common) offers.snapshot inc acq input
+      else
+        ∃ (fcfg : Config) (frows : Array Recording) (a : World) (wall : Std.Time.Timestamp) (b : World),
+          Lean.fromJson? raw = .ok fcfg ∧ Reads fcfg.recordings.toList v frows.toList a ∧
+          Std.Time.Timestamp.now a = .ok wall b ∧
+          project fcfg frows wall.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
+          clock b = .ok acq w ∧ feed.cutMs = fcfg.cutMs ∧
+          RetainedRates fcfg frows wall.toMillisecondsSinceUnixEpoch.val.toNat
+            (mode.getD .common) offers.snapshot inc acq input) ∧
+    (∀ (input : Snapshot) (plan : Snapshot.Plan),
+      obs.check cfg rows now offers.snapshot inc acquired input plan = true →
+      auditCpu cfg rows now .complete offers.snapshot inc acquired input = true ∧
+      input.validate plan = .ok () ∧ obs.originMs = cfg.grid.originMs ∧
+      0 < cfg.grid.slots ∧ 0 < cfg.grid.slotUsec ∧ obs.picks plan ≠ [] ∧
+      ((obs.roster plan).map fun role => (obs.source role).execution).Nodup ∧
+      (∀ role ∈ obs.roster plan, ∀ row ∈ rows.toList,
+        (obs.source role).execution ≠ row.profile.execution) ∧
+      (∀ p ∈ obs.picks plan, ∃ r,
+        retainedCpu? cfg rows now .complete offers.snapshot inc acquired p.requestId p.alternative.id = some r ∧
+        obs.matchesRun cfg p r) ∧
+      ∀ i < cfg.grid.slots, ∃ j, offers.snapshot.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
+        input.resources[j].name = PhaseTelemetry.name obs.worker .cpuMilli i ∧
+        obs.Aligned plan i cfg.grid.slotUsec ∧ obs.Fits plan i cfg.grid.slotUsec j input.resources[j].held ∧
+        ∃ paid, (obs.slot i).combine = some paid ∧
+          (∑ o ∈ obs.owners, paid o) * 1000 ≤ input.resources[j].limit * cfg.grid.slotUsec) :=
+  ⟨changed_rates run changed, fun _ _ ok => obs.checked ok⟩
+
+end Hydra.Controller.Planning.RecordingFile.SettledCpu

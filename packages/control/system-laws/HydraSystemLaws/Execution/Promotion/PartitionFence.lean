@@ -1,7 +1,9 @@
 module
 
 public import HydraCompletionPromotion.Coordinator
+public import HydraCompletionLaws.PromotionRoute
 import all HydraCompletionPromotion.Coordinator
+import all HydraCompletionLaws.PromotionRoute
 
 /-!
 # Promotion when the old writer is unreachable
@@ -106,6 +108,41 @@ private theorem preserves {before after : Acknowledgements} (history : Relation.
   | refl => exact ⟨rfl, Nat.le_refl _⟩
   | tail _ step ih => exact step.preserves.trans ih
 
+/-- Once acknowledgement admission is closed for a request, no subsequent
+transition can authorize a new reply, advance the watermark, or accept a
+different close request; exact retries return the original cut unchanged. -/
+public theorem closed_fences_replies {before next later : Acknowledgements}
+    {req : Request} {cut : Cut}
+    (closed : before.close req = (some cut, next))
+    (history : Relation.ReflTransGen Step next later) :
+    later.closedBy = some req ∧
+      later.watermark = cut.watermark ∧
+      (∀ scope writer pos, later.authorize scope writer pos = (false, later)) ∧
+      later.close req = (some cut, later) ∧
+      (∀ other, other ≠ req → later.close other = (none, later)) := by
+  have ⟨cutEq, wmEq, cbEq⟩ := close_effect closed
+  have inv : ∀ {s : Acknowledgements}, s.closedBy = some req → s.watermark = cut.watermark →
+      ∀ {t : Acknowledgements}, Relation.ReflTransGen Step s t →
+        t.closedBy = some req ∧ t.watermark = cut.watermark := by
+    intro s hs hw t steps
+    induction steps with
+    | refl => exact ⟨hs, hw⟩
+    | tail _ step ih =>
+      obtain ⟨hclosed, hwm⟩ := ih
+      cases step with
+      | authorize _ _ _ auth =>
+        unfold authorize at auth; simp [hclosed] at auth
+      | close op c hcl =>
+        simp only [close, hclosed] at hcl
+        split at hcl
+        · rename_i same; cases hcl; exact ⟨hclosed, hwm⟩
+        · cases hcl
+  obtain ⟨fc, fw⟩ := inv cbEq (by rw [cutEq, wmEq]) history
+  refine ⟨fc, fw, fun scope writer pos => ?_, ?_, fun other ne => ?_⟩
+  · simp [authorize, fc]
+  · simp [close, fc, fw, cutEq]
+  · simp [close, fc, Ne.symm ne]
+
 end Acknowledgements
 
 private def validCut (request : Request) (cut : Cut) : Prop :=
@@ -167,7 +204,107 @@ public inductive Step : Supervisor → Supervisor → Prop where
   /-- Include the final effects of a transaction admitted before withdrawal. -/
   | commit {s : Supervisor} (live : s.stopped = false) : Step s s
 
+/-- A confirmed exclusion holds permanently across all supervisor transitions:
+neither launch nor commit can execute from any reachable successor, and exact
+re-confirmation succeeds. Conversely, a held but unstopped writer (e.g. a
+paused postmaster with live backends) cannot confirm exclusion and still
+permits already-admitted cached commits, while blocking fresh launches. -/
+public theorem confirm_excludes_commits {s : Supervisor} {req : Request}
+    (excluded : s.confirm req = some ⟨req⟩) :
+    (∀ later, Relation.ReflTransGen Step s later →
+      later.heldBy = some req ∧ later.stopped = true ∧
+      later.confirm req = some ⟨req⟩ ∧
+      (∀ t, ¬ Step later t ∨ t = later) ∧
+      (∀ {t}, Step later t → t.heldBy = some req ∧ t.stopped = true)) ∧
+    (∀ paused : Supervisor, paused.heldBy = some req → paused.stopped = false →
+      paused.confirm req = none ∧ Step paused paused ∧ ∀ t : Supervisor, Step paused t → t.heldBy = some req) := by
+  have ⟨hw, hh, hs⟩ : s.writer = req.expected ∧ s.heldBy = some req ∧ s.stopped = true := by
+    unfold confirm at excluded; split at excluded
+    · assumption
+    · contradiction
+  have stay : ∀ {t : Supervisor}, Relation.ReflTransGen Step s t →
+      t.writer = req.expected ∧ t.heldBy = some req ∧ t.stopped = true := by
+    intro t steps
+    induction steps with
+    | refl => exact ⟨hw, hh, hs⟩
+    | tail _ step ih =>
+      obtain ⟨tw, th, ts⟩ := ih
+      cases step with
+      | hold _ _ free => simp [th] at free
+      | stop => exact ⟨tw, th, rfl⟩
+      | launch free => simp [th] at free
+      | commit live => simp [ts] at live
+  refine ⟨fun later steps => ?_, fun paused hp hs => ?_⟩
+  · obtain ⟨lw, lh, ls⟩ := stay steps
+    refine ⟨lh, ls, by simp [confirm, lw, lh, ls], fun t => ?_, fun step => (stay (steps.tail step)).2⟩
+    by_cases h : Step later t
+    · right
+      cases h with
+      | hold _ _ free => simp [lh] at free
+      | stop => cases later; simp only at ls; subst ls; rfl
+      | launch free => simp [lh] at free
+      | commit live => simp [ls] at live
+    · left; exact h
+  · refine ⟨by simp [confirm, hs], .commit hs, fun t step => ?_⟩
+    cases step with
+    | hold _ _ free => simp [hp] at free
+    | stop => exact hp
+    | launch free => simp [hp] at free
+    | commit _ => exact hp
+
 end Supervisor
+
+/-- End-to-end partition promotion refinement: closing the off-writer
+acknowledgement register at `cut`, confirming durable exclusion via the
+exclusive supervisor for `request`, and verifying applied successor coverage
+on the pinned lineage produces a `VerifiedPromotion` that publishes the
+successor epoch, serves the applied journal covering the closed watermark,
+and permanently fences both the old acknowledgement register and the old
+writer incarnation across all subsequent transitions. -/
+public theorem provider_promotion_refines {request : Request} {cut : Cut}
+    {ackBefore ackNext : Acknowledgements} {sup : Supervisor}
+    {replayed activated : Observation} {fence : Fence} {p : VerifiedPromotion}
+    {closed : AuthorityHandoff.State Entry}
+    (closedAck : ackBefore.close request = (some cut, ackNext))
+    (supExcluded : sup.confirm request = some ⟨request⟩)
+    (checked : check request cut (sup.confirm request) = some fence)
+    (verified : verify ⟨request, fence, replayed, activated⟩ = some p)
+    (fenced : closed.admission = .fenced)
+    (oldEpoch : closed.authority.writer.epoch = request.expected.epoch)
+    (journal : Position → List Entry)
+    (atCut : closed.authority.protectedLog = journal cut.watermark)
+    (coverage : ∀ {applied required}, applied.Covers required → journal required <+: journal applied) :
+    p.ready.request = request ∧ p.ready.fence = fence ∧
+      (∃ next, closed.Step next ∧ next.route = some request.candidate.epoch ∧
+        next.CanAuthorize request.candidate.epoch (journal activated.applied) ∧
+        ¬ next.CanUse request.expected.epoch) ∧
+      (∀ ackLater, Relation.ReflTransGen Acknowledgements.Step ackNext ackLater →
+        ackLater.watermark = cut.watermark ∧
+        ∀ scope writer pos, ackLater.authorize scope writer pos = (false, ackLater)) ∧
+      (∀ supLater, Relation.ReflTransGen Supervisor.Step sup supLater →
+        supLater.heldBy = some request ∧ supLater.stopped = true) := by
+  have ⟨_, _, fenceEq, _⟩ := check_sound checked
+  have receipt := receipt_of_verify verified
+  simp only [VerifiedPromotion.receipt, Receipt.mk.injEq] at receipt
+  have reqEq : p.ready.request = request := receipt.1
+  have fenEq : p.ready.fence = fence := receipt.2.1
+  have actEq : p.activated = activated := receipt.2.2.2
+  have ⟨next, step, route, _, applied⟩ := p.denotesPublish closed journal fenced
+    (by rw [reqEq]; exact oldEpoch) (by rw [fenEq, fenceEq]; exact atCut) coverage
+  rw [reqEq] at route
+  rw [actEq] at applied
+  have serving : next.admission = .serving ∧ request.candidate.epoch = next.authority.writer.epoch := by
+    unfold AuthorityHandoff.State.route at route; split at route <;> simp_all
+  have oldExcluded := AuthorityHandoff.State.cached_route_fenced fenced (.single step)
+  rw [oldEpoch] at oldExcluded
+  refine ⟨reqEq, fenEq,
+    ⟨next, step, route, applied ▸ ⟨⟨by simp [serving.1], serving.2⟩, serving.2, next.authority.covers, List.prefix_rfl⟩, oldExcluded⟩,
+    fun ackLater steps =>
+      let ⟨_, wm, auth, _⟩ := Acknowledgements.closed_fences_replies closedAck steps
+      ⟨wm, auth⟩,
+    fun supLater steps =>
+      let ⟨lh, ls, _⟩ := (Supervisor.confirm_excludes_commits supExcluded).1 supLater steps
+      ⟨lh, ls⟩⟩
 
 /-- Independent authority capabilities used in the order required by the
 partition handoff. Each must retain its evidence under exact retry. -/

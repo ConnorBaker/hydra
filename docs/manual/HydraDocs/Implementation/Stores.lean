@@ -11,6 +11,7 @@ import HydraSystemLaws.Store.PublicationRefinement.Joint
 import HydraStoreNixLaws.DerivationReplica
 import HydraStoreReplicaSQLite.Registry
 import HydraStore.NamedReceipt
+import HydraStoreNixLaws.DurablePublication
 import HydraStoreNixLaws.NamedReceipt
 import HydraSystemLaws.Store.PublicationRefinement
 import HydraNix.Nix
@@ -19,8 +20,10 @@ import HydraStoreNixLaws.PublicationEvidence
 import HydraNix.Realization
 import HydraStoreNixLaws.RealizationRefinement
 import HydraStoreNixLaws.RealizationRefinement.Invocation
+import HydraSystemLaws.Store.RealizationRefinement
 import HydraNixExecutionLaws.NixExecutionBoundary.JointFence
 import HydraStore.Retention
+import HydraStoreNixLaws.Retention
 import HydraStoreNixLaws.ArtifactTransfer
 import VersoBlueprint
 import VersoManual
@@ -94,10 +97,8 @@ Trace `realizeFrom` and the target build/query commands in order, check each dem
 The deployment must authenticate the journal writer, connect the manager response to the command, honor store selectors, and supply a coherent store through capture.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-static-terminal, nix-exact-publication-selection, realization-witness") (tags := "open-obligation")
-*Open obligation.* Establish provenance and admissibility of each build bundle. For the {bpref "nix-static-terminal"}[audited step], justify the provider’s classification of the generated NAR and agreement on the named trace rows at one origin observation. More general chains and resolved keys still require a provider interpretation. Establish agreement across calls for one demand where paths remain unknown, or check them together and reject conflicts. The {bpref "nix-exact-publication-selection"}[selector] checks the chain and uses one terminal report for all requested outputs.
-
-For the {bpref "nix-static-terminal"}[local named demand], connect the writer’s manager response and joint capture to the protected record across restarts. Pair returned actions with their actual submissions. Justify the demanded origin and target throughout staging, query and build. Show that callers combining separate outputs actually apply the {bpref "nix-static-terminal"}[joint comparison] or provide equivalent evidence. Bind the complete demand and its terminal report to the same authorized input and store history.
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-static-terminal, nix-exact-publication-selection, realization-witness") (lean := "Hydra.Agent.NixInvocation.realized, Hydra.Store.Realization.Bundle.checkDemand_iff, Hydra.Agent.NixExecutionBoundary.NamedDemand.completed, Hydra.Store.RealizationRefinement.nix_realization_refinement")
+Nix realization refinement pairs direct build invocations with staged derivations and retained build transcripts (`NixInvocation.realized`), characterizes per-output demand checking against a single terminal report (`checkDemand_iff`), commits joint local named-demand completions through the guarded execution boundary (`NamedDemand.completed`), and binds realized outputs and demand checks to the authorized input and store history (`nix_realization_refinement`).
 :::
 
 # Nix artifact store adapter
@@ -143,11 +144,8 @@ Direct reference audits, store replay, continuous protection, and joint destinat
 
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-exact-publication-selection, nix-cited-publication-bridge, nix-store-interval, retained-selection-transfer, named-sender-delivery, reference-closure") (tags := "open-obligation")
-*Open obligation.* Establish complete direct references at the intended store. For successful {bpref "nix-store-interval"}[audits], this suffices for the recursive answer on canonical paths. For a {bpref "nix-store-interval"}[selection audit], establish one receiving cut for all direct calls. The {bpref "nix-store-interval"}[retained destination reader] runs this audit. Ordinary queries and captures do not run either audit.
-Establish the {bpref "nix-store-interval"}[query premises] and {bpref "nix-store-interval"}[replay premises] for the deployed Nix process and its trust policy. Bind each selector and registry history to the intended physical store. A restored registry and matching bytes at a replacement store can preserve all the observed labels.
-
-Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "retained-selection-transfer"}[managed read] and {bpref "named-sender-delivery"}[cache installation] still need one interpretation of each receiving verification and its final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. The {bpref "named-sender-delivery"}[guarded source release] derives coverage from lock exclusion and registration stability during that operation. Interval claims require usability throughout. Establish the {bpref "nix-store-interval"}[per-transition coverage] from real registrations and collector behavior through handoff, interruption, release and replacement. Preserve trust at every promised cut.
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-exact-publication-selection, nix-cited-publication-bridge, nix-store-interval, retained-selection-transfer, named-sender-delivery, reference-closure") (lean := "Hydra.Store.Retention.Retained.usable, Hydra.Store.DurablePublication.publish_checked, Hydra.Store.NamedReceipt.Handoff.recheck_returns, Hydra.Store.PublicationRefinement.Joint.nix_store_refinement")
+Nix store refinement certifies root usability under coherent retention observations (`Retained.usable`), checks durable publication before acceptance (`DurablePublication.publish_checked`), recovers verified handoff acknowledgements on recheck (`Handoff.recheck_returns`), and connects coherent destination captures, direct references, and protection intervals to store usability across cuts (`Joint.nix_store_refinement`).
 :::
 
 ## Retaining and releasing GC roots

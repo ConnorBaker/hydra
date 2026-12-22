@@ -405,4 +405,36 @@ public theorem Transfer.history {before : AuthorityHandoff.State Call} {calls mo
       fun _ _ auth => AuthorityHandoff.State.authorized_reply_survives served continuation auth⟩⟩
   change next.route = some fresh.route.epoch; unfold AuthorityHandoff.State.route; simp [serving, served.1.2]
 
+/-- Across a verified failover and restart, no exposed decision can regress to
+pending: an exposed generation reads `.terminal d` on the reopened image, and
+retrying any resolution either confirms an exact match, reports conflict, or
+(when the generation remained pending) performs the first commit. -/
+public theorem Transfer.resolution_retry_cases {before : AuthorityHandoff.State Call}
+    {calls more : Calls} {boundary : Nat}
+    (ok : x.check p old fresh protectedAt)
+    (first : Cuts calls (x.earlier.map Transaction.invocation))
+    (last : Cuts more (x.later.map Transaction.invocation))
+    (distinct : (calls.map Invocation.start).Disjoint (more.map Invocation.start))
+    (started : ∀ i ∈ calls, max i.start (first.point i.start) ≤ boundary)
+    (later : ∀ i ∈ x.later.map Transaction.invocation, boundary ≤ last.point i.start)
+    (draining : before.admission = .draining)
+    (epochAtClose : old.route.epoch = before.authority.writer.epoch)
+    (complete : before.authority.writer.observation = Transaction.calls x.earlier) :
+    (∀ {i : Invocation Call Reply} (_ : i ∈ calls ++ more) {time : Nat} {answer : Reply}
+        (_ : i.reply = some (time, answer)) {k : Key} {d : Outcome},
+        Exposes i.call answer k d →
+        x.reopened.decode.read k = .terminal d ∧
+          x.reopened.decode.read k ≠ .pending ∧
+          ∀ proposed, basic .postgres x.reopened.decode (.resolve k proposed) =
+            (.resolved (if proposed = d then .alreadyCommitted else .conflict), x.reopened.decode)) ∧
+    (∀ {k : Key}, x.reopened.decode.read k = .pending → ∀ (proposed : Outcome),
+      basic .postgres x.reopened.decode (.resolve k proposed) =
+        (.resolved .committed, Function.update x.reopened.decode k (.terminal proposed))) := by
+  obtain ⟨_, reopened, explained, _, _⟩ :=
+    Transfer.history ok first last distinct started later draining epochAtClose complete
+  refine ⟨fun {i} hi {time} {answer} hr {k} {d} seen => ?_, fun pending proposed => retry_pending pending proposed⟩
+  obtain ⟨fixed, retry⟩ := retry_after_exposure explained reopened hi hr seen
+  refine ⟨fixed, ?_, retry⟩
+  intro h; rw [fixed] at h; cases h
+
 end Hydra.Persistence.Failover

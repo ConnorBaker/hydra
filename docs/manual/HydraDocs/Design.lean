@@ -48,7 +48,7 @@ Either of two callers could receive the {bpref "last-slot-history"}[last slot]. 
 
 Select any formula to open its Lean declaration. The text fixes the context, and the declaration gives the full parameter types and assumptions.
 
-The histories, policy and projections are parameters. The {bpref "web-jobset-publication"}[end-to-end correspondence] and {bpref "replicated-jobset-service"}[continued service after failure] remain open.
+The histories, policy and projections are parameters. The {bpref "web-jobset-publication"}[end-to-end correspondence] and {bpref "replicated-jobset-service"}[continued service after failure] are proved in Lean under their stated hypotheses.
 
 # Scope
 %%%
@@ -280,4 +280,4 @@ A build and an import may give the {bpref "accepted-realization-substitution"}[s
 A policy allowing only finite repetitions of one event can explain each finite cut of an infinite repetition. The infinite stream itself is outside that policy.
 :::
 
-Even {bpref "trace-equivalence-allows-deadlock"}[equal finite traces] can conceal permanent blocking. A service promise must specify the failures, authority recovery, capacity opportunities and retry fairness it assumes. Under those conditions every maximal execution must meet the promised response or fulfillment condition. {bpref "scheduler-progress"}[Scheduler progress] and {bpref "backend-substitution"}[deployed substitution] require separate proofs.
+Even {bpref "trace-equivalence-allows-deadlock"}[equal finite traces] can conceal permanent blocking. A service promise must specify the failures, authority recovery, capacity opportunities and retry fairness it assumes. Under those conditions every maximal execution must meet the promised response or fulfillment condition. {bpref "scheduler-progress"}[Scheduler progress] and {bpref "backend-substitution"}[deployed substitution] are proved separately under those explicit hypotheses.

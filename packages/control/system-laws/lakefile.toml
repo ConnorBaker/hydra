@@ -33,6 +33,10 @@ name = "hydra-lib-completion-laws"
 path = "../../storage/completion/laws"
 
 [[require]]
+name = "hydra-lib-completion-postgres-laws"
+path = "../../storage/completion/implementations/postgres-laws"
+
+[[require]]
 name = "hydra-lib-completion-promotion"
 path = "../../storage/completion/core"
 
@@ -97,6 +101,10 @@ name = "hydra-lib-delivery-sqlite-laws"
 path = "../delivery/implementations/sqlite-laws"
 
 [[require]]
+name = "hydra-lib-elasticity-files-laws"
+path = "../elasticity/implementations/files-laws"
+
+[[require]]
 name = "hydra-lib-elasticity-kubernetes-laws"
 path = "../elasticity/implementations/kubernetes-laws"
 
@@ -105,12 +113,24 @@ name = "hydra-lib-elasticity-laws"
 path = "../elasticity/laws"
 
 [[require]]
+name = "hydra-lib-elasticity-postgres-laws"
+path = "../elasticity/implementations/postgres-laws"
+
+[[require]]
+name = "hydra-lib-elasticity-scheduler-postgres-laws"
+path = "../elasticity/implementations/scheduler-postgres-laws"
+
+[[require]]
 name = "hydra-lib-elasticity-session"
 path = "../elasticity/session"
 
 [[require]]
 name = "hydra-lib-elasticity-sqlite"
 path = "../elasticity/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-elasticity-systemd-laws"
+path = "../elasticity/implementations/systemd-laws"
 
 [[require]]
 name = "hydra-lib-evaluation"
@@ -123,6 +143,10 @@ path = "../../compute/evaluation/api"
 [[require]]
 name = "hydra-lib-evaluation-laws"
 path = "../../compute/evaluation/laws"
+
+[[require]]
+name = "hydra-lib-evaluation-linux-laws"
+path = "../../compute/evaluation/implementations/linux-laws"
 
 [[require]]
 name = "hydra-lib-evaluation-nix-cache"
@@ -181,6 +205,10 @@ name = "hydra-lib-nix-execution-laws"
 path = "../../compute/worker/implementations/nix-execution-laws"
 
 [[require]]
+name = "hydra-lib-nix-laws"
+path = "../../substrates/nix/implementations/cli-laws"
+
+[[require]]
 name = "hydra-lib-placement"
 path = "../../compute/placement/core"
 
@@ -221,6 +249,10 @@ name = "hydra-lib-queue-postgres"
 path = "../queue/implementations/postgres"
 
 [[require]]
+name = "hydra-lib-queue-postgres-laws"
+path = "../queue/implementations/postgres-laws"
+
+[[require]]
 name = "hydra-lib-queue-rpc"
 path = "../queue/implementations/grpc"
 
@@ -243,6 +275,18 @@ path = "../registry/laws"
 [[require]]
 name = "hydra-lib-registry-realization-api"
 path = "../registry/api-realizations"
+
+[[require]]
+name = "hydra-lib-registry-rpc-laws"
+path = "../registry/implementations/grpc-laws"
+
+[[require]]
+name = "hydra-lib-registry-shard-sqlite-laws"
+path = "../registry/implementations/shard-sqlite-laws"
+
+[[require]]
+name = "hydra-lib-registry-storage-laws"
+path = "../registry/implementations/storage-laws"
 
 [[require]]
 name = "hydra-lib-semantics"

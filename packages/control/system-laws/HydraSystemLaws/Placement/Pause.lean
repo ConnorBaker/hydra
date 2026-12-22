@@ -6,6 +6,7 @@ public import HydraPlanning.HeldLoad
 public import HydraWorkerSession.Protocol.WorkerControl
 public import HydraCompletionApi.LaunchRecovery
 public import HydraWorker.Control
+public import HydraNixExecutionLaws.RealizationTelemetry
 public import Mathlib.Order.Interval.Finset.Nat
 import all HydraPlanning.HeldLoad
 import all HydraMetering.PhaseSampler
@@ -745,3 +746,87 @@ public theorem cpu_cell_iff {c : Config} {samples : Array Sample} {budget : Budg
   simp [parse, cpu_pair_iff]; intro _; grind only
 
 end Hydra.Scheduler.HeldLoad
+
+namespace Hydra.Usage.Pause
+
+open Hydra.Agent.Control (DispatchHandle)
+open Hydra.Agent.Recovery (ExecutionIdentity)
+open Hydra.Protocol.WorkerControl.Managed (Quiescence State session)
+open Hydra.WorkerRecovery (Inventory)
+open Hydra.WP (World)
+
+/-- Tie realization telemetry registration and cgroup epoch pinning to an
+unjoined admission lookup on the protected execution boundary, preserve a
+unique spent marker per serialized watchdog registration history, and bound
+suspension so that after the runtime deadline plus physical lag elapse the
+bound occurrence is either absent from `actual.live` or eligible (not paused)
+with its hold intact and no second start issued. -/
+public theorem cpu_arbitration_refinement
+    {boundary : Hydra.Agent.ExecutionBoundary.Boundary}
+    {binding : Hydra.Agent.ExecutionBoundary.Binding}
+    {worker workKey : String}
+    {target : Hydra.Agent.RealizationTelemetry.Target}
+    {s0 t0 : World}
+    (opened : Hydra.Agent.RealizationTelemetry.Target.openAdmitted boundary binding worker workKey s0 =
+      .ok target t0)
+    {pin : Hydra.Agent.RealizationTelemetry.Pin}
+    {ctl root : System.FilePath} {limit : Nat} {wait : IO Unit}
+    {recording : PhaseRecording.Recording} {s1 t1 : World}
+    (collected : pin.collect ctl root target limit wait s1 = .ok (some recording) t1)
+    {Pin : Type} {log : List (Watchdog.Decision × Option (Watchdog.Target Pin))}
+    {i j : Nat} {wtarget other : Watchdog.Target Pin}
+    {w : Watchdog.Window} {later : Option Watchdog.Window}
+    (spent : Watchdog.Spent log i wtarget (some w))
+    (next : Watchdog.Spent log j other later)
+    (more : List (Watchdog.Decision × Option (Watchdog.Target Pin)))
+    {steps : Nat → Option (Watchdog.Restore Pin)} {ready : Nat}
+    {l : Watchdog.Limits} {lease : Nat}
+    {required : Set ExecutionIdentity}
+    {closed : Quiescence DispatchHandle ExecutionIdentity → Prop}
+    {after : State DispatchHandle ExecutionIdentity} {labels} {now lag : Nat}
+    (progress : Watchdog.Progress wtarget.pin steps ready l)
+    (fresh : w.opened ≤ w.checked ∧ w.checked < w.opened + lease)
+    (issue : w.checked ≤ w.poll ∧ w.poll ≤ w.checked + l.issue)
+    (wake : w.poll ≤ ready ∧ ready ≤ w.poll + (w.stop lease - w.poll))
+    (trace : (session wtarget.binding required closed).MTr .initial labels after)
+    (actual : Inventory ExecutionIdentity)
+    (coherent : ∀ e, after.retained.evidence = some e → e.observation.Interprets actual)
+    (coverage : actual.outstanding ⊆ required)
+    (requests : Nat → Pin → Set Nat) (paused : Nat → Set ExecutionIdentity)
+    (response : Responsive (Watchdog.outstanding (log ++ more) requests)
+      {t | wtarget.binding.occurrence ∈ paused t} lag)
+    (provider : ∀ k t r, Watchdog.Due wtarget.pin steps ready k t → steps k = some r →
+      r.pin = wtarget.pin →
+      (r.reply = .cleared → requests i wtarget.pin ⊆ Set.Iio r.finished) ∧
+      (r.reply = .gone → r.finished ≤ now → wtarget.binding.occurrence ∉ actual.live))
+    (past : w.opened + lease + l.issue + l.wake + l.attempt +
+      l.failures * (l.retry + l.attempt) + lag ≤ now) :
+    (boundary.observesUnjoinedAdmission binding s0 = .ok true t0 ∧
+      target.identity = boundary.identity binding ∧
+      target.unit = Hydra.Agent.NixExecutionBoundary.buildUnitName target.identity ∧
+      target.attempt = s!"{binding.key.request}/{binding.key.generation}" ∧
+      target.worker = worker ∧ target.workKey = workKey) ∧
+    (pin.complete target limit recording ∧
+      ∃ attached a b c,
+        SystemdTelemetry.attachPinned ctl root target.unit pin.invocation (some pin.stat) s1 =
+          .ok (some attached) a ∧
+        attached.unit = target.unit ∧ attached.invocation = pin.invocation ∧
+        attached.epoch.isSome ∧ attached.scope = pin.scope ∧
+        Hydra.Agent.RealizationTelemetry.readLaunchUsec ctl target.unit pin.invocation a =
+          .ok (some pin.launchUsec) b ∧
+        PhaseRecording.collectFrom (Hydra.Agent.RealizationTelemetry.sourceFor target attached)
+          .launch pin.launchUsec limit wait b = .ok (some recording) c ∧
+        Hydra.Agent.RealizationTelemetry.readLaunchUsec ctl target.unit pin.invocation c =
+          .ok (some pin.launchUsec) t1) ∧
+    (i = j ∧ wtarget = other ∧ some w = later) ∧
+    (wtarget.binding.occurrence ∉ actual.live ∨
+      wtarget.binding.occurrence ∈ actual.live ∧
+      wtarget.binding.occurrence ∉ paused now ∧
+      after.retained.phase.holds ∧ .start .started ∉ labels) :=
+  ⟨Hydra.Agent.RealizationTelemetry.Target.openAdmitted_exact opened,
+   Hydra.Agent.RealizationTelemetry.Pin.collect_exact collected,
+   spent.unique next,
+   spent.resume more progress fresh issue wake trace actual coherent coverage
+     requests paused response provider past⟩
+
+end Hydra.Usage.Pause
