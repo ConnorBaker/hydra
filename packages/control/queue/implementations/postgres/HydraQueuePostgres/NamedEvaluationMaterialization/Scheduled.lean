@@ -269,6 +269,60 @@ citation and managed enrollment before it can be shown. -/
 public def inspect (r : Reader) (trigger : Scheduled.Trigger) :
     IO (Option (Grant × Option (SelectedIntent × Call))) := (inspectM trigger).run r
 
+/-- Live read-only single-worker observation for gateway historical GETs.
+Treats an in-flight ticketed transfer (between `accept`/`confirm` and
+`finish`/enrollment) as provisional (`some (g, none)`) rather than failing
+concurrent reads, while still validating committed tickets and enrollments. -/
+public def observeLive (r : Reader) (trigger : Scheduled.Trigger) :
+    IO (Option (Grant × Option (SelectedIntent × Call))) := do
+  let some g ← evaluation r trigger | return none
+  r.link.target.binding.verify
+  let rows ← r.children trigger
+  let (pending, snapshot) ← selectionStatus r.tx r.link.policy g
+  let work ← IO.ofExcept g.work
+  let checkFinished (snap : Snapshot) : IO (Option (Grant × Option (SelectedIntent × Call))) := do
+    match rows.toList with
+    | [] =>
+      unless (← IO.ofExcept (ManagedWarm.resume r.link work snap)) == snap.position.next do
+        throw (IO.userError "missing committed scheduled registration")
+      return some (g, none)
+    | [(item, key)] =>
+      let page ← IO.ofExcept (ManagedWarm.lastPage work snap)
+      unless (← IO.ofExcept (ManagedWarm.classify r.link r.render g page)) = item do
+        throw (IO.userError "changed scheduled child attribution")
+      let offer ← Early.validateOffer r.destination.config r.rule item
+      let call := ManagedWarm.proposal key offer
+      let orig := ManagedObservation.originalCall call
+      let enrolled ← PostgresAdmission.Identity.observeEnrollment r.destination.bound.source
+        r.destination.bound.writer r.destination.config .managedWarm orig
+      if enrolled.isNone then
+        let view ← ResourceReservedPostgres.Decision.read r.results.ledger r.destination.config.pin
+          r.destination.config.pool r.destination.config.limits orig .managedWarm
+        unless view.winner.isNone do
+          throw (IO.userError "scheduled realization granted without enrollment")
+        return some (g, none)
+      let _ ← ManagedObservation.progress r.results item call
+      return some (g, some (item, call))
+    | _ => throw (IO.userError "ambiguous scheduled realization")
+  if pending then
+    match ← pendingSelection r.tx r.link.policy g with
+    | some (pendingRange, citation) =>
+      match rows.toList with
+      | [] => return some (g, none)
+      | [(item, _)] =>
+        unless (← IO.ofExcept (ManagedWarm.classify r.link r.render g pendingRange.page)) = item &&
+            citation = item.evidence do
+          throw (IO.userError "changed pending scheduled selection")
+        return some (g, none)
+      | _ => throw (IO.userError "ambiguous scheduled realization")
+    | none =>
+      let (pending2, snapshot2) ← selectionStatus r.tx r.link.policy g
+      if pending2 then
+        throw (IO.userError "inconsistent pending scheduled selection")
+      checkFinished snapshot2
+  else
+    checkFinished snapshot
+
 end ScheduledObservation
 
 namespace ScheduledConfig

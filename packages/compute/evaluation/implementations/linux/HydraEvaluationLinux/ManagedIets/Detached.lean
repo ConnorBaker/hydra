@@ -173,9 +173,10 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
     try request.acknowledge wire result catch error =>
       discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
     return result }
+  let deterministic ← IO.ofExcept (Profiles.deterministicReports request.profile.bindingDescriptor)
   let result ← ManagedIets.capture authority.execution acknowledging request.attempt request.source
     request.producerExecutable (request.profile.evaluationArgs.push request.profile.source) telemetry provider prepare
-    (identity := identity)
+    (identity := identity) (deterministicReports := deterministic)
   return (request.attempt, result)
 
 /-- Reopen the pinned journal in the independent capture service. The
@@ -208,9 +209,10 @@ public def executeProtected [FromJson α] [ToJson α] (file : String)
     try request.acknowledge wire result catch error =>
       discard (IO.eprintln s!"unable to acknowledge managed capture: {error}").toBaseIO
     return result }
+  let deterministic ← IO.ofExcept (Profiles.deterministicReports request.profile.bindingDescriptor)
   let result ← ManagedIets.capture request.authority.execution acknowledging request.attempt request.source
     request.producerExecutable (request.profile.evaluationArgs.push request.profile.source) none provider prepare
-    (identity := some id)
+    (identity := some id) (deterministicReports := deterministic)
   return (request.attempt, result)
 
 private def startWith [Target α] [ToJson α] (authority : α) (command : String)

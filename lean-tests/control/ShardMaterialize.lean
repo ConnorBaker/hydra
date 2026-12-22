@@ -80,6 +80,7 @@ private def run (sqlite database : System.FilePath) : IO Unit := do
     "could not assign first producer"
 
   let uncertain : Materialize.RegistrationRegistry := { registration with
+    ensureBatch? := none
     ensure := fun intent => do
       if intent.origin.selection == "out" then
         let .registered _ ← registration.ensure intent | throw (IO.userError "first write was rejected")

@@ -167,7 +167,7 @@ private def evaluation (reader : ScheduledObservation.Reader) (lookup : Lookup)
     (receipt : DurableReceipt) :
     IO (Option (NamedQueue.EvaluationGrant × Array (RealizationHandoff.SelectedIntent × Key))) := OptionT.run do
   let (trigger, _) ← OptionT.lift <| registration lookup receipt
-  let (g, child) ← OptionT.mk <| Successor.Observation.inspect reader trigger
+  let (g, child) ← OptionT.mk <| Successor.Observation.inspectLive reader trigger
   let grant : NamedQueue.EvaluationGrant := ⟨g.authority, g.operation, g.assignment⟩
   let some (intent, call) := child | return (grant, #[])
   let (drv, outputs) ← OptionT.lift <| IO.ofExcept (citation receipt g intent)
@@ -253,7 +253,7 @@ private def groupedHistory (link : ManagedWarm.GroupLink) (trigger : Scheduled.T
       return (grant, some (work.attempt, work.source), child.map (g, ·))
     unless winner.row.assignment == 0 do
       OptionT.lift <| throw (IO.userError "unsupported evaluator assignment")
-  let (g, child) ← OptionT.mk <| ScheduledObservation.inspectGroup link render trigger.scope
+  let (g, child) ← OptionT.mk <| ScheduledObservation.observeGroupLive link render trigger.scope
     trigger.token placement id
   let work ← OptionT.lift <| IO.ofExcept g.work
   let original : Successor.Observation.Producer :=

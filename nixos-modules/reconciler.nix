@@ -20,12 +20,27 @@ in
     };
 
     configFile = lib.mkOption {
-      type = lib.types.addCheck lib.types.singleLineStr (lib.hasPrefix "/");
+      type = lib.types.nullOr (
+        lib.types.addCheck lib.types.singleLineStr (
+          p: lib.hasPrefix "/" p && !lib.hasPrefix "${builtins.storeDir}/" p
+        )
+      );
+      default = null;
       example = "/etc/hydra/controller.json";
       description = ''
-        Absolute path to the gateway deployment file, readable by the service
-        user. Set remote.headlessReconciliation and use the same registry,
-        admission policy and worker configuration as the listeners.
+        Absolute non-store path to the gateway deployment file, readable by the
+        service user. Set remote.headlessReconciliation and use the same
+        registry, admission policy and worker configuration as the listeners.
+      '';
+    };
+
+    configFileCredential = lib.mkOption {
+      type = lib.types.nullOr lib.types.singleLineStr;
+      default = null;
+      example = "/run/secrets/hydra-controller.json";
+      description = ''
+        Optional path loaded via systemd LoadCredential instead of direct read
+        access. When set, overrides configFile.
       '';
     };
 
@@ -43,6 +58,22 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = (cfg.configFile != null) != (cfg.configFileCredential != null);
+        message = "services.hydra-reconciler requires exactly one of configFile or configFileCredential.";
+      }
+      {
+        assertion =
+          cfg.configFileCredential == null
+          || (
+            lib.hasPrefix "/" cfg.configFileCredential
+            && !lib.hasPrefix "${builtins.storeDir}/" cfg.configFileCredential
+          );
+        message = "services.hydra-reconciler.configFileCredential must be an absolute path outside the Nix store.";
+      }
+    ];
+
     users = lib.mkIf (cfg.user == account) {
       groups.${account} = { };
       users.${account} = {
@@ -64,10 +95,13 @@ in
         ExecStart = utils.escapeSystemdExecArgs [
           (lib.getExe cfg.package)
           "--reconcile"
-          cfg.configFile
+          (if cfg.configFileCredential != null then "%d/config.json" else cfg.configFile)
         ];
         Restart = lib.mkDefault "on-failure";
         RestartSec = "5s";
+      }
+      // lib.optionalAttrs (cfg.configFileCredential != null) {
+        LoadCredential = [ "config.json:${cfg.configFileCredential}" ];
       };
     };
   };

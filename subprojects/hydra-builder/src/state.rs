@@ -146,13 +146,12 @@ impl State {
     ) -> Result<Arc<Self>, BuilderError> {
         let nix_config =
             crate::nix_config::NixConfig::load().map_err(BuilderError::LoadNixConfig)?;
-        let systems = match app_config.systems {
-            Some(systems) => systems,
-            None => {
-                let mut systems = vec![nix_config.system().map_err(BuilderError::LoadNixConfig)?];
-                systems.extend(nix_config.extra_platforms());
-                systems
-            }
+        let systems = if let Some(systems) = app_config.systems {
+            systems
+        } else {
+            let mut systems = vec![nix_config.system().map_err(BuilderError::LoadNixConfig)?];
+            systems.extend(nix_config.extra_platforms());
+            systems
         };
         let nix_remote =
             daemon_client_utils::parse_nix_remote().map_err(BuilderError::ParseNixStore)?;

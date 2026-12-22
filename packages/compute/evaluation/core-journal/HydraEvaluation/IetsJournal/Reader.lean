@@ -78,6 +78,27 @@ public def decodeObservedTerminal (attempt : Attempt) (source bytes : ByteArray)
 public def encodeReport (event : Iets.Report × String) : ByteArray :=
   event.2.toUTF8
 
+/-- Canonicalize an Iets report JSON value by validating its report structure
+and erasing volatile `stats` telemetry before compact serialization. -/
+@[expose] public def canonicalizeReportJson (value : Json) : Except String String :=
+  match value with
+  | .obj obj =>
+    match Iets.decodeReport (.obj obj) with
+    | .ok _ => .ok (Json.obj (obj.erase "stats")).compress
+    | .error err => .error err
+  | _ => .error "JSON object expected"
+
+/-- Parse and canonicalize a single JSONL report line, omitting volatile `stats`. -/
+@[expose] public def canonicalizeReportLine (line : String) : Except String String := do
+  canonicalizeReportJson (← Json.parse line)
+
+/-- Retain the deterministic report bytes (with volatile `stats` removed) for
+profiles opting into `"deterministicReports": true`. -/
+public def encodeDeterministicReport (event : Iets.Report × String) : ByteArray :=
+  match canonicalizeReportLine event.2 with
+  | .ok canonical => canonical.toUTF8
+  | .error _ => event.2.toUTF8
+
 /-- Recover the parsed report and the original JSONL text. -/
 public def decodeReport (bytes : ByteArray) : Except String (Iets.Report × String) := do
   let some line := String.fromUTF8? bytes | throw "Iets report is not UTF-8"

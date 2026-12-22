@@ -80,7 +80,7 @@ def main (args : List String) : IO Unit := do
     accept := fun _ _ => false }
   let lane : PostgresAdmission.ManagedWarm.Lane := {
     rule, verifyPolicy := pin.verify
-    authenticate item _ :=
+    authenticate item _ := do
       check (item == (← selected item.origin.attempt.invocation)) "wrong selection" }
   let g : PostgresAdmission.ManagedWarm.Group := {
     writer := tx, config := c, history := fleet.wireHistory, scope := fleet.scope
@@ -197,12 +197,13 @@ def main (args : List String) : IO Unit := do
     let w ← Managed.reopen tx fleet claimant
     match ← w.journal.read target.key target.dispatch with
     | .unrecorded => discard <| w.journal.retire target.key target.dispatch
-    | .claimed =>
+    | .claimed | .retiredClaimed =>
       discard <| w.journal.retire target.key target.dispatch
       let some m := w.journal.managed | throw (IO.userError "missing managed journal")
       let some perm ← m.read target.key target.dispatch | throw (IO.userError "missing managed claim")
-      check (← m.recordQuiet target.key target.dispatch ⟨perm.identity, "whole-action-joined"⟩)
-        "failed to record quiescence"
+      if perm.quiescence.isNone then
+        check (← m.recordQuiet target.key target.dispatch ⟨perm.identity, "whole-action-joined"⟩)
+          "failed to record quiescence"
     | _ => pure ()
     discard <| pool.store.resolve target.key claimant target.dispatch.assignment (.succeeded receipt)
     discard <| pool.store.release target.key target.dispatch.assignment

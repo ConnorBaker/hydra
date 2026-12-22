@@ -49,6 +49,10 @@ name = "hydra-lib-metering-laws"
 path = "../../metering/laws"
 
 [[require]]
+name = "hydra-lib-nix-api"
+path = "../../../substrates/nix/api"
+
+[[require]]
 name = "hydra-lib-placement"
 path = "../../placement/core"
 

@@ -1,0 +1,865 @@
+--- a/src/cli/help.rs
++++ b/src/cli/help.rs
+@@ -195,6 +195,8 @@
+   --chunks M, --chunk N  evaluate part N (0 to M-1) of M parts of the tree
+   --chunk-depth D       split the tree at depth D (default 2)
+   --emit-branch-inventory  include scoped branch inventory records in JSONL
++  --deterministic-reports  omit volatile stats and emit JSONL in sorted attrPath order
++  --stats-file PATH     write stripped per-attribute stats JSONL to PATH
+   --quiet               no summary line on stderr
+   --log-format F, --show-trace  as for 'iets eval'
+ ";
+--- a/src/cli/jobs.rs
++++ b/src/cli/jobs.rs
+@@ -39,6 +39,8 @@
+     opts: Opts,
+     check_cache_status: bool,
+     emit_branch_inventory: bool,
++    deterministic_reports: bool,
++    stats_file: Option<PathBuf>,
+     gc_roots_dir: Option<PathBuf>,
+     eval_store: String,
+     apply: Option<String>,
+@@ -108,6 +110,8 @@
+         },
+         check_cache_status: false,
+         emit_branch_inventory: false,
++        deterministic_reports: false,
++        stats_file: None,
+         gc_roots_dir: None,
+         eval_store: "daemon".into(),
+         apply: None,
+@@ -142,6 +146,14 @@
+             "--provenance" => j.opts.provenance = true,
+             "--check-cache-status" => j.check_cache_status = true,
+             "--emit-branch-inventory" => j.emit_branch_inventory = true,
++            "--deterministic-reports" => j.deterministic_reports = true,
++            "--stats-file" => {
++                let d = next();
++                let cwd = cwd();
++                j.stats_file = Some(PathBuf::from(
++                    <std::ffi::OsStr as crate::sys::OsStrExt>::from_bytes(&abs_path(&d, &cwd)),
++                ));
++            }
+             "--chunks" => j.opts.chunks = (num(next()) as u32).max(1),
+             "--chunk" => j.opts.chunk = num(next()) as u32,
+             "--chunk-depth" => j.opts.chunk_depth = num(next()) as u32,
+@@ -444,6 +456,25 @@
+ 
+ /// The tail every role shares: the emitter's `finish` when a connection is
+ /// there for it, the summary line, and the exit code.
++fn make_emitter(j: &JobsArgs) -> error::Result<Emitter> {
++    let stdout = Box::new(BufWriter::new(io::stdout()));
++    let stats_out = match &j.stats_file {
++        Some(path) => {
++            let file = fs::File::create(path)
++                .map_err(|e| CrateError::io(format!("cannot create '{}'", path.display()), e))?;
++            Some(Box::new(BufWriter::new(file)) as Box<dyn io::Write + Send>)
++        }
++        None => None,
++    };
++    let buffer_until_finish =
++        j.deterministic_reports && (j.check_cache_status || j.opts.constituents);
++    Ok(Emitter::new(stdout, j.opts.constituents).with_deterministic(
++        j.deterministic_reports,
++        stats_out,
++        buffer_until_finish,
++    ))
++}
++
+ fn jobs_finish(
+     emitter: &Mutex<Emitter>,
+     j: &JobsArgs,
+@@ -460,6 +491,7 @@
+         return e.report();
+     }
+     let mut em = emitter.lock().unwrap();
++    em.flush_deterministic();
+     // a full disk: the output is incomplete, which a reader must not take
+     // for the whole job set
+     if let Some(e) = em.failed.take() {
+@@ -486,8 +518,10 @@
+         Ok(r) => r,
+         Err(e) => return report(ev, &e),
+     };
+-    let stdout = Box::new(BufWriter::new(io::stdout()));
+-    let emitter = Arc::new(Mutex::new(Emitter::new(stdout, j.opts.constituents)));
++    let emitter = match make_emitter(j) {
++        Ok(em) => Arc::new(Mutex::new(em)),
++        Err(e) => return e.report(),
++    };
+     let mut inst_stats = None;
+     let mut conn = None;
+     if j.opts.no_instantiate {
+@@ -594,7 +628,7 @@
+             Err(e) => return worker_error(&out, e.to_report()),
+         }
+     };
+-    match run_worker(ev, root, inst, j.max_memory, &out) {
++    match run_worker(ev, root, inst, j.max_memory, &out, j.deterministic_reports) {
+         Ok(()) => 0,
+         Err(e) => worker_error(&out, e.to_report()),
+     }
+@@ -609,8 +643,10 @@
+     transport: &Transport,
+     t0: Instant,
+ ) -> i32 {
+-    let stdout = Box::new(BufWriter::new(io::stdout()));
+-    let emitter = Arc::new(Mutex::new(Emitter::new(stdout, j.opts.constituents)));
++    let emitter = match make_emitter(j) {
++        Ok(em) => Arc::new(Mutex::new(em)),
++        Err(e) => return e.report(),
++    };
+     let (tx, rx) = channel::<Line>();
+     let resolver_thread = if j.check_cache_status {
+         let mut resolver = match Resolver::open(transport) {
+@@ -674,7 +710,7 @@
+         em.lock().unwrap().write_record(&line);
+     };
+     let inventory: Option<&InventorySink> = j.emit_branch_inventory.then_some(&emit_inventory);
+-    let collected = run_collector(argv, workers, sink, inventory);
++    let collected = run_collector(argv, workers, sink, inventory, j.deterministic_reports);
+     let resolved = resolver_thread.map_or(Ok(()), |(abort, handle)| {
+         if collected.is_err() {
+             abort.store(true, Ordering::Relaxed);
+--- a/src/jobs/collector.rs
++++ b/src/jobs/collector.rs
+@@ -13,7 +13,7 @@
+ //! `nixConfig`: a worker is hushed, so the collector gives the warnings
+ //! that wait for one.
+ 
+-use std::collections::VecDeque;
++use std::collections::{BTreeMap, BTreeSet, VecDeque};
+ use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+ #[cfg(unix)]
+ use std::os::fd::OwnedFd;
+@@ -87,8 +87,9 @@
+     inst: Option<Instantiator>,
+     max_memory_mb: u64,
+     out: &Out,
++    deterministic: bool,
+ ) -> Result<()> {
+-    let restart = serve_commands(ev, root, inst.as_ref(), max_memory_mb, out);
++    let restart = serve_commands(ev, root, inst.as_ref(), max_memory_mb, out, deterministic);
+     if let Some(inst) = inst
+         && let Err(e) = inst.finish()
+     {
+@@ -109,6 +110,7 @@
+     inst: Option<&Instantiator>,
+     max_memory_mb: u64,
+     out: &Out,
++    deterministic: bool,
+ ) -> Result<bool> {
+     let stdin = io::stdin();
+     let mut lines = stdin.lock().lines();
+@@ -148,6 +150,7 @@
+                     job.extra.insert("stats".into(), stats);
+                     let line = Line::Job(job);
+                     match inst {
++                        Some(i) if deterministic => i.push_sync(line),
+                         Some(i) => i.push(line),
+                         None => write_out(out, &line.render()),
+                     }
+@@ -199,10 +202,18 @@
+ pub type Sink = Arc<Mutex<Box<dyn FnMut(Line) + Send>>>;
+ pub type InventorySink = dyn Fn(&[String], &[String]) + Sync;
+ 
++enum OrderedEvent {
++    Inventory { path: Vec<String>, names: Vec<String> },
++    Line(Line),
++}
++
+ struct State {
+     todo: Vec<VecDeque<Vec<String>>>,
+     active: usize,
+     failed: Option<String>,
++    deterministic: bool,
++    in_flight: BTreeSet<Vec<String>>,
++    ready: BTreeMap<Vec<String>, Vec<OrderedEvent>>,
+ }
+ 
+ type Shared = (Mutex<State>, Condvar);
+@@ -446,38 +457,107 @@
+     }
+ }
+ 
++fn emit_ordered(
++    events: BTreeMap<Vec<String>, Vec<OrderedEvent>>,
++    sink: &Sink,
++    inventory: Option<&InventorySink>,
++) {
++    for (_, mut items) in events {
++        if items.len() > 1 {
++            items.sort_by_key(|ev| match ev {
++                OrderedEvent::Inventory { .. } => 0u8,
++                OrderedEvent::Line(Line::Job(_)) => 1u8,
++                OrderedEvent::Line(Line::Error(_)) => 2u8,
++            });
++        }
++        for ev in items {
++            match ev {
++                OrderedEvent::Inventory { path, names } => {
++                    if let Some(emit) = inventory {
++                        emit(&path, &names);
++                    }
++                }
++                OrderedEvent::Line(line) => (sink.lock().unwrap())(line),
++            }
++        }
++    }
++}
++
+ fn collector(
+     shared: &Shared,
+     worker: usize,
+     args: &[String],
+     sink: &Sink,
+     inventory: Option<&InventorySink>,
++    deterministic: bool,
+ ) -> Result<()> {
+     let mut proc: Option<Proc> = None;
+     loop {
+         let Some(path) = next_job(shared, worker) else {
+             if let Some(mut p) = proc.take() {
+-                // A worker whose pending status is `restart` is leaving on its own.
+-                if !matches!(
+-                    p.read_control(sink, "checking worker process")?,
+-                    Control::Restart
+-                ) {
+-                    p.send(MSG_EXIT)?;
++                if deterministic {
++                    let captured: Arc<Mutex<Vec<Line>>> = Arc::new(Mutex::new(Vec::new()));
++                    let buf_ref = captured.clone();
++                    let local_sink: Sink =
++                        Arc::new(Mutex::new(Box::new(move |line| buf_ref.lock().unwrap().push(line))));
++                    if !matches!(
++                        p.read_control(&local_sink, "checking worker process")?,
++                        Control::Restart
++                    ) {
++                        p.send(MSG_EXIT)?;
++                    }
++                    p.drain(&local_sink)?;
++                    let lines = std::mem::take(&mut *captured.lock().unwrap());
++                    let flush_map = {
++                        let (lock, _) = shared;
++                        let mut st = lock.lock().unwrap();
++                        for line in lines {
++                            st.ready
++                                .entry(line.attr_path().to_vec())
++                                .or_default()
++                                .push(OrderedEvent::Line(line));
++                        }
++                        if st.in_flight.is_empty() || st.failed.is_some() {
++                            std::mem::take(&mut st.ready)
++                        } else {
++                            let min_active = st.in_flight.first().unwrap().clone();
++                            let keep = st.ready.split_off(&min_active);
++                            std::mem::replace(&mut st.ready, keep)
++                        }
++                    };
++                    emit_ordered(flush_map, sink, inventory);
++                } else {
++                    // A worker whose pending status is `restart` is leaving on its own.
++                    if !matches!(
++                        p.read_control(sink, "checking worker process")?,
++                        Control::Restart
++                    ) {
++                        p.send(MSG_EXIT)?;
++                    }
++                    p.drain(sink)?;
+                 }
+-                p.drain(sink)?;
+             }
+             return Ok(());
+         };
++        let captured: Option<Arc<Mutex<Vec<Line>>>> =
++            deterministic.then(|| Arc::new(Mutex::new(Vec::new())));
++        let active_sink: Sink = match &captured {
++            Some(buf) => {
++                let buf_ref = buf.clone();
++                Arc::new(Mutex::new(Box::new(move |line| buf_ref.lock().unwrap().push(line))))
++            }
++            None => sink.clone(),
++        };
+         loop {
+             let p = match proc {
+                 Some(ref mut p) => p,
+                 None => proc.insert(Proc::spawn(args)?),
+             };
+-            match p.read_control(sink, "checking worker process")? {
++            match p.read_control(&active_sink, "checking worker process")? {
+                 Control::Next => break,
+                 Control::Restart => {
+                     if let Some(old) = proc.take() {
+-                        old.drain(sink)?;
++                        old.drain(&active_sink)?;
+                     }
+                 }
+                 _ => {
+@@ -496,19 +576,26 @@
+             String::from_utf8_lossy(&json_str_list(path.iter()))
+         ))?;
+         let what = format!("reading result for attrPath '{joined}'");
+-        let new_attrs: Vec<Vec<String>> = match p.read_control(sink, &what)? {
++        let mut pending_inventory: Option<(Vec<String>, Vec<String>)> = None;
++        let mut pending_error: Option<Line> = None;
++        let mut fatal_text: Option<String> = None;
++        let new_attrs: Vec<Vec<String>> = match p.read_control(&active_sink, &what)? {
+             Control::Ok => Vec::new(),
+             Control::Attrs {
+                 path: observed,
+                 names,
+             } => {
+-                if let Some(emit) = inventory {
++                if inventory.is_some() {
+                     if observed.as_ref() != Some(&path) {
+                         return Err(Error::Protocol(format!(
+                             "worker error: unmatched branch inventory for '{joined}'"
+                         )));
+                     }
+-                    emit(&path, &names);
++                    if deterministic {
++                        pending_inventory = Some((path.clone(), names.clone()));
++                    } else if let Some(emit) = inventory {
++                        emit(&path, &names);
++                    }
+                 }
+                 names
+                     .into_iter()
+@@ -525,9 +612,13 @@
+                     Line::Error(e) => e.error.clone(),
+                     Line::Job(_) => String::new(),
+                 };
+-                (sink.lock().unwrap())(line);
++                if deterministic {
++                    pending_error = Some(line);
++                } else {
++                    (sink.lock().unwrap())(line);
++                }
+                 if fatal {
+-                    return Err(Error::Protocol(text));
++                    fatal_text = Some(text);
+                 }
+                 Vec::new()
+             }
+@@ -537,31 +628,94 @@
+                 )));
+             }
+         };
+-        let (lock, cv) = shared;
+-        let mut st = lock.lock().unwrap();
+-        st.active -= 1;
+-        st.todo[worker].extend(new_attrs.into_iter().rev());
+-        cv.notify_all();
++        let flush_map = {
++            let (lock, cv) = shared;
++            let mut st = lock.lock().unwrap();
++            st.active -= 1;
++            if let Some(buf) = captured {
++                let lines = std::mem::take(&mut *buf.lock().unwrap());
++                for line in lines {
++                    st.ready
++                        .entry(line.attr_path().to_vec())
++                        .or_default()
++                        .push(OrderedEvent::Line(line));
++                }
++            }
++            if let Some((inv_path, names)) = pending_inventory {
++                st.ready
++                    .entry(inv_path.clone())
++                    .or_default()
++                    .push(OrderedEvent::Inventory {
++                        path: inv_path,
++                        names,
++                    });
++            }
++            if let Some(err_line) = pending_error {
++                st.ready
++                    .entry(err_line.attr_path().to_vec())
++                    .or_default()
++                    .push(OrderedEvent::Line(err_line));
++            }
++            if let Some(text) = &fatal_text {
++                st.failed.get_or_insert_with(|| text.clone());
++            }
++            if st.deterministic {
++                for next in &new_attrs {
++                    st.in_flight.insert(next.clone());
++                }
++                st.in_flight.remove(&path);
++            }
++            if fatal_text.is_none() {
++                st.todo[worker].extend(new_attrs.into_iter().rev());
++            }
++            cv.notify_all();
++            if st.deterministic {
++                match st.in_flight.first().cloned() {
++                    Some(min_active) if st.failed.is_none() => {
++                        let keep = st.ready.split_off(&min_active);
++                        std::mem::replace(&mut st.ready, keep)
++                    }
++                    _ => std::mem::take(&mut st.ready),
++                }
++            } else {
++                BTreeMap::new()
++            }
++        };
++        if deterministic {
++            emit_ordered(flush_map, sink, inventory);
++        }
++        if let Some(text) = fatal_text {
++            return Err(Error::Protocol(text));
++        }
+     }
+ }
+ 
+ /// nix-eval-jobs.cc:main's collector threads: `workers` of them, each with
+ /// its own worker process, until the tree is walked. Every line reaches
+-/// `sink` in completion order.
++/// `sink` in completion order (or lexicographic `attrPath` prefix order when
++/// `deterministic` is `true`).
+ pub fn run_collector(
+     args: &[String],
+     workers: usize,
+     sink: Sink,
+     inventory: Option<&InventorySink>,
++    deterministic: bool,
+ ) -> Result<()> {
+     let workers = workers.max(1);
+     let mut todo = vec![VecDeque::new(); workers];
+     todo[0].push_back(Vec::new());
++    let mut in_flight = BTreeSet::new();
++    if deterministic {
++        in_flight.insert(Vec::new());
++    }
+     let shared: Shared = (
+         Mutex::new(State {
+             todo,
+             active: 0,
+             failed: None,
++            deterministic,
++            in_flight,
++            ready: BTreeMap::new(),
+         }),
+         Condvar::new(),
+     );
+@@ -570,7 +724,7 @@
+             let shared = &shared;
+             let sink = &sink;
+             s.spawn(session::bind(move || {
+-                if let Err(e) = collector(shared, worker, args, sink, inventory) {
++                if let Err(e) = collector(shared, worker, args, sink, inventory, deterministic) {
+                     let (lock, cv) = &shared;
+                     let mut st = lock.lock().unwrap();
+                     st.failed.get_or_insert(e.to_string());
+@@ -579,9 +733,15 @@
+             }));
+         }
+     });
+-    let st = shared.0.lock().unwrap();
+-    match &st.failed {
+-        Some(e) => Err(Error::Protocol(e.clone())),
++    let (remaining, failed) = {
++        let mut st = shared.0.lock().unwrap();
++        (std::mem::take(&mut st.ready), st.failed.clone())
++    };
++    if deterministic && !remaining.is_empty() {
++        emit_ordered(remaining, &sink, inventory);
++    }
++    match failed {
++        Some(e) => Err(Error::Protocol(e)),
+         None => Ok(()),
+     }
+ }
+--- a/src/jobs/emit.rs
++++ b/src/jobs/emit.rs
+@@ -6,13 +6,23 @@
+ 
+ use super::Stats;
+ use super::constituents::{self, Entry, Jobs};
+-use super::line::Line;
++use super::line::{Line, json_str_list};
+ use crate::error::Result;
+ use crate::remote::worker::Connection;
+ 
++struct BufferedRecord {
++    attr_path: Vec<String>,
++    rank: u8,
++    bytes: Vec<u8>,
++}
++
+ pub struct Emitter {
+     out: Box<dyn Write + Send>,
+     constituents: bool,
++    deterministic: bool,
++    buffer_until_finish: bool,
++    stats_out: Option<Box<dyn Write + Send>>,
++    buffered: Vec<BufferedRecord>,
+     jobs: Jobs,
+     pub stats: Stats,
+     /// A fatal error line was seen: nix-eval-jobs stops with exit 1.
+@@ -45,11 +55,42 @@
+     }
+ }
+ 
++fn take_stats(line: &mut Line) -> Option<(Vec<String>, Vec<u8>)> {
++    match line {
++        Line::Job(j) => j.extra.remove("stats").map(|s| (j.attr_path.clone(), s)),
++        Line::Error(e) => e.stats.take().map(|s| (e.attr_path.clone(), s)),
++    }
++}
++
++fn line_key(line: &Line) -> (Vec<String>, u8) {
++    match line {
++        Line::Job(j) => (j.attr_path.clone(), 1),
++        Line::Error(e) => (e.attr_path.clone(), 2),
++    }
++}
++
++fn raw_attr_path(bytes: &[u8]) -> Vec<String> {
++    serde_json::from_slice::<serde_json::Value>(bytes)
++        .ok()
++        .and_then(|v| {
++            v.get("attrPath")?
++                .as_array()?
++                .iter()
++                .map(|x| x.as_str().map(str::to_string))
++                .collect::<Option<Vec<_>>>()
++        })
++        .unwrap_or_default()
++}
++
+ impl Emitter {
+     pub fn new(out: Box<dyn Write + Send>, constituents: bool) -> Emitter {
+         Emitter {
+             out,
+             constituents,
++            deterministic: false,
++            buffer_until_finish: false,
++            stats_out: None,
++            buffered: Vec::new(),
+             jobs: Jobs::new(),
+             stats: Stats::default(),
+             fatal: false,
+@@ -58,6 +99,58 @@
+         }
+     }
+ 
++    pub fn with_deterministic(
++        mut self,
++        deterministic: bool,
++        stats_out: Option<Box<dyn Write + Send>>,
++        buffer_until_finish: bool,
++    ) -> Emitter {
++        self.deterministic = deterministic || stats_out.is_some();
++        self.buffer_until_finish = self.deterministic && buffer_until_finish;
++        self.stats_out = stats_out;
++        self
++    }
++
++    fn record_stats(&mut self, line: &mut Line) {
++        if !self.deterministic {
++            return;
++        }
++        if let Some((attr_path, stats)) = take_stats(line)
++            && let Some(out) = &mut self.stats_out
++        {
++            let mut rec = b"{\"attrPath\":".to_vec();
++            rec.extend(json_str_list(attr_path.iter()));
++            rec.extend_from_slice(b",\"stats\":");
++            rec.extend_from_slice(&stats);
++            rec.push(b'}');
++            if let Err(e) = write_line(out.as_mut(), &rec)
++                && self.failed.is_none()
++            {
++                self.failed = Some(e);
++            }
++        }
++    }
++
++    fn emit_line(&mut self, mut line: Line) {
++        self.record_stats(&mut line);
++        if self.buffer_until_finish {
++            let (attr_path, rank) = line_key(&line);
++            let bytes = line.render();
++            self.buffered.push(BufferedRecord {
++                attr_path,
++                rank,
++                bytes,
++            });
++        } else {
++            put(
++                self.out.as_mut(),
++                &mut self.closed,
++                &mut self.failed,
++                &line.render(),
++            );
++        }
++    }
++
+     pub fn emit(&mut self, line: Line) {
+         if self.closed {
+             return;
+@@ -70,7 +163,7 @@
+             }
+         }
+         if !self.constituents {
+-            self.write_record(&line.render());
++            self.emit_line(line);
+             return;
+         }
+         let entry = match &line {
+@@ -97,7 +190,7 @@
+                 );
+             }
+             line => {
+-                self.write_record(&line.render());
++                self.emit_line(line);
+                 self.jobs.insert(attr, entry);
+             }
+         }
+@@ -105,17 +198,156 @@
+ 
+     /// Send a rendered record through the emitter's common output and failure state.
+     pub fn write_record(&mut self, bytes: &[u8]) {
++        if self.buffer_until_finish {
++            self.buffered.push(BufferedRecord {
++                attr_path: raw_attr_path(bytes),
++                rank: 0,
++                bytes: bytes.to_vec(),
++            });
++            return;
++        }
+         put(self.out.as_mut(), &mut self.closed, &mut self.failed, bytes);
+     }
+ 
++    /// Flush buffered deterministic records in canonical lexicographic `attrPath` order.
++    pub fn flush_deterministic(&mut self) {
++        if self.buffer_until_finish {
++            self.buffered.sort_by(|a, b| {
++                (&a.attr_path, a.rank, &a.bytes).cmp(&(&b.attr_path, b.rank, &b.bytes))
++            });
++            let records = std::mem::take(&mut self.buffered);
++            for rec in records {
++                put(
++                    self.out.as_mut(),
++                    &mut self.closed,
++                    &mut self.failed,
++                    &rec.bytes,
++                );
++            }
++        }
++        if let Some(out) = &mut self.stats_out
++            && let Err(e) = out.flush()
++            && self.failed.is_none()
++        {
++            self.failed = Some(e);
++        }
++    }
++
+     /// `--constituents`: resolve and print the withheld aggregates.
+     pub fn finish(&mut self, conn: &mut Connection, gc_roots_dir: Option<&Path>) -> Result<()> {
+         if !self.constituents {
+             return Ok(());
+         }
++        let deterministic = self.deterministic;
++        let buffered = &mut self.buffered;
++        let stats_out = &mut self.stats_out;
+         let (out, closed, failed) = (&mut self.out, &mut self.closed, &mut self.failed);
+-        constituents::rewrite(&mut self.jobs, conn, gc_roots_dir, &mut |l| {
+-            put(out.as_mut(), closed, failed, &l.render());
++        constituents::rewrite(&mut self.jobs, conn, gc_roots_dir, &mut |mut l| {
++            if deterministic {
++                if let Some((attr_path, stats)) = take_stats(&mut l)
++                    && let Some(so) = stats_out
++                {
++                    let mut rec = b"{\"attrPath\":".to_vec();
++                    rec.extend(json_str_list(attr_path.iter()));
++                    rec.extend_from_slice(b",\"stats\":");
++                    rec.extend_from_slice(&stats);
++                    rec.push(b'}');
++                    if let Err(e) = write_line(so.as_mut(), &rec)
++                        && failed.is_none()
++                    {
++                        *failed = Some(e);
++                    }
++                }
++                let (attr_path, rank) = line_key(&l);
++                buffered.push(BufferedRecord {
++                    attr_path,
++                    rank,
++                    bytes: l.render(),
++                });
++            } else {
++                put(out.as_mut(), closed, failed, &l.render());
++            }
+         })
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use std::collections::BTreeMap;
++    use std::sync::{Arc, Mutex};
++
++    use super::*;
++    use crate::jobs::line::{ErrorLine, Job, stats_json};
++    use crate::store::path::StorePath;
++
++    #[derive(Clone, Default)]
++    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
++
++    impl Write for SharedBuf {
++        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++            self.0.lock().unwrap().extend_from_slice(buf);
++            Ok(buf.len())
++        }
++
++        fn flush(&mut self) -> io::Result<()> {
++            Ok(())
++        }
++    }
++
++    fn sample_job(attr: &str, path: &[&str], wall_ms: u64) -> Line {
++        let mut extra = BTreeMap::new();
++        extra.insert("stats".to_string(), stats_json(wall_ms, 128));
++        Line::Job(Job {
++            attr: attr.to_string(),
++            attr_path: path.iter().map(|s| s.to_string()).collect(),
++            drv_path: StorePath::parse(
++                "/nix/store/00000000000000000000000000000000-test.drv",
++            )
++            .unwrap(),
++            outputs: BTreeMap::new(),
++            constituents: Vec::new(),
++            named_constituents: None,
++            glob_constituents: false,
++            extra,
++        })
++    }
++
++    #[test]
++    fn deterministic_mode_strips_stats_and_sorts_reports() {
++        let run = |first_ms: u64, second_ms: u64| -> (String, String) {
++            let out = SharedBuf::default();
++            let stats = SharedBuf::default();
++            let mut em = Emitter::new(Box::new(out.clone()), false).with_deterministic(
++                true,
++                Some(Box::new(stats.clone())),
++                true,
++            );
++            em.emit(sample_job("z", &["z"], second_ms));
++            em.emit(Line::Error(ErrorLine {
++                attr: "m".into(),
++                attr_path: vec!["m".into()],
++                error: "boom".into(),
++                fatal: false,
++                stats: Some(stats_json(second_ms, 64)),
++            }));
++            em.emit(sample_job("a", &["a"], first_ms));
++            em.flush_deterministic();
++            (
++                String::from_utf8(out.0.lock().unwrap().clone()).unwrap(),
++                String::from_utf8(stats.0.lock().unwrap().clone()).unwrap(),
++            )
++        };
++        let (out1, stats1) = run(1, 50);
++        let (out2, stats2) = run(999, 7);
++        assert_eq!(out1, out2);
++        assert!(!out1.contains("wallMs"));
++        assert!(!out1.contains("stats"));
++        let lines: Vec<&str> = out1.lines().collect();
++        assert_eq!(lines.len(), 3);
++        assert!(lines[0].contains("\"attr\":\"a\""));
++        assert!(lines[1].contains("\"attr\":\"m\""));
++        assert!(lines[2].contains("\"attr\":\"z\""));
++        assert!(stats1.contains("\"wallMs\":1"));
++        assert!(stats2.contains("\"wallMs\":999"));
++    }
++}
+--- a/src/jobs/instantiate.rs
++++ b/src/jobs/instantiate.rs
+@@ -7,7 +7,7 @@
+ 
+ use std::fs;
+ use std::path::PathBuf;
+-use std::sync::mpsc::{Receiver, Sender, channel};
++use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+ use std::thread::{Builder, JoinHandle};
+ use std::time::Instant;
+ 
+@@ -98,7 +98,7 @@
+ 
+ /// The thread: lines in, instantiated batches out to `sink`, in order.
+ pub struct Instantiator {
+-    tx: Sender<Line>,
++    tx: Sender<(Line, Option<SyncSender<()>>)>,
+     thread: JoinHandle<Result<Store>>,
+ }
+ 
+@@ -107,12 +107,20 @@
+         mut store: Store,
+         mut sink: Box<dyn FnMut(Vec<Line>) -> Result<()> + Send>,
+     ) -> Instantiator {
+-        let (tx, rx) = channel::<Line>();
++        let (tx, rx) = channel::<(Line, Option<SyncSender<()>>)>();
+         let thread = Builder::new()
+             .name("instantiate".into())
+             .stack_size(64 << 20)
+             .spawn(session::bind(move || {
+-                while let Some(lines) = next_batch(&rx, BATCH) {
++                while let Some(items) = next_batch(&rx, BATCH) {
++                    let mut lines = Vec::with_capacity(items.len());
++                    let mut acks = Vec::new();
++                    for (line, ack) in items {
++                        lines.push(line);
++                        if let Some(a) = ack {
++                            acks.push(a);
++                        }
++                    }
+                     let jobs: Vec<&Job> = lines
+                         .iter()
+                         .filter_map(|l| match l {
+@@ -124,6 +132,9 @@
+                         store.instantiate(&jobs)?;
+                     }
+                     sink(lines)?;
++                    for ack in acks {
++                        let _ = ack.send(());
++                    }
+                 }
+                 Ok(store)
+             }))
+@@ -132,7 +143,15 @@
+     }
+ 
+     pub fn push(&self, line: Line) {
+-        let _ = self.tx.send(line);
++        let _ = self.tx.send((line, None));
++    }
++
++    /// Enqueue `line` and wait until its batch has been instantiated and handed to `sink`.
++    pub fn push_sync(&self, line: Line) {
++        let (ack_tx, ack_rx) = sync_channel(0);
++        if self.tx.send((line, Some(ack_tx))).is_ok() {
++            let _ = ack_rx.recv();
++        }
+     }
+ 
+     /// Flushes the last batch and returns the store for later use.
+--- a/src/jobs/line.rs
++++ b/src/jobs/line.rs
+@@ -144,6 +144,13 @@
+         }
+     }
+ 
++    pub fn attr_path(&self) -> &[String] {
++        match self {
++            Line::Job(j) => &j.attr_path,
++            Line::Error(e) => &e.attr_path,
++        }
++    }
++
+     /// Parses a line a worker printed. A line with `drvPath` is a job, one
+     /// with `error` and no `drvPath` is an error.
+     pub fn parse(bytes: &[u8]) -> Result<Line> {

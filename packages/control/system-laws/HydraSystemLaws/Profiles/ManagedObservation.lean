@@ -23,6 +23,14 @@ private theorem launchBinding_fst {profile : Profile} {exe : String} {alt : Opti
   repeat split at h <;> try contradiction
   all_goals cases h; rfl
 
+private theorem launchBinding_det {profile : Profile} {exe : String} {alt : Option String} {actual : ByteArray}
+    (h : profile.launchBinding exe = .ok (alt, actual)) :
+    ∃ d, deterministicReports profile.bindingDescriptor = .ok d := by
+  unfold Profile.launchBinding at h
+  cases hd : deterministicReports profile.bindingDescriptor with
+  | error _ => simp [hd, bind, Except.bind, discard, Functor.mapConst, Except.map] at h
+  | ok d => exact ⟨d, rfl⟩
+
 private theorem classify {result : Except Refusal Admission}
     (run : service.start request (some binding) (some operation) s = .ok result t) :
     (∀ a, result = .ok a → service.profileBinding? request.profile = .ok (some binding)) ∧
@@ -33,8 +41,10 @@ private theorem classify {result : Except Refusal Admission}
   | none => simp only [chosen] at run; obtain ⟨rfl, rfl⟩ := EIO.pure_ok run; simp [Service.profileBinding?, chosen]; rfl
   | some profile =>
     simp [chosen] at run
-    obtain ⟨⟨alternate, actual⟩, _, launch, submit⟩ := EIO.bind_ok run
-    obtain ⟨launchEq, rfl⟩ := IO.ofExcept_ok launch; simp only at submit
+    obtain ⟨⟨alternate, actual⟩, _, launch, afterLaunch⟩ := EIO.bind_ok run
+    obtain ⟨launchEq, rfl⟩ := IO.ofExcept_ok launch; simp only at afterLaunch
+    obtain ⟨deterministic, _, det, submit⟩ := EIO.bind_ok afterLaunch
+    obtain ⟨_, rfl⟩ := IO.ofExcept_ok det
     split at submit
     case isFalse different =>
       obtain ⟨rfl, _⟩ := EIO.pure_ok submit; simp [Service.profileBinding?, chosen, launchEq, Ne.symm different]
@@ -92,8 +102,10 @@ public theorem managed_admission
   | none => simp only [chosen] at ok; cases (EIO.pure_ok ok).1
   | some profile =>
     unfold Managed at configured; simp [chosen, configured] at ok
-    obtain ⟨⟨alternate, actual⟩, u, launch, submit⟩ := EIO.bind_ok ok
-    obtain ⟨launchEq, rfl⟩ := IO.ofExcept_ok launch; simp only at submit
+    obtain ⟨⟨alternate, actual⟩, u, launch, afterLaunch⟩ := EIO.bind_ok ok
+    obtain ⟨launchEq, rfl⟩ := IO.ofExcept_ok launch; simp only at afterLaunch
+    obtain ⟨_, _, det, submit⟩ := EIO.bind_ok afterLaunch
+    obtain ⟨_, rfl⟩ := IO.ofExcept_ok det
     split at submit
     case isFalse => cases (EIO.pure_ok submit).1
     subst actual; split at submit
@@ -122,22 +134,28 @@ public theorem managed_failure
     cases launch : profile.launchBinding service.executable with
     | error => simp [chosen, launch] at selected
     | ok result =>
+      obtain ⟨d, hdet⟩ := launchBinding_det launch
       obtain ⟨alternate, actual⟩ := result; simp [chosen, launch] at selected; subst actual
       refine ⟨profile, alternate.getD service.executable, launchBinding_fst launch, ?_⟩
       simp [Service.start, chosen, configured, launch, valid]; constructor
       · intro failed
-        obtain ⟨_, _, loaded, rest⟩ := EIO.bind_ok failed
+        obtain ⟨_, _, loaded, afterLaunch⟩ := EIO.bind_ok failed
         obtain ⟨loadedEq, rfl⟩ := IO.ofExcept_ok loaded
-        obtain ⟨rfl, rfl⟩ := Except.ok.inj loadedEq; simp only [↓reduceIte] at rest
+        obtain ⟨rfl, rfl⟩ := Except.ok.inj loadedEq; simp only at afterLaunch
+        obtain ⟨_, _, det, rest⟩ := EIO.bind_ok afterLaunch
+        obtain ⟨_, rfl⟩ := IO.ofExcept_ok det; simp only [↓reduceIte] at rest
         obtain ⟨result, _, call, done⟩ := EIO.bind_ok rest
         cases result with
         | created | replayed => cases (EIO.pure_ok done).1
         | conflict => exact (EIO.pure_ok done).2 ▸ call
       · intro cause failed
-        rcases EIO.bind_error failed with early | ⟨_, _, loaded, rest⟩
+        rcases EIO.bind_error failed with early | ⟨_, _, loaded, afterLaunch⟩
         · obtain ⟨_, hbad, _⟩ := IO.ofExcept_error_iff.mp early; cases hbad
         obtain ⟨loadedEq, rfl⟩ := IO.ofExcept_ok loaded
-        obtain ⟨rfl, rfl⟩ := Except.ok.inj loadedEq; simp only [↓reduceIte] at rest
+        obtain ⟨rfl, rfl⟩ := Except.ok.inj loadedEq; simp only at afterLaunch
+        rcases EIO.bind_error afterLaunch with earlyDet | ⟨_, _, det, rest⟩
+        · obtain ⟨_, hbad, _⟩ := IO.ofExcept_error_iff.mp earlyDet; rw [hdet] at hbad; cases hbad
+        obtain ⟨_, rfl⟩ := IO.ofExcept_ok det; simp only [↓reduceIte] at rest
         rcases EIO.bind_error rest with call | ⟨result, _, _, done⟩
         · exact call
         · cases result <;> exact (EIO.pure_error_absurd done).elim

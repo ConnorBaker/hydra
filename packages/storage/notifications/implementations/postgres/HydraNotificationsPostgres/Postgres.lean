@@ -175,6 +175,22 @@ variable {Id Destination Payload Receipt : Type}
   [DecidableEq Destination] [ToJson Destination] [FromJson Destination]
   [DecidableEq Payload] [ToJson Payload] [FromJson Payload]
 
+private def decodeWriteResult (reply : String) : IO WriteResult := do
+  match reply with
+  | "recorded" => return .recorded | "replayed" => return .replayed
+  | "conflict" => return .conflict | "unknown" => return .unknown
+  | _ => throw invalid
+
+private def sortedAdvisoryLockSQL (scope : String) (ids : Array String) : String :=
+  let arr := String.intercalate ", " ids.toList
+  s!"SELECT count(*) FROM (
+      SELECT pg_advisory_xact_lock(h) FROM (
+        SELECT DISTINCT hashtextextended(encode({scope}, 'hex') || ':' || encode(id, 'hex'), 0) AS h
+        FROM UNNEST(ARRAY[{arr}]::bytea[]) AS t(id)
+        ORDER BY h
+      ) sorted
+    ) locked;"
+
 /-- Keep the scope, field types and canonical JSON codecs fixed for the life
 of each journal. Use distinct scopes for independent journals. Shared inbox
 IDs must include the publisher namespace. Pending rows follow binary order
@@ -195,6 +211,51 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
       let payload ← literal row.binding.payload
       let evidence ← literal receipt
       write history (acknowledgeSQL scope id dest payload evidence)
+    recordBatch? := some fun rows => do
+      if rows.isEmpty then return #[]
+      let mut ids : Array String := #[]
+      let mut stmts : Array String := #[]
+      for row in rows do
+        let id ← literal row.id
+        let dest ← literal row.binding.destination
+        let payload ← literal row.binding.payload
+        ids := ids.push id
+        stmts := stmts.push s!"WITH written AS (INSERT INTO hydra_notifications.entries (scope, id, destination, payload)
+          VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING RETURNING 1)
+          SELECT CASE WHEN EXISTS (SELECT FROM written) THEN 'recorded' ELSE COALESCE((
+            SELECT CASE WHEN {binding dest payload} THEN 'replayed' ELSE 'conflict' END
+            FROM hydra_notifications.entries WHERE {key scope id}
+          ), 'unknown') END;"
+      let lockSql := sortedAdvisoryLockSQL scope ids
+      let body := lockSql ++ "\n" ++ String.intercalate "\n" stmts.toList
+      let lines := (← history.run body).splitOn "\n"
+      -- Drop the single lock-count line emitted by sortedAdvisoryLockSQL.
+      let resultLines := lines.drop 1
+      unless resultLines.length == rows.size do throw invalid
+      resultLines.toArray.mapM decodeWriteResult
+    acknowledgeBatch? := some fun rows => do
+      if rows.isEmpty then return #[]
+      let mut ids : Array String := #[]
+      let mut stmts : Array String := #[]
+      for (row, receipt) in rows do
+        let id ← literal row.id
+        let dest ← literal row.binding.destination
+        let payload ← literal row.binding.payload
+        let evidence ← literal receipt
+        let matchesBinding := binding dest payload
+        ids := ids.push id
+        stmts := stmts.push s!"WITH written AS (UPDATE hydra_notifications.entries SET receipt = {evidence}
+          WHERE {key scope id} AND {matchesBinding} AND receipt IS NULL RETURNING 1)
+          SELECT CASE WHEN EXISTS (SELECT FROM written) THEN 'recorded' ELSE COALESCE((
+            SELECT CASE WHEN {matchesBinding} AND receipt = {evidence} THEN 'replayed' ELSE 'conflict' END
+            FROM hydra_notifications.entries WHERE {key scope id}
+          ), 'unknown') END;"
+      let lockSql := sortedAdvisoryLockSQL scope ids
+      let body := lockSql ++ "\n" ++ String.intercalate "\n" stmts.toList
+      let lines := (← history.run body).splitOn "\n"
+      let resultLines := lines.drop 1
+      unless resultLines.length == rows.size do throw invalid
+      resultLines.toArray.mapM decodeWriteResult
     lookup := fun id => do
       let answer ← history.run (lookupSQL scope (← literal id))
       JournalJson.lookup invalid answer

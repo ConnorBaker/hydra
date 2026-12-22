@@ -28,6 +28,6 @@ path = "../../packages/substrates/protocol/implementations/grpc"
 name = "hydra-lib-worker-rpc"
 path = "../../packages/compute/worker/implementations/grpc"
 [[lean_exe]]
-moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-l:libhydra_pg_ffi.a", "-lpq", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-managed-admission-postgres"
 root         = "HydraManagedAdmissionPostgresMain"

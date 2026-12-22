@@ -83,8 +83,10 @@ private def materialize (raw : String) : IO (ReportMaterialization.State String 
   let report ← IO.ofExcept ((Iets.parseLine raw).mapError IO.userError)
   let reader : Reader String (Iets.Report × String) IetsJournal.TerminalOutcome :=
     ⟨fun _ _ _ => pure (.page ⟨attempt, binding, 0, #[⟨0, (report, raw)⟩], none⟩)⟩
-  let registry : RealizationHandoff.Registry Attempt (List String) Unit Unit :=
-    ⟨fun _ => throw (IO.userError "the observation must not launch a realization"), pure #[]⟩
+  let registry : RealizationHandoff.Registry Attempt (List String) Unit Unit := {
+    ensure := fun _ => throw (IO.userError "the observation must not launch a realization")
+    observe := pure #[]
+  }
   let initial := ReportMaterialization.State.initial attempt input (fun _ => binding)
   let .ok progress ← ReportMaterialization.step reader registry initial 1 (fun _ => #[]) (fun _ _ => ())
     | throw (IO.userError "the attributed positive observation did not materialize")

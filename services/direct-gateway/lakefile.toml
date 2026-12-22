@@ -20,6 +20,6 @@ path = "../../packages/gateways/jobset/implementations/sqlite"
 name = "hydra-lib-web-local"
 path = "../../packages/gateways/web/implementations/local"
 [[lean_exe]]
-moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-direct-gateway"
 root         = "HydraDirectGatewayMain"

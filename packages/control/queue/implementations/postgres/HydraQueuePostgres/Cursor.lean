@@ -31,9 +31,12 @@ public def decodeUtf8 (msg : String) (b : ByteArray) : Except String String := d
 /-- Decode a lowercase hexadecimal blob into UTF-8 text or throw `msg`. -/
 public def decodeHexUtf8 (msg h : String) : Except String String := do
   decodeUtf8 msg (← decodeHex msg h)
-/-- Parse JSON from `text` and decode as `α`. -/
+/-- Parse JSON from `text` and decode as `α`, reporting byte length without echoing payloads. -/
 public def parseJsonAs [Lean.FromJson α] (text : String) : Except String α :=
-  Lean.Json.parse text >>= Lean.fromJson?
+  if text.isEmpty then .error "empty JSON input (bytes=0)"
+  else
+    ((Lean.Json.parse text).mapError fun err =>
+      s!"JSON parse error (bytes={text.utf8ByteSize}): {err}") >>= Lean.fromJson?
 /-- Decode UTF-8 bytes and parse JSON as `α`. -/
 public def parseUtf8Json [Lean.FromJson α] (msg : String) (b : ByteArray) : Except String α := do
   parseJsonAs (← decodeUtf8 msg b)

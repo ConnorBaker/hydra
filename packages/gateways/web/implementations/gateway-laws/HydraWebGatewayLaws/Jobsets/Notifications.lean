@@ -293,8 +293,10 @@ public theorem recurring (runs : Nat → Visit row) (target : row.binding.destin
 private def item : Row := ⟨(⟨"history", "project", "jobs", 1, 0, 0, 0, "build-decision"⟩, ⟨"audit", 0⟩), ⟨⟨"audit", 0⟩, ⟨["job"], "out", "success"⟩⟩⟩
 private def waiting : History := Function.update (fun _ => none) item.id (some ⟨item.binding, none⟩)
 private def client (cause : IO.Error) (online : Bool) : Ledger :=
-  ⟨fun _ => if online then pure .replayed else throw cause, fun _ _ => if online then pure .recorded else throw cause,
-   fun _ => pure (some ⟨item.binding, none⟩), pure [item]⟩
+  { record := fun _ => if online then pure .replayed else throw cause
+    acknowledge := fun _ _ => if online then pure .recorded else throw cause
+    lookup := fun _ => pure (some ⟨item.binding, none⟩)
+    pending := pure [item] }
 private def access (identity : String) (ledger : Ledger) : JournalAccess := ⟨.remote "test" identity, fun _ => pure (fun _ => ledger)⟩
 
 private def sample (s : World) (cause : IO.Error) (write admit : Bool) : Visit item where

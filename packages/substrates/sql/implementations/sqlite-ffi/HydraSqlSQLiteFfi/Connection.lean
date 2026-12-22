@@ -73,6 +73,14 @@ public opaque inTransaction (conn : @& Connection) : IO Bool
 @[extern "hydra_sqlite_is_open"]
 public opaque isOpen (conn : @& Connection) : IO Bool
 
+/-- Drop any leftover temporary tables or views when the connection is in autocommit mode. -/
+@[extern "hydra_sqlite_reset_temp"]
+public opaque resetTemp (conn : @& Connection) : IO Unit
+
+/-- Check whether this open connection still refers to the same inode as `path`. -/
+@[extern "hydra_sqlite_same_file"]
+public opaque sameFile (conn : @& Connection) (path : @& System.FilePath) : IO Bool
+
 /-- Open a connection, pass it to `act`, and always close it on exit. -/
 public def withConnection {α : Type} (path : System.FilePath)
     (act : Connection → IO α) (create : Bool := false) (readOnly : Bool := false)

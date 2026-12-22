@@ -76,6 +76,6 @@ path = "../../packages/gateways/web/implementations/local"
 name = "hydra-lib-worker"
 path = "../../packages/compute/worker/core"
 [[lean_exe]]
-moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-l:libhydra_pg_ffi.a", "-lpq", "-l:libhydra_sqlite_ffi.a", "-lsqlite3", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-web-gateway"
 root         = "HydraWebGatewayMain"

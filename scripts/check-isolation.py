@@ -215,7 +215,10 @@ def check_component_imports(graph, roots, libraries):
     )
     completion_sql = ("hydra-lib-completion-sql", *completion_providers)
     sql = (
-        "hydra-lib-sql", "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", *completion_sql,
+        "hydra-lib-sql",
+        "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
+        "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
+        *completion_sql,
     )
     worker_providers = (
         "hydra-lib-worker-filesystem",
@@ -293,7 +296,8 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-evaluation-sqlite", "hydra-lib-evaluation-rpc", "hydra-lib-transport", *sql,
         ),
         "hydra-lib-registry-shard-sqlite-laws": (
-            "hydra-lib-evaluation-sqlite", "hydra-lib-evaluation-rpc", "hydra-lib-transport", "hydra-lib-sql-postgres",
+            "hydra-lib-evaluation-sqlite", "hydra-lib-evaluation-rpc", "hydra-lib-transport",
+            "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
         ),
         "HydraEvaluation.ReportRanges*": (
             "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-sqlite", "hydra-lib-transport", *sql,
@@ -301,7 +305,7 @@ def check_component_imports(graph, roots, libraries):
         "HydraEvaluationLaws.ReportRanges*": (
             "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-sqlite", "hydra-lib-transport", *sql,
         ),
-        "hydra-lib-evaluation-rpc-laws": ("hydra-lib-evaluation-sqlite", "hydra-lib-sql-sqlite"),
+        "hydra-lib-evaluation-rpc-laws": ("hydra-lib-evaluation-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi"),
         "hydra-lib-evaluation-sqlite-laws": ("hydra-lib-evaluation-rpc", "hydra-lib-transport"),
         "hydra-lib-store-api": ("hydra-lib-store", "hydra-lib-nix"),
         "hydra-lib-store": ("hydra-lib-store-replica-sqlite", *sql),
@@ -335,29 +339,44 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-worker-server": ("hydra-lib-worker-rpc-laws",),
         "hydra-lib-worker": ("hydra-lib-worker-filesystem",),
         "hydra-lib-sql": (
-            "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", *completion_sql,
+            "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi", *completion_sql,
             "hydra-lib-completion-api",
         ),
         "hydra-lib-sql-postgres": (
-            "hydra-lib-sql-sqlite", *completion_sql, "hydra-lib-completion-api",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi", *completion_sql, "hydra-lib-completion-api",
+        ),
+        "hydra-lib-sql-postgres-ffi": (
+            "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi", *completion_sql,
+            "hydra-lib-completion-api",
         ),
         "hydra-lib-sql-sqlite": (
-            "hydra-lib-sql-postgres", *completion_sql, "hydra-lib-completion-api",
+            "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi", *completion_sql, "hydra-lib-completion-api",
+        ),
+        "hydra-lib-sql-sqlite-ffi": (
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi", *completion_sql,
+            "hydra-lib-completion-api",
         ),
         "hydra-lib-completion-api": ("hydra-lib-completion-laws", *sql),
         "hydra-lib-completion-sql": (
-            *completion_providers, "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", "hydra-lib-completion-laws",
+            *completion_providers,
+            "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
+            "hydra-lib-completion-laws",
         ),
         "hydra-lib-completion-sqlite": (
-            "hydra-lib-completion-postgres", "hydra-lib-completion-routing", "hydra-lib-sql-postgres",
+            "hydra-lib-completion-postgres", "hydra-lib-completion-routing",
+            "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
             *completion_laws,
         ),
         "hydra-lib-completion-postgres": (
-            "hydra-lib-completion-sqlite", "hydra-lib-completion-routing", "hydra-lib-sql-sqlite",
+            "hydra-lib-completion-sqlite", "hydra-lib-completion-routing",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
             *completion_laws,
         ),
         "hydra-lib-completion-postgres-laws": (
-            "hydra-lib-completion-sqlite", "hydra-lib-completion-routing", "hydra-lib-sql-sqlite",
+            "hydra-lib-completion-sqlite", "hydra-lib-completion-routing",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
             "HydraCompletionLaws.Promotion*",
         ),
         "hydra-lib-completion-routing": (
@@ -367,8 +386,8 @@ def check_component_imports(graph, roots, libraries):
         "HydraAuthority.ProposalRetirement.Ledger": sql,
         "HydraAdmission.RetiringAdmission": sql,
         "HydraAdmission.SharedRealization": (*sql, "hydra-lib-worker-recovery-sqlite"),
-        "hydra-lib-admission-sqlite": ("hydra-lib-sql-postgres", "hydra-lib-completion-postgres"),
-        "hydra-lib-admission-postgres": (*completion_providers, "hydra-lib-sql-sqlite"),
+        "hydra-lib-admission-sqlite": ("hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi", "hydra-lib-completion-postgres"),
+        "hydra-lib-admission-postgres": (*completion_providers, "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi"),
         "HydraWorkerLaws.WorkerDispatch.Retirement": (
             *worker_providers, "hydra-lib-worker-rpc", "hydra-lib-transport", "hydra-lib-queue",
         ),
@@ -391,10 +410,10 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-notifications-sqlite", *sql, "hydra-lib-web",
         ),
         "hydra-lib-notifications-sqlite": (
-            "hydra-lib-notifications-postgres", "hydra-lib-sql-postgres", *completion_sql, "hydra-lib-web",
+            "hydra-lib-notifications-postgres", "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi", *completion_sql, "hydra-lib-web",
         ),
         "hydra-lib-notifications-postgres": (
-            "hydra-lib-notifications-sqlite", "hydra-lib-sql-sqlite", *completion_sql, "hydra-lib-web",
+            "hydra-lib-notifications-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi", *completion_sql, "hydra-lib-web",
         ),
         "hydra-lib-notifications-json": (
             "hydra-lib-notifications-postgres", "hydra-lib-notifications-sqlite", *sql, "hydra-lib-web",
@@ -419,11 +438,11 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-lib-queue-postgres": (
             "hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc",
-            "hydra-lib-sql-sqlite", "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi", "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite",
         ),
         "hydra-lib-queue-sqlite": (
             "hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc",
-            "hydra-lib-sql-postgres", "hydra-lib-registry-postgres",
+            "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi", "hydra-lib-registry-postgres",
         ),
         "HydraQueue.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
         "HydraQueueLaws.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
@@ -469,7 +488,8 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-nix-execution", *sql,
         ),
         "hydra-managed-warm-scaler-postgres": (
-            "hydra-lib-elasticity-sqlite", "hydra-lib-elasticity-systemd", "hydra-lib-sql-sqlite",
+            "hydra-lib-elasticity-sqlite", "hydra-lib-elasticity-systemd",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
             "hydra-lib-worker-rpc", "hydra-lib-transport", "hydra-lib-nix-execution",
         ),
         "hydra-managed-warm-setup-postgres": (
@@ -499,7 +519,7 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-managed-warm-worker-postgres": (
             "hydra-lib-nix-execution-recovery", "hydra-lib-completion-sqlite",
-            "hydra-lib-sql-sqlite", "hydra-lib-worker-recovery-sqlite",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi", "hydra-lib-worker-recovery-sqlite",
             "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite",
             "HydraStore.DerivationFootprint",
         ),
@@ -537,7 +557,9 @@ def check_component_imports(graph, roots, libraries):
             "HydraPlacement.Model",
             "HydraPlacement.Placement*",
             "HydraPlacement.Snapshot",
-            *completion_sql, "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite",
+            *completion_sql,
+            "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
             "HydraPlanning.PhaseTelemetry.Advice", "hydra-lib-metering-linux",
         ),
         "hydra-phase-collect": (
@@ -568,7 +590,8 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-directory-postgres": (
             "hydra-lib-directory-session",
             "hydra-lib-directory-memory", *directory_consumers, "hydra-lib-queue", "hydra-lib-queue-sqlite",
-            "hydra-lib-elasticity", "hydra-lib-sql-sqlite", *registry_storage, *completion_providers,
+            "hydra-lib-elasticity", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
+            *registry_storage, *completion_providers,
         ),
         "hydra-lib-authority": (
             "hydra-lib-registry-realization-api",
@@ -614,23 +637,25 @@ def check_component_imports(graph, roots, libraries):
         ),
         "HydraRegistryStorageLaws.RealizationInventory.Projection": (
             "hydra-lib-registry-sqlite", "hydra-lib-registry-postgres",
-            "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite",
+            "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
         ),
         "HydraRegistryStorageLaws.RealizationInventory.Postgres": (
-            "hydra-lib-registry-laws", "hydra-lib-registry-sqlite", "hydra-lib-sql-sqlite",
+            "hydra-lib-registry-laws", "hydra-lib-registry-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
         ),
         "HydraRegistryStorageLaws.RealizationInventory.SQLite": (
-            "hydra-lib-registry-laws", "hydra-lib-registry-postgres", "hydra-lib-sql-postgres",
+            "hydra-lib-registry-laws", "hydra-lib-registry-postgres", "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
         ),
         "hydra-lib-registry-storage": (
             *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-registry-postgres",
-            "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite",
+            "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
         ),
         "hydra-lib-registry-sqlite": (
-            *registry_peers, "hydra-lib-registry-postgres", "hydra-lib-sql-postgres",
+            *registry_peers, "hydra-lib-registry-postgres", "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
         ),
         "hydra-lib-registry-postgres": (
-            *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-sql-sqlite",
+            *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
         ),
         "hydra-lib-elasticity": (
             "hydra-lib-elasticity-files", "hydra-lib-elasticity-kubernetes", "hydra-lib-elasticity-scheduler",
@@ -651,7 +676,7 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-lib-elasticity-postgres": (
             "hydra-lib-elasticity-files", "hydra-lib-elasticity-kubernetes", "hydra-lib-elasticity-sqlite",
-            "hydra-lib-sql-sqlite",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
         ),
         "hydra-lib-elasticity-sqlite": (
             "hydra-lib-elasticity-files", "hydra-lib-elasticity-kubernetes", "hydra-lib-elasticity-postgres",
@@ -669,11 +694,14 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-directory-memory", "hydra-lib-directory-session", "HydraQueueSQLite.DurableQueue", *sql,
         ),
         "hydra-lib-elasticity-scheduler-postgres": (
-            "hydra-lib-sql-sqlite", "hydra-lib-queue-sqlite", "hydra-lib-elasticity-sqlite",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi", "hydra-lib-queue-sqlite", "hydra-lib-elasticity-sqlite",
         ),
         "hydra-lib-elasticity-laws": ("hydra-lib-elasticity-rpc", "hydra-lib-transport"),
         "hydra-lib-placement-session": ("hydra-lib-planning", "hydra-lib-planning-files", "hydra-lib-placement-rpc", "hydra-lib-transport"),
-        "hydra-lib-planning-files": ("hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", *completion_sql),
+        "hydra-lib-planning-files": (
+            "hydra-lib-sql-postgres", "hydra-lib-sql-postgres-ffi",
+            "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi", *completion_sql,
+        ),
         "hydra-lib-planning": ("hydra-lib-planning-files", "hydra-lib-elasticity", "hydra-lib-transport", "hydra-lib-metering-linux", *sql),
     }
 

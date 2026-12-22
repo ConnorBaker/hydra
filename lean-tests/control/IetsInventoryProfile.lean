@@ -115,7 +115,9 @@ def main (args : List String) : IO Unit := do
   let invocation := mode.invocation attempt work.source
   let release ← IO.Promise.new (α := Unit)
   let finished ← IO.Promise.new (α := Option Profiles.CaptureResult)
-  let guarded := { journal with append := fun attempt ordinal payload => do
+  let guarded := { journal with
+    appendBatch? := none
+    append := fun attempt ordinal payload => do
     let result ← journal.append attempt ordinal payload
     if ordinal == 0 && result == .appended then
       let some () ← IO.wait release.result? | throw (IO.userError "could not resume the collector")

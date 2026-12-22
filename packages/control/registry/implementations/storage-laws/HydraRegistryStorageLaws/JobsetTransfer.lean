@@ -136,6 +136,7 @@ private theorem recoverAssigned_ok (opened : recoverAssigned execute pin s = .ok
       lookup := lookup fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
       latest := latest fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
       inventory := inventory fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
+      inventoryScopes? := some (inventoryScopes fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly)
       pageCeiling := some ⟨maxPageSize, by decide⟩
       page := page fun sql readOnly => execute (checkAllocation (blob pin.binding) ++ sql) readOnly
     } := by

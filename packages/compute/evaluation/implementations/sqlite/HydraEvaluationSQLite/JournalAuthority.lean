@@ -27,15 +27,15 @@ CREATE INDEX IF NOT EXISTS hydra_eval_reports_page
 
 private def query (executable database : System.FilePath) (sql : String)
     (create := false) (readOnly := false) : IO String :=
-  Hydra.Sql.SQLite.queryStrict executable database sql
-    "SQLite evaluation journal command failed" create readOnly (foreignKeys := true)
+  Hydra.Sql.SQLite.queryStrictPooled executable database sql
+    "SQLite evaluation journal command failed" create readOnly 5000 (foreignKeys := true)
 
 private def requireAbsolute (database : System.FilePath) (message : String) : IO Unit := do
   unless database.isAbsolute do throw (IO.userError message)
 
 private def requireDeleteMode (executable database : System.FilePath) (sql message : String)
     (create := false) (readOnly := false) : IO Unit :=
-  Hydra.Sql.SQLite.requireDeleteMode executable database sql
+  Hydra.Sql.SQLite.requireDeleteModePooled executable database sql
     "SQLite evaluation journal command failed" message create readOnly (foreignKeys := true)
 
 private def identityTable := "hydra_eval_authority"

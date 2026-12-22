@@ -16,6 +16,6 @@ path = "../../packages/control/queue/implementations/grpc"
 name = "hydra-lib-queue-sqlite"
 path = "../../packages/control/queue/implementations/sqlite"
 [[lean_exe]]
-moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-build-ingress"
 root         = "HydraBuildIngressMain"

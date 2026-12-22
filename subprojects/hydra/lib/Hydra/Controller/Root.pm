@@ -570,6 +570,48 @@ sub machines :Local Args(0) {
         $result->{realizationLoads} = $ops->{realizationLoads} if defined $ops->{realizationLoads};
         $result->{realizationHolds} = $ops->{realizationHolds} if defined $ops->{realizationHolds};
         $result->{realizationChecks} = $ops->{realizationChecks} if defined $ops->{realizationChecks};
+        my @poolBlocks;
+        if (defined $ops->{resources}) {
+            for my $r (@{$ops->{resources}}) {
+                push @poolBlocks, { kind => 'resourceSaturated', name => $r->{name}, capacity => $r->{capacity} }
+                    if defined $r->{free} && $r->{free} == 0;
+            }
+        }
+        for my $machine (@roles) {
+            push @poolBlocks, { kind => 'machinePoolSaturated', role => $machine->{role},
+                                name => $machine->{name}, slots => $machine->{slots} }
+                if defined $machine->{slots} && defined $machine->{inUse} && $machine->{inUse} >= $machine->{slots};
+        }
+        $result->{poolBlockingReasons} = \@poolBlocks if @poolBlocks;
+        if (defined $ops->{realizationRoutes}) {
+            my @routeBlocks;
+            for my $i (0 .. $#{$ops->{realizationRoutes}}) {
+                my $claimant = $ops->{realizationRoutes}[$i];
+                my @reasons;
+                if (defined $ops->{realizationChecks}) {
+                    my $resp = $ops->{realizationChecks}[$i]{response};
+                    push @reasons, { kind => 'probeUnconfirmed' } if $resp eq 'unconfirmed';
+                    push @reasons, { kind => 'probeSkipped' } if $resp eq 'skipped';
+                }
+                if (defined $ops->{realizationHolds}) {
+                    my $held = $ops->{realizationHolds}[$i]{held};
+                    push @reasons, { kind => 'holdsActive', held => $held } if $held > 0;
+                }
+                if (defined $ops->{realizationLoads}) {
+                    my $sample = $ops->{realizationLoads}[$i]{sample};
+                    push @reasons, { kind => 'loadUnavailable' } if $sample->{status} eq 'unavailable';
+                    push @reasons, { kind => 'loadRejected' } if $sample->{status} eq 'rejected';
+                    push @reasons, { kind => 'loadStale', lastAtMs => $sample->{lastAtMs} }
+                        if $sample->{status} eq 'stale';
+                }
+                push @routeBlocks, {
+                    claimant => $claimant,
+                    ready => @reasons ? JSON::MaybeXS::false : JSON::MaybeXS::true,
+                    blockingReasons => \@reasons,
+                };
+            }
+            $result->{routeBlockingSummaries} = \@routeBlocks;
+        }
         $result->{workerActivity} = _workerActivity($ops->{jobsets});
         my %columns;
         for my $role (@roles) {

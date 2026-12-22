@@ -116,6 +116,26 @@ private def inventory (execute : Transaction) (scope : ByteArray) : IO (Array (B
     WHERE {equalBytes "scope" scope} ORDER BY invocation;"
   parseInventory (← execute sql true)
 
+private def inventoryScopes (execute : Transaction) (scopes : Array ByteArray) :
+    IO (Array (ByteArray × Array (ByteArray × Run ByteArray ByteArray))) := do
+  if scopes.isEmpty then return #[]
+  let unique := scopes.foldl (init := (#[] : Array ByteArray)) fun acc s =>
+    if acc.contains s then acc else acc.push s
+  let parts := unique.toList.map fun scope =>
+    s!"SELECT {blob scope} AS scope, invocation, {entryColumns} AS entry FROM hydra_jobset_run_registry.runs WHERE {equalBytes "scope" scope}"
+  let unionSql := String.intercalate " UNION ALL " parts
+  let sql := s!"SELECT encode(scope, 'hex') || ' ' || entry FROM ({unionSql}) batch ORDER BY scope, invocation;"
+  let raw ← execute sql true
+  let mut grouped : Std.HashMap ByteArray (Array (ByteArray × Run ByteArray ByteArray)) := {}
+  if !raw.isEmpty then
+    for line in raw.splitOn "\n" do
+      let [scopeHex, payload] := line.splitOn " "
+        | throw (IO.userError "invalid multi-scope inventory row from PostgreSQL")
+      let scope ← Hydra.Sql.decodeBlobIO "invalid scope hex from PostgreSQL" scopeHex
+      let parsed ← parseInventory payload
+      grouped := grouped.insert scope (grouped.getD scope #[] ++ parsed)
+  return scopes.map fun scope => (scope, grouped.getD scope #[])
+
 private def page (execute : Transaction) (scope : ByteArray) (after : UInt64) (limit : Nat) :
     IO (Array (ByteArray × Run ByteArray ByteArray)) := do
   if limit == 0 || after ≥ 9223372036854775807 then return #[]
@@ -211,6 +231,7 @@ private def openConfigured (execute : Transaction) (allocation : Option Assignme
     lookup := lookup checked
     latest := latest checked
     inventory := inventory checked
+    inventoryScopes? := some (inventoryScopes checked)
     pageCeiling := some ⟨maxPageSize, by decide⟩
     page := page checked
   }

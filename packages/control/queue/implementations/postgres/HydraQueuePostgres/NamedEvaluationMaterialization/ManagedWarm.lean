@@ -226,14 +226,19 @@ public def appendFrom (l : Transfer grouped) (g : Grant) (item : SelectedIntent)
 
 private def deliverTransfer {Choice Out : Type} (l : Transfer grouped) (render : Render) (g : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) (prepare : IO Descriptor)
-    (validate : SelectedIntent → IO Choice) (verifyMsg : String) (retain : SelectedIntent → Choice → Key → IO Out) :
+    (validate : SelectedIntent → IO Choice) (verifyMsg : String) (retain : SelectedIntent → Choice → Key → IO Out)
+    (afterConfirm : SelectedIntent → Key → IO Unit := fun _ _ => pure ()) :
     IO (Option Out) :=
   let d := l.destination
   Delivery.deliverM {
     prepare := prepare, poll := fun work => nextPage l work g route
     classify := fun page => IO.ofExcept (classify l render g page), validate := validate
     originalPage := fun page item => originalPage l.tx l.policy g page item.evidence, ticket := appendFrom l g
-    accept := fun before page item => accept l.tx l.policy g before page item.evidence, confirm := Early.confirm d.source d.config
+    accept := fun before page item => accept l.tx l.policy g before page item.evidence
+    confirm := fun item => do
+      let key ← Early.confirm d.source d.config item
+      afterConfirm item key
+      return key
     finish := fun before page item => finish l.tx l.policy g before page item.evidence
     verify := fun page => do
       unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do throw (IO.userError verifyMsg)

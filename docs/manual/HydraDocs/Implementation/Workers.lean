@@ -9,6 +9,13 @@ import HydraWorkerLaws.ExecutionAuthority.Settlement
 import HydraWorkerLaws.TerminationEvidence
 import HydraElasticityPostgresLaws.Managed.RosterExpansion
 import HydraElasticitySchedulerPostgresLaws.WarmPool.PostgresHostGroup
+import HydraElasticity.WarmPool.BlockingReason
+import HydraCompletionApi.BlockingReason
+import HydraEvaluationLaws.BatchAppend
+import HydraEvaluationLaws.IetsStats
+import HydraRegistryLaws.BatchEnsure
+import HydraNotificationsLaws.Batch
+import HydraNixExecutionLaws.InputRetention
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc
 import HydraNixExecutionLaws.Authority.Protocol.NamedAuthority.Staging
@@ -325,6 +332,22 @@ Baseline export accepts only matching cgroup epochs with advancing elapsed time 
 
 :::theorem "warm-pool-roster-and-host-group" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, managed-warm-worker-service") (lean := "Hydra.Controller.WarmPool.Postgres.expandClaimants_mem_left, Hydra.Controller.WarmPool.Postgres.expandClaimants_rejects_overlap, Hydra.Controller.SchedulerPostgresHost.Group.held_never_closed, Hydra.Controller.SchedulerPostgresHost.Group.duplicate_member_claimants_rejected")
 Online logical-slot expansion (`WarmPool.Postgres.expandClaimants` and `WarmPool.Postgres.Managed.expandRoster`) rejects overlapping, duplicate, or empty claimant additions (`expandClaimants_rejects_overlap`) and preserves all existing fleet members (`expandClaimants_mem_left`) and admitted holders while bumping the warm fleet epoch. The elected multi-host lifecycle controller (`PostgresHostGroup`) rejects duplicate member claimants (`duplicate_member_claimants_rejected`) and never closes a currently held claimant (`held_never_closed`), updating idle or closed gates only under an active elected epoch.
+:::
+
+:::theorem "batched-sql-equivalence" (parent := "warm-pool-implementation") (uses := "durable-queue-admission, sql-completion-adapters") (lean := "Hydra.Evaluator.Journal.Batch.appendBatch_eq_appendSeq, Hydra.Realization.Registration.Batch.ensureBatch_append, Hydra.Controller.Notifications.Batch.recordBatch_append, Hydra.Controller.Notifications.Batch.acknowledgeBatch_append")
+The abstract batch specification for evaluation report journals matches sequential appends (`appendBatch_eq_appendSeq`), and the abstract batch specifications for realization intent registration (`ensureBatch_append`) and notification journal recording and acknowledgement (`recordBatch_append`, `acknowledgeBatch_append`) satisfy list-append homomorphism laws matching chunked execution.
+:::
+
+:::theorem "blocking-reason-completeness" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, sql-completion-adapters") (lean := "Hydra.Reservation.State.diagnose_isEmpty_iff_admissible, Hydra.Reservation.State.reserve_succeeds_iff_diagnose_isEmpty, Hydra.Completion.ResourceReservation.diagnoseNamedDemand_isEmpty_iff, Hydra.Controller.WarmPool.diagnoseHostMember_isEmpty_iff")
+Blocking-reason diagnostics are sound and complete across reservation admission (`diagnose_isEmpty_iff_admissible`, `reserve_succeeds_iff_diagnose_isEmpty`), named-capacity demand snapshots (`diagnoseNamedDemand_isEmpty_iff`), and warm-pool host readiness (`diagnoseHostMember_isEmpty_iff`): diagnostics are empty exactly when the underlying operation or launch gate is admissible.
+:::
+
+:::theorem "local-worker-input-retention" (parent := "worker-control-implementation") (uses := "managed-warm-input-retention, managed-local-nix-execution") (lean := "Hydra.Agent.LaunchScope.Preparation.InputRetention.retainsLocalInputs_direct, Hydra.Agent.LaunchScope.Preparation.InputRetention.retainsLocalInputs_of_localStore")
+Local input retention pins `expected.derivationPath` through physical quiescence not only for `.direct` cache profiles (`retainsLocalInputs_direct`), but also for `.managed` and local `.none` profiles sharing one local store (`retainsLocalInputs_of_localStore`), preventing pre-build garbage collection of staged derivations.
+:::
+
+:::theorem "host-group-registration-and-iets-determinism" (parent := "warm-pool-implementation") (uses := "warm-pool-roster-and-host-group, managed-warm-input-retention") (lean := "Hydra.Controller.SchedulerPostgresHost.Group.reopen_admits_verified_worker, Hydra.Controller.SchedulerPostgresHost.Group.unconfirmed_live_never_reopens, Hydra.Evaluator.IetsStats.canonicalizeReportJson_ignores_stats, Hydra.Evaluator.IetsStats.decodeReport_canonicalizeReportJson")
+Under `PostgresHostGroup`, reconciliation reopens an unheld, non-draining gate only for a route-confirmed live `WorkerInstance` (`reopen_admits_verified_worker`) and never reopens when liveness is unconfirmed (`unconfirmed_live_never_reopens`). Under deterministic `iets` report canonicalization, removing volatile `stats` leaves canonical report bytes independent of producer telemetry (`canonicalizeReportJson_ignores_stats`) and preserves the decoded `Iets.Report` (`decodeReport_canonicalizeReportJson`).
 :::
 
 :::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-controller, warm-pool-turns, managed-warm-worker-service, managed-warm-input-retention, warm-pool-pressure-evidence, warm-pool-inspection-match, warm-pool-fleet-turn, named-authority-exchange, worker-execution-refinement, host-capacity-intent, warm-pool-roster-and-host-group") (tags := "open-obligation")

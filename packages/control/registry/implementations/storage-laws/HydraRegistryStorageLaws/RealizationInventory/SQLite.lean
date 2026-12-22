@@ -48,6 +48,7 @@ public theorem sqlite_read {exe db : System.FilePath}
       Hydra.Sql.SQLite.absoluteDatabasePath db s = .ok path z ∧
       port = {
         ensure := SQLiteRealizationRegistration.ensure exe path ""
+        ensureBatch? := some (SQLiteRealizationRegistration.ensureBatch exe path "")
         observe := SQLiteRealizationRegistration.readRows exe path " ORDER BY request_id;"
       } := by
     apply Triple.of_ok opened

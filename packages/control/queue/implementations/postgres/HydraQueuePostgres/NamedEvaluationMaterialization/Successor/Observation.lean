@@ -98,6 +98,27 @@ public def inspect (r : Reader) (trigger : Scheduled.Trigger) :
         OptionT.lift (throw (IO.userError "unexpected scheduled replacement"))
       OptionT.mk (fromTicket r trigger ⟨call, 0, r.authority.val⟩ winner.row.call)
 
+/-- Live read-only successor observation for gateway historical GETs. Uses
+`ScheduledObservation.observeLive` on assignment zero so concurrent in-flight
+transfers remain provisional instead of returning HTTP 500. -/
+public def inspectLive (r : Reader) (trigger : Scheduled.Trigger) :
+    IO (Option (Producer × Option (SelectedIntent × Call))) :=
+  OptionT.run do
+    let (call, original) ← OptionT.lift (Scheduled.proposalAt r.link trigger r.authority r.claimant)
+    let e := r.link.evaluator
+    let c := e.config
+    let view ← OptionT.lift (ResourceReservedPostgres.Decision.read r.tx c.pin c.pool c.limits call)
+    let winner ← OptionT.mk (pure view.winner)
+    if winner.row.assignment = 0 then
+      let (g, child) ← OptionT.mk (ScheduledObservation.observeLive r trigger)
+      let work ← OptionT.lift (IO.ofExcept g.work)
+      return (⟨g.authority, g.call.operation, g.assignment, work.attempt, work.source⟩, child)
+    else
+      let saved ← OptionT.lift (PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call)
+      unless winner.row.assignment = 1 ∧ view.receipt = some (.recorded (.granted 0)) ∧ saved = some original do
+        OptionT.lift (throw (IO.userError "unexpected scheduled replacement"))
+      OptionT.mk (fromTicket r trigger ⟨call, 0, r.authority.val⟩ winner.row.call)
+
 private def reader (link : GroupLink) := link.evaluator.readTx
 
 private def groupTicket (l : GroupLink) (trigger : Scheduled.Trigger)

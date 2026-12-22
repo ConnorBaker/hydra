@@ -85,6 +85,10 @@ public def daemonStore (selector : String) : Bool :=
 @[expose] public def directStores (origin target : String) : Bool :=
   origin == target && (localStore target || daemonStore target)
 
+/-- Whether a route uses a single local store shared by origin and target. -/
+@[expose] public def localRetentionEligible (route : Scope) : Bool :=
+  localStore route.origin.store && route.origin.store == route.target.store
+
 /-- Label the transfer observation with the request, generation and assignment. -/
 public def endpoints (route : Scope) (cache : Store.Nix.Client) (handle : DispatchHandle) :
     Store.DerivationReplica.Endpoint × Store.DerivationReplica.Endpoint :=
@@ -96,18 +100,22 @@ public def endpoints (route : Scope) (cache : Store.Nix.Client) (handle : Dispat
 -- Recheck the original source advertisement after the remote transfer.
 private def stageThrough {route : Scope} {expected : LaunchDescriptor.Expected}
     (nix : System.FilePath) (source staging target : Store.DerivationReplica.Endpoint)
-    (launch : Launch route expected) : IO Unit := do
+    (launch : Launch route expected) : IO Store.PublicationEvidence.Receipt := do
   let copied ← Store.DerivationReplica.stageAdvertised nix source staging launch.request
   let roots := #[copied.root]
   Store.PublicationEvidence.checkAdvertisement nix source.client source.scope roots copied.advertised
   staging.client.copyDerivationTo nix target.client copied.root.path
-  discard <| Store.PublicationEvidence.capture nix target.client target.scope roots (some copied.advertised)
+  Store.PublicationEvidence.capture nix target.client target.scope roots (some copied.advertised)
 
-private def prepareManaged {route : Scope} {expected : LaunchDescriptor.Expected}
+/-- Stage and verify a managed cache derivation, returning the receiving
+store's verified publication receipt so callers can retain a GC root. -/
+public def prepareManaged {route : Scope} {expected : LaunchDescriptor.Expected}
     (nix : System.FilePath) (source target : Store.DerivationReplica.Endpoint)
-    (launch : Launch route expected) : IO Unit := do
+    (launch : Launch route expected) : IO Store.PublicationEvidence.Receipt := do
   let url := source.client.store
-  let original := discard <| Store.DerivationReplica.observeAndStage nix source target launch.request
+  let original : IO Store.PublicationEvidence.Receipt := do
+    let ⟨_, receipt⟩ ← Store.DerivationReplica.observeAndStage nix source target launch.request
+    return receipt.destination
   unless url.startsWith "https://" || url.startsWith "http://" do return ← original
   IO.FS.withTempDir fun dir => do
     -- Only build a file URI when the path needs no escaping.
@@ -116,6 +124,17 @@ private def prepareManaged {route : Scope} {expected : LaunchDescriptor.Expected
     let client := { source.client with store := s!"file://{dir}?compression=none" }
     let scope := { target.scope with destination := s!"{route.profile}/staging" }
     stageThrough nix source ⟨client, scope⟩ target launch
+
+/-- Capture a verified local origin receipt for retention before launch when no
+remote cache staging step ran. -/
+public def captureLocalOrigin {route : Scope} {expected : LaunchDescriptor.Expected}
+    (nix : System.FilePath) (handle : DispatchHandle) (_launch : Launch route expected) :
+    IO Store.PublicationEvidence.Receipt := do
+  let occurrence := s!"{handle.key.request}-{handle.key.generation}-{handle.dispatch.assignment}"
+  let scope : Store.PublicationEvidence.Scope :=
+    ⟨s!"{route.profile}/local", occurrence, route.storeDir⟩
+  let (_, receipt) ← Store.PublicationEvidence.captureAt nix route.origin scope expected.derivationPath
+  return receipt
 
 /-- The operator binds the cache to the publisher. Concurrent checks can
 repeat the transfer. A fresh claim still guards launch. -/
@@ -126,7 +145,7 @@ public def prepareLaunch (scope : ProvisionedScope) (descriptor : String)
   | .none => pure ()
   | .managed cache =>
     let (source, target) := endpoints scope.launch cache handle
-    prepareManaged nix source target launch
+    discard <| prepareManaged nix source target launch
   | .direct cache =>
     let (source, target) := endpoints scope.launch cache handle
     discard <| Store.DerivationReplica.stageAdvertised nix source target launch.request

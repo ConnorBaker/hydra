@@ -72,7 +72,7 @@ let
           inherit config;
           modules = external;
         }}
-        lake build ${lib.escapeShellArgs (map (module: "+${module}:irArts") roots)}
+        lake build ${lib.escapeShellArgs (map (file: "+${library.${file}.module}:irArts") files)}
         runHook postBuild
       '';
       installPhase = ''

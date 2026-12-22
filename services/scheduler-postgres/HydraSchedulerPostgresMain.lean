@@ -163,6 +163,7 @@ private def poll (label : String) (interval : Nat) (pass : IO Unit) : IO Unit :=
         if (← Selectable.tryOne stop).isSome then return
         try pass
         catch cause => IO.eprintln s!"hydra-scheduler-postgres: {label}: {cause}"
+        if (← Selectable.tryOne stop).isSome then return
         let delay ← Selector.sleep (.ofNat interval)
         if ← Selectable.one (stop.push (.case delay fun () => pure false)) then return
       : Async Unit).block
@@ -225,24 +226,28 @@ private structure GroupConfig where
   remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
   deriving FromJson
 
-private def validateGroupQueue (claimants : Array UInt64)
+private def validGroupScalarHeader (groupedManaged : Bool) (interval : Option Nat)
+    (admissionBatch : Nat) : Bool :=
+  groupedManaged && 0 < interval.getD 1000 && interval.getD 1000 < UInt32.size &&
+  0 < admissionBatch && admissionBatch ≤ 256
+
+private def validGroupRoutes (routes : Array Route) : Bool :=
+  routes.size > 1 && routes.all (fun r => r.valid && Hydra.Transport.Grpc.validClientHost r.host)
+
+private def validateGroupQueue (routes : Array Route)
     (q : NamedEvaluationMaterialization.Postgres.ScheduledConfig.Config) : Except String Unit := do
   let d := q.destination
-  unless d.registry.service == d.ledger.service && d.registry.serviceFile == d.ledger.serviceFile &&
-      q.rule.placements.map (·.claimant) == claimants &&
+  unless d.registry.service == d.ledger.service && d.registry.serviceFile == d.ledger.serviceFile do
+    throw "invalid grouped managed configuration"
+  unless validGroupRoutes routes &&
+      q.rule.placements.map (·.claimant) == routes.map (·.claimant) &&
       q.rule.storeDir == "/nix/store" && q.rule.originStore == "local" &&
       q.rule.placements.all (fun p => p.targetStore == "local" &&
         Hydra.Agent.LaunchDescriptor.validProfile p.profile) do
-    throw "invalid grouped queue binding or placement rule"
+    throw "expected ordered live managed worker routes"
   discard <| NamedEvaluationMaterialization.PlacementSet.validate q.rule
   NamedPlacement.validate d.resourceLimits q.rule.storeDir q.rule.originStore
     q.rule.output q.rule.placements
-
-private def validGroupHeader (groupedManaged : Bool) (interval : Option Nat) (admissionBatch : Nat)
-    (routes : Array Route) : Bool :=
-  groupedManaged && 0 < interval.getD 1000 && interval.getD 1000 < UInt32.size &&
-  0 < admissionBatch && admissionBatch ≤ 256 &&
-  routes.size > 1 && routes.all (fun r => r.valid && Hydra.Transport.Grpc.validClientHost r.host)
 
 private def GroupConfig.read (raw : Json) : Except String GroupConfig :=
   let only := fun j allowed =>
@@ -267,9 +272,9 @@ private def GroupConfig.read (raw : Json) : Except String GroupConfig :=
     ((Hydra.Config.Validate.ofExcept (fromJson? (α := GroupConfig) raw)) <*
         topFields <* queueCheck <* routesCheck).andThen fun c =>
       let validTop := !c.project.isEmpty && !c.jobset.isEmpty &&
-        validGroupHeader c.groupedManaged c.interval c.admissionBatch c.routes
+        validGroupScalarHeader c.groupedManaged c.interval c.admissionBatch
       (Hydra.Config.Validate.guard validTop "invalid grouped managed configuration" *>
-        Hydra.Config.Validate.ofExcept (validateGroupQueue (c.routes.map (·.claimant)) c.managedWarmQueue)).map
+        Hydra.Config.Validate.ofExcept (validateGroupQueue c.routes c.managedWarmQueue)).map
         fun _ => c
 
 private structure SharedLaneConfig where
@@ -295,9 +300,9 @@ private def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfi
     (fun _ => Hydra.Config.Validate.ofExcept (fromJson? (α := SharedGroupConfig) raw))
     (s!"unsupported shared managed group field: {·}") (allowNull := false)
   unless c.lanes.size ≥ 2 &&
-      validGroupHeader c.groupedManaged c.interval c.admissionBatch c.routes do
+      validGroupScalarHeader c.groupedManaged c.interval c.admissionBatch &&
+      validGroupRoutes c.routes do
     throw "invalid shared grouped managed configuration"
-  let claimants := c.routes.map (·.claimant)
   let some first := c.lanes[0]? | throw "missing shared group lane"
   let fq := first.managedWarmQueue
   let fd := fq.destination
@@ -315,7 +320,7 @@ private def SharedGroupConfig.read (raw : Json) : Except String SharedGroupConfi
         d.ledger.serviceFile == fd.ledger.serviceFile &&
         q.wireHistory == fq.wireHistory && q.scope == fq.scope do
       throw "shared grouped lanes must bind to the exact same destination fleet and route order"
-    validateGroupQueue claimants q
+    validateGroupQueue c.routes q
   return c
 
 private def findRoute (routes : Array Route) (claimant : UInt64) : IO Route := do
@@ -545,7 +550,7 @@ private def usage :=
   "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm-group CONFIG [--once] | schedule-managed-warm-shared-group CONFIG [--once] | replan-unused-managed-warm-group CONFIG TRIGGER_ID CLAIMANT [FALLBACK_CLAIMANT] | replan-lost-managed-warm-group CONFIG TRIGGER_ID CLAIMANT VANISHED_ACTOR [FALLBACK_CLAIMANT] [--host-termination PROVIDER INSTANCE PROOF | --termination-evidence RAW] | schedule-managed-warm CONFIG [--once] | " ++
   "refresh-managed-warm CONFIG REVISION INSTANCE | advertise-managed-warm CONFIG [--once] | " ++
   "advertise-managed-warm-group CONFIG [--once] | " ++
-  "(install-managed-host | inspect-managed-host | inspect-managed-host-group) CONFIG | (reconcile-managed-host-group CONFIG --once) | reconcile-managed-host CONFIG VERSION --once | " ++
+  "(install-managed-host | inspect-managed-host | inspect-managed-host-group) CONFIG | (reconcile-managed-host-group CONFIG --once) | (register-managed-host-group CONFIG CLAIMANT INVOCATION [--no-advertise] [--once]) | reconcile-managed-host CONFIG VERSION --once | " ++
   "(transfer-managed-host | confirm-managed-host) CONFIG VERSION NEXT_HOLDER"
 
 private inductive SchedulerPostgresCommand where
@@ -553,6 +558,8 @@ private inductive SchedulerPostgresCommand where
   | inspectHost (file : System.FilePath)
   | inspectHostGroup (psql : String) (file : System.FilePath)
   | reconcileHostGroup (psql : String) (file : System.FilePath)
+  | registerHostGroup (psql : String) (file : System.FilePath) (claimant : UInt64)
+      (actor : String) (advertiseDirectory : Bool)
   | transferHost (psql file expected holder : String) (confirm : Bool)
   | reconcileHost (psql nixStore file expected : String)
   | advertiseWarm (psql file : System.FilePath) (once : Bool)
@@ -600,6 +607,14 @@ private def parseArgs : List String → Except String SchedulerPostgresCommand
     | "inspect-managed-host", [file] => .ok (.inspectHost file)
     | "inspect-managed-host-group", [file] => .ok (.inspectHostGroup psql file)
     | "reconcile-managed-host-group", [file, "--once"] => .ok (.reconcileHostGroup psql file)
+    | "register-managed-host-group", [file, claimant, actor] =>
+      (.registerHostGroup psql file · actor true) <$> parseClaimant "member" claimant
+    | "register-managed-host-group", [file, claimant, actor, "--once"] =>
+      (.registerHostGroup psql file · actor true) <$> parseClaimant "member" claimant
+    | "register-managed-host-group", [file, claimant, actor, "--no-advertise"] =>
+      (.registerHostGroup psql file · actor false) <$> parseClaimant "member" claimant
+    | "register-managed-host-group", [file, claimant, actor, "--no-advertise", "--once"] =>
+      (.registerHostGroup psql file · actor false) <$> parseClaimant "member" claimant
     | "transfer-managed-host", [file, expected, holder] =>
       .ok (.transferHost psql file expected holder false)
     | "confirm-managed-host", [file, expected, holder] =>
@@ -639,6 +654,10 @@ private def execute : SchedulerPostgresCommand → IO Unit
     IO.println (← SchedulerPostgresHost.Group.inspectGroup psql (← Hydra.Cli.readJsonFile file))
   | .reconcileHostGroup psql file => do
     IO.println (← SchedulerPostgresHost.Group.runGroupElection psql (← Hydra.Cli.readJsonFile file))
+  | .registerHostGroup psql file claimant actor advertiseDirectory => do
+    let parsed ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse actor)
+    let cfg ← Hydra.Cli.readJsonFile file
+    IO.println (← SchedulerPostgresHost.Group.registerGroupMember psql cfg claimant parsed advertiseDirectory)
   | .transferHost psql file expected holder confirm => do
     IO.println (← handoff (← HostConfig.read file) psql expected holder confirm)
   | .reconcileHost psql nixStore file expected => do

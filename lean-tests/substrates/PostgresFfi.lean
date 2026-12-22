@@ -1,7 +1,9 @@
 import HydraSqlPostgresFfi.Connection
 import HydraSqlPostgresFfi.Persistent
+import HydraSqlPostgresFfi.Pool
+import Std.Async
 
-open Hydra.Sql.PostgresFfi
+open Hydra.Sql.PostgresFfi Std.Async Std.Net
 
 private def require (condition : Bool) (message : String) : IO Unit := do
   unless condition do
@@ -61,6 +63,46 @@ def main (args : List String) : IO Unit := do
     try IO.FS.removeDir tmpDir catch _ => pure ()
   let envAfter ← IO.getEnv "PGSERVICEFILE"
   require (envBefore == envAfter) "expected Connection.open not to modify PGSERVICEFILE"
+
+  -- Verify non-blocking connect/handshake deadline overrides pg_service.conf connect_timeout=30.
+  let stalledDir := (← IO.currentDir) / s!".lake/tmp/pg-ffi-stalled-{pid}-{now}"
+  IO.FS.createDirAll stalledDir
+  let stalledConf := stalledDir / "stalled.conf"
+  let srv ← TCP.Socket.Server.mk
+  try
+    srv.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    srv.listen 1
+    let port := (← srv.getSockName).port
+    let accepted ← srv.accept.asTask
+    IO.FS.writeFile stalledConf
+      s!"[stalled]\nhost=127.0.0.1\nport={port}\nuser=reader\ndbname=journal\nsslmode=disable\ngssencmode=disable\nconnect_timeout=30\n"
+    let start ← IO.monoMsNow
+    requireFailure (Pool.pooledReadUntil stalledConf "stalled" (start + 400) "SELECT 1")
+      "expected stalled handshake pooledReadUntil to time out"
+    let elapsed := (← IO.monoMsNow) - start
+    require (400 ≤ elapsed && elapsed < 3000)
+      s!"expected stalled handshake timeout in [400, 3000) ms, got {elapsed} ms"
+    require (← IO.hasFinished accepted) "stalled server never accepted client connection"
+    let peer ← IO.ofExcept (← IO.wait accepted)
+    try
+      let drained ← IO.asTask (prio := .dedicated) (do
+        let mut sent := false
+        repeat
+          let some bytes ← peer.recv? 4096 | break
+          if bytes.isEmpty then break
+          sent := true
+        return sent : Async Bool).block
+      while !(← IO.hasFinished drained) && (← IO.monoMsNow) - start < 5000 do
+        IO.sleep 10
+      require (← IO.hasFinished drained) "stalled client socket stayed open past timeout"
+      require (← IO.ofExcept (← IO.wait drained)) "stalled client sent no PostgreSQL startup bytes"
+    finally
+      peer.close
+  finally
+    Pool.closeAll
+    srv.close
+    try IO.FS.removeFile stalledConf catch _ => pure ()
+    try IO.FS.removeDir stalledDir catch _ => pure ()
 
   -- When invoked with `<service-file> <service-name>`, exercise live persistent connections.
   match args with
@@ -123,6 +165,34 @@ def main (args : List String) : IO Unit := do
       let deadline := (← IO.monoMsNow) + 5000
       let pUntil ← client.readUntil deadline "SELECT 'u1'; SELECT 'u2';"
       require (pUntil == "u1\nu2") s!"unexpected persistent readUntil multi-SELECT result: {pUntil}"
+    let rawContents ← IO.FS.readFile serviceFile
+    let baseDir := (System.FilePath.mk serviceFile).parent.getD (← IO.currentDir)
+    let rotDir := baseDir / s!"pg-ffi-rot-{pid}-{now}"
+    IO.FS.createDirAll rotDir
+    let rotConf := rotDir / "rot.conf"
+    let rotOffline := rotDir / "rot.offline"
+    let rotNext := rotDir / "rot.next"
+    try
+      IO.FS.writeFile rotConf rawContents
+      let v1 ← Pool.pooledTransaction rotConf serviceName false "SELECT 'pool1';" true
+      require (v1 == "pool1") s!"unexpected pooled result: {v1}"
+      IO.FS.rename rotConf rotOffline
+      requireFailure (Pool.pooledTransaction rotConf serviceName false "SELECT 'hidden';" true)
+        "expected pooledTransaction to fail when pg_service.conf is hidden"
+      requireFailure (Pool.pooledReadUntil rotConf serviceName ((← IO.monoMsNow) + 5000) "SELECT 'hidden'")
+        "expected pooledReadUntil to fail when pg_service.conf is hidden"
+      IO.FS.rename rotOffline rotConf
+      let v2 ← Pool.pooledReadUntil rotConf serviceName ((← IO.monoMsNow) + 5000) "SELECT 'restored'"
+      require (v2 == "restored") s!"unexpected pooledReadUntil after restore: {v2}"
+      IO.FS.writeFile rotNext (rawContents ++ "\n# rotated\n")
+      IO.FS.rename rotNext rotConf
+      let v3 ← Pool.pooledTransaction rotConf serviceName false "SELECT 'rotated';" true
+      require (v3 == "rotated") s!"unexpected pooledTransaction after atomic rotation: {v3}"
+    finally
+      Pool.closeAll
+      for p in [rotConf, rotOffline, rotNext] do
+        try IO.FS.removeFile p catch _ => pure ()
+      try IO.FS.removeDir rotDir catch _ => pure ()
   | _ => pure ()
 
   IO.println "PostgresFfi: all persistent postgres-ffi checks passed"

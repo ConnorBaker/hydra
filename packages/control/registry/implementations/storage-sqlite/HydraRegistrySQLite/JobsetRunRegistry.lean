@@ -137,11 +137,33 @@ public def byInvocation (executable database : System.FilePath) (invocation : UI
     IO (Option (ByteArray × Run ByteArray ByteArray)) :=
   byInvocationUsing (query executable database ·) invocation
 
+private def inventoryScopes (executable database : System.FilePath) (access : Access)
+    (scopes : Array ByteArray) :
+    IO (Array (ByteArray × Array (ByteArray × Run ByteArray ByteArray))) := do
+  if scopes.isEmpty then return #[]
+  let unique := scopes.foldl (init := (#[] : Array ByteArray)) fun acc s =>
+    if acc.contains s then acc else acc.push s
+  let parts := unique.toList.map fun scope =>
+    s!"SELECT lower(hex(scope)) AS scope_hex, invocation, {entryColumns} AS entry FROM hydra_jobset_runs WHERE scope = {blob scope}"
+  let unionSql := String.intercalate " UNION ALL " parts
+  let sql := s!"SELECT scope_hex || ' ' || entry FROM ({unionSql}) ORDER BY scope_hex, invocation;"
+  let raw ← transaction executable database access false sql
+  let mut grouped : Std.HashMap ByteArray (Array (ByteArray × Run ByteArray ByteArray)) := {}
+  if !raw.isEmpty then
+    for line in raw.splitOn "\n" do
+      let [scopeHex, payload] := line.splitOn " "
+        | throw (IO.userError "invalid multi-scope inventory row from SQLite")
+      let scope ← Hydra.Sql.decodeBlobIO "invalid scope hex from SQLite" scopeHex
+      let parsed ← parseInventory payload
+      grouped := grouped.insert scope (grouped.getD scope #[] ++ parsed)
+  return scopes.map fun scope => (scope, grouped.getD scope #[])
+
 private def opened (executable database : System.FilePath) (access : Access) : ByteRegistry := {
   ensure := ensure executable database access
   lookup := lookup executable database access
   latest := (scopeRead executable database access parseLatest · "ORDER BY invocation DESC LIMIT 1")
   inventory := (scopeRead executable database access parseInventory · "ORDER BY invocation")
+  inventoryScopes? := some (inventoryScopes executable database access)
   pageCeiling := some ⟨maxPageSize, by decide⟩
   page := fun scope after limit =>
     if limit == 0 || after ≥ 9223372036854775807 then return #[]

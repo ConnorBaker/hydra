@@ -367,8 +367,8 @@ public def Acknowledged (store : Store ByteArray ByteArray ByteArray)
     store.seal attempt ⟨n, bytes⟩ a = .ok receipt b ∧ (receipt = .sealed ∨ receipt = .replayed)
 
 private theorem capture_seal {cfg : Configuration} {store : Store ByteArray ByteArray ByteArray}
-    {src args telemetry provider prepare identity n outcome}
-    (ok : (capture cfg store attempt src exe args telemetry provider prepare identity s).val = .ok (.sealed n outcome)) :
+    {src args telemetry provider prepare identity det n outcome}
+    (ok : (capture cfg store attempt src exe args telemetry provider prepare identity det s).val = .ok (.sealed n outcome)) :
     Acknowledged store attempt src n outcome := by
   unfold capture Capture.run at ok; simp only [BaseIO.bind_eq] at ok
   generalize h : Capture.runStream store attempt src _ _ _ _ = answer at ok
@@ -404,8 +404,8 @@ private theorem acknowledged_at {j : Store ByteArray ByteArray ByteArray} {key :
     · subst_vars; exact ⟨marker, bytes, _, _, _, observed, encoded, by assumption, good⟩
 
 private theorem captured {cfg : Configuration} {store : Store ByteArray ByteArray ByteArray}
-    {src args telemetry provider prepare identity}
-    (run : capture cfg store attempt src exe args telemetry provider prepare identity s = .mk result t) :
+    {src args telemetry provider prepare identity det}
+    (run : capture cfg store attempt src exe args telemetry provider prepare identity det s = .mk result t) :
     let observer := IO.mkRef (none : Observer) s
     let reply := (store.begin attempt src).toBaseIO observer.state
     Permits reply.val result ∧ (reply.val ≠ .ok .created → (cleanup observer.val reply.state).state = t) := by

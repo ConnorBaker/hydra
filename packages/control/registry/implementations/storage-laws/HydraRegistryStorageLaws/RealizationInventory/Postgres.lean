@@ -28,6 +28,7 @@ public theorem postgres_read {execute : Hydra.Sql.Postgres.Transaction}
       decodeInventory decodeUInt64 answer w = .ok rows v := by
   have hport : port = {
       ensure := PostgresRealizationRegistration.ensureUsing execute
+      ensureBatch? := some (PostgresRealizationRegistration.ensureBatchUsing execute)
       observe := PostgresRealizationRegistration.observe execute
     } := by
     apply Triple.of_ok opened

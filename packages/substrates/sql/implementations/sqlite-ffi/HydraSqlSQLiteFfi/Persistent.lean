@@ -1,7 +1,6 @@
 module
 
 public import HydraSqlSQLiteFfi.Connection
-public import HydraSqlSQLite.Client
 public import Std.Sync.Mutex
 
 /-! Thread-safe, auto-reconnecting and pooled persistent `libsqlite3` drivers.
@@ -11,6 +10,9 @@ any transaction left open by a failed batch so persistent connections never
 stay poisoned, and keeps a serialized writer alongside a bounded read-only pool. -/
 
 namespace Hydra.Sql.SQLiteFfi
+
+/-- SQLite transaction runner `(sql, readOnly) → IO String`. -/
+public abbrev Transaction := String → Bool → IO String
 
 /-- Persistent SQLite connection configuration. -/
 public structure Config where
@@ -24,8 +26,9 @@ public structure Config where
 private def isInMemory (path : System.FilePath) : Bool :=
   path.toString == ":memory:" || path.toString.startsWith "file::memory:"
 
-private def resolveConfigPath (path : System.FilePath) : IO System.FilePath :=
-  if isInMemory path then pure path else Hydra.Sql.SQLite.absoluteDatabasePath path
+private def resolveConfigPath (path : System.FilePath) : IO System.FilePath := do
+  if isInMemory path || path.isAbsolute then return path
+  return (← IO.currentDir) / path
 
 private structure ClientState where
   conn : Option Connection := none
@@ -55,9 +58,11 @@ private def ensureClean (conn : Connection) : IO Bool := do
   if inTx then
     try
       conn.exec "ROLLBACK;"
-      return !(← conn.inTransaction)
+      if ← conn.inTransaction then
+        return false
     catch _ =>
       return false
+  try conn.resetTemp catch _ => pure ()
   return true
 
 private def acquire (config : Config) : Std.AtomicT ClientState IO Connection := do
@@ -65,7 +70,7 @@ private def acquire (config : Config) : Std.AtomicT ClientState IO Connection :=
   if st.closed then
     throw (IO.userError "SQLite persistent client is closed")
   if let some conn := st.conn then
-    if ← ensureClean conn then
+    if (← ensureClean conn) && (← conn.sameFile config.path) then
       return conn
     set (← dropSlot st)
   let current ← get
@@ -122,6 +127,17 @@ public def isOpen (client : PersistentClient) : IO Bool :=
     if st.closed then return false
     let some conn := st.conn | return false
     try conn.isOpen catch _ => pure false
+
+/-- Check whether the cached handle still refers to the same inode as its configured path. -/
+public def sameFile (client : PersistentClient) : IO Bool :=
+  client.state.atomically do
+    let st ← get
+    if st.closed then return false
+    let some conn := st.conn | return false
+    try
+      pure ((← conn.isOpen) && (← conn.sameFile client.config.path))
+    catch _ =>
+      pure false
 
 /-- Open a persistent client, pass it to `act`, and always close it on exit. -/
 public def withClient {α : Type} (config : Config) (act : PersistentClient → IO α) : IO α := do
@@ -196,8 +212,8 @@ public def requireDeleteMode (client : PersistentClient)
   unless (← client.queryStrict sql commandErrorPrefix) == "delete" do
     throw (IO.userError modeError)
 
-/-- View this persistent client as a `Hydra.Sql.SQLite.Transaction` (`sql → readOnly → IO String`). -/
-public def transaction (client : PersistentClient) : Hydra.Sql.SQLite.Transaction :=
+/-- View this persistent client as a `Transaction` (`sql → readOnly → IO String`). -/
+public def transaction (client : PersistentClient) : Transaction :=
   fun sql readOnly => client.queryLinesInTransaction sql (readOnly := readOnly)
 
 end PersistentClient
@@ -323,8 +339,8 @@ public def queryLinesParams (pool : Pool) (sql : String) (params : Array Param)
   let client ← pool.pickClient readOnly
   client.queryLinesParams sql params
 
-/-- View this pool as a `Hydra.Sql.SQLite.Transaction` (`sql → readOnly → IO String`). -/
-public def transaction (pool : Pool) : Hydra.Sql.SQLite.Transaction :=
+/-- View this pool as a `Transaction` (`sql → readOnly → IO String`). -/
+public def transaction (pool : Pool) : Transaction :=
   fun sql readOnly => pool.queryLinesInTransaction sql (readOnly := readOnly)
 
 end Pool

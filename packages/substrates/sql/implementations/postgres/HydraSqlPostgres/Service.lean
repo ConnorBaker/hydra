@@ -1,6 +1,7 @@
 module
 
 public import HydraSqlPostgres.Transaction
+public import HydraSqlPostgresFfi.Pool
 public import Lean.Data.Json.FromToJson.Basic
 
 /-! Explicit libpq service configuration for fixed PostgreSQL transactions. -/
@@ -41,11 +42,26 @@ public def validateServiceTarget (serviceFile : System.FilePath) (service : Stri
       service.toList.all (fun c => c.isAlphanum || c == '_' || c == '-') do
     throw (IO.userError "managed PostgreSQL requires a simple libpq service name")
 
-/-- Validate the service reference without reading credentials. -/
+/-- Whether a configured PostgreSQL client should use the persistent in-process
+`libpq` C-FFI connection pool. Custom wrapper scripts (e.g., fault-injection
+proxies) and `HYDRA_SQL_DISABLE_FFI` transparently fall back to spawning `psql`. -/
+public def useFfiClient (psql : System.FilePath) : IO Bool := do
+  unless psql.fileName == some "psql" do
+    return false
+  return (← IO.getEnv "HYDRA_SQL_DISABLE_FFI").isNone
+
+/-- Execute trusted adapter SQL via the persistent `libpq` connection pool for
+`(serviceFile, service)`. -/
+public def pooledTransaction (serviceFile : System.FilePath) (service : String)
+    (repeatableReadOnReadOnly : Bool := false) : Postgres.Transaction :=
+  Hydra.Sql.PostgresFfi.Pool.pooledTransaction serviceFile service repeatableReadOnReadOnly
+
+/-- Validate the service reference without logging credentials. -/
 public def Service.validate (service : Service) : IO Unit := do
   unless service.psql.isAbsolute do
     throw (IO.userError "managed PostgreSQL requires an absolute psql path")
   validateServiceTarget service.serviceFile service.name
+  Hydra.Sql.PostgresFfi.checkServicePermissions service.serviceFile service.name
 
 /-- Validate the service target reference without reading credentials. -/
 public def ServiceTarget.validate (target : ServiceTarget) : IO Unit :=
@@ -62,10 +78,15 @@ public def Service.client (service : Service) : IO IO.Process.SpawnArgs := do
     inheritEnv := false
   }
 
-/-- Supply one fixed-writer transaction runner for trusted adapter SQL. The
-process carries only the explicit service configuration. -/
+/-- Supply one fixed-writer transaction runner for trusted adapter SQL. Uses
+the persistent `libpq` C-FFI pool for stock `psql`, and falls back to spawning
+custom client wrappers (or when `HYDRA_SQL_DISABLE_FFI` is set). -/
 public def Service.transaction (service : Service) : Postgres.Transaction := fun command readOnly => do
-  Postgres.transactionOn (← service.client) command readOnly
+  service.validate
+  if ← useFfiClient service.psql then
+    Hydra.Sql.PostgresFfi.Pool.pooledTransaction service.serviceFile service.name false command readOnly
+  else
+    Postgres.transactionOn (← service.client) command readOnly
 
 /-- Supply a fixed-writer transaction runner that guards every query with
 `primaryWriteGuard` so replica or read-only sessions fail cleanly. -/
@@ -79,6 +100,10 @@ public def Service.primaryTransaction (service : Service)
 /-- Read from the configured service before the absolute `IO.monoMsNow`
 deadline. The caller supplies trusted read-only adapter SQL. -/
 public def Service.readUntil (service : Service) (deadline : Nat) (sql : String) : IO String := do
-  readUntilOn (← service.client) deadline sql
+  service.validate
+  if ← useFfiClient service.psql then
+    Hydra.Sql.PostgresFfi.Pool.pooledReadUntil service.serviceFile service.name deadline sql
+  else
+    readUntilOn (← service.client) deadline sql
 
 end Hydra.Sql.Postgres

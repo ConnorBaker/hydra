@@ -161,7 +161,9 @@ append. The cache must survive the writer and retain the verified closure.
 An export error propagates as an append failure, leaving capture unsealed. -/
 public def beforeAppend (config : Config) (cap : Option Nat)
     (store : Store ByteArray ByteArray ByteArray) : Store ByteArray ByteArray ByteArray :=
-  { store with append := fun attempt ordinal bytes => do
+  { store with
+    appendBatch? := none
+    append := fun attempt ordinal bytes => do
       if cap.any (bytes.size > ·) then
         throw (IO.userError "evaluation record exceeds the configured admission budget")
       let (report, _) ← IO.ofExcept (IetsJournal.decodeReport bytes)
@@ -176,7 +178,9 @@ retry publication. The journal itself supplies no availability evidence. -/
 public def onAppend (config : Config) (profile : String)
     (store : Store ByteArray ByteArray ByteArray) : Store ByteArray ByteArray ByteArray :=
   if profile != config.profile then store else
-  { store with append := fun attempt ordinal bytes => do
+  { store with
+    appendBatch? := none
+    append := fun attempt ordinal bytes => do
       let result ← store.append attempt ordinal bytes
       match result with
       | .appended | .replayed =>

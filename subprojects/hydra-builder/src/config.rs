@@ -47,7 +47,7 @@ pub struct Args {
 /// Connection and security options passed on the command line.
 #[derive(clap::Args, Debug)]
 pub struct Cli {
-    /// Queue runner gRPC endpoint (HTTP, HTTPS, or unix:///path/to/socket without mTLS)
+    /// Queue runner gRPC endpoint (HTTP, HTTPS, or `<unix:///path/to/socket>` without mTLS)
     #[clap(short, long, default_value = "http://[::1]:50051")]
     pub gateway_endpoint: String,
 

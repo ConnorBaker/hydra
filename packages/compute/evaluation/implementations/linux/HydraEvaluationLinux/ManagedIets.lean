@@ -203,7 +203,8 @@ same confirmed join. An archive failure preserves the original terminal observat
 public def capture (config : Configuration) (store : Store ByteArray ByteArray ByteArray)
     (attempt : Attempt) (source : ByteArray) (executable : String) (arguments : Array String)
     (telemetry : Option Telemetry.Attachment := none) (provider : Provider := .iets)
-    (prepare : IO Unit := pure ()) (identity : Option JournalAuthority.Id := none) :
+    (prepare : IO Unit := pure ()) (identity : Option JournalAuthority.Id := none)
+    (deterministicReports : Bool := false) :
     BaseIO (Except Capture.Error (Capture.Result (Except Iets.RunError Unit))) := do
   let observer ← IO.mkRef none
   let backend : Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (RunResult × Option String) := {
@@ -211,7 +212,8 @@ public def capture (config : Configuration) (store : Store ByteArray ByteArray B
     run := fun emit => do
       try prepare catch cause => return (.error (.prelaunchRejected cause), none)
       config.run provider attempt source executable arguments telemetry identity observer emit }
-  let result ← Capture.run store attempt source backend IetsJournal.encodeReport fun (outcome, joined) => do
+  let encoder := if deterministicReports then IetsJournal.encodeDeterministicReport else IetsJournal.encodeReport
+  let result ← Capture.run store attempt source backend encoder fun (outcome, joined) => do
     let marker ← IetsJournal.observeTerminal outcome
     match joined with
     | none => some marker

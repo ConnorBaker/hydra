@@ -167,11 +167,12 @@ private def detachedWorker : IO System.FilePath := do
   absoluteTool (some executable) "HYDRA_WORKER_EXECUTOR"
 
 private def listenAddress (bind : String) : IO (String × UInt16) := do
-  if bind.startsWith "[" then throw (IO.userError "expected IPv4 HOST:PORT")
-  let (host, port) ← IO.ofExcept (Hydra.Config.parseHostPort bind "bind")
-  unless (Std.Net.IPv4Addr.ofString host).isSome do
-    throw (IO.userError "expected an IPv4 bind address")
-  return (host, port)
+  let [host, portText] := bind.splitOn ":" | throw (IO.userError "expected IPv4 HOST:PORT")
+  let some _ := Std.Net.IPv4Addr.ofString host | throw (IO.userError "expected an IPv4 bind address")
+  let some port := portText.toNat? | throw (IO.userError "expected a decimal port")
+  unless 0 < port && port < UInt16.size do
+    throw (IO.userError "expected a port in 1 through 65535")
+  return (host, port.toUInt16)
 
 private def endpointFields (fields : Hydra.Config.JsonObj) (defaultTimeout : Option Nat := none)
     (maxTimeout : Option Nat := none) (msg : String) :
@@ -615,10 +616,9 @@ private def workerHandler (server : _root_.Grpc.Server) : H2.StreamHandler :=
     let task ← IO.asTask (prio := .dedicated) handle
     EIO.ofExcept (← IO.wait task)
 
-private def serveWorker (bind : String) (managed : Bool)
+private def serveWorker (host : String) (port : UInt16) (managed : Bool)
     (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision)
     (server : _root_.Grpc.Server) : IO Unit := do
-  let (host, port) ← listenAddress bind
   let listen := H2.Server.listen { host, port } (workerHandler server)
   if managed then
     let reconciliation ← IO.asTask (reconcileManaged worker) (prio := .dedicated)
@@ -787,7 +787,9 @@ private def serveReceiver (file orderFile : System.FilePath) : IO Unit := do
   let client : Store.Nix.Client := ⟨nixStore, "local"⟩
   let call ← if config.resumeOnly? == some true then do
     let directory := System.FilePath.mk config.directory
-    unless directory.isAbsolute && (← directory.isDir) && (← IO.FS.realPath directory) == directory &&
+    unless directory.isAbsolute && (← directory.isDir) do
+      throw (IO.userError "expected the existing receiving registry")
+    unless (← IO.FS.realPath directory) == directory &&
         (← Controller.NamedDelivery.Command.regular (directory / ".lock")) do
       throw (IO.userError "expected the existing receiving registry")
     Store.NamedReceipt.Receiver.resumeOnly order (← openLocalRetention nix nixStore directory claim.destination)
@@ -918,11 +920,11 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
     | .remote remote =>
       let route := remote.route
       let endpoint := remote.endpoint
-      let serveRemote := fun bind managed worker buildServer => do
+      let serveRemote := fun host port managed worker buildServer => do
         let worker ← checkLaunches worker nix scopes work
         let authority : Agent.Grpc.RouteAuthority :=
           ⟨route.observe (Agent.NamedAuthority.Grpc.client endpoint), route.claimant⟩
-        serveWorker bind managed worker (finishServer (buildServer worker authority) worker (some authority))
+        serveWorker host port managed worker (finishServer (buildServer worker authority) worker (some authority))
       if let some managed := config.managedNix then
         unless managed.retentionDirectory.isSome && !remote.trustDirectSuccess && remote.source == .direct do
           throw (IO.userError "remote managed execution requires retention without warmPool or direct trust")
@@ -933,19 +935,21 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
         | .retained directory file op =>
           return ← remoteNamedResult remote managed execution nix nixStore directory file op
         | .serve bind =>
+          let (host, port) ← listenAddress bind
           let winner := fun (scope : String) (key : Key) => OptionT.run do
             unless scope == route.scope do OptionT.lift <| throw (IO.userError "remote worker scope changed")
             match ← OptionT.lift <| Agent.NamedAuthority.Managed.winner endpoint route (.dispatch key.request key.generation) with
             | .absent => failure
             | .dispatch op assignment descriptor => return GrantRecovery.Dispatch.mk op route.claimant assignment descriptor
             | _ => OptionT.lift <| throw (IO.userError "unexpected remote dispatch reply")
-          return ← serveRemote bind true (← Agent.NamedAuthority.Managed.openWorker endpoint route execution)
+          return ← serveRemote host port true (← Agent.NamedAuthority.Managed.openWorker endpoint route execution)
             fun worker authority => Agent.Grpc.registerScopedControl base worker.ledgerIdentity
               (Agent.Grpc.managedControl worker winner) accepts (some authority)
       let .serve bind := action | throw (IO.userError "retention requires a managed named-sqlite worker")
+      let (host, port) ← listenAddress bind
       let worker ← Agent.NamedAuthority.openNix route (Agent.NamedAuthority.Grpc.client endpoint) nix
         resolve remote.trustDirectSuccess remote.source (cache.map (·.record))
-      return ← serveRemote bind false worker fun worker authority =>
+      return ← serveRemote host port false worker fun worker authority =>
         Agent.Grpc.register base worker accepts (some authority)
   if config.managedNix.any (·.retentionDirectory.isSome) && !named then
     throw (IO.userError "managedNix.retentionDirectory requires a named-sqlite worker")
@@ -956,8 +960,8 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
   unless named || (ledgerConfig.resourceLimits.isNone && ledgerConfig.claimant.isNone && !trust) do
     throw (IO.userError "named worker options require ledger.backend named-sqlite")
   if trust && config.managedNix.isSome then throw (IO.userError "managed Nix requires independent quiescence evidence")
-  let bind ← match action with
-    | .serve bind => pure bind
+  let (host, port) ← match action with
+    | .serve bind => listenAddress bind
     | .retained directory request op => return ← namedResult config ledgerConfig nix nixStore resolve directory request op
   if ledgerConfig.evidencedResults == some true then
     if cache.isSome then throw (IO.userError "recordActivities requires ordinary worker control")
@@ -965,7 +969,7 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
       throw (IO.userError "evidenced native results require launch scopes without fixed profiles")
     let (ledger, launches, authority) ← openEvidenceLedger ledgerConfig config.managedNix.isSome
     let worker ← configuredWorker ledger (some launches) config.managedNix nix resolve scopes work trust
-    serveWorker bind config.managedNix.isSome worker
+    serveWorker host port config.managedNix.isSome worker
       (Agent.Grpc.registerEvidenced base worker ledger.read nix accepts (some authority))
   else
     let (ledger, launches, authority) ← openLedger ledgerConfig config.managedNix.isSome
@@ -982,7 +986,7 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
         pure <| Agent.Grpc.registerScopedControl base worker.ledgerIdentity
           (Agent.Grpc.managedControl worker (ResourceReservedSQLite.successfulDispatch sqlite database lineage)) accepts (some route)
       | _, _, _ => pure <| Agent.Grpc.register base worker accepts authority
-    serveWorker bind config.managedNix.isSome worker (finishServer server worker authority)
+    serveWorker host port config.managedNix.isSome worker (finishServer server worker authority)
 
 private structure JointConfig where
   database : System.FilePath

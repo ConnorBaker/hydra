@@ -65,11 +65,10 @@ private abbrev SelectionKey := UInt64 × UInt64 × List String × String
 private def selections (durable : DurableService) (scopes : Array Scope)
     (available : DurableReceipt → Bool) : IO (Std.HashSet SelectionKey) := do
   let mut selected := ∅
-  for scope in scopes do
-    for run in ← durable.inventory scope do
-      if run.binding.producer.shards.isSome || !available run then continue
-      for pick in run.binding.selections do
-        selected := selected.insert (run.attempt.invocation, run.attempt.number, pick.name, pick.output)
+  for run in ← durable.inventoryScopes scopes do
+    if run.binding.producer.shards.isSome || !available run then continue
+    for pick in run.binding.selections do
+      selected := selected.insert (run.attempt.invocation, run.attempt.number, pick.name, pick.output)
   return selected
 
 private def selection (selected : Std.HashSet SelectionKey) (intent : SelectedIntent) :

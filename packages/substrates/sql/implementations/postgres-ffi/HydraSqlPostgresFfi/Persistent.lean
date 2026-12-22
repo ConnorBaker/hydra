@@ -1,7 +1,6 @@
 module
 
 public import HydraSqlPostgresFfi.Connection
-public import HydraSqlPostgres.Service
 public import Std.Sync.Mutex
 
 /-! Thread-safe, auto-reconnecting persistent `libpq` adapter matching
@@ -11,7 +10,15 @@ failures without retrying uncertain writes. -/
 
 namespace Hydra.Sql.PostgresFfi
 
-open Hydra.Sql.Postgres (Service ServiceTarget Transaction beginTransactionSql validateServiceTarget)
+/-- Standard durability and search-path prelude for a PostgreSQL transaction. -/
+public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false) : String :=
+  let level := if repeatableRead then "REPEATABLE READ" else "READ COMMITTED"
+  let access := if readOnly then "READ ONLY" else "READ WRITE"
+  s!"SET client_min_messages = warning; BEGIN ISOLATION LEVEL {level} {access}; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on;"
+
+/-- Execute trusted adapter SQL in one PostgreSQL transaction. The boolean
+requests a read-only transaction. -/
+public abbrev Transaction := String → Bool → IO String
 
 /-- Configuration for a persistent reconnecting PostgreSQL FFI client. -/
 public structure ClientConfig where
@@ -42,7 +49,8 @@ private def dropSlot (st : ClientState) : IO ClientState := do
     try conn.close catch _ => pure ()
   return { st with conn := none }
 
-private def acquire (config : ClientConfig) : Std.AtomicT ClientState IO Connection := do
+private def acquireWithTimeout (config : ClientConfig) (timeoutSec : UInt32) :
+    Std.AtomicT ClientState IO Connection := do
   let st ← get
   if st.closed then
     throw (IO.userError "PostgreSQL persistent client is closed")
@@ -54,9 +62,29 @@ private def acquire (config : ClientConfig) : Std.AtomicT ClientState IO Connect
     if healthy then
       return conn
     set (← dropSlot st)
-  let conn ← Connection.open config.serviceFile config.service config.connectTimeoutSec
+  let conn ← Connection.open config.serviceFile config.service timeoutSec
   set { (← get) with conn := some conn }
   return conn
+
+private def acquireWithDeadlineMs (config : ClientConfig) (timeoutMs : UInt32) :
+    Std.AtomicT ClientState IO Connection := do
+  let st ← get
+  if st.closed then
+    throw (IO.userError "PostgreSQL persistent client is closed")
+  if let some conn := st.conn then
+    let healthy ← try
+      pure ((← conn.isOk) && !(← conn.inTransaction))
+    catch _ =>
+      pure false
+    if healthy then
+      return conn
+    set (← dropSlot st)
+  let conn ← Connection.openTimeout config.serviceFile config.service timeoutMs
+  set { (← get) with conn := some conn }
+  return conn
+
+private def acquire (config : ClientConfig) : Std.AtomicT ClientState IO Connection :=
+  acquireWithTimeout config config.connectTimeoutSec
 
 private def cleanupBroken (conn : Connection) : Std.AtomicT ClientState IO Unit := do
   let healthy ← try
@@ -70,20 +98,18 @@ private def cleanupBroken (conn : Connection) : Std.AtomicT ClientState IO Unit 
 /-- Validate configuration and open a persistent reconnecting PostgreSQL client. -/
 public def «open» (serviceFile : System.FilePath) (service : String)
     (connectTimeoutSec : UInt32 := 5) : IO PersistentClient := do
-  validateServiceTarget serviceFile service
+  validateService serviceFile service
   let conn ← Connection.open serviceFile service connectTimeoutSec
   let mutex ← Std.Mutex.new { conn := some conn }
   return ⟨⟨serviceFile, service, connectTimeoutSec⟩, mutex⟩
 
-/-- Open a persistent client from a deployment `ServiceTarget` (without requiring `psql`). -/
-public def ofTarget (target : ServiceTarget) (connectTimeoutSec : UInt32 := 5) :
-    IO PersistentClient :=
-  «open» target.serviceFile target.service connectTimeoutSec
-
-/-- Open a persistent client from a `Service` configuration (without spawning `psql`). -/
-public def ofService (service : Service) (connectTimeoutSec : UInt32 := 5) :
-    IO PersistentClient :=
-  «open» service.serviceFile service.name connectTimeoutSec
+/-- Validate configuration and create a persistent client that connects lazily
+on first use (so pooled read-only deadlines do not eagerly open unused slots). -/
+public def openLazy (serviceFile : System.FilePath) (service : String)
+    (connectTimeoutSec : UInt32 := 5) : IO PersistentClient := do
+  validateService serviceFile service
+  let mutex ← Std.Mutex.new { conn := none }
+  return ⟨⟨serviceFile, service, connectTimeoutSec⟩, mutex⟩
 
 /-- Close any underlying native `PGconn` and prevent further operations. Idempotent. -/
 public def close (client : PersistentClient) : IO Unit :=
@@ -163,38 +189,75 @@ public def readOnlyQuery (client : PersistentClient) (sql : String)
     else
       c.queryLinesParams sql params
 
-/-- Read trusted SQL before the absolute `IO.monoMsNow` deadline using the
-persistent connection and a transaction-local `statement_timeout`. -/
+/-- Read trusted SQL before the absolute `IO.monoMsNow` deadline using a single
+pipelined read-only transaction with both server-side `statement_timeout` and
+client-side non-blocking monotonic polling. On timeout or aborted/broken state,
+the underlying connection is dropped immediately without retrying the read. -/
 public def readUntil (client : PersistentClient) (deadline : Nat) (sql : String) :
     IO String := do
   let expired := IO.userError "PostgreSQL read deadline expired"
-  let budget := deadline - (← IO.monoMsNow)
-  if budget == 0 then throw expired
-  let result ← client.readOnlyQuery sql #[] (timeoutMs := budget)
-  if (← IO.monoMsNow) ≥ deadline then throw expired
-  return result
+  let now ← IO.monoMsNow
+  if now ≥ deadline then throw expired
+  let attempt : IO String := client.state.atomically do
+    let now2 ← (IO.monoMsNow : IO Nat)
+    if now2 ≥ deadline then throw expired
+    let rem2 := deadline - now2
+    let connTimeoutMs := (max 1 (min rem2 2147483647)).toUInt32
+    let mut conn ← acquireWithDeadlineMs client.config connTimeoutMs
+    let now3 ← (IO.monoMsNow : IO Nat)
+    if now3 ≥ deadline then throw expired
+    let budget := deadline - now3
+    let fullSql :=
+      s!"{beginTransactionSql true false}\nSET LOCAL statement_timeout = {min budget 2147483647};\n{sql};\nCOMMIT;"
+    let timeoutMs := (min (budget + 1) 2147483647).toUInt32
+    match ← (conn.queryLinesTimeout fullSql timeoutMs).toBaseIO with
+    | .ok value =>
+      cleanupBroken conn
+      return value
+    | .error err =>
+      -- If a cached idle socket died before PQsendQuery could transmit, retry once
+      -- on a fresh connection when time remains.
+      if err.toString == "PostgreSQL query send failed" then
+        set (← dropSlot (← get))
+        let now4 ← (IO.monoMsNow : IO Nat)
+        if now4 ≥ deadline then throw expired
+        let rem4 := deadline - now4
+        let connTimeoutMs2 := (max 1 (min rem4 2147483647)).toUInt32
+        conn ← acquireWithDeadlineMs client.config connTimeoutMs2
+        let now5 ← (IO.monoMsNow : IO Nat)
+        if now5 ≥ deadline then throw expired
+        let budget2 := deadline - now5
+        let fullSql2 :=
+          s!"{beginTransactionSql true false}\nSET LOCAL statement_timeout = {min budget2 2147483647};\n{sql};\nCOMMIT;"
+        let timeoutMs2 := (min (budget2 + 1) 2147483647).toUInt32
+        try
+          let value ← conn.queryLinesTimeout fullSql2 timeoutMs2
+          cleanupBroken conn
+          return value
+        catch err2 =>
+          cleanupBroken conn
+          throw err2
+      else
+        cleanupBroken conn
+        throw err
+  match ← attempt.toBaseIO with
+  | .ok result =>
+    if (← IO.monoMsNow) ≥ deadline then throw expired
+    return result
+  | .error err =>
+    let msg := err.toString
+    if msg.contains "deadline expired" || msg.contains "statement timeout" then
+      while (← IO.monoMsNow) < deadline do
+        IO.sleep 1
+      throw expired
+    throw err
 
 end PersistentClient
 
-/-- Create a persistent, auto-reconnecting `Hydra.Sql.Postgres.Transaction`
-runner backed by `libpq` FFI. -/
+/-- Create a persistent, auto-reconnecting `Transaction` runner backed by `libpq` FFI. -/
 public def persistentTransaction (serviceFile : System.FilePath) (service : String)
     (connectTimeoutSec : UInt32 := 5) : IO Transaction := do
   let client ← PersistentClient.open serviceFile service connectTimeoutSec
-  return client.transaction
-
-/-- Create a persistent `libpq` FFI `Transaction` directly from a deployment
-`ServiceTarget` without spawning `psql`. -/
-public def ServiceTarget.persistentTransaction (target : ServiceTarget)
-    (connectTimeoutSec : UInt32 := 5) : IO Transaction := do
-  let client ← PersistentClient.ofTarget target connectTimeoutSec
-  return client.transaction
-
-/-- Create a persistent `libpq` FFI `Transaction` from a `Service` configuration
-without spawning `psql`. -/
-public def Service.persistentTransaction (service : Service)
-    (connectTimeoutSec : UInt32 := 5) : IO Transaction := do
-  let client ← PersistentClient.ofService service connectTimeoutSec
   return client.transaction
 
 end Hydra.Sql.PostgresFfi

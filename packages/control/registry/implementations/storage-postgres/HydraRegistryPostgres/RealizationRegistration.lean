@@ -57,7 +57,56 @@ BEGIN
   UPDATE hydra_realization_registration.allocator SET next_request =
     CASE WHEN allocation.next_request < allocation.last_request THEN allocation.next_request + 1 END WHERE singleton;
   RETURN 'registered:' || allocation.next_request;
-END; $registration$;"#
+END; $registration$;
+
+CREATE OR REPLACE FUNCTION hydra_realization_registration.register_intents_batch(
+  input_invocations numeric[], input_attempts numeric[], input_names bytea[],
+  input_selections bytea[], input_ordinals text[], input_evidences bytea[]
+) RETURNS SETOF text LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $registration_batch$
+DECLARE
+  allocation hydra_realization_registration.allocator%ROWTYPE;
+  binding hydra_realization_registration.bindings%ROWTYPE;
+  n integer;
+  i integer;
+  assigned numeric;
+BEGIN
+  n := coalesce(array_length(input_invocations, 1), 0);
+  IF n = 0 THEN RETURN; END IF;
+  IF coalesce(array_length(input_attempts, 1), 0) <> n
+     OR coalesce(array_length(input_names, 1), 0) <> n
+     OR coalesce(array_length(input_selections, 1), 0) <> n
+     OR coalesce(array_length(input_ordinals, 1), 0) <> n
+     OR coalesce(array_length(input_evidences, 1), 0) <> n THEN
+    RAISE EXCEPTION 'mismatched realization batch array lengths';
+  END IF;
+  -- Lock the allocator singleton once for the entire batch.
+  SELECT * INTO STRICT allocation FROM hydra_realization_registration.allocator WHERE singleton FOR UPDATE;
+  FOR i IN 1..n LOOP
+    SELECT * INTO binding FROM hydra_realization_registration.bindings
+      WHERE invocation = input_invocations[i] AND attempt = input_attempts[i]
+        AND md5(name) = md5(input_names[i]) AND name = input_names[i]
+        AND selection = input_selections[i];
+    IF FOUND THEN
+      IF binding.ordinal = input_ordinals[i] AND binding.evidence = input_evidences[i] THEN
+        RETURN NEXT 'registered:' || binding.request_id;
+      ELSE
+        RETURN NEXT 'conflict';
+      END IF;
+    ELSIF allocation.next_request IS NULL THEN
+      RETURN NEXT 'exhausted';
+    ELSE
+      assigned := allocation.next_request;
+      INSERT INTO hydra_realization_registration.bindings
+        (request_id, invocation, attempt, name, selection, ordinal, evidence)
+      VALUES (assigned, input_invocations[i], input_attempts[i], input_names[i],
+              input_selections[i], input_ordinals[i], input_evidences[i]);
+      allocation.next_request :=
+        CASE WHEN assigned < allocation.last_request THEN assigned + 1 ELSE NULL END;
+      RETURN NEXT 'registered:' || assigned;
+    END IF;
+  END LOOP;
+  UPDATE hydra_realization_registration.allocator SET next_request = allocation.next_request WHERE singleton;
+END; $registration_batch$;"#
 
 /-- Register through an already initialized, guarded writer. The caller
 must check its original source and allocator in this same transaction. -/
@@ -69,6 +118,28 @@ public def ensureUsing (execute : Transaction)
     decode('{RegistrationSql.encodeHex origin.selection.toUTF8}', 'hex'),
     '{intent.ordinal}', decode('{RegistrationSql.encodeHex intent.evidence}', 'hex'));"
   RegistrationSql.decodeResult RegistrationSql.decodeUInt64 (← execute command false)
+
+/-- Register a batch of intents under a single transaction and allocator lock,
+returning one `Result` per input intent in positional order. -/
+public def ensureBatchUsing (execute : Transaction)
+    (intents : Array (Intent Attempt (List String) String ByteArray)) : IO (Array Result) := do
+  if intents.isEmpty then return #[]
+  let invs := String.intercalate ", " (intents.toList.map fun i => toString i.origin.attempt.invocation)
+  let nums := String.intercalate ", " (intents.toList.map fun i => toString i.origin.attempt.number)
+  let names := String.intercalate ", " (intents.toList.map fun i =>
+    s!"decode('{RegistrationSql.encodeName i.origin.name}', 'hex')")
+  let sels := String.intercalate ", " (intents.toList.map fun i =>
+    s!"decode('{RegistrationSql.encodeHex i.origin.selection.toUTF8}', 'hex')")
+  let ords := String.intercalate ", " (intents.toList.map fun i => s!"'{i.ordinal}'")
+  let evs := String.intercalate ", " (intents.toList.map fun i =>
+    s!"decode('{RegistrationSql.encodeHex i.evidence}', 'hex')")
+  let command := s!"SELECT hydra_realization_registration.register_intents_batch(
+    ARRAY[{invs}]::numeric[], ARRAY[{nums}]::numeric[], ARRAY[{names}]::bytea[],
+    ARRAY[{sels}]::bytea[], ARRAY[{ords}]::text[], ARRAY[{evs}]::bytea[]);"
+  let lines := (← execute command false).splitOn "\n"
+  unless lines.length == intents.size do
+    throw (IO.userError "unexpected batch registration reply count from PostgreSQL")
+  lines.toArray.mapM (RegistrationSql.decodeResult RegistrationSql.decodeUInt64)
 
 private def selections := "SELECT concat(invocation, ':', attempt, ':', encode(name, 'hex'), ':',
       encode(selection, 'hex'), ':', ordinal, ':', encode(evidence, 'hex'), ':', request_id)
@@ -145,7 +216,11 @@ public def openWith (execute : Transaction) (firstRequest lastRequest : UInt64) 
     SELECT concat(first_request, ':', last_request) FROM hydra_realization_registration.allocator WHERE singleton;"
   unless (← execute (schema ++ initializeScope) false) == s!"{firstRequest}:{lastRequest}" do
     throw (IO.userError "PostgreSQL realization registry already owns a different request interval")
-  return { ensure := ensureUsing execute, observe := observe execute }
+  return {
+    ensure := ensureUsing execute
+    ensureBatch? := some (ensureBatchUsing execute)
+    observe := observe execute
+  }
 
 /-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
 public def openRegistration (executable : System.FilePath) (firstRequest lastRequest : UInt64) :

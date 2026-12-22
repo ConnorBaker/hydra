@@ -520,6 +520,73 @@ tag := "eks-worker-design"
 
 The AWS design still needs {ref "completion-checklist"}[hosted acceptance]. Keep one public origin behind an [Application Load Balancer](https://docs.aws.amazon.com/eks/latest/userguide/aws-load-balancer-controller.html) and dispatch privately to the selected worker.
 
+## Register and reconcile a PostgreSQL host group
+%%%
+tag := "postgres-host-group-operator"
+%%%
+
+`hydra-scheduler-postgres` manages systemd or fixed-host warm pools with three subcommands sharing one strict JSON schema (`GroupHostConfig`):
+
+* `inspect-managed-host-group CONFIG` — read-only inspection reporting every member's launch gate, route probe, directory state, and `blockingReasons`.
+* `reconcile-managed-host-group CONFIG --once` — single elected reconciliation pass closing idle drained gates, reopening gates for confirmed live workers, and advertising updated directory entries.
+* `register-managed-host-group CONFIG CLAIMANT INVOCATION [--no-advertise] [--once]` — explicit bootstrap and post-drain worker registration under `WarmPool.Postgres.Managed.Election`. Fails closed on stale or misrouted `expectedWorker` invocations, rejects `drainRequested: true`, refuses held or differently-admitted idle gates, reopens closed gates only after a live `RouteCheck.clientInstance` challenge, and advances `directoryRevision` when advertising the newly registered worker.
+
+Minimal configuration (omitted `drainRequested` defaults to `false`, `quietMs` to `1000` ms, `allowDrain` to `true`, and `allowReopen` to `true`; `timeoutMs` and `expectedWorker` are optional; decode errors report indexed `members[i]: <field>` paths):
+
+```
+{
+  "postgres": {
+    "serviceFile": "/etc/hydra/pg_service.conf",
+    "service": "hydra-managed"
+  },
+  "history": "<64-lowercase-hex-history-pin>",
+  "wireHistory": "<64-lowercase-hex-wire-history-pin>",
+  "scope": "<64-lowercase-hex-scope-pin>",
+  "pool": "warm-hosts",
+  "resourceLimits": [{ "name": "cpu", "maximum": 1 }],
+  "claimants": ["19"],
+  "members": [
+    {
+      "claimant": "19",
+      "host": "192.0.2.10",
+      "port": 50070,
+      "expectedWorker": "<worker-instance-id>"
+    }
+  ]
+}
+```
+
+:::table +header
+* * Field or diagnostic
+  * Meaning
+* * `routeReachable`
+  * Whether the `RouteCheck` gRPC probe reached the configured `host:port` within `timeoutMs`.
+* * `live`
+  * The confirmed `WorkerInstance` returned by `RouteCheck`, or `null` when unreachable or mismatched against `expectedWorker`.
+* * `admitted`
+  * The `WorkerInstance` currently bound to the claimant's launch gate, or `null` when closed.
+* * `held`
+  * Whether an unreleased assignment charge currently holds the slot (prevents closing or replacing the worker).
+* * `directoryMatches`
+  * Whether the executor directory contains a non-draining entry matching the configured route and admitted `WorkerInstance`.
+* * `readyForLaunch`
+  * True iff `blockingReasons` is empty (unheld, not draining, reachable, `expectedWorker` confirmed if set, admitted equals `live`, and directory matches).
+* * `blockingReasons`
+  * Exact list of `HostBlockingReason` entries (`slotHeld`, `drainRequested`, `routeUnreachable`, `gateClosed`, `reopenDisabled`, `instanceMismatch`, `directoryMissing`, `directoryDraining`, `directoryRouteMismatch`, `directoryInstanceMismatch`, `expectedWorkerUnconfirmed`, `telemetryUnavailable`, `resourceThresholdExceeded`).
+* * `waitClosed`
+  * Reconciliation action returned when a gate is closed or mismatched and cannot safely reopen (for example, unconfirmed `live` or `allowReopen = false`).
+* * `not_elected`
+  * Refusal emitted when another claimant/invocation holds the `WarmPool.Postgres.Managed.Election` lease; the non-elected caller performs no gate or directory writes.
+:::
+
+*Ownership and arbitration.* Exactly one active elected `(claimant, invocation)` owns gate transitions and directory updates for a `GroupHostConfig`. Competing reconcilers observe `not_elected` and make no mutations. Setting `expectedWorker` on a member restricts probing to that exact `WorkerInstance`: a different responding instance fails closed with `expectedWorkerUnconfirmed` rather than reopening the gate.
+
+*First boot (`directoryRevision` `0 -> 1`).* Provision the PostgreSQL pool and start the worker listener with its fresh `HYDRA_WORKER_INSTANCE`. Run `register-managed-host-group CONFIG CLAIMANT INVOCATION --once` (or `reconcile-managed-host-group` with `expectedWorker` set to that instance). The elected controller verifies `RouteCheck`, reopens the closed gate, and publishes the directory entry, advancing `directoryRevision` from `0` to `1`.
+
+*Drained diskless replacement (`directoryRevision` `1 -> 2`).* Set `drainRequested: true` on the member and run `reconcile-managed-host-group` until `held` is `false` and `admitted` is `null` (wait for any held work to settle; held slots block closing and replacement). Replace the diskless worker host, update `expectedWorker` (or omit it for `register-managed-host-group`), set `drainRequested: false`, and run `register-managed-host-group CONFIG CLAIMANT INVOCATION --once`. The controller challenges the replacement, reopens the gate, and updates the directory entry, advancing `directoryRevision` from `1` to `2`.
+
+*Grouped scheduler shutdown and I/O bounds.* `schedule-managed-warm-group` and `schedule-managed-warm-shared-group` run serial passes under `SIGINT`/`SIGTERM` signal waiters, exiting immediately during the inter-pass wait or as soon as an in-flight pass returns. With stock `psql`, SQL runs in-process over pooled `libpq` connections without spawning child `psql` processes (so neither process-only nor control-group `SIGTERM` leaves late child clients), with bounded connection establishment (`connect_timeout = 5` s), TCP keepalives (`keepalives_idle = 5` s, `keepalives_interval = 2` s, `keepalives_count = 3`), and `tcp_user_timeout = 15000` ms so blackholed or rebooting database peers fail within 15 seconds while healthy servers acknowledging packets remain unaffected. Worker `RouteCheck`/dispatch (`timeoutMs` default `5000` ms) and `RemotePlanner` (`timeoutMs` default `10000` ms, at most `60000` ms) calls are likewise deadline-bounded. Stopping or killing a scheduler rolls back any uncommitted PostgreSQL transaction, retains committed slot charges in the ledger, and is never treated as evidence of worker death.
+
 In the [AWS examples repository](https://github.com/ConnorBaker/hydra-examples), `nixos-ha` and `managed-ec2` run replicated PostgreSQL or RDS with fixed evaluator and builder hosts, while `eks-fleet` pairs RDS PostgreSQL, stateless replicated coordinators with HiGHS and mutual in-flight evaluator successors, the elected PostgreSQL scaler, and stock worker Pods. The {bpref "warm-pool-controller"}[standalone PostgreSQL scaler] serves a separate managed pool and {bpref "warm-pool-controller"}[refuses controlled intake]. Its fixture uses PostgreSQL and simulates Kubernetes.
 
 ## Which requests can a successor fence?

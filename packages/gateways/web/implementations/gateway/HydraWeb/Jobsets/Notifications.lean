@@ -142,21 +142,38 @@ private def scan (journal : JournalAccess) (subscribers : Array Subscription)
   while !(← IO.checkCanceled) do
     let page ← source.page after 32
     if page.isEmpty then return
+    let mut decisions : Array (UInt64 × Event × Payload) := #[]
+    let mut reachedEnd := false
     for (intent, key) in page do
-      if (← IO.checkCanceled) || key.request > through then return
+      if (← IO.checkCanceled) || key.request > through then
+        reachedEnd := true
+        break
       match ← (source.project scopes intent key).toBaseIO with
       | .error e => report s!"request {key.request}: {e}"
       | .ok none => pure ()
       | .ok (some decision) =>
         let (event, payload) := decision.toV1
-        for route in subscribers do
-          let row := Subscribers.occurrence event route.subscriber payload
-          match ← ((sender (outboxScope history route.subscriber)).record row).toBaseIO with
-          | .ok .recorded | .ok .replayed => pure ()
-          | .ok result => report s!"request {key.request} for {route.subscriber.name}: {repr result}"
-          | .error e => report s!"request {key.request} for {route.subscriber.name}: {e}"
-      if key.request == through then return
+        decisions := decisions.push (key.request, event, payload)
+      if key.request == through then
+        reachedEnd := true
+        break
       after := some key.request
+    if !decisions.isEmpty then
+      for route in subscribers do
+        let rows := decisions.map fun (_, event, payload) =>
+          Subscribers.occurrence event route.subscriber payload
+        match ← (StoreM.recordBatch (sender (outboxScope history route.subscriber)) rows).toBaseIO with
+        | .ok results =>
+          for h : i in [:min decisions.size results.size] do
+            have hres : i < results.size := Nat.lt_of_lt_of_le h.upper (Nat.min_le_right _ _)
+            have hdec : i < decisions.size := Nat.lt_of_lt_of_le h.upper (Nat.min_le_left _ _)
+            match results[i]'hres with
+            | Hydra.Semantics.TwoStageLedger.Keyed.WriteResult.recorded
+            | Hydra.Semantics.TwoStageLedger.Keyed.WriteResult.replayed => pure ()
+            | result => report s!"request {(decisions[i]'hdec).1} for {route.subscriber.name}: {repr result}"
+        | .error e =>
+          report s!"batch of {rows.size} decisions for {route.subscriber.name}: {e}"
+    if reachedEnd then return
 
 /-- Each pass opens this subscriber's pinned inbox before constructing
 the receiver that checks history, subscriber and destination. -/

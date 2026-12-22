@@ -4,10 +4,7 @@ name = "hydra-lib-sql-sqlite-ffi"
 [leanOptions]
 warningAsError = true
 
-[[require]]
-name = "hydra-lib-sql-sqlite"
-path = "../sqlite"
-
 [[lean_lib]]
 globs = [ "HydraSqlSQLiteFfi.+" ]
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
 name = "HydraSqlSQLiteFfi"

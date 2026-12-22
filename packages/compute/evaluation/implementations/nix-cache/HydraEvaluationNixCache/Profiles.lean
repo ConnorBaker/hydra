@@ -127,6 +127,7 @@ public def Service.start (service : Service) (request : Request)
   if (controlled.isSome || managed.isSome || mixed.isSome || prepare.isSome) && operation.isNone then
     return .error .invalidOperation
   let (nixEvalJobs, profileBinding) ← IO.ofExcept (profile.launchBinding service.executable)
+  let deterministic ← IO.ofExcept (deterministicReports profile.bindingDescriptor)
   if expectedBinding.any (· != profileBinding) then return .error .bindingMismatch
   if let some token := operation then
     unless expectedBinding.isSome && validOperation token do return .error .invalidOperation
@@ -151,10 +152,11 @@ public def Service.start (service : Service) (request : Request)
         let backend := match nixEvalJobs with
           | some executable => NixEvalJobs.backend executable arguments
           | none => Iets.backend service.executable arguments (controlled := controlled)
+        let encoder := if deterministic then IetsJournal.encodeDeterministicReport else IetsJournal.encodeReport
         Capture.run journal request.attempt binding { backend with run := fun emit => do
           if let some stage := prepare then
             try stage catch cause => return .error (.prelaunchRejected cause)
-          backend.run emit } IetsJournal.encodeReport IetsJournal.observeTerminal
+          backend.run emit } encoder IetsJournal.observeTerminal
     service.observeCapture request.attempt result
   service.active.atomically do
     let stillRunning ← (← get).filterM (fun active => return !(← IO.hasFinished active))

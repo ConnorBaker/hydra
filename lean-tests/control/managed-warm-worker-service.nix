@@ -81,6 +81,16 @@ let
         build)
           while [ "$#" -gt 1 ] && [ "$1" != --out-link ]; do shift; done
           test "$#" -gt 1 || exit 31
+          outlink="$2"
+          target=""
+          for last_arg in "$@"; do target="$last_arg"; done
+          case "$target" in
+            *.drv)
+              # Input-retention GC root on the bare derivation path (not a build invocation).
+              ${pkgs.coreutils}/bin/ln -sf "$target" "$outlink"
+              printf '%s -> %s\n' "$outlink" "$target" >> "$fixture/input-links"
+              exit 0 ;;
+          esac
           printf '%s\n' "$*" >> "$fixture/entered"
           # The native lease probe deliberately leaves this action running
           # through an interrupted transfer and several new CLI processes.
@@ -93,11 +103,11 @@ let
                 NIX_CONFIG='build-users-group =
                 plugin-files =
                 substituters =' ${pkgs.nix}/bin/nix-store --store "local?root=$fixture/source-store" \
-                  --add-root "$2" --indirect -r "$output" >/dev/null
+                  --add-root "$outlink" --indirect -r "$output" >/dev/null
               else
-                ${pkgs.coreutils}/bin/ln -s "$output" "$2"
+                ${pkgs.coreutils}/bin/ln -s "$output" "$outlink"
               fi
-              printf '%s\n' "$2" > "$fixture/output-link"
+              printf '%s\n' "$outlink" > "$fixture/output-link"
               printf '[{"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":"%s"}}]\n' "$output"
               exit
             fi
@@ -105,13 +115,26 @@ let
           done
           exit 32 ;;
         path-info)
+          target=""
+          for last_arg in "$@"; do target="$last_arg"; done
+          case "$target" in
+            *.drv)
+              drv_name="''${target##*/}"
+              printf '{"info":{"%s":{"version":2,"storeDir":"/nix/store","narHash":"sha256-selected-drv","narSize":42,"references":[]}}}\n' "$drv_name"
+              exit 0 ;;
+          esac
           test -f "$fixture/output-link" || exit 33
           if test -f "$fixture/selected"; then exec ${pkgs.coreutils}/bin/cat "$fixture/info"; fi
           printf '%s\n' '{"info":{"00000000000000000000000000000000-expected":{"version":2,"storeDir":"/nix/store","narHash":"sha256-warm-fixture","narSize":54,"references":[]}}}'
           exit ;;
         store)
-          test -f "$fixture/output-link" || exit 34
-          ${pkgs.coreutils}/bin/cat > /dev/null
+          body="$(${pkgs.coreutils}/bin/cat)"
+          if ! test -f "$fixture/output-link"; then
+            case "$body" in
+              *.drv) exit 0 ;;
+              *) exit 34 ;;
+            esac
+          fi
           exit ;;
       esac
     done
@@ -123,6 +146,21 @@ let
     if test -f "$HYDRA_WARM_WORKER_FIXTURE/selected"; then
       IFS= read -r output < "$HYDRA_WARM_WORKER_FIXTURE/selected"
     fi
+    case "$*" in
+      "--store local --query --roots -- "*.drv)
+        target=""
+        for last_arg in "$@"; do target="$last_arg"; done
+        if test -f "$HYDRA_WARM_WORKER_FIXTURE/input-links"; then
+          while IFS= read -r line; do
+            link="''${line%% -> *}"
+            dest="''${line#* -> }"
+            if test "$dest" = "$target" && test -L "$link" && test "$(${pkgs.coreutils}/bin/readlink "$link")" = "$target"; then
+              printf '%s -> %s\n' "$link" "$target"
+            fi
+          done < "$HYDRA_WARM_WORKER_FIXTURE/input-links"
+        fi
+        exit 0 ;;
+    esac
     test "$*" = "--store local --query --roots -- $output" || exit 36
     IFS= read -r output_link < "$HYDRA_WARM_WORKER_FIXTURE/output-link"
     test "$(${pkgs.coreutils}/bin/readlink "$output_link")" = "$output" || exit 37

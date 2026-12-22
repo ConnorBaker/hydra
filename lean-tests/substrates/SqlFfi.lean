@@ -1,5 +1,6 @@
 import HydraSqlSQLiteFfi.Connection
 import HydraSqlSQLiteFfi.Persistent
+import HydraSqlSQLiteFfi.Pool
 
 open Hydra.Sql.SQLiteFfi
 
@@ -156,4 +157,64 @@ def main : IO Unit := do
     requireFailure (Connection.open walDb (create := false) (readOnly := false) (requireDeleteMode := true))
       "expected writable open of WAL database without create and with requireDeleteMode to fail"
 
-    IO.println "SqlFfi: all persistent sqlite-ffi tests passed"
+  -- Atomic rename replacement must be detected by sameFile and transparently
+  -- reopen pooled clients for both writable and read-only callers.
+  withTempDb fun first => do
+    let second : System.FilePath := ⟨first.toString ++ ".replacement"⟩
+    try
+      Connection.withConnection first (create := true) fun c =>
+        c.exec "CREATE TABLE tag (v TEXT NOT NULL) STRICT; INSERT INTO tag VALUES ('first');"
+      Connection.withConnection second (create := true) fun c =>
+        c.exec "CREATE TABLE tag (v TEXT NOT NULL) STRICT; INSERT INTO tag VALUES ('second');"
+      PersistentClient.withClient { path := first, create := false } fun rwClient => do
+        PersistentClient.withClient { path := first, create := false, readOnly := true } fun roClient => do
+          require (← rwClient.sameFile) "expected rwClient.sameFile before rename"
+          require (← roClient.sameFile) "expected roClient.sameFile before rename"
+          let r1 ← Pool.pooledQueryLines first "SELECT v FROM tag;" (readOnly := false)
+          let r2 ← Pool.pooledQueryLines first "SELECT v FROM tag;" (readOnly := true)
+          require (r1 == "first" && r2 == "first") s!"unexpected values before rename: {r1}, {r2}"
+          IO.FS.rename second first
+          require (!(← rwClient.sameFile)) "expected rwClient.sameFile = false after atomic rename"
+          require (!(← roClient.sameFile)) "expected roClient.sameFile = false after atomic rename"
+          let rwAfter ← rwClient.queryLines "SELECT v FROM tag;"
+          let roAfter ← roClient.queryLines "SELECT v FROM tag;"
+          require (rwAfter == "second" && roAfter == "second")
+            s!"expected PersistentClient to reopen after rename, got {rwAfter}, {roAfter}"
+          let pRw ← Pool.pooledQueryLines first "SELECT v FROM tag;" (readOnly := false)
+          let pRo ← Pool.pooledQueryLines first "SELECT v FROM tag;" (readOnly := true)
+          require (pRw == "second" && pRo == "second")
+            s!"expected Pool.pooledQueryLines to reopen after rename, got {pRw}, {pRo}"
+          let _ ← Pool.pooledQueryLines first "INSERT INTO tag VALUES ('after-rename');" (readOnly := false)
+          let pCheck ← Pool.pooledQueryLines first "SELECT count(*) FROM tag;" (readOnly := true)
+          require (pCheck == "2") s!"expected write after rename to succeed, got count={pCheck}"
+    finally
+      Pool.closeAll
+      for suffix in ["", "-journal", "-wal", "-shm"] do
+        let f : System.FilePath := ⟨second.toString ++ suffix⟩
+        if ← f.pathExists then
+          try IO.FS.removeFile f catch _ => pure ()
+
+  -- In-place binary overwrite (same st_dev/st_ino and colliding file_change_counter)
+  -- must never return stale cached B-tree pages or SQLITE_CORRUPT.
+  withTempDb fun db => do
+    try
+      Connection.withConnection db (create := true) fun c =>
+        c.exec "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL); INSERT INTO t VALUES (1, 'orig'), (2, 'orig2'); CREATE INDEX idx_v ON t(v);"
+      let snap ← IO.FS.readBinFile db
+      for i in [:10] do
+        let label := s!"mut{i}"
+        Connection.withConnection db (create := false) fun c =>
+          c.exec s!"UPDATE t SET v = '{label}' WHERE id = 1;"
+        let ro ← Pool.pooledQueryLines db "SELECT v FROM t WHERE id = 1;" (readOnly := true)
+        let rw ← Pool.pooledQueryLines db "SELECT v FROM t WHERE id = 1;" (readOnly := false)
+        require (ro == label && rw == label)
+          s!"expected fresh value {label} after mutation {i}, got ro={ro}, rw={rw}"
+        IO.FS.writeBinFile db snap
+        let roRestored ← Pool.pooledQueryLines db "SELECT v FROM t WHERE id = 1;" (readOnly := true)
+        let rwRestored ← Pool.pooledQueryLines db "SELECT v FROM t WHERE id = 1;" (readOnly := false)
+        require (roRestored == "orig" && rwRestored == "orig")
+          s!"expected restored 'orig' after in-place overwrite {i}, got ro={roRestored}, rw={rwRestored}"
+    finally
+      Pool.closeAll
+
+  IO.println "SqlFfi: all persistent sqlite-ffi tests passed"

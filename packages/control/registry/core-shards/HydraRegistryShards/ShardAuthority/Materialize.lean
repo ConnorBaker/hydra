@@ -154,9 +154,20 @@ private def register (realizations : RegistrationRegistry) (parentAttempt : Atte
   match intents with
   | .error message => return ⟨canonical, .error message⟩
   | .ok intents =>
-    let registrations ← intents.mapM fun intent => do
-      return (intent, ← (realizations.ensure intent).toBaseIO)
-    return ⟨canonical, .ok registrations⟩
+    if intents.isEmpty then
+      return ⟨canonical, .ok #[]⟩
+    match ← (realizations.ensureBatch intents).toBaseIO with
+    | .ok results =>
+      if results.size == intents.size then
+        return ⟨canonical, .ok (intents.zip (results.map .ok))⟩
+      else
+        let registrations ← intents.mapM fun intent => do
+          return (intent, ← (realizations.ensure intent).toBaseIO)
+        return ⟨canonical, .ok registrations⟩
+    | .error _ =>
+      let registrations ← intents.mapM fun intent => do
+        return (intent, ← (realizations.ensure intent).toBaseIO)
+      return ⟨canonical, .ok registrations⟩
 
 /-- Rejected or invalid live input. Durable materialization is recoverable
 after I/O failures raised while accepting or reconciling a report. -/

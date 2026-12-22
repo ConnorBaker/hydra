@@ -37,6 +37,14 @@ public instance : FromJson Config where
 private def Config.client (c : Config) (psql : System.FilePath) : IO IO.Process.SpawnArgs :=
   (⟨c.service, c.serviceFile⟩ : Sql.Postgres.ServiceTarget).connection psql |>.client
 
+private def Config.executor (c : Config) (psql : System.FilePath) : IO Execute := do
+  let service := (⟨c.service, c.serviceFile⟩ : Sql.Postgres.ServiceTarget).connection psql
+  service.validate
+  if ← Sql.Postgres.useFfiClient psql then
+    return Sql.Postgres.pooledTransaction c.serviceFile c.service (repeatableReadOnReadOnly := true)
+  else
+    return execute (← service.client)
+
 private def Config.target (c : Config) :=
   bytea (toJson (c.service, c.serviceFile.toString)).compress.toUTF8
 
@@ -47,7 +55,7 @@ journal, cannot acquire a new identity through this operation. -/
 public def provision (psql : System.FilePath) (config : Config) (cap : Option Nat := none) :
     IO JournalAuthority.Id := do
   unless config.epoch == 0 do throw (IO.userError "provision the initial evaluator epoch at zero")
-  let client ← config.client psql
+  let tx ← config.executor psql
   let id ← JournalAuthority.fresh
   let budget := match cap with
     | none => ""
@@ -56,7 +64,7 @@ public def provision (psql : System.FilePath) (config : Config) (cap : Option Na
         CHECK (octet_length(source)::bigint + coalesce(octet_length(outcome), 0) <= {n});
       ALTER TABLE hydra_evaluation_journal.reports ADD CONSTRAINT report_budget
         CHECK (octet_length(report) <= {n});"
-  let reply ← execute client s!"DO $install$ BEGIN
+  let reply ← tx s!"DO $install$ BEGIN
       PERFORM pg_advisory_xact_lock(hashtext('hydra_evaluation_journal.schema'));
       IF to_regnamespace('hydra_evaluation_journal') IS NOT NULL THEN RAISE EXCEPTION 'existing PostgreSQL evaluator history'; END IF;
     END $install$;
@@ -79,7 +87,8 @@ public def advance (psql : System.FilePath) (config : Config) (id : JournalAutho
     (cap : Option Nat) : IO UInt64 := do
   unless config.epoch.toNat + 1 < UInt64.size do throw (IO.userError "exhausted evaluator writer epoch")
   let next := config.epoch + 1
-  let reply ← execute (← config.client psql) s!"UPDATE hydra_evaluation_journal.authority SET epoch = {next}
+  let tx ← config.executor psql
+  let reply ← tx s!"UPDATE hydra_evaluation_journal.authority SET epoch = {next}
       WHERE {matchesHistory config id cap} RETURNING epoch" false
   unless reply == toString next do throw (IO.userError "unconfirmed evaluator epoch change")
   return next
@@ -87,10 +96,10 @@ public def advance (psql : System.FilePath) (config : Config) (id : JournalAutho
 -- READ COMMITTED rechecks a blocked share lock after a concurrent epoch
 -- update. Other peers can mutate different attempts concurrently. Reads
 -- observe both the pin and every result row at one repeatable snapshot.
-private def guarded (client : IO.Process.SpawnArgs) (config : Config)
+private def guarded (tx : Execute) (config : Config)
     (id : JournalAuthority.Id) (cap : Option Nat) : Execute := fun sql ro =>
   let lock := if ro then "" else "FOR SHARE"
-  execute client s!"DO $verify$ BEGIN
+  tx s!"DO $verify$ BEGIN
       PERFORM FROM hydra_evaluation_journal.authority WHERE {matchesHistory config id cap} {lock};
       IF NOT FOUND OR to_regclass('hydra_evaluation_journal.attempts') IS NULL
           OR to_regclass('hydra_evaluation_journal.reports') IS NULL THEN
@@ -141,7 +150,7 @@ policy. Provisioning and epoch changes require separate operations. -/
 public def openProtected (psql : System.FilePath) (config : Config) (id : JournalAuthority.Id)
     (serverBytes : Nat) (cap : Option Nat) : IO (Protected id) := do
   if cap.any (· > serverBytes) then throw (IO.userError "evaluation admission exceeds server reconstruction budget")
-  let h : Protected id := ⟨guarded (← config.client psql) config id cap⟩
+  let h : Protected id := ⟨guarded (← config.executor psql) config id cap⟩
   h.verify
   return h
 

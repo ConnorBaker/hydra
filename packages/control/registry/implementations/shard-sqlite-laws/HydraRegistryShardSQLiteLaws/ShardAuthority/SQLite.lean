@@ -139,25 +139,76 @@ private theorem selected {s t : World} {item : Materialized}
     (required : selection ∈ select canonical.name job) (done : register registry attempt select canonical s = .ok item t) :
     item.canonical = canonical ∧ ∃ registrations reply u v, item.registrations = .ok registrations ∧
       (citation attempt canonical selection, reply) ∈ registrations ∧
-      (registry.ensure (citation attempt canonical selection)).toBaseIO u = ⟨reply, v⟩ := by
+      ((∃ (results : Array Realization.Registration.Result), ∃ r,
+          reply = .ok r ∧
+          (registry.ensureBatch ((select canonical.name job).map (citation attempt canonical))).toBaseIO u =
+            ⟨.ok results, v⟩ ∧
+          results.size = ((select canonical.name job).map (citation attempt canonical)).size ∧
+          registrations = ((select canonical.name job).map (citation attempt canonical)).zip (results.map .ok)) ∨
+        (registry.ensure (citation attempt canonical selection)).toBaseIO u = ⟨reply, v⟩) := by
   have make : intentFor attempt canonical = fun value => (pure (citation attempt canonical value) : Except String SelectedIntent) := by funext value; simp [intentFor, parent, citation]
   unfold register at done; simp only [decoded, make, Array.mapM_pure] at done
   rw [show (do let job ← Except.ok job; pure ((select canonical.name job).map (citation attempt canonical)) : Except String _) = .ok _ from rfl] at done; dsimp only at done
-  generalize hm : (Array.mapM (fun intent => do return (intent, ← (registry.ensure intent).toBaseIO)) ((select canonical.name job).map (citation attempt canonical)) : IO _) = act at done
-  have hmap : ∃ xs, act s = .ok xs t ∧ item = ⟨canonical, .ok xs⟩ := by apply Triple.of_ok done; vcgen; subst_vars; exact ⟨_, ‹_›, rfl⟩
-  obtain ⟨xs, mapped, rfl⟩ := hmap; rw [← hm] at mapped
-  obtain ⟨⟨_, reply⟩, found, u, w, called⟩ := visited (Array.mem_map.mpr ⟨selection, required, rfl⟩) mapped
-  apply Triple.of_ok called; vcgen <;> cases ‹(_, _) = (_, reply)› <;> exact ⟨_, _, u, _, rfl, found, by first | exact EIO.toBaseIO_eq_ok.mpr ‹_› | exact EIO.toBaseIO_eq_error.mpr ‹_›⟩
+  set intents := (select canonical.name job).map (citation attempt canonical) with hintents
+  have hmem : citation attempt canonical selection ∈ intents :=
+    Array.mem_map.mpr ⟨selection, required, rfl⟩
+  have hne : intents.isEmpty = false :=
+    Bool.eq_false_iff.mpr fun hemp => by rw [Array.isEmpty_iff] at hemp; simp [hemp] at hmem
+  rw [hne] at done
+  simp only [Bool.false_eq_true, ↓reduceIte] at done
+  obtain ⟨batchRes, w, hbatch, hrest⟩ := EIO.bind_ok done
+  cases batchRes with
+  | error _ =>
+    generalize hm : (Array.mapM (fun intent => do return (intent, ← (registry.ensure intent).toBaseIO)) intents : IO _) = act at hrest
+    have hmap : ∃ xs, act w = .ok xs t ∧ item = ⟨canonical, .ok xs⟩ := by
+      apply Triple.of_ok hrest; vcgen; subst_vars; exact ⟨_, ‹_›, rfl⟩
+    obtain ⟨xs, mapped, rfl⟩ := hmap; rw [← hm] at mapped
+    obtain ⟨⟨_, reply⟩, found, u, v, called⟩ := visited hmem mapped
+    apply Triple.of_ok called; vcgen <;> cases ‹(_, _) = (_, reply)› <;>
+      exact ⟨_, _, u, _, rfl, found, Or.inr (by first | exact EIO.toBaseIO_eq_ok.mpr ‹_› | exact EIO.toBaseIO_eq_error.mpr ‹_›)⟩
+  | ok results =>
+    by_cases hsz : results.size = intents.size
+    · have hbeq : (results.size == intents.size) = true := beq_iff_eq.mpr hsz
+      simp only [hbeq, ↓reduceIte] at hrest
+      obtain ⟨rfl, rfl⟩ := EIO.pure_ok hrest
+      have hidx : ∃ i, ∃ (hi : i < intents.size), intents[i] = citation attempt canonical selection := by
+        obtain ⟨i, hi, heq⟩ := Array.mem_iff_getElem.mp hmem
+        exact ⟨i, hi, heq⟩
+      obtain ⟨i, hi, hget⟩ := hidx
+      have hr : i < results.size := hsz ▸ hi
+      refine ⟨rfl, intents.zip (results.map (Except.ok (ε := IO.Error))), .ok results[i], s, w, rfl, ?_,
+        Or.inl ⟨results, results[i], rfl, EIO.lift_BaseIO_ok hbatch, hsz, rfl⟩⟩
+      rw [Array.mem_iff_getElem]
+      have hzipSz : (intents.zip (results.map (Except.ok (ε := IO.Error)))).size = intents.size := by
+        simp [Array.size_zip, hsz]
+      refine ⟨i, hzipSz.symm ▸ hi, ?_⟩
+      simp [Array.getElem_zip, hget]
+    · have hbeq : (results.size == intents.size) = false := beq_false_of_ne hsz
+      simp only [hbeq, Bool.false_eq_true, ↓reduceIte] at hrest
+      generalize hm : (Array.mapM (fun intent => do return (intent, ← (registry.ensure intent).toBaseIO)) intents : IO _) = act at hrest
+      have hmap : ∃ xs, act w = .ok xs t ∧ item = ⟨canonical, .ok xs⟩ := by
+        apply Triple.of_ok hrest; vcgen; subst_vars; exact ⟨_, ‹_›, rfl⟩
+      obtain ⟨xs, mapped, rfl⟩ := hmap; rw [← hm] at mapped
+      obtain ⟨⟨_, reply⟩, found, u, v, called⟩ := visited hmem mapped
+      apply Triple.of_ok called; vcgen <;> cases ‹(_, _) = (_, reply)› <;>
+        exact ⟨_, _, u, _, rfl, found, Or.inr (by first | exact EIO.toBaseIO_eq_ok.mpr ‹_› | exact EIO.toBaseIO_eq_error.mpr ‹_›)⟩
 
 /-- Reconciliation includes the result of the actual registration call
-for this report and selection. Even a successful outer IO action can
-return an uncertain or conflicting individual registration. -/
+(either via `ensureBatch` or fallback `ensure`) for this report and selection.
+Even a successful outer IO action can return an uncertain or conflicting
+individual registration. -/
 @[expose] public def Attempted (registry : RegistrationRegistry) (attempt : Journal.Attempt)
     (canonical : Ledger.Report) (selection : String) (items : Array Materialized) : Prop :=
   ∃ item ∈ items, item.canonical = canonical ∧ ∃ registrations reply u v,
     item.registrations = .ok registrations ∧
     (citation attempt canonical selection, reply) ∈ registrations ∧
-    (registry.ensure (citation attempt canonical selection)).toBaseIO u = ⟨reply, v⟩
+    ((∃ (intents : Array SelectedIntent), ∃ (results : Array Realization.Registration.Result), ∃ r,
+        reply = .ok r ∧
+        citation attempt canonical selection ∈ intents ∧
+        (registry.ensureBatch intents).toBaseIO u = ⟨.ok results, v⟩ ∧
+        results.size = intents.size ∧
+        registrations = intents.zip (results.map .ok)) ∨
+      (registry.ensure (citation attempt canonical selection)).toBaseIO u = ⟨reply, v⟩)
 
 variable {authority : Ledger.Registry} {items : Array Materialized} {s t u : World}
 
@@ -172,7 +223,12 @@ public theorem reconcile_selected {rows : Array Ledger.Report}
   have hmap : go rows u = .ok items t := by
     apply Triple.of_ok done; vcgen <;> [ (cases read.symm.trans (by assumption : authority.reports _ _ = _); simp_all); cases ‹_ = some _› ]
   rw [← hg] at hmap; obtain ⟨item, found, _, _, call⟩ := visited included hmap
-  exact ⟨item, found, selected parent decoded required call⟩
+  obtain ⟨hcan, regs, reply, u', v', hregs, hmem, hcall⟩ := selected parent decoded required call
+  refine ⟨item, found, hcan, regs, reply, u', v', hregs, hmem, ?_⟩
+  rcases hcall with ⟨results, r, hrep, hbatch, hsz, hzip⟩ | hsingle
+  · exact Or.inl ⟨(select canonical.name job).map (citation attempt canonical), results, r, hrep,
+      Array.mem_map.mpr ⟨selection, required, rfl⟩, hbatch, hsz, hzip⟩
+  · exact Or.inr hsingle
 
 /-- A static shard may have changed owners between protected checkpoints.
 The first publication was authorized at its own cut. Reconciliation

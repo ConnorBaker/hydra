@@ -7,11 +7,26 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+
+#ifdef __APPLE__
+#define HYDRA_STAT_MTIME_SEC(st) ((int64_t)(st).st_mtimespec.tv_sec)
+#define HYDRA_STAT_MTIME_NSEC(st) ((int64_t)(st).st_mtimespec.tv_nsec)
+#else
+#define HYDRA_STAT_MTIME_SEC(st) ((int64_t)(st).st_mtim.tv_sec)
+#define HYDRA_STAT_MTIME_NSEC(st) ((int64_t)(st).st_mtim.tv_nsec)
+#endif
 
 typedef struct {
   pthread_mutex_t mu;
   sqlite3 *db;
   int closed;
+  int has_open_stat;
+  dev_t open_dev;
+  ino_t open_ino;
+  int64_t open_mtime_sec;
+  int64_t open_mtime_nsec;
+  int64_t open_size;
 } hydra_sqlite_conn;
 
 static pthread_once_t g_sqlite_class_once = PTHREAD_ONCE_INIT;
@@ -264,8 +279,176 @@ static int run_sql_impl(sqlite3 *db, const char *sql, b_lean_obj_arg params_obj,
   return 1;
 }
 
+/* Self-contained Keccak-f[1600] SHA-3 implementation (FIPS 202, 0x06 suffix)
+ * matching SQLite CLI's built-in sha3(X, SIZE) extension for 224/256/384/512 bits. */
+static uint64_t rotl64(uint64_t x, unsigned n) {
+  return (n == 0) ? x : ((x << n) | (x >> (64 - n)));
+}
+
+static void keccak_f1600(uint64_t st[25]) {
+  static const uint64_t rc[24] = {
+    0x0000000000000001ULL, 0x0000000000008082ULL, 0x800000000000808aULL, 0x8000000080008000ULL,
+    0x000000000000808bULL, 0x0000000080000001ULL, 0x8000000080008081ULL, 0x8000000000008009ULL,
+    0x000000000000008aULL, 0x0000000000000088ULL, 0x0000000080008009ULL, 0x000000008000000aULL,
+    0x000000008000808bULL, 0x800000000000008bULL, 0x8000000000008089ULL, 0x8000000000008003ULL,
+    0x8000000000008002ULL, 0x8000000000000080ULL, 0x000000000000800aULL, 0x800000008000000aULL,
+    0x8000000080008081ULL, 0x8000000000008080ULL, 0x0000000080000001ULL, 0x8000000080008008ULL
+  };
+  static const unsigned rotc[24] = {
+    1, 3, 6, 10, 15, 21, 28, 36, 45, 55, 2, 14, 27, 41, 56, 8, 25, 43, 62, 18, 39, 61, 20, 44
+  };
+  static const unsigned piln[24] = {
+    10, 7, 11, 17, 18, 3, 5, 16, 8, 21, 24, 4, 15, 23, 19, 13, 12, 2, 20, 14, 22, 9, 6, 1
+  };
+  for (int round = 0; round < 24; ++round) {
+    uint64_t bc[5], t;
+    for (int i = 0; i < 5; ++i)
+      bc[i] = st[i] ^ st[i + 5] ^ st[i + 10] ^ st[i + 15] ^ st[i + 20];
+    for (int i = 0; i < 5; ++i) {
+      t = bc[(i + 4) % 5] ^ rotl64(bc[(i + 1) % 5], 1);
+      for (int j = 0; j < 25; j += 5) st[j + i] ^= t;
+    }
+    t = st[1];
+    for (int i = 0; i < 24; ++i) {
+      unsigned j = piln[i];
+      bc[0] = st[j];
+      st[j] = rotl64(t, rotc[i]);
+      t = bc[0];
+    }
+    for (int j = 0; j < 25; j += 5) {
+      for (int i = 0; i < 5; ++i) bc[i] = st[j + i];
+      for (int i = 0; i < 5; ++i) st[j + i] ^= (~bc[(i + 1) % 5]) & bc[(i + 2) % 5];
+    }
+    st[0] ^= rc[round];
+  }
+}
+
+static void sha3_compute(const uint8_t *data, size_t len, unsigned bits, uint8_t *out) {
+  unsigned out_len = bits / 8;
+  unsigned rate = 200 - 2 * out_len;
+  uint64_t st[25];
+  uint8_t block[200];
+  memset(st, 0, sizeof(st));
+  size_t pos = 0;
+  while (len - pos >= rate) {
+    for (unsigned i = 0; i < rate / 8; ++i) {
+      uint64_t lane = 0;
+      for (unsigned b = 0; b < 8; ++b) lane |= ((uint64_t)data[pos + i * 8 + b]) << (b * 8);
+      st[i] ^= lane;
+    }
+    keccak_f1600(st);
+    pos += rate;
+  }
+  memset(block, 0, rate);
+  size_t rem = len - pos;
+  if (rem > 0) memcpy(block, data + pos, rem);
+  block[rem] ^= 0x06;
+  block[rate - 1] ^= 0x80;
+  for (unsigned i = 0; i < rate / 8; ++i) {
+    uint64_t lane = 0;
+    for (unsigned b = 0; b < 8; ++b) lane |= ((uint64_t)block[i * 8 + b]) << (b * 8);
+    st[i] ^= lane;
+  }
+  keccak_f1600(st);
+  for (unsigned i = 0; i < out_len; ++i) {
+    out[i] = (uint8_t)((st[i / 8] >> ((i % 8) * 8)) & 0xFFU);
+  }
+}
+
+static void hydra_sha3_func(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+  unsigned bits = 256;
+  if (argc == 2) {
+    if (sqlite3_value_type(argv[1]) == SQLITE_NULL) {
+      sqlite3_result_null(ctx);
+      return;
+    }
+    int64_t req = sqlite3_value_int64(argv[1]);
+    if (req != 224 && req != 256 && req != 384 && req != 512) {
+      sqlite3_result_error(ctx, "invalid sha3 size", -1);
+      return;
+    }
+    bits = (unsigned)req;
+  }
+  if (sqlite3_value_type(argv[0]) == SQLITE_NULL) {
+    sqlite3_result_null(ctx);
+    return;
+  }
+  int nbytes = sqlite3_value_bytes(argv[0]);
+  const uint8_t *data = (const uint8_t *)sqlite3_value_blob(argv[0]);
+  if (!data && nbytes > 0) {
+    sqlite3_result_error_nomem(ctx);
+    return;
+  }
+  uint8_t digest[64];
+  sha3_compute(data ? data : (const uint8_t *)"", (size_t)nbytes, bits, digest);
+  sqlite3_result_blob(ctx, digest, (int)(bits / 8), SQLITE_TRANSIENT);
+}
+
+static void clear_temp_objects(sqlite3 *db) {
+  if (!db || !sqlite3_get_autocommit(db)) return;
+  for (;;) {
+    sqlite3_stmt *q = NULL;
+    if (sqlite3_prepare_v2(
+          db,
+          "SELECT type, name FROM temp.sqlite_schema "
+          "WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%';",
+          -1, &q, NULL) != SQLITE_OK) {
+      if (q) sqlite3_finalize(q);
+      return;
+    }
+    int rc = sqlite3_step(q);
+    if (rc != SQLITE_ROW) {
+      sqlite3_finalize(q);
+      return;
+    }
+    const char *type = (const char *)sqlite3_column_text(q, 0);
+    const char *name = (const char *)sqlite3_column_text(q, 1);
+    str_buf drop = { NULL, 0, 0 };
+    int is_view = (type && strcmp(type, "view") == 0);
+    const char *prefix = is_view ? "DROP VIEW IF EXISTS temp.\"" : "DROP TABLE IF EXISTS temp.\"";
+    int ok = name != NULL && buf_append(&drop, prefix, strlen(prefix));
+    if (ok) {
+      for (const char *p = name; *p; ++p) {
+        if (*p == '"') {
+          ok = buf_append(&drop, "\"\"", 2);
+        } else {
+          ok = buf_append(&drop, p, 1);
+        }
+        if (!ok) break;
+      }
+    }
+    if (ok) ok = buf_append(&drop, "\";", 2);
+    sqlite3_finalize(q);
+    if (!ok) {
+      free(drop.data);
+      return;
+    }
+    char *errmsg = NULL;
+    int drc = sqlite3_exec(db, drop.data, NULL, NULL, &errmsg);
+    sqlite3_free(errmsg);
+    free(drop.data);
+    if (drc != SQLITE_OK) return;
+  }
+}
+
 static int run_simple_query(sqlite3 *db, const char *sql, str_buf *out, char **err_out) {
   return run_sql_impl(db, sql, NULL, 1, out, err_out);
+}
+
+static void refresh_sqlite_stat_locked(hydra_sqlite_conn *c) {
+  if (!c || !c->db) return;
+  const char *db_path = sqlite3_db_filename(c->db, "main");
+  if (db_path && db_path[0] != '\0') {
+    struct stat st;
+    if (stat(db_path, &st) == 0) {
+      c->has_open_stat = 1;
+      c->open_dev = st.st_dev;
+      c->open_ino = st.st_ino;
+      c->open_mtime_sec = HYDRA_STAT_MTIME_SEC(st);
+      c->open_mtime_nsec = HYDRA_STAT_MTIME_NSEC(st);
+      c->open_size = (int64_t)st.st_size;
+    }
+  }
 }
 
 lean_obj_res hydra_sqlite_open(b_lean_obj_arg path_obj, uint8_t create, uint8_t read_only,
@@ -294,6 +477,14 @@ lean_obj_res hydra_sqlite_open(b_lean_obj_arg path_obj, uint8_t create, uint8_t 
   }
 
   sqlite3_extended_result_codes(db, 1);
+  if (sqlite3_create_function_v2(db, "sha3", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL,
+                                 hydra_sha3_func, NULL, NULL, NULL) != SQLITE_OK ||
+      sqlite3_create_function_v2(db, "sha3", 2, SQLITE_UTF8 | SQLITE_DETERMINISTIC, NULL,
+                                 hydra_sha3_func, NULL, NULL, NULL) != SQLITE_OK) {
+    lean_obj_res err = mk_sqlite_error("SQLite sha3 registration failed", db);
+    sqlite3_close_v2(db);
+    return err;
+  }
   if (busy_ms > 0) {
     int clamped = busy_ms > (uint32_t)INT_MAX ? INT_MAX : (int)busy_ms;
     sqlite3_busy_timeout(db, clamped);
@@ -343,6 +534,7 @@ lean_obj_res hydra_sqlite_open(b_lean_obj_arg path_obj, uint8_t create, uint8_t 
     }
   }
   free(out.data);
+  sqlite3_db_release_memory(db);
 
   hydra_sqlite_conn *c = (hydra_sqlite_conn *)calloc(1, sizeof(hydra_sqlite_conn));
   if (!c) {
@@ -356,6 +548,8 @@ lean_obj_res hydra_sqlite_open(b_lean_obj_arg path_obj, uint8_t create, uint8_t 
   }
   c->db = db;
   c->closed = 0;
+  c->has_open_stat = 0;
+  refresh_sqlite_stat_locked(c);
   return lean_io_result_mk_ok(lean_alloc_external(sqlite_conn_class(), c));
 }
 
@@ -386,6 +580,11 @@ static lean_obj_res run_conn_sql(b_lean_obj_arg conn_obj, b_lean_obj_arg sql_obj
   str_buf out = { NULL, 0, 0 };
   char *err_msg = NULL;
   int ok = run_sql_impl(c->db, lean_string_cstr(sql_obj), params_obj, collect_rows, &out, &err_msg);
+  if (sqlite3_get_autocommit(c->db)) {
+    clear_temp_objects(c->db);
+    sqlite3_db_release_memory(c->db);
+    refresh_sqlite_stat_locked(c);
+  }
   pthread_mutex_unlock(&c->mu);
   if (!ok) {
     lean_obj_res err = mk_user_error(err_msg);
@@ -444,4 +643,51 @@ lean_obj_res hydra_sqlite_is_open(b_lean_obj_arg conn_obj, lean_obj_arg w) {
   int open = (!c->closed && c->db != NULL);
   pthread_mutex_unlock(&c->mu);
   return lean_io_result_mk_ok(lean_box((uint8_t)(open ? 1 : 0)));
+}
+
+lean_obj_res hydra_sqlite_reset_temp(b_lean_obj_arg conn_obj, lean_obj_arg w) {
+  (void)w;
+  hydra_sqlite_conn *c = (hydra_sqlite_conn *)lean_get_external_data(conn_obj);
+  pthread_mutex_lock(&c->mu);
+  if (!c->closed && c->db != NULL && sqlite3_get_autocommit(c->db)) {
+    clear_temp_objects(c->db);
+    sqlite3_db_release_memory(c->db);
+    refresh_sqlite_stat_locked(c);
+  }
+  pthread_mutex_unlock(&c->mu);
+  return lean_io_result_mk_ok(lean_box(0));
+}
+
+lean_obj_res hydra_sqlite_same_file(b_lean_obj_arg conn_obj, b_lean_obj_arg path_obj, lean_obj_arg w) {
+  (void)w;
+  if (cstr_has_embedded_nul(path_obj)) {
+    return lean_io_result_mk_ok(lean_box(0));
+  }
+  hydra_sqlite_conn *c = (hydra_sqlite_conn *)lean_get_external_data(conn_obj);
+  pthread_mutex_lock(&c->mu);
+  int same = 0;
+  if (!c->closed && c->db != NULL) {
+    const char *db_path = sqlite3_db_filename(c->db, "main");
+    const char *req_path = lean_string_cstr(path_obj);
+    if (strcmp(req_path, ":memory:") == 0 || strncmp(req_path, "file::memory:", 13) == 0) {
+      same = (db_path != NULL && db_path[0] == '\0');
+    } else {
+      int moved = 0;
+      int frc = sqlite3_file_control(c->db, "main", SQLITE_FCNTL_HAS_MOVED, &moved);
+      if (frc == SQLITE_OK && moved != 0) {
+        same = 0;
+      } else if (c->has_open_stat && db_path && db_path[0] != '\0') {
+        struct stat s_req;
+        if (stat(req_path, &s_req) == 0) {
+          same = (c->open_dev == s_req.st_dev &&
+                  c->open_ino == s_req.st_ino &&
+                  c->open_mtime_sec == HYDRA_STAT_MTIME_SEC(s_req) &&
+                  c->open_mtime_nsec == HYDRA_STAT_MTIME_NSEC(s_req) &&
+                  c->open_size == (int64_t)s_req.st_size);
+        }
+      }
+    }
+  }
+  pthread_mutex_unlock(&c->mu);
+  return lean_io_result_mk_ok(lean_box((uint8_t)(same ? 1 : 0)));
 }

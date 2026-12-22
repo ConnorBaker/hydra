@@ -146,13 +146,53 @@ private def aggregate (lanes : Array Lane) : IO Operations := do
   return { mode := .scheduled, machines, jobsets := summaries, topology }
 
 open Hydra.Protocol.JobsetGateway in
+private def describeCommand : Command → String
+  | .list => "list"
+  | .operations => "operations"
+  | .steps => "steps"
+  | .catalog _ => "catalog"
+  | .log key => s!"log project={key.project} jobset={key.name} epoch={key.epoch} id={key.id}"
+  | .read p n => s!"read project={p} jobset={n}"
+  | .history p n => s!"history project={p} jobset={n}"
+  | .historyPage p n _ limit => s!"historyPage project={p} jobset={n} limit={limit}"
+  | .jobPage p n _ _ limit => s!"jobPage project={p} jobset={n} limit={limit}"
+  | .run p n epoch id => s!"run project={p} jobset={n} epoch={epoch} id={id}"
+  | .trigger p n force token => s!"trigger project={p} jobset={n} force={force} hasTriggerId={token.isSome}"
+  | .restart p n _ r => s!"restart project={p} jobset={n} parentEpoch={r.epoch} parentId={r.runId}"
+
+open Hydra.Protocol.JobsetGateway in
+private def describeCheckFailure : (cmd : Command) → ServiceReply cmd → String
+  | .run p n epoch id, some d =>
+    if d.project != p then "project_mismatch"
+    else if d.name != n then "jobset_mismatch"
+    else if d.epoch != epoch then "epoch_mismatch"
+    else if d.run.id != id then "run_id_mismatch"
+    else if epoch.trimAscii.isEmpty then "blank_epoch"
+    else if !d.validParent then "invalid_parent"
+    else "correlation_mismatch"
+  | .read p n, some d =>
+    if d.project != p then "project_mismatch"
+    else if d.name != n then "jobset_mismatch"
+    else "correlation_mismatch"
+  | .history p n, some h =>
+    if h.project != p then "project_mismatch"
+    else if h.name != n then "jobset_mismatch"
+    else "correlation_mismatch"
+  | .trigger .., _ => "missing_trigger_identity"
+  | .restart .., _ => "invalid_restart_reply"
+  | _, _ => "correlation_mismatch"
+
+open Hydra.Protocol.JobsetGateway in
 private def call (portfolio : Portfolio) (p n : String) (cmd : Command) (unknown : ServiceReply cmd) :
     IO (ServiceReply cmd) := do
   let some lane := resolve portfolio.lanes p n | return unknown
   let service ← lane.acquire
-  let answer ← invoke service cmd
+  let answer ← try
+    invoke service cmd
+  catch cause =>
+    throw (IO.userError s!"[{describeCommand cmd}] kind=service_exception: {cause}")
   let .observed _ := checkReply (detailCapabilities service) cmd answer
-    | throw (IO.userError "invalid scheduled jobset reply")
+    | throw (IO.userError s!"[{describeCommand cmd}] kind=correlation_rejected reason={describeCheckFailure cmd answer}")
   return answer
 
 /-- Combine scheduled jobsets. A scoped request invokes only the selected

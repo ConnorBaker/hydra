@@ -166,8 +166,17 @@ for my $path ('/machines', $runner) {
         like(page('/machines')->decoded_content,
             qr{&lt;daemon&gt;.*Recent at 1000.*0 milli-threads.*0 bytes.*Stale at 1000.*Measurement unavailable}s,
             'independent readings preserve zero, staleness and missing data');
-        is_deeply(decode_json(page('/machines', 'application/json')->content)->{realizationLoads},
+        my $machines_json = decode_json(page('/machines', 'application/json')->content);
+        is_deeply($machines_json->{realizationLoads},
             $loads, 'only public population readings reach the browser');
+        is_deeply($machines_json->{routeBlockingSummaries}, [
+            {claimant => '18446744073709551615', ready => JSON::MaybeXS::true, blockingReasons => []},
+            {claimant => '0', ready => JSON::MaybeXS::false, blockingReasons => [{kind => 'loadStale', lastAtMs => '1'}]},
+            {claimant => '7', ready => JSON::MaybeXS::false, blockingReasons => [{kind => 'loadUnavailable'}]},
+        ], 'route blocking summaries reflect telemetry status');
+        like(page('/machines')->decoded_content,
+            qr{Telemetry stale \(ending 1\).*Telemetry unavailable}s,
+            'HTML table displays structured route blocking reasons');
         for my $bad ([reverse @$loads], [@$loads[0,1]], [@$loads[0,1], {%{$loads->[2]}, cutMs => '0'}],
                 map { +[{%{$loads->[0]}, sample => $_}, @$loads[1,2]] }
                     ({%$recent, lastAtMs => '1001'}, {%$recent, elapsedUsec => '0'},

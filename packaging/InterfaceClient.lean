@@ -1,6 +1,4 @@
-module
-
-public import HydraJobsetApi.Service
+import HydraJobsetApi.Service
 
 open Hydra.Jobset
 
@@ -9,7 +7,7 @@ example (selection status drv outputs message) :
     (Build.scheduled selection status drv outputs message).outputPath = none :=
   (Build.scheduled_path selection status drv outputs message "/out").2.1
 
-public def main : IO Unit := do
+def main : IO Unit := do
   let build := Build.scheduled ⟨["ci", "docs"], "out"⟩ .succeeded "/drv"
     #[("dev", some "/dev"), ("out", some "/out")] none
   unless build.reportedPath == some "/out" && build.outputPath.isNone do

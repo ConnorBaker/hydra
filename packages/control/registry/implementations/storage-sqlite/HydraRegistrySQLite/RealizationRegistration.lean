@@ -69,6 +69,37 @@ public def ensure (executable database : System.FilePath) (guardSql : String)
       (SELECT 'exhausted' FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 1)); COMMIT;"
   decodeResult decodeRequest (← query executable database sql)
 
+/-- Enroll a batch of intents inside a single `BEGIN IMMEDIATE ... COMMIT`
+transaction, returning one `Result` per input intent in positional order. -/
+public def ensureBatch (executable database : System.FilePath) (guardSql : String)
+    (intents : Array SelectedIntent) : IO (Array Hydra.Realization.Registration.Result) := do
+  if intents.isEmpty then return #[]
+  let mut stmts : Array String := #[]
+  for intent in intents do
+    let attempt := intent.origin.attempt
+    let (name, selection, evidence) :=
+      (encodeName intent.origin.name, encodeHex intent.origin.selection.toUTF8, encodeHex intent.evidence)
+    stmts := stmts.push s!"
+      INSERT INTO hydra_realization_intents (request_id, invocation, attempt_number, job_name, selection, ordinal, evidence)
+      SELECT next_request, '{attempt.invocation}', '{attempt.number}', X'{name}', X'{selection}', '{intent.ordinal}', X'{evidence}'
+      FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 0
+      ON CONFLICT (invocation, attempt_number, job_name, selection) DO NOTHING;
+      UPDATE hydra_realization_range SET exhausted = (next_request = last_request),
+        next_request = CASE WHEN next_request < last_request THEN next_request + 1 ELSE next_request END
+      WHERE singleton = 1 AND changes() = 1;
+      SELECT COALESCE((SELECT CASE WHEN ordinal = '{intent.ordinal}' AND evidence = X'{evidence}'
+          THEN 'registered:' || request_id ELSE 'conflict' END
+        FROM hydra_realization_intents WHERE invocation = '{attempt.invocation}'
+          AND attempt_number = '{attempt.number}' AND job_name = X'{name}' AND selection = X'{selection}'),
+        (SELECT 'exhausted' FROM hydra_realization_range WHERE singleton = 1 AND exhausted = 1));"
+  let body := String.intercalate "\n" stmts.toList
+  let sql := s!"BEGIN IMMEDIATE; {guardSql}\n{body}\nCOMMIT;"
+  let lines := (← Hydra.Sql.SQLite.queryStrictPooled executable database sql
+    "SQLite realization registry command failed").splitOn "\n"
+  unless lines.length == intents.size do
+    throw (IO.userError "unexpected batch registration reply count from SQLite")
+  lines.toArray.mapM (decodeResult decodeRequest)
+
 /-- SQL projection of intent rows for registry and joined snapshot reads.
 Use `decodeSelections` to recover the original keys and evidence. -/
 public def selectionColumns : String := "
@@ -155,6 +186,7 @@ public def openRegistration (executable database : System.FilePath)
     throw (IO.userError "SQLite realization registry journal mode or request-ID interval changed")
   return {
     ensure := ensure executable database ""
+    ensureBatch? := some (ensureBatch executable database "")
     observe := readRows executable database " ORDER BY request_id;"
   }
 

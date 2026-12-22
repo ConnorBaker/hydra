@@ -20,6 +20,6 @@ path = "../../packages/compute/worker/implementations/nix-execution"
 name = "hydra-lib-store-replica-sqlite"
 path = "../../packages/storage/store/implementations/replica-sqlite"
 [[lean_exe]]
-moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-run"
 root         = "HydraRunMain"

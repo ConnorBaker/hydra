@@ -52,20 +52,38 @@ public def registry (owner : InputRetention) (nix : System.FilePath) (route : Sc
 private def work (h : DispatchHandle) : Except String String :=
   (·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor
 
-/-- A direct advertised launch must root its receiving receipt before
-local preparation and the later claim. Other profiles use the old check. -/
+/-- Whether this provisioned profile pins `expected.derivationPath` in the
+local `inputs` GC-root registry through physical quiescence. -/
+@[expose] public def retainsLocalInputs (profile : ProvisionedScope) : Bool :=
+  match profile.cache with
+  | .direct _ => true
+  | .managed _ | .none => localRetentionEligible profile.launch
+
+/-- Every launch whose receiving store is local (`direct`, or `managed`/`none`
+on a single local store) roots its derivation receipt before local preparation
+and the later claim, closing the pre-build GC window. -/
 public def preflight (owner : InputRetention) (nix : System.FilePath)
     (scopes : Std.HashMap String ProvisionedScope) (h : DispatchHandle) : IO Bool := do
   let descriptor ← IO.ofExcept (work h)
   let some profile := scopeFor scopes descriptor | return false
-  let .direct cache := profile.cache | do
-    prepareLaunch profile descriptor nix h
-    return true
   let ⟨_, launch⟩ ← IO.ofExcept (resolve profile.launch descriptor)
-  let (source, target) := endpoints profile.launch cache h
-  let receipt ← Store.DerivationReplica.stageAdvertised nix source target launch.request
-  let (registry, _) ← owner.registry nix profile.launch
-  let _ ← registry.ensure (owner.boundary.occurrence h) receipt.destination (some (owner.attachment h))
+  let destReceipt? ← match profile.cache with
+    | .direct cache =>
+      let (source, target) := endpoints profile.launch cache h
+      let receipt ← Store.DerivationReplica.stageAdvertised nix source target launch.request
+      pure (some receipt.destination)
+    | .managed cache =>
+      let (source, target) := endpoints profile.launch cache h
+      let receipt ← prepareManaged nix source target launch
+      pure (if localRetentionEligible profile.launch then some receipt else none)
+    | .none =>
+      if localRetentionEligible profile.launch then
+        pure (some (← captureLocalOrigin nix h launch))
+      else
+        pure none
+  if let some destReceipt := destReceipt? then
+    let (registry, _) ← owner.registry nix profile.launch
+    let _ ← registry.ensure (owner.boundary.occurrence h) destReceipt (some (owner.attachment h))
   let _ ← launch.prepare nix
   return true
 
@@ -88,8 +106,9 @@ public def quiesce (owner : InputRetention) (nix : System.FilePath)
   let some quiet ← owner.boundary.quiesce id h | return none
   unless id == owner.boundary.identity h && quiet.identity == id do return none
   let .ok descriptor := work h | return some (quiet, .ok ())
-  let some ⟨route, .direct _⟩ := scopeFor scopes descriptor | return some (quiet, .ok ())
-  return some (quiet, ← (owner.cleanup nix route h).toBaseIO)
+  let some profile := scopeFor scopes descriptor | return some (quiet, .ok ())
+  if !retainsLocalInputs profile then return some (quiet, .ok ())
+  return some (quiet, ← (owner.cleanup nix profile.launch h).toBaseIO)
 
 /-- Diagnostic IO must not turn a proven join into an unavailable one. -/
 public def managed (owner : InputRetention) (nix : System.FilePath)

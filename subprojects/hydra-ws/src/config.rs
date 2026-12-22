@@ -163,7 +163,7 @@ impl AsyncWrite for Stream {
     }
 }
 
-/// Stream live Hydra build and step logs over WebSockets.
+/// Stream live Hydra build and step logs over `WebSockets`.
 #[derive(Parser, Debug)]
 #[clap(
     author,

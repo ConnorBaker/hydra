@@ -115,6 +115,12 @@ variable {Id Destination Payload Receipt : Type}
   [DecidableEq Destination] [ToJson Destination] [FromJson Destination]
   [DecidableEq Payload] [ToJson Payload] [FromJson Payload]
 
+private def decodeWriteResult (reply : String) : IO WriteResult := do
+  match reply with
+  | "recorded" => return .recorded | "replayed" => return .replayed
+  | "conflict" => return .conflict | "unknown" => return .unknown
+  | _ => throw invalid
+
 /-- Keep the scope, field types and canonical JSON codecs fixed for the life
 of each journal. Use distinct scopes for independent journals. Shared inbox
 IDs must include the publisher namespace. Pending rows follow binary order
@@ -137,6 +143,36 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
       write history
         s!"UPDATE hydra_notifications SET receipt = {evidence} WHERE {key} AND {matchesBinding} AND receipt IS NULL"
         key s!"{matchesBinding} AND receipt = {evidence}"
+    recordBatch? := some fun rows => do
+      if rows.isEmpty then return #[]
+      let mut stmts : Array String := #[]
+      for row in rows do
+        let id ← literal row.id
+        let dest ← literal row.binding.destination
+        let payload ← literal row.binding.payload
+        stmts := stmts.push s!"INSERT INTO hydra_notifications (scope, id, destination, payload) VALUES ({scope}, {id}, {dest}, {payload}) ON CONFLICT (scope, id) DO NOTHING;
+          SELECT CASE WHEN changes() = 1 THEN 'recorded' ELSE COALESCE((
+            SELECT CASE WHEN destination = {dest} AND payload = {payload} THEN 'replayed' ELSE 'conflict' END
+            FROM hydra_notifications WHERE scope = {scope} AND id = {id}), 'unknown') END;"
+      let body := "BEGIN IMMEDIATE;\n" ++ String.intercalate "\n" stmts.toList ++ "\nCOMMIT;"
+      let lines := (← history.run body).splitOn "\n"
+      unless lines.length == rows.size do throw invalid
+      lines.toArray.mapM decodeWriteResult
+    acknowledgeBatch? := some fun rows => do
+      if rows.isEmpty then return #[]
+      let mut stmts : Array String := #[]
+      for (row, receipt) in rows do
+        let key := s!"scope = {scope} AND id = {← literal row.id}"
+        let matchesBinding := s!"destination = {← literal row.binding.destination} AND payload = {← literal row.binding.payload}"
+        let evidence ← literal receipt
+        stmts := stmts.push s!"UPDATE hydra_notifications SET receipt = {evidence} WHERE {key} AND {matchesBinding} AND receipt IS NULL;
+          SELECT CASE WHEN changes() = 1 THEN 'recorded' ELSE COALESCE((
+            SELECT CASE WHEN {matchesBinding} AND receipt = {evidence} THEN 'replayed' ELSE 'conflict' END
+            FROM hydra_notifications WHERE {key}), 'unknown') END;"
+      let body := "BEGIN IMMEDIATE;\n" ++ String.intercalate "\n" stmts.toList ++ "\nCOMMIT;"
+      let lines := (← history.run body).splitOn "\n"
+      unless lines.length == rows.size do throw invalid
+      lines.toArray.mapM decodeWriteResult
     lookup := fun id => do
       let answer ← history.run s!"SELECT COALESCE((SELECT lower(hex(destination)) || ':' || lower(hex(payload)) || ':' || CASE WHEN receipt IS NULL THEN '-' ELSE lower(hex(receipt)) END FROM hydra_notifications WHERE scope = {scope} AND id = {← literal id}), 'absent');"
       JournalJson.lookup invalid answer

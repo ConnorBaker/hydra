@@ -1,6 +1,7 @@
 module
 
 public import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
+public meta import HydraElasticitySchedulerPostgres.WarmPool.PostgresHostGroup
 public import HydraWorkerRecovery.WorkerInstance
 import HydraFoundation.Distinct
 import Std.Data.HashSet
@@ -187,5 +188,58 @@ public theorem unknown_member_claimant_rejected (c : GroupHostConfig) {m : HostM
   | ok u =>
     cases u
     exact absurd (validate_ok_claimants_known hv m hm) hunknown
+
+/-- When reopening is enabled and the member is unheld and not draining, a
+confirmed live invocation reopens a closed gate or replaces an idle mismatched
+gate (supporting first boot and drained diskless replacement under election). -/
+public theorem reopen_admits_verified_worker (allowDrain : Bool) (admitted : Option WorkerInstance)
+    (actor : WorkerInstance) (directoryMatches : Bool) (hne : admitted ≠ some actor) :
+    decideMemberAction true allowDrain false admitted false (some actor) directoryMatches =
+      .reopen := by
+  unfold decideMemberAction
+  cases admitted with
+  | none => simp
+  | some a =>
+    have hne' : a ≠ actor := fun h => hne (by simp [h])
+    simp [hne']
+
+/-- Without a confirmed live instance, reconciliation never reopens a gate. -/
+public theorem unconfirmed_live_never_reopens
+    (allowReopen allowDrain drainRequested : Bool)
+    (admitted : Option WorkerInstance)
+    (held directoryMatches : Bool) :
+    decideMemberAction allowReopen allowDrain drainRequested admitted held none directoryMatches ≠
+      .reopen := by
+  unfold decideMemberAction
+  cases held <;> cases drainRequested <;> cases admitted <;> simp
+  split <;> simp
+
+/-- A held slot never reopens to a different live instance. -/
+public theorem held_slot_blocks_replacement
+    (allowReopen allowDrain drainRequested : Bool)
+    (admitted live : Option WorkerInstance)
+    (directoryMatches : Bool) :
+    decideMemberAction allowReopen allowDrain drainRequested admitted true live directoryMatches ≠
+      .reopen := by
+  unfold decideMemberAction
+  cases admitted <;> cases live <;> simp
+  split <;> simp
+
+#guard Id.run do
+  let raw := "{\"postgres\":{\"serviceFile\":\"/etc/hydra-pg.conf\",\"service\":\"managed\"},\"history\":\"h1\",\"wireHistory\":\"w1\",\"scope\":\"s1\",\"pool\":\"p1\",\"resourceLimits\":[{\"name\":\"cpu\",\"maximum\":1}],\"claimants\":[\"19\"],\"members\":[{\"claimant\":\"19\",\"host\":\"worker1\",\"port\":50051}]}"
+  let .ok json := Lean.Json.parse raw | return false
+  let .ok (cfg : GroupHostConfig) := Lean.fromJson? json | return false
+  cfg.quietMs == 1000 && cfg.allowDrain == true && cfg.allowReopen == true &&
+    cfg.members.size == 1 &&
+    match cfg.members[0]? with
+    | some m => m.drainRequested == false && m.expectedWorker.isNone
+    | none => false
+
+#guard Id.run do
+  let raw := "{\"postgres\":{\"serviceFile\":\"/etc/hydra-pg.conf\",\"service\":\"managed\"},\"history\":\"h1\",\"wireHistory\":\"w1\",\"scope\":\"s1\",\"pool\":\"p1\",\"resourceLimits\":[{\"name\":\"cpu\",\"maximum\":1}],\"claimants\":[\"19\"],\"members\":[{\"claimant\":\"19\",\"host\":\"worker1\",\"port\":50051,\"drainRequested\":\"nope\"}]}"
+  let .ok json := Lean.Json.parse raw | return false
+  match (Lean.fromJson? json : Except String GroupHostConfig) with
+  | .error msg => Nat.blt 1 (msg.splitOn "members[0]: drainRequested").length
+  | .ok _ => false
 
 end Hydra.Controller.SchedulerPostgresHost.Group

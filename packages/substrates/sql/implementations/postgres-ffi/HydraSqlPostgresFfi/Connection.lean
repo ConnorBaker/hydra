@@ -25,9 +25,20 @@ public def validateService (serviceFile : System.FilePath) (service : String) : 
       service.toList.all (fun c => c.isAlphanum || c == '_' || c == '-') do
     throw (IO.userError "managed PostgreSQL requires a simple libpq service name")
 
+/-- Reject a group- or world-accessible `pg_service.conf` only when the
+selected `[service]` section embeds an inline `password` entry. Missing or
+unreadable files are left to the subsequent connection step. -/
+@[extern "hydra_pg_check_service_permissions"]
+public opaque checkServicePermissions (serviceFile : @& System.FilePath) (service : @& String) :
+    IO Unit
+
 @[extern "hydra_pg_open"]
 private opaque openRaw (serviceFile : @& System.FilePath) (service : @& String)
     (connectTimeoutSec : UInt32) : IO Connection
+
+@[extern "hydra_pg_open_timeout"]
+private opaque openTimeoutRaw (serviceFile : @& System.FilePath) (service : @& String)
+    (timeoutMs : UInt32) : IO Connection
 
 namespace Connection
 
@@ -37,6 +48,13 @@ public def «open» (serviceFile : System.FilePath) (service : String)
     (connectTimeoutSec : UInt32 := 5) : IO Connection := do
   validateService serviceFile service
   openRaw serviceFile service connectTimeoutSec
+
+/-- Open a persistent `libpq` connection with a monotonic non-blocking connect
+and startup-handshake deadline in milliseconds (`PQconnectStartParams` + `PQconnectPoll`). -/
+public def openTimeout (serviceFile : System.FilePath) (service : String)
+    (timeoutMs : UInt32) : IO Connection := do
+  validateService serviceFile service
+  openTimeoutRaw serviceFile service timeoutMs
 
 /-- Close the native `PGconn` idempotently. -/
 @[extern "hydra_pg_close"]
@@ -51,6 +69,13 @@ public opaque exec (conn : @& Connection) (sql : @& String) : IO Unit
 and return trimmed `|`-delimited rows. -/
 @[extern "hydra_pg_query_lines"]
 public opaque queryLines (conn : @& Connection) (sql : @& String) : IO String
+
+/-- Execute trusted SQL via non-blocking `libpq` I/O bounded by a monotonic
+client-side deadline in milliseconds. Closes the underlying connection on
+timeout, error, warning, or non-idle exit state. -/
+@[extern "hydra_pg_query_lines_timeout"]
+public opaque queryLinesTimeout (conn : @& Connection) (sql : @& String)
+    (timeoutMs : UInt32) : IO String
 
 /-- Execute a single parameterized SQL statement via `PQexecParams`. -/
 @[extern "hydra_pg_exec_params"]

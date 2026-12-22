@@ -873,44 +873,52 @@ root   = "CompletionHistory"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name   = "hydra-check-evaluator-journal"
-root   = "EvaluatorJournal"
-srcDir = "nixos-tests"
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+name         = "hydra-check-evaluator-journal"
+root         = "EvaluatorJournal"
+srcDir       = "nixos-tests"
 
 [[lean_exe]]
-name   = "hydra-check-evaluator-registration"
-root   = "EvaluatorRegistration"
-srcDir = "nixos-tests"
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+name         = "hydra-check-evaluator-registration"
+root         = "EvaluatorRegistration"
+srcDir       = "nixos-tests"
 
 [[lean_exe]]
-name   = "hydra-check-nixpkgs-release-journal"
-root   = "NixpkgsReleaseJournal"
-srcDir = "nixos-tests"
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+name         = "hydra-check-nixpkgs-release-journal"
+root         = "NixpkgsReleaseJournal"
+srcDir       = "nixos-tests"
 
 [[lean_exe]]
-name   = "hydra-check-reserved-grants"
-root   = "ReservedGrants"
-srcDir = "nixos-tests"
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+name         = "hydra-check-reserved-grants"
+root         = "ReservedGrants"
+srcDir       = "nixos-tests"
 
 [[lean_exe]]
-name   = "hydra-check-scheduler-composition"
-root   = "SchedulerGrantComposition"
-srcDir = "nixos-tests"
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+name         = "hydra-check-scheduler-composition"
+root         = "SchedulerGrantComposition"
+srcDir       = "nixos-tests"
 
 [[lean_exe]]
-name   = "hydra-check-worker-admission"
-root   = "WorkerAdmission"
-srcDir = "nixos-tests"
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+name         = "hydra-check-worker-admission"
+root         = "WorkerAdmission"
+srcDir       = "nixos-tests"
 
 [[lean_exe]]
-name   = "hydra-check-kubernetes-builder"
-root   = "KubernetesBuilder"
-srcDir = "nixos-tests"
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+name         = "hydra-check-kubernetes-builder"
+root         = "KubernetesBuilder"
+srcDir       = "nixos-tests"
 
 [[lean_exe]]
-name   = "hydra-check-managed-nix-evidence"
-root   = "ManagedNixEvidence"
-srcDir = "nixos-tests"
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+name         = "hydra-check-managed-nix-evidence"
+root         = "ManagedNixEvidence"
+srcDir       = "nixos-tests"
 
 [[lean_exe]]
 name   = "hydra-lean-grpc-server"
@@ -918,6 +926,7 @@ root   = "HydraCompletionServer"
 srcDir = "nixos-tests"
 
 [[lean_exe]]
-name   = "hydra-headless-register"
-root   = "Register"
-srcDir = "examples/headless"
+moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+name         = "hydra-headless-register"
+root         = "Register"
+srcDir       = "examples/headless"

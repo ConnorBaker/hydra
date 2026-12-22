@@ -52,6 +52,9 @@ public structure Registry (Scope TriggerId Request Binding : Type) where
   latest : Scope → IO (Option (TriggerId × Run Request Binding))
   /-- Recover every accepted occurrence for this scope at one committed snapshot. -/
   inventory : Scope → IO (Array (TriggerId × Run Request Binding))
+  /-- Optional single-snapshot inventory across multiple scopes. When omitted,
+  `Registry.inventoryScopes` falls back to calling `inventory` per scope. -/
+  inventoryScopes? : Option (Array Scope → IO (Array (Scope × Array (TriggerId × Run Request Binding)))) := none
   /-- Largest exact row request this route supports, or none for no ceiling.
   A smaller ceiling at a replacement requires rechecking the caller's needs. -/
   pageCeiling : Option {n : Nat // 0 < n} := none
@@ -68,5 +71,15 @@ public structure Registry (Scope TriggerId Request Binding : Type) where
       let later := (← inventory scope).filter (fun entry => after < entry.2.attempt.invocation)
       let ordered := later.qsort (fun left right => left.2.attempt.invocation < right.2.attempt.invocation)
       return ordered.extract 0 (pageCeiling.elim limit fun cap => min limit cap.val)
+
+/-- Read accepted occurrences across multiple scopes, using the registry's
+batched snapshot query when available. -/
+public def Registry.inventoryScopes {Scope TriggerId Request Binding : Type}
+    (registry : Registry Scope TriggerId Request Binding) (scopes : Array Scope) :
+    IO (Array (Scope × Array (TriggerId × Run Request Binding))) := do
+  if scopes.isEmpty then return #[]
+  match registry.inventoryScopes? with
+  | some batch => batch scopes
+  | none => scopes.mapM fun scope => return (scope, ← registry.inventory scope)
 
 end Hydra.Controller.JobsetRunRegistry

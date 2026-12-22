@@ -171,9 +171,12 @@ private def checkReplacement : IO Unit := withListener fun first port => do
     let packet := Grpc.Start.Authority.encode id q
     let calls ← IO.mkRef (#[] : Array UInt8)
     let unexpected := IO.userError "unexpected journal operation"
-    let journal : Journal.Store ByteArray ByteArray ByteArray :=
-      ⟨fun _ _ => throw unexpected, fun _ _ _ => throw unexpected, fun _ _ => throw unexpected,
-        ⟨fun _ _ _ => throw unexpected⟩⟩
+    let journal : Journal.Store ByteArray ByteArray ByteArray := {
+      begin := fun _ _ => throw unexpected
+      append := fun _ _ _ => throw unexpected
+      «seal» := fun _ _ => throw unexpected
+      reader := ⟨fun _ _ _ => throw unexpected⟩
+    }
     let run := fun (listener : TCP.Socket.Server) (backend : UInt8) (authority : JournalAuthority.Id) => do
       let worker ← Profiles.openService journal "/bin/iets" #[profile] (managedIets := some fun _ _ _ _ => do
         calls.modify (·.push backend)
@@ -247,9 +250,12 @@ private def checkStartHandlers : IO Unit := withListener fun listener port => do
   let expected := profile.binding "/bin/iets"
   let calls ← IO.mkRef (0 : Nat)
   let unexpected := IO.userError "unexpected journal operation"
-  let journal : Journal.Store ByteArray ByteArray ByteArray :=
-    ⟨fun _ _ => throw unexpected, fun _ _ _ => throw unexpected, fun _ _ => throw unexpected,
-      ⟨fun _ _ _ => throw unexpected⟩⟩
+  let journal : Journal.Store ByteArray ByteArray ByteArray := {
+    begin := fun _ _ => throw unexpected
+    append := fun _ _ _ => throw unexpected
+    «seal» := fun _ _ => throw unexpected
+    reader := ⟨fun _ _ _ => throw unexpected⟩
+  }
   checkStartRefusals listener endpoint journal profile
   let worker ← Profiles.openService journal "/bin/iets" #[profile] (managedIets := some fun _ _ _ _ => do
     calls.modify (· + 1)

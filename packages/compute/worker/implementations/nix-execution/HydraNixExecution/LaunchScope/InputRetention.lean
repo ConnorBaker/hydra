@@ -18,7 +18,8 @@ claimant as the worker. No launch or settlement operation is invoked. -/
 public def retry (directory nix : System.FilePath) (profile : ProvisionedScope)
     (route : NamedAuthority.Route) (nativeHistory : String) (journal : Journal UInt64 UInt64 String)
     (cursor : ManagedCursor) : IO Store.Retention.Cleanup := do
-  let .direct _ := profile.cache | throw (IO.userError "expected an advertised input profile")
+  unless retainsLocalInputs profile do
+    throw (IO.userError "expected a profile that retains local inputs")
   let some lineage := journal.lineage | throw (IO.userError "missing launch history")
   unless lineage.identity == nativeHistory do throw (IO.userError "wrong native launch history")
   let ledger := some (lineage.domain, route.history)

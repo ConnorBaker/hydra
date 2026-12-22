@@ -2,10 +2,22 @@ module
 
 public import Init.System.IO
 public import HydraSql.Batch
+public import HydraSqlSQLiteFfi.Pool
 
 /-! Shared SQLite command execution for journals and registries. -/
 
 namespace Hydra.Sql.SQLite
+
+/-- Whether a configured SQLite executable should use the persistent in-process
+`libsqlite3` C-FFI connection pool. Custom wrapper scripts (such as fault
+injection hooks), `HYDRA_TEST_SHARD_CUT_SQLITE`, and `HYDRA_SQL_DISABLE_FFI`
+transparently fall back to spawning `sqlite3`. -/
+public def useFfi (executable : System.FilePath) : IO Bool := do
+  unless executable.fileName == some "sqlite3" do
+    return false
+  if (← IO.getEnv "HYDRA_TEST_SHARD_CUT_SQLITE").isSome then
+    return false
+  return (← IO.getEnv "HYDRA_SQL_DISABLE_FFI").isNone
 
 /-- Standard SQLite durability PRAGMAs (`synchronous = EXTRA`, optional `foreign_keys = ON`). -/
 @[expose] public def durabilityPragmas (foreignKeys : Bool := true) : String :=
@@ -56,6 +68,34 @@ optional `PRAGMA foreign_keys = ON;`. -/
     (create : Bool := false) (readOnly : Bool := false) (foreignKeys : Bool := false) :
     IO Unit := do
   unless (← queryStrict executable database sql commandErrorPrefix create readOnly foreignKeys) == "delete" do
+    throw (IO.userError modeError)
+
+/-- Execute a SQLite query via the persistent `libsqlite3` pool when `useFfi`
+permits it, otherwise fall back to spawning `executable`. -/
+public def queryStrictPooled (executable database : System.FilePath)
+    (sql errorPrefix : String) (create : Bool := false) (readOnly : Bool := false)
+    (busyMs : Nat := 5000) (foreignKeys : Bool := true) : IO String := do
+  if ← useFfi executable then
+    Hydra.Sql.SQLiteFfi.Pool.pooledQueryStrict database sql errorPrefix
+      (create := create) (readOnly := readOnly)
+      (busyMs := (min busyMs 2147483647).toUInt32) (foreignKeys := foreignKeys)
+  else
+    let pragmas := if foreignKeys then
+      "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n"
+    else
+      "PRAGMA synchronous = EXTRA;\n"
+    let args := batchArgs database create readOnly busyMs
+    let result ← IO.Process.output { cmd := executable.toString, args } (some (pragmas ++ sql ++ "\n"))
+    unless result.exitCode == 0 && result.stderr.trimAscii.isEmpty do
+      throw (IO.userError s!"{errorPrefix} (status {result.exitCode})\n{result.stderr}")
+    return result.stdout.trimAscii.toString
+
+/-- Run a pooled SQLite batch and verify it reports `delete` journal mode. -/
+public def requireDeleteModePooled (executable database : System.FilePath)
+    (sql commandErrorPrefix modeError : String)
+    (create : Bool := false) (readOnly : Bool := false) (foreignKeys : Bool := false) :
+    IO Unit := do
+  unless (← queryStrictPooled executable database sql commandErrorPrefix create readOnly 5000 foreignKeys) == "delete" do
     throw (IO.userError modeError)
 
 end Hydra.Sql.SQLite

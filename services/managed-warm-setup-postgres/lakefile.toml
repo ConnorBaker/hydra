@@ -56,6 +56,6 @@ path = "../../packages/substrates/sql/implementations/postgres"
 name = "hydra-lib-transport"
 path = "../../packages/substrates/protocol/implementations/grpc"
 [[lean_exe]]
-moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-l:libhydra_pg_ffi.a", "-lpq", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-managed-warm-setup-postgres"
 root         = "HydraManagedWarmSetupPostgresMain"

@@ -8,6 +8,10 @@ warningAsError = true
 name = "hydra-lib-sql"
 path = "../process"
 
+[[require]]
+name = "hydra-lib-sql-postgres-ffi"
+path = "../postgres-ffi"
+
 [[lean_lib]]
 globs = [ "HydraSqlPostgres.+" ]
 name = "HydraSqlPostgres"

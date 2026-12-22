@@ -257,10 +257,41 @@ public structure Store (Source Report Outcome : Type) where
   /-- Only the next ordinal can append. An occupied ordinal replays its exact
   report or conflicts, including after sealing. -/
   append : Attempt → Nat → Report → IO AppendResult
+  /-- Optional batched append of contiguous reports starting at `start`.
+  Must agree observationally with appending each report sequentially from
+  `start`. When omitted, `Store.appendBatch` falls back to sequential calls. -/
+  appendBatch? : Option (Attempt → Nat → Array Report → IO AppendResult) := none
   /-- The first seal must match the committed report count. An exact retry
   replays and any other seal conflicts. -/
   «seal» : Attempt → Terminal Outcome → IO SealResult
   /-- Read the same committed journal used by the writer. -/
   reader : Reader Source Report Outcome
+
+/-- Append a contiguous batch sequentially using `store.append`, stopping at
+the first non-accepting result. Returns `.replayed` when every report replayed
+and `.appended` when empty or at least one new report was appended. -/
+public def Store.appendBatchSequential {Source Report Outcome : Type}
+    (store : Store Source Report Outcome) (attempt : Attempt) (start : Nat)
+    (reports : Array Report) : IO AppendResult := do
+  let mut sawAppended := false
+  let mut i := 0
+  for report in reports do
+    match ← store.append attempt (start + i) report with
+    | .appended => sawAppended := true
+    | .replayed => pure ()
+    | other => return other
+    i := i + 1
+  if reports.isEmpty || sawAppended then return .appended else return .replayed
+
+/-- Append a contiguous batch of reports starting at `start`, using the
+adapter's native batch transaction when available and falling back to
+`appendBatchSequential` otherwise. -/
+public def Store.appendBatch {Source Report Outcome : Type}
+    (store : Store Source Report Outcome) (attempt : Attempt) (start : Nat)
+    (reports : Array Report) : IO AppendResult := do
+  if reports.isEmpty then return .appended
+  match store.appendBatch? with
+  | some batch => batch attempt start reports
+  | none => store.appendBatchSequential attempt start reports
 
 end Hydra.Evaluator.Journal

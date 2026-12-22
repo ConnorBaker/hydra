@@ -8,6 +8,10 @@ warningAsError = true
 name = "hydra-lib-sql"
 path = "../process"
 
+[[require]]
+name = "hydra-lib-sql-sqlite-ffi"
+path = "../sqlite-ffi"
+
 [[lean_lib]]
 globs = [ "HydraSqlSQLite.+" ]
 name = "HydraSqlSQLite"

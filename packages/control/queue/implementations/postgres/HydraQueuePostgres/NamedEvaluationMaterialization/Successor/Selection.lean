@@ -200,7 +200,8 @@ public def deliveredUsing (tx : Sql.Postgres.Transaction) (l : Transfer grouped)
     SELECT coalesce((SELECT child::text FROM {table}.successor_delivery WHERE {parent r}), 'pending')
     FROM {table}.successor_selection WHERE {matchesTicket}" finish.isNone
   if reply == "pending" then return none
-  let child ← Hydra.Sql.decodeUInt64 reply
+  let some child := Hydra.Sql.parseUInt64 reply
+    | throw (IO.userError "missing or changed successor ticket")
   unless toString child == reply do throw (IO.userError "invalid delivered key")
   return some child
 

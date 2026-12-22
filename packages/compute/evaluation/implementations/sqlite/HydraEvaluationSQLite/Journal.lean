@@ -55,6 +55,10 @@ public def withAdmission (executable database : System.FilePath) (authority : Op
   | some cap => { store with
       «begin» := fun attempt source => admit cap source.size (store.begin attempt source)
       append := fun attempt ordinal report => admit cap report.size (store.append attempt ordinal report)
+      appendBatch? := some fun attempt start reports => do
+        for report in reports do
+          admit cap report.size (pure ())
+        store.appendBatch attempt start reports
       «seal» := fun attempt terminal => do
         let sql := s!"SELECT coalesce((SELECT length(source) FROM hydra_eval_attempts WHERE {attemptCondition attempt}), 'unknown');"
         let result ← transaction executable database authority sql
@@ -131,6 +135,13 @@ public def readPrelaunch? (executable database : System.FilePath) (id : JournalA
   | some "replayed" => return some ((JournalAuthority.box id PrelaunchResult).wrap .replayed)
   | _ => throw (IO.userError "conflicting retained evaluator prelaunch receipt")
 
+private def parseAppendReceipt (reply : String) : IO AppendResult := do
+  match reply.splitOn ":" with
+  | ["appended"] => return .appended | ["replayed"] => return .replayed | ["conflict"] => return .conflict
+  | ["unknown"] => return .unknown | ["closed"] => return .closed
+  | ["ahead", next] => return .offsetAhead (← parseOrdinal next)
+  | _ => throw (IO.userError "invalid append receipt from SQLite evaluation journal")
+
 private def appendReport (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (attempt : Attempt) (ordinal : Nat) (report : ByteArray) : IO AppendResult := do
   let report := hexLiteral report
@@ -149,11 +160,71 @@ private def appendReport (executable database : System.FilePath) (authority : Op
         ON (r.invocation, r.number, r.ordinal) = (a.invocation, a.number, '{ordinal}')
       WHERE {attemptCondition attempt "a."}
     ), 'unknown') END;"
-  match (← transaction executable database authority sql (write := true)).splitOn ":" with
-  | ["appended"] => return .appended | ["replayed"] => return .replayed | ["conflict"] => return .conflict
-  | ["unknown"] => return .unknown | ["closed"] => return .closed
-  | ["ahead", next] => return .offsetAhead (← parseOrdinal next)
-  | _ => throw (IO.userError "invalid append receipt from SQLite evaluation journal")
+  parseAppendReceipt (← transaction executable database authority sql (write := true))
+
+private def appendReportsBatch (executable database : System.FilePath)
+    (authority : Option JournalAuthority.Id) (attempt : Attempt) (start : Nat)
+    (reports : Array ByteArray) : IO AppendResult := do
+  if reports.isEmpty then
+    let sql := s!"
+      SELECT COALESCE((
+        SELECT CASE
+          WHEN (length('{start}'), '{start}') < (length(next_ordinal), next_ordinal) THEN 'replayed'
+          WHEN outcome IS NOT NULL THEN 'closed'
+          WHEN (length(next_ordinal), next_ordinal) < (length('{start}'), '{start}') THEN 'ahead:' || next_ordinal
+          ELSE 'appended' END
+        FROM hydra_eval_attempts
+        WHERE {attemptCondition attempt}
+      ), 'unknown');"
+    return ← parseAppendReceipt (← transaction executable database authority sql (write := true))
+  let endOrd := start + reports.size
+  let mut values : Array String := #[]
+  for i in [:reports.size] do
+    values := values.push s!"({i}, '{start + i}', {hexLiteral reports[i]!})"
+  let valueList := String.intercalate ", " values.toList
+  let sql := s!"
+    CREATE TEMP TABLE batch_reports (idx INTEGER PRIMARY KEY, ordinal TEXT NOT NULL, report BLOB NOT NULL) STRICT;
+    INSERT INTO batch_reports (idx, ordinal, report) VALUES {valueList};
+    INSERT INTO hydra_eval_reports (invocation, number, ordinal, report)
+    SELECT a.invocation, a.number, b.ordinal, b.report
+    FROM hydra_eval_attempts AS a JOIN batch_reports AS b
+    WHERE {attemptCondition attempt "a."}
+      AND a.outcome IS NULL
+      AND (length('{start}'), '{start}') <= (length(a.next_ordinal), a.next_ordinal)
+      AND (length(b.ordinal), b.ordinal) >= (length(a.next_ordinal), a.next_ordinal)
+      AND NOT EXISTS (
+        SELECT 1 FROM batch_reports AS p
+        LEFT JOIN hydra_eval_reports AS r
+          ON (r.invocation, r.number, r.ordinal) = (a.invocation, a.number, p.ordinal)
+        WHERE (length(p.ordinal), p.ordinal) < (length(a.next_ordinal), a.next_ordinal)
+          AND (r.report IS NULL OR r.report <> p.report)
+      )
+    ORDER BY b.idx
+    ON CONFLICT (invocation, number, ordinal) DO NOTHING;
+    CREATE TEMP TABLE batch_written (cnt INTEGER NOT NULL) STRICT;
+    INSERT INTO batch_written VALUES (changes());
+    UPDATE hydra_eval_attempts SET next_ordinal = '{endOrd}'
+    WHERE {attemptCondition attempt}
+      AND (SELECT cnt FROM batch_written) > 0
+      AND (length(next_ordinal), next_ordinal) < (length('{endOrd}'), '{endOrd}');
+    SELECT COALESCE((
+      SELECT CASE
+        WHEN EXISTS (
+          SELECT 1 FROM batch_reports AS p
+          LEFT JOIN hydra_eval_reports AS r
+            ON (r.invocation, r.number, r.ordinal) = (a.invocation, a.number, p.ordinal)
+          WHERE (length(p.ordinal), p.ordinal) < (length(a.next_ordinal), a.next_ordinal)
+            AND (r.report IS NULL OR r.report <> p.report)
+        ) THEN 'conflict'
+        WHEN (SELECT cnt FROM batch_written) > 0 THEN 'appended'
+        WHEN (length('{endOrd}'), '{endOrd}') <= (length(a.next_ordinal), a.next_ordinal) THEN 'replayed'
+        WHEN a.outcome IS NOT NULL THEN 'closed'
+        WHEN (length(a.next_ordinal), a.next_ordinal) < (length('{start}'), '{start}') THEN 'ahead:' || a.next_ordinal
+        ELSE 'invalid' END
+      FROM hydra_eval_attempts AS a
+      WHERE {attemptCondition attempt "a."}
+    ), 'unknown');"
+  parseAppendReceipt (← transaction executable database authority sql (write := true))
 
 private def sealAttempt (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (attempt : Attempt) (terminal : Terminal ByteArray) : IO SealResult := do
@@ -451,6 +522,7 @@ private def openAt (executable database : System.FilePath) (authority : Option J
   return {
     «begin» := beginAttempt executable database authority
     append := appendReport executable database authority
+    appendBatch? := some (appendReportsBatch executable database authority)
     «seal» := sealAttempt executable database authority
     reader := ⟨readPage executable database authority false⟩
   }

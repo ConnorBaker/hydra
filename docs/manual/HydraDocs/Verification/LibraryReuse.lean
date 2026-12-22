@@ -234,7 +234,7 @@ Phase 2 Waves 1–3 landed `HydraSemantics` shared algebras, `BlobChunk`/`PullSe
 * * Queue D (JSON decoders & CLI)
   * *Completed across runtime decoders.* Migrated remaining runtime `getObjVal*` decoders onto `HydraFoundation.Config` and `HydraWorkerMain` onto `rejectUnknownFields` (keeping `Baseline.generate`, `RecordingFile`, and `BuildIngress` `getObjValAs?` where `HydraSystemLaws` signatures expose them; all non-specialized service binaries use `HydraFoundation.Cli`)
 * * Queue E (shared algebras, protocols & SQL FFI)
-  * *Landed (`services/*` FFI cutover gated).* Delivered shared algebras, EPP templates, `UnaryEndpoint`, `AsyncBridge`, `Order.validate` in `NamedDelivery/{Issue,Direct}`, `PQsendQuery` multi-`SELECT` + `decodeUInt64` deduplication, and `Hydra.WP` sweeps; full `services/*` C-FFI cutover stays explicitly gated on Lake `extern_lib` support in `packaging/LeanImports.lean` and `packaging/lean/workspace.nix`
+  * *Landed (persistent SQL C-FFI pools live).* Delivered shared algebras, EPP templates, `UnaryEndpoint`, `AsyncBridge`, `Order.validate` in `NamedDelivery/{Issue,Direct}`, `PQsendQuery` multi-`SELECT` + `decodeUInt64` deduplication, `Hydra.WP` sweeps, and live production cutover to statically linked persistent in-process `HydraSqlPostgresFfi` (`libpq`, 1 writer + 3 round-robin readers opened outside the global cache mutex) and `HydraSqlSQLiteFfi` (`libsqlite3`, `Keccak-f[1600]` `sha3`, `clear_temp_objects`, inode tracking) pools with `0600` inline-password `pg_service.conf` permission enforcement
 :::
 
 # Verify a candidate

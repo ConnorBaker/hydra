@@ -48,6 +48,11 @@ structure StoreM (m : Type → Type u) (Id Destination Payload Receipt : Type) w
   record : Occurrence Id Destination Payload → m WriteResult
   /-- Accept supplied evidence for the exact occurrence. -/
   acknowledge : Occurrence Id Destination Payload → Receipt → m WriteResult
+  /-- Optional batched record of multiple occurrences in one transaction. -/
+  recordBatch? : Option (Array (Occurrence Id Destination Payload) → m (Array WriteResult)) := none
+  /-- Optional batched acknowledgement of multiple occurrences in one transaction. -/
+  acknowledgeBatch? :
+    Option (Array (Occurrence Id Destination Payload × Receipt) → m (Array WriteResult)) := none
   /-- Observe a retained entry at one committed state. -/
   lookup : Id → m (Option (Entry Destination Payload Receipt))
   /-- Read every unacknowledged occurrence in the configured finite scope once. -/
@@ -61,12 +66,36 @@ participates in those writes. -/
 abbrev Store (Id Destination Payload Receipt : Type) :=
   StoreM IO Id Destination Payload Receipt
 
+/-- Record a batch of occurrences, using the store's native batch transaction
+when available and falling back to sequential `record` calls otherwise. -/
+def StoreM.recordBatch {m : Type → Type _} [Monad m]
+    {Id Destination Payload Receipt : Type}
+    (store : StoreM m Id Destination Payload Receipt)
+    (rows : Array (Occurrence Id Destination Payload)) : m (Array WriteResult) := do
+  if rows.isEmpty then return #[]
+  match store.recordBatch? with
+  | some batch => batch rows
+  | none => rows.mapM store.record
+
+/-- Acknowledge a batch of occurrences, using the store's native batch
+transaction when available and falling back to sequential calls otherwise. -/
+def StoreM.acknowledgeBatch {m : Type → Type _} [Monad m]
+    {Id Destination Payload Receipt : Type}
+    (store : StoreM m Id Destination Payload Receipt)
+    (rows : Array (Occurrence Id Destination Payload × Receipt)) : m (Array WriteResult) := do
+  if rows.isEmpty then return #[]
+  match store.acknowledgeBatch? with
+  | some batch => batch rows
+  | none => rows.mapM fun (occ, r) => store.acknowledge occ r
+
 /-- Transport a `StoreM m` along a natural transformation `f : ∀ {α}, m α → n α`. -/
 @[expose] def StoreM.map {m : Type → Type _} {n : Type → Type _} {Id Destination Payload Receipt : Type}
     (f : ∀ {α}, m α → n α) (store : StoreM m Id Destination Payload Receipt) :
     StoreM n Id Destination Payload Receipt where
   record occ := f (store.record occ)
   acknowledge occ receipt := f (store.acknowledge occ receipt)
+  recordBatch? := store.recordBatch?.map fun b rows => f (b rows)
+  acknowledgeBatch? := store.acknowledgeBatch?.map fun b rows => f (b rows)
   lookup id := f (store.lookup id)
   pending := f store.pending
 

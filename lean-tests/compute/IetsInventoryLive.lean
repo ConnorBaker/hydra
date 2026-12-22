@@ -41,7 +41,9 @@ private def recordLaunch {partition : Geometry} (store : JournalStore)
     IO (Sealed partition × Option (Nat × ByteArray)) := do
   let observed ← IO.mkRef (#[] : Array ByteArray)
   let early ← IO.mkRef (none : Option (Nat × ByteArray))
-  let recording : JournalStore := { store with append := fun attempt ordinal bytes => do
+  let recording : JournalStore := { store with
+    appendBatch? := none
+    append := fun attempt ordinal bytes => do
     check (ordinal == (← observed.get).size) "collector changed physical delivery order"
     let receipt ← store.append attempt ordinal bytes
     check (receipt == .appended) "a fresh collector row was not committed"

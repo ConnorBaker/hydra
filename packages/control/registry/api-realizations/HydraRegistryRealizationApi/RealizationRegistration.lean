@@ -15,11 +15,26 @@ public structure Registry (Attempt Name Selection Evidence : Type) where
   uncertain, and exact replay can recover the committed generation. -/
   ensure : Hydra.Realization.Registration.Intent Attempt Name Selection Evidence →
     IO Hydra.Realization.Registration.Result
+  /-- Optional batched enrollment of multiple intents in one transaction / lock
+  acquisition. Results correspond positionally to the input array. -/
+  ensureBatch? : Option (Array (Hydra.Realization.Registration.Intent Attempt Name Selection Evidence) →
+    IO (Array Hydra.Realization.Registration.Result)) := none
   /-- Observe the finite scope's committed bindings once each in one committed
   view, including intents that have yet to receive any grant. Current demand
   and assignment authority are checked through separate operations. -/
   observe : IO (Array (Hydra.Realization.Registration.Intent Attempt Name Selection Evidence ×
     Hydra.Completion.Key))
+
+/-- Enroll a batch of intents, using the registry's native batch transaction
+when available and falling back to sequential `ensure` calls otherwise. -/
+public def Registry.ensureBatch {Attempt Name Selection Evidence : Type}
+    (registry : Registry Attempt Name Selection Evidence)
+    (intents : Array (Hydra.Realization.Registration.Intent Attempt Name Selection Evidence)) :
+    IO (Array Hydra.Realization.Registration.Result) := do
+  if intents.isEmpty then return #[]
+  match registry.ensureBatch? with
+  | some batch => batch intents
+  | none => intents.mapM registry.ensure
 
 /-- The accepted evaluation attempt, job path, output selection and opaque evidence
 that identify a realization enrollment across registry implementations. -/

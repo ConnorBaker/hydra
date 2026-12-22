@@ -1,6 +1,11 @@
 module
 
 public import HydraEvaluation.IetsJournal.Reader
+import all HydraEvaluation.IetsJournal.Reader
+import all HydraNixApi.Iets.Report
+import all Lean.Data.Json.Basic
+import all Lean.Data.Json.FromToJson.Basic
+import Std.Data.TreeMap.Raw.Lemmas
 import HydraFoundation.Config
 
 /-!
@@ -62,5 +67,109 @@ public def observations {Source Outcome : Type}
     let (report, line) := entry.report
     let counters ← counters? line
     return ⟨page.attempt, page.source, entry.ordinal, report.name, counters⟩
+
+/-- Two valid report JSON objects that differ only in volatile `stats`
+telemetry produce identical canonical retained report bytes. -/
+public theorem canonicalizeReportJson_ignores_stats
+    (a b : Std.TreeMap.Raw String Json compare)
+    (hsame : a.erase "stats" = b.erase "stats")
+    (ha : (Iets.decodeReport (.obj a)).isOk = true)
+    (hb : (Iets.decodeReport (.obj b)).isOk = true) :
+    IetsJournal.canonicalizeReportJson (.obj a) =
+      IetsJournal.canonicalizeReportJson (.obj b) := by
+  unfold IetsJournal.canonicalizeReportJson
+  dsimp only
+  cases hda : Iets.decodeReport (.obj a) with
+  | error _ => rw [hda] at ha; cases ha
+  | ok _ =>
+    cases hdb : Iets.decodeReport (.obj b) with
+    | error _ => rw [hdb] at hb; cases hb
+    | ok _ => exact congrArg (fun m => Except.ok (Json.obj m).compress) hsame
+
+private theorem get?_erase_stats (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF)
+    {k : String} (hk : k ≠ "stats") :
+    (obj.erase "stats").get? k = obj.get? k := by
+  have hne : compare "stats" k ≠ .eq := fun hc => hk (Std.LawfulEqCmp.compare_eq_iff_eq.mp hc).symm
+  rw [Std.TreeMap.Raw.get?_eq_getElem?, Std.TreeMap.Raw.get?_eq_getElem?,
+    Std.TreeMap.Raw.getElem?_erase hwf]
+  simp [hne]
+
+private theorem contains_erase_stats (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF)
+    {k : String} (hk : k ≠ "stats") :
+    (obj.erase "stats").contains k = obj.contains k := by
+  have hne : compare "stats" k ≠ .eq := fun hc => hk (Std.LawfulEqCmp.compare_eq_iff_eq.mp hc).symm
+  rw [Std.TreeMap.Raw.contains_erase hwf]
+  simp [hne]
+
+private theorem getObjVal?_erase_stats (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF)
+    {k : String} (hk : k ≠ "stats") :
+    (Json.obj (obj.erase "stats")).getObjVal? k = (Json.obj obj).getObjVal? k := by
+  unfold Json.getObjVal?
+  dsimp only
+  rw [get?_erase_stats obj hwf hk]
+
+private theorem getObjValD_erase_stats (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF)
+    {k : String} (hk : k ≠ "stats") :
+    (Json.obj (obj.erase "stats")).getObjValD k = (Json.obj obj).getObjValD k := by
+  unfold Json.getObjValD
+  rw [getObjVal?_erase_stats obj hwf hk]
+
+private theorem getObjValAs?_erase_stats {α : Type} [FromJson α]
+    (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF)
+    {k : String} (hk : k ≠ "stats") :
+    (Json.obj (obj.erase "stats")).getObjValAs? α k = (Json.obj obj).getObjValAs? α k := by
+  unfold Json.getObjValAs?
+  rw [getObjValD_erase_stats obj hwf hk]
+
+private theorem decodeReport_erase_stats (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF) :
+    Iets.decodeReport (.obj (obj.erase "stats")) = Iets.decodeReport (.obj obj) := by
+  unfold Iets.decodeReport
+  have hkind : (obj.erase "stats").get? "kind" = obj.get? "kind" :=
+    get?_erase_stats obj hwf (by decide)
+  have hdrv : (obj.erase "stats").contains "drvPath" = obj.contains "drvPath" :=
+    contains_erase_stats obj hwf (by decide)
+  have herr : (obj.erase "stats").contains "error" = obj.contains "error" :=
+    contains_erase_stats obj hwf (by decide)
+  have hfat : (obj.erase "stats").contains "fatal" = obj.contains "fatal" :=
+    contains_erase_stats obj hwf (by decide)
+  have hheader : (fromJson? (α := Iets.ReportHeader) (.obj (obj.erase "stats"))) =
+      fromJson? (α := Iets.ReportHeader) (.obj obj) := by
+    change Iets.instFromJsonReportHeader.fromJson _ = Iets.instFromJsonReportHeader.fromJson _
+    simp only [Iets.instFromJsonReportHeader.fromJson, Json.getObjValAs?,
+      getObjValD_erase_stats obj hwf (by decide : "attrPath" ≠ "stats")]
+  have hjob : (fromJson? (α := Iets.JobRow) (.obj (obj.erase "stats"))) =
+      fromJson? (α := Iets.JobRow) (.obj obj) := by
+    change Iets.instFromJsonJobRow.fromJson _ = Iets.instFromJsonJobRow.fromJson _
+    simp only [Iets.instFromJsonJobRow.fromJson, Json.getObjValAs?,
+      getObjValD_erase_stats obj hwf (by decide : "drvPath" ≠ "stats"),
+      getObjValD_erase_stats obj hwf (by decide : "outputs" ≠ "stats")]
+  have hdiag : (fromJson? (α := Iets.DiagnosticRow) (.obj (obj.erase "stats"))) =
+      fromJson? (α := Iets.DiagnosticRow) (.obj obj) := by
+    change Iets.instFromJsonDiagnosticRow.fromJson _ = Iets.instFromJsonDiagnosticRow.fromJson _
+    simp only [Iets.instFromJsonDiagnosticRow.fromJson, Json.getObjValAs?,
+      getObjValD_erase_stats obj hwf (by decide : "error" ≠ "stats"),
+      getObjValD_erase_stats obj hwf (by decide : "fatal" ≠ "stats")]
+  simp only [Json.getObj?, Bind.bind, Except.bind, Pure.pure, Except.pure,
+    hkind, hdrv, herr, hfat, hheader, hjob, hdiag]
+
+/-- If `canonicalizeReportJson` succeeds on a well-formed JSON object `value`,
+decoding the canonical bytes recovers the exact same `Iets.Report` as decoding `value`. -/
+public theorem decodeReport_canonicalizeReportJson
+    (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF) (canonical : String)
+    (hcanon : IetsJournal.canonicalizeReportJson (.obj obj) = .ok canonical)
+    (hparse : Json.parse canonical = .ok (Json.obj (obj.erase "stats"))) :
+    ∃ r, Iets.decodeReport (.obj obj) = .ok r ∧
+      (IetsJournal.decodeReport canonical.toUTF8).map Prod.fst = .ok r := by
+  unfold IetsJournal.canonicalizeReportJson at hcanon
+  dsimp only at hcanon
+  cases hdec : Iets.decodeReport (.obj obj) with
+  | error _ => simp [hdec] at hcanon
+  | ok r =>
+    refine ⟨r, rfl, ?_⟩
+    have hutf8 : String.fromUTF8? canonical.toUTF8 = some canonical := by
+      simp [String.fromUTF8?, canonical.isValidUTF8]
+    unfold IetsJournal.decodeReport
+    simp only [hutf8, Iets.parseLine, hparse, Bind.bind, Except.bind, Pure.pure, Except.pure,
+      Except.map, decodeReport_erase_stats obj hwf, hdec]
 
 end Hydra.Evaluator.IetsStats

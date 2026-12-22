@@ -22,7 +22,14 @@ private def setup (domain identity begin condition : String) : IO String := do
 
 private def runGuarded (domain identity : String) (executable database : System.FilePath)
     (begin : String) (commands : Array String) (busyMs : Nat) (condition : String) : IO String := do
-  Hydra.Sql.SQLite.run executable database commands false (← setup domain identity begin condition) busyMs
+  let hdr ← setup domain identity begin condition
+  if ← Hydra.Sql.SQLite.useFfi executable then
+    let sql := hdr ++ "\n" ++ String.intercalate "\n" commands.toList
+    Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database sql
+      (create := false) (readOnly := false)
+      (busyMs := (min busyMs 2147483647).toUInt32) (foreignKeys := true)
+  else
+    Hydra.Sql.SQLite.run executable database commands false hdr busyMs
 
 private def transaction (sql : String) : String × String :=
   -- Each adapter batch is either one explicit transaction or a single
@@ -50,7 +57,11 @@ public def guardedLines (domain identity : String) (executable database : System
     (sql : String) : IO String := do
   let (begin, command) := transaction sql
   let header ← setup domain identity begin "1"
-  queryLines executable database (header ++ "\n" ++ command)
+  if ← Hydra.Sql.SQLite.useFfi executable then
+    Hydra.Sql.SQLiteFfi.Pool.pooledQueryLines database (header ++ "\n" ++ command)
+      (create := false) (readOnly := false) (busyMs := 5000) (foreignKeys := true)
+  else
+    queryLines executable database (header ++ "\n" ++ command)
 
 /-- Run complete statements under one pinned write lock. The shell reaches
 the separate commit only if every earlier command succeeded. -/

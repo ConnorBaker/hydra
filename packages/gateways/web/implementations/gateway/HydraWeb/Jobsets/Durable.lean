@@ -323,6 +323,19 @@ public def DurableService.lookup (service : DurableService) (scope : Scope) (tri
 public def DurableService.inventory (service : DurableService) (scope : Scope) : IO (Array DurableReceipt) := do
   (← service.registry.inventory (encode scope)).mapM (readReceipt scope)
 
+/-- Recover all registered obligations across multiple scopes in one batched
+registry snapshot when supported. -/
+public def DurableService.inventoryScopes (service : DurableService) (scopes : Array Scope) :
+    IO (Array DurableReceipt) := do
+  let encoded := scopes.map encode
+  let pairs ← service.registry.inventoryScopes encoded
+  let mut all : Array DurableReceipt := #[]
+  for i in [:min scopes.size pairs.size] do
+    let scope := scopes[i]!
+    for entry in pairs[i]!.2 do
+      all := all.push (← readReceipt scope entry)
+  return all
+
 /-- Read a bounded part of the original scoped receipts by exclusive invocation. -/
 public def DurableService.inventoryPage (service : DurableService) (scope : Scope) (after : UInt64)
     (limit : Nat) : IO (Array DurableReceipt) := do

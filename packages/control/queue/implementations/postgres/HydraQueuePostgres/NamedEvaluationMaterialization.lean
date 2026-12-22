@@ -252,6 +252,7 @@ private def number (text : String) : Except String Nat :=
 
 /-- Decode both terminal fields together, preserving an explicit empty seal. -/
 public def parse (reply : String) : Except String Snapshot := do
+  if reply.isEmpty then throw "missing report checkpoint (bytes=0)"
   let #[frontier, count, outcome, entries] ← (← Json.parse reply).getArr? | throw "missing report checkpoint"
   let next ← number (← fromJson? frontier)
   let terminal ← if count == .null && outcome == .null then pure none else do

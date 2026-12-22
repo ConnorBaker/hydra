@@ -196,8 +196,11 @@ private def confirmGroup (l : GroupLink) (item : SelectedIntent) (key : Key) : I
 private def deliverGroup (l : GroupLink) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO Bool := do
   let e := l.evaluator
+  let d := l.destination
   let res ← deliverTransfer l render g route (Early.prepareAgainst e.source e.writer e.config l.rule l.policy g route)
-    (validateGroup l) "unconfirmed managed group checkpoint" fun item _ key => confirmGroup l item key
+    (validateGroup l) "unconfirmed managed group checkpoint" (fun item _ key => confirmGroup l item key)
+    (afterConfirm := fun item key =>
+      discard <| PostgresAdmission.Enrollment.retainRegistered d.writer d.config l.rule item key)
   return res.isSome
 
 end ManagedWarm
@@ -311,5 +314,69 @@ public def ScheduledObservation.inspectGroup (l : GroupLink) (render : Render)
   discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
     link.route.history link.route.scope link.rule expected key
   return some (g, some (item, key))
+
+/-- Live read-only grouped observation for gateway historical GETs. Unlike
+`inspectGroup`, treats in-flight ticketed transfers (between `accept`/`confirm`
+and `finish`/`retainRegistered`) as provisional (`some (g, none)`) rather than
+failing with an empty-row JSON error, while still verifying every committed
+ticket, classification, and enrollment invariant. -/
+public def ScheduledObservation.observeGroupLive (l : GroupLink) (render : Render)
+    (scope : String) (token : ByteArray) (placement : EvaluationEnrollment.Placement)
+    (id : JournalAuthority.Id) : IO (Option (Grant × Option (SelectedIntent × Key))) := do
+  let link ← verifiedGroup l; let e := link.evaluator; let d := link.destination
+  let trigger ← Reconcile.triggerAt e scope token placement
+  let (call, original) ← Scheduled.proposalAt link trigger id placement.claimant
+  let c := e.config
+  let tx := PostgresAdmission.Identity.scopedLedger e.source e.writer c
+  let view ← ResourceReservedPostgres.Decision.read tx c.pin c.pool c.limits call
+  if view.winner.isNone then return none
+  let saved ← PostgresAdmission.Identity.observeEnrollment e.source e.writer c .ordinary call
+  unless view.receipt = some (.recorded (.granted 0)) ∧ view.winner.map (·.row.call) = some call ∧ saved = some original do
+    throw (IO.userError "unconfirmed grouped evaluator grant")
+  let g : Grant := ⟨call, 0, id.val⟩
+  let work ← IO.ofExcept g.work
+  let rows ← ManagedWarm.inventory link work
+  let (pending, snapshot) ← selectionStatus tx link.policy g
+  if rows.isEmpty then
+    if pending then
+      unless (← pendingSelection tx link.policy g).isSome do
+        throw (IO.userError "missing pending grouped selection ticket")
+      return some (g, none)
+    unless (← IO.ofExcept (ManagedWarm.resume link work snapshot)) == snapshot.position.next do
+      throw (IO.userError "missing committed group registration")
+    return some (g, none)
+  let [(item, key)] := rows.toList | throw (IO.userError "ambiguous grouped registration")
+  let checkFinished (snap : Snapshot) : IO (Option (Grant × Option (SelectedIntent × Key))) := do
+    let page ← IO.ofExcept (ManagedWarm.lastPage work snap)
+    let expected ← IO.ofExcept (ManagedWarm.classify link render g page)
+    unless decide (expected = item) do throw (IO.userError "changed grouped report")
+    let answer ← d.writer s!"SELECT CASE WHEN EXISTS (SELECT FROM {ResourceReservedPostgres.table}.proposal_enrollment
+        WHERE scope = {PostgresAdmission.Enrollment.caller link.target} AND {PostgresSql.parentKey key})
+      THEN 'present' ELSE 'absent' END" true
+    if answer == "absent" then
+      let granted ← d.writer s!"SELECT EXISTS (SELECT FROM {ResourceReservedPostgres.table}.recoverable_grants
+        WHERE {PostgresSql.parentKey key})" true
+      unless granted == "f" do
+        throw (IO.userError "grouped realization granted without enrollment")
+      return some (g, none)
+    unless answer == "present" do
+      throw (IO.userError "unconfirmed grouped enrollment")
+    discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
+      link.route.history link.route.scope link.rule expected key
+    return some (g, some (item, key))
+  if pending then
+    match ← pendingSelection tx link.policy g with
+    | some (r, citation) =>
+      let expected ← IO.ofExcept (ManagedWarm.classify link render g r.page)
+      unless decide (expected = item) && citation = item.evidence do
+        throw (IO.userError "changed pending grouped selection")
+      return some (g, none)
+    | none =>
+      let (pending2, snapshot2) ← selectionStatus tx link.policy g
+      if pending2 then
+        throw (IO.userError "inconsistent pending grouped selection")
+      checkFinished snapshot2
+  else
+    checkFinished snapshot
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres

@@ -74,10 +74,12 @@ private def checkReplay : IO Unit := do
   let model ← IO.mkRef (Hydra.Realization.Registration.State.empty 17 :
     Hydra.Realization.Registration.State Attempt (List String) String Iets.Job)
   let calls ← IO.mkRef 0
-  let registry : Registry Attempt (List String) String Iets.Job :=
-    ⟨fun intent => do
+  let registry : Registry Attempt (List String) String Iets.Job := {
+    ensure := fun intent => do
       calls.modify (· + 1)
-      model.modifyGet (·.ensure 18 intent), pure #[]⟩
+      model.modifyGet (·.ensure 18 intent)
+    observe := pure #[]
+  }
   let receipts ← IO.mkRef (#[] : Array Hydra.Completion.Key)
   let apply := fun state line => do
     let reader : Reader ByteArray ByteArray ByteArray := ⟨fun _ ordinal _ => do
@@ -130,8 +132,10 @@ private def checkReplay : IO Unit := do
 
 def main : IO Unit := do
   checkReplay
-  let registry : Registry Attempt (List String) Unit Unit := ⟨
-    fun _ => throw (IO.userError "unexpected registration in the fixture"), pure #[]⟩
+  let registry : Registry Attempt (List String) Unit Unit := {
+    ensure := fun _ => throw (IO.userError "unexpected registration in the fixture")
+    observe := pure #[]
+  }
   let initial : State ByteArray Nat String String := State.initial attempt input (fun _ => binding)
   let ingest := fun source => step (IetsJournal.reader (rawReader source)) registry initial 3
     (fun _ => #[]) (fun _ _ => ())

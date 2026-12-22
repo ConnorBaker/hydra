@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionApi.ResourceReservation
+public import HydraCompletionApi.BlockingReason
 import HydraFoundation.Distinct
 public import Lean.Data.Json
 
@@ -12,7 +13,7 @@ open Lean (Json FromJson ToJson fromJson? toJson)
 
 public section
 
-deriving instance FromJson, ToJson for Limit, Charge, Binding
+deriving instance FromJson, ToJson for Limit, Charge, Binding, NamedBlockingReason
 
 /-- Encode a deterministic proposal descriptor for the existing exact
 grant and caller-journal ports. Names are unique within one demand. -/

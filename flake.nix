@@ -656,15 +656,21 @@
           hydra-trigger-registry-postgres = pkgs.callPackage programs.hydra-trigger-registry.wrap {
             sqlite = null;
           };
+          hydra-iets = iets.packages.${system}.default.overrideAttrs (old: {
+            patches = (old.patches or [ ]) ++ [
+              ./packaging/patches/iets-branch-inventory.patch
+              ./packaging/patches/iets-deterministic-reports.patch
+            ];
+          });
           hydra-evaluator-worker = pkgs.callPackage programs.hydra-lean-evaluator.wrap {
-            iets = iets.packages.${system}.default;
+            iets = packages.${system}.hydra-iets;
           };
           hydra-realization-worker = pkgs.callPackage programs.hydra-worker.wrap {
             leanGrpcZlibHelper = packages.${system}.hydra-lean-zlib-helper;
           };
           hydra-web = web { };
           hydra-direct-gateway = pkgs.callPackage programs.hydra-direct-gateway.wrap {
-            iets = iets.packages.${system}.default;
+            iets = packages.${system}.hydra-iets;
           };
           hydra-local-direct = import ./deploy/local/package.nix {
             inherit pkgs;
@@ -697,9 +703,7 @@
             inherit (packages.${system}) hydra-cpu-policy;
             inherit (leanRuntime.components) hydra-managed-build;
           };
-          iets-with-branch-inventory = iets.packages.${system}.default.overrideAttrs (old: {
-            patches = (old.patches or [ ]) ++ [ ./packaging/patches/iets-branch-inventory.patch ];
-          });
+          iets-with-branch-inventory = packages.${system}.hydra-iets;
           tribuchet-agent-protocol = import ./subprojects/tribuchet-agent-protocol {
             inherit tribuchet system;
           };
@@ -952,6 +956,27 @@
             mkdir -p "$out/toolchains"
             ln -s ${leanBeamToolchain} "$out/toolchains/leanprover--lean4---v${leanToolchain.version}"
           '';
+          sqlFfiArchive =
+            pkgs.runCommand "hydra-sql-ffi-static"
+              {
+                nativeBuildInputs = [ pkgs.stdenv.cc ];
+                buildInputs = [
+                  leanToolchain
+                  pkgs.postgresql.dev
+                  pkgs.sqlite.dev
+                ];
+              }
+              ''
+                mkdir -p "$out/lib"
+                $CC -fPIC -O2 -I"${leanToolchain}/include" -I"${pkgs.lib.getDev pkgs.postgresql}/include" \
+                  -c ${./packages/substrates/sql/implementations/postgres-ffi/c/postgres_ffi.c} \
+                  -o postgres_ffi.o
+                $AR rcs "$out/lib/libhydra_pg_ffi.a" postgres_ffi.o
+                $CC -fPIC -O2 -I"${leanToolchain}/include" -I"${pkgs.lib.getDev pkgs.sqlite}/include" \
+                  -c ${./packages/substrates/sql/implementations/sqlite-ffi/c/sqlite_ffi.c} \
+                  -o sqlite_ffi.o
+                $AR rcs "$out/lib/libhydra_sqlite_ffi.a" sqlite_ffi.o
+              '';
           prepareLean = pkgs.writeShellApplication {
             name = "hydra-prepare-lean";
             runtimeInputs = [
@@ -1010,7 +1035,7 @@
             LEAN_CC = "${pkgs.stdenv.cc}/bin/cc";
             # Search the same OpenSSL used for the gRPC headers before the
             # toolchain's bundled libraries. Load only the libraries in use.
-            NIX_CFLAGS_LINK = "-L${pkgs.lib.getLib pkgs.openssl}/lib -L${pkgs.lib.getLib pkgs.sqlite}/lib -L${pkgs.lib.getLib pkgs.postgresql}/lib";
+            NIX_CFLAGS_LINK = "-L${sqlFfiArchive}/lib -L${pkgs.lib.getLib pkgs.openssl}/lib -L${pkgs.lib.getLib pkgs.sqlite}/lib -L${pkgs.lib.getLib pkgs.postgresql}/lib -Wl,-rpath,${pkgs.lib.getLib pkgs.postgresql}/lib -Wl,-rpath,${pkgs.lib.getLib pkgs.sqlite}/lib";
             NIX_LDFLAGS_BEFORE =
               if pkgs.stdenv.hostPlatform.isDarwin then
                 "-dead_strip_dylibs -rpath ${leanToolchain}/lib/lean"

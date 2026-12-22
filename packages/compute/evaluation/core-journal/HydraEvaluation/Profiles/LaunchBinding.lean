@@ -19,10 +19,28 @@ public def nixEvalJobsDescriptor (executable : String) (managed := false) : Exce
   let base := if managed then ManagedIets.profileDescriptor else Json.mkObj []
   return base.setObjVal! "nixEvalJobs" (toJson executable)
 
+/-- Opt-in deterministic report encoding (`"deterministicReports": true`) strips
+volatile timing telemetry (`stats`) before retaining report bytes in the journal.
+Omitting the field defaults to `false`, preserving legacy raw report bindings. -/
+public def deterministicReports (descriptor : Option Json) : Except String Bool := do
+  let some descriptor := descriptor | return false
+  let .ok obj := descriptor.getObj? | return false
+  let some raw := obj.get? "deterministicReports" | return false
+  fromJson? raw
+
+private def stripDeterministicReports (descriptor : Json) : Except String Json := do
+  let .ok obj := descriptor.getObj? | return descriptor
+  match obj.get? "deterministicReports" with
+  | none => return descriptor
+  | some raw =>
+    let _ : Bool ← fromJson? raw
+    return Json.obj (obj.erase "deterministicReports")
+
 /-- A staged profile binds exactly the root metadata alongside its provider
 and optional managed execution policy. Store routes are never profile data. -/
 public def Profile.inputArtifact? (profile : Profile) : Except String (Option InputStaging.Artifact) := do
-  let some descriptor := profile.bindingDescriptor | return none
+  let some rawDescriptor := profile.bindingDescriptor | return none
+  let descriptor ← stripDeterministicReports rawDescriptor
   let .ok obj := descriptor.getObj? | return none
   let some raw := obj.get? "inputArtifact" | return none
   let artifact : InputStaging.Artifact ← fromJson? raw
@@ -37,7 +55,8 @@ public def Profile.inputArtifact? (profile : Profile) : Except String (Option In
 
 /-- Legacy profiles without this descriptor continue to use Iets. -/
 public def Profile.nixEvalJobs (profile : Profile) : Except String (Option String) := do
-  let some descriptor := profile.bindingDescriptor | return none
+  let some rawDescriptor := profile.bindingDescriptor | return none
+  let descriptor ← stripDeterministicReports rawDescriptor
   let staged := (← profile.inputArtifact?).isSome
   let .ok obj := descriptor.getObj? | return none
   let some value := obj.get? "nixEvalJobs" | return none
@@ -57,7 +76,8 @@ public def Profile.managedProvider (profile : Profile) (executable : String) :
       !profile.source.contains '\x00' && profile.evaluationArgs.all (!·.contains '\x00') do
     throw "invalid managed executable, source or argument"
   let some path ← profile.nixEvalJobs | do
-    unless (← profile.inputArtifact?).isSome || profile.bindingDescriptor == some ManagedIets.profileDescriptor do
+    let stripped ← profile.bindingDescriptor.mapM stripDeterministicReports
+    unless (← profile.inputArtifact?).isSome || stripped == some ManagedIets.profileDescriptor do
       throw "unexpected managed evaluator profile fields"
     return .iets
   unless path == executable do throw "managed evaluator differs from the profile executable"
@@ -66,6 +86,7 @@ public def Profile.managedProvider (profile : Profile) (executable : String) :
 /-- Resolve the alternate executable and exact profile bytes at both endpoints. -/
 public def Profile.launchBinding (profile : Profile) (executable : String) :
     Except String (Option String × ByteArray) := do
+  discard <| deterministicReports profile.bindingDescriptor
   let alternate ← profile.nixEvalJobs
   let selected := alternate.getD executable
   if ← ManagedIets.enabled profile.bindingDescriptor then

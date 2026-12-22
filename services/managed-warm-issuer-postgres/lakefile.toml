@@ -56,6 +56,6 @@ path = "../../packages/storage/store/implementations/nix"
 name = "hydra-lib-worker"
 path = "../../packages/compute/worker/core"
 [[lean_exe]]
-moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-l:libhydra_pg_ffi.a", "-lpq", "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-managed-warm-issuer-postgres"
 root         = "HydraManagedWarmIssuerPostgresMain"

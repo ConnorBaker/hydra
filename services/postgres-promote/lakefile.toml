@@ -20,6 +20,6 @@ path = "../../packages/storage/completion/implementations/sql"
 name = "hydra-lib-foundation"
 path = "../../packages/foundation/core"
 [[lean_exe]]
-moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
+moreLinkArgs = [ "-l:libhydra_pg_ffi.a", "-lpq", "-l:libhydra_sqlite_ffi.a", "-lsqlite3", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-postgres-promote"
 root         = "HydraPostgresPromoteMain"
