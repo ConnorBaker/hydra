@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
+#include <fcntl.h>
 #include <lean/lean.h>
 #include <libpq-fe.h>
 #include <limits.h>
@@ -12,6 +13,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #ifdef __APPLE__
 #define HYDRA_STAT_MTIME_SEC(st) ((int64_t)(st).st_mtimespec.tv_sec)
@@ -196,13 +198,26 @@ lean_obj_res hydra_pg_check_service_permissions(b_lean_obj_arg service_file_obj,
   }
   const char *service_file = lean_string_cstr(service_file_obj);
   const char *service = lean_string_cstr(service_obj);
-  FILE *f = fopen(service_file, "r");
-  if (!f) {
+  int fd = open(service_file, O_RDONLY | O_NONBLOCK);
+  if (fd < 0) {
     return lean_io_result_mk_ok(lean_box(0));
   }
   struct stat st;
-  if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0077) == 0) {
-    fclose(f);
+  if (fstat(fd, &st) != 0) {
+    close(fd);
+    return mk_user_error("failed to inspect PostgreSQL service configuration file");
+  }
+  if (!S_ISREG(st.st_mode)) {
+    close(fd);
+    return mk_user_error("PostgreSQL service configuration must be a regular file");
+  }
+  if ((st.st_mode & 0077) == 0) {
+    close(fd);
+    return lean_io_result_mk_ok(lean_box(0));
+  }
+  FILE *f = fdopen(fd, "r");
+  if (!f) {
+    close(fd);
     return lean_io_result_mk_ok(lean_box(0));
   }
   char *line = NULL;
@@ -361,8 +376,22 @@ static lean_obj_res hydra_pg_open_impl(b_lean_obj_arg service_file_obj, b_lean_o
   char timeout_buf[32];
   snprintf(timeout_buf, sizeof(timeout_buf), "%u", (unsigned)connect_timeout_sec);
 
-  FILE *f = fopen(service_file, "r");
+  int fd = open(service_file, O_RDONLY | O_NONBLOCK);
+  if (fd < 0) {
+    return mk_user_error("failed to open PostgreSQL service configuration file");
+  }
+  struct stat st;
+  if (fstat(fd, &st) != 0) {
+    close(fd);
+    return mk_user_error("failed to inspect PostgreSQL service configuration file");
+  }
+  if (!S_ISREG(st.st_mode)) {
+    close(fd);
+    return mk_user_error("PostgreSQL service configuration must be a regular file");
+  }
+  FILE *f = fdopen(fd, "r");
   if (!f) {
+    close(fd);
     return mk_user_error("failed to open PostgreSQL service configuration file");
   }
 
@@ -389,8 +418,7 @@ static lean_obj_res hydra_pg_open_impl(b_lean_obj_arg service_file_obj, b_lean_o
   int has_keepalives_count = 0;
   int has_tcp_user_timeout = 0;
   int saw_password = 0;
-  struct stat st;
-  int have_stat = (fstat(fileno(f), &st) == 0);
+  int have_stat = 1;
   const char *parse_err = NULL;
   size_t service_len = strlen(service);
 
@@ -509,7 +537,7 @@ static lean_obj_res hydra_pg_open_impl(b_lean_obj_arg service_file_obj, b_lean_o
   if (!parse_err && !found_section) {
     parse_err = "PostgreSQL connection failed for configured libpq service";
   }
-  if (!parse_err && saw_password && (!have_stat || (S_ISREG(st.st_mode) && (st.st_mode & 0077) != 0))) {
+  if (!parse_err && saw_password && (!have_stat || !S_ISREG(st.st_mode) || (st.st_mode & 0077) != 0)) {
     parse_err = "PostgreSQL service configuration file with inline password must not be group- or world-accessible";
   }
 
@@ -648,6 +676,9 @@ lean_obj_res hydra_pg_open(b_lean_obj_arg service_file_obj, b_lean_obj_arg servi
   return hydra_pg_open_impl(service_file_obj, service_obj, connect_timeout_sec, 0, 0);
 }
 
+/* Note: PQconnectStart performs synchronous getaddrinfo() DNS resolution when
+ * `host` is a hostname rather than an IP literal (`hostaddr`), so callers needing
+ * strict connect deadlines should supply numeric IP literals via hostaddr/host. */
 lean_obj_res hydra_pg_open_timeout(b_lean_obj_arg service_file_obj, b_lean_obj_arg service_obj,
                                    uint32_t timeout_ms, lean_obj_arg w) {
   (void)w;
@@ -891,6 +922,78 @@ static lean_obj_res run_pg_binary_impl(b_lean_obj_arg conn_obj, b_lean_obj_arg s
       s->last_used = ++c->stmt_lru_tick;
       res = PQexecPrepared(c->conn, s->name, (int)nparams,
                            param_values, param_lengths, param_formats, 0);
+      if (res) {
+        ExecStatusType st = PQresultStatus(res);
+        if (st != PGRES_COMMAND_OK && st != PGRES_TUPLES_OK) {
+          const char *sqlstate = PQresultErrorField(res, PG_DIAG_SQLSTATE);
+          PGTransactionStatusType post_tx = PQtransactionStatus(c->conn);
+          if (sqlstate && (strcmp(sqlstate, "26000") == 0 || strcmp(sqlstate, "0A000") == 0)) {
+            int is_plan_change = (strcmp(sqlstate, "0A000") == 0);
+            if (post_tx != PQTRANS_IDLE && post_tx != PQTRANS_INTRANS) {
+              /* Cannot re-prepare inside an aborted transaction; evict slot so a
+               * future transaction re-prepares cleanly and return the original error. */
+              clear_stmt_slot(s);
+            } else {
+              /* Cached server-side statement was dropped (e.g., DEALLOCATE ALL /
+               * DISCARD ALL) or its cached plan result type changed: evict,
+               * re-prepare, and retry once. */
+              PQclear(res);
+              res = NULL;
+              c->saw_warning = 0;
+              if (is_plan_change) {
+                char dealloc_sql[64];
+                snprintf(dealloc_sql, sizeof(dealloc_sql), "DEALLOCATE %s", s->name);
+                PGresult *dres = PQexec(c->conn, dealloc_sql);
+                if (dres) {
+                  ExecStatusType dst = PQresultStatus(dres);
+                  if (dst != PGRES_COMMAND_OK) {
+                    const char *dsqlstate = PQresultErrorField(dres, PG_DIAG_SQLSTATE);
+                    PGTransactionStatusType post_dtx = PQtransactionStatus(c->conn);
+                    if (post_dtx == PQTRANS_INERROR || (dsqlstate && strcmp(dsqlstate, "26000") != 0)) {
+                      lean_obj_res derr = mk_pg_result_error("PostgreSQL prepared statement eviction failed", dres);
+                      PQclear(dres);
+                      clear_stmt_slot(s);
+                      pthread_mutex_unlock(&c->mu);
+                      free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+                      return derr;
+                    }
+                  }
+                  PQclear(dres);
+                }
+                c->saw_warning = 0;
+              }
+              PGresult *pres = PQprepare(c->conn, s->name, sql, (int)nparams, param_oids);
+              if (!pres) {
+                clear_stmt_slot(s);
+                pthread_mutex_unlock(&c->mu);
+                free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+                return mk_user_error("PostgreSQL prepare returned null result");
+              }
+              if (PQresultStatus(pres) != PGRES_COMMAND_OK) {
+                lean_obj_res perr = mk_pg_result_error("PostgreSQL prepare failed", pres);
+                PQclear(pres);
+                clear_stmt_slot(s);
+                pthread_mutex_unlock(&c->mu);
+                free_binary_params(param_oids, param_values, param_lengths, param_formats, owned_text, nparams);
+                return perr;
+              }
+              PQclear(pres);
+              s->last_used = ++c->stmt_lru_tick;
+              res = PQexecPrepared(c->conn, s->name, (int)nparams,
+                                   param_values, param_lengths, param_formats, 0);
+              if (res) {
+                ExecStatusType rst = PQresultStatus(res);
+                if (rst != PGRES_COMMAND_OK && rst != PGRES_TUPLES_OK) {
+                  const char *rsqlstate = PQresultErrorField(res, PG_DIAG_SQLSTATE);
+                  if (rsqlstate && (strcmp(rsqlstate, "26000") == 0 || strcmp(rsqlstate, "0A000") == 0)) {
+                    clear_stmt_slot(s);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     } else {
       PGTransactionStatusType tx = PQtransactionStatus(c->conn);
       if (tx == PQTRANS_IDLE || tx == PQTRANS_INTRANS) {

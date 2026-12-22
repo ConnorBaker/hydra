@@ -6,5 +6,5 @@ warningAsError = true
 
 [[lean_lib]]
 globs = [ "HydraSqlSQLiteFfi.+" ]
-moreLinkArgs = [ "-l:libhydra_sqlite_ffi.a", "-lsqlite3" ]
+moreLinkArgs = [ "-lhydra_sqlite_ffi", "-lsqlite3" ]
 name = "HydraSqlSQLiteFfi"

@@ -33,29 +33,7 @@ let
       "--version"
     ];
   }
-  // pkgs.lib.listToAttrs (
-    map
-      (
-        name:
-        pkgs.lib.nameValuePair name [
-          (pkgs.lib.getExe leanRuntime.programs.${name})
-        ]
-      )
-      [
-        "hydra-managed-warm-scaler-postgres"
-        "hydra-managed-warm-setup-postgres"
-        "hydra-managed-warm-issuer-postgres"
-        "hydra-scheduler-postgres"
-        "hydra-evaluation-reconciler-postgres"
-        "hydra-lean-evaluator"
-        "hydra-web-gateway"
-        "hydra-worker"
-        "hydra-managed-warm-worker-postgres"
-        "hydra-postgres-promote"
-        "hydra-trigger-registry"
-        "hydra-managed-admission-postgres"
-      ]
-  );
+  // pkgs.lib.mapAttrs (_: drv: [ (pkgs.lib.getExe drv) ]) leanRuntime.programs;
   linkageScript = pkgs.writeScript "check-postgres-linkage.py" ''
     #!${pkgs.python3}/bin/python3
     from collections import Counter
@@ -72,6 +50,9 @@ let
         result = subprocess.run(command, env=env, capture_output=True, timeout=25)
         if name in ("psql", "interpreter"):
             assert result.returncode == 0, (name, result.returncode, result.stderr.decode(errors="replace"))
+        elif name == "hydra-managed-build":
+            combined = result.stderr.lower() + result.stdout.lower()
+            assert result.returncode >= 0 and b"expected a managed build command" in combined, (name, result.returncode)
         else:
             combined = result.stderr.lower() + result.stdout.lower()
             assert result.returncode >= 0 and b"usage:" in combined, (name, result.returncode)
@@ -83,10 +64,10 @@ let
             if fields[1:3] != [b"binding", b"file"] or fields[5] != b"to":
                 continue
             source, provider = (Path(fields[i].decode()) for i in (3, 6))
-            if not source.name.startswith(("libpq.so", "libssl.so", "libcrypto.so")):
+            if not source.name.startswith(("libpq.so", "libssl.so", "libcrypto.so", "libhydra-lean-grpc", "libhydra-lib-sql-postgres-ffi")):
                 continue
             resolved[f"{source.name} -> {provider.name}"] += 1
-        bad = {k: v for k, v in resolved.items() if "lean" in k}
+        bad = {k: v for k, v in resolved.items() if "lean" in k.split(" -> ", 1)[1]}
         assert not bad, f"{name}: OpenSSL symbols bound to Lean runtime: {bad}"
         report[name] = dict(resolved)
     print(json.dumps(report, indent=2, sort_keys=True))

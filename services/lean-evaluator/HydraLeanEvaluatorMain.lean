@@ -324,4 +324,6 @@ public def main (args : List String) : IO Unit := do
       "hydra-evaluator-worker"
     else "hydra-lean-evaluator"
   let usageText := usage program
-  Hydra.Cli.dispatchUnit usageText (parseArgs usageText) execute args
+  Hydra.Cli.dispatchUnit usageText (parseArgs usageText) (fun cmd =>
+    try execute cmd
+    finally Hydra.Sql.Postgres.closePool) args

@@ -62,5 +62,10 @@ private def parseArgs : List String → Except String (System.FilePath × System
 public def main (args : List String) : IO UInt32 :=
   match Hydra.Cli.parseWrappedHelpAt 1 usage usage parseArgs args with
   | .ok (.help text) => IO.println text *> pure 0
-  | .ok (.parsed (psql, config)) => serve psql config *> pure 0
+  | .ok (.parsed (psql, config)) =>
+    try
+      serve psql config
+      pure 0
+    finally
+      Hydra.Sql.Postgres.closePool
   | .error err => Hydra.Cli.exitError err

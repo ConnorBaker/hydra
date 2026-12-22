@@ -84,4 +84,5 @@ private def parseArgs : List String → Except String (System.FilePath × System
 
 public def main : List String → IO UInt32 :=
   Hydra.Cli.dispatchWrappedAt 1 usage parseArgs fun (psql, file, once, inspect) =>
-    run psql file once inspect
+    try run psql file once inspect
+    finally Hydra.Sql.Postgres.closePool

@@ -219,4 +219,6 @@ private def execute : SchedulerCommand → IO UInt32
   | .serve address options => serve address options
 
 public def main : List String → IO UInt32 :=
-  Hydra.Cli.dispatch usage parseArgs execute
+  Hydra.Cli.dispatch usage parseArgs fun cmd =>
+    try execute cmd
+    finally Hydra.Sql.SQLite.closePool

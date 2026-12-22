@@ -71,12 +71,20 @@ private def execute (cli : CliArgs) : IO UInt32 := do
   | "promote" =>
     match ← run store.routes (backend plan) request with
     | .published receipt =>
-      if (← store.releaseIfCurrent receipt (release plan)) = some false then
+      match ← store.releaseIfCurrent receipt (release plan) with
+      | some true => pure ()
+      | some false =>
         throw (IO.userError "route receipt committed but PostgreSQL admission awaits exact recovery")
+      | none =>
+        -- Historical receipt whose candidate or cutoff is no longer active;
+        -- return the verified receipt without attempting admission release.
+        IO.eprintln "hydra-postgres-promote: historical route receipt is no longer active; skipped PostgreSQL admission release"
       IO.println (toJson receipt).compress
       return 0
     | other => Hydra.Cli.exitError s!"PostgreSQL promotion unobserved: {repr other}"
   | _ => throw (IO.userError "expected provision or promote")
 
 public def main : List String → IO UInt32 :=
-  Hydra.Cli.run (Hydra.Cli.parseWrappedHelp fullUsage usage parseArgs) execute
+  Hydra.Cli.run (Hydra.Cli.parseWrappedHelp fullUsage usage parseArgs) fun cli =>
+    try execute cli
+    finally Hydra.Sql.Postgres.closePool

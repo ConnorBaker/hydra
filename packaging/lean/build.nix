@@ -207,6 +207,11 @@ let
           + lib.optionalString openssl ''
             [[ "$loaded" == *"libcrypto.so.3 => ${ssl}/lib/libcrypto.so.3 "* ]]
             [[ "$loaded" == *"libssl.so.3 => ${ssl}/lib/libssl.so.3 "* ]]
+            crypto_line=$(awk -v s="libcrypto.so.3 => ${ssl}/lib/libcrypto.so.3 " 'index($0, s) { print NR; exit }' <<< "$loaded")
+            ssl_line=$(awk -v s="libssl.so.3 => ${ssl}/lib/libssl.so.3 " 'index($0, s) { print NR; exit }' <<< "$loaded")
+            lean_line=$(awk -v s="libleanshared.so => ${leanShared}/lib/libleanshared.so " 'index($0, s) { print NR; exit }' <<< "$loaded")
+            [[ -n "$crypto_line" && -n "$ssl_line" && -n "$lean_line" ]]
+            (( crypto_line < lean_line && ssl_line < lean_line ))
           ''
         );
         meta = {

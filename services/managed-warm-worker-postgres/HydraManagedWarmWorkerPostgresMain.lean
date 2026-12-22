@@ -313,5 +313,10 @@ public def main (args : List String) : IO UInt32 := do
   let usageText := usage profile
   match Hydra.Cli.parseWrappedHelpAt 5 usageText usageText (parseArgs profile usageText) rest with
   | .ok (.help text) => IO.println text *> pure 0
-  | .ok (.parsed cmd) => execute cmd *> pure 0
+  | .ok (.parsed cmd) =>
+    try
+      execute cmd
+      pure 0
+    finally
+      Hydra.Sql.Postgres.closePool
   | .error err => Hydra.Cli.exitError err

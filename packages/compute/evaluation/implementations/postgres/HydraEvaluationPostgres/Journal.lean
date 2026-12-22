@@ -171,6 +171,11 @@ private def execute (client : IO.Process.SpawnArgs) : Execute := fun sql readOnl
     | throw (IO.userError "unconfirmed PostgreSQL evaluation journal transaction")
   return (String.intercalate "\n" rows.reverse).trimAscii.toString
 
+-- Legacy entry points receive only a `psql` path and rely on ambient libpq
+-- connection settings. `Hydra.Sql.PostgresFfi.Pool.pooledTransaction` requires
+-- an explicit `(serviceFile, service)` and `postgres_ffi.c` scrubs ambient
+-- `PGSERVICE`/`PGSERVICEFILE` at load time, so `legacy` remains on `execute`.
+-- Protected journals (`Protected.lean`) route through `pooledTransaction`.
 private def legacy (executable : System.FilePath) (install := false) : Execute := fun sql ro =>
   let lock := if install then "pg_advisory_xact_lock" else "pg_advisory_xact_lock_shared"
   let missing := if install then "false" else

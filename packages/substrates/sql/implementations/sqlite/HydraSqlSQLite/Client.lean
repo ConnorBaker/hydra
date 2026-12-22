@@ -223,6 +223,11 @@ public def initializeStoreLinesPooled (executable database : System.FilePath) (s
     IO System.FilePath :=
   initializeUsing @queryLinesPooled executable database schema
 
+/-- Close and evict all cached persistent `libsqlite3` connections opened by this
+process so pollers and services release database handles cleanly on shutdown. -/
+public def closePool : IO Unit :=
+  Hydra.Sql.SQLiteFfi.Pool.closeAll
+
 end Hydra.Sql.SQLite
 
 namespace Hydra.Completion.Sql

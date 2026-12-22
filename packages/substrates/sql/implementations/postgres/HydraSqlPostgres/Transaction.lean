@@ -22,11 +22,13 @@ public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false
 private def batchArgs : Array String :=
   #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only", "--set", "ON_ERROR_STOP=1"]
 
-private def batch (client : IO.Process.SpawnArgs) (statement : String) (readOnly : Bool) :
+private def batch (client : IO.Process.SpawnArgs) (statement : String) (readOnly : Bool)
+    (repeatableReadOnReadOnly : Bool := false) :
     IO.Process.SpawnArgs × String :=
+  let level := if readOnly && repeatableReadOnReadOnly then "REPEATABLE READ" else "READ COMMITTED"
   let access := if readOnly then "READ ONLY" else "READ WRITE"
   let input := s!"SET client_min_messages = warning;
-BEGIN ISOLATION LEVEL READ COMMITTED {access};
+BEGIN ISOLATION LEVEL {level} {access};
 SET LOCAL search_path = pg_catalog, pg_temp;
 SET LOCAL synchronous_commit = on;
 {statement};
@@ -36,8 +38,16 @@ COMMIT;\n"
 /-- Execute trusted adapter SQL with the configured client, passing the
 transaction on standard input so evidence need not fit one process argument. -/
 public def transactionOn (client : IO.Process.SpawnArgs) : Transaction := fun statement readOnly => do
-  let (args, input) := batch client statement readOnly
+  let (args, input) := batch client statement readOnly false
   Sql.runConfiguredInput args input (rejectStderr := true)
+
+/-- Execute trusted adapter SQL with the configured client, running read-only
+calls at `REPEATABLE READ READ ONLY` so multi-statement reads observe one
+consistent snapshot without read-tear. -/
+public def transactionOnRepeatableRead (client : IO.Process.SpawnArgs) : Transaction :=
+  fun statement readOnly => do
+    let (args, input) := batch client statement readOnly true
+    Sql.runConfiguredInput args input (rejectStderr := true)
 
 /-- Read trusted SQL through one direct psql process. The absolute monotonic
 deadline covers connection, statement and pipe waits. Never use cancellation

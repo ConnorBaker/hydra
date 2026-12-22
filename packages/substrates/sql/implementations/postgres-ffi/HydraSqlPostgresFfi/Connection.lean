@@ -171,7 +171,9 @@ public def «open» (serviceFile : System.FilePath) (service : String)
   openRaw serviceFile service connectTimeoutSec
 
 /-- Open a persistent `libpq` connection with a monotonic non-blocking connect
-and startup-handshake deadline in milliseconds (`PQconnectStartParams` + `PQconnectPoll`). -/
+and startup-handshake deadline in milliseconds (`PQconnectStart` + `PQconnectPoll`).
+Note: `PQconnectStart` performs synchronous `getaddrinfo` DNS resolution when
+`host` is a hostname rather than an IP literal (`hostaddr`). -/
 public def openTimeout (serviceFile : System.FilePath) (service : String)
     (timeoutMs : UInt32) : IO Connection := do
   validateService serviceFile service

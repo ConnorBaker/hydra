@@ -88,6 +88,19 @@ public def Service.transaction (service : Service) : Postgres.Transaction := fun
   else
     Postgres.transactionOn (← service.client) command readOnly
 
+/-- Supply one fixed-writer transaction runner whose read-only calls run at
+`REPEATABLE READ READ ONLY` so multi-statement reads observe one consistent
+snapshot without read-tear. Uses the persistent `libpq` C-FFI pool for stock
+`psql`, and falls back to spawning custom client wrappers (or when
+`HYDRA_SQL_DISABLE_FFI` is set). -/
+public def Service.repeatableReadTransaction (service : Service) : Postgres.Transaction :=
+  fun command readOnly => do
+    service.validate
+    if ← useFfiClient service.psql then
+      Hydra.Sql.PostgresFfi.Pool.pooledTransaction service.serviceFile service.name true command readOnly
+    else
+      Postgres.transactionOnRepeatableRead (← service.client) command readOnly
+
 /-- Supply a fixed-writer transaction runner that guards every query with
 `primaryWriteGuard` so replica or read-only sessions fail cleanly. -/
 public def Service.primaryTransaction (service : Service)

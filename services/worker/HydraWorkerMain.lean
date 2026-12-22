@@ -768,4 +768,8 @@ private def parseCommand (usageText : String) (args : List String) : Except Stri
 public def main (args : List String) : IO UInt32 := do
   let program := if (← IO.getEnv "HYDRA_CLI_NAME") == some "hydra-realization-worker" then
       "hydra-realization-worker" else "hydra-worker"
-  Hydra.Cli.dispatch (usage program) (parseCommand (usage program)) id args
+  Hydra.Cli.dispatch (usage program) (parseCommand (usage program)) (fun act =>
+    try act
+    finally
+      try Hydra.Sql.Postgres.closePool
+      finally Hydra.Sql.SQLite.closePool) args

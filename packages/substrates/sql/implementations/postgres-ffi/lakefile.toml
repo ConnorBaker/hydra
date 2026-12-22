@@ -6,5 +6,5 @@ warningAsError = true
 
 [[lean_lib]]
 globs = [ "HydraSqlPostgresFfi.+" ]
-moreLinkArgs = [ "-l:libhydra_pg_ffi.a", "-lpq" ]
+moreLinkArgs = [ "-lhydra_pg_ffi", "-lpq" ]
 name = "HydraSqlPostgresFfi"

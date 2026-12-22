@@ -75,7 +75,21 @@ def main (args : List String) : IO Unit := do
     IO.FS.writeBinFile serviceFile nulBytes
     requireFailure (Connection.open serviceFile "hydra")
       "expected embedded NUL inside pg_service.conf to fail"
+
+    -- Reject non-regular service configuration files (character device and FIFO) without blocking.
+    requireFailure (checkServicePermissions "/dev/null" "hydra")
+      "expected checkServicePermissions to reject /dev/null"
+    requireFailure (Connection.open "/dev/null" "hydra")
+      "expected Connection.open to reject /dev/null"
+    let fifoPath := tmpDir / "pg_service.fifo"
+    let mkfifoOut ← IO.Process.output { cmd := "mkfifo", args := #[fifoPath.toString] }
+    if mkfifoOut.exitCode == 0 then
+      requireFailure (checkServicePermissions fifoPath "hydra")
+        "expected checkServicePermissions to reject FIFO"
+      requireFailure (Connection.open fifoPath "hydra")
+        "expected Connection.open to reject FIFO"
   finally
+    try IO.FS.removeFile (tmpDir / "pg_service.fifo") catch _ => pure ()
     try IO.FS.removeFile serviceFile catch _ => pure ()
     try IO.FS.removeDir tmpDir catch _ => pure ()
   let envAfter ← IO.getEnv "PGSERVICEFILE"
@@ -216,6 +230,15 @@ def main (args : List String) : IO Unit := do
       let prepHit2 ← conn.queryLinesPrepared "SELECT $1::int8 + 1;" #[.int8 99]
       require (prepHit1 == "42" && prepHit2 == "100")
         s!"unexpected prepared hit results: {prepHit1}, {prepHit2}"
+
+      -- Server-side DEALLOCATE ALL must trigger cache eviction and single-retry recovery.
+      conn.exec "DEALLOCATE ALL;"
+      let prepRecovered ← conn.queryLinesPrepared "SELECT $1::int8 + 1;" #[.int8 7]
+      require (prepRecovered == "8")
+        s!"unexpected prepared recovery result after DEALLOCATE ALL: {prepRecovered}"
+      let prepRecoveredHit ← conn.queryLinesPrepared "SELECT $1::int8 + 1;" #[.int8 12]
+      require (prepRecoveredHit == "13")
+        s!"unexpected prepared hit result after recovery: {prepRecoveredHit}"
 
       for i in [:72] do
         let sql := s!"SELECT {i} + $1::int8;"

@@ -128,4 +128,5 @@ private def parseArgs : List String → Except String (String × String × Bool)
 
 public def main : List String → IO Unit :=
   Hydra.Cli.dispatchUnit usage parseArgs fun (config, bind, bootstrap) =>
-    serve config bind bootstrap
+    try serve config bind bootstrap
+    finally Hydra.Sql.Postgres.closePool
