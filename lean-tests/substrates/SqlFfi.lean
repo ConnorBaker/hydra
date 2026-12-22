@@ -342,6 +342,15 @@ def main : IO Unit := do
         #[.int 1] (readOnly := true)
       require (reopenedCount == "1")
         s!"expected 1 row in reopened DB, got {reopenedCount}"
+
+      -- Session-scoped PRAGMA query_only = ON must not persist across pooled writable batches.
+      let qoVal ← Pool.pooledQueryLines db "PRAGMA query_only = ON;\nSELECT 1;" (readOnly := false)
+      require (qoVal == "1") s!"unexpected query_only SELECT result: {qoVal}"
+      discard <| Pool.pooledQueryLines db
+        "CREATE TABLE after_qo (id INTEGER PRIMARY KEY); INSERT INTO after_qo VALUES (42);"
+        (readOnly := false)
+      let afterQo ← Pool.pooledQueryLines db "SELECT id FROM after_qo;" (readOnly := true)
+      require (afterQo == "42") s!"expected writable batch after query_only=ON to succeed, got {afterQo}"
     finally
       Pool.closeAll
 

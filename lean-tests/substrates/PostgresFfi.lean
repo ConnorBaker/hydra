@@ -250,7 +250,7 @@ def main (args : List String) : IO Unit := do
       let v1 ← Pool.pooledTransaction rotConf serviceName false "SELECT 'pool1';" true
       require (v1 == "pool1") s!"unexpected pooled result: {v1}"
 
-      -- Hostile PGSERVICE envvar must be neutralized by service='' override.
+      -- Hostile PGSERVICE envvar must be scrubbed at FFI init and rejected if re-set.
       let (cmd, subArgs) ← match scriptRunner? with
         | some (runner, scriptPath) =>
           pure (runner, #["-DwarningAsError=true", "--run", scriptPath, "--pgservice-check", rotConf.toString, serviceName])

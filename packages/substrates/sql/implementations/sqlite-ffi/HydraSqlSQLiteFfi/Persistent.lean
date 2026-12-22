@@ -51,7 +51,7 @@ private def dropSlot (st : ClientState) : IO ClientState := do
     try conn.close catch _ => pure ()
   return { st with conn := none }
 
-private def ensureClean (conn : Connection) : IO Bool := do
+private def ensureClean (config : Config) (conn : Connection) : IO Bool := do
   let openNow ← try conn.isOpen catch _ => pure false
   unless openNow do return false
   let inTx ← try conn.inTransaction catch _ => pure true
@@ -62,6 +62,10 @@ private def ensureClean (conn : Connection) : IO Bool := do
         return false
     catch _ =>
       return false
+  unless config.readOnly do
+    try conn.exec "PRAGMA query_only = OFF;" catch _ => return false
+  let fkSql := if config.foreignKeys then "PRAGMA foreign_keys = ON;" else "PRAGMA foreign_keys = OFF;"
+  try conn.exec fkSql catch _ => return false
   try conn.resetTemp catch _ => pure ()
   return true
 
@@ -70,7 +74,7 @@ private def acquire (config : Config) : Std.AtomicT ClientState IO Connection :=
   if st.closed then
     throw (IO.userError "SQLite persistent client is closed")
   if let some conn := st.conn then
-    if (← ensureClean conn) && (← conn.sameFile config.path) then
+    if (← ensureClean config conn) && (← conn.sameFile config.path) then
       return conn
     set (← dropSlot st)
   let current ← get
@@ -79,8 +83,8 @@ private def acquire (config : Config) : Std.AtomicT ClientState IO Connection :=
   set { current with conn := some conn, allowCreate := false }
   return conn
 
-private def cleanupAfter (conn : Connection) : Std.AtomicT ClientState IO Unit := do
-  unless ← ensureClean conn do
+private def cleanupAfter (config : Config) (conn : Connection) : Std.AtomicT ClientState IO Unit := do
+  unless ← ensureClean config conn do
     try conn.close catch _ => pure ()
     modify fun st => { st with conn := none }
 
@@ -90,11 +94,11 @@ private def runBatch {α : Type} (client : PersistentClient) (act : Connection �
     try
       let value ← act conn
       if ← conn.inTransaction then
-        cleanupAfter conn
+        cleanupAfter client.config conn
         throw (IO.userError "SQLite batch left an uncommitted transaction")
       return value
     catch err =>
-      cleanupAfter conn
+      cleanupAfter client.config conn
       throw err
 
 /-- Resolve non-memory paths to absolute paths, open a persistent `sqlite3`
@@ -181,7 +185,7 @@ public def withTransaction {α : Type} (client : PersistentClient)
     try
       conn.withTransaction (readOnly := readOnly) act
     catch err =>
-      cleanupAfter conn
+      cleanupAfter client.config conn
       throw err
 
 private def hasExplicitTransaction (sql : String) : Bool :=
