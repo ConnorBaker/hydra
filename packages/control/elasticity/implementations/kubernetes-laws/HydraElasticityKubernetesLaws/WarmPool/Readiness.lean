@@ -232,7 +232,7 @@ public def HotCache (allocated consumed : World) (version : String) : Prop :=
 
 /-- The merge patch requests exactly one replica and carries the Deployment
 UID and read version. No template is supplied. -/
-public def Refresh (config : Config) (target : Target) (version revision : String)
+private def Refresh (config : Config) (target : Target) (version revision : String)
     (reply : Json) (s t : World) : Prop :=
   ∃ exe args, config.client = .ok (exe, args) ∧
     let body := Json.mkObj [

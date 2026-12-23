@@ -95,7 +95,7 @@ variable {call : Call} {s t : World} {q : Request} {r : Reply}
 
 /-- Invert every terminated run. The worker received a matching answer and
 the service cell holds the complete request, even on refusal. -/
-public theorem completed_trace {events : List Label} {old : Value} {final}
+private theorem completed_trace {events : List Label} {old : Value} {final}
     (run : network.MTr (AuthorityCall.initial (answers call s t) q old) events final)
     (done : ∀ role, final.net role = .nil) :
     ∃ r, events = [.com .client .service (.request q : Value), .com .service .client (.response q r : Value)] ∧

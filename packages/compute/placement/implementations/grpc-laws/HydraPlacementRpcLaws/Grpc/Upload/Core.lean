@@ -187,7 +187,7 @@ private theorem finish_ok {closed : UploadAck} {extent : Nat}
     · simp [parsed, le] at ok; cases ok
 
 /-- A successfully acknowledged input and Finish leading to the first Read world. -/
-public def Submitted (call : Call) (snapshot : Snapshot) (before : World)
+private def Submitted (call : Call) (snapshot : Snapshot) (before : World)
     (token : String) (extent : Nat) (startRead : World) : Prop :=
   tokenShape token = true ∧
   extent ≤ snapshot.requests.size ∧
@@ -304,15 +304,6 @@ private theorem append_size (token : String) (offset : Nat) (packed : ByteArray)
     String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty, Bool.not_false, ite_true, Id.run,
     show ByteArray.empty.isEmpty = true from rfl, Bool.not_true, Bool.false_eq_true, ite_false]
   split <;> cases packed.isEmpty <;> simp [pure, field_size]
-
-/-- The Read budget wrapper attaches `field 3` with the client's reply ceiling. -/
-public theorem withReadBudget_request (limits : Limits) (call : Call)
-    (token : String) (offset : Nat) :
-    withReadBudget limits call "Read" (UploadPosition.encode ⟨token, toString offset⟩) =
-      call "Read" (UploadRead.encode ⟨token, toString offset, toString limits.replyBytes⟩) := by
-  simp only [withReadBudget, ite_true, UploadPosition.encode, UploadRead.encode,
-    Nat.toString_eq_repr, String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty, Bool.not_false, Id.run]
-  split <;> rfl
 
 section
 set_option experimental.vcgen true

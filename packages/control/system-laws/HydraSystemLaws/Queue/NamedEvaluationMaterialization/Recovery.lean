@@ -235,7 +235,7 @@ private theorem relay_fresh
     simp [openPage, rows, terminal, valid.sameAttempt, valid.sameSource, valid.sameStart]
 
 /-- The consumer checked prior answers and classified the complete page. -/
-public def CheckedPage (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
+private def CheckedPage (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
     (before : SQLite.Position) (rows : SQLite.Rows) (s t : World) : Prop :=
   checkRows journal grant work before rows s = .ok () t
 

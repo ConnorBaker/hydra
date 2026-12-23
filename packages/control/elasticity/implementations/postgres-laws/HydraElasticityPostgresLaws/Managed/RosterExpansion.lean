@@ -99,11 +99,4 @@ public theorem expandClaimants_rejects_overlap {existing additions : Array UInt6
   · simp only [h1, h2, h3, h4, ↓reduceIte]; exact ⟨_, rfl⟩
   simp only [h1, h2, h3, h4, hover, ↓reduceIte]; exact ⟨_, rfl⟩
 
-/-- Every claimant in the existing roster belongs to the expanded roster. -/
-public theorem expandClaimants_mem_left {existing additions expanded : Array UInt64}
-    (ok : expandClaimants existing additions = .ok expanded) {x : UInt64}
-    (hx : x ∈ existing) : x ∈ expanded := by
-  obtain ⟨_, _, _, _, _, rfl⟩ := expandClaimants_ok ok
-  exact qsort_perm.mem_iff.mpr (Array.mem_append_left additions hx)
-
 end Hydra.Controller.WarmPool.Postgres

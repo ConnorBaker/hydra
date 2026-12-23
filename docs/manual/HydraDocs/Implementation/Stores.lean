@@ -83,7 +83,7 @@ The realization agent reads the derivation, builds in the selected store, and in
 * *Agent execution.* `Hydra.Agent.realize` returns a bundle including the requested output and matching known paths; destination availability requires a separate store query.
 :::
 
-:::theorem "nix-static-terminal" (parent := "nix-realization-backend") (uses := "nix-realization-agent, nix-exact-publication-selection, accepted-realization-substitution, managed-nix-lifetime, worker-native-completion") (lean := "Hydra.Store.Realization.Bundle.accepted_output_iff, Hydra.Agent.NixInvocation.realized, Hydra.Store.PublicationRefinement.auditGenerated_accepted_iff, Hydra.Agent.NixExecutionBoundary.NamedDemand.completed")
+:::theorem "nix-static-terminal" (parent := "nix-realization-backend") (uses := "nix-realization-agent, nix-exact-publication-selection, accepted-realization-substitution, managed-nix-lifetime, worker-native-completion") (lean := "Hydra.Store.Realization.Bundle.accepted_output_iff, Hydra.Agent.NixInvocation.realized, Hydra.Agent.NixExecutionBoundary.NamedDemand.completed")
 Direct worker realization, generated build chains, and opt-in local named-demand execution preserve path coherence and admissible realization answers under a consistent evidence record:
 
 * *Path agreement and acceptance.* Accepted bindings extend one partial interpretation without conflicts; a literal path in the admitted job forces agreement across checks, and an output (or terminal generated chain) is admissible for an evidence record iff the record matches the input and root and satisfies validity, trust, and freshness.
@@ -97,7 +97,7 @@ Trace `realizeFrom` and the target build/query commands in order, check each dem
 The deployment must authenticate the journal writer, connect the manager response to the command, honor store selectors, and supply a coherent store through capture.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-static-terminal, nix-exact-publication-selection, realization-witness") (lean := "Hydra.Agent.NixInvocation.realized, Hydra.Store.Realization.Bundle.checkDemand_iff, Hydra.Agent.NixExecutionBoundary.NamedDemand.completed, Hydra.Store.RealizationRefinement.nix_realization_refinement")
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-static-terminal, nix-exact-publication-selection, realization-witness") (lean := "Hydra.Store.Realization.Bundle.checkDemand_iff, Hydra.Agent.NixExecutionBoundary.NamedDemand.completed, Hydra.Store.RealizationRefinement.nix_realization_refinement")
 Nix realization refinement pairs direct build invocations with staged derivations and retained build transcripts (`NixInvocation.realized`), characterizes per-output demand checking against a single terminal report (`checkDemand_iff`), commits joint local named-demand completions through the guarded execution boundary (`NamedDemand.completed`), and binds realized outputs and demand checks to the authorized input and store history (`nix_realization_refinement`).
 :::
 
@@ -124,7 +124,7 @@ Store adapters query references/requisites (`Hydra.Store.Nix.Client`), stage der
 ## Estimating and staging build inputs
 ## Transferring selected outputs
 
-:::theorem "nix-cited-publication-bridge" (parent := "end-to-end") (uses := "nix-exact-publication-selection, attributed-job-publication") (lean := "Hydra.Store.PublicationEvidence.capture_result, Hydra.Store.DerivationFootprint.missing_eq_some_iff, Hydra.Store.DerivationReplica.Receipt.confirms, Hydra.Store.PublicationRefinement.Selected.cited_publication")
+:::theorem "nix-cited-publication-bridge" (parent := "end-to-end") (uses := "nix-exact-publication-selection, attributed-job-publication") (lean := "Hydra.Store.PublicationEvidence.capture_result, Hydra.Store.DerivationReplica.Receipt.confirms, Hydra.Store.PublicationRefinement.Selected.cited_publication")
 Verified captures, derivation footprint estimates, replica staging, and output transfers certify matching metadata and destination usability under a coherent view:
 
 * *Capture and path-info normalization.* `capture_result` preserves scope, store selector, ordered roots, and an agreed table across two recursive `path-info` reads surrounding `nix store verify --stdin`; `readMetadata_rows` normalizes duplicate reference ordering while preserving exact direct edge sets.
@@ -134,7 +134,7 @@ Verified captures, derivation footprint estimates, replica staging, and output t
 
 ## What the Nix queries establish
 
-:::theorem "nix-store-interval" (parent := "nix-store-backend") (uses := "nix-exact-publication-selection, nix-cited-publication-bridge, reference-closure, completion-without-publication, joint-artifact-capabilities") (lean := "Hydra.Store.Nix.auditSelection_closure, Hydra.Store.PublicationRefinement.Joint.VerifiedRead.replay, Hydra.Store.PublicationRefinement.Joint.selected_interval, Hydra.Store.Retention.destinationReader_transfer")
+:::theorem "nix-store-interval" (parent := "nix-store-backend") (uses := "nix-exact-publication-selection, nix-cited-publication-bridge, reference-closure, completion-without-publication, joint-artifact-capabilities") (lean := "Hydra.Store.Nix.auditSelection_closure, Hydra.Store.PublicationRefinement.Joint.selected_interval, Hydra.Store.Retention.destinationReader_transfer")
 Direct reference audits, store replay, continuous protection, and joint destination reads characterize closure usability across store cuts:
 
 * *Audited closures.* Direct queries (`references_iff`) assemble the transitive closure without recursive discovery assumptions (`closures_eq_iff`); `auditQueries_closure` and `auditSelection_closure` verify recursive `--requisites` answers against direct references at every reachable path so disconnected cycles or omitted children are rejected.
@@ -144,7 +144,7 @@ Direct reference audits, store replay, continuous protection, and joint destinat
 
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-exact-publication-selection, nix-cited-publication-bridge, nix-store-interval, retained-selection-transfer, named-sender-delivery, reference-closure") (lean := "Hydra.Store.Retention.Retained.usable, Hydra.Store.DurablePublication.publish_checked, Hydra.Store.NamedReceipt.Handoff.recheck_returns, Hydra.Store.PublicationRefinement.Joint.nix_store_refinement")
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-exact-publication-selection, nix-cited-publication-bridge, nix-store-interval, retained-selection-transfer, named-sender-delivery, reference-closure") (lean := "Hydra.Store.Retention.Retained.usable, Hydra.Store.DurablePublication.publish_checked, Hydra.Store.PublicationRefinement.Joint.nix_store_refinement")
 Nix store refinement certifies root usability under coherent retention observations (`Retained.usable`), checks durable publication before acceptance (`DurablePublication.publish_checked`), recovers verified handoff acknowledgements on recheck (`Handoff.recheck_returns`), and connects coherent destination captures, direct references, and protection intervals to store usability across cuts (`Joint.nix_store_refinement`).
 :::
 
@@ -171,17 +171,17 @@ After {ref "named-retention-deployment"}[worker retention], operators can arrang
 
 ## Delivering one retained output
 
-:::theorem "named-sender-delivery" (parent := "retained-publication-implementation") (uses := "nix-cited-publication-bridge, named-delivery-session, replay-unacknowledged-delivery, artifact-publication, headless-named-realization-consumer, managed-local-nix-execution") (lean := "Hydra.Completion.ManagedRetention.reclaim_drained_iff, Hydra.Store.NamedReceipt.Handoff.receive_returns, Hydra.Controller.NamedDelivery.Issue.delivered_report, Hydra.Controller.NamedDelivery.delivered_sender")
+:::theorem "named-sender-delivery" (parent := "retained-publication-implementation") (uses := "nix-cited-publication-bridge, named-delivery-session, replay-unacknowledged-delivery, artifact-publication, headless-named-realization-consumer, managed-local-nix-execution") (lean := "Hydra.Completion.ManagedRetention.reclaim_drained_iff, Hydra.Store.NamedReceipt.Handoff.receive_returns, Hydra.Controller.NamedDelivery.delivered_sender")
 Managed retention release, worker handover, receipt handoff, and named delivery preserve authenticated bindings, hold exclusion, and verified destination publication across retries and restarts:
 
 * *Managed release and lock exclusion.* `reclaim_drained_iff` and `ReleasePlan.reclaim_after_reopen` allow reclamation iff every covered history has fenced new holds, drained distinct active uses, and received backend acknowledgment (`nix_reclaim_guard` protects peer namespaces). `Retention.Registry` advisory locks (`withUse_checked`, `release_recorded`) block release while synchronous or durable holds remain active.
 * *Worker handover and receipt handoff.* `retain_handover` / `retainOriginal_handover` transfer provisional `--out-link` protection to retained keys; `Handoff.receive_returns`, `active_capture`, and `recheck_release` recover lost replies, verify saved acknowledgements against active roots, and guard source release under the receiver’s shared lock.
-* *Delivery, cache install, and journal recovery.* `NamedDelivery.Grpc.decodeReply_exact`, `client_confirmed_agree`, and `Receiver.openCall_install` establish canonical order verification and cache/direct closure verification; `delivered_sender`, `Direct.direct_sender`, `Postgres.Journal.releaseSource_rooted`, `Archive.handled`, `Publication.observed_read`, and `Command.retry_saved` preserve the first confirmed reference across restarts, gRPC `Observe`/`Lookup` queries, and source handoff until collection-safe retirement.
+* *Delivery, cache install, and journal recovery.* `NamedDelivery.Grpc.decodeReply_exact`, `client_confirmed_agree`, and `Receiver.openCall_install` establish canonical order verification and cache/direct closure verification; `delivered_sender`, `Direct.direct_sender`, `Archive.handled`, `Publication.observed_read`, and `Command.retry_saved` preserve the first confirmed reference across restarts, gRPC `Observe`/`Lookup` queries, and source handoff until collection-safe retirement.
 :::
 
 ## When are all the outputs available together?
 
-:::theorem "retained-selection-transfer" (parent := "retained-publication-implementation") (uses := "named-sender-delivery, nix-store-interval, attributed-job-publication, completion-without-publication, joint-observation-exchange, managed-warm-scheduled-publication, compose-output-lookups") (lean := "Hydra.JobPublication.Transfer.exact, Hydra.Store.PublicationRefinement.Joint.capture_iff, Hydra.Store.PublicationRefinement.Joint.selected_transfer, Hydra.Store.NamedReceipt.Receiver.retainScheduled_direct")
+:::theorem "retained-selection-transfer" (parent := "retained-publication-implementation") (uses := "named-sender-delivery, nix-store-interval, attributed-job-publication, completion-without-publication, joint-observation-exchange, managed-warm-scheduled-publication, compose-output-lookups") (lean := "Hydra.JobPublication.Transfer.exact, Hydra.Store.PublicationRefinement.Joint.selected_transfer, Hydra.Store.NamedReceipt.Receiver.retainScheduled_direct")
 Joint transfers and retained publication families certify simultaneous availability of all selected outputs and their transitive closures under one coherent observation:
 
 * *Joint transfer and closure loss.* `JobPublication.Transfer.exact` and `named_receipt_transfer` certify identical resolved closures from historical worker observations to the receiving view; `retained_after_collection_iff` and `Selected.named_transfer` preserve joint usability iff collection misses the union of reachable closures under coherent simultaneous holds.

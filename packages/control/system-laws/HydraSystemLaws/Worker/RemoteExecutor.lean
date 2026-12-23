@@ -44,38 +44,6 @@ public theorem grant_and_enrollment_before_start
     r ∉ u.actual.permissions :=
   Launch.before_start path empty move started first
 
-/-- Across any finite launch history from a safe empty cut, distinct
-outstanding runs and permissions each carry their own charge within capacity,
-and two alias adoptions sharing an attempt key identify the exact same
-physical occurrence and protected journal binding. -/
-public theorem aliases_and_distinct_charges
-    {Name : Type*}
-    (p : Policy Context Principal Worker Work Resource)
-    (bind : Physical → Binding Operation Claimant Descriptor)
-    (journal : Attempt → Option (Binding Operation Claimant Descriptor))
-    (registered : Launch.Cut Context Physical → Binding Operation Claimant Descriptor → Prop)
-    {s t : Launch.Cut Context Physical} {r q : Physical}
-    (path : ReflTransGen (Launch.Move p bind journal registered) s t)
-    (empty : s.actual.outstanding = ∅)
-    (initial : Safe p s.ledger)
-    (runs : Finset Physical)
-    (included : (↑runs : Set Physical) ⊆ t.actual.outstanding)
-    (resolve : Name → Option (Binding Operation Claimant Descriptor))
-    (left right : Name)
-    (a b : Observation (Binding Operation Claimant Descriptor) Physical)
-    (epoch : Nat)
-    (exactA : a.Interprets t.actual) (exactB : b.Interprets t.actual)
-    (first : Adopts resolve left (bind r) a epoch r)
-    (second : Adopts resolve right (bind q) b epoch q)
-    (same : attempt (bind r) = attempt (bind q)) :
-    Set.MapsTo (attempt ∘ bind) t.actual.outstanding (↑t.ledger.reservation.held) ∧
-    Capacity.withinCapacity (p.limit t.ledger.reservation.context)
-      (fun x => p.charge (attempt (bind x))) runs ∧
-    r = q ∧ resolve left = resolve right ∧ journal (attempt (bind r)) = resolve left := by
-  have cap := Launch.capacity path empty initial runs included
-  have eqv := Launch.aliases path empty resolve left right a b epoch exactA exactB first second same
-  exact ⟨cap.1, cap.2, eqv.1, eqv.2.1, eqv.2.2⟩
-
 /-- Both a closed-route `History.Drain` covering all retained authorities by
 `byCut` and a matched supervised `(closed, joined)` drain receipt guarantee
 empty outstanding inventories at every subsequent settlement cut. -/

@@ -690,39 +690,6 @@ public theorem accepted (run : startAtAuthorityOn endpoint id q.request q.bindin
   obtain ⟨same, effect⟩ := (attributed (i := i) (server := server) run) paired
   exact ⟨same, Invocation.exchange effect faithful⟩
 
-/-- An earlier matched admission can justify a later conflict without
-assuming the refusal decision. Preserve the actual winner at that attempt.
-A change to the operation or profile binding rules out replay. -/
-public theorem retained_conflict {old : Endpoint} {previous : Submission} {first : Invocation}
-    {x y : World} {initial : Entry} {entries : Journal.Attempt → Entry} {start : Profiles.ManagedStart} {status : _root_.Grpc.Status}
-    (admission : startAtAuthorityOn old id previous.request previous.binding previous.operation x = .ok (.ok receipt) y)
-    (delivered : Delivered first id id previous old x y) (faithful : first.Faithful previous initial)
-    (kept : Hydra.Evaluation.Prelaunch.Extends (Hydra.Evaluation.Prelaunch.begin initial previous.source).2 (entries previous.request.attempt))
-    (attempt : previous.request.attempt = q.request.attempt) (different : previous.operation ≠ q.operation ∨ previous.binding ≠ q.binding)
-    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.error (.status status)) t)
-    (failed : status.code = .failedPrecondition) (paired : StatusDelivered i id id q endpoint s t)
-    (selected : i.worker.profileBinding? q.request.profile = .ok (some q.binding)) (managed : i.worker.Managed q.request.profile start) :
-    let prior := entries q.request.attempt
-    (∃ (profile : Profiles.Profile) (exe : String), profile.binding exe = q.binding ∧
-      start q.request.attempt profile exe q.operation i.initial = .ok .conflict i.final) ∧
-    Hydra.Evaluation.Prelaunch.begin prior q.source = (.conflict, prior) ∧ RefusalTrace i q prior .bindingConflict := by
-  have valid := (submitted_input run (by intro _ h; cases h)).2
-  have distinct : previous.source ≠ q.source := fun eq =>
-    have ⟨b, t⟩ := Profiles.journalBinding_attributed_eq (accepted_input admission).2 valid eq; different.elim (· t) (· b)
-  have decision := faithful _ (accepted admission delivered faithful).2.1
-  have conflict : Hydra.Evaluation.Prelaunch.begin (entries q.request.attempt) q.source = (.conflict, entries q.request.attempt) := by
-    rw [← attempt]; rcases initial with _ | ⟨original | ⟨original, marker⟩⟩ <;> rw [kept _ rfl]
-    · simp [Hydra.Evaluation.Prelaunch.begin, Ne.symm distinct]
-    all_goals
-      have same : previous.source = original := by
-        by_contra h; cases a : receipt.value <;> simp [a, Hydra.Evaluation.Prelaunch.begin, Profiles.Service.decision, h] at decision
-      simp [Hydra.Evaluation.Prelaunch.begin, ← same, Ne.symm distinct]
-  rcases failed_precondition run failed paired with wrong | ⟨_, ⟨_, binding, ne, _⟩ | ⟨_, applied, trace⟩⟩
-  · exact (wrong.1 rfl).elim
-  · exact (ne (Option.some.inj (Except.ok.inj (binding.symm.trans selected)))).elim
-  · obtain ⟨profile, exe, binding, call, _⟩ := Profiles.Service.managed_failure (request := q.request) (s := i.initial) (t := i.final) managed selected valid
-    exact ⟨⟨profile, exe, binding, call applied⟩, conflict, trace _ (congrArg Prod.fst conflict)⟩
-
 open AsyncEvaluationStart (transport Envelope)
 
 /-- A qualified retry can use a different endpoint. The successful hidden

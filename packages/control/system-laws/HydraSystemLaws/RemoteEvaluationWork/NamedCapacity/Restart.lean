@@ -125,67 +125,6 @@ private theorem admitted_of_fresh {i : Invocation} {work : Descriptor} {answer :
 
 open Hydra.Evaluator.Grpc.Fallback (Ranged acknowledged)
 
-/-- Recover the managed creation and its acknowledged writes after a
-lost reply. A successful range fallback for a stored JSONL record on
-the reopened route yields one fresh decoded report at that position
-when the byte-zero marker is absent or valid and no prior seal is supplied.
-The caller must supply physical ordering, callback and journal attribution,
-delivery, and the common protection cut. -/
-public theorem resumed_producer {old current : Store} {call : GrantCall} {work : Descriptor}
-    {id original server : JournalAuthority.Id} {claimant : UInt64} {before after : Hydra.Evaluator.Grpc.Endpoint}
-    {first last : Invocation} {s t u v : World} {cause : IO.Error} {answer : Profiles.Admission}
-    {state : Hydra.AuthorityPromotion.State Remote.PageHistory.Entry}
-    {journal : Journal.Store ByteArray ByteArray ByteArray} {origin : World} {written : List ByteArray}
-    (decoded : interpret call.request.descriptor = .ok work)
-    (cut : begin old (.bound (Protected.grpc id claimant before)) call s = .ok (.error (.start (.transport cause))) t)
-    (retry : begin current (.bound (Protected.grpc id claimant after)) call u = .ok (.ok answer) v)
-    (stable : ∀ n a m b, old.authority.lookupGrantReceipt call.key call.operation call.request s =
-        .ok (some (.recorded (.granted n))) a →
-      current.authority.lookupGrantReceipt call.key call.operation call.request u =
-        .ok (some (.recorded (.granted m))) b → n = m)
-    (hidden : LostReply old call work before original id first cause s t)
-    (heard : Delivered current call work after server id last u v) (initial : Owner first work) (fresh : first.prior = none)
-    (again : Owner last work) (kept : Hydra.Evaluation.Prelaunch.Extends (first.after work) last.prior)
-    (produced : ∀ start, first.service.Managed work.profile start →
-      ∀ (profile : Profiles.Profile) (exe : String), profile.binding exe = work.profileBinding.toUTF8 →
-        start work.attempt profile exe work.operation first.initial = .ok .created first.final →
-        ∃ outcome b, Remote.PageHistory.Writes state journal work.attempt work.source origin written outcome b) :
-    work.authority = id.val ∧
-      (∃ n receipt, Sent old (Protected.grpc id claimant before) call work n (.error (.transport cause)) s t ∧
-        Sent current (Protected.grpc id claimant after) call work n (.ok receipt) u v ∧ receipt.value = answer) ∧
-      first.Handled work .admitted ∧
-      (∃ outcome b, Remote.PageHistory.Writes state journal work.attempt work.source origin written outcome b) ∧
-      answer = .existing ∧ Exchange id last work answer ∧
-      ∀ handler ordinal limit budget x y (line : String) (report : Iets.Report),
-        written[ordinal]? = some line.toUTF8 → Iets.parseLine line = .ok report →
-        Ranged state handler Hydra.Evaluator.Grpc.PageWire.maxMetadataBytes after id work.attempt ordinal limit budget x y →
-        ∃ snap, Remote.PageHistory.Served state work.attempt snap ∧ snap.rows[ordinal]? = some line.toUTF8 ∧
-          (Protected.grpc id claimant after budget).reader.reader.readPage work.attempt ordinal limit x =
-            .ok (.page ⟨work.attempt, work.source, ordinal, #[⟨ordinal, line.toUTF8⟩], snap.terminal⟩) y ∧
-          ((∀ bytes, snap.outcome = some bytes → ∃ observed,
-            IetsJournal.decodeObservedTerminal work.attempt work.source bytes = .ok observed ∧
-            observed.outcome.validReportCount snap.rows.length = true) →
-          Remote.pollFresh (IetsJournal.reader (Protected.grpc id claimant after budget).reader.reader)
-            work.attempt work.source ordinal none limit x =
-              .ok (.ok ⟨work.attempt, work.source, ordinal, #[⟨ordinal, (report, line)⟩],
-                snap.outcome.bind fun bytes =>
-                  (IetsJournal.decodeObservedTerminal work.attempt work.source bytes).toOption.map
-                    fun observed => ⟨snap.rows.length, observed.outcome⟩⟩) y) := by
-  obtain ⟨n, receipt, sent, visible, confirmed, _, exchange⟩ := accepted
-    (client := ⟨current, Protected.grpc id claimant after, u, v⟩) decoded retry (paired claimant heard again.1 again.2)
-  obtain ⟨a, _, grant, _⟩ := sent.2.2
-  obtain ⟨_, reply, sentBefore, applied⟩ := lost (claimant := claimant) (assignment := n) decoded cut
-    (fun m b grant' => stable m b n a grant' grant) hidden initial.1 initial.2
-  cases admitted_of_fresh fresh applied
-  obtain ⟨start, managed⟩ := (Profiles.Service.managedAt_iff ..).mp applied.1
-  obtain ⟨_, _, profile, exe, binding, ran⟩ :=
-    Profiles.Service.managed_admission (request := ⟨work.attempt, work.profile⟩) managed applied.2.1
-  obtain ⟨outcome, b, writes⟩ := produced start managed profile exe binding ran
-  refine ⟨sent.1, ⟨n, receipt, sentBefore, sent, visible⟩, applied, ⟨outcome, b, writes⟩,
-    applied.existing confirmed kept, exchange, fun _ _ _ _ _ _ _ _ stored parsed ranged => ?_⟩
-  obtain ⟨snap, served, row, read⟩ := acknowledged writes stored ranged
-  exact ⟨snap, served, row, read, IetsJournal.poll_line read ranged.1.1 (List.getElem?_eq_some_iff.mp row).choose parsed⟩
-
 section Settlement
 
 open Hydra.Protocol.EvaluationRecovery (Plan validReplacement_at)
@@ -288,7 +227,7 @@ variable {e : Type} {route : Protected e p.authority}
 /-- Physical and journal alternatives for the predecessor. The manager
 attributes the exact unit, outcome and count to the descriptor. A cancellation
 requires a paired fence that excludes every later creation. -/
-public def Disposition (p : Plan) (route : Protected e p.authority)
+private def Disposition (p : Plan) (route : Protected e p.authority)
     (history : World → World → History → History → Prop)
     (drained : Descriptor → Nat → IetsJournal.TerminalOutcome → String → Prop)
     (evidence : Seal) : Prop :=

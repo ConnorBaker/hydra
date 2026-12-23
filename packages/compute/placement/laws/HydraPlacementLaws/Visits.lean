@@ -279,29 +279,4 @@ private theorem spare (kind : Kind) :
     have zero : i.val = 0 := Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt)
     simp [cost, batch, zero, unitOffer]⟩
 
-/-- Even eligible offers on every turn, actual regular visits and recurring
-spare capacity do not imply a single selection. The watched row is in every
-even batch, with the only unit free precisely on odd turns. -/
-public theorem misaligned (kind : Kind) (checked : Checked kind) :
-    ∃ (stream : Nat → Snapshot) (target : Watch (n := 0) 0 stream),
-      target.kind = kind ∧ (∀ t, target.offers t ≠ #[]) ∧
-      (∀ t, Step target.rank (target.page t) (target.page (t+1)) ∧ target.submitted t) ∧
-      (∃ᶠ t in atTop, (target.page t).visits target.rank) ∧
-      (∃ᶠ t in atTop, Room (stream (slot (n := 0) 0 t)) (target.offers t) (target.allowance t)) ∧
-      (∀ t, (stream t).plan = .ok ⟨(stream t).id, #[]⟩) := by
-  refine ⟨batch kind, alternating kind, rfl, fun _ => by simp [alternating], ?_, ?_, ?_, empty_plan kind checked⟩
-  · intro t; constructor
-    · simp only [Step, alternating]; rcases Nat.mod_two_eq_zero_or_one t with h | h <;> simp [h] <;> omega
-    · intro hit _
-      simp only [Page.visits, alternating] at hit
-      have even : t%2 = 0 := by omega
-      simp only [Listed, alternating, slot, Fin.val_zero, Nat.zero_add, Nat.mul_one, Nat.add_zero,
-        show batch kind t = batch kind 0 by simp [batch, even]]
-      exact ⟨checked.1, [], [], rfl, by simp, by simp⟩
-  · exact frequently_atTop.mpr fun n => ⟨2*n, by omega, by simp [alternating, Page.visits]⟩
-  · exact frequently_atTop.mpr fun n => ⟨2*n+1, by omega, by
-      change Room (batch kind ((2*n+1) * 1 + 0)) #[unitOffer] (fun _ => 0)
-      rw [Nat.mul_one, Nat.add_zero, show batch kind (2*n+1) = batch kind 1 by simp [batch]]
-      exact spare kind⟩
-
 end Hydra.Scheduler.Visits

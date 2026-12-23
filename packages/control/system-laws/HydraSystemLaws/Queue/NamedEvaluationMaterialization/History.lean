@@ -724,7 +724,7 @@ public def SuppliesIntent (limits : Array Limit) (rules : Array Rule) (grant : R
 
 /-- A registration comes from the first answer at this name. The result
 preserves its position even if a later report names the same derivation. -/
-public def ReceiptOrigin (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
+private def ReceiptOrigin (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
     (work : Descriptor) (seen : List (List String)) (rows : List Row) (intent : SelectedIntent) : Prop :=
   ∃ (before after : List Row) (row : Row),
     rows = before ++ row :: after ∧

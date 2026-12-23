@@ -211,7 +211,7 @@ open Hydra.Scheduler (Snapshot)
 open Service (Producer)
 
 /-- What a single retained result permits the service to return. -/
-public def Supplies (produces : Producer) (snapshot : Snapshot) (retained : Snapshot.Plan) :
+private def Supplies (produces : Producer) (snapshot : Snapshot) (retained : Snapshot.Plan) :
     Session.Event → Prop
   | .finish _ _ _ extent =>
     produces snapshot retained ∧ snapshot.validate retained = .ok () ∧ retained.snapshotId = snapshot.id ∧

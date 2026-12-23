@@ -268,23 +268,9 @@ open AuthorityCall (Projected projected_iff Value)
 variable {Credential Receipt Evidence : Type}
 variable (policy : Policy Credential Receipt) (scope : Scope)
 
-public theorem withdraw_iff (credential : Credential) (requested : Scope) (key : Key) (principal : String) :
-    authorize policy scope ⟨requested, credential, .withdraw key⟩ = some principal ↔
-      requested = scope ∧ policy.authenticate ⟨requested, credential, .withdraw key⟩ = some principal ∧
-      ∃ member ∈ scope.members, member.key = key ∧ member.owner = principal := by
-  simp [authorize, guard, Option.bind_eq_some_iff]
-
 section
 set_option experimental.vcgen true
 
-/-- Every returned authorization reply is a projected exchange. A provider
-error has no such reply. Durability of a successful update is a provider law. -/
-public theorem submit_projected (old : Value (Request Credential Receipt) Bool)
-    {apply : String → Change Receipt → IO Unit} {q : Request Credential Receipt}
-    {start finish : World} {reply : Bool} (returned : submit policy scope apply q start = .ok reply finish) :
-    Projected (fun req r => (authorize policy scope req).isSome = r) q old [.request q, .response reply] := by
-  apply projected_iff.mpr; refine ⟨reply, RequestReply.response_trace ?_⟩
-  apply Triple.of_ok returned; unfold submit; vcgen <;> grind
 end
 
 namespace Handoff

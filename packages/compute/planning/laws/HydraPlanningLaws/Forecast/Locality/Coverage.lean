@@ -345,7 +345,7 @@ private theorem mem_feasible (s : Snapshot) (work : List String) (p : Plan) :
 /-- Enumerate only after checking the product budget. Require complete
 measurements on every feasible candidate. Among tied minimizers return
 the first in section order. This makes no reservation or store query. -/
-public def minimum (s : Snapshot) (work : List String) (o : Observation) (budget : Nat) :
+private def minimum (s : Snapshot) (work : List String) (o : Observation) (budget : Nat) :
     Except Refusal Minimum :=
   if o.snapshotId ≠ s.id then .error .wrongSnapshot
   else if !(s.validate ⟨s.id, #[]⟩).isOk then .error .invalidSnapshot
@@ -360,37 +360,6 @@ public def minimum (s : Snapshot) (work : List String) (o : Observation) (budget
       | some p => .ok ⟨p, assignments s work, cost p⟩
 
 variable {s : Snapshot} {work : List String} {o : Observation} {budget : Nat}
-
-/-- Exact feasibility and objective over every plan for the ordered work.
-Every eligible candidate has a known price, including those not selected. -/
-public theorem minimum_ok {answer : Minimum} (ok : minimum s work o budget = .ok answer) :
-    o.snapshotId = s.id ∧ answer.plan.snapshotId = s.id ∧
-    answer.assignments = (plans s work).length ∧ answer.assignments ≤ budget ∧
-    Eligible s work answer.plan ∧ answer.bytes = o.inventory.cost o.destination answer.plan ∧
-    ∀ p, Eligible s work p →
-      o.covers p = true ∧ answer.bytes ≤ o.inventory.cost o.destination p := by
-  simp only [minimum] at ok
-  split at ok
-  · contradiction
-  rename_i same
-  split at ok
-  · contradiction
-  split at ok
-  · contradiction
-  rename_i limit
-  split at ok
-  · contradiction
-  rename_i complete
-  split at ok
-  · contradiction
-  rename_i best winner
-  cases ok
-  have valid := (mem_feasible ..).mp (List.argmin_mem winner)
-  simp at complete
-  refine ⟨not_not.mp same, (s.validate_selections _ valid.2).1,
-    (plans_length ..).symm, Nat.le_of_not_gt limit, valid, rfl, fun p eligible => ?_⟩
-  have mem := (mem_feasible ..).mpr eligible
-  exact ⟨complete p mem, List.le_of_mem_argmin mem winner⟩
 
 namespace Example
 

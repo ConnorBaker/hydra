@@ -356,13 +356,6 @@ public theorem acknowledged
     have saved := link _ _ accepted; subst registry key ref
     exact ⟨current, other, tag, b, ok, original, start, stop, fresh, .inr ⟨v, read, matched⟩⟩
   · exact ⟨current, registry, tag, b, ok, journal, s, t, fresh, .inl ⟨rfl, rfl, rfl⟩⟩
-/-- A fresh successful command has its own acceptance. For a retry, an
-insertion from the protected history can establish the original link
-even if that call returned an I/O error instead of a positive reply. -/
-public def linked (inserted : LinkEvidence) : LinkEvidence := fun original result ref y stop =>
-  original.accepted result ref y stop ∨
-    (inserted original result ref y stop ∧
-      ∃ cause, original.replied result ref y (.error cause stop))
 /-- Follow the protected steps of the native receipt to the receiving observation. -/
 public abbrev ProtectedUntil := Hydra.Store.PublicationRefinement.Joint.ProtectedUntil
 /-- The native handoff uses the shared registration preservation law. -/

@@ -156,7 +156,7 @@ public theorem authorized (ok : authorize retained observed evidence = some prep
 
 /-- At one physical handoff, every affected route has an exact
 pre-activation witness from that candidate and its own covered journal. -/
-public theorem activation_covers (ok : authorize retained observed evidence = some prepared)
+private theorem activation_covers (ok : authorize retained observed evidence = some prepared)
     (closed : Request → AuthorityHandoff.State Entry) (journal : Request → Position → List Entry)
     (fenced : ∀ e ∈ evidence, (closed e.request).admission = .fenced)
     (old : ∀ e ∈ evidence, (closed e.request).authority.writer.epoch = e.request.expected.epoch)

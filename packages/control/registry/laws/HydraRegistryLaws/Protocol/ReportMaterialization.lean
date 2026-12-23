@@ -381,7 +381,7 @@ A known refusal or a callback outcome contributes no message. -/
     | .checkpoint => [some (.checkpoint batch.next)] | _ => []
 
 /-- The ordered policy refines the set protocol by a forward simulation. -/
-public theorem simulates (batch : BatchPage) (recorded : Intent → Key → Prop) (guard : Prop) :
+private theorem simulates (batch : BatchPage) (recorded : Intent → Key → Prop) (guard : Prop) :
     LTS.IsSimulationMap (session batch.intents recorded guard)
       ((batch.session recorded (fun _ => False)).mapHom (labels batch)) State.erase := by
   intro s event t step; apply LTS.mapHom_tr.mpr
@@ -547,14 +547,6 @@ public def acceptReports (before : Prefix Id InputKey Provenance Name Job Diagno
     (reports : List (ReportAt (Name × Except Diagnostic Job))) :
     Except (Nat × Name × OfferDisposition) (Prefix Id InputKey Provenance Name Job Diagnostic Outcome) :=
   reports.foldlM acceptReport before
-
-/-- Page boundaries do not change the accepted prefix or first rejection
-when accepting the same ordered report sequence. -/
-public theorem acceptReports_append (before : Prefix Id InputKey Provenance Name Job Diagnostic Outcome)
-    (earlier later : List (ReportAt (Name × Except Diagnostic Job))) :
-    acceptReports before (earlier ++ later) = (do
-      let accepted ← acceptReports before earlier; acceptReports accepted later) :=
-  List.foldlM_append
 
 /-- A checkpoint at the batch's next cursor joins report acceptance for the
 bound source with coverage of the selected registration obligations. -/

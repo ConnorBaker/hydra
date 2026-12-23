@@ -47,20 +47,6 @@ private theorem followed {α β : Type} {x : ExceptT Error IO α}
     Succeeds (x >>= f) b s t := by
   unfold Succeeds at *; rw [ExceptT.run_bind, EIO.bind_of_ok _ first]; exact second
 
-/-- These four observed calls also suffice for the controller response.
-No claim about the worker or physical release follows without pairing. -/
-public theorem retire_iff {result : Settlement} :
-    client.retire grant s = .ok (.ok (.settlement result)) t ↔
-    ∃ u, BeforeSettlement client grant.handle s u ∧
-      Sent client grant.handle .settle (.settlement result) u t := by
-  refine ⟨retire_sent, ?_⟩
-  rintro ⟨u, ⟨b, r, revoked, confirmed, initiated, revoke, confirm, good⟩, settle⟩
-  have bound : Succeeds (Client.bind client grant) .bound s b :=
-    followed (call_of_sent initiated) (EIO.pure_eq _ _)
-  unfold Client.retire
-  refine followed bound (followed (call_of_sent revoke) (followed (call_of_sent confirm) ?_))
-  rcases good with rfl | rfl <;> exact followed (call_of_sent settle) (EIO.pure_eq _ _)
-
 private theorem call_error {cmd : Command} {cause : Failure} {s t : World}
     (h : (Client.call client grant cmd).run s = .ok (.error (.command .settle cause)) t) :
     cmd = .settle ∧ (client.send grant.handle cmd).toIO s = .ok (.error cause) t := by

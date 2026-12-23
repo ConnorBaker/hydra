@@ -119,7 +119,7 @@ private theorem render_ok
   unfold render at ok; dsimp only at ok; split at ok <;> cases ok; exact ⟨rfl, rfl, _, rfl⟩
 
 /-- Compatible Read lookup and render evidence for each step of a Read trace. -/
-public def Served (call : Call) (token : String) (snapshot : Snapshot) (start : World)
+private def Served (call : Call) (token : String) (snapshot : Snapshot) (start : World)
     (extent : Nat) (initial : Entry) : Prop :=
   ∀ prior world, Read.Trace call token snapshot 0 start prior world →
   ∀ offset : Nat, offset < extent → offset = (prior.flatMap (·.rows.toList)).length →
@@ -337,10 +337,10 @@ public noncomputable def beforeEdit (table : Registration) (a : World) : Entries
   let time := IO.monoMsNow (table.mutex.lock a).state
   ((Hydra.WP.Mutex.ref table.toMutex).get : BaseIO _) time.state |>.val
 
-public noncomputable def afterSweep (table : Registration) (policy : Policy) (a : World) : Entries :=
+private noncomputable def afterSweep (table : Registration) (policy : Policy) (a : World) : Entries :=
   Lifetime.sweep (beforeEdit table a) (IO.monoMsNow (table.mutex.lock a).state).val policy.idleMs
 
-public noncomputable def afterRefusal (table : Registration) (policy : Policy) (a : World) : World :=
+private noncomputable def afterRefusal (table : Registration) (policy : Policy) (a : World) : World :=
   let ref := Hydra.WP.Mutex.ref table.toMutex
   let time := IO.monoMsNow (table.mutex.lock a).state
   let previous := (ref.get : BaseIO _) time.state
@@ -766,51 +766,6 @@ public theorem plan_correspondence {name : String} {address : Std.Net.SocketAddr
     exact ⟨token, inputs, pages, opened, sealed, sent, startRead, lastRead, began, Client.appends_retry apps,
       Placement.Upload.Session.input_order assembled, gapOk, ⟨payFin, lastFin, decFin⟩, trace, recon, cln,
       fun _ _ _ _ _ _ _ => correspondence_epilogue assembled (Client.appends_retry apps).positive bound trace recon rd⟩
-
-/-- Delivering `Release` to the same registration after publication (without reallocation)
-recovers the header's release acknowledgment, erases the entry, and makes subsequent
-`Finish`, `Read`, and `Release` return `NOT_FOUND`. -/
-public theorem cleanup_after_publish {server : _root_.Grpc.Server} {table : Registration}
-    {policy : Policy} {limits : Limits} {planner : Server.Planner} {u v a b attempt : World}
-    {token : String} {header : Header} {completed : Nat} {outcome : Outcome}
-    {published next : Entries} {payload input : ByteArray} {status : Status}
-    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
-    (allocated : (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v)
-    (stored : published[token]? = some ⟨header, completed, .finished outcome⟩)
-    (beforeRelease : ReflTransGen (Edit.Change policy token) published (Server.beforeEdit table a))
-    (ran : Ran server "/hydra.scheduler.v1.SnapshotUpload/Release"
-      #[(UploadId.mk token).encode] payload status a b)
-    (good : status.code = .ok)
-    (codec : (Grpc.checkFields (UploadId.mk token).encode #[text] *>
-      UploadId.decode (UploadId.mk token).encode) = .ok ⟨token⟩)
-    (released : Server.Applied table policy (Edit.release token)
-      (Server.ack token header 0 0) a b (IO.monoMsNow (table.mutex.lock a).state).val next)
-    (afterRelease : ReflTransGen (Edit.Change policy token) next (Server.beforeEdit table attempt))
-    (fits : input.size ≤ limits.requestBytes) :
-    payload = (Server.ack token header 0 0).encode ∧
-    next[token]? = none ∧
-    (∀ extent, (Grpc.checkFields input #[text, text] *> UploadPosition.decode input) =
-        .ok ⟨token, extent⟩ →
-      Ran server "/hydra.scheduler.v1.SnapshotUpload/Finish" #[input] ByteArray.empty
-        ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
-        (Server.afterRefusal table policy attempt)) ∧
-    (∀ offset hint, (Grpc.checkFields input #[text, text, text] *> Server.decodeRead input) =
-        .ok (⟨token, offset⟩, hint) →
-      Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" #[input] ByteArray.empty
-        ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
-        (Server.afterRefusal table policy attempt)) ∧
-    ((Grpc.checkFields input #[text] *> UploadId.decode input) = .ok ⟨token⟩ →
-      Ran server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input] ByteArray.empty
-        ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
-        (Server.afterRefusal table policy attempt)) := by
-  obtain ⟨_, _, _, _, now, _, created, single, parsed, app, encoded, gone⟩ := Server.release_receipt registered ran good
-  rw [allocated] at created; cases created; cases (by simpa using single : (UploadId.mk token).encode = _); rw [codec] at parsed; cases parsed
-  obtain ⟨⟨h', _, ph⟩, get, rel, rfl, _⟩ := release_run_ok (Server.commit_ok app.2.1)
-  have steps := (Edit.history_steps beforeRelease).trans (Lifetime.sweep_steps (Server.beforeEdit table a) token now policy.idleMs)
-  rw [stored] at steps; dsimp only [Server.beforeEdit] at steps; rw [get] at steps
-  obtain ⟨hHdr, hPhase⟩ := Lifetime.finished_stable steps; dsimp only at hHdr hPhase; subst h' hPhase; cases rel
-  obtain rfl := app.1; obtain ⟨_, rfl⟩ := Prod.mk.inj (released.2.1.symm.trans app.2.1)
-  exact ⟨encoded, gone, Server.missing_after_changes registered allocated gone afterRelease fits⟩
 
 end Hydra.Scheduler.Grpc.Upload
 

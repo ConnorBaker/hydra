@@ -466,19 +466,6 @@ public def confirm (registry : Provider) (first last : UInt64) (before : Array R
   if continues first last before after && after.any (fun row => decide (row = (item, key))) then return some after
   return none
 
-/-- A normal confirmation used this exact provider observation, and the
-two inventories admit a history ending with the indicated receipt. -/
-public theorem confirm_result {registry : Provider} {item : Item} {key : Key} {s t : World}
-    (ok : confirm registry first last before item key s = .ok (some after) t) :
-    registry.observe s = .ok after t ∧ continues first last before after = true ∧ (item, key) ∈ after ∧
-      ∃ initial next prior, check first last before = some initial ∧ check first last after = some next ∧
-        (history initial prior).ensure (last.toNat + 1) item = (.registered key, next) := by
-  apply Triple.of_ok ok; unfold confirm
-  set_option experimental.vcgen true in vcgen <;> simp_all [Bool.and_eq_true, Array.any_eq_true]
-  · obtain ⟨_, _, _, heq⟩ := ‹continues _ _ _ _ = true ∧ _›; exact heq ▸ Array.getElem_mem ‹_›
-  · obtain ⟨ext, _, _, heq⟩ := ‹continues _ _ _ _ = true ∧ _›
-    obtain ⟨i, n, p, h1, h2, h3⟩ := explains_receipt ext _ _ (heq ▸ Array.getElem_mem ‹_›); exact ⟨i, h1, n, h2, p, h3⟩
-
 /-- A view reconstructed from a supplied observation at an IO boundary.
 The relation `samples` associates boundary tokens with inventory rows.
 Its justification belongs to the observer, which must supply complete

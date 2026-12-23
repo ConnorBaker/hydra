@@ -231,16 +231,6 @@ private theorem Shared.stale_pending {n : Nat} (history : Shared workers o event
   | existing => obtain ⟨_, _, r⟩ := ran; rw [pending] at r; exact (Worker.pending_not_existing r.2 _ r.1).elim
 variable {s t : World} {cut : Nat}
 
-/-- The journal effect of this particular deferred Revoke is reflected at
-the cut immediately before retirement in the Start permission history.
-Matching ledger names and equal IO tokens cannot establish this premise. -/
-public def Shared.ReflectsRetirement (history : Shared workers o events)
-    (worker : Worker UInt64 UInt64 String Output Decision)
-    (launches : Recovery.Journal UInt64 UInt64 String) (s t : World) (cut : Nat) : Prop :=
-  worker.ledgerIdentity = some o.1 → worker.DeferredRevoke o.2 s t →
-  ∀ u v, launches.retire o.2.key o.2.dispatch u = .ok .claimed v →
-    consumed (history.permission cut)
-
 /-- Exact local actions while the cache remains stale. -/
 @[expose] public def StaleReply (event : Event) : Prop :=
   event.action = .bind false .pending ∨
@@ -269,22 +259,4 @@ private theorem stale_suffix (history : Shared workers o events)
     · exact ih (fun k h => later k (List.mem_cons_of_mem _ h))
         (fun k h => here k (List.mem_cons_of_mem _ h)) (after ▸ tail) j mem
 
-/-- The exact managed retirement found a claim. Every reflected fresh Start here
-must have acquired its permission before the retirement cut, even
-if its handoff or reply came later. On this cache a continuous suffix of
-Bind, Start and Observe events at or after the cut has only stale replies.
-No assertion about physical quiescence or the claim's executor follows. -/
-public theorem Shared.after_pending_revoke (history : Shared workers o events)
-    {launches journal boundary} (route : worker.RetirementRoute launches journal boundary)
-    (pin : worker.ledgerIdentity = some o.1) (revoked : worker.revoke o.2 s = .ok (some .pending) t)
-    (same : history.ReflectsRetirement worker launches s t cut) :
-    worker.DeferredRevoke o.2 s t ∧ (∃ u v, launches.retire o.2.key o.2.dispatch u = .ok .claimed v) ∧
-    (∀ i p, (events i).Ran (workers i) o → (events i).action = .start p .started → history.position i < cut) ∧
-    ∀ calls : List ι, (∀ i ∈ calls, cut ≤ history.position i) → (∀ i ∈ calls, workers i = worker) →
-      Continuous worker o .pending (calls.map events) → ∀ i ∈ calls, StaleReply (events i) := by
-  have deferred := Worker.revoke_pending revoked
-  obtain ⟨u, v, retired⟩ := deferred.claimed route
-  have used := same pin deferred u v retired
-  exact ⟨deferred, ⟨u, v, retired⟩, fun i p ran fresh => Nat.lt_of_not_ge fun later =>
-    history.excludes used later ran p fresh, fun _ => stale_suffix history used⟩
 end Hydra.Agent.ExecutionAuthority.Caches

@@ -15,12 +15,12 @@ open Std Async Hydra.WP
 variable {s t u : World}
 
 /-- Unfold `BaseAsync.pure` to an immediate `MaybeTask.pure` value. -/
-public theorem baseAsync_pure_eq {α : Type} (a : α) (s : World) :
+private theorem baseAsync_pure_eq {α : Type} (a : α) (s : World) :
     BaseAsync.pure a s = ⟨.pure a, s⟩ :=
   Hydra.WP.BaseIO.pure_eq _ s
 
 /-- Reduce `BaseAsync.bind` when the first action resolves immediately. -/
-public theorem bindBase {α β : Type} {action : BaseAsync α} {x : α}
+private theorem bindBase {α β : Type} {action : BaseAsync α} {x : α}
     (done : action s = ⟨.pure x, t⟩) (f : α → BaseAsync β) :
     BaseAsync.bind action f .default false s = f x t := by
   unfold BaseAsync.bind
@@ -39,11 +39,6 @@ public theorem bindEAsync {α β : Type} {x : EAsync IO.Error α} {a : α}
 /-- Unfold `EAsync.pure` at `Async` to an immediate `.ok` result. -/
 public theorem easync_pure_def {α : Type} (a : α) (s : World) :
     (EAsync.pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
-  baseAsync_pure_eq _ s
-
-/-- Unfold `pure` at `Async` to an immediate `.ok` result. -/
-public theorem easync_pure_eq {α : Type} (a : α) (s : World) :
-    (pure a : Async α) s = ⟨.pure (.ok a), s⟩ :=
   baseAsync_pure_eq _ s
 
 /-- Reassociate and reduce the leftmost `Async` bind when `x` succeeds immediately. -/

@@ -94,7 +94,7 @@ variable {gate : Gate} {version : Nat → String} {close commit read : Nat}
 
 /-- From the actual enrollment and guarded publication order, derive the
 opening condition used by the conditional version argument. -/
-public theorem openings (moves : ∀ i < commit, GateMove gate version close i) :
+private theorem openings (moves : ∀ i < commit, GateMove gate version close i) :
     Openings gate version close commit := by
   have order (a b : Nat) (le : a ≤ b) (last : b ≤ commit) : (gate a).epoch ≤ (gate b).epoch := by
     induction b, le using Nat.le_induction with

@@ -119,27 +119,4 @@ public theorem supervised_quiescence_covers_effect
   ⟨executor.confirmed route identity supervised confirmed,
    Hydra.Agent.SupervisedExecution.checked_quiet_at_effect accepted history fenced drained later⟩
 
-/-- An attributed `Observe` snapshot across controller replacement comes
-either from an existing cache entry for `(h, snap.phase)` or from a retired
-managed record after a clean cache miss, preserving the exact dispatch handle
-and verified evidence. -/
-public theorem observe_paired_continuity
-    {l : Listener} {server : _root_.Grpc.Server} {call : Call}
-    {h : DispatchHandle} {scope : String} {snap : Snapshot}
-    {a b s t : World}
-    (pair : Paired server call ⟨h, .observe⟩ scope a b s t)
-    (installed : l.Installed server) (active : scope.isEmpty = false)
-    (received : (ScopedTransport.viaGrpc call).send scope h .observe a =
-      .mk (.ok (.observation (some snap))) b) :
-    ∃ u, Permitted l ⟨h, .observe⟩ scope s u ∧
-      ((Grpc.Interpreted l.worker h snap u t ∧
-          ∃ rows, l.worker.CacheRead u rows ∧ (h, snap.phase) ∈ rows) ∨
-        ∃ winner v value bundle evidence, l.winner = some winner ∧
-          Grpc.ordinaryControl l.worker ⟨h, .observe⟩ u = .ok (.observation none) v ∧
-          l.worker.RetiredRead (winner scope) h value v t ∧
-          value.reply = some (.ok bundle) ∧
-          NativeResult.evidenceOf bundle = some evidence ∧
-          snap = ⟨value.phase, some (.ok evidence)⟩) :=
-  pair.observe installed active received
-
 end Hydra.Controller.NamedRealizationConsumer.TraceRefinement

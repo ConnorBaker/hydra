@@ -21,7 +21,7 @@ variable {r : Route} {kind : RecordField} {h k : RecordHeader} {a b : World}
     {prior next : Session r.position} {size : Nat} {c : RecordChunk}
 
 /-- The selected component supplies the advertised total and the requested slice of its own origin. Other components impose no condition. -/
-public def FromValue (c : RecordChunk) (kind : RecordField) (value : ByteArray) : Prop :=
+private def FromValue (c : RecordChunk) (kind : RecordField) (value : ByteArray) : Prop :=
   c.header.field = kind → c.size? = some value.size ∧ c.bytes = value.extract c.offset (c.offset + maxChunkBytes)
 
 private theorem Step.supplies (step : Step r kind prior next h k a b c size) (same : c.header.snapshot = snapshot) (taken : FromValue c kind value) :
@@ -53,7 +53,7 @@ private theorem Component.initial (run : Component r kind prior h a cs k bytes b
 variable {p : Pull}
 
 /-- The matching callback returned this chunk for this request with the same server identity. The two allowances need not be equal. -/
-public def Pull.Callback (p : Pull) (c : RecordChunk) : Prop :=
+private def Pull.Callback (p : Pull) (c : RecordChunk) : Prop :=
   p.server = p.id ∧ Fits p.clientBudget c ∧ Fits p.serverBudget c ∧ ∃ u v, Returns (p.reader p.attempt p.ordinal c.header.field c.offset maxChunkBytes p.serverBudget) u (.chunk c) v
 
 private theorem Step.callback {prior next : Session p.route.position} (step : Step p.route kind prior next h k a b c size) (matched : p.matched) : p.Callback c := by

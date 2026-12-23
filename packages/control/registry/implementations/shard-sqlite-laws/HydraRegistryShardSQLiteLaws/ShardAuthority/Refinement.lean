@@ -157,7 +157,7 @@ private theorem checkpoint_report
 /-- A covered result from the decision callback used by openSQLite with
 ordinary checkpointing enabled. This starts at the callback, before any
 subsequent attempt to commit its decision. -/
-public def CoveredDecision (config : Config E) (store : Store) (manifest : Manifest) (obs : Observation)
+private def CoveredDecision (config : Config E) (store : Store) (manifest : Manifest) (obs : Observation)
     (coverage : Sealing.Coverage) (s t : World) : Prop :=
   config.input.inventoryRowLimit = none ∧ config.incrementalManifest = some manifest ∧
   config.checkDecision (some (store, manifest)) obs s = .ok (.covered coverage) t
@@ -295,45 +295,6 @@ private theorem CheckpointCall.observed {store : Store} {manifest : Manifest} {o
   rename_i allowed; have hjob := Option.some.inj inspected; have suffix' := suffix witness rfl; rw [← hcomp, ← hjob] at loaded suffix'
   exact ⟨chunk, identity, origin, calls, u, v, report, line, observed, witness, scope, parsed, src, connect, worker, verify, first, decoded, termDecoded, allowed.1, allowed.2, completed, loaded, suffix', check⟩
 
-/-- With one settled shard and a protected nonempty sealed journal, the
-covered callback result requires the configured connection, a verified replay
-and a successful certificate. The deployment
-associates that connection with the protected producer history. -/
-public theorem covered_checkpoint {store : Store} {manifest : Manifest} {obs : Observation} {entry : SQLite.Entry}
-    {coverage : Sealing.Coverage} {assignment : SQLite.Assignment} {a b : String} {next : Array SQLite.Obligation}
-    {state : Hydra.AuthorityPromotion.State Entry} {source bytes closed : ByteArray} {rest : List ByteArray}
-    (one : obs.frontier.entries = #[entry]) (settled : entry.terminal = some (.settle entry.obligation.id assignment a b next))
-    (authority : ∀ identity calls u, JournalBinding.Identity.parse assignment.worker = .ok identity →
-      c.connect identity s = .ok (some calls) u → Covered state identity.producerAttempt ⟨source, bytes :: rest, some closed⟩ ∧
-      Probe state calls.reader identity.producerAttempt u)
-    (decision : CoveredDecision c store manifest obs coverage s t) :
-    let request : Request := ⟨obs.frontier.parent, entry.obligation, assignment, .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
-    let marker := fun outcome => if manifest.complete obs.frontier.parent entry.obligation #[] outcome then some "completed" else none
-    obs.frontier.parent = c.parent ∧
-    ∃ chunk identity origin calls u v report line observed witness child w,
-      let inspect := fun (row : ParallelEvaluation.Row) => do
-        let (r, _) ← row.report?; guard (ParallelEvaluation.reportInScope c.geometry chunk r && manifest.allowsReport r); return Materialize.positiveProjection r
-      c.chunkFor entry.obligation = some chunk ∧ JournalBinding.Identity.parse assignment.worker = .ok identity ∧
-      identity.source = some source ∧ c.connect identity s = .ok (some calls) u ∧ Materialize.workerIdentity origin = assignment.worker ∧
-      store.verify request (fun key => pure (if key == identity then some (ParallelEvaluation.readerFor c.input chunk origin calls.reader) else none))
-        marker inspect (min c.pageReports (calls.maxPageReports.getD c.pageReports)) c.replayReports u = .ok (.verified witness) w ∧
-      calls.reader.readPage identity.producerAttempt 0 1 u = .ok (.page ⟨identity.producerAttempt, source, 0, #[⟨0, bytes⟩], some ⟨rest.length + 1, closed⟩⟩) v ∧
-      decodeReport bytes = .ok (report, line) ∧ decodeObservedTerminal identity.producerAttempt source closed = .ok observed ∧
-      ParallelEvaluation.reportInScope c.geometry chunk report ∧ manifest.allowsReport report ∧
-      manifest.complete obs.frontier.parent entry.obligation #[] observed.outcome ∧
-      CheckpointLoad store request ((Materialize.positiveProjection report).map fun (name, fact) =>
-        ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray (rest.length + 1) "completed" v ∧
-      VerifiedSuffix store request (ParallelEvaluation.readerFor c.input chunk origin calls.reader) identity.producerAttempt source
-        (rest.length + 1) "completed" marker inspect (min c.pageReports (calls.maxPageReports.getD c.pageReports)) c.replayReports
-        ((Materialize.positiveProjection report).map fun (name, fact) => ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray witness v w ∧
-      obs.checkpointReplay witness = some child ∧ coverage.children = #[child] ∧ c.certify obs w = .ok (some coverage.evidence) t := by
-  obtain ⟨parent, w, calls, certify⟩ := covered_frontier decision; rw [one] at calls; generalize children : coverage.children.toList = cs at calls
-  cases calls with
-  | cons call tail =>
-    cases tail
-    obtain ⟨chunk, identity, origin, calls', u, v, report, line, observed, witness, scope, parsed, src, connect, worker, verify, first, decoded, termDecoded, allowed, accepted, completed, loaded, suffix, check⟩ :=
-      call.observed decision.1 settled authority
-    exact ⟨parent, chunk, identity, origin, calls', u, v, report, line, observed, witness, _, w, scope, parsed, src, connect, worker, verify, first, decoded, termDecoded, allowed, accepted, completed, loaded, suffix, check, Array.toList_inj.mp children, certify⟩
 end
 
 private theorem optionT_readerT_bind_some {ρ α β : Type} {x : OptionT (ReaderT ρ IO) α}
@@ -407,7 +368,7 @@ public theorem checked_citation (ok : ReportChecked c scope r s t) :
 /-- One attempt to admit the submitted physical report through the SQLite
 port configured by the controller. The returned report can be an earlier
 producer's canonical citation. -/
-public def ReportCall (config : Config E) (exe db : System.FilePath) (report : SQLite.Report)
+private def ReportCall (config : Config E) (exe db : System.FilePath) (report : SQLite.Report)
     (reply : SQLite.ReportResult) (s t : World) : Prop :=
   SQLite.acceptReport exe db (some (Materialize.checkReport config.reader)) report none s = .ok reply t
 
@@ -419,7 +380,7 @@ public def Lookup (exe db : System.FilePath) (report : SQLite.Report) (reply : O
   SQLite.lookupReport exe db report none s = .ok reply t
 
 /-- The controller consulted the live scope and its configured verifier. -/
-public def ScopeCheck (config : Config E) (exe db : System.FilePath) (report : SQLite.Report) (scope : String) (s t : World) : Prop :=
+private def ScopeCheck (config : Config E) (exe db : System.FilePath) (report : SQLite.Report) (scope : String) (s t : World) : Prop :=
   SQLite.reportScope exe db (some (Materialize.checkReport config.reader)) report none s = .ok (some scope) t
 
 /-- The observed result of the guarded write, including any concurrent winner.

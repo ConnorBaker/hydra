@@ -611,7 +611,7 @@ public theorem displayed {withheld : Names} {build : Build} {info : Jobset.Publi
   cases eq : (groups Selection.name requested)[build.selection.name]? <;> simp_all
 /-- Each row keeps its original dispatch key, output name and path. The
 selected family permits a permutation of the caller's output order. -/
-public theorem observe_exact (h : observe target requested rows s = .ok true t) :
+private theorem observe_exact (h : observe target requested rows s = .ok true t) :
     (rows.toList.map (fun row => row.build.selection)).Perm requested.toList ∧
     (∀ row ∈ rows, ∃ member, row.member = some member ∧ row.key = member.result.handle.key ∧
       row.build.selection.output = member.result.receipt.result.outputName ∧

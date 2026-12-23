@@ -87,35 +87,6 @@ public theorem managed_start_and_settlement
       after.entry = .terminal 0 .succeeded ∧ after.charged = some false :=
   ⟨Execution.started started, Execution.settled settled⟩
 
-/-- Across writer promotion, a captured writer read released on a standby
-binds the admitted scalar value to a standby replay position covering its
-insertion bound, and two adjacent held-page reads over a common ordered
-inventory return its exact combined prefix without skips or duplicates. -/
-public theorem writer_promotion_protects_read
-    {cut : ReadCut} {plan : Plan} {statement : String}
-    {s t u v : World} {applied : Position} {value : String}
-    {writerPin : Option Hydra.Completion.Postgres.Gate.WriterPin}
-    {standbyDirectory : Option String}
-    (captured : plan.captureRead statement writerPin standbyDirectory s = .ok cut t)
-    (released : cut.release u = .ok (some (applied, value)) v)
-    {tx : Hydra.Sql.Postgres.Transaction} {pin : LedgerLineage}
-    {poolName : String} {limits : Array ResourceReservation.Limit}
-    {lo hi : UInt64} {mode : Mode} {n m : Nat}
-    {ps pt pu pv : World}
-    {rows rest : List HeldPage.Row} {cursor : HeldPage.Cursor}
-    {next : Option HeldPage.Cursor}
-    {held : HeldPage.Row → Bool} {grants : List HeldPage.Row}
-    (ordered : HeldPage.Ordered grants)
-    (first : HeldPage.read tx pin poolName limits lo hi none n mode ps = .ok (rows, some cursor) pt)
-    (second : HeldPage.read tx pin poolName limits lo hi (some cursor) m mode pu = .ok (rest, next) pv)
-    (prefix₁ : HeldPage.Reflects tx (HeldPage.window pin poolName limits lo hi mode) none n ps pt held grants)
-    (prefix₂ : HeldPage.Reflects tx (HeldPage.window pin poolName limits lo hi mode) (some cursor) m pu pv held grants) :
-    (cut.Admitted plan statement s t value writerPin standbyDirectory ∧
-      applied.Covers cut.required ∧ cut.Replayed u v applied value) ∧
-    rows ++ rest = (HeldPage.inventory (HeldPage.window pin poolName limits lo hi mode) held grants).take (n + m) :=
-  ⟨ReadCut.protected_read captured released,
-   HeldPage.pages ordered first second prefix₁ prefix₂⟩
-
 /-- Automatic replacement termination evidence is uniquely determined by its
 rendered wire representation, binds the exact expected `WorkerInstance`, and
 rejects empty, timeout, health-check, readiness, liveness, and unreachable

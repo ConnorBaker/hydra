@@ -479,7 +479,7 @@ public def ScopeCheck (c : Config) : Ledger.Command → Prop
 /-- Per-entry provider comparison. A refused command attests only a fresh
 stable negative result and no frontier effect. A successful receipt uses
 the immediately preceding joint state, even when the reply was lost. -/
-public def Compared (pin : Ledger.Roster) (c : Config) (s : Pair) : Row → Prop
+private def Compared (pin : Ledger.Roster) (c : Config) (s : Pair) : Row → Prop
   | .command op cmd reply =>
     s.1.records op = none ∧ pin.admits cmd = true ∧
       (reply ≠ .refused → ScopeCheck c cmd ∧ (s.1.perform c.policy op (action cmd)).1 = .recorded (result reply))

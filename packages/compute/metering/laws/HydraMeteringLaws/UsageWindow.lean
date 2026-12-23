@@ -136,7 +136,7 @@ public def Snapshot.Covers (a b : Snapshot Key Owner Weight Cost) : Prop :=
 
 /-- Update the owner caches along a sequence of observations. The initial
 cache may itself have been reconstructed after a restart. -/
-public def replayUpdates [Sub Cost] (start : Snapshot Key Owner Weight Cost)
+private def replayUpdates [Sub Cost] (start : Snapshot Key Owner Weight Cost)
     (steps : List (Snapshot Key Owner Weight Cost)) (cached : Owner → Cost) : Owner → Cost :=
   match steps with
   | [] => cached
@@ -332,7 +332,7 @@ public theorem partitions_iff (records : Finset Key) (scope : Key → Finset Ato
 omit [DecidableEq Key] in
 /-- Restrict to a window or operation when every increment of a record
 lies on the same side of the selection as its key. -/
-public theorem Partitions.restrict {records : Finset Key} {scope : Key → Finset Atom}
+private theorem Partitions.restrict {records : Finset Key} {scope : Key → Finset Atom}
     {physical : Finset Atom} (partitioned : Partitions records scope physical)
     (selected : Key → Prop) (included : Atom → Prop)
     [DecidablePred selected] [DecidablePred included]

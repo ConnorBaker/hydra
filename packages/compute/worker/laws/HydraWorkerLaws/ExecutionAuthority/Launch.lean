@@ -208,10 +208,6 @@ public theorem ManagedLaunch.start (route : worker.ManagedLaunch journal claims 
   obtain ⟨u, v, acquired, posted⟩ := start_handoff ok (by simp [Journaled, route.1])
   exact ⟨u, v, by simpa [Acquired, route.2.1] using acquired, posted⟩
 
-/-- The guarded Start could not locate a cache entry for the full handle. -/
-public def Missing (worker : Worker UInt64 UInt64 String Output Decision) (handle : DispatchHandle) (s : World) : Prop :=
-  ∃ ready rows u, sample worker handle s ready rows u ∧ findExact rows handle = none
-
 section
 set_option experimental.vcgen true
 

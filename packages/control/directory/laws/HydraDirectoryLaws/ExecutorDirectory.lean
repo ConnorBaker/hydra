@@ -110,29 +110,4 @@ public theorem readback_iff (seen : Snapshot Route)
   simp only [Observation.Advances, Snapshot.observation, id, scope, rev, row, Option.some.injEq]
   exact and_congr eq_comm (or_congr (and_congr Iff.rfl eq_comm) Iff.rfl)
 
-/-- The first successful server result is lost. The second submission,
-possibly to another provider, reports failure and leaves all roles intact.
-This gives a network trace explaining those caller observations. -/
-public theorem submit_retry {other : Provider Route} {retryStart retryFinish : World}
-    {recovered last : Snapshot Route} {reply : Bool}
-    (first : submit allowed provider q start = .ok true finish)
-    (committed : AtomicAt provider q start finish s t)
-    (covered : Advance q t recovered)
-    (second : submit allowed other q retryStart = .ok reply retryFinish)
-    (repeated : AtomicAt other q retryStart retryFinish recovered last) :
-    reply = false ∧ Agrees recovered last ∧ Retried allowed q s recovered := by
-  obtain ⟨next, applied, eq, same⟩ := successful_call first committed
-  obtain ⟨auth, _, step⟩ := (applied_iff allowed).mp applied
-  have moved : Advance q next recovered := ⟨eq.trans covered.1, (same _).1.trans_le covered.2⟩
-  have later : q.expected < recovered.revision q.role :=
-    Nat.lt_of_lt_of_le (by rw [(Snapshot.revision_apply step).2]; exact Nat.lt_succ_self _) moved.2
-  have refused := stale (allowed := allowed) recovered later
-  obtain ⟨labels, visible, run⟩ := AuthorityCall.recovered_reply_trace
-    s next recovered true false applied moved refused
-  unfold submit at second; rw [ite_eq_left auth] at second
-  have result := repeated reply second
-  unfold perform at refused; rw [ite_eq_left auth] at refused
-  dsimp only at result; rw [refused] at result
-  exact ⟨result.1.symm, result.2, labels, run, visible⟩
-
 end Hydra.Protocol.ExecutorRegistration

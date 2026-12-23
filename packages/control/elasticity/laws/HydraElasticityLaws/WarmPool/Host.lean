@@ -29,7 +29,7 @@ private theorem updated {rev change}
 
 /-- A missing registration needs no edit. An already draining registration
 needs only withdrawal at its original revision. -/
-public def Withdrawal (o : Owner) (rev : Nat) (entry : Option (Entry Address))
+private def Withdrawal (o : Owner) (rev : Nat) (entry : Option (Entry Address))
     (s t : World) : Prop :=
   let write := o.directory.update o.id (.realization o.who)
   match entry with
@@ -79,7 +79,7 @@ private theorem closed {live rev entry generation}
 
 /-- A requested stop can reuse a suspended policy. Otherwise it compares
 exactly the read revision and confirms the suspension before rereading demand. -/
-public def Suspended (o : Owner) (policy : Policy) (s t : World) : Prop :=
+private def Suspended (o : Owner) (policy : Policy) (s t : World) : Prop :=
   if policy.actor.isSome then o.publish policy.revision none s = .ok true t else s = t
 
 private theorem suspended {policy : Policy}

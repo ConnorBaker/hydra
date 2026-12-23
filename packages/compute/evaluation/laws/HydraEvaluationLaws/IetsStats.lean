@@ -152,24 +152,4 @@ private theorem decodeReport_erase_stats (obj : Std.TreeMap.Raw String Json comp
   simp only [Json.getObj?, Bind.bind, Except.bind, Pure.pure, Except.pure,
     hkind, hdrv, herr, hfat, hheader, hjob, hdiag]
 
-/-- If `canonicalizeReportJson` succeeds on a well-formed JSON object `value`,
-decoding the canonical bytes recovers the exact same `Iets.Report` as decoding `value`. -/
-public theorem decodeReport_canonicalizeReportJson
-    (obj : Std.TreeMap.Raw String Json compare) (hwf : obj.WF) (canonical : String)
-    (hcanon : IetsJournal.canonicalizeReportJson (.obj obj) = .ok canonical)
-    (hparse : Json.parse canonical = .ok (Json.obj (obj.erase "stats"))) :
-    ∃ r, Iets.decodeReport (.obj obj) = .ok r ∧
-      (IetsJournal.decodeReport canonical.toUTF8).map Prod.fst = .ok r := by
-  unfold IetsJournal.canonicalizeReportJson at hcanon
-  dsimp only at hcanon
-  cases hdec : Iets.decodeReport (.obj obj) with
-  | error _ => simp [hdec] at hcanon
-  | ok r =>
-    refine ⟨r, rfl, ?_⟩
-    have hutf8 : String.fromUTF8? canonical.toUTF8 = some canonical := by
-      simp [String.fromUTF8?, canonical.isValidUTF8]
-    unfold IetsJournal.decodeReport
-    simp only [hutf8, Iets.parseLine, hparse, Bind.bind, Except.bind, Pure.pure, Except.pure,
-      Except.map, decodeReport_erase_stats obj hwf, hdec]
-
 end Hydra.Evaluator.IetsStats

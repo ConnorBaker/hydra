@@ -73,7 +73,7 @@ public def check (expected : Binding Operation Claimant Descriptor)
 
 /-- An accepted observation refers to the exact grant twice and to one fence.
 Physical coverage is the executor's responsibility. -/
-public theorem check_exact {expected : Binding Operation Claimant Descriptor}
+private theorem check_exact {expected : Binding Operation Claimant Descriptor}
     {closed : Fence Operation Claimant Descriptor} {joined : Join Operation Claimant Descriptor}
     {receipt : Quiescence} (accepted : check expected closed joined = some receipt) :
     closed.binding = expected ∧ joined.binding = expected ∧ joined.fence = closed.reference ∧

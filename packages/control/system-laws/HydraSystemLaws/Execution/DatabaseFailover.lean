@@ -126,7 +126,7 @@ public theorem retry_after_exposure {calls : Calls} {snapshot : List Call} {rows
 
 /-- If the interruption left the reservation pending instead, a retry
 can be the first commit. An absent generation still requires reservation. -/
-public theorem retry_pending {rows : History} {k : Key} (pending : rows.read k = .pending)
+private theorem retry_pending {rows : History} {k : Key} (pending : rows.read k = .pending)
     (proposed : Outcome) :
     basic .postgres rows (.resolve k proposed) =
       (.resolved .committed, Function.update rows k (.terminal proposed)) := by

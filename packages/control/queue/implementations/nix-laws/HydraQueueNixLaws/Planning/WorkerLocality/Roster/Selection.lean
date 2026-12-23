@@ -61,7 +61,7 @@ public theorem captured (made : request? config policy offers inc invocation cut
 
 /-- The provider's physical premise. Each reply reports the complete
 missing set at one common observation and its exact NAR lengths. -/
-public def Agrees (r : Accepted q) (i : Inventory) : Prop :=
+private def Agrees (r : Accepted q) (i : Inventory) : Prop :=
   ∀ row ∈ r.val,
     (row.missing.toList.map Prod.fst).toFinset =
       i.missing row.item.grant.request.claimant row.item.root ∧

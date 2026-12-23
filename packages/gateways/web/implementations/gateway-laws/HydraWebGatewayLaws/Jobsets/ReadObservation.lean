@@ -229,31 +229,6 @@ public theorem absent {jobs p n} (miss : service.readDetail jobs reader p n s = 
   · vcgen
   · simp only [Option.mapM, map_eq_pure_bind, bind_assoc, pure_bind]; vcgen <;> grind
 
-/-- A present detail uses the exact run returned by the scoped latest read.
-Re-reading the same encoded row preserves its source across reconfiguration. -/
-public theorem detail_origin {registry jobs trigger p n detail}
-    (uses : service.Uses registry) (raw : registry.latest (scopeBytes (p,n)) s = .ok (some (trigger, run)) u)
-    (shown : service.readDetail jobs reader p n s = .ok (some detail) t) :
-    ∃ shownRun, detail.latest = some shownRun ∧ shownRun.id = run.attempt.invocation.toNat ∧
-      ∀ token original, trigger = String.toUTF8 token → Decodes (p,n) token run original →
-        shownRun.source = original.binding.source := by
-  cases uses; apply Triple.of_ok shown; unfold readDetail latest
-  simp only [Option.mapM, map_eq_pure_bind, bind_assoc, pure_bind]; vcgen <;> subst_vars
-  · unfold scopeBytes at raw; rw [raw] at *; cases ‹_ = EST.Out.ok none _›
-  · unfold scopeBytes at raw
-    have hlat := ‹service.registry.latest (encode (p, n)) s = EST.Out.ok (some (_, _)) _›
-    rw [raw] at hlat; cases hlat
-    have hhit := ‹readReceipt (p, n) (trigger, run) u = _›; unfold readReceipt at hhit; dsimp only at hhit
-    cases same : String.fromUTF8? trigger with
-    | none => rw [same] at hhit; exact (EIO.throw_ok_absurd hhit).elim
-    | some tok =>
-      rw [same] at hhit; have dec := (receipt_ok hhit).2
-      let hr : { run : Jobset.Run // run.id = _ ∧ run.source = _ } := ‹_›; cases ‹some _ = some detail›
-      refine ⟨_, rfl, hr.property.1.trans (congrArg (·.invocation.toNat) dec.attempt), fun token original eq old => ?_⟩
-      subst trigger; obtain ⟨_, rfl⟩ := by simpa [String.fromUTF8?] using same
-      cases (dec.2 u).symm.trans (old.2 u); exact hr.property.2
-  · cases ‹none = some detail›
-
 /-- Exact successful historical reads. The selected page, checked handle
 and observation of the original receipt lead to one reply. The registry
 still has to implement scoped pages and preserve its committed bindings. -/

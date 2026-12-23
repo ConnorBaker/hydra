@@ -36,7 +36,7 @@ local notation "Handle" => Task (Except IO.Error Unit)
 /-- The traversal submitted this occurrence between the tasks for the
 preceding and following rows. This records the task handle, independently
 of whether the worker was contacted. -/
-public def Submitted (visit : Grant role pin → IO Unit) (rows : Array (Grant role pin))
+private def Submitted (visit : Grant role pin → IO Unit) (rows : Array (Grant role pin))
     (row : Grant role pin) (s : World) : Prop :=
   let spawn := fun g => (liftM (IO.asTask (prio := .dedicated) (visit g)) : IO Handle)
   ∃ before after left task right a b c,
@@ -199,7 +199,7 @@ public structure Round (role : Role) (pin : LedgerLineage) where
 
 /-- Require an actual winning comparison after the joins and verification.
 A losing caller's observation does not identify the winning page. -/
-public def Round.Won (r : Round role pin) (rows : Array (Grant role pin)) : Prop :=
+private def Round.Won (r : Round role pin) (rows : Array (Grant role pin)) : Prop :=
   ∃ cursor token u v failed x y,
     r.source.observe r.start = .ok cursor u ∧
     r.source.read cursor.after u = .ok (rows, some token) v ∧
@@ -208,7 +208,7 @@ public def Round.Won (r : Round role pin) (rows : Array (Grant role pin)) : Prop
 
 /-- The matching submission belongs to the same read, verification and
 successful cursor update. Include the result of the actual round. -/
-public def Round.Submits (r : Round role pin) (rows : Array (Grant role pin))
+private def Round.Submits (r : Round role pin) (rows : Array (Grant role pin))
     (row : Grant role pin) : Prop :=
     ∃ cursor token u v failed x y,
       r.source.observe r.start = .ok cursor u ∧
@@ -302,7 +302,7 @@ private theorem Opportunity.visit {target : Grant role pin} {pages : Nat → Arr
 /-- The actual joined page submitted its marker after verification. The
 callback can have lost its answer. This fact alone cannot identify a
 commit, even when the next observed marker equals the submitted one. -/
-public def Round.Compared (r : Round role pin) (rows : Array (Grant role pin))
+private def Round.Compared (r : Round role pin) (rows : Array (Grant role pin))
     (before after : Option String) : Prop :=
   ∃ cursor token u v failed x y,
     r.source.observe r.start = .ok cursor u ∧ cursor.after = before ∧

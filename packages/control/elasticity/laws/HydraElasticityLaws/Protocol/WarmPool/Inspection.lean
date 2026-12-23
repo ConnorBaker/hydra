@@ -48,7 +48,7 @@ end
 
 /-- Recover the exact provider query, its answer and the comparison with
 the supplied demand. -/
-public theorem observed_iff :
+private theorem observed_iff :
     observe read worker d s = .ok (some (v, yes)) t ↔
       read worker.claimant s = .ok v t ∧ yes = matched d v := by
   rw [observed]

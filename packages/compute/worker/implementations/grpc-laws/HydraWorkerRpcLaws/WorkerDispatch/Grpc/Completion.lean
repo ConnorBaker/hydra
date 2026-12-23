@@ -125,7 +125,7 @@ public def Emitted (l : Listener) (h : DispatchHandle) (e : Evidence) (scope : S
 
 /-- Each successful encoding at the registered handler checks against
 the original request and reproduces the actual interpreter result. -/
-public theorem checked_reply {reply : Reply} (ok : checkedReply q reply scope = .ok body) :
+private theorem checked_reply {reply : Reply} (ok : checkedReply q reply scope = .ok body) :
     encodeReply q reply scope = .ok body ∧ Accepts scope reply q body := Client.checked_reply ok
 
 /-- Interpret any checked, OK server emission under a nonempty scope. -/

@@ -49,19 +49,6 @@ public theorem scoped_register_delegates_exact_call
       Grpc.encodeRegistration authority scope trigger answer = .ok body :=
   Scoped.register valid sent
 
-/-- A listener pinned to one policy binding rejects admitted requests carrying
-any different policy pin, even if the caller never observes a reply. -/
-public theorem listener_policy_matches_admitted_request
-    {a : Allocation} {gateway listener : ByteArray}
-    (history : History (Assignment.mk a (some listener)).binding a)
-    {e : Hydra.ConcurrentGrants.Invocation Input (Registration ByteArray ByteArray)}
-    (selected : e ∈ history.order)
-    (requested : Grpc.Admitted (Assignment.mk a (some gateway)).binding
-      (history.site e.start).handler.bytes e.call.call.address.1 e.call.call.address.2
-      e.call.call.submission e.call.candidate) :
-    gateway = listener :=
-  history.policy selected requested
-
 /-- Authorized provision across promotion binds both gateway and listener to
 the original policy pin and preserves replay of the stored run for that owner. -/
 public theorem authorized_owner_replay_across_promotion

@@ -307,7 +307,7 @@ public def WitnessReturned (store : Store) (request : Request) (count : Nat) (ou
 
 /-- An empty journal still requires an acknowledged compare-and-advance
 at zero between the cursor lookup and the final witness query. -/
-public def EmptyPass (store : Store) (request : Request) (outcome : String) (witness : Verified) (s t : World) : Prop :=
+private def EmptyPass (store : Store) (request : Request) (outcome : String) (witness : Verified) (s t : World) : Prop :=
   ∃ u v, CursorLoaded store request 0 outcome #[] 0 s u ∧ advance store ⟨request, 0, outcome⟩ 0 0 #[] u = .ok true v ∧
     WitnessReturned store request 0 outcome witness v t ∧ witness.request = request ∧ witness.count = 0
 

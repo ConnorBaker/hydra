@@ -33,26 +33,6 @@ private theorem widths_sum (size : Nat) {limit : Nat} (positive : 0 < limit) :
 
 variable {parallelism : Nat}
 
-/-- The lanes are nonempty and differ by at most one worker. -/
-public theorem lanes_balanced (positive : 0 < parallelism) (roster : Array Descriptor)
-    (lane : Array State) (member : lane ∈ lanes parallelism roster) :
-    let count := min parallelism roster.size
-    0 < lane.size ∧ (lane.size = roster.size / count ∨ lane.size = roster.size / count + 1) := by
-  have sizes : (lanes parallelism roster).toList.map Array.size =
-      widths roster.size (min parallelism roster.size) := by
-    simp only [lanes, Nat.ne_of_gt positive, ↓reduceIte, List.toList_toArray, List.map_map,
-      Function.comp_def, List.size_toArray, splitLengths_eq]
-    apply List.map_splitLengths_length
-    simp [widths_sum roster.size positive]
-  have width := List.mem_map_of_mem (f := Array.size)
-    (show lane ∈ (lanes parallelism roster).toList by simpa using member)
-  rw [sizes] at width
-  simp only [widths, List.mem_append, List.mem_replicate] at width
-  have present : 0 < roster.size := by
-    by_contra! empty; simp [Nat.eq_zero_of_le_zero empty] at width
-  have lower := Nat.div_pos (min_le_right parallelism roster.size) (by omega)
-  omega
-
 end Hydra.Controller.WarmPool.Fleet
 
 namespace Hydra.Protocol.WarmPool.Fleet
@@ -74,7 +54,7 @@ variable {x y : Lane → Configuration} {events : List (Lane × Label)}
 
 /-- A proposed interleaving is admitted exactly when each lane follows
 the existing warm-pool network, including for unfinished turns. -/
-public theorem run_iff :
+private theorem run_iff :
     (parallel Lane).MTr x events y ↔
       ∀ i, network.MTr (x i) (inLane i events) (y i) := by
   constructor

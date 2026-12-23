@@ -629,27 +629,6 @@ public theorem observe_active {expected : String} {result : Confirmed claim}
   obtain ⟨_, _, _, run⟩ := active_capture ‹Registry.observeReference _ _ _ _ = _›
   exact ⟨_, _, _, rfl, tag_iff.mpr ‹freshTag _ = _›, ‹Registry.observeReference _ _ _ _ = _›, congrArg PublicationEvidence.Scope.observation (PublicationEvidence.capture_result run).1⟩
 
-/-- Compare a successful local recheck with an earlier confirmation for
-the same worker claim. Recovery of the earlier selection needs exactly
-the pinned reference and receiving scope below. Neither confirmation
-establishes a continuous pin or the identity of the physical receiver. -/
-public theorem recheck_recovery_iff {json : Lean.Json} {result : Confirmed claim} (first : Confirmed claim)
-    (h : recheck claim registry json s = .ok result t) :
-    ∃ saved : Saved claim registry json, checkSaved claim registry json = .ok saved ∧
-      (∃ u v, registry.matchesReference claim.key saved.reference.toUTF8 #[claim.root] s = .ok true u ∧ Tagged u (answer result).tag v ∧
-        registry.observeReference saved.reference.toUTF8 (answer result).tag v = .ok (.retained result.retained) t) ∧
-      (PublicationRecovery.checkRecovery first.retained.observation claim.key (answer first).reference (answer result).tag result.retained = true ↔
-        saved.ack.reference = (answer first).reference ∧ registry.destination = first.retained.observation.scope.destination ∧
-        registry.storeDir = first.retained.observation.scope.storeDir ∧ registry.client.store = first.retained.observation.selector) := by
-  obtain ⟨saved, checked, _, _, pinned⟩ := recheck_returns h; unfold recheck at h; rw [checked] at h
-  obtain ⟨u, v, tag, matched, generated, seen, label⟩ := observe_active h; obtain ⟨_, _, _, capture⟩ := active_capture seen
-  obtain ⟨scope, selector, _⟩ := PublicationEvidence.capture_result capture
-  have rows : PublicationEvidence.sameMetadata first.retained.observation.table result.retained.original = true :=
-    decide_eq_true <| ((of_decide_eq_true first.exactMetadata).symm.trans (of_decide_eq_true result.exactMetadata)).trans (of_decide_eq_true result.retained.exactMetadata).symm
-  refine ⟨saved, checked, ⟨u, v, matched, label ▸ ⟨generated, seen⟩⟩, ?_⟩
-  change result.retained.handle.reference = saved.ack.reference at pinned
-  simp only [PublicationRecovery.checkRecovery, decide_eq_true_eq, result.key, pinned, result.destination, ← saved.bound.2.2.2, scope, selector, label, first.roots, result.roots, rows, and_self, true_and, and_true, and_self_left]
-
 private theorem finished_capture {binding : Binding} {prior : PublicationEvidence.Receipt}
     {retained : Retained}
     (h : finish registry binding.handle binding prior s = .ok retained t)

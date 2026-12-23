@@ -91,7 +91,7 @@ public theorem Refusal.sent (admitted : Admitted authority scope after limit)
 
 /-- The bounded request on the selected connection, including the Page
 method and the exact exclusive cursor. -/
-public def sendPage (ep : Grpc.Endpoint) (connection : H2.ClientConn) (authority scope : ByteArray)
+private def sendPage (ep : Grpc.Endpoint) (connection : H2.ClientConn) (authority scope : ByteArray)
     (after : UInt64) (limit : Nat) :=
   Hydra.Transport.Grpc.boundedUnaryResponse connection maxReceivedWireBytes
     "hydra.registry.v1.JobsetRunRegistry" "Page" ep.authority (request authority scope after limit)
@@ -212,32 +212,6 @@ public theorem Exchange.retained {calls : List Invocation} (cuts : ∀ sc, Promo
   have kept := protectedRow.trans (AuthorityPromotion.State.served_prefix_of_steps (Promotion.history steps) (cuts scope).served)
   rw [next_after_prefix (Promotion.snapshot cuts) scope prior row kept] at served
   exact ⟨(EST.Out.ok.inj ((exchange.provider got).symm.trans served)).1, (cuts scope).origin (kept.subset (by simp))⟩
-
-/-- A paired Page and Register retry can use different listeners. Their
-providers must serve the protected prefix and represent the active writer
-of the same history, respectively. -/
-public theorem Exchange.protected_retry {calls : List Invocation} {before epoch}
-    {trigger candidate : ByteArray} {run : Run ByteArray ByteArray}
-    (commit : Promotion.Commit (Issued authority calls) scope before epoch (trigger, run))
-    (cuts : ∀ sc, Promotion.Cut (Issued authority calls) sc)
-    (steps : Relation.ReflTransGen (Promotion.Step (Issued authority calls) scope)
-      commit.protectedState (cuts scope).active)
-    (exchange : Exchange authority scope (cursor before.writer.observation) 1 registry endpoint resolve u v s)
-    (got : (Grpc.client authority endpoint resolve).page scope (cursor before.writer.observation) 1 s =
-      .ok rows t)
-    (served : registry.page scope (cursor before.writer.observation) 1 u =
-      .ok (observe (Promotion.snapshot cuts) (.page scope (cursor before.writer.observation) 1)) v)
-    {replacement} (active : Promotion.Represents replacement scope (cuts scope).active.writer.observation)
-    {j : Invocation} {route : IO Grpc.Endpoint} {resolver : AddressResolver} {x y : World}
-    (retry : RegisterExchange authority ⟨⟨(scope, trigger), run.request⟩, candidate⟩ j route resolver x y)
-    (adapter : Corresponds j.registry j.start replacement ⟨⟨(scope, trigger), run.request⟩, candidate⟩) :
-    rows = #[(trigger, run)] ∧
-    (Grpc.client authority route resolver).ensure scope trigger run.request candidate x =
-      .ok (.replayed run) y := by
-  have kept := Promotion.protected_replay commit cuts steps replacement active candidate
-  have seen : registry.page scope (cursor before.writer.observation) 1 u = .ok rows v := exchange.provider got
-  exact ⟨(EST.Out.ok.inj (seen.symm.trans served)).1.trans kept.2.2.1,
-    (retry.client adapter).trans (congrArg (fun p => EST.Out.ok p.1 y) kept.2.2.2.1)⟩
 
 private def history (scope a b binding : ByteArray) (apart : a ≠ b) : View :=
   let first : Entry := (a, ⟨a, binding, ⟨1, 0⟩⟩)
