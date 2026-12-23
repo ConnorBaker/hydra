@@ -356,8 +356,8 @@ example {exe file : System.FilePath} {a b c e s u v : World} {original reopened 
 
 example {exe : System.FilePath} {a b c e s u v : World} {original reopened : Store}
     {initial : History} {k : Key} {d other : Outcome} {applied : Bool}
-    (opened : Postgres.openStore exe a = .ok original b)
-    (again : Postgres.openStore exe c = .ok reopened e)
+    (opened : Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := exe.toString } · false) a = .ok original b)
+    (again : Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := exe.toString } · false) c = .ok reopened e)
     (tokens :
       let query := fun sql => Hydra.Sql.Postgres.transactionOn { cmd := exe.toString } sql false
       answers .postgres initial k d other applied s u v
@@ -436,9 +436,9 @@ example {exe file : System.FilePath} {a b c e f g s t w u v : World} {original p
 
 example {exe : System.FilePath} {a b c e f g s t w u v : World} {original peer reopened : Store}
     {initial : History} {k : Key} {d other : Outcome} {applied : Bool} {proposal : Option Outcome}
-    (opened : Postgres.openStore exe a = .ok original b)
-    (another : Postgres.openStore exe c = .ok peer e)
-    (again : Postgres.openStore exe f = .ok reopened g)
+    (opened : Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := exe.toString } · false) a = .ok original b)
+    (another : Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := exe.toString } · false) c = .ok peer e)
+    (again : Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := exe.toString } · false) f = .ok reopened g)
     (tokens :
       let query := fun sql => Hydra.Sql.Postgres.transactionOn { cmd := exe.toString } sql false
       let resolve := fun o => query (Postgres.basicResolution k o)
@@ -534,13 +534,15 @@ private def compareBasic (sqlite postgres : Store) : IO Unit := do
 def main (args : List String) : IO Unit := do
   let [phase, psql, exe, db] := args | throw (IO.userError "expected phase psql sqlite file")
   let sqlite := SQLite.openRecoverableStore exe db
-  let postgres := Postgres.openRecoverableStore psql
+  let postgres := Postgres.openRecoverableWith (Hydra.Sql.Postgres.transactionOn { cmd := psql })
   match phase with
   | "seed" =>
     seedBasic (← SQLite.openStore exe db) (← SQLite.openStore exe db)
-    seedBasic (← Postgres.openStore psql) (← Postgres.openStore psql)
+    seedBasic (← Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := psql } · false))
+      (← Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := psql } · false))
     seedPeers (← SQLite.openStore exe db) (← SQLite.openStore exe db) (fun a _ => a)
-    seedPeers (← Postgres.openStore psql) (← Postgres.openStore psql) (fun _ b => b)
+    seedPeers (← Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := psql } · false))
+      (← Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := psql } · false)) (fun _ b => b)
     let localStore ← sqlite
     earlyFork exe db
     cutSQLite exe db
@@ -552,14 +554,14 @@ def main (args : List String) : IO Unit := do
     runReplacement localStore (← sqlite)
     race localStore (← sqlite)
     let remote ← postgres
-    interrupted remote (← Postgres.openStore psql)
+    interrupted remote (← Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := psql } · false))
       (fun statement => discard (Hydra.Sql.Postgres.transactionOn { cmd := psql } statement false)) false
     prepare remote
     compete remote (← postgres) (db ++ ".postgres-winner")
     runReplacement remote (← postgres)
     race remote (← postgres)
   | "recover" =>
-    compareBasic (← SQLite.openStore exe db) (← Postgres.openStore psql)
+    compareBasic (← SQLite.openStore exe db) (← Postgres.openStoreWith (Hydra.Sql.Postgres.transactionOn { cmd := psql } · false))
     recover (← sqlite) (db ++ ".sqlite-winner")
     recover (← postgres) (db ++ ".postgres-winner")
   | _ => throw (IO.userError "expected seed or recover")

@@ -20,20 +20,17 @@ public import HydraCompletionSqlLaws.Codec
 
 namespace Hydra.Completion.Postgres
 
-open Hydra.Sql.Postgres (transactionOn)
-
 open Hydra.WP Std.WP
 
 section
 set_option experimental.vcgen true
 
-/-- Both basic operations use the configured writer client. In particular
-the basic read uses the same transaction mode as the resolution. -/
-public theorem basic_queries {exe : System.FilePath} {store : Store} {s t : World}
-    (opened : openStore exe s = .ok store t) :
-    (∀ k, store.read k = (transactionOn { cmd := exe.toString } (readStatement k) false >>= Sql.parseObservation)) ∧
-    ∀ k d, store.resolve k d = (transactionOn { cmd := exe.toString } (basicResolution k d) false >>= Sql.parseResolveResult) := by
-  apply Triple.of_ok opened; unfold openStore openStoreWith; vcgen <;> (subst_vars; rfl)
+/-- Both basic operations use the supplied writer runner. -/
+public theorem basic_queries {execute : String → IO String} {store : Store} {s t : World}
+    (opened : openStoreWith execute s = .ok store t) :
+    (∀ k, store.read k = (execute (readStatement k) >>= Sql.parseObservation)) ∧
+    ∀ k d, store.resolve k d = (execute (basicResolution k d) >>= Sql.parseResolveResult) := by
+  apply Triple.of_ok opened; unfold openStoreWith; vcgen <;> (subst_vars; rfl)
 
 end
 
@@ -171,7 +168,7 @@ section
 set_option experimental.vcgen true
 
 /-- Connect a live read to the single checked reader invocation. -/
-public theorem read_ok {tx : Hydra.Sql.Postgres.Transaction} {pin : LedgerLineage}
+private theorem read_ok {tx : Hydra.Sql.Postgres.Transaction} {pin : LedgerLineage}
     {pool : String} {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {mode : Mode}
     {after : Option Cursor} {n : Nat} {s t : World} {rows : List Row} {next : Option Cursor}
     (ok : read tx pin pool limits lo hi after n mode s = .ok (rows, next) t) :
@@ -203,7 +200,7 @@ public def inventory (w : Window) (held : Row → Bool) (grants : List Row) : Li
 /-- Pagination on a single ordered inventory neither skips nor duplicates a
 grant. The provider must show its statement returns the indicated prefix.
 A later statement may see a different inventory after release or admission. -/
-public theorem continuation {w : Window} {held : Row → Bool} {grants : List Row}
+private theorem continuation {w : Window} {held : Row → Bool} {grants : List Row}
     (ordered : Ordered grants) (n m : Nat) {r : Row}
     (last : ((inventory w held grants).take n).getLast? = some r) :
     let items := inventory w held grants

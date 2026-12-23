@@ -244,13 +244,6 @@ public def routedTransactionWith (scope : String)
     {Gate.admissionStatement scope route}
     {statement}" false
 
-private def defaultTransaction (executable : System.FilePath) : Transaction :=
-  transactionOn { cmd := executable.toString }
-
-private def transaction (executable : System.FilePath) (command : String)
-    (readOnly := false) : IO String :=
-  defaultTransaction executable command readOnly
-
 private def keyPredicate (key : Key) : String :=
   s!"request_id = {key.request} AND generation = {key.generation}"
 
@@ -296,21 +289,16 @@ public def readStatement (key : Key) : String :=
 public def readUsing (execute : String → IO String) (table : String) (key : Key) : IO Observation := do
   Sql.parseObservation (← execute (readQuery table key))
 
-private def readFrom (executable : System.FilePath) (table : String) (key : Key) : IO Observation :=
-  readUsing (transaction executable ·) table key
-
-private def openStoreWith (execute : String → IO String) : IO Store := do
+/-- Initialize the completion schema on the supplied PostgreSQL writer
+transaction and open a store. A database error leaves the operation outcome
+unconfirmed. -/
+public def openStoreWith (execute : String → IO String) : IO Store := do
   let _ ← execute schema
   return {
     reserve := reserveIn execute "hydra_completion.requests"
     resolve := resolve execute
     read := readUsing execute "hydra_completion.requests"
   }
-
-/-- Initialize the completion schema on the configured PostgreSQL writer and
-open a store. A database error leaves the operation outcome unconfirmed. -/
-public def openStore (executable : System.FilePath) : IO Store :=
-  openStoreWith (transaction executable ·)
 
 /-- Open a completion store behind a promotion gate. Each operation asks
 the independent routing authority for the current route. The transaction also
@@ -380,10 +368,6 @@ public def openGuardedWith (execute : Transaction) : IO GuardedStore := do
     read := readGuardedUsing (execute · true)
   }
 
-/-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
-public def openGuardedStore (executable : System.FilePath) : IO GuardedStore :=
-  openGuardedWith (defaultTransaction executable)
-
 public def reserveRecoverable (scope : RecoverableNamespace) (execute : Transaction)
     (key : Key) : IO Unit := do
   let command := s!"DO $$ DECLARE applied boolean; BEGIN
@@ -405,12 +389,12 @@ public def grantQuery (key : Key) (operation : UInt64)
     {key.request}, {key.generation}, {operation}, {request.claimant},
     {expectedSql}, decode('{descriptor}', 'hex'))"
 
-private def grantRecoverable (executable : System.FilePath) (key : Key)
+private def grantRecoverable (execute : Transaction) (key : Key)
     (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO GrantRecovery.Result := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
   let command := grantQuery key operation request descriptor
-  Sql.parseGrantResult (← transaction executable command)
+  Sql.parseGrantResult (← execute command false)
 
 public def winningGrantJoin (scope : RecoverableNamespace) : String := s!"
     JOIN {scope.sqlName}.recoverable_grants AS g
@@ -425,14 +409,14 @@ public def requireHexIdentity (message identity : String) : IO Unit := do
 public def dispatchSelect (qualifier : String) : String :=
   s!"concat({qualifier}.operation, ':', {qualifier}.claimant, ':', {qualifier}.assignment, ':', encode({qualifier}.descriptor, 'hex'))"
 
-private def dispatchRecoverable (executable : System.FilePath) (key : Key) :
+private def dispatchRecoverable (execute : Transaction) (key : Key) :
     IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) := do
   let command := s!"SELECT COALESCE((
     SELECT {dispatchSelect "g"}
     FROM hydra_completion.recoverable_requests AS r {winningGrantJoin .ordinary}
     WHERE r.request_id = {key.request} AND r.generation = {key.generation} AND r.state = 'pending'
   ), 'none')"
-  Sql.parseDispatch (← transaction executable command)
+  Sql.parseDispatch (← execute command false)
 
 public def resolveRecoverable (scope : RecoverableNamespace) (execute : Transaction)
     (key : Key) (claimant : UInt64)
@@ -441,32 +425,33 @@ public def resolveRecoverable (scope : RecoverableNamespace) (execute : Transact
     {key.request}, {key.generation}, {claimant}, '{assignment}', '{Sql.outcomeName outcome}')"
   Sql.parseAuthorizedResolveResult (← execute command false)
 
-/-- Open a separate receipt history on the configured PostgreSQL writer. Trusted
-controllers use the database role and bind the claimant before calling it.
-Every successful response follows commit. A suppressed or mismatched resolution
-update raises an error. The schema must still exclude later trigger effects that
-change the decision. The writer retains grant receipts for this store's
-lifetime, and its pending dispatch query takes a known key.
-Descriptors can occupy up to 16384 UTF-8 bytes. Assignment allocation is limited
-by PostgreSQL's numeric range. -/
-public def openRecoverableStore (executable : System.FilePath) : IO RecoverableStore := do
-  let _ ← transaction executable (recoverableSchema .ordinary)
+/-- Open a separate receipt history on the supplied PostgreSQL writer
+transaction. Trusted controllers use the database role and bind the claimant
+before calling it. Every successful response follows commit. A suppressed or
+mismatched resolution update raises an error. The schema must still exclude
+later trigger effects that change the decision. The writer retains grant
+receipts for this store's lifetime, and its pending dispatch query takes a
+known key. Descriptors can occupy up to 16384 UTF-8 bytes. Assignment
+allocation is limited by PostgreSQL's numeric range. -/
+public def openRecoverableWith (execute : Transaction) : IO RecoverableStore := do
+  let _ ← execute (recoverableSchema .ordinary) false
   return {
-    reserve := reserveRecoverable .ordinary (defaultTransaction executable)
-    grant := grantRecoverable executable
-    dispatch := dispatchRecoverable executable
-    resolve := resolveRecoverable .ordinary (defaultTransaction executable)
-    read := readFrom executable "hydra_completion.recoverable_requests"
+    reserve := reserveRecoverable .ordinary execute
+    grant := grantRecoverable execute
+    dispatch := dispatchRecoverable execute
+    resolve := resolveRecoverable .ordinary execute
+    read := readUsing (execute · true) "hydra_completion.recoverable_requests"
   }
 
-/-- Observe the initialized recoverable history on the configured PostgreSQL writer.
-`none` selects the whole history. `some request` selects that request's generations. -/
-public def openDispatchDiscovery (executable : System.FilePath) (request : Option UInt64) :
+/-- Observe the initialized recoverable history on the supplied PostgreSQL
+transaction. `none` selects the whole history. `some request` selects that
+request's generations. -/
+public def openDispatchDiscoveryWith (execute : Transaction) (request : Option UInt64) :
     IO DispatchDiscovery := do
   let requestFilter := request.elim "" fun id => s!" AND r.request_id = {id}"
   let command := s!"SELECT concat(r.request_id, ':', r.generation)
     FROM hydra_completion.recoverable_requests AS r {winningGrantJoin .ordinary}
     WHERE r.state = 'pending' AND g.assignment IS NOT NULL{requestFilter}"
-  return ⟨do Sql.parseDispatchKeys (← transaction executable command (readOnly := true))⟩
+  return ⟨do Sql.parseDispatchKeys (← execute command true)⟩
 
 end Hydra.Completion.Postgres

@@ -19,7 +19,7 @@ private def remove (psql schema : String) : IO Unit := do
 
 private def ordinary (psql : String) : IO Unit := do
   let k : Key := ⟨18446744073709551615, 4294967296⟩
-  let store ← Postgres.openRecoverableStore psql
+  let store ← Postgres.openRecoverableWith (Hydra.Sql.Postgres.transactionOn { cmd := psql })
   let .unknown ← store.resolve k 7 0 .succeeded | throw (IO.userError "missing generation")
   store.reserve k
   let .stale ← store.resolve k 7 0 .succeeded | throw (IO.userError "unassigned generation")
@@ -28,7 +28,7 @@ private def ordinary (psql : String) : IO Unit := do
   for body in ["RETURN NULL;", "NEW.state := 'failed'; RETURN NEW;",
       "NEW.winning_operation := 2; RETURN NEW;"] do
     install psql "hydra_completion" body
-    let reopened ← Postgres.openRecoverableStore psql
+    let reopened ← Postgres.openRecoverableWith (Hydra.Sql.Postgres.transactionOn { cmd := psql })
     let .error _ ← (reopened.resolve k 7 0 .succeeded).toBaseIO
       | throw (IO.userError "unexpected reply after suppressed or rewritten resolution")
     let .pending ← reopened.read k | throw (IO.userError "resolution did not roll back")

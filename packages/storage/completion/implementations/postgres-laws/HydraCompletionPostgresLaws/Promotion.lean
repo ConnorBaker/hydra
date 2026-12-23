@@ -36,7 +36,7 @@ public def ReadCut.Replayed (cut : ReadCut) (s t : World)
 
 /-- Every released answer comes from the original scalar read and carries
 coverage by the applied position of that same qualifying standby sample. -/
-public theorem ReadCut.released {cut : ReadCut} {s t : World}
+private theorem ReadCut.released {cut : ReadCut} {s t : World}
     {applied : Position} {value : String}
     (ok : cut.release s = .ok (some (applied, value)) t) :
     applied.Covers cut.required ∧ cut.Replayed s t applied value := by
