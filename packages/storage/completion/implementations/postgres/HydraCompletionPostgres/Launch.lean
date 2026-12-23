@@ -54,13 +54,10 @@ private def LaunchAuthority.mode (authority : LaunchAuthority) : AuthorityMode :
 private def LaunchAuthority.transaction (authority : LaunchAuthority) : Transaction :=
   (launchAuthorityRepresentation.2.symm authority).2
 
-private def LaunchAuthority.fixedWith (execute : Transaction) : LaunchAuthority :=
-  launchAuthorityRepresentation.2 (.fixed, execute)
-
 /-- A fixed pool executes on its configured transaction runner. The same pool
 cannot reopen in routed mode. -/
 public def LaunchAuthority.fixedTransaction (tx : Transaction) : LaunchAuthority :=
-  LaunchAuthority.fixedWith tx
+  launchAuthorityRepresentation.2 (.fixed, tx)
 
 /-- A fixed pool executes on its configured libpq service, using the persistent
 in-process `libpq` pool when `useFfiClient` holds. -/
@@ -410,12 +407,6 @@ public def openWith (authority : LaunchAuthority) (pool : String) (slots : UInt6
   let binding ← bindPoolMode pool slots authority.mode
   let store ← ReservedPostgres.openAt scope execute pool slots (schema .status ++ binding)
   return (store, launchJournal .status execute none)
-
-/-- Open one reserved pool and its launch journal on a fixed libpq target from
-the environment. Every acquired permission has an exact managed occurrence. -/
-public def openStore (executable : System.FilePath) (pool : String) (slots : UInt64) :
-    IO (ReservedStore × Recovery.Journal UInt64 UInt64 String) :=
-  openWith (LaunchAuthority.fixedWith (Postgres.defaultTransaction executable)) pool slots
 
 private def poolCondition (pool : String) (slots : UInt64) (mode : AuthorityMode) : IO String := do
   let name ← Sql.encodeDispatchDescriptor pool

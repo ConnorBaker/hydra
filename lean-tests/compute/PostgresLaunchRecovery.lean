@@ -80,7 +80,7 @@ private def waitAtPool (psql : System.FilePath) (pid : Nat) (expected : String) 
     IO.sleep 25
 
 private def lastSlot (psql : System.FilePath) (store : ReservedStore) : IO Unit := do
-  let (peer, _) ← Hydra.Agent.RecoveryPostgres.openStore psql pool slots
+  let (peer, _) ← Hydra.Agent.RecoveryPostgres.openWith (Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixedTransaction (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString })) pool slots
   store.reserve left.key
   peer.reserve right.key
   let baseline ← store.held
@@ -112,7 +112,7 @@ private def lastSlot (psql : System.FilePath) (store : ReservedStore) : IO Unit 
     | (.grant (.recorded (.granted 0)), .reservationRefused) => pure (left, right)
     | (.reservationRefused, .grant (.recorded (.granted 0))) => pure (right, left)
     | _ => throw (IO.userError "expected one fresh grant and one capacity refusal")
-  let (reopened, journal) ← Hydra.Agent.RecoveryPostgres.openStore psql pool slots
+  let (reopened, journal) ← Hydra.Agent.RecoveryPostgres.openWith (Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixedTransaction (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString })) pool slots
   let checkAndRetire := fun (a : Attempt) => do
     require ((← receipt peer a) = some (.recorded (.granted 0))) "missing original grant receipt"
     require ((← submit reopened a) = .grant (.recorded (.granted 0)) ∧
@@ -202,7 +202,7 @@ private def recoverEvidence (psql : System.FilePath) : IO Unit := do
   require (!(← store.release key dispatch.assignment)) "released the same grant twice"
 
 private def seed (executable : System.FilePath) : IO Unit := do
-  let (store, journal) ← Hydra.Agent.RecoveryPostgres.openStore executable pool slots
+  let (store, journal) ← Hydra.Agent.RecoveryPostgres.openWith (Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixedTransaction (Hydra.Sql.Postgres.transactionOn { cmd := executable.toString })) pool slots
   let plain ← ReservedPostgres.openWith (Hydra.Sql.Postgres.transactionOn { cmd := executable.toString }) pool slots
   grant store original
   seedEvidence executable
@@ -229,7 +229,7 @@ private def seed (executable : System.FilePath) : IO Unit := do
   lastSlot executable store
 
 private def loseReply (executable : System.FilePath) : IO Unit := do
-  let (_, journal) ← Hydra.Agent.RecoveryPostgres.openStore executable pool slots
+  let (_, journal) ← Hydra.Agent.RecoveryPostgres.openWith (Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixedTransaction (Hydra.Sql.Postgres.transactionOn { cmd := executable.toString })) pool slots
   let journal' ← managed journal
   let unobserved ← (journal'.claim original.key original.dispatch (identity original)).toBaseIO
   require (!unobserved.isOk) "fixture did not lose the committed claim reply"
@@ -240,7 +240,7 @@ private def loseReply (executable : System.FilePath) : IO Unit := do
 
 private def recover (executable : System.FilePath) : IO Unit := do
   recoverEvidence executable
-  let (store, journal) ← Hydra.Agent.RecoveryPostgres.openStore executable pool slots
+  let (store, journal) ← Hydra.Agent.RecoveryPostgres.openWith (Hydra.Agent.RecoveryPostgres.LaunchAuthority.fixedTransaction (Hydra.Sql.Postgres.transactionOn { cmd := executable.toString })) pool slots
   for a in [left, right] do
     require ((← receipt store a) = some (.recorded (.granted 0)) ∧ (← store.dispatch a.key) = none)
       "restart lost the grant history or revived a settled contender"

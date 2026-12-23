@@ -59,18 +59,18 @@ Under `packages/storage/completion/`, `api/` defines the contract, `core/` coord
 SQL completion
 :::
 
-:::definition "sql-completion-adapters" (parent := "sql-backend") (uses := "completion-store-interface, guarded-completion-store, recoverable-completion-store, unit-reserved-completion-store, atomic-reservation-and-grant, grant-proposal-journal-interface") (lean := "Hydra.Completion.Postgres.openStore, Hydra.Completion.SQLite.openStore, Hydra.Completion.Postgres.openGuardedStore, Hydra.Completion.Postgres.openRecoverableStore, Hydra.Completion.SQLite.openRecoverableStore, Hydra.Completion.ReservedPostgres.openWith, Hydra.Completion.ReservedSQLite.openStore")
+:::definition "sql-completion-adapters" (parent := "sql-backend") (uses := "completion-store-interface, guarded-completion-store, recoverable-completion-store, unit-reserved-completion-store, atomic-reservation-and-grant, grant-proposal-journal-interface") (lean := "Hydra.Completion.Postgres.openStoreWith, Hydra.Completion.SQLite.openStore, Hydra.Completion.Postgres.openRecoverableWith")
 SQLite and PostgreSQL both classify resolution under serialization (PostgreSQL row locks; SQLite write transactions) across basic, guarded, recoverable, unit-reserved, and caller-proposal modes:
 
-* *Guarded and recoverable stores.* `openGuardedStore` locks one assignment and completion row and returns receipts after confirmed commit. `openRecoverableStore` serializes grants and resolutions per generation (SQLite enforces 16 KiB UTF-8 descriptors and rollback-journal synchronization, rolling back on suppressed updates or readback mismatches).
-* *Dispatch discovery.* `openDispatchDiscovery` lists distinct pending generation keys with recorded grants across a ledger or request; callers reread dispatch after discovery because replacement can intervene.
+* *Guarded and recoverable stores.* `openGuardedWith` locks one assignment and completion row and returns receipts after confirmed commit. `openRecoverableWith` serializes grants and resolutions per generation (SQLite enforces 16 KiB UTF-8 descriptors and rollback-journal synchronization, rolling back on suppressed updates or readback mismatches).
+* *Dispatch discovery.* `openDispatchDiscoveryWith` lists distinct pending generation keys with recorded grants across a ledger or request; callers reread dispatch after discovery because replacement can intervene.
 * *Unit-slot reserved grants.* `ReservedSQLite.openStore` and `ReservedPostgres.openWith` commit assignment and unit hold together in one lock, leaving capacity-refused operations fresh and returning exact replay receipts even at quota while keeping superseded and resolved holds visible until settlement.
 * *Caller-side grant proposal journals.* `SQLiteGrantProposalJournal.openJournal` and `PostgresGrantProposalJournal.openWith` bind claimant, expectation, and descriptor per generation and operation within a caller scope (16 KiB UTF-8 limits on scope/descriptor in PostgreSQL; `READ COMMITTED` on one protected writer) so restarted callers recover pending calls or settled receipts without duplicating operations.
 :::
 
 ## Routing writes through promotion
 
-:::theorem "sqlite-promotion-route-refinement" (parent := "authority-promotion") (uses := "fenced-route-refinement, authority-handoff-history, protected-authority-promotion-history") (lean := "Hydra.Completion.PromotionRoute.State.history_preserves, Hydra.Completion.PromotionRoute.coordinator_retry_after_handoff, Hydra.Completion.PromotionRoute.Decoded.sqlite_linearization, Hydra.Completion.PromotionRoute.SQLite.completed_retry")
+:::theorem "sqlite-promotion-route-refinement" (parent := "authority-promotion") (uses := "fenced-route-refinement, authority-handoff-history, protected-authority-promotion-history") (lean := "Hydra.Completion.PromotionRoute.State.history_preserves, Hydra.Completion.PromotionRoute.coordinator_retry_after_handoff, Hydra.Completion.PromotionRoute.Decoded.sqlite_linearization")
 Promotion route ledgers preserve journal watermarks, prior receipts, and nondecreasing epochs across reservations and installations:
 
 * Reserving an exact request withdraws the scope’s route until installation, while exact retries recover the pending reservation or first published receipt without mutation.
@@ -87,7 +87,7 @@ Applying decoded comparison laws at the selected scope and inducting over commit
 
 ## Recovering a guarded decision or grant
 
-:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, persistence-contract, grant-receipt-replay, managed-worker-recovery, authority-handoff-history, current-dispatch-recovery") (lean := "Hydra.Persistence.Sql.basic_history, Hydra.Persistence.Sql.recoverable_history, Hydra.Completion.GrantRecovery.guarded_write_iff, Hydra.Completion.Journal.commit_refines")
+:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, persistence-contract, grant-receipt-replay, managed-worker-recovery, authority-handoff-history, current-dispatch-recovery") (lean := "Hydra.Persistence.Sql.basic_history, Hydra.Persistence.Sql.recoverable_history, Hydra.Completion.Journal.commit_refines")
 For either SQL engine, every finite history of decoded transactions from empty (separately for basic and ordinary recoverable completion, including reads, dispatch queries, and lost-reply commits) linearizes to the sequential authority model while preserving strict reply-before-start precedence:
 
 * *Basic and guarded callbacks.* Each basic store decodes exact observation, comparison, or absence tokens; guarded resolution requires matching pending generation, winner, claimant, and assignment without collateral changes, returning `alreadyCommitted` on exact retry after a lost reply while treating superseded grants as stale even for the same worker.
@@ -114,7 +114,7 @@ Reservation authorities extend unit-slot completion with per-operation retiremen
 * *Open scope.* Worker activation, named queue integration, transaction refinement, and promotion of named-capacity histories remain separate obligations.
 :::
 
-:::theorem "postgres-named-grant-decision" (parent := "sql-backend") (uses := "postgres-named-capacity-ledger, grant-receipt") (lean := "Hydra.Completion.ResourceReservedPostgres.HeldPage.read_ok, Hydra.Completion.ResourceReservedPostgres.HeldPage.pages, Hydra.Completion.ResourceReservedPostgres.Decision.read_consistent, Hydra.Completion.ResourceReservedPostgres.Decision.granted")
+:::theorem "postgres-named-grant-decision" (parent := "sql-backend") (uses := "postgres-named-capacity-ledger, grant-receipt") (lean := "Hydra.Completion.ResourceReservedPostgres.HeldPage.pages, Hydra.Completion.ResourceReservedPostgres.Decision.read_consistent, Hydra.Completion.ResourceReservedPostgres.Decision.granted")
 Both read-only PostgreSQL projections observe physically held grants and grant decisions under the original ledger lineage, pool, limits, and mode:
 
 * *Paginated held inventory.* `HeldPage` reads one page of physically held grants alongside the pool binding and ledger identity, ordering request IDs numerically and breaking ties by generation and operation text; concatenating consecutive pages under consistent snapshots gives a prefix of the ordered inventory, though independent statement snapshots can change between pages.
@@ -124,7 +124,7 @@ Both read-only PostgreSQL projections observe physically held grants and grant d
 
 ## Evidence-bearing completion
 
-:::definition "shared-evidenced-realization-lease" (parent := "jobset-web-implementation") (uses := "sql-completion-adapters, evidenced-completion-store, unit-reserved-completion-store, managed-worker-recovery") (lean := "Hydra.Completion.SQLiteEvidence.openStore, Hydra.Completion.ReservedSQLite.openEvidenceStore, Hydra.Controller.SharedRealization.openEvidenceSQLite, Hydra.Controller.SharedRealization.Pool.recoverCompleted")
+:::definition "shared-evidenced-realization-lease" (parent := "jobset-web-implementation") (uses := "sql-completion-adapters, evidenced-completion-store, unit-reserved-completion-store, managed-worker-recovery") (lean := "Hydra.Completion.SQLiteEvidence.openStore, Hydra.Completion.ReservedSQLite.openEvidenceStore, Hydra.Controller.SharedRealization.openEvidenceSQLite")
 Evidence-bearing SQLite adapters (`SQLiteEvidence.openStore`, `ReservedSQLite.openEvidenceStore`) commit an opaque terminal success reference alongside guarded resolution and optional unit capacity holds without releasing capacity on settlement, rejecting conflicting references on retry.
 
 `SharedRealization.openEvidenceSQLite` binds matching grant and launch namespaces (checking the reservation ledger identity when opening the launch journal so a swapped file with the same pool name and capacity is refused) to yield one launch permission per held grant and enable replacement recovery via `Pool.recoverCompleted`. The {bpref "evidenced-terminal-history"}[history] fixes the success reference; later availability or retention requires separate evidence.
