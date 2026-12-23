@@ -155,7 +155,7 @@ The {bpref "web-jobset-publication"}[gateway] must still connect this request to
 For a successful publication, a caller pins the source and asks for selected output names in order. The replies are prefixes of the values supplied by one attributed answer. Without an answer for that source there are no such prefixes.
 :::
 
-:::theorem "published-output-reads" (parent := "end-to-end") (uses := "publication-reads, attributed-job-publication, ci-and-direct-realization") (lean := "Hydra.JobPublication.mem_reads_iff, Hydra.JobPublication.published_reads_iff")
+:::theorem "published-output-reads" (parent := "end-to-end") (uses := "publication-reads, attributed-job-publication, ci-and-direct-realization") (lean := "Hydra.JobPublication.published_reads_iff")
 Start from a positive lookup and allow any further membership records. Ask only for selected names, covering each at least once. A complete exchange is permitted exactly when the pinned source matches the original, one interpretation admitted for that source and job resolves the chain and supplies every reply, and each returned root is usable at the same destination observation. These checks establish one answer and joint usability. An empty selection still requires chain resolution.
 :::
 
@@ -171,7 +171,7 @@ Suppose {bpref "repeated-output-omission"}[one interpretation] supplies both sel
 
 The {ref "scheduled-receiver-checks"}[receiver check] separates loss of a pin from loss of artifacts. While the bytes remain usable, a retention check can already fail. After collection, justify the fixed bindings or establish {bpref "published-output-reads"}[fresh usability] at the new observation.
 
-:::theorem "observed-job-family" (parent := "end-to-end") (uses := "attributed-job-publication, joint-artifact-capabilities, retained-selection-transfer") (lean := "Hydra.JobPublication.publication_calls, Hydra.JobPublication.family_closure, Hydra.JobPublication.usable_at_cut_iff, Hydra.JobPublication.observed_family_iff")
+:::theorem "observed-job-family" (parent := "end-to-end") (uses := "attributed-job-publication, joint-artifact-capabilities, retained-selection-transfer") (lean := "Hydra.JobPublication.observed_family_iff")
 Fix an accepted invocation and job name. Use the historical input and job to determine the root derivation, generated output chain and complete selection of terminal names. A successful {bpref "joint-artifact-capabilities"}[publication call] identifies the realization reply and the ensuing read of the exact set of selected artifacts at the requested destination. Names may alias.
 
 Require the actual realization reply to supply an allowed interpretation for that input, job and evidence. Its successful classifications of generated artifacts must agree with the classifier for the same input and job. Interpret the destination reply at one receiving observation. For each artifact reachable from the selection in the reply, require agreement on its declared addresses and their resolutions.

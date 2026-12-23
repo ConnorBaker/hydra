@@ -74,7 +74,7 @@ variable {planner : Planner} {header : Header} {pages : Array Page}
   {before after : World} {budget : Nat}
 
 /-- Successful solving comprises planner execution on the assembled snapshot, validation, and encoding within budget. -/
-public theorem solve_ok
+private theorem solve_ok
     (ok : solve planner budget header pages before = .ok (.ok rows) after) :
     ∃ snapshot plan, assemble header pages.toList = some snapshot ∧
       planner snapshot before = .ok (.ok plan) after ∧

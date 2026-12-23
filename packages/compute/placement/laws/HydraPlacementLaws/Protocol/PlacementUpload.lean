@@ -90,7 +90,7 @@ public def Event.project (snapshot : Snapshot) : Event → Option Placement.Even
 
 /-- Hiding page administration preserves every finite caller path,
 including prefixes that have yet to return a plan. -/
-public theorem project (trace : (caller snapshot).MTr before events after) :
+private theorem project (trace : (caller snapshot).MTr before events after) :
     (Placement.caller snapshot).MTr (before.project snapshot)
       (events.filterMap (Event.project snapshot)) (after.project snapshot) := by
   induction trace with
@@ -143,7 +143,7 @@ public theorem input_order {inputs : List (List Snapshot.Request)}
 
 /-- Each nonempty page advances the caller along an ordered prefix.
 The continuation can stop before Finish. -/
-public theorem append_trace {prefixRows sent : List Snapshot.Request}
+private theorem append_trace {prefixRows sent : List Snapshot.Request}
     {inputs : List (List Snapshot.Request)}
     (ordered : sent ++ inputs.flatten = prefixRows)
     (prefixOf : prefixRows <+: snapshot.requests.toList)

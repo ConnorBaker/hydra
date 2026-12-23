@@ -86,7 +86,7 @@ public theorem allRequired_succeeded_iff [DecidableEq Selection] (required : Fin
   simp [Set.subset_def]
 /-- An all-required failure needs a definite discovery failure or an
 explicit impossibility at a required selection. -/
-public theorem allRequired_failed_iff [DecidableEq Selection] (required : Finset Selection)
+private theorem allRequired_failed_iff [DecidableEq Selection] (required : Finset Selection)
     (facts : Set (Premise Selection)) :
     Verdict.failed ∈ Demand.ofSupports (allRequired required) facts ↔
       Premise.discoveryFailed ∈ facts ∨ ∃ selection ∈ required, Premise.impossible selection ∈ facts := by

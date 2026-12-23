@@ -204,7 +204,7 @@ public theorem retained (before : EvaluationPages.Cursor S O) (page : Page S R O
 
 omit [DecidableEq S] [DecidableEq R] [DecidableEq O] in
 /-- While outcome remains unavailable a second pull starts at this cursor. -/
-public theorem afterPage {c : Cursor S R O} (active : c.outcome = none) :
+private theorem afterPage {c : Cursor S R O} (active : c.outcome = none) :
     Phase.afterPage (position c) = .ready (position c) := by
   have empty : c.completedMarker = none := by simpa [Cursor.outcome] using active
   change (if c.completedMarker.isSome then _ else _) = _; simp [empty]

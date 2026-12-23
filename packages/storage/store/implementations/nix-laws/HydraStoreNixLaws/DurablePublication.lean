@@ -17,19 +17,10 @@ open Hydra.WP Std.WP
 
 /-- The destination cache carries the exact same closure digest as the worker's
 local capture. -/
-public theorem PublishedReceipt.closureSha256_eq {origin : Receipt}
+private theorem PublishedReceipt.closureSha256_eq {origin : Receipt}
     (receipt : PublishedReceipt origin) :
     closureSha256 origin.table = closureSha256 receipt.destinationTable :=
   PublicationEvidence.closureSha256_eq receipt.exactMetadata
-
-/-- Every store path's normalized metadata agrees between the worker's local
-store and the verified durable cache. -/
-public theorem PublishedReceipt.metadata_eq {origin : Receipt}
-    (receipt : PublishedReceipt origin) (path : String) :
-    origin.table[path]?.map Metadata.normalized =
-      receipt.destinationTable[path]?.map Metadata.normalized :=
-  (PublicationEvidence.sameObservation_iff origin.table receipt.destinationTable).mp
-    receipt.exactMetadata path
 
 /-- Under a coherent view of the destination cache, all selected roots are
 usable from that cache. -/

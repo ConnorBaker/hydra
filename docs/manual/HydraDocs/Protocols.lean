@@ -177,7 +177,7 @@ tag := "protocol-guide"
 Choreography and endpoint sessions
 :::
 
-:::definition "mech-syntax" (parent := "protocols") (lean := "Cslib.Languages.Mech.Prefix, Cslib.Languages.Mech.Choreography, Hydra.Protocol.Dialogue.exchange, Hydra.Protocol.Dialogue.network, Hydra.Protocol.AuthorityCall.exchange, Hydra.Protocol.AuthorityCall.serviceLts, Hydra.Protocol.AuthorityCall.endpointLts, Hydra.Protocol.AuthorityCall.caller, Hydra.Protocol.AuthorityCall.network")
+:::definition "mech-syntax" (parent := "protocols") (lean := "Cslib.Languages.Mech.Choreography, Hydra.Protocol.AuthorityCall.exchange, Hydra.Protocol.AuthorityCall.endpointLts")
 CSLib Mech specifies local computations, messages and branch selections in one global program.
 :::
 
@@ -237,7 +237,7 @@ Jobset gateway exchanges
 
 The gateway checks command and reply correlation. Durable replay requires the registry to preserve the trigger binding across retries, including {ref "scheduled-cross-host-checks"}[gateway restart after a lost HTTP reply].
 
-:::definition "jobset-gateway-session" (parent := "jobset-gateway-protocol") (uses := "standing-policy-reconciliation") (lean := "Hydra.Jobset.Command, Hydra.Protocol.JobsetGateway.Reply, Hydra.Protocol.JobsetGateway.Phase, Hydra.Protocol.JobsetGateway.Message, Hydra.Protocol.JobsetGateway.Event, Hydra.Protocol.JobsetGateway.caller, Hydra.Protocol.JobsetGateway.exchange, Hydra.Protocol.JobsetGateway.endpointLts")
+:::definition "jobset-gateway-session" (parent := "jobset-gateway-protocol") (uses := "standing-policy-reconciliation") (lean := "Hydra.Protocol.JobsetGateway.caller, Hydra.Protocol.JobsetGateway.exchange, Hydra.Protocol.JobsetGateway.endpointLts")
 * *List* returns the configured jobsets, possibly none.
 * *Operations* returns a jobset listing, configured roles and any reported limits, usage and scheduler worker routes. Capacity and usage can be sampled separately from the listing.
 * *Steps* reports the latest visible run per configured jobset. A registration alone supplies no build list. A missing activity trace differs from an observed empty trace.
@@ -366,7 +366,7 @@ For one invocation, the empty receiver denotes the initial prefix. After any fin
 
 ## Discovery session refinement
 
-:::theorem "discovery-session-refinement" (parent := "protocols") (uses := "early-job-admission, accepted-report-prefix, causal-policy") (lean := "Hydra.CausalAdmission.Discovery.resume, Hydra.CausalAdmission.Discovery.suffix, Hydra.CausalAdmission.Discovery.dispatch_iff, Hydra.CausalAdmission.Discovery.no_second_dispatch")
+:::theorem "discovery-session-refinement" (parent := "protocols") (uses := "early-job-admission, accepted-report-prefix, causal-policy") (lean := "Hydra.CausalAdmission.Discovery.resume, Hydra.CausalAdmission.Discovery.suffix, Hydra.CausalAdmission.Discovery.no_second_dispatch")
 Follow one protected evaluator journal from an empty inbox. Assume compatible positions, independent evidence for the terminal result and coverage, and a common order of policy changes and first assignments at one authority. Only pages matching the invocation, source and journal contribute reports or a marker. The receiver needs the marker and every declared position to seal. A cut preserves the inbox and shared authority. Reordering and retry with the same delivered events preserve final discovery. Earlier decisions can differ.
 
 Every first dispatch identifies a delivered positive report, its source and a selected output. At the decision the worker must still be permitted, compatible and able to use the inputs. The same transaction installs the assignment and charges shared capacity within its limits. Across these contacts, which include no release, even a rival controller with a fresh operation cannot dispatch the generation a second time.
@@ -389,7 +389,7 @@ tag := "evaluation-start-protocol"
 Evaluation start and replay
 :::
 
-:::definition "evaluation-start-session" (parent := "evaluation-start-protocol") (uses := "durable-evaluation-journal") (lean := "Hydra.Protocol.EvaluationStart.Request, Hydra.Protocol.EvaluationStart.Reply, Hydra.Protocol.EvaluationStart.Phase, Hydra.Protocol.EvaluationStart.Message, Hydra.Protocol.EvaluationStart.caller, Hydra.Protocol.EvaluationStart.exchange, Hydra.Protocol.EvaluationStart.endpointLts, Hydra.Protocol.AsyncEvaluationStart.transport, Hydra.Protocol.EvaluationPrelaunch.network")
+:::definition "evaluation-start-session" (parent := "evaluation-start-protocol") (uses := "durable-evaluation-journal") (lean := "Hydra.Protocol.EvaluationStart.caller, Hydra.Protocol.EvaluationStart.exchange, Hydra.Protocol.EvaluationStart.endpointLts")
 Start fixes the attempt, invocation and configured profile. Optional fields constrain the binding and identify the operation.
 
 * Admission reports a new or existing exact journal binding.
@@ -421,7 +421,7 @@ Prelaunch and replacement validate grant data using shared profile, token and te
 
 An unused attempt can still admit an in-flight Start after grant replacement. Exclusion requires a decision at the producer admission authority.
 
-:::definition "evaluation-prelaunch-session" (parent := "evaluation-start-protocol") (uses := "prelaunch-authority, evaluation-start-session") (lean := "Hydra.Protocol.EvaluationPrelaunch.perform, Hydra.Protocol.EvaluationPrelaunch.Phase, Hydra.Protocol.EvaluationPrelaunch.Message, Hydra.Protocol.EvaluationPrelaunch.caller")
+:::definition "evaluation-prelaunch-session" (parent := "evaluation-start-protocol") (uses := "prelaunch-authority, evaluation-start-session") (lean := "Hydra.Protocol.EvaluationPrelaunch.perform, Hydra.Protocol.EvaluationPrelaunch.Phase, Hydra.Protocol.EvaluationPrelaunch.caller")
 After authorization and profile validation, prelaunch binds and seals one unused attempt. The request fixes attempt, profile key, expected binding and token. Only creation or replay confirms exclusion. Occupation identifies an ordinary begin for this source. Conflict identifies an incompatible binding or outcome. A cut permits exact retry.
 :::
 
@@ -443,7 +443,7 @@ Start replay recovers a retained binding even after producer loss. Received repo
 
 A {bpref "evaluation-replacement-grant"}[new grant] overlaps the earlier charge. Capacity for only one evaluation can block replacement until the earlier producer has {bpref "evaluation-settlement-evidence"}[settlement evidence].
 
-:::definition "evaluation-recovery-session" (parent := "evaluation-start-protocol") (uses := "evaluation-replacement-grant, reserved-grant-planner-session, evaluation-start-session") (lean := "Hydra.Protocol.EvaluationRecovery.Plan, Hydra.Protocol.EvaluationRecovery.Profile, Hydra.Protocol.EvaluationRecovery.request, Hydra.Protocol.EvaluationRecovery.Observation, Hydra.Protocol.EvaluationRecovery.Phase, Hydra.Protocol.EvaluationRecovery.Message, Hydra.Protocol.EvaluationRecovery.session")
+:::definition "evaluation-recovery-session" (parent := "evaluation-start-protocol") (uses := "evaluation-replacement-grant, reserved-grant-planner-session, evaluation-start-session") (lean := "Hydra.Protocol.EvaluationRecovery.Plan, Hydra.Protocol.EvaluationRecovery.Observation, Hydra.Protocol.EvaluationRecovery.session")
 Replacement compares the designated assignment, preserves completion key, claimant and decoded demand, changes grant operation and checks the predecessor’s provisioned journal identity. Start uses the successor attempt and token at that authority.
 
 The session covers one controller’s admission path and its finite prefixes. Refusals and concurrent callers are outside its scope.
@@ -467,7 +467,7 @@ Recovery orders grant before Start with an intervening dispatch check omitted he
 Evaluation shard session
 :::
 
-:::definition "evaluation-shard-session" (parent := "evaluation-shard-protocol") (uses := "evaluation-start-session, remote-evaluation-page-session") (lean := "Hydra.Protocol.EvaluationShard.Assignment, Hydra.Protocol.EvaluationShard.Phase, Hydra.Protocol.EvaluationShard.Message, Hydra.Protocol.EvaluationShard.exchange")
+:::definition "evaluation-shard-session" (parent := "evaluation-shard-protocol") (uses := "evaluation-start-session, remote-evaluation-page-session") (lean := "Hydra.Protocol.EvaluationShard.Assignment, Hydra.Protocol.EvaluationShard.Phase, Hydra.Protocol.EvaluationShard.exchange")
 A shard binds attempt, parent, exact input and scope. Begin and replay agree on assignment. The reader accepts attributed pages within scope.
 :::
 
@@ -496,7 +496,7 @@ Remote evaluation report pages
 
 The {bpref "durable-evaluation-journal"}[journal] serves bounded pages per attempt. An open page can be empty. A terminal count fixes the sequence extent even before the reader drains it. {bpref "absence-requires-coverage"}[Name absence] requires independent coverage.
 
-:::definition "remote-evaluation-page-session" (parent := "remote-evaluation-protocol") (uses := "durable-evaluation-journal") (lean := "Hydra.Protocol.EvaluationPages.Cursor, Hydra.Protocol.EvaluationPages.Accepts, Hydra.Protocol.EvaluationPages.Phase, Hydra.Protocol.EvaluationPages.Message, Hydra.Protocol.EvaluationPages.Path, Hydra.Protocol.EvaluationPages.exchange, Hydra.Protocol.EvaluationPages.endpointLts, Hydra.Protocol.PagedReportDelivery.inbox, Hydra.Protocol.PagedReportDelivery.transport")
+:::definition "remote-evaluation-page-session" (parent := "remote-evaluation-protocol") (uses := "durable-evaluation-journal") (lean := "Hydra.Protocol.EvaluationPages.Cursor, Hydra.Protocol.EvaluationPages.exchange, Hydra.Protocol.EvaluationPages.endpointLts")
 Pull requests a positive limit at the current position. Acceptance checks attempt, attributed source, position and consecutive reports within the limit. A repeated marker must agree with the first. The reader cannot advance beyond a known count or accept an empty page below it, even if the page omits the marker. Unknown attempt, offset ahead of prefix and retention expiry are distinct. Transport failure permits retry at the same cursor.
 :::
 
@@ -528,7 +528,7 @@ A shard callback can fail after partial delivery but before cursor advance. Dura
 
 The {ref "evaluation-start-protocol"}[Start caller] and {ref "remote-evaluation-protocol"}[reader] observe different sessions. Either may receive the first reply. Later sweeps can resume at retained checkpoints.
 
-:::definition "evaluation-sweep-sessions" (parent := "remote-evaluation-protocol") (uses := "async-evaluation-start-projection, remote-evaluation-page-session") (lean := "Hydra.Protocol.EvaluationSweeps.Plan, Hydra.Protocol.EvaluationSweeps.Plan.source, Hydra.Protocol.EvaluationSweeps.Plan.Aligned, Hydra.Protocol.EvaluationSweeps.State, Hydra.Protocol.EvaluationSweeps.Event, Hydra.Protocol.EvaluationSweeps.Step, Hydra.Protocol.EvaluationSweeps.sweeps")
+:::definition "evaluation-sweep-sessions" (parent := "remote-evaluation-protocol") (uses := "async-evaluation-start-projection, remote-evaluation-page-session") (lean := "Hydra.Protocol.EvaluationSweeps.Plan, Hydra.Protocol.EvaluationSweeps.State, Hydra.Protocol.EvaluationSweeps.sweeps")
 Fix a Start request, expected and configured profile binding and token-to-binding function. Aligned checkpoints identify the same attempt and journal binding. Equal bindings can hide distinct tokens. Sweeps interleave Start replies and cuts, pending settlement and accepted reads. State records next session number, admission confirmation and cursor. Durable progress requires secured registrations.
 :::
 
@@ -547,7 +547,7 @@ tag := "evaluation-settlement-protocol"
 Evaluation observations and reservation settlement
 :::
 
-:::definition "evaluation-settlement-session" (parent := "evaluation-settlement-protocol") (uses := "bounded-page-delivery-refinement, managed-worker-recovery-session") (lean := "Hydra.Protocol.EvaluationSettlement.Observation, Hydra.Protocol.EvaluationSettlement.session, Hydra.Protocol.EvaluationSettlement.reportEvents, Hydra.Protocol.EvaluationSettlement.reservationEvents")
+:::definition "evaluation-settlement-session" (parent := "evaluation-settlement-protocol") (uses := "bounded-page-delivery-refinement, managed-worker-recovery-session") (lean := "Hydra.Protocol.EvaluationSettlement.Observation, Hydra.Protocol.EvaluationSettlement.session")
 For one consumed grant, interleave reader and reservation sessions. The reader observes a marker and delivery through its count. Command exit covers the supervised process. Transport uncertainty adds no authority evidence. Only the reservation session can retain whole-attempt evidence and release this grant.
 :::
 
@@ -571,7 +571,7 @@ Evaluation-to-registration checkpoint
 
 A positive first report can justify selection before seal. {bpref "selection-registration-interface"}[Registration] preserves attempt, exact name, selection and canonical evidence. Its receipt names a completion generation. Scheduling policy governs grants separately.
 
-:::definition "report-registration-session" (parent := "report-registration-protocol") (uses := "bounded-page-delivery-refinement, selection-registration-interface") (lean := "Hydra.Protocol.ReportMaterialization.Batch, Hydra.Protocol.ReportMaterialization.Phase, Hydra.Protocol.ReportMaterialization.Message, Hydra.Protocol.ReportMaterialization.Path, Hydra.Protocol.ReportMaterialization.Batch.session, Hydra.Protocol.ReportMaterialization.exchange, Hydra.Protocol.ReportMaterialization.endpointLts")
+:::definition "report-registration-session" (parent := "report-registration-protocol") (uses := "bounded-page-delivery-refinement, selection-registration-interface") (lean := "Hydra.Protocol.ReportMaterialization.Batch, Hydra.Protocol.ReportMaterialization.exchange, Hydra.Protocol.ReportMaterialization.endpointLts")
 Each intent cites a positioned report and selection justification. Requests form a set. A receipt requires a generation recording the exact intent and can be observed repeatedly. Reply loss leaves commitment uncertain. Checkpointing requires each intent secured by registration or retained evidence reconstructing it exactly.
 :::
 
@@ -590,7 +590,7 @@ tag := "ordered-report-session"
 
 One receipt can secure a repeated intent in the set session. Ordered registration also requires one callback return per occurrence.
 
-:::definition "ordered-report-session" (parent := "report-registration-protocol") (uses := "report-registration-session") (lean := "Hydra.Protocol.ReportMaterialization.Ordered.Prefix, Hydra.Protocol.ReportMaterialization.Ordered.Prefix.advance, Hydra.Protocol.ReportMaterialization.Ordered.State, Hydra.Protocol.ReportMaterialization.Ordered.Event, Hydra.Protocol.ReportMaterialization.Ordered.Move, Hydra.Protocol.ReportMaterialization.Ordered.session")
+:::definition "ordered-report-session" (parent := "report-registration-protocol") (uses := "report-registration-session") (lean := "Hydra.Protocol.ReportMaterialization.Ordered.Prefix, Hydra.Protocol.ReportMaterialization.Ordered.State, Hydra.Protocol.ReportMaterialization.Ordered.session")
 The consumer traverses a fixed list. Each occurrence requires a request, a receipt justifying the exact intent and key, and normal callback return. Reply loss, refusal or callback failure ends the pass. A receipt preceding callback failure remains secured in the set session. Retry starts another pass.
 :::
 
@@ -633,7 +633,7 @@ tag := "placement-protocol"
 Placement request and reply
 :::
 
-:::definition "placement-caller-session" (parent := "placement-protocol") (lean := "Hydra.Protocol.RequestReply.Phase, Hydra.Protocol.RequestReply.Message, Hydra.Protocol.RequestReply.caller, Hydra.Protocol.Placement.caller, Hydra.Protocol.Placement.Service.network, Hydra.Protocol.Placement.Scope.caller, Hydra.Protocol.Placement.Upload.Session.caller, Hydra.Protocol.Placement.Upload.Global.service, Hydra.Protocol.Placement.Upload.Global.exchange")
+:::definition "placement-caller-session" (parent := "placement-protocol") (lean := "Hydra.Protocol.RequestReply.caller, Hydra.Protocol.Placement.Service.network, Hydra.Protocol.Placement.Upload.Global.exchange")
 A session fixes a request and a reply relation. For placement the request is a snapshot and the reply proposes a plan.
 
 A new exchange may use any request.
@@ -678,7 +678,7 @@ The {bpref "queue-recording-forecast"}[adapter] needs a fresh challenge on every
 
 ## Uploading a snapshot in pages
 
-:::theorem "placement-upload-session" (parent := "placement-protocol") (uses := "placement-snapshot-interface, snapshot-placement-service, projected-dialogue") (lean := "Hydra.Protocol.Placement.Upload.assemble_exact, Hydra.Protocol.Placement.Upload.Session.project, Hydra.Protocol.Placement.Upload.Session.accepted, Hydra.Protocol.Placement.Upload.Global.exchange_trace")
+:::theorem "placement-upload-session" (parent := "placement-protocol") (uses := "placement-snapshot-interface, snapshot-placement-service, projected-dialogue") (lean := "Hydra.Protocol.Placement.Upload.assemble_exact, Hydra.Protocol.Placement.Upload.Session.accepted, Hydra.Protocol.Placement.Upload.Global.exchange_trace")
 Every finite upload projects to a caller trace, assembling pages into the exact header, resources and ordered request list; Begin exposes the snapshot, Append and Read advance ordered prefixes, and Finish requires all declared requests before returning a validated plan. Both roles terminate synchronously on any finite service path from ready, while Release carries only the handle and provides no deletion guarantee across independent listener histories (`PlacementUpload.lean`).
 :::
 
@@ -707,7 +707,7 @@ tag := "reservation-grant-protocol"
 Reservation and grant session
 :::
 
-:::definition "reserved-grant-planner-session" (parent := "reservation-grant-protocol") (uses := "atomic-reservation-and-grant") (lean := "Hydra.Protocol.ReservationGrant.Phase, Hydra.Protocol.ReservationGrant.Message, Hydra.Protocol.ReservationGrant.planner, Hydra.Protocol.ReservationGrant.exchange, Hydra.Protocol.ReservationGrant.endpointLts, Hydra.Protocol.CompletionRecovery.endpointLts")
+:::definition "reserved-grant-planner-session" (parent := "reservation-grant-protocol") (uses := "atomic-reservation-and-grant") (lean := "Hydra.Protocol.ReservationGrant.planner, Hydra.Protocol.ReservationGrant.exchange, Hydra.Protocol.ReservationGrant.endpointLts")
 A proposal fixes generation, operation, expected assignment, claimant and placement. Reservation refusal leaves the comparison unrecorded. A cut leaves its effect uncertain. Both permit an exact retry. An observed grant result ends the session.
 
 Settling the caller’s proposal journal requires the recorded comparison receipt. Releasing capacity separately requires evidence that use ended. Conflict and claimant mismatch signal recovery errors.
@@ -733,7 +733,7 @@ The caller reads one generation directly or after an advisory wake-up. Projectio
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.completionAfterWake "Completion read after an advisory wake-up"}
 
-:::definition "completion-waiter" (parent := "protocols") (uses := "persistence-contract, notification-contract") (lean := "Hydra.Protocol.CompletionRecovery.Exposed, Hydra.Protocol.CompletionRecovery.Waiter, Hydra.Protocol.CompletionRecovery.Waiter.Received, Hydra.Protocol.CompletionRecovery.Waiter.Correlated, Hydra.Protocol.CompletionRecovery.Waiter.Reconciles, Hydra.Protocol.CompletionRecovery.Waiter.Responsive")
+:::definition "completion-waiter" (parent := "protocols") (uses := "persistence-contract, notification-contract") (lean := "Hydra.Protocol.CompletionRecovery.Exposed, Hydra.Protocol.CompletionRecovery.Waiter, Hydra.Protocol.CompletionRecovery.Waiter.Reconciles")
 A commit receipt, agreeing replay receipt or terminal read exposes a decision. The waiter tracks one generation.
 
 * Coverage requires a finite history containing the exposure, read and reply for each answered read begun strictly after exposure.
@@ -795,7 +795,7 @@ tag := "worker-control-protocol"
 Worker control and settlement
 :::
 
-:::definition "worker-control-session" (parent := "worker-control-protocol") (uses := "worker-execution-authority") (lean := "Hydra.Protocol.WorkerControl.Command, Hydra.Protocol.WorkerControl.Evidence, Hydra.Protocol.WorkerControl.Step, Hydra.Protocol.WorkerControl.Trace, Hydra.Protocol.WorkerControl.session, Hydra.Protocol.WorkerControl.Exchange.exchange, Hydra.Protocol.WorkerControl.Exchange.network, Hydra.Protocol.NamedAuthority.network, Hydra.Protocol.WorkerControl.Managed.Stale.session")
+:::definition "worker-control-session" (parent := "worker-control-protocol") (uses := "worker-execution-authority") (lean := "Hydra.Protocol.WorkerControl.Command, Hydra.Protocol.WorkerControl.session, Hydra.Protocol.WorkerControl.Exchange.exchange")
 The interpreter fixes one dispatch outside the phase and command indices. For one cache and confirmation premise, local traces coincide with CSLib multi-step transitions on the same commands and phase endpoints.
 
 Observation and completion proposals preserve phase. Even conflicting proposals after settlement form a legal trace. The completion authority decides acceptance. Start from pending can remain pending or become active. Execution and delivery evidence distinguish those cases.
@@ -825,7 +825,7 @@ Positive whole-attempt quiescence gates the verified settlement path from held d
 
 Two ledgers can issue the same dispatch handle. An earlier SQLite worker could revoke unused permission in A, cache quiescence, then follow a redirected database path to B. B’s route token passed. A’s cached answer released B’s hold while B’s action was blocked.
 
-:::definition "worker-scoped-session" (parent := "worker-control-protocol") (uses := "worker-control-session") (lean := "Hydra.Protocol.WorkerControl.Scoped.Origin, Hydra.Protocol.WorkerControl.Scoped.Route, Hydra.Protocol.WorkerControl.Scoped.Route.cache, Hydra.Protocol.WorkerControl.Scoped.Route.target, Hydra.Protocol.WorkerControl.Scoped.Delivery, Hydra.Protocol.WorkerControl.Scoped.Delivery.apply, Hydra.Protocol.WorkerControl.Scoped.State, Hydra.Protocol.WorkerControl.Scoped.session, Hydra.Protocol.WorkerControl.Scoped.Aligned")
+:::definition "worker-scoped-session" (parent := "worker-control-protocol") (uses := "worker-control-session") (lean := "Hydra.Protocol.WorkerControl.Scoped.Route, Hydra.Protocol.WorkerControl.Scoped.State, Hydra.Protocol.WorkerControl.Scoped.session")
 An origin pairs ledger lineage with dispatch handle. Each interleaved step can update only its cache origin’s phase. Destination names the history using the observation or effect. A policy is aligned exactly when each accepted delivery has identical origin and destination. Multiple caches sharing an origin require a continuity argument.
 :::
 
@@ -915,7 +915,7 @@ The {bpref "headless-named-realization-consumer"}[authority adapter] checks the 
 
 ## Recovering a managed launch
 
-:::definition "managed-worker-recovery-session" (parent := "worker-control-protocol") (uses := "worker-control-session") (lean := "Hydra.Protocol.WorkerControl.Managed.Binding, Hydra.Protocol.WorkerControl.Managed.Quiescence.Exact, Hydra.Protocol.WorkerControl.Managed.Retained, Hydra.Protocol.WorkerControl.Managed.Label, Hydra.Protocol.WorkerControl.Managed.session")
+:::definition "managed-worker-recovery-session" (parent := "worker-control-protocol") (uses := "worker-control-session") (lean := "Hydra.Protocol.WorkerControl.Managed.Binding, Hydra.Protocol.WorkerControl.Managed.Retained, Hydra.Protocol.WorkerControl.Managed.session")
 Recovery starts with consumed permission. A replacement may attach to the recorded attempt and occurrence without changing claim or physical phase. Unconfirmed work stays charged. Evidence retention is independent of reply delivery, so a replacement can recover it after attachment loss.
 :::
 
@@ -923,7 +923,7 @@ Recovery starts with consumed permission. A replacement may attach to the record
 No finite recovery trace rearms Start (including from a stale pending cache after a rival consumes the claim). Release retains exact quiescence evidence for the attempt, occurrence, epoch, declared scope and closed launch boundary, and arbitrarily late attached confirmations and settlement attempts characterize eventual settlement under boundary and service progress.
 :::
 
-:::definition "cold-worker-result-observation" (parent := "worker-control-protocol") (uses := "managed-worker-recovery-session") (lean := "Hydra.Protocol.WorkerControl.ColdResult.Readback, Hydra.Protocol.WorkerControl.ColdResult.Terminal, Hydra.Protocol.WorkerControl.ColdResult.Request.checkTranscript, Hydra.Protocol.WorkerControl.ColdResult.Readback.observe, Hydra.Protocol.WorkerControl.ColdResult.Readback.propose")
+:::definition "cold-worker-result-observation" (parent := "worker-control-protocol") (uses := "managed-worker-recovery-session") (lean := "Hydra.Protocol.WorkerControl.ColdResult.Readback, Hydra.Protocol.WorkerControl.ColdResult.Terminal, Hydra.Protocol.WorkerControl.ColdResult.Readback.observe")
 A replacement reads local attachment phase, managed claim and terminal boundary record. A joined result yields evidence only for matching dispatch, occurrence and selected work. Submitting that evidence proposes logical success to the guard.
 :::
 
@@ -989,7 +989,7 @@ The {bpref "recoverable-completion-store"}[inventory] lists eligible generations
 
 The {bpref "recoverable-completion-store"}[dispatch lookup] may find a replacement assignment or no dispatch. An exact grant retry by the original claimant returns the {bpref "grant-receipt-replay"}[committed receipt] without changing the {bpref "current-dispatch-keys"}[current inventory].
 
-:::definition "dispatch-reconciliation-session" (parent := "reconciliation-protocol") (uses := "recoverable-completion-store, worker-completion-session") (lean := "Hydra.Protocol.Reconciliation.Phase, Hydra.Protocol.Reconciliation.Message, Hydra.Protocol.Reconciliation.Path, Hydra.Protocol.Reconciliation.Cycle, Hydra.Protocol.Reconciliation.Cycle.exchange, Hydra.Protocol.Reconciliation.Cycle.endpoint, Hydra.Protocol.Reconciliation.endpointLts, Hydra.Protocol.Reconciliation.payloadChoreography")
+:::definition "dispatch-reconciliation-session" (parent := "reconciliation-protocol") (uses := "recoverable-completion-store, worker-completion-session") (lean := "Hydra.Protocol.Reconciliation.Cycle, Hydra.Protocol.Reconciliation.Cycle.exchange, Hydra.Protocol.Reconciliation.endpointLts")
 The session binds each lookup to a listed generation and each worker report to its dispatch. Inventory, lookup and guarded resolution use separately supplied authority states. The synchronous choreography starts with a successful inventory and may stop there. The local session also admits read failure and uncertain resolution.
 :::
 
@@ -1001,7 +1001,7 @@ Each cycle requests keys first (each with a dispatch when listed); read failure 
 
 ## Correspondence with an observed sweep
 
-:::definition "dispatch-reconciliation-observations" (parent := "reconciliation-protocol") (uses := "dispatch-reconciliation-session, recoverable-generation-runner") (lean := "Hydra.Controller.ReconciliationTrace.Observation, Hydra.Controller.ReconciliationTrace.run, Hydra.Controller.ReconciliationTrace.normalizeScope, Hydra.Controller.ReconciliationTrace.normalize, Hydra.Controller.ReconciliationTrace.Recorded, Hydra.Controller.ReconciliationTrace.Witness")
+:::definition "dispatch-reconciliation-observations" (parent := "reconciliation-protocol") (uses := "dispatch-reconciliation-session, recoverable-generation-runner") (lean := "Hydra.Controller.ReconciliationTrace.Observation, Hydra.Controller.ReconciliationTrace.run, Hydra.Controller.ReconciliationTrace.Witness")
 The sweep records inventory, lookup and resolution calls and replies, callback entry and evidence acceptance. Generations may interleave. The scope check distinguishes empty success from failure. Per generation, the checker verifies order and arguments from the ready phase. Each message fixes the next phase and appended payloads.
 
 * A callback can stop at assignment. The sweep retains worker and evidence errors.
@@ -1046,7 +1046,7 @@ A receive request names a subject to retain. Supplying a receiving reference res
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.receiptHandoff "One projected exchange. Supplying a receiving reference requests observation only. The reply carries either an acknowledgment or a refusal."}
 
-:::definition "receipt-retention-phase" (parent := "protocols") (uses := "authority-call-exchange") (lean := "Hydra.Protocol.ReceiptHandoff.Retention.Phase, Hydra.Protocol.ReceiptHandoff.Retention.history, Hydra.Protocol.ReceiptHandoff.Retention.attempt, Hydra.Protocol.ReceiptHandoff.Retention.Change, Hydra.Protocol.ReceiptHandoff.Retention.handle, Hydra.Protocol.ReceiptHandoff.Retention.session, Hydra.Protocol.ReceiptHandoff.exchange, Hydra.Protocol.JointObservation.exchange, Hydra.Protocol.Progress.exchange")
+:::definition "receipt-retention-phase" (parent := "protocols") (uses := "authority-call-exchange") (lean := "Hydra.Protocol.ReceiptHandoff.Retention.Phase, Hydra.Protocol.ReceiptHandoff.Retention.session, Hydra.Protocol.ReceiptHandoff.exchange")
 The session tracks one registry and one binding. Preparation fixes the subject and reference. Between attempts the registry may prepare, install, lose roots, repair or authorize release.
 
 A positive answer requires a tag supplied by an independent successful store check for that attempt. Tag text alone cannot attest to the check. Refusal or a missing tag supplies no positive evidence.

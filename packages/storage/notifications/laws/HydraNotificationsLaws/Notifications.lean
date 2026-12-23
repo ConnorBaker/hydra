@@ -321,53 +321,6 @@ public theorem retained_receipt {inventory : List Row} {u : World} (row : Row)
 
 end Preservation
 
-section MonadLaws
-
-/-- Effect signature for durable notification store and receiver operations. -/
-public inductive NotifyOp (Id Destination Payload Receipt : Type) : Type → Type where
-  | record (occ : Occurrence Id Destination Payload) : NotifyOp Id Destination Payload Receipt WriteResult
-  | acknowledge (occ : Occurrence Id Destination Payload) (receipt : Receipt) :
-      NotifyOp Id Destination Payload Receipt WriteResult
-  | lookup (id : Id) :
-      NotifyOp Id Destination Payload Receipt (Option (Entry Destination Payload Receipt))
-  | pending : NotifyOp Id Destination Payload Receipt (List (Occurrence Id Destination Payload))
-  | deliver (occ : Occurrence Id Destination Payload) :
-      NotifyOp Id Destination Payload Receipt (Option Receipt)
-  | verify (occ : Occurrence Id Destination Payload) (receipt : Receipt) :
-      NotifyOp Id Destination Payload Receipt Bool
-
-/-- Interpret `NotifyOp` into any monad `m` using a `StoreM` and `ReceiverM`. -/
-@[expose] public def NotifyOp.interp {m : Type → Type _}
-    (store : StoreM m Id Destination Payload Receipt)
-    (receiver : ReceiverM m Id Destination Payload Receipt) :
-    {ι : Type} → NotifyOp Id Destination Payload Receipt ι → m ι
-  | _, .record occ => store.record occ
-  | _, .acknowledge occ receipt => store.acknowledge occ receipt
-  | _, .lookup id => store.lookup id
-  | _, .pending => store.pending
-  | _, .deliver occ => receiver.deliver occ
-  | _, .verify occ receipt => receiver.verify occ receipt
-
-/-- Canonical free-monad store lifting every operation into `FreeM (NotifyOp ...)`. -/
-@[expose] public def freeStore (Id Destination Payload Receipt : Type) :
-    StoreM (Cslib.FreeM (NotifyOp Id Destination Payload Receipt)) Id Destination Payload Receipt where
-  record occ := Cslib.FreeM.lift (.record occ)
-  acknowledge occ receipt := Cslib.FreeM.lift (.acknowledge occ receipt)
-  lookup id := Cslib.FreeM.lift (.lookup id)
-  pending := Cslib.FreeM.lift .pending
-
-/-- Canonical free-monad receiver lifting every operation into `FreeM (NotifyOp ...)`. -/
-@[expose] public def freeReceiver (Id Destination Payload Receipt : Type) :
-    ReceiverM (Cslib.FreeM (NotifyOp Id Destination Payload Receipt)) Id Destination Payload Receipt where
-  deliver occ := Cslib.FreeM.lift (.deliver occ)
-  verify occ receipt := Cslib.FreeM.lift (.verify occ receipt)
-
-section
-omit [BEq Id] [DecidableEq Destination] [DecidableEq Payload]
-
-end
-
-end MonadLaws
 end Execution
 
 section Observation

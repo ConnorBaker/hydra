@@ -31,10 +31,4 @@ public theorem received_iff {messages : Array Request} {request : Request} :
       rfl)⟩
   else none
 
-/-- No request is returned exactly when the input cannot reach the reply phase. -/
-public theorem receive_none_iff (messages : Array Request) :
-    receive? messages = none ↔ ¬ ∃ q, Received messages q := by
-  simp only [received_iff, ← Array.size_eq_one_iff, receive?]
-  split <;> simp_all
-
 end Hydra.Protocol.AuthorityCall

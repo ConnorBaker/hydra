@@ -99,17 +99,6 @@ public theorem performed (h : perform s q = (some a, t)) :
       exact ⟨fits, live, rfl⟩
     · cases h
 
-/-- A known-reference observation preserves the receiving state even on mismatch. -/
-public theorem observe_read_only (s : State S R T) (x : S) (r : R) :
-    (perform s ⟨x, some r⟩).2 = s := by
-  unfold perform
-  cases s.active with
-  | none => simp
-  | some pair =>
-    obtain ⟨_, _⟩ := pair
-    simp only
-    split <;> rfl
-
 /-- A live matching binding returns its original reference, regardless
 of the current choice of fresh reference. -/
 public theorem replay (fits : Accepts q a) (live : s.active = some (a.subject, a.reference)) :
@@ -171,25 +160,6 @@ public theorem install_cut (x : S) (r : R) (tag : T) :
   rcases mem with rfl | rfl
   · exact left
   · exact right
-
-/-- Retry after a lost success and an intervening change preserving the
-binding. The repeated observation can have a different tag. -/
-public theorem retained_retry (h : perform s q = (some a, t)) (later : State S R T)
-    (kept : later.active = t.active) :
-    let repeatAck := some {a with tag := later.tag}
-    let visible := [Event.call q, .cut q, .call q, .response q repeatAck]
-    (∃ events, events.filterMap id = visible ∧
-      (network perform q (fun old new => new.active = old.active)).MTr
-        (s, .ready) events (later, .answered repeatAck)) ∧
-    (caller q (Supports perform q)).MTr .ready visible (.answered repeatAck) := by
-  intro repeatAck visible
-  obtain ⟨fits, active, _⟩ := performed h
-  obtain ⟨events, calls, path⟩ := recovered_reply_trace
-    (advance := fun old new => new.active = old.active)
-    s t later _ _ h kept (replay fits (kept.trans active))
-  have projected := trace_projection path
-  rw [calls] at projected
-  exact ⟨⟨events, calls, path⟩, projected⟩
 
 /-- The reply shape alone cannot attest current retention. In a fixed
 receiver state, an exact check succeeds precisely for its active binding. -/

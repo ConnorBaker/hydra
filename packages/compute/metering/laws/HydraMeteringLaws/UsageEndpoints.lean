@@ -174,14 +174,6 @@ public theorem replay {start : CpuCut Key} {steps : List (CpuCut Key)} {state}
 
 end Commit
 
-/-- The sampler produced the retained points on the specified interval.
-Only the two endpoint counters must match the independent trajectory. -/
-public def Endpoints (p : RetainedProfile) (start stop : Nat)
-    (counter : Nat → Option Nat) : Prop :=
-  ∃ first tail last, PhaseAccounting.Chain first tail p.points.toList last ∧
-    first.clockUsec = start ∧ last.clockUsec = stop ∧
-    counter start = first.cpuUsec ∧ counter stop = last.cpuUsec
-
 variable {Key Owner : Type} (h : CpuHistory Key Owner)
 
 /-- Independently retained sampler endpoints on one clock and CPU meter. -/

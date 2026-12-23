@@ -17,7 +17,7 @@ namespace Hydra.EvaluationCost
 variable {Time : Type*}
 
 /-- A measured CPU increment requires both endpoints in clock and counter order. -/
-public theorem cpuDelta_eq_some_iff [LinearOrder Time] (reading : Time → Option ℕ)
+private theorem cpuDelta_eq_some_iff [LinearOrder Time] (reading : Time → Option ℕ)
     (start stop : Time) (used : ℕ) :
     cpuDelta reading start stop = some used ↔ start ≤ stop ∧
       ∃ initial final, reading start = some initial ∧ reading stop = some final ∧

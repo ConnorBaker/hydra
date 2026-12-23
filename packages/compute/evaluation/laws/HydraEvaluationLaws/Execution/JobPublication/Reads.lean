@@ -27,7 +27,7 @@ public def reads (results : Set (Source × (Name → Artifact))) (source : Sourc
     (fun h => (h.1.1, h.2)) (fun h => h.2.map h.1.2) (source, queries))
 
 /-- A complete exchange needs one answer explaining every row. -/
-public theorem mem_reads_iff (results : Set (Source × (Name → Artifact))) (source : Source)
+private theorem mem_reads_iff (results : Set (Source × (Name → Artifact))) (source : Source)
     (rows : List (Name × Artifact)) :
     rows.map Prod.snd ∈ reads results source (rows.map Prod.fst) ↔
       ∃ answer, (source, answer) ∈ results ∧ ∀ row ∈ rows, answer row.1 = row.2 := by
@@ -160,7 +160,7 @@ many possible answers. The comparison quantifies over all possible replies. -/
 
 /-- One query order tests exactly the joint restriction to the names it visits.
 The original answer may depend on the replacement answer, never on the row. -/
-public theorem reads_subset_iff (replacement original : Set (Source × (Name → Artifact)))
+private theorem reads_subset_iff (replacement original : Set (Source × (Name → Artifact)))
     (source : Source) (order : List Name) :
     reads replacement source order ⊆ reads original source order ↔
       ∀ answer, (source, answer) ∈ replacement →

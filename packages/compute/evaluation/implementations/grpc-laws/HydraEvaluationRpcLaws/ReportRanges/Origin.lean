@@ -64,11 +64,6 @@ private theorem Step.callback {prior next : Session p.route.position} (step : St
 local notation "Pair" => ByteArray × ByteArray
 local notation "Seal" => Nat × ByteArray
 
-/-- One callback observes one applied source, report and optional terminal. The marker count participates in the observation. -/
-public def Captured (applied : Pair → Option Seal → Prop) (recordId : Pair → ByteArray) (outcomeId : ByteArray → ByteArray) (c : RecordChunk) : Prop :=
-  ∃ pair outcome, applied pair (c.terminal.map (fun m => (m.reportCount, outcome))) ∧
-    recordId pair = c.header.snapshot ∧ FromValue c .source pair.1 ∧ FromValue c .report pair.2 ∧ ∀ marker, c.terminal = some marker → outcomeId outcome = marker.snapshot ∧ FromValue c .outcome outcome
-
 open Remote.PageHistory
 
 /-- At one protection cut the selected ordinal and any visible seal belong to the same snapshot of the requested attempt. -/

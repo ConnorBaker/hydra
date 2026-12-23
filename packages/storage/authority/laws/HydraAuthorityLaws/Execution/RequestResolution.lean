@@ -95,7 +95,7 @@ public theorem mem_image_iff_reasons {supports : SetRel Request Work} {active : 
     work ∈ supports.image active ↔ (reasons supports active work).Nonempty := by
   simp only [SetRel.mem_image, Set.nonempty_def, mem_reasons_iff]
 /-- Withdrawing generations removes precisely their own reasons for each work item. -/
-public theorem reasons_withdraw (supports : SetRel Request Work) (active withdrawn : Set Request) (work : Work) :
+private theorem reasons_withdraw (supports : SetRel Request Work) (active withdrawn : Set Request) (work : Work) :
     reasons supports (active \ withdrawn) work = reasons supports active work \ withdrawn := by
   ext request; simp only [mem_reasons_iff, Set.mem_sdiff]; tauto
 /-- A previously justified item loses its last reason exactly when every
@@ -362,7 +362,7 @@ private theorem NoExtra.admits (h : provider.NoExtra rules original policy)
 /-- Comparing withdrawals and optional receipts suffices to recover the
 authority and the evidence tests. A probe on an empty history distinguishes
 abstention from an attempted but refused commit. -/
-public theorem noExtra_iff :
+private theorem noExtra_iff :
     provider.NoExtra rules original policy ↔ provider.Restricts rules original policy := by
   constructor
   · intro h

@@ -64,7 +64,7 @@ public noncomputable def assemble (invocation : Invocation)
     Set (Name × Outcome Job Diagnostic) :=
   (contributes invocation source).image admitted
 
-public theorem mem_assemble_iff {invocation : Invocation} {source : InputObservation Id Key Provenance}
+private theorem mem_assemble_iff {invocation : Invocation} {source : InputObservation Id Key Provenance}
     {admitted : Set (Fragment Invocation Id Key Provenance Name Job Diagnostic)}
     {name : Name} {answer : Outcome Job Diagnostic} :
     (name, answer) ∈ assemble invocation source admitted ↔
@@ -91,7 +91,7 @@ private theorem assemble_refines_iff {invocation : Invocation}
 /-- Exact assembly of a scoped reference requires both per-fragment agreement
 and evidence for every answer known in that reference scope. A reference may
 itself have unknown names. -/
-public theorem assemble_eq_knownGraph_iff {invocation : Invocation}
+private theorem assemble_eq_knownGraph_iff {invocation : Invocation}
     {source : InputObservation Id Key Provenance}
     {admitted : Set (Fragment Invocation Id Key Provenance Name Job Diagnostic)}
     {reference : Name → Outcome Job Diagnostic} {scope : Set Name} :

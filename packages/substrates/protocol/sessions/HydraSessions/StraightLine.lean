@@ -84,14 +84,6 @@ onto `role`. Self-communications and branching/call constructs have no projectio
     Process Pid (S role) SelLabel ProcName :=
   steps.foldr (Step.project role) .nil
 
-/-- Projection onto a role uniquely determines its local process. -/
-public theorem project_deterministic {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
-    {SelLabel ProcName : Type} {role : Pid}
-    {c : Languages.Mech.Choreography Pid S SelLabel ProcName}
-    {p₁ p₂ : Process Pid (S role) SelLabel ProcName}
-    (h₁ : project role c = some p₁) (h₂ : project role c = some p₂) : p₁ = p₂ :=
-  Option.some.inj (h₁.symm.trans h₂)
-
 /-- Projecting an assembled straight-line choreography recovers `endpoint`. -/
 public theorem project_toChoreo {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
     {SelLabel ProcName : Type} (steps : List (Step Pid S SelLabel)) (role : Pid) :
@@ -250,7 +242,7 @@ private theorem endpoint_tr_inv {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid
 
 /-- A projected straight-line process performs no internal actions at any role other
 than the mediating hub. -/
-public theorem no_assign_of_touches {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
+private theorem no_assign_of_touches {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
     {SelLabel ProcName : Type} {hub : Pid} {steps : List (Step Pid S SelLabel)} {role : Pid}
     {act : Act Pid (S role) SelLabel} {next : Process Pid (S role) SelLabel ProcName}
     (touches : ∀ s ∈ steps, s.Touches hub) (ne : role ≠ hub)
@@ -302,7 +294,7 @@ private theorem via_hub_send {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
       · exact .inr htr
 
 /-- In a hub-mediated straight-line script, every value send involves the hub. -/
-public theorem via_hub_sendValue {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
+private theorem via_hub_sendValue {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
     {SelLabel ProcName : Type} {hub : Pid} {steps : List (Step Pid S SelLabel)}
     (touches : ∀ s ∈ steps, s.Touches hub)
     {sender receiver : Pid} {α : Type} {expr : S.Expr sender α}
@@ -312,7 +304,7 @@ public theorem via_hub_sendValue {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pi
   via_hub_send touches send rfl
 
 /-- In a hub-mediated straight-line script, every label send involves the hub. -/
-public theorem via_hub_sendLabel {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
+private theorem via_hub_sendLabel {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
     {SelLabel ProcName : Type} {hub : Pid} {steps : List (Step Pid S SelLabel)}
     (touches : ∀ s ∈ steps, s.Touches hub)
     {sender receiver : Pid} {signal : SelLabel}
@@ -526,22 +518,6 @@ public theorem trace_complete {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
     have stop := done p
     rw [finalNet] at stop
     exact (nonnil stop).elim
-
-/-- Under hub mediation, terminating synchronous network runs coincide
-precisely with global store-level traces. -/
-public theorem completed_iff_globalTrace {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
-    {SelLabel ProcName : Type} {hub : Pid} {steps : List (Step Pid S SelLabel)}
-    {store : S.Store} {events : List (Cfg.TrLabel.{0} Pid SelLabel)}
-    (touches : ∀ s ∈ steps, s.Touches hub) :
-    (∃ final : Cfg Pid S SelLabel ProcName,
-      (Cfg.lts : LTS (Cfg Pid S SelLabel ProcName) (Cfg.TrLabel.{0} Pid SelLabel)).MTr
-        ⟨endpoint steps, store⟩ events final ∧ ∀ role, final.net role = .nil) ↔
-    ∃ finalStore, GlobalTrace steps store events finalStore := by
-  constructor
-  · rintro ⟨final, run, done⟩
-    exact ⟨final.store, trace_complete touches run done⟩
-  · rintro ⟨finalStore, gt⟩
-    exact ⟨⟨endpoint [], finalStore⟩, trace_sound gt, fun _ => rfl⟩
 
 private theorem globalTrace_prefix_det {Pid : Type} [DecidableEq Pid] {S : Mech.Sig Pid}
     {SelLabel : Type} {prior rest : List (Step Pid S SelLabel)}

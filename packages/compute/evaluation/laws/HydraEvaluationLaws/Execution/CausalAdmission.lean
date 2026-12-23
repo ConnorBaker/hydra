@@ -476,7 +476,7 @@ public theorem terminal (p : Producer) (a : Scope R) (xs : List Contact)
   exact (ready_iff_all_positions ok m).trans ⟨fun h => ⟨p.verified m (valid p xs h.1), h⟩, And.right⟩
 
 /-- Neither finish nor receipt of other jobs is a precondition. -/
-public theorem dispatch_iff (p : Producer) (s : Checkpoint R) (c : Candidate) :
+private theorem dispatch_iff (p : Producer) (s : Checkpoint R) (c : Candidate) :
     (step p s (.attempt c)).1 = some c ↔
       c.work.invocation = p.invocation ∧ Ready (current p s) c := by
   rw [← enabled_iff]; simp only [step]; split <;> simp_all

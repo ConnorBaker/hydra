@@ -70,15 +70,6 @@ private theorem globalTrace_build {Role Val : Type} [DecidableEq Role]
   | cons m tail ih =>
     exact .cons (.com (distinct m) (.val m) rfl rfl) (ih _)
 
-/-- Single communication step from the head of a literal transcript. -/
-public theorem step_head {Role Val : Type} [DecidableEq Role]
-    (roles : Val → Role × Role) (distinct : ∀ m, (roles m).1 ≠ (roles m).2)
-    {m : Val} {tail : List Val} {store : (sig Role Val).Store} :
-    (Cfg.lts : LTS (Cfg Role (sig Role Val) Empty Empty) (Cfg.TrLabel.{0} Role Empty)).Tr
-      ⟨endpoint roles distinct (m :: tail), store⟩ (label roles m)
-      ⟨endpoint roles distinct tail, store[⟨(roles m).2, cell⟩ := m]⟩ :=
-  StraightLine.head_step (.com (distinct m) (.val m) rfl rfl)
-
 /-- Every supplied transcript can be exchanged from any initial local stores. -/
 public theorem trace {Role Val : Type} [DecidableEq Role]
     (roles : Val → Role × Role) (distinct : ∀ m, (roles m).1 ≠ (roles m).2)

@@ -119,7 +119,7 @@ Terminal status records how evaluation ended. A missing name establishes {bpref 
 Evaluation interface
 :::
 
-:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.Detail, Hydra.Jobset.History, Hydra.Jobset.RunHandle, Hydra.Jobset.RunDetail, Hydra.Jobset.TriggerResult, Hydra.Jobset.Operations, Hydra.Jobset.Topology, Hydra.Jobset.Machine, Hydra.Jobset.StepSummary")
+:::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.Detail, Hydra.Jobset.RunDetail")
 Every provider supplies `list`, `read` and `trigger`. History, operations and step queries can fail as unavailable. The catalog can report unsupported. Logs and restart are optional.
 
 Callers can group the summaries from `list` by project name. `read` reports whether the jobset exists. For a configured jobset it gives the enabled flag, source, selected outputs and latest run if available. The latest run can have an earlier source and different selections.
@@ -141,7 +141,7 @@ The caller authorizes `trigger` for the project, jobset, force flag and optional
 An optional `restart` command adds an exact parent run handle to a scoped submission. A durable response identifies the new run, its epoch and whether the request was already committed. The new run’s detail can carry the retained parent handle. Registration preserves the parent’s reports and charges.
 :::
 
-:::definition "jobset-work-catalog" (parent := "evaluation-contracts") (uses := "jobset-service-interface") (lean := "Hydra.Jobset.CatalogQuery, Hydra.Jobset.CatalogCursor, Hydra.Jobset.Catalog, Hydra.Jobset.CatalogRun, Hydra.Jobset.CatalogBuild, Hydra.Jobset.Work, Hydra.Jobset.WorkKey, Hydra.Jobset.Catalog.valid")
+:::definition "jobset-work-catalog" (parent := "evaluation-contracts") (uses := "jobset-service-interface") (lean := "Hydra.Jobset.CatalogQuery, Hydra.Jobset.Catalog, Hydra.Jobset.Catalog.valid")
 `catalog` pages through retained invocations across visible jobsets in decreasing admission number, including earlier runs of the same jobset. Each page reports evaluation and admitted builds separately. An empty build list cannot establish that all selections were handled. Use the project, jobset and history handle with its epoch for run detail.
 
 A direct status records the caller’s observation. A registry alone supplies no outcome. A scheduled observation can report a decision or an assignment on pending work. Interpret request and generation together within the role and authority. A current assignment can change before display.
@@ -222,7 +222,7 @@ The policy defines selection and acceptable evidence, which may include retained
 
 ### Processing each occurrence in order
 
-:::definition "ordered-registration-pass" (parent := "report-materialization-refinement") (uses := "report-materialization-contract, realization-registration-replay") (lean := "Hydra.Controller.ReportMaterialization.Recovery.Calls, Hydra.Controller.ReportMaterialization.Recovery.Exit, Hydra.Controller.ReportMaterialization.Recovery.Pass, Hydra.Controller.ReportMaterialization.Recovery.Pass.confirmed, Hydra.Controller.ReportMaterialization.Recovery.Pass.committed, Hydra.Controller.ReportMaterialization.Recovery.Run, Hydra.Controller.ReportMaterialization.Recovery.advance")
+:::definition "ordered-registration-pass" (parent := "report-materialization-refinement") (uses := "report-materialization-contract, realization-registration-replay") (lean := "Hydra.Controller.ReportMaterialization.Recovery.Calls, Hydra.Controller.ReportMaterialization.Recovery.Pass, Hydra.Controller.ReportMaterialization.Recovery.advance")
 For a fixed framed page and ordered selections with stable evidence, wait for each receipt and callback before the next selection. A nonempty pass also waits for the final page callback.
 
 Track commits, observed receipts and completed callbacks separately. Commit may precede reply loss. A callback may act before failing. A failed pass yields no checkpoint.
@@ -368,7 +368,7 @@ tag := "host-capacity-interface"
 Host capacity
 :::
 
-:::definition "host-capacity-intent" (parent := "host-capacity-contracts") (lean := "Hydra.Controller.HostCapacity.Intent, Hydra.Controller.HostCapacity.Status, Hydra.Controller.HostCapacity.State, Hydra.Controller.HostCapacity.State.initial, Hydra.Controller.HostCapacity.State.replace, Hydra.Controller.HostCapacity.State.acknowledge, Hydra.Controller.HostCapacity.Member, Hydra.Controller.HostCapacity.State.verify")
+:::definition "host-capacity-intent" (parent := "host-capacity-contracts") (lean := "Hydra.Controller.HostCapacity.Intent, Hydra.Controller.HostCapacity.State, Hydra.Controller.HostCapacity.State.verify")
 A capacity intent binds a pool history, target and revision. Resetting that history requires a fresh pool key. An independently verified receipt confirms provider acceptance. Membership separately attests one host incarnation for the current intent; verification requires an acknowledged positive target and returns the exact host observation, while updating a target advances the revision and rejects every earlier acknowledgment and membership attestation. A registration adapter must compare that intent at commit. Executor readiness, launch permission and work retirement have their own authorities.
 :::
 
@@ -432,7 +432,7 @@ Providers must agree on scope, units, time basis and availability. Process CPU a
 
 The caller supplies a policy for missing measurements before deriving offers and charges.
 
-:::definition "phase-measurement-source" (parent := "placement-contracts") (uses := "scoped-cpu-accounting, aligned-memory-samples") (lean := "Hydra.Usage.PhaseProfile.Scope, Hydra.Usage.PhaseProfile.RetainedProfile, Hydra.Usage.PhaseSampler.Source, Hydra.Usage.PhaseSampler.Reading, Hydra.Usage.PhaseSampler.interval, Hydra.Usage.PhaseSampler.collect")
+:::definition "phase-measurement-source" (parent := "placement-contracts") (uses := "scoped-cpu-accounting, aligned-memory-samples") (lean := "Hydra.Usage.PhaseProfile.RetainedProfile, Hydra.Usage.PhaseSampler.Source, Hydra.Usage.PhaseSampler.collect")
 *Read.* Attach to one execution. Identify population, metric basis, clock and physical incarnation. Report time, cumulative CPU and any sampled runnable demand and memory. Distinguish unavailable from zero.
 
 *Sample.* Stop the finite prefix on source loss or incarnation change. An ordered pair yields a CPU delta only for present, nondecreasing counters. Process, supervised population and resource group scopes differ. Whole-attempt claims require coverage of all work. Launch and settlement need separate evidence.
@@ -452,7 +452,7 @@ The dispatch library defines the port and the grant it accepts. The gRPC adapter
 Replacement routes must preserve the ledger, execution scope, selected derivation, output name and any known path through result recovery. The {bpref "worker-control-session"}[worker session] constrains command order and physical observations.
 :::
 
-:::definition "named-authority-port" (parent := "dispatch-contracts") (uses := "worker-control-port, named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Route, Hydra.Agent.NamedAuthority.Command, Hydra.Agent.NamedAuthority.Reply, Hydra.Agent.NamedAuthority.Call, Hydra.Agent.NamedAuthority.Command.accepts")
+:::definition "named-authority-port" (parent := "dispatch-contracts") (uses := "worker-control-port, named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Command, Hydra.Agent.NamedAuthority.Reply, Hydra.Agent.NamedAuthority.Call")
 *Direct worker to authority.* The route fixes ledger history, reservation scope and claimant. Verify the route alone. Supply the original dispatch handle to inspect permission or ownership, claim or retire launch, resolve a decision or release a hold.
 
 Only fresh acquisition permits launch. A lost reply can hide a consumed claim. Repeating the original positive answer could authorize two launches. Recheck uncertain releases. An unobserved hold may still exist.
@@ -526,7 +526,7 @@ A {bpref "recoverable-generation-runner"}[runner] retrieves a {tech}[dispatch], 
 The capacity law bounds held identities. Two runners can see the same hold and both attempt launch. Distinct coverage of physical starts and settlement at actual cessation remain deployment obligations.
 :::
 
-:::definition "launch-recovery-journal-interface" (parent := "completion-contracts") (uses := "unit-reserved-completion-store") (lean := "Hydra.Agent.Recovery.Journal, Hydra.Agent.Recovery.ManagedJournal, Hydra.Agent.Recovery.ExecutionIdentity, Hydra.Agent.Recovery.Quiescence")
+:::definition "launch-recovery-journal-interface" (parent := "completion-contracts") (uses := "unit-reserved-completion-store") (lean := "Hydra.Agent.Recovery.Journal, Hydra.Agent.Recovery.ManagedJournal, Hydra.Agent.Recovery.Quiescence")
 The journal reads, claims and retires launch permission for one exact dispatch. Launch requires a fresh, successful acquisition. After consumption, a read or exact retry cannot reissue that permission. Retirement of an unused permission bars later acquisition for that dispatch.
 
 The managed extension binds one execution occurrence at claim time. It reads retained evidence and lists held occurrences in the protected scope. The executor supplies trusted evidence that all work for that occurrence has drained and further starts are excluded. The completion store still controls release of the charge.
@@ -544,7 +544,7 @@ The {bpref "sql-completion-adapters"}[SQLite] and {bpref "sql-completion-adapter
 
 ## Keeping the winning evidence
 
-:::definition "evidenced-completion-store" (parent := "completion-contracts") (uses := "recoverable-completion-store, evidenced-terminal-history") (lean := "Hydra.Completion.EvidenceStore, Hydra.Completion.EvidenceStore.readStatus, Hydra.Completion.ReservedEvidenceStore, Hydra.Completion.ReservedEvidenceStore.readStatus")
+:::definition "evidenced-completion-store" (parent := "completion-contracts") (uses := "recoverable-completion-store, evidenced-terminal-history") (lean := "Hydra.Completion.EvidenceStore, Hydra.Completion.ReservedEvidenceStore")
 *Commit.* Preserve reservation, grant replay and dispatch. Guard the full decision and commit success with its immutable evidence reference atomically. Authenticate the claimant and validate the cited observation under the caller’s policy. A combined `ReservedEvidenceStore` admits against a shared pool and keeps holds charged until exact physical settlement.
 *Read and retry.* Recover the decision and reference together or project status alone. After an uncertain write, an exact retry under the recorded authority confirms the decision. Changing the reference conflicts even at identical status.
 
@@ -569,7 +569,7 @@ Across a protected prefix, suffix explanations concatenate when start positions 
 
 ## Which decisions survive failure?
 
-:::definition "persistence-contract" (parent := "completion-contracts") (uses := "sequential-completion-history, invocation-history") (lean := "Hydra.Persistence.Trace, Hydra.Persistence.Linearizable, Hydra.Persistence.Call, Hydra.Persistence.Reply, Hydra.Persistence.step, Hydra.Persistence.Exposes, Hydra.Persistence.Retains, Hydra.Persistence.Durable")
+:::definition "persistence-contract" (parent := "completion-contracts") (uses := "sequential-completion-history, invocation-history") (lean := "Hydra.Persistence.Linearizable, Hydra.Persistence.Retains, Hydra.Persistence.Durable")
 *Scope.* Fix one authority, initial state and sequential operation effects and replies. Specify possible finite traces and covered failure sequences. Record distinct starts, definitive reply positions and values, failures and recoveries. A failure alone puts no deadline on an unanswered call’s effect.
 
 *Linearizability.* Each covered trace admits one legal order across failures. Include every answered call and optionally unanswered calls. Replies must follow or coincide with their starts. Order included calls by strict reply-before-start precedence where applicable. Sequential execution must reproduce every observed reply. The {bpref "invocation-history"}[logical journal] counts retries separately even when storage combines writes.
@@ -589,7 +589,7 @@ For basic completion, linearizability implies durability. Even after a lost comm
 
 ## Assignment recovery and terminal decisions
 
-:::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "recoverable-completion-store, unit-reserved-completion-store, dispatch-obligation, persistence-contract, invocation-history, grant-receipt-replay, current-dispatch-recovery") (lean := "Hydra.GrantAuthorization.Recovery.available_iff, Hydra.GrantAuthorization.Recovery.replay_iff, Hydra.GrantAuthorization.Recovery.dispatch_iff, Hydra.GrantAuthorization.Recovery.current_iff")
+:::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "recoverable-completion-store, unit-reserved-completion-store, dispatch-obligation, persistence-contract, invocation-history, grant-receipt-replay, current-dispatch-recovery") (lean := "Hydra.GrantAuthorization.Recovery.replay_iff, Hydra.GrantAuthorization.Recovery.dispatch_iff, Hydra.GrantAuthorization.Recovery.current_iff")
 Fix one authority and authenticate the claimant. At each covered failure, require a protected prefix and an authorized snapshot whose continuation has a compatible explanation by actual invocations. Include unanswered effects. The two orders must respect reply precedence across the cut.
 
 Every protected grant or comparison refusal comes from an invoked operation, and a fenced cut protects that recorded receipt iff every eligible continuation returns it unchanged on retry. Replaying the exact generation, operation, claimant, expectation and descriptor returns that receipt without changing authority, even after replacement. The current assignment can belong to a different operation. For a pending assigned generation, recover the winning operation and full descriptor and identify a matching invocation. A capacity-aware dispatch read returns that work exactly when the same generation and assignment are held at the same cut. A superseded receipt cannot pass a fresh launch check requiring current authority, even while its old hold remains.
@@ -698,7 +698,7 @@ For a fixed client and projection, the check follows if each input has a matchin
 
 ## Comparing output observations
 
-:::theorem "publication-read-substitution" (parent := "backend-correctness") (uses := "publication-reads") (lean := "Hydra.JobPublication.reads_subset_iff, Hydra.JobPublication.covering_reads_iff, Hydra.JobPublication.separate_reads_miss_correlation")
+:::theorem "publication-read-substitution" (parent := "backend-correctness") (uses := "publication-reads") (lean := "Hydra.JobPublication.covering_reads_iff, Hydra.JobPublication.separate_reads_miss_correlation")
 Fix the cited source and ask for every selected output in one order. If the original permits every reply sequence the replacement allows for that order, it does so for every finite order, including repeated names and prefixes of replies. In the product topology with discrete artifact identities, passing every finite read order places each answer table in the closure of the original tables; closedness of the original set is required for a single witness per whole answer.
 
 One original answer must match all the names read together: reading only one name at a time misses cross-output correlations.

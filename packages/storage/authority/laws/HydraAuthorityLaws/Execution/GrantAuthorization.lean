@@ -560,7 +560,7 @@ variable {Op Worker Descriptor : Type*} [DecidableEq Op] [DecidableEq Worker] [D
 
 /-- Recover the descriptor of the current assignment, and only while
 that exact assignment passes the hold test. -/
-public theorem available_iff {ledger : State Op Worker Descriptor} (path : ReflTransGen State.Step .empty ledger)
+private theorem available_iff {ledger : State Op Worker Descriptor} (path : ReflTransGen State.Step .empty ledger)
     (held : Key → Authorized.Assignment → Bool) (k : Key) (w : Dispatch Op Worker Descriptor) :
     available ledger held k = some w ↔ ledger.pendingDispatch k = some w ∧ held k w.assignment = true := by
   cases authority : ledger.authority k with

@@ -635,7 +635,7 @@ public theorem Triple.of_ExceptT_run {ε ε' α : Type} {x : ExceptT ε (EIO ε'
   cases a <;> exact hwp rfl rfl
 
 /-- Stateful invariant induction for `List.mapM` over `EIO`. -/
-public theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
+private theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : List α} {ys : List β}
     {s t : World} (Inv : List α → List β → World → Prop)
     (hstep : ∀ pref cur suff acc u y v,
       xs = pref ++ cur :: suff →
@@ -671,7 +671,7 @@ public theorem List.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : 
   simpa [List.mapM] using hloop xs [] [] s rfl hinit run
 
 /-- Stateful invariant induction for `Array.mapM` over `EIO`. -/
-public theorem Array.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : Array α} {ys : Array β}
+private theorem Array.mapM_EIO_inv {ε α β : Type} {f : α → EIO ε β} {xs : Array α} {ys : Array β}
     {s t : World} (Inv : List α → List β → World → Prop)
     (hstep : ∀ pref cur suff acc u y v,
       xs.toList = pref ++ cur :: suff →

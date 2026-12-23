@@ -16,7 +16,7 @@ namespace Hydra.UsageWindow
 variable {Key Owner Weight Cost : Type*} [AddCommMonoid Cost]
 
 /-- Sharing each cost exactly once conserves total usage. -/
-public theorem conserve [Semiring Weight] [Module Weight Cost]
+private theorem conserve [Semiring Weight] [Module Weight Cost]
     (owners : Finset Owner) (keys : Finset Key) (weight : Owner → Key → Weight)
     (used : Key → Cost) (shares : ∀ k ∈ keys, ∑ o ∈ owners, weight o k = 1) :
     ∑ o ∈ owners, ∑ k ∈ keys, weight o k • used k = ∑ k ∈ keys, used k := by
@@ -96,7 +96,7 @@ private theorem advance_iff (prior next : Key → Cost) (old new : Finset Key) :
 /-- If only active keys are retained, incoming observations must include
 every historical key entering the next window. This criterion concerns
 membership even for charges with zero cost. -/
-public theorem retained_iff (history incoming : Finset Key)
+private theorem retained_iff (history incoming : Finset Key)
     (old new : Key → Prop) [DecidablePred old] [DecidablePred new] :
     (history.filter old ∪ incoming).filter new = (history ∪ incoming).filter new ↔
       ∀ k ∈ history, new k → ¬ old k → k ∈ incoming := by

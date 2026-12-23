@@ -19,7 +19,7 @@ open Lean.Order Std.WP
 public noncomputable def Mutex.ref {α : Type} (m : Std.Mutex α) : IO.Ref α := m.ref
 
 /-- Exact `BaseIO` transition of `Std.Mutex.atomically`. -/
-public theorem Mutex.atomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
+private theorem Mutex.atomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
     (body : Std.AtomicT α BaseIO β) (s : World) :
     m.atomically body s =
       let res := body (Mutex.ref m) (m.mutex.lock s).state
@@ -34,7 +34,7 @@ public theorem Mutex.atomically_BaseIO_val {α β : Type} (m : Std.Mutex α)
   rw [Mutex.atomically_BaseIO_eq]
 
 /-- Exact `EIO` transition of `Std.Mutex.atomically`, unlocking on both `.ok` and `.error`. -/
-public theorem Mutex.atomically_eq {ε α β : Type} (m : Std.Mutex α)
+private theorem Mutex.atomically_eq {ε α β : Type} (m : Std.Mutex α)
     (body : Std.AtomicT α (EIO ε) β) (s : World) :
     m.atomically body s =
       match body (Mutex.ref m) (m.mutex.lock s).state with
@@ -49,7 +49,7 @@ public theorem Mutex.atomically_eq {ε α β : Type} (m : Std.Mutex α)
   cases body m.ref _ <;> simp <;> cases m.mutex.unlock _ <;> rfl
 
 /-- Exact `BaseIO` transition of `Std.Mutex.tryAtomically`. -/
-public theorem Mutex.tryAtomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
+private theorem Mutex.tryAtomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
     (body : Std.AtomicT α BaseIO β) (s : World) :
     m.tryAtomically body s =
       match m.mutex.tryLock s with
@@ -72,7 +72,7 @@ public theorem Mutex.tryAtomically_BaseIO_eq {α β : Type} (m : Std.Mutex α)
       | mk b v => simp [hbody]; rfl
 
 /-- Exact `EIO` transition of `Std.Mutex.tryAtomically`. -/
-public theorem Mutex.tryAtomically_eq {ε α β : Type} (m : Std.Mutex α)
+private theorem Mutex.tryAtomically_eq {ε α β : Type} (m : Std.Mutex α)
     (body : Std.AtomicT α (EIO ε) β) (s : World) :
     m.tryAtomically body s =
       match m.mutex.tryLock s with
@@ -120,13 +120,6 @@ public theorem AtomicT.bind_ok {ε α β γ : Type} {r : IO.Ref α}
     (x >>= f) r s = .ok c t ↔ ∃ b u, x r s = .ok b u ∧ f b r u = .ok c t :=
   EIO.bind_ok_iff
 
-/-- Invert a failing `Std.AtomicT α (EIO ε)` bind. -/
-public theorem AtomicT.bind_error {ε α β γ : Type} {r : IO.Ref α}
-    {x : Std.AtomicT α (EIO ε) β} {f : β → Std.AtomicT α (EIO ε) γ}
-    {e : ε} {s t : World} :
-    (x >>= f) r s = .error e t ↔ x r s = .error e t ∨ ∃ b u, x r s = .ok b u ∧ f b r u = .error e t :=
-  EIO.bind_error_iff
-
 /-- Unfold `get` on `Std.AtomicT` to `IO.Ref.get`. -/
 public theorem AtomicT.get_apply {α : Type} {m : Type → Type} [MonadLiftT (ST IO.RealWorld) m]
     (r : IO.Ref α) :
@@ -136,7 +129,7 @@ public theorem AtomicT.get_apply {α : Type} {m : Type → Type} [MonadLiftT (ST
   rfl
 
 /-- Unfold `pure` on `Std.AtomicT`. -/
-public theorem AtomicT.pure_apply {α β : Type} {m : Type → Type} [Monad m]
+private theorem AtomicT.pure_apply {α β : Type} {m : Type → Type} [Monad m]
     (a : β) (r : IO.Ref α) :
     (pure a : Std.AtomicT α m β) r = pure a := rfl
 
@@ -198,19 +191,6 @@ public theorem AtomicT.set_EIO_eq {ε α : Type} (v : α) (r : IO.Ref α) (s : W
   unfold BaseIO.toEIO
   cases (r.set v : BaseIO Unit) s with
   | mk u w => cases u; rfl
-
-/-- Recover the underlying `BaseIO` read from a `Std.AtomicT α (EIO ε)` `get`. -/
-public theorem AtomicT.get_ok {ε α : Type} {r : IO.Ref α} {v : α} {s t : World}
-    (h : (get : Std.AtomicT α (EIO ε) α) r s = .ok v t) :
-    (r.get : BaseIO α) s = .mk v t := by
-  rw [AtomicT.get_apply] at h
-  change BaseIO.toEIO (r.get : BaseIO α) s = .ok v t at h
-  unfold BaseIO.toEIO at h
-  cases hget : (r.get : BaseIO α) s with
-  | mk a u =>
-    rw [hget] at h
-    obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj h
-    rfl
 
 public instance AtomicT.instWP {α β : Type} {m : Type → Type} {Pred EPosts : Type}
     [Monad m] [Assertion Pred] [Assertion EPosts] [WPMonad m Pred EPosts] :

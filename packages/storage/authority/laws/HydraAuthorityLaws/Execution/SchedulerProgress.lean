@@ -156,7 +156,7 @@ private theorem waiting_or_accepted (states : Nat → S) (contacts : Nat → Con
 
 /-- The grant commits by the first serviced reconciliation in a ready window.
 The conclusion is about a durable grant receipt, even if that reply is lost. -/
-public theorem commit_during_ready_window (states : Nat → S) (contacts : Nat → Contact) (call : Call)
+private theorem commit_during_ready_window (states : Nat → S) (contacts : Nat → Contact) (call : Call)
     (follows : Follows limit charge authorize eligible states contacts call) {start tick : Nat} (started : start ≤ tick)
     (pending : (states start).caller = .pending call) (fresh : (states start).record call = none)
     (holds : ∀ i, start ≤ i → i ≤ tick → (states i).record call = none → Ready limit charge authorize eligible (states i) call)
