@@ -355,7 +355,7 @@ def main (args : List String) : IO Unit := do
   verifySettled 20 h5b fifth key5 1 "lost-pod-recovered-assignment-1".toUTF8
   IO.println "Vanished claimed Pod retired with external quiescence, unblocked activationGuard, replanned assignment 1 onto fallback, and settled"
 
-  -- H11: conditional unused retirement (--if-unclaimed, --require-replacement)
+  -- H11: conditional unused retirement (--require-replacement)
   -- and post-join replanning (replanQuiesced).
   closeIdle 19
   closeIdle 20
@@ -410,4 +410,4 @@ def main (args : List String) : IO Unit := do
   | .replanned who _ assign =>
     check (who == c7 && assign == 1) s!"unexpected replanQuiesced target: {who}@{assign}"
   | other => throw (IO.userError s!"expected replanned from replanQuiesced, got {repr other}")
-  IO.println "H11 conditional unused retirement (--if-unclaimed, --require-replacement) and post-join replanQuiesced verified"
+  IO.println "H11 conditional unused retirement (--require-replacement) and post-join replanQuiesced verified"

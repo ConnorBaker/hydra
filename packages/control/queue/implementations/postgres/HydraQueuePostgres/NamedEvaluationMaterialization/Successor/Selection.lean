@@ -88,10 +88,12 @@ public def propose (l : Transfer grouped) (render : Render) (r : Receipt) (compa
   SuccessorSelection.propose IetsJournal.decodeReport render l.policy.policy l.rule
     r.original r.successor r.retained compared suffix
 
-/-- SQL predicate for the original transfer, both grants, policy and frozen checkpoint. -/
-public def bound (l : Transfer grouped) (i : Intent) (r : Receipt) : Except String String := do
+/-- SQL predicate separating the live `report_policy` check (`livePolicy`)
+from the policy embedded in `report_successors.evidence` (`ticketLink`). -/
+public def boundWith (livePolicy : Scope) (ticketLink : Transfer grouped) (i : Intent) (r : Receipt) :
+    Except String String := do
   let (g, next) := (r.original, r.successor)
-  let guard ← exact l.policy g
+  let guard ← exact livePolicy g
   let rows := r.retained.reports.toList.map fun row =>
     s!"({row.ordinal}, {blob row.report.2.toUTF8}, {blob (toJson row.report.1.name).compress.toUTF8})"
   unless i.frontier ≤ 256 && i.frontier == rows.length do throw "invalid successor prefix length"
@@ -99,7 +101,7 @@ public def bound (l : Transfer grouped) (i : Intent) (r : Receipt) : Except Stri
     AND NOT EXISTS (VALUES {String.intercalate "," rows} EXCEPT
       SELECT ordinal, report, name FROM {table}.report_rows WHERE {parent r} AND operation = {g.call.operation})"
   return s!"({guard}) AND EXISTS (SELECT FROM {table}.report_successors
-      WHERE {parent r} AND predecessor = {g.call.operation} AND successor = {next.operation} AND evidence = {evidence l i r})
+      WHERE {parent r} AND predecessor = {g.call.operation} AND successor = {next.operation} AND evidence = {evidence ticketLink i r})
     AND EXISTS (SELECT FROM {table}.recoverable_grants
       WHERE {parent r} AND operation = {next.operation} AND assignment = 1 AND expected = '0'
         AND claimant = {next.request.claimant} AND descriptor = {blob next.request.descriptor.toUTF8})
@@ -107,6 +109,10 @@ public def bound (l : Transfer grouped) (i : Intent) (r : Receipt) : Except Stri
       WHERE {parent r} AND operation = {g.call.operation} AND frontier = {i.frontier}
         AND total IS NULL AND outcome IS NULL AND pending IS NULL)
     AND (SELECT count(*) FROM {table}.report_rows WHERE {parent r} AND operation = {g.call.operation}) = {i.frontier}{rowsCheck}"
+
+/-- SQL predicate for the original transfer, both grants, policy and frozen checkpoint. -/
+public def bound (l : Transfer grouped) (i : Intent) (r : Receipt) : Except String String :=
+  boundWith l.policy l i r
 
 private def commit (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray) : IO Unit := do
   let guard ← IO.ofExcept (bound l i r)
@@ -191,10 +197,13 @@ public def decode (l : Transfer grouped) (render : Render) (trigger : Scheduled.
       trigger.run.attempt = item.registered.origin.attempt do throw "changed successor ticket"
   return ⟨i, target, r, compared, suffix, item⟩
 
-/-- Read and optionally record delivery of the accepted successor ticket. -/
-public def deliveredUsing (tx : Sql.Postgres.Transaction) (l : Transfer grouped) (i : Intent)
-    (r : Receipt) (bytes : ByteArray) (finish : Option UInt64) : IO (Option UInt64) := do
-  let matchesTicket := s!"{parent r} AND ticket = {blob bytes} AND {← IO.ofExcept (bound l i r)}"
+/-- Read and optionally record delivery of the accepted successor ticket,
+checking `livePolicy` against `report_policy` and `ticketLink` against
+`report_successors.evidence`. -/
+public def deliveredUsingWith (tx : Sql.Postgres.Transaction) (livePolicy : Scope)
+    (ticketLink : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray)
+    (finish : Option UInt64) : IO (Option UInt64) := do
+  let matchesTicket := s!"{parent r} AND ticket = {blob bytes} AND {← IO.ofExcept (boundWith livePolicy ticketLink i r)}"
   let record := finish.elim "" fun child =>
     s!"INSERT INTO {table}.successor_delivery SELECT request_id, generation, {child} FROM {table}.successor_selection WHERE {matchesTicket} ON CONFLICT DO NOTHING;"
   let reply ← tx s!"{record}
@@ -205,6 +214,11 @@ public def deliveredUsing (tx : Sql.Postgres.Transaction) (l : Transfer grouped)
     | throw (IO.userError "missing or changed successor ticket")
   unless toString child == reply do throw (IO.userError "invalid delivered key")
   return some child
+
+/-- Read and optionally record delivery of the accepted successor ticket. -/
+public def deliveredUsing (tx : Sql.Postgres.Transaction) (l : Transfer grouped) (i : Intent)
+    (r : Receipt) (bytes : ByteArray) (finish : Option UInt64) : IO (Option UInt64) :=
+  deliveredUsingWith tx l.policy l i r bytes finish
 
 private def delivered (l : Transfer grouped) (i : Intent) (r : Receipt) (bytes : ByteArray)
     (finish : Option UInt64) : IO (Option UInt64) :=
@@ -279,11 +293,72 @@ private def group (l : GroupLink) (item : SelectedIntent) (key : Key) (_ : Unit)
   let _ ← NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config l.route.history l.route.scope l.rule item key
   return key
 
-/-- Return one logical child after checking all its enrolled alternatives.
-Replaying a completed delivery can neither register nor re-enroll it. -/
-public def repairGroup (l : GroupLink) (render : Render) (i : Intent) (id : JournalAuthority.Id)
+private def repairGroupHistorical (link : GroupLink) (render : Render)
+    (mk : Array ResourceReservation.Limit → Render) (i : Intent) (id : JournalAuthority.Id)
     (claimant : UInt64) : IO (SelectedIntent × Key) := do
+  let fleetClaimants := some (link.rule.placements.map (·.claimant))
+  let d := link.destination
+  Delivery.Repair.repairM {
+    stage := do
+      let g ← Reconcile.originalGrant link i.trigger i.original claimant
+      let (_, call) ← IO.ofExcept (candidate i g id)
+      let text ← link.tx s!"SELECT encode(ticket, 'hex') FROM {table}.successor_selection
+        WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}" true
+      let some bytes := Sql.decodeBlob text | throw (IO.userError "missing successor selection")
+      let (ticketLink, dec) ← match decode link render i.trigger g bytes with
+        | .ok dec => pure (link, dec)
+        | .error currentErr =>
+          let curPolHex := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)
+          let entries ← GroupExpansion.historicalChain (link.evaluator.readTx · true) (d.writer · true) curPolHex
+          let mut found? : Option (GroupLink × Decoded) := none
+          for hist in entries do
+            let histLink : GroupLink := {link with
+              destination := {d with config := {d.config with limits := hist.oldLimits}}
+              rule := hist.oldRule}
+            match decode histLink (mk hist.oldLimits) i.trigger g bytes with
+            | .ok dec => found? := some (histLink, dec); break
+            | .error _ => continue
+          match found? with
+          | some pair => pure pair
+          | none => throw (IO.userError currentErr)
+      unless dec.receipt.successor = call ∧ dec.intent.frontier = i.frontier ∧ dec.target = id do
+        throw (IO.userError "changed replacement")
+      let item := dec.selection.registered
+      discard <| IO.ofExcept (PlacementSet.discover ticketLink.rule d.config.limits item item)
+      let completed ← deliveredUsingWith link.tx link.policy ticketLink i dec.receipt bytes none
+      let existing ← inventory link dec
+      let status : Delivery.Repair.Status Unit UInt64 := match completed with
+        | none => .pending () | some child => .completed child
+      return ((ticketLink, dec, bytes, item, existing), status)
+    confirm := fun (_, dec, _, item, existing) _ => do
+      let key ← Early.confirm d.source d.config item
+      unless existing.all (· == key) && decide ((← inventory link dec) = some key) do
+        throw (IO.userError "unconfirmed successor child")
+      return key
+    reuse := fun (_, _, _, _, existing) child => do
+      let some key := existing | throw (IO.userError "missing delivered child")
+      unless key.request == child do throw (IO.userError "different delivered child")
+      return key
+    deliver := fun (ticketLink, _, _, item, _) key pending => do
+      if pending then
+        let _ ← PostgresAdmission.Enrollment.retainRegistered d.writer d.config ticketLink.rule item key
+      let _ ← NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
+        link.route.history link.route.scope ticketLink.rule item key fleetClaimants
+      return (item, key)
+    complete := fun (ticketLink, dec, bytes, _, _) key => do
+      unless (← deliveredUsingWith link.tx link.policy ticketLink i dec.receipt bytes (some key.request)) == some key.request do
+        throw (IO.userError "unconfirmed successor delivery") }
+
+/-- Return one logical child after checking all its enrolled alternatives.
+Replaying a completed delivery can neither register nor re-enroll it. When
+`mkRender` is supplied, pre-expansion assignment-1 tickets are verified against
+live `report_policy` and `GroupExpansion.historicalChain` transfer evidence. -/
+public def repairGroup (l : GroupLink) (render : Render) (i : Intent) (id : JournalAuthority.Id)
+    (claimant : UInt64)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO (SelectedIntent × Key) := do
   let link ← verifiedGroup l
-  repairUsing link (ManagedWarm.validateGroup link) (group link) render i id claimant
+  match mkRender with
+  | none => repairUsing link (ManagedWarm.validateGroup link) (group link) render i id claimant
+  | some mk => repairGroupHistorical link render mk i id claimant
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.Successor.Selection

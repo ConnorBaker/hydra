@@ -328,7 +328,9 @@ private def current (g : Group) (row : HeldPage.Row)
   unless v.entry == .pending (some row.assignment) && decide (v.winner = some ⟨row, true⟩) do
     let detail :=
       if decide (v.winner = some ⟨row, false⟩) then
-        "changed held placement (already released concurrently)"
+        match v.entry with
+        | .terminal _ _ => "changed held placement (already settled and released)"
+        | _ => "changed held placement (already released concurrently)"
       else if v.winner.any (·.row.assignment > row.assignment) then
         "changed held placement (superseded by higher assignment)"
       else

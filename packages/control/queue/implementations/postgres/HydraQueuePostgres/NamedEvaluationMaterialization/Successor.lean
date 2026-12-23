@@ -128,14 +128,18 @@ private def evidence (l : Transfer grouped) (i : Intent) (r : Receipt) :=
 
 private def parent (r : Receipt) := PostgresSql.parentKey r.original.call.key
 
-private def recorded (l : Transfer grouped) (i : Intent) (r : Receipt) : IO Bool := do
+private def recordedWith (l : Transfer grouped) (evidenceLink : Transfer grouped)
+    (i : Intent) (r : Receipt) : IO Bool := do
   let answer ← l.tx s!"SELECT EXISTS (SELECT FROM {table}.report_successors
     WHERE {parent r} AND predecessor = {r.original.call.operation}
-      AND successor = {r.successor.operation} AND evidence = {evidence l i r})" true
+      AND successor = {r.successor.operation} AND evidence = {evidence evidenceLink i r})" true
   match answer with
   | "t" => return true
   | "f" => return false
   | _ => throw (IO.userError "missing successor comparison")
+
+private def recorded (l : Transfer grouped) (i : Intent) (r : Receipt) : IO Bool :=
+  recordedWith l l i r
 
 private def guarded (l : Transfer grouped) (i : Intent) (r : Receipt) (guard : String)
     (inventory : ResourceReservedPostgres.TurnoverGuard) : Tx := fun sql ro => do
@@ -398,6 +402,45 @@ public def discover (l : Transfer grouped) (scope : String) (placement : Evaluat
     unless view.receipt = some (.recorded (.granted 1)) do
       OptionT.lift (throw (IO.userError "unconfirmed successor comparison"))
     return ⟨i, receipt, producer, view⟩
+
+/-- Look up this registered parent only, falling back to verified
+`GroupExpansion.historicalChain` transfer evidence when `grouped = true` and
+`mkRender` is supplied. Preserves live `report_policy` checks via `frozenPage`. -/
+public def discoverWith (l : Transfer grouped) (scope : String) (placement : EvaluationEnrollment.Placement)
+    (original target : JournalAuthority.Id) (token : ByteArray)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO (Option Discovery) :=
+  match grouped, l, mkRender with
+  | true, link, some _ =>
+    OptionT.run do
+      let trigger ← OptionT.lift (checkedTrigger link scope token placement)
+      let (call, _) ← OptionT.lift (Scheduled.proposalAt link trigger original placement.claimant)
+      let (frontier, operation, descriptor) ← OptionT.mk (hint link call)
+      let work ← OptionT.lift (IO.ofExcept (NamedCapacity.interpret descriptor))
+      let i : Intent := ⟨trigger, original, frontier, work.attempt.number, operation, work.operation⟩
+      let g ← OptionT.lift (Reconcile.originalGrant link trigger original placement.claimant)
+      let (producer, next) ← OptionT.lift (IO.ofExcept (candidate i g target))
+      unless g.call = call ∧ producer = work ∧ next.request.descriptor = descriptor do
+        OptionT.lift (throw (IO.userError "crossed successor grant"))
+      let receipt := Receipt.mk g (← OptionT.lift (frozenPage link i g)) next
+      let matched ← if ← OptionT.lift (recorded link i receipt) then pure true else do
+        let curPolHex := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)
+        let entries ← OptionT.lift <|
+          GroupExpansion.historicalChain (link.evaluator.readTx · true) (link.destination.writer · true) curPolHex
+        let mut found := false
+        for hist in entries do
+          let histLink : ManagedWarm.GroupLink := {link with
+            destination := {link.destination with config := {link.destination.config with limits := hist.oldLimits}}
+            rule := hist.oldRule}
+          if ← OptionT.lift (recordedWith link histLink i receipt) then
+            found := true; break
+        pure found
+      unless matched do OptionT.lift (throw (IO.userError "missing successor transfer"))
+      let c := link.evaluator.config
+      let view ← OptionT.lift (ResourceReservedPostgres.Decision.read link.tx c.pin c.pool c.limits next)
+      unless view.receipt = some (.recorded (.granted 1)) do
+        OptionT.lift (throw (IO.userError "unconfirmed successor comparison"))
+      return ⟨i, receipt, producer, view⟩
+  | _, _, _ => discover l scope placement original target token
 
 /-- Resume one authorized group transfer from its original registration alone.
 Absence returns none. A historical but inactive transfer cannot authorize Start. -/

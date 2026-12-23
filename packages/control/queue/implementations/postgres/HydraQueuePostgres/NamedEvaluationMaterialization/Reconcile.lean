@@ -278,31 +278,148 @@ public def recoverGroup (l : GroupLink) (render : Render) (scope : String)
   let trigger ← triggerAt link.evaluator scope token placement
   restoreGroup link render (← originalGrant link trigger id placement.claimant)
 
-private def alreadyDelivered (l : GroupLink) (render : Render) (g : Grant) (work : Descriptor)
-    (snapshot : Snapshot) : IO Bool := do
-  let (item, key) ← ManagedWarm.registeredSelection l render g work snapshot
-    "missing or ambiguous grouped registration" "changed grouped selection"
+private def extractCitationPolicyHex (citation : ByteArray) : Except String String := do
+  let json : Lean.Json ← PostgresSql.parseUtf8Json "invalid managed citation UTF-8" citation
+  let some first := (← json.getObjValAs? (Array Lean.Json) "managedEvaluation")[0]?
+    | throw "missing managedEvaluation policy"
+  first.getStr?
+
+private def classifyWithPolicy (g : Grant) (rule : Rule) (render : Render)
+    (policyHex : String) (page : Page) : Except String SelectedIntent := do
+  let base ← Early.classifyAt page.start g rule render page
+  let citation ← Lean.Json.parse (← PostgresSql.decodeUtf8 "invalid warm citation" base.evidence)
+  let parent := Lean.toJson (policyHex, g.call.key.request, g.call.key.generation)
+  return {base with evidence := (citation.setObjVal! "managedEvaluation" parent).compress.toUTF8}
+
+private def finishHistoricalGroup (l : GroupLink) (g : Grant) (page : Page)
+    (pending : Option (Range × ByteArray)) (item : SelectedIntent) (existing : Option Key)
+    (effRule : Rule) : IO Unit := do
   let d := l.destination
+  discard <| IO.ofExcept (PlacementSet.discover effRule d.config.limits item item)
+  let fleetClaimants := some (l.rule.placements.map (·.claimant))
+  let (_, key) ← Delivery.Repair.repairM {
+    stage := do
+      let before ← ManagedWarm.appendFrom l g item page
+      if let some key := existing then
+        unless firstRealization ≤ key.request && key.request ≤ lastRealization && key.generation == 0 do
+          throw (IO.userError "changed selection registration")
+      let status : Delivery.Repair.Status (Range × ByteArray) Unit :=
+        match pending with | some p => .pending p | none => .completed ()
+      return (before, status)
+    confirm := fun before (r, citation) => do
+      unless before = some r.before ∧ citation = item.evidence do
+        throw (IO.userError "changed selection or predecessor")
+      checkPending l.tx l.policy g r item.evidence
+      let key ← Early.confirm d.source d.config item
+      unless existing.all (· == key) do throw (IO.userError "changed managed child key")
+      finish l.tx l.policy g (some r.before) page item.evidence
+      return key
+    reuse := fun before _ => do
+      let some key := existing | throw (IO.userError "missing registered child")
+      unless before.isNone do throw (IO.userError "missing completed checkpoint")
+      return key
+    deliver := fun _ key _ => do
+      unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, page⟩).isSome do
+        throw (IO.userError "missing recovered report")
+      return (item, key)
+    complete := fun _ _ => pure ()
+  }
+  discard <| PostgresAdmission.Enrollment.retainRegistered d.writer d.config effRule item key
+  discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
+    l.route.history l.route.scope effRule item key fleetClaimants
+
+private def restoreGroupHistorical (l : GroupLink) (render : Render)
+    (mk : Array ResourceReservation.Limit → Render) (g : Grant) : IO Unit := do
+  let work ← IO.ofExcept g.work
+  let pending ← pendingSelection l.tx l.policy g
+  let page ← match pending with
+    | some (r, _) => pure r.page
+    | none => do
+      let sql ← IO.ofExcept (latestStatement l.policy g)
+      IO.ofExcept (ManagedWarm.lastPage work (← IO.ofExcept (parse (← l.tx sql true))))
+  let currentHex := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes l)
+  let e := l.evaluator
+  let d := l.destination
+  match (← ManagedWarm.inventory l work).toList with
+  | [(saved, key)] =>
+    let itemHex ← IO.ofExcept (GroupExpansion.extractPolicyHex saved)
+    if itemHex == currentHex then
+      restoreGroup l render g
+    else
+      let effRule ← GroupExpansion.verifyItemClassification (e.readTx · true) (d.writer · true)
+        (ScheduledObservation.groupPolicyBytes l) l.rule d.config.limits mk g page saved
+        (changedMsg := "changed grouped selection")
+      finishHistoricalGroup l g page pending saved (some key) effRule
+  | [] =>
+    match pending with
+    | some (_, citation) =>
+      let citHex ← IO.ofExcept (extractCitationPolicyHex citation)
+      if citHex == currentHex then
+        restoreGroup l render g
+      else
+        let entries ← GroupExpansion.historicalChain (e.readTx · true) (d.writer · true) currentHex
+        let some hist := entries.find? (·.oldPolicy == citHex)
+          | throw (IO.userError "realization report policy is neither current nor a verified predecessor of the group policy")
+        let item ← IO.ofExcept (classifyWithPolicy g hist.oldRule (mk hist.oldLimits) hist.oldPolicy page)
+        unless item.evidence == citation do
+          throw (IO.userError "changed grouped selection")
+        finishHistoricalGroup l g page pending item none hist.oldRule
+    | none => restoreGroup l render g
+  | _ => throw (IO.userError "ambiguous selection registration")
+
+/-- Repair an accepted ticket or completed checkpoint without an evaluator
+endpoint, resolving pre-expansion historical items when `mkRender` is supplied. -/
+public def recoverGroupWith (l : GroupLink) (render : Render) (scope : String)
+    (token : ByteArray) (placement : EvaluationEnrollment.Placement) (id : JournalAuthority.Id)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO Unit := do
+  let link ← verifiedGroup l
+  let trigger ← triggerAt link.evaluator scope token placement
+  let g ← originalGrant link trigger id placement.claimant
+  match mkRender with
+  | none => restoreGroup link render g
+  | some mk => restoreGroupHistorical link render mk g
+
+private def alreadyDelivered (l : GroupLink) (render : Render) (g : Grant) (work : Descriptor)
+    (snapshot : Snapshot)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO Bool := do
+  let page ← IO.ofExcept (ManagedWarm.lastPage work snapshot)
+  let [(saved, key)] := (← ManagedWarm.inventory l work).toList
+    | throw (IO.userError "missing or ambiguous grouped registration")
+  let d := l.destination
+  let (effRule, fleetClaimants) ← match mkRender with
+    | none =>
+      let expected ← IO.ofExcept (ManagedWarm.classify l render g page)
+      unless decide (expected = saved) do throw (IO.userError "changed grouped selection")
+      pure (l.rule, none)
+    | some mk =>
+      let eff ← GroupExpansion.verifyItemClassification (l.evaluator.readTx · true) (d.writer · true)
+        (ScheduledObservation.groupPolicyBytes l) l.rule d.config.limits mk g page saved
+        (changedMsg := "changed grouped selection")
+      pure (eff, some (l.rule.placements.map (·.claimant)))
   let answer ← d.writer s!"SELECT CASE WHEN EXISTS (SELECT FROM {ResourceReservedPostgres.table}.proposal_enrollment
       WHERE scope = {PostgresAdmission.Enrollment.caller l.target} AND {PostgresSql.parentKey key})
     THEN 'present' ELSE 'absent' END" true
   if answer == "absent" then return false
   unless answer == "present" do throw (IO.userError "unconfirmed grouped enrollment")
   discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
-    l.route.history l.route.scope l.rule item key
+    l.route.history l.route.scope effRule saved key fleetClaimants
   return true
 
 private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
-    (held : IO Unit) : IO Bool := do
+    (held : IO Unit)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO Bool := do
   let link ← verifiedGroup l
   let trigger ← triggerAt link.evaluator scope token placement
   if let some g ← Scheduled.observe link trigger route then
     let (pending, snapshot) ← selectionStatus link.tx link.policy g
     let work ← IO.ofExcept g.work
-    if pending then restoreGroup link render g; return true
+    let repair := match mkRender with
+      | none => restoreGroup link render g
+      | some mk => restoreGroupHistorical link render mk g
+    if pending then repair; return true
     if (← IO.ofExcept (ManagedWarm.resume link work snapshot)) != snapshot.position.next then
-      if ← alreadyDelivered link render g work snapshot then held else restoreGroup link render g
+      if ← alreadyDelivered link render g work snapshot mkRender then held else repair
       return true
   let some g ← admitAndObserve link trigger route held | return false
   ManagedWarm.deliverGroup link render g route
@@ -311,10 +428,12 @@ private def visitGroupUsing (l : GroupLink) (render : Render) (scope : String) (
 still requires current evaluator admission and a live protected journal. -/
 public def visitGroup (l : GroupLink) (render : Render) (scope : String) (token : ByteArray)
     (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
-    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) : IO Bool := do
+    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool)
+    (mkRender : Option (Array ResourceReservation.Limit → Render) := none) : IO Bool := do
   let e := l.evaluator
   visitGroupUsing l render scope token placement route
     (NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config #[Endpoint.bound route] decode quiescent 8)
+    mkRender
 
 end Reconcile
 

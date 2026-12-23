@@ -617,6 +617,37 @@ public def resolveRuleForItem (eRead dRead : String → IO String)
   | none =>
     throw (IO.userError "realization report policy is neither current nor a verified predecessor of the group policy")
 
+/-- Walk the destination's `group_migrations` chain backward from
+`currentPolicyHex` and keep only entries whose `oldPolicy` decodes as valid
+hex and exists in the evaluator's immutable `report_policy_history`. -/
+public def historicalChain (eRead dRead : String → IO String)
+    (currentPolicyHex : String) : IO (Array HistoricalPolicy) := do
+  let curLit := PostgresSql.sqlUtf8Text currentPolicyHex
+  let chainSql := s!"
+    WITH RECURSIVE edges AS (
+      SELECT entry->>'oldPolicy' AS old_pol, entry->>'newPolicy' AS new_pol, entry, m.id
+      FROM {table}.group_migrations m, jsonb_array_elements(m.lane_policies) AS entry
+    ), walk(old_pol, entry, depth, seen) AS (
+      SELECT e.old_pol, e.entry, 1, ARRAY[{curLit}, e.old_pol]
+      FROM (SELECT * FROM edges WHERE new_pol = {curLit} ORDER BY id DESC LIMIT 1) e
+      UNION ALL
+      SELECT e.old_pol, e.entry, w.depth + 1, w.seen || e.old_pol
+      FROM walk w
+      JOIN LATERAL (SELECT * FROM edges WHERE new_pol = w.old_pol ORDER BY id DESC LIMIT 1) e ON true
+      WHERE w.depth < 64 AND NOT (e.old_pol = ANY(w.seen))
+    )
+    SELECT COALESCE((SELECT json_agg(entry ORDER BY depth)::text FROM walk), '[]')"
+  let chainReply ← dRead chainSql
+  let entries : Array HistoricalPolicy ← IO.ofExcept (PostgresSql.parseJsonAs chainReply)
+  let mut verified : Array HistoricalPolicy := #[]
+  for hist in entries do
+    unless (Hydra.Sql.decodeBlob hist.oldPolicy).isSome do continue
+    let histOk ← eRead s!"SELECT COALESCE((SELECT 'ok' FROM {table}.report_policy_history
+      WHERE policy = decode('{hist.oldPolicy}', 'hex')), 'no')"
+    unless histOk == "ok" do continue
+    verified := verified.push hist
+  return verified
+
 /-- Verify that a committed report `page` classifies to `item` under either the
 current group policy or a verified historical predecessor recorded in
 `report_policy_history` and `group_migrations`. Returns the effective rule used
@@ -629,7 +660,8 @@ public def verifyItemClassification
     (mkRender : Array ResourceReservation.Limit → NamedEvaluationMaterialization.Render)
     (g : NamedEvaluationMaterialization.Checkpoint.Grant)
     (page : NamedEvaluationMaterialization.Checkpoint.Page)
-    (item : RealizationHandoff.SelectedIntent) :
+    (item : RealizationHandoff.SelectedIntent)
+    (changedMsg : String := "changed grouped report") :
     IO NamedEvaluationMaterialization.Rule := do
   let currentHex := Sql.encodeBlob currentPolicyBytes
   let (effRule, effLimits, effHex) ←
@@ -639,7 +671,7 @@ public def verifyItemClassification
   let parent := toJson (effHex, g.call.key.request, g.call.key.generation)
   let expected := {base with evidence := (citation.setObjVal! "managedEvaluation" parent).compress.toUTF8}
   unless decide (expected = item) do
-    throw (IO.userError "changed grouped report")
+    throw (IO.userError changedMsg)
   return effRule
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.GroupExpansion
