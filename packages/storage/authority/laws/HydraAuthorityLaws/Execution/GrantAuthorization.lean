@@ -298,18 +298,6 @@ public noncomputable def start (s : S) (call : Call) (assignment : Authorized.As
       call.request.descriptor.allocations ≠ [] ∧ ∀ event ∈ events, Independent call event
     then phase.start else (.unavailable, phase)
 
-/-- A physical start consumes the pending permission with every original
-allocation still counted and with the same dispatch and charge context. -/
-public theorem started_live (s : S) (call : Call) (assignment : Authorized.Assignment) (events : List Action) (phase : Phase)
-    (started : (start limit charge authorized eligible s call assignment events phase).1 = .started) :
-    phase = .pending ∧ call.request.descriptor.allocations ≠ [] ∧ (start limit charge authorized eligible s call assignment events phase).2 = .active ∧
-      Live s.reservation.context call assignment (events.foldl (step limit charge authorized eligible) (step limit charge authorized eligible s (.grant call))) := by
-  unfold start at started ⊢; split at started
-  · next h =>
-    have pending : phase = .pending := by cases phase <;> simp_all only [Phase.start, reduceCtorEq]
-    subst phase; rw [ite_eq_left h]; exact ⟨rfl, h.2.2.1, rfl, live_through_history limit charge authorized eligible s call assignment events h.1 h.2.1 h.2.2.2⟩
-  · contradiction
-
 open SchedulerProgress (Contact Follows Ready cycle)
 
 end StepLaws
@@ -626,43 +614,7 @@ public theorem replay_iff : submit slots s c = (.grant (.recorded r), s) ↔ loo
       rw [eqL, fresh] at stored; contradiction
     · simp [absent]
 
-private theorem new_entry {cmd : Command} (fresh : s.ledger.records (c.key, c.operation) = none)
-    (stored : (step slots s cmd).2.ledger.records (c.key, c.operation) = some ⟨c.request, r⟩) :
-    cmd = .grant c ∧ s.held.card < slots ∧ (step slots s cmd).1 = .grant (.grant (.recorded r)) := by
-  cases cmd with
-  | reserve | release | dispatch | lookup => simp [step, State.reserve, fresh] at stored
-  | resolve => simp only [step, State.resolve] at stored; split at stored <;> (try split at stored) <;> simp [fresh] at stored
-  | grant submitted =>
-    cases old : lookup s submitted with
-    | some => simp [step, submit, old, fresh] at stored
-    | none =>
-      by_cases room : s.held.card < slots; swap; · simp [step, submit, old, room, fresh] at stored
-      have missing := (State.lookupGrantReceipt_eq_none_iff ..).mp old
-      simp only [step, submit, old, ite_eq_left room, Prod.map, id_eq, State.grant, missing, State.remember, Semantics.WithReceipts.updateKey] at stored
-      split at stored; swap; · rw [fresh] at stored; contradiction
-      next same =>
-        obtain ⟨_, _⟩ := Prod.mk.inj same; obtain ⟨_, value⟩ := Semantics.WithReceipts.Record.mk.inj (Option.some.inj stored)
-        have equal : submitted = c := by cases submitted; cases c; simp_all
-        subst submitted; exact ⟨rfl, room, by simp [step, submit, old, room, State.grant, fresh, State.remember, value]⟩
-
 public abbrev Visit := Invocation Command Answer
-
-private theorem origin (order : List Visit) (stored : (run slots (order.map Invocation.call)).ledger.records (c.key, c.operation) = some ⟨c.request, r⟩) :
-    ∃ pre i post, order = pre ++ i :: post ∧ i.call = .grant c ∧
-      let prior := run slots (pre.map Invocation.call)
-      prior.ledger.records (c.key, c.operation) = none ∧ prior.held.card < slots ∧ (step slots prior i.call).1 = .grant (.grant (.recorded r)) := by
-  induction order using List.reverseRecOn with
-  | nil => contradiction
-  | append_singleton xs i ih =>
-    let s := run slots (xs.map Invocation.call)
-    have seen : (step slots s i.call).2.ledger.records (c.key, c.operation) = some ⟨c.request, r⟩ := by
-      simpa only [s, run, List.map_append, List.map_singleton, List.foldl_append, List.foldl_cons, List.foldl_nil] using stored
-    cases earlier : s.ledger.records (c.key, c.operation) with
-    | none => obtain ⟨id, room, receipt⟩ := new_entry (c := c) earlier seen; exact ⟨xs, i, [], rfl, id, earlier, room, receipt⟩
-    | some _ =>
-      have kept := State.records_survive_steps (advance (slots := slots) s i.call) earlier
-      obtain ⟨pre, j, post, split, props⟩ := ih (earlier.trans (kept.symm.trans seen))
-      exact ⟨pre, j, post ++ [i], by rw [split, List.append_assoc, List.cons_append], props⟩
 
 private theorem at_visit {pre post : List Visit} {i : Visit} (ok : Agrees (step slots) s (pre ++ i :: post)) :
     ∀ reply ∈ i.reply, (step slots ((pre.map Invocation.call).foldl (fun t cmd => (step slots t cmd).2) s) i.call).1 = reply.2 := by

@@ -33,15 +33,6 @@ public def outstanding (permitted : Request → Set (Id × Key)) (accepted : Set
     (results : Set (Evaluation.Result Id Key Provenance Name Job Diagnostic)) : Set Request :=
   accepted \ discharged permitted results
 
-/-- Combining evidence batches leaves outstanding exactly the requests neither
-batch discharges. Each result retains the correlation between its occurrence
-and its effective inputs. -/
-public theorem outstanding_union (permitted : Request → Set (Id × Key)) (accepted : Set Request)
-    (left right : Set (Evaluation.Result Id Key Provenance Name Job Diagnostic)) :
-    outstanding permitted accepted (left ∪ right) =
-      outstanding permitted accepted left ∩ outstanding permitted accepted right := by
-  ext request; simp only [outstanding, discharged, Set.mem_sdiff, Set.mem_ofPred_eq,
-    Set.mem_union, Set.mem_inter_iff, or_and_right, exists_or, not_or]; tauto
 /-- A result for the later revision meets both recheck cutoffs. Requiring the
 same cutoffs and each request's pinned revision leaves the earlier request
 outstanding. Here `false` names the first trigger and its revision, and `true`
@@ -238,22 +229,6 @@ public theorem resolve_committed (request : Request Principal Intent Time)
   rw [resolve, (request.propose_eq_some_iff policy attempt observed decision).2 ⟨admitted, proposal⟩, ← admitted.1]
   have recorded := state.resolve_committed attempt.key attempt.claimant attempt.assignment decision commit
   simp [Prod.map, recorded.1, recorded.2]
-/-- A correct assignment guard cannot compensate for misclassifying a cut as
-definitive failure. If the adapter offers an admitted failure instead of the
-unconfirmed observation, the current grant can commit a different read. -/
-public theorem misclassified_cut_changes_pending (request : Request Principal Intent Time)
-    (policy : Policy Principal Intent Claimant Provenance Time Reference Failure)
-    (attempt : Attempt Claimant Provenance Time) (reason : Failure) {OperationId Descriptor : Type*}
-    [DecidableEq Claimant] [DecidableEq Reference]
-    (state : Evidenced.State OperationId Claimant Descriptor Reference) (pending : state.read request.key = .pending)
-    (admitted : request.admits policy attempt (.failure reason))
-    (commit : (state.authority.resolve attempt.key attempt.claimant attempt.assignment
-      (Evidenced.Decision.failed : Evidenced.Decision Reference).status).1 = .committed) :
-    (request.resolve policy attempt .unconfirmed state).2.read request.key = .pending ∧
-      (request.resolve policy attempt (.failure reason) state).2.read request.key = .terminal .failed :=
-  ⟨by simpa [resolve_unconfirmed] using pending,
-   (request.resolve_committed policy attempt (.failure reason) .failed state admitted rfl commit).2⟩
-
 omit [Preorder Time] in
 /-- A principal can withdraw its own exact generation before any worker assignment. -/
 public def authorizesWithdrawal (request : Request Principal Intent Time) (key : Key) (principal : Principal) : Prop :=

@@ -149,7 +149,7 @@ public theorem observes_cons {State Label : Type*} (lts : LTS State (Option Labe
 /-- A connected trace exists exactly when the client can perform that history
 and the backend can perform its shared projection. Both retain their final
 states. The same shared payload, order, and multiplicity matter on both sides. -/
-public theorem observes_connect_iff (client : LTS Client (Option (Interface ⊕ Local)))
+private theorem observes_connect_iff (client : LTS Client (Option (Interface ⊕ Local)))
     (backend : LTS Backend (Option Interface)) (s t : Client × Backend) (events : List (Interface ⊕ Local)) :
     Observes (connect client backend) s events t ↔
       Observes client s.1 events t.1 ∧ Observes backend s.2 (events.filterMap Sum.getLeft?) t.2 := by
@@ -192,7 +192,7 @@ public theorem observations_connect_eq (client : LTS Client (Option (Interface �
 
 /-- Finite trace refinement is preserved by connection to a client that
 synchronizes on the interface and may perform additional visible actions. -/
-public theorem observations_connect_mono {Spec : Type*}
+private theorem observations_connect_mono {Spec : Type*}
     (client : LTS Client (Option (Interface ⊕ Local))) (state : Client)
     (backend : LTS Backend (Option Interface)) (before : Backend)
     (spec : LTS Spec (Option Interface)) (initial : Spec)
@@ -201,23 +201,6 @@ public theorem observations_connect_mono {Spec : Type*}
       observations (connect client spec) (state, initial) := by
   rw [observations_connect_eq, observations_connect_eq]
   exact Set.inter_subset_inter (fun _ h => h) (Set.preimage_mono refines)
-
-/-- A forward simulation on saturated steps suffices to refine the backend's
-finite visible language. The empty prefix is present from either state. -/
-public theorem observations_subset_of_simulation {Spec Label : Type*}
-    {backend : LTS Backend (Option Label)} {spec : LTS Spec (Option Label)}
-    {relates : Backend → Spec → Prop} {actual : Backend} {specified : Spec}
-    (simulation : LTS.IsSimulation backend.saturate spec.saturate relates)
-    (related : relates actual specified) :
-    observations backend actual ⊆ observations spec specified := by
-  rintro events ⟨finish, trace⟩
-  cases events with
-  | nil => exact ⟨specified, .refl _ _⟩
-  | cons head tail =>
-    have nonempty : (head :: tail).map some ≠ [] := by simp
-    have raw := (LTS.saturate_mTr_sMTr_not_nil_iff nonempty).mpr trace
-    obtain ⟨finish', observed, _⟩ := simulation.sim_trace related _ finish raw
-    exact ⟨finish', (LTS.saturate_mTr_sMTr_not_nil_iff nonempty).mp observed⟩
 
 /-- A further external projection may hide interface traffic after connection.
 The client and backend must synchronize on the full payload before that hiding. -/

@@ -89,7 +89,7 @@ variable {policy : Policy Occurrence Work} {journal : TwoStageLedger.Journal (Ke
 
 /-- Exact recovery at the effect from the underlying occurrence and receipt
 records. A receipt for another subscriber or output cannot stand in. -/
-public theorem reason_iff :
+private theorem reason_iff :
     key ∈ StandingPolicy.reasons (owing policy journal now) active work ↔
       key ∈ active ∧ ∃ c, (key,c) ∈ journal.occurred ∧ (key,c) ∉ journal.acknowledged ∧
         policy.opens (key,c) ≤ now ∧ now < policy.expires (key,c) ∧ ((key,c),work) ∈ policy.supports := by

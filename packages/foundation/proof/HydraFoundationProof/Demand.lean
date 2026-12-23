@@ -25,17 +25,6 @@ public theorem bind_eq_readerT {Fact A B : Type u}
   ext result
   simp only [mem_bind, Set.mem_iUnion₂, exists_prop]
 
-/-- Evaluating two demands against the same evidence with a fixed binary
-combiner agrees with sequential substitution that does not use the first
-answer to change the second demand. -/
-public theorem image2_eq_bind {C : Type*} (combine : A → B → C)
-    (left : Demand Fact A) (right : Demand Fact B) :
-    (fun facts => Set.image2 combine (left facts) (right facts)) =
-      bind left (fun first => bind right (fun second _ => {combine first second})) := by
-  funext facts
-  ext result
-  simp only [Set.mem_image2, mem_bind, Set.mem_singleton_iff, eq_comm]
-
 /-- Supplying no facts leaves the demand unchanged. -/
 public theorem residual_empty (demand : Demand Fact A) :
     residual demand ∅ = demand := by

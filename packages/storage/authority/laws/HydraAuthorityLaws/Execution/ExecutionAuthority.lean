@@ -358,39 +358,6 @@ public theorem settleJoined_commits
     settlement.2.1 = some .committed ∧ settlement.2.2.read request.key = .terminal decision := by
   simpa [settleJoined, held, quiet, same] using request.resolve_committed policy report observation decision history.val admitted proposal commits
 
-private theorem resolveSteps
-    {Owner Worker Work Resource : Type*}
-    (placement : ExecutionAuthority.Policy Context Owner Worker Work Resource)
-    (state : ExecutionAuthority.State Context)
-    (before : Evidenced.State OperationId Claimant Descriptor Reference)
-    (agree : state.authority = before.authority.authority)
-    (key : Key) (claimant : Claimant) (assignment : Authorized.Assignment)
-    (decision : Evidenced.Decision Reference) :
-    Relation.ReflTransGen (ExecutionAuthority.Step placement) state
-      { state with authority := (before.resolve key claimant assignment decision).2.authority.authority } := by
-  have unchanged : { state with authority := before.authority.authority } = state := by rw [← agree]
-  rw [Evidenced.State.resolve_forget]; unfold GrantRecovery.State.resolve
-  split <;> [rw [unchanged]; split <;> [exact (by simp only [Prod.map, ← agree]; exact .single (.resolve state (key, assignment) decision.status)); rw [unchanged]]]
-
-/-- The combined operation projects to a legal execution trace. Its
-decision transition projects the evidenced guard, including refusals. -/
-public theorem settleJoined_steps
-    {Owner Worker Work Resource : Type*}
-    (placement : ExecutionAuthority.Policy Context Owner Worker Work Resource) :
-    Relation.ReflTransGen (ExecutionAuthority.Step placement) execution settlement.1 := by
-  classical
-  unfold settleJoined; split
-  · rename_i ready
-    let retired := execution.advance retiring .settle
-    have agree : retired.authority = history.val.authority.authority := history.property
-    have stutter : Relation.ReflTransGen (ExecutionAuthority.Step placement) retired
-        { retired with authority := history.val.authority.authority } := by rw [← agree]
-    refine Relation.ReflTransGen.trans (.single (.worker execution retiring .settle ready.1 trivial)) ?_
-    dsimp only; split
-    · unfold Request.resolve; split <;> [exact stutter; exact resolveSteps placement retired history.val agree _ _ _ _]
-    · exact stutter
-  · exact .refl
-
 variable [DecidableEq OperationId] [DecidableEq Descriptor]
 
 /-- Retirement with no terminal proposal leaves the prior stamp available
