@@ -258,6 +258,6 @@ private def phases (pool : OpenPool) : List String → IO Unit
   | _ => throw (IO.userError "expected a reserved-grant fixture phase")
 
 public def main : List String → IO Unit
-  | "postgres" :: executable :: args => phases (ReservedPostgres.openStore ⟨executable⟩) args
+  | "postgres" :: executable :: args => phases (ReservedPostgres.openWith (Hydra.Sql.Postgres.transactionOn { cmd := executable })) args
   | "sqlite" :: executable :: database :: args => phases (ReservedSQLite.openStore ⟨executable⟩ ⟨database⟩) args
   | _ => throw (IO.userError "expected postgres EXECUTABLE or sqlite EXECUTABLE DATABASE")

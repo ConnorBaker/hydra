@@ -186,6 +186,12 @@ private def openAt (scope : Postgres.RecoverableNamespace) (execute : Transactio
   }
 
 /-- Configure one named pool with an immutable slot quota and reopen it with
+the same name and quota through the supplied PostgreSQL transaction port. -/
+public def openWith (execute : Transaction) (pool : String) (slots : UInt64) :
+    IO ReservedStore :=
+  openAt .reserved execute pool slots
+
+/-- Configure one named pool with an immutable slot quota and reopen it with
 the same name and quota. The pool's schema owns its generation identities,
 dispatch, and completion history independently of the ordinary ledger. Only
 the trusted calling protocol can attest that an exact attempt has settled.

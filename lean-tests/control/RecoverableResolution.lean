@@ -359,7 +359,7 @@ example {exe : System.FilePath} {a b c e s u v : World} {original reopened : Sto
     (opened : Postgres.openStore exe a = .ok original b)
     (again : Postgres.openStore exe c = .ok reopened e)
     (tokens :
-      let query := fun sql => Hydra.Sql.Postgres.commandTransaction { cmd := exe.toString } sql false
+      let query := fun sql => Hydra.Sql.Postgres.transactionOn { cmd := exe.toString } sql false
       answers .postgres initial k d other applied s u v
         (query (Postgres.basicResolution k d)) (query (Postgres.readStatement k))
         (fun o => query (Postgres.basicResolution k o))) :
@@ -440,7 +440,7 @@ example {exe : System.FilePath} {a b c e f g s t w u v : World} {original peer r
     (another : Postgres.openStore exe c = .ok peer e)
     (again : Postgres.openStore exe f = .ok reopened g)
     (tokens :
-      let query := fun sql => Hydra.Sql.Postgres.commandTransaction { cmd := exe.toString } sql false
+      let query := fun sql => Hydra.Sql.Postgres.transactionOn { cmd := exe.toString } sql false
       let resolve := fun o => query (Postgres.basicResolution k o)
       peerAnswers .postgres initial k d other applied proposal s t w u v
         (resolve d) resolve (query (Postgres.readStatement k)) resolve) :
@@ -553,7 +553,7 @@ def main (args : List String) : IO Unit := do
     race localStore (← sqlite)
     let remote ← postgres
     interrupted remote (← Postgres.openStore psql)
-      (fun statement => discard (Hydra.Sql.Postgres.commandTransaction { cmd := psql } statement false)) false
+      (fun statement => discard (Hydra.Sql.Postgres.transactionOn { cmd := psql } statement false)) false
     prepare remote
     compete remote (← postgres) (db ++ ".postgres-winner")
     runReplacement remote (← postgres)

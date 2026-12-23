@@ -102,19 +102,6 @@ public def readUntilOn (client : IO.Process.SpawnArgs) (deadline : Nat) (sql : S
     -- Lean's event loop reaps it without an unbounded wait on this request.
     child.kill
 
-/-- Run a bounded command using separate psql arguments for the transaction
-boundaries. Return its output only after the client acknowledges COMMIT. -/
-public def commandTransaction (client : IO.Process.SpawnArgs) : Transaction := fun command readOnly =>
-  let access := if readOnly then "READ ONLY" else "READ WRITE"
-  let args := client.args ++ batchArgs ++ #[
-    "--command", "SET client_min_messages = warning",
-    "--command", s!"BEGIN ISOLATION LEVEL READ COMMITTED {access}",
-    "--command", "SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on",
-    "--command", command,
-    "--command", "COMMIT"
-  ]
-  Sql.runConfigured { client with args } (rejectStderr := true)
-
 /-- Wrap a read-only SQL callback so accidental write calls fail before reaching `read`. -/
 public def readOnlyTx (message : String) (read : String → IO String) : Transaction :=
   fun sql readOnly => do

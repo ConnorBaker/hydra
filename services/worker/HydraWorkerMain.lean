@@ -646,7 +646,8 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
     serveWorker host port config.managedNix.isSome worker
       (Agent.Grpc.registerEvidenced base worker ledger.read nix accepts (some (RouteReader.toAuthority reader)))
   else
-    let (ledger, launches, reader?) ← openLedger ledgerConfig.toOptions config.managedNix.isSome ReservedPostgres.openStore
+    let (ledger, launches, reader?) ← openLedger ledgerConfig.toOptions config.managedNix.isSome
+      (fun exe pool slots => ReservedPostgres.openWith (Hydra.Sql.Postgres.transactionOn { cmd := exe.toString }) pool slots)
     let authority := reader?.map RouteReader.toAuthority
     let retain ← if config.retainObservations == some true then
         let some (_, .sqliteNamed sqlite database) := launches
