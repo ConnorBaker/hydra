@@ -102,7 +102,7 @@ public theorem joint_of_directed_outputs
 /-- A family of partial observations has a common extension exactly when
 every two reports agree where both supply an output. Extension alone places
 no acceptance requirements on the combined interpretation. -/
-public theorem Interpretation.exists_extension_iff_agree {Index : Type*}
+private theorem Interpretation.exists_extension_iff_agree {Index : Type*}
     (reports : Index → Interpretation Derivation Name Artifact) :
     (∃ combined, ∀ i, (reports i).Extends combined) ↔
       ∀ i j d, Set.EqOn ((reports i).output d) ((reports j).output d)
@@ -239,7 +239,7 @@ private theorem unique {e : Record} {left right : names → Artifact}
 
 /-- One newly accepted observation adds exactly its joint answer to
 the query. Other accepted observations can justify other answers. -/
-public theorem results_insert {e : Record} {answer : names → Artifact}
+private theorem results_insert {e : Record} {answer : names → Artifact}
     (ok : Accepts policy input root e) (supplies : Supplies root asDerivation chain e answer)
     (facts : Set Record) :
     admissibleResults (allowed policy input root) asDerivation root chain names (insert e facts) =

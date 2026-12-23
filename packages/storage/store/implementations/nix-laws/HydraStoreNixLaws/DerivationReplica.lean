@@ -19,7 +19,7 @@ open Hydra.WP Std.WP
 
 /-- Every address at the destination has the same registration metadata as
 in the origin observation, including dependencies other than the root. -/
-public theorem Receipt.metadata_eq {storeDir : System.FilePath} {job : Iets.Job} {name : String}
+private theorem Receipt.metadata_eq {storeDir : System.FilePath} {job : Iets.Job} {name : String}
     {selected : DerivationEvidence.Request storeDir job name} {origin : Origin selected}
     (receipt : Receipt origin) (address : String) :
     origin.table[address]? = receipt.destination.table[address]? :=
@@ -45,7 +45,7 @@ public theorem Receipt.confirms {storeDir : System.FilePath} {job : Iets.Job} {n
 
 /-- Omitting, adding or changing an entry in the receiving observation
 would contradict the receipt, including for paths already present. -/
-public theorem AdvertisedReceipt.metadata_eq {storeDir : System.FilePath} {job : Iets.Job}
+private theorem AdvertisedReceipt.metadata_eq {storeDir : System.FilePath} {job : Iets.Job}
     {name : String} {selected : DerivationEvidence.Request storeDir job name} {source target : Endpoint}
     (receipt : AdvertisedReceipt selected source target) (address : String) :
     receipt.advertised[address]? = receipt.destination.table[address]? :=

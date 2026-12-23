@@ -48,7 +48,7 @@ public def retainsExactClosure (observe : Destination → Observation → StoreO
     Availability.referenceClosure (observe destination observation).refersTo roots = closure ∧
       closure ⊆ (observe destination observation).available
 
-public theorem published_iff (interpretation : Realization.Interpretation Derivation Name Artifact)
+private theorem published_iff (interpretation : Realization.Interpretation Derivation Name Artifact)
     (observe : Destination → Observation → StoreObservation Artifact) (derivation : Derivation)
     (names : Set Name) (destination : Destination) (observation : Observation) :
     published interpretation observe derivation names destination observation ↔

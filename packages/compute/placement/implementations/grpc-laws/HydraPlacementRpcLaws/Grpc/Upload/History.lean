@@ -100,7 +100,7 @@ public theorem reconstruct_exact (ok : reconstruct token snapshot extent pages =
   simpa using collect_exact (selected := #[]) ok
 
 /-- Hide successful upload administration to obtain one caller observation. -/
-public theorem caller_trace (ok : reconstruct token snapshot extent pages = .ok plan) :
+private theorem caller_trace (ok : reconstruct token snapshot extent pages = .ok plan) :
     (Placement.caller snapshot).MTr .ready [.request snapshot, .response plan] (.accepted plan) :=
   Placement.response_trace (reconstruct_exact ok).2.2.2.2
 
@@ -363,7 +363,7 @@ public theorem readPlan_trace (ok : readPlan call token snapshot extent before =
 
 /-- At the advisory boundary the completed reads certify a validated
 response to this snapshot, independently of producer provenance. -/
-public theorem caller_trace (ok : readPlan call token snapshot extent before = .ok (.ok plan) after) :
+private theorem caller_trace (ok : readPlan call token snapshot extent before = .ok (.ok plan) after) :
     (Placement.caller snapshot).MTr .ready [.request snapshot, .response plan] (.accepted plan) :=
   Response.caller_trace (readPlan_trace ok).choose_spec.2
 

@@ -140,17 +140,6 @@ public def SimulatesInfinite (perform : Authority → Request → Reply × Autho
     SimulatesInfinite perform request advance w' w'.2.phase
 coinductive_fixpoint
 
-/-- Every network world is coinductively simulated by its projected caller phase. -/
-public theorem simulatesInfinite_phase (w : World perform request) :
-    SimulatesInfinite perform request advance w w.2.phase := by
-  refine SimulatesInfinite.coinduct perform request advance
-    (fun w p => p = w.2.phase) ?_ w w.2.phase rfl
-  rintro w p rfl
-  refine ⟨rfl, fun e w' step => ?_⟩
-  cases e with
-  | none => exact ⟨step_none step, rfl⟩
-  | some ev => exact ⟨step_some step, rfl⟩
-
 /-- Coinductive infinite-trace session adherence: along a stream of optional
 events and caller phases, hidden (`none`) steps preserve the phase and visible
 (`some ev`) steps advance `caller`. -/
@@ -468,11 +457,5 @@ public theorem delivered_iff {reply : Reply} :
   · intro ok old
     obtain ⟨final, trace, stored, done⟩ := service_trace ok old
     exact ⟨_, final, trace, done, stored⟩
-
-/-- A delivered service exchange yields a legal caller session trace. -/
-public theorem delivered_caller_trace {reply : Reply}
-    (delivered : Delivered answers request reply) :
-    (caller request (answers request)).MTr .ready [.call request, .response request reply] (.answered reply) :=
-  .stepL ⟨.request, rfl⟩ (.stepL ⟨.response reply (delivered_iff.mp delivered), rfl⟩ .refl)
 
 end Hydra.Protocol.AuthorityCall

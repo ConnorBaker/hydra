@@ -257,7 +257,7 @@ public def replay (initial : State) (log : List Command) : State :=
 
 /-- Extending a route journal has the same effect as a history of committed
 transactions, including any number of exact retries or refusals. -/
-public theorem replay_prefix (initial : State) {earlier log : List Command} (h : earlier <+: log) :
+private theorem replay_prefix (initial : State) {earlier log : List Command} (h : earlier <+: log) :
     Relation.ReflTransGen State.Step (replay initial earlier) (replay initial log) := by
   obtain ⟨tail, rfl⟩ := h; unfold replay; rw [List.foldl_append]; generalize List.foldl _ initial earlier = state
   induction tail generalizing state with

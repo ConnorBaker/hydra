@@ -55,7 +55,7 @@ tag := "native-unary-transport"
 Service transport
 :::
 
-:::definition "native-grpc-endpoints" (parent := "service-transport") (lean := "Hydra.Transport.Grpc.AddressResolver, Hydra.Transport.Grpc.Endpoint.callBefore, Hydra.Transport.Grpc.listenH2c, Hydra.Transport.Grpc.UnaryChannel, Hydra.Transport.Grpc.UnaryChannel.call")
+:::definition "native-grpc-endpoints" (parent := "service-transport") (lean := "Hydra.Transport.Grpc.AddressResolver, Hydra.Transport.Grpc.listenH2c, Hydra.Transport.Grpc.UnaryChannel")
 Clients that open their own connections use literal IPs or system DNS, preserving the host and bracketing IPv6 in HTTP authority. One monotonic deadline covers resolution, TCP attempts, HTTP/2 handshake and call. TCP failure permits another address. After connection the client runs at most one action, closes on exit and leaves ambiguous replay to callers.
 
 Trigger registry, evaluator journal reads and protected writes, scheduler and worker control share a fragmented unary receive loop whose step budget allows one per wire byte plus a completion check. `Endpoint.callBefore` sets an 8 MiB receive budget including handshake, HTTP/2 framing and control traffic; callers of `Endpoint.withConnectionBefore` choose whether to set a wire limit. Worker (`Hydra.Agent.Grpc.callOn`, `Hydra.Controller.WorkerDispatch.Client.onChannel`) and planner (`Hydra.Scheduler.Grpc.planOn`) callers can also reuse an h2c `UnaryChannel` one call at a time, supplying the HTTP authority and checking the whole response before selecting a payload.

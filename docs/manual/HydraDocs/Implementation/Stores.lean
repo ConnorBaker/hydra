@@ -112,7 +112,7 @@ The {ref "artifact-store-interface"}[store client] takes explicit store selector
 Nix store queries and transfer
 :::
 
-:::definition "nix-exact-publication-selection" (parent := "nix-store-backend") (uses := "reference-closure-certificate") (lean := "Hydra.Store.Nix.Client, Hydra.Store.PublicationEvidence.capture, Hydra.Store.DerivationReplica.SQLite.openRegistry, Hydra.Store.PublicationRefinement.exactView, Hydra.Store.PublicationRefinement.select, Hydra.Store.PublicationRefinement.checkDestination")
+:::definition "nix-exact-publication-selection" (parent := "nix-store-backend") (uses := "reference-closure-certificate") (lean := "Hydra.Store.Nix.Client, Hydra.Store.PublicationRefinement.exactView, Hydra.Store.PublicationRefinement.select")
 Store adapters query references/requisites (`Hydra.Store.Nix.Client`), stage derivations and copy outputs, capture verified closures, and check exact destination selections:
 
 * *Queries, staging, and capture.* `copyDerivationTo` and `copyTo` transfer derivations and outputs under Nix trust policy; `PublicationEvidence.capture` (and `captureWithVerifyOptions` for durable recovery with pinned `trustedPublicKey`) brackets `nix store verify --stdin` between two recursive `path-info` reads to rule out metadata drift.
@@ -154,7 +154,7 @@ Nix store refinement certifies root usability under coherent retention observati
 Retained publication
 :::
 
-:::definition "nix-retention-registry" (parent := "retained-publication-implementation") (uses := "nix-exact-publication-selection, shared-evidenced-realization-lease, managed-publication-retention, replay-unacknowledged-delivery, named-delivery-session, web-named-queue, named-report-checkpoint, sqlite-held-service") (lean := "Hydra.Store.Retention.openLocal, Hydra.Completion.SQLiteManagedRetention.openStore, Hydra.Controller.ManagedPublication.run, Hydra.Controller.NamedRetention.retain, Hydra.Store.NamedReceipt.receive, Hydra.Controller.NamedDelivery.deliver, Hydra.Controller.NamedDelivery.Issuance.run, Hydra.Controller.NamedDelivery.Publication.fromFile")
+:::definition "nix-retention-registry" (parent := "retained-publication-implementation") (uses := "nix-exact-publication-selection, shared-evidenced-realization-lease, managed-publication-retention, replay-unacknowledged-delivery, named-delivery-session, web-named-queue, named-report-checkpoint, sqlite-held-service") (lean := "Hydra.Store.Retention.openLocal, Hydra.Completion.SQLiteManagedRetention.openStore, Hydra.Controller.NamedDelivery.deliver")
 Local retention registries, managed retention authorities, and named delivery controllers coordinate indirect Nix GC roots from build handover through receiver confirmation and source retirement:
 
 * *Local registry and managed retention.* `Retention.openLocal` binds verified closures to immutable operations with indirect roots and tombstones; `SQLiteManagedRetention.openStore` and `ManagedPublication.run` gate retirement on pending completions and active consumer holds across an exclusive namespace.

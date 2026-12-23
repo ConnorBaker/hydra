@@ -90,7 +90,7 @@ public theorem apply_append (xs ys : List (Edit State)) (s : State) :
   | some => rfl
   | none => induction ys with | nil => rfl | cons _ _ ih => exact ih
 /-- Even when the writes commute, both orders must have the same domain. -/
-public theorem swap_iff (a b : Edit State) (s : State)
+private theorem swap_iff (a b : Edit State) (s : State)
     (writes : b.write (a.write s) = a.write (b.write s)) :
     apply [a, b] s = apply [b, a] s ↔
       (a.allowed s ∧ b.allowed (a.write s) ↔ b.allowed s ∧ a.allowed (b.write s)) := by

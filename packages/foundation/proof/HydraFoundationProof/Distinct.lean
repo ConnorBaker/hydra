@@ -9,7 +9,7 @@ import Std.Data.HashSet.Lemmas
 
 public section
 
-theorem Array.allDistinctByGo_eq_true_iff {α : Type u} {β : Type v}
+private theorem Array.allDistinctByGo_eq_true_iff {α : Type u} {β : Type v}
     [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
     (xs : Array α) (key : α → β) (i : Nat) (seen : Std.HashSet β) :
     Array.allDistinctByGo xs key i seen = true ↔
@@ -50,7 +50,7 @@ theorem Array.allDistinctByGo_eq_true_iff {α : Type u} {β : Type v}
     simp [List.drop_eq_nil_of_le hlen]
 
 /-- `Array.allDistinctBy` holds iff the mapped keys form a duplicate-free list. -/
-theorem Array.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
+private theorem Array.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
     [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
     (xs : Array α) (key : α → β) :
     xs.allDistinctBy key = true ↔ (xs.toList.map key).Nodup := by
@@ -65,7 +65,7 @@ theorem Array.allDistinct_eq_true_iff_nodup {α : Type u}
     xs.allDistinct = true ↔ xs.toList.Nodup := by
   simpa [Array.allDistinct] using Array.allDistinctBy_eq_true_iff_nodup xs id
 
-theorem List.allDistinctByGo_eq_true_iff {α : Type u} {β : Type v}
+private theorem List.allDistinctByGo_eq_true_iff {α : Type u} {β : Type v}
     [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
     (key : α → β) (xs : List α) (seen : Std.HashSet β) :
     List.allDistinctByGo key xs seen = true ↔
@@ -94,7 +94,7 @@ theorem List.allDistinctByGo_eq_true_iff {α : Type u} {β : Type v}
       exact hy
 
 /-- `List.allDistinctBy` holds iff the mapped keys form a duplicate-free list. -/
-theorem List.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
+private theorem List.allDistinctBy_eq_true_iff_nodup {α : Type u} {β : Type v}
     [BEq β] [LawfulBEq β] [Hashable β] [LawfulHashable β]
     (xs : List α) (key : α → β) :
     xs.allDistinctBy key = true ↔ (xs.map key).Nodup := by

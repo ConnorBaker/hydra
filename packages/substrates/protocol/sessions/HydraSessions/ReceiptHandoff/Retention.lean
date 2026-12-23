@@ -41,11 +41,6 @@ An observation must find the existing exact binding. -/
   exact if p ≠ .released ∧ (p = .active ∨ q.expected = none) ∧ Accepts q ⟨x,r,tag⟩
     then (some ⟨x,r,tag⟩, .active) else (none, p)
 
-/-- Observation cannot complete a preparation. -/
-public theorem observe_iff (x : S) (r : R) (tag : T) (p : Phase) :
-    attempt x r tag p ⟨x,some r⟩ = (some ⟨x,r,tag⟩, .active) ↔ p = .active := by
-  cases p <;> simp [attempt, Accepts]
-
 /-- A receive can repair with the original reference. -/
 public theorem repair (x : S) (r : R) (tag : T) :
     attempt x r tag .pending ⟨x,none⟩ = (some ⟨x,r,tag⟩, .active) ∧
@@ -162,36 +157,6 @@ public theorem distinguish (x : S) (r : R) (tag : T) (p q : Phase) :
       (attempt x r tag p ⟨x,none⟩).1 = (attempt x r tag q ⟨x,none⟩).1 ∧
       (attempt x r tag p ⟨x,some r⟩).1 = (attempt x r tag q ⟨x,some r⟩).1) ↔ p = q := by
   cases p <;> cases q <;> simp [history, attempt, Accepts]
-
-/-- One lost installation response can precede a checked repair after root
-loss or refusal after release. The common prefix includes the computed
-response, excluding cuts before installation. -/
-public theorem lost_reply (x : S) (r : R) (first next : T) :
-    let q : Request S R := ⟨x, none⟩
-    let net := session x r q T
-    let active := (Phase.active, some first)
-    let retry := fun p answer final =>
-      net.MTr (active, .uncertain) [none] ((p, some next), .uncertain) ∧
-      net.MTr ((p, some next), .uncertain)
-        [some (.call q), none, some (.response q answer)] ((final, some next), .answered answer)
-    (∃ supported, net.MTr ((.absent, some first), .ready) [some (.call q), none]
-        (active, .computed (some ⟨x,r,first⟩) supported) ∧
-      net.MTr (active, .computed (some ⟨x,r,first⟩) supported)
-        [some (.cut q)] (active, .uncertain)) ∧
-    retry .pending (some ⟨x,r,next⟩) .active ∧ retry .released none .released := by
-  intro q net active retry
-  have install : handle x r (.absent, some first) q =
-      (some ⟨x,r,first⟩, active) := by simp [handle, attempt, q, Accepts, active]
-  have fixed : handle x r (.pending, some next) q =
-      (some ⟨x,r,next⟩, .active, some next) := by simp [handle, q, (repair x r next).1]
-  have stopped : handle x r (.released, some next) q = (none, .released, some next) :=
-    frozen rfl
-  exact ⟨⟨⟨_, _, install⟩, .stepL (.send _) (.stepL (.apply install) .refl),
-      .stepL (.cutAfter _ _ _) .refl⟩,
-    ⟨.stepL (.disconnected Change.loss) .refl,
-      .stepL (.retry _) (.stepL (.apply fixed) (.stepL (.deliver _ _ _) .refl))⟩,
-    ⟨.stepL (.disconnected Change.release) .refl,
-      .stepL (.retry _) (.stepL (.apply stopped) (.stepL (.deliver _ _ _) .refl))⟩⟩
 
 /-- A previously possible acknowledgement still passes the unary caller's
 correlation rule after release. A tombstone prevents producing it again.

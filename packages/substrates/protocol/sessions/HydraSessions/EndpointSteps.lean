@@ -59,15 +59,6 @@ private def isPairEval {L : Mech.LocalSig} (σ : L.Store) : {γ : _} → L.Expr 
 
 variable [DecidableEq Pid]
 
-/-- A local step requires an internal action at one endpoint. -/
-public theorem no_local {r : Pid}
-    (external : ∀ p {a k}, Process.lts.Tr (s.net p) a k → a.isInternal = false)
-    (step : Cfg.Tr s (.local r) t) : False := by
-  cases step with
-  | assign net | condThen net | condElse net =>
-    cases net with
-    | «local» internal act _ => simp [external r act] at internal
-
 /-- A network of terminated endpoints has no successor. -/
 public theorem no_step {l : Cfg.TrLabel Pid SelLabel} (halt : ∀ r, s.net r = .nil)
     (step : Cfg.Tr s l t) : False := by

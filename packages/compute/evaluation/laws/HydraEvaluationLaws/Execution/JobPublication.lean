@@ -244,7 +244,7 @@ private theorem observeCall_ok {ε α : Type} {call : IO (Except (Failure ε) α
 
 /-- A successful publication performed the specified realization call
 and passed the checked selection's exact roots to the destination reader. -/
-public theorem publication_calls
+private theorem publication_calls
     (ok : observePublication realizer reader build store request destination s =
       .ok (.realized result (.ok capture)) t) :
     ∃ u, realizer.realize build request s = .ok (.ok result.view) u ∧
@@ -263,7 +263,7 @@ end
 omit [DecidableEq Artifact] in
 /-- The whole family's reachable artifacts are the union of each named
 root's closure, with aliases and shared dependencies counted once. -/
-public theorem family_closure {Index : Type} (edge : Artifact → Artifact → Prop)
+private theorem family_closure {Index : Type} (edge : Artifact → Artifact → Prop)
     (answer : Index → Artifact) :
     referenceClosure edge (Set.range answer) =
       ⋃ n, referenceClosure edge {answer n} := by
@@ -275,7 +275,7 @@ omit [DecidableEq Artifact] in
 /-- At a fixed receiving cut, compare declarations and address resolutions
 only on the reachable part of the recorded graph. Even a certificate with
 extra rows needs physical acceptance only for this reachable set. -/
-public theorem usable_at_cut_iff
+private theorem usable_at_cut_iff
     {recorded receiver : DestinationObservation Artifact Address} {roots : Set Artifact}
     (usable : AddressedClosure.usable recorded.references recorded.resolve recorded.accepted roots)
     (agree : ∀ x ∈ referenceClosure recorded.resolved.refersTo roots,

@@ -694,7 +694,7 @@ private theorem served_supplies (covered : source :: rows <+: start.protectedLog
 /-- A completed pull, including one across promotion or a change from
 open to sealed, returns the exact protected report. Only the marker's
 ordinal bound is claimed here. -/
-public theorem protected_page (covered : source :: rows <+: start.protectedLog)
+private theorem protected_page (covered : source :: rows <+: start.protectedLog)
     (stored : rows[r.ordinal]? = some report)
     {fs : List Fragment} {s : Session r} {page : Page ByteArray ByteArray ByteArray}
     (trace : Trace r fs s) (served : ∀ f ∈ fs, Served start r f) (done : s.finish = some page) :
