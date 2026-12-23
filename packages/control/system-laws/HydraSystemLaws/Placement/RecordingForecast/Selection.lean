@@ -95,10 +95,6 @@ public theorem project_missing {offer : Offer} {reason : String}
     rintro ⟨col, i⟩ _ u v past one prior; simp [missing_keep bad] at one; cases one; exact prior
   simp only [missing_keep bad] at final; cases final; exact ⟨empty, rfl⟩
 
-private def Source (cfg : Config) (row : PhaseTelemetry.Charges) : Prop :=
-  ∃ o ∈ cfg.offers, o.request = row.request ∧ o.alternative = row.alternative ∧
-    o.selection.worker = row.machine ∧ o.selection.kind = row.kind
-
 end Selection
 
 section Cpu

@@ -31,10 +31,6 @@ local notation "View" => Snapshot ByteArray ByteArray ByteArray ByteArray
 
 public def callback (authority : ByteArray) (registry : ByteRegistry) := Grpc.methodCallback authority registry .page
 
-public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
-    Hydra.Transport.Grpc.Routes.lookup (Inventory.listener authority registry) "/hydra.registry.v1.JobsetRunRegistry/Page" =
-      some (.clientStream (callback authority registry)) := Grpc.listener_lookup authority registry .page
-
 public def request (authority scope : ByteArray) (after : UInt64) (limit : Nat) := encodeCommand authority scope (Grpc.Command.page after limit)
 
 /-- The caller supplies the original limit. The listener decodes the capped limit. -/
@@ -48,7 +44,7 @@ variable {authority scope body : ByteArray} {registry : ByteRegistry}
 /-- The installed Page callback can return a successful body exactly when
 the effective width fits, the provider answers this cursor, and encoding
 that entire answer succeeds. The callback returns the provider's world. -/
-public theorem callback_ok_iff
+private theorem callback_ok_iff
     (admitted : Admitted authority scope after limit) :
     callback authority registry #[request authority scope after limit] u = .ok (body, .ok) v ↔
       registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) = false ∧
@@ -169,7 +165,7 @@ public def wrongAuthority : _root_.Grpc.Status := { code := .failedPrecondition,
 /-- An admitted request delivered to a listener with a different wire
 name fails before storage. The two names can include distinct retained
 attachment identities even for one logical name and one path. -/
-public theorem mismatched {listener : ByteArray} (admitted : Admitted authority scope after limit) (different : authority ≠ listener) :
+private theorem mismatched {listener : ByteArray} (admitted : Admitted authority scope after limit) (different : authority ≠ listener) :
     callback listener registry #[request authority scope after limit] u = .ok (ByteArray.empty, wrongAuthority) u := by
   obtain ⟨size, _, decoded⟩ := admitted
   simp only [callback, Grpc.methodCallback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size, ite_false, decoded, beq_eq_false_iff_ne.mpr different, Bool.and_false, Bool.false_eq_true]
@@ -202,15 +198,6 @@ public theorem Exchange.provider (exchange : Exchange authority scope after limi
   obtain ⟨_, sent, ⟨_, received⟩, codec⟩ := exchange.transferred; obtain ⟨found, port, encoded⟩ := invoked exchange.admitted sent
   obtain ⟨_, _, _, ⟨_, read⟩, decoded⟩ := Grpc.client_page got; cases (EST.Out.ok.inj (read.symm.trans received)).1
   rw [(decoded found).mp (codec found port encoded)]; exact port
-
-/-- The projected exchange holds exactly when the actual invocation returned
-the required page of this snapshot. -/
-public theorem Exchange.projected (exchange : Exchange authority scope after limit registry endpoint resolve u v s)
-    (got : (Grpc.client authority endpoint resolve).page scope after limit s = .ok rows t) (view : View) (old) :
-    let q := Command.page (Trigger := ByteArray) scope after limit
-    Hydra.Protocol.AuthorityCall.Projected (AcceptsNative view) q old [.request q, .response ⟨q, rows⟩] ↔
-      registry.page scope after (min limit Grpc.maxPageSize) u = .ok (observe view (.page scope after (min limit Grpc.maxPageSize))) v := by
-  rw [exchange.provider got]; simpa only [EST.Out.ok.injEq, and_true] using projected_page view scope after limit old rows
 
 /-- Protect the whole prefix through the next row. If the provider serves
 the page of an applied cut, a successful one-row continuation must return

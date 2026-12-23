@@ -36,36 +36,6 @@ open Hydra.Agent Hydra.RequestResolution Hydra.Controller.WorkerDispatch
 public def matchesOutput (work : LaunchDescriptor.Expected) (e : Control.Evidence) : Bool :=
   agrees work e
 
-/-- A scripted active result. Only the matching completion command can
-receive an abstention. A start would receive an unexpected reply. -/
-public def scripted : Client where
-  send _ cmd := pure <| .ok <| match cmd with
-    | .bind => .binding .bound
-    | .observe => .observation (some ⟨.active, some (.ok ⟨"drv", "out", "output"⟩)⟩)
-    | .complete ⟨"drv", "out", "output"⟩ => .completion .abstained
-    | _ => .observation none
-
-/-- Tie the named expectation to the selected work and logical store.
-Approval of the enclosing request, policy and placement is separate. -/
-public def Selected (build : BuildIngress.Build) (work : LaunchDescriptor.Expected) : Prop :=
-  build.derivationPath = work.derivationPath ∧ build.outputName = work.outputName ∧
-  build.expectedPath = work.outputPath ∧ some build.storeDir = work.storeDir
-
-/-- A missing expectation leaves the realized path open. A known path
-must agree even when derivation and output name already match. -/
-public def Fits (build : BuildIngress.Build) (e : Control.Evidence) : Prop :=
-  e.derivationPath = build.derivationPath ∧ e.outputName = build.outputName ∧
-    ∀ path, build.expectedPath = some path → path = e.outputPath
-
-/-- A policy of reuse for a previously approved local selection. Require
-provenance for this caller, accepted build and complete grant. A diagnostic
-cannot supply definitive failure under this policy. -/
-public def reuse (approved : BuildIngress.Identity → BuildIngress.Build → Control.DispatchHandle → Prop) :
-    Policy BuildIngress.Identity BuildIngress.Build UInt64 Control.DispatchHandle Nat Control.Evidence Unit :=
-  ⟨fun request attempt result =>
-    approved request.principal request.intent attempt.provenance ∧ Fits request.intent result,
-    fun _ _ _ => False⟩
-
 /-- Only a local success offers application evidence. -/
 public def report (snapshot : Control.Snapshot) : WorkerObservation Control.Evidence Unit :=
   match snapshot.localReply with
@@ -75,35 +45,8 @@ public def report (snapshot : Control.Snapshot) : WorkerObservation Control.Evid
 local notation "Accepted" => Request BuildIngress.Identity BuildIngress.Build Nat
 local notation "Issued" => Attempt UInt64 Control.DispatchHandle Nat
 
-/-- Pair the retained request and the attributed attempt with the exact
-descriptor the named consumer interpreted. Time bounds need a separate
-classifier. The worker cannot establish registration from this descriptor. -/
-public structure Linked (r : Accepted) (a : Issued) (h : Control.DispatchHandle)
-    (work : LaunchDescriptor.Expected) : Prop where
-  /-- This grant concerns the original request generation. -/
-  key : h.key = r.key
-  /-- The attempt uses this same handle throughout. -/
-  attribution : a.key = h.key ∧ a.claimant = h.dispatch.claimant ∧
-    a.assignment = h.dispatch.assignment ∧ a.provenance = h
-  /-- The original descriptor decodes to this expectation. -/
-  decoded : ∃ inner, LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor = .ok (inner, work)
-  /-- The caller's selection agrees, including presence of an expected path. -/
-  selection : Selected r.intent work
-  /-- This local reuse policy has neither an input nor a start cutoff. -/
-  reusable : r.inputNotBefore = none ∧ r.startNotBefore = none
-
 variable {r : Accepted} {a : Issued} {h : Control.DispatchHandle} {work : LaunchDescriptor.Expected}
   {approved : BuildIngress.Identity → BuildIngress.Build → Control.DispatchHandle → Prop}
-
-/-- A local diagnostic or a missing local response offers no decision.
-The neutral authority state is unchanged regardless of previous evidence. -/
-public theorem inconclusive {snapshot : Control.Snapshot}
-    (unknown : snapshot.localReply = none ∨ snapshot.localReply = some (.error ()))
-    (state : Hydra.Completion.Evidenced.State UInt64 UInt64 String Control.Evidence) :
-    r.resolve (reuse approved) a (report snapshot) state = (none, state) := by
-  have absent : report snapshot = .unconfirmed := by
-    rcases unknown with h | h <;> simp [report, h]
-  rw [absent, Request.resolve_unconfirmed]
 
 end Replay
 

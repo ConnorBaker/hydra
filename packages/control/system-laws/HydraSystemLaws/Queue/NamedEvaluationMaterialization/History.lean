@@ -339,7 +339,7 @@ public theorem History.recovered
 
 /-- No two receipts for the same parent origin in this history can
 disagree on the absolute citation ordinal, evidence or key. -/
-public theorem Recovered.unique (ok : Recovered limits rules grant work stream outcome xs pos state all saved)
+private theorem Recovered.unique (ok : Recovered limits rules grant work stream outcome xs pos state all saved)
     {i j : Item ByteArray} {k l : Key} (a : (i, k) ∈ all) (b : (j, l) ∈ all)
     (same : i.origin = j.origin) : i = j ∧ k = l := by
   have left := (ok.retained _ a).1; have right := (ok.retained _ b).1
@@ -599,24 +599,10 @@ private theorem contains_receipts {required observed : Array SQLite.Receipt} {u 
     exact of_decide_eq_true (Array.all_eq_true.mp all i hi)
   · exact (EIO.throw_ok_absurd ok).elim
 
-/-- Before a guarded allocation can proceed, the journal must read the
-position and the corresponding receipt frontier. A nonempty frontier
-requires one observation containing every retained key and citation. -/
-public theorem Opened.verified {observe : IO (Array SQLite.Receipt)} (opened : Opened sqlite ledger journal)
-    (done : journal.verify grant observe s = .ok () t) :
-    ∃ pos retained u v, journal.position grant s = .ok pos u ∧ Saved sqlite ledger journal.scope grant pos retained u v ∧
-      (retained = #[] ∨ ∃ observed w, observe v = .ok observed w ∧ ∀ receipt ∈ retained, receipt ∈ observed) := by
-  obtain ⟨maximum, scope, rfl⟩ := opened.handle
-  change (SQLite.verify grant observe).run ⟨sqlite, ledger, scope⟩ s = .ok () t at done
-  apply Triple.of_ReaderT_ok done; unfold SQLite.verify
-  set_option experimental.vcgen true in vcgen
-  · exact ⟨_, _, _, _, ‹_›, ‹_›, .inr ⟨_, _, ‹_›, contains_receipts ‹_›⟩⟩
-  · exact ⟨_, _, _, _, ‹_›, ‹_›, .inl (by simp_all)⟩
-
 /-- A successful concrete append requires one snapshot covering all saved
 and newly submitted receipts, unless both arrays are empty. Durability
 through commit requires continuation of that registry snapshot. -/
-public theorem Opened.coverage {evidence : SQLite.Coverage} (opened : Opened sqlite ledger journal)
+private theorem Opened.coverage {evidence : SQLite.Coverage} (opened : Opened sqlite ledger journal)
     (done : journal.append grant before page.reports page.terminal evidence s = .ok () t) :
     ∃ retained fresh v, Saved sqlite ledger journal.scope grant before retained s v ∧ evidence.fresh = .ok fresh ∧
       (retained ++ fresh = #[] ∨ ∃ observed w, evidence.observe v = .ok observed w ∧
@@ -647,7 +633,7 @@ variable {registrations : RegistrationSource}
 /-- A submitted page which returns successfully carries exactly the
 parent replies for its new demands. All saved and fresh receipts are
 covered by one parent inventory, unless both lists are empty. -/
-public theorem SubmittedAs.snapshot {evidence : SQLite.Coverage}
+private theorem SubmittedAs.snapshot {evidence : SQLite.Coverage}
     (submitted : SubmittedAs sqlite registrations journal registry limits rules grant work prior before page s t (.ok () u) evidence)
     (opened : Opened sqlite ledger journal) :
     ∃ parents retained v, ReportMaterialization.Runtime.Rounds registry (fun _ _ => pure ()) s parents t ∧
@@ -686,23 +672,6 @@ public inductive ReceiptReplay (sqlite ledger : System.FilePath) (scope : SQLite
       (built : evidence.fresh = .ok fresh) :
       ReceiptReplay sqlite ledger scope registrations registry limits rules grant work
         (xs ++ page.reports.toList) ⟨before.next + page.reports.size, page.terminal⟩ (retained ++ fresh)
-
-/-- Extend the replay at a returned active visit. The continuity premise
-only concerns the read reached by this submission. The new payload is
-derived from the loop, including when the page selects nothing. -/
-public theorem ReceiptReplay.extend {xs : Rows} {items : Array SQLite.Receipt}
-    (history : ReceiptReplay sqlite ledger journal.scope registrations registry limits rules grant work xs before items)
-    (opened : Opened sqlite ledger journal) (lookup : Lookup sqlite ledger journal.scope grant xs before.next page.reports s)
-    (done : Accepted sqlite registrations journal registry limits rules grant work before page s t)
-    (continuous : ∀ prior a b payload saved v, journal.prior grant page.reports s = .ok prior a →
-      SubmittedAs sqlite registrations journal registry limits rules grant work prior before page a b (.ok () t) payload →
-      Saved sqlite ledger journal.scope grant before saved b v → saved = items) :
-    ∃ fresh, ReceiptReplay sqlite ledger journal.scope registrations registry limits rules grant work
-      (xs ++ page.reports.toList) ⟨before.next + page.reports.size, page.terminal⟩ (items ++ fresh) := by
-  obtain ⟨prior, a, b, read, bounds, payload, submitted⟩ := done
-  obtain ⟨parents, previous, v, _, _, _, built, saved, _⟩ := submitted.snapshot opened
-  rw [continuous _ _ _ _ _ _ read submitted saved] at saved
-  exact ⟨_, .append history opened rfl lookup read bounds submitted saved built⟩
 
 /-- Forget the checkpoint receipts to recover the ordinary page replay. -/
 public theorem ReceiptReplay.replay {xs : Rows} {items : Array SQLite.Receipt}
@@ -790,21 +759,6 @@ private theorem of_projected {rows : List Row} {seen : List (List String)} {inte
     unfold submit at submitted; simp only [Except.toOption] at submitted; split at submitted
     · rename_i bytes built; cases submitted; exact ⟨before, after, row, split, fresh, job, path, rfl, result, selected, declared, rfl, rfl, built⟩
     · contradiction
-
-/-- Every confirmed registry answer keeps its position in the original
-registration order and names the first eligible report at that position.
-This conclusion needs no successful checkpoint append. -/
-public theorem Registered.origins (phase : Registered registry limits rules grant work prior rows s t) :
-    let seen := prior.toList.map (·.report.1.name)
-    let expected := (due limits rules grant work seen rows.toList).filterMap (submit grant)
-    ∃ pairs, Runtime.Rounds registry (fun _ _ => pure ()) s pairs t ∧ pairs.map Prod.fst = expected ∧
-      ∀ (index : Nat) (intent : SelectedIntent) (key : Key), pairs[index]? = some (intent, key) →
-        expected[index]? = some intent ∧ ReceiptOrigin limits rules grant work seen rows.toList intent := by
-  intro seen expected; obtain ⟨pairs, calls, _, order⟩ := phase.receipts
-  have exactOrder : pairs.map Prod.fst = expected := order
-  refine ⟨pairs, calls, exactOrder, fun index intent key found => ?_⟩
-  have atIndex : expected[index]? = some intent := by rw [← exactOrder, List.getElem?_map, found]; rfl
-  exact ⟨atIndex, of_projected (List.mem_of_getElem? atIndex)⟩
 
 /-- The actual page read supplies the row at the cited absolute ordinal.
 An authenticated prefix must cover this raw response under the original

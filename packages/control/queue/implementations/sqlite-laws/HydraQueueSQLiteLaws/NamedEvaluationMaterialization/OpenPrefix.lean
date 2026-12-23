@@ -71,60 +71,6 @@ public def Required (rules : Array Rule) (evidence : Nat → List String → Job
       intent = ⟨⟨batch.cursor.attempt, row.report.1, rule.output⟩, row.ordinal,
         evidence row.ordinal row.report.1 job rule.output⟩
 
-private def atRow (rules : Array Rule) (evidence : Nat → List String → Job → String → Evidence)
-    (attempt : Attempt) (row : ReportAt Answer) : List (Item Evidence) :=
-  match row.report.2 with
-  | .error _ => []
-  | .ok job => (selectedOutputs rules row.report.1 job).toList.map fun output =>
-      ⟨⟨attempt, row.report.1, output⟩, row.ordinal, evidence row.ordinal row.report.1 job output⟩
-
-/-- The page's registration list for this fixed selector. Only first rows
-contribute. Page acceptance separately checks compatibility of all duplicates. -/
-public noncomputable def pageIntents (rules : Array Rule) (evidence : Nat → List String → Job → String → Evidence)
-    (before : AcceptedPrefix Id InputKey Provenance Outcome)
-    (batch : ReportBatch Source Outcome Evidence) : List (Item Evidence) := by
-  classical
-  exact (List.finRange batch.page.reports.size).flatMap fun i =>
-    if First before batch.page.reports i then
-      atRow rules evidence batch.cursor.attempt batch.page.reports[i]
-    else []
-
-/-- The policy-generated list is exact. In particular no prior or later
-duplicate contributes another registration, even when several outputs match. -/
-private theorem mem_pageIntents_iff (rules : Array Rule) (evidence : Nat → List String → Job → String → Evidence)
-    (before : AcceptedPrefix Id InputKey Provenance Outcome) (batch : ReportBatch Source Outcome Evidence) (intent : Item Evidence) :
-    intent ∈ pageIntents rules evidence before batch ↔ Required rules evidence before batch intent := by
-  classical
-  simp only [pageIntents, List.mem_flatMap, List.mem_finRange, true_and]; constructor
-  · rintro ⟨i, found⟩; split at found
-    · rename_i first; unfold atRow at found; split at found
-      · contradiction
-      · rename_i job positive
-        obtain ⟨output, selected, equal⟩ := List.mem_map.mp found
-        obtain ⟨⟨rule, member, same, rfl⟩, path, present⟩ :=
-          (mem_selectedOutputs_iff rules batch.page.reports[i].report.1 job output).mp (by simpa using selected)
-        exact ⟨i, job, rule, path, first, positive, member, same, present, equal.symm⟩
-    · contradiction
-  · rintro ⟨i, job, rule, path, first, positive, member, same, present, rfl⟩
-    refine ⟨i, ?_⟩; rw [ite_eq_left first, atRow, positive]
-    exact List.mem_map.mpr ⟨rule.output, by simpa using (mem_selectedOutputs_iff ..).mpr ⟨⟨rule, member, same, rfl⟩, path, present⟩, rfl⟩
-
-/-- The consumer uses the configured list, independently of the frame's
-original intents or justification. Each selected output cites its exact row. -/
-public noncomputable def configure (rules : Array Rule) (evidence : Nat → List String → Job → String → Evidence)
-    (before : AcceptedPrefix Id InputKey Provenance Outcome)
-    (batch : ReportBatch Source Outcome Evidence) : ReportBatch Source Outcome Evidence :=
-  { batch with
-    intents := pageIntents rules evidence before batch
-    justifies := fun _ answer intent =>
-      ∃ job, answer = (intent.origin.name, .ok job) ∧
-        intent.origin.selection ∈ selectedOutputs rules intent.origin.name job ∧
-        intent.evidence = evidence intent.ordinal intent.origin.name job intent.origin.selection
-    attributed := by
-      intro intent found
-      obtain ⟨i, job, rule, path, _, positive, member, same, present, rfl⟩ := (mem_pageIntents_iff ..).mp found
-      exact ⟨rfl, i, rfl, job, Prod.ext rfl positive, (mem_selectedOutputs_iff ..).mpr ⟨⟨rule, member, same, rfl⟩, path, present⟩, rfl⟩ }
-
 end Refinement
 
 namespace OpenPrefix
@@ -196,7 +142,7 @@ private theorem advance {attempt : Attempt} {table next : Table} {row : ReportAt
 
 /-- The classifier has consumed just the rows before `k`. Its open state
 retains the input observation and remembers every name, including diagnostics. -/
-public theorem after_prefix (attempt : Attempt) (rows : Array (ReportAt Answer))
+private theorem after_prefix (attempt : Attempt) (rows : Array (ReportAt Answer))
     (tables : Nat → Table) (initial : (tables 0).phase = .open) (k : Nat) (bound : k ≤ rows.size)
     (steps : ∀ j : Fin rows.size, j.val < k → ∃ selected,
       selectRow observeJob attempt (tables j.val) rows[j] = .ok (tables (j.val + 1), selected)) (name : List String) :

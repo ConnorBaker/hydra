@@ -154,7 +154,7 @@ private theorem mapped {x : IO Json} {result : Option Json}
 
 /-- A serving observation uses the pinned claimant and obtains both
 documents before returning the instance checked against them. -/
-public theorem observed {claimant : UInt64} {view : View}
+private theorem observed {claimant : UInt64} {view : View}
     (created : provider config history scope target a = .ok p b)
     (read : p.observe claimant s = .ok view t)
     (live : view.serving = some i) :
@@ -216,14 +216,6 @@ section Launch
 
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Agent.NamedAuthority Hydra.Protocol.NamedAuthority
-
-/-- At this claim invocation, plain acquisition is ruled out and
-any fresh acquisition requires the retained worker instance. -/
-public def Enforces (direct : Agent.Recovery.DirectJournal) (h : DispatchHandle)
-    (retained : WorkerInstance) (s t : World) : Prop :=
-  direct.journal.claim h.key h.dispatch s ≠ .ok .acquired t ∧
-  ∀ presented, direct.claimAt presented h.key h.dispatch s = .ok .acquired t →
-    presented = retained
 
 end Launch
 
@@ -325,7 +317,7 @@ private theorem provider_ok {config : Config} {history scope : String} {target :
     BaseIO.toEIO_eq_ok.mpr ‹IO.mkRef none _ = _›, rfl⟩
 
 /-- A hot write must consume the cached version. -/
-public theorem refresh {claimant : UInt64} {version : String}
+private theorem refresh {claimant : UInt64} {version : String}
     (created : provider config history scope target a = .ok p b)
     (hot : HotCache a s version)
     (write : p.set claimant version true s = .ok () t) :

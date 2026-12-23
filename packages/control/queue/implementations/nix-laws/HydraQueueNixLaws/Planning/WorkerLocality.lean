@@ -41,7 +41,7 @@ set_option experimental.vcgen true
 /-- No absent response contributes even a zero to the placement score.
 Each reported amount came from an observer invocation for that precise
 capture, descriptor, claimant and scope under the same deadline. -/
-public theorem probe_observed {offers : Capture} {policy : Policy} (clock : IO Nat)
+private theorem probe_observed {offers : Capture} {policy : Policy} (clock : IO Nat)
     (observe : Observe) (deadline last : Nat) (batch : List (Target offers policy))
     (s t : World) {cut : Nat} {estimate : Locality.Estimate}
     (ok : probe clock observe deadline last batch s = .ok (some (cut, estimate)) t)
@@ -71,7 +71,7 @@ end
 /-- A change requires an in-window second solve and a strictly smaller
 reported sum across the complete plan. The original hard check and selected
 work order hold for every result, including late and malformed replies. -/
-public theorem finish_spec {snapshot : Snapshot} {incumbent : Snapshot.Plan}
+private theorem finish_spec {snapshot : Snapshot} {incumbent : Snapshot.Plan}
     (estimate : Locality.Estimate) (candidate : PhaseAdvice.Advice snapshot incumbent)
     (start before after deadline : Nat) (valid : snapshot.validate incumbent = .ok ()) :
     let result := (finish estimate candidate start before after deadline).result.1

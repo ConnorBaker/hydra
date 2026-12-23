@@ -250,7 +250,7 @@ private theorem refines : Step ≤ Cell.Step := by
 
 /-- A successful takeover enables the new holder and fences all earlier
 claimants, even if they resume before the new holder consumes its claim. -/
-public theorem takeover {before next : Cell Bool} (ok : take before = some next) :
+private theorem takeover {before next : Cell Bool} (ok : take before = some next) :
     (consume next next.epoch).isSome ∧
     ∀ later, Relation.ReflTransGen Step next later →
       ∀ g ≤ before.epoch, consume later g = none := by
@@ -264,7 +264,7 @@ public theorem takeover {before next : Cell Bool} (ok : take before = some next)
 
 /-- Consumption permanently prevents both takeover and another send
 permission, including during the interval before the first command. -/
-public theorem consumed {before next later : Cell Bool} {g : Nat}
+private theorem consumed {before next later : Cell Bool} {g : Nat}
     (ok : consume before g = some next) (steps : Relation.ReflTransGen Step next later) :
     take later = none ∧ ∀ generation, consume later generation = none := by
   induction steps with
@@ -420,7 +420,7 @@ namespace Consumed
 
 /-- The decision survives restart. No later claimant can consume the same
 command cell, including while the first sender has yet to issue its call. -/
-public theorem frozen (d : Consumed s) (edits : List Plan) {later : Cell Bool}
+private theorem frozen (d : Consumed s) (edits : List Plan) {later : Cell Bool}
     (history : Relation.ReflTransGen Claim.Step d.cell later) :
     s.binding.plan.Same (edits.foldl Plan.update d.observed.plan) ∧
       Claim.take later = none ∧ ∀ ticket seen cuts,
@@ -433,7 +433,7 @@ public theorem frozen (d : Consumed s) (edits : List Plan) {later : Cell Bool}
 
 /-- Each affected route is already pending and its own closed reply gate
 denies new authorizations. Applied replay covers the route's final cut. -/
-public theorem covers (d : Consumed s) (closed : Request → AuthorityHandoff.State Entry)
+private theorem covers (d : Consumed s) (closed : Request → AuthorityHandoff.State Entry)
     (journal : Request → Position → List Entry) (fenced : ∀ e ∈ s.evidence, (closed e.request).admission = .fenced)
     (old : ∀ e ∈ s.evidence, (closed e.request).authority.writer.epoch = e.request.expected.epoch)
     (cut : ∀ e ∈ s.evidence, (closed e.request).authority.protectedLog = journal e.request (d.cuts e.request.scope).gate.watermark)
@@ -560,7 +560,7 @@ private theorem smaller {a b : Nat} (le : a ≤ b) (log : List (Batch Entry)) :
 
 /-- Agreement through a common boundary implies agreement at every earlier
 cut, even if it falls in a gap or inside the next transaction. -/
-public theorem project_eq {source target : List (Batch Entry)} {common cut : Position}
+private theorem project_eq {source target : List (Batch Entry)} {common cut : Position}
     (same : through source common.offset = through target common.offset)
     (covered : common.Covers cut) (scope : String) :
     project source scope cut = project target scope cut := by
@@ -641,7 +641,7 @@ private theorem transferred {r : Replay d Entry} {closed : Request → Authority
 
 /-- All retained routes can promote at their own standby observations on
 the same candidate. The candidate's applied stream covers each observation. -/
-public theorem covers (r : Replay d Entry) {closed : Request → AuthorityHandoff.State Entry}
+private theorem covers (r : Replay d Entry) {closed : Request → AuthorityHandoff.State Entry}
     (old : r.Closed closed) :
     ∀ q ∈ d.observed.plan.routes, ∃ e ∈ s.evidence, e.request = q ∧
       (d.cuts q.scope).route = .pending q ∧

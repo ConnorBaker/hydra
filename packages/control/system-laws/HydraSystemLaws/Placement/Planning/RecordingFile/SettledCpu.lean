@@ -52,18 +52,6 @@ private theorem projected {cfg : Config} {rows : Array Recording} {now : Nat} {f
   · cases final; exact kept
   · obtain ⟨_, _, ret⟩ := bind_ok final; cases ret; exact kept
 
-private theorem suffix {hard input : Snapshot} {inc : Snapshot.Plan} {feed : Report}
-    {comparison : PhaseAdvice.Comparison} {acquired : Nat}
-    (prepared : PhaseAdvice.prepare hard inc (feed.report.forecast hard.id (some acquired)) =
-      .ok comparison)
-    (sent : comparison.projection = some input) :
-    input.resources = hard.resources ++ feed.report.resources := by
-  unfold PhaseAdvice.prepare at prepared
-  split at prepared <;> cases prepared
-  simp only [PhaseTelemetry.Report.forecast] at sent
-  split at sent <;> simp [PhaseAdvice.project, Option.bind_eq_some_iff] at sent
-  grind
-
 end Hydra.Scheduler.RecordingForecast
 
 namespace Hydra.Controller.Planning.RecordingFile
@@ -115,7 +103,7 @@ recording read sequence ends at the wall timestamp used for projection.
 The decision clock supplies acquisition separately, before the two checks
 around the planner. With meters, acquisition instead supplies both the
 grid origin and projection time. No success of the diagnostic is assumed or implied. -/
-public theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snapshot.Plan}
+private theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snapshot.Plan}
     {advice : PhaseAdvice.Advice offers.snapshot inc} {clock : IO Nat}
     {file : System.FilePath} {lineage : Option LedgerLineage} {pool : String}
     {planner : Snapshot → IO (Except String Snapshot.Plan)} {s t : World}
@@ -290,72 +278,13 @@ private theorem cell {load : HeldLoad.Config} {samples : Array HeldLoad.Sample} 
     u, text, v, start, eqp, eqs, pre, read, parsed, post, meter, worker,
     first.trans (congrArg _ same.symm), last.trans (congrArg _ same.symm), ordered, before, fresh, persist, a, z, rfl⟩
 
-private theorem held_at {feed : Report}
-    (grid : MeteredGrid raw paths policies pairs cut cfg)
-    (files : Reads (policies.toList.map (·.sample)) s pairs.toList t)
-    (ok : project cfg rows cut = .ok feed)
-    (mem : res ∈ feed.report.resources)
-    (name : res.name = PhaseTelemetry.name worker .cpuMilli slot)
-    (checked : identifiesCpu cfg worker slot) :
-    (∃ load, MeteredPlan raw load ∧ ∃ budget ∈ load.budgets,
-      budget.worker = worker ∧ budget.metric = .cpuMilli ∧ budget.limit = res.limit) ∧
-    ∃ elapsed delta, HeldInput policies pairs s t worker cut slot cfg.grid.slotUsec res elapsed delta := by
-  obtain ⟨series, present, i, hi, title, bound, known⟩ := RecordingForecast.projected ok res mem
-  have coords : series.worker = worker ∧ series.metric = .cpuMilli ∧ i = slot := by
-    obtain ⟨k, hk, rfl⟩ := Array.mem_iff_getElem.mp present
-    simp only [identifiesCpu, Array.all_eq_true, decide_eq_true_eq] at checked
-    simp only [Array.size_range, Array.getElem_range] at checked
-    exact checked k hk i hi (title.symm.trans name)
-  obtain ⟨machine, cpu, index⟩ := coords; subst worker slot
-  obtain ⟨load, samples, time, origin, bindings, observed, rfl, plan⟩ := grid.derived
-  simp only [HeldLoad.grid] at present; obtain ⟨budget, listed, rfl⟩ := Array.mem_map.mp present
-  exact ⟨⟨load, plan, budget, listed, rfl, cpu, bound.symm⟩, cell time origin bindings observed files cpu known⟩
-
-/-- Replaying this candidate at the acquisition cut identifies both
-charges at the same resource index of the actual comparison. The held
-charge uses the live pair. The proposal uses the selected past recording. -/
-public theorem RetainedRates.paired {mode : Coverage} {hard input : Snapshot} {inc : Snapshot.Plan}
-    {request alternative : String} {r : RetainedCpu}
-    (grid : MeteredGrid raw paths policies pairs cut cfg)
-    (files : Reads (policies.toList.map (·.sample)) s pairs.toList t)
-    (rates : RetainedRates cfg rows cut mode hard inc cut input)
-    (ok : retainedCpu? cfg rows cut mode hard inc cut request alternative = some r) :
-    r.projection = input ∧
-    (∃ job ∈ input.requests, job.id = request ∧ r.alternative ∈ job.alternatives ∧
-      r.alternative.id = alternative) ∧
-    ∃ scope used, ∃ rate : Nat → Nat,
-      r.recording.profile.scope = some scope ∧
-      r.recording.profile.cpuFor scope .elapsed r.offer.selection.execution r.offer.selection.kind
-        r.offer.selection.worker r.offer.selection.workKey = some used ∧
-      used * 1000 ≤ ∑ i ∈ Finset.range cfg.grid.slots, rate i * cfg.grid.slotUsec ∧
-      ∀ i < cfg.grid.slots, identifiesCpu cfg r.alternative.machine i →
-        ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
-          input.resources[j].name = PhaseTelemetry.name r.alternative.machine .cpuMilli i ∧
-          r.alternative.charges[j]? = some (rate i) ∧
-          (∃ load, MeteredPlan raw load ∧ ∃ budget ∈ load.budgets,
-            budget.worker = r.alternative.machine ∧ budget.metric = .cpuMilli ∧
-            budget.limit = input.resources[j].limit) ∧
-          ∃ elapsed delta, HeldInput policies pairs s t r.alternative.machine cut i
-            cfg.grid.slotUsec input.resources[j] elapsed delta := by
-  obtain ⟨same, _, job, listed, requestId, present, altId, scope, used, rate, source, cpu, cells, bound⟩ :=
-    rates request alternative r ok
-  obtain ⟨feed, _, _, generated, _, prepared, projection, _⟩ := retainedCpu_source ok
-  have layout := suffix prepared (projection.trans (congrArg some same))
-  refine ⟨same, ⟨job, listed, requestId, present, altId⟩, scope, used, rate, source, cpu, bound,
-    fun i hi checked => ?_⟩
-  obtain ⟨j, after, valid, name, value⟩ := cells i hi
-  have mem : input.resources[j] ∈ feed.report.resources := Array.mem_iff_getElem?.mpr ⟨j - hard.resources.size,
-    (Array.getElem?_append_right after).symm.trans
-      ((congrArg (fun rs : Array Snapshot.Resource => rs[j]?) layout.symm).trans (Array.getElem?_eq_getElem valid))⟩
-  exact ⟨j, after, valid, name, value, held_at grid files generated mem name checked⟩
-
 open Hydra.EvaluationCost (cpuTotal cpuTotal_union_add_inter)
 
 /-- Count the held interval once, at its actual duration. Given the
 physical increments represented by each measurement, the excess in the
 sum of the two measurements is exactly the CPU in their intersection.
 The integrated rates bound the sum including this excess. -/
-public theorem HeldInput.overlap {elapsed delta width used slots : Nat}
+private theorem HeldInput.overlap {elapsed delta width used slots : Nat}
     {Atom : Type} [DecidableEq Atom] (cost : Atom → Nat) (past live : Finset Atom)
     (held : HeldInput policies pairs s t worker cut slot width res elapsed delta)
     (rate : Nat → Nat) (bound : used * 1000 ≤ ∑ i ∈ Finset.range slots, rate i * width)
@@ -377,19 +306,6 @@ public def auditCpu (cfg : Config) (rows : Array Recording) (now : Nat) (mode : 
       (retainedCpu? cfg rows now mode hard inc acquired job.id alt.id).any fun r =>
         decide (r.projection = input ∧ r.alternative = alt) &&
           (Array.range cfg.grid.slots).all (identifiesCpu cfg alt.machine)
-
-/-- Neither empty input nor an unchecked losing offer counts as evidence. -/
-public theorem auditCpu_iff {now acquired : Nat} {mode : Coverage} {hard input : Snapshot}
-    {inc : Snapshot.Plan} :
-    auditCpu cfg rows now mode hard inc acquired input = true ↔
-      0 < input.requests.size ∧ ∀ job ∈ input.requests,
-        0 < job.alternatives.size ∧ ∀ alt ∈ job.alternatives, ∃ r,
-          retainedCpu? cfg rows now mode hard inc acquired job.id alt.id = some r ∧
-          (r.projection = input ∧ r.alternative = alt) ∧
-          ∀ i < cfg.grid.slots, identifiesCpu cfg alt.machine i = true := by
-  simp only [auditCpu, Bool.and_eq_true, decide_eq_true_eq, Array.all_eq_true,
-    Option.any_eq_true, Array.forall_mem_iff_forall_getElem]
-  simp only [Array.size_range, Array.getElem_range]
 
 private theorem selected_fits {input : Snapshot} {plan : Snapshot.Plan} {pick : Snapshot.Selection}
     (accepted : input.validate plan = .ok ()) (selected : pick ∈ plan.selected.toList)

@@ -220,7 +220,7 @@ public def Round.Submits (r : Round role pin) (rows : Array (Grant role pin))
 
 /-- A one-shot invocation can report a failed visit after successfully
 saving its cursor. The submission still precedes that comparison. -/
-public theorem Round.Won.submitted {r : Round role pin} {rows : Array (Grant role pin)}
+private theorem Round.Won.submitted {r : Round role pin} {rows : Array (Grant role pin)}
     {row : Grant role pin} (won : r.Won rows) (member : row ∈ rows) : r.Submits rows row := by
   obtain ⟨cursor, token, u, v, failed, x, y, seen, page, joined, check, saved⟩ := won
   have actual := run_joined r.source r.visit r.verify r.once seen page joined; rw [check] at actual; simp only [saved] at actual
@@ -261,7 +261,7 @@ public theorem Comparison.Serial.covered {c : Nat → Comparison} {last : Nat}
 
 /-- A single competitor can defeat arbitrarily many readers of the
 same revision. Counting the lost replies would invent progress. -/
-public theorem Comparison.overlap (n : Nat) :
+private theorem Comparison.overlap (n : Nat) :
     let c := fun _ : Nat => (⟨0, 1, false⟩ : Comparison)
     (∀ i ≤ n+1, (c i).Valid) ∧ ¬ Serial c (n+1) ∧ (c (n+1)).after = 1 :=
   ⟨fun _ _ => Nat.zero_lt_one, fun h => Nat.not_succ_le_zero 0 (h.2 0 (Nat.zero_lt_succ n)), rfl⟩
@@ -324,7 +324,7 @@ public def Round.Interrupted (r : Round role pin) (rows : Array (Grant role pin)
 
 /-- An interrupted comparison preserves the task evidence but supplies
 no winning reply. -/
-public theorem Round.Compared.submitted {r : Round role pin} {rows : Array (Grant role pin)}
+private theorem Round.Compared.submitted {r : Round role pin} {rows : Array (Grant role pin)}
     {before after : Option String} {row : Grant role pin}
     (compared : r.Compared rows before after) (member : row ∈ rows) :
     r.Submits rows row ∨ r.Interrupted rows row := by
@@ -348,7 +348,7 @@ public def evaluationHit (p : Sweep K) (x : Target e id) (j : Nat) : Prop :=
 revision. Open settlement, current dispatch, and a responding client are
 separate from holding a reservation. A typed failure still witnesses the
 Start attempt and its actual held-task return. -/
-public theorem evaluation
+private theorem evaluation
     (run : Maximal ts states labels)
     (fair : w.Fair (evaluationHit p x) ts states labels)
     (auth : p.Authentic x.grant)

@@ -67,12 +67,6 @@ local notation "Slot" => Key × Authorized.Assignment
 local notation "Placement" => ReservedGrant.Placement Slot String Unit
 local notation "Journal" => GrantRecovery.State UInt64 UInt64 Placement
 
-/-- The policy claim carries the named binding. The adapter must interpret
-its resource vector as the charge at the assigned slot. -/
-@[expose] public def placement (row : RecordedGrant) : GrantRecovery.Request UInt64 Placement :=
-  ⟨row.call.request.claimant, row.call.request.expected,
-    ⟨row.call.request.descriptor, [(row.call.key, row.assignment)], ()⟩⟩
-
 /-- Project the joint ledger onto exactly the fields the named client reads. -/
 @[expose] public def journal (s : Journal) : State :=
   ⟨s.authority, fun k => (s.records k).map fun r =>
@@ -285,29 +279,10 @@ public theorem Issued.dispatch (won : Issued row before after)
   exact ⟨fun _ _ lost => (v.task_result same receipt current release (v.failed same lost)).1 _ rfl,
     fun _ _ _ _ resp ok active check => (v.task_result same receipt current release (v.advanced same resp active)).2 _ _ rfl ok check⟩
 
-/-- One interval of worker and ledger availability. It covers the actual
-transport at the last verification, an active snapshot with no result yet,
-and an unchanged authority read. Immediate local results have a separate
-completion path. -/
-public def Ready.Available (v : Ready scan clients row sample) : Prop :=
-  ∃ result u t w, (v.tr.send v.id.scope (handle row) .start).toIO v.sendAt =
-      .ok (.ok (.start result)) u ∧ result ≠ .unavailable ∧
-    Sent v.client (handle row) .observe (.observation (some ⟨.active, none⟩)) u t ∧
-    v.ledger.store.authority.dispatch row.call.key t = .ok (some (handle row).dispatch) w
-
-/-- The client sends Start on the original handle. The task returns at
-the final dispatch read without proposing completion or asking to retire. -/
-public def Ready.Accepted (v : Ready scan clients row sample) : Prop :=
-  ∃ result u t w, Sent v.client (handle row) .start (.start result) v.startAt u ∧
-    result ≠ .unavailable ∧
-    Sent v.client (handle row) .observe (.observation (some ⟨.active, none⟩)) u t ∧
-    v.ledger.store.authority.dispatch row.call.key t = .ok (some (handle row).dispatch) w ∧
-    ∀ release, v.task release v.entryAt = .ok () w
-
 /-- A guard application in the protected ledger is sufficient even if
 its reply reaches neither worker nor controller. Later reads cannot
 reactivate this handle and replay cannot add a second decision. -/
-public theorem Issued.hidden (won : Issued row before after) (path : Path after sample)
+private theorem Issued.hidden (won : Issued row before after) (path : Path after sample)
     (current : sample.pendingDispatch row.call.key = some (handle row).dispatch)
     (outcome : Outcome) :
     let committed := sample.resolve row.call.key row.call.request.claimant row.assignment outcome
@@ -341,12 +316,6 @@ open Cslib Filter HeldService ResourceReservedSQLite
 
 variable {S L : Type} {ts : LTS S L} {states : ωSequence S} {labels : ωSequence L}
 
-/-- One winning realization revision with the exact row. Other consumers,
-failed comparisons and controller restarts do not advance this clock. -/
-public def Offered (scan : Scan K) (row : RecordedGrant) (clock : S → Nat)
-    (states : ωSequence S) (i : Nat) : Prop :=
-  clock (states (i+1)) = clock (states i) + 1 ∧ realizationHit scan row (clock (states i))
-
 /-- A return from the configured Start transport, including an error.
 The client sees that same response and state. Every transport failure
 stops the poll there, even after a hidden effect. -/
@@ -360,7 +329,7 @@ public def Ready.Attempt {sample : State} (v : Ready scan clients row sample)
 
 /-- A prepared task has a concrete Start result without assuming a
 successful acknowledgement, an active snapshot or any completion. -/
-public theorem Ready.attempt {sample : State} (v : Ready scan clients row sample)
+private theorem Ready.attempt {sample : State} (v : Ready scan clients row sample)
     (sent : v.Dispatched connect) : v.Attempt connect := by
   refine ⟨sent, ?_⟩
   obtain ⟨_, _, _, via, _, _, same, _, _, _, done⟩ := sent; rw [← via] at same done
@@ -384,22 +353,6 @@ open Hydra.WP Std.WP
 variable {client : Client} {grant : Grant} {accept : Evidence → IO Bool}
   {e : Evidence} {why : IO.Error} {s t : World}
 
-private abbrev Interrupted (action : ExceptT Error IO α) (e : Evidence) (why : IO.Error)
-    (s t : World) : Prop :=
-  action.run s = .ok (.error (.command (.complete e) (.unobserved why))) t
-
-/-- The actual advance reached the final policy check and sent Complete
-for the accepted evidence. This caller cut supplies no worker effect. -/
-public def Attempted (client : Client) (h : DispatchHandle) (accept : Evidence → IO Bool)
-    (snapshot : Snapshot) (e : Evidence) (why : IO.Error) (s sendAt t : World) : Prop :=
-  ∃ started b u v,
-    snapshot.localReply = some (.ok e) ∧ snapshot.replyFitsPhase = true ∧
-    Sent client h .bind (.binding .bound) s b ∧
-    CheckedBeforeObservation client h snapshot started b u ∧
-    Sent client h .observe (.observation (some snapshot)) u v ∧
-    accept e v = .ok true sendAt ∧
-    (client.send h (.complete e)).toIO sendAt = .ok (.error (.unobserved why)) t
-
 open Client.NamedControl (Listener Paired Permitted)
 open ExecutionAuthority (Worker CompletionResult)
 open Hydra.Controller.WorkerDispatch.Client.NamedControl (nonobserve)
@@ -408,10 +361,6 @@ open Hydra.Agent.Grpc (interpret completionReply)
 local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 local notation "Call" => String → String → ByteArray → IO _root_.Grpc.CallResult
-
-/-- Recheck the echoed evidence against this worker's own named output. -/
-public def classify (echo : Evidence) (output : Except IO.Error Store.Realization.Bundle) : IO (Option Outcome) :=
-  pure (if output.toOption.bind NativeResult.evidenceOf = some echo then some .succeeded else none)
 
 /-- The caller checks the route and loses a committed reply at the adapter boundary. -/
 public def hideCommit (verify : BaseIO (Except IO.Error Unit)) (call : Call)
@@ -466,12 +415,6 @@ public structure Visit {id : Identity} (ledger : Ledger id) (row : RecordedGrant
       .ok (last.pendingDispatch row.call.key) journalAt ∧
     ledger.journal.read row.call.key (handle row).dispatch journalAt = .ok recorded retireAt ∧
     (recorded = .claimed ∨ recorded = .retiredClaimed)
-
-/-- The outer consumer keeps an observed settlement or still-present
-phase. Release is a separate worker and authority effect. -/
-public def finish : Except Error Retirement → IO Unit
-  | .ok (.settlement (.settled _)) | .ok (.unconfirmed (some _)) => pure ()
-  | _ => throw (IO.userError "unconfirmed realization retirement")
 
 variable {id : Identity} {ledger : Ledger id} {transport : ScopedTransport}
   {row : RecordedGrant} {before issued cut last : LedgerState}

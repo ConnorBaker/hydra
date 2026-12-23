@@ -47,7 +47,7 @@ public theorem Result.supported {q : Query} (r : Result q) :
       exact ⟨k.symm, a.symm, d'.trans d.symm, n'.trans n.symm, work, expected, rfl, by rw [n]; exact u, p⟩
 /-- Even with a caller-supplied transport, a live result requires a
 snapshot past the held and pending phases. It can be historical. -/
-public theorem probe_observed {q : Query} {scope : String} {h : DispatchHandle} {r : Result q}
+private theorem probe_observed {q : Query} {scope : String} {h : DispatchHandle} {r : Result q}
     {transport : ScopedTransport} {s t : World} (got : probe q scope h transport s = .ok (some r) t) :
     r.handle = h ∧ ∃ snap,
       (transport.send scope h .observe).toIO s = .ok (.ok (.observation (some snap))) t ∧

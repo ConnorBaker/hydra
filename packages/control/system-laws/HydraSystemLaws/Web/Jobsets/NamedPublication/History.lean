@@ -50,27 +50,6 @@ open RealizationInventory (mapped)
 open Hydra.Web.Jobsets.NamedQueue (openResults)
 variable {s t : World} {index : Nat}
 
-private def endpoint (w : NamedRealizationConsumer.Route) : Transport.Grpc.Endpoint :=
-  ⟨w.host, w.port.toUInt16, w.timeoutMs.getD 5000⟩
-
-private theorem configured {workers : List NamedRealizationConsumer.Route}
-    {step : NamedRealizationConsumer.Route → Std.HashMap UInt64 Transport.Grpc.Endpoint →
-      IO (ForInStep (Std.HashMap UInt64 Transport.Grpc.Endpoint))}
-    {initial routes : Std.HashMap UInt64 Transport.Grpc.Endpoint}
-    {claimant : UInt64} {route : Transport.Grpc.Endpoint}
-    (ran : forIn workers initial step s = .ok routes t)
-    (inserted : ∀ w m i y j, step w m i = .ok y j → y = .yield (m.insert w.claimant (endpoint w)))
-    (found : routes[claimant]? = some route) :
-    initial[claimant]? = some route ∨ ∃ w ∈ workers, w.claimant = claimant ∧ endpoint w = route := by
-  induction workers generalizing initial s with
-  | nil => rw [List.forIn_nil] at ran; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ran; exact .inl found
-  | cons w rest ih =>
-    rw [List.forIn_cons] at ran; obtain ⟨_, _, next, tail⟩ := EIO.bind_ok ran
-    cases inserted _ _ _ _ _ next; rcases ih tail with first | ⟨x, mem, same⟩
-    · rw [Std.HashMap.getElem?_insert] at first; split at first
-      · exact .inr ⟨w, .head _, eq_of_beq ‹_›, Option.some.inj first⟩
-      · exact .inl first
-    · exact .inr ⟨x, .tail _ mem, same⟩
 private theorem mappedAt {α β : Type} {xs : Array α} {ys : Array β} {f : Nat → α → BaseIO β}
     (done : xs.mapIdxM f s = ⟨ys, t⟩) :
     ys.size = xs.size ∧ ∀ (index : Nat) y, ys[index]? = some y → ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
@@ -242,59 +221,9 @@ public theorem Witness.confirmed {cap : Capability} {sqlite db : System.FilePath
     r.supported.2.1, selection.trans job, drv, path.trans (congrArg some output.symm), read, same,
     cited, by rwa [← key], by rw [← key]; exact generation, time, answered, output, destination, hret⟩
 open NamedDelivery.Publication
-private theorem indexed_read {paths : AckPaths} {budget remaining : Nat}
-    {client : Nat → NamedDelivery.Call} {q : Query} {root : Store.PublicationEvidence.Artifact}
-    (ok : indexedReader paths budget client remaining q s = ⟨.observed root, t⟩) :
-    ∃ path e u v order reference deadline,
-      paths[(q.selection.project, q.selection.jobset, q.selection.invocation, q.selection.job, q.selection.output)]? = some path ∧
-      loadAck path u = .ok (some e) v ∧ ReadAck path e u v ∧ bindEntry q e = some (order, reference) ∧
-      NamedDelivery.Publication.observe order reference (indexedCall client deadline) v = .ok (.observed root) t := by
-  unfold indexedReader at ok; split at ok; · rw [BaseIO.pure_eq] at ok; cases ok
-  rw [BaseIO.bind_eq] at ok; obtain ⟨e, v, order, reference, found, bound, live⟩ := observed_iff.mp ok
-  unfold lookupAck at found
-  cases selected : paths[(q.selection.project, q.selection.jobset, q.selection.invocation, q.selection.job, q.selection.output)]? <;>
-    rw [selected] at found
-  · cases (EIO.pure_ok found).1
-  · exact ⟨_, _, _, _, _, _, _, rfl, found, loadAck_read found, bound, live⟩
 variable {cap : Capability} {sqlite db : System.FilePath} {cfg : NamedQueue.Config}
   {lineage : LedgerLineage} {scope : String} {row : SelectedIntent × Key}
   {paths : AckPaths} {client : Nat → NamedDelivery.Call}
-/-- A published historical row served with the indexed reader matches
-the protected occurrence even when another run won the same output. -/
-public theorem Witness.indexed (installed : cap.reader = indexedReader paths cap.deadlineMs client)
-    (seen : Witness gateway (bind cap sqlite db cfg lineage scope) run grant row build pub) :
-    ∃ (q : NamedResult.Query) (r : NamedResult.Result q), ∃ started c d raw citation evidence a b registered
-        path e u v order reference deadline t root,
-      gateway.results started q c = .ok (some r) d ∧
-      paths[(run.scope.1, run.scope.2, toString run.attempt.invocation,
-        build.selection.name, build.selection.output)]? = some path ∧
-      loadAck path u = .ok (some e) v ∧ ReadAck path e u v ∧
-      e.issued.request.selection = ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
-        toString run.attempt.invocation, build.selection.name, build.selection.output⟩ ∧
-      e.issued.request.receiver = cap.receiver ∧
-      handle e.winner = r.handle ∧ r.handle.key = row.2 ∧ r.handle.dispatch.assignment = q.assignment ∧
-      NamedDelivery.SQLite.Registration.read sqlite db cfg.ledger lineage.identity scope cfg.resourceLimits
-        run.scope.1 run.scope.2 run.triggerId run.attempt.invocation
-        build.selection.name build.selection.output a = .ok (citation, evidence, registered) b ∧
-      (registered == raw) = true ∧
-      bindEntry {
-        selection := ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
-          toString run.attempt.invocation, build.selection.name, build.selection.output⟩
-        attempt := run.attempt.number, citation, evidence, winner := r.handle, receiver := cap.receiver
-        workerPath := some r.evidence.outputPath, registration := some raw } e = some (order, reference) ∧
-      order.checkReport e.first = .ok reference ∧
-      NamedDelivery.Publication.observe order reference (indexedCall client deadline) v = .ok (.observed root) t ∧
-      root.path = r.evidence.outputPath ∧ build.outputPath = some root.path ∧
-      pub = ⟨cap.receiver, true, none⟩ := by
-  obtain ⟨q, r, started, c, d, raw, citation, evidence, a, b, registered, _, _, _, root,
-    result, key, assignment, _, _, output, checkpoint, same, cited, _, _, _, answered,
-    rootPath, publication, _⟩ := seen.confirmed
-  rw [installed] at answered
-  obtain ⟨path, e, u, v, order, reference, deadline, selected, read, locked, bound, live⟩ := indexed_read answered
-  obtain ⟨_, occurrence, receiver, _, _, winner, _, _, _, _, _, _, first⟩ := bindEntry_iff.mp bound
-  exact ⟨q, r, started, c, d, raw, citation, evidence, a, b, registered, path, e, u, v, order, reference, deadline,
-    _, root, result, selected, read, locked, occurrence.symm, receiver.symm, winner.symm, key, assignment,
-    checkpoint, same, bound, first, live, rootPath, output, publication⟩
 end History
 
 section Enrollment

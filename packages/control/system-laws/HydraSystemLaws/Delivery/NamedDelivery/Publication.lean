@@ -451,14 +451,14 @@ public theorem observed_iff :
   · rintro ⟨e, u, order, reference, found, bound, done⟩; rw [observation found bound, done]
 
 /-- An inconclusive receiving call cannot authorize publication. -/
-public theorem unavailable {u : World} {err : IO.Error}
+private theorem unavailable {u : World} {err : IO.Error}
     (found : lookup q s = .ok (some e) u) (bound : bindEntry q e = some (order, reference))
     (failed : observe order reference call u = .error err t) :
     reader lookup call q s = ⟨.unavailable, t⟩ := by
   rw [reader_apply, observation found bound, failed]
 
 /-- Preserve an explicit refusal from the receiving call. -/
-public theorem refused {u : World}
+private theorem refused {u : World}
     (found : lookup q s = .ok (some e) u) (bound : bindEntry q e = some (order, reference))
     (denied : observe order reference call u = .ok .refused t) :
     reader lookup call q s = ⟨.refused, t⟩ := by
@@ -597,7 +597,7 @@ open Hydra.Completion Hydra.Store Hydra.Store.PublicationRefinement Hydra.WP
 variable {target : Target} {event : Entry} {order : Order} {receipt : Receipt}
   {s t : World} {call : Call}
 
-public theorem bind_iff :
+private theorem bind_iff :
     target.bind event = some order ↔
       bindEntry target.query event = some (order, target.reference) ∧
       target.query.registration.isSome ∧ target.query.workerPath = some target.root.path ∧
@@ -637,7 +637,7 @@ public def CapturedAt (target : Target) (registry : Retention.Registry) (claim :
 /-- Recover the exact first confirmation together with the live, pinned
 observation. A partial push without either document or a failed challenge
 cannot produce this evidence. -/
-public theorem recovered {path : System.FilePath} {registry : Retention.Registry} {transfer : Transfer}
+private theorem recovered {path : System.FilePath} {registry : Retention.Registry} {transfer : Transfer}
     (ok : recover target path call s = .ok (some receipt) t)
     (opened : ∀ order, target.bind receipt.event = some order → ∃ a b, Receiver.openCallWith order registry transfer a = .ok call b) :
     ∃ u order, ReadAck path receipt.event s u ∧ target.bind receipt.event = some order ∧
@@ -815,48 +815,6 @@ public theorem retainScheduled_direct {registry : Registry} {key tag : String}
   obtain ⟨item, a, b, _, _, _, loaded, _, _, _, _, _, _, _, _, _, _, _, wp, dispatch⟩ := found
   exact ⟨_, wp, dispatch (authorized row member _ _ _ loaded)⟩
 
-private theorem provisioned {registry : Registry} {inputs : List FamilyInput} {rows : List FamilyRow} {acc : List FamilyRow}
-    (ok : List.mapM.loop (provision registry) inputs acc s = .ok rows t) :
-    ∃ tail, rows = acc.reverse ++ tail ∧
-    List.Forall₂ (fun input row => row.original? = some input.issued ∧
-      row.ack.toString = input.ack ∧ row.authorized = input.issued.order) inputs tail := by
-  induction inputs generalizing acc s with
-  | nil => rw [List.mapM.loop] at ok; obtain ⟨rfl, rfl⟩ := EIO.pure_ok ok; exact ⟨[], by simp, .nil⟩
-  | cons input inputs ih =>
-    rw [List.mapM.loop] at ok
-    obtain ⟨_, _, head, ok⟩ := EIO.bind_ok ok; obtain ⟨tail, eq, covered⟩ := ih ok
-    simp only [List.reverse_cons, List.append_assoc, List.singleton_append] at eq
-    refine ⟨_, eq, .cons ?_ covered⟩
-    apply Triple.of_ok head; unfold provision; set_option experimental.vcgen true in vcgen <;> (subst_vars; rfl)
-
-/-- Locked policy, opened local receiver, and provisioned row binding for `runFamily`. -/
-public abbrev FamilyLoaded (nix file : System.FilePath) (client : Nix.Client) (key : String)
-    (policy : FamilyPolicy) (a b : World) (registry : Registry) (release : ReleaseAuthority)
-    (u v : World) (rows : List FamilyRow) : Prop :=
-  readFamilyPolicy file a = .ok policy b ∧ policy.key = key ∧
-  openLocal nix client policy.directory policy.receiver "/nix/store" u = .ok (registry, release) v ∧
-  List.Forall₂ (fun input row => row.original? = some input.issued ∧
-    row.ack.toString = input.ack ∧ row.authorized = input.issued.order) (policy.first :: policy.remaining) rows
-
-/-- A positive local command used the locked policy at the challenged key.
-Each checked row has its independently provisioned original event, order
-and ACK path. The output encodes the retained receipt from this invocation. -/
-private theorem runFamily_read {nix file : System.FilePath} {client : Nix.Client} {key : String} {report : Json}
-    (ok : runFamily nix client file key s = .ok report t) :
-    ∃ policy a b registry release u v rows tag x y pin source,
-      FamilyLoaded nix file client key policy a b registry release u v rows ∧
-      retainScheduled registry key policy.selection rows tag x = .ok (some (pin, source)) y ∧
-      familyReport pin source = .ok report ∧ ∃ cut, VerifiedRead registry tag pin cut := by
-  rw [runFamily] at ok; obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok; obtain ⟨policy, _, locked, ok⟩ := EIO.bind_ok ok
-  split at ok; swap; · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact absurd bad EIO.throw_ok_absurd
-  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok; split at ok; swap; · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact absurd bad EIO.throw_ok_absurd
-  obtain ⟨_, _, _, ok⟩ := EIO.bind_ok ok; split at ok; swap; · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok ok; exact absurd bad EIO.throw_ok_absurd
-  obtain ⟨⟨registry, release⟩, _, opened, ok⟩ := EIO.bind_ok ok; obtain ⟨rows, _, built, ok⟩ := EIO.bind_ok ok
-  obtain ⟨_, rfl, related⟩ := provisioned (acc := []) (by simpa [List.mapM] using built); apply Triple.of_ok ok; set_option experimental.vcgen true in vcgen; subst_vars
-  have hret := ‹retainScheduled registry _ policy.selection rows _ _ = EST.Out.ok (some _) _›
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, read⟩ := retainScheduled_read hret
-  exact ⟨policy, _, _, _, _, _, _, _, _, _, _, _, _, ⟨locked, rfl, opened, related⟩, hret, ‹familyReport _ _ = Except.ok _›, read⟩
-
 open PublicationEvidence JobPublication
 open Hydra.Realization (Interpretation)
 
@@ -873,78 +831,5 @@ public theorem ScheduledMember.worker (seen : ScheduledMember row item) :
     Issue.attributed assembled
   have eq := Except.ok.inj (checked.symm.trans checked')
   exact ⟨sel.symm, drv, out, held, decoded, (eq ▸ rootEq).trans root.symm, by rw [root, eq, path]⟩
-
-private theorem existing_report {pin : Retained} {source : FamilySource} {report : Json}
-    (result : familyReport pin source = .ok report) (seen : report.getObjVal? "source" = .ok (.str "existing")) :
-    source = .existing ∧ ∃ receipt, report.getObjVal? "receipt" = .ok receipt ∧ encode pin = .ok receipt := by
-  unfold familyReport at result; cases h : encode pin <;> rw [h] at result
-  · cases result
-  rename_i receipt; cases result; cases source
-  · simp only [Json.mkObj, Json.getObjVal?, Std.TreeMap.Raw.get?_eq_getElem?] at seen
-    rw [Std.TreeMap.Raw.getElem?_ofList_of_mem (k := "source") (v := toJson "members") (by simp) (by simp) (by simp)] at seen
-    exact absurd (Json.str.inj (Except.ok.inj seen)) (by decide)
-  · refine ⟨rfl, receipt, ?_, rfl⟩
-    simp only [Json.mkObj, Json.getObjVal?, Std.TreeMap.Raw.get?_eq_getElem?]
-    rw [Std.TreeMap.Raw.getElem?_ofList_of_mem (k := "receipt") (v := receipt) (by simp) (by simp) (by simp)]; rfl
-
-/-- Admit the original worker event for one selected output only. The
-registration authority supplies the protected worker read. The producer
-must justify the artifact decoded from that read at this dispatch. -/
-public def AdmittedWinner (catalog : Set (Interpretation String String Artifact)) (q : Publication.Query) (e : Publication.Entry) : Prop :=
-  Publication.Subscriber.Issued q e ∧
-  (Publication.Subscriber.DispatchRead q e.winner.path →
-    ∀ live, decode e.winner.retained e.issued.request.source = .ok live →
-      ∃ i ∈ catalog, i.output e.winner.derivation e.winner.output = some live.root)
-
-private theorem admitted_rows {family : FamilySelection} {rows : List FamilyRow}
-    {checked : List (Publication.Entry × FamilyMember)} {catalog : Set (Interpretation String String Artifact)}
-    (related : List.Forall₂ ScheduledMember rows checked) (same : ∀ r ∈ rows, family.matchesRow r = true)
-    (admit : List.Forall₂ (fun r item => AdmittedWinner catalog r.query item.1) rows checked) :
-    List.Forall₂ (fun n a => ∃ i ∈ catalog, i.output family.derivation n = some a)
-      (rows.map (·.query.selection.output)) (checked.map (·.2.root)) := by
-  rw [List.forall₂_map_left_iff, List.forall₂_map_right_iff]; refine List.forall₂_iff_zip.mpr ⟨related.length_eq, fun {r item} pair => ?_⟩
-  have seen := List.forall₂_zip related pair; obtain ⟨_, drv, name, live, decoded, root, path⟩ := seen.worker
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, dispatch⟩ := seen
-  obtain ⟨issued, admitted⟩ := List.forall₂_zip admit pair
-  have actual := dispatch issued; rw [path] at actual; obtain ⟨i, ok, value⟩ := admitted actual live decoded
-  have member : r ∈ rows := by rw [← List.map_fst_zip related.length_eq.le]; exact List.mem_map.mpr ⟨_, pair, rfl⟩
-  have matched := same r member; simp only [FamilySelection.matchesRow, Bool.and_eq_true] at matched
-  rw [drv, eq_of_beq matched.1.1.2, name, root] at value; exact ⟨i, ok, value⟩
-
-/-- Recover the ordered answer from the actual worker response and the
-locked request. No answer, output permutation or coverage witness is an
-input. Interpret only this verification and final recursive query. -/
-public theorem runFamily_existing {nix file : System.FilePath} {client : Nix.Client} {key : String} {report : Json}
-    (ok : runFamily nix client file key s = .ok report t) (source : report.getObjVal? "source" = .ok (.str "existing"))
-    {Fact : Type*} (allowed : Demand Fact (Interpretation String String Artifact)) (facts : Set Fact) :
-    ∃ policy a b registry release u v rows tag pin receipt checked cut,
-      FamilyLoaded nix file client key policy a b registry release u v rows ∧
-      let family := policy.selection; let names := family.first.output :: family.remaining
-      rows.map (·.query.selection.output) = names ∧ names.Nodup ∧ (∀ r ∈ rows, family.matchesRow r = true) ∧
-      List.Forall₂ ScheduledMember rows checked ∧ report.getObjVal? "receipt" = .ok receipt ∧ encode pin = .ok receipt ∧ pin.handle.key = key ∧
-      FamilyCheck registry key (checked.map Prod.snd).toArray tag (some (toJson (checked.map Prod.fst)).compress) pin .existing ∧
-      VerifiedRead registry tag pin cut ∧
-      (List.Forall₂ (fun r item => AdmittedWinner (allowed facts) r.query item.1) rows checked →
-        (family.remaining ≠ [] → DirectedOn
-          (fun i j => Interpretation.selectedGraph family.derivation {n | n ∈ names} i ⊆
-            Interpretation.selectedGraph family.derivation {n | n ∈ names} j) (allowed facts)) →
-        ∃ answer : {n // n ∈ names} → Artifact,
-          pin.observation.roots.toList = names.attach.map answer ∧
-          (∃ i ∈ allowed facts, ∀ n, i.output family.derivation n.val = some (answer n)) ∧
-          ∀ view, Interprets registry tag pin cut view → answer ∈ directResults allowed (fun _ => none) family.derivation [] {n | n ∈ names} view facts) := by
-  obtain ⟨p, a, b, registry, release, u, v, rows, tag, _, _, pin, origin, loaded, actual, result, _⟩ := runFamily_read ok
-  obtain ⟨rfl, receipt, field, encoded⟩ := existing_report result source
-  obtain ⟨_, _, order, unique, same, checked, _, related, retained, roots, check, cut, verified⟩ := retainScheduled_read actual
-  have identity := (retainFamily_read retained).2.2.1
-  refine ⟨p, a, b, registry, release, u, v, rows, tag, pin, receipt, checked, cut,
-    loaded, order, unique, same, related, field, encoded, identity, check, verified, fun admitted directed => ?_⟩
-  have observed := admitted_rows related same admitted; rw [order] at observed
-  obtain ⟨i, permitted, answer, supplies, aligned⟩ := Hydra.Realization.joint_of_directed_outputs _ _ _ _ (List.cons_ne_nil _ _) observed directed
-  have ordered : pin.observation.roots.toList = (p.selection.first.output :: p.selection.remaining).attach.map answer := by
-    rw [roots, Array.toList_map, List.toList_toArray, List.map_map]; exact aligned
-  refine ⟨answer, ordered, ⟨i, permitted, supplies⟩, fun view meaning => ?_⟩
-  have usable := pin.observation.usable (verified.coherent meaning)
-  have range : {a | a ∈ pin.observation.roots} = Set.range answer := by ext a; change a ∈ pin.observation.roots ↔ _; rw [Array.mem_def, ordered]; simp only [List.mem_map, List.mem_attach, true_and, Set.mem_range]
-  rw [range] at usable; exact ⟨⟨i, permitted, _, Hydra.Realization.Interpretation.resolveChain_nil .., supplies⟩, usable⟩
 
 end Hydra.Store.NamedReceipt.Receiver

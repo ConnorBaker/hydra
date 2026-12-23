@@ -242,7 +242,7 @@ private theorem opened_config {tools : Tools} {cfg : Config} {d : Destination} {
 All rows use its roots in order. Faithful registrations and acceptance of the
 verified paths at the final observation give joint usability. A separately
 checked delivery of this receipt gives transfer from its coherent origin. -/
-public theorem Destination.selected_capture {tools : Tools} {cfg : Config} {d : Destination}
+private theorem Destination.selected_capture {tools : Tools} {cfg : Config} {d : Destination}
     {pool : EvidencedPool} {requests : Array Request} {selections : Array Selection}
     {a b s t : World} {builds : Array Build}
     (opened : openDestination tools cfg a = .ok d b) (run : d.readSelected pool selections requests s = .ok builds t)

@@ -65,7 +65,7 @@ named evaluation reader. The quote must finish by the first clock read. -/
 /-- For the installed named reader an evaluation input field fixes both
 the source of the price and its measurement interval. The enclosing
 manifest row independently binds the operation and claimant. -/
-public theorem Price.named {origin ready descriptor row kind bytes fields value}
+private theorem Price.named {origin ready descriptor row kind bytes fields value}
     (price : Price (some RemoteEvaluationWork.NamedCapacity.inputCost) origin ready descriptor row kind bytes)
     (object : row.getObj? = .ok fields) (typed : fields.get? "evaluationInput" = some value) :
     kind = .evaluation ∧ fields.get? "transferBytes" = none ∧

@@ -253,25 +253,13 @@ private theorem covered_frontier {store : Store} {manifest : Manifest} {obs : Ob
         · obtain ⟨_, ⟨⟩⟩ := Hydra.WP.ReaderT.exceptT_throw_bind_error action
 
 /-- Repeated entries are counted once per occurrence. -/
-public theorem FrontierCalls.length {store : Store} {manifest : Manifest} {obs : Observation}
+private theorem FrontierCalls.length {store : Store} {manifest : Manifest} {obs : Observation}
     {entries : List SQLite.Entry} {children : List ChildReplay} (calls : FrontierCalls c store manifest obs entries children s t) :
     children.length = entries.length := by induction calls <;> simp_all
 
-/-- Every supplied entry has a child verified by a call at some intermediate state. -/
-public theorem FrontierCalls.listed {store : Store} {manifest : Manifest} {obs : Observation}
-    {entries : List SQLite.Entry} {children : List ChildReplay} {entry : SQLite.Entry}
-    (calls : FrontierCalls c store manifest obs entries children s t) (member : entry ∈ entries) :
-    ∃ child ∈ children, ∃ u v, CheckpointCall c store manifest obs entry child u v := by
-  induction calls with
-  | nil => cases member
-  | cons call _ ih =>
-    rcases List.mem_cons.mp member with rfl | later
-    · exact ⟨_, List.mem_cons_self, _, _, call⟩
-    · obtain ⟨child, found, u, v, verified⟩ := ih later; exact ⟨child, List.mem_cons_of_mem _ found, u, v, verified⟩
-
 /-- At any listed occurrence with a nonempty protected journal, recover
 the raw opening probe and exact typed suffix at the connection's own state. -/
-public theorem CheckpointCall.observed {store : Store} {manifest : Manifest} {obs : Observation} {entry : SQLite.Entry}
+private theorem CheckpointCall.observed {store : Store} {manifest : Manifest} {obs : Observation} {entry : SQLite.Entry}
     {child : ChildReplay} {assignment : SQLite.Assignment} {a b : String} {next : Array SQLite.Obligation}
     {state : Hydra.AuthorityPromotion.State Entry} {source bytes closed : ByteArray} {rest : List ByteArray}
     (ordinary : c.input.inventoryRowLimit = none) (settled : entry.terminal = some (.settle entry.obligation.id assignment a b next))
@@ -426,18 +414,6 @@ public def ReportCall (config : Config E) (exe db : System.FilePath) (report : S
 namespace ReportCall
 variable {exe db : System.FilePath} {canonical : SQLite.Report}
 
-/-- The installed controller uses this exact report call on the store path
-returned by initialization. The service may reopen an existing database. -/
-public theorem installed {path : System.FilePath} {realizations : Materialize.RegistrationRegistry}
-    {service : IetsRun.Service E} {a b : World} (opened : IetsRun.openSQLite exe path c realizations a = .ok service b) :
-    ∃ db, ∀ report reply s t, service.authority.acceptReport report s = .ok reply t ↔ ReportCall c exe db report reply s t := by
-  have hport : ∃ port u, SQLite.openRegistry exe path c.settle (some (Materialize.checkReport c.reader)) (some c.checkClaim) none a = .ok port u ∧ service.authority = port := by
-    apply Triple.of_ok opened; unfold IetsRun.openSQLite; vcgen; all_goals (subst_vars; exact ⟨_, _, ‹_›, rfl⟩)
-  obtain ⟨port, u, hreg, hauth⟩ := hport
-  have hdb : ∃ db, port.acceptReport = fun report => SQLite.acceptReport exe db (some (Materialize.checkReport c.reader)) report none := by
-    apply Triple.of_ok hreg; unfold SQLite.openRegistry; vcgen; cases ‹_ = port›; exact ⟨_, rfl⟩
-  obtain ⟨db, heq⟩ := hdb; exact ⟨db, fun report reply s t => by simp [ReportCall, hauth, heq]⟩
-
 /-- The physical receipt lookup, before any producer read. -/
 public def Lookup (exe db : System.FilePath) (report : SQLite.Report) (reply : Option SQLite.ReportResult) (s t : World) : Prop :=
   SQLite.lookupReport exe db report none s = .ok reply t
@@ -451,17 +427,11 @@ A returned tag alone supplies no proof of durability or history continuity. -/
 public def Decision (exe db : System.FilePath) (report : SQLite.Report) (scope : Option String) (reply : SQLite.ReportResult) (s t : World) : Prop :=
   SQLite.commitReport exe db report scope none s = .ok reply t
 
-/-- A prior receipt can be recovered even with an unrelated or unavailable
-producer configuration. No fresh check or subsequent write is needed. -/
-public theorem replay (hit : Lookup exe db r (some (.replayed canonical)) s t)
-    (config : Config E) : ReportCall config exe db r (.replayed canonical) s t := by
-  unfold ReportCall SQLite.acceptReport; exact Hydra.WP.EIO.bind_ok_iff.mpr ⟨_, t, hit, Hydra.WP.EIO.pure_eq _ _⟩
-
 /-- Two properties of the SQLite queries and their decoded responses are
 explicit premises. Lookup never announces a fresh recording. The transaction
 cannot record a fresh row without a checked scope. Replay remains possible
 at either step. The journal check concerns the submitted physical citation. -/
-public theorem recorded
+private theorem recorded
     (lookupNeverRecords : ∀ u, ¬ Lookup exe db r (some (.recorded canonical)) s u)
     (scopeRequired : ∀ u, ¬ Decision exe db r none (.recorded canonical) u t)
     (returned : ReportCall c exe db r (.recorded canonical) s t) :
@@ -493,17 +463,12 @@ variable {views : List (JournalView c)} {allowed : Semantics}
 
 /-- Pairwise extension inside the permitted family suffices for a common
 interpretation of any finite collection of independently valid prefixes. -/
-public theorem common (possible : (allowed c.input).Nonempty) (combine : DirectedOn Preserves (allowed c.input))
+private theorem common (possible : (allowed c.input).Nonempty) (combine : DirectedOn Preserves (allowed c.input))
     (valid : ∀ view ∈ views, view.Sound allowed) : ∃ reference ∈ allowed c.input, ∀ p ∈ positives views, reference p.1 = .present p.2 := by
   obtain ⟨answer, permitted, explains⟩ := common_of_directed (observed := fun view name fact => ∃ i, view.Emits i name fact) (views := views) possible combine
     (fun view member => let ⟨_, ref, permitted, emits⟩ := valid view member; ⟨ref, permitted, fun name fact ⟨i, found⟩ => (emits i name fact found).2⟩)
   exact ⟨answer, permitted, fun _ ⟨view, member, found⟩ => explains view member _ _ found⟩
 
-/-- Contradictory duplicates refute the premises, including within one journal. -/
-public theorem consistent (possible : (allowed c.input).Nonempty) (combine : DirectedOn Preserves (allowed c.input))
-    (valid : ∀ view ∈ views, view.Sound allowed) : Set.InjOn Prod.fst (positives views) := by
-  obtain ⟨_, _, ref⟩ := common possible combine valid; rintro ⟨x, a⟩ ha ⟨y, b⟩ hb (h : x = y)
-  subst y; exact Prod.ext rfl (Outcome.present.inj ((ref _ ha).symm.trans (ref _ hb)))
 variable {obs : Observation} {coverage : Sealing.Coverage} {cert : Sealing.CertifiedCoverage} {m : Manifest}
 private theorem assignment_eq {a b : SQLite.Assignment} (h : a.epoch = b.epoch) (w : some a.worker = some b.worker) : a = b := by cases a; cases b; simp_all
 /-- Recover the exact child for an entry's settlement. -/
@@ -537,7 +502,7 @@ public def lookup (manifest : Manifest) (observation : Observation) : Answer :=
 
 /-- Required facts survive even when the settled replay and first citation
 come from distinct assignments. -/
-public theorem recovered (closed : m.certify obs = some cert.evidence) (checked : obs.certify coverage = some cert)
+private theorem recovered (closed : m.certify obs = some cert.evidence) (checked : obs.certify coverage = some cert)
     (backed : ∀ child ∈ coverage.children, ∃ view ∈ views, view.Replays child) {name : List String} (required : name ∈ requested m) :
     ∃ first latest : SQLite.Report, obs.lookup m.member name = .present first ∧ first.parent = obs.frontier.parent ∧
       latest ∈ obs.physical ∧ latest.name = name ∧ latest.fact = first.fact ∧
@@ -588,13 +553,6 @@ public theorem open_refinement (possible : (allowed c.input).Nonempty) (combine 
     obtain ⟨view, hv, _, _, _, emits⟩ := cited row (Array.mem_of_find?_eq_some h)
     have hname : row.name = name := beq_iff_eq.mp (Array.find?_some (a := row) h); rw [hname] at emits
     simp [lookup, Sealing.Observation.lookup, h, explains (name, row.fact) ⟨view, hv, row.ordinal, emits⟩]
-
-/-- Missing requested positives prevent joint certification. -/
-public theorem missing (backed : ∀ child ∈ coverage.children, ∃ view ∈ views, view.Replays child)
-    {name : List String} (required : name ∈ requested m) (silent : ∀ fact, (name, fact) ∉ positives views) :
-    ¬ ∃ candidate : Sealing.CertifiedCoverage, m.certify obs = some candidate.evidence ∧ obs.certify coverage = some candidate := by
-  rintro ⟨candidate, closed, checked⟩; obtain ⟨_, latest, _, _, _, same, _, _, _, _, _, view, hv, _, cites⟩ := recovered closed checked backed required
-  have emits := cites.2.2.2; rw [same] at emits; exact silent _ ⟨view, hv, latest.ordinal, emits⟩
 
 /-- A positive announced before a takeover and the eventual normalized
 lookup agree on the requested name. The family must include both the

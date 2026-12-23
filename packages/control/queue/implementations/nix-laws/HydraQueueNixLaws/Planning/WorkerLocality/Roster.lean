@@ -45,32 +45,6 @@ private theorem readTimed_some {clock : IO Nat} {provider : Provider} {start dea
 
 end
 
-/-- The bounded reference uses the exact hard capture which issued the
-read. With a single inventory explaining every returned row, the winner
-passes the unchanged hard proposal check and reports the least joint cost
-for this ordered work. The caller still controls ties and admission. -/
-public theorem minimum_checked {config : Config} {policy : Policy} {offers : Capture} {inc : Plan}
-    {invocation cut : String} {q : Request} {r : Accepted q} {i : Inventory}
-    {answer : Minimum} {budget : Nat}
-    (made : request? config policy offers inc invocation cut = some q)
-    (h : Agrees r i)
-    (ok : minimum offers.snapshot (inc.selected.toList.map Selection.requestId)
-      (observation offers r) budget = .ok answer) :
-    q.scope.snapshot = offers.snapshot ∧
-    (PhaseAdvice.checkProposal offers.snapshot inc answer.plan).map Subtype.val = some answer.plan ∧
-    answer.bytes = i.cost (destination offers) answer.plan ∧
-    ∀ p, Eligible offers.snapshot (inc.selected.toList.map Selection.requestId) p →
-      answer.bytes ≤ i.cost (destination offers) p := by
-  obtain ⟨_, _, _, _, win, bytes, least⟩ := minimum_ok ok
-  refine ⟨congrArg Scope.snapshot (captured made r).1, ?_, bytes.trans (cost h (least _ win).1), ?_⟩
-  · have eq : answer.plan.selected.map Selection.requestId = inc.selected.map Selection.requestId := by
-      apply Array.toList_inj.mp
-      simpa only [Array.toList_map] using win.1
-    rw [PhaseAdvice.checkProposal_eq, ite_eq_left ⟨eq, win.2⟩]
-  · intro p hp
-    rw [← cost h (least p hp).1]
-    exact (least p hp).2
-
 section Window
 
 variable {clock : IO Nat} {config : Config} {policy : Policy} {budget : Nat}
@@ -151,64 +125,9 @@ private theorem compared_ok {authority : LedgerLineage}
       released, hVer, hLast, hTimely.1, hFin⟩
   · exact False.elim (changed rfl)
 
-private theorem selected_least {q : Request} (rows : Accepted q) {limit : Nat}
-    (unique : (q.scope.snapshot.requests.toList.map Snapshot.Request.id).Nodup)
-    (valid : q.scope.snapshot.validate inc = .ok ())
-    (selected : selectPlan rows inc limit budget = some result)
-    (value : Plan → Nat)
-    (prices : ∀ p, Eligible q.scope.snapshot (inc.selected.toList.map Selection.requestId) p →
-      planCost rows p = some (value p)) :
-    Eligible q.scope.snapshot (inc.selected.toList.map Selection.requestId) result ∧
-    (value result = value inc → result = inc) ∧
-    ∀ p, Eligible q.scope.snapshot (inc.selected.toList.map Selection.requestId) p →
-      value result ≤ value p := by
-  let work := inc.selected.toList.map Selection.requestId
-  have start : Eligible q.scope.snapshot work inc := ⟨rfl, valid⟩
-  have priced : ∀ p, Eligible q.scope.snapshot work p → price rows p = some (value p) := prices
-  obtain ⟨r, eq, ok, _, tie, optimal⟩ := sweep_minimum rows work value priced
-    (stream q.scope.snapshot work) (ordered _ _) inc start
-  unfold selectPlan at selected
-  obtain ⟨groups, built, chosen⟩ := Option.bind_eq_some_iff.mp selected
-  rw [groups_exact _ _ _ _ unique _ built, choose_eq, priced inc start] at chosen
-  change (do let best ← sweep rows (stream q.scope.snapshot work) (inc, value inc)
-             pure best.1) = some result at chosen
-  rw [eq] at chosen; cases chosen
-  refine ⟨ok, tie, fun p eligible => ?_⟩
-  obtain ⟨xs, mem, same⟩ := complete _ _ _ eligible
-  have bound := optimal xs mem
-  rw [same] at bound
-  exact bound eligible.2
-
-/-- The actual response determines an optimum for every common inventory
-explaining its rows. No separate reference run is needed. -/
-public theorem Priced.least {opened deadline priced : Nat}
-    (observed : Priced clock config policy offers inc result budget window opened deadline priced s t)
-    (unique : (offers.snapshot.requests.toList.map Snapshot.Request.id).Nodup)
-    (valid : offers.snapshot.validate inc = .ok ()) (changed : result ≠ inc) :
-    ∃ q, ∃ rows : Accepted q, ∃ before measured a b c,
-      request? config policy offers inc window.invocation window.cut = some q ∧
-      clock s = .ok before a ∧ window.provider q deadline a = .ok (some rows.val) b ∧
-      clock b = .ok measured c ∧ opened ≤ before ∧ before ≤ measured ∧ measured ≤ priced ∧
-      ∀ i, Agrees rows i →
-        let value := i.cost (destination offers)
-        planCost rows result = some (value result) ∧ value result < value inc ∧
-        ∀ p, Eligible offers.snapshot (inc.selected.toList.map Selection.requestId) p →
-          value result ≤ value p := by
-  obtain ⟨q, rows, before, measured, a, b, c, _, made, first, read, last, selected, _, _,
-    lo, orderedTime, hi, _⟩ := observed
-  refine ⟨q, rows, before, measured, a, b, c, made, first, read, last, lo, orderedTime, hi, ?_⟩
-  intro i h value
-  have hard : q.scope.snapshot = offers.snapshot := congrArg Scope.snapshot (captured made rows).1
-  have prices : ∀ p, Eligible offers.snapshot (inc.selected.toList.map Selection.requestId) p →
-      planCost rows p = some (value p) := fun _ hp => eligible_price made h unique hp
-  have best := selected_least rows (by rwa [hard]) (by rwa [hard]) selected value (by rwa [hard])
-  rw [hard] at best
-  exact ⟨prices result best.1, lt_of_le_of_ne (best.2.2 inc ⟨rfl, valid⟩)
-    (fun tie => changed (best.2.1 tie)), best.2.2⟩
-
 /-- Failure of the provider, recheck, cleanup or either ledger verification
 cannot explain a change of the incumbent. -/
-public theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot inc}
+private theorem refine_changed {advice : PhaseAdvice.Advice offers.snapshot inc}
     (ok : refine clock config policy budget acquire lineage pool planner offers inc s = .ok advice t)
     (changed : advice.result.1 ≠ inc) :
     ∃ authority, lineage = some authority ∧

@@ -29,24 +29,6 @@ public def Comparison (c : Config) (expected : String) (v : Version)
     decode expected a = .ok v b ∧ confirm c v b = .ok () d ∧
     save c (.stable {v with owner := v.owner + 1} none) d = .ok () t
 
-/-- The decision token is consumed exactly once within this turn.
-A no-effect callback still has to confirm the observed lifetime. -/
-public def Applied (c : Config) (v : Version) (effect : Option Bool) (s t : World) : Prop :=
-  match effect with
-  | none => confirm c v s = .ok () t
-  | some desired => applyLocked c v none ⟨v, desired⟩ (fun _ => pure ()) s = .ok () t
-
-/-- The synchronous manager command lies between a recorded pending
-request and the observation of absence. Only then is the receipt saved. -/
-public def Stopped (c : Config) (v : Version) (s t : World) : Prop :=
-  let r : Request := ⟨v, false⟩
-  let after : Version := {v with revision := v.revision + 1, value := {v.value with actor := none}}
-  ∃ a b output d e, confirm c v s = .ok () a ∧
-    save c (.pending r.before r) a = .ok () b ∧
-    IO.Process.run {cmd := c.systemctl.toString, args := #["stop", c.unit]} none b = .ok output d ∧
-    current c d = .ok none e ∧ acknowledge r none = some (.stable after (some r)) ∧
-    save c (.stable after (some r)) e = .ok () t
-
 /-- The protected comparison pins the configured claimant as well as
 the entire observed version. -/
 public theorem Comparison.version {expected v}

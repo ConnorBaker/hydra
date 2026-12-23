@@ -99,7 +99,7 @@ public structure Recovery (limits : Array Limit) (rules : Array Rule) (grant : R
 
 /-- Compare any observed prefix of parent calls with a contributing
 history for the same grant and producer in a common registry. -/
-public theorem History.compare
+private theorem History.compare
     (earlier : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)
     (order : (pairs ++ hidden).map Prod.fst <+:
       (due limits rules grant work (xs.map (·.report.1.name)) page.reports.toList).filterMap (submit grant))
@@ -126,7 +126,7 @@ public theorem History.compare
 /-- The contributing writer can differ from the client which failed. For
 any authenticated read frontier, having enough receipts suffices if the
 authority histories have a common continuation. -/
-public theorem Pass.recovery
+private theorem Pass.recovery
     (pass : Pass registry limits rules grant work prior page.reports s t complete pairs lost)
     (effect : Hidden lost hidden)
     (earlier : History sqlite ledger scope limits rules grant work stream outcome xs before state all saved)
@@ -190,16 +190,6 @@ public theorem Pass.readback {r z : World} {reopened : SQLite.Journal}
   obtain ⟨rows, order⟩ := recovery.covered (by simpa [earlier.recovered.frontier, later.recovered.frontier] using observed.covers)
   exact ⟨same ▸ observed, rows, order, observed.retains, fun p mem =>
     (later.recovered.retained p (later.recovered.returned _ (order.subset mem))).1⟩
-
-/-- A state reached at an arbitrary cut of one retained sequence of
-registry operations. Other clients can interleave with this consumer. -/
-@[expose] public def AtCut (base : Model) (calls : List (Nat × Item ByteArray)) (state : Model) : Prop :=
-  ∃ earlier, earlier <+: calls ∧ Runtime.history base earlier = state
-
-private theorem AtCut.keeps {base : Model} {calls : List (Nat × Item ByteArray)}
-    (cut : AtCut base calls state) : Runtime.Keeps state (Runtime.history base calls) := by
-  obtain ⟨prefixOps, ⟨tail, rfl⟩, rfl⟩ := cut
-  simpa only [Runtime.history, List.foldl_append] using Runtime.history_keeps _ tail
 
 end Recovery
 
@@ -352,7 +342,7 @@ public def Admission (journal : SQLite.Journal) (grant : RecordedGrant) (work : 
   journal.pending grant before s = .ok (some (rows, none)) t
 
 /-- A live or retained open report reaches the actual consumer poll. -/
-public theorem Admission.poll {x y : World}
+private theorem Admission.poll {x y : World}
     (admitted : Admission journal grant work before event s x y t)
     (unsealed : before.terminal = none)
     (rawPoll : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
@@ -376,20 +366,6 @@ variable {registrations : RegistrationSource} {store : Store} {resolve : String 
     {config : Config} {a b c : World}
 
 variable {job : Iets.Job} {rule : Rule} {path : Option String} {line : String}
-
-/-- Only calls actually reached from this prior read, in the ordered
-registration loop for this page, need a matching reference transition. -/
-public def Compared (registry : Writer) (base : Model) (calls : List (Nat × Item ByteArray))
-    (journal : SQLite.Journal) (grant : RecordedGrant) (work : Descriptor)
-    (rows : SQLite.Rows) (s : World) (items : List (Item (Except String ByteArray))) : Prop :=
-  ∀ prior x earlier item rest bytes key i j,
-    journal.prior grant rows s = .ok prior x →
-    items = earlier ++ item :: rest →
-    Confirmed registry grant work.attempt x earlier i →
-    item.evidence = .ok bytes →
-    registry.ensure (rekey grant item bytes) i = .ok (.registered key) j →
-    ∃ front tail upper next, calls = front ++ (upper, rekey grant item bytes) :: tail ∧
-      (Runtime.history base front).ensure upper (rekey grant item bytes) = (.registered key, next)
 
 variable {base : Model} {calls : List (Nat × Item ByteArray)}
 
@@ -486,24 +462,6 @@ public theorem OpenVisit.calls
   | issued opened _ _ _ _ _ _ stored parsed lookup read bounds passed linear _ =>
     have exactPage := (passed.requests (.unknown none) (xs := xs) (lookup.agrees opened read bounds)).2 rfl
     exact ⟨⟨_, stored, parsed⟩, exactPage.2.2, linear.retained⟩
-
-/-- After an unpublished checkpoint, retrying that offset uses exactly
-the same evidence and receives the same keys in order. -/
-public theorem OpenVisit.retry {next : Model} {other : Event} {again : Pairs}
-    (failed : OpenVisit sqlite ledger scope limits rules grant work source raw xs state final event pairs false)
-    (retried : OpenVisit sqlite ledger scope limits rules grant work source raw xs final next other again commit) :
-    event = other ∧ pairs = again := by
-  obtain ⟨⟨_, h, first⟩, order, _, recorded⟩ := failed.calls
-  obtain ⟨⟨_, h', second⟩, order', held, recorded'⟩ := retried.calls
-  obtain rfl := Option.some.inj (h.symm.trans h'); obtain rfl := Except.ok.inj (first.symm.trans second)
-  exact ⟨rfl, Runtime.same_pairs next pairs again (order.trans order'.symm) (fun p mem => held _ _ (recorded p mem)) recorded'⟩
-
-/-- A later occurrence of an occupied name receives no registrations.
-The successful loop premise excludes a conflicting answer. -/
-public theorem OpenVisit.repeat
-    (visit : OpenVisit sqlite ledger scope limits rules grant work source raw xs state final event pairs commit)
-    (old : event.1.name ∈ xs.map (·.report.1.name)) : pairs = [] := by
-  simpa [due, demand, old] using visit.calls.2.1
 
 /-- One assigned producer and policy across restarts. Record every
 completed pass, counting only published checkpoints toward the cursor.

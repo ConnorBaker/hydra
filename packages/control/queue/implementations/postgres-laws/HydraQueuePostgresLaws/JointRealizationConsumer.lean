@@ -177,14 +177,6 @@ public def Cut (w : Installed) (q : Question) (s t : World) : Prop :=
     (AuthorityCall.network (serve w) q Eq).MTr (s, .ready) labels (t, .uncertain)) ∧
   (AuthorityCall.caller q (AuthorityCall.Supports (serve w) q)).MTr .ready events .uncertain
 
-public theorem cuts {w : Installed} {q : Question} {reply : Answer}
-    (served : w.perform q s = .ok reply t) :
-    Cut w q s s ∧ Cut w q s t := by
-  have applied : serve w s q = (.ok reply, t) := by simp [serve, EIO.toBaseIO_eq_ok.mpr served]
-  obtain ⟨⟨xs, left, before⟩, ⟨ys, right, after⟩⟩ := AuthorityCall.cut_hides_application (advance := Eq) s t _ applied
-  exact ⟨⟨⟨xs, left, before⟩, left ▸ AuthorityCall.trace_projection before⟩,
-    ⟨⟨ys, right, after⟩, right ▸ AuthorityCall.trace_projection after⟩⟩
-
 /-- Either kind of successful visit may follow a lost reply. If the
 original receipt and terminal decision are still visible, its prefix
 has no worker proposal. The next call is a separate read. -/

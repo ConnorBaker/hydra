@@ -50,25 +50,6 @@ private theorem duration_eq {profile : RetainedProfile} {first last : Reading}
   split_ifs at split <;> simp_all
   omega
 
-/-- The entire observed prefix splits on the elapsed clock. Counter gaps
-can defeat CPU accounting independently of a valid duration split. -/
-public theorem accounting (profile : RetainedProfile) (scope : Scope) (execution : Execution)
-    (worker key : String) (completed : Reading → Option Nat)
-    {first last : Reading} {tail : List Reading} {paused eligible : Nat}
-    (chain : Chain first tail profile.points.toList last)
-    (split : durations profile first last completed = some (paused, eligible)) (used : Nat) :
-    (profile.points.toList.map Point.runningUsec).sum = paused + eligible ∧
-    (profile.cpuFor scope .elapsed execution .realization worker key = some used ↔
-      profile.validate = .ok () ∧ profile.scope = some scope ∧
-      profile.execution = execution ∧ profile.kind = .realization ∧
-      profile.citation.worker = worker ∧ profile.citation.key = key ∧
-      (first :: tail).IsChain Advances ∧
-      ∃ start, first.cpuUsec = some start ∧ last.cpuUsec = some (start + used)) := by
-  have elapsed := chain.elapsed
-  have bounds := duration_eq split
-  have nonempty : profile.points.toList ≠ [] := fun h => by rw [h] at elapsed; simp at elapsed; omega
-  exact ⟨by omega, by rw [profile.cpuFor_eq_some_iff _ _ _ _ _ _ chain]; simp [bounds.1, nonempty]⟩
-
 /-- A local CPU slot covering a sampled interval uses the whole observed
 duration, even when a pause explains most of that interval. -/
 public theorem slot_bound (offer : Offer) (grid : Grid) (recording : Recording)
@@ -260,7 +241,7 @@ private theorem retry_bound {a step : Nat} {xs : List Nat}
 
 /-- Issuing late consumes the remaining wait. Each failed restore can
 delay confirmation by at most one retry interval and one attempt. -/
-public theorem Window.confirmed {w : Window} {lease : Nat} {l : Limits}
+private theorem Window.confirmed {w : Window} {lease : Nat} {l : Limits}
     (progress : w.Within lease l) :
     w.retries.getLastD w.first ≤ w.limit lease l := by
   obtain ⟨_, _, _, issue, _, first, chain, count⟩ := progress
@@ -304,15 +285,6 @@ public theorem Accepted.unique {history : List Decision} {a b : Option Window}
     (left : Accepted history a) (right : Accepted history b) : a = b :=
   Option.some.inj (left.first.symm.trans right.first)
 
-/-- Withdrawal or expiry after spending leaves no freeze opportunity
-in any extension of the serialized registration history. -/
-public theorem Accepted.withdrawn {history : List Decision}
-    (spent : Accepted history none) (more : List Decision) :
-    exposure (history ++ more) = ∅ := by
-  have used : Accepted (history ++ more) none := by
-    obtain ⟨before, after, rfl, clear⟩ := spent; exact ⟨before, after ++ more, by simp, clear⟩
-  exact Set.eq_empty_of_forall_notMem fun t ⟨w, ok, _⟩ => by cases used.unique ok
-
 variable {history : List Decision} {w : Window} {lease : Nat} {l : Limits}
 
 /-- The one admitted attempt bounds the exposure of the entire history. -/
@@ -326,7 +298,7 @@ public theorem Accepted.single (accepted : Accepted history (some w))
 
 /-- At the calculated limit plus physical response lag the registered
 occurrence has disappeared or regained eligibility with its hold intact. -/
-public theorem Accepted.resume {Attempt Occurrence : Type}
+private theorem Accepted.resume {Attempt Occurrence : Type}
     {binding : Binding Attempt Occurrence} {required : Set Occurrence}
     {closed : Quiescence Attempt Occurrence → Prop}
     {after : State Attempt Occurrence} {labels} {now lag : Nat}
@@ -346,7 +318,7 @@ public theorem Accepted.resume {Attempt Occurrence : Type}
 
 /-- Independently measured suspension inside a sample can exclude at most
 the watchdog exposure and physical response lag from elapsed time. -/
-public theorem Accepted.eligible (accepted : Accepted history (some w))
+private theorem Accepted.eligible (accepted : Accepted history (some w))
     (progress : w.Within lease l)
     {profile : RetainedProfile} {first last : Reading}
     {completed : Reading → Option Nat} {paused eligible lag : Nat}
@@ -435,7 +407,7 @@ public theorem Progress.finishes (progress : Progress pin steps ready l) :
 disappearance rules out continued life. These physical implications, the
 response lag and the managed inventory must all refer to the original pin.
 A replacement controller may not rearm it. -/
-public theorem Progress.resume {Attempt Occurrence : Type}
+private theorem Progress.resume {Attempt Occurrence : Type}
     {binding : Binding Attempt Occurrence} {required : Set Occurrence}
     {closed : Quiescence Attempt Occurrence → Prop}
     {after : State Attempt Occurrence} {labels} {now lag : Nat}
@@ -471,7 +443,7 @@ public theorem Progress.resume {Attempt Occurrence : Type}
 /-- A partial restore trace suffices for an elapsed sample. The provider
 bounds the lifetime of requests after a clear and the lifetime of physical
 suspension after disappearance. Neither assumption supplies a finish time. -/
-public theorem Progress.eligible (progress : Progress pin steps ready l)
+private theorem Progress.eligible (progress : Progress pin steps ready l)
     {checked poll stop lag : Nat}
     (issue : checked ≤ poll ∧ poll ≤ checked + l.issue)
     (wake : poll ≤ ready ∧ ready ≤ poll + (stop - poll))
@@ -542,7 +514,7 @@ public theorem Spent.accepted (spent : Spent log i target attempt) :
 
 /-- Replacement adds decisions to the history without rewriting earlier
 positions. -/
-public theorem Spent.append (spent : Spent log i target attempt) (more) :
+private theorem Spent.append (spent : Spent log i target attempt) (more) :
     Spent (log ++ more) i target attempt := by
   obtain ⟨lt, _⟩ := List.getElem?_eq_some_iff.mp spent.1
   exact ⟨by rw [List.getElem?_append_left lt]; exact spent.1, fun j hj => by

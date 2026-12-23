@@ -96,7 +96,7 @@ The {ref "admission-interface"}[scheduler] checks one job and output.
 With matching source, admission holds exactly for a positive job declaring the selected output, even without a known path. Sealing and coverage certification preserve the result. Every offer to the sealed table returns the closed disposition, and any finite sequence of further offers leaves the table unchanged.
 :::
 
-:::definition "single-job-controller" (parent := "one-shot-roles") (uses := "evaluator-report-interface, selected-job-admission, iets-evaluation-backend") (lean := "Hydra.Controller.runWith, Hydra.Controller.BackendResult, Hydra.Controller.runOne, Hydra.Controller.RunResult")
+:::definition "single-job-controller" (parent := "one-shot-roles") (uses := "evaluator-report-interface, selected-job-admission, iets-evaluation-backend") (lean := "Hydra.Controller.runWith, Hydra.Controller.runOne")
 For one job and output, `runWith` requires the evaluator to serialize callbacks and finish delivery before returning or raising an I/O error. Until a task is selected, each fresh binding exposes the table to admission under caller-supplied source attribution; at most one task starts before observer notification, equal duplicates change nothing and conflicts raise a consumer error. On either evaluator exit the controller seals without coverage, waits for admitted observers, joins the selected task and returns evaluation and work outcomes separately. `runOne` runs one separate Lean task during one `iets` invocation under caller-supplied source attribution.
 :::
 
@@ -194,7 +194,7 @@ Managed publication gateways read confirmations from local `acknowledgements` fi
 
 ### Remote reconciliation and headless operation
 
-:::definition "remote-jobset-registration-recovery" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, jobset-recovery-no-skip, managed-start-recovery") (lean := "Hydra.Web.Jobsets.Recovery.withPolling, Hydra.Web.Jobsets.Recovery.schedule, Hydra.Web.Jobsets.DurableService.inventoryPage, Hydra.Web.Jobsets.DurableEvaluator.Resolver.open")
+:::definition "remote-jobset-registration-recovery" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, jobset-recovery-no-skip, managed-start-recovery") (lean := "Hydra.Web.Jobsets.Recovery.withPolling, Hydra.Web.Jobsets.DurableService.inventoryPage, Hydra.Web.Jobsets.DurableEvaluator.Resolver.open")
 Local coordinators scan bounded registry pages at startup and periodically, rotating scopes and advancing the cursor only on acceptance, known submission or an unserviceable binding while reserving bounded concurrency slots. With `remote.headlessReconciliation` enabled, the gateway retains registration and reads without running local worker drivers (`Hydra.Web.Jobsets.RemoteConfig.headless_gateway`).
 
 In planned native-worker mode, detached controllers authorize at most one launch descriptor per matching realization via the shared SQLite/PostgreSQL proposal journal (`authorize_some_iff`), recover missing or existing receipts via `advanceGranted`, and settle terminal decisions while keeping unconfirmed holds for subsequent passes.
@@ -204,7 +204,7 @@ In planned native-worker mode, detached controllers authorize at most one launch
 
 See {ref "native-unary-transport"}[unary dispatch and routing] for the shared client and listener behavior.
 
-:::definition "native-trigger-registry" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration, journal-invocation-namespace, native-grpc-endpoints") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.register, Hydra.Controller.JobsetRunRegistry.Grpc.client, Hydra.Controller.JobsetRunRegistry.Grpc.serveH2c, Hydra.Controller.JobsetRunRegistry.ColocatedSQLite.Route.open")
+:::definition "native-trigger-registry" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration, journal-invocation-namespace, native-grpc-endpoints") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.register, Hydra.Controller.JobsetRunRegistry.Grpc.serveH2c, Hydra.Controller.JobsetRunRegistry.ColocatedSQLite.Route.open")
 Native gRPC supports registration, point and latest reads, pages and single-snapshot inventory over SQLite or PostgreSQL, preserving opaque scope, trigger, submission and binding bytes while rejecting oversized replies whole. Colocated SQLite routes bind authority and attachment identity in every transaction; independent pooled registries bind `scopeOwners` and canonical inclusive `UInt64` invocation ranges (`registry-invocation-ranges`) at provisioning so foreign scopes are refused before storage and exhaustion permits replay only.
 :::
 
@@ -232,7 +232,7 @@ Durable journal invocation allocation preserves the bound grant across `forRun` 
 
 ## Reading a scheduled evaluation and its builds
 
-:::definition "web-named-queue" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, durable-jobset-evaluator-adapter, durable-queue-admission, named-report-checkpoint, headless-named-realization-consumer") (lean := "Hydra.Web.Jobsets.NamedQueue.enroll, Hydra.Web.Jobsets.NamedQueue.openSQLite, Hydra.Web.Jobsets.openRemoteService, Hydra.Web.Jobsets.withRemoteService")
+:::definition "web-named-queue" (parent := "jobset-web-implementation") (uses := "typed-gateway-registration, durable-jobset-evaluator-adapter, durable-queue-admission, named-report-checkpoint, headless-named-realization-consumer") (lean := "Hydra.Web.Jobsets.NamedQueue.enroll, Hydra.Web.Jobsets.NamedQueue.openSQLite, Hydra.Web.Jobsets.openRemoteService")
 With `remote.namedQueue`, the gateway registers and observes while scheduler consumers drive evaluation and workers. Fresh bindings pin `evaluationPlacement` or an ordered `evaluationPlacements` roster alongside SQLite pool limits and ledger identity; `scheduled-linked-restart` verifies parent grant and matching inputs while excluding the parent's journal.
 
 The queue also exposes `ProposalFile` observations of the last planner batch (`scheduled-proposal-view`), pool capacity units (`scheduled-pool-resources`), PostgreSQL native catalog joins (`postgres-native-catalog`), bounded worker route challenges (`scheduled-route-observation`), `Scoped.Portfolio` composition across independent jobsets (`scoped-scheduled-jobsets`), ordered report reading (`scheduled-report-reader`), and retained SQLite worker observations (`named-sqlite-observation`).
@@ -244,8 +244,8 @@ The evaluator selector picks a journal, operation and assignment iff exactly one
 For builds, `reportedPath` preserves literal evaluator paths (`/...`), while `NamedResult.Query.displayed` substitutes the worker's `outputPath` (retained or live-probed under `NamedObservation.replay`) iff generation, assignment, derivation and output match. The durable display verdict (`displayRun_succeeded_iff`) reports success iff report accounting is complete, evaluation and every build succeeded, and the builds match the registered selections up to order with multiplicity.
 :::
 
-:::theorem "scheduled-successor-evaluation" (parent := "jobset-web-implementation") (uses := "web-named-queue, scheduled-evaluator-selection") (lean := "Hydra.Web.Jobsets.SuccessorEvaluation.acceptsSuccessor_distinct_valid, Hydra.Web.Jobsets.SuccessorEvaluation.acceptsSuccessor_rejects_same, Hydra.Web.Jobsets.SuccessorEvaluation.observerAt_available_successor, Hydra.Web.Jobsets.SuccessorEvaluation.inspectAttempt_routes_successor")
-When an evaluator succession transfers execution to an assignment-one replacement journal authority, `IetsDurableEvaluator.acceptsSuccessor` accepts only a distinct valid authority matching the winning grant (`acceptsSuccessor_distinct_valid`, `acceptsSuccessor_rejects_same`). `IetsDurableEvaluator.observerAt` and `RemoteEvaluator.inspectAttempt` attach a read-only `DurableEvaluator.sessionAt` pinned to the successor's resolved journal attempt and report source (`observerAt_available_successor`, `inspectAttempt_routes_successor`), enabling terminal evaluation status resolution on replacement evaluators without reopening Start.
+:::theorem "scheduled-successor-evaluation" (parent := "jobset-web-implementation") (uses := "web-named-queue, scheduled-evaluator-selection") (lean := "Hydra.Web.Jobsets.SuccessorEvaluation.acceptsSuccessor_distinct_valid, Hydra.Web.Jobsets.SuccessorEvaluation.observerAt_available_successor, Hydra.Web.Jobsets.SuccessorEvaluation.inspectAttempt_routes_successor")
+When an evaluator succession transfers execution to an assignment-one replacement journal authority, `IetsDurableEvaluator.acceptsSuccessor` accepts only a distinct valid authority matching the winning grant (`acceptsSuccessor_distinct_valid`). `IetsDurableEvaluator.observerAt` and `RemoteEvaluator.inspectAttempt` attach a read-only `DurableEvaluator.sessionAt` pinned to the successor's resolved journal attempt and report source (`observerAt_available_successor`, `inspectAttempt_routes_successor`), enabling terminal evaluation status resolution on replacement evaluators without reopening Start.
 :::
 
 ### Which output path can the gateway display?
@@ -256,7 +256,7 @@ Retained and floating output paths, direct local/shared output observations, bun
 
 The {ref "named-queue-deployment"}[scheduled queue] uses a different completion policy. The {ref "managed-publication-checks"}[replacement test] exercises dynamic SQLite retention.
 
-:::definition "web-native-worker-realization" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, grpc-worker-control, sql-completion-adapters") (lean := "Hydra.Web.Jobsets.NativeWorker.openWith, Hydra.Web.Jobsets.NativeWorker.openSQLite, Hydra.Web.Jobsets.NativeWorker.openPostgres, Hydra.Controller.NativePublication.openDestination")
+:::definition "web-native-worker-realization" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, grpc-worker-control, sql-completion-adapters") (lean := "Hydra.Web.Jobsets.NativeWorker.openSQLite, Hydra.Web.Jobsets.NativeWorker.openPostgres, Hydra.Controller.NativePublication.openDestination")
 Native worker realization maps derivations and outputs to fixed or dynamic worker routes over SQLite (including movable endpoints) or fixed/routed PostgreSQL, pinning route version, effective source, pool quota and optional receiving destination at activation while discarding release authority when opening the destination. Dynamic evidenced mode (`NativePublication`) checks versioned closure digests on fresh copy, prepared recovery and historical reads.
 
 Shared SQLite gateways (`shared-gateway-realization`) charge one slot per generation/dispatch and verify grant bindings before release, while PostgreSQL evidenced pools split off an opaque `PublicationAuthority` capability (`postgres-native-publication`) and guarded launch journal (`postgres-evidenced-launch-authority`). SQLite reserved-publication gateways (`gateway-retained-publication`) bind completion policy and colocated Nix destination together at initialization.
@@ -282,7 +282,7 @@ Original dispatch encoding uniquely determines derivation, evaluator store, repo
 Recoverable dispatch runner
 :::
 
-:::definition "recoverable-generation-runner" (parent := "recoverable-dispatch-implementation") (uses := "recoverable-completion-store, unit-reserved-completion-store, current-dispatch-recovery") (lean := "Hydra.Controller.Recoverable.runWith, Hydra.Controller.Recoverable.runOne, Hydra.Controller.PreparedGrant.run, Hydra.Controller.Reconcile.runWith")
+:::definition "recoverable-generation-runner" (parent := "recoverable-dispatch-implementation") (uses := "recoverable-completion-store, unit-reserved-completion-store, current-dispatch-recovery") (lean := "Hydra.Controller.Recoverable.runWith, Hydra.Controller.Recoverable.runOne, Hydra.Controller.PreparedGrant.run")
 `PreparedGrant.run` prepares the exact dispatch call before submission and recovers settled receipts on replacement without new launches. `Recoverable.runWith` and `runOne` run the recorded claimant's action for a known generation against `Execution` views (`completion-execution-view`), guarding resolution on the original claimant and assignment while `RetainedPublication` prepares durable retention prior to proposing success.
 
 `Reconcile.runWith` executes bounded-concurrency sweeps over generation keys in first-seen order (`bounded-dispatch-reconciliation`), and `EvaluationWork` (`evaluation-dispatch-work`) binds immutable descriptors to attempts while reading bounded report pages up to a committed seal.
@@ -292,7 +292,7 @@ Recoverable dispatch runner
 
 Use {bpref "notification-subscriber-recovery"}[one key per subscriber and event], complete inventory and independent receiver history.
 
-:::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract, notification-subscriber-recovery, delivery-record-refinement, sqlite-held-service") (lean := "Hydra.Controller.Notifications.reconcile, Hydra.Web.Jobsets.BuildNotifications.Source.project, Hydra.Controller.Notifications.SQLite.provision, Hydra.Controller.Notifications.Postgres.provision")
+:::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract, notification-subscriber-recovery, delivery-record-refinement, sqlite-held-service") (lean := "Hydra.Controller.Notifications.reconcile, Hydra.Web.Jobsets.BuildNotifications.Source.project, Hydra.Controller.Notifications.SQLite.provision")
 `Notifications.reconcile` orders authoritative pending inventories by hints, journals immutable occurrence bindings and first acknowledgements across SQLite and PostgreSQL (`provision` / `resume`), and exposes uncertainty for reconciliation. For build decisions, `BuildNotifications.Source.project` scans bounded pages in the pinned publisher history, resolves terminal assigned decisions back to their scoped registration and attempt, and emits version-1 `build-decision` events (`success`, `failure`, `cancelled`) to subscriber inboxes bound to the publisher's identity and subscriber generation.
 :::
 

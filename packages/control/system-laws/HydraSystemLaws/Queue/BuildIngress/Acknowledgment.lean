@@ -91,7 +91,7 @@ private theorem clean (authority method : String) : (defaultHeaders authority me
 
 /-- A completed native request reaches the original bounded callback with
 all default headers and exact data, then marks the callback's own response. -/
-public theorem dispatch (authority method : String) (stream : UInt32) (validToken : valid token)
+private theorem dispatch (authority method : String) (stream : UInt32) (validToken : valid token)
     {sent : H2.StreamResponse}
     (served : serve (streamHandler scope service) stream
       ((defaultHeaders authority method).push (field token)) data true false s = .ok sent c) :
@@ -117,7 +117,7 @@ public def Received.Tagged (got : Received client method input limit)
 
 /-- Even a byte-identical retry on the same numeric handle cannot supply
 this received response if the two attempts have distinct challenges. -/
-public theorem Received.owner (got : Received client method input limit)
+private theorem Received.owner (got : Received client method input limit)
     (delivered : got.Tagged source scope service data s c) :
     source = got.challenge ∧ got.FromCallback scope service data s c := by
   obtain ⟨valid, sent, served, intact⟩ := delivered
@@ -312,7 +312,7 @@ variable {routes : Handle → Option Invocation} {i : Invocation} {h source : Ha
 
 /-- The received frame selects this particular callback, including its
 method, service and IO boundaries. An echo alone cannot supply this fact. -/
-public theorem Delivered.paired {result : i.method.Reply}
+private theorem Delivered.paired {result : i.method.Reply}
     (delivery : Delivered routes i h source response)
     (received : (i.pending h).receive source limit response p = .ok (some result) q) :
     source = h ∧ ∃ reply : Grpc.CallResult, Decoded limit response reply.message p q ∧
@@ -441,7 +441,7 @@ private theorem registered_trace {id : Identity} {expected : Option Key} {bytes 
 /-- A registered reply, even without a winner, reads the decision and
 all offer comparisons at one cut of a worker history. The charge flag
 comes from that same page. -/
-public theorem Delivered.decision {id : Identity} {expected : Option Key} {build : Build} {decision g}
+private theorem Delivered.decision {id : Identity} {expected : Option Key} {build : Build} {decision g}
     {point : GrantCut} {worker : Hydra.Agent.ExecutionAuthority.CompletionHistory.Ledger}
     (delivery : Delivered routes i h source response)
     (method : i.method = .observe)
@@ -469,38 +469,6 @@ public theorem Delivered.decision {id : Identity} {expected : Option Key} {build
   obtain ⟨authority, charged, allReads⟩ := page.exact (rows mid called)
   exact ⟨same, GrantCut.reachable history projection,
     (congrArg Hydra.Completion.Authorized.Entry.observe authority).trans status, charged, mid, bytes, entry, offers, reads, page, allReads⟩
-
-/-- Recover one successful dispatch after a cut, even on a replacement
-listener. The earlier evidence is the exact direct row at commit, not a
-delivered Submit receipt. A successful dispatch does not imply retention. -/
-public theorem Delivered.success {saved : Submission} {expected : Option Key} {early : Snapshot}
-    {bytes : ByteArray} {found : Key} {g : Grant}
-    {point : GrantCut} {worker : Hydra.Agent.ExecutionAuthority.CompletionHistory.Ledger}
-    (delivery : Delivered routes i h source response)
-    (method : i.method = .observe)
-    (configured : SQLite.openService config u = .ok (i.scope, i.service) v)
-    (request : decodeRequest query i.input = .ok (saved.id, expected))
-    (received : (Pending.mk h .observe i.input).receive source limit response p =
-      .ok (some (.registered found saved.build (.terminal .succeeded) (some g))) q)
-    (native : limit < 2^64)
-    (committed : recorded early.model (directIntent saved.id bytes) key)
-    (linked : early.Extends (cut i.before))
-    (sql : Transactions config i.scope i.service saved.id cut)
-    (policies : ∀ t, Protected allows (cut t))
-    (history : Relation.ReflTransGen Hydra.Agent.ExecutionAuthority.CompletionHistory.Step .empty worker)
-    (projection : worker.authority = point.ledger)
-    (rows : ∀ mid, Invoked i.scope i.service.observe saved.id expected
-      (.registered found saved.build (.terminal .succeeded) (some g)) i.before mid →
-      PageRows config i.scope i.service saved.id found point mid) :
-    source = h ∧ found = key ∧ Approved allows saved.id bytes key ∧
-      point.held key g.operation = g.chargeHeld ∧
-      ∃ mid entry offer, Compared config i.scope i.service saved.id saved.build key bytes
-        entry g offer i.before mid ∧ offer.operation = g.operation ∧
-        SuccessfulOffer point.ledger key g offer := by
-  obtain ⟨same, rfl, approval, _, _, mid, invoked, _⟩ := delivery.recovered method configured request received native committed linked sql policies
-  obtain ⟨_, charge, _, entry, offer, checked, op, succ⟩ :=
-    registered_trace configured invoked committed linked sql history projection (rows mid invoked)
-  exact ⟨same, rfl, approval, charge, mid, entry, offer, checked, op, succ⟩
 
 /-- Two intact native callbacks, possibly on different listeners and with
 different approvals. The registration history connects the two transactions.

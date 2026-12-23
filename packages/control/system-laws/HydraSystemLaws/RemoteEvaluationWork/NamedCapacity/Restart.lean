@@ -52,7 +52,7 @@ public def Delivered (store : Store) (call : GrantCall) (work : Descriptor) (end
 /-- Supply the paired-handler premise of Restart.accepted or Restart.recovered
 for the protected gRPC route. The owner law concerns just the selected
 profile, token and invocation. -/
-public theorem paired {store call endpoint s t} {id server : JournalAuthority.Id} {work : Descriptor} {i : Invocation}
+private theorem paired {store call endpoint s t} {id server : JournalAuthority.Id} {work : Descriptor} {i : Invocation}
     (claimant : UInt64) (delivered : Delivered store call work endpoint server id i s t)
     (managed : i.service.managedAt work.profile)
     (owner : ∀ start, i.service.Managed work.profile start → ∀ (profile : Profiles.Profile) (exe : String) result,
@@ -118,23 +118,6 @@ public def Owner (i : Invocation) (work : Descriptor) : Prop :=
       start work.attempt profile exe work.operation i.initial = .ok result i.final →
       (Hydra.Evaluation.Prelaunch.begin i.prior
         (Profiles.journalBinding (profile.binding exe) (some work.operation))).1 = result
-
-/-- Discharge the provider premise on a known binding. The selected
-callback compares the stored source with the full attributed request.
-Both a producer and a prelaunch refusal can supply the same source. -/
-public theorem Owner.retained {i : Invocation} {work : Descriptor} {start : Profiles.ManagedStart} {stored : ByteArray} {t : World}
-    (configured : i.service.Managed work.profile start) (prior : source i.prior = some stored)
-    (checked : ∀ (profile : Profiles.Profile) (exe : String),
-      start work.attempt profile exe work.operation i.initial =
-        .ok (if stored == Profiles.journalBinding (profile.binding exe) (some work.operation) then .replayed else .conflict) t) :
-    Owner i work := by
-  refine ⟨(Profiles.Service.managedAt_iff _ _).mpr ⟨start, configured⟩, ?_⟩
-  intro selected chosen profile exe result _ returned
-  unfold Profiles.Service.Managed at configured chosen
-  cases Option.some.inj (chosen.symm.trans configured)
-  rw [checked] at returned; cases returned
-  rcases before : i.prior with _ | ⟨_ | _⟩ <;> simp only [before, source, reduceCtorEq, Option.some.injEq] at prior <;>
-    subst stored <;> simp only [Hydra.Evaluation.Prelaunch.begin, beq_iff_eq] <;> simp only [eq_comm]
 
 private theorem admitted_of_fresh {i : Invocation} {work : Descriptor} {answer : Profiles.Admission}
     (fresh : i.prior = none) (handled : i.Handled work answer) : answer = .admitted := by
@@ -334,26 +317,6 @@ public def Settled (p : Plan) (store : Store) (route : Protected e p.authority)
   ∃ c d proposal, store.authority.resolve p.previous.key p.previous.request.claimant
     p.predecessor proposal c = .ok .stale d ∧
     store.authority.release p.previous.key p.predecessor d = .ok true z
-
-/-- A protected stop, including replay after a lost retirement reply. -/
-public theorem unused {decision}
-    (sent : Sent store route p.previous p.old p.predecessor answer s t)
-    (again : store.authority.lookupGrantReceipt p.previous.key p.previous.operation p.previous.request u =
-      .ok (some (.recorded (.granted p.predecessor))) v)
-    (probe : observeSeal IetsInventoryProfile.executionDecoder (.bound route sent.1) p.previous p.predecessor v =
-      .ok (.error (.journal .unknownAttempt)) w ∨
-      ∃ prior, observeSeal IetsInventoryProfile.executionDecoder (.bound route sent.1) p.previous p.predecessor v =
-        .ok (.ok (some prior)) w ∧ prior.terminal.outcome = Prelaunch.outcome)
-    (paired : PairedRetirement route p.old history)
-    (done : settleSuperseded IetsInventoryProfile.executionDecoder store (.bound route)
-      p.previous p.predecessor (·.quiescent true) true u =
-      .ok (.ok (.settled evidence decision true)) z) :
-    Settled p store route history drained evidence u z := by
-  obtain ⟨rfl, _, _, a, b, c, d, receipt, _, _, _, _, _, fence, won, _, call, assignment,
-    work, count, outcome, joined, resolve, release, initial, final, _, trace, _, denied⟩ :=
-      retired sent p.prior again probe paired done
-  exact ⟨done, ⟨s, t, answer, sent⟩, ⟨call, assignment, work, .inr ⟨count, outcome, joined, a, b, receipt, initial,
-    final, fence, won, trace, denied⟩⟩, c, d, _, resolve, release⟩
 
 /-- A logical command outcome can settle through this branch only with
 a join. Manager coverage of the unit is supplied independently. -/

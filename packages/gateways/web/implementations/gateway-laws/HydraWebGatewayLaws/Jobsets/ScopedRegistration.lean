@@ -31,96 +31,6 @@ local notation "Raw" => Run ByteArray ByteArray
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 local notation "Port" => Registry ByteArray ByteArray ByteArray ByteArray
 
-/-- The binding compared by SQLite and used to scope the reservation store. -/
-public def poolBinding (ranges : Array InvocationRange) (policy : Lean.Json) : String :=
-  (Lean.Json.mkObj [("quota", policy),
-    ("invocationRanges", Lean.toJson (ranges.qsort (fun a b => a.first < b.first)))]).compress
-
-/-- The checked admission settings, both uses of the binding, and the
-identity exported by the store that was actually opened. -/
-public def PoolTrace (sqlite database : System.FilePath) (ranges : Array InvocationRange)
-    (config : Config) (authorities : Array String) (managed : Bool) (owners : Option ScopeOwners)
-    (pool : Pool) (policy : AdmissionPolicy) (s t : World) : Prop :=
-  ∃ configured path ledger i j k encoded,
-    quota config authorities managed = .ok configured ∧
-    policy = ⟨ledger.identity, ScopeOwners.bind owners (Quota.policy configured)⟩ ∧
-    Hydra.Sql.SQLite.absoluteDatabasePath database s = .ok path i ∧
-    Sql.encodeDispatchDescriptor (poolBinding ranges policy.quota) i = .ok encoded j ∧
-    bind sqlite path (poolBinding ranges policy.quota) j = .ok () k ∧
-    ReservedSQLite.openScopedStore sqlite path (poolBinding ranges policy.quota)
-      (Quota.slots configured) "evaluation" k = .ok (Pool.store pool) t ∧
-    Pool.authorities pool = Quota.authorities configured ∧ (Pool.store pool).lineage = some ledger
-
-/-- Both SQLite operations receive the same checked scope, and the admitted
-identity comes from the returned store. No decoding of the JSON is needed. -/
-private theorem pool_trace {sqlite database ranges config authorities managed owners pool policy} {s t : World}
-    (opened : openIndependent sqlite database ranges config authorities managed owners s = .ok (pool, policy) t) :
-    PoolTrace sqlite database ranges config authorities managed owners pool policy s t := by
-  open Hydra.WP Std.WP in
-  apply Triple.of_ok opened; unfold openIndependent PoolTrace
-  set_option experimental.vcgen true in vcgen; subst_vars
-  cases ‹({ store := _, authorities := _ }, _) = (pool, _)›
-  exact ⟨_, _, _, _, _, _, _, ‹_›, rfl, ‹_›,
-    by simpa [poolBinding] using ‹Sql.encodeDispatchDescriptor _ _ = _›,
-    by simpa [poolBinding] using ‹bind _ _ _ _ = _›,
-    by simpa [poolBinding] using ‹ReservedSQLite.openScopedStore _ _ _ _ _ _ = _›, rfl, ‹_›⟩
-
-private theorem checked_jobs {jobs : Array Scope} {owners : ScopeOwners} {s t : World} {result}
-    (ran : (forIn jobs PUnit.unit fun job _ =>
-      if owners.allows (Lean.toJson job).compress.toUTF8 = true then pure (.yield PUnit.unit)
-      else do
-        throw (IO.userError "jobset is outside the configured registry scope ownership")
-        pure (.yield PUnit.unit) : IO PUnit) s = .ok result t) :
-    s = t ∧ ∀ job ∈ jobs, owners.allows (Lean.toJson job).compress.toUTF8 = true := by
-  rw [← Array.forIn_toList] at ran; simp only [← Array.mem_toList_iff]; generalize jobs.toList = xs at *
-  induction xs generalizing s with
-  | nil => rw [List.forIn_nil] at ran; exact ⟨((EIO.pure_ok_iff ..).mp ran).2, by simp⟩
-  | cons x xs ih =>
-    rw [List.forIn_cons] at ran; obtain ⟨_, _, first, rest⟩ := EIO.bind_ok ran
-    split at first
-    · rename_i accepted; obtain ⟨rfl, rfl⟩ := (EIO.pure_ok_iff ..).mp first
-      obtain ⟨same, tail⟩ := ih rest; exact ⟨same, List.forall_mem_cons.mpr ⟨accepted, tail⟩⟩
-    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok first; exact (EIO.throw_ok_absurd bad).elim
-
-private theorem qualified_bytes {a : Allocation} {policy : AdmissionPolicy} {assigned : Assignment}
-    (selected : Assignment.qualified a policy = .ok assigned) :
-    ∃ bytes, policy.encode = .ok bytes ∧ assigned = ⟨a, some bytes⟩ := by
-  unfold Assignment.qualified at selected
-  cases h : policy.encode <;> simp only [h, Bind.bind, Except.bind] at selected
-  · cases selected
-  · split at selected <;> [exact ⟨_, rfl, (Except.ok.inj selected).symm⟩; cases selected]
-
-/-- A mapped startup checks every configured jobset, binds one concrete quota
-to the live pool and probes the returned client with this exact assignment. -/
-public theorem startup {route : RegistryRoute} {json sqlite database config authorities managed jobs client pool}
-    {s t : World} (mapped : route.scopeOwners = some json)
-    (opened : route.open sqlite database config authorities managed jobs s = .ok (client, pool) t) :
-    ∃ a owners policy bytes probe response j,
-      Allocation.reserve route.authority route.invocationRanges = .ok a ∧
-      ScopeOwners.check route.authority route.invocationRanges json = .ok owners ∧
-      owners.authority = route.authority ∧
-      (∀ job ∈ jobs, owners.allows (Lean.toJson job).compress.toUTF8 = true) ∧
-      PoolTrace sqlite database route.invocationRanges config authorities managed (some owners) pool policy s j ∧
-      policy.encode = .ok bytes ∧ Assignment.qualified a policy = .ok ⟨a, some bytes⟩ ∧
-      client = Grpc.client (Assignment.mk a (some bytes)).binding
-        (pure ⟨route.host, route.port.toUInt16, route.timeoutMs.getD 2000⟩) ∧
-      owners.scopes[0]? = some probe ∧ client.lookup probe ByteArray.empty j = .ok response t := by
-  unfold RegistryRoute.open at opened; rw [mapped] at opened
-  split at opened
-  · obtain ⟨a, _, valid, rest⟩ := EIO.bind_ok opened
-    obtain ⟨opt, _, checked, rest⟩ := EIO.bind_ok rest
-    obtain ⟨reserved, rfl⟩ := IO.ofExcept_ok valid; obtain ⟨present, rfl⟩ := IO.ofExcept_ok checked
-    cases h : ScopeOwners.check route.authority route.invocationRanges json <;> simp [Option.mapM, h] at present
-    subst opt; obtain ⟨_, _, ran, rest⟩ := EIO.bind_ok rest; obtain ⟨rfl, allowed⟩ := checked_jobs ran
-    open Hydra.WP Std.WP in
-    apply Triple.of_ok rest; set_option experimental.vcgen true in (vcgen; subst_vars)
-    obtain ⟨hclient, hpool⟩ := Prod.mk.inj ‹(_, pool) = (_, _)›; cases hpool
-    obtain ⟨bytes, encoding, h_ab⟩ := qualified_bytes ‹Assignment.qualified _ _ = .ok _›; cases h_ab
-    exact ⟨a, _, _, bytes, _, _, _, reserved, by simp, ScopeOwners.selected h, allowed,
-      pool_trace ‹openIndependent _ _ _ _ _ _ _ _ = _›, encoding, ‹_›, hclient.symm, ‹_›,
-      by rw [← hclient]; exact ‹client.lookup _ _ _ = _›⟩
-  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok opened; exact (EIO.throw_ok_absurd bad).elim
-
 /-- Validation with the gateway's quota rules. -/
 public def ValidatedQuota (config : Config) (authorities : Array String) (managed : Bool) (configured : Quota) : Prop :=
   quota config authorities managed = .ok configured
@@ -185,7 +95,7 @@ public def Site.Write (site : Site a) (prior : List Command) (cmd : Command) (s 
       Transfer.Decision site.pin prior cmd answer
 
 /-- A fresh reply puts the accepted run at this exact position under the selected owner. -/
-public theorem Site.Write.accepted {site : Site a} {prior : List Command} {cmd : Command}
+private theorem Site.Write.accepted {site : Site a} {prior : List Command} {cmd : Command}
     {s t : World} {run : Raw} (paired : site.Write prior cmd s t)
     (observed : site.client.ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission
       cmd.candidate s = .ok (.accepted run) t) :
@@ -204,7 +114,7 @@ public def Site.Read (site : Site a) (view : List Command) (scope trigger : Byte
       Transfer.Point site.pin view scope trigger answer
 
 /-- The guarded lookup returns the run at the applied prefix under the selected owner. -/
-public theorem Site.Read.applied {site : Site a} {view : List Command} {scope trigger : ByteArray}
+private theorem Site.Read.applied {site : Site a} {view : List Command} {scope trigger : ByteArray}
     {s t : World} (paired : site.Read view scope trigger s t) :
     site.owners.allows scope = true ∧
     site.client.lookup scope trigger s = .ok ((recover a view).history (scope, trigger)) t := by
@@ -284,7 +194,7 @@ public structure ChargeHistory (policy : Policy Context Principal Worker Work Re
 
 /-- Link the active assignment to the original operation, worker and descriptor.
 No intermediate release can have been hidden by recharging that assignment. -/
-public theorem ChargeHistory.continuous {p q : Producer} {x z w : World}
+private theorem ChargeHistory.continuous {p q : Producer} {x z w : World}
     (h : ChargeHistory policy p q x z w) (same : p.grant = q.grant)
     {assignment m n} (reserved : (Producer.store p).reserve p.grant.key x = .ok () m)
     (granted : (Producer.store p).grant p.grant.key p.grant.operation p.grant.request m =
@@ -319,7 +229,7 @@ public def Site.Origin (old : Site a) (service : DurableService) (scope : Scope)
     offered = candidate ∧ old.Write prior (command scope token force candidate) n t
 
 /-- Fresh gateway success implies an accepted command after the empty lookup. -/
-public theorem Site.Origin.stored {old : Site a} {service : DurableService} {scope : Scope}
+private theorem Site.Origin.stored {old : Site a} {service : DurableService} {scope : Scope}
     {token : String} {force : Bool} {s t : World} {prior : List Command} {candidate : ByteArray}
     {run : Raw} (paired : old.Origin service scope token force s t prior candidate)
     (seen : Recorded service old.client scope token force false run s t) :

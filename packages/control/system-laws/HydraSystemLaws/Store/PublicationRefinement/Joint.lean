@@ -324,19 +324,6 @@ public def Change.runWith (change : Change) (registry : Registry) (id : Destinat
     unless retained.handle.key == retained.handle.key do throw (IO.userError "retention operation changed")
     run
 
-/-- The installation uses the factored body with an unconditional unlock finalizer. -/
-public theorem install_run (registry : Registry) (id : Destination) (epoch : Nat) :
-    install registry id epoch =
-      (Change.install epoch).runWith registry id (fun lock body => tryFinally body lock.unlock) := by
-  rfl
-
-/-- The publication uses the factored body with an unconditional unlock finalizer. -/
-public theorem publish_run (registry : Registry) (id : Destination) (q : Update Release)
-    (retained : Retained) :
-    publish registry id q retained =
-      (Change.publish q retained).runWith registry id (fun lock body => tryFinally body lock.unlock) := by
-  rfl
-
 /-- A prefix of the call ending at the effect. The raw IO tokens locate
 the calls in the program. The authoritative file and store observations
 must be supplied by the deployment for this occurrence. -/

@@ -30,12 +30,6 @@ open NamedRealizationConsumer.Postgres.ManagedObservation
 open RealizationHandoff (SelectedIntent)
 open Hydra.WP Std.WP
 
-/-- The conditional insert and readback accepted this report. A concurrent
-sender may have recorded the same reference under a different report tag. -/
-public def Committed (j : Journal) (scope : Scope) (event : Issuance.Stored)
-    (report : Json) (s t : World) : Prop :=
-  j.commit scope event report s = .ok () t
-
 /-- Even after loss of local sender state the loaded reservation must
 match the complete occurrence, assignment, receiver and checked root. -/
 public theorem State.bound {scope : Scope} (state : State scope) :

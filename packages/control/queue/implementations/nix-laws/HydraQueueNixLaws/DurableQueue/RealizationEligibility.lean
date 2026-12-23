@@ -95,30 +95,4 @@ set_option experimental.vcgen true
 
 end
 
-/-- For a cited registration, the exact-offer check followed by a successful
-system check selects the same work named by that citation. The caller must
-supply the registration of the actual key and authenticate its evidence. -/
-public theorem Policy.cited {first : UInt64} (policy : Policy)
-    {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {s t : World}
-    {intent : RealizationHandoff.SelectedIntent} {report : Citation}
-    {offers : Array (LiveAdmission.Placement UInt64 UInt64 String)}
-    (realization : ¬call.key.request < first)
-    (enrolled : hasExactOffer (RealizationEnrollment.filter intent (some report) offers) call = true)
-    (authorized : policy.allows first call s = .ok true t) :
-    ∃ selected : Selection policy call, policy.select call = .ok selected ∧
-      (∃ prepared, policy.resolve selected.launch selected.source s = .ok prepared t) ∧
-      selected.expected.outputName = intent.origin.selection ∧
-      selected.expected.derivationPath = report.derivation ∧
-      selected.scope.origin.store = report.originStore ∧
-      report.outputs.filter (·.1 == intent.origin.selection) =
-        #[(intent.origin.selection, selected.expected.outputPath)] := by
-  obtain ⟨_, _, _, _, decoded, _, _, selection, output, derivation, origin, paths⟩ :=
-    (RealizationEnrollment.exact_offer_iff _ _ _ _).mp enrolled
-  obtain ⟨selected, found, checked⟩ := (policy.allows_iff realization s t).mp authorized
-  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj (decoded.symm.trans selected.decoded))
-  have name := output.symm.trans selection
-  refine ⟨selected, found, checked, name, derivation.symm,
-    Option.some.inj (selected.launch.route.2.1.symm.trans origin), ?_⟩
-  rwa [← name]
-
 end Hydra.Controller.DurableQueue.RealizationEligibility

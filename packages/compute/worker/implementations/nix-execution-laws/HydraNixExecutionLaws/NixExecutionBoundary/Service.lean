@@ -37,7 +37,7 @@ section
 set_option experimental.vcgen true
 
 /-- Unpack a successful `openExecution` into the reopened boundary and installed callbacks. -/
-public theorem openExecution_ok {config : Configuration} {resolve : String → IO NixSelection}
+private theorem openExecution_ok {config : Configuration} {resolve : String → IO NixSelection}
     {protect : Bool} {adapter : Adapter} {a b : World}
     (opened : openExecution config resolve protect a = .ok adapter b) :
     ∃ dir u pin exec, Boundary.reopen config.directory u = .ok dir b ∧
@@ -216,14 +216,6 @@ public def Refused {Output : Type} (dir : Boundary) (grant : Binding) (s : World
   ∃ path u, dir.decisionFile grant s = .ok path u ∧
     ((∃ e t, dir.decide path grant.admission.toUTF8 u = .error e t ∧ result = .error e t) ∨
      (∃ t, dir.decide path grant.admission.toUTF8 u = .ok false t ∧ result = .ok none t))
-/-- A blocked handoff propagates an error or returns no output. -/
-public theorem Refused.outcome {Output : Type} {grant : Binding}
-    {result : EST.Out IO.Error IO.RealWorld (Option Output)}
-    (blocked : Refused dir grant s result) : (∃ e t, result = .error e t) ∨ ∃ t, result = .ok none t := by
-  rcases blocked with ⟨e, t, _, same⟩ | ⟨_, _, _, (⟨e, t, _, same⟩ | ⟨t, _, same⟩)⟩
-  · exact .inl ⟨e, t, same⟩
-  · exact .inl ⟨e, t, same⟩
-  · exact .inr ⟨t, same⟩
 /-- At a protected decision, both prevention and a retained join fence
 a delayed handoff. The worker reaches the refusal or error branch before
 the action. Already admitted work and its descendants remain external. -/
@@ -242,28 +234,6 @@ public theorem Observed.fences {later : Boundary} {grant : Binding} {Output : Ty
     | ok won t => cases won with
       | false => exact .inr ⟨t, rfl, EIO.pure_eq none t⟩
       | true => exact (exclusive target x found (linked_of_decide decided) (retained path target x located found order (reflects path located))).elim
-/-- Retiring a consumed permission cannot turn a missing physical observation
-into confirmation. The exact response and final state come directly from the
-boundary, before any journal write or local phase change. -/
-public theorem unconfirmed {a b c : World} (route : worker.RetirementRoute launches journal adapter)
-    (active : worker.ConfirmationRead h s v .active)
-    (claim : journal.read h.key h.dispatch v = .ok (some ⟨adapter.identity h, none⟩) a)
-    (retired : launches.retire h.key h.dispatch a = .ok .claimed b)
-    (silent : adapter.quiesce (adapter.identity h) h b = .ok none c) :
-    worker.confirmQuiescence h s = .ok (some .active) c := by
-  obtain ⟨u, row, checked, observed, phase⟩ := active
-  have hrec : (worker.recordManagedQuiescence h journal adapter).run v = .ok none c := by
-    unfold Worker.recordManagedQuiescence Worker.managedPermission
-    let obind := fun {α β : Type} (x : OptionT IO α) (k : α → OptionT IO β) s => congrFun (Hydra.WP.OptionT.run_bind x k) s
-    rw [obind, EIO.bind_of_ok _ (by simp only [route.1]; exact EIO.pure_eq _ _)]; dsimp only
-    rw [obind, EIO.bind_of_ok _ (by dsimp only [OptionT.run, OptionT.mk]; rw [EIO.bind_of_ok _ claim]; simp [Option.filter]; exact EIO.pure_eq _ _)]
-    simp only [Option.isNone_none, ↓reduceIte]
-    rw [obind, EIO.bind_of_ok _ (OptionT.lift_some_iff.mpr retired)]; dsimp only
-    rw [obind, EIO.bind_of_ok _ (by simp only [guard]; exact EIO.pure_eq _ _)]; dsimp only
-    rw [obind]; dsimp only [OptionT.run, OptionT.mk]; rw [EIO.bind_of_ok _ silent]; exact EIO.pure_eq none c
-  rw [Worker.confirmQuiescence, EIO.bind_of_ok _ checked,
-    EIO.bind_of_ok _ ((EIO.lift_BaseIO_eq _ u).trans (by rw [observed])), route.2]
-  dsimp only; rw [Worker.confirmManaged, phase, ite_eq_right (by simp), EIO.bind_of_ok _ hrec]; exact EIO.pure_eq _ c
 end
 end
 /-- Invoke the configured service manager in wait mode for the whole group. -/
@@ -319,7 +289,7 @@ isolation options. Its environment comes from the helper process. -/
     (match link with | none => #["--no-link"] | some path => #["--out-link", path.toString]) ++ #["--json", "--", installable]
 /-- A returned helper report gives the child status and stdout, even on
 failure. Neither observation counts descendants or fences delayed starts. -/
-public theorem buildCommand_child {nix : System.FilePath} {unit installable : String}
+private theorem buildCommand_child {nix : System.FilePath} {unit installable : String}
     {mode : BuildMode} {link : Option System.FilePath} {observed : CommandExit} {s t : World}
     (run : buildCommand nix unit installable mode link s = .ok observed t) :
     nix.isAbsolute ∧ (∀ path ∈ link, path.isAbsolute) ∧ ∃ child,
@@ -373,7 +343,7 @@ public def ClaimRead (ledger : LaunchLedger) (binding : Binding)
     (remote : RemoteReader := noReader) (rooted : Bool := false) : Prop :=
   ledger.observeWithReader ⟨binding.key, binding.dispatch⟩ origin remote rooted s = .ok (.observed (some claim)) t
 /-- SQLite uses the existing pinned lookup even for a delayed handoff. -/
-public theorem ClaimRead.sqlite {executable database binding origin claim s t remote rooted}
+private theorem ClaimRead.sqlite {executable database binding origin claim s t remote rooted}
     (read : ClaimRead (.sqlite executable database) binding origin claim s t remote rooted) :
     ∃ u, (LaunchLedger.sqlite executable database).readClaim ⟨binding.key, binding.dispatch⟩ origin u = .ok (some claim) t := by
   unfold ClaimRead LaunchLedger.observeWithReader LaunchLedger.observeClaim at read
@@ -381,7 +351,7 @@ public theorem ClaimRead.sqlite {executable database binding origin claim s t re
   cases ClaimObservation.observed.inj ‹ClaimObservation.observed _ = _›; subst_vars; exact ⟨_, ‹_›⟩
 /-- A remote observation checks the exact history, claimant and protection
 mode and calls the supplied reader with this dispatch and configured route. -/
-public theorem ClaimRead.remote {history scope claimant host port timeoutMs binding origin claim s t remote rooted}
+private theorem ClaimRead.remote {history scope claimant host port timeoutMs binding origin claim s t remote rooted}
     (read : ClaimRead (.remoteNamed history scope claimant host port timeoutMs) binding origin claim s t remote rooted) :
     origin = some ("hydra_resource_reserved", history) ∧ binding.dispatch.claimant = claimant ∧
       rooted = true ∧ ∃ u, remote history scope claimant host port timeoutMs ⟨binding.key, binding.dispatch⟩ u = .ok (some claim) t := by
@@ -410,13 +380,13 @@ public def BuildEntry (config : ExecutionConfig Ledger) (mode : BuildMode)
     (store.mapM fun _ => OutputRoot.reserve config.directory (dir.identity binding)) r = .ok link u
 /-- A completed admission published these exact bytes by exclusive link.
 The link can precede the return of the decision's staging cleanup. -/
-public theorem BuildEntry.linked {config : ExecutionConfig Ledger} {mode link u dir grant path k}
+private theorem BuildEntry.linked {config : ExecutionConfig Ledger} {mode link u dir grant path k}
     (entry : BuildEntry config mode link u dir grant path k) : Linked dir grant path k :=
   let ⟨_, _, _, _, _, _, won, _⟩ := entry; linked_of_decide won
 /-- In a rooted invocation the derivation observation is followed by the
 actual reservation for this execution. Its return state is the manager's
 input state in the ordered entry theorem. -/
-public theorem BuildEntry.rooted {config : ExecutionConfig Ledger} {mode root u dir grant path k}
+private theorem BuildEntry.rooted {config : ExecutionConfig Ledger} {mode root u dir grant path k}
     (entry : BuildEntry config mode (some root) u dir grant path k) :
     ∃ (selected : ExecutionAuthority.NixSelection)
       (request : Evaluator.DerivationEvidence.Request selected.storeDir selected.job selected.output)
@@ -562,39 +532,11 @@ public theorem completed_admission {request report : String} {s t : World}
       let unit := buildUnitName ⟨scope, binding.occurrence⟩
       ManagerReply config unit installable mode link observed u v ∧ observed.exitCode = 0 ∧ observed.report = report :=
   completed_admission_with_reader (remote := noReader) ok
-/-- The detached executor returned directly from a pending claim read.
-The handoff was decoded and its origin checked at the reopened boundary. -/
-public def PendingRoute (request : String) (config : Configuration) (dir : Boundary)
-    (grant : Binding) (remote : RemoteReader) (t : World) : Prop :=
-  ∃ json handoff rooted a b c e,
-    Json.parse request = .ok json ∧ handed json handoff ∧ handoff.configuration = config ∧
-    handoff.scope = dir.name ∧ grant = ⟨handoff.handle.key, handoff.handle.dispatch⟩ ∧
-    Boundary.reopen config.directory a = .ok dir b ∧ dir.requireLedger handoff.origin b = .ok () c ∧
-    config.launches.observeWithReader ⟨grant.key, grant.dispatch⟩ handoff.origin remote rooted e = .ok .routeStillPending t
-/-- A pending reply requires a routed ledger. The injected remote reader,
-ordinary SQLite and fixed PostgreSQL readers cannot request a retry. -/
-public theorem PendingRoute.routed {request config dir grant remote t}
-    (pending : PendingRoute request config dir grant remote t) :
-    (match config.launches with
-      | .postgresRouted .. | .postgresRoutedAuthority .. | .postgresEvidenceRouted .. => True | _ => False) := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, read⟩ := pending
-  generalize config.launches = ledger at read ⊢; cases ledger <;> try trivial
-  all_goals
-    unfold LaunchLedger.observeWithReader observeNamed LaunchLedger.observeClaim at read
-    simp only [LaunchLedger.routedObservation?] at read; (apply Triple.of_ok read; vcgen); simp_all
 section
 variable {dir : Boundary} {grant : Binding} {s u t : World} {path : System.FilePath}
 /-- Admission ends at the real input world of the action. -/
 public def Entered (dir : Boundary) (grant : Binding) (path : System.FilePath) (s u : World) : Prop :=
   ∃ k, DecisionTarget dir grant s path k ∧ dir.decide path grant.admission.toUTF8 k = .ok true u
-/-- An IO exception from the action propagates at that same world. The
-successful admission link remains the last decision made by this wrapper.
-The action itself must be isolated from the protected record namespace. -/
-public theorem Entered.interrupted {Output : Type} {action : IO (Output × Option String)}
-    {error : IO.Error} (entry : Entered dir grant path s u) (failed : action u = .error error t) :
-    (∃ k, DecisionTarget dir grant s path k ∧ Linked dir grant path k) ∧ dir.runRetaining grant action s = .error error t := by
-  obtain ⟨k, found, won⟩ := entry; refine ⟨⟨k, found, linked_of_decide won⟩, ?_⟩
-  (apply Triple.error_of; unfold Boundary.runRetaining; dsimp only; vcgen) <;> simp_all [DecisionTarget]
 /-- Validate the decision namespace again and publish the version-two
 record with exactly the bytes supplied by the joined action. -/
 public def JoinRecorded (dir : Boundary) (grant : Binding) (path : System.FilePath)
@@ -671,7 +613,7 @@ private theorem admitted_readback (worker : WorkerInstance) (occurrence : Recove
   exact ⟨⟨_, ‹_›⟩, (‹{ observed : Recovery.ExecutionIdentity // observed = occurrence }›).property, rfl⟩
 /-- For the remote route of the decoded execution payload, the entry trace
 includes the actual managed admission call and ties it to the local decision. -/
-public theorem AdmittedRead.port
+private theorem AdmittedRead.port
     {remote : RemoteReader} {endpoint : AdmissionEndpoint} {worker : WorkerInstance}
     {occurrence : Recovery.ExecutionIdentity} {payload report : String} {config : Configuration}
     {dir : Boundary} {binding : Binding} {rooted : Bool} {b t : World}

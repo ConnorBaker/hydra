@@ -168,7 +168,7 @@ public theorem Lookup.agrees (lookup : Lookup sqlite ledger journal.scope grant 
 /-- A successful SQLite visit made the same ordered registration calls as
 a full replay restricted to this page. Durable effects and agreement of
 keys across retries remain external. -/
-public theorem Appended.replayed (done : Appended journal registry limits rules grant work before page s t)
+private theorem Appended.replayed (done : Appended journal registry limits rules grant work before page s t)
     (opened : Opened sqlite ledger journal)
     (lookup : Lookup sqlite ledger journal.scope grant prefixRows before.next page.reports s) :
     ∃ prior u v, journal.prior grant page.reports s = .ok prior u ∧
@@ -236,7 +236,7 @@ private theorem interruption {observe : IO (Option SQLite.Position)} {cause : IO
   intro h; unfold SQLite.interrupted at h; apply Triple.of_ok h; vcgen
 
 /-- A returned SQLite append passed the actual per-row ordinal guard. -/
-public theorem Opened.consecutive (opened : Opened sqlite ledger journal)
+private theorem Opened.consecutive (opened : Opened sqlite ledger journal)
     (done : AppendResult journal grant before page.reports page.terminal s (.ok () t)) :
     page.reports.toList.map (·.ordinal) = List.range' before.next page.reports.size := by
   obtain ⟨_, scope, rfl⟩ := opened.handle; obtain ⟨evidence, done⟩ := done
@@ -259,15 +259,6 @@ public theorem Replay.ordinals
     obtain ⟨_, _, _, _, _, _, _, _, write⟩ := done
     rw [List.map_append, ih, opened.consecutive (page := batch) write]
     simpa [List.range_eq_range'] using (List.range'_append (s := 0) (m := pos.next) (n := batch.reports.size) (step := 1))
-
-/-- A first answer at ordinal zero suppresses this selected duplicate on
-resumption. Without that row the empty request list is impossible. -/
-public theorem omitted (event : Iets.Report × String)
-    (selected : demand limits rules grant work [] ⟨1, event⟩ ≠ []) :
-    Classified limits rules grant work #[⟨0, event⟩] #[⟨1, event⟩] [] ∧
-    ¬ Classified limits rules grant work #[] #[⟨1, event⟩] [] := by
-  obtain ⟨_, duplicate, renewed⟩ := false_prior event selected
-  exact ⟨duplicate, fun fresh => renewed fresh.exact.symm⟩
 
 section Progress
 
@@ -425,7 +416,7 @@ rejection. Both passes confirmed the same selection prefix. The underlying
 call which threw and the one which returned use identical parent evidence.
 No seal or agreement beyond this row is needed. The error does not tell
 whether the first call committed or what key it might have allocated. -/
-public theorem Interrupted.retry {journal : SQLite.Journal} {other : Writer} {x y : World}
+private theorem Interrupted.retry {journal : SQLite.Journal} {other : Writer} {x y : World}
     {pos : SQLite.Position} {page : Batch}
     (failed : Interrupted registry limits rules grant work prior rows s t n cause)
     (done : Appended journal other limits rules grant work pos page x y)
@@ -605,7 +596,7 @@ extend the page. Its returned parent intents and keys start with all the
 original receipts in order, including repeats. Both prior reads must answer
 against the same prefix. The caller establishes that the registry retained
 its bindings through the append error and the next prior read. -/
-public theorem Registered.retry {sqlite ledger : System.FilePath}
+private theorem Registered.retry {sqlite ledger : System.FilePath}
     {old journal : SQLite.Journal} {other : Writer} {a b x y : World}
     {pos : SQLite.Position} {page retry : Batch} {prefixRows : List Row}
     {view nextView : World → Model → Prop} {initial : Model}
@@ -639,13 +630,6 @@ public theorem Registered.retry {sqlite ledger : System.FilePath}
   rw [split, Runtime.same_pairs last first pairs eq (fun p h => recorded p (split ▸ List.mem_append_left more h))
     (fun p h => retained _ _ (kept _ _ (known p h)))] at newCalls
   exact ⟨.append history reopened again appended, pairs, seen, v, w, more, oldCalls, count, exactOld, newRead, newCalls, write⟩
-
-/-- Failure of the actual private action launched by the report sweep. -/
-public def Failed {ε : Type} (sqlite : System.FilePath) (registrations : RegistrationSource)
-    (store : Hydra.Completion.ResourceReservation.Store) (resolve : String → Option (Endpoint ε))
-    (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (config : Config)
-    (grant : RecordedGrant) (s t : World) (cause : IO.Error) : Prop :=
-  advance sqlite registrations store resolve journal registry limits config grant s = .error cause t
 
 /-- A returned page error other than a registration IO failure. -/
 public def Rejected (registry : Writer) (limits : Array Limit) (rules : Array Rule)
@@ -689,14 +673,6 @@ public theorem Rejected.requests (failed : Rejected registry limits rules grant 
     | unanswered => exact False.elim (other _ _ rfl)
     | conflict answer => obtain ⟨bytes, built, ensured⟩ := attributed_ok producer answer; exact ⟨item, rest, bytes, rfl, built, .inl ⟨rfl, ensured⟩⟩
     | exhausted answer => obtain ⟨bytes, built, ensured⟩ := attributed_ok producer answer; exact ⟨item, rest, bytes, rfl, built, .inr ⟨rfl, ensured⟩⟩
-
-/-- The named visit loses the distinction between exhaustion and conflict
-when it converts a registration refusal to a caller-visible diagnostic. -/
-@[expose] public def diagnostic : Error → IO.Error
-  | .registrationIO _ cause => cause
-  | .conflictingReport ordinal name =>
-    IO.userError s!"conflicting evaluator binding at ordinal {ordinal} for {Lean.toJson name}"
-  | _ => IO.userError "could not materialize the next exact evaluator report page"
 
 end Interrupted
 

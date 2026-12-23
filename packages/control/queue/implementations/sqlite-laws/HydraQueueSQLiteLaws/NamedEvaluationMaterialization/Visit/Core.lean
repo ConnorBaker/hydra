@@ -462,19 +462,4 @@ public theorem Confirmed.receipt {items : List Pending} {item : Pending} {produc
   | push _ source built registered ih =>
     exact (List.mem_append.mp selected).elim ih (fun h => by obtain rfl := List.mem_singleton.mp h; exact ⟨source, _, _, _, _, built, registered⟩)
 
-/-- At frontier one an invented matching answer at ordinal zero passes
-the ordinal bound and suppresses all requests from this selected answer.
-An independent prefix without this name would require a registration. -/
-private theorem false_prior (event : Event) (selected : demand limits rules grant work [] ⟨1, event⟩ ≠ []) :
-    (∀ row ∈ (#[⟨0, event⟩] : SQLite.Rows), row.ordinal < 1) ∧
-    Classified limits rules grant work #[⟨0, event⟩] #[⟨1, event⟩] [] ∧ due limits rules grant work [] [⟨1, event⟩] ≠ [] := by
-  refine ⟨by simp, ⟨restore (initial grant work) ⟨0, event⟩, ?_⟩, by simpa [due]⟩
-  have sel : Core.selectRow observeJob work.attempt (restore (initial grant work) ⟨0, event⟩)
-      ⟨1, event.1.name, event.1.result⟩ = .ok (restore (initial grant work) ⟨0, event⟩, none) := by
-    simp [restore, initial, Ingestion.ReportTable.initial, Ingestion.ReportTable.offer, Core.selectRow, Evaluation.Phase.offerDisposition]
-  change appendRow (fun row : Event => (row.1.name, row.1.result)) observeJob work.attempt
-    (fun c : Citation => selectedOutputs rules c.name c.job) (build limits rules grant)
-    (restore (initial grant work) ⟨0, event⟩, []) ⟨1, event⟩ >>= pure = some _
-  simp [appendRow, sel, Except.toOption, Runtime.requests]
-
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

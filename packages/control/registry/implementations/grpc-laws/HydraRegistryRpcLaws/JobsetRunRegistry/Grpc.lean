@@ -51,17 +51,6 @@ public def AdmittedCommand (authority bytes scope : ByteArray) (method : Method)
   bytes.size ≤ maxRequestBytes ∧ authority.isEmpty = false ∧
     method.decode bytes = .ok (authority, scope, command)
 
-/-- Typed `UnaryHandlerSpec` capturing the admitted execution and reply encoding of `handle`. -/
-public def executeSpec (authority scope : ByteArray) (registry : ByteRegistry)
-    (command : Command) : UnaryHandlerSpec Unit ByteArray where
-  decode := fun _ => .ok ()
-  action := fun _ => do
-    let (result, entries) ← execute registry scope command
-    match encodeReply authority scope result entries with
-    | .ok encoded => return .ok encoded
-    | .error message => return .error (.resourceExhausted message)
-  encode := id
-
 /-- For any admitted request, `handle` reduces directly to executing `command` and encoding its reply. -/
 public theorem handle_admitted {authority bytes scope : ByteArray} {registry : ByteRegistry}
     {method : Method} {command : Command}
@@ -220,13 +209,6 @@ private theorem ensure_iff_of_call {authority : ByteArray} {endpoint : IO Endpoi
     · rintro ⟨rfl, _⟩; apply Triple.ok_of; vcgen; simp_all
   | conflict => change (pure Registration.conflict : IO _) t = .ok result t ↔ _; rw [EIO.pure_ok_iff]; exact ⟨fun h => ⟨h.1.symm, trivial⟩, fun h => ⟨h.1.symm, rfl⟩⟩
   | exhausted => change (pure Registration.exhausted : IO _) t = .ok result t ↔ _; rw [EIO.pure_ok_iff]; exact ⟨fun h => ⟨h.1.symm, trivial⟩, fun h => ⟨h.1.symm, rfl⟩⟩
-
-/-- No definitive response was obtained from the native adapter. -/
-public def Unanswered (authority : ByteArray) (endpoint : IO Endpoint)
-    (resolve : AddressResolver)
-    (scope trigger submission candidate : ByteArray) (s : World)
-    (e : IO.Error) (t : World) : Prop :=
-  call authority endpoint resolve scope (.register trigger submission candidate) s = .error e t
 
 /-- The successful body actually consumed by this Register call, before
 reply decoding or the client's submission and binding checks. -/

@@ -46,19 +46,8 @@ Error details and the identity of the final token are outside this comparison. -
 public def Answers {α : Type} (action : IO α) (p : α → Prop) : Prop :=
   ∀ (s : World) a, (∃ t, action s = .ok a t) ↔ p a
 
-private theorem Answers.bind {α β : Type} {a : IO α} {k : α → IO β}
-    {p : α → Prop} {q : α → β → Prop} (first : Answers a p) (next : ∀ x, Answers (k x) (q x)) :
-    Answers (a >>= k) (fun y => ∃ x, p x ∧ q x y) := fun s y =>
-  ⟨fun ⟨_, run⟩ => let ⟨x, _, ax, ky⟩ := EIO.bind_ok run; ⟨x, (first _ _).mp ⟨_, ax⟩, (next x _ _).mp ⟨_, ky⟩⟩,
-   fun ⟨x, px, qy⟩ => let ⟨_, ax⟩ := (first s x).mpr px; let ⟨_, ky⟩ := (next x _ y).mpr qy; ⟨_, EIO.bind_ok_iff.mpr ⟨x, _, ax, ky⟩⟩⟩
-
 section
 set_option experimental.vcgen true
-
-private theorem decoded (row : String) : Answers (ReservationScope.decodeObservation .named row)
-    (fun pair => ReservationScope.parseObservation .named row = .ok pair) := fun s pair =>
-  ⟨fun ⟨_, ok⟩ => by apply Triple.of_ok ok; unfold ReservationScope.decodeObservation; vcgen; grind,
-   fun _ => ⟨s, by apply Triple.ok_of; unfold ReservationScope.decodeObservation; vcgen <;> grind⟩⟩
 
 private theorem checked (id : Identity) {read : IO (String × Option String)}
     {p : (String × Option String) → Prop} (obs : Answers read p) :

@@ -159,15 +159,6 @@ public theorem Confirmation.reference {state route expected first report u v w r
   rcases ack with ⟨fresh, eq, _⟩ | ⟨r, _, pinned, _, valid, _⟩; · exact .inl ⟨fresh, eq⟩
   rw [stored] at valid; cases valid; exact .inr pinned
 
-/-- Recover the first checked reference from the returned confirmation
-and the session’s requirement to respect an existing pin. -/
-private theorem Confirmation.first_reference {state route expected first report u v w ref}
-    (ack : Confirmation o state route expected first report u v w)
-    (checked : o.checkReport report = .ok ref) (pinned : ∀ r, expected = some r → r = ref) :
-    o.checkReport first = .ok ref := by
-  rcases ack with ⟨_, rfl, _⟩ | ⟨_, _, known, _, valid, _⟩; · exact checked
-  exact (pinned _ known) ▸ valid
-
 open Command in
 /-- Select the exact issuance companion or establish why the command
 took the ordinary path. Missing and legacy files confer no authority. -/
@@ -235,26 +226,8 @@ for one first export. Keep the writer and its files protected through use. -/
     issue q target ⟨id, key, q.build, offers, winner, target, request.source, receipt⟩ = .ok order ∧
     Saved destination request registration winner order c d ∧ Command.save destination order d = .ok () e
 
-/-- Separate the initial write from a retry against a prior binding. -/
-private theorem first_export {destination request receipt readers} {s t : World}
-    (issued : run destination request receipt readers s = .ok () t) :
-    ∃ a b present, Command.regular (destination.toString ++ ".direct") a = .ok present b ∧
-      (present = false → ∃ q offers registration winner order, Export destination request receipt readers q offers registration winner order b) := by
-  unfold run at issued; split at issued; case isFalse => obtain ⟨_, _, bad, _⟩ := EIO.bind_ok issued; exact (EIO.throw_ok_absurd bad).elim
-  obtain ⟨_, _, locked⟩ := Issue.withLock_ok issued; obtain ⟨scheduled, _, _, rest⟩ := EIO.bind_ok locked
-  cases scheduled
-  · obtain ⟨exported, _, _, rest⟩ := EIO.bind_ok rest; obtain ⟨present, _, checked, rest⟩ := EIO.bind_ok rest
-    refine ⟨_, _, present, checked, fun h => ?_⟩; subst h
-    cases exported
-    · simp only [Bool.false_eq_true, ↓reduceIte] at rest; apply Triple.of_ok rest; set_option experimental.vcgen true in vcgen; subst_vars
-      obtain ⟨identity, requestKey, _⟩ := issue_matches ‹issue _ _ _ = Except.ok _›; simp only [Bool.and_eq_true, beq_iff_eq] at *
-      rcases ‹((_ = _ ∧ _ = _) ∧ _ = request.operation) ∧ toString _ = request.assignment› with ⟨⟨⟨_, _⟩, hop⟩, hass⟩
-      exact ⟨_, _, _, _, _, _, _, _, _, by assumption, by assumption, identity, requestKey, hop, hass, by assumption, by assumption, by assumption⟩
-    · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-  · obtain ⟨_, _, bad, _⟩ := EIO.bind_ok rest; exact (EIO.throw_ok_absurd bad).elim
-
 /-- Recover the scoped direct citation and frozen offer from the exported order. -/
-public theorem Export.assembled {destination request receipt readers q offers registration winner order a}
+private theorem Export.assembled {destination request receipt readers q offers registration winner order a}
     (issued : Export destination request receipt readers q offers registration winner order a) :
     q.grant.operation = winner.offer.operation ∧ q.grant.assignment = winner.assignment ∧
     q.build.expectedPath = some q.expectedPath ∧ winner.offer ∈ offers ∧
@@ -283,34 +256,6 @@ namespace Hydra.Controller.NamedDelivery.Command
 
 open Store
 
-/-- The local source check and process result for one selected order.
-A direct copy runs under the registry lock. A cache publisher holds
-only the exact source key after a lock-protected handoff. -/
-public def Attempted (config : Sender) (nix : System.FilePath) (client : Nix.Client)
-    (order : Order) (exit : PublicationExit) (s t : World) : Prop :=
-  ∃ claim name work registry authority current u v,
-    order.check = .ok claim ∧ Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor = .ok (name, work) ∧
-    work.targetStore = some "local" ∧ work.storeDir = some "/nix/store" ∧
-    claim.source.directory = config.directory ∧ order.receiver = config.receiver ∧
-    (System.FilePath.mk config.directory).isAbsolute = true ∧ config.directory.contains '\x00' = false ∧
-    Retention.openLocal nix client ⟨config.directory⟩ "local" "/nix/store" s = .ok (registry, authority) u ∧
-    registry.observeReference order.source.toUTF8 "publish" u = .ok (.retained current) v ∧
-    current.handle.reference = order.source.toUTF8 ∧ current.observation.roots = #[claim.root] ∧
-    (∀ path : String, current.observation.table[path]? = claim.table[path]?) ∧
-    (∃ y, PublicationRefinement.Joint.VerifiedRead registry "publish" current y) ∧
-    ((∃ socket, exit = .direct ∧ config.directSocket? = some socket ∧ config.publisher? = none ∧
-      validSocket socket = true ∧ current.handle.key = claim.source.key ∧
-      Retention.Guarded registry claim.source.key current
-        (Nix.Client.copyTo client nix ⟨client.executable, "unix://" ++ socket⟩ claim.root.path) v t) ∨
-    (∃ publisher bin, config.directSocket? = none ∧ config.publisher? = some publisher ∧
-      (System.FilePath.mk publisher).isAbsolute = true ∧ publisher.contains '\x00' = false ∧
-      nix.parent = some bin ∧ current.handle.key = claim.source.key ∧
-      Retention.UsedBy registry claim.source.key current (fun a b => ∃ pushed,
-        (IO.Process.output {
-          cmd := publisher, args := #["push", claim.root.path]
-          env := #[("NIX_REMOTE", some client.store), ("PATH", some bin.toString)] } : IO IO.Process.Output)
-            a = .ok pushed b ∧ exit = .cache pushed.exitCode) v t))
-
 end Hydra.Controller.NamedDelivery.Command
 
 namespace Hydra.Controller.NamedDelivery.Grpc
@@ -332,7 +277,7 @@ private theorem same_outcome {q' : Request} {left right : Reply}
 
 /-- A decoded confirmation at the paired handler identifies the exact
 callback and its encoded reply, retaining the codec’s JSON comparison. -/
-public theorem handled {requested : Request}
+private theorem handled {requested : Request}
     (decoded : decodeRequest limit input = some q)
     (ok : handle limit call input s = .ok (output, .ok) t)
     (accepted : decodeReply limit requested output = some ⟨requested, .confirmed report⟩) :
@@ -596,37 +541,6 @@ public theorem delivered_sender {Fact : Type*} (allowed : Demand Fact (Realizati
   refine ⟨issued.dispatch bound picked, ?_, history.imp (fun h => ⟨h.1, h.2.symm.trans recorded.symm⟩) id,
     paired_publication (cfg := cfg) (nonce := nonce) (action := action) allowed facts classify assembled (Grpc.client_decoded base.2.2.2.2.2) decoded⟩
   rcases history with ⟨_, rfl⟩ | known; exact stored; rwa [← pinned reference known] at checked
-
-/-- Relate a first direct export to a sender using that export. The caller
-identifies the original issuing occurrence, protects the export and ACK
-history, authenticates both reads and pairs the confirming client call
-with its receiving handler. The order alone omits the submission token. -/
-public theorem direct_sender {Fact : Type*} (allowed : Demand Fact (Realization.Interpretation String String Artifact))
-    (facts : Set Fact) (classify : Artifact → Option String) {destination request receipt readers} {i j : World}
-    (issued : Direct.run destination request receipt readers i = .ok () j)
-    (done : Command.runSender file orderFile state false configured stage s = .ok report t) :
-    ∃ a b cfg o x y route event first expected u v w, ∃ action nonce k, let req : Request := ⟨o, nonce, action⟩
-        SenderConfirm state stage report a b cfg o x y route event first expected u v w action nonce k ∧
-        ∃ before after present, Command.regular (destination.toString ++ ".direct") before = .ok present after ∧
-          (present = false → ∃ q offers registration winner original,
-            Direct.Export destination request receipt readers q offers registration winner original after ∧
-            q.grant.operation = winner.offer.operation ∧ q.grant.assignment = winner.assignment ∧
-            winner.offer ∈ offers ∧ winner.path = q.expectedPath ∧ original.receiver = request.receiver ∧
-            original.directory = request.directory ∧ original.source = request.source ∧ original.receipt = receipt ∧
-            (b = destination → o = original → event = none → ∃ reference, o.checkReport first = .ok reference ∧
-              o.checkReport report = .ok reference ∧ ((expected = none ∧ first = report) ∨ expected = some reference) ∧
-              PairedPublication allowed facts classify cfg.maxBytes o req report winner.retained request.source
-                request.directory q.build.derivationPath q.build.outputName winner.path)) := by
-  obtain ⟨a, b, cfg, o, x, y, route, event, first, expected, u, v, w, _, action, nonce, k, base, decoded⟩ := sender_confirmed_call done
-  obtain ⟨before, after, present, lookup, initial⟩ := Direct.first_export issued
-  refine ⟨a, b, cfg, o, x, y, route, event, first, expected, u, v, w, action, nonce, k, base, before, after, present, lookup, fun fresh => ?_⟩
-  obtain ⟨q, offers, registration, winner, original, exported⟩ := initial fresh
-  obtain ⟨operation, assignment, _, offer, path, receiver, directory, source, evidence, _, _, drv, assembled⟩ := exported.assembled
-  refine ⟨q, offers, registration, winner, original, exported, operation, assignment, offer, path, receiver, directory, source, evidence, ?_⟩
-  rintro rfl rfl rfl; obtain ⟨_, ref, _, _, _, _, checked, pinned, _⟩ := delivered_report assembled base.2.2.1
-  have stored := base.2.2.2.1.first_reference checked pinned
-  refine ⟨ref, stored, checked, base.2.2.2.1.reference stored, ?_⟩
-  rw [← drv]; exact paired_publication (cfg := cfg) (nonce := nonce) (action := action) allowed facts classify assembled (Grpc.client_decoded base.2.2.2.2.2) decoded
 
 end Hydra.Controller.NamedDelivery
 

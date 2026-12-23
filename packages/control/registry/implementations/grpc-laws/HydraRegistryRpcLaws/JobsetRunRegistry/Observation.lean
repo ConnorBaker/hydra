@@ -183,32 +183,6 @@ public theorem snapshot_distinct (view : Snapshot ByteArray ByteArray ByteArray 
       (List.filter_sublist ..)
     exact ⟨triggers.sublist (sub.map _), invocations.sublist (sub.map _)⟩
 
-/-- The caller retains the original query, even when the v1 listener
-receives a smaller row limit. Only the response uses that effective width. -/
-public def AcceptsNative (view : Snapshot ByteArray ByteArray ByteArray ByteArray)
-    (query : Command ByteArray ByteArray)
-    (response : Σ q : Command ByteArray ByteArray, Reply ByteArray ByteArray q) : Prop :=
-  match query with
-  | .page scope after limit =>
-    response = ⟨.page scope after limit, observe view (.page scope after (min limit Grpc.maxPageSize))⟩
-  | _ => Accepts view query response
-
-public theorem projected_page (view : Snapshot ByteArray ByteArray ByteArray ByteArray)
-    (scope : ByteArray) (after : UInt64) (limit : Nat) old (rows : Array (ByteArray × Run ByteArray ByteArray)) :
-    let q := Command.page (Trigger := ByteArray) scope after limit
-    Hydra.Protocol.AuthorityCall.Projected (AcceptsNative view) q old
-      [.request q, .response ⟨q, rows⟩] ↔
-        rows = observe view (.page scope after (min limit Grpc.maxPageSize)) := by
-  intro q
-  rw [Hydra.Protocol.AuthorityCall.projected_iff]
-  constructor
-  · rintro ⟨reply, trace⟩
-    obtain ⟨same, accepted⟩ := Hydra.Protocol.RequestReply.accepted_trace trace
-    cases same
-    exact eq_of_heq (Sigma.mk.inj accepted).2
-  · rintro rfl
-    exact ⟨_, Hydra.Protocol.RequestReply.response_trace rfl⟩
-
 /-- One successful Register transfer. The caller consumed the exact
 body sent for this admitted request. Only the actual successful encoding
 at this port must decode faithfully. The client result is not assumed. -/
