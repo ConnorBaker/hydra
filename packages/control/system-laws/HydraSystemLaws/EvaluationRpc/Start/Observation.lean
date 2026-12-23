@@ -307,7 +307,7 @@ private theorem unknownProfile_heard {prior : Entry}
 
 /-- Matched unknown-profile status identifies a refusal before any service
 effect. This does not classify an unpaired status or an intermediate proxy. -/
-public theorem refused {status : _root_.Grpc.Status}
+private theorem refused {status : _root_.Grpc.Status}
     (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok (.error (.status status)) t)
     (missing : status.code = .notFound) (paired : Delivered i q endpoint s t) :
     i.worker.profileBinding? q.request.profile = .ok none ∧ i.initial = i.final ∧
@@ -534,7 +534,7 @@ public def StatusDelivered (i : Invocation) (server id : Id) (q : Submission) (e
 
 /-- The authority check precedes profile lookup. Missing profiles and failed
 binding computations both refuse before the service's journal action. -/
-public theorem missing {status : _root_.Grpc.Status}
+private theorem missing {status : _root_.Grpc.Status}
     (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q))
     (run : handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, status) i.final)
     (absent : status.code = .notFound) :
@@ -608,7 +608,7 @@ private theorem refusal_trace {reason : EvaluationStart.Refusal} (heard : i.hear
 
 /-- A matched unknown-profile status projects to refusal at any prior journal
 state. This identifies no usable binding, without implying the key is absent. -/
-public theorem refused {status : _root_.Grpc.Status}
+private theorem refused {status : _root_.Grpc.Status}
     (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.error (.status status)) t)
     (absent : status.code = .notFound) (paired : StatusDelivered i server id q endpoint s t) :
     server = id ∧ (i.worker.profileBinding? q.request.profile).toOption.join = none ∧
@@ -622,7 +622,7 @@ public theorem refused {status : _root_.Grpc.Status}
 /-- One status code covers two checks before the service call and a
 conflict reported by the service. The precheck and the service use the
 same immutable profile inventory. -/
-public theorem precondition {status : _root_.Grpc.Status}
+private theorem precondition {status : _root_.Grpc.Status}
     (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q))
     (call : handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, status) i.final)
     (failed : status.code = .failedPrecondition) :
@@ -752,7 +752,7 @@ public def Retained (entries : Journal.Attempt → Entry) (request : Prelaunch.R
 
 /-- At one attempt, the retained winner determines every validated
 request field, including the profile key and operation token. -/
-public theorem Retained.unique {entries : Journal.Attempt → Entry} {first next : Prelaunch.Request}
+private theorem Retained.unique {entries : Journal.Attempt → Entry} {first next : Prelaunch.Request}
     (old : Retained entries first) (replay : Retained entries next)
     (checked : first.validate = .ok ()) (valid : next.validate = .ok ()) (same : first.attempt = next.attempt) : first = next := by
   apply Prelaunch.Request.eq_of_source checked valid same; unfold Retained at old replay; rw [same] at old
@@ -789,7 +789,7 @@ variable {id server : JournalAuthority.Id} {endpoint : Grpc.Endpoint}
 
 /-- An existing journal may be the prelaunch winner. Neither answer
 certifies that a producer is running. -/
-public theorem ProtectedAdmission.classify (accepted : ProtectedAdmission id endpoint q i prior a s t) :
+private theorem ProtectedAdmission.classify (accepted : ProtectedAdmission id endpoint q i prior a s t) :
     (a = .admitted ↔ prior = none) ∧
     (a = .existing ↔ prior = some (.producer q.source) ∨ ∃ outcome, prior = some (.stopped q.source outcome)) := by
   have decision := accepted.decision
@@ -799,7 +799,7 @@ public theorem ProtectedAdmission.classify (accepted : ProtectedAdmission id end
 /-- Given retention of the first decision, another accepted request
 for the same attempt must be an exact replay, even on another listener.
 Both submissions agree on every field. -/
-public theorem ProtectedAdmission.replay {other : Grpc.Endpoint} {later : Submission} {j : Invocation} {u v : World}
+private theorem ProtectedAdmission.replay {other : Grpc.Endpoint} {later : Submission} {j : Invocation} {u v : World}
     (first : ProtectedAdmission id endpoint q i prior .admitted s t)
     (next : ProtectedAdmission id other later j (begin prior q.source).2 a u v)
     (attempt : q.request.attempt = later.request.attempt) : a = .existing ∧ q = later := by

@@ -415,7 +415,7 @@ public theorem Run.replay {other : Writer} {callback : Note} {notify : Page → 
 /-- The last page of a nonempty run has an applied open snapshot
 witness for the whole consumed prefix. It need only have been open at the
 first range of that page. -/
-public theorem Run.applied
+private theorem Run.applied
     (run : Run attempt source encode journal authority registry rules make note gate bytes events pairs state)
     (nonempty : bytes ≠ []) :
     ∃ start snap, journal snap ∧ Applied start snap ∧

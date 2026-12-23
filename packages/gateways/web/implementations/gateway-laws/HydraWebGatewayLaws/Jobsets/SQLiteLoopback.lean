@@ -73,7 +73,7 @@ variable {α : Type} {cs : Array Grpc.ByteRegistry} {p : IO.Ref Nat} {op : Grpc.
   {i : Nat} {xs : List Nat} {e : IO.Error} {s : World} {z w : Result α}
 
 /-- The same attempts from the same IO input explain only one result. -/
-public theorem Attempts.deterministic (left : Attempts cs p op i xs e s z)
+private theorem Attempts.deterministic (left : Attempts cs p op i xs e s z)
     (right : Attempts cs p op i xs e s w) : z = w := by
   induction left generalizing w with
   | exhausted => cases right; rfl

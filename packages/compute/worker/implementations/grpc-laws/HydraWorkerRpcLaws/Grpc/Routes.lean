@@ -97,7 +97,7 @@ variable {q other bytes : ByteArray} {route : NamedAuthority.Route}
   {pinned : Option String} {authority : RouteAuthority} {s t : World}
 
 /-- Even on the same route, a different encoded attempt cannot reuse the receipt. -/
-public theorem accepted_unique (first : accepts q bytes) (second : accepts other bytes) : q = other := by
+private theorem accepted_unique (first : accepts q bytes) (second : accepts other bytes) : q = other := by
   simp only [accepts, Bool.and_eq_true, beq_iff_eq] at first second
   exact Option.some.inj (first.1.1.2.symm.trans second.1.1.2)
 
@@ -341,26 +341,6 @@ private theorem control_routes (pinned : Option String) (handle : Request → IO
     Unique server ∧ (enabled → Probes claimant scope scalar batch server) := by
   cases enabled <;> refine ⟨by unique_routes, ?_⟩ <;> first | exact fun _ => ⟨rfl, rfl⟩ | (intro h; cases h)
 
-/-- Ordinary control cannot shadow health or either optional probe. -/
-public theorem ordinary (worker : Worker UInt64 UInt64 String Store.Realization.Bundle)
-    (allowed : String → Bool) (authority : Option RouteAuthority) :
-    let server := register (base enabled claimant scope scalar batch) worker allowed authority
-    Unique server ∧ (enabled → Probes claimant scope scalar batch server) :=
-  control_routes enabled claimant scope scalar batch worker.ledgerIdentity _ allowed authority
-
-/-- The direct named worker can install one optional activity reader
-after Control. The extra method leaves each configured footprint probe
-in place and resolves to the scoped lookup. -/
-public theorem activities (worker : Worker UInt64 UInt64 String Store.Realization.Bundle)
-    (allowed : String → Bool) (authority : RouteAuthority) (read : Activities.Lookup) :
-    let control := register (base enabled claimant scope scalar batch) worker allowed (some authority)
-    let server := Activities.register control worker.ledgerIdentity authority allowed read
-    Unique server ∧ (enabled → Probes claimant scope scalar batch server) ∧
-      lookup server "/hydra.worker.v1.RealizationWorker/Control" = lookup control "/hydra.worker.v1.RealizationWorker/Control" ∧
-      lookup server "/hydra.activities.v1.WorkerActivities/Read" =
-        some (.clientStream (Transport.Grpc.oneRequest (Activities.handle worker.ledgerIdentity authority allowed read))) := by
-  cases enabled <;> refine ⟨by unique_routes, ?_, rfl, rfl⟩ <;> first | exact fun _ => ⟨rfl, rfl⟩ | (intro h; cases h)
-
 /-- Evidenced control installs the same paths but a different callback. -/
 public theorem evidenced
     (worker : Worker UInt64 UInt64 String Store.Realization.Bundle (Completion.Evidenced.Decision ByteArray))
@@ -566,7 +546,7 @@ public def Delivered (identity : Option String) (authority : RouteAuthority) (al
 
 /-- An answer to a different dispatch, scope or output cannot complete this read.
 Even a delivered empty list needs a positive lookup. -/
-public theorem delivered_iff {heard : Query} :
+private theorem delivered_iff {heard : Query} :
     Delivered identity authority allowed cache s t bytes q heard rows ↔
       heard = q ∧ Answers identity authority allowed cache s t q rows ∧ candidate bytes = some (q, rows) := by
   classical

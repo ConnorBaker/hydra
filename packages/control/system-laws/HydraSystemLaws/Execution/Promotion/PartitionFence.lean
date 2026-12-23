@@ -111,7 +111,7 @@ private theorem preserves {before after : Acknowledgements} (history : Relation.
 /-- Once acknowledgement admission is closed for a request, no subsequent
 transition can authorize a new reply, advance the watermark, or accept a
 different close request; exact retries return the original cut unchanged. -/
-public theorem closed_fences_replies {before next later : Acknowledgements}
+private theorem closed_fences_replies {before next later : Acknowledgements}
     {req : Request} {cut : Cut}
     (closed : before.close req = (some cut, next))
     (history : Relation.ReflTransGen Step next later) :

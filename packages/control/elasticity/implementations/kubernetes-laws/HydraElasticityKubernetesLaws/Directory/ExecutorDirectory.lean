@@ -32,62 +32,11 @@ open WarmPool.Kubernetes
 
 variable {Route : Type}
 
-/-- The directory either confirmed the original comparison by a second
-read or acknowledged a conditional replacement of the serving UID. -/
-@[expose] public def Confirmed (directory : Provider Route) (id : Identity) (role : Role)
-    (revision : Nat) (entry : Entry Route) (worker : WorkerInstance) (s t : World) : Prop :=
-  (entry.worker = worker ∧ ∃ current, directory.read s = .ok current t ∧
-    current.identity = id ∧ current.revision role = revision) ∨
-  (entry.worker ≠ worker ∧
-    directory.update id role revision (.register worker entry.route) s = .ok true t)
-
-private theorem confirmed {directory : Provider Route} {id : Identity} {role : Role}
-    {revision : Nat} {entry : Entry Route} {worker : WorkerInstance} {s t : World}
-    (ok : confirm directory id role revision entry worker s = .ok true t) :
-    Confirmed directory id role revision entry worker s t := by
-  unfold confirm at ok
-  split at ok
-  · rename_i eq
-    obtain ⟨current, _, read, rest⟩ := EIO.bind_ok ok
-    obtain ⟨truth, ⟨⟩⟩ := EIO.pure_ok rest
-    exact .inl ⟨eq, current, read, of_decide_eq_true truth⟩
-  · exact .inr ⟨by assumption, ok⟩
-
 section Admission
 
 variable {id : Identity} {role : Role} {worker : WorkerInstance}
   {initial seen : Snapshot Route} {directory : Provider Route} {entry : Entry Route}
   {s t : World}
-
-/-- Apply to the confirmation returned by `refresh_ready`. Re-reading an
-unchanged instance keeps the role revision. Replacing it consumes one
-revision. A later observation must show this enabled instance and route
-at that revision, or advance strictly beyond it. -/
-public theorem Confirmed.readback
-    (confirmed : Confirmed directory id role (initial.revision role) entry worker s t)
-    (present : initial.lookup role = some entry) (active : entry.draining = false)
-    (reread : entry.worker = worker → ∀ current, directory.read s = .ok current t →
-      (initial.observation role).Advances (current.observation role) ∧
-      (current.observation role).Advances (seen.observation role))
-    (replace : entry.worker ≠ worker → ∃ before after,
-      AtomicAt directory ⟨id, role, initial.revision role, .register worker entry.route⟩
-        s t before after ∧ (after.observation role).Advances (seen.observation role)) :
-    let revision := if entry.worker = worker then initial.revision role else initial.revision role + 1
-    seen.identity = id ∧
-      ((seen.revision role = revision ∧ seen.lookup role = some ⟨worker, entry.route, false⟩) ∨
-        revision < seen.revision role) := by
-  intro revision
-  rcases confirmed with ⟨same, current, read, scope, _⟩ | ⟨different, applied⟩
-  · obtain ⟨first, later⟩ := reread same current read
-    obtain ⟨scope', h⟩ := first.trans later
-    have value : entry = ⟨worker, entry.route, false⟩ := by rw [← same, ← active]
-    exact ⟨scope'.symm.trans (first.1.trans scope),
-      by simpa only [Snapshot.observation, revision, ite_eq_left same, present, ← value] using h⟩
-  · obtain ⟨before, after, atomic, later⟩ := replace different
-    have ack : submit (fun _ => true) directory
-        ⟨id, role, initial.revision role, .register worker entry.route⟩ s = .ok true t := applied
-    simpa only [revision, ite_eq_right different, Change.next, Option.some.injEq, eq_comm] using
-      (readback_iff seen ack atomic).mp later
 
 /-- Exactly the observations that every route policy treats as this
 active entry. A single policy may fail to distinguish replacements. -/
@@ -121,7 +70,7 @@ public def Snapshot.Enabled (snapshot : Snapshot Route) (role : Role) : Prop :=
   ∃ w addr, snapshot.lookup role = some ⟨w, addr, false⟩
 
 /-- Either operator action withholds admission, even if the old address remains visible. -/
-public theorem Snapshot.disabled {change : Change Route} {revision : Nat}
+private theorem Snapshot.disabled {change : Change Route} {revision : Nat}
     (applied : initial.apply role revision change = some seen)
     (stop : change = .drain ∨ change = .withdraw) : ¬ seen.Enabled role := by
   rintro ⟨w, addr, present⟩

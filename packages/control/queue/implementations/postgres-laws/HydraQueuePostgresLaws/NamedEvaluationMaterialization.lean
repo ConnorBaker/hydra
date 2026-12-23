@@ -538,27 +538,6 @@ public theorem transfer {grant result}
     | none => exact ⟨_, _, by assumption, visited hnext⟩
     | some p => exact False.elim (by grind)
 
-/-- Point lookup and enrollment use the exact trigger. The ordinary
-admission and held visits that follow have the whole evaluator roster. -/
-public def Rounds (l : ManagedWarm.Link) (trigger : Scheduled.Trigger)
-    (placement : EvaluationEnrollment.Placement) {id : JournalAuthority.Id} (route : Protected ε id)
-    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (s t : World) : Prop :=
-  let e := l.evaluator
-  ∃ u registry v w text enrolled call x y,
-    ScheduledObservation.verifyTransfer l s = .ok () u ∧
-    Scheduled.registry e u = .ok registry v ∧
-    registry.lookup trigger.scope.toUTF8 trigger.token v = .ok (some trigger.run) w ∧
-    String.fromUTF8? trigger.run.binding = some text ∧
-    (Lean.Json.parse text >>= EvaluationEnrollment.Schedule.decode) = .ok (.single enrolled) ∧
-    (Lean.toJson enrolled == Lean.toJson placement) = true ∧
-    Scheduled.enroll l trigger route w = .ok call x ∧
-    PostgresAdmission.Identity.runOnce e.source e.writer e.config 8 "evaluation"
-      (fun frame => pure frame.plan) (fun events => do
-        for event in events do
-          if let some cause := event.unavailable then throw cause) x = .ok .stopped y ∧
-    NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config
-      #[Endpoint.bound route] decode quiescent 8 y = .ok () t
-
 /-- Without a grant this visit defers. A grant fixes the original
 invocation and generation, even on a retry after release. -/
 public def Result (l : ManagedWarm.Link) (render : Render) (trigger : Scheduled.Trigger)
@@ -768,28 +747,6 @@ public theorem selected {after through rows row} (ok : select after through rows
     obtain ⟨mem, _, low, high⟩ := (boundedRegistrations_exact h).2.2.2.2.2.2 x |>.mp (by simp)
     exact ⟨mem, low, high⟩
 
-/-- The callback's turn uses this jobset's registry and a width-one read.
-The selected invocation equals the minimum reported by that statement.
-Trust the scoped snapshot and the independent minimum observation. -/
-private theorem next_selected {c turn} {s t : World}
-    (ok : next c s = .ok (some turn) t) :
-    ∃ source u a b d after rows,
-      verify c s = .ok () u ∧
-      PostgresCursor.observe c.link.evaluator.writer (cursor c) u = .ok turn.saved a ∧
-      Scheduled.registry c.link.evaluator a = .ok source b ∧
-      interval c turn.saved source b = .ok (after, turn.through) d ∧
-      PostgresJobsetRunRegistry.firstThroughUsing
-        (PostgresAdmission.Identity.read c.link.evaluator.source c.link.evaluator.config)
-        c.scope.toUTF8 after turn.through c.link.evaluator.config.allocation d =
-          .ok (turn.trigger.run.attempt.invocation, rows) t ∧
-      turn.trigger.scope = c.scope ∧
-      (turn.trigger.token, turn.trigger.run) ∈ rows ∧
-      after < turn.trigger.run.attempt.invocation ∧
-      turn.trigger.run.attempt.invocation ≤ turn.through := by
-  apply Triple.of_ok ok; unfold next Traversal.next; vcgen; all_goals try (exfalso; grind)
-  subst_vars; rename_i hsel hsome hfirst; obtain ⟨rfl⟩ := Option.some.inj hsome
-  exact ⟨_, _, _, _, _, _, _, by assumption, by assumption, by assumption, by assumption, hfirst, rfl, selected hsel⟩
-
 /-- A returned comparison, including a loss, follows an actual visit of
 the selected token with the reported outcome between two checks of that
 full registration. It compares the observed cursor using that invocation
@@ -822,60 +779,6 @@ public def Visited (visit : ByteArray → IO Bool) (token : ByteArray) (b d : Wo
   match outcome with
   | .ok value => visit token b = .ok value d
   | .error cause => visit token b = .error cause d
-
-/-- After selection and both protected point checks, the comparison uses
-the observed revision and the selected invocation and cut. The same callback
-precedes either an acknowledged advance or a transaction error. The latter
-requires independent evidence of commit to count as a winning comparison. -/
-public theorem comparison {c : Config} {visit : ByteArray → IO Bool} {turn : Turn}
-    {s a b e f : World}
-    (seen : next c s = .ok (some turn) a)
-    (pre : Scheduled.lookup c.link.evaluator turn.trigger a = .ok turn.trigger.run b)
-    (checked : verify c ((visit turn.trigger.token).toBaseIO b).state = .ok () e)
-    (post : Scheduled.lookup c.link.evaluator turn.trigger e = .ok turn.trigger.run f) :
-    let n := turn.trigger.run.attempt.invocation
-    let tx := c.link.evaluator.writer
-    ∃ source u v x y after rows query reply revision outcome d,
-      verify c s = .ok () u ∧
-      PostgresCursor.observe tx (cursor c) u = .ok turn.saved v ∧
-      PostgresCursor.statement (cursor c) = .ok query ∧ tx query true u = .ok reply v ∧
-      PostgresCursor.snapshot (cursor c) reply = .ok (revision, turn.saved.after) ∧
-      Scheduled.registry c.link.evaluator v = .ok source x ∧
-      interval c turn.saved source x = .ok (after, turn.through) y ∧
-      PostgresJobsetRunRegistry.firstThroughUsing
-        (PostgresAdmission.Identity.read c.link.evaluator.source c.link.evaluator.config)
-        c.scope.toUTF8 after turn.through c.link.evaluator.config.allocation y = .ok (n, rows) a ∧
-      turn.trigger.scope = c.scope ∧ (turn.trigger.token, turn.trigger.run) ∈ rows ∧
-      after < n ∧ n ≤ turn.through ∧
-      Visited visit turn.trigger.token b d outcome ∧ verify c d = .ok () e ∧
-      ∀ sql, PostgresCursor.update (cursor c) revision turn.saved.after
-          (marker c (n, turn.through)) = .ok sql →
-        ∀ t, (tx sql false f = .ok "advanced" t →
-              runOnce c visit s = .ok (some ⟨n, outcome, true⟩) t) ∧
-          ∀ cause, tx sql false f = .error cause t → runOnce c visit s = .error cause t := by
-  obtain ⟨source, u, v, x, y, after, rows, verified, observed, opened, intervalOk, page, scope, member, low, high⟩ :=
-    next_selected seen
-  obtain ⟨query, reply, revision, statement, requested, snapshot, advance⟩ := PostgresCursor.observed observed
-  let result := (visit turn.trigger.token).toBaseIO b
-  refine ⟨source, u, v, x, y, after, rows, query, reply, revision, result.val, result.state,
-    verified, observed, statement, requested, snapshot, opened, intervalOk, page, scope, member, low, high, ?_, checked, ?_⟩
-  · cases hvis : visit turn.trigger.token b <;> simp [Visited, result, EIO.toBaseIO_eq, hvis]
-  intro sql formed t
-  unfold runOnce Traversal.runOnce Traversal.attempt; dsimp only [traversal]
-  unfold next at seen; dsimp only [traversal] at seen; unfold marker at formed; dsimp only [traversal] at formed
-  have called : (liftM (visit turn.trigger.token).toBaseIO : IO _) b = .ok result.val result.state := EIO.lift_BaseIO_eq _ _
-  constructor
-  · intro won
-    have hadv : turn.saved.advance ((traversal c).marker (turn.trigger.run.attempt.invocation, turn.through)) f = .ok true t := by
-      dsimp only [traversal]; rw [advance]; apply Triple.ok_of; unfold PostgresCursor.advance; vcgen <;> simp_all [PostgresCursor.answer]
-    dsimp only [traversal] at hadv
-    rw [EIO.bind_of_ok _ seen]; dsimp only; simp only [bind_assoc]
-    rw [EIO.bind_of_ok _ pre, EIO.bind_of_ok _ called, EIO.bind_of_ok _ checked,
-      EIO.bind_of_ok _ post, EIO.bind_of_ok _ hadv, pure_bind, EIO.pure_eq]
-  · intro cause lost
-    rw [EIO.bind_of_ok _ seen]; dsimp only; refine EIO.bind_of_error _ ?_
-    rw [EIO.bind_of_ok _ pre, EIO.bind_of_ok _ called, EIO.bind_of_ok _ checked, EIO.bind_of_ok _ post, advance]
-    exact EIO.bind_of_error _ (PostgresCursor.interrupted formed lost)
 
 end Roster
 

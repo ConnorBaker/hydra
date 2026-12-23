@@ -66,7 +66,7 @@ public theorem routed (service : Hydra.Jobset.Service) (reader : Option Reader)
 
 /-- Every result of this completed body comes from the reader mounted here
 at the state where the body was resumed. -/
-public theorem submit_iff {rendered : Std.Http.Status × Json} (decoded : decode bytes = some binding) :
+private theorem submit_iff {rendered : Std.Http.Status × Json} (decoded : decode bytes = some binding) :
     submit reader bytes s = .ok rendered t ↔
       ∃ a, observe reader binding s = .ok a t ∧ rendered = reply a := by
   simp only [submit, decoded]; erw [Hydra.WP.EIO.bind_ok_iff]
@@ -115,7 +115,7 @@ private theorem exchange_of {Req : Type} {Rep : Type} {req : Req} {rep : Rep}
 /-- The gateway prepares the exact bytes. The same observation permits a
 correlated exchange in the projected protocol and the caller's local session.
 Socket delivery remains a separate obligation. -/
-public theorem exchange (ctx : CancellationContext) (old : Value LogBinding AttemptLogs.Observation)
+private theorem exchange (ctx : CancellationContext) (old : Value LogBinding AttemptLogs.Observation)
     (decoded : decode bytes = some binding) (seen : observe reader binding s = .ok answer t) :
     (∃ response u, respond reader bytes ctx s = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = (reply answer).1 ∧ StdHttpBridge.bodyData response.body = (reply answer).2.compress.toUTF8) ∧
@@ -167,7 +167,7 @@ public def answers (reader : Option Reader) (other : Discovery.StepKey) (a : Dis
 
 /-- The same typed observation determines the rendered reply and both
 projected continuations. Reaching the client over HTTP is a separate step. -/
-public theorem exchange (ctx : CancellationContext) (old : Value Discovery.StepKey (Discovery.Result key))
+private theorem exchange (ctx : CancellationContext) (old : Value Discovery.StepKey (Discovery.Result key))
     (seen : Discovery.observe reader key s = .ok answer t) :
     (∃ response u, respondBindings reader key ctx s = ⟨.pure (.ok response), u⟩ ∧
       response.line.status = (bindingsReply answer).1 ∧ StdHttpBridge.bodyData response.body = (bindingsReply answer).2.compress.toUTF8) ∧
@@ -387,35 +387,9 @@ variable {s t u v : World} {r : Response Body.Full} {m : Machine}
 private def sent (m : Machine) (r : Response Body.Full) : Machine :=
   (m.setKnownSize (.fixed (Std.Http.Body.Full.data r.body).size)).send r.line
 
-private theorem drained
-    (chunk : Body.tryRecv r.body s = ⟨.pure (.ok (some (some (Chunk.ofByteArray (Std.Http.Body.Full.data r.body))))), t⟩) :
-    Connection.tryDrainBody m r.body s =
-      ⟨.pure (.ok (m.sendData #[Chunk.ofByteArray (Std.Http.Body.Full.data r.body)], some r.body)), t⟩ := by
-  unfold Connection.tryDrainBody; rw [bindEAsync chunk]; exact easync_pure_eq _ t
-
 variable {σ : Type} [Handler σ] {handler : σ} {config : Std.Http.Config} {st dated : State}
 
 local notation "machineOf" => StdHttpBridge.ConnState.machine
-
-/-- While a bodyless request awaits its task, polling retains the response
-channel without reading another request. Cancellation remains possible. -/
-public theorem waiting {α : Type} [Transport α] (socket : α) (ctx : CancellationContext)
-    (wanted : Option (Option Nat)) (limit : Nat) {task : Task (Except IO.Error (Response Body.Full))}
-    (running : StdHttpBridge.ConnState.handler st = StdHttpBridge.ConnHandlerState.running task)
-    (bodyless : (machineOf st).canPullBody = false) (empty : StdHttpBridge.ConnState.respStream st = none)
-    (unsent : (machineOf st).writer.sentMessage = false) :
-    StdHttpBridge.buildPollSources socket ctx st wanted limit s =
-      ⟨.pure (.ok (StdHttpBridge.ConnPollSources.mk none none wanted.join
-        (some (StdHttpBridge.ConnState.response st)) none none ctx)), s⟩ := by
-  unfold StdHttpBridge.ConnState at st
-  unfold StdHttpBridge.ConnState.handler StdHttpBridge.ConnHandlerState.running at running
-  unfold StdHttpBridge.ConnState.machine at bodyless unsent; unfold StdHttpBridge.ConnState.respStream at empty
-  unfold StdHttpBridge.buildPollSources Connection.buildPollSources
-  rw [ite_eq_right (by simp [bodyless]), bindEAsync (a := false) (t := s) (easync_pure_eq false s)]
-  simp only [bodyless, running, empty, unsent, Connection.HandlerState.isRunning,
-    Bool.false_eq_true, ↓reduceIte, and_false, false_and, or_false, Option.isSome_none, Bool.not_true]
-  rw [bindEAsync (a := false) (t := s) (easync_pure_eq false s), bindEAsync (a := none) (t := s) (easync_pure_eq none s)]
-  exact easync_pure_eq _ s
 
 private noncomputable def withConnState (st : State) (machine := machineOf st)
     (respStream := StdHttpBridge.ConnState.respStream st) (handler := StdHttpBridge.ConnState.handler st) : State :=
@@ -426,9 +400,6 @@ private noncomputable def withConnState (st : State) (machine := machineOf st)
 
 /-- The handler is idle before the selected final response is applied. -/
 public noncomputable def idle (st : State) : State := withConnState st (handler := StdHttpBridge.ConnHandlerState.idle)
-
-/-- Ordinary connection state immediately after a protocol step. -/
-public noncomputable def stepped (st : State) : State := withConnState st (machine := (machineOf st).step.1)
 
 end Response
 

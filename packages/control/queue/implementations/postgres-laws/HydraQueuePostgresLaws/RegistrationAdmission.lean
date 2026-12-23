@@ -118,7 +118,7 @@ private theorem representable {s : Scope} {call : Call} {item sql}
 
 /-- Under exact comparison of a retained encoding, a second insert at
 this address can only replay the original expectation. -/
-public theorem unique {s : Scope} {call : Call} {left right x y}
+private theorem unique {s : Scope} {call : Call} {left right x y}
     (first : insert s call left = .ok x) (second : insert s call right = .ok y)
     (same : encode s call left = encode s call right) : left = right := by
   have h := representable first; rw [same, representable second] at h
@@ -453,7 +453,7 @@ and ends with the transport of its exact winning handle. -/
 
 /-- Connection does not authorize later commands. Each answered command
 requires its own original transfer, grouped decision and live verification. -/
-public theorem command_checked
+private theorem command_checked
     (connected : (g.checkedOwner owner none).connect g.config.pin row handle s = .ok client t)
     (sent : WorkerDispatch.Sent client h cmd reply a b) :
     h = handle ∧ g.Delivered owner row h cmd reply a b := by
@@ -493,11 +493,6 @@ public theorem Delivered.scheduled {link : Postgres.ManagedWarm.GroupLink} {rend
   refine ⟨token, id, grant, item, u, v, w, o, i, inspected, observed, won, intent, ?_, unique⟩
   rw [congrArg (·.operation) callAtEq, congrArg (·.request.claimant) callAtEq, congrArg (·.request.descriptor) callAtEq]
   cases row.assignment <;> rfl
-
-/-- A visit that reported active progress. Terminal fast paths and
-superseded holds make no such observation. -/
-public def Active (g : Group) (owner : Consumer) (row : HeldPage.Row) (s t : World) : Prop :=
-  NamedRealizationConsumer.Postgres.ManagedWarm.visit (g.checkedOwner owner) g.config.pin row s = .ok .active t
 
 end Group
 

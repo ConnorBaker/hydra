@@ -57,21 +57,6 @@ public def RetiredRelease (pool : Pool) (h : DispatchHandle) (s t : World) : Pro
         pool.journal.read h.key h.dispatch s = .ok .retiredUnused u) ∧
        pool.store.release h.key h.dispatch.assignment u = .ok true t
 
-private theorem validated {dispatch : GrantRecovery.Dispatch UInt64 UInt64 String} {answer : Unit}
-    (ok : requireClaimant route dispatch s = .ok answer t) :
-    dispatch.claimant = route.claimant ∧ s = t := by
-  apply Triple.of_ok ok; unfold requireClaimant; vcgen <;> simp_all
-
-private theorem installed {lineage execution release launches}
-    {worker : Agent.ExecutionAuthority.Worker UInt64 UInt64 String Output Decision}
-    (ok : openManagedWorkerAt lineage execution release launches boundary s = .ok worker t)
-    {managed} (someJournal : launches.managed = some managed) :
-    worker.lineage = lineage ∧ worker.launches = some launches ∧
-    worker.managed = some (managed, boundary) ∧ worker.release = release ∧
-    worker.execute = fun h => boundary.execute (boundary.identity h) h := by
-  apply Triple.of_ok ok; unfold openManagedWorkerAt; rw [someJournal]
-  vcgen <;> subst_vars <;> rfl
-
 /-- The full-handle execution guard with its underlying journal read,
 including the path that returns an exception instead of a receipt. -/
 public def InstalledGuard (route : Route) (pool : Pool) (h : DispatchHandle)
@@ -133,16 +118,6 @@ public theorem Effects.settled (effects : Effects opened actor boundary supervis
   obtain ⟨assigned, released⟩ := effects.released h u v (effects.callback check h u v call)
   exact ⟨assigned, u, v, released⟩
 
-/-- Required continuity between two ports. For this full dispatch an
-acquired occurrence is immutable across successful permission reads.
-Neither equal route strings nor an affirmative presence test imply this. -/
-public def ScopedPool.Retains (opened : ScopedPool route) (actor : WorkerInstance)
-    (h : DispatchHandle) (replacement : Pool) : Prop :=
-  ∀ (assigned : h.dispatch.claimant = route.claimant) id u v original p x y,
-    opened.admission.claim actor ⟨h, assigned⟩ id u = .ok .acquired v →
-    replacement.journal.managed = some original →
-    original.read h.key h.dispatch x = .ok (some p) y → p.identity = id
-
 variable {replacement : Pool} {nextRelease preflight : DispatchHandle → IO Bool}
     {reopened : ScopedPool route} {successor : WorkerInstance}
     {nextBoundary : ManagedExecution UInt64 UInt64 String Output}
@@ -169,54 +144,7 @@ variable {Output : Type} {route : Route} {actor : WorkerInstance} {opened : Scop
     {supervisor : Supervisor route Output} {pool : Pool} {release check : DispatchHandle → IO Bool}
     {h : DispatchHandle} {s t : World} {cause : IO.Error} {bytes : ByteArray}
 
-/-- The error came from the store itself, immediately after the protected
-permission read. This allows a failure before the writer sees any SQL. -/
-public def Interrupted (pool : Pool) (h : DispatchHandle) (bytes : ByteArray)
-    (cause : IO.Error) (s u t : World) : Prop :=
-  ∃ journal p, pool.journal.managed = some journal ∧
-    journal.read h.key h.dispatch s = .ok (some p) u ∧
-    pool.store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) u =
-      .error cause t
-
-/-- An unanswered guard need not reach the resolution callback at all. -/
-public def BeforeResolve (pool : Pool) (h : DispatchHandle) (cause : IO.Error) (s t : World) : Prop :=
-  ∃ journal, pool.journal.managed = some journal ∧
-    (journal.read h.key h.dispatch s = .error cause t ∨
-     journal.read h.key h.dispatch s = .ok none t ∧
-       cause = IO.userError "missing managed claim for completion")
-
-private theorem interrupted {authority} (installed : InstalledGuard route pool h authority)
-    (assigned : h.dispatch.claimant = route.claimant)
-    (call : authority.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) s =
-      .error cause t) :
-    BeforeResolve pool h cause s t ∨ ∃ u, Interrupted pool h bytes cause s u t := by
-  obtain ⟨original, managed, journal, routed, rfl⟩ := installed
-  apply Triple.of_error call
-  simp only [executionFor, requireClaimant, assigned, ↓reduceIte, decide_true, BEq.rfl,
-    Bool.and_self, routed, pure_bind]
-  vcgen
-  all_goals
-    subst_vars
-    try (cases ‹Option Recovery.ManagedPermission› <;> simp at *)
-    first
-    | exact .inl ⟨original, journal, .inl ‹_›⟩
-    | exact .inl ⟨original, journal, .inr ⟨‹_›, rfl⟩⟩
-    | exact .inr ⟨_, original, _, journal, ‹original.read _ _ _ = _›, by rwa [assigned]⟩
-
 variable {classify : Except IO.Error Output → IO (Option Decision)}
-
-/-- Identify which callback produced the worker-visible error. The
-permission read starts at the exact world returned by classification. -/
-public theorem Effects.unanswered
-    (effects : Effects opened actor boundary supervisor pool release)
-    (assigned : h.dispatch.claimant = route.claimant)
-    (call : (supervisor.worker.withLaunchCheck check).complete h classify s =
-      .ok (.proposed (.succeeded bytes) (.error cause)) t) :
-    ∃ reply x y, classify reply x = .ok (some (.succeeded bytes)) y ∧
-      (BeforeResolve pool h cause y t ∨ ∃ u, Interrupted pool h bytes cause y u t) := by
-  obtain ⟨authority, uses, installed⟩ := effects.installedGuard check h
-  obtain ⟨_, reply, x, y, _, _, _, classified, failed⟩ := Worker.complete_attempt call
-  exact ⟨reply, x, y, classified, interrupted installed assigned (failed authority uses)⟩
 
 end Completion
 

@@ -89,72 +89,14 @@ The full grant comes from the outer lookup. -/
 public def successRecord (selected : NixSelection) (payload : Result.Payload) (protect : Bool) : String :=
   Transcript.encode ⟨.ofSelection selected, payload.derivation, payload.report⟩ protect
 
-private theorem decoded_success {encoded : String} {protect : Bool} {transcript : Transcript}
-    (ok : decodeRetained encoded protect = some (.succeeded transcript)) : transcript.encode protect = encoded := by
-  unfold decodeRetained at ok; obtain ⟨json, _, rest⟩ := Option.bind_eq_some_iff.mp ok
-  split at rest
-  case' h_1 => split at rest; case isTrue => rename_i same; cases rest; exact beq_iff_eq.mp same
-  all_goals obtain ⟨_, _, branch⟩ := Option.bind_eq_some_iff.mp rest; split at branch <;> cases branch
-
 variable {config : Configuration} {resolve : String → IO NixSelection} {protect : Bool}
   {adapter : Adapter} {a b s t : World} {h : DispatchHandle} {bundle : Bundle}
 
-private theorem recovered_join {dir : Boundary} {id : ExecutionIdentity}
-    (ok : recoverJoined dir resolve protect id h s = .ok (some bundle) t) :
-    ∃ origin w x selected payload,
-      id = dir.identity ⟨h.key, h.dispatch⟩ ∧ dir.ledger s = .ok origin w ∧
-      dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (successRecord selected payload protect)) x ∧
-      resolve h.dispatch.descriptor x = .ok selected t ∧ supports selected = true ∧
-      Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
-        payload.derivation payload.report = .ok bundle := by
-  unfold recoverJoined at ok; apply Triple.of_OptionT_some ok; vcgen
-  · obtain ⟨same, rfl⟩ := OptionT.guard_some (by assumption : (guard (id = dir.identity _) : OptionT IO Unit).run s = _)
-    obtain ⟨origin, ledger⟩ := EIO.discard_ok (OptionT.lift_some (by assumption : (OptionT.lift (discard dir.ledger) : OptionT IO Unit).run _ = _))
-    obtain ⟨decoded, rfl⟩ := OptionT.pure_some (by assumption : (OptionT.mk (pure (decodeRetained _ protect)) : OptionT IO _).run _ = _)
-    have hResolve := OptionT.lift_some (by assumption : (OptionT.lift (resolve h.dispatch.descriptor) : OptionT IO _).run _ = _)
-    obtain ⟨supported, rfl⟩ := OptionT.guard_some (by assumption : (guard (supports _ = true) : OptionT IO Unit).run _ = _)
-    obtain ⟨check, rfl⟩ := OptionT.pure_some (by assumption : (OptionT.mk (pure (Request.checkTranscript _ _ _)) : OptionT IO _).run _ = _)
-    subst_vars; obtain ⟨_, work, _⟩ := (Request.checkTranscript_exact ..).mp check
-    have found : dir.recoverResult ⟨h.key, h.dispatch⟩ _ = .ok (some _) _ := (by assumption : (OptionT.mk (dir.recoverResult _) : OptionT IO _).run _ = _)
-    rw [← decoded_success decoded] at found; cases ‹Transcript›; simp only at work; subst_vars
-    refine ⟨origin, _, _, _, ⟨_, _⟩, rfl, ledger, found, hResolve, supported, ?_⟩
-    cases h : Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
-        payload.derivation payload.report <;> simp_all [Result.Payload.interpret, Except.toOption]
-  · exact (OptionT.fail_EIO_some_absurd ‹_›).elim
-
 end
 
-/-- Positive read by the callback installed by openExecution. -/
-private theorem success_of_open {id : ExecutionIdentity} {recover}
-    (opened : openExecution config resolve protect a = .ok adapter b)
-    (installed : adapter.recoverResult = some recover) (ok : recover id h s = .ok (some bundle) t) :
-    ∃ dir u origin w x selected payload,
-      Boundary.reopen config.directory u = .ok dir b ∧ id = dir.identity ⟨h.key, h.dispatch⟩ ∧
-      dir.ledger s = .ok origin w ∧
-      dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (successRecord selected payload protect)) x ∧
-      resolve h.dispatch.descriptor x = .ok selected t ∧ supports selected = true ∧
-      Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
-        payload.derivation payload.report = .ok bundle := by
-  obtain ⟨dir, u, _, _, reopened, rfl⟩ := openExecution_ok opened; cases installed
-  obtain ⟨_, _, _, _, _, trace⟩ := recovered_join ok; exact ⟨dir, u, _, _, _, _, _, reopened, trace⟩
 section
 variable {worker : Native} {launches : Recovery.Journal UInt64 UInt64 String}
     {journal : ManagedJournal UInt64 UInt64 String}
-/-- The exact entry read by the completion's observation holds no local
-task. This can occur when a worker recovers a managed binding. -/
-public def Taskless (worker : Native) (h : DispatchHandle) (s : World) : Prop :=
-  ∃ x i row, worker.verify s = .ok () x ∧
-    findExact (((Hydra.WP.Mutex.ref worker.entries).get : BaseIO _) (worker.entries.mutex.lock x).state).val h =
-      some (i, row) ∧ row.action = none
-private theorem recovered {phase : WorkerExecution.Phase}
-    (empty : Taskless worker h s) (observed : worker.observe h s = .ok (some ⟨phase, some (.ok bundle)⟩) t) :
-    ∃ z y, worker.AtSample h s z y ∧ worker.Recovered h bundle y t := by
-  obtain ⟨x, y, localRow, checked, seen, _, why⟩ := Worker.recover_or_local observed
-  rcases why with ⟨localSuccess, _⟩ | ⟨_, saved⟩
-  · obtain ⟨_, _, row, verify, found, missing⟩ := empty
-    cases checked.symm.trans verify; have same := Worker.get_row found (congrArg ST.Out.val seen); subst localRow
-    simp [Entry.observe, missing, BaseIO.pure_eq] at localSuccess
-  · exact ⟨_, y, ⟨x, checked, rfl, congrArg ST.Out.state seen⟩, saved⟩
 /-- A positive recovered result at the exact execution boundary.
 The permission and lookup are observations, not a guarantee of the
 physical origin or continued availability of the retained bytes. -/
@@ -169,13 +111,6 @@ physical origin or continued availability of the retained bytes. -/
     resolve h.dispatch.descriptor x = .ok selected t ∧ supports selected = true ∧
     Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
       payload.derivation payload.report = .ok bundle
-private theorem readback {Decision : Type} {worker : Worker UInt64 UInt64 String Bundle Decision} {u v : World}
-    (opened : openExecution config resolve protect a = .ok adapter b)
-    (route : worker.RetirementRoute launches journal adapter) (saved : worker.Recovered h bundle u v) :
-    Readback config resolve protect b journal h (adapter.identity h) bundle u v := by
-  obtain ⟨j, m, recover, p, x, managed, configured, read, same, got⟩ := saved; cases (route.2 ▸ managed)
-  obtain ⟨dir, y, origin, w, z, selected, payload, reopened, id, ledger, found, rest⟩ := success_of_open opened configured got
-  exact ⟨dir, y, p, x, origin, w, z, selected, payload, reopened, read, same, id, ledger, found, recorded found, rest⟩
 /-- Snapshots of one managed permission for the exact dispatch in one
 authority history. Once present, the execution identity persists. A later
 row can differ in quiescence evidence. Other transactions may intervene. -/
@@ -202,27 +137,6 @@ public theorem ClaimHistory.Fresh.before {history : ClaimHistory} {i j : Nat}
   rcases Nat.lt_or_ge i j with lt | ge
   · obtain ⟨r, read, kept⟩ := history.later row lt; cases present ▸ read; exact ⟨lt, (kept.trans same).symm⟩
   · obtain ⟨_, conflict, _⟩ := history.later present ge; cases empty ▸ conflict
-/-- Uniqueness of the transaction position. Counting invocations also
-requires that distinct committing calls have distinct positions. -/
-public theorem ClaimHistory.Fresh.unique {history : ClaimHistory} {i k : Nat}
-    {id other : ExecutionIdentity} (fresh : history.Fresh i id) (another : history.Fresh k other) :
-    i = k ∧ id = other := by
-  obtain ⟨a, ar, _⟩ := fresh.2; obtain ⟨b, br, bi⟩ := another.2
-  obtain ⟨less, same⟩ := fresh.before br; have back := (another.before ar).1
-  exact ⟨Nat.le_antisymm (Nat.le_of_lt_succ less) (Nat.le_of_lt_succ back), same.trans bi⟩
-/-- The deployment places the actual claim and permission read at cuts
-of one history for this journal and full grant. These positions refer
-to transactions inside the invocations, not to replies or IO tokens. -/
-public structure ClaimHistory.Reflects (history : ClaimHistory)
-    (journal : ManagedJournal UInt64 UInt64 String) (h : DispatchHandle)
-    (launcher : Native) (c d : World) (original : Adapter)
-    (worker : Native) (s : World) (i j : Nat) : Prop where
-  /-- The observed handoff acquires the permission at the indicated cut. -/
-  claim : ∀ u v, journal.claim h.key h.dispatch (original.identity h) u = .ok .acquired v →
-    launcher.Handoff h c u v d → history.Fresh i (original.identity h)
-  /-- The observed read returns the permission at the indicated cut. -/
-  read : ∀ z y p x, worker.AtSample h s z y →
-    journal.read h.key h.dispatch y = .ok (some p) x → history.row j = some p
 end
 section
 variable {worker : Native} {h : DispatchHandle} {echo : Evidence} {s t : World}

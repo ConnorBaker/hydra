@@ -145,13 +145,6 @@ end Base
 
 section Visit
 
-/-- The port used for Start can return only the exact charged dispatch
-and only after observing that dispatch on the actual reopened store. -/
-public theorem dispatched {store : ResourceReservation.Store} {call key d} {s t : World}
-    (seen : (restricted store call).authority.dispatch key s = .ok (some d) t) :
-    key = call.key ∧ d = expected call ∧ store.authority.dispatch key s = .ok (some d) t := by
-  apply Triple.of_ok seen; simp only [restricted]; split <;> vcgen <;> grind
-
 /-- Point reads behind a successor visit. They neither allocate a
 replacement nor use the historical receipt as a dispatch permission. -/
 public def Recovered (l : Transfer grouped) (i : Intent) {id : JournalAuthority.Id}
@@ -264,7 +257,7 @@ public def Identified (l : Transfer grouped) (scope : String) (placement : Evalu
 
 /-- Every successful discovery of a transfer witnesses the ordered reads.
 A hint alone cannot supply a new intent. -/
-public theorem identified {l : Transfer grouped} {scope placement original target token d s t}
+private theorem identified {l : Transfer grouped} {scope placement original target token d s t}
     (ok : discover l scope placement original target token s = .ok (some d) t) :
     Identified l scope placement original target token d s t := by
   unfold discover at ok; apply Triple.of_OptionT_some ok; vcgen
@@ -407,56 +400,6 @@ public theorem repaired {l : Link} {render i id claimant item child s t}
       (by with_reducible assumption), ?_⟩
   · exact .inr ⟨by grind, by dsimp only [ManagedWarm.proposal]; grind⟩
   · exact .inl ⟨by dsimp only [ManagedWarm.proposal]; grind, rfl, rfl, rfl⟩
-
-/-- The ticket and both producer identities are checked before the first
-child effect. Pending delivery confirms and enrolls the original logical
-child. Completed delivery rechecks the entire protected enrollment. -/
-public def RepairedGroup (l : GroupLink) (render : Render) (i : Intent) (id : JournalAuthority.Id)
-    (claimant : UInt64) (item : SelectedIntent) (key : Key) (s t : World) : Prop :=
-  ∃ link a g c text bytes d h j completed k prior m n o decision,
-    verifiedGroup l s = .ok link a ∧
-    Reconcile.originalGrant link i.trigger i.original claimant a = .ok g c ∧
-    link.tx s!"SELECT encode(ticket, 'hex') FROM hydra_resource_reserved.successor_selection
-    WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation}" true c =
-      .ok text h ∧ Sql.decodeBlob text = some bytes ∧
-    decode link render i.trigger g bytes = .ok d ∧
-    d.target = id ∧ d.intent.frontier = i.frontier ∧
-    (∃ work, candidate i g id = .ok (work, d.receipt.successor)) ∧
-    item = d.selection.registered ∧
-    ManagedWarm.validateGroup link item h = .ok () j ∧
-    delivered link i d.receipt bytes none j = .ok completed k ∧
-    inventory link d k = .ok prior m ∧
-    NamedRealizationConsumer.Postgres.ManagedObservation.Observed (link.destination.writer · true)
-      link.destination.config link.route.history link.route.scope link.rule item key decision n o ∧
-    ((completed = some key.request ∧ prior = some key ∧ m = n ∧ o = t) ∨
-      (completed = none ∧ ∃ u v rows,
-        Early.confirm link.destination.source link.destination.config item m = .ok key u ∧
-        inventory link d u = .ok (some key) v ∧
-        PostgresAdmission.Enrollment.RetainedGroup link.destination.writer link.destination.config
-          link.rule item key rows v n ∧
-        delivered link i d.receipt bytes (some key.request) o = .ok (some key.request) t))
-
-/-- Repair returns the key used by the full grouped observation. A recorded
-delivery cannot stand in for absent registrations or missing alternatives. -/
-public theorem repairedGroup {l : GroupLink} {render i id claimant item child s t}
-    (ok : repairGroup l render i id claimant s = .ok (item, child) t) :
-    RepairedGroup l render i id claimant item child s t := by
-  apply Triple.of_ok ok; unfold repairGroup repairUsing group Delivery.Repair.repairM; vcgen
-  all_goals try (exfalso; grind)
-  all_goals
-    subst_vars
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (by assumption : (_, _) = (_, _))
-    obtain ⟨hsucc, hfront, htarget⟩ := (by assumption : _ ∧ _ ∧ _ = id)
-    obtain ⟨work, hcand⟩ : ∃ w, candidate i g id = .ok (w, call) := ⟨_, by assumption⟩
-    refine ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
-      (by with_reducible assumption), (by with_reducible assumption), (by with_reducible assumption),
-      (by with_reducible assumption), (by with_reducible assumption),
-      htarget, hfront, ⟨work, by rw [hsucc]; exact hcand⟩, rfl,
-      (by with_reducible assumption), (by with_reducible assumption), (by with_reducible assumption),
-      NamedRealizationConsumer.Postgres.ManagedObservation.observedGroup (by with_reducible assumption), ?_⟩
-  · refine .inr ⟨by grind, _, _, _, by with_reducible assumption, ?_,
-      PostgresAdmission.Enrollment.retainedGroup (by with_reducible assumption), ?_⟩ <;> grind
-  · exact .inl ⟨by grind, rfl, rfl, rfl⟩
 
 end Selection
 

@@ -77,7 +77,7 @@ variable {authority : ByteArray} {a : Allocation} (h : History authority a)
 
 /-- All delivered receipts agree with one order at the owner, even across
 scopes. Its command log counts each selected pending occurrence once. -/
-public theorem explains :
+private theorem explains :
     Hydra.InvocationHistory.Explains (register a) (empty a) h.calls (h.order.map (·.call)) := by
   refine ⟨h.order, h.schedule, ?_, rfl⟩
   suffices ∀ (prior rest : List Event), h.order = prior ++ rest →
@@ -95,31 +95,6 @@ public theorem explains :
       exact (EST.Out.ok.inj ((paired.client (h.compared prior e tail parts)).symm.trans returned)).1
     · have next := ih (prior ++ [e]) (by simp [parts])
       simpa [recover, List.foldl_append] using next
-
-/-- Each observed reply agrees with the exact position of that call
-and the result of the paired backend invocation, including refusals. -/
-public theorem delivered {e : Event} {n : Nat} {answer : Receipt}
-    (called : e ∈ h.calls) (heard : e.reply = some (n, answer)) :
-    ∃ prior tail, h.order = prior ++ e :: tail ∧
-      (register a (recover a (prior.map (·.call))) e.call).1 = answer ∧
-      let i := (h.site e.start).handler
-      ∃ finish, i.registry.ensure e.call.call.address.1 e.call.call.address.2
-        e.call.call.submission e.call.candidate i.start = .ok answer finish := by
-  obtain ⟨prior, tail, place⟩ := List.append_of_mem
-    (h.schedule.occurrences.2.2 e called (by simp [heard]))
-  obtain ⟨paired, visible⟩ := h.received e called (n, answer) (by rw [heard]; rfl)
-  have adapter := h.compared prior e tail place
-  have same := (EST.Out.ok.inj ((paired.client adapter).symm.trans visible)).1
-  refine ⟨prior, tail, place, same, ?_⟩
-  let i := (h.site e.start).handler
-  obtain ⟨body, finish, sent, _⟩ := paired.transferred
-  obtain ⟨result, last, port, response⟩ := ensure_outcome (i := i) paired.admitted
-  rw [response] at sent
-  cases result with
-  | error err => cases sent
-  | ok r =>
-    have eq : answer = r := same.symm.trans (adapter r last port)
-    exact ⟨last, eq.symm ▸ port⟩
 
 /-- The accepting occurrence at its actual position in the chosen order,
 with its decoded arguments, backend effect and installed handler output. -/
@@ -161,7 +136,7 @@ public theorem origin {cut : List Event} {scope trigger : ByteArray} {run : Run 
 
 /-- A delivered acceptance or replay identifies the retained run and its
 original accepting occurrence. Only a fresh acceptance fixes this call's candidate. -/
-public theorem returned {e : Event} {n : Nat} {answer : Receipt} {run : Run ByteArray ByteArray}
+private theorem returned {e : Event} {n : Nat} {answer : Receipt} {run : Run ByteArray ByteArray}
     (called : e ∈ h.calls) (heard : e.reply = some (n, answer))
     (ok : answer = .accepted run ∨ answer = .replayed run) :
     run.request = e.call.call.submission ∧

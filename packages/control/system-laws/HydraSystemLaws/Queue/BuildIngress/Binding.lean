@@ -314,34 +314,6 @@ public theorem observe_origin {expected : Option Key} {decision grant}
 open RealizationInventory ReportMaterialization
 open DurableQueue (firstRealization lastRealization)
 
-/-- An independent inventory read may confirm this particular origin,
-frozen evidence and key. The check requires the original ordered inventory
-as a prefix. A positive result permits a final reference replay and rules
-out a competing binding in the observed rows. It does not identify a writer. -/
-@[expose] public def Confirmation (id : Identity) (bytes : ByteArray) (key : Key) : Prop :=
-  ∀ (registry : RealizationHandoff.Registry Hydra.Evaluator.Journal.Attempt
-        (List String) String ByteArray) (before after : Array Row) (s t : World),
-    Inventory.confirm registry firstRealization lastRealization before
-      (directIntent id bytes) key s = .ok (some after) t →
-    registry.observe s = .ok after t ∧
-    Inventory.continues firstRealization lastRealization before after = true ∧
-    (directIntent id bytes, key) ∈ after ∧
-    (∃ start calls, Inventory.check firstRealization lastRealization before = some start ∧
-      Inventory.check firstRealization lastRealization after = some (Runtime.history start calls) ∧
-      Registered start calls (directIntent id bytes, key)) ∧
-    ∀ more other, (directIntent id more, other) ∈ after → bytes = more ∧ key = other
-
-/-- The positive inventory check can be used for either acknowledged operation. -/
-public theorem confirmation (id : Identity) (bytes : ByteArray) (key : Key) :
-    Confirmation id bytes key := by
-  intro registry before after s t ok
-  obtain ⟨read, continued, present, start, next, prior, old, checked, replay⟩ := Inventory.confirm_result ok
-  let last := lastRealization.toNat + 1
-  refine ⟨read, continued, present, ⟨start, prior ++ [(last, directIntent id bytes)], old, ?_, prior, last, next, [], rfl, replay⟩, fun more other member => ?_⟩
-  · unfold Runtime.history at replay ⊢; rw [List.foldl_append, List.foldl_cons, List.foldl_nil]; dsimp only [last]; rwa [replay]
-  · have h1 := (Inventory.check_exact checked _ _).mpr present; have h2 := (Inventory.check_exact checked _ _).mpr member
-    unfold Hydra.Protocol.ReportMaterialization.recorded at h1 h2; simpa [directIntent] using h1.symm.trans h2
-
 /-- One complete ordered image at a SQLite transaction boundary. The
 inventory checker replays allocations in the configured unsigned range. -/
 public structure Snapshot where

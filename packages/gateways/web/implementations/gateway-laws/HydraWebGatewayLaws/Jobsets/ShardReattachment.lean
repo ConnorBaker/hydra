@@ -141,20 +141,6 @@ public theorem interrupted {cause : IO.Error} (run : reattach reader attempt sou
   refine ⟨?_, .tail (.single ⟨.pull _ 1 (by decide)⟩) ⟨.transportFailure _ _⟩⟩
   apply Triple.of_error run; unfold reattach Remote.pollFresh
   simp only [show (1 == (0 : Nat)) = false from rfl, Bool.false_eq_true, ↓reduceIte]; vcgen; subst_vars; assumption
-private theorem transfer {u v : Token} {replacement : Reader} {reply : Answer}
-    {result : Except Remote.Error Profiles.Opening}
-    (old : reader.readPage attempt 0 1 s = .ok reply t)
-    (new : replacement.readPage attempt 0 1 u = .ok reply v)
-    (before : ∃ final, reattach reader attempt source s = .ok result final) :
-    reattach replacement attempt source u = .ok result v := by
-  obtain ⟨_, before⟩ := before
-  unfold reattach Remote.pollFresh at before ⊢
-  simp only [show (1 == (0 : Nat)) = false from rfl, Bool.false_eq_true, ↓reduceIte, bind_assoc] at before ⊢
-  obtain ⟨a, y, r', rest⟩ := EIO.bind_ok before; rw [old] at r'
-  obtain ⟨rfl, rfl⟩ := EST.Out.ok.inj r'; rw [EIO.bind_of_ok _ new]
-  cases reply <;> dsimp only at rest ⊢ <;>
-    (try (split at rest <;> simp only [*, Bool.false_eq_true, ↓reduceIte])) <;>
-    (simp only [pure_bind] at rest ⊢; obtain ⟨hq, _⟩ := EIO.pure_ok rest; rw [hq, EIO.pure_eq])
 
 section History
 open Remote.PageHistory
@@ -196,47 +182,10 @@ end Hydra.Web.Jobsets.IetsDurableEvaluator
 
 namespace Hydra.Web.Jobsets.NativeWorker
 open Lean Hydra.Completion Hydra.Controller.WorkerDispatch Hydra.Evaluator Hydra.Agent Hydra.Controller
-/-- Retirement eligibility survives logical reconciliation in the sense
-that the same grant cannot commit its first decision in any later state of
-the same authority. Physical quiescence still needs worker evidence. -/
-public theorem retirement_has_no_later_first_commit {before after : Authorized.State}
-    (steps : Relation.ReflTransGen Authorized.State.Step before after) (key : Key)
-    (assignment : Authorized.Assignment) (outcome : Outcome)
-    (eligible : permitsRetirement assignment (before key) = true) :
-    (after.resolve key assignment outcome).1 ≠ .committed := by
-  cases snapshot : before key with
-  | unknown => simp [snapshot, permitsRetirement] at eligible
-  | pending current => cases current with | none => simp [snapshot, permitsRetirement] at eligible | some successor =>
-    have bound : assignment < successor := by simpa [snapshot, permitsRetirement] using eligible
-    simp [Authorized.State.stale_through_steps steps key (by simp [snapshot, Authorized.Entry.assignment] : (before key).assignment = some successor) bound outcome]
-  | terminal _ recorded =>
-    intro committed; have pending := (Authorized.State.resolve_commits_iff after key assignment outcome).mp committed
-    have observed := Authorized.State.decisions_subset_steps steps
-      (by change before.history.read key = .terminal recorded
-          simp [Authorized.State.history, History.read, snapshot, Authorized.Entry.observe] : (key, recorded) ∈ before.history.decisions)
-    change after.history.read key = .terminal recorded at observed
-    simp [Authorized.State.history, History.read, pending, Authorized.Entry.observe] at observed
 end Hydra.Web.Jobsets.NativeWorker
 
 namespace Hydra.Web.Jobsets.NativeAdmission
 open Hydra.Controller
-/-- The authorization callback returns a submission result exactly when
-the captured work contains this first call and the action yields that
-result. This includes the same final I/O state. -/
-public theorem authorize_some_iff (work : Array (LiveAdmission.Work UInt64 UInt64 String))
-    (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
-    (submit : BaseIO (PreparedGrant.Result call)) (result : PreparedGrant.Result call) (s t : Hydra.WP.World) :
-    authorize work call submit s = .ok (some result) t ↔
-      (∃ row ∈ work, row.kind = .realization ∧
-        ∃ offer ∈ row.placements, offer.firstCall row.key = call) ∧
-      submit s = ⟨result, t⟩ := by
-  open Hydra.WP Std.WP in
-  unfold authorize; simp [Array.any_eq_true, Bool.and_eq_true, decide_eq_true_eq, Array.mem_iff_getElem]
-  refine ⟨fun ok => ?_, fun ⟨h, hsub⟩ => ?_⟩
-  · apply Triple.of_ok ok; set_option experimental.vcgen true in vcgen <;> simp_all
-  · rw [ite_eq_left h, map_eq_pure_bind]
-    exact (Hydra.WP.EIO.bind_of_ok _ (Hydra.WP.EIO.lift_BaseIO_eq _ s |>.trans (by rw [hsub]))).trans
-      (Hydra.WP.EIO.pure_eq _ _)
 end Hydra.Web.Jobsets.NativeAdmission
 
 namespace Hydra.Web.Jobsets.NativeWorker

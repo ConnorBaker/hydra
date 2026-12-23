@@ -38,7 +38,7 @@ typed transport failure. A thrown IO exception supplies no such result. -/
     NamedCapacity.begin store (.bound remote) row.call u = .ok (reply.mapError Error.start) t
 
 /-- A closed attempt awaiting physical evidence does not retry Start. -/
-public theorem awaiting {evidence : Seal}
+private theorem awaiting {evidence : Seal}
     (waiting : NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s =
       .ok (.ok (.awaitingQuiescence evidence)) t) :
     advance IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧

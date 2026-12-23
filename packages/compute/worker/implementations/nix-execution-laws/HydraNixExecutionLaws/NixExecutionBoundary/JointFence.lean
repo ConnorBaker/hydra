@@ -139,7 +139,7 @@ activation identifiers while still offering the original pending dispatch. -/
 public def Shared : Prop := ∀ a i x, p.inserted a i x → p.writer a i = p.ledger i
 /-- Exact evidence survives reserves, grants, competing resolutions and replay.
 A fresh insertion by either listener would require a pending generation. -/
-public theorem closed (same : p.Shared)
+private theorem closed (same : p.Shared)
     (seen : (p.ledger cut).read h.key = .terminal (.succeeded bytes)) (i : Nat) (later : cut ≤ i) :
     (p.ledger i).read h.key = .terminal (.succeeded bytes) ∧ ∀ a x, ¬p.inserted a i x := by
   have path : Relation.ReflTransGen Step (p.ledger cut) (p.ledger i) := by
@@ -162,48 +162,8 @@ public theorem fenced (same : p.Shared) (seen : (p.ledger cut).read h.key = .ter
     · exact .inr old
     obtain ⟨a, fresh⟩ := p.issued i x right old
     exact ((p.closed same seen i later).2 a x fresh).elim
-/-- Inspect both scopes independently after the terminal read. They can
-overlap and the observation times can differ. Cover every potentially
-outstanding occurrence, including delegates and old permission holders. -/
-public def Drained (cut effect : Nat) (scope : Fin 2 → Set Run) (atCut : Fin 2 → Nat) : Prop :=
-    (∀ x, ∃ a, x ∈ scope a) ∧
-    ∀ a, cut ≤ atCut a ∧ atCut a ≤ effect ∧ scope a ∩ (p.actual (atCut a)).outstanding = ∅
-/-- The terminal fence makes each scope's empty observation stable. -/
-public theorem quiet {effect : Nat} {scope : Fin 2 → Set Run} {times : Fin 2 → Nat}
-    (fence : NoNewOutstanding p.actual Set.univ cut) (drained : p.Drained cut effect scope times) :
-    (p.actual effect).outstanding = ∅ := by
-  obtain ⟨covers, samples⟩ := drained
-  exact quiet_of_closed_routes p.actual scope times effect (fun a => (samples a).2.1)
-    (fun a i later _ m => fence i ((samples a).1.trans later) ⟨trivial, m.2⟩)
-    (fun a => (samples a).2.2) (fun x _ => Set.mem_iUnion.mpr (covers x))
 end Aliases
 namespace Aliases
 private def first : DispatchHandle := ⟨⟨1, 0⟩, 0, 0, 0, "static"⟩
-private def other : Key := ⟨2, 0⟩
-private def pendingLedger : Ledger :=
-  let issue := fun (s : Ledger) k => ((s.reserve k).grant k 0 ⟨0, none, "static"⟩).2
-  issue (issue .empty first.key) other
-private def successful : Ledger := (pendingLedger.resolve first.key 0 0 (.succeeded .empty)).2
-private def earlier : Aliases Bool first where
-  ledger i := if i < 2 then pendingLedger else successful
-  steps i := by match i with
-    | 0 => exact .refl
-    | 1 => exact .single (.resolve pendingLedger first.key 0 0 (.succeeded .empty))
-    | _ + 2 => simp [show ∀ n : Nat, ¬n + 2 < 2 by omega]; exact .refl
-  writer _ i := if i < 2 then pendingLedger else successful
-  inserted a i x := a = 0 ∧ i = 0 ∧ x = true
-  pending := by rintro _ _ _ ⟨rfl, rfl, rfl⟩; rfl
-  actual i := ⟨{x | x = true ∧ i = 3}, {x | x = true ∧ (i = 1 ∨ i = 2)}⟩
-  issued := by rintro i x ⟨rfl, _⟩ prior; have : ¬(i = 1 ∨ i = 2) := fun eq => prior ⟨rfl, eq⟩; exact ⟨0, rfl, by omega, rfl⟩
-  starts := by rintro i x ⟨h1, h2⟩ _; exact ⟨h1, Or.inr (by omega)⟩
-private def copied : Aliases Unit first where
-  ledger _ := successful
-  steps _ := .refl
-  writer a _ := if a = 0 then successful else pendingLedger
-  inserted a i _ := a = 1 ∧ i = 0
-  pending := by rintro _ _ _ ⟨rfl, rfl⟩; rfl
-  actual i := ⟨∅, {_run | 0 < i}⟩
-  issued := by intro i x _ prior; change ¬0 < i at prior; exact ⟨1, rfl, by omega⟩
-  starts := by intro _ _ h; cases h
 end Aliases
 end Hydra.Agent.Grpc.Joint

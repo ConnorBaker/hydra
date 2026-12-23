@@ -41,7 +41,7 @@ public theorem dispatch_outcome (service : Service) (c : Command) (s : Token) :
 
 /-- Any observed reply comes directly from a successful service invocation
 passing the response checker in the same initial and final states. -/
-public theorem dispatch_observed_iff {answer : Reply c} :
+private theorem dispatch_observed_iff {answer : Reply c} :
     dispatch service c s = .ok (.observed answer) t ↔
       ∃ raw, operation service c s = .ok raw t ∧
         checkReply (detailCapabilities service) c raw = .observed answer := by
@@ -49,7 +49,7 @@ public theorem dispatch_observed_iff {answer : Reply c} :
 
 /-- A present detail is precisely the one read with the requested names,
 paired with the serving gateway’s log and restart capabilities. -/
-public theorem detail_iff {p n : String}
+private theorem detail_iff {p n : String}
     (detail : {d : Hydra.Jobset.Detail // d.project = p ∧ d.name = n} × DetailCapabilities) :
     dispatch service (.read p n) s = .ok (.observed (some detail)) t ↔
       service.read p n s = .ok (some detail.1.val) t ∧ detail.2 = detailCapabilities service := by
@@ -105,7 +105,7 @@ variable {first : DurableService} {old : Registry ByteArray ByteArray ByteArray 
 
 /-- A matching lookup determines the checked replay and the receipt
 passed to recovery, even if the first handler returned no registration. -/
-public theorem replay_lookup {list read run} {r : Matched (p,n) k f}
+private theorem replay_lookup {list read run} {r : Matched (p,n) k f}
     (uses : first.Uses old) (valid : ¬ k.trimAscii.isEmpty = true)
     (lookup : old.lookup (scopeBytes (p,n)) k.toUTF8 s = .ok (some run) t)
     (same : run.request.data = (forceBytes f).data)
@@ -123,7 +123,7 @@ handler reads the same raw run at this scope and token, it wakes recovery
 with the identical receipt and returns the same invocation as a replay.
 The second call can have different configuration and its own IO boundary.
 This theorem does not supply registry persistence, delivery or scheduling. -/
-public theorem retry_registration {list read} (uses : first.Uses old)
+private theorem retry_registration {list read} (uses : first.Uses old)
     (returned : dispatch (first.gateway list read wake) (.trigger p n f (some k)) s =
       .ok (.observed (.registered runId b)) t) :
     ∃ (r : Matched (p,n) k f) (run : Hydra.Controller.JobsetRunRegistry.Run ByteArray ByteArray)
@@ -191,19 +191,6 @@ public theorem latest (served : Serves issued before scope view) (saved : row �
     rcases List.mem_append.mp found with earlier | final
     · exact .inr ((List.pairwise_append.mp increasing).2.2 _ earlier x (by simp))
     · exact .inl (List.mem_singleton.mp final).symm
-
-/-- Without protection a serving observation on the same authority can be
-lost in a single permitted promotion. The new epoch can serve no rows. -/
-public theorem unprotected (cut : Cut issued scope) (seen : row ∈ cut.rows)
-    (empty : cut.active.protectedLog = []) :
-    ∃ next : Cut issued scope, Step issued scope cut.active next.active ∧
-      cut.epoch < next.epoch ∧ next.rows = [] ∧ ¬ cut.rows <+: next.rows := by
-  let replica : Hydra.Semantics.FencedCell.Cell (List Row) := ⟨cut.active.writer.epoch + 1, []⟩
-  have eligible : cut.active.CanPromote replica := ⟨Nat.lt_succ_self _, empty ▸ List.prefix_rfl⟩
-  have step : Step issued scope cut.active (cut.active.promote replica eligible) := .promote eligible List.nil_prefix
-  obtain ⟨first, initial, steps⟩ := cut.reached
-  exact ⟨⟨_, ⟨first, initial, steps.tail step⟩, [], replica.epoch, ⟨rfl, eligible.2, List.prefix_rfl⟩⟩,
-    step, by rw [cut.served.1]; exact Nat.lt_succ_self _, rfl, fun h => by cases h.subset seen⟩
 
 variable {first : DurableService} {old : Ledger}
   {p n token : String} {force replayed : Bool} {id : Nat} {s t : Token}

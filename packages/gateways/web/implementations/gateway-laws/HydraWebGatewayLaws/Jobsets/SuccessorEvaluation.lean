@@ -37,11 +37,6 @@ public theorem acceptsSuccessor_distinct_valid {a orig : String}
   unfold IetsDurableEvaluator.acceptsSuccessor
   simp [valid, bne_iff_ne, distinct]
 
-/-- A successor grant never accepts the original retained authority itself. -/
-public theorem acceptsSuccessor_rejects_same {a : String} :
-    IetsDurableEvaluator.acceptsSuccessor a (some a) (some a) = false := by
-  simp [IetsDurableEvaluator.acceptsSuccessor]
-
 /-- A successor observer matches a valid, non-sharded receipt whose granted
 authority is valid and distinct from any retained original authority. -/
 public theorem observerAt_available_successor

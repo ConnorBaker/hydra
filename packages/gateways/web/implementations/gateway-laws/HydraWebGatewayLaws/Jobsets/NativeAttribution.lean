@@ -161,19 +161,6 @@ public theorem recovered (first : Seen a s x) (second : Seen a t y) (steps : Ext
   simp only [Semantics.WithReceipts.Record.mk.injEq, GrantRecovery.Request.mk.injEq, true_and, and_true] at prior
   exact ⟨same, run, eq.1, eq.2, bound.1, bound.2.1, prior, matchResult.1, bytes, matchResult.2⟩
 
-/-- Conversely the same terminal reference can belong to only one original
-scoped trigger and selection across protected cuts. -/
-public theorem identifies (first : Seen a s x) (second : Seen a t y) (steps : Extends upper s t)
-    (valid : s.intents.Valid) (same : x.bytes = y.bytes) : Exact x y := by
-  have matchResult := Hydra.Agent.Grpc.Completion.read_unique (same ▸ first.decoded) second.decoded
-  obtain ⟨safe, selected⟩ := kept steps.selections valid first.selection
-  have origin := safe.2 _ _ _ _ selected second.selection (congrArg (·.key) matchResult.1)
-  simp only [Sample.origin, Realization.Registration.Origin.mk.injEq] at origin
-  obtain ⟨_, _, allocation⟩ := a.exists_reserve
-  have run := AllocationHistory.same_invocation allocation allocation (fun _ => .inl steps.trigger)
-    first.registered second.registered (congrArg Attempt.invocation origin.1)
-  exact recovered first second steps valid ⟨run.2.1, origin.2⟩
-
 end Core
 
 section Inventory
@@ -205,7 +192,7 @@ public theorem inspected {observed : Option RunObservation} {worker : NativeWork
 
 /-- Invert the installed native run read, retaining the exact requests,
 inspections and family decision that supplied the displayed builds. -/
-public theorem family_read {receipt : DurableReceipt} {shown : DurableService.Displayed receipt}
+private theorem family_read {receipt : DurableReceipt} {shown : DurableService.Displayed receipt}
     {pool : NativeWorker.Pool} (direct : RemoteService.scheduled service = none)
     (unreserved : Hydra.Web.Jobsets.Stores.reservedPublication (RemoteService.stores service) = none)
     (worker : Hydra.Web.Jobsets.Stores.worker (RemoteService.stores service) = some pool.observer)

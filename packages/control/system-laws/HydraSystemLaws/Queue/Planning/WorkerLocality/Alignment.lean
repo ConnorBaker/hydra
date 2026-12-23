@@ -43,7 +43,7 @@ the captured offer's work and estimates exactly its derivation. -/
 
 /-- Recover the exact operator route from the callback registered with
 the footprint service. The selection and worker resolve the same work. -/
-public theorem Target.measured
+private theorem Target.measured
     (ok : footprint nix scopes x.grant.val.request.descriptor s = .ok (some bytes) t) :
     ∃ worker, x.Measured nix scopes worker bytes s t := by
   unfold footprint footprintSelection at ok; rw [x.selection.decoded] at ok
@@ -135,7 +135,7 @@ public def registered (closure earlier later : Table) : Nat :=
 /-- Compare two successful measurements on the same closure. A path
 warmed between them reduces the gap, and an eviction increases it.
 The completed closure accounts for every remaining absence. -/
-public theorem registration_balance {closure plan entry : Table} {quoted fresh : Nat}
+private theorem registration_balance {closure plan entry : Table} {quoted fresh : Nat}
     (planned : DerivationFootprint.missing plan closure.toList = some quoted)
     (current : DerivationFootprint.missing entry closure.toList = some fresh) :
     fresh = registered closure entry closure ∧

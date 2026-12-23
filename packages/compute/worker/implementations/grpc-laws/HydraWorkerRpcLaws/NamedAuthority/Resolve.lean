@@ -54,7 +54,7 @@ private theorem decodeRequest_exact {route : Route} {bytes : ByteArray} {command
   unfold decodeRequest at h; repeat' (split at h <;> try contradiction)
   cases h; exact ⟨_, by assumption⟩
 /-- The echoed invocation includes the full route and dispatch, even on retry. -/
-public theorem decodeReply_exact {route : Route} {request bytes : ByteArray} {result : Result}
+private theorem decodeReply_exact {route : Route} {request bytes : ByteArray} {result : Result}
     (h : decodeReply route request bytes = .ok result) :
     ∃ nonce command, nonce.size = 32 ∧ request = encodeRequest nonce route command ∧
       decodeRequest route request = .ok command ∧ command.accepts route result = true ∧ bytes = encodeReply request result := by
@@ -121,7 +121,7 @@ public def Received (endpoint : Transport.Grpc.Endpoint) (route : Route) (cmd : 
 
 /-- The configured client checks the precise command before sending it,
 then decodes the body against the request made with this challenge. -/
-public theorem client_received {cmd : Command} {reply : Reply}
+private theorem client_received {cmd : Command} {reply : Reply}
     (ok : client endpoint route cmd s = .ok reply t) :
     ∃ q bytes, Received endpoint route cmd s t q bytes ∧ decodeReply q bytes = .ok reply := by
   set_option experimental.vcgen true in
@@ -163,20 +163,6 @@ variable {worker : ExecutionAuthority.Worker UInt64 UInt64 String Output}
     {ledger : ReservedStore}
 
 local notation "Authority" => NamedAuthority.serve route observe ledger direct
-
-/-- Opening the deployed direct Nix worker and installing its launch checks
-retains this exact per-handle guard for either claim source. -/
-public theorem configured {created installed : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle}
-    {resolveWork : String → IO ExecutionAuthority.NixSelection} {trust : Bool} {source : ClaimSource}
-    {observer : Option (ExecutionAuthority.NixObserver UInt64 UInt64 String)}
-    {nix scopes work}
-    (opened : openNix route (client endpoint) nix resolveWork trust source observer s = .ok created t)
-    (checked : LaunchScope.Preparation.checkLaunches created nix scopes work t = .ok installed x) :
-    installed.UsesExecutionAt h (route.execution (client endpoint) h) := by
-  have guard := openNix_uses_execution opened h
-  unfold LaunchScope.Preparation.checkLaunches at checked
-  split at checked <;> obtain ⟨rfl, rfl⟩ := EIO.pure_ok checked
-  exacts [guard, guard.withLaunchCheck _]
 
 /-- Pair the return of this proposal's guard with the corresponding server
 invocation. The journal and ledger actions follow from the installed callback,

@@ -42,7 +42,7 @@ private theorem Selected.output_origin {request : Request String String}
 
 /-- A passing comparison preserves the complete metadata of each receiving
 address, including its reference addresses. -/
-public theorem agreesOnRows_lookup {origin destination : Table}
+private theorem agreesOnRows_lookup {origin destination : Table}
     (checked : agreesOnRows origin destination = true) {path : String} {metadata : Metadata}
     (found : destination[path]? = some metadata) : origin[path]? = some metadata :=
   of_decide_eq_true ((List.all_eq_true.mp checked) (path, metadata)
@@ -510,13 +510,6 @@ public theorem UsedBy.map {f g : World → World → Prop}
   let ⟨l, u, v, w, x, valid, opened, checked, body, leave⟩ := use
   ⟨l, u, v, w, x, valid, opened, checked, interpret w x body, leave⟩
 
-public def Attached (registry : Registry) (retained : Retained) (attachment : String)
-    (handoff : IO Unit) (z a : World) : Prop :=
-  ∃ binding b,
-      readBinding registry retained.handle.key z = .ok (some binding) b ∧
-      binding.handle = retained.handle ∧ binding.attachment? = some attachment ∧
-      binding.family? = none ∧ handoff b = .ok () a
-
 /-- The release capability belongs to the registry provisioned with the
 given client and namespace. This says nothing about physical identity. -/
 public def ReleaseAuthority.Provisioned (authority : ReleaseAuthority) (registry : Registry)
@@ -693,25 +686,5 @@ public theorem ensure_capture {key : String} {attachment : Option String}
   apply Triple.of_ok h; unfold Registry.ensure prepareBinding
   set_option experimental.vcgen true in (vcgen; simp_all)
   exact prepared_capture ‹prepareLocked _ _ _ _ _ _ _ = _›
-
-/-- A replacement with the authenticated claim and saved report can recheck
-the exact receiving reference and hold that binding through source release.
-This traces successful local calls, including release replay. It presumes
-independent registries and leaves issuer authority, exclusion, physical
-retention and durability to the deployment. -/
-public theorem recheck_release {claim : Claim} {registry : Registry} {authority : ReleaseAuthority} {json : Lean.Json} {missing : IO.Error} {s t : World}
-    (ok : (do let result ← recheck claim registry json
-              registry.withRetained claim.key result.retained do unless ← authority.release claim.source do throw missing : IO Unit) s = .ok () t) :
-    ∃ (saved : Saved claim registry json) (result : Confirmed claim) (u : World),
-      checkSaved claim registry json = .ok saved ∧ recheck claim registry json s = .ok result u ∧
-      (answer result).reference = saved.ack.reference ∧
-      (∃ a b, PublicationEvidence.capture registry.nix registry.client ⟨registry.destination, (answer result).tag, registry.storeDir⟩
-        #[claim.root] (some result.retained.original) a = .ok result.retained.observation b) ∧
-      GuardedBy registry claim.key result.retained (RecordedRelease authority claim.source) u t := by
-  apply Triple.of_ok ok; set_option experimental.vcgen true in vcgen; rename_i _ _ hrec _ _ hret _ ht; subst ht
-  obtain ⟨saved, checked, _, _, pinned⟩ := recheck_returns hrec; have hcur := hrec; unfold recheck at hcur; rw [checked] at hcur
-  obtain ⟨_, _, _, _, _, seen, tag⟩ := observe_active hcur; obtain ⟨_, guard⟩ := Registry.withRetained_guarded hret
-  refine ⟨saved, _, _, checked, hrec, pinned, by simpa [Confirmed.roots, tag] using (active_capture seen).2, GuardedBy.map guard fun _ _ h => ?_⟩
-  apply Triple.of_ok h; set_option experimental.vcgen true in (vcgen; simp_all); exact ReleaseAuthority.release_recorded ‹_›
 
 end Hydra.Store.NamedReceipt.Handoff

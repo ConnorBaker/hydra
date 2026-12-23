@@ -629,7 +629,7 @@ public theorem Scan.recurring_pairs (auth : s.Authentic target) (opened : s.conf
 /-- Discharge the polling premise for one continuously pending dispatch.
 Assume arbitrarily late windows of winning calls with service through the
 target call and a policy-accepted report that stays available once seen. -/
-public theorem Scan.continuing {run : ωSequence (Scope R)}
+private theorem Scan.continuing {run : ωSequence (Scope R)}
     {report : ωSequence (Candidate → Option Outcome)} {accept : Work → Outcome → Bool}
     (opened : s.config.clients connect = .ok clients)
     (routed : target.call.request.claimant ∈ s.config.realizationWorkers.map Route.claimant)
@@ -664,7 +664,7 @@ open GrantAuthorization (Live)
 containing its exact grant on one protected SQLite history. The provider
 must justify winning cursor updates and relate the serialized authority
 steps to the SQL reads, including concurrent completions on one page. -/
-public theorem Scan.stable_roster {run : ωSequence (Scope R)}
+private theorem Scan.stable_roster {run : ωSequence (Scope R)}
     {report : ωSequence (Candidate → Option Outcome)} {accept : Work → Outcome → Bool}
     {ctx : Context R} {roster : Set Candidate}
     (finite : roster.Finite) (grant : Candidate → RecordedGrant) (service : Candidate → ωSequence Bool)

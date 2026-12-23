@@ -90,7 +90,7 @@ The {ref "queue-admission-adapters"}[queue] reserves capacity. A grant may prece
 ## When may advice change a plan?
 ## Choosing and checking a planner
 
-:::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation, executor-directory") (lean := "Hydra.Controller.JobsetDispatch.Planner, Hydra.Scheduler.Highs.solve, Hydra.Controller.ExecutorDirectory.Provider.localMemory, Hydra.Controller.ExecutorDirectory.Postgres.openProvider, Hydra.Controller.ExecutorDirectory.Command.runFile, Hydra.Controller.ExecutorDirectory.Kubernetes.Command.runFile")
+:::definition "direct-gateway-placement" (parent := "placement-implementation") (uses := "grpc-snapshot-planner, snapshot-placement-validation, executor-directory") (lean := "Hydra.Controller.JobsetDispatch.Planner, Hydra.Scheduler.Highs.solve, Hydra.Controller.ExecutorDirectory.Provider.localMemory")
 Placement gateways, planners, and executor directories coordinate offer selection and route eligibility before admission rechecks holds under authority locks:
 
 * *Gateway and HiGHS advice.* `JobsetDispatch.Planner` plans outside the pool lock, validates replies, and rechecks capacity under lock. `Hydra.Scheduler.Highs.solve` maximizes placed requests (`2^53 - 1` row bound), restoring original offers and checking binary values and natural charges while recording `termination` separately from `optimalityVerified: false`.
@@ -127,7 +127,7 @@ tag := "planner-rpc-adapters"
 Planner RPCs and uploads
 :::
 
-:::definition "grpc-snapshot-planner" (parent := "planner-rpc-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Scheduler.Envelope.Limits, Hydra.Scheduler.Grpc.registerWithPlanner, Hydra.Scheduler.Grpc.serveH2c, Hydra.Scheduler.Grpc.planOn, Hydra.Scheduler.Grpc.Upload.register, Hydra.Scheduler.Grpc.Upload.planBefore")
+:::definition "grpc-snapshot-planner" (parent := "planner-rpc-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Scheduler.Grpc.registerWithPlanner, Hydra.Scheduler.Grpc.serveH2c, Hydra.Scheduler.Grpc.planOn")
 `nix run .#hydra-scheduler -- HOST:PORT` serves unary `hydra.scheduler.v1.Scheduler/Plan`, `grpc.health.v1.Health/Check`, and optional paged `SnapshotUpload` over cleartext HTTP/2 (`h2c`):
 
 * *Payload envelopes.* `Envelope.Limits` bounds uncompressed protobuf requests and replies independently (256 KiB default, 4 MiB native decoder ceiling), capping compressed requests at limit + 64 KiB and client receive budgets at reply limit + 64 KiB.
@@ -174,7 +174,7 @@ Worker measurements and forecasts
 
 ## Measuring one execution
 
-:::definition "queue-recording-forecast" (parent := "forecast-implementation") (uses := "validated-placement-candidates, phase-measurement-source, scoped-load-exchange") (lean := "Hydra.Evaluator.PhaseTelemetry.source, Hydra.Usage.PhaseRecording.collectFrom, Hydra.Usage.SystemdTelemetry.attachPinned, Hydra.Usage.Darwin.source, Hydra.Scheduler.PhaseTelemetry.project, Hydra.Scheduler.RecordingForecast.project, Hydra.Controller.Planning.Measured.refineWithCoverage, Hydra.Controller.Planning.RecordingFile.refine")
+:::definition "queue-recording-forecast" (parent := "forecast-implementation") (uses := "validated-placement-candidates, phase-measurement-source, scoped-load-exchange") (lean := "Hydra.Usage.PhaseRecording.collectFrom, Hydra.Scheduler.RecordingForecast.project, Hydra.Controller.Planning.RecordingFile.refine")
 Worker telemetry adapters, phase collectors, and queue forecast feeders measure elapsed execution intervals and project comparable resource grids for advisory replanning:
 
 * *Platform meters and collectors.* `PhaseTelemetry.source` and `PhaseRecording.collectFrom` collect monotonic elapsed chains (`validateAttribution`, `ManagedIets` marker/binding handoff, `RealizationTelemetry` unit pinning). Linux (`SystemdTelemetry.attachPinned`) reads descendant-inclusive cgroup v2 counters with optional boot/device/inode pinning; macOS (`Darwin.source`) polls `RUSAGE_INFO_V0` with birth-token and Mach timebase checks.
@@ -220,7 +220,7 @@ Worker store comparisons
 
 Count missing bytes. A large builder and a small data file each add one path.
 
-:::definition "queue-worker-locality" (parent := "worker-locality-implementation") (uses := "queue-recording-forecast, nix-cited-publication-bridge") (lean := "Hydra.Controller.Planning.LocalityFile.refine, Hydra.Controller.Planning.WorkerLocality.refine, Hydra.Controller.Planning.WorkerLocality.Grouped.refine, Hydra.Controller.Planning.WorkerLocality.Roster.refine, Hydra.Controller.DurableQueue.WorkerComparison")
+:::definition "queue-worker-locality" (parent := "worker-locality-implementation") (uses := "queue-recording-forecast, nix-cited-publication-bridge") (lean := "Hydra.Controller.Planning.LocalityFile.refine, Hydra.Controller.Planning.WorkerLocality.refine, Hydra.Controller.Planning.WorkerLocality.Roster.refine")
 Queue locality adapters compare missing uncompressed NAR bytes across candidate workers and evaluator staging environments while preserving original hard capacity and eligibility bindings:
 
 * *File-backed locality forecast.* `LocalityFile.refine` (and `refineWithInput`) reads a lineage- and expiry-pinned `localityForecast` JSON manifest binding offers to `transferBytes` or `evaluationInput` observations (`hydra-evaluator-worker --estimate-input`).

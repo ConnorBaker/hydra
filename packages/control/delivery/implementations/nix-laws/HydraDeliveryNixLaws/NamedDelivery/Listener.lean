@@ -23,11 +23,6 @@ variable {order : Order} {registry : Retention.Registry} {a b s t : World}
 section
 set_option experimental.vcgen true
 
-private theorem route {host receiver port limit claim}
-    (ok : checkRoute order host receiver port limit s = .ok claim t) :
-    order.receiver = receiver := by
-  apply Triple.of_ok ok; unfold checkRoute; vcgen; grind
-
 end
 
 end Hydra.Controller.NamedDelivery.Command
@@ -40,13 +35,6 @@ variable {order : Order} {claim : Claim} {registry : Registry} {a b s t : World}
 
 section
 set_option experimental.vcgen true
-
-private theorem saved {raw ref}
-    (ok : confirmedMarker order claim registry s = .ok (raw, ref) t) :
-    ∃ u v report,
-      IO.FS.readFile (registry.directory / (claim.key ++ ".delivery.json")) u = .ok raw v ∧
-      raw = record order report ∧ checkReport claim order.directory report = .ok ref := by
-  apply Triple.of_ok ok; unfold confirmedMarker; vcgen; subst_vars; grind
 
 end
 

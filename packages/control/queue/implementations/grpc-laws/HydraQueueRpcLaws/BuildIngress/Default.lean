@@ -156,17 +156,6 @@ public theorem Client.owned (client : Client) (deadline : Nat) (method : Method)
 
 variable {client : Client}
 
-/-- A returned service refusal preserves the checked status. The decoder
-cannot turn a data-bearing reply into a refusal. -/
-public theorem Received.refusal {method : Method} {status : Grpc.Status}
-    (got : Received client method input limit) (denied : got.outcome = .error status) :
-    status.code ≠ .ok ∧ got.response.data.isEmpty = true ∧
-      ∃ start stop reply, unaryResult limit got.response start = .ok reply stop ∧ reply.status = status ∧ reply.message = ByteArray.empty := by
-  obtain ⟨start, stop, reply, ran, accepted⟩ := got.checked; rw [denied] at accepted; unfold Method.outcome at accepted; split at accepted
-  · cases method.decode limit input reply.message <;> simp_all
-  · rename_i bad; cases accepted; obtain ⟨code, empty, noMessage⟩ := (unaryResult_session ran).resolve_left fun good => bad ((status_ok_iff _).mpr good.1)
-    exact ⟨code, empty, start, stop, reply, ran, rfl, noMessage⟩
-
 /-- For an intact default-profile response, the decoded Submit answer
 coincides with this invocation, including conflict and rejection. -/
 public theorem Received.submit {build : Build} {result : Result} (got : Received client .submit input limit) (frame : Framed data input s a)
@@ -274,7 +263,7 @@ public theorem Received.callback (got : Received client method input limit) (fra
 /-- A decoded application answer identifies the actual compressor input
 and decoder output for the same bytes, without assuming either call succeeds
 in advance or assuming the two messages agree. -/
-public theorem Received.exchange (got : Received client method input limit) (framed : Framed data input s a)
+private theorem Received.exchange (got : Received client method input limit) (framed : Framed data input s a)
     (delivered : got.FromCallback scope service data s c) {answer : method.Reply} (ok : got.outcome = .ok answer) :
     ∃ payload b body message start stop,
       Ran scope service ("/hydra.adhoc.v1.BuildIngress/" ++ method.name) #[input] payload Grpc.Status.ok a b ∧

@@ -72,7 +72,7 @@ public noncomputable abbrev Contract.network (contract : Contract) (submitted : 
 
 /-- A successfully delivered report receipt in the projected CSLib endpoints
 carries the parent's result for the exact submitted citation. -/
-public theorem exchange_trace (contract : Contract) (ledger : Ledger) (submitted : Report)
+private theorem exchange_trace (contract : Contract) (ledger : Ledger) (submitted : Report)
     (initial : AuthorityCall.Value Report Reply) :
     ∃ final, AuthorityCall.endpointLts.MTr
         (AuthorityCall.initial (fun q answer => (contract.perform ledger q).1 = answer) submitted initial)
@@ -80,14 +80,6 @@ public theorem exchange_trace (contract : Contract) (ledger : Ledger) (submitted
          .com .service .client (.response submitted (contract.perform ledger submitted).1 : AuthorityCall.Value Report Reply)] final ∧
       final.store .client () = .response submitted (contract.perform ledger submitted).1 ∧ ∀ role, final.net role = .nil :=
   AuthorityCall.exchange_trace (perform := contract.perform) ledger submitted initial
-
-/-- Hide the parent effects to recover the submitting role's well-typed
-session. Every retry sends the exact original report. -/
-public theorem project_trace {contract : Contract} {submitted : Report}
-    {before after : AuthorityCall.World contract.perform submitted} {events}
-    (trace : (contract.network submitted).MTr before events after) :
-    (AuthorityCall.caller submitted (AuthorityCall.Supports contract.perform submitted)).MTr
-      before.2.phase (events.filterMap id) after.2.phase := AuthorityCall.trace_projection trace
 
 /-- The paired observations in the two sides of the cut. In both cases the
 caller retries the fixed report and then observes the reported outcome. -/
@@ -194,24 +186,6 @@ delegation of a name just certified. -/
     name ∉ c.policy.denote covered ∧
       ∀ j b, next j = some b → name ∈ c.policy.denote b → i = j
 
-/-- The finite checker supplies both the disjointness guard and the
-coverage equation. The adapter relates submitted rows to the successor
-map and interprets its own name and scope encoding. -/
-private theorem checked_partition {Name : Type} [DecidableEq Name] (names : String → List Name) (key : List String → Name)
-    {original : Ledger.Obligation} {covered : String} {children : Array Ledger.Obligation} {next : Successors String String}
-    (meaning : ∀ scope path, path ∈ c.policy.denote scope ↔ key path ∈ names scope)
-    (rows : ∀ i a, next i = some a ↔ (⟨i, a⟩ : Ledger.Obligation) ∈ children.toList)
-    (checked : Ledger.partitionsNames names original covered children = true) :
-    Partition c covered next ∧ c.policy.denote covered ∪ next.names c.policy.denote = c.policy.denote original.scope := by
-  obtain ⟨distinct, same⟩ := of_decide_eq_true (by unfold Ledger.partitionsNames at checked; exact checked)
-  obtain ⟨_, unique, separate⟩ := List.nodup_append.mp distinct
-  refine ⟨fun i a found path mem => ⟨fun also => separate _ ((meaning covered path).mp also) _ (List.mem_flatMap.mpr ⟨_, (rows i a).mp found, (meaning a path).mp mem⟩) rfl,
-    fun j b hit other => by_contra fun ne => (List.nodup_flatMap.mp unique).2.forall ((rows i a).mp found) ((rows j b).mp hit)
-      (fun eq => ne (congrArg Ledger.Obligation.id eq)) ((meaning a path).mp mem) ((meaning b path).mp other)⟩, ?_⟩
-  ext path; rw [meaning, ← same.mem_iff, List.mem_append, List.mem_flatMap, Set.mem_union, meaning]
-  exact or_congr_right ⟨fun ⟨i, a, found, mem⟩ => ⟨_, (rows i a).mp found, (meaning a path).mp mem⟩,
-    fun ⟨⟨i, a⟩, found, mem⟩ => ⟨i, a, (rows i a).mpr found, (meaning a path).mpr mem⟩⟩
-
 /-- The authority checks the configured worker and partition. The child
 does not choose the roster or interpret its own certificate. -/
 @[expose] public def Allowed (c : Config) : Action → Prop
@@ -303,10 +277,6 @@ public inductive Event (c : Config) where
 @[expose] public def initial (c : Config) : StatePair :=
   (State.initial c.parent.root.id c.parent.root.scope, ShardReportIdentity.State.empty)
 
-/-- Interpret the serialized history under exactly this parent's policy. -/
-@[expose] public noncomputable def recover (c : Config) (events : List (Event c)) : StatePair :=
-  events.foldl applyEvent (initial c)
-
 /-- Facts retained across a checkpoint and an arbitrary suffix. -/
 public structure Progress (c : Config) (s t : StatePair) : Prop where
   /-- The recovered frontier satisfies roster and scope constraints. -/
@@ -347,21 +317,9 @@ private theorem start (c : Config) : Valid c (initial c).1 :=
   ⟨Set.finite_singleton _, by simp [initial, State.initial], by simp [initial, State.initial, Obligation.waiting],
     by simp only [initial, State.initial]; intro _ _ l _ _ r; split at l <;> split at r <;> grind⟩
 
-/-- Replaying the suffix of a faithful joint checkpoint gives exactly the
-uncut state. The suffix can include rejected and replayed commands and
-reports. The recovered frontier still accounts for the entire root. -/
-public theorem checkpoint (before suffix : List (Event c)) (saved : s = recover c before) :
-    let restored := suffix.foldl applyEvent s
-    restored = recover c (before ++ suffix) ∧ Progress c s restored ∧
-      restored.1.accounted c.policy.denote = c.policy.denote c.parent.root.scope ∧ restored.2.Valid := by
-  subst s; have pre := many (s := initial c) (start c) before
-  have both := pre.trans (many (s := recover c before) pre.valid suffix)
-  exact ⟨by rw [recover, recover, List.foldl_append], many (s := recover c before) pre.valid suffix,
-    both.accounted.trans (State.initial_accounted _ _ _), ShardReportIdentity.State.valid_of_steps both.reports ShardReportIdentity.State.valid_empty⟩
-
 /-- Both kinds of lost reply remain recoverable in the same later state.
 Neither receipt licenses another effect. -/
-public theorem Progress.retry (p : Progress c s t) (op : String)
+private theorem Progress.retry (p : Progress c s t) (op : String)
     (cmd : Action) (reply : Receipt String) (submitted : Ledger.Report) (original : Citation)
     (saved : s.1.records op = some ⟨cmd, reply⟩) (parent : submitted.parent = c.parent)
     (reported : s.2.receipts (cite submitted).address = some ⟨cite submitted, original⟩) :
@@ -387,7 +345,7 @@ public theorem Progress.fenced (p : Progress c s t) (i : String) (a : Assignment
 
 /-- A fresh accepted citation identifies an eligible producer. No other
 obligation at this cut can authorize another report of the same name. -/
-public theorem Valid.producer (v : Valid c s.1) (r : Ledger.Report) (original : Citation)
+private theorem Valid.producer (v : Valid c s.1) (r : Ledger.Report) (original : Citation)
     (fresh : s.2.receipts (cite r).address = none) (ok : (c.perform s r).1 = .accepted original) :
     (r.shard, r.assignment.worker) ∈ c.roster ∧
       ∀ j other, s.1.frontier j = some other → r.name ∈ c.policy.denote other.scope → r.shard = j := by
@@ -626,41 +584,6 @@ private theorem snoc_from (c : Config) (base : Frontier) (xs : List Row) (event 
 
 private theorem snoc (c : Config) (xs : List Row) (event : Row) :
     restore c (xs ++ [event]) = advance c (restore c xs) event := snoc_from c (initial c).1 xs event
-
-/-- Restoring a prefix cannot install a record for a command ID that
-does not occur there, even if another operation was refused. -/
-private theorem command_unused_from (empty : ∀ id, base.records id = none) {op : String}
-    (absent : ∀ cmd reply, Ledger.Committed.command op cmd reply ∉ log) :
-    (restoreFrom c base log).1.records op = none := by
-  induction log using List.reverseRecOn with
-  | nil => exact empty op
-  | append_singleton xs row ih =>
-    have prior := ih (fun cmd reply mem => absent cmd reply (List.mem_append_left _ mem))
-    rw [snoc_from]; cases row with
-    | report => exact prior
-    | command id cmd reply =>
-      have ne : op ≠ id := fun eq => absent cmd reply (by simp [eq])
-      simp only [advance]; split
-      · simpa only [refused, Function.update_of_ne ne]
-      · unfold State.perform; split <;> [exact prior; simp [Hydra.Semantics.WithReceipts.replayOrRun, ‹_›, Hydra.Semantics.WithReceipts.updateKey, ne, prior]]
-
-/-- Restoring a prefix can only install receipts at the submitted
-producer's address, independently of the returned canonical citation. -/
-private theorem report_unused_from {r : Ledger.Report}
-    (absent : ∀ submitted first, Ledger.Committed.report submitted first ∈ log → (cite r).address ≠ (cite submitted).address) :
-    (restoreFrom c base log).2.receipts (cite r).address = none := by
-  induction log using List.reverseRecOn with
-  | nil => rfl
-  | append_singleton xs row ih =>
-    have prior := ih (fun submitted first mem => absent submitted first (List.mem_append_left _ mem))
-    rw [snoc_from]; cases row with
-    | command => simp only [advance]; split <;> exact prior
-    | report submitted first =>
-      have ne := absent submitted first (by simp)
-      simp only [advance, ReportRefinement.Contract.perform, ShardReportAuthority.admit]; split
-      · unfold ShardReportIdentity.State.admit; split <;> split <;> try exact prior
-        split <;> [split; skip] <;> simp [ne, prior]
-      · exact prior
 
 /-- Every entry for an operation recovers its submitted response in the
 later state. This includes failed partition checks. The concrete provider

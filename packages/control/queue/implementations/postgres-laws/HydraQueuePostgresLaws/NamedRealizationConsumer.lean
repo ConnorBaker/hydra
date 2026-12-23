@@ -54,7 +54,7 @@ variable {source writer : Tx} {c : Config} {t : Target} {pool : ManagedPool}
 
 /-- Translation changes the claimant and removes the charge wrapper.
 It preserves the complete inner launch, key and comparison operation. -/
-public theorem projected (ok : project t call = .ok dst) :
+private theorem projected (ok : project t call = .ok dst) :
     firstRealization ≤ call.key.request ∧ call.key.generation = 0 ∧
     call.request.expected = none ∧ call.request.claimant = t.claimant ∧
     ∃ inner work, LaunchDescriptor.NamedCapacity.interpret call.request.descriptor = .ok (inner, work) ∧
@@ -233,7 +233,7 @@ public theorem quiet {h evidence}
 /-- One chain of destination observations suffices even after a crash
 has destroyed all local worker state. The actual receipt validator and
 the managed provider's quiescence evidence remain explicit. -/
-public theorem closure (ok : closed j policy a = .ok result b) :
+private theorem closure (ok : closed j policy a = .ok result b) :
     ∃ dst, ∃ i : Input dst, ∃ u grant v w x y,
       project j.target j.call = .ok dst ∧ j.openInput dst a = .ok i u ∧
       recover j dst i u = .ok grant v ∧ result.handle = grant.handle ∧

@@ -34,7 +34,7 @@ public def listener (authority : ByteArray) (registry : ByteRegistry) := Grpc.li
 /-- The buffered callback installed for Inventory. -/
 @[expose] public def callback (authority : ByteArray) (registry : ByteRegistry) := Grpc.methodCallback authority registry .inventory
 
-public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
+private theorem installed (authority : ByteArray) (registry : ByteRegistry) :
     Unique (listener authority registry) ∧
       lookup (listener authority registry) "/hydra.registry.v1.JobsetRunRegistry/Inventory" = some (.clientStream (callback authority registry)) :=
   ⟨Grpc.listener_unique authority registry, Grpc.listener_lookup authority registry .inventory⟩
@@ -87,18 +87,6 @@ public theorem Exchange.client (exchange : Exchange authority scope registry end
   refine ⟨found, port, ?_, perm⟩; unfold Grpc.client; dsimp only
   rw [EIO.bind_of_ok _ (Grpc.observed_of_receive received decoded)]; simp [Grpc.checkBatch, dist, EIO.pure_eq]
 
-/-- A successful transfer admits an exchange for the same retained history,
-using the order actually returned. Every trigger lookup at that cut agrees. -/
-public theorem Exchange.projected (exchange : Exchange authority scope registry endpoint resolve u v s t)
-    (complete : Complete registry scope u v view) (got : (Grpc.client authority endpoint resolve).inventory scope s = .ok rows t) :
-    ∃ snapshot : View, snapshot.rows = view.rows ∧ (∀ trigger run, observe view (.lookup scope trigger) = some run ↔ (trigger, run) ∈ rows) ∧
-      ∀ old, let q := Command.inventory (Trigger := ByteArray) scope
-        Hydra.Protocol.AuthorityCall.Projected (Accepts snapshot) q old [.request q, .response ⟨q, rows⟩] := by
-  obtain ⟨_, _, returnedRows, perm⟩ := exchange.client complete; rw [got] at returnedRows; cases returnedRows
-  let sample := presented view scope rows perm; have listing : observe sample (.inventory scope) = rows := by simp [sample, presented, observe]
-  refine ⟨sample, rfl, fun trigger run => by rw [← listing]; exact lookup_iff sample scope trigger run, fun old => ?_⟩
-  intro q; rw [Hydra.Protocol.AuthorityCall.projected_iff]; simp [accepted_iff, q, listing]
-
 end Inventory
 
 namespace Latest
@@ -107,7 +95,7 @@ local notation "Answer" => Option (ByteArray × Run ByteArray ByteArray)
 
 @[expose] public def callback (authority : ByteArray) (registry : ByteRegistry) := Grpc.methodCallback authority registry .latest
 
-public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
+private theorem installed (authority : ByteArray) (registry : ByteRegistry) :
     lookup (Inventory.listener authority registry) "/hydra.registry.v1.JobsetRunRegistry/Latest" = some (.clientStream (callback authority registry)) :=
   Grpc.listener_lookup authority registry .latest
 
@@ -144,7 +132,7 @@ local notation "Answer" => Option (Run ByteArray ByteArray)
 
 @[expose] public def callback (authority : ByteArray) (registry : ByteRegistry) := Grpc.methodCallback authority registry .lookup
 
-public theorem installed (authority : ByteArray) (registry : ByteRegistry) :
+private theorem installed (authority : ByteArray) (registry : ByteRegistry) :
     lookup (Inventory.listener authority registry) "/hydra.registry.v1.JobsetRunRegistry/Lookup" = some (.clientStream (callback authority registry)) :=
   Grpc.listener_lookup authority registry .lookup
 

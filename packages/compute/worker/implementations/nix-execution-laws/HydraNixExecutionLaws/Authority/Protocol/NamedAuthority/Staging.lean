@@ -94,7 +94,7 @@ private theorem openNix_uses_journal
 
 /-- Nix realization changes the selected local action and retains the
 dispatch-specific guard used for completion. -/
-public theorem openNix_uses_execution
+private theorem openNix_uses_execution
     (opened : openNix route call nix resolve trust source observe s = .ok worker t) (h : Control.DispatchHandle) :
     worker.UsesExecutionAt h (route.execution call h) := by
   unfold openNix at opened; exact openWorker_uses_execution opened h
@@ -231,7 +231,7 @@ private theorem Submitted.returned_iff {u v x : World} {action out}
 /-- If the posted action actually returns a bundle, the same bundle came
 from the configured realization call. Activity capture can perform
 additional IO both before and after that call. -/
-public theorem Submitted.realized {u v : World} {job : NixSelection} {observer}
+private theorem Submitted.realized {u v : World} {job : NixSelection} {observer}
     (posted : Submitted worker h (job.run nix h observer) s u v t)
     {result : Store.Realization.Bundle} {x y : World} (ran : Returned worker h x (.ok result y)) :
     ∃ trace a b, Agent.realizeFrom nix job.origin job.target job.storeDir job.job job.output

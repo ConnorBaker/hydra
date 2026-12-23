@@ -91,16 +91,4 @@ open Hydra.Controller.WarmPool
 variable {ledger : Ledger} {rule : Pressure.Rule} {worker : Worker}
   {path : System.FilePath} {started : Option Nat} {seen mark cpu : Nat} {u v : World}
 
-/-- File coherence for this poll and this reader cut. The reader can fail.
-Any successful observation must give the same pair, possibly from another write.
-A later replacement between these operations can invalidate this premise. -/
-public def Visible (path : System.FilePath) (pair : Pair) (u : World) : Prop :=
-  ∀ other w, Pressure.readFile path u = .ok (some other) w → other = pair
-
-private theorem successful {α : Type} {action : IO α} {handle : IO.Error → IO α}
-    {x : α} (ok : action u = .ok x v) :
-    (tryCatch action handle) u = .ok x v := by
-  apply Triple.ok_of; vcgen <;>
-    first | (rename_i h; rw [ok] at h; cases h; rfl) | (rename_i _ _ _ h _ _ _; rw [ok] at h; cases h)
-
 end Hydra.Controller.Planning.Baseline.Relay

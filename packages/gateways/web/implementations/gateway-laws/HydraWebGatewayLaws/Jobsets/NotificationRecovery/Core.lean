@@ -111,14 +111,6 @@ private theorem settled_of_ack {v : Visit row} {s : History}
   obtain ⟨_, _, read, full, unique⟩ := v.inventory
   exact ⟨inv ▸ ack, fun hit => by cases (v.pass.retry_iff row (inv ▸ ack) read full unique).2.1.mp hit⟩
 
-/-- Roll back just the inbox. A complete sender inventory still omits the
-key, yet the combined state cannot be reached from the pending cut. -/
-public theorem rollback (v : Visit row) (owed : first.sender row.id = some ⟨row.binding, none⟩)
-    (fresh : first.inbox row.id = none) (receipt : v.state row.id = some ⟨row.binding, some row⟩) :
-    v.Settled ∧ ¬ Path first ⟨v.state, first.inbox⟩ := by
-  refine ⟨settled_of_ack rfl receipt, fun steps => ?_⟩
-  rcases recover (row := row) owed steps with pending | ⟨_, _, stored⟩ <;> simp_all
-
 /-- A fresh admission can commit while the sender still owes the row.
 The inbox can process it before retry. A hidden sender commit instead
 makes the next complete sweep omit the row. -/
@@ -172,7 +164,7 @@ private theorem visit_walk {v : Visit row} {rows : List Row} {start : World}
   simpa [prioritize] using reconcile_walk read v.pass.reconciled
 
 /-- Completeness suffices to find the actual row, in any inventory order. -/
-public theorem position (v : Visit row) (pending : v.state row.id = some ⟨row.binding, none⟩) :
+private theorem position (v : Visit row) (pending : v.state row.id = some ⟨row.binding, none⟩) :
     ∃ a b result, Position v a ∧
       (attempt (sender v) (handler v) row).toBaseIO a = ⟨result, b⟩ ∧
       (row.id, result) ∈ v.results := by
@@ -244,7 +236,7 @@ public theorem interrupted (v : Visit row) {s a b : World} {cause : IO.Error}
 Both cuts admit the same returned row error. Only one owes a retry.
 Changing either history back to the earlier cut can lose evidence.
 Every other sender slot agrees before and after this submission. -/
-public theorem lost (v : Visit row) {s a b c d : World} {cause : IO.Error}
+private theorem lost (v : Visit row) {s a b c d : World} {cause : IO.Error}
     (target : row.binding.destination = row.id.2) (pos : Position v s)
     (owed : first.sender row.id = some ⟨row.binding, none⟩) (fresh : first.inbox row.id = none)
     (lookup : (sender v).lookup row.id s = .ok (first.sender row.id) a)
@@ -347,7 +339,7 @@ public theorem replay (s : World) (cause : IO.Error) :
 /-- Eligibility can lapse and return. Count only visits to this occurrence's
 scope. At a joint opportunity the adapter obligations apply only if the
 row is actually reached. Subsequent clients may replace either endpoint. -/
-public theorem recurring (runs : Nat → Visit row) (cuts : Nat → Cut) (eligible : Nat → Prop)
+private theorem recurring (runs : Nat → Visit row) (cuts : Nat → Cut) (eligible : Nat → Prop)
     (target : row.binding.destination = row.id.2) (inventories : ∀ i, (runs i).state = (cuts i).sender)
     (continuous : ∀ i, Path (cuts i) (cuts (i+1))) (start : Nat) (owed : (cuts start).sender row.id = some ⟨row.binding, none⟩)
     (opportunities : (∀ i ≥ start, (row.id, row.binding) ∈ (cuts i).sender.journal.pending) →
@@ -560,7 +552,7 @@ public inductive Commit : Tables → Tables → Prop where
 
 /-- Lift a finite raw interleaving to a typed history, starting only
 with the initial representation. Replacement can leave both tables unchanged. -/
-public theorem project (fmt : Format) {db db' : Tables} {cut : Cut}
+private theorem project (fmt : Format) {db db' : Tables} {cut : Cut}
     (model : Models db cut) (steps : Relation.ReflTransGen Commit db db') :
     ∃ later, Models db' later ∧ Path cut later := by
   induction steps with
@@ -623,7 +615,7 @@ variable {row : Row} {first last : Snapshot}
 /-- Starting with the returned configured gateway sweep, recover both
 actual adapter opens. To form a round only the raw inventory observation
 at the selected sender and IO state is needed. -/
-public theorem configured {journal recipient : JournalAccess} {s t : World}
+private theorem configured {journal recipient : JournalAccess} {s t : World}
     {results : List ((Event × Subscriber) × Except IO.Error AttemptResult)}
     (outbox : Configured journal) (inbox : Configured recipient)
     (returned : (Subscription.mk row.id.2 recipient).sweep journal row.id.1.history s = .ok results t) :
@@ -694,7 +686,7 @@ public def Opportunity (run : Round row first) (later : Snapshot) : Prop :=
 
 /-- Project each of the ordered calls, including intervening commits, to
 the existing two-journal service contract. -/
-public theorem available (fmt : Format) (run : Round row first) (ready : Opportunity run last) :
+private theorem available (fmt : Format) (run : Round row first) (ready : Opportunity run last) :
     Available run.visit first.cut last.cut := by
   intro start pos
   obtain ⟨seen, a, prior, rest, lookup, pending⟩ := ready start pos
@@ -756,7 +748,7 @@ with no competing write during these calls. Any
 combination of the two providers returns a row error. A replacement that
 sees these commits and any further authorized writes must skip the row.
 The recipient can already have processed it. -/
-public theorem lost (fmt : Format) (run : Round row first) (next : Round row last)
+private theorem lost (fmt : Format) (run : Round row first) (next : Round row last)
     {s a b c d : World} {inboxAfter senderAfter : Raw} {cause : IO.Error}
     (target : row.binding.destination = row.id.2) (pos : Position run.visit s)
     (owed : first.cut.sender row.id = some ⟨row.binding, none⟩) (fresh : first.cut.inbox row.id = none)
