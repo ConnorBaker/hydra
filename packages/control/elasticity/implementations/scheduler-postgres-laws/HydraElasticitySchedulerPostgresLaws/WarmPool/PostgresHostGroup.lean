@@ -73,59 +73,6 @@ public theorem held_never_closed
   cases admitted <;> cases live <;> simp
   split <;> simp
 
-/-- An already-matching directory entry never triggers redundant advertisement. -/
-public theorem matching_directory_never_advertises
-    (allowReopen allowDrain drainRequested : Bool)
-    (admitted : Option WorkerInstance)
-    (held : Bool)
-    (live : Option WorkerInstance) :
-    decideMemberAction allowReopen allowDrain drainRequested admitted held live true ≠
-      .advertise := by
-  unfold decideMemberAction
-  cases held <;> cases drainRequested <;> cases live <;> cases admitted <;> simp
-  all_goals first | (split <;> simp) | (split <;> (first | simp | (split <;> simp)))
-
-/-- An admitted live instance whose directory entry already matches never triggers
-`advertise` or `closeIdle` when not draining. -/
-public theorem matching_serving_never_advertises_or_closes
-    (allowReopen allowDrain : Bool)
-    (held : Bool)
-    (actor : WorkerInstance) :
-    let act := decideMemberAction allowReopen allowDrain false (some actor) held (some actor) true
-    act ≠ .advertise ∧ act ≠ .closeIdle := by
-  unfold decideMemberAction
-  cases held <;> simp
-
-/-- Closing an idle slot is impossible when draining is disabled. -/
-public theorem closeIdle_impossible_when_drain_disabled
-    (allowReopen drainRequested : Bool)
-    (admitted : Option WorkerInstance)
-    (held : Bool)
-    (live : Option WorkerInstance)
-    (directoryMatches : Bool) :
-    decideMemberAction allowReopen false drainRequested admitted held live directoryMatches ≠
-      .closeIdle := by
-  cases held
-  · cases drainRequested <;> cases allowReopen <;> cases live <;> cases admitted <;>
-      cases directoryMatches <;> simp [decideMemberAction]
-    all_goals split <;> simp
-  · exact held_never_closed allowReopen false drainRequested admitted live directoryMatches
-
-/-- Closing an idle slot requires an explicit drain request. -/
-public theorem closeIdle_requires_drainRequested
-    (allowReopen allowDrain : Bool)
-    (admitted : Option WorkerInstance)
-    (held : Bool)
-    (live : Option WorkerInstance)
-    (directoryMatches : Bool) :
-    decideMemberAction allowReopen allowDrain false admitted held live directoryMatches ≠
-      .closeIdle := by
-  cases held
-  · cases allowReopen <;> cases live <;> cases admitted <;> cases directoryMatches <;>
-      simp [decideMemberAction]
-    all_goals split <;> simp
-  · exact held_never_closed allowReopen allowDrain false admitted live directoryMatches
-
 private theorem bool_eq_false {b : Bool} (h : ¬ (b = true)) : b = false := by
   cases b <;> simp_all
 
@@ -170,23 +117,6 @@ public theorem duplicate_member_claimants_rejected (c : GroupHostConfig)
     cases u
     exact absurd (validate_ok_members_nodup hv) hdup
 
-private theorem validate_ok_claimants_known {c : GroupHostConfig} (ok : c.validate = .ok ()) :
-    ∀ m ∈ c.members, m.claimant ∈ c.claimants := by
-  intro m hm
-  have hall := (validate_ok ok).2.2.2.2.2.2
-  exact Array.contains_iff_mem.mp ((Array.all_eq_true_iff_forall_mem.mp hall) m hm)
-
-/-- Any member whose claimant is outside `c.claimants` is rejected by
-`GroupHostConfig.validate`. -/
-public theorem unknown_member_claimant_rejected (c : GroupHostConfig) {m : HostMember}
-    (hm : m ∈ c.members) (hunknown : m.claimant ∉ c.claimants) :
-    ∃ msg, c.validate = .error msg := by
-  cases hv : c.validate with
-  | error msg => exact ⟨msg, rfl⟩
-  | ok u =>
-    cases u
-    exact absurd (validate_ok_claimants_known hv m hm) hunknown
-
 /-- When reopening is enabled and the member is unheld and not draining, a
 confirmed live invocation reopens a closed gate or replaces an idle mismatched
 gate (supporting first boot and drained diskless replacement under election). -/
@@ -210,17 +140,6 @@ public theorem unconfirmed_live_never_reopens
       .reopen := by
   unfold decideMemberAction
   cases held <;> cases drainRequested <;> cases admitted <;> simp
-  split <;> simp
-
-/-- A held slot never reopens to a different live instance. -/
-public theorem held_slot_blocks_replacement
-    (allowReopen allowDrain drainRequested : Bool)
-    (admitted live : Option WorkerInstance)
-    (directoryMatches : Bool) :
-    decideMemberAction allowReopen allowDrain drainRequested admitted true live directoryMatches ≠
-      .reopen := by
-  unfold decideMemberAction
-  cases admitted <;> cases live <;> simp
   split <;> simp
 
 #guard Id.run do

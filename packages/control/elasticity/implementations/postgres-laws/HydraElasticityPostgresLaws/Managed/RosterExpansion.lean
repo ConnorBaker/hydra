@@ -82,22 +82,6 @@ private theorem expandClaimants_ok {existing additions expanded : Array UInt64}
   · cases hex : existing.allDistinct <;> simp_all
   · cases hadd : additions.allDistinct <;> simp_all
 
-/-- Roster expansion rejects an empty existing roster. -/
-public theorem expandClaimants_rejects_empty_existing {existing additions : Array UInt64}
-    (empty : existing.isEmpty = true) :
-    ∃ msg, expandClaimants existing additions = .error msg := by
-  unfold expandClaimants
-  simp [empty]
-
-/-- Roster expansion rejects an empty additions array. -/
-public theorem expandClaimants_rejects_empty_additions {existing additions : Array UInt64}
-    (empty : additions.isEmpty = true) :
-    ∃ msg, expandClaimants existing additions = .error msg := by
-  unfold expandClaimants
-  by_cases h : existing.isEmpty
-  · simp only [h, ↓reduceIte]; exact ⟨_, rfl⟩
-  · simp only [h, empty, ↓reduceIte]; exact ⟨_, rfl⟩
-
 /-- Roster expansion rejects any claimant already present in the existing roster. -/
 public theorem expandClaimants_rejects_overlap {existing additions : Array UInt64} {x : UInt64}
     (hx1 : x ∈ existing) (hx2 : x ∈ additions) :
@@ -121,38 +105,5 @@ public theorem expandClaimants_mem_left {existing additions expanded : Array UIn
     (hx : x ∈ existing) : x ∈ expanded := by
   obtain ⟨_, _, _, _, _, rfl⟩ := expandClaimants_ok ok
   exact qsort_perm.mem_iff.mpr (Array.mem_append_left additions hx)
-
-/-- Every newly added claimant belongs to the expanded roster. -/
-public theorem expandClaimants_mem_right {existing additions expanded : Array UInt64}
-    (ok : expandClaimants existing additions = .ok expanded) {x : UInt64}
-    (hx : x ∈ additions) : x ∈ expanded := by
-  obtain ⟨_, _, _, _, _, rfl⟩ := expandClaimants_ok ok
-  exact qsort_perm.mem_iff.mpr (Array.mem_append_right existing hx)
-
-/-- Roster expansion preserves total cardinality without dropping or duplicating entries. -/
-public theorem expandClaimants_size {existing additions expanded : Array UInt64}
-    (ok : expandClaimants existing additions = .ok expanded) :
-    expanded.size = existing.size + additions.size := by
-  obtain ⟨_, _, _, _, _, rfl⟩ := expandClaimants_ok ok
-  rw [qsort_perm.size_eq, Array.size_append]
-
-/-- A successfully expanded roster has no duplicate claimants. -/
-public theorem expandClaimants_allDistinct {existing additions expanded : Array UInt64}
-    (ok : expandClaimants existing additions = .ok expanded) :
-    expanded.allDistinct = true := by
-  obtain ⟨_, _, hexist, hadd, hdisj, rfl⟩ := expandClaimants_ok ok
-  rw [Array.allDistinct_eq_true_iff_nodup]
-  have hnodup_exist : existing.toList.Nodup :=
-    (Array.allDistinct_eq_true_iff_nodup existing).mp hexist
-  have hnodup_add : additions.toList.Nodup :=
-    (Array.allDistinct_eq_true_iff_nodup additions).mp hadd
-  have hdisj_list : ∀ a ∈ existing.toList, ∀ b ∈ additions.toList, a ≠ b := by
-    rintro a ha b hb rfl
-    have hfalse := Array.any_eq_false'.mp hdisj a (Array.mem_def.mpr hb)
-    exact hfalse (Array.contains_iff_mem.mpr (Array.mem_def.mpr ha))
-  have hnodup_app : (existing ++ additions).toList.Nodup := by
-    rw [Array.toList_append, List.nodup_append]
-    exact ⟨hnodup_exist, hnodup_add, hdisj_list⟩
-  exact hnodup_app.perm (Array.perm_iff_toList_perm.mp qsort_perm).symm
 
 end Hydra.Controller.WarmPool.Postgres

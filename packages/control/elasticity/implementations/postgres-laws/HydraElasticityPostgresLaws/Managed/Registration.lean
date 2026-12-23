@@ -12,7 +12,7 @@ public import HydraWorkerRecovery.WorkerInstance
 public import HydraWorker.ReservationScope.Core
 public import HydraSqlPostgres.Transaction
 public import HydraSqlApi.Batch
-public import HydraDirectoryPostgresLaws.ExecutorDirectory.Registration
+public import HydraDirectoryPostgresLaws.ExecutorDirectory.Refresh
 public import HydraFoundationProof.WP
 public import Lean.Data.Json
 import all HydraElasticityPostgres.Managed

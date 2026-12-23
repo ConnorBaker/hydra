@@ -82,7 +82,7 @@ public theorem appended (ok : append tx scope g r s = .ok () t) :
 /-- Exact comparison through the installed read-only action, including
 the transaction's real IO states. A matching result may contain a newer
 marker or later frontier. It names no writer. -/
-public theorem readback_iff {p : Position} :
+private theorem readback_iff {p : Position} :
     readback tx scope g r s = .ok (some p) t ↔
     ∃ w sql reply found, g.work = .ok w ∧ r.page.reports.size ≤ 256 ∧ canonical r ∧ r.valid w ∧
       statement scope g r.before.next r.after.next = .ok sql ∧ tx sql true s = .ok reply t ∧
@@ -255,7 +255,7 @@ local notation "Run" => JobsetRunRegistry.Run ByteArray ByteArray
 
 /-- A successful comparison used the exact scope and token and retained
 the full registration. The source must authenticate its point lookup. -/
-public theorem lookedUp {e : Ledger} {trigger s run t}
+private theorem lookedUp {e : Ledger} {trigger s run t}
     (ok : lookup e trigger s = .ok run t) :
     run = trigger.run ∧ ∃ source u, registry e s = .ok source u ∧
       source.lookup trigger.scope.toUTF8 trigger.token u = .ok (some run) t := by
@@ -771,7 +771,7 @@ public theorem selected {after through rows row} (ok : select after through rows
 /-- The callback's turn uses this jobset's registry and a width-one read.
 The selected invocation equals the minimum reported by that statement.
 Trust the scoped snapshot and the independent minimum observation. -/
-public theorem next_selected {c turn} {s t : World}
+private theorem next_selected {c turn} {s t : World}
     (ok : next c s = .ok (some turn) t) :
     ∃ source u a b d after rows,
       verify c s = .ok () u ∧

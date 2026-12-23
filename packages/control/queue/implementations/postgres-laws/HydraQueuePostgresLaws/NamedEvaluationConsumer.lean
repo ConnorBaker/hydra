@@ -144,7 +144,7 @@ public theorem transferred {id : JournalAuthority.Id} {source writer : Tx} {c : 
 from the paired receipts returns the exact proposed successor and inspected
 seal. Protected receipt continuity and attribution of the observation to
 the real command remain external. -/
-public theorem cited_recovers {originalSource originalWriter source writer : Tx}
+private theorem cited_recovers {originalSource originalWriter source writer : Tx}
     {c : Config} {intent item observed next raw} {s u t : World}
     (cited : cite originalSource originalWriter c intent item observed next = .ok raw)
     (accepted : predecessor source writer c intent s = .ok item u)
