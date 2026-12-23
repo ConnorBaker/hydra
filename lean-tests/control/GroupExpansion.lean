@@ -232,12 +232,12 @@ def main (args : List String) : IO Unit := do
   -- Expanded 8-slot destination & lane links MUST pass verification.
   let dCfgNew : PostgresAdmission.Identity.Config := { dCfg with limits := newLimits }
   let newLinkA : ManagedWarm.GroupLink :=
-    ⟨⟨fun s _ => eCfgA.source s, fun s _ => eCfgA.ledger s, eCfgA.config⟩,
+    ⟨⟨fun s _ => eCfgA.source s, eTxA, eCfgA.config⟩,
       ⟨mTx, mTx, dCfgNew⟩, ⟨wireHistory, scope⟩, newRuleA⟩
   ScheduledObservation.verifyGroup newLinkA
   let eCfgB ← eHistB.open psql #[(toJson ("demo", "b")).compress] .ordinary
   let newLinkB : ManagedWarm.GroupLink :=
-    ⟨⟨fun s _ => eCfgB.source s, fun s _ => eCfgB.ledger s, eCfgB.config⟩,
+    ⟨⟨fun s _ => eCfgB.source s, eTxB, eCfgB.config⟩,
       ⟨mTx, mTx, dCfgNew⟩, ⟨wireHistory, scope⟩, newRuleB⟩
   ScheduledObservation.verifyGroup newLinkB
   -- Installed scheduled-trigger-group-v2 cursors (idle rev=0 and active rev=1) MUST reopen
@@ -293,6 +293,12 @@ def main (args : List String) : IO Unit := do
     reader := Hydra.Evaluator.JournalAuthority.Reader.mk ⟨fun _ _ _ =>
       throw (IO.userError "unexpected producer read during historical revisit")⟩
     prelaunch := fun _ => throw (IO.userError "unexpected producer prelaunch during historical revisit") }
+  -- Release the seeded evaluation hold and provision held_cursor so
+  -- Reconcile.visitGroup's post-alreadyDelivered `held` pass completes cleanly
+  -- without attempting producer RPCs on the already-delivered trigger.
+  discard <| eStoreA.authority.release evalCallA.key 0
+  HeldRound.Postgres.Cursor.provision eTxA eCfgA.config.pin eCfgA.config.pool eCfgA.config.limits
+    #[NamedEvaluationConsumer.Postgres.role #[Hydra.Controller.RemoteEvaluationWork.Endpoint.bound noProducer]]
   let revisited ← Reconcile.visitGroup newLinkA (NamedPlacement.encodeOffer newLimits)
     scopeA evalTokA evalPlacement noProducer
     (fun _ _ _ => .error "unexpected execution decode during historical revisit")
