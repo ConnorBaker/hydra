@@ -27,17 +27,6 @@ import all HydraQueue.DurableQueue.RealizationEnrollment
 
 namespace Hydra.Controller.DurableQueue
 
-/-! ### Bounded cursor pagination -/
-
-/-- Pure trace events for bounded cursor pagination. -/
-public inductive CursorEvent (α : Type) where
-  | observe (after : Option String)
-  | read (after : Option String) (rows : Array α) (marker : Option String)
-  | visit (rows : Array α)
-  | advance (token : String)
-  | finish
-  deriving DecidableEq, Repr
-
 /-! ### Held rounds -/
 
 namespace HeldRound

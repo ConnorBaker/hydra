@@ -95,7 +95,7 @@ public theorem Manifest.bound {manifest : Manifest} {routes : Array NamedRealiza
   unfold validate at valid; split at valid
   · rename_i h; simpa [and_assoc] using h
   · cases valid
-public theorem project_claimants (sources : Array Source) (samples : Array (Option Baseline.Pair))
+private theorem project_claimants (sources : Array Source) (samples : Array (Option Baseline.Pair))
     (cut : Option Nat) :
     (project sources samples cut).map (·.claimant) = sources.map (·.route.claimant) := by
   ext i <;> simp [project, row]

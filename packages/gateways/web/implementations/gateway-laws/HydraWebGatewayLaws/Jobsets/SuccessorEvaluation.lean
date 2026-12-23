@@ -42,25 +42,6 @@ public theorem acceptsSuccessor_rejects_same {a : String} :
     IetsDurableEvaluator.acceptsSuccessor a (some a) (some a) = false := by
   simp [IetsDurableEvaluator.acceptsSuccessor]
 
-/-- Any authority differing from the granted winner is rejected. -/
-public theorem acceptsSuccessor_rejects_mismatch {a winner : String} {retained : Option String}
-    (mismatch : winner ≠ a) :
-    IetsDurableEvaluator.acceptsSuccessor a (some winner) retained = false := by
-  have ne : (winner == a) = false := beq_eq_false_iff_ne.mpr mismatch
-  simp [IetsDurableEvaluator.acceptsSuccessor, ne]
-
-/-- With no attempt/source override and `successor = false`, `observerAt` matches
-the original `observer` availability and connection behavior. -/
-public theorem observerAt_none_false_available
-    (authority : String) (endpoint : Grpc.Endpoint) (winner : String)
-    (encodeWork : Iets.Job → String → ByteArray)
-    (reconstructionBytes : Nat) (run : DurableReceipt) :
-    (IetsDurableEvaluator.observerAt authority endpoint winner none none false encodeWork
-        reconstructionBytes).available run =
-      (IetsDurableEvaluator.observer authority endpoint winner encodeWork reconstructionBytes).available run := by
-  simp [IetsDurableEvaluator.observerAt, IetsDurableEvaluator.observer,
-    IetsDurableEvaluator.journalResolverAt, IetsDurableEvaluator.journalResolver]
-
 /-- A successor observer matches a valid, non-sharded receipt whose granted
 authority is valid and distinct from any retained original authority. -/
 public theorem observerAt_available_successor
@@ -77,7 +58,7 @@ public theorem observerAt_available_successor
 
 /-- Opening a successor observer attaches a `sessionAt` for the explicit
 successor attempt and expected source without altering the retained receipt. -/
-public theorem observerAt_connected_successor
+private theorem observerAt_connected_successor
     {authority endpoint winner succAttempt expectedSource encode reconstructionBytes}
     {run : DurableReceipt} {s t : Token} {attached : DurableEvaluator.Session ByteArray}
     (ok : (IetsDurableEvaluator.observerAt authority endpoint winner (some succAttempt)

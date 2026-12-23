@@ -25,15 +25,6 @@ public theorem bind_eq_readerT {Fact A B : Type u}
   ext result
   simp only [mem_bind, Set.mem_iUnion₂, exists_prop]
 
-/-- Apply a function to two independent demands in one evidence context.
-This is the binary applicative lift of ReaderT over the powerset monad. -/
-public theorem image2_eq_readerT {Fact A B C : Type u}
-    (combine : A → B → C) (left : Demand Fact A) (right : Demand Fact B) :
-    (fun facts => Set.image2 combine (left facts) (right facts)) = fun facts => SetM.run
-      (ReaderT.run (m := SetM) (combine <$> left <*> right) facts) := by
-  funext facts
-  exact Set.image2_def combine (left facts) (right facts)
-
 /-- Evaluating two demands against the same evidence with a fixed binary
 combiner agrees with sequential substitution that does not use the first
 answer to change the second demand. -/
