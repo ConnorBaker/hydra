@@ -72,7 +72,7 @@ def run (c : Config) (psql nix nixStore : System.FilePath) : IO Unit := do
         (WorkerDispatch.ScopedTransport.endpointCall endpoint)⟩
   round.runOnce c.realizationBatch
 
-def advertiseRoute (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config) (r : Route) :
+def advertiseRoute (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config) (r : Route) :
     IO (Option Hydra.Agent.WorkerInstance) :=
   WarmPool.Postgres.Managed.advertise tx fleet r.claimant ⟨r.host, r.port⟩
     (Hydra.Agent.Grpc.RouteCheck.clientInstance (routeEndpoint r) (fleet.route r.claimant))
@@ -109,7 +109,7 @@ def parseGroupRouteStatusRow (r : Route)
 
 /-- Read the warm-gate and executor-directory status for all supplied routes in
 one read-only PostgreSQL query. -/
-def queryGroupRouteStatuses (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+def queryGroupRouteStatuses (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (routes : Array Route) : IO (Std.HashMap UInt64 (RouteState × Option Hydra.Agent.WorkerInstance)) := do
   if routes.isEmpty then return {}
   unless fleet.wireHistory.utf8ByteSize == 64 && (Hydra.Hex.decode fleet.wireHistory).isSome &&
@@ -184,14 +184,14 @@ def queryGroupRouteStatuses (tx : Postgres.Transaction) (fleet : WarmPool.Postgr
       throw (IO.userError "missing or inconsistent managed route status")
   return result
 
-def queryGroupRouteStatus (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+def queryGroupRouteStatus (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (r : Route) : IO (RouteState × Option Hydra.Agent.WorkerInstance) := do
   let statuses ← queryGroupRouteStatuses tx fleet #[r]
   let some status := statuses[r.claimant]?
     | throw (IO.userError "missing or inconsistent managed route status")
   return status
 
-def groupOwner (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+def groupOwner (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (sharedPool : WarmPool.Postgres.Managed.Pool)
     (nixStore : System.FilePath) (profile : String) (r : Route) : IO ManagedWarm.Owner := do
   let launch : Hydra.Agent.LaunchScope.Scope :=
@@ -238,12 +238,12 @@ def openGroupContext (env : GroupEnv) (guarded : Bool) :
   let scope := (Lean.toJson (c.project, c.jobset)).compress
   let e ← q.evaluator.open env.psql #[scope] .ordinary
   let d ← q.destination.open env.psql #[] .managedWarm
-  let tx : Postgres.Transaction :=
+  let tx : Hydra.Sql.Postgres.Transaction :=
     if guarded then
       let writer := (q.destination.ledger.connection env.psql).primaryTransaction
       fun sql ro => writer (WarmPool.Postgres.Managed.plainGuard ++ sql) ro
     else (q.destination.ledger.connection env.psql).transaction
-  let roWrap (read : String → IO String) : Postgres.Transaction :=
+  let roWrap (read : String → IO String) : Hydra.Sql.Postgres.Transaction :=
     if guarded then fun sql _ => read sql
     else Hydra.Sql.Postgres.readOnlyTx "write during claimed-loss replanning observation" read
   let link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink :=
@@ -304,15 +304,15 @@ def advertiseGroupM (once : Bool) : ReaderT GroupEnv IO Unit := fun env => do
       IO.println s!"claimant {r.claimant}: unchanged"
   unless failures.isEmpty do throw (IO.userError (String.intercalate "\n" failures.toList))
 
-def groupRouteState (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+def groupRouteState (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (r : Route) : IO RouteState :=
   (·.1) <$> queryGroupRouteStatus tx fleet r
 
-def coldRoutePred (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+def coldRoutePred (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (routes : Array Route) (target : RouteState) : UInt64 → IO Bool := fun claimant => do
   return (← groupRouteState tx fleet (← findRoute routes claimant)) == target
 
-def groupColdHooks (tx : Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
+def groupColdHooks (tx : Hydra.Sql.Postgres.Transaction) (fleet : WarmPool.Postgres.Config)
     (routes : Array Route) (firstClaimant : UInt64) (cold : Bool) :=
   let attach := fun guarded => do
     let pool ← WarmPool.Postgres.Managed.reopen guarded fleet firstClaimant
@@ -338,7 +338,7 @@ def runGroupFleet (psql nixStore : System.FilePath)
   let fq := firstLane.managedWarmQueue
   let dHist ← fq.destination.open psql #[] .managedWarm
   let writer := (fq.destination.ledger.connection psql).primaryTransaction
-  let tx : Postgres.Transaction := fun sql ro => writer (WarmPool.Postgres.Managed.plainGuard ++ sql) ro
+  let tx : Hydra.Sql.Postgres.Transaction := fun sql ro => writer (WarmPool.Postgres.Managed.plainGuard ++ sql) ro
   let claimants := routes.map (·.claimant)
   let fleet : WarmPool.Postgres.Config :=
     ⟨dHist.config.pin.identity, fq.wireHistory, dHist.config.pool, dHist.config.limits, fq.scope, claimants⟩
@@ -381,7 +381,7 @@ def runGroupFleet (psql nixStore : System.FilePath)
     fun _ => g.visitPage realizationBatch (some laneMeta)
 
 def replanSetup (link : NamedEvaluationMaterialization.Postgres.ManagedWarm.GroupLink)
-    (fleet : WarmPool.Postgres.Config) (tx : Postgres.Transaction)
+    (fleet : WarmPool.Postgres.Config) (tx : Hydra.Sql.Postgres.Transaction)
     (c : GroupConfig) (triggerId : String) :
     IO (RealizationHandoff.SelectedIntent × Hydra.Completion.Key × (UInt64 → IO Bool)) := do
   let q := c.managedWarmQueue
@@ -402,7 +402,7 @@ def printReplanned (who op : UInt64) (assign : Hydra.Completion.Authorized.Assig
     ("operation", Lean.toJson (toString op)), ("assignment", Lean.toJson assign)]).compress
 
 def runGroupReplan (env : GroupEnv) (guarded : Bool) (triggerId : String)
-    (act : Postgres.Transaction → DurableQueue.PostgresAdmission.Identity.Config →
+    (act : Hydra.Sql.Postgres.Transaction → DurableQueue.PostgresAdmission.Identity.Config →
       NamedEvaluationMaterialization.Rule → String → String →
       RealizationHandoff.SelectedIntent → Hydra.Completion.Key → (UInt64 → IO Bool) →
       WarmPool.Postgres.Config → IO Unit) : IO Unit := do

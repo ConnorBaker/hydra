@@ -618,8 +618,8 @@ private def postImage (tx : Tx) (atomic : Bool) : IO String := do
       SELECT row_to_json(s) FROM hydra_resource_reserved.slot_grants s ORDER BY operation" true
 
 private def comparePostImages (psql atomic spare : String) : IO Unit := do
-  let a ← postImage (Postgres.transactionOn {cmd := psql, args := #["-d", atomic]}) true
-  let b ← postImage (Postgres.transactionOn {cmd := psql, args := #["-d", spare]}) false
+  let a ← postImage (Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", atomic]}) true
+  let b ← postImage (Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", spare]}) false
   check (a == b && (a.splitOn "\n").length == 5) "atomic and ordinary paths did not have identical grant rows"
 
 private def script (dir : System.FilePath) (bash chmod name body : String) : IO System.FilePath := do
@@ -942,13 +942,13 @@ private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql r
 
 def main (args : List String) : IO Unit := do
   if let ["cli", psql, registry, sqlite, dir, reconciler, evaluator, bash, chmod] := args then
-    let source := Postgres.transactionOn {cmd := psql, args := #["-d", registry]}
-    let writer := Postgres.transactionOn {cmd := psql}
+    let source := Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", registry]}
+    let writer := Hydra.Sql.Postgres.transactionOn {cmd := psql}
     checkCli source writer sqlite dir psql registry reconciler evaluator (.scripted bash chmod)
     return
   if let ["stock", psql, registry, sqlite, dir, reconciler, evaluator, runner, executable, input, probe] := args then
-    let source := Postgres.transactionOn {cmd := psql, args := #["-d", registry]}
-    let writer := Postgres.transactionOn {cmd := psql}
+    let source := Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", registry]}
+    let writer := Hydra.Sql.Postgres.transactionOn {cmd := psql}
     checkCli source writer sqlite dir psql registry reconciler evaluator (.stock runner executable input probe)
     return
   if let ["equal", psql, atomic, spare] := args then
@@ -958,7 +958,7 @@ def main (args : List String) : IO Unit := do
   let [phase, psql, registry, sqlite, dir] := args
     | throw (IO.userError "expected PHASE PSQL REGISTRY SQLITE FIXTURE_DIRECTORY")
   check (phase == "seed" || phase == "recover") "expected seed or recover"
-  let source := Postgres.transactionOn {cmd := psql, args := #["-d", registry]}
-  let writer := Postgres.transactionOn {cmd := psql}
+  let source := Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", registry]}
+  let writer := Hydra.Sql.Postgres.transactionOn {cmd := psql}
   fixture source writer sqlite dir (phase == "seed")
   IO.println s!"PostgreSQL evaluator turnover {phase} passed"

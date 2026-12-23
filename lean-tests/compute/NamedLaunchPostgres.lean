@@ -25,7 +25,7 @@ private def managed (pool : ResourceReservedPostgres.Launch.Pool) :
   let some journal := pool.journal.managed | throw (IO.userError "missing managed journal")
   return journal
 
-private def checkModes (tx legacy : Postgres.Transaction) : IO Unit := do
+private def checkModes (tx legacy : Hydra.Sql.Postgres.Transaction) : IO Unit := do
   let plain ← ResourceReservedPostgres.openWith legacy "named" limits
   reject (openManaged legacy "named" limits) "launch mode changed"
   reject (ResourceReservedPostgres.openWith tx "named" limits) "launch mode changed"
@@ -42,7 +42,7 @@ private def checkModes (tx legacy : Postgres.Transaction) : IO Unit := do
     "missing held page"
 
 -- Lose an actual committed reply at the transaction boundary.
-private def lose (tx : Postgres.Transaction) : Postgres.Transaction := fun sql ro => do
+private def lose (tx : Hydra.Sql.Postgres.Transaction) : Hydra.Sql.Postgres.Transaction := fun sql ro => do
   let answer ← tx sql ro
   if answer == "acquired" || answer == "committed" then
     throw (IO.userError s!"lost {answer}")
@@ -50,8 +50,8 @@ private def lose (tx : Postgres.Transaction) : Postgres.Transaction := fun sql r
 
 def main (args : List String) : IO Unit := do
   let [phase, psql, ordinary] := args | throw (IO.userError "expected phase, psql and ordinary database")
-  let tx := Postgres.transactionOn {cmd := psql}
-  let legacy := Postgres.transactionOn {cmd := psql, args := #["-d", ordinary]}
+  let tx := Hydra.Sql.Postgres.transactionOn {cmd := psql}
+  let legacy := Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", ordinary]}
   let pool ← openManaged tx "named" limits.reverse
   let store := pool.store
   let journal ← managed pool

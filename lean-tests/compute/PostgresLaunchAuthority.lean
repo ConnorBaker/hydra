@@ -6,7 +6,7 @@ open Hydra.Agent.RecoveryPostgres Hydra.Completion
 example : IO (ReservedStore × Hydra.Agent.Recovery.Journal UInt64 UInt64 String) :=
   openWith (LaunchAuthority.routed "scope" (pure none)) "pool" 1
 
-private def rawTransaction : Postgres.Transaction :=
+private def rawTransaction : Hydra.Sql.Postgres.Transaction :=
   fun _ _ => pure ""
 
 example : True := by

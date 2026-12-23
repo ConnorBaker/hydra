@@ -144,7 +144,7 @@ example (_pool : Postgres.Evidence.Pool) (_managed : Postgres.Evidence.ManagedPo
   trivial
 
 private def fixed (psql : System.FilePath) : Hydra.Agent.RecoveryPostgres.LaunchAuthority :=
-  .fixed (pure { cmd := psql.toString })
+  .fixedTransaction (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString })
 
 private def result := "retained native result".toUTF8
 private def occurrence : ExecutionIdentity := ⟨"evidence", "first"⟩
@@ -189,7 +189,7 @@ private def recoverEvidence (psql : System.FilePath) : IO Unit := do
   require (← guard.retireUnsettled key dispatch occurrence) "could not retire terminal claim"
   require (!(← guard.recordQuiet key dispatch ⟨identity original, "joined"⟩)) "accepted scalar occurrence"
   rejected (store.release key dispatch.assignment) "slot settlement requires exact launch closure"
-  let sql := fun command => Postgres.transactionOn { cmd := psql.toString } command false
+  let sql := fun command => Hydra.Sql.Postgres.transactionOn { cmd := psql.toString } command false
   discard <| sql "ALTER TABLE hydra_reserved_evidenced.slot_grants DISABLE TRIGGER require_launch_settlement"
   rejected (store.release key dispatch.assignment) "evidenced ledger changed"
   rejected (Postgres.Evidence.openManagedPool client pool 1) "different pool or routing authority"

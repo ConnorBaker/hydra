@@ -84,7 +84,7 @@ private def producer (authority : String) : ByteArray :=
       ("journalSource", toJson ("config".toUTF8.data.map UInt8.toNat)), ("operation", toJson (tokenBytes.map UInt8.toNat))]),
     ("evaluationPlacement", toJson (EvaluationEnrollment.Placement.mk "eval" 3 4 #[⟨"cpu", 1⟩]))]).compress.toUTF8
 
-private def source (transaction : Postgres.Transaction) (seed changed : Bool) : IO Frame := do
+private def source (transaction : Hydra.Sql.Postgres.Transaction) (seed changed : Bool) : IO Frame := do
   let runs ← PostgresJobsetRunRegistry.openWith transaction
   let registry ← PostgresRealizationRegistration.openWith transaction firstRealization lastRealization
   let scope := "project".toUTF8
@@ -122,7 +122,7 @@ private def enrolled (frame : Frame) (c : Call) : Bool :=
 -- The fixed connections stand in for protected readers. Source and ledger
 -- observations here are synthetic. Neither database names nor equal offer
 -- bytes authenticate an otherwise replaceable registration history.
-private def pointReads (original other : Postgres.Transaction) (first : Call) : IO Unit := do
+private def pointReads (original other : Hydra.Sql.Postgres.Transaction) (first : Call) : IO Unit := do
   let origin : RegistrationOrigin := ⟨"runs", "selections"⟩
   let authorization : RegistrationAuthorization := ⟨origin, some "route"⟩
   let guard : RegistrationBinding := ⟨authorization, true, pure ⟨origin, some "route"⟩, pure authorization⟩
@@ -170,7 +170,7 @@ private def rejectPage (action : IO α) : IO Unit := do
 
 -- The caller supplies the history checks. The cursor here is a fixture
 -- input, independent of any deployed PostgreSQL cursor persistence.
-private def pages (tx : Postgres.Transaction) (seed : Bool) (first second : Call) : IO Unit := do
+private def pages (tx : Hydra.Sql.Postgres.Transaction) (seed : Bool) (first second : Call) : IO Unit := do
   let invalid : RegistrationSource := ⟨pure (some 0), fun _ _ => pure #[]⟩
   rejectPage (invalid.turn 0 0)
   for rows in [#[1, 2], #[2, 2], #[3, 2], #[2, 3, 4], #[firstRealization]] do
@@ -253,7 +253,7 @@ private def pages (tx : Postgres.Transaction) (seed : Bool) (first second : Call
     discard <| tx s!"UPDATE hydra_realization_registration.bindings SET name = decode('{Hydra.Sql.encodeBlob bytes}', 'hex')
       WHERE request_id = {firstRealization + 1}" false
 
-private def registrationTurns (tx source : Postgres.Transaction) (pin : LedgerLineage)
+private def registrationTurns (tx source : Hydra.Sql.Postgres.Transaction) (pin : LedgerLineage)
     (seed : Bool) : IO Unit := do
   let origin : RegistrationOrigin := ⟨"runs", "selections"⟩
   let binding (pair : RegistrationOrigin) (activation : String) (pinned : Bool) : RegistrationBinding :=
@@ -312,7 +312,7 @@ private def registrationTurns (tx source : Postgres.Transaction) (pin : LedgerLi
     for _ in [:7] do
       let turn ← page tx
       check (← turn.cursor.advance (next turn)) "failed rotation"
-    let lost : Postgres.Transaction := fun sql ro => do
+    let lost : Hydra.Sql.Postgres.Transaction := fun sql ro => do
       let result ← tx sql ro
       if !ro then throw (IO.userError "lost registration CAS reply")
       return result
@@ -347,7 +347,7 @@ private def registrationTurns (tx source : Postgres.Transaction) (pin : LedgerLi
 -- The alternate registry database also hosts this test's separate named
 -- ledger. Its unrelated selection reproduces the same grant offer.
 open PostgresAdmission.Enrollment in
-private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (first : Call) : IO Unit := do
+private def admissionTurn (ledger source : Hydra.Sql.Postgres.Transaction) (seed : Bool) (first : Call) : IO Unit := do
   let store ← ResourceReservedPostgres.openWith ledger "paged" limits
   let some pin := store.authority.lineage | throw (IO.userError "missing named ledger")
   let origin : RegistrationOrigin := ⟨"original-runs", "original-intents"⟩
@@ -379,7 +379,7 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
     rejectPage (retain ledger s foreignRead first original)
     rejectPage (retain ledger s raw first {original with worker := "changed"})
     check (← recover ledger s first).isNone "wrong registration was retained"
-    let lost : Postgres.Transaction := fun sql ro => do
+    let lost : Hydra.Sql.Postgres.Transaction := fun sql ro => do
       let reply ← ledger sql ro
       if sql.contains ".proposal_enrollment (scope," then
         throw (IO.userError "lost enrollment reply")
@@ -388,7 +388,7 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
   check (decide ((← recover ledger s first) = some original)) "lost original enrollment"
   retain ledger s raw first original
   for broken in ["", "ff", Hydra.Sql.encodeBlob "{}".toUTF8] do
-    let damaged : Postgres.Transaction := fun sql ro => do
+    let damaged : Hydra.Sql.Postgres.Transaction := fun sql ro => do
       let answer ← ledger sql ro
       if sql.contains "SELECT encode(evidence,'hex')" then return broken
       return answer
@@ -425,7 +425,7 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
   if seed then
     let crossed ← IO.mkRef false
     let grants ← IO.mkRef 0
-    let interrupt : Postgres.Transaction := fun sql ro => do
+    let interrupt : Hydra.Sql.Postgres.Transaction := fun sql ro => do
       if sql.contains "DO $grant$" then grants.modify (· + 1)
       let result ← ledger sql ro
       if sql.contains "DO $$ DECLARE applied boolean; BEGIN" then
@@ -452,7 +452,7 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
   -- Replace the ledger authorization after both checks but just before
   -- sending the grant. The statement itself must refuse the replacement.
   let changed ← IO.mkRef false
-  let replace : Postgres.Transaction := fun sql ro => do
+  let replace : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     unless sql.contains "DO $grant$" do return ← ledger sql ro
     let saved ← ledger s!"SELECT encode(binding,'hex') FROM {pin.domain}.registration_cursor" true
     let some bytes := Hydra.Sql.decodeBlob saved | throw (IO.userError "missing original binding")
@@ -477,7 +477,7 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
       END LOOP;
       IF (SELECT last_value FROM {signal}) <> 2 THEN RAISE EXCEPTION 'barrier timeout'; END IF;
     END $barrier$; DO $grant$"
-  let lost : Postgres.Transaction := fun sql ro => do
+  let lost : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     unless sql.contains "DO $grant$" do return ← ledger sql ro
     discard <| ledger (sql.replace "DO $grant$" rendezvous) ro
     throw (IO.userError "lost grant reply")
@@ -530,7 +530,7 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
 -- The two source databases have different registrations at the same
 -- key. Store the expected pair and ledger pin in the third database.
 open PostgresAdmission.Identity in
-private def fixedIdentity (config source alternate : Postgres.Transaction)
+private def fixedIdentity (config source alternate : Hydra.Sql.Postgres.Transaction)
     (seed : Bool) (served : String := "consumer") (quota := limits) : IO PostgresAdmission.Identity.Config := do
   let store ← ResourceReservedPostgres.openWith alternate "paired" quota
   let some pin := store.authority.lineage | throw (IO.userError "missing named authority")
@@ -570,7 +570,7 @@ private def fixedIdentity (config source alternate : Postgres.Transaction)
   return c
 
 open PostgresAdmission.Identity in
-private def fixedTurn (source ledger : Postgres.Transaction) (seed : Bool)
+private def fixedTurn (source ledger : Hydra.Sql.Postgres.Transaction) (seed : Bool)
     (c : Config) (first : Call) : IO Unit := do
   let expected : PostgresAdmission.Expected :=
     ⟨.realization ⟨⟨⟨1, 0⟩, ["foreign"], "out"⟩, 0, (enrollment 1 true).compress.toUTF8⟩, "build", "worker"⟩
@@ -603,11 +603,11 @@ private def fixedTurn (source ledger : Postgres.Transaction) (seed : Bool)
     check (← receipt).isNone "enrollment granted work"
     let reserved ← IO.mkRef false
     let rejected ← IO.mkRef false
-    let writer : Postgres.Transaction := fun sql ro => do
+    let writer : Hydra.Sql.Postgres.Transaction := fun sql ro => do
       let reply ← ledger sql ro
       if sql.contains "DO $$ DECLARE applied boolean; BEGIN" then reserved.set true
       return reply
-    let switched : Postgres.Transaction := fun sql ro => do
+    let switched : Hydra.Sql.Postgres.Transaction := fun sql ro => do
       unless (← reserved.get) && sql.contains s!"WHERE request_id = {first.key.request};" do
         return ← source sql ro
       try ledger sql ro
@@ -660,7 +660,7 @@ private def serve (seed : Bool) (sqlite directory evaluator : System.FilePath) (
     if (← child.tryWait).isNone then child.kill
     discard child.wait
 
-private def enrolledCall (source ledger : Postgres.Transaction) (c : Config) (id : JournalAuthority.Id)
+private def enrolledCall (source ledger : Hydra.Sql.Postgres.Transaction) (c : Config) (id : JournalAuthority.Id)
     (profile : Profiles.Profile) (exe : String) : IO Call := do
   let work ← IO.ofExcept (Descriptor.create ⟨2, 0⟩ id.val profile.key (profile.binding exe) ⟨tokenBytes⟩ true)
   let demand : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
@@ -700,7 +700,7 @@ private def enrolledCall (source ledger : Postgres.Transaction) (c : Config) (id
 -- Use a separate registered generation so the ordinary successful evaluation
 -- and its child replay stay covered. The protected journal supplies the join.
 open NamedEvaluationConsumer.Postgres in
-private def failurePolicy (source ledger : Postgres.Transaction) (c : Config)
+private def failurePolicy (source ledger : Hydra.Sql.Postgres.Transaction) (c : Config)
     (sqlite directory : System.FilePath) (exe : String) {id : JournalAuthority.Id}
     (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id) (accepted : Option FailureRule)
     (malformed := false) : IO Unit := do
@@ -807,7 +807,7 @@ private def rule (id : JournalAuthority.Id) : NamedEvaluationMaterialization.Rul
       targetStore := "local", demand := #[⟨"cpu", 1⟩] }] }
 
 open NamedEvaluationMaterialization.Postgres.Early in
-private def publish (source ledger : Postgres.Transaction) (c : Config) (id : JournalAuthority.Id)
+private def publish (source ledger : Hydra.Sql.Postgres.Transaction) (c : Config) (id : JournalAuthority.Id)
     (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id)
     (grant : NamedEvaluationMaterialization.Checkpoint.Grant) : IO (RealizationHandoff.SelectedIntent × Call) := do
   let r := rule id
@@ -832,13 +832,13 @@ private def publish (source ledger : Postgres.Transaction) (c : Config) (id : Jo
   rejectPage (deliver source ledger c r render {grant with assignment := 1} endpoint)
   let before ← cursor source ledger c r grant
   check (before.next == 0 && before.terminal.isNone) "unexpected prior progress"
-  let switch : Postgres.Transaction := fun sql ro =>
+  let switch : Hydra.Sql.Postgres.Transaction := fun sql ro =>
     if sql.contains "register_intent(" then ledger sql ro else source sql ro
   rejectPage (serve switch ledger)
   let childKey : Key := ⟨firstRealization + 2, 0⟩
-  let find := fun (tx : Postgres.Transaction) => PostgresRealizationRegistration.byKeyUsing (tx · true) childKey
+  let find := fun (tx : Hydra.Sql.Postgres.Transaction) => PostgresRealizationRegistration.byKeyUsing (tx · true) childKey
   check ((← find ledger).isNone && (← find source).isNone) "crossed writer registered a child"
-  let drop := fun (tx : Postgres.Transaction) (matchText : String) sql ro => do
+  let drop := fun (tx : Hydra.Sql.Postgres.Transaction) (matchText : String) sql ro => do
     let answer ← tx sql ro
     if sql.contains matchText then throw (IO.userError "lost database acknowledgement")
     return answer
@@ -879,7 +879,7 @@ private structure Tools where
   system : String
   scheduler : Option String
   replay : Option (String × String)
-  delayed : Option Postgres.Transaction
+  delayed : Option Hydra.Sql.Postgres.Transaction
 
 private def policy (tools : Tools) : NamedRealizationConsumer.Postgres.Execution.Policy where
   prepare h := do
@@ -994,7 +994,7 @@ private def replayChild (j : Job) (valid : Policy) (runner config : String)
 -- ON CONFLICT. Keep the worker transaction open through the client
 -- deadline. The sequences are visible outside that transaction.
 open NamedRealizationConsumer.Postgres.Execution in
-private def delayedClaim (tx : Postgres.Transaction) (j : Job)
+private def delayedClaim (tx : Hydra.Sql.Postgres.Transaction) (j : Job)
     (handle : Hydra.Agent.Control.DispatchHandle) (send : IO String) : IO String := do
   let k := handle.key
   let d := handle.dispatch
@@ -1120,7 +1120,7 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
   charged
   let lose := fun (needle : String) => do
     let cut ← IO.mkRef false
-    let interrupt : Postgres.Transaction := fun sql ro => do
+    let interrupt : Hydra.Sql.Postgres.Transaction := fun sql ro => do
       let answer ← j.writer sql ro
       if sql.contains needle then
         cut.set true
@@ -1149,7 +1149,7 @@ private structure Slot where
   config : System.FilePath
   worker : String
 
-private def slot (source writer : Postgres.Transaction) (c : Config) (seed : Bool)
+private def slot (source writer : Hydra.Sql.Postgres.Transaction) (c : Config) (seed : Bool)
     (directory : System.FilePath) (psql service worker disabled system : String) (tools : Option Tools) : IO Slot := do
   let (pool, _) ← Hydra.Agent.RecoveryPostgres.openEvidenceService ⟨psql, service, "child"⟩ "child" 1
   let some pin := pool.pool.store.lineage | throw (IO.userError "missing managed lineage")
@@ -1201,7 +1201,7 @@ private def withdrawal (j : Job) (rpc : WorkerDispatch.ScopedTransport)
     if let .ok (.observation (some snapshot)) := answer then
       if snapshot.phase == .pending then withdrew.set true
     return answer⟩
-  let writer : Postgres.Transaction := fun sql ro => do
+  let writer : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     if ← withdrew.get then
       checked.set true
       throw (IO.userError "named writer withdrawn")
@@ -1209,7 +1209,7 @@ private def withdrawal (j : Job) (rpc : WorkerDispatch.ScopedTransport)
   rejectPage (visit {j with writer} ⟨prepare, fun _ _ => false⟩ wire)
   check ((← withdrew.get) && (← checked.get) && !(← sent.get)) "Start escaped withdrawn origin"
 
-private def heldVisits (source writer : Postgres.Transaction) (c : Config) (slot : Slot)
+private def heldVisits (source writer : Hydra.Sql.Postgres.Transaction) (c : Config) (slot : Slot)
     (call : Call) : IO (Option Hydra.Agent.Control.DispatchHandle) := do
   let t := slot.target
   let store := slot.pool.pool.store
@@ -1235,7 +1235,7 @@ private def heldVisits (source writer : Postgres.Transaction) (c : Config) (slot
   let observe := do (← round.openSource 1).observe
   let initial ← observe
   let lost ← IO.mkRef false
-  let drop : Postgres.Transaction := fun sql ro => do
+  let drop : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     let answer ← writer sql ro
     if answer == "advanced" && sql.contains "held_cursor" then
       lost.set true
@@ -1248,7 +1248,7 @@ private def heldVisits (source writer : Postgres.Transaction) (c : Config) (slot
   -- A failure in the common post-visit check prevents this marker move.
   -- The slot comparison has committed and the next visit must recover it.
   let failed ← IO.mkRef false
-  let interrupted : Postgres.Transaction := fun sql ro => do
+  let interrupted : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     if (← prepared.get).isSome then
       failed.set true
       throw (IO.userError "registration authority unavailable after prepare")
@@ -1302,7 +1302,7 @@ private def retirementCuts (j : Job) : IO Unit := do
   check (!(← ask stopping) && !(← ask (settle (.ok (.settlement .busy)))) &&
     (← i.held 0) && (← original j).charged == some true) "retirement failed to preserve charges"
 
-private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot : Slot)
+private def bindSlot (source writer : Hydra.Sql.Postgres.Transaction) (c : Config) (slot : Slot)
     (child : RealizationHandoff.SelectedIntent × Call) : IO Unit := do
   let (intent, call) := child
   let original : PostgresAdmission.Expected := ⟨.realization intent, "early", "builder"⟩
@@ -1426,7 +1426,7 @@ private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot :
           "cancelled slot authorized execution or released the source"
     finally stop
 
-def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
+def exercise (slot : Slot) (source ledger : Hydra.Sql.Postgres.Transaction) (c : Config) (seed : Bool)
     (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit :=
   serve seed sqlite directory evaluator exe fun id address => do
     let profile := profile directory
@@ -1451,7 +1451,7 @@ def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (
           #[NamedRealizationConsumer.Postgres.Round.role slot.target] else #[])
       let crossed := {offer with key.request := 3}
       let accessed ← IO.mkRef false
-      let unavailable : Postgres.Transaction := fun _ _ => do
+      let unavailable : Hydra.Sql.Postgres.Transaction := fun _ _ => do
         accessed.set true
         throw (IO.userError "unexpected enrollment access")
       let .error e ← (NamedEvaluationConsumer.Postgres.visit unavailable unavailable c
@@ -1612,7 +1612,7 @@ private def withManagedWork (tools : ManagedTools) (directory : System.FilePath)
 open Hydra.Store NamedDelivery NamedEvaluationMaterialization.Postgres in
 private def issue (tools : ManagedTools) (directory : System.FilePath) (config : Json)
     (reader : ScheduledObservation.Reader) (trigger : Scheduled.Trigger)
-    (pool : WarmPool.Postgres.Managed.Pool) (tx : Postgres.Transaction) : IO (IO Unit) := do
+    (pool : WarmPool.Postgres.Managed.Pool) (tx : Hydra.Sql.Postgres.Transaction) : IO (IO Unit) := do
   let some (_, some (_, call)) ← ScheduledObservation.inspect reader trigger
     | throw (IO.userError "missing managed issuance")
   let .terminal (.succeeded bytes) ← pool.store.read call.key | throw (IO.userError "missing receipt")
@@ -2722,7 +2722,7 @@ private def replacePrefix (link : Link) (trigger : Scheduled.Trigger)
   let fail := fun (action : IO Successor.Receipt) (why : String) => do
     let .error (.userError reason) ← action.toBaseIO | throw (IO.userError "unexpected reservation")
     check (reason.contains why && (← count) == "0") s!"expected {why}, got {reason}"
-  let racing : Postgres.Transaction := fun sql ro => do
+  let racing : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     if sql.contains "DO $eligible$" then advance
     ledger sql ro
   fail (reserve racing intent) "ineligible predecessor"
@@ -2749,7 +2749,7 @@ private def replacePrefix (link : Link) (trigger : Scheduled.Trigger)
     | throw (IO.userError "could not occupy spare capacity")
   fail (reserve ledger intent) "successor reservation refused"
   check (← store.authority.release extra 0) "missing spare capacity"
-  let lose : Postgres.Transaction := fun sql ro => do
+  let lose : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     let answer ← ledger sql ro
     if sql.contains "DO $eligible$" then throw (IO.userError "lost successor reply")
     return answer
@@ -2758,7 +2758,7 @@ private def replacePrefix (link : Link) (trigger : Scheduled.Trigger)
   check ((← count) == "1" && (← ledger s!"SELECT count(*) FROM {holds} AND held" true) == "2")
     "lost receipt or either charge"
   -- A raw grant, even identical, cannot stand in for the transfer receipt.
-  let hidden : Postgres.Transaction := fun sql ro => do
+  let hidden : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     if sql.contains s!"SELECT EXISTS (SELECT FROM {table}" then return "f"
     ledger sql ro
   rejectPage (reserve hidden intent)
@@ -2793,7 +2793,7 @@ private def acceptedSuccessor (link : Link) (intent : Successor.Intent) {id : Jo
     IO Unit := do
   let render := NamedPlacement.encodeOffer link.destination.config.limits
   let l := link.evaluator
-  let interrupt : Postgres.Transaction := fun sql ro => do
+  let interrupt : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     let reply ← l.writer sql ro
     if sql.contains "INSERT INTO hydra_resource_reserved.successor_selection" then
       throw (IO.userError "lost selection reply")
@@ -2842,7 +2842,7 @@ private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : Jour
   rejectPage (recover link {intent with operation := intent.operation + 1})
   rejectPage (recover link {intent with frontier := intent.frontier + 1})
   rejectPage (recover link {intent with trigger.token := ← IO.getRandomBytes 32})
-  let lose (write : Postgres.Transaction) (needle : String) : Postgres.Transaction := fun sql ro => do
+  let lose (write : Hydra.Sql.Postgres.Transaction) (needle : String) : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     let answer ← write sql ro
     if sql.contains needle then throw (IO.userError "interrupted successor delivery")
     return answer
@@ -2885,14 +2885,14 @@ private def repairSuccessor (link : Link) (intent : Successor.Intent) (id : Jour
     | throw (IO.userError "old listener served successor journal")
   check (rows.size == 1) "unavailable evaluator hid the delivered child"
   rejectPage (readSuccessor link {intent with trigger.token := ← IO.getRandomBytes 32} claimant)
-  let hiddenChild : Postgres.Transaction := fun sql ro => do
+  let hiddenChild : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     if sql.contains "FROM hydra_realization_registration.bindings WHERE invocation" then return ""
     if sql.contains "register_intent(" then throw (IO.userError "unexpected registration")
     d.source sql ro
   let .error (.userError "missing delivered child") ←
       (recover {link with destination.source := hiddenChild} intent).toBaseIO
     | throw (IO.userError "lost registration was recreated")
-  let hidden : Postgres.Transaction := fun sql ro => do
+  let hidden : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     if sql.contains "SELECT coalesce((SELECT encode(evidence,'hex')" then return "absent"
     if sql.contains "INSERT INTO hydra_resource_reserved.proposal_enrollment" then
       throw (IO.userError "unexpected reenrollment")
@@ -2940,7 +2940,7 @@ private def visitSuccessor (tools : SuccessorTools) (link : Link) (trigger : Sch
     skip (visit {row with call.operation := 12})
     skip (visit {row with call.request.descriptor := saved.original.call.request.descriptor})
     rejectPage (Successor.visit link intent old ⟨row.call, row.assignment⟩)
-    let hidden : Postgres.Transaction := fun sql ro => do
+    let hidden : Hydra.Sql.Postgres.Transaction := fun sql ro => do
       if sql.contains "SELECT EXISTS (SELECT FROM hydra_resource_reserved.report_successors" then return "f"
       e.writer sql ro
     skip (Successor.visit {link with evaluator.writer := hidden} intent counted row)
@@ -3023,7 +3023,7 @@ private def transferGroup (link : GroupLink) (trigger : Scheduled.Trigger)
   let crossed := {link with route.scope := link.route.history}
   let run := fun l => Reconcile.visitGroup l render trigger.scope trigger.token placement endpoint
     IetsInventoryProfile.executionDecoder (fun _ => pure false)
-  let lose (tx : Postgres.Transaction) (fragment : String) : Postgres.Transaction := fun sql ro => do
+  let lose (tx : Hydra.Sql.Postgres.Transaction) (fragment : String) : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     let answer ← tx sql ro
     if sql.contains fragment then throw (IO.userError "lost grouped reply")
     return answer
@@ -3054,7 +3054,7 @@ private def transferGroup (link : GroupLink) (trigger : Scheduled.Trigger)
   rejectPage (inspect link)
   interrupted (discard <| run {link with destination.writer := lose d "INSERT INTO hydra_resource_reserved.proposal_enrollment"})
   count "2"
-  let readOnly := fun (tx : Postgres.Transaction) sql ro => do
+  let readOnly := fun (tx : Hydra.Sql.Postgres.Transaction) sql ro => do
     unless ro do throw (IO.userError "attempted write during grouped observation")
     tx sql ro
   let reader := {link with
@@ -3075,7 +3075,7 @@ private def transferGroup (link : GroupLink) (trigger : Scheduled.Trigger)
 -- Use an independent pair of evaluator histories and a fresh managed
 -- destination. Only an immutable registration receipt crosses these writers.
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
-def managed (target source ledger : Postgres.Transaction) (seed : Bool)
+def managed (target source ledger : Hydra.Sql.Postgres.Transaction) (seed : Bool)
     (sqlite directory evaluator : System.FilePath) (exe : String) (http : Option ManagedTools := none)
     (later := false) (recoveryServices : Option System.FilePath := none) (successor : Option SuccessorTools := none)
     (successorTools : Option SuccessorTools := none) (grouped := false) : IO Unit := do
@@ -3198,7 +3198,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
         rejectPage (Scheduled.enroll link wrong endpoint)
         rejectPage (inspect queries wrong)
       let attempted ← IO.mkRef false
-      let switched : Postgres.Transaction := fun sql ro => do
+      let switched : Hydra.Sql.Postgres.Transaction := fun sql ro => do
         if sql.contains "register_run(" then
           attempted.set true
           return ← ledger sql ro
@@ -3264,7 +3264,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
             return ← visitSuccessor tools link fast endpoint sqlite directory evaluator exe
           let corrupt := fun (selector : String) (rows : Lean.Json) => do
             let reached ← IO.mkRef false
-            let altered : Postgres.Transaction := fun sql ro => do
+            let altered : Hydra.Sql.Postgres.Transaction := fun sql ro => do
               let reply ← ledger sql ro
               unless sql.contains selector do return reply
               let #[a,b,c,_] ← IO.ofExcept (Json.parse reply >>= Json.getArr?)
@@ -3279,7 +3279,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
           -- Both the index and the independent ordinal lookup return a
           -- well-formed earlier diagnostic that disagrees with the new one.
           let changed := "{\"attrPath\":[\"prior\"],\"fatal\":false,\"error\":\"different\"}"
-          let conflict : Postgres.Transaction := fun sql ro => do
+          let conflict : Hydra.Sql.Postgres.Transaction := fun sql ro => do
             let reply ← ledger sql ro
             unless sql.contains ".report_rows" do return reply
             let #[a,b,c,_] ← IO.ofExcept (Json.parse reply >>= Json.getArr?)
@@ -3293,12 +3293,12 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
             "compatible duplicate registered a child"
           -- Remove the winner after preflight in the acceptance transaction.
           -- The rejected comparison rolls that change back with the ticket.
-          let stale : Postgres.Transaction := fun sql ro => do
+          let stale : Hydra.Sql.Postgres.Transaction := fun sql ro => do
             unless sql.contains "DO $accept$" do return ← ledger sql ro
             ledger (s!"UPDATE hydra_resource_reserved.recoverable_requests SET winning_operation = NULL
               WHERE request_id = {g.call.key.request} AND generation = {g.call.key.generation};" ++ sql) ro
           let tried ← IO.mkRef false
-          let watched : Postgres.Transaction := fun sql ro => do
+          let watched : Hydra.Sql.Postgres.Transaction := fun sql ro => do
             if sql.contains "register_intent(" then tried.set true
             target sql ro
           let guarded := {link with evaluator.writer := stale, destination.source := watched}
@@ -3306,7 +3306,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
             | throw (IO.userError "stale producer selected a child")
           check (reason.contains "stale or conflicting report selection" && !(← tried.get) &&
             (← lookup).isNone) "stale producer reached the registration writer"
-          let loseAcceptance : Postgres.Transaction := fun sql ro => do
+          let loseAcceptance : Hydra.Sql.Postgres.Transaction := fun sql ro => do
             let result ← ledger sql ro
             if result == "accepted" then throw (IO.userError "lost acceptance")
             return result
@@ -3314,7 +3314,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
               (step {guarded with evaluator.writer := loseAcceptance} g).toBaseIO
             | throw (IO.userError "expected lost selection acknowledgement")
           check (!(← tried.get) && (← lookup).isNone) "uncertain selection reached registration"
-        let lose : Postgres.Transaction := fun sql ro => do
+        let lose : Hydra.Sql.Postgres.Transaction := fun sql ro => do
           let answer ← target sql ro
           if sql.contains "register_intent(" then throw (IO.userError "lost child acknowledgement")
           return answer
@@ -3377,7 +3377,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
         "seal changed the selected prefix or its citation"
       let gate := fun marker => appendFrom link late expected {complete with terminal := some marker}
       let stepped ← IO.mkRef #[]
-      let observeOrdinal : Postgres.Transaction := fun sql ro => do
+      let observeOrdinal : Hydra.Sql.Postgres.Transaction := fun sql ro => do
         let reply ← ledger sql ro
         if sql.contains "r.ordinal = c.frontier - 1" then
           let snapshot ← IO.ofExcept (parse reply)
@@ -3417,7 +3417,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
         discard <| ledger (hide ++ rename "name" "hidden_name" ++ rename "previous" "hidden_previous") false
         try
           let attempted ← IO.mkRef false
-          let watched : Postgres.Transaction := fun sql ro => do
+          let watched : Hydra.Sql.Postgres.Transaction := fun sql ro => do
             if sql.contains "register_intent(" then attempted.set true
             target sql ro
           let .error (.userError "unsupported report checkpoint writer") ←
@@ -3439,7 +3439,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       historical fast late.call transferred
       rejectPage (gate ⟨count + 1, .completed⟩)
       let hidden ← IO.mkRef false
-      let suppress : Postgres.Transaction := fun sql ro => do
+      let suppress : Hydra.Sql.Postgres.Transaction := fun sql ro => do
         let reply ← target sql ro
         if sql.contains "FROM hydra_realization_registration.bindings" && sql.contains "WHERE invocation =" then
           hidden.set true
@@ -3608,12 +3608,12 @@ def main (args : List String) : IO Unit := do
   if let [phase, branch, psql, registry, ledger, sqlite, directory, evaluator, exe] := args then
     check (branch == "managed" || branch == "managed-prefix" || branch == "managed-group") "expected managed delivery mode"
     check (phase == "seed" || phase == "recover") "expected seed or recover"
-    let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
-    return ← Delivery.managed (Postgres.transactionOn {cmd := psql}) (client registry) (client ledger)
+    let client := fun db => Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", db]}
+    return ← Delivery.managed (Hydra.Sql.Postgres.transactionOn {cmd := psql}) (client registry) (client ledger)
       (phase == "seed") sqlite directory evaluator exe (later := branch == "managed-prefix") (grouped := branch == "managed-group")
   let [phase, psql, original, other, sqlite, directory, evaluator, exe, service, worker, disabled, system] := args.take 12
     | throw (IO.userError "expected phase, PostgreSQL clients, sources, SQLite, evaluator and worker settings")
-  let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
+  let client := fun db => Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", db]}
   let tools ← match args.drop 12 with
     | [] => pure none
     | ["execute", nix, nixStore, runner] => pure (some (Delivery.Tools.mk nix nixStore runner system none none none))
@@ -3627,7 +3627,7 @@ def main (args : List String) : IO Unit := do
     | _ => throw (IO.userError "expected optional execute, nix, nix-store and systemd-run")
   let seed := phase == "seed"
   check (seed || phase == "recover") "expected seed or recover"
-  let execute := Postgres.transactionOn {cmd := psql}
+  let execute := Hydra.Sql.Postgres.transactionOn {cmd := psql}
   let pinned ← fixedIdentity execute (client other) (client original) seed
   let frame ← source (client original) seed false
   let changed ← source (client other) seed true

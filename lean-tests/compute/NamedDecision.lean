@@ -12,7 +12,7 @@ private def refuse (action : IO α) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   let [phase, psql] := args | throw (IO.userError "expected phase and psql")
-  let tx := Postgres.transactionOn {cmd := psql}
+  let tx := Hydra.Sql.Postgres.transactionOn {cmd := psql}
   let store := (← ResourceReservedPostgres.openWith tx "pool" limits.reverse).authority
   let some pin := store.lineage | throw (IO.userError "missing pool lineage")
   let first : Decision.Call := ⟨⟨18446744073709551615, 7⟩, 0, ⟨42, none,

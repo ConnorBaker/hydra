@@ -276,11 +276,15 @@ seal, never grants this receipt. Retry the exact request after an I/O error. -/
 public def prelaunchWith (tx : Hydra.Sql.Postgres.Transaction) : Prelaunch ByteArray ByteArray :=
   prelaunchAt (guardedTx tx)
 
-/-- Read an initialized journal through the configured authoritative transaction runner. -/
+/-- Read an initialized journal through the configured authoritative transaction runner.
+Callers must ensure `tx` executes read-only calls (`ro = true`) at
+`REPEATABLE READ READ ONLY` so multi-statement page reads observe one snapshot. -/
 public def readerWith (tx : Hydra.Sql.Postgres.Transaction) : Reader ByteArray ByteArray ByteArray :=
   ⟨readPage (guardedTx tx)⟩
 
 /-- Initialize and open the journal on the configured PostgreSQL transaction runner.
+Callers must ensure `tx` executes read-only calls (`ro = true`) at
+`REPEATABLE READ READ ONLY` so multi-statement page reads observe one snapshot.
 The caller authenticates writes and configures durable database storage. Reports
 and markers are retained for the lifetime of this journal. A successful write
 receipt follows synchronous commit, and a client failure can leave its effect

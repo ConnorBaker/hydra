@@ -14,14 +14,14 @@ private def check (ok : Bool) (message : String) : IO Unit :=
 private def deny (action : IO α) : IO Unit := do
   check (!(← action.toBaseIO).isOk) "unexpected authority"
 
-private def restricted (tx : Postgres.Transaction) (schemas : String) : IO Unit := do
+private def restricted (tx : Hydra.Sql.Postgres.Transaction) (schemas : String) : IO Unit := do
   discard <| tx s!"GRANT USAGE ON SCHEMA {schemas} TO held_visitor;
     GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA {schemas} TO held_visitor;
     GRANT USAGE ON ALL SEQUENCES IN SCHEMA {schemas} TO held_visitor" false
 
 private def limits : Array ResourceReservation.Limit := #[⟨"io", 1⟩, ⟨"cpu", 3⟩]
 
-private def settle (admin tx : Postgres.Transaction) : IO Unit := do
+private def settle (admin tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
   let missing := String.ofList (List.replicate 32 'a')
   deny (ResourceReservedPostgres.reopen admin "probe" limits missing)
   check ((← admin "SELECT to_regnamespace('hydra_resource_reserved') IS NULL" true) == "t")
@@ -57,7 +57,7 @@ def main (args : List String) : IO Unit := do
   let file := base / "consumer.json"
   let services := base / "consumer.conf"
   let service := fun name => Hydra.Sql.Postgres.ServiceTarget.mk name services
-  let admin := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
+  let admin := fun db => Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", db]}
   let ledger := admin "named_source"
   let empty := admin "named_round"
   let [id, evaluation, realization] ← (·.splitOn ":") <$> admin "named_admission"

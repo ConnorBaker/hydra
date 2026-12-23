@@ -22,32 +22,46 @@ public def beginTransactionSql (readOnly : Bool) (repeatableRead : Bool := false
 private def batchArgs : Array String :=
   #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only", "--set", "ON_ERROR_STOP=1"]
 
+private def commitMarker : String := "hydra-journal-committed"
+
 private def batch (client : IO.Process.SpawnArgs) (statement : String) (readOnly : Bool)
-    (repeatableReadOnReadOnly : Bool := false) :
+    (repeatableReadOnReadOnly : Bool := false) (confirmCommit : Bool := false) :
     IO.Process.SpawnArgs × String :=
   let level := if readOnly && repeatableReadOnReadOnly then "REPEATABLE READ" else "READ COMMITTED"
   let access := if readOnly then "READ ONLY" else "READ WRITE"
+  let sentinel := if confirmCommit then s!"SELECT '{commitMarker}';\n" else ""
   let input := s!"SET client_min_messages = warning;
 BEGIN ISOLATION LEVEL {level} {access};
 SET LOCAL search_path = pg_catalog, pg_temp;
 SET LOCAL synchronous_commit = on;
 {statement};
-COMMIT;\n"
+COMMIT;
+{sentinel}"
   ({ client with args := client.args ++ batchArgs ++ #["--file", "-"] }, input)
+
+private def runConfirmed (args : IO.Process.SpawnArgs) (input : String) : IO String := do
+  let out ← Sql.runConfiguredInput args input (rejectStderr := true)
+  if out == commitMarker then
+    return ""
+  else if out.endsWith s!"\n{commitMarker}" then
+    return (out.dropEnd (commitMarker.length + 1)).trimAscii.toString
+  else
+    throw (IO.userError "missing PostgreSQL commit confirmation")
 
 /-- Execute trusted adapter SQL with the configured client, passing the
 transaction on standard input so evidence need not fit one process argument. -/
 public def transactionOn (client : IO.Process.SpawnArgs) : Transaction := fun statement readOnly => do
-  let (args, input) := batch client statement readOnly false
+  let (args, input) := batch client statement readOnly false (confirmCommit := false)
   Sql.runConfiguredInput args input (rejectStderr := true)
 
 /-- Execute trusted adapter SQL with the configured client, running read-only
 calls at `REPEATABLE READ READ ONLY` so multi-statement reads observe one
-consistent snapshot without read-tear. -/
+consistent snapshot without read-tear, and confirming a post-`COMMIT` sentinel
+row on the subprocess path so premature EOF fails closed. -/
 public def transactionOnRepeatableRead (client : IO.Process.SpawnArgs) : Transaction :=
   fun statement readOnly => do
-    let (args, input) := batch client statement readOnly true
-    Sql.runConfiguredInput args input (rejectStderr := true)
+    let (args, input) := batch client statement readOnly true (confirmCommit := true)
+    runConfirmed args input
 
 /-- Read trusted SQL through one direct psql process. The absolute monotonic
 deadline covers connection, statement and pipe waits. Never use cancellation
@@ -107,13 +121,22 @@ public def readOnlyTx (message : String) (read : String → IO String) : Transac
     unless readOnly do throw (IO.userError message)
     read sql
 
+private def writerTag (body : String) : String :=
+  let rec go (n fuel : Nat) : String :=
+    let tag := if n == 0 then "$writer$" else s!"$writer{n}$"
+    match fuel with
+    | 0 => tag
+    | fuel + 1 => if body.contains tag then go (n + 1) fuel else tag
+  go 0 (body.length + 1)
+
 /-- SQL `DO` guard asserting that the PostgreSQL session is a writable primary. -/
 public def primaryWriteGuard (message : String := "expected a writable primary") : String :=
   let safe := (message.replace "\x00" "").replace "'" "''"
-  s!"DO $writer$ BEGIN
+  let tag := writerTag safe
+  s!"DO {tag} BEGIN
   IF pg_is_in_recovery() OR current_setting('default_transaction_read_only') <> 'off' THEN
     RAISE EXCEPTION '%', '{safe}';
   END IF;
-END $writer$;"
+END {tag};"
 
 end Hydra.Sql.Postgres

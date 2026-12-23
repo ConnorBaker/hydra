@@ -34,8 +34,8 @@ private def occurrence : Hydra.Agent.Recovery.ExecutionIdentity := ⟨"exact bou
 private def connection (psql root name : String) : Connection :=
   ⟨psql, s!"host='{root}/{name}-socket' dbname=postgres port=5432 user=postgres"⟩
 
-private def sql (target : Connection) : Postgres.Transaction :=
-  Postgres.transactionOn { cmd := target.psql.toString, args := #["--dbname", target.database] }
+private def sql (target : Connection) : Hydra.Sql.Postgres.Transaction :=
+  Hydra.Sql.Postgres.transactionOn { cmd := target.psql.toString, args := #["--dbname", target.database] }
 
 private def locator (store : PromotionRoute.Store) (primary candidate : Connection) :
     IO (Option (Route × Connection)) := do
@@ -57,7 +57,7 @@ private def selection (attempt : Hydra.Evaluator.Journal.Attempt) : RealizationH
   ⟨⟨attempt, ["job", "out"], "result"⟩, 5, "accepted report".toUTF8⟩
 
 -- The jobset scope is distinct from the scope of the physical route.
-private def registrations (execute : Postgres.Transaction) (saved : System.FilePath)
+private def registrations (execute : Hydra.Sql.Postgres.Transaction) (saved : System.FilePath)
     (seed : Bool) : IO Unit := do
   let runs ← PostgresJobsetRunRegistry.openWith execute
   let intents ← PostgresRealizationRegistration.openWith execute selectedKey.request selectedKey.request

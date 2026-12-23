@@ -39,7 +39,7 @@ private def ordinary (psql : String) : IO Unit := do
   let .conflict ← store.resolve k 7 0 .failed | throw (IO.userError "changed decision")
 
 private def evidenced (psql : String) : IO Unit := do
-  let (pool, _) ← Postgres.Evidence.openPool (.fixed (pure {cmd := psql})) "decision" 1
+  let (pool, _) ← Postgres.Evidence.openPool (.fixedTransaction (Hydra.Sql.Postgres.transactionOn {cmd := psql})) "decision" 1
   let store := pool.store
   let k : Key := ⟨1, 2⟩
   store.reserve k

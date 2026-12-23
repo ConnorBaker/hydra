@@ -72,7 +72,7 @@ open HeldRound.Postgres
 private def heldScope (pin : LedgerLineage) : Cursor.Scope :=
   {role := .realization 2 20 #[9, 11], pin, pool := "test", limits, mode := .ordinary}
 
-private def rounds (tx : Postgres.Transaction) (pin : LedgerLineage) (phase db : String)
+private def rounds (tx : Hydra.Sql.Postgres.Transaction) (pin : LedgerLineage) (phase db : String)
     (newer old : Call) : IO Unit := do
   let s := heldScope pin
   let other := {s with role := .realization 2 20 #[17]}
@@ -105,7 +105,7 @@ private def rounds (tx : Postgres.Transaction) (pin : LedgerLineage) (phase db :
   reject (alternate.read (some a))
   reject ((← alternate.observe).advance a)
   reject (before.advance (a ++ "0"))
-  let lost : Postgres.Transaction := fun sql ro => do
+  let lost : Hydra.Sql.Postgres.Transaction := fun sql ro => do
     let result ← tx sql ro
     if !ro then throw (IO.userError "lost comparison reply")
     return result
@@ -149,7 +149,7 @@ private def rounds (tx : Postgres.Transaction) (pin : LedgerLineage) (phase db :
 
 def main (args : List String) : IO Unit := do
   let [phase, psql, sqlite, db] := args | throw (IO.userError "expected phase, psql, sqlite and database")
-  let tx := Postgres.transactionOn {cmd := psql}
+  let tx := Hydra.Sql.Postgres.transactionOn {cmd := psql}
   let pg ← ResourceReservedPostgres.openWith tx "test" limits
   let localPool ← ResourceReservedSQLite.openStore sqlite db "test" limits
   let some pin := pg.authority.lineage | throw (IO.userError "missing PostgreSQL lineage")

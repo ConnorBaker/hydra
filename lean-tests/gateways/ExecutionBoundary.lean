@@ -3,6 +3,7 @@ import HydraWorkerFilesystem.ExecutionBoundary
 import HydraNixExecutionRecovery.Boundary
 import HydraWorkerLaws.SupervisedExecution
 import HydraCompletionSQLite.Reserved
+import HydraWorker.LaunchDescriptor.Core
 
 open Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary Hydra.Agent.Recovery
 open Hydra.Completion
@@ -114,9 +115,12 @@ private def Fixture.delayedHandoff (fixture : Fixture) (cut : HandoffCase) (afte
   let boundary ← Boundary.openNew original
   let key : Key := ⟨1, 0⟩
   store.reserve key
-  let .grant (.recorded (.granted assignment)) ← store.grant key 1 ⟨7, none, "action"⟩
+  let actionDescriptor ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode
+    ⟨"action", "/nix/store/selected.drv", "out", some "/nix/store/expected",
+      some "/nix/store", some "local", some "local"⟩)
+  let .grant (.recorded (.granted assignment)) ← store.grant key 1 ⟨7, none, actionDescriptor⟩
     | throw (IO.userError "missing grant")
-  let handle : Handle UInt64 UInt64 String := ⟨key, ⟨1, 7, assignment, "action"⟩⟩
+  let handle : Handle UInt64 UInt64 String := ⟨key, ⟨1, 7, assignment, actionDescriptor⟩⟩
   let grant : Binding := ⟨key, handle.dispatch⟩
   -- The real quiescence callback needs neither Nix nor systemd.
   let unused := base / "must-not-be-executed"

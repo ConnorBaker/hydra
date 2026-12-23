@@ -162,7 +162,7 @@ private def zero (store : ResourceStore) (seed : Bool) : IO Unit := do
   let .grant (.recorded (.granted 0)) ← submit store first
     | throw (IO.userError "lost historical grant")
 
-private def rollback (execute : Postgres.Transaction) (store : ResourceStore) : IO Unit := do
+private def rollback (execute : Hydra.Sql.Postgres.Transaction) (store : ResourceStore) : IO Unit := do
   let call ← offer ⟨9, 0⟩ 1 11 none "interrupted" #[⟨"cpu-a", 1⟩, ⟨"cpu-b", 1⟩]
   store.authority.reserve call.key
   discard <| execute "
@@ -183,7 +183,7 @@ private def rollback (execute : Postgres.Transaction) (store : ResourceStore) : 
 
 -- A new configured database can have the same pool and policy. An open
 -- handle must reject its different identity at the effect itself.
-private def switchHistory (execute peer : Postgres.Transaction) : IO Unit := do
+private def switchHistory (execute peer : Hydra.Sql.Postgres.Transaction) : IO Unit := do
   let changed ← IO.mkRef false
   let bound ← ResourceReservedPostgres.openWith (fun sql readOnly => do
     (if ← changed.get then peer else execute) sql readOnly) "fleet" limits
@@ -197,16 +197,16 @@ private def switchHistory (execute peer : Postgres.Transaction) : IO Unit := do
 
 def main : List String → IO Unit
   | ["seed", psql, other, peer] => do
-    let execute := Postgres.transactionOn {cmd := psql}
+    let execute := Hydra.Sql.Postgres.transactionOn {cmd := psql}
     let openPool := ResourceReservedPostgres.openWith execute
     let store ← openPool "fleet" limits
-    switchHistory execute (Postgres.transactionOn {cmd := psql, args := #["-d", peer]})
+    switchHistory execute (Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", peer]})
     rollback execute store
     race openPool (fun _ _ => pure ())
     zero store true
-    large (ResourceReservedPostgres.openWith (Postgres.transactionOn {cmd := psql, args := #["-d", other]}))
+    large (ResourceReservedPostgres.openWith (Hydra.Sql.Postgres.transactionOn {cmd := psql, args := #["-d", other]}))
   | ["recover", psql] => do
-    let store ← ResourceReservedPostgres.openWith (Postgres.transactionOn {cmd := psql}) "fleet" limits
+    let store ← ResourceReservedPostgres.openWith (Hydra.Sql.Postgres.transactionOn {cmd := psql}) "fleet" limits
     zero store false
   | [sqlite, directory] => do
     let directory : System.FilePath := directory

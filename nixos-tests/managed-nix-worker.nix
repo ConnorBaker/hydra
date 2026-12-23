@@ -235,8 +235,15 @@ in
         config["profiles"][0]["targetStore"] = "local"
         write_config("worker.json", config | {"ledger": ledger | {"executable": "${gatedInventorySqlite}"}})
 
-        def control(mode, ledger_path=database):
-            args = [mode, str(port), "${sqlite}", ledger_path, name]
+        def launch_descriptor(d, o):
+            return "hydra-realization:1:" + json.dumps({
+                "derivationPath": d, "originStore": "local", "outputName": "out",
+                "outputPath": o, "profile": "gated", "storeDir": "/nix/store",
+                "targetStore": "local",
+            }, separators=(",", ":"), sort_keys=True)
+
+        def control(mode, ledger_path=database, d=drv, o=output):
+            args = [mode, str(port), "${sqlite}", ledger_path, name, d, o]
             machine.succeed(f"${driver} {shlex.join(args)}", timeout=timeout)
 
         def start_worker():
@@ -270,7 +277,7 @@ in
             request = {
                 "boundary": boundary, "systemctl": "${pkgs.systemd}/bin/systemctl", "cgroupRoot": "/sys/fs/cgroup",
                 "request": "11", "generation": "0", "operation": "14", "claimant": "17", "assignment": 0,
-                "descriptor": "gated", "worker": "local", "workKey": drv, "intervals": 1, "intervalMs": 50,
+                "descriptor": launch_descriptor(drv, output), "worker": "local", "workKey": drv, "intervals": 1, "intervalMs": 50,
             }
             collect = f"${pkgs.lib.getExe leanPrograms.hydra-phase-collect} --recording {state}/collect.json"
 
@@ -561,7 +568,7 @@ in
                 "profiles": [config["profiles"][0] | {"derivationPath": failed_drv, "outputPath": failed_output}],
             })
             old = start_worker()
-            control("start", failure_database)
+            control("start", failure_database, failed_drv, failed_output)
             failure_unit = f"hydra-build-{unit_scope(failure_boundary)}-11-0-0.service"
             machine.wait_until_succeeds(f"${locateBuilder} {failure_unit}", timeout=timeout)
             failure_builder = machine.succeed(f"${locateBuilder} {failure_unit}").strip()
@@ -576,7 +583,7 @@ in
             machine.wait_until_succeeds(f"systemctl is-failed --quiet {name}.service", timeout=timeout)
             assert start_worker() != old
             machine.succeed(f"systemctl is-active --quiet {failure_unit}")
-            control("failed-running", failure_database)
+            control("failed-running", failure_database, failed_drv, failed_output)
             receipt_file = f"{failure_boundary}/11-0-0.quiescence"
             machine.fail(f"test -e {receipt_file}")
             machine.succeed(f"printf 'release\n' > {state}/descendant-release", timeout=timeout)
@@ -587,7 +594,7 @@ in
             released = shlex.join(["${sqlite}", "-readonly", "-batch", "-noheader", "-cmd", ".timeout 5000",
                                    failure_database, "SELECT slot_held FROM hydra_reserved_grants"])
             machine.wait_until_succeeds(f"{released} | grep -x 0", timeout=timeout)
-            control("failed-reaped", failure_database)
+            control("failed-reaped", failure_database, failed_drv, failed_output)
             machine.fail(f"test -e {shlex.quote(failed_output)}")
             assert machine.succeed(f"cat {state}/build-invocations").splitlines()[:-1] == before
 
@@ -603,13 +610,13 @@ in
                 "profiles": [config["profiles"][0] | {"derivationPath": failed_drv, "outputPath": failed_output}],
             })
             old = start_worker()
-            control("start", rejected_database)
+            control("start", rejected_database, failed_drv, failed_output)
             machine.wait_until_succeeds(f"test -s {state}/manager-rejected", timeout=timeout)
             machine.succeed(f"test -e {rejected_boundary}/11-0-0.decision")
             machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service")
             machine.wait_until_succeeds(f"systemctl is-failed --quiet {name}.service", timeout=timeout)
             assert start_worker() != old
-            control("failed-running", rejected_database)
+            control("failed-running", rejected_database, failed_drv, failed_output)
             machine.fail(f"test -e {rejected_boundary}/11-0-0.quiescence")
             assert machine.succeed(f"cat {state}/build-invocations").splitlines() == before
       '';

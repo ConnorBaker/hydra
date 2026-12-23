@@ -135,7 +135,7 @@ in
     config = {"nix": "${traceNix}", "ledger": {"database": database, "pool": "${name}", "slots": 1},
               "profiles": [profile]}
     realizer.succeed(f"printf '%s\n' {shlex.quote(json.dumps(config))} > {state}/worker.json")
-    realizer.succeed(f"${verifier} seed ${pkgs.sqlite}/bin/sqlite3 {database} ${name}")
+    realizer.succeed(f"${verifier} seed ${pkgs.sqlite}/bin/sqlite3 {database} ${name} {shlex.quote(drv)} {shlex.quote(output)}")
     realizer.succeed("systemctl start hydra-realization-grpc.service")
     realizer.wait_for_open_port(${toString workerPort}, timeout=timeout)
 

@@ -18,7 +18,7 @@ private def reject (action : IO α) (reason : String) : IO Unit := do
 
 private abbrev Registry := JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
 
-private def setup (execute : Postgres.Transaction) : IO Registry := do
+private def setup (execute : Hydra.Sql.Postgres.Transaction) : IO Registry := do
   let registry ← PostgresJobsetRunRegistry.openWith execute
   discard (PostgresRealizationRegistration.openWith execute 0 100)
   discard (Postgres.openGuardedWith execute)
@@ -28,17 +28,17 @@ private def policy (scope : Option String) (authorities := #["journal-a", "journ
     (managed := false) (slots := 1) : IO PostgresPolicy :=
   IO.ofExcept (postgresPolicy (some (⟨"evaluations", slots⟩, authorities)) managed scope)
 
-private def openGateway (execute : Postgres.Transaction) (scope : Option String) (selected : PostgresPolicy) :
+private def openGateway (execute : Hydra.Sql.Postgres.Transaction) (scope : Option String) (selected : PostgresPolicy) :
     IO (Option Pool) :=
   openPostgres execute selected (PostgresMode.statement none scope selected.poolBinding)
 
-private def requirePool (execute : Postgres.Transaction) (scope : Option String) (selected : PostgresPolicy) :
+private def requirePool (execute : Hydra.Sql.Postgres.Transaction) (scope : Option String) (selected : PostgresPolicy) :
     IO Pool := do
   let some pool ← openGateway execute scope selected
     | throw (IO.userError "configured gateway did not acquire the evaluation adapter")
   return pool
 
-private def noPool (execute : Postgres.Transaction) : IO Unit := do
+private def noPool (execute : Hydra.Sql.Postgres.Transaction) : IO Unit := do
   require ((← execute "SELECT to_regnamespace('hydra_reserved_evaluation') IS NULL" true) == "t")
     "refused bootstrap left a provisioning schema"
 
@@ -50,11 +50,11 @@ private def producer (pool : Pool) (authority : String) (invocation : UInt64) (t
   pool.producer authority endpoint ⟨⟨invocation, 0⟩, profile.key⟩ (profile.binding "/fixture-iets")
     ⟨Array.replicate 32 token⟩
 
-private def checkGrant (execute inspect : Postgres.Transaction) (scope : Option String) : IO Unit := do
+private def checkGrant (execute inspect : Hydra.Sql.Postgres.Transaction) (scope : Option String) : IO Unit := do
   let configured ← policy scope
   let equivalent ← policy scope #["journal-b", "journal-a", "journal-a"]
   let lost := "fixture lost the committed evaluation grant response"
-  let cut : Postgres.Transaction := fun statement readOnly => do
+  let cut : Hydra.Sql.Postgres.Transaction := fun statement readOnly => do
     let reply ← execute statement readOnly
     if statement.startsWith "SELECT hydra_reserved_evaluation.reserve_slot_grant(" then throw (IO.userError lost)
     return reply
@@ -82,7 +82,7 @@ private def checkGrant (execute inspect : Postgres.Transaction) (scope : Option 
   let differentScope ← policy (if scope.isNone then some "fixture" else none)
   reject (openPostgres execute differentScope) "different evaluator admission policy"
 
-private def checkRace (execute : Postgres.Transaction) : IO Unit := do
+private def checkRace (execute : Hydra.Sql.Postgres.Transaction) : IO Unit := do
   let pooled ← policy none
   let ordinary ← IO.ofExcept (postgresPolicy none)
   let optIn ← IO.asTask (prio := .dedicated) (openGateway execute none pooled)
@@ -96,11 +96,11 @@ private def checkRace (execute : Postgres.Transaction) : IO Unit := do
     noPool execute
   | _, _ => throw (IO.userError "ordinary and pooled gateways did not choose exactly one startup mode")
 
-private def checkHistory (execute : Postgres.Transaction) (registry : Registry) : IO Unit := do
+private def checkHistory (execute : Hydra.Sql.Postgres.Transaction) (registry : Registry) : IO Unit := do
   let pooled ← policy none
   let ordinary ← IO.ofExcept (postgresPolicy none)
   let failure := "fixture aborted bootstrap before its commit"
-  let cut : Postgres.Transaction := fun statement readOnly =>
+  let cut : Hydra.Sql.Postgres.Transaction := fun statement readOnly =>
     execute (statement ++ s!"\nDO $fixture$ BEGIN RAISE EXCEPTION '{failure}'; END $fixture$;") readOnly
   reject (openGateway cut none pooled) failure
   noPool execute
@@ -123,7 +123,7 @@ private def checkRouted (client : IO.Process.SpawnArgs) (database : String) : IO
   let scope := "fixture"
   let writer : Promotion.Route := ⟨"writer", 0⟩
   let target : Postgres.Gate.Connection := ⟨client.cmd, database⟩
-  let fixed := Postgres.transactionOn client
+  let fixed := Hydra.Sql.Postgres.transactionOn client
   let execute := Postgres.routedTransaction scope (pure (some (writer, client)))
   require (← Postgres.Gate.provision target scope writer "SELECT 1 WHERE false") "route did not provision"
   discard (setup execute)
@@ -146,7 +146,7 @@ def main (args : List String) : IO Unit := do
   if mode == "routed" then
     checkRouted client database
   else
-    let execute := Postgres.transactionOn client
+    let execute := Hydra.Sql.Postgres.transactionOn client
     let registry ← setup execute
     match mode with
     | "fixed" => checkGrant execute execute none

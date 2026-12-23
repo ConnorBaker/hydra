@@ -474,7 +474,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
   let admin : Postgres.Gate.Connection := ⟨psql, database⟩
   let client : IO.Process.SpawnArgs := { cmd := psql.toString }
   let scope := RecoveryPostgres.LaunchAuthority.routed pgScope (pure (some (primary, client)))
-  let sql := fun command => Postgres.transactionOn client command false
+  let sql := fun command => Hydra.Sql.Postgres.transactionOn client command false
   let call ← proposal directory
   if mode == "pg-seed" then
     require (← Postgres.Gate.provision admin pgScope primary "") "could not provision the writer"
@@ -505,7 +505,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     let .conflict ← resolve (.succeeded (receipt.push 0)) | throw (IO.userError "changed receipt replayed")
     let .stale ← store.resolve key 8 assignment (.succeeded receipt) | throw (IO.userError "wrong claimant")
     let .stale ← store.resolve key 9 (assignment + 1) (.succeeded receipt) | throw (IO.userError "wrong stamp")
-    fails (Postgres.Evidence.openPool (.fixed (pure client)) "native" 1) "fixed client adopted a routed pool"
+    fails (Postgres.Evidence.openPool (.fixedTransaction (Hydra.Sql.Postgres.transactionOn client)) "native" 1) "fixed client adopted a routed pool"
     fails (Postgres.Evidence.openManagedPool scope "native" 1) "managed journal adopted a standalone pool"
     fails (Postgres.Evidence.openPool scope "native" 2) "quota changed across reopen"
     let other ← openDestination nix nixStore "/nix/store" { settings directory with authority := 82 }
@@ -584,7 +584,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     fenced (store.release key assignment)
     fenced (resolve (.succeeded receipt))
     discard <| sql "DELETE FROM hydra_reserved_evidenced.slot_pool"
-    fails (Postgres.Evidence.openPool (.fixed (pure client)) "new" 2) "relabelled retained grants"
+    fails (Postgres.Evidence.openPool (.fixedTransaction (Hydra.Sql.Postgres.transactionOn client)) "new" 2) "relabelled retained grants"
     IO.println "PostgreSQL native publication preserved the exact success and detected root loss and fencing."
   | _ => throw (IO.userError "unexpected PostgreSQL publication fixture mode")
 

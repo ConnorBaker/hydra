@@ -4,7 +4,10 @@ import HydraAdmissionPostgres.GrantProposalJournal
 import HydraAdmissionLaws.LiveAdmission
 
 open Hydra.Completion Hydra.Controller
-open Hydra.Controller.PostgresGrantProposalJournal (openJournal)
+
+private def openJournal (psql : System.FilePath) (scope : String) :=
+  PostgresGrantProposalJournal.openWith
+    (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString }) scope
 
 private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
 

@@ -73,5 +73,8 @@ public def main : IO Unit := do
   let guardSql := primaryWriteGuard "can't \x00 write"
   require (!guardSql.contains '\x00') "primaryWriteGuard stripped NUL"
   require (guardSql.contains "can''t  write") "primaryWriteGuard escaped quote"
+  let tagGuard := primaryWriteGuard "x$writer$; DROP TABLE foo; --"
+  require (tagGuard.startsWith "DO $writer1$ BEGIN") "primaryWriteGuard rotated delimiter"
+  require (tagGuard.endsWith "END $writer1$;") "primaryWriteGuard matched rotated delimiter"
 
   IO.println "SqlHelpers: all reply and transaction helper tests passed"

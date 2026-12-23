@@ -13,9 +13,11 @@ private def expect [DecidableEq α] [Repr α] (label : String) (actual expected 
   unless actual = expected do
     throw (IO.userError s!"{label}: expected {repr expected}, got {repr actual}")
 
-private def running : DispatchHandle := ⟨⟨11, 0⟩, ⟨14, 17, 0, "gated"⟩⟩
-private def unused : DispatchHandle := ⟨⟨12, 0⟩, ⟨15, 17, 0, "gated"⟩⟩
-private def contender : DispatchHandle := ⟨⟨13, 0⟩, ⟨16, 17, 0, "gated"⟩⟩
+private def handles (drv output : String) : IO (DispatchHandle × DispatchHandle × DispatchHandle) := do
+  let descriptor ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode
+    ⟨"gated", drv, "out", some output, some "/nix/store", some "daemon", some "daemon"⟩)
+  return (⟨⟨11, 0⟩, ⟨14, 17, 0, descriptor⟩⟩, ⟨⟨12, 0⟩, ⟨15, 17, 0, descriptor⟩⟩,
+    ⟨⟨13, 0⟩, ⟨16, 17, 0, descriptor⟩⟩)
 
 private def grant (ledger : ReservedStore) (handle : DispatchHandle) : IO Hydra.ReservedGrant.Result :=
   ledger.grant handle.key handle.dispatch.operation
@@ -27,7 +29,8 @@ private def expectHeld (ledger : ReservedStore) (expected : Array DispatchHandle
       observed.contains (handle.key, handle.dispatch.assignment)) do
     throw (IO.userError s!"unexpected held assignments: {repr observed}")
 
-private def seed (ledger : ReservedStore) : IO Unit := do
+private def seed (ledger : ReservedStore) (drv output : String) : IO Unit := do
+  let (running, unused, contender) ← handles drv output
   for handle in [running, unused, contender] do ledger.reserve handle.key
   for handle in [running, unused] do
     expect "reserve and grant original worker work" (← grant ledger handle) (.grant (.recorded (.granted 0)))
@@ -41,14 +44,16 @@ private def command (channel : UnaryChannel) (handle : DispatchHandle)
   | .error (.status status) => throw (IO.userError status.message)
   | .error (.invalidRequest reason) | .error (.invalidReply reason) => throw (IO.userError reason)
 
-private def startOriginal (channel : UnaryChannel) : IO Unit := do
+private def startOriginal (drv output : String) (channel : UnaryChannel) : IO Unit := do
+  let (running, unused, _) ← handles drv output
   expect "bind the unused permit" (← command channel unused .bind) (.binding .bound)
   expect "revoke before any start" (← command channel unused .revoke) (.phase (some .quiescent))
   expect "bind the running permit" (← command channel running .bind) (.binding .bound)
   expect "start the gated external build" (← command channel running .start) (.start .started)
   expect "exact start replay on the live worker" (← command channel running .start) (.start .existing)
 
-private def recover (ledger : ReservedStore) (channel : UnaryChannel) : IO Unit := do
+private def recover (ledger : ReservedStore) (drv output : String) (channel : UnaryChannel) : IO Unit := do
+  let (running, unused, contender) ← handles drv output
   expectHeld ledger #[running, unused]
   expect "replacement cannot bind a claimed permit"
     (← command channel running .bind) (.binding .unavailable)
@@ -74,7 +79,8 @@ private def recover (ledger : ReservedStore) (channel : UnaryChannel) : IO Unit 
   expect "contender can use the released slot" (← grant ledger contender) (.grant (.recorded (.granted 0)))
   expectHeld ledger #[running, contender]
 
-private def verifyAfterExit (ledger : ReservedStore) (channel : UnaryChannel) : IO Unit := do
+private def verifyAfterExit (ledger : ReservedStore) (drv output : String) (channel : UnaryChannel) : IO Unit := do
+  let (running, _, contender) ← handles drv output
   expect "the worker has no attestation just because its old client has vanished"
     (← command channel running .confirmQuiescence) (.phase none)
   expect "a build completing in the external daemon does not settle its hold"
@@ -125,14 +131,14 @@ private def offline (sqlite path drv output : String) (seedPool : Bool) : IO Uni
 def main : List String → IO Unit
   | ["seed-offline", sqlite, path, drv, output] => offline sqlite path drv output true
   | ["verify-offline", sqlite, path, drv, output] => offline sqlite path drv output false
-  | ["seed", sqlite, path, pool] => do
+  | ["seed", sqlite, path, pool, drv, output] => do
     let ledger ← openLedger sqlite path pool
-    seed ledger
-  | ["start", port] => withWorker port startOriginal
-  | ["recover", port, sqlite, path, pool] => do
+    seed ledger drv output
+  | ["start", port, drv, output] => withWorker port (startOriginal drv output)
+  | ["recover", port, sqlite, path, pool, drv, output] => do
     let ledger ← openLedger sqlite path pool
-    withWorker port (recover ledger)
-  | ["verify-exit", port, sqlite, path, pool] => do
+    withWorker port (recover ledger drv output)
+  | ["verify-exit", port, sqlite, path, pool, drv, output] => do
     let ledger ← openLedger sqlite path pool
-    withWorker port (verifyAfterExit ledger)
+    withWorker port (verifyAfterExit ledger drv output)
   | _ => throw (IO.userError "expected a worker recovery fixture phase")

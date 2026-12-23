@@ -41,7 +41,7 @@ public def Target.validate (target : Target) : IO Unit := target.routing.validat
 
 /-- Re-read the active route for each application transaction, including
 observations. A missing route or unmatched service leaves the result unknown. -/
-public def Target.transaction (target : Target) : Postgres.Transaction :=
+public def Target.transaction (target : Target) : Hydra.Sql.Postgres.Transaction :=
   target.routing.transaction
 
 /-- Open a managed pool and its launch journal behind the same routed

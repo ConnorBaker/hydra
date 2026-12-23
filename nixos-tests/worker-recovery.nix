@@ -101,13 +101,13 @@ in
     state = "${state}"
     database = f"{state}/pool.sqlite"
     port = ${toString port}
-    ledger = ["${sqlite}", database, name]
     machine.succeed(f"install -d -m 0755 {state}")
     machine.succeed(f"mkfifo -m 0666 {state}/release")
     machine.succeed(f"install -m 0666 /dev/null {state}/starts")
 
     drv = machine.succeed("${pkgs.nix}/bin/nix-instantiate ${job}").strip()
     output = machine.succeed(f"${pkgs.nix}/bin/nix-store --query --outputs {shlex.quote(drv)}").strip()
+    ledger = ["${sqlite}", database, name, drv, output]
     output_file = shlex.quote(output)
     machine.fail(f"test -e {output_file}")
     config = {
@@ -140,7 +140,7 @@ in
     original = start_worker()
     assert original > 0
     control("seed", *ledger)
-    control("start", str(port))
+    control("start", str(port), drv, output)
     machine.wait_until_succeeds(f"test -s {state}/starts", timeout=timeout)
     child = only_builder()
     machine.succeed(f"systemctl kill --kill-whom=main --signal=SIGKILL {name}.service")

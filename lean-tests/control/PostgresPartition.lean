@@ -83,7 +83,7 @@ private def client (spec : Spec) (writer db : String) : IO.Process.SpawnArgs :=
       "--username=hydra_fixture_writer", "--dbname", db] }
 
 private def connect (spec : Spec) (writer db : String) :=
-  openWith (.fixed (pure (client spec writer db))) "launch" 3
+  openWith (.fixedTransaction (Hydra.Sql.Postgres.transactionOn (client spec writer db))) "launch" 3
 
 def seed (spec : Spec) : IO Unit := do
   for db in ["postgres", "sibling"] do

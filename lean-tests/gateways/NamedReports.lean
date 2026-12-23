@@ -73,7 +73,7 @@ def main (args : List String) : IO Unit := do
     ledger := file ++ ".ledger", pool := "fixture", resourceLimits := #[⟨"cpu", 4⟩]
     evaluation := .single ⟨"evaluator", 17, 7, #[⟨"cpu", 1⟩]⟩ }
   let check := exercise (phase == "seed") cfg
-  let tx := Postgres.transactionOn {cmd := psql}
+  let tx := Hydra.Sql.Postgres.transactionOn {cmd := psql}
   check (← PostgresJobsetRunRegistry.openWith tx)
     (← PostgresRealizationRegistration.openWith tx DurableQueue.firstRealization DurableQueue.lastRealization)
     (← ResourceReservedPostgres.openWith tx cfg.pool cfg.resourceLimits).authority
