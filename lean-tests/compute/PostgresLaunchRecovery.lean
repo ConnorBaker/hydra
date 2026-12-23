@@ -203,7 +203,7 @@ private def recoverEvidence (psql : System.FilePath) : IO Unit := do
 
 private def seed (executable : System.FilePath) : IO Unit := do
   let (store, journal) ← Hydra.Agent.RecoveryPostgres.openStore executable pool slots
-  let plain ← ReservedPostgres.openStore executable pool slots
+  let plain ← ReservedPostgres.openWith (Hydra.Sql.Postgres.transactionOn { cmd := executable.toString }) pool slots
   grant store original
   seedEvidence executable
   require ((← plain.read original.key) = .unknown) "ordinary reserved store accessed launch history"

@@ -670,6 +670,9 @@ def check_component_imports(graph, roots, libraries):
         "HydraDirectoryPostgresLaws.ExecutorDirectory.Refresh": (
             "hydra-lib-queue-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
         ),
+        "hydra-lib-directory-postgres-laws": (
+            "hydra-lib-queue-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
+        ),
         "hydra-lib-elasticity-postgres-laws": (
             "hydra-lib-queue-sqlite", "hydra-lib-sql-sqlite", "hydra-lib-sql-sqlite-ffi",
         ),

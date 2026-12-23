@@ -88,8 +88,9 @@ private def verifyFreshOrder (left right : BytesRegistry) (previous : BytesRun) 
   require (← (right.page scope 0 0).map Array.isEmpty) "zero limit returned a run"
 
 private def runRaces (psql : System.FilePath) : IO Unit := do
-  let (left, right) ← concurrently (PostgresJobsetRunRegistry.openRegistry psql)
-    (PostgresJobsetRunRegistry.openRegistry psql)
+  let tx := Hydra.Sql.Postgres.transactionOn { cmd := psql.toString }
+  let (left, right) ← concurrently (PostgresJobsetRunRegistry.openWith tx)
+    (PostgresJobsetRunRegistry.openWith tx)
   require (← (left.latest scope).map Option.isNone) "an empty registry reported a latest run"
   let previous ← verifyExactReplay left right
   verifyConflict left right
@@ -97,7 +98,7 @@ private def runRaces (psql : System.FilePath) : IO Unit := do
   IO.println "PostgreSQL controllers preserved exact and conflicting registrations, independent IDs, and latest order"
 
 private def verifyExhaustion (psql : System.FilePath) : IO Unit := do
-  let registry ← PostgresJobsetRunRegistry.openRegistry psql
+  let registry ← PostgresJobsetRunRegistry.openWith (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString })
   let .exhausted ← registry.ensure scope "last ID consumed".toUTF8 request firstBinding
     | throw (IO.userError "exhaustion did not preserve the invocation namespace")
   let some stored ← registry.lookup scope trigger | throw (IO.userError "exhaustion lost an existing trigger")

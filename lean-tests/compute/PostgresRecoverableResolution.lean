@@ -6,14 +6,14 @@ decision. Neither case should produce a committed reply. -/
 open Hydra.Completion
 
 private def install (psql : String) (schema body : String) : IO Unit := do
-  discard <| Hydra.Sql.Postgres.commandTransaction {cmd := psql} s!"
+  discard <| Hydra.Sql.Postgres.transactionOn {cmd := psql} s!"
     CREATE FUNCTION {schema}.alter_decision() RETURNS trigger LANGUAGE plpgsql
       AS $$BEGIN {body} END;$$;
     CREATE TRIGGER alter_decision BEFORE UPDATE OF state ON {schema}.recoverable_requests
       FOR EACH ROW EXECUTE FUNCTION {schema}.alter_decision()" false
 
 private def remove (psql schema : String) : IO Unit := do
-  discard <| Hydra.Sql.Postgres.commandTransaction {cmd := psql} s!"
+  discard <| Hydra.Sql.Postgres.transactionOn {cmd := psql} s!"
     DROP TRIGGER alter_decision ON {schema}.recoverable_requests;
     DROP FUNCTION {schema}.alter_decision()" false
 

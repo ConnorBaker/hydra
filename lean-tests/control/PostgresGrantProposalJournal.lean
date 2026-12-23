@@ -55,7 +55,7 @@ private def races (psql : System.FilePath) : IO Unit := do
 private def recovery (psql : System.FilePath) (seed : Bool) : IO Unit := do
   let pool := "one slot"
   let scope := "controller group"
-  let authority ← ReservedPostgres.openStore psql pool 1
+  let authority ← ReservedPostgres.openWith (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString }) pool 1
   let journal ← openJournal psql scope
   let call : Call := ⟨⟨31, 4⟩, 5, ⟨7, none, "build"⟩⟩
   let run := fun journal authority frame => LiveAdmission.run journal authority pool 1
@@ -74,7 +74,7 @@ private def recovery (psql : System.FilePath) (seed : Bool) : IO Unit := do
     "history missing after writer restart"
   let recover (frame : String) := do
     let reopened ← openJournal psql scope
-    let writer ← ReservedPostgres.openStore psql pool 1
+    let writer ← ReservedPostgres.openWith (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString }) pool 1
     let .stopped ← run reopened writer frame | throw (IO.userError "unexpected recovery exit")
     let .settled stored (.granted 0) ← reopened.lookup call.key call.operation
       | throw (IO.userError "lost authoritative grant after restart")

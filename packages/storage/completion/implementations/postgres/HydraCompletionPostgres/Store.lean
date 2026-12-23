@@ -13,7 +13,7 @@ writer and its storage must provide the commit durability promised to callers.
 
 namespace Hydra.Completion.Postgres
 
-open Hydra.Sql.Postgres (Transaction transactionOn commandTransaction)
+open Hydra.Sql.Postgres (Transaction transactionOn)
 
 private def schema : String := r#"
 SELECT pg_advisory_xact_lock(hashtext('hydra_completion.schema'));
@@ -245,7 +245,7 @@ public def routedTransactionWith (scope : String)
     {statement}" false
 
 private def defaultTransaction (executable : System.FilePath) : Transaction :=
-  commandTransaction { cmd := executable.toString }
+  transactionOn { cmd := executable.toString }
 
 private def transaction (executable : System.FilePath) (command : String)
     (readOnly := false) : IO String :=

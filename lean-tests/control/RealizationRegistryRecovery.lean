@@ -84,5 +84,5 @@ def main (args : List String) : IO Unit := do
   unless phase == "seed" || phase == "recover" do throw (IO.userError "expected seed or recover")
   exercise "SQLite" (← SQLiteRealizationRegistration.openRegistration sqlite file first.toUInt64 last)
     (phase == "seed")
-  exercise "PostgreSQL" (← PostgresRealizationRegistration.openRegistration psql first.toUInt64 last)
+  exercise "PostgreSQL" (← PostgresRealizationRegistration.openWith (Hydra.Sql.Postgres.transactionOn { cmd := psql }) first.toUInt64 last)
     (phase == "seed")

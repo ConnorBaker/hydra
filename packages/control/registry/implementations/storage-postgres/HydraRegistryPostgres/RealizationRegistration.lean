@@ -14,7 +14,7 @@ the bindings independently of assignment and completion. -/
 namespace Hydra.Controller.PostgresRealizationRegistration
 
 open Hydra.Controller.RealizationHandoff (Registry)
-open Hydra.Sql.Postgres (Transaction transactionOn)
+open Hydra.Sql.Postgres (Transaction)
 open Hydra.Evaluator.Journal (Attempt)
 open Hydra.Realization.Registration (Intent Result)
 
@@ -221,10 +221,5 @@ public def openWith (execute : Transaction) (firstRequest lastRequest : UInt64) 
     ensureBatch? := some (ensureBatchUsing execute)
     observe := observe execute
   }
-
-/-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
-public def openRegistration (executable : System.FilePath) (firstRequest lastRequest : UInt64) :
-    IO (Registry Attempt (List String) String ByteArray) :=
-  openWith (transactionOn { cmd := executable.toString }) firstRequest lastRequest
 
 end Hydra.Controller.PostgresRealizationRegistration

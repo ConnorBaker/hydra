@@ -20,7 +20,7 @@ Readers observe committed bindings in one snapshot.
 namespace Hydra.Controller.PostgresJobsetRunRegistry
 
 open JobsetRunRegistry JobsetRunRegistrySql
-open Hydra.Sql.Postgres (Transaction transactionOn)
+open Hydra.Sql.Postgres (Transaction)
 
 private def schema : String := r#"
 SELECT pg_advisory_xact_lock(hashtext('hydra_jobset_run_registry.schema'));
@@ -267,14 +267,5 @@ public def recoverAssigned (execute : Transaction) (assignment : Assignment) :
 public def openWithRange (execute : Transaction) (allocation : Allocation) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
   openAssigned execute ⟨allocation, none⟩
-
-/-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
-public def openRegistry (executable : System.FilePath) : IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
-  openWith (transactionOn { cmd := executable.toString })
-
-/-- Open a partitioned namespace on the writer selected by libpq. -/
-public def openRegistryWithRange (executable : System.FilePath) (allocation : Allocation) :
-    IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
-  openWithRange (transactionOn { cmd := executable.toString }) allocation
 
 end Hydra.Controller.PostgresJobsetRunRegistry

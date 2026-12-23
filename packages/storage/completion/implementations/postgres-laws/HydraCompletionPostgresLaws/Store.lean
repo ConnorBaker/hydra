@@ -20,7 +20,7 @@ public import HydraCompletionSqlLaws.Codec
 
 namespace Hydra.Completion.Postgres
 
-open Hydra.Sql.Postgres (commandTransaction)
+open Hydra.Sql.Postgres (transactionOn)
 
 open Hydra.WP Std.WP
 
@@ -31,8 +31,8 @@ set_option experimental.vcgen true
 the basic read uses the same transaction mode as the resolution. -/
 public theorem basic_queries {exe : System.FilePath} {store : Store} {s t : World}
     (opened : openStore exe s = .ok store t) :
-    (∀ k, store.read k = (commandTransaction { cmd := exe.toString } (readStatement k) false >>= Sql.parseObservation)) ∧
-    ∀ k d, store.resolve k d = (commandTransaction { cmd := exe.toString } (basicResolution k d) false >>= Sql.parseResolveResult) := by
+    (∀ k, store.read k = (transactionOn { cmd := exe.toString } (readStatement k) false >>= Sql.parseObservation)) ∧
+    ∀ k d, store.resolve k d = (transactionOn { cmd := exe.toString } (basicResolution k d) false >>= Sql.parseResolveResult) := by
   apply Triple.of_ok opened; unfold openStore openStoreWith; vcgen <;> (subst_vars; rfl)
 
 end

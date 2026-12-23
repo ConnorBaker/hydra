@@ -347,8 +347,9 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "expected seed|recover PSQL SQLITE DATABASE")
   require (phase == "seed" || phase == "recover") "unknown phase"
   if phase == "seed" then checkUsed psql
-  checkOwner "postgres" (PostgresJobsetRunRegistry.openRegistry psql)
-    (PostgresJobsetRunRegistry.openRegistryWithRange psql) (phase == "seed") (rollback psql)
+  let tx := Hydra.Sql.Postgres.transactionOn { cmd := psql }
+  checkOwner "postgres" (PostgresJobsetRunRegistry.openWith tx)
+    (PostgresJobsetRunRegistry.openWithRange tx) (phase == "seed") (rollback psql)
   checkOwner "sqlite" (SQLiteJobsetRunRegistry.openRegistry sqlite database)
     (SQLiteJobsetRunRegistry.openWithRange sqlite database) (phase == "seed")
   alternatives (phase == "seed") psql sqlite database
