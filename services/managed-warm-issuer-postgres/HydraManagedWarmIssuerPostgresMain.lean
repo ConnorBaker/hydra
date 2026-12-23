@@ -336,7 +336,7 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
       | throw (IO.userError "missing successful grouped realization receipt")
     let row := result.grant.row
     pure (row.call.key.request, row.call.key.generation, row.assignment,
-      result.evidence.result.artifact, result.evidence.closureSha256?)
+      result.evidence.result.artifact, result.evidence.closureSha256)
   else do
     let #[offer] := c.rule.placements | throw (IO.userError "expected one managed offer")
     let reader ← (openReaderM offer.claimant).run historyEnv
@@ -358,21 +358,21 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
         reader.results item call 0
       | throw (IO.userError "missing successful managed terminal receipt")
     pure (call.key.request, call.key.generation, (0 : Authorized.Assignment),
-      receipt.result.artifact, receipt.closureSha256?)
+      receipt.result.artifact, receipt.closureSha256)
   let key := s!"published-{c.wireHistory}-{req}-{gen}-{assignment}"
   let localClient : Store.Nix.Client := ⟨nixStore, "local"⟩
   let verifyOpts ← Store.DurablePublication.verifyTrustOptions p.trustedPublicKey
   let (registry, _) ← Store.Retention.openLocal nix localClient p.directory p.receiver "/nix/store"
   let recoverFromCache : IO (String × _) := do
     let received ← Store.DurablePublication.recover nix ⟨nixStore, cacheSel⟩ localClient
-      ⟨p.receiver, key, "/nix/store"⟩ artifact expectedSha256 p.trustedPublicKey
+      ⟨p.receiver, key, "/nix/store"⟩ artifact (some expectedSha256) p.trustedPublicKey
     return ("confirmed", ← registry.ensureWithVerifyOptions key received verifyOpts)
   let (status, retained) ← match ← registry.lookupReference key with
     | some ref =>
       match ← registry.observeReferenceWithVerifyOptions ref "published-recover" verifyOpts with
       | .retained current =>
         unless current.observation.roots == #[artifact] &&
-            expectedSha256.all (· == Store.PublicationEvidence.closureSha256 current.observation.table) do
+            expectedSha256 == Store.PublicationEvidence.closureSha256 current.observation.table do
           throw (IO.userError "retained local closure does not match the recorded PostgreSQL receipt")
         pure ("skipped", current)
       | .pending => recoverFromCache

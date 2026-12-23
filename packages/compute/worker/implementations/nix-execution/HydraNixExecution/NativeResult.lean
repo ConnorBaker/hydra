@@ -95,7 +95,7 @@ private structure Encoded where
   version : Nat
   binding : Binding
   result : Result
-  closureSha256? : Option String
+  closureSha256 : String
   deriving FromJson, ToJson
 
 /-- A receipt checked against its original immutable grant. -/
@@ -105,15 +105,11 @@ public structure Receipt (handle : Dispatch) (mode : DescriptorMode := .exact) w
   result : Result
   /-- The result interprets the exact recorded launch. -/
   accepted : accepts handle result mode = true
-  /-- Present on version 2 exact receipts. Version 1 binds only the root. -/
-  closureSha256? : Option String
+  /-- The SHA-256 digest of the committed closure (version 2). -/
+  closureSha256 : String
 
-private def version (digest : Option String) : Nat := if digest.isSome then 2 else 1
-
-private def validDigest (_mode : DescriptorMode) (digest : Option String) : Bool :=
-  match digest with
-  | none => true
-  | some hash => hash.length == 64 && hash.toList.all ("0123456789abcdef".contains ·)
+private def validDigest (hash : String) : Bool :=
+  hash.length == 64 && hash.toList.all ("0123456789abcdef".contains ·)
 
 /-- Read an accepted terminal receipt for one exact historical grant.
 This check consults no files or live store metadata. -/
@@ -121,19 +117,18 @@ public def read (handle : Dispatch) (bytes : ByteArray) (mode : DescriptorMode :
     Option (Receipt handle mode) := do
   let text ← String.fromUTF8? bytes
   let encoded : Encoded ← ((Json.parse text).bind fromJson?).toOption
-  unless validDigest mode encoded.closureSha256? &&
-      encoded.version == version encoded.closureSha256? && encoded.binding == Binding.ofHandle handle &&
+  unless validDigest encoded.closureSha256 &&
+      encoded.version == 2 && encoded.binding == Binding.ofHandle handle &&
       (toJson encoded).compress == text do none
   if accepted : accepts handle encoded.result mode = true then
-    return ⟨encoded.result, accepted, encoded.closureSha256?⟩
+    return ⟨encoded.result, accepted, encoded.closureSha256⟩
   else
     none
 
 /-- The canonical success reference retained atomically with the decision. -/
 public def Receipt.encode {handle : Dispatch} {mode : DescriptorMode}
     (receipt : Receipt handle mode) : ByteArray :=
-  let digest := receipt.closureSha256?
-  (toJson (⟨version digest, Binding.ofHandle handle, receipt.result, digest⟩ : Encoded)).compress.toUTF8
+  (toJson (⟨2, Binding.ofHandle handle, receipt.result, receipt.closureSha256⟩ : Encoded)).compress.toUTF8
 
 /-- Extract the one named output from a checked worker bundle. -/
 public def evidenceOf (bundle : Store.Realization.Bundle) : Option Evidence :=
@@ -157,7 +152,7 @@ public def captureWithClosureIn (mode : DescriptorMode) (nix : System.FilePath) 
   let result := ⟨echo.derivationPath, echo.outputName, bundle.client.store, bundle.storeDir.toString,
     root.path, root.narHash, root.narSize⟩
   if accepted : accepts handle result mode = true then
-    let digest := some (Store.PublicationEvidence.closureSha256 captured.table)
+    let digest := Store.PublicationEvidence.closureSha256 captured.table
     return some (⟨result, accepted, digest⟩, captured)
   else
     return none

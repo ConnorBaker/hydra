@@ -141,8 +141,8 @@ private def observation : IO String := do
 private structure Checked (destination : Destination) (result : Completed) where
   retained : Retention.Retained
   exactRoot : retained.observation.roots = #[result.receipt.result.artifact]
-  exactClosure : result.receipt.closureSha256?.all
-    (· == PublicationEvidence.closureSha256 retained.observation.table) = true
+  exactClosure : (result.receipt.closureSha256 ==
+    PublicationEvidence.closureSha256 retained.observation.table) = true
 
 /-- A live retained observation for this destination and completed result.
 Another dispatch may have produced the same artifact without retaining it. -/
@@ -165,7 +165,7 @@ private def Destination.observeReference (destination : Destination) (result : C
     throw (IO.userError "publication reference belongs to a different native dispatch")
   let .retained retained ← destination.data.registry.observe handle (← observation) | return none
   if checked : retained.observation.roots = #[result.receipt.result.artifact] ∧
-      result.receipt.closureSha256?.all (· == PublicationEvidence.closureSha256 retained.observation.table) = true then
+      (result.receipt.closureSha256 == PublicationEvidence.closureSha256 retained.observation.table) = true then
     return some ((box (Checked destination result)).wrap ⟨retained, checked.1, checked.2⟩)
   throw (IO.userError "retained closure differs from the native result")
 
@@ -177,7 +177,7 @@ private def Destination.transfer (destination : Destination) (result : Completed
   let receiving : PublicationEvidence.Scope := ⟨destination.name, tag, registry.storeDir⟩
   let copied ← VerifiedTransfer.copyArtifact registry.nix
     ⟨registry.client.executable, destination.data.config.sourceStore⟩ origin registry.client receiving
-    historical.artifact result.receipt.closureSha256?
+    historical.artifact (some result.receipt.closureSha256)
   return copied.destination
 
 private def Destination.proposal (destination : Destination) (result : Completed) :
@@ -188,7 +188,7 @@ private def Destination.proposal (destination : Destination) (result : Completed
     prepared := fun _ _ => (do
       let reference ← OptionT.mk (destination.data.registry.lookupReference key)
       unless ← destination.data.registry.matchesReferenceWithClosure key reference
-          #[result.receipt.result.artifact] result.receipt.closureSha256? do
+          #[result.receipt.result.artifact] (some result.receipt.closureSha256) do
         OptionT.lift (throw (IO.userError "prepared closure differs from the native result"))
       let _ ← destination.data.registry.resumeReference reference (← observation) (some #[result.receipt.result.artifact])
       return reference : OptionT IO ByteArray).run
@@ -208,7 +208,7 @@ public def publish (journal : Journal) (destination : Destination) (result : Com
   let key := destination.operationKey result
   if let some committed ← journal.read result then
     unless ← destination.data.registry.matchesReferenceWithClosure key committed
-        #[result.receipt.result.artifact] result.receipt.closureSha256? do
+        #[result.receipt.result.artifact] (some result.receipt.closureSha256) do
       throw (IO.userError "native publication differs from the historical retention binding")
     return true
   let some (.succeeded reference) ← destination.proposal result
