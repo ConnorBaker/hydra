@@ -77,7 +77,7 @@ def main (args : List String) : IO Unit := do
   let base := Json.mkObj [("source", toJson (service "source")), ("ledger", toJson (service "ledger")),
     ("managed", toJson (service "managed")), ("host", "127.0.0.1"), ("port", toJson old.port.toNat),
     ("evaluationPlacement", toJson placement), ("rule", toJson rule), ("groupedManaged", true),
-    ("evaluationResourceLimits", toJson (#[⟨"cpu", 5⟩] : Array ResourceReservation.Limit)),
+    ("evaluationResourceLimits", toJson (#[⟨"cpu", 6⟩] : Array ResourceReservation.Limit)),
     ("project", "demo"), ("jobset", "ci")]
   let file := directory / "setup.json"
   IO.FS.writeFile file base.compress
@@ -205,16 +205,12 @@ def main (args : List String) : IO Unit := do
       | throw (IO.userError "second registration failed")
     withProducer evaluator old do
       let mut observed := false
-      -- A prior bounded page may have captured only the two old holds.
-      -- Before B's first Start its journal lookup reports absence.
-      let mut gap := false
+      -- Even with the two prior holds occupying the old held_cursor window,
+      -- pre-Start lookup returns pending (exit 0) instead of failing.
       for _ in [:10] do
         let result ← invoke #["--visit-roster", roster]
-        if result.exitCode != 0 then
-          check (!gap && result.stderr.contains "visit failed (advanced): failed managed report lookup")
-            result.stderr
-          gap := true
-        else if result.stdout == s!"invocation {other.attempt.invocation} advanced\ntransferred\n" then
+        check (result.exitCode == 0) result.stderr
+        if result.stdout == s!"invocation {other.attempt.invocation} advanced\ntransferred\n" then
           observed := true
           break
       check (observed && (← children) == "2" && (← held) == "2" && (← attempts) == "1" &&
@@ -302,9 +298,24 @@ def main (args : List String) : IO Unit := do
     let (itemReady, _) ← checkTransfer "ready" 1 next.authority.val (some 9)
     let (itemAuto, keyAuto) ← checkTransfer "auto" 1 next.authority.val
     discard <| checkTransfer "ordinary" 0 old.authority.val
-    -- 5. Negative counterexamples fail closed.
-    let .accepted _ false ← registered.register ("demo", "ci") "pending0" false
+    -- 5. H8 pre-Start regression under autoSelect=true while both `auto` holds remain in place:
+    --    a newly submitted trigger must defer cleanly (exit 0, no P0001) before its first Start.
+    --    Run before registering `pending0` so `autoFollow` claims the 6th CPU slot directly.
+    let .accepted autoFollow false ← registered.register ("demo", "ci") "auto-follow" false
       | throw (IO.userError "fourth registration failed")
+    withProducer evaluator old do
+      let mut observed := false
+      for _ in [:10] do
+        let res ← invoke #["--visit-roster", autoRoster]
+        check (res.exitCode == 0) s!"autoSelect pre-Start visit failed: {res.stderr}"
+        if res.stdout.startsWith s!"invocation {autoFollow.attempt.invocation} advanced\n" && (← children) == "4" then
+          observed := true
+          break
+      check (observed && (← children) == "4")
+        "autoSelect pre-Start trigger did not advance cleanly while prior transfer holds remained"
+    -- 6. Negative counterexamples fail closed.
+    let .accepted _ false ← registered.register ("demo", "ci") "pending0" false
+      | throw (IO.userError "fifth registration failed")
     check ((← Successor.Observation.inspectAnyGroup link render scope "pending0".toUTF8
         c.evaluationPlacement old.authority).isNone)
       "expected none for unreserved grouped trigger"
@@ -353,7 +364,7 @@ def main (args : List String) : IO Unit := do
     refuse #["--retire-grouped-predecessor", path, "auto",
       "--host-termination", "aws", "i-0123456789abcdef0", "proof-conflict"]
     -- Frozen ticket, child count, and delivery remain intact!
-    check ((← children) == "3" && (← tickets) == "2" && (← delivery) == savedDeliveries)
+    check ((← children) == "4" && (← tickets) == "2" && (← delivery) == savedDeliveries)
       "H8 settlement/retirement altered ticket, child count, or delivery"
     -- 4. Returning sealed predecessor on "ready" retires cleanly via --predecessor-quiescent.
     let readyHeld := sql "ledger" s!"SELECT count(*) FROM hydra_resource_reserved.slot_grants

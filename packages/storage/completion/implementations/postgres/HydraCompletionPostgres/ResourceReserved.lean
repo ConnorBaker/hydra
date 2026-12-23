@@ -475,8 +475,11 @@ private def parseGrant (window : HeldPage.Window) (key : Key) (json : Json) :
 public def parse (w : HeldPage.Window) (call : Call) (answer : String) : IO View := do
   if answer.isEmpty then throw (IO.userError "missing named decision history or pool binding")
   let invalid := IO.userError "inconsistent named grant decision"
-  let #[status, current, comparison, original] ← IO.ofExcept (Json.parse answer >>= Json.getArr?)
-    | throw invalid
+  let json ← IO.ofExcept <|
+    (Json.parse answer).mapError fun err =>
+      s!"inconsistent named grant decision (bytes={answer.utf8ByteSize}): {err}"
+  let .ok #[status, current, comparison, original] := json.getArr?
+    | throw (IO.userError s!"inconsistent named grant decision (bytes={answer.utf8ByteSize}): expected 4-element JSON array")
   let entry ← Sql.parseAuthorityEntry (← IO.ofExcept (fromJson? status))
   let winner ← IO.ofExcept (parseGrant w call.key current)
   let receipt ← Sql.parseGrantReceiptLookup (← IO.ofExcept (fromJson? comparison))

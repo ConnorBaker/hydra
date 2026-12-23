@@ -191,15 +191,6 @@ public def openWith (execute : Transaction) (pool : String) (slots : UInt64) :
     IO ReservedStore :=
   openAt .reserved execute pool slots
 
-/-- Configure one named pool with an immutable slot quota and reopen it with
-the same name and quota. The pool's schema owns its generation identities,
-dispatch, and completion history independently of the ordinary ledger. Only
-the trusted calling protocol can attest that an exact attempt has settled.
-The PostgreSQL writer provides the promised durability. -/
-public def openStore (executable : System.FilePath) (pool : String) (slots : UInt64) :
-    IO ReservedStore :=
-  openAt .reserved (Postgres.defaultTransaction executable) pool slots
-
 /-- Use the separate evaluator authority. Provisioning can compare the
 gateway policy in the same transaction as the pool. -/
 public def openEvaluationWith (execute : Transaction) (pool : String) (slots : UInt64)

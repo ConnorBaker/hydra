@@ -37,7 +37,8 @@ private def payload (h : Agent.Control.DispatchHandle) : IO ByteArray := do
   let binding := Json.mkObj [("request", toJson h.key.request), ("generation", toJson h.key.generation),
     ("claimant", toJson d.claimant), ("operation", toJson d.operation),
     ("assignment", toJson d.assignment), ("descriptor", toJson d.descriptor)]
-  let bytes := (Json.mkObj [("binding", binding), ("version", toJson 1), ("result", toJson result)]).compress.toUTF8
+  let bytes := (Json.mkObj [("binding", binding), ("version", toJson 2), ("result", toJson result),
+    ("closureSha256", toJson (String.ofList (List.replicate 64 '0')))]).compress.toUTF8
   check (Agent.NativeResult.read h bytes .named).isSome "invalid synthetic native result"
   return bytes
 

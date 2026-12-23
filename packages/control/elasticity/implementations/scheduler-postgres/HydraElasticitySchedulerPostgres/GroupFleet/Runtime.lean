@@ -364,7 +364,7 @@ def runGroupFleet (psql nixStore : System.FilePath)
           link (NamedPlacement.encodeOffer dHist.config.limits) scope q.evaluationPlacement
           item key (some NamedPlacement.encodeOffer)
     } : DurableQueue.PostgresAdmission.ManagedWarm.Lane)
-    laneMeta := laneMeta.push (polBytes, e.source)
+    laneMeta := laneMeta.push (polBytes, e.ledger)
   let (attach, admissible, deferCold) := groupColdHooks tx fleet routes firstClaimant cold
   let g : DurableQueue.PostgresAdmission.ManagedWarm.Group := {
     writer := tx, config := dHist.config, history := fq.wireHistory, scope := fq.scope
@@ -412,7 +412,7 @@ def runGroupReplan (env : GroupEnv) (guarded : Bool) (triggerId : String)
   let q := c.managedWarmQueue
   let (item, key, admissible) ← replanSetup link fleet tx c triggerId
   let (effRule, _, _) ← NamedEvaluationMaterialization.Postgres.GroupExpansion.resolveRuleForItem
-    (link.evaluator.source · true) (tx · true)
+    (link.evaluator.readTx · true) (tx · true)
     (Hydra.Sql.encodeBlob (NamedEvaluationMaterialization.Postgres.ScheduledObservation.groupPolicyBytes link))
     q.rule link.destination.config.limits item
   act tx link.destination.config effRule q.wireHistory q.scope item key admissible fleet

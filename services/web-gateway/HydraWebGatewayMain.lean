@@ -324,7 +324,7 @@ private def groupedQueue (link : ManagedWarm.GroupLink) (lookup : Lookup)
     settledEvaluation := settledEval false }, none)
   let (drv, outputs) ← IO.ofExcept (citation run g item)
   let (effRule, _, _) ← GroupExpansion.resolveRuleForItem
-    (link.evaluator.source · true) (d.writer · true)
+    (link.evaluator.readTx · true) (d.writer · true)
     (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule d.config.limits item
   let ⟨o, result⟩ ← ManagedObservation.readPlacementResult readNamedResult
     (d.writer · true) d.config link.route.history link.route.scope effRule item key

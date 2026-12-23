@@ -41,7 +41,7 @@ private def decode (expected : Agent.Control.DispatchHandle) (payload : ByteArra
     if payload == bytes then some ⟨expected, exact⟩ else none
   else none
 
--- This canonical version-one fixture describes a synthetic observation.
+-- This canonical version-two fixture describes a synthetic observation.
 -- No live store or artifact is required for the issuer's historical check.
 private def nativePayload (h : Agent.Control.DispatchHandle) : ByteArray :=
   let d := h.dispatch
@@ -51,8 +51,9 @@ private def nativePayload (h : Agent.Control.DispatchHandle) : ByteArray :=
     ("generation", Lean.toJson h.key.generation), ("claimant", Lean.toJson d.claimant),
     ("operation", Lean.toJson d.operation), ("assignment", Lean.toJson d.assignment),
     ("descriptor", Lean.toJson d.descriptor)]
-  (Lean.Json.mkObj [("binding", binding), ("version", Lean.toJson 1),
-    ("result", Lean.toJson result)]).compress.toUTF8
+  (Lean.Json.mkObj [("binding", binding), ("version", Lean.toJson 2),
+    ("result", Lean.toJson result),
+    ("closureSha256", Lean.toJson (String.ofList (List.replicate 64 '0')))]).compress.toUTF8
 
 private def claim (tx : Sql.Postgres.Transaction) (c : Identity.Config) (fleet : WarmPool.Postgres.Config)
     (item : SelectedIntent) (h : Agent.Control.DispatchHandle) : IO (IO Unit) := do

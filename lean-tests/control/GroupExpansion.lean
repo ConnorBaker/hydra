@@ -1,6 +1,7 @@
 import HydraQueuePostgres.NamedEvaluationMaterialization.GroupExpansion
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgres.NamedEvaluationMaterialization.Successor.Poll
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraQueueNix.NamedPlacement.Offer
@@ -115,7 +116,44 @@ def main (args : List String) : IO Unit := do
       ("groupedManaged", true), ("managedWarmQueue", toJson q)]
     return (receipt, oldRule, newRule, eHist)
   let (recA, oldRuleA, newRuleA, eHistA) ← setupLane "exp_eval_a" "a" (← Hydra.Evaluator.JournalAuthority.fresh).val ["ci", "a"]
-  let (recB, _, newRuleB, eHistB) ← setupLane "exp_eval_b" "b" (← Hydra.Evaluator.JournalAuthority.fresh).val ["ci", "b"]
+  let (recB, oldRuleB, newRuleB, eHistB) ← setupLane "exp_eval_b" "b" (← Hydra.Evaluator.JournalAuthority.fresh).val ["ci", "b"]
+  -- Install scheduled-trigger-group-v2 cursors (idle rev=0 on lane A, advanced rev=1 on lane B)
+  -- BEFORE group expansion to verify recursive policy rewriting preserves installed cursors.
+  let eCfgA0 ← eHistA.open psql #[(toJson ("demo", "a")).compress] .ordinary
+  let eCfgB0 ← eHistB.open psql #[(toJson ("demo", "b")).compress] .ordinary
+  let eTxA := tx "exp_eval_a"
+  let eTxB := tx "exp_eval_b"
+  let oldLinkA0 : ManagedWarm.GroupLink :=
+    ⟨⟨fun s _ => eCfgA0.source s, eTxA, eCfgA0.config⟩,
+      ⟨mTx, mTx, dCfg⟩, ⟨wireHistory, scope⟩, oldRuleA⟩
+  let oldLinkB0 : ManagedWarm.GroupLink :=
+    ⟨⟨fun s _ => eCfgB0.source s, eTxB, eCfgB0.config⟩,
+      ⟨mTx, mTx, dCfg⟩, ⟨wireHistory, scope⟩, oldRuleB⟩
+  let targetA ← Hydra.Evaluator.JournalAuthority.fresh
+  let targetB ← Hydra.Evaluator.JournalAuthority.fresh
+  let pollA0 : Successor.GroupPoll.Config :=
+    ⟨⟨oldLinkA0, (toJson ("demo", "a")).compress, evalPlacement, false⟩, targetA, false, false⟩
+  let pollB0 : Successor.GroupPoll.Config :=
+    ⟨⟨oldLinkB0, (toJson ("demo", "b")).compress, evalPlacement, false⟩, targetB, false, false⟩
+  -- Create only the successor table stubs needed by GroupPoll.verify on both separate lane DBs.
+  for eTx in [eTxA, eTxB] do
+    PostgresSql.checkReply eTx s!"
+      CREATE TABLE IF NOT EXISTS hydra_resource_reserved.report_successors (
+        request_id numeric, generation numeric, evidence bytea);
+      CREATE TABLE IF NOT EXISTS hydra_resource_reserved.successor_selection (
+        request_id numeric, generation numeric, ticket bytea);
+      CREATE TABLE IF NOT EXISTS hydra_resource_reserved.successor_delivery (
+        request_id numeric, generation numeric, child bytea);
+      SELECT 'ok'" "ok" "failed to stub lane successor tables"
+  Successor.GroupPoll.install pollA0
+  Successor.GroupPoll.install pollB0
+  let scopeBHex ← eTxB "SELECT encode(scope, 'hex') FROM hydra_resource_reserved.trigger_cursor LIMIT 1" true
+  let scopeBText ← IO.ofExcept (PostgresSql.decodeHexUtf8 "decode lane B trigger_cursor scope" scopeBHex)
+  let markerB := (toJson (scopeBText, ((1 : UInt64), (1 : UInt64)))).compress
+  PostgresSql.checkReply eTxB s!"
+    UPDATE hydra_resource_reserved.trigger_cursor
+      SET revision = 1, marker = {PostgresSql.sqlUtf8Bytes markerB};
+    SELECT 'ok'" "ok" "failed to advance lane B trigger_cursor"
   -- Register and enroll a pre-expansion realization on lane A.
   let oldPolA := mkPolicyBytes eHistA dHist "demo" "a" wireHistory scope oldRuleA
   let evalOp ← IO.getRandomBytes 32
@@ -139,9 +177,13 @@ def main (args : List String) : IO Unit := do
     lanes := #[⟨recA, newRuleA⟩, ⟨recB, newRuleB⟩] }
   let validate := fun lim r => NamedPlacement.validate lim r.storeDir r.originStore r.output r.placements
   let updated1 ← GroupExpansion.expandGroup psql expandCfg validate
-  -- Idempotent retry must succeed and produce identical updated receipts.
+  let epoch1 ← mTx "SELECT epoch FROM hydra_resource_reserved.warm_fleet LIMIT 1" true
+  check (epoch1 == "1") s!"expected epoch 1 after first expansion, got {epoch1}"
+  -- Idempotent retry must succeed, produce identical updated receipts, and NOT advance epoch.
   let updated2 ← GroupExpansion.expandGroup psql expandCfg validate
   check (updated1.compress == updated2.compress) "group expansion retry was not idempotent"
+  let epoch1Retry ← mTx "SELECT epoch FROM hydra_resource_reserved.warm_fleet LIMIT 1" true
+  check (epoch1Retry == "1") s!"expected epoch 1 after idempotent retry, got {epoch1Retry}"
   -- Old 4-slot link MUST now fail verification (fenced!).
   let eCfgA ← eHistA.open psql #[(toJson ("demo", "a")).compress] .ordinary
   let oldLinkA : ManagedWarm.GroupLink :=
@@ -159,14 +201,42 @@ def main (args : List String) : IO Unit := do
     ⟨⟨fun s _ => eCfgB.source s, fun s _ => eCfgB.ledger s, eCfgB.config⟩,
       ⟨mTx, mTx, dCfgNew⟩, ⟨wireHistory, scope⟩, newRuleB⟩
   ScheduledObservation.verifyGroup newLinkB
+  -- Installed scheduled-trigger-group-v2 cursors (idle rev=0 and active rev=1) MUST reopen
+  -- cleanly against the expanded 8-slot policy!
+  let pollA1 : Successor.GroupPoll.Config :=
+    ⟨⟨newLinkA, (toJson ("demo", "a")).compress, evalPlacement, false⟩, targetA, false, false⟩
+  let pollB1 : Successor.GroupPoll.Config :=
+    ⟨⟨newLinkB, (toJson ("demo", "b")).compress, evalPlacement, false⟩, targetB, false, false⟩
+  Successor.GroupPoll.reopen pollA1
+  Successor.GroupPoll.reopen pollB1
+  -- Guard against any accidental report_policy_history read on the trigger registry (source) DB.
+  let guardedSource := fun (sql : String) => do
+    if sql.contains "report_policy_history" then
+      throw (IO.userError "unexpected report_policy_history query on trigger source DB")
+    eCfgA.source sql
   -- Historical pre-expansion child resolves through report_policy_history + group_migrations
   -- and observes cleanly against the expanded 8-slot fleet roster!
   let curPolA := Sql.encodeBlob (ScheduledObservation.groupPolicyBytes newLinkA)
   let (effRule, effLimits, effPol) ← GroupExpansion.resolveRuleForItem
-    eCfgA.source (mTx · true) curPolA newRuleA newLimits preItem
+    eCfgA.ledger (mTx · true) curPolA newRuleA newLimits preItem
   check (effPol == Sql.encodeBlob oldPolA && effLimits == oldLimits &&
       effRule.placements.map (·.claimant) == oldClaimants)
     "resolved historical policy did not match pre-expansion enrollment"
+  -- Verify resolveLane never queries report_policy_history on source DB.
+  let guardedLinkA : ManagedWarm.GroupLink :=
+    ⟨⟨fun s _ => guardedSource s, fun s _ => eCfgA.ledger s, eCfgA.config⟩,
+      ⟨mTx, mTx, dCfgNew⟩, ⟨wireHistory, scope⟩, newRuleA⟩
+  let testGroup : PostgresAdmission.ManagedWarm.Group := {
+    writer := mTx, config := dCfgNew, history := wireHistory, scope
+    claimants := newClaimants, owners := #[]
+    lanes := #[{
+      rule := newRuleA, policyBytes := some (ScheduledObservation.groupPolicyBytes guardedLinkA)
+      verifyPolicy := ScheduledObservation.verifyGroup guardedLinkA
+      authenticate := fun _ _ => pure () }]
+    attach := fun _ => throw (IO.userError "unused attach in resolveLane test") }
+  let (_, laneEffRule) ← testGroup.resolveLane (some #[(ScheduledObservation.groupPolicyBytes guardedLinkA, eCfgA.ledger)]) preItem
+  check (laneEffRule.placements.map (·.claimant) == oldClaimants)
+    "resolveLane did not match pre-expansion rule via ledger DB"
   let some histPol ← GroupExpansion.lookupHistorical? (mTx · true) (Sql.encodeBlob oldPolA)
     | throw (IO.userError "lookupHistorical? missed recorded pre-expansion policy")
   check (histPol.oldPolicy == Sql.encodeBlob oldPolA && histPol.newPolicy == curPolA)
@@ -179,4 +249,26 @@ def main (args : List String) : IO Unit := do
   check (workerCount == "8") s!"expected 8 warm_workers after expansion, got {workerCount}"
   let migCompleted ← mTx "SELECT completed FROM hydra_resource_reserved.group_migrations LIMIT 1" true
   check (migCompleted == "t") "group_migrations row not marked completed"
-  IO.println "H9 shared 2-lane group expanded 4->8 slots idempotently, fenced old 4-slot config, and resolved pre-expansion child under expanded roster"
+  -- Second expansion with UNCHANGED binding (oldLimits == newLimits == #[cpu: 8], 8 -> 9 slots):
+  -- replay MUST NOT increment epoch a second time (H9 roster-retry bug).
+  let some lanesArr := (updated1.getObjValAs? (Array Json) "lanes").toOption
+    | throw (IO.userError "missing lanes in updated1 receipt")
+  let #[recA1, recB1] := lanesArr | throw (IO.userError "expected 2 updated lane receipts")
+  let thirdClaimants : Array UInt64 := #[19, 20, 21, 22, 23, 24, 25, 26, 27]
+  let thirdRuleA := mkRule newRuleA.authority ["ci", "a"] thirdClaimants
+  let thirdRuleB := mkRule newRuleB.authority ["ci", "b"] thirdClaimants
+  let expandSameBind : GroupExpansion.Config := {
+    realizationResourceLimits := newLimits
+    lanes := #[⟨recA1, thirdRuleA⟩, ⟨recB1, thirdRuleB⟩] }
+  let updatedSame1 ← GroupExpansion.expandGroup psql expandSameBind validate
+  let epoch2 ← mTx "SELECT epoch FROM hydra_resource_reserved.warm_fleet LIMIT 1" true
+  check (epoch2 == "2") s!"expected epoch 2 after same-binding expansion, got {epoch2}"
+  let updatedSame2 ← GroupExpansion.expandGroup psql expandSameBind validate
+  check (updatedSame1.compress == updatedSame2.compress) "same-binding expansion retry receipts differed"
+  let epoch2Retry ← mTx "SELECT epoch FROM hydra_resource_reserved.warm_fleet LIMIT 1" true
+  check (epoch2Retry == "2") s!"expected epoch 2 after same-binding retry, got {epoch2Retry}"
+  let thirdLinkA : ManagedWarm.GroupLink := { newLinkA with rule := thirdRuleA }
+  let thirdLinkB : ManagedWarm.GroupLink := { newLinkB with rule := thirdRuleB }
+  Successor.GroupPoll.reopen { pollA1 with group := { pollA1.group with link := thirdLinkA } }
+  Successor.GroupPoll.reopen { pollB1 with group := { pollB1.group with link := thirdLinkB } }
+  IO.println "H9 shared 2-lane group expanded 4->8 and same-binding 8->9 idempotently, reopened v2 trigger cursors, fenced old config, and resolved pre-expansion child via ledger DB"

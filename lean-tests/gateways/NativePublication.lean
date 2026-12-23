@@ -477,7 +477,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
   if mode == "pg-seed" then
     require (← Postgres.Gate.provision admin pgScope primary "") "could not provision the writer"
     -- A status-only success under the identical key has no receipt.
-    let plain ← ReservedPostgres.openStore psql "native" 1
+    let plain ← ReservedPostgres.openWith (Hydra.Sql.Postgres.transactionOn client) "native" 1
     plain.reserve key
     let .grant (.recorded (.granted assignment)) ← plain.grant key call.operation call.request
       | throw (IO.userError "missing scalar grant")

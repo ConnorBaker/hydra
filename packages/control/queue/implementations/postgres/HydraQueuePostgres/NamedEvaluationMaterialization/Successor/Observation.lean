@@ -182,7 +182,7 @@ private def inspectGroupFetched (link : GroupLink) (render : Render)
       let currentRender := mk dest.config.limits
       match ← (observeDelivered (reader link) link currentRender trigger g winner.row.call bytes (some target)
         fun item key => do
-          let effRule ← GroupExpansion.resolveRuleForItem (e.source · true) (dest.writer · true)
+          let effRule ← GroupExpansion.resolveRuleForItem (e.readTx · true) (dest.writer · true)
             (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule dest.config.limits item
           let _ ← ManagedObservation.observe (dest.writer · true) dest.config link.route.history
             link.route.scope effRule.1 item key (some fleetClaimants)
@@ -207,11 +207,11 @@ private def inspectGroupFetched (link : GroupLink) (render : Render)
           SELECT COALESCE((SELECT json_agg(entry ORDER BY depth)::text FROM walk), '[]')"
         let chainReply ← OptionT.lift <| dest.writer chainSql true
         let entries : Array GroupExpansion.HistoricalPolicy ← OptionT.lift <|
-          IO.ofExcept (Lean.Json.parse chainReply >>= Lean.fromJson?)
+          IO.ofExcept (PostgresSql.parseJsonAs chainReply)
         let mut found? : Option (Producer × Option (SelectedIntent × Key)) := none
         for hist in entries do
           unless (Hydra.Sql.decodeBlob hist.oldPolicy).isSome do continue
-          let histOk ← OptionT.lift <| e.source s!"SELECT COALESCE((SELECT 'ok' FROM {table}.report_policy_history
+          let histOk ← OptionT.lift <| e.readTx s!"SELECT COALESCE((SELECT 'ok' FROM {table}.report_policy_history
             WHERE policy = decode('{hist.oldPolicy}', 'hex')), 'no')" true
           unless histOk == "ok" do continue
           let histLink : GroupLink := {link with

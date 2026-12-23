@@ -64,7 +64,7 @@ public def issueGroup (link : ManagedWarm.GroupLink) (render : Render)
     | none => pure (link.rule, none)
     | some _ =>
       let (eff, _, _) ← GroupExpansion.resolveRuleForItem
-        (link.evaluator.source · true) (link.destination.writer · true)
+        (link.evaluator.readTx · true) (link.destination.writer · true)
         (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule d.limits item
       pure (eff, some (link.rule.placements.map (·.claimant)))
   let some r ← readRetiredPlacement link.destination.writer d

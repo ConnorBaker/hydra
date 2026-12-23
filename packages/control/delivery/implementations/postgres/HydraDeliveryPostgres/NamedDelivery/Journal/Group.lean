@@ -45,7 +45,7 @@ public def scheduledGroup (link : ManagedWarm.GroupLink) (render : Render)
     | none => pure (link.rule, none)
     | some _ =>
       let (eff, _, _) ← GroupExpansion.resolveRuleForItem
-        (link.evaluator.source · true) (d.writer · true)
+        (link.evaluator.readTx · true) (d.writer · true)
         (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link)) link.rule d.config.limits item
       pure (eff, some (link.rule.placements.map (·.claimant)))
   let ⟨_, some result⟩ ← readPlacementResult (fun h b => NativeResult.read h b .named)

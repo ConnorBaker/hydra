@@ -355,7 +355,7 @@ public def ScheduledObservation.inspectGroup (l : GroupLink) (render : Render)
       unless decide (expected = item) do throw (IO.userError "changed grouped report")
       pure (link.rule, none)
     | some mk =>
-      let eff ← GroupExpansion.verifyItemClassification (e.source · true) (d.writer · true)
+      let eff ← GroupExpansion.verifyItemClassification (e.readTx · true) (d.writer · true)
         (ScheduledObservation.groupPolicyBytes link) link.rule d.config.limits mk g page item
       pure (eff, some (link.rule.placements.map (·.claimant)))
   discard <| NamedRealizationConsumer.Postgres.ManagedObservation.observe (d.writer · true) d.config
@@ -394,7 +394,7 @@ public def ScheduledObservation.observeGroupLive (l : GroupLink) (render : Rende
       unless decide (expected = item) do throw (IO.userError "changed grouped report")
       return link.rule
     | some mk =>
-      GroupExpansion.verifyItemClassification (e.source · true) (d.writer · true)
+      GroupExpansion.verifyItemClassification (e.readTx · true) (d.writer · true)
         (ScheduledObservation.groupPolicyBytes link) link.rule d.config.limits mk g page item
   let checkFinished (item : SelectedIntent) (key : Key) (snap : Snapshot) :
       IO (Option (Grant × Option (SelectedIntent × Key))) := do

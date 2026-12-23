@@ -426,15 +426,15 @@ private def openPrefix (l : Transfer grouped) (scope : String) (token : ByteArra
     Sql.encodeBlob token, call.key.request, call.key.generation, call.operation, target.val)).compress
   let answer ← l.tx s!"SELECT CASE
       WHEN r.state = 'pending' AND r.winning_operation = {call.operation} AND s.held
-        AND COALESCE(c.frontier, 0) BETWEEN 0 AND 256
+        AND c.frontier IS NOT NULL AND c.frontier BETWEEN 0 AND 256
         AND c.total IS NULL AND c.outcome IS NULL AND c.pending IS NULL
         AND NOT EXISTS (SELECT 1 FROM {table}.report_rows rr WHERE rr.request_id = k.request_id
           AND rr.generation = k.generation AND rr.operation = k.operation
           AND rr.name = {PostgresSql.sqlUtf8Bytes (Lean.toJson l.rule.name).compress})
-      THEN concat(COALESCE(c.frontier, 0), ':',
+      THEN concat(c.frontier, ':',
         (SELECT COALESCE(max(g.operation), {call.operation}) + 1
           FROM {table}.recoverable_grants g WHERE g.request_id = k.request_id AND g.generation = k.generation), ':',
-        encode(sha256({PostgresSql.sqlUtf8Bytes seed} || COALESCE(c.frontier, 0)::text::bytea), 'hex'))
+        encode(sha256({PostgresSql.sqlUtf8Bytes seed} || c.frontier::text::bytea), 'hex'))
       ELSE 'ineligible' END
     FROM (VALUES ({call.key.request}::numeric, {call.key.generation}::numeric, {call.operation}::numeric)) AS k(request_id, generation, operation)
     LEFT JOIN {table}.recoverable_requests r USING (request_id, generation)
@@ -450,9 +450,9 @@ private def openPrefix (l : Transfer grouped) (scope : String) (token : ByteArra
   return (frontier, nextOp, tok)
 
 /-- Automatically reserve a deterministic assignment-1 successor for an
-in-flight evaluation whose original authority has vanished (supporting
-`frontier == 0` as well as non-empty open prefixes). Allocates `nextOperation`
-dynamically from existing grant operations and delegates to
+in-flight evaluation whose original authority has vanished (requiring an
+existing open `report_cursor` row with `0 ≤ frontier ≤ 256`). Allocates
+`nextOperation` dynamically from existing grant operations and delegates to
 `Successor.reserveScheduled`. -/
 public def reserveInFlight (l : Transfer grouped) (scope : String)
     (placement : EvaluationEnrollment.Placement) (original : JournalAuthority.Id)

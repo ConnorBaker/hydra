@@ -704,7 +704,7 @@ In the shared-admission ledger and queue cancellation layer, authenticated revoc
 Dispatch and delivery
 :::
 
-:::definition "dispatch-obligation" (parent := "dispatch-and-delivery") (lean := "Hydra.Semantics.TwoStageLedger.Journal, Hydra.Semantics.TwoStageLedger.Journal.record, Hydra.Semantics.TwoStageLedger.Journal.acknowledge")
+:::definition "dispatch-obligation" (parent := "dispatch-and-delivery") (lean := "Hydra.Semantics.TwoStageLedger.Journal, Hydra.Semantics.TwoStageLedger.Journal.pending, Hydra.Semantics.TwoStageLedger.Journal.acknowledge")
 An occurrence identity fixes meaning and destination across retries. Acknowledging an unknown identity has no effect. Wake-ups suggest candidates. Journal reads determine their status.
 :::
 

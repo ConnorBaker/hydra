@@ -248,15 +248,33 @@ private def rewrapRegMarker (oldScope newScope : PostgresRegistration.Cursor.Sco
     return marker
   throw "existing registration_cursor marker does not match pre-expansion or target scope"
 
-private def rewrapTriggerScope (oldPolicyHex newPolicyHex : String) (scopeBytes : ByteArray) :
+private partial def replaceJsonStr (oldVal newVal : String) : Json → Json × Nat
+  | .str s => if s == oldVal then (.str newVal, 1) else (.str s, 0)
+  | .arr xs =>
+    let mapped := xs.map (replaceJsonStr oldVal newVal)
+    (.arr (mapped.map Prod.fst), mapped.foldl (fun acc p => acc + p.2) 0)
+  | other => (other, 0)
+
+private partial def containsJsonStr (val : String) : Json → Bool
+  | .str s => s == val
+  | .arr xs => xs.any (containsJsonStr val)
+  | _ => false
+
+private def rewrapTriggerScope (laneScope oldPolicyHex newPolicyHex : String) (scopeBytes : ByteArray) :
     Except String (String × Bool) := do
   let text ← PostgresSql.decodeUtf8 "invalid trigger_cursor scope" scopeBytes
-  let arr ← (Json.parse text >>= Json.getArr?)
-  let some idx := arr.findIdx? (· == .str oldPolicyHex) | do
-    if arr.any (· == .str newPolicyHex) then return (text, false)
+  let json ← Json.parse text
+  let _ ← json.getArr?
+  let (updated, count) := replaceJsonStr oldPolicyHex newPolicyHex json
+  if count == 1 then
+    return (updated.compress, true)
+  if count > 1 then
+    throw "ambiguous policy occurrence in trigger_cursor scope"
+  if containsJsonStr newPolicyHex json then
+    return (text, false)
+  if containsJsonStr laneScope json then
     throw "trigger_cursor scope matches neither pre-expansion nor target policy"
-  let updated := Json.arr (arr.set! idx (.str newPolicyHex))
-  return (updated.compress, true)
+  return (text, false)
 
 private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
     (wireHistory scope : String) (oldClaimants newClaimants : Array UInt64)
@@ -343,8 +361,9 @@ private def migrateManaged (tx : Transaction) (dest : ScheduledConfig.History)
   let regId ← IO.ofExcept (fromJson? (α := String) regIdHex)
   let regRev ← IO.ofExcept (fromJson? (α := String) regRevJson)
   let regMHex ← IO.ofExcept (fromJson? (α := String) regMarkerHex)
-  let needPoolUpdate := curBind == oldBindHex && (oldR || newR)
-  unless needPoolUpdate || (curBind == newBindHex && newR) do
+  let alreadyExpanded := curBind == newBindHex && newR
+  let needPoolUpdate := !alreadyExpanded && curBind == oldBindHex && (oldR || newR)
+  unless alreadyExpanded || needPoolUpdate do
     throw (IO.userError "managed pool binding or roster conflicts with requested group expansion")
   let newHeldMarker ← if heldMHex.isEmpty then pure "NULL" else do
     let text ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid held_cursor marker" heldMHex)
@@ -463,26 +482,33 @@ private def migrateLane (psql : System.FilePath) (oldLimits : Array ResourceRese
       'markerHex', COALESCE(encode(marker, 'hex'), '')))
     FROM {table}.trigger_cursor)::text, '[]')" false
   let trigRows : Array CursorRow ← IO.ofExcept (PostgresSql.parseJsonAs trigReply)
+  let laneScope := (toJson (lane.project, lane.jobset)).compress
   let mut updates : Array String := #[]
   for row in trigRows do
     let scopeBytes ← IO.ofExcept (PostgresSql.decodeHex "invalid trigger_cursor scope" row.scopeHex)
-    match rewrapTriggerScope oldHex newHex scopeBytes with
-    | .error _ => continue
-    | .ok (_, false) => continue
-    | .ok (newScopeText, true) =>
-      let newMarkerSql ← if row.markerHex.isEmpty then pure "NULL" else do
-        let markerText ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid trigger_cursor marker" row.markerHex)
-        let (_, pos) : String × UInt64 × UInt64 ← IO.ofExcept (fromJson? (← IO.ofExcept (Json.parse markerText)))
-        let updated := (toJson (newScopeText, pos)).compress
-        pure (PostgresSql.sqlUtf8Bytes updated)
-      updates := updates.push s!"
-        DO $upd_trig$ BEGIN
-          UPDATE {table}.trigger_cursor SET
-            scope = {PostgresSql.sqlUtf8Bytes newScopeText},
-            marker = CASE WHEN revision = 0 THEN NULL::bytea ELSE {newMarkerSql} END
-          WHERE id = decode('{row.id}', 'hex') AND revision = {row.revision};
-          IF NOT FOUND THEN RAISE EXCEPTION 'trigger_cursor advanced concurrently; retry group expansion'; END IF;
-        END $upd_trig$;"
+    let (newScopeText, changed) ← IO.ofExcept (rewrapTriggerScope laneScope oldHex newHex scopeBytes)
+    if !changed then continue
+    let oldScopeText ← IO.ofExcept (PostgresSql.decodeUtf8 "invalid trigger_cursor scope" scopeBytes)
+    let newMarkerSql ← if row.markerHex.isEmpty then do
+      unless row.revision == 0 do
+        throw (IO.userError s!"trigger_cursor missing marker at revision {row.revision}")
+      pure "NULL"
+    else do
+      let markerText ← IO.ofExcept (PostgresSql.decodeHexUtf8 "invalid trigger_cursor marker" row.markerHex)
+      let (markerScope, pos) : String × UInt64 × UInt64 ←
+        IO.ofExcept (fromJson? (← IO.ofExcept (Json.parse markerText)))
+      unless markerScope == oldScopeText do
+        throw (IO.userError "trigger_cursor marker scope disagrees with row scope")
+      let updated := (toJson (newScopeText, pos)).compress
+      pure (PostgresSql.sqlUtf8Bytes updated)
+    updates := updates.push s!"
+      DO $upd_trig$ BEGIN
+        UPDATE {table}.trigger_cursor SET
+          scope = {PostgresSql.sqlUtf8Bytes newScopeText},
+          marker = CASE WHEN revision = 0 THEN NULL::bytea ELSE {newMarkerSql} END
+        WHERE id = decode('{row.id}', 'hex') AND revision = {row.revision};
+        IF NOT FOUND THEN RAISE EXCEPTION 'trigger_cursor advanced concurrently; retry group expansion'; END IF;
+      END $upd_trig$;"
   if !updates.isEmpty then
     PostgresSql.checkReply tx (String.intercalate "\n" updates.toList ++ "\nSELECT 'updated'")
       "updated" s!"failed to update trigger_cursor for lane {lane.project}/{lane.jobset}"
@@ -524,8 +550,7 @@ public def lookupHistorical? (read : String → IO String) (policyHex : String) 
     ORDER BY m.id DESC LIMIT 1), 'null')"
   let reply ← read sql
   if reply == "null" || reply.isEmpty then return none
-  let json ← IO.ofExcept (Json.parse reply)
-  return some (← IO.ofExcept (fromJson? json))
+  return some (← IO.ofExcept (PostgresSql.parseJsonAs reply))
 
 /-- Extract the hexadecimal report policy bytes embedded by `ManagedWarm.classify`
 in `item.evidence`'s `managedEvaluation` tuple. -/
@@ -573,7 +598,7 @@ public def resolveRuleForItem? (eRead dRead : String → IO String)
   let reply ← dRead chainSql
   if reply == "null" || reply.isEmpty then
     return none
-  let first : HistoricalPolicy ← IO.ofExcept (Json.parse reply >>= fromJson?)
+  let first : HistoricalPolicy ← IO.ofExcept (PostgresSql.parseJsonAs reply)
   return some (first.oldRule, first.oldLimits, itemHex)
 
 /-- Resolve the effective `(rule, destinationLimits, policyHex)` for an enrolled

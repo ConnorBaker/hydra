@@ -357,9 +357,13 @@ private def nextPageBatched (l : Transfer grouped) (work : Descriptor) (g : Gran
   let mut before := snapshot.position
   let mut start ← IO.ofExcept (resume l work snapshot)
   repeat
-    let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
-        work.attempt work.source start before.terminal pageLimit
-      | throw (IO.userError "failed managed report lookup")
+    let page ← match ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
+        work.attempt work.source start before.terminal pageLimit with
+      | .ok page => pure page
+      | .error .unknownAttempt =>
+        if start == 0 && before.next == 0 && before.terminal.isNone then return none
+        throw (IO.userError "failed managed report lookup")
+      | .error _ => throw (IO.userError "failed managed report lookup")
     if page.reports.isEmpty && page.terminal.isNone && start == before.next then return none
     if page.reports.isEmpty then throw (IO.userError "missing selected report")
     match page.reports.findIdx? (fun row => row.report.1.name == l.rule.name) with

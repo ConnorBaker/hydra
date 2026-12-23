@@ -327,7 +327,7 @@ private def recoverPublished (psql nix nixStore file : System.FilePath) (token :
         (some NamedPlacement.encodeOffer)
       | throw (IO.userError "missing grouped realization")
     let (effRule, _, _) ← NamedEvaluationMaterialization.Postgres.GroupExpansion.resolveRuleForItem
-      e.source d.ledger (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link))
+      e.ledger d.ledger (Sql.encodeBlob (ScheduledObservation.groupPolicyBytes link))
       c.rule d.config.limits item
     let ⟨_, some result⟩ ← NamedRealizationConsumer.Postgres.ManagedObservation.readPlacementResult
         (fun h b => Agent.NativeResult.read h b .named)

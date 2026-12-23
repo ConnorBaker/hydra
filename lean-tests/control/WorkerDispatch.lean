@@ -450,8 +450,9 @@ private def replayCompletion (sqlite database : System.FilePath) : IO Unit := do
     ("assignment", toJson h.dispatch.assignment), ("descriptor", toJson descriptor)]
   let result : NativeResult.Result := ⟨evidence.derivationPath, evidence.outputName, "local",
     "/nix/store", evidence.outputPath, "sha256-fixture", 1⟩
-  let bytes := (Json.mkObj [("version", toJson 1), ("binding", binding),
-    ("result", toJson result)]).compress.toUTF8
+  let bytes := (Json.mkObj [("version", toJson 2), ("binding", binding),
+    ("result", toJson result),
+    ("closureSha256", toJson (String.ofList (List.replicate 64 '0')))]).compress.toUTF8
   let some receipt := NativeResult.read h bytes | throw (IO.userError "invalid fixture receipt")
   -- Only the controller changes. Drop a checked Start reply, then recover
   -- the original proposal and use a new connection to the same live cache.
